@@ -1,0 +1,36 @@
+
+running 31 tests
+test device_gateway::tests::acquire_reconstructs_exact_grant_without_exposing_platform_address ... ok
+test device_gateway::tests::ambiguous_commit_is_reconciled_by_reading_live_lease ... ok
+test device_gateway::tests::boot_activation_reuses_the_stable_device_and_reconciles_the_same_operation ... ok
+test device_gateway::tests::device_generation_owner_rejects_cross_generation_dma_before_effects ... ok
+test device_gateway::tests::device_generation_owner_slot_arms_then_commits_once ... ok
+test device_gateway::tests::dma_transport_reconciles_one_operation_then_serializes_binding_closure ... ok
+test device_gateway::tests::exact_terminal_mmio_abort_is_not_confused_with_transport_failure ... ok
+test device_gateway::tests::failed_activation_rollback_allows_only_same_operation_reconciliation ... ok
+test device_gateway::tests::four_authority_mmio_map_and_retryable_reverse_order_close_exactly ... ok
+test device_gateway::tests::interrupt_claim_wait_and_ack_share_one_recoverable_sequence ... ok
+test device_gateway::tests::interrupt_completion_blocks_next_claim_until_local_ack_tail_finishes ... ok
+test device_gateway::tests::lifecycle_quiesce_bad_response_keeps_stop_journal ... ok
+test device_gateway::tests::lifecycle_quiesce_persists_fact_and_retries_without_transport ... ok
+test device_gateway::tests::malformed_committed_gpa_quarantines_hs_and_retains_the_operation_journal ... ok
+test device_gateway::tests::malformed_committed_mmio_grant_quarantines_the_transport_generation ... ok
+test device_gateway::tests::malformed_header_never_becomes_a_grant ... ok
+test device_gateway::tests::malformed_post_commit_grant_cancels_the_exact_activation_lease ... ok
+test device_gateway::tests::native_block_namespace_survives_boot_publication_and_enforces_call_shape ... ok
+test device_gateway::tests::native_generation_owner_bind_dma_rejects_shape_object_rights_and_direction_without_effects ... ok
+test device_gateway::tests::native_generation_owner_bind_dma_rejects_stale_generation_and_noncanonical_profile_without_effects ... ok
+test device_gateway::tests::native_generation_owner_binds_exact_mm_dma_window_and_returns_structured_result ... ok
+test device_gateway::tests::native_generation_owner_maps_and_unmaps_each_mapping_key_exactly_once ... ok
+test device_gateway::tests::private_mmio_wire_preserves_exact_prepare_commit_unmap_release_identity ... ok
+test device_gateway::tests::reclaim_custodian_dma_pin_is_guarded_and_retries_backing_release ... ok
+test device_gateway::tests::resolved_acquire_rejects_and_aborts_resource_fact_drift ... ok
+test device_gateway::tests::resource_resolution_echoes_the_exact_machine_digest ... ok
+test device_gateway::tests::revoke_composite_reuses_one_per_device_operation_across_ambiguous_replies ... ok
+test device_gateway::tests::revoke_operation_exhaustion_precedes_terminal_publication ... ok
+test device_gateway::tests::terminal_map_abort_consumes_the_old_journal_before_a_new_operation ... ok
+test device_gateway::tests::uncertain_map_commit_retains_the_exact_operation_and_resumes_publication ... ok
+test device_gateway::tests::unknown_committed_mmio_status_quarantines_instead_of_becoming_descriptor_error ... ok
+
+test result: ok. 31 passed; 0 failed; 0 ignored; 0 measured; 965 filtered out; finished in 0.03s
+

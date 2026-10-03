@@ -12,9 +12,10 @@ OpenSpec 工作流：`proposal.md`（why/what）→ `design.md`（how）→ `tas
 | [`native-version-chain-contract/`](native-version-chain-contract/proposal.md) | Native 版本 header/aux 范围规范冲突 | PROPOSED；审计及既有测试复验已交付，正文与实现未改。 |
 | [`native-interface-state-reconciliation/`](native-interface-state-reconciliation/proposal.md) | Native 当前 Kernel ABI 与 host/runtime 证据分层同步 | PROPOSED；限定文档修正范围，尚未实施，不开 C5 apply。 |
 | [`kernel-stack-fact-reconciliation/`](kernel-stack-fact-reconciliation/proposal.md) | 当前 C4 kernel 栈预算与 Native recipe 数字副本同步 | PROPOSED；已有裁决/source/ELF 已核对，不调整预算或实现。 |
-| [`scheduler-readiness-preemption-contract/`](scheduler-readiness-preemption-contract/proposal.md) | 正式调度选择与既有事件就绪抢占规则同步 | PROPOSED；18项逐项审计与28项既有host/helper/source checks已保全，正文与实现未改。 |
+| [`scheduler-readiness-preemption-contract/`](scheduler-readiness-preemption-contract/proposal.md) | 正式调度选择与既有事件就绪抢占规则同步 | PROPOSED；原18项审计/28项checks保全，Device审计追加IRQ active external同因段落；正文与实现未改。 |
 | [`entropy-random-quality-rejection-contract/`](entropy-random-quality-rejection-contract/proposal.md) | 生产Random合法quality/profile不匹配的拒绝分类 | PROPOSED；codec合法Test quality应由provider返回NotAuthorized，现返回InvalidRequest；主线未改，无普通用户可达证明。 |
 | [`random-secret-reclaim-evidence-reconciliation/`](random-secret-reclaim-evidence-reconciliation/proposal.md) | Random规范当前D90 secret回收证据同步 | PROPOSED；仅一段过期raw receipt/未逐页scrub陈述，保留generic typed owner与证据范围。 |
+| [`dma-binding-key-generation-integrity/`](dma-binding-key-generation-integrity/proposal.md) | Device generation内DMA binding key递增与全等重试 | PROPOSED；第二pin的同/低key本地准入缺口已观察，主线未修；无第二HS bind/普通用户可达证明。 |
 | [`wait-terminal-snapshot-integrity/`](wait-terminal-snapshot-integrity/proposal.md) | 普通发布进入 Terminal 保留序号、ordinary ACK 清终态 level | PROPOSED；两处隔离 host 复现已保全，主线修正未实施。 |
 | [`wait-contract-evidence-reconciliation/`](wait-contract-evidence-reconciliation/proposal.md) | WAIT-1 当前证据与恢复时返回 snapshot 契约同步 | PROPOSED；限定文档修正范围，不新增 runtime 语义或 C5 apply。 |
 | [`capability-current-evidence-reconciliation/`](capability-current-evidence-reconciliation/proposal.md) | AUTH-1 object routing、Native VU 与 D90 当前证据同步 | PROPOSED；历史切片与受限正式路径分开，正文和实现未改。 |

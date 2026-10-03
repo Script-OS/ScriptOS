@@ -1,0 +1,54 @@
+{
+  "id": "08",
+  "selection_index": 8,
+  "package": "virtio-mmio-core",
+  "filter": "tests::",
+  "expected_count": 3,
+  "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+  "argv": [
+    "cargo",
+    "test",
+    "--locked",
+    "--offline",
+    "-p",
+    "virtio-mmio-core",
+    "--lib",
+    "tests::",
+    "--",
+    "--nocapture",
+    "--test-threads=1"
+  ],
+  "env": {
+    "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/device-irq-dma-root-owned-cargo"
+  },
+  "start_utc": "2026-10-03T06:29:46.669779+00:00",
+  "end_utc": "2026-10-03T06:29:46.798481+00:00",
+  "rc": 0,
+  "stdout_file": "08.stdout",
+  "stderr_file": "08.stderr",
+  "stdout_sha256": "e9bce75382c92624a5dc63ca17b60d29677a2c8b9df4d7a4a832e2f159955beb",
+  "stderr_sha256": "7e747f11414fd2a962a4eeeb7f842e5d71e87bfe1748bcc96f43728ce8e7b331",
+  "binary_lines": [
+    "unittests src/lib.rs"
+  ],
+  "running_lines": [
+    "running 3 tests"
+  ],
+  "test_names": [
+    "tests::modern_transport_activates_exact_device_and_queue",
+    "tests::reset_and_interrupt_closure_are_explicit",
+    "tests::wrong_device_feature_or_overlapping_queue_fails_closed"
+  ],
+  "test_lines": [
+    "test tests::modern_transport_activates_exact_device_and_queue ... ok",
+    "test tests::reset_and_interrupt_closure_are_explicit ... ok",
+    "test tests::wrong_device_feature_or_overlapping_queue_fails_closed ... ok"
+  ],
+  "result_lines": [
+    "test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s"
+  ],
+  "selected_count": 3,
+  "passed_count": 3,
+  "failed_count": 0,
+  "ignored_count": 0
+}

@@ -1,0 +1,158 @@
+   Compiling shared v0.1.0 (/Users/lordcasser/workspace/projects/ScriptOS/crates/shared)
+warning: constant `CHANGED_ENDPOINT_RULES` is never used
+   --> crates/shared/src/boot_policy.rs:696:11
+    |
+696 |     const CHANGED_ENDPOINT_RULES: [InvocationPolicyRuleProfile; 1] = {
+    |           ^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: constant `CHANGED_ENDPOINT_PROFILE` is never used
+   --> crates/shared/src/boot_policy.rs:711:11
+    |
+711 |     const CHANGED_ENDPOINT_PROFILE: MachineEndpointPolicyProfile = MachineEndpointPolicyProfile {
+    |           ^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: constant `MAGIC` is never used
+  --> crates/shared/src/bootstrap_preparation.rs:11:7
+   |
+11 | const MAGIC: &[u8; 8] = b"SOSBPR01";
+   |       ^^^^^
+
+warning: constant `REVISION` is never used
+  --> crates/shared/src/bootstrap_preparation.rs:12:7
+   |
+12 | const REVISION: u16 = 1;
+   |       ^^^^^^^^
+
+warning: constant `NORMAL_WORKSPACE_COUNT` is never used
+  --> crates/shared/src/bootstrap_preparation.rs:13:7
+   |
+13 | const NORMAL_WORKSPACE_COUNT: u32 = 1;
+   |       ^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `u16_at` is never used
+   --> crates/shared/src/bootstrap_preparation.rs:139:4
+    |
+139 | fn u16_at(bytes: &[u8], at: usize) -> u16 {
+    |    ^^^^^^
+
+warning: function `u32_at` is never used
+   --> crates/shared/src/bootstrap_preparation.rs:143:4
+    |
+143 | fn u32_at(bytes: &[u8], at: usize) -> u32 {
+    |    ^^^^^^
+
+warning: constant `CORRELATION` is never used
+  --> crates/shared/src/workspace_memory_gateway.rs:28:7
+   |
+28 | const CORRELATION: usize = 32;
+   |       ^^^^^^^^^^^
+
+warning: constant `MESSAGE` is never used
+  --> crates/shared/src/workspace_memory_gateway.rs:29:7
+   |
+29 | const MESSAGE: usize = 64;
+   |       ^^^^^^^
+
+warning: constant `BODY` is never used
+  --> crates/shared/src/workspace_memory_gateway.rs:30:7
+   |
+30 | const BODY: usize = 128;
+   |       ^^^^
+
+warning: constant `PAGE_INDEX` is never used
+  --> crates/shared/src/workspace_memory_gateway.rs:31:7
+   |
+31 | const PAGE_INDEX: usize = 240;
+   |       ^^^^^^^^^^
+
+warning: constant `GUEST_PHYSICAL_ADDRESS_OFFSET` is never used
+  --> crates/shared/src/workspace_memory_gateway.rs:32:7
+   |
+32 | const GUEST_PHYSICAL_ADDRESS_OFFSET: usize = 248;
+   |       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: constant `LEASE_EPOCH` is never used
+  --> crates/shared/src/workspace_memory_gateway.rs:33:7
+   |
+33 | const LEASE_EPOCH: usize = 256;
+   |       ^^^^^^^^^^^
+
+warning: constant `MAX_PAGE` is never used
+  --> crates/shared/src/workspace_memory_gateway.rs:34:7
+   |
+34 | const MAX_PAGE: u64 = u64::MAX / 4096;
+   |       ^^^^^^^^
+
+warning: associated function `from_raw` is never used
+  --> crates/shared/src/workspace_memory_gateway.rs:67:8
+   |
+55 | impl WorkspaceMemoryAction {
+   | -------------------------- associated function in this implementation
+...
+67 |     fn from_raw(v: u16) -> Option<Self> {
+   |        ^^^^^^^^
+
+warning: associated items `raw` and `from_raw` are never used
+   --> crates/shared/src/workspace_memory_gateway.rs:91:8
+    |
+ 90 | impl MemoryOperationState {
+    | ------------------------- associated items in this implementation
+ 91 |     fn raw(self) -> u16 {
+    |        ^^^
+...
+100 |     fn from_raw(v: u16) -> Option<Self> {
+    |        ^^^^^^^^
+
+warning: methods `encode_fields` and `validate_fields` are never used
+   --> crates/shared/src/workspace_memory_gateway.rs:388:8
+    |
+179 | impl WorkspaceMemoryPage {
+    | ------------------------ methods in this implementation
+...
+388 |     fn encode_fields(&self, b: &mut [u8]) {
+    |        ^^^^^^^^^^^^^
+...
+417 |     fn validate_fields(&self) -> Result<(), WorkspaceMemoryGatewayError> {
+    |        ^^^^^^^^^^^^^^^
+
+warning: function `encode_request` is never used
+   --> crates/shared/src/workspace_memory_gateway.rs:578:4
+    |
+578 | fn encode_request(b: &mut [u8], r: &MemoryOperationRequest) {
+    |    ^^^^^^^^^^^^^^
+
+warning: function `decode_request` is never used
+   --> crates/shared/src/workspace_memory_gateway.rs:613:4
+    |
+613 | fn decode_request(b: &[u8]) -> Result<MemoryOperationRequest, WorkspaceMemoryGatewayError> {
+    |    ^^^^^^^^^^^^^^
+
+warning: function `get16` is never used
+   --> crates/shared/src/workspace_memory_gateway.rs:671:4
+    |
+671 | fn get16(b: &[u8], o: usize) -> u16 {
+    |    ^^^^^
+
+warning: function `get64` is never used
+   --> crates/shared/src/workspace_memory_gateway.rs:674:4
+    |
+674 | fn get64(b: &[u8], o: usize) -> u64 {
+    |    ^^^^^
+
+warning: function `put16` is never used
+   --> crates/shared/src/workspace_memory_gateway.rs:677:4
+    |
+677 | fn put16(b: &mut [u8], o: usize, v: u16) {
+    |    ^^^^^
+
+warning: function `put64` is never used
+   --> crates/shared/src/workspace_memory_gateway.rs:680:4
+    |
+680 | fn put64(b: &mut [u8], o: usize, v: u64) {
+    |    ^^^^^
+
+warning: `shared` (lib test) generated 23 warnings
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.01s
+     Running unittests src/lib.rs (target/device-irq-dma-root-owned-cargo/debug/deps/shared-b8af915b51c3f6b0)

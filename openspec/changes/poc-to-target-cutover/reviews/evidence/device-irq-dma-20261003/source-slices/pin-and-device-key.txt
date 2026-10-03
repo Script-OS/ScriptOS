@@ -1,0 +1,301 @@
+baseline 6625cc724f587197aeebc5c8a54e7fbafb883ac5
+source crates/sos-kernel/src/device.rs
+sha256 5fdf9e1362c57790ebba141a0bab798b215f2f0838b5e62a6e9636b11e749ff4
+
+1068: fn dma_attachment_matches_prepared_use(
+1069:     found: DeviceDmaAttachment,
+1070:     binding: DeviceBinding,
+1071:     device: ObjectRef,
+1072:     prepared: &PreparedDmaPinUse,
+1073:     backing_offset: u64,
+1074: ) -> bool {
+1075:     let receipt = prepared.receipt;
+1076:     let use_claim = prepared.use_claim;
+1077:     found.device == device
+1078:         && found.lease_epoch == binding.lease_epoch
+1079:         && found.pin == prepared.pin
+1080:         && found.binding_key == use_claim.binding_key
+1081:         && found.object == receipt.object
+1082:         && found.security_scope == receipt.security_scope
+1083:         && found.object_offset == use_claim.object_offset
+1084:         && found.length == use_claim.length
+1085:         && found.direction == use_claim.direction
+1086:         && found.kind == receipt.kind
+1087:         && found.backing == prepared.backing
+1088:         && found.backing_offset == backing_offset
+1089: }
+1090: 
+1091: #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+1092: struct DmaPinUse {
+1093:     device: ObjectRef,
+1094:     binding_key: u64,
+1095:     object_offset: u64,
+1096:     length: u64,
+1097:     direction: DmaDirection,
+1098: }
+1099: 
+1100: #[derive(Clone, Copy)]
+1101: struct DmaPinRecord {
+1102:     receipt: PinnedDmaBufferReceipt,
+1103:     hivebase_workspace: WorkspaceResourceIdentity,
+1104:     backing: Option<DmaBackingPinId>,
+1105:     /// Persisted before the first HiveBase backing-pin call. `None` is a purely local reservation
+1106:     /// and may be aborted without reconciliation; `Some` is the exact recovery owner.
+1107:     pin_operation: Option<DeviceGatewayOperationId>,
+1108:     page_set_digest: [u8; 32],
+1109:     page_count: usize,
+1110:     pages: [Option<crate::vm::ResidentPageId>; MAX_RESIDENT_DMA_PIN_PAGES],
+1111:     prepared_use: Option<DmaPinUse>,
+1112:     attached_use: Option<(DmaPinUse, DeviceAttachmentId)>,
+1113: }
+1114: 
+
+1618:         &self,
+1619:         device: ObjectRef,
+1620:         request: DeviceDmaRequest,
+1621:     ) -> Result<PrepareDmaPinUseOutcome, KernelStatus> {
+1622:         let slot = self.locate(request.pin.pin)?;
+1623:         let DmaPinSlot::Live { record, .. } = &self.slots[slot] else {
+1624:             return Err(KernelStatus::StalePermit);
+1625:         };
+1626:         if request.pin != record.receipt
+1627:             || record.backing.is_none()
+1628:             || request.binding_key == 0
+1629:             || request.length == 0
+1630:             || request.buffer_offset % DEVICE_PAGE_SIZE != 0
+1631:             || request.length % DEVICE_PAGE_SIZE != 0
+1632:             || !record.receipt.allowed_direction.allows(request.direction)
+1633:             || request
+1634:                 .buffer_offset
+1635:                 .checked_add(request.length)
+1636:                 .is_none_or(|end| end > record.receipt.length)
+1637:         {
+1638:             return Err(KernelStatus::OperationDenied);
+1639:         }
+1640:         let object_offset = record
+1641:             .receipt
+1642:             .object_offset
+1643:             .checked_add(request.buffer_offset)
+1644:             .ok_or(KernelStatus::InvalidDescriptor)?;
+1645:         let use_claim = DmaPinUse {
+1646:             device,
+1647:             binding_key: request.binding_key,
+1648:             object_offset,
+1649:             length: request.length,
+1650:             direction: request.direction,
+1651:         };
+1652:         if let Some((found, attachment)) = record.attached_use {
+1653:             return if found == use_claim {
+1654:                 Ok(PrepareDmaPinUseOutcome::AlreadyCommitted {
+1655:                     attachment,
+1656:                     backing: record.backing.expect("Live pin must have a backing pin"),
+1657:                 })
+1658:             } else {
+1659:                 Err(KernelStatus::OperationDenied)
+1660:             };
+1661:         }
+1662:         let fresh = match record.prepared_use {
+1663:             None => true,
+1664:             Some(found) if found == use_claim => false,
+1665:             Some(_) => return Err(KernelStatus::OperationDenied),
+1666:         };
+1667:         Ok(PrepareDmaPinUseOutcome::Prepared(PreparedDmaPinUse {
+1668:             pin: request.pin.pin,
+1669:             receipt: record.receipt,
+1670:             backing: record.backing.expect("Live pin must have a backing pin"),
+1671:             use_claim,
+1672:             fresh,
+1673:         }))
+1674:     }
+1675: 
+1676:     pub(crate) fn prepare_device_use(
+1677:         &mut self,
+1678:         device: ObjectRef,
+1679:         request: DeviceDmaRequest,
+1680:     ) -> Result<PrepareDmaPinUseOutcome, KernelStatus> {
+1681:         let outcome = self.preflight_device_use(device, request)?;
+1682:         if let PrepareDmaPinUseOutcome::Prepared(prepared) = &outcome {
+1683:             if prepared.fresh {
+1684:                 let slot = self.locate(prepared.pin)?;
+1685:                 let DmaPinSlot::Live { record, .. } = &mut self.slots[slot] else {
+1686:                     return Err(KernelStatus::StalePermit);
+1687:                 };
+1688:                 if record.prepared_use.is_some() {
+1689:                     return Err(KernelStatus::StalePermit);
+1690:                 }
+1691:                 record.prepared_use = Some(prepared.use_claim);
+1692:             }
+1693:         }
+1694:         Ok(outcome)
+1695:     }
+1696: 
+1697:     pub(crate) fn abort_device_use(
+1698:         &mut self,
+1699:         prepared: PreparedDmaPinUse,
+1700:     ) -> Result<(), KernelStatus> {
+1701:         let slot = self.locate(prepared.pin)?;
+
+2250:     windows: [Option<DeviceWindowClaim>; MAX_DEVICE_WINDOWS],
+2251:     references: u32,
+2252:     revocation: RevocationStamp,
+2253:     /// Highest driver-chosen MMIO mapping key admitted for this Device generation. Keys are
+2254:     /// correlation identities, not authority, but strict monotonicity lets bounded Released
+2255:     /// tombstones be compacted without allowing an old key to create a new mapping.
+2256:     mmio_mapping_floor: u64,
+2257:     /// Retained only for a boot-reserved object so a crash after local Device publication but
+2258:     /// before Process StartCommit can resume against the same sealed table and operation facts.
+2259:     boot_reservation: Option<BootDeviceReservation>,
+2260:     /// Minimal runtime projection of the machine-approved normal block suffix. This survives
+2261:     /// BootDeviceReservation cleanup; it is not a lease and carries no physical device identity.
+2262:     block_namespace: Option<DeviceBlockNamespaceObservation>,
+2263:     interrupt: DeviceInterruptFacet,
+2264: }
+2265: 
+2266: #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+
+3807:     fn validate_dma_use_context(
+3808:         &self,
+3809:         device: ObjectRef,
+3810:         caller: SealedCaller,
+3811:         prepared: &PreparedDmaPinUse,
+3812:     ) -> Result<(DeviceBinding, u64), KernelStatus> {
+3813:         let device_slot = self.locate_live(device)?;
+3814:         let record = self.record(device_slot)?;
+3815:         let receipt = prepared.receipt;
+3816:         let use_claim = prepared.use_claim;
+3817:         if caller.process != record.binding.driver
+3818:             || caller.workspace.workspace != record.binding.workspace
+3819:             || use_claim.device != device
+3820:             || receipt.custodian != record.binding.driver
+3821:             || receipt.workspace != record.binding.workspace
+3822:             || use_claim.length == 0
+3823:             || use_claim.object_offset % DEVICE_PAGE_SIZE != 0
+3824:             || use_claim.length % DEVICE_PAGE_SIZE != 0
+3825:             || !receipt.allowed_direction.allows(use_claim.direction)
+3826:             || use_claim
+3827:                 .object_offset
+3828:                 .checked_add(use_claim.length)
+3829:                 .is_none_or(|end| {
+3830:                     receipt
+3831:                         .object_offset
+3832:                         .checked_add(receipt.length)
+3833:                         .is_none_or(|receipt_end| end > receipt_end)
+3834:                 })
+3835:         {
+3836:             return Err(KernelStatus::OperationDenied);
+3837:         }
+3838:         if record.binding.isolation == DmaIsolation::NoIommuBounce
+3839:             && receipt.kind != PinnedDmaKind::DriverPrivateBounce
+3840:         {
+3841:             return Err(KernelStatus::OperationDenied);
+3842:         }
+3843:         let backing_offset = use_claim
+3844:             .object_offset
+3845:             .checked_sub(receipt.object_offset)
+3846:             .ok_or(KernelStatus::InvalidDescriptor)?;
+3847:         Ok((record.binding, backing_offset))
+3848:     }
+3849: 
+3850:     pub(crate) fn preflight_dma_binding_recovery(
+3851:         &self,
+3852:         device: ObjectRef,
+3853:         caller: SealedCaller,
+3854:         prepared: &PreparedDmaPinUse,
+3855:     ) -> Result<(DeviceBinding, u64, DeviceGatewayOperationId), KernelStatus> {
+3856:         let (binding, backing_offset) = self.validate_dma_use_context(device, caller, prepared)?;
+3857:         let mut found = None;
+3858:         for slot in &self.attachments {
+3859:             match slot {
+3860:                 AttachmentSlot::PreparedDma(attachment)
+3861:                     if dma_attachment_matches_prepared_use(
+3862:                         *attachment,
+3863:                         binding,
+3864:                         device,
+3865:                         prepared,
+3866:                         backing_offset,
+3867:                     ) && attachment.dma_binding.is_none()
+3868:                         && attachment.device_address.is_none()
+3869:                         && attachment.mapping_operation.is_some()
+3870:                         && attachment.quiesce_sequence.is_none()
+3871:                         && attachment.unmap_operation.is_none() =>
+3872:                 {
+3873:                     if found
+3874:                         .replace((
+3875:                             attachment.id,
+3876:                             attachment
+3877:                                 .mapping_operation
+3878:                                 .expect("recovery shape requires a mapping operation"),
+3879:                         ))
+3880:                         .is_some()
+3881:                     {
+3882:                         return Err(KernelStatus::ProviderDead);
+3883:                     }
+3884:                 }
+3885:                 AttachmentSlot::PreparedDma(attachment) | AttachmentSlot::LiveDma(attachment)
+3886:                     if attachment.pin == prepared.pin =>
+3887:                 {
+3888:                     return Err(KernelStatus::StalePermit);
+3889:                 }
+3890:                 _ => {}
+3891:             }
+3892:         }
+3893:         let (_, operation) = found.ok_or(KernelStatus::StalePermit)?;
+3894:         Ok((binding, backing_offset, operation))
+3895:     }
+3896: 
+3897:     pub(crate) fn prepare_dma(
+3898:         &mut self,
+3899:         device: ObjectRef,
+3900:         caller: SealedCaller,
+3901:         prepared: &PreparedDmaPinUse,
+3902:     ) -> Result<(DeviceAttachmentId, Option<DeviceGatewayOperationId>), KernelStatus> {
+3903:         let (binding, backing_offset) = self.validate_dma_use_context(device, caller, prepared)?;
+3904:         let receipt = prepared.receipt;
+3905:         let use_claim = prepared.use_claim;
+3906:         for slot in &self.attachments {
+3907:             match slot {
+3908:                 AttachmentSlot::PreparedDma(found)
+3909:                     if dma_attachment_matches_prepared_use(
+3910:                         *found,
+3911:                         binding,
+3912:                         device,
+3913:                         prepared,
+3914:                         backing_offset,
+3915:                     ) =>
+3916:                 {
+3917:                     return Ok((found.id, found.mapping_operation));
+3918:                 }
+3919:                 AttachmentSlot::PreparedDma(found) | AttachmentSlot::LiveDma(found)
+3920:                     if found.pin == prepared.pin =>
+3921:                 {
+3922:                     return Err(KernelStatus::AlreadyCompleted);
+3923:                 }
+3924:                 _ => {}
+3925:             }
+3926:         }
+3927:         let (slot, generation) = self.reserve_attachment()?;
+3928:         let id = DeviceAttachmentId::new(slot as u32, generation, DeviceAttachmentKind::Dma)
+3929:             .expect("prepared attachment generation must be non-zero");
+3930:         self.attachments[slot] = AttachmentSlot::PreparedDma(DeviceDmaAttachment {
+3931:             id,
+3932:             device,
+3933:             lease_epoch: binding.lease_epoch,
+3934:             pin: prepared.pin,
+3935:             binding_key: use_claim.binding_key,
+3936:             object: receipt.object,
+3937:             security_scope: receipt.security_scope,
+3938:             object_offset: use_claim.object_offset,
+3939:             length: use_claim.length,
+3940:             direction: use_claim.direction,
+3941:             kind: receipt.kind,
+3942:             backing: prepared.backing,
+3943:             backing_offset,
+3944:             dma_binding: None,
+3945:             device_address: None,
+3946:             mapping_operation: None,
+3947:             quiesce_sequence: None,
+3948:             unmap_operation: None,
+3949:         });
+3950:         Ok((id, None))
+3951:     }
+3952: 

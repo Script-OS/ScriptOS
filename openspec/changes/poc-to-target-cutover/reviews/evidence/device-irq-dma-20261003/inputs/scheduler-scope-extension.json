@@ -1,0 +1,18 @@
+{
+  "baseline": "6625cc724f587197aeebc5c8a54e7fbafb883ac5",
+  "added_scope": "faults-and-interrupts §2.24.7.1 active external scheduling paragraph; same existing readiness-preemption cause; no normative source edits",
+  "files": {
+    "openspec/changes/scheduler-readiness-preemption-contract/proposal.md": {
+      "before_sha256": "a734a6fcf051edb313fecfc45bfa7fb9d2f637b5af038b56c8a4a9cfd06c8c64",
+      "after_sha256": "7242454c803f5a6e58e52be621032deaf9118d90781d26f8618ea30a42e0a221"
+    },
+    "openspec/changes/scheduler-readiness-preemption-contract/design.md": {
+      "before_sha256": "fa911e8ed106d3469d608fd8ecb79f496fc818c1d09e46a4ac9fa17049cf99b8",
+      "after_sha256": "a162418cf1ccedff31a02e777017e7daff527f36a789ac1577be2717acb9a71a"
+    },
+    "openspec/changes/scheduler-readiness-preemption-contract/tasks.md": {
+      "before_sha256": "7bbc3741405b7846c720ec1d641e350dd48738127005a70591b83897c144d164",
+      "after_sha256": "af3fa01765de2658670b2929cec98da2e3eec4a8c243acd0900d4f1eced23cd1"
+    }
+  }
+}

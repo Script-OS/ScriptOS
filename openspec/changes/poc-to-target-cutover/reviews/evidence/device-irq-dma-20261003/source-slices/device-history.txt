@@ -1,0 +1,35 @@
+baseline 6625cc724f587197aeebc5c8a54e7fbafb883ac5
+source docs/architecture/system-services/device-and-resource.md
+sha256 7535e59b19fc04cbc0e4fda1c428af7c84f3057b619ce4d25bcd15e83b036cbb
+
+1347: 
+1348: 截至2026-08-28，`scriptos-rng`已经以ScriptOS Native custom target构建真实RV64 ET_DYN，专用linker和
+1349: `rng-v1.1` producer共同验证唯一8KiB DMA `PT_LOAD`并生成plan/image/provenance；shared wire、typed runtime
+1350: client/reply、machine handle/Endpoint/Device/DMA policy及partial-completion hostile tests均已落地。它仍只
+1351: 是不可达root artifact：C3 exact六根profile尚未在D90 production closure与Entropy真实Ready/service loop
+1352: 之后原子进入`MachineGenerationManifest`、signed bundle、raw image和formal trap route，当前QEMU不能
+1353: 宣称第四root已Ready。Package Store/Identity/Credential/bootstrap assembler只在C4的新exact十根
+1354: generation中加入，不是C3的占位依赖。禁止为单独演示rng而增加旁路、占位Entropy root、物理lease payload
+1355: 或第二套dispatcher。
+
+1432: driver/lease/AS binding、MMIO/DMA generational attachment prepare/commit/abort/detach、
+1433: no-IOMMU bounce 限制、driver revoke/stop/reclaim receipt、提前 Close 不复用、D90 联合
+1434: receipt gate、per-Device中央operation journal、Revoking期既有attachment解绑、HiveBase
+1435: MMIO/DMA双use计数与exact-idempotent physical lease release墓碑，以及正式
+1436: `scriptos-system-services` 中唯一的 block
+1437: LBA/buffer/credit/completion epoch，以及真实rng root自己的source epoch/sequence；冻结的 legacy
+1438: `sos-services` 不再导出这份状态机。block request 以封闭类型区分 Read/Write/Flush，
+1439: reset-only Cancelled/CompletionUnknown 不能由 driver completion 伪造，BufferTransferId
+1440: 只关联 adapter 已保留的 live Buffer attachment而不单独授权。现代VirtIO MMIO Version=2的
+1441: reset/feature negotiation/split-queue activation/interrupt closure纯机制只有`virtio-mmio-core`一份；
+1442: block config、checked geometry、descriptor plan与completion shape继续只在`virtio-block-core`。
+1443: 这些core不持Device/MMIO/DMA/interrupt/LBA authority，不保存
+1444: queue/request epoch或journal，也不向冻结的
+1445: Version=1 `virtio-blk`提供兼容重导出。physical grant 与 kernel driver binding 已拆为不同权威事实：HiveBase bounded
+1446: lease authority、authenticated VS→HS gateway transport、kernel one-shot activation permit、
+1447: live `SealedCaller`/AddressSpace 联结、失败回滚与幂等 consumed result 已有 host/cross
+1448: mechanism；gateway rollback 不能确认时整条 gateway generation fail-closed，禁止继续发放
+1449: lease。device-only VS PTE owner、AddressSpace
+1450: `DeviceReserved/Prepared/DeviceLive/DeviceClosing/Released` projection ledger、HiveBase
+1451: bounded GPA aperture authority 和G-stage map/reverse mechanism也已形成host/cross
+1452: 机制，包含 HS 已提交重建、VS-first 后 HS 失败重试、恶意 GPA alias 隔离测试。DMA pin

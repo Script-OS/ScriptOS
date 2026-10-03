@@ -1,0 +1,60 @@
+baseline 6625cc724f587197aeebc5c8a54e7fbafb883ac5
+source docs/architecture/kernel/faults-and-interrupts.md
+sha256 19e09d1a7ddbeb6ed614c9940d70121b4b14c408c44c5e931ff45b86ca23482b
+
+218: formal raw-slot artifact 的外部中断只能沿正式入口闭环，不能接入迁移期
+219: `hivebase::trap::run_guest`、旧 guest rotation 或 VERIFY scenario。HiveBase 先由
+220: `formal_trap::configure` 建立 HS 边界，进入 kernel 后由 `_boot_kernel_trap_entry` 与
+221: `boot_kernel_trap_handle` 保持 exact decision hart、HGATP root 和 workspace provenance；
+222: ScriptOS VS kernel 再使用自己的 formal trap entry 接收 VU trap。任何只修改旧
+223: `trap.rs`、但没有进入这条调用图的 PLIC/VSEIP 实现，都不构成 production 证据。
+224: production formal runtime 已按本小节接通 external cause、动态 `sie` 投影、Device/WaitCore
+225: publication 与 Ack 本地尾；这只证明正式调用图和 host/cross 机制闭合。外部签名 raw slot、live
+226: DTB、真实 QEMU PLIC/virtio 中断与六根启动是否共同可达，仍只能由 B3d 的独立 QEMU harness
+227: 给出端到端证据，不能从源码存在性推导。
+228: 
+229: 切换后物理 supervisor external interrupt 保留在 HS，不经 `hideleg` 下放；`hideleg` 只让
+230: VSTIP 与注入态 VSEIP 进入 VS，HS `sie` 只增加 STIE 与 SEIE。物理 SEIP 的 cause 是 interrupt bit 加 9，
+231: VSEIP 注入后 VS 观察到的 supervisor external interrupt 仍是 interrupt bit 加 9；
+232: 两者不能靠同一个布尔位或同一 dispatcher 分支混写。VSEIP 是在 function 23 完成旧
+233: physical claim 以前持续成立的 level，而不是一次 edge；因此 VS `sie.SEIE` 不能按“存在
+234: external route”静态开启。普通 trap entry 必须在进入 Rust 前显式把当前 hart 的 `sie`
+235: 清零；active restore 与 resumable-idle arm 再从 `DeviceAuthority` 的唯一 post-commit
+236: pending 事实做一个不可失败、无缓存的纯投影：`pending=None` 才能打开 VS SEIE，
+237: `pending=Some(claim)` 必须保持 VS SEIE 关闭。idle 另按 WaitCore deadline 打开 STIE；
+238: pending、没有 Ready target 且没有有限 deadline 时不能进入 STIE-only 的无进展 WFI，
+239: 必须 fail-stop。无 pending、无 deadline 时可以只等待下一次 external progress。未知
+240: interrupt、错误 privilege、错误 hart、错误 HGATP 或未绑定 source 一律 fail closed。
+241: `hvip` 与底层 pending 状态共享位语义，因此 VSTIP/VSEIP 的设置和清除必须分别做
+242: bit-level RMW，禁止整字覆盖或在切换 timer 时顺带丢失 external pending。
+243: 
+244: HS physical ingress 的唯一物理线性点是读取 frozen QEMU PLIC context 的 claim
+245: register。该读取以前必须完成 controller/context/source、live lease、route epoch、
+246: generation owner、pending 容量和注入目标的全部预检；读取以后只能不可失败地 mask
+247: 该 source、记录同一个 physical claim，并设置 VSEIP，或者因不变量破坏而 fail-stop，
+248: 不能返回普通可恢复错误。重复 SEIP 在旧 claim 未完成时不得再次读取 claim register，
+249: 也不得生成第二个 sequence 或第二次 wake。PLIC binding、claim/mask 和 VSEIP 注入属于
+250: HiveBase 私有物理权威，不进入 Native ABI、普通 IPC payload 或 VU 可见 handle。
+251: 
+252: VS external trap 不重新解释 DTB，也不接收 VU 自报 source。它只通过现有 private Device
+253: gateway function 22 读取先前 formal physical ingress 已认证并保存到 claim ledger 的 exact claim，随后由唯一
+254: BootGeneration owner 联合预演 Device WaitSource、read journal、readiness batch、blocked
+255: future wake 与 scheduler publication。在同一不可分 mutation gate 内必须先固化
+256: `claim -> Device pending`，再以 WaitCore exact readiness commit 作为对 VU 可见的线性点；
+257: 其后只能不可失败地提交 wake 和 journal 收尾。同一个 claim
+258: 的 trap/reply-loss 重试只能返回 AlreadyPublished，不能重复提高 readiness sequence。
+259: active VU 的 `interrupt|9` 不是一次 syscall completion：它不推进当前 Thread 的 `sepc`，
+260: 不写 `a0..a3` reply，不把当前 Thread 改成 Waiting，也不强制抢占当前 Running Thread；
+261: 本次 gate 只允许让其它 Thread 变为 Ready，真正切换必须等后续显式 Yield 或既定 scheduler
+262: 决策。只有从 resumable idle 接收 external trap 时，才允许在完成全部预演后选择 canonical
+263: Ready target，并以正式 AddressSpace switch 恢复它。
+264: 
+265: VU 只能凭 exact Device handle 和 WaitOne 返回的同一 sequence 请求
+266: `AcknowledgeInterrupt`。VS 通过 private function 23 完成同一 claim tuple；HiveBase 必须先
+267: 证明设备 interrupt status 已清且原因已知，再提交 PLIC completion，随后才允许重新 enable
+268: source并清除 physical pending；VS kernel 随后在同一个、仍关闭 VS interrupt 的 Ack trap gate 内
+269: 不可失败地清除 Device pending 与 WaitCore readiness，最后才恢复 VU 可观察执行。该顺序允许
+270: HS在尾部记录下一个物理 claim，但新 VSEIP 在本地 Ack 尾完成前不能被 VS 观察。
+271: still-asserted、未知原因、stale sequence、
+272: route/device/generation 漂移或 completion reply 丢失均保留同一 pending/journal 供 exact
+273: 重试或进入 quarantine，不能伪造成功。Device Ack validator、function 22/23、VS external

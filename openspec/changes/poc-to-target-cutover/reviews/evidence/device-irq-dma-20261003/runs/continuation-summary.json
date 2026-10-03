@@ -1,0 +1,251 @@
+{
+  "executed_main_groups": [
+    {
+      "id": "07",
+      "selection_index": 7,
+      "package": "shared",
+      "filter": "device_gateway::tests::",
+      "expected_count": 10,
+      "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+      "argv": [
+        "cargo",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "shared",
+        "--lib",
+        "device_gateway::tests::",
+        "--",
+        "--nocapture",
+        "--test-threads=1"
+      ],
+      "env": {
+        "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/device-irq-dma-root-owned-cargo"
+      },
+      "start_utc": "2026-10-03T06:29:44.645130+00:00",
+      "end_utc": "2026-10-03T06:29:46.669107+00:00",
+      "rc": 0,
+      "stdout_file": "07.stdout",
+      "stderr_file": "07.stderr",
+      "stdout_sha256": "cb97a3ae133a7e93516325ebfc8349f906b02c844a3eb323106c32a40e26370b",
+      "stderr_sha256": "60cef2a04375e6b45c8bb07e25fad4c30179128fc66e671f9cacedddebd00d18",
+      "binary_lines": [
+        "unittests src/lib.rs"
+      ],
+      "running_lines": [
+        "running 10 tests"
+      ],
+      "test_names": [
+        "device_gateway::tests::aperture_grant_is_private_gpa_fact_and_unmap_is_strictly_newer",
+        "device_gateway::tests::dma_control_page_rejects_aliases_hidden_tail_and_phase_drift",
+        "device_gateway::tests::dma_control_page_round_trips_request_and_exact_responses",
+        "device_gateway::tests::dma_grants_bind_resource_generation_and_strict_unpin_operation",
+        "device_gateway::tests::grant_contains_only_physical_and_workspace_resource_facts",
+        "device_gateway::tests::grant_rejects_zero_epochs_and_duplicate_windows",
+        "device_gateway::tests::interrupt_claim_binds_the_exact_private_route_and_reserves_terminal_sequence",
+        "device_gateway::tests::private_gateway_function_numbers_are_append_only_and_exact",
+        "device_gateway::tests::quiesced_grant_rejects_zero_identity_versions_and_preserves_identity",
+        "device_gateway::tests::terminal_release_preserves_the_exact_stopped_tuple"
+      ],
+      "test_lines": [
+        "test device_gateway::tests::aperture_grant_is_private_gpa_fact_and_unmap_is_strictly_newer ... ok",
+        "test device_gateway::tests::dma_control_page_rejects_aliases_hidden_tail_and_phase_drift ... ok",
+        "test device_gateway::tests::dma_control_page_round_trips_request_and_exact_responses ... ok",
+        "test device_gateway::tests::dma_grants_bind_resource_generation_and_strict_unpin_operation ... ok",
+        "test device_gateway::tests::grant_contains_only_physical_and_workspace_resource_facts ... ok",
+        "test device_gateway::tests::grant_rejects_zero_epochs_and_duplicate_windows ... ok",
+        "test device_gateway::tests::interrupt_claim_binds_the_exact_private_route_and_reserves_terminal_sequence ... ok",
+        "test device_gateway::tests::private_gateway_function_numbers_are_append_only_and_exact ... ok",
+        "test device_gateway::tests::quiesced_grant_rejects_zero_identity_versions_and_preserves_identity ... ok",
+        "test device_gateway::tests::terminal_release_preserves_the_exact_stopped_tuple ... ok"
+      ],
+      "result_lines": [
+        "test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 207 filtered out; finished in 0.00s"
+      ],
+      "selected_count": 10,
+      "passed_count": 10,
+      "failed_count": 0,
+      "ignored_count": 0
+    },
+    {
+      "id": "08",
+      "selection_index": 8,
+      "package": "virtio-mmio-core",
+      "filter": "tests::",
+      "expected_count": 3,
+      "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+      "argv": [
+        "cargo",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "virtio-mmio-core",
+        "--lib",
+        "tests::",
+        "--",
+        "--nocapture",
+        "--test-threads=1"
+      ],
+      "env": {
+        "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/device-irq-dma-root-owned-cargo"
+      },
+      "start_utc": "2026-10-03T06:29:46.669779+00:00",
+      "end_utc": "2026-10-03T06:29:46.798481+00:00",
+      "rc": 0,
+      "stdout_file": "08.stdout",
+      "stderr_file": "08.stderr",
+      "stdout_sha256": "e9bce75382c92624a5dc63ca17b60d29677a2c8b9df4d7a4a832e2f159955beb",
+      "stderr_sha256": "7e747f11414fd2a962a4eeeb7f842e5d71e87bfe1748bcc96f43728ce8e7b331",
+      "binary_lines": [
+        "unittests src/lib.rs"
+      ],
+      "running_lines": [
+        "running 3 tests"
+      ],
+      "test_names": [
+        "tests::modern_transport_activates_exact_device_and_queue",
+        "tests::reset_and_interrupt_closure_are_explicit",
+        "tests::wrong_device_feature_or_overlapping_queue_fails_closed"
+      ],
+      "test_lines": [
+        "test tests::modern_transport_activates_exact_device_and_queue ... ok",
+        "test tests::reset_and_interrupt_closure_are_explicit ... ok",
+        "test tests::wrong_device_feature_or_overlapping_queue_fails_closed ... ok"
+      ],
+      "result_lines": [
+        "test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s"
+      ],
+      "selected_count": 3,
+      "passed_count": 3,
+      "failed_count": 0,
+      "ignored_count": 0
+    },
+    {
+      "id": "09",
+      "selection_index": 9,
+      "package": "virtio-block-core",
+      "filter": "tests::",
+      "expected_count": 8,
+      "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+      "argv": [
+        "cargo",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "virtio-block-core",
+        "--lib",
+        "tests::",
+        "--",
+        "--nocapture",
+        "--test-threads=1"
+      ],
+      "env": {
+        "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/device-irq-dma-root-owned-cargo"
+      },
+      "start_utc": "2026-10-03T06:29:46.798896+00:00",
+      "end_utc": "2026-10-03T06:29:46.952206+00:00",
+      "rc": 0,
+      "stdout_file": "09.stdout",
+      "stderr_file": "09.stderr",
+      "stdout_sha256": "59d3d9f4c12d6a14698bde7aed454d62221ec52dd55093169399c9770c487cee",
+      "stderr_sha256": "f01bfcd045e179cba4da33b59f6309568d7e5c3c5776531cb76a57ca7d01b4e7",
+      "binary_lines": [
+        "unittests src/lib.rs"
+      ],
+      "running_lines": [
+        "running 8 tests"
+      ],
+      "test_names": [
+        "tests::completion_validation_requires_exact_used_entry_and_status_shape",
+        "tests::direct_request_plan_emits_exact_read_write_and_flush_chains",
+        "tests::direct_request_plan_rejects_geometry_and_data_ceiling_drift",
+        "tests::interrupt_closure_rejects_unknown_status_bits",
+        "tests::legacy_features_and_unstable_geometry_fail_closed",
+        "tests::modern_activation_negotiates_exact_features_and_geometry",
+        "tests::policy_and_queue_placement_are_checked_without_authority_claims",
+        "tests::rejected_features_queue_and_reset_remain_structured"
+      ],
+      "test_lines": [
+        "test tests::completion_validation_requires_exact_used_entry_and_status_shape ... ok",
+        "test tests::direct_request_plan_emits_exact_read_write_and_flush_chains ... ok",
+        "test tests::direct_request_plan_rejects_geometry_and_data_ceiling_drift ... ok",
+        "test tests::interrupt_closure_rejects_unknown_status_bits ... ok",
+        "test tests::legacy_features_and_unstable_geometry_fail_closed ... ok",
+        "test tests::modern_activation_negotiates_exact_features_and_geometry ... ok",
+        "test tests::policy_and_queue_placement_are_checked_without_authority_claims ... ok",
+        "test tests::rejected_features_queue_and_reset_remain_structured ... ok"
+      ],
+      "result_lines": [
+        "test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s"
+      ],
+      "selected_count": 8,
+      "passed_count": 8,
+      "failed_count": 0,
+      "ignored_count": 0
+    }
+  ],
+  "skipped_groups": [
+    {
+      "selection_index": 4,
+      "target": "hivebase lib",
+      "filter": "device::bootstrap_interrupt_tests::",
+      "declared_count": 11,
+      "status": "skipped after group 03 host architecture compile failure; command not run"
+    },
+    {
+      "selection_index": 5,
+      "target": "hivebase lib",
+      "filter": "device::device_quiesce_tests::",
+      "declared_count": 3,
+      "status": "skipped after group 03 host architecture compile failure; command not run"
+    },
+    {
+      "selection_index": 6,
+      "target": "hivebase lib",
+      "filter": "device_gstage::tests::",
+      "declared_count": 5,
+      "status": "skipped after group 03 host architecture compile failure; command not run"
+    }
+  ],
+  "main_selected": 21,
+  "main_passed": 21,
+  "cross_check_rc": 101,
+  "observation": {
+    "id": "observation-01",
+    "kind": "test_only_observation",
+    "cwd": "/Users/lordcasser/.codex/worktrees/mm-runtime-review/ScriptOS",
+    "argv": [
+      "cargo",
+      "test",
+      "--locked",
+      "--offline",
+      "-p",
+      "sos-kernel",
+      "--lib",
+      "device_gateway::tests::review_observe_dma_binding_key_reuse_at_device_admission",
+      "--",
+      "--exact",
+      "--nocapture",
+      "--test-threads=1"
+    ],
+    "env": {
+      "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/device-irq-dma-observation-owned-cargo"
+    },
+    "start_utc": "2026-10-03T06:29:47.125429+00:00",
+    "end_utc": "2026-10-03T06:29:58.816810+00:00",
+    "rc": 101,
+    "stdout_file": "observation-01.stdout",
+    "stderr_file": "observation-01.stderr",
+    "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "stderr_sha256": "b47011c6db20c4fc7146e15a71b12b37b21a23fc2f92ef45cc23bd6d553d5c78",
+    "running_lines": [],
+    "test_lines": [],
+    "result_lines": [],
+    "selected_count": 0,
+    "passed_count": 0
+  },
+  "post_file": "continuation-post.json"
+}

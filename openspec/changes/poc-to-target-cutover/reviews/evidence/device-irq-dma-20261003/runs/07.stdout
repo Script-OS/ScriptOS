@@ -1,0 +1,15 @@
+
+running 10 tests
+test device_gateway::tests::aperture_grant_is_private_gpa_fact_and_unmap_is_strictly_newer ... ok
+test device_gateway::tests::dma_control_page_rejects_aliases_hidden_tail_and_phase_drift ... ok
+test device_gateway::tests::dma_control_page_round_trips_request_and_exact_responses ... ok
+test device_gateway::tests::dma_grants_bind_resource_generation_and_strict_unpin_operation ... ok
+test device_gateway::tests::grant_contains_only_physical_and_workspace_resource_facts ... ok
+test device_gateway::tests::grant_rejects_zero_epochs_and_duplicate_windows ... ok
+test device_gateway::tests::interrupt_claim_binds_the_exact_private_route_and_reserves_terminal_sequence ... ok
+test device_gateway::tests::private_gateway_function_numbers_are_append_only_and_exact ... ok
+test device_gateway::tests::quiesced_grant_rejects_zero_identity_versions_and_preserves_identity ... ok
+test device_gateway::tests::terminal_release_preserves_the_exact_stopped_tuple ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 207 filtered out; finished in 0.00s
+

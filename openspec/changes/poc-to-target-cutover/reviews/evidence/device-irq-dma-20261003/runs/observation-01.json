@@ -1,0 +1,34 @@
+{
+  "id": "observation-01",
+  "kind": "test_only_observation",
+  "cwd": "/Users/lordcasser/.codex/worktrees/mm-runtime-review/ScriptOS",
+  "argv": [
+    "cargo",
+    "test",
+    "--locked",
+    "--offline",
+    "-p",
+    "sos-kernel",
+    "--lib",
+    "device_gateway::tests::review_observe_dma_binding_key_reuse_at_device_admission",
+    "--",
+    "--exact",
+    "--nocapture",
+    "--test-threads=1"
+  ],
+  "env": {
+    "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/device-irq-dma-observation-owned-cargo"
+  },
+  "start_utc": "2026-10-03T06:29:47.125429+00:00",
+  "end_utc": "2026-10-03T06:29:58.816810+00:00",
+  "rc": 101,
+  "stdout_file": "observation-01.stdout",
+  "stderr_file": "observation-01.stderr",
+  "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "stderr_sha256": "b47011c6db20c4fc7146e15a71b12b37b21a23fc2f92ef45cc23bd6d553d5c78",
+  "running_lines": [],
+  "test_lines": [],
+  "result_lines": [],
+  "selected_count": 0,
+  "passed_count": 0
+}

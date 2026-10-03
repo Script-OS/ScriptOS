@@ -1,0 +1,28 @@
+{
+  "id": "10-cross",
+  "kind": "cross_compile_not_test_execution",
+  "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+  "argv": [
+    "cargo",
+    "check",
+    "--locked",
+    "--offline",
+    "-p",
+    "hivebase",
+    "--lib",
+    "--features",
+    "formal-boot,c4-memory-import",
+    "--target",
+    "riscv64gc-unknown-none-elf"
+  ],
+  "env": {
+    "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/device-irq-dma-root-owned-cargo"
+  },
+  "start_utc": "2026-10-03T06:29:46.952610+00:00",
+  "end_utc": "2026-10-03T06:29:47.125076+00:00",
+  "rc": 101,
+  "stdout_file": "10-cross.stdout",
+  "stderr_file": "10-cross.stderr",
+  "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "stderr_sha256": "5666dfdcb24a5948872a5e00cc5b326a5f45035238b35f353c9edcba6123f675"
+}

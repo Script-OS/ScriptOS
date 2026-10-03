@@ -1,0 +1,161 @@
+   Compiling typenum v1.20.1
+   Compiling cmov v0.5.4
+   Compiling zeroize v1.9.0
+   Compiling cfg-if v1.0.4
+   Compiling libc v0.2.189
+   Compiling find-msvc-tools v0.1.10
+   Compiling const-oid v0.10.2
+   Compiling semver v1.0.28
+   Compiling shlex v2.0.1
+   Compiling arrayref v0.3.9
+   Compiling constant_time_eq v0.4.2
+   Compiling signature v3.0.0
+   Compiling arrayvec v0.7.8
+   Compiling subtle v2.6.1
+   Compiling object v0.36.7
+   Compiling cc v1.4.2
+   Compiling ctutils v0.4.2
+   Compiling der v0.8.1
+   Compiling rustc_version v0.4.1
+   Compiling memchr v2.8.3
+   Compiling virtio-mmio-core v0.1.0 (/Users/lordcasser/.codex/worktrees/mm-runtime-review/ScriptOS/crates/virtio-mmio-core)
+   Compiling security v0.1.0 (/Users/lordcasser/.codex/worktrees/mm-runtime-review/ScriptOS/crates/security)
+   Compiling virtio-block-core v0.1.0 (/Users/lordcasser/.codex/worktrees/mm-runtime-review/ScriptOS/crates/virtio-block-core)
+   Compiling curve25519-dalek v5.0.0
+   Compiling hybrid-array v0.4.14
+   Compiling spki v0.8.0
+   Compiling cpufeatures v0.3.0
+   Compiling pkcs8 v0.11.0
+   Compiling blake3 v1.8.6
+   Compiling ed25519 v3.0.0
+   Compiling crypto-common v0.2.2
+   Compiling block-buffer v0.12.1
+   Compiling digest v0.11.3
+   Compiling sha2 v0.11.0
+   Compiling hmac v0.13.0
+   Compiling ed25519-dalek v3.0.0
+   Compiling entropy-core v0.1.0 (/Users/lordcasser/.codex/worktrees/mm-runtime-review/ScriptOS/crates/entropy-core)
+   Compiling shared v0.1.0 (/Users/lordcasser/.codex/worktrees/mm-runtime-review/ScriptOS/crates/shared)
+   Compiling layout-core v0.1.0 (/Users/lordcasser/.codex/worktrees/mm-runtime-review/ScriptOS/crates/layout-core)
+   Compiling package-native-core v0.1.0 (/Users/lordcasser/.codex/worktrees/mm-runtime-review/ScriptOS/crates/package-native-core)
+   Compiling runtime-native v0.1.0 (/Users/lordcasser/.codex/worktrees/mm-runtime-review/ScriptOS/crates/runtime-native)
+   Compiling scriptos-system-services v0.1.0 (/Users/lordcasser/.codex/worktrees/mm-runtime-review/ScriptOS/crates/system-services)
+   Compiling packaging v0.1.0 (/Users/lordcasser/.codex/worktrees/mm-runtime-review/ScriptOS/crates/packaging)
+warning: method `records` is never used
+   --> crates/system-services/src/package_recovery.rs:202:19
+    |
+ 43 | impl RecoveredJournal {
+    | --------------------- method in this implementation
+...
+202 |     pub(crate) fn records(&self) -> Option<&[[u8; journal::BYTES]]> {
+    |                   ^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `scriptos-system-services` (lib) generated 1 warning
+   Compiling sos-kernel v0.1.0 (/Users/lordcasser/.codex/worktrees/mm-runtime-review/ScriptOS/crates/sos-kernel)
+error: cannot find macro `println` in this scope
+    --> crates/sos-kernel/src/device_gateway.rs:6135:13
+     |
+6135 |             println!("review key={binding_key} admitted distinct attachment={second_attachment:?}");
+     |             ^^^^^^^
+
+warning: unused import: `MAX_HANDLES_PER_PROCESS`
+  --> crates/sos-kernel/src/boot_start.rs:29:56
+   |
+29 |     capability::{HandleTable, ObjectAccess, ObjectRef, MAX_HANDLES_PER_PROCESS},
+   |                                                        ^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused imports: `PreparedBootRootReadyWait`, `REPLY_USE`, and `preflight_device_interrupt_publication`
+  --> crates/sos-kernel/src/production_runtime.rs:35:9
+   |
+35 |         PreparedBootRootReadyWait, PreparedPublishedRootClosure, BOOT_GENERATION_POLICY_SETS,
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+47 |         preflight_device_interrupt_publication, DeviceGenerationOwnerSlot,
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+63 |     reply::{ReplyArena, REPLY_USE},
+   |                         ^^^^^^^^^
+
+warning: unused imports: `AddressSpaceId`, `DEVICE_CONTROL`, `DeviceInterruptDelivery`, `INVOCATION_CANCEL`, `INVOCATION_TAKE_RESULT`, `INVOCATION_WAIT`, `InvocationAuthority`, `PreparedDeviceInterruptPublication`, `ReplyCommit`, and `ReplyRequest`
+   --> crates/sos-kernel/src/production_runtime.rs:144:37
+    |
+144 |         DeviceBinding, DeviceClass, DeviceInterruptDelivery, PreparedDeviceInterruptPublication,
+    |                                     ^^^^^^^^^^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+145 |         DEVICE_CONTROL,
+    |         ^^^^^^^^^^^^^^
+...
+150 |         BulkTerminalDisposition, CallContext, InvocationAuditBinding, InvocationAuthority,
+    |                                                                       ^^^^^^^^^^^^^^^^^^^
+151 |         InvocationReplyBinding, InvocationRequest, INVOCATION_CANCEL, INVOCATION_TAKE_RESULT,
+    |                                                    ^^^^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^^^^^^^^^
+152 |         INVOCATION_TERMINAL, INVOCATION_WAIT,
+    |                              ^^^^^^^^^^^^^^^
+...
+157 |         PreparedReplyAttempt, PreparedTakeResult, ReplyCommit, ReplyRequest,
+    |                                                   ^^^^^^^^^^^  ^^^^^^^^^^^^
+158 |     },
+159 |     lifecycle::{AddressSpaceId, CallerIdentityAccess, MappingRecord, PageShareMode, SealedCaller},
+    |                 ^^^^^^^^^^^^^^
+
+warning: unused imports: `DEVICE_READY_INTERRUPT_PENDING` and `DEVICE_READY_TERMINAL`
+   --> crates/sos-kernel/src/production_runtime.rs:182:5
+    |
+182 |     DEVICE_READY_INTERRUPT_PENDING, DEVICE_READY_MASK, DEVICE_READY_TERMINAL,
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^                     ^^^^^^^^^^^^^^^^^^^^^
+
+warning: variable does not need to be mutable
+     --> crates/sos-kernel/src/formal_runtime.rs:12872:13
+      |
+12872 |         let mut state = unsafe { &mut *publication.state };
+      |             ----^^^^^
+      |             |
+      |             help: remove this `mut`
+      |
+      = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+     --> crates/sos-kernel/src/formal_runtime.rs:12972:13
+      |
+12972 |         let mut state = unsafe { &mut *publication.state };
+      |             ----^^^^^
+      |             |
+      |             help: remove this `mut`
+
+warning: unnecessary `unsafe` block
+     --> crates/sos-kernel/src/formal_runtime.rs:16368:29
+      |
+16368 |             let execution = unsafe {
+      |                             ^^^^^^ unnecessary `unsafe` block
+      |
+      = note: `#[warn(unused_unsafe)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+     --> crates/sos-kernel/src/formal_runtime.rs:16383:17
+      |
+16383 |             let mut publication = fixture.token();
+      |                 ----^^^^^^^^^^^
+      |                 |
+      |                 help: remove this `mut`
+
+warning: variable does not need to be mutable
+     --> crates/sos-kernel/src/lifecycle.rs:27815:14
+      |
+27815 |         let (mut auth, mut fault, _resident, target, _remaining) = d130_two_live_shared_fixture();
+      |              ----^^^^
+      |              |
+      |              help: remove this `mut`
+
+warning: variable does not need to be mutable
+     --> crates/sos-kernel/src/lifecycle.rs:27815:24
+      |
+27815 |         let (mut auth, mut fault, _resident, target, _remaining) = d130_two_live_shared_fixture();
+      |                        ----^^^^^
+      |                        |
+      |                        help: remove this `mut`
+
+warning: `sos-kernel` (lib test) generated 10 warnings
+error: could not compile `sos-kernel` (lib test) due to 1 previous error; 10 warnings emitted

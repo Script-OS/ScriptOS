@@ -1,0 +1,68 @@
+{
+  "id": "07",
+  "selection_index": 7,
+  "package": "shared",
+  "filter": "device_gateway::tests::",
+  "expected_count": 10,
+  "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+  "argv": [
+    "cargo",
+    "test",
+    "--locked",
+    "--offline",
+    "-p",
+    "shared",
+    "--lib",
+    "device_gateway::tests::",
+    "--",
+    "--nocapture",
+    "--test-threads=1"
+  ],
+  "env": {
+    "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/device-irq-dma-root-owned-cargo"
+  },
+  "start_utc": "2026-10-03T06:29:44.645130+00:00",
+  "end_utc": "2026-10-03T06:29:46.669107+00:00",
+  "rc": 0,
+  "stdout_file": "07.stdout",
+  "stderr_file": "07.stderr",
+  "stdout_sha256": "cb97a3ae133a7e93516325ebfc8349f906b02c844a3eb323106c32a40e26370b",
+  "stderr_sha256": "60cef2a04375e6b45c8bb07e25fad4c30179128fc66e671f9cacedddebd00d18",
+  "binary_lines": [
+    "unittests src/lib.rs"
+  ],
+  "running_lines": [
+    "running 10 tests"
+  ],
+  "test_names": [
+    "device_gateway::tests::aperture_grant_is_private_gpa_fact_and_unmap_is_strictly_newer",
+    "device_gateway::tests::dma_control_page_rejects_aliases_hidden_tail_and_phase_drift",
+    "device_gateway::tests::dma_control_page_round_trips_request_and_exact_responses",
+    "device_gateway::tests::dma_grants_bind_resource_generation_and_strict_unpin_operation",
+    "device_gateway::tests::grant_contains_only_physical_and_workspace_resource_facts",
+    "device_gateway::tests::grant_rejects_zero_epochs_and_duplicate_windows",
+    "device_gateway::tests::interrupt_claim_binds_the_exact_private_route_and_reserves_terminal_sequence",
+    "device_gateway::tests::private_gateway_function_numbers_are_append_only_and_exact",
+    "device_gateway::tests::quiesced_grant_rejects_zero_identity_versions_and_preserves_identity",
+    "device_gateway::tests::terminal_release_preserves_the_exact_stopped_tuple"
+  ],
+  "test_lines": [
+    "test device_gateway::tests::aperture_grant_is_private_gpa_fact_and_unmap_is_strictly_newer ... ok",
+    "test device_gateway::tests::dma_control_page_rejects_aliases_hidden_tail_and_phase_drift ... ok",
+    "test device_gateway::tests::dma_control_page_round_trips_request_and_exact_responses ... ok",
+    "test device_gateway::tests::dma_grants_bind_resource_generation_and_strict_unpin_operation ... ok",
+    "test device_gateway::tests::grant_contains_only_physical_and_workspace_resource_facts ... ok",
+    "test device_gateway::tests::grant_rejects_zero_epochs_and_duplicate_windows ... ok",
+    "test device_gateway::tests::interrupt_claim_binds_the_exact_private_route_and_reserves_terminal_sequence ... ok",
+    "test device_gateway::tests::private_gateway_function_numbers_are_append_only_and_exact ... ok",
+    "test device_gateway::tests::quiesced_grant_rejects_zero_identity_versions_and_preserves_identity ... ok",
+    "test device_gateway::tests::terminal_release_preserves_the_exact_stopped_tuple ... ok"
+  ],
+  "result_lines": [
+    "test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 207 filtered out; finished in 0.00s"
+  ],
+  "selected_count": 10,
+  "passed_count": 10,
+  "failed_count": 0,
+  "ignored_count": 0
+}

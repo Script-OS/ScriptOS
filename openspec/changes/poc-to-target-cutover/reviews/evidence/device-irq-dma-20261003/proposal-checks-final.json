@@ -1,0 +1,46 @@
+{
+  "checked_utc": "2026-10-03T06:45:31.743718+00:00",
+  "report": {
+    "path": "openspec/changes/poc-to-target-cutover/reviews/20261003-device-irq-dma.md",
+    "sha256": "b83ede96bc80286bacec7c003aeba9e544aa77e0f18d81d71028c53986b2e6f2",
+    "mtime_ns": 1791009714416963675,
+    "current_D08_row": "| D08 | DMA 的方向/window、one-pin/one-use、no-IOMMU bounce 独立成立 | `device.rs:1617` 及 `:3807` 检查 live pin、nonzero/page-aligned checked window、方向与 exact custodian；NoIommuBounce 只接受 DriverPrivateBounce。既有 wrong-right/direction/window、IOMMU custody、reverse-order tests 通过。pin 是一个 Device use 的 owner，binding key 不能变成授权依据。 |",
+    "current_D17_row": "| D17 | active external 可以使用已选定的事件就绪抢占 | IRQ §2.24.7.1 当前写“也不强制抢占”“只有 idle 才允许…选择”，与 `formal_runtime.rs:4879` 对 MmArmed/MmActive/Pm/Ordinary 的事件尾预检/提交矛盾。同因追加原 scheduler 文档同步项。保留不推进 sepc、不写 syscall reply、不变 Waiting，terminal-only/empty batch 不抢占；前轮28项 scheduler checks 未重跑、不计本轮，当前 handler 仅静态核对。 |",
+    "D08_reference_now_1617": true,
+    "D17_reference_now_4879": true
+  },
+  "cache_cleanup": {
+    "evidence_file": "openspec/changes/poc-to-target-cutover/reviews/evidence/device-irq-dma-20261003/cleanup.json",
+    "recorded_utc": "2026-10-03T06:41:55.113478+00:00",
+    "total_kib_before": 1577204,
+    "paths": [
+      {
+        "path": "/Users/lordcasser/workspace/projects/ScriptOS/target/device-irq-dma-root-owned-cargo",
+        "initially_absent": true,
+        "size_kib_before": 880656,
+        "absent_after": true
+      },
+      {
+        "path": "/Users/lordcasser/workspace/projects/ScriptOS/target/device-irq-dma-observation-owned-cargo",
+        "initially_absent": true,
+        "size_kib_before": 696548,
+        "absent_after": true
+      }
+    ],
+    "current_absence": {
+      "/Users/lordcasser/workspace/projects/ScriptOS/target/device-irq-dma-root-owned-cargo": true,
+      "/Users/lordcasser/workspace/projects/ScriptOS/target/device-irq-dma-observation-owned-cargo": true
+    },
+    "pending_note": "The initial proposal-check JSON recorded cache status from its earlier observation; it was not a claim about current post-cleanup state."
+  },
+  "source_hashes": {
+    "inventory_head": "6625cc724f587197aeebc5c8a54e7fbafb883ac5",
+    "current_head": "6625cc724f587197aeebc5c8a54e7fbafb883ac5",
+    "crates_inputs_checked": 15,
+    "all_crates_inputs_match_inventory": true,
+    "mismatches": [],
+    "plan_hash_note": "plan.md inventory SHA differs because the shared audit/index document changed after inventory capture; it is not one of the 15 crates source inputs."
+  },
+  "tests_or_builds_rerun": false,
+  "documents_modified": false
+}

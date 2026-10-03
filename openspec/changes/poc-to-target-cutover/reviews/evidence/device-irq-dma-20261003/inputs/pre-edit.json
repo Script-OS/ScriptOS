@@ -1,0 +1,341 @@
+{
+  "baseline": "6625cc724f587197aeebc5c8a54e7fbafb883ac5",
+  "foreign_dirty_paths": [
+    "docs/architecture/foundations/authority-and-trust.md",
+    "docs/architecture/index.md",
+    "docs/architecture/kernel/ipc.md",
+    "docs/architecture/lifecycle/boot-and-initialization.md",
+    "docs/architecture/lifecycle/service-startup.md",
+    "docs/architecture/storage/hivebase-layout.md",
+    "docs/architecture/system-model/layer-model.md",
+    "docs/architecture/system-services/identity-and-credentials.md",
+    "docs/architecture/system-services/memory-service.md",
+    "docs/architecture/system-services/process-manager.md",
+    "docs/architecture/workspace/lifecycle.md",
+    "docs/decisions/D125-machine-generation-manifest.md",
+    "docs/decisions/D128-interactive-activation.md",
+    "docs/decisions/D131-startup-audit-collection.md",
+    "docs/decisions/index.md",
+    "docs/roadmap/milestones/m1.md",
+    "openspec/changes/README.md",
+    "openspec/changes/c5-durable-audit-delivery/design.md",
+    "openspec/changes/poc-to-target-cutover/design.md",
+    "openspec/changes/poc-to-target-cutover/plan.md",
+    "openspec/changes/poc-to-target-cutover/proposal.md",
+    "openspec/changes/poc-to-target-cutover/tasks.md"
+  ],
+  "inputs": [
+    {
+      "path": "Cargo.lock",
+      "git_blob": "78f7ab2356cf480aacf07a379c2f57fe2ba50405",
+      "baseline_bytes": 11919,
+      "baseline_sha256": "68234d494905208f67b8c8f71956c02d8651cda2f8d115f70ba720108f734bfe",
+      "observed_working_sha256": "68234d494905208f67b8c8f71956c02d8651cda2f8d115f70ba720108f734bfe",
+      "working_equal_baseline": true
+    },
+    {
+      "path": "crates/boot/verify-formal-abi.sh",
+      "git_blob": "1de3cdfc9ff712e88f6c94a8972d372729f91238",
+      "baseline_bytes": 138513,
+      "baseline_sha256": "f2b9732679ed1afda40373414f453b2f893c6cff1c03d01b2b63e8c73b48ea17",
+      "observed_working_sha256": "f2b9732679ed1afda40373414f453b2f893c6cff1c03d01b2b63e8c73b48ea17",
+      "working_equal_baseline": true
+    },
+    {
+      "path": "crates/hivebase/Cargo.toml",
+      "git_blob": "7ea3e80b983569a93a3fa32aafb0f7dd25570f32",
+      "baseline_bytes": 675,
+      "baseline_sha256": "2534caa26c5034558daf879298dd650e149018737433ef2605757a47734d3319",
+      "observed_working_sha256": "2534caa26c5034558daf879298dd650e149018737433ef2605757a47734d3319",
+      "working_equal_baseline": true
+    },
+    {
+      "path": "crates/hivebase/src/device.rs",
+      "git_blob": "833f911e89c52b35009896fe8f1b451a78dd69e0",
+      "baseline_bytes": 375800,
+      "baseline_sha256": "6661819cc6a37ee1949ce3a8cad850f55d308ba219a5972ce78dc0b225e3e970",
+      "observed_working_sha256": "6661819cc6a37ee1949ce3a8cad850f55d308ba219a5972ce78dc0b225e3e970",
+      "working_equal_baseline": true
+    },
+    {
+      "path": "crates/hivebase/src/device_gstage.rs",
+      "git_blob": "33b166ff366a9ebfffb273948901a9eb84da9e82",
+      "baseline_bytes": 39764,
+      "baseline_sha256": "e43207d259327dc3197ea01edbbb2cd5a6e5f77a2a13551041ba3dbfe2dfe230",
+      "observed_working_sha256": "e43207d259327dc3197ea01edbbb2cd5a6e5f77a2a13551041ba3dbfe2dfe230",
+      "working_equal_baseline": true
+    },
+    {
+      "path": "crates/hivebase/src/lib.rs",
+      "git_blob": "ed3b12f8390078eff4fa9c61ebf08822d914db90",
+      "baseline_bytes": 42080,
+      "baseline_sha256": "11d8909d949a93502dd26bfd0f1ae8290f2f7b2930f42735849487eeeb56cd14",
+      "observed_working_sha256": "11d8909d949a93502dd26bfd0f1ae8290f2f7b2930f42735849487eeeb56cd14",
+      "working_equal_baseline": true
+    },
+    {
+      "path": "crates/shared/Cargo.toml",
+      "git_blob": "c98bc81a40f35efc9996fe9b768429b003f66ce7",
+      "baseline_bytes": 968,
+      "baseline_sha256": "7fbbb73d8f9b555f9b33c559fce096dbb69bd7d52f9e7c61b7e9c96e575bab9d",
+      "observed_working_sha256": "7fbbb73d8f9b555f9b33c559fce096dbb69bd7d52f9e7c61b7e9c96e575bab9d",
+      "working_equal_baseline": true
+    },
+    {
+      "path": "crates/shared/src/device_gateway.rs",
+      "git_blob": "7b134071d3b0e6bba607ba272d2068fcca46c302",
+      "baseline_bytes": 62366,
+      "baseline_sha256": "40ab470f040e9503d977b3afdece7b743b30d97143076c9faed5fdca513c62c6",
+      "observed_working_sha256": "40ab470f040e9503d977b3afdece7b743b30d97143076c9faed5fdca513c62c6",
+      "working_equal_baseline": true
+    },
+    {
+      "path": "crates/shared/src/kernel_abi.rs",
+      "git_blob": "9c997c671e08786c8dcf7f0e1fe12dd5ba8b8649",
+      "baseline_bytes": 192699,
+      "baseline_sha256": "1240a3e513ee5652a8416ccb3089e3e5b55504dd9676c85fedc0e5e94ae9f0de",
+      "observed_working_sha256": "1240a3e513ee5652a8416ccb3089e3e5b55504dd9676c85fedc0e5e94ae9f0de",
+      "working_equal_baseline": true
+    },
+    {
+      "path": "crates/shared/src/lib.rs",
+      "git_blob": "61d56b42c3deaaa45b2224e0aa9d887b4e2afd96",
+      "baseline_bytes": 20495,
+      "baseline_sha256": "2d06edee27cc16e8901666670d0cc9b43dfc75fb6165686b5d36d04e571523f9",
+      "observed_working_sha256": "2d06edee27cc16e8901666670d0cc9b43dfc75fb6165686b5d36d04e571523f9",
+      "working_equal_baseline": true
+    },
+    {
+      "path": "crates/sos-kernel/Cargo.toml",
+      "git_blob": "2e95dce81f126017252fc11e0bea2361f4392d9d",
+      "baseline_bytes": 1657,
+      "baseline_sha256": "e23ad3b0f6c46abd6f4ccfdfad3ecb7614088367477d43d46773030878157813",
+      "observed_working_sha256": "e23ad3b0f6c46abd6f4ccfdfad3ecb7614088367477d43d46773030878157813",
+      "working_equal_baseline": true
+    },
+    {
+      "path": "crates/sos-kernel/src/device.rs",
+      "git_blob": "a8f6ffa013a9470920e41d15fa3c9d15ab2ee565",
+      "baseline_bytes": 276226,
+      "baseline_sha256": "5fdf9e1362c57790ebba141a0bab798b215f2f0838b5e62a6e9636b11e749ff4",
+      "observed_working_sha256": "5fdf9e1362c57790ebba141a0bab798b215f2f0838b5e62a6e9636b11e749ff4",
+      "working_equal_baseline": true
+    },
+    {
+      "path": "crates/sos-kernel/src/device_gateway.rs",
+      "git_blob": "41f1f0fb5e54071f7841c9b9ff21a47775255b78",
+      "baseline_bytes": 299562,
+      "baseline_sha256": "860c38746720fd4d8050b9ac9e7ceb3ca382b5e71f3083601c2b51ebc0a4e0bf",
+      "observed_working_sha256": "860c38746720fd4d8050b9ac9e7ceb3ca382b5e71f3083601c2b51ebc0a4e0bf",
+      "working_equal_baseline": true
+    },
+    {
+      "path": "crates/sos-kernel/src/formal_runtime.rs",
+      "git_blob": "00db9be5c903a1f533f419dd02dbf7bf5fc1e882",
+      "baseline_bytes": 675432,
+      "baseline_sha256": "87e0f85c54d8baaea5242ee486de31ad733c36200da4980e148d684f72d37a65",
+      "observed_working_sha256": "87e0f85c54d8baaea5242ee486de31ad733c36200da4980e148d684f72d37a65",
+      "working_equal_baseline": true
+    },
+    {
+      "path": "crates/sos-kernel/src/lib.rs",
+      "git_blob": "c2dfe1f2f5ed0f65c0ba2ed39ccad5c527ebcb81",
+      "baseline_bytes": 1134,
+      "baseline_sha256": "32cca42af12025c5aded56527ebe9b9b7ee1c5c15d3046995951ff41bc8b9de9",
+      "observed_working_sha256": "32cca42af12025c5aded56527ebe9b9b7ee1c5c15d3046995951ff41bc8b9de9",
+      "working_equal_baseline": true
+    },
+    {
+      "path": "crates/sos-kernel/src/lifecycle.rs",
+      "git_blob": "4803f54dbd524ab8229e0ba30079e890d4a5d811",
+      "baseline_bytes": 1561483,
+      "baseline_sha256": "6ed0760758eb861d07e60d391e2477b568b91b7ed231aaf893a330d82aacdc92",
+      "observed_working_sha256": "6ed0760758eb861d07e60d391e2477b568b91b7ed231aaf893a330d82aacdc92",
+      "working_equal_baseline": true
+    },
+    {
+      "path": "crates/virtio-block-core/Cargo.toml",
+      "git_blob": "55e9ef840f06a06f16d0a2bc322923f5e00be035",
+      "baseline_bytes": 263,
+      "baseline_sha256": "56913eb62c6c2aafe912308e879de747fe921eadcea7b152947853e06eacb341",
+      "observed_working_sha256": "56913eb62c6c2aafe912308e879de747fe921eadcea7b152947853e06eacb341",
+      "working_equal_baseline": true
+    },
+    {
+      "path": "crates/virtio-block-core/src/lib.rs",
+      "git_blob": "703be2705c76d37b9368ee0137e1c54f74c0d5bb",
+      "baseline_bytes": 34581,
+      "baseline_sha256": "00fdced4e8521adb2da77919c1cbd6dea795519b55805efff40461dc7a0c2136",
+      "observed_working_sha256": "00fdced4e8521adb2da77919c1cbd6dea795519b55805efff40461dc7a0c2136",
+      "working_equal_baseline": true
+    },
+    {
+      "path": "crates/virtio-mmio-core/Cargo.toml",
+      "git_blob": "ea4dfdc7e629a07bd3c156c02b035fbfb527346f",
+      "baseline_bytes": 154,
+      "baseline_sha256": "24258bd67736dafde4722f9e00d2600b31c224f5a109946c859ff0c5a093390d",
+      "observed_working_sha256": "24258bd67736dafde4722f9e00d2600b31c224f5a109946c859ff0c5a093390d",
+      "working_equal_baseline": true
+    },
+    {
+      "path": "crates/virtio-mmio-core/src/lib.rs",
+      "git_blob": "2d109318f22146f1f7cac72c40110d3f81b2e9ae",
+      "baseline_bytes": 18691,
+      "baseline_sha256": "6662642d132e223e3e2386558939b5bbea1494ba2e1f823b3eb262d4d29efabd",
+      "observed_working_sha256": "6662642d132e223e3e2386558939b5bbea1494ba2e1f823b3eb262d4d29efabd",
+      "working_equal_baseline": true
+    },
+    {
+      "path": "docs/architecture/index.md",
+      "git_blob": "e55f7e3af449777b95c5e13bd78ca8cfd075db33",
+      "baseline_bytes": 21260,
+      "baseline_sha256": "756b37ce087994fbd07df524687ceb7a84ced9634090b9a8458eda0f06eb8998",
+      "observed_working_sha256": "303d8cfe4690d87e539c8573d1a8898562cb85b75883168714cab40fe2ffcae4",
+      "working_equal_baseline": false
+    },
+    {
+      "path": "docs/architecture/kernel/faults-and-interrupts.md",
+      "git_blob": "51c8718b3535e3b5279361f533423e09cce39199",
+      "baseline_bytes": 38265,
+      "baseline_sha256": "19e09d1a7ddbeb6ed614c9940d70121b4b14c408c44c5e931ff45b86ca23482b",
+      "observed_working_sha256": "19e09d1a7ddbeb6ed614c9940d70121b4b14c408c44c5e931ff45b86ca23482b",
+      "working_equal_baseline": true
+    },
+    {
+      "path": "docs/architecture/security/device-isolation.md",
+      "git_blob": "5484261592ab45d703484e376759d84677be7cc5",
+      "baseline_bytes": 909,
+      "baseline_sha256": "63ed9ab927fe9e020b3c6fe353b13f9dee5a59ef3d9a222239d5601e5588b3b8",
+      "observed_working_sha256": "63ed9ab927fe9e020b3c6fe353b13f9dee5a59ef3d9a222239d5601e5588b3b8",
+      "working_equal_baseline": true
+    },
+    {
+      "path": "docs/architecture/system-services/device-and-resource.md",
+      "git_blob": "d73dba12441227d2e6bfd543d3541b2fc4ca3399",
+      "baseline_bytes": 125804,
+      "baseline_sha256": "7535e59b19fc04cbc0e4fda1c428af7c84f3057b619ce4d25bcd15e83b036cbb",
+      "observed_working_sha256": "7535e59b19fc04cbc0e4fda1c428af7c84f3057b619ce4d25bcd15e83b036cbb",
+      "working_equal_baseline": true
+    },
+    {
+      "path": "docs/decisions/D121-dtb-resource-adaptation.md",
+      "git_blob": "247de58f5ec369f0d4761f4b2c1715101c4c315d",
+      "baseline_bytes": 14737,
+      "baseline_sha256": "82ed85eff5874cbac7dab75085232076048ef9593bf8fbde9483fdf8080d7409",
+      "observed_working_sha256": "82ed85eff5874cbac7dab75085232076048ef9593bf8fbde9483fdf8080d7409",
+      "working_equal_baseline": true
+    },
+    {
+      "path": "docs/decisions/D124-modern-virtio-boot-block.md",
+      "git_blob": "ff0580a793f6b47fd642b919b8646e5d47c9e628",
+      "baseline_bytes": 22267,
+      "baseline_sha256": "c90c6d3d04a51a378647df6407eb028b041e3056b519b7e914ebb52e1b4ff4f2",
+      "observed_working_sha256": "c90c6d3d04a51a378647df6407eb028b041e3056b519b7e914ebb52e1b4ff4f2",
+      "working_equal_baseline": true
+    },
+    {
+      "path": "docs/roadmap/milestones/m1.md",
+      "git_blob": "d12676516ccae7f078a461533d57aeb0844d7d73",
+      "baseline_bytes": 22805,
+      "baseline_sha256": "92f37d32bc9610c63a5c5eb4e49ff1ee141f0ebc6602e1266f7d12b2789ee5f3",
+      "observed_working_sha256": "10ec5230c918799ab9669dd16066b08c32f0a92dc530aab8069b232655412caf",
+      "working_equal_baseline": false
+    },
+    {
+      "path": "openspec/changes/mm-pinned-dma-request-identity/proposal.md",
+      "git_blob": "4d9806ad4932f34ef032e7757b710a14e7b0a488",
+      "baseline_bytes": 2131,
+      "baseline_sha256": "c7edab5945a943ebb1db47df60dc2a530effbe9021b2e1ce62646ab02350d9a9",
+      "observed_working_sha256": "c7edab5945a943ebb1db47df60dc2a530effbe9021b2e1ce62646ab02350d9a9",
+      "working_equal_baseline": true
+    },
+    {
+      "path": "openspec/changes/mm-pinned-dma-request-identity/tasks.md",
+      "git_blob": "826f2ee3f1cfbcf24cedb7735af6e0b6004a3987",
+      "baseline_bytes": 775,
+      "baseline_sha256": "559a9aa5dd949ac0759d42b6f90dbebb9b5b5e887d02ac20d0b8f3b3b4fa41d0",
+      "observed_working_sha256": "559a9aa5dd949ac0759d42b6f90dbebb9b5b5e887d02ac20d0b8f3b3b4fa41d0",
+      "working_equal_baseline": true
+    },
+    {
+      "path": "openspec/changes/poc-to-target-cutover/milestones/closed-world-cutover.md",
+      "git_blob": "843098c0e59a405cf49134db78c81e0c1f6a11be",
+      "baseline_bytes": 23524,
+      "baseline_sha256": "a9701ad19eb071a8691f7e6d32c3da4e10018066b122ea0931065602a2892c8d",
+      "observed_working_sha256": "a9701ad19eb071a8691f7e6d32c3da4e10018066b122ea0931065602a2892c8d",
+      "working_equal_baseline": true
+    },
+    {
+      "path": "openspec/changes/poc-to-target-cutover/plan.md",
+      "git_blob": "455b54f92bc13f7adbeb5758df6852b356d4bbb9",
+      "baseline_bytes": 998742,
+      "baseline_sha256": "f41bc17d91a55e4136526ba10295f9443b357d9ba6d1e663d78919d0738e00ae",
+      "observed_working_sha256": "2865339ff16c59cf4398340770357ad8f7d57ff11fc5f91055a578ed699da2c2",
+      "working_equal_baseline": false
+    },
+    {
+      "path": "openspec/changes/poc-to-target-cutover/tasks.md",
+      "git_blob": "4f99946f6a5a5f7acfba833aefcc0234ef028eb9",
+      "baseline_bytes": 320582,
+      "baseline_sha256": "dfcac6da43b9304e567359896acc1bb3f4153ce96422708b35dada4d5777cb74",
+      "observed_working_sha256": "cb1041225ff1fd893b196d3636415e82439c6d35133f0da9303f0005839628f6",
+      "working_equal_baseline": false
+    },
+    {
+      "path": "openspec/changes/scheduler-readiness-preemption-contract/.openspec.yaml",
+      "git_blob": "779585406af5a2eaab05ddf5cadb3896876b3ceb",
+      "baseline_bytes": 57,
+      "baseline_sha256": "f7d9a80c07e7b3a65f4101a1d6c4eb500c651b87fc7ecda3871c38281cdb4d15",
+      "observed_working_sha256": "f7d9a80c07e7b3a65f4101a1d6c4eb500c651b87fc7ecda3871c38281cdb4d15",
+      "working_equal_baseline": true
+    },
+    {
+      "path": "openspec/changes/scheduler-readiness-preemption-contract/design.md",
+      "git_blob": "da7b56f10f7b102864a270dccf2a1dd0ba036844",
+      "baseline_bytes": 2327,
+      "baseline_sha256": "fa911e8ed106d3469d608fd8ecb79f496fc818c1d09e46a4ac9fa17049cf99b8",
+      "observed_working_sha256": "fa911e8ed106d3469d608fd8ecb79f496fc818c1d09e46a4ac9fa17049cf99b8",
+      "working_equal_baseline": true
+    },
+    {
+      "path": "openspec/changes/scheduler-readiness-preemption-contract/proposal.md",
+      "git_blob": "7309beb27d96ac27e5f5a006b0464da01e09bb4c",
+      "baseline_bytes": 2190,
+      "baseline_sha256": "a734a6fcf051edb313fecfc45bfa7fb9d2f637b5af038b56c8a4a9cfd06c8c64",
+      "observed_working_sha256": "a734a6fcf051edb313fecfc45bfa7fb9d2f637b5af038b56c8a4a9cfd06c8c64",
+      "working_equal_baseline": true
+    },
+    {
+      "path": "openspec/changes/scheduler-readiness-preemption-contract/tasks.md",
+      "git_blob": "93bc4d32ef1a44d4f6262e51b3b3c4bce6750f47",
+      "baseline_bytes": 586,
+      "baseline_sha256": "7bbc3741405b7846c720ec1d641e350dd48738127005a70591b83897c144d164",
+      "observed_working_sha256": "7bbc3741405b7846c720ec1d641e350dd48738127005a70591b83897c144d164",
+      "working_equal_baseline": true
+    },
+    {
+      "path": "openspec/config.yaml",
+      "git_blob": "469688ae0ff0f8ec374a64c0ba63f7fa9f7aab3c",
+      "baseline_bytes": 1752,
+      "baseline_sha256": "91002cd104247c208c046152a28c40560f0ffdee2574f7690e129c70560cb39d",
+      "observed_working_sha256": "91002cd104247c208c046152a28c40560f0ffdee2574f7690e129c70560cb39d",
+      "working_equal_baseline": true
+    },
+    {
+      "path": "openspec/dev/implementation-guidelines.md",
+      "git_blob": "0fbfa0b7fecbb7f2ca0389fa749f4e8b74c1d9a4",
+      "baseline_bytes": 13505,
+      "baseline_sha256": "b157404214ff4bf27bbcbe39030b97d6ba154ce90413a702504e95afd67955b9",
+      "observed_working_sha256": "b157404214ff4bf27bbcbe39030b97d6ba154ce90413a702504e95afd67955b9",
+      "working_equal_baseline": true
+    },
+    {
+      "path": "openspec/project.md",
+      "git_blob": "ab382175a8c0f1b070e85380548c38716639cdc9",
+      "baseline_bytes": 3740,
+      "baseline_sha256": "ac0b102a608d77c5df52959ce6d6e3c3d1d24815a257a504d0d13a75747d2df5",
+      "observed_working_sha256": "ac0b102a608d77c5df52959ce6d6e3c3d1d24815a257a504d0d13a75747d2df5",
+      "working_equal_baseline": true
+    }
+  ]
+}

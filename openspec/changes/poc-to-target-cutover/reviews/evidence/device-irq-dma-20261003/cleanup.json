@@ -1,0 +1,19 @@
+{
+  "utc": "2026-10-03T06:41:55.113478+00:00",
+  "items": [
+    {
+      "path": "/Users/lordcasser/workspace/projects/ScriptOS/target/device-irq-dma-root-owned-cargo",
+      "initially_absent": true,
+      "size_kib_before": 880656,
+      "absent_after": true
+    },
+    {
+      "path": "/Users/lordcasser/workspace/projects/ScriptOS/target/device-irq-dma-observation-owned-cargo",
+      "initially_absent": true,
+      "size_kib_before": 696548,
+      "absent_after": true
+    }
+  ],
+  "total_kib_before": 1577204,
+  "only_exact_owned_paths_removed": true
+}

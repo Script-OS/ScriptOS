@@ -1,0 +1,2163 @@
+{
+  "inventory": "Device, IRQ and DMA implementation/test declaration facts",
+  "as_of": "2026-10-03",
+  "repository": {
+    "path": "/Users/lordcasser/workspace/projects/ScriptOS",
+    "head": "6625cc724f587197aeebc5c8a54e7fbafb883ac5"
+  },
+  "execution": {
+    "cargo_tests_run_by_this_agent": false,
+    "guest_tests_run_by_this_agent": false,
+    "declarations_only": true,
+    "note": "No Cargo or guest tests were run. The list is based on test declarations and does not report execution results."
+  },
+  "atlas": {
+    "workflow": "project(open) on this checkout followed by scoped symbol searches per the seven source files below",
+    "scopes": {
+      "crates/sos-kernel/src/device.rs": {
+        "coverage": "scoped search complete",
+        "queries": [
+          "lease",
+          "begin",
+          "commit",
+          "revoke",
+          "quiesce",
+          "dma",
+          "irq",
+          "mmio",
+          "reset",
+          "used",
+          "wait",
+          "ack",
+          "interrupt",
+          "unmap",
+          "pin",
+          "release",
+          "complete",
+          "completion"
+        ]
+      },
+      "crates/sos-kernel/src/device_gateway.rs": {
+        "coverage": "scoped search complete",
+        "queries": [
+          "lease",
+          "begin",
+          "commit",
+          "revoke",
+          "quiesce",
+          "dma",
+          "irq",
+          "mmio",
+          "reset",
+          "used",
+          "wait",
+          "ack",
+          "interrupt",
+          "unmap",
+          "pin",
+          "release",
+          "complete",
+          "completion"
+        ]
+      },
+      "crates/hivebase/src/device.rs": {
+        "coverage": "scoped search complete",
+        "queries": [
+          "lease",
+          "begin",
+          "commit",
+          "revoke",
+          "quiesce",
+          "dma",
+          "irq",
+          "mmio",
+          "reset",
+          "used",
+          "wait",
+          "ack",
+          "interrupt",
+          "unmap",
+          "pin",
+          "release",
+          "complete",
+          "completion"
+        ]
+      },
+      "crates/hivebase/src/device_gstage.rs": {
+        "coverage": "scoped search complete",
+        "queries": [
+          "lease",
+          "begin",
+          "commit",
+          "revoke",
+          "quiesce",
+          "dma",
+          "irq",
+          "mmio",
+          "reset",
+          "used",
+          "wait",
+          "ack",
+          "interrupt",
+          "unmap",
+          "pin",
+          "release",
+          "complete",
+          "completion"
+        ]
+      },
+      "crates/shared/src/device_gateway.rs": {
+        "coverage": "scoped search complete",
+        "queries": [
+          "lease",
+          "begin",
+          "commit",
+          "revoke",
+          "quiesce",
+          "dma",
+          "irq",
+          "mmio",
+          "reset",
+          "used",
+          "wait",
+          "ack",
+          "interrupt",
+          "unmap",
+          "pin",
+          "release",
+          "complete",
+          "completion"
+        ]
+      },
+      "crates/virtio-mmio-core/src/lib.rs": {
+        "coverage": "scoped search complete",
+        "queries": [
+          "lease",
+          "begin",
+          "commit",
+          "revoke",
+          "quiesce",
+          "dma",
+          "irq",
+          "mmio",
+          "reset",
+          "used",
+          "wait",
+          "ack",
+          "interrupt",
+          "unmap",
+          "pin",
+          "release",
+          "complete",
+          "completion"
+        ]
+      },
+      "crates/virtio-block-core/src/lib.rs": {
+        "coverage": "scoped search complete",
+        "queries": [
+          "lease",
+          "begin",
+          "commit",
+          "revoke",
+          "quiesce",
+          "dma",
+          "irq",
+          "mmio",
+          "reset",
+          "used",
+          "wait",
+          "ack",
+          "interrupt",
+          "unmap",
+          "pin",
+          "release",
+          "complete",
+          "completion"
+        ]
+      }
+    },
+    "limits": "An empty Atlas result applies only to that scoped query/symbol extraction. Physical rg/source checks are authoritative for reported lines; no whole-repository absence is inferred."
+  },
+  "physical_inputs": [
+    {
+      "path": "crates/sos-kernel/src/device.rs",
+      "sha256": "5fdf9e1362c57790ebba141a0bab798b215f2f0838b5e62a6e9636b11e749ff4",
+      "role": "DeviceAuthority, attachment, DMA-pin and interrupt WaitSource/ACK mechanism and tests"
+    },
+    {
+      "path": "crates/sos-kernel/src/device_gateway.rs",
+      "sha256": "860c38746720fd4d8050b9ac9e7ceb3ca382b5e71f3083601c2b51ebc0a4e0bf",
+      "role": "kernel DeviceGenerationOwner transport journals, MMIO/DMA/interrupt/revoke helpers and tests"
+    },
+    {
+      "path": "crates/hivebase/src/device.rs",
+      "sha256": "6661819cc6a37ee1949ce3a8cad850f55d308ba219a5972ce78dc0b225e3e970",
+      "role": "physical lease, MMIO aperture, DMA pin/binding and interrupt route authorities, host backend tests"
+    },
+    {
+      "path": "crates/hivebase/src/device_gstage.rs",
+      "sha256": "e43207d259327dc3197ea01edbbb2cd5a6e5f77a2a13551041ba3dbfe2dfe230",
+      "role": "G-stage mapping/shootdown mechanism and tests"
+    },
+    {
+      "path": "crates/shared/src/device_gateway.rs",
+      "sha256": "40ab470f040e9503d977b3afdece7b743b30d97143076c9faed5fdca513c62c6",
+      "role": "typed device gateway wire identifiers/grants and codec tests"
+    },
+    {
+      "path": "crates/virtio-mmio-core/src/lib.rs",
+      "sha256": "6662642d132e223e3e2386558939b5bbea1494ba2e1f823b3eb262d4d29efabd",
+      "role": "modern VirtIO MMIO reset, activation and interrupt closure helpers/tests"
+    },
+    {
+      "path": "crates/virtio-block-core/src/lib.rs",
+      "sha256": "00fdced4e8521adb2da77919c1cbd6dea795519b55805efff40461dc7a0c2136",
+      "role": "block request, used completion, reset and interrupt closure helpers/tests"
+    },
+    {
+      "path": "crates/sos-kernel/src/lib.rs",
+      "sha256": "32cca42af12025c5aded56527ebe9b9b7ee1c5c15d3046995951ff41bc8b9de9",
+      "role": "confirms device modules are library modules"
+    },
+    {
+      "path": "crates/hivebase/src/lib.rs",
+      "sha256": "11d8909d949a93502dd26bfd0f1ae8290f2f7b2930f42735849487eeeb56cd14",
+      "role": "confirms device modules are private library modules"
+    },
+    {
+      "path": "crates/shared/src/lib.rs",
+      "sha256": "2d06edee27cc16e8901666670d0cc9b43dfc75fb6165686b5d36d04e571523f9",
+      "role": "confirms shared modules including device_gateway and automatic library root"
+    },
+    {
+      "path": "crates/sos-kernel/Cargo.toml",
+      "sha256": "e23ad3b0f6c46abd6f4ccfdfad3ecb7614088367477d43d46773030878157813",
+      "role": "package and target declaration"
+    },
+    {
+      "path": "crates/hivebase/Cargo.toml",
+      "sha256": "2534caa26c5034558daf879298dd650e149018737433ef2605757a47734d3319",
+      "role": "package and target declaration"
+    },
+    {
+      "path": "crates/shared/Cargo.toml",
+      "sha256": "7fbbb73d8f9b555f9b33c559fce096dbb69bd7d52f9e7c61b7e9c96e575bab9d",
+      "role": "package and target declaration"
+    },
+    {
+      "path": "crates/virtio-mmio-core/Cargo.toml",
+      "sha256": "24258bd67736dafde4722f9e00d2600b31c224f5a109946c859ff0c5a093390d",
+      "role": "package and target declaration"
+    },
+    {
+      "path": "crates/virtio-block-core/Cargo.toml",
+      "sha256": "56913eb62c6c2aafe912308e879de747fe921eadcea7b152947853e06eacb341",
+      "role": "package and target declaration"
+    },
+    {
+      "path": "openspec/changes/mm-pinned-dma-request-identity/proposal.md",
+      "sha256": "c7edab5945a943ebb1db47df60dc2a530effbe9021b2e1ce62646ab02350d9a9",
+      "role": "related existing OpenSpec proposal/status"
+    },
+    {
+      "path": "openspec/changes/mm-pinned-dma-request-identity/tasks.md",
+      "sha256": "559a9aa5dd949ac0759d42b6f90dbebb9b5b5e887d02ac20d0b8f3b3b4fa41d0",
+      "role": "related proposal task scope/status"
+    },
+    {
+      "path": "openspec/changes/poc-to-target-cutover/plan.md",
+      "sha256": "6b2861ebaabd7255f6121f1f1e99496510a84ad516ecb6adb08710f27e02169b",
+      "role": "existing active DEV-1 workstream and boundaries"
+    }
+  ],
+  "cargo_targets": {
+    "sos-kernel": {
+      "kind": "auto-discovered lib",
+      "crate_name": "sos_kernel",
+      "root": "crates/sos-kernel/src/lib.rs",
+      "scope": "device::tests and device_gateway::tests"
+    },
+    "hivebase": {
+      "kind": "auto-discovered lib",
+      "crate_name": "hivebase",
+      "root": "crates/hivebase/src/lib.rs",
+      "scope": "device::tests, device::bootstrap_interrupt_tests, device::device_quiesce_tests, device_gstage::tests"
+    },
+    "shared": {
+      "kind": "auto-discovered lib",
+      "crate_name": "shared",
+      "root": "crates/shared/src/lib.rs",
+      "scope": "device_gateway::tests"
+    },
+    "virtio-mmio-core": {
+      "kind": "auto-discovered lib",
+      "crate_name": "virtio_mmio_core",
+      "root": "crates/virtio-mmio-core/src/lib.rs",
+      "scope": "tests"
+    },
+    "virtio-block-core": {
+      "kind": "explicit lib",
+      "crate_name": "virtio_block_core",
+      "root": "crates/virtio-block-core/src/lib.rs",
+      "scope": "tests"
+    }
+  },
+  "related_existing_proposals": [
+    {
+      "path": "openspec/changes/mm-pinned-dma-request-identity/proposal.md",
+      "status_as_written": "PROPOSED, not implemented",
+      "scope": "SystemMemory Pinned DMA request identity acceptance, sequence high-water and replay/recovery coverage; proposal says its concern is distinct from Device Release."
+    },
+    {
+      "path": "openspec/changes/poc-to-target-cutover/plan.md",
+      "section": "DEV-1 DeviceHandle, MMIO/DMA and block data plane (starts at physical line 5118)",
+      "status_as_written": "ACTIVE",
+      "scope": "existing larger Device/MMIO/DMA/interrupt and block data-plane workstream; plan names remaining HiveBase production owner/G-stage/SBI gateway/MM pin transport/interrupt and SYSTEM Endpoint/Buffer production adapter integration."
+    }
+  ],
+  "mechanism_inventory": [
+    {
+      "layer": "shared typed gateway contract",
+      "source": "crates/shared/src/device_gateway.rs",
+      "physical_locations": {
+        "DeviceGatewayFunction": "34",
+        "CommitLease": "36",
+        "BeginRevoke": "40",
+        "PrepareMmio/CommitMmio/UnmapMmio/ReleaseMmio": "45-53",
+        "DMA backing/binding prepare/commit/unpin/unmap/release": "54-63",
+        "ReadInterruptClaim/CompleteInterruptClaim/StopAndReleaseDevice/QuiesceDevice": "64-68",
+        "interrupt claim sequence reserved for WaitSource terminal publication": "730-732"
+      },
+      "classification": "typed wire identities/status/grant codecs; the enum names alone are not a runtime implementation"
+    },
+    {
+      "layer": "kernel Device lease and attachments",
+      "source": "crates/sos-kernel/src/device.rs",
+      "physical_locations": {
+        "DeviceAuthority::begin_interrupt_shutdown": "3055",
+        "DeviceAuthority::arm_interrupt_wait_source": "3000",
+        "DeviceAuthority::interrupt_wait_source": "3028",
+        "DeviceAuthority::preflight_interrupt_ack": "3348",
+        "DeviceAuthority::commit_interrupt_ack": "3404",
+        "DeviceAuthority::prepare_mmio": "3489",
+        "DeviceAuthority::prepare_dma": "3897",
+        "DeviceAuthority::prepare_mmio_unmap_operation": "4114",
+        "DeviceAuthority::prepare_dma_unmap": "4253",
+        "DeviceAuthority::commit_dma_detach": "4406",
+        "DeviceAuthority::begin_device_revoke": "4415",
+        "DeviceAuthority::commit_device_revoke_start": "4490",
+        "DmaPinAuthority::prepare_pin": "1355",
+        "DmaPinAuthority::commit_pin": "1507",
+        "DmaPinAuthority::begin_unpin": "1852",
+        "DmaPinAuthority::release_unpin": "1967"
+      },
+      "classification": "host-testable kernel authority/state machine"
+    },
+    {
+      "layer": "kernel gateway owner and terminal receipts",
+      "source": "crates/sos-kernel/src/device_gateway.rs",
+      "physical_locations": {
+        "DeviceGenerationOwner::read_interrupt_claim": "1074",
+        "dispatch_acknowledge_interrupt": "606",
+        "route_acknowledge_interrupt": "664",
+        "DeviceGenerationOwner::complete_interrupt_claim": "1156",
+        "DeviceGenerationOwner::begin_device_lifecycle_revoke": "1190",
+        "DeviceGenerationOwner::quiesce_device_lifecycle_revoke": "1266",
+        "DeviceGenerationOwner::quiesce": "1324",
+        "commit_quiesced": "1367",
+        "commit_finished": "1422",
+        "acknowledge_device_interrupt": "1496",
+        "unmap_device_dma": "3668",
+        "unmap_device_mmio": "3917"
+      },
+      "classification": "host gateway transport/helper and operation journals; interrupt wait/ack tests exercise scripted transport state"
+    },
+    {
+      "layer": "HiveBase physical owners and hardware abstractions",
+      "source": "crates/hivebase/src/device.rs",
+      "physical_locations": {
+        "MmioApertureAuthority::prepare": "1510",
+        "MmioApertureAuthority::commit": "1616",
+        "MmioApertureAuthority::unmap": "1654",
+        "MmioApertureAuthority::release": "1699",
+        "DmaBackingPinAuthority::prepare": "2025",
+        "DmaBackingPinAuthority::commit": "2119",
+        "DmaBackingPinAuthority::unpin": "2237",
+        "DmaBackingPinAuthority::release_unpinned": "2274",
+        "DmaDeviceBindingAuthority::prepare": "2540",
+        "DmaDeviceBindingAuthority::commit": "2638",
+        "DmaDeviceBindingAuthority::unmap": "2694",
+        "DmaDeviceBindingAuthority::release": "2734",
+        "PhysicalDeviceAuthority::prepare_lease": "3230",
+        "PhysicalDeviceAuthority::commit_lease": "3333",
+        "PhysicalDeviceAuthority::begin_revoke": "3507",
+        "PhysicalDeviceAuthority::complete_interrupt_claim": "3784",
+        "PhysicalDeviceAuthority::quiesce_revoking_device": "3836",
+        "PhysicalDeviceAuthority::stop_and_release_device": "3903"
+      },
+      "classification": "host physical-owner authorities. Interrupt backend tests use mock register access/test backends (for example test-only MockAccess/TestInterruptBackend regions), so these declarations are not guest execution evidence."
+    },
+    {
+      "layer": "G-stage aperture mapping",
+      "source": "crates/hivebase/src/device_gstage.rs",
+      "physical_locations": {
+        "prepare_map": "671",
+        "commit_map": "705",
+        "preflight_unmap": "756",
+        "commit_unmap": "794",
+        "mapping_release_fence": "858"
+      },
+      "classification": "host mapping/shootdown authority mechanism; test module is host-side"
+    },
+    {
+      "layer": "VirtIO MMIO transport helpers",
+      "source": "crates/virtio-mmio-core/src/lib.rs",
+      "physical_locations": {
+        "reset_device": "207",
+        "reset_modern_device": "220",
+        "activate_after_reset": "234",
+        "close_interrupt_path": "342"
+      },
+      "classification": "authority-free transport helper/state tests; caller owns authority and register access"
+    },
+    {
+      "layer": "VirtIO block request/completion helpers",
+      "source": "crates/virtio-block-core/src/lib.rs",
+      "physical_locations": {
+        "validate_completion": "341",
+        "reset_device": "462",
+        "reset_modern_device": "469",
+        "activate_after_reset": "478",
+        "close_interrupt_path": "517"
+      },
+      "classification": "authority-free block plan/completion/reset helper tests; validates used completion facts, not an external guest run"
+    }
+  ],
+  "test_declarations": [
+    {
+      "cargo_target": {
+        "package": "sos-kernel",
+        "target_kind": "lib",
+        "target_name": "sos_kernel",
+        "invocation": "cargo test -p sos-kernel --lib"
+      },
+      "cargo_display_name": "device::tests::boot_device_reservation_keeps_one_object_identity_across_source_closure",
+      "crate_qualified_name": "sos_kernel::device::tests::boot_device_reservation_keeps_one_object_identity_across_source_closure",
+      "source": "crates/sos-kernel/src/device.rs",
+      "fn_line": 5529,
+      "category": "host_device_authority"
+    },
+    {
+      "cargo_target": {
+        "package": "sos-kernel",
+        "target_kind": "lib",
+        "target_name": "sos_kernel",
+        "invocation": "cargo test -p sos-kernel --lib"
+      },
+      "cargo_display_name": "device::tests::unpublished_boot_device_release_advances_object_generation",
+      "crate_qualified_name": "sos_kernel::device::tests::unpublished_boot_device_release_advances_object_generation",
+      "source": "crates/sos-kernel/src/device.rs",
+      "fn_line": 5671,
+      "category": "host_device_authority"
+    },
+    {
+      "cargo_target": {
+        "package": "sos-kernel",
+        "target_kind": "lib",
+        "target_name": "sos_kernel",
+        "invocation": "cargo test -p sos-kernel --lib"
+      },
+      "cargo_display_name": "device::tests::activation_permit_is_exact_one_shot_and_recycles_by_generation",
+      "crate_qualified_name": "sos_kernel::device::tests::activation_permit_is_exact_one_shot_and_recycles_by_generation",
+      "source": "crates/sos-kernel/src/device.rs",
+      "fn_line": 5711,
+      "category": "host_device_authority"
+    },
+    {
+      "cargo_target": {
+        "package": "sos-kernel",
+        "target_kind": "lib",
+        "target_name": "sos_kernel",
+        "invocation": "cargo test -p sos-kernel --lib"
+      },
+      "cargo_display_name": "device::tests::activation_permit_rejects_unknown_rights_and_transferable_device_grants",
+      "crate_qualified_name": "sos_kernel::device::tests::activation_permit_rejects_unknown_rights_and_transferable_device_grants",
+      "source": "crates/sos-kernel/src/device.rs",
+      "fn_line": 5784,
+      "category": "host_device_authority"
+    },
+    {
+      "cargo_target": {
+        "package": "sos-kernel",
+        "target_kind": "lib",
+        "target_name": "sos_kernel",
+        "invocation": "cargo test -p sos-kernel --lib"
+      },
+      "cargo_display_name": "device::tests::device_gateway_operation_namespace_never_wraps",
+      "crate_qualified_name": "sos_kernel::device::tests::device_gateway_operation_namespace_never_wraps",
+      "source": "crates/sos-kernel/src/device.rs",
+      "fn_line": 5842,
+      "category": "host_device_authority"
+    },
+    {
+      "cargo_target": {
+        "package": "sos-kernel",
+        "target_kind": "lib",
+        "target_name": "sos_kernel",
+        "invocation": "cargo test -p sos-kernel --lib"
+      },
+      "cargo_display_name": "device::tests::dma_pin_resume_identity_binds_security_class",
+      "crate_qualified_name": "sos_kernel::device::tests::dma_pin_resume_identity_binds_security_class",
+      "source": "crates/sos-kernel/src/device.rs",
+      "fn_line": 5968,
+      "category": "host_device_authority"
+    },
+    {
+      "cargo_target": {
+        "package": "sos-kernel",
+        "target_kind": "lib",
+        "target_name": "sos_kernel",
+        "invocation": "cargo test -p sos-kernel --lib"
+      },
+      "cargo_display_name": "device::tests::mmio_requires_exact_driver_as_window_and_commit_receipt",
+      "crate_qualified_name": "sos_kernel::device::tests::mmio_requires_exact_driver_as_window_and_commit_receipt",
+      "source": "crates/sos-kernel/src/device.rs",
+      "fn_line": 6396,
+      "category": "host_device_authority"
+    },
+    {
+      "cargo_target": {
+        "package": "sos-kernel",
+        "target_kind": "lib",
+        "target_name": "sos_kernel",
+        "invocation": "cargo test -p sos-kernel --lib"
+      },
+      "cargo_display_name": "device::tests::cross_driver_and_window_escape_are_denied_without_reservation",
+      "crate_qualified_name": "sos_kernel::device::tests::cross_driver_and_window_escape_are_denied_without_reservation",
+      "source": "crates/sos-kernel/src/device.rs",
+      "fn_line": 6440,
+      "category": "host_device_authority"
+    },
+    {
+      "cargo_target": {
+        "package": "sos-kernel",
+        "target_kind": "lib",
+        "target_name": "sos_kernel",
+        "invocation": "cargo test -p sos-kernel --lib"
+      },
+      "cargo_display_name": "device::tests::no_iommu_accepts_only_driver_private_bounce",
+      "crate_qualified_name": "sos_kernel::device::tests::no_iommu_accepts_only_driver_private_bounce",
+      "source": "crates/sos-kernel/src/device.rs",
+      "fn_line": 6464,
+      "category": "host_device_authority"
+    },
+    {
+      "cargo_target": {
+        "package": "sos-kernel",
+        "target_kind": "lib",
+        "target_name": "sos_kernel",
+        "invocation": "cargo test -p sos-kernel --lib"
+      },
+      "cargo_display_name": "device::tests::iommu_still_requires_exact_custodian_and_range",
+      "crate_qualified_name": "sos_kernel::device::tests::iommu_still_requires_exact_custodian_and_range",
+      "source": "crates/sos-kernel/src/device.rs",
+      "fn_line": 6491,
+      "category": "host_device_authority"
+    },
+    {
+      "cargo_target": {
+        "package": "sos-kernel",
+        "target_kind": "lib",
+        "target_name": "sos_kernel",
+        "invocation": "cargo test -p sos-kernel --lib"
+      },
+      "cargo_display_name": "device::tests::dma_pin_is_live_resolved_single_device_and_reverse_ordered",
+      "crate_qualified_name": "sos_kernel::device::tests::dma_pin_is_live_resolved_single_device_and_reverse_ordered",
+      "source": "crates/sos-kernel/src/device.rs",
+      "fn_line": 6518,
+      "category": "host_device_authority"
+    },
+    {
+      "cargo_target": {
+        "package": "sos-kernel",
+        "target_kind": "lib",
+        "target_name": "sos_kernel",
+        "invocation": "cargo test -p sos-kernel --lib"
+      },
+      "cargo_display_name": "device::tests::uncertain_dma_backing_commit_retains_exact_pin_operation_and_resumes",
+      "crate_qualified_name": "sos_kernel::device::tests::uncertain_dma_backing_commit_retains_exact_pin_operation_and_resumes",
+      "source": "crates/sos-kernel/src/device.rs",
+      "fn_line": 6888,
+      "category": "host_device_authority"
+    },
+    {
+      "cargo_target": {
+        "package": "sos-kernel",
+        "target_kind": "lib",
+        "target_name": "sos_kernel",
+        "invocation": "cargo test -p sos-kernel --lib"
+      },
+      "cargo_display_name": "device::tests::dma_window_publication_reserves_capacity_and_recovers_exact_object",
+      "crate_qualified_name": "sos_kernel::device::tests::dma_window_publication_reserves_capacity_and_recovers_exact_object",
+      "source": "crates/sos-kernel/src/device.rs",
+      "fn_line": 6943,
+      "category": "host_device_authority"
+    },
+    {
+      "cargo_target": {
+        "package": "sos-kernel",
+        "target_kind": "lib",
+        "target_name": "sos_kernel",
+        "invocation": "cargo test -p sos-kernel --lib"
+      },
+      "cargo_display_name": "device::tests::terminal_dma_pin_abort_releases_unpublished_buffer_capacity",
+      "crate_qualified_name": "sos_kernel::device::tests::terminal_dma_pin_abort_releases_unpublished_buffer_capacity",
+      "source": "crates/sos-kernel/src/device.rs",
+      "fn_line": 7041,
+      "category": "host_device_authority"
+    },
+    {
+      "cargo_target": {
+        "package": "sos-kernel",
+        "target_kind": "lib",
+        "target_name": "sos_kernel",
+        "invocation": "cargo test -p sos-kernel --lib"
+      },
+      "cargo_display_name": "device::tests::malformed_dma_backing_grant_retains_journal_until_exact_terminal_abort",
+      "crate_qualified_name": "sos_kernel::device::tests::malformed_dma_backing_grant_retains_journal_until_exact_terminal_abort",
+      "source": "crates/sos-kernel/src/device.rs",
+      "fn_line": 7077,
+      "category": "host_device_authority"
+    },
+    {
+      "cargo_target": {
+        "package": "sos-kernel",
+        "target_kind": "lib",
+        "target_name": "sos_kernel",
+        "invocation": "cargo test -p sos-kernel --lib"
+      },
+      "cargo_display_name": "device::tests::aborted_dma_pin_releases_all_resident_reservations_and_advances_generation",
+      "crate_qualified_name": "sos_kernel::device::tests::aborted_dma_pin_releases_all_resident_reservations_and_advances_generation",
+      "source": "crates/sos-kernel/src/device.rs",
+      "fn_line": 7140,
+      "category": "host_device_authority"
+    },
+    {
+      "cargo_target": {
+        "package": "sos-kernel",
+        "target_kind": "lib",
+        "target_name": "sos_kernel",
+        "invocation": "cargo test -p sos-kernel --lib"
+      },
+      "cargo_display_name": "device::tests::revoke_blocks_new_work_and_requires_stop_plus_all_detaches",
+      "crate_qualified_name": "sos_kernel::device::tests::revoke_blocks_new_work_and_requires_stop_plus_all_detaches",
+      "source": "crates/sos-kernel/src/device.rs",
+      "fn_line": 7179,
+      "category": "host_device_authority"
+    },
+    {
+      "cargo_target": {
+        "package": "sos-kernel",
+        "target_kind": "lib",
+        "target_name": "sos_kernel",
+        "invocation": "cargo test -p sos-kernel --lib"
+      },
+      "cargo_display_name": "device::tests::revoke_preserves_prepared_owner_and_mints_distinct_operations_per_device",
+      "crate_qualified_name": "sos_kernel::device::tests::revoke_preserves_prepared_owner_and_mints_distinct_operations_per_device",
+      "source": "crates/sos-kernel/src/device.rs",
+      "fn_line": 7243,
+      "category": "host_device_authority"
+    },
+    {
+      "cargo_target": {
+        "package": "sos-kernel",
+        "target_kind": "lib",
+        "target_name": "sos_kernel",
+        "invocation": "cargo test -p sos-kernel --lib"
+      },
+      "cargo_display_name": "device::tests::aborted_attachment_generation_cannot_be_replayed",
+      "crate_qualified_name": "sos_kernel::device::tests::aborted_attachment_generation_cannot_be_replayed",
+      "source": "crates/sos-kernel/src/device.rs",
+      "fn_line": 7290,
+      "category": "host_device_authority"
+    },
+    {
+      "cargo_target": {
+        "package": "sos-kernel",
+        "target_kind": "lib",
+        "target_name": "sos_kernel",
+        "invocation": "cargo test -p sos-kernel --lib"
+      },
+      "cargo_display_name": "device::tests::revoked_object_recycles_only_after_last_handle_reference",
+      "crate_qualified_name": "sos_kernel::device::tests::revoked_object_recycles_only_after_last_handle_reference",
+      "source": "crates/sos-kernel/src/device.rs",
+      "fn_line": 7329,
+      "category": "host_device_authority"
+    },
+    {
+      "cargo_target": {
+        "package": "sos-kernel",
+        "target_kind": "lib",
+        "target_name": "sos_kernel",
+        "invocation": "cargo test -p sos-kernel --lib"
+      },
+      "cargo_display_name": "device::tests::early_last_close_cannot_recycle_before_reclaim_receipt_is_consumed",
+      "crate_qualified_name": "sos_kernel::device::tests::early_last_close_cannot_recycle_before_reclaim_receipt_is_consumed",
+      "source": "crates/sos-kernel/src/device.rs",
+      "fn_line": 7363,
+      "category": "host_device_authority"
+    },
+    {
+      "cargo_target": {
+        "package": "sos-kernel",
+        "target_kind": "lib",
+        "target_name": "sos_kernel",
+        "invocation": "cargo test -p sos-kernel --lib"
+      },
+      "cargo_display_name": "device_gateway::tests::device_generation_owner_slot_arms_then_commits_once",
+      "crate_qualified_name": "sos_kernel::device_gateway::tests::device_generation_owner_slot_arms_then_commits_once",
+      "source": "crates/sos-kernel/src/device_gateway.rs",
+      "fn_line": 4215,
+      "category": "host_device_gateway"
+    },
+    {
+      "cargo_target": {
+        "package": "sos-kernel",
+        "target_kind": "lib",
+        "target_name": "sos_kernel",
+        "invocation": "cargo test -p sos-kernel --lib"
+      },
+      "cargo_display_name": "device_gateway::tests::device_generation_owner_rejects_cross_generation_dma_before_effects",
+      "crate_qualified_name": "sos_kernel::device_gateway::tests::device_generation_owner_rejects_cross_generation_dma_before_effects",
+      "source": "crates/sos-kernel/src/device_gateway.rs",
+      "fn_line": 4246,
+      "category": "host_device_gateway"
+    },
+    {
+      "cargo_target": {
+        "package": "sos-kernel",
+        "target_kind": "lib",
+        "target_name": "sos_kernel",
+        "invocation": "cargo test -p sos-kernel --lib"
+      },
+      "cargo_display_name": "device_gateway::tests::private_mmio_wire_preserves_exact_prepare_commit_unmap_release_identity",
+      "crate_qualified_name": "sos_kernel::device_gateway::tests::private_mmio_wire_preserves_exact_prepare_commit_unmap_release_identity",
+      "source": "crates/sos-kernel/src/device_gateway.rs",
+      "fn_line": 4873,
+      "category": "host_device_gateway"
+    },
+    {
+      "cargo_target": {
+        "package": "sos-kernel",
+        "target_kind": "lib",
+        "target_name": "sos_kernel",
+        "invocation": "cargo test -p sos-kernel --lib"
+      },
+      "cargo_display_name": "device_gateway::tests::malformed_committed_mmio_grant_quarantines_the_transport_generation",
+      "crate_qualified_name": "sos_kernel::device_gateway::tests::malformed_committed_mmio_grant_quarantines_the_transport_generation",
+      "source": "crates/sos-kernel/src/device_gateway.rs",
+      "fn_line": 4903,
+      "category": "host_device_gateway"
+    },
+    {
+      "cargo_target": {
+        "package": "sos-kernel",
+        "target_kind": "lib",
+        "target_name": "sos_kernel",
+        "invocation": "cargo test -p sos-kernel --lib"
+      },
+      "cargo_display_name": "device_gateway::tests::unknown_committed_mmio_status_quarantines_instead_of_becoming_descriptor_error",
+      "crate_qualified_name": "sos_kernel::device_gateway::tests::unknown_committed_mmio_status_quarantines_instead_of_becoming_descriptor_error",
+      "source": "crates/sos-kernel/src/device_gateway.rs",
+      "fn_line": 4926,
+      "category": "host_device_gateway"
+    },
+    {
+      "cargo_target": {
+        "package": "sos-kernel",
+        "target_kind": "lib",
+        "target_name": "sos_kernel",
+        "invocation": "cargo test -p sos-kernel --lib"
+      },
+      "cargo_display_name": "device_gateway::tests::exact_terminal_mmio_abort_is_not_confused_with_transport_failure",
+      "crate_qualified_name": "sos_kernel::device_gateway::tests::exact_terminal_mmio_abort_is_not_confused_with_transport_failure",
+      "source": "crates/sos-kernel/src/device_gateway.rs",
+      "fn_line": 4948,
+      "category": "host_device_gateway"
+    },
+    {
+      "cargo_target": {
+        "package": "sos-kernel",
+        "target_kind": "lib",
+        "target_name": "sos_kernel",
+        "invocation": "cargo test -p sos-kernel --lib"
+      },
+      "cargo_display_name": "device_gateway::tests::resource_resolution_echoes_the_exact_machine_digest",
+      "crate_qualified_name": "sos_kernel::device_gateway::tests::resource_resolution_echoes_the_exact_machine_digest",
+      "source": "crates/sos-kernel/src/device_gateway.rs",
+      "fn_line": 5013,
+      "category": "host_device_gateway"
+    },
+    {
+      "cargo_target": {
+        "package": "sos-kernel",
+        "target_kind": "lib",
+        "target_name": "sos_kernel",
+        "invocation": "cargo test -p sos-kernel --lib"
+      },
+      "cargo_display_name": "device_gateway::tests::resolved_acquire_rejects_and_aborts_resource_fact_drift",
+      "crate_qualified_name": "sos_kernel::device_gateway::tests::resolved_acquire_rejects_and_aborts_resource_fact_drift",
+      "source": "crates/sos-kernel/src/device_gateway.rs",
+      "fn_line": 5035,
+      "category": "host_device_gateway"
+    },
+    {
+      "cargo_target": {
+        "package": "sos-kernel",
+        "target_kind": "lib",
+        "target_name": "sos_kernel",
+        "invocation": "cargo test -p sos-kernel --lib"
+      },
+      "cargo_display_name": "device_gateway::tests::boot_activation_reuses_the_stable_device_and_reconciles_the_same_operation",
+      "crate_qualified_name": "sos_kernel::device_gateway::tests::boot_activation_reuses_the_stable_device_and_reconciles_the_same_operation",
+      "source": "crates/sos-kernel/src/device_gateway.rs",
+      "fn_line": 5068,
+      "category": "host_device_gateway"
+    },
+    {
+      "cargo_target": {
+        "package": "sos-kernel",
+        "target_kind": "lib",
+        "target_name": "sos_kernel",
+        "invocation": "cargo test -p sos-kernel --lib"
+      },
+      "cargo_display_name": "device_gateway::tests::acquire_reconstructs_exact_grant_without_exposing_platform_address",
+      "crate_qualified_name": "sos_kernel::device_gateway::tests::acquire_reconstructs_exact_grant_without_exposing_platform_address",
+      "source": "crates/sos-kernel/src/device_gateway.rs",
+      "fn_line": 5126,
+      "category": "host_device_gateway"
+    },
+    {
+      "cargo_target": {
+        "package": "sos-kernel",
+        "target_kind": "lib",
+        "target_name": "sos_kernel",
+        "invocation": "cargo test -p sos-kernel --lib"
+      },
+      "cargo_display_name": "device_gateway::tests::ambiguous_commit_is_reconciled_by_reading_live_lease",
+      "crate_qualified_name": "sos_kernel::device_gateway::tests::ambiguous_commit_is_reconciled_by_reading_live_lease",
+      "source": "crates/sos-kernel/src/device_gateway.rs",
+      "fn_line": 5140,
+      "category": "host_device_gateway"
+    },
+    {
+      "cargo_target": {
+        "package": "sos-kernel",
+        "target_kind": "lib",
+        "target_name": "sos_kernel",
+        "invocation": "cargo test -p sos-kernel --lib"
+      },
+      "cargo_display_name": "device_gateway::tests::malformed_post_commit_grant_cancels_the_exact_activation_lease",
+      "crate_qualified_name": "sos_kernel::device_gateway::tests::malformed_post_commit_grant_cancels_the_exact_activation_lease",
+      "source": "crates/sos-kernel/src/device_gateway.rs",
+      "fn_line": 5150,
+      "category": "host_device_gateway"
+    },
+    {
+      "cargo_target": {
+        "package": "sos-kernel",
+        "target_kind": "lib",
+        "target_name": "sos_kernel",
+        "invocation": "cargo test -p sos-kernel --lib"
+      },
+      "cargo_display_name": "device_gateway::tests::failed_activation_rollback_allows_only_same_operation_reconciliation",
+      "crate_qualified_name": "sos_kernel::device_gateway::tests::failed_activation_rollback_allows_only_same_operation_reconciliation",
+      "source": "crates/sos-kernel/src/device_gateway.rs",
+      "fn_line": 5163,
+      "category": "host_device_gateway"
+    },
+    {
+      "cargo_target": {
+        "package": "sos-kernel",
+        "target_kind": "lib",
+        "target_name": "sos_kernel",
+        "invocation": "cargo test -p sos-kernel --lib"
+      },
+      "cargo_display_name": "device_gateway::tests::malformed_header_never_becomes_a_grant",
+      "crate_qualified_name": "sos_kernel::device_gateway::tests::malformed_header_never_becomes_a_grant",
+      "source": "crates/sos-kernel/src/device_gateway.rs",
+      "fn_line": 5192,
+      "category": "host_device_gateway"
+    },
+    {
+      "cargo_target": {
+        "package": "sos-kernel",
+        "target_kind": "lib",
+        "target_name": "sos_kernel",
+        "invocation": "cargo test -p sos-kernel --lib"
+      },
+      "cargo_display_name": "device_gateway::tests::reclaim_custodian_dma_pin_is_guarded_and_retries_backing_release",
+      "crate_qualified_name": "sos_kernel::device_gateway::tests::reclaim_custodian_dma_pin_is_guarded_and_retries_backing_release",
+      "source": "crates/sos-kernel/src/device_gateway.rs",
+      "fn_line": 5370,
+      "category": "host_device_gateway"
+    },
+    {
+      "cargo_target": {
+        "package": "sos-kernel",
+        "target_kind": "lib",
+        "target_name": "sos_kernel",
+        "invocation": "cargo test -p sos-kernel --lib"
+      },
+      "cargo_display_name": "device_gateway::tests::native_block_namespace_survives_boot_publication_and_enforces_call_shape",
+      "crate_qualified_name": "sos_kernel::device_gateway::tests::native_block_namespace_survives_boot_publication_and_enforces_call_shape",
+      "source": "crates/sos-kernel/src/device_gateway.rs",
+      "fn_line": 5587,
+      "category": "host_device_gateway"
+    },
+    {
+      "cargo_target": {
+        "package": "sos-kernel",
+        "target_kind": "lib",
+        "target_name": "sos_kernel",
+        "invocation": "cargo test -p sos-kernel --lib"
+      },
+      "cargo_display_name": "device_gateway::tests::native_generation_owner_binds_exact_mm_dma_window_and_returns_structured_result",
+      "crate_qualified_name": "sos_kernel::device_gateway::tests::native_generation_owner_binds_exact_mm_dma_window_and_returns_structured_result",
+      "source": "crates/sos-kernel/src/device_gateway.rs",
+      "fn_line": 5659,
+      "category": "host_device_gateway"
+    },
+    {
+      "cargo_target": {
+        "package": "sos-kernel",
+        "target_kind": "lib",
+        "target_name": "sos_kernel",
+        "invocation": "cargo test -p sos-kernel --lib"
+      },
+      "cargo_display_name": "device_gateway::tests::native_generation_owner_bind_dma_rejects_shape_object_rights_and_direction_without_effects",
+      "crate_qualified_name": "sos_kernel::device_gateway::tests::native_generation_owner_bind_dma_rejects_shape_object_rights_and_direction_without_effects",
+      "source": "crates/sos-kernel/src/device_gateway.rs",
+      "fn_line": 6109,
+      "category": "host_device_gateway"
+    },
+    {
+      "cargo_target": {
+        "package": "sos-kernel",
+        "target_kind": "lib",
+        "target_name": "sos_kernel",
+        "invocation": "cargo test -p sos-kernel --lib"
+      },
+      "cargo_display_name": "device_gateway::tests::native_generation_owner_bind_dma_rejects_stale_generation_and_noncanonical_profile_without_effects",
+      "crate_qualified_name": "sos_kernel::device_gateway::tests::native_generation_owner_bind_dma_rejects_stale_generation_and_noncanonical_profile_without_effects",
+      "source": "crates/sos-kernel/src/device_gateway.rs",
+      "fn_line": 6246,
+      "category": "host_device_gateway"
+    },
+    {
+      "cargo_target": {
+        "package": "sos-kernel",
+        "target_kind": "lib",
+        "target_name": "sos_kernel",
+        "invocation": "cargo test -p sos-kernel --lib"
+      },
+      "cargo_display_name": "device_gateway::tests::interrupt_claim_wait_and_ack_share_one_recoverable_sequence",
+      "crate_qualified_name": "sos_kernel::device_gateway::tests::interrupt_claim_wait_and_ack_share_one_recoverable_sequence",
+      "source": "crates/sos-kernel/src/device_gateway.rs",
+      "fn_line": 6340,
+      "category": "host_device_gateway"
+    },
+    {
+      "cargo_target": {
+        "package": "sos-kernel",
+        "target_kind": "lib",
+        "target_name": "sos_kernel",
+        "invocation": "cargo test -p sos-kernel --lib"
+      },
+      "cargo_display_name": "device_gateway::tests::interrupt_completion_blocks_next_claim_until_local_ack_tail_finishes",
+      "crate_qualified_name": "sos_kernel::device_gateway::tests::interrupt_completion_blocks_next_claim_until_local_ack_tail_finishes",
+      "source": "crates/sos-kernel/src/device_gateway.rs",
+      "fn_line": 6668,
+      "category": "host_device_gateway"
+    },
+    {
+      "cargo_target": {
+        "package": "sos-kernel",
+        "target_kind": "lib",
+        "target_name": "sos_kernel",
+        "invocation": "cargo test -p sos-kernel --lib"
+      },
+      "cargo_display_name": "device_gateway::tests::lifecycle_quiesce_persists_fact_and_retries_without_transport",
+      "crate_qualified_name": "sos_kernel::device_gateway::tests::lifecycle_quiesce_persists_fact_and_retries_without_transport",
+      "source": "crates/sos-kernel/src/device_gateway.rs",
+      "fn_line": 6908,
+      "category": "host_device_gateway"
+    },
+    {
+      "cargo_target": {
+        "package": "sos-kernel",
+        "target_kind": "lib",
+        "target_name": "sos_kernel",
+        "invocation": "cargo test -p sos-kernel --lib"
+      },
+      "cargo_display_name": "device_gateway::tests::lifecycle_quiesce_bad_response_keeps_stop_journal",
+      "crate_qualified_name": "sos_kernel::device_gateway::tests::lifecycle_quiesce_bad_response_keeps_stop_journal",
+      "source": "crates/sos-kernel/src/device_gateway.rs",
+      "fn_line": 7015,
+      "category": "host_device_gateway"
+    },
+    {
+      "cargo_target": {
+        "package": "sos-kernel",
+        "target_kind": "lib",
+        "target_name": "sos_kernel",
+        "invocation": "cargo test -p sos-kernel --lib"
+      },
+      "cargo_display_name": "device_gateway::tests::revoke_operation_exhaustion_precedes_terminal_publication",
+      "crate_qualified_name": "sos_kernel::device_gateway::tests::revoke_operation_exhaustion_precedes_terminal_publication",
+      "source": "crates/sos-kernel/src/device_gateway.rs",
+      "fn_line": 7059,
+      "category": "host_device_gateway"
+    },
+    {
+      "cargo_target": {
+        "package": "sos-kernel",
+        "target_kind": "lib",
+        "target_name": "sos_kernel",
+        "invocation": "cargo test -p sos-kernel --lib"
+      },
+      "cargo_display_name": "device_gateway::tests::revoke_composite_reuses_one_per_device_operation_across_ambiguous_replies",
+      "crate_qualified_name": "sos_kernel::device_gateway::tests::revoke_composite_reuses_one_per_device_operation_across_ambiguous_replies",
+      "source": "crates/sos-kernel/src/device_gateway.rs",
+      "fn_line": 7092,
+      "category": "host_device_gateway"
+    },
+    {
+      "cargo_target": {
+        "package": "sos-kernel",
+        "target_kind": "lib",
+        "target_name": "sos_kernel",
+        "invocation": "cargo test -p sos-kernel --lib"
+      },
+      "cargo_display_name": "device_gateway::tests::four_authority_mmio_map_and_retryable_reverse_order_close_exactly",
+      "crate_qualified_name": "sos_kernel::device_gateway::tests::four_authority_mmio_map_and_retryable_reverse_order_close_exactly",
+      "source": "crates/sos-kernel/src/device_gateway.rs",
+      "fn_line": 7321,
+      "category": "host_device_gateway"
+    },
+    {
+      "cargo_target": {
+        "package": "sos-kernel",
+        "target_kind": "lib",
+        "target_name": "sos_kernel",
+        "invocation": "cargo test -p sos-kernel --lib"
+      },
+      "cargo_display_name": "device_gateway::tests::native_generation_owner_maps_and_unmaps_each_mapping_key_exactly_once",
+      "crate_qualified_name": "sos_kernel::device_gateway::tests::native_generation_owner_maps_and_unmaps_each_mapping_key_exactly_once",
+      "source": "crates/sos-kernel/src/device_gateway.rs",
+      "fn_line": 7377,
+      "category": "host_device_gateway"
+    },
+    {
+      "cargo_target": {
+        "package": "sos-kernel",
+        "target_kind": "lib",
+        "target_name": "sos_kernel",
+        "invocation": "cargo test -p sos-kernel --lib"
+      },
+      "cargo_display_name": "device_gateway::tests::dma_transport_reconciles_one_operation_then_serializes_binding_closure",
+      "crate_qualified_name": "sos_kernel::device_gateway::tests::dma_transport_reconciles_one_operation_then_serializes_binding_closure",
+      "source": "crates/sos-kernel/src/device_gateway.rs",
+      "fn_line": 7624,
+      "category": "host_device_gateway"
+    },
+    {
+      "cargo_target": {
+        "package": "sos-kernel",
+        "target_kind": "lib",
+        "target_name": "sos_kernel",
+        "invocation": "cargo test -p sos-kernel --lib"
+      },
+      "cargo_display_name": "device_gateway::tests::uncertain_map_commit_retains_the_exact_operation_and_resumes_publication",
+      "crate_qualified_name": "sos_kernel::device_gateway::tests::uncertain_map_commit_retains_the_exact_operation_and_resumes_publication",
+      "source": "crates/sos-kernel/src/device_gateway.rs",
+      "fn_line": 7741,
+      "category": "host_device_gateway"
+    },
+    {
+      "cargo_target": {
+        "package": "sos-kernel",
+        "target_kind": "lib",
+        "target_name": "sos_kernel",
+        "invocation": "cargo test -p sos-kernel --lib"
+      },
+      "cargo_display_name": "device_gateway::tests::terminal_map_abort_consumes_the_old_journal_before_a_new_operation",
+      "crate_qualified_name": "sos_kernel::device_gateway::tests::terminal_map_abort_consumes_the_old_journal_before_a_new_operation",
+      "source": "crates/sos-kernel/src/device_gateway.rs",
+      "fn_line": 7809,
+      "category": "host_device_gateway"
+    },
+    {
+      "cargo_target": {
+        "package": "sos-kernel",
+        "target_kind": "lib",
+        "target_name": "sos_kernel",
+        "invocation": "cargo test -p sos-kernel --lib"
+      },
+      "cargo_display_name": "device_gateway::tests::malformed_committed_gpa_quarantines_hs_and_retains_the_operation_journal",
+      "crate_qualified_name": "sos_kernel::device_gateway::tests::malformed_committed_gpa_quarantines_hs_and_retains_the_operation_journal",
+      "source": "crates/sos-kernel/src/device_gateway.rs",
+      "fn_line": 7882,
+      "category": "host_device_gateway"
+    },
+    {
+      "cargo_target": {
+        "package": "hivebase",
+        "target_kind": "lib",
+        "target_name": "hivebase",
+        "invocation": "cargo test -p hivebase --lib"
+      },
+      "cargo_display_name": "device::tests::qemu_like_inventory_exports_exact_verified_plic_bindings",
+      "crate_qualified_name": "hivebase::device::tests::qemu_like_inventory_exports_exact_verified_plic_bindings",
+      "source": "crates/hivebase/src/device.rs",
+      "fn_line": 7138,
+      "category": "host_physical_device_irq_dma"
+    },
+    {
+      "cargo_target": {
+        "package": "hivebase",
+        "target_kind": "lib",
+        "target_name": "hivebase",
+        "invocation": "cargo test -p hivebase --lib"
+      },
+      "cargo_display_name": "device::tests::qemu_like_inventory_rejects_invalid_plic_identity_and_context_shape",
+      "crate_qualified_name": "hivebase::device::tests::qemu_like_inventory_rejects_invalid_plic_identity_and_context_shape",
+      "source": "crates/hivebase/src/device.rs",
+      "fn_line": 7181,
+      "category": "host_physical_device_irq_dma"
+    },
+    {
+      "cargo_target": {
+        "package": "hivebase",
+        "target_kind": "lib",
+        "target_name": "hivebase",
+        "invocation": "cargo test -p hivebase --lib"
+      },
+      "cargo_display_name": "device::tests::verified_binding_rejects_priority_or_interrupt_status_out_of_range",
+      "crate_qualified_name": "hivebase::device::tests::verified_binding_rejects_priority_or_interrupt_status_out_of_range",
+      "source": "crates/hivebase/src/device.rs",
+      "fn_line": 7260,
+      "category": "host_physical_device_irq_dma"
+    },
+    {
+      "cargo_target": {
+        "package": "hivebase",
+        "target_kind": "lib",
+        "target_name": "hivebase",
+        "invocation": "cargo test -p hivebase --lib"
+      },
+      "cargo_display_name": "device::tests::verified_binding_requires_enabled_cpu_local_interrupt_controller",
+      "crate_qualified_name": "hivebase::device::tests::verified_binding_requires_enabled_cpu_local_interrupt_controller",
+      "source": "crates/hivebase/src/device.rs",
+      "fn_line": 7300,
+      "category": "host_physical_device_irq_dma"
+    },
+    {
+      "cargo_target": {
+        "package": "hivebase",
+        "target_kind": "lib",
+        "target_name": "hivebase",
+        "invocation": "cargo test -p hivebase --lib"
+      },
+      "cargo_display_name": "device::tests::exact_one_interrupt_property_rejects_duplicate_controller_entries",
+      "crate_qualified_name": "hivebase::device::tests::exact_one_interrupt_property_rejects_duplicate_controller_entries",
+      "source": "crates/hivebase/src/device.rs",
+      "fn_line": 7323,
+      "category": "host_physical_device_irq_dma"
+    },
+    {
+      "cargo_target": {
+        "package": "hivebase",
+        "target_kind": "lib",
+        "target_name": "hivebase",
+        "invocation": "cargo test -p hivebase --lib"
+      },
+      "cargo_display_name": "device::tests::platform_device_spec_validate_rejects_binding_register_drift",
+      "crate_qualified_name": "hivebase::device::tests::platform_device_spec_validate_rejects_binding_register_drift",
+      "source": "crates/hivebase/src/device.rs",
+      "fn_line": 7362,
+      "category": "host_physical_device_irq_dma"
+    },
+    {
+      "cargo_target": {
+        "package": "hivebase",
+        "target_kind": "lib",
+        "target_name": "hivebase",
+        "invocation": "cargo test -p hivebase --lib"
+      },
+      "cargo_display_name": "device::tests::route_binding_freezes_physical_interrupt_identity_before_spec_drift",
+      "crate_qualified_name": "hivebase::device::tests::route_binding_freezes_physical_interrupt_identity_before_spec_drift",
+      "source": "crates/hivebase/src/device.rs",
+      "fn_line": 7373,
+      "category": "host_physical_device_irq_dma"
+    },
+    {
+      "cargo_target": {
+        "package": "hivebase",
+        "target_kind": "lib",
+        "target_name": "hivebase",
+        "invocation": "cargo test -p hivebase --lib"
+      },
+      "cargo_display_name": "device::tests::interrupt_route_activation_preflight_is_zero_effect_and_commit_is_exactly_once",
+      "crate_qualified_name": "hivebase::device::tests::interrupt_route_activation_preflight_is_zero_effect_and_commit_is_exactly_once",
+      "source": "crates/hivebase/src/device.rs",
+      "fn_line": 7393,
+      "category": "host_physical_device_irq_dma"
+    },
+    {
+      "cargo_target": {
+        "package": "hivebase",
+        "target_kind": "lib",
+        "target_name": "hivebase",
+        "invocation": "cargo test -p hivebase --lib"
+      },
+      "cargo_display_name": "device::tests::qemu_backend_activation_uses_exact_addresses_and_rmw",
+      "crate_qualified_name": "hivebase::device::tests::qemu_backend_activation_uses_exact_addresses_and_rmw",
+      "source": "crates/hivebase/src/device.rs",
+      "fn_line": 7452,
+      "category": "host_physical_device_irq_dma"
+    },
+    {
+      "cargo_target": {
+        "package": "hivebase",
+        "target_kind": "lib",
+        "target_name": "hivebase",
+        "invocation": "cargo test -p hivebase --lib"
+      },
+      "cargo_display_name": "device::tests::qemu_backend_claim0_and_unknown_source_follow_contract",
+      "crate_qualified_name": "hivebase::device::tests::qemu_backend_claim0_and_unknown_source_follow_contract",
+      "source": "crates/hivebase/src/device.rs",
+      "fn_line": 7479,
+      "category": "host_physical_device_irq_dma"
+    },
+    {
+      "cargo_target": {
+        "package": "hivebase",
+        "target_kind": "lib",
+        "target_name": "hivebase",
+        "invocation": "cargo test -p hivebase --lib"
+      },
+      "cargo_display_name": "device::tests::qemu_backend_claim_and_complete_rmw_seie_and_vseip",
+      "crate_qualified_name": "hivebase::device::tests::qemu_backend_claim_and_complete_rmw_seie_and_vseip",
+      "source": "crates/hivebase/src/device.rs",
+      "fn_line": 7510,
+      "category": "host_physical_device_irq_dma"
+    },
+    {
+      "cargo_target": {
+        "package": "hivebase",
+        "target_kind": "lib",
+        "target_name": "hivebase",
+        "invocation": "cargo test -p hivebase --lib"
+      },
+      "cargo_display_name": "device::tests::formal_ingress_claim0_pending_and_no_live_fail_closed",
+      "crate_qualified_name": "hivebase::device::tests::formal_ingress_claim0_pending_and_no_live_fail_closed",
+      "source": "crates/hivebase/src/device.rs",
+      "fn_line": 7564,
+      "category": "host_physical_device_irq_dma"
+    },
+    {
+      "cargo_target": {
+        "package": "hivebase",
+        "target_kind": "lib",
+        "target_name": "hivebase",
+        "invocation": "cargo test -p hivebase --lib"
+      },
+      "cargo_display_name": "device::tests::interrupt_completion_records_local_terminal_state_before_tail",
+      "crate_qualified_name": "hivebase::device::tests::interrupt_completion_records_local_terminal_state_before_tail",
+      "source": "crates/hivebase/src/device.rs",
+      "fn_line": 7604,
+      "category": "host_physical_device_irq_dma"
+    },
+    {
+      "cargo_target": {
+        "package": "hivebase",
+        "target_kind": "lib",
+        "target_name": "hivebase",
+        "invocation": "cargo test -p hivebase --lib"
+      },
+      "cargo_display_name": "device::tests::duplicate_route_activation_preflight_is_zero_effect",
+      "crate_qualified_name": "hivebase::device::tests::duplicate_route_activation_preflight_is_zero_effect",
+      "source": "crates/hivebase/src/device.rs",
+      "fn_line": 7807,
+      "category": "host_physical_device_irq_dma"
+    },
+    {
+      "cargo_target": {
+        "package": "hivebase",
+        "target_kind": "lib",
+        "target_name": "hivebase",
+        "invocation": "cargo test -p hivebase --lib"
+      },
+      "cargo_display_name": "device::tests::stale_activation_token_recheck_rejects_late_duplicate_live_route_without_mmio",
+      "crate_qualified_name": "hivebase::device::tests::stale_activation_token_recheck_rejects_late_duplicate_live_route_without_mmio",
+      "source": "crates/hivebase/src/device.rs",
+      "fn_line": 7853,
+      "category": "host_physical_device_irq_dma"
+    },
+    {
+      "cargo_target": {
+        "package": "hivebase",
+        "target_kind": "lib",
+        "target_name": "hivebase",
+        "invocation": "cargo test -p hivebase --lib"
+      },
+      "cargo_display_name": "device::tests::physical_claim_contract_covers_claim0_unknown_and_duplicate_sources",
+      "crate_qualified_name": "hivebase::device::tests::physical_claim_contract_covers_claim0_unknown_and_duplicate_sources",
+      "source": "crates/hivebase/src/device.rs",
+      "fn_line": 7921,
+      "category": "host_physical_device_irq_dma"
+    },
+    {
+      "cargo_target": {
+        "package": "hivebase",
+        "target_kind": "lib",
+        "target_name": "hivebase",
+        "invocation": "cargo test -p hivebase --lib"
+      },
+      "cargo_display_name": "device::tests::physical_claim_and_completion_preserve_rmw_and_global_single_pending",
+      "crate_qualified_name": "hivebase::device::tests::physical_claim_and_completion_preserve_rmw_and_global_single_pending",
+      "source": "crates/hivebase/src/device.rs",
+      "fn_line": 7967,
+      "category": "host_physical_device_irq_dma"
+    },
+    {
+      "cargo_target": {
+        "package": "hivebase",
+        "target_kind": "lib",
+        "target_name": "hivebase",
+        "invocation": "cargo test -p hivebase --lib"
+      },
+      "cargo_display_name": "device::tests::physical_claim_preflight_rejects_sequence_exhaustion_without_mmio",
+      "crate_qualified_name": "hivebase::device::tests::physical_claim_preflight_rejects_sequence_exhaustion_without_mmio",
+      "source": "crates/hivebase/src/device.rs",
+      "fn_line": 8037,
+      "category": "host_physical_device_irq_dma"
+    },
+    {
+      "cargo_target": {
+        "package": "hivebase",
+        "target_kind": "lib",
+        "target_name": "hivebase",
+        "invocation": "cargo test -p hivebase --lib"
+      },
+      "cargo_display_name": "device::tests::interrupt_gateway_recovers_lost_responses_and_completes_exactly_once",
+      "crate_qualified_name": "hivebase::device::tests::interrupt_gateway_recovers_lost_responses_and_completes_exactly_once",
+      "source": "crates/hivebase/src/device.rs",
+      "fn_line": 8061,
+      "category": "host_physical_device_irq_dma"
+    },
+    {
+      "cargo_target": {
+        "package": "hivebase",
+        "target_kind": "lib",
+        "target_name": "hivebase",
+        "invocation": "cargo test -p hivebase --lib"
+      },
+      "cargo_display_name": "device::tests::interrupt_gateway_rejects_dirty_wire_and_stop_consumes_pending_claim_once",
+      "crate_qualified_name": "hivebase::device::tests::interrupt_gateway_rejects_dirty_wire_and_stop_consumes_pending_claim_once",
+      "source": "crates/hivebase/src/device.rs",
+      "fn_line": 8131,
+      "category": "host_physical_device_irq_dma"
+    },
+    {
+      "cargo_target": {
+        "package": "hivebase",
+        "target_kind": "lib",
+        "target_name": "hivebase",
+        "invocation": "cargo test -p hivebase --lib"
+      },
+      "cargo_display_name": "device::tests::no_iommu_dma_binding_requires_driver_private_bounce",
+      "crate_qualified_name": "hivebase::device::tests::no_iommu_dma_binding_requires_driver_private_bounce",
+      "source": "crates/hivebase/src/device.rs",
+      "fn_line": 8272,
+      "category": "host_physical_device_irq_dma"
+    },
+    {
+      "cargo_target": {
+        "package": "hivebase",
+        "target_kind": "lib",
+        "target_name": "hivebase",
+        "invocation": "cargo test -p hivebase --lib"
+      },
+      "cargo_display_name": "device::tests::private_dma_dispatcher_closes_backing_and_binding_with_exact_tombstones",
+      "crate_qualified_name": "hivebase::device::tests::private_dma_dispatcher_closes_backing_and_binding_with_exact_tombstones",
+      "source": "crates/hivebase/src/device.rs",
+      "fn_line": 8299,
+      "category": "host_physical_device_irq_dma"
+    },
+    {
+      "cargo_target": {
+        "package": "hivebase",
+        "target_kind": "lib",
+        "target_name": "hivebase",
+        "invocation": "cargo test -p hivebase --lib"
+      },
+      "cargo_display_name": "device::tests::mmio_aperture_blocks_stop_until_terminal_release_and_lease_release_retries",
+      "crate_qualified_name": "hivebase::device::tests::mmio_aperture_blocks_stop_until_terminal_release_and_lease_release_retries",
+      "source": "crates/hivebase/src/device.rs",
+      "fn_line": 8482,
+      "category": "host_physical_device_irq_dma"
+    },
+    {
+      "cargo_target": {
+        "package": "hivebase",
+        "target_kind": "lib",
+        "target_name": "hivebase",
+        "invocation": "cargo test -p hivebase --lib"
+      },
+      "cargo_display_name": "device::tests::formal_mmio_register_dispatch_is_canonical_and_exactly_retryable",
+      "crate_qualified_name": "hivebase::device::tests::formal_mmio_register_dispatch_is_canonical_and_exactly_retryable",
+      "source": "crates/hivebase/src/device.rs",
+      "fn_line": 8560,
+      "category": "host_physical_device_irq_dma"
+    },
+    {
+      "cargo_target": {
+        "package": "hivebase",
+        "target_kind": "lib",
+        "target_name": "hivebase",
+        "invocation": "cargo test -p hivebase --lib"
+      },
+      "cargo_display_name": "device::tests::formal_mmio_retry_distinguishes_exact_terminal_abort_from_generic_stale",
+      "crate_qualified_name": "hivebase::device::tests::formal_mmio_retry_distinguishes_exact_terminal_abort_from_generic_stale",
+      "source": "crates/hivebase/src/device.rs",
+      "fn_line": 8629,
+      "category": "host_physical_device_irq_dma"
+    },
+    {
+      "cargo_target": {
+        "package": "hivebase",
+        "target_kind": "lib",
+        "target_name": "hivebase",
+        "invocation": "cargo test -p hivebase --lib"
+      },
+      "cargo_display_name": "device::tests::dma_binding_is_exact_idempotent_and_blocks_backing_unpin_until_release",
+      "crate_qualified_name": "hivebase::device::tests::dma_binding_is_exact_idempotent_and_blocks_backing_unpin_until_release",
+      "source": "crates/hivebase/src/device.rs",
+      "fn_line": 8680,
+      "category": "host_physical_device_irq_dma"
+    },
+    {
+      "cargo_target": {
+        "package": "hivebase",
+        "target_kind": "lib",
+        "target_name": "hivebase",
+        "invocation": "cargo test -p hivebase --lib"
+      },
+      "cargo_display_name": "device::tests::bootstrap_owner_and_quiesced_source_block_generic_driver_handoff",
+      "crate_qualified_name": "hivebase::device::tests::bootstrap_owner_and_quiesced_source_block_generic_driver_handoff",
+      "source": "crates/hivebase/src/device.rs",
+      "fn_line": 8786,
+      "category": "host_physical_device_irq_dma"
+    },
+    {
+      "cargo_target": {
+        "package": "hivebase",
+        "target_kind": "lib",
+        "target_name": "hivebase",
+        "invocation": "cargo test -p hivebase --lib"
+      },
+      "cargo_display_name": "device::tests::duplicate_digest_wrong_fact_and_quarantine_fail_closed",
+      "crate_qualified_name": "hivebase::device::tests::duplicate_digest_wrong_fact_and_quarantine_fail_closed",
+      "source": "crates/hivebase/src/device.rs",
+      "fn_line": 8859,
+      "category": "host_physical_device_irq_dma"
+    },
+    {
+      "cargo_target": {
+        "package": "hivebase",
+        "target_kind": "lib",
+        "target_name": "hivebase",
+        "invocation": "cargo test -p hivebase --lib"
+      },
+      "cargo_display_name": "device::tests::activated_interrupt_live_abort_is_rejected_without_state_change",
+      "crate_qualified_name": "hivebase::device::tests::activated_interrupt_live_abort_is_rejected_without_state_change",
+      "source": "crates/hivebase/src/device.rs",
+      "fn_line": 8897,
+      "category": "host_physical_device_irq_dma"
+    },
+    {
+      "cargo_target": {
+        "package": "hivebase",
+        "target_kind": "lib",
+        "target_name": "hivebase",
+        "invocation": "cargo test -p hivebase --lib"
+      },
+      "cargo_display_name": "device::tests::generation_operation_floor_is_inclusive_monotonic_and_committed_once",
+      "crate_qualified_name": "hivebase::device::tests::generation_operation_floor_is_inclusive_monotonic_and_committed_once",
+      "source": "crates/hivebase/src/device.rs",
+      "fn_line": 8923,
+      "category": "host_physical_device_irq_dma"
+    },
+    {
+      "cargo_target": {
+        "package": "hivebase",
+        "target_kind": "lib",
+        "target_name": "hivebase",
+        "invocation": "cargo test -p hivebase --lib"
+      },
+      "cargo_display_name": "device::tests::frozen_resource_resolution_is_exact_read_only_and_unique",
+      "crate_qualified_name": "hivebase::device::tests::frozen_resource_resolution_is_exact_read_only_and_unique",
+      "source": "crates/hivebase/src/device.rs",
+      "fn_line": 8996,
+      "category": "host_physical_device_irq_dma"
+    },
+    {
+      "cargo_target": {
+        "package": "hivebase",
+        "target_kind": "lib",
+        "target_name": "hivebase",
+        "invocation": "cargo test -p hivebase --lib"
+      },
+      "cargo_display_name": "device::tests::generation_operation_floor_never_wraps",
+      "crate_qualified_name": "hivebase::device::tests::generation_operation_floor_never_wraps",
+      "source": "crates/hivebase/src/device.rs",
+      "fn_line": 9031,
+      "category": "host_physical_device_irq_dma"
+    },
+    {
+      "cargo_target": {
+        "package": "hivebase",
+        "target_kind": "lib",
+        "target_name": "hivebase",
+        "invocation": "cargo test -p hivebase --lib"
+      },
+      "cargo_display_name": "device::tests::live_bootstrap_quarantine_is_exact_idempotent_and_never_releases_driver",
+      "crate_qualified_name": "hivebase::device::tests::live_bootstrap_quarantine_is_exact_idempotent_and_never_releases_driver",
+      "source": "crates/hivebase/src/device.rs",
+      "fn_line": 9048,
+      "category": "host_physical_device_irq_dma"
+    },
+    {
+      "cargo_target": {
+        "package": "hivebase",
+        "target_kind": "lib",
+        "target_name": "hivebase",
+        "invocation": "cargo test -p hivebase --lib"
+      },
+      "cargo_display_name": "device::tests::quiesce_fact_must_match_exact_device_resource_and_queue_epoch",
+      "crate_qualified_name": "hivebase::device::tests::quiesce_fact_must_match_exact_device_resource_and_queue_epoch",
+      "source": "crates/hivebase/src/device.rs",
+      "fn_line": 9074,
+      "category": "host_physical_device_irq_dma"
+    },
+    {
+      "cargo_target": {
+        "package": "hivebase",
+        "target_kind": "lib",
+        "target_name": "hivebase",
+        "invocation": "cargo test -p hivebase --lib"
+      },
+      "cargo_display_name": "device::bootstrap_interrupt_tests::close_pending_claims_completes_while_enabled_and_restores_all_state",
+      "crate_qualified_name": "hivebase::device::bootstrap_interrupt_tests::close_pending_claims_completes_while_enabled_and_restores_all_state",
+      "source": "crates/hivebase/src/device.rs",
+      "fn_line": 9410,
+      "category": "host_physical_device_irq_dma"
+    },
+    {
+      "cargo_target": {
+        "package": "hivebase",
+        "target_kind": "lib",
+        "target_name": "hivebase",
+        "invocation": "cargo test -p hivebase --lib"
+      },
+      "cargo_display_name": "device::bootstrap_interrupt_tests::close_no_pending_is_idempotent_without_mmio_writes",
+      "crate_qualified_name": "hivebase::device::bootstrap_interrupt_tests::close_no_pending_is_idempotent_without_mmio_writes",
+      "source": "crates/hivebase/src/device.rs",
+      "fn_line": 9450,
+      "category": "host_physical_device_irq_dma"
+    },
+    {
+      "cargo_target": {
+        "package": "hivebase",
+        "target_kind": "lib",
+        "target_name": "hivebase",
+        "invocation": "cargo test -p hivebase --lib"
+      },
+      "cargo_display_name": "device::bootstrap_interrupt_tests::close_rejects_foreign_enable_without_writes",
+      "crate_qualified_name": "hivebase::device::bootstrap_interrupt_tests::close_rejects_foreign_enable_without_writes",
+      "source": "crates/hivebase/src/device.rs",
+      "fn_line": 9460,
+      "category": "host_physical_device_irq_dma"
+    },
+    {
+      "cargo_target": {
+        "package": "hivebase",
+        "target_kind": "lib",
+        "target_name": "hivebase",
+        "invocation": "cargo test -p hivebase --lib"
+      },
+      "cargo_display_name": "device::bootstrap_interrupt_tests::close_rejects_hart_global_sie_and_device_status_before_writes",
+      "crate_qualified_name": "hivebase::device::bootstrap_interrupt_tests::close_rejects_hart_global_sie_and_device_status_before_writes",
+      "source": "crates/hivebase/src/device.rs",
+      "fn_line": 9478,
+      "category": "host_physical_device_irq_dma"
+    },
+    {
+      "cargo_target": {
+        "package": "hivebase",
+        "target_kind": "lib",
+        "target_name": "hivebase",
+        "invocation": "cargo test -p hivebase --lib"
+      },
+      "cargo_display_name": "device::bootstrap_interrupt_tests::close_rejects_claim_mismatch_and_repending_after_restore",
+      "crate_qualified_name": "hivebase::device::bootstrap_interrupt_tests::close_rejects_claim_mismatch_and_repending_after_restore",
+      "source": "crates/hivebase/src/device.rs",
+      "fn_line": 9505,
+      "category": "host_physical_device_irq_dma"
+    },
+    {
+      "cargo_target": {
+        "package": "hivebase",
+        "target_kind": "lib",
+        "target_name": "hivebase",
+        "invocation": "cargo test -p hivebase --lib"
+      },
+      "cargo_display_name": "device::bootstrap_interrupt_tests::quiesce_latched_target_consumes_only_target_and_restores_foreign_enables",
+      "crate_qualified_name": "hivebase::device::bootstrap_interrupt_tests::quiesce_latched_target_consumes_only_target_and_restores_foreign_enables",
+      "source": "crates/hivebase/src/device.rs",
+      "fn_line": 9553,
+      "category": "host_physical_device_irq_dma"
+    },
+    {
+      "cargo_target": {
+        "package": "hivebase",
+        "target_kind": "lib",
+        "target_name": "hivebase",
+        "invocation": "cargo test -p hivebase --lib"
+      },
+      "cargo_display_name": "device::bootstrap_interrupt_tests::quiesce_retained_claim_skips_claim_read_and_preserves_other_csr_bits",
+      "crate_qualified_name": "hivebase::device::bootstrap_interrupt_tests::quiesce_retained_claim_skips_claim_read_and_preserves_other_csr_bits",
+      "source": "crates/hivebase/src/device.rs",
+      "fn_line": 9595,
+      "category": "host_physical_device_irq_dma"
+    },
+    {
+      "cargo_target": {
+        "package": "hivebase",
+        "target_kind": "lib",
+        "target_name": "hivebase",
+        "invocation": "cargo test -p hivebase --lib"
+      },
+      "cargo_display_name": "device::bootstrap_interrupt_tests::quiesce_without_retained_claim_preserves_foreign_csr_and_consumes_target",
+      "crate_qualified_name": "hivebase::device::bootstrap_interrupt_tests::quiesce_without_retained_claim_preserves_foreign_csr_and_consumes_target",
+      "source": "crates/hivebase/src/device.rs",
+      "fn_line": 9611,
+      "category": "host_physical_device_irq_dma"
+    },
+    {
+      "cargo_target": {
+        "package": "hivebase",
+        "target_kind": "lib",
+        "target_name": "hivebase",
+        "invocation": "cargo test -p hivebase --lib"
+      },
+      "cargo_display_name": "device::bootstrap_interrupt_tests::quiesce_reset_or_interrupt_failure_has_no_controller_write_or_claim_read",
+      "crate_qualified_name": "hivebase::device::bootstrap_interrupt_tests::quiesce_reset_or_interrupt_failure_has_no_controller_write_or_claim_read",
+      "source": "crates/hivebase/src/device.rs",
+      "fn_line": 9631,
+      "category": "host_physical_device_irq_dma"
+    },
+    {
+      "cargo_target": {
+        "package": "hivebase",
+        "target_kind": "lib",
+        "target_name": "hivebase",
+        "invocation": "cargo test -p hivebase --lib"
+      },
+      "cargo_display_name": "device::bootstrap_interrupt_tests::quiesce_wrong_hardware_hart_sie_or_tuple_fails_before_writes",
+      "crate_qualified_name": "hivebase::device::bootstrap_interrupt_tests::quiesce_wrong_hardware_hart_sie_or_tuple_fails_before_writes",
+      "source": "crates/hivebase/src/device.rs",
+      "fn_line": 9656,
+      "category": "host_physical_device_irq_dma"
+    },
+    {
+      "cargo_target": {
+        "package": "hivebase",
+        "target_kind": "lib",
+        "target_name": "hivebase",
+        "invocation": "cargo test -p hivebase --lib"
+      },
+      "cargo_display_name": "device::bootstrap_interrupt_tests::runtime_completion_restores_enable_before_completion_and_preserves_rmw",
+      "crate_qualified_name": "hivebase::device::bootstrap_interrupt_tests::runtime_completion_restores_enable_before_completion_and_preserves_rmw",
+      "source": "crates/hivebase/src/device.rs",
+      "fn_line": 9702,
+      "category": "host_physical_device_irq_dma"
+    },
+    {
+      "cargo_target": {
+        "package": "hivebase",
+        "target_kind": "lib",
+        "target_name": "hivebase",
+        "invocation": "cargo test -p hivebase --lib"
+      },
+      "cargo_display_name": "device::device_quiesce_tests::quiesce_retains_attachments_until_terminal_release_and_never_repeats_hardware",
+      "crate_qualified_name": "hivebase::device::device_quiesce_tests::quiesce_retains_attachments_until_terminal_release_and_never_repeats_hardware",
+      "source": "crates/hivebase/src/device.rs",
+      "fn_line": 9917,
+      "category": "host_physical_device_irq_dma"
+    },
+    {
+      "cargo_target": {
+        "package": "hivebase",
+        "target_kind": "lib",
+        "target_name": "hivebase",
+        "invocation": "cargo test -p hivebase --lib"
+      },
+      "cargo_display_name": "device::device_quiesce_tests::failed_quiesce_retains_exact_owner_claim_and_counters_for_retry",
+      "crate_qualified_name": "hivebase::device::device_quiesce_tests::failed_quiesce_retains_exact_owner_claim_and_counters_for_retry",
+      "source": "crates/hivebase/src/device.rs",
+      "fn_line": 9966,
+      "category": "host_physical_device_irq_dma"
+    },
+    {
+      "cargo_target": {
+        "package": "hivebase",
+        "target_kind": "lib",
+        "target_name": "hivebase",
+        "invocation": "cargo test -p hivebase --lib"
+      },
+      "cargo_display_name": "device::device_quiesce_tests::quiesce_checks_full_identity_and_physical_owner_even_on_successful_replay",
+      "crate_qualified_name": "hivebase::device::device_quiesce_tests::quiesce_checks_full_identity_and_physical_owner_even_on_successful_replay",
+      "source": "crates/hivebase/src/device.rs",
+      "fn_line": 9993,
+      "category": "host_physical_device_irq_dma"
+    },
+    {
+      "cargo_target": {
+        "package": "hivebase",
+        "target_kind": "lib",
+        "target_name": "hivebase",
+        "invocation": "cargo test -p hivebase --lib"
+      },
+      "cargo_display_name": "device_gstage::tests::leaves_publish_and_revoke_only_with_reserved_shootdown",
+      "crate_qualified_name": "hivebase::device_gstage::tests::leaves_publish_and_revoke_only_with_reserved_shootdown",
+      "source": "crates/hivebase/src/device_gstage.rs",
+      "fn_line": 954,
+      "category": "host_gstage_mapping"
+    },
+    {
+      "cargo_target": {
+        "package": "hivebase",
+        "target_kind": "lib",
+        "target_name": "hivebase",
+        "invocation": "cargo test -p hivebase --lib"
+      },
+      "cargo_display_name": "device_gstage::tests::revoking_one_aperture_keeps_peer_leaves_accounted_and_owned",
+      "crate_qualified_name": "hivebase::device_gstage::tests::revoking_one_aperture_keeps_peer_leaves_accounted_and_owned",
+      "source": "crates/hivebase/src/device_gstage.rs",
+      "fn_line": 979,
+      "category": "host_gstage_mapping"
+    },
+    {
+      "cargo_target": {
+        "package": "hivebase",
+        "target_kind": "lib",
+        "target_name": "hivebase",
+        "invocation": "cargo test -p hivebase --lib"
+      },
+      "cargo_display_name": "device_gstage::tests::failed_shootdown_reservation_is_effect_free_and_abort_releases_it",
+      "crate_qualified_name": "hivebase::device_gstage::tests::failed_shootdown_reservation_is_effect_free_and_abort_releases_it",
+      "source": "crates/hivebase/src/device_gstage.rs",
+      "fn_line": 1008,
+      "category": "host_gstage_mapping"
+    },
+    {
+      "cargo_target": {
+        "package": "hivebase",
+        "target_kind": "lib",
+        "target_name": "hivebase",
+        "invocation": "cargo test -p hivebase --lib"
+      },
+      "cargo_display_name": "device_gstage::tests::target_rejects_nonempty_topology",
+      "crate_qualified_name": "hivebase::device_gstage::tests::target_rejects_nonempty_topology",
+      "source": "crates/hivebase/src/device_gstage.rs",
+      "fn_line": 1031,
+      "category": "host_gstage_mapping"
+    },
+    {
+      "cargo_target": {
+        "package": "hivebase",
+        "target_kind": "lib",
+        "target_name": "hivebase",
+        "invocation": "cargo test -p hivebase --lib"
+      },
+      "cargo_display_name": "device_gstage::tests::backend_rejects_unaccounted_leaf_corruption_without_overwriting_it",
+      "crate_qualified_name": "hivebase::device_gstage::tests::backend_rejects_unaccounted_leaf_corruption_without_overwriting_it",
+      "source": "crates/hivebase/src/device_gstage.rs",
+      "fn_line": 1050,
+      "category": "host_gstage_mapping"
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "target_kind": "lib",
+        "target_name": "shared",
+        "invocation": "cargo test -p shared --lib"
+      },
+      "cargo_display_name": "device_gateway::tests::private_gateway_function_numbers_are_append_only_and_exact",
+      "crate_qualified_name": "shared::device_gateway::tests::private_gateway_function_numbers_are_append_only_and_exact",
+      "source": "crates/shared/src/device_gateway.rs",
+      "fn_line": 1627,
+      "category": "pure_typed_gateway_contract"
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "target_kind": "lib",
+        "target_name": "shared",
+        "invocation": "cargo test -p shared --lib"
+      },
+      "cargo_display_name": "device_gateway::tests::dma_control_page_round_trips_request_and_exact_responses",
+      "crate_qualified_name": "shared::device_gateway::tests::dma_control_page_round_trips_request_and_exact_responses",
+      "source": "crates/shared/src/device_gateway.rs",
+      "fn_line": 1664,
+      "category": "pure_typed_gateway_contract"
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "target_kind": "lib",
+        "target_name": "shared",
+        "invocation": "cargo test -p shared --lib"
+      },
+      "cargo_display_name": "device_gateway::tests::dma_control_page_rejects_aliases_hidden_tail_and_phase_drift",
+      "crate_qualified_name": "shared::device_gateway::tests::dma_control_page_rejects_aliases_hidden_tail_and_phase_drift",
+      "source": "crates/shared/src/device_gateway.rs",
+      "fn_line": 1707,
+      "category": "pure_typed_gateway_contract"
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "target_kind": "lib",
+        "target_name": "shared",
+        "invocation": "cargo test -p shared --lib"
+      },
+      "cargo_display_name": "device_gateway::tests::grant_rejects_zero_epochs_and_duplicate_windows",
+      "crate_qualified_name": "shared::device_gateway::tests::grant_rejects_zero_epochs_and_duplicate_windows",
+      "source": "crates/shared/src/device_gateway.rs",
+      "fn_line": 1774,
+      "category": "pure_typed_gateway_contract"
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "target_kind": "lib",
+        "target_name": "shared",
+        "invocation": "cargo test -p shared --lib"
+      },
+      "cargo_display_name": "device_gateway::tests::grant_contains_only_physical_and_workspace_resource_facts",
+      "crate_qualified_name": "shared::device_gateway::tests::grant_contains_only_physical_and_workspace_resource_facts",
+      "source": "crates/shared/src/device_gateway.rs",
+      "fn_line": 1814,
+      "category": "pure_typed_gateway_contract"
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "target_kind": "lib",
+        "target_name": "shared",
+        "invocation": "cargo test -p shared --lib"
+      },
+      "cargo_display_name": "device_gateway::tests::terminal_release_preserves_the_exact_stopped_tuple",
+      "crate_qualified_name": "shared::device_gateway::tests::terminal_release_preserves_the_exact_stopped_tuple",
+      "source": "crates/shared/src/device_gateway.rs",
+      "fn_line": 1840,
+      "category": "pure_typed_gateway_contract"
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "target_kind": "lib",
+        "target_name": "shared",
+        "invocation": "cargo test -p shared --lib"
+      },
+      "cargo_display_name": "device_gateway::tests::quiesced_grant_rejects_zero_identity_versions_and_preserves_identity",
+      "crate_qualified_name": "shared::device_gateway::tests::quiesced_grant_rejects_zero_identity_versions_and_preserves_identity",
+      "source": "crates/shared/src/device_gateway.rs",
+      "fn_line": 1854,
+      "category": "pure_typed_gateway_contract"
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "target_kind": "lib",
+        "target_name": "shared",
+        "invocation": "cargo test -p shared --lib"
+      },
+      "cargo_display_name": "device_gateway::tests::aperture_grant_is_private_gpa_fact_and_unmap_is_strictly_newer",
+      "crate_qualified_name": "shared::device_gateway::tests::aperture_grant_is_private_gpa_fact_and_unmap_is_strictly_newer",
+      "source": "crates/shared/src/device_gateway.rs",
+      "fn_line": 1868,
+      "category": "pure_typed_gateway_contract"
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "target_kind": "lib",
+        "target_name": "shared",
+        "invocation": "cargo test -p shared --lib"
+      },
+      "cargo_display_name": "device_gateway::tests::dma_grants_bind_resource_generation_and_strict_unpin_operation",
+      "crate_qualified_name": "shared::device_gateway::tests::dma_grants_bind_resource_generation_and_strict_unpin_operation",
+      "source": "crates/shared/src/device_gateway.rs",
+      "fn_line": 1906,
+      "category": "pure_typed_gateway_contract"
+    },
+    {
+      "cargo_target": {
+        "package": "shared",
+        "target_kind": "lib",
+        "target_name": "shared",
+        "invocation": "cargo test -p shared --lib"
+      },
+      "cargo_display_name": "device_gateway::tests::interrupt_claim_binds_the_exact_private_route_and_reserves_terminal_sequence",
+      "crate_qualified_name": "shared::device_gateway::tests::interrupt_claim_binds_the_exact_private_route_and_reserves_terminal_sequence",
+      "source": "crates/shared/src/device_gateway.rs",
+      "fn_line": 2012,
+      "category": "pure_typed_gateway_contract"
+    },
+    {
+      "cargo_target": {
+        "package": "virtio-mmio-core",
+        "target_kind": "lib",
+        "target_name": "virtio_mmio_core",
+        "invocation": "cargo test -p virtio-mmio-core --lib"
+      },
+      "cargo_display_name": "tests::modern_transport_activates_exact_device_and_queue",
+      "crate_qualified_name": "virtio_mmio_core::tests::modern_transport_activates_exact_device_and_queue",
+      "source": "crates/virtio-mmio-core/src/lib.rs",
+      "fn_line": 506,
+      "category": "host_virtio_mmio_helper"
+    },
+    {
+      "cargo_target": {
+        "package": "virtio-mmio-core",
+        "target_kind": "lib",
+        "target_name": "virtio_mmio_core",
+        "invocation": "cargo test -p virtio-mmio-core --lib"
+      },
+      "cargo_display_name": "tests::wrong_device_feature_or_overlapping_queue_fails_closed",
+      "crate_qualified_name": "virtio_mmio_core::tests::wrong_device_feature_or_overlapping_queue_fails_closed",
+      "source": "crates/virtio-mmio-core/src/lib.rs",
+      "fn_line": 519,
+      "category": "host_virtio_mmio_helper"
+    },
+    {
+      "cargo_target": {
+        "package": "virtio-mmio-core",
+        "target_kind": "lib",
+        "target_name": "virtio_mmio_core",
+        "invocation": "cargo test -p virtio-mmio-core --lib"
+      },
+      "cargo_display_name": "tests::reset_and_interrupt_closure_are_explicit",
+      "crate_qualified_name": "virtio_mmio_core::tests::reset_and_interrupt_closure_are_explicit",
+      "source": "crates/virtio-mmio-core/src/lib.rs",
+      "fn_line": 542,
+      "category": "host_virtio_mmio_helper"
+    },
+    {
+      "cargo_target": {
+        "package": "virtio-block-core",
+        "target_kind": "lib",
+        "target_name": "virtio_block_core",
+        "invocation": "cargo test -p virtio-block-core --lib"
+      },
+      "cargo_display_name": "tests::policy_and_queue_placement_are_checked_without_authority_claims",
+      "crate_qualified_name": "virtio_block_core::tests::policy_and_queue_placement_are_checked_without_authority_claims",
+      "source": "crates/virtio-block-core/src/lib.rs",
+      "fn_line": 696,
+      "category": "host_virtio_block_helper"
+    },
+    {
+      "cargo_target": {
+        "package": "virtio-block-core",
+        "target_kind": "lib",
+        "target_name": "virtio_block_core",
+        "invocation": "cargo test -p virtio-block-core --lib"
+      },
+      "cargo_display_name": "tests::modern_activation_negotiates_exact_features_and_geometry",
+      "crate_qualified_name": "virtio_block_core::tests::modern_activation_negotiates_exact_features_and_geometry",
+      "source": "crates/virtio-block-core/src/lib.rs",
+      "fn_line": 715,
+      "category": "host_virtio_block_helper"
+    },
+    {
+      "cargo_target": {
+        "package": "virtio-block-core",
+        "target_kind": "lib",
+        "target_name": "virtio_block_core",
+        "invocation": "cargo test -p virtio-block-core --lib"
+      },
+      "cargo_display_name": "tests::legacy_features_and_unstable_geometry_fail_closed",
+      "crate_qualified_name": "virtio_block_core::tests::legacy_features_and_unstable_geometry_fail_closed",
+      "source": "crates/virtio-block-core/src/lib.rs",
+      "fn_line": 735,
+      "category": "host_virtio_block_helper"
+    },
+    {
+      "cargo_target": {
+        "package": "virtio-block-core",
+        "target_kind": "lib",
+        "target_name": "virtio_block_core",
+        "invocation": "cargo test -p virtio-block-core --lib"
+      },
+      "cargo_display_name": "tests::rejected_features_queue_and_reset_remain_structured",
+      "crate_qualified_name": "virtio_block_core::tests::rejected_features_queue_and_reset_remain_structured",
+      "source": "crates/virtio-block-core/src/lib.rs",
+      "fn_line": 770,
+      "category": "host_virtio_block_helper"
+    },
+    {
+      "cargo_target": {
+        "package": "virtio-block-core",
+        "target_kind": "lib",
+        "target_name": "virtio_block_core",
+        "invocation": "cargo test -p virtio-block-core --lib"
+      },
+      "cargo_display_name": "tests::interrupt_closure_rejects_unknown_status_bits",
+      "crate_qualified_name": "virtio_block_core::tests::interrupt_closure_rejects_unknown_status_bits",
+      "source": "crates/virtio-block-core/src/lib.rs",
+      "fn_line": 794,
+      "category": "host_virtio_block_helper"
+    },
+    {
+      "cargo_target": {
+        "package": "virtio-block-core",
+        "target_kind": "lib",
+        "target_name": "virtio_block_core",
+        "invocation": "cargo test -p virtio-block-core --lib"
+      },
+      "cargo_display_name": "tests::direct_request_plan_emits_exact_read_write_and_flush_chains",
+      "crate_qualified_name": "virtio_block_core::tests::direct_request_plan_emits_exact_read_write_and_flush_chains",
+      "source": "crates/virtio-block-core/src/lib.rs",
+      "fn_line": 815,
+      "category": "host_virtio_block_helper"
+    },
+    {
+      "cargo_target": {
+        "package": "virtio-block-core",
+        "target_kind": "lib",
+        "target_name": "virtio_block_core",
+        "invocation": "cargo test -p virtio-block-core --lib"
+      },
+      "cargo_display_name": "tests::direct_request_plan_rejects_geometry_and_data_ceiling_drift",
+      "crate_qualified_name": "virtio_block_core::tests::direct_request_plan_rejects_geometry_and_data_ceiling_drift",
+      "source": "crates/virtio-block-core/src/lib.rs",
+      "fn_line": 844,
+      "category": "host_virtio_block_helper"
+    },
+    {
+      "cargo_target": {
+        "package": "virtio-block-core",
+        "target_kind": "lib",
+        "target_name": "virtio_block_core",
+        "invocation": "cargo test -p virtio-block-core --lib"
+      },
+      "cargo_display_name": "tests::completion_validation_requires_exact_used_entry_and_status_shape",
+      "crate_qualified_name": "virtio_block_core::tests::completion_validation_requires_exact_used_entry_and_status_shape",
+      "source": "crates/virtio-block-core/src/lib.rs",
+      "fn_line": 930,
+      "category": "host_virtio_block_helper"
+    }
+  ],
+  "evidence_classification": {
+    "host_mechanism": "sos-kernel and hivebase lib unit tests exercise state machines and scripted/mock authorities or register backends; virtio-mmio-core and virtio-block-core tests exercise host helper mechanisms.",
+    "pure_codec_helper": "shared::device_gateway::tests validates typed function/grant/wire facts; no authority or guest runtime is exercised by that contract test module.",
+    "source_assertions": {
+      "found_in_scoped_files": false,
+      "method": "rg scan for include_str!, source.contains, read_to_string and assert.*contains in the seven scoped source files returned no matches."
+    },
+    "guest_evidence": {
+      "included": false,
+      "reason": "No guest execution or guest result was collected by this audit. Host tests with QEMU-like names or mocked PLIC/register state remain host evidence."
+    },
+    "test_declaration_count": 126,
+    "scoped_test_counts_by_source": {
+      "crates/sos-kernel/src/device.rs": 21,
+      "crates/sos-kernel/src/device_gateway.rs": 31,
+      "crates/hivebase/src/device.rs": 48,
+      "crates/hivebase/src/device_gstage.rs": 5,
+      "crates/shared/src/device_gateway.rs": 10,
+      "crates/virtio-mmio-core/src/lib.rs": 3,
+      "crates/virtio-block-core/src/lib.rs": 8
+    }
+  },
+  "available_targeted_test_groups": [
+    {
+      "target": "sos-kernel lib",
+      "cargo_filter": "device::tests::",
+      "count": 21,
+      "focus": "lease, MMIO/DMA attachment, DMA pin and revoke lifecycle"
+    },
+    {
+      "target": "sos-kernel lib",
+      "cargo_filter": "device_gateway::tests::",
+      "count": 31,
+      "focus": "gateway journaling, interrupt WAIT/ACK, revoke/quiesce, MMIO and DMA transport"
+    },
+    {
+      "target": "hivebase lib",
+      "cargo_filter": "device::tests::",
+      "count": 34,
+      "focus": "inventory/lease, PLIC claim/complete, MMIO and DMA physical owner"
+    },
+    {
+      "target": "hivebase lib",
+      "cargo_filter": "device::bootstrap_interrupt_tests::",
+      "count": 11,
+      "focus": "interrupt close/quiesce hardware-model paths"
+    },
+    {
+      "target": "hivebase lib",
+      "cargo_filter": "device::device_quiesce_tests::",
+      "count": 3,
+      "focus": "quiesce, terminal release and retry behavior"
+    },
+    {
+      "target": "hivebase lib",
+      "cargo_filter": "device_gstage::tests::",
+      "count": 5,
+      "focus": "G-stage aperture map/unmap/shootdown"
+    },
+    {
+      "target": "shared lib",
+      "cargo_filter": "device_gateway::tests::",
+      "count": 10,
+      "focus": "typed gateway contract and grant codec"
+    },
+    {
+      "target": "virtio-mmio-core lib",
+      "cargo_filter": "tests::",
+      "count": 3,
+      "focus": "modern device/queue activation, reset and interrupt closure"
+    },
+    {
+      "target": "virtio-block-core lib",
+      "cargo_filter": "tests::",
+      "count": 8,
+      "focus": "block request plan, used completion, reset and interrupt closure"
+    }
+  ],
+  "findings": [
+    "Atlas scoped queries found typed gateway operations and corresponding kernel/HiveBase authorities and helper symbols; empty term results are limited to their source-file scopes.",
+    "The source represents lease prepare/commit/revoke, MMIO map/unmap, DMA pin/bind/unmap, interrupt claim/WaitSource/ACK/completion, and quiesce/release across typed wire, kernel and HiveBase layers.",
+    "The DeviceGatewayFunction enum is a wire operation namespace; the kernel owner and HiveBase authority methods are separate runtime mechanisms.",
+    "VirtIO MMIO core contains reset, activation and interrupt-path closure helpers; block core contains completion validation for used entries plus reset/interrupt helpers.",
+    "The found related OpenSpec work is existing DEV-1 in ACTIVE poc-to-target-cutover and a PROPOSED, not implemented pinned-DMA request identity proposal; this inventory creates no proposal or defect conclusion.",
+    "The seven scoped source files contain 126 test declarations across five library Cargo targets; every recorded line is the physical fn declaration line and test names are module-qualified Cargo display paths.",
+    "These are host unit-test declarations and helper/contract tests. The audit agent ran neither Cargo nor guest tests; no guest evidence is asserted."
+  ]
+}
