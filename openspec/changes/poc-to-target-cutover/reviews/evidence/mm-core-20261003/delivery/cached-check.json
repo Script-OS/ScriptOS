@@ -1,0 +1,78 @@
+{
+  "argv": [
+    "git",
+    "diff",
+    "--cached",
+    "--check"
+  ],
+  "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+  "start_utc": "2026-10-03T03:05:21.933907+00:00",
+  "end_utc": "2026-10-03T03:05:21.950945+00:00",
+  "rc": 2,
+  "stdout_sha256": "8f0dd3cdda651e0d57fd8f515d27f3c1ed057c4bdeaf41839acf7dd8b20fe7b5",
+  "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "stdout_file": "cached-check.stdout.gz",
+  "stderr_file": "cached-check.stderr.gz",
+  "exact_raw_eof_whitelist": [
+    {
+      "path": "openspec/changes/poc-to-target-cutover/reviews/evidence/mm-core-20261003/runs/02.stdout",
+      "line": 19,
+      "diagnostic": "new blank line at EOF",
+      "sha256": "390c50c2175bb798d45da191e375bfe83e0382c7c86d7ba93b0a3118585e0ce5",
+      "original_copy_or_source_slice": {
+        "original": "02.stdout",
+        "saved": "runs/02.stdout",
+        "bytes": 1290,
+        "original_sha256": "390c50c2175bb798d45da191e375bfe83e0382c7c86d7ba93b0a3118585e0ce5",
+        "saved_sha256": "390c50c2175bb798d45da191e375bfe83e0382c7c86d7ba93b0a3118585e0ce5",
+        "compression": "none"
+      }
+    },
+    {
+      "path": "openspec/changes/poc-to-target-cutover/reviews/evidence/mm-core-20261003/runs/05.stdout",
+      "line": 6,
+      "diagnostic": "new blank line at EOF",
+      "sha256": "dd5f287606c27d1c9d3a952f2b8b8fe1082b40ecb5dded43a07bff0bdf7776d2",
+      "original_copy_or_source_slice": {
+        "original": "05.stdout",
+        "saved": "runs/05.stdout",
+        "bytes": 212,
+        "original_sha256": "dd5f287606c27d1c9d3a952f2b8b8fe1082b40ecb5dded43a07bff0bdf7776d2",
+        "saved_sha256": "dd5f287606c27d1c9d3a952f2b8b8fe1082b40ecb5dded43a07bff0bdf7776d2",
+        "compression": "none"
+      }
+    },
+    {
+      "path": "openspec/changes/poc-to-target-cutover/reviews/evidence/mm-core-20261003/slices/object-range.txt",
+      "line": 130,
+      "diagnostic": "new blank line at EOF",
+      "sha256": "95f4ea587ca30d61f1d7c5b8727fa314ed53977f29d29b3c8708fdda66843a5b",
+      "original_copy_or_source_slice": {
+        "source": "crates/system-services/src/mm_core.rs",
+        "source_sha256": "c22ff7a5adae92234b7532c36c28f463a89f5da8c21c33a4c2cbd8cb857ba65c",
+        "start": 419,
+        "end": 548,
+        "file": "slices/object-range.txt",
+        "sha256": "95f4ea587ca30d61f1d7c5b8727fa314ed53977f29d29b3c8708fdda66843a5b"
+      }
+    }
+  ],
+  "filtered_check": {
+    "argv": [
+      "git",
+      "diff",
+      "--cached",
+      "--check",
+      "--",
+      ".",
+      ":(exclude)openspec/changes/poc-to-target-cutover/reviews/evidence/mm-core-20261003/runs/02.stdout",
+      ":(exclude)openspec/changes/poc-to-target-cutover/reviews/evidence/mm-core-20261003/runs/05.stdout",
+      ":(exclude)openspec/changes/poc-to-target-cutover/reviews/evidence/mm-core-20261003/slices/object-range.txt"
+    ],
+    "start_utc": "2026-10-03T03:05:21.951788+00:00",
+    "end_utc": "2026-10-03T03:05:21.967661+00:00",
+    "rc": 0,
+    "stdout": "",
+    "stderr": ""
+  }
+}

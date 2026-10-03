@@ -1,0 +1,168 @@
+    pub fn new(
+        region: PlacedRegion,
+        initial_committed_pages: usize,
+        ledger: &mut CommitmentLedger,
+    ) -> Result<Self, StackFaultError> {
+        let page_count = usize::try_from(region.size() / PAGE_SIZE)
+            .map_err(|_| StackFaultError::MalformedReservation)?;
+        if region.kind() != RegionKind::Stack
+            || region.size() == 0
+            || region.size() & (PAGE_SIZE - 1) != 0
+            || region.guard_low_size() < PAGE_SIZE
+            || region.guard_high_size() < PAGE_SIZE
+            || initial_committed_pages == 0
+            || initial_committed_pages > page_count
+            || page_count > N
+        {
+            return Err(StackFaultError::MalformedReservation);
+        }
+        let mut next_ledger = ledger.snapshot();
+        let mut object = AnonymousMemoryObject::new_reserved(page_count, &mut next_ledger)
+            .map_err(map_stack_anonymous_error)?;
+        let first = page_count - initial_committed_pages;
+        object
+            .commit_range(first, initial_committed_pages, &mut next_ledger)
+            .map_err(map_stack_anonymous_error)?;
+        let committed_frontier = region
+            .start()
+            .checked_add(
+                u64::try_from(first)
+                    .ok()
+                    .and_then(|pages| pages.checked_mul(PAGE_SIZE))
+                    .ok_or(StackFaultError::MalformedReservation)?,
+            )
+            .ok_or(StackFaultError::MalformedReservation)?;
+        *ledger = next_ledger;
+        Ok(Self {
+            region,
+            object,
+            committed_frontier,
+            pending_growth: None,
+        })
+    }
+
+    pub const fn committed_frontier(&self) -> u64 {
+        self.committed_frontier
+    }
+
+    pub const fn reserved_range(&self) -> (u64, u64) {
+        (self.region.start(), self.region.end())
+    }
+
+    pub const fn guard_low_range(&self) -> (u64, u64) {
+        (self.region.guard_start(), self.region.start())
+    }
+
+    pub const fn guard_high_range(&self) -> (u64, u64) {
+        (self.region.end(), self.region.guard_end())
+    }
+
+    pub const fn object_id(&self) -> u64 {
+        self.object.id()
+    }
+
+    pub fn page_state(&self, page_index: usize) -> Option<CommitmentState> {
+        self.object.page_state(page_index)
+    }
+
+    pub fn prepare_fault(
+        &mut self,
+        fault_page_gva: u64,
+        ledger: &mut CommitmentLedger,
+    ) -> Result<AnonymousFaultPlan, StackFaultError> {
+        if fault_page_gva & (PAGE_SIZE - 1) != 0 {
+            return Err(StackFaultError::MemoryViolation(
+                StackViolationReason::UnalignedFaultPage,
+            ));
+        }
+        if (fault_page_gva >= self.region.guard_start() && fault_page_gva < self.region.start())
+            || (fault_page_gva >= self.region.end() && fault_page_gva < self.region.guard_end())
+        {
+            return Err(StackFaultError::MemoryViolation(
+                StackViolationReason::GuardPage,
+            ));
+        }
+        if fault_page_gva < self.region.start() || fault_page_gva >= self.region.end() {
+            return Err(StackFaultError::MemoryViolation(
+                StackViolationReason::OutsideReservation,
+            ));
+        }
+        let page_index = usize::try_from((fault_page_gva - self.region.start()) / PAGE_SIZE)
+            .map_err(|_| StackFaultError::MalformedReservation)?;
+        if fault_page_gva < self.committed_frontier {
+            let next_growth = self
+                .committed_frontier
+                .checked_sub(PAGE_SIZE)
+                .ok_or(StackFaultError::CommitmentInvariantBroken)?;
+            if fault_page_gva != next_growth {
+                return Err(StackFaultError::MemoryViolation(
+                    StackViolationReason::GrowthGap,
+                ));
+            }
+            if self
+                .pending_growth
+                .is_some_and(|operation| operation != pending_operation(&self.object, page_index))
+            {
+                return Err(StackFaultError::CommitmentInvariantBroken);
+            }
+            let plan = self
+                .object
+                .prepare_zero(page_index, true, ledger)
+                .map_err(map_stack_anonymous_error)?;
+            if let AnonymousFaultPlan::Prepared(prepared) = &plan {
+                self.pending_growth = Some(prepared.operation_id());
+            }
+            return Ok(plan);
+        }
+        self.object
+            .prepare_zero(page_index, false, ledger)
+            .map_err(map_stack_anonymous_error)
+    }
+
+    pub fn commit_materialization(
+        &mut self,
+        prepared: PreparedAnonymousPage,
+        resident_binding: u64,
+    ) -> Result<(), (StackFaultError, PreparedAnonymousPage)> {
+        let operation = prepared.operation_id();
+        let growth = self.pending_growth == Some(operation);
+        let next_frontier = if growth {
+            let Some(frontier) = self.committed_frontier.checked_sub(PAGE_SIZE) else {
+                return Err((StackFaultError::CommitmentInvariantBroken, prepared));
+            };
+            Some(frontier)
+        } else {
+            None
+        };
+        self.object
+            .commit_materialization(prepared, resident_binding)
+            .map_err(|(error, prepared)| (map_stack_anonymous_error(error), prepared))?;
+        if let Some(next_frontier) = next_frontier {
+            self.committed_frontier = next_frontier;
+            self.pending_growth = None;
+        }
+        Ok(())
+    }
+
+    pub fn abort_materialization(
+        &mut self,
+        prepared: PreparedAnonymousPage,
+        ledger: &mut CommitmentLedger,
+    ) -> Result<(), (StackFaultError, PreparedAnonymousPage)> {
+        let operation = prepared.operation_id();
+        let growth = self.pending_growth == Some(operation);
+        self.object
+            .abort_materialization(prepared, ledger)
+            .map_err(|(error, prepared)| (map_stack_anonymous_error(error), prepared))?;
+        if growth {
+            self.pending_growth = None;
+        }
+        Ok(())
+    }
+}
+
+fn pending_operation<const N: usize>(object: &AnonymousMemoryObject<N>, page: usize) -> u64 {
+    object
+        .pages
+        .get(page)
+        .and_then(Option::as_ref)

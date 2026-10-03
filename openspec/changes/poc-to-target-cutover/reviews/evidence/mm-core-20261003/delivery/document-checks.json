@@ -1,0 +1,107 @@
+{
+  "head": "97f75de53c3f031a45dcbeb44e1a8cbebe27ac0a",
+  "inputs_sha256": {
+    "openspec/changes/mm-commitment-candidate-overflow/proposal.md": "611660174b19bf91728a57e6db971297e2d1b231d713ee396f604094e975b986",
+    "openspec/changes/mm-commitment-candidate-overflow/design.md": "175429e3147dfde7f713345d7b404e9cd6ba755ca985654bb42b80251b4049c0",
+    "openspec/changes/mm-commitment-candidate-overflow/tasks.md": "b97db79e2af20e5023aa12cdb138f2752c5d4aba7356d0f57138a030607a6479",
+    "openspec/changes/poc-to-target-cutover/reviews/20261003-mm-core.md": "ff91bcdafafce0f96f5f4c7cd32e2a58ac6cab8827f9b1e237ec526b8ec9e2d1",
+    "openspec/changes/poc-to-target-cutover/reviews/evidence/mm-core-20261003/README.md": "6b8c31c2759c351e1c572f43fd69b1751b09c44c2d7095466f2c637dc5f7cc09"
+  },
+  "scope": [
+    "openspec/changes/mm-commitment-candidate-overflow/proposal.md",
+    "openspec/changes/mm-commitment-candidate-overflow/design.md",
+    "openspec/changes/mm-commitment-candidate-overflow/tasks.md",
+    "openspec/changes/poc-to-target-cutover/reviews/20261003-mm-core.md",
+    "openspec/changes/poc-to-target-cutover/reviews/evidence/mm-core-20261003/README.md"
+  ],
+  "review_rows": {
+    "expected": 18,
+    "actual": 18,
+    "ids": [
+      "C01",
+      "C02",
+      "C03",
+      "C04",
+      "C05",
+      "C06",
+      "C07",
+      "C08",
+      "C09",
+      "C10",
+      "C11",
+      "C12",
+      "C13",
+      "C14",
+      "C15",
+      "C16",
+      "C17",
+      "C18"
+    ]
+  },
+  "tasks": {
+    "unchecked_expected": 4,
+    "unchecked_actual": 4,
+    "checked_expected": 0,
+    "checked_actual": 0
+  },
+  "markdown_relative_links": {
+    "checked": 10,
+    "missing": [],
+    "entries": [
+      {
+        "source": "openspec/changes/mm-commitment-candidate-overflow/proposal.md",
+        "target": "../poc-to-target-cutover/reviews/20261003-mm-core.md",
+        "exists": true
+      },
+      {
+        "source": "openspec/changes/poc-to-target-cutover/reviews/20261003-mm-core.md",
+        "target": "20261003-mm-handoff.md",
+        "exists": true
+      },
+      {
+        "source": "openspec/changes/poc-to-target-cutover/reviews/20261003-mm-core.md",
+        "target": "20261003-anonymous-operation.md",
+        "exists": true
+      },
+      {
+        "source": "openspec/changes/poc-to-target-cutover/reviews/20261003-mm-core.md",
+        "target": "20261003-fault-dispatch.md",
+        "exists": true
+      },
+      {
+        "source": "openspec/changes/poc-to-target-cutover/reviews/20261003-mm-core.md",
+        "target": "20261003-vm-mapping.md",
+        "exists": true
+      },
+      {
+        "source": "openspec/changes/poc-to-target-cutover/reviews/20261003-mm-core.md",
+        "target": "../../mm-commitment-candidate-overflow/proposal.md",
+        "exists": true
+      },
+      {
+        "source": "openspec/changes/poc-to-target-cutover/reviews/20261003-mm-core.md",
+        "target": "../../../../docs/architecture/system-services/memory-service.md",
+        "exists": true
+      },
+      {
+        "source": "openspec/changes/poc-to-target-cutover/reviews/20261003-mm-core.md",
+        "target": "../../../../docs/roadmap/milestones/m1.md",
+        "exists": true
+      },
+      {
+        "source": "openspec/changes/poc-to-target-cutover/reviews/20261003-mm-core.md",
+        "target": "evidence/mm-core-20261003/README.md",
+        "exists": true
+      },
+      {
+        "source": "openspec/changes/poc-to-target-cutover/reviews/evidence/mm-core-20261003/README.md",
+        "target": "../../20261003-mm-core.md",
+        "exists": true
+      }
+    ],
+    "fenced_code_blocks_excluded": true,
+    "future_verify_evidence_py_link_excluded_if_present": true
+  },
+  "script": "delivery-check.py",
+  "script_sha256": "6911fbdeeae1ce5a28211b28f668bde6e21ab0922719d7199df3d06cfe01bb79"
+}

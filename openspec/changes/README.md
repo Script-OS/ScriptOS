@@ -32,6 +32,7 @@ OpenSpec 工作流：`proposal.md`（why/what）→ `design.md`（how）→ `tas
 | [`boot-precontent-backing-cleanup/`](boot-precontent-backing-cleanup/proposal.md) | Boot Materializing 页经正式 cleanup 入口关闭 BackingLive | PROPOSED；两项隔离 host 观察已复验，尚未修复，正常 C4 与 C5 门不变。 |
 | [`boot-memory-import-profile-contract/`](boot-memory-import-profile-contract/proposal.md) | MM import 当前 C3/C4格式、domain与容量契约对账 | PROPOSED；限定正文副本，C4 exact codec/profile host 已复验，未改格式/预算或实施同步。 |
 | [`mm-import-window-retirement-contract/`](mm-import-window-retirement-contract/proposal.md) | 全窗PTE close、逐页recycle与最终Ready提交点对账 | PROPOSED；规范全批推进与实现逐页进度冲突，未改正文/运行语义或C5 apply。 |
+| [`mm-commitment-candidate-overflow/`](mm-commitment-candidate-overflow/proposal.md) | MM四态候选分账合计的溢出拒绝 | PROPOSED；15项既有host tests与4个当前panic观察已保全，未修复，不代签生产接线。 |
 
 逐项审计记录：[Native host 加载路径](poc-to-target-cutover/reviews/20261003-native-load-path.md)、[Buffer custody 与 D130](poc-to-target-cutover/reviews/20261003-buffer-custody-d130.md)、[WaitCore / Invocation / D90](poc-to-target-cutover/reviews/20261003-wait-core.md)、[Capability / IPC 授权链](poc-to-target-cutover/reviews/20261003-capability-authority.md)、[Native uaccess / copyout](poc-to-target-cutover/reviews/20261003-native-uaccess.md)。Buffer、capability 与 uaccess 审计没有确认新的实现修正；wait 审计确认两处机制边界缺陷及文档冲突，已分别立项，尚未实施。capability 文档同步另立项，49 个既有 tests 与一个隔离 Borrow Duplicate 补验通过不代签完整 AUTH-1；uaccess 的14项host tests也不代表真实fault/CSR验收，范围与消费者说明另立项。新增提案不改变唯一 ActiveBatch 或 apply 状态。
 

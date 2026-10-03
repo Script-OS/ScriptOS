@@ -1,0 +1,198 @@
+{
+  "command_count": 5,
+  "commands": [
+    {
+      "metadata": "runs/01.json",
+      "test_count": 0,
+      "declarations": [],
+      "observations": []
+    },
+    {
+      "metadata": "runs/02.json",
+      "test_count": 14,
+      "declarations": [
+        {
+          "name": "mm_core::tests::commitment_region_cannot_cross_ledger_authority",
+          "source": "crates/system-services/src/mm_core.rs",
+          "source_sha256": "c22ff7a5adae92234b7532c36c28f463a89f5da8c21c33a4c2cbd8cb857ba65c",
+          "line": 1046,
+          "declaration": "fn commitment_region_cannot_cross_ledger_authority() {"
+        },
+        {
+          "name": "mm_core::tests::commitment_regions_must_be_nonzero_whole_pages",
+          "source": "crates/system-services/src/mm_core.rs",
+          "source_sha256": "c22ff7a5adae92234b7532c36c28f463a89f5da8c21c33a4c2cbd8cb857ba65c",
+          "line": 1038,
+          "declaration": "fn commitment_regions_must_be_nonzero_whole_pages() {"
+        },
+        {
+          "name": "mm_core::tests::committed_anonymous_zero_prepare_commit_abort_and_coalesce_are_exact",
+          "source": "crates/system-services/src/mm_core.rs",
+          "source_sha256": "c22ff7a5adae92234b7532c36c28f463a89f5da8c21c33a4c2cbd8cb857ba65c",
+          "line": 1063,
+          "declaration": "fn committed_anonymous_zero_prepare_commit_abort_and_coalesce_are_exact() {"
+        },
+        {
+          "name": "mm_core::tests::committed_zero_materialization_shortage_is_an_invariant_breach",
+          "source": "crates/system-services/src/mm_core.rs",
+          "source_sha256": "c22ff7a5adae92234b7532c36c28f463a89f5da8c21c33a4c2cbd8cb857ba65c",
+          "line": 1387,
+          "declaration": "fn committed_zero_materialization_shortage_is_an_invariant_breach() {"
+        },
+        {
+          "name": "mm_core::tests::four_state_transitions_follow_the_table",
+          "source": "crates/system-services/src/mm_core.rs",
+          "source_sha256": "c22ff7a5adae92234b7532c36c28f463a89f5da8c21c33a4c2cbd8cb857ba65c",
+          "line": 929,
+          "declaration": "fn four_state_transitions_follow_the_table() {"
+        },
+        {
+          "name": "mm_core::tests::ledger_enforces_no_anonymous_overcommit",
+          "source": "crates/system-services/src/mm_core.rs",
+          "source_sha256": "c22ff7a5adae92234b7532c36c28f463a89f5da8c21c33a4c2cbd8cb857ba65c",
+          "line": 974,
+          "declaration": "fn ledger_enforces_no_anonymous_overcommit() {"
+        },
+        {
+          "name": "mm_core::tests::range_commit_rejects_a_bad_tail_without_changing_the_prefix_or_ledger",
+          "source": "crates/system-services/src/mm_core.rs",
+          "source_sha256": "c22ff7a5adae92234b7532c36c28f463a89f5da8c21c33a4c2cbd8cb857ba65c",
+          "line": 1198,
+          "declaration": "fn range_commit_rejects_a_bad_tail_without_changing_the_prefix_or_ledger() {"
+        },
+        {
+          "name": "mm_core::tests::rejected_materialization_returns_the_exact_token_for_retry",
+          "source": "crates/system-services/src/mm_core.rs",
+          "source_sha256": "c22ff7a5adae92234b7532c36c28f463a89f5da8c21c33a4c2cbd8cb857ba65c",
+          "line": 1111,
+          "declaration": "fn rejected_materialization_returns_the_exact_token_for_retry() {"
+        },
+        {
+          "name": "mm_core::tests::rejected_stack_growth_can_abort_then_retry_without_moving_frontier",
+          "source": "crates/system-services/src/mm_core.rs",
+          "source_sha256": "c22ff7a5adae92234b7532c36c28f463a89f5da8c21c33a4c2cbd8cb857ba65c",
+          "line": 1245,
+          "declaration": "fn rejected_stack_growth_can_abort_then_retry_without_moving_frontier() {"
+        },
+        {
+          "name": "mm_core::tests::reloadable_drop_releases_commitment",
+          "source": "crates/system-services/src/mm_core.rs",
+          "source_sha256": "c22ff7a5adae92234b7532c36c28f463a89f5da8c21c33a4c2cbd8cb857ba65c",
+          "line": 1005,
+          "declaration": "fn reloadable_drop_releases_commitment() {"
+        },
+        {
+          "name": "mm_core::tests::resident_ceiling_failure_is_atomic_and_distinct_from_preserve",
+          "source": "crates/system-services/src/mm_core.rs",
+          "source_sha256": "c22ff7a5adae92234b7532c36c28f463a89f5da8c21c33a4c2cbd8cb857ba65c",
+          "line": 1019,
+          "declaration": "fn resident_ceiling_failure_is_atomic_and_distinct_from_preserve() {"
+        },
+        {
+          "name": "mm_core::tests::stack_grows_down_one_page_only_after_materialization_commit",
+          "source": "crates/system-services/src/mm_core.rs",
+          "source_sha256": "c22ff7a5adae92234b7532c36c28f463a89f5da8c21c33a4c2cbd8cb857ba65c",
+          "line": 1292,
+          "declaration": "fn stack_grows_down_one_page_only_after_materialization_commit() {"
+        },
+        {
+          "name": "mm_core::tests::stack_growth_failure_and_abort_leave_frontier_and_accounts_unchanged",
+          "source": "crates/system-services/src/mm_core.rs",
+          "source_sha256": "c22ff7a5adae92234b7532c36c28f463a89f5da8c21c33a4c2cbd8cb857ba65c",
+          "line": 1347,
+          "declaration": "fn stack_growth_failure_and_abort_leave_frontier_and_accounts_unchanged() {"
+        },
+        {
+          "name": "mm_core::tests::wrong_object_or_ledger_cannot_strand_a_prepared_page",
+          "source": "crates/system-services/src/mm_core.rs",
+          "source_sha256": "c22ff7a5adae92234b7532c36c28f463a89f5da8c21c33a4c2cbd8cb857ba65c",
+          "line": 1153,
+          "declaration": "fn wrong_object_or_ledger_cannot_strand_a_prepared_page() {"
+        }
+      ],
+      "observations": []
+    },
+    {
+      "metadata": "runs/03.json",
+      "test_count": 0,
+      "declarations": [],
+      "observations": [
+        {
+          "case": "preserve_split_sum",
+          "expected": "Err(OverCommitted)",
+          "observed": "panic",
+          "source_state_unchanged": true,
+          "ledger_unchanged": true,
+          "allocated_backing_bytes": 0
+        },
+        {
+          "case": "resident_split_sum",
+          "expected": "Err(OverCommitted)",
+          "observed": "panic",
+          "source_state_unchanged": true,
+          "ledger_unchanged": true,
+          "allocated_backing_bytes": 0
+        }
+      ]
+    },
+    {
+      "metadata": "runs/04.json",
+      "test_count": 0,
+      "declarations": [],
+      "observations": [
+        {
+          "case": "preserve_split_sum",
+          "expected": "Err(OverCommitted)",
+          "observed": "panic",
+          "source_state_unchanged": true,
+          "ledger_unchanged": true,
+          "allocated_backing_bytes": 0
+        },
+        {
+          "case": "resident_split_sum",
+          "expected": "Err(OverCommitted)",
+          "observed": "panic",
+          "source_state_unchanged": true,
+          "ledger_unchanged": true,
+          "allocated_backing_bytes": 0
+        }
+      ]
+    },
+    {
+      "metadata": "runs/05.json",
+      "test_count": 1,
+      "declarations": [
+        {
+          "name": "fault::tests::mm_stack_growth_plan_and_kernel_zero_install_form_one_host_closed_loop",
+          "source": "crates/sos-kernel/src/fault.rs",
+          "source_sha256": "4949098ea4f8824243ef4c5c8fa3860479e8c0168f1b63fa86a1303bf382db29",
+          "line": 18529,
+          "declaration": "fn mm_stack_growth_plan_and_kernel_zero_install_form_one_host_closed_loop() {"
+        }
+      ],
+      "observations": []
+    }
+  ],
+  "unique_passed": 15,
+  "names": [
+    "fault::tests::mm_stack_growth_plan_and_kernel_zero_install_form_one_host_closed_loop",
+    "mm_core::tests::commitment_region_cannot_cross_ledger_authority",
+    "mm_core::tests::commitment_regions_must_be_nonzero_whole_pages",
+    "mm_core::tests::committed_anonymous_zero_prepare_commit_abort_and_coalesce_are_exact",
+    "mm_core::tests::committed_zero_materialization_shortage_is_an_invariant_breach",
+    "mm_core::tests::four_state_transitions_follow_the_table",
+    "mm_core::tests::ledger_enforces_no_anonymous_overcommit",
+    "mm_core::tests::range_commit_rejects_a_bad_tail_without_changing_the_prefix_or_ledger",
+    "mm_core::tests::rejected_materialization_returns_the_exact_token_for_retry",
+    "mm_core::tests::rejected_stack_growth_can_abort_then_retry_without_moving_frontier",
+    "mm_core::tests::reloadable_drop_releases_commitment",
+    "mm_core::tests::resident_ceiling_failure_is_atomic_and_distinct_from_preserve",
+    "mm_core::tests::stack_grows_down_one_page_only_after_materialization_commit",
+    "mm_core::tests::stack_growth_failure_and_abort_leave_frontier_and_accounts_unchanged",
+    "mm_core::tests::wrong_object_or_ledger_cannot_strand_a_prepared_page"
+  ],
+  "failed": 0,
+  "ignored": 0,
+  "diagnostic_observations": 4,
+  "observations_are_not_tests_or_repairs": true
+}

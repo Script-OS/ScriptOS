@@ -1,0 +1,30 @@
+{
+  "number": 5,
+  "argv": [
+    "cargo",
+    "test",
+    "--locked",
+    "--offline",
+    "-p",
+    "sos-kernel",
+    "--lib",
+    "--features",
+    "formal-c3,c4-memory-import",
+    "fault::tests::mm_stack_growth_plan_and_kernel_zero_install_form_one_host_closed_loop",
+    "--",
+    "--exact",
+    "--test-threads=1"
+  ],
+  "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+  "env": {
+    "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/mm-core-audit-owned-cargo",
+    "RUST_MIN_STACK": "67108864"
+  },
+  "start_utc": "2026-10-03T02:44:28Z",
+  "end_utc": "2026-10-03T02:44:48Z",
+  "rc": 0,
+  "stdout_file": "05.stdout",
+  "stderr_file": "05.stderr",
+  "stdout_sha256": "dd5f287606c27d1c9d3a952f2b8b8fe1082b40ecb5dded43a07bff0bdf7776d2",
+  "stderr_sha256": "210dcf13767d3e64fe4da858f623f32d51c38a862b485d6aca1d1e063c62aa04"
+}

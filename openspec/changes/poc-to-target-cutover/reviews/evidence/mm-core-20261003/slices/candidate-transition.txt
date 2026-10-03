@@ -1,0 +1,97 @@
+    fn transition(
+        &mut self,
+        region: &mut RegionCommitment,
+        expected: CommitmentState,
+        target: CommitmentState,
+    ) -> Result<(), CommitmentError> {
+        if region.ledger_id != self.id {
+            return Err(CommitmentError::ForeignRegion);
+        }
+        if region.state != expected {
+            return Err(CommitmentError::InvalidTransition);
+        }
+        let mut next_ledger = self.snapshot();
+        next_ledger.reserved_bytes = next_ledger
+            .reserved_bytes
+            .checked_sub(if expected == CommitmentState::VirtualReserved {
+                region.bytes
+            } else {
+                0
+            })
+            .ok_or(CommitmentError::Underflow)?;
+        next_ledger.preserve_bytes = next_ledger
+            .preserve_bytes
+            .checked_sub(if expected == CommitmentState::PreserveCommitted {
+                region.bytes
+            } else {
+                0
+            })
+            .ok_or(CommitmentError::Underflow)?;
+        next_ledger.resident_preserve_bytes = next_ledger
+            .resident_preserve_bytes
+            .checked_sub(if expected == CommitmentState::Resident {
+                region.bytes
+            } else {
+                0
+            })
+            .ok_or(CommitmentError::Underflow)?;
+        next_ledger.reloadable_resident_bytes = next_ledger
+            .reloadable_resident_bytes
+            .checked_sub(if expected == CommitmentState::ReloadableResident {
+                region.bytes
+            } else {
+                0
+            })
+            .ok_or(CommitmentError::Underflow)?;
+        next_ledger.reserved_bytes = next_ledger
+            .reserved_bytes
+            .checked_add(if target == CommitmentState::VirtualReserved {
+                region.bytes
+            } else {
+                0
+            })
+            .ok_or(CommitmentError::OverCommitted)?;
+        next_ledger.preserve_bytes = next_ledger
+            .preserve_bytes
+            .checked_add(if target == CommitmentState::PreserveCommitted {
+                region.bytes
+            } else {
+                0
+            })
+            .ok_or(CommitmentError::OverCommitted)?;
+        next_ledger.resident_preserve_bytes = next_ledger
+            .resident_preserve_bytes
+            .checked_add(if target == CommitmentState::Resident {
+                region.bytes
+            } else {
+                0
+            })
+            .ok_or(CommitmentError::OverCommitted)?;
+        next_ledger.reloadable_resident_bytes = next_ledger
+            .reloadable_resident_bytes
+            .checked_add(if target == CommitmentState::ReloadableResident {
+                region.bytes
+            } else {
+                0
+            })
+            .ok_or(CommitmentError::OverCommitted)?;
+        if next_ledger.committed_bytes() > next_ledger.preserve_ceiling
+            || next_ledger.resident_bytes() > next_ledger.resident_ceiling
+        {
+            return Err(CommitmentError::OverCommitted);
+        }
+        *self = next_ledger;
+        region.state = target;
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PendingMaterialization {
+    operation_id: u64,
+    prior: CommitmentState,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct AnonymousPage {
+    commitment: RegionCommitment,

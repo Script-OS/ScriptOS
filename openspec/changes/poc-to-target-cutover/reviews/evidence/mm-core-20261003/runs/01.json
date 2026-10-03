@@ -1,0 +1,22 @@
+{
+  "number": 1,
+  "argv": [
+    "cargo",
+    "generate-lockfile",
+    "--offline",
+    "--manifest-path",
+    "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/mm-core-harness/Cargo.toml"
+  ],
+  "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+  "env": {
+    "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/mm-core-audit-owned-cargo",
+    "RUST_MIN_STACK": "67108864"
+  },
+  "start_utc": "2026-10-03T02:44:25Z",
+  "end_utc": "2026-10-03T02:44:25Z",
+  "rc": 0,
+  "stdout_file": "01.stdout",
+  "stderr_file": "01.stderr",
+  "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "stderr_sha256": "6814fa9665d230530cd6f185b20c1d48321d1be6d88d77cf23c9ecf20b4bcddb"
+}

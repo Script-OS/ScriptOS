@@ -1,0 +1,29 @@
+{
+  "utc": "2026-10-03T02:44:25Z",
+  "expected_head": "unchanged current checkout; baseline not re-read via Git per instruction",
+  "target_absent": true,
+  "disk_before": "Filesystem      Size    Used   Avail Capacity iused ifree %iused  Mounted on\n/dev/disk3s1   460Gi   379Gi    49Gi    89%    4.1M  519M    1%   /System/Volumes/Data",
+  "source_sha256_before": {
+    "target/os-review-20261003/mm-core-harness/Cargo.toml": "43881e2222b175dab100bd833ba01ceb4e26a8895a1947e1495591a0bbeaaa75",
+    "target/os-review-20261003/mm-core-harness/src/lib.rs": "7d523826c7d27e5dcf4f0c04b094b53abe315ec08c0feffefa3d596a8833dfe8",
+    "target/os-review-20261003/mm-core-harness/src/main.rs": "bc7056e4fcf9f760ee50b1fbcbaa282708bab1c81920772c4a70093b05e005c7",
+    "target/os-review-20261003/mm-core-harness/Cargo.lock": null,
+    "crates/system-services/src/mm_core.rs": "c22ff7a5adae92234b7532c36c28f463a89f5da8c21c33a4c2cbd8cb857ba65c",
+    "crates/system-services/Cargo.toml": "ba8acfa3c769aea8c266533d67d5828b5a944fd54d9dd25bf8d539448b75d807",
+    "crates/layout-core/Cargo.toml": "668ccddc4861a7cdcd10410ddb4b70b881f9bfa2cbcff2e075e732632e6fc360",
+    "crates/layout-core/src/lib.rs": "d44baff9be551542300319fdcb3d7acdd956283a23a16089027c5234d1ebdf33",
+    "crates/sos-kernel/src/fault.rs": "4949098ea4f8824243ef4c5c8fa3860479e8c0168f1b63fa86a1303bf382db29",
+    "crates/sos-kernel/Cargo.toml": "e23ad3b0f6c46abd6f4ccfdfad3ecb7614088367477d43d46773030878157813",
+    "Cargo.lock": "68234d494905208f67b8c8f71956c02d8651cda2f8d115f70ba720108f734bfe"
+  },
+  "toolchain": {
+    "cargo": "cargo 1.98.1 (797e8a9bc 2026-08-05) (Homebrew)",
+    "rustc": "rustc 1.98.1 (48a229cea 2026-09-01) (Homebrew)"
+  },
+  "environment_allowlist": {
+    "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/mm-core-audit-owned-cargo",
+    "RUST_MIN_STACK": "67108864",
+    "offline": true,
+    "locked_for_builds": true
+  }
+}

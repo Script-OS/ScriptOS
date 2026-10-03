@@ -1,0 +1,2 @@
+Filesystem      Size    Used   Avail Capacity iused ifree %iused  Mounted on
+/dev/disk3s1   460Gi   380Gi    49Gi    89%    4.1M  510M    1%   /System/Volumes/Data

@@ -1,0 +1,141 @@
+    fn prepare_zero(
+        &mut self,
+        page_index: usize,
+        allow_new_commitment: bool,
+        ledger: &mut CommitmentLedger,
+    ) -> Result<AnonymousFaultPlan, AnonymousFaultError> {
+        let page = self
+            .pages
+            .get_mut(page_index)
+            .and_then(Option::as_mut)
+            .ok_or(AnonymousFaultError::InvalidPage)?;
+        if page.commitment.ledger_id != ledger.id {
+            return Err(AnonymousFaultError::CommitmentInvariantBroken);
+        }
+        if let Some(pending) = page.pending {
+            return Ok(AnonymousFaultPlan::Coalesced {
+                operation_id: pending.operation_id,
+            });
+        }
+        if page.commitment.state() == CommitmentState::Resident {
+            return page
+                .resident_binding
+                .map(|resident_binding| AnonymousFaultPlan::Existing { resident_binding })
+                .ok_or(AnonymousFaultError::CommitmentInvariantBroken);
+        }
+        let prior = page.commitment.state();
+        if prior == CommitmentState::VirtualReserved && !allow_new_commitment {
+            return Err(AnonymousFaultError::NotCommitted);
+        }
+        if !matches!(
+            prior,
+            CommitmentState::VirtualReserved | CommitmentState::PreserveCommitted
+        ) {
+            return Err(AnonymousFaultError::CommitmentInvariantBroken);
+        }
+        let page_index_u32 =
+            u32::try_from(page_index).map_err(|_| AnonymousFaultError::InvalidPage)?;
+        let operation_id = NEXT_MATERIALIZATION_OPERATION_ID
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
+                current.checked_add(1)
+            })
+            .map_err(|_| AnonymousFaultError::IdentityExhausted)?;
+        let transition = if prior == CommitmentState::VirtualReserved {
+            ledger.materialize_new_preserve(&mut page.commitment)
+        } else {
+            ledger.materialize(&mut page.commitment)
+        };
+        if let Err(error) = transition {
+            return Err(match (prior, error) {
+                (CommitmentState::VirtualReserved, CommitmentError::OverCommitted) => {
+                    AnonymousFaultError::CommitmentUnavailable
+                }
+                _ => AnonymousFaultError::CommitmentInvariantBroken,
+            });
+        }
+        page.pending = Some(PendingMaterialization {
+            operation_id,
+            prior,
+        });
+        Ok(AnonymousFaultPlan::Prepared(PreparedAnonymousPage {
+            object_id: self.id,
+            object_generation: self.generation,
+            page_index: page_index_u32,
+            operation_id,
+        }))
+    }
+
+    fn pending_for(
+        &self,
+        prepared: &PreparedAnonymousPage,
+    ) -> Result<(usize, PendingMaterialization), AnonymousFaultError> {
+        if prepared.object_id != self.id || prepared.object_generation != self.generation {
+            return Err(AnonymousFaultError::StaleOperation);
+        }
+        let index = prepared.page_index as usize;
+        let page = self
+            .pages
+            .get(index)
+            .and_then(Option::as_ref)
+            .ok_or(AnonymousFaultError::StaleOperation)?;
+        let pending = page
+            .pending
+            .filter(|pending| pending.operation_id == prepared.operation_id)
+            .ok_or(AnonymousFaultError::StaleOperation)?;
+        Ok((index, pending))
+    }
+
+    /// 只在成功时消费 prepare token；验证失败时交还同一 token，调用者仍可
+    /// 重试或在 kernel install 尚未提交的前提下 abort，不得丢弃 pending 账。
+    pub fn commit_materialization(
+        &mut self,
+        prepared: PreparedAnonymousPage,
+        resident_binding: u64,
+    ) -> Result<(), (AnonymousFaultError, PreparedAnonymousPage)> {
+        if resident_binding == 0 {
+            return Err((AnonymousFaultError::InvalidResidentBinding, prepared));
+        }
+        let (index, _) = match self.pending_for(&prepared) {
+            Ok(pending) => pending,
+            Err(error) => return Err((error, prepared)),
+        };
+        let page = self.pages[index]
+            .as_mut()
+            .expect("pending token fixed present anonymous page");
+        if page.commitment.state() != CommitmentState::Resident || page.resident_binding.is_some() {
+            return Err((AnonymousFaultError::CommitmentInvariantBroken, prepared));
+        }
+        page.resident_binding = Some(resident_binding);
+        page.pending = None;
+        Ok(())
+    }
+
+    /// 失败不消费 token，也不改变 object/ledger；不能把 foreign ledger 或
+    /// stale object 的拒绝变成原 authority 永远无法完成的 pending operation。
+    pub fn abort_materialization(
+        &mut self,
+        prepared: PreparedAnonymousPage,
+        ledger: &mut CommitmentLedger,
+    ) -> Result<(), (AnonymousFaultError, PreparedAnonymousPage)> {
+        let (index, pending) = match self.pending_for(&prepared) {
+            Ok(pending) => pending,
+            Err(error) => return Err((error, prepared)),
+        };
+        let page = self.pages[index]
+            .as_mut()
+            .expect("pending token fixed present anonymous page");
+        if page.resident_binding.is_some() {
+            return Err((AnonymousFaultError::CommitmentInvariantBroken, prepared));
+        }
+        let result = match pending.prior {
+            CommitmentState::PreserveCommitted => ledger.demote(&mut page.commitment),
+            CommitmentState::VirtualReserved => ledger.rollback_new_preserve(&mut page.commitment),
+            CommitmentState::Resident | CommitmentState::ReloadableResident => {
+                return Err((AnonymousFaultError::CommitmentInvariantBroken, prepared));
+            }
+        };
+        if result.is_err() {
+            return Err((AnonymousFaultError::CommitmentInvariantBroken, prepared));
+        }
+        page.pending = None;
+        Ok(())

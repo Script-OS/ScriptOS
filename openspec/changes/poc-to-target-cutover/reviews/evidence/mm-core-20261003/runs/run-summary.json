@@ -1,0 +1,298 @@
+{
+  "commands": [
+    {
+      "number": 1,
+      "argv": [
+        "cargo",
+        "generate-lockfile",
+        "--offline",
+        "--manifest-path",
+        "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/mm-core-harness/Cargo.toml"
+      ],
+      "rc": 0,
+      "tests": [],
+      "test_summaries": [],
+      "observations": []
+    },
+    {
+      "number": 2,
+      "argv": [
+        "cargo",
+        "test",
+        "--locked",
+        "--offline",
+        "--manifest-path",
+        "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/mm-core-harness/Cargo.toml",
+        "--lib",
+        "mm_core::tests::",
+        "--",
+        "--test-threads=1"
+      ],
+      "rc": 0,
+      "tests": [
+        {
+          "name": "mm_core::tests::commitment_region_cannot_cross_ledger_authority",
+          "status": "ok"
+        },
+        {
+          "name": "mm_core::tests::commitment_regions_must_be_nonzero_whole_pages",
+          "status": "ok"
+        },
+        {
+          "name": "mm_core::tests::committed_anonymous_zero_prepare_commit_abort_and_coalesce_are_exact",
+          "status": "ok"
+        },
+        {
+          "name": "mm_core::tests::committed_zero_materialization_shortage_is_an_invariant_breach",
+          "status": "ok"
+        },
+        {
+          "name": "mm_core::tests::four_state_transitions_follow_the_table",
+          "status": "ok"
+        },
+        {
+          "name": "mm_core::tests::ledger_enforces_no_anonymous_overcommit",
+          "status": "ok"
+        },
+        {
+          "name": "mm_core::tests::range_commit_rejects_a_bad_tail_without_changing_the_prefix_or_ledger",
+          "status": "ok"
+        },
+        {
+          "name": "mm_core::tests::rejected_materialization_returns_the_exact_token_for_retry",
+          "status": "ok"
+        },
+        {
+          "name": "mm_core::tests::rejected_stack_growth_can_abort_then_retry_without_moving_frontier",
+          "status": "ok"
+        },
+        {
+          "name": "mm_core::tests::reloadable_drop_releases_commitment",
+          "status": "ok"
+        },
+        {
+          "name": "mm_core::tests::resident_ceiling_failure_is_atomic_and_distinct_from_preserve",
+          "status": "ok"
+        },
+        {
+          "name": "mm_core::tests::stack_grows_down_one_page_only_after_materialization_commit",
+          "status": "ok"
+        },
+        {
+          "name": "mm_core::tests::stack_growth_failure_and_abort_leave_frontier_and_accounts_unchanged",
+          "status": "ok"
+        },
+        {
+          "name": "mm_core::tests::wrong_object_or_ledger_cannot_strand_a_prepared_page",
+          "status": "ok"
+        }
+      ],
+      "test_summaries": [
+        "ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s"
+      ],
+      "observations": []
+    },
+    {
+      "number": 3,
+      "argv": [
+        "cargo",
+        "run",
+        "--locked",
+        "--offline",
+        "--manifest-path",
+        "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/mm-core-harness/Cargo.toml"
+      ],
+      "rc": 0,
+      "tests": [],
+      "test_summaries": [],
+      "observations": [
+        {
+          "case": "preserve_split_sum",
+          "expected": "Err(OverCommitted)",
+          "observed": "panic",
+          "source_state_unchanged": true,
+          "ledger_unchanged": true,
+          "allocated_backing_bytes": 0
+        },
+        {
+          "case": "resident_split_sum",
+          "expected": "Err(OverCommitted)",
+          "observed": "panic",
+          "source_state_unchanged": true,
+          "ledger_unchanged": true,
+          "allocated_backing_bytes": 0
+        }
+      ]
+    },
+    {
+      "number": 4,
+      "argv": [
+        "cargo",
+        "run",
+        "--release",
+        "--locked",
+        "--offline",
+        "--manifest-path",
+        "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/mm-core-harness/Cargo.toml"
+      ],
+      "rc": 0,
+      "tests": [],
+      "test_summaries": [],
+      "observations": [
+        {
+          "case": "preserve_split_sum",
+          "expected": "Err(OverCommitted)",
+          "observed": "panic",
+          "source_state_unchanged": true,
+          "ledger_unchanged": true,
+          "allocated_backing_bytes": 0
+        },
+        {
+          "case": "resident_split_sum",
+          "expected": "Err(OverCommitted)",
+          "observed": "panic",
+          "source_state_unchanged": true,
+          "ledger_unchanged": true,
+          "allocated_backing_bytes": 0
+        }
+      ]
+    },
+    {
+      "number": 5,
+      "argv": [
+        "cargo",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "sos-kernel",
+        "--lib",
+        "--features",
+        "formal-c3,c4-memory-import",
+        "fault::tests::mm_stack_growth_plan_and_kernel_zero_install_form_one_host_closed_loop",
+        "--",
+        "--exact",
+        "--test-threads=1"
+      ],
+      "rc": 0,
+      "tests": [
+        {
+          "name": "fault::tests::mm_stack_growth_plan_and_kernel_zero_install_form_one_host_closed_loop",
+          "status": "ok"
+        }
+      ],
+      "test_summaries": [
+        "ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1091 filtered out; finished in 0.00s"
+      ],
+      "observations": []
+    }
+  ],
+  "command_count": 5,
+  "all_rc_zero": true,
+  "unit_tests_passed": 15,
+  "unit_test_failures": 0,
+  "debug_release_observation_case_count": 4,
+  "debug_release_observations": [
+    [
+      3,
+      {
+        "case": "preserve_split_sum",
+        "expected": "Err(OverCommitted)",
+        "observed": "panic",
+        "source_state_unchanged": true,
+        "ledger_unchanged": true,
+        "allocated_backing_bytes": 0
+      }
+    ],
+    [
+      3,
+      {
+        "case": "resident_split_sum",
+        "expected": "Err(OverCommitted)",
+        "observed": "panic",
+        "source_state_unchanged": true,
+        "ledger_unchanged": true,
+        "allocated_backing_bytes": 0
+      }
+    ],
+    [
+      4,
+      {
+        "case": "preserve_split_sum",
+        "expected": "Err(OverCommitted)",
+        "observed": "panic",
+        "source_state_unchanged": true,
+        "ledger_unchanged": true,
+        "allocated_backing_bytes": 0
+      }
+    ],
+    [
+      4,
+      {
+        "case": "resident_split_sum",
+        "expected": "Err(OverCommitted)",
+        "observed": "panic",
+        "source_state_unchanged": true,
+        "ledger_unchanged": true,
+        "allocated_backing_bytes": 0
+      }
+    ]
+  ],
+  "interpretation": "Commands 3 and 4 are current-behavior panic observations, not passing tests and not a fix. They exercise a numeric accounting model only; allocated_backing_bytes is reported as 0 by the harness. Command 5 is a distinct kernel host test.",
+  "toolchain": {
+    "cargo": "cargo 1.98.1 (797e8a9bc 2026-08-05) (Homebrew)",
+    "rustc": "rustc 1.98.1 (48a229cea 2026-09-01) (Homebrew)"
+  },
+  "pre_source_sha256": {
+    "target/os-review-20261003/mm-core-harness/Cargo.toml": "43881e2222b175dab100bd833ba01ceb4e26a8895a1947e1495591a0bbeaaa75",
+    "target/os-review-20261003/mm-core-harness/src/lib.rs": "7d523826c7d27e5dcf4f0c04b094b53abe315ec08c0feffefa3d596a8833dfe8",
+    "target/os-review-20261003/mm-core-harness/src/main.rs": "bc7056e4fcf9f760ee50b1fbcbaa282708bab1c81920772c4a70093b05e005c7",
+    "target/os-review-20261003/mm-core-harness/Cargo.lock": null,
+    "crates/system-services/src/mm_core.rs": "c22ff7a5adae92234b7532c36c28f463a89f5da8c21c33a4c2cbd8cb857ba65c",
+    "crates/system-services/Cargo.toml": "ba8acfa3c769aea8c266533d67d5828b5a944fd54d9dd25bf8d539448b75d807",
+    "crates/layout-core/Cargo.toml": "668ccddc4861a7cdcd10410ddb4b70b881f9bfa2cbcff2e075e732632e6fc360",
+    "crates/layout-core/src/lib.rs": "d44baff9be551542300319fdcb3d7acdd956283a23a16089027c5234d1ebdf33",
+    "crates/sos-kernel/src/fault.rs": "4949098ea4f8824243ef4c5c8fa3860479e8c0168f1b63fa86a1303bf382db29",
+    "crates/sos-kernel/Cargo.toml": "e23ad3b0f6c46abd6f4ccfdfad3ecb7614088367477d43d46773030878157813",
+    "Cargo.lock": "68234d494905208f67b8c8f71956c02d8651cda2f8d115f70ba720108f734bfe"
+  },
+  "post_source_sha256": {
+    "target/os-review-20261003/mm-core-harness/Cargo.toml": "43881e2222b175dab100bd833ba01ceb4e26a8895a1947e1495591a0bbeaaa75",
+    "target/os-review-20261003/mm-core-harness/src/lib.rs": "7d523826c7d27e5dcf4f0c04b094b53abe315ec08c0feffefa3d596a8833dfe8",
+    "target/os-review-20261003/mm-core-harness/src/main.rs": "bc7056e4fcf9f760ee50b1fbcbaa282708bab1c81920772c4a70093b05e005c7",
+    "target/os-review-20261003/mm-core-harness/Cargo.lock": "fdb3f4b7cfa9d5f7ad5cd9755491ddc125df700f6d928109ec56ea66462b2828",
+    "crates/system-services/src/mm_core.rs": "c22ff7a5adae92234b7532c36c28f463a89f5da8c21c33a4c2cbd8cb857ba65c",
+    "crates/system-services/Cargo.toml": "ba8acfa3c769aea8c266533d67d5828b5a944fd54d9dd25bf8d539448b75d807",
+    "crates/layout-core/Cargo.toml": "668ccddc4861a7cdcd10410ddb4b70b881f9bfa2cbcff2e075e732632e6fc360",
+    "crates/layout-core/src/lib.rs": "d44baff9be551542300319fdcb3d7acdd956283a23a16089027c5234d1ebdf33",
+    "crates/sos-kernel/src/fault.rs": "4949098ea4f8824243ef4c5c8fa3860479e8c0168f1b63fa86a1303bf382db29",
+    "crates/sos-kernel/Cargo.toml": "e23ad3b0f6c46abd6f4ccfdfad3ecb7614088367477d43d46773030878157813",
+    "Cargo.lock": "68234d494905208f67b8c8f71956c02d8651cda2f8d115f70ba720108f734bfe"
+  },
+  "root_lock_unchanged": true,
+  "owned_target_initially_absent": true,
+  "owned_target_still_present": true,
+  "disk_before": "Filesystem      Size    Used   Avail Capacity iused ifree %iused  Mounted on\n/dev/disk3s1   460Gi   379Gi    49Gi    89%    4.1M  519M    1%   /System/Volumes/Data",
+  "disk_after": "Filesystem      Size    Used   Avail Capacity iused ifree %iused  Mounted on\n/dev/disk3s1   460Gi   380Gi    49Gi    89%    4.1M  511M    1%   /System/Volumes/Data",
+  "evidence_files": [
+    "01.json",
+    "01.stderr",
+    "01.stdout",
+    "02.json",
+    "02.stderr",
+    "02.stdout",
+    "03.json",
+    "03.stderr",
+    "03.stdout",
+    "04.json",
+    "04.stderr",
+    "04.stdout",
+    "05.json",
+    "05.stderr",
+    "05.stdout",
+    "commands.json",
+    "post-run.json",
+    "pre-run.json",
+    "runner.py"
+  ]
+}

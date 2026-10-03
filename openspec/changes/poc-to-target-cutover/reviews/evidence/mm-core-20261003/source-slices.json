@@ -1,0 +1,58 @@
+[
+  {
+    "source": "crates/system-services/src/mm_core.rs",
+    "source_sha256": "c22ff7a5adae92234b7532c36c28f463a89f5da8c21c33a4c2cbd8cb857ba65c",
+    "start": 1,
+    "end": 146,
+    "file": "slices/core-intro.txt",
+    "sha256": "48264fb4f4213477647fd046692d49e3d09427916882b09df923bda0b7ae5f87"
+  },
+  {
+    "source": "crates/system-services/src/mm_core.rs",
+    "source_sha256": "c22ff7a5adae92234b7532c36c28f463a89f5da8c21c33a4c2cbd8cb857ba65c",
+    "start": 255,
+    "end": 351,
+    "file": "slices/candidate-transition.txt",
+    "sha256": "87f9f2c0b80b47f5e393ac0a58e956fbeee5f38c738d0462518d27554365996f"
+  },
+  {
+    "source": "crates/system-services/src/mm_core.rs",
+    "source_sha256": "c22ff7a5adae92234b7532c36c28f463a89f5da8c21c33a4c2cbd8cb857ba65c",
+    "start": 419,
+    "end": 548,
+    "file": "slices/object-range.txt",
+    "sha256": "95f4ea587ca30d61f1d7c5b8727fa314ed53977f29d29b3c8708fdda66843a5b"
+  },
+  {
+    "source": "crates/system-services/src/mm_core.rs",
+    "source_sha256": "c22ff7a5adae92234b7532c36c28f463a89f5da8c21c33a4c2cbd8cb857ba65c",
+    "start": 559,
+    "end": 699,
+    "file": "slices/materialization.txt",
+    "sha256": "51da7482ed4b500df3f15011b8ae9ae153dac43ae6063da0b77c0732105eaf1b"
+  },
+  {
+    "source": "crates/system-services/src/mm_core.rs",
+    "source_sha256": "c22ff7a5adae92234b7532c36c28f463a89f5da8c21c33a4c2cbd8cb857ba65c",
+    "start": 733,
+    "end": 900,
+    "file": "slices/stack.txt",
+    "sha256": "99c6d8c0ab4555d6d44ce75121e9d53537999e8d31d3c2b3d00c099ec08d5583"
+  },
+  {
+    "source": "crates/sos-kernel/src/fault.rs",
+    "source_sha256": "4949098ea4f8824243ef4c5c8fa3860479e8c0168f1b63fa86a1303bf382db29",
+    "start": 18529,
+    "end": 18626,
+    "file": "slices/host-kernel-loop.txt",
+    "sha256": "2eee6b8016817623e02e8f1667729021f5f8628af4897d668f2894040fbb1341"
+  },
+  {
+    "source": "docs/architecture/system-services/memory-service.md",
+    "source_sha256": "5681df668b914208c7c071eddb045d74de41a688e81661f80eeab5e3e795c5d7",
+    "start": 171,
+    "end": 265,
+    "file": "slices/memory-contract.txt",
+    "sha256": "a7e6163182e9f7f4ff34186cc23c0900d6699b7c58f013552a7a1878f09d1a86"
+  }
+]

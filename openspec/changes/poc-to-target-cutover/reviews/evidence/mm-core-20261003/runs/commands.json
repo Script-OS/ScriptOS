@@ -1,0 +1,128 @@
+[
+  {
+    "number": 1,
+    "argv": [
+      "cargo",
+      "generate-lockfile",
+      "--offline",
+      "--manifest-path",
+      "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/mm-core-harness/Cargo.toml"
+    ],
+    "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+    "env": {
+      "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/mm-core-audit-owned-cargo",
+      "RUST_MIN_STACK": "67108864"
+    },
+    "start_utc": "2026-10-03T02:44:25Z",
+    "end_utc": "2026-10-03T02:44:25Z",
+    "rc": 0,
+    "stdout_file": "01.stdout",
+    "stderr_file": "01.stderr",
+    "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "stderr_sha256": "6814fa9665d230530cd6f185b20c1d48321d1be6d88d77cf23c9ecf20b4bcddb"
+  },
+  {
+    "number": 2,
+    "argv": [
+      "cargo",
+      "test",
+      "--locked",
+      "--offline",
+      "--manifest-path",
+      "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/mm-core-harness/Cargo.toml",
+      "--lib",
+      "mm_core::tests::",
+      "--",
+      "--test-threads=1"
+    ],
+    "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+    "env": {
+      "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/mm-core-audit-owned-cargo",
+      "RUST_MIN_STACK": "67108864"
+    },
+    "start_utc": "2026-10-03T02:44:25Z",
+    "end_utc": "2026-10-03T02:44:27Z",
+    "rc": 0,
+    "stdout_file": "02.stdout",
+    "stderr_file": "02.stderr",
+    "stdout_sha256": "390c50c2175bb798d45da191e375bfe83e0382c7c86d7ba93b0a3118585e0ce5",
+    "stderr_sha256": "7aae137f84628d631b12575418493bab319e2e55bef3db9929833c0b89c6169c"
+  },
+  {
+    "number": 3,
+    "argv": [
+      "cargo",
+      "run",
+      "--locked",
+      "--offline",
+      "--manifest-path",
+      "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/mm-core-harness/Cargo.toml"
+    ],
+    "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+    "env": {
+      "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/mm-core-audit-owned-cargo",
+      "RUST_MIN_STACK": "67108864"
+    },
+    "start_utc": "2026-10-03T02:44:27Z",
+    "end_utc": "2026-10-03T02:44:27Z",
+    "rc": 0,
+    "stdout_file": "03.stdout",
+    "stderr_file": "03.stderr",
+    "stdout_sha256": "cf4d2702e759082dceb150ce56b377fe3293630dd6aec9a123a9aae1dd36d538",
+    "stderr_sha256": "e8131d6977b8dff2d37a8b5ae924f3dcbdf395448ec7dd8636059a35f8603761"
+  },
+  {
+    "number": 4,
+    "argv": [
+      "cargo",
+      "run",
+      "--release",
+      "--locked",
+      "--offline",
+      "--manifest-path",
+      "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/mm-core-harness/Cargo.toml"
+    ],
+    "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+    "env": {
+      "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/mm-core-audit-owned-cargo",
+      "RUST_MIN_STACK": "67108864"
+    },
+    "start_utc": "2026-10-03T02:44:27Z",
+    "end_utc": "2026-10-03T02:44:28Z",
+    "rc": 0,
+    "stdout_file": "04.stdout",
+    "stderr_file": "04.stderr",
+    "stdout_sha256": "cf4d2702e759082dceb150ce56b377fe3293630dd6aec9a123a9aae1dd36d538",
+    "stderr_sha256": "e5d5b1abb788c763ae24b36f1b03b8f759645e14ddcbe25017cb342830602c11"
+  },
+  {
+    "number": 5,
+    "argv": [
+      "cargo",
+      "test",
+      "--locked",
+      "--offline",
+      "-p",
+      "sos-kernel",
+      "--lib",
+      "--features",
+      "formal-c3,c4-memory-import",
+      "fault::tests::mm_stack_growth_plan_and_kernel_zero_install_form_one_host_closed_loop",
+      "--",
+      "--exact",
+      "--test-threads=1"
+    ],
+    "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+    "env": {
+      "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/mm-core-audit-owned-cargo",
+      "RUST_MIN_STACK": "67108864"
+    },
+    "start_utc": "2026-10-03T02:44:28Z",
+    "end_utc": "2026-10-03T02:44:48Z",
+    "rc": 0,
+    "stdout_file": "05.stdout",
+    "stderr_file": "05.stderr",
+    "stdout_sha256": "dd5f287606c27d1c9d3a952f2b8b8fe1082b40ecb5dded43a07bff0bdf7776d2",
+    "stderr_sha256": "210dcf13767d3e64fe4da858f623f32d51c38a862b485d6aca1d1e063c62aa04"
+  }
+]

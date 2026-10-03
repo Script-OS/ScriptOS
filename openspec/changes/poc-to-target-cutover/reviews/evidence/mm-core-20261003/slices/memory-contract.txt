@@ -1,0 +1,95 @@
+### 2.19.4 reservation、commitment 与 resident 是三笔账
+
+内存可见量必须区分：
+
+| 量 | 含义 | 是否保证保存内容 |
+|---|---|---|
+| VirtualReserved | 占用 GVA 区间和 MappingRecord 元数据 | 否 |
+| PreserveCommitted | 系统已经承诺可以保存不可重建内容 | 是 |
+| Resident | 当前已有 HPA backing 并可安装/已经安装 PTE | 取决于对象属性 |
+| ReloadableResident | 当前驻留但可从 exact backing revision 重建的 cache | 不需要 Preserve 承诺 |
+
+初期不提供通用 swap，也不允许匿名内存无担保 overcommit。MM 在让一段 Preserve 内存首次可写之前，必须以独立幂等请求 identity 经 exact Active MemoryControl 向 HiveBase/workspace resource ledger 取得 commitment receipt，联合扣 workspace 与逻辑子额度，再推进 `CommitCeiling`。接口 method 的 `kernel_abi::OperationId` 编号不是该请求 identity。MM/HiveBase 沿原 journal 联合提交；只在尚未提交且下层明确确认 terminal abort 后恢复额度。提交结果不明或回复丢失时保留原请求和扣账，通过 exact operation 观察终局；不能因 MM 更新失败就直接回滚 receipt。HiveBase 扣账失败则 mapping/grow 不可见。物理 extent 可以延迟到 fault 时物化，但是一旦 commitment 已返回成功，后续合法 fault 就不能再把普通 `NoMemory` 交给应用；无法兑现属于系统承诺破坏，应冻结并恢复 generation。
+
+HiveBase 的全机 PreserveCommitted 总量必须小于可靠容量扣除 machine/workspace/pager/reclaim reserve 后的上限。尚未 resident 的 commitment 可以暂时由 DropAndReload cache 占用物理帧，但压力到来时必须先驱逐 cache 兑现承诺，不能再借给另一个不可回收 consumer。回收只允许丢弃 exact backing 可用的 clean page 或迁移 Movable page；没有 backing 的 Preserve 页不可因“系统紧张”被静默清空。新申请确实无未承诺额度时返回 ResourceExhausted，而不是随机杀死别的已承诺进程来伪装成功。
+
+2026-09-13 已确认运行期权威分工：HiveBase 保存 workspace 额度与全机可靠容量实际账，SYSTEM MM 保存其下 user/package 或 BootRoot 逻辑额度账；workspace 观察只来自 HiveBase receipt。SYSTEM root 使用 machine-sealed BootServiceSet 的显式页额度，不补虚构 UserId，也不自行消费恢复 reserve。SYSTEM MM 的原 registry journal 绑定 caller Process/lifecycle、MemoryObject generation、MappingId/MappingEpoch、exact aligned range、逻辑子额度与请求终局；HiveBase 的同一 workspace owner journal 绑定 workspace 扣账、可靠容量、物理 lease 与 HS 操作终局。物理 FrameLedger 仍只记唯一 frame owner，不另记用户额度或 allocator block。MM prepare 子额度后，kernel 重验当前 handle/目标，HS prepare 父额度和可靠容量；全部可失败预检完成才沿原 journal 联合 commit，并在 commit 后发布可写范围。未知结果保留原记录，不能超时后另取预算。完整准入、取消和回收顺序见[运行期内存准入设计](../../../openspec/changes/poc-to-target-cutover/runtime-memory-admission-design.md)。
+
+可靠容量以 InventoryFrozen 和唯一 FrameLedger 的实际占用为基础；boot Wired、root stack、页表、resident arena、未关闭 lease、隔离帧、恢复保底及其控制/元数据和 2MiB extent 对齐成本必须对账，同一页 commitment 与 resident 不重复扣容量。尚未实现可证明驱逐路径的 cache 不计为可兑现容量。四类 reserve 是互斥的受保护预算类别，普通 root 不能在请求中选择；具体容量与最小需求由本代工件和控制区测量证明。
+
+owner 只能 decommit 自己的 exact private anonymous range。关闭整个 range 的新 fault/install，证明无 share、DMA、device 或生命周期外借，完成 PTE/TLB/attachment 关闭并消费 exact scrub/revoke receipt 后，才无失败地释放 commitment 并发布 VirtualReserved。关闭不完整时保留事务、额度和 backing；extent 归还另外等待其所有 4KiB slot 与关联 journal 闭合，按 D90 object/range bulk closure 执行。
+
+具体对象按下面处理：
+
+- Native heap/allocator 可以先 reserve GVA，但只有 commit 成功的页才能暴露为可写；扩张失败同步返回 `ResourceExhausted`。
+- WASM `memory.grow` 只有在 MM commitment 成功后才更新可见 linear-memory size；失败保持旧 size，不留下半增长状态。
+- stack 拥有 `ReservedLimit`、`CommittedFrontier` 和永久 guard。触及声明的下一增长带进入 MM 慢路径申请 commitment；失败产生 `StackLimitExceeded`。永久 guard 或越过 ReservedLimit 不是扩容请求，而是 MemoryViolation。
+- 已 commit 但从未触碰的匿名页可以保持逻辑零、尚未 resident；首次物化后，在没有 swap/checkpoint backing 时不能被丢弃。
+- sealed/file clean page 使用 `DropAndReload(exact revision)`，只占 resident/cache 额度，不冒充 Preserve commitment。
+
+#### anonymous-zero 与向低地址增长的栈事务（PAGER-2 第一切片）
+
+匿名页的“逻辑零”不是一张可被所有进程映射的全局零页，也不是 MM 在 reply
+payload 中声称“已经清零”。每个首次物化的匿名对象页必须取得一个绑定 exact
+`(MemoryObjectId, object_page_index, generation, SecurityScope)` 的 fresh、exclusive
+resident page capability。该 capability 的 live page-authority 状态必须仍为
+`FreshExclusiveUninitialized`；内核在唯一 install gate 内对完整 4KiB 页机械清零，
+再把 page ref、charge 与 lifecycle attachment 提交，最后以 PTE `V` 位发布可见性。
+零化失败、page capability 已被消费或 page 状态不再 fresh 时，PTE 不得发布。
+
+已经保存过内容的匿名 resident page 重新安装时使用新的、绑定同一对象页的
+`OwnedInitialized` capability，绝不能再次清零。fresh capability 在一次成功安装后
+必须被 page authority 消费并推进 authorization epoch；把 `FreshAnonymousZero` 换成普通
+`ExistingResident`、重放旧 fresh handle 或给 sealed/file page 请求匿名零化都必须
+fail closed。这样“首次清零”和“保存既有 bytes”是 page authority 可机械区分的
+两条路径，而不是信任 pager 自报。page generation 只在 backing 完成 scrub、旧
+identity 销毁并复用 authority slot 时推进；authorization epoch 与 page generation
+是两条独立单调轴，不能混为一个“版本号”。
+
+ScriptOS M1 的用户栈固定向低地址增长，增长/commitment 量子为一页（4KiB）：
+
+```text
+GuardLow | Reserved-but-uncommitted | CommittedRange | GuardHigh
+           ^ next growth page          ... initial SP ...
+           CommittedFrontier
+```
+
+- `ReservedRange=[low, high)`；`GuardLow` 位于 low 以下，`GuardHigh` 位于 high
+  以上，二者至少各一页、永久不建立 PTE，也不得被其他 MappingRecord 覆盖；
+- `InitialCommittedRange=[frontier, high)` 非空，initial SP 必须位于该范围内并满足
+  ABI 对齐；不同 Thread 的 reservation、两侧 guard 和活动 committed range 均不得
+  重叠；
+- fault 位于 committed range 的逻辑零页时只做 zero materialization，不改变
+  frontier；只有 `frontier-4KiB` 这一页是合法的下一增长带，成功后 frontier 原子
+  下移一页；命中 guard、低于下一增长页、越过 ReservedRange 或从非所属 Thread
+  使用该 reservation 都是 `MemoryViolation`，不会用一次远距离 fault 隐式承诺
+  中间所有页；
+- Native toolchain/CRT 必须为可能跨页的大栈帧执行逐页 stack probing；不支持该
+  契约的二进制由 NativeLoadPlan 拒绝，不能在 fault handler 中猜测它想跳过多少页；
+- 下一增长页 commitment 额度不足返回 `StackLimitExceeded`，frontier、页状态、
+  receipt 和 resident ref 全部保持原值。已经 PreserveCommitted 的合法逻辑零页
+  无法物化则是 commitment invariant 破坏，进入 workspace freeze/recovery，不能
+  降格为应用 OOM 或 `StackLimitExceeded`。
+
+一次 anonymous/stack fault 使用单调 `MaterializationOperationId`，其事务顺序为：
+
+1. MM 在 exact MappingRecord/MappingEpoch 下判定对象页、frontier、权限和
+   lifecycle，合并同一对象页的并发 fault；
+2. 若为栈增长，先从 HiveBase/workspace ledger prepare exact 4KiB Preserve
+   commitment receipt；随后从 page authority prepare fresh exclusive page。任一步
+   失败都取消已经取得的 prepare，尚不推进 frontier；
+3. MM 在 recovery journal 写入 `MaterializationPrepared`，固定 operation、fault、
+   mapping/object page、旧/新 frontier、receipt 与 resident handle，再回复
+   `FreshAnonymousZero`；
+4. kernel install prepare 重查 reply、mapping/object/page/security scope、fresh
+   page generation、charge reserve、PTE 空位和 D90 gate。全部通过后，不可失败地
+   清零整页、提交 attachment/charge、写 PTE（`V` 最后发布）、执行所需 fence，
+   terminalize FaultWait 并唤醒 exact Thread；
+5. MM 收到提交事实后把页记为 Resident；栈增长同时发布新 frontier，并将 journal
+   记为 committed。ACK 丢失或任一方崩溃时按 operation id、kernel install oplog、
+   PTE/page ref 和 commitment receipt 对账，禁止凭超时猜测回滚已经可见的页。
+
+在 kernel install 线性化以前取消操作，可以释放 fresh page 并取消尚未发布的
+commitment prepare；在线性化以后只能走正常 unmap/D90 + TLB closure + scrub，不能
+把账本直接改回 VirtualReserved。`MaterializationPrepared` 是恢复事务相位，不是
+第五种 commitment 状态；对外四笔账仍只有 VirtualReserved、PreserveCommitted、
