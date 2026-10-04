@@ -1,0 +1,443 @@
+{
+  "baseline_commit": "8a3beea147d0fc57020dc5240148b24ad7809258",
+  "publication_head": "12edf02212f2daed5e7acb5a96d050ea83322390",
+  "bundle_members": {
+    "audit/build.json": {
+      "bytes": 870,
+      "sha256": "c32b29d5c7ef4c2af118795f3f696583a8ab2b1a6063230ea8ad439c56ea051e"
+    },
+    "audit/build.stderr": {
+      "bytes": 5924,
+      "sha256": "1bdc480adecaae7f5c9f80750851a48481885e2d2336ea9a122ab41ef5644199"
+    },
+    "audit/build.stdout": {
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "audit/experimental-factor.json": {
+      "bytes": 1201,
+      "sha256": "7930906bf7f1047c6958513c5437549a7cdde13a54be2958c4cf3e291f2fa65d"
+    },
+    "audit/late-build.json": {
+      "bytes": 454,
+      "sha256": "f48724290b54eca4715bca6681f77339b1fce634d6128f0d28c3d82a67263751"
+    },
+    "audit/late-build.stderr": {
+      "bytes": 4757,
+      "sha256": "9f8eecb67fa14591351f9bfc9227c55bd9d184386c6114490d915cdd870b8473"
+    },
+    "audit/late-build.stdout": {
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "audit/late-observation-factor.json": {
+      "bytes": 3054,
+      "sha256": "d74d63ccc21f89d3e4c6ead7b4edf864996c2f22c60bac547806965b5843c68d"
+    },
+    "audit/late-observed-service-blk.bin": {
+      "bytes": 19328,
+      "sha256": "8ae941d33cca5612098c1407eaa62affae9c1f3267106b610517e3147f6fe202"
+    },
+    "audit/late-observed-source.rs": {
+      "bytes": 19472,
+      "sha256": "28ec0a481133e27ebb91bb139a800813766af30f918f0e47d554192119852f25"
+    },
+    "audit/late-product.json": {
+      "bytes": 101,
+      "sha256": "18fff1057dfd8d1b40d6373018c3e05fa6160a8ffc415f5ccecdb925f2c9a810"
+    },
+    "audit/legacy-secondary-workspace-block-regression-strict.stderr": {
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "audit/legacy-secondary-workspace-block-regression-strict.stdout": {
+      "bytes": 62,
+      "sha256": "43bff3d0e6fbccda9fe6cd0c0f6e0e825725faae2a942d62c375eee9f19b8224"
+    },
+    "audit/observe_late.py": {
+      "bytes": 4686,
+      "sha256": "42bebf6c9a788cff675dde30aee52a396b863bb42afd240da835ddf033a17f03"
+    },
+    "audit/poc-to-target-cutover-strict.stderr": {
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "audit/poc-to-target-cutover-strict.stdout": {
+      "bytes": 40,
+      "sha256": "99b62dd83dcd9a1a828cb66f2ba014608519e2189e538d82b33bdecc3c8f8440"
+    },
+    "audit/prepare.py": {
+      "bytes": 5123,
+      "sha256": "973de9e06587550665455239cec32437a0a314f4e13622ba9eec162eeb030719"
+    },
+    "audit/product.json": {
+      "bytes": 212,
+      "sha256": "8092b6ea3bbe8fd478a7dd4b8d1a939e972c12e74eb78f4bdfe8d683f830b6ba"
+    },
+    "audit/publish.py": {
+      "bytes": 19586,
+      "sha256": "1a1692e68a1227614819c7d6e62031c45f8df0c092fa9d4395814176ace862aa"
+    },
+    "audit/ready-restored-service-blk.bin": {
+      "bytes": 19304,
+      "sha256": "56532d05b571804842e6f2d448417a0f88c1196d9c7d4976bafc68361615dbb5"
+    },
+    "audit/ready-restored-source.rs": {
+      "bytes": 17968,
+      "sha256": "701c8319bd0e238f598e35a08184550b7c7fc9e18208f434134eb0bdda3c7864"
+    },
+    "audit/restored-original-product.json": {
+      "bytes": 204,
+      "sha256": "6292661bbddb825c540362e1655038d6eb1e787078292f3f6ade05ade92ce837"
+    },
+    "audit/run_probe.py": {
+      "bytes": 8711,
+      "sha256": "8817cb6f4a1293facb17baa9584b6bf33d5f43b38bae979af6872c19339e69d9"
+    },
+    "audit/source-index.json": {
+      "bytes": 170,
+      "sha256": "47cab81741e59a91a1abae940550f86c87e8dca53ce13d6119a8096c30e8b337"
+    },
+    "audit/strict-commands.json": {
+      "bytes": 769,
+      "sha256": "d133925933a22ba3fa7a711b3a7e7d0951fd0e7317febc27ef3bee9cfa97c780"
+    },
+    "ready-restored/b-clone.bin": {
+      "bytes": 46,
+      "sha256": "1f81d9fe258c2359a13f2cbfe9d87bb3ce563cbddd091f07c08e74396e00f29f"
+    },
+    "ready-restored/boot.log": {
+      "bytes": 15004,
+      "sha256": "944a9e443ff85e8879543ce130a1b34c1abb561a849b11fbade9169c51262062"
+    },
+    "ready-restored/net-echo.log": {
+      "bytes": 189,
+      "sha256": "d69269386af61bbbeb9a9000e6d7e30cebf78e6850efb32d0061b3379fb254a3"
+    },
+    "ready-restored/observation.json": {
+      "bytes": 5246,
+      "sha256": "498e77678976262f478ba157b7cc88ad9fb9cfb6bb190804c9058361ddadfdbe"
+    },
+    "ready-restored/runner-port-patch.json": {
+      "bytes": 1031,
+      "sha256": "011526a945f3de544b032ec91175ba5d1da79469c5cdc6c8ba02f5acf346ef99"
+    },
+    "ready-restored/runner.stderr": {
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "ready-restored/runner.stdout": {
+      "bytes": 16858,
+      "sha256": "33468dbc70bc5f7a0e5848ee335d4ec6ad35fb34de615c6763ede19087f4dc64"
+    },
+    "ready-restored/shared-cache.bin": {
+      "bytes": 46,
+      "sha256": "1f81d9fe258c2359a13f2cbfe9d87bb3ce563cbddd091f07c08e74396e00f29f"
+    },
+    "ready-restored/sos-kernel-b.bin": {
+      "bytes": 716568,
+      "sha256": "a7b8693c87be8eccc42f24558d8cb254d77991203827d75159ff71bea48ca713"
+    },
+    "ready-restored/tools.json": {
+      "bytes": 647,
+      "sha256": "a6b9a9b4899e15d7f52d0619fc43f6f65ee3439fb512df6e9b0cf7154440ce8f"
+    },
+    "ready-restored/wasm-app.wasm": {
+      "bytes": 131,
+      "sha256": "57ddb895575ece1fe47bf277cf17bbf3da501d345608fbe3759517f897baf626"
+    },
+    "late-observed/b-clone.bin": {
+      "bytes": 46,
+      "sha256": "1f81d9fe258c2359a13f2cbfe9d87bb3ce563cbddd091f07c08e74396e00f29f"
+    },
+    "late-observed/boot.log": {
+      "bytes": 14860,
+      "sha256": "f118b10194bd15179f726bec5f41b94ec72070eb724cbb5d98a698e8d39da1ee"
+    },
+    "late-observed/net-echo.log": {
+      "bytes": 189,
+      "sha256": "d69269386af61bbbeb9a9000e6d7e30cebf78e6850efb32d0061b3379fb254a3"
+    },
+    "late-observed/observation.json": {
+      "bytes": 4285,
+      "sha256": "e4a7039b40519776a80d299099f4e5e72c54c0ac1bc0a86f51b8a193b862a18b"
+    },
+    "late-observed/runner-port-patch.json": {
+      "bytes": 3,
+      "sha256": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570"
+    },
+    "late-observed/runner.stderr": {
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "late-observed/runner.stdout": {
+      "bytes": 16714,
+      "sha256": "e2908053c8e5fb949865841fc7f82f420470dab60563844fa80e0b6e04bf3b7d"
+    },
+    "late-observed/shared-cache.bin": {
+      "bytes": 46,
+      "sha256": "1f81d9fe258c2359a13f2cbfe9d87bb3ce563cbddd091f07c08e74396e00f29f"
+    },
+    "late-observed/sos-kernel-b.bin": {
+      "bytes": 716568,
+      "sha256": "a7b8693c87be8eccc42f24558d8cb254d77991203827d75159ff71bea48ca713"
+    },
+    "late-observed/tools.json": {
+      "bytes": 647,
+      "sha256": "a6b9a9b4899e15d7f52d0619fc43f6f65ee3439fb512df6e9b0cf7154440ce8f"
+    },
+    "late-observed/wasm-app.wasm": {
+      "bytes": 131,
+      "sha256": "57ddb895575ece1fe47bf277cf17bbf3da501d345608fbe3759517f897baf626"
+    },
+    "original-control/b-clone.bin": {
+      "bytes": 46,
+      "sha256": "1f81d9fe258c2359a13f2cbfe9d87bb3ce563cbddd091f07c08e74396e00f29f"
+    },
+    "original-control/boot.log": {
+      "bytes": 13389,
+      "sha256": "eb31038b923231ded676f3c78830d49867d241f050b05cfe81cde264bafea4b4"
+    },
+    "original-control/net-echo.log": {
+      "bytes": 189,
+      "sha256": "d69269386af61bbbeb9a9000e6d7e30cebf78e6850efb32d0061b3379fb254a3"
+    },
+    "original-control/observation.json": {
+      "bytes": 5242,
+      "sha256": "c7c69ba4263f3ceb5015eaedaa919bed88d017c91cd902e058b2dae66ca9e7a8"
+    },
+    "original-control/runner-port-patch.json": {
+      "bytes": 3,
+      "sha256": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570"
+    },
+    "original-control/runner.stderr": {
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "original-control/runner.stdout": {
+      "bytes": 15243,
+      "sha256": "db8a5cb8e343d3cf0e18864b473ed73b1eef34e32ccdb1c7a659f97c6c7a0790"
+    },
+    "original-control/shared-cache.bin": {
+      "bytes": 46,
+      "sha256": "1f81d9fe258c2359a13f2cbfe9d87bb3ce563cbddd091f07c08e74396e00f29f"
+    },
+    "original-control/sos-kernel-b.bin": {
+      "bytes": 716568,
+      "sha256": "a7b8693c87be8eccc42f24558d8cb254d77991203827d75159ff71bea48ca713"
+    },
+    "original-control/tools.json": {
+      "bytes": 647,
+      "sha256": "a6b9a9b4899e15d7f52d0619fc43f6f65ee3439fb512df6e9b0cf7154440ce8f"
+    },
+    "original-control/wasm-app.wasm": {
+      "bytes": 131,
+      "sha256": "57ddb895575ece1fe47bf277cf17bbf3da501d345608fbe3759517f897baf626"
+    },
+    "diagnostic/service_blk.rs": {
+      "bytes": 25518,
+      "sha256": "29cec4fdf441849237a54fb7f788b547c2ac8d660b075d2756ad8f72257f15a8"
+    },
+    "private/crates/boot/net_echo.py": {
+      "bytes": 3806,
+      "sha256": "f92d410df9caaa24bd351a273c8793ede8eee0e84ac626f0f7335c53b99169a4"
+    },
+    "private/crates/boot/net_echo.py.diff": {
+      "bytes": 228,
+      "sha256": "3c79ccfa8608d0dc4ab3aaf9787bca3862124342c4856a0415fce2b810d1ea71"
+    },
+    "private/crates/boot/run.sh": {
+      "bytes": 179013,
+      "sha256": "3e14bc84363adef212b2af594e41f734f735575808e88ee7cc87f852b7ac0cb3"
+    },
+    "private/crates/boot/run.sh.diff": {
+      "bytes": 769,
+      "sha256": "329906d5cc95f29db0d58f3974c02308dc2debdda57885f2bb0adfffc18204c3"
+    },
+    "stopped-child/diagnosis.json": {
+      "bytes": 30836,
+      "sha256": "ddb437ebc063f89e38528ca57d573f4a1e5eb4916ae35f3083a449d9bd61d61c"
+    },
+    "stopped-child/freeze.json": {
+      "bytes": 2375,
+      "sha256": "27779fe2053e0a749e192734324c06bee92bced7c9ae627c30657f4160a23444"
+    },
+    "stopped-child/inputs/crates/boot/normal_retry.sh": {
+      "bytes": 10925,
+      "sha256": "1024c6a25e42b4014dd6751cdd38bd341030f29cecf4902092f305c3e6074dcd"
+    },
+    "stopped-child/inputs/crates/boot/run.sh": {
+      "bytes": 179276,
+      "sha256": "e51d7caee6581eda148152b59c907f43501d47898873d645a178f4d30f9716e0"
+    },
+    "stopped-child/inputs/openspec/changes/legacy-harness-wait-terminal-disambiguation/design.md": {
+      "bytes": 1614,
+      "sha256": "59b6ed4d843239c0630a4e8ba8eb50a1baf446ea888db347b31a22fdb9844c4a"
+    },
+    "stopped-child/inputs/openspec/changes/legacy-harness-wait-terminal-disambiguation/evidence.md": {
+      "bytes": 3010,
+      "sha256": "d1d099f2a594d2de790dfebac55eb2c681195ddca57a9129b3451aa2fd83a52e"
+    },
+    "stopped-child/inputs/openspec/changes/legacy-harness-wait-terminal-disambiguation/proposal.md": {
+      "bytes": 1894,
+      "sha256": "82c0798331d455f849ded3b93db418d638ddb05cbb0faa1e501846f1c5493ea5"
+    },
+    "stopped-child/inputs/openspec/changes/legacy-harness-wait-terminal-disambiguation/tasks.md": {
+      "bytes": 832,
+      "sha256": "0b4e522df41345830228e2ae3ef673a4379e8a5a48d65c482f75a72108ae5d99"
+    },
+    "stopped-child/inputs/openspec/changes/legacy-harness-wait-terminal-disambiguation/tests/test_wait_terminal.py": {
+      "bytes": 6419,
+      "sha256": "f78fe0384cce5be040eb9e65629e6d5dc38d4167590b6b2f6fa08090bc9ed4f0"
+    },
+    "stopped-child/normal-retry-stop-owned-child.sh": {
+      "bytes": 1719,
+      "sha256": "ffba93282d8a47c86ad29abb4d29620c27f0dac3dc768b5860030177f9668286"
+    },
+    "stopped-child/notes.md": {
+      "bytes": 2604,
+      "sha256": "361c721dbf74c279c3e5615fc77aa23ed01c24c80c4703092b004af51573987c"
+    },
+    "stopped-child/run-sh-stop-owned-child.sh": {
+      "bytes": 1749,
+      "sha256": "5837596d1f941c45d0f0aa6f4601a56b8f549e5e0903606a51acf1973ae3eb65"
+    },
+    "stopped-child/run-sh-stop-owned-qemu.sh": {
+      "bytes": 1789,
+      "sha256": "3b0efa2936904ecda2e077fd24dd49b38da1334eb8e87671d81b11e532a9fa13"
+    },
+    "receipts/82821d3d/openspec/changes/legacy-assembler-inactive-consumer-reconciliation/proposal.md": {
+      "bytes": 1898,
+      "sha256": "d7a9edf84bcfff4db028a10ad0b08208a5c70f41f7a1bd912ff17c1fc988ef7a"
+    },
+    "receipts/82821d3d/openspec/changes/legacy-assembler-inactive-consumer-reconciliation/design.md": {
+      "bytes": 1873,
+      "sha256": "f3d312462751234c63469848e5e1106c0388cfd4479f1121f596e37d49db1702"
+    },
+    "receipts/82821d3d/openspec/changes/legacy-assembler-inactive-consumer-reconciliation/tasks.md": {
+      "bytes": 833,
+      "sha256": "4d1416fd0439ef41d47c9dad2b7fd12ef97de7f147eaee22ea95e13082f8d303"
+    },
+    "receipts/82821d3d/openspec/changes/legacy-assembler-inactive-consumer-reconciliation/evidence.md": {
+      "bytes": 2861,
+      "sha256": "07358886428aa7a0b7aa4628a487e1e220b892502a02862a3c7ff4d964631f8d"
+    },
+    "receipts/82821d3d/crates/sos-services/src/bin/service_assembler.rs": {
+      "bytes": 64215,
+      "sha256": "ba9961f96d82f0121104d0f361f2f28f3c722eff755432170e21a6c9b134d1c8"
+    },
+    "receipts/82821d3d/commit.diff": {
+      "bytes": 22048,
+      "sha256": "7af9a76f1b29d6a69be5297e1abc7648bb7593091a0342605fc9193523ab10fd"
+    },
+    "receipts/a84ad953/openspec/changes/legacy-net-dma-state-retention/proposal.md": {
+      "bytes": 1285,
+      "sha256": "e3a666bcb23a24c0f994089fe96bad62649b408a1289b6757db5764a8869dfea"
+    },
+    "receipts/a84ad953/openspec/changes/legacy-net-dma-state-retention/design.md": {
+      "bytes": 1752,
+      "sha256": "aab8bf371c2adecf8694ed327edf9d480f92bb68b31281b6917460fc46a5e52b"
+    },
+    "receipts/a84ad953/openspec/changes/legacy-net-dma-state-retention/tasks.md": {
+      "bytes": 945,
+      "sha256": "7592e4b0a9eb36b7b19c21c6003c534ae0611f4d93f26a1213188959859807be"
+    },
+    "receipts/a84ad953/openspec/changes/legacy-net-dma-state-retention/evidence.md": {
+      "bytes": 6948,
+      "sha256": "876796bb53363370e340898fad33be573976df52d4ffb81d68096f8b96bf97ce"
+    },
+    "receipts/a84ad953/crates/sos-services/src/bin/service_net.rs": {
+      "bytes": 28698,
+      "sha256": "a1dc4e09ff5b990de12f6188611214f36b4de893b7eb667fb4b2491c610a8957"
+    },
+    "receipts/a84ad953/crates/sos-services/src/net_state.rs": {
+      "bytes": 734,
+      "sha256": "9d3c9c048beb59009397483514194eca3147987ac84cd4410035e997e52c7783"
+    },
+    "receipts/a84ad953/crates/sos-services/tests/net_state.rs": {
+      "bytes": 1217,
+      "sha256": "bb941baf6756db48edfd09f226b29323f0d6f8c2cfbab78884ff6ca02cd1ec6b"
+    },
+    "receipts/a84ad953/commit.diff": {
+      "bytes": 18138,
+      "sha256": "b5c31c8e5a58bc58eaa222ea6ffc0e9300a4d770f1eaa48f56a652c9ab0da818"
+    },
+    "receipts/150fe892/openspec/changes/kernel-stack-fact-reconciliation/proposal.md": {
+      "bytes": 2026,
+      "sha256": "cb2d2396a19d42cf60977909605e666e985786199f09c1ac9005d5c248ff1435"
+    },
+    "receipts/150fe892/openspec/changes/kernel-stack-fact-reconciliation/design.md": {
+      "bytes": 1507,
+      "sha256": "da59fbc570c6258dea7d05097861eb4a88a1df95d38c88393afa9dcb683c8e85"
+    },
+    "receipts/150fe892/openspec/changes/kernel-stack-fact-reconciliation/tasks.md": {
+      "bytes": 660,
+      "sha256": "f2be0ded78af6c9daf9ef394fbbd9413a0b04468d95ce1ea3622ed650f55ec3d"
+    },
+    "receipts/150fe892/openspec/changes/kernel-stack-fact-reconciliation/evidence.md": {
+      "bytes": 2863,
+      "sha256": "90bf49086c32bef084b9b01de582b2b6d21d74218624d0f0081e90718da0373a"
+    },
+    "receipts/150fe892/docs/architecture/kernel/process-thread-and-scheduling.md": {
+      "bytes": 77448,
+      "sha256": "fe074628015b05b362c676936a834a81bccd5a0c28164eaa84a5a4c8ac7a24b4"
+    },
+    "receipts/150fe892/docs/interfaces/storage-formats/native-load-recipe-v1.0.md": {
+      "bytes": 7420,
+      "sha256": "b3026f308250d6368ba2cfa6434e8c175a195052a80aab669c952bad7bfeca89"
+    },
+    "receipts/150fe892/commit.diff": {
+      "bytes": 16699,
+      "sha256": "c19999c02cc7b735ffa36c573b5cd0551babe46f52876d36602677a98cd8d70f"
+    },
+    "receipts/index.json": {
+      "bytes": 1848,
+      "sha256": "1bc6a5d91a0484a504c11db758928f383c1c3eefc2571671f0095a7d11019483"
+    },
+    "publication/openspec/changes/poc-to-target-cutover/reviews/20261004-secondary-block-causal-controls.md": {
+      "bytes": 7738,
+      "sha256": "2bb25b663f4b2257bfc111e51db48fb0a7666b465f2c96f508d77128c9018e81"
+    }
+  },
+  "parent_evidence": {
+    "path": "openspec/changes/poc-to-target-cutover/reviews/evidence/secondary-workspace-block-live-20261004",
+    "members": {
+      "index.json": {
+        "bytes": 135939,
+        "sha256": "154e39c4eebfbb535e235dc8d792c7f635c1494e89134e9bbd08cae19980f148"
+      },
+      "manifest.json": {
+        "bytes": 1212,
+        "sha256": "c5e653c99d27493a83b4c91eec77ade08ab26ea26055672618981f0a6d7fb51e"
+      },
+      "sources.zip": {
+        "bytes": 4129701,
+        "sha256": "bb790f68315d119ba9336e2a8f8e698bf0af006f02b9ad476c08497b70cb55f6"
+      },
+      "products.zip": {
+        "bytes": 1532204,
+        "sha256": "2742146d47f6e0469d3f605b67fe48b731d9a432280a8f3c1a96734881df8b90"
+      },
+      "observations.zip": {
+        "bytes": 2108285,
+        "sha256": "8b891bc452ad715527496886d3a04f720ac19e0a3a6917ffdb96ac1acc4672b7"
+      },
+      "verify.py": {
+        "bytes": 6784,
+        "sha256": "46b130f0886c6355a1da0d693db695a3ab9452fc54d8f625d5f6930d3224d73d"
+      }
+    }
+  },
+  "final_snapshot_baseline_product_check": {
+    "count": 55,
+    "all_match": true
+  },
+  "final_snapshot_baseline_source_changes": [
+    "crates/boot/net_echo.py",
+    "crates/boot/run.sh"
+  ],
+  "disk_reference": {
+    "bytes": 67108864,
+    "sha256": "7ce0906e9971d6653f130af2c3cadfccfdc7df3f5a0cb46f9bc1e66865254dfd"
+  }
+}

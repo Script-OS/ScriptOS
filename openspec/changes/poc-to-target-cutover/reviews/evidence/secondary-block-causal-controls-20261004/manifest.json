@@ -1,0 +1,33 @@
+{
+  "members": {
+    "scope.json": {
+      "bytes": 693,
+      "sha256": "84c18458c56f457e41fdf4949b4887368d26afcce631237406a0a18f43159e26"
+    },
+    "cleanup.json": {
+      "bytes": 1595,
+      "sha256": "a0e8f061abbc79bd37f9a475ed84588a79d1f8f2aaee9ae83a2ac2271ee3014f"
+    },
+    "bundle.zip": {
+      "bytes": 1461420,
+      "sha256": "030f22869ffd1b64301af861b987d6c5ba9357c47c1ae3fe6e4b674e6804c459"
+    },
+    "publication.json": {
+      "bytes": 6153,
+      "sha256": "f8fa9b812146d6b8bbe15a5983641c2285f6b4475e581c3ac9562ad03be26c7b"
+    },
+    "verify.py": {
+      "bytes": 10284,
+      "sha256": "af0a08a8d61cae7525a82b0a54f7913714ae864bfb0648eb929d5e93c6dbdaf9"
+    },
+    "index.json": {
+      "bytes": 17621,
+      "sha256": "df28ce51548d365ad608eb5edeb6f256cc44279f7611bfe3dd6e1e59ce58c910"
+    },
+    "archive-qa.json": {
+      "bytes": 12961,
+      "sha256": "1c547874ed38d50aab2b536f8970b7831e11623686171299c844c0e33ae0816c"
+    }
+  },
+  "limits": "Derived evidence references the immutable previous archive; default verifier checks archived bytes only. No source changes or complete NORMAL acceptance."
+}

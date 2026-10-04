@@ -18,7 +18,7 @@ OpenSpec 工作流：`proposal.md`（why/what）→ `design.md`（how）→ `tas
 | [`filesystem-instance-state-ownership/`](filesystem-instance-state-ownership/proposal.md) | fs实例状态的Rust线程/借用owner | 已实施（5942baea）；23项host/RV64收据见原change，guest未运行；私有消息借用另立项。 |
 | [`legacy-assembler-request-borrow-lifetime/`](legacy-assembler-request-borrow-lifetime/proposal.md) | 保留assembler launch的同槽消息借用 | 已实施（1d1c7887），4项已勾；owned Message及RV64 ELF构建收据已归档，guest受独立boot HPA重叠阻塞，不代签formal launch/app-deps。 |
 | [`legacy-vfs-request-borrow-lifetime/`](legacy-vfs-request-borrow-lifetime/proposal.md) | 保留VFS请求与嵌套shutdown的消息借用 | 已实施（02a313f7），4项已勾；owned Message及RV64 ELF构建收据已归档，真实shutdown/late FS guest受独立boot HPA重叠阻塞。 |
-| [`legacy-secondary-workspace-block-regression/`](legacy-secondary-workspace-block-regression/proposal.md) | retained A/B块读取失败分流 | 4项待完成；独立B cmp/hello成功后切回A block2143失败，诊断确认poll耗尽及A偏移/reset问题；原B2144完整因果未裁定。 |
+| [`legacy-secondary-workspace-block-regression/`](legacy-secondary-workspace-block-regression/proposal.md) | retained A/B块读取失败分流 | 4项待完成；原二进制往返后复现B block2144；ready对照仍失败，观察到A迟到完成后错误offset重试；完整根因/最小修复未裁定。 |
 | [`legacy-boot-image-hpa-overlap/`](legacy-boot-image-hpa-overlap/proposal.md) | retained kernel真实内存范围与固定服务放置 | 已实施（f571914b），4/5；A NORMAL退出0、A/B MM/IP启动已验。1.4完整guest仍待独立H结果和B块读故障。 |
 | [`legacy-normal-harness-process-ownership/`](legacy-normal-harness-process-ownership/proposal.md) | 旧NORMAL wrapper及runner的child进程归属 | 部分实施（0951993b），4/5项已勾；8项隔离宿主测试收据通过，guest task2.1待boot产物与HPA重叠阻塞解除。 |
 | [`legacy-harness-wait-terminal-disambiguation/`](legacy-harness-wait-terminal-disambiguation/proposal.md) | 旧wait完成结果与迟到USR1的消歧 | 已实施（1d14d071），4/4；3定向/8原host测试及脚本语法收据已核，Root未重跑，无原项目guest代签。 |
@@ -28,7 +28,7 @@ OpenSpec 工作流：`proposal.md`（why/what）→ `design.md`（how）→ `tas
 | [`legacy-gstage-root-table-separation/`](legacy-gstage-root-table-separation/proposal.md) | 旧RAM/MMIO根项的独立中间表 | 已实施（7b8b6f71），5项已勾；host PTE/allocator及RV64库收据通过，guest翻译未验收。 |
 | [`legacy-assembler-transitive-withdrawal/`](legacy-assembler-transitive-withdrawal/proposal.md) | 旧装配图撤出提供者时的反向依赖闭包 | 已实施（646e44e3），4项已勾；收据记录5项宿主回归及RV64 ELF，实际guest仍受boot overlap阻塞。 |
 | [`legacy-assembler-replacement-effect-teardown/`](legacy-assembler-replacement-effect-teardown/proposal.md) | 旧装配条目替换与L-Raise的效应撤销 | 已实施（de54b9ae），4项已勾；收据记录10项宿主回归及RV64 ELF，替换下游失效与重名键owner债务另拆。 |
-| [`legacy-assembler-inactive-consumer-reconciliation/`](legacy-assembler-inactive-consumer-reconciliation/proposal.md) | 显式图更新中保留 inactive 消费者的恢复 | PROPOSED；P2、4项未实施。provider交接/返回时增量只有A、冷图A/B/C；failed不自动重试另保留。 |
+| [`legacy-assembler-inactive-consumer-reconciliation/`](legacy-assembler-inactive-consumer-reconciliation/proposal.md) | 显式图更新中保留 inactive 消费者的恢复 | 已实施82821d3d、4/4；同源host及RV64/原F1收据静态已核，整runner因独立日志判定返回1，非ordinary app-deps验收。 |
 | [`legacy-assembler-replacement-dependent-invalidation/`](legacy-assembler-replacement-dependent-invalidation/proposal.md) | 旧provider替换后失效消费者的受影响闭包 | 已实施（37c7571b），4项已勾；本次收据记录15/17/10项宿主回归及RV64服务构建；未重跑guest，formal typed与C5/app-deps未验证。 |
 | [`legacy-assembler-provider-key-admission/`](legacy-assembler-provider-key-admission/proposal.md) | 旧有限图在effect前拒绝歧义提供键 | 已实施（b3dee3db），4项已勾；收据记录17host/RV64服务构建，guest仍阻塞；替换消费者失效独立未修。 |
 | [`legacy-argv-rust-memory-boundary/`](legacy-argv-rust-memory-boundary/proposal.md) | 保留argv适配器的Rust访存前提 | PROPOSED；safe裸地址/静态引用边界确认，4项修复任务未实施。 |
@@ -37,7 +37,7 @@ OpenSpec 工作流：`proposal.md`（why/what）→ `design.md`（how）→ `tas
 | [`raw-store-cli-input-validation/`](raw-store-cli-input-validation/proposal.md) | RawStore formatter CLI 的十六进制输入完整拒绝 | PROPOSED；原CLI三类UTF-8边界panic已保全，byte parser与必要回归未实施。 |
 | [`native-entry-bridge-rust-safety-boundary/`](native-entry-bridge-rust-safety-boundary/proposal.md) | Native首次入口bridge的Rust地址与寿命合同 | 已实施（e233ad15），4/4；unsafe bridge及2编译案例、15原tests、2 RV64链接/11服务目标编译收据已核，无guest或普通用户验收。 |
 | [`native-trap-rust-safety-boundary/`](native-trap-rust-safety-boundary/proposal.md) | 原始Native trap执行的Rust访存安全契约 | PROPOSED；26项审计、54项原host tests及仅编译观察已保全，unsafe边界与调用点修正未实施。 |
-| [`kernel-stack-fact-reconciliation/`](kernel-stack-fact-reconciliation/proposal.md) | 当前 C4 kernel 栈预算与 Native recipe 数字副本同步 | PROPOSED；已有裁决/source/ELF 已核对，不调整预算或实现。 |
+| [`kernel-stack-fact-reconciliation/`](kernel-stack-fact-reconciliation/proposal.md) | 当前 C4 kernel 栈预算与 Native recipe 数字副本同步 | 已实施150fe892、2/2；C3/C4当前预算与GNU_STACK归属文字静态核对相符，预算/源码/工件未改。 |
 | [`scheduler-readiness-preemption-contract/`](scheduler-readiness-preemption-contract/proposal.md) | 正式调度选择与既有事件就绪抢占规则同步 | 已实施（2cd2c8ce），5项已勾；限定正文同步、保全历史host证据，未重跑Rust/guest。 |
 | [`entropy-random-quality-rejection-contract/`](entropy-random-quality-rejection-contract/proposal.md) | 生产Random合法quality/profile不匹配的拒绝分类 | PROPOSED；codec合法Test quality应由provider返回NotAuthorized，现返回InvalidRequest；主线未改，无普通用户可达证明。 |
 | [`random-secret-reclaim-evidence-reconciliation/`](random-secret-reclaim-evidence-reconciliation/proposal.md) | Random规范当前D90 secret回收证据同步 | PROPOSED；仅一段过期raw receipt/未逐页scrub陈述，保留generic typed owner与证据范围。 |
@@ -60,7 +60,7 @@ OpenSpec 工作流：`proposal.md`（why/what）→ `design.md`（how）→ `tas
 | [`network-rx-completion-integrity/`](network-rx-completion-integrity/proposal.md) | 网络 RX 完成记录的范围与身份完整性 | 已实施（2e650400）；host/RV64证据见原change；非guest或NET-1验收。 |
 | [`network-tx-completion-custody/`](network-tx-completion-custody/proposal.md) | 网络 TX 超时后的完成关联与 DMA 保留 | PROPOSED；限定P2已审计，未改OS实现，NET-1仍M1后置。 |
 | [`network-virtqueue-publication-integrity/`](network-virtqueue-publication-integrity/proposal.md) | 网络 virtqueue 的发布、观察与通知顺序 | 已实施（4d202aa8）；host/RV64/fence收据见原change，本轮未重跑；非guest或NET-1验收。 |
-| [`legacy-net-dma-state-retention/`](legacy-net-dma-state-retention/proposal.md) | 旧网络服务初始化保留启动 DMA 地址 | 未提交工作树修正已独立复验：2项同源helper、configured RV64 bin通过；原guest task1.4待补，非NET-1/M1验收。 |
+| [`legacy-net-dma-state-retention/`](legacy-net-dma-state-retention/proposal.md) | 旧网络服务初始化保留启动 DMA 地址 | 已实施a84ad953、5/5；反向首次切换GO/descriptor/QueuePFN/8帧echo收据静态已核，临时反转runner返回1，非NET-1/M1验收。 |
 | [`legacy-net-result-payload-integrity/`](legacy-net-result-payload-integrity/proposal.md) | 旧H结果32-byte payload边界 | 已实施（c3810d8a），4/4；28host/RV64及H双轮guest收据静态已核，Root未重跑；完整runner仍1，B NORMAL独立待收口。 |
 | [`network-roundtrip-metric-correlation/`](network-roundtrip-metric-correlation/proposal.md) | 网络往返时延指标使用真实帧关联 | 已实施（fc16f68b），5/5；原23 host/RV64证据保留。新增H结果载荷越界另立项；NET-1仍M1后置。 |
 | [`ramfs-live-inode-retention/`](ramfs-live-inode-retention/proposal.md) | RamFS unlink后live inode内容/身份保留与最后close回收 | PROPOSED；旧引用读写replacement已复现，未改OS实现；FAT adapter归C5 E2。 |
@@ -190,6 +190,8 @@ C4 审计修复子 change 已完成，保留现路径及证据引用；当前[�
 **独立分流（2026-10-04，B块读）**：[8项复核](poc-to-target-cutover/reviews/20261004-secondary-workspace-block.md)按f571914b已提交收据拆出B读取cmp时扇区2144传输失败，独立4unchecked，根因尚未裁定。11份定位后冻结输入/2strict、0新tests/build/guest；原临时B日志已清理，不伪装独立复现。同步HPA4/5和原RTT5/5收据，保留H结果、DMA及正式C5/M1边界。
 
 **独立QEMU追查（2026-10-04，A/B块读）**：[12项追查](poc-to-target-cutover/reviews/20261004-secondary-workspace-block-live.md)冻结8a3beea构建源并完成五条隔离构建；五轮观察含一个旧日志harness排除案例。B cmp/hello成功后切回A于block2143失败；两诊断在A启动时确认poll耗尽、A也错误套B偏移及reset后status0。原B2144完整因果未裁定、无修复或SRST通过；沿原4项分流，LB17仍归C6/C7。wait 1d14d071/H c3810d8a各4/4收据静态已核。
+
+**独立因果对照与收据复审（2026-10-04）**：[18项报告](poc-to-target-cutover/reviews/20261004-secondary-block-causal-controls.md)保全三轮新QEMU观察：原二进制B往返后重现block2144；恢复ready仍失败；保持Err的观察确认A请求迟到完成后错误套B偏移。两次隔离RV64构建/两strict，三个runner均外部TERM/143，无修复或SRST通过。82821d3d assembler4/4、a84ad953 DMA5/5、150fe892 stack docs2/2收据静态已核，Root未重跑其验收；三个stopped-child宿主对照未确认缺陷。原B四项仍待完成，LB17归C6/C7，正式登录/app-deps独立。
 
 ## 为什么 plan.md 是一个 umbrella change 而不是按 P0–P8 拆成九个
 

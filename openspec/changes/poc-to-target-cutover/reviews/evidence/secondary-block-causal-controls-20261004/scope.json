@@ -1,0 +1,17 @@
+{
+  "clauses": 18,
+  "actual_guest_runs": 3,
+  "service_blk_builds": 2,
+  "new_complete_normal_passes": 0,
+  "strict_commands": 2,
+  "host_helper_observations": 3,
+  "peer_receipts_rerun": false,
+  "original_tasks_checked": 0,
+  "production_modified": false,
+  "original_binary_b2144_roundtrip_reproduced": true,
+  "original_b_first_boot_root_cause_complete": false,
+  "same_published_request_late_completion_observed": true,
+  "status_only_fix_sufficient": false,
+  "formal_user_app_deps_acceptance": false,
+  "limits": "Timing-perturbed isolated observations plus original binary control; no new production repair or legacy upgrade. Raw ticks have no verified conversion to milliseconds."
+}
