@@ -1032,7 +1032,7 @@ impl EntropyRuntime {
         if quality != RandomQuality::Cryptographic {
             let failure = RandomServiceReply::failure(
                 RANDOM_SERVICE_OPERATION_FILL,
-                RandomProviderStatus::InvalidRequest,
+                RandomProviderStatus::NotAuthorized,
             )
             .ok_or(RuntimeFailure::new(
                 EntropyFailureStage::Random,

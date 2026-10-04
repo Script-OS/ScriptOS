@@ -10,7 +10,7 @@
 
 立项修正生产 quality/profile 拒绝，使其消费既有分类；为合法 quality 不匹配与 malformed quality 分别验证无生成、无 counter 推进、无 Buffer 内容 effect。保持拒绝发生在首个相关 effect 前。
 
-本 change 为 PROPOSED，尚未修改主线 Rust、测试或规范，不开放 C5 apply。
+本 change 已按 [tasks](tasks.md) 修正主线 Rust 并完成隔离 host、生产构建及栈门验证；没有修复后的 guest RandomFill 证据，不开放 C5 apply。
 
 ## Capabilities
 
