@@ -10,6 +10,8 @@
 
 原 SRST 分支没有 successor 时，退出轮转并进入既有全系统收口/reset 尾段；若有合法 successor，继续现有轮转。核对本分支与循环入口的 terminal entry 前提，避免其余控制流仍恢复 Dead/Done。保持 timer/STIP 单个 live current 的继续运行、NORMAL 的立即同步收口、VERIFY 首次 B 创建和 B_READY 五点窗口。
 
+落点仅在 `run_rotation` 的 VERIFY 再次 SRST 分支：`rotate_to_next` 返回 `Some(next)` 才更新 current 并继续；返回 `None` 则先调用既有 `close_out_all` 再离开循环，沿原 SBI reset 尾段结束。timer/STIP 的 `None` 保留其 live current 含义。
+
 不为两个局部结果新增跨模块枚举或状态，不增加 generic idle 等待、重启 fallback 或恢复已终止 guest 的分支。若发现别的实际 consumer，不在本项扩建调度系统，而按其合同独立记录。
 
 ## 验证

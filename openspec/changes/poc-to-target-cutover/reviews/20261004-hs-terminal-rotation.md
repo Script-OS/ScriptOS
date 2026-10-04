@@ -49,3 +49,5 @@ resets: 0, stops: 0, timers: []
 完整[证据manifest](evidence/hs-terminal-rotation-20261004/manifest.json)保存原输入、5段摘录、fixture、dep-info/observer字节、原命令/输出、准备失败记录、Luna定位和四项状态收据。[只读核验](evidence/hs-terminal-rotation-20261004/verify.py)只读归档字节，不执行ZIP中的程序。没有Cargo target；独占observer与dep-info在归档SHA回读后删除，其他worker缓存保留。
 
 OpenSpec strict只核文档结构，不代表修复实施。Atlas有scoped symbol定位，但incoming closure空不等于没有caller；四个实际rotate caller以冻结lib原字节核对。本轮仅新增报告、限定提案/证据和两处导航，保留其他聊天的架构及产品修改，总体OS审计继续。
+
+实施追踪（2026-10-04）：[terminal重入项目](../../legacy-srst-terminal-guest-reentry/evidence.md)已在原 `run_rotation` owner 修复 `None` 分支，当前函数与完整sched模块的宿主回归覆盖7个轮转场景并通过RV64 HiveBase库构建。上文进入 `Done` 的记录是修复前冻结观察；真实guest因独立启动链阻塞未复验。

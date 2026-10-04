@@ -6,7 +6,7 @@
 
 原 `sched::rotate_to_next` 对没有其他 candidate 的 live current 恢复 Running，但不会恢复 Done；`trap::run_guest` 本身没有 terminal 状态守卫。原轮转函数与原完整 sched 模块的宿主接缝观察得到 A(Running)→WB(Running)→WB(Done)，在第三次 guest 进入请求时尚未调用 reset。它确认调用方请求进入 terminal guest，不是实际 guest/CSR 执行或 QEMU 故障复现；见[18项报告](../poc-to-target-cutover/reviews/20261004-hs-terminal-rotation.md)。
 
-这是限定 P2 retained VERIFY 收口问题。NORMAL 关机控制组正确收口；正式 `formal-boot` 不编译这条轮转函数。本项不声称正式 ResetCommit、M1关机或用户登录失败。
+这是限定 P2 retained VERIFY 收口问题。NORMAL 关机控制组正确收口；正式 `formal-boot` 不编译这条轮转函数。本项不声称正式 ResetCommit、M1关机或用户登录失败。原审计阶段的问题已在旧轮转 owner 中修复；验证范围见[实施证据](evidence.md)。
 
 ## What Changes
 

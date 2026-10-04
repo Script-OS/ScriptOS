@@ -727,10 +727,18 @@ unsafe fn run_rotation() {
                         }
                     }
                 }
-                // VERIFY + B 已 boot：B_READY 置位前继续轮转（B sole
-                // runnable；B_READY 由 B 的 shell op 6 置位）。
-                current = sched::rotate_to_next(current).unwrap_or(current);
-                continue;
+                // VERIFY + B 已 boot：有其他可运行 guest 才继续轮转。
+                // 当前 guest 已 Done；None 不能解释为继续运行 current。
+                match sched::rotate_to_next(current) {
+                    Some(next) => {
+                        current = next;
+                        continue;
+                    }
+                    None => {
+                        close_out_all();
+                        break;
+                    }
+                }
             }
             _ => break, // 0（resume，sret 回 guest）不会返回；其余为防御
         }
