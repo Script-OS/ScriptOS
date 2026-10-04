@@ -1226,9 +1226,11 @@ object/ref/receipt/index page均按domain与record计费。immutable object可�
 bytes只计一次SYSTEM object pool；各domain另计logical retained reference。用户UI的system/others/own
 视图由Space/Workspace服务在授权后聚合，raw store不泄漏其他domain明细。
 
-segment cleaning使用同一COW transaction：复制仍live的object/metadata、切换全部root、flush+anchor后，
-旧segment才变Free并递增segment generation。offset重用必须由parent/anchor保存的page digest与segment
-generation共同防ABA。M1首个root至少实现Free->Active->Sealed轮转和out-of-space；GC/compaction未完成前
+segment cleaning使用同一COW transaction：复制仍live的object/metadata、切换全部root，并完成所需的
+两次Flush与anchor提交；current/base/in-flight transaction和reader均不再引用旧offset后，旧segment才从
+`Cleaning(g)`变为`Free(g)`，此转换不递增generation。之后只有`Free(g) -> Active(g+1)`写入新的immutable
+segment header；该activation提交后才能复用data-page offset。parent/anchor保存的page digest必须与offset、
+segment generation共同防ABA。M1首个root至少实现Free->Active->Sealed轮转和out-of-space；GC/compaction未完成前
 不得把容量回收或长期可使用性标为VERIFIED。
 
 ## 9. 旧实现边界

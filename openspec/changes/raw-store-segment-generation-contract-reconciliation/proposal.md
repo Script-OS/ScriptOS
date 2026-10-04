@@ -10,7 +10,7 @@
 
 按线级格式的既有 immutable generation header 与 write-once 合同，限定同步架构 §8 末段的递增时机：Cleaning→Free 保持同 generation；之后 Free→Active 才生成下一代 header，并在受控持久提交后允许复用 offset。保留完整引用迁移、双 Flush/anchor 与防 ABA 条件。
 
-本项 **PROPOSED；未实施**。不实施或授权 GC，不替代并行本地 `c5-raw-store-space-reclamation` 设计提案；该未提交设计输入不作为本项实现权威。
+本项只同步已有格式合同在架构正文中的副本，不实施或授权 GC；不替代并行本地 `c5-raw-store-space-reclamation` 设计提案，该 PROPOSED/M1 后置输入不作为本项实现权威。
 
 ## Capabilities
 
@@ -18,4 +18,4 @@
 
 ## Impact
 
-拟修改仅限架构 §8 末段的一处 generation 时机措辞。格式、Rust、allocation/header 格式、当前 root 行为及 C5 设计/apply 状态均不变。证据见 [RawStore 审计](../poc-to-target-cutover/reviews/20261003-persistent-raw-store.md) R25。
+拟修改仅限架构 §8 末段的一处 generation 时机措辞。格式、Rust、allocation/header 格式、当前 root 行为及 C5 设计/apply 状态均不变。证据见 [RawStore 审计](../poc-to-target-cutover/reviews/20261003-persistent-raw-store.md) R25 及[本项证据记录](evidence/20261005-segment-generation.md)。
