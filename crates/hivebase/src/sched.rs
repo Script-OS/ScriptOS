@@ -20,7 +20,7 @@
 //! 再 `pick_next`，再把 next 标 `Running { hart }`。S2-3 hart = `this_hart()`。
 //!
 //! # 饥饿 watchdog
-//! 每决策点：被选中清零，其余 Ready +1；≥ [`STARVE_THRESHOLD`] →
+//! 每决策点：被选中清零，其余未 idle-disarm 的 Ready +1；≥ [`STARVE_THRESHOLD`] →
 //! `[hivebase] starve: guest <name> skipped N` + 强制调度一次。
 //! 不 halt、不静默。
 //!
@@ -248,11 +248,15 @@ fn apply_starve(picked: Option<usize>, current: usize) -> Option<usize> {
                 c.starve_skip = 0;
                 continue;
             }
-            if matches!(c.state, GuestState::Ready) {
+            if matches!(c.state, GuestState::Ready) && !c.idle {
                 c.starve_skip = c.starve_skip.saturating_add(1);
                 if c.starve_skip >= STARVE_THRESHOLD && force.is_none() {
                     force = Some((h, c.starve_skip));
                 }
+            } else {
+                // Inactive time is not runnable waiting. Rearm starts a fresh
+                // starvation interval instead of inheriting a stale threshold.
+                c.starve_skip = 0;
             }
         }
     }
@@ -326,6 +330,7 @@ pub fn rotate_to_next(current: usize) -> Option<usize> {
 pub fn idle_disarm(ctx: &mut crate::context::GuestContext) {
     ctx.timer_deadline = u64::MAX;
     ctx.idle = true;
+    ctx.starve_skip = 0;
 }
 
 /// 撤销 idle-disarm（S2 UART RX 唤醒用）。既有 guest 不调用。

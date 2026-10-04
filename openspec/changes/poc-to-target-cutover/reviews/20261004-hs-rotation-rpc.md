@@ -1,8 +1,8 @@
 # HS 轮转、跨 hart RPC 与正式 trap 接线审计（2026-10-04）
 
-本轮从已实现的HiveBase入口补查S1/S2的轮转、请求槽和正式HS trap接线，共22项。确认一项限定P2：**watchdog会把idle-disarmed guest重新选为Running**，已先立 [idle资格修复项目](../legacy-scheduler-idle-watchdog-eligibility/proposal.md)，5项任务未实施，产品Rust未改。
+本轮从已实现的HiveBase入口补查S1/S2的轮转、请求槽和正式HS trap接线，共22项。确认一项限定P2：**watchdog会把idle-disarmed guest重新选为Running**，已先立 [idle资格修复项目](../../legacy-scheduler-idle-watchdog-eligibility/proposal.md)，5项任务未实施，产品Rust未改。
 
-原guest尚未调用此idle hook，正式C4也走独立入口；本轮不据该机制缺陷声称当前启动失败、真实UART空闲失败或M1多hart运行已经完成。原 [formal profile P1](../formal-profile-artifact-reconciliation/proposal.md) 与C5/M1 runtime继续沿各自项目处理。
+原guest尚未调用此idle hook，正式C4也走独立入口；本轮不据该机制缺陷声称当前启动失败、真实UART空闲失败或M1多hart运行已经完成。原 [formal profile P1](../../formal-profile-artifact-reconciliation/proposal.md) 与C5/M1 runtime继续沿各自项目处理。
 
 ## 输入、原代码与实际执行
 
@@ -65,3 +65,7 @@ python3 openspec/changes/poc-to-target-cutover/reviews/evidence/hs-rotation-rpc-
 ```
 
 verifier只核归档字节，不能执行ZIP内的代码或binary。`--current`另报当前输入漂移；它不是新的test/boot结果。整体OS审计继续，不因本轮机制覆盖关闭总目标。
+
+## 后续修复追踪（2026-10-04）
+
+上文 HR14 和原 host 观察是修复前历史状态。独立 [legacy-scheduler-idle-watchdog-eligibility](../../legacy-scheduler-idle-watchdog-eligibility/proposal.md) 已使 watchdog 仅对未 idle-disarm 的 Ready guest 计数和强制选取，并在 disarm 时清旧 skip。其[执行证据](../../legacy-scheduler-idle-watchdog-eligibility/evidence.md)含原模块 host 轮转测试及 RV64 库构建；真实 idle consumer/guest 验收仍独立。

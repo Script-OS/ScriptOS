@@ -10,7 +10,7 @@
 
 让同一调度owner内的watchdog计数及强制选取遵守既有可运行资格，排除idle-disarmed、Dead/Done及其它不可选状态。保留普通eligible Ready的饥饿保护、RR/前台优先、原阈值和诊断；inactive时段不能继续积累可运行等待。
 
-本项PROPOSED，实施任务未执行。只交付review和proposal，原Rust源码不改。
+本项已在原 `sched` owner 实施，并完成 host 原模块轮转回归与 RV64 库构建。实际执行范围和未验收边界见[证据](evidence.md)。
 
 ## Capabilities
 
@@ -18,4 +18,4 @@
 
 ## Impact
 
-实现限于 `crates/hivebase/src/sched.rs` 的原watchdog与必要计数接缝。核对context/workspace/rotation调用方后完成最小闭环；不实现UART唤醒、SMP调度、正式Wait/idle、power协议或C5 runtime。C7若按实证清单删除旧模块，不为保留此修复制造兼容路径。
+实现限于 `crates/hivebase/src/sched.rs` 的原watchdog与必要计数接缝。已核对context/workspace/rotation调用方；不实现UART唤醒、SMP调度、正式Wait/idle、power协议或C5 runtime。C7若按实证清单删除旧模块，不为保留此修复制造兼容路径。
