@@ -57,7 +57,11 @@ pub unsafe fn describe_catalog(
             buffer,
             owner_page,
             request_ticks,
-            &mut runtime_native::trap::invoke,
+            &mut |call| {
+                // SAFETY: the helper keeps its descriptor and exclusive catalog owner page
+                // alive across each synchronous call.
+                runtime_native::trap::invoke(call)
+            },
         )
     }
 }
@@ -129,7 +133,11 @@ pub unsafe fn read_catalog_range(
             owner_page,
             request_ticks,
             destination,
-            &mut runtime_native::trap::invoke,
+            &mut |call| {
+                // SAFETY: the helper keeps its descriptor and exclusive catalog owner page
+                // alive across each synchronous call.
+                runtime_native::trap::invoke(call)
+            },
         )
     }
 }

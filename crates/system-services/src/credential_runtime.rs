@@ -50,7 +50,11 @@ fn deadline(
 
 #[cfg(target_os = "scriptos")]
 pub fn acquire_windows(raw_gva: u64, identity_gva: u64) -> Result<[RawHandle; 2], KernelCallError> {
-    acquire_with(raw_gva, identity_gva, &mut runtime_native::trap::invoke)
+    acquire_with(raw_gva, identity_gva, &mut |call| {
+        // SAFETY: the bounded helper owns its stack descriptors and the Entry-bound
+        // raw/identity windows throughout each synchronous call.
+        unsafe { runtime_native::trap::invoke(call) }
+    })
 }
 
 fn acquire_with(
@@ -151,7 +155,11 @@ pub unsafe fn recover(
             raw_page,
             identity_buffer,
             identity_page,
-            &mut runtime_native::trap::invoke,
+            &mut |call| {
+                // SAFETY: the bounded helper owns its stack descriptors and the Entry-bound
+                // raw/identity windows throughout each synchronous call.
+                runtime_native::trap::invoke(call)
+            },
         )
     }
 }

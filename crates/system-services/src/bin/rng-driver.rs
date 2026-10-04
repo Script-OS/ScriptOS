@@ -268,7 +268,7 @@ fn rng_main(context: StartupContext<'static>) -> ! {
 
     let ready = TrapCall::boot_root_ready(rng_driver_ready_contract_digest())
         .unwrap_or_else(|status| fail_before_ready(RngBootstrapFailureStage::Ready, status));
-    invoke(ready)
+    unsafe { invoke(ready) }
         .and_then(KernelCallSuccess::expect_empty)
         .unwrap_or_else(|error| {
             fail_before_ready(
@@ -378,7 +378,7 @@ impl DriverRuntime {
                 deadline,
             )
             .unwrap_or_else(|_| fail_after_ready(RngBootstrapFailureStage::RuntimeState));
-            match invoke(wait).and_then(IpcWaitResult::from_endpoint_call_success) {
+            match unsafe { invoke(wait) }.and_then(IpcWaitResult::from_endpoint_call_success) {
                 Ok(observation) => self.endpoint_sequence = observation.readiness_sequence(),
                 Err(KernelCallError::Kernel(
                     KernelStatus::DeadlineExceeded | KernelStatus::ClockEpochMismatch,
@@ -395,16 +395,19 @@ impl DriverRuntime {
                 deadline,
             )
             .unwrap_or_else(|_| fail_after_ready(RngBootstrapFailureStage::RuntimeState));
-            let delivery =
-                match invoke(receive).and_then(EndpointReceiveDelivery::from_call_success) {
-                    Ok(delivery) => delivery,
-                    Err(KernelCallError::Kernel(
-                        KernelStatus::WouldBlock
-                        | KernelStatus::DeadlineExceeded
-                        | KernelStatus::ClockEpochMismatch,
-                    )) => continue,
-                    Err(_) => fail_after_ready(RngBootstrapFailureStage::RuntimeState),
-                };
+            // SAFETY: the sole driver thread owns RECEIVE_BYTES until copyout returns; it
+            // decodes only the successful bounded delivery prefix before the next Receive.
+            let delivery = match unsafe { invoke(receive) }
+                .and_then(EndpointReceiveDelivery::from_call_success)
+            {
+                Ok(delivery) => delivery,
+                Err(KernelCallError::Kernel(
+                    KernelStatus::WouldBlock
+                    | KernelStatus::DeadlineExceeded
+                    | KernelStatus::ClockEpochMismatch,
+                )) => continue,
+                Err(_) => fail_after_ready(RngBootstrapFailureStage::RuntimeState),
+            };
             let reply = delivery
                 .reply()
                 .unwrap_or_else(|| fail_after_ready(RngBootstrapFailureStage::RuntimeState));
@@ -494,16 +497,17 @@ impl DriverRuntime {
                 deadline,
             )
             .unwrap_or_else(|_| fail_after_ready(RngBootstrapFailureStage::RuntimeState));
-            let observation = match invoke(wait).and_then(DeviceWaitResult::from_call_success) {
-                Ok(observation) => observation,
-                Err(KernelCallError::Kernel(
-                    KernelStatus::DeadlineExceeded | KernelStatus::ClockEpochMismatch,
-                )) => {
-                    self.reset_transport();
-                    return Err(EntropySourceProviderStatus::Cancelled);
-                }
-                Err(_) => fail_after_ready(RngBootstrapFailureStage::RuntimeState),
-            };
+            let observation =
+                match unsafe { invoke(wait) }.and_then(DeviceWaitResult::from_call_success) {
+                    Ok(observation) => observation,
+                    Err(KernelCallError::Kernel(
+                        KernelStatus::DeadlineExceeded | KernelStatus::ClockEpochMismatch,
+                    )) => {
+                        self.reset_transport();
+                        return Err(EntropySourceProviderStatus::Cancelled);
+                    }
+                    Err(_) => fail_after_ready(RngBootstrapFailureStage::RuntimeState),
+                };
             self.device_sequence = observation.readiness_sequence();
             if observation.terminal() {
                 fail_after_ready(RngBootstrapFailureStage::RuntimeState);
@@ -518,7 +522,7 @@ impl DriverRuntime {
                 observation.readiness_sequence(),
             )
             .unwrap_or_else(|_| fail_after_ready(RngBootstrapFailureStage::RuntimeState));
-            invoke(ack)
+            unsafe { invoke(ack) }
                 .and_then(|result| {
                     result.expect_device_interrupt_ack(observation.readiness_sequence())
                 })
@@ -655,7 +659,7 @@ fn call_mm_once(
         deadline,
     )
     .map_err(KernelCallError::Kernel)?;
-    let invocation = invoke(start)
+    let invocation = unsafe { invoke(start) }
         .and_then(InvocationStartResult::from_call_success)?
         .invocation();
     let result = take_invocation_result(invocation, deadline).and_then(|envelope| {
@@ -670,7 +674,7 @@ fn call_mm_once(
     });
     let close = TrapCall::close_invocation(invocation).map_err(KernelCallError::Kernel);
     let close_result = close
-        .and_then(invoke)
+        .and_then(|call| unsafe { invoke(call) })
         .and_then(KernelCallSuccess::expect_empty);
     match (result, close_result) {
         (Ok(reply), Ok(())) => Ok(reply),
@@ -689,7 +693,7 @@ fn take_invocation_result(
     loop {
         let wait = TrapCall::wait_invocation_terminal(invocation, 0, deadline)
             .map_err(KernelCallError::Kernel)?;
-        match invoke(wait).and_then(IpcWaitResult::from_invocation_call_success) {
+        match unsafe { invoke(wait) }.and_then(IpcWaitResult::from_invocation_call_success) {
             Ok(_) => break,
             Err(KernelCallError::Kernel(
                 KernelStatus::DeadlineExceeded | KernelStatus::ClockEpochMismatch,
@@ -697,7 +701,7 @@ fn take_invocation_result(
                 if !cancelled {
                     let cancel =
                         TrapCall::invocation_cancel(invocation).map_err(KernelCallError::Kernel)?;
-                    match invoke(cancel).and_then(KernelCallSuccess::expect_empty) {
+                    match unsafe { invoke(cancel) }.and_then(KernelCallSuccess::expect_empty) {
                         Ok(())
                         | Err(KernelCallError::Kernel(
                             KernelStatus::AlreadyCompleted | KernelStatus::Cancelled,
@@ -717,7 +721,10 @@ fn take_invocation_result(
         INVOCATION_RESULT_ENVELOPE_MAX_BYTES as u64,
     )
     .map_err(KernelCallError::Kernel)?;
-    let delivery = invoke(take).and_then(InvocationTakeResultDelivery::from_call_success)?;
+    // SAFETY: RESULT_BYTES is private to this thread through the synchronous TakeResult;
+    // the accepted delivery length bounds the subsequent envelope decode.
+    let delivery =
+        unsafe { invoke(take) }.and_then(InvocationTakeResultDelivery::from_call_success)?;
     // SAFETY: TakeResult copied this bounded prefix; the sole thread consumes it before reuse.
     let bytes = unsafe { &(&*RESULT_BYTES.0.get())[..delivery.envelope_bytes()] };
     InvocationResultEnvelope::decode(bytes).map_err(|_| KernelCallError::NonCanonicalSuccess)
@@ -729,8 +736,10 @@ fn map_mmio(descriptor: DeviceMmioMapDescriptor) -> Result<(), KernelCallError> 
     let snapshot = snapshot_control(&descriptor.to_le_bytes())?;
     let call = TrapCall::device_map_mmio(rng_driver_device_handle(), snapshot.handle(), deadline)
         .map_err(KernelCallError::Kernel);
+    // SAFETY: the descriptor snapshot is live; no Rust reference to the new MMIO aperture
+    // exists before the checked map result is returned.
     let result = call
-        .and_then(invoke)
+        .and_then(|call| unsafe { invoke(call) })
         .and_then(|success| success.expect_device_mmio_map(descriptor));
     close_snapshot(snapshot)?;
     result
@@ -742,8 +751,10 @@ fn bind_dma(descriptor: DeviceDmaBindDescriptor) -> Result<u64, KernelCallError>
     let snapshot = snapshot_control(&descriptor.to_le_bytes())?;
     let call = TrapCall::device_bind_dma(rng_driver_device_handle(), snapshot.handle(), deadline)
         .map_err(KernelCallError::Kernel);
+    // SAFETY: the descriptor and pinned Buffer are live, and this driver does not retain a
+    // Rust slice over the DMA window across the custody change.
     let result = call
-        .and_then(invoke)
+        .and_then(|call| unsafe { invoke(call) })
         .and_then(|success| success.expect_device_dma_bind(descriptor));
     close_snapshot(snapshot)?;
     result
@@ -764,7 +775,9 @@ fn snapshot_control(bytes: &[u8]) -> Result<ControlBufferSnapshot, KernelCallErr
         deadline,
     )
     .map_err(KernelCallError::Kernel)?;
-    invoke(call)
+    // SAFETY: CONTROL_BYTES holds the initialized prefix and is private to this thread through
+    // synchronous copyin; the returned control Buffer owns the snapshot afterwards.
+    unsafe { invoke(call) }
         .and_then(|result| ControlBufferSnapshot::from_call_success(result, bytes.len() as u64))
 }
 
@@ -772,7 +785,7 @@ fn snapshot_control(bytes: &[u8]) -> Result<ControlBufferSnapshot, KernelCallErr
 fn close_snapshot(snapshot: ControlBufferSnapshot) -> Result<(), KernelCallError> {
     let close =
         TrapCall::close_control_buffer(snapshot.handle()).map_err(KernelCallError::Kernel)?;
-    invoke(close).and_then(KernelCallSuccess::expect_empty)
+    unsafe { invoke(close) }.and_then(KernelCallSuccess::expect_empty)
 }
 
 #[cfg(target_os = "scriptos")]
@@ -782,7 +795,7 @@ fn describe_buffer(
 ) -> Result<BufferLocalWindowObservation, KernelCallError> {
     let call = TrapCall::buffer_describe_local_window(buffer, deadline)
         .map_err(KernelCallError::Kernel)?;
-    invoke(call)
+    unsafe { invoke(call) }
         .and_then(RuntimeBufferObservation::from_call_success)
         .map(RuntimeBufferObservation::get)
 }
@@ -840,7 +853,7 @@ fn commit_reply(
 ) {
     let call = TrapCall::entropy_source_reply_commit(reply, status, source_epoch, batch_sequence)
         .unwrap_or_else(|_| fail_after_ready(RngBootstrapFailureStage::RuntimeState));
-    match invoke(call).and_then(KernelCallSuccess::expect_empty) {
+    match unsafe { invoke(call) }.and_then(KernelCallSuccess::expect_empty) {
         Ok(())
         | Err(KernelCallError::Kernel(
             KernelStatus::DeadlineExceeded
@@ -870,7 +883,7 @@ fn mm_provider_failure_status(status: MmSystemMemoryProviderStatus) -> KernelSta
 fn now() -> Result<BootMonotonicInstant, KernelCallError> {
     let call =
         TrapCall::clock_now(rng_driver_boot_clock_handle()).map_err(KernelCallError::Kernel)?;
-    invoke(call).and_then(BootMonotonicInstant::from_call_success)
+    unsafe { invoke(call) }.and_then(BootMonotonicInstant::from_call_success)
 }
 
 #[cfg(target_os = "scriptos")]
@@ -884,7 +897,7 @@ fn service_deadline(relative_ticks: u64) -> Result<AbsoluteDeadline, KernelCallE
 fn fail_before_ready(stage: RngBootstrapFailureStage, status: KernelStatus) -> ! {
     let digest = rng_driver_failure_digest(stage as u32, status as u32);
     if let Ok(call) = TrapCall::boot_root_ready_failed(status as u32, digest) {
-        let _ = invoke(call);
+        let _ = unsafe { invoke(call) };
     }
     runtime_native::entry_contract_failure()
 }
@@ -892,13 +905,13 @@ fn fail_before_ready(stage: RngBootstrapFailureStage, status: KernelStatus) -> !
 #[cfg(target_os = "scriptos")]
 fn fail_after_ready(stage: RngBootstrapFailureStage) -> ! {
     let call = TrapCall::process_exit_declare(KernelStatus::WrongState as u32, stage as u32);
-    let _ = invoke(call);
+    let _ = unsafe { invoke(call) };
     runtime_native::entry_contract_failure()
 }
 
 #[cfg(target_os = "scriptos")]
 fn yield_once() {
-    match invoke(TrapCall::yield_now()).and_then(KernelCallSuccess::expect_empty) {
+    match unsafe { invoke(TrapCall::yield_now()) }.and_then(KernelCallSuccess::expect_empty) {
         Ok(()) => {}
         Err(_) => {
             spin_loop();

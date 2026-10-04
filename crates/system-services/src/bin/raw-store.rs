@@ -948,7 +948,8 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
                                     receipt_path,
                                     terminal,
                                     deadline,
-                                    // SAFETY: this static scratch is private to the sole root thread.
+                                    // SAFETY: this static scratch is private to the sole root
+                                    // thread.
                                     unsafe { &mut *ALLOCATION_AUTHORING.0.get() },
                                     &mut mutation_scratch.receipt_pages,
                                 );
@@ -985,7 +986,8 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
                                     receipt_path,
                                     terminal,
                                     deadline,
-                                    // SAFETY: this static scratch is private to the sole root thread.
+                                    // SAFETY: this static scratch is private to the sole root
+                                    // thread.
                                     unsafe { &mut *ALLOCATION_AUTHORING.0.get() },
                                     &mut mutation_scratch.receipt_pages,
                                 );
@@ -1802,7 +1804,7 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
     #[inline(never)]
     fn publish_ready(&self) -> Result<(), KernelStatus> {
         let ready = TrapCall::boot_root_ready(runtime_ready_contract_digest())?;
-        invoke(ready)
+        unsafe { invoke(ready) }
             .and_then(KernelCallSuccess::expect_empty)
             .map_err(kernel_call_failure_status)
     }
@@ -1818,7 +1820,7 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
                 wait_deadline,
             )
             .unwrap_or_else(|_| fail_after_ready());
-            match invoke(wait).and_then(IpcWaitResult::from_endpoint_call_success) {
+            match unsafe { invoke(wait) }.and_then(IpcWaitResult::from_endpoint_call_success) {
                 Ok(observation) => expected_sequence = observation.readiness_sequence(),
                 Err(KernelCallError::Kernel(
                     KernelStatus::DeadlineExceeded | KernelStatus::ClockEpochMismatch,
@@ -1835,16 +1837,19 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
                 receive_deadline,
             )
             .unwrap_or_else(|_| fail_after_ready());
-            let delivery =
-                match invoke(receive).and_then(EndpointReceiveDelivery::from_call_success) {
-                    Ok(delivery) => delivery,
-                    Err(KernelCallError::Kernel(
-                        KernelStatus::WouldBlock
-                        | KernelStatus::DeadlineExceeded
-                        | KernelStatus::ClockEpochMismatch,
-                    )) => continue,
-                    Err(_) => fail_after_ready(),
-                };
+            // SAFETY: the sole RawStore thread owns RECEIVE_BYTES through this synchronous
+            // copyout and reads only the validated delivery prefix before the next Receive.
+            let delivery = match unsafe { invoke(receive) }
+                .and_then(EndpointReceiveDelivery::from_call_success)
+            {
+                Ok(delivery) => delivery,
+                Err(KernelCallError::Kernel(
+                    KernelStatus::WouldBlock
+                    | KernelStatus::DeadlineExceeded
+                    | KernelStatus::ClockEpochMismatch,
+                )) => continue,
+                Err(_) => fail_after_ready(),
+            };
             let reply = delivery.reply().unwrap_or_else(|| fail_after_ready());
             // SAFETY: Receive copied this bounded envelope into the sole local scratch, which is
             // consumed before the next Receive can overwrite it.
@@ -3122,7 +3127,7 @@ fn describe_boot_context() -> shared::kernel_abi::ProcessBootContextObservation 
         .unwrap_or_else(|status| {
             fail_before_ready(RawStoreBootstrapFailureStage::EntryContract, status)
         });
-    invoke(call)
+    unsafe { invoke(call) }
         .and_then(process_boot_context_from_call_success)
         .unwrap_or_else(|error| {
             fail_before_ready(
@@ -4233,7 +4238,7 @@ fn describe_runtime_buffer(
 ) -> Result<BufferLocalWindowObservation, RawStoreProviderStatus> {
     let call = TrapCall::buffer_describe_local_window(buffer, deadline)
         .unwrap_or_else(|_| fail_after_ready());
-    match invoke(call).and_then(RuntimeBufferObservation::from_call_success) {
+    match unsafe { invoke(call) }.and_then(RuntimeBufferObservation::from_call_success) {
         Ok(observation) => Ok(observation.get()),
         Err(KernelCallError::Kernel(
             KernelStatus::Cancelled
@@ -4402,7 +4407,7 @@ fn call_mm_once(
         deadline,
     )
     .map_err(KernelCallError::Kernel)?;
-    let invocation = invoke(start)
+    let invocation = unsafe { invoke(start) }
         .and_then(InvocationStartResult::from_call_success)?
         .invocation();
     let result = take_invocation_result(invocation, deadline).and_then(|envelope| {
@@ -4483,8 +4488,10 @@ fn start_block_invocation(
         deadline,
     )
     .map_err(KernelCallError::Kernel);
+    // SAFETY: the encoded descriptor is held by an immutable control Buffer snapshot while
+    // this invocation acquires its Buffer borrow; no Rust slice spans the custody transfer.
     let result = start
-        .and_then(invoke)
+        .and_then(|call| unsafe { invoke(call) })
         .and_then(InvocationStartResult::from_call_success)
         .map(InvocationStartResult::invocation);
     let close_result = match snapshot {
@@ -4531,7 +4538,9 @@ fn snapshot_control(
         deadline,
     )
     .map_err(KernelCallError::Kernel)?;
-    invoke(call)
+    // SAFETY: CONTROL_BYTES is initialized and private to this thread for the synchronous
+    // copyin; only the immutable snapshot Buffer survives the trap.
+    unsafe { invoke(call) }
         .and_then(|result| ControlBufferSnapshot::from_call_success(result, bytes.len() as u64))
 }
 
@@ -4539,7 +4548,7 @@ fn snapshot_control(
 fn close_snapshot(snapshot: ControlBufferSnapshot) -> Result<(), KernelCallError> {
     let close =
         TrapCall::close_control_buffer(snapshot.handle()).map_err(KernelCallError::Kernel)?;
-    invoke(close).and_then(KernelCallSuccess::expect_empty)
+    unsafe { invoke(close) }.and_then(KernelCallSuccess::expect_empty)
 }
 
 #[cfg(target_os = "scriptos")]
@@ -4549,7 +4558,7 @@ fn close_invocation_result<T>(
 ) -> Result<T, KernelCallError> {
     let close = TrapCall::close_invocation(invocation).map_err(KernelCallError::Kernel);
     let close_result = close
-        .and_then(invoke)
+        .and_then(|call| unsafe { invoke(call) })
         .and_then(KernelCallSuccess::expect_empty);
     match close_result {
         // Close is part of invocation custody.  A failed close leaves the invocation's lifetime
@@ -4581,7 +4590,7 @@ fn take_invocation_result(
             }
             Err(_) => return Err(KernelCallError::NonCanonicalSuccess),
         };
-        match invoke(wait).and_then(IpcWaitResult::from_invocation_call_success) {
+        match unsafe { invoke(wait) }.and_then(IpcWaitResult::from_invocation_call_success) {
             Ok(_) => break,
             Err(KernelCallError::Kernel(
                 status @ (KernelStatus::DeadlineExceeded | KernelStatus::ClockEpochMismatch),
@@ -4591,7 +4600,7 @@ fn take_invocation_result(
                         Ok(cancel) => cancel,
                         Err(_) => return Err(KernelCallError::NonCanonicalSuccess),
                     };
-                    match invoke(cancel).and_then(KernelCallSuccess::expect_empty) {
+                    match unsafe { invoke(cancel) }.and_then(KernelCallSuccess::expect_empty) {
                         Ok(())
                         | Err(KernelCallError::Kernel(
                             KernelStatus::AlreadyCompleted | KernelStatus::Cancelled,
@@ -4627,10 +4636,13 @@ fn take_invocation_result(
         Ok(take) => take,
         Err(_) => return Err(KernelCallError::NonCanonicalSuccess),
     };
-    let delivery = match invoke(take).and_then(InvocationTakeResultDelivery::from_call_success) {
-        Ok(delivery) => delivery,
-        Err(_) => return Err(KernelCallError::NonCanonicalSuccess),
-    };
+    // SAFETY: RESULT_BYTES is the sole thread's live, writable scratch until copyout returns;
+    // the successful delivery length bounds the envelope decoded below.
+    let delivery =
+        match unsafe { invoke(take) }.and_then(InvocationTakeResultDelivery::from_call_success) {
+            Ok(delivery) => delivery,
+            Err(_) => return Err(KernelCallError::NonCanonicalSuccess),
+        };
     // SAFETY: TakeResult copied this bounded prefix and the sole root thread consumes it before
     // another result delivery.
     let bytes = unsafe { &(&*RESULT_BYTES.0.get())[..delivery.envelope_bytes()] };
@@ -4676,7 +4688,7 @@ fn block_provider_failure_status(status: BlockServiceProviderStatus) -> KernelSt
 fn now() -> Result<BootMonotonicInstant, KernelCallError> {
     let call =
         TrapCall::clock_now(raw_store_boot_clock_handle()).map_err(KernelCallError::Kernel)?;
-    invoke(call).and_then(BootMonotonicInstant::from_call_success)
+    unsafe { invoke(call) }.and_then(BootMonotonicInstant::from_call_success)
 }
 
 #[cfg(target_os = "scriptos")]
@@ -4717,7 +4729,7 @@ fn commit_raw_store_rejection(
 
 #[cfg(target_os = "scriptos")]
 fn finish_raw_store_reply(call: TrapCall) {
-    match invoke(call).and_then(KernelCallSuccess::expect_empty) {
+    match unsafe { invoke(call) }.and_then(KernelCallSuccess::expect_empty) {
         Ok(())
         | Err(KernelCallError::Kernel(
             KernelStatus::DeadlineExceeded
@@ -4731,7 +4743,7 @@ fn finish_raw_store_reply(call: TrapCall) {
 
 #[cfg(target_os = "scriptos")]
 fn yield_once() {
-    match invoke(TrapCall::yield_now()).and_then(KernelCallSuccess::expect_empty) {
+    match unsafe { invoke(TrapCall::yield_now()) }.and_then(KernelCallSuccess::expect_empty) {
         Ok(()) => {}
         Err(_) => {
             spin_loop();
@@ -4745,7 +4757,7 @@ fn fail_before_ready(stage: RawStoreBootstrapFailureStage, status: KernelStatus)
     let digest = raw_store_failure_digest(stage as u32, status as u32);
     if let Ok(call) = runtime_native::trap::TrapCall::boot_root_ready_failed(status as u32, digest)
     {
-        let _ = invoke(call);
+        let _ = unsafe { invoke(call) };
     }
     runtime_native::entry_contract_failure()
 }
@@ -4756,7 +4768,7 @@ fn fail_after_ready() -> ! {
         KernelStatus::WrongState as u32,
         RawStoreBootstrapFailureStage::RuntimeState as u32,
     );
-    let _ = invoke(call);
+    let _ = unsafe { invoke(call) };
     runtime_native::entry_contract_failure()
 }
 

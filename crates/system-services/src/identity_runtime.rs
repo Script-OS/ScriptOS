@@ -23,7 +23,11 @@ use shared::system_boot::*;
 
 #[cfg(target_os = "scriptos")]
 pub fn acquire_raw_window(expected_gva: u64) -> Result<RawHandle, KernelCallError> {
-    acquire_with(expected_gva, &mut runtime_native::trap::invoke)
+    acquire_with(expected_gva, &mut |call| {
+        // SAFETY: the scoped helper owns its stack descriptors and receive storage; the raw
+        // window has its Entry-bound owner.
+        unsafe { runtime_native::trap::invoke(call) }
+    })
 }
 
 fn acquire_with(
@@ -101,7 +105,11 @@ pub fn receive_and_serve(
     policy: CallerPolicy,
     history: &RecoveredHistory,
 ) -> Result<(), KernelCallError> {
-    receive_with(policy, history, &mut runtime_native::trap::invoke)
+    receive_with(policy, history, &mut |call| {
+        // SAFETY: the scoped helper owns its stack descriptors and receive storage; the raw
+        // window has its Entry-bound owner.
+        unsafe { runtime_native::trap::invoke(call) }
+    })
 }
 
 fn receive_with(

@@ -38,7 +38,11 @@ pub use crate::package_raw::{CatalogBindError, WinnerRecordError};
 
 #[cfg(target_os = "scriptos")]
 pub fn acquire_raw_window(expected_gva: u64) -> Result<RawHandle, KernelCallError> {
-    acquire_with(expected_gva, &mut runtime_native::trap::invoke)
+    acquire_with(expected_gva, &mut |call| {
+        // SAFETY: the scoped helper owns its stack descriptors and receive storage;
+        // owner-window calls use the Entry-bound exclusive pages.
+        unsafe { runtime_native::trap::invoke(call) }
+    })
 }
 
 fn acquire_with(
@@ -134,7 +138,11 @@ pub unsafe fn recover(
             buffer,
             owner_page,
             PACKAGE_RAW_REQUEST_WINDOW_TICKS,
-            &mut runtime_native::trap::invoke,
+            &mut |call| {
+                // SAFETY: the scoped helper owns its stack descriptors and receive storage;
+                // owner-window calls use the Entry-bound exclusive pages.
+                runtime_native::trap::invoke(call)
+            },
         )
     }
 }
@@ -180,7 +188,11 @@ pub unsafe fn read_catalog(
             owner_page,
             PACKAGE_RAW_REQUEST_WINDOW_TICKS,
             destination,
-            &mut runtime_native::trap::invoke,
+            &mut |call| {
+                // SAFETY: the scoped helper owns its stack descriptors and receive storage;
+                // owner-window calls use the Entry-bound exclusive pages.
+                runtime_native::trap::invoke(call)
+            },
         )
     }
 }
@@ -238,7 +250,11 @@ pub unsafe fn bind_published_catalog<'a>(
             owner_page,
             PACKAGE_RAW_REQUEST_WINDOW_TICKS,
             destination,
-            &mut runtime_native::trap::invoke,
+            &mut |call| {
+                // SAFETY: the scoped helper owns its stack descriptors and receive storage;
+                // owner-window calls use the Entry-bound exclusive pages.
+                runtime_native::trap::invoke(call)
+            },
         )
     }
 }
@@ -287,7 +303,11 @@ pub unsafe fn verify_history_records(
             PACKAGE_RAW_REQUEST_WINDOW_TICKS,
             destination,
             mapping_scratch,
-            &mut runtime_native::trap::invoke,
+            &mut |call| {
+                // SAFETY: the scoped helper owns its stack descriptors and receive storage;
+                // owner-window calls use the Entry-bound exclusive pages.
+                runtime_native::trap::invoke(call)
+            },
         )
     }
 }
@@ -321,7 +341,11 @@ pub unsafe fn verify_winner_records(
             PACKAGE_RAW_REQUEST_WINDOW_TICKS,
             destination,
             mapping_scratch,
-            &mut runtime_native::trap::invoke,
+            &mut |call| {
+                // SAFETY: the scoped helper owns its stack descriptors and receive storage;
+                // owner-window calls use the Entry-bound exclusive pages.
+                runtime_native::trap::invoke(call)
+            },
         )
     }
 }
@@ -381,7 +405,11 @@ pub fn receive_and_serve(
     policy: CallerPolicy,
     catalog: Option<(CatalogBinding, &VerifiedCatalog<'_>)>,
 ) -> Result<(), KernelCallError> {
-    receive_with(policy, catalog, &mut runtime_native::trap::invoke)
+    receive_with(policy, catalog, &mut |call| {
+        // SAFETY: the scoped helper owns its stack descriptors and receive storage;
+        // owner-window calls use the Entry-bound exclusive pages.
+        unsafe { runtime_native::trap::invoke(call) }
+    })
 }
 
 fn receive_with(

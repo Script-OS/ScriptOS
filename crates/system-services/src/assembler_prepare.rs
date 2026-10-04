@@ -54,7 +54,11 @@ pub unsafe fn prepare(
             raw_buffer,
             raw_page,
             destination,
-            &mut runtime_native::trap::invoke,
+            &mut |call| {
+                // SAFETY: the preparation owner keeps all three pages and the destination alive
+                // through the nested synchronous calls.
+                runtime_native::trap::invoke(call)
+            },
         )
     }
 }

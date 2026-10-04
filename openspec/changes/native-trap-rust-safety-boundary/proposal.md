@@ -12,7 +12,7 @@ Native 客户端审计 NC25 确认 P2：`runtime-native::trap::invoke` 是公开
 
 在既有最低层原始 trap 执行入口明确 Rust unsafe 契约；逐个复核现有 SYSTEM 服务、Native memory/heap 与 probe 的真实调用点，保证执行期间的读写范围、对象寿命、别名和映射效应满足各自 operation。纯值请求构造和返回解码继续由同一 shared wire 检查，不将其当作内存安全证明。
 
-当前只交付 proposal/design/tasks，状态 **PROPOSED；修复未实施**。修复范围限原客户端边界与必要调用点，不新增 executor、capability、service、借用 registry 或兼容入口，不升版 KernelABIRevision，不改变内核的权限、copyout 或提交语义。
+本项已在原执行入口和现有消费者处实施；[实施证据](evidence/20261005-native-trap-safety.md)记录逐类访存义务、编译与回归结果。修复范围限原客户端边界与必要调用点，不新增 executor、capability、service、借用 registry 或兼容入口，不升版 KernelABIRevision，不改变内核的权限、copyout 或提交语义。完整形式门在十一根目标构建后停于已知的 checked machine profile 摘要漂移；该生成物由独立的 `formal-profile-artifact-reconciliation` change 处理。
 
 ## Capabilities
 

@@ -264,7 +264,7 @@ fn entropy_main(context: StartupContext<'static>) -> ! {
     let describe =
         TrapCall::process_describe_boot_context(entropy_process_self_handle(), boot_deadline)
             .unwrap_or_else(|status| fail_before_ready(EntropyFailureStage::BootContext, status));
-    let boot_context = invoke(describe)
+    let boot_context = unsafe { invoke(describe) }
         .and_then(process_boot_context_from_call_success)
         .unwrap_or_else(|error| {
             fail_before_ready(
@@ -316,7 +316,7 @@ fn entropy_main(context: StartupContext<'static>) -> ! {
 
     let ready = TrapCall::boot_root_ready(entropy_ready_contract_digest())
         .unwrap_or_else(|status| fail_before_ready(EntropyFailureStage::Ready, status));
-    invoke(ready)
+    unsafe { invoke(ready) }
         .and_then(KernelCallSuccess::expect_empty)
         .unwrap_or_else(|error| {
             fail_before_ready(
@@ -507,7 +507,9 @@ impl EntropyRuntime {
             Ok(_) => TrapCall::boot_install_fault_reply_key(key.as_ptr() as u64)
                 .map_err(|status| RuntimeFailure::new(EntropyFailureStage::BootFaultKey, status))
                 .and_then(|call| {
-                    invoke(call)
+                    // SAFETY: key is an initialized stack array kept alive and immutable until
+                    // this synchronous kernel copyin returns, then it is zeroized.
+                    unsafe { invoke(call) }
                         .and_then(KernelCallSuccess::expect_empty)
                         .map_err(|error| {
                             RuntimeFailure::boundary(EntropyFailureStage::BootFaultKey, error)
@@ -603,8 +605,10 @@ impl EntropyRuntime {
             call_deadline,
         )
         .map_err(KernelCallError::Kernel);
+        // SAFETY: the control descriptor has been copied to an immutable Buffer snapshot;
+        // invocation custody begins here and the source page is not borrowed through Rust.
         let started = start_call
-            .and_then(invoke)
+            .and_then(|call| unsafe { invoke(call) })
             .and_then(InvocationStartResult::from_call_success);
         let snapshot_close = close_snapshot(snapshot);
         match (started, snapshot_close) {
@@ -680,7 +684,7 @@ impl EntropyRuntime {
         if cancel {
             let call = TrapCall::invocation_cancel(pending.invocation)
                 .map_err(|status| RuntimeFailure::new(EntropyFailureStage::Source, status))?;
-            match invoke(call).and_then(KernelCallSuccess::expect_empty) {
+            match unsafe { invoke(call) }.and_then(KernelCallSuccess::expect_empty) {
                 Ok(())
                 | Err(KernelCallError::Kernel(
                     KernelStatus::AlreadyCompleted | KernelStatus::Cancelled,
@@ -698,7 +702,9 @@ impl EntropyRuntime {
             INVOCATION_RESULT_ENVELOPE_MAX_BYTES as u64,
         )
         .map_err(|status| RuntimeFailure::new(EntropyFailureStage::Source, status))?;
-        let delivery = invoke(take)
+        // SAFETY: the sole service thread owns its Ordinary control page for the complete
+        // synchronous result copyout; only a validated delivery prefix is decoded afterwards.
+        let delivery = unsafe { invoke(take) }
             .and_then(InvocationTakeResultDelivery::from_call_success)
             .map_err(|error| RuntimeFailure::boundary(EntropyFailureStage::Source, error));
         let envelope = delivery.map(|delivery| {
@@ -715,7 +721,7 @@ impl EntropyRuntime {
         let close = TrapCall::close_invocation(pending.invocation)
             .map_err(|status| RuntimeFailure::new(EntropyFailureStage::Source, status))
             .and_then(|call| {
-                invoke(call)
+                unsafe { invoke(call) }
                     .and_then(KernelCallSuccess::expect_empty)
                     .map_err(|error| RuntimeFailure::boundary(EntropyFailureStage::Source, error))
             });
@@ -904,7 +910,7 @@ impl EntropyRuntime {
             deadline,
         )
         .map_err(|status| RuntimeFailure::new(EntropyFailureStage::Wait, status))?;
-        match invoke(call).and_then(IpcWaitResult::from_endpoint_call_success) {
+        match unsafe { invoke(call) }.and_then(IpcWaitResult::from_endpoint_call_success) {
             Ok(observation) => {
                 self.random_sequence = observation.readiness_sequence();
                 self.receive_and_serve_random(core)
@@ -929,7 +935,11 @@ impl EntropyRuntime {
             deadline,
         )
         .map_err(|status| RuntimeFailure::new(EntropyFailureStage::Random, status))?;
-        let delivery = match invoke(receive).and_then(EndpointReceiveDelivery::from_call_success) {
+        // SAFETY: the Ordinary control page is private to this thread during Receive; the
+        // returned delivery length gates the subsequent request-envelope decode.
+        let delivery = match unsafe { invoke(receive) }
+            .and_then(EndpointReceiveDelivery::from_call_success)
+        {
             Ok(delivery) => delivery,
             Err(KernelCallError::Kernel(
                 KernelStatus::WouldBlock
@@ -1215,7 +1225,9 @@ fn wait_many_source_and_random(
     };
     let wait = TrapCall::wait_many(snapshot.handle(), 2, deadline)
         .map_err(KernelCallError::Kernel)
-        .and_then(invoke)
+        // SAFETY: the wait-set descriptor is held by the live immutable snapshot; no caller
+        // VA or Rust borrow is retained after this synchronous wait.
+        .and_then(|call| unsafe { invoke(call) })
         .and_then(|result| WaitManyResult::from_call_success(result, 2));
     let close = close_snapshot(snapshot);
     if let Err(error) = close {
@@ -1273,7 +1285,7 @@ fn wait_invocation_for_reap(
         .map_err(|error| RuntimeFailure::boundary(EntropyFailureStage::Clock, error))?;
     let wait = TrapCall::wait_invocation_terminal(invocation, expected_sequence, deadline)
         .map_err(|status| RuntimeFailure::new(EntropyFailureStage::Source, status))?;
-    match invoke(wait).and_then(IpcWaitResult::from_invocation_call_success) {
+    match unsafe { invoke(wait) }.and_then(IpcWaitResult::from_invocation_call_success) {
         Ok(_) => Ok(()),
         Err(error) => Err(RuntimeFailure::boundary(EntropyFailureStage::Source, error)),
     }
@@ -1319,7 +1331,7 @@ fn call_mm_once(
         deadline,
     )
     .map_err(KernelCallError::Kernel)?;
-    let invocation = invoke(start)
+    let invocation = unsafe { invoke(start) }
         .and_then(InvocationStartResult::from_call_success)?
         .invocation();
     let result = take_invocation_result(invocation, deadline).and_then(|envelope| {
@@ -1334,7 +1346,7 @@ fn call_mm_once(
     });
     let close = TrapCall::close_invocation(invocation).map_err(KernelCallError::Kernel);
     let close_result = close
-        .and_then(invoke)
+        .and_then(|call| unsafe { invoke(call) })
         .and_then(KernelCallSuccess::expect_empty);
     match (result, close_result) {
         (Ok(reply), Ok(())) => Ok(reply),
@@ -1353,7 +1365,7 @@ fn take_invocation_result(
     loop {
         let wait = TrapCall::wait_invocation_terminal(invocation, 0, deadline)
             .map_err(KernelCallError::Kernel)?;
-        match invoke(wait).and_then(IpcWaitResult::from_invocation_call_success) {
+        match unsafe { invoke(wait) }.and_then(IpcWaitResult::from_invocation_call_success) {
             Ok(_) => break,
             Err(KernelCallError::Kernel(
                 KernelStatus::DeadlineExceeded | KernelStatus::ClockEpochMismatch,
@@ -1361,7 +1373,7 @@ fn take_invocation_result(
                 if !cancelled {
                     let cancel =
                         TrapCall::invocation_cancel(invocation).map_err(KernelCallError::Kernel)?;
-                    match invoke(cancel).and_then(KernelCallSuccess::expect_empty) {
+                    match unsafe { invoke(cancel) }.and_then(KernelCallSuccess::expect_empty) {
                         Ok(())
                         | Err(KernelCallError::Kernel(
                             KernelStatus::AlreadyCompleted | KernelStatus::Cancelled,
@@ -1381,7 +1393,10 @@ fn take_invocation_result(
         INVOCATION_RESULT_ENVELOPE_MAX_BYTES as u64,
     )
     .map_err(KernelCallError::Kernel)?;
-    let delivery = invoke(take).and_then(InvocationTakeResultDelivery::from_call_success)?;
+    // SAFETY: the sole service thread owns the Ordinary result page through TakeResult and
+    // decodes only the successful bounded delivery prefix after the trap returns.
+    let delivery =
+        unsafe { invoke(take) }.and_then(InvocationTakeResultDelivery::from_call_success)?;
     // SAFETY: TakeResult initialized this exact Ordinary control-page prefix; decode copies it.
     let bytes = unsafe { control_prefix(delivery.envelope_bytes()) };
     InvocationResultEnvelope::decode(bytes).map_err(|_| KernelCallError::NonCanonicalSuccess)
@@ -1407,7 +1422,9 @@ fn snapshot_control(
         deadline,
     )
     .map_err(KernelCallError::Kernel)?;
-    invoke(call)
+    // SAFETY: control_page_ptr holds the initialized Ordinary prefix and remains private to
+    // this thread until the synchronous Snapshot copyin has finished.
+    unsafe { invoke(call) }
         .and_then(|result| ControlBufferSnapshot::from_call_success(result, bytes.len() as u64))
 }
 
@@ -1415,7 +1432,7 @@ fn snapshot_control(
 fn close_snapshot(snapshot: ControlBufferSnapshot) -> Result<(), KernelCallError> {
     let close =
         TrapCall::close_control_buffer(snapshot.handle()).map_err(KernelCallError::Kernel)?;
-    invoke(close).and_then(KernelCallSuccess::expect_empty)
+    unsafe { invoke(close) }.and_then(KernelCallSuccess::expect_empty)
 }
 
 #[cfg(target_os = "scriptos")]
@@ -1436,7 +1453,7 @@ fn describe_buffer(
 ) -> Result<BufferLocalWindowObservation, KernelCallError> {
     let call = TrapCall::buffer_describe_local_window(buffer, deadline)
         .map_err(KernelCallError::Kernel)?;
-    invoke(call)
+    unsafe { invoke(call) }
         .and_then(RuntimeBufferObservation::from_call_success)
         .map(RuntimeBufferObservation::get)
 }
@@ -1478,7 +1495,7 @@ fn commit_random_rejection(
     ))?;
     let call = TrapCall::random_service_rejection_reply_commit(reply, operation, result)
         .map_err(|status| RuntimeFailure::new(EntropyFailureStage::Random, status))?;
-    finish_random_reply(invoke(call).and_then(KernelCallSuccess::expect_empty))
+    finish_random_reply(unsafe { invoke(call) }.and_then(KernelCallSuccess::expect_empty))
 }
 
 #[cfg(target_os = "scriptos")]
@@ -1489,7 +1506,7 @@ fn commit_random_reply(
 ) -> Result<(), RuntimeFailure> {
     let call = TrapCall::random_service_reply_commit(reply, request, result)
         .map_err(|status| RuntimeFailure::new(EntropyFailureStage::Random, status))?;
-    finish_random_reply(invoke(call).and_then(KernelCallSuccess::expect_empty))
+    finish_random_reply(unsafe { invoke(call) }.and_then(KernelCallSuccess::expect_empty))
 }
 
 #[cfg(target_os = "scriptos")]
@@ -1551,7 +1568,7 @@ fn mm_provider_failure_status(status: MmSystemMemoryProviderStatus) -> KernelSta
 #[cfg(target_os = "scriptos")]
 fn now() -> Result<BootMonotonicInstant, KernelCallError> {
     let call = TrapCall::clock_now(entropy_boot_clock_handle()).map_err(KernelCallError::Kernel)?;
-    invoke(call).and_then(BootMonotonicInstant::from_call_success)
+    unsafe { invoke(call) }.and_then(BootMonotonicInstant::from_call_success)
 }
 
 #[cfg(target_os = "scriptos")]
@@ -1587,7 +1604,7 @@ const fn earlier_deadline(left: AbsoluteDeadline, right: AbsoluteDeadline) -> Ab
 fn fail_before_ready(stage: EntropyFailureStage, status: KernelStatus) -> ! {
     let digest = entropy_failure_digest(stage as u32, status as u32);
     if let Ok(call) = TrapCall::boot_root_ready_failed(status as u32, digest) {
-        let _ = invoke(call);
+        let _ = unsafe { invoke(call) };
     }
     runtime_native::entry_contract_failure()
 }
@@ -1595,13 +1612,13 @@ fn fail_before_ready(stage: EntropyFailureStage, status: KernelStatus) -> ! {
 #[cfg(target_os = "scriptos")]
 fn fail_after_ready(failure: RuntimeFailure) -> ! {
     let call = TrapCall::process_exit_declare(failure.status as u32, failure.stage as u32);
-    let _ = invoke(call);
+    let _ = unsafe { invoke(call) };
     runtime_native::entry_contract_failure()
 }
 
 #[cfg(target_os = "scriptos")]
 fn yield_once() {
-    match invoke(TrapCall::yield_now()).and_then(KernelCallSuccess::expect_empty) {
+    match unsafe { invoke(TrapCall::yield_now()) }.and_then(KernelCallSuccess::expect_empty) {
         Ok(()) => {}
         Err(_) => {
             spin_loop();

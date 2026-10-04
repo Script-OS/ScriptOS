@@ -176,7 +176,12 @@ impl AnonymousMemory {
     /// neither OOM nor timeout starts a background worker or an unbounded retry loop.
     #[cfg(target_os = "scriptos")]
     pub fn poll(&mut self) -> Result<Progress, Error> {
-        self.poll_with(&mut crate::trap::invoke)
+        self.poll_with(&mut |call| {
+            // SAFETY: poll_step owns its wired control storage and only exposes a completed
+            // TakeResult after checking the copied envelope. MM mapping changes follow the
+            // serialized request state and do not leave borrowed payload references live.
+            unsafe { crate::trap::invoke(call) }
+        })
     }
 
     /// The callback executes the exact call synchronously, including copying snapshot bytes

@@ -15457,7 +15457,7 @@ mod tests {
             .map(|offset| invoke + offset)
             .expect("memory-manager must invoke MemoryControl op6");
         let result = source[bulk_call..]
-            .find("let result = invoke(call)")
+            .find("unsafe { invoke(call) }")
             .map(|offset| bulk_call + offset)
             .expect("memory-manager must invoke the op6 trap before cleanup");
         let close_request = source[result..]

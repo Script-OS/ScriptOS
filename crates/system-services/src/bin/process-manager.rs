@@ -68,7 +68,7 @@ fn pm_main(context: StartupContext<'static>) -> ! {
     });
     let ready = TrapCall::boot_root_ready(pm_ready_contract_digest())
         .unwrap_or_else(|status| fail_before_ready(PmBootstrapFailureStage::Ready, status));
-    invoke(ready)
+    unsafe { invoke(ready) }
         .and_then(|result| result.expect_empty())
         .unwrap_or_else(|error| {
             fail_before_ready(
@@ -99,7 +99,7 @@ fn pm_main(context: StartupContext<'static>) -> ! {
                 deadline,
             )
             .unwrap_or_else(|status| fail_after_ready(PmBootstrapFailureStage::PermitWait, status));
-            let observation = match invoke(wait).and_then(|result| {
+            let observation = match unsafe { invoke(wait) }.and_then(|result| {
                 runtime_native::trap::StartPermitWaitResult::from_call_success(result)
             }) {
                 Ok(value) => value,
@@ -130,7 +130,7 @@ fn pm_main(context: StartupContext<'static>) -> ! {
         let commit = TrapCall::start_commit(permit, deadline).unwrap_or_else(|status| {
             fail_after_ready(PmBootstrapFailureStage::StartCommit, status)
         });
-        invoke(commit)
+        unsafe { invoke(commit) }
             .and_then(runtime_native::trap::StartCommitResult::from_call_success)
             .unwrap_or_else(|error| {
                 fail_after_ready(
@@ -142,7 +142,7 @@ fn pm_main(context: StartupContext<'static>) -> ! {
         let close = TrapCall::close_start_permit(permit).unwrap_or_else(|status| {
             fail_after_ready(PmBootstrapFailureStage::PermitClose, status)
         });
-        invoke(close)
+        unsafe { invoke(close) }
             .and_then(|result| result.expect_empty())
             .unwrap_or_else(|error| {
                 fail_after_ready(
@@ -152,7 +152,7 @@ fn pm_main(context: StartupContext<'static>) -> ! {
             });
     }
 
-    invoke(TrapCall::yield_now())
+    unsafe { invoke(TrapCall::yield_now()) }
         .and_then(|result| result.expect_empty())
         .unwrap_or_else(|error| {
             fail_after_ready(
@@ -170,7 +170,7 @@ fn pm_main(context: StartupContext<'static>) -> ! {
         });
         let sleep = TrapCall::sleep_until(deadline)
             .unwrap_or_else(|status| fail_after_ready(PmBootstrapFailureStage::IdleSleep, status));
-        match invoke(sleep).and_then(|result| result.expect_empty()) {
+        match unsafe { invoke(sleep) }.and_then(|result| result.expect_empty()) {
             Err(KernelCallError::Kernel(KernelStatus::DeadlineExceeded))
             | Err(KernelCallError::Kernel(KernelStatus::ClockEpochMismatch)) => {}
             Ok(()) => fail_after_ready(PmBootstrapFailureStage::IdleSleep, KernelStatus::Success),
@@ -185,7 +185,7 @@ fn pm_main(context: StartupContext<'static>) -> ! {
 #[cfg(any(target_os = "scriptos", test))]
 fn now(clock: shared::kernel_abi::RawHandle) -> Result<BootMonotonicInstant, KernelCallError> {
     let call = TrapCall::clock_now(clock).map_err(KernelCallError::Kernel)?;
-    invoke(call).and_then(BootMonotonicInstant::from_call_success)
+    unsafe { invoke(call) }.and_then(BootMonotonicInstant::from_call_success)
 }
 
 #[cfg(any(target_os = "scriptos", test))]
@@ -201,7 +201,7 @@ fn request_deadline(
 fn fail_before_ready(stage: PmBootstrapFailureStage, status: KernelStatus) -> ! {
     let digest = pm_failure_digest(stage as u32, status as u32);
     if let Ok(call) = TrapCall::boot_root_ready_failed(status as u32, digest) {
-        let _ = invoke(call);
+        let _ = unsafe { invoke(call) };
     }
     runtime_native::entry_contract_failure()
 }
@@ -209,7 +209,7 @@ fn fail_before_ready(stage: PmBootstrapFailureStage, status: KernelStatus) -> ! 
 #[cfg(any(target_os = "scriptos", test))]
 fn fail_after_ready(stage: PmBootstrapFailureStage, status: KernelStatus) -> ! {
     let call = TrapCall::process_exit_declare(status as u32, stage as u32);
-    let _ = invoke(call);
+    let _ = unsafe { invoke(call) };
     runtime_native::entry_contract_failure()
 }
 
@@ -243,7 +243,8 @@ mod tests {
         static STOP_AFTER: RefCell<Option<TrapCall>> = const { RefCell::new(None) };
     }
 
-    pub(super) fn invoke(call: TrapCall) -> Result<KernelCallSuccess, KernelCallError> {
+    // Mirror the production trap boundary so the PM test path exercises the same call sites.
+    pub(super) unsafe fn invoke(call: TrapCall) -> Result<KernelCallSuccess, KernelCallError> {
         let expected = EXPECTED.with(|queue| queue.borrow_mut().pop_front());
         let (expected_call, result) =
             expected.unwrap_or_else(|| panic!("unexpected PM trap: {call:?}"));

@@ -2077,16 +2077,28 @@ impl KernelCallSuccess {
 /// [`TrapCall`] for deterministic tests, but cannot accidentally execute an architecture-specific
 /// trap. Kernel failures remain distinct from an unknown result status, which indicates ABI drift
 /// or a corrupted boundary rather than a provider error.
+///
+/// # Safety
+///
+/// For every user range read by this operation, the caller must keep the backing Rust storage
+/// alive and initialized through the trap. For every range written by the kernel, the storage
+/// must remain alive and writable without a conflicting Rust borrow through the last copyout.
+/// A numeric address or canonical descriptor does not establish these facts. If the operation
+/// transfers buffer custody, changes mappings, or releases storage, the caller must end any
+/// affected Rust references before the trap and establish new references only after the
+/// completion boundary permits access. Interpret returned bytes only after the operation's
+/// success, length, and envelope checks; a failed or partial copy does not initialize a result.
+/// Calls without user ranges or mapping effects satisfy these obligations vacuously.
 #[cfg(target_os = "scriptos")]
-pub fn invoke(call: TrapCall) -> Result<KernelCallSuccess, KernelCallError> {
+pub unsafe fn invoke(call: TrapCall) -> Result<KernelCallSuccess, KernelCallError> {
     let request = call.words.words;
     let mut a0 = request[0];
     let mut a1 = request[1];
     let mut a2 = request[2];
     let mut a3 = request[3];
-    // SAFETY: TrapCall can only be constructed after the shared canonical decoder accepts the
-    // exact register image. The kernel owns validation and all authority effects; this assembly
-    // merely performs the documented VU ecall and captures its four result registers.
+    // SAFETY: the caller supplies the Rust storage, aliasing, and custody guarantees above.
+    // TrapCall supplies the canonical register image; the kernel validates authority and ranges.
+    // This assembly performs the documented synchronous VU ecall and captures its result.
     unsafe {
         core::arch::asm!(
             "ecall",

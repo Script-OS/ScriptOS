@@ -305,7 +305,7 @@ fn block_main(context: StartupContext<'static>) -> ! {
 
     let ready = TrapCall::boot_root_ready(block_driver_ready_contract_digest())
         .unwrap_or_else(|status| fail_before_ready(BlockBootstrapFailureStage::Ready, status));
-    invoke(ready)
+    unsafe { invoke(ready) }
         .and_then(KernelCallSuccess::expect_empty)
         .unwrap_or_else(|error| {
             fail_before_ready(
@@ -418,7 +418,7 @@ impl DriverRuntime {
                 deadline,
             )
             .unwrap_or_else(|_| fail_after_ready(BlockBootstrapFailureStage::RuntimeState));
-            match invoke(wait).and_then(IpcWaitResult::from_endpoint_call_success) {
+            match unsafe { invoke(wait) }.and_then(IpcWaitResult::from_endpoint_call_success) {
                 Ok(observation) => self.endpoint_sequence = observation.readiness_sequence(),
                 Err(KernelCallError::Kernel(
                     KernelStatus::DeadlineExceeded | KernelStatus::ClockEpochMismatch,
@@ -435,16 +435,19 @@ impl DriverRuntime {
                 deadline,
             )
             .unwrap_or_else(|_| fail_after_ready(BlockBootstrapFailureStage::RuntimeState));
-            let delivery =
-                match invoke(receive).and_then(EndpointReceiveDelivery::from_call_success) {
-                    Ok(delivery) => delivery,
-                    Err(KernelCallError::Kernel(
-                        KernelStatus::WouldBlock
-                        | KernelStatus::DeadlineExceeded
-                        | KernelStatus::ClockEpochMismatch,
-                    )) => continue,
-                    Err(_) => fail_after_ready(BlockBootstrapFailureStage::RuntimeState),
-                };
+            // SAFETY: the sole driver thread owns RECEIVE_BYTES until the synchronous copyout
+            // returns; the envelope is read only after a successful delivery length check.
+            let delivery = match unsafe { invoke(receive) }
+                .and_then(EndpointReceiveDelivery::from_call_success)
+            {
+                Ok(delivery) => delivery,
+                Err(KernelCallError::Kernel(
+                    KernelStatus::WouldBlock
+                    | KernelStatus::DeadlineExceeded
+                    | KernelStatus::ClockEpochMismatch,
+                )) => continue,
+                Err(_) => fail_after_ready(BlockBootstrapFailureStage::RuntimeState),
+            };
             let reply = delivery
                 .reply()
                 .unwrap_or_else(|| fail_after_ready(BlockBootstrapFailureStage::RuntimeState));
@@ -592,13 +595,14 @@ impl DriverRuntime {
                 deadline,
             )
             .unwrap_or_else(|_| fail_after_ready(BlockBootstrapFailureStage::RuntimeState));
-            let observation = match invoke(wait).and_then(DeviceWaitResult::from_call_success) {
-                Ok(observation) => observation,
-                Err(KernelCallError::Kernel(
-                    KernelStatus::DeadlineExceeded | KernelStatus::ClockEpochMismatch,
-                )) => return self.reset_active_transport(ticket),
-                Err(_) => fail_after_ready(BlockBootstrapFailureStage::RuntimeState),
-            };
+            let observation =
+                match unsafe { invoke(wait) }.and_then(DeviceWaitResult::from_call_success) {
+                    Ok(observation) => observation,
+                    Err(KernelCallError::Kernel(
+                        KernelStatus::DeadlineExceeded | KernelStatus::ClockEpochMismatch,
+                    )) => return self.reset_active_transport(ticket),
+                    Err(_) => fail_after_ready(BlockBootstrapFailureStage::RuntimeState),
+                };
             self.device_sequence = observation.readiness_sequence();
             if observation.terminal() {
                 fail_after_ready(BlockBootstrapFailureStage::RuntimeState);
@@ -613,7 +617,7 @@ impl DriverRuntime {
                 observation.readiness_sequence(),
             )
             .unwrap_or_else(|_| fail_after_ready(BlockBootstrapFailureStage::RuntimeState));
-            invoke(ack)
+            unsafe { invoke(ack) }
                 .and_then(|result| {
                     result.expect_device_interrupt_ack(observation.readiness_sequence())
                 })
@@ -786,7 +790,7 @@ fn call_mm_once(
         deadline,
     )
     .map_err(KernelCallError::Kernel)?;
-    let invocation = invoke(start)
+    let invocation = unsafe { invoke(start) }
         .and_then(InvocationStartResult::from_call_success)?
         .invocation();
     let result = take_invocation_result(invocation, deadline).and_then(|envelope| {
@@ -801,7 +805,7 @@ fn call_mm_once(
     });
     let close = TrapCall::close_invocation(invocation).map_err(KernelCallError::Kernel);
     let close_result = close
-        .and_then(invoke)
+        .and_then(|call| unsafe { invoke(call) })
         .and_then(KernelCallSuccess::expect_empty);
     match (result, close_result) {
         (Ok(reply), Ok(())) => Ok(reply),
@@ -820,7 +824,7 @@ fn take_invocation_result(
     loop {
         let wait = TrapCall::wait_invocation_terminal(invocation, 0, deadline)
             .map_err(KernelCallError::Kernel)?;
-        match invoke(wait).and_then(IpcWaitResult::from_invocation_call_success) {
+        match unsafe { invoke(wait) }.and_then(IpcWaitResult::from_invocation_call_success) {
             Ok(_) => break,
             Err(KernelCallError::Kernel(
                 KernelStatus::DeadlineExceeded | KernelStatus::ClockEpochMismatch,
@@ -828,7 +832,7 @@ fn take_invocation_result(
                 if !cancelled {
                     let cancel =
                         TrapCall::invocation_cancel(invocation).map_err(KernelCallError::Kernel)?;
-                    match invoke(cancel).and_then(KernelCallSuccess::expect_empty) {
+                    match unsafe { invoke(cancel) }.and_then(KernelCallSuccess::expect_empty) {
                         Ok(())
                         | Err(KernelCallError::Kernel(
                             KernelStatus::AlreadyCompleted | KernelStatus::Cancelled,
@@ -848,7 +852,10 @@ fn take_invocation_result(
         INVOCATION_RESULT_ENVELOPE_MAX_BYTES as u64,
     )
     .map_err(KernelCallError::Kernel)?;
-    let delivery = invoke(take).and_then(InvocationTakeResultDelivery::from_call_success)?;
+    // SAFETY: the sole driver thread owns RESULT_BYTES while TakeResult writes it; decoding
+    // uses only the length accepted by the delivery envelope after the trap returns.
+    let delivery =
+        unsafe { invoke(take) }.and_then(InvocationTakeResultDelivery::from_call_success)?;
     // SAFETY: TakeResult copied this exact bounded prefix and the sole thread consumes it before
     // another result delivery.
     let bytes = unsafe { &(&*RESULT_BYTES.0.get())[..delivery.envelope_bytes()] };
@@ -861,8 +868,10 @@ fn map_mmio(descriptor: DeviceMmioMapDescriptor) -> Result<(), KernelCallError> 
     let snapshot = snapshot_control(&descriptor.to_le_bytes())?;
     let call = TrapCall::device_map_mmio(block_driver_device_handle(), snapshot.handle(), deadline)
         .map_err(KernelCallError::Kernel);
+    // SAFETY: the immutable descriptor snapshot is live through this call; no Rust reference
+    // to the newly mapped aperture exists before the checked mapping result returns.
     let result = call
-        .and_then(invoke)
+        .and_then(|call| unsafe { invoke(call) })
         .and_then(|success| success.expect_device_mmio_map(descriptor));
     close_snapshot(snapshot)?;
     result
@@ -874,8 +883,10 @@ fn bind_dma(descriptor: DeviceDmaBindDescriptor) -> Result<u64, KernelCallError>
     let snapshot = snapshot_control(&descriptor.to_le_bytes())?;
     let call = TrapCall::device_bind_dma(block_driver_device_handle(), snapshot.handle(), deadline)
         .map_err(KernelCallError::Kernel);
+    // SAFETY: the descriptor snapshot and pinned Buffer remain live. The driver owns the DMA
+    // window and establishes no Rust slice to it while DeviceBindDma changes custody.
     let result = call
-        .and_then(invoke)
+        .and_then(|call| unsafe { invoke(call) })
         .and_then(|success| success.expect_device_dma_bind(descriptor));
     close_snapshot(snapshot)?;
     result
@@ -887,7 +898,7 @@ fn describe_block_namespace(
     let deadline = service_deadline(BLOCK_DRIVER_REQUEST_WINDOW_TICKS)?;
     let call = TrapCall::device_describe_block_namespace(block_driver_device_handle(), deadline)
         .map_err(KernelCallError::Kernel)?;
-    invoke(call).and_then(KernelCallSuccess::expect_device_block_namespace)
+    unsafe { invoke(call) }.and_then(KernelCallSuccess::expect_device_block_namespace)
 }
 
 #[cfg(target_os = "scriptos")]
@@ -905,7 +916,9 @@ fn snapshot_control(bytes: &[u8]) -> Result<ControlBufferSnapshot, KernelCallErr
         deadline,
     )
     .map_err(KernelCallError::Kernel)?;
-    invoke(call)
+    // SAFETY: CONTROL_BYTES holds the initialized prefix and is private to this thread for
+    // the synchronous copyin; only the new control Buffer survives this call.
+    unsafe { invoke(call) }
         .and_then(|result| ControlBufferSnapshot::from_call_success(result, bytes.len() as u64))
 }
 
@@ -913,7 +926,7 @@ fn snapshot_control(bytes: &[u8]) -> Result<ControlBufferSnapshot, KernelCallErr
 fn close_snapshot(snapshot: ControlBufferSnapshot) -> Result<(), KernelCallError> {
     let close =
         TrapCall::close_control_buffer(snapshot.handle()).map_err(KernelCallError::Kernel)?;
-    invoke(close).and_then(KernelCallSuccess::expect_empty)
+    unsafe { invoke(close) }.and_then(KernelCallSuccess::expect_empty)
 }
 
 #[cfg(target_os = "scriptos")]
@@ -923,7 +936,7 @@ fn describe_buffer(
 ) -> Result<BufferLocalWindowObservation, KernelCallError> {
     let call = TrapCall::buffer_describe_local_window(buffer, deadline)
         .map_err(KernelCallError::Kernel)?;
-    invoke(call)
+    unsafe { invoke(call) }
         .and_then(RuntimeBufferObservation::from_call_success)
         .map(RuntimeBufferObservation::get)
 }
@@ -1005,7 +1018,7 @@ fn authorized_raw_store(caller: ReceivedCallerIdentity) -> bool {
 fn commit_reply(reply: RawHandle, status: BlockServiceProviderStatus) {
     let call = TrapCall::block_service_reply_commit(reply, status)
         .unwrap_or_else(|_| fail_after_ready(BlockBootstrapFailureStage::RuntimeState));
-    match invoke(call).and_then(KernelCallSuccess::expect_empty) {
+    match unsafe { invoke(call) }.and_then(KernelCallSuccess::expect_empty) {
         Ok(())
         | Err(KernelCallError::Kernel(
             KernelStatus::DeadlineExceeded
@@ -1021,7 +1034,7 @@ fn commit_reply(reply: RawHandle, status: BlockServiceProviderStatus) {
 fn commit_namespace_reply(reply: RawHandle, observation: BlockNamespaceReply) {
     let call = TrapCall::block_namespace_reply_commit(reply, observation)
         .unwrap_or_else(|_| fail_after_ready(BlockBootstrapFailureStage::RuntimeState));
-    match invoke(call).and_then(KernelCallSuccess::expect_empty) {
+    match unsafe { invoke(call) }.and_then(KernelCallSuccess::expect_empty) {
         Ok(())
         | Err(KernelCallError::Kernel(
             KernelStatus::DeadlineExceeded
@@ -1051,7 +1064,7 @@ fn mm_provider_failure_status(status: MmSystemMemoryProviderStatus) -> KernelSta
 fn now() -> Result<BootMonotonicInstant, KernelCallError> {
     let call =
         TrapCall::clock_now(block_driver_boot_clock_handle()).map_err(KernelCallError::Kernel)?;
-    invoke(call).and_then(BootMonotonicInstant::from_call_success)
+    unsafe { invoke(call) }.and_then(BootMonotonicInstant::from_call_success)
 }
 
 #[cfg(target_os = "scriptos")]
@@ -1065,7 +1078,7 @@ fn service_deadline(relative_ticks: u64) -> Result<AbsoluteDeadline, KernelCallE
 fn fail_before_ready(stage: BlockBootstrapFailureStage, status: KernelStatus) -> ! {
     let digest = block_driver_failure_digest(stage as u32, status as u32);
     if let Ok(call) = TrapCall::boot_root_ready_failed(status as u32, digest) {
-        let _ = invoke(call);
+        let _ = unsafe { invoke(call) };
     }
     runtime_native::entry_contract_failure()
 }
@@ -1073,13 +1086,13 @@ fn fail_before_ready(stage: BlockBootstrapFailureStage, status: KernelStatus) ->
 #[cfg(target_os = "scriptos")]
 fn fail_after_ready(stage: BlockBootstrapFailureStage) -> ! {
     let call = TrapCall::process_exit_declare(KernelStatus::WrongState as u32, stage as u32);
-    let _ = invoke(call);
+    let _ = unsafe { invoke(call) };
     runtime_native::entry_contract_failure()
 }
 
 #[cfg(target_os = "scriptos")]
 fn yield_once() {
-    match invoke(TrapCall::yield_now()).and_then(KernelCallSuccess::expect_empty) {
+    match unsafe { invoke(TrapCall::yield_now()) }.and_then(KernelCallSuccess::expect_empty) {
         Ok(()) => {}
         Err(_) => {
             spin_loop();

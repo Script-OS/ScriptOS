@@ -37,12 +37,11 @@ pub unsafe fn recover(
 ) -> Result<identity_creation::HistorySummary, RecoveryError<ReadError>> {
     // SAFETY: the Entry caller supplies the exact MM binding and exclusive lifetime above.
     unsafe {
-        recover_with(
-            history,
-            buffer,
-            owner_page,
-            &mut runtime_native::trap::invoke,
-        )
+        recover_with(history, buffer, owner_page, &mut |call| {
+            // SAFETY: the helper keeps its descriptor and exclusive raw owner page alive across
+            // each synchronous call.
+            runtime_native::trap::invoke(call)
+        })
     }
 }
 

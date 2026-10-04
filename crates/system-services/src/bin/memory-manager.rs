@@ -178,7 +178,7 @@ fn mm_main(context: StartupContext<'static>) -> ! {
             TrapCall::boot_root_ready(mm_ready_contract_digest()).unwrap_or_else(|status| {
                 park_initialization_pending(MmInitializationFailureStage::ReadyPrepare, status)
             });
-        match invoke(ready).and_then(|result| result.expect_empty()) {
+        match unsafe { invoke(ready) }.and_then(|result| result.expect_empty()) {
             Ok(()) => {
                 registry
                     .mark_ready()
@@ -210,7 +210,7 @@ fn import_window_description(
 ) -> Result<BootMemoryImportWindowDescription, KernelCallError> {
     let call =
         TrapCall::boot_memory_import_window_describe(handoff).map_err(KernelCallError::Kernel)?;
-    invoke(call).and_then(BootMemoryImportWindowDescription::from_call_success)
+    unsafe { invoke(call) }.and_then(BootMemoryImportWindowDescription::from_call_success)
 }
 
 /// Prove the complete mm-v4.1 initial-table contract before publishing Ready. MemoryControl itself
@@ -245,7 +245,9 @@ fn preflight_runtime_contract(registry: &SystemMmBootRegistry) -> Result<(), Ker
         deadline,
     )
     .map_err(KernelCallError::Kernel)?;
-    let snapshot = invoke(snapshot_call).and_then(|result| {
+    // SAFETY: the single MM bootstrap thread owns this wired control word through the exact
+    // synchronous Snapshot copyin; the snapshot owns the bytes after it returns.
+    let snapshot = unsafe { invoke(snapshot_call) }.and_then(|result| {
         ControlBufferSnapshot::from_call_success(result, core::mem::size_of::<u64>() as u64)
     })?;
     close_control_buffer(snapshot)?;
@@ -254,7 +256,7 @@ fn preflight_runtime_contract(registry: &SystemMmBootRegistry) -> Result<(), Ker
     let wait =
         TrapCall::wait_endpoint_request(mm_system_memory_endpoint_handle(), 0, wait_deadline)
             .map_err(KernelCallError::Kernel)?;
-    match invoke(wait).and_then(IpcWaitResult::from_endpoint_call_success) {
+    match unsafe { invoke(wait) }.and_then(IpcWaitResult::from_endpoint_call_success) {
         Err(KernelCallError::Kernel(KernelStatus::DeadlineExceeded)) => Ok(()),
         Ok(_) => Err(KernelCallError::Kernel(KernelStatus::OperationDenied)),
         Err(error) => Err(error),
@@ -264,7 +266,7 @@ fn preflight_runtime_contract(registry: &SystemMmBootRegistry) -> Result<(), Ker
 #[cfg(target_os = "scriptos")]
 fn service_deadline(relative_ticks: u64) -> Result<AbsoluteDeadline, KernelCallError> {
     let now_call = TrapCall::clock_now(mm_boot_clock_handle()).map_err(KernelCallError::Kernel)?;
-    let now = invoke(now_call).and_then(BootMonotonicInstant::from_call_success)?;
+    let now = unsafe { invoke(now_call) }.and_then(BootMonotonicInstant::from_call_success)?;
     now.checked_add_ticks(relative_ticks)
         .ok_or(KernelCallError::Kernel(KernelStatus::ResourceExhausted))
 }
@@ -273,7 +275,7 @@ fn service_deadline(relative_ticks: u64) -> Result<AbsoluteDeadline, KernelCallE
 fn close_control_buffer(snapshot: ControlBufferSnapshot) -> Result<(), KernelCallError> {
     let close =
         TrapCall::close_control_buffer(snapshot.handle()).map_err(KernelCallError::Kernel)?;
-    invoke(close).and_then(KernelCallSuccess::expect_empty)
+    unsafe { invoke(close) }.and_then(KernelCallSuccess::expect_empty)
 }
 
 /// Serialized provider loop. The Endpoint policy admits only direct Start invocations for the
@@ -411,7 +413,7 @@ fn receive_system_memory_request(
             wait_deadline,
         )
         .unwrap_or_else(|_| runtime_native::entry_contract_failure());
-        match invoke(wait).and_then(|result| {
+        match unsafe { invoke(wait) }.and_then(|result| {
             IpcWaitResult::from_endpoint_call_success_with_interests(result, wait_interests)
         }) {
             Ok(observation) => *expected_sequence = observation.readiness_sequence(),
@@ -427,7 +429,10 @@ fn receive_system_memory_request(
                 RECEIVE_BUFFER.0.get() as u64,
             )
             .unwrap_or_else(|_| runtime_native::entry_contract_failure());
-            match invoke(fault_receive).and_then(FaultReceiveDelivery::from_call_success) {
+            // SAFETY: RECEIVE_BUFFER is private to this serialized provider loop and has no
+            // live Rust reference while the kernel copies the fixed fault envelope into it.
+            match unsafe { invoke(fault_receive) }.and_then(FaultReceiveDelivery::from_call_success)
+            {
                 Ok(_) => {
                     // SAFETY: FaultReceive copied exactly the fixed wire envelope into the sole
                     // MM scratch range before returning success.
@@ -453,20 +458,23 @@ fn receive_system_memory_request(
             receive_deadline,
         )
         .unwrap_or_else(|_| runtime_native::entry_contract_failure());
-        let delivery = match invoke(receive).and_then(EndpointReceiveDelivery::from_call_success) {
-            Ok(delivery) => delivery,
-            Err(KernelCallError::Kernel(
-                KernelStatus::WouldBlock
-                | KernelStatus::DeadlineExceeded
-                | KernelStatus::ClockEpochMismatch,
-            )) => {
-                if !fault_first {
-                    fault_first = true;
+        // SAFETY: the sole MM thread owns RECEIVE_BUFFER until the synchronous copyout ends;
+        // decoding starts only after delivery validates the copied prefix length.
+        let delivery =
+            match unsafe { invoke(receive) }.and_then(EndpointReceiveDelivery::from_call_success) {
+                Ok(delivery) => delivery,
+                Err(KernelCallError::Kernel(
+                    KernelStatus::WouldBlock
+                    | KernelStatus::DeadlineExceeded
+                    | KernelStatus::ClockEpochMismatch,
+                )) => {
+                    if !fault_first {
+                        fault_first = true;
+                    }
+                    continue;
                 }
-                continue;
-            }
-            Err(_) => runtime_native::entry_contract_failure(),
-        };
+                Err(_) => runtime_native::entry_contract_failure(),
+            };
         let reply = delivery
             .reply()
             .unwrap_or_else(|| runtime_native::entry_contract_failure());
@@ -549,7 +557,7 @@ fn reply_fault(registry: &mut SystemMmBootRegistry, fault: ReceivedFaultEnvelope
                 snapshot.handle(),
             )
             .map_err(KernelCallError::Kernel)
-            .and_then(invoke)
+            .and_then(|call| unsafe { invoke(call) })
             .and_then(FaultReplySuccess::from_call_success);
             // A successful install may already have consumed the capability. A failed close
             // cannot turn that result into a retry of the install or a second resident charge.
@@ -1053,7 +1061,9 @@ fn invoke_memory_control(
             runtime_native::entry_contract_failure()
         }
     };
-    let result = invoke(call);
+    // SAFETY: the descriptor snapshot is still live. The selected projection concerns the
+    // target process; MM holds no Rust reference to that process's virtual range.
+    let result = unsafe { invoke(call) };
     close_control_buffer(snapshot).unwrap_or_else(|_| runtime_native::entry_contract_failure());
     result
 }
@@ -1070,7 +1080,11 @@ fn invoke_anonymous_memory_control(
         snapshot.handle(),
         deadline,
     );
-    let result = call.map_err(KernelCallError::Kernel).and_then(invoke);
+    // SAFETY: the immutable descriptor is live, and the anonymous mapping belongs to the
+    // target process; this MM thread holds no Rust payload reference across the transaction.
+    let result = call
+        .map_err(KernelCallError::Kernel)
+        .and_then(|call| unsafe { invoke(call) });
     close_control_buffer(snapshot).unwrap_or_else(|_| runtime_native::entry_contract_failure());
     result
 }
@@ -1094,7 +1108,10 @@ fn invoke_pinned_dma_window(
             return Err(KernelCallError::Kernel(status));
         }
     };
-    let result = invoke(call).and_then(MemoryControlBufferWindowPublication::from_call_success);
+    // SAFETY: the descriptor is live through this call. The pinned window belongs to its
+    // target process and is not exposed as a Rust reference in this MM provider.
+    let result =
+        unsafe { invoke(call) }.and_then(MemoryControlBufferWindowPublication::from_call_success);
     close_control_buffer(snapshot).unwrap_or_else(|_| runtime_native::entry_contract_failure());
     result
 }
@@ -1118,7 +1135,10 @@ fn invoke_bulk_buffer_window(
             return Err(KernelCallError::Kernel(status));
         }
     };
-    let result = invoke(call).and_then(MemoryControlBufferWindowPublication::from_call_success);
+    // SAFETY: the descriptor is live; the new provider mapping is not exposed as a Rust
+    // reference here before the checked publication result returns.
+    let result =
+        unsafe { invoke(call) }.and_then(MemoryControlBufferWindowPublication::from_call_success);
     close_control_buffer(snapshot).unwrap_or_else(|_| runtime_native::entry_contract_failure());
     result
 }
@@ -1145,7 +1165,9 @@ fn snapshot_control_words(
         deadline,
     )
     .map_err(KernelCallError::Kernel)?;
-    invoke(snapshot_call)
+    // SAFETY: CONTROL_WORDS is wired and private to this request thread. No Rust reference to
+    // it survives the preceding copy_from_slice before this synchronous snapshot reads it.
+    unsafe { invoke(snapshot_call) }
         .and_then(|result| ControlBufferSnapshot::from_call_success(result, byte_count))
 }
 
@@ -1170,7 +1192,9 @@ fn snapshot_exact_delegate_descriptor(
         deadline,
     )
     .map_err(KernelCallError::Kernel)?;
-    invoke(snapshot_call).and_then(|result| {
+    // SAFETY: the sole MM thread owns RECEIVE_BUFFER until this synchronous descriptor copyin
+    // completes; it does not begin another Receive during the snapshot.
+    unsafe { invoke(snapshot_call) }.and_then(|result| {
         ControlBufferSnapshot::from_call_success(result, descriptor.len() as u64)
     })
 }
@@ -1257,7 +1281,7 @@ fn commit_system_memory_reply(reply: RawHandle, response: MmSystemMemoryReply) {
             runtime_native::entry_contract_failure()
         }
     };
-    let result = invoke(call).and_then(KernelCallSuccess::expect_empty);
+    let result = unsafe { invoke(call) }.and_then(KernelCallSuccess::expect_empty);
     if let Some(snapshot) = descriptor {
         close_control_buffer(snapshot).unwrap_or_else(|_| runtime_native::entry_contract_failure());
     }
@@ -1278,7 +1302,7 @@ fn report_initialization_failure(stage: MmInitializationFailureStage, status: Ke
     let digest = mm_failure_digest(stage as u32, status as u32);
     let call = TrapCall::boot_mm_initialization_failed(stage, status, digest)
         .unwrap_or_else(|_| runtime_native::entry_contract_failure());
-    invoke(call)
+    unsafe { invoke(call) }
         .and_then(|result| result.expect_empty())
         .unwrap_or_else(|_| runtime_native::entry_contract_failure());
 }
@@ -1293,7 +1317,7 @@ fn park_initialization_pending(stage: MmInitializationFailureStage, status: Kern
 
 #[cfg(target_os = "scriptos")]
 fn yield_once() {
-    match invoke(TrapCall::yield_now()).and_then(|result| result.expect_empty()) {
+    match unsafe { invoke(TrapCall::yield_now()) }.and_then(|result| result.expect_empty()) {
         Ok(()) => {}
         Err(_) => {
             // Avoid a compiler-generated tight empty loop if the ABI boundary itself is broken.

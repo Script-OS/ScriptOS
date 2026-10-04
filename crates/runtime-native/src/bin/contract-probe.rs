@@ -16,7 +16,8 @@ fn probe_main(context: StartupContext<'static>) -> ! {
     let data = context.data();
     let _ = data.header().entry_contract;
     let _ = data.argument(0);
-    let _ = runtime_native::trap::invoke(runtime_native::trap::TrapCall::yield_now());
+    // SAFETY: Yield has no user-memory range or mapping effect.
+    let _ = unsafe { runtime_native::trap::invoke(runtime_native::trap::TrapCall::yield_now()) };
     loop {
         core::hint::spin_loop();
     }

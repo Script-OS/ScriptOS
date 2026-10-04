@@ -8,7 +8,7 @@ Receive/TakeResult 的正式路径取得 `CurrentUserRangePermit::Write`，写 r
 
 ## Decision
 
-拟将当前最低层 `invoke` 明确为 `pub unsafe fn`，并添加 `# Safety`。契约至少覆盖：
+将当前最低层 `invoke` 明确为 `pub unsafe fn`，并添加 `# Safety`。契约覆盖：
 
 - 本次 operation读取的用户范围对应活跃、初始化且允许读取的存储；写入范围对应活跃且允许外部写入的存储，不与仍有效的不可变借用或其它互斥借用冲突。
 - 这些事实维持到本次实际访存结束，数值地址不会因存储退出作用域、重用、移动或 mapping/custody变化而失效。当前 immediate-copy operation 不在返回后保留该VA；不能因此省略执行期间的保证。

@@ -75,13 +75,15 @@ mod native {
         let deadline = current_now
             .checked_add_ticks(ASSEMBLER_CALL_DEADLINE_TICKS)
             .unwrap_or_else(|| fail(Stage::Clock, KernelStatus::ResourceExhausted, false));
-        let own = invoke(
-            TrapCall::process_describe_boot_context(
-                handles[ASSEMBLER_PROCESS_SELF_SLOT as usize],
-                deadline,
+        let own = unsafe {
+            invoke(
+                TrapCall::process_describe_boot_context(
+                    handles[ASSEMBLER_PROCESS_SELF_SLOT as usize],
+                    deadline,
+                )
+                .unwrap_or_else(|status| fail(Stage::Context, status, false)),
             )
-            .unwrap_or_else(|status| fail(Stage::Context, status, false)),
-        )
+        }
         .and_then(process_boot_context_from_call_success)
         .unwrap_or_else(|error| fail(Stage::Context, kernel_call_failure_status(error), false));
         if own.root_role() != QEMU_VIRT_M1_ROOT_ROLE_IDS[ASSEMBLER_ROOT_INDEX] {
@@ -125,8 +127,14 @@ mod native {
         };
         // Recovery may read a previous Head larger than the current catalog. Keep the full
         // codec bound, including its header, rather than allocating only the new binding length.
-        let pointer = unsafe { bootstrap_heap::allocate_zeroed_with(heap, MAX_BYTES, &mut invoke) }
-            .unwrap_or_else(|error| fail(Stage::Heap, kernel_call_failure_status(error), false));
+        let pointer = unsafe {
+            bootstrap_heap::allocate_zeroed_with(heap, MAX_BYTES, &mut |call| {
+                // SAFETY: the bootstrap heap owns the serialized MM request and wired control
+                // storage; no payload borrow exists before this Commit completes.
+                invoke(call)
+            })
+        }
+        .unwrap_or_else(|error| fail(Stage::Heap, kernel_call_failure_status(error), false));
         // SAFETY: exact Commit completed and the allocation is initialized and exclusively
         // owned. prepare_inputs returns only value facts; no payload borrow survives this call.
         let preparation = unsafe {
@@ -144,19 +152,29 @@ mod native {
             .unwrap_or_else(|_| fail(Stage::Heap, KernelStatus::WrongState, false));
         heap.decommit(0, PREPARATION_HEAP_PAGES)
             .unwrap_or_else(|_| fail(Stage::Heap, KernelStatus::WrongState, false));
-        unsafe { bootstrap_heap::finish_pending_with(heap, &mut invoke) }
-            .unwrap_or_else(|error| fail(Stage::Heap, kernel_call_failure_status(error), false));
+        unsafe {
+            bootstrap_heap::finish_pending_with(heap, &mut |call| {
+                // SAFETY: the payload borrow ended before Decommit; heap control remains wired.
+                invoke(call)
+            })
+        }
+        .unwrap_or_else(|error| fail(Stage::Heap, kernel_call_failure_status(error), false));
         heap.release()
             .unwrap_or_else(|_| fail(Stage::Heap, KernelStatus::WrongState, false));
-        unsafe { bootstrap_heap::finish_pending_with(heap, &mut invoke) }
-            .unwrap_or_else(|error| fail(Stage::Heap, kernel_call_failure_status(error), false));
+        unsafe {
+            bootstrap_heap::finish_pending_with(heap, &mut |call| {
+                // SAFETY: Release follows Decommit and no payload reference remains live.
+                invoke(call)
+            })
+        }
+        .unwrap_or_else(|error| fail(Stage::Heap, kernel_call_failure_status(error), false));
         if !heap.is_released() {
             fail(Stage::Heap, KernelStatus::WrongState, false);
         }
 
         let ready = TrapCall::boot_root_ready(assembler_ready_contract_digest())
             .unwrap_or_else(|status| fail(Stage::Ready, status, false));
-        invoke(ready)
+        unsafe { invoke(ready) }
             .and_then(KernelCallSuccess::expect_empty)
             .unwrap_or_else(|error| fail(Stage::Ready, kernel_call_failure_status(error), false));
 
@@ -170,7 +188,7 @@ mod native {
                 .unwrap_or_else(|error| fail(Stage::Idle, kernel_call_failure_status(error), true));
             let sleep = TrapCall::sleep_until(deadline)
                 .unwrap_or_else(|status| fail(Stage::Idle, status, true));
-            match invoke(sleep).and_then(KernelCallSuccess::expect_empty) {
+            match unsafe { invoke(sleep) }.and_then(KernelCallSuccess::expect_empty) {
                 Err(KernelCallError::Kernel(
                     KernelStatus::DeadlineExceeded | KernelStatus::ClockEpochMismatch,
                 )) => {}
@@ -204,7 +222,7 @@ mod native {
 
     fn now(clock: shared::kernel_abi::RawHandle) -> Result<BootMonotonicInstant, KernelCallError> {
         let call = TrapCall::clock_now(clock).map_err(KernelCallError::Kernel)?;
-        invoke(call).and_then(BootMonotonicInstant::from_call_success)
+        unsafe { invoke(call) }.and_then(BootMonotonicInstant::from_call_success)
     }
 
     fn catalog_page_ptr() -> *mut u8 {
@@ -283,7 +301,7 @@ mod native {
 
     fn fail(stage: Stage, status: KernelStatus, ready: bool) -> ! {
         if ready {
-            let _ = invoke(TrapCall::process_exit_declare(status as u32, stage as u32));
+            let _ = unsafe { invoke(TrapCall::process_exit_declare(status as u32, stage as u32)) };
         } else {
             let mut hash = blake3::Hasher::new();
             hash.update(b"ScriptOS Assembler Failure v1\0");
@@ -292,7 +310,7 @@ mod native {
             if let Ok(call) =
                 TrapCall::boot_root_ready_failed(status as u32, *hash.finalize().as_bytes())
             {
-                let _ = invoke(call);
+                let _ = unsafe { invoke(call) };
             }
         }
         runtime_native::entry_contract_failure()

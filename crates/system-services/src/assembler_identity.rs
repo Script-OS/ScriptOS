@@ -64,7 +64,11 @@ pub unsafe fn describe_recovery(
             buffer,
             owner_page,
             request_ticks,
-            &mut runtime_native::trap::invoke,
+            &mut |call| {
+                // SAFETY: the helper keeps its descriptor and exclusive identity owner page
+                // alive across each synchronous call.
+                runtime_native::trap::invoke(call)
+            },
         )
     }
 }

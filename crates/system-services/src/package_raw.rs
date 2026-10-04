@@ -68,7 +68,11 @@ pub unsafe fn recover(
             buffer,
             owner_page,
             request_ticks,
-            &mut runtime_native::trap::invoke,
+            &mut |call| {
+                // SAFETY: the helper keeps its descriptor and exclusive raw owner page alive
+                // across each synchronous call.
+                runtime_native::trap::invoke(call)
+            },
         )
     }
 }
@@ -251,7 +255,11 @@ pub unsafe fn read_catalog(
             owner_page,
             request_ticks,
             destination,
-            &mut runtime_native::trap::invoke,
+            &mut |call| {
+                // SAFETY: the helper keeps its descriptor and exclusive raw owner page alive
+                // across each synchronous call.
+                runtime_native::trap::invoke(call)
+            },
         )
     }
 }

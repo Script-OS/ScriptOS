@@ -79,7 +79,11 @@ mod native {
 
         fn zeroed(&self, length: usize) -> NonNull<u8> {
             self.with_heap(|heap| unsafe {
-                bootstrap_heap::allocate_zeroed_reporting(heap, length, &mut invoke)
+                bootstrap_heap::allocate_zeroed_reporting(heap, length, &mut |call| {
+                    // SAFETY: this allocator owns the wired MM control and heap payload through
+                    // the synchronous transition; no payload borrow crosses Commit/Release.
+                    invoke(call)
+                })
             })
             .unwrap_or_else(|driven| fail_heap(driven, self.ready.get()))
         }
@@ -91,7 +95,11 @@ mod native {
     unsafe impl GlobalAlloc for PackageAllocator {
         unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
             self.with_heap(|heap| unsafe {
-                bootstrap_heap::allocate_layout_reporting(heap, layout, &mut invoke)
+                bootstrap_heap::allocate_layout_reporting(heap, layout, &mut |call| {
+                    // SAFETY: this allocator serializes the MM request and owns its wired
+                    // control and payload storage until the synchronous trap completes.
+                    invoke(call)
+                })
             })
             .unwrap_or_else(|driven| fail_heap(driven, self.ready.get()))
             .as_ptr()
@@ -141,13 +149,15 @@ mod native {
                     .ok_or(KernelCallError::Kernel(KernelStatus::ResourceExhausted))
             })
             .unwrap_or_else(|error| fail(Stage::Clock, kernel_call_failure_status(error), false));
-        let own = invoke(
-            TrapCall::process_describe_boot_context(
-                handles[PACKAGE_PROCESS_SELF_SLOT as usize],
-                deadline,
+        let own = unsafe {
+            invoke(
+                TrapCall::process_describe_boot_context(
+                    handles[PACKAGE_PROCESS_SELF_SLOT as usize],
+                    deadline,
+                )
+                .unwrap_or_else(|status| fail(Stage::Context, status, false)),
             )
-            .unwrap_or_else(|status| fail(Stage::Context, status, false)),
-        )
+        }
         .and_then(process_boot_context_from_call_success)
         .unwrap_or_else(|error| fail(Stage::Context, kernel_call_failure_status(error), false));
         if own.root_role() != QEMU_VIRT_M1_ROOT_ROLE_IDS[PACKAGE_ROOT_INDEX] {
@@ -293,7 +303,7 @@ mod native {
         });
         let ready = TrapCall::boot_root_ready(package_ready_contract_digest())
             .unwrap_or_else(|status| fail(Stage::Ready, status, false));
-        invoke(ready)
+        unsafe { invoke(ready) }
             .and_then(KernelCallSuccess::expect_empty)
             .unwrap_or_else(|error| fail(Stage::Ready, kernel_call_failure_status(error), false));
         ALLOCATOR.ready.set(true);
@@ -314,7 +324,7 @@ mod native {
                 end,
             )
             .unwrap_or_else(|status| fail(Stage::Receive, status, true));
-            match invoke(wait).and_then(IpcWaitResult::from_endpoint_call_success) {
+            match unsafe { invoke(wait) }.and_then(IpcWaitResult::from_endpoint_call_success) {
                 Ok(observation) => sequence = observation.readiness_sequence(),
                 Err(KernelCallError::Kernel(
                     KernelStatus::DeadlineExceeded | KernelStatus::ClockEpochMismatch,
@@ -343,7 +353,7 @@ mod native {
     fn now() -> Result<BootMonotonicInstant, KernelCallError> {
         let call = TrapCall::clock_now(package_initial_handles()[PACKAGE_CLOCK_SLOT as usize])
             .map_err(KernelCallError::Kernel)?;
-        invoke(call).and_then(BootMonotonicInstant::from_call_success)
+        unsafe { invoke(call) }.and_then(BootMonotonicInstant::from_call_success)
     }
 
     fn fail(stage: Stage, status: KernelStatus, ready: bool) -> ! {
@@ -384,7 +394,7 @@ mod native {
         phase: u32,
     ) -> ! {
         if ready {
-            let _ = invoke(TrapCall::process_exit_declare(status as u32, stage as u32));
+            let _ = unsafe { invoke(TrapCall::process_exit_declare(status as u32, stage as u32)) };
         } else {
             let mut hash = blake3::Hasher::new();
             hash.update(b"ScriptOS Package Failure v1\0");
@@ -404,7 +414,7 @@ mod native {
             if let Ok(call) =
                 TrapCall::boot_root_ready_failed(status as u32, *hash.finalize().as_bytes())
             {
-                let _ = invoke(call);
+                let _ = unsafe { invoke(call) };
             }
         }
         runtime_native::entry_contract_failure()

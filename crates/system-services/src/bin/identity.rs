@@ -69,7 +69,7 @@ mod native {
             end,
         )
         .unwrap_or_else(|status| fail(Stage::Context, status, false));
-        let own = invoke(describe)
+        let own = unsafe { invoke(describe) }
             .and_then(process_boot_context_from_call_success)
             .unwrap_or_else(|error| fail(Stage::Context, kernel_call_failure_status(error), false));
         if own.root_role() != QEMU_VIRT_M1_ROOT_ROLE_IDS[IDENTITY_ROOT_INDEX] {
@@ -94,13 +94,13 @@ mod native {
             let (status, digest) = identity_raw::recovery_failure(Stage::Recovery as u32, error);
             // Do not touch owner bytes on this path: terminal custody may be unresolved.
             if let Ok(call) = TrapCall::boot_root_ready_failed(status as u32, digest) {
-                let _ = invoke(call);
+                let _ = unsafe { invoke(call) };
             }
             runtime_native::entry_contract_failure()
         }
         let ready = TrapCall::boot_root_ready(identity_ready_contract_digest())
             .unwrap_or_else(|status| fail(Stage::Ready, status, false));
-        invoke(ready)
+        unsafe { invoke(ready) }
             .and_then(KernelCallSuccess::expect_empty)
             .unwrap_or_else(|error| fail(Stage::Ready, kernel_call_failure_status(error), false));
         let mut sequence = 0;
@@ -120,7 +120,7 @@ mod native {
                 end,
             )
             .unwrap_or_else(|status| fail(Stage::Receive, status, true));
-            match invoke(wait).and_then(IpcWaitResult::from_endpoint_call_success) {
+            match unsafe { invoke(wait) }.and_then(IpcWaitResult::from_endpoint_call_success) {
                 Ok(observation) => sequence = observation.readiness_sequence(),
                 Err(KernelCallError::Kernel(
                     KernelStatus::DeadlineExceeded | KernelStatus::ClockEpochMismatch,
@@ -151,12 +151,12 @@ mod native {
     fn now() -> Result<BootMonotonicInstant, KernelCallError> {
         let call = TrapCall::clock_now(identity_initial_handles()[IDENTITY_CLOCK_SLOT as usize])
             .map_err(KernelCallError::Kernel)?;
-        invoke(call).and_then(BootMonotonicInstant::from_call_success)
+        unsafe { invoke(call) }.and_then(BootMonotonicInstant::from_call_success)
     }
 
     fn fail(stage: Stage, status: KernelStatus, ready: bool) -> ! {
         if ready {
-            let _ = invoke(TrapCall::process_exit_declare(status as u32, stage as u32));
+            let _ = unsafe { invoke(TrapCall::process_exit_declare(status as u32, stage as u32)) };
         } else {
             let mut hash = blake3::Hasher::new();
             hash.update(b"ScriptOS Identity Failure v1\0");
@@ -165,7 +165,7 @@ mod native {
             if let Ok(call) =
                 TrapCall::boot_root_ready_failed(status as u32, *hash.finalize().as_bytes())
             {
-                let _ = invoke(call);
+                let _ = unsafe { invoke(call) };
             }
         }
         runtime_native::entry_contract_failure()

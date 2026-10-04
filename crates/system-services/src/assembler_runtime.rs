@@ -39,12 +39,11 @@ pub fn acquire_windows(
     identity_gva: u64,
     raw_gva: u64,
 ) -> Result<[RawHandle; 3], KernelCallError> {
-    acquire_with(
-        catalog_gva,
-        identity_gva,
-        raw_gva,
-        &mut runtime_native::trap::invoke,
-    )
+    acquire_with(catalog_gva, identity_gva, raw_gva, &mut |call| {
+        // SAFETY: this bootstrap helper makes only bounded window-acquisition calls before
+        // creating owner-page references.
+        unsafe { runtime_native::trap::invoke(call) }
+    })
 }
 
 fn acquire_with(

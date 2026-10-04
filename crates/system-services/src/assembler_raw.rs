@@ -55,7 +55,11 @@ pub unsafe fn recover<'a>(
             buffer,
             owner_page,
             destination,
-            &mut runtime_native::trap::invoke,
+            &mut |call| {
+                // SAFETY: the helper keeps its descriptor and exclusive raw owner page alive
+                // across each synchronous call.
+                runtime_native::trap::invoke(call)
+            },
         )
     }
 }
@@ -141,7 +145,11 @@ pub unsafe fn persist(
             record,
             buffer,
             owner_page,
-            &mut runtime_native::trap::invoke,
+            &mut |call| {
+                // SAFETY: the helper keeps its descriptor and exclusive raw owner page alive
+                // across each synchronous call.
+                runtime_native::trap::invoke(call)
+            },
         )
     }
 }

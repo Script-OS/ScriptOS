@@ -42,7 +42,7 @@ fn audit_main(context: StartupContext<'static>) -> ! {
     }
     let ready = TrapCall::boot_root_ready(audit_ready_contract_digest())
         .unwrap_or_else(|status| fail_before_ready(2, status));
-    invoke(ready)
+    unsafe { invoke(ready) }
         .and_then(KernelCallSuccess::expect_empty)
         .unwrap_or_else(|error| fail_before_ready(2, failure_status(error)));
 
@@ -59,7 +59,9 @@ fn audit_main(context: StartupContext<'static>) -> ! {
             let target = spool_address() + offset;
             let drain = TrapCall::audit_stream_drain(audit_stream_handle(), target)
                 .unwrap_or_else(|_| fail_after_ready(4));
-            match invoke(drain).and_then(AuditStreamDrainSuccess::from_call_success) {
+            // SAFETY: the linker-reserved private spool is live and writable. The checked end
+            // bounds the fixed synchronous copy, and no Rust reference aliases this range.
+            match unsafe { invoke(drain) }.and_then(AuditStreamDrainSuccess::from_call_success) {
                 Ok(result) => {
                     if result.copied_bytes() != AUDIT_SPOOL_RECORD_BYTES {
                         fail_after_ready(4);
@@ -79,7 +81,7 @@ fn audit_main(context: StartupContext<'static>) -> ! {
                 deadline,
             )
             .unwrap_or_else(|_| fail_after_ready(5));
-            match invoke(wait).and_then(IpcWaitResult::from_audit_stream_call_success) {
+            match unsafe { invoke(wait) }.and_then(IpcWaitResult::from_audit_stream_call_success) {
                 Ok(observation) => readiness_sequence = observation.readiness_sequence(),
                 Err(KernelCallError::Kernel(
                     KernelStatus::DeadlineExceeded | KernelStatus::ClockEpochMismatch,
@@ -109,7 +111,7 @@ fn spool_address() -> u64 {
 #[cfg(target_os = "scriptos")]
 fn service_deadline(relative_ticks: u64) -> Result<AbsoluteDeadline, KernelCallError> {
     let call = TrapCall::clock_now(audit_boot_clock_handle()).map_err(KernelCallError::Kernel)?;
-    invoke(call)
+    unsafe { invoke(call) }
         .and_then(BootMonotonicInstant::from_call_success)?
         .checked_add_ticks(relative_ticks)
         .ok_or(KernelCallError::Kernel(KernelStatus::ResourceExhausted))
@@ -128,17 +130,19 @@ fn fail_before_ready(stage: u32, status: KernelStatus) -> ! {
     if let Ok(call) =
         TrapCall::boot_root_ready_failed(status as u32, audit_failure_digest(stage, status as u32))
     {
-        let _ = invoke(call);
+        let _ = unsafe { invoke(call) };
     }
     runtime_native::entry_contract_failure()
 }
 
 #[cfg(target_os = "scriptos")]
 fn fail_after_ready(stage: u32) -> ! {
-    let _ = invoke(TrapCall::process_exit_declare(
-        KernelStatus::WrongState as u32,
-        stage,
-    ));
+    let _ = unsafe {
+        invoke(TrapCall::process_exit_declare(
+            KernelStatus::WrongState as u32,
+            stage,
+        ))
+    };
     runtime_native::entry_contract_failure()
 }
 

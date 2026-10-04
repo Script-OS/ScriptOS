@@ -65,13 +65,15 @@ mod native {
         let deadline = current_now
             .checked_add_ticks(CREDENTIAL_CALL_DEADLINE_TICKS)
             .unwrap_or_else(|| fail(Stage::Clock, KernelStatus::ResourceExhausted, false));
-        let own = invoke(
-            TrapCall::process_describe_boot_context(
-                handles[CREDENTIAL_PROCESS_SELF_SLOT as usize],
-                deadline,
+        let own = unsafe {
+            invoke(
+                TrapCall::process_describe_boot_context(
+                    handles[CREDENTIAL_PROCESS_SELF_SLOT as usize],
+                    deadline,
+                )
+                .unwrap_or_else(|status| fail(Stage::Context, status, false)),
             )
-            .unwrap_or_else(|status| fail(Stage::Context, status, false)),
-        )
+        }
         .and_then(process_boot_context_from_call_success)
         .unwrap_or_else(|error| fail(Stage::Context, kernel_call_failure_status(error), false));
         if own.root_role() != QEMU_VIRT_M1_ROOT_ROLE_IDS[CREDENTIAL_ROOT_INDEX] {
@@ -106,7 +108,7 @@ mod native {
 
         let ready = TrapCall::boot_root_ready(credential_ready_contract_digest())
             .unwrap_or_else(|status| fail(Stage::Ready, status, false));
-        invoke(ready)
+        unsafe { invoke(ready) }
             .and_then(KernelCallSuccess::expect_empty)
             .unwrap_or_else(|error| fail(Stage::Ready, kernel_call_failure_status(error), false));
 
@@ -120,7 +122,7 @@ mod native {
                 .unwrap_or_else(|error| fail(Stage::Idle, kernel_call_failure_status(error), true));
             let sleep = TrapCall::sleep_until(deadline)
                 .unwrap_or_else(|status| fail(Stage::Idle, status, true));
-            match invoke(sleep).and_then(KernelCallSuccess::expect_empty) {
+            match unsafe { invoke(sleep) }.and_then(KernelCallSuccess::expect_empty) {
                 Err(KernelCallError::Kernel(
                     KernelStatus::DeadlineExceeded | KernelStatus::ClockEpochMismatch,
                 )) => {}
@@ -132,7 +134,7 @@ mod native {
 
     fn now(clock: shared::kernel_abi::RawHandle) -> Result<BootMonotonicInstant, KernelCallError> {
         let call = TrapCall::clock_now(clock).map_err(KernelCallError::Kernel)?;
-        invoke(call).and_then(BootMonotonicInstant::from_call_success)
+        unsafe { invoke(call) }.and_then(BootMonotonicInstant::from_call_success)
     }
 
     fn state_address() -> u64 {
@@ -178,7 +180,7 @@ mod native {
 
     fn fail(stage: Stage, status: KernelStatus, ready: bool) -> ! {
         if ready {
-            let _ = invoke(TrapCall::process_exit_declare(status as u32, stage as u32));
+            let _ = unsafe { invoke(TrapCall::process_exit_declare(status as u32, stage as u32)) };
         } else {
             let mut hash = blake3::Hasher::new();
             hash.update(b"ScriptOS Credential Failure v1\0");
@@ -187,7 +189,7 @@ mod native {
             if let Ok(call) =
                 TrapCall::boot_root_ready_failed(status as u32, *hash.finalize().as_bytes())
             {
-                let _ = invoke(call);
+                let _ = unsafe { invoke(call) };
             }
         }
         runtime_native::entry_contract_failure()
