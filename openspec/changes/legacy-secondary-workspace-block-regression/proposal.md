@@ -4,7 +4,7 @@
 
 `f571914b` 的[实施收据](../legacy-boot-image-hpa-overlap/evidence.md)记录：A NORMAL 已退出0，显式`ws switch 1`后B kernel/MM/IP/store/blk均启动，随后`service-blk: read disk 1 block 2144 = InvalidArg (virtio I/O)`，PM在`/disk/bin/cmp`填充时报err9并spin，B未进入shell。镜像重叠已解除，不能把这个后续数据面失败继续并入HPA修复。
 
-静态检查确认该日志来自`handle_disk1_read`对`transfer`错误的映射，不是其capacity、offset或copy-out拒绝；但driver将轮询耗尽与设备非OK状态均合并为IoError，现有收据无法确认具体根因。审计时peer临时原日志/运行目录已清理，本轮仅转引已提交收据，不宣称独立重现。见[分流复核](../poc-to-target-cutover/reviews/20261004-secondary-workspace-block.md)。
+静态检查确认该日志来自`handle_disk1_read`对`transfer`错误的映射，不是其capacity、offset或copy-out拒绝；但driver将轮询耗尽与设备非OK状态均合并为IoError，现有收据无法确认具体根因。审计时peer临时原日志/运行目录已清理，最初仅转引已提交收据。当前源码的40轮独立A→B重复观察均到达B shell，未复现该故障；原故障仍不能判定为已修复。见[分流复核](../poc-to-target-cutover/reviews/20261004-secondary-workspace-block.md)及[当前观察](evidence.md)。
 
 ## What Changes
 
@@ -16,4 +16,4 @@
 
 ## Impact
 
-诊断候选限于原`service_blk`、`virtio-blk`、PM传参、FAT请求及A/B运行接点；当前未裁定这些模块都需要修改。H结果越界、DMA保存、HPA布局分开处理。四项任务未实施，原HPA1.4仍是保留guest收口待办；不把A旧shell或B服务启动当成正式登录、`/app`/`/deps`验收。
+诊断候选限于原`service_blk`、`virtio-blk`、PM传参、FAT请求及A/B运行接点；当前未裁定这些模块都需要修改。H结果越界、DMA保存、HPA布局已分别处理。四项任务仍未关闭；本次无故障重现，不把A旧shell或B服务启动当成正式登录、`/app`/`/deps`验收。
