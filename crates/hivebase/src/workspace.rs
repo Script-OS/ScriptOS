@@ -3,7 +3,7 @@
 //!
 //! **ws id 空间**（用户可见；与 guest 表句柄分离）：
 //! - ws 0 = kernel guest A（固定注册，scenario 建 kernel fixture 后注册）；
-//! - ws 1 = B2（F2 偏移映射探针 guest，固定注册）；
+//! - ws 1 = B 的保留槽（VERIFY 注册 B2 探针；NORMAL 可暂时留空）；
 //! - ws 2..7 = 动态 guest（first-fit 分配/回收；上限 = MAX_GUESTS=8）。
 //! 句柄（guest 表槽下标）经本表映射；**轮转循环以本表为动态 guest 集**
 //! （kernel + B2 + 动态——F2 的固定次序 A↔B2 扩为动态集，见 lib.rs
@@ -307,6 +307,10 @@ fn slot_available(ws_id: usize) -> bool {
     }
 }
 
+fn next_dynamic_slot() -> Option<usize> {
+    (2..WS_MAX).find(|&ws_id| slot_available(ws_id))
+}
+
 /// 固定注册（scenario：kernel guest = ws 0、B2 = ws 1）。
 pub fn register(ws_id: usize, handle: usize) {
     // SAFETY：单 hart 顺序执行（模块头注释）。
@@ -582,20 +586,14 @@ fn ws_quota(id: usize) -> (usize, usize) {
 /// memcpy → ws 表注册（轮转集接入）。回复新 ws id。任一资源耗尽 →
 /// NoSpace 结构化拒绝。
 fn ws_create() -> (usize, usize) {
-    // 第一个空闲 ws id（first-fit；0/1 已固定注册）。
-    let ws_id = match (0..WS_MAX).find(|&i| slot_available(i)) {
+    // first-fit 仅在动态 id 区间选择；保留槽 0/1 的占用状态不代表容量。
+    let ws_id = match next_dynamic_slot() {
         Some(i) => i,
         None => {
             putstr("[hivebase] ws op: create DENIED: ws id space exhausted (NoSpace)\n");
             return (ERR_NOSPACE, 0);
         }
     };
-    if ws_id < 2 {
-        // 不可达防御：ws 0/1 在 run_rotation 前恒已固定注册（syscall 12
-        // 本身来自 kernel guest 的运行期——注册必已发生）。
-        putstr("[hivebase] ws op: create DENIED: fixed ws ids 0/1 not registered (NoSpace)\n");
-        return (ERR_NOSPACE, 0);
-    }
     let name = WS_NAMES[ws_id - 2];
     let handle = match crate::lifecycle::create(
         name,
@@ -946,4 +944,53 @@ fn ws_shrink(id: usize, units: usize) -> (usize, usize) {
         putstr(" MiB\n");
     }
     (ERR_SUCCESS, new_size)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct RestoreWs([WsSlot; WS_MAX]);
+
+    impl Drop for RestoreWs {
+        fn drop(&mut self) {
+            // SAFETY: the test is the only code mutating the workspace table.
+            unsafe { *WS.0.get() = self.0 };
+        }
+    }
+
+    #[test]
+    fn dynamic_slot_selection_ignores_reserved_occupancy_and_skips_retirement() {
+        // SAFETY: this test snapshots and restores the private table; no other workspace test
+        // runs concurrently against it.
+        let original = unsafe { *WS.0.get() };
+        let _restore = RestoreWs(original);
+        let mut slots = [WsSlot {
+            handle: WS_FREE,
+            generation: 1,
+        }; WS_MAX];
+        slots[0].handle = 10;
+        unsafe { *WS.0.get() = slots };
+        assert_eq!(next_dynamic_slot(), Some(2));
+
+        // ws 1 may be occupied by B or empty after B is destroyed; either state leaves the
+        // dynamic range unchanged.
+        slots[1].handle = 11;
+        unsafe { *WS.0.get() = slots };
+        assert_eq!(next_dynamic_slot(), Some(2));
+        slots[1].handle = WS_FREE;
+        unsafe { *WS.0.get() = slots };
+        assert_eq!(next_dynamic_slot(), Some(2));
+
+        // A free slot with an exhausted generation is retired and must be skipped.
+        slots[2].generation = 0;
+        unsafe { *WS.0.get() = slots };
+        assert_eq!(next_dynamic_slot(), Some(3));
+
+        for (ws_id, slot) in slots.iter_mut().enumerate().skip(3) {
+            slot.handle = ws_id;
+        }
+        unsafe { *WS.0.get() = slots };
+        assert_eq!(next_dynamic_slot(), None);
+    }
 }
