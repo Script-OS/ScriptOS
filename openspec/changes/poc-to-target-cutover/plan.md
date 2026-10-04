@@ -63,7 +63,7 @@
 
 **当前独立复审（2026-10-04，NORMAL wait终态）**：[20项报告](reviews/20261004-normal-harness-wait-result.md)核三层进程owner，确认自然child终态与USR1 wait值相同、迟到通知会再请求旧PID并改报124；独立P2、4unchecked。13冻结输入/4source、8原tests（7dynamic+1string）、6host观察、2strict；三个runner精确摘录含观察gate，没有完整runner/QEMU/guest/PID复用/误杀。原NORMAL项目4/5部分实施，SRST/provider准入只同步完成收据，整体OS审计继续。
 
-**当前独立复审（2026-10-04，装配器替换消费者）**：[20项报告](reviews/20261004-assembler-replacement-consumers.md)确认的同键provider准入已由b3dee3db实施，4项已勾、收据记17host/RV64；替换后消费者失效仍有4unchecked。原23输入/18摘录/10host/6观察为修复前审计，本次不重跑guest/普通launch，formal typed graph与C5仍独立验收。
+**当前独立复审（2026-10-04，装配器替换消费者）**：[20项报告](reviews/20261004-assembler-replacement-consumers.md)中的消费者失效现由37c7571b实施、4项已勾；同键provider准入由b3dee3db实施、4项已勾。本次host/RV64收据为15/17/10项宿主回归与RV64服务构建；原743030de修复前审计未混作本次运行。未重跑guest；formal typed graph及C5 app/deps尚未验证。
 
 **当前独立复审（2026-10-04，HS terminal退出）**：[18项报告](reviews/20261004-hs-terminal-rotation.md)确认的VERIFY Done重入已由d5b970eb修复，4项已勾；收据记10原sched+7host场景及RV64库。原6观察/2strict为历史审计，guest因boot产物/HPA未执行，不代签正式shutdown或C5。
 

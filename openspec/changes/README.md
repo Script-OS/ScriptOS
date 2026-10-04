@@ -27,7 +27,7 @@ OpenSpec 工作流：`proposal.md`（why/what）→ `design.md`（how）→ `tas
 | [`legacy-gstage-root-table-separation/`](legacy-gstage-root-table-separation/proposal.md) | 旧RAM/MMIO根项的独立中间表 | 已实施（7b8b6f71），5项已勾；host PTE/allocator及RV64库收据通过，guest翻译未验收。 |
 | [`legacy-assembler-transitive-withdrawal/`](legacy-assembler-transitive-withdrawal/proposal.md) | 旧装配图撤出提供者时的反向依赖闭包 | 已实施（646e44e3），4项已勾；收据记录5项宿主回归及RV64 ELF，实际guest仍受boot overlap阻塞。 |
 | [`legacy-assembler-replacement-effect-teardown/`](legacy-assembler-replacement-effect-teardown/proposal.md) | 旧装配条目替换与L-Raise的效应撤销 | 已实施（de54b9ae），4项已勾；收据记录10项宿主回归及RV64 ELF，替换下游失效与重名键owner债务另拆。 |
-| [`legacy-assembler-replacement-dependent-invalidation/`](legacy-assembler-replacement-dependent-invalidation/proposal.md) | 旧provider替换后失效消费者的受影响闭包 | PROPOSED；P2、4项未实施。换键/失败后链上消费者仍active，宿主冷/热对照确认。 |
+| [`legacy-assembler-replacement-dependent-invalidation/`](legacy-assembler-replacement-dependent-invalidation/proposal.md) | 旧provider替换后失效消费者的受影响闭包 | 已实施（37c7571b），4项已勾；本次收据记录15/17/10项宿主回归及RV64服务构建；未重跑guest，formal typed与C5/app-deps未验证。 |
 | [`legacy-assembler-provider-key-admission/`](legacy-assembler-provider-key-admission/proposal.md) | 旧有限图在effect前拒绝歧义提供键 | 已实施（b3dee3db），4项已勾；收据记录17host/RV64服务构建，guest仍阻塞；替换消费者失效独立未修。 |
 | [`legacy-argv-rust-memory-boundary/`](legacy-argv-rust-memory-boundary/proposal.md) | 保留argv适配器的Rust访存前提 | PROPOSED；safe裸地址/静态引用边界确认，4项修复任务未实施。 |
 | [`legacy-argv-write-bounds/`](legacy-argv-write-bounds/proposal.md) | 保留PM argv终止符与容量一致性 | PROPOSED；满长未终止源在safe seam写出1025字节，3项修复任务未实施。 |
@@ -173,7 +173,7 @@ C4 审计修复子 change 已完成，保留现路径及证据引用；当前[�
 
 **独立复审（2026-10-04，HS terminal退出）**：[18项报告](poc-to-target-cutover/reviews/20261004-hs-terminal-rotation.md)确认的VERIFY Done重入已由d5b970eb修复，4项已勾；收据记原sched10tests与7项host场景、RV64库成功。原6观察为修复前审计，本次仅同步收据；真实guest/CSR/reset因boot产物/HPA仍未验收，普通登录/app-deps沿C5。
 
-**独立复审（2026-10-04，装配器替换消费者）**：[20项报告](poc-to-target-cutover/reviews/20261004-assembler-replacement-consumers.md)确认的provider歧义准入已由b3dee3db实施，4项已勾，收据记录17host/RV64；替换provider后的消费者失效仍为独立P2、4项未实施。原10host/6观察为修复前审计，本次仅同步收据，未重跑guest/普通launch/app-deps。
+**独立复审（2026-10-04，装配器替换消费者）**：[20项报告](poc-to-target-cutover/reviews/20261004-assembler-replacement-consumers.md)中的消费者失效P2现已由37c7571b实施、4项已勾；跨entry同键provider准入由b3dee3db实施、4项已勾。本次收据记录15/17/10项宿主回归及RV64服务构建；原743030de修复前10host/6观察审计保持分开。未重跑guest；formal typed graph与C5普通app/deps仍未验证。
 
 **独立复审（2026-10-04，NORMAL wait终态）**：[20项报告](poc-to-target-cutover/reviews/20261004-normal-harness-wait-result.md)确认child自然返回与wait中断同值、迟到USR1后再次请求kill旧PID的P2，独立4项未实施。原8tests=7wrapper动态+1string、6新host观察、2strict完成；runner仅三原摘录、无QEMU/guest。SRST及provider准入按d5b970eb/b3dee3db收据同步，原NORMAL guest门仍待boot。
 
