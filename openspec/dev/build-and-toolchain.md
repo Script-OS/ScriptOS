@@ -67,14 +67,13 @@ plan/image 的工具链闭环；它不能被 machine manifest 当作 PM/MM 等 S
   semantic profile与固定为空的canonical dependency requirements派生SYSTEM Root PackageRevision v2；
   当前loader policy拒绝runtime import/relocation，旧`--dependency-binding`不再接受，也没有兼容alias。
   StartAfter/exact root closure由BootGeneration固定，不属于package identity；实际构建契约只进入detached、
-  signed provenance。当前selector为`pm-v1.1`、`mm-v4.1`与`block-v1.1`；旧`mm-v2.1/mm-v3.1`不会被parser接受。
+  signed provenance。当前generic selector为`pm-v1.1`、`mm-v4.1`、`block-v1.1`、`rng-v1.1`与`raw-store-v1.1`；旧`mm-v2.1/mm-v3.1`不会被parser接受。
   Entropy不经generic `build-system-root-artifact`的contract selector；它的专用complete producer从
   `scriptos-entropy` ELF中验证三块命名secret/control writable `PT_LOAD`，形成包含
   PackageRevision、RootImagePlan/Image、ExecutionContext、InitialHandlePlan和signed BuildProvenance的完整
   artifact。production binary校验EntryContract/BootContext，经SYSTEM MM获得source bulk window，
-  以canonical digest报告`Ready(Unseeded)`后进入source/reseed与Random provider loop。这些仍只是
-  root/service证据；不能因为host exact-six构建闭包已实现，就把Entropy单独写成
-  generation reachable。
+  以canonical digest报告`Ready(Unseeded)`后进入source/reseed与Random provider loop。单独的root
+  artifact或selector证据本身不授予generation authority；当前C3/C4 phase状态以原phase游标与出口复核为准。
   `block-v1.1`额外要求由`crates/runtime-native/driver-linker.ld`声明的唯一8KiB、无file bytes、RW+NX
   `PT_LOAD`，且全局绝对符号`__scriptos_driver_dma_start`必须恰好等于该mapping起点；producer据此导出
   `driver_dma_mapping_index`，拒绝缺失、尺寸漂移或第二个同形mapping。这个符号只服务离线构建，不进入
@@ -87,20 +86,19 @@ plan/image 的工具链闭环；它不能被 machine manifest 当作 PM/MM 等 S
   同时消费并重验plan/image object digest，artifact producer对detached provenance做exact
   payload/signature自一致验证。这不等于policy-selected trust admission；C4 provenance roster/epoch
   仍由独立schema gate定义。不能观察到其中一个就授予任何authority。
-- C3 正式 host 构建闭包由两个不可交换的入口组成。
-  `build-c3-profile-source` 从 exact `PM/MM/block/rng/raw-store/Entropy` 六个 ELF、共同 SYSTEM
-  workspace generation 和锁定 build/provenance 输入构造完整 artifacts，产生 typed source；
-  formal gate 只在该输出与`machines/qemu-virt-m1-c3-exact-seven-profile.rs`逐字节相等后
-  才编译machine-bound HiveBase/SoS。这一compare只绑定semantic/machine profile，detached
-  BuildProvenance由artifact producer独立验证，不进入generated source或bundle。
-  `build-c3-raw-image` 不接受外部bundle/manifest/profile；它在同一host进程内重建六根、
-  从formal kernel ELF形成object `24/25`、组装并回读exact `6 roots / 5 dependencies /
-  26 objects`，然后才读取外部boot signing key并发布raw image。boot key与六根provenance
+- 当前 machine profile 与 raw-image host 入口仍沿用 `build-c3-*` 名称；两者按当前代码处理完整
+  C4 十一根。`build-c3-profile-source` 从 exact `PM/MM/Audit/block/rng/raw-store/Entropy/Package/Identity/Credential/assembler`
+  ELF 与锁定 build/provenance 输入构造 artifacts，经 C4 profile checker/emitter 生成 typed source。
+  `build-c3-raw-image` 不接受外部bundle/manifest/profile；它在同一host进程内重建相同十一根，
+  从formal kernel ELF形成kernel plan/image object `44/45`，组装并回读exact `11 roots / 12 dependencies /
+  46 objects`，然后才读取外部boot signing key并发布raw image。boot key与十一根provenance
   key-id必须角色分离。相对输出必须同步当前目录；hard-link已建立后若发布与回滚
   都无法确认持久化，builder返回`PublishIndeterminate`，调用方必须隔离并核验exact输出路径，
-  不得盲目重试。当前环境没有`SCRIPTOS_C3_BOOT_SIGNING_KEY`，因此完整
-  key-backed formal/raw gate未实际执行；formal-c3 production materialize/StartCommit和QEMU
-  raw-slot启动证据也仍属后续runtime切片。
+  不得盲目重试。2026-09-30 的一个 formal prefix 执行曾因该环境变量未设置而停在签名 raw 门
+  [历史记录](../changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/plan-state-input.md)；
+  这只描述该次窗口。当前 signed raw、十一根 Ready、CryptoReady、同盘重启及故障资源闭包的原始验收
+  见[C4 出口复核](../changes/c4-runtime-acceptance-evidence/post-repair-acceptance.md)，不由该历史观察否定。
+  本指南不表示因此前置证据重跑或扩大C4。用户登录、shell与普通应用启动仍由C5及后续phase验收。
 - `crates/boot/run.sh` 是当前 POC 的 QEMU 装配/运行入口，不是目标 boot authority。正式
   cutover 后，boot image、Package Store、AssemblyRevision 和 StartCommit 必须取代其中的
   QEMU loader、固定地址和模式字节装配。

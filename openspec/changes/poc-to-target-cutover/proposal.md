@@ -16,7 +16,7 @@
 
 - **增量构建、一次 runtime cutover**（D112）：在 production runtime 之外固定 formal ABI、kernel mechanism、服务、SDK 与测试；新闭包只在 host/cross tests 与独立 test BootGeneration 中运行。
 - **Closed-world 构建阶段 C1–C7**：机制闭包 → 资源与内存机制闭包 → 六根 substrate → 十根 machine generation 与无用户准备 → 首次用户执行与交互闭包 → cutover rehearsal → 原子 production cutover（阶段定义与前置门见 [`milestones/closed-world-cutover.md`](milestones/closed-world-cutover.md) §15.1/§15.2）。
-  2026-09-07 用户确认 C4 保留十根、只完成无用户准备；首次用户执行在 C5 的 trusted enrollment/admission 路径验收，见 D125/D128。
+  2026-09-07 的十根 C4 裁决保留为历史 checkpoint；当前 C3 七根与 C4 十一根均已达 phase exit，C4 仍是无用户准备。首次用户执行在 C5 的 trusted enrollment/admission 路径验收，见 D125/D128 与[当前 phase 游标](milestones/closed-world-cutover.md#1521-当前-phase-游标2026-10-03)及[C4 出口复核](../c4-runtime-acceptance-evidence/post-repair-acceptance.md)。
 - **原子切换删除旧世界**：同一变更启用 formal ABI 0/1/2 与新 BootGeneration，删除旧 0–12/PID Message/固定映射/QEMU loader/VERIFY production path（C7 删除清单见 closed-world §15.6）。
 - **任务体系 P0–P8**：权威重置 → formal ABI 与微内核主干 → DTB/内存/pager/设备 → 可信启动/熵/身份/包/装配/双轨执行 → VFS → env/stdio/terminal/shell → workspace stop/power → 剩余安全与资源服务 → 最终收敛（任务规格见 [`plan.md`](plan.md) §6–§14）。
 - M1 范围裁决（哪些任务进 M1、十二条件验收集）见 `docs/roadmap/milestones/m1.md`（D111）；本 change 不复制其内容。

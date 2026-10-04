@@ -63,8 +63,10 @@ Package 接口已增加有界 ReadCatalogRange。Native assembler Entry 在三�
 失败不进入 ObjectPut/RefCAS。准备 codec 目的地来自 MMNativeHeap 分配的 `MAX_BYTES` 缓冲；
 成功后先 dealloc、decommit、release 并确认 heap 已释放，之后才提交 Ready/idle。返回函数
 栈只承载短期控制流，不作为持久准备数据缓冲。匹配当前 selector 也不从旧 record 恢复 Ready。
-新盘十一根 Ready/Crypto deposit 已有验收输入，但同盘重启和完整同链故障矩阵未闭合，C4 exit
-未达；当前状态见 [phase 游标](../../../openspec/changes/poc-to-target-cutover/milestones/closed-world-cutover.md#1521-当前-phase-游标2026-10-02)。
+原 [C4 出口复核](../../../openspec/changes/c4-runtime-acceptance-evidence/post-repair-acceptance.md)
+记录同链新盘与同盘重启两次真实消费者、五次 mount 对照、十一根故障资源闭包及审计对账；C4
+phase exit 已达。记录中的 assembler preparation 是无用户输入：未创建 User/AssemblyRevision，也不授予
+Ready 或普通用户激活权。当前阶段状态见[phase 游标](../../../openspec/changes/poc-to-target-cutover/milestones/closed-world-cutover.md#1521-当前-phase-游标2026-10-03)。本段只投影既有出口，不表示本格式的 host corpus 重跑了 C4 guest 验收。
 
 raw mutation 的 transport、terminal/close、协议或 progress 异常均停止后续业务；
 迟到成功只用于原 invocation 收尾，不允许新 Abort/Commit/CAS。仅 WriteObjectChunk
