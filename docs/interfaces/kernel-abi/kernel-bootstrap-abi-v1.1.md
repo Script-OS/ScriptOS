@@ -28,8 +28,9 @@ import或跳过sysroot重建作为fallback。
 
 self-relocation表和离线门必须同时满足：
 
-1. entry count不超过4096，table大小恰为24字节倍数；每项`r_info`只能是symbol 0与RISC-V type 3；
-2. `r_offset`严格递增、无重复、8字节对齐，完整8字节目标只能位于非execute的writable
+1. image/RELA/GOT/data linker bounds的起止值全部8-byte aligned；RELA长度为24-byte整倍数，entry
+   count不超过4096；空RELA仍要求aligned且相等的start/end；
+2. 每项`r_info`只能是symbol 0与RISC-V type 3；`r_offset`严格递增、无重复、8字节对齐，完整8字节目标只能位于非execute的writable
    kernel image mapping；禁止写RX、RO、NOBITS外部、stack、page-table arena或boot-private aperture；
 3. `r_addend`按无符号image-relative地址解释，必须指向某个kernel image mapping的memory范围；
    actual base、target和value的加法都不得溢出；

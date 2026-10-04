@@ -4,4 +4,4 @@
 
 对齐只是必要条件；保持各section的file/VA affine loadability、target完整范围、strict offset order、actual-image addend及GOT[0]排除。empty RELA的start=end仍需对齐，不形成另一入口。原合法aligned table移位作为正对照；四种准入漏洞与长度不足target作为独立负对照。
 
-同步boot-bundle/kernel-bootstrap权威规则中的offline条件，不以修改汇编放宽当前fail-closed门。真实最终ELF和正式启动门由后续apply负责；本审计仅交付proposal/design/tasks。
+同步boot-bundle/kernel-bootstrap权威规则中的offline条件，不以修改汇编放宽当前fail-closed门。实现和限定证据见[evidence/results.md](evidence/results.md)；真实最终ELF已用当前producer重验，但正式nightly重建、guest启动与完整BOOT门仍由后续apply负责。

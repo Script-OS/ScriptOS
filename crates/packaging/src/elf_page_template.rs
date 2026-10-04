@@ -583,6 +583,18 @@ fn validate_formal_bounds(
     )?;
     let text_bytes = unique_local_hidden_absolute_symbol(file, elf, FORMAL_TEXT_BYTES)?;
     let entry = unique_bound_symbol_in_section(file, b"_start", text_section.index())?;
+    if !formal_linker_bounds_aligned(
+        rela_start,
+        rela_end,
+        got_start,
+        got_end,
+        data_start,
+        data_end,
+        image_start,
+        image_end,
+    ) {
+        return Err(ElfPageTemplateError::InvalidDynamicMetadata);
+    }
     if image_start != 0 || entry != 0 || file.entry() != 0 || image_start != entry {
         return Err(ElfPageTemplateError::InvalidDynamicMetadata);
     }
@@ -646,6 +658,30 @@ fn validate_formal_bounds(
         return Err(ElfPageTemplateError::InvalidDynamicMetadata);
     }
     Ok(())
+}
+
+fn formal_linker_bounds_aligned(
+    rela_start: u64,
+    rela_end: u64,
+    got_start: u64,
+    got_end: u64,
+    data_start: u64,
+    data_end: u64,
+    image_start: u64,
+    image_end: u64,
+) -> bool {
+    [
+        rela_start,
+        rela_end,
+        got_start,
+        got_end,
+        data_start,
+        data_end,
+        image_start,
+        image_end,
+    ]
+    .into_iter()
+    .all(|bound| bound & 7 == 0)
 }
 
 fn validate_formal_dynamic_section(
@@ -1928,6 +1964,96 @@ pub(crate) mod tests {
         let template = strict_template(&formal_fixture()).unwrap();
         assert_eq!(template.entry_offset, 0);
         assert!(!template.image.is_empty());
+    }
+
+    #[test]
+    fn formal_linker_bounds_require_entry_alignment_and_allow_aligned_empty_rela() {
+        let aligned = [0x3000, 0x3000, 0x5000, 0x5010, 0x6000, 0x6010, 0, 0x8000];
+        for index in 0..aligned.len() {
+            let mut bounds = aligned;
+            bounds[index] += 1;
+            assert!(
+                !formal_linker_bounds_aligned(
+                    bounds[0], bounds[1], bounds[2], bounds[3], bounds[4], bounds[5], bounds[6],
+                    bounds[7]
+                ),
+                "linker bound {index} must be aligned"
+            );
+        }
+        assert!(formal_linker_bounds_aligned(
+            0x3000, 0x3000, 0x5000, 0x5010, 0x6000, 0x6010, 0, 0x8000
+        ));
+        assert!(formal_linker_bounds_aligned(
+            0x3008, 0x3008, 0x5008, 0x5018, 0x6008, 0x6018, 0, 0x8008
+        ));
+    }
+
+    #[test]
+    fn formal_template_rejects_misaligned_linker_boundaries() {
+        let cases: &[(&str, fn(&mut Vec<u8>))] = &[
+            ("GOT start", |elf: &mut Vec<u8>| {
+                put_u64(elf, 0x9000 + 72 + 4 * 24 + 16, 0x5001);
+                put_u64(
+                    elf,
+                    SECTION_HEADERS_OFFSET + 3 * SECTION_HEADER_BYTES + 16,
+                    0x5001,
+                );
+                put_u64(
+                    elf,
+                    SECTION_HEADERS_OFFSET + 3 * SECTION_HEADER_BYTES + 24,
+                    0x6001,
+                );
+                put_u64(
+                    elf,
+                    SECTION_HEADERS_OFFSET + 3 * SECTION_HEADER_BYTES + 32,
+                    15,
+                );
+                let got0 = read_u64(elf, GOT_OFFSET).unwrap();
+                put_u64(elf, GOT_OFFSET + 1, got0);
+            }),
+            ("GOT end", |elf: &mut Vec<u8>| {
+                put_u64(elf, 0x9000 + 72 + 5 * 24 + 16, 0x500f);
+                put_u64(
+                    elf,
+                    SECTION_HEADERS_OFFSET + 3 * SECTION_HEADER_BYTES + 32,
+                    15,
+                );
+            }),
+            ("data end", |elf: &mut Vec<u8>| {
+                put_u64(elf, 0x9000 + 72 + 7 * 24 + 16, 0x600f);
+                put_u64(
+                    elf,
+                    SECTION_HEADERS_OFFSET + 4 * SECTION_HEADER_BYTES + 32,
+                    15,
+                );
+            }),
+            ("RELA start/end", |elf: &mut Vec<u8>| {
+                let rela = elf[RELA_OFFSET..RELA_OFFSET + 24].to_vec();
+                elf[RELA_OFFSET + 1..RELA_OFFSET + 25].copy_from_slice(&rela);
+                put_u64(elf, DYNAMIC_OFFSET + 120, 0x3001);
+                put_u64(elf, 0x9000 + 72 + 2 * 24 + 16, 0x3001);
+                put_u64(elf, 0x9000 + 72 + 3 * 24 + 16, 0x3019);
+                put_u64(
+                    elf,
+                    SECTION_HEADERS_OFFSET + 2 * SECTION_HEADER_BYTES + 16,
+                    0x3001,
+                );
+                put_u64(
+                    elf,
+                    SECTION_HEADERS_OFFSET + 2 * SECTION_HEADER_BYTES + 24,
+                    RELA_OFFSET as u64 + 1,
+                );
+            }),
+        ];
+        for (label, mutate) in cases {
+            let mut elf = formal_fixture();
+            mutate(&mut elf);
+            assert_eq!(
+                strict_template(&elf),
+                Err(ElfPageTemplateError::InvalidDynamicMetadata),
+                "misaligned {label} must be rejected"
+            );
+        }
     }
 
     #[test]

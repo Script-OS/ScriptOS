@@ -199,6 +199,10 @@ section都失败关闭。`.rela.dyn/.got/.data`的section file offset与virtual 
 “都在某段内”会形成host验证字节与entry实际读取字节的双视图，禁止进入page template。空RELA表仍
 必须保留同一组exact bounds且start=end，不提供省略symbols的兼容形态。
 
+所有formal image、RELA、GOT与data linker bounds的起止值都必须8-byte aligned；RELA长度还必须为
+24-byte整倍数。offline producer必须执行与formal entry相同的边界检查，避免生成入口必拒绝的
+page template；空RELA仍要求其相等的start/end符合对齐条件。
+
 formal linker保留的`.got[0] = _DYNAMIC`不是canonical self-relocation记录，只允许作为inert loader
 metadata留在page template。producer必须精确核对该槽等于link-time `_DYNAMIC`、没有relocation target
 指向它，并拒绝`DT_NEEDED`、`DT_PLTGOT`、PLT/JMPREL、TEXTREL及任何动态loader消费者。`_start`不得

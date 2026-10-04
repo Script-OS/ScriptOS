@@ -4,7 +4,7 @@
 
 Boot ELF 审计 E14 确认 P2：formal entry 在首读RELA前要求 RELA/GOT/data 的起止边界全部8-byte aligned；离线 producer 校验section/symbol相等及loadability，却未完整校验这些值的对齐。四个小样本（GOT start、GOT end、data end、RELA start/end）均由未修改 producer 生成并通过 shared decoder 回读，但各自至少一个边界不满足入口的 exact `&7==0` 条件。
 
-例如 `.data` 保留完整8-byte target、长度改为15、对应end改为0x600f，producer仍输出32KiB image；入口对s5的alignment检查会拒绝这个值。这是host输出与启动契约不一致，runtime仍失败关闭；本轮没有运行guest。证据见[逐项审计](../poc-to-target-cutover/reviews/20261003-boot-elf.md)。此项 **PROPOSED，未实施**。
+例如 `.data` 保留完整8-byte target、长度改为15、对应end改为0x600f，producer仍输出32KiB image；入口对s5的alignment检查会拒绝这个值。这是host输出与启动契约不一致，runtime仍失败关闭。该项已通过在原 formal bounds owner 中执行同一边界检查完成修复，证据见[evidence/results.md](evidence/results.md)。
 
 ## What Changes
 
