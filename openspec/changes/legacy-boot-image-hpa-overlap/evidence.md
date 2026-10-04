@@ -2,7 +2,7 @@
 
 ## 状态
 
-布局修复已实施；实际 release 工件、布局回归、A NORMAL retained guest 和 A/B MM/IP 启动均已验证。完整 VERIFY 与 B shell 收口仍被后续独立故障阻断，不能记作全场景 guest 通过。
+布局修复已实施；当前 release 工件、布局回归、原 VERIFY 完整断言以及 NORMAL B shell/命令轮均已验证。本项布局收口完成。早期 H 编码越界已独立修复；B 扇区 2144 的间歇性根因仍由独立 change 追查，不能从本轮成功推断该故障永久消失。
 
 ## 修复前的可达冲突
 
@@ -38,3 +38,11 @@
 - VERIFY：A MM/IP 服务进入循环，G/J/W1/J4 完成；W1 的实际 `region coalesce` 三次均记录 `largest free 20 MiB @ 0x8e200000`，与新预留区吻合。H 的 service-net 启动、virtio-net 8 次字节精确回环及宿主 echo helper 完成。此后 `net_test.rs:171` 把 8 字节写入 `Message.payload[32..40]`，而 payload 长度为 32，guest panic；首次 runner 外层 watchdog 超时，最终工件重试在确认相同 panic 后主动停止。该结果编码越界与镜像 HPA 无关，独立拆项后才能重试全场景及 VERIFY 的 B 收口。
 
 以上证明了原 ROM overlap 和服务入口覆盖已消除，不授予 H、B 数据面或完整 M1 验收。完整 guest 闭环的两个独立故障已经通知复审 agent 记录。
+
+## 当前同源完整 guest 复验（2026-10-05）
+
+在 `0315d9d7` 源码上重新构建 boot、kernel、全部 retained services/apps 和宿主 fatimg；隔离目录装配原 `run.sh`、固件、flat 镜像及 35 个 FAT `/bin` app。原 runner 脚本字节 SHA-256 `e51d7cae…` 与工作树相同，未修改输入、loader 地址或断言。当前真实 ELF 的 `PT_LOAD MemSiz`/BSS/stack 回归返回 `PASS: boot image layout is clear`：A/B kernel footprint 分别止于 `0x855e7010`/`0x875e7010`，MM/IP 仍位于各自 `0x8f600000`、`0x8f800000`、`0x8fa00000`、`0x8fc00000` 的不相交槽。
+
+原 `sh run.sh`（VERIFY）**RC 0**，输出原完整“真实启动链验证通过”断言。日志的 H virtio 和 simulated 各有 8×1024B 字节精确收发，分别统计 8192B/8192B，`H OK`；W1 lifecycle 真实回收后 `W1 OK`；B workspace 的 kernel/MM/IP、shell 提示符和双 workspace SRST 收口后 `F2 OK`。无 H payload panic、扇区 2144 I/O 错误或本轮 QEMU/echo helper 残留。完整 runner stdout、guest log、echo log、实际 QEMU argv、当前 54 份镜像大小/哈希及布局检查在[VERIFY 收据](evidence/20261005-verify-guest.zip)；归档 139724B，SHA-256 `55e1e379d757184198743eae263a68966a42b47280814657278cb3c33d3f525b`，内嵌七文件 manifest 已逐件读回。
+
+同源[原 NORMAL 完整轮](../legacy-normal-harness-process-ownership/evidence/20261005-normal-guest.zip)在第二次尝试 **RC 0**：A→B 切换后 B shell 实际执行 `echo`、`ls`、`mkdir`、`run hello`、`ws list`、`run crash`、再次 `ls`，再回 A 并双 `exit`。B shell 出现意味着这轮 `/bin` 填充已越过早期 `/disk/bin/cmp` 扇区 2144 失败点；B 命令从原 FAT `/bin` 路径被执行，原 NORMAL 断言全过。第一轮因 UART 丢 `grep` 首字节失败，原驱动没有放宽断言。两轮未复现旧扇区错误，但不能由此裁定其设备级根因；[独立块读取 change](../legacy-secondary-workspace-block-regression/proposal.md)继续开放。两份 guest 收据共同关闭本项 HPA 放置回归，不授 formal Native C5 登录、`/app`/`/deps` 或全故障矩阵结论。
