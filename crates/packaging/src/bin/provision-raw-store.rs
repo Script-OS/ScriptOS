@@ -70,15 +70,27 @@ fn parse_arguments() -> Result<Arguments, &'static str> {
 }
 
 fn parse_store_id(value: &str) -> Option<[u8; 32]> {
-    if value.len() != 64 {
+    let bytes = value.as_bytes();
+    if bytes.len() != 64 {
         return None;
     }
     let mut id = [0u8; 32];
     for (index, byte) in id.iter_mut().enumerate() {
         let start = index * 2;
-        *byte = u8::from_str_radix(&value[start..start + 2], 16).ok()?;
+        let high = hex_nibble(bytes[start])?;
+        let low = hex_nibble(bytes[start + 1])?;
+        *byte = (high << 4) | low;
     }
     Some(id)
+}
+
+fn hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -88,7 +100,14 @@ mod tests {
     #[test]
     fn store_id_is_exact_hex() {
         assert_eq!(parse_store_id(&"51".repeat(32)), Some([0x51; 32]));
+        assert_eq!(parse_store_id(&"aB".repeat(32)), Some([0xab; 32]));
         assert_eq!(parse_store_id("51"), None);
+        assert_eq!(parse_store_id(&"5".repeat(63)), None);
+        assert_eq!(parse_store_id(&"5".repeat(65)), None);
         assert_eq!(parse_store_id(&"gg".repeat(32)), None);
+        assert_eq!(parse_store_id(&format!("a€{}", "a".repeat(60))), None);
+        assert_eq!(parse_store_id(&format!("😀{}", "a".repeat(60))), None);
+        assert_eq!(parse_store_id(&format!("€{}", "a".repeat(61))), None);
+        assert_eq!(parse_store_id(&format!("a€{}", "a".repeat(61))), None);
     }
 }

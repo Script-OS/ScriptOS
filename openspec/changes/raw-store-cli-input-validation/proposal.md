@@ -10,7 +10,7 @@
 
 仅修正原 `parse_store_id`：直接校验 ASCII 十六进制字节对，再写入32字节结果，所有不合法输入返回 `None`。复用当前大小写接受规则与错误出口；不增加新的共享 parser、格式、兼容分支或 CLI 模式。相邻 root/C3 digest parser 已采用字节对与 hex-nibble 校验，不需为本项改动。
 
-增加针对 UTF-8 边界、非法 ASCII、长度和大小写的必要回归；从真实 CLI 验证非法输入退出2、显示原错误与 usage，并且不产生最终或临时输出。本 change 为 PROPOSED，尚未修改源码或添加实现测试。
+已增加针对 UTF-8 边界、非法 ASCII、长度和大小写的回归；真实 CLI 的非法输入退出2、显示原错误与 usage，且没有产生最终或临时输出。验证记录见 `evidence/20261004-validation/results.json`。
 
 ## Capabilities
 
