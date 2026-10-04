@@ -1,0 +1,40 @@
+{
+  "members": [
+    {
+      "path": "checks.zip",
+      "bytes": 508873,
+      "sha256": "502ce15fc53069896419286d3a84e8aaa9d242a840986f8e19432913dab3a1c0"
+    },
+    {
+      "path": "input-index.json",
+      "bytes": 13150,
+      "sha256": "9864281b5f4fdd6b8e6c5404e86333e099831ec239e7db4f970a86dd6c065c38"
+    },
+    {
+      "path": "inputs.zip",
+      "bytes": 659346,
+      "sha256": "411527c65a4ec561d7d34e5350d6cd26cfc24d7232e1eedaa6d3ed50a3c284af"
+    },
+    {
+      "path": "publication.json",
+      "bytes": 4090,
+      "sha256": "0a62efc6ae82749d3b6c6e1461c70d743b6c4f8ffc110d01b2c6ebbb6b634b28"
+    },
+    {
+      "path": "scope.json",
+      "bytes": 9531,
+      "sha256": "abb9074dcff7998289ead4c878ff841e63b05fd2b134fe0afc52b3ba49d27ed6"
+    },
+    {
+      "path": "verify.py",
+      "bytes": 9858,
+      "sha256": "980e9c36d8a411faf9b62c236671f3628cd524793f56c956db7102ebf3f06dc9"
+    }
+  ],
+  "limits": [
+    "Eight original function bodies and declarations/constants are exact excerpts, not whole source modules. Owned host backing, store/IPC/Message/reply/console are fixtures.",
+    "33 core inputs were guarded for the first eight commands; eight proposed documents were collected later and guarded only for commands 9-11/publication.",
+    "Three observations assert existing defects; three controls delimit the findings. No implementation, original module tests, Cargo, RV64, QEMU, fixed F1, NORMAL/formal launch, actual IPC/store, process stop or all-hart drain.",
+    "Do not execute ZIP code or binary for verification; use this read-only verifier."
+  ]
+}

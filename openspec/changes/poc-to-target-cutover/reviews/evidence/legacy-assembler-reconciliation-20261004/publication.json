@@ -1,0 +1,70 @@
+{
+  "utc": "2026-10-04T10:21:08.366467+00:00",
+  "baseline_head": "7c8abcc76ee1e1e32b286ede71d9f01697fe66d1",
+  "owned_documents": {
+    "openspec/changes/poc-to-target-cutover/reviews/20261004-legacy-assembler-reconciliation.md": {
+      "bytes": 9792,
+      "sha256": "b8f48320914c38aca02b314afcd16f14428fe256f9981d52b52c8ae1bfdd56b9"
+    },
+    "openspec/changes/legacy-assembler-replacement-effect-teardown/.openspec.yaml": {
+      "bytes": 57,
+      "sha256": "f26ec4c57b7bc81881314e43876f22ee77c612adc0824ebfc3141d96290cc002"
+    },
+    "openspec/changes/legacy-assembler-replacement-effect-teardown/proposal.md": {
+      "bytes": 1486,
+      "sha256": "a63afe6f2c5385196468d6a4882528f37ee06471756ba8b4ae786c3bcfbc78b9"
+    },
+    "openspec/changes/legacy-assembler-replacement-effect-teardown/design.md": {
+      "bytes": 782,
+      "sha256": "8095ca1743a72c9ccd6a3363dc4a55a767183a6a21d3cdcd2787f7175fc299cd"
+    },
+    "openspec/changes/legacy-assembler-replacement-effect-teardown/tasks.md": {
+      "bytes": 818,
+      "sha256": "b531d1550eeb9b94c01013cd2669e0a82c87c018e64492150fe1daf0c1d0f311"
+    },
+    "openspec/changes/legacy-assembler-transitive-withdrawal/.openspec.yaml": {
+      "bytes": 57,
+      "sha256": "f26ec4c57b7bc81881314e43876f22ee77c612adc0824ebfc3141d96290cc002"
+    },
+    "openspec/changes/legacy-assembler-transitive-withdrawal/proposal.md": {
+      "bytes": 1342,
+      "sha256": "4b1af0360530112ae6bc7360ead6cc062779fd7559db0ad7caa2bbe07e3e61c9"
+    },
+    "openspec/changes/legacy-assembler-transitive-withdrawal/design.md": {
+      "bytes": 692,
+      "sha256": "944742263915235d471e7becf72556af663a18fa3cf4954c9b2576b39010f0fa"
+    },
+    "openspec/changes/legacy-assembler-transitive-withdrawal/tasks.md": {
+      "bytes": 869,
+      "sha256": "cf7c5675170fcddc0c8bd4d9429feb3458c2cbee7d138fdf0f848f29c44629b2"
+    }
+  },
+  "navigation": {
+    "openspec/changes/README.md": {
+      "working_before_sha256": "5fc26670bed284ee4f1cdc826ce76fa8384042c99e58c06b6ed299f566a1ea30",
+      "working_after_sha256": "f21002c40e179875b5fd20d1014916bd58b794ff2a85a590697ba9357bacb08b",
+      "insertions": [
+        {
+          "anchor": "## 为什么 plan.md 是一个 umbrella change 而不是按 P0–P8 拆成九个\n",
+          "after": false,
+          "text": "**独立审计（2026-10-04，旧装配器增量）**：[20项报告](poc-to-target-cutover/reviews/20261004-legacy-assembler-reconciliation.md)确认[替换时旧注册效应遗留](legacy-assembler-replacement-effect-teardown/proposal.md)及[传递依赖者未撤出](legacy-assembler-transitive-withdrawal/proposal.md)两项限定P2，各4项未实施。6项精确原函数摘录宿主观察、3strict完成；未执行固定F1/NORMAL/formal启动/QEMU。C5普通app/deps仍沿原实施项目，C7可由删除实证关闭旧路径债务。\n\n"
+        }
+      ],
+      "foreign_working_bytes_preserved": true
+    },
+    "openspec/changes/poc-to-target-cutover/plan.md": {
+      "working_before_sha256": "14665e4d0bc50d811cca2e386fc0bd7d82b27a3712f14ed5727b90e3452b2e68",
+      "working_after_sha256": "eba235eff2a2a6fa4798a8da3349b0b65fc50e50cf0bbc6479c214783279db35",
+      "insertions": [
+        {
+          "anchor": "## 2. 任务状态和证据等级\n\n",
+          "after": true,
+          "text": "**当前独立审计（2026-10-04，旧装配器增量）**：[20项报告](reviews/20261004-legacy-assembler-reconciliation.md)核D40旧效应与冷装配活跃键；新增[替换效应撤销](../legacy-assembler-replacement-effect-teardown/proposal.md)及[传递撤出](../legacy-assembler-transitive-withdrawal/proposal.md)两项P2，共8未实施任务。33 core在前8命令固定、8 supplemental仅后3strict/出版固定；8函数体/20精确摘录、1build/6宿主观察/3strict，0原模块tests/Cargo/RV64/QEMU/实际IPC/普通启动。NORMAL不调用F1，formal与C5 app/deps独立验收。\n\n"
+        }
+      ],
+      "foreign_working_bytes_preserved": true
+    }
+  },
+  "implementation_files_modified": false,
+  "original_tasks_specs_architecture_modified": false
+}
