@@ -22,9 +22,11 @@ P2；`30bddf99` 的共同拓扑预检已经拒绝重复、环、跨级和树外 
 
 正式 `alloc_root` 在采用 seal 后写入 opaque supervisor entry。本次 peer root 作为 child 的控制会在其 external entry 被按非根遍历时拒绝；这是可达性限制，不取代通用机制的归属检查。新增预检预算仍需目标 ELF 栈/资源门证明。
 
-## 待实施和复验
+## 实施和复验
 
-- [ ] R1 完整核 bound/unbound root owner 与生产消费者，确定利用现有 exact root/ASID/generation 事实的有界预检；保留无 ASID fresh root abort，不增加持久 owner ledger。
-- [ ] R2 在 detach prepare、commit 最终重验和 free 首个 effect 前统一拒绝其他绑定 root 被作为 target 子表；不扩大 target shootdown 集或 profile 容量。
-- [ ] R3 将 active peer 与 inactive resident peer 两项错误观察转换为拒绝且零效果回归，覆盖 commit 漂移、sealed/独立 active peer/data alias/unbound/stale/capacity；核 PTE/meta/root-ASID/active-resident/closure 状态，完成适用 VM/C4/D130 回归及正式 ELF 栈/资源门，区分 host 与硬件证据。
-- [ ] R4 归档源码、命令、失败与成功收据，核 strict/链接/diff 与 Cargo 清理；由原实施 owner 更新原项目完成结论，不推进无关登录/shell/app-deps。
+- [x] R1 完整核 bound/unbound root owner 与生产消费者，确定利用现有 exact root/ASID/generation 事实的有界预检；保留无 ASID fresh root abort，不增加持久 owner ledger。
+- [x] R2 在 detach prepare、commit 最终重验和 free 首个 effect 前统一拒绝其他绑定 root 被作为 target 子表；不扩大 target shootdown 集或 profile 容量。
+- [x] R3 将 active peer 与 inactive resident peer 两项错误观察转换为拒绝且零效果回归，覆盖 commit 漂移、sealed/独立 active peer/data alias/unbound/stale/capacity；核 PTE/meta/root-ASID/active-resident/closure 状态，完成适用 VM/C4/D130 回归及正式 ELF 栈/资源门，区分 host 与硬件证据。
+- [x] R4 归档源码、命令、失败与成功收据，核 strict/链接/diff 与 Cargo 清理；由原实施 owner 更新原项目完成结论，不推进无关登录/shell/app-deps。
+
+复验收据见[owner 边修复证据](../evidence/20261005-root-binding-fix.md)。

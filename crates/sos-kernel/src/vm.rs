@@ -1182,7 +1182,7 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
             }
         }
         let mut tables = [usize::MAX; POOL_PAGES];
-        let table_count = self.verify_tree_has_no_leaves(root_index, &mut tables)?;
+        let table_count = self.verify_tree_has_no_leaves(root, &mut tables)?;
         // The complete tree is preflighted and parent entries are now retired in one
         // non-fallible pass. Every page remains allocated until the exact shootdown ACK.
         for table in tables[..table_count].iter().rev().copied() {
@@ -2628,10 +2628,10 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
     /// 可以在 shootdown 前完成全部本地断链，而不依赖递归深度。
     fn verify_tree_has_no_leaves(
         &self,
-        table: usize,
+        root: TableRef,
         tables: &mut [usize; POOL_PAGES],
     ) -> Result<usize, VmError> {
-        let table_count = self.verify_local_table_topology(table, false, tables)?;
+        let table_count = self.verify_local_table_topology(root, false, tables)?;
         for table in tables[..table_count].iter().copied() {
             // A leftover reservation or attachment must not be released with an empty table.
             for attachment in self.leaf_attachments.iter().copied() {
@@ -2652,13 +2652,11 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
     /// traversal is also the free_root release order; external supervisor backing is not local.
     fn verify_local_table_topology(
         &self,
-        root: usize,
+        root_ref: TableRef,
         allow_leaves: bool,
         tables: &mut [usize; POOL_PAGES],
     ) -> Result<usize, VmError> {
-        if root >= POOL_PAGES || !self.meta[root].allocated {
-            return Err(VmError::Corrupt);
-        }
+        let root = self.page_index(root_ref)?;
         let mut seen = [false; POOL_PAGES];
         let mut depths = [0u8; POOL_PAGES];
         tables[0] = root;
@@ -2706,6 +2704,16 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
                 depths[child] = depth + 1;
                 tables[count] = child;
                 count += 1;
+            }
+        }
+        // An ASID root is an owner edge, not a PTE edge. A child in this tree cannot also
+        // remain the exact root of another AddressSpace, even if that peer is inactive.
+        for binding in self.asid_bindings.iter().copied() {
+            if let Some(bound_root) = binding.root {
+                let index = bound_root.index as usize;
+                if index < POOL_PAGES && seen[index] && bound_root != root_ref {
+                    return Err(VmError::Corrupt);
+                }
             }
         }
         // A table in this tree may not also be reached from another allocated local table,
@@ -2920,7 +2928,7 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
     ) -> Result<(u32, [u8; 32]), VmError> {
         self.verify_root_supervisor_branch(root_index)?;
         let mut tables = [usize::MAX; POOL_PAGES];
-        self.verify_local_table_topology(root_index, true, &mut tables)?;
+        self.verify_local_table_topology(root, true, &mut tables)?;
         let mut hasher = blake3::Hasher::new();
         hasher.update(b"ScriptOS Vm PreparedResidentRootDetach v1\0");
         hasher.update(&(root_index as u64).to_le_bytes());
@@ -5241,6 +5249,132 @@ mod tests {
         assert_eq!(core.query_perms(peer, 0x4000), Ok(None));
         assert_eq!(core.active_harts_for_root(peer), Ok(1));
         assert_eq!(core.test_translation_closures(), closures);
+    }
+
+    fn bound_peer_root_as_child_is_rejected(peer_active: bool) {
+        let mut core = VmCore::<4, 1, 2>::new();
+        core.adopt_schedulable_harts(1).unwrap();
+        let (target, target_asid) = alloc_space(&mut core);
+        let (peer, peer_asid) = alloc_space(&mut core);
+        core.switch_asid(None, Some(peer_asid), 0, || {}).unwrap();
+        if !peer_active {
+            core.switch_asid(Some(peer_asid), None, 0, || {}).unwrap();
+        }
+        let target_index = core.page_index(target).unwrap();
+        let peer_index = core.page_index(peer).unwrap();
+        let peer_gpa = core.table_gpa(peer_index).unwrap();
+        core.pages[target_index][0] = ((peer_gpa >> 12) << 10) | PTE_V;
+        let pages = core.pages;
+        let meta = core.meta.map(|page| (page.generation, page.allocated));
+        let bindings = core.asid_bindings;
+        let free = core.free_pages();
+        let closures = core.test_translation_closures();
+        let last_harts = core.test_last_shootdown_harts();
+
+        assert!(matches!(
+            core.prepare_detach_resident_root(target),
+            Err(VmError::Corrupt)
+        ));
+        assert_eq!(core.free_root(target), Err(VmError::Corrupt));
+        assert_eq!(core.pages, pages);
+        assert_eq!(
+            core.meta.map(|page| (page.generation, page.allocated)),
+            meta
+        );
+        assert_eq!(core.asid_bindings, bindings);
+        assert_eq!(core.free_pages(), free);
+        assert_eq!(core.test_translation_closures(), closures);
+        assert_eq!(core.test_last_shootdown_harts(), last_harts);
+        assert_eq!(core.page_index(peer), Ok(peer_index));
+        assert_eq!(core.active_harts_for_root(peer), Ok(u64::from(peer_active)));
+        assert_eq!(core.query_perms(peer, 0x4000), Ok(None));
+
+        // Independent bound roots remain valid after the corrupt link is removed. Reclaiming
+        // target must not close the peer's active or resident translation set.
+        core.pages[target_index][0] = 0;
+        let peer_binding = core.asid_bindings[core.asid_slot_for_root(peer).unwrap().unwrap()];
+        let prepared = core.prepare_detach_resident_root(target).unwrap();
+        core.commit_prepared_detach_resident_root(prepared);
+        core.free_root(target).unwrap();
+        core.release_asid(target_asid).unwrap();
+        assert_eq!(
+            core.asid_bindings[core.asid_slot_for_root(peer).unwrap().unwrap()],
+            peer_binding
+        );
+        assert_eq!(core.page_index(peer), Ok(peer_index));
+    }
+
+    #[test]
+    fn active_peer_root_binding_cannot_become_a_local_child() {
+        bound_peer_root_as_child_is_rejected(true);
+    }
+
+    #[test]
+    fn inactive_resident_peer_root_binding_cannot_become_a_local_child() {
+        bound_peer_root_as_child_is_rejected(false);
+    }
+
+    #[test]
+    fn stale_peer_root_binding_at_a_local_child_index_fails_closed() {
+        let mut core = VmCore::<4, 1, 2>::new();
+        let (target, _) = alloc_space(&mut core);
+        let child = core.alloc_page().unwrap();
+        let target_index = core.page_index(target).unwrap();
+        let child_gpa = core.table_gpa(child.index as usize).unwrap();
+        core.pages[target_index][0] = ((child_gpa >> 12) << 10) | PTE_V;
+        core.asid_bindings[1] = AsidBinding {
+            asid: 2,
+            root: Some(TableRef {
+                index: child.index,
+                generation: child.generation + 1,
+            }),
+            active_harts: 0,
+            resident_harts: 0,
+        };
+        let pages = core.pages;
+        let meta = core.meta.map(|page| (page.generation, page.allocated));
+        let bindings = core.asid_bindings;
+
+        assert!(matches!(
+            core.prepare_detach_resident_root(target),
+            Err(VmError::Corrupt)
+        ));
+        assert_eq!(core.free_root(target), Err(VmError::Corrupt));
+        assert_eq!(core.pages, pages);
+        assert_eq!(
+            core.meta.map(|page| (page.generation, page.allocated)),
+            meta
+        );
+        assert_eq!(core.asid_bindings, bindings);
+    }
+
+    #[test]
+    fn detach_commit_rechecks_peer_root_binding_before_any_effect() {
+        let mut core = VmCore::<4, 1, 2>::new();
+        let (target, _) = alloc_space(&mut core);
+        let (peer, _) = alloc_space(&mut core);
+        let prepared = core.prepare_detach_resident_root(target).unwrap();
+        let target_index = core.page_index(target).unwrap();
+        let peer_index = core.page_index(peer).unwrap();
+        let peer_gpa = core.table_gpa(peer_index).unwrap();
+        core.pages[target_index][0] = ((peer_gpa >> 12) << 10) | PTE_V;
+        let pages = core.pages;
+        let meta = core.meta.map(|page| (page.generation, page.allocated));
+        let bindings = core.asid_bindings;
+        let closures = core.test_translation_closures();
+
+        let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            core.commit_prepared_detach_resident_root(prepared);
+        }));
+        assert!(failed.is_err());
+        assert_eq!(core.pages, pages);
+        assert_eq!(
+            core.meta.map(|page| (page.generation, page.allocated)),
+            meta
+        );
+        assert_eq!(core.asid_bindings, bindings);
+        assert_eq!(core.test_translation_closures(), closures);
+        assert_eq!(core.page_index(peer), Ok(peer_index));
     }
 
     #[test]

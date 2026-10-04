@@ -16,6 +16,8 @@
 
 已在原 `VmCore` 有界预检中修复，并将三项观察改为坏输入零效果拒绝测试；权威正文及 C5 apply 状态不变。实施与验证见[拓扑修复证据](evidence/20261005-topology-fix.md)。
 
+独立复审又发现 ASID root binding 不属于 PTE 入边，原预检会误收 peer root 作为 target 子表。原 change 的[待闭合项](followups/20261005-root-binding-preflight.md)现已补齐，修复与复验见[owner 边证据](evidence/20261005-root-binding-fix.md)。
+
 ## Capabilities
 
 `skip_specs: true`；既有所有权、effect 与 closure 需求的实现修正，不创建第二份规格。
