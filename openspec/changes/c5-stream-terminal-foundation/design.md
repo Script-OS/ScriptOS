@@ -2,7 +2,7 @@
 
 ## Status
 
-PROPOSED；现有权威继续有效。建议在对应架构/规格门关闭前不能作为生产实现授权。
+C1 host 核心与 shared 读写 wire/codec 已有限实施；生产对象/受权创建、WaitCore 发布、D90、资源预算与普通 guest 互传未完成。C2–C4 保持设计交接状态；现有权威继续有效，部分 codec 不能作为生产可用的证明。
 
 ## Context
 权威：[terminal/stream](../../../docs/architecture/system-services/terminal-and-io.md)、[D128](../../../docs/decisions/D128-interactive-activation.md)、[shell entry](../../../docs/architecture/execution/shell-and-command-execution.md)。
@@ -28,4 +28,4 @@ host：零credit、partial、writer泄漏、全reader关闭、copyout失败、te
 
 ## Implementation handoff
 
-D139固定本change跨组件工程选择，详见[M1运行组成](../../../docs/architecture/lifecycle/m1-runtime-composition.md)。[逐片实施方案](implementation-plan.md)给出C1, C2, C3, C4的前置、模块、提交/失败和验收。Target语义已闭合；wire字节布局/实际profile数值在首个规格/工件切片产出，当前没有运行完成证据。
+D139固定本change跨组件工程选择，详见[M1运行组成](../../../docs/architecture/lifecycle/m1-runtime-composition.md)。[逐片实施方案](implementation-plan.md)给出C1, C2, C3, C4的前置、模块、提交/失败和验收。Target语义已闭合；C1 读写 wire 已固定且有 host codec 测试，创建与生产路由、其余 wire 数值、实际 profile 数值和 guest 运行证据仍按各自切片产出。

@@ -6,6 +6,8 @@
 
 use core::mem::{align_of, size_of};
 
+use crate::byte_stream::{BYTE_SINK_OPERATION_WRITE, BYTE_SOURCE_OPERATION_READ};
+
 /// ScriptOS Native kernel ABI 的精确修订号。
 ///
 /// `StartCommit` 必须要求调用方和系统支持完全相同的值；不存在向后兼容范围。
@@ -3116,6 +3118,23 @@ fn decode_cap_invoke(words: [u64; 7]) -> Result<DecodedKernelRequest, KernelStat
                         | AUDIT_STREAM_OPERATION_SEAL_PREFIX
                         | AUDIT_STREAM_OPERATION_ACKNOWLEDGE_PREFIX
                 ) =>
+        {
+            return Err(KernelStatus::UnsupportedOperation);
+        }
+        (HandleType::ByteSource, BYTE_SOURCE_OPERATION_READ)
+        | (HandleType::ByteSink, BYTE_SINK_OPERATION_WRITE)
+            if control.mode() != InvokeMode::Blocking
+                || control.inline_count() != 2
+                || control.attachment_count() != 0
+                || deadline != AbsoluteDeadline::new(0, 0)
+                || (words[4] == 0) != (words[5] == 0)
+                || words[4].checked_add(words[5]).is_none()
+                || descriptor != RawHandle::INVALID =>
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        (HandleType::ByteSource | HandleType::ByteSink, operation)
+            if operation.0 < META_OPERATION_CLOSE.0 && operation != BYTE_SOURCE_OPERATION_READ =>
         {
             return Err(KernelStatus::UnsupportedOperation);
         }

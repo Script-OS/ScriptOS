@@ -8,6 +8,10 @@
 
 ## 已定稿
 
+- [`ByteSource / ByteSink I/O wire v1.0`](byte-stream-v1.0.md)：Native ABI v10 的
+  nonblocking Read/Write 请求、typed 结果与 WaitCore sequence 传递；当前只固定
+  shared codec，匿名通道的受权创建和 production/guest 消费仍在原 C1 项目中。
+
 - [`Identity recovery interface v1`](identity-recovery-v1.0.md)：C4只读DescribeRecovery与
   ResolveCreation，原Head/完整历史resolver、104..880-byte响应及当前来源边界；assembler
   客户端已按独立expected_store重绑DescribeRecovery，不调用ResolveCreation。assembler

@@ -1,11 +1,13 @@
 # Implementation Plan: 流与可信终端
 
-> 状态：C1 bounded channel host core PARTIAL / production runtime NOT IMPLEMENTED。本文件是umbrella plan的逐片展开，不是第二份进度账本。C1已领取并投影到当前tasks；其余切片仍只是设计交接，证据与剩余工作见C1表后说明。
+> 状态：C1 bounded channel host core 与 shared I/O wire/codec PARTIAL / production runtime NOT IMPLEMENTED。本文件是umbrella plan的逐片展开，不是第二份进度账本。C1已领取并投影到当前tasks；其余切片仍只是设计交接，证据与剩余工作见C1表后说明。
 > 权威：[M1运行组成](../../../docs/architecture/lifecycle/m1-runtime-composition.md)、[D139](../../../docs/decisions/D139-m1-runtime-composition.md)。共同的规格产出、资源和验收规则见[实施总交接](../poc-to-target-cutover/m1-implementation-handoff.md)。下列语义名不是已分配opcode；标为“计划”的文件尚不存在。
 
 ## Scope and files
 
 - `crates/shared/src/startup_abi.rs`（既有语义/模块入口；不代表目标已实现）
+- `crates/shared/src/byte_stream.rs`（现有host facet及读写codec）
+- `crates/shared/src/kernel_abi.rs`（现有Native ABI decoder）
 - `crates/shared/src/device_gateway.rs`
 - `crates/system-services/src/device_data.rs`
 - `crates/sos-kernel/src/ipc.rs`
@@ -13,12 +15,10 @@
 
 计划新增（实现前按邻近模块组织确认，不复制legacy服务）：
 
-- `crates/shared/src/byte_stream.rs`
 - `crates/shared/src/terminal_service.rs`
 - `crates/system-services/src/bin/uart.rs`
 - `crates/system-services/src/bin/terminal.rs`
 - `crates/system-services/src/terminal_runtime.rs`
-- `docs/interfaces/service-protocols/byte-stream-v1.0.md`
 - `docs/interfaces/service-protocols/terminal-v1.0.md`
 
 ## Ordered slices
@@ -33,7 +33,7 @@
 | 必须验收 | T1wrap/partial/背压/close/死端/丢唤醒，超过容量的producer与consumer交错前进；T2普通测试包互传；guest验收随C4/G3。 |
 | 交接给 | C2/C3、G3、E2文件stdio adapter |
 
-当前仅完成有界ring及与既有WaitCore组合的host机制测试，见[独立复审](../poc-to-target-cutover/reviews/20261005-c1-byte-channel-review.md)；机制源与实施方收据随后独立提交。原子写因credit不足返回`WouldBlock`时，生产adapter须在同一gate返回sink当前readiness sequence；调用方以`BROKEN` interest与该sequence等待变化后重试。已接受字节被读取而credit增加时，即使`WRITABLE` level不变，也必须发布sink sequence；Ready不预留credit。typed对象创建/权限/关闭、正式wire、copyin/out、资源计费、D90与普通测试包T2仍未交付，C1不算完成。
+当前完成有界ring及与既有WaitCore组合的host机制测试，见[独立复审](../poc-to-target-cutover/reviews/20261005-c1-byte-channel-review.md)和[机制收据](evidence/20261005-c1-channel-core.md)。ByteSource/ByteSink 的[读写wire v1.0](../../../docs/interfaces/service-protocols/byte-stream-v1.0.md)与shared codec另有[部分证据](evidence/20261005-c1-byte-wire.md)，它只验证请求形状、结果解码和既有stdio slot/type，不签发实际handle或sequence。原子写因credit不足返回`WouldBlock`时，生产adapter须在同一gate返回sink当前readiness sequence；调用方以`BROKEN` interest与该sequence等待变化后重试。已接受字节被读取而credit增加时，即使`WRITABLE` level不变，也必须发布sink sequence；Ready不预留credit。受权创建者、typed对象权限/关闭、生产CapInvoke copyin/out、资源计费、D90与普通测试包T2仍未交付，C1不算完成。
 
 ### C2 — UART普通driver
 

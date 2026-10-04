@@ -14,6 +14,10 @@ AuditStream 在本代使用[闭合前缀 checkpoint v1.0](audit-checkpoint-v1.0.
 revision 2：原 Drain/Wait 继续使用同一唯一 handle，新增 ReadProgress、SealPrefix 和
 AcknowledgePrefix。旧 revision 1 不作为本代的替代 decoder。
 
+ByteSource/ByteSink 的 operation 1 使用
+[Byte I/O wire v1.0](../service-protocols/byte-stream-v1.0.md) 的 exact register shape 与
+typed result；当前 production 没有受权创建者或对象路由，wire 解码不表示可调用。
+
 ## MemoryControl op7
 
 仍使用原 Active MemoryControl authority、15-word descriptor 与 3-word observation。
