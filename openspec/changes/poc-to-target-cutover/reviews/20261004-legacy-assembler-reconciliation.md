@@ -1,6 +1,6 @@
 # 保留装配器增量效应与传递撤出逐项审计（2026-10-04）
 
-本轮核旧F1/D39/D40的reconcile、替换、L-Raise、remove与冷装配对照，共20项。确认两项限定P2：**替换包时旧provider注册失去撤销记录而遗留**、**移除provider仅停用直接依赖者，传递consumer仍active并绑定已注销目标**。分别立[旧效应撤销项目](../legacy-assembler-replacement-effect-teardown/proposal.md)和[传递撤出项目](../legacy-assembler-transitive-withdrawal/proposal.md)，各4项未实施任务；未修改产品实现。
+本轮核旧F1/D39/D40的reconcile、替换、L-Raise、remove与冷装配对照，共20项。确认两项限定P2：**替换包时旧provider注册失去撤销记录而遗留**、**移除provider仅停用直接依赖者，传递consumer仍active并绑定已注销目标**。分别立[旧效应撤销项目](../../legacy-assembler-replacement-effect-teardown/proposal.md)和[传递撤出项目](../../legacy-assembler-transitive-withdrawal/proposal.md)，各4项未实施任务；未修改产品实现。
 
 这两项在有效、有界、单realm的旧图上由原函数摘录观察确认。原固定F1的G2使用相同p键，G3只有一层依赖，没有在本轮执行或观察其失败；NORMAL不运行F1/reconcile，formal assembler仍走独立preparation。**不据此宣称当前普通应用实际启动失败或运行期`/app`、`/deps`可用。**D39/D42的平面键已由D71取代，两个项目只承接保留核心；C7若直接删除，可用删除及替代consumer证据关闭。
 
@@ -53,3 +53,7 @@ python3 openspec/changes/poc-to-target-cutover/reviews/evidence/legacy-assembler
 ```
 
 verifier只读归档，不执行其代码或binary；current只报告字节漂移，不产生新启动/测试事实。
+
+## 后续修复跟踪（2026-10-04）
+
+[legacy-assembler-transitive-withdrawal](../../legacy-assembler-transitive-withdrawal/proposal.md) 已按原四槽表实现传递撤出。其[证据](../../legacy-assembler-transitive-withdrawal/evidence.md)包含五项宿主测试、RV64 service-assembler 构建和 guest 启动限制。上文仍是原审计时点记录；旧效应替换项目独立保持开放。

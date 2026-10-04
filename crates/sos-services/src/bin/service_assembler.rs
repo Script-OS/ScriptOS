@@ -970,41 +970,67 @@ unsafe fn l_raise(entries: &mut [Entry; MAX_ENTRIES], idx: usize) {
     putstr(" provider key(s) uninstalled), no auto-retry\n");
 }
 
-/// 移除条目（D40① 顺序）：依赖者先撤（其它条目指向本条目的绑定先解绑 +
-/// 停用），提供者后回收（本条目 p 键注销）。
+/// 移除条目（D40① 顺序）：从现有绑定求传递依赖闭包，先停用全部依赖者并
+/// 撤绑定，再注销其 p 键，最后回收被移除条目的 p 键。
 unsafe fn remove_entry(entries: &mut [Entry; MAX_ENTRIES], idx: usize) {
     let name = entries[idx].name;
-    // ① 依赖者先撤
+    let mut affected = [false; MAX_ENTRIES];
+    affected[idx] = true;
+    // 图内条目均由本进程持有，不能用 binding.pid 判别 provider。有限表上的
+    // 反向可达扫描也覆盖共享依赖和环；每轮至少增加一个槽位，否则终止。
+    loop {
+        let mut grew = false;
+        for i in 0..MAX_ENTRIES {
+            if !entries[i].present || affected[i] {
+                continue;
+            }
+            if entries[i].bind.iter().any(|b| {
+                b.used
+                    && b.kind == KIND_ASM_ENTRY
+                    && (0..MAX_ENTRIES).any(|provider| {
+                        affected[provider]
+                            && entries[provider].present
+                            && entries[provider].name == b.provider
+                    })
+            }) {
+                affected[i] = true;
+                grew = true;
+            }
+        }
+        if !grew {
+            break;
+        }
+    }
+
+    // ① 所有受影响依赖者先停止提供并撤销全部绑定，再注销任一 provider 键。
     for i in 0..MAX_ENTRIES {
-        if i == idx || !entries[i].present {
+        if i == idx || !affected[i] {
             continue;
         }
         let dep_name = entries[i].name;
-        let mut touched = false;
+        putstr("[sos-services] service-assembler: withdraw: entry ");
+        put_tag(dep_name);
+        putstr(" stopped (dependent of ");
+        put_tag(name);
+        putstr(" removed)\n");
+        entries[i].inactive = true;
         for b in entries[i].bind.iter_mut() {
-            if b.used && b.kind == KIND_ASM_ENTRY && b.provider == name {
-                putstr("[sos-services] service-assembler: withdraw: entry ");
-                put_tag(dep_name);
-                putstr(" stopped (dependent of ");
-                put_tag(name);
-                putstr(" removed)\n");
-                b.used = false;
-                touched = true;
-            }
+            *b = EMPTY_BINDING;
         }
-        if touched {
-            entries[i].inactive = true;
-            // 停用条目的 p 键一并注销（不提供）
-            for p in 0..entries[i].p_count {
-                if entries[i].reg[p] {
-                    let _ = reg_dereg_asm(entries[i].p_keys[p]);
-                    entries[i].reg[p] = false;
-                    putstr("[sos-services] service-assembler: entry ");
-                    put_tag(dep_name);
-                    putstr(": provider key ");
-                    puthex(entries[i].p_keys[p] as usize);
-                    putstr(" deregistered (inactive)\n");
-                }
+    }
+    for i in 0..MAX_ENTRIES {
+        if i == idx || !affected[i] {
+            continue;
+        }
+        for p in 0..entries[i].p_count {
+            if entries[i].reg[p] {
+                let _ = reg_dereg_asm(entries[i].p_keys[p]);
+                entries[i].reg[p] = false;
+                putstr("[sos-services] service-assembler: entry ");
+                put_tag(entries[i].name);
+                putstr(": provider key ");
+                puthex(entries[i].p_keys[p] as usize);
+                putstr(" deregistered (inactive)\n");
             }
         }
     }
