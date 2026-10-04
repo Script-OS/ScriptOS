@@ -61,6 +61,8 @@
 
 ## 2. 任务状态和证据等级
 
+**当前修复收据（2026-10-04，Native入口bridge）**：e233ad15已完成原提案4/4，原bridge改为unsafe并承接一次性入口及StartupData映射寿命合同，symbol/C ABI/寄存器不变。实施收据记录2个类型案例、15原runtime-native tests、2个RV64 consumer链接、11个系统服务目标编译及专属缓存清理；Root静态核代码与收据，未重跑这些命令。原20项审计及3 metadata观察保持修复前历史快照；无真实StartCommit/guest或普通登录/shell/app-deps验收。
+
 **当前修复收据与分流（2026-10-04，HPA/RTT/B块读）**：镜像布局f571914b为4/5，A NORMAL退出0、A/B MM/IP启动已验，1.4完整guest收口仍待H结果和B数据面；原RTT fc16f68b为5/5，仅原23host/RV64层证据。B扇区2144/cmp失败另立`legacy-secondary-workspace-block-regression`四项待办，[8项复核](reviews/20261004-secondary-workspace-block.md)只确认转引收据与transfer错误分支，未确认根因。11定位后冻结输入/2strict、0新tests/build/guest，不为C5登录/shell/app-deps或D124替代验收加legacy升级旁路。
 
 **当前独立复审（2026-10-04，H结果载荷）**：[16项报告](reviews/20261004-net-result-payload.md)确认40-byte Message仅有32-byte payload，原app第七字段和PM offset32读取超界。`legacy-net-result-payload-integrity` P2/4unchecked；原RTT5/5与host/cross证据保持。20前采输入（4源不变、8foreign文档快照）/10摘录/7host观察（4错误现状、3局部模型）/2strict/peer历史QEMU日志，0本轮Cargo/RV64/new guest；已有HPA修复f571914b之后仍需该H结果修复和独立B读盘收口，普通C5/M1登录/shell/app-deps不由retained POC签署。

@@ -35,7 +35,7 @@ OpenSpec 工作流：`proposal.md`（why/what）→ `design.md`（how）→ `tas
 | [`legacy-argv-write-bounds/`](legacy-argv-write-bounds/proposal.md) | 保留PM argv终止符与容量一致性 | PROPOSED；满长未终止源在safe seam写出1025字节，3项修复任务未实施。 |
 | [`legacy-shell-command-completion/`](legacy-shell-command-completion/proposal.md) | 保留shell的完整命令补全 | PROPOSED；九个名字漏列及32项候选容量确认，3项修复任务未实施。 |
 | [`raw-store-cli-input-validation/`](raw-store-cli-input-validation/proposal.md) | RawStore formatter CLI 的十六进制输入完整拒绝 | PROPOSED；原CLI三类UTF-8边界panic已保全，byte parser与必要回归未实施。 |
-| [`native-entry-bridge-rust-safety-boundary/`](native-entry-bridge-rust-safety-boundary/proposal.md) | Native首次入口bridge的Rust地址与寿命合同 | PROPOSED；P2、4项未实施。原宏safe调用metadata通过，仅加unsafe的拒绝控制符合预期；无实际访存或guest。 |
+| [`native-entry-bridge-rust-safety-boundary/`](native-entry-bridge-rust-safety-boundary/proposal.md) | Native首次入口bridge的Rust地址与寿命合同 | 已实施（e233ad15），4/4；unsafe bridge及2编译案例、15原tests、2 RV64链接/11服务目标编译收据已核，无guest或普通用户验收。 |
 | [`native-trap-rust-safety-boundary/`](native-trap-rust-safety-boundary/proposal.md) | 原始Native trap执行的Rust访存安全契约 | PROPOSED；26项审计、54项原host tests及仅编译观察已保全，unsafe边界与调用点修正未实施。 |
 | [`kernel-stack-fact-reconciliation/`](kernel-stack-fact-reconciliation/proposal.md) | 当前 C4 kernel 栈预算与 Native recipe 数字副本同步 | PROPOSED；已有裁决/source/ELF 已核对，不调整预算或实现。 |
 | [`scheduler-readiness-preemption-contract/`](scheduler-readiness-preemption-contract/proposal.md) | 正式调度选择与既有事件就绪抢占规则同步 | 已实施（2cd2c8ce），5项已勾；限定正文同步、保全历史host证据，未重跑Rust/guest。 |
