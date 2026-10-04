@@ -1,0 +1,7 @@
+{
+  "attempt": "validator path setup",
+  "returncode": 1,
+  "error": "The first QA invocation computed repository root one parent too high and failed to find openspec/.../manifest.json.",
+  "product_commands_run": false,
+  "correction": "Set root to qa.py.parents[5] (ScriptOS checkout root)."
+}

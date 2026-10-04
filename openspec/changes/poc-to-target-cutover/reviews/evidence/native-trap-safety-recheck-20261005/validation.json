@@ -1,0 +1,46 @@
+{
+  "commands": [
+    {
+      "argv": [
+        "openspec",
+        "validate",
+        "native-trap-rust-safety-boundary",
+        "--strict",
+        "--no-interactive"
+      ],
+      "started_utc": "2026-10-04T20:45:51.998549+00:00",
+      "finished_utc": "2026-10-04T20:45:52.143359+00:00",
+      "returncode": 0
+    },
+    {
+      "argv": [
+        "openspec",
+        "validate",
+        "poc-to-target-cutover",
+        "--strict",
+        "--no-interactive"
+      ],
+      "started_utc": "2026-10-04T20:45:52.143386+00:00",
+      "finished_utc": "2026-10-04T20:45:52.288834+00:00",
+      "returncode": 0
+    }
+  ],
+  "owned_document_links": [
+    {
+      "source": "openspec/changes/poc-to-target-cutover/reviews/20261005-native-trap-safety-recheck.md",
+      "target": "../../native-trap-rust-safety-boundary/followups/20261005-anonymous-memory-execution-contract.md",
+      "exists": true
+    },
+    {
+      "source": "openspec/changes/poc-to-target-cutover/reviews/20261005-native-trap-safety-recheck.md",
+      "target": "evidence/native-trap-safety-recheck-20261005/manifest.json",
+      "exists": true
+    },
+    {
+      "source": "openspec/changes/native-trap-rust-safety-boundary/followups/20261005-anonymous-memory-execution-contract.md",
+      "target": "../../poc-to-target-cutover/reviews/20261005-native-trap-safety-recheck.md",
+      "exists": true
+    }
+  ],
+  "existing_links": 3
+}

@@ -1,0 +1,91 @@
+{
+  "utc": "2026-10-04T20:47:17.542713+00:00",
+  "archive_verified_before_cleanup": true,
+  "owned_paths_only": true,
+  "paths": [
+    {
+      "path": "target/os-review-20261005/native-trap-safety-recheck/host/cargo-target",
+      "logical_bytes": 131419864,
+      "removed": true
+    },
+    {
+      "path": "target/os-review-20261005/native-trap-safety-recheck/host/source",
+      "logical_bytes": 21058563,
+      "removed": true
+    },
+    {
+      "path": "target/os-review-20261005/native-trap-safety-recheck/target-check/cargo-target",
+      "logical_bytes": 1356277790,
+      "removed": true
+    },
+    {
+      "path": "target/os-review-20261005/native-trap-safety-recheck/inventory/inputs",
+      "logical_bytes": 3305521,
+      "removed": true
+    },
+    {
+      "path": "target/os-review-20261005/native-trap-safety-recheck/formal-callers/scriptos-assembler.elf",
+      "logical_bytes": 149392,
+      "removed": true
+    },
+    {
+      "path": "target/os-review-20261005/native-trap-safety-recheck/formal-callers/scriptos-audit.elf",
+      "logical_bytes": 45104,
+      "removed": true
+    },
+    {
+      "path": "target/os-review-20261005/native-trap-safety-recheck/formal-callers/scriptos-block.elf",
+      "logical_bytes": 85144,
+      "removed": true
+    },
+    {
+      "path": "target/os-review-20261005/native-trap-safety-recheck/formal-callers/scriptos-credential.elf",
+      "logical_bytes": 108840,
+      "removed": true
+    },
+    {
+      "path": "target/os-review-20261005/native-trap-safety-recheck/formal-callers/scriptos-entropy.elf",
+      "logical_bytes": 116656,
+      "removed": true
+    },
+    {
+      "path": "target/os-review-20261005/native-trap-safety-recheck/formal-callers/scriptos-identity.elf",
+      "logical_bytes": 168280,
+      "removed": true
+    },
+    {
+      "path": "target/os-review-20261005/native-trap-safety-recheck/formal-callers/scriptos-mm.elf",
+      "logical_bytes": 678032,
+      "removed": true
+    },
+    {
+      "path": "target/os-review-20261005/native-trap-safety-recheck/formal-callers/scriptos-native-contract-probe.elf",
+      "logical_bytes": 20632,
+      "removed": true
+    },
+    {
+      "path": "target/os-review-20261005/native-trap-safety-recheck/formal-callers/scriptos-package.elf",
+      "logical_bytes": 359728,
+      "removed": true
+    },
+    {
+      "path": "target/os-review-20261005/native-trap-safety-recheck/formal-callers/scriptos-pm.elf",
+      "logical_bytes": 42584,
+      "removed": true
+    },
+    {
+      "path": "target/os-review-20261005/native-trap-safety-recheck/formal-callers/scriptos-raw-store.elf",
+      "logical_bytes": 603424,
+      "removed": true
+    },
+    {
+      "path": "target/os-review-20261005/native-trap-safety-recheck/formal-callers/scriptos-rng.elf",
+      "logical_bytes": 72168,
+      "removed": true
+    }
+  ],
+  "disk_free_before": 33333448704,
+  "logical_bytes_removed": 1514511722,
+  "disk_free_after": 34846064640,
+  "foreign_artifacts_and_signing_keys_untouched": true
+}

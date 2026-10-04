@@ -1,0 +1,27 @@
+{
+  "before_cleanup": {
+    "argv": [
+      "python3",
+      "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/poc-to-target-cutover/reviews/evidence/native-trap-safety-recheck-20261005/verify.py"
+    ],
+    "started_utc": "2026-10-04T20:47:17.447648+00:00",
+    "finished_utc": "2026-10-04T20:47:17.542333+00:00",
+    "returncode": 0,
+    "stdout": "{\"compile_only_fixtures\": 4, \"fixture_execution\": false, \"full_formal_gate\": false, \"historic_host54\": 54, \"host_executions\": 302, \"inventory_records\": 64, \"profile_generation\": false, \"qemu\": false, \"real_elf_count\": 12, \"repository_inputs\": 571, \"signing\": false, \"unique_host_identities\": 287, \"unique_revision_paths\": 60, \"verified_members\": 728}\n",
+    "stderr": ""
+  },
+  "after_cleanup": {
+    "argv": [
+      "python3",
+      "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/poc-to-target-cutover/reviews/evidence/native-trap-safety-recheck-20261005/verify.py"
+    ],
+    "started_utc": "2026-10-04T20:47:17.959582+00:00",
+    "finished_utc": "2026-10-04T20:47:18.056135+00:00",
+    "returncode": 0,
+    "stdout": "{\"compile_only_fixtures\": 4, \"fixture_execution\": false, \"full_formal_gate\": false, \"historic_host54\": 54, \"host_executions\": 302, \"inventory_records\": 64, \"profile_generation\": false, \"qemu\": false, \"real_elf_count\": 12, \"repository_inputs\": 571, \"signing\": false, \"unique_host_identities\": 287, \"unique_revision_paths\": 60, \"verified_members\": 728}\n",
+    "stderr": ""
+  },
+  "validator_sha256": "ece8f167ec6f7d69b1472ca96c860c1cca03b7ecd844ea5ed64873d2ab238986",
+  "archive_sha256": "4fd474b4daa11374b7c3338a2df73267ce1626b45d432ef3a6380301af57f5ca",
+  "independent_of_cleaned_source_and_cargo": true
+}

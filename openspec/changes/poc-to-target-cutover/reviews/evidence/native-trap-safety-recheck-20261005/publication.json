@@ -1,0 +1,32 @@
+{
+  "baseline_head": "c802da8fc6474ec036a7dc46cdd712d6672935c0",
+  "owned_documents": {
+    "openspec/changes/poc-to-target-cutover/reviews/20261005-native-trap-safety-recheck.md": {
+      "sha256": "e9e548be70db7fed29c1fbebb60032b3aa96373e1fd53bc51f049e57fc8c27e9"
+    },
+    "openspec/changes/native-trap-rust-safety-boundary/followups/20261005-anonymous-memory-execution-contract.md": {
+      "sha256": "e11cc27c5da067d2061fbd1398183ab34d191800616b17d88515bd24511bbf1f"
+    }
+  },
+  "navigation": {
+    "openspec/changes/README.md": {
+      "replacements": [
+        {
+          "old": "| [`native-trap-rust-safety-boundary/`](native-trap-rust-safety-boundary/proposal.md) | 原始Native trap执行的Rust访存安全契约 | PROPOSED；26项审计、54项原host tests及仅编译观察已保全，unsafe边界与调用点修正未实施。 |\n",
+          "new": "| [`native-trap-rust-safety-boundary/`](native-trap-rust-safety-boundary/proposal.md) | 原始Native trap执行的Rust访存安全契约 | 部分实施4b970a93，原5项已勾；[独立复审](poc-to-target-cutover/reviews/20261005-native-trap-safety-recheck.md)核302/287 host、4编译控制及12 RV64 ELF，确认AnonymousMemory执行契约P2，[R1–R4待闭合](native-trap-rust-safety-boundary/followups/20261005-anonymous-memory-execution-contract.md)；未代签guest/用户闭环。 |\n"
+        }
+      ],
+      "insertions": []
+    },
+    "openspec/changes/poc-to-target-cutover/plan.md": {
+      "replacements": [],
+      "insertions": [
+        {
+          "text": "\n**当前独立复审（2026-10-05，Native trap Rust执行边界）**：按4b970a93原五项task与26个Rust修改路径核21项。[报告及证据](reviews/20261005-native-trap-safety-recheck.md)核原54/54身份、302次/287唯一host、四个target编译控制和十一SYSTEM根加probe共十二个RV64 ELF；raw unsafe已生效，但AnonymousMemory安全poll的mapping/lifetime证明不足，原change的[R1–R4](../native-trap-rust-safety-boundary/followups/20261005-anonymous-memory-execution-contract.md)继续OPEN。冻结c802共571个repository输入，首次漏公开fixture失败及补跑保全；不改生产/原checkbox/foreign正文，不代签profile、全formal、签名、guest或登录/shell/普通app/deps。\n",
+          "anchor": "**当前独立审计（2026-10-03，Native客户端trap边界）**：按tasks2.2/2.3/5.3与NATIVE-1核对26项。[报告与证据](reviews/20261003-native-client.md)确认raw invoke的safe API未表达Rust对象寿命/别名义务，已立[限定P2修正](../native-trap-rust-safety-boundary/proposal.md)，PROPOSED未实施。54项原host tests通过，两个构造器函数只编译未执行；E0514编译失败与同compiler补跑保全，不代签guest访存、kernel授权绕过或完整Native支持。未改OS实现/原tasks/权威正文，独占缓存已清理，C5 apply与登录/shell/普通/app/deps运行门不变。\n",
+          "after": true
+        }
+      ]
+    }
+  }
+}

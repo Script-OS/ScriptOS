@@ -1,0 +1,234 @@
+{
+  "baseline": "c802da8fc6474ec036a7dc46cdd712d6672935c0",
+  "fix_commit": "4b970a93057f856cf4232fe0faa1ae0ba6cdc908",
+  "collection_utc": "2026-10-04T20:41:28.318753+00:00",
+  "publication_head": "caab0345256d5f5241053c49587f63d2e28cd5b1",
+  "publication_head_paths": [
+    {
+      "path": "crates/runtime-native/src/bin/contract-probe.rs",
+      "head_sha256": "1cdaf6df32ce8a68606ad8b6729e2408ad8da89ba380d01367f2e018fee8ef14",
+      "same_as_reviewed_fix": true
+    },
+    {
+      "path": "crates/runtime-native/src/heap.rs",
+      "head_sha256": "a675a21c0468c86f6f35824ebcdab84a587324c8ba7ee01eedf6a713e5add9c4",
+      "same_as_reviewed_fix": true
+    },
+    {
+      "path": "crates/runtime-native/src/memory.rs",
+      "head_sha256": "55c9fd871140d0c66ee9437230f7b4eb31dd2739e06188037573e698a185718d",
+      "same_as_reviewed_fix": true
+    },
+    {
+      "path": "crates/runtime-native/src/trap.rs",
+      "head_sha256": "7c9fec7bc715045120e7cf77f4cb662c10c66aac2f97264833c6496577163561",
+      "same_as_reviewed_fix": true
+    },
+    {
+      "path": "crates/sos-kernel/src/formal_runtime.rs",
+      "head_sha256": "bcffd2c1f278820ec68de5f573d5ed806abf0e437f575443f77642ad1ed35a2f",
+      "same_as_reviewed_fix": true
+    },
+    {
+      "path": "crates/system-services/src/assembler_catalog.rs",
+      "head_sha256": "2885742eab1e087710e0819b134e02097ebc8ba71fa3ef3b06be9f3e8f0f5871",
+      "same_as_reviewed_fix": true
+    },
+    {
+      "path": "crates/system-services/src/assembler_identity.rs",
+      "head_sha256": "fd57590e4729260abbef20ffe4c3d5a96e8fd08deaff4ac6f98365ed1ba91907",
+      "same_as_reviewed_fix": true
+    },
+    {
+      "path": "crates/system-services/src/assembler_prepare.rs",
+      "head_sha256": "69ee381273632833129a00d0744218f6e74d7e90a2af0831f0e604d7bcf0b8c6",
+      "same_as_reviewed_fix": true
+    },
+    {
+      "path": "crates/system-services/src/assembler_raw.rs",
+      "head_sha256": "06cea6e348049183bad475029c6241d4570530099567e02431702b3033abf2f2",
+      "same_as_reviewed_fix": true
+    },
+    {
+      "path": "crates/system-services/src/assembler_runtime.rs",
+      "head_sha256": "663ce28a1826122ffeb6f61e1c98009cc807b69cbc6e8bfacd15f9faa3fc9ed2",
+      "same_as_reviewed_fix": true
+    },
+    {
+      "path": "crates/system-services/src/bin/assembler.rs",
+      "head_sha256": "e2c0306ee685a633b95987682f98f84e44ead46f431585ae6878f68b61cd2d41",
+      "same_as_reviewed_fix": true
+    },
+    {
+      "path": "crates/system-services/src/bin/audit.rs",
+      "head_sha256": "1ab2278a128084b35a4b2c7e387a389fd4f32108c46e6eb1941b8f61312862e2",
+      "same_as_reviewed_fix": true
+    },
+    {
+      "path": "crates/system-services/src/bin/block-driver.rs",
+      "head_sha256": "5e2ac6e52475f8a6bef68343d81caa13a8caec8d4191e246ded1bf97a6bf0cd1",
+      "same_as_reviewed_fix": true
+    },
+    {
+      "path": "crates/system-services/src/bin/credential.rs",
+      "head_sha256": "df64f1ddbb4648d5be6ffdf510ee82752081566220dc773451bffbf3605910cc",
+      "same_as_reviewed_fix": true
+    },
+    {
+      "path": "crates/system-services/src/bin/entropy.rs",
+      "head_sha256": "ac68c3acfc9f85bc9b78fbce737f9d721c94ec99796a99c34e60b8babc4a249c",
+      "same_as_reviewed_fix": true
+    },
+    {
+      "path": "crates/system-services/src/bin/identity.rs",
+      "head_sha256": "62b65b8443ae43c37d1f36dec8017be6deb33069cae531310f8fee0bd5eb2a23",
+      "same_as_reviewed_fix": true
+    },
+    {
+      "path": "crates/system-services/src/bin/memory-manager.rs",
+      "head_sha256": "f8b4d4f3cf0697a6c59ab4e8a5ef50a2b3bfacb6d156e84a9f338c8bb100d30c",
+      "same_as_reviewed_fix": true
+    },
+    {
+      "path": "crates/system-services/src/bin/package.rs",
+      "head_sha256": "dcda22ad51a4235af41c6869fa2096dddb64a2add4fe8c8c81445151e063efaf",
+      "same_as_reviewed_fix": true
+    },
+    {
+      "path": "crates/system-services/src/bin/process-manager.rs",
+      "head_sha256": "c24a8bfe9e14bb9556b5df1069db0307863020a2430f01b70a7f68c9a9bb90b7",
+      "same_as_reviewed_fix": true
+    },
+    {
+      "path": "crates/system-services/src/bin/raw-store.rs",
+      "head_sha256": "6ba0570b57f4ae2cc190e27a76bee88ffd5af94601cda84a13b8dbcced178456",
+      "same_as_reviewed_fix": true
+    },
+    {
+      "path": "crates/system-services/src/bin/rng-driver.rs",
+      "head_sha256": "33f993b1c5f66231c3aa4b673b1097e0b088303bf3c3fecd287bd6dd76ff3bf8",
+      "same_as_reviewed_fix": true
+    },
+    {
+      "path": "crates/system-services/src/credential_runtime.rs",
+      "head_sha256": "620b9f1b1577af49890aed92dd93db07db38c6e6f529995634a77f5ee7c18982",
+      "same_as_reviewed_fix": true
+    },
+    {
+      "path": "crates/system-services/src/identity_raw.rs",
+      "head_sha256": "123b3fb17569cd10c2131d31494c30624a3c5f4f57b7eaacb3dc7f3412155b58",
+      "same_as_reviewed_fix": true
+    },
+    {
+      "path": "crates/system-services/src/identity_runtime.rs",
+      "head_sha256": "a513113c71dbac67d2f9cb5f5bea77b98446aecda036a028989ae34e4756135c",
+      "same_as_reviewed_fix": true
+    },
+    {
+      "path": "crates/system-services/src/package_raw.rs",
+      "head_sha256": "695a62e08139402c5c85031879a47af9acc86cb084df00491c9216aa8e7a1d1b",
+      "same_as_reviewed_fix": true
+    },
+    {
+      "path": "crates/system-services/src/package_runtime.rs",
+      "head_sha256": "95cdf68105d033b8d0f8b1e0b6189aa2be82278d1098a996af8af2de53899343",
+      "same_as_reviewed_fix": true
+    },
+    {
+      "path": "openspec/changes/native-trap-rust-safety-boundary/design.md",
+      "head_sha256": "cd1e076b9a7fa91746ed58beef2d39c1ed688be341fac77b5e279cb7a2df90a6",
+      "same_as_reviewed_fix": true
+    },
+    {
+      "path": "openspec/changes/native-trap-rust-safety-boundary/evidence/20261005-native-trap-safety.md",
+      "head_sha256": "1ccf6f19037e0467493180c502d47d2f156e89876225f32f40152b5dc247f8b2",
+      "same_as_reviewed_fix": true
+    },
+    {
+      "path": "openspec/changes/native-trap-rust-safety-boundary/proposal.md",
+      "head_sha256": "c0859cf2a4bd65b3d4d35447551ad61afe77994c3dc66c2c103efeafe94d9d71",
+      "same_as_reviewed_fix": true
+    },
+    {
+      "path": "openspec/changes/native-trap-rust-safety-boundary/tasks.md",
+      "head_sha256": "29d592b7a554d4675681f6a76b1a8f73ff37a4cd2a29676a21d80e4d06c46136",
+      "same_as_reviewed_fix": true
+    }
+  ],
+  "source_count": 570,
+  "additional_target_input_count": 1,
+  "repository_input_count": 571,
+  "source_verified_against_git": true,
+  "inventory_reconciliation": {
+    "record_count": 64,
+    "unique_snapshot_path_labels": 64,
+    "unique_revision_paths": 60,
+    "repeated_baseline_rows": [
+      {
+        "snapshot": "selected-baseline",
+        "revision": "c802da8fc6474ec036a7dc46cdd712d6672935c0",
+        "path": "crates/runtime-native/src/trap.rs",
+        "file": "inputs/selected-baseline/crates/runtime-native/src/trap.rs",
+        "sha256": "7c9fec7bc715045120e7cf77f4cb662c10c66aac2f97264833c6496577163561",
+        "bytes": 168107
+      },
+      {
+        "snapshot": "selected-baseline",
+        "revision": "c802da8fc6474ec036a7dc46cdd712d6672935c0",
+        "path": "crates/runtime-native/src/memory.rs",
+        "file": "inputs/selected-baseline/crates/runtime-native/src/memory.rs",
+        "sha256": "55c9fd871140d0c66ee9437230f7b4eb31dd2739e06188037573e698a185718d",
+        "bytes": 21231
+      },
+      {
+        "snapshot": "selected-baseline",
+        "revision": "c802da8fc6474ec036a7dc46cdd712d6672935c0",
+        "path": "crates/runtime-native/src/heap.rs",
+        "file": "inputs/selected-baseline/crates/runtime-native/src/heap.rs",
+        "sha256": "a675a21c0468c86f6f35824ebcdab84a587324c8ba7ee01eedf6a713e5add9c4",
+        "bytes": 11600
+      },
+      {
+        "snapshot": "selected-baseline",
+        "revision": "c802da8fc6474ec036a7dc46cdd712d6672935c0",
+        "path": "crates/runtime-native/src/bin/contract-probe.rs",
+        "file": "inputs/selected-baseline/crates/runtime-native/src/bin/contract-probe.rs",
+        "sha256": "1cdaf6df32ce8a68606ad8b6729e2408ad8da89ba380d01367f2e018fee8ef14",
+        "bytes": 892
+      }
+    ],
+    "note": "selected-baseline is a separate inventory label for four already-copied c802 runtime paths; not four extra source snapshots or fix-parent full files."
+  },
+  "host": {
+    "test_executions": 302,
+    "unique_identities": 287,
+    "passed": 302,
+    "ignored": 0,
+    "failed": 0,
+    "duplicate_executions": 15
+  },
+  "historic_host54": {
+    "source_receipts": [
+      "target/os-review-20261003/native-client-host/command-1.stdout",
+      "target/os-review-20261003/native-client-host/command-2.stdout"
+    ],
+    "identity_basis": "(package,target,libtest-name)",
+    "historical_count": 54,
+    "historical_unique": 54,
+    "covered_now": 54,
+    "missing_now": []
+  },
+  "host_initial_fixture_failure": {
+    "returncode": 101,
+    "path": "crates/packaging/tests/fixtures/native-provenance/builder.pub",
+    "repair": "Copy original 32-byte public tracked Git fixture from c802, then resume failed compile and PM. Preserve initial source_count=569."
+  },
+  "build_commands": 10,
+  "elf_count": 12,
+  "compile_only_fixtures": 4,
+  "compile_fixture_execution": false,
+  "full_formal_gate": false,
+  "profile_generation": false,
+  "signing": false,
+  "qemu": false
+}

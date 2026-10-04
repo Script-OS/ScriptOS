@@ -1,0 +1,5 @@
+Traceback (most recent call last):
+  File "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/poc-to-target-cutover/reviews/evidence/native-trap-safety-recheck-20261005/verify.py", line 37, in <module>
+    package, target = targets[run['name']]
+                      ~~~~~~~^^^^^^^^^^^^^
+KeyError: '04-system-services-lib-retry'

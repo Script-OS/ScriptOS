@@ -1,0 +1,1199 @@
+{
+  "task": "Native trap safety boundary deterministic source inventory",
+  "collection": {
+    "utc": "2026-10-04T20:09:09.868123+00:00",
+    "head_start": "c802da8fc6474ec036a7dc46cdd712d6672935c0",
+    "head_end": "c802da8fc6474ec036a7dc46cdd712d6672935c0",
+    "head_stable": true,
+    "working_tree_status_sha256_start": "ee0fd53d5fbb5be6b8b41aedb40678f7ed2d7e3222fbddf2ed108cbabb91f05e",
+    "working_tree_status_sha256_end": "ee0fd53d5fbb5be6b8b41aedb40678f7ed2d7e3222fbddf2ed108cbabb91f05e",
+    "working_tree_status_same": true,
+    "worktree_note": "其他会话有dirty WIP；所有产品源码事实/冻结都从指定Git commit读取，未读取工作树源码。"
+  },
+  "fix_commit": "4b970a93057f856cf4232fe0faa1ae0ba6cdc908",
+  "fix_parent": "a0a3c00e69b15dd8edf0e73c088069be354f4f15",
+  "fix_commit_is_ancestor_of_start_head": true,
+  "diff_path_count": 30,
+  "diff_paths": [
+    {
+      "status": "M",
+      "path": "crates/runtime-native/src/bin/contract-probe.rs",
+      "baseline": {
+        "revision": "c802da8fc6474ec036a7dc46cdd712d6672935c0",
+        "file": "inputs/baseline/crates/runtime-native/src/bin/contract-probe.rs",
+        "bytes": 892,
+        "sha256": "1cdaf6df32ce8a68606ad8b6729e2408ad8da89ba380d01367f2e018fee8ef14"
+      },
+      "repair": {
+        "revision": "4b970a93057f856cf4232fe0faa1ae0ba6cdc908",
+        "file": "inputs/repair/crates/runtime-native/src/bin/contract-probe.rs",
+        "bytes": 892,
+        "sha256": "1cdaf6df32ce8a68606ad8b6729e2408ad8da89ba380d01367f2e018fee8ef14"
+      },
+      "sha_equal": true
+    },
+    {
+      "status": "M",
+      "path": "crates/runtime-native/src/heap.rs",
+      "baseline": {
+        "revision": "c802da8fc6474ec036a7dc46cdd712d6672935c0",
+        "file": "inputs/baseline/crates/runtime-native/src/heap.rs",
+        "bytes": 11600,
+        "sha256": "a675a21c0468c86f6f35824ebcdab84a587324c8ba7ee01eedf6a713e5add9c4"
+      },
+      "repair": {
+        "revision": "4b970a93057f856cf4232fe0faa1ae0ba6cdc908",
+        "file": "inputs/repair/crates/runtime-native/src/heap.rs",
+        "bytes": 11600,
+        "sha256": "a675a21c0468c86f6f35824ebcdab84a587324c8ba7ee01eedf6a713e5add9c4"
+      },
+      "sha_equal": true
+    },
+    {
+      "status": "M",
+      "path": "crates/runtime-native/src/memory.rs",
+      "baseline": {
+        "revision": "c802da8fc6474ec036a7dc46cdd712d6672935c0",
+        "file": "inputs/baseline/crates/runtime-native/src/memory.rs",
+        "bytes": 21231,
+        "sha256": "55c9fd871140d0c66ee9437230f7b4eb31dd2739e06188037573e698a185718d"
+      },
+      "repair": {
+        "revision": "4b970a93057f856cf4232fe0faa1ae0ba6cdc908",
+        "file": "inputs/repair/crates/runtime-native/src/memory.rs",
+        "bytes": 21231,
+        "sha256": "55c9fd871140d0c66ee9437230f7b4eb31dd2739e06188037573e698a185718d"
+      },
+      "sha_equal": true
+    },
+    {
+      "status": "M",
+      "path": "crates/runtime-native/src/trap.rs",
+      "baseline": {
+        "revision": "c802da8fc6474ec036a7dc46cdd712d6672935c0",
+        "file": "inputs/baseline/crates/runtime-native/src/trap.rs",
+        "bytes": 168107,
+        "sha256": "7c9fec7bc715045120e7cf77f4cb662c10c66aac2f97264833c6496577163561"
+      },
+      "repair": {
+        "revision": "4b970a93057f856cf4232fe0faa1ae0ba6cdc908",
+        "file": "inputs/repair/crates/runtime-native/src/trap.rs",
+        "bytes": 168107,
+        "sha256": "7c9fec7bc715045120e7cf77f4cb662c10c66aac2f97264833c6496577163561"
+      },
+      "sha_equal": true
+    },
+    {
+      "status": "M",
+      "path": "crates/sos-kernel/src/formal_runtime.rs",
+      "baseline": {
+        "revision": "c802da8fc6474ec036a7dc46cdd712d6672935c0",
+        "file": "inputs/baseline/crates/sos-kernel/src/formal_runtime.rs",
+        "bytes": 675430,
+        "sha256": "bcffd2c1f278820ec68de5f573d5ed806abf0e437f575443f77642ad1ed35a2f"
+      },
+      "repair": {
+        "revision": "4b970a93057f856cf4232fe0faa1ae0ba6cdc908",
+        "file": "inputs/repair/crates/sos-kernel/src/formal_runtime.rs",
+        "bytes": 675430,
+        "sha256": "bcffd2c1f278820ec68de5f573d5ed806abf0e437f575443f77642ad1ed35a2f"
+      },
+      "sha_equal": true
+    },
+    {
+      "status": "M",
+      "path": "crates/system-services/src/assembler_catalog.rs",
+      "baseline": {
+        "revision": "c802da8fc6474ec036a7dc46cdd712d6672935c0",
+        "file": "inputs/baseline/crates/system-services/src/assembler_catalog.rs",
+        "bytes": 11414,
+        "sha256": "2885742eab1e087710e0819b134e02097ebc8ba71fa3ef3b06be9f3e8f0f5871"
+      },
+      "repair": {
+        "revision": "4b970a93057f856cf4232fe0faa1ae0ba6cdc908",
+        "file": "inputs/repair/crates/system-services/src/assembler_catalog.rs",
+        "bytes": 11414,
+        "sha256": "2885742eab1e087710e0819b134e02097ebc8ba71fa3ef3b06be9f3e8f0f5871"
+      },
+      "sha_equal": true
+    },
+    {
+      "status": "M",
+      "path": "crates/system-services/src/assembler_identity.rs",
+      "baseline": {
+        "revision": "c802da8fc6474ec036a7dc46cdd712d6672935c0",
+        "file": "inputs/baseline/crates/system-services/src/assembler_identity.rs",
+        "bytes": 8101,
+        "sha256": "fd57590e4729260abbef20ffe4c3d5a96e8fd08deaff4ac6f98365ed1ba91907"
+      },
+      "repair": {
+        "revision": "4b970a93057f856cf4232fe0faa1ae0ba6cdc908",
+        "file": "inputs/repair/crates/system-services/src/assembler_identity.rs",
+        "bytes": 8101,
+        "sha256": "fd57590e4729260abbef20ffe4c3d5a96e8fd08deaff4ac6f98365ed1ba91907"
+      },
+      "sha_equal": true
+    },
+    {
+      "status": "M",
+      "path": "crates/system-services/src/assembler_prepare.rs",
+      "baseline": {
+        "revision": "c802da8fc6474ec036a7dc46cdd712d6672935c0",
+        "file": "inputs/baseline/crates/system-services/src/assembler_prepare.rs",
+        "bytes": 5923,
+        "sha256": "69ee381273632833129a00d0744218f6e74d7e90a2af0831f0e604d7bcf0b8c6"
+      },
+      "repair": {
+        "revision": "4b970a93057f856cf4232fe0faa1ae0ba6cdc908",
+        "file": "inputs/repair/crates/system-services/src/assembler_prepare.rs",
+        "bytes": 5923,
+        "sha256": "69ee381273632833129a00d0744218f6e74d7e90a2af0831f0e604d7bcf0b8c6"
+      },
+      "sha_equal": true
+    },
+    {
+      "status": "M",
+      "path": "crates/system-services/src/assembler_raw.rs",
+      "baseline": {
+        "revision": "c802da8fc6474ec036a7dc46cdd712d6672935c0",
+        "file": "inputs/baseline/crates/system-services/src/assembler_raw.rs",
+        "bytes": 16355,
+        "sha256": "06cea6e348049183bad475029c6241d4570530099567e02431702b3033abf2f2"
+      },
+      "repair": {
+        "revision": "4b970a93057f856cf4232fe0faa1ae0ba6cdc908",
+        "file": "inputs/repair/crates/system-services/src/assembler_raw.rs",
+        "bytes": 16355,
+        "sha256": "06cea6e348049183bad475029c6241d4570530099567e02431702b3033abf2f2"
+      },
+      "sha_equal": true
+    },
+    {
+      "status": "M",
+      "path": "crates/system-services/src/assembler_runtime.rs",
+      "baseline": {
+        "revision": "c802da8fc6474ec036a7dc46cdd712d6672935c0",
+        "file": "inputs/baseline/crates/system-services/src/assembler_runtime.rs",
+        "bytes": 7245,
+        "sha256": "663ce28a1826122ffeb6f61e1c98009cc807b69cbc6e8bfacd15f9faa3fc9ed2"
+      },
+      "repair": {
+        "revision": "4b970a93057f856cf4232fe0faa1ae0ba6cdc908",
+        "file": "inputs/repair/crates/system-services/src/assembler_runtime.rs",
+        "bytes": 7245,
+        "sha256": "663ce28a1826122ffeb6f61e1c98009cc807b69cbc6e8bfacd15f9faa3fc9ed2"
+      },
+      "sha_equal": true
+    },
+    {
+      "status": "M",
+      "path": "crates/system-services/src/bin/assembler.rs",
+      "baseline": {
+        "revision": "c802da8fc6474ec036a7dc46cdd712d6672935c0",
+        "file": "inputs/baseline/crates/system-services/src/bin/assembler.rs",
+        "bytes": 13371,
+        "sha256": "e2c0306ee685a633b95987682f98f84e44ead46f431585ae6878f68b61cd2d41"
+      },
+      "repair": {
+        "revision": "4b970a93057f856cf4232fe0faa1ae0ba6cdc908",
+        "file": "inputs/repair/crates/system-services/src/bin/assembler.rs",
+        "bytes": 13371,
+        "sha256": "e2c0306ee685a633b95987682f98f84e44ead46f431585ae6878f68b61cd2d41"
+      },
+      "sha_equal": true
+    },
+    {
+      "status": "M",
+      "path": "crates/system-services/src/bin/audit.rs",
+      "baseline": {
+        "revision": "c802da8fc6474ec036a7dc46cdd712d6672935c0",
+        "file": "inputs/baseline/crates/system-services/src/bin/audit.rs",
+        "bytes": 5491,
+        "sha256": "1ab2278a128084b35a4b2c7e387a389fd4f32108c46e6eb1941b8f61312862e2"
+      },
+      "repair": {
+        "revision": "4b970a93057f856cf4232fe0faa1ae0ba6cdc908",
+        "file": "inputs/repair/crates/system-services/src/bin/audit.rs",
+        "bytes": 5491,
+        "sha256": "1ab2278a128084b35a4b2c7e387a389fd4f32108c46e6eb1941b8f61312862e2"
+      },
+      "sha_equal": true
+    },
+    {
+      "status": "M",
+      "path": "crates/system-services/src/bin/block-driver.rs",
+      "baseline": {
+        "revision": "c802da8fc6474ec036a7dc46cdd712d6672935c0",
+        "file": "inputs/baseline/crates/system-services/src/bin/block-driver.rs",
+        "bytes": 51743,
+        "sha256": "5e2ac6e52475f8a6bef68343d81caa13a8caec8d4191e246ded1bf97a6bf0cd1"
+      },
+      "repair": {
+        "revision": "4b970a93057f856cf4232fe0faa1ae0ba6cdc908",
+        "file": "inputs/repair/crates/system-services/src/bin/block-driver.rs",
+        "bytes": 51743,
+        "sha256": "5e2ac6e52475f8a6bef68343d81caa13a8caec8d4191e246ded1bf97a6bf0cd1"
+      },
+      "sha_equal": true
+    },
+    {
+      "status": "M",
+      "path": "crates/system-services/src/bin/credential.rs",
+      "baseline": {
+        "revision": "c802da8fc6474ec036a7dc46cdd712d6672935c0",
+        "file": "inputs/baseline/crates/system-services/src/bin/credential.rs",
+        "bytes": 8090,
+        "sha256": "df64f1ddbb4648d5be6ffdf510ee82752081566220dc773451bffbf3605910cc"
+      },
+      "repair": {
+        "revision": "4b970a93057f856cf4232fe0faa1ae0ba6cdc908",
+        "file": "inputs/repair/crates/system-services/src/bin/credential.rs",
+        "bytes": 8090,
+        "sha256": "df64f1ddbb4648d5be6ffdf510ee82752081566220dc773451bffbf3605910cc"
+      },
+      "sha_equal": true
+    },
+    {
+      "status": "M",
+      "path": "crates/system-services/src/bin/entropy.rs",
+      "baseline": {
+        "revision": "c802da8fc6474ec036a7dc46cdd712d6672935c0",
+        "file": "inputs/baseline/crates/system-services/src/bin/entropy.rs",
+        "bytes": 76704,
+        "sha256": "ac68c3acfc9f85bc9b78fbce737f9d721c94ec99796a99c34e60b8babc4a249c"
+      },
+      "repair": {
+        "revision": "4b970a93057f856cf4232fe0faa1ae0ba6cdc908",
+        "file": "inputs/repair/crates/system-services/src/bin/entropy.rs",
+        "bytes": 76704,
+        "sha256": "ac68c3acfc9f85bc9b78fbce737f9d721c94ec99796a99c34e60b8babc4a249c"
+      },
+      "sha_equal": true
+    },
+    {
+      "status": "M",
+      "path": "crates/system-services/src/bin/identity.rs",
+      "baseline": {
+        "revision": "c802da8fc6474ec036a7dc46cdd712d6672935c0",
+        "file": "inputs/baseline/crates/system-services/src/bin/identity.rs",
+        "bytes": 7770,
+        "sha256": "62b65b8443ae43c37d1f36dec8017be6deb33069cae531310f8fee0bd5eb2a23"
+      },
+      "repair": {
+        "revision": "4b970a93057f856cf4232fe0faa1ae0ba6cdc908",
+        "file": "inputs/repair/crates/system-services/src/bin/identity.rs",
+        "bytes": 7770,
+        "sha256": "62b65b8443ae43c37d1f36dec8017be6deb33069cae531310f8fee0bd5eb2a23"
+      },
+      "sha_equal": true
+    },
+    {
+      "status": "M",
+      "path": "crates/system-services/src/bin/memory-manager.rs",
+      "baseline": {
+        "revision": "c802da8fc6474ec036a7dc46cdd712d6672935c0",
+        "file": "inputs/baseline/crates/system-services/src/bin/memory-manager.rs",
+        "bytes": 57712,
+        "sha256": "f8b4d4f3cf0697a6c59ab4e8a5ef50a2b3bfacb6d156e84a9f338c8bb100d30c"
+      },
+      "repair": {
+        "revision": "4b970a93057f856cf4232fe0faa1ae0ba6cdc908",
+        "file": "inputs/repair/crates/system-services/src/bin/memory-manager.rs",
+        "bytes": 57712,
+        "sha256": "f8b4d4f3cf0697a6c59ab4e8a5ef50a2b3bfacb6d156e84a9f338c8bb100d30c"
+      },
+      "sha_equal": true
+    },
+    {
+      "status": "M",
+      "path": "crates/system-services/src/bin/package.rs",
+      "baseline": {
+        "revision": "c802da8fc6474ec036a7dc46cdd712d6672935c0",
+        "file": "inputs/baseline/crates/system-services/src/bin/package.rs",
+        "bytes": 18572,
+        "sha256": "dcda22ad51a4235af41c6869fa2096dddb64a2add4fe8c8c81445151e063efaf"
+      },
+      "repair": {
+        "revision": "4b970a93057f856cf4232fe0faa1ae0ba6cdc908",
+        "file": "inputs/repair/crates/system-services/src/bin/package.rs",
+        "bytes": 18572,
+        "sha256": "dcda22ad51a4235af41c6869fa2096dddb64a2add4fe8c8c81445151e063efaf"
+      },
+      "sha_equal": true
+    },
+    {
+      "status": "M",
+      "path": "crates/system-services/src/bin/process-manager.rs",
+      "baseline": {
+        "revision": "c802da8fc6474ec036a7dc46cdd712d6672935c0",
+        "file": "inputs/baseline/crates/system-services/src/bin/process-manager.rs",
+        "bytes": 26359,
+        "sha256": "c24a8bfe9e14bb9556b5df1069db0307863020a2430f01b70a7f68c9a9bb90b7"
+      },
+      "repair": {
+        "revision": "4b970a93057f856cf4232fe0faa1ae0ba6cdc908",
+        "file": "inputs/repair/crates/system-services/src/bin/process-manager.rs",
+        "bytes": 26359,
+        "sha256": "c24a8bfe9e14bb9556b5df1069db0307863020a2430f01b70a7f68c9a9bb90b7"
+      },
+      "sha_equal": true
+    },
+    {
+      "status": "M",
+      "path": "crates/system-services/src/bin/raw-store.rs",
+      "baseline": {
+        "revision": "c802da8fc6474ec036a7dc46cdd712d6672935c0",
+        "file": "inputs/baseline/crates/system-services/src/bin/raw-store.rs",
+        "bytes": 197130,
+        "sha256": "6ba0570b57f4ae2cc190e27a76bee88ffd5af94601cda84a13b8dbcced178456"
+      },
+      "repair": {
+        "revision": "4b970a93057f856cf4232fe0faa1ae0ba6cdc908",
+        "file": "inputs/repair/crates/system-services/src/bin/raw-store.rs",
+        "bytes": 197130,
+        "sha256": "6ba0570b57f4ae2cc190e27a76bee88ffd5af94601cda84a13b8dbcced178456"
+      },
+      "sha_equal": true
+    },
+    {
+      "status": "M",
+      "path": "crates/system-services/src/bin/rng-driver.rs",
+      "baseline": {
+        "revision": "c802da8fc6474ec036a7dc46cdd712d6672935c0",
+        "file": "inputs/baseline/crates/system-services/src/bin/rng-driver.rs",
+        "bytes": 40692,
+        "sha256": "33f993b1c5f66231c3aa4b673b1097e0b088303bf3c3fecd287bd6dd76ff3bf8"
+      },
+      "repair": {
+        "revision": "4b970a93057f856cf4232fe0faa1ae0ba6cdc908",
+        "file": "inputs/repair/crates/system-services/src/bin/rng-driver.rs",
+        "bytes": 40692,
+        "sha256": "33f993b1c5f66231c3aa4b673b1097e0b088303bf3c3fecd287bd6dd76ff3bf8"
+      },
+      "sha_equal": true
+    },
+    {
+      "status": "M",
+      "path": "crates/system-services/src/credential_runtime.rs",
+      "baseline": {
+        "revision": "c802da8fc6474ec036a7dc46cdd712d6672935c0",
+        "file": "inputs/baseline/crates/system-services/src/credential_runtime.rs",
+        "bytes": 18935,
+        "sha256": "620b9f1b1577af49890aed92dd93db07db38c6e6f529995634a77f5ee7c18982"
+      },
+      "repair": {
+        "revision": "4b970a93057f856cf4232fe0faa1ae0ba6cdc908",
+        "file": "inputs/repair/crates/system-services/src/credential_runtime.rs",
+        "bytes": 18935,
+        "sha256": "620b9f1b1577af49890aed92dd93db07db38c6e6f529995634a77f5ee7c18982"
+      },
+      "sha_equal": true
+    },
+    {
+      "status": "M",
+      "path": "crates/system-services/src/identity_raw.rs",
+      "baseline": {
+        "revision": "c802da8fc6474ec036a7dc46cdd712d6672935c0",
+        "file": "inputs/baseline/crates/system-services/src/identity_raw.rs",
+        "bytes": 12565,
+        "sha256": "123b3fb17569cd10c2131d31494c30624a3c5f4f57b7eaacb3dc7f3412155b58"
+      },
+      "repair": {
+        "revision": "4b970a93057f856cf4232fe0faa1ae0ba6cdc908",
+        "file": "inputs/repair/crates/system-services/src/identity_raw.rs",
+        "bytes": 12565,
+        "sha256": "123b3fb17569cd10c2131d31494c30624a3c5f4f57b7eaacb3dc7f3412155b58"
+      },
+      "sha_equal": true
+    },
+    {
+      "status": "M",
+      "path": "crates/system-services/src/identity_runtime.rs",
+      "baseline": {
+        "revision": "c802da8fc6474ec036a7dc46cdd712d6672935c0",
+        "file": "inputs/baseline/crates/system-services/src/identity_runtime.rs",
+        "bytes": 9598,
+        "sha256": "a513113c71dbac67d2f9cb5f5bea77b98446aecda036a028989ae34e4756135c"
+      },
+      "repair": {
+        "revision": "4b970a93057f856cf4232fe0faa1ae0ba6cdc908",
+        "file": "inputs/repair/crates/system-services/src/identity_runtime.rs",
+        "bytes": 9598,
+        "sha256": "a513113c71dbac67d2f9cb5f5bea77b98446aecda036a028989ae34e4756135c"
+      },
+      "sha_equal": true
+    },
+    {
+      "status": "M",
+      "path": "crates/system-services/src/package_raw.rs",
+      "baseline": {
+        "revision": "c802da8fc6474ec036a7dc46cdd712d6672935c0",
+        "file": "inputs/baseline/crates/system-services/src/package_raw.rs",
+        "bytes": 42746,
+        "sha256": "695a62e08139402c5c85031879a47af9acc86cb084df00491c9216aa8e7a1d1b"
+      },
+      "repair": {
+        "revision": "4b970a93057f856cf4232fe0faa1ae0ba6cdc908",
+        "file": "inputs/repair/crates/system-services/src/package_raw.rs",
+        "bytes": 42746,
+        "sha256": "695a62e08139402c5c85031879a47af9acc86cb084df00491c9216aa8e7a1d1b"
+      },
+      "sha_equal": true
+    },
+    {
+      "status": "M",
+      "path": "crates/system-services/src/package_runtime.rs",
+      "baseline": {
+        "revision": "c802da8fc6474ec036a7dc46cdd712d6672935c0",
+        "file": "inputs/baseline/crates/system-services/src/package_runtime.rs",
+        "bytes": 21088,
+        "sha256": "95cdf68105d033b8d0f8b1e0b6189aa2be82278d1098a996af8af2de53899343"
+      },
+      "repair": {
+        "revision": "4b970a93057f856cf4232fe0faa1ae0ba6cdc908",
+        "file": "inputs/repair/crates/system-services/src/package_runtime.rs",
+        "bytes": 21088,
+        "sha256": "95cdf68105d033b8d0f8b1e0b6189aa2be82278d1098a996af8af2de53899343"
+      },
+      "sha_equal": true
+    },
+    {
+      "status": "M",
+      "path": "openspec/changes/native-trap-rust-safety-boundary/design.md",
+      "baseline": {
+        "revision": "c802da8fc6474ec036a7dc46cdd712d6672935c0",
+        "file": "inputs/baseline/openspec/changes/native-trap-rust-safety-boundary/design.md",
+        "bytes": 3412,
+        "sha256": "cd1e076b9a7fa91746ed58beef2d39c1ed688be341fac77b5e279cb7a2df90a6"
+      },
+      "repair": {
+        "revision": "4b970a93057f856cf4232fe0faa1ae0ba6cdc908",
+        "file": "inputs/repair/openspec/changes/native-trap-rust-safety-boundary/design.md",
+        "bytes": 3412,
+        "sha256": "cd1e076b9a7fa91746ed58beef2d39c1ed688be341fac77b5e279cb7a2df90a6"
+      },
+      "sha_equal": true
+    },
+    {
+      "status": "A",
+      "path": "openspec/changes/native-trap-rust-safety-boundary/evidence/20261005-native-trap-safety.md",
+      "baseline": {
+        "revision": "c802da8fc6474ec036a7dc46cdd712d6672935c0",
+        "file": "inputs/baseline/openspec/changes/native-trap-rust-safety-boundary/evidence/20261005-native-trap-safety.md",
+        "bytes": 3947,
+        "sha256": "1ccf6f19037e0467493180c502d47d2f156e89876225f32f40152b5dc247f8b2"
+      },
+      "repair": {
+        "revision": "4b970a93057f856cf4232fe0faa1ae0ba6cdc908",
+        "file": "inputs/repair/openspec/changes/native-trap-rust-safety-boundary/evidence/20261005-native-trap-safety.md",
+        "bytes": 3947,
+        "sha256": "1ccf6f19037e0467493180c502d47d2f156e89876225f32f40152b5dc247f8b2"
+      },
+      "sha_equal": true
+    },
+    {
+      "status": "M",
+      "path": "openspec/changes/native-trap-rust-safety-boundary/proposal.md",
+      "baseline": {
+        "revision": "c802da8fc6474ec036a7dc46cdd712d6672935c0",
+        "file": "inputs/baseline/openspec/changes/native-trap-rust-safety-boundary/proposal.md",
+        "bytes": 3182,
+        "sha256": "c0859cf2a4bd65b3d4d35447551ad61afe77994c3dc66c2c103efeafe94d9d71"
+      },
+      "repair": {
+        "revision": "4b970a93057f856cf4232fe0faa1ae0ba6cdc908",
+        "file": "inputs/repair/openspec/changes/native-trap-rust-safety-boundary/proposal.md",
+        "bytes": 3182,
+        "sha256": "c0859cf2a4bd65b3d4d35447551ad61afe77994c3dc66c2c103efeafe94d9d71"
+      },
+      "sha_equal": true
+    },
+    {
+      "status": "M",
+      "path": "openspec/changes/native-trap-rust-safety-boundary/tasks.md",
+      "baseline": {
+        "revision": "c802da8fc6474ec036a7dc46cdd712d6672935c0",
+        "file": "inputs/baseline/openspec/changes/native-trap-rust-safety-boundary/tasks.md",
+        "bytes": 780,
+        "sha256": "29d592b7a554d4675681f6a76b1a8f73ff37a4cd2a29676a21d80e4d06c46136"
+      },
+      "repair": {
+        "revision": "4b970a93057f856cf4232fe0faa1ae0ba6cdc908",
+        "file": "inputs/repair/openspec/changes/native-trap-rust-safety-boundary/tasks.md",
+        "bytes": 780,
+        "sha256": "29d592b7a554d4675681f6a76b1a8f73ff37a4cd2a29676a21d80e4d06c46136"
+      },
+      "sha_equal": true
+    }
+  ],
+  "rust_diff_paths": [
+    "crates/runtime-native/src/bin/contract-probe.rs",
+    "crates/runtime-native/src/heap.rs",
+    "crates/runtime-native/src/memory.rs",
+    "crates/runtime-native/src/trap.rs",
+    "crates/sos-kernel/src/formal_runtime.rs",
+    "crates/system-services/src/assembler_catalog.rs",
+    "crates/system-services/src/assembler_identity.rs",
+    "crates/system-services/src/assembler_prepare.rs",
+    "crates/system-services/src/assembler_raw.rs",
+    "crates/system-services/src/assembler_runtime.rs",
+    "crates/system-services/src/bin/assembler.rs",
+    "crates/system-services/src/bin/audit.rs",
+    "crates/system-services/src/bin/block-driver.rs",
+    "crates/system-services/src/bin/credential.rs",
+    "crates/system-services/src/bin/entropy.rs",
+    "crates/system-services/src/bin/identity.rs",
+    "crates/system-services/src/bin/memory-manager.rs",
+    "crates/system-services/src/bin/package.rs",
+    "crates/system-services/src/bin/process-manager.rs",
+    "crates/system-services/src/bin/raw-store.rs",
+    "crates/system-services/src/bin/rng-driver.rs",
+    "crates/system-services/src/credential_runtime.rs",
+    "crates/system-services/src/identity_raw.rs",
+    "crates/system-services/src/identity_runtime.rs",
+    "crates/system-services/src/package_raw.rs",
+    "crates/system-services/src/package_runtime.rs"
+  ],
+  "rust_diff_count": 26,
+  "owner_documents": [
+    {
+      "path": "openspec/changes/native-trap-rust-safety-boundary/proposal.md",
+      "revision": "4b970a93057f856cf4232fe0faa1ae0ba6cdc908",
+      "file": "inputs/owner-evidence/openspec/changes/native-trap-rust-safety-boundary/proposal.md",
+      "bytes": 3182,
+      "sha256": "c0859cf2a4bd65b3d4d35447551ad61afe77994c3dc66c2c103efeafe94d9d71"
+    },
+    {
+      "path": "openspec/changes/native-trap-rust-safety-boundary/design.md",
+      "revision": "4b970a93057f856cf4232fe0faa1ae0ba6cdc908",
+      "file": "inputs/owner-evidence/openspec/changes/native-trap-rust-safety-boundary/design.md",
+      "bytes": 3412,
+      "sha256": "cd1e076b9a7fa91746ed58beef2d39c1ed688be341fac77b5e279cb7a2df90a6"
+    },
+    {
+      "path": "openspec/changes/native-trap-rust-safety-boundary/tasks.md",
+      "revision": "4b970a93057f856cf4232fe0faa1ae0ba6cdc908",
+      "file": "inputs/owner-evidence/openspec/changes/native-trap-rust-safety-boundary/tasks.md",
+      "bytes": 780,
+      "sha256": "29d592b7a554d4675681f6a76b1a8f73ff37a4cd2a29676a21d80e4d06c46136"
+    },
+    {
+      "path": "openspec/changes/native-trap-rust-safety-boundary/evidence/20261005-native-trap-safety.md",
+      "revision": "4b970a93057f856cf4232fe0faa1ae0ba6cdc908",
+      "file": "inputs/owner-evidence/openspec/changes/native-trap-rust-safety-boundary/evidence/20261005-native-trap-safety.md",
+      "bytes": 3947,
+      "sha256": "1ccf6f19037e0467493180c502d47d2f156e89876225f32f40152b5dc247f8b2"
+    }
+  ],
+  "tasks": {
+    "path": "openspec/changes/native-trap-rust-safety-boundary/tasks.md",
+    "checked": 5,
+    "unchecked": 0,
+    "task_text": "## 1. 原客户端边界修复\n\n- [x] 1.1 按实际operation列出raw invoke的读、写、mapping/custody效应与Rust寿命/别名义务，复核当前真实消费者。\n- [x] 1.2 在原最低层invoke声明unsafe契约，保留pure TrapCall编码、返回decoder及既有wire，不增加安全转发旁路。\n- [x] 1.3 逐个调整真实直接调用和FnMut注入点，以原存储/owner证明支撑最小unsafe边界；不以批量unsafe包裹替代复核。\n- [x] 1.4 回归原host tests，验证安全直接调用的编译拒绝、合法调用点的目标构建，并运行受影响正式ABI/consumer门；profile 摘要漂移单独跟进。\n- [x] 1.5 回填实际证据与缓存清理记录；区分host、目标构建与guest执行，不代签NATIVE-1或C5用户闭环。\n",
+    "evidence_path": "openspec/changes/native-trap-rust-safety-boundary/evidence/20261005-native-trap-safety.md",
+    "evidence_sha256": "1ccf6f19037e0467493180c502d47d2f156e89876225f32f40152b5dc247f8b2",
+    "evidence_bytes": 3947,
+    "evidence_text": "# Native trap Rust safety boundary implementation, 2026-10-05\n\n## Scope and ownership\n\n`TrapCall` is still a pure, copyable register image. Its canonical decoder checks wire shape, not Rust object lifetime. The original target-only `trap::invoke` is now `unsafe`; its `# Safety` contract requires live initialized copyin storage, live exclusively writable copyout storage, no conflicting borrows through synchronous kernel access, and no references spanning mapping or Buffer custody changes. A failed or partial delivery does not initialize an envelope. No alternate public executor or ABI revision was introduced.\n\nThe live calls were reviewed by operation effect:\n\n| Effect | Existing caller storage and boundary |\n| --- | --- |\n| Scalar observation and lifecycle | PM, boot roots, clocks, waits, yield, Ready/exit and typed handle close use no caller VA. These operations do not create a Rust reference to their scalar results. |\n| Synchronous copyin | Control snapshots read an initialized stack descriptor or a private wired `CONTROL_BYTES`/`CONTROL_WORDS`/Ordinary page prefix. Entropy's fault reply key reads its live stack array before zeroization. The immutable Buffer snapshot, not the numeric VA, survives. |\n| Synchronous copyout | Endpoint/Fault Receive and TakeResult write sole-thread `UnsafeCell` scratch or Entropy's private Ordinary page. AuditDrain writes a checked record offset in its linker-reserved spool. No Rust reference aliases the destination during the trap; successful delivery and bounded length precede decoding. |\n| Mapping and custody | MM controls target-process mappings without holding Rust references into those ranges. Device MapMmio/BindDma uses a live immutable descriptor snapshot; access to a new aperture follows the checked result. Invocation Start/Reply/Close and Buffer close use the existing exact owner and terminal cleanup sequence. Native memory/heap poll preserves its serialized request and wired control ownership across Commit/Decommit/Release. |\n\nDirect production callers use local unsafe expressions at the operation site. Existing `FnMut(TrapCall)` host seams receive a closure created inside their bounded owner/window entrypoint; there is no global safe function forwarding arbitrary calls. The kernel source-order test for MM bulk publication was updated to recognize the unsafe call before snapshot close.\n\n## Validation\n\n- `cargo test --locked --offline -p runtime-native --lib`: 15 passed.\n- Same command with `--features c4-memory-import`: 34 passed.\n- `cargo test --locked --offline -p scriptos-system-services --lib`: 207 passed; `--bin scriptos-pm`: 7 passed. Tests used `RUST_MIN_STACK=67108864`.\n- An external temporary ScriptOS target fixture attempted `trap::invoke(TrapCall::yield_now())` from safe code. `cargo check` rejected this exact call with `E0133`; the direct constructor remained usable. No invalid address or aliasing execution was performed.\n- Nightly target checks of the ten core-only SYSTEM roots and Package with `core,alloc` passed. The formal ABI script also passed its host suites (including kernel 1020 and C4 kernel 1117 tests) and built the Native probe plus all eleven production root ELFs. Its final generated profile comparison failed: `generated eleven-root C4 profile does not match machines/qemu-virt-m1-profile.rs`. This source-bound artifact is owned by `formal-profile-artifact-reconciliation`; the present change does not claim a green full formal gate or signed raw/QEMU guest execution.\n- `openspec validate native-trap-rust-safety-boundary --strict --no-interactive`, scoped `rustfmt --check`, and `git diff --check` were run after the final edits.\n\nThe target output remained in the shared `target/` cache for the subsequent profile reconciliation. `cargo clean --profile dev` removed 26,178 files / 5.8 GiB after validation; available disk rose from 27 to 30 GiB. The formal log was kept only as ignored local scratch during this run.\n",
+    "owner_test_build_and_stop_boundary": "仅引用owner evidence原文，不作为本清单签收或重跑。"
+  },
+  "invoke_declaration": {
+    "path": "crates/runtime-native/src/trap.rs",
+    "baseline_revision": "c802da8fc6474ec036a7dc46cdd712d6672935c0",
+    "definition_line": 2093,
+    "safety_doc_start_line": 2081,
+    "safety_doc_lines": [
+      "/// # Safety",
+      "///",
+      "/// For every user range read by this operation, the caller must keep the backing Rust storage",
+      "/// alive and initialized through the trap. For every range written by the kernel, the storage",
+      "/// must remain alive and writable without a conflicting Rust borrow through the last copyout.",
+      "/// A numeric address or canonical descriptor does not establish these facts. If the operation",
+      "/// transfers buffer custody, changes mappings, or releases storage, the caller must end any",
+      "/// affected Rust references before the trap and establish new references only after the",
+      "/// completion boundary permits access. Interpret returned bytes only after the operation's",
+      "/// success, length, and envelope checks; a failed or partial copy does not initialize a result.",
+      "/// Calls without user ranges or mapping effects satisfy these obligations vacuously.",
+      "#[cfg(target_os = \"scriptos\")]"
+    ],
+    "definition_signature": "pub unsafe fn invoke(call: TrapCall) -> Result<KernelCallSuccess, KernelCallError> {",
+    "direct_call_text_hits": [
+      {
+        "path": "crates/runtime-native/src/bin/contract-probe.rs",
+        "line": 20,
+        "text": "let _ = unsafe { runtime_native::trap::invoke(runtime_native::trap::TrapCall::yield_now()) };",
+        "call_form": "qualified",
+        "lexical_only": true
+      },
+      {
+        "path": "crates/runtime-native/src/heap.rs",
+        "line": 208,
+        "text": "crate::trap::invoke(call)",
+        "call_form": "qualified",
+        "lexical_only": true
+      },
+      {
+        "path": "crates/runtime-native/src/memory.rs",
+        "line": 183,
+        "text": "unsafe { crate::trap::invoke(call) }",
+        "call_form": "qualified",
+        "lexical_only": true
+      },
+      {
+        "path": "crates/system-services/src/assembler_catalog.rs",
+        "line": 63,
+        "text": "runtime_native::trap::invoke(call)",
+        "call_form": "qualified",
+        "lexical_only": true
+      },
+      {
+        "path": "crates/system-services/src/assembler_catalog.rs",
+        "line": 139,
+        "text": "runtime_native::trap::invoke(call)",
+        "call_form": "qualified",
+        "lexical_only": true
+      },
+      {
+        "path": "crates/system-services/src/assembler_identity.rs",
+        "line": 70,
+        "text": "runtime_native::trap::invoke(call)",
+        "call_form": "qualified",
+        "lexical_only": true
+      },
+      {
+        "path": "crates/system-services/src/assembler_prepare.rs",
+        "line": 60,
+        "text": "runtime_native::trap::invoke(call)",
+        "call_form": "qualified",
+        "lexical_only": true
+      },
+      {
+        "path": "crates/system-services/src/assembler_raw.rs",
+        "line": 61,
+        "text": "runtime_native::trap::invoke(call)",
+        "call_form": "qualified",
+        "lexical_only": true
+      },
+      {
+        "path": "crates/system-services/src/assembler_raw.rs",
+        "line": 151,
+        "text": "runtime_native::trap::invoke(call)",
+        "call_form": "qualified",
+        "lexical_only": true
+      },
+      {
+        "path": "crates/system-services/src/assembler_runtime.rs",
+        "line": 45,
+        "text": "unsafe { runtime_native::trap::invoke(call) }",
+        "call_form": "qualified",
+        "lexical_only": true
+      },
+      {
+        "path": "crates/system-services/src/bin/process-manager.rs",
+        "line": 71,
+        "text": "unsafe { invoke(ready) }",
+        "call_form": "imported unqualified",
+        "lexical_only": true
+      },
+      {
+        "path": "crates/system-services/src/bin/process-manager.rs",
+        "line": 102,
+        "text": "let observation = match unsafe { invoke(wait) }.and_then(|result| {",
+        "call_form": "imported unqualified",
+        "lexical_only": true
+      },
+      {
+        "path": "crates/system-services/src/bin/process-manager.rs",
+        "line": 133,
+        "text": "unsafe { invoke(commit) }",
+        "call_form": "imported unqualified",
+        "lexical_only": true
+      },
+      {
+        "path": "crates/system-services/src/bin/process-manager.rs",
+        "line": 145,
+        "text": "unsafe { invoke(close) }",
+        "call_form": "imported unqualified",
+        "lexical_only": true
+      },
+      {
+        "path": "crates/system-services/src/bin/process-manager.rs",
+        "line": 155,
+        "text": "unsafe { invoke(TrapCall::yield_now()) }",
+        "call_form": "imported unqualified",
+        "lexical_only": true
+      },
+      {
+        "path": "crates/system-services/src/bin/process-manager.rs",
+        "line": 173,
+        "text": "match unsafe { invoke(sleep) }.and_then(|result| result.expect_empty()) {",
+        "call_form": "imported unqualified",
+        "lexical_only": true
+      },
+      {
+        "path": "crates/system-services/src/bin/process-manager.rs",
+        "line": 188,
+        "text": "unsafe { invoke(call) }.and_then(BootMonotonicInstant::from_call_success)",
+        "call_form": "imported unqualified",
+        "lexical_only": true
+      },
+      {
+        "path": "crates/system-services/src/bin/process-manager.rs",
+        "line": 204,
+        "text": "let _ = unsafe { invoke(call) };",
+        "call_form": "imported unqualified",
+        "lexical_only": true
+      },
+      {
+        "path": "crates/system-services/src/bin/process-manager.rs",
+        "line": 212,
+        "text": "let _ = unsafe { invoke(call) };",
+        "call_form": "imported unqualified",
+        "lexical_only": true
+      },
+      {
+        "path": "crates/system-services/src/bin/process-manager.rs",
+        "line": 247,
+        "text": "pub(super) unsafe fn invoke(call: TrapCall) -> Result<KernelCallSuccess, KernelCallError> {",
+        "call_form": "imported unqualified",
+        "lexical_only": true
+      },
+      {
+        "path": "crates/system-services/src/bin/process-manager.rs",
+        "line": 630,
+        "text": ".find(\"invoke(TrapCall::yield_now())\")",
+        "call_form": "imported unqualified",
+        "lexical_only": true
+      },
+      {
+        "path": "crates/system-services/src/credential_runtime.rs",
+        "line": 56,
+        "text": "unsafe { runtime_native::trap::invoke(call) }",
+        "call_form": "qualified",
+        "lexical_only": true
+      },
+      {
+        "path": "crates/system-services/src/credential_runtime.rs",
+        "line": 161,
+        "text": "runtime_native::trap::invoke(call)",
+        "call_form": "qualified",
+        "lexical_only": true
+      },
+      {
+        "path": "crates/system-services/src/identity_raw.rs",
+        "line": 43,
+        "text": "runtime_native::trap::invoke(call)",
+        "call_form": "qualified",
+        "lexical_only": true
+      },
+      {
+        "path": "crates/system-services/src/identity_runtime.rs",
+        "line": 29,
+        "text": "unsafe { runtime_native::trap::invoke(call) }",
+        "call_form": "qualified",
+        "lexical_only": true
+      },
+      {
+        "path": "crates/system-services/src/identity_runtime.rs",
+        "line": 111,
+        "text": "unsafe { runtime_native::trap::invoke(call) }",
+        "call_form": "qualified",
+        "lexical_only": true
+      },
+      {
+        "path": "crates/system-services/src/package_raw.rs",
+        "line": 74,
+        "text": "runtime_native::trap::invoke(call)",
+        "call_form": "qualified",
+        "lexical_only": true
+      },
+      {
+        "path": "crates/system-services/src/package_raw.rs",
+        "line": 261,
+        "text": "runtime_native::trap::invoke(call)",
+        "call_form": "qualified",
+        "lexical_only": true
+      },
+      {
+        "path": "crates/system-services/src/package_runtime.rs",
+        "line": 44,
+        "text": "unsafe { runtime_native::trap::invoke(call) }",
+        "call_form": "qualified",
+        "lexical_only": true
+      },
+      {
+        "path": "crates/system-services/src/package_runtime.rs",
+        "line": 144,
+        "text": "runtime_native::trap::invoke(call)",
+        "call_form": "qualified",
+        "lexical_only": true
+      },
+      {
+        "path": "crates/system-services/src/package_runtime.rs",
+        "line": 194,
+        "text": "runtime_native::trap::invoke(call)",
+        "call_form": "qualified",
+        "lexical_only": true
+      },
+      {
+        "path": "crates/system-services/src/package_runtime.rs",
+        "line": 256,
+        "text": "runtime_native::trap::invoke(call)",
+        "call_form": "qualified",
+        "lexical_only": true
+      },
+      {
+        "path": "crates/system-services/src/package_runtime.rs",
+        "line": 309,
+        "text": "runtime_native::trap::invoke(call)",
+        "call_form": "qualified",
+        "lexical_only": true
+      },
+      {
+        "path": "crates/system-services/src/package_runtime.rs",
+        "line": 347,
+        "text": "runtime_native::trap::invoke(call)",
+        "call_form": "qualified",
+        "lexical_only": true
+      },
+      {
+        "path": "crates/system-services/src/package_runtime.rs",
+        "line": 411,
+        "text": "unsafe { runtime_native::trap::invoke(call) }",
+        "call_form": "qualified",
+        "lexical_only": true
+      }
+    ],
+    "direct_call_hit_count": 35,
+    "text_match_scope": "tracked runtime-native/system-services Rust blobs at baseline HEAD; lexical hits, not Rust resolution/soundness judgment"
+  },
+  "adapter_closure_hits": [],
+  "selected_caller_facts": {
+    "crates/runtime-native/src/trap.rs": {
+      "sha256": "7c9fec7bc715045120e7cf77f4cb662c10c66aac2f97264833c6496577163561",
+      "bytes": 168107,
+      "invoke_lines": [],
+      "fnmut_lines": [],
+      "closure_lines": [],
+      "frozen_file": "inputs/selected-baseline/crates/runtime-native/src/trap.rs"
+    },
+    "crates/runtime-native/src/memory.rs": {
+      "sha256": "55c9fd871140d0c66ee9437230f7b4eb31dd2739e06188037573e698a185718d",
+      "bytes": 21231,
+      "invoke_lines": [
+        {
+          "line": 183,
+          "text": "unsafe { crate::trap::invoke(call) }"
+        }
+      ],
+      "fnmut_lines": [
+        {
+          "line": 194,
+          "text": "execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,"
+        },
+        {
+          "line": 213,
+          "text": "execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,"
+        }
+      ],
+      "closure_lines": [
+        {
+          "line": 179,
+          "text": "self.poll_with(&mut |call| {"
+        }
+      ],
+      "frozen_file": "inputs/selected-baseline/crates/runtime-native/src/memory.rs"
+    },
+    "crates/runtime-native/src/heap.rs": {
+      "sha256": "a675a21c0468c86f6f35824ebcdab84a587324c8ba7ee01eedf6a713e5add9c4",
+      "bytes": 11600,
+      "invoke_lines": [
+        {
+          "line": 208,
+          "text": "crate::trap::invoke(call)"
+        }
+      ],
+      "fnmut_lines": [
+        {
+          "line": 218,
+          "text": "execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,"
+        }
+      ],
+      "closure_lines": [
+        {
+          "line": 206,
+          "text": "self.poll_with(&mut |call| {"
+        }
+      ],
+      "frozen_file": "inputs/selected-baseline/crates/runtime-native/src/heap.rs"
+    },
+    "crates/runtime-native/src/bin/contract-probe.rs": {
+      "sha256": "1cdaf6df32ce8a68606ad8b6729e2408ad8da89ba380d01367f2e018fee8ef14",
+      "bytes": 892,
+      "invoke_lines": [
+        {
+          "line": 20,
+          "text": "let _ = unsafe { runtime_native::trap::invoke(runtime_native::trap::TrapCall::yield_now()) };"
+        }
+      ],
+      "fnmut_lines": [],
+      "closure_lines": [],
+      "frozen_file": "inputs/selected-baseline/crates/runtime-native/src/bin/contract-probe.rs"
+    }
+  },
+  "scope": "Physical source/diff inventory only. No Rust soundness conclusion, Cargo/QEMU run, source/doc modification, or worktree-WIP scan.",
+  "local_fnmut_adapter_closures": [
+    {
+      "path": "crates/runtime-native/src/heap.rs",
+      "closure_start_line": 206,
+      "raw_invoke_line": 208,
+      "closure_end_line": 209,
+      "closure_text": "self.poll_with(&mut |call| {",
+      "invoke_text": "crate::trap::invoke(call)",
+      "evidence_kind": "lexical bounded closure window; identifies FnMut-shaped adapter, does not resolve type"
+    },
+    {
+      "path": "crates/runtime-native/src/memory.rs",
+      "closure_start_line": 179,
+      "raw_invoke_line": 183,
+      "closure_end_line": 184,
+      "closure_text": "self.poll_with(&mut |call| {",
+      "invoke_text": "unsafe { crate::trap::invoke(call) }",
+      "evidence_kind": "lexical bounded closure window; identifies FnMut-shaped adapter, does not resolve type"
+    },
+    {
+      "path": "crates/system-services/src/assembler_catalog.rs",
+      "closure_start_line": 60,
+      "raw_invoke_line": 63,
+      "closure_end_line": 64,
+      "closure_text": "&mut |call| {",
+      "invoke_text": "runtime_native::trap::invoke(call)",
+      "evidence_kind": "lexical bounded closure window; identifies FnMut-shaped adapter, does not resolve type"
+    },
+    {
+      "path": "crates/system-services/src/assembler_catalog.rs",
+      "closure_start_line": 136,
+      "raw_invoke_line": 139,
+      "closure_end_line": 140,
+      "closure_text": "&mut |call| {",
+      "invoke_text": "runtime_native::trap::invoke(call)",
+      "evidence_kind": "lexical bounded closure window; identifies FnMut-shaped adapter, does not resolve type"
+    },
+    {
+      "path": "crates/system-services/src/assembler_identity.rs",
+      "closure_start_line": 67,
+      "raw_invoke_line": 70,
+      "closure_end_line": 71,
+      "closure_text": "&mut |call| {",
+      "invoke_text": "runtime_native::trap::invoke(call)",
+      "evidence_kind": "lexical bounded closure window; identifies FnMut-shaped adapter, does not resolve type"
+    },
+    {
+      "path": "crates/system-services/src/assembler_prepare.rs",
+      "closure_start_line": 57,
+      "raw_invoke_line": 60,
+      "closure_end_line": 61,
+      "closure_text": "&mut |call| {",
+      "invoke_text": "runtime_native::trap::invoke(call)",
+      "evidence_kind": "lexical bounded closure window; identifies FnMut-shaped adapter, does not resolve type"
+    },
+    {
+      "path": "crates/system-services/src/assembler_raw.rs",
+      "closure_start_line": 58,
+      "raw_invoke_line": 61,
+      "closure_end_line": 62,
+      "closure_text": "&mut |call| {",
+      "invoke_text": "runtime_native::trap::invoke(call)",
+      "evidence_kind": "lexical bounded closure window; identifies FnMut-shaped adapter, does not resolve type"
+    },
+    {
+      "path": "crates/system-services/src/assembler_raw.rs",
+      "closure_start_line": 148,
+      "raw_invoke_line": 151,
+      "closure_end_line": 152,
+      "closure_text": "&mut |call| {",
+      "invoke_text": "runtime_native::trap::invoke(call)",
+      "evidence_kind": "lexical bounded closure window; identifies FnMut-shaped adapter, does not resolve type"
+    },
+    {
+      "path": "crates/system-services/src/assembler_runtime.rs",
+      "closure_start_line": 42,
+      "raw_invoke_line": 45,
+      "closure_end_line": 46,
+      "closure_text": "acquire_with(catalog_gva, identity_gva, raw_gva, &mut |call| {",
+      "invoke_text": "unsafe { runtime_native::trap::invoke(call) }",
+      "evidence_kind": "lexical bounded closure window; identifies FnMut-shaped adapter, does not resolve type"
+    },
+    {
+      "path": "crates/system-services/src/bin/assembler.rs",
+      "closure_start_line": 131,
+      "raw_invoke_line": 134,
+      "closure_end_line": 135,
+      "closure_text": "bootstrap_heap::allocate_zeroed_with(heap, MAX_BYTES, &mut |call| {",
+      "invoke_text": "invoke(call)",
+      "evidence_kind": "lexical bounded closure window; identifies FnMut-shaped adapter, does not resolve type"
+    },
+    {
+      "path": "crates/system-services/src/bin/assembler.rs",
+      "closure_start_line": 156,
+      "raw_invoke_line": 158,
+      "closure_end_line": 159,
+      "closure_text": "bootstrap_heap::finish_pending_with(heap, &mut |call| {",
+      "invoke_text": "invoke(call)",
+      "evidence_kind": "lexical bounded closure window; identifies FnMut-shaped adapter, does not resolve type"
+    },
+    {
+      "path": "crates/system-services/src/bin/assembler.rs",
+      "closure_start_line": 165,
+      "raw_invoke_line": 167,
+      "closure_end_line": 168,
+      "closure_text": "bootstrap_heap::finish_pending_with(heap, &mut |call| {",
+      "invoke_text": "invoke(call)",
+      "evidence_kind": "lexical bounded closure window; identifies FnMut-shaped adapter, does not resolve type"
+    },
+    {
+      "path": "crates/system-services/src/bin/package.rs",
+      "closure_start_line": 82,
+      "raw_invoke_line": 85,
+      "closure_end_line": 86,
+      "closure_text": "bootstrap_heap::allocate_zeroed_reporting(heap, length, &mut |call| {",
+      "invoke_text": "invoke(call)",
+      "evidence_kind": "lexical bounded closure window; identifies FnMut-shaped adapter, does not resolve type"
+    },
+    {
+      "path": "crates/system-services/src/bin/package.rs",
+      "closure_start_line": 98,
+      "raw_invoke_line": 101,
+      "closure_end_line": 102,
+      "closure_text": "bootstrap_heap::allocate_layout_reporting(heap, layout, &mut |call| {",
+      "invoke_text": "invoke(call)",
+      "evidence_kind": "lexical bounded closure window; identifies FnMut-shaped adapter, does not resolve type"
+    },
+    {
+      "path": "crates/system-services/src/credential_runtime.rs",
+      "closure_start_line": 53,
+      "raw_invoke_line": 56,
+      "closure_end_line": 57,
+      "closure_text": "acquire_with(raw_gva, identity_gva, &mut |call| {",
+      "invoke_text": "unsafe { runtime_native::trap::invoke(call) }",
+      "evidence_kind": "lexical bounded closure window; identifies FnMut-shaped adapter, does not resolve type"
+    },
+    {
+      "path": "crates/system-services/src/credential_runtime.rs",
+      "closure_start_line": 158,
+      "raw_invoke_line": 161,
+      "closure_end_line": 162,
+      "closure_text": "&mut |call| {",
+      "invoke_text": "runtime_native::trap::invoke(call)",
+      "evidence_kind": "lexical bounded closure window; identifies FnMut-shaped adapter, does not resolve type"
+    },
+    {
+      "path": "crates/system-services/src/identity_raw.rs",
+      "closure_start_line": 40,
+      "raw_invoke_line": 43,
+      "closure_end_line": 44,
+      "closure_text": "recover_with(history, buffer, owner_page, &mut |call| {",
+      "invoke_text": "runtime_native::trap::invoke(call)",
+      "evidence_kind": "lexical bounded closure window; identifies FnMut-shaped adapter, does not resolve type"
+    },
+    {
+      "path": "crates/system-services/src/identity_runtime.rs",
+      "closure_start_line": 26,
+      "raw_invoke_line": 29,
+      "closure_end_line": 30,
+      "closure_text": "acquire_with(expected_gva, &mut |call| {",
+      "invoke_text": "unsafe { runtime_native::trap::invoke(call) }",
+      "evidence_kind": "lexical bounded closure window; identifies FnMut-shaped adapter, does not resolve type"
+    },
+    {
+      "path": "crates/system-services/src/identity_runtime.rs",
+      "closure_start_line": 108,
+      "raw_invoke_line": 111,
+      "closure_end_line": 112,
+      "closure_text": "receive_with(policy, history, &mut |call| {",
+      "invoke_text": "unsafe { runtime_native::trap::invoke(call) }",
+      "evidence_kind": "lexical bounded closure window; identifies FnMut-shaped adapter, does not resolve type"
+    },
+    {
+      "path": "crates/system-services/src/package_raw.rs",
+      "closure_start_line": 71,
+      "raw_invoke_line": 74,
+      "closure_end_line": 75,
+      "closure_text": "&mut |call| {",
+      "invoke_text": "runtime_native::trap::invoke(call)",
+      "evidence_kind": "lexical bounded closure window; identifies FnMut-shaped adapter, does not resolve type"
+    },
+    {
+      "path": "crates/system-services/src/package_raw.rs",
+      "closure_start_line": 258,
+      "raw_invoke_line": 261,
+      "closure_end_line": 262,
+      "closure_text": "&mut |call| {",
+      "invoke_text": "runtime_native::trap::invoke(call)",
+      "evidence_kind": "lexical bounded closure window; identifies FnMut-shaped adapter, does not resolve type"
+    },
+    {
+      "path": "crates/system-services/src/package_runtime.rs",
+      "closure_start_line": 41,
+      "raw_invoke_line": 44,
+      "closure_end_line": 45,
+      "closure_text": "acquire_with(expected_gva, &mut |call| {",
+      "invoke_text": "unsafe { runtime_native::trap::invoke(call) }",
+      "evidence_kind": "lexical bounded closure window; identifies FnMut-shaped adapter, does not resolve type"
+    },
+    {
+      "path": "crates/system-services/src/package_runtime.rs",
+      "closure_start_line": 141,
+      "raw_invoke_line": 144,
+      "closure_end_line": 145,
+      "closure_text": "&mut |call| {",
+      "invoke_text": "runtime_native::trap::invoke(call)",
+      "evidence_kind": "lexical bounded closure window; identifies FnMut-shaped adapter, does not resolve type"
+    },
+    {
+      "path": "crates/system-services/src/package_runtime.rs",
+      "closure_start_line": 191,
+      "raw_invoke_line": 194,
+      "closure_end_line": 195,
+      "closure_text": "&mut |call| {",
+      "invoke_text": "runtime_native::trap::invoke(call)",
+      "evidence_kind": "lexical bounded closure window; identifies FnMut-shaped adapter, does not resolve type"
+    },
+    {
+      "path": "crates/system-services/src/package_runtime.rs",
+      "closure_start_line": 253,
+      "raw_invoke_line": 256,
+      "closure_end_line": 257,
+      "closure_text": "&mut |call| {",
+      "invoke_text": "runtime_native::trap::invoke(call)",
+      "evidence_kind": "lexical bounded closure window; identifies FnMut-shaped adapter, does not resolve type"
+    },
+    {
+      "path": "crates/system-services/src/package_runtime.rs",
+      "closure_start_line": 306,
+      "raw_invoke_line": 309,
+      "closure_end_line": 310,
+      "closure_text": "&mut |call| {",
+      "invoke_text": "runtime_native::trap::invoke(call)",
+      "evidence_kind": "lexical bounded closure window; identifies FnMut-shaped adapter, does not resolve type"
+    },
+    {
+      "path": "crates/system-services/src/package_runtime.rs",
+      "closure_start_line": 344,
+      "raw_invoke_line": 347,
+      "closure_end_line": 348,
+      "closure_text": "&mut |call| {",
+      "invoke_text": "runtime_native::trap::invoke(call)",
+      "evidence_kind": "lexical bounded closure window; identifies FnMut-shaped adapter, does not resolve type"
+    },
+    {
+      "path": "crates/system-services/src/package_runtime.rs",
+      "closure_start_line": 408,
+      "raw_invoke_line": 411,
+      "closure_end_line": 412,
+      "closure_text": "receive_with(policy, catalog, &mut |call| {",
+      "invoke_text": "unsafe { runtime_native::trap::invoke(call) }",
+      "evidence_kind": "lexical bounded closure window; identifies FnMut-shaped adapter, does not resolve type"
+    }
+  ],
+  "local_fnmut_adapter_count": 28
+}

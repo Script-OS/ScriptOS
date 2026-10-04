@@ -1,0 +1,11 @@
+{
+  "returncode": 1,
+  "started_utc": null,
+  "observed_utc": "2026-10-04T20:45:51.998296+00:00",
+  "source": "tool transcript",
+  "failed_assertion": "Expected 4 owned Markdown local links; actual 3. All three had been checked present.",
+  "strict_native_returncode": 0,
+  "strict_poc_returncode": 0,
+  "product_tests_rerun": false,
+  "repair": "Use observed 3 links and save their exact paths."
+}

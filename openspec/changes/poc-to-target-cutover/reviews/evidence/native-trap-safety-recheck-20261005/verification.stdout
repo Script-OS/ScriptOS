@@ -1,0 +1,1 @@
+{"compile_only_fixtures": 4, "fixture_execution": false, "full_formal_gate": false, "historic_host54": 54, "host_executions": 302, "inventory_records": 64, "profile_generation": false, "qemu": false, "real_elf_count": 12, "repository_inputs": 571, "signing": false, "unique_host_identities": 287, "unique_revision_paths": 60, "verified_members": 728}
