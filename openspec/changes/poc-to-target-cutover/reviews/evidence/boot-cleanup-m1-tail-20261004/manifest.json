@@ -1,0 +1,48 @@
+{
+  "utc": "2026-10-04T04:38:26.239714+00:00",
+  "baseline_head": "4d202aa822d825efe42218fd0497824cf9c619b7",
+  "scope_items": 25,
+  "input_group_counts": [
+    364,
+    6,
+    5
+  ],
+  "groups_are_distinct_captures_not_added_as_unique_count": true,
+  "original_tests": 20,
+  "strict_commands": 6,
+  "qemu_runs": 0,
+  "owned_cache_bytes_removed": 128913119,
+  "members": [
+    {
+      "path": "checks.zip",
+      "bytes": 83922,
+      "sha256": "bc13c0e0b3229a10dfadb2be630320524d050d6f6f72e09463845bec631fc6f2"
+    },
+    {
+      "path": "inputs.zip",
+      "bytes": 3197167,
+      "sha256": "d3d38b973608612dd667f6424884f737e4891cdf612709c44ea2c10e1a4c8e14"
+    },
+    {
+      "path": "late-fs-inputs.zip",
+      "bytes": 24028,
+      "sha256": "9e136a86b0bea6a8161519653c85088fa95fc24b9094780602c60b5977884309"
+    },
+    {
+      "path": "publication.json",
+      "bytes": 3358,
+      "sha256": "7662c4efcd85a38625596ad3028086f2f0447e75857d6675e7610d4c44ffc836"
+    },
+    {
+      "path": "supplement-inputs.zip",
+      "bytes": 57388,
+      "sha256": "ca3e8f6c5ee70e9cf0473cda63ff8926b555253c0ce50c25b28ff4b3df71060d"
+    },
+    {
+      "path": "verify.py",
+      "bytes": 5417,
+      "sha256": "1473fcc8338fd7492e355787673555c86b7961a46fdf4a3cf39b0fb7efe4328a"
+    }
+  ],
+  "member_count": 6
+}

@@ -61,6 +61,8 @@
 
 ## 2. 任务状态和证据等级
 
+**当前独立复审（2026-10-04，Boot cleanup / M1收尾）**：按task/spec核对25项，见[报告](reviews/20261004-boot-cleanup-m1-tail.md)。9fb内容前正式cleanup修复经20项原host tests、6条strict复验；H/I/J/K十三片仍设计交接，无整机fork/关机/资源矩阵/生产切换证据。未确认新缺陷，未改实现或原任务勾选；整体OS审计继续。
+
 **当前独立复审（2026-10-04，lore分支根恢复）**：按root/rollback合同核对12项，见[报告](reviews/20261004-lore-branch-root.md)。d18的main/s1重建选择缺陷沿既有项目由c27修正；锁定原依赖版本的host恢复、继续写入及三处读失败观察通过，guest IPC/durable/多客户端不代签。6条strict通过，整体OS审计继续。
 
 **当前独立审计（2026-10-04，M1登录/app-deps主链）**：按A/B/BP/C/D/E/F/G的33个实施切片核对合同、当前consumer和提交边界，见[逐项报告](reviews/20261004-m1-login-app-chain.md)。C4历史启动不代签当前工作树，C5设计勾选不表示runtime完成；主链缺口沿原change实施，本轮无新finding/proposal。9条严格OpenSpec验证RC0，0编译/原Rust测试/QEMU；整体OS审计继续。

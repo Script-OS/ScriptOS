@@ -42,7 +42,7 @@ OpenSpec 工作流：`proposal.md`（why/what）→ `design.md`（how）→ `tas
 | [`legacy-workspace-restart-contract-reconciliation/`](legacy-workspace-restart-contract-reconciliation/proposal.md) | restart的first-fit说明与实际接口一致 | PROPOSED；限定审计立项，未改OS实现，不代签正式create/focus或M1。 |
 | [`network-rx-completion-integrity/`](network-rx-completion-integrity/proposal.md) | 网络 RX 完成记录的范围与身份完整性 | 已实施（2e650400）；host/RV64证据见原change；非guest或NET-1验收。 |
 | [`network-tx-completion-custody/`](network-tx-completion-custody/proposal.md) | 网络 TX 超时后的完成关联与 DMA 保留 | PROPOSED；限定P2已审计，未改OS实现，NET-1仍M1后置。 |
-| [`network-virtqueue-publication-integrity/`](network-virtqueue-publication-integrity/proposal.md) | 网络 virtqueue 的发布、观察与通知顺序 | PROPOSED；限定P2已审计，未改OS实现，NET-1仍M1后置。 |
+| [`network-virtqueue-publication-integrity/`](network-virtqueue-publication-integrity/proposal.md) | 网络 virtqueue 的发布、观察与通知顺序 | 已实施（4d202aa8）；host/RV64/fence收据见原change，本轮未重跑；非guest或NET-1验收。 |
 | [`legacy-net-dma-state-retention/`](legacy-net-dma-state-retention/proposal.md) | 旧网络服务初始化保留启动 DMA 地址 | PROPOSED；限定P2已审计，未改OS实现，NET-1仍M1后置。 |
 | [`network-roundtrip-metric-correlation/`](network-roundtrip-metric-correlation/proposal.md) | 网络往返时延指标使用真实帧关联 | PROPOSED；限定P2已审计，未改OS实现，NET-1仍M1后置。 |
 | [`ramfs-live-inode-retention/`](ramfs-live-inode-retention/proposal.md) | RamFS unlink后live inode内容/身份保留与最后close回收 | PROPOSED；旧引用读写replacement已复现，未改OS实现；FAT adapter归C5 E2。 |
@@ -64,7 +64,7 @@ OpenSpec 工作流：`proposal.md`（why/what）→ `design.md`（how）→ `tas
 | [`credential-recovery-contract-reconciliation/`](credential-recovery-contract-reconciliation/proposal.md) | Credential Ready、调用窗口与当前恢复接线同步 | PROPOSED；限定三份文档，保留秘密生命周期与C5认证门。 |
 | [`package-catalog-contract-reconciliation/`](package-catalog-contract-reconciliation/proposal.md) | Package/assembler Ready、catalog Buffer预算与当前C4证据同步 | PROPOSED；限定合同/当前状态段，用户Promote与C5执行门不变。 |
 | [`boot-slot-negative-corpus-completion/`](boot-slot-negative-corpus-completion/proposal.md) | Boot slot key/signature 与 header/range 专项负例补全 | PROPOSED；限定现有测试模块，未确认认证绕过，尚未新增测试或改实现。 |
-| [`boot-precontent-backing-cleanup/`](boot-precontent-backing-cleanup/proposal.md) | Boot Materializing 页经正式 cleanup 入口关闭 BackingLive | PROPOSED；两项隔离 host 观察已复验，尚未修复，正常 C4 与 C5 门不变。 |
+| [`boot-precontent-backing-cleanup/`](boot-precontent-backing-cleanup/proposal.md) | Boot Materializing 页经正式 cleanup 入口关闭 BackingLive | 已实施（9fbdf63d）；本轮20项原host复验、6条strict通过；非guest或完整M1验收。 |
 | [`boot-memory-import-profile-contract/`](boot-memory-import-profile-contract/proposal.md) | MM import 当前 C3/C4格式、domain与容量契约对账 | PROPOSED；限定正文副本，C4 exact codec/profile host 已复验，未改格式/预算或实施同步。 |
 | [`mm-import-window-retirement-contract/`](mm-import-window-retirement-contract/proposal.md) | 全窗PTE close、逐页recycle与最终Ready提交点对账 | PROPOSED；规范全批推进与实现逐页进度冲突，未改正文/运行语义或C5 apply。 |
 | [`start-permit-terminal-observation-lifetime/`](start-permit-terminal-observation-lifetime/proposal.md) | StartPermit终态观察与target finalization的关闭寿命 | PROPOSED；14项审计、9项既有host tests及1项typed D90错误现状观察已保全，未实施。 |
@@ -122,6 +122,8 @@ C4 审计修复子 change 已完成，保留现路径及证据引用；当前[�
 **独立审计（2026-10-04，M1登录/app-deps主链）**：[逐项报告](poc-to-target-cutover/reviews/20261004-m1-login-app-chain.md)核对A/B/BP/C/D/E/F/G共33片；C5设计交接与runtime分开，现有主链缺口仍由原change承接，未确认新独立缺陷。9条严格OpenSpec验证RC0，未编译或跑QEMU，不能代签当前登录、shell、普通应用或`/app`/`/deps`运行。
 
 **独立复审（2026-10-04，lore分支根恢复）**：[报告](poc-to-target-cutover/reviews/20261004-lore-branch-root.md)确认d18的非main重建串树P2，归已有rollback项目；c27修正库经锁定原依赖版本的host复验。12项接缝核对、6条strict通过；无原Rust测试或guest，本轮不代签正式VFS及登录/app-deps。表中五项已提交修复的早期PROPOSED导航已按限定实施收据更正。
+
+**独立复审（2026-10-04，Boot cleanup / M1收尾）**：[报告](poc-to-target-cutover/reviews/20261004-boot-cleanup-m1-tail.md)核对Boot修复12项和H/I/J/K的13片；20项原host tests与6条strict通过，无QEMU。本轮无新finding，不改实现/原tasks；内容前回收修复与完整fork/关机/资源矩阵/生产切换仍待runtime出口分开。网络修复导航按原实施收据更新。
 
 ## 为什么 plan.md 是一个 umbrella change 而不是按 P0–P8 拆成九个
 
