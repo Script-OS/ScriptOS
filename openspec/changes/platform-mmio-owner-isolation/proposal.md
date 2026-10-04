@@ -4,9 +4,9 @@
 
 审计 I16/I18 确认 P2：page-isolation 只比较 enabled UART/virtio 的向外取整页与其他节点的 MMIO ranges，没有比较 RAM/reserved/security owner。D121 要求 rounded 页不与另一 resource/security owner 相交。
 
-真实 parser 接受位于第二 RAM range 内的 UART，也接受 exact UART bytes 与 RAM 分离但 rounded page 相交的输入。按 frames::init 及原 alloc/context 五项 legacy reservations 做 exact value projection 后，真实未修改 FrameLedger 仍可分配 a0000000 frame，与 UART a0001000..a0001100 相交并可归还。另一个 MMIO owner 同页的既有拒绝对照有效。
+审计确认真实 parser 曾接受设备页覆盖 RAM/reserved owner，FrameLedger 本身只消费 RAM 和保留区，不识别 MMIO。修复后 parser 在发布 inventory 前结构化拒绝这些 rounded-page owner 冲突。
 
-证据见[逐项审计](../poc-to-target-cutover/reviews/20261003-platform-inventory.md)与其冻结输入/原始观察。此项 **PROPOSED，未实施**。
+原问题证据见[逐项审计](../poc-to-target-cutover/reviews/20261003-platform-inventory.md)及其冻结输入/原始观察。实现与验证边界见[验证记录](evidence/results.md)。此项已实施并验证。
 
 ## What Changes
 

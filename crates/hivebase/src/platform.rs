@@ -806,9 +806,10 @@ impl PlatformInventory {
             }
         }
 
-        // Device mappings are page-granular.  A narrow DTB window may be rounded out only when
-        // the containing page is exclusively owned by the same resource node; otherwise a grant
-        // would silently expose another device's registers.
+        // Device mappings are page-granular. A narrow DTB window may be rounded out only when
+        // every byte in the resulting pages belongs exclusively to that device. RAM and
+        // firmware/DTB reservations feed the frame ledger, so admitting either here would let
+        // the same physical page become both driver MMIO and allocatable memory.
         for device in self.nodes().iter().filter(|node| {
             node.enabled
                 && matches!(
@@ -826,7 +827,14 @@ impl PlatformInventory {
                     .ok_or(InventoryError::AddressOverflow)?
                     & !0xfff;
                 for other in ram.iter().filter(|range| {
-                    range.enabled && range.kind == RangeKind::Mmio && range.node != device.id
+                    range.enabled
+                        && match range.kind {
+                            RangeKind::Ram
+                            | RangeKind::ReservedRam
+                            | RangeKind::FirmwareReservation => true,
+                            RangeKind::Mmio => range.node != device.id,
+                            RangeKind::Empty => false,
+                        }
                 }) {
                     if page_start < other.end()? && other.base < page_end {
                         return Err(InventoryError::MmioIsolationConflict);
@@ -2519,6 +2527,69 @@ mod tests {
         builder.finish()
     }
 
+    fn mmio_owner_fixture(
+        compatible: &str,
+        base: u64,
+        bytes: u64,
+        ram_ranges: &[(u64, u64)],
+        memreserve: Option<(u64, u64)>,
+        reserved_node: Option<(u64, u64)>,
+    ) -> Vec<u8> {
+        let mut builder = DtbBuilder::new();
+        if let Some((base, bytes)) = memreserve {
+            builder.reserve(base, bytes);
+        }
+        begin_root(&mut builder);
+        let mut ram_cells = Vec::with_capacity(ram_ranges.len() * 4);
+        for (ram_base, ram_bytes) in ram_ranges {
+            ram_cells.extend_from_slice(&[
+                (ram_base >> 32) as u32,
+                *ram_base as u32,
+                (ram_bytes >> 32) as u32,
+                *ram_bytes as u32,
+            ]);
+        }
+        add_memory(&mut builder, &ram_cells);
+        add_cpus(&mut builder, &[(0, None, 1)]);
+        if let Some((reserved_base, reserved_bytes)) = reserved_node {
+            builder.begin("reserved-memory");
+            builder.prop_cells("#address-cells", &[2]);
+            builder.prop_cells("#size-cells", &[2]);
+            builder.prop("ranges", &[]);
+            builder.begin(&std::format!("firmware@{reserved_base:x}"));
+            builder.prop_cells(
+                "reg",
+                &[
+                    (reserved_base >> 32) as u32,
+                    reserved_base as u32,
+                    (reserved_bytes >> 32) as u32,
+                    reserved_bytes as u32,
+                ],
+            );
+            builder.end();
+            builder.end();
+        }
+        builder.begin("soc");
+        builder.prop_cells("#address-cells", &[2]);
+        builder.prop_cells("#size-cells", &[2]);
+        builder.prop("ranges", &[]);
+        builder.begin(&std::format!("device@{base:x}"));
+        builder.prop_compat(&[compatible]);
+        builder.prop_cells(
+            "reg",
+            &[
+                (base >> 32) as u32,
+                base as u32,
+                (bytes >> 32) as u32,
+                bytes as u32,
+            ],
+        );
+        builder.end();
+        builder.end();
+        builder.end();
+        builder.finish()
+    }
+
     fn append_structure_bytes(blob: &mut Vec<u8>, bytes: &[u8]) {
         let structure_start = read_be32(blob, 8).unwrap() as usize;
         let structure_bytes = read_be32(blob, 36).unwrap() as usize;
@@ -2958,6 +3029,151 @@ mod tests {
         shared_page.end();
         assert_eq!(
             parse_dtb(&shared_page.finish()),
+            Err(InventoryError::MmioIsolationConflict)
+        );
+    }
+
+    #[test]
+    fn rounded_device_pages_are_exclusive_of_ram_and_reserved_owners() {
+        for compatible in ["ns16550a", "virtio,mmio"] {
+            for (base, bytes) in [(0x8100_1000, 0x100), (0x8100_0f80, 0x100)] {
+                assert_eq!(
+                    parse_dtb(&mmio_owner_fixture(
+                        compatible,
+                        base,
+                        bytes,
+                        &[(0x8000_0000, 0x1000_0000)],
+                        None,
+                        None,
+                    )),
+                    Err(InventoryError::MmioIsolationConflict),
+                    "{compatible} {base:#x}+{bytes:#x} overlaps enabled RAM"
+                );
+            }
+            assert_eq!(
+                parse_dtb(&mmio_owner_fixture(
+                    compatible,
+                    0x8100_2000,
+                    0x80,
+                    &[(0x8000_0000, 0x1000_0000)],
+                    Some((0x8100_2080, 0x80)),
+                    None,
+                )),
+                Err(InventoryError::MmioIsolationConflict),
+                "{compatible} rounded page overlaps a firmware reservation"
+            );
+            assert_eq!(
+                parse_dtb(&mmio_owner_fixture(
+                    compatible,
+                    0x8100_2000,
+                    0x80,
+                    &[(0x8000_0000, 0x1000_0000)],
+                    None,
+                    Some((0x8100_2080, 0x80)),
+                )),
+                Err(InventoryError::MmioIsolationConflict),
+                "{compatible} rounded page overlaps reserved-memory"
+            );
+            assert!(parse_dtb(&mmio_owner_fixture(
+                compatible,
+                0x1000_0000,
+                0x100,
+                &[(0x8000_0000, 0x1000_0000)],
+                None,
+                None,
+            ))
+            .is_ok());
+        }
+
+        for compatible in ["ns16550a", "virtio,mmio"] {
+            assert_eq!(
+                parse_dtb(&mmio_owner_fixture(
+                    compatible,
+                    0x8100_0f80,
+                    0x80,
+                    &[(0x8000_0000, 0x0100_0f00)],
+                    None,
+                    None,
+                )),
+                Err(InventoryError::MmioIsolationConflict),
+                "{compatible} exact bytes are disjoint but their page overlaps RAM"
+            );
+        }
+        assert_eq!(
+            parse_dtb(&mmio_owner_fixture(
+                "ns16550a",
+                u64::MAX - 0x100,
+                1,
+                &[(0x8000_0000, 0x1000_0000)],
+                None,
+                None,
+            )),
+            Err(InventoryError::AddressOverflow)
+        );
+
+        // This uses two RAM ranges plus the five current legacy reservations from frames::init.
+        // Without parser admission, the source-owned FrameLedger can allocate the high range,
+        // including any device window placed there.
+        let mut ledger = crate::frame_ledger::FrameLedger::build(
+            &[
+                crate::frame_ledger::Interval {
+                    start: 0x8000_0000,
+                    end: 0x9000_0000,
+                },
+                crate::frame_ledger::Interval {
+                    start: 0xa000_0000,
+                    end: 0xa800_0000,
+                },
+            ],
+            &[
+                crate::frame_ledger::Reservation {
+                    range: crate::frame_ledger::Interval {
+                        start: 0x8000_0000,
+                        end: 0x8400_0000,
+                    },
+                    reason: crate::frame_ledger::RES_LEGACY_BOOT_DOMAIN,
+                },
+                crate::frame_ledger::Reservation {
+                    range: crate::frame_ledger::Interval {
+                        start: 0x8500_0000,
+                        end: 0x8700_0000,
+                    },
+                    reason: crate::frame_ledger::RES_LEGACY_IMAGE,
+                },
+                crate::frame_ledger::Reservation {
+                    range: crate::frame_ledger::Interval {
+                        start: 0x8700_0000,
+                        end: 0x8900_0000,
+                    },
+                    reason: crate::frame_ledger::RES_LEGACY_IMAGE,
+                },
+                crate::frame_ledger::Reservation {
+                    range: crate::frame_ledger::Interval {
+                        start: 0x8900_0000,
+                        end: 0x8e20_0000,
+                    },
+                    reason: crate::frame_ledger::RES_LEGACY_IMAGE,
+                },
+                crate::frame_ledger::Reservation {
+                    range: crate::frame_ledger::Interval {
+                        start: 0x8fe0_0000,
+                        end: 0x9000_0000,
+                    },
+                    reason: crate::frame_ledger::RES_LEGACY_HIGH_GUARD,
+                },
+            ],
+        )
+        .unwrap();
+        assert_eq!(ledger.allocate_at_or_above(0xa000_0000), Some(0xa000_0000));
+        assert_eq!(
+            parse_dtb(&mmio_owner_fixture(
+                "ns16550a",
+                0xa000_1000,
+                0x80,
+                &[(0x8000_0000, 0x1000_0000), (0xa000_0000, 0x0800_0000)],
+                None,
+                None,
+            )),
             Err(InventoryError::MmioIsolationConflict)
         );
     }
