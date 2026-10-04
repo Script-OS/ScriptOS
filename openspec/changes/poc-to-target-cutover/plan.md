@@ -61,6 +61,8 @@
 
 ## 2. 任务状态和证据等级
 
+**当前独立审计（2026-10-04，纯布局机制）**：[报告与证据](reviews/20261004-layout-core.md)补查18项layout-core及boot/MM静态消费边界。9项唯一原tests一次通过，23条纯数值原库观察另计；716项冻结输入执行前后保持。未确认新缺陷，不增加权威实体或修复项目，不改实现、任务勾选，也不代签启动后登录/shell/普通应用及/app/deps。
+
 **当前独立审计（2026-10-04，保留legacy块驱动）**：补查20项FS-BLK/D124条款。[报告与证据](reviews/20261004-legacy-block.md)保全4项唯一原tests一次通过、两份metadata consumer、10条owned-memory观察及冻结原库RV64汇编。确认safe地址、完成关联、屏障顺序及失败后状态四组P2，按D124归已有C6 J3/C7 K1候选退役输入；不是已完成删除manifest，不新增旧驱动升级/兼容层。729个输入执行前后保持，后续共享源码变化另记；未改OS实现、C5/C6/C7任务勾选或验收登录/shell/普通/app/deps。
 
 **当前独立审计（2026-10-04，fs全局状态）**：在原VFS审计后补查16项FS-VFS/FS-RAM所有权条款。[报告与证据](reviews/20261004-filesystem-state.md)确认公开safe global/registry未表达线程和借用owner，统一立[实例状态修正](../filesystem-instance-state-ownership/proposal.md)，PROPOSED、4项任务未实施。15项唯一原串行tests一次通过，3份metadata接受与1份预期拒绝均未执行函数；727个输入、34项并行设计和19个实际本地编译路径已核对。优先删除未消费注册支架并使用原RamFs实例，不新增registry/authority；未改OS实现、原tasks或C5 apply，不代签guest/普通登录、shell及/app/deps。

@@ -1,0 +1,2822 @@
+{
+  "inventory_scope": "deterministic physical inventory; no defect, completeness, or priority judgment",
+  "start_head": "f70530e1f169cec9f15366f0224f412553011a2f",
+  "end_head": "f70530e1f169cec9f15366f0224f412553011a2f",
+  "tracked_source_readme_cargo_files": {
+    "crates/layout-core/Cargo.toml": {
+      "path": "crates/layout-core/Cargo.toml",
+      "bytes": 313,
+      "sha256": "668ccddc4861a7cdcd10410ddb4b70b881f9bfa2cbcff2e075e732632e6fc360"
+    },
+    "crates/layout-core/src/lib.rs": {
+      "path": "crates/layout-core/src/lib.rs",
+      "bytes": 25726,
+      "sha256": "d44baff9be551542300319fdcb3d7acdd956283a23a16089027c5234d1ebdf33"
+    },
+    "crates/mem/Cargo.toml": {
+      "path": "crates/mem/Cargo.toml",
+      "bytes": 192,
+      "sha256": "7d44afca3c95adf5648e75440c72e47baf57011b03222a017928bb88400f33f4"
+    },
+    "crates/mem/README.md": {
+      "path": "crates/mem/README.md",
+      "bytes": 6886,
+      "sha256": "aecf2ad6d53a21c724162fdde42ad332b07d12b9c0639d8a78404391f3214930"
+    },
+    "crates/mem/src/backing_tests.rs": {
+      "path": "crates/mem/src/backing_tests.rs",
+      "bytes": 9074,
+      "sha256": "c3178a707782a96b24e703ae3a8e2d838944f5d8743ccd88de592c2d57d15101"
+    },
+    "crates/mem/src/lib.rs": {
+      "path": "crates/mem/src/lib.rs",
+      "bytes": 32072,
+      "sha256": "05f85d5a23f8d9b874ca37567f628ea185d800ea2f79b86464de4f7becbe2908"
+    },
+    "crates/mem/src/page.rs": {
+      "path": "crates/mem/src/page.rs",
+      "bytes": 8650,
+      "sha256": "6c79fc0eddced326daaefdc858f3cebd233e6c15a92d73f227f3e25b40f52813"
+    },
+    "crates/mem/tests/heap_baseline.rs": {
+      "path": "crates/mem/tests/heap_baseline.rs",
+      "bytes": 8077,
+      "sha256": "22fb3028bb8034303ac37e546d5ddbc9af8ef6aa0e21c064cbe7b8e89c4020a4"
+    },
+    "crates/mem/tests/heap_corruption.rs": {
+      "path": "crates/mem/tests/heap_corruption.rs",
+      "bytes": 5519,
+      "sha256": "1d26e20154761a0df23aa3f7ea668020081b67b9602182db2296bb9b8982403a"
+    },
+    "crates/mem/tests/heap_tests.rs": {
+      "path": "crates/mem/tests/heap_tests.rs",
+      "bytes": 11342,
+      "sha256": "6b0acc954bf1fde12893b57d47477477e5b42f77cb2060afc8f4ccb8cd59c547"
+    },
+    "crates/mem/tests/support/mod.rs": {
+      "path": "crates/mem/tests/support/mod.rs",
+      "bytes": 645,
+      "sha256": "306423c37e9f0b8b132f032a5927cfc1b7f8fcfc0e2f6c1b0a0e5cf0d077b498"
+    },
+    "crates/security/Cargo.toml": {
+      "path": "crates/security/Cargo.toml",
+      "bytes": 63,
+      "sha256": "d840aef6f82fb40795ebddfffdaf95e20f35bdd1d94d0f7f92ae82c73cb4cc50"
+    },
+    "crates/security/src/lib.rs": {
+      "path": "crates/security/src/lib.rs",
+      "bytes": 12288,
+      "sha256": "d2b856c5092bb009ff64996356ed233d62d799a2ec4eff58f4d603f28a9e6c38"
+    }
+  },
+  "crates": [
+    {
+      "name": "mem",
+      "cargo_manifest": "crates/mem/Cargo.toml",
+      "manifest_text": "[package]\nname = \"mem\"\nversion = \"0.1.0\"\nedition = \"2021\"\ndescription = \"ScriptOS D122 page-local Native allocator core: no_std, out-of-band metadata, no OS backing authority\"\n\n[dependencies]\n",
+      "files": [
+        {
+          "path": "crates/mem/Cargo.toml",
+          "bytes": 192,
+          "sha256": "7d44afca3c95adf5648e75440c72e47baf57011b03222a017928bb88400f33f4"
+        },
+        {
+          "path": "crates/mem/README.md",
+          "bytes": 6886,
+          "sha256": "aecf2ad6d53a21c724162fdde42ad332b07d12b9c0639d8a78404391f3214930"
+        },
+        {
+          "path": "crates/mem/src/backing_tests.rs",
+          "bytes": 9074,
+          "sha256": "c3178a707782a96b24e703ae3a8e2d838944f5d8743ccd88de592c2d57d15101"
+        },
+        {
+          "path": "crates/mem/src/lib.rs",
+          "bytes": 32072,
+          "sha256": "05f85d5a23f8d9b874ca37567f628ea185d800ea2f79b86464de4f7becbe2908"
+        },
+        {
+          "path": "crates/mem/src/page.rs",
+          "bytes": 8650,
+          "sha256": "6c79fc0eddced326daaefdc858f3cebd233e6c15a92d73f227f3e25b40f52813"
+        },
+        {
+          "path": "crates/mem/tests/heap_baseline.rs",
+          "bytes": 8077,
+          "sha256": "22fb3028bb8034303ac37e546d5ddbc9af8ef6aa0e21c064cbe7b8e89c4020a4"
+        },
+        {
+          "path": "crates/mem/tests/heap_corruption.rs",
+          "bytes": 5519,
+          "sha256": "1d26e20154761a0df23aa3f7ea668020081b67b9602182db2296bb9b8982403a"
+        },
+        {
+          "path": "crates/mem/tests/heap_tests.rs",
+          "bytes": 11342,
+          "sha256": "6b0acc954bf1fde12893b57d47477477e5b42f77cb2060afc8f4ccb8cd59c547"
+        },
+        {
+          "path": "crates/mem/tests/support/mod.rs",
+          "bytes": 645,
+          "sha256": "306423c37e9f0b8b132f032a5927cfc1b7f8fcfc0e2f6c1b0a0e5cf0d077b498"
+        }
+      ],
+      "public_declarations": [
+        {
+          "file": "crates/mem/src/lib.rs",
+          "line": 12,
+          "visibility": "pub",
+          "kind": "const",
+          "name": "PAGE",
+          "declaration": "pub const PAGE: usize = 64 * 1024;"
+        },
+        {
+          "file": "crates/mem/src/lib.rs",
+          "line": 13,
+          "visibility": "pub",
+          "kind": "const",
+          "name": "MAX_PAGES",
+          "declaration": "pub const MAX_PAGES: usize = 64;"
+        },
+        {
+          "file": "crates/mem/src/lib.rs",
+          "line": 14,
+          "visibility": "pub",
+          "kind": "const",
+          "name": "SIZE_CLASSES",
+          "declaration": "pub const SIZE_CLASSES: [u16; 23] = ["
+        },
+        {
+          "file": "crates/mem/src/lib.rs",
+          "line": 18,
+          "visibility": "pub",
+          "kind": "const",
+          "name": "MAX_CLASS",
+          "declaration": "pub const MAX_CLASS: usize = SIZE_CLASSES[SIZE_CLASSES.len() - 1] as usize;"
+        },
+        {
+          "file": "crates/mem/src/lib.rs",
+          "line": 23,
+          "visibility": "pub",
+          "kind": "struct",
+          "name": "Owner",
+          "declaration": "pub struct Owner {"
+        },
+        {
+          "file": "crates/mem/src/lib.rs",
+          "line": 29,
+          "visibility": "pub",
+          "kind": "enum",
+          "name": "Error",
+          "declaration": "pub enum Error {"
+        },
+        {
+          "file": "crates/mem/src/lib.rs",
+          "line": 44,
+          "visibility": "pub",
+          "kind": "enum",
+          "name": "BackingAction",
+          "declaration": "pub enum BackingAction {"
+        },
+        {
+          "file": "crates/mem/src/lib.rs",
+          "line": 52,
+          "visibility": "pub",
+          "kind": "struct",
+          "name": "BackingChange",
+          "declaration": "pub struct BackingChange {"
+        },
+        {
+          "file": "crates/mem/src/lib.rs",
+          "line": 63,
+          "visibility": "pub",
+          "kind": "fn",
+          "name": "first_page",
+          "declaration": "pub fn first_page(&self) -> usize {"
+        },
+        {
+          "file": "crates/mem/src/lib.rs",
+          "line": 66,
+          "visibility": "pub",
+          "kind": "fn",
+          "name": "page_count",
+          "declaration": "pub fn page_count(&self) -> usize {"
+        },
+        {
+          "file": "crates/mem/src/lib.rs",
+          "line": 69,
+          "visibility": "pub",
+          "kind": "fn",
+          "name": "range",
+          "declaration": "pub fn range(&self) -> (usize, usize) {"
+        },
+        {
+          "file": "crates/mem/src/lib.rs",
+          "line": 72,
+          "visibility": "pub",
+          "kind": "fn",
+          "name": "action",
+          "declaration": "pub fn action(&self) -> BackingAction {"
+        },
+        {
+          "file": "crates/mem/src/lib.rs",
+          "line": 75,
+          "visibility": "pub",
+          "kind": "fn",
+          "name": "epoch",
+          "declaration": "pub fn epoch(&self) -> u64 {"
+        },
+        {
+          "file": "crates/mem/src/lib.rs",
+          "line": 82,
+          "visibility": "pub",
+          "kind": "struct",
+          "name": "Stats",
+          "declaration": "pub struct Stats {"
+        },
+        {
+          "file": "crates/mem/src/lib.rs",
+          "line": 92,
+          "visibility": "pub",
+          "kind": "struct",
+          "name": "Heap",
+          "declaration": "pub struct Heap<'a> {"
+        },
+        {
+          "file": "crates/mem/src/lib.rs",
+          "line": 174,
+          "visibility": "pub",
+          "kind": "fn",
+          "name": "prepare_commit",
+          "declaration": "pub fn prepare_commit("
+        },
+        {
+          "file": "crates/mem/src/lib.rs",
+          "line": 198,
+          "visibility": "pub",
+          "kind": "fn",
+          "name": "prepare_decommit",
+          "declaration": "pub fn prepare_decommit("
+        },
+        {
+          "file": "crates/mem/src/lib.rs",
+          "line": 252,
+          "visibility": "pub",
+          "kind": "fn",
+          "name": "finish_backing_change",
+          "declaration": "pub unsafe fn finish_backing_change(&mut self, change: BackingChange) -> Result<(), Error> {"
+        },
+        {
+          "file": "crates/mem/src/lib.rs",
+          "line": 275,
+          "visibility": "pub",
+          "kind": "fn",
+          "name": "abort_backing_change",
+          "declaration": "pub unsafe fn abort_backing_change(&mut self, change: BackingChange) -> Result<(), Error> {"
+        },
+        {
+          "file": "crates/mem/src/lib.rs",
+          "line": 298,
+          "visibility": "pub",
+          "kind": "fn",
+          "name": "prepare_allocation_commit",
+          "declaration": "pub fn prepare_allocation_commit(&mut self, size: usize) -> Result<BackingChange, Error> {"
+        },
+        {
+          "file": "crates/mem/src/lib.rs",
+          "line": 338,
+          "visibility": "pub",
+          "kind": "fn",
+          "name": "new",
+          "declaration": "pub unsafe fn new("
+        },
+        {
+          "file": "crates/mem/src/lib.rs",
+          "line": 352,
+          "visibility": "pub",
+          "kind": "fn",
+          "name": "new_reserved",
+          "declaration": "pub unsafe fn new_reserved("
+        },
+        {
+          "file": "crates/mem/src/lib.rs",
+          "line": 410,
+          "visibility": "pub",
+          "kind": "fn",
+          "name": "stats",
+          "declaration": "pub fn stats(&self) -> Stats {"
+        },
+        {
+          "file": "crates/mem/src/lib.rs",
+          "line": 413,
+          "visibility": "pub",
+          "kind": "fn",
+          "name": "page_count",
+          "declaration": "pub fn page_count(&self) -> usize {"
+        },
+        {
+          "file": "crates/mem/src/lib.rs",
+          "line": 417,
+          "visibility": "pub",
+          "kind": "fn",
+          "name": "remaining",
+          "declaration": "pub fn remaining(&self) -> usize {"
+        },
+        {
+          "file": "crates/mem/src/lib.rs",
+          "line": 422,
+          "visibility": "pub",
+          "kind": "fn",
+          "name": "committed_bytes",
+          "declaration": "pub fn committed_bytes(&self) -> usize {"
+        },
+        {
+          "file": "crates/mem/src/lib.rs",
+          "line": 425,
+          "visibility": "pub",
+          "kind": "fn",
+          "name": "pending_change",
+          "declaration": "pub fn pending_change(&self) -> Option<BackingChange> {"
+        },
+        {
+          "file": "crates/mem/src/lib.rs",
+          "line": 428,
+          "visibility": "pub",
+          "kind": "fn",
+          "name": "can_release",
+          "declaration": "pub fn can_release(&self) -> bool {"
+        },
+        {
+          "file": "crates/mem/src/lib.rs",
+          "line": 440,
+          "visibility": "pub",
+          "kind": "fn",
+          "name": "alloc",
+          "declaration": "pub fn alloc(&mut self, size: usize) -> Result<NonNull<u8>, Error> {"
+        },
+        {
+          "file": "crates/mem/src/lib.rs",
+          "line": 447,
+          "visibility": "pub",
+          "kind": "fn",
+          "name": "alloc_layout",
+          "declaration": "pub fn alloc_layout(&mut self, layout: Layout) -> Result<NonNull<u8>, Error> {"
+        },
+        {
+          "file": "crates/mem/src/lib.rs",
+          "line": 483,
+          "visibility": "pub",
+          "kind": "fn",
+          "name": "dealloc",
+          "declaration": "pub unsafe fn dealloc(&mut self, pointer: NonNull<u8>) -> Result<(), Error> {"
+        },
+        {
+          "file": "crates/mem/src/lib.rs",
+          "line": 491,
+          "visibility": "pub",
+          "kind": "fn",
+          "name": "dealloc_from",
+          "declaration": "pub unsafe fn dealloc_from("
+        },
+        {
+          "file": "crates/mem/src/lib.rs",
+          "line": 534,
+          "visibility": "pub",
+          "kind": "fn",
+          "name": "collect_remote",
+          "declaration": "pub fn collect_remote(&mut self, index: usize) -> Result<usize, Error> {"
+        },
+        {
+          "file": "crates/mem/src/page.rs",
+          "line": 6,
+          "visibility": "pub(crate)",
+          "kind": "const",
+          "name": "CADENCE",
+          "declaration": "pub(crate) const CADENCE: usize = 32;"
+        },
+        {
+          "file": "crates/mem/src/page.rs",
+          "line": 7,
+          "visibility": "pub(crate)",
+          "kind": "const",
+          "name": "UNUSED",
+          "declaration": "pub(crate) const UNUSED: u8 = 0;"
+        },
+        {
+          "file": "crates/mem/src/page.rs",
+          "line": 8,
+          "visibility": "pub(crate)",
+          "kind": "const",
+          "name": "SMALL",
+          "declaration": "pub(crate) const SMALL: u8 = 1;"
+        },
+        {
+          "file": "crates/mem/src/page.rs",
+          "line": 9,
+          "visibility": "pub(crate)",
+          "kind": "const",
+          "name": "LARGE",
+          "declaration": "pub(crate) const LARGE: u8 = 2;"
+        },
+        {
+          "file": "crates/mem/src/page.rs",
+          "line": 10,
+          "visibility": "pub(crate)",
+          "kind": "const",
+          "name": "TAIL",
+          "declaration": "pub(crate) const TAIL: u8 = 3;"
+        },
+        {
+          "file": "crates/mem/src/page.rs",
+          "line": 14,
+          "visibility": "pub",
+          "kind": "struct",
+          "name": "Page",
+          "declaration": "pub struct Page {"
+        },
+        {
+          "file": "crates/mem/src/page.rs",
+          "line": 33,
+          "visibility": "pub",
+          "kind": "const",
+          "name": "EMPTY",
+          "declaration": "pub const EMPTY: Self = Self {"
+        },
+        {
+          "file": "crates/mem/src/page.rs",
+          "line": 53,
+          "visibility": "pub(crate)",
+          "kind": "fn",
+          "name": "clear",
+          "declaration": "pub(crate) fn clear(&mut self) {"
+        },
+        {
+          "file": "crates/mem/src/page.rs",
+          "line": 66,
+          "visibility": "pub(crate)",
+          "kind": "fn",
+          "name": "clear_preserve_generation",
+          "declaration": "pub(crate) fn clear_preserve_generation(&mut self) {"
+        },
+        {
+          "file": "crates/mem/src/page.rs",
+          "line": 71,
+          "visibility": "pub(crate)",
+          "kind": "fn",
+          "name": "releasable_empty",
+          "declaration": "pub(crate) fn releasable_empty(&self) -> bool {"
+        },
+        {
+          "file": "crates/mem/src/page.rs",
+          "line": 91,
+          "visibility": "pub(crate)",
+          "kind": "fn",
+          "name": "capacity",
+          "declaration": "pub(crate) fn capacity(&self) -> usize {"
+        },
+        {
+          "file": "crates/mem/src/page.rs",
+          "line": 94,
+          "visibility": "pub(crate)",
+          "kind": "fn",
+          "name": "has_remote",
+          "declaration": "pub(crate) fn has_remote(&self) -> bool {"
+        },
+        {
+          "file": "crates/mem/src/page.rs",
+          "line": 97,
+          "visibility": "pub(crate)",
+          "kind": "fn",
+          "name": "empty",
+          "declaration": "pub(crate) fn empty(&self) -> bool {"
+        },
+        {
+          "file": "crates/mem/src/page.rs",
+          "line": 104,
+          "visibility": "pub(crate)",
+          "kind": "fn",
+          "name": "available",
+          "declaration": "pub(crate) fn available(&self) -> bool {"
+        },
+        {
+          "file": "crates/mem/src/page.rs",
+          "line": 169,
+          "visibility": "pub(crate)",
+          "kind": "fn",
+          "name": "live_slot",
+          "declaration": "pub(crate) fn live_slot(&self, offset: usize) -> Result<usize, Error> {"
+        },
+        {
+          "file": "crates/mem/src/page.rs",
+          "line": 185,
+          "visibility": "pub(crate)",
+          "kind": "fn",
+          "name": "allocate",
+          "declaration": "pub(crate) unsafe fn allocate("
+        },
+        {
+          "file": "crates/mem/src/page.rs",
+          "line": 214,
+          "visibility": "pub(crate)",
+          "kind": "fn",
+          "name": "free_local",
+          "declaration": "pub(crate) unsafe fn free_local(&mut self, base: *mut u8, slot: usize) -> Result<usize, Error> {"
+        },
+        {
+          "file": "crates/mem/src/page.rs",
+          "line": 228,
+          "visibility": "pub(crate)",
+          "kind": "fn",
+          "name": "free_remote",
+          "declaration": "pub(crate) unsafe fn free_remote(&mut self, base: *mut u8, slot: usize) -> Result<(), Error> {"
+        },
+        {
+          "file": "crates/mem/src/page.rs",
+          "line": 240,
+          "visibility": "pub(crate)",
+          "kind": "fn",
+          "name": "collect_one",
+          "declaration": "pub(crate) unsafe fn collect_one(&mut self, base: *mut u8) -> Result<Option<usize>, Error> {"
+        },
+        {
+          "file": "crates/mem/tests/support/mod.rs",
+          "line": 4,
+          "visibility": "pub",
+          "kind": "const",
+          "name": "OWNER",
+          "declaration": "pub const OWNER: Owner = Owner {"
+        },
+        {
+          "file": "crates/mem/tests/support/mod.rs",
+          "line": 8,
+          "visibility": "pub",
+          "kind": "const",
+          "name": "REMOTE",
+          "declaration": "pub const REMOTE: Owner = Owner {"
+        },
+        {
+          "file": "crates/mem/tests/support/mod.rs",
+          "line": 13,
+          "visibility": "pub",
+          "kind": "fn",
+          "name": "with_heap",
+          "declaration": "pub fn with_heap(count: usize, run: impl FnOnce(&mut Heap<'_>, *mut u8)) {"
+        }
+      ],
+      "tests": [
+        {
+          "attribute_line": 20,
+          "function_line": 21,
+          "name": "reserved_pages_are_inert_until_exact_commit_finishes",
+          "module": "backing_tests",
+          "path": "crates/mem/src/backing_tests.rs",
+          "target_kind": "unit_test_module included by #[cfg(test)] mod backing_tests",
+          "feature_gate": "#[cfg(test)] only"
+        },
+        {
+          "attribute_line": 33,
+          "function_line": 34,
+          "name": "pending_decommit_quarantines_only_its_range_and_abort_restores_it",
+          "module": "backing_tests",
+          "path": "crates/mem/src/backing_tests.rs",
+          "target_kind": "unit_test_module included by #[cfg(test)] mod backing_tests",
+          "feature_gate": "#[cfg(test)] only"
+        },
+        {
+          "attribute_line": 50,
+          "function_line": 51,
+          "name": "wrong_selector_is_atomic_and_decommit_finish_clears_metadata",
+          "module": "backing_tests",
+          "path": "crates/mem/src/backing_tests.rs",
+          "target_kind": "unit_test_module included by #[cfg(test)] mod backing_tests",
+          "feature_gate": "#[cfg(test)] only"
+        },
+        {
+          "attribute_line": 77,
+          "function_line": 78,
+          "name": "large_preparation_commits_only_the_uncommitted_middle_run",
+          "module": "backing_tests",
+          "path": "crates/mem/src/backing_tests.rs",
+          "target_kind": "unit_test_module included by #[cfg(test)] mod backing_tests",
+          "feature_gate": "#[cfg(test)] only"
+        },
+        {
+          "attribute_line": 91,
+          "function_line": 92,
+          "name": "full_mask_and_repeated_transitions_remain_bounded",
+          "module": "backing_tests",
+          "path": "crates/mem/src/backing_tests.rs",
+          "target_kind": "unit_test_module included by #[cfg(test)] mod backing_tests",
+          "feature_gate": "#[cfg(test)] only"
+        },
+        {
+          "attribute_line": 104,
+          "function_line": 105,
+          "name": "remote_publication_blocks_decommit_until_bounded_collection_drains_it",
+          "module": "backing_tests",
+          "path": "crates/mem/src/backing_tests.rs",
+          "target_kind": "unit_test_module included by #[cfg(test)] mod backing_tests",
+          "feature_gate": "#[cfg(test)] only"
+        },
+        {
+          "attribute_line": 122,
+          "function_line": 123,
+          "name": "reserved_unmapped_sentinel_is_never_dereferenced_by_pending_or_failed_paths",
+          "module": "backing_tests",
+          "path": "crates/mem/src/backing_tests.rs",
+          "target_kind": "unit_test_module included by #[cfg(test)] mod backing_tests",
+          "feature_gate": "#[cfg(test)] only"
+        },
+        {
+          "attribute_line": 151,
+          "function_line": 152,
+          "name": "later_page_failure_and_epoch_exhaustion_leave_all_queues_and_pending_unchanged",
+          "module": "backing_tests",
+          "path": "crates/mem/src/backing_tests.rs",
+          "target_kind": "unit_test_module included by #[cfg(test)] mod backing_tests",
+          "feature_gate": "#[cfg(test)] only"
+        },
+        {
+          "attribute_line": 176,
+          "function_line": 177,
+          "name": "decommit_does_not_read_poisoned_payload_and_recommit_does_not_reuse_old_links",
+          "module": "backing_tests",
+          "path": "crates/mem/src/backing_tests.rs",
+          "target_kind": "unit_test_module included by #[cfg(test)] mod backing_tests",
+          "feature_gate": "#[cfg(test)] only"
+        },
+        {
+          "attribute_line": 201,
+          "function_line": 202,
+          "name": "fresh_incarnation_reinitializes_old_control_and_rejects_old_selector",
+          "module": "backing_tests",
+          "path": "crates/mem/src/backing_tests.rs",
+          "target_kind": "unit_test_module included by #[cfg(test)] mod backing_tests",
+          "feature_gate": "#[cfg(test)] only"
+        },
+        {
+          "attribute_line": 764,
+          "function_line": 765,
+          "name": "full_remote_empty_and_retyped_queues_preserve_owner_generation",
+          "module": "tests",
+          "path": "crates/mem/src/lib.rs",
+          "target_kind": "unit_test_module",
+          "feature_gate": "#[cfg(test)] only"
+        },
+        {
+          "attribute_line": 805,
+          "function_line": 806,
+          "name": "descriptor_identity_corruption_fails_before_alloc_or_free_effects",
+          "module": "tests",
+          "path": "crates/mem/src/lib.rs",
+          "target_kind": "unit_test_module",
+          "feature_gate": "#[cfg(test)] only"
+        },
+        {
+          "attribute_line": 826,
+          "function_line": 827,
+          "name": "large_generation_overflow_and_tail_corruption_are_atomic",
+          "module": "tests",
+          "path": "crates/mem/src/lib.rs",
+          "target_kind": "unit_test_module",
+          "feature_gate": "#[cfg(test)] only"
+        },
+        {
+          "attribute_line": 848,
+          "function_line": 849,
+          "name": "large_reuse_validates_every_retained_page_before_any_change",
+          "module": "tests",
+          "path": "crates/mem/src/lib.rs",
+          "target_kind": "unit_test_module",
+          "feature_gate": "#[cfg(test)] only"
+        },
+        {
+          "attribute_line": 16,
+          "function_line": 17,
+          "name": "large_reuse_splits_whole_ranges_and_accounts_actual_capacity",
+          "module": "heap_baseline",
+          "path": "crates/mem/tests/heap_baseline.rs",
+          "target_kind": "integration_test_target",
+          "feature_gate": "none in this crate manifest"
+        },
+        {
+          "attribute_line": 50,
+          "function_line": 51,
+          "name": "fixed_workload_checks_shadow_and_reports_host_tail_latency",
+          "module": "heap_baseline",
+          "path": "crates/mem/tests/heap_baseline.rs",
+          "target_kind": "integration_test_target",
+          "feature_gate": "none in this crate manifest"
+        },
+        {
+          "attribute_line": 170,
+          "function_line": 171,
+          "name": "separated_large_ranges_measure_external_fragmentation",
+          "module": "heap_baseline",
+          "path": "crates/mem/tests/heap_baseline.rs",
+          "target_kind": "integration_test_target",
+          "feature_gate": "none in this crate manifest"
+        },
+        {
+          "attribute_line": 7,
+          "function_line": 8,
+          "name": "foreign_and_uncarved_addresses_are_rejected_without_reading_them",
+          "module": "heap_corruption",
+          "path": "crates/mem/tests/heap_corruption.rs",
+          "target_kind": "integration_test_target",
+          "feature_gate": "none in this crate manifest"
+        },
+        {
+          "attribute_line": 27,
+          "function_line": 28,
+          "name": "plausible_old_headers_inside_payload_cannot_free_an_interior_pointer",
+          "module": "heap_corruption",
+          "path": "crates/mem/tests/heap_corruption.rs",
+          "target_kind": "integration_test_target",
+          "feature_gate": "none in this crate manifest"
+        },
+        {
+          "attribute_line": 55,
+          "function_line": 56,
+          "name": "foreign_heap_does_not_modify_another_heaps_first_block",
+          "module": "heap_corruption",
+          "path": "crates/mem/tests/heap_corruption.rs",
+          "target_kind": "integration_test_target",
+          "feature_gate": "none in this crate manifest"
+        },
+        {
+          "attribute_line": 74,
+          "function_line": 75,
+          "name": "damaged_allocation_link_never_becomes_a_pointer",
+          "module": "heap_corruption",
+          "path": "crates/mem/tests/heap_corruption.rs",
+          "target_kind": "integration_test_target",
+          "feature_gate": "none in this crate manifest"
+        },
+        {
+          "attribute_line": 95,
+          "function_line": 96,
+          "name": "damaged_remote_link_keeps_the_pending_block_charged",
+          "module": "heap_corruption",
+          "path": "crates/mem/tests/heap_corruption.rs",
+          "target_kind": "integration_test_target",
+          "feature_gate": "none in this crate manifest"
+        },
+        {
+          "attribute_line": 112,
+          "function_line": 113,
+          "name": "copying_encoded_links_between_slots_is_rejected",
+          "module": "heap_corruption",
+          "path": "crates/mem/tests/heap_corruption.rs",
+          "target_kind": "integration_test_target",
+          "feature_gate": "none in this crate manifest"
+        },
+        {
+          "attribute_line": 128,
+          "function_line": 129,
+          "name": "constructor_rejects_incomplete_or_unaligned_arena_and_bad_owner",
+          "module": "heap_corruption",
+          "path": "crates/mem/tests/heap_corruption.rs",
+          "target_kind": "integration_test_target",
+          "feature_gate": "none in this crate manifest"
+        },
+        {
+          "attribute_line": 16,
+          "function_line": 17,
+          "name": "every_published_class_has_its_own_safe_page",
+          "module": "heap_tests",
+          "path": "crates/mem/tests/heap_tests.rs",
+          "target_kind": "integration_test_target",
+          "feature_gate": "none in this crate manifest"
+        },
+        {
+          "attribute_line": 35,
+          "function_line": 36,
+          "name": "layout_alignment_selects_an_aligned_class_and_reuses_multiple_slots",
+          "module": "heap_tests",
+          "path": "crates/mem/tests/heap_tests.rs",
+          "target_kind": "integration_test_target",
+          "feature_gate": "none in this crate manifest"
+        },
+        {
+          "attribute_line": 65,
+          "function_line": 66,
+          "name": "layout_rejects_invalid_size_or_alignment_without_accounting_changes",
+          "module": "heap_tests",
+          "path": "crates/mem/tests/heap_tests.rs",
+          "target_kind": "integration_test_target",
+          "feature_gate": "none in this crate manifest"
+        },
+        {
+          "attribute_line": 81,
+          "function_line": 82,
+          "name": "page_alignment_forces_small_object_to_large_path",
+          "module": "heap_tests",
+          "path": "crates/mem/tests/heap_tests.rs",
+          "target_kind": "integration_test_target",
+          "feature_gate": "none in this crate manifest"
+        },
+        {
+          "attribute_line": 93,
+          "function_line": 94,
+          "name": "class16_fills_page_then_moves_without_overlap",
+          "module": "heap_tests",
+          "path": "crates/mem/tests/heap_tests.rs",
+          "target_kind": "integration_test_target",
+          "feature_gate": "none in this crate manifest"
+        },
+        {
+          "attribute_line": 116,
+          "function_line": 117,
+          "name": "empty_page_can_change_class_and_be_reused",
+          "module": "heap_tests",
+          "path": "crates/mem/tests/heap_tests.rs",
+          "target_kind": "integration_test_target",
+          "feature_gate": "none in this crate manifest"
+        },
+        {
+          "attribute_line": 131,
+          "function_line": 132,
+          "name": "large_range_requires_exact_aligned_head",
+          "module": "heap_tests",
+          "path": "crates/mem/tests/heap_tests.rs",
+          "target_kind": "integration_test_target",
+          "feature_gate": "none in this crate manifest"
+        },
+        {
+          "attribute_line": 146,
+          "function_line": 147,
+          "name": "local_deferred_slot_does_not_preempt_allocation_batch",
+          "module": "heap_tests",
+          "path": "crates/mem/tests/heap_tests.rs",
+          "target_kind": "integration_test_target",
+          "feature_gate": "none in this crate manifest"
+        },
+        {
+          "attribute_line": 169,
+          "function_line": 170,
+          "name": "wrong_epoch_same_thread_is_rejected_without_accounting_change",
+          "module": "heap_tests",
+          "path": "crates/mem/tests/heap_tests.rs",
+          "target_kind": "integration_test_target",
+          "feature_gate": "none in this crate manifest"
+        },
+        {
+          "attribute_line": 187,
+          "function_line": 188,
+          "name": "remote_free_stays_charged_until_collection_and_duplicate_is_rejected",
+          "module": "heap_tests",
+          "path": "crates/mem/tests/heap_tests.rs",
+          "target_kind": "integration_test_target",
+          "feature_gate": "none in this crate manifest"
+        },
+        {
+          "attribute_line": 209,
+          "function_line": 210,
+          "name": "remote_collection_is_bounded_to_32_entries",
+          "module": "heap_tests",
+          "path": "crates/mem/tests/heap_tests.rs",
+          "target_kind": "integration_test_target",
+          "feature_gate": "none in this crate manifest"
+        },
+        {
+          "attribute_line": 227,
+          "function_line": 228,
+          "name": "oom_preserves_live_payload_and_stats",
+          "module": "heap_tests",
+          "path": "crates/mem/tests/heap_tests.rs",
+          "target_kind": "integration_test_target",
+          "feature_gate": "none in this crate manifest"
+        },
+        {
+          "attribute_line": 242,
+          "function_line": 243,
+          "name": "invalid_and_interior_frees_leave_live_block_untouched",
+          "module": "heap_tests",
+          "path": "crates/mem/tests/heap_tests.rs",
+          "target_kind": "integration_test_target",
+          "feature_gate": "none in this crate manifest"
+        },
+        {
+          "attribute_line": 263,
+          "function_line": 264,
+          "name": "stats_return_to_zero_while_peaks_remain_observable",
+          "module": "heap_tests",
+          "path": "crates/mem/tests/heap_tests.rs",
+          "target_kind": "integration_test_target",
+          "feature_gate": "none in this crate manifest"
+        },
+        {
+          "attribute_line": 282,
+          "function_line": 283,
+          "name": "full_64_page_mask_supports_exact_whole_arena_and_rejects_overflow",
+          "module": "heap_tests",
+          "path": "crates/mem/tests/heap_tests.rs",
+          "target_kind": "integration_test_target",
+          "feature_gate": "none in this crate manifest"
+        }
+      ],
+      "feature_configuration": {
+        "manifest_features_section": false,
+        "feature_cfgs": [],
+        "effective_crate_features": "no crate-local [features] declared; all listed tests belong to default/unfeatured crate test targets unless Cargo manifests or surrounding build command select dependency features"
+      }
+    },
+    {
+      "name": "layout-core",
+      "cargo_manifest": "crates/layout-core/Cargo.toml",
+      "manifest_text": "[package]\nname = \"layout-core\"\nversion = \"0.1.0\"\nedition = \"2021\"\ndescription = \"Authority-free no_std virtual-layout placement mechanism for ScriptOS\"\n\n[dependencies]\n# Domain-separated keyed layout stream. Entropy approval and quality remain caller-owned.\nblake3 = { version = \"1.8\", default-features = false }\n",
+      "files": [
+        {
+          "path": "crates/layout-core/Cargo.toml",
+          "bytes": 313,
+          "sha256": "668ccddc4861a7cdcd10410ddb4b70b881f9bfa2cbcff2e075e732632e6fc360"
+        },
+        {
+          "path": "crates/layout-core/src/lib.rs",
+          "bytes": 25726,
+          "sha256": "d44baff9be551542300319fdcb3d7acdd956283a23a16089027c5234d1ebdf33"
+        }
+      ],
+      "public_declarations": [
+        {
+          "file": "crates/layout-core/src/lib.rs",
+          "line": 13,
+          "visibility": "pub",
+          "kind": "const",
+          "name": "PAGE_SIZE",
+          "declaration": "pub const PAGE_SIZE: u64 = 4096;"
+        },
+        {
+          "file": "crates/layout-core/src/lib.rs",
+          "line": 17,
+          "visibility": "pub",
+          "kind": "enum",
+          "name": "RegionKind",
+          "declaration": "pub enum RegionKind {"
+        },
+        {
+          "file": "crates/layout-core/src/lib.rs",
+          "line": 29,
+          "visibility": "pub",
+          "kind": "struct",
+          "name": "PlacedRegion",
+          "declaration": "pub struct PlacedRegion {"
+        },
+        {
+          "file": "crates/layout-core/src/lib.rs",
+          "line": 38,
+          "visibility": "pub",
+          "kind": "fn",
+          "name": "kind",
+          "declaration": "pub const fn kind(&self) -> RegionKind {"
+        },
+        {
+          "file": "crates/layout-core/src/lib.rs",
+          "line": 42,
+          "visibility": "pub",
+          "kind": "fn",
+          "name": "start",
+          "declaration": "pub const fn start(&self) -> u64 {"
+        },
+        {
+          "file": "crates/layout-core/src/lib.rs",
+          "line": 46,
+          "visibility": "pub",
+          "kind": "fn",
+          "name": "size",
+          "declaration": "pub const fn size(&self) -> u64 {"
+        },
+        {
+          "file": "crates/layout-core/src/lib.rs",
+          "line": 50,
+          "visibility": "pub",
+          "kind": "fn",
+          "name": "guard_low_size",
+          "declaration": "pub const fn guard_low_size(&self) -> u64 {"
+        },
+        {
+          "file": "crates/layout-core/src/lib.rs",
+          "line": 54,
+          "visibility": "pub",
+          "kind": "fn",
+          "name": "guard_high_size",
+          "declaration": "pub const fn guard_high_size(&self) -> u64 {"
+        },
+        {
+          "file": "crates/layout-core/src/lib.rs",
+          "line": 58,
+          "visibility": "pub",
+          "kind": "fn",
+          "name": "end",
+          "declaration": "pub const fn end(&self) -> u64 {"
+        },
+        {
+          "file": "crates/layout-core/src/lib.rs",
+          "line": 62,
+          "visibility": "pub",
+          "kind": "fn",
+          "name": "guard_start",
+          "declaration": "pub const fn guard_start(&self) -> u64 {"
+        },
+        {
+          "file": "crates/layout-core/src/lib.rs",
+          "line": 66,
+          "visibility": "pub",
+          "kind": "fn",
+          "name": "guard_end",
+          "declaration": "pub const fn guard_end(&self) -> u64 {"
+        },
+        {
+          "file": "crates/layout-core/src/lib.rs",
+          "line": 71,
+          "visibility": "pub",
+          "kind": "fn",
+          "name": "overlaps_with",
+          "declaration": "pub const fn overlaps_with(&self, other: &Self) -> bool {"
+        },
+        {
+          "file": "crates/layout-core/src/lib.rs",
+          "line": 81,
+          "visibility": "pub",
+          "kind": "struct",
+          "name": "LayoutRng",
+          "declaration": "pub struct LayoutRng {"
+        },
+        {
+          "file": "crates/layout-core/src/lib.rs",
+          "line": 91,
+          "visibility": "pub",
+          "kind": "fn",
+          "name": "next_u64",
+          "declaration": "pub fn next_u64(&mut self) -> Option<u64> {"
+        },
+        {
+          "file": "crates/layout-core/src/lib.rs",
+          "line": 109,
+          "visibility": "pub",
+          "kind": "fn",
+          "name": "sample_below",
+          "declaration": "pub fn sample_below(&mut self, upper: u64) -> Option<u64> {"
+        },
+        {
+          "file": "crates/layout-core/src/lib.rs",
+          "line": 124,
+          "visibility": "pub",
+          "kind": "enum",
+          "name": "LayoutError",
+          "declaration": "pub enum LayoutError {"
+        },
+        {
+          "file": "crates/layout-core/src/lib.rs",
+          "line": 137,
+          "visibility": "pub",
+          "kind": "struct",
+          "name": "VirtualLayoutRegistry",
+          "declaration": "pub struct VirtualLayoutRegistry<const N: usize> {"
+        },
+        {
+          "file": "crates/layout-core/src/lib.rs",
+          "line": 143,
+          "visibility": "pub",
+          "kind": "fn",
+          "name": "new",
+          "declaration": "pub const fn new() -> Self {"
+        },
+        {
+          "file": "crates/layout-core/src/lib.rs",
+          "line": 150,
+          "visibility": "pub",
+          "kind": "fn",
+          "name": "regions",
+          "declaration": "pub fn regions(&self) -> impl Iterator<Item = PlacedRegion> + '_ {"
+        },
+        {
+          "file": "crates/layout-core/src/lib.rs",
+          "line": 154,
+          "visibility": "pub",
+          "kind": "fn",
+          "name": "len",
+          "declaration": "pub const fn len(&self) -> usize {"
+        },
+        {
+          "file": "crates/layout-core/src/lib.rs",
+          "line": 158,
+          "visibility": "pub",
+          "kind": "fn",
+          "name": "is_empty",
+          "declaration": "pub const fn is_empty(&self) -> bool {"
+        },
+        {
+          "file": "crates/layout-core/src/lib.rs",
+          "line": 169,
+          "visibility": "pub",
+          "kind": "fn",
+          "name": "reserve_exact",
+          "declaration": "pub fn reserve_exact("
+        },
+        {
+          "file": "crates/layout-core/src/lib.rs",
+          "line": 220,
+          "visibility": "pub",
+          "kind": "fn",
+          "name": "release_exact",
+          "declaration": "pub fn release_exact(&mut self, region: PlacedRegion) -> Result<(), LayoutError> {"
+        },
+        {
+          "file": "crates/layout-core/src/lib.rs",
+          "line": 235,
+          "visibility": "pub",
+          "kind": "fn",
+          "name": "place",
+          "declaration": "pub fn place("
+        },
+        {
+          "file": "crates/layout-core/src/lib.rs",
+          "line": 341,
+          "visibility": "pub",
+          "kind": "struct",
+          "name": "LayoutGenerator",
+          "declaration": "pub struct LayoutGenerator {"
+        },
+        {
+          "file": "crates/layout-core/src/lib.rs",
+          "line": 351,
+          "visibility": "pub",
+          "kind": "fn",
+          "name": "deterministic",
+          "declaration": "pub fn deterministic(seed: u64) -> Self {"
+        },
+        {
+          "file": "crates/layout-core/src/lib.rs",
+          "line": 365,
+          "visibility": "pub",
+          "kind": "fn",
+          "name": "from_entropy",
+          "declaration": "pub fn from_entropy("
+        },
+        {
+          "file": "crates/layout-core/src/lib.rs",
+          "line": 394,
+          "visibility": "pub",
+          "kind": "fn",
+          "name": "entropy_quality",
+          "declaration": "pub const fn entropy_quality(&self) -> u32 {"
+        },
+        {
+          "file": "crates/layout-core/src/lib.rs",
+          "line": 398,
+          "visibility": "pub",
+          "kind": "fn",
+          "name": "rng",
+          "declaration": "pub const fn rng(&self) -> LayoutRng {"
+        }
+      ],
+      "tests": [
+        {
+          "attribute_line": 416,
+          "function_line": 417,
+          "name": "regions_are_aligned_mutually_exclusive_and_guard_protected",
+          "module": "tests",
+          "path": "crates/layout-core/src/lib.rs",
+          "target_kind": "unit_test_module",
+          "feature_gate": "#[cfg(test)] only"
+        },
+        {
+          "attribute_line": 496,
+          "function_line": 497,
+          "name": "exact_import_rejects_overlap_and_reuses_released_storage",
+          "module": "tests",
+          "path": "crates/layout-core/src/lib.rs",
+          "target_kind": "unit_test_module",
+          "feature_gate": "#[cfg(test)] only"
+        },
+        {
+          "attribute_line": 564,
+          "function_line": 565,
+          "name": "exact_import_requires_alignment_and_window_containment",
+          "module": "tests",
+          "path": "crates/layout-core/src/lib.rs",
+          "target_kind": "unit_test_module",
+          "feature_gate": "#[cfg(test)] only"
+        },
+        {
+          "attribute_line": 587,
+          "function_line": 588,
+          "name": "same_seed_is_deterministic_and_address_spaces_are_independent",
+          "module": "tests",
+          "path": "crates/layout-core/src/lib.rs",
+          "target_kind": "unit_test_module",
+          "feature_gate": "#[cfg(test)] only"
+        },
+        {
+          "attribute_line": 601,
+          "function_line": 602,
+          "name": "declared_alignment_is_enforced_without_weakening_page_constraints",
+          "module": "tests",
+          "path": "crates/layout-core/src/lib.rs",
+          "target_kind": "unit_test_module",
+          "feature_gate": "#[cfg(test)] only"
+        },
+        {
+          "attribute_line": 696,
+          "function_line": 697,
+          "name": "entropy_quality_and_domain_separation_are_explicit",
+          "module": "tests",
+          "path": "crates/layout-core/src/lib.rs",
+          "target_kind": "unit_test_module",
+          "feature_gate": "#[cfg(test)] only"
+        },
+        {
+          "attribute_line": 717,
+          "function_line": 718,
+          "name": "malformed_and_overflowing_windows_are_rejected",
+          "module": "tests",
+          "path": "crates/layout-core/src/lib.rs",
+          "target_kind": "unit_test_module",
+          "feature_gate": "#[cfg(test)] only"
+        },
+        {
+          "attribute_line": 777,
+          "function_line": 778,
+          "name": "exact_fit_is_accepted_and_sv39_hole_is_rejected",
+          "module": "tests",
+          "path": "crates/layout-core/src/lib.rs",
+          "target_kind": "unit_test_module",
+          "feature_gate": "#[cfg(test)] only"
+        },
+        {
+          "attribute_line": 810,
+          "function_line": 811,
+          "name": "range_overlap_catches_spanning_and_guard_only_intersections",
+          "module": "tests",
+          "path": "crates/layout-core/src/lib.rs",
+          "target_kind": "unit_test_module",
+          "feature_gate": "#[cfg(test)] only"
+        }
+      ],
+      "feature_configuration": {
+        "manifest_features_section": false,
+        "feature_cfgs": [],
+        "effective_crate_features": "no crate-local [features] declared; all listed tests belong to default/unfeatured crate test targets unless Cargo manifests or surrounding build command select dependency features"
+      }
+    },
+    {
+      "name": "security",
+      "cargo_manifest": "crates/security/Cargo.toml",
+      "manifest_text": "[package]\nname = \"security\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+      "files": [
+        {
+          "path": "crates/security/Cargo.toml",
+          "bytes": 63,
+          "sha256": "d840aef6f82fb40795ebddfffdaf95e20f35bdd1d94d0f7f92ae82c73cb4cc50"
+        },
+        {
+          "path": "crates/security/src/lib.rs",
+          "bytes": 12288,
+          "sha256": "d2b856c5092bb009ff64996356ed233d62d799a2ec4eff58f4d603f28a9e6c38"
+        }
+      ],
+      "public_declarations": [
+        {
+          "file": "crates/security/src/lib.rs",
+          "line": 16,
+          "visibility": "pub",
+          "kind": "struct",
+          "name": "Rights",
+          "declaration": "pub struct Rights(u64);"
+        },
+        {
+          "file": "crates/security/src/lib.rs",
+          "line": 19,
+          "visibility": "pub",
+          "kind": "const",
+          "name": "NONE",
+          "declaration": "pub const NONE: Self = Self(0);"
+        },
+        {
+          "file": "crates/security/src/lib.rs",
+          "line": 21,
+          "visibility": "pub",
+          "kind": "fn",
+          "name": "from_bits",
+          "declaration": "pub const fn from_bits(bits: u64) -> Self {"
+        },
+        {
+          "file": "crates/security/src/lib.rs",
+          "line": 25,
+          "visibility": "pub",
+          "kind": "fn",
+          "name": "bits",
+          "declaration": "pub const fn bits(self) -> u64 {"
+        },
+        {
+          "file": "crates/security/src/lib.rs",
+          "line": 29,
+          "visibility": "pub",
+          "kind": "fn",
+          "name": "intersect",
+          "declaration": "pub const fn intersect(self, other: Self) -> Self {"
+        },
+        {
+          "file": "crates/security/src/lib.rs",
+          "line": 33,
+          "visibility": "pub",
+          "kind": "fn",
+          "name": "contains",
+          "declaration": "pub const fn contains(self, required: Self) -> bool {"
+        },
+        {
+          "file": "crates/security/src/lib.rs",
+          "line": 37,
+          "visibility": "pub",
+          "kind": "fn",
+          "name": "is_subset_of",
+          "declaration": "pub const fn is_subset_of(self, ceiling: Self) -> bool {"
+        },
+        {
+          "file": "crates/security/src/lib.rs",
+          "line": 46,
+          "visibility": "pub",
+          "kind": "struct",
+          "name": "Deadline",
+          "declaration": "pub struct Deadline {"
+        },
+        {
+          "file": "crates/security/src/lib.rs",
+          "line": 52,
+          "visibility": "pub",
+          "kind": "fn",
+          "name": "new",
+          "declaration": "pub const fn new(ticks: u64, clock_epoch: u32) -> Self {"
+        },
+        {
+          "file": "crates/security/src/lib.rs",
+          "line": 56,
+          "visibility": "pub",
+          "kind": "fn",
+          "name": "is_not_later_than",
+          "declaration": "pub const fn is_not_later_than(self, ceiling: Self) -> Result<bool, ClockEpochMismatch> {"
+        },
+        {
+          "file": "crates/security/src/lib.rs",
+          "line": 65,
+          "visibility": "pub",
+          "kind": "struct",
+          "name": "ClockEpochMismatch",
+          "declaration": "pub struct ClockEpochMismatch;"
+        },
+        {
+          "file": "crates/security/src/lib.rs",
+          "line": 72,
+          "visibility": "pub",
+          "kind": "struct",
+          "name": "RevocationStamp",
+          "declaration": "pub struct RevocationStamp {"
+        },
+        {
+          "file": "crates/security/src/lib.rs",
+          "line": 78,
+          "visibility": "pub",
+          "kind": "fn",
+          "name": "new",
+          "declaration": "pub const fn new(authority: u64, epoch: u64) -> Self {"
+        },
+        {
+          "file": "crates/security/src/lib.rs",
+          "line": 85,
+          "visibility": "pub",
+          "kind": "struct",
+          "name": "GrantBounds",
+          "declaration": "pub struct GrantBounds {"
+        },
+        {
+          "file": "crates/security/src/lib.rs",
+          "line": 98,
+          "visibility": "pub",
+          "kind": "fn",
+          "name": "new",
+          "declaration": "pub const fn new("
+        },
+        {
+          "file": "crates/security/src/lib.rs",
+          "line": 119,
+          "visibility": "pub",
+          "kind": "struct",
+          "name": "GrantCeiling",
+          "declaration": "pub struct GrantCeiling {"
+        },
+        {
+          "file": "crates/security/src/lib.rs",
+          "line": 125,
+          "visibility": "pub",
+          "kind": "fn",
+          "name": "new",
+          "declaration": "pub const fn new(bounds: GrantBounds, revocation: RevocationStamp) -> Self {"
+        },
+        {
+          "file": "crates/security/src/lib.rs",
+          "line": 130,
+          "visibility": "pub",
+          "kind": "fn",
+          "name": "restrict",
+          "declaration": "pub const fn restrict(self, requested: GrantBounds) -> Result<Self, NarrowError> {"
+        },
+        {
+          "file": "crates/security/src/lib.rs",
+          "line": 152,
+          "visibility": "pub",
+          "kind": "fn",
+          "name": "delegate",
+          "declaration": "pub const fn delegate(self, requested: GrantBounds) -> Result<Self, NarrowError> {"
+        },
+        {
+          "file": "crates/security/src/lib.rs",
+          "line": 167,
+          "visibility": "pub",
+          "kind": "fn",
+          "name": "delegate_exact",
+          "declaration": "pub const fn delegate_exact(self) -> Result<Self, NarrowError> {"
+        },
+        {
+          "file": "crates/security/src/lib.rs",
+          "line": 184,
+          "visibility": "pub",
+          "kind": "fn",
+          "name": "permits",
+          "declaration": "pub const fn permits("
+        },
+        {
+          "file": "crates/security/src/lib.rs",
+          "line": 212,
+          "visibility": "pub",
+          "kind": "enum",
+          "name": "NarrowError",
+          "declaration": "pub enum NarrowError {"
+        },
+        {
+          "file": "crates/security/src/lib.rs",
+          "line": 222,
+          "visibility": "pub",
+          "kind": "enum",
+          "name": "GrantUseError",
+          "declaration": "pub enum GrantUseError {"
+        }
+      ],
+      "tests": [
+        {
+          "attribute_line": 241,
+          "function_line": 242,
+          "name": "rights_are_plain_set_intersection",
+          "module": "tests",
+          "path": "crates/security/src/lib.rs",
+          "target_kind": "unit_test_module",
+          "feature_gate": "#[cfg(test)] only"
+        },
+        {
+          "attribute_line": 250,
+          "function_line": 251,
+          "name": "restrict_rejects_every_form_of_expansion",
+          "module": "tests",
+          "path": "crates/security/src/lib.rs",
+          "target_kind": "unit_test_module",
+          "feature_gate": "#[cfg(test)] only"
+        },
+        {
+          "attribute_line": 291,
+          "function_line": 292,
+          "name": "exact_delegate_preserves_bounds_and_consumes_one_level",
+          "module": "tests",
+          "path": "crates/security/src/lib.rs",
+          "target_kind": "unit_test_module",
+          "feature_gate": "#[cfg(test)] only"
+        },
+        {
+          "attribute_line": 313,
+          "function_line": 314,
+          "name": "derived_grant_preserves_revocation_stamp",
+          "module": "tests",
+          "path": "crates/security/src/lib.rs",
+          "target_kind": "unit_test_module",
+          "feature_gate": "#[cfg(test)] only"
+        },
+        {
+          "attribute_line": 326,
+          "function_line": 327,
+          "name": "delegate_consumes_depth_and_cannot_refresh_it",
+          "module": "tests",
+          "path": "crates/security/src/lib.rs",
+          "target_kind": "unit_test_module",
+          "feature_gate": "#[cfg(test)] only"
+        },
+        {
+          "attribute_line": 351,
+          "function_line": 352,
+          "name": "use_checks_revocation_rights_deadline_and_budget",
+          "module": "tests",
+          "path": "crates/security/src/lib.rs",
+          "target_kind": "unit_test_module",
+          "feature_gate": "#[cfg(test)] only"
+        }
+      ],
+      "feature_configuration": {
+        "manifest_features_section": false,
+        "feature_cfgs": [],
+        "effective_crate_features": "no crate-local [features] declared; all listed tests belong to default/unfeatured crate test targets unless Cargo manifests or surrounding build command select dependency features"
+      }
+    }
+  ],
+  "consumer_imports": {
+    "crates/mem/tests/heap_baseline.rs": [
+      {
+        "crate": "mem",
+        "line": 3,
+        "text": "use mem::{Error, MAX_CLASS, PAGE, SIZE_CLASSES};",
+        "role": "production_or_module_import"
+      }
+    ],
+    "crates/mem/tests/heap_corruption.rs": [
+      {
+        "crate": "mem",
+        "line": 3,
+        "text": "use mem::{Error, Heap, Owner, Page, PAGE};",
+        "role": "production_or_module_import"
+      }
+    ],
+    "crates/mem/tests/heap_tests.rs": [
+      {
+        "crate": "mem",
+        "line": 6,
+        "text": "use mem::{Error, Owner, PAGE, SIZE_CLASSES};",
+        "role": "production_or_module_import"
+      }
+    ],
+    "crates/mem/tests/support/mod.rs": [
+      {
+        "crate": "mem",
+        "line": 2,
+        "text": "use mem::{Heap, Owner, Page, PAGE};",
+        "role": "production_or_module_import"
+      }
+    ],
+    "crates/runtime-native/src/heap.rs": [
+      {
+        "crate": "mem",
+        "line": 6,
+        "text": "use mem::{BackingAction, BackingChange, Heap, Stats, MAX_PAGES};",
+        "role": "production_or_module_import"
+      },
+      {
+        "crate": "mem",
+        "line": 7,
+        "text": "pub use mem::{Owner, Page, PAGE};",
+        "role": "production_or_module_import"
+      }
+    ],
+    "crates/sos-kernel/src/boot_generation.rs": [
+      {
+        "crate": "security",
+        "line": 2926,
+        "text": "use security::{Deadline, GrantBounds, GrantCeiling, RevocationStamp, Rights};",
+        "role": "test_or_later_cfg_module"
+      }
+    ],
+    "crates/sos-kernel/src/boot_generation_ledger.rs": [
+      {
+        "crate": "security",
+        "line": 20,
+        "text": "use security::Deadline;",
+        "role": "production_or_module_import"
+      },
+      {
+        "crate": "security",
+        "line": 8898,
+        "text": "use security::{Deadline, GrantBounds, RevocationStamp, Rights};",
+        "role": "test_or_later_cfg_module"
+      }
+    ],
+    "crates/sos-kernel/src/boot_import_window.rs": [
+      {
+        "crate": "security",
+        "line": 1836,
+        "text": "use security::{Deadline, RevocationStamp};",
+        "role": "test_or_later_cfg_module"
+      }
+    ],
+    "crates/sos-kernel/src/boot_layout.rs": [
+      {
+        "crate": "layout-core",
+        "line": 10,
+        "text": "use layout_core::{LayoutError, LayoutGenerator, RegionKind, VirtualLayoutRegistry, PAGE_SIZE};",
+        "role": "production_or_module_import"
+      }
+    ],
+    "crates/sos-kernel/src/boot_machine_facets.rs": [
+      {
+        "crate": "security",
+        "line": 10,
+        "text": "use security::RevocationStamp;",
+        "role": "production_or_module_import"
+      }
+    ],
+    "crates/sos-kernel/src/boot_materializer.rs": [
+      {
+        "crate": "security",
+        "line": 44,
+        "text": "use security::{Deadline, GrantBounds, GrantCeiling, Rights};",
+        "role": "production_or_module_import"
+      }
+    ],
+    "crates/sos-kernel/src/boot_memory_handoff.rs": [
+      {
+        "crate": "security",
+        "line": 11,
+        "text": "use security::RevocationStamp;",
+        "role": "production_or_module_import"
+      }
+    ],
+    "crates/sos-kernel/src/boot_runtime.rs": [
+      {
+        "crate": "security",
+        "line": 12,
+        "text": "use security::{Deadline, Rights};",
+        "role": "test_or_later_cfg_module"
+      }
+    ],
+    "crates/sos-kernel/src/boot_start.rs": [
+      {
+        "crate": "security",
+        "line": 10,
+        "text": "use security::Deadline;",
+        "role": "production_or_module_import"
+      }
+    ],
+    "crates/sos-kernel/src/buffer.rs": [
+      {
+        "crate": "security",
+        "line": 22,
+        "text": "use security::{Deadline, GrantBounds, GrantCeiling, RevocationStamp, Rights};",
+        "role": "production_or_module_import"
+      },
+      {
+        "crate": "security",
+        "line": 2227,
+        "text": "use security::{Deadline, GrantBounds, GrantCeiling, Rights};",
+        "role": "test_or_later_cfg_module"
+      }
+    ],
+    "crates/sos-kernel/src/capability.rs": [
+      {
+        "crate": "security",
+        "line": 8,
+        "text": "use security::{",
+        "role": "production_or_module_import"
+      },
+      {
+        "crate": "security",
+        "line": 3469,
+        "text": "use security::{Deadline, RevocationStamp};",
+        "role": "test_or_later_cfg_module"
+      }
+    ],
+    "crates/sos-kernel/src/device.rs": [
+      {
+        "crate": "security",
+        "line": 23,
+        "text": "use security::{GrantBounds, GrantCeiling, RevocationStamp, Rights};",
+        "role": "production_or_module_import"
+      },
+      {
+        "crate": "security",
+        "line": 5376,
+        "text": "use security::{Deadline, GrantBounds};",
+        "role": "test_or_later_cfg_module"
+      }
+    ],
+    "crates/sos-kernel/src/device_gateway.rs": [
+      {
+        "crate": "security",
+        "line": 27,
+        "text": "use security::{Deadline, Rights};",
+        "role": "test_or_later_cfg_module"
+      },
+      {
+        "crate": "security",
+        "line": 4181,
+        "text": "use security::{Deadline, GrantBounds, GrantCeiling, RevocationStamp, Rights};",
+        "role": "test_or_later_cfg_module"
+      }
+    ],
+    "crates/sos-kernel/src/endpoint.rs": [
+      {
+        "crate": "security",
+        "line": 19,
+        "text": "use security::{RevocationStamp, Rights};",
+        "role": "production_or_module_import"
+      }
+    ],
+    "crates/sos-kernel/src/fault.rs": [
+      {
+        "crate": "layout-core",
+        "line": 18530,
+        "text": "use layout_core::{LayoutGenerator, RegionKind, VirtualLayoutRegistry};",
+        "role": "test_or_later_cfg_module"
+      }
+    ],
+    "crates/sos-kernel/src/invocation.rs": [
+      {
+        "crate": "security",
+        "line": 16,
+        "text": "use security::{Deadline, RevocationStamp, Rights};",
+        "role": "production_or_module_import"
+      }
+    ],
+    "crates/sos-kernel/src/invocation_policy.rs": [
+      {
+        "crate": "security",
+        "line": 18,
+        "text": "use security::Rights;",
+        "role": "production_or_module_import"
+      },
+      {
+        "crate": "security",
+        "line": 820,
+        "text": "use security::{Deadline, GrantBounds, GrantCeiling, GrantUseError, RevocationStamp};",
+        "role": "test_or_later_cfg_module"
+      }
+    ],
+    "crates/sos-kernel/src/ipc_core.rs": [
+      {
+        "crate": "security",
+        "line": 46,
+        "text": "use security::{Deadline, GrantBounds, GrantCeiling, GrantUseError, RevocationStamp, Rights};",
+        "role": "production_or_module_import"
+      }
+    ],
+    "crates/sos-kernel/src/lifecycle.rs": [
+      {
+        "crate": "security",
+        "line": 84,
+        "text": "use security::{Deadline, GrantBounds, GrantCeiling, RevocationStamp, Rights};",
+        "role": "test_or_later_cfg_module"
+      },
+      {
+        "crate": "layout-core",
+        "line": 25399,
+        "text": "use layout_core::{LayoutGenerator, RegionKind, VirtualLayoutRegistry};",
+        "role": "test_or_later_cfg_module"
+      },
+      {
+        "crate": "security",
+        "line": 38821,
+        "text": "use security::Deadline;",
+        "role": "test_or_later_cfg_module"
+      },
+      {
+        "crate": "security",
+        "line": 39022,
+        "text": "use security::Deadline;",
+        "role": "test_or_later_cfg_module"
+      }
+    ],
+    "crates/sos-kernel/src/memory_control.rs": [
+      {
+        "crate": "security",
+        "line": 8,
+        "text": "use security::{Deadline, GrantBounds, GrantCeiling, RevocationStamp, Rights};",
+        "role": "production_or_module_import"
+      },
+      {
+        "crate": "security",
+        "line": 3089,
+        "text": "use security::{GrantBounds, GrantCeiling};",
+        "role": "test_or_later_cfg_module"
+      }
+    ],
+    "crates/sos-kernel/src/objects.rs": [
+      {
+        "crate": "security",
+        "line": 26,
+        "text": "use security::Deadline;",
+        "role": "production_or_module_import"
+      },
+      {
+        "crate": "security",
+        "line": 27,
+        "text": "use security::{RevocationStamp, Rights};",
+        "role": "production_or_module_import"
+      }
+    ],
+    "crates/sos-kernel/src/proc.rs": [
+      {
+        "crate": "security",
+        "line": 18,
+        "text": "use security::{Deadline, Rights};",
+        "role": "production_or_module_import"
+      }
+    ],
+    "crates/sos-kernel/src/production_runtime.rs": [
+      {
+        "crate": "security",
+        "line": 16,
+        "text": "use security::Deadline;",
+        "role": "production_or_module_import"
+      },
+      {
+        "crate": "security",
+        "line": 101,
+        "text": "use security::RevocationStamp;",
+        "role": "production_or_module_import"
+      },
+      {
+        "crate": "security",
+        "line": 173,
+        "text": "use security::GrantBounds;",
+        "role": "production_or_module_import"
+      },
+      {
+        "crate": "security",
+        "line": 175,
+        "text": "use security::Rights;",
+        "role": "production_or_module_import"
+      },
+      {
+        "crate": "security",
+        "line": 13155,
+        "text": "use security::{Deadline, GrantBounds, GrantCeiling, RevocationStamp, Rights};",
+        "role": "test_or_later_cfg_module"
+      }
+    ],
+    "crates/sos-kernel/src/production_runtime_c4_tests.rs": [
+      {
+        "crate": "security",
+        "line": 8,
+        "text": "use security::Deadline;",
+        "role": "production_or_module_import"
+      }
+    ],
+    "crates/sos-kernel/src/reply.rs": [
+      {
+        "crate": "security",
+        "line": 12,
+        "text": "use security::{RevocationStamp, Rights};",
+        "role": "production_or_module_import"
+      }
+    ],
+    "crates/sos-kernel/src/trap.rs": [
+      {
+        "crate": "security",
+        "line": 42,
+        "text": "use security::Deadline;",
+        "role": "production_or_module_import"
+      }
+    ],
+    "crates/sos-kernel/src/wait.rs": [
+      {
+        "crate": "security",
+        "line": 12,
+        "text": "use security::{Deadline, GrantUseError, Rights};",
+        "role": "production_or_module_import"
+      },
+      {
+        "crate": "security",
+        "line": 2609,
+        "text": "use security::{GrantBounds, GrantCeiling, RevocationStamp};",
+        "role": "test_or_later_cfg_module"
+      }
+    ],
+    "crates/sos-services/src/lib.rs": [
+      {
+        "crate": "mem",
+        "line": 1721,
+        "text": "use mem::{Heap, Owner, Page, PAGE};",
+        "role": "test_or_later_cfg_module"
+      }
+    ],
+    "crates/system-services/src/mm_core.rs": [
+      {
+        "crate": "layout-core",
+        "line": 23,
+        "text": "use layout_core::{PlacedRegion, RegionKind, PAGE_SIZE};",
+        "role": "production_or_module_import"
+      },
+      {
+        "crate": "layout-core",
+        "line": 932,
+        "text": "use layout_core::{LayoutGenerator, VirtualLayoutRegistry};",
+        "role": "test_or_later_cfg_module"
+      }
+    ],
+    "crates/system-services/src/mm_registry.rs": [
+      {
+        "crate": "layout-core",
+        "line": 18,
+        "text": "use layout_core::{LayoutError, LayoutGenerator, PlacedRegion, RegionKind, VirtualLayoutRegistry};",
+        "role": "production_or_module_import"
+      },
+      {
+        "crate": "layout-core",
+        "line": 1804,
+        "text": "use layout_core::PAGE_SIZE;",
+        "role": "test_or_later_cfg_module"
+      }
+    ]
+  },
+  "cargo_path_dependencies": {
+    "crates/runtime-native/Cargo.toml": [
+      {
+        "line": 12,
+        "text": "mem = { path = \"../mem\", optional = true }",
+        "crate": "mem"
+      }
+    ],
+    "crates/sos-kernel/Cargo.toml": [
+      {
+        "line": 17,
+        "text": "security = { path = \"../security\" }",
+        "crate": "security"
+      },
+      {
+        "line": 27,
+        "text": "layout-core = { path = \"../layout-core\" }",
+        "crate": "layout-core"
+      }
+    ],
+    "crates/sos-services/Cargo.toml": [
+      {
+        "line": 16,
+        "text": "mem = { path = \"../mem\" }",
+        "crate": "mem"
+      }
+    ],
+    "crates/system-services/Cargo.toml": [
+      {
+        "line": 18,
+        "text": "layout-core = { path = \"../layout-core\" }",
+        "crate": "layout-core"
+      }
+    ]
+  },
+  "top_level_review_report_matches": [
+    {
+      "path": "openspec/changes/poc-to-target-cutover/reviews/20261003-mm-core.md",
+      "bytes": 8159,
+      "sha256": "ff91bcdafafce0f96f5f4c7cd32e2a58ac6cab8827f9b1e237ec526b8ec9e2d1",
+      "explicit_matches": [
+        {
+          "line": 22,
+          "text": "| C12 | 初始栈与永久双 guard | `ThreadStackReservation::new:733–774` 要求 Stack kind、整页大小、两侧guard、非零initial pages和N容量；布局输入为 layout-core 私有 PlacedRegion，初始commit仅顶端。它不是 entropy approval、随机布局或普通进程 Start 的完整证据。 |"
+        }
+      ],
+      "source_kind": "top-level dated report only"
+    },
+    {
+      "path": "openspec/changes/poc-to-target-cutover/reviews/20261003-mm-system-runtime.md",
+      "bytes": 7823,
+      "sha256": "dcb810a9377e35fcdc4351b3a412fc27ed0f9ffd80e0d11f4fc4875eb5ddd4ff",
+      "explicit_matches": [
+        {
+          "line": 14,
+          "text": "| R06 | local placement与账本失败原子性 | `:887–944,1043–1124` 先选空slot、核virtual charge，再用layout-core place；placement成功后才写high-water/usage/Projecting。原generation-wide槽预算和容量tests通过。未动态耗尽MAX operation/reservation generation。 |"
+        }
+      ],
+      "source_kind": "top-level dated report only"
+    },
+    {
+      "path": "openspec/changes/poc-to-target-cutover/reviews/20261003-native-heap.md",
+      "bytes": 10627,
+      "sha256": "8f41e6992a6e4c468f088345d424a0bf99544aa407427b966b5a87551d127f96",
+      "explicit_matches": [
+        {
+          "line": 38,
+          "text": "`crates/mem/README.md:48–50,68–70,89–92`仍把实际Package consumer/匿名授权/正式Native消费者写成缺失，并沿用NativeHeap1128/AnonymousMemory168的当前host数值。本轮既有测试输出为Page9304、Heap912、NativeHeap1136、AnonymousMemory176。仅立README同步项；原5872-byte RV64 probe为历史证据，本轮不将host大小投影为guest budget。"
+        }
+      ],
+      "source_kind": "top-level dated report only"
+    }
+  ],
+  "existing_openspec_projects": [
+    {
+      "change": "native-heap-consumer-evidence-reconciliation",
+      "files": {
+        "proposal.md": {
+          "path": "openspec/changes/native-heap-consumer-evidence-reconciliation/proposal.md",
+          "bytes": 1777,
+          "sha256": "f9b264b00ade6994fc25c85efbff8da2603d137c1ac0c605e9fbc52e181d1a3b"
+        },
+        "design.md": {
+          "path": "openspec/changes/native-heap-consumer-evidence-reconciliation/design.md",
+          "bytes": 1450,
+          "sha256": "3aec257a8eaed1cb6f73acd89091a5a624e9e92583670dfe4e6f84b48313b557"
+        },
+        "tasks.md": {
+          "path": "openspec/changes/native-heap-consumer-evidence-reconciliation/tasks.md",
+          "bytes": 427,
+          "sha256": "78595ce349ce5e07a05cbc2b1a25c0fe46d245c77dc48926cbb9afe2a829b50a"
+        },
+        ".openspec.yaml": {
+          "path": "openspec/changes/native-heap-consumer-evidence-reconciliation/.openspec.yaml",
+          "bytes": 57,
+          "sha256": "f7d9a80c07e7b3a65f4101a1d6c4eb500c651b87fc7ecda3871c38281cdb4d15"
+        }
+      },
+      "proposal_matches": [
+        {
+          "line": 5,
+          "text": "[`crates/mem/README.md`](../../../crates/mem/README.md) 的无日期当前段仍称实际 Package consumer、匿名授权及正式 Native consumers 尚未接入，并把原 Package grant/十一根 guard 阻塞作为现在时。当前 Package 已通过同一 NativeHeap 提供全局 allocator，assembler 在 Ready 前确切完成 Decommit/Release；受限 C4 授权和 phase exit 已有独立证据。"
+        },
+        {
+          "line": 7,
+          "text": "README 的当前 host 大小还写 NativeHeap1128/AnonymousMemory168 bytes，本轮既有测试实际输出1136/176 bytes。这些是当前 host 结构大小，不能直接替代 RV64 ELF、wired 或调用深度门。"
+        },
+        {
+          "line": 21,
+          "text": "拟修改仅限 `crates/mem/README.md`；不修改 allocator/client/消费者、MM/HS wire、权限、profile、资源预算或 C5 apply 状态。Memory Service 的 grants 状态由[原匿名内存同步项](../anonymous-current-evidence-reconciliation/proposal.md)持有，phase/roster 状态另项处理。"
+        }
+      ],
+      "scope_excerpt": [
+        {
+          "line": 5,
+          "text": "[`crates/mem/README.md`](../../../crates/mem/README.md) 的无日期当前段仍称实际 Package consumer、匿名授权及正式 Native consumers 尚未接入，并把原 Package grant/十一根 guard 阻塞作为现在时。当前 Package 已通过同一 NativeHeap 提供全局 allocator，assembler 在 Ready 前确切完成 Decommit/Release；受限 C4 授权和 phase exit 已有独立证据。"
+        },
+        {
+          "line": 7,
+          "text": "README 的当前 host 大小还写 NativeHeap1128/AnonymousMemory168 bytes，本轮既有测试实际输出1136/176 bytes。这些是当前 host 结构大小，不能直接替代 RV64 ELF、wired 或调用深度门。"
+        },
+        {
+          "line": 21,
+          "text": "拟修改仅限 `crates/mem/README.md`；不修改 allocator/client/消费者、MM/HS wire、权限、profile、资源预算或 C5 apply 状态。Memory Service 的 grants 状态由[原匿名内存同步项](../anonymous-current-evidence-reconciliation/proposal.md)持有，phase/roster 状态另项处理。"
+        }
+      ]
+    }
+  ],
+  "during_inventory_drift": [],
+  "execution": "No Rust tests/builds were run; no source/docs/OpenSpec/navigation/index writes; no Atlas index invoked.",
+  "consumer_evidence_files": [
+    {
+      "path": "crates/mem/tests/heap_baseline.rs",
+      "bytes": 8077,
+      "sha256": "22fb3028bb8034303ac37e546d5ddbc9af8ef6aa0e21c064cbe7b8e89c4020a4",
+      "imports_or_dependency_lines": [
+        {
+          "crate": "mem",
+          "line": 3,
+          "text": "use mem::{Error, MAX_CLASS, PAGE, SIZE_CLASSES};",
+          "role": "production_or_module_import"
+        }
+      ],
+      "manifest_dependency_lines": []
+    },
+    {
+      "path": "crates/mem/tests/heap_corruption.rs",
+      "bytes": 5519,
+      "sha256": "1d26e20154761a0df23aa3f7ea668020081b67b9602182db2296bb9b8982403a",
+      "imports_or_dependency_lines": [
+        {
+          "crate": "mem",
+          "line": 3,
+          "text": "use mem::{Error, Heap, Owner, Page, PAGE};",
+          "role": "production_or_module_import"
+        }
+      ],
+      "manifest_dependency_lines": []
+    },
+    {
+      "path": "crates/mem/tests/heap_tests.rs",
+      "bytes": 11342,
+      "sha256": "6b0acc954bf1fde12893b57d47477477e5b42f77cb2060afc8f4ccb8cd59c547",
+      "imports_or_dependency_lines": [
+        {
+          "crate": "mem",
+          "line": 6,
+          "text": "use mem::{Error, Owner, PAGE, SIZE_CLASSES};",
+          "role": "production_or_module_import"
+        }
+      ],
+      "manifest_dependency_lines": []
+    },
+    {
+      "path": "crates/mem/tests/support/mod.rs",
+      "bytes": 645,
+      "sha256": "306423c37e9f0b8b132f032a5927cfc1b7f8fcfc0e2f6c1b0a0e5cf0d077b498",
+      "imports_or_dependency_lines": [
+        {
+          "crate": "mem",
+          "line": 2,
+          "text": "use mem::{Heap, Owner, Page, PAGE};",
+          "role": "production_or_module_import"
+        }
+      ],
+      "manifest_dependency_lines": []
+    },
+    {
+      "path": "crates/runtime-native/Cargo.toml",
+      "bytes": 622,
+      "sha256": "eb19a103213d17f882a4ff02f5ea1ae9fda5a87ecf9862e6f602f6460b98b655",
+      "imports_or_dependency_lines": [],
+      "manifest_dependency_lines": [
+        {
+          "line": 12,
+          "text": "mem = { path = \"../mem\", optional = true }",
+          "crate": "mem"
+        }
+      ]
+    },
+    {
+      "path": "crates/runtime-native/src/heap.rs",
+      "bytes": 11353,
+      "sha256": "24e2a232d61406188d019df087009faccfa6d954e281f8eb5bd94b572e747cf7",
+      "imports_or_dependency_lines": [
+        {
+          "crate": "mem",
+          "line": 6,
+          "text": "use mem::{BackingAction, BackingChange, Heap, Stats, MAX_PAGES};",
+          "role": "production_or_module_import"
+        },
+        {
+          "crate": "mem",
+          "line": 7,
+          "text": "pub use mem::{Owner, Page, PAGE};",
+          "role": "production_or_module_import"
+        }
+      ],
+      "manifest_dependency_lines": []
+    },
+    {
+      "path": "crates/sos-kernel/Cargo.toml",
+      "bytes": 1657,
+      "sha256": "e23ad3b0f6c46abd6f4ccfdfad3ecb7614088367477d43d46773030878157813",
+      "imports_or_dependency_lines": [],
+      "manifest_dependency_lines": [
+        {
+          "line": 17,
+          "text": "security = { path = \"../security\" }",
+          "crate": "security"
+        },
+        {
+          "line": 27,
+          "text": "layout-core = { path = \"../layout-core\" }",
+          "crate": "layout-core"
+        }
+      ]
+    },
+    {
+      "path": "crates/sos-kernel/src/boot_generation.rs",
+      "bytes": 855824,
+      "sha256": "93a869bba92c0b178baafe52b40104c497c91f3cf54d8e7dffeec39fdf5d780f",
+      "imports_or_dependency_lines": [
+        {
+          "crate": "security",
+          "line": 2926,
+          "text": "use security::{Deadline, GrantBounds, GrantCeiling, RevocationStamp, Rights};",
+          "role": "test_or_later_cfg_module"
+        }
+      ],
+      "manifest_dependency_lines": []
+    },
+    {
+      "path": "crates/sos-kernel/src/boot_generation_ledger.rs",
+      "bytes": 536296,
+      "sha256": "e5ee533089256e5d770497428dd3e2fb1f9f9908798c8e4455b2709908d88bdd",
+      "imports_or_dependency_lines": [
+        {
+          "crate": "security",
+          "line": 20,
+          "text": "use security::Deadline;",
+          "role": "production_or_module_import"
+        },
+        {
+          "crate": "security",
+          "line": 8898,
+          "text": "use security::{Deadline, GrantBounds, RevocationStamp, Rights};",
+          "role": "test_or_later_cfg_module"
+        }
+      ],
+      "manifest_dependency_lines": []
+    },
+    {
+      "path": "crates/sos-kernel/src/boot_import_window.rs",
+      "bytes": 87274,
+      "sha256": "50261f0905658025209973c9163771e82ef37382bf22a96007118ce35dacc20a",
+      "imports_or_dependency_lines": [
+        {
+          "crate": "security",
+          "line": 1836,
+          "text": "use security::{Deadline, RevocationStamp};",
+          "role": "test_or_later_cfg_module"
+        }
+      ],
+      "manifest_dependency_lines": []
+    },
+    {
+      "path": "crates/sos-kernel/src/boot_layout.rs",
+      "bytes": 45035,
+      "sha256": "0a1d2fd2e15f366cf30d572234afe12e3da6efdc498ee7ba16538154abf284d3",
+      "imports_or_dependency_lines": [
+        {
+          "crate": "layout-core",
+          "line": 10,
+          "text": "use layout_core::{LayoutError, LayoutGenerator, RegionKind, VirtualLayoutRegistry, PAGE_SIZE};",
+          "role": "production_or_module_import"
+        }
+      ],
+      "manifest_dependency_lines": []
+    },
+    {
+      "path": "crates/sos-kernel/src/boot_machine_facets.rs",
+      "bytes": 30903,
+      "sha256": "0fe00e0f2bed3897fdff967c215afb2c1ffdf6f1d870b9966930b780e5c3b5ab",
+      "imports_or_dependency_lines": [
+        {
+          "crate": "security",
+          "line": 10,
+          "text": "use security::RevocationStamp;",
+          "role": "production_or_module_import"
+        }
+      ],
+      "manifest_dependency_lines": []
+    },
+    {
+      "path": "crates/sos-kernel/src/boot_materializer.rs",
+      "bytes": 499430,
+      "sha256": "c034470556a15d14ce27f31f1c702b5a6846ca29667e882422040c8c1bb9e32c",
+      "imports_or_dependency_lines": [
+        {
+          "crate": "security",
+          "line": 44,
+          "text": "use security::{Deadline, GrantBounds, GrantCeiling, Rights};",
+          "role": "production_or_module_import"
+        }
+      ],
+      "manifest_dependency_lines": []
+    },
+    {
+      "path": "crates/sos-kernel/src/boot_memory_handoff.rs",
+      "bytes": 52528,
+      "sha256": "117a9f1617e4701a3cb1e969cef265618e1d555af6c555b6f0924f6cb6ae51ba",
+      "imports_or_dependency_lines": [
+        {
+          "crate": "security",
+          "line": 11,
+          "text": "use security::RevocationStamp;",
+          "role": "production_or_module_import"
+        }
+      ],
+      "manifest_dependency_lines": []
+    },
+    {
+      "path": "crates/sos-kernel/src/boot_runtime.rs",
+      "bytes": 146014,
+      "sha256": "2956cbffb3774ffc2bbde01c106d5d15e9e9b6320492310d764082fd02a604f1",
+      "imports_or_dependency_lines": [
+        {
+          "crate": "security",
+          "line": 12,
+          "text": "use security::{Deadline, Rights};",
+          "role": "test_or_later_cfg_module"
+        }
+      ],
+      "manifest_dependency_lines": []
+    },
+    {
+      "path": "crates/sos-kernel/src/boot_start.rs",
+      "bytes": 160585,
+      "sha256": "a3cc6c48e6284540499ab87f506ae5cf71f68bf75e74c3a0b57d0a5afa13b5da",
+      "imports_or_dependency_lines": [
+        {
+          "crate": "security",
+          "line": 10,
+          "text": "use security::Deadline;",
+          "role": "production_or_module_import"
+        }
+      ],
+      "manifest_dependency_lines": []
+    },
+    {
+      "path": "crates/sos-kernel/src/buffer.rs",
+      "bytes": 139886,
+      "sha256": "07d3f4fce839ce5758ed9c6b3203b92e7d37cbfc295060459710dca2c54ea7ad",
+      "imports_or_dependency_lines": [
+        {
+          "crate": "security",
+          "line": 22,
+          "text": "use security::{Deadline, GrantBounds, GrantCeiling, RevocationStamp, Rights};",
+          "role": "production_or_module_import"
+        },
+        {
+          "crate": "security",
+          "line": 2227,
+          "text": "use security::{Deadline, GrantBounds, GrantCeiling, Rights};",
+          "role": "test_or_later_cfg_module"
+        }
+      ],
+      "manifest_dependency_lines": []
+    },
+    {
+      "path": "crates/sos-kernel/src/capability.rs",
+      "bytes": 208203,
+      "sha256": "e396ea60de149df903606b0f26c53e685a6120cc63d96a0e656b363efc962e2e",
+      "imports_or_dependency_lines": [
+        {
+          "crate": "security",
+          "line": 8,
+          "text": "use security::{",
+          "role": "production_or_module_import"
+        },
+        {
+          "crate": "security",
+          "line": 3469,
+          "text": "use security::{Deadline, RevocationStamp};",
+          "role": "test_or_later_cfg_module"
+        }
+      ],
+      "manifest_dependency_lines": []
+    },
+    {
+      "path": "crates/sos-kernel/src/device.rs",
+      "bytes": 276226,
+      "sha256": "5fdf9e1362c57790ebba141a0bab798b215f2f0838b5e62a6e9636b11e749ff4",
+      "imports_or_dependency_lines": [
+        {
+          "crate": "security",
+          "line": 23,
+          "text": "use security::{GrantBounds, GrantCeiling, RevocationStamp, Rights};",
+          "role": "production_or_module_import"
+        },
+        {
+          "crate": "security",
+          "line": 5376,
+          "text": "use security::{Deadline, GrantBounds};",
+          "role": "test_or_later_cfg_module"
+        }
+      ],
+      "manifest_dependency_lines": []
+    },
+    {
+      "path": "crates/sos-kernel/src/device_gateway.rs",
+      "bytes": 299562,
+      "sha256": "860c38746720fd4d8050b9ac9e7ceb3ca382b5e71f3083601c2b51ebc0a4e0bf",
+      "imports_or_dependency_lines": [
+        {
+          "crate": "security",
+          "line": 27,
+          "text": "use security::{Deadline, Rights};",
+          "role": "test_or_later_cfg_module"
+        },
+        {
+          "crate": "security",
+          "line": 4181,
+          "text": "use security::{Deadline, GrantBounds, GrantCeiling, RevocationStamp, Rights};",
+          "role": "test_or_later_cfg_module"
+        }
+      ],
+      "manifest_dependency_lines": []
+    },
+    {
+      "path": "crates/sos-kernel/src/endpoint.rs",
+      "bytes": 141379,
+      "sha256": "4ae2af170a2a599d875cbde71847a511c6e50937520591b116595a16dbe43034",
+      "imports_or_dependency_lines": [
+        {
+          "crate": "security",
+          "line": 19,
+          "text": "use security::{RevocationStamp, Rights};",
+          "role": "production_or_module_import"
+        }
+      ],
+      "manifest_dependency_lines": []
+    },
+    {
+      "path": "crates/sos-kernel/src/fault.rs",
+      "bytes": 727566,
+      "sha256": "4949098ea4f8824243ef4c5c8fa3860479e8c0168f1b63fa86a1303bf382db29",
+      "imports_or_dependency_lines": [
+        {
+          "crate": "layout-core",
+          "line": 18530,
+          "text": "use layout_core::{LayoutGenerator, RegionKind, VirtualLayoutRegistry};",
+          "role": "test_or_later_cfg_module"
+        }
+      ],
+      "manifest_dependency_lines": []
+    },
+    {
+      "path": "crates/sos-kernel/src/invocation.rs",
+      "bytes": 208039,
+      "sha256": "5abc35304d22f8e05219eeb116e8465d4bb72bb5f146375fd9fcfe5d348f4cfa",
+      "imports_or_dependency_lines": [
+        {
+          "crate": "security",
+          "line": 16,
+          "text": "use security::{Deadline, RevocationStamp, Rights};",
+          "role": "production_or_module_import"
+        }
+      ],
+      "manifest_dependency_lines": []
+    },
+    {
+      "path": "crates/sos-kernel/src/invocation_policy.rs",
+      "bytes": 55576,
+      "sha256": "2323f0d336d6e1d2de361e7218597c11c19e559e9191dd5fc62e64b3e21acd1e",
+      "imports_or_dependency_lines": [
+        {
+          "crate": "security",
+          "line": 18,
+          "text": "use security::Rights;",
+          "role": "production_or_module_import"
+        },
+        {
+          "crate": "security",
+          "line": 820,
+          "text": "use security::{Deadline, GrantBounds, GrantCeiling, GrantUseError, RevocationStamp};",
+          "role": "test_or_later_cfg_module"
+        }
+      ],
+      "manifest_dependency_lines": []
+    },
+    {
+      "path": "crates/sos-kernel/src/ipc_core.rs",
+      "bytes": 615803,
+      "sha256": "a4d2057f7aa7c751961220362c607c6cdab37ea0b17298fe9b8592f15d4c3b94",
+      "imports_or_dependency_lines": [
+        {
+          "crate": "security",
+          "line": 46,
+          "text": "use security::{Deadline, GrantBounds, GrantCeiling, GrantUseError, RevocationStamp, Rights};",
+          "role": "production_or_module_import"
+        }
+      ],
+      "manifest_dependency_lines": []
+    },
+    {
+      "path": "crates/sos-kernel/src/lifecycle.rs",
+      "bytes": 1561483,
+      "sha256": "6ed0760758eb861d07e60d391e2477b568b91b7ed231aaf893a330d82aacdc92",
+      "imports_or_dependency_lines": [
+        {
+          "crate": "security",
+          "line": 84,
+          "text": "use security::{Deadline, GrantBounds, GrantCeiling, RevocationStamp, Rights};",
+          "role": "test_or_later_cfg_module"
+        },
+        {
+          "crate": "layout-core",
+          "line": 25399,
+          "text": "use layout_core::{LayoutGenerator, RegionKind, VirtualLayoutRegistry};",
+          "role": "test_or_later_cfg_module"
+        },
+        {
+          "crate": "security",
+          "line": 38821,
+          "text": "use security::Deadline;",
+          "role": "test_or_later_cfg_module"
+        },
+        {
+          "crate": "security",
+          "line": 39022,
+          "text": "use security::Deadline;",
+          "role": "test_or_later_cfg_module"
+        }
+      ],
+      "manifest_dependency_lines": []
+    },
+    {
+      "path": "crates/sos-kernel/src/memory_control.rs",
+      "bytes": 227603,
+      "sha256": "8b28e227a9fff96cf6f34ac7a4e5b3a0459edbce9c86ee7b48afee7fa52d0b94",
+      "imports_or_dependency_lines": [
+        {
+          "crate": "security",
+          "line": 8,
+          "text": "use security::{Deadline, GrantBounds, GrantCeiling, RevocationStamp, Rights};",
+          "role": "production_or_module_import"
+        },
+        {
+          "crate": "security",
+          "line": 3089,
+          "text": "use security::{GrantBounds, GrantCeiling};",
+          "role": "test_or_later_cfg_module"
+        }
+      ],
+      "manifest_dependency_lines": []
+    },
+    {
+      "path": "crates/sos-kernel/src/objects.rs",
+      "bytes": 22993,
+      "sha256": "fd7b2276c430d8a93589ef1422d84fbcd488fb5c7b7f1bc0fefe4ca1693d9b51",
+      "imports_or_dependency_lines": [
+        {
+          "crate": "security",
+          "line": 26,
+          "text": "use security::Deadline;",
+          "role": "production_or_module_import"
+        },
+        {
+          "crate": "security",
+          "line": 27,
+          "text": "use security::{RevocationStamp, Rights};",
+          "role": "production_or_module_import"
+        }
+      ],
+      "manifest_dependency_lines": []
+    },
+    {
+      "path": "crates/sos-kernel/src/proc.rs",
+      "bytes": 110761,
+      "sha256": "43f1b0945a9ed1bc4c3c724e3e9ec9ac1a0fa4865062517f9e84c85327ed701c",
+      "imports_or_dependency_lines": [
+        {
+          "crate": "security",
+          "line": 18,
+          "text": "use security::{Deadline, Rights};",
+          "role": "production_or_module_import"
+        }
+      ],
+      "manifest_dependency_lines": []
+    },
+    {
+      "path": "crates/sos-kernel/src/production_runtime.rs",
+      "bytes": 854118,
+      "sha256": "c9d71ef72e8f04db9d10f4fc78f7658de84541728b7914dfefd7c8464c321226",
+      "imports_or_dependency_lines": [
+        {
+          "crate": "security",
+          "line": 16,
+          "text": "use security::Deadline;",
+          "role": "production_or_module_import"
+        },
+        {
+          "crate": "security",
+          "line": 101,
+          "text": "use security::RevocationStamp;",
+          "role": "production_or_module_import"
+        },
+        {
+          "crate": "security",
+          "line": 173,
+          "text": "use security::GrantBounds;",
+          "role": "production_or_module_import"
+        },
+        {
+          "crate": "security",
+          "line": 175,
+          "text": "use security::Rights;",
+          "role": "production_or_module_import"
+        },
+        {
+          "crate": "security",
+          "line": 13155,
+          "text": "use security::{Deadline, GrantBounds, GrantCeiling, RevocationStamp, Rights};",
+          "role": "test_or_later_cfg_module"
+        }
+      ],
+      "manifest_dependency_lines": []
+    },
+    {
+      "path": "crates/sos-kernel/src/production_runtime_c4_tests.rs",
+      "bytes": 25856,
+      "sha256": "4c58dd99f292c3b3403838a37172f48f02e3ad9251b162285bf37d7f77f1dac4",
+      "imports_or_dependency_lines": [
+        {
+          "crate": "security",
+          "line": 8,
+          "text": "use security::Deadline;",
+          "role": "production_or_module_import"
+        }
+      ],
+      "manifest_dependency_lines": []
+    },
+    {
+      "path": "crates/sos-kernel/src/reply.rs",
+      "bytes": 7707,
+      "sha256": "c2b13ef51dfea2ac04b2a2c0f33c8ca3d56366ad274d217d0c2274f17fbfd9f9",
+      "imports_or_dependency_lines": [
+        {
+          "crate": "security",
+          "line": 12,
+          "text": "use security::{RevocationStamp, Rights};",
+          "role": "production_or_module_import"
+        }
+      ],
+      "manifest_dependency_lines": []
+    },
+    {
+      "path": "crates/sos-kernel/src/trap.rs",
+      "bytes": 56650,
+      "sha256": "f2297521b35dd1f47818f8f430a2c1440ce045f8efd2a88dd8c84857e7bc6d56",
+      "imports_or_dependency_lines": [
+        {
+          "crate": "security",
+          "line": 42,
+          "text": "use security::Deadline;",
+          "role": "production_or_module_import"
+        }
+      ],
+      "manifest_dependency_lines": []
+    },
+    {
+      "path": "crates/sos-kernel/src/wait.rs",
+      "bytes": 189266,
+      "sha256": "18409f9ec4d131a73c06922aa873832ef234f416fc32bb5b51b2b06bea9cb762",
+      "imports_or_dependency_lines": [
+        {
+          "crate": "security",
+          "line": 12,
+          "text": "use security::{Deadline, GrantUseError, Rights};",
+          "role": "production_or_module_import"
+        },
+        {
+          "crate": "security",
+          "line": 2609,
+          "text": "use security::{GrantBounds, GrantCeiling, RevocationStamp};",
+          "role": "test_or_later_cfg_module"
+        }
+      ],
+      "manifest_dependency_lines": []
+    },
+    {
+      "path": "crates/sos-services/Cargo.toml",
+      "bytes": 2249,
+      "sha256": "a2b55981568c669ac530744fa9af51864da58a1aba41d02359fbdc9ed8328752",
+      "imports_or_dependency_lines": [],
+      "manifest_dependency_lines": [
+        {
+          "line": 16,
+          "text": "mem = { path = \"../mem\" }",
+          "crate": "mem"
+        }
+      ]
+    },
+    {
+      "path": "crates/sos-services/src/lib.rs",
+      "bytes": 102525,
+      "sha256": "49dc3bbd5127c236973f36a84a108567c16f0db70202c7796f2e41ab21e2596d",
+      "imports_or_dependency_lines": [
+        {
+          "crate": "mem",
+          "line": 1721,
+          "text": "use mem::{Heap, Owner, Page, PAGE};",
+          "role": "test_or_later_cfg_module"
+        }
+      ],
+      "manifest_dependency_lines": []
+    },
+    {
+      "path": "crates/system-services/Cargo.toml",
+      "bytes": 1879,
+      "sha256": "ba8acfa3c769aea8c266533d67d5828b5a944fd54d9dd25bf8d539448b75d807",
+      "imports_or_dependency_lines": [],
+      "manifest_dependency_lines": [
+        {
+          "line": 18,
+          "text": "layout-core = { path = \"../layout-core\" }",
+          "crate": "layout-core"
+        }
+      ]
+    },
+    {
+      "path": "crates/system-services/src/mm_core.rs",
+      "bytes": 56524,
+      "sha256": "a1fb55f381f161ba03ec6d55f50bb5240959788d1f28e35dafa3031cbc6f15e3",
+      "imports_or_dependency_lines": [
+        {
+          "crate": "layout-core",
+          "line": 23,
+          "text": "use layout_core::{PlacedRegion, RegionKind, PAGE_SIZE};",
+          "role": "production_or_module_import"
+        },
+        {
+          "crate": "layout-core",
+          "line": 932,
+          "text": "use layout_core::{LayoutGenerator, VirtualLayoutRegistry};",
+          "role": "test_or_later_cfg_module"
+        }
+      ],
+      "manifest_dependency_lines": []
+    },
+    {
+      "path": "crates/system-services/src/mm_registry.rs",
+      "bytes": 116597,
+      "sha256": "a4eb0ac6849453da543c09aa17b5ae052bdcb53db9d2a5d664741ebbb4613344",
+      "imports_or_dependency_lines": [
+        {
+          "crate": "layout-core",
+          "line": 18,
+          "text": "use layout_core::{LayoutError, LayoutGenerator, PlacedRegion, RegionKind, VirtualLayoutRegistry};",
+          "role": "production_or_module_import"
+        },
+        {
+          "crate": "layout-core",
+          "line": 1804,
+          "text": "use layout_core::PAGE_SIZE;",
+          "role": "test_or_later_cfg_module"
+        }
+      ],
+      "manifest_dependency_lines": []
+    }
+  ],
+  "direct_production_use_points": {
+    "mem": [
+      {
+        "crate": "runtime-native",
+        "path": "crates/runtime-native/src/heap.rs",
+        "lines": [
+          6,
+          7,
+          226
+        ],
+        "production": "feature-gated Native heap wraps the original mem::Heap; c4-memory-import enables optional mem dependency. Heap::new_reserved consumes MM-reserved payload with caller-owned Page backing."
+      },
+      {
+        "crate": "sos-services",
+        "path": "crates/sos-services/src/lib.rs",
+        "lines": [
+          1716,
+          1721,
+          1734,
+          1748,
+          1757
+        ],
+        "production": "legacy serial bump allocator uses mem::Heap, Page and Owner in one fixed caller-held arena/control region."
+      },
+      {
+        "crate": "mem integration tests",
+        "paths": [
+          "crates/mem/tests/heap_baseline.rs",
+          "crates/mem/tests/heap_corruption.rs",
+          "crates/mem/tests/heap_tests.rs",
+          "crates/mem/tests/support/mod.rs"
+        ],
+        "production": false
+      }
+    ],
+    "layout-core": [
+      {
+        "crate": "system-services",
+        "path": "crates/system-services/src/mm_registry.rs",
+        "lines": [
+          18,
+          800,
+          948
+        ],
+        "production": "runtime MM registry uses LayoutGenerator/VirtualLayoutRegistry/PlacedRegion/RegionKind for request-scoped placement; see also qualified PAGE_SIZE use in mm_registry_anonymous.rs."
+      },
+      {
+        "crate": "system-services",
+        "path": "crates/system-services/src/mm_core.rs",
+        "lines": [
+          23
+        ],
+        "production": "MM core consumes PlacedRegion/RegionKind/PAGE_SIZE."
+      },
+      {
+        "crate": "sos-kernel",
+        "path": "crates/sos-kernel/src/boot_layout.rs",
+        "lines": [
+          10
+        ],
+        "production": "private BootGeneration-only genesis placement builds an intermediate placement plan before SYSTEM MM."
+      },
+      {
+        "crate": "tests",
+        "paths": [
+          "crates/sos-kernel/src/fault.rs:18530",
+          "crates/sos-kernel/src/lifecycle.rs:25399",
+          "crates/system-services/src/mm_core.rs:932",
+          "crates/system-services/src/mm_registry.rs:1804"
+        ],
+        "production": false
+      }
+    ],
+    "security": [
+      {
+        "crate": "sos-kernel",
+        "production_import_files": [
+          "crates/sos-kernel/src/boot_generation_ledger.rs",
+          "crates/sos-kernel/src/boot_machine_facets.rs",
+          "crates/sos-kernel/src/boot_materializer.rs",
+          "crates/sos-kernel/src/boot_memory_handoff.rs",
+          "crates/sos-kernel/src/boot_start.rs",
+          "crates/sos-kernel/src/buffer.rs",
+          "crates/sos-kernel/src/capability.rs",
+          "crates/sos-kernel/src/device.rs",
+          "crates/sos-kernel/src/endpoint.rs",
+          "crates/sos-kernel/src/invocation.rs",
+          "crates/sos-kernel/src/invocation_policy.rs",
+          "crates/sos-kernel/src/ipc_core.rs",
+          "crates/sos-kernel/src/memory_control.rs",
+          "crates/sos-kernel/src/objects.rs",
+          "crates/sos-kernel/src/proc.rs",
+          "crates/sos-kernel/src/production_runtime.rs",
+          "crates/sos-kernel/src/production_runtime_c4_tests.rs",
+          "crates/sos-kernel/src/reply.rs",
+          "crates/sos-kernel/src/trap.rs",
+          "crates/sos-kernel/src/wait.rs"
+        ],
+        "direct_use_points": "Exact physical import lines are in consumer_evidence_files; representative operations include capability grant restriction/use, IPC invocation/reply, Device/Buffer bounds and deadline gates, lifecycle Start/boot grant checks, Wait, memory_control, boot layout/handoff and runtime consumers. No defect judgment."
+      }
+    ]
+  },
+  "review_search_scope": "Only openspec/changes/poc-to-target-cutover/reviews/*.md top-level reports searched; evidence subdirectories were excluded. Explicit-match text is preserved exactly; absence of a hit is not treated as proof that a module has no consumers or was never reviewed.",
+  "existing_openspec_projects_search_scope": "Proposal/design/tasks/.openspec.yaml were searched for explicit crate/module names and core public symbols; listed matches only indicate declared scope, not implementation completeness."
+}

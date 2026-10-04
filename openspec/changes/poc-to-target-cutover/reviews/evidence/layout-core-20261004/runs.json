@@ -1,0 +1,254 @@
+[
+  {
+    "id": "version-cargo",
+    "argv": [
+      "rustup",
+      "run",
+      "stable",
+      "cargo",
+      "-Vv"
+    ],
+    "kind": "toolchain",
+    "started": "2026-10-04T02:30:15.545821+00:00",
+    "finished": "2026-10-04T02:30:15.567378+00:00",
+    "returncode": 0,
+    "before": {
+      "utc": "2026-10-04T02:30:15.530452+00:00",
+      "compile_scope_equal": true,
+      "global_input_drift": {},
+      "head": "1ae1500b9015dd862d7fefba3e7d0438afe86902"
+    },
+    "after": {
+      "utc": "2026-10-04T02:30:15.597785+00:00",
+      "compile_scope_equal": true,
+      "global_input_drift": {},
+      "head": "1ae1500b9015dd862d7fefba3e7d0438afe86902"
+    },
+    "stdout_sha256": "1c272edb385652db28e84f7bf1a4fb965e5c86439ba88b14303cb70c30e7b0c7",
+    "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+    "id": "version-rustc",
+    "argv": [
+      "rustup",
+      "run",
+      "stable",
+      "rustc",
+      "-Vv"
+    ],
+    "kind": "toolchain",
+    "started": "2026-10-04T02:30:15.684732+00:00",
+    "finished": "2026-10-04T02:30:15.736151+00:00",
+    "returncode": 0,
+    "before": {
+      "utc": "2026-10-04T02:30:15.669537+00:00",
+      "compile_scope_equal": true,
+      "global_input_drift": {},
+      "head": "1ae1500b9015dd862d7fefba3e7d0438afe86902"
+    },
+    "after": {
+      "utc": "2026-10-04T02:30:15.759690+00:00",
+      "compile_scope_equal": true,
+      "global_input_drift": {},
+      "head": "1ae1500b9015dd862d7fefba3e7d0438afe86902"
+    },
+    "stdout_sha256": "e2211d4c0760a2a3b03eab88e42f8848952b7aa2ed649277a8fdbf3ce1838fd4",
+    "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+    "id": "version-homebrew-rustc",
+    "argv": [
+      "/opt/homebrew/bin/rustc",
+      "-Vv"
+    ],
+    "kind": "toolchain",
+    "started": "2026-10-04T02:30:15.806768+00:00",
+    "finished": "2026-10-04T02:30:15.951734+00:00",
+    "returncode": 0,
+    "before": {
+      "utc": "2026-10-04T02:30:15.794765+00:00",
+      "compile_scope_equal": true,
+      "global_input_drift": {},
+      "head": "1ae1500b9015dd862d7fefba3e7d0438afe86902"
+    },
+    "after": {
+      "utc": "2026-10-04T02:30:15.980329+00:00",
+      "compile_scope_equal": true,
+      "global_input_drift": {},
+      "head": "1ae1500b9015dd862d7fefba3e7d0438afe86902"
+    },
+    "stdout_sha256": "03152e4743690e8e6ef7e039b482b60e697bdba87c3a88c738c47343432b6584",
+    "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+    "id": "metadata-no-deps",
+    "argv": [
+      "rustup",
+      "run",
+      "stable",
+      "cargo",
+      "metadata",
+      "--locked",
+      "--offline",
+      "--no-deps",
+      "--format-version",
+      "1"
+    ],
+    "kind": "metadata",
+    "started": "2026-10-04T02:30:16.044335+00:00",
+    "finished": "2026-10-04T02:30:16.065536+00:00",
+    "returncode": 0,
+    "before": {
+      "utc": "2026-10-04T02:30:16.030300+00:00",
+      "compile_scope_equal": true,
+      "global_input_drift": {},
+      "head": "1ae1500b9015dd862d7fefba3e7d0438afe86902"
+    },
+    "after": {
+      "utc": "2026-10-04T02:30:16.090880+00:00",
+      "compile_scope_equal": true,
+      "global_input_drift": {},
+      "head": "1ae1500b9015dd862d7fefba3e7d0438afe86902"
+    },
+    "stdout_sha256": "41da9c1a0e7ddabbded6fd0434483b39e554d4e51b05c9dc0e1bbbd1614222c7",
+    "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+    "id": "layout-core-tests",
+    "argv": [
+      "rustup",
+      "run",
+      "stable",
+      "cargo",
+      "test",
+      "--locked",
+      "--offline",
+      "-p",
+      "layout-core",
+      "--lib",
+      "--",
+      "--test-threads=1"
+    ],
+    "kind": "original_test",
+    "started": "2026-10-04T02:30:16.162322+00:00",
+    "finished": "2026-10-04T02:30:18.609572+00:00",
+    "returncode": 0,
+    "before": {
+      "utc": "2026-10-04T02:30:16.143619+00:00",
+      "compile_scope_equal": true,
+      "global_input_drift": {},
+      "head": "1ae1500b9015dd862d7fefba3e7d0438afe86902"
+    },
+    "after": {
+      "utc": "2026-10-04T02:30:18.636700+00:00",
+      "compile_scope_equal": true,
+      "global_input_drift": {},
+      "head": "1ae1500b9015dd862d7fefba3e7d0438afe86902"
+    },
+    "stdout_sha256": "4e99d9121e3e72edfa9aacbad2028917c23c14b9883a0a380f1379c8ca32a0e2",
+    "stderr_sha256": "13f6d1a035c3e67c90837636deebb1470237d46205821565aa7d9340e783b54c",
+    "actual_tests": [
+      "tests::declared_alignment_is_enforced_without_weakening_page_constraints",
+      "tests::entropy_quality_and_domain_separation_are_explicit",
+      "tests::exact_fit_is_accepted_and_sv39_hole_is_rejected",
+      "tests::exact_import_rejects_overlap_and_reuses_released_storage",
+      "tests::exact_import_requires_alignment_and_window_containment",
+      "tests::malformed_and_overflowing_windows_are_rejected",
+      "tests::range_overlap_catches_spanning_and_guard_only_intersections",
+      "tests::regions_are_aligned_mutually_exclusive_and_guard_protected",
+      "tests::same_seed_is_deterministic_and_address_spaces_are_independent"
+    ],
+    "summaries": [
+      "ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s"
+    ]
+  },
+  {
+    "id": "layout-core-build",
+    "argv": [
+      "rustup",
+      "run",
+      "stable",
+      "cargo",
+      "build",
+      "--locked",
+      "--offline",
+      "-p",
+      "layout-core",
+      "--lib"
+    ],
+    "kind": "original_build_not_test",
+    "started": "2026-10-04T02:30:18.701871+00:00",
+    "finished": "2026-10-04T02:30:18.801793+00:00",
+    "returncode": 0,
+    "before": {
+      "utc": "2026-10-04T02:30:18.673919+00:00",
+      "compile_scope_equal": true,
+      "global_input_drift": {},
+      "head": "1ae1500b9015dd862d7fefba3e7d0438afe86902"
+    },
+    "after": {
+      "utc": "2026-10-04T02:30:18.828477+00:00",
+      "compile_scope_equal": true,
+      "global_input_drift": {},
+      "head": "1ae1500b9015dd862d7fefba3e7d0438afe86902"
+    },
+    "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "stderr_sha256": "d1dea0e3e883299e3aaeb675be73fb19489b32e4d86dc32e6aa51a5ed0434f30"
+  },
+  {
+    "id": "owned-observer-build",
+    "argv": [
+      "/opt/homebrew/bin/rustc",
+      "--edition=2021",
+      "--extern",
+      "layout_core=/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261004/layout-core-root/cargo-target/debug/deps/liblayout_core-cf32ff1081fa5e7b.rlib",
+      "-L",
+      "dependency=/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261004/layout-core-root/cargo-target/debug/deps",
+      "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261004/layout-core-root/owned-observer.rs",
+      "-o",
+      "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261004/layout-core-root/observer-artifacts/owned-observer"
+    ],
+    "kind": "owned_fixture_build_not_test",
+    "started": "2026-10-04T02:30:18.930283+00:00",
+    "finished": "2026-10-04T02:30:19.060264+00:00",
+    "returncode": 0,
+    "before": {
+      "utc": "2026-10-04T02:30:18.916779+00:00",
+      "compile_scope_equal": true,
+      "global_input_drift": {},
+      "head": "1ae1500b9015dd862d7fefba3e7d0438afe86902"
+    },
+    "after": {
+      "utc": "2026-10-04T02:30:19.085724+00:00",
+      "compile_scope_equal": true,
+      "global_input_drift": {},
+      "head": "1ae1500b9015dd862d7fefba3e7d0438afe86902"
+    },
+    "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+    "id": "owned-observer-run",
+    "argv": [
+      "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261004/layout-core-root/observer-artifacts/owned-observer"
+    ],
+    "kind": "original_rlib_pure_numeric_observations_not_guest",
+    "started": "2026-10-04T02:30:19.136171+00:00",
+    "finished": "2026-10-04T02:30:19.140275+00:00",
+    "returncode": 0,
+    "before": {
+      "utc": "2026-10-04T02:30:19.124855+00:00",
+      "compile_scope_equal": true,
+      "global_input_drift": {},
+      "head": "1ae1500b9015dd862d7fefba3e7d0438afe86902"
+    },
+    "after": {
+      "utc": "2026-10-04T02:30:19.162484+00:00",
+      "compile_scope_equal": true,
+      "global_input_drift": {},
+      "head": "1ae1500b9015dd862d7fefba3e7d0438afe86902"
+    },
+    "stdout_sha256": "3e25507190ab864b22147438f08fe2965e4cea6f4b58c4e303e025264157bee7",
+    "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  }
+]

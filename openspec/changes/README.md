@@ -115,6 +115,8 @@ C4 审计修复子 change 已完成，保留现路径及证据引用；当前[�
 
 [保留legacy块驱动逐项审计](poc-to-target-cutover/reviews/20261004-legacy-block.md)补查20项FS-BLK/D124条款，4项原tests一次通过；两份仅编译consumer、10条owned-memory观察和冻结原库RV64汇编分别保全。确认safe地址、完成关联、屏障顺序及失败后状态四组退役债务，归已有C6 J3/C7 K1候选清单，不新建旧驱动升级项目。未改实现、任务勾选或验收登录/shell/普通/app/deps；并行实施源码另记，冻结执行与当前状态对照分开。
 
+[纯布局机制逐项审计](poc-to-target-cutover/reviews/20261004-layout-core.md)补查18项layout-core与boot/MM消费边界，9项原tests一次通过，23条纯数值原库观察另计；未确认新缺陷，不新增修复项目。716项输入执行前后保持，熵quality/registry权威仍属调用方，未修改实现或验收登录/shell/app/deps。
+
 ## 为什么 plan.md 是一个 umbrella change 而不是按 P0–P8 拆成九个
 
 - 「一次 runtime cutover」（D112）：C1–C6 的 M1 替代切片共享 C7 原子切换，阶段是构建/证据里程碑，**不是可独立部署的 runtime 版本**。P0–P8 还保存 M1 后任务，不能把全部长期功能误设为 C7 前置。

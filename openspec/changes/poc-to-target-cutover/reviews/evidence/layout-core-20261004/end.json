@@ -1,0 +1,11 @@
+{
+  "utc": "2026-10-04T02:30:19.180176+00:00",
+  "check": {
+    "utc": "2026-10-04T02:30:19.202532+00:00",
+    "compile_scope_equal": true,
+    "global_input_drift": {},
+    "head": "1ae1500b9015dd862d7fefba3e7d0438afe86902"
+  },
+  "no_os_implementation_or_docs_changed_by_runner": true,
+  "guest_mapping_mmio_pte_authority_not_executed": true
+}

@@ -1,0 +1,17 @@
+[
+  {
+    "argv": [
+      "openspec",
+      "validate",
+      "poc-to-target-cutover",
+      "--strict"
+    ],
+    "started": "2026-10-04T02:43:10.648607+00:00",
+    "finished": "2026-10-04T02:43:10.928482+00:00",
+    "returncode": 0,
+    "stdout_file": "openspec-strict.stdout",
+    "stderr_file": "openspec-strict.stderr",
+    "stdout_sha256": "99b62dd83dcd9a1a828cb66f2ba014608519e2189e538d82b33bdecc3c8f8440",
+    "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  }
+]

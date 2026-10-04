@@ -1,0 +1,11 @@
+{
+  "failure_stage": "snapshot preparation before toolchain or test execution",
+  "exception": "FileNotFoundError: rust-toolchain.toml",
+  "compiler_launched": false,
+  "original_tests_executed": 0,
+  "partial_snapshot_bytes": 5296874,
+  "partial_snapshot_sha256": "de3935c98c9c6c881613e9a9079d89d0345ca25b7400e26a936b4d0c1675fc4e",
+  "cause": "runner assumed an optional root toolchain file existed",
+  "correction": "freeze only existing optional root files; stable toolchain selected explicitly by commands",
+  "original_runner": "runner-initial.py"
+}
