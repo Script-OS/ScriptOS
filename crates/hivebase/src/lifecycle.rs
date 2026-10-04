@@ -1,12 +1,15 @@
 //! workspace 生命周期原语（Task B2：create/destroy/restart）。
 //!
-//! guest 表为固定容量数组（8 槽，与页表池组数一致）：句柄 = 槽下标。
+//! guest 表为固定容量数组（8 槽）：句柄 = 槽下标。页表池独立有 64 组，
+//! 两者容量不一致。
 //! B1 的静态 guest A/B 经 `create_fixture` 路径创建（区域固定 0x82000000/0x83000000、
 //! 位于区域分配器范围之下，页表走池分配器 first-fit 恰好取到组 0/1 —— 与 B1
 //! 页表地址一致，日志不回归）。
 //!
-//! 约束（B2）：destroy 只用于已终止（Dead/Done）的 guest，不支持抢占运行中的
-//! guest（无调度，Task C）；restart 重置上下文并重新载入镜像（真实重建）。
+//! 生命周期守卫：`destroy` 只拒绝状态为 Running 的 guest，Ready、Dead、Done
+//! 均可通过该函数进入回收路径；这项状态检查本身不证明所有 hart 已完成停止。
+//! workspace 销毁另用 `current_guest_ptr` 拒绝当前活动 guest。restart 重置上下文
+//! 并重新载入镜像（真实重建）。
 //!
 //! 并发说明：B2 单 hart 顺序执行、无中断路由，guest 表访问都是同一执行流内的
 //! 顺序访问，无数据竞争。可变全局用 `UnsafeCell` 包装类型承载（`static` 要求
@@ -492,7 +495,8 @@ pub fn create_fixture(
 }
 
 /// 销毁 guest：真实回收区域（在分配器范围内的）与页表组，槽位释放可复用。
-/// 仅允许销毁已终止（Dead/Done）的 guest（B2 无抢占，Task C 才支持运行中销毁）。
+/// 仅拒绝状态为 Running 的 guest；Ready/Dead/Done 均可进入回收路径。
+/// 此检查不构成 all-hart stop/drain 证明；workspace 另有当前活动 guest 守卫。
 pub fn destroy(handle: usize) -> Result<(), BadHandle> {
     // SAFETY：单 hart 顺序执行（模块头注释）。
     unsafe {

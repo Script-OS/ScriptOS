@@ -60,4 +60,8 @@ python3 openspec/changes/poc-to-target-cutover/reviews/evidence/legacy-guest-lif
 
 ## 后续修复跟踪（2026-10-04）
 
-[legacy-guest-create-backing-initialization](../../legacy-guest-create-backing-initialization/proposal.md) 已在共享 identity 初始化入口清完整实际 region，再覆盖新镜像和发布 Ready；[验证记录](../../legacy-guest-create-backing-initialization/evidence.md)保全 7 项宿主测试、RV64 构建和原 guest 阻塞边界。上述观察是修复前的历史记录，容量/状态说明项目仍独立。
+[legacy-guest-create-backing-initialization](../../legacy-guest-create-backing-initialization/proposal.md) 已在共享 identity 初始化入口清完整实际 region，再覆盖新镜像和发布 Ready；[验证记录](../../legacy-guest-create-backing-initialization/evidence.md)保全 7 项宿主测试、RV64 构建和原 guest 阻塞边界。上述观察是修复前的历史记录，容量/状态说明由独立项目同步。
+
+## 后续说明对账（2026-10-04）
+
+[legacy-guest-lifecycle-contract-reconciliation](../../legacy-guest-lifecycle-contract-reconciliation/proposal.md) 已按当前源码同步 guest 槽为 8、页表池为 64 组，以及 `lifecycle::destroy` 只拒绝 Running 的说明。workspace 的 `current_guest_ptr()` 仍是独立活动 guest 守卫。此项只更新注释和文档，不宣称完成 all-hart stop/drain；历史 Ready 回收观察的宿主模型限制见该项目的 [证据](../../legacy-guest-lifecycle-contract-reconciliation/evidence.md)。backing 初始化修复已在当前基线独立完成，不属于此说明对账。
