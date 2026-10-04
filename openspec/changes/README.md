@@ -52,8 +52,8 @@ OpenSpec 工作流：`proposal.md`（why/what）→ `design.md`（how）→ `tas
 | [`legacy-lore-rollback-publication/`](legacy-lore-rollback-publication/proposal.md) | lorefs回滚先验证根再切换 | 已实施（c27b12a5）；独立host恢复复验通过；guest IPC/unknown边界见最新报告。 |
 | [`legacy-lore-tree-namespace-validation/`](legacy-lore-tree-namespace-validation/proposal.md) | lorefs恢复树路径与父目录闭包 | PROPOSED；retained库P2立项，未修改实现，不代签正式RawStore/VFS。 |
 | [`legacy-lore-disk-mount-admission/`](legacy-lore-disk-mount-admission/proposal.md) | 旧lore磁盘完整准入后落claim | PROPOSED；retained库P2立项，未修改实现，不代签正式RawStore/VFS。 |
-| [`legacy-workspace-dynamic-slot-selection/`](legacy-workspace-dynamic-slot-selection/proposal.md) | 动态workspace跳过保留槽选择 | PROPOSED；限定审计立项，未改OS实现，不代签正式create/focus或M1。 |
-| [`legacy-workspace-scatter-prefix-integrity/`](legacy-workspace-scatter-prefix-integrity/proposal.md) | workspace散帧与连续前缀完整性 | PROPOSED；限定审计立项，未改OS实现，不代签正式create/focus或M1。 |
+| [`legacy-workspace-dynamic-slot-selection/`](legacy-workspace-dynamic-slot-selection/proposal.md) | 动态workspace跳过保留槽选择 | 已实施（3651d034），5项已勾；旧 workspace.rs 槽选择路径已修复，host/RV64收据不建立正式 WorkspaceCreatePermit、focus 或 membership。真实guest/M1仍未验收。 |
+| [`legacy-workspace-scatter-prefix-integrity/`](legacy-workspace-scatter-prefix-integrity/proposal.md) | workspace散帧与连续前缀完整性 | 部分实施（6b32b204），4/5项已勾；6项当前源码宿主回归与HiveBase RV64库构建RC0，44.9MiB专属产物已清理；1.4真实guest映射/回收验证仍待boot ELF/HPA阻塞解除。 |
 | [`legacy-workspace-restart-contract-reconciliation/`](legacy-workspace-restart-contract-reconciliation/proposal.md) | restart的first-fit说明与实际接口一致 | 已实施（6f91c5fb），5项已勾；shared/HS/runner只改注释，未重跑restart或普通Workspace。 |
 | [`network-rx-completion-integrity/`](network-rx-completion-integrity/proposal.md) | 网络 RX 完成记录的范围与身份完整性 | 已实施（2e650400）；host/RV64证据见原change；非guest或NET-1验收。 |
 | [`network-tx-completion-custody/`](network-tx-completion-custody/proposal.md) | 网络 TX 超时后的完成关联与 DMA 保留 | PROPOSED；限定P2已审计，未改OS实现，NET-1仍M1后置。 |

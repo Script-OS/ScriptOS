@@ -129,7 +129,7 @@
 
 **当前独立审计（2026-10-03，lore-store）**：按E1/E2/FS与STORE-1退役边界核对26项。[报告与证据](reviews/20261003-lore-store.md)确认根身份、rollback发布顺序、树namespace及旧磁盘准入四项P2，分别PROPOSED未实施。16项既有tests一次通过，14个真实rlib观察仅证明retained库；初次并行plan更新中止与后续执行分开保全，旧DiskBackend不回生产。未改OS实现/原tasks/权威正文，正式VFS/RawStore与普通/app/deps及C5 apply门不变。
 
-**当前独立审计（2026-10-03，workspace）**：按FOCUS-1/IDENTITY-2、D119/D120/D137及当前legacy生命周期核对24项。[报告与证据](reviews/20261003-workspace-focus-membership.md)确认动态槽选择、散帧/连续前缀两项P2及restart说明债务，分别PROPOSED未实施。16项既有shared tests与8条同源host模型观察通过，不代签真实guest/MMU、group授权或普通/app/deps；多workspace/group仍M1后置，原task与C5 apply未改变。
+**当前独立审计状态同步（2026-10-03，workspace）**：动态槽选择旧路径修复已由3651d034实施、5/5项完成；该收据仅覆盖保留槽以外的旧 `workspace.rs` 选择路径，不建立正式 WorkspaceCreatePermit、focus 或 membership。散帧/连续前缀修复已由6b32b204实现宿主闭环、4/5项完成，1.4真实guest映射与回收仍因缺boot ELF及kernel PT_LOAD/BSS与固定service HPA重叠未验收；restart说明同步由6f91c5fb完成5/5，仅文档/注释。原[workspace审计](reviews/20261003-workspace-focus-membership.md)的16项shared tests与8项host模型观察是修复前审计，不计作本次重跑。正式MM gateway/all-hart、formal/M1、真实guest和普通app/deps仍未验收。
 
 **当前独立审计（2026-10-03，网络）**：按NET-1、IPC/Device/SyncPolicy及M1范围核对26项。[报告与证据](reviews/20261003-network-channel.md)确认RX完成完整性、TX超时custody、virtqueue发布/通知、旧服务DMA状态保存及RTT真实关联五项P2，分别立独立提案，PROPOSED、未实施。17项唯一既有host tests通过；最终14条观察=13条未修改net rlib方法+1条source-derived初始化序列，不是guest/NIC流量。首次compiler不匹配与固定RUSTC补跑分开保全；两专属Cargo缓存共14248KiB和observer binary已清理。19项源码/Cargo与5项最初工作树设计输入在执行期间保持；并行M1设计不暂存，NET-1后置、C5 apply及普通/app/deps门不变。
 
