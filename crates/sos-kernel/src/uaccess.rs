@@ -67,9 +67,8 @@ pub fn copy_from_current_user(
 }
 
 /// 消费一个 exact writable permit，把 kernel slice 复制到当前 AddressSpace。
-/// 该入口供 Receive/TakeResult 的预提交 copyout 使用；在 joint router 接线前
-/// 保持 production 不可达。
-#[allow(dead_code)]
+/// 正式 AuditDrain 在完整 copy 成功后才消费 source；Receive/TakeResult 的
+/// revision/body 分段发布使用 `copy_to_current_user_part`。
 #[doc(hidden)]
 pub fn copy_to_current_user(
     permit: CurrentUserRangePermit<'_>,
@@ -81,9 +80,10 @@ pub fn copy_to_current_user(
     copy_to_current_user_part(&permit, 0, input)
 }
 
-/// Copy one bounded subrange while retaining the same exact range permit across a multi-stage
-/// publication. Receive uses this to invalidate the revision, copy the body, commit kernel state,
-/// and finally publish the revision without releasing the lifecycle/runtime gate in between.
+/// Copy one bounded subrange while retaining the same exact range permit across publication.
+/// Receive/TakeResult first invalidate the revision and copy the body, then publish the final
+/// revision after their kernel commit under the same lifecycle/runtime gate. FaultReceive writes
+/// its final revision before marking the fault delivered; AuditDrain uses the complete-copy entry.
 #[doc(hidden)]
 pub fn copy_to_current_user_part(
     permit: &CurrentUserRangePermit<'_>,

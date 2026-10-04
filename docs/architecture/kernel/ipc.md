@@ -266,8 +266,9 @@ mutation gate 时，从 production scheduler publication 的 exact Running Threa
 Thread 仍须以 exact ObjectRef/generation 在同一 Process 下验证。任一事实漂移都在 IPC/Buffer effect
 前 fail closed。
 
-permit 的范围固定为本次 immediate uaccess 的 exact `local_va..local_va+bytes`，当前 ABI 上限为 480
-bytes，所以最多覆盖两个 4KiB resident leaf。每个覆盖页都必须同时命中一条 Live MappingRecord、
+permit 的范围固定为本次 immediate uaccess 的 exact `local_va..local_va+bytes`。通用控制/IPC
+范围的当前 ABI 上限为 480 bytes；[Native AuditDrain](../../interfaces/kernel-abi/native-abi-v9.1.md) 使用既定的固定 656-byte typed Write permit，
+不扩大通用上限。两种范围都最多覆盖两个 4KiB resident leaf。每个覆盖页都必须同时命中一条 Live MappingRecord、
 位于 record 正文而非两侧 guard、PTE 为 U=1 且具本次需要的 read/write 权限、leaf owner 为
 ResidentPage 而不是 Device，并记录 exact MappingId/generation、ResidentPageId 和权限快照。相邻两个
 合法 MappingRecord 可以共同覆盖一个跨页 range；安全边界是“每一个 byte/page 都有独立完整证明”，

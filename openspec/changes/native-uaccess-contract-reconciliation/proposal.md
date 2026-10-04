@@ -8,9 +8,9 @@
 
 ## What Changes
 
-仅立项文档及源码注释修正：区分通用控制/IPC 上限和 AuditDrain 固定例外，保留最多两页、exact current identity、resident/type/permission 证明；同步完整/分段 copy helper 的真实使用范围。Receive/TakeResult、FaultReceive 与 AuditDrain 分别遵守原有事务边界，不统一为新协议。
+同步文档及源码注释：区分通用控制/IPC 上限和 AuditDrain 固定例外，保留最多两页、exact current identity、resident/type/permission 证明；说明完整/分段 copy helper 的真实使用范围。Receive/TakeResult、FaultReceive 与 AuditDrain 分别遵守原有事务边界，不统一为新协议。
 
-当前交付仅审计与提案，修正未实施。主线 Rust、权威正文、ABI、预算、C4 出口与 C5 apply 状态均不变。
+本项已同步权威正文与实际 helper 注释；执行逻辑、ABI、预算、C4 出口与 C5 apply 状态均不变。见[证据](evidence.md)。
 
 ## Capabilities
 
@@ -18,4 +18,4 @@
 
 ## Impact
 
-拟修改 `docs/architecture/kernel/ipc.md` 的 permit 范围说明及 `crates/sos-kernel/src/uaccess.rs` 的过期 helper 注释，不改变函数或比较逻辑。证据见[逐项审计](../poc-to-target-cutover/reviews/20261003-native-uaccess.md)。其它 AUTH-1、Native 当前状态、WAIT-1 或 bulk 接线的文档项仍由原 change/任务持有，不并入此项。
+修改 `docs/architecture/kernel/ipc.md` 的 permit 范围说明及 `crates/sos-kernel/src/uaccess.rs` 的过期 helper 注释，不改变函数或比较逻辑。证据见[逐项审计](../poc-to-target-cutover/reviews/20261003-native-uaccess.md)与[实施记录](evidence.md)。其它 AUTH-1、Native 当前状态、WAIT-1 或 bulk 接线的文档项仍由原 change/任务持有，不并入此项。
