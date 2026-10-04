@@ -10,7 +10,7 @@
 
 修正保留RamFS backend中NameBinding与live inode的生命周期：unlink撤名字，inode/content在最后live引用关闭前保留，slot/content不得转交另一个对象。保持有界node/arena容量与失败不改旧数据。适配既有旧provider对ino→index的内部访问，避免由可重用ordinal重建对象身份。
 
-本change为 **PROPOSED，未实施**；只有审计和修正计划。正式VFS wire、grant、durable tree及normal服务仍由[C5 E1–E4](../c5-workspace-vfs-environment/implementation-plan.md)持有，不以backend回归推进VFS-1或M1。
+本change为 **IMPLEMENTED；限定backend修正与验证已完成**。正式VFS wire、grant、durable tree及normal服务仍由[C5 E1–E4](../c5-workspace-vfs-environment/implementation-plan.md)持有，不以backend回归推进VFS-1或M1。实施与验证见[验证记录](evidence/results.md)。
 
 ## Capabilities
 

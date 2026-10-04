@@ -16,6 +16,8 @@ pub const NAME_MAX: usize = 31;
 #[derive(Clone, Copy)]
 struct Node {
     used: bool,
+    linked: bool,
+    live_refs: usize,
     is_dir: bool,
     name_len: u8,
     name: [u8; NAME_MAX],
@@ -28,6 +30,8 @@ struct Node {
 impl Node {
     const EMPTY: Node = Node {
         used: false,
+        linked: false,
+        live_refs: 0,
         is_dir: false,
         name_len: 0,
         name: [0; NAME_MAX],
@@ -56,6 +60,8 @@ impl Inner {
         let mut nodes = [Node::EMPTY; NODES];
         nodes[0] = Node {
             used: true,
+            linked: true,
+            live_refs: 0,
             is_dir: true,
             name_len: 0,
             name: [0; NAME_MAX],
@@ -119,47 +125,6 @@ impl RamFs {
     pub fn set_clock(&self, t: u64) {
         self.inner.borrow_mut().clock = t;
     }
-
-    /// Arena-full vs node-full, for service ENOSPC 文案。
-    pub fn write_bytes(
-        &self,
-        idx: usize,
-        offset: u32,
-        data: &[u8],
-        cap: usize,
-    ) -> Result<usize, RamWriteErr> {
-        let mut g = self.inner.borrow_mut();
-        if g.nodes[idx].is_dir {
-            return Err(RamWriteErr::IsDir);
-        }
-        if data.len() > ARENA {
-            return Err(RamWriteErr::ArenaFull);
-        }
-        let old = {
-            let n = g.nodes[idx];
-            let mut v = alloc::vec![0u8; n.len as usize];
-            if n.len > 0 {
-                v.copy_from_slice(&g.arena.0[n.off as usize..(n.off + n.len) as usize]);
-            }
-            v
-        };
-        let mut out = alloc::vec![0u8; cap];
-        let new_len = apply_write(&old, offset, data, &mut out).ok_or(RamWriteErr::InvalidArg)?;
-        let new_off = g.alloc(new_len as u32).ok_or(RamWriteErr::ArenaFull)?;
-        g.arena.0[new_off as usize..new_off as usize + new_len].copy_from_slice(&out[..new_len]);
-        g.nodes[idx].off = new_off;
-        g.nodes[idx].len = new_len as u32;
-        g.nodes[idx].mtime = g.clock;
-        Ok(data.len())
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RamWriteErr {
-    ArenaFull,
-    NodeFull,
-    IsDir,
-    InvalidArg,
 }
 
 fn apply_write(existing: &[u8], offset: u32, data: &[u8], out: &mut [u8]) -> Option<usize> {
@@ -170,17 +135,8 @@ fn apply_write(existing: &[u8], offset: u32, data: &[u8], out: &mut [u8]) -> Opt
         out[..data.len()].copy_from_slice(data);
         return Some(data.len());
     }
-    if offset == u32::MAX {
-        let n = existing.len() + data.len();
-        if n > out.len() {
-            return None;
-        }
-        out[..existing.len()].copy_from_slice(existing);
-        out[existing.len()..n].copy_from_slice(data);
-        return Some(n);
-    }
     let start = offset as usize;
-    let end = start.saturating_add(data.len());
+    let end = start.checked_add(data.len())?;
     if end > out.len() {
         return None;
     }
@@ -206,6 +162,21 @@ impl FileSystem for RamFs {
     }
 }
 
+impl Drop for RamInode {
+    fn drop(&mut self) {
+        if self.idx == 0 {
+            return;
+        }
+        let mut g = self.inner.borrow_mut();
+        let node = &mut g.nodes[self.idx];
+        debug_assert!(node.used && node.live_refs > 0);
+        node.live_refs -= 1;
+        if !node.linked && node.live_refs == 0 {
+            *node = Node::EMPTY;
+        }
+    }
+}
+
 impl FileOps for RamInode {
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<usize, VfsError> {
         let g = self.inner.borrow();
@@ -224,21 +195,32 @@ impl FileOps for RamInode {
     }
 
     fn write_at(&self, offset: u64, buf: &[u8]) -> Result<usize, VfsError> {
+        if self.inner.borrow().nodes[self.idx].is_dir {
+            return Err(VfsError::IsADirectory);
+        }
         let length = u64::try_from(buf.len()).map_err(|_| VfsError::BadPath)?;
         let end = offset.checked_add(length).ok_or(VfsError::BadPath)?;
         if offset != 0 && (offset > ARENA as u64 || end > ARENA as u64) {
             return Err(VfsError::BadPath);
         }
         let offset = u32::try_from(offset).map_err(|_| VfsError::BadPath)?;
-        let fs = RamFs {
-            inner: self.inner.clone(),
-        };
-        match fs.write_bytes(self.idx, offset, buf, ARENA) {
-            Ok(n) => Ok(n),
-            Err(RamWriteErr::IsDir) => Err(VfsError::IsADirectory),
-            Err(RamWriteErr::InvalidArg) => Err(VfsError::BadPath),
-            Err(RamWriteErr::ArenaFull) | Err(RamWriteErr::NodeFull) => Err(VfsError::NoSpace),
+        if buf.len() > ARENA {
+            return Err(VfsError::NoSpace);
         }
+        let mut g = self.inner.borrow_mut();
+        let node = g.nodes[self.idx];
+        let mut old = alloc::vec![0u8; node.len as usize];
+        if node.len > 0 {
+            old.copy_from_slice(&g.arena.0[node.off as usize..(node.off + node.len) as usize]);
+        }
+        let mut out = alloc::vec![0u8; ARENA];
+        let new_len = apply_write(&old, offset, buf, &mut out).ok_or(VfsError::BadPath)?;
+        let new_off = g.alloc(new_len as u32).ok_or(VfsError::NoSpace)?;
+        g.arena.0[new_off as usize..new_off as usize + new_len].copy_from_slice(&out[..new_len]);
+        g.nodes[self.idx].off = new_off;
+        g.nodes[self.idx].len = new_len as u32;
+        g.nodes[self.idx].mtime = g.clock;
+        Ok(buf.len())
     }
 
     fn readdir_at(&self, offset: u64) -> Result<Vec<(String, NodeKind)>, VfsError> {
@@ -248,7 +230,7 @@ impl FileOps for RamInode {
         }
         let mut out = Vec::new();
         for n in g.nodes.iter() {
-            if n.used && n.parent as usize == self.idx && n.name_len > 0 {
+            if n.used && n.linked && n.parent as usize == self.idx && n.name_len > 0 {
                 out.push((
                     String::from(n.name_str()),
                     if n.is_dir {
@@ -290,32 +272,47 @@ impl Inode for RamInode {
     }
 
     fn lookup(&self, name: &str) -> Result<InodeRef, VfsError> {
-        if self.type_() != NodeKind::Dir {
-            return Err(VfsError::NotADirectory);
-        }
-        let g = self.inner.borrow();
-        for (idx, n) in g.nodes.iter().enumerate() {
-            if n.used && n.parent as usize == self.idx && n.name_str() == name {
-                return Ok(Rc::new(RamInode {
-                    inner: self.inner.clone(),
-                    idx,
-                }));
+        let idx = {
+            let mut g = self.inner.borrow_mut();
+            if !g.nodes[self.idx].is_dir {
+                return Err(VfsError::NotADirectory);
             }
-        }
-        Err(VfsError::NotFound)
+            let idx = g
+                .nodes
+                .iter()
+                .position(|n| {
+                    n.used && n.linked && n.parent as usize == self.idx && n.name_str() == name
+                })
+                .ok_or(VfsError::NotFound)?;
+            g.nodes[idx].live_refs = g.nodes[idx]
+                .live_refs
+                .checked_add(1)
+                .ok_or(VfsError::NoSpace)?;
+            idx
+        };
+        Ok(Rc::new(RamInode {
+            inner: self.inner.clone(),
+            idx,
+        }))
     }
 
     fn create(&self, name: &str, kind: NodeKind) -> Result<InodeRef, VfsError> {
-        if self.type_() != NodeKind::Dir {
-            return Err(VfsError::NotADirectory);
-        }
         if name.len() > NAME_MAX {
             return Err(VfsError::NameTooLong);
         }
-        if self.lookup(name).is_ok() {
+        let mut g = self.inner.borrow_mut();
+        if !g.nodes[self.idx].is_dir {
+            return Err(VfsError::NotADirectory);
+        }
+        if !g.nodes[self.idx].linked && self.idx != 0 {
+            return Err(VfsError::NotFound);
+        }
+        if g.nodes
+            .iter()
+            .any(|n| n.used && n.linked && n.parent as usize == self.idx && n.name_str() == name)
+        {
             return Err(VfsError::AlreadyExists);
         }
-        let mut g = self.inner.borrow_mut();
         let i = g
             .nodes
             .iter()
@@ -326,6 +323,8 @@ impl Inode for RamInode {
         let clock = g.clock;
         g.nodes[i] = Node {
             used: true,
+            linked: true,
+            live_refs: 1,
             is_dir: kind == NodeKind::Dir,
             name_len: name.len() as u8,
             name: nm,
@@ -341,22 +340,37 @@ impl Inode for RamInode {
     }
 
     fn unlink(&self, name: &str) -> Result<(), VfsError> {
-        let child = self.lookup(name)?;
-        let idx = child.ino() as usize - 1;
         let mut g = self.inner.borrow_mut();
+        if !g.nodes[self.idx].is_dir {
+            return Err(VfsError::NotADirectory);
+        }
+        let idx = g
+            .nodes
+            .iter()
+            .position(|n| {
+                n.used && n.linked && n.parent as usize == self.idx && n.name_str() == name
+            })
+            .ok_or(VfsError::NotFound)?;
+        if idx == 0 {
+            return Err(VfsError::IsADirectory);
+        }
         if g.nodes[idx].is_dir {
             let has_child = g
                 .nodes
                 .iter()
                 .enumerate()
-                .any(|(i, n)| n.used && n.parent as usize == idx && i != idx);
+                .any(|(i, n)| n.used && n.linked && n.parent as usize == idx && i != idx);
             if has_child {
                 return Err(VfsError::IsADirectory);
             }
-            g.nodes[idx] = Node::EMPTY;
-            return Ok(());
         }
-        g.nodes[idx] = Node::EMPTY;
+        g.nodes[idx].linked = false;
+        g.nodes[idx].name_len = 0;
+        g.nodes[idx].name = [0; NAME_MAX];
+        g.nodes[idx].parent = 0;
+        if g.nodes[idx].live_refs == 0 {
+            g.nodes[idx] = Node::EMPTY;
+        }
         Ok(())
     }
 }
@@ -452,11 +466,133 @@ mod tests {
         root.unlink("middle").unwrap();
         let replacement = root.create("replacement", NodeKind::File).unwrap();
         replacement.write_at(0, &[0x3b; 100]).unwrap();
+        let mut deleted_bytes = [0; 200];
+        assert_eq!(middle.read_at(0, &mut deleted_bytes).unwrap(), 200);
+        assert_eq!(deleted_bytes, [0x2a; 200]);
         let mut bytes = [0; 8];
         let n = left.read_at(0, &mut bytes).unwrap();
         assert_eq!(&bytes[..n], b"left");
         let n = right.read_at(0, &mut bytes).unwrap();
         assert_eq!(&bytes[..n], b"right");
+    }
+
+    #[test]
+    fn unlinked_file_keeps_its_identity_until_last_reference_closes() {
+        let fs = RamFs::new();
+        let root = fs.root_inode();
+        let old = root.create("name", NodeKind::File).unwrap();
+        let old_clone = old.clone();
+        old.write_at(0, b"original").unwrap();
+        let old_ino = old.ino();
+        let old_mtime = old.mtime();
+
+        root.unlink("name").unwrap();
+        assert!(matches!(root.lookup("name"), Err(VfsError::NotFound)));
+        assert_eq!(old.type_(), NodeKind::File);
+        assert_eq!(old.size(), 8);
+        assert_eq!(old.mtime(), old_mtime);
+        let mut old_bytes = [0; 8];
+        assert_eq!(old.read_at(0, &mut old_bytes).unwrap(), 8);
+        assert_eq!(&old_bytes, b"original");
+
+        let replacement = root.create("name", NodeKind::File).unwrap();
+        assert_ne!(replacement.ino(), old_ino);
+        replacement.write_at(0, b"replacement").unwrap();
+        assert_eq!(old.write_at(0, b"old").unwrap(), 3);
+        let mut old_after_write = [0; 3];
+        assert_eq!(old.read_at(0, &mut old_after_write).unwrap(), 3);
+        assert_eq!(&old_after_write, b"old");
+        let mut replacement_bytes = [0; 11];
+        assert_eq!(replacement.read_at(0, &mut replacement_bytes).unwrap(), 11);
+        assert_eq!(&replacement_bytes, b"replacement");
+
+        drop(old);
+        let while_cloned = root.create("while-cloned", NodeKind::File).unwrap();
+        assert_ne!(while_cloned.ino(), old_ino);
+        drop(old_clone);
+        let after_close = root.create("after-close", NodeKind::File).unwrap();
+        assert_eq!(after_close.ino(), old_ino);
+    }
+
+    #[test]
+    fn unlinked_directory_keeps_its_type_until_last_reference_closes() {
+        let fs = RamFs::new();
+        let root = fs.root_inode();
+        let old_dir = root.create("entry", NodeKind::Dir).unwrap();
+        let old_ino = old_dir.ino();
+
+        root.unlink("entry").unwrap();
+        assert!(matches!(root.lookup("entry"), Err(VfsError::NotFound)));
+        assert_eq!(old_dir.type_(), NodeKind::Dir);
+        assert_eq!(old_dir.readdir_at(0).unwrap(), Vec::new());
+        assert!(matches!(
+            old_dir.create("hidden", NodeKind::File),
+            Err(VfsError::NotFound)
+        ));
+
+        let replacement = root.create("entry", NodeKind::File).unwrap();
+        assert_ne!(replacement.ino(), old_ino);
+        assert_eq!(old_dir.type_(), NodeKind::Dir);
+        assert_eq!(old_dir.write_at(0, b"file"), Err(VfsError::IsADirectory));
+
+        drop(old_dir);
+        let after_close = root.create("after-close", NodeKind::File).unwrap();
+        assert_eq!(after_close.ino(), old_ino);
+    }
+
+    #[test]
+    fn unlinked_live_nodes_retain_arena_and_node_capacity_until_close() {
+        let fs = RamFs::new();
+        let root = fs.root_inode();
+        let full = root.create("full", NodeKind::File).unwrap();
+        assert_eq!(full.write_at(0, &vec![0x5a; ARENA]), Ok(ARENA));
+        root.unlink("full").unwrap();
+        let next = root.create("next", NodeKind::File).unwrap();
+        assert_eq!(next.write_at(0, b"x"), Err(VfsError::NoSpace));
+        assert_eq!(full.size(), ARENA as u64);
+        let mut full_contents = vec![0; ARENA];
+        assert_eq!(full.read_at(0, &mut full_contents).unwrap(), ARENA);
+        assert!(full_contents.iter().all(|&byte| byte == 0x5a));
+        drop(full);
+        assert_eq!(next.write_at(0, b"x"), Ok(1));
+        let mut byte = [0];
+        assert_eq!(next.read_at(0, &mut byte).unwrap(), 1);
+        assert_eq!(byte, [b'x']);
+
+        let slot_fs = RamFs::new();
+        let slot_root = slot_fs.root_inode();
+        let mut live = Vec::with_capacity(NODES - 1);
+        for index in 0..(NODES - 1) {
+            let name = alloc::format!("n{index}");
+            let file = slot_root.create(&name, NodeKind::File).unwrap();
+            live.push((name, file));
+        }
+        for (name, _) in &live {
+            slot_root.unlink(name).unwrap();
+        }
+        assert_eq!(
+            slot_root.create("blocked", NodeKind::File).err(),
+            Some(VfsError::NoSpace)
+        );
+        let first_ino = live[0].1.ino();
+        drop(live);
+        assert_eq!(
+            slot_root.create("reused", NodeKind::File).unwrap().ino(),
+            first_ino
+        );
+    }
+
+    #[test]
+    fn unlinked_node_without_live_handles_reclaims_its_slot_immediately() {
+        let fs = RamFs::new();
+        let root = fs.root_inode();
+        let file = root.create("old", NodeKind::File).unwrap();
+        let old_ino = file.ino();
+        drop(file);
+
+        root.unlink("old").unwrap();
+        let replacement = root.create("new", NodeKind::File).unwrap();
+        assert_eq!(replacement.ino(), old_ino);
     }
 
     #[test]
@@ -583,16 +719,14 @@ mod tests {
     }
 
     #[test]
-    fn legacy_u32_helper_keeps_explicit_append_sentinel() {
+    fn fileops_uses_explicit_end_offset_for_append_and_rejects_sentinel() {
         let fs = RamFs::new();
         let root = fs.root_inode();
         let file = root.create("append", NodeKind::File).unwrap();
         file.write_at(0, b"original").unwrap();
 
-        assert_eq!(
-            fs.write_bytes(file.ino() as usize - 1, u32::MAX, b"X", ARENA),
-            Ok(1)
-        );
+        assert_eq!(file.write_at(u32::MAX as u64, b"X"), Err(VfsError::BadPath));
+        assert_eq!(file.write_at(file.size(), b"X"), Ok(1));
         let mut bytes = [0; 9];
         assert_eq!(file.read_at(0, &mut bytes).unwrap(), 9);
         assert_eq!(&bytes, b"originalX");

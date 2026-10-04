@@ -14,6 +14,16 @@
 4. `ino()`用于内部metadata，不是可重建授权或live对象的token。核对旧provider的`file.ino()-1`写入口，改为由exact inode保有的操作入口消费；不借这个局部修正发布formal ABI。
 5. 回归必须保留旧InodeRef，完成unlink、不同名字/同名重建、旧引用读写、directory/file换型、最后close及容量复用。邻居不变与无live引用时可回收作为控制组；测试通过不能代签grant revoke、durable commit或guest。
 
+## Implementation
+
+Node记录现在分别表达slot已占用、名称是否链接和存活的RamInode wrapper数。create/lookup建立exact wrapper时计数；Rc克隆共享同一个wrapper，只有最后一个Rc释放时才进入其Drop。unlink直接按当前目录中的NameBinding定位slot，只清除绑定并保留已unlink且仍live的Node与content；最后一个wrapper关闭后才清空slot，使node与arena allocator都能回收它。live目录项查询只遍历已链接Node。
+
+为避免 `ino()-1` 再查全局RamFs slot，`service_vfs::tmp_write` 现在通过刚查到的 `InodeRef::write_at` 写入；协议的显式append sentinel先映射到该inode的 `size()`。RamFs不再公开按slot index写入的service helper。被unlink但仍live的目录保留原类型与空目录读取；该旧目录引用不能再创建不可达的子项。
+
+## Validation
+
+命令、结果、consumer复核与证明限制见本change的[验证记录](evidence/results.md)。
+
 ## Risks / Trade-offs
 
 延迟回收减少当前可用node/arena，属于原有资源承诺的真实成本。不得用stale拒绝替代目标的unlink后存活，也不得承诺最后close立即退回持久raw物理空间；本backend的arena回收和C5的raw引用可达性是不同层级。

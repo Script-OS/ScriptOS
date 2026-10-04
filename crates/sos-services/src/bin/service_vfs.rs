@@ -61,7 +61,7 @@ use alloc::vec::Vec;
 use alloc::rc::Rc;
 
 use fs::fs_impls::fatfs::{fat_volume_lba, BlkIoError, BlkStorage, FatFs};
-use fs::fs_impls::ramfs::{self, RamWriteErr};
+use fs::fs_impls::ramfs;
 use fs::vfs::{
     format_dirent, match_mount, parent_and_name, register, walk, FileOps, FileSystem, FsFlags,
     FsProperties, FsType, Inode, InodeRef, NodeKind, VfsError,
@@ -1967,33 +1967,53 @@ fn tmp_write(comps: &[&str], data_off: usize, data_len: usize, write_off: u32) {
     };
     let mut incoming = vec![0u8; data_len];
     block_read(data_off, &mut incoming);
-    match ramfs::global().write_bytes(
-        file.ino() as usize - 1,
-        write_off,
-        &incoming,
-        FS_CONTENT_MAX,
-    ) {
+    let offset = if write_off == WRITE_APPEND {
+        file.size()
+    } else {
+        u64::from(write_off)
+    };
+    if incoming.len() > ramfs::ARENA {
+        putstr("[sos-services] service-vfs: tmpfs write ENOSPC: arena (");
+        putdec(ramfs::ARENA);
+        putstr("B) or node table exhausted — structured, not silent\n");
+        reply(CMD_WRITE, ERR_NOSPC, 0, 0);
+        return;
+    }
+    let Some(end) = offset.checked_add(incoming.len() as u64) else {
+        reply(CMD_WRITE, ERR_INVALID_ARG, 0, 0);
+        return;
+    };
+    let new_len = if offset == 0 {
+        incoming.len() as u64
+    } else {
+        file.size().max(end)
+    };
+    if new_len > FS_CONTENT_MAX as u64 {
+        reply(CMD_WRITE, ERR_INVALID_ARG, 0, 0);
+        return;
+    }
+    if new_len > ramfs::ARENA as u64 {
+        putstr("[sos-services] service-vfs: tmpfs write ENOSPC: arena (");
+        putdec(ramfs::ARENA);
+        putstr("B) or node table exhausted — structured, not silent\n");
+        reply(CMD_WRITE, ERR_NOSPC, 0, 0);
+        return;
+    }
+    match file.write_at(offset, &incoming) {
         Ok(_) => {}
-        Err(RamWriteErr::ArenaFull) => {
+        Err(VfsError::NoSpace) => {
             putstr("[sos-services] service-vfs: tmpfs write ENOSPC: arena (");
             putdec(ramfs::ARENA);
             putstr("B) or node table exhausted — structured, not silent\n");
             reply(CMD_WRITE, ERR_NOSPC, 0, 0);
             return;
         }
-        Err(RamWriteErr::NodeFull) => {
-            putstr("[sos-services] service-vfs: tmpfs write ENOSPC: node table (");
-            putdec(ramfs::NODES);
-            putstr(") exhausted — structured, not silent\n");
-            reply(CMD_WRITE, ERR_NOSPC, 0, 0);
-            return;
-        }
-        Err(RamWriteErr::IsDir) => {
-            reply(CMD_WRITE, ERR_ISDIR, 0, 0);
-            return;
-        }
-        Err(RamWriteErr::InvalidArg) => {
+        Err(VfsError::BadPath) => {
             reply(CMD_WRITE, ERR_INVALID_ARG, 0, 0);
+            return;
+        }
+        Err(error) => {
+            reply(CMD_WRITE, vfs_err_code(&error), 0, 0);
             return;
         }
     }
