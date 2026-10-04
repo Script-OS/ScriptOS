@@ -103,6 +103,8 @@ file-backed范围内所有截断。OBJECT/TLS测试使用合成symbol变异，�
 后续host前置层已见[native-load-recipe-v1.0](native-load-recipe-v1.0.md)：检查段权限、RELRO和
 64/RELATIVE/JUMP_SLOT三种重定位，不是完整LoadPlan或实际MM封页。
 契约schema和self对象引用现见[content-abi-contract v1.0](content-abi-contract-v1.0.md)。
-仍需闭合：实际ABI实现/profile核验、完整load准入、全部relocation用途与目标范围、
-TLS placement、实际SDK/Native profile、两个合法package/provider closure、provenance及
-PackageInstance/Assembly/Action/LoadPlan/cache身份corpus。tasks 4.2保持未完成。
+当前host C4前置验收已闭合：完整self/profile/provenance联合核验、两个provider closure及
+source-bound unsealed LoadPlan/identity corpus均有证据，tasks 4.2/4.3已完成。剩余门是实际MM
+映射/安装/封页、ordinary StartCommit与初始handles、Namespace/VFS/login/shell及`/app`/`/deps`
+运行期；C5 Audit、D130和身份准入前置条件仍适用。此处host corpus不代表guest执行或超出当前
+NATIVE-1支持profile的语义已经实现。

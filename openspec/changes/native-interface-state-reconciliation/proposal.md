@@ -16,7 +16,7 @@ Native notes/profile/provenance 补充审计 PN24/25 确认 `build-provenance-v1
 
 来源证明文档仅同步当前完整 machine digest 的 v5 域及既有设计引用，并按 tasks 4.2/4.3 和真实 corpus 证据更新当前 host 状态。保留早期构建观察、带日期 checkpoint 与普通运行期剩余门；不把验签成功解释为构建声明真实、包已发布或获得执行权限。
 
-当前只交付审计及修正范围，接口正文和实现尚未修改。此 change 不升版 ABI、不重建 corpus、不修改现有支持集，也不启动 C5 生产实现。
+当前接口正文已完成同步，验证见 [evidence/results.md](evidence/results.md)；没有修改实现。此 change 不升版 ABI、不重建 corpus、不修改现有支持集，也不启动 C5 生产实现。
 
 ## Capabilities
 
@@ -24,6 +24,6 @@ Native notes/profile/provenance 补充审计 PN24/25 确认 `build-provenance-v1
 
 ## Impact
 
-拟修改 `native-notes-v1.0.md`、`native-semantic-profile-v1.0.md` 与 `boot-bundle-v1.1.md` §2.6 的当前 Native/root revision 文字，以及 `native-symbol-requirements-v1.0.md`、`native-load-recipe-v1.0.md` 的当前证据段。版本链规则修正由 [独立 change](../native-version-chain-contract/proposal.md) 持有。证据见 [Native 审计](../poc-to-target-cutover/reviews/20261003-native-load-path.md)与[Boot ELF补充](../poc-to-target-cutover/reviews/20261003-boot-elf.md)。
+修改 `native-notes-v1.0.md`、`native-semantic-profile-v1.0.md` 与 `boot-bundle-v1.1.md` §2.6 的当前 Native/root revision 文字，以及 `native-symbol-requirements-v1.0.md`、`native-load-recipe-v1.0.md` 的当前证据段。版本链规则修正由 [独立 change](../native-version-chain-contract/proposal.md) 持有。证据见 [Native 审计](../poc-to-target-cutover/reviews/20261003-native-load-path.md)与[Boot ELF补充](../poc-to-target-cutover/reviews/20261003-boot-elf.md)。
 
 补充范围仅为 `build-provenance-v1.1.md` §5 的当前 machine digest 域与结尾当前 corpus 状态；依据见[notes/profile/provenance 逐项审计](../poc-to-target-cutover/reviews/20261003-native-provenance.md)。不修改 machine/provenance codec、信任表、签名输入、生成器或 fixture；C5 apply 和既有实施任务状态不变。

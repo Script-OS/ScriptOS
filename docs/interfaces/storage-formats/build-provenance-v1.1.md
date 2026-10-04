@@ -121,8 +121,10 @@ expected revision被当作跨域执行权威。attestation的key id和旁边的p
 
 唯一`MachineGenerationManifest`现将独立provenance epoch与roster作为必需输入：
 epoch非零、1–8项key ID排序且唯一的有效公钥，并拒绝与boot roster同public key或同key ID。
-其80–528-byte规范分量进入完整`SOS.boot-machine-policy.v4\0`摘要；host发布逐root验签，
-formal target核对相同policy与exact内容。BootBundle不承载detached attestation，不能把
+其80–528-byte规范分量进入唯一完整`SOS.boot-machine-policy.v5\0`摘要；v5继续绑定已有有序
+policy字段、provenance分量、BootServiceSet policy digest及必需的104-byte CatalogBinding，
+不接受v3/v4 fallback，完整域定义见[machine provenance设计](../../../openspec/changes/poc-to-target-cutover/machine-provenance-design.md)。
+host发布逐root验签，formal target核对相同policy与exact内容。BootBundle不承载detached attestation，不能把
 boot认证描述成target再次验provenance。完整消费边界见[machine provenance设计](../../../openspec/changes/poc-to-target-cutover/machine-provenance-design.md)。
 
 原始target/Cargo输入不必都来自Rust：C/assembly Native对象可由clang/lld构建。为避免用
@@ -176,6 +178,8 @@ bytes的BLAKE3作为其identity。source index按文件名排序，source archiv
 测试代码显式选入测试roster，不自动成为SYSTEM/ordinary生产trust policy。
 
 真实签名证明受信签名者认证这些记录，不能独自证明所有构建声明真实、SDK/profile/Startup已
-实现、provider闭包合法或包已发布。本轮corpus仍保留未准入的fixture profile，4.2/4.3其余门
-继续开放。两个独立构建可以生成相同self字节、不同环境/命令记录及不同attestation而支持同一
+实现、provider闭包合法或包已发布。当前六组full/stripped corpus均通过支持profile gate，当前
+provenance验证覆盖六份签名；C4 tasks 4.2/4.3的host验收已完成。它们仍不证明实际MM安装/封页、
+ordinary StartCommit、Namespace/VFS及`/app`/`/deps`运行期、用户登录/terminal/shell；C5 Audit、
+D130与identity admission前置条件仍有效。两个独立构建可以生成相同self字节、不同环境/命令记录及不同attestation而支持同一
 ordinary PackageRevision，完整证据见`crates/packaging/tests/fixtures/native-provenance`。
