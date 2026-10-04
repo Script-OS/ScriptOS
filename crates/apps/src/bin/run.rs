@@ -49,11 +49,13 @@ pub extern "C" fn rust_main() -> ! {
         putstr("[sos-services] apps-run: boot at VA 0x40000000 (M2 /bin command app, D52)\n");
     }
     let w_hpa = client::wait_go();
-    if argc() == 0 {
+    // SAFETY: PM initialized argv before GO and does not modify it afterward; its mapping stays live until this process exits.
+    if unsafe { argc() } == 0 {
         putstr("run: usage: run <app> [args...]\n");
         exit_protocol();
     }
-    let app = match arg(0) {
+    // SAFETY: PM initialized argv before GO and does not modify it afterward; its mapping stays live until this process exits.
+    let app = match unsafe { arg(0) } {
         Some(a) => a,
         None => {
             putstr("run: usage: run <app> [args...]\n");
@@ -73,11 +75,13 @@ pub extern "C" fn rust_main() -> ! {
     // argv[1..] 转发：NUL 分隔字节 → W 块 FWD_ARGV_VA（volatile——pm 经
     // 自身映射读同一 HPA，跨进程共享面纪律）。**W 块在 CMD_RUN 回复后
     // 可能被 pm 收回复用——本函数之后不再触碰 W 块。**
-    let n = argc();
+    // SAFETY: PM initialized argv before GO and does not modify it afterward; its mapping stays live until this process exits.
+    let n = unsafe { argc() };
     let mut argv_len = 0usize;
     let mut i = 1usize;
     while i < n && argv_len < FWD_MAX {
-        let s = match arg(i) {
+        // SAFETY: PM initialized argv before GO and does not modify it afterward; its mapping stays live until this process exits.
+        let s = match unsafe { arg(i) } {
             Some(s) => s,
             None => break,
         };

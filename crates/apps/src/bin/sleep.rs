@@ -33,11 +33,13 @@ pub extern "C" fn rust_main() -> ! {
         putstr("[sos-services] apps-sleep: boot at VA 0x40000000 (M6 /bin command app)\n");
     }
     client::wait_go();
-    if argc() != 1 {
+    // SAFETY: PM initialized argv before GO and does not modify it afterward; its mapping stays live until this process exits.
+    if unsafe { argc() } != 1 {
         putstr("sleep: usage: sleep <secs>\n");
         exit_protocol();
     }
-    let raw = match arg(0) {
+    // SAFETY: PM initialized argv before GO and does not modify it afterward; its mapping stays live until this process exits.
+    let raw = match unsafe { arg(0) } {
         Some(s) => s,
         None => {
             putstr("sleep: usage: sleep <secs>\n");

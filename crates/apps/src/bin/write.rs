@@ -37,11 +37,13 @@ pub extern "C" fn rust_main() -> ! {
         putstr("[sos-services] apps-write: boot at VA 0x40000000 (M2 /bin command app, D52)\n");
     }
     client::wait_go();
-    if argc() == 0 {
+    // SAFETY: PM initialized argv before GO and does not modify it afterward; its mapping stays live until this process exits.
+    if unsafe { argc() } == 0 {
         putstr("write: usage: write <path> <text>\n");
         exit_protocol();
     }
-    let path = match arg(0) {
+    // SAFETY: PM initialized argv before GO and does not modify it afterward; its mapping stays live until this process exits.
+    let path = match unsafe { arg(0) } {
         Some(p) => p,
         None => {
             putstr("write: usage: write <path> <text>\n");
@@ -49,12 +51,14 @@ pub extern "C" fn rust_main() -> ! {
         }
     };
     // 文本 = argv[2..] 空格拼接（shell 传原始余段单元素，防御性兼容）。
-    let n = argc();
+    // SAFETY: PM initialized argv before GO and does not modify it afterward; its mapping stays live until this process exits.
+    let n = unsafe { argc() };
     let mut text_len = 0usize;
     let mut data = [0u8; TEXT_MAX];
     let mut i = 1usize;
     while i < n {
-        if let Some(s) = arg(i) {
+        // SAFETY: PM initialized argv before GO and does not modify it afterward; its mapping stays live until this process exits.
+        if let Some(s) = unsafe { arg(i) } {
             if i > 1 && text_len < TEXT_MAX {
                 data[text_len] = b' ';
                 text_len += 1;

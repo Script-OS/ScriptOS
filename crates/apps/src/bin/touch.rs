@@ -28,11 +28,13 @@ pub extern "C" fn rust_main() -> ! {
         putstr("[sos-services] apps-touch: boot at VA 0x40000000 (M6 /bin command app)\n");
     }
     client::wait_go();
-    if argc() != 1 {
+    // SAFETY: PM initialized argv before GO and does not modify it afterward; its mapping stays live until this process exits.
+    if unsafe { argc() } != 1 {
         putstr("touch: usage: touch <path>\n");
         exit_protocol();
     }
-    let path = match arg(0) {
+    // SAFETY: PM initialized argv before GO and does not modify it afterward; its mapping stays live until this process exits.
+    let path = match unsafe { arg(0) } {
         Some(p) if !p.is_empty() => p,
         _ => {
             putstr("touch: usage: touch <path>\n");

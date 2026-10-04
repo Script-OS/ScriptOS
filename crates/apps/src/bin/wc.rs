@@ -37,11 +37,13 @@ pub extern "C" fn rust_main() -> ! {
         putstr("[sos-services] apps-wc: boot at VA 0x40000000 (M5 /bin command app, D55)\n");
     }
     client::wait_go();
-    let n = argc();
+    // SAFETY: PM initialized argv before GO and does not modify it afterward; its mapping stays live until this process exits.
+    let n = unsafe { argc() };
     let mut argv = [""; 16];
     let mut i = 0usize;
     while i < n && i < 16 {
-        argv[i] = arg(i).unwrap_or("");
+        // SAFETY: PM initialized argv before GO and does not modify it afterward; its mapping stays live until this process exits.
+        argv[i] = unsafe { arg(i) }.unwrap_or("");
         i += 1;
     }
     let parsed = match parse_opts(&argv[..n], b"cl") {

@@ -46,7 +46,7 @@ pub mod cmd {
     pub const ARGC_MAX: usize = 16;
 
     /// argv 区内存读取接口（D52 host 测试接缝）：
-    /// - 目标构建 = [`RawVaMem`]：绝对 VA 直读（单字节 volatile——跨进程
+    /// - 目标构建 = 私有 raw reader：绝对 VA 直读（单字节 volatile——跨进程
     ///   共享面 O2 纪律；字节区直切片物化）。
     /// - host 测试 = 假块切片（macOS 禁止 sub-4GiB 映射，真实内存无法
     ///   承载 u32 VA 域——经本 trait 注入同一解析语义，含成功 deref
@@ -58,25 +58,24 @@ pub mod cmd {
         fn read_bytes<'a>(&'a self, va: usize, len: usize) -> Option<&'a [u8]>;
     }
 
-    /// 目标直读内存（绝对 VA；ZST）。
-    pub struct RawVaMem;
+    /// 仅供本模块 unsafe 入口使用；ZST 本身不证明任意 VA 可读。
+    struct RawVaMem;
 
     impl VaMem for RawVaMem {
         fn read_u8(&self, va: usize) -> u8 {
-            // SAFETY：va 在 argv 区内（解析层边界保证；区 ≤ 1KiB、块 2MiB
-            // RWX）。volatile：pm 经另一映射写同一 HPA，跨进程共享面纪律。
+            // SAFETY：本类型只由下方 unsafe 包装入口交给解析器；调用者保证
+            // 整个 argv 区映射可读且已初始化。volatile 不放宽映射/别名条件。
             unsafe { core::ptr::read_volatile(va as *const u8) }
         }
 
         fn read_bytes<'a>(&'a self, va: usize, len: usize) -> Option<&'a [u8]> {
-            // SAFETY：va..va+len 已由解析层边界校验落在 argv 区内；app 块
-            // 在进程生命周期内常驻（RWX 区块随进程存在）。
+            // SAFETY：解析器已检查几何边界；unsafe 包装入口的调用者保证
+            // 同一 allocation、初始化、借用期间不写及映射寿命。
             Some(unsafe { core::slice::from_raw_parts(va as *const u8, len) })
         }
     }
 
-    /// 目标直读内存实例（'static——包装函数经 &RAW_VA_MEM 借用以返回
-    /// 'static 切片）。
+    /// 目标直读内存实例。它是 ZST；返回借用的实际依据由 unsafe 调用者提供。
     static RAW_VA_MEM: RawVaMem = RawVaMem;
 
     /// u32 LE 字段读取（4 次单字节 volatile——无对齐假设：host 假块 1
@@ -130,24 +129,46 @@ pub mod cmd {
 
     // ---- 目标直读包装（本进程 app 块；host 测试经 *_with 注入假块）----
 
-    /// 本进程 app 块（VA 0x40000000 基准）的 argc。
-    pub fn argc_at(base: usize) -> usize {
+    /// 读取给定 app 块的 argc。
+    ///
+    /// # Safety
+    ///
+    /// `base + ARGV_OFF..+ARGV_MAX` 必须无溢出地定位已映射、可读且已初始化
+    /// 的 argv 块；该块在读取期间不能被并发修改。
+    pub unsafe fn argc_at(base: usize) -> usize {
         argc_at_with(base, &RAW_VA_MEM)
     }
 
-    /// 本进程 app 块（VA 0x40000000）的 argc。
-    pub fn argc() -> usize {
-        argc_at(ARGV_BASE_VA)
+    /// 本进程 app 块的 argc。
+    ///
+    /// # Safety
+    ///
+    /// PM 必须已在 GO 前写完本进程的 argv 块，并在本次读取期间保持映射
+    /// 可读、已初始化且不修改；同 [`argc_at`] 的地址条件适用。
+    pub unsafe fn argc() -> usize {
+        unsafe { argc_at(ARGV_BASE_VA) }
     }
 
-    /// 本进程 app 块的第 i 个参数。
-    pub fn arg_at(base: usize, i: usize) -> Option<&'static str> {
+    /// 读取给定 app 块的第 i 个参数。
+    ///
+    /// # Safety
+    ///
+    /// 除 [`argc_at`] 的条件外，argv 中被引用的字节必须位于同一 allocation，
+    /// 在返回引用的整个有效期内保持映射、初始化且不可修改。数值地址或
+    /// 1KiB 几何检查本身不能证明这些条件。
+    pub unsafe fn arg_at(base: usize, i: usize) -> Option<&'static str> {
         arg_at_with(base, i, &RAW_VA_MEM)
     }
 
     /// 本进程 app 块的第 i 个参数。
-    pub fn arg(i: usize) -> Option<&'static str> {
-        arg_at(ARGV_BASE_VA, i)
+    ///
+    /// # Safety
+    ///
+    /// PM 在 GO 前完成 argv 发布，此后本进程仍持有只读的逻辑借用，且
+    /// 其它 owner 不得在返回引用存续期间写入或解除该映射。地址和单一
+    /// allocation 条件同 [`arg_at`]。
+    pub unsafe fn arg(i: usize) -> Option<&'static str> {
+        unsafe { arg_at(ARGV_BASE_VA, i) }
     }
 
     /// pm 退出协议（hello 同款，D43）：exit_request → 等 pm 批准（判别含

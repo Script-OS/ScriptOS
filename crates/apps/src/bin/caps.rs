@@ -36,8 +36,10 @@ pub extern "C" fn rust_main() -> ! {
     }
     client::wait_go();
     // 默认目标 = shell pid 10；argv[1] 纯数字 → 覆盖。
-    let pid = if argc() >= 1 {
-        match arg(0) {
+    // SAFETY: PM initialized argv before GO and does not modify it afterward; its mapping stays live until this process exits.
+    let pid = if unsafe { argc() } >= 1 {
+        // SAFETY: PM initialized argv before GO and does not modify it afterward; its mapping stays live until this process exits.
+        match unsafe { arg(0) } {
             Some(s) => parse_pid(s).unwrap_or(SHELL_PID),
             None => SHELL_PID,
         }

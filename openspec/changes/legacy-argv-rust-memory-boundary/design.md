@@ -19,3 +19,5 @@
 修复后安全代码直接构造 raw reader 或调用裸地址入口必须被编译器拒绝，原借入内存的解析仍可在 `forbid(unsafe_code)` consumer 中执行。回归原 cmd/line_edit tests，并构建实际受影响的 RV64 命令消费者。
 
 本轮51项测试与两份仅编译观察是修复前证据。不得执行无效地址、已释放存储或违反别名要求来验证语言未定义行为；不把 host 编译、旧固定映射命令或本修复视为正式 Native StartupData、登录、shell、`/app`/`/deps` 运行验收。
+
+实施将 `RawVaMem` 留在原 `cmd` 模块内部，四个真实地址入口均标为 unsafe；30 个实际命令 bin 的调用在 GO 后显式承担条件。`ws_id_arg` 是其中的内部 helper，也显式标为 unsafe，避免出现可在 GO 前安全调用的转发路径。编译拒绝、host 与 RV64 构建记录见 [evidence/results.md](evidence/results.md)。

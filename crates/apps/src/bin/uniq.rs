@@ -33,11 +33,13 @@ pub extern "C" fn rust_main() -> ! {
         putstr("[sos-services] apps-uniq: boot at VA 0x40000000 (M8-4 /bin command app)\n");
     }
     client::wait_go();
-    if argc() != 1 {
+    // SAFETY: PM initialized argv before GO and does not modify it afterward; its mapping stays live until this process exits.
+    if unsafe { argc() } != 1 {
         putstr("uniq: usage: uniq <file>\n");
         exit_protocol_status(1);
     }
-    let path = match arg(0) {
+    // SAFETY: PM initialized argv before GO and does not modify it afterward; its mapping stays live until this process exits.
+    let path = match unsafe { arg(0) } {
         Some(p) if !p.is_empty() => p,
         _ => {
             putstr("uniq: usage: uniq <file>\n");

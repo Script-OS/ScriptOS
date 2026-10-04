@@ -32,18 +32,21 @@ pub extern "C" fn rust_main() -> ! {
         putstr("[sos-services] apps-cmp: boot at VA 0x40000000 (M6 /bin command app)\n");
     }
     client::wait_go();
-    if argc() != 2 {
+    // SAFETY: PM initialized argv before GO and does not modify it afterward; its mapping stays live until this process exits.
+    if unsafe { argc() } != 2 {
         putstr("cmp: usage: cmp <a> <b>\n");
         exit_protocol();
     }
-    let a = match arg(0) {
+    // SAFETY: PM initialized argv before GO and does not modify it afterward; its mapping stays live until this process exits.
+    let a = match unsafe { arg(0) } {
         Some(p) if !p.is_empty() => p,
         _ => {
             putstr("cmp: usage: cmp <a> <b>\n");
             exit_protocol();
         }
     };
-    let b = match arg(1) {
+    // SAFETY: PM initialized argv before GO and does not modify it afterward; its mapping stays live until this process exits.
+    let b = match unsafe { arg(1) } {
         Some(p) if !p.is_empty() => p,
         _ => {
             putstr("cmp: usage: cmp <a> <b>\n");

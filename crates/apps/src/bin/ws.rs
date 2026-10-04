@@ -45,9 +45,13 @@ fn ws_state_str(state: u32) -> Option<&'static str> {
 }
 
 /// 十进制 id 解析（argv[i]；空/非数字/超 3 位 → None → usage 行）。
+/// # Safety
+///
+/// 仅能在 `client::wait_go()` 之后、argv 映射保持存活且内容不再修改时调用。
 #[cfg(target_arch = "riscv64")]
-fn ws_id_arg(i: usize) -> Option<usize> {
-    match arg(i) {
+unsafe fn ws_id_arg(i: usize) -> Option<usize> {
+    // SAFETY: PM initialized argv before GO and does not modify it afterward; its mapping stays live until this process exits.
+    match unsafe { arg(i) } {
         Some(s) => parse_pid(s),
         None => None,
     }
@@ -323,13 +327,16 @@ pub extern "C" fn rust_main() -> ! {
         putstr("[sos-services] apps-ws: boot (W1 /bin ws command, D28)\n");
     }
     client::wait_go();
-    let sub = match arg(0) {
+    // SAFETY: PM initialized argv before GO and does not modify it afterward; its mapping stays live until this process exits.
+    let sub = match unsafe { arg(0) } {
         Some(s) => s,
         None => {
             ws_usage();
             exit_protocol();
         }
     };
+    // SAFETY: this dispatch follows wait_go; PM initialized argv before GO and does not
+    // modify it afterward, and the mapping remains live until this process exits.
     match sub {
         "list" => {
             ws_list();
@@ -339,7 +346,7 @@ pub extern "C" fn rust_main() -> ! {
             ws_create();
             exit_protocol();
         }
-        "status" => match ws_id_arg(1) {
+        "status" => match unsafe { ws_id_arg(1) } {
             Some(id) => {
                 ws_status_cmd(id);
                 exit_protocol();
@@ -349,7 +356,7 @@ pub extern "C" fn rust_main() -> ! {
                 exit_protocol();
             }
         },
-        "destroy" => match ws_id_arg(1) {
+        "destroy" => match unsafe { ws_id_arg(1) } {
             Some(id) => {
                 ws_destroy_cmd(id);
                 exit_protocol();
@@ -359,7 +366,7 @@ pub extern "C" fn rust_main() -> ! {
                 exit_protocol();
             }
         },
-        "restart" => match ws_id_arg(1) {
+        "restart" => match unsafe { ws_id_arg(1) } {
             Some(id) => {
                 ws_restart_cmd(id);
                 exit_protocol();
@@ -369,7 +376,7 @@ pub extern "C" fn rust_main() -> ! {
                 exit_protocol();
             }
         },
-        "switch" => match ws_id_arg(1) {
+        "switch" => match unsafe { ws_id_arg(1) } {
             Some(id) => {
                 ws_switch_cmd(id);
                 exit_protocol();
@@ -379,7 +386,7 @@ pub extern "C" fn rust_main() -> ! {
                 exit_protocol();
             }
         },
-        "grow" => match (ws_id_arg(1), ws_id_arg(2)) {
+        "grow" => match (unsafe { ws_id_arg(1) }, unsafe { ws_id_arg(2) }) {
             (Some(id), Some(units)) => {
                 ws_grow_cmd(id, units);
                 exit_protocol();
@@ -389,7 +396,7 @@ pub extern "C" fn rust_main() -> ! {
                 exit_protocol();
             }
         },
-        "quota" => match ws_id_arg(1) {
+        "quota" => match unsafe { ws_id_arg(1) } {
             Some(id) => {
                 ws_quota_cmd(id);
                 exit_protocol();
@@ -399,7 +406,7 @@ pub extern "C" fn rust_main() -> ! {
                 exit_protocol();
             }
         },
-        "shrink" => match (ws_id_arg(1), ws_id_arg(2)) {
+        "shrink" => match (unsafe { ws_id_arg(1) }, unsafe { ws_id_arg(2) }) {
             (Some(id), Some(units)) => {
                 ws_shrink_cmd(id, units);
                 exit_protocol();

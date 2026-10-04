@@ -100,19 +100,23 @@ pub extern "C" fn rust_main() -> ! {
         putstr("[sos-services] apps-find: boot at VA 0x40000000 (M6 /bin command app)\n");
     }
     client::wait_go();
-    if argc() != 3 {
+    // SAFETY: PM initialized argv before GO and does not modify it afterward; its mapping stays live until this process exits.
+    if unsafe { argc() } != 3 {
         putstr("find: usage: find <dir> {-name <pat>|-newer <ref>}\n");
         exit_protocol();
     }
-    let dir = match arg(0) {
+    // SAFETY: PM initialized argv before GO and does not modify it afterward; its mapping stays live until this process exits.
+    let dir = match unsafe { arg(0) } {
         Some(p) if !p.is_empty() => p,
         _ => {
             putstr("find: usage: find <dir> {-name <pat>|-newer <ref>}\n");
             exit_protocol();
         }
     };
-    let pred = arg(1);
-    let val = arg(2);
+    // SAFETY: PM initialized argv before GO and does not modify it afterward; its mapping stays live until this process exits.
+    let pred = unsafe { arg(1) };
+    // SAFETY: PM initialized argv before GO and does not modify it afterward; its mapping stays live until this process exits.
+    let val = unsafe { arg(2) };
     let filter = match (pred, val) {
         (Some("-name"), Some(p)) => Filter::Name(p.as_bytes()),
         (Some("-newer"), Some(r)) => {

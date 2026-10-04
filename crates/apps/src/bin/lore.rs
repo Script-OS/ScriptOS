@@ -73,7 +73,8 @@ pub extern "C" fn rust_main() -> ! {
         putstr("[sos-services] apps-lore: boot at VA 0x40000000 (M7 /bin command app)\n");
     }
     client::wait_go();
-    let op = arg(0).unwrap_or("");
+    // SAFETY: PM initialized argv before GO and does not modify it afterward; its mapping stays live until this process exits.
+    let op = unsafe { arg(0) }.unwrap_or("");
     if op == "status" {
         let (err, n, _) = client::vfs_io(CMD_MOUNTS, "/", 0);
         if err == 0 {
@@ -86,7 +87,8 @@ pub extern "C" fn rust_main() -> ! {
             putstr("\n");
         }
     } else if op == "checkout" {
-        let name = match arg(1) {
+        // SAFETY: PM initialized argv before GO and does not modify it afterward; its mapping stays live until this process exits.
+        let name = match unsafe { arg(1) } {
             Some(n) if !n.is_empty() => n,
             _ => {
                 putstr("lore: usage: lore checkout <branch>\n");
@@ -106,7 +108,8 @@ pub extern "C" fn rust_main() -> ! {
             putstr("\n");
         }
     } else if op == "log" {
-        let branch = arg(1).unwrap_or("main");
+        // SAFETY: PM initialized argv before GO and does not modify it afterward; its mapping stays live until this process exits.
+        let branch = unsafe { arg(1) }.unwrap_or("main");
         lore_log(branch);
     } else {
         putstr("lore: usage: lore status | lore log [branch] | lore checkout <branch>\n");

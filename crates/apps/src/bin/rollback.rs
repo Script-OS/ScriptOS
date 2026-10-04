@@ -32,11 +32,13 @@ pub extern "C" fn rust_main() -> ! {
         putstr("[sos-services] apps-rollback: boot at VA 0x40000000 (M2 /bin command app, D52)\n");
     }
     client::wait_go();
-    if argc() == 0 {
+    // SAFETY: PM initialized argv before GO and does not modify it afterward; its mapping stays live until this process exits.
+    if unsafe { argc() } == 0 {
         putstr("rollback: usage: rollback <branch>\n");
         exit_protocol();
     }
-    let name = match arg(0) {
+    // SAFETY: PM initialized argv before GO and does not modify it afterward; its mapping stays live until this process exits.
+    let name = match unsafe { arg(0) } {
         Some(n) => n,
         None => {
             putstr("rollback: usage: rollback <branch>\n");

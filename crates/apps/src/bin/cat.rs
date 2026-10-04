@@ -31,11 +31,13 @@ pub extern "C" fn rust_main() -> ! {
         putstr("[sos-services] apps-cat: boot at VA 0x40000000 (M2 /bin command app, D52)\n");
     }
     client::wait_go();
-    if argc() == 0 {
+    // SAFETY: PM initialized argv before GO and does not modify it afterward; its mapping stays live until this process exits.
+    if unsafe { argc() } == 0 {
         putstr("cat: usage: cat <path>\n");
         exit_protocol_status(1);
     }
-    let path = match arg(0) {
+    // SAFETY: PM initialized argv before GO and does not modify it afterward; its mapping stays live until this process exits.
+    let path = match unsafe { arg(0) } {
         Some(p) => p,
         None => {
             putstr("cat: usage: cat <path>\n");

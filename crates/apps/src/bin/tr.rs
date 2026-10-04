@@ -30,25 +30,29 @@ pub extern "C" fn rust_main() -> ! {
         putstr("[sos-services] apps-tr: boot at VA 0x40000000 (M8-6 /bin command app)\n");
     }
     client::wait_go();
-    if argc() != 3 {
+    // SAFETY: PM initialized argv before GO and does not modify it afterward; its mapping stays live until this process exits.
+    if unsafe { argc() } != 3 {
         putstr("tr: usage: tr <from> <to> <file>\n");
         exit_protocol_status(1);
     }
-    let from = match arg(0) {
+    // SAFETY: PM initialized argv before GO and does not modify it afterward; its mapping stays live until this process exits.
+    let from = match unsafe { arg(0) } {
         Some(s) if !s.is_empty() => s.as_bytes(),
         _ => {
             putstr("tr: usage: tr <from> <to> <file>\n");
             exit_protocol_status(1);
         }
     };
-    let to = match arg(1) {
+    // SAFETY: PM initialized argv before GO and does not modify it afterward; its mapping stays live until this process exits.
+    let to = match unsafe { arg(1) } {
         Some(s) if !s.is_empty() => s.as_bytes(),
         _ => {
             putstr("tr: usage: tr <from> <to> <file>\n");
             exit_protocol_status(1);
         }
     };
-    let path = match arg(2) {
+    // SAFETY: PM initialized argv before GO and does not modify it afterward; its mapping stays live until this process exits.
+    let path = match unsafe { arg(2) } {
         Some(p) if !p.is_empty() => p,
         _ => {
             putstr("tr: usage: tr <from> <to> <file>\n");

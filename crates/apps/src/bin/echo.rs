@@ -56,7 +56,8 @@ pub extern "C" fn rust_main() -> ! {
     // Task M2（D52）：等 pm 的 GO（M1 汇编器 launch 路径由 pm 在 launch
     // 后补发、W 块 HPA=0；/bin 路径携带 W 块 HPA——echo 不用 W 块）。
     let _w = client::wait_go();
-    let n = argc();
+    // SAFETY: PM initialized argv before GO and does not modify it afterward; its mapping stays live until this process exits.
+    let n = unsafe { argc() };
     if n == 0 {
         // 零 argv：结构化 argc=0 行（run.sh NORMAL 负向判定「run echo」）。
         out_str("echo: argc=0\n");
@@ -68,7 +69,8 @@ pub extern "C" fn rust_main() -> ! {
             out_str(" argv[");
             out_dec(i + 1);
             out_str("]=");
-            match arg(i) {
+            // SAFETY: PM initialized argv before GO and does not modify it afterward; its mapping stays live until this process exits.
+            match unsafe { arg(i) } {
                 Some(s) => out_str(s),
                 None => out_str("<bad>"),
             }
