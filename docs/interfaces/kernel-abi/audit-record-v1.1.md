@@ -3,8 +3,8 @@
 > D131的单条Terminal记录编码。数值revision=1表示major family，遵循接口版本治理。
 > 历史切片说明：codec 阶段只固定记录格式；当时不得在 Native ABI v5 中启用保留的
 > AuditStream tag，公开 typed stream 接线须随后续 Native major 一起硬切。该限制不表示当前
-> stream 未接线。Native ABI v10.0 继承 [v9.1 的 AuditStream 条款](native-abi-v9.1.md#auditstream-v1d131)，
-> 固定 tag 33、Drain/Wait wire；当前 formal dispatcher 已接入这两条路径。
+> stream 未接线。Native ABI v10.0 的当前 AuditStream 接线见[闭合前缀 checkpoint](audit-checkpoint-v1.0.md)：
+> 固定 tag 33，原 Drain/Wait 与 revision 2 的前缀操作共用唯一 handle。
 
 ## 编码与身份
 

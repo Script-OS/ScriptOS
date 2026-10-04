@@ -384,6 +384,26 @@ enum InvocationAuditSlot {
     Terminal(InvocationAuditRecord),
 }
 
+// The spool is the maximum number of unacknowledged records in this machine profile. A slot
+// holds only the closure fact after Drain transfers the actual record to Audit.
+const AUDIT_WINDOW_MAX: usize = shared::system_boot::AUDIT_SPOOL_RECORD_CAPACITY as usize;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AuditWindowState {
+    Vacant,
+    Pending,
+    TerminalUndelivered,
+    Delivered,
+    Withdrawn,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct AuditPrefix {
+    pub cut: u64,
+    pub delivered: u32,
+    pub withdrawn: u32,
+}
+
 /// Effect-free snapshot of the oldest currently drainable terminal audit capsule.
 ///
 /// The token is move-only. The slot index is only a storage location; the complete event identity
@@ -921,6 +941,10 @@ pub struct InvocationArena<const N: usize> {
     charge_slots: [InvocationChargeSlot; N],
     audit_stream: AuditStreamObservation,
     next_audit_event_sequence: u64,
+    audit_window: [AuditWindowState; AUDIT_WINDOW_MAX],
+    acknowledged_audit_cut: u64,
+    sealed_audit_prefix: Option<AuditPrefix>,
+    last_acknowledged_audit_prefix: Option<AuditPrefix>,
     audit_admission: Option<(BootGenerationId, u64, WaitSourceId)>,
 }
 
@@ -932,6 +956,10 @@ impl<const N: usize> InvocationArena<N> {
             charge_slots: [InvocationChargeSlot::vacant(); N],
             audit_stream: AuditStreamObservation::fresh(),
             next_audit_event_sequence: 1,
+            audit_window: [AuditWindowState::Vacant; AUDIT_WINDOW_MAX],
+            acknowledged_audit_cut: 0,
+            sealed_audit_prefix: None,
+            last_acknowledged_audit_prefix: None,
             audit_admission: None,
         }
     }
@@ -951,8 +979,20 @@ impl<const N: usize> InvocationArena<N> {
             }
             core::ptr::addr_of_mut!((*this).audit_stream).write(AuditStreamObservation::fresh());
             core::ptr::addr_of_mut!((*this).next_audit_event_sequence).write(1);
+            let window = core::ptr::addr_of_mut!((*this).audit_window).cast::<AuditWindowState>();
+            for index in 0..AUDIT_WINDOW_MAX {
+                window.add(index).write(AuditWindowState::Vacant);
+            }
+            core::ptr::addr_of_mut!((*this).acknowledged_audit_cut).write(0);
+            core::ptr::addr_of_mut!((*this).sealed_audit_prefix).write(None);
+            core::ptr::addr_of_mut!((*this).last_acknowledged_audit_prefix).write(None);
             core::ptr::addr_of_mut!((*this).audit_admission).write(None);
         }
+    }
+
+    fn audit_window_index(sequence: u64, capacity: u64) -> usize {
+        debug_assert!(sequence != 0 && capacity != 0 && capacity <= AUDIT_WINDOW_MAX as u64);
+        ((sequence - 1) % capacity) as usize
     }
 
     #[cfg(test)]
@@ -1076,6 +1116,7 @@ impl<const N: usize> InvocationArena<N> {
             || lifecycle_epoch.raw() == 0
             || address_space.generation == 0
             || record_capacity == 0
+            || record_capacity > AUDIT_WINDOW_MAX as u64
             || record_capacity
                 .checked_mul(shared::audit_record::INVOCATION_AUDIT_RECORD_BYTES as u64)
                 .is_none()
@@ -1448,6 +1489,7 @@ impl<
         record_capacity: u64,
     ) -> Result<WaitSourceId, KernelStatus> {
         if record_capacity == 0
+            || record_capacity > AUDIT_WINDOW_MAX as u64
             || record_capacity
                 .checked_mul(shared::audit_record::INVOCATION_AUDIT_RECORD_BYTES as u64)
                 .is_none()
@@ -1676,7 +1718,7 @@ impl<
             .arena
             .audit_admission
             .ok_or(KernelStatus::AuditUnavailable)?;
-        let (source_sequence, readiness) = self
+        let (_, readiness) = self
             .waits
             .source_snapshot(source)
             .map_err(|_| KernelStatus::AuditUnavailable)?;
@@ -1685,25 +1727,34 @@ impl<
             .audit_slots
             .iter()
             .any(|slot| matches!(slot, InvocationAuditSlot::Terminal(_)));
-        if source_sequence > capacity
-            || readiness
-                != if has_terminal {
-                    AUDIT_RECORD_READABLE
-                } else {
-                    0
-                }
+        if readiness
+            != if has_terminal {
+                AUDIT_RECORD_READABLE
+            } else {
+                0
+            }
         {
             return Err(KernelStatus::AuditUnavailable);
         }
         let sequence = self.arena.next_audit_event_sequence;
-        if sequence == 0 || sequence > capacity {
-            if capacity.checked_add(1) == Some(sequence) {
+        let outstanding = sequence
+            .checked_sub(self.arena.acknowledged_audit_cut)
+            .and_then(|count| count.checked_sub(1))
+            .ok_or(KernelStatus::AuditUnavailable)?;
+        if sequence == 0 || outstanding >= capacity {
+            if outstanding == capacity {
                 *failure = Some(AuditCapacityFailure {
                     generation,
                     capacity,
                     attempted_sequence: sequence,
                 });
             }
+            return Err(KernelStatus::AuditUnavailable);
+        }
+        if self.arena.audit_window
+            [InvocationArena::<INVOCATIONS>::audit_window_index(sequence, capacity)]
+            != AuditWindowState::Vacant
+        {
             return Err(KernelStatus::AuditUnavailable);
         }
         sequence
@@ -1719,7 +1770,7 @@ impl<
             .arena
             .audit_admission
             .ok_or(KernelStatus::StalePermit)?;
-        let (source_sequence, readiness) = self
+        let (_, readiness) = self
             .waits
             .source_snapshot(source)
             .map_err(|_| KernelStatus::StalePermit)?;
@@ -1728,11 +1779,15 @@ impl<
             .audit_slots
             .iter()
             .any(|slot| matches!(slot, InvocationAuditSlot::Terminal(_)));
+        let outstanding = self
+            .arena
+            .next_audit_event_sequence
+            .checked_sub(self.arena.acknowledged_audit_cut)
+            .and_then(|count| count.checked_sub(1));
         if generation != failure.generation
             || capacity != failure.capacity
-            || capacity.checked_add(1) != Some(failure.attempted_sequence)
+            || outstanding != Some(capacity)
             || self.arena.next_audit_event_sequence != failure.attempted_sequence
-            || source_sequence > capacity
             || readiness
                 != if has_terminal {
                     AUDIT_RECORD_READABLE
@@ -1966,6 +2021,18 @@ impl<
             clock_epoch: now.clock_epoch,
             sequence: self.arena.next_audit_event_sequence,
         };
+        let window_index = InvocationArena::<INVOCATIONS>::audit_window_index(
+            event.sequence,
+            self.arena
+                .audit_admission
+                .expect("admission was preflighted")
+                .1,
+        );
+        debug_assert_eq!(
+            self.arena.audit_window[window_index],
+            AuditWindowState::Vacant
+        );
+        self.arena.audit_window[window_index] = AuditWindowState::Pending;
         self.arena.next_audit_event_sequence = next_audit_event_sequence;
         let context = match delegation {
             Some((_, (parent_call, parent_context, limit))) => {
@@ -2291,6 +2358,16 @@ impl<
     ) -> InvocationAuditRecord {
         self.revalidate_terminal_audit_drain(&prepared)
             .expect("terminal audit drain source must remain exact after revalidation");
+        let (_, capacity, _) = self.arena.audit_admission.expect("Audit source is active");
+        let window_index = InvocationArena::<INVOCATIONS>::audit_window_index(
+            prepared.record.event.sequence,
+            capacity,
+        );
+        assert_eq!(
+            self.arena.audit_window[window_index],
+            AuditWindowState::TerminalUndelivered
+        );
+        self.arena.audit_window[window_index] = AuditWindowState::Delivered;
         self.arena.audit_slots[prepared.slot] = InvocationAuditSlot::Vacant;
         if !prepared.has_other_terminal {
             self.waits
@@ -2310,6 +2387,122 @@ impl<
         let prepared = self.prepare_terminal_audit_drain()?;
         self.revalidate_terminal_audit_drain(&prepared)?;
         Ok(self.commit_terminal_audit_drain(prepared))
+    }
+
+    fn audit_checkpoint_capacity(&self, generation: BootGenerationId) -> Result<u64, KernelStatus> {
+        match self.arena.audit_admission {
+            Some((found, capacity, _)) if found == generation => Ok(capacity),
+            Some(_) => Err(KernelStatus::StaleHandle),
+            None => Err(KernelStatus::AuditUnavailable),
+        }
+    }
+
+    /// Observe the creation-order prefix whose records have all moved to Audit (or whose
+    /// invocations were withdrawn before dispatch). A later delivered event cannot skip a hole.
+    pub(crate) fn read_audit_progress(
+        &self,
+        generation: BootGenerationId,
+    ) -> Result<(AuditPrefix, u64), KernelStatus> {
+        let capacity = self.audit_checkpoint_capacity(generation)?;
+        let mut prefix = AuditPrefix {
+            cut: self.arena.acknowledged_audit_cut,
+            delivered: 0,
+            withdrawn: 0,
+        };
+        for sequence in (prefix.cut + 1)..self.arena.next_audit_event_sequence {
+            let state = self.arena.audit_window
+                [InvocationArena::<INVOCATIONS>::audit_window_index(sequence, capacity)];
+            match state {
+                AuditWindowState::Delivered => prefix.delivered += 1,
+                AuditWindowState::Withdrawn => prefix.withdrawn += 1,
+                AuditWindowState::Pending | AuditWindowState::TerminalUndelivered => break,
+                AuditWindowState::Vacant => return Err(KernelStatus::AuditUnavailable),
+            }
+            prefix.cut = sequence;
+        }
+        Ok((
+            prefix,
+            self.arena
+                .sealed_audit_prefix
+                .map_or(0, |sealed| sealed.cut),
+        ))
+    }
+
+    /// Fix one unique in-flight cut. The caller must persist that exact prefix before ack.
+    pub(crate) fn seal_audit_prefix(
+        &mut self,
+        generation: BootGenerationId,
+        cut: u64,
+    ) -> Result<AuditPrefix, KernelStatus> {
+        let capacity = self.audit_checkpoint_capacity(generation)?;
+        if let Some(sealed) = self.arena.sealed_audit_prefix {
+            return if sealed.cut == cut {
+                Ok(sealed)
+            } else {
+                Err(KernelStatus::OperationDenied)
+            };
+        }
+        if cut <= self.arena.acknowledged_audit_cut || cut >= self.arena.next_audit_event_sequence {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let mut prefix = AuditPrefix {
+            cut,
+            delivered: 0,
+            withdrawn: 0,
+        };
+        for sequence in (self.arena.acknowledged_audit_cut + 1)..=cut {
+            match self.arena.audit_window
+                [InvocationArena::<INVOCATIONS>::audit_window_index(sequence, capacity)]
+            {
+                AuditWindowState::Delivered => prefix.delivered += 1,
+                AuditWindowState::Withdrawn => prefix.withdrawn += 1,
+                AuditWindowState::Pending | AuditWindowState::TerminalUndelivered => {
+                    return Err(KernelStatus::WrongState)
+                }
+                AuditWindowState::Vacant => return Err(KernelStatus::AuditUnavailable),
+            }
+        }
+        self.arena.sealed_audit_prefix = Some(prefix);
+        Ok(prefix)
+    }
+
+    /// Exact, idempotent acknowledgement returns capacity only for the persisted cut. A stale
+    /// or future cut cannot clear a later event occupying the same bounded ring position.
+    pub(crate) fn acknowledge_audit_prefix(
+        &mut self,
+        generation: BootGenerationId,
+        cut: u64,
+    ) -> Result<AuditPrefix, KernelStatus> {
+        let capacity = self.audit_checkpoint_capacity(generation)?;
+        if let Some(last) = self.arena.last_acknowledged_audit_prefix {
+            if last.cut == cut {
+                return Ok(last);
+            }
+        }
+        let sealed = self
+            .arena
+            .sealed_audit_prefix
+            .ok_or(KernelStatus::WrongState)?;
+        if sealed.cut != cut {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        for sequence in (self.arena.acknowledged_audit_cut + 1)..=cut {
+            let index = InvocationArena::<INVOCATIONS>::audit_window_index(sequence, capacity);
+            if !matches!(
+                self.arena.audit_window[index],
+                AuditWindowState::Delivered | AuditWindowState::Withdrawn
+            ) {
+                return Err(KernelStatus::AuditUnavailable);
+            }
+        }
+        for sequence in (self.arena.acknowledged_audit_cut + 1)..=cut {
+            let index = InvocationArena::<INVOCATIONS>::audit_window_index(sequence, capacity);
+            self.arena.audit_window[index] = AuditWindowState::Vacant;
+        }
+        self.arena.acknowledged_audit_cut = cut;
+        self.arena.sealed_audit_prefix = None;
+        self.arena.last_acknowledged_audit_prefix = Some(sealed);
+        Ok(sealed)
     }
 
     pub fn audit_occupancy(&self) -> usize {
@@ -3063,6 +3256,16 @@ impl<
                     result_attachment_count: result.attachment_count,
                 },
             });
+        let (_, capacity, _) = self.arena.audit_admission.expect("Audit source is active");
+        let window_index = InvocationArena::<INVOCATIONS>::audit_window_index(
+            audit.draft.event.sequence,
+            capacity,
+        );
+        assert_eq!(
+            self.arena.audit_window[window_index],
+            AuditWindowState::Pending
+        );
+        self.arena.audit_window[window_index] = AuditWindowState::TerminalUndelivered;
         self.commit_charge_release(live);
         self.commit_parent_release(live);
         if terminal.references == 0 {
@@ -3177,6 +3380,17 @@ impl<
 
     #[inline(never)]
     fn commit_abort_unpublished_create(&mut self, object: ObjectRef, live: LiveInvocation) {
+        let InvocationAuditSlot::Reserved(draft) = self.arena.audit_slots[live.audit_slot] else {
+            unreachable!("unpublished audit was preflighted");
+        };
+        let (_, capacity, _) = self.arena.audit_admission.expect("Audit source is active");
+        let window_index =
+            InvocationArena::<INVOCATIONS>::audit_window_index(draft.event.sequence, capacity);
+        assert_eq!(
+            self.arena.audit_window[window_index],
+            AuditWindowState::Pending
+        );
+        self.arena.audit_window[window_index] = AuditWindowState::Withdrawn;
         self.arena.audit_slots[live.audit_slot] = InvocationAuditSlot::Vacant;
         self.commit_charge_release(live);
         self.commit_parent_release(live);
@@ -4347,6 +4561,123 @@ mod tests {
                 .bind_generation_audit_admission(generation, u64::MAX),
             Err(KernelStatus::InvalidDescriptor)
         );
+    }
+
+    #[test]
+    fn audit_prefix_requires_closed_creation_order_and_exact_ack_before_reuse() {
+        let generation = BootGenerationId::new(1).unwrap();
+        let wrong_generation = BootGenerationId::new(2).unwrap();
+        let mut waits = Core::new();
+        let mut arena = Arena::with_audit_capacity_for_test(3, &mut waits);
+        let expected = binding(
+            object(HandleType::Process, 1),
+            object(HandleType::Process, 2),
+            object(HandleType::Endpoint, 3),
+            9,
+            Deadline::new(100, 6),
+        );
+        let mut authority = InvocationAuthority::new(&mut arena, &mut waits);
+        let first = authority.create(expected, Deadline::new(1, 6)).unwrap();
+        let withdrawn = authority.create(expected, Deadline::new(2, 6)).unwrap();
+        authority.abort_unpublished_create(withdrawn).unwrap();
+        let third = authority.create(expected, Deadline::new(3, 6)).unwrap();
+        authority
+            .publish_dispatched(third, Deadline::new(4, 6))
+            .unwrap();
+        authority.cancel(third, Deadline::new(5, 6)).unwrap();
+        assert_eq!(authority.take_terminal_audit().unwrap().event.sequence, 3);
+        assert_eq!(
+            authority.read_audit_progress(generation).unwrap().0.cut,
+            0,
+            "a later delivered record cannot skip the first pending event"
+        );
+        assert_eq!(
+            authority.seal_audit_prefix(generation, 2),
+            Err(KernelStatus::WrongState)
+        );
+        let mut failure = None;
+        assert_eq!(
+            authority.create_with_audit_failure(expected, None, Deadline::new(6, 6), &mut failure,),
+            Err(KernelStatus::AuditUnavailable)
+        );
+        assert!(failure.is_some());
+
+        authority
+            .publish_dispatched(first, Deadline::new(6, 6))
+            .unwrap();
+        authority.cancel(first, Deadline::new(7, 6)).unwrap();
+        assert_eq!(authority.read_audit_progress(generation).unwrap().0.cut, 0);
+        assert_eq!(
+            authority.seal_audit_prefix(generation, 1),
+            Err(KernelStatus::WrongState),
+            "Terminal is not delivered until Drain succeeds"
+        );
+        assert_eq!(authority.take_terminal_audit().unwrap().event.sequence, 1);
+        let (progress, in_flight) = authority.read_audit_progress(generation).unwrap();
+        assert_eq!(
+            (progress.cut, progress.delivered, progress.withdrawn),
+            (3, 2, 1)
+        );
+        assert_eq!(in_flight, 0);
+        assert_eq!(
+            authority.read_audit_progress(wrong_generation),
+            Err(KernelStatus::StaleHandle)
+        );
+        assert_eq!(
+            authority.seal_audit_prefix(generation, 4),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        let sealed = authority.seal_audit_prefix(generation, 2).unwrap();
+        assert_eq!((sealed.cut, sealed.delivered, sealed.withdrawn), (2, 1, 1));
+        assert_eq!(authority.seal_audit_prefix(generation, 2), Ok(sealed));
+        assert_eq!(
+            authority.seal_audit_prefix(generation, 3),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(authority.read_audit_progress(generation).unwrap().1, 2);
+        assert_eq!(
+            authority.acknowledge_audit_prefix(generation, 3),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        assert_eq!(
+            authority.acknowledge_audit_prefix(generation, 2),
+            Ok(sealed)
+        );
+        assert_eq!(
+            authority.acknowledge_audit_prefix(generation, 2),
+            Ok(sealed)
+        );
+        authority.release(first);
+        authority.release(third);
+        let fourth = authority.create(expected, Deadline::new(8, 6)).unwrap();
+        assert_eq!(
+            authority.call_context(fourth).unwrap().audit_trace.sequence,
+            4
+        );
+        let fifth = authority.create(expected, Deadline::new(9, 6)).unwrap();
+        assert_eq!(
+            authority.call_context(fifth).unwrap().audit_trace.sequence,
+            5
+        );
+        assert_eq!(
+            authority.acknowledge_audit_prefix(generation, 2),
+            Ok(sealed)
+        );
+        let mut failure = None;
+        assert_eq!(
+            authority
+                .create_with_audit_failure(expected, None, Deadline::new(10, 6), &mut failure,),
+            Err(KernelStatus::AuditUnavailable),
+            "duplicate ack cannot refund the same positions twice"
+        );
+        assert!(failure.is_some());
+        assert_eq!(
+            authority.acknowledge_audit_prefix(wrong_generation, 2),
+            Err(KernelStatus::StaleHandle)
+        );
+        let remaining = authority.seal_audit_prefix(generation, 3).unwrap();
+        assert_eq!((remaining.delivered, remaining.withdrawn), (1, 0));
+        authority.acknowledge_audit_prefix(generation, 3).unwrap();
     }
 
     #[test]

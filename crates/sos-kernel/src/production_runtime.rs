@@ -10889,7 +10889,7 @@ where
     /// record and readiness; only a complete 656-byte user copy consumes the prepared slot.
     #[cfg(target_arch = "riscv64")]
     #[inline(never)]
-    pub(crate) unsafe fn dispatch_formal_audit_drain(
+    pub(crate) unsafe fn dispatch_formal_audit_stream(
         target: *mut Self,
         execution: &FormalFirstVuExecution,
         request: CapInvokeRequest,
@@ -10899,7 +10899,7 @@ where
             return Err(KernelStatus::OperationDenied);
         }
         if request.control.operation() != AUDIT_STREAM_OPERATION_DRAIN {
-            return Err(KernelStatus::UnsupportedOperation);
+            return unsafe { Self::dispatch_formal_audit_checkpoint(target, execution, request) };
         }
         if request.control.mode() != InvokeMode::Receive
             || request.control.inline_count() != 2
@@ -10946,6 +10946,63 @@ where
         crate::uaccess::copy_to_current_user(permit, &encoded)?;
         let _ = authority.commit_terminal_audit_drain(prepared);
         Ok([AUDIT_STREAM_RECORD_BYTES, 0, 0])
+    }
+
+    #[cfg(target_arch = "riscv64")]
+    unsafe fn dispatch_formal_audit_checkpoint(
+        target: *mut Self,
+        execution: &FormalFirstVuExecution,
+        request: CapInvokeRequest,
+    ) -> Result<[u64; 3], KernelStatus> {
+        use shared::kernel_abi::*;
+        let operation = request.control.operation();
+        let expected_count = match operation {
+            AUDIT_STREAM_OPERATION_READ_PROGRESS => 1,
+            AUDIT_STREAM_OPERATION_SEAL_PREFIX | AUDIT_STREAM_OPERATION_ACKNOWLEDGE_PREFIX => 2,
+            _ => return Err(KernelStatus::UnsupportedOperation),
+        };
+        if request.control.mode() != InvokeMode::Blocking
+            || request.control.inline_count() != expected_count
+            || request.control.attachment_count() != 0
+            || request.deadline != AbsoluteDeadline::new(0, 0)
+            || request.descriptor != RawHandle::INVALID
+            || request.inline_words[0] == 0
+            || (expected_count == 1 && request.inline_words[1] != 0)
+            || (expected_count == 2 && request.inline_words[1] == 0)
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let now = unsafe { Self::formal_boot_now(target) }?;
+        let (_, generation, _, _) = unsafe {
+            Self::resolve_formal_audit_authority(
+                target,
+                execution,
+                request.target,
+                Rights::from_bits(AUDIT_STREAM_RIGHT_DRAIN),
+                now,
+            )
+        }?;
+        if request.inline_words[0] != generation.raw() {
+            return Err(KernelStatus::StaleHandle);
+        }
+        let invocations = unsafe { &mut *core::ptr::addr_of_mut!((*target).invocations) };
+        let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
+        let mut authority = InvocationAuthority::new(invocations, waits);
+        let (prefix, in_flight_cut) = match operation {
+            AUDIT_STREAM_OPERATION_READ_PROGRESS => authority.read_audit_progress(generation)?,
+            AUDIT_STREAM_OPERATION_SEAL_PREFIX => {
+                let prefix = authority.seal_audit_prefix(generation, request.inline_words[1])?;
+                (prefix, prefix.cut)
+            }
+            AUDIT_STREAM_OPERATION_ACKNOWLEDGE_PREFIX => {
+                let prefix =
+                    authority.acknowledge_audit_prefix(generation, request.inline_words[1])?;
+                (prefix, 0)
+            }
+            _ => unreachable!(),
+        };
+        let counts = u64::from(prefix.delivered) | (u64::from(prefix.withdrawn) << 32);
+        Ok([prefix.cut, counts, in_flight_cut])
     }
 
     #[cfg(target_arch = "riscv64")]

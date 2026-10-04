@@ -15,8 +15,9 @@ use shared::kernel_abi::{
     DeviceBlockNamespaceObservation, DeviceDmaBindDescriptor, DeviceMmioMapDescriptor,
     InvocationResultEnvelope, InvokeMode, KernelCall, KernelStatus, MmInitializationFailureStage,
     OperationId, ProcessBootContextObservation, RawHandle, TrapRequestWords, WaitArguments,
-    WaitControlRequest, WaitControlWord, WaitOperation, AUDIT_STREAM_OPERATION_DRAIN,
-    AUDIT_STREAM_READABLE, AUDIT_STREAM_RECORD_BYTES,
+    WaitControlRequest, WaitControlWord, WaitOperation, AUDIT_STREAM_OPERATION_ACKNOWLEDGE_PREFIX,
+    AUDIT_STREAM_OPERATION_DRAIN, AUDIT_STREAM_OPERATION_READ_PROGRESS,
+    AUDIT_STREAM_OPERATION_SEAL_PREFIX, AUDIT_STREAM_READABLE, AUDIT_STREAM_RECORD_BYTES,
     BOOT_MEMORY_HANDOFF_OPERATION_IMPORT_WINDOW_DESCRIBE, BUFFER_OPERATION_DESCRIBE_LOCAL_WINDOW,
     CLOCK_OPERATION_NOW, DEVICE_OPERATION_ACKNOWLEDGE_INTERRUPT, DEVICE_OPERATION_BIND_DMA,
     DEVICE_OPERATION_DESCRIBE_BLOCK_NAMESPACE, DEVICE_OPERATION_MAP_MMIO,
@@ -123,6 +124,62 @@ impl TrapCall {
                 .expect("AuditStream::Drain fixed control is canonical"),
             deadline: AbsoluteDeadline::new(0, 0),
             inline_words: [local_va, AUDIT_STREAM_RECORD_BYTES],
+            descriptor: RawHandle::INVALID,
+        })
+    }
+
+    /// Observe the closed creation-order prefix and any unique in-flight seal.
+    pub fn audit_stream_read_progress(
+        target: RawHandle,
+        generation: u64,
+    ) -> Result<Self, KernelStatus> {
+        Self::audit_stream_checkpoint(target, AUDIT_STREAM_OPERATION_READ_PROGRESS, generation, 0)
+    }
+
+    /// Fix one prefix before its durable batch is published.
+    pub fn audit_stream_seal_prefix(
+        target: RawHandle,
+        generation: u64,
+        cut: u64,
+    ) -> Result<Self, KernelStatus> {
+        Self::audit_stream_checkpoint(target, AUDIT_STREAM_OPERATION_SEAL_PREFIX, generation, cut)
+    }
+
+    /// Return cumulative capacity only after the exact sealed cut is durable.
+    pub fn audit_stream_acknowledge_prefix(
+        target: RawHandle,
+        generation: u64,
+        cut: u64,
+    ) -> Result<Self, KernelStatus> {
+        Self::audit_stream_checkpoint(
+            target,
+            AUDIT_STREAM_OPERATION_ACKNOWLEDGE_PREFIX,
+            generation,
+            cut,
+        )
+    }
+
+    fn audit_stream_checkpoint(
+        target: RawHandle,
+        operation: OperationId,
+        generation: u64,
+        cut: u64,
+    ) -> Result<Self, KernelStatus> {
+        require_handle_type(target, shared::kernel_abi::HandleType::AuditStream)?;
+        if generation == 0 || (operation != AUDIT_STREAM_OPERATION_READ_PROGRESS && cut == 0) {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let count = if operation == AUDIT_STREAM_OPERATION_READ_PROGRESS {
+            1
+        } else {
+            2
+        };
+        Self::cap_invoke(CapInvokeRequest {
+            target,
+            control: CapInvokeControl::new(operation, InvokeMode::Blocking, count, 0)
+                .expect("AuditStream checkpoint control is canonical"),
+            deadline: AbsoluteDeadline::new(0, 0),
+            inline_words: [generation, cut],
             descriptor: RawHandle::INVALID,
         })
     }
@@ -1393,6 +1450,36 @@ impl AuditStreamDrainSuccess {
     }
 }
 
+/// Canonical result of a local AuditStream progress, seal, or acknowledgement operation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AuditStreamPrefixSuccess {
+    pub cut: u64,
+    pub delivered: u32,
+    pub withdrawn: u32,
+    pub in_flight_cut: u64,
+}
+
+impl AuditStreamPrefixSuccess {
+    pub fn from_call_success(result: KernelCallSuccess) -> Result<Self, KernelCallError> {
+        let [cut, counts, in_flight_cut] = result.words;
+        let delivered = counts as u32;
+        let withdrawn = (counts >> 32) as u32;
+        let closed = u64::from(delivered) + u64::from(withdrawn);
+        if closed > shared::system_boot::AUDIT_SPOOL_RECORD_CAPACITY
+            || closed > cut
+            || in_flight_cut > cut
+        {
+            return Err(KernelCallError::NonCanonicalSuccess);
+        }
+        Ok(Self {
+            cut,
+            delivered,
+            withdrawn,
+            in_flight_cut,
+        })
+    }
+}
+
 pub fn process_boot_context_from_call_success(
     result: KernelCallSuccess,
 ) -> Result<ProcessBootContextObservation, KernelCallError> {
@@ -2174,6 +2261,77 @@ mod tests {
                 words: [0, 10, u64::from(AUDIT_STREAM_READABLE) << 32]
             })
             .is_ok()
+        );
+    }
+
+    #[test]
+    fn audit_stream_checkpoint_calls_and_results_are_typed() {
+        let stream = RawHandle::new(7, 3, HandleType::AuditStream).unwrap();
+        for (call, operation, count, cut) in [
+            (
+                TrapCall::audit_stream_read_progress(stream, 9).unwrap(),
+                AUDIT_STREAM_OPERATION_READ_PROGRESS,
+                1,
+                0,
+            ),
+            (
+                TrapCall::audit_stream_seal_prefix(stream, 9, 12).unwrap(),
+                AUDIT_STREAM_OPERATION_SEAL_PREFIX,
+                2,
+                12,
+            ),
+            (
+                TrapCall::audit_stream_acknowledge_prefix(stream, 9, 12).unwrap(),
+                AUDIT_STREAM_OPERATION_ACKNOWLEDGE_PREFIX,
+                2,
+                12,
+            ),
+        ] {
+            assert_eq!(call.call(), KernelCall::CapInvoke);
+            assert_eq!(
+                call.words().words,
+                [
+                    stream.raw(),
+                    CapInvokeControl::new(operation, InvokeMode::Blocking, count, 0)
+                        .unwrap()
+                        .raw(),
+                    0,
+                    0,
+                    9,
+                    cut,
+                    0,
+                ]
+            );
+        }
+        assert_eq!(
+            TrapCall::audit_stream_read_progress(stream, 0),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        assert_eq!(
+            TrapCall::audit_stream_seal_prefix(stream, 9, 0),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        assert_eq!(
+            AuditStreamPrefixSuccess::from_call_success(KernelCallSuccess {
+                words: [12, 3 | (2 << 32), 12],
+            })
+            .unwrap(),
+            AuditStreamPrefixSuccess {
+                cut: 12,
+                delivered: 3,
+                withdrawn: 2,
+                in_flight_cut: 12,
+            }
+        );
+        assert_eq!(
+            AuditStreamPrefixSuccess::from_call_success(KernelCallSuccess {
+                words: [12, 2049, 0],
+            }),
+            Err(KernelCallError::NonCanonicalSuccess)
+        );
+        assert_eq!(
+            AuditStreamPrefixSuccess::from_call_success(KernelCallSuccess { words: [0, 1, 0] }),
+            Err(KernelCallError::NonCanonicalSuccess)
         );
     }
 

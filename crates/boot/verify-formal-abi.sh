@@ -1175,7 +1175,7 @@ FORMAL_KERNEL_OBJDUMP="$FORMAL_ARTIFACT_DIR/formal-kernel.objdump"
         formal_handle_ordinary_invocation_wait \
         formal_handle_ordinary_device_wait \
         formal_handle_audit_wait \
-        formal_handle_audit_drain \
+        formal_handle_audit_stream \
         formal_handle_mm_pre_ready_wait \
         formal_handle_active_endpoint_wait \
         formal_handle_pm_active_child_wait \

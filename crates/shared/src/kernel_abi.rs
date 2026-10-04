@@ -208,9 +208,12 @@ impl HandleType {
 }
 
 pub const AUDIT_STREAM_INTERFACE_ID: [u64; 2] = [0x534f_5341_5544_4954, 0x0000_0000_0000_0001];
-pub const AUDIT_STREAM_INTERFACE_REVISION: u32 = 1;
-pub const AUDIT_STREAM_OPERATION_SET_ID: u64 = 0x534f_5341_5544_0001;
+pub const AUDIT_STREAM_INTERFACE_REVISION: u32 = 2;
+pub const AUDIT_STREAM_OPERATION_SET_ID: u64 = 0x534f_5341_5544_0002;
 pub const AUDIT_STREAM_OPERATION_DRAIN: OperationId = OperationId(1);
+pub const AUDIT_STREAM_OPERATION_READ_PROGRESS: OperationId = OperationId(2);
+pub const AUDIT_STREAM_OPERATION_SEAL_PREFIX: OperationId = OperationId(3);
+pub const AUDIT_STREAM_OPERATION_ACKNOWLEDGE_PREFIX: OperationId = OperationId(4);
 pub const AUDIT_STREAM_RIGHT_DRAIN: u64 = 1 << 0;
 pub const AUDIT_STREAM_RIGHT_WAIT: u64 = 1 << 1;
 pub const AUDIT_STREAM_KNOWN_RIGHTS: u64 = AUDIT_STREAM_RIGHT_DRAIN | AUDIT_STREAM_RIGHT_WAIT;
@@ -3083,8 +3086,36 @@ fn decode_cap_invoke(words: [u64; 7]) -> Result<DecodedKernelRequest, KernelStat
             return Err(KernelStatus::InvalidDescriptor);
         }
         (HandleType::AuditStream, operation)
+            if matches!(
+                operation,
+                AUDIT_STREAM_OPERATION_READ_PROGRESS
+                    | AUDIT_STREAM_OPERATION_SEAL_PREFIX
+                    | AUDIT_STREAM_OPERATION_ACKNOWLEDGE_PREFIX
+            ) && (control.mode() != InvokeMode::Blocking
+                || control.inline_count()
+                    != if operation == AUDIT_STREAM_OPERATION_READ_PROGRESS {
+                        1
+                    } else {
+                        2
+                    }
+                || control.attachment_count() != 0
+                || deadline != AbsoluteDeadline::new(0, 0)
+                || words[4] == 0
+                || (operation == AUDIT_STREAM_OPERATION_READ_PROGRESS && words[5] != 0)
+                || (operation != AUDIT_STREAM_OPERATION_READ_PROGRESS && words[5] == 0)
+                || descriptor != RawHandle::INVALID) =>
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        (HandleType::AuditStream, operation)
             if operation.0 < META_OPERATION_CLOSE.0
-                && operation != AUDIT_STREAM_OPERATION_DRAIN =>
+                && !matches!(
+                    operation,
+                    AUDIT_STREAM_OPERATION_DRAIN
+                        | AUDIT_STREAM_OPERATION_READ_PROGRESS
+                        | AUDIT_STREAM_OPERATION_SEAL_PREFIX
+                        | AUDIT_STREAM_OPERATION_ACKNOWLEDGE_PREFIX
+                ) =>
         {
             return Err(KernelStatus::UnsupportedOperation);
         }
@@ -3429,7 +3460,7 @@ mod tests {
         let unknown = TrapRequestWords {
             words: [
                 target.raw(),
-                CapInvokeControl::new(OperationId(2), InvokeMode::Receive, 2, 0)
+                CapInvokeControl::new(OperationId(5), InvokeMode::Receive, 2, 0)
                     .unwrap()
                     .raw(),
                 0,
@@ -3443,6 +3474,42 @@ mod tests {
             decode_request(KernelCall::CapInvoke as u64, unknown),
             Err(KernelStatus::UnsupportedOperation)
         );
+    }
+
+    #[test]
+    fn audit_stream_prefix_ops_require_generation_cut_and_blocking_shape() {
+        let target = RawHandle::new(7, 3, HandleType::AuditStream).unwrap();
+        for (operation, count, cut) in [
+            (AUDIT_STREAM_OPERATION_READ_PROGRESS, 1, 0),
+            (AUDIT_STREAM_OPERATION_SEAL_PREFIX, 2, 12),
+            (AUDIT_STREAM_OPERATION_ACKNOWLEDGE_PREFIX, 2, 12),
+        ] {
+            let control = CapInvokeControl::new(operation, InvokeMode::Blocking, count, 0).unwrap();
+            let canonical = TrapRequestWords {
+                words: [target.raw(), control.raw(), 0, 0, 9, cut, 0],
+            };
+            assert!(matches!(
+                decode_request(KernelCall::CapInvoke as u64, canonical),
+                Ok(DecodedKernelRequest::CapInvoke(_))
+            ));
+            for (word, value) in [
+                (4, 0),
+                (6, RawHandle::new(1, 1, HandleType::Buffer).unwrap().raw()),
+            ] {
+                let mut malformed = canonical;
+                malformed.words[word] = value;
+                assert_eq!(
+                    decode_request(KernelCall::CapInvoke as u64, malformed),
+                    Err(KernelStatus::InvalidDescriptor)
+                );
+            }
+            let mut bad_cut = canonical;
+            bad_cut.words[5] = if count == 1 { 1 } else { 0 };
+            assert_eq!(
+                decode_request(KernelCall::CapInvoke as u64, bad_cut),
+                Err(KernelStatus::InvalidDescriptor)
+            );
+        }
     }
 
     #[test]

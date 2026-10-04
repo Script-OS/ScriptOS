@@ -5,10 +5,14 @@
 > `crates/shared/src/memory_control_anonymous.rs`。
 
 本版固定匿名事务的 ACK 与空 Virtual Release。寄存器保存、trap frame、capability、
-descriptor、deadline、FaultReceive/FaultReply、AuditStream 及其他未列出的线级条款，
+descriptor、deadline、FaultReceive/FaultReply 及其他未列出的线级条款，
 沿用 [v9.1](native-abi-v9.1.md) 对应章节；其中当前 Native revision 一律由 10 取代。
 这只是规格的引用关系，ELF requirement、装配、StartCommit 和 trap dispatch 均要求
 exact revision 10，不存在 revision 9 decoder、协商或运行时回退。
+
+AuditStream 在本代使用[闭合前缀 checkpoint v1.0](audit-checkpoint-v1.0.md)的接口
+revision 2：原 Drain/Wait 继续使用同一唯一 handle，新增 ReadProgress、SealPrefix 和
+AcknowledgePrefix。旧 revision 1 不作为本代的替代 decoder。
 
 ## MemoryControl op7
 

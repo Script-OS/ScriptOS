@@ -8419,7 +8419,7 @@ unsafe fn formal_handle_ordinary_capability(
             )
         },
         (_, Some(HandleType::AuditStream)) => unsafe {
-            formal_handle_audit_drain(runtime, execution, trapped_frame, continuation, request)
+            formal_handle_audit_stream(runtime, execution, trapped_frame, continuation, request)
         },
         (
             shared::kernel_abi::PROCESS_OPERATION_DESCRIBE_BOOT_CONTEXT,
@@ -8456,7 +8456,7 @@ unsafe fn formal_handle_ordinary_capability(
 
 #[cfg(target_arch = "riscv64")]
 #[inline(never)]
-unsafe fn formal_handle_audit_drain(
+unsafe fn formal_handle_audit_stream(
     runtime: *mut FormalRuntime,
     execution: &FormalFirstVuExecution,
     trapped_frame: &NativeTrapFrame,
@@ -8464,7 +8464,7 @@ unsafe fn formal_handle_audit_drain(
     request: shared::kernel_abi::CapInvokeRequest,
 ) -> ! {
     let result =
-        match unsafe { FormalRuntime::dispatch_formal_audit_drain(runtime, execution, request) } {
+        match unsafe { FormalRuntime::dispatch_formal_audit_stream(runtime, execution, request) } {
             Ok([a1, a2, a3]) => TrapResultWords {
                 words: [KernelStatus::Success as u64, a1, a2, a3],
             },
