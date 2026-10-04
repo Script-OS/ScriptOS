@@ -1,0 +1,354 @@
+[
+  {
+    "id": "version-cargo",
+    "kind": "toolchain",
+    "argv": [
+      "rustup",
+      "run",
+      "stable",
+      "cargo",
+      "-Vv"
+    ],
+    "started": "2026-10-04T01:25:33.832485+00:00",
+    "finished": "2026-10-04T01:25:33.882670+00:00",
+    "returncode": 0,
+    "expected_returncode": 0,
+    "before": {
+      "utc": "2026-10-04T01:25:33.832460+00:00",
+      "all_equal": true,
+      "input_count": 727,
+      "foreign_count": 34
+    },
+    "after": {
+      "utc": "2026-10-04T01:25:33.899507+00:00",
+      "all_equal": true,
+      "input_count": 727,
+      "foreign_count": 34
+    },
+    "stdout_sha256": "1c272edb385652db28e84f7bf1a4fb965e5c86439ba88b14303cb70c30e7b0c7",
+    "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+    "id": "version-rustc",
+    "kind": "toolchain",
+    "argv": [
+      "rustup",
+      "run",
+      "stable",
+      "rustc",
+      "-Vv"
+    ],
+    "started": "2026-10-04T01:25:33.916885+00:00",
+    "finished": "2026-10-04T01:25:34.035313+00:00",
+    "returncode": 0,
+    "expected_returncode": 0,
+    "before": {
+      "utc": "2026-10-04T01:25:33.916875+00:00",
+      "all_equal": true,
+      "input_count": 727,
+      "foreign_count": 34
+    },
+    "after": {
+      "utc": "2026-10-04T01:25:34.052333+00:00",
+      "all_equal": true,
+      "input_count": 727,
+      "foreign_count": 34
+    },
+    "stdout_sha256": "e2211d4c0760a2a3b03eab88e42f8848952b7aa2ed649277a8fdbf3ce1838fd4",
+    "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+    "id": "version-homebrew-rustc",
+    "kind": "toolchain",
+    "argv": [
+      "/opt/homebrew/bin/rustc",
+      "-Vv"
+    ],
+    "started": "2026-10-04T01:25:34.069240+00:00",
+    "finished": "2026-10-04T01:25:34.210968+00:00",
+    "returncode": 0,
+    "expected_returncode": 0,
+    "before": {
+      "utc": "2026-10-04T01:25:34.069229+00:00",
+      "all_equal": true,
+      "input_count": 727,
+      "foreign_count": 34
+    },
+    "after": {
+      "utc": "2026-10-04T01:25:34.227777+00:00",
+      "all_equal": true,
+      "input_count": 727,
+      "foreign_count": 34
+    },
+    "stdout_sha256": "03152e4743690e8e6ef7e039b482b60e697bdba87c3a88c738c47343432b6584",
+    "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+    "id": "metadata-no-deps",
+    "kind": "metadata_no_registry_download",
+    "argv": [
+      "rustup",
+      "run",
+      "stable",
+      "cargo",
+      "metadata",
+      "--locked",
+      "--offline",
+      "--no-deps",
+      "--format-version",
+      "1"
+    ],
+    "started": "2026-10-04T01:25:34.244008+00:00",
+    "finished": "2026-10-04T01:25:34.281860+00:00",
+    "returncode": 0,
+    "expected_returncode": 0,
+    "before": {
+      "utc": "2026-10-04T01:25:34.243998+00:00",
+      "all_equal": true,
+      "input_count": 727,
+      "foreign_count": 34
+    },
+    "after": {
+      "utc": "2026-10-04T01:25:34.307493+00:00",
+      "all_equal": true,
+      "input_count": 727,
+      "foreign_count": 34
+    },
+    "stdout_sha256": "2aac16c4667f3cf7bfa4db3be54eb40c2f1517045f2e1e61e281b2e9851c964f",
+    "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+    "id": "fs-lib-tests",
+    "kind": "original_test",
+    "argv": [
+      "rustup",
+      "run",
+      "stable",
+      "cargo",
+      "test",
+      "--locked",
+      "--offline",
+      "-p",
+      "fs",
+      "--lib",
+      "--",
+      "--test-threads=1"
+    ],
+    "started": "2026-10-04T01:25:34.324253+00:00",
+    "finished": "2026-10-04T01:25:36.631662+00:00",
+    "returncode": 0,
+    "expected_returncode": 0,
+    "before": {
+      "utc": "2026-10-04T01:25:34.324242+00:00",
+      "all_equal": true,
+      "input_count": 727,
+      "foreign_count": 34
+    },
+    "after": {
+      "utc": "2026-10-04T01:25:36.652117+00:00",
+      "all_equal": true,
+      "input_count": 727,
+      "foreign_count": 34
+    },
+    "stdout_sha256": "7657a550f318d22789bab760b50f22988a77fcac616d2b3203aad9134ae46f95",
+    "stderr_sha256": "811415d89b83af5570631a70a856eaf1166c24b5af987fc1f109b22a558cdca6",
+    "actual_tests": [
+      "fs_impls::ramfs::tests::arena_full_boundary_allows_exact_capacity_and_rejects_one_more",
+      "fs_impls::ramfs::tests::arena_full_on_large_write",
+      "fs_impls::ramfs::tests::failed_rewrite_keeps_old_bytes_len_and_mtime",
+      "fs_impls::ramfs::tests::ino_stable_and_root_is_one",
+      "fs_impls::ramfs::tests::node_table_full",
+      "fs_impls::ramfs::tests::small_write_roundtrip",
+      "fs_impls::ramfs::tests::unlink_reuses_hole_without_changing_neighbors",
+      "tests::init_is_idempotent_enough_for_scaffold",
+      "tests::planned_backend_names",
+      "vfs::fake_fs_tests::file_defaults_enotdir",
+      "vfs::fake_fs_tests::format_ls_line",
+      "vfs::fake_fs_tests::walk_ok_and_reject_dotdot",
+      "vfs::mounts::tests::longest_prefix",
+      "vfs::mounts::tests::parent_split",
+      "vfs::walk::tests::strip_tmp_prefix"
+    ],
+    "summaries": [
+      "ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s"
+    ]
+  },
+  {
+    "id": "fs-lib-build",
+    "kind": "original_build_not_test",
+    "argv": [
+      "rustup",
+      "run",
+      "stable",
+      "cargo",
+      "build",
+      "--locked",
+      "--offline",
+      "-p",
+      "fs",
+      "--lib"
+    ],
+    "started": "2026-10-04T01:25:36.670275+00:00",
+    "finished": "2026-10-04T01:25:36.792452+00:00",
+    "returncode": 0,
+    "expected_returncode": 0,
+    "before": {
+      "utc": "2026-10-04T01:25:36.670266+00:00",
+      "all_equal": true,
+      "input_count": 727,
+      "foreign_count": 34
+    },
+    "after": {
+      "utc": "2026-10-04T01:25:36.811743+00:00",
+      "all_equal": true,
+      "input_count": 727,
+      "foreign_count": 34
+    },
+    "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "stderr_sha256": "db4c1a87d8ccb9b578c4d94a71dc24909c2e414d00ff7ff47a2d57ef8c98c818"
+  },
+  {
+    "id": "safe_ram_threads",
+    "kind": "compile_only_no_execution",
+    "argv": [
+      "/opt/homebrew/bin/rustc",
+      "--edition=2021",
+      "--extern",
+      "fs=/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261004/filesystem-state-root/cargo-target/debug/deps/libfs-3bfb852e322f375a.rlib",
+      "-L",
+      "dependency=/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261004/filesystem-state-root/cargo-target/debug/deps",
+      "--crate-type",
+      "lib",
+      "--emit=metadata",
+      "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261004/filesystem-state-root/safe_ram_threads.rs",
+      "-o",
+      "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261004/filesystem-state-root/compile-artifacts/safe_ram_threads.rmeta"
+    ],
+    "started": "2026-10-04T01:25:36.829413+00:00",
+    "finished": "2026-10-04T01:25:36.850901+00:00",
+    "returncode": 0,
+    "expected_returncode": 0,
+    "before": {
+      "utc": "2026-10-04T01:25:36.829403+00:00",
+      "all_equal": true,
+      "input_count": 727,
+      "foreign_count": 34
+    },
+    "after": {
+      "utc": "2026-10-04T01:25:36.870290+00:00",
+      "all_equal": true,
+      "input_count": 727,
+      "foreign_count": 34
+    },
+    "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+    "id": "safe_registry_handoff",
+    "kind": "compile_only_no_execution",
+    "argv": [
+      "/opt/homebrew/bin/rustc",
+      "--edition=2021",
+      "--extern",
+      "fs=/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261004/filesystem-state-root/cargo-target/debug/deps/libfs-3bfb852e322f375a.rlib",
+      "-L",
+      "dependency=/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261004/filesystem-state-root/cargo-target/debug/deps",
+      "--crate-type",
+      "lib",
+      "--emit=metadata",
+      "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261004/filesystem-state-root/safe_registry_handoff.rs",
+      "-o",
+      "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261004/filesystem-state-root/compile-artifacts/safe_registry_handoff.rmeta"
+    ],
+    "started": "2026-10-04T01:25:36.887874+00:00",
+    "finished": "2026-10-04T01:25:36.909602+00:00",
+    "returncode": 0,
+    "expected_returncode": 0,
+    "before": {
+      "utc": "2026-10-04T01:25:36.887855+00:00",
+      "all_equal": true,
+      "input_count": 727,
+      "foreign_count": 34
+    },
+    "after": {
+      "utc": "2026-10-04T01:25:36.928897+00:00",
+      "all_equal": true,
+      "input_count": 727,
+      "foreign_count": 34
+    },
+    "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+    "id": "safe_global_alias",
+    "kind": "compile_only_no_execution",
+    "argv": [
+      "/opt/homebrew/bin/rustc",
+      "--edition=2021",
+      "--extern",
+      "fs=/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261004/filesystem-state-root/cargo-target/debug/deps/libfs-3bfb852e322f375a.rlib",
+      "-L",
+      "dependency=/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261004/filesystem-state-root/cargo-target/debug/deps",
+      "--crate-type",
+      "lib",
+      "--emit=metadata",
+      "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261004/filesystem-state-root/safe_global_alias.rs",
+      "-o",
+      "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261004/filesystem-state-root/compile-artifacts/safe_global_alias.rmeta"
+    ],
+    "started": "2026-10-04T01:25:36.946744+00:00",
+    "finished": "2026-10-04T01:25:36.967155+00:00",
+    "returncode": 0,
+    "expected_returncode": 0,
+    "before": {
+      "utc": "2026-10-04T01:25:36.946735+00:00",
+      "all_equal": true,
+      "input_count": 727,
+      "foreign_count": 34
+    },
+    "after": {
+      "utc": "2026-10-04T01:25:36.986526+00:00",
+      "all_equal": true,
+      "input_count": 727,
+      "foreign_count": 34
+    },
+    "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+    "id": "owned_ram_control",
+    "kind": "expected_compile_rejection_no_execution",
+    "argv": [
+      "/opt/homebrew/bin/rustc",
+      "--edition=2021",
+      "--extern",
+      "fs=/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261004/filesystem-state-root/cargo-target/debug/deps/libfs-3bfb852e322f375a.rlib",
+      "-L",
+      "dependency=/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261004/filesystem-state-root/cargo-target/debug/deps",
+      "--crate-type",
+      "lib",
+      "--emit=metadata",
+      "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261004/filesystem-state-root/owned_ram_control.rs",
+      "-o",
+      "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261004/filesystem-state-root/compile-artifacts/owned_ram_control.rmeta"
+    ],
+    "started": "2026-10-04T01:25:37.004306+00:00",
+    "finished": "2026-10-04T01:25:37.044164+00:00",
+    "returncode": 1,
+    "expected_returncode": 1,
+    "before": {
+      "utc": "2026-10-04T01:25:37.004295+00:00",
+      "all_equal": true,
+      "input_count": 727,
+      "foreign_count": 34
+    },
+    "after": {
+      "utc": "2026-10-04T01:25:37.062122+00:00",
+      "all_equal": true,
+      "input_count": 727,
+      "foreign_count": 34
+    },
+    "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "stderr_sha256": "e76a87c8e27893753a550d8ede1a5cac7e1e7f51d612461250fa3b25a8886f13"
+  }
+]

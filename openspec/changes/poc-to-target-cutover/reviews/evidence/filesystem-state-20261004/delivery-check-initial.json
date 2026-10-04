@@ -1,0 +1,62 @@
+{
+  "check": "filesystem-state-20261004 deterministic read-only delivery review",
+  "result": "PASS",
+  "verification_commands": [
+    {
+      "argv": ["python3", "openspec/changes/poc-to-target-cutover/reviews/evidence/filesystem-state-20261004/verify.py"],
+      "returncode": 0,
+      "stdout": "OK: 16 clauses; 727 inputs; 34 foreign; 15 original tests; 3 compile-only accepts; 1 expected rejection; 4 unchecked tasks; 2 strict validations\n",
+      "stderr": ""
+    },
+    {
+      "argv": ["python3", "openspec/changes/poc-to-target-cutover/reviews/evidence/filesystem-state-20261004/verify.py", "--current"],
+      "returncode": 0,
+      "stdout": "OK: 16 clauses; 727 inputs; 34 foreign; 15 original tests; 3 compile-only accepts; 1 expected rejection; 4 unchecked tasks; 2 strict validations; current inputs, documents and cleanup verified\n",
+      "stderr": ""
+    }
+  ],
+  "report": {
+    "path": "openspec/changes/poc-to-target-cutover/reviews/20261004-filesystem-state.md",
+    "clause_ids": ["GF01", "GF02", "GF03", "GF04", "GF05", "GF06", "GF07", "GF08", "GF09", "GF10", "GF11", "GF12", "GF13", "GF14", "GF15", "GF16"],
+    "count": 16,
+    "unique_and_contiguous": true,
+    "disposition": "Report says a P2 safe global-state ownership issue is confirmed and repair is unimplemented. GF03-GF04 and GF06-GF09 describe compile-only witnesses and static wiring; GF15 explicitly preserves the formal C5/runtime boundary. The report's closing paragraph says the evidence does not establish guest damage. No guest/QEMU/C5 runtime pass is claimed."
+  },
+  "openspec": {
+    "change": "openspec/changes/filesystem-instance-state-ownership",
+    "files": ["proposal.md", "design.md", "tasks.md", ".openspec.yaml"],
+    "status": "PROPOSED",
+    "skip_specs": true,
+    "implementation_tasks": 4,
+    "unchecked_tasks": 4,
+    "tasks_all_unchecked": true
+  },
+  "source_and_foreign_integrity": {
+    "baseline_inputs": 727,
+    "foreign_inputs": 34,
+    "current_verifier_confirmed": true,
+    "exception": "The current verifier validates the two declared navigation insertions in changes/README.md and poc-to-target-cutover/plan.md against HEAD-plus-insertion digests; all other frozen source/document inputs match. No OS implementation changes are declared."
+  },
+  "execution_boundary": {
+    "original_host_test": "15 tests ran serially; stdout records 15 passed, 0 failed, 0 ignored, 0 filtered.",
+    "compile_only_consumers": {
+      "accepted": 3,
+      "expected_rejection": 1,
+      "execution": "metadata-only compilation; no consumer functions or threads executed",
+      "evidence": "runs.json entries are typed compile_only_no_execution or expected_compile_rejection_no_execution and use rustc --emit=metadata."
+    },
+    "rust_build_in_run_log": "A packaging build record exists (fs-lib-build); it is a build, not execution of the compile-only consumers. No consumer executable was run. This delivery check itself ran only Python verification and read-only inspection."
+  },
+  "cleanup": {
+    "paths": [
+      {"path": "target/os-review-20261004/filesystem-state-root/cargo-target", "absent": true},
+      {"path": "target/os-review-20261004/filesystem-state-root/compile-artifacts", "absent": true}
+    ],
+    "cleanup_evidence": "cleanup.json records both paths as initially absent and removed after this audit's use; current filesystem checks confirm both absent."
+  },
+  "scope_notes": [
+    "No Rust tests, compilation, QEMU, or guest execution was performed in this delivery check.",
+    "No defect was newly adjudicated; this check mechanically validated the existing report and evidence package.",
+    "One auxiliary inventory-count command initially returned NameError because its inspection snippet omitted json import; the corrected read-only scan confirmed all 16 unique contiguous GF IDs. This did not affect either verifier run."
+  ]
+}

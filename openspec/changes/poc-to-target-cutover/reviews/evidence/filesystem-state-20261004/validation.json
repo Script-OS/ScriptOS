@@ -1,0 +1,34 @@
+[
+  {
+    "id": "filesystem-instance-state-ownership",
+    "argv": [
+      "openspec",
+      "validate",
+      "filesystem-instance-state-ownership",
+      "--strict"
+    ],
+    "started": "2026-10-04T01:34:28.340238+00:00",
+    "finished": "2026-10-04T01:34:28.578598+00:00",
+    "returncode": 0,
+    "stdout_file": "validate-filesystem-instance-state-ownership.stdout",
+    "stdout_sha256": "72b904f0ff883bd9fa567eb4483b526e36a4198aa60145662c433df5706b2667",
+    "stderr_file": "validate-filesystem-instance-state-ownership.stderr",
+    "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+    "id": "poc-to-target-cutover",
+    "argv": [
+      "openspec",
+      "validate",
+      "poc-to-target-cutover",
+      "--strict"
+    ],
+    "started": "2026-10-04T01:34:28.579081+00:00",
+    "finished": "2026-10-04T01:34:28.735256+00:00",
+    "returncode": 0,
+    "stdout_file": "validate-poc-to-target-cutover.stdout",
+    "stdout_sha256": "99b62dd83dcd9a1a828cb66f2ba014608519e2189e538d82b33bdecc3c8f8440",
+    "stderr_file": "validate-poc-to-target-cutover.stderr",
+    "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  }
+]

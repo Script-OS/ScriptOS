@@ -1,0 +1,306 @@
+{
+  "schema": "fs-default-lib-test-census/v1",
+  "as_of": "2026-10-04",
+  "frozen_input": {
+    "archive_path": "target/os-review-20261004/filesystem-state-root/inputs.zip",
+    "archive_sha256": "8ed691301d4961cae1c08f96d818fcf4d8161ecd5865a8e4436a1fa89813691b",
+    "inputs_json_path": "target/os-review-20261004/filesystem-state-root/inputs.json",
+    "baseline_head": "277a3248960d096c3879dc2218e7be61021d2a3c",
+    "input_count": 727,
+    "stdout_path": "target/os-review-20261004/filesystem-state-root/fs-lib-tests.stdout",
+    "stdout_sha256": "7657a550f318d22789bab760b50f22988a77fcac616d2b3203aad9134ae46f95",
+    "runner_entry": {
+      "argv": [
+        "rustup",
+        "run",
+        "stable",
+        "cargo",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "fs",
+        "--lib",
+        "--",
+        "--test-threads=1"
+      ],
+      "returncode": 0,
+      "before_all_equal": true,
+      "after_all_equal": true,
+      "before_count": 727,
+      "after_count": 727,
+      "stdout_hash_recorded_in_runs": "7657a550f318d22789bab760b50f22988a77fcac616d2b3203aad9134ae46f95"
+    }
+  },
+  "default_feature_lib_tests": {
+    "command": "rustup run stable cargo test --locked --offline -p fs --lib -- --test-threads=1",
+    "actual_count": 15,
+    "passed": 15,
+    "failed": 0,
+    "ignored": 0,
+    "filtered_out": 0,
+    "test_names_from_stdout_match_runs_json": true,
+    "tests": [
+      {
+        "full_test_name": "fs_impls::ramfs::tests::arena_full_boundary_allows_exact_capacity_and_rejects_one_more",
+        "module": "fs_impls::ramfs::tests",
+        "function": "arena_full_boundary_allows_exact_capacity_and_rejects_one_more",
+        "source_path": "crates/fs/src/fs_impls/ramfs/mod.rs",
+        "attribute_line": 476,
+        "function_line": 477,
+        "result": "passed"
+      },
+      {
+        "full_test_name": "fs_impls::ramfs::tests::arena_full_on_large_write",
+        "module": "fs_impls::ramfs::tests",
+        "function": "arena_full_on_large_write",
+        "source_path": "crates/fs/src/fs_impls/ramfs/mod.rs",
+        "attribute_line": 410,
+        "function_line": 411,
+        "result": "passed"
+      },
+      {
+        "full_test_name": "fs_impls::ramfs::tests::failed_rewrite_keeps_old_bytes_len_and_mtime",
+        "module": "fs_impls::ramfs::tests",
+        "function": "failed_rewrite_keeps_old_bytes_len_and_mtime",
+        "source_path": "crates/fs/src/fs_impls/ramfs/mod.rs",
+        "attribute_line": 456,
+        "function_line": 457,
+        "result": "passed"
+      },
+      {
+        "full_test_name": "fs_impls::ramfs::tests::ino_stable_and_root_is_one",
+        "module": "fs_impls::ramfs::tests",
+        "function": "ino_stable_and_root_is_one",
+        "source_path": "crates/fs/src/fs_impls/ramfs/mod.rs",
+        "attribute_line": 383,
+        "function_line": 384,
+        "result": "passed"
+      },
+      {
+        "full_test_name": "fs_impls::ramfs::tests::node_table_full",
+        "module": "fs_impls::ramfs::tests",
+        "function": "node_table_full",
+        "source_path": "crates/fs/src/fs_impls/ramfs/mod.rs",
+        "attribute_line": 396,
+        "function_line": 397,
+        "result": "passed"
+      },
+      {
+        "full_test_name": "fs_impls::ramfs::tests::small_write_roundtrip",
+        "module": "fs_impls::ramfs::tests",
+        "function": "small_write_roundtrip",
+        "source_path": "crates/fs/src/fs_impls/ramfs/mod.rs",
+        "attribute_line": 420,
+        "function_line": 421,
+        "result": "passed"
+      },
+      {
+        "full_test_name": "fs_impls::ramfs::tests::unlink_reuses_hole_without_changing_neighbors",
+        "module": "fs_impls::ramfs::tests",
+        "function": "unlink_reuses_hole_without_changing_neighbors",
+        "source_path": "crates/fs/src/fs_impls/ramfs/mod.rs",
+        "attribute_line": 436,
+        "function_line": 437,
+        "result": "passed"
+      },
+      {
+        "full_test_name": "tests::init_is_idempotent_enough_for_scaffold",
+        "module": "tests",
+        "function": "init_is_idempotent_enough_for_scaffold",
+        "source_path": "crates/fs/src/lib.rs",
+        "attribute_line": 23,
+        "function_line": 24,
+        "result": "passed"
+      },
+      {
+        "full_test_name": "tests::planned_backend_names",
+        "module": "tests",
+        "function": "planned_backend_names",
+        "source_path": "crates/fs/src/lib.rs",
+        "attribute_line": 29,
+        "function_line": 30,
+        "result": "passed"
+      },
+      {
+        "full_test_name": "vfs::fake_fs_tests::file_defaults_enotdir",
+        "module": "vfs::fake_fs_tests",
+        "function": "file_defaults_enotdir",
+        "source_path": "crates/fs/src/vfs/mod.rs",
+        "attribute_line": 160,
+        "function_line": 161,
+        "result": "passed"
+      },
+      {
+        "full_test_name": "vfs::fake_fs_tests::format_ls_line",
+        "module": "vfs::fake_fs_tests",
+        "function": "format_ls_line",
+        "source_path": "crates/fs/src/vfs/mod.rs",
+        "attribute_line": 172,
+        "function_line": 173,
+        "result": "passed"
+      },
+      {
+        "full_test_name": "vfs::fake_fs_tests::walk_ok_and_reject_dotdot",
+        "module": "vfs::fake_fs_tests",
+        "function": "walk_ok_and_reject_dotdot",
+        "source_path": "crates/fs/src/vfs/mod.rs",
+        "attribute_line": 148,
+        "function_line": 149,
+        "result": "passed"
+      },
+      {
+        "full_test_name": "vfs::mounts::tests::longest_prefix",
+        "module": "vfs::mounts::tests",
+        "function": "longest_prefix",
+        "source_path": "crates/fs/src/vfs/mounts.rs",
+        "attribute_line": 36,
+        "function_line": 37,
+        "result": "passed"
+      },
+      {
+        "full_test_name": "vfs::mounts::tests::parent_split",
+        "module": "vfs::mounts::tests",
+        "function": "parent_split",
+        "source_path": "crates/fs/src/vfs/mounts.rs",
+        "attribute_line": 53,
+        "function_line": 54,
+        "result": "passed"
+      },
+      {
+        "full_test_name": "vfs::walk::tests::strip_tmp_prefix",
+        "module": "vfs::walk::tests",
+        "function": "strip_tmp_prefix",
+        "source_path": "crates/fs/src/vfs/walk.rs",
+        "attribute_line": 55,
+        "function_line": 56,
+        "result": "passed"
+      }
+    ],
+    "source_file_hashes": [
+      {
+        "path": "crates/fs/src/fs_impls/ramfs/mod.rs",
+        "bytes": 14083,
+        "sha256": "d471ced915a139655af449c52cb8e1b74eac84671f754a70efd59c813dfa9517",
+        "lines": 486
+      },
+      {
+        "path": "crates/fs/src/lib.rs",
+        "bytes": 949,
+        "sha256": "a336b41e3b4507a10eb26aa31c0c42bea98c2be1ade4f065a7b06d915948820f",
+        "lines": 39
+      },
+      {
+        "path": "crates/fs/src/vfs/mod.rs",
+        "bytes": 5612,
+        "sha256": "7e5541bb2caae60cb0fc2e2a131168a70dea06780c95ac3cccfc1b345c82fbaf",
+        "lines": 179
+      },
+      {
+        "path": "crates/fs/src/vfs/mounts.rs",
+        "bytes": 2057,
+        "sha256": "152ac16003fe0ed1e28c658b1cd4835ea7deffb23997699c6af3525d762033c5",
+        "lines": 59
+      },
+      {
+        "path": "crates/fs/src/vfs/walk.rs",
+        "bytes": 1865,
+        "sha256": "3c84ca6a2747cdfa45effb85ee41c1fd16fa1517b862b1807bcb9c39a559c9dd",
+        "lines": 64
+      }
+    ]
+  },
+  "relation_to_initial_requested_file_inventory": {
+    "initial_test_declarations": 14,
+    "additional_default_lib_test": "vfs::walk::tests::strip_tmp_prefix",
+    "additional_source": {
+      "path": "crates/fs/src/vfs/walk.rs",
+      "bytes": 1865,
+      "sha256": "3c84ca6a2747cdfa45effb85ee41c1fd16fa1517b862b1807bcb9c39a559c9dd",
+      "lines": 64
+    },
+    "initial_inventory_retained": "target/os-review-20261004/fs-global-inventory/inventory.json was not overwritten."
+  },
+  "feature_only_fat_tests_not_run": {
+    "default_features": [],
+    "feature_gate_evidence": {
+      "fatfs_live_module": "crates/fs/src/fs_impls/fatfs/mod.rs:8 #[cfg(feature = \"disk\")]",
+      "storage_write_tests_module": "crates/fs/src/fs_impls/fatfs/mod.rs:571 #[cfg(test)] inside disk-gated live module",
+      "fat32_format_target": "crates/fs/Cargo.toml declares [[test]] name=fat32_format, required-features=[\"fatimg\"]"
+    },
+    "lib_test_declarations": [
+      {
+        "full_name": "fs_impls::fatfs::live::storage_write_tests::blkstorage_write_roundtrip",
+        "source_path": "crates/fs/src/fs_impls/fatfs/mod.rs",
+        "attribute_line": 594,
+        "function_line": 595
+      },
+      {
+        "full_name": "fs_impls::fatfs::live::storage_write_tests::mbr_partition_lba_is_detected",
+        "source_path": "crates/fs/src/fs_impls/fatfs/mod.rs",
+        "attribute_line": 607,
+        "function_line": 608
+      },
+      {
+        "full_name": "fs_impls::fatfs::live::storage_write_tests::fat_boot_sector_is_superfloppy",
+        "source_path": "crates/fs/src/fs_impls/fatfs/mod.rs",
+        "attribute_line": 617,
+        "function_line": 618
+      }
+    ],
+    "integration_test_declarations": [
+      {
+        "source_path": "crates/fs/tests/fat32_format.rs",
+        "attribute_line": 7,
+        "function": "format_64mib_with_explicit_options_is_fat32_and_lists_lfn",
+        "function_line": 8
+      },
+      {
+        "source_path": "crates/fs/tests/fat32_format.rs",
+        "attribute_line": 39,
+        "function": "remount_sees_nested_bin_file",
+        "function_line": 40
+      },
+      {
+        "source_path": "crates/fs/tests/fat32_format.rs",
+        "attribute_line": 68,
+        "function": "remount_sees_written_file",
+        "function_line": 69
+      },
+      {
+        "source_path": "crates/fs/tests/fat32_format.rs",
+        "attribute_line": 96,
+        "function": "blkstorage_cache_lists_readme",
+        "function_line": 97
+      },
+      {
+        "source_path": "crates/fs/tests/fat32_format.rs",
+        "attribute_line": 153,
+        "function": "bare_format_options_are_not_fat32_on_64mib",
+        "function_line": 154
+      }
+    ],
+    "not_run_reason": "Recorded cargo invocation selected default features only; disk and fatimg are not default. Declarations are listed but no FAT tests are reported executed."
+  },
+  "frozen_relevant_sources": [
+    {
+      "path": "crates/fs/Cargo.toml",
+      "bytes": 909,
+      "sha256": "238005c820b17cba07b3b992bc5b16206fd6287681bf3681a89fbfef5f8c3028",
+      "lines": 30
+    },
+    {
+      "path": "crates/fs/src/fs_impls/fatfs/mod.rs",
+      "bytes": 20670,
+      "sha256": "18510d08a01d6794038113086bcaaa599d886fc9ae84971d23381c121994f65a",
+      "lines": 630
+    },
+    {
+      "path": "crates/fs/tests/fat32_format.rs",
+      "bytes": 5974,
+      "sha256": "7b93b8ad2d85067096c39abdb1c6efc154318618bfae726fbd56354338759a50",
+      "lines": 165
+    }
+  ],
+  "scope_limit": "Read-only census based on frozen source and preserved test stdout. No tests rerun, no global functions called, no source/docs modified."
+}

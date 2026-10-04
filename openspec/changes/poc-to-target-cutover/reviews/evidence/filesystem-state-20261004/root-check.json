@@ -1,0 +1,80 @@
+{
+  "utc": "2026-10-04T01:33:04.293512+00:00",
+  "qualified_original_tests": [
+    "fs_impls::ramfs::tests::arena_full_boundary_allows_exact_capacity_and_rejects_one_more",
+    "fs_impls::ramfs::tests::arena_full_on_large_write",
+    "fs_impls::ramfs::tests::failed_rewrite_keeps_old_bytes_len_and_mtime",
+    "fs_impls::ramfs::tests::ino_stable_and_root_is_one",
+    "fs_impls::ramfs::tests::node_table_full",
+    "fs_impls::ramfs::tests::small_write_roundtrip",
+    "fs_impls::ramfs::tests::unlink_reuses_hole_without_changing_neighbors",
+    "tests::init_is_idempotent_enough_for_scaffold",
+    "tests::planned_backend_names",
+    "vfs::fake_fs_tests::file_defaults_enotdir",
+    "vfs::fake_fs_tests::format_ls_line",
+    "vfs::fake_fs_tests::walk_ok_and_reject_dotdot",
+    "vfs::mounts::tests::longest_prefix",
+    "vfs::mounts::tests::parent_split",
+    "vfs::walk::tests::strip_tmp_prefix"
+  ],
+  "initial_requested_file_inventory_tests": 14,
+  "complete_default_lib_census_tests": 15,
+  "compiled_local_inputs": [
+    "crates/fs/src/fs_impls/fatfs/mod.rs",
+    "crates/fs/src/fs_impls/lorefs/mod.rs",
+    "crates/fs/src/fs_impls/mod.rs",
+    "crates/fs/src/fs_impls/ramfs/mod.rs",
+    "crates/fs/src/fs_impls/tmpfs.rs",
+    "crates/fs/src/lib.rs",
+    "crates/fs/src/vfs/file_system.rs",
+    "crates/fs/src/vfs/inode.rs",
+    "crates/fs/src/vfs/mod.rs",
+    "crates/fs/src/vfs/mounts.rs",
+    "crates/fs/src/vfs/registry.rs",
+    "crates/fs/src/vfs/walk.rs",
+    "crates/lore-store/src/backend.rs",
+    "crates/lore-store/src/chunker.rs",
+    "crates/lore-store/src/fs.rs",
+    "crates/lore-store/src/hash.rs",
+    "crates/lore-store/src/lib.rs",
+    "crates/lore-store/src/object.rs",
+    "crates/lore-store/src/store.rs"
+  ],
+  "physical_ram_global_callers": [
+    {
+      "path": "crates/sos-services/src/bin/service_vfs.rs",
+      "line": 795,
+      "text": "ramfs::global().root_inode()"
+    },
+    {
+      "path": "crates/sos-services/src/bin/service_vfs.rs",
+      "line": 1523,
+      "text": "ramfs::global().set_clock(syscall::time());"
+    },
+    {
+      "path": "crates/sos-services/src/bin/service_vfs.rs",
+      "line": 1926,
+      "text": "ramfs::global().set_clock(syscall::time());"
+    },
+    {
+      "path": "crates/sos-services/src/bin/service_vfs.rs",
+      "line": 1936,
+      "text": "let parent = match walk(ramfs::global(), parent_rel) {"
+    },
+    {
+      "path": "crates/sos-services/src/bin/service_vfs.rs",
+      "line": 1970,
+      "text": "match ramfs::global().write_bytes("
+    }
+  ],
+  "accepted_compile_only": [
+    "safe_ram_threads",
+    "safe_registry_handoff",
+    "safe_global_alias"
+  ],
+  "expected_compile_rejection": "owned_ram_control",
+  "rust_witness_functions_executed": false,
+  "all_pre_execution_inputs_still_equal": true,
+  "foreign_count": 34,
+  "source_slice_count": 18
+}

@@ -1,0 +1,443 @@
+{
+  "schema": "fs-global-consumer-check/v1",
+  "as_of": "2026-10-04",
+  "method": {
+    "tracked_rust_files_scanned": 407,
+    "tracked_prefixes": [
+      "crates/",
+      "machines/",
+      "tools/"
+    ],
+    "scan": "Physical line scan of every Git-tracked .rs path in the three prefixes; did not invoke functions or tests."
+  },
+  "consumers": {
+    "fs_init": [
+      {
+        "path": "crates/sos-services/src/bin/service_vfs.rs",
+        "line": 999,
+        "text": "fs::init();"
+      }
+    ],
+    "ramfs_global": [
+      {
+        "path": "crates/sos-services/src/bin/service_vfs.rs",
+        "line": 795,
+        "text": "ramfs::global().root_inode()"
+      },
+      {
+        "path": "crates/sos-services/src/bin/service_vfs.rs",
+        "line": 1523,
+        "text": "ramfs::global().set_clock(syscall::time());"
+      },
+      {
+        "path": "crates/sos-services/src/bin/service_vfs.rs",
+        "line": 1926,
+        "text": "ramfs::global().set_clock(syscall::time());"
+      },
+      {
+        "path": "crates/sos-services/src/bin/service_vfs.rs",
+        "line": 1936,
+        "text": "let parent = match walk(ramfs::global(), parent_rel) {"
+      },
+      {
+        "path": "crates/sos-services/src/bin/service_vfs.rs",
+        "line": 1970,
+        "text": "match ramfs::global().write_bytes("
+      }
+    ],
+    "ramfs_init": [
+      {
+        "path": "crates/fs/src/fs_impls/mod.rs",
+        "line": 11,
+        "text": "ramfs::init();"
+      },
+      {
+        "path": "crates/fs/src/fs_impls/tmpfs.rs",
+        "line": 8,
+        "text": "super::ramfs::init();"
+      },
+      {
+        "path": "crates/sos-services/src/bin/service_vfs.rs",
+        "line": 164,
+        "text": "ramfs::init();"
+      }
+    ],
+    "registry_init": [
+      {
+        "path": "crates/fs/src/lib.rs",
+        "line": 17,
+        "text": "vfs::init();"
+      },
+      {
+        "path": "crates/fs/src/vfs/mod.rs",
+        "line": 31,
+        "text": "registry::init();"
+      }
+    ],
+    "registry_register_api_def_and_calls": [
+      {
+        "path": "crates/fs/src/vfs/registry.rs",
+        "line": 61,
+        "text": "pub fn register(ty: &'static dyn DynFsType) -> Result<(), VfsError> {"
+      },
+      {
+        "path": "crates/sos-services/src/bin/service_vfs.rs",
+        "line": 1000,
+        "text": "let _ = register(&LORE_FS_TYPE);"
+      },
+      {
+        "path": "crates/sos-services/src/bin/service_vfs.rs",
+        "line": 1001,
+        "text": "let _ = register(&TMP_FS_TYPE);"
+      }
+    ],
+    "look_up_api_def_and_calls": [
+      {
+        "path": "crates/fs/src/vfs/registry.rs",
+        "line": 62,
+        "text": "if look_up(ty.name()).is_some() {"
+      },
+      {
+        "path": "crates/fs/src/vfs/registry.rs",
+        "line": 77,
+        "text": "pub fn look_up(name: &str) -> Option<&'static dyn DynFsType> {"
+      }
+    ],
+    "relevant_read": "Only direct production consumer found for fs::init/ramfs::global/registry registration is crates/sos-services/src/bin/service_vfs.rs. registry::look_up appears in its own register duplicate-check and declaration, with no other tracked Rust callsite. ramfs::init is reached via crates/fs init chain and directly from service_vfs startup tmpfs_init."
+  },
+  "source_evidence": {
+    "crates/fs/src/lib.rs": {
+      "file": {
+        "path": "crates/fs/src/lib.rs",
+        "bytes": 949,
+        "sha256": "a336b41e3b4507a10eb26aa31c0c42bea98c2be1ade4f065a7b06d915948820f",
+        "lines": 39
+      },
+      "refs": [
+        {
+          "line": 15,
+          "text": "/// Register VFS then concrete backends. Same order as Asterinas `fs::init`."
+        },
+        {
+          "line": 17,
+          "text": "vfs::init();"
+        }
+      ]
+    },
+    "crates/fs/src/fs_impls/ramfs/mod.rs": {
+      "file": {
+        "path": "crates/fs/src/fs_impls/ramfs/mod.rs",
+        "bytes": 14083,
+        "sha256": "d471ced915a139655af449c52cb8e1b74eac84671f754a70efd59c813dfa9517",
+        "lines": 486
+      },
+      "refs": []
+    },
+    "crates/fs/src/fs_impls/mod.rs": {
+      "file": {
+        "path": "crates/fs/src/fs_impls/mod.rs",
+        "bytes": 291,
+        "sha256": "b7d211d6d6134ced711f22346e690464f4becdf9e1308b25b001190970b8a875",
+        "lines": 15
+      },
+      "refs": [
+        {
+          "line": 11,
+          "text": "ramfs::init();"
+        },
+        {
+          "line": 12,
+          "text": "tmpfs::init();"
+        },
+        {
+          "line": 13,
+          "text": "lorefs::init();"
+        },
+        {
+          "line": 14,
+          "text": "fatfs::init();"
+        }
+      ]
+    },
+    "crates/fs/src/fs_impls/tmpfs.rs": {
+      "file": {
+        "path": "crates/fs/src/fs_impls/tmpfs.rs",
+        "bytes": 235,
+        "sha256": "c891552b0bc3f54a52191afcf91ef0259e12b983dd2d41b6b8edd92bee7f1638",
+        "lines": 9
+      },
+      "refs": [
+        {
+          "line": 8,
+          "text": "super::ramfs::init();"
+        }
+      ]
+    },
+    "crates/fs/src/vfs/mod.rs": {
+      "file": {
+        "path": "crates/fs/src/vfs/mod.rs",
+        "bytes": 5612,
+        "sha256": "7e5541bb2caae60cb0fc2e2a131168a70dea06780c95ac3cccfc1b345c82fbaf",
+        "lines": 179
+      },
+      "refs": [
+        {
+          "line": 18,
+          "text": "pub use registry::{look_up, planned_names, register, DynFsType, FsProperties, FsType};"
+        },
+        {
+          "line": 31,
+          "text": "registry::init();"
+        }
+      ]
+    },
+    "crates/fs/src/vfs/registry.rs": {
+      "file": {
+        "path": "crates/fs/src/vfs/registry.rs",
+        "bytes": 2486,
+        "sha256": "71fb1b337ed0a79460c1d175430b1208d80ebf526d8d36a8805a0ec32be544a4",
+        "lines": 95
+      },
+      "refs": [
+        {
+          "line": 62,
+          "text": "if look_up(ty.name()).is_some() {"
+        },
+        {
+          "line": 77,
+          "text": "pub fn look_up(name: &str) -> Option<&'static dyn DynFsType> {"
+        }
+      ]
+    },
+    "crates/sos-services/src/bin/service_vfs.rs": {
+      "file": {
+        "path": "crates/sos-services/src/bin/service_vfs.rs",
+        "bytes": 71448,
+        "sha256": "28c9793bc62315bff3c94e1ea317014d1a3e8b6581c7f5567bf0cd2074ec144f",
+        "lines": 2026
+      },
+      "refs": [
+        {
+          "line": 164,
+          "text": "ramfs::init();"
+        },
+        {
+          "line": 795,
+          "text": "ramfs::global().root_inode()"
+        },
+        {
+          "line": 999,
+          "text": "fs::init();"
+        },
+        {
+          "line": 1000,
+          "text": "let _ = register(&LORE_FS_TYPE);"
+        },
+        {
+          "line": 1001,
+          "text": "let _ = register(&TMP_FS_TYPE);"
+        },
+        {
+          "line": 1523,
+          "text": "ramfs::global().set_clock(syscall::time());"
+        },
+        {
+          "line": 1926,
+          "text": "ramfs::global().set_clock(syscall::time());"
+        },
+        {
+          "line": 1936,
+          "text": "let parent = match walk(ramfs::global(), parent_rel) {"
+        },
+        {
+          "line": 1970,
+          "text": "match ramfs::global().write_bytes("
+        }
+      ]
+    }
+  },
+  "existing_openspec": {
+    "checked_files": [
+      {
+        "path": "openspec/changes/poc-to-target-cutover/reviews/20261003-vfs-environment.md",
+        "bytes": 12632,
+        "sha256": "556457d593163dcbd074dae0118a6acada6b8caac6622d67206e92bc85f6fdb1",
+        "lines": 59
+      },
+      {
+        "path": "openspec/changes/ramfs-live-inode-retention/proposal.md",
+        "bytes": 2069,
+        "sha256": "be4525beafdba609a53bb9d0c66fd3f156a8a50a2a29c1dcbf1e2e8930993c9b",
+        "lines": 21
+      },
+      {
+        "path": "openspec/changes/ramfs-live-inode-retention/design.md",
+        "bytes": 2216,
+        "sha256": "9a740fd8c749ba266370ee0806d3d3db5777a3452dafd1f7311627603132ddf9",
+        "lines": 19
+      },
+      {
+        "path": "openspec/changes/ramfs-live-inode-retention/tasks.md",
+        "bytes": 746,
+        "sha256": "812a94e0466308bf84778e4e946c41362c5c61325a61be73d5274c4a85d72157",
+        "lines": 7
+      },
+      {
+        "path": "openspec/changes/ramfs-file-offset-integrity/proposal.md",
+        "bytes": 1680,
+        "sha256": "9e31ac29cafa3c067553486d9da9cf22dc554067453fefe0eedf86b495a3260f",
+        "lines": 21
+      },
+      {
+        "path": "openspec/changes/ramfs-file-offset-integrity/design.md",
+        "bytes": 1667,
+        "sha256": "59a0a1ca1c4ee766df199a5d100e8ab4575f0bc52289c8122254b6b429ff380e",
+        "lines": 18
+      },
+      {
+        "path": "openspec/changes/ramfs-file-offset-integrity/tasks.md",
+        "bytes": 681,
+        "sha256": "81c38ce62bf2a46abfa80e94060cc5aef6e9e63ec109e106d6d59cd9523f203d",
+        "lines": 7
+      },
+      {
+        "path": "openspec/changes/fat-directory-visible-offset/proposal.md",
+        "bytes": 1522,
+        "sha256": "bc2de45b6bf09ff327a5f54aed5d73924ed87c5693df7fff3178f0932b0be575",
+        "lines": 21
+      },
+      {
+        "path": "openspec/changes/fat-directory-visible-offset/design.md",
+        "bytes": 1565,
+        "sha256": "798126c05ce51e6efd4ebdc4711ccc95fe784474a797b009f8dedd4a6dd64eb3",
+        "lines": 18
+      },
+      {
+        "path": "openspec/changes/fat-directory-visible-offset/tasks.md",
+        "bytes": 666,
+        "sha256": "dd60dd0aa073b4f077c7b165b434d509596727f7fcae7f43d25d049b4f4116ae",
+        "lines": 7
+      },
+      {
+        "path": "openspec/changes/legacy-argv-rust-memory-boundary/proposal.md",
+        "bytes": 2730,
+        "sha256": "118503e2b3d24292039638dd6a34d12fac4689c851e7a68fd91fbda8dae73e01",
+        "lines": 21
+      }
+    ],
+    "related_changes": [
+      {
+        "name": "ramfs-live-inode-retention",
+        "proposal": {
+          "path": "openspec/changes/ramfs-live-inode-retention/proposal.md",
+          "bytes": 2069,
+          "sha256": "be4525beafdba609a53bb9d0c66fd3f156a8a50a2a29c1dcbf1e2e8930993c9b",
+          "lines": 21
+        },
+        "design": {
+          "path": "openspec/changes/ramfs-live-inode-retention/design.md",
+          "bytes": 2216,
+          "sha256": "9a740fd8c749ba266370ee0806d3d3db5777a3452dafd1f7311627603132ddf9",
+          "lines": 19
+        },
+        "tasks": {
+          "path": "openspec/changes/ramfs-live-inode-retention/tasks.md",
+          "bytes": 746,
+          "sha256": "812a94e0466308bf84778e4e946c41362c5c61325a61be73d5274c4a85d72157",
+          "lines": 7
+        },
+        "task_count": 5,
+        "unchecked": 5,
+        "checked": 0,
+        "relevant_anchors": {
+          "proposal": [],
+          "design": []
+        }
+      },
+      {
+        "name": "ramfs-file-offset-integrity",
+        "proposal": {
+          "path": "openspec/changes/ramfs-file-offset-integrity/proposal.md",
+          "bytes": 1680,
+          "sha256": "9e31ac29cafa3c067553486d9da9cf22dc554067453fefe0eedf86b495a3260f",
+          "lines": 21
+        },
+        "design": {
+          "path": "openspec/changes/ramfs-file-offset-integrity/design.md",
+          "bytes": 1667,
+          "sha256": "59a0a1ca1c4ee766df199a5d100e8ab4575f0bc52289c8122254b6b429ff380e",
+          "lines": 18
+        },
+        "tasks": {
+          "path": "openspec/changes/ramfs-file-offset-integrity/tasks.md",
+          "bytes": 681,
+          "sha256": "81c38ce62bf2a46abfa80e94060cc5aef6e9e63ec109e106d6d59cd9523f203d",
+          "lines": 7
+        },
+        "task_count": 5,
+        "unchecked": 5,
+        "checked": 0,
+        "relevant_anchors": {
+          "proposal": [],
+          "design": []
+        }
+      },
+      {
+        "name": "fat-directory-visible-offset",
+        "proposal": {
+          "path": "openspec/changes/fat-directory-visible-offset/proposal.md",
+          "bytes": 1522,
+          "sha256": "bc2de45b6bf09ff327a5f54aed5d73924ed87c5693df7fff3178f0932b0be575",
+          "lines": 21
+        },
+        "design": {
+          "path": "openspec/changes/fat-directory-visible-offset/design.md",
+          "bytes": 1565,
+          "sha256": "798126c05ce51e6efd4ebdc4711ccc95fe784474a797b009f8dedd4a6dd64eb3",
+          "lines": 18
+        },
+        "tasks": {
+          "path": "openspec/changes/fat-directory-visible-offset/tasks.md",
+          "bytes": 666,
+          "sha256": "dd60dd0aa073b4f077c7b165b434d509596727f7fcae7f43d25d049b4f4116ae",
+          "lines": 7
+        },
+        "task_count": 5,
+        "unchecked": 5,
+        "checked": 0,
+        "relevant_anchors": {
+          "proposal": [],
+          "design": []
+        }
+      }
+    ],
+    "vfs_report_clauses": {
+      "V19_line": 35,
+      "V19_text": [
+        {
+          "line": 35,
+          "text": "| V19 | `/tmp` activation与`/mnt` owner/charge | RamFS global是旧service进程级树，不是每PackageInstance activation独立tmp；static `/disk`无volume grant。退出/withdraw/rollback清理和external charge保持归已有VFS-2/E2，不混入两个backend修正。 |"
+        }
+      ],
+      "host_thread_limit_line": 57,
+      "host_thread_limit": [
+        {
+          "line": 57,
+          "text": "32个真实test声明中，本轮执行27个唯一既有host tests：fs lib启用fatimg的18项、fat32_format的5项、EnvironmentPolicy的4项；三个命令RC0，原stdout/stderr完整保留。StartupData的5项声明未运行，不将其记入通过数。所有fs运行明确`--test-threads=1`，旧global/RefCell安全只在该约束下成立，不能代签多hart/线程安全。metadata环境和成功构建也不代签guest。"
+        }
+      ]
+    },
+    "same_issue_status": "No checked review/proposal explicitly proposes correcting the public safe API contract for RamFs::global()/registry mutable statics by expressing synchronization/borrow ownership. Existing VFS report notes single-thread test execution and the old service-process-global activation semantics. Existing ramfs-live-inode-retention is adjacent but scoped to inode identity/lifetime across unlink in a single-thread POC; design expressly excludes cross-thread backend. The argv raw-address safety proposal is a different subsystem and contract. This is a scope comparison, not a conclusion that no other audit or consumer exists."
+  },
+  "limitations": [
+    "Name-based physical scan records source references; non-Rust consumers and generated code are outside the requested search.",
+    "Unqualified register calls are filtered to fs registry source and service_vfs owner to avoid confusing unrelated workspace/device registration APIs.",
+    "No architectural judgment is made about whether the documented single-hart comments suffice. No tests, builds, or global invocations were performed."
+  ],
+  "corrections": [
+    {
+      "item": "Filtered a textual log string containing “provider register (” from direct registry.register callsites.",
+      "corrected_value": "The only direct fs registry registration calls are service_vfs.rs:1000 and :1001; registry.rs:61 is the API definition."
+    }
+  ]
+}

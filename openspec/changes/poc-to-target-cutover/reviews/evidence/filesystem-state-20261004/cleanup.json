@@ -1,0 +1,19 @@
+{
+  "records": [
+    {
+      "path": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261004/filesystem-state-root/cargo-target",
+      "initially_absent": true,
+      "size_kib_before_removal": 12016,
+      "removed": true,
+      "utc": "2026-10-04T01:34:28.801920+00:00"
+    },
+    {
+      "path": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261004/filesystem-state-root/compile-artifacts",
+      "initially_absent": true,
+      "size_kib_before_removal": 20,
+      "removed": true,
+      "utc": "2026-10-04T01:34:28.804316+00:00"
+    }
+  ],
+  "only_this_audits_exclusive_paths_removed": true
+}

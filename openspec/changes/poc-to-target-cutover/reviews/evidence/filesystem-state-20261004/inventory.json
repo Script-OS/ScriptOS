@@ -1,0 +1,827 @@
+{
+  "schema": "fs-global-inventory/v1",
+  "as_of": "2026-10-04",
+  "scope": "Read-only source inventory. No tests/builds run; no global was invoked by this inventory.",
+  "files": [
+    {
+      "path": "crates/fs/src/fs_impls/ramfs/mod.rs",
+      "bytes": 14083,
+      "sha256": "d471ced915a139655af449c52cb8e1b74eac84671f754a70efd59c813dfa9517",
+      "lines": 486
+    },
+    {
+      "path": "crates/fs/src/vfs/registry.rs",
+      "bytes": 2486,
+      "sha256": "71fb1b337ed0a79460c1d175430b1208d80ebf526d8d36a8805a0ec32be544a4",
+      "lines": 95
+    },
+    {
+      "path": "crates/fs/src/vfs/mounts.rs",
+      "bytes": 2057,
+      "sha256": "152ac16003fe0ed1e28c658b1cd4835ea7deffb23997699c6af3525d762033c5",
+      "lines": 59
+    },
+    {
+      "path": "crates/fs/src/vfs/mod.rs",
+      "bytes": 5612,
+      "sha256": "7e5541bb2caae60cb0fc2e2a131168a70dea06780c95ac3cccfc1b345c82fbaf",
+      "lines": 179
+    },
+    {
+      "path": "crates/fs/src/fs_impls/mod.rs",
+      "bytes": 291,
+      "sha256": "b7d211d6d6134ced711f22346e690464f4becdf9e1308b25b001190970b8a875",
+      "lines": 15
+    },
+    {
+      "path": "crates/fs/src/lib.rs",
+      "bytes": 949,
+      "sha256": "a336b41e3b4507a10eb26aa31c0c42bea98c2be1ade4f065a7b06d915948820f",
+      "lines": 39
+    },
+    {
+      "path": "crates/fs/src/fs_impls/tmpfs.rs",
+      "bytes": 235,
+      "sha256": "c891552b0bc3f54a52191afcf91ef0259e12b983dd2d41b6b8edd92bee7f1638",
+      "lines": 9
+    },
+    {
+      "path": "crates/fs/src/vfs/inode.rs",
+      "bytes": 2320,
+      "sha256": "0200b308e69887f61e9227e802f4c05389a3b4db2850d9f749cd3a70917794a8",
+      "lines": 91
+    },
+    {
+      "path": "crates/fs/README.md",
+      "bytes": 1505,
+      "sha256": "cf53222bf46a1bf6e0a8772585eca2e14d8403e102c9fa854ed96e6f48f45b5d",
+      "lines": 32
+    },
+    {
+      "path": "crates/sos-services/src/bin/service_vfs.rs",
+      "bytes": 71448,
+      "sha256": "28c9793bc62315bff3c94e1ea317014d1a3e8b6581c7f5567bf0cd2074ec144f",
+      "lines": 2026
+    },
+    {
+      "path": "openspec/changes/poc-to-target-cutover/reviews/20261003-vfs-environment.md",
+      "bytes": 12632,
+      "sha256": "556457d593163dcbd074dae0118a6acada6b8caac6622d67206e92bc85f6fdb1",
+      "lines": 59
+    }
+  ],
+  "global_state": {
+    "ramfs": {
+      "path": "crates/fs/src/fs_impls/ramfs/mod.rs",
+      "declarations": [
+        {
+          "line": 359,
+          "text": "struct Global(UnsafeCell<Option<RamFs>>);"
+        },
+        {
+          "line": 360,
+          "text": "unsafe impl Sync for Global {}"
+        },
+        {
+          "line": 361,
+          "text": "static GLOBAL: Global = Global(UnsafeCell::new(None));"
+        }
+      ],
+      "access": [
+        {
+          "line": 363,
+          "function": "global",
+          "safety_comment": "single-hart; init once",
+          "behavior": "lazily initializes Option<RamFs> on first call, returns static reference"
+        },
+        {
+          "line": 374,
+          "function": "init",
+          "behavior": "calls global and discards reference"
+        }
+      ],
+      "RamFs_internals": "RamFs is Rc<RefCell<Inner>>; each inode clones Rc and mutation uses RefCell. InodeRef is Rc<dyn Inode> and inode.rs:10 documents single-hart / Arc+Sync kernel seam later."
+    },
+    "registry": {
+      "path": "crates/fs/src/vfs/registry.rs",
+      "declarations": [
+        {
+          "line": 50,
+          "text": "static mut TABLE: [Option<&static dyn DynFsType>; 8] = [None; 8];"
+        },
+        {
+          "line": 51,
+          "text": "static LEN: AtomicUsize = AtomicUsize::new(0);"
+        }
+      ],
+      "safety_comments": [
+        {
+          "line": 55,
+          "text": "single-hart / test single-threaded; init before register"
+        },
+        {
+          "line": 68,
+          "text": "single writer; no concurrent look_up during register in this wave"
+        },
+        {
+          "line": 79,
+          "text": "slots [0, n) are initialized by register"
+        }
+      ],
+      "notes": "LEN uses Ordering::Relaxed; TABLE accesses use unsafe static-mut reads/writes; this is descriptive, not a concurrency verdict."
+    },
+    "other_requested_files": "mounts.rs exposes immutable STATIC_MOUNTS; vfs/mod.rs and fs_impls/mod.rs expose module/re-export surfaces and crate-private initializers; no additional static mutable state declarations found there."
+  },
+  "public_entries": {
+    "ramfs global": {
+      "path": "crates/fs/src/fs_impls/ramfs/mod.rs",
+      "line": 363,
+      "signature": "pub fn global() -> &'static RamFs"
+    },
+    "ramfs init": {
+      "path": "crates/fs/src/fs_impls/ramfs/mod.rs",
+      "line": 374,
+      "signature": "pub fn init()"
+    },
+    "registry init": {
+      "path": "crates/fs/src/vfs/registry.rs",
+      "line": 53,
+      "signature": "pub fn init()"
+    },
+    "registry register": {
+      "path": "crates/fs/src/vfs/registry.rs",
+      "line": 61,
+      "signature": "pub fn register(ty: &'static dyn DynFsType) -> Result<(), VfsError>"
+    },
+    "registry lookup": {
+      "path": "crates/fs/src/vfs/registry.rs",
+      "line": 77,
+      "signature": "pub fn look_up(name: &str) -> Option<&'static dyn DynFsType>"
+    },
+    "registry planned_names": {
+      "path": "crates/fs/src/vfs/registry.rs",
+      "line": 89,
+      "signature": "pub fn planned_names() -> BTreeMap<&'static str, FsProperties>"
+    },
+    "mount matcher": {
+      "path": "crates/fs/src/vfs/mounts.rs",
+      "line": 11,
+      "signature": "pub fn match_mount(abs: &str) -> Option<(&'static str, &'static str, &str)>"
+    },
+    "mount parent_and_name": {
+      "path": "crates/fs/src/vfs/mounts.rs",
+      "line": 20,
+      "signature": "pub fn parent_and_name(rel: &str) -> Option<(&str, &str)>"
+    },
+    "crate init": {
+      "path": "crates/fs/src/lib.rs",
+      "line": 16,
+      "signature": "pub fn init()"
+    }
+  },
+  "initialization_and_consumers": {
+    "init_chain": [
+      {
+        "path": "crates/fs/src/lib.rs",
+        "line": 16,
+        "text": "pub fn init() { vfs::init(); fs_impls::init(); }"
+      },
+      {
+        "path": "crates/fs/src/vfs/mod.rs",
+        "line": 30,
+        "text": "pub(super) fn init() { registry::init(); }"
+      },
+      {
+        "path": "crates/fs/src/fs_impls/mod.rs",
+        "line": 10,
+        "text": "pub(super) fn init() { ramfs::init(); tmpfs::init(); lorefs::init(); fatfs::init(); }"
+      },
+      {
+        "path": "crates/fs/src/fs_impls/tmpfs.rs",
+        "line": 7,
+        "text": "pub fn init() { super::ramfs::init(); }"
+      }
+    ],
+    "service_vfs": [
+      {
+        "path": "crates/sos-services/src/bin/service_vfs.rs",
+        "line": 1031,
+        "text": "tmpfs_init();"
+      },
+      {
+        "path": "crates/sos-services/src/bin/service_vfs.rs",
+        "line": 1032,
+        "text": "register_fs_types();"
+      },
+      {
+        "path": "crates/sos-services/src/bin/service_vfs.rs",
+        "line": 998,
+        "text": "register_fs_types calls fs::init() then register(&LORE_FS_TYPE) and register(&TMP_FS_TYPE)."
+      },
+      {
+        "path": "crates/sos-services/src/bin/service_vfs.rs",
+        "line": 795,
+        "text": "TmpMount::root_inode calls ramfs::global().root_inode()."
+      },
+      {
+        "line": 164,
+        "text": "ramfs::init();"
+      },
+      {
+        "line": 795,
+        "text": "ramfs::global().root_inode()"
+      },
+      {
+        "line": 998,
+        "text": "fn register_fs_types() {"
+      },
+      {
+        "line": 999,
+        "text": "fs::init();"
+      },
+      {
+        "line": 1000,
+        "text": "let _ = register(&LORE_FS_TYPE);"
+      },
+      {
+        "line": 1001,
+        "text": "let _ = register(&TMP_FS_TYPE);"
+      },
+      {
+        "line": 1032,
+        "text": "register_fs_types();"
+      },
+      {
+        "line": 1523,
+        "text": "ramfs::global().set_clock(syscall::time());"
+      },
+      {
+        "line": 1926,
+        "text": "ramfs::global().set_clock(syscall::time());"
+      },
+      {
+        "line": 1936,
+        "text": "let parent = match walk(ramfs::global(), parent_rel) {"
+      },
+      {
+        "line": 1970,
+        "text": "match ramfs::global().write_bytes("
+      }
+    ],
+    "consumer_role": "fs/README says first consumer is service_vfs; crate lib says sos-kernel does not import this crate. Service_vfs is VU process; module docs describe its ramfs in image .bss and single service owner."
+  },
+  "tests": {
+    "declarations": {
+      "crates/fs/src/fs_impls/ramfs/mod.rs": [
+        {
+          "attribute_line": 383,
+          "name": "ino_stable_and_root_is_one",
+          "function_line": 384
+        },
+        {
+          "attribute_line": 396,
+          "name": "node_table_full",
+          "function_line": 397
+        },
+        {
+          "attribute_line": 410,
+          "name": "arena_full_on_large_write",
+          "function_line": 411
+        },
+        {
+          "attribute_line": 420,
+          "name": "small_write_roundtrip",
+          "function_line": 421
+        },
+        {
+          "attribute_line": 436,
+          "name": "unlink_reuses_hole_without_changing_neighbors",
+          "function_line": 437
+        },
+        {
+          "attribute_line": 456,
+          "name": "failed_rewrite_keeps_old_bytes_len_and_mtime",
+          "function_line": 457
+        },
+        {
+          "attribute_line": 476,
+          "name": "arena_full_boundary_allows_exact_capacity_and_rejects_one_more",
+          "function_line": 477
+        }
+      ],
+      "crates/fs/src/vfs/registry.rs": [],
+      "crates/fs/src/vfs/mounts.rs": [
+        {
+          "attribute_line": 36,
+          "name": "longest_prefix",
+          "function_line": 37
+        },
+        {
+          "attribute_line": 53,
+          "name": "parent_split",
+          "function_line": 54
+        }
+      ],
+      "crates/fs/src/vfs/mod.rs": [
+        {
+          "attribute_line": 148,
+          "name": "walk_ok_and_reject_dotdot",
+          "function_line": 149
+        },
+        {
+          "attribute_line": 160,
+          "name": "file_defaults_enotdir",
+          "function_line": 161
+        },
+        {
+          "attribute_line": 172,
+          "name": "format_ls_line",
+          "function_line": 173
+        }
+      ],
+      "crates/fs/src/fs_impls/mod.rs": [],
+      "crates/fs/src/lib.rs": [
+        {
+          "attribute_line": 23,
+          "name": "init_is_idempotent_enough_for_scaffold",
+          "function_line": 24
+        },
+        {
+          "attribute_line": 29,
+          "name": "planned_backend_names",
+          "function_line": 30
+        }
+      ]
+    },
+    "ramfs_global_usage_by_test": [
+      {
+        "attribute_line": 383,
+        "name": "ino_stable_and_root_is_one",
+        "function_line": 384,
+        "calls_global": false,
+        "constructs_RamFs_new": true
+      },
+      {
+        "attribute_line": 396,
+        "name": "node_table_full",
+        "function_line": 397,
+        "calls_global": false,
+        "constructs_RamFs_new": true
+      },
+      {
+        "attribute_line": 410,
+        "name": "arena_full_on_large_write",
+        "function_line": 411,
+        "calls_global": false,
+        "constructs_RamFs_new": true
+      },
+      {
+        "attribute_line": 420,
+        "name": "small_write_roundtrip",
+        "function_line": 421,
+        "calls_global": false,
+        "constructs_RamFs_new": true
+      },
+      {
+        "attribute_line": 436,
+        "name": "unlink_reuses_hole_without_changing_neighbors",
+        "function_line": 437,
+        "calls_global": false,
+        "constructs_RamFs_new": true
+      },
+      {
+        "attribute_line": 456,
+        "name": "failed_rewrite_keeps_old_bytes_len_and_mtime",
+        "function_line": 457,
+        "calls_global": false,
+        "constructs_RamFs_new": true
+      },
+      {
+        "attribute_line": 476,
+        "name": "arena_full_boundary_allows_exact_capacity_and_rejects_one_more",
+        "function_line": 477,
+        "calls_global": false,
+        "constructs_RamFs_new": true
+      }
+    ],
+    "global_static_test_use": "crates/fs/src/lib.rs:23 init_is_idempotent_enough_for_scaffold calls super::init twice, which reaches registry::init and ramfs::init/global. Its separate planned_backend_names test only reads immutable planned_names. All seven ramfs tests use RamFs::new; none calls process-global global(). registry has no #[test] declarations. vfs fake_fs_tests and mounts tests use local/constant state only."
+  },
+  "single_hart_and_thread_context": {
+    "sources": [
+      {
+        "path": "crates/fs/src/fs_impls/ramfs/mod.rs",
+        "line": 364,
+        "text": "SAFETY: single-hart; init once."
+      },
+      {
+        "path": "crates/fs/src/vfs/registry.rs",
+        "line": 55,
+        "text": "SAFETY: single-hart / test single-threaded; init before register."
+      },
+      {
+        "path": "crates/fs/src/vfs/registry.rs",
+        "line": 68,
+        "text": "SAFETY: single writer; no concurrent look_up during register in this wave."
+      },
+      {
+        "path": "crates/fs/src/vfs/inode.rs",
+        "line": 10,
+        "text": "InodeRef Rc: Single-hart; Kernel seam later Arc + Sync."
+      }
+    ],
+    "README": {
+      "path": "crates/fs/README.md",
+      "finding": "No single-hart/thread wording found; README describes filesystem crate and first consumer service_vfs."
+    },
+    "previous_vfs_audit_boundary": {
+      "path": "openspec/changes/poc-to-target-cutover/reviews/20261003-vfs-environment.md",
+      "file_sha256": "556457d593163dcbd074dae0118a6acada6b8caac6622d67206e92bc85f6fdb1",
+      "explicit_related_clause": "V02 discusses InodeRef=Rc as current single-threaded backend seam and separation from formal Namespace/Directory/File. The prior report was stated as covering inode reuse, u64 offset and FAT directory offset; this inventory does not reopen those findings."
+    }
+  },
+  "source_facts": {
+    "crates/fs/src/fs_impls/ramfs/mod.rs": {
+      "file": {
+        "path": "crates/fs/src/fs_impls/ramfs/mod.rs",
+        "bytes": 14083,
+        "sha256": "d471ced915a139655af449c52cb8e1b74eac84671f754a70efd59c813dfa9517",
+        "lines": 486
+      },
+      "anchors": [
+        {
+          "line": 8,
+          "text": "use core::cell::{RefCell, UnsafeCell};"
+        },
+        {
+          "line": 359,
+          "text": "struct Global(UnsafeCell<Option<RamFs>>);"
+        },
+        {
+          "line": 360,
+          "text": "unsafe impl Sync for Global {}"
+        },
+        {
+          "line": 361,
+          "text": "static GLOBAL: Global = Global(UnsafeCell::new(None));"
+        },
+        {
+          "line": 363,
+          "text": "pub fn global() -> &'static RamFs {"
+        },
+        {
+          "line": 374,
+          "text": "pub fn init() {"
+        }
+      ]
+    },
+    "crates/fs/src/vfs/registry.rs": {
+      "file": {
+        "path": "crates/fs/src/vfs/registry.rs",
+        "bytes": 2486,
+        "sha256": "71fb1b337ed0a79460c1d175430b1208d80ebf526d8d36a8805a0ec32be544a4",
+        "lines": 95
+      },
+      "anchors": [
+        {
+          "line": 5,
+          "text": "use core::sync::atomic::{AtomicUsize, Ordering};"
+        },
+        {
+          "line": 25,
+          "text": "pub trait FsType {"
+        },
+        {
+          "line": 31,
+          "text": "pub trait DynFsType {"
+        },
+        {
+          "line": 50,
+          "text": "static mut TABLE: [Option<&'static dyn DynFsType>; SLOTS] = [None; SLOTS];"
+        },
+        {
+          "line": 51,
+          "text": "static LEN: AtomicUsize = AtomicUsize::new(0);"
+        },
+        {
+          "line": 53,
+          "text": "pub fn init() {"
+        },
+        {
+          "line": 61,
+          "text": "pub fn register(ty: &'static dyn DynFsType) -> Result<(), VfsError> {"
+        },
+        {
+          "line": 77,
+          "text": "pub fn look_up(name: &str) -> Option<&'static dyn DynFsType> {"
+        },
+        {
+          "line": 89,
+          "text": "pub fn planned_names() -> BTreeMap<&'static str, FsProperties> {"
+        }
+      ]
+    },
+    "crates/fs/src/vfs/mounts.rs": {
+      "file": {
+        "path": "crates/fs/src/vfs/mounts.rs",
+        "bytes": 2057,
+        "sha256": "152ac16003fe0ed1e28c658b1cd4835ea7deffb23997699c6af3525d762033c5",
+        "lines": 59
+      },
+      "anchors": [
+        {
+          "line": 6,
+          "text": "pub const STATIC_MOUNTS: &[(&str, &str)] ="
+        },
+        {
+          "line": 11,
+          "text": "pub fn match_mount(abs: &str) -> Option<(&'static str, &'static str, &str)> {"
+        },
+        {
+          "line": 21,
+          "text": "pub fn parent_and_name(rel: &str) -> Option<(&str, &str)> {"
+        },
+        {
+          "line": 36,
+          "text": "#[test]"
+        },
+        {
+          "line": 53,
+          "text": "#[test]"
+        }
+      ]
+    },
+    "crates/fs/src/vfs/mod.rs": {
+      "file": {
+        "path": "crates/fs/src/vfs/mod.rs",
+        "bytes": 5612,
+        "sha256": "7e5541bb2caae60cb0fc2e2a131168a70dea06780c95ac3cccfc1b345c82fbaf",
+        "lines": 179
+      },
+      "anchors": [
+        {
+          "line": 9,
+          "text": "pub mod file_system;"
+        },
+        {
+          "line": 10,
+          "text": "pub mod inode;"
+        },
+        {
+          "line": 11,
+          "text": "pub mod mounts;"
+        },
+        {
+          "line": 12,
+          "text": "pub mod registry;"
+        },
+        {
+          "line": 13,
+          "text": "pub mod walk;"
+        },
+        {
+          "line": 15,
+          "text": "pub use file_system::{FileSystem, FsFlags};"
+        },
+        {
+          "line": 16,
+          "text": "pub use inode::{FileOps, Inode, InodeRef, NodeKind, NodeMeta, VfsError};"
+        },
+        {
+          "line": 17,
+          "text": "pub use mounts::{match_mount, parent_and_name, STATIC_MOUNTS};"
+        },
+        {
+          "line": 18,
+          "text": "pub use registry::{look_up, planned_names, register, DynFsType, FsProperties, FsType};"
+        },
+        {
+          "line": 19,
+          "text": "pub use walk::{strip_mount, walk};"
+        },
+        {
+          "line": 22,
+          "text": "pub fn format_dirent(name: &str, kind: NodeKind, out: &mut alloc::string::String) {"
+        },
+        {
+          "line": 30,
+          "text": "pub(super) fn init() {"
+        },
+        {
+          "line": 148,
+          "text": "#[test]"
+        },
+        {
+          "line": 160,
+          "text": "#[test]"
+        },
+        {
+          "line": 172,
+          "text": "#[test]"
+        }
+      ]
+    },
+    "crates/fs/src/fs_impls/mod.rs": {
+      "file": {
+        "path": "crates/fs/src/fs_impls/mod.rs",
+        "bytes": 291,
+        "sha256": "b7d211d6d6134ced711f22346e690464f4becdf9e1308b25b001190970b8a875",
+        "lines": 15
+      },
+      "anchors": [
+        {
+          "line": 5,
+          "text": "pub mod fatfs;"
+        },
+        {
+          "line": 6,
+          "text": "pub mod lorefs;"
+        },
+        {
+          "line": 7,
+          "text": "pub mod ramfs;"
+        },
+        {
+          "line": 8,
+          "text": "pub mod tmpfs;"
+        },
+        {
+          "line": 10,
+          "text": "pub(super) fn init() {"
+        }
+      ]
+    },
+    "crates/fs/src/lib.rs": {
+      "file": {
+        "path": "crates/fs/src/lib.rs",
+        "bytes": 949,
+        "sha256": "a336b41e3b4507a10eb26aa31c0c42bea98c2be1ade4f065a7b06d915948820f",
+        "lines": 39
+      },
+      "anchors": [
+        {
+          "line": 12,
+          "text": "pub mod fs_impls;"
+        },
+        {
+          "line": 13,
+          "text": "pub mod vfs;"
+        },
+        {
+          "line": 16,
+          "text": "pub fn init() {"
+        },
+        {
+          "line": 23,
+          "text": "#[test]"
+        },
+        {
+          "line": 29,
+          "text": "#[test]"
+        }
+      ]
+    },
+    "crates/sos-services/src/bin/service_vfs.rs": {
+      "file": {
+        "path": "crates/sos-services/src/bin/service_vfs.rs",
+        "bytes": 71448,
+        "sha256": "28c9793bc62315bff3c94e1ea317014d1a3e8b6581c7f5567bf0cd2074ec144f",
+        "lines": 2026
+      },
+      "anchors": [
+        {
+          "line": 101,
+          "text": "static ALLOC: BumpAllocator = BumpAllocator::new();"
+        },
+        {
+          "line": 113,
+          "text": "unsafe impl Sync for RecvBuf {}"
+        },
+        {
+          "line": 114,
+          "text": "static RECV: RecvBuf = RecvBuf(UnsafeCell::new(Message::new()));"
+        },
+        {
+          "line": 119,
+          "text": "unsafe impl Sync for ReplyBuf {}"
+        },
+        {
+          "line": 120,
+          "text": "static REPLY: ReplyBuf = ReplyBuf(UnsafeCell::new(Message::new()));"
+        },
+        {
+          "line": 125,
+          "text": "unsafe impl Sync for ClientHpa {}"
+        },
+        {
+          "line": 126,
+          "text": "static CLIENT_HPA: ClientHpa = ClientHpa(UnsafeCell::new(0));"
+        },
+        {
+          "line": 136,
+          "text": "unsafe impl Sync for StoreIoSave {}"
+        },
+        {
+          "line": 137,
+          "text": "static STORE_IO_SAVE: StoreIoSave = StoreIoSave(UnsafeCell::new([0; STORE_IO_SIZE]));"
+        },
+        {
+          "line": 143,
+          "text": "unsafe impl Sync for FatBounceCell {}"
+        },
+        {
+          "line": 144,
+          "text": "static FAT_BOUNCE: FatBounceCell = FatBounceCell(UnsafeCell::new(FatBounce([0; 512])));"
+        },
+        {
+          "line": 148,
+          "text": "unsafe impl Sync for VfsPoolHpa {}"
+        },
+        {
+          "line": 149,
+          "text": "static VFS_POOL_HPA: VfsPoolHpa = VfsPoolHpa(UnsafeCell::new(0));"
+        },
+        {
+          "line": 152,
+          "text": "unsafe impl Sync for FatSlot {}"
+        },
+        {
+          "line": 153,
+          "text": "static FAT: FatSlot = FatSlot(UnsafeCell::new(None));"
+        },
+        {
+          "line": 159,
+          "text": "unsafe impl Sync for Bootstrapped {}"
+        },
+        {
+          "line": 163,
+          "text": "fn tmpfs_init() {"
+        },
+        {
+          "line": 164,
+          "text": "ramfs::init();"
+        },
+        {
+          "line": 647,
+          "text": "unsafe impl Sync for LoreFs {}"
+        },
+        {
+          "line": 648,
+          "text": "static LOREFS: LoreFs = LoreFs(UnsafeCell::new(None));"
+        },
+        {
+          "line": 650,
+          "text": "static BOOTSTRAPPED: Bootstrapped = Bootstrapped(core::cell::Cell::new(false));"
+        },
+        {
+          "line": 795,
+          "text": "ramfs::global().root_inode()"
+        },
+        {
+          "line": 801,
+          "text": "static LORE_FS_TYPE: LoreFsType = LoreFsType;"
+        },
+        {
+          "line": 802,
+          "text": "static TMP_FS_TYPE: TmpFsType = TmpFsType;"
+        },
+        {
+          "line": 998,
+          "text": "fn register_fs_types() {"
+        },
+        {
+          "line": 999,
+          "text": "fs::init();"
+        },
+        {
+          "line": 1000,
+          "text": "let _ = register(&LORE_FS_TYPE);"
+        },
+        {
+          "line": 1001,
+          "text": "let _ = register(&TMP_FS_TYPE);"
+        },
+        {
+          "line": 1523,
+          "text": "ramfs::global().set_clock(syscall::time());"
+        },
+        {
+          "line": 1926,
+          "text": "ramfs::global().set_clock(syscall::time());"
+        },
+        {
+          "line": 1936,
+          "text": "let parent = match walk(ramfs::global(), parent_rel) {"
+        },
+        {
+          "line": 1970,
+          "text": "match ramfs::global().write_bytes("
+        }
+      ]
+    }
+  },
+  "limitations": [
+    "No global state was accessed; initialization/caller links are source references only.",
+    "No test/build was executed. Test names are physical #[test] declaration names, not results.",
+    "No claim is made about concurrent safety beyond verbatim source comments and type signatures."
+  ]
+}

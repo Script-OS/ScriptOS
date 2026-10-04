@@ -1,0 +1,120 @@
+{
+  "schema": "filesystem-state-audit-evidence/v1",
+  "baseline_head": "277a3248960d096c3879dc2218e7be61021d2a3c",
+  "members": {
+    "census.json": {
+      "sha256": "71c592d59f1310a1a5dce08c14444a03eef87302b5f7cf3723d32f96bda44452",
+      "bytes": 10960
+    },
+    "cleanup.json": {
+      "sha256": "39dc5b508a89b7cc30ea8ab650ea3ecc24b6b23fe633dd063850a83221ac4516",
+      "bytes": 636
+    },
+    "consumer-check.json": {
+      "sha256": "9cfc0939b628a405a7ff4a166a56863a795e56cccfe635f94e8ce196f572aa64",
+      "bytes": 14937
+    },
+    "delivery-check-initial.json": {
+      "sha256": "31fcfba302f2feca9f7d7d86788e12efb3209f26f7e669307d4973cf17b2fce5",
+      "bytes": 3873
+    },
+    "delivery-check.json": {
+      "sha256": "84a828edb1b3045391a9f63a1bd5b8b604d0b59b0eb6aa88e68565b06312cebc",
+      "bytes": 4262
+    },
+    "end.json": {
+      "sha256": "2b6ebe2bd375852076392ad16b8b0dd1d57bc3cd096af325264b54b4fe96407e",
+      "bytes": 297
+    },
+    "environment.json": {
+      "sha256": "3dc1f47bd79379f74fe3e6086483a8572a4a1df6189b51d06bc53241542b672b",
+      "bytes": 346
+    },
+    "initial-validate-filesystem-instance-state-ownership.stderr": {
+      "sha256": "1be24851e2e3dc3b09de51faeb00b1d2b5a0135d1b7c7ae8fdf3c737c52385a0",
+      "bytes": 900
+    },
+    "initial-validate-filesystem-instance-state-ownership.stdout": {
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "bytes": 0
+    },
+    "initial-validation.json": {
+      "sha256": "9461e12cfea9c823a407f1e7ffd8ba89eb20c1f931cf6f1920a8e0555a4587da",
+      "bytes": 629
+    },
+    "inputs.json": {
+      "sha256": "0fd56e186987d0e4199419f5f2255aa805b0c448194f236883fca579aec09e7d",
+      "bytes": 125247
+    },
+    "inputs.zip": {
+      "sha256": "8ed691301d4961cae1c08f96d818fcf4d8161ecd5865a8e4436a1fa89813691b",
+      "bytes": 5301413
+    },
+    "inventory.json": {
+      "sha256": "ff1f90514e6764310b6f81d80ccfcf27c0b99263a26d49f2afb061c596c7a69b",
+      "bytes": 23991
+    },
+    "local-dependencies.json": {
+      "sha256": "328fbcaff39636f1a538f652a8ffabacfdc66a009dcd11efb143cf9ad4bd52ce",
+      "bytes": 871
+    },
+    "owned-documents.zip": {
+      "sha256": "3f9ebc2ca77bbbf791e7d5d43fea08c4fbd3c5716358163f4c277c48a20d29c7",
+      "bytes": 10341
+    },
+    "preparation-correction.json": {
+      "sha256": "c5ef6902e52d5fac028e06c7a89725475fd4d68636eb9f5819fa90dc3cf12841",
+      "bytes": 370
+    },
+    "publication.json": {
+      "sha256": "2710873e86193b4964130ed13b689ba5fbba158422c3eaef5dbaabe75c426045",
+      "bytes": 3222
+    },
+    "raw-execution.zip": {
+      "sha256": "446046e9ffee23bc44a03690b3af54846c8ea78f20863867870efeba7a67a52d",
+      "bytes": 889504
+    },
+    "rlib.json": {
+      "sha256": "7a3590c29371fe43c93af01aff7cdedeec5b9f713bff71d1be3b216cb85bb3a3",
+      "bytes": 261
+    },
+    "root-check.json": {
+      "sha256": "512f05cd676593f4083b40d7a9524ea47fb33dcdef67e75613b0508d9eedb707",
+      "bytes": 2834
+    },
+    "runs.json": {
+      "sha256": "f7b3217c795c663a9e50028b0a912ac1580b219cbef45b86569b6c4b4b16580c",
+      "bytes": 11835
+    },
+    "source-slices.json": {
+      "sha256": "992a68814102607a957433245b9c24d0fb51e264829098ee564b0c47a4a6db7c",
+      "bytes": 32009
+    },
+    "validate-filesystem-instance-state-ownership.stderr": {
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "bytes": 0
+    },
+    "validate-filesystem-instance-state-ownership.stdout": {
+      "sha256": "72b904f0ff883bd9fa567eb4483b526e36a4198aa60145662c433df5706b2667",
+      "bytes": 54
+    },
+    "validate-poc-to-target-cutover.stderr": {
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "bytes": 0
+    },
+    "validate-poc-to-target-cutover.stdout": {
+      "sha256": "99b62dd83dcd9a1a828cb66f2ba014608519e2189e538d82b33bdecc3c8f8440",
+      "bytes": 40
+    },
+    "validation.json": {
+      "sha256": "902be2eb9c8b28e41b1b1f4c342abb0d6d1268a5172c0d7c6c474dcb17f8c513",
+      "bytes": 1199
+    },
+    "verify.py": {
+      "sha256": "4b5f917aa8428c115e7f585c14cec7020c5d2dc7380eca6d3e8ead38b675811f",
+      "bytes": 7187
+    }
+  },
+  "utc": "2026-10-04T01:34:28.945762+00:00",
+  "scope": "16 clauses; 15 original tests; 3 accepted metadata-only witnesses; 1 expected rejection; no OS implementation changes"
+}

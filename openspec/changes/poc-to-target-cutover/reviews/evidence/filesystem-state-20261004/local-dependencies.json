@@ -1,0 +1,25 @@
+{
+  "actual_compiled_local_dependency_paths": [
+    "crates/fs/src/fs_impls/fatfs/mod.rs",
+    "crates/fs/src/fs_impls/lorefs/mod.rs",
+    "crates/fs/src/fs_impls/mod.rs",
+    "crates/fs/src/fs_impls/ramfs/mod.rs",
+    "crates/fs/src/fs_impls/tmpfs.rs",
+    "crates/fs/src/lib.rs",
+    "crates/fs/src/vfs/file_system.rs",
+    "crates/fs/src/vfs/inode.rs",
+    "crates/fs/src/vfs/mod.rs",
+    "crates/fs/src/vfs/mounts.rs",
+    "crates/fs/src/vfs/registry.rs",
+    "crates/fs/src/vfs/walk.rs",
+    "crates/lore-store/src/backend.rs",
+    "crates/lore-store/src/chunker.rs",
+    "crates/lore-store/src/fs.rs",
+    "crates/lore-store/src/hash.rs",
+    "crates/lore-store/src/lib.rs",
+    "crates/lore-store/src/object.rs",
+    "crates/lore-store/src/store.rs"
+  ],
+  "all_frozen_before_execution": true,
+  "external_registry_stdlib_toolchain_bytes_not_fully_frozen": true
+}

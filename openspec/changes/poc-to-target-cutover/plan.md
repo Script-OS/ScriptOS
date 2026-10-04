@@ -61,6 +61,8 @@
 
 ## 2. 任务状态和证据等级
 
+**当前独立审计（2026-10-04，fs全局状态）**：在原VFS审计后补查16项FS-VFS/FS-RAM所有权条款。[报告与证据](reviews/20261004-filesystem-state.md)确认公开safe global/registry未表达线程和借用owner，统一立[实例状态修正](../filesystem-instance-state-ownership/proposal.md)，PROPOSED、4项任务未实施。15项唯一原串行tests一次通过，3份metadata接受与1份预期拒绝均未执行函数；727个输入、34项并行设计和19个实际本地编译路径已核对。优先删除未消费注册支架并使用原RamFs实例，不新增registry/authority；未改OS实现、原tasks或C5 apply，不代签guest/普通登录、shell及/app/deps。
+
 **当前独立审计（2026-10-04，保留命令前端）**：按原M1/M2、Shell-app、ENV/PIPE/HIST与当前C5分期核对27项。[报告及原证据](reviews/20261004-command-frontend.md)保全51项原host pass、两份仅编译见证、12条原补全helper及4条PM安全假内存观察。safe裸地址读取、PM终止符容量、补全集合/候选容量各自立项，共10项未实施任务。源码/权威正文/原tasks未改，719输入与34foreign保全，专属缓存已清理；不代签guest、登录/shell/普通/app/deps或打开C5 apply。
 
 **当前独立审计（2026-10-04，宿主启动与存储产物）**：按DEV-1/BOOT-1、RawStore formatter、provenance producer与原tasks核对26项。[报告及原证据](reviews/20261004-artifact-publication.md)保全28项既有host pass、6项原helper文件系统与9项原CLI观察。standalone formatter的UTF-8 store-id边界panic已立[限定P2修正](../raw-store-cli-input-validation/proposal.md)；无日期构建指南漂移补入原phase状态同步项。两项均PROPOSED未实施，OS实现/权威正文/原tasks未改；专属缓存清理，不代签fsync/unlink故障、掉电、正式十一根重建、QEMU或C5登录/shell/普通/app/deps。
