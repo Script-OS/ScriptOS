@@ -11,6 +11,6 @@
 
 ## Validation
 
-本轮直接 `#[path]` 编译原源码，14 个原模块 tests 与 1 个 kernel host 栈增长闭环通过。独立 executable 在 debug/release 各观察两种当前 panic，保留原 stderr；它们是错误现状诊断，不是修复通过测试。原始命令、harness/lock、源码 SHA 与证据边界见审计目录。
+修复后运行 `scriptos-system-services` 的 17 个 `mm_core::tests`（14 个既有测试与 3 个新边界测试），以及 kernel host 栈增长闭环，均通过。新测试把原来触发 panic 的 Preserve aggregate 与 resident aggregate 变成 `OverCommitted` 且账本、region 保持原值，并覆盖整页可表示上界内的成功转换。没有用 `catch_unwind` 作为生产处理。
 
-实施后把两个诊断边界改成返回 `OverCommitted`、全状态不变的原模块回归；再运行限定模块和已有 kernel host 闭环。`catch_unwind` 只用于当前 host 观察，不能成为生产错误处理。测试不代签实际 backing、真实 MM IPC、hart fence、启动或 C5 登录/shell。
+命令、结果与边界见本 change 的 [验证记录](evidence/results.md)。限定 host 测试不代签实际 backing、真实 MM IPC、hart fence、启动或 C5 登录/shell。

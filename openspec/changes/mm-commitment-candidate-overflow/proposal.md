@@ -10,7 +10,7 @@
 
 立项将未验证候选的两个合计纳入原 checked 预检，溢出或超过 ceiling 返回 `OverCommitted`，保留账本/region/线性 token 的失败原子性。已提交状态的观察器仍只观察已证明不变量的账本；不缩小可表达额度、不引入新账本或新 authority。
 
-状态 **PROPOSED，未实施**。证据见 [MM 四态与栈增长逐项审计](../poc-to-target-cutover/reviews/20261003-mm-core.md)。
+状态 **IMPLEMENTED；本 change 的限定实现与验证已完成**。背景审计见 [MM 四态与栈增长逐项审计](../poc-to-target-cutover/reviews/20261003-mm-core.md)，实施证据见 [验证记录](evidence/results.md)。
 
 ## Capabilities
 

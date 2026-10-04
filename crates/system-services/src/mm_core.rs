@@ -329,8 +329,16 @@ impl CommitmentLedger {
                 0
             })
             .ok_or(CommitmentError::OverCommitted)?;
-        if next_ledger.committed_bytes() > next_ledger.preserve_ceiling
-            || next_ledger.resident_bytes() > next_ledger.resident_ceiling
+        let committed_bytes = next_ledger
+            .preserve_bytes
+            .checked_add(next_ledger.resident_preserve_bytes)
+            .ok_or(CommitmentError::OverCommitted)?;
+        let resident_bytes = next_ledger
+            .resident_preserve_bytes
+            .checked_add(next_ledger.reloadable_resident_bytes)
+            .ok_or(CommitmentError::OverCommitted)?;
+        if committed_bytes > next_ledger.preserve_ceiling
+            || resident_bytes > next_ledger.resident_ceiling
         {
             return Err(CommitmentError::OverCommitted);
         }
@@ -1040,6 +1048,56 @@ mod tests {
         assert_eq!(ledger.reserve(0), Err(CommitmentError::MalformedRegion));
         assert_eq!(ledger.reserve(4097), Err(CommitmentError::MalformedRegion));
         assert_eq!(ledger.reserved_bytes(), 0);
+    }
+
+    #[test]
+    fn preserve_candidate_aggregate_overflow_is_rejected_atomically() {
+        let half = 1_u64 << 63;
+        let mut ledger = CommitmentLedger::new(u64::MAX, u64::MAX).unwrap();
+        let mut first = ledger.reserve(half).unwrap();
+        ledger.commit_preserve(&mut first).unwrap();
+        let mut second = ledger.reserve(half).unwrap();
+        let ledger_before = ledger.snapshot();
+
+        assert_eq!(
+            ledger.materialize_new_preserve(&mut second),
+            Err(CommitmentError::OverCommitted)
+        );
+        assert_eq!(ledger, ledger_before);
+        assert_eq!(second.state(), CommitmentState::VirtualReserved);
+    }
+
+    #[test]
+    fn resident_candidate_aggregate_overflow_is_rejected_atomically() {
+        let half = 1_u64 << 63;
+        let mut ledger = CommitmentLedger::new(u64::MAX, u64::MAX).unwrap();
+        let mut first = ledger.reserve(half).unwrap();
+        ledger.materialize_new_preserve(&mut first).unwrap();
+        let mut second = ledger.reserve(half).unwrap();
+        let ledger_before = ledger.snapshot();
+
+        assert_eq!(
+            ledger.commit_reloadable(&mut second),
+            Err(CommitmentError::OverCommitted)
+        );
+        assert_eq!(ledger, ledger_before);
+        assert_eq!(second.state(), CommitmentState::VirtualReserved);
+    }
+
+    #[test]
+    fn aggregate_at_page_aligned_u64_boundary_is_accepted() {
+        let first_bytes = (1_u64 << 63) - PAGE_SIZE;
+        let second_bytes = 1_u64 << 63;
+        let mut ledger = CommitmentLedger::new(u64::MAX, u64::MAX).unwrap();
+        let mut first = ledger.reserve(first_bytes).unwrap();
+        ledger.commit_preserve(&mut first).unwrap();
+        let mut second = ledger.reserve(second_bytes).unwrap();
+
+        ledger.materialize_new_preserve(&mut second).unwrap();
+
+        assert_eq!(ledger.committed_bytes(), first_bytes + second_bytes);
+        assert_eq!(ledger.resident_bytes(), second_bytes);
+        assert_eq!(second.state(), CommitmentState::Resident);
     }
 
     #[test]
