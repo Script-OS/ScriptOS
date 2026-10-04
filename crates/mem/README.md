@@ -45,14 +45,19 @@ foreign/interior、未分配slot和immediate double free会拒绝；伪造旧hea
 完整防护。cookie/link encoding只是检测机制，不是MAC或secret authority；没有硬件tag时，
 不能识别地址已经重用后的通用stale-pointer ABA。
 
-H3/H4已有 `runtime-native::heap` 经现有 MM Endpoint 的串行慢路径；实际 Package consumer、
-授权与跨层 resident/scrub/D90 运行证据仍待闭合。H6的安全seed来源、随机reuse、quarantine、
-guard、pressure policy与跨scope scrub也未完成。当前不能用caller arena代替正式Package heap。
+H3/H4已有 `runtime-native::heap` 经现有 MM Endpoint 的串行慢路径。受限 C4 Package root
+已将同一 `NativeHeap` 用作 [`GlobalAlloc`](../system-services/src/bin/package.rs)，保留
+catalog 至 D90；assembler root 用它暂存 preparation，并在 Ready 前完成 exact dealloc、
+Decommit 与 Release（见[assembler consumer](../system-services/src/bin/assembler.rs)）。它们依赖 C4 对应 root
+grant/guard，原 C4 出口另有受限启动与故障回收验收；这不等于普通程序 admission、完整 H3/H4
+跨层矩阵或硬件回收全部闭合。H5 多 Thread/owner exit 与 H6 安全 seed、随机 reuse、quarantine、
+guard、pressure policy 和跨 scope scrub仍未完成。caller-arena constructor 仍只用于 host/bootstrap，
+不能代替正式 Package heap。
 
 `Stats`记录current requested/实际allocated payload、各自peak及live block数量；remote
-pending在owner收集前仍计入。small capacity按class计，large按独立range计，不含控制存储。
-这些不是MM的committed/resident/extent账。H2为每个page保留固定控制表，其实际大小和
-heap控制结构大小由基线输出；正式接线必须计入H3/5.6的控制区commitment与资源预算。
+pending在owner收集前仍计入。small capacity按class计，large按独立range计，不含控制存储。这些不是MM的
+committed/resident/extent账。控制区在正式消费者中由 wired/static BSS 持有，须纳入原预算；
+host `size_of` 只描述当前宿主布局，不代签 RV64 ELF 或完整 Native 调用深度门。
 
 ## 验证与消费者
 
@@ -66,8 +71,10 @@ p50/p99/p999。时延不设机器相关阈值，也不代签Native调用深度�
 H1历史基线与H2日志、实际构建口径见OpenSpec review §219–220。
 
 legacy `sos-services::bump` 保留原18页可用arena，另配独立静态metadata和显式对齐余量，
-只有串行bootstrap身份与固定seed；正式Native consumers尚未接入。ramfs仍保留8KiB文件
-内容区，已改用原inode offset/length寻找空闲span，不再使用Native block heap。
+只用于原串行bootstrap身份与固定seed。受限 C4 Package 与 assembler 是实际 NativeHeap
+consumers；其单 Thread/runtime-local owner 与确定 seed 不代表 kernel Thread identity 或 H6
+安全随机种子。ramfs仍保留8KiB文件内容区，已改用原inode offset/length寻找空闲span，
+不使用 Native block heap。
 
 ## H3/H4 backing 转换（review §255）
 
@@ -86,7 +93,7 @@ remote publication 必须先由原最多32项 collection 排空；不隐式扫�
 Decommit 仍保留旧观察，均不能据此作系统退款。MM/kernel/HS 继续拥有原 quota/resident/extent
 账。`can_release` 要求没有 pending、commitment、live block、队列项及非空 descriptor。
 
-当前 host 大小为 Page9304、Heap912、NativeHeap1128、AnonymousMemory168 bytes；Page 数组
-放在 wired/static control 中，不在 slow path 栈上生成。实际 RV64 heap 编译探针通过
-65536-byte 调用深度门（5872 bytes），不是获得匿名授权的 SYSTEM consumer。原 Package
-启动 grant、十一根 guard 与 NATIVE-STACK-1 阻塞项没有在此放宽。
+当前 host `size_of` 为 Page9304、Heap912、NativeHeap1136、AnonymousMemory176 bytes；Package
+与 assembler 的 Page 数组放在 wired/static control 中，不在 slow path 栈上生成。5872-byte
+RV64 heap 编译探针是历史编译证据，本轮未复验，不与 host 大小混用，也不代签当前完整
+consumer 调用深度。原 C4 Package grant/十一根 guard 的证据见[出口记录](../../openspec/changes/c4-runtime-acceptance-evidence/post-repair-acceptance.md)；NATIVE-STACK-1 与普通程序启动门仍按各自任务验收。
