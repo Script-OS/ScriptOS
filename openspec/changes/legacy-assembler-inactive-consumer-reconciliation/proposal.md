@@ -16,4 +16,4 @@
 
 ## Impact
 
-限定保留 VERIFY/F1 核心的 `reconcile` / `remove_entry` 接点及定向回归。原传递撤出、revision 替换失效和键准入项目保持其已完成范围。本项不修改正式 typed AssemblyRevision 契约，也不由宿主结果代签普通登录、shell、`/app`、`/deps` 或真实 guest 启动。
+限定保留 VERIFY/F1 核心的 `reconcile` 接点及定向回归。原传递撤出、revision 替换失效和键准入项目保持其已完成范围；本项实施结果见[证据](evidence.md)。本项不修改正式 typed AssemblyRevision 契约，也不由宿主结果代签普通登录、shell、`/app`、`/deps` 或真实 guest 启动。

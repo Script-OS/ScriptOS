@@ -707,6 +707,15 @@ fn withdraw_bindings(provider: usize) {
 /// ③ 新增条目：装载 + 注册 + 解析（失败 = L-Raise 回滚 + 记录 + 不重试）；
 /// ④ 未动条目：真实跳过（不重新 checkout/注册/解析）。
 fn reconcile(graph_rev: &[u8; 32]) {
+    // An inactive entry keeps its descriptor after provider withdrawal. Test
+    // availability before re_attach so a still-missing dependency does not
+    // turn that state into an L-Raise failure.
+    fn inactive_dependencies_ready(entry: &Entry) -> bool {
+        entry.d_keys[..entry.d_count]
+            .iter()
+            .all(|key| entry.p_keys[..entry.p_count].contains(key) || reg_lookup(*key).0)
+    }
+
     let hpa = scratch_hpa();
     let len = store_checkout(hpa, graph_rev);
     if len != GRAPH_TOTAL {
@@ -843,10 +852,28 @@ fn reconcile(graph_rev: &[u8; 32]) {
         unsafe {
             let entries = &mut *ENTRIES.0.get();
             match entries.iter().position(|e| e.present && e.name == name) {
-                Some(idx) if entries[idx].pkg_rev == rev && !affected[idx] => {
+                Some(idx) if entries[idx].pkg_rev == rev && entries[idx].failed => {
+                    // L-Raise records failure for this revision; a dependency
+                    // appearing later does not retry it without a new revision.
+                    untouched[untouched_count] = name;
+                    untouched_count += 1;
+                }
+                Some(idx)
+                    if entries[idx].pkg_rev == rev && !affected[idx] && !entries[idx].inactive =>
+                {
                     // 未动：真实跳过（不 checkout、不注册、不解析）
                     untouched[untouched_count] = name;
                     untouched_count += 1;
+                }
+                Some(idx)
+                    if entries[idx].pkg_rev == rev
+                        && entries[idx].inactive
+                        && !inactive_dependencies_ready(&prepared[i]) =>
+                {
+                    // Removal may have erased the old reverse edge before the
+                    // replacement closure. Keep this consumer inactive until
+                    // its descriptor can resolve in an explicit graph update;
+                    // re_attach would otherwise turn absence into L-Raise.
                 }
                 Some(idx) => {
                     // 旧绑定和注册已整体撤出；发布已验证的新 descriptor。
