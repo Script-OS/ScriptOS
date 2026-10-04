@@ -1,0 +1,12 @@
+{
+  "argv": [
+    "python3",
+    "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/poc-to-target-cutover/reviews/evidence/root-binding-recheck-20261005/verify.py",
+    "--current"
+  ],
+  "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+  "started_utc": "2026-10-04T19:10:09.131510+00:00",
+  "finished_utc": "2026-10-04T19:10:09.970436+00:00",
+  "returncode": 0,
+  "after_owned_source_and_target_artifact_copy_cleanup": true
+}

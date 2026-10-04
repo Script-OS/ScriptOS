@@ -71,7 +71,7 @@ OpenSpec 工作流：`proposal.md`（why/what）→ `design.md`（how）→ `tas
 | [`wasm-signed-division-semantics/`](wasm-signed-division-semantics/proposal.md) | 旧MVP i32/i64 signed division对MIN/-1的错误成功终局 | PROPOSED；合法Core模块双引擎观察确认，尚未修正，不开正式WASM或C5 apply。 |
 | [`capability-current-evidence-reconciliation/`](capability-current-evidence-reconciliation/proposal.md) | AUTH-1 object routing、Native VU 与 D90 当前证据同步 | PROPOSED；历史切片与受限正式路径分开，正文和实现未改。 |
 | [`native-uaccess-contract-reconciliation/`](native-uaccess-contract-reconciliation/proposal.md) | 通用/typed uaccess 范围与完整/分段 helper 消费者说明 | IMPLEMENTED 12edf022；原6/6，480B通用/656B typed与完整/分段消费者注释已复核，执行体未改；原host不代签fault guest。 |
-| [`vm-local-table-topology-integrity/`](vm-local-table-topology-integrity/proposal.md) | 同根/跨根本地页表 alias 的 detach/free 预检 | 部分实施（30bddf99）；原PTE alias修复61/67独立回归通过；[root/ASID follow-up](vm-local-table-topology-integrity/followups/20261005-root-binding-preflight.md) P2/4项待修，原范围尚未闭合，用户可达性未证明。 |
+| [`vm-local-table-topology-integrity/`](vm-local-table-topology-integrity/proposal.md) | 同根/跨根本地页表 alias 的 detach/free 预检 | 已实施（30bddf99、45b0d3fd），原8/8与root/ASID R1–R4限定闭合；独立151执行/86唯一，实际ELF bootstrap及51 S1 root/打包门通过；完整guest与用户可达性另验。 |
 | [`fault-current-evidence-reconciliation/`](fault-current-evidence-reconciliation/proposal.md) | Fault wire、MM 双来源与正式 trap 当前接线说明 | PROPOSED；仅文档/注释同步，47 项既有 host tests 通过不代签完整 PAGER-1。 |
 | [`anonymous-current-evidence-reconciliation/`](anonymous-current-evidence-reconciliation/proposal.md) | 匿名内存当前 C4 授权与回收证据分层 | IMPLEMENTED 7d2a80cc；原3/3，Package/assembler限定授权、原C4与host分层已核；普通进程/H4及实际跨层回收仍未代签。 |
 | [`native-heap-consumer-evidence-reconciliation/`](native-heap-consumer-evidence-reconciliation/proposal.md) | Native heap 当前 Package/assembler 与 host 控制区证据 | PROPOSED；仅 README 状态同步，保留完整 H3–H6 与普通用户门。 |
@@ -204,6 +204,8 @@ C4 审计修复子 change 已完成，保留现路径及证据引用；当前[�
 **独立复审（2026-10-05，VM拓扑/扫描收据）**：[24项报告](poc-to-target-cutover/reviews/20261005-vm-topology-and-scan-receipts.md)按原VM8项与扫描器4项核验：三个PTE alias修复成立，root/ASID引用遗漏归原VM change的4项follow-up；扫描错误传播限定接受。554同源文本、VM132次/71唯一、扫描24次/13完整元数据与三strict归档，无新增重叠change或生产实现，不代签正式启动、登录/shell/app-deps。
 
 **独立复审（2026-10-05，分类器/bulk收据）**：[24项报告](poc-to-target-cutover/reviews/20261005-classifier-and-bulk-receipts.md)核两个原4项清单：4f2a15ae历史/当前609输入同规则投影与10次checker成立，2844b1bb在565同源输入上49次/36唯一host通过。修正一处awk stdout收据措辞，保全6次编译含2次副本漏输入失败；三strict/归档，无新增实现finding或重叠change，不代签十一根guest、登录/shell/app-deps。
+
+**独立复审（2026-10-05，VM root owner）**：[20项报告](poc-to-target-cutover/reviews/20261005-vm-root-binding-recheck.md)核原8项及R1–R4：45b0d3fd在active/inactive resident/stale owner/commit漂移时首个effect前拒绝，fresh unbound abort与合法leaf alias保留。151次/86唯一host通过；独立构建实际ELF，bootstrap63,184/65,536、51 S1 root最大425,232/507,904与producer门通过，完整工件归档。无新增finding，不代签十一根guest或登录/shell/app-deps。
 
 ## 为什么 plan.md 是一个 umbrella change 而不是按 P0–P8 拆成九个
 
