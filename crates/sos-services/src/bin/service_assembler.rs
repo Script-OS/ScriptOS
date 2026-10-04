@@ -787,7 +787,53 @@ fn reconcile(graph_rev: &[u8; 32]) {
         }
     }
 
-    // ②/③ 变更与新增（diff 驱动；未动条目跳过）
+    // Freeze every old binding affected by a revision replacement before any
+    // provider key is withdrawn. A dependent may occur before its provider in
+    // the new graph, so per-entry teardown would lose its old reverse edge.
+    let affected = unsafe {
+        let entries = &mut *ENTRIES.0.get();
+        let mut roots = [false; MAX_ENTRIES];
+        for i in 0..count {
+            if let Some(idx) = entries
+                .iter()
+                .position(|e| e.present && e.name == new_names[i])
+            {
+                roots[idx] = entries[idx].pkg_rev != new_revs[i];
+            }
+        }
+        let affected = dependent_closure(entries, roots);
+        for i in 0..MAX_ENTRIES {
+            if !affected[i] {
+                continue;
+            }
+            if !roots[i] {
+                putstr("[sos-services] service-assembler: withdraw: entry ");
+                put_tag(entries[i].name);
+                putstr(" stopped (dependent of replaced provider)\n");
+                entries[i].inactive = true;
+            }
+            for b in entries[i].bind.iter_mut() {
+                *b = EMPTY_BINDING;
+            }
+        }
+        for i in 0..MAX_ENTRIES {
+            if !affected[i] {
+                continue;
+            }
+            for p in 0..entries[i].p_count {
+                if entries[i].reg[p] {
+                    if !reg_dereg_asm(entries[i].p_keys[p]) {
+                        putstr("[sos-services] service-assembler: reconcile FAIL (old provider key deregister)\n");
+                        loop {}
+                    }
+                    entries[i].reg[p] = false;
+                }
+            }
+        }
+        affected
+    };
+
+    // ②/③ 变更、受影响消费者与新增按新图顺序装配；无关条目仍跳过。
     let mut untouched = [0u32; MAX_ENTRIES];
     let mut untouched_count = 0usize;
     for i in 0..count {
@@ -797,29 +843,18 @@ fn reconcile(graph_rev: &[u8; 32]) {
         unsafe {
             let entries = &mut *ENTRIES.0.get();
             match entries.iter().position(|e| e.present && e.name == name) {
-                Some(idx) if entries[idx].pkg_rev == rev => {
+                Some(idx) if entries[idx].pkg_rev == rev && !affected[idx] => {
                     // 未动：真实跳过（不 checkout、不注册、不解析）
                     untouched[untouched_count] = name;
                     untouched_count += 1;
                 }
                 Some(idx) => {
-                    // 变更：旧效应仍由这个 Entry 记录。先撤旧绑定和注册，
-                    // 再让 load_pkg 覆盖旧 p_keys/reg；失败时不能丢撤销凭据。
-                    for b in entries[idx].bind.iter_mut() {
-                        *b = EMPTY_BINDING;
-                    }
-                    for p in 0..entries[idx].p_count {
-                        if entries[idx].reg[p] {
-                            let key = entries[idx].p_keys[p];
-                            if !reg_dereg_asm(key) {
-                                putstr("[sos-services] service-assembler: reconcile FAIL (old provider key deregister)\n");
-                                loop {}
-                            }
-                            entries[idx].reg[p] = false;
-                        }
-                    }
-                    // 旧效应全部撤销后才公布已验证的新 descriptor。
+                    // 旧绑定和注册已整体撤出；发布已验证的新 descriptor。
                     entries[idx] = prepared[i];
+                    entries[idx].reg = [false; MAX_KEYS];
+                    entries[idx].bind = [EMPTY_BINDING; MAX_KEYS];
+                    entries[idx].failed = false;
+                    entries[idx].inactive = false;
                     let n = re_attach(entries, idx);
                     putstr("[sos-services] service-assembler: reconcile: subtree [entry ");
                     put_tag(name);
@@ -1021,12 +1056,11 @@ unsafe fn l_raise(entries: &mut [Entry; MAX_ENTRIES], idx: usize) {
     putstr(" provider key(s) uninstalled), no auto-retry\n");
 }
 
-/// 移除条目（D40① 顺序）：从现有绑定求传递依赖闭包，先停用全部依赖者并
-/// 撤绑定，再注销其 p 键，最后回收被移除条目的 p 键。
-unsafe fn remove_entry(entries: &mut [Entry; MAX_ENTRIES], idx: usize) {
-    let name = entries[idx].name;
-    let mut affected = [false; MAX_ENTRIES];
-    affected[idx] = true;
+/// 从旧存活绑定求任意根集合的反向依赖闭包。替换和移除均须先固定旧边。
+fn dependent_closure(
+    entries: &[Entry; MAX_ENTRIES],
+    mut affected: [bool; MAX_ENTRIES],
+) -> [bool; MAX_ENTRIES] {
     // 图内条目均由本进程持有，不能用 binding.pid 判别 provider。有限表上的
     // 反向可达扫描也覆盖共享依赖和环；每轮至少增加一个槽位，否则终止。
     loop {
@@ -1052,6 +1086,16 @@ unsafe fn remove_entry(entries: &mut [Entry; MAX_ENTRIES], idx: usize) {
             break;
         }
     }
+    affected
+}
+
+/// 移除条目（D40① 顺序）：从现有绑定求传递依赖闭包，先停用全部依赖者并
+/// 撤绑定，再注销其 p 键，最后回收被移除条目的 p 键。
+unsafe fn remove_entry(entries: &mut [Entry; MAX_ENTRIES], idx: usize) {
+    let name = entries[idx].name;
+    let mut roots = [false; MAX_ENTRIES];
+    roots[idx] = true;
+    let affected = dependent_closure(entries, roots);
 
     // ① 所有受影响依赖者先停止提供并撤销全部绑定，再注销任一 provider 键。
     for i in 0..MAX_ENTRIES {

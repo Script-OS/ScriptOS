@@ -4,7 +4,7 @@
 
 已有旧效应撤销修复在覆盖条目前注销旧 provider 键，但 `reconcile` 的替换分支只清理和重装该条目。A→B→C 的有效旧图中，A 换掉 B 依赖的键或新包装配失败后，B/C 的包 revision 不变而被跳过；它们继续 active、保留 used 绑定并提供自身键。增量装配的活跃键与同图冷装配不同，违背 D40 的存活绑定、受影响子图和冷启动收敛约束。
 
-这是独立 P2，见[当前源码逐项复审](../poc-to-target-cutover/reviews/20261004-assembler-replacement-consumers.md)。本项仍为 PROPOSED，四项任务未实施。观察限定保留 VERIFY/F1 核心，不代表 NORMAL、正式 AssemblyRevision 或普通 `/app`、`/deps` 实际运行失败。
+这是独立 P2，见[当前源码逐项复审](../poc-to-target-cutover/reviews/20261004-assembler-replacement-consumers.md)。旧装配器的替换分支现已修复，验证范围见[实施证据](evidence.md)。原观察限定保留 VERIFY/F1 核心，不代表 NORMAL、正式 AssemblyRevision 或普通 `/app`、`/deps` 实际运行失败。
 
 ## What Changes
 

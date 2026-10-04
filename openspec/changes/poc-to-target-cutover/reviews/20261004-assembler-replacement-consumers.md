@@ -53,3 +53,5 @@ python3 openspec/changes/poc-to-target-cutover/reviews/evidence/assembler-replac
 verifier只读归档字节，不执行 ZIP 中的源码或二进制；current仅报告输入漂移，不产生新的启动或测试事实。
 
 实施追踪（2026-10-04）：[歧义键准入项目](../../legacy-assembler-provider-key-admission/evidence.md)已在旧图任何效应撤销前完成包预检和重复键拒绝，17项宿主回归及RV64平铺服务构建通过。上文AR12–AR16是修复前冻结观察；替换后的下游消费者失效仍由独立项目处理，真实guest受启动链阻塞未复验。
+
+后续实施追踪（2026-10-04）：[替换依赖者失效项目](../../legacy-assembler-replacement-dependent-invalidation/evidence.md)已在旧绑定覆盖前固定受影响闭包，15项宿主回归及RV64构建通过。上文AR08–AR11仍是修复前观察，不作为当前正确性断言；真实guest仍待独立启动阻塞解除。

@@ -41,7 +41,7 @@ protocol += excerpt(LIB, r"^    pub const ASM_PID: [^\n]+?;[^\n]*\n", "constant"
 
 asm_text = excerpt(ASM, r"^const CODE_LEN: [^\n]+\n", "constant", "CODE_LEN")
 asm_text += excerpt(ASM, r"^#\[derive\(Clone, Copy\)\]\nstruct Binding \{\n.*?^static ENTRIES: [^\n]+\n", "declarations", "assembler-table")
-for name in ("reconcile", "re_attach", "load_pkg", "l_raise", "remove_entry", "provider_name_of"):
+for name in ("reconcile", "re_attach", "load_pkg", "l_raise", "dependent_closure", "remove_entry", "provider_name_of"):
     asm_text += "\n" + excerpt(ASM, r"^(?:unsafe )?fn " + name + r"\([^\n]*\n.*?^}\n", "function", name)
 (OUT / "assembler_fixture.rs").write_text(asm_text)
 
