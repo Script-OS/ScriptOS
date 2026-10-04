@@ -57,7 +57,7 @@ OpenSpec 工作流：`proposal.md`（why/what）→ `design.md`（how）→ `tas
 | [`anonymous-current-evidence-reconciliation/`](anonymous-current-evidence-reconciliation/proposal.md) | 匿名内存当前 C4 授权与回收证据分层 | PROPOSED；仅同步 grants/guard 的过期现在时，尚未修改正文，不代签完整 H4。 |
 | [`native-heap-consumer-evidence-reconciliation/`](native-heap-consumer-evidence-reconciliation/proposal.md) | Native heap 当前 Package/assembler 与 host 控制区证据 | PROPOSED；仅 README 状态同步，保留完整 H3–H6 与普通用户门。 |
 | [`phase-current-evidence-reconciliation/`](phase-current-evidence-reconciliation/proposal.md) | M1/umbrella 的当前 C3/C4 roster 与 phase 投影 | PROPOSED；限定两处旧六根/十根表述，不改变 phase owner 或 C5 apply。 |
-| [`start-stack-binding-integrity/`](start-stack-binding-integrity/proposal.md) | 初始Stack selector的kind与pager/population机械重验 | PROPOSED；两项隔离host错误现状观察已保全，主线修复未实施。 |
+| [`start-stack-binding-integrity/`](start-stack-binding-integrity/proposal.md) | 初始Stack selector的kind与pager/population机械重验 | 工作树未提交修正已独立复验：123项原host、RV64 library及正式kernel-only build通过；原5tasks仍未勾，完整guest未验收。 |
 | [`request-deadline-boundary-integrity/`](request-deadline-boundary-integrity/proposal.md) | 既有request AbsoluteDeadline等号债务独立修正 | PROPOSED；等号接受有既有host执行观测，不修改grant/authority ceiling。 |
 | [`layout-digest-contract-reconciliation/`](layout-digest-contract-reconciliation/proposal.md) | Native ABI的MappingSet v7副本与现行v6契约冲突 | PROPOSED；限定两份基础ABI正文，不升版实现或重生工件。 |
 | [`startup-current-evidence-reconciliation/`](startup-current-evidence-reconciliation/proposal.md) | Startup ABI与LIFE-1/production当前证据同步 | PROPOSED；正文/注释未改，保留ordinary producer与完整运行门。 |
@@ -127,6 +127,8 @@ C4 审计修复子 change 已完成，保留现路径及证据引用；当前[�
 **独立复审（2026-10-04，Boot cleanup / M1收尾）**：[报告](poc-to-target-cutover/reviews/20261004-boot-cleanup-m1-tail.md)核对Boot修复12项和H/I/J/K的13片；20项原host tests与6条strict通过，无QEMU。本轮无新finding，不改实现/原tasks；内容前回收修复与完整fork/关机/资源矩阵/生产切换仍待runtime出口分开。网络修复导航按原实施收据更新。
 
 **独立审计（2026-10-04，VFS私有IPC）**：[逐项报告](poc-to-target-cutover/reviews/20261004-vfs-private-ipc.md)核对18项原接收/嵌套shutdown/批准与C5交界，确认RECV共享参数和重新独占借用重叠的限定P2，单独立项、未实施。7条strict成功，初次元数据拒绝另保留；0编译/原Rust tests/QEMU。5942的RamFs实例修复收据单独归属，C7旧runtime退役仍按原计划。
+
+**独立复审（2026-10-04，初始栈绑定）**：[逐项报告](poc-to-target-cutover/reviews/20261004-start-stack-binding.md)核对19项原task/spec。未提交工作树修正已补齐Stack、pager/population与双guard；123项唯一原host、RV64 library、正式kernel-only ELF及2条strict通过。本轮无新finding，不修改实现/原tasks；无signed chain/QEMU/登录/app-deps验收。
 
 ## 为什么 plan.md 是一个 umbrella change 而不是按 P0–P8 拆成九个
 

@@ -61,6 +61,8 @@
 
 ## 2. 任务状态和证据等级
 
+**当前独立复审（2026-10-04，初始栈绑定）**：按[原修正项](../start-stack-binding-integrity/proposal.md)逐项核19条接缝，见[报告](reviews/20261004-start-stack-binding.md)。冻结未提交lifecycle修正的123项原host tests、RV64 library与正式kernel-only ELF build、2条strict均通过；原5tasks仍unchecked，本轮未确认新finding、未改实现或phase。未执行签名/QEMU，不代签登录、shell或`/app`/`/deps`；整体OS审计继续。
+
 **当前独立审计（2026-10-04，VFS私有IPC）**：18项原task/spec接缝见[报告](reviews/20261004-vfs-private-ipc.md)。确认保留VFS的请求Message参数跨嵌套shutdown与RECV独占重借用冲突，立[限定修正](../legacy-vfs-request-borrow-lifetime/proposal.md)，四项任务未实施。7条strict成功、初次缺metadata拒绝保留；无Rust编译/tests/QEMU，不代签C5 VFS/in-flight关闭或/app/deps。整体OS审计继续。
 
 **当前独立复审（2026-10-04，Boot cleanup / M1收尾）**：按task/spec核对25项，见[报告](reviews/20261004-boot-cleanup-m1-tail.md)。9fb内容前正式cleanup修复经20项原host tests、6条strict复验；H/I/J/K十三片仍设计交接，无整机fork/关机/资源矩阵/生产切换证据。未确认新缺陷，未改实现或原任务勾选；整体OS审计继续。

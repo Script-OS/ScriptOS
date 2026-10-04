@@ -1,0 +1,40 @@
+{
+  "baseline_head": "b011e240ff3168112d2a457a5bfbb15e38444af3",
+  "owned_documents": {
+    "openspec/changes/poc-to-target-cutover/reviews/20261004-start-stack-binding.md": {
+      "sha256": "d67d3972066d85434cd4638ab02358858043950100f3e391023400c4057763a6"
+    }
+  },
+  "navigation": {
+    "openspec/changes/README.md": {
+      "working_before_sha256": "8f53f769d975caa6c63ebde6c8aa173f5daa7e32884a24b4f5431f3780b7d155",
+      "working_after_sha256": "f799b755d7358b05d399f9e88614d205dafcf77f536f6b2d9c4876dfe24a2eee",
+      "replacements": [
+        {
+          "old": "| [`start-stack-binding-integrity/`](start-stack-binding-integrity/proposal.md) | 初始Stack selector的kind与pager/population机械重验 | PROPOSED；两项隔离host错误现状观察已保全，主线修复未实施。 |\n",
+          "new": "| [`start-stack-binding-integrity/`](start-stack-binding-integrity/proposal.md) | 初始Stack selector的kind与pager/population机械重验 | 工作树未提交修正已独立复验：123项原host、RV64 library及正式kernel-only build通过；原5tasks仍未勾，完整guest未验收。 |\n"
+        }
+      ],
+      "insertions": [
+        {
+          "anchor": "## 为什么 plan.md 是一个 umbrella change 而不是按 P0–P8 拆成九个\n",
+          "after": false,
+          "text": "**独立复审（2026-10-04，初始栈绑定）**：[逐项报告](poc-to-target-cutover/reviews/20261004-start-stack-binding.md)核对19项原task/spec。未提交工作树修正已补齐Stack、pager/population与双guard；123项唯一原host、RV64 library、正式kernel-only ELF及2条strict通过。本轮无新finding，不修改实现/原tasks；无signed chain/QEMU/登录/app-deps验收。\n\n"
+        }
+      ]
+    },
+    "openspec/changes/poc-to-target-cutover/plan.md": {
+      "working_before_sha256": "c8709891eea64fb6a38c628d2626b6f4675fa9f3018541f5110afa50b8936a5a",
+      "working_after_sha256": "72f8a98050080c8c14d7f160538becf0a290e930cc6311e86aa0d784a610936e",
+      "replacements": [],
+      "insertions": [
+        {
+          "anchor": "## 2. 任务状态和证据等级\n\n",
+          "after": true,
+          "text": "**当前独立复审（2026-10-04，初始栈绑定）**：按[原修正项](../start-stack-binding-integrity/proposal.md)逐项核19条接缝，见[报告](reviews/20261004-start-stack-binding.md)。冻结未提交lifecycle修正的123项原host tests、RV64 library与正式kernel-only ELF build、2条strict均通过；原5tasks仍unchecked，本轮未确认新finding、未改实现或phase。未执行签名/QEMU，不代签登录、shell或`/app`/`/deps`；整体OS审计继续。\n\n"
+        }
+      ]
+    }
+  },
+  "scope": "Own review/evidence/navigation only; original implementation and tasks untouched."
+}
