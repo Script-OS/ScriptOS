@@ -1,0 +1,96 @@
+{
+  "head": "d5b970eb1c7aebaa58845a66e2b0ee0c91f1ac80",
+  "inputs": [
+    {
+      "path": "crates/boot/normal_retry.sh",
+      "bytes": 10701,
+      "sha256": "d5a0997b5a09cdec2991320650ad6c8571dd7629cf7fc6ba914c150163ef9a51",
+      "kind": "source",
+      "equals_head": true
+    },
+    {
+      "path": "crates/boot/run.sh",
+      "bytes": 178963,
+      "sha256": "1f6667cc0c09eb8594a046412f856fdf72d3c19c7018b941bbe6ffa2f8f2a92f",
+      "kind": "source",
+      "equals_head": true
+    },
+    {
+      "path": "crates/boot/verify-normal.sh",
+      "bytes": 2188,
+      "sha256": "ed0cefb31525640b30bf27a1e68288ea6bb2cb6f83796913e3136d1290c72685",
+      "kind": "source",
+      "equals_head": true
+    },
+    {
+      "path": "openspec/changes/legacy-normal-harness-process-ownership/design.md",
+      "bytes": 2529,
+      "sha256": "0fba78f8731f0544a9717ec999824bf8fa1038b3126f630f1fdcc2037dcf0af1",
+      "kind": "contract",
+      "equals_head": true
+    },
+    {
+      "path": "openspec/changes/legacy-normal-harness-process-ownership/evidence.md",
+      "bytes": 2377,
+      "sha256": "01d1b297997bafc4098c009d406a4a8207cba5cbbfba36f585acd357d620a25c",
+      "kind": "contract",
+      "equals_head": true
+    },
+    {
+      "path": "openspec/changes/legacy-normal-harness-process-ownership/proposal.md",
+      "bytes": 1825,
+      "sha256": "61166afcc4d154b0f640fecc57f2d02b8b07f7bde7ed09712d41b51bb92028e9",
+      "kind": "contract",
+      "equals_head": true
+    },
+    {
+      "path": "openspec/changes/legacy-normal-harness-process-ownership/tasks.md",
+      "bytes": 912,
+      "sha256": "afbdd0bb622e69f83f489c1b2ff09b08b460e7ed662837338c282219fffec6e0",
+      "kind": "contract",
+      "equals_head": true
+    },
+    {
+      "path": "openspec/changes/legacy-normal-harness-process-ownership/tests/test_process_ownership.py",
+      "bytes": 15589,
+      "sha256": "1b4a54222d629ec91ff13e591d8ddc22be1412e871366f595888c0993d3fb71f",
+      "kind": "source",
+      "equals_head": true
+    },
+    {
+      "path": "openspec/changes/poc-to-target-cutover/reviews/20261004-m1-persistence-cutover.md",
+      "bytes": 13572,
+      "sha256": "7da6d83237cbd08768f6b28f034d84cd920e80dfcb5a7156749149b16e3e9609",
+      "kind": "contract",
+      "equals_head": true
+    },
+    {
+      "path": "openspec/config.yaml",
+      "bytes": 1752,
+      "sha256": "91002cd104247c208c046152a28c40560f0ffdee2574f7690e129c70560cb39d",
+      "kind": "contract",
+      "equals_head": true
+    },
+    {
+      "path": "openspec/dev/implementation-guidelines.md",
+      "bytes": 13505,
+      "sha256": "b157404214ff4bf27bbcbe39030b97d6ba154ce90413a702504e95afd67955b9",
+      "kind": "contract",
+      "equals_head": true
+    },
+    {
+      "path": "openspec/dev/testing.md",
+      "bytes": 4012,
+      "sha256": "d2b36e6df1c3d766601d1ebc73121ae9a2fe46b7d75c85b127ac6d2887e7ce7a",
+      "kind": "contract",
+      "equals_head": true
+    },
+    {
+      "path": "openspec/specs/README.md",
+      "bytes": 980,
+      "sha256": "4485772b489c2684fa01998884b88c391734bc659816c4f5ed4d7593f5bbf193",
+      "kind": "contract",
+      "equals_head": true
+    }
+  ]
+}

@@ -61,9 +61,11 @@
 
 ## 2. 任务状态和证据等级
 
-**当前独立复审（2026-10-04，装配器替换消费者）**：[20项报告](reviews/20261004-assembler-replacement-consumers.md)补原D40修复边界：换键/替换失败时相同revision消费者仍active；同键entry的移除/L-Raise会注销另一live provider。两项P2共8unchecked；23冻结输入/6 source-Cargo、18摘录、10原host回归与6新观察、3strict完成。没有Cargo/RV64/QEMU/真实IPC/普通launch，formal typed graph与C5登录/shell/app-deps独立验收。
+**当前独立复审（2026-10-04，NORMAL wait终态）**：[20项报告](reviews/20261004-normal-harness-wait-result.md)核三层进程owner，确认自然child终态与USR1 wait值相同、迟到通知会再请求旧PID并改报124；独立P2、4unchecked。13冻结输入/4source、8原tests（7dynamic+1string）、6host观察、2strict；三个runner精确摘录含观察gate，没有完整runner/QEMU/guest/PID复用/误杀。原NORMAL项目4/5部分实施，SRST/provider准入只同步完成收据，整体OS审计继续。
 
-**当前独立复审（2026-10-04，HS terminal退出）**：[18项报告](reviews/20261004-hs-terminal-rotation.md)按guest四态和SRST收口核原caller，确认VERIFY无successor时unwrap_or(current)把Done送入下一次guest entry；独立P2、4项未实施，不改watchdog。24输入/14 source-Cargo、5原摘录、原sched10tests及6项host观察保全；原guest/CSR/SBI和正式shutdown未执行，C5普通登录/shell/app-deps仍待原门。
+**当前独立复审（2026-10-04，装配器替换消费者）**：[20项报告](reviews/20261004-assembler-replacement-consumers.md)确认的同键provider准入已由b3dee3db实施，4项已勾、收据记17host/RV64；替换后消费者失效仍有4unchecked。原23输入/18摘录/10host/6观察为修复前审计，本次不重跑guest/普通launch，formal typed graph与C5仍独立验收。
+
+**当前独立复审（2026-10-04，HS terminal退出）**：[18项报告](reviews/20261004-hs-terminal-rotation.md)确认的VERIFY Done重入已由d5b970eb修复，4项已勾；收据记10原sched+7host场景及RV64库。原6观察/2strict为历史审计，guest因boot产物/HPA未执行，不代签正式shutdown或C5。
 
 **当前独立复审（2026-10-04，retained boot放置）**：[18项报告](reviews/20261004-legacy-boot-placement.md)按既有HPA项目5项tasks复核当前release kernel与准入/allocator边界。RW LOAD至0x855e5030，覆盖MM/IP；仅改flat loader不能消除BSS冲突。161输入/150 source-Cargo、95个构建前冻结的本地编译依赖保全；解析adapter的初次失败及修正均记录。该项目仍5项未实施，无新项目/源码修复、全部服务构建或QEMU；普通登录/shell/app-deps仍沿原consumer验收。
 

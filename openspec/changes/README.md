@@ -20,14 +20,15 @@ OpenSpec 工作流：`proposal.md`（why/what）→ `design.md`（how）→ `tas
 | [`legacy-vfs-request-borrow-lifetime/`](legacy-vfs-request-borrow-lifetime/proposal.md) | 保留VFS请求与嵌套shutdown的消息借用 | 已实施（02a313f7），4项已勾；owned Message及RV64 ELF构建收据已归档，真实shutdown/late FS guest受独立boot HPA重叠阻塞。 |
 | [`legacy-boot-image-hpa-overlap/`](legacy-boot-image-hpa-overlap/proposal.md) | retained kernel真实内存范围与固定服务放置 | PROPOSED；5项未实施。当前独立release ELF再次确认MM/IP冲突，完整放置方案及A/B guest待验收。 |
 | [`legacy-normal-harness-process-ownership/`](legacy-normal-harness-process-ownership/proposal.md) | 旧NORMAL wrapper及runner的child进程归属 | 部分实施（0951993b），4/5项已勾；8项隔离宿主测试收据通过，guest task2.1待boot产物与HPA重叠阻塞解除。 |
-| [`legacy-srst-terminal-guest-reentry/`](legacy-srst-terminal-guest-reentry/proposal.md) | VERIFY再次SRST后无successor的Done guest重入 | PROPOSED；P2 caller接缝，4项未实施；原loop/sched宿主观察确认，未执行真实guest/CSR。 |
+| [`legacy-harness-wait-terminal-disambiguation/`](legacy-harness-wait-terminal-disambiguation/proposal.md) | 旧wait完成结果与迟到USR1的消歧 | PROPOSED；P2、4项未实施；同值终态后原代码再次请求kill旧PID，host观察确认，未复现PID复用/误杀。 |
+| [`legacy-srst-terminal-guest-reentry/`](legacy-srst-terminal-guest-reentry/proposal.md) | VERIFY再次SRST后无successor的Done guest重入 | 已实施（d5b970eb），4项已勾；收据记录10+7host/RV64库，真实guest受boot产物/HPA阻塞，非正式关机验收。 |
 | [`legacy-guest-create-backing-initialization/`](legacy-guest-create-backing-initialization/proposal.md) | 旧identity guest首次Ready前完整backing初始化 | 已实施（e953132b），5项已勾；7项宿主/RV64库收据归档，guest因boot overlap未验收。 |
 | [`legacy-guest-lifecycle-contract-reconciliation/`](legacy-guest-lifecycle-contract-reconciliation/proposal.md) | guest槽/PT组容量及destroy守卫说明 | 已实施（caa22fa4），3项已勾；限定注释同步，无运行时代码/测试重跑。 |
 | [`legacy-gstage-root-table-separation/`](legacy-gstage-root-table-separation/proposal.md) | 旧RAM/MMIO根项的独立中间表 | 已实施（7b8b6f71），5项已勾；host PTE/allocator及RV64库收据通过，guest翻译未验收。 |
 | [`legacy-assembler-transitive-withdrawal/`](legacy-assembler-transitive-withdrawal/proposal.md) | 旧装配图撤出提供者时的反向依赖闭包 | 已实施（646e44e3），4项已勾；收据记录5项宿主回归及RV64 ELF，实际guest仍受boot overlap阻塞。 |
 | [`legacy-assembler-replacement-effect-teardown/`](legacy-assembler-replacement-effect-teardown/proposal.md) | 旧装配条目替换与L-Raise的效应撤销 | 已实施（de54b9ae），4项已勾；收据记录10项宿主回归及RV64 ELF，替换下游失效与重名键owner债务另拆。 |
 | [`legacy-assembler-replacement-dependent-invalidation/`](legacy-assembler-replacement-dependent-invalidation/proposal.md) | 旧provider替换后失效消费者的受影响闭包 | PROPOSED；P2、4项未实施。换键/失败后链上消费者仍active，宿主冷/热对照确认。 |
-| [`legacy-assembler-provider-key-admission/`](legacy-assembler-provider-key-admission/proposal.md) | 旧有限图在effect前拒绝歧义提供键 | PROPOSED；P2、4项未实施。跨entry同键撤销会污染live provider，未新增owner或ABI。 |
+| [`legacy-assembler-provider-key-admission/`](legacy-assembler-provider-key-admission/proposal.md) | 旧有限图在effect前拒绝歧义提供键 | 已实施（b3dee3db），4项已勾；收据记录17host/RV64服务构建，guest仍阻塞；替换消费者失效独立未修。 |
 | [`legacy-argv-rust-memory-boundary/`](legacy-argv-rust-memory-boundary/proposal.md) | 保留argv适配器的Rust访存前提 | PROPOSED；safe裸地址/静态引用边界确认，4项修复任务未实施。 |
 | [`legacy-argv-write-bounds/`](legacy-argv-write-bounds/proposal.md) | 保留PM argv终止符与容量一致性 | PROPOSED；满长未终止源在safe seam写出1025字节，3项修复任务未实施。 |
 | [`legacy-shell-command-completion/`](legacy-shell-command-completion/proposal.md) | 保留shell的完整命令补全 | PROPOSED；九个名字漏列及32项候选容量确认，3项修复任务未实施。 |
@@ -170,9 +171,11 @@ C4 审计修复子 change 已完成，保留现路径及证据引用；当前[�
 
 **独立复审（2026-10-04，retained boot放置）**：[18项报告](poc-to-target-cutover/reviews/20261004-legacy-boot-placement.md)补当前legacy kernel真实ELF：运行时跨度约5.9MiB，平铺约700KiB，仍覆盖MM/IP槽；静态准入下界、B偏移及全部既有容量下18槽条件下界一并核对。沿既有HPA项目，5项未实施；无完整服务构建/QEMU或登录/app-deps验收。四项既有修复导航只按实施收据同步。
 
-**独立复审（2026-10-04，HS terminal退出）**：[18项报告](poc-to-target-cutover/reviews/20261004-hs-terminal-rotation.md)补原轮转caller：VERIFY WB再次SRST、无Ready successor时会再次请求进入Done guest，独立P2立项、4项未实施。原sched10tests与6项精确控制流宿主观察完成；未执行guest/CSR/reset。四项既有guest/G-stage修复导航按收据同步，普通登录/app-deps沿C5。
+**独立复审（2026-10-04，HS terminal退出）**：[18项报告](poc-to-target-cutover/reviews/20261004-hs-terminal-rotation.md)确认的VERIFY Done重入已由d5b970eb修复，4项已勾；收据记原sched10tests与7项host场景、RV64库成功。原6观察为修复前审计，本次仅同步收据；真实guest/CSR/reset因boot产物/HPA仍未验收，普通登录/app-deps沿C5。
 
-**独立复审（2026-10-04，装配器替换消费者）**：[20项报告](poc-to-target-cutover/reviews/20261004-assembler-replacement-consumers.md)确认替换provider后消费者仍绑定失效键、跨entry同键撤销污染live provider两项P2，已独立立项、共8项未实施。当前10项既有host回归及6项摘录观察完成；4项观察断言错误现状，非修复PASS。未运行guest/普通launch/app-deps；Audit record文档同步按abc14faa收据更新。
+**独立复审（2026-10-04，装配器替换消费者）**：[20项报告](poc-to-target-cutover/reviews/20261004-assembler-replacement-consumers.md)确认的provider歧义准入已由b3dee3db实施，4项已勾，收据记录17host/RV64；替换provider后的消费者失效仍为独立P2、4项未实施。原10host/6观察为修复前审计，本次仅同步收据，未重跑guest/普通launch/app-deps。
+
+**独立复审（2026-10-04，NORMAL wait终态）**：[20项报告](poc-to-target-cutover/reviews/20261004-normal-harness-wait-result.md)确认child自然返回与wait中断同值、迟到USR1后再次请求kill旧PID的P2，独立4项未实施。原8tests=7wrapper动态+1string、6新host观察、2strict完成；runner仅三原摘录、无QEMU/guest。SRST及provider准入按d5b970eb/b3dee3db收据同步，原NORMAL guest门仍待boot。
 
 ## 为什么 plan.md 是一个 umbrella change 而不是按 P0–P8 拆成九个
 

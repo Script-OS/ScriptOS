@@ -1,0 +1,206 @@
+{
+  "clauses": [
+    {
+      "id": "HW01",
+      "contract": "原 tasks1.1/1.2，creator authority",
+      "judgment": "三层脚本已保存直接 child PID并去掉全局按名查找；本轮不重复立该旧缺陷，也不更改其原 task 勾选。"
+    },
+    {
+      "id": "HW02",
+      "contract": "原 design:15，完成后不再 signal",
+      "judgment": "明确要求 wait 正常完成后的迟到超时不得再终止旧 PID；新的同值终态观察直接核此条款。"
+    },
+    {
+      "id": "HW03",
+      "contract": "原 task1.3 与八 tests",
+      "judgment": "七项执行 wrapper、一项只匹配源码字符串；原 suite通过不能覆盖真实 run.sh 或全部合法 child 退出值。"
+    },
+    {
+      "id": "HW04",
+      "contract": "wrapper 私有 FIFO/producer/watch",
+      "judgment": "八原 tests覆盖输入、失败后重试、TERM、真实超时通知及无关同名 child 存活；本轮重复结果不提升为 guest 验证。"
+    },
+    {
+      "id": "HW05",
+      "contract": "原迟到测试；test:347",
+      "judgment": "使用自然成功0，未命中 status==USR1_WAIT_STATUS；这解释原测试PASS与新缺口并存。"
+    },
+    {
+      "id": "HW06",
+      "contract": "W:33、52、223–230",
+      "judgment": "USR1 latch独立置1，wait结果另保存RC；两个值不能证明 child尚未终结。"
+    },
+    {
+      "id": "HW07",
+      "contract": "**P2：wrapper同值终态**；W:227–229",
+      "judgment": "child自然返回158，已回收后释放gate，迟到USR1使原分支请求旧RUN_PID一次，并把第一轮158改报124；下一轮成功。记录器抑制该旧PID信号。"
+    },
+    {
+      "id": "HW08",
+      "contract": "W重试及清理",
+      "judgment": "原wrapper仍正常收口至下一轮/最终0；该观察不证明hang或未知进程死亡，只证明终态身份再次被请求signal及结果改写。"
+    },
+    {
+      "id": "HW09",
+      "contract": "runner setup；R:1986–1988",
+      "judgment": "本轮宿主 SIGUSR1=30，派生值158；原动态表达式逐字摘录，不把数值写成跨平台ABI。"
+    },
+    {
+      "id": "HW10",
+      "contract": "**同根因runner接缝**；R:1997–2003",
+      "judgment": "已回收child返回158后迟到USR1，原wait分支调用stop_owned_qemu并改为124；仅这一摘录路径执行，不重复立项。"
+    },
+    {
+      "id": "HW11",
+      "contract": "原stop；R:563–568",
+      "judgment": "原函数请求TERM、KILL再wait；上述终态案例记录两个旧PID请求，实际信号被adapter抑制，未复现PID复用。"
+    },
+    {
+      "id": "HW12",
+      "contract": "自然成功迟到控制",
+      "judgment": "runner child返回0再收到USR1，最终0、零kill请求；限制缺口在数值同值分支，不将所有迟到信号描述为失败。"
+    },
+    {
+      "id": "HW13",
+      "contract": "同值终态无信号控制",
+      "judgment": "child返回158且无迟到USR1，保留158、零kill请求；单独非零退出没有被改写。"
+    },
+    {
+      "id": "HW14",
+      "contract": "普通失败迟到控制",
+      "judgment": "child返回7再收到USR1，保留7、零kill请求；新任务不能把所有非零/timeout归一而丢child结果。"
+    },
+    {
+      "id": "HW15",
+      "contract": "真正等待中断控制",
+      "judgment": "sleep child确认仍存活时USR1中断wait，原stop发送两次信号、回收child，最终124；修复不能为避旧PID请求而取消真实timeout清理。"
+    },
+    {
+      "id": "HW16",
+      "contract": "stdin/interactive接缝；R:716–727",
+      "judgment": "静态核显式fd3复制stdin、QEMU wait后清PID，再清tail/echo。该段未执行；不能由default wait摘录代签interactive UART。"
+    },
+    {
+      "id": "HW17",
+      "contract": "原QEMU task2.1",
+      "judgment": "仍unchecked；既有receipt记缺boot ELF、preflight1且未构造QEMU argv。当前HPA冲突沿原项目，未新建另一个启动阻塞项目。"
+    },
+    {
+      "id": "HW18",
+      "contract": "既有SRST/provider准入收据",
+      "judgment": "d5b970eb的SRST四项已勾，收据记10 scheduler+7 host场景及RV64库、初次E0463/45.7MiB清理；b3dee3db的provider准入四项已勾，收据记17host/RV64及24.7MiB清理。只同步导航，本轮不重跑或完整复审这些修复。"
+    },
+    {
+      "id": "HW19",
+      "contract": "准确计数与输入时序",
+      "judgment": "13冻结输入/4source，3精确statement/function摘录；八原tests=7dynamic+1string，六新observations=两缺陷+四控制，五CLI checks。两项修复/导航补采另记，不虚构完整runner/guest证据。"
+    },
+    {
+      "id": "HW20",
+      "contract": "审计出口与最小范围",
+      "judgment": "一个P2提案、四unchecked任务；只提交报告/提案/证据/导航，无脚本/原tasks/规范修改。wholeOS审计保持active，正式登录/app-deps仍依原C5交付。"
+    }
+  ],
+  "new_findings": 1,
+  "new_proposals": [
+    "legacy-harness-wait-terminal-disambiguation"
+  ],
+  "unchecked_tasks": 4,
+  "original_tests": 8,
+  "original_dynamic_tests": 7,
+  "original_string_test": 1,
+  "host_observations": 6,
+  "wrong_current_observations": 2,
+  "control_observations": 4,
+  "cli_checks": 5,
+  "exact_excerpts": 3,
+  "supplemental_inventory_inputs": [
+    {
+      "path": "openspec/changes/legacy-srst-terminal-guest-reentry/proposal.md",
+      "bytes": 2684,
+      "sha256": "d4e2ec3dec1e498142bd567dfdd22c14c0b7b2ac9b76cade6a556d6c2baec5d6",
+      "timing": "Post-host publication/navigation receipt, not an input to the earlier tests."
+    },
+    {
+      "path": "openspec/changes/legacy-srst-terminal-guest-reentry/design.md",
+      "bytes": 2602,
+      "sha256": "cea4c617baf2e15ee7e3a624b97fa95018229320a936ba3005aed8cb3f4f3e63",
+      "timing": "Post-host publication/navigation receipt, not an input to the earlier tests."
+    },
+    {
+      "path": "openspec/changes/legacy-srst-terminal-guest-reentry/tasks.md",
+      "bytes": 821,
+      "sha256": "0319fda5061d7223396280f1274a6a1e5de062097f4bcb71df9b48cc4200938c",
+      "timing": "Post-host publication/navigation receipt, not an input to the earlier tests."
+    },
+    {
+      "path": "openspec/changes/legacy-srst-terminal-guest-reentry/evidence.md",
+      "bytes": 2380,
+      "sha256": "23309b0bf1bf37767b202e41b1174b4c0b59cb24ba931ad438c238a3299f1148",
+      "timing": "Post-host publication/navigation receipt, not an input to the earlier tests."
+    },
+    {
+      "path": "openspec/changes/legacy-assembler-provider-key-admission/proposal.md",
+      "bytes": 1859,
+      "sha256": "df55ee13e91ba11972ac16a4ee2f0e4d5bdc761883bd774d5d735f1af748cf08",
+      "timing": "Post-host publication/navigation receipt, not an input to the earlier tests."
+    },
+    {
+      "path": "openspec/changes/legacy-assembler-provider-key-admission/design.md",
+      "bytes": 2264,
+      "sha256": "5c8e9a953732be8f30debcdd4c89e76a7553b88563450e879e77c6b21e8d7c37",
+      "timing": "Post-host publication/navigation receipt, not an input to the earlier tests."
+    },
+    {
+      "path": "openspec/changes/legacy-assembler-provider-key-admission/tasks.md",
+      "bytes": 802,
+      "sha256": "6e46a3fe989bf0ae7d89c70317bf26aaf7dde5cb6f31488b4cd2cc241140056d",
+      "timing": "Post-host publication/navigation receipt, not an input to the earlier tests."
+    },
+    {
+      "path": "openspec/changes/legacy-assembler-provider-key-admission/evidence.md",
+      "bytes": 2459,
+      "sha256": "3c2555d7a229640fed7b044d684fc40ead8f6859aa9fa7b5d3d1bc6287404805",
+      "timing": "Post-host publication/navigation receipt, not an input to the earlier tests."
+    },
+    {
+      "path": "openspec/changes/README.md",
+      "bytes": 53624,
+      "sha256": "9a684edecd43fcb92d51b2b9af96bd5e7affe5cc095fdbf004a4383cdb517908",
+      "timing": "Post-host publication/navigation receipt, not an input to the earlier tests."
+    },
+    {
+      "path": "openspec/changes/poc-to-target-cutover/plan.md",
+      "bytes": 1027842,
+      "sha256": "58775e2c381a826fab4cc7048eacaba19170aaea97a4cddb8969a52d03df9948",
+      "timing": "Post-host publication/navigation receipt, not an input to the earlier tests."
+    }
+  ],
+  "completed_receipts": {
+    "legacy-srst-terminal-guest-reentry": {
+      "checked": 4,
+      "unchecked": 0,
+      "commit": "d5b970eb"
+    },
+    "legacy-assembler-provider-key-admission": {
+      "checked": 4,
+      "unchecked": 0,
+      "commit": "b3dee3db"
+    }
+  },
+  "partial_receipt": {
+    "legacy-normal-harness-process-ownership": {
+      "checked": 4,
+      "unchecked": 1,
+      "commit": "0951993b"
+    }
+  },
+  "full_run_script_executed": false,
+  "guest_qemu_or_rust_build_executed": false,
+  "actual_pid_reuse_or_foreign_kill_proved": false,
+  "signals_to_reaped_pid_suppressed": true,
+  "product_or_original_tasks_or_architecture_modified": false,
+  "cargo_cache_created": false,
+  "temporary_children_fifo_cleaned": true,
+  "whole_os_goal_remains_active": true
+}
