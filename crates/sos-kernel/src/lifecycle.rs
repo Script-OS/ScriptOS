@@ -3306,12 +3306,16 @@ enum PermitSlot {
         generation: u32,
         fact: StartFact,
         authority: ObjectRef,
+        observation_open: bool,
+        target_finalized: bool,
     },
     Aborted {
         generation: u32,
         process: ObjectRef,
         launch: LaunchOperationId,
         authority: ObjectRef,
+        observation_open: bool,
+        target_finalized: bool,
     },
     Retired,
 }
@@ -14015,6 +14019,7 @@ impl<
         if capability.object != root.permit() {
             return Err(KernelStatus::StalePermit);
         }
+        self.preflight_terminal_start_permit_observation(root.permit())?;
         Ok(PreparedBootPermitObservationClose {
             coordinator,
             permit: root.permit(),
@@ -14037,6 +14042,7 @@ impl<
         table
             .close_terminal_start_permit_observation(prepared.raw, &mut TerminalBootPermitRelease)
             .expect("typed boot-permit close has no fallible commit tail");
+        self.commit_terminal_permit_observation_release(prepared.permit);
     }
 
     /// meta `Close(StartPermit)` 的 authority 侧：Commit 前 = 幂等 abort（Move
@@ -14061,8 +14067,17 @@ impl<
                 ..
             } => Err(KernelStatus::OperationDenied),
             PermitSlot::Prepared { process, .. } => self.abort(source, process, objects),
-            PermitSlot::Consumed { .. } => Ok(0),
-            PermitSlot::Aborted { .. } => Ok(0),
+            PermitSlot::Consumed {
+                observation_open: true,
+                ..
+            }
+            | PermitSlot::Aborted {
+                observation_open: true,
+                ..
+            } => Ok(0),
+            PermitSlot::Consumed { .. } | PermitSlot::Aborted { .. } => {
+                Err(KernelStatus::StalePermit)
+            }
             PermitSlot::BootReserved { .. } => Err(KernelStatus::OperationDenied),
             PermitSlot::Vacant { .. } | PermitSlot::Retired => unreachable!(),
         }
@@ -14518,10 +14533,21 @@ impl<
             }
             _ => unreachable!("boot StartCommit preflight fixed DraftBound AddressSpace"),
         }
+        let observation_open = matches!(
+            self.permits[permit_slot],
+            PermitSlot::Prepared {
+                boot_observation: BootPermitObservation::Ordinary
+                    | BootPermitObservation::Reserved { .. }
+                    | BootPermitObservation::Published { .. },
+                ..
+            }
+        );
         self.permits[permit_slot] = PermitSlot::Consumed {
             generation: permit.generation,
             fact,
             authority,
+            observation_open,
+            target_finalized: false,
         };
         self.release_staged_budget(authority, staged_count as u32);
 
@@ -14729,6 +14755,7 @@ impl<
                 process,
                 launch,
                 authority,
+                ..
             } if generation == root.permit().generation
                 && process == root.process()
                 && launch == root.launch_operation()
@@ -15248,6 +15275,7 @@ impl<
                 generation,
                 fact,
                 authority,
+                ..
             } if generation == root.permit().generation && authority == root.launch_authority() => {
                 fact
             }
@@ -15378,6 +15406,10 @@ impl<
             address_space,
             abi_revision,
         ) = match self.permits[permit_slot] {
+            PermitSlot::Consumed {
+                target_finalized: true,
+                ..
+            } => return Err(KernelStatus::StalePermit),
             PermitSlot::Consumed { fact, .. } => {
                 return Ok(CommitPlan {
                     inner: CommitPlanInner::AlreadyCommitted(fact),
@@ -15723,6 +15755,8 @@ impl<
             generation: permit.generation,
             fact,
             authority,
+            observation_open: true,
+            target_finalized: false,
         };
         self.release_staged_budget(authority, staged_count as u32);
 
@@ -15918,11 +15952,22 @@ impl<
             thread: Some(plan.image.thread),
         };
         self.release_staged_budget(plan.authority, plan.staged_count as u32);
+        let observation_open = matches!(
+            self.permits[plan.permit_slot],
+            PermitSlot::Prepared {
+                boot_observation: BootPermitObservation::Ordinary
+                    | BootPermitObservation::Reserved { .. }
+                    | BootPermitObservation::Published { .. },
+                ..
+            }
+        );
         self.permits[plan.permit_slot] = PermitSlot::Aborted {
             generation: plan.permit.generation,
             process: plan.process,
             launch: plan.launch,
             authority: plan.authority,
+            observation_open,
+            target_finalized: false,
         };
     }
 
@@ -17124,7 +17169,17 @@ impl<
                     }
                     process
                 }
-                PermitSlot::Consumed { .. } | PermitSlot::Aborted { .. } => continue,
+                PermitSlot::Consumed {
+                    observation_open: true,
+                    ..
+                }
+                | PermitSlot::Aborted {
+                    observation_open: true,
+                    ..
+                } => continue,
+                PermitSlot::Consumed { .. } | PermitSlot::Aborted { .. } => {
+                    return Err(KernelStatus::StalePermit)
+                }
                 PermitSlot::BootReserved { .. } => return Err(KernelStatus::OperationDenied),
                 PermitSlot::Vacant { .. } | PermitSlot::Retired => {
                     return Err(KernelStatus::StalePermit);
@@ -19086,24 +19141,28 @@ impl<
         );
         debug_assert_eq!(address_space_closure.process(), process);
         debug_assert_eq!(address_space_closure.exit(), exit);
-        let table = self.publication.handles_mut(slot);
-        assert!(table
+        assert!(self
+            .publication
+            .handles(slot)
             .validate_final_close_plan(handle_snapshot, handles, handle_count)
             .is_ok());
-        let pre_close_snapshot = table.snapshot_id();
+        let pre_close_snapshot = self.publication.handles(slot).snapshot_id();
         let mut handles_closed = 0usize;
         for plan in handles[..handle_count].iter().flatten().copied() {
-            let object = table.commit_final_close(plan);
+            let object = self.publication.handles_mut(slot).commit_final_close(plan);
             debug_assert_eq!(object, plan.object());
             // Process lifetime belongs to the lifecycle slot, not a table observation.  Every
             // other kind was preflighted through its exact typed authority before this tail.
             if object.kind != HandleType::Process {
                 objects.release(object);
             }
+            if object.kind == HandleType::StartPermit {
+                self.commit_terminal_permit_observation_release(object);
+            }
             handles_closed += 1;
         }
-        let post_close_snapshot = table.snapshot_id();
-        assert!(table.is_quiescent());
+        let post_close_snapshot = self.publication.handles(slot).snapshot_id();
+        assert!(self.publication.handles(slot).is_quiescent());
         let handle_table_closure = HandleTableClosureFact::new(
             process,
             exit,
@@ -19173,11 +19232,24 @@ impl<
         debug_assert_eq!(address_space_closure.process(), process);
         debug_assert_eq!(address_space_closure.exit(), exit);
         let pre_close_snapshot = self.publication.handles(slot).snapshot_id();
+        let mut terminal_permits = [None; HANDLES];
+        let terminal_permit_count = self
+            .publication
+            .handles(slot)
+            .snapshot_owned_start_permits(&mut terminal_permits)
+            .expect("typed D90 final-release preflight fixed terminal permit ownership");
         let handles_closed = self
             .publication
             .handles_mut(slot)
             .close_all(objects)
             .expect("typed D90 final-release preflight rejected unpublished HandleTable staging");
+        for permit in terminal_permits[..terminal_permit_count]
+            .iter()
+            .flatten()
+            .copied()
+        {
+            self.commit_terminal_permit_observation_release(permit);
+        }
         let post_close_snapshot = self.publication.handles(slot).snapshot_id();
         assert!(self.publication.handles(slot).is_quiescent());
         let handle_table_closure = HandleTableClosureFact::new(
@@ -19529,7 +19601,17 @@ impl<
             .locate_permit(permit)
             .map_err(map_permit_locate_error)?;
         match self.permits[slot] {
-            PermitSlot::Consumed { .. } | PermitSlot::Aborted { .. } => Ok(()),
+            PermitSlot::Consumed {
+                observation_open: true,
+                ..
+            }
+            | PermitSlot::Aborted {
+                observation_open: true,
+                ..
+            } => Ok(()),
+            PermitSlot::Consumed { .. } | PermitSlot::Aborted { .. } => {
+                Err(KernelStatus::StalePermit)
+            }
             PermitSlot::Prepared { .. } | PermitSlot::BootReserved { .. } => {
                 Err(KernelStatus::StalePermit)
             }
@@ -19705,7 +19787,7 @@ impl<
             .map_err(map_permit_locate_error)?;
         if !matches!(
             self.permits[permit_slot],
-            PermitSlot::Aborted { generation, process, launch, authority }
+            PermitSlot::Aborted { generation, process, launch, authority, .. }
                 if generation == prepared.permit.generation
                     && process == prepared.process
                     && launch == prepared.launch
@@ -20196,6 +20278,38 @@ impl<
         released
     }
 
+    /// Called only after the exact HandleTable observation has been mechanically removed.
+    /// The terminal permit remains allocated until target finalization has also returned its
+    /// resource/budget; a later Process generation cannot authorize this old observation.
+    fn commit_terminal_permit_observation_release(&mut self, permit: ObjectRef) {
+        let slot = self
+            .locate_permit(permit)
+            .expect("terminal observation close preflight fixed the exact permit");
+        let target_finalized = match &mut self.permits[slot] {
+            PermitSlot::Consumed {
+                observation_open,
+                target_finalized,
+                ..
+            }
+            | PermitSlot::Aborted {
+                observation_open,
+                target_finalized,
+                ..
+            } => {
+                assert!(
+                    *observation_open,
+                    "terminal observation must be released once"
+                );
+                *observation_open = false;
+                *target_finalized
+            }
+            _ => unreachable!("terminal observation close cannot revive a launch"),
+        };
+        if target_finalized {
+            self.recycle_permit_slot(slot, permit.generation);
+        }
+    }
+
     fn recycle_permits_of(&mut self, process: ObjectRef) {
         for slot in 0..PERMITS {
             match self.permits[slot] {
@@ -20203,24 +20317,49 @@ impl<
                     generation,
                     fact,
                     authority,
+                    observation_open,
+                    target_finalized: false,
                 } if fact.process == process => {
                     // finalize 侧幂等释放 production reservation（commit 已
                     // 消费槽，生产实现 release 为 no-op；host no-op）。
                     ProcessPublicationAccess::release_launch_slots(self, process, fact.thread);
                     self.publication.release_launch_slots(process, fact.thread);
                     self.restore_authority_draft(authority);
-                    self.recycle_permit_slot(slot, generation);
+                    if observation_open {
+                        self.permits[slot] = PermitSlot::Consumed {
+                            generation,
+                            fact,
+                            authority,
+                            observation_open,
+                            target_finalized: true,
+                        };
+                    } else {
+                        self.recycle_permit_slot(slot, generation);
+                    }
                 }
                 PermitSlot::Aborted {
                     generation,
                     process: owner,
+                    launch,
                     authority,
-                    ..
+                    observation_open,
+                    target_finalized: false,
                 } if owner == process => {
                     // abort 已撤下 reservation token；production 槽由上面的 D90
                     // finalize_process_slots 回收。这里只归还预算与回收 permit。
                     self.restore_authority_draft(authority);
-                    self.recycle_permit_slot(slot, generation);
+                    if observation_open {
+                        self.permits[slot] = PermitSlot::Aborted {
+                            generation,
+                            process: owner,
+                            launch,
+                            authority,
+                            observation_open,
+                            target_finalized: true,
+                        };
+                    } else {
+                        self.recycle_permit_slot(slot, generation);
+                    }
                 }
                 _ => {}
             }
@@ -25325,6 +25464,7 @@ fn route_close_start_permit<
         .object;
     life.close_permit(table, permit, objects)?;
     table.close_terminal_start_permit_observation(request.target, objects)?;
+    life.commit_terminal_permit_observation_release(permit);
     Ok([0, 0, 0])
 }
 
@@ -38504,6 +38644,457 @@ mod tests {
         assert_eq!(close.words[0], KernelStatus::Success as u64);
         assert_eq!(auth.process_lifecycle(process), Ok(ProcessLifecycle::Live));
         assert_eq!(auth.start_fact(process).unwrap().start_commit_sequence, 1);
+    }
+
+    fn retained_permit_typed_completion_case(close_before: bool, ack_before_close: bool) {
+        let mut auth = D130Auth::new(NoopPublication::new());
+        let mut fault = D130Fault::armed_for_test();
+        let mut resident = D130Resident::new(ResidentCapabilityKey::for_test());
+        let (layout, space, lease, _) = build_d130_unpublished_space(
+            &mut auth,
+            &mut fault,
+            &mut resident,
+            LaunchOperationId::new(50).unwrap(),
+            None,
+        );
+        let mut source: HandleTable<4> = HandleTable::new();
+        let authority = auth
+            .mint_launch_authority(testutil::fixture_scope(package()))
+            .unwrap();
+        let prepared = testutil::prepare_launch(
+            &mut auth,
+            &mut source,
+            authority,
+            space,
+            &testutil::fixture_words(layout.seal.launch_operation, assembly(), package()),
+        )
+        .unwrap();
+        let permit_raw = prepared.permit;
+        let permit = testutil::resolve_ref(&source, permit_raw, HandleType::StartPermit).unwrap();
+        let mut external = FakeObjects::new();
+        let fact = commit(&mut auth, &mut source, permit, &mut external).unwrap();
+        let usage_after_prepare = auth.authority_usage(authority).unwrap();
+        if ack_before_close {
+            let child_permit = object(HandleType::StartPermit, 1, 1);
+            auth.permits[1] = PermitSlot::Aborted {
+                generation: 1,
+                process: object(HandleType::Process, 1, 1),
+                launch: LaunchOperationId::new(52).unwrap(),
+                authority,
+                observation_open: true,
+                target_finalized: true,
+            };
+            auth.publication
+                .handles_mut(fact.process.slot as usize)
+                .issue(child_permit, grant(READ, 0))
+                .unwrap();
+        }
+        let request = CapInvokeRequest {
+            target: permit_raw,
+            control: CapInvokeControl::new(META_OPERATION_CLOSE, InvokeMode::Blocking, 0, 0)
+                .unwrap(),
+            deadline: AbsoluteDeadline::new(0, 0),
+            inline_words: [0, 0],
+            descriptor: RawHandle::INVALID,
+        };
+        if close_before {
+            assert_eq!(
+                route_close_start_permit(&mut auth, &mut source, &mut external, request),
+                Ok([0, 0, 0])
+            );
+        }
+        let publish = fault
+            .preflight_publish_initial_views(
+                &lease,
+                ThreadKey::new(fact.thread.slot, fact.thread.generation).unwrap(),
+                fact.process,
+                fact.lifecycle_epoch,
+                d130_fault_origin(fact),
+            )
+            .unwrap();
+        fault.commit_publish_initial_views(lease, publish);
+        let mut waits: WaitCore<2, 4, 4> = WaitCore::new();
+        waits
+            .bind_thread(ThreadKey::new(fact.thread.slot, fact.thread.generation).unwrap())
+            .unwrap();
+        let freeze = auth
+            .prepare_d90_exit_freeze(
+                &fault,
+                fact.process,
+                exit_id(),
+                TerminationCause::ExitDeclared,
+                TerminationActor::ProcessSelf,
+                0,
+                &waits,
+            )
+            .unwrap();
+        auth.revalidate_d90_exit_freeze(&fault, &freeze, &waits)
+            .unwrap();
+        auth.commit_d90_exit_freeze(&mut fault, freeze, &mut external, &mut waits);
+        auth.begin_reclaim(fact.process, exit_id()).unwrap();
+        let reclaim = auth
+            .prepare_d130_address_space_reclaim(fact.process, exit_id(), &mut fault, &mut resident)
+            .unwrap();
+        auth.commit_d130_address_space_reclaim(reclaim, &mut fault, &mut resident)
+            .unwrap();
+        let mut scrubbed = 0;
+        while let Some(request) = auth
+            .next_resident_scrub_request(fact.process, exit_id(), &resident)
+            .unwrap()
+        {
+            let receipt =
+                ScrubbedResidentReceipt::from_hivebase(request.page(), request.backing_operation())
+                    .unwrap();
+            auth.commit_resident_scrub(fact.process, exit_id(), &mut resident, receipt)
+                .unwrap();
+            scrubbed += 1;
+        }
+        assert_eq!(scrubbed, 6);
+        let mut handoff = BootMemoryHandoffAuthority::new();
+        let mut control = MemoryControlAuthority::new();
+        let mut facets = BootMachineFacetAuthority::new();
+        let mut endpoints: EndpointArena<1, 1> = EndpointArena::new();
+        let mut invocations: InvocationArena<1> =
+            InvocationArena::with_audit_capacity_for_test(64, &mut waits);
+        let mut replies: ReplyArena<1> = ReplyArena::new();
+        let mut router = BootObjectRouter::new_with_memory_control(
+            &mut external,
+            &mut handoff,
+            &mut control,
+            &mut facets,
+            None,
+        );
+        let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+        let final_release = auth
+            .prepare_published_d90_final_release(
+                fact.process,
+                exit_id(),
+                &fault,
+                &mut ipc,
+                &mut router,
+                &resident,
+            )
+            .unwrap();
+        let completion = auth.commit_published_d90_final_release(
+            &mut fault,
+            final_release,
+            &mut ipc,
+            &mut router,
+            &mut resident,
+        );
+        drop(ipc);
+        drop(router);
+        assert_eq!(
+            completion.address_space_closure.kind(),
+            AddressSpaceClosureKind::PublishedD90
+        );
+        assert_eq!(auth.completion_record(fact.process), Ok(completion));
+        if ack_before_close {
+            assert!(matches!(
+                auth.permits[1],
+                PermitSlot::Vacant { next_generation: 2 }
+            ));
+        }
+        assert_eq!(
+            auth.authority_usage(authority).unwrap().0,
+            usage_after_prepare.0 + 1
+        );
+        let mut next_permit_raw = None;
+        if !close_before {
+            assert_eq!(
+                auth.preflight_terminal_start_permit_observation(permit),
+                Ok(())
+            );
+            assert!(matches!(
+                auth.start_commit_preflight(
+                    &mut source,
+                    permit,
+                    &mut external,
+                    Deadline::new(50, 3),
+                ),
+                Err(KernelStatus::StalePermit)
+            ));
+            assert_eq!(
+                source
+                    .resolve(permit_raw, HandleType::StartPermit, Rights::NONE)
+                    .unwrap()
+                    .object,
+                permit
+            );
+            if ack_before_close {
+                auth.acknowledge_completion(fact.process, exit_id())
+                    .unwrap();
+                let next_launch = LaunchOperationId::new(51).unwrap();
+                let next_space = auth
+                    .mint_sealed_address_space(testutil::fixture_layout(next_launch, assembly()))
+                    .unwrap();
+                let next = testutil::prepare_launch(
+                    &mut auth,
+                    &mut source,
+                    authority,
+                    next_space,
+                    &testutil::fixture_words(next_launch, assembly(), package()),
+                )
+                .unwrap();
+                let next_process =
+                    testutil::resolve_ref(&source, next.process, HandleType::Process).unwrap();
+                assert_eq!(next_process.slot, fact.process.slot);
+                assert_ne!(next_process.generation, fact.process.generation);
+                let next_permit =
+                    testutil::resolve_ref(&source, next.permit, HandleType::StartPermit).unwrap();
+                assert_ne!(next_permit, permit);
+                next_permit_raw = Some(next.permit);
+            }
+            assert_eq!(
+                route_close_start_permit(&mut auth, &mut source, &mut external, request),
+                Ok([0, 0, 0])
+            );
+        }
+        assert_eq!(
+            source.resolve(permit_raw, HandleType::StartPermit, Rights::NONE),
+            Err(KernelStatus::StaleHandle)
+        );
+        assert!(matches!(
+            auth.permits[permit.slot as usize],
+            PermitSlot::Vacant { next_generation: 2 }
+        ));
+        assert_eq!(auth.completion_record(fact.process), Ok(completion));
+        assert_eq!(
+            auth.authority_usage(authority).unwrap().0,
+            usage_after_prepare.0 + u32::from(next_permit_raw.is_none())
+        );
+        if let Some(next_raw) = next_permit_raw {
+            assert!(source
+                .resolve(next_raw, HandleType::StartPermit, Rights::NONE)
+                .is_ok());
+        }
+        if !ack_before_close {
+            auth.acknowledge_completion(fact.process, exit_id())
+                .unwrap();
+        }
+        assert_eq!(
+            route_close_start_permit(&mut auth, &mut source, &mut external, request),
+            Err(KernelStatus::StaleHandle)
+        );
+    }
+
+    #[test]
+    fn terminal_observation_closes_on_both_sides_of_typed_completion_and_ack() {
+        retained_permit_typed_completion_case(false, false);
+        retained_permit_typed_completion_case(false, true);
+        retained_permit_typed_completion_case(true, false);
+    }
+
+    #[test]
+    fn aborted_terminal_observation_and_target_release_commute() {
+        for finalize_first in [false, true] {
+            let mut auth = Auth::new(NoopPublication::new());
+            let mut source: HandleTable<4> = HandleTable::new();
+            let authority = auth
+                .mint_launch_authority(testutil::fixture_scope(package()))
+                .unwrap();
+            let space = auth
+                .mint_sealed_address_space(testutil::fixture_layout(launch(), assembly()))
+                .unwrap();
+            let prepared = testutil::prepare_launch(
+                &mut auth,
+                &mut source,
+                authority,
+                space,
+                &testutil::fixture_words(launch(), assembly(), package()),
+            )
+            .unwrap();
+            let process =
+                testutil::resolve_ref(&source, prepared.process, HandleType::Process).unwrap();
+            let permit =
+                testutil::resolve_ref(&source, prepared.permit, HandleType::StartPermit).unwrap();
+            let usage_after_prepare = auth.authority_usage(authority).unwrap();
+            auth.set_authority_revocation_epoch(authority, 1).unwrap();
+            let mut objects = FakeObjects::new();
+            assert_eq!(
+                commit(&mut auth, &mut source, permit, &mut objects),
+                Err(KernelStatus::StalePermit)
+            );
+            assert_eq!(
+                auth.process_lifecycle(process),
+                Ok(ProcessLifecycle::StartFailed)
+            );
+            assert_eq!(
+                auth.preflight_terminal_start_permit_observation(permit),
+                Ok(())
+            );
+            if finalize_first {
+                auth.recycle_permits_of(process);
+                assert!(matches!(
+                    auth.permits[permit.slot as usize],
+                    PermitSlot::Aborted {
+                        observation_open: true,
+                        target_finalized: true,
+                        ..
+                    }
+                ));
+            }
+            let request = CapInvokeRequest {
+                target: prepared.permit,
+                control: CapInvokeControl::new(META_OPERATION_CLOSE, InvokeMode::Blocking, 0, 0)
+                    .unwrap(),
+                deadline: AbsoluteDeadline::new(0, 0),
+                inline_words: [0, 0],
+                descriptor: RawHandle::INVALID,
+            };
+            assert_eq!(
+                route_close_start_permit(&mut auth, &mut source, &mut objects, request),
+                Ok([0, 0, 0])
+            );
+            if !finalize_first {
+                auth.recycle_permits_of(process);
+            }
+            assert!(matches!(
+                auth.permits[permit.slot as usize],
+                PermitSlot::Vacant { next_generation: 2 }
+            ));
+            assert_eq!(
+                auth.authority_usage(authority).unwrap().0,
+                usage_after_prepare.0 + 1
+            );
+            assert_eq!(
+                route_close_start_permit(&mut auth, &mut source, &mut objects, request),
+                Err(KernelStatus::StaleHandle)
+            );
+        }
+    }
+
+    #[test]
+    fn terminal_permit_max_generation_retires_after_both_release_orders() {
+        for finalize_first in [false, true] {
+            let mut auth = Auth::new(NoopPublication::new());
+            let authority = auth
+                .mint_launch_authority(testutil::fixture_scope(package()))
+                .unwrap();
+            let process = object(HandleType::Process, 0, 1);
+            let permit = object(HandleType::StartPermit, 0, u32::MAX);
+            auth.permits[0] = PermitSlot::Aborted {
+                generation: u32::MAX,
+                process,
+                launch: launch(),
+                authority,
+                observation_open: true,
+                target_finalized: false,
+            };
+            let mut source: HandleTable<1> = HandleTable::new();
+            let raw = source.issue(permit, grant(READ, 0)).unwrap();
+            if finalize_first {
+                auth.recycle_permits_of(process);
+            }
+            let request = CapInvokeRequest {
+                target: raw,
+                control: CapInvokeControl::new(META_OPERATION_CLOSE, InvokeMode::Blocking, 0, 0)
+                    .unwrap(),
+                deadline: AbsoluteDeadline::new(0, 0),
+                inline_words: [0, 0],
+                descriptor: RawHandle::INVALID,
+            };
+            assert_eq!(
+                route_close_start_permit(&mut auth, &mut source, &mut FakeObjects::new(), request),
+                Ok([0, 0, 0])
+            );
+            if !finalize_first {
+                auth.recycle_permits_of(process);
+            }
+            assert!(matches!(auth.permits[0], PermitSlot::Retired));
+            assert_eq!(
+                auth.preflight_terminal_start_permit_observation(permit),
+                Err(KernelStatus::StalePermit)
+            );
+        }
+    }
+
+    #[test]
+    fn finalized_observation_holds_permit_capacity_until_exact_close() {
+        let mut auth: StartCommitAuthority<2, 2, 1, 4, 2, 2, NoopPublication, 34> =
+            StartCommitAuthority::new(NoopPublication::new());
+        let mut source: HandleTable<4> = HandleTable::new();
+        let authority = auth
+            .mint_launch_authority(testutil::fixture_scope(package()))
+            .unwrap();
+        let first_space = auth
+            .mint_sealed_address_space(testutil::fixture_layout(launch(), assembly()))
+            .unwrap();
+        let first = testutil::prepare_launch(
+            &mut auth,
+            &mut source,
+            authority,
+            first_space,
+            &testutil::fixture_words(launch(), assembly(), package()),
+        )
+        .unwrap();
+        let first_process =
+            testutil::resolve_ref(&source, first.process, HandleType::Process).unwrap();
+        let first_permit =
+            testutil::resolve_ref(&source, first.permit, HandleType::StartPermit).unwrap();
+        let mut objects = FakeObjects::new();
+        commit(&mut auth, &mut source, first_permit, &mut objects).unwrap();
+        auth.recycle_permits_of(first_process);
+        assert!(matches!(
+            auth.permits[0],
+            PermitSlot::Consumed {
+                observation_open: true,
+                target_finalized: true,
+                ..
+            }
+        ));
+
+        let next_launch = LaunchOperationId::new(51).unwrap();
+        let next_space = auth
+            .mint_sealed_address_space(testutil::fixture_layout(next_launch, assembly()))
+            .unwrap();
+        let next_words = testutil::fixture_words(next_launch, assembly(), package());
+        let next_space_raw = install_kernel_handle(&mut source, next_space).unwrap();
+        let before = source.snapshot_id();
+        assert!(matches!(
+            auth.start_prepare(
+                &mut source,
+                authority,
+                &next_words,
+                next_space_raw,
+                TransferMode::Move,
+                Deadline::new(50, 3),
+            ),
+            Err(KernelStatus::ResourceExhausted)
+        ));
+        assert_eq!(source.snapshot_id(), before);
+        assert!(matches!(auth.permits[0], PermitSlot::Consumed { .. }));
+
+        let request = CapInvokeRequest {
+            target: first.permit,
+            control: CapInvokeControl::new(META_OPERATION_CLOSE, InvokeMode::Blocking, 0, 0)
+                .unwrap(),
+            deadline: AbsoluteDeadline::new(0, 0),
+            inline_words: [0, 0],
+            descriptor: RawHandle::INVALID,
+        };
+        assert_eq!(
+            route_close_start_permit(&mut auth, &mut source, &mut objects, request),
+            Ok([0, 0, 0])
+        );
+        let next = auth
+            .start_prepare(
+                &mut source,
+                authority,
+                &next_words,
+                next_space_raw,
+                TransferMode::Move,
+                Deadline::new(50, 3),
+            )
+            .unwrap();
+        let next_permit =
+            testutil::resolve_ref(&source, next.permit, HandleType::StartPermit).unwrap();
+        assert_eq!(next_permit.slot, first_permit.slot);
+        assert_eq!(next_permit.generation, first_permit.generation + 1);
+        assert_eq!(
+            source.resolve(first.permit, HandleType::StartPermit, Rights::NONE),
+            Err(KernelStatus::StaleHandle)
+        );
     }
 
     #[test]

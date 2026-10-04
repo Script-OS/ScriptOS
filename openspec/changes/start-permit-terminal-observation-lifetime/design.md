@@ -16,3 +16,9 @@
 将本轮错误现状观察改为修正验收：真实 typed completion 后、ACK 前后都能关闭原观察，表槽恰好释放一次，原 completion 不变。覆盖反向顺序、Consumed/Aborted、最后一次 Move、未交付 reservation/escrow、协调者 freeze/final close、permit/Process slot 再占用、MAX generation 退休和容量背压。
 
 BootRoot 必须保留 canonical generation final-release 和 PM 首先关闭 child observations 的组合回归；普通 production consumer 由 C5 项目单独接线验收。当前 9 项既有 host tests 与 1 项观察不能代签 QEMU、硬件清零、PM DeathJournal 或登录/shell/`/app`/`/deps` 可用。
+
+## 实施结果
+
+`Consumed`/`Aborted` 在原 bounded permit slot 中记录 observation 是否还在，以及 target 是否已 finalization。普通 permit 在 StartPrepare 时拥有一条线性观察；BootRoot 只有 Reserved/Published observation 才标记存活，Unissued 不虚构 holder。typed Close 机械摘除 exact raw 后关闭观察；holder D90 的 final-handle commit 和 BootRoot 专用 Close 走同一释放点。target finalization 只归还原 draft budget 与 launch reservation 一次，若观察仍在则保留 terminal slot；两个事件都完成后才推进 generation 或在 MAX 代退休。
+
+完成后的旧 observation 仅可 Move/Close 或由 D90 收口，StartCommit 不再重播为新启动权。错误 raw 仍先在 HandleTable 返回原 exact 错误，错误 permit generation 不借 stale 旁路成功。单槽容量在观察未关时背压，关闭后重用下一代；Process slot 先复用也不改变旧 observation 的身份。验证与 host/硬件范围见[实施证据](evidence/20261005-terminal-observation-fix.md)。
