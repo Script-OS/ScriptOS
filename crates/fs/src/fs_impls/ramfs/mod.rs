@@ -224,10 +224,16 @@ impl FileOps for RamInode {
     }
 
     fn write_at(&self, offset: u64, buf: &[u8]) -> Result<usize, VfsError> {
+        let length = u64::try_from(buf.len()).map_err(|_| VfsError::BadPath)?;
+        let end = offset.checked_add(length).ok_or(VfsError::BadPath)?;
+        if offset != 0 && (offset > ARENA as u64 || end > ARENA as u64) {
+            return Err(VfsError::BadPath);
+        }
+        let offset = u32::try_from(offset).map_err(|_| VfsError::BadPath)?;
         let fs = RamFs {
             inner: self.inner.clone(),
         };
-        match fs.write_bytes(self.idx, offset as u32, buf, ARENA) {
+        match fs.write_bytes(self.idx, offset, buf, ARENA) {
             Ok(n) => Ok(n),
             Err(RamWriteErr::IsDir) => Err(VfsError::IsADirectory),
             Err(RamWriteErr::InvalidArg) => Err(VfsError::BadPath),
@@ -482,5 +488,113 @@ mod tests {
         assert_eq!(file.size(), ARENA as u64);
         assert_eq!(file.write_at(0, &[0x55]), Err(VfsError::NoSpace));
         assert_eq!(file.size(), ARENA as u64);
+    }
+
+    #[test]
+    fn fileops_write_preserves_u64_offset_and_rejects_invalid_ranges_atomically() {
+        let fs = RamFs::new();
+        let root = fs.root_inode();
+        let file = root.create("offsets", NodeKind::File).unwrap();
+        fs.set_clock(7);
+        file.write_at(0, b"original").unwrap();
+        let original_mtime = file.mtime();
+
+        fs.set_clock(8);
+        for offset in [
+            8_193,
+            u32::MAX as u64,
+            1_u64 << 32,
+            (1_u64 << 32) + 1,
+            u64::MAX,
+        ] {
+            assert_eq!(
+                file.write_at(offset, b"X"),
+                Err(VfsError::BadPath),
+                "offset={offset}"
+            );
+            assert_eq!(file.size(), 8, "offset={offset}");
+            assert_eq!(file.mtime(), original_mtime, "offset={offset}");
+            let mut bytes = [0; 8];
+            assert_eq!(file.read_at(0, &mut bytes).unwrap(), 8, "offset={offset}");
+            assert_eq!(&bytes, b"original", "offset={offset}");
+        }
+
+        assert_eq!(file.write_at(u64::MAX - 1, b"xyz"), Err(VfsError::BadPath));
+        assert_eq!(file.size(), 8);
+        assert_eq!(file.mtime(), original_mtime);
+        let mut bytes = [0; 8];
+        assert_eq!(file.read_at(0, &mut bytes).unwrap(), 8);
+        assert_eq!(&bytes, b"original");
+    }
+
+    #[test]
+    fn fileops_write_accepts_ordinary_and_arena_boundary_offsets() {
+        let fs = RamFs::new();
+        let root = fs.root_inode();
+        let ordinary = root.create("ordinary", NodeKind::File).unwrap();
+        ordinary.write_at(0, b"original").unwrap();
+        assert_eq!(ordinary.write_at(1, b"X"), Ok(1));
+        let mut bytes = [0; 8];
+        assert_eq!(ordinary.read_at(0, &mut bytes).unwrap(), 8);
+        assert_eq!(&bytes, b"oXiginal");
+
+        let boundary_fs = RamFs::new();
+        let boundary_root = boundary_fs.root_inode();
+        let boundary = boundary_root.create("boundary", NodeKind::File).unwrap();
+        assert_eq!(boundary.write_at((ARENA - 1) as u64, b"X"), Ok(1));
+        assert_eq!(boundary.size(), ARENA as u64);
+        let mut last_byte = [0];
+        assert_eq!(boundary.read_at((ARENA - 1) as u64, &mut last_byte), Ok(1));
+        assert_eq!(last_byte, [b'X']);
+        let boundary_mtime = boundary.mtime();
+        boundary_fs.set_clock(boundary_mtime + 1);
+        assert_eq!(
+            boundary.write_at(ARENA as u64, b"X"),
+            Err(VfsError::BadPath)
+        );
+        assert_eq!(boundary.size(), ARENA as u64);
+        assert_eq!(boundary.mtime(), boundary_mtime);
+        assert_eq!(boundary.read_at((ARENA - 1) as u64, &mut last_byte), Ok(1));
+        assert_eq!(last_byte, [b'X']);
+    }
+
+    #[test]
+    fn fileops_empty_writes_keep_existing_offset_semantics() {
+        let fs = RamFs::new();
+        let root = fs.root_inode();
+        let file = root.create("empty", NodeKind::File).unwrap();
+        fs.set_clock(7);
+        file.write_at(0, b"contents").unwrap();
+        fs.set_clock(8);
+
+        assert_eq!(file.write_at(0, &[]), Ok(0));
+        assert_eq!(file.size(), 0);
+        assert_eq!(file.mtime(), 8);
+
+        fs.set_clock(9);
+        file.write_at(0, b"contents").unwrap();
+        fs.set_clock(10);
+        assert_eq!(file.write_at(10, &[]), Ok(0));
+        assert_eq!(file.size(), 10);
+        assert_eq!(file.mtime(), 10);
+        let mut bytes = [0; 10];
+        assert_eq!(file.read_at(0, &mut bytes).unwrap(), 10);
+        assert_eq!(&bytes, b"contents\0\0");
+    }
+
+    #[test]
+    fn legacy_u32_helper_keeps_explicit_append_sentinel() {
+        let fs = RamFs::new();
+        let root = fs.root_inode();
+        let file = root.create("append", NodeKind::File).unwrap();
+        file.write_at(0, b"original").unwrap();
+
+        assert_eq!(
+            fs.write_bytes(file.ino() as usize - 1, u32::MAX, b"X", ARENA),
+            Ok(1)
+        );
+        let mut bytes = [0; 9];
+        assert_eq!(file.read_at(0, &mut bytes).unwrap(), 9);
+        assert_eq!(&bytes, b"originalX");
     }
 }

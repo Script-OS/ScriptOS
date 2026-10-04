@@ -10,7 +10,7 @@
 
 让RamInode FileOps在检查前保留原u64 offset，以checked范围/长度运算拒绝backend无法表示的请求；拒绝时bytes/len/mtime不变。通用write_at不把最大整数解释成append，append由已有caller显式选取末尾偏移或明确的旧内部操作处理。
 
-本change为 **PROPOSED，未实施**。offset==0的旧整内容替换语义与正式VFS的显式truncate/write设计分别记录，不借本项重写全部POC I/O。正式durable/partial I/O仍由[C5 E2](../c5-workspace-vfs-environment/implementation-plan.md)交付。
+本change为 **IMPLEMENTED；限定修正与验证已完成**。offset==0的旧整内容替换语义与正式VFS的显式truncate/write设计分别记录，不借本项重写全部POC I/O。正式durable/partial I/O仍由[C5 E2](../c5-workspace-vfs-environment/implementation-plan.md)交付。实现与验证见[验证记录](evidence/results.md)。
 
 ## Capabilities
 
@@ -18,4 +18,4 @@
 
 ## Impact
 
-拟修改`crates/fs/src/fs_impls/ramfs/mod.rs`的FileOps/helper边界与定向host回归。保留内部旧u32请求的来源标记，不维护宽整数wrap兼容；不改Native ABI、typed服务、设备、容量常量或M1任务状态。live inode保留由[独立change](../ramfs-live-inode-retention/proposal.md)处理。
+已修改`crates/fs/src/fs_impls/ramfs/mod.rs`的FileOps/helper边界并增加定向host回归。保留内部旧u32请求的来源标记，不维护宽整数wrap兼容；不改Native ABI、typed服务、设备、容量常量或M1任务状态。live inode保留由[独立change](../ramfs-live-inode-retention/proposal.md)处理。
