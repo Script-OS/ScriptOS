@@ -10,7 +10,7 @@
 
 立项在现有共享初始执行布局验证中要求 exact Stack kind、正确 pager/population 和永久双 guard，再核 SP/真实 PTE。复用 MappingRecord、InitialPagerMode 与原状态机，不增加第二份 stack 真值或能力。
 
-本 change 为 PROPOSED，仅交付审计、纯测试观察补丁及修正计划，主线实现尚未修改。普通生产 User/assembler 输入还未完成，本轮不宣称公开用户可达越权或 C4 启动失败。
+本 change 已按共享 final gate 实施，并以真实 host VM/HandleTable fixture、BootWired 路径及 RV64 正式构建验证；执行证据见 [evidence](evidence.md)。普通生产 User/assembler 输入还未完成，本轮不宣称公开用户可达越权或完整 guest 启动验收。
 
 ## Capabilities
 
@@ -18,4 +18,4 @@
 
 ## Impact
 
-拟修改 `lifecycle.rs` 共享 layout validation 与定向测试，并核对 ordinary Prepare/Commit 和 boot draft 调用影响。保留通用 Anonymous 数据 mapping 的合法性，不能把所有 RW+NX record 都改成 Stack；合法 fully committed 普通栈仍可用 DownwardStack/committed_size=size 表达。证据、纯测试补丁及限制见[逐项审计](../poc-to-target-cutover/reviews/20261003-start-transaction.md)。请求 deadline 与文档冲突由其它独立 change 持有。
+修改 `lifecycle.rs` 共享 layout validation 与定向测试，核对 ordinary Prepare/Commit 和 boot draft 调用影响。保留通用 Anonymous 数据 mapping 的合法性，不能把所有 RW+NX record 都改成 Stack；合法 fully committed 普通栈仍用 DownwardStack/committed_size=size 表达。原始缺口与纯测试观察见[逐项审计](../poc-to-target-cutover/reviews/20261003-start-transaction.md)。请求 deadline 与文档冲突由其它独立 change 持有。

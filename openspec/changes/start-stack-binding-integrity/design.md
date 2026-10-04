@@ -18,3 +18,7 @@ BootWired seal 已拒绝未完整 population 的 initial mapping；普通 seal �
 ## Risks / Trade-offs
 
 两项观察断言当前被接受的错误布局，不能直接合入作正确性回归。第一项仅改 descriptor selector，第二项通过受控 test sealer 重算 digest；二者都使用真实 host VM/布局机制及 NoopPublication/FakeObjects，不证明完整 production scheduler/VU 或普通用户可达。修复回归应覆盖拒绝与 rollback 的真实状态，以及合法普通部分/全部 commitment 和 BootWired 栈，不扩成无关布局重构。
+
+## 实施核对（2026-10-04）
+
+共享 `validate_layout_snapshot` 在初始 SP 检查前核对所选 record 的 Stack kind、RW+NX、双 guard 与 pager/population 配对。仍由原 `initial_mapped_range` 和全树 PTE 校验判断 commitment、未映射区及 guard 页；不增加第二份栈权威。两项原错误布局现在沿普通 StartCommit 的 terminal abort 路径被拒绝；受控 FakePublication 确认 launch reservation 撤下，HandleTable 确认 Move、Delegate、pin 和 staged budget 回滚。合法普通部分/全部 commitment 与 BootWired FullyMapped 路径保持通过。执行层级和 guest 限制见 [evidence](evidence.md)。

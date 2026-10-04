@@ -67,3 +67,7 @@ Native ABI10继承v9.1启动章节，v9.1与v8.1§4.3的MappingSet domain及“�
 managed worktree从同HEAD建立，仅在lifecycle tests模块新增102行、0删除，生产函数与Cargo不变；一条命令运行2项观察，RC0/1091filtered。原[纯测试补丁](evidence/start-transaction-20261003/observation/start-stack-observation.patch)断言错误现状，不能直接合入为正确性回归。本轮没有原型实现补丁、QEMU、RV64构建、实际trap/first-entry/ready queue/all-hart运行。
 
 两轮统一RUST_MIN_STACK=67108864，只影响host测试线程。专属targets的初始absent检查留在工具输出，未独立保存机器日志/runner；[运行者声明](evidence/start-transaction-20261003/start-runner-declaration.md)明确记录这一证据限制，不伪造补录。清理前754112/755160KiB、删除RC0及最终absent均有原日志；其他缓存与C4fixture保留。观察证据保全后归档本轮review worktree。主线Rust/规范与baseline逐字一致；[manifest](evidence/start-transaction-20261003/manifest.json)保存原字节SHA、LIFE-1任务片段与执行分类，[交付检查](evidence/start-transaction-20261003/delivery-checks.json)记录OpenSpec strict、链接及原始stdout/patch的精确空白排除。本轮不修实现、不重开C4，不推进C5或普通登录、shell、`/app`/`/deps`。
+
+## 7. 后续修复追踪（2026-10-04）
+
+上述 F1 是 2026-10-03 审计时的历史观察。独立 change [start-stack-binding-integrity](../../start-stack-binding-integrity/proposal.md) 已在共享 final gate 补足 Stack kind、pager/population 与双 guard，并将两项观察改为拒绝及 terminal rollback 回归。该 change 的[执行证据](../../start-stack-binding-integrity/evidence.md)记录 host 全库测试、BootWired 正向路径、RV64 构建及未完成的 guest/普通 User producer 边界。F2、F3、F4 不属于本次修复。

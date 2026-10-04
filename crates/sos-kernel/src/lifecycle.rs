@@ -24553,13 +24553,32 @@ impl<
         if entry_va & 1 != 0 {
             return Err(KernelStatus::OperationDenied);
         }
-        // SP 位于 exact RW+NX stack InitialCommittedRange 且对齐。只落在
-        // reservation 中不够：初始线程不能依赖尚未发生的栈增长 fault。
+        // 初始栈必须是所选 MappingId 的 typed Stack record。ServicePager
+        // 保留 DownwardStack 的增长 frontier；BootWired 必须完整驻留。
+        // 两侧永久 guard 属于这个 selector 的合同，不能由 RW+NX 数据映射替代。
         let stack =
             layout_record(&layout, plan.stack.raw()).ok_or(KernelStatus::OperationDenied)?;
-        if !stack.read || !stack.write || stack.execute {
+        if stack.binding.kind != MappingObjectKind::Stack
+            || !stack.read
+            || !stack.write
+            || stack.execute
+            || stack.guard_low_size < vm::PAGE_SIZE
+            || stack.guard_high_size < vm::PAGE_SIZE
+            || !matches!(
+                (plan.pager, stack.population),
+                (
+                    InitialPagerMode::ServicePager(_),
+                    MappingPopulation::DownwardStack { .. }
+                ) | (
+                    InitialPagerMode::BootWired { .. },
+                    MappingPopulation::FullyMapped
+                )
+            )
+        {
             return Err(KernelStatus::OperationDenied);
         }
+        // SP 位于 exact InitialCommittedRange 且对齐。只落在 reservation
+        // 中不够：初始线程不能依赖尚未发生的栈增长 fault。
         let Some(sp) = stack.base.checked_add(plan.initial_sp_offset) else {
             return Err(KernelStatus::OperationDenied);
         };
@@ -32023,6 +32042,127 @@ mod tests {
             auth.process_lifecycle(process),
             Ok(ProcessLifecycle::StartFailed)
         );
+    }
+
+    #[test]
+    fn initial_stack_selector_requires_typed_binding_and_pager_population() {
+        for case in 0..2 {
+            let mut auth = FakeAuth::new(FakePublication::default());
+            let mut source: HandleTable<8> = HandleTable::new();
+            let authority = auth
+                .mint_launch_authority(testutil::fixture_scope(package()))
+                .unwrap();
+            let layout = if case == 0 {
+                // A legal Anonymous/FullyMapped TLS mapping must remain legal data,
+                // but cannot become the initial stack by changing only the selector.
+                testutil::fixture_layout(launch(), assembly())
+            } else {
+                // A typed Stack with a valid digest and real PTEs still cannot use
+                // BootWired's FullyMapped population under ServicePager.
+                testutil::mutate_layout(
+                    &testutil::fixture_layout(launch(), assembly()),
+                    |mappings| {
+                        mappings[1].as_mut().unwrap().population = MappingPopulation::FullyMapped
+                    },
+                )
+            };
+            let space = auth.mint_sealed_address_space(layout).unwrap();
+            let mut words = testutil::fixture_words(launch(), assembly(), package());
+            if case == 0 {
+                words[6] = testutil::FIXTURE_TLS;
+                words[7] = 0;
+            }
+            let PreparedLaunch { process, permit } =
+                testutil::prepare_launch(&mut auth, &mut source, authority, space, &words).unwrap();
+            let process = testutil::resolve_ref(&source, process, HandleType::Process).unwrap();
+            let permit = testutil::resolve_ref(&source, permit, HandleType::StartPermit).unwrap();
+            let thread = auth.initial_thread(process).unwrap();
+            assert!(auth.publication.reserved);
+            let moved = source
+                .issue(object(HandleType::File, 70, 1), grant(READ, 1))
+                .unwrap();
+            let delegated = source
+                .issue(object(HandleType::Directory, 71, 1), grant(READ, 2))
+                .unwrap();
+            let mut objects = FakeObjects::new();
+            assert_eq!(
+                stage(
+                    &mut auth,
+                    &mut source,
+                    permit,
+                    moved,
+                    TransferMode::Move,
+                    0,
+                    &mut objects
+                ),
+                Ok(1)
+            );
+            assert_eq!(
+                stage(
+                    &mut auth,
+                    &mut source,
+                    permit,
+                    delegated,
+                    TransferMode::Delegate,
+                    1,
+                    &mut objects
+                ),
+                Ok(2)
+            );
+            assert_eq!(auth.authority_usage(authority), Ok((1, 2)));
+            assert_eq!(source.start_permit_is_coordinator_pinned(permit), Ok(true));
+            assert_eq!(
+                commit(&mut auth, &mut source, permit, &mut objects),
+                Err(KernelStatus::OperationDenied)
+            );
+            assert_eq!(
+                auth.process_lifecycle(process),
+                Ok(ProcessLifecycle::StartFailed)
+            );
+            assert_eq!(auth.handles(process).unwrap().pending(), 0);
+            assert_eq!(auth.authority_usage(authority), Ok((1, 0)));
+            assert_eq!(source.start_permit_is_coordinator_pinned(permit), Ok(false));
+            assert!(source.resolve(moved, HandleType::File, READ).is_ok());
+            assert!(source
+                .resolve(delegated, HandleType::Directory, READ)
+                .is_ok());
+            assert_eq!(objects.retains, objects.releases);
+            assert_eq!(auth.thread_lifecycle(thread), Ok(ThreadLifecycle::Created));
+            assert!(auth.start_fact(process).is_err());
+            assert!(!auth.publication.reserved);
+            assert_eq!(auth.publication.release_calls, 1);
+        }
+    }
+
+    #[test]
+    fn service_pager_accepts_fully_committed_downward_stack() {
+        let mut auth = Auth::new(NoopPublication::new());
+        let mut source: HandleTable<4> = HandleTable::new();
+        let layout = testutil::mutate_layout(
+            &testutil::fixture_layout(launch(), assembly()),
+            |mappings| {
+                let stack = mappings[1].as_mut().unwrap();
+                stack.population = MappingPopulation::DownwardStack {
+                    committed_size: stack.size,
+                };
+            },
+        );
+        let authority = auth
+            .mint_launch_authority(testutil::fixture_scope(package()))
+            .unwrap();
+        let space = auth.mint_sealed_address_space(layout).unwrap();
+        let PreparedLaunch { process, permit } = testutil::prepare_launch(
+            &mut auth,
+            &mut source,
+            authority,
+            space,
+            &testutil::fixture_words(launch(), assembly(), package()),
+        )
+        .unwrap();
+        let process = testutil::resolve_ref(&source, process, HandleType::Process).unwrap();
+        let permit = testutil::resolve_ref(&source, permit, HandleType::StartPermit).unwrap();
+        commit(&mut auth, &mut source, permit, &mut FakeObjects::new()).unwrap();
+        assert_eq!(auth.process_lifecycle(process), Ok(ProcessLifecycle::Live));
     }
 
     #[test]
