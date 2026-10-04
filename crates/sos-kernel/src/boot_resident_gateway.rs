@@ -1186,10 +1186,23 @@ impl<T: BootResidentExchangeTransport, const SLOTS: usize> BootResidentGateway
         &mut self,
         request: ResidentScrubRequest,
     ) -> Result<BootResidentScrubOutcome, KernelStatus> {
+        // Materializer and transport cleanup use one journaled entry point. Select the
+        // existing release wire operation from the adapter's exact page phase; the
+        // classified release below still checks generation, acquire operation and identity.
+        let record = self
+            .records
+            .get(request.page().slot_for_authority() as usize)
+            .ok_or(KernelStatus::StalePermit)?;
+        let operation = match record.phase {
+            CorrelationPhase::BackingLive | CorrelationPhase::TerminalAbortAcquire => {
+                ResidentGatewayOperation::AbortAcquire
+            }
+            _ => ResidentGatewayOperation::Scrub,
+        };
         match self.release_page_classified(
             request.page(),
             request.backing_operation(),
-            ResidentGatewayOperation::Scrub,
+            operation,
             ExpectedReleaseIdentity::Journaled,
         ) {
             Ok(()) => self
@@ -1451,6 +1464,7 @@ mod tests {
     #[derive(Clone)]
     struct FixtureTransport {
         operations: [Option<ResidentGatewayOperation>; 8],
+        page_kinds: [Option<ResidentGatewayPageKind>; 8],
         operation_ids: [u64; 8],
         operation_count: usize,
         corrupt_correlation: bool,
@@ -1463,6 +1477,7 @@ mod tests {
         fn new() -> Self {
             Self {
                 operations: [None; 8],
+                page_kinds: [None; 8],
                 operation_ids: [0; 8],
                 operation_count: 0,
                 corrupt_correlation: false,
@@ -1489,6 +1504,7 @@ mod tests {
                 .map_err(|_| BootResidentTransportFailure::Fatal(KernelStatus::InvalidDescriptor))?
                 .page();
             self.operations[self.operation_count] = Some(request.parts().operation);
+            self.page_kinds[self.operation_count] = Some(request.parts().page_kind);
             self.operation_ids[self.operation_count] = request.parts().operation_id;
             self.operation_count += 1;
             if let Some(status) = self.transport_status {
@@ -1661,6 +1677,187 @@ mod tests {
             ]
         );
         assert_eq!(adapter.records[0].phase, CorrelationPhase::TerminalScrub);
+    }
+
+    #[test]
+    fn journaled_cleanup_aborts_backing_live_and_replays_exact_terminal() {
+        let generation = BootGenerationId::new(3).unwrap();
+        let mut adapter = BootResidentGatewayAdapter::<FixtureTransport, 1>::for_test(
+            FixtureTransport::new(),
+            generation,
+            9,
+        );
+        let (identity, page) = semantic_identity(1);
+        let backing = adapter
+            .acquire_semantic(identity, page, WorkspaceId::new(4).unwrap())
+            .unwrap();
+        let request = ResidentScrubRequest::new(page, backing.operation()).unwrap();
+
+        let completion = adapter.scrub_backing(request).unwrap();
+        assert_eq!(completion.page(), page);
+        assert_eq!(completion.backing_operation(), backing.operation());
+        assert_eq!(
+            adapter.records[0].phase,
+            CorrelationPhase::TerminalAbortAcquire
+        );
+        assert_eq!(
+            &adapter.transport.operations[..2],
+            &[
+                Some(ResidentGatewayOperation::Acquire),
+                Some(ResidentGatewayOperation::AbortAcquire),
+            ]
+        );
+
+        let replay = adapter.scrub_backing(request).unwrap();
+        assert_eq!(replay.page(), page);
+        assert_eq!(adapter.transport.operation_count, 2);
+        let stale = ResidentScrubRequest::new(
+            vm::ResidentPageId::new(
+                page.slot_for_authority(),
+                page.generation_for_authority() + 1,
+            )
+            .unwrap(),
+            backing.operation(),
+        )
+        .unwrap();
+        assert_eq!(adapter.scrub_backing(stale), Err(KernelStatus::StalePermit));
+        assert_eq!(adapter.transport.operation_count, 2);
+    }
+
+    #[test]
+    fn journaled_cleanup_after_initialize_rejection_keeps_exact_abort_correlation() {
+        let generation = BootGenerationId::new(3).unwrap();
+        let mut adapter = BootResidentGatewayAdapter::<FixtureTransport, 1>::for_test(
+            FixtureTransport::new(),
+            generation,
+            9,
+        );
+        let workspace = WorkspaceId::new(4).unwrap();
+        let (identity, page) = semantic_identity(1);
+        let backing = adapter.acquire_semantic(identity, page, workspace).unwrap();
+        let mut initialize = adapter.base_request(
+            ResidentGatewayOperation::Initialize,
+            ResidentGatewayPageKind::Semantic,
+        );
+        initialize.target_operation = backing.operation();
+        initialize.workspace = workspace.raw();
+        initialize.content_policy = ResidentGatewayContentPolicy::ZeroPrivate;
+        initialize.object_generation = 1;
+        set_semantic_page_identity(&mut initialize, identity, page);
+        adapter.transport.reject_status = Some(ResidentGatewayStatus::WrongState);
+        assert_eq!(
+            adapter.exchange_request(initialize),
+            Err(KernelStatus::WrongState)
+        );
+        assert_eq!(adapter.records[0].phase, CorrelationPhase::BackingLive);
+
+        adapter.transport.reject_status = None;
+        let request = ResidentScrubRequest::new(page, backing.operation()).unwrap();
+        assert_eq!(adapter.scrub_backing(request).unwrap().page(), page);
+        assert_eq!(
+            &adapter.transport.operations[..3],
+            &[
+                Some(ResidentGatewayOperation::Acquire),
+                Some(ResidentGatewayOperation::Initialize),
+                Some(ResidentGatewayOperation::AbortAcquire),
+            ]
+        );
+        assert_eq!(&adapter.transport.operation_ids[..3], &[1, 2, 3]);
+        assert_eq!(
+            adapter.records[0].phase,
+            CorrelationPhase::TerminalAbortAcquire
+        );
+    }
+
+    #[test]
+    fn journaled_abort_uncertainty_retries_same_operation() {
+        let generation = BootGenerationId::new(3).unwrap();
+        let mut adapter = BootResidentGatewayAdapter::<FixtureTransport, 1>::for_test(
+            FixtureTransport::new(),
+            generation,
+            9,
+        );
+        let (identity, page) = semantic_identity(1);
+        let backing = adapter
+            .acquire_semantic(identity, page, WorkspaceId::new(4).unwrap())
+            .unwrap();
+        let request = ResidentScrubRequest::new(page, backing.operation()).unwrap();
+        adapter.transport.transport_status = Some(KernelStatus::WouldBlock);
+        assert!(matches!(
+            adapter.scrub_backing(request),
+            Ok(BootResidentScrubOutcome::Retry(_))
+        ));
+        assert_eq!(adapter.records[0].phase, CorrelationPhase::BackingLive);
+        assert!(matches!(
+            adapter.request_slot,
+            RequestSlot::PendingUncertain(pending) if pending.operation_id == 2
+        ));
+        adapter.transport.transport_status = None;
+        assert_eq!(adapter.scrub_backing(request).unwrap().page(), page);
+        assert_eq!(&adapter.transport.operation_ids[..3], &[1, 2, 2]);
+        assert_eq!(
+            adapter.records[0].phase,
+            CorrelationPhase::TerminalAbortAcquire
+        );
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    #[test]
+    fn transport_backing_live_uses_transport_abort_from_journaled_cleanup() {
+        let generation = BootGenerationId::new(3).unwrap();
+        let mut adapter = BootResidentGatewayAdapter::<FixtureTransport, 1>::for_test(
+            FixtureTransport::new(),
+            generation,
+            9,
+        );
+        let identity = BootTransportPageIdentity::new(
+            generation,
+            9,
+            crate::lifecycle::AddressSpaceId::new(1, 1).unwrap(),
+            0,
+            [0xA5; 32],
+        )
+        .unwrap();
+        let page = vm::ResidentPageId::new(0, 1).unwrap();
+        let mut acquire = adapter.base_request(
+            ResidentGatewayOperation::Acquire,
+            ResidentGatewayPageKind::Transport,
+        );
+        set_transport_page_identity(&mut acquire, identity, page);
+        acquire.source_bytes = 4096;
+        let response = adapter.exchange_request(acquire).unwrap();
+        adapter
+            .publish_acquire(
+                page,
+                response.operation_id,
+                CorrelationIdentity::Transport {
+                    address_space_slot: identity.address_space().slot,
+                    address_space_generation: identity.address_space().generation,
+                    page_index: identity.page_index(),
+                    source_bytes: 4096,
+                    byte_offset: 0,
+                    binding_digest: identity.binding_digest(),
+                },
+            )
+            .unwrap();
+
+        let cleanup = ResidentScrubRequest::new(page, response.operation_id).unwrap();
+        assert_eq!(adapter.scrub_backing(cleanup).unwrap().page(), page);
+        assert_eq!(
+            adapter.records[0].phase,
+            CorrelationPhase::TerminalAbortAcquire
+        );
+        assert_eq!(
+            &adapter.transport.operations[..2],
+            &[
+                Some(ResidentGatewayOperation::Acquire),
+                Some(ResidentGatewayOperation::AbortAcquire),
+            ]
+        );
+        assert_eq!(
+            adapter.transport.page_kinds[1],
+            Some(ResidentGatewayPageKind::Transport)
+        );
     }
 
     #[test]

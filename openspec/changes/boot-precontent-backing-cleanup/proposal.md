@@ -14,7 +14,7 @@ MM handoff 后续审计又确认同一入口影响 transport 的内容前失败�
 
 复用原 adapter 的 correlation record 和两种既有 wire operation，使 materializer 的内容提交前清理经正式 trait 入口关闭 exact backing。仅确认真实清零/关闭后返回既有 typed completion；保留同 request 的 uncertain retry、terminal replay、代际和 cross-kind 拒绝。补充经过该入口和原 materializer 清理 seam 的定向失败语料。
 
-本 change 为 **PROPOSED**，未实施修复。隔离观察测试断言当前错误现状，不是修复通过。主线 Rust、wire、authority 正文和 C5 apply 均未改变。
+本 change 已在原 gateway adapter 的 journaled cleanup 入口实施并完成定向 host 验证。`BackingLive` 走既有 `AbortAcquire`，`ContentLive` 仍走 `Scrub`；结果与证据边界见[实施记录](evidence/results.md)。wire、authority 正文和 C5 apply 未改变。
 
 ## Capabilities
 

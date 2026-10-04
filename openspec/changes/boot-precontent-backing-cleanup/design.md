@@ -18,3 +18,5 @@ materializer journal 持有 resident/leaf token，adapter record 仅保存 trans
 先把本次仅存在隔离副本的观察断言改为正确行为回归，经实际 `BootResidentGateway::scrub_backing` 入口检查 wire operation/id 和 exact typed completion；较低层 helper 测试不能作为替代。联合 seam 再证明失败页及前序页逆序关闭、resident generation 推进、lifecycle/VM reservations 归还、实际计数不因第二页 pending 丢失、唯一 transaction/source borrow 保留至 rollback receipt。
 
 运行原 gateway、预算、lifecycle/resident/VM 定向回归，记录实际匹配数量、完整日志、source SHA 与 owned Cargo target 清理。只在原可达 test generation 支持同因故障注入时补 guest 证据，不新增生产 runtime flag/测试 authority。严格 OpenSpec 和限定 diff 通过后按原 apply 门处理，不以提案批准替代 C5 durable Audit 决策。
+
+实施仅在原 `BootResidentGatewayAdapter::scrub_backing` 根据 exact correlation record 的 phase 选定 `AbortAcquire` 或 `Scrub`，随后沿原 `release_page_classified` 重验 generation、backing operation、身份与相位。pending uncertain 保持同一选定 operation/id；成功后依原路径生成 cleanup receipt。materializer 的 journaled 调用及其逆序回收不改，测试 fixture 只注入首个内容初始化失败以检查该 seam。结果见[实施记录](evidence/results.md)。

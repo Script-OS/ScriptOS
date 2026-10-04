@@ -6966,6 +6966,7 @@ mod tests {
         abort_import_acquired_calls: usize,
         import_window_bytes: Vec<u8>,
         duplicate_gpa: bool,
+        fail_content_on_call: Option<usize>,
         fail_scrub_on_call: Option<usize>,
         retry_scrub_on_call: Option<usize>,
     }
@@ -6982,6 +6983,7 @@ mod tests {
                 abort_import_acquired_calls: 0,
                 import_window_bytes: Vec::new(),
                 duplicate_gpa: false,
+                fail_content_on_call: None,
                 fail_scrub_on_call: None,
                 retry_scrub_on_call: None,
             }
@@ -7004,6 +7006,13 @@ mod tests {
         fn with_scrub_failure(call: usize) -> Self {
             Self {
                 fail_scrub_on_call: Some(call),
+                ..Self::new()
+            }
+        }
+
+        fn with_content_failure(call: usize) -> Self {
+            Self {
+                fail_content_on_call: Some(call),
                 ..Self::new()
             }
         }
@@ -7052,6 +7061,9 @@ mod tests {
             request: BootContentRequest<'_>,
         ) -> Result<ResidentContentReceipt, KernelStatus> {
             self.content_calls += 1;
+            if self.fail_content_on_call == Some(self.content_calls) {
+                return Err(KernelStatus::WrongState);
+            }
             let operation = self.take_operation();
             let mut hasher = blake3::Hasher::new();
             hasher.update(b"ScriptOS FixtureBootContent v1\0");
@@ -14074,6 +14086,66 @@ mod tests {
         assert_eq!(rollback.released_mappings(), 6);
         assert_eq!(rollback.released_objects(), 6);
         assert_ne!(rollback.rollback_digest(), [0; 32]);
+    }
+
+    #[test]
+    fn initialize_failure_closes_all_materializing_backings_before_publication() {
+        let bytes = semantic_bundle(true, true, 0x11, [0xA5; 32]);
+        let authenticated = verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap();
+        let semantic = verify_boot_root_plans(authenticated, &ALLOW_ROOTS).unwrap();
+        let source =
+            prepare_boot_generation_materialization(semantic, source_lease(&bytes)).unwrap();
+        let mut ledger = BootGenerationLedger::new();
+        let mut transaction = ledger.begin(source).unwrap();
+        bind_test_inventory(&mut transaction);
+        let mut materializer = materializer::<6, 14, 2>(&transaction).unwrap();
+        let mut lifecycle = MaterializerAuth::new(NoopPublication::<2, 8>::new());
+        let mut resident = MaterializerPages::new(ResidentCapabilityKey::for_test());
+        let mut gateway = FixtureBootResidentGateway::with_content_failure(1);
+        let mut fault = TestFaultAuthority::<2, 2>::armed_for_test();
+        let (root0_layout, root1_layout) = reserve_fixture_capacity(
+            &mut materializer,
+            &transaction,
+            &mut lifecycle,
+            &mut resident,
+        );
+        for (index, layout) in [root0_layout, root1_layout].iter().enumerate() {
+            let prepared = materializer
+                .prepare_root(&transaction, index, layout)
+                .unwrap();
+            materializer.commit_root(prepared).unwrap();
+        }
+        materializer
+            .prepare_mapping_records(&mut lifecycle)
+            .unwrap();
+        materializer
+            .prepare_initial_view_tokens(&mut fault)
+            .unwrap();
+        while !materializer
+            .materialize_next_backing(&transaction, &mut gateway, &mut resident)
+            .unwrap()
+        {}
+        assert_eq!(gateway.backing_calls, 14);
+        assert_eq!(
+            materializer.prepare_next_page_install(
+                &transaction,
+                &mut lifecycle,
+                &mut fault,
+                &mut gateway,
+                &mut resident,
+            ),
+            Err(BootMaterializerError::AuthorityRejected(
+                KernelStatus::WrongState
+            ))
+        );
+        let rollback = materializer
+            .abort_prepublication(&mut lifecycle, &mut fault, &mut gateway, &mut resident)
+            .unwrap();
+        assert_eq!(gateway.content_calls, 1);
+        assert_eq!(gateway.scrub_calls, 14);
+        assert_eq!(rollback.released_pages(), 14);
+        assert_eq!(rollback.released_mappings(), 6);
+        assert_eq!(rollback.released_objects(), 6);
     }
 
     #[test]

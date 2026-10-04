@@ -368,6 +368,8 @@ pub(crate) trait BootResidentGateway {
         request: BootContentRequest<'_>,
     ) -> Result<ResidentContentReceipt, KernelStatus>;
 
+    /// Close a journaled backing after materializer ownership transfer. The gateway
+    /// chooses AbortAcquire before content initialization and Scrub after it.
     fn scrub_backing(
         &mut self,
         request: ResidentScrubRequest,
