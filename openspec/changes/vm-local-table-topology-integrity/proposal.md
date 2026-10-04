@@ -14,7 +14,7 @@
 
 合法 ResidentPage 的多 GVA leaf alias 与经 seal 采用的 external supervisor branch 保持各自原契约。本项仅修正本地页表 storage 的唯一归属，不能把 data-page 共享误判成 table 共享。
 
-当前只交付审计、观察夹具证据和提案。修复未实施，主线 Rust、权威正文及 C5 apply 状态不变。
+已在原 `VmCore` 有界预检中修复，并将三项观察改为坏输入零效果拒绝测试；权威正文及 C5 apply 状态不变。实施与验证见[拓扑修复证据](evidence/20261005-topology-fix.md)。
 
 ## Capabilities
 
@@ -22,4 +22,4 @@
 
 ## Impact
 
-拟修改 `crates/sos-kernel/src/vm.rs` 的整根结构预检及相应回归测试；核对 lifecycle 的 Published D130、Unpublished detach 与 final root-release 消费者，覆盖当前已绑定 root 和无 ASID 的新建 root 清理。临时 scratch 与最坏遍历成本需计入现有栈/资源门，不扩大 profile。若需要改变 lifecycle authority 或 wire，应另立设计项，不能借本项混入。真实 RFENCE/SMP、匿名 H4、普通用户启动、Wait 缺陷及 C5 durable Audit 仍由原任务持有。
+修改限于 `crates/sos-kernel/src/vm.rs` 的整根结构预检及回归测试；复用同一 VM mutation gate，未扩大 profile、lifecycle authority 或 wire。已覆盖 Published D130、空树/未绑定 root 释放、合法 ResidentPage 多映射及 external supervisor branch。真实 RFENCE/SMP、匿名 H4、普通用户启动、Wait 缺陷及 C5 durable Audit 仍由原任务持有。

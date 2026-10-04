@@ -68,3 +68,7 @@ baseline stderr包含一个由supervisor drift fixture主动catch_unwind的panic
 原stdout的EOF空行、unified patch的空行context marker及原MM-1摘录的末尾空行保持原始字节；diff格式检查仅精确排除这七个raw evidence文件，其余提案/报告/JSON/Python仍检查。没有strip观察patch或借全目录排除隐藏普通变更。
 
 新项为PROPOSED，修复tasks尚未实施。本轮不宣布MM-1全量、全OS审计、C5 apply、登录/shell或`/app`/`/deps`完成。
+
+## 后续修复记录（2026-10-05）
+
+上述三项观察已由[本地页表拓扑修复](../../vm-local-table-topology-integrity/evidence/20261005-topology-fix.md)转为主线零效果拒绝回归。同一 `VmCore` 有界预检同时覆盖 detach 的 prepare/commit 重验与 `free_root`，并保留合法 ResidentPage leaf alias、external supervisor branch。默认/C4 VM host 测试、C4 D130 生命周期筛选测试与正式 RV64 ELF 构建/调用深度门已通过；未新运行 guest RFENCE/SMP，原审计时的现状与证据字节保持历史原貌。

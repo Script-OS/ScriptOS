@@ -2631,46 +2631,46 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
         table: usize,
         tables: &mut [usize; POOL_PAGES],
     ) -> Result<usize, VmError> {
-        if table >= POOL_PAGES {
-            return Err(VmError::Corrupt);
-        }
-        tables[0] = table;
-        let mut table_count = 1;
-        let mut cursor = 0;
-        while cursor < table_count {
-            let table = tables[cursor];
-            cursor += 1;
-            // 每张表只扫描一次 sparse ledger。这样空树回收是
-            // O(table_pages * (512 + attachments))，不会对 512 个空槽逐项重扫 ledger。
-            let mut seen_locations = [0u64; PT_ENTRIES / 64];
-            let mut has_live_attachment = false;
+        let table_count = self.verify_local_table_topology(table, false, tables)?;
+        for table in tables[..table_count].iter().copied() {
+            // A leftover reservation or attachment must not be released with an empty table.
             for attachment in self.leaf_attachments.iter().copied() {
                 self.validate_leaf_attachment(attachment)?;
-                if attachment.is_empty() || attachment.table() != table {
-                    continue;
+                if !attachment.is_empty() && attachment.table() == table {
+                    return if attachment.is_reserved() {
+                        Err(VmError::Corrupt)
+                    } else {
+                        Err(VmError::LeafAttached)
+                    };
                 }
-                let slot = attachment.slot();
-                let bit = 1u64 << (slot % 64);
-                if seen_locations[slot / 64] & bit != 0 {
-                    return Err(VmError::Corrupt);
-                }
-                seen_locations[slot / 64] |= bit;
-                if attachment.is_reserved() {
-                    // free_root 与 outstanding prepare 不能并发；泄漏 reservation
-                    // 必须 fail closed，不能把其路径当空树释放。
-                    return Err(VmError::Corrupt);
-                }
-                let entry = self.pages[table][slot];
-                if !leaf_pte_is_live(entry)? {
-                    return Err(VmError::Corrupt);
-                }
-                has_live_attachment = true;
             }
-            if has_live_attachment {
-                return Err(VmError::LeafAttached);
-            }
+        }
+        Ok(table_count)
+    }
+
+    /// Verify that the local Sv39 tables form one exclusive three-level tree. The bounded
+    /// traversal is also the free_root release order; external supervisor backing is not local.
+    fn verify_local_table_topology(
+        &self,
+        root: usize,
+        allow_leaves: bool,
+        tables: &mut [usize; POOL_PAGES],
+    ) -> Result<usize, VmError> {
+        if root >= POOL_PAGES || !self.meta[root].allocated {
+            return Err(VmError::Corrupt);
+        }
+        let mut seen = [false; POOL_PAGES];
+        let mut depths = [0u8; POOL_PAGES];
+        tables[0] = root;
+        seen[root] = true;
+        let mut count = 1;
+        let mut cursor = 0;
+        while cursor < count {
+            let table = tables[cursor];
+            let depth = depths[table];
+            cursor += 1;
             for slot in 0..PT_ENTRIES {
-                if table == tables[0]
+                if table == root
                     && self
                         .supervisor_branch
                         .as_ref()
@@ -2686,22 +2686,50 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
                     continue;
                 }
                 if entry & PTE_PERM_MASK != 0 {
+                    if depth != 2 {
+                        return Err(VmError::HugeLeaf);
+                    }
+                    leaf_pte_is_live(entry)?;
+                    if !allow_leaves {
+                        return Err(VmError::LeafAttached);
+                    }
+                    continue;
+                }
+                if depth == 2 {
                     return Err(VmError::Corrupt);
                 }
                 let child = self.live_child(entry)?;
-                // The queue is also the visited set.  A parent is enqueued before its children,
-                // so the same order can be traversed backwards after the preflight succeeds.
-                if tables[..table_count].contains(&child) {
+                if seen[child] || count == POOL_PAGES {
                     return Err(VmError::Corrupt);
                 }
-                if table_count == POOL_PAGES {
-                    return Err(VmError::Corrupt);
-                }
-                tables[table_count] = child;
-                table_count += 1;
+                seen[child] = true;
+                depths[child] = depth + 1;
+                tables[count] = child;
+                count += 1;
             }
         }
-        Ok(table_count)
+        // A table in this tree may not also be reached from another allocated local table,
+        // including an inactive root or an otherwise orphaned allocated page.
+        for parent in 0..POOL_PAGES {
+            if !self.meta[parent].allocated || seen[parent] {
+                continue;
+            }
+            for (slot, entry) in self.pages[parent].iter().copied().enumerate() {
+                if self
+                    .supervisor_branch
+                    .as_ref()
+                    .is_some_and(|seal| slot == seal.l2_slot() && entry == seal.root_entry())
+                    || entry & PTE_V == 0
+                    || entry & PTE_PERM_MASK != 0
+                {
+                    continue;
+                }
+                if seen[self.live_child(entry)?] {
+                    return Err(VmError::Corrupt);
+                }
+            }
+        }
+        Ok(count)
     }
 
     fn free_page_storage(&mut self, table: usize) -> Result<(), VmError> {
@@ -2891,6 +2919,8 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
         target_harts: u64,
     ) -> Result<(u32, [u8; 32]), VmError> {
         self.verify_root_supervisor_branch(root_index)?;
+        let mut tables = [usize::MAX; POOL_PAGES];
+        self.verify_local_table_topology(root_index, true, &mut tables)?;
         let mut hasher = blake3::Hasher::new();
         hasher.update(b"ScriptOS Vm PreparedResidentRootDetach v1\0");
         hasher.update(&(root_index as u64).to_le_bytes());
@@ -3750,21 +3780,35 @@ mod tests {
     }
 
     #[test]
-    fn free_root_releases_a_deep_chain_using_the_full_pool_capacity() {
+    fn free_root_releases_a_wide_tree_using_the_full_pool_capacity() {
         let mut core = VmCore::<32>::new();
         let (root, _) = alloc_space(&mut core);
-        let mut parent = core.page_index(root).unwrap();
-        for _ in 1..32 {
+        let root_index = core.page_index(root).unwrap();
+        for slot in 0..31 {
             let child = core.alloc_page().unwrap();
             let gpa = core.table_gpa(child.index as usize).unwrap();
-            core.pages[parent][0] = ((gpa >> 12) << 10) | PTE_V;
-            parent = child.index as usize;
+            core.pages[root_index][slot] = ((gpa >> 12) << 10) | PTE_V;
         }
         assert_eq!(core.free_pages(), 0);
 
         core.free_root(root).unwrap();
 
         assert_eq!(core.free_pages(), 32);
+    }
+
+    #[test]
+    fn unpublished_root_without_asid_releases_its_exclusive_local_table() {
+        let mut core = VmCore::<2, 1, 1>::new();
+        let root = core.alloc_root().unwrap();
+        let child = core.alloc_page().unwrap();
+        let root_index = core.page_index(root).unwrap();
+        let gpa = core.table_gpa(child.index as usize).unwrap();
+        core.pages[root_index][0] = ((gpa >> 12) << 10) | PTE_V;
+        let closures = core.test_translation_closures();
+
+        core.free_root(root).unwrap();
+        assert_eq!(core.free_pages(), 2);
+        assert_eq!(core.test_translation_closures(), closures);
     }
 
     #[test]
@@ -5071,6 +5115,157 @@ mod tests {
         malformed.map_4k(root, va, RW).unwrap();
         malformed.leaf_attachments[0].location = LeafAttachment::EMPTY_LOCATION;
         assert_eq!(malformed.query_resident(root, va), Err(VmError::Corrupt));
+    }
+
+    #[test]
+    fn same_root_table_alias_rejects_detach_before_any_effect() {
+        let mut core = VmCore::<8, 4, 2>::new();
+        let (root, _) = alloc_space(&mut core);
+        let va = 0x4000;
+        core.map_4k(root, va, RW).unwrap();
+        let root_index = core.page_index(root).unwrap();
+        let mid = core.live_child(core.pages[root_index][0]).unwrap();
+        core.pages[mid][1] = core.pages[mid][0];
+        let pages = core.pages;
+        let attachments = core.leaf_attachments.map(|a| (a.owner, a.location));
+        let closures = core.test_translation_closures();
+
+        assert!(matches!(
+            core.prepare_detach_resident_root(root),
+            Err(VmError::Corrupt)
+        ));
+        assert_eq!(core.pages, pages);
+        assert_eq!(
+            core.leaf_attachments.map(|a| (a.owner, a.location)),
+            attachments
+        );
+        assert_eq!(core.test_translation_closures(), closures);
+        assert_eq!(core.query_perms(root, va), Ok(Some(RW)));
+        assert_eq!(core.query_perms(root, va + L1_SPAN), Ok(Some(RW)));
+    }
+
+    #[test]
+    fn independent_tables_may_map_the_same_resident_page() {
+        let mut core = VmCore::<8, 4, 2>::new();
+        let (root, _) = alloc_space(&mut core);
+        let va = 0x4000;
+        let page = ResolvedResidentPage::for_test(0x5d0);
+        core.map_resident_4k(root, va, page, RW).unwrap();
+        core.map_resident_4k(root, va + L1_SPAN, page, RW).unwrap();
+
+        let prepared = core.prepare_detach_resident_root(root).unwrap();
+        assert_eq!(prepared.leaf_count(), 2);
+        let fact = core.commit_prepared_detach_resident_root(prepared);
+        assert_eq!(fact.leaf_count(), 2);
+        assert_eq!(core.query_perms(root, va), Ok(None));
+        assert_eq!(core.query_perms(root, va + L1_SPAN), Ok(None));
+    }
+
+    #[test]
+    fn detach_commit_rechecks_table_topology_before_retiring_a_leaf() {
+        let mut core = VmCore::<8, 4, 2>::new();
+        let (root, _) = alloc_space(&mut core);
+        let va = 0x4000;
+        core.map_4k(root, va, RW).unwrap();
+        let prepared = core.prepare_detach_resident_root(root).unwrap();
+        let root_index = core.page_index(root).unwrap();
+        let mid = core.live_child(core.pages[root_index][0]).unwrap();
+        core.pages[mid][1] = core.pages[mid][0];
+        let pages = core.pages;
+        let attachments = core.leaf_attachments.map(|a| (a.owner, a.location));
+        let closures = core.test_translation_closures();
+
+        let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            core.commit_prepared_detach_resident_root(prepared);
+        }));
+        assert!(failed.is_err());
+        assert_eq!(core.pages, pages);
+        assert_eq!(
+            core.leaf_attachments.map(|a| (a.owner, a.location)),
+            attachments
+        );
+        assert_eq!(core.test_translation_closures(), closures);
+        assert_eq!(core.query_perms(root, va), Ok(Some(RW)));
+    }
+
+    #[test]
+    fn cross_root_table_alias_rejects_detach_without_changing_active_peer() {
+        let mut core = VmCore::<8, 4, 2>::new();
+        core.adopt_schedulable_harts(1).unwrap();
+        let (target, _) = alloc_space(&mut core);
+        let (peer, peer_asid) = alloc_space(&mut core);
+        let va = 0x4000;
+        core.map_4k(peer, va, RW).unwrap();
+        core.switch_asid(None, Some(peer_asid), 0, || {}).unwrap();
+        let target_index = core.page_index(target).unwrap();
+        let peer_index = core.page_index(peer).unwrap();
+        core.pages[target_index][0] = core.pages[peer_index][0];
+        let pages = core.pages;
+        let attachments = core.leaf_attachments.map(|a| (a.owner, a.location));
+        let closures = core.test_translation_closures();
+
+        assert!(matches!(
+            core.prepare_detach_resident_root(target),
+            Err(VmError::Corrupt)
+        ));
+        assert_eq!(core.pages, pages);
+        assert_eq!(
+            core.leaf_attachments.map(|a| (a.owner, a.location)),
+            attachments
+        );
+        assert_eq!(core.query_perms(peer, va), Ok(Some(RW)));
+        assert_eq!(core.active_harts_for_root(peer), Ok(1));
+        assert_eq!(core.test_translation_closures(), closures);
+    }
+
+    #[test]
+    fn cross_root_empty_table_alias_rejects_free_before_storage_release() {
+        let mut core = VmCore::<8, 4, 2>::new();
+        core.adopt_schedulable_harts(1).unwrap();
+        let (target, _) = alloc_space(&mut core);
+        let (peer, peer_asid) = alloc_space(&mut core);
+        let child = core.alloc_page().unwrap();
+        let entry = ((core.table_gpa(child.index as usize).unwrap() >> 12) << 10) | PTE_V;
+        let target_index = core.page_index(target).unwrap();
+        let peer_index = core.page_index(peer).unwrap();
+        core.pages[target_index][0] = entry;
+        core.pages[peer_index][0] = entry;
+        core.switch_asid(None, Some(peer_asid), 0, || {}).unwrap();
+        let pages = core.pages;
+        let free = core.free_pages();
+        let closures = core.test_translation_closures();
+
+        assert_eq!(core.free_root(target), Err(VmError::Corrupt));
+        assert_eq!(core.pages, pages);
+        assert_eq!(core.free_pages(), free);
+        assert_eq!(core.query_perms(peer, 0x4000), Ok(None));
+        assert_eq!(core.active_harts_for_root(peer), Ok(1));
+        assert_eq!(core.test_translation_closures(), closures);
+    }
+
+    #[test]
+    fn fourth_level_local_table_is_not_an_sv39_tree() {
+        let mut core = VmCore::<4, 1, 1>::new();
+        let (root, _) = alloc_space(&mut core);
+        let mid = core.alloc_page().unwrap();
+        let leaf = core.alloc_page().unwrap();
+        let extra = core.alloc_page().unwrap();
+        let root_index = core.page_index(root).unwrap();
+        for (parent, child) in [
+            (root_index, mid),
+            (mid.index as usize, leaf),
+            (leaf.index as usize, extra),
+        ] {
+            let gpa = core.table_gpa(child.index as usize).unwrap();
+            core.pages[parent][0] = ((gpa >> 12) << 10) | PTE_V;
+        }
+        let pages = core.pages;
+        assert!(matches!(
+            core.prepare_detach_resident_root(root),
+            Err(VmError::Corrupt)
+        ));
+        assert_eq!(core.free_root(root), Err(VmError::Corrupt));
+        assert_eq!(core.pages, pages);
     }
 
     #[test]
