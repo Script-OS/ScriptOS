@@ -202,14 +202,18 @@ pub const SYSCALL_GETCHAR: u32 = 11;
 ///   区块 + 装载恒等映射探针镜像 + 注册进轮转集。
 /// - destroy：Success + a1 = 0（真实回收：区域/页表/guest 槽/ws id 全部
 ///   释放可复用）。
-/// - restart：Success + a1 = 新 ws id（destroy-if-occupied + create；
-///   同区重建——first-fit 记录序保证回收后立即重建落同区域，见 hivebase
-///   workspace.rs；region 经 status 取得）。
+/// - restart：Success + a1 = 新 ws id（目标在位时先 destroy，再走通用
+///   create；目标不在位时直接 create）。调用者必须使用回复的 id 查询
+///   status。ws id 与 HPA 均独立 first-fit；同 id/同 HPA 只是在固定
+///   NORMAL fixture 中观察到的结果，不是通用保证。目标已销毁后若 create
+///   的区域、页表组、guest 槽或 ws id 资源不足，返回 NoSpace，目标不会回滚。
 /// - grow（MEM-1）：Success + a1 = 新 region 大小（字节）。a2 = 额外
 ///   2MiB 单位数（≥1）。只许相邻空闲 HPA 扩展；id 0/1（kernel A / B2）
-///   不可 grow。create 默认仍 2MiB（W1 复用起点不变量）。
+///   不可 grow。create 默认仍 2MiB；固定 W1 fixture 观察到的复用起点不是
+///   任意布局下的保证。
 /// - 错误：InvalidArg = op 越界 / op 0–6 且 a2≠0 / op 7 且 a2=0 /
-///   id 越界（≥8）或不在位 / id 0 的 destroy/restart / id 0/1 的 grow；
+///   id 越界（≥8）/ 对要求在位的操作传入空 id / id 0 的 destroy/restart /
+///   id 0/1 的 grow；restart 的有效空 id 仍会直接尝试 create；
 ///   NoSpace = create/restart/grow 无空闲区域（grow = 无足够相邻空闲）/
 ///   页表组/guest 表槽/ws id（结构化拒绝，系统继续）。
 pub const SYSCALL_WORKSPACE: u32 = 12;
@@ -222,7 +226,7 @@ pub const WS_OP_STATUS: u32 = 1;
 pub const WS_OP_CREATE: u32 = 2;
 /// workspace op：destroy(id)（真实回收；id 0 = kernel guest → InvalidArg）。
 pub const WS_OP_DESTROY: u32 = 3;
-/// workspace op：restart(id)（destroy-if-occupied + create 同区；回复新 ws id）。
+/// workspace op：restart(id)（目标在位时先 destroy，再执行通用 create；回复新 ws id）。
 pub const WS_OP_RESTART: u32 = 4;
 
 // ---------------------------------------------------------------------------

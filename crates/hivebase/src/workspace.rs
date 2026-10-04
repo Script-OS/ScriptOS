@@ -18,11 +18,13 @@
 //!   注册进 ws 表（轮转集）——复用 B2 的 lifecycle::create 原语，
 //!   零新分配路径；
 //! - destroy = **真实回收**（区域归还分配器、页表组归还池、槽释放、
-//!   ws id 释放）——first-fit 记录序保证「destroy 后立即 create 落同
-//!   HPA」（行级核算见下），地址复用证据；
-//! - restart = destroy-if-occupied + create（同区重建——destroy 释放的
-//!   记录序在数组前部、后续 create 的 first-fit 命中同一记录；回复新
-//!   ws id（first-fit = 原 id））。
+//!   ws id 释放）。固定 NORMAL fixture 中，destroy 后立即 create 观察到
+//!   同 HPA；这依赖该 fixture 的空闲槽/记录布局，不是通用保证；
+//! - restart = 目标在位时先 destroy，再调用通用 ws_create；目标不在位时
+//!   直接调用 ws_create。数字 ws id 与 HPA 各自 first-fit，回复的是 create
+//!   实际分配的 new_id。低位空洞可使新 id/HPA 改变；同 id/同 HPA 仅为
+//!   固定 fixture 观察。目标销毁后 create 若资源耗尽会返回 NoSpace，且
+//!   不恢复已销毁目标。
 //!
 //! **W2-FIX（2026-08-17，用户实测缺陷修复）**：
 //! - 探针恒 spin（guest_w.S 模式门控自杀移除）——`ws create` 后 guest
@@ -42,16 +44,17 @@
 //!   B workspace 创建只由 A 的**首次** op 6 触发（无门控时 `ws destroy
 //!   1` 后 B 会被周期性查询静默复活）。
 //!
-//! **first-fit 记录序行级核算**（alloc.rs init 布局；W2 更新）：
+//! **固定 NORMAL fixture 的 first-fit 布局**（alloc.rs init；W2 更新）：
 //! 记录 0 = 0x84000000..0x85000000（B2 的 C/D 区，D 未销毁 → in-use）、
 //! 记录 7 = 0x8E200000..0x8FE00000（30MiB 自由——W2 的 B-ramdisk
 //! （0x8C000000..0x8E000000）与 B-clone（0x8E000000..0x8E200000）in-use
 //! 预留把自由区起点自 W1 时代的 0x8C000000 迁至 0x8E200000）——ws create
 //! 2MiB 命中记录 7（start 0x8E200000），余量 28MiB 拆入新记录槽（数组
-//! 后部）；destroy 释放记录 7 → 下次 create 的 first-fit 从数组头部扫描
-//! 先命中记录 7 → 同 HPA 0x8E200000（地址复用机制不变，地址值迁移——
-//! run.sh/PLAN 判定锚点同步迁移）。restart 的同区重建依赖同一事实
-//! （destroy 与 create 之间无其它分配者——单 hart trap 上下文顺序执行）。
+//! 后部）；在这个无低位空洞的布局中，destroy 后 create 的区域 first-fit
+//! 观察到 HPA 0x8E200000。区域释放会 coalesce，别的空闲记录或低位空洞会
+//! 改变下一次 first-fit；因此该地址只解释固定 fixture 的判定锚点，不能
+//! 推广为所有 destroy/create 或 restart 的地址保证。restart 还会独立扫描
+//! 动态 ws id 2..7，回复实际新 id；两次扫描都没有预留原 id/区域。
 //!
 //! destroy 语义扩展（对 B2 的 lifecycle::destroy）：ws destroy 允许
 //! Running guest——先把状态置 Dead（= 终止 + 回收）。安全依据：ws ops
@@ -688,9 +691,9 @@ fn ws_destroy_impl(id: usize) -> Result<(), usize> {
     Ok(())
 }
 
-/// restart(id)：destroy-if-occupied + create（同区重建——first-fit 记录序
-/// 保证，见模块头行级核算）。回复新 ws id（first-fit = 原 id）。id 0 →
-/// InvalidArg；创建资源耗尽 → NoSpace。
+/// restart(id)：在位时 destroy 后调用通用 create，不在位时直接 create。
+/// 回复实际创建的 new_id；低位空洞可能改变 ws id 与 HPA。目标销毁后若
+/// 创建资源不足会返回 NoSpace，且不回滚销毁。id 0/越界 → InvalidArg。
 fn ws_restart(id: usize) -> (usize, usize) {
     if id == 0 {
         putstr(
@@ -728,8 +731,8 @@ fn ws_restart(id: usize) -> (usize, usize) {
 /// （MEM-1）。id 0/1 不可 grow（kernel A / B2 两侧都是 in-use 预留，
 /// 即便允许也会 NoSpace——显式 InvalidArg 比静默失败清楚）；units=0
 /// 或溢出 → InvalidArg；无紧邻空闲 → NoSpace。成功 data = 新 size 字节。
-/// create 默认仍 2MiB：grow 后 destroy 的记录变大，下次 create first-fit
-/// 仍命中同一 start（W1 复用起点不变量）。
+/// create 默认仍 2MiB：grow 后 destroy 会释放完整记录；固定 W1 fixture
+/// 中下次 create first-fit 观察到同一 start，存在更早空闲记录时不保证。
 fn ws_grow(id: usize, units: usize) -> (usize, usize) {
     if id < 2 || id >= WS_MAX {
         putstr("[hivebase] ws op: grow id ");

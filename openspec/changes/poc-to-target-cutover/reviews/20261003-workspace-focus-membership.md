@@ -50,3 +50,7 @@ FOCUS-1/IDENTITY-2 明确 M1 后置。M1 是单 normal workspace 的 provider-lo
 固定 absolute stable cargo/RUSTC/RUSTDOC 1.98.1，显式 aarch64-apple-darwin，两个既有 shared targets 共16项通过。observer 首次链接缺一个常量依赖，补齐后链接及8个独立子进程通过；各步输入SHA稳定。首次错误、最终源码及原输出均保留。只删除本轮 owned Cargo缓存与observer binary，原日志/快照保留，不清理他人缓存。
 
 三项提案与 umbrella 分别执行 OpenSpec strict。出版仅加入本轮报告、提案、证据及 README/plan 的审计导航；34项 foreign tracked 内容反向对账，原OS实现与并行M1文件保持。只读 verifier 绑定输入/原日志/报告/提案与未实施状态，后续正式 apply 可使 `--current` 不再适用。
+
+## 后续跟踪：restart 合同注释同步（2026-10-04）
+
+`legacy-workspace-restart-contract-reconciliation` 已按[核对与验证记录](../../legacy-workspace-restart-contract-reconciliation/evidence.md)完成注释同步。shared/HS 注释现描述 occupied target 的 destroy 后通用 first-fit create、实际回复的新 id，以及目标销毁后 create 失败不回滚；同 id/同 HPA 被限定为固定 NORMAL fixture 观察。原 `restart-lower-hole` 观察仍为成功返回 id 2、HPA `0x8e400000` → `0x8e200000`。run.sh 既有 fixture 判定代码和值保持不变。该文档工作不实现正式 workspace/focus/identity/lifecycle，也不改变这些正式项目的实施状态。

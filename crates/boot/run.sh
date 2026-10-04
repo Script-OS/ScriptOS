@@ -1446,7 +1446,7 @@ if [ "$MODE" = "interactive" ] || [ "$MODE" = "interactive-debug" ]; then
         exit 1
     fi
     # ---- Task W1（D28）NORMAL 判定：/bin/ws exec 链 + syscall 12 往返 +
-    #   生命周期 + 地址复用（注入序列见 normal_retry.sh：ws list → ws
+    #   生命周期 + 固定序列中的地址复用观察（注入序列见 normal_retry.sh：ws list → ws
     #   create → ws status 2 → ws destroy 2 → ws create → ws restart 2 →
     #   ws destroy 2 → ws list）。**计数锚点一律用 hivebase 侧行（HS putstr
     #   单 trap 执行流内完成、轮转只在 trap 边界发生——HS 行原子不可切分，
@@ -1470,14 +1470,15 @@ if [ "$MODE" = "interactive" ] || [ "$MODE" = "interactive-debug" ]; then
         echo "完整日志: $LOG" >&2
         exit 1
     fi
-    # ② create 同区域（地址复用证据——HS 侧 create 行原子计数：
+    # ② 固定 NORMAL fixture 下 create 同区域（地址复用观察——HS 侧 create 行原子计数：
     #    region 0x000000008e200000 = 分配器 first-fit 记录序确定性区域
     #    （**W2 判定等价迁移**：B-ramdisk（0x8C000000..0x8E000000）与
     #    B-clone（0x8E000000..0x8E200000）in-use 预留把 first-fit 起点自
     #    0x8c000000 迁至 0x8e200000；行级核算见 hivebase workspace.rs）；
-    #    W1 块 = 显式 create ×2 + restart 内部 create ×1 = 3。
+    #    W1 块 = 显式 create ×2 + restart 内部 create ×1 = 3。低位无空洞的
+    #    受控序列观察到同 id/HPA；这不构成一般 destroy/restart 保证。
     #    **D54 重基线**：扣除 demo ws → 断言 ≥2 = W1 两次 destroy 后
-    #    create 同 HPA 证据。
+    #    create 在此固定 fixture 同 HPA 的观察证据。
     WS_CREATE2=$(grep -cF "[hivebase] ws op: create -> ws id 2 (guest 'W2', handle 5), region 0x000000008e200000" "$LOG")
     if [ "$WS_CREATE2" -lt 2 ]; then
         echo "" >&2
@@ -1571,8 +1572,8 @@ if [ "$MODE" = "interactive" ] || [ "$MODE" = "interactive-debug" ]; then
         echo "完整日志: $LOG" >&2
         exit 1
     fi
-    # ⑤ restart 证据行（destroy+create 同区，region 再现——HS 侧行原子，
-    #    单锚点即足）。
+    # ⑤ restart 固定 fixture 的地址观察（destroy+create 后 region 再现——
+    #    HS 侧行原子，单锚点即足；不构成通用同区合同）。
     if ! grep -qF "[hivebase] ws op: restart -> ws id 2 recreated (destroy + create), region 0x000000008e200000" "$LOG"; then
         echo "" >&2
         echo "错误: 日志中未找到 '[hivebase] ws op: restart -> ws id 2 recreated (destroy + create), region 0x000000008e200000'，Task W1/W2（NORMAL ws restart 同区重建——region 判定等价迁移）验证未通过" >&2

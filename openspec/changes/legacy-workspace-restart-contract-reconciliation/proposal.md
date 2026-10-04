@@ -8,7 +8,7 @@ workspace 逐项审计 W22 确认旧合同过度承诺：shared syscall 文档�
 
 ## What Changes
 
-将旧 shared/HS 注释限定为 destroy-if-occupied + first-fit create，调用者使用回复的新 id；同 id/同 HPA 只是特定受控 fixture 的观察，非一般保证。此项 **PROPOSED，未实施**，不改变运行行为。
+将旧 shared/HS 注释限定为目标在位时先 destroy、再调用通用 first-fit create；调用者使用回复的新 id。目标销毁后 create 可能因资源不足返回 NoSpace，且不会恢复原目标。同 id/同 HPA 只是特定受控 fixture 的观察，非一般保证。本 change 已完成注释同步；运行行为未变。
 
 ## Capabilities
 
@@ -16,4 +16,4 @@ workspace 逐项审计 W22 确认旧合同过度承诺：shared syscall 文档�
 
 ## Impact
 
-拟同步 crates/shared/src/lib.rs 与 crates/hivebase/src/workspace.rs 的相关说明，必要时限定 run.sh 的判定注释；不改变 selector、地址分配、wire、旧 fixture 判定值或引入地址保留机制。FOCUS/IDENTITY/正式 restart 仍按原任务。
+同步 crates/shared/src/lib.rs 与 crates/hivebase/src/workspace.rs 的相关说明，并限定 run.sh 的判定注释。没有改变 selector、地址分配、wire、旧 fixture 判定值，也没有引入地址保留机制。FOCUS/IDENTITY/正式 restart 仍按原任务。
