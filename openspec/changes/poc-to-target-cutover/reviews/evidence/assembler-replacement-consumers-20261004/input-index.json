@@ -1,0 +1,167 @@
+{
+  "head": "2ac652cf8379a906ed987198c7384685db7617c9",
+  "inputs": [
+    {
+      "path": "Cargo.lock",
+      "kind": "source",
+      "bytes": 11919,
+      "sha256": "68234d494905208f67b8c8f71956c02d8651cda2f8d115f70ba720108f734bfe",
+      "equals_head": true
+    },
+    {
+      "path": "Cargo.toml",
+      "kind": "source",
+      "bytes": 878,
+      "sha256": "f50a988843ddcbf2ef4fdbfbcf7defde1587c2ea6016569d2d28e79f7cd0e349",
+      "equals_head": true
+    },
+    {
+      "path": "crates/sos-services/Cargo.toml",
+      "kind": "source",
+      "bytes": 2249,
+      "sha256": "a2b55981568c669ac530744fa9af51864da58a1aba41d02359fbdc9ed8328752",
+      "equals_head": true
+    },
+    {
+      "path": "crates/sos-services/src/bin/service_assembler.rs",
+      "kind": "source",
+      "bytes": 60274,
+      "sha256": "0017cb02ed66ec471bf5ef53962eff20bf50996de751ce5e289db00ee642d593",
+      "equals_head": true
+    },
+    {
+      "path": "crates/sos-services/src/bin/service_ipc_reg.rs",
+      "kind": "source",
+      "bytes": 27137,
+      "sha256": "b5e7357424ffe1bbc69bc8c0b1275b3a9114fb210123caf41121ccfa8e40c88b",
+      "equals_head": true
+    },
+    {
+      "path": "crates/sos-services/src/lib.rs",
+      "kind": "source",
+      "bytes": 103381,
+      "sha256": "4901c3dcd859c541b62ee1b7bc805753548c5274e62cfe5d6b86d878d0905cbd",
+      "equals_head": true
+    },
+    {
+      "path": "docs/architecture/execution/action-and-assembly.md",
+      "kind": "contract",
+      "bytes": 682,
+      "sha256": "e7d2545184a52b7982c1dfc54bdbdb94765652ff2591a8cafe7ab5cb5bb178ce",
+      "equals_head": true
+    },
+    {
+      "path": "docs/architecture/system-services/assembler.md",
+      "kind": "contract",
+      "bytes": 916,
+      "sha256": "9fd4a5fd31c747caccbcf81e5b5adb8c479f1b8bc36f9c98b4eab9c7ac97973d",
+      "equals_head": true
+    },
+    {
+      "path": "docs/decisions/index.md",
+      "kind": "contract",
+      "bytes": 22663,
+      "sha256": "091452ae04b80a8cf2e798d7b9780dc588eab475bb703d308cfb3e48ebd6d22c",
+      "equals_head": false
+    },
+    {
+      "path": "openspec/changes/legacy-assembler-replacement-effect-teardown/design.md",
+      "kind": "contract",
+      "bytes": 782,
+      "sha256": "8095ca1743a72c9ccd6a3363dc4a55a767183a6a21d3cdcd2787f7175fc299cd",
+      "equals_head": true
+    },
+    {
+      "path": "openspec/changes/legacy-assembler-replacement-effect-teardown/evidence.md",
+      "kind": "contract",
+      "bytes": 2810,
+      "sha256": "02c0a7524b29628ed2581860cd270b69de905409e281237e6ec1b9693532afee",
+      "equals_head": true
+    },
+    {
+      "path": "openspec/changes/legacy-assembler-replacement-effect-teardown/proposal.md",
+      "kind": "contract",
+      "bytes": 1502,
+      "sha256": "6e94eae36f9e5d21219b489a6918f03df62b9c8110b8cce86576c17051166dd1",
+      "equals_head": true
+    },
+    {
+      "path": "openspec/changes/legacy-assembler-replacement-effect-teardown/tasks.md",
+      "kind": "contract",
+      "bytes": 803,
+      "sha256": "04c28768da003a41a833a478fbfdf7e491b3119b97adacbc03e155b636134f69",
+      "equals_head": true
+    },
+    {
+      "path": "openspec/changes/legacy-assembler-transitive-withdrawal/design.md",
+      "kind": "contract",
+      "bytes": 692,
+      "sha256": "944742263915235d471e7becf72556af663a18fa3cf4954c9b2576b39010f0fa",
+      "equals_head": true
+    },
+    {
+      "path": "openspec/changes/legacy-assembler-transitive-withdrawal/evidence.md",
+      "kind": "contract",
+      "bytes": 2811,
+      "sha256": "964ec414a53400bffe11ebfb0d0956cc4471bf80c5a33b4cfb724d08284ea67a",
+      "equals_head": true
+    },
+    {
+      "path": "openspec/changes/legacy-assembler-transitive-withdrawal/proposal.md",
+      "kind": "contract",
+      "bytes": 1341,
+      "sha256": "45c1f97619e82f02dcce9817cd52102308f76251486a8fcac35c6c68e468454c",
+      "equals_head": true
+    },
+    {
+      "path": "openspec/changes/legacy-assembler-transitive-withdrawal/tasks.md",
+      "kind": "contract",
+      "bytes": 881,
+      "sha256": "26547bfe1272f8d529fcb384a24724c16bce8911cb6921111124f907e49ef361",
+      "equals_head": true
+    },
+    {
+      "path": "openspec/changes/legacy-assembler-transitive-withdrawal/tests/host.rs",
+      "kind": "fixture-helper",
+      "bytes": 14498,
+      "sha256": "b710b43e400bf9c2e7758c22282cdb0192eadd12b8e4e9afa41196839539dd8c",
+      "equals_head": true
+    },
+    {
+      "path": "openspec/changes/legacy-assembler-transitive-withdrawal/tests/make_fixture.py",
+      "kind": "fixture-helper",
+      "bytes": 2943,
+      "sha256": "22cadf04587f98717b5b617e031518659b4b2c406bd65b52f38b156eb54e1b4b",
+      "equals_head": true
+    },
+    {
+      "path": "openspec/changes/legacy-assembler-transitive-withdrawal/tests/run.sh",
+      "kind": "fixture-helper",
+      "bytes": 395,
+      "sha256": "eb3d87235853bd579a53ca274fd77e6576b064151e31b86c73cfcc08d5d2a443",
+      "equals_head": true
+    },
+    {
+      "path": "openspec/changes/poc-to-target-cutover/reviews/20261004-legacy-assembler-reconciliation.md",
+      "kind": "contract",
+      "bytes": 10661,
+      "sha256": "ecc55e24f32abc1ec9cb846867050b3c95671b305c7ff1b25772ca8a5f67185d",
+      "equals_head": true
+    },
+    {
+      "path": "openspec/config.yaml",
+      "kind": "contract",
+      "bytes": 1752,
+      "sha256": "91002cd104247c208c046152a28c40560f0ffdee2574f7690e129c70560cb39d",
+      "equals_head": true
+    },
+    {
+      "path": "openspec/specs/README.md",
+      "kind": "contract",
+      "bytes": 980,
+      "sha256": "4485772b489c2684fa01998884b88c391734bc659816c4f5ed4d7593f5bbf193",
+      "equals_head": true
+    }
+  ],
+  "limits": "Six source/Cargo inputs; eighteen exact excerpts generated by the existing checked-in fixture helper. Only extracted declarations and functions execute with host adapters. Not full modules, IPC, store, guest, NORMAL, formal or app/deps."
+}

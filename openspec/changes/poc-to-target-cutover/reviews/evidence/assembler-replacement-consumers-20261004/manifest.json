@@ -1,0 +1,44 @@
+{
+  "members": [
+    {
+      "path": "checks.zip",
+      "bytes": 1419159,
+      "sha256": "cf67be9db7963343559ac8fd1363589ca9e02605bcdcbe236542e179eaca78a8"
+    },
+    {
+      "path": "input-index.json",
+      "bytes": 5848,
+      "sha256": "75e33541a15b0d414354544112ff07ededf8423306c7b2ff4b8d5ee945ae0ee2"
+    },
+    {
+      "path": "inputs.zip",
+      "bytes": 97451,
+      "sha256": "48369cd29210745a237cf976bb3882c6f3afe072b4d5218d7f2f43abce41ca51"
+    },
+    {
+      "path": "publication.json",
+      "bytes": 8857,
+      "sha256": "58b1eb95150711f23cd3658e2d48220d4d1980701632edffb097244411110b48"
+    },
+    {
+      "path": "scope.json",
+      "bytes": 11627,
+      "sha256": "8cff2ec4928f66269a40cccb4ad35ff4d2c567acb0fd3db1cc6cabcc4b4065a2"
+    },
+    {
+      "path": "verify.py",
+      "bytes": 10122,
+      "sha256": "526e16833e390f3528ddcc4818db9c9f16c6a3fc4c55c07159dcbfc6901222dd"
+    }
+  ],
+  "limits": [
+    "23 frozen inputs include six source/Cargo and three original fixture helper files; twelve supplemental inventory inputs were collected for publication only.",
+    "Eighteen exact excerpts include eight original functions. Original host test prefix unchanged; four generated Rust dependencies, not complete service modules.",
+    "Ten existing host tests and six new observations; four assert wrong current behavior and two are success controls. Three strict commands; thirteen commands returned zero.",
+    "Two P2 retained VERIFY/F1 proposals, eight unchecked tasks. No product/original task/spec/architecture edits; typed D71 graph and C5 ordinary launch remain separate.",
+    "Registry bodies are original, transport/lookup/store/fixed VA/Message/reply are host adapters; synthetic revisions do not prove BLAKE3 authentication.",
+    "Generator obsolete no-replacement-scenario limit is preserved and explicitly corrected by actual selection and report; it does not describe this run.",
+    "Existing completed change receipts are navigation-only, not new RV64/Audit/guest runs. Verifier reads archived bytes without execution.",
+    "No Cargo cache, RV64, actual IPC/store/guest/QEMU or login/shell/app-deps run. Only own binary/dep-info removed after archive readback."
+  ]
+}

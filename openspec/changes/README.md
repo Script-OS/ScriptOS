@@ -25,6 +25,8 @@ OpenSpec 工作流：`proposal.md`（why/what）→ `design.md`（how）→ `tas
 | [`legacy-gstage-root-table-separation/`](legacy-gstage-root-table-separation/proposal.md) | 旧RAM/MMIO根项的独立中间表 | 已实施（7b8b6f71），5项已勾；host PTE/allocator及RV64库收据通过，guest翻译未验收。 |
 | [`legacy-assembler-transitive-withdrawal/`](legacy-assembler-transitive-withdrawal/proposal.md) | 旧装配图撤出提供者时的反向依赖闭包 | 已实施（646e44e3），4项已勾；收据记录5项宿主回归及RV64 ELF，实际guest仍受boot overlap阻塞。 |
 | [`legacy-assembler-replacement-effect-teardown/`](legacy-assembler-replacement-effect-teardown/proposal.md) | 旧装配条目替换与L-Raise的效应撤销 | 已实施（de54b9ae），4项已勾；收据记录10项宿主回归及RV64 ELF，替换下游失效与重名键owner债务另拆。 |
+| [`legacy-assembler-replacement-dependent-invalidation/`](legacy-assembler-replacement-dependent-invalidation/proposal.md) | 旧provider替换后失效消费者的受影响闭包 | PROPOSED；P2、4项未实施。换键/失败后链上消费者仍active，宿主冷/热对照确认。 |
+| [`legacy-assembler-provider-key-admission/`](legacy-assembler-provider-key-admission/proposal.md) | 旧有限图在effect前拒绝歧义提供键 | PROPOSED；P2、4项未实施。跨entry同键撤销会污染live provider，未新增owner或ABI。 |
 | [`legacy-argv-rust-memory-boundary/`](legacy-argv-rust-memory-boundary/proposal.md) | 保留argv适配器的Rust访存前提 | PROPOSED；safe裸地址/静态引用边界确认，4项修复任务未实施。 |
 | [`legacy-argv-write-bounds/`](legacy-argv-write-bounds/proposal.md) | 保留PM argv终止符与容量一致性 | PROPOSED；满长未终止源在safe seam写出1025字节，3项修复任务未实施。 |
 | [`legacy-shell-command-completion/`](legacy-shell-command-completion/proposal.md) | 保留shell的完整命令补全 | PROPOSED；九个名字漏列及32项候选容量确认，3项修复任务未实施。 |
@@ -37,7 +39,7 @@ OpenSpec 工作流：`proposal.md`（why/what）→ `design.md`（how）→ `tas
 | [`dma-binding-key-generation-integrity/`](dma-binding-key-generation-integrity/proposal.md) | Device generation内DMA binding key递增与全等重试 | 已实施（d030dd4e），4项已勾；收据记录第二pin同/低key零HS transport effect、1005 host及RV64 C4 ELF通过，未验签名/QEMU/普通用户DMA。 |
 | [`raw-store-current-evidence-reconciliation/`](raw-store-current-evidence-reconciliation/proposal.md) | STORE-1完整mount/Ready与transaction范围当前证据同步 | PROPOSED；仅限定状态段，两处八类说明待同步，正文/实现未改。 |
 | [`block-dma-mmio-ordering-integrity/`](block-dma-mmio-ordering-integrity/proposal.md) | VU block DMA发布到MMIO通知的硬件顺序 | PROPOSED；idx后缺少内存写→I/O写屏障，简化RV64 lowering已观察；无正式ELF/guest乱序故障，未修实现。 |
-| [`audit-record-current-evidence-reconciliation/`](audit-record-current-evidence-reconciliation/proposal.md) | Audit record当前typed stream接线及证据说明 | PROPOSED；当前入口仍写未激活/后续2.7，已与ABI/正式接线核对；仅文档同步，未实施。 |
+| [`audit-record-current-evidence-reconciliation/`](audit-record-current-evidence-reconciliation/proposal.md) | Audit record当前typed stream接线及证据说明 | 已实施（abc14faa），4项已勾；仅文档状态与引用同步，未重跑typed Audit/签名/QEMU。 |
 | [`raw-store-segment-generation-contract-reconciliation/`](raw-store-segment-generation-contract-reconciliation/proposal.md) | RawStore Free/Active的segment代际递增时机 | PROPOSED；架构回收时递增与格式激活时递增冲突，仅副本同步，不实施GC。 |
 | [`raw-store-receipt-admission-order-contract-reconciliation/`](raw-store-receipt-admission-order-contract-reconciliation/proposal.md) | RawStore Receipt准入自身metadata Read与业务效果顺序 | PROPOSED；限定准入I/O措辞，保持业务/Caller payload/COW/Write前置门，未实施。 |
 | [`block-unavailable-effect-contract-reconciliation/`](block-unavailable-effect-contract-reconciliation/proposal.md) | Block Unavailable与RawStore首Write恢复的效果语义 | PROPOSED；P2文档合同歧义，3项未实施；实际post-I/O有效Reply可达性仍待证，不改Rust/编码。 |
@@ -168,6 +170,8 @@ C4 审计修复子 change 已完成，保留现路径及证据引用；当前[�
 **独立复审（2026-10-04，retained boot放置）**：[18项报告](poc-to-target-cutover/reviews/20261004-legacy-boot-placement.md)补当前legacy kernel真实ELF：运行时跨度约5.9MiB，平铺约700KiB，仍覆盖MM/IP槽；静态准入下界、B偏移及全部既有容量下18槽条件下界一并核对。沿既有HPA项目，5项未实施；无完整服务构建/QEMU或登录/app-deps验收。四项既有修复导航只按实施收据同步。
 
 **独立复审（2026-10-04，HS terminal退出）**：[18项报告](poc-to-target-cutover/reviews/20261004-hs-terminal-rotation.md)补原轮转caller：VERIFY WB再次SRST、无Ready successor时会再次请求进入Done guest，独立P2立项、4项未实施。原sched10tests与6项精确控制流宿主观察完成；未执行guest/CSR/reset。四项既有guest/G-stage修复导航按收据同步，普通登录/app-deps沿C5。
+
+**独立复审（2026-10-04，装配器替换消费者）**：[20项报告](poc-to-target-cutover/reviews/20261004-assembler-replacement-consumers.md)确认替换provider后消费者仍绑定失效键、跨entry同键撤销污染live provider两项P2，已独立立项、共8项未实施。当前10项既有host回归及6项摘录观察完成；4项观察断言错误现状，非修复PASS。未运行guest/普通launch/app-deps；Audit record文档同步按abc14faa收据更新。
 
 ## 为什么 plan.md 是一个 umbrella change 而不是按 P0–P8 拆成九个
 

@@ -61,6 +61,8 @@
 
 ## 2. 任务状态和证据等级
 
+**当前独立复审（2026-10-04，装配器替换消费者）**：[20项报告](reviews/20261004-assembler-replacement-consumers.md)补原D40修复边界：换键/替换失败时相同revision消费者仍active；同键entry的移除/L-Raise会注销另一live provider。两项P2共8unchecked；23冻结输入/6 source-Cargo、18摘录、10原host回归与6新观察、3strict完成。没有Cargo/RV64/QEMU/真实IPC/普通launch，formal typed graph与C5登录/shell/app-deps独立验收。
+
 **当前独立复审（2026-10-04，HS terminal退出）**：[18项报告](reviews/20261004-hs-terminal-rotation.md)按guest四态和SRST收口核原caller，确认VERIFY无successor时unwrap_or(current)把Done送入下一次guest entry；独立P2、4项未实施，不改watchdog。24输入/14 source-Cargo、5原摘录、原sched10tests及6项host观察保全；原guest/CSR/SBI和正式shutdown未执行，C5普通登录/shell/app-deps仍待原门。
 
 **当前独立复审（2026-10-04，retained boot放置）**：[18项报告](reviews/20261004-legacy-boot-placement.md)按既有HPA项目5项tasks复核当前release kernel与准入/allocator边界。RW LOAD至0x855e5030，覆盖MM/IP；仅改flat loader不能消除BSS冲突。161输入/150 source-Cargo、95个构建前冻结的本地编译依赖保全；解析adapter的初次失败及修正均记录。该项目仍5项未实施，无新项目/源码修复、全部服务构建或QEMU；普通登录/shell/app-deps仍沿原consumer验收。
@@ -69,7 +71,7 @@
 
 **当前独立审计（2026-10-04，物理账本）**：[18项报告](reviews/20261004-frame-ledger.md)补审MM-1/BOOT-1/DEV-1的原FrameLedger分配、失败原子性、typed lease、隔离和归还边界，未确认新缺陷。76份最终输入（66 source/Cargo）保护下20原tests+4宿主观察通过；初测后依据dep-info补收独立tests文件并复跑，48次执行仅24个不同测试名。wrapper/boot owner静态核，无新hardware/C5普通app/deps证据，不勾原任务。
 
-**当前独立审计（2026-10-04，旧装配器增量）**：[20项报告](reviews/20261004-legacy-assembler-reconciliation.md)核D40旧效应与冷装配活跃键；新增[替换效应撤销](../legacy-assembler-replacement-effect-teardown/proposal.md)及[传递撤出](../legacy-assembler-transitive-withdrawal/proposal.md)两项P2，共8未实施任务。33 core在前8命令固定、8 supplemental仅后3strict/出版固定；8函数体/20精确摘录、1build/6宿主观察/3strict，0原模块tests/Cargo/RV64/QEMU/实际IPC/普通启动。NORMAL不调用F1，formal与C5 app/deps独立验收。
+**当前独立审计（2026-10-04，旧装配器增量）**：[原20项报告](reviews/20261004-legacy-assembler-reconciliation.md)确认的[旧效应撤销](../legacy-assembler-replacement-effect-teardown/proposal.md)与[传递移除](../legacy-assembler-transitive-withdrawal/proposal.md)已分别由de54b9ae/646e44e3实施，各4项已勾；原6观察/3strict与实施host/RV64收据分开。本次替换消费者复审另拆两个P2，见最新报告；原guest仍受独立boot overlap阻塞，普通app/deps沿C5。
 
 **当前独立审计（2026-10-04，旧guest生命周期）**：[18项报告](reviews/20261004-legacy-guest-lifecycle.md)确认的[完整初始化](../legacy-guest-create-backing-initialization/proposal.md)由e953132b实施，5项已勾；[容量/销毁说明](../legacy-guest-lifecycle-contract-reconciliation/proposal.md)由caa22fa4同步，3项已勾；restart说明由6f91c5fb同步。原8项host观察/3strict与新实施收据分开，真实guest仍受独立HPA冲突阻塞，不授予正式scrub/Workspace/M1出口。
 
@@ -139,7 +141,7 @@
 
 **当前独立审计（2026-10-03，Block数据面）**：按DEV-1、tasks 2.1/2.2/2.3/2.4/2.8/5.2/5.8与Device/D123/D124/RawStore合同核对24项。确认[DMA发布到MMIO通知顺序缺口](../block-dma-mmio-ordering-integrity/proposal.md)，PROPOSED、未实施；post-I/O Buffer复核疑点缺正式成功Reply/RawStore恢复可达性，不混入项目。8组实际host命令34项通过（27主范围+7辅助）；原33声明保留，第8组多1项formal_runtime helper单独对账。简化RV64 Release/volatile序列编译RC0，只说明lowering，非正式ScriptOS block ELF/guest/乱序复现。[完整报告与证据](reviews/20261003-block-data-plane.md)保存输入SHA、原日志、编号源码、选择差异与cleanup。专属Cargo缓存926064KiB已清理；未改Rust/ABI/预算/锁文件/权威正文/原tasks勾选，未签名或QEMU，不开放C5 apply，保留并行M1设计。
 
-**当前独立审计（2026-10-03，Audit collection）**：按AUDIT-1、tasks 2.6/2.7/2.8/5.8与D131、audit-record、Native v10.0继承的v9.1 typed stream核对25项。未确认新实现缺陷；[record当前接线/证据说明同步](../audit-record-current-evidence-reconciliation/proposal.md)为独立PROPOSED、未实施。32条既有host命令42项通过（codec/helper14、arena/ledger机制27、capability1），6项既有Wait/uaccess overlap不运行；bin host空main不算collector验证。[报告与证据](reviews/20261003-audit-collection.md)区分新host结果、静态formal copyout/activation与引用原C4故障对账。累计2048×656=328页，Drain不返还全代额度，Audit死亡不阻塞独立D90预留。专属934548KiB Cargo缓存已清理；未改主线Rust/原规格/原task勾选，未重新签名/QEMU；C5 durable/self-accounting及登录/shell/普通 `/app`/`/deps`门保持独立，不并入并行M1设计。
+**当前独立审计（2026-10-03，Audit collection）**：按AUDIT-1、tasks 2.6/2.7/2.8/5.8与D131、audit-record、Native v10.0继承的v9.1 typed stream核对25项。未确认新实现缺陷；[record当前接线/证据说明同步](../audit-record-current-evidence-reconciliation/proposal.md)已由abc14faa实施，4项已勾；本次仅按文档收据同步导航，没有重跑typed Audit或guest。32条既有host命令42项通过（codec/helper14、arena/ledger机制27、capability1），6项既有Wait/uaccess overlap不运行；bin host空main不算collector验证。[报告与证据](reviews/20261003-audit-collection.md)区分新host结果、静态formal copyout/activation与引用原C4故障对账。累计2048×656=328页，Drain不返还全代额度，Audit死亡不阻塞独立D90预留。专属934548KiB Cargo缓存已清理；未改主线Rust/原规格/原task勾选，未重新签名/QEMU；C5 durable/self-accounting及登录/shell/普通 `/app`/`/deps`门保持独立，不并入并行M1设计。
 
 
 **当前独立审计（2026-10-03，Device/IRQ/DMA）**：按DEV-1、tasks 2.1/2.2/2.3/2.4与Device/D121/D124/IRQ规格核对22项。确认[DMA binding key代内约束缺口](../dma-binding-key-generation-integrity/proposal.md)，PROPOSED、未实施；IRQ active external抢占文字同因补入[原scheduler同步项](../scheduler-readiness-preemption-contract/proposal.md)。五条主线host命令73项通过，另1项隔离错误现状观察确认first key55后第二pin接受55/54；未第二次HS bind，未证明C4多pin/普通用户可达。53项HiveBase声明因host架构编译阻挡未执行，明确stable工具链的RV64 cross check通过不算tests。完整[报告与证据](reviews/20261003-device-irq-dma.md)保留初次编译失败、工具链重试、parser correction及Git输入；两个owned Cargo target共1,577,204KiB已清理。主线Rust/ABI/预算/权威正文/原tasks勾选与C5 apply未改，未跑签名/QEMU；并行M1设计保留。

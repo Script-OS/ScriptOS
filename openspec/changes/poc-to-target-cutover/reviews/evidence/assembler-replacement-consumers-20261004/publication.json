@@ -1,0 +1,92 @@
+{
+  "baseline_head": "2ac652cf8379a906ed987198c7384685db7617c9",
+  "publication_head": "2ac652cf8379a906ed987198c7384685db7617c9",
+  "owned_documents": {
+    "openspec/changes/poc-to-target-cutover/reviews/20261004-assembler-replacement-consumers.md": {
+      "bytes": 8936,
+      "sha256": "0b3f1a8107d24ade2e75796c01a187d0c06bc306c682299b6720c18521a4429a"
+    },
+    "openspec/changes/legacy-assembler-replacement-dependent-invalidation/.openspec.yaml": {
+      "bytes": 57,
+      "sha256": "b0f6955b21b7719691781ee3dab70b33c499fa77bfc34cda9d950c56bd45a64d"
+    },
+    "openspec/changes/legacy-assembler-replacement-dependent-invalidation/proposal.md": {
+      "bytes": 1757,
+      "sha256": "2ec02134a3d4a1ab3f3c91ba832f5e618db5d586b3cb9a498668f7418784780d"
+    },
+    "openspec/changes/legacy-assembler-replacement-dependent-invalidation/design.md": {
+      "bytes": 1480,
+      "sha256": "1c368036abaa46bbf6b0a04c30adbfc2056c211100f4d1050cf960ee7ff621a1"
+    },
+    "openspec/changes/legacy-assembler-replacement-dependent-invalidation/tasks.md": {
+      "bytes": 803,
+      "sha256": "75c6057aa7b57558e403a9550067adf6595c060fa1d56a44cc2a35419224c2a4"
+    },
+    "openspec/changes/legacy-assembler-provider-key-admission/.openspec.yaml": {
+      "bytes": 57,
+      "sha256": "b0f6955b21b7719691781ee3dab70b33c499fa77bfc34cda9d950c56bd45a64d"
+    },
+    "openspec/changes/legacy-assembler-provider-key-admission/proposal.md": {
+      "bytes": 1791,
+      "sha256": "f5cb587dc02a10967cf66a07fa93f9c764bf3e66f7adc9a8d8becabf46c18dd4"
+    },
+    "openspec/changes/legacy-assembler-provider-key-admission/design.md": {
+      "bytes": 1601,
+      "sha256": "a78fa176b614dd6900de80989cede9219c5b43c3377ac1caf20eb1cc3f9c6be0"
+    },
+    "openspec/changes/legacy-assembler-provider-key-admission/tasks.md": {
+      "bytes": 802,
+      "sha256": "4df40b1fefef017461695e2ce723aa0e18038e2d36eabe996436424de150b692"
+    }
+  },
+  "navigation": {
+    "openspec/changes/README.md": {
+      "replacements": [
+        {
+          "old": "| [`audit-record-current-evidence-reconciliation/`](audit-record-current-evidence-reconciliation/proposal.md) | Audit record当前typed stream接线及证据说明 | PROPOSED；当前入口仍写未激活/后续2.7，已与ABI/正式接线核对；仅文档同步，未实施。 |\n",
+          "new": "| [`audit-record-current-evidence-reconciliation/`](audit-record-current-evidence-reconciliation/proposal.md) | Audit record当前typed stream接线及证据说明 | 已实施（abc14faa），4项已勾；仅文档状态与引用同步，未重跑typed Audit/签名/QEMU。 |\n"
+        }
+      ],
+      "insertions": [
+        {
+          "anchor": "| [`legacy-assembler-replacement-effect-teardown/`](legacy-assembler-replacement-effect-teardown/proposal.md) | 旧装配条目替换与L-Raise的效应撤销 | 已实施（de54b9ae），4项已勾；收据记录10项宿主回归及RV64 ELF，替换下游失效与重名键owner债务另拆。 |\n",
+          "after": true,
+          "text": "| [`legacy-assembler-replacement-dependent-invalidation/`](legacy-assembler-replacement-dependent-invalidation/proposal.md) | 旧provider替换后失效消费者的受影响闭包 | PROPOSED；P2、4项未实施。换键/失败后链上消费者仍active，宿主冷/热对照确认。 |\n| [`legacy-assembler-provider-key-admission/`](legacy-assembler-provider-key-admission/proposal.md) | 旧有限图在effect前拒绝歧义提供键 | PROPOSED；P2、4项未实施。跨entry同键撤销会污染live provider，未新增owner或ABI。 |\n"
+        },
+        {
+          "anchor": "## 为什么 plan.md 是一个 umbrella change 而不是按 P0–P8 拆成九个\n",
+          "after": false,
+          "text": "**独立复审（2026-10-04，装配器替换消费者）**：[20项报告](poc-to-target-cutover/reviews/20261004-assembler-replacement-consumers.md)确认替换provider后消费者仍绑定失效键、跨entry同键撤销污染live provider两项P2，已独立立项、共8项未实施。当前10项既有host回归及6项摘录观察完成；4项观察断言错误现状，非修复PASS。未运行guest/普通launch/app-deps；Audit record文档同步按abc14faa收据更新。\n\n"
+        }
+      ],
+      "working_before_sha256": "22075876c2ac9dcb6baf2b8c0007e05374d4b5d332439ac757cce886fc31f6c2",
+      "working_after_sha256": "64ee9deee9e009b68606b29008e43815f79cb0cfed02163a088ff00d0f0e2424",
+      "foreign_working_bytes_preserved": true
+    },
+    "openspec/changes/poc-to-target-cutover/plan.md": {
+      "replacements": [
+        {
+          "old": "**当前独立审计（2026-10-04，旧装配器增量）**：[20项报告](reviews/20261004-legacy-assembler-reconciliation.md)核D40旧效应与冷装配活跃键；新增[替换效应撤销](../legacy-assembler-replacement-effect-teardown/proposal.md)及[传递撤出](../legacy-assembler-transitive-withdrawal/proposal.md)两项P2，共8未实施任务。33 core在前8命令固定、8 supplemental仅后3strict/出版固定；8函数体/20精确摘录、1build/6宿主观察/3strict，0原模块tests/Cargo/RV64/QEMU/实际IPC/普通启动。NORMAL不调用F1，formal与C5 app/deps独立验收。\n",
+          "new": "**当前独立审计（2026-10-04，旧装配器增量）**：[原20项报告](reviews/20261004-legacy-assembler-reconciliation.md)确认的[旧效应撤销](../legacy-assembler-replacement-effect-teardown/proposal.md)与[传递移除](../legacy-assembler-transitive-withdrawal/proposal.md)已分别由de54b9ae/646e44e3实施，各4项已勾；原6观察/3strict与实施host/RV64收据分开。本次替换消费者复审另拆两个P2，见最新报告；原guest仍受独立boot overlap阻塞，普通app/deps沿C5。\n"
+        },
+        {
+          "old": "**当前独立审计（2026-10-03，Audit collection）**：按AUDIT-1、tasks 2.6/2.7/2.8/5.8与D131、audit-record、Native v10.0继承的v9.1 typed stream核对25项。未确认新实现缺陷；[record当前接线/证据说明同步](../audit-record-current-evidence-reconciliation/proposal.md)为独立PROPOSED、未实施。32条既有host命令42项通过（codec/helper14、arena/ledger机制27、capability1），6项既有Wait/uaccess overlap不运行；bin host空main不算collector验证。[报告与证据](reviews/20261003-audit-collection.md)区分新host结果、静态formal copyout/activation与引用原C4故障对账。累计2048×656=328页，Drain不返还全代额度，Audit死亡不阻塞独立D90预留。专属934548KiB Cargo缓存已清理；未改主线Rust/原规格/原task勾选，未重新签名/QEMU；C5 durable/self-accounting及登录/shell/普通 `/app`/`/deps`门保持独立，不并入并行M1设计。\n",
+          "new": "**当前独立审计（2026-10-03，Audit collection）**：按AUDIT-1、tasks 2.6/2.7/2.8/5.8与D131、audit-record、Native v10.0继承的v9.1 typed stream核对25项。未确认新实现缺陷；[record当前接线/证据说明同步](../audit-record-current-evidence-reconciliation/proposal.md)已由abc14faa实施，4项已勾；本次仅按文档收据同步导航，没有重跑typed Audit或guest。32条既有host命令42项通过（codec/helper14、arena/ledger机制27、capability1），6项既有Wait/uaccess overlap不运行；bin host空main不算collector验证。[报告与证据](reviews/20261003-audit-collection.md)区分新host结果、静态formal copyout/activation与引用原C4故障对账。累计2048×656=328页，Drain不返还全代额度，Audit死亡不阻塞独立D90预留。专属934548KiB Cargo缓存已清理；未改主线Rust/原规格/原task勾选，未重新签名/QEMU；C5 durable/self-accounting及登录/shell/普通 `/app`/`/deps`门保持独立，不并入并行M1设计。\n"
+        }
+      ],
+      "insertions": [
+        {
+          "anchor": "## 2. 任务状态和证据等级\n\n",
+          "after": true,
+          "text": "**当前独立复审（2026-10-04，装配器替换消费者）**：[20项报告](reviews/20261004-assembler-replacement-consumers.md)补原D40修复边界：换键/替换失败时相同revision消费者仍active；同键entry的移除/L-Raise会注销另一live provider。两项P2共8unchecked；23冻结输入/6 source-Cargo、18摘录、10原host回归与6新观察、3strict完成。没有Cargo/RV64/QEMU/真实IPC/普通launch，formal typed graph与C5登录/shell/app-deps独立验收。\n\n"
+        }
+      ],
+      "working_before_sha256": "097492a1cb0ae94df5c805947ba43e2cc77bcf9a59242f0f87aa599622912685",
+      "working_after_sha256": "764dd5c78624874809e384c11f4cf2427ccae0f40ad4b358b9cffa0147a51c68",
+      "foreign_working_bytes_preserved": true
+    }
+  },
+  "implementation_files_modified": false,
+  "original_tasks_specs_architecture_modified": false,
+  "head_advancement_not_runtime_rerun": true
+}
