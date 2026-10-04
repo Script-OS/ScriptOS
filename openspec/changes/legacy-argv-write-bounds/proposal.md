@@ -10,7 +10,7 @@
 
 在原 PM argv 扫描/写入边界按既有 NUL 分隔格式拒绝未终止源，并保证容量校验覆盖最终会写出的头、指针和全部终止符。越界或未终止输入沿原 `InvalidArg` 出口拒绝，拒绝后不发布 app argv、创建进程或发送 GO。
 
-本项为 **PROPOSED；修复未实施**。只修正原源区校验与写入容量一致性，不新增 argv 格式、第二个 encoder、兼容分支或全局 buffer registry；读侧 Rust API 义务由[独立项目](../legacy-argv-rust-memory-boundary/proposal.md)处理。
+本项已按 [tasks](tasks.md) 完成原 PM 修复及 host 边界、交叉构建验证；尚无修复后的 guest 命令运行证据。只修正原源区校验与写入容量一致性，不新增 argv 格式、第二个 encoder、兼容分支或全局 buffer registry；读侧 Rust API 义务由[独立项目](../legacy-argv-rust-memory-boundary/proposal.md)处理。
 
 ## Capabilities
 

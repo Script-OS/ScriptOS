@@ -18,4 +18,4 @@ PM 先扫描共享源区计算 argc，再把字符串和绝对 u32 VA 指针写�
 
 覆盖1016字节未终止拒绝、同长正确终止通过、合法总量1024/超限、空输入、argc16/17、源 offset+len 越界。用 guard 字节检查最终输出界限和拒绝时没有 argv/launch 发布；保留合法 encoder 的逐参数 roundtrip。
 
-本轮 Vec/RefCell seam 完全使用安全索引，记录真实模拟写入地址；没有执行原 PM guest、真实 VA store、错地址或 UB。修复后还需构建受影响 PM 并验证合法旧 POC 命令路径，按实际证据等级记录，不能代签 formal C5 运行。
+修复验证的 Vec/RefCell seam 完全使用安全索引，记录真实模拟写入地址；受影响 PM 已交叉构建，合法旧 POC encoder 和调用次序已核对。没有执行修复后的 PM guest、真实 VA store、错地址或 UB；host 证据不能代签 formal C5 运行。具体见 [执行记录](evidence/results.md)。

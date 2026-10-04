@@ -5501,7 +5501,8 @@ fn vwrite32(va: usize, v: u32) {
 
 /// M1（D52）argv 字节区扫描：读指定源块映射（src_va + off）的 NUL 分隔
 /// argv 字节 → argc。违规 → None：区块越界（off+len 超 2MiB）、
-/// argc > ARGC_MAX、argv 块区超限（4 + 4*argc + len > ARGV_MAX）。
+/// argc > ARGC_MAX、未终止字符串、argv 块区超限
+/// （4 + 4*argc + len > ARGV_MAX）。
 /// len=0 → Some(0)（run hello/crash 不带 argv 逐字不变）。
 fn argv_scan(src_va: usize, off: usize, len: usize) -> Option<usize> {
     if len == 0 {
@@ -5527,8 +5528,13 @@ fn argv_scan(src_va: usize, off: usize, len: usize) -> Option<usize> {
         while cur < len && vread8(src_va + off + cur) != 0 {
             cur += 1;
         }
+        // writer 为每个字符串写 NUL；源区未终止时不能把 len 当作写入上界。
+        if cur == len {
+            return None;
+        }
     }
-    if 4 + 4 * argc + len > ARGV_MAX {
+    let total = 4usize.checked_add(4usize.checked_mul(argc)?)?.checked_add(len)?;
+    if total > ARGV_MAX {
         return None;
     }
     Some(argc)
