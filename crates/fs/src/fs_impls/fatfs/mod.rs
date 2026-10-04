@@ -411,15 +411,16 @@ mod live {
                     .open_dir(fat_path(&self.rel))
                     .map_err(map_fat)?
             };
-            let skip = offset as usize;
+            let mut skip = offset;
             let mut out = Vec::new();
-            for (i, ent) in dir.iter().enumerate() {
-                if i < skip {
-                    continue;
-                }
+            for ent in dir.iter() {
                 let e = ent.map_err(map_fat)?;
                 let name = e.file_name();
                 if name == "." || name == ".." {
+                    continue;
+                }
+                if skip != 0 {
+                    skip -= 1;
                     continue;
                 }
                 let kind = if e.is_dir() {

@@ -10,7 +10,7 @@
 
 修正FatInode的offset计数，使被过滤的点目录项不消耗公开entry offset；保留原可见顺序、名称/type和错误出口。新增子目录与root的可见项边界回归。
 
-本change为 **PROPOSED，未实施**。它是保留FAT backend的局部枚举缺陷，不为M1添加FAT依赖，不修复path-reopen，不新增formal目录cookie协议。正式VFS reader及snapshot/epoch仍由[C5 E1/E2](../c5-workspace-vfs-environment/implementation-plan.md)交付。
+本change已按 [tasks](tasks.md) 实施并完成定向验证，记录见 [evidence/results.md](evidence/results.md)。它是保留FAT backend的局部枚举缺陷，不为M1添加FAT依赖，不修复path-reopen，不新增formal目录cookie协议。正式VFS reader及snapshot/epoch仍由[C5 E1/E2](../c5-workspace-vfs-environment/implementation-plan.md)交付。
 
 ## Capabilities
 
@@ -18,4 +18,4 @@
 
 ## Impact
 
-拟修改`crates/fs/src/fs_impls/fatfs/mod.rs`枚举循环及feature-gated host回归。普通FileOps/其他backend合同、Cargo依赖、镜像格式、权限及C5状态不变。
+修改`crates/fs/src/fs_impls/fatfs/mod.rs`枚举循环及feature-gated host回归。普通FileOps/其他backend合同、Cargo依赖、镜像格式、权限及C5状态不变。

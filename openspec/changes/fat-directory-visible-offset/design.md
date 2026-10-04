@@ -16,3 +16,5 @@
 ## Risks / Trade-offs
 
 新实现可能比原先多读取被skip项的metadata以辨别是否为点目录entry，这是计算可见offset所必需的工作。仍沿当前有界输入与backend错误处理，不借本项建立分页缓存或扩展公开协议。
+
+实施及验证记录见 [evidence/results.md](evidence/results.md)。

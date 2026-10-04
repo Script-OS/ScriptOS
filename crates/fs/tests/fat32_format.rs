@@ -96,7 +96,7 @@ fn remount_sees_written_file() {
 #[test]
 fn blkstorage_cache_lists_readme() {
     use fs::fs_impls::fatfs::{BlkIoError, BlkStorage, FatFs};
-    use fs::vfs::{FileOps, FileSystem, Inode, NodeKind};
+    use fs::vfs::{FileSystem, NodeKind};
 
     let mut buf = vec![0u8; DISK_BYTES];
     {
@@ -114,6 +114,10 @@ fn blkstorage_cache_lists_readme() {
             .unwrap()
             .write_all(b"ScriptOS /disk FAT32 sample\n")
             .unwrap();
+        fs.root_dir().create_dir("SUB").unwrap();
+        for name in ["SUB/A.TXT", "SUB/B.TXT", "SUB/C.TXT"] {
+            fs.root_dir().create_file(name).unwrap();
+        }
         fs.unmount().unwrap();
     }
 
@@ -144,6 +148,38 @@ fn blkstorage_cache_lists_readme() {
         "{:?}",
         names
     );
+    assert!(names.iter().any(|(n, k)| n == "SUB" && *k == NodeKind::Dir));
+    let subdir = root.lookup("SUB").unwrap();
+    let subnames = subdir.readdir_at(0).unwrap();
+    assert_eq!(subnames.len(), 3);
+    for name in ["A.TXT", "B.TXT", "C.TXT"] {
+        assert!(subnames
+            .iter()
+            .any(|(n, k)| n == name && *k == NodeKind::File));
+    }
+    for (dir, full) in [(&root, &names), (&subdir, &subnames)] {
+        assert!(!full.iter().any(|(name, _)| name == "." || name == ".."));
+        for offset in [
+            0,
+            1,
+            2,
+            full.len() as u64 - 1,
+            full.len() as u64,
+            full.len() as u64 + 1,
+            u64::MAX,
+        ] {
+            let expected = if offset < full.len() as u64 {
+                &full[offset as usize..]
+            } else {
+                &[]
+            };
+            assert_eq!(
+                dir.readdir_at(offset).unwrap().as_slice(),
+                expected,
+                "offset={offset}"
+            );
+        }
+    }
     let f = root.lookup("README.TXT").unwrap();
     let mut out = [0u8; 32];
     let n = f.read_at(0, &mut out).unwrap();
