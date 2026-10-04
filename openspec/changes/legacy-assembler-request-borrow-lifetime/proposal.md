@@ -14,7 +14,7 @@
 
 保持 PM sender/command gate、which/revision 选择、map→checkout→长度校验→unmap→process_create→launch_reply 顺序及所有原拒绝分支。无需消息池、borrow registry、新 owner、第二套协议或 legacy/formal 兼容接口。
 
-当前 **PROPOSED，未实施**。本项不补正式 ActionHandle/StartCommit、登录或 `/app`/`/deps`，也不宣称修复回包关联、未知 I/O、全部全局状态或 D90。旧 Message/PID/flat loader 仍按 C6/C7 原计划退役。
+本项已在原 consumer 实施；实际 RV64 service-assembler ELF 构建和源码消费核对见[证据](evidence.md)。本项不补正式 ActionHandle/StartCommit、登录或 `/app`/`/deps`，也不宣称修复回包关联、未知 I/O、全部全局状态或 D90。旧 Message/PID/flat loader 仍按 C6/C7 原计划退役。
 
 ## Capabilities
 

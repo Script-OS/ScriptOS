@@ -60,3 +60,7 @@ python3 openspec/changes/poc-to-target-cutover/reviews/evidence/retained-private
 ```
 
 只读校验归档不运行OS代码；整体OS审计继续。
+
+## 后续修复追踪（2026-10-04）
+
+上文 RP01–RP05 的同槽借用结论是修复前历史状态。独立 [legacy-assembler-request-borrow-lifetime](../../legacy-assembler-request-borrow-lifetime/proposal.md) 已在共用主循环成功接收后形成完整 owned `Message`，并让 launch handler 借用局部值；嵌套 store 回包不再重借用外层请求对象。其[执行证据](../../legacy-assembler-request-borrow-lifetime/evidence.md)记录实际 RV64 service-assembler ELF 构建及 guest 未验收边界。VFS 借用和其它 retained/formal 项仍独立。

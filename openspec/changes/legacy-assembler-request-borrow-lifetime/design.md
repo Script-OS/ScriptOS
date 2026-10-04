@@ -19,3 +19,7 @@
 逐点复核原调用链，证明 launch 嵌套接收时没有活跃外层引用指向 RECV；核 sender/recver/payload、错误回复与退出路由。构建实际 crate 配置的 RV64 service-assembler consumer，记录输入、命令与 RC。测试应验证真实请求快照/消费与目标保持，而非仅断言 helper 字符串或复刻实现。
 
 已有可运行 retained 链时，在合法修复后的路径验证 hello/crash/echo launch、拒绝分支及退出批准；旧 boot HPA 重叠尚阻塞时明确保留 guest 未验收，不执行旧无效借用来“证明”finding，不用编译成功代签登录或 formal 多 member 执行。
+
+## 实施核对（2026-10-04）
+
+共用 `cascade_service_loop` 在成功接收后，把原 `Message` 的 40 字节 Copy 值移入局部请求，再以该局部值完成 withdraw/PM launch 判别。`handle_launch` 只借用这个局部值；`recv_reply` 对静态 RECV 的独占读取与请求对象已经分离。原 sender、which、HPA、size 提取及 map→checkout→长度校验→unmap→create→reply 顺序未改。没有新 owner 或协议。验证层级和受阻 guest 路径见[证据](evidence.md)。

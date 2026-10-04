@@ -371,11 +371,15 @@ fn normal_service_loop() -> ! {
 /// 本进程 exit_request → 批准 → 内核 exit（pm 流程末步）。
 fn cascade_service_loop() -> ! {
     loop {
-        let msg = unsafe { &mut *RECV.0.get() };
-        let err = syscall::ipc_recv(msg);
-        if err != Error::Success {
-            continue;
-        }
+        // launch 会嵌套等待 store 回包并复用 RECV；先取得本次请求的
+        // owned 值，结束静态槽借用后才进入任何 handler。
+        let msg = {
+            let recv = unsafe { &mut *RECV.0.get() };
+            if syscall::ipc_recv(recv) != Error::Success {
+                continue;
+            }
+            *recv
+        };
         if msg.payload[0..4] == MAGIC_WITHDRAW.to_le_bytes() {
             let provider = u32::from_le_bytes([
                 msg.payload[4],
@@ -403,7 +407,7 @@ fn cascade_service_loop() -> ! {
         }
         if msg.payload[0] == CMD_LAUNCH && msg.sender as usize == PM_PID {
             // Task J（D48）：launch——store checkout 物化到区块 + process_create。
-            handle_launch(msg);
+            handle_launch(&msg);
         }
     }
 
@@ -537,11 +541,8 @@ fn j_prep() {
 /// → process_create(VA 0x40000000) → 回复 pid（给 pm，pm 转发 shell）。
 /// 复用 D46 已打通的「运行期从存储装载程序」路径（区块 → process_create）。
 fn handle_launch(msg: &Message) {
-    // **先快照 sender 与参数**：msg 指向本进程唯一的 RECV 静态缓冲，
-    // 后续 checkout 的 recv_reply() 复用同一缓冲——晚读 msg.sender 会读到
-    // store 回复的 sender（pid 6），launch 回复将发错对象（实测卡死：
-    // pm 永远等不到 launch 回复、store 收到 0x4A "command 74 ignored"）。
-    // （与 service_pm payload_u32 同源纪律：共享 recv 缓冲跨 ecall 复用。）
+    // msg 借用的是主循环的 owned 请求；checkout 的 recv_reply() 可安全
+    // 复用静态 RECV。sender/参数仍来自同一次接收，不从回包重取。
     let sender = msg.sender as usize;
     let which = msg.payload[1];
     let hpa = u64::from_le_bytes([
