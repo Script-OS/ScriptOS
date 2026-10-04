@@ -1,0 +1,135 @@
+{
+  "success": true,
+  "archive": {
+    "members": 1195,
+    "bytes": 7755736,
+    "sha256": "17c2f9e1cd218ed4fae08f508e88a740b5485dc9e472cb8150bd02e361cbcfc8",
+    "matches_manifest": true
+  },
+  "source_epochs": [
+    {
+      "snapshot": "source-initial-drift",
+      "paths": 572,
+      "input_hashes_match": true,
+      "note": ""
+    },
+    {
+      "snapshot": "source-final",
+      "paths": 572,
+      "input_hashes_match": true,
+      "note": "570 prior-declared build inputs refreshed from this Git commit, with four stable C1 worktree overlays (two additional paths). Architecture/plan references are separately captured WIP. No claim of whole current-worktree equivalence."
+    }
+  ],
+  "execution": {
+    "counts": [
+      4,
+      1,
+      9
+    ],
+    "total": 14,
+    "unique": 13,
+    "repeat": "corrected close-case identity appears in initial and single-case rerun",
+    "all_required_runs_passed": true
+  },
+  "final_four_source_checks": [
+    {
+      "path": "crates/shared/src/lib.rs",
+      "bytes": 20901,
+      "sha256": "21c145d4b21551f9917ed62d56eb14de86fff1a6bd26400c4aad1e62164487ca",
+      "matches_freeze": true,
+      "matches_archive": true,
+      "matches_worktree": true
+    },
+    {
+      "path": "crates/shared/src/byte_stream.rs",
+      "bytes": 1287,
+      "sha256": "501e38d9c33f9edef29311361f61135459d2880d67b7778882d5ab4a990ce50c",
+      "matches_freeze": true,
+      "matches_archive": true,
+      "matches_worktree": true
+    },
+    {
+      "path": "crates/sos-kernel/src/lib.rs",
+      "bytes": 1156,
+      "sha256": "96a73962db17b4ab8f7432e92811a37937b89918abd9deb1303ef40b43adc9af",
+      "matches_freeze": true,
+      "matches_archive": true,
+      "matches_worktree": true
+    },
+    {
+      "path": "crates/sos-kernel/src/byte_channel.rs",
+      "bytes": 17577,
+      "sha256": "35585fbf31ebcee37bdb1836489f170a761935f608098fc5b2f42615fd16d1c5",
+      "matches_freeze": true,
+      "matches_archive": true,
+      "matches_worktree": true
+    }
+  ],
+  "report": {
+    "path": "openspec/changes/poc-to-target-cutover/reviews/20261005-c1-byte-channel-review.md",
+    "sha256": "89ffdcebf067e0a6d5f690bee750d36ae6dbe468b8c25444bba3f68d02c217eb",
+    "clauses": [
+      "01",
+      "02",
+      "03",
+      "04",
+      "05",
+      "06",
+      "07",
+      "08",
+      "09",
+      "10",
+      "11",
+      "12",
+      "13"
+    ],
+    "local_links_checked": 12,
+    "all_links_resolve": true,
+    "2_2_2_4_guest_boundary_present": true
+  },
+  "tasks_status_from_archive": {
+    "path": "openspec/changes/c5-stream-terminal-foundation/tasks.md",
+    "checked_design_items": [
+      "1.1",
+      "1.2",
+      "1.3"
+    ],
+    "checked_partial_host_item": "2.1",
+    "open_items": [
+      "2.2",
+      "2.3",
+      "2.4"
+    ],
+    "source": "references-status snapshot inside archive"
+  },
+  "doc_closure": {
+    "listed_files": 32,
+    "bytes": 191604,
+    "missing": [],
+    "content_acceptance": false
+  },
+  "strict_and_diff_check": {
+    "commands": [
+      "openspec validate c5-stream-terminal-foundation --strict",
+      "openspec validate poc-to-target-cutover --strict",
+      "git diff --check"
+    ],
+    "returncodes": [
+      0,
+      0,
+      0
+    ],
+    "all_rc0": true
+  },
+  "git_index": {
+    "head": "50944c5972788089af1e798e0a89df795105b1ce",
+    "staged_path_count": 0,
+    "overlap_with_owned_paths": [],
+    "other_staged_paths_retained": true
+  },
+  "qa_checker_history": {
+    "initial_local_checker_rc": 1,
+    "reason": "An assertion looked for a paraphrased sentence fragment that differs from the report wording; exact physical wording was checked and the corrected checker passed. This was not a failure in verify.py, archive validation, or product tests.",
+    "initial_stderr_file": "check-initial.stderr"
+  }
+}

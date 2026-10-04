@@ -61,6 +61,8 @@
 
 ## 2. 任务状态和证据等级
 
+**当前独立复审（2026-10-05，C1字节流核心）**：[13项报告](reviews/20261005-c1-byte-channel-review.md)限定接受有界ring与原WaitCore的host组合；确认小原子写在部分credit下直接等待WRITABLE会空转，原C1合同已明确BROKEN interest加失败写同门sequence、credit变化发布及重新Write，不增加等待位。两轮各572输入，14次host执行/13唯一通过；C1仅2.1 partial，typed创建/wire/CapInvoke/计费/D90与普通包T2仍open。规范引用的未提交M1设计另作自洽文档提交，不夹入机制提交；启动/登录/shell/app-deps不因此完成，整体OS审计继续。
+
 **当前独立复审（2026-10-05，A1审计前缀）**：[12项报告](reviews/20261005-a1-closed-prefix-review.md)限定接受2c4ec4dc的local window/typed wire：creation-order空洞、withdraw、Drain交付后关闭、唯一seal及exact ack退款成立。独立初冻1192项与decoder后置35项全过，合计1227执行/1192唯一；两轮570输入及最终五核心文件Git对账保全。正式18,272-byte栈与profile仅转引实施日志，原debt仍拒绝；A2–A4、signed raw/guest及普通登录/shell/app-deps另核，整体OS审计继续。
 
 **当前独立复审（2026-10-05，AnonymousMemory执行契约）**：[12项报告](reviews/20261005-anonymous-memory-contract-recheck.md)限定接受deefa672的R1–R4：公开poll为unsafe，跨异步effect/unknown的payload与控制区寿命义务明确，NativeHeap安全外观原owner证明保持。570同源冻结输入、302执行/287唯一host、原54身份全覆盖，四个target编译控制和两个实际consumer ELF通过；Assembler摘要变化，整代profile/full formal、签名/guest与登录/shell/app-deps另核，整体OS审计继续。

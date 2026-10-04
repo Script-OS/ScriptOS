@@ -1,0 +1,93 @@
+{
+  "success": true,
+  "head_observed": "50944c5972788089af1e798e0a89df795105b1ce",
+  "initial_capture": {
+    "baseline": "50944c5972788089af1e798e0a89df795105b1ce",
+    "tree": "source-initial-drift",
+    "file_count": 572,
+    "bytes": 21101158,
+    "tree_fingerprint": "1f96818e72aeaa98291f32f15c0a17ea00889e73d80af12024351dcf03cd8347",
+    "freeze_status": "non-final; capture failed stability check after peer modified byte_channel.rs",
+    "actual_byte_channel_test_attributes": 8
+  },
+  "initial_harness": {
+    "manifest": "harness-initial/Cargo.toml",
+    "actual_waitcore_tests": 4,
+    "passed": 4,
+    "failed": 0,
+    "ignored": 0,
+    "argv": [
+      "rustup",
+      "run",
+      "stable",
+      "cargo",
+      "test",
+      "--locked",
+      "--offline",
+      "--manifest-path",
+      "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261005/c1-channel-core-review/harness-initial/Cargo.toml",
+      "--test",
+      "wait_channel",
+      "--",
+      "--test-threads=1"
+    ],
+    "cargo_target_dir": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261005/c1-channel-core-review/cargo-target",
+    "source_before_after_unchanged": true
+  },
+  "corrected_close_case": {
+    "test": "final_reader_close_publishes_broken_and_late_wait_observes_level",
+    "returncode": 0,
+    "executions": 1,
+    "status": "ok",
+    "preflight_precedes_release": true,
+    "first_fixture_preserved_sha256": "59c15f5257610c720e96e9fb11fbb8f2b9abcfa3654fcff816882b1314f81aa3",
+    "corrected_fixture_sha256": "04a9e74e6433368f981c3763527d3e403df3829adca55ec759c08390fdb9f4dc",
+    "input_tree_unchanged": true
+  },
+  "final_candidate": {
+    "freeze_file_sha256": "8152ee68dc9be97d148d9f24da8f33f51dfb8a86f93ed9fabb854d087e559468",
+    "source_file_count": 572,
+    "source_vs_initial_drift_changed_paths": [
+      "crates/shared/src/byte_stream.rs",
+      "crates/sos-kernel/src/byte_channel.rs"
+    ],
+    "exact_test_argv": [
+      "rustup",
+      "run",
+      "stable",
+      "cargo",
+      "test",
+      "--manifest-path",
+      "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261005/c1-channel-core-review/source-final/Cargo.toml",
+      "--offline",
+      "-p",
+      "sos-kernel",
+      "--lib",
+      "byte_channel",
+      "--",
+      "--test-threads=1"
+    ],
+    "returncode": 0,
+    "matched": 9,
+    "passed": 9,
+    "failed": 0,
+    "ignored": 0,
+    "before_after_all_572_match_freeze": true,
+    "stdout": "source-final-test.stdout",
+    "stderr": "source-final-test.stderr",
+    "full_per_path_hashes": "source-final-test-hashes.json"
+  },
+  "aggregate": {
+    "execution_count": 14,
+    "unique_test_identities": 13,
+    "duplicate_identity_count": 1,
+    "duplicate_identity": "c1-channel-wait-observer::wait_channel::final_reader_close_publishes_broken_and_late_wait_observes_level",
+    "effective_passes_after_correction": 13
+  },
+  "boundaries": [
+    "Independent host harness imports frozen sos-kernel WaitCore and ByteChannel; not a guest/runtime acceptance.",
+    "No CREDIT_CHANGED bit is used; tests use BYTE_SINK_WRITABLE/BYTE_SINK_BROKEN and sequence changes.",
+    "Initial source-initial-drift is not final candidate; final candidate was separately checked against freeze-final.json.",
+    "No production/OpenSpec/shared-index edits. CARGO_TARGET_DIR is this task-owned cargo-target; left intact for root-owned cleanup."
+  ]
+}
