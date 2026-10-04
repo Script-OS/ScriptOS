@@ -1349,6 +1349,8 @@ pub fn parse_dtb_with_limits(
     let mut depth = 0usize;
     let mut cursor = 0usize;
     let mut saw_end = false;
+    let mut saw_root = false;
+    let mut completed_root = false;
 
     while cursor < structure.len() {
         let token_offset = cursor;
@@ -1356,6 +1358,12 @@ pub fn parse_dtb_with_limits(
         cursor += 4;
         match token {
             FDT_BEGIN_NODE => {
+                if depth == 0 {
+                    if saw_root || completed_root {
+                        return Err(InventoryError::InvalidStructure);
+                    }
+                    saw_root = true;
+                }
                 if depth > 0 {
                     prepare_bus(&mut frames[depth - 1])?;
                 }
@@ -1363,14 +1371,13 @@ pub fn parse_dtb_with_limits(
                     return Err(capacity(CapacityClass::Depth, depth + 1, MAX_DEPTH));
                 }
                 let name = read_cstr(structure, cursor)?;
-                cursor = align4(
-                    cursor
-                        .checked_add(name.len() + 1)
-                        .ok_or(InventoryError::AddressOverflow)?,
-                )?;
-                if cursor > structure.len() {
-                    return Err(InventoryError::Truncated);
+                if depth == 0 && !name.is_empty() {
+                    return Err(InventoryError::InvalidStructure);
                 }
+                let name_end = cursor
+                    .checked_add(name.len() + 1)
+                    .ok_or(InventoryError::AddressOverflow)?;
+                cursor = align4_zero_padding(structure, name_end)?;
                 let parent = if depth == 0 {
                     Frame::EMPTY
                 } else {
@@ -1405,6 +1412,9 @@ pub fn parse_dtb_with_limits(
                 }
                 finalize_node(&frames, depth, limits, &mut inventory)?;
                 depth -= 1;
+                if depth == 0 {
+                    completed_root = true;
+                }
             }
             FDT_PROP => {
                 if depth == 0 {
@@ -1426,18 +1436,25 @@ pub fn parse_dtb_with_limits(
                     return Err(InventoryError::Truncated);
                 }
             }
-            FDT_NOP => {}
+            FDT_NOP => {
+                if completed_root {
+                    return Err(InventoryError::InvalidStructure);
+                }
+            }
             FDT_END => {
-                if depth != 0 {
+                if depth != 0 || !saw_root || !completed_root {
                     return Err(InventoryError::InvalidStructure);
                 }
                 saw_end = true;
+                if cursor != structure.len() {
+                    return Err(InventoryError::InvalidStructure);
+                }
                 break;
             }
             _ => return Err(InventoryError::InvalidStructure),
         }
     }
-    if !saw_end {
+    if !saw_end || !saw_root || !completed_root {
         return Err(InventoryError::InvalidStructure);
     }
     inventory.validate()?;
@@ -1536,16 +1553,19 @@ fn parse_reservations(
         if bytes == 0 || base.checked_add(bytes).is_none() {
             return Err(InventoryError::InvalidRange);
         }
-        inventory.push_range(
-            limits,
-            ResourceRange {
-                node: NodeId::HEADER_RESERVATION,
-                kind: RangeKind::FirmwareReservation,
-                enabled: true,
-                base,
-                bytes,
-            },
-        )?;
+        let range = ResourceRange {
+            node: NodeId::HEADER_RESERVATION,
+            kind: RangeKind::FirmwareReservation,
+            enabled: true,
+            base,
+            bytes,
+        };
+        for existing in inventory.ranges() {
+            if existing.kind == RangeKind::FirmwareReservation && overlaps(*existing, range)? {
+                return Err(InventoryError::InvalidRange);
+            }
+        }
+        inventory.push_range(limits, range)?;
     }
 }
 
@@ -2049,6 +2069,15 @@ fn align4(value: usize) -> Result<usize, InventoryError> {
         .ok_or(InventoryError::AddressOverflow)
 }
 
+fn align4_zero_padding(bytes: &[u8], value: usize) -> Result<usize, InventoryError> {
+    let aligned = align4(value)?;
+    let padding = bytes.get(value..aligned).ok_or(InventoryError::Truncated)?;
+    if padding.iter().any(|byte| *byte != 0) {
+        return Err(InventoryError::InvalidStructure);
+    }
+    Ok(aligned)
+}
+
 fn fnv1a64(bytes: &[u8]) -> u64 {
     let mut hash = 0xcbf2_9ce4_8422_2325u64;
     for byte in bytes {
@@ -2468,6 +2497,92 @@ mod tests {
         add_cpus(&mut builder, &[(0, None, 1)]);
         builder.end();
         builder.finish()
+    }
+
+    fn append_structure_bytes(blob: &mut Vec<u8>, bytes: &[u8]) {
+        let structure_start = read_be32(blob, 8).unwrap() as usize;
+        let structure_bytes = read_be32(blob, 36).unwrap() as usize;
+        let strings_start = read_be32(blob, 12).unwrap() as usize;
+        let insert_at = structure_start + structure_bytes;
+        blob.splice(insert_at..insert_at, bytes.iter().copied());
+        let total = blob.len() as u32;
+        set_u32(blob, 4, total);
+        set_u32(blob, 12, (strings_start + bytes.len()) as u32);
+        set_u32(blob, 36, (structure_bytes + bytes.len()) as u32);
+    }
+
+    #[test]
+    fn rejects_noncanonical_roots_ends_node_padding_and_overlapping_reservations() {
+        let mut two_roots = DtbBuilder::new();
+        begin_root(&mut two_roots);
+        add_memory(&mut two_roots, &[0, 0x8000_0000, 0, 0x1000]);
+        two_roots.end();
+        begin_root(&mut two_roots);
+        add_cpus(&mut two_roots, &[(0, None, 1)]);
+        two_roots.end();
+        assert_eq!(
+            parse_dtb(&two_roots.finish()),
+            Err(InventoryError::InvalidStructure)
+        );
+
+        let mut named_root = minimal_fixture();
+        let structure_start = read_be32(&named_root, 8).unwrap() as usize;
+        named_root[structure_start + 4] = b'x';
+        assert_eq!(
+            parse_dtb(&named_root),
+            Err(InventoryError::InvalidStructure)
+        );
+
+        let mut hidden_tail = minimal_fixture();
+        append_structure_bytes(&mut hidden_tail, &FDT_NOP.to_be_bytes());
+        assert_eq!(
+            parse_dtb(&hidden_tail),
+            Err(InventoryError::InvalidStructure)
+        );
+
+        let mut duplicate_end = minimal_fixture();
+        append_structure_bytes(&mut duplicate_end, &FDT_END.to_be_bytes());
+        assert_eq!(
+            parse_dtb(&duplicate_end),
+            Err(InventoryError::InvalidStructure)
+        );
+
+        let mut nop_after_root = minimal_fixture();
+        let structure_start = read_be32(&nop_after_root, 8).unwrap() as usize;
+        let structure_bytes = read_be32(&nop_after_root, 36).unwrap() as usize;
+        let strings_start = read_be32(&nop_after_root, 12).unwrap() as usize;
+        nop_after_root.splice(
+            structure_start + structure_bytes - 4..structure_start + structure_bytes - 4,
+            FDT_NOP.to_be_bytes(),
+        );
+        let total = nop_after_root.len() as u32;
+        set_u32(&mut nop_after_root, 4, total);
+        set_u32(&mut nop_after_root, 12, (strings_start + 4) as u32);
+        set_u32(&mut nop_after_root, 36, (structure_bytes + 4) as u32);
+        assert_eq!(
+            parse_dtb(&nop_after_root),
+            Err(InventoryError::InvalidStructure)
+        );
+
+        let mut node_padding = minimal_fixture();
+        let structure_start = read_be32(&node_padding, 8).unwrap() as usize;
+        node_padding[structure_start + 5] = 1;
+        assert_eq!(
+            parse_dtb(&node_padding),
+            Err(InventoryError::InvalidStructure)
+        );
+
+        let mut overlapping_reservations = DtbBuilder::new();
+        overlapping_reservations.reserve(0x8000_1000, 0x2000);
+        overlapping_reservations.reserve(0x8000_2000, 0x1000);
+        begin_root(&mut overlapping_reservations);
+        add_memory(&mut overlapping_reservations, &[0, 0x8000_0000, 0, 0x1000]);
+        add_cpus(&mut overlapping_reservations, &[(0, None, 1)]);
+        overlapping_reservations.end();
+        assert_eq!(
+            parse_dtb(&overlapping_reservations.finish()),
+            Err(InventoryError::InvalidRange)
+        );
     }
 
     #[test]
