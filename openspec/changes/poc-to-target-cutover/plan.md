@@ -61,6 +61,8 @@
 
 ## 2. 任务状态和证据等级
 
+**当前独立复审（2026-10-05，Block后置复核）**：[20项报告](reviews/20261005-block-reply-reachability.md)按原5.2/5.8与effect合同1.1–1.3追查B20：真实dispatcher、固定binding、grant/deadline与Reply仲裁已逐项核，尚未证明post-I/O错误能交付有效Unavailable，也未穷尽全部寿命路径。a1976e33 coherent副本8项既有host测试通过、两strict；保留失败构建/重构输入及并行WIP时点，不新增生产修复或代签当前启动/C5/app-deps，整体审计继续。
+
 **当前独立复审（2026-10-05，架构债务门）**：[24项报告](reviews/20261005-architecture-debt-gate.md)按P0-C/C6/C7及formal调用点审查：全扫描错误可报zero、宿主PID和否定legacy说明误分类分别立项，各4项未实施。历史156/当前453源及14次shell/rg收据保全，六项目strict；原实际余债仍RC1，不抬threshold。anonymous/Block effect原6/6仅文档范围接受；清理自有审计副本及inactive Cargo residue，保留28最终ELF/C4 raw与冻结输入。不代签当前正式启动/C5/app-deps，整体审计继续。
 
 **当前独立复审（2026-10-05，block ordering与合同修复）**：[28项报告](reviews/20261005-block-ordering-and-contract-receipts.md)核Package4/4、uaccess6/6、import profile3/3、retirement3/3及2ecd60b6 ordering5/5原收据。只读冻结/六项目strict；实际汇编与设备读写/reset由实施方运行，Flush推断/原完整工件留存与正式门RC1、外部TERM/无Ready-SRST限制不抹平。Root只更新审计导航，普通登录/shell/app-deps未因此完成；UART接点归原C6旧断言覆盖，整体OS审计继续。

@@ -199,6 +199,8 @@ C4 审计修复子 change 已完成，保留现路径及证据引用；当前[�
 
 **独立复审（2026-10-05，架构债务门）**：[24项报告](poc-to-target-cutover/reviews/20261005-architecture-debt-gate.md)确认扫描错误吞掉与host PID/说明误分类两个独立P2，各4项PROPOSED。七次shim/一次真实权限错误/两次live/四次冻结门保全，609源/六项目strict核通过；原847/819、626/610仍RC1。7d2a80cc/18f27e7c各3/3限定文档收据已核。未改产品门/阈值，未运行Cargo/guest；清约4GiB inactive Cargo缓存，28最终ELF哈希未变。登录/shell/app-deps仍独立。
 
+**独立复审（2026-10-05，Block后置复核）**：[20项报告](poc-to-target-cutover/reviews/20261005-block-reply-reachability.md)沿真实Buffer/Reply dispatcher排查B20，原deadline、静态budget与Published revoke等候选路径未证明错误恢复可达；B20仍待证。a1976e33 coherent副本8项既有host测试通过、两strict；初次编译输入遗漏及并行WIP漂移分别保全，无formal RV64/QEMU或登录/app-deps签收，未新增实现项目。
+
 ## 为什么 plan.md 是一个 umbrella change 而不是按 P0–P8 拆成九个
 
 - 「一次 runtime cutover」（D112）：C1–C6 的 M1 替代切片共享 C7 原子切换，阶段是构建/证据里程碑，**不是可独立部署的 runtime 版本**。P0–P8 还保存 M1 后任务，不能把全部长期功能误设为 C7 前置。

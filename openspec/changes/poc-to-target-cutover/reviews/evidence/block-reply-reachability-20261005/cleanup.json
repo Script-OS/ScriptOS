@@ -1,0 +1,38 @@
+{
+  "utc": "2026-10-04T17:50:32.927934+00:00",
+  "archive_sha256_unchanged": "de24b7f8e053dc6a84768afe2fff2702c09dfd577314becfd31a96855b60923e",
+  "removed": [
+    {
+      "relative_path": "target/os-review-20261005/block-reply-reachability/cargo-target",
+      "files": 368,
+      "logical_bytes": 119819700
+    },
+    {
+      "relative_path": "target/os-review-20261005/block-reply-reachability/source",
+      "files": 240,
+      "logical_bytes": 15162429
+    },
+    {
+      "relative_path": "target/os-review-20261005/block-reply-reachability/expanded-source",
+      "files": 553,
+      "logical_bytes": 21062511
+    },
+    {
+      "relative_path": "target/os-review-20261005/block-reply-reachability/host-source",
+      "files": 555,
+      "logical_bytes": 21292697
+    },
+    {
+      "relative_path": "target/os-review-20261005/block-reply-reachability/source-rechecks",
+      "files": 6,
+      "logical_bytes": 3051065
+    },
+    {
+      "relative_path": "target/os-review-20261005/block-reply-reachability/include-text-inputs",
+      "files": 1,
+      "logical_bytes": 140799
+    }
+  ],
+  "logical_bytes": 180529201,
+  "scope": "Only completed root audit temporary source/cache trees; main target final ELFs, C4/raw evidence, peer targets and signing keys untouched."
+}
