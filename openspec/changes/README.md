@@ -18,10 +18,10 @@ OpenSpec 工作流：`proposal.md`（why/what）→ `design.md`（how）→ `tas
 | [`filesystem-instance-state-ownership/`](filesystem-instance-state-ownership/proposal.md) | fs实例状态的Rust线程/借用owner | 已实施（5942baea）；23项host/RV64收据见原change，guest未运行；私有消息借用另立项。 |
 | [`legacy-assembler-request-borrow-lifetime/`](legacy-assembler-request-borrow-lifetime/proposal.md) | 保留assembler launch的同槽消息借用 | 已实施（1d1c7887），4项已勾；owned Message及RV64 ELF构建收据已归档，guest受独立boot HPA重叠阻塞，不代签formal launch/app-deps。 |
 | [`legacy-vfs-request-borrow-lifetime/`](legacy-vfs-request-borrow-lifetime/proposal.md) | 保留VFS请求与嵌套shutdown的消息借用 | 已实施（02a313f7），4项已勾；owned Message及RV64 ELF构建收据已归档，真实shutdown/late FS guest受独立boot HPA重叠阻塞。 |
-| [`legacy-secondary-workspace-block-regression/`](legacy-secondary-workspace-block-regression/proposal.md) | retained B workspace扇区2144块读失败分流 | PROPOSED；4项未实施。转引f571914b收据，确认transfer错误分支，根因待重现；不混HPA/H结果或升级legacy driver。 |
+| [`legacy-secondary-workspace-block-regression/`](legacy-secondary-workspace-block-regression/proposal.md) | retained A/B块读取失败分流 | 4项待完成；独立B cmp/hello成功后切回A block2143失败，诊断确认poll耗尽及A偏移/reset问题；原B2144完整因果未裁定。 |
 | [`legacy-boot-image-hpa-overlap/`](legacy-boot-image-hpa-overlap/proposal.md) | retained kernel真实内存范围与固定服务放置 | 已实施（f571914b），4/5；A NORMAL退出0、A/B MM/IP启动已验。1.4完整guest仍待独立H结果和B块读故障。 |
 | [`legacy-normal-harness-process-ownership/`](legacy-normal-harness-process-ownership/proposal.md) | 旧NORMAL wrapper及runner的child进程归属 | 部分实施（0951993b），4/5项已勾；8项隔离宿主测试收据通过，guest task2.1待boot产物与HPA重叠阻塞解除。 |
-| [`legacy-harness-wait-terminal-disambiguation/`](legacy-harness-wait-terminal-disambiguation/proposal.md) | 旧wait完成结果与迟到USR1的消歧 | PROPOSED；P2、4项未实施；同值终态后原代码再次请求kill旧PID，host观察确认，未复现PID复用/误杀。 |
+| [`legacy-harness-wait-terminal-disambiguation/`](legacy-harness-wait-terminal-disambiguation/proposal.md) | 旧wait完成结果与迟到USR1的消歧 | 已实施（1d14d071），4/4；3定向/8原host测试及脚本语法收据已核，Root未重跑，无原项目guest代签。 |
 | [`legacy-srst-terminal-guest-reentry/`](legacy-srst-terminal-guest-reentry/proposal.md) | VERIFY再次SRST后无successor的Done guest重入 | 已实施（d5b970eb），4项已勾；收据记录10+7host/RV64库，真实guest受boot产物/HPA阻塞，非正式关机验收。 |
 | [`legacy-guest-create-backing-initialization/`](legacy-guest-create-backing-initialization/proposal.md) | 旧identity guest首次Ready前完整backing初始化 | 已实施（e953132b），5项已勾；7项宿主/RV64库收据归档，guest因boot overlap未验收。 |
 | [`legacy-guest-lifecycle-contract-reconciliation/`](legacy-guest-lifecycle-contract-reconciliation/proposal.md) | guest槽/PT组容量及destroy守卫说明 | 已实施（caa22fa4），3项已勾；限定注释同步，无运行时代码/测试重跑。 |
@@ -61,7 +61,7 @@ OpenSpec 工作流：`proposal.md`（why/what）→ `design.md`（how）→ `tas
 | [`network-tx-completion-custody/`](network-tx-completion-custody/proposal.md) | 网络 TX 超时后的完成关联与 DMA 保留 | PROPOSED；限定P2已审计，未改OS实现，NET-1仍M1后置。 |
 | [`network-virtqueue-publication-integrity/`](network-virtqueue-publication-integrity/proposal.md) | 网络 virtqueue 的发布、观察与通知顺序 | 已实施（4d202aa8）；host/RV64/fence收据见原change，本轮未重跑；非guest或NET-1验收。 |
 | [`legacy-net-dma-state-retention/`](legacy-net-dma-state-retention/proposal.md) | 旧网络服务初始化保留启动 DMA 地址 | 未提交工作树修正已独立复验：2项同源helper、configured RV64 bin通过；原guest task1.4待补，非NET-1/M1验收。 |
-| [`legacy-net-result-payload-integrity/`](legacy-net-result-payload-integrity/proposal.md) | 原H echo app结果编码和PM消费的32-byte边界 | PROPOSED；P2、4项未实施。原七字段需40B，app发送前panic、PM同范围越界；4现状观察+3局部模型及peer guest日志保全。 |
+| [`legacy-net-result-payload-integrity/`](legacy-net-result-payload-integrity/proposal.md) | 旧H结果32-byte payload边界 | 已实施（c3810d8a），4/4；28host/RV64及H双轮guest收据静态已核，Root未重跑；完整runner仍1，B NORMAL独立待收口。 |
 | [`network-roundtrip-metric-correlation/`](network-roundtrip-metric-correlation/proposal.md) | 网络往返时延指标使用真实帧关联 | 已实施（fc16f68b），5/5；原23 host/RV64证据保留。新增H结果载荷越界另立项；NET-1仍M1后置。 |
 | [`ramfs-live-inode-retention/`](ramfs-live-inode-retention/proposal.md) | RamFS unlink后live inode内容/身份保留与最后close回收 | PROPOSED；旧引用读写replacement已复现，未改OS实现；FAT adapter归C5 E2。 |
 | [`ramfs-file-offset-integrity/`](ramfs-file-offset-integrity/proposal.md) | RamFS FileOps u64偏移缩窄为u32的错误写入 | PROPOSED；4GiB覆盖及最大值append已复现，未改OS实现，不开formal VFS。 |
@@ -188,6 +188,8 @@ C4 审计修复子 change 已完成，保留现路径及证据引用；当前[�
 **独立复审（2026-10-04，H结果载荷）**：[16项报告](poc-to-target-cutover/reviews/20261004-net-result-payload.md)确认fc16f68b样本指标加入后，app写payload32..40与PM同范围读均超出Message实际32B载荷。独立P2、4项未实施；20输入/10原摘录、4现状panic+3紧凑模型、2strict。peer已有guest日志显示8帧byte-exact后net_test:171 panic；本轮0新guest/RV64/Cargo，不混已提交f571914b HPA修复、DMA或B读盘问题。
 
 **独立分流（2026-10-04，B块读）**：[8项复核](poc-to-target-cutover/reviews/20261004-secondary-workspace-block.md)按f571914b已提交收据拆出B读取cmp时扇区2144传输失败，独立4unchecked，根因尚未裁定。11份定位后冻结输入/2strict、0新tests/build/guest；原临时B日志已清理，不伪装独立复现。同步HPA4/5和原RTT5/5收据，保留H结果、DMA及正式C5/M1边界。
+
+**独立QEMU追查（2026-10-04，A/B块读）**：[12项追查](poc-to-target-cutover/reviews/20261004-secondary-workspace-block-live.md)冻结8a3beea构建源并完成五条隔离构建；五轮观察含一个旧日志harness排除案例。B cmp/hello成功后切回A于block2143失败；两诊断在A启动时确认poll耗尽、A也错误套B偏移及reset后status0。原B2144完整因果未裁定、无修复或SRST通过；沿原4项分流，LB17仍归C6/C7。wait 1d14d071/H c3810d8a各4/4收据静态已核。
 
 ## 为什么 plan.md 是一个 umbrella change 而不是按 P0–P8 拆成九个
 

@@ -61,6 +61,8 @@
 
 ## 2. 任务状态和证据等级
 
+**当前独立追查（2026-10-04，A/B块读与修复收据）**：[12项QEMU追查](reviews/20261004-secondary-workspace-block-live.md)从8a3beea隔离构建，B cmp/hello成功后切回A block2143失败；两诊断确认poll耗尽、A套B偏移和PFN重装后status0，原B2144因果仍待收敛。五轮含一个旧日志排除案例，均外部TERM/runner143，无整链通过。原B分流4项保持未完，旧LB17归C6/C7；1d14d071 wait与c3810d8a H codec各4/4实施收据静态已核，Root未重跑其host/RV64/guest，不代签C5登录/app-deps。
+
 **当前修复收据（2026-10-04，Native入口bridge）**：e233ad15已完成原提案4/4，原bridge改为unsafe并承接一次性入口及StartupData映射寿命合同，symbol/C ABI/寄存器不变。实施收据记录2个类型案例、15原runtime-native tests、2个RV64 consumer链接、11个系统服务目标编译及专属缓存清理；Root静态核代码与收据，未重跑这些命令。原20项审计及3 metadata观察保持修复前历史快照；无真实StartCommit/guest或普通登录/shell/app-deps验收。
 
 **当前修复收据与分流（2026-10-04，HPA/RTT/B块读）**：镜像布局f571914b为4/5，A NORMAL退出0、A/B MM/IP启动已验，1.4完整guest收口仍待H结果和B数据面；原RTT fc16f68b为5/5，仅原23host/RV64层证据。B扇区2144/cmp失败另立`legacy-secondary-workspace-block-regression`四项待办，[8项复核](reviews/20261004-secondary-workspace-block.md)只确认转引收据与transfer错误分支，未确认根因。11定位后冻结输入/2strict、0新tests/build/guest，不为C5登录/shell/app-deps或D124替代验收加legacy升级旁路。

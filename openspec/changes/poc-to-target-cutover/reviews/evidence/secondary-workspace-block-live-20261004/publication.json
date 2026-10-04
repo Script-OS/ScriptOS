@@ -1,0 +1,48 @@
+{
+  "baseline_head": "c3810d8a7c4cae13197482c411906ee8d828cc25",
+  "owned_documents": {
+    "openspec/changes/poc-to-target-cutover/reviews/20261004-secondary-workspace-block-live.md": {
+      "bytes": 5383,
+      "sha256": "39a1f3883a71835c658d878b986dce6dee1f9a6f6eaf6f2f7c10a02d3f1963ed"
+    }
+  },
+  "navigation": {
+    "openspec/changes/README.md": {
+      "working_before_sha256": "9969685fabd7e04dfdbed28189929e3ea1e85279a48618225265355f14ef8395",
+      "working_after_sha256": "cf636e077109084f107d0b96d80a7f24f47cd08dab5c9e0040842aca7a5c82a3",
+      "replacements": [
+        {
+          "old": "| [`legacy-secondary-workspace-block-regression/`](legacy-secondary-workspace-block-regression/proposal.md) | retained B workspace扇区2144块读失败分流 | PROPOSED；4项未实施。转引f571914b收据，确认transfer错误分支，根因待重现；不混HPA/H结果或升级legacy driver。 |",
+          "new": "| [`legacy-secondary-workspace-block-regression/`](legacy-secondary-workspace-block-regression/proposal.md) | retained A/B块读取失败分流 | 4项待完成；独立B cmp/hello成功后切回A block2143失败，诊断确认poll耗尽及A偏移/reset问题；原B2144完整因果未裁定。 |"
+        },
+        {
+          "old": "| [`legacy-harness-wait-terminal-disambiguation/`](legacy-harness-wait-terminal-disambiguation/proposal.md) | 旧wait完成结果与迟到USR1的消歧 | PROPOSED；P2、4项未实施；同值终态后原代码再次请求kill旧PID，host观察确认，未复现PID复用/误杀。 |",
+          "new": "| [`legacy-harness-wait-terminal-disambiguation/`](legacy-harness-wait-terminal-disambiguation/proposal.md) | 旧wait完成结果与迟到USR1的消歧 | 已实施（1d14d071），4/4；3定向/8原host测试及脚本语法收据已核，Root未重跑，无原项目guest代签。 |"
+        },
+        {
+          "old": "| [`legacy-net-result-payload-integrity/`](legacy-net-result-payload-integrity/proposal.md) | 原H echo app结果编码和PM消费的32-byte边界 | PROPOSED；P2、4项未实施。原七字段需40B，app发送前panic、PM同范围越界；4现状观察+3局部模型及peer guest日志保全。 |",
+          "new": "| [`legacy-net-result-payload-integrity/`](legacy-net-result-payload-integrity/proposal.md) | 旧H结果32-byte payload边界 | 已实施（c3810d8a），4/4；28host/RV64及H双轮guest收据静态已核，Root未重跑；完整runner仍1，B NORMAL独立待收口。 |"
+        }
+      ],
+      "insertions": [
+        {
+          "anchor": "## 为什么 plan.md 是一个 umbrella change 而不是按 P0–P8 拆成九个\n",
+          "after": false,
+          "text": "**独立QEMU追查（2026-10-04，A/B块读）**：[12项追查](poc-to-target-cutover/reviews/20261004-secondary-workspace-block-live.md)冻结8a3beea构建源并完成五条隔离构建；五轮观察含一个旧日志harness排除案例。B cmp/hello成功后切回A于block2143失败；两诊断在A启动时确认poll耗尽、A也错误套B偏移及reset后status0。原B2144完整因果未裁定、无修复或SRST通过；沿原4项分流，LB17仍归C6/C7。wait 1d14d071/H c3810d8a各4/4收据静态已核。\n\n"
+        }
+      ]
+    },
+    "openspec/changes/poc-to-target-cutover/plan.md": {
+      "working_before_sha256": "04d631708e0d2a5ca7371269b006d133f5c13a5fdb45b3dbbb51778988d739f8",
+      "working_after_sha256": "9e39a3fad1fdf46c51ce847663f7765e81671abac8303fe04152b3bb4f31456b",
+      "replacements": [],
+      "insertions": [
+        {
+          "anchor": "## 2. 任务状态和证据等级\n\n",
+          "after": true,
+          "text": "**当前独立追查（2026-10-04，A/B块读与修复收据）**：[12项QEMU追查](reviews/20261004-secondary-workspace-block-live.md)从8a3beea隔离构建，B cmp/hello成功后切回A block2143失败；两诊断确认poll耗尽、A套B偏移和PFN重装后status0，原B2144因果仍待收敛。五轮含一个旧日志排除案例，均外部TERM/runner143，无整链通过。原B分流4项保持未完，旧LB17归C6/C7；1d14d071 wait与c3810d8a H codec各4/4实施收据静态已核，Root未重跑其host/RV64/guest，不代签C5登录/app-deps。\n\n"
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,25 @@
+{
+  "clauses": 12,
+  "baseline_builds_passed": 5,
+  "diagnostic_builds_passed": 1,
+  "diagnostic_builds_failed": 1,
+  "actual_guest_runs": 5,
+  "fresh_valid_observations": 4,
+  "excluded_log_freshness_runs": [
+    "control-lifecycle"
+  ],
+  "host_tests_run": 0,
+  "root_cause_of_original_b2144_confirmed": false,
+  "production_modified": false,
+  "peer_receipts_rerun": false,
+  "all_runner_returncodes": [
+    143,
+    143,
+    143,
+    143,
+    143
+  ],
+  "formal_user_app_deps_acceptance": false,
+  "original_tasks_checked": 0,
+  "cache_cleanup": "Own snapshot/target and duplicate images only after archive verification."
+}
