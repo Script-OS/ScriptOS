@@ -10,7 +10,7 @@
 
 在原页表分组 owner 内，让不同 root 索引的 RAM 与 MMIO 使用独立中间表；同一 RAM root 窗口内的 kernel/cache/ramdisk 继续共享表。保持 A/B 的恒等与偏移映射、原权限、页表组回收及容量；新建和复用时清理所有实际使用的表。优先使用既有 32KiB 页表组的空余空间，不新增全局池或地址翻译权威。
 
-本项 PROPOSED，实施任务未执行，产品源码未改。
+本项已实施：RAM 与 MMIO root 项分别指向页表组内的两张中间表，见 [实施证据](evidence.md)。
 
 ## Capabilities
 

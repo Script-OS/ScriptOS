@@ -15,8 +15,9 @@
 //!    MEM-7：`region_free` / `region_shrink` 之后合并紧邻空闲记录。
 //!
 //! 2. **页表 slab（PT-4）**：一帧 2MiB（`PT_SLAB_START` = 0x81200000，boot-land
-//!    reserved 空隙，不抢 REGION first-fit）。每组仍 32KiB（16KiB root + 4KiB
-//!    mid + 12KiB 填充，root 16KiB 对齐）。64 组。8 组写死池退役。
+//!    reserved 空隙，不抢 REGION first-fit）。每组仍 32KiB（16KiB root +
+//!    RAM mid 4KiB + MMIO mid 4KiB + 8KiB 填充，root 16KiB 对齐）。
+//!    64 组。8 组写死池退役。
 //!
 //! 并发说明：B2 单 hart 顺序执行、无中断路由（mideleg 未配置），所有访问点
 //! 都是同一执行流内的顺序访问，无数据竞争。
@@ -419,10 +420,10 @@ pub fn region_free_total() -> usize {
 // 页表 slab（PT-4）：2MiB 帧切 32KiB 组。8 组写死池退役。
 // ---------------------------------------------------------------------------
 
-/// 每组步长：32KiB。root 必须 16KiB 对齐，而 root(16KiB)+mid(4KiB)=20KiB
-/// 不能对齐下一组 root，故取 32KiB（每组 12KiB 填充）。
+/// 每组步长：32KiB。root 16KiB + RAM 中间表 4KiB + MMIO 中间表 4KiB，
+/// 余 8KiB 保持下一组 root 的 16KiB 对齐。
 pub const PT_GROUP_STRIDE: usize = 0x8000;
-/// 组内中间表偏移（root + 0x4000）。
+/// 组内 RAM 中间表偏移（root + 0x4000）；MMIO 中间表紧随其后。
 pub const PT_GROUP_MID_OFF: usize = 0x4000;
 /// 一帧 2MiB / 32KiB = 64 组。
 pub const PT_POOL_GROUPS: usize = crate::frames::FRAME / PT_GROUP_STRIDE;
@@ -439,6 +440,7 @@ static PT_GROUPS: PtGroups = PtGroups(UnsafeCell::new([0; PT_POOL_GROUPS]));
 const _: () = {
     assert!(PT_GROUP_STRIDE % (16 * 1024) == 0);
     assert!(PT_GROUP_MID_OFF == 0x4000);
+    assert!(PT_GROUP_MID_OFF + 2 * 0x1000 <= PT_GROUP_STRIDE);
     assert!(PT_POOL_GROUPS == 64);
     assert!(PT_SLAB_START % crate::frames::FRAME == 0);
 };

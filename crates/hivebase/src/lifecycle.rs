@@ -153,7 +153,7 @@ pub fn create(
 /// J4（D50）扩展：hgatp 追加 RAM disk 块设备区（0x8A000000..0x8C000000）
 /// 恒等 **RW** 映射（追加到同一中间表；无 X——数据面）。仅 A guest 映射本区。
 /// Task H（D16/R7）扩展：hgatp 追加 virtio MMIO 设备区
-/// （0x10000000..0x102000000）恒等 **RW** 映射（追加到同一中间表，root 索引 0；
+/// （0x10000000..0x10200000）恒等 **RW** 映射（追加到独立 MMIO 中间表，root 索引 0；
 /// 无 X——MMIO 寄存器面）。仅 A guest 映射本区（设备归 guest A 的网络渠道服务）。
 pub fn create_kernel_fixture(
     name: &'static str,

@@ -1,6 +1,6 @@
 # 保留 HiveBase G-stage 页表拓扑逐项审计（2026-10-04）
 
-本轮核对 D28/D44/D50、Task H、PT-4 与旧 workspace 的实际 MMU 接点，共16项。确认限定P2：**RAM 的 root[2] 与 MMIO 的 root[0] 指向同一中间表，生成预期 GPA 范围之外的别名**。已先立 [根窗口中间表分离项目](../legacy-gstage-root-table-separation/proposal.md)，5项实施任务未勾选，产品源码未改。
+本轮核对 D28/D44/D50、Task H、PT-4 与旧 workspace 的实际 MMU 接点，共16项。确认限定P2：**RAM 的 root[2] 与 MMIO 的 root[0] 指向同一中间表，生成预期 GPA 范围之外的别名**。已先立 [根窗口中间表分离项目](../../legacy-gstage-root-table-separation/proposal.md)，5项实施任务当时未勾选，产品源码当时未改。
 
 旧路径的 A/B fixture 实际调用该映射函数；正式C4由独立 bootstrap/device G-stage 后端承接。本轮没有实际guest访问、硬件翻译或MMIO读写证据，不将旧表错误推断为正式C4启动失败、跨workspace读取成功或M1用户闭环已经完成。
 
@@ -53,3 +53,7 @@ python3 openspec/changes/poc-to-target-cutover/reviews/evidence/legacy-gstage-to
 ```
 
 verifier只核保存字节与计数，不执行ZIP代码或binary；`--current`只另报输入漂移，不产生新的test/boot证据。全部源码行号来自本轮冻结输入。
+
+## 后续修复追踪
+
+本报告保留原始冻结审计结论。后续在原32KiB页表组内用空余4KiB建立独立MMIO中间表，新建/复用时清空两表；A/B宿主PTE回归确认预期映射保持且上述跨根别名消失。64组分配/释放回归和RV64库构建完成，未运行guest或设备。实施命令、结果和限制见[独立修复证据](../../legacy-gstage-root-table-separation/evidence.md)。

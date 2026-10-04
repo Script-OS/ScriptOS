@@ -40,6 +40,7 @@ const PTE_MMIO_LEAF_FLAGS: usize = PTE_V | PTE_R | PTE_W | PTE_U | PTE_A | PTE_D
 
 const ROOT_ENTRIES: usize = 16 * 1024 / 8; // 2048（Sv39x4 根表项数）
 const MID_ENTRIES: usize = 4 * 1024 / 8; // 512
+const MID_BYTES: usize = 4 * 1024;
 const MEGAPAGE: usize = 2 * 1024 * 1024;
 
 /// hgatp 值：MODE = 8（Sv39x4），PPN = root >> 12。
@@ -86,7 +87,8 @@ unsafe fn map_range(
 /// region_size 为 2MiB 整数倍（B1 静态常量满足）。
 pub unsafe fn build_identity_map(root: usize, mid: usize, region: usize, region_size: usize) {
     core::ptr::write_bytes(root as *mut u8, 0, 16 * 1024);
-    core::ptr::write_bytes(mid as *mut u8, 0, 4 * 1024);
+    // 同组的 RAM 与 MMIO 中间表均清空；不同 root 项不得共享叶表。
+    core::ptr::write_bytes(mid as *mut u8, 0, 2 * MID_BYTES);
     map_range(root, mid, region, region, region_size, PTE_LEAF_FLAGS);
 }
 
@@ -147,7 +149,7 @@ pub unsafe fn hfence_gvma() {
 /// 用途：第二 guest B2 的 hgatp 把 GPA 0x85000000..0x87000000 映射到
 /// HPA 0x87000000..0x89000000——复用同一套 sos-kernel/服务二进制
 /// （链接地址不变、装载 HPA 平移），内核代码零改动。
-/// 几何要求与 build_identity_map 相同；**新建并零化** root/mid。
+/// 几何要求与 build_identity_map 相同；**新建并零化** root 与两张中间表。
 pub unsafe fn build_offset_map(
     root: usize,
     mid: usize,
@@ -156,7 +158,7 @@ pub unsafe fn build_offset_map(
     size: usize,
 ) {
     core::ptr::write_bytes(root as *mut u8, 0, 16 * 1024);
-    core::ptr::write_bytes(mid as *mut u8, 0, 4 * 1024);
+    core::ptr::write_bytes(mid as *mut u8, 0, 2 * MID_BYTES);
     map_range(root, mid, gpa_start, hpa_start, size, PTE_LEAF_FLAGS);
 }
 
@@ -222,12 +224,17 @@ pub unsafe fn build_bramdisk_map(root: usize, mid: usize) {
 }
 
 /// Task H（D16）virtio MMIO 设备区映射：恒等 + RW（无 X），**追加**到既有
-/// root/中间表（0x10000000 属 root 索引 0——与内核区 root 索引 2 不同根项；
-/// map_range 按 GPA 计算根项并写入，中间表复用同一张（索引 128 覆盖
-/// 0x10000000..0x10200000，与 0x80000000 段的索引 0-15 无冲突）。
-/// 与 ramdisk 同款「不得零化表」纪律（只写入 MMIO 区条目）。
+/// root 的独立 MMIO 中间表（0x10000000 属 root 索引 0，内核 RAM 属索引 2）。
+/// 两表位于同一页表组；新建组时均已清空，此处只追加 MMIO 叶，不擦 RAM。
 /// A 的 `create_kernel_fixture` 与 B 的 `create_workspace_b_fixture` 都追加
 /// （挂载点一致：两边都能看见 `/disk`）。F2 探针不加。
 pub unsafe fn build_mmio_map(root: usize, mid: usize, region: usize, region_size: usize) {
-    map_range(root, mid, region, region, region_size, PTE_MMIO_LEAF_FLAGS);
+    map_range(
+        root,
+        mid + MID_BYTES,
+        region,
+        region,
+        region_size,
+        PTE_MMIO_LEAF_FLAGS,
+    );
 }
