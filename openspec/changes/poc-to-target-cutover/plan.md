@@ -61,6 +61,8 @@
 
 ## 2. 任务状态和证据等级
 
+**当前启动链复验（2026-10-04）**：当前官方formal门在十一根构建后的checked profile比较处RC1；两份原生成器候选字节相同，五角色17个digest字段变化，见[12项报告](reviews/20261004-current-boot-revalidation.md)。已立[整代工件同步项目](../formal-profile-artifact-reconciliation/proposal.md)，5项task未实施；产品profile未改。631输入无漂移，3525次配置化host测试执行通过/7ignored，原15项verdict通过；29工件/496depfiles/308本地路径归档，专属1793003996-byte Cargo缓存已清。未生成签名raw或运行QEMU；旧C4出口仍属旧链，当前工件freshness与登录/shell/app/deps继续按各自门验收。
+
 **当前独立审计（2026-10-04，assembler preparation）**：按task5.5/ASM-1核15项，见[报告](reviews/20261004-assembler-prepare.md)。39项原host tests（prepare6/preparation10/raw20/durable3）、2条strict通过；317输入/10 path crates，53depfiles/164本地路径保全，专属123,603,089-byte Cargo缓存已清。durable原17 Write/Flush事件形成36快照观察，不计为guest或额外tests。当前文档否认已保全原C4出口的一段追加[既有phase项目](../phase-current-evidence-reconciliation/proposal.md)；仅提案扩展，原task/正文/产品不改，普通用户激活仍未由preparation代签。
 
 **当前独立审计（2026-10-04，Native recipe）**：按task4.2、NATIVE-1/ASM-1和C5 F2/F5核16项，见[报告](reviews/20261004-native-recipe.md)。6项原host recipe tests、2条strict通过；318输入/10 path crates冻结，52实际depfiles的137本地路径全部保全，专属114,359,812-byte Cargo缓存已清。没有新增提案、产品/原task修改或guest运行；kernel stack文档副本归既有修正任务，MM实际安装/seal、Entry与actual deps执行仍未由host物化代签。

@@ -1,0 +1,2300 @@
+{
+  "dependency_files": {
+    "release/build-c3-profile-source.d": {
+      "sha256": "9cd075784e2ee1443e826244def035606ab31296b99c0c42a31a405d2a508375",
+      "bytes": 8995
+    },
+    "debug/c4-profile-roundtrip.d": {
+      "sha256": "f4cf24c854ab4eab415dc483cb226e87e0e188e0852bc6ccaa6458ea85401c3b",
+      "bytes": 4603
+    },
+    "debug/deps/c3_profile_generated_smoke-8d5a2224d9bcf462.d": {
+      "sha256": "a789b14f46da5b048c4cc66f0ca5b28727974bb5ce2ed59ec3949028eb969f49",
+      "bytes": 367
+    },
+    "debug/deps/arrayvec-2786c262374d1236.d": {
+      "sha256": "477f735d0698c712447e91cac8efcf2b6ca57fe5a892b4b5e7e90a0612cd7bd0",
+      "bytes": 3403
+    },
+    "debug/deps/find_msvc_tools-4e3632be7dcf6149.d": {
+      "sha256": "048be8c7902f88706e9a6efac39d07534ad6a3e70a7fe2008f7e25e08da8499b",
+      "bytes": 1812
+    },
+    "debug/deps/blake3-16dac54a8e527583.d": {
+      "sha256": "0b4f3bd73513e40db9bd13f5afe9dc9b69856d753f457971be086b3f00ff9fec",
+      "bytes": 3301
+    },
+    "debug/deps/shared-0af16e613d24cc2f.d": {
+      "sha256": "efd9c2ec18c59e9d7dc32f78fd0578a82d5d5e7226ee489aba99e28a25bbbb12",
+      "bytes": 17878
+    },
+    "debug/deps/cfg_if-18b6443adbab19bd.d": {
+      "sha256": "ddb8ceca321f72394d1770aafc388aae0f3d1c73424950a5d4adf8dbf77b0ab0",
+      "bytes": 839
+    },
+    "debug/deps/constant_time_eq-98909045fd6d02e1.d": {
+      "sha256": "d3239e29b14e2ccd4f2643eda1d64d17c1310d6de5174dc75fcbe50836efeab5",
+      "bytes": 2693
+    },
+    "debug/deps/cc-5e47ac68752d7d56.d": {
+      "sha256": "6fbb56ab77b3b15d3943e599b7bd6d43ed4ac47a79b681cc65cc13da571689ea",
+      "bytes": 5350
+    },
+    "debug/deps/shared-1038e31f7c065322.d": {
+      "sha256": "7bf53b17b52f65f95ffa7a1008548f5d09699e0d8440897884a1d0e0512a01d9",
+      "bytes": 13124
+    },
+    "debug/deps/shlex-86caa641e2db9095.d": {
+      "sha256": "8d41a9f4ad8205177c5bef94178f9ceae51ab03bfb5ec88ec3cea3ac1ae85904",
+      "bytes": 1233
+    },
+    "debug/deps/c4_profile_roundtrip-3811ce36b55e588c.d": {
+      "sha256": "77138c5580e8017c84e352c8a46d60a78494ac932c35f662aacc5eeed58c5a2d",
+      "bytes": 349
+    },
+    "debug/build/blake3-860d56111ffe3937/build_script_build-860d56111ffe3937.d": {
+      "sha256": "ab8c298967a90dbb45963d87fce288e0ea966a241fdd4d01e6b9cf8981a19d7e",
+      "bytes": 650
+    },
+    "riscv64gc-unknown-none-elf/release/libsos_kernel.d": {
+      "sha256": "6e148a1421fbb2d9bfe0a7004660b79c8ef35e2bf7e957c381bb14c293b05d7e",
+      "bytes": 7167
+    },
+    "riscv64gc-unknown-none-elf/release/sos-kernel.d": {
+      "sha256": "cc6f1d09437eab3665933e02eaec44969b63289bc781044e1f8052d13c342972",
+      "bytes": 7991
+    },
+    "riscv64gc-unknown-none-elf/release/deps/curve25519_dalek-91dc8eadfcc79887.d": {
+      "sha256": "6d598e5d5b47b60e44d2f84185abf8c165b1174dc10f24d9bb469b4adaf18da0",
+      "bytes": 8791
+    },
+    "riscv64gc-unknown-none-elf/release/deps/fatfs-8035a1fc8369d30d.d": {
+      "sha256": "69d6a9a9c007b00c13b308ff71764e9bcd9894619e02bd3abc73bd0606cf6a1e",
+      "bytes": 3273
+    },
+    "riscv64gc-unknown-none-elf/release/deps/security-81a172bb50588520.d": {
+      "sha256": "017ef5cbbdfc447af447da69c293bc7580c2181e88711bd10291236fb06bb475",
+      "bytes": 644
+    },
+    "riscv64gc-unknown-none-elf/release/deps/hivebase-a6d4b35fa986a4aa.d": {
+      "sha256": "85c411c2ee58c4465e062a698cfa676a68b33b652bd5195aa05dc24588ccb235",
+      "bytes": 3583
+    },
+    "riscv64gc-unknown-none-elf/release/deps/entropy_core-fd04835cd695d516.d": {
+      "sha256": "e61740d3c56ef46409bb34b81c8627096da89613e91d031ce3505c7193304e8c",
+      "bytes": 457
+    },
+    "riscv64gc-unknown-none-elf/release/deps/digest-dcba7ecb6c189dfc.d": {
+      "sha256": "7431b3200b3a58c4b3e60b900b6985462d97818cfb383970b49c6a76451ab72a",
+      "bytes": 3956
+    },
+    "riscv64gc-unknown-none-elf/release/deps/virtio_mmio_core-eef6116d1fa3b935.d": {
+      "sha256": "fa1d09f5266255765f9bf5751a96e50cdb2683fa805eb3af1627d2731aa3efe9",
+      "bytes": 477
+    },
+    "riscv64gc-unknown-none-elf/release/deps/blake3-1921feced8c3aee4.d": {
+      "sha256": "01778afb2789436a060f813c9b7fc2d20e3eaa06a077aa52dcde8864d1f87fff",
+      "bytes": 2971
+    },
+    "riscv64gc-unknown-none-elf/release/deps/sos_kernel-6f45b79bc9f6ba78.d": {
+      "sha256": "cb7c182e0b31779c9c975005a57e0ca47490704b76738f9c6d2ad8aeb3acf6fb",
+      "bytes": 5103
+    },
+    "riscv64gc-unknown-none-elf/release/deps/constant_time_eq-f79c0edf48b81f23.d": {
+      "sha256": "b74bcad76fa2fd5c38e2f50553feda7d0e93795f7748d8f4ef5c9aa1cb7aa9b7",
+      "bytes": 1379
+    },
+    "riscv64gc-unknown-none-elf/release/deps/sbi_rt-57c837847883050d.d": {
+      "sha256": "2571fcbd3f82c4de61220fb672a733b2ee2b77c85419c2ad22b013700e5c4150",
+      "bytes": 4863
+    },
+    "riscv64gc-unknown-none-elf/release/deps/hmac-53559ab972fc1b2c.d": {
+      "sha256": "9a647118cff8323dd651fac1066e79736c00521c76e8d64a5a36521c561cfcde",
+      "bytes": 2195
+    },
+    "riscv64gc-unknown-none-elf/release/deps/shared-e5afb50d679fa0a1.d": {
+      "sha256": "77d77646006a081680c8aa707341d25f831c3b1d99dc13074dd1f7cb347902c1",
+      "bytes": 6504
+    },
+    "riscv64gc-unknown-none-elf/release/deps/cfg_if-6348fb1e3ae35e0d.d": {
+      "sha256": "884c4b106faaf6d2efc774d1b18a2315f11cbf482eb884ffb874487ebb1c3cc0",
+      "bytes": 649
+    },
+    "riscv64gc-unknown-none-elf/release/deps/arrayvec-378068480ee03faf.d": {
+      "sha256": "a699380607e4f5ede5a2f861125734dc32e410b6b26bcb641e7965c81a8308bf",
+      "bytes": 3490
+    },
+    "riscv64gc-unknown-none-elf/release/deps/virtio_block_core-c20bcb51a48797a1.d": {
+      "sha256": "9c24fd83910bb4975c585c76514a480a002c0902bed17917cdd43e05df747eb6",
+      "bytes": 482
+    },
+    "riscv64gc-unknown-none-elf/release/deps/net-714bdc399562d600.d": {
+      "sha256": "404151741406447807e77db2626b13f1d293c1e24224033e430821d21440cd02",
+      "bytes": 722
+    },
+    "riscv64gc-unknown-none-elf/release/deps/zeroize-dbe2ae2c2e99241d.d": {
+      "sha256": "f33636c5eade08bd5b51ad369039182374cd7edc5b32a38b58d2c8d294e9203e",
+      "bytes": 1593
+    },
+    "riscv64gc-unknown-none-elf/release/deps/mem-69b45b646d8cbb05.d": {
+      "sha256": "a1e93f013be7a4dc053bcf7618f49ffee39d4dbefc4c04f9222f78408ee94df4",
+      "bytes": 482
+    },
+    "riscv64gc-unknown-none-elf/release/deps/signature-d6cefb49e28f54f7.d": {
+      "sha256": "21bc4cc4e60196df9ba9abbd1eea6006a071d360fcaaf53a3ecd8624febfa4f7",
+      "bytes": 2897
+    },
+    "riscv64gc-unknown-none-elf/release/deps/layout_core-1d1c02e4a3c64023.d": {
+      "sha256": "726b3cd91772b38ccc90a9600be870e57d0a6787ae15dd08f341bbcc8c34a6d4",
+      "bytes": 665
+    },
+    "riscv64gc-unknown-none-elf/release/deps/virtio_blk-fe541e38a4a8ecde.d": {
+      "sha256": "a7dbf2bb682abb5e1deb1582ef00668742f7fd12ebeca301f7911cded0726e24",
+      "bytes": 447
+    },
+    "riscv64gc-unknown-none-elf/release/deps/crypto_common-bd43af512ac21ef3.d": {
+      "sha256": "813a933c6fb67bd06a3473141331fec2b63144cee01f5477414aaa788eb6f351",
+      "bytes": 1349
+    },
+    "riscv64gc-unknown-none-elf/release/deps/layout_core-b4e65958242280af.d": {
+      "sha256": "70c9a548bf8c25c42c3601718d71777f72a0e9f6866543a4977190676c556076",
+      "bytes": 452
+    },
+    "riscv64gc-unknown-none-elf/release/deps/block_buffer-1fd8b601fbd841ab.d": {
+      "sha256": "81466ad9f09164af90be0083fb68ed59b4d1d5854141832b522cc328ad610bbc",
+      "bytes": 1332
+    },
+    "riscv64gc-unknown-none-elf/release/deps/arrayref-07f73b6461889def.d": {
+      "sha256": "29f9c039ac50a47fcd5dd595c52780a463850bafc67a1f288071f37d15d0cacb",
+      "bytes": 659
+    },
+    "riscv64gc-unknown-none-elf/release/deps/log-647fcf7ecc721d5a.d": {
+      "sha256": "0e143d31189683106e2c67ce42164beacb267cca109dce332be6a1704b08451d",
+      "bytes": 1558
+    },
+    "riscv64gc-unknown-none-elf/release/deps/subtle-40432f1d3205c245.d": {
+      "sha256": "d24c8a9c13b91ccb6d6b4b7ce256a7659ab9cbc5c34340029c37d1b390db505c",
+      "bytes": 649
+    },
+    "riscv64gc-unknown-none-elf/release/deps/arrayvec-88921a50c9e0f5c1.d": {
+      "sha256": "c947f6633558a3a87dced8a7bf354872af9ce3af02d16d89d06e5281bef1dfad",
+      "bytes": 2573
+    },
+    "riscv64gc-unknown-none-elf/release/deps/typenum-ea537a7fdfbe6b81.d": {
+      "sha256": "41e68e1e9f6e4fd699b5aae6dbf7a099d60437df137a3cbed304403b2ae9d998",
+      "bytes": 4837
+    },
+    "riscv64gc-unknown-none-elf/release/deps/shared-604219869e93e819.d": {
+      "sha256": "b10da9166460286773df6f4cea6d7960e404ed82980dede0ec92525277a8e8a7",
+      "bytes": 8397
+    },
+    "riscv64gc-unknown-none-elf/release/deps/ed25519_dalek-ccbe538f2a741361.d": {
+      "sha256": "9f6fb42d0bf3ce90367584ff755d7e1dab58e1137c194629b69c564373081fb9",
+      "bytes": 2682
+    },
+    "riscv64gc-unknown-none-elf/release/deps/fs-fff8f1179bcc8dc6.d": {
+      "sha256": "3dd19e1109a25548bb7b1e3f645c88113b3383e22895d892fe69964e83673eb9",
+      "bytes": 1462
+    },
+    "riscv64gc-unknown-none-elf/release/deps/constant_time_eq-f4cbc0fae985590e.d": {
+      "sha256": "0c1f59f7e9f47f281e35f7e1886fc7323b77ea8f82dc53712f2daa49507156a1",
+      "bytes": 1902
+    },
+    "riscv64gc-unknown-none-elf/release/deps/arrayref-b3234797e2434922.d": {
+      "sha256": "126acfeeee7bc099ba37cc21e6bc0e103ee793d2d97cde38a69dbb15ac3d5401",
+      "bytes": 940
+    },
+    "riscv64gc-unknown-none-elf/release/deps/sha2-25378acd586dd70a.d": {
+      "sha256": "8613687d97cada847212779c4eb20fe47608de21110c7785479893110afc0422",
+      "bytes": 3498
+    },
+    "riscv64gc-unknown-none-elf/release/deps/cmov-af78e39207217edc.d": {
+      "sha256": "0435af2dbb548a75ed849ed0be49e901ad7839cad79b6013975bbe8cb8d2f399",
+      "bytes": 2475
+    },
+    "riscv64gc-unknown-none-elf/release/deps/sos_kernel-19258669f7ebc879.d": {
+      "sha256": "5dadd5ac50ca244c2afccb40c31d22a6bf7aa83bafac732a3a480797d8ea68cc",
+      "bytes": 1339
+    },
+    "riscv64gc-unknown-none-elf/release/deps/ed25519-2b244d729eef65b9.d": {
+      "sha256": "5884e20173d43b8188c29ae19bdeb367fe929da6983e4853c47f319229cc7d9f",
+      "bytes": 1274
+    },
+    "riscv64gc-unknown-none-elf/release/deps/blake3-15de90f2a461ac21.d": {
+      "sha256": "7a44717a5f4f2c44fdf996fce39630a033a9aeb1811f528ed074805969fdc0f1",
+      "bytes": 2184
+    },
+    "riscv64gc-unknown-none-elf/release/deps/cfg_if-3055e941b46e1a15.d": {
+      "sha256": "f2d8fabf0c9e9a4da1ec164d0634a45391ebfed06fccd8628af06714b4155182",
+      "bytes": 926
+    },
+    "riscv64gc-unknown-none-elf/release/deps/hybrid_array-060283b61df01dd9.d": {
+      "sha256": "0a9524e5f039f7e70f44b5a2101e2ddabf2c4414cea7f58b47e3bd8ab3241c36",
+      "bytes": 2656
+    },
+    "riscv64gc-unknown-none-elf/release/deps/sbi_spec-e74b68aaea0adc31.d": {
+      "sha256": "1886ee4e50f5abb35faeb897fd9e18c2483a42a127617b4fb0578f7adabc9708",
+      "bytes": 4957
+    },
+    "riscv64gc-unknown-none-elf/release/deps/bitflags-3d78c0a4b1eff723.d": {
+      "sha256": "6bf0819f50d3eb99a901db8c641788b60eb4725496de2dd069f4e89d2fa85206",
+      "bytes": 2564
+    },
+    "riscv64gc-unknown-none-elf/release/deps/sos_services-5cca4c02f108e29f.d": {
+      "sha256": "e3846b7611cb49baf778c4910fedec1dec89299ee279563143d54fe47e61d7e3",
+      "bytes": 554
+    },
+    "riscv64gc-unknown-none-elf/release/deps/lore_store-d4f50a414c61fb95.d": {
+      "sha256": "16a0cc601c6463f836d52d32fd62e084b9adef1237995bf3f6dab163ed69d3e0",
+      "bytes": 1014
+    },
+    "riscv64gc-unknown-none-elf/release/deps/ctutils-ceab6d446d7d8891.d": {
+      "sha256": "7fa933f1ce5786d7f91231a94b74aeafd6997fe238315a4595d8570a76ae5d5d",
+      "bytes": 4581
+    },
+    "scriptos-rv64/release/scriptos-block.d": {
+      "sha256": "7bbbcb3807618af3f928e3a06cb2324918d028e56e584b4aa9bcbaf319ca2420",
+      "bytes": 7285
+    },
+    "scriptos-rv64/release/scriptos-native-contract-probe.d": {
+      "sha256": "eadc1b62294e9fe0d615fdcad52452f06718079b99718af0e18cca949cb33a00",
+      "bytes": 4671
+    },
+    "scriptos-rv64/release/scriptos-raw-store.d": {
+      "sha256": "807d9bb104ce11893c95e79e3fd0bc123b0ab705b11ceebfd7efd594b74711d1",
+      "bytes": 7286
+    },
+    "scriptos-rv64/release/scriptos-package.d": {
+      "sha256": "222e724802db207e401d9552b6de438d8c9472796393b014671775f1adb7bc0d",
+      "bytes": 8283
+    },
+    "scriptos-rv64/release/scriptos-pm.d": {
+      "sha256": "4937ee939af630ed10c0ec1ddc5905672aa4dd59f2568ebbd9bfb4969726bf58",
+      "bytes": 7285
+    },
+    "scriptos-rv64/release/scriptos-mm.d": {
+      "sha256": "c54136c346084c5edb06060aee7e3d18f58e995bbf039119f86acb216527528e",
+      "bytes": 7284
+    },
+    "scriptos-rv64/release/scriptos-credential.d": {
+      "sha256": "4f379eb2ae4fd950ceb200811aa3ef7baadb1bc091e5444957bdae96454eb7fa",
+      "bytes": 7288
+    },
+    "scriptos-rv64/release/scriptos-identity.d": {
+      "sha256": "bd6873cd2aaea026c90ef0873ea7936edc41a62e3b77f7dcc6d62b2f7442cc42",
+      "bytes": 7284
+    },
+    "scriptos-rv64/release/scriptos-assembler.d": {
+      "sha256": "85e9daf8542dfe382ba3e916c51efe07ca1d78fe86e3dfb720130ef8d596269e",
+      "bytes": 7286
+    },
+    "scriptos-rv64/release/scriptos-audit.d": {
+      "sha256": "f7369de010970100c89371aaab3867a06047a33c2f13855857afa93a3713a6fb",
+      "bytes": 7278
+    },
+    "scriptos-rv64/release/scriptos-entropy.d": {
+      "sha256": "a011e56f93f4b2908bc5390f52b5aff7d1649c2829d7cec389a651bb53e87580",
+      "bytes": 7282
+    },
+    "scriptos-rv64/release/scriptos-rng.d": {
+      "sha256": "eb4a387ea97ebd51d485887ec29fc5205fe5ce79e9bda6c86f83a13bb75b3649",
+      "bytes": 7281
+    },
+    "scriptos-rv64/release/deps/entropy_core-9b1c3cc1d2cb6b31.d": {
+      "sha256": "54ec26f5e5bc7f61966b8cec0a875bb5b0dd9074dd0c4a51a845fc4d8d4d40cd",
+      "bytes": 633
+    },
+    "scriptos-rv64/release/deps/arrayvec-89749b94d90aa665.d": {
+      "sha256": "b8341133f51c9b86ca46d6139ad8e99d272fc046503829fd82793c16e3952214",
+      "bytes": 3451
+    },
+    "scriptos-rv64/release/deps/cfg_if-97ccdb76d36e0d63.d": {
+      "sha256": "edc6e4368f1fc7fc081ca14a2ba871473d15e6dfc612041b7ba0496ef6363900",
+      "bytes": 887
+    },
+    "scriptos-rv64/release/deps/ed25519-a2494099edc406f2.d": {
+      "sha256": "54737d6ca07d3474a59a9f11802877edf7c4a366565c519d9ea7e6c2533339e2",
+      "bytes": 1720
+    },
+    "scriptos-rv64/release/deps/compiler_builtins-f6417391c65fc006.d": {
+      "sha256": "f73063f9e8f793af1c8ecaba016dd9d7f47e0b7252ee377696590a46f829acdb",
+      "bytes": 125647
+    },
+    "scriptos-rv64/release/deps/signature-01c85334c4271419.d": {
+      "sha256": "0905e6fb603f96b70215bea1f3ac0aa36eb7a65e036917877464b61672043091",
+      "bytes": 3883
+    },
+    "scriptos-rv64/release/deps/cmov-651bb339c8a0184d.d": {
+      "sha256": "44b1048b4bf9b60b7360634e153e6476297a7cc6a0f5b7545f6eccf163c51a7d",
+      "bytes": 3319
+    },
+    "scriptos-rv64/release/deps/mem-ba17b5477788d0d7.d": {
+      "sha256": "12e847cc428a148bcfed56b6562d92c293d49cbff2ede0a923c4ba0d936bd9b2",
+      "bytes": 663
+    },
+    "scriptos-rv64/release/deps/layout_core-48dc5d98ca2ace9d.d": {
+      "sha256": "7a4fa7577f2a83227965bec48cca926a8feebe4b4aebe0643d17a2671b8425e4",
+      "bytes": 626
+    },
+    "scriptos-rv64/release/deps/mem-15b2f78b7b87aecc.d": {
+      "sha256": "84baec100f8ab0681bb5d29b0f0e8eb0276bf78ff7c409ae61a625802d1f4f0f",
+      "bytes": 663
+    },
+    "scriptos-rv64/release/deps/typenum-ac3021987bc1fb24.d": {
+      "sha256": "4b35159f64dbddbe3821a1a1722c40a99d36622ac6d09e054f02fadfbbe40d90",
+      "bytes": 6467
+    },
+    "scriptos-rv64/release/deps/runtime_native-041d1498af507fa6.d": {
+      "sha256": "eb02674347655f255da2a7a15026b35e916584a8eb116dde3c53733791e52cb9",
+      "bytes": 1066
+    },
+    "scriptos-rv64/release/deps/block_buffer-fba5b75a488214eb.d": {
+      "sha256": "46f3d3beef17bd01d201a17333c31ef42de6b2e6ef803317bffe5e4b00bf61a8",
+      "bytes": 1799
+    },
+    "scriptos-rv64/release/deps/ctutils-dbafc4c4831da4be.d": {
+      "sha256": "5d073843e76c01ba35440b61c78f71e16bf5695705f722b2e26b629a9d7cf399",
+      "bytes": 6126
+    },
+    "scriptos-rv64/release/deps/shared-7f909a891aa83593.d": {
+      "sha256": "52a65b0a15571d810702f0708a82ad0711adc06a5217c28a0ba1a55c2ecec26e",
+      "bytes": 8543
+    },
+    "scriptos-rv64/release/deps/curve25519_dalek-c4b38c511876e73c.d": {
+      "sha256": "11644fb063bb634f491094a9eccbb785be87c14fe564a30a06ed0e8deab11517",
+      "bytes": 11739
+    },
+    "scriptos-rv64/release/deps/block_buffer-739899f7fb80fdb3.d": {
+      "sha256": "a736f2971507121cb9c04c81da7a6669b4b8ea26fcfa8f01b34defbc29e9acdb",
+      "bytes": 1799
+    },
+    "scriptos-rv64/release/deps/layout_core-07bf07a17eeea94d.d": {
+      "sha256": "fdee02e7acad2cb919faabaa5c60bdb4a4db5ebb031c7407d4bf79f3e8c4085b",
+      "bytes": 626
+    },
+    "scriptos-rv64/release/deps/ed25519_dalek-eaa44c7179c306e0.d": {
+      "sha256": "a0580042f7e16b659c3adad9a8e70f0edb0ab2d28a8d8c16747caa91eb108654",
+      "bytes": 3598
+    },
+    "scriptos-rv64/release/deps/crypto_common-173b1f77c87c7994.d": {
+      "sha256": "5737a350bffc945cbc903255ecabca67072245629978ea93d182129fee540c97",
+      "bytes": 1822
+    },
+    "scriptos-rv64/release/deps/core-c149ac70b6dab31e.d": {
+      "sha256": "08cbeb4d665103b315d36f60bc9e8483c97d1581c1b66d86b3db9f1f5f974a74",
+      "bytes": 187409
+    },
+    "scriptos-rv64/release/deps/ed25519_dalek-1bd170b348fd168d.d": {
+      "sha256": "a6667d5a75676afa57d7bd2f3dafd196af68c1d6b249792fbd36a2bb530a59d9",
+      "bytes": 3598
+    },
+    "scriptos-rv64/release/deps/ed25519_dalek-f32bc2c951f43878.d": {
+      "sha256": "55de52e3d1c0960fd05c0a54a07e35e2c3d692bbf3c2e61fabe44785a4d40a9f",
+      "bytes": 3598
+    },
+    "scriptos-rv64/release/deps/runtime_native-fc921ffec2fad341.d": {
+      "sha256": "691f9c9aa7557c414c784fa93b3922c239a85d1e4f4fe6ea23f10edcd565257d",
+      "bytes": 784
+    },
+    "scriptos-rv64/release/deps/zeroize-e0407cbaf6ae1033.d": {
+      "sha256": "8d2103dd5ad633b24e8e80c9da6ba3fbcefd29bcf017055aaf9db472e9c56ce6",
+      "bytes": 2145
+    },
+    "scriptos-rv64/release/deps/arrayref-3fded3c196bed706.d": {
+      "sha256": "0ec714063ef67ae9f6fab4f17e542040da5e833f22665e0d8c8ec1e1f8fa064b",
+      "bytes": 901
+    },
+    "scriptos-rv64/release/deps/runtime_native-e95d2039d0395650.d": {
+      "sha256": "b243d2b963ac7892199fdc2751b910bc6b6a236b8c85e2f0aceb93f7c7991d7c",
+      "bytes": 1066
+    },
+    "scriptos-rv64/release/deps/constant_time_eq-95c60c5e3e8ee167.d": {
+      "sha256": "80300439e633564ddb36ee86e50e2ac16d6807e2f4e76f8e7d24d3f2438daff5",
+      "bytes": 1863
+    },
+    "scriptos-rv64/release/deps/hybrid_array-a4946d19c763c7de.d": {
+      "sha256": "476feea0f95ed6a1b6c11979bf081fb8050bd656fefc7df0477f438dc9754b4c",
+      "bytes": 3563
+    },
+    "scriptos-rv64/release/deps/mem-02745e0e87e8d7b0.d": {
+      "sha256": "1ac126184554bfd4e93491b4aac9c4ed59d29a5a2c22124feb9ee69f4e9fe6a4",
+      "bytes": 663
+    },
+    "scriptos-rv64/release/deps/signature-ded8f01f4be9f6f1.d": {
+      "sha256": "c29e94b5d6d226a3d81602dce8c48308ea337079168b239b2bf48184247f92c4",
+      "bytes": 3883
+    },
+    "scriptos-rv64/release/deps/virtio_block_core-0b987532388b6958.d": {
+      "sha256": "75e0c6724ddb3ca285d753dc26786485417dea6e0467841c43ffa399bb6a4870",
+      "bytes": 668
+    },
+    "scriptos-rv64/release/deps/compiler_builtins-2ab34a7f1000aecb.d": {
+      "sha256": "9381aeba794f1ce176707caa23be073261e4596519a062cd59e1eab426963a0b",
+      "bytes": 125647
+    },
+    "scriptos-rv64/release/deps/core-a9e1a29ceb1af089.d": {
+      "sha256": "640c0f54e13879a7bbbe6ce9ff072a395c76e560316b4e2e4873dbf0bdb030f0",
+      "bytes": 187409
+    },
+    "scriptos-rv64/release/deps/ed25519_dalek-245477c6434f9b1e.d": {
+      "sha256": "82d813dfe364b2db0921002beefb5fb8f13e3b4123e4c01841facc6f97d39302",
+      "bytes": 3598
+    },
+    "scriptos-rv64/release/deps/subtle-53a748f5972e2b9d.d": {
+      "sha256": "6456e4b9c8730469fb9c6fc9f0da48486d2fd259b68600ffed2105a1fd4da4ca",
+      "bytes": 887
+    },
+    "scriptos-rv64/release/deps/layout_core-2d2b2553d8f829b4.d": {
+      "sha256": "f92606d02d17d0c7951251b7fff7a5c72ffc417cb3e05dca61f5a9331055fe4e",
+      "bytes": 626
+    },
+    "scriptos-rv64/release/deps/block_buffer-13f7c873ad99cc55.d": {
+      "sha256": "5392a138f9e13cc207ad3fb5580c30cde0b36dafe8da81ea43977c63408da628",
+      "bytes": 1799
+    },
+    "scriptos-rv64/release/deps/hmac-ad4e484f2bf01de5.d": {
+      "sha256": "938030ac28bac278da3661c514841dd93801439376202e9fbfe12b69b3bcf0b2",
+      "bytes": 2946
+    },
+    "scriptos-rv64/release/deps/crypto_common-092f2bc7395f4ade.d": {
+      "sha256": "9c3021088e4bb6a2938723542a68323d6b544a5eb25bd48bf754b685578d828a",
+      "bytes": 1822
+    },
+    "scriptos-rv64/release/deps/core-e725057be53465b4.d": {
+      "sha256": "44b10c7dd74bd6c8c482892521d4d1604f684ec84e31d3b90b37c5295ddb2718",
+      "bytes": 187409
+    },
+    "scriptos-rv64/release/deps/crypto_common-a3342e7cd6187c30.d": {
+      "sha256": "00c4d4289785f970aaca965058e12188cd93a585945586982322c71077a8be77",
+      "bytes": 1323
+    },
+    "scriptos-rv64/release/deps/block_buffer-29cf9a1722657b8e.d": {
+      "sha256": "01ae4b69c3513a3b68edc8aff45d0e72205133afe7a60c395f6f094ccea2bc59",
+      "bytes": 1799
+    },
+    "scriptos-rv64/release/deps/cfg_if-38a89a5005983e26.d": {
+      "sha256": "5b3846197fcda420431c515f9632eaf59b34dddf1c8f42122f608620264cf7af",
+      "bytes": 887
+    },
+    "scriptos-rv64/release/deps/scriptos_identity-c768973f2bf77d49.d": {
+      "sha256": "ea562aea88fe948dd7cc41efb41f666660d79b0ea722f3662b118d5a5f1cda9d",
+      "bytes": 468
+    },
+    "scriptos-rv64/release/deps/scriptos_entropy-b5e931f4b88f59a2.d": {
+      "sha256": "013f827fecdb2ecae03887c60f9174ce2ed8dc3a883c3af368dbcd6a7fede501",
+      "bytes": 463
+    },
+    "scriptos-rv64/release/deps/constant_time_eq-d94f519a60e79411.d": {
+      "sha256": "4f5b5c63dfe8a6088dcd0624ee10ed2a711c5b3ac5e45944fc164a14255f3ca7",
+      "bytes": 1863
+    },
+    "scriptos-rv64/release/deps/hybrid_array-8807516a5f301d1f.d": {
+      "sha256": "2e10e7aa241adc8fd4f32ac04ca9997bac983267a399de2de57e03066d18cd3b",
+      "bytes": 3563
+    },
+    "scriptos-rv64/release/deps/cfg_if-c02054ca8a36f703.d": {
+      "sha256": "934f7344cc778eabcc71515756bc0e5382feaac24028bfa860ffde3fcb31c7ed",
+      "bytes": 887
+    },
+    "scriptos-rv64/release/deps/curve25519_dalek-a8bfba7fbe010790.d": {
+      "sha256": "40b5a7f107451921ebd831d4cedd5dfa924666afc7c4bb77195bc082a08ddf65",
+      "bytes": 11739
+    },
+    "scriptos-rv64/release/deps/runtime_native-7f15ea965f3490a9.d": {
+      "sha256": "d5460b8cf798930e9dfa426287e1aa2566a71ac8ba7071c5558fcf318b22985b",
+      "bytes": 1066
+    },
+    "scriptos-rv64/release/deps/constant_time_eq-28e1f4ecb0e253e9.d": {
+      "sha256": "85f7fb510ca8f784d66988390ee326b6ceb1c67ce03d13f0508b6beda2ecd364",
+      "bytes": 1863
+    },
+    "scriptos-rv64/release/deps/hmac-b81077891913974b.d": {
+      "sha256": "ca8e1614fea39b6a83306d451bc87aea7d00981f99c4a1e04d0471cd87ed3226",
+      "bytes": 2946
+    },
+    "scriptos-rv64/release/deps/arrayvec-37235f7b72ceb744.d": {
+      "sha256": "0b2a5f0d8efd7d45c033a276d5bd89d3ab580ac282ccd3aa5207c0b8b857dc2e",
+      "bytes": 3451
+    },
+    "scriptos-rv64/release/deps/entropy_core-86a36e613aadb7d2.d": {
+      "sha256": "5380864e567314a02ee1ff1588c5ea02a001dbb7ac67ab960b626d9880285621",
+      "bytes": 633
+    },
+    "scriptos-rv64/release/deps/entropy_core-70f63a600f935b91.d": {
+      "sha256": "2efaf4b3e5da9fc2ffa66631bbcb137fa23266cce9e7adc53a07ae51d9c756c5",
+      "bytes": 633
+    },
+    "scriptos-rv64/release/deps/compiler_builtins-a284d80768d01529.d": {
+      "sha256": "5709305f911e48d74761904a7eca72f1cea7c232345a4fe5810a8b888c84792b",
+      "bytes": 125647
+    },
+    "scriptos-rv64/release/deps/cfg_if-92fef21893c93409.d": {
+      "sha256": "702c5126269d70f381084b516d61a6d3d7994221ef57a02d909ab4e2d6f60607",
+      "bytes": 887
+    },
+    "scriptos-rv64/release/deps/constant_time_eq-9a124c23f04934c7.d": {
+      "sha256": "cad31ef875950b764fecf36a5d14bbc36d913689f4ae2848ccf46d057a8e6514",
+      "bytes": 1863
+    },
+    "scriptos-rv64/release/deps/ctutils-787719c25d19e4d1.d": {
+      "sha256": "5c1d2a123c55e9c9e99a2f215a096bab96da0b46f9d539966edd9f2bb8e80abd",
+      "bytes": 4555
+    },
+    "scriptos-rv64/release/deps/cmov-ef55e0846d65fced.d": {
+      "sha256": "5ef159d560fb051c005d6c3b24dbd920eb456b2cc1d21513188a4b472691fb74",
+      "bytes": 3319
+    },
+    "scriptos-rv64/release/deps/ed25519-66214628e5e8dea8.d": {
+      "sha256": "3a4254d6a9f53d5c163ef8fe612926355bba72c3167f4b28a0a9d53fa64a9b0e",
+      "bytes": 1720
+    },
+    "scriptos-rv64/release/deps/blake3-3ce0edeef3c51b8b.d": {
+      "sha256": "c64b5ff023ab340d3b151d85cb4d955c4ac964df3c94dc11e53b38317fee61b8",
+      "bytes": 2932
+    },
+    "scriptos-rv64/release/deps/compiler_builtins-45f31505e6eacb13.d": {
+      "sha256": "bc3f59983e54cd99f5b9b6539acf8f7779ca98b32a295eed9ca8db46651121b2",
+      "bytes": 125647
+    },
+    "scriptos-rv64/release/deps/virtio_block_core-c112c1e3c6e6897a.d": {
+      "sha256": "68de7d4622228996a9d24a13ef5d9cfdc75823d592b88892a7551f0803e6c016",
+      "bytes": 668
+    },
+    "scriptos-rv64/release/deps/typenum-209761dbaa2c308d.d": {
+      "sha256": "594a649f390551eea0ffb06989c4338a331e6cba17db75a30fa30fbd74efab7a",
+      "bytes": 6467
+    },
+    "scriptos-rv64/release/deps/hmac-2c53db282cc47e47.d": {
+      "sha256": "8a37d21ccd05036b8ae3a6dd0f4592b5e5350d2a49687bbf4cb6011bd24a750f",
+      "bytes": 2946
+    },
+    "scriptos-rv64/release/deps/signature-0d9d081bcaeca017.d": {
+      "sha256": "9f1a8bb9c13acee4867a5b286e0ff7d99b1c9826de01a43228a07f886cde2b4e",
+      "bytes": 3883
+    },
+    "scriptos-rv64/release/deps/runtime_native-840a28e775209db8.d": {
+      "sha256": "09e9682d078dfc744b32f662ac8252143778082b266f5f7fe2020bfa56002bed",
+      "bytes": 1066
+    },
+    "scriptos-rv64/release/deps/hmac-569ed29327189244.d": {
+      "sha256": "9de812c11e41eab2dd8e7bba198e65e8ca4b1ec648910406616e9ef6e5727ea1",
+      "bytes": 2946
+    },
+    "scriptos-rv64/release/deps/constant_time_eq-c2a3f6137ff05aba.d": {
+      "sha256": "180d65e443eecf2b121281e11f3de347755953618e559d2517b482042f4ecc65",
+      "bytes": 1863
+    },
+    "scriptos-rv64/release/deps/signature-8f8d715388b2d416.d": {
+      "sha256": "2c9c414cc208621fb0b8f109f0de5074b41f8258973f6c0e98296d35c7bce825",
+      "bytes": 3883
+    },
+    "scriptos-rv64/release/deps/hybrid_array-ab17f907e6ad39bc.d": {
+      "sha256": "63632187588eceb9302115e6760ad41a94cc3ffba4e74691997f0b51ae5e63cf",
+      "bytes": 3563
+    },
+    "scriptos-rv64/release/deps/zeroize-4a40fef116f8cbed.d": {
+      "sha256": "33835b75c1a0cda175a278ffac90f4f06d6a0d3d812ad7ec86206a96bcc66a41",
+      "bytes": 2145
+    },
+    "scriptos-rv64/release/deps/entropy_core-b19c1e56f50c717d.d": {
+      "sha256": "f8de6da5eb46cd377217397d582a3cec8af8fcb347339cbe12d197f6607c1dc3",
+      "bytes": 633
+    },
+    "scriptos-rv64/release/deps/compiler_builtins-93804df697e2c6df.d": {
+      "sha256": "fa35f22015f045289483aaa1e5a72419acc8706af2a725fe25503a4124c61085",
+      "bytes": 125647
+    },
+    "scriptos-rv64/release/deps/zeroize-79283e996e24717d.d": {
+      "sha256": "08dcbc1f8bd3de743e33b96476968bd3748e47407558ba3e687cb3c5f3ac0ff9",
+      "bytes": 2145
+    },
+    "scriptos-rv64/release/deps/typenum-1389d513a6a52d99.d": {
+      "sha256": "596ba62a63babd216da090a27e3488dc1362c3ad88388d9f1713e723b5349349",
+      "bytes": 4811
+    },
+    "scriptos-rv64/release/deps/cfg_if-9825ebc109b76673.d": {
+      "sha256": "8f0a4f25b945fa7c3c627e9885105e0b914243f80f1e1f99eee6400b7b073f00",
+      "bytes": 887
+    },
+    "scriptos-rv64/release/deps/subtle-d00c49656849e59d.d": {
+      "sha256": "7ad786139e4ca9431b26802ae5e69274f9c6d2e255961f62fd1359fbd3c7618d",
+      "bytes": 887
+    },
+    "scriptos-rv64/release/deps/cfg_if-7ec919682ec85928.d": {
+      "sha256": "be18ff1aa0b4c18a385e0c74642dfb160677c1352349a2c0d14ef67d9f11c14a",
+      "bytes": 623
+    },
+    "scriptos-rv64/release/deps/compiler_builtins-8be73f7889a47c28.d": {
+      "sha256": "772f472e648739109d6f5fd91a1be1d6f16af0fd2af944dc78aeadd332aa4bbc",
+      "bytes": 125647
+    },
+    "scriptos-rv64/release/deps/sha2-7b85f611239f3d25.d": {
+      "sha256": "c2652a645149dfc82679a0405139caf304a54c95a2a13313ff469e768320ac82",
+      "bytes": 4682
+    },
+    "scriptos-rv64/release/deps/compiler_builtins-5e29215c9fa2bb00.d": {
+      "sha256": "d9df937f3087bbcd637bc8c32ea4a34dc127fef1e2dfb7a162eec4f33cdb5262",
+      "bytes": 125647
+    },
+    "scriptos-rv64/release/deps/digest-c6fb653e6a49199f.d": {
+      "sha256": "2927548cbfce7d1203abd92ebaf51a905582a70ff3c23b801429fbd585c8c74f",
+      "bytes": 5293
+    },
+    "scriptos-rv64/release/deps/entropy_core-5b1358fe3b7303c1.d": {
+      "sha256": "6ca8e5a046822e37ad3f3615ae5b2c0af11fd4220a27e4b3b8e2ef395114bd86",
+      "bytes": 633
+    },
+    "scriptos-rv64/release/deps/sha2-909fa741a070a7c7.d": {
+      "sha256": "c745d87c5c96104f7e96dca073f13f6029367c8d7a428a3e4deb6157edfe831d",
+      "bytes": 4682
+    },
+    "scriptos-rv64/release/deps/blake3-72495516ccd9f2a8.d": {
+      "sha256": "990e891f8449b358277b289d7d48c19d5dc5525a725059a1639c6fcf94b898ae",
+      "bytes": 2932
+    },
+    "scriptos-rv64/release/deps/virtio_block_core-f3ee83f25587dad6.d": {
+      "sha256": "954cbbc3ea34cdc3586656b0a0378860bf267253edf5261911848e0c9098328a",
+      "bytes": 668
+    },
+    "scriptos-rv64/release/deps/virtio_mmio_core-96b88df8496c52f9.d": {
+      "sha256": "a21c7b1b10af837438af2097b712824b93d993aca3ce1a5ea0aaaef92c534444",
+      "bytes": 661
+    },
+    "scriptos-rv64/release/deps/hmac-2ca9ced803306624.d": {
+      "sha256": "483c284c48716826952325ba9c049f9b3d1dd4c206b82c9276568730dc474851",
+      "bytes": 2946
+    },
+    "scriptos-rv64/release/deps/ed25519-bfb917b4a589a2c0.d": {
+      "sha256": "458e1337b9066b7b44cc6c9e233b8f7718b9795b659e48204aa5fa4742be42af",
+      "bytes": 1720
+    },
+    "scriptos-rv64/release/deps/crypto_common-2a37ce48adeabf6e.d": {
+      "sha256": "c6981db6147e9febd1d1af90dce944efdccfc621807eb0475132418cd3626051",
+      "bytes": 1822
+    },
+    "scriptos-rv64/release/deps/cmov-a376f64c19b07fd5.d": {
+      "sha256": "f2bece7fb2d21358878fef85fadef6490488bd30e017e516f1968879b1a170fb",
+      "bytes": 3319
+    },
+    "scriptos-rv64/release/deps/constant_time_eq-2b6f80ea56d113f0.d": {
+      "sha256": "ffb6036961daa2f17b55bc70871684957633b2c5f9b1589d5e6f1aab9a6703e5",
+      "bytes": 1863
+    },
+    "scriptos-rv64/release/deps/arrayvec-b6bc06216616d122.d": {
+      "sha256": "ac142e2235d82bdce47a9ec52dc3e97e1d948127ddffbde563eccec11ab7199d",
+      "bytes": 3451
+    },
+    "scriptos-rv64/release/deps/zeroize-3408b052b0de95ca.d": {
+      "sha256": "7573510a3d9f0fd3e45aa1b23f6d5ffd94807060f480f2dc32fe1ea9c43c6cb4",
+      "bytes": 1567
+    },
+    "scriptos-rv64/release/deps/compiler_builtins-17993f59af526bd0.d": {
+      "sha256": "d88d015de6e30f580492ec9f285ac59eed3f4b38bbf76d24e4bff91ef8a6f2a3",
+      "bytes": 125647
+    },
+    "scriptos-rv64/release/deps/ed25519_dalek-4a4ae59427456e79.d": {
+      "sha256": "944c395658985efea47b5e2023e42a71e05f3cd42df184b7682a0c4da1e8f8cc",
+      "bytes": 3598
+    },
+    "scriptos-rv64/release/deps/shared-f466a96ef4ba0280.d": {
+      "sha256": "11a745a5ab3044c31a4d73356f8cce6ff92aa046472b55b793d7436cfecfbd3a",
+      "bytes": 8543
+    },
+    "scriptos-rv64/release/deps/scriptos_system_services-afd4ef108e94b217.d": {
+      "sha256": "863a0bc15a594c4775883e4efa6ef2de84af7d787fc716d4777689c19a98d4a5",
+      "bytes": 4236
+    },
+    "scriptos-rv64/release/deps/signature-d2aed81f0ff1f597.d": {
+      "sha256": "d8a25b6fe609188af62af41aa62e404b6a7f46fbc6e7fe080be318b70458eb68",
+      "bytes": 3883
+    },
+    "scriptos-rv64/release/deps/ctutils-dbae76c99433bfb9.d": {
+      "sha256": "7e084c9cef61b1b6f085da2d7b46599b58aaf8c993a49083503a5e58edc80535",
+      "bytes": 6126
+    },
+    "scriptos-rv64/release/deps/package_native_core-5ffd17adebfbfc41.d": {
+      "sha256": "773ce7d1366704d3c00a05545efb6e1c3db2aa82f336965b84ba72f8107803ab",
+      "bytes": 1848
+    },
+    "scriptos-rv64/release/deps/scriptos_rng-7729f4cc9236f6b6.d": {
+      "sha256": "14fd2a1b09631270c3535dfe3c71055ce88b21abb70a46201461f25cf22473cf",
+      "bytes": 464
+    },
+    "scriptos-rv64/release/deps/digest-8de514a7aadd6bb8.d": {
+      "sha256": "df87e4238f2c74d97c604af8bdf9aabb25b187becb526b74a7365b2d6ae9bda2",
+      "bytes": 5293
+    },
+    "scriptos-rv64/release/deps/blake3-606b7274b0349a95.d": {
+      "sha256": "261cdfb201123ae8e9789c91f6e380b5716ca7075959453e5dfb06e2080e4e38",
+      "bytes": 2932
+    },
+    "scriptos-rv64/release/deps/curve25519_dalek-fb00b722836c4dd7.d": {
+      "sha256": "28b23081989ebf4a6f097695e10a4a90113ecb54926783e59fc4fc4700f982de",
+      "bytes": 11739
+    },
+    "scriptos-rv64/release/deps/layout_core-7e85ded8aff1392d.d": {
+      "sha256": "873ec79ef4463c9528b14df0b04a0903a4a10f45121892220bbaae78b5616c4e",
+      "bytes": 626
+    },
+    "scriptos-rv64/release/deps/shared-2833dad7c4b83fb8.d": {
+      "sha256": "b3c8ce66f1911a6dd290c13b290537aa1f2573649f0fc48b79328477e16ec87e",
+      "bytes": 8543
+    },
+    "scriptos-rv64/release/deps/crypto_common-d441c2d5105780b1.d": {
+      "sha256": "9056405919338babcab9a5378e3e52b17f7978b338609dd24122885d02ef489f",
+      "bytes": 1822
+    },
+    "scriptos-rv64/release/deps/hybrid_array-277f677bf0eedb3c.d": {
+      "sha256": "834b8da462eff3f61fc2aaf1ce29b34bcacc8c8ae21a4a2b76a8fe211d83779b",
+      "bytes": 3563
+    },
+    "scriptos-rv64/release/deps/virtio_mmio_core-960c2bc5fb0e142b.d": {
+      "sha256": "9cb7150d14ac7cfaef974fe1ae85f9dfa66e872016b40ab3fe3650e3ec80bad5",
+      "bytes": 661
+    },
+    "scriptos-rv64/release/deps/subtle-7f56975736489164.d": {
+      "sha256": "bcae9e7c05f3d73c08670c1649fd45224d3e86fe3e4401a38409dc55e974f9fb",
+      "bytes": 887
+    },
+    "scriptos-rv64/release/deps/runtime_native-e1a55ff02d9e1e02.d": {
+      "sha256": "ed5dc2557bfe724eb589dff539bebc714105b0179a5db9f380e102f634929f02",
+      "bytes": 1066
+    },
+    "scriptos-rv64/release/deps/entropy_core-3ba78ff01811d171.d": {
+      "sha256": "4e20c07518da7c5228881a776d6946a31740eb99be73d078383740e3495e1d7e",
+      "bytes": 431
+    },
+    "scriptos-rv64/release/deps/subtle-db867ffc575bc3e9.d": {
+      "sha256": "d1f302965c13c6d2e71583223668457cf28eb5b85032e062d25a5fecc045adae",
+      "bytes": 887
+    },
+    "scriptos-rv64/release/deps/hmac-d0b42087bf662726.d": {
+      "sha256": "4a709093da61bc7c5bcf0a5c9fc4739eccd761d1114e31fb70b3626f0696601e",
+      "bytes": 2946
+    },
+    "scriptos-rv64/release/deps/runtime_native-a95127b62c11b014.d": {
+      "sha256": "aff0ad3d2d9508ef15f445cf5147a3f55c8a7d9efd26ef33451dc9bd3e893c69",
+      "bytes": 1066
+    },
+    "scriptos-rv64/release/deps/blake3-682fa2b36e9bcded.d": {
+      "sha256": "b704510b62eb188508463d475f041e56439f5e98d0a2e82c8b69c1ad757e6e2b",
+      "bytes": 2932
+    },
+    "scriptos-rv64/release/deps/layout_core-8e220af08790bc44.d": {
+      "sha256": "4071399f8f8d1166d2bcf60cf34b2ae5ea187e3370355da2f96bc76d19d419f2",
+      "bytes": 626
+    },
+    "scriptos-rv64/release/deps/ctutils-87173f2b894aaef1.d": {
+      "sha256": "44bf893a65f381db52a5e29d49496235e3e7fa7714cb35bf6fe34183c130fad4",
+      "bytes": 6126
+    },
+    "scriptos-rv64/release/deps/block_buffer-ef8c6c87707782c6.d": {
+      "sha256": "e34181debf389eb12009f803c4cb6c36f7597e4cd2a800cd9d76780a887aab1c",
+      "bytes": 1799
+    },
+    "scriptos-rv64/release/deps/hmac-703eb25fc29f3777.d": {
+      "sha256": "c4d0d74708d5e3151fd71dfe8ea42401f3c6dd16743a5f7ec7989859d20880bc",
+      "bytes": 2946
+    },
+    "scriptos-rv64/release/deps/scriptos_system_services-fbec768d5a03450e.d": {
+      "sha256": "99bd18063923f9140647c4e7faf1fd020b44457afb7ac79543abdaff96ad2d16",
+      "bytes": 4236
+    },
+    "scriptos-rv64/release/deps/runtime_native-187a9c438d213255.d": {
+      "sha256": "ab51fea1764644b3546c618b55119421d5c0e211170bdbca6cb561bfedba2665",
+      "bytes": 1066
+    },
+    "scriptos-rv64/release/deps/constant_time_eq-c1f2ec4df286b9df.d": {
+      "sha256": "8c987d2f114e02157c2119a748f9c79c153ee444b57839ee89a5a2d06360b3e0",
+      "bytes": 1863
+    },
+    "scriptos-rv64/release/deps/curve25519_dalek-7592181242edfac9.d": {
+      "sha256": "886994645383877e45e6911c82f5338562b8ee2e033df3ffea162cd41775b4fb",
+      "bytes": 11739
+    },
+    "scriptos-rv64/release/deps/ctutils-e112cfdb91c794c8.d": {
+      "sha256": "7390a303c672e615cd0c57972cd82adf1b73d4f6ed8aa2a1d080cdd76f26b9d4",
+      "bytes": 6126
+    },
+    "scriptos-rv64/release/deps/arrayref-cd0c3d03daa293ee.d": {
+      "sha256": "b0c34e13ea0c5c4c150046f4fd0fd18143c09b8b6c02dadf5b2e2992cf6ef32a",
+      "bytes": 901
+    },
+    "scriptos-rv64/release/deps/crypto_common-f5ce91a7c481be1a.d": {
+      "sha256": "73f094f4f925bcc68d3b5ba1fc789a771d1d769c62ec49d15ce9a16b23fb62f9",
+      "bytes": 1822
+    },
+    "scriptos-rv64/release/deps/virtio_mmio_core-b3482aa6ff7eafd4.d": {
+      "sha256": "84972077d88952b1933dd88fabca0da0ea0d31ca276bee10dab211370f548dfd",
+      "bytes": 661
+    },
+    "scriptos-rv64/release/deps/cmov-8ca01d72326947e3.d": {
+      "sha256": "a888302cf6b68d1171456ce2c4b7318fc2ace0f7fe1b659f5a8edd1b825bc15a",
+      "bytes": 3319
+    },
+    "scriptos-rv64/release/deps/mem-263e0f27d15d135e.d": {
+      "sha256": "c7d14102de6f738138ddda867fdd108d68fd7d377ef37c4eb98160b3075951e7",
+      "bytes": 663
+    },
+    "scriptos-rv64/release/deps/sha2-01df5aa8169091b1.d": {
+      "sha256": "7d881dfc6c99e84dfcf4a90797a9d0dcd376a90b04383a0791d185febba698bd",
+      "bytes": 4682
+    },
+    "scriptos-rv64/release/deps/zeroize-09b19f7fe84bea1c.d": {
+      "sha256": "6236a10e2817e3385681425879d66bf8a14efe2c00d756124789428a12f27638",
+      "bytes": 2145
+    },
+    "scriptos-rv64/release/deps/arrayref-9080cd009b6f293c.d": {
+      "sha256": "cb4db6f5d59c750f177b20edaf826d3ef1db57e8cc8cf0185f3f9100bdfb9528",
+      "bytes": 901
+    },
+    "scriptos-rv64/release/deps/mem-cf04cd1a1ebcbfba.d": {
+      "sha256": "c763a4a0ecf49f5618d33dacd17f668d88bc9ae49e9239231801e11a7fc324d5",
+      "bytes": 663
+    },
+    "scriptos-rv64/release/deps/cfg_if-4acac18c078d0847.d": {
+      "sha256": "01cd9095d52f9740609ec7ed4d34d5ca236c0009f871d79341450bbcc7a8e067",
+      "bytes": 887
+    },
+    "scriptos-rv64/release/deps/digest-6100c8ee00cc96b2.d": {
+      "sha256": "906dbaa1d7097447c124e4ce3625985952fdda523b5b870b14c6ba8987c82798",
+      "bytes": 5293
+    },
+    "scriptos-rv64/release/deps/arrayvec-e53332373d5f92ed.d": {
+      "sha256": "447bd09cbe4cce624ca5339b2052006ec92417d12ca11b02cd13f0704a922a06",
+      "bytes": 3451
+    },
+    "scriptos-rv64/release/deps/sha2-93313f4bcfcc0783.d": {
+      "sha256": "83523d0c7adce1524ae6653ce61d8523dd99209f9a321cc1c93ea81a2fc83c81",
+      "bytes": 4682
+    },
+    "scriptos-rv64/release/deps/cfg_if-6a40c113367e71b4.d": {
+      "sha256": "31ad9f2e6e065dceae888a559bdba62f6342eceb54be6466eb2756dfec0e5835",
+      "bytes": 887
+    },
+    "scriptos-rv64/release/deps/ed25519-23575d605ccbb6c0.d": {
+      "sha256": "5b73c86dfa7fa1567e73d86e1ee86686ba29cb3774a8ed3a440a807340692493",
+      "bytes": 1720
+    },
+    "scriptos-rv64/release/deps/mem-1eb2059a08914ed2.d": {
+      "sha256": "c25b49dbaea2c7405d4706673e6ee54b1c65e867a40d90d0919933423e74740e",
+      "bytes": 663
+    },
+    "scriptos-rv64/release/deps/cmov-b59d7aa42f5fa78d.d": {
+      "sha256": "0a86072c3742eed14f5164ba5e2aeb3edc17ad614096ca91561c20e6ee173f28",
+      "bytes": 3319
+    },
+    "scriptos-rv64/release/deps/subtle-858acdba5f641433.d": {
+      "sha256": "37215b72217ca77dc28449c595a1cbfb30a1c5ba6001f4c2614b84e993d8b05d",
+      "bytes": 887
+    },
+    "scriptos-rv64/release/deps/typenum-7cdd8d902313fc4f.d": {
+      "sha256": "5d4179159570696931c377d744b896fbce5e559eea6862582d3549fc016fa54c",
+      "bytes": 6467
+    },
+    "scriptos-rv64/release/deps/runtime_native-50b035f64944adb9.d": {
+      "sha256": "fd684031ebd659ea9b1977fb9044afa74d038198d4a435a6ad55a15082d12d35",
+      "bytes": 1066
+    },
+    "scriptos-rv64/release/deps/core-c7356a231f6b6e71.d": {
+      "sha256": "6a2cfd026530bf25dd5aa918b11cc8ea9f0562b1ad14b10b4daa14241ba4ca67",
+      "bytes": 187409
+    },
+    "scriptos-rv64/release/deps/ctutils-785fe0c3dee8a261.d": {
+      "sha256": "ed945d1dca3091e92d1abd6e7795e49ed1bbda1f0701c456f81b620e8050ee4a",
+      "bytes": 6126
+    },
+    "scriptos-rv64/release/deps/cmov-87720e4966e48f50.d": {
+      "sha256": "c464800e352a3bf9a8c1bc8a343499b8e1cb9d9867cc952b600043b2971c918d",
+      "bytes": 2449
+    },
+    "scriptos-rv64/release/deps/sha2-9c784d0a9c819e23.d": {
+      "sha256": "1d3c430982862b1ffc4015a23509ce5e7f201725b6f10d119b8c2a5103b02987",
+      "bytes": 4682
+    },
+    "scriptos-rv64/release/deps/zeroize-4c057fc5d3d1f249.d": {
+      "sha256": "6aa486fc870820493c10385644188d70d9808feb4c93fbdf21cc2d31b03c686c",
+      "bytes": 2145
+    },
+    "scriptos-rv64/release/deps/block_buffer-8426d757704c78ca.d": {
+      "sha256": "60c38c2f56d8712b1959d6cdf7c88f5cab8a6df3fea7471b15d75636c09cb5ff",
+      "bytes": 1799
+    },
+    "scriptos-rv64/release/deps/object-53157930b4eb808f.d": {
+      "sha256": "59d243729da1c78922afec6663f31532b1103526bcebf0517cc1cbfb5e78cc78",
+      "bytes": 11447
+    },
+    "scriptos-rv64/release/deps/signature-b52fafd3a8114639.d": {
+      "sha256": "fee27bcca6aa56ae89c8cd8dc4e31ad305f73dc5b258b995b1a53c2d0b9246ed",
+      "bytes": 3883
+    },
+    "scriptos-rv64/release/deps/cmov-7b15c8b5d538fa15.d": {
+      "sha256": "f1ef8a8643fbd6ee356de5ba10419ac08087a7d92818c7d71c3d5de1b4cf8a3c",
+      "bytes": 3319
+    },
+    "scriptos-rv64/release/deps/core-4000dd8690f84ec7.d": {
+      "sha256": "cc1384ab3ab8d7465a2eeb521e8944cdd2195fb6d3f26cad78b58651bad330e5",
+      "bytes": 187409
+    },
+    "scriptos-rv64/release/deps/curve25519_dalek-da28a890cb2eb33d.d": {
+      "sha256": "ce0b86dccca52b9c85b3c038c74e5173aee3e062f96b45bb42cc43c0c0e5023e",
+      "bytes": 11739
+    },
+    "scriptos-rv64/release/deps/cmov-28ac2b0afd1a2e0e.d": {
+      "sha256": "a29c260495c4c53ef7f48f14d85afc9ea0d1b54718cbbeb457b9f6b38b1bb104",
+      "bytes": 3319
+    },
+    "scriptos-rv64/release/deps/signature-c8fe13916cbb7820.d": {
+      "sha256": "49a03b533a5cbf802f0cf27711fc0d1c8b7f9d9d9f7794402304d724593c7fee",
+      "bytes": 3883
+    },
+    "scriptos-rv64/release/deps/digest-ae4beb225ddb4158.d": {
+      "sha256": "9fd8027f1c48f217a4ec87805ae1b5264e6c7ee5ebc828a3c95fea1593b9f283",
+      "bytes": 5293
+    },
+    "scriptos-rv64/release/deps/ed25519-0297a573d6ae434e.d": {
+      "sha256": "2aab632dc36de1f42e0062f0b5b71102471acd7b25357f890329a9af189eea39",
+      "bytes": 1720
+    },
+    "scriptos-rv64/release/deps/ed25519-fe66096d4ed640e7.d": {
+      "sha256": "bad58be659e4016821023b7981032cf17d6dd60f38040108a8228bf664aa3ece",
+      "bytes": 1720
+    },
+    "scriptos-rv64/release/deps/block_buffer-8472667b1e371a6a.d": {
+      "sha256": "2b96211cf930d55514657a04822b1258214661a9b82e1e666a93d9ffb11c3ca3",
+      "bytes": 1799
+    },
+    "scriptos-rv64/release/deps/curve25519_dalek-9a51ee43c0b1448a.d": {
+      "sha256": "3e7ecb7cac640c48bd9d796ae11a5ee63d95a779cfe43cfe0a6abb2793827db6",
+      "bytes": 11739
+    },
+    "scriptos-rv64/release/deps/entropy_core-6a0390ba25a1820e.d": {
+      "sha256": "08e2616345700f1a8fdb8569abf495f6b7bb017825013c848ffe21cd8d282985",
+      "bytes": 633
+    },
+    "scriptos-rv64/release/deps/typenum-50d0b9d26b91d9e5.d": {
+      "sha256": "b9191d4b6481efc8d2fbf45883a621f6fad96cd433736790d413eef7c7c3d2bb",
+      "bytes": 6467
+    },
+    "scriptos-rv64/release/deps/hybrid_array-a2e78a7437980225.d": {
+      "sha256": "4d3056fc55153427824c0c9a862213edd5e98d1bbd894731693b472464fa20ab",
+      "bytes": 2630
+    },
+    "scriptos-rv64/release/deps/curve25519_dalek-49d8165256b21194.d": {
+      "sha256": "52c14d7c77d918a8b0582b66b74d2f9a6ba3d5c6e19beebe1093f2d3b45d084e",
+      "bytes": 11739
+    },
+    "scriptos-rv64/release/deps/virtio_block_core-41e2b3897b862302.d": {
+      "sha256": "a1918e98421b2a0bf692a9644085d80842c5a2a5e81505778c3de0dcdd5e2e0a",
+      "bytes": 668
+    },
+    "scriptos-rv64/release/deps/digest-bef55e7e4a59cf9c.d": {
+      "sha256": "a717de19575527e3f4ce08f1ab502f5a3ad30024309cf4be75c1852b8def1c26",
+      "bytes": 5293
+    },
+    "scriptos-rv64/release/deps/scriptos_system_services-33bb892274c74bcf.d": {
+      "sha256": "45fa8f493ad90e2fffbcd1c67ec384cb7e1c9fa47846f6166ea88531b88e1fcb",
+      "bytes": 4236
+    },
+    "scriptos-rv64/release/deps/digest-febf5cb4607845f7.d": {
+      "sha256": "b7c21dcbf1012dc27521e6f4e20049d00a447f91bb272a37c5d395e8071748b9",
+      "bytes": 5293
+    },
+    "scriptos-rv64/release/deps/ctutils-322e2b1d85c39234.d": {
+      "sha256": "dedfc1d4a758f4b34903624504d66259f3e03285449dead1344da6a23619de80",
+      "bytes": 6126
+    },
+    "scriptos-rv64/release/deps/cfg_if-3547c0fa3273f1cd.d": {
+      "sha256": "6b2b90fcc5b036a376419d7fcf5693fd42eff97a59617660e57bf8e455772711",
+      "bytes": 887
+    },
+    "scriptos-rv64/release/deps/ed25519_dalek-3adf84bae3dbabdc.d": {
+      "sha256": "6f332381a6f4ac808e602545b43fdec6b61e560702c708e7251724e6a146163e",
+      "bytes": 3598
+    },
+    "scriptos-rv64/release/deps/scriptos_package-d6a46aa5ce3aef67.d": {
+      "sha256": "fb53f14bf99bc2ca98a168f300fa04acf935902c74f5ae4fe1e3d36d74b16121",
+      "bytes": 463
+    },
+    "scriptos-rv64/release/deps/ed25519_dalek-f3b4df1b60b52ec2.d": {
+      "sha256": "6b49ca2a3135e4998cc17eb4430071b0be477aeb63f1035d44def310066eb73f",
+      "bytes": 3598
+    },
+    "scriptos-rv64/release/deps/hybrid_array-19e11775552bddf2.d": {
+      "sha256": "4a04c3ddbb389bf5b1e6dfa0a21163183b8311dccbca7bb11592b571481fd97d",
+      "bytes": 3563
+    },
+    "scriptos-rv64/release/deps/core-4f81cf2b12069f7e.d": {
+      "sha256": "ead53f5d385e08e17119a83dcaebb892e0dcec11b18927996d32121454772152",
+      "bytes": 187409
+    },
+    "scriptos-rv64/release/deps/sha2-47fbac105c33641b.d": {
+      "sha256": "18bed66be3ea2ba8fb88ddea6aa8eee6e39dca69ac92edaf81552feaf5a2c323",
+      "bytes": 4682
+    },
+    "scriptos-rv64/release/deps/hmac-f4c141c724800b0b.d": {
+      "sha256": "1e5ba7a02a6cdde25986951b4fcd5ce100aef24ef65e95c970eb825f1a8463b4",
+      "bytes": 2169
+    },
+    "scriptos-rv64/release/deps/scriptos_system_services-bc028d53d37cfc36.d": {
+      "sha256": "e0ae683c189b4a3a0226cf781c10d156dc9630e214773fad21f00906da80ed89",
+      "bytes": 4236
+    },
+    "scriptos-rv64/release/deps/virtio_block_core-a9ad7e8f3ea5ec88.d": {
+      "sha256": "3e39bccbc18b09c078201eaebd0ab8b20076d066cc4be8df55327effc9e33172",
+      "bytes": 668
+    },
+    "scriptos-rv64/release/deps/arrayref-30c9c49003280924.d": {
+      "sha256": "6b753393e89745e5f8c5fd1a3ec0f37e0a9c8465d0bf5828b8aa1ef127eaab7c",
+      "bytes": 901
+    },
+    "scriptos-rv64/release/deps/ed25519_dalek-99de1379738955b2.d": {
+      "sha256": "bc880736dc3bc579f5bc0865f6839f54237c73723187b6937a55973377570d78",
+      "bytes": 3598
+    },
+    "scriptos-rv64/release/deps/crypto_common-136c4171e2beac8d.d": {
+      "sha256": "13bcda9b78f9c4a7f4f8f23a146471dbacf0ef0235dfd3239421c5e0b25bc022",
+      "bytes": 1822
+    },
+    "scriptos-rv64/release/deps/block_buffer-67d4dd7d524476d9.d": {
+      "sha256": "ad050110b88a94b3e6700fa846d9fbbcd5f1eaee26e05e7dc9de41af1b3daa84",
+      "bytes": 1799
+    },
+    "scriptos-rv64/release/deps/cmov-7113bd1c079d8791.d": {
+      "sha256": "34f148bea3e724d540e026691b96d475dc28ddc77bcbd1f901eafe3b3f47b7bb",
+      "bytes": 3319
+    },
+    "scriptos-rv64/release/deps/virtio_mmio_core-8f9222e82953628e.d": {
+      "sha256": "ab43feb07fde6b2851d3068122636b52cd2a13cea9879ae2bca8642f80138951",
+      "bytes": 661
+    },
+    "scriptos-rv64/release/deps/digest-f4dffdb555547f23.d": {
+      "sha256": "d001a617bac5c0b2b773d9c533411c09548c5f1390edd76d389b0c640175ec07",
+      "bytes": 5293
+    },
+    "scriptos-rv64/release/deps/block_buffer-82e2b784edc7ca65.d": {
+      "sha256": "674f2d2189cbeac4f2a206cb115d07755d563bca4a5858b4caad6c35886f34e3",
+      "bytes": 1799
+    },
+    "scriptos-rv64/release/deps/ed25519-2057627a1fc7726d.d": {
+      "sha256": "ea02c8de48d3b324e1d0c396752bd33831f7264bb32728e0a247a80d386ffbce",
+      "bytes": 1720
+    },
+    "scriptos-rv64/release/deps/constant_time_eq-38569bb722ae115a.d": {
+      "sha256": "00893903e1ab268caf78c08a99c98610ab0bbb91076a7c97913ff58c29feff0f",
+      "bytes": 1863
+    },
+    "scriptos-rv64/release/deps/hybrid_array-c6b0066530d3c905.d": {
+      "sha256": "956368fd547b9bdc1cc0b57d4038de30620aa816e1822bdb347ef738ad6e7ff5",
+      "bytes": 3563
+    },
+    "scriptos-rv64/release/deps/zeroize-34d0cd5eb6ff7109.d": {
+      "sha256": "598556946f4a79f94d1fb4a4101d6bcc13f31fbec1cb010cf9f0729dc4c58690",
+      "bytes": 2145
+    },
+    "scriptos-rv64/release/deps/virtio_mmio_core-76cb2f4193d5222b.d": {
+      "sha256": "99f1c2de4422c7ddd7cf2403fe6a68cc0069a6eb9dd779ae3a331af469cc1a51",
+      "bytes": 661
+    },
+    "scriptos-rv64/release/deps/scriptos_native_contract_probe-4698b17256807cfa.d": {
+      "sha256": "bca609932a899a3f4f13b341de72687206aa92b13e033db62d8203dc78a21c27",
+      "bytes": 509
+    },
+    "scriptos-rv64/release/deps/entropy_core-6ab9ed96a60ec3d2.d": {
+      "sha256": "cb0369a9ea0ae217481a490fc9cf9fb6a2d3ec3c2ba7c57d6e45db187a8653d0",
+      "bytes": 633
+    },
+    "scriptos-rv64/release/deps/virtio_mmio_core-cb880b87a95a228e.d": {
+      "sha256": "a420e0c44e6d6e3fdcc2988702e0a3eef394d4123d9b3d8991e700afa83e18e3",
+      "bytes": 661
+    },
+    "scriptos-rv64/release/deps/virtio_block_core-f287d2bae3946ed0.d": {
+      "sha256": "5b73d2ab4c523e162138f680d49d318ba0787135d3603f8d35eb1df0df954247",
+      "bytes": 668
+    },
+    "scriptos-rv64/release/deps/arrayvec-bcd0c7f3957c43ac.d": {
+      "sha256": "ed2673abc8f83f33da3cbae8409b79f3a506b89d7a2c05ea42f712c41f48011f",
+      "bytes": 3451
+    },
+    "scriptos-rv64/release/deps/subtle-32b00c3868e5bc33.d": {
+      "sha256": "7008186ac847122c8f04d0b20f6f01e15a72fbc983f5b42f833d9f3302db2d45",
+      "bytes": 887
+    },
+    "scriptos-rv64/release/deps/alloc-1542e19e5ac7213b.d": {
+      "sha256": "3ee6f4d4738a7d2c3873b10ffaf7d5209a6e468cc15c37e85bf25d11be379f55",
+      "bytes": 40857
+    },
+    "scriptos-rv64/release/deps/digest-6d044f6fd03361ca.d": {
+      "sha256": "501185c544a298f5e2c17d00fafbcec268dec27f4e10d27027b3373de8f8565c",
+      "bytes": 3930
+    },
+    "scriptos-rv64/release/deps/hybrid_array-7dca5f6da282b760.d": {
+      "sha256": "ec4e8336e75f2ada7358a4586c23aea7d52321504108f09700d011f954a16061",
+      "bytes": 3563
+    },
+    "scriptos-rv64/release/deps/crypto_common-399655872f36430b.d": {
+      "sha256": "16ee7d544dfa716ed1ac1fc97f269778c992c1e9b0c2a0e553acef83113ee834",
+      "bytes": 1822
+    },
+    "scriptos-rv64/release/deps/sha2-60c8bd22f42861ae.d": {
+      "sha256": "0c5fd30798dab3c49982f8e38e00e87dc833e3a648a2b8d46d0725b98d85d34c",
+      "bytes": 4682
+    },
+    "scriptos-rv64/release/deps/scriptos_system_services-441b8be4096c8a48.d": {
+      "sha256": "19e0201b110b30055e9324f60895c3d5a0a33ddbc3a1d906b947d293741cf717",
+      "bytes": 4236
+    },
+    "scriptos-rv64/release/deps/arrayvec-2e42ed97bf07e97c.d": {
+      "sha256": "85b88101b81111dde1a96eb6fab5b6f837bbdcec33e1b34e50ca06a4eb18a960",
+      "bytes": 3451
+    },
+    "scriptos-rv64/release/deps/compiler_builtins-bd024a494d5f694e.d": {
+      "sha256": "f5aef07eb1221153eedfaea758f3719405cc5b4fa013b3a5e166ac2df14ea6bc",
+      "bytes": 125647
+    },
+    "scriptos-rv64/release/deps/virtio_block_core-113a788bcd79330c.d": {
+      "sha256": "aff62011b827c423d90eddc451bb12b33e024087231c54316ce1e768bf18d51a",
+      "bytes": 668
+    },
+    "scriptos-rv64/release/deps/zeroize-712f4ac29ee823f1.d": {
+      "sha256": "efc58666da33742bc5679e4a8dbd8c9588c48ff2924bf5ee9dd31d01e7b6872e",
+      "bytes": 2145
+    },
+    "scriptos-rv64/release/deps/shared-97d6266280b33d41.d": {
+      "sha256": "11e4de36265825b74604f9c2235de4e01323b548bd76fc225524ead2782fdf16",
+      "bytes": 8543
+    },
+    "scriptos-rv64/release/deps/crypto_common-66965b5dd076a463.d": {
+      "sha256": "797507844045e38aa750a6f6e59867ee4b6ecb5f4c795feb168636a2e471e8ef",
+      "bytes": 1822
+    },
+    "scriptos-rv64/release/deps/mem-a696428e114ce15e.d": {
+      "sha256": "6f0c1589fbd4fd56a1d4d31433eeb58c9958021dd954879699c6a695366a75a7",
+      "bytes": 663
+    },
+    "scriptos-rv64/release/deps/curve25519_dalek-1f86bc4c6531579d.d": {
+      "sha256": "6a1b9d994d0816d6364ac80d2b37d50453a8f3fa98b7e7a8d141dd50c3fe49aa",
+      "bytes": 11739
+    },
+    "scriptos-rv64/release/deps/arrayvec-1333b51f3bf48b5b.d": {
+      "sha256": "7a0f5820cccbbb673f1f1a1fbd0c217f59a0220b7904d30f20db33fa4e7c274e",
+      "bytes": 3451
+    },
+    "scriptos-rv64/release/deps/scriptos_assembler-2a17e2c8ff69e236.d": {
+      "sha256": "fa274f24d46e7389daaceea876818e6c2020bc24e7d524c6cc07e6406e548a10",
+      "bytes": 473
+    },
+    "scriptos-rv64/release/deps/cfg_if-02e70dc75bdbdff9.d": {
+      "sha256": "af3f14516cf544bff33c3fb09b416a43dee3e9d0d0f75ce59807417e1a2b243e",
+      "bytes": 887
+    },
+    "scriptos-rv64/release/deps/layout_core-54ba207ac7c0e667.d": {
+      "sha256": "02b55cd8f0a63cab4979295cb7e60bab163f0a36ab7c89e296066f83016502bb",
+      "bytes": 626
+    },
+    "scriptos-rv64/release/deps/hmac-bc0d335090c9f33d.d": {
+      "sha256": "cc99d5dd2b0b80170302f05ae6f5abd0e04ebfaa813f374d3d71e15e3689a570",
+      "bytes": 2946
+    },
+    "scriptos-rv64/release/deps/arrayref-94eeab12cd7ec1b1.d": {
+      "sha256": "13d70bb3c2d17eb9a680d1358c8c67ca3fe326423fc43e07e241a616b722b75e",
+      "bytes": 901
+    },
+    "scriptos-rv64/release/deps/core-ba9b707c8dd491e4.d": {
+      "sha256": "2ee5c826af6e8a92975e9221118b12f19434f70735e8a61facc7bb655d7d215c",
+      "bytes": 187409
+    },
+    "scriptos-rv64/release/deps/zeroize-d0883db3e092cfe5.d": {
+      "sha256": "610888b4bda3620051d81bfbe096612be2190522cc92882f3ef5ad8b6982081d",
+      "bytes": 2145
+    },
+    "scriptos-rv64/release/deps/ed25519_dalek-c9e748d0d6c0b631.d": {
+      "sha256": "4114c8ee7a959d0066e93a106102be2b195d87f838daad67f1ac4b3d495ef8ac",
+      "bytes": 3598
+    },
+    "scriptos-rv64/release/deps/typenum-41006400fecc8f2b.d": {
+      "sha256": "95070c88c728c3c761eed8598c1949509d7ee00ca2c4c6b692033dee15e094c8",
+      "bytes": 6467
+    },
+    "scriptos-rv64/release/deps/blake3-f6bce4081a4f5e15.d": {
+      "sha256": "15fd19ef924d0f3cc7de76e11907927db588f1b46a50d9c55269b4f902136b55",
+      "bytes": 2932
+    },
+    "scriptos-rv64/release/deps/runtime_native-6c7bebc0c08abbc6.d": {
+      "sha256": "bcd898ee25e5a70f0bc38707813db39539227b9d7f0448a01c66882f3cedf41a",
+      "bytes": 1066
+    },
+    "scriptos-rv64/release/deps/shared-e2c5625511f9a38e.d": {
+      "sha256": "9bd55245a8743ba36ae96846f99fb819f6258069b29def81114c9a1d644e3efe",
+      "bytes": 8543
+    },
+    "scriptos-rv64/release/deps/shared-2a0798d8af348d75.d": {
+      "sha256": "5b2800d1d1f470acab9aad5cb45f212de4ce341833dea259c38796618c00d87f",
+      "bytes": 8543
+    },
+    "scriptos-rv64/release/deps/layout_core-f2ab2818342fcfce.d": {
+      "sha256": "440a6a01c1fe99744bfbf8fb0f5963e0f338ab3ae92160a7d046c228ba452c4b",
+      "bytes": 626
+    },
+    "scriptos-rv64/release/deps/scriptos_mm-bd716c3bab1bd231.d": {
+      "sha256": "eac98d0c28f0f9807fac76d38c53e1c070c2fb842ec84122b143bddad3067cf6",
+      "bytes": 474
+    },
+    "scriptos-rv64/release/deps/scriptos_pm-82a37d45337bac36.d": {
+      "sha256": "212308a935463272f7a2474a028385aacfa8082c03dd6b5bb83fcdc59c565c8c",
+      "bytes": 477
+    },
+    "scriptos-rv64/release/deps/cmov-30d322333141aa63.d": {
+      "sha256": "52cae81f7db475158c59c0429936e78ac65550c8b6c3f5547744a876029799e1",
+      "bytes": 3319
+    },
+    "scriptos-rv64/release/deps/scriptos_system_services-bcaa939bce943b25.d": {
+      "sha256": "7d9f7ee27eb800979b57414bffc545c47c7502bdd64428dfa4badac363ef7dd5",
+      "bytes": 4590
+    },
+    "scriptos-rv64/release/deps/mem-684b32d83e76458b.d": {
+      "sha256": "108e9b058173dcf27d9d9b6c3c2794b11b0187a5d355c673973441f9c58cb23e",
+      "bytes": 663
+    },
+    "scriptos-rv64/release/deps/shared-cb38eb784d3f8c0f.d": {
+      "sha256": "aaa0cf988c9d4abeb2616b65fc12e3b265fdadaa2f09beb367e9f0e872c58f64",
+      "bytes": 8861
+    },
+    "scriptos-rv64/release/deps/ed25519-3bcbfddb91473571.d": {
+      "sha256": "359bcc8a0554479d849933bbd26b8cf5a3b3d6af12f506004d9a1b5d4201fdab",
+      "bytes": 1720
+    },
+    "scriptos-rv64/release/deps/ctutils-a54a6aa5069cdf0f.d": {
+      "sha256": "65ffdd4d2d3f0d8a0beb582f0c0bc0ace766918289a12da9ba203750a20a39bb",
+      "bytes": 6126
+    },
+    "scriptos-rv64/release/deps/core-87c2ce80151471a0.d": {
+      "sha256": "b4dc1bbfc611506fad5c808ae284c58546ded052c85d0214b5b88d0595ffb6ad",
+      "bytes": 187409
+    },
+    "scriptos-rv64/release/deps/virtio_block_core-8b05262fb6ce44d4.d": {
+      "sha256": "fb7497810149bd2adcb693a805412595eb232ed65c14033ed162fb3507c616de",
+      "bytes": 668
+    },
+    "scriptos-rv64/release/deps/scriptos_block-3b7e0f48e708f2fe.d": {
+      "sha256": "ca50e12d5b39b6c4c6646a3f9712b1179a43002e042f61923d276ed69f2d1eb7",
+      "bytes": 474
+    },
+    "scriptos-rv64/release/deps/virtio_mmio_core-595acac6de17af98.d": {
+      "sha256": "58f263d0946dbb8bb7bce4f1a298ebd739b024a8130ffc8be772dc7633dfb660",
+      "bytes": 661
+    },
+    "scriptos-rv64/release/deps/layout_core-5eee20867bfc6ae6.d": {
+      "sha256": "8fb459f6701c242dfb16c7e182cac6d887e00aa2d795a4aeacb0f595b3e9cf15",
+      "bytes": 626
+    },
+    "scriptos-rv64/release/deps/scriptos_system_services-cd4f7f7b441384cf.d": {
+      "sha256": "2106d77180e43411e704cd5ce7958db6e6d0cb1b1dc53587cad6fbd027aff3ea",
+      "bytes": 4236
+    },
+    "scriptos-rv64/release/deps/typenum-81f57acc7a09c7a1.d": {
+      "sha256": "013ade473fe654d741f4a4bd6d834c5de3ba24533c45e56de072bcdad0478065",
+      "bytes": 6467
+    },
+    "scriptos-rv64/release/deps/shared-09a14ea9673825ea.d": {
+      "sha256": "877c8c969c4245a8d92fab307f237ec3fb0d0e290537d775011bbc5f88f3b85d",
+      "bytes": 8543
+    },
+    "scriptos-rv64/release/deps/arrayref-69e460c95040b229.d": {
+      "sha256": "e016b89ba798877664e6f5f5d20ee2b5c80d60ff7fdf4e9e96834ed86da66f24",
+      "bytes": 901
+    },
+    "scriptos-rv64/release/deps/shared-2d7baa816c2e596d.d": {
+      "sha256": "c4beac99f19c1d6160ed6be46d9ac9a51af162a830ae974256e9763bab813caf",
+      "bytes": 8197
+    },
+    "scriptos-rv64/release/deps/typenum-3e5a55b57bdfbbee.d": {
+      "sha256": "7191d485a81323d5d25558ba4284918854ba180a2679d91c00287e89b8f17a26",
+      "bytes": 6467
+    },
+    "scriptos-rv64/release/deps/blake3-6651966dca5b571c.d": {
+      "sha256": "477b60c226054eab5dfd523f5fd6496b946d54c49c0237694d410c79479d2e12",
+      "bytes": 2932
+    },
+    "scriptos-rv64/release/deps/arrayvec-7a5a7130a5928b2b.d": {
+      "sha256": "9242bdb07ab4708c60f2d5a5001222963ce08c4cac65cfdb959cd04032dcea7b",
+      "bytes": 3451
+    },
+    "scriptos-rv64/release/deps/scriptos_audit-68fc31e0ad3fe710.d": {
+      "sha256": "1493ec530dd2cc14208aa6bc2c2633fe2c209717173e3f5da50ecb8a5be8ec20",
+      "bytes": 453
+    },
+    "scriptos-rv64/release/deps/arrayref-5a4c065a07e7e646.d": {
+      "sha256": "25008fc8fc1f1e438712f54106e6fb5cbee99b64860e98d85b91bbed8cef37ee",
+      "bytes": 901
+    },
+    "scriptos-rv64/release/deps/layout_core-33b31cbb4fbfcf51.d": {
+      "sha256": "7d600c3837aa126d1a7296d3d8b02a93ed02d83bccc3dc95f8394c3b3662dec5",
+      "bytes": 626
+    },
+    "scriptos-rv64/release/deps/ed25519-3ae62a47f18edd22.d": {
+      "sha256": "d3cf6534ced44a713bc6bc909836aa098db3c40528d89554512bb2b9d82d2600",
+      "bytes": 1720
+    },
+    "scriptos-rv64/release/deps/scriptos_raw_store-2cf093520dfaa9ef.d": {
+      "sha256": "c38f504bb68c74949d76dd0713dd9a8a32ac74be1c64e895f960f7dc417a9c47",
+      "bytes": 473
+    },
+    "scriptos-rv64/release/deps/arrayref-8cdc6ec2d4b6d886.d": {
+      "sha256": "a2264136d81cc50cf215960e4f9a097a13fe60277faa3fbb44db885197cf3137",
+      "bytes": 901
+    },
+    "scriptos-rv64/release/deps/zeroize-b87d05973487fd4a.d": {
+      "sha256": "b562eea88d9a7938b3cbd7a439242e0dd6ac64a070d5856df33d399dcbc90b48",
+      "bytes": 2145
+    },
+    "scriptos-rv64/release/deps/block_buffer-4fb2ab08169cbeb3.d": {
+      "sha256": "b1a98ebf202d9202aadb4e509d6bae39a5f699666c94e27ee91e004b00059479",
+      "bytes": 1306
+    },
+    "scriptos-rv64/release/deps/signature-f3171a1c39c004b4.d": {
+      "sha256": "6942aff3c15a9946256965b1311c6174f8e165397154d9553f4e082cb22d4b98",
+      "bytes": 3883
+    },
+    "scriptos-rv64/release/deps/crypto_common-8edf835e148f22ce.d": {
+      "sha256": "a74698c98c84cb6b69cd087f2d80bb05e0c664d1841719aad09d40837d5d6b2d",
+      "bytes": 1822
+    },
+    "scriptos-rv64/release/deps/scriptos_system_services-360be9bad3fa4e4d.d": {
+      "sha256": "ce6872c4c601f5f4831feb639780243e74a3128a8c8ec1b9faf25999d07bb02f",
+      "bytes": 4236
+    },
+    "scriptos-rv64/release/deps/hybrid_array-784650d7db8122dd.d": {
+      "sha256": "19c3fe5f5ff25027cfa54dd565f7e026db8309afdf516262d3f591a33296dcf9",
+      "bytes": 3563
+    },
+    "scriptos-rv64/release/deps/subtle-507a29e516d7d7ee.d": {
+      "sha256": "07a086d3d2f7a3aae8e11b97f9034473b3257ca011ecbc7e0f2ad94c8c01e988",
+      "bytes": 887
+    },
+    "scriptos-rv64/release/deps/hmac-6a18ff9f9460a7ed.d": {
+      "sha256": "2fad7219c861d1b75ecd25abb8d40544fb7cb4dcc05e8b963e4ac1f18cd00fcf",
+      "bytes": 2946
+    },
+    "scriptos-rv64/release/deps/hybrid_array-c84478f69bb33504.d": {
+      "sha256": "ab5ffa13a4ef3264c588e5f07dd885cad195ed92866609a20c85dcf2cb5df3e3",
+      "bytes": 3563
+    },
+    "scriptos-rv64/release/deps/ctutils-daeeb83758d76734.d": {
+      "sha256": "00b414d3bc740b19a9ac30e23da18e691cea46b05637e8e2b9f9da1d0d78756d",
+      "bytes": 6126
+    },
+    "scriptos-rv64/release/deps/entropy_core-4d28cebb210824a4.d": {
+      "sha256": "e592e72897a55c3bcc4cbcdc94ad423d72ff5e8386e9d1422358c7b3a21a24db",
+      "bytes": 633
+    },
+    "scriptos-rv64/release/deps/typenum-bd1f272669e9ceca.d": {
+      "sha256": "6f6c7483026571f111938722ad93cb62bc1f24e5b4338f9f748374581dc8b400",
+      "bytes": 6467
+    },
+    "scriptos-rv64/release/deps/core-66a6bb29218a6b01.d": {
+      "sha256": "8e1fb4736fe2081e77a03bfb8c65ab82241dab0c52ae1cf0511f5da84925254f",
+      "bytes": 187409
+    },
+    "scriptos-rv64/release/deps/arrayvec-44347c41f2123d49.d": {
+      "sha256": "451df4d33e1cedc3709ed282559ee22b5d735f2c0c37bfe60f2a9b9e6e152e43",
+      "bytes": 3451
+    },
+    "scriptos-rv64/release/deps/virtio_mmio_core-001112d4f1989688.d": {
+      "sha256": "96dcd50178ec3342c11df3214a9c34d0d9b745c81006c0b0a985b6d5ecf7563f",
+      "bytes": 661
+    },
+    "scriptos-rv64/release/deps/blake3-ab891eb29257016a.d": {
+      "sha256": "cca56362bae7da19321e63c74e8582d7dd520427c08717e3466872de8ba70348",
+      "bytes": 2932
+    },
+    "scriptos-rv64/release/deps/subtle-a54da8051d2d83fb.d": {
+      "sha256": "c5f43a95b755faa4d8c5ed8113c6dbc1b75611583fa32839bbb66273cbb8b116",
+      "bytes": 887
+    },
+    "scriptos-rv64/release/deps/core-aa7329f4b68e103f.d": {
+      "sha256": "00f2c0b3cddfa150b024256e5266a092f99795e944844225fa83d67f34671533",
+      "bytes": 187409
+    },
+    "scriptos-rv64/release/deps/sha2-abd2c1659317609d.d": {
+      "sha256": "b7038a2eaf5f5297126ffe3b6d98eddf3f4d3682a42efa802794fceb97237333",
+      "bytes": 3472
+    },
+    "scriptos-rv64/release/deps/curve25519_dalek-3fcc61853e3b5f8c.d": {
+      "sha256": "01512fece9e18829549bb320c4c56efec51d93ee99ee16ff1567d1d650bb1b3a",
+      "bytes": 11739
+    },
+    "scriptos-rv64/release/deps/virtio_mmio_core-d996dc2e3ace5b31.d": {
+      "sha256": "1f9f275e456b218f17a24d35bc0e59a45fd320d67244a1c01f324ea120838c41",
+      "bytes": 661
+    },
+    "scriptos-rv64/release/deps/blake3-044245382ff508b3.d": {
+      "sha256": "840e42a93293fbcb03bcc1044a9127e8417b55096c73311aedb647dd490c67b4",
+      "bytes": 2932
+    },
+    "scriptos-rv64/release/deps/shared-ccd3c091c4197acf.d": {
+      "sha256": "bab421f4ee29d9b57053036590c6a038e0cc01c741dd8534c49339d0b158ae25",
+      "bytes": 8543
+    },
+    "scriptos-rv64/release/deps/digest-ceb3aae69ce51fc4.d": {
+      "sha256": "42de26c2655c43c057a0c8e456ea249f374bdf7a3b8e8e9a097eed346d912a6e",
+      "bytes": 5293
+    },
+    "scriptos-rv64/release/deps/digest-72f8ad0595d70dc8.d": {
+      "sha256": "4c50f1be28868265cf727486656f9811fc004c74a75dc989e6086daf8de24800",
+      "bytes": 5293
+    },
+    "scriptos-rv64/release/deps/subtle-4eb24336f6ed8cbd.d": {
+      "sha256": "222c70045ee07cbf310908f59bf333ed89842d5d697da0a1eb1bbdbcc6727acf",
+      "bytes": 887
+    },
+    "scriptos-rv64/release/deps/blake3-d0ce8b1e69f5183a.d": {
+      "sha256": "ef25139d64963d496fcc7ff734def739614b6111a7e0c10f7bb19f198e669717",
+      "bytes": 2932
+    },
+    "scriptos-rv64/release/deps/signature-c3567eb5d73f3a62.d": {
+      "sha256": "f4936afa735703f471e32691825cfd99b27848e4fa408fe2cb24938193b863b5",
+      "bytes": 3883
+    },
+    "scriptos-rv64/release/deps/memchr-2e19ecc925aa923c.d": {
+      "sha256": "07c5d66044cd7a26d1dde820ea9869b89de9fecca70cf41ebb8d3fce8e527e5b",
+      "bytes": 8352
+    },
+    "scriptos-rv64/release/deps/scriptos_system_services-788d2fa4ee7eac79.d": {
+      "sha256": "4253c2b01da9d092a4a4d525ee3b652a1ee778a283a18b48f9b81496e37af58b",
+      "bytes": 4236
+    },
+    "scriptos-rv64/release/deps/typenum-247dc8878e5270cd.d": {
+      "sha256": "dcdc775793199bb8a006612b80b445a3b48cc4d732423a306cd132467e0013d7",
+      "bytes": 6467
+    },
+    "scriptos-rv64/release/deps/mem-33bcf551ba45dcbf.d": {
+      "sha256": "0f9016c46170ed33ae45f5373dbf344380e91b5446dc705bca02acb8b1df3fa1",
+      "bytes": 663
+    },
+    "scriptos-rv64/release/deps/ctutils-f13a843bcd2872b4.d": {
+      "sha256": "d1e1ab378e55cd98c9378906a2bb5629a3a5221a81165d9566e72047d4682377",
+      "bytes": 6126
+    },
+    "scriptos-rv64/release/deps/virtio_block_core-2c318eb38a295a89.d": {
+      "sha256": "03df236d051235357aa10e133e3e20812b58870719e369f61dbea07e21bf41d3",
+      "bytes": 668
+    },
+    "scriptos-rv64/release/deps/scriptos_credential-0e8da3b7e05bd53b.d": {
+      "sha256": "77f3b3c2b170ab0ff3d8c12ad8d50eaf2f1d5c40c8ca6f44eeb10b7146f9e535",
+      "bytes": 478
+    },
+    "scriptos-rv64/release/deps/sha2-69670e2df861a2ee.d": {
+      "sha256": "b2efa6c777dea7bbc060fb58737217bee26a47db6e3cb12387263e111d36ac15",
+      "bytes": 4682
+    },
+    "scriptos-rv64/release/deps/entropy_core-df8b91216c3c0027.d": {
+      "sha256": "28e5e6e07f2809c6c422c25e476dd07841829fc1b368aa58c68a81decd6dbf6b",
+      "bytes": 633
+    },
+    "scriptos-rv64/release/deps/constant_time_eq-52f91ee028c69220.d": {
+      "sha256": "afa8f08ab581f159e18da4c590c71cbf47d7d097c670dc9761059a186c9b2eff",
+      "bytes": 1863
+    },
+    "scriptos-rv64/release/deps/sha2-39431e0ea4f76da9.d": {
+      "sha256": "55501593ca7e23ecef3455da7111f4339c677ea009fa3b8891d4488b15b2794e",
+      "bytes": 4682
+    },
+    "scriptos-rv64/release/deps/compiler_builtins-0052933ec28f9d53.d": {
+      "sha256": "c87290b2c08cfea0fea6b53c4209c51e46f2ed1be1122bc97a831916e03dae2c",
+      "bytes": 125647
+    },
+    "scriptos-rv64/release/deps/arrayref-97637c55a6d2c454.d": {
+      "sha256": "2041696d5166cacdac00d9c180d17cd912a435a0e4ba8e6618ab73e8b8266bb2",
+      "bytes": 901
+    },
+    "release/deps/constant_time_eq-ab4f9da6f64a508d.d": {
+      "sha256": "141c2edaf08767720ae7f1f01bcb62d58e033eaf95db7389ad430a8ad83c3028",
+      "bytes": 1984
+    },
+    "release/deps/crypto_common-92a79abdedf95be6.d": {
+      "sha256": "464b26b070526e9be45552b3bfbbd842b406660155193860448d55d4a60eb3c4",
+      "bytes": 1780
+    },
+    "release/deps/typenum-03388aa61666f1b8.d": {
+      "sha256": "5c4fc723d5a88eb53bcaa014583674e990982b3deac0675797ac0b39e9ac3faa",
+      "bytes": 4783
+    },
+    "release/deps/scriptos_system_services-d3a5f3517aaaf36b.d": {
+      "sha256": "ea23ade0383422bffb6d8876361316ed9f0811351d8c190bf58faed709fa7d3f",
+      "bytes": 9202
+    },
+    "release/deps/sha2-c66dd61e65715d92.d": {
+      "sha256": "d2637f7d79bccd3f60050e0fc4ffa01940bdbd139ebfe51bd7d07d4528623c93",
+      "bytes": 5554
+    },
+    "release/deps/blake3-7131b32e2a1dc17c.d": {
+      "sha256": "55e1e45bcf05938b4c71708ef606350ac9bd45a7a58916d8fcd1df075dd5598e",
+      "bytes": 3700
+    },
+    "release/deps/entropy_core-9bd599943a5fe5ab.d": {
+      "sha256": "1a50bbd416ec8ce195a36d63b9ecffdebddc786202f5cd4248f6b78179b1e700",
+      "bytes": 394
+    },
+    "release/deps/runtime_native-76277c6d562cd49f.d": {
+      "sha256": "7b0dc89bffe62847de46565c8895164121b0ff8f77e2d27aa805ed84a10d3228",
+      "bytes": 507
+    },
+    "release/deps/rustc_version-466b6a201b8fb465.d": {
+      "sha256": "146855a7afef39e93f6975c03ddcd7379aef16179b355a4dd84247d8f701a4cb",
+      "bytes": 894
+    },
+    "release/deps/zeroize-92dafd05e1223b63.d": {
+      "sha256": "11de1824ac409d4b10822098dfcc00bbf6872489724f8319b511f6ef4eeab421",
+      "bytes": 2520
+    },
+    "release/deps/arrayref-1faa475815b758be.d": {
+      "sha256": "6536f3ee06717190932d73db6dac4c611001afa800a291ac0811cd93dddc3499",
+      "bytes": 605
+    },
+    "release/deps/arrayref-7bc39430c6ba72ef.d": {
+      "sha256": "b6d4b8bdd1ff7b39d9406e4bdb9a49bd43b53ddf27bab059d22305474eaefdb1",
+      "bytes": 859
+    },
+    "release/deps/ed25519_dalek-83ec048a16835692.d": {
+      "sha256": "66169030a06f4296c1e8cb37cb4f2204d01b72ca2a39710512622dc04198469e",
+      "bytes": 3556
+    },
+    "release/deps/sos_kernel-423d8141b5b46b7b.d": {
+      "sha256": "f8b0380a46ae5f42f3e924e16da49e23253a431c8804eece4a3fe813b084fdb9",
+      "bytes": 5981
+    },
+    "release/deps/cfg_if-5fb24603c68ba245.d": {
+      "sha256": "b8911b73fc5024a54b7f735bb9c902bcb6d59fd1999c094e2cb3fc84a3fa48ba",
+      "bytes": 595
+    },
+    "release/deps/shared-4c7c7c7a33ef3e5d.d": {
+      "sha256": "2778dadad05b83ba491f1a719eeb9edbe33e4b76430397f682fd4e83fc29397e",
+      "bytes": 6450
+    },
+    "release/deps/scriptos_system_services-9453f796b0f01c0d.d": {
+      "sha256": "a250a0eb452b38ceb14865d2caf9b156bc83ad5efc08820b0f37a47a96195684",
+      "bytes": 2316
+    },
+    "release/deps/const_oid-a92a1e415fbd87bb.d": {
+      "sha256": "3c24cf8e20f994c3a7c1d2d7020bbbacfe20f33d2f958a0e456e61c906d90c45",
+      "bytes": 3171
+    },
+    "release/deps/ed25519-855297b08068cfba.d": {
+      "sha256": "18f42c519faaa7806197b3586fdd51d7229c51ae2a5fe73c853a289c43bb6018",
+      "bytes": 2087
+    },
+    "release/deps/memchr-74662af8e0a8b5bf.d": {
+      "sha256": "eefa53573d861735b894d4483f05c36ead66653f69704344929fa4afe9fc8576",
+      "bytes": 10667
+    },
+    "release/deps/arrayvec-68f24f3c91da95ad.d": {
+      "sha256": "02e5044475ba8580bcd5ddd5ac4521fddce4ca6e0c4d0dc67b38fb526daa96f2",
+      "bytes": 2519
+    },
+    "release/deps/layout_core-1fea4354598130e1.d": {
+      "sha256": "2004ffec230a05fec024fb51ea661bdac8a6ba8451ba5ab940d4d1216f8558db",
+      "bytes": 584
+    },
+    "release/deps/der-b871cc20dd3072fb.d": {
+      "sha256": "f9465b02ba4b3259a8e18a28d10740707a75e393e170671ad7828ae49f44b13b",
+      "bytes": 16404
+    },
+    "release/deps/cpufeatures-e2c82b5b70596bcc.d": {
+      "sha256": "5d5683e2787ba06a74ef96932e845d11f8d81344bf50b109c8f4e3f3e3f8d162",
+      "bytes": 1276
+    },
+    "release/deps/scriptos_system_services-8d102a4d4370dc12.d": {
+      "sha256": "11dcdbdb3c77c16f9a7cc5a1605f195c1259b15d143119ede12c09b42fdd17bf",
+      "bytes": 10035
+    },
+    "release/deps/cpufeatures-d576d041b934faeb.d": {
+      "sha256": "11953a930a2ce9c1e4ee68fc5e3d4756709d9fd8601296011580d86458648b79",
+      "bytes": 1754
+    },
+    "release/deps/shlex-e939d01452375a73.d": {
+      "sha256": "03cc7d31fa68ba24b8df2fbb52aec3304fdafa33775b75f734f9b80a49e572c7",
+      "bytes": 1239
+    },
+    "release/deps/der-a5bfef0d490ccfcf.d": {
+      "sha256": "797f213c1a1b29e2865816360e2ad9068ab6a0df28d24fb7e7db5a00afbe275e",
+      "bytes": 21906
+    },
+    "release/deps/subtle-033b5128963cf604.d": {
+      "sha256": "e5bbffb05d6143d2159900de363312269af14d5b6f1b4b6cc1b6a6606b6b5bb5",
+      "bytes": 595
+    },
+    "release/deps/hybrid_array-159bffaf32123080.d": {
+      "sha256": "6fe3a9dc84badce39395c6ecd1fa49ae38e1b0eb1c7afff51e4167e7c1ac0509",
+      "bytes": 2602
+    },
+    "release/deps/hybrid_array-1e626471e09cae86.d": {
+      "sha256": "c347d420153e0d760224569988078625e587a6c05c10bc00acace633e2c2c1f2",
+      "bytes": 3521
+    },
+    "release/deps/packaging-156a4ffde2eb399b.d": {
+      "sha256": "b25f43d50738cfb25c73299a1fdf76005346efc40f9eb26583f35ef31969f72a",
+      "bytes": 5320
+    },
+    "release/deps/packaging-6a76ad81aae5d833.d": {
+      "sha256": "a1137f8c20e9b7aee1440b415ea2371a2a7f03caa399da513fe2e03f88171e3a",
+      "bytes": 7133
+    },
+    "release/deps/blake3-bb75035e47be266c.d": {
+      "sha256": "0b63f105cf208aa3ffc88592548ac43b5a093d3b6d9b53a9addc2efee07f1dfc",
+      "bytes": 2738
+    },
+    "release/deps/digest-1fea7b76d08f0738.d": {
+      "sha256": "26301b1dfd2bb41ebccd6f57c314fc210fcd8106a8fa6b95a9dd10c4ef630800",
+      "bytes": 3601
+    },
+    "release/deps/signature-0ed92aca9e379f57.d": {
+      "sha256": "287c5d67e1255de3d9c0a698572a7dbb4e9f688627d2715f61cfef4295693a8f",
+      "bytes": 3841
+    },
+    "release/deps/ctutils-5713864a7c6910f0.d": {
+      "sha256": "7593780d17e502a6f4c4f7e8672fc0fb4a74103a3669b134129cd47faf910a28",
+      "bytes": 6084
+    },
+    "release/deps/build_c3_profile_source-3944bc99d17402f9.d": {
+      "sha256": "3928b6443992c67dfb467a0e6563a46898802ed9f6f9e2972c2761ad2a55c963",
+      "bytes": 624
+    },
+    "release/deps/curve25519_dalek-1b19b8fab559464f.d": {
+      "sha256": "9063e41476780190e1dc83664201967fc575d1da542d3b974f531b2b1082fc45",
+      "bytes": 11697
+    },
+    "release/deps/virtio_mmio_core-5c6c655562ea35ce.d": {
+      "sha256": "61e0ce35ecb961895740d1e09e0a8d9285cb0359fb48567fe9b596478bdd85e2",
+      "bytes": 619
+    },
+    "release/deps/sha2-8fb6974c4a560bff.d": {
+      "sha256": "91bff542316026e6b20c682b7a8a4a9de78d69ae46d92f7b8ceb9cdb47c322db",
+      "bytes": 5554
+    },
+    "release/deps/shared-95847c4c4e5513ef.d": {
+      "sha256": "68557cdc7514969dffd81d353489e0bc4af2c8ed8b564168ecf563db076b7c83",
+      "bytes": 7412
+    },
+    "release/deps/digest-b19e685ab81fdca0.d": {
+      "sha256": "11127182d1fd4b9a7778202e8726bf4250165e48695bd90f7778518fe1768a2b",
+      "bytes": 4850
+    },
+    "release/deps/package_native_core-ed92615e91b2d8f4.d": {
+      "sha256": "f70b77b80249a31633cd8906d3f8f8128db3c530144dd77e45cf98ea8bb6ba6e",
+      "bytes": 1314
+    },
+    "release/deps/spki-0b7c84161781432d.d": {
+      "sha256": "b7fd6986a6a9f9b66e42d39f8eb91dc8a3395e756f6c9851e633f814a12a8f26",
+      "bytes": 2099
+    },
+    "release/deps/constant_time_eq-30a6772087ca638c.d": {
+      "sha256": "c32a87fc224f253b0ba695039508728c13b8ce94729884603cf20be96c9d2306",
+      "bytes": 2699
+    },
+    "release/deps/hmac-53437fc65b0705af.d": {
+      "sha256": "6beae220d0b9ee2ce3c540a073a3f87506e9d74bba0f3190dc93ccbaa6c4fd20",
+      "bytes": 2904
+    },
+    "release/deps/runtime_native-f869ae28b7f500a0.d": {
+      "sha256": "b1640704c96e36ed875d4d776d3206f8dbaec76311faf142a0d493700bb6314d",
+      "bytes": 967
+    },
+    "release/deps/build_kernel_artifact-f6414480b868fbac.d": {
+      "sha256": "c4f76b5b551880314f5443c8a957d38a61ea5cdcc4646b1a7fae668319fca8d6",
+      "bytes": 478
+    },
+    "release/deps/shared-3f331a95f015b174.d": {
+      "sha256": "28c39b19aed711e733f433f00cad3c874387730e8a01695e5c9b42ee3b073508",
+      "bytes": 7551
+    },
+    "release/deps/security-ecd004b2954b62cb.d": {
+      "sha256": "c2cba05029d6a10614ec26f9f3cadc875a1f59562e9229783367b86fa8142ec9",
+      "bytes": 563
+    },
+    "release/deps/build_c3_profile_source-9fc386cd2f03fae9.d": {
+      "sha256": "ed065281d59065e1c1333579915a2ae6e1580891e9176de5663154c3119e8887",
+      "bytes": 633
+    },
+    "release/deps/find_msvc_tools-1367bcb0c528bac6.d": {
+      "sha256": "fc7caeb5d0ce119d623c84c41fbed1fc8062d04579a984ac2c119f5eec6c76ad",
+      "bytes": 1818
+    },
+    "release/deps/memchr-816b6a9e4c4a9fc5.d": {
+      "sha256": "eba4483999655e094467b71bbec91e0efb453b3bab6979acfc3eb7ffd431fba6",
+      "bytes": 7967
+    },
+    "release/deps/pkcs8-3307cd18810e6b3f.d": {
+      "sha256": "a38852d87c7d8b048e3ec0f089d3f36f1cd50144f0597ed860d2d9004673600c",
+      "bytes": 2167
+    },
+    "release/deps/mem-e11e26e425cea401.d": {
+      "sha256": "7439787c8febb680345e5c6a7d00343c56b1c944e5491d6d8ea97fabbca21639",
+      "bytes": 516
+    },
+    "release/deps/block_buffer-9e8424fd5d0ed002.d": {
+      "sha256": "6535869db0061213a74e2211d86c5abe1d5c55e117a963f34fe02d633184d912",
+      "bytes": 1757
+    },
+    "release/deps/packaging-fb7903f64b3a8213.d": {
+      "sha256": "1a5f610eeeabf7deed3e2f9e95d0c0866a6d045b06602a3522179620a4a7aceb",
+      "bytes": 7133
+    },
+    "release/deps/layout_core-a2ddc5e5948e6eb9.d": {
+      "sha256": "55ca0815017bdd9b653e82d1c330ef4160deb1ef02ee69c1f4ada9cd92aa8e69",
+      "bytes": 389
+    },
+    "release/deps/sos_kernel-c90b6850f81d7640.d": {
+      "sha256": "13e9ee2fbaee4f6ca3a2d84ceb9343178865a768ffc519b0463adf9bff5f00d4",
+      "bytes": 4387
+    },
+    "release/deps/ed25519_dalek-794ad2f53f12338e.d": {
+      "sha256": "9bf2fc7b625c85bf3820eaaba36d805079732664dbdd556492621cd82b4c5f7a",
+      "bytes": 2628
+    },
+    "release/deps/provision_raw_store-e52d137699035871.d": {
+      "sha256": "ded0f801f043e3c7fad1c05c47d39d44619b1c7ff8f5352b0bb7d0fc427cb8b4",
+      "bytes": 468
+    },
+    "release/deps/package_native_core-13bbd7e55777f093.d": {
+      "sha256": "6c0f41914068a61d0dfa39c495b6f02a5618508c3238ea7eb85c3e7971e88d40",
+      "bytes": 1806
+    },
+    "release/deps/entropy_core-bf150db844acec07.d": {
+      "sha256": "ed8f64562ee9fe517102373f8da8e9ac3770d219343e565da61de2a61f456f4e",
+      "bytes": 591
+    },
+    "release/deps/scriptos_system_services-f7a1852b46d5402f.d": {
+      "sha256": "407eceab76fe7620f3cd256a7d63c8bd700a61d4d4b7a8e5c6cfcdf56a99aa8e",
+      "bytes": 2107
+    },
+    "release/deps/arrayvec-c61b12acc3a76184.d": {
+      "sha256": "03f7ad53c133af75a53995a77edff6ba2e119eaa0934896655bee75f5a412fca",
+      "bytes": 3409
+    },
+    "release/deps/const_oid-3995b107a05ef7b3.d": {
+      "sha256": "d0117676f51c1f00a457f650fcf31ae9b3f588975fa4b5ada80ff8eaab3fde9f",
+      "bytes": 4278
+    },
+    "release/deps/cc-d65c445492da81a7.d": {
+      "sha256": "d1ef7c95e59075231afbbf66d4f77fcb891e36293bf1bad47db1a1addb6808a9",
+      "bytes": 5356
+    },
+    "release/deps/ed25519-6ad4c5469018bff0.d": {
+      "sha256": "6b6974c9f477695b1585a0a126c06b6f0918fb8d6bfc27c168ee85a552adb18b",
+      "bytes": 1527
+    },
+    "release/deps/sha2-ab77696b9629c406.d": {
+      "sha256": "4e1903346263203814909d5b5440dfe5bd16d6eb5f5b346e73bdcb04dbeed019",
+      "bytes": 4130
+    },
+    "release/deps/typenum-b9085be78fae5232.d": {
+      "sha256": "0ef074df8d7b887bf97b8cf709a083ee3b341f5af2baf5a5ffb4e6d0d17e85ba",
+      "bytes": 6425
+    },
+    "release/deps/runtime_native-fa73a6efafbd945b.d": {
+      "sha256": "cea3866f1f456bfee2f11ca85f8a70da1e2554a1da944f2726fa4b69082c0e8c",
+      "bytes": 1024
+    },
+    "release/deps/block_buffer-f1ce052c98942220.d": {
+      "sha256": "a474901baeb1f46e8f6ef7cbde319aa8b317861a78744422b8a3603932fa2fe8",
+      "bytes": 1757
+    },
+    "release/deps/object-ac09faa187f4e367.d": {
+      "sha256": "9a8fbd73a0e746f57d982eb291e73891274ba42b9b5e3ab2f380cfcee51bac07",
+      "bytes": 11405
+    },
+    "release/deps/libc-044cb0a811348426.d": {
+      "sha256": "5091221c397f2c0f5c43dae2bda6402ad62c654ed875012ea900c030056cf518",
+      "bytes": 16935
+    },
+    "release/deps/shared-8384154fe6ff5900.d": {
+      "sha256": "f681d4fcf85e9f6842c843e33fff9937ef9d65365c8d07e73b46309d81e71852",
+      "bytes": 8634
+    },
+    "release/deps/shared-520e66fd4b52ecc9.d": {
+      "sha256": "fc067aa79c724ad1f299edff2b76fb08629eed57073ec35dbc56df88b748910b",
+      "bytes": 8634
+    },
+    "release/deps/mem-e714a0e02c86b0f0.d": {
+      "sha256": "829faba67922001b81f3bf08db5ae86779e7a3df4a37f7f333781f90a72885c8",
+      "bytes": 621
+    },
+    "release/deps/security-5a2eda26815e5a68.d": {
+      "sha256": "9257965105db63c6d7c2211c1f3f8e9d6fd1dc3d147174514a54e5a12a5f530d",
+      "bytes": 374
+    },
+    "release/deps/block_buffer-0eb3ced678171185.d": {
+      "sha256": "78c515fe57e2eb6f31fdd2388667a4ca0b40d7932cd84ee1db5322fe8a2e6db5",
+      "bytes": 1278
+    },
+    "release/deps/cmov-299efe416da9f2f4.d": {
+      "sha256": "4d297aad2de7ded54eba863c125952d1fdc70a9da8c2df70af9e2511bca22096",
+      "bytes": 3289
+    },
+    "release/deps/crypto_common-aa85ddd92421b69a.d": {
+      "sha256": "27aeb1864f4e01115b1e7c44a973a74218dc2ee2475c311538cf8eb6cd0c57c3",
+      "bytes": 1295
+    },
+    "release/deps/packaging-bd8b096750f58dd6.d": {
+      "sha256": "8fe6f47e0ad8e027261c5fcd44704eb419deb44734dec3b8285c9e2f002335e8",
+      "bytes": 7133
+    },
+    "release/deps/signature-7180bb4688d74d7f.d": {
+      "sha256": "ff4bc00a1fb179c40e2056978052004de7568f8e23def1532c99bd7796c5238d",
+      "bytes": 2843
+    },
+    "release/deps/find_msvc_tools-10f6450f5dc1c088.d": {
+      "sha256": "f96e2d1eb89b77b3c944a40730e5f458cef6c525f284eeb0e883b65e4308c3af",
+      "bytes": 1818
+    },
+    "release/deps/semver-2b6a1f636319eb5a.d": {
+      "sha256": "a28ee49eb638f41e46472ca2ea15e644dbe4b88330bf28a13a14462e998a4921",
+      "bytes": 3327
+    },
+    "release/deps/build_system_root_artifact-3118c6097fcdacb9.d": {
+      "sha256": "3111ef2f58ece00894927f89109e9de3f1e0c36beff1b86f3988749a5ac9766b",
+      "bytes": 503
+    },
+    "release/deps/build_c3_raw_image-4ac8f050dbbe8dc8.d": {
+      "sha256": "b69e5a73743cd624e05d297197a6af8552948ca9d9ea6d256f2403e727b5dbe1",
+      "bytes": 2747
+    },
+    "release/deps/rustc_version-9051e8715a752c9b.d": {
+      "sha256": "e145aba2901825d102bcfd4b66eb7030287e026dc1dde9c4ae20ceff13a866bc",
+      "bytes": 894
+    },
+    "release/deps/ed25519_dalek-b3fc1d98c176672b.d": {
+      "sha256": "f40f69e559b5e8e2a034790a3d9fcb3d430f45967fe983629bd70df5687f64c1",
+      "bytes": 3556
+    },
+    "release/deps/libc-ca8d0ad0600bb69b.d": {
+      "sha256": "08be37ab1914638fab2de5bccde22084bc348db516f643c65d0df1b0f12fff83",
+      "bytes": 22616
+    },
+    "release/deps/packaging-c82b521f974930fd.d": {
+      "sha256": "ef6d2ea8cd70b17c98fa18d3a14f1e2e079765251c781d0cd462cf8d41207f82",
+      "bytes": 7892
+    },
+    "release/deps/shared-d132fda602151d04.d": {
+      "sha256": "169029ebc6dc8559fb93309e791b7337a606bc8b6dfff44861f534e6149edf5b",
+      "bytes": 8819
+    },
+    "release/deps/digest-8ba227684250cb25.d": {
+      "sha256": "e7472dbc7c05dfa467a821f22407086105a9e6aab86b834b8d49aa3b333d9016",
+      "bytes": 5251
+    },
+    "release/deps/package_native_core-309fa77001f69174.d": {
+      "sha256": "241b9f3c4bc8de3fd5a270be3747186aaea5ea453a12dead76d219c91875af55",
+      "bytes": 1806
+    },
+    "release/deps/object-570f43a69c46ef19.d": {
+      "sha256": "c31420ee7124b7fd366a78678a4398fb70357cf6ab8a3cd4cbeafe848904ae4d",
+      "bytes": 8521
+    },
+    "release/deps/spki-36f72c47932b5372.d": {
+      "sha256": "a1b78b89f9116c8dca93ec188898c487fa07eee40bc6517c1658d0dbc9694923",
+      "bytes": 2848
+    },
+    "release/deps/subtle-ef2cc376fd471996.d": {
+      "sha256": "de1ab04d14532e31d2c56e662d38c8ef8fe7c9d0e2002fb220fdf35ff1cbe653",
+      "bytes": 845
+    },
+    "release/deps/curve25519_dalek-834d3c8c55b676bd.d": {
+      "sha256": "a08f1f94e6d95dfdd97370f599ded5fc006b629c8a8b58d77b894e79ec4f0c2b",
+      "bytes": 8737
+    },
+    "release/deps/pkcs8-430264fe84fed661.d": {
+      "sha256": "d78eb487912eb4153e7af31abee92c2895eea7116a2130d0c02f399a3b3bc644",
+      "bytes": 2939
+    },
+    "release/deps/virtio_block_core-2b42a65fe2f37eb4.d": {
+      "sha256": "de23b87473ede67b40214dc3b9eb646de43a2f6c3ea7776e89d9f6f17dacb14b",
+      "bytes": 626
+    },
+    "release/deps/cc-dcaf9dece8df953b.d": {
+      "sha256": "8ea7f8db769afa2d01f5f4d9b8a2c07b299c90a439bbd73d0fe1293e2f15a986",
+      "bytes": 5356
+    },
+    "release/deps/semver-d1d28c81c1834414.d": {
+      "sha256": "1345c832fc742e009a05e0bb16dca03550988cb825172c768c01ce3c23116549",
+      "bytes": 3327
+    },
+    "release/deps/package_native_core-6178897765455817.d": {
+      "sha256": "b1f9b21519894afbe2ffb8376bc132c67050efa8daba0da507c3b746b3c639d4",
+      "bytes": 1806
+    },
+    "release/deps/zeroize-69f531eb20d81c0d.d": {
+      "sha256": "e4ed27bde92d4ca9e683260d75c9bc5780c97cd5b830bb9cdff5c376f4e3dddb",
+      "bytes": 1852
+    },
+    "release/deps/cfg_if-2282aceb6e652679.d": {
+      "sha256": "2a5bd3e5272e85af864c8eacbea99da25d36ed586c7e41fc574a180df4c95a81",
+      "bytes": 845
+    },
+    "release/deps/shlex-acf551c819d52257.d": {
+      "sha256": "c149cd2c198692236863206ca56dc8891098143ad1d7db62a28f14837e5fbc5c",
+      "bytes": 1239
+    },
+    "release/deps/runtime_native-6f3fab5d0661c0df.d": {
+      "sha256": "502db23990ac9410db59c4a02f9d1af42e14ae9880a3ba7958aa3e8a2a1e67f7",
+      "bytes": 742
+    },
+    "release/deps/curve25519_dalek-e2fb038bf6552362.d": {
+      "sha256": "e9ffefa7ddcd95053876e89ed663bfb42f0668d623d68021491e0d6885472deb",
+      "bytes": 11697
+    },
+    "release/build/blake3-3568979f7e1e3c04/build_script_build-3568979f7e1e3c04.d": {
+      "sha256": "a1fb48d0e199e35b1b81b1a41705db249dc802b4aa6df0f6001f2e15dfdbc13b",
+      "bytes": 654
+    },
+    "release/build/object-7f42d90544757582/build_script_build-7f42d90544757582.d": {
+      "sha256": "761aaded42b3ffe0bd136b5ebecd2278e553c21c850144a631677962cf1339c3",
+      "bytes": 657
+    },
+    "release/build/blake3-fc63bf4b0dc7b554/build_script_build-fc63bf4b0dc7b554.d": {
+      "sha256": "73669414239d4f521719ddcdbdc1e26438e0eb2bf3eeca3147f4a7caad5ff441",
+      "bytes": 654
+    },
+    "release/build/compiler_builtins-933c77aa24bfdc4c/build_script_build-933c77aa24bfdc4c.d": {
+      "sha256": "efe0513a49a7dd1dba6d31910fa16355a7b439a4e76fb3a6f269a9391a4d4b04",
+      "bytes": 1328
+    },
+    "release/build/curve25519-dalek-971dcdbe9bbf8555/build_script_build-971dcdbe9bbf8555.d": {
+      "sha256": "bf4924d4ae6c5c93eb1a2520938afecfa466806e732de04da7c3d50ae7129be7",
+      "bytes": 704
+    },
+    "release/build/libc-ff46ac7d54b3f504/build_script_build-ff46ac7d54b3f504.d": {
+      "sha256": "356f69551041a6ffaa81adb0fdc3b2920bd066f3b3fa09fca644ef315af94b6d",
+      "bytes": 650
+    },
+    "release/build/curve25519-dalek-dbbaf4bf799149b0/build_script_build-dbbaf4bf799149b0.d": {
+      "sha256": "37970c14bae4f301167edb3c65e375bc4d20368ff6e83bb228526ad09b4ccd59",
+      "bytes": 704
+    },
+    "release/build/blake3-bb55f3e32665d145/build_script_build-bb55f3e32665d145.d": {
+      "sha256": "1a7cb6a5def6bfc383313721771eaf359a81abd3c3f3297b9d5eb6a4af0e23b7",
+      "bytes": 654
+    },
+    "release/build/object-0f548901767b75e3/build_script_build-0f548901767b75e3.d": {
+      "sha256": "5b76e7c12e26eea14e0bfb26cbab2d140c9b9ce8daaa927039150d6f6a28eaea",
+      "bytes": 657
+    },
+    "release/build/curve25519-dalek-1fd573d13ec4f410/build_script_build-1fd573d13ec4f410.d": {
+      "sha256": "f001980064109d22afda9aa9a188c29cb88c22004e2267f3fd34552021a9812b",
+      "bytes": 704
+    }
+  },
+  "local_paths": [
+    "crates/entropy-core/src/lib.rs",
+    "crates/fs/src/fs_impls/fatfs/mod.rs",
+    "crates/fs/src/fs_impls/lorefs/mod.rs",
+    "crates/fs/src/fs_impls/mod.rs",
+    "crates/fs/src/fs_impls/ramfs/mod.rs",
+    "crates/fs/src/fs_impls/tmpfs.rs",
+    "crates/fs/src/lib.rs",
+    "crates/fs/src/vfs/backend_metadata.rs",
+    "crates/fs/src/vfs/file_system.rs",
+    "crates/fs/src/vfs/inode.rs",
+    "crates/fs/src/vfs/mod.rs",
+    "crates/fs/src/vfs/mounts.rs",
+    "crates/fs/src/vfs/walk.rs",
+    "crates/hivebase/src/alloc.rs",
+    "crates/hivebase/src/boot_block.rs",
+    "crates/hivebase/src/boot_kernel.rs",
+    "crates/hivebase/src/boot_kernel_entry.S",
+    "crates/hivebase/src/boot_private_handoff.rs",
+    "crates/hivebase/src/boot_reservation.rs",
+    "crates/hivebase/src/boot_resident_gateway.rs",
+    "crates/hivebase/src/boot_store.rs",
+    "crates/hivebase/src/console.rs",
+    "crates/hivebase/src/context.rs",
+    "crates/hivebase/src/csr.rs",
+    "crates/hivebase/src/device.rs",
+    "crates/hivebase/src/device_gstage.rs",
+    "crates/hivebase/src/frame_ledger.rs",
+    "crates/hivebase/src/frames.rs",
+    "crates/hivebase/src/guest_a.S",
+    "crates/hivebase/src/guest_b.S",
+    "crates/hivebase/src/guest_c.S",
+    "crates/hivebase/src/guest_f2b.S",
+    "crates/hivebase/src/guest_w.S",
+    "crates/hivebase/src/hs_entry.S",
+    "crates/hivebase/src/lib.rs",
+    "crates/hivebase/src/lifecycle.rs",
+    "crates/hivebase/src/mmu.rs",
+    "crates/hivebase/src/mp.rs",
+    "crates/hivebase/src/platform.rs",
+    "crates/hivebase/src/ram.rs",
+    "crates/hivebase/src/rpc.rs",
+    "crates/hivebase/src/sched.rs",
+    "crates/hivebase/src/system.rs",
+    "crates/hivebase/src/trap.rs",
+    "crates/hivebase/src/workspace.rs",
+    "crates/hivebase/src/workspace_memory.rs",
+    "crates/layout-core/src/lib.rs",
+    "crates/lore-store/src/backend.rs",
+    "crates/lore-store/src/chunker.rs",
+    "crates/lore-store/src/fs.rs",
+    "crates/lore-store/src/hash.rs",
+    "crates/lore-store/src/lib.rs",
+    "crates/lore-store/src/object.rs",
+    "crates/lore-store/src/store.rs",
+    "crates/mem/src/backing_tests.rs",
+    "crates/mem/src/lib.rs",
+    "crates/mem/src/page.rs",
+    "crates/net/src/channel.rs",
+    "crates/net/src/echo.rs",
+    "crates/net/src/lib.rs",
+    "crates/net/src/simulated.rs",
+    "crates/net/src/virtio.rs",
+    "crates/package-native-core/src/lib.rs",
+    "crates/package-native-core/src/native_attributes.rs",
+    "crates/package-native-core/src/native_dynamic.rs",
+    "crates/package-native-core/src/native_elf.rs",
+    "crates/package-native-core/src/native_load.rs",
+    "crates/package-native-core/src/native_profile.rs",
+    "crates/package-native-core/src/package_record.rs",
+    "crates/packaging/src/assembler_root.rs",
+    "crates/packaging/src/assembler_root_tests.rs",
+    "crates/packaging/src/atomic_file.rs",
+    "crates/packaging/src/bin/build-c3-profile-source.rs",
+    "crates/packaging/src/bin/build-c3-raw-image.rs",
+    "crates/packaging/src/bin/build-kernel-artifact.rs",
+    "crates/packaging/src/bin/build-system-root-artifact.rs",
+    "crates/packaging/src/bin/build_c3_common/mod.rs",
+    "crates/packaging/src/bin/provision-raw-store.rs",
+    "crates/packaging/src/boot_bundle.rs",
+    "crates/packaging/src/boot_root.rs",
+    "crates/packaging/src/bootstrap_catalog.rs",
+    "crates/packaging/src/bootstrap_provision.rs",
+    "crates/packaging/src/c3_generation.rs",
+    "crates/packaging/src/c3_profile.rs",
+    "crates/packaging/src/c3_system_boot.rs",
+    "crates/packaging/src/c4_profile.rs",
+    "crates/packaging/src/credential_root.rs",
+    "crates/packaging/src/credential_root_tests.rs",
+    "crates/packaging/src/dependency_bindings.rs",
+    "crates/packaging/src/elf_page_template.rs",
+    "crates/packaging/src/entropy_root.rs",
+    "crates/packaging/src/external_views.rs",
+    "crates/packaging/src/identity_root.rs",
+    "crates/packaging/src/identity_root_tests.rs",
+    "crates/packaging/src/initial_capability_bindings.rs",
+    "crates/packaging/src/kernel_bootstrap.rs",
+    "crates/packaging/src/kernel_elf.rs",
+    "crates/packaging/src/lib.rs",
+    "crates/packaging/src/namespace_bindings.rs",
+    "crates/packaging/src/namespace_projection.rs",
+    "crates/packaging/src/native_capability_bindings.rs",
+    "crates/packaging/src/native_correspondence.rs",
+    "crates/packaging/src/native_deployment_bindings.rs",
+    "crates/packaging/src/native_load_plan.rs",
+    "crates/packaging/src/native_selection.rs",
+    "crates/packaging/src/native_selection_import.rs",
+    "crates/packaging/src/native_service_bindings.rs",
+    "crates/packaging/src/package_publication.rs",
+    "crates/packaging/src/package_root.rs",
+    "crates/packaging/src/package_root_tests.rs",
+    "crates/packaging/src/raw_image.rs",
+    "crates/packaging/src/raw_store_image.rs",
+    "crates/packaging/src/raw_store_mount.rs",
+    "crates/packaging/src/raw_store_seed.rs",
+    "crates/packaging/src/root_elf.rs",
+    "crates/packaging/src/state_bindings.rs",
+    "crates/packaging/src/system_root_package.rs",
+    "crates/packaging/tests/fixtures/native-content/answer.contract",
+    "crates/packaging/tests/fixtures/native-content/consumer.elf",
+    "crates/packaging/tests/fixtures/native-content/consumer.entry-contract",
+    "crates/packaging/tests/fixtures/native-content/consumer.manifest",
+    "crates/packaging/tests/fixtures/native-content/provider1.elf",
+    "crates/packaging/tests/fixtures/native-content/provider1.manifest",
+    "crates/packaging/tests/fixtures/native-provenance/builder.pub",
+    "crates/packaging/tests/fixtures/native-provenance/consumer.provenance",
+    "crates/packaging/tests/fixtures/native-provenance/provider1.provenance",
+    "crates/packaging/tests/fixtures/native-provenance/second-consumer.provenance",
+    "crates/packaging/tests/support/raw_store_mount.rs",
+    "crates/packaging/tests/support/raw_store_observe.rs",
+    "crates/packaging/tests/support/raw_store_write.rs",
+    "crates/runtime-native/src/bin/contract-probe.rs",
+    "crates/runtime-native/src/heap.rs",
+    "crates/runtime-native/src/heap/tests.rs",
+    "crates/runtime-native/src/lib.rs",
+    "crates/runtime-native/src/memory.rs",
+    "crates/runtime-native/src/memory/tests.rs",
+    "crates/runtime-native/src/trap.rs",
+    "crates/security/src/lib.rs",
+    "crates/shared/src/assembly_data_grant.rs",
+    "crates/shared/src/audit_record.rs",
+    "crates/shared/src/block_service.rs",
+    "crates/shared/src/boot_bundle.rs",
+    "crates/shared/src/boot_control.rs",
+    "crates/shared/src/boot_kernel.rs",
+    "crates/shared/src/boot_memory_import.rs",
+    "crates/shared/src/boot_policy.rs",
+    "crates/shared/src/boot_private_handoff.rs",
+    "crates/shared/src/boot_resident_gateway.rs",
+    "crates/shared/src/boot_root.rs",
+    "crates/shared/src/boot_slot.rs",
+    "crates/shared/src/bootstrap_catalog.rs",
+    "crates/shared/src/bootstrap_preparation.rs",
+    "crates/shared/src/build_provenance.rs",
+    "crates/shared/src/content_abi_contract.rs",
+    "crates/shared/src/credential_enrollment.rs",
+    "crates/shared/src/credential_record.rs",
+    "crates/shared/src/dependency_forest.rs",
+    "crates/shared/src/device_gateway.rs",
+    "crates/shared/src/entropy_source.rs",
+    "crates/shared/src/entry_contract.rs",
+    "crates/shared/src/environment_policy.rs",
+    "crates/shared/src/fault_ipc.rs",
+    "crates/shared/src/identity_creation.rs",
+    "crates/shared/src/identity_membership.rs",
+    "crates/shared/src/identity_service.rs",
+    "crates/shared/src/identity_user_record.rs",
+    "crates/shared/src/interface_contract.rs",
+    "crates/shared/src/interface_policy.rs",
+    "crates/shared/src/invocation_policy.rs",
+    "crates/shared/src/kernel_abi.rs",
+    "crates/shared/src/lib.rs",
+    "crates/shared/src/machine_generation.rs",
+    "crates/shared/src/memory_control_anonymous.rs",
+    "crates/shared/src/memory_security.rs",
+    "crates/shared/src/memory_service.rs",
+    "crates/shared/src/native_notes.rs",
+    "crates/shared/src/native_profile.rs",
+    "crates/shared/src/package_catalog_service.rs",
+    "crates/shared/src/package_manifest.rs",
+    "crates/shared/src/package_object_storage.rs",
+    "crates/shared/src/package_publication.rs",
+    "crates/shared/src/package_record.rs",
+    "crates/shared/src/package_requirements.rs",
+    "crates/shared/src/package_service_requirements.rs",
+    "crates/shared/src/platform_resource.rs",
+    "crates/shared/src/random_service.rs",
+    "crates/shared/src/raw_store.rs",
+    "crates/shared/src/raw_store_service.rs",
+    "crates/shared/src/resource_policy.rs",
+    "crates/shared/src/startup_abi.rs",
+    "crates/shared/src/state_schema.rs",
+    "crates/shared/src/system_boot.rs",
+    "crates/shared/src/workspace_memory_gateway.rs",
+    "crates/shared/tests/fixtures/interface-contract-v1.bin",
+    "crates/shared/tests/fixtures/package-content-requirements-v1.bin",
+    "crates/shared/tests/fixtures/package-manifest-v2.bin",
+    "crates/shared/tests/fixtures/package-service-requirements-v1.bin",
+    "crates/shared/tests/fixtures/state-schema-v1.bin",
+    "crates/sos-kernel/src/boot_generation.rs",
+    "crates/sos-kernel/src/boot_generation_ledger.rs",
+    "crates/sos-kernel/src/boot_import_window.rs",
+    "crates/sos-kernel/src/boot_layout.rs",
+    "crates/sos-kernel/src/boot_machine_facets.rs",
+    "crates/sos-kernel/src/boot_materializer.rs",
+    "crates/sos-kernel/src/boot_memory_handoff.rs",
+    "crates/sos-kernel/src/boot_private_handoff.rs",
+    "crates/sos-kernel/src/boot_resident_gateway.rs",
+    "crates/sos-kernel/src/boot_runtime.rs",
+    "crates/sos-kernel/src/boot_start.rs",
+    "crates/sos-kernel/src/buffer.rs",
+    "crates/sos-kernel/src/capability.rs",
+    "crates/sos-kernel/src/console.rs",
+    "crates/sos-kernel/src/csr.rs",
+    "crates/sos-kernel/src/device.rs",
+    "crates/sos-kernel/src/device_gateway.rs",
+    "crates/sos-kernel/src/endpoint.rs",
+    "crates/sos-kernel/src/entry.S",
+    "crates/sos-kernel/src/fault.rs",
+    "crates/sos-kernel/src/fault_anonymous_tests.rs",
+    "crates/sos-kernel/src/fault_ipc_tests.rs",
+    "crates/sos-kernel/src/formal_bootstrap.rs",
+    "crates/sos-kernel/src/formal_runtime.rs",
+    "crates/sos-kernel/src/formal_trap.S",
+    "crates/sos-kernel/src/invocation.rs",
+    "crates/sos-kernel/src/invocation_policy.rs",
+    "crates/sos-kernel/src/ipc.rs",
+    "crates/sos-kernel/src/ipc_core.rs",
+    "crates/sos-kernel/src/lib.rs",
+    "crates/sos-kernel/src/lifecycle.rs",
+    "crates/sos-kernel/src/lifecycle_anonymous.rs",
+    "crates/sos-kernel/src/lifecycle_anonymous_tests.rs",
+    "crates/sos-kernel/src/main.rs",
+    "crates/sos-kernel/src/memory_control.rs",
+    "crates/sos-kernel/src/memory_control_anonymous.rs",
+    "crates/sos-kernel/src/memory_control_anonymous_tests.rs",
+    "crates/sos-kernel/src/mmu.rs",
+    "crates/sos-kernel/src/objects.rs",
+    "crates/sos-kernel/src/p1.S",
+    "crates/sos-kernel/src/p2.S",
+    "crates/sos-kernel/src/proc.rs",
+    "crates/sos-kernel/src/production_runtime.rs",
+    "crates/sos-kernel/src/production_runtime_c4.rs",
+    "crates/sos-kernel/src/production_runtime_c4_tests.rs",
+    "crates/sos-kernel/src/reply.rs",
+    "crates/sos-kernel/src/trap.rs",
+    "crates/sos-kernel/src/uaccess.S",
+    "crates/sos-kernel/src/uaccess.rs",
+    "crates/sos-kernel/src/vm.rs",
+    "crates/sos-kernel/src/wait.rs",
+    "crates/sos-kernel/src/workspace_memory_gateway_tests.rs",
+    "crates/sos-services/src/lib.rs",
+    "crates/sos-services/src/wasm.rs",
+    "crates/system-services/src/assembler_catalog.rs",
+    "crates/system-services/src/assembler_catalog_tests.rs",
+    "crates/system-services/src/assembler_identity.rs",
+    "crates/system-services/src/assembler_identity_tests.rs",
+    "crates/system-services/src/assembler_preparation.rs",
+    "crates/system-services/src/assembler_preparation_tests.rs",
+    "crates/system-services/src/assembler_prepare.rs",
+    "crates/system-services/src/assembler_prepare_tests.rs",
+    "crates/system-services/src/assembler_raw.rs",
+    "crates/system-services/src/assembler_raw_tests.rs",
+    "crates/system-services/src/assembler_runtime.rs",
+    "crates/system-services/src/assembler_runtime_tests.rs",
+    "crates/system-services/src/bin/assembler.rs",
+    "crates/system-services/src/bin/audit.rs",
+    "crates/system-services/src/bin/block-driver.rs",
+    "crates/system-services/src/bin/credential.rs",
+    "crates/system-services/src/bin/entropy.rs",
+    "crates/system-services/src/bin/identity.rs",
+    "crates/system-services/src/bin/memory-manager.rs",
+    "crates/system-services/src/bin/package.rs",
+    "crates/system-services/src/bin/process-manager.rs",
+    "crates/system-services/src/bin/raw-store.rs",
+    "crates/system-services/src/bin/rng-driver.rs",
+    "crates/system-services/src/boot_invocation.rs",
+    "crates/system-services/src/bootstrap_heap.rs",
+    "crates/system-services/src/bootstrap_heap_tests.rs",
+    "crates/system-services/src/credential_recovery.rs",
+    "crates/system-services/src/credential_recovery_tests.rs",
+    "crates/system-services/src/credential_runtime.rs",
+    "crates/system-services/src/credential_runtime_tests.rs",
+    "crates/system-services/src/device_data.rs",
+    "crates/system-services/src/identity_raw.rs",
+    "crates/system-services/src/identity_raw_tests.rs",
+    "crates/system-services/src/identity_recovery.rs",
+    "crates/system-services/src/identity_runtime.rs",
+    "crates/system-services/src/identity_runtime_tests.rs",
+    "crates/system-services/src/lib.rs",
+    "crates/system-services/src/mm_core.rs",
+    "crates/system-services/src/mm_registry.rs",
+    "crates/system-services/src/mm_registry_anonymous.rs",
+    "crates/system-services/src/mm_registry_anonymous_tests.rs",
+    "crates/system-services/src/package_catalog.rs",
+    "crates/system-services/src/package_catalog_tests.rs",
+    "crates/system-services/src/package_raw.rs",
+    "crates/system-services/src/package_raw_durable_tests.rs",
+    "crates/system-services/src/package_raw_tests.rs",
+    "crates/system-services/src/package_recovery.rs",
+    "crates/system-services/src/package_recovery_tests.rs",
+    "crates/system-services/src/package_runtime.rs",
+    "crates/system-services/src/package_runtime_tests.rs",
+    "crates/virtio-blk/src/lib.rs",
+    "crates/virtio-block-core/src/lib.rs",
+    "crates/virtio-mmio-core/src/lib.rs",
+    "machines/qemu-virt-m1-c3.rs",
+    "machines/qemu-virt-m1-catalog.bin",
+    "machines/qemu-virt-m1-profile.rs"
+  ],
+  "unfrozen": [],
+  "scope": "Actual Cargo depfiles from the original formal gate before its profile stop; observer builder deletes its own depfiles. Registry/compiler/sysroot and generated external inputs are not a whole dependency closure claim."
+}

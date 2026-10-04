@@ -1,0 +1,14 @@
+{
+  "owned_cache": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261004/current-boot-revalidation/cargo",
+  "file_bytes_before_cleanup": 1793003996,
+  "exists_after": false,
+  "foreign_cache_removed": false,
+  "artifact_archive_read_verified_before_cleanup": true,
+  "observer_builder_cleaned_its_debug_normal_targets": true,
+  "firmware_already_existed_and_was_retained": true,
+  "source_after": {
+    "changed": [],
+    "added": [],
+    "head": "b4a43c0dce266157a5d133c36be88ce6248eaae7"
+  }
+}

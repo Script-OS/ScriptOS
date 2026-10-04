@@ -141,6 +141,8 @@ C4 审计修复子 change 已完成，保留现路径及证据引用；当前[�
 
 **独立审计（2026-10-04，assembler preparation）**：[15项报告](poc-to-target-cutover/reviews/20261004-assembler-prepare.md)核对当前Identity/catalog消费、domain-4恢复/持久化与unknown effect；39项原host测试、2条strict通过。BootstrapPreparationRecord当前C4出口声明过期，补入既有[phase同步项目](phase-current-evidence-reconciliation/proposal.md)，未直接改正文/实现。原preparation不能代签普通用户/app/deps激活。
 
+**当前启动链复验（2026-10-04）**：[逐项报告](poc-to-target-cutover/reviews/20261004-current-boot-revalidation.md)确认当前官方门在十一根profile精确比较处RC1；双次候选相同，五角色17个digest字段与checked source不一致。已立[整代工件同步项目](formal-profile-artifact-reconciliation/proposal.md)，PROPOSED未实施。3525次host测试执行通过（跨配置，7ignored）；未生成签名raw/运行QEMU，历史C4成功不代签当前工件或C5激活。
+
 ## 为什么 plan.md 是一个 umbrella change 而不是按 P0–P8 拆成九个
 
 - 「一次 runtime cutover」（D112）：C1–C6 的 M1 替代切片共享 C7 原子切换，阶段是构建/证据里程碑，**不是可独立部署的 runtime 版本**。P0–P8 还保存 M1 后任务，不能把全部长期功能误设为 C7 前置。

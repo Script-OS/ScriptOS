@@ -1,0 +1,105 @@
+{
+  "host_configured_runs": [
+    [
+      24,
+      0,
+      0,
+      0,
+      0
+    ],
+    [
+      9,
+      0,
+      0,
+      0,
+      0
+    ],
+    [
+      129,
+      0,
+      7,
+      0,
+      0
+    ],
+    [
+      15,
+      0,
+      0,
+      0,
+      0
+    ],
+    [
+      204,
+      0,
+      0,
+      0,
+      0
+    ],
+    [
+      6,
+      0,
+      0,
+      0,
+      0
+    ],
+    [
+      356,
+      0,
+      0,
+      0,
+      0
+    ],
+    [
+      1004,
+      0,
+      0,
+      0,
+      0
+    ],
+    [
+      14,
+      0,
+      0,
+      0,
+      0
+    ],
+    [
+      34,
+      0,
+      0,
+      0,
+      0
+    ],
+    [
+      268,
+      0,
+      0,
+      0,
+      0
+    ],
+    [
+      361,
+      0,
+      0,
+      0,
+      0
+    ],
+    [
+      1101,
+      0,
+      0,
+      0,
+      0
+    ]
+  ],
+  "passed_test_executions": 3525,
+  "ignored_test_executions": 7,
+  "unique_test_count_claimed": false,
+  "original_python_in_gate": [
+    3,
+    5
+  ],
+  "original_verdict_tests": 15,
+  "profile_candidate_generated_twice": true,
+  "guest_runs": 0
+}
