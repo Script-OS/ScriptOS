@@ -7,3 +7,9 @@
 - [x] 1.1 按D132–D139将本change语义与权威正文/ADR对齐，保留当前实现与目标的区别。
 - [x] 1.2 补齐4个实施切片的前置、模块范围、提交/失败/恢复合同和真实consumer，见implementation-plan。
 - [x] 1.3 固定正向/拒绝/故障/恢复的验收交接及非目标；数值wire分配与真实工件预算归首个适用实施切片，不冒充已验证。
+
+## 2. B1 分阶段签名画像
+
+- [x] 2.1 shared 层固定两 VM 的 Foundation/WorkspaceSeed 角色、StartAfter 最小依赖、稳定 kernel revision/root profile 批准及独立 M1 digest 域；host 正反测试见[部分证据](evidence/20261005-b1-shared-profile.md)。这仅是 authority-free 画像合同，不代表签名源或启动运行已迁移。
+- [ ] 2.2 machine manifest/packaging 生产真实 normal kernel、Foundation、seed 来源，绑定新代 header/digest 与九个受限 raw caller domain，拒绝旧统一 root 健康解释。
+- [ ] 2.3 HiveBase 与两个 kernel 消费分类、实际来源 lease、初始 grants/Ready/失败边界；完成 B1 T1 负向语料、每 VM owner 表和真实工件资源预检，再移交 B2/F1/A2。

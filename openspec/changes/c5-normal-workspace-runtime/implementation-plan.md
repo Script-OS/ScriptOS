@@ -1,6 +1,6 @@
 # Implementation Plan: 两VM与本机可信调用
 
-> 状态：DESIGN HANDOFF READY / runtime NOT IMPLEMENTED。本文件是umbrella plan的逐片展开，不是第二份进度账本。当前只交付架构和实施方案；实施时从这里领取一个前置已满足的切片，投影到当前tasks并在plan回填证据。
+> 状态：B1 shared 画像合同 PARTIAL / runtime NOT IMPLEMENTED。本文件是umbrella plan的逐片展开，不是第二份进度账本。B1 局部进展投影到tasks；生产签名源、kernel consumer及其余切片尚未完成。
 > 权威：[M1运行组成](../../../docs/architecture/lifecycle/m1-runtime-composition.md)、[D139](../../../docs/decisions/D139-m1-runtime-composition.md)。共同的规格产出、资源和验收规则见[实施总交接](../poc-to-target-cutover/m1-implementation-handoff.md)。下列语义名不是已分配opcode；标为“计划”的文件尚不存在。
 
 ## Scope and files
@@ -30,6 +30,8 @@
 | 拒绝/失败/恢复 | 拒绝普通包请求seed、错误阶段/依赖环/来源复用、域串用；同一header不可接受旧统一root健康语义与新分类两种解释。未知新资源不填旧C4数值。 |
 | 必须验收 | T1 parser/profile canonical与负向语料；输出每VM启动输入/内存owner/初始grant/退出表；以真实artifact预检总页/槽/栈，数值待B2/B4实测后freeze。 |
 | 交接给 | B2、F1、BP1/BP2、A2 raw授权 |
+
+当前仅交付[shared authority-free 画像合同](evidence/20261005-b1-shared-profile.md)：两VM固定 roster、现有root profile字段复用、Foundation/seed 分类、最小依赖及独立摘要。现有C4机器manifest仍签旧统一十一root；normal kernel/root/seed签名producer、物理source lease、九raw domain、SYSTEM普通服务issuer和启动consumer未接线。B1不算完成，不把shared摘要当成已签机器profile或原T1完整parser。
 
 ### B2 — 一次性物化与分阶段启动
 

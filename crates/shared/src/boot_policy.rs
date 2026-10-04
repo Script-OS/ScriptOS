@@ -33,6 +33,11 @@ pub const SV39_USER_HALF_START: u64 = 0;
 pub const SV39_USER_HALF_END: u64 = 1 << 38;
 pub const ROOT_LAYOUT_PAGE_BYTES: u64 = 4096;
 
+/// Domain for the M1 two-workspace policy preimage. A future signed machine header must bind
+/// this digest explicitly; the C4 root-set digest assigns no Foundation/seed health semantics.
+#[cfg(feature = "boot-handoff")]
+pub const M1_BOOT_TOPOLOGY_POLICY_DIGEST_DOMAIN: &[u8] = b"ScriptOS M1BootTopologyPolicy v1\0";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MachineEndpointPolicyProfile {
     pub operation_set_id: u64,
@@ -608,6 +613,189 @@ impl<'profile> BootServiceSetPolicyProfile<'profile> {
             for root in memory.roots {
                 hasher.update(&root.root_role_id.to_le_bytes());
                 hash_memory_limits(&mut hasher, root.limits);
+            }
+        }
+        *hasher.finalize().as_bytes()
+    }
+}
+
+/// Fixed M1 boot entries. The role is machine policy, not a role string supplied by a package.
+/// The first three entries of each workspace are the only Foundation health closure.
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum M1BootEntryRole {
+    ProcessManager = 1,
+    MemoryManager = 2,
+    Audit = 3,
+    Block = 4,
+    Rng = 5,
+    RawStore = 6,
+    Entropy = 7,
+    Package = 8,
+    Assembler = 9,
+}
+
+impl M1BootEntryRole {
+    pub const fn is_foundation(self) -> bool {
+        matches!(
+            self,
+            Self::ProcessManager | Self::MemoryManager | Self::Audit
+        )
+    }
+}
+
+/// One local kernel's stable machine approval. The exact signed bundle and kernel bootstrap
+/// binding digests are generation-local slot/source facts and must not enter this policy digest:
+/// a Candidate and LastGood share one machine-policy identity. The producer/consumer must check
+/// the approved revision against the actual authenticated plan and hold separate runtime leases.
+#[derive(Clone, Copy, Debug)]
+pub struct M1WorkspaceBootPolicyProfile<'profile> {
+    roots: BootServiceSetPolicyProfile<'profile>,
+    system: bool,
+    kernel_revision_digest: [u8; 32],
+}
+
+const M1_SYSTEM_BOOT_ROLES: [M1BootEntryRole; 9] = [
+    M1BootEntryRole::ProcessManager,
+    M1BootEntryRole::MemoryManager,
+    M1BootEntryRole::Audit,
+    M1BootEntryRole::Block,
+    M1BootEntryRole::Rng,
+    M1BootEntryRole::RawStore,
+    M1BootEntryRole::Entropy,
+    M1BootEntryRole::Package,
+    M1BootEntryRole::Assembler,
+];
+const M1_NORMAL_BOOT_ROLES: [M1BootEntryRole; 4] = [
+    M1BootEntryRole::ProcessManager,
+    M1BootEntryRole::MemoryManager,
+    M1BootEntryRole::Audit,
+    M1BootEntryRole::Assembler,
+];
+
+impl<'profile> M1WorkspaceBootPolicyProfile<'profile> {
+    /// `system` selects the only two M1 rosters; no ordinary package can add a seed entry.
+    pub fn new(
+        system: bool,
+        roots: BootServiceSetPolicyProfile<'profile>,
+        kernel_revision_digest: [u8; 32],
+    ) -> Option<Self> {
+        let expected: &[M1BootEntryRole] = if system {
+            &M1_SYSTEM_BOOT_ROLES
+        } else {
+            &M1_NORMAL_BOOT_ROLES
+        };
+        if roots.roots().len() != expected.len()
+            || roots.runtime_memory().is_none()
+            || digest_is_zero(&kernel_revision_digest)
+        {
+            return None;
+        }
+        for (index, root) in roots.roots().iter().enumerate() {
+            if root.pm_genesis != (index == 0)
+                || root.memory_handoff_recipient != (index == 1)
+                || (index >= 3 && root.direct_dependency_mask & (1 << 2) == 0)
+            {
+                return None;
+            }
+            let device_class = match (system, expected[index]) {
+                (true, M1BootEntryRole::Block) => Some(DeviceClass::Block),
+                (true, M1BootEntryRole::Rng) => Some(DeviceClass::Entropy),
+                _ => None,
+            };
+            if (!root.driver_dma_windows.is_empty() && device_class.is_none())
+                || root.initial_handles.iter().any(|handle| {
+                    matches!(
+                        handle.publication,
+                        MachineHandlePublicationProfile::Device(device)
+                            if Some(device.device_class) != device_class
+                    )
+                })
+            {
+                return None;
+            }
+        }
+        let entries = roots.roots();
+        if entries[1].direct_dependency_mask & 1 == 0
+            || entries[2].direct_dependency_mask & (1 << 1) == 0
+        {
+            return None;
+        }
+        if system
+            && (entries[5].direct_dependency_mask & (1 << 3) == 0
+                || entries[6].direct_dependency_mask & (1 << 4) == 0
+                || entries[7].direct_dependency_mask & (1 << 5) == 0
+                || entries[8].direct_dependency_mask & (1 << 5 | 1 << 7) != (1 << 5 | 1 << 7))
+        {
+            return None;
+        }
+        Some(Self {
+            roots,
+            system,
+            kernel_revision_digest,
+        })
+    }
+
+    pub const fn roots(self) -> BootServiceSetPolicyProfile<'profile> {
+        self.roots
+    }
+
+    pub const fn roles(self) -> &'static [M1BootEntryRole] {
+        if self.system {
+            &M1_SYSTEM_BOOT_ROLES
+        } else {
+            &M1_NORMAL_BOOT_ROLES
+        }
+    }
+
+    pub const fn kernel_revision_digest(self) -> [u8; 32] {
+        self.kernel_revision_digest
+    }
+}
+
+/// A distinct policy component for the two M1 local kernels. Existing C4 root sets are
+/// structurally rejected; the machine manifest must bind this digest under a new header/version.
+#[derive(Clone, Copy, Debug)]
+pub struct M1BootTopologyPolicyProfile<'profile> {
+    system: M1WorkspaceBootPolicyProfile<'profile>,
+    normal: M1WorkspaceBootPolicyProfile<'profile>,
+}
+
+impl<'profile> M1BootTopologyPolicyProfile<'profile> {
+    pub fn new(
+        system: M1WorkspaceBootPolicyProfile<'profile>,
+        normal: M1WorkspaceBootPolicyProfile<'profile>,
+    ) -> Option<Self> {
+        let system_id = system.roots().roots()[0];
+        let normal_id = normal.roots().roots()[0];
+        if !system.system
+            || normal.system
+            || system_id.system_workspace_id == normal_id.system_workspace_id
+        {
+            return None;
+        }
+        Some(Self { system, normal })
+    }
+
+    pub const fn system(self) -> M1WorkspaceBootPolicyProfile<'profile> {
+        self.system
+    }
+
+    pub const fn normal(self) -> M1WorkspaceBootPolicyProfile<'profile> {
+        self.normal
+    }
+
+    #[cfg(feature = "boot-handoff")]
+    pub fn policy_digest(self) -> [u8; 32] {
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(M1_BOOT_TOPOLOGY_POLICY_DIGEST_DOMAIN);
+        for (kind, workspace) in [(1u8, self.system), (2u8, self.normal)] {
+            hasher.update(&[kind]);
+            hasher.update(&workspace.kernel_revision_digest);
+            hasher.update(&workspace.roots.policy_digest());
+            hasher.update(&(workspace.roles().len() as u32).to_le_bytes());
+            for role in workspace.roles() {
+                hasher.update(&[*role as u8]);
             }
         }
         *hasher.finalize().as_bytes()
@@ -1325,6 +1513,107 @@ mod tests {
             assert_ne!(
                 profile.policy_digest(),
                 BootServiceSetPolicyProfile::new(&changed_roots)
+                    .unwrap()
+                    .policy_digest()
+            );
+        }
+    }
+
+    #[test]
+    fn m1_boot_topology_validates_stages_and_kernel_revisions() {
+        let system_roots = [
+            root(1, 0, true, false),
+            root(2, 1, false, true),
+            root(3, 1 << 1, false, false),
+            root(4, 1 << 2, false, false),
+            root(5, 1 << 2, false, false),
+            root(6, 1 << 2 | 1 << 3, false, false),
+            root(7, 1 << 2 | 1 << 4, false, false),
+            root(8, 1 << 2 | 1 << 5, false, false),
+            root(11, 1 << 2 | 1 << 5 | 1 << 7, false, false),
+        ];
+        let mut normal_roots = [
+            root(1, 0, true, false),
+            root(2, 1, false, true),
+            root(3, 1 << 1, false, false),
+            root(11, 1 << 2, false, false),
+        ];
+        for entry in &mut normal_roots {
+            entry.system_workspace_id = 2;
+        }
+        let system_memory_roots: [MachineBootRootMemoryPolicy; 9] =
+            core::array::from_fn(|index| MachineBootRootMemoryPolicy {
+                root_role_id: system_roots[index].root_role_id,
+                limits: MEMORY_LIMITS,
+            });
+        let normal_memory_roots: [MachineBootRootMemoryPolicy; 4] =
+            core::array::from_fn(|index| MachineBootRootMemoryPolicy {
+                root_role_id: normal_roots[index].root_role_id,
+                limits: MEMORY_LIMITS,
+            });
+        let system_memory = BootServiceSetMemoryPolicyProfile {
+            roots: &system_memory_roots,
+            ..MEMORY_POLICY
+        };
+        let normal_memory = BootServiceSetMemoryPolicyProfile {
+            roots: &normal_memory_roots,
+            ..MEMORY_POLICY
+        };
+        let system_set =
+            BootServiceSetPolicyProfile::new_with_runtime_memory(&system_roots, &system_memory)
+                .unwrap();
+        let normal_set =
+            BootServiceSetPolicyProfile::new_with_runtime_memory(&normal_roots, &normal_memory)
+                .unwrap();
+        let system = M1WorkspaceBootPolicyProfile::new(true, system_set, [0x11; 32]).unwrap();
+        let normal = M1WorkspaceBootPolicyProfile::new(false, normal_set, [0x21; 32]).unwrap();
+        let topology = M1BootTopologyPolicyProfile::new(system, normal).unwrap();
+        assert!(topology.system().roles()[..3]
+            .iter()
+            .all(|role| role.is_foundation()));
+        assert!(topology.normal().roles()[3..]
+            .iter()
+            .all(|role| !role.is_foundation()));
+        assert!(M1BootTopologyPolicyProfile::new(system, system).is_none());
+        assert!(M1WorkspaceBootPolicyProfile::new(false, system_set, [0x11; 32]).is_none());
+        assert!(M1WorkspaceBootPolicyProfile::new(true, system_set, [0; 32]).is_none());
+        let mut missing_audit_dependency = system_roots;
+        missing_audit_dependency[3].direct_dependency_mask = 0;
+        let incomplete = BootServiceSetPolicyProfile::new_with_runtime_memory(
+            &missing_audit_dependency,
+            &system_memory,
+        )
+        .unwrap();
+        assert!(M1WorkspaceBootPolicyProfile::new(true, incomplete, [0x11; 32]).is_none());
+
+        let normal_device_handles = [MachineInitialHandlePolicy {
+            publication: MachineHandlePublicationProfile::Device(MachineDevicePolicyProfile {
+                platform_resource_digest: [0xD3; 32],
+                device_class: DeviceClass::Uart,
+                isolation: DmaIsolation::NoIommuBounce,
+                grant_rights: crate::device_gateway::DEVICE_RIGHT_MAP_MMIO,
+                activation_policy_revision: 1,
+                normal_block_start_lba: 0,
+                logical_block_bytes: 0,
+            }),
+            ..HANDLES[0]
+        }];
+        let mut normal_with_device = normal_roots;
+        normal_with_device[3].initial_handles = &normal_device_handles;
+        let normal_device_set = BootServiceSetPolicyProfile::new_with_runtime_memory(
+            &normal_with_device,
+            &normal_memory,
+        )
+        .unwrap();
+        assert!(M1WorkspaceBootPolicyProfile::new(false, normal_device_set, [0x21; 32]).is_none());
+
+        #[cfg(feature = "boot-handoff")]
+        {
+            assert_ne!(topology.policy_digest(), [0; 32]);
+            let changed = M1WorkspaceBootPolicyProfile::new(false, normal_set, [0x23; 32]).unwrap();
+            assert_ne!(
+                topology.policy_digest(),
+                M1BootTopologyPolicyProfile::new(system, changed)
                     .unwrap()
                     .policy_digest()
             );
