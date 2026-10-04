@@ -10,7 +10,7 @@
 
 按 D125 已有生成与审阅流程，整代同步 checked profile；随后完成同一输入的正式 ABI/ELF/预算/debt、签名 raw 回读、新盘及同盘重启验收。保留 profile 精确比较和原 artifact verifier，不以手改散列、旧根混搭或自动接受未审阅候选消除失败。
 
-本项正在实施。当前候选已同步到 checked source，原逐字节比较通过；正式门继续被已独立记录的 architecture-debt 真余债 808/800、624/610 拒绝，尚未生成签名 raw 或完成 guest 验收。
+本项正在实施。`deefa672` 的 Native 执行契约变更后，整代候选再次生成并同步为 `e7f01ae5…`；原逐字节比较通过。正式门继续被已独立记录的 architecture-debt 真余债 808/800、624/610 拒绝，尚未生成签名 raw 或完成 guest 验收。
 
 ## Capabilities
 
