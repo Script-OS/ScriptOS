@@ -20585,12 +20585,10 @@ mod tests {
             lifecycle.handles(mm_process).unwrap().occupied(),
             occupied_before_second
         );
-        assert!(
-            objects
-                .bulk_buffer_for_request(generation, owner_process, 2)
-                .unwrap()
-                .is_none()
-        );
+        assert!(objects
+            .bulk_buffer_for_request(generation, owner_process, 2)
+            .unwrap()
+            .is_none());
         assert_eq!(
             fault.published_view_observation(
                 provider_space,
@@ -20618,7 +20616,10 @@ mod tests {
             invoke(second_descriptor),
             Deadline::new(1_068, 9),
         );
-        assert_eq!(second_after_terminal.words[0], KernelStatus::StalePermit as u64);
+        assert_eq!(
+            second_after_terminal.words[0],
+            KernelStatus::StalePermit as u64
+        );
 
         // Both the source descriptor and the original Buffer can be closed; neither closure
         // erases the generation-local profile consumption fact.
@@ -20627,12 +20628,10 @@ mod tests {
             .unwrap()
             .close(provider_buffer_handle, &mut objects)
             .unwrap();
-        assert!(
-            objects
-                .bulk_buffer_for_request(generation, owner_process, 1)
-                .unwrap()
-                .is_none()
-        );
+        assert!(objects
+            .bulk_buffer_for_request(generation, owner_process, 1)
+            .unwrap()
+            .is_none());
         let original_object = objects.mint_buffer(&encode(request)).unwrap();
         let original_revocation = objects.current_revocation(original_object).unwrap();
         let original_descriptor = lifecycle
@@ -20658,12 +20657,10 @@ mod tests {
             Deadline::new(1_070, 9),
         );
         assert_eq!(retry_after_close.words[0], KernelStatus::StalePermit as u64);
-        assert!(
-            objects
-                .bulk_buffer_for_request(generation, owner_process, 1)
-                .unwrap()
-                .is_none()
-        );
+        assert!(objects
+            .bulk_buffer_for_request(generation, owner_process, 1)
+            .unwrap()
+            .is_none());
         lifecycle
             .live_handles(mm_process)
             .unwrap()
