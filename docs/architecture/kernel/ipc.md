@@ -153,20 +153,19 @@ Close 只完成 local 摘除，所以即使 provider/object 已经死亡、撤�
 Invocation、Borrowed mapping、one-shot permit 等 kernel object 必须有本地、不可
 失败的 release hook；hook 负责减少 exact object generation 的引用、解除临时映射
 或把遗留状态并入 D90 attachment snapshot，随后 provider 业务清理才可以异步。
-第一切片已经固定 hook 契约；随后新增的不可变控制 `BufferArena` 已真实实现 exact
-object generation、引用计数、revocation 和有界读取，但尚未接入 production object
-authority、析构 receipt 或 D90 attachment snapshot。旧 create 又只产生空表，因此
-当前退出路径要求 table 完全 quiescent：Occupied、Escrowed、Reserved 任一存在都
-fail-fast，防止后续开发者把没有 object gate 的旧 finalization 当成完整析构。
-`sos-kernel::objects::ObjectAuthority` 已作为 IPC 外部的 Buffer 半区
-composite：mint 控制 Buffer、Live `install_live` 转移进 HandleTable、D90
-`close_all` 经同一 `ObjectAccess` 释放引用。Endpoint/Invocation/Reply 仍由
-`IpcObjectRouter`/`IpcAuthority` 路由，File/device 在本层 `WrongHandleType`。
+第一机制切片固定了 hook 契约；当时的 `BufferArena` 尚未接入正式对象输入，旧
+create 只产生空表，退出时因缺少 object gate 而要求 table 完全 quiescent。
+当前受限 formal 路径已由 `sos-kernel::objects::ObjectAuthority` 组合 Buffer/Device
+对象引用和 IPC 的 `IpcObjectRouter`/`IpcAuthority`；Live `install_live` 把 exact
+object generation 转入 HandleTable，D90 `close_all` 经同一 `ObjectAccess` 释放引用。
+Escrowed/Reserved 仍须先由 exact operation 收口，不能靠退出时猜测归属。File/VFS
+尚未进入该正式对象路由，完整 D70 Grant 与普通用户/DataGrant 仍按后置门验收。
 provider 进程的 Endpoint 析构 receipt 是 D90 的 opaque `IpcReclaimReceipt`：只有完整
 `IpcAuthority::provider_died` 能在关闭 owned endpoint、终结 in-flight invocation 并释放
 request scope 后铸造；lifecycle 只接受其中绑定的 exact provider Process generation，PM
-不能用枚举值或布尔位代签。finalize 的 `close_all` 只释放仍在 table 中的 local handle 引用。生产
-`create_process` 仍不铸造这些 handle。
+不能用枚举值或布尔位代签。finalize 的 `close_all` 只释放仍在 table 中的 local handle 引用。
+旧 `create_process` 仍只创建空表；受限 formal StartCommit 则发布已封装的
+InitialHandleTable，不靠 PID、镜像位置或服务角色补铸 handle。
 `close_all` 先拒绝未收口 escrow，再以同一 handle/lifecycle gate 完成“摘
 local entry + release exact object reference”，最后才允许地址空间 finalization。
 
@@ -407,9 +406,10 @@ GrantRestriction；失败结果的 `a1..a3` 全为 0。Close 不读取 buffer、
 revocation 或 provider 状态，直接走 local release hook。非 meta operation 当前明确
 返回 UnsupportedOperation，绝不回落到旧消息入口。不可变控制 Buffer arena 已经由
 真实 dispatcher test 使用；0/1/2 formal dispatcher 也已按 ProcessAbi 接入
-production trap。但 D114/C3 尚不能铸造完整 ScriptOsNative 进程，production
-object authority 也没有实体对象输入，因此不能
-宣称 Native ABI 已在 VU runtime 激活。
+production trap。早期 D114/C3 阶段尚无完整 ScriptOsNative 进程与正式对象输入，
+那是机制切片当时的限制。当前受限 BootRoot formal StartCommit、Native VU trap 与
+生产 composite object authority 已接通；generic helper 的非 meta
+`UnsupportedOperation` 不代表正式 typed IPC 路径缺失，也不代签普通用户应用验收。
 
 普通 invocation descriptor 的第一段真实读取边界也已经落下。
 `read_invocation_descriptor` 先从当前 Process HandleTable 解析具有有效 Read grant 的
@@ -454,22 +454,23 @@ grant，也不能刷新或延长它。Close仍是无deadline的local observation
 现有formal provenance重验与Unhealthy限制不因观察期限分层而放宽。Send不产生观察handle，digest
 以operation deadline作为确定的observation deadline编码值。
 
-这证明 host-testable composite path 已经能够传 request attachment，并以 result
-Move/Delegate/DelegateExact + one-shot TakeResult 完成反向所有权交付；它还不是 VU production
-IPC。Process-local table、Live SealedCaller、formal trap 和 D90 lifecycle 已经存在；
-未闭合的是 Endpoint/Invocation/Reply 的 production composite arena、由
-BootGeneration/assembler 提供的 immutable operation-policy registry、provider-death
-IPC receipt 与完整 delegation/audit/resource-charge provenance。
+这组机制测试证明 request attachment 与 result Move/Delegate/DelegateExact 可经
+one-shot TakeResult 反向交付。当前受限 BootRoot VU formal 路径已组合
+Endpoint/Invocation/Reply arenas，并在 Active BootGeneration 的当前代政策下
+校验操作；provider death 由 IPC authority 收口后铸造 exact
+`IpcReclaimReceipt`，供原 D90 lifecycle 路由消费。host 机制测试与既有 C4 guest
+验收各有证据边界，不能据此宣称完整 delegation/audit/resource-charge provenance、
+普通用户/DataGrant 或 C5/M1 已验收。
 
 当前内核是单 hart，trap 临界区已经提供上述 gate 的独占性；这不是 SMP 语义的
 替代。T5 必须让 close/invoke/move/revoke/D90 freeze 在同一个 per-Process
 authority/lifecycle gate 上竞争，并证明 publish 线性化，禁止另做一套“多核快
 路径”。同理，现有旧进程创建接口没有 StartCommit、可信 ExecutionContext 或
 InitialHandleTable，因此只创建空表，不按 PID、镜像位置或 well-known 服务角色
-偷偷补 capability。正式可用仍取决于 StartCommit 原子绑定
+偷偷补 capability。受限 formal StartCommit 已原子绑定其封闭 roots 的
 `(UserId, WorkspaceId, PackageInstanceId, ProcessId)`、当前 HandleTable provenance 和
-initial handles，以及 formal `cap_invoke` 对 production trap、production composite object
-authority 和首个 typed object operation 的接入。
+initial handles，formal `cap_invoke` 已接入 production trap、composite object
+authority 与 typed operation；普通用户及完整 D70 的正式可用仍按各自后置门验收。
 
 ##### IPC-1 当前 Endpoint 切片：publication 引用、epoch 与 bounded FIFO
 

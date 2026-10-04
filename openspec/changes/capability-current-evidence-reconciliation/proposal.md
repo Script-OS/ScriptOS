@@ -12,7 +12,7 @@
 
 立项限定文档修正：为 AUTH-1、meta dispatcher 与 §2.16.3 composite IPC 的第一机制切片限制标明历史范围，并引用当前受限正式对象/释放路由和 C4 验收。明确“generic meta helper 只处理 meta operation”“legacy create 的空表”“generic Blocking helper 的 host 机制”和“受限 formal runtime 已运行”分别是哪一条路径，保留当前真正未完成的门。
 
-当前仅交付提案与审计；权威正文和实现未修改。此项不重开 C4、不开 C5 apply，不修改授权、deadline、委托或 revocation 语义。
+已按审计完成权威正文的当前证据同步；实现、授权、deadline、委托与 revocation 语义未修改。此项不重开 C4，也不开 C5 apply。实施核对见[当前证据](evidence/20261005-current-evidence.md)。
 
 ## Capabilities
 
@@ -20,4 +20,4 @@
 
 ## Impact
 
-拟修改 `docs/architecture/kernel/ipc.md` AUTH-1 的 object/production/退出状态段、generic meta dispatcher 的证据段，以及 §2.16.3 机制切片结尾的 composite/registry/receipt 与正式接入状态。实施计划中已经明确带日期的历史 checkpoint 保留，AUTH-1/IPC-1 长期状态不凭 host test 数量勾选。证据见[授权链审计](../poc-to-target-cutover/reviews/20261003-capability-authority.md)与[IPC 生命周期审计](../poc-to-target-cutover/reviews/20261003-ipc-lifecycle.md)。Wait/Native 其它已立项文档问题仍由原 change 持有。
+已修改 `docs/architecture/kernel/ipc.md` AUTH-1 的 object/production/退出状态段、generic meta dispatcher 的证据段，以及 §2.16.3 机制切片结尾的 composite/registry/receipt 与正式接入状态。带日期的历史 checkpoint 保留，AUTH-1/IPC-1 长期状态不凭 host test 数量勾选。证据见[授权链审计](../poc-to-target-cutover/reviews/20261003-capability-authority.md)与[IPC 生命周期审计](../poc-to-target-cutover/reviews/20261003-ipc-lifecycle.md)。Wait/Native 其它已立项文档问题仍由原 change 持有。
