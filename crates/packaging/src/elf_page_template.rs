@@ -104,13 +104,23 @@ pub(crate) enum ElfPageTemplateError {
     InvalidSegment,
     SegmentOverlap,
     InvalidEntry,
+    MappingLimitExceeded,
+    ResourceLimitExceeded,
     SizeOverflow,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PageTemplateBudget {
+    pub final_mapping_limit: usize,
+    pub additional_mapping_count: usize,
+    pub additional_source_bytes: u64,
 }
 
 pub(crate) fn build_rv64_pic_page_template(
     elf: &[u8],
     required_absolute_symbols: &[&[u8]],
     relocation_policy: ElfRelocationPolicy,
+    budget: PageTemplateBudget,
 ) -> Result<ElfPageTemplate, ElfPageTemplateError> {
     let file = object::File::parse(elf).map_err(|_| ElfPageTemplateError::MalformedElf)?;
     if file.format() != BinaryFormat::Elf || !file.is_little_endian() || !file.is_64() {
@@ -160,14 +170,104 @@ pub(crate) fn build_rv64_pic_page_template(
         .iter()
         .map(|name| unique_absolute_symbol(&file, name))
         .collect();
+    let (mappings, entry_mapping_index, source_bytes, image_capacity_bytes) =
+        preflight_load_mappings(&file, budget)?;
+    let image_capacity =
+        usize::try_from(image_capacity_bytes).map_err(|_| ElfPageTemplateError::SizeOverflow)?;
     let mut image = Vec::new();
+    image
+        .try_reserve_exact(image_capacity)
+        .map_err(|_| ElfPageTemplateError::SizeOverflow)?;
+    for (segment, mapping) in file.segments().zip(&mappings) {
+        if mapping.source_bytes == 0 {
+            continue;
+        }
+        let data = segment
+            .data()
+            .map_err(|_| ElfPageTemplateError::MalformedElf)?;
+        let source_start = usize::try_from(mapping.source_offset)
+            .map_err(|_| ElfPageTemplateError::SizeOverflow)?;
+        let source_end = source_start
+            .checked_add(
+                usize::try_from(mapping.source_bytes)
+                    .map_err(|_| ElfPageTemplateError::SizeOverflow)?,
+            )
+            .ok_or(ElfPageTemplateError::SizeOverflow)?;
+        if source_start != image.len() || data.len() as u64 > mapping.memory_bytes {
+            return Err(ElfPageTemplateError::InvalidSegment);
+        }
+        image.resize(source_end, 0);
+        let in_page = usize::try_from(
+            segment
+                .address()
+                .checked_sub(mapping.relative_offset)
+                .ok_or(ElfPageTemplateError::SizeOverflow)?,
+        )
+        .map_err(|_| ElfPageTemplateError::SizeOverflow)?;
+        let copy_end = in_page
+            .checked_add(data.len())
+            .ok_or(ElfPageTemplateError::SizeOverflow)?;
+        if copy_end
+            > usize::try_from(mapping.memory_bytes)
+                .map_err(|_| ElfPageTemplateError::SizeOverflow)?
+        {
+            return Err(ElfPageTemplateError::InvalidSegment);
+        }
+        let copy_start = source_start
+            .checked_add(in_page)
+            .ok_or(ElfPageTemplateError::SizeOverflow)?;
+        let copy_end = source_start
+            .checked_add(copy_end)
+            .ok_or(ElfPageTemplateError::SizeOverflow)?;
+        image[copy_start..copy_end].copy_from_slice(data);
+    }
+
+    let entry = file.entry();
+    let entry_offset = entry
+        .checked_sub(mappings[entry_mapping_index].relative_offset)
+        .ok_or(ElfPageTemplateError::InvalidEntry)?;
+    if image.is_empty()
+        || image.len() as u64 != source_bytes
+        || image.len() as u64 % PAGE_BYTES != 0
+    {
+        return Err(ElfPageTemplateError::InvalidSegment);
+    }
+    Ok(ElfPageTemplate {
+        image,
+        mappings,
+        entry_mapping_index,
+        entry_offset,
+        required_absolute_symbols,
+        has_non_executable_stack_declaration: program_headers.has_non_executable_stack_declaration,
+    })
+}
+
+fn preflight_load_mappings(
+    file: &object::File<'_>,
+    budget: PageTemplateBudget,
+) -> Result<(Vec<ElfLoadMapping>, usize, u64, u64), ElfPageTemplateError> {
+    let load_mapping_limit = budget
+        .final_mapping_limit
+        .checked_sub(budget.additional_mapping_count)
+        .ok_or(ElfPageTemplateError::MappingLimitExceeded)?;
+    let max_source_bytes = shared::boot_bundle::MAX_BOOT_BUNDLE_BYTES as u64;
+    let mut total_source_bytes = budget.additional_source_bytes;
+    if total_source_bytes > max_source_bytes {
+        return Err(ElfPageTemplateError::ResourceLimitExceeded);
+    }
     let mut mappings = Vec::new();
+    mappings
+        .try_reserve_exact(load_mapping_limit)
+        .map_err(|_| ElfPageTemplateError::SizeOverflow)?;
     let mut previous_end = 0u64;
     let mut saw_first = false;
     let mut entry_mapping_index = None;
     let entry = file.entry();
 
     for segment in file.segments() {
+        if mappings.len() >= load_mapping_limit {
+            return Err(ElfPageTemplateError::MappingLimitExceeded);
+        }
         let SegmentFlags::Elf { p_flags } = segment.flags() else {
             return Err(ElfPageTemplateError::InvalidSegment);
         };
@@ -208,6 +308,10 @@ pub(crate) fn build_rv64_pic_page_template(
         let memory_bytes = mapping_end
             .checked_sub(mapping_start)
             .ok_or(ElfPageTemplateError::SizeOverflow)?;
+        if memory_bytes > max_source_bytes {
+            return Err(ElfPageTemplateError::ResourceLimitExceeded);
+        }
+        usize::try_from(memory_bytes).map_err(|_| ElfPageTemplateError::SizeOverflow)?;
         let write = p_flags & PF_W != 0;
         let execute = p_flags & PF_X != 0;
         let data = segment
@@ -216,29 +320,34 @@ pub(crate) fn build_rv64_pic_page_template(
         if data.len() as u64 != file_bytes {
             return Err(ElfPageTemplateError::MalformedElf);
         }
-
-        let (source_offset, source_bytes) = if data.is_empty() {
-            if !write {
-                return Err(ElfPageTemplateError::InvalidSegment);
-            }
-            (0, 0)
+        let in_page = segment
+            .address()
+            .checked_sub(mapping_start)
+            .ok_or(ElfPageTemplateError::SizeOverflow)?;
+        let data_bytes =
+            u64::try_from(data.len()).map_err(|_| ElfPageTemplateError::SizeOverflow)?;
+        if in_page
+            .checked_add(data_bytes)
+            .is_none_or(|copy_end| copy_end > memory_bytes)
+        {
+            return Err(ElfPageTemplateError::InvalidSegment);
+        }
+        if data.is_empty() && !write {
+            return Err(ElfPageTemplateError::InvalidSegment);
+        }
+        let source_offset = if data.is_empty() {
+            0
         } else {
-            let source_offset =
-                u64::try_from(image.len()).map_err(|_| ElfPageTemplateError::SizeOverflow)?;
-            let memory_len =
-                usize::try_from(memory_bytes).map_err(|_| ElfPageTemplateError::SizeOverflow)?;
-            let mut page_template = vec![0u8; memory_len];
-            let in_page = usize::try_from(segment.address() - mapping_start)
-                .map_err(|_| ElfPageTemplateError::SizeOverflow)?;
-            let copy_end = in_page
-                .checked_add(data.len())
+            let offset = total_source_bytes
+                .checked_sub(budget.additional_source_bytes)
                 .ok_or(ElfPageTemplateError::SizeOverflow)?;
-            if copy_end > page_template.len() {
-                return Err(ElfPageTemplateError::InvalidSegment);
+            total_source_bytes = total_source_bytes
+                .checked_add(memory_bytes)
+                .ok_or(ElfPageTemplateError::SizeOverflow)?;
+            if total_source_bytes > max_source_bytes {
+                return Err(ElfPageTemplateError::ResourceLimitExceeded);
             }
-            page_template[in_page..copy_end].copy_from_slice(data);
-            image.extend_from_slice(&page_template);
-            (source_offset, memory_bytes)
+            offset
         };
 
         let mapping_index = mappings.len();
@@ -257,25 +366,21 @@ pub(crate) fn build_rv64_pic_page_template(
             memory_bytes,
             alignment: segment.align(),
             source_offset,
-            source_bytes,
+            source_bytes: if data.is_empty() { 0 } else { memory_bytes },
         });
     }
 
     let entry_mapping_index = entry_mapping_index.ok_or(ElfPageTemplateError::InvalidEntry)?;
-    let entry_offset = entry
-        .checked_sub(mappings[entry_mapping_index].relative_offset)
-        .ok_or(ElfPageTemplateError::InvalidEntry)?;
-    if image.is_empty() || image.len() as u64 % PAGE_BYTES != 0 {
-        return Err(ElfPageTemplateError::InvalidSegment);
-    }
-    Ok(ElfPageTemplate {
-        image,
+    let image_capacity_bytes = total_source_bytes;
+    let source_bytes = total_source_bytes
+        .checked_sub(budget.additional_source_bytes)
+        .ok_or(ElfPageTemplateError::SizeOverflow)?;
+    Ok((
         mappings,
         entry_mapping_index,
-        entry_offset,
-        required_absolute_symbols,
-        has_non_executable_stack_declaration: program_headers.has_non_executable_stack_declaration,
-    })
+        source_bytes,
+        image_capacity_bytes,
+    ))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1510,6 +1615,48 @@ const fn align_up(value: u64, alignment: u64) -> Option<u64> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::cell::Cell;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct TrackingAllocator;
+
+    std::thread_local! {
+        static TRACK_ALLOCATIONS: Cell<bool> = const { Cell::new(false) };
+    }
+    static LARGEST_ALLOCATION: AtomicUsize = AtomicUsize::new(0);
+    const TEST_ALLOCATION_CEILING: usize = 1024 * 1024;
+
+    #[global_allocator]
+    static TEST_ALLOCATOR: TrackingAllocator = TrackingAllocator;
+
+    unsafe impl GlobalAlloc for TrackingAllocator {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            if record_allocation(layout.size()) {
+                return std::ptr::null_mut();
+            }
+            unsafe { System.alloc(layout) }
+        }
+
+        unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
+            unsafe { System.dealloc(pointer, layout) }
+        }
+
+        unsafe fn realloc(&self, pointer: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+            if record_allocation(new_size) {
+                return std::ptr::null_mut();
+            }
+            unsafe { System.realloc(pointer, layout, new_size) }
+        }
+    }
+
+    fn record_allocation(bytes: usize) -> bool {
+        if TRACK_ALLOCATIONS.with(Cell::get) {
+            LARGEST_ALLOCATION.fetch_max(bytes, Ordering::Relaxed);
+            return bytes > TEST_ALLOCATION_CEILING;
+        }
+        false
+    }
 
     const ELF_HEADER_BYTES: usize = 64;
     const PROGRAM_HEADER_BYTES: usize = 56;
@@ -1848,6 +1995,11 @@ pub(crate) mod tests {
             elf,
             &[b"SOS_BOOTSTRAP_MIN_STACK_BYTES"],
             ElfRelocationPolicy::FormalKernelSelfRelative,
+            PageTemplateBudget {
+                final_mapping_limit: 12,
+                additional_mapping_count: 2,
+                additional_source_bytes: 0,
+            },
         )
     }
 
@@ -1964,6 +2116,96 @@ pub(crate) mod tests {
         let template = strict_template(&formal_fixture()).unwrap();
         assert_eq!(template.entry_offset, 0);
         assert!(!template.image.is_empty());
+    }
+
+    #[test]
+    fn preflight_rejects_large_segments_and_excess_loads_before_large_allocation() {
+        let mut oversized = formal_fixture();
+        put_u64(
+            &mut oversized,
+            ELF_HEADER_BYTES + 40,
+            shared::boot_bundle::MAX_BOOT_BUNDLE_BYTES as u64 + PAGE_BYTES,
+        );
+        put_u64(
+            &mut oversized,
+            0x9000 + 72 + 24 + 16,
+            shared::boot_bundle::MAX_BOOT_BUNDLE_BYTES as u64 + PAGE_BYTES,
+        );
+        let parsed = object::File::parse(oversized.as_slice()).unwrap();
+        LARGEST_ALLOCATION.store(0, Ordering::Relaxed);
+        TRACK_ALLOCATIONS.with(|tracked| tracked.set(true));
+        let oversized_result = preflight_load_mappings(
+            &parsed,
+            PageTemplateBudget {
+                final_mapping_limit: 8,
+                additional_mapping_count: 2,
+                additional_source_bytes: PAGE_BYTES,
+            },
+        );
+        TRACK_ALLOCATIONS.with(|tracked| tracked.set(false));
+        assert_eq!(
+            oversized_result,
+            Err(ElfPageTemplateError::ResourceLimitExceeded)
+        );
+        assert!(
+            LARGEST_ALLOCATION.load(Ordering::Relaxed) <= TEST_ALLOCATION_CEILING,
+            "oversized segment triggered a large allocation"
+        );
+
+        let mut root_startup_overflow = formal_fixture();
+        put_u64(
+            &mut root_startup_overflow,
+            ELF_HEADER_BYTES + 40,
+            shared::boot_bundle::MAX_BOOT_BUNDLE_BYTES as u64,
+        );
+        put_u64(
+            &mut root_startup_overflow,
+            0x9000 + 72 + 24 + 16,
+            shared::boot_bundle::MAX_BOOT_BUNDLE_BYTES as u64,
+        );
+        let parsed = object::File::parse(root_startup_overflow.as_slice()).unwrap();
+        LARGEST_ALLOCATION.store(0, Ordering::Relaxed);
+        TRACK_ALLOCATIONS.with(|tracked| tracked.set(true));
+        let root_source_result = preflight_load_mappings(
+            &parsed,
+            PageTemplateBudget {
+                final_mapping_limit: 8,
+                additional_mapping_count: 2,
+                additional_source_bytes: PAGE_BYTES,
+            },
+        );
+        TRACK_ALLOCATIONS.with(|tracked| tracked.set(false));
+        assert_eq!(
+            root_source_result,
+            Err(ElfPageTemplateError::ResourceLimitExceeded)
+        );
+        assert!(
+            LARGEST_ALLOCATION.load(Ordering::Relaxed) <= TEST_ALLOCATION_CEILING,
+            "startup-inclusive source overflow triggered a large allocation"
+        );
+
+        let too_many = formal_fixture();
+        LARGEST_ALLOCATION.store(0, Ordering::Relaxed);
+        TRACK_ALLOCATIONS.with(|tracked| tracked.set(true));
+        let count_result = build_rv64_pic_page_template(
+            &too_many,
+            &[b"SOS_BOOTSTRAP_MIN_STACK_BYTES"],
+            ElfRelocationPolicy::FormalKernelSelfRelative,
+            PageTemplateBudget {
+                final_mapping_limit: 3,
+                additional_mapping_count: 2,
+                additional_source_bytes: PAGE_BYTES,
+            },
+        );
+        TRACK_ALLOCATIONS.with(|tracked| tracked.set(false));
+        assert_eq!(
+            count_result,
+            Err(ElfPageTemplateError::MappingLimitExceeded)
+        );
+        assert!(
+            LARGEST_ALLOCATION.load(Ordering::Relaxed) <= TEST_ALLOCATION_CEILING,
+            "excess load count triggered a large allocation"
+        );
     }
 
     #[test]

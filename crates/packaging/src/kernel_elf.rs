@@ -5,13 +5,18 @@
 //! normalizes every load segment to complete 4KiB pages, and emits the canonical
 //! `KernelBootstrapPlan + KernelImageBytes` pair. HiveBase and SoS never parse ELF at boot.
 
-use shared::boot_kernel::{
-    KernelBootstrapMappingKind, KernelBootstrapPlanView, KERNEL_BOOTSTRAP_MAX_MAPPINGS,
-    KERNEL_PAGE_BYTES,
+use shared::{
+    boot_bundle::MAX_BOOT_BUNDLE_BYTES,
+    boot_kernel::{
+        KernelBootstrapMappingKind, KernelBootstrapPlanView, KERNEL_BOOTSTRAP_MAX_MAPPINGS,
+        KERNEL_PAGE_BYTES,
+    },
 };
 
 use crate::{
-    elf_page_template::{build_rv64_pic_page_template, ElfPageTemplateError, ElfRelocationPolicy},
+    elf_page_template::{
+        build_rv64_pic_page_template, ElfPageTemplateError, ElfRelocationPolicy, PageTemplateBudget,
+    },
     kernel_bootstrap::{
         encode_kernel_bootstrap_plan, KernelBootstrapMappingSpec, KernelBootstrapPlanEncodeError,
         KernelBootstrapPlanSpec,
@@ -79,6 +84,8 @@ impl From<ElfPageTemplateError> for KernelElfBuildError {
             ElfPageTemplateError::InvalidSegment => Self::InvalidSegment,
             ElfPageTemplateError::SegmentOverlap => Self::SegmentOverlap,
             ElfPageTemplateError::InvalidEntry => Self::InvalidEntry,
+            ElfPageTemplateError::MappingLimitExceeded
+            | ElfPageTemplateError::ResourceLimitExceeded => Self::InvalidPolicy,
             ElfPageTemplateError::SizeOverflow => Self::SizeOverflow,
         }
     }
@@ -101,8 +108,10 @@ pub fn build_kernel_elf_artifact(
 ) -> Result<KernelElfArtifact, KernelElfBuildError> {
     if policy.stack_bytes < KERNEL_PAGE_BYTES
         || policy.stack_bytes % KERNEL_PAGE_BYTES != 0
+        || policy.stack_bytes > MAX_BOOT_BUNDLE_BYTES as u64
         || policy.page_table_bytes < KERNEL_PAGE_BYTES
         || policy.page_table_bytes % KERNEL_PAGE_BYTES != 0
+        || policy.page_table_bytes > MAX_BOOT_BUNDLE_BYTES as u64
     {
         return Err(KernelElfBuildError::InvalidPolicy);
     }
@@ -111,6 +120,11 @@ pub fn build_kernel_elf_artifact(
         elf,
         &[MIN_STACK_SYMBOL],
         ElfRelocationPolicy::FormalKernelSelfRelative,
+        PageTemplateBudget {
+            final_mapping_limit: KERNEL_BOOTSTRAP_MAX_MAPPINGS as usize,
+            additional_mapping_count: 2,
+            additional_source_bytes: 0,
+        },
     )?;
     let required_stack_bytes = template.required_absolute_symbols[0]
         .ok_or(KernelElfBuildError::InvalidStackRequirement)?;

@@ -5,6 +5,7 @@
 //! `RootImagePlan + RootImageBytes` pair consumed by the signed boot bundle. SoS never parses ELF.
 
 use shared::{
+    boot_bundle::MAX_BOOT_BUNDLE_BYTES,
     boot_root::{
         RootImageMappingKind, RootImagePlanView, MAX_ROOT_IMAGE_MAPPINGS, NO_MAPPING_INDEX,
         ROOT_LOADER_POLICY_REVISION, ROOT_PAGE_BYTES, ROOT_STARTUP_ABI_REVISION,
@@ -21,7 +22,9 @@ use crate::{
         encode_no_environment_startup_data, encode_root_image_plan, BootRootEncodeError,
         RootImageMappingSpec, RootImagePlanSpec,
     },
-    elf_page_template::{build_rv64_pic_page_template, ElfPageTemplateError, ElfRelocationPolicy},
+    elf_page_template::{
+        build_rv64_pic_page_template, ElfPageTemplateError, ElfRelocationPolicy, PageTemplateBudget,
+    },
 };
 
 const DRIVER_DMA_START_SYMBOL: &[u8] = b"__scriptos_driver_dma_start";
@@ -136,6 +139,8 @@ impl From<ElfPageTemplateError> for RootElfBuildError {
             ElfPageTemplateError::InvalidSegment => Self::InvalidSegment,
             ElfPageTemplateError::SegmentOverlap => Self::SegmentOverlap,
             ElfPageTemplateError::InvalidEntry => Self::InvalidEntry,
+            ElfPageTemplateError::MappingLimitExceeded
+            | ElfPageTemplateError::ResourceLimitExceeded => Self::InvalidPolicy,
             ElfPageTemplateError::SizeOverflow => Self::SizeOverflow,
         }
     }
@@ -169,6 +174,7 @@ pub fn build_entropy_root_elf_artifact(
 ) -> Result<RootElfArtifact, RootElfBuildError> {
     if policy.stack_bytes < ROOT_PAGE_BYTES
         || policy.stack_bytes % ROOT_PAGE_BYTES != 0
+        || policy.stack_bytes > MAX_BOOT_BUNDLE_BYTES as u64
         || policy.package_revision_digest == [0; 32]
     {
         return Err(RootElfBuildError::InvalidPolicy);
@@ -359,6 +365,7 @@ fn build_root_elf_artifact_from_startup(
 ) -> Result<RootElfArtifact, RootElfBuildError> {
     if policy.stack_bytes < ROOT_PAGE_BYTES
         || policy.stack_bytes % ROOT_PAGE_BYTES != 0
+        || policy.stack_bytes > MAX_BOOT_BUNDLE_BYTES as u64
         || policy.package_revision_digest == [0; 32]
     {
         return Err(RootElfBuildError::InvalidPolicy);
@@ -440,8 +447,22 @@ fn build_root_elf_artifact_from_startup(
     } else {
         &[]
     };
-    let template =
-        build_rv64_pic_page_template(elf, required_symbols, ElfRelocationPolicy::NoRelocations)?;
+    let template = build_rv64_pic_page_template(
+        elf,
+        required_symbols,
+        ElfRelocationPolicy::NoRelocations,
+        PageTemplateBudget {
+            final_mapping_limit: MAX_ROOT_IMAGE_MAPPINGS,
+            additional_mapping_count: 2,
+            additional_source_bytes: ROOT_PAGE_BYTES,
+        },
+    )
+    .map_err(|error| match (mode, error) {
+        (RootElfMode::RawStore, ElfPageTemplateError::MappingLimitExceeded) => {
+            RootElfBuildError::InvalidRawStoreBulkWindows
+        }
+        (_, error) => error.into(),
+    })?;
     if !template.has_non_executable_stack_declaration {
         return Err(RootElfBuildError::UnsupportedProgramHeader);
     }

@@ -4,7 +4,7 @@
 
 Boot ELF 审计 E16 确认 P2：共同模板算法先按 `p_memsz` 分配整段 Vec 并加入 image，root/kernel producer 随后才检查 mapping 数量，shared plan decoder 最后才拒绝超过64MiB的单 mapping。12KiB 的实际 ELF 样本最终返回 InvalidMapping，但 allocator 已收到67,117,056 bytes的单次请求；7个 LOAD 加 startup/stack 超过 root 的8项上限，也在返回 InvalidPolicy 前生成全部页。
 
-这不是签名或 runtime authority 绕过：错误工件最终未输出。问题是已知不可能准入的输入先消耗大块宿主资源，更大 `p_memsz` 还可能使 infallible Vec allocation 中止进程。本轮没有执行超大/OOM样本。原始观察见[逐项审计](../poc-to-target-cutover/reviews/20261003-boot-elf.md)。此项 **PROPOSED，未实施**。
+这不是签名或 runtime authority 绕过：错误工件最终未输出。问题是已知不可能准入的输入先消耗大块宿主资源，更大 `p_memsz` 还可能使 infallible Vec allocation 中止进程。该项现已在共同模板和 root/kernel producer 内实施，验证边界见[evidence/results.md](evidence/results.md)。原始观察见[逐项审计](../poc-to-target-cutover/reviews/20261003-boot-elf.md)。
 
 ## What Changes
 
