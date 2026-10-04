@@ -56,4 +56,6 @@ verifier只读归档，不执行其代码或binary；current只报告字节漂�
 
 ## 后续修复跟踪（2026-10-04）
 
-[legacy-assembler-transitive-withdrawal](../../legacy-assembler-transitive-withdrawal/proposal.md) 已按原四槽表实现传递撤出。其[证据](../../legacy-assembler-transitive-withdrawal/evidence.md)包含五项宿主测试、RV64 service-assembler 构建和 guest 启动限制。上文仍是原审计时点记录；旧效应替换项目独立保持开放。
+[legacy-assembler-transitive-withdrawal](../../legacy-assembler-transitive-withdrawal/proposal.md) 已按原四槽表实现传递撤出。其[证据](../../legacy-assembler-transitive-withdrawal/evidence.md)包含五项宿主测试、RV64 service-assembler 构建和 guest 启动限制。上文仍是原审计时点记录；旧效应替换项目在传递撤出提交时独立保持开放。
+
+[legacy-assembler-replacement-effect-teardown](../../legacy-assembler-replacement-effect-teardown/proposal.md) 随后完成替换前旧注册撤销和 L-Raise 部分绑定清理，见[验证记录](../../legacy-assembler-replacement-effect-teardown/evidence.md)。替换提供键时的下游依赖者失效、以及跨条目重名提供键的注册 owner 歧义，仍是独立待审债务；本项未将其并入旧效应撤销。

@@ -195,6 +195,8 @@ fn entry(name: u32) -> Entry {
 const A: u32 = 0x11111111;
 const B: u32 = 0x22222222;
 const C: u32 = 0x33333333;
+const D: u32 = 0x44444444;
+const E: u32 = 0x55555555;
 fn withdrawal_state(
     entries: &[Entry; MAX_ENTRIES],
 ) -> Vec<(u32, bool, bool, [bool; MAX_KEYS], [bool; MAX_KEYS])> {
@@ -346,4 +348,118 @@ fn finite_cycle_terminates_and_repeated_withdrawal_is_idempotent() {
         assert!(!e.reg.iter().any(|v| *v));
         assert!(!e.bind.iter().any(|b| b.used));
     }
+}
+
+#[test]
+fn replacement_provider_key_matches_cold_assembly() {
+    reset();
+    let old = package(&[A], &[]);
+    let new = package(&[B], &[]);
+    let before = graph(&[(C, old)]);
+    let after = graph(&[(C, new)]);
+    reconcile(&before);
+    reconcile(&after);
+
+    let incremental_keys = registry::keys();
+    assert_eq!(incremental_keys, BTreeSet::from([B]));
+    let replaced = entry(C);
+    assert!(!replaced.inactive && !replaced.failed);
+    assert_eq!(replaced.p_count, 1);
+    assert_eq!(replaced.p_keys[0], B);
+    assert!(replaced.reg[0]);
+    assert!(!registry::lookup(A).0);
+
+    reset_runtime();
+    reconcile(&after);
+    assert_eq!(incremental_keys, registry::keys());
+    assert!(entry(C).reg[0]);
+}
+
+#[test]
+fn failed_replacement_cleans_old_and_new_keys_and_removal_is_idempotent() {
+    reset();
+    let old = package(&[A], &[]);
+    let bad = package(&[B], &[D]);
+    let before = graph(&[(C, old)]);
+    let replaced = graph(&[(C, bad)]);
+    reconcile(&before);
+    reconcile(&replaced);
+
+    assert_eq!(registry::keys(), BTreeSet::new());
+    let failed = entry(C);
+    assert!(failed.failed && !failed.inactive);
+    assert!(!failed.reg.iter().any(|v| *v));
+    assert!(!failed.bind.iter().any(|b| b.used));
+    assert!(!registry::lookup(A).0 && !registry::lookup(B).0);
+
+    reconcile(&graph(&[]));
+    assert!(registry::keys().is_empty());
+    assert!(unsafe { (&*ENTRIES.0.get()).iter().all(|e| !e.present) });
+
+    reset_runtime();
+    reconcile(&replaced);
+    assert!(entry(C).failed);
+    assert!(registry::keys().is_empty());
+}
+
+#[test]
+fn replacement_with_same_provider_key_has_one_registration() {
+    reset();
+    let old = package(&[A], &[]);
+    let new = package(&[A], &[]);
+    reconcile(&graph(&[(C, old)]));
+    reconcile(&graph(&[(C, new)]));
+
+    assert_eq!(registry::keys(), BTreeSet::from([A]));
+    let current = entry(C);
+    assert_eq!(current.p_count, 1);
+    assert_eq!(current.p_keys[0], A);
+    assert_eq!(current.reg.iter().filter(|v| **v).count(), 1);
+    assert!(!current.failed && !current.inactive);
+}
+
+#[test]
+fn failed_revision_is_not_retried_when_dependency_appears() {
+    reset();
+    let old = package(&[B], &[]);
+    let failing = package(&[A], &[D]);
+    let provider = package(&[D], &[]);
+    let initial = graph(&[(C, old)]);
+    reconcile(&initial);
+    let failed_graph = graph(&[(C, failing)]);
+    reconcile(&failed_graph);
+    let failed = entry(C);
+    assert!(failed.failed);
+    assert!(registry::keys().is_empty());
+    let failed_checkouts = STORE.with(|v| v.borrow().2);
+
+    let with_provider = graph(&[(C, failing), (E, provider)]);
+    reconcile(&with_provider);
+    // One graph checkout plus the new provider package and content checkouts;
+    // the same-revision failed entry itself is skipped.
+    assert_eq!(STORE.with(|v| v.borrow().2), failed_checkouts + 3);
+    assert!(entry(C).failed);
+    assert!(!entry(C).reg.iter().any(|v| *v));
+    assert!(!entry(C).bind.iter().any(|b| b.used));
+    assert_eq!(registry::keys(), BTreeSet::from([D]));
+}
+
+#[test]
+fn replacement_partial_dependency_resolution_clears_bindings_and_preserves_unrelated_entry() {
+    reset();
+    let unrelated = package(&[A], &[]);
+    let old = package(&[B], &[]);
+    let partial = package(&[C], &[A, D]);
+    let before = graph(&[(A, unrelated), (E, old)]);
+    let replaced = graph(&[(A, unrelated), (E, partial)]);
+    reconcile(&before);
+    assert_eq!(entry(A).bind.iter().filter(|b| b.used).count(), 0);
+    reconcile(&replaced);
+
+    let failed = entry(E);
+    assert!(failed.failed && !failed.inactive);
+    assert!(!failed.bind.iter().any(|b| b.used));
+    assert!(!failed.reg.iter().any(|v| *v));
+    assert_eq!(registry::keys(), BTreeSet::from([A]));
+    assert!(entry(A).reg[0] && !entry(A).inactive);
 }

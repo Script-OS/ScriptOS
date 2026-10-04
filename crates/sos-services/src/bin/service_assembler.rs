@@ -760,7 +760,22 @@ fn reconcile(graph_rev: &[u8; 32]) {
                     untouched_count += 1;
                 }
                 Some(idx) => {
-                    // 变更：仅该子树重装配
+                    // 变更：旧效应仍由这个 Entry 记录。先撤旧绑定和注册，
+                    // 再让 load_pkg 覆盖旧 p_keys/reg；失败时不能丢撤销凭据。
+                    for b in entries[idx].bind.iter_mut() {
+                        *b = EMPTY_BINDING;
+                    }
+                    for p in 0..entries[idx].p_count {
+                        if entries[idx].reg[p] {
+                            let key = entries[idx].p_keys[p];
+                            if !reg_dereg_asm(key) {
+                                putstr("[sos-services] service-assembler: reconcile FAIL (old provider key deregister)\n");
+                                loop {}
+                            }
+                            entries[idx].reg[p] = false;
+                        }
+                    }
+                    // 旧效应全部撤销后才公布新 revision，并仅重装该条目。
                     entries[idx].pkg_rev = rev;
                     entries[idx].realm = REALM_DEFAULT;
                     let n = re_attach(entries, idx);
@@ -956,10 +971,16 @@ unsafe fn l_raise(entries: &mut [Entry; MAX_ENTRIES], idx: usize) {
     let mut rolled = 0usize;
     for i in 0..e.p_count {
         if e.reg[i] {
-            let _ = reg_dereg_asm(e.p_keys[i]);
+            if !reg_dereg_asm(e.p_keys[i]) {
+                putstr("[sos-services] service-assembler: L-Raise FAIL (new provider key deregister)\n");
+                loop {}
+            }
             e.reg[i] = false;
             rolled += 1;
         }
+    }
+    for b in e.bind.iter_mut() {
+        *b = EMPTY_BINDING;
     }
     e.failed = true;
     e.inactive = false;
