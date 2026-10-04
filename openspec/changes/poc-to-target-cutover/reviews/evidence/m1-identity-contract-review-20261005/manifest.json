@@ -1,0 +1,1481 @@
+{
+  "baseline": "7f0d6d1a7cddf5609c92f8c448c0dd691c1b83fc",
+  "published_commit": "c0d28054198c4f48c985821021df3fbdad603551",
+  "candidate_sha256": "73c63b8e74641cf3710f7724004c3f27db3802a0f0ba111c44b3ba9f11f65bfb",
+  "archive": {
+    "file": "inputs-and-results.tar.gz",
+    "sha256": "61af117eb423732c76aef0372691743bfc7cdfdbfd79690f3791c7f06519874c",
+    "compressed_bytes": 2521073,
+    "logical_bytes": 14706789
+  },
+  "members": [
+    {
+      "path": "prerequisite/commands.json",
+      "bytes": 548273,
+      "sha256": "98022ec4289967037c2e43714d3c437d9fb1a44b92c1de1196438eef6ecb2433"
+    },
+    {
+      "path": "prerequisite/frozen/openspec/changes/boot-precontent-backing-cleanup/design.md",
+      "bytes": 3994,
+      "sha256": "ff7d671dd35675da3c7d9246c9c0da9b12839630d38b5605e48f3526c1bf37c6"
+    },
+    {
+      "path": "prerequisite/frozen/openspec/changes/boot-precontent-backing-cleanup/proposal.md",
+      "bytes": 3374,
+      "sha256": "e72f2362796209d95b7976bcab80f5e234a06a6c3a6822c297fc83119097d643"
+    },
+    {
+      "path": "prerequisite/frozen/openspec/changes/boot-precontent-backing-cleanup/tasks.md",
+      "bytes": 1012,
+      "sha256": "a6ce0fe85e756eb7f0be859d3a631db9d02afe3782f540b5ce652835f2af9d57"
+    },
+    {
+      "path": "prerequisite/frozen/openspec/changes/boot-slot-negative-corpus-completion/design.md",
+      "bytes": 1909,
+      "sha256": "97dca0847217856d454f6d1856d4f0814b5cd9e189961b9b973583680421bf0b"
+    },
+    {
+      "path": "prerequisite/frozen/openspec/changes/boot-slot-negative-corpus-completion/proposal.md",
+      "bytes": 2161,
+      "sha256": "3bfa01c18692a548a77849c740eff69d2618bbf8260144b4f124832beddda788"
+    },
+    {
+      "path": "prerequisite/frozen/openspec/changes/boot-slot-negative-corpus-completion/tasks.md",
+      "bytes": 878,
+      "sha256": "775bfc51fb93267e6cb6ab50a7104c78dd0c737832dbd955dcab25b01f9667cf"
+    },
+    {
+      "path": "prerequisite/frozen/openspec/changes/poc-to-target-cutover/m1-e2e-plan.md",
+      "bytes": 10627,
+      "sha256": "4bf4fdb892e88ef5918c25126a857f5fa8b30dd89b4ba01b8cb1aa4e1a142694"
+    },
+    {
+      "path": "prerequisite/frozen/openspec/changes/request-deadline-boundary-integrity/design.md",
+      "bytes": 3244,
+      "sha256": "a5b8da94171b754db2ccf5859969ec44efc6eff8cdb31ba2362d371fd88683a6"
+    },
+    {
+      "path": "prerequisite/frozen/openspec/changes/request-deadline-boundary-integrity/proposal.md",
+      "bytes": 1875,
+      "sha256": "823c76f7c12b98d2655c48e79bd6fe42b968f818734b8932b157ed906876eb1c"
+    },
+    {
+      "path": "prerequisite/frozen/openspec/changes/request-deadline-boundary-integrity/tasks.md",
+      "bytes": 869,
+      "sha256": "933f7cc493624c3daf42ebad91bb351c9492f141981164d0ccf8aaad1554f706"
+    },
+    {
+      "path": "prerequisite/frozen/openspec/changes/start-stack-binding-integrity/design.md",
+      "bytes": 3334,
+      "sha256": "55b55850bde6635b0b6e32fdef24a77d28a648c73cfa89f25043771b11590884"
+    },
+    {
+      "path": "prerequisite/frozen/openspec/changes/start-stack-binding-integrity/proposal.md",
+      "bytes": 2135,
+      "sha256": "6142f815ab5c83ea7113dc2d9016314bc1a9cfa1d26a6df93a5d098a8841acf9"
+    },
+    {
+      "path": "prerequisite/frozen/openspec/changes/start-stack-binding-integrity/tasks.md",
+      "bytes": 824,
+      "sha256": "b1626c807c5ea3606091aa32570b4027e9c8351f814daab5b258aa1bab52d711"
+    },
+    {
+      "path": "prerequisite/frozen/openspec/changes/vm-local-table-topology-integrity/design.md",
+      "bytes": 2449,
+      "sha256": "1f3cc031f662e0ed7a42be307675f4b241bbd0bd542a1491b04e2ea4f59644ed"
+    },
+    {
+      "path": "prerequisite/frozen/openspec/changes/vm-local-table-topology-integrity/proposal.md",
+      "bytes": 3065,
+      "sha256": "6a5b87eb309d440191ac961bee6847533b3c43049e3490eca37b736417dd158b"
+    },
+    {
+      "path": "prerequisite/frozen/openspec/changes/vm-local-table-topology-integrity/tasks.md",
+      "bytes": 1324,
+      "sha256": "df9bc1d91e40115d4183276d54c4e99030f2be664c79b2fd0d823a4faaadf282"
+    },
+    {
+      "path": "prerequisite/frozen/openspec/changes/wait-terminal-snapshot-integrity/design.md",
+      "bytes": 3084,
+      "sha256": "5172281cc13457236dc2d62a632f46e582cabb7eeba65911bc283258a20e7701"
+    },
+    {
+      "path": "prerequisite/frozen/openspec/changes/wait-terminal-snapshot-integrity/proposal.md",
+      "bytes": 2259,
+      "sha256": "de8e403d253464d5cafdea63f09f94014658676ea187ed4494698419ca7ea16c"
+    },
+    {
+      "path": "prerequisite/frozen/openspec/changes/wait-terminal-snapshot-integrity/tasks.md",
+      "bytes": 1130,
+      "sha256": "5ca5490e9d5a75e9f7f88d61db2b986ce96eef5ffbf146d3526f709c0c2604a1"
+    },
+    {
+      "path": "prerequisite/manifest.json",
+      "bytes": 591215,
+      "sha256": "57fd297b26f7ae5fb97181868bc65a7329b85f9d1d5b55c03686ee14a0f5d8ed"
+    },
+    {
+      "path": "prerequisite/notes.md",
+      "bytes": 1944,
+      "sha256": "e884d492ce8d64b747e70872869d5e60a929fb9b11975c1aa07269050f651978"
+    },
+    {
+      "path": "prerequisite/run.py",
+      "bytes": 8504,
+      "sha256": "49da165079a8a4ecfbf863b4806c5a70683ddb77629dc0f4f5dac275bdd78c5d"
+    },
+    {
+      "path": "prerequisite/runner.stderr",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "prerequisite/runner.stdout",
+      "bytes": 437,
+      "sha256": "c7cdfadb151f0c3b2cad075eee19bfa9f14a56ccf527cf2136e8bbdc78a6d203"
+    },
+    {
+      "path": "publication/commands.json",
+      "bytes": 2106,
+      "sha256": "4537717bdc2b6bc524727d87b5e5e4e7941cda9de25aa2f4ae6cb6569b96202a"
+    },
+    {
+      "path": "publication/published/crates/shared/src/boot_policy.rs",
+      "bytes": 65512,
+      "sha256": "73c63b8e74641cf3710f7724004c3f27db3802a0f0ba111c44b3ba9f11f65bfb"
+    },
+    {
+      "path": "publication/published/openspec/changes/c5-normal-workspace-runtime/design.md",
+      "bytes": 5729,
+      "sha256": "1a3c6388bbf7480e444d00cb058fb007187a3287d8400f6d5f83267400ea6871"
+    },
+    {
+      "path": "publication/published/openspec/changes/c5-normal-workspace-runtime/evidence/20261005-b1-shared-profile.md",
+      "bytes": 3946,
+      "sha256": "4bac49e80f027757b6b3d70ef23849e16ad71067faac1580306758c5a7375d3a"
+    },
+    {
+      "path": "publication/published/openspec/changes/c5-normal-workspace-runtime/implementation-plan.md",
+      "bytes": 6097,
+      "sha256": "800775efddd9a6d8a418ec5bf09de044dfd613d3d275f76545b950a854c826f8"
+    },
+    {
+      "path": "publication/published/openspec/changes/c5-normal-workspace-runtime/proposal.md",
+      "bytes": 1361,
+      "sha256": "a2404b0b0f19ded32d9468e0e0d689d33aaebc9099690e78296534e737fed8bd"
+    },
+    {
+      "path": "publication/published/openspec/changes/c5-normal-workspace-runtime/tasks.md",
+      "bytes": 1515,
+      "sha256": "49c9ee68cff697f242f74e42ff698bc44cbf39e8929ceaa7e21e09ca681f89ae"
+    },
+    {
+      "path": "publication/root-documentation/openspec/changes/c5-native-application-launch/implementation-plan.md",
+      "bytes": 8238,
+      "sha256": "5cbfc7c13a8778261917b58d00b74b142a47e736b84e4e352508d666340887ab"
+    },
+    {
+      "path": "review/candidate-diff.patch",
+      "bytes": 12016,
+      "sha256": "9fe55cb15a7260766299bdf2670e27626860735274e9fdab6068a9c5fb4748c9"
+    },
+    {
+      "path": "review/capture-manifest.json",
+      "bytes": 23711,
+      "sha256": "7324eb31e18a7ffe47a7e8c59f121fcf46ecc50c163d99e57cecb58e85cb9ebd"
+    },
+    {
+      "path": "review/final-candidate-manifest.json",
+      "bytes": 847,
+      "sha256": "ac1417bc0fdc29516cd117019205b0b295c89e82fbc24862253a5635c0ab8766"
+    },
+    {
+      "path": "review/frozen/baseline/crates/packaging/src/boot_bundle.rs",
+      "bytes": 17965,
+      "sha256": "82cafc33ed79124237b472c76f77311c94b0cbedff781e361932c3d9f2990415"
+    },
+    {
+      "path": "review/frozen/baseline/crates/packaging/src/boot_root.rs",
+      "bytes": 20202,
+      "sha256": "0418cba4da7356cbdf9303e18fc68cdfd9e0a5e72c5d07bf5b015d2599533743"
+    },
+    {
+      "path": "review/frozen/baseline/crates/packaging/src/c3_generation.rs",
+      "bytes": 47665,
+      "sha256": "1f768dd2c52e09c97a86f14d40dabc47fcef754225c1d38cdf813df33f51f91f"
+    },
+    {
+      "path": "review/frozen/baseline/crates/shared/src/audit_record.rs",
+      "bytes": 25561,
+      "sha256": "c8959a62831a6361a31b0d91fa3b72ffdfc8304053d73ebfa70e16a5b21672f7"
+    },
+    {
+      "path": "review/frozen/baseline/crates/shared/src/boot_bundle.rs",
+      "bytes": 42193,
+      "sha256": "7448db0a1d561a41af18729714a812f024a31769d3a26870313bf46563e0b458"
+    },
+    {
+      "path": "review/frozen/baseline/crates/shared/src/boot_kernel.rs",
+      "bytes": 39044,
+      "sha256": "fa26b87311b13338f9c6256614bb970247ebba90de718641938fd6da752ec8cd"
+    },
+    {
+      "path": "review/frozen/baseline/crates/shared/src/boot_policy.rs",
+      "bytes": 54424,
+      "sha256": "f4659b5d8733965155010ed43c6fee6991c33e003e88ec53c62f6fcf170fa31c"
+    },
+    {
+      "path": "review/frozen/baseline/crates/shared/src/boot_root.rs",
+      "bytes": 62561,
+      "sha256": "0c3d5886c2db26b89fa66dcd1edcc42066bfd142a80da3688d1af543465a6d69"
+    },
+    {
+      "path": "review/frozen/baseline/crates/shared/src/kernel_abi.rs",
+      "bytes": 196635,
+      "sha256": "33f51a80c71cab59088ac182607433d1c7b81fd99170036f8d933c1949320186"
+    },
+    {
+      "path": "review/frozen/baseline/crates/shared/src/machine_generation.rs",
+      "bytes": 41897,
+      "sha256": "f934f670e27790c33085596fbcc59052eb008340831d0bccdadb8d065e74fbc6"
+    },
+    {
+      "path": "review/frozen/baseline/crates/shared/src/raw_store_service.rs",
+      "bytes": 168796,
+      "sha256": "53e146e1832d1a29a66c1321b10ffeb7cf59377055a5bf6ccf6cb695f1275372"
+    },
+    {
+      "path": "review/frozen/baseline/crates/shared/src/system_boot.rs",
+      "bytes": 163739,
+      "sha256": "ce217221606418270a860ba1bc3ae7c5087fe0ad8e3f86a8574cc5ea364c8869"
+    },
+    {
+      "path": "review/frozen/baseline/crates/sos-kernel/src/boot_generation.rs",
+      "bytes": 863775,
+      "sha256": "279f24b255a8f4d665a9a5a514d0b28f102cbef4bb89b7d41ac85c987aa02733"
+    },
+    {
+      "path": "review/frozen/baseline/crates/sos-kernel/src/boot_materializer.rs",
+      "bytes": 499594,
+      "sha256": "2f892f68acc9dc13b0a9030e2106cd656ade8f194e2db9760668d82a047e6632"
+    },
+    {
+      "path": "review/frozen/baseline/crates/sos-kernel/src/fault.rs",
+      "bytes": 727811,
+      "sha256": "96f4d6a12c3848ed9e3ad7e8902b43fcb4dcf5686cf55792b7d16f383671ae8c"
+    },
+    {
+      "path": "review/frozen/baseline/crates/sos-kernel/src/lifecycle.rs",
+      "bytes": 1594163,
+      "sha256": "28d39e7caa7848258bb20a3a8b09dd2baf3ddbc366e246864020b9570c323c20"
+    },
+    {
+      "path": "review/frozen/baseline/crates/sos-kernel/src/lifecycle_anonymous.rs",
+      "bytes": 50382,
+      "sha256": "e58be5d8174dd45ff7a163240795e169790b0e167fcbd7859893da39a9a9eb32"
+    },
+    {
+      "path": "review/frozen/baseline/crates/sos-kernel/src/production_runtime.rs",
+      "bytes": 856788,
+      "sha256": "6bfe31a99bf2d00ad097fed4d083517075e8fcb584b2759e966172a21b836c50"
+    },
+    {
+      "path": "review/frozen/baseline/crates/system-services/src/bin/raw-store.rs",
+      "bytes": 197130,
+      "sha256": "6ba0570b57f4ae2cc190e27a76bee88ffd5af94601cda84a13b8dbcced178456"
+    },
+    {
+      "path": "review/frozen/baseline/crates/system-services/src/mm_registry_anonymous.rs",
+      "bytes": 70439,
+      "sha256": "e0fe0ae04d2687322c9c8726a1faaa846fe5e88f021c5bceffbd6c918cd02e7e"
+    },
+    {
+      "path": "review/frozen/baseline/docs/architecture/lifecycle/boot-and-initialization.md",
+      "bytes": 18102,
+      "sha256": "44c802655b2653b022b843a4403f9b38cf753417ff293ebaea08dac65ebd92cd"
+    },
+    {
+      "path": "review/frozen/baseline/docs/architecture/lifecycle/m1-runtime-composition.md",
+      "bytes": 25709,
+      "sha256": "70f36c9d4de5d847b0537e1948cffcfb539ac75c567db12710ad308d5a25421a"
+    },
+    {
+      "path": "review/frozen/baseline/docs/decisions/D132-local-sos-authority.md",
+      "bytes": 3077,
+      "sha256": "96c533b14760b0db680fa14d08bd8d00cfa4d020bae4b0992ebb3867fac8dd8a"
+    },
+    {
+      "path": "review/frozen/baseline/docs/decisions/D139-m1-runtime-composition.md",
+      "bytes": 4354,
+      "sha256": "14193f8e074b400dbbb633acfbdff2f475be73586f89c62850c48cb329f6d3ca"
+    },
+    {
+      "path": "review/frozen/baseline/docs/interfaces/storage-formats/boot-bundle-v1.1.md",
+      "bytes": 54900,
+      "sha256": "ad73e502953ea26f04171421b79362661f343b33ef22c3f67c57687931f6ad18"
+    },
+    {
+      "path": "review/frozen/baseline/docs/interfaces/storage-formats/boot-slot-v1.1.md",
+      "bytes": 14334,
+      "sha256": "b820ae427e56c4e7ebf8e4dfeeb7c39bfa7dfa602a88552104119124f20cf2fa"
+    },
+    {
+      "path": "review/frozen/baseline/openspec/changes/c5-native-application-launch/design.md",
+      "bytes": 4535,
+      "sha256": "8962394cd1f6a42715a30ba3b8ec64ac644dff1c185833c4265d0cd9244eef4c"
+    },
+    {
+      "path": "review/frozen/baseline/openspec/changes/c5-native-application-launch/implementation-plan.md",
+      "bytes": 7142,
+      "sha256": "a6ae30c936a406b3f47c2c46c9d40ff01ead62895e1fbabb305938d9447b3c31"
+    },
+    {
+      "path": "review/frozen/baseline/openspec/changes/c5-native-application-launch/tasks.md",
+      "bytes": 765,
+      "sha256": "f3f428003a2e5b4f67a7d8590ec8b9156f0cb3ab5b190911b7a8fab3160a15ad"
+    },
+    {
+      "path": "review/frozen/baseline/openspec/changes/c5-normal-workspace-runtime/design.md",
+      "bytes": 5671,
+      "sha256": "17e07a7ca79cb08ef8d44e74fdfccec7fb65c4856f912e63c4aab08ffbda4132"
+    },
+    {
+      "path": "review/frozen/baseline/openspec/changes/c5-normal-workspace-runtime/implementation-plan.md",
+      "bytes": 5665,
+      "sha256": "83162ac641191c595d3a8d38d31d87ead00849c290ae6da51eeb369db1ddbdbc"
+    },
+    {
+      "path": "review/frozen/baseline/openspec/changes/c5-normal-workspace-runtime/tasks.md",
+      "bytes": 758,
+      "sha256": "a4cd45c0d3931b0fb2b7d916850dd9b6a543cf7300e28d2cfdc4a14eb5ed4db4"
+    },
+    {
+      "path": "review/frozen/baseline/openspec/changes/poc-to-target-cutover/m1-implementation-handoff.md",
+      "bytes": 11706,
+      "sha256": "2631e4ce9d9b46288b1dc223c23459431d8816f2496568fd12a6dc28efe3abac"
+    },
+    {
+      "path": "review/frozen/baseline/openspec/specs/README.md",
+      "bytes": 980,
+      "sha256": "4485772b489c2684fa01998884b88c391734bc659816c4f5ed4d7593f5bbf193"
+    },
+    {
+      "path": "review/frozen/candidate/crates/shared/src/boot_policy.rs",
+      "bytes": 65327,
+      "sha256": "ed144ca97872a3aa04df37a7f2194c1d39402e4d59df4757e762173b2af9651e"
+    },
+    {
+      "path": "review/frozen/final-candidate/crates/shared/src/boot_policy.rs",
+      "bytes": 65512,
+      "sha256": "73c63b8e74641cf3710f7724004c3f27db3802a0f0ba111c44b3ba9f11f65bfb"
+    },
+    {
+      "path": "review/git-qa/commit-qa.json",
+      "bytes": 4224271,
+      "sha256": "14eaab79471aef301b3306b9e85d139cf6b20f1d9e0b7476c2336b52565de29f"
+    },
+    {
+      "path": "review/host/baseline-files.tsv",
+      "bytes": 9061,
+      "sha256": "04cf500829ff0712da6a0441f3512638673b5b319840a39bf992dc391453efc4"
+    },
+    {
+      "path": "review/host/boot-policy-list.txt",
+      "bytes": 933,
+      "sha256": "a10b08d271e0fc8082101602ec275609ea68e97fd55a6237bf8d7e9640a921fe"
+    },
+    {
+      "path": "review/host/boot-policy-tests.stderr.txt",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "review/host/boot-policy-tests.stdout.txt",
+      "bytes": 1116,
+      "sha256": "8a9a8d5f74c8636da7e49ec8e79093e4bfe8b5c205e7116fd59c0ceb35410203"
+    },
+    {
+      "path": "review/host/candidate-boot-policy.sha256",
+      "bytes": 128,
+      "sha256": "dc66dcaee598004d5b6d72c9e15d25b284b6dcbaac163743df399ebbff92618d"
+    },
+    {
+      "path": "review/host/execution-log.md",
+      "bytes": 2655,
+      "sha256": "63283e2cd383b6e2dd96fb5e8fb99f849a6a07f56b6da6244e9e896603acbd54"
+    },
+    {
+      "path": "review/host/freeze-metadata.txt",
+      "bytes": 231,
+      "sha256": "8d068069fc39522a8fd708ab6df43479ad6c6b30a2dd77a32e3ae43cde9d782c"
+    },
+    {
+      "path": "review/host/frozen/crates/shared/Cargo.toml",
+      "bytes": 968,
+      "sha256": "7fbbb73d8f9b555f9b33c559fce096dbb69bd7d52f9e7c61b7e9c96e575bab9d"
+    },
+    {
+      "path": "review/host/frozen/crates/shared/src/assembly_data_grant.rs",
+      "bytes": 9433,
+      "sha256": "be229e883094e8d6d067afdd6f744ccc1b08edbfea7ab422a45d1bc4b0b0d43c"
+    },
+    {
+      "path": "review/host/frozen/crates/shared/src/audit_record.rs",
+      "bytes": 25561,
+      "sha256": "c8959a62831a6361a31b0d91fa3b72ffdfc8304053d73ebfa70e16a5b21672f7"
+    },
+    {
+      "path": "review/host/frozen/crates/shared/src/block_service.rs",
+      "bytes": 24728,
+      "sha256": "0713c275b5fd9adc82fdbaf7803a69b7b7259c7bb8048c0988204fb010e20481"
+    },
+    {
+      "path": "review/host/frozen/crates/shared/src/boot_bundle.rs",
+      "bytes": 42193,
+      "sha256": "7448db0a1d561a41af18729714a812f024a31769d3a26870313bf46563e0b458"
+    },
+    {
+      "path": "review/host/frozen/crates/shared/src/boot_control.rs",
+      "bytes": 20747,
+      "sha256": "52eee8b15288f9d5e72429b9d3797dab4e2d6e9f52b8594331cb5c5fb2bb4a8b"
+    },
+    {
+      "path": "review/host/frozen/crates/shared/src/boot_kernel.rs",
+      "bytes": 39044,
+      "sha256": "fa26b87311b13338f9c6256614bb970247ebba90de718641938fd6da752ec8cd"
+    },
+    {
+      "path": "review/host/frozen/crates/shared/src/boot_memory_import.rs",
+      "bytes": 72081,
+      "sha256": "791f20f1bcdb2657633410ca7148fcc70cac152b7cc5fce3dce7eb8784a52f8a"
+    },
+    {
+      "path": "review/host/frozen/crates/shared/src/boot_policy.rs",
+      "bytes": 65512,
+      "sha256": "73c63b8e74641cf3710f7724004c3f27db3802a0f0ba111c44b3ba9f11f65bfb"
+    },
+    {
+      "path": "review/host/frozen/crates/shared/src/boot_private_handoff.rs",
+      "bytes": 49332,
+      "sha256": "24beb78b2d68a24588e8bfe733af5c7c9034c52b2286ce51d9ed337ee5dc1d05"
+    },
+    {
+      "path": "review/host/frozen/crates/shared/src/boot_resident_gateway.rs",
+      "bytes": 44875,
+      "sha256": "a2e5920b3da40966dd36eb40c9aba866212f0af6f87640de3246b9b2dc5bf613"
+    },
+    {
+      "path": "review/host/frozen/crates/shared/src/boot_root.rs",
+      "bytes": 62561,
+      "sha256": "0c3d5886c2db26b89fa66dcd1edcc42066bfd142a80da3688d1af543465a6d69"
+    },
+    {
+      "path": "review/host/frozen/crates/shared/src/boot_slot.rs",
+      "bytes": 23912,
+      "sha256": "d3d4d449aeac92b763a5af1615f0f7726a0327e4b350a9241b43d64f3555b256"
+    },
+    {
+      "path": "review/host/frozen/crates/shared/src/bootstrap_catalog.rs",
+      "bytes": 23100,
+      "sha256": "cafb614d726ae20391fee440da687563db69d37eb02acf7769a7d565b36903c7"
+    },
+    {
+      "path": "review/host/frozen/crates/shared/src/bootstrap_preparation.rs",
+      "bytes": 12314,
+      "sha256": "3d515169e94850e4af0d52c7a3b76bd5bafb849b766301574ab2f07f027ee6bd"
+    },
+    {
+      "path": "review/host/frozen/crates/shared/src/build_provenance.rs",
+      "bytes": 19275,
+      "sha256": "74dc0bcf5dca141fed071bc2311b038a63ca954d810ae7ac6e1b2844dd312bf4"
+    },
+    {
+      "path": "review/host/frozen/crates/shared/src/byte_stream.rs",
+      "bytes": 10579,
+      "sha256": "1827c36fbebf1b0f6b525ffe1999400a36a146a8f7415eee0e513b2797754014"
+    },
+    {
+      "path": "review/host/frozen/crates/shared/src/content_abi_contract.rs",
+      "bytes": 22038,
+      "sha256": "94d705725dd5bf1c2b7cb34325bd75ce1cd4eb30733240d4be60df4e2137213e"
+    },
+    {
+      "path": "review/host/frozen/crates/shared/src/credential_enrollment.rs",
+      "bytes": 10421,
+      "sha256": "a0d423b9044a81d2400de45a0a4f6adf8c0bb28a1f030efd94d6898a615ed4bd"
+    },
+    {
+      "path": "review/host/frozen/crates/shared/src/credential_record.rs",
+      "bytes": 10044,
+      "sha256": "2d8789f503649a227999f08852d8d9e70589c6249c010d64f736d512c93d2033"
+    },
+    {
+      "path": "review/host/frozen/crates/shared/src/dependency_forest.rs",
+      "bytes": 10637,
+      "sha256": "57c3ee470529ee017377fe2091a6394991f23e7ee0a08a07c673f4b919f27160"
+    },
+    {
+      "path": "review/host/frozen/crates/shared/src/device_gateway.rs",
+      "bytes": 62366,
+      "sha256": "40ab470f040e9503d977b3afdece7b743b30d97143076c9faed5fdca513c62c6"
+    },
+    {
+      "path": "review/host/frozen/crates/shared/src/entropy_source.rs",
+      "bytes": 13476,
+      "sha256": "87bda2855a3888d0cff776ef5d043ffc2512f8fe40647bfdb73f8739ddb2e185"
+    },
+    {
+      "path": "review/host/frozen/crates/shared/src/entry_contract.rs",
+      "bytes": 17295,
+      "sha256": "b3febeb2bcf9089d7c513ed2d8c834af7e56e5f383d0f927bb3c23be4de81238"
+    },
+    {
+      "path": "review/host/frozen/crates/shared/src/environment_policy.rs",
+      "bytes": 2274,
+      "sha256": "8cf8aa6455c1b73b697fcf94a7be8dce0305941660d5cad3e29d8d20407ef07c"
+    },
+    {
+      "path": "review/host/frozen/crates/shared/src/fault_ipc.rs",
+      "bytes": 20543,
+      "sha256": "07bfedab43caead8516e61171106ac0de60fc222d4a07cdbebb0aaf7716fbb3c"
+    },
+    {
+      "path": "review/host/frozen/crates/shared/src/identity_creation.rs",
+      "bytes": 14090,
+      "sha256": "a4b9c0a20d1efddebab003922eb88cb5a0c18ee52c0f8af03f25b174793e3fe7"
+    },
+    {
+      "path": "review/host/frozen/crates/shared/src/identity_membership.rs",
+      "bytes": 5621,
+      "sha256": "dd1cacf724fd98f1e6bfb9fd449bd114b358a2da34da1acf77ff0c83cf78745a"
+    },
+    {
+      "path": "review/host/frozen/crates/shared/src/identity_service.rs",
+      "bytes": 15490,
+      "sha256": "97bc10acb816d3cb648dcb2bdf6a6314aef747255253a37c60565d2caee5cf12"
+    },
+    {
+      "path": "review/host/frozen/crates/shared/src/identity_user_record.rs",
+      "bytes": 7151,
+      "sha256": "ddd985bacec144f8ae4d2938dc3105499add26cc98984c095e70360c62009497"
+    },
+    {
+      "path": "review/host/frozen/crates/shared/src/interface_contract.rs",
+      "bytes": 33539,
+      "sha256": "f709ea1253df46680c7b1f37a8980e765cdc56126f3e70bea85d03a4ed86758f"
+    },
+    {
+      "path": "review/host/frozen/crates/shared/src/interface_policy.rs",
+      "bytes": 10928,
+      "sha256": "d1a43f91d7c1273c8fa8aa483db4f8923fa6915d21356ae0877514dfce088e35"
+    },
+    {
+      "path": "review/host/frozen/crates/shared/src/invocation_policy.rs",
+      "bytes": 24879,
+      "sha256": "d57edf67f0b0c5881e4743802ecbd578509f6c10a5d42a25edf02aedb19ee8af"
+    },
+    {
+      "path": "review/host/frozen/crates/shared/src/kernel_abi.rs",
+      "bytes": 196635,
+      "sha256": "33f51a80c71cab59088ac182607433d1c7b81fd99170036f8d933c1949320186"
+    },
+    {
+      "path": "review/host/frozen/crates/shared/src/lib.rs",
+      "bytes": 20901,
+      "sha256": "21c145d4b21551f9917ed62d56eb14de86fff1a6bd26400c4aad1e62164487ca"
+    },
+    {
+      "path": "review/host/frozen/crates/shared/src/machine_generation.rs",
+      "bytes": 41897,
+      "sha256": "f934f670e27790c33085596fbcc59052eb008340831d0bccdadb8d065e74fbc6"
+    },
+    {
+      "path": "review/host/frozen/crates/shared/src/memory_control_anonymous.rs",
+      "bytes": 21902,
+      "sha256": "9dd8f944f38a0b57b658d203e8079233199d5629e5fce42f5af85e1cb478e640"
+    },
+    {
+      "path": "review/host/frozen/crates/shared/src/memory_security.rs",
+      "bytes": 731,
+      "sha256": "8f3f1c270cbc4bb1b36159d8298b7790d04d6581639aedef4420707162ad8f1a"
+    },
+    {
+      "path": "review/host/frozen/crates/shared/src/memory_service.rs",
+      "bytes": 48290,
+      "sha256": "8541540b56590c24f9915f3de600ec5abd17faffe7b36e5fd3bf9d2624e6cca0"
+    },
+    {
+      "path": "review/host/frozen/crates/shared/src/native_notes.rs",
+      "bytes": 22077,
+      "sha256": "95586216e6f1fa12272bc8ccb577e8e73ef3d73eb9999da4d7fe1e41451a4e72"
+    },
+    {
+      "path": "review/host/frozen/crates/shared/src/native_profile.rs",
+      "bytes": 4921,
+      "sha256": "3aea671bc7edcf963d448c840bd560fe90e76f900c1cee22368d148beaa20468"
+    },
+    {
+      "path": "review/host/frozen/crates/shared/src/package_catalog_service.rs",
+      "bytes": 16710,
+      "sha256": "7fab374449947b65f05a561e70ac572210754f756fb6e01173a6432be61c6348"
+    },
+    {
+      "path": "review/host/frozen/crates/shared/src/package_manifest.rs",
+      "bytes": 59734,
+      "sha256": "5a5c3d1a8bf5d81b198b64d4128a96ef8f29b9ae8c6358e01ea6abd8c9ebf429"
+    },
+    {
+      "path": "review/host/frozen/crates/shared/src/package_object_storage.rs",
+      "bytes": 20085,
+      "sha256": "3b62cca21bb74f98a462e44adb4bec61a9426df2360000addd5c7eaf49ec2886"
+    },
+    {
+      "path": "review/host/frozen/crates/shared/src/package_publication.rs",
+      "bytes": 12360,
+      "sha256": "b33163a2e14e63b2e2185b8ad2a4641e5817c27242f504a78c1aeb8e5871f43d"
+    },
+    {
+      "path": "review/host/frozen/crates/shared/src/package_record.rs",
+      "bytes": 8795,
+      "sha256": "90833d492573cbbc516a30f65e9c5d52ca81a332c52cdd8276764d7e13bae41a"
+    },
+    {
+      "path": "review/host/frozen/crates/shared/src/package_requirements.rs",
+      "bytes": 18410,
+      "sha256": "a50f92df66e4febed7c0e8778f0ddaa04934677d2816acdb999d0969c5ef1bbb"
+    },
+    {
+      "path": "review/host/frozen/crates/shared/src/package_service_requirements.rs",
+      "bytes": 12248,
+      "sha256": "71f148254db46c93fd07c1a7d549e74f32bca582668ed9213575fbd425836177"
+    },
+    {
+      "path": "review/host/frozen/crates/shared/src/platform_resource.rs",
+      "bytes": 7161,
+      "sha256": "48b73c29bf421e4852281b773b15f26b2c97970ab942714c2ecb41efedda85ed"
+    },
+    {
+      "path": "review/host/frozen/crates/shared/src/random_service.rs",
+      "bytes": 27248,
+      "sha256": "1fc5e7233dc7d82bedb070a566e11d9d61912364848f31a881599388d9884879"
+    },
+    {
+      "path": "review/host/frozen/crates/shared/src/raw_store.rs",
+      "bytes": 994397,
+      "sha256": "7d0f85bb294edb53c28353b0a87bbc6894d607f3be18aaca238566cab46fe6ce"
+    },
+    {
+      "path": "review/host/frozen/crates/shared/src/raw_store_service.rs",
+      "bytes": 168796,
+      "sha256": "53e146e1832d1a29a66c1321b10ffeb7cf59377055a5bf6ccf6cb695f1275372"
+    },
+    {
+      "path": "review/host/frozen/crates/shared/src/resource_policy.rs",
+      "bytes": 3593,
+      "sha256": "0af55227b6499bcbb931baa9d8065ae5797bbd3278d5f76edba0b5c61c5645b6"
+    },
+    {
+      "path": "review/host/frozen/crates/shared/src/startup_abi.rs",
+      "bytes": 29006,
+      "sha256": "5d94ee4f6b2d3adfd141df9bc2c295510f7bc4f9bdddcdefe7f6061e6f9f724f"
+    },
+    {
+      "path": "review/host/frozen/crates/shared/src/state_schema.rs",
+      "bytes": 4902,
+      "sha256": "08bf59416fa0e488940144a7f63f2fb3e12b7367d9e9a093578eac66131ce44c"
+    },
+    {
+      "path": "review/host/frozen/crates/shared/src/system_boot.rs",
+      "bytes": 163739,
+      "sha256": "ce217221606418270a860ba1bc3ae7c5087fe0ad8e3f86a8574cc5ea364c8869"
+    },
+    {
+      "path": "review/host/frozen/crates/shared/src/workspace_memory_gateway.rs",
+      "bytes": 49898,
+      "sha256": "8f375d7e9a569ca2a47926c34ad3a5fcc779fd40cbac569c04d028f75fd1817d"
+    },
+    {
+      "path": "review/host/frozen/crates/shared/tests/assembler_boot.rs",
+      "bytes": 8685,
+      "sha256": "384417b8ff3b39d7dfaed893808eee11c5c7b97b75f04f0c6e618626c7c95a23"
+    },
+    {
+      "path": "review/host/frozen/crates/shared/tests/assembly_data_grant.rs",
+      "bytes": 14279,
+      "sha256": "162008f72a3e0d43082285fff800d79a0a43efe2084bc9e592cb7cbb33c891c0"
+    },
+    {
+      "path": "review/host/frozen/crates/shared/tests/credential_boot.rs",
+      "bytes": 5891,
+      "sha256": "98ca973142e0b3c86a6394996687ea0d8df21bbb066f75545c417dd64618008d"
+    },
+    {
+      "path": "review/host/frozen/crates/shared/tests/credential_enrollment.rs",
+      "bytes": 21452,
+      "sha256": "1303d3317b34a28d17099cccd16fa0d134d7a82bbac284227c5afd90ebab529c"
+    },
+    {
+      "path": "review/host/frozen/crates/shared/tests/credential_identity_binding.rs",
+      "bytes": 5614,
+      "sha256": "2c3d6f100215b00a6baf8a769d540b52a32470faf6f27c3fffe281f7b3f78db5"
+    },
+    {
+      "path": "review/host/frozen/crates/shared/tests/credential_record.rs",
+      "bytes": 13775,
+      "sha256": "92add02a63bffce5d16cafc1b2153d3d810b1d10a84c8187fe5733ba17809839"
+    },
+    {
+      "path": "review/host/frozen/crates/shared/tests/dependency_forest.rs",
+      "bytes": 7464,
+      "sha256": "f58052834edd95e2d0de199f8ef7bc67830afa5d9238af97cba4ab98aebbc7d7"
+    },
+    {
+      "path": "review/host/frozen/crates/shared/tests/entry_contract.rs",
+      "bytes": 18808,
+      "sha256": "00aaa24784e18516b19f306af0ee2f5d569c180112eb99157474088ce7332192"
+    },
+    {
+      "path": "review/host/frozen/crates/shared/tests/entry_contract_manifest.rs",
+      "bytes": 9920,
+      "sha256": "83ae92372e806ef54862b6bf9d2551b629cf95f327c7d4305a1dd07de16ace52"
+    },
+    {
+      "path": "review/host/frozen/crates/shared/tests/environment_policy.rs",
+      "bytes": 6185,
+      "sha256": "9a9c5f2dd675105557eb77b6d7f24ce8ce8555117fb800c4908193a12e098a7b"
+    },
+    {
+      "path": "review/host/frozen/crates/shared/tests/fixtures/interface-contract-v1.bin",
+      "bytes": 1081,
+      "sha256": "7379414fe7143589c8ee3a907ffc583fa528bc0d9ee32f9fd62a08306538813a"
+    },
+    {
+      "path": "review/host/frozen/crates/shared/tests/fixtures/package-content-requirements-v1.bin",
+      "bytes": 344,
+      "sha256": "f7f7f8301191ea23ee2792a2644ef5c2de9de28dab0bd7a40735cf2096bdc1f5"
+    },
+    {
+      "path": "review/host/frozen/crates/shared/tests/fixtures/package-manifest-v2.bin",
+      "bytes": 2672,
+      "sha256": "9007717e9616221732dfc23ca39f76172a03645e26ebdc93037f5beac23fe75f"
+    },
+    {
+      "path": "review/host/frozen/crates/shared/tests/fixtures/package-manifest-v2.py",
+      "bytes": 2826,
+      "sha256": "788b19c1ff26fb0740037f857f0f1598ada456884ea5941e7bbebb8a762dc8a2"
+    },
+    {
+      "path": "review/host/frozen/crates/shared/tests/fixtures/package-service-requirements-v1.bin",
+      "bytes": 136,
+      "sha256": "b2c737c74790898e922c0684c4decad2644b201beb8438fff5b02c79121e19b7"
+    },
+    {
+      "path": "review/host/frozen/crates/shared/tests/fixtures/state-schema-v1.bin",
+      "bytes": 655,
+      "sha256": "ec4da88345a15116e77c09a7d549b4f3bdb2fabfe6aed7e6cc5853eed08807f5"
+    },
+    {
+      "path": "review/host/frozen/crates/shared/tests/identity_boot.rs",
+      "bytes": 9621,
+      "sha256": "e504e0ec7e86a2df1e7517238a75bca36fcd79600a28a47c82202c894900ef1c"
+    },
+    {
+      "path": "review/host/frozen/crates/shared/tests/identity_creation.rs",
+      "bytes": 13261,
+      "sha256": "0aab3169cdf158bb9d5df27e2bfded73b9f0e8739ca97a5ae32dc5e003d5ce0a"
+    },
+    {
+      "path": "review/host/frozen/crates/shared/tests/identity_creation_history.rs",
+      "bytes": 17401,
+      "sha256": "696fba8cca100a41d289d3588873911bb3bb8c1f7c3a15b14d206ade2369e745"
+    },
+    {
+      "path": "review/host/frozen/crates/shared/tests/identity_membership.rs",
+      "bytes": 11201,
+      "sha256": "6bb11b0e7c8ed146cef013fc538aff4cf51c1e6ab58ff25e5b6ced432726364f"
+    },
+    {
+      "path": "review/host/frozen/crates/shared/tests/identity_service.rs",
+      "bytes": 12124,
+      "sha256": "e4e99c6c394b36296e24a7579fea65ad31ce468218ed8070795ad9deed296291"
+    },
+    {
+      "path": "review/host/frozen/crates/shared/tests/identity_user_record.rs",
+      "bytes": 14220,
+      "sha256": "def59194b688c10e9929c671ae889cc6ad922a1a73f60fd3863649c9c26be7da"
+    },
+    {
+      "path": "review/host/frozen/crates/shared/tests/interface_policy.rs",
+      "bytes": 24733,
+      "sha256": "12799ba1ff9c469424a435049f53364d780adecf8f177f3326c1a960b84fa23a"
+    },
+    {
+      "path": "review/host/frozen/crates/shared/tests/package_boot.rs",
+      "bytes": 9703,
+      "sha256": "56c5b42dc6cff44623f3feb56d777c9e1ba2083fe91a13e71d485512a215bed4"
+    },
+    {
+      "path": "review/host/frozen/crates/shared/tests/package_catalog_service.rs",
+      "bytes": 14596,
+      "sha256": "34cb61b64ce1d0aec227f42d1a86302134806a0e2ea0e38b5c149fd7b994f6e2"
+    },
+    {
+      "path": "review/host/frozen/crates/shared/tests/package_symlinks.rs",
+      "bytes": 7901,
+      "sha256": "80059c1514d2009f33dd4fa6a47363a74d3e42932969e05558638ed0e8468ff0"
+    },
+    {
+      "path": "review/host/frozen/crates/shared/tests/raw_store_authorization.rs",
+      "bytes": 11403,
+      "sha256": "ff258d99f540e5b5f01d433c0c1b8b451e7a8e114f08374639017a5834cdd46e"
+    },
+    {
+      "path": "review/host/frozen/crates/shared/tests/resource_policy.rs",
+      "bytes": 3882,
+      "sha256": "63967af10e2a60ec1dd93b7c6b7374bd36b26ecd065bc77b4721dcab26133b75"
+    },
+    {
+      "path": "review/host/frozen/crates/shared/tests/state_schema.rs",
+      "bytes": 8672,
+      "sha256": "995238cfe519fcd0a41fadc22a6c196ce96f64765d64075aef14132567e66f00"
+    },
+    {
+      "path": "review/host/overlay-metadata.txt",
+      "bytes": 364,
+      "sha256": "d46ffc600c1b68629b6e0dd14313c049c867a8b6168aa79ab5849d9c10bd18eb"
+    },
+    {
+      "path": "review/host/rustc-test-compile.stderr.txt",
+      "bytes": 4838,
+      "sha256": "8c675a040d9a53fa3c833738b0e79da79efbd76f8184fac3d02ca8b9ac83c91b"
+    },
+    {
+      "path": "review/host/rustc-test-compile.stdout.txt",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "review/host/shared-test-list.stderr.txt",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "review/host/shared-test-list.stdout.txt",
+      "bytes": 18451,
+      "sha256": "cb5fb6cfaa36148bfb1a6fc72648afc180f9cb9eb9f104139b8f58fc2754a0ca"
+    },
+    {
+      "path": "review/host/toolchain-and-command-log.txt",
+      "bytes": 1613,
+      "sha256": "f8b91a479e124b0efa3505a1de62c3f8ec16cab1a7c50bac330346f0e2b11d16"
+    },
+    {
+      "path": "review/inventory/commands.tsv",
+      "bytes": 2499,
+      "sha256": "8fddbc595d788d76f4ffe5fcb9bfb53d240be8ec25f77772a0001e719a4abdf2"
+    },
+    {
+      "path": "review/inventory/identity-contract-inventory.md",
+      "bytes": 10728,
+      "sha256": "2f9aa6c242c7169187f15ffe5fa21bb6d334338b7c50bd94a7b1d1534286f9d1"
+    },
+    {
+      "path": "review/owner-logs/scriptos-b1-boot-handoff.log",
+      "bytes": 2355,
+      "sha256": "002736a158c892b509aa4b6490225deca8794b78e555e58f3455563016405b48"
+    },
+    {
+      "path": "review/owner-logs/scriptos-b1-default.log",
+      "bytes": 6226,
+      "sha256": "f1aa87369d2e68df99546e183964dce4f292e1bb2d4d9d0baf76b1e64576396b"
+    },
+    {
+      "path": "review/strict/c5-native-application-launch.json",
+      "bytes": 264,
+      "sha256": "374e489a97035c48408c470943eec2658ad3beed1b0943c01cb8c658247541c1"
+    },
+    {
+      "path": "review/strict/c5-native-application-launch.stderr.txt",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "review/strict/c5-native-application-launch.stdout.txt",
+      "bytes": 47,
+      "sha256": "7418228ece800fbfd73ad0cadf69c6a51621972ea6ad7e45d8fce09a67e246fd"
+    },
+    {
+      "path": "review/strict/c5-normal-workspace-runtime.json",
+      "bytes": 262,
+      "sha256": "6e69d10dd9fb8363f30e90a081bb365f14b4288504e386171fbe589e2023647a"
+    },
+    {
+      "path": "review/strict/c5-normal-workspace-runtime.stderr.txt",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "review/strict/c5-normal-workspace-runtime.stdout.txt",
+      "bytes": 46,
+      "sha256": "f7981a391c6028fe561c62256c4277c99775073cf2e81e466d07d4f5c47282a1"
+    },
+    {
+      "path": "review/strict/poc-to-target-cutover.json",
+      "bytes": 250,
+      "sha256": "eb2ec4e8a5f1f3743a50240d941fdd38b9d707f12d5574c169238a1fc4567e26"
+    },
+    {
+      "path": "review/strict/poc-to-target-cutover.stderr.txt",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "review/strict/poc-to-target-cutover.stdout.txt",
+      "bytes": 40,
+      "sha256": "99b62dd83dcd9a1a828cb66f2ba014608519e2189e538d82b33bdecc3c8f8440"
+    },
+    {
+      "path": "review/tracked-status.txt",
+      "bytes": 164,
+      "sha256": "a1452072bd96c8c3735a80cc9245be9de49651e6a90bd808f11979e86f2be70a"
+    }
+  ],
+  "host": {
+    "inputs": [
+      {
+        "path": "crates/shared/Cargo.toml",
+        "sha256": "7fbbb73d8f9b555f9b33c559fce096dbb69bd7d52f9e7c61b7e9c96e575bab9d",
+        "baseline_sha256": "7fbbb73d8f9b555f9b33c559fce096dbb69bd7d52f9e7c61b7e9c96e575bab9d",
+        "provenance": "git 7f0d6d1a7cddf5609c92f8c448c0dd691c1b83fc"
+      },
+      {
+        "path": "crates/shared/src/assembly_data_grant.rs",
+        "sha256": "be229e883094e8d6d067afdd6f744ccc1b08edbfea7ab422a45d1bc4b0b0d43c",
+        "baseline_sha256": "be229e883094e8d6d067afdd6f744ccc1b08edbfea7ab422a45d1bc4b0b0d43c",
+        "provenance": "git 7f0d6d1a7cddf5609c92f8c448c0dd691c1b83fc"
+      },
+      {
+        "path": "crates/shared/src/audit_record.rs",
+        "sha256": "c8959a62831a6361a31b0d91fa3b72ffdfc8304053d73ebfa70e16a5b21672f7",
+        "baseline_sha256": "c8959a62831a6361a31b0d91fa3b72ffdfc8304053d73ebfa70e16a5b21672f7",
+        "provenance": "git 7f0d6d1a7cddf5609c92f8c448c0dd691c1b83fc"
+      },
+      {
+        "path": "crates/shared/src/block_service.rs",
+        "sha256": "0713c275b5fd9adc82fdbaf7803a69b7b7259c7bb8048c0988204fb010e20481",
+        "baseline_sha256": "0713c275b5fd9adc82fdbaf7803a69b7b7259c7bb8048c0988204fb010e20481",
+        "provenance": "git 7f0d6d1a7cddf5609c92f8c448c0dd691c1b83fc"
+      },
+      {
+        "path": "crates/shared/src/boot_bundle.rs",
+        "sha256": "7448db0a1d561a41af18729714a812f024a31769d3a26870313bf46563e0b458",
+        "baseline_sha256": "7448db0a1d561a41af18729714a812f024a31769d3a26870313bf46563e0b458",
+        "provenance": "git 7f0d6d1a7cddf5609c92f8c448c0dd691c1b83fc"
+      },
+      {
+        "path": "crates/shared/src/boot_control.rs",
+        "sha256": "52eee8b15288f9d5e72429b9d3797dab4e2d6e9f52b8594331cb5c5fb2bb4a8b",
+        "baseline_sha256": "52eee8b15288f9d5e72429b9d3797dab4e2d6e9f52b8594331cb5c5fb2bb4a8b",
+        "provenance": "git 7f0d6d1a7cddf5609c92f8c448c0dd691c1b83fc"
+      },
+      {
+        "path": "crates/shared/src/boot_kernel.rs",
+        "sha256": "fa26b87311b13338f9c6256614bb970247ebba90de718641938fd6da752ec8cd",
+        "baseline_sha256": "fa26b87311b13338f9c6256614bb970247ebba90de718641938fd6da752ec8cd",
+        "provenance": "git 7f0d6d1a7cddf5609c92f8c448c0dd691c1b83fc"
+      },
+      {
+        "path": "crates/shared/src/boot_memory_import.rs",
+        "sha256": "791f20f1bcdb2657633410ca7148fcc70cac152b7cc5fce3dce7eb8784a52f8a",
+        "baseline_sha256": "791f20f1bcdb2657633410ca7148fcc70cac152b7cc5fce3dce7eb8784a52f8a",
+        "provenance": "git 7f0d6d1a7cddf5609c92f8c448c0dd691c1b83fc"
+      },
+      {
+        "path": "crates/shared/src/boot_policy.rs",
+        "sha256": "73c63b8e74641cf3710f7724004c3f27db3802a0f0ba111c44b3ba9f11f65bfb",
+        "baseline_sha256": "f4659b5d8733965155010ed43c6fee6991c33e003e88ec53c62f6fcf170fa31c",
+        "provenance": "worktree overlay frozen SHA"
+      },
+      {
+        "path": "crates/shared/src/boot_private_handoff.rs",
+        "sha256": "24beb78b2d68a24588e8bfe733af5c7c9034c52b2286ce51d9ed337ee5dc1d05",
+        "baseline_sha256": "24beb78b2d68a24588e8bfe733af5c7c9034c52b2286ce51d9ed337ee5dc1d05",
+        "provenance": "git 7f0d6d1a7cddf5609c92f8c448c0dd691c1b83fc"
+      },
+      {
+        "path": "crates/shared/src/boot_resident_gateway.rs",
+        "sha256": "a2e5920b3da40966dd36eb40c9aba866212f0af6f87640de3246b9b2dc5bf613",
+        "baseline_sha256": "a2e5920b3da40966dd36eb40c9aba866212f0af6f87640de3246b9b2dc5bf613",
+        "provenance": "git 7f0d6d1a7cddf5609c92f8c448c0dd691c1b83fc"
+      },
+      {
+        "path": "crates/shared/src/boot_root.rs",
+        "sha256": "0c3d5886c2db26b89fa66dcd1edcc42066bfd142a80da3688d1af543465a6d69",
+        "baseline_sha256": "0c3d5886c2db26b89fa66dcd1edcc42066bfd142a80da3688d1af543465a6d69",
+        "provenance": "git 7f0d6d1a7cddf5609c92f8c448c0dd691c1b83fc"
+      },
+      {
+        "path": "crates/shared/src/boot_slot.rs",
+        "sha256": "d3d4d449aeac92b763a5af1615f0f7726a0327e4b350a9241b43d64f3555b256",
+        "baseline_sha256": "d3d4d449aeac92b763a5af1615f0f7726a0327e4b350a9241b43d64f3555b256",
+        "provenance": "git 7f0d6d1a7cddf5609c92f8c448c0dd691c1b83fc"
+      },
+      {
+        "path": "crates/shared/src/bootstrap_catalog.rs",
+        "sha256": "cafb614d726ae20391fee440da687563db69d37eb02acf7769a7d565b36903c7",
+        "baseline_sha256": "cafb614d726ae20391fee440da687563db69d37eb02acf7769a7d565b36903c7",
+        "provenance": "git 7f0d6d1a7cddf5609c92f8c448c0dd691c1b83fc"
+      },
+      {
+        "path": "crates/shared/src/bootstrap_preparation.rs",
+        "sha256": "3d515169e94850e4af0d52c7a3b76bd5bafb849b766301574ab2f07f027ee6bd",
+        "baseline_sha256": "3d515169e94850e4af0d52c7a3b76bd5bafb849b766301574ab2f07f027ee6bd",
+        "provenance": "git 7f0d6d1a7cddf5609c92f8c448c0dd691c1b83fc"
+      },
+      {
+        "path": "crates/shared/src/build_provenance.rs",
+        "sha256": "74dc0bcf5dca141fed071bc2311b038a63ca954d810ae7ac6e1b2844dd312bf4",
+        "baseline_sha256": "74dc0bcf5dca141fed071bc2311b038a63ca954d810ae7ac6e1b2844dd312bf4",
+        "provenance": "git 7f0d6d1a7cddf5609c92f8c448c0dd691c1b83fc"
+      },
+      {
+        "path": "crates/shared/src/byte_stream.rs",
+        "sha256": "1827c36fbebf1b0f6b525ffe1999400a36a146a8f7415eee0e513b2797754014",
+        "baseline_sha256": "1827c36fbebf1b0f6b525ffe1999400a36a146a8f7415eee0e513b2797754014",
+        "provenance": "git 7f0d6d1a7cddf5609c92f8c448c0dd691c1b83fc"
+      },
+      {
+        "path": "crates/shared/src/content_abi_contract.rs",
+        "sha256": "94d705725dd5bf1c2b7cb34325bd75ce1cd4eb30733240d4be60df4e2137213e",
+        "baseline_sha256": "94d705725dd5bf1c2b7cb34325bd75ce1cd4eb30733240d4be60df4e2137213e",
+        "provenance": "git 7f0d6d1a7cddf5609c92f8c448c0dd691c1b83fc"
+      },
+      {
+        "path": "crates/shared/src/credential_enrollment.rs",
+        "sha256": "a0d423b9044a81d2400de45a0a4f6adf8c0bb28a1f030efd94d6898a615ed4bd",
+        "baseline_sha256": "a0d423b9044a81d2400de45a0a4f6adf8c0bb28a1f030efd94d6898a615ed4bd",
+        "provenance": "git 7f0d6d1a7cddf5609c92f8c448c0dd691c1b83fc"
+      },
+      {
+        "path": "crates/shared/src/credential_record.rs",
+        "sha256": "2d8789f503649a227999f08852d8d9e70589c6249c010d64f736d512c93d2033",
+        "baseline_sha256": "2d8789f503649a227999f08852d8d9e70589c6249c010d64f736d512c93d2033",
+        "provenance": "git 7f0d6d1a7cddf5609c92f8c448c0dd691c1b83fc"
+      },
+      {
+        "path": "crates/shared/src/dependency_forest.rs",
+        "sha256": "57c3ee470529ee017377fe2091a6394991f23e7ee0a08a07c673f4b919f27160",
+        "baseline_sha256": "57c3ee470529ee017377fe2091a6394991f23e7ee0a08a07c673f4b919f27160",
+        "provenance": "git 7f0d6d1a7cddf5609c92f8c448c0dd691c1b83fc"
+      },
+      {
+        "path": "crates/shared/src/device_gateway.rs",
+        "sha256": "40ab470f040e9503d977b3afdece7b743b30d97143076c9faed5fdca513c62c6",
+        "baseline_sha256": "40ab470f040e9503d977b3afdece7b743b30d97143076c9faed5fdca513c62c6",
+        "provenance": "git 7f0d6d1a7cddf5609c92f8c448c0dd691c1b83fc"
+      },
+      {
+        "path": "crates/shared/src/entropy_source.rs",
+        "sha256": "87bda2855a3888d0cff776ef5d043ffc2512f8fe40647bfdb73f8739ddb2e185",
+        "baseline_sha256": "87bda2855a3888d0cff776ef5d043ffc2512f8fe40647bfdb73f8739ddb2e185",
+        "provenance": "git 7f0d6d1a7cddf5609c92f8c448c0dd691c1b83fc"
+      },
+      {
+        "path": "crates/shared/src/entry_contract.rs",
+        "sha256": "b3febeb2bcf9089d7c513ed2d8c834af7e56e5f383d0f927bb3c23be4de81238",
+        "baseline_sha256": "b3febeb2bcf9089d7c513ed2d8c834af7e56e5f383d0f927bb3c23be4de81238",
+        "provenance": "git 7f0d6d1a7cddf5609c92f8c448c0dd691c1b83fc"
+      },
+      {
+        "path": "crates/shared/src/environment_policy.rs",
+        "sha256": "8cf8aa6455c1b73b697fcf94a7be8dce0305941660d5cad3e29d8d20407ef07c",
+        "baseline_sha256": "8cf8aa6455c1b73b697fcf94a7be8dce0305941660d5cad3e29d8d20407ef07c",
+        "provenance": "git 7f0d6d1a7cddf5609c92f8c448c0dd691c1b83fc"
+      },
+      {
+        "path": "crates/shared/src/fault_ipc.rs",
+        "sha256": "07bfedab43caead8516e61171106ac0de60fc222d4a07cdbebb0aaf7716fbb3c",
+        "baseline_sha256": "07bfedab43caead8516e61171106ac0de60fc222d4a07cdbebb0aaf7716fbb3c",
+        "provenance": "git 7f0d6d1a7cddf5609c92f8c448c0dd691c1b83fc"
+      },
+      {
+        "path": "crates/shared/src/identity_creation.rs",
+        "sha256": "a4b9c0a20d1efddebab003922eb88cb5a0c18ee52c0f8af03f25b174793e3fe7",
+        "baseline_sha256": "a4b9c0a20d1efddebab003922eb88cb5a0c18ee52c0f8af03f25b174793e3fe7",
+        "provenance": "git 7f0d6d1a7cddf5609c92f8c448c0dd691c1b83fc"
+      },
+      {
+        "path": "crates/shared/src/identity_membership.rs",
+        "sha256": "dd1cacf724fd98f1e6bfb9fd449bd114b358a2da34da1acf77ff0c83cf78745a",
+        "baseline_sha256": "dd1cacf724fd98f1e6bfb9fd449bd114b358a2da34da1acf77ff0c83cf78745a",
+        "provenance": "git 7f0d6d1a7cddf5609c92f8c448c0dd691c1b83fc"
+      },
+      {
+        "path": "crates/shared/src/identity_service.rs",
+        "sha256": "97bc10acb816d3cb648dcb2bdf6a6314aef747255253a37c60565d2caee5cf12",
+        "baseline_sha256": "97bc10acb816d3cb648dcb2bdf6a6314aef747255253a37c60565d2caee5cf12",
+        "provenance": "git 7f0d6d1a7cddf5609c92f8c448c0dd691c1b83fc"
+      },
+      {
+        "path": "crates/shared/src/identity_user_record.rs",
+        "sha256": "ddd985bacec144f8ae4d2938dc3105499add26cc98984c095e70360c62009497",
+        "baseline_sha256": "ddd985bacec144f8ae4d2938dc3105499add26cc98984c095e70360c62009497",
+        "provenance": "git 7f0d6d1a7cddf5609c92f8c448c0dd691c1b83fc"
+      },
+      {
+        "path": "crates/shared/src/interface_contract.rs",
+        "sha256": "f709ea1253df46680c7b1f37a8980e765cdc56126f3e70bea85d03a4ed86758f",
+        "baseline_sha256": "f709ea1253df46680c7b1f37a8980e765cdc56126f3e70bea85d03a4ed86758f",
+        "provenance": "git 7f0d6d1a7cddf5609c92f8c448c0dd691c1b83fc"
+      },
+      {
+        "path": "crates/shared/src/interface_policy.rs",
+        "sha256": "d1a43f91d7c1273c8fa8aa483db4f8923fa6915d21356ae0877514dfce088e35",
+        "baseline_sha256": "d1a43f91d7c1273c8fa8aa483db4f8923fa6915d21356ae0877514dfce088e35",
+        "provenance": "git 7f0d6d1a7cddf5609c92f8c448c0dd691c1b83fc"
+      },
+      {
+        "path": "crates/shared/src/invocation_policy.rs",
+        "sha256": "d57edf67f0b0c5881e4743802ecbd578509f6c10a5d42a25edf02aedb19ee8af",
+        "baseline_sha256": "d57edf67f0b0c5881e4743802ecbd578509f6c10a5d42a25edf02aedb19ee8af",
+        "provenance": "git 7f0d6d1a7cddf5609c92f8c448c0dd691c1b83fc"
+      },
+      {
+        "path": "crates/shared/src/kernel_abi.rs",
+        "sha256": "33f51a80c71cab59088ac182607433d1c7b81fd99170036f8d933c1949320186",
+        "baseline_sha256": "33f51a80c71cab59088ac182607433d1c7b81fd99170036f8d933c1949320186",
+        "provenance": "git 7f0d6d1a7cddf5609c92f8c448c0dd691c1b83fc"
+      },
+      {
+        "path": "crates/shared/src/lib.rs",
+        "sha256": "21c145d4b21551f9917ed62d56eb14de86fff1a6bd26400c4aad1e62164487ca",
+        "baseline_sha256": "21c145d4b21551f9917ed62d56eb14de86fff1a6bd26400c4aad1e62164487ca",
+        "provenance": "git 7f0d6d1a7cddf5609c92f8c448c0dd691c1b83fc"
+      },
+      {
+        "path": "crates/shared/src/machine_generation.rs",
+        "sha256": "f934f670e27790c33085596fbcc59052eb008340831d0bccdadb8d065e74fbc6",
+        "baseline_sha256": "f934f670e27790c33085596fbcc59052eb008340831d0bccdadb8d065e74fbc6",
+        "provenance": "git 7f0d6d1a7cddf5609c92f8c448c0dd691c1b83fc"
+      },
+      {
+        "path": "crates/shared/src/memory_control_anonymous.rs",
+        "sha256": "9dd8f944f38a0b57b658d203e8079233199d5629e5fce42f5af85e1cb478e640",
+        "baseline_sha256": "9dd8f944f38a0b57b658d203e8079233199d5629e5fce42f5af85e1cb478e640",
+        "provenance": "git 7f0d6d1a7cddf5609c92f8c448c0dd691c1b83fc"
+      },
+      {
+        "path": "crates/shared/src/memory_security.rs",
+        "sha256": "8f3f1c270cbc4bb1b36159d8298b7790d04d6581639aedef4420707162ad8f1a",
+        "baseline_sha256": "8f3f1c270cbc4bb1b36159d8298b7790d04d6581639aedef4420707162ad8f1a",
+        "provenance": "git 7f0d6d1a7cddf5609c92f8c448c0dd691c1b83fc"
+      },
+      {
+        "path": "crates/shared/src/memory_service.rs",
+        "sha256": "8541540b56590c24f9915f3de600ec5abd17faffe7b36e5fd3bf9d2624e6cca0",
+        "baseline_sha256": "8541540b56590c24f9915f3de600ec5abd17faffe7b36e5fd3bf9d2624e6cca0",
+        "provenance": "git 7f0d6d1a7cddf5609c92f8c448c0dd691c1b83fc"
+      },
+      {
+        "path": "crates/shared/src/native_notes.rs",
+        "sha256": "95586216e6f1fa12272bc8ccb577e8e73ef3d73eb9999da4d7fe1e41451a4e72",
+        "baseline_sha256": "95586216e6f1fa12272bc8ccb577e8e73ef3d73eb9999da4d7fe1e41451a4e72",
+        "provenance": "git 7f0d6d1a7cddf5609c92f8c448c0dd691c1b83fc"
+      },
+      {
+        "path": "crates/shared/src/native_profile.rs",
+        "sha256": "3aea671bc7edcf963d448c840bd560fe90e76f900c1cee22368d148beaa20468",
+        "baseline_sha256": "3aea671bc7edcf963d448c840bd560fe90e76f900c1cee22368d148beaa20468",
+        "provenance": "git 7f0d6d1a7cddf5609c92f8c448c0dd691c1b83fc"
+      },
+      {
+        "path": "crates/shared/src/package_catalog_service.rs",
+        "sha256": "7fab374449947b65f05a561e70ac572210754f756fb6e01173a6432be61c6348",
+        "baseline_sha256": "7fab374449947b65f05a561e70ac572210754f756fb6e01173a6432be61c6348",
+        "provenance": "git 7f0d6d1a7cddf5609c92f8c448c0dd691c1b83fc"
+      },
+      {
+        "path": "crates/shared/src/package_manifest.rs",
+        "sha256": "5a5c3d1a8bf5d81b198b64d4128a96ef8f29b9ae8c6358e01ea6abd8c9ebf429",
+        "baseline_sha256": "5a5c3d1a8bf5d81b198b64d4128a96ef8f29b9ae8c6358e01ea6abd8c9ebf429",
+        "provenance": "git 7f0d6d1a7cddf5609c92f8c448c0dd691c1b83fc"
+      },
+      {
+        "path": "crates/shared/src/package_object_storage.rs",
+        "sha256": "3b62cca21bb74f98a462e44adb4bec61a9426df2360000addd5c7eaf49ec2886",
+        "baseline_sha256": "3b62cca21bb74f98a462e44adb4bec61a9426df2360000addd5c7eaf49ec2886",
+        "provenance": "git 7f0d6d1a7cddf5609c92f8c448c0dd691c1b83fc"
+      },
+      {
+        "path": "crates/shared/src/package_publication.rs",
+        "sha256": "b33163a2e14e63b2e2185b8ad2a4641e5817c27242f504a78c1aeb8e5871f43d",
+        "baseline_sha256": "b33163a2e14e63b2e2185b8ad2a4641e5817c27242f504a78c1aeb8e5871f43d",
+        "provenance": "git 7f0d6d1a7cddf5609c92f8c448c0dd691c1b83fc"
+      },
+      {
+        "path": "crates/shared/src/package_record.rs",
+        "sha256": "90833d492573cbbc516a30f65e9c5d52ca81a332c52cdd8276764d7e13bae41a",
+        "baseline_sha256": "90833d492573cbbc516a30f65e9c5d52ca81a332c52cdd8276764d7e13bae41a",
+        "provenance": "git 7f0d6d1a7cddf5609c92f8c448c0dd691c1b83fc"
+      },
+      {
+        "path": "crates/shared/src/package_requirements.rs",
+        "sha256": "a50f92df66e4febed7c0e8778f0ddaa04934677d2816acdb999d0969c5ef1bbb",
+        "baseline_sha256": "a50f92df66e4febed7c0e8778f0ddaa04934677d2816acdb999d0969c5ef1bbb",
+        "provenance": "git 7f0d6d1a7cddf5609c92f8c448c0dd691c1b83fc"
+      },
+      {
+        "path": "crates/shared/src/package_service_requirements.rs",
+        "sha256": "71f148254db46c93fd07c1a7d549e74f32bca582668ed9213575fbd425836177",
+        "baseline_sha256": "71f148254db46c93fd07c1a7d549e74f32bca582668ed9213575fbd425836177",
+        "provenance": "git 7f0d6d1a7cddf5609c92f8c448c0dd691c1b83fc"
+      },
+      {
+        "path": "crates/shared/src/platform_resource.rs",
+        "sha256": "48b73c29bf421e4852281b773b15f26b2c97970ab942714c2ecb41efedda85ed",
+        "baseline_sha256": "48b73c29bf421e4852281b773b15f26b2c97970ab942714c2ecb41efedda85ed",
+        "provenance": "git 7f0d6d1a7cddf5609c92f8c448c0dd691c1b83fc"
+      },
+      {
+        "path": "crates/shared/src/random_service.rs",
+        "sha256": "1fc5e7233dc7d82bedb070a566e11d9d61912364848f31a881599388d9884879",
+        "baseline_sha256": "1fc5e7233dc7d82bedb070a566e11d9d61912364848f31a881599388d9884879",
+        "provenance": "git 7f0d6d1a7cddf5609c92f8c448c0dd691c1b83fc"
+      },
+      {
+        "path": "crates/shared/src/raw_store.rs",
+        "sha256": "7d0f85bb294edb53c28353b0a87bbc6894d607f3be18aaca238566cab46fe6ce",
+        "baseline_sha256": "7d0f85bb294edb53c28353b0a87bbc6894d607f3be18aaca238566cab46fe6ce",
+        "provenance": "git 7f0d6d1a7cddf5609c92f8c448c0dd691c1b83fc"
+      },
+      {
+        "path": "crates/shared/src/raw_store_service.rs",
+        "sha256": "53e146e1832d1a29a66c1321b10ffeb7cf59377055a5bf6ccf6cb695f1275372",
+        "baseline_sha256": "53e146e1832d1a29a66c1321b10ffeb7cf59377055a5bf6ccf6cb695f1275372",
+        "provenance": "git 7f0d6d1a7cddf5609c92f8c448c0dd691c1b83fc"
+      },
+      {
+        "path": "crates/shared/src/resource_policy.rs",
+        "sha256": "0af55227b6499bcbb931baa9d8065ae5797bbd3278d5f76edba0b5c61c5645b6",
+        "baseline_sha256": "0af55227b6499bcbb931baa9d8065ae5797bbd3278d5f76edba0b5c61c5645b6",
+        "provenance": "git 7f0d6d1a7cddf5609c92f8c448c0dd691c1b83fc"
+      },
+      {
+        "path": "crates/shared/src/startup_abi.rs",
+        "sha256": "5d94ee4f6b2d3adfd141df9bc2c295510f7bc4f9bdddcdefe7f6061e6f9f724f",
+        "baseline_sha256": "5d94ee4f6b2d3adfd141df9bc2c295510f7bc4f9bdddcdefe7f6061e6f9f724f",
+        "provenance": "git 7f0d6d1a7cddf5609c92f8c448c0dd691c1b83fc"
+      },
+      {
+        "path": "crates/shared/src/state_schema.rs",
+        "sha256": "08bf59416fa0e488940144a7f63f2fb3e12b7367d9e9a093578eac66131ce44c",
+        "baseline_sha256": "08bf59416fa0e488940144a7f63f2fb3e12b7367d9e9a093578eac66131ce44c",
+        "provenance": "git 7f0d6d1a7cddf5609c92f8c448c0dd691c1b83fc"
+      },
+      {
+        "path": "crates/shared/src/system_boot.rs",
+        "sha256": "ce217221606418270a860ba1bc3ae7c5087fe0ad8e3f86a8574cc5ea364c8869",
+        "baseline_sha256": "ce217221606418270a860ba1bc3ae7c5087fe0ad8e3f86a8574cc5ea364c8869",
+        "provenance": "git 7f0d6d1a7cddf5609c92f8c448c0dd691c1b83fc"
+      },
+      {
+        "path": "crates/shared/src/workspace_memory_gateway.rs",
+        "sha256": "8f375d7e9a569ca2a47926c34ad3a5fcc779fd40cbac569c04d028f75fd1817d",
+        "baseline_sha256": "8f375d7e9a569ca2a47926c34ad3a5fcc779fd40cbac569c04d028f75fd1817d",
+        "provenance": "git 7f0d6d1a7cddf5609c92f8c448c0dd691c1b83fc"
+      },
+      {
+        "path": "crates/shared/tests/assembler_boot.rs",
+        "sha256": "384417b8ff3b39d7dfaed893808eee11c5c7b97b75f04f0c6e618626c7c95a23",
+        "baseline_sha256": "384417b8ff3b39d7dfaed893808eee11c5c7b97b75f04f0c6e618626c7c95a23",
+        "provenance": "git 7f0d6d1a7cddf5609c92f8c448c0dd691c1b83fc"
+      },
+      {
+        "path": "crates/shared/tests/assembly_data_grant.rs",
+        "sha256": "162008f72a3e0d43082285fff800d79a0a43efe2084bc9e592cb7cbb33c891c0",
+        "baseline_sha256": "162008f72a3e0d43082285fff800d79a0a43efe2084bc9e592cb7cbb33c891c0",
+        "provenance": "git 7f0d6d1a7cddf5609c92f8c448c0dd691c1b83fc"
+      },
+      {
+        "path": "crates/shared/tests/credential_boot.rs",
+        "sha256": "98ca973142e0b3c86a6394996687ea0d8df21bbb066f75545c417dd64618008d",
+        "baseline_sha256": "98ca973142e0b3c86a6394996687ea0d8df21bbb066f75545c417dd64618008d",
+        "provenance": "git 7f0d6d1a7cddf5609c92f8c448c0dd691c1b83fc"
+      },
+      {
+        "path": "crates/shared/tests/credential_enrollment.rs",
+        "sha256": "1303d3317b34a28d17099cccd16fa0d134d7a82bbac284227c5afd90ebab529c",
+        "baseline_sha256": "1303d3317b34a28d17099cccd16fa0d134d7a82bbac284227c5afd90ebab529c",
+        "provenance": "git 7f0d6d1a7cddf5609c92f8c448c0dd691c1b83fc"
+      },
+      {
+        "path": "crates/shared/tests/credential_identity_binding.rs",
+        "sha256": "2c3d6f100215b00a6baf8a769d540b52a32470faf6f27c3fffe281f7b3f78db5",
+        "baseline_sha256": "2c3d6f100215b00a6baf8a769d540b52a32470faf6f27c3fffe281f7b3f78db5",
+        "provenance": "git 7f0d6d1a7cddf5609c92f8c448c0dd691c1b83fc"
+      },
+      {
+        "path": "crates/shared/tests/credential_record.rs",
+        "sha256": "92add02a63bffce5d16cafc1b2153d3d810b1d10a84c8187fe5733ba17809839",
+        "baseline_sha256": "92add02a63bffce5d16cafc1b2153d3d810b1d10a84c8187fe5733ba17809839",
+        "provenance": "git 7f0d6d1a7cddf5609c92f8c448c0dd691c1b83fc"
+      },
+      {
+        "path": "crates/shared/tests/dependency_forest.rs",
+        "sha256": "f58052834edd95e2d0de199f8ef7bc67830afa5d9238af97cba4ab98aebbc7d7",
+        "baseline_sha256": "f58052834edd95e2d0de199f8ef7bc67830afa5d9238af97cba4ab98aebbc7d7",
+        "provenance": "git 7f0d6d1a7cddf5609c92f8c448c0dd691c1b83fc"
+      },
+      {
+        "path": "crates/shared/tests/entry_contract.rs",
+        "sha256": "00aaa24784e18516b19f306af0ee2f5d569c180112eb99157474088ce7332192",
+        "baseline_sha256": "00aaa24784e18516b19f306af0ee2f5d569c180112eb99157474088ce7332192",
+        "provenance": "git 7f0d6d1a7cddf5609c92f8c448c0dd691c1b83fc"
+      },
+      {
+        "path": "crates/shared/tests/entry_contract_manifest.rs",
+        "sha256": "83ae92372e806ef54862b6bf9d2551b629cf95f327c7d4305a1dd07de16ace52",
+        "baseline_sha256": "83ae92372e806ef54862b6bf9d2551b629cf95f327c7d4305a1dd07de16ace52",
+        "provenance": "git 7f0d6d1a7cddf5609c92f8c448c0dd691c1b83fc"
+      },
+      {
+        "path": "crates/shared/tests/environment_policy.rs",
+        "sha256": "9a9c5f2dd675105557eb77b6d7f24ce8ce8555117fb800c4908193a12e098a7b",
+        "baseline_sha256": "9a9c5f2dd675105557eb77b6d7f24ce8ce8555117fb800c4908193a12e098a7b",
+        "provenance": "git 7f0d6d1a7cddf5609c92f8c448c0dd691c1b83fc"
+      },
+      {
+        "path": "crates/shared/tests/fixtures/interface-contract-v1.bin",
+        "sha256": "7379414fe7143589c8ee3a907ffc583fa528bc0d9ee32f9fd62a08306538813a",
+        "baseline_sha256": "7379414fe7143589c8ee3a907ffc583fa528bc0d9ee32f9fd62a08306538813a",
+        "provenance": "git 7f0d6d1a7cddf5609c92f8c448c0dd691c1b83fc"
+      },
+      {
+        "path": "crates/shared/tests/fixtures/package-content-requirements-v1.bin",
+        "sha256": "f7f7f8301191ea23ee2792a2644ef5c2de9de28dab0bd7a40735cf2096bdc1f5",
+        "baseline_sha256": "f7f7f8301191ea23ee2792a2644ef5c2de9de28dab0bd7a40735cf2096bdc1f5",
+        "provenance": "git 7f0d6d1a7cddf5609c92f8c448c0dd691c1b83fc"
+      },
+      {
+        "path": "crates/shared/tests/fixtures/package-manifest-v2.bin",
+        "sha256": "9007717e9616221732dfc23ca39f76172a03645e26ebdc93037f5beac23fe75f",
+        "baseline_sha256": "9007717e9616221732dfc23ca39f76172a03645e26ebdc93037f5beac23fe75f",
+        "provenance": "git 7f0d6d1a7cddf5609c92f8c448c0dd691c1b83fc"
+      },
+      {
+        "path": "crates/shared/tests/fixtures/package-manifest-v2.py",
+        "sha256": "788b19c1ff26fb0740037f857f0f1598ada456884ea5941e7bbebb8a762dc8a2",
+        "baseline_sha256": "788b19c1ff26fb0740037f857f0f1598ada456884ea5941e7bbebb8a762dc8a2",
+        "provenance": "git 7f0d6d1a7cddf5609c92f8c448c0dd691c1b83fc"
+      },
+      {
+        "path": "crates/shared/tests/fixtures/package-service-requirements-v1.bin",
+        "sha256": "b2c737c74790898e922c0684c4decad2644b201beb8438fff5b02c79121e19b7",
+        "baseline_sha256": "b2c737c74790898e922c0684c4decad2644b201beb8438fff5b02c79121e19b7",
+        "provenance": "git 7f0d6d1a7cddf5609c92f8c448c0dd691c1b83fc"
+      },
+      {
+        "path": "crates/shared/tests/fixtures/state-schema-v1.bin",
+        "sha256": "ec4da88345a15116e77c09a7d549b4f3bdb2fabfe6aed7e6cc5853eed08807f5",
+        "baseline_sha256": "ec4da88345a15116e77c09a7d549b4f3bdb2fabfe6aed7e6cc5853eed08807f5",
+        "provenance": "git 7f0d6d1a7cddf5609c92f8c448c0dd691c1b83fc"
+      },
+      {
+        "path": "crates/shared/tests/identity_boot.rs",
+        "sha256": "e504e0ec7e86a2df1e7517238a75bca36fcd79600a28a47c82202c894900ef1c",
+        "baseline_sha256": "e504e0ec7e86a2df1e7517238a75bca36fcd79600a28a47c82202c894900ef1c",
+        "provenance": "git 7f0d6d1a7cddf5609c92f8c448c0dd691c1b83fc"
+      },
+      {
+        "path": "crates/shared/tests/identity_creation.rs",
+        "sha256": "0aab3169cdf158bb9d5df27e2bfded73b9f0e8739ca97a5ae32dc5e003d5ce0a",
+        "baseline_sha256": "0aab3169cdf158bb9d5df27e2bfded73b9f0e8739ca97a5ae32dc5e003d5ce0a",
+        "provenance": "git 7f0d6d1a7cddf5609c92f8c448c0dd691c1b83fc"
+      },
+      {
+        "path": "crates/shared/tests/identity_creation_history.rs",
+        "sha256": "696fba8cca100a41d289d3588873911bb3bb8c1f7c3a15b14d206ade2369e745",
+        "baseline_sha256": "696fba8cca100a41d289d3588873911bb3bb8c1f7c3a15b14d206ade2369e745",
+        "provenance": "git 7f0d6d1a7cddf5609c92f8c448c0dd691c1b83fc"
+      },
+      {
+        "path": "crates/shared/tests/identity_membership.rs",
+        "sha256": "6bb11b0e7c8ed146cef013fc538aff4cf51c1e6ab58ff25e5b6ced432726364f",
+        "baseline_sha256": "6bb11b0e7c8ed146cef013fc538aff4cf51c1e6ab58ff25e5b6ced432726364f",
+        "provenance": "git 7f0d6d1a7cddf5609c92f8c448c0dd691c1b83fc"
+      },
+      {
+        "path": "crates/shared/tests/identity_service.rs",
+        "sha256": "e4e99c6c394b36296e24a7579fea65ad31ce468218ed8070795ad9deed296291",
+        "baseline_sha256": "e4e99c6c394b36296e24a7579fea65ad31ce468218ed8070795ad9deed296291",
+        "provenance": "git 7f0d6d1a7cddf5609c92f8c448c0dd691c1b83fc"
+      },
+      {
+        "path": "crates/shared/tests/identity_user_record.rs",
+        "sha256": "def59194b688c10e9929c671ae889cc6ad922a1a73f60fd3863649c9c26be7da",
+        "baseline_sha256": "def59194b688c10e9929c671ae889cc6ad922a1a73f60fd3863649c9c26be7da",
+        "provenance": "git 7f0d6d1a7cddf5609c92f8c448c0dd691c1b83fc"
+      },
+      {
+        "path": "crates/shared/tests/interface_policy.rs",
+        "sha256": "12799ba1ff9c469424a435049f53364d780adecf8f177f3326c1a960b84fa23a",
+        "baseline_sha256": "12799ba1ff9c469424a435049f53364d780adecf8f177f3326c1a960b84fa23a",
+        "provenance": "git 7f0d6d1a7cddf5609c92f8c448c0dd691c1b83fc"
+      },
+      {
+        "path": "crates/shared/tests/package_boot.rs",
+        "sha256": "56c5b42dc6cff44623f3feb56d777c9e1ba2083fe91a13e71d485512a215bed4",
+        "baseline_sha256": "56c5b42dc6cff44623f3feb56d777c9e1ba2083fe91a13e71d485512a215bed4",
+        "provenance": "git 7f0d6d1a7cddf5609c92f8c448c0dd691c1b83fc"
+      },
+      {
+        "path": "crates/shared/tests/package_catalog_service.rs",
+        "sha256": "34cb61b64ce1d0aec227f42d1a86302134806a0e2ea0e38b5c149fd7b994f6e2",
+        "baseline_sha256": "34cb61b64ce1d0aec227f42d1a86302134806a0e2ea0e38b5c149fd7b994f6e2",
+        "provenance": "git 7f0d6d1a7cddf5609c92f8c448c0dd691c1b83fc"
+      },
+      {
+        "path": "crates/shared/tests/package_symlinks.rs",
+        "sha256": "80059c1514d2009f33dd4fa6a47363a74d3e42932969e05558638ed0e8468ff0",
+        "baseline_sha256": "80059c1514d2009f33dd4fa6a47363a74d3e42932969e05558638ed0e8468ff0",
+        "provenance": "git 7f0d6d1a7cddf5609c92f8c448c0dd691c1b83fc"
+      },
+      {
+        "path": "crates/shared/tests/raw_store_authorization.rs",
+        "sha256": "ff258d99f540e5b5f01d433c0c1b8b451e7a8e114f08374639017a5834cdd46e",
+        "baseline_sha256": "ff258d99f540e5b5f01d433c0c1b8b451e7a8e114f08374639017a5834cdd46e",
+        "provenance": "git 7f0d6d1a7cddf5609c92f8c448c0dd691c1b83fc"
+      },
+      {
+        "path": "crates/shared/tests/resource_policy.rs",
+        "sha256": "63967af10e2a60ec1dd93b7c6b7374bd36b26ecd065bc77b4721dcab26133b75",
+        "baseline_sha256": "63967af10e2a60ec1dd93b7c6b7374bd36b26ecd065bc77b4721dcab26133b75",
+        "provenance": "git 7f0d6d1a7cddf5609c92f8c448c0dd691c1b83fc"
+      },
+      {
+        "path": "crates/shared/tests/state_schema.rs",
+        "sha256": "995238cfe519fcd0a41fadc22a6c196ce96f64765d64075aef14132567e66f00",
+        "baseline_sha256": "995238cfe519fcd0a41fadc22a6c196ce96f64765d64075aef14132567e66f00",
+        "provenance": "git 7f0d6d1a7cddf5609c92f8c448c0dd691c1b83fc"
+      }
+    ],
+    "executed_tests": 11,
+    "listed_tests": 222,
+    "boot_handoff_executed": false,
+    "cargo_executed": false
+  },
+  "strict_changes": [
+    "c5-normal-workspace-runtime",
+    "c5-native-application-launch",
+    "poc-to-target-cutover"
+  ],
+  "report": {
+    "file": "../../20261005-m1-identity-contract-review.md",
+    "sha256": "a46b2a7cfc99b2fbf1fe179493686295ba6d87f598fe1c2fe7219fcecb01260e"
+  },
+  "documentation_edit": {
+    "path": "openspec/changes/c5-native-application-launch/implementation-plan.md",
+    "sha256": "5cbfc7c13a8778261917b58d00b74b142a47e736b84e4e352508d666340887ab"
+  },
+  "guest_executed": false
+}

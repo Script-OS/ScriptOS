@@ -5,6 +5,10 @@
 
 ## Scope and files
 
+- `crates/sos-kernel/src/lifecycle.rs`（F1 的 subject/issuer、LaunchAuthority、pager 与普通 StartPrepare/Commit 消费者）
+- `crates/sos-kernel/src/production_runtime.rs`（正式 trap 的受权启动与可信调用上下文接线）
+- `crates/shared/src/kernel_abi.rs`（唯一 Receive 身份 wire 与版本注册）
+- `crates/shared/src/audit_record.rs`（origin/sender/charge/provider 身份的共同校验与编解码）
 - `crates/system-services/src/bin/package.rs`（既有语义/模块入口；不代表目标已实现）
 - `crates/system-services/src/bin/assembler.rs`
 - `crates/system-services/src/assembler_runtime.rs`
@@ -35,6 +39,8 @@
 | 拒绝/失败/恢复 | 错误subject/grant/scope、deadline==now、布局/EntryContract冲突提前拒绝；不能在StartCommit内分配/查Package或调用provider；不新增第二launch机制。 |
 | 必须验收 | T1权限矩阵、prepare/commit/abort与handle escrow、同operation重放；唯一shared codec按实际注册版本，无重复Rust布局。 |
 | 交接给 | F2、BP1/BP2、E1/C接口 |
+
+当前身份链的具体前置见[B1/F1 独立复审](../poc-to-target-cutover/reviews/20261005-m1-identity-contract-review.md)：现有内核与 Receive 只接受 Assembler→User、BootServiceSet→BootRoot，普通 StartPrepare 另有 pager/issuer 消费者。F1 必须在同一共同规格中闭合普通 SYSTEM 的批准来源、密封身份、普通 MM layout、Receive 与 Audit 四份身份；只放宽 LaunchAuthority 校验不满足交付。与 B1/A2 协同移交 raw domain selector，跨 VM 的可信 origin 仍由 B3 消费。表示法按现有实体和真实 consumer 推导，本计划不预分配新 tag、伪造 User 或新增 launch 路径。
 
 ### F2 — 最早普通SYSTEM服务启动
 
