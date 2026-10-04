@@ -16,4 +16,4 @@ peer保留的QEMU日志在8帧byte-exact、8192字节、8个echo样本后紧接�
 
 ## Impact
 
-限定`crates/sos-services/src/lib.rs::net_protocol`、`net_test.rs`和PM的H结果消费及专属回归。Channel帧关联算法、DMA状态保留、HPA镜像布局和B virtio-blk/FAT读盘问题各归原独立范围。原RTT项目5/5保留其host/cross证据，不被本项改写成完整guest完成；本项四项任务未实施。登录、shell及普通`/app`/`/deps`仍按C5/M1验收。
+限定`crates/sos-services/src/lib.rs::net_protocol`、`net_test.rs`和PM的H结果消费及专属回归。Channel帧关联算法、DMA状态保留、HPA镜像布局和B virtio-blk/FAT读盘问题各归原独立范围。原RTT项目5/5保留其host/cross证据，不被本项改写成完整guest完成；本次H结果修复及独立guest证据见[本 change 证据](evidence.md)。登录、shell及普通`/app`/`/deps`仍按C5/M1验收。

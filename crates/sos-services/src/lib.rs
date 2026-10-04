@@ -1120,10 +1120,53 @@ pub mod net_protocol {
     pub const GO_MAGIC: u32 = 0x4C00_0001;
     /// pm → app 的 go 魔数（payload[0..4]；两轮相同——GO 语义两轮相同，D26）。
     pub const APP_GO_MAGIC: u32 = 0x4C00_0002;
-    /// app → pm 的轮次结果魔数（payload[0..4]；[4..8]=round_ok u32、
-    /// [8..16]=rx_bytes u64、[16..24]=throughput_bps u64、[24..28]=frames u32、
-    /// [28..32]=关联 echo 样本数、[32..40]=send 调用到匹配 echo 的平均 ticks）。
+    /// app → pm 的轮次结果魔数。完整 32-byte payload 布局由下方 codec 持有。
     pub const APP_RESULT_MAGIC: u32 = 0x4C00_0003;
+    /// app 结果：magic[0..4]、round_ok[4..8]、throughput_bps[8..16]、
+    /// rx_frames[16..20]、echo_samples[20..24]、avg_ticks[24..32]。
+    /// 固定帧长下 rx_bytes = rx_frames × FRAME_LEN，不占第二个 wire 字段。
+    pub fn encode_app_result(
+        payload: &mut [u8; 32],
+        round_ok: u32,
+        throughput_bps: u64,
+        rx_frames: u32,
+        echo_samples: u32,
+        avg_ticks: u64,
+    ) {
+        payload[0..4].copy_from_slice(&APP_RESULT_MAGIC.to_le_bytes());
+        payload[4..8].copy_from_slice(&round_ok.to_le_bytes());
+        payload[8..16].copy_from_slice(&throughput_bps.to_le_bytes());
+        payload[16..20].copy_from_slice(&rx_frames.to_le_bytes());
+        payload[20..24].copy_from_slice(&echo_samples.to_le_bytes());
+        payload[24..32].copy_from_slice(&avg_ticks.to_le_bytes());
+    }
+
+    /// 从 ecall 后的消息缓冲读取结果；逐字节 volatile 保留 PM 对跨 ecall
+    /// 缓冲的真实加载纪律，且不依赖 payload 的 u32/u64 对齐。
+    pub fn decode_app_result(payload: &[u8; 32]) -> Option<(u32, u64, u64, u32, u64)> {
+        fn word(payload: &[u8; 32], offset: usize) -> u32 {
+            let mut bytes = [0; 4];
+            for (i, byte) in bytes.iter_mut().enumerate() {
+                // SAFETY: callers below use only offsets whose four bytes fit in payload.
+                *byte = unsafe { core::ptr::read_volatile(payload.as_ptr().add(offset + i)) };
+            }
+            u32::from_le_bytes(bytes)
+        }
+        fn double_word(payload: &[u8; 32], offset: usize) -> u64 {
+            u64::from(word(payload, offset)) | (u64::from(word(payload, offset + 4)) << 32)
+        }
+        if word(payload, 0) != APP_RESULT_MAGIC {
+            return None;
+        }
+        let frames = word(payload, 16);
+        Some((
+            word(payload, 4),
+            u64::from(frames) * FRAME_LEN as u64,
+            double_word(payload, 8),
+            word(payload, 20),
+            double_word(payload, 24),
+        ))
+    }
     /// 服务自注册的进程 provider 名（"net " 的 u32 LE；D42 统一键空间）。
     pub const NAME_NET: u32 = 0x2074_656E;
     /// net 可写状态块 VA（MM alloc 区块，pm 经 map_block 映射进 net 根）：
@@ -1168,6 +1211,40 @@ pub mod net_protocol {
     pub const ERR_DEVICE: u32 = 4;
     /// 缓冲不足（帧大于缓冲上限）。
     pub const ERR_BUF_TOO_SMALL: u32 = 5;
+
+    #[cfg(test)]
+    mod result_tests {
+        use super::*;
+
+        #[test]
+        fn result_roundtrip_uses_exact_message_payload_and_preserves_u64_metrics() {
+            let mut msg = shared::Message::new();
+            assert_eq!(core::mem::size_of::<shared::Message>(), 40);
+            assert_eq!(msg.payload.len(), 32);
+            let throughput = u64::MAX - 7;
+            let average = 0xF123_4567_89AB_CDEF;
+            encode_app_result(&mut msg.payload, 0, throughput, 8, 8, average);
+            assert_eq!(&msg.payload[24..32], &average.to_le_bytes());
+            assert_eq!(
+                decode_app_result(&msg.payload),
+                Some((0, 8 * FRAME_LEN as u64, throughput, 8, average))
+            );
+        }
+
+        #[test]
+        fn result_failure_empty_samples_and_real_zero_average_stay_distinct() {
+            let mut payload = [0; 32];
+            encode_app_result(&mut payload, 3, 17, 0, 0, 0);
+            assert_eq!(decode_app_result(&payload), Some((3, 0, 17, 0, 0)));
+            encode_app_result(&mut payload, 0, 23, 1, 1, 0);
+            assert_eq!(
+                decode_app_result(&payload),
+                Some((0, FRAME_LEN as u64, 23, 1, 0))
+            );
+            payload[0] ^= 1;
+            assert_eq!(decode_app_result(&payload), None);
+        }
+    }
 }
 
 /// service-vfs 虚拟文件系统服务协议（Task FS-1，D51/D52；service_vfs.rs /

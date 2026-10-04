@@ -102,10 +102,10 @@ use sos_services::exec_protocol::{
 };
 use sos_services::mm_protocol::{CMD_ALLOC, CMD_FREE, CMD_RECLAIM, PERM_RW};
 use sos_services::net_protocol::{
-    APP_CACHE_HPA, APP_GO_MAGIC, APP_RESULT_MAGIC, APP_W_VA, CHANNEL_SIMULATED, CHANNEL_VIRTIO,
-    CMD_METRICS as CMD_NET_METRICS, CMD_RECV as CMD_NET_RECV, CMD_SEND as CMD_NET_SEND,
-    CMD_SHUTDOWN as CMD_NET_SHUTDOWN, CMD_SWITCH as CMD_NET_SWITCH, ERR_NOT_READY,
-    ERR_SUCCESS as NET_ERR_SUCCESS, ETHERTYPE_POC, FRAMES_PER_ROUND, FRAME_LEN,
+    decode_app_result, APP_CACHE_HPA, APP_GO_MAGIC, APP_RESULT_MAGIC, APP_W_VA, CHANNEL_SIMULATED,
+    CHANNEL_VIRTIO, CMD_METRICS as CMD_NET_METRICS, CMD_RECV as CMD_NET_RECV,
+    CMD_SEND as CMD_NET_SEND, CMD_SHUTDOWN as CMD_NET_SHUTDOWN, CMD_SWITCH as CMD_NET_SWITCH,
+    ERR_NOT_READY, ERR_SUCCESS as NET_ERR_SUCCESS, ETHERTYPE_POC, FRAMES_PER_ROUND, FRAME_LEN,
     GO_MAGIC as H_GO_MAGIC, NET_CACHE_HPA, NET_DMA_VA, NET_PID, NET_SCRATCH_VA, NET_W_VA,
 };
 use sos_services::pm_protocol::{IP_PID, MAGIC_WITHDRAW, MAGIC_WITHDRAW_ACK, PM_PID};
@@ -4931,13 +4931,10 @@ fn h_app_round(pid: usize) -> (u32, u64, u64, u32, u64) {
         putstr("[sos-services] service-pm: PANIC: H app died before RESULT (death record), spin\n");
         loop {}
     }
-    (
-        payload_u32(&result, 4),
-        payload_u64(&result, 8),
-        payload_u64(&result, 16),
-        payload_u32(&result, 28),
-        payload_u64(&result, 32),
-    )
+    decode_app_result(&result.payload).unwrap_or_else(|| {
+        putstr("[sos-services] service-pm: PANIC: H app RESULT magic invalid, spin\n");
+        loop {}
+    })
 }
 
 /// H app 退出协议（等 exit_request → **H 专属内联协议**：dereg → MM reclaim

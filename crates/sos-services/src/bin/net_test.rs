@@ -15,7 +15,8 @@
 //! ③ 逐帧 CMD_RECV → NotReady 重试（yield 间隔，有界）→ 写接收区；
 //! ④ RX 按完整帧内容关联到唯一 TX，按 send 调用→匹配 echo 计算样本；
 //! ⑤ CMD_METRICS → 当前渠道吞吐与计数；
-//! ⑥ RESULT → pm（round_ok + rx_bytes + throughput_bps + frames + echo 样本）；
+//! ⑥ RESULT → pm（32-byte payload：round_ok + throughput_bps + frames + echo 样本/均值；
+//!    rx_bytes 由固定帧长与帧数导出）；
 //! ⑦ exit_request → 批准 → process_exit（watch 已清 → 无死亡记录）。
 //!
 //! 帧数据面纪律：帧字节经服务预映射 VA 搬运（禁止 IPC 消息流冒充——
@@ -33,7 +34,7 @@ global_asm!(include_str!("../../app_entry.S"));
 use shared::{Error, Message};
 use sos_services::console::{putdec, putstr};
 use sos_services::net_protocol::{
-    APP_GO_MAGIC, APP_RESULT_MAGIC, APP_RX_OFF, APP_TX_OFF, CMD_METRICS, CMD_RECV, CMD_SEND,
+    encode_app_result, APP_GO_MAGIC, APP_RX_OFF, APP_TX_OFF, CMD_METRICS, CMD_RECV, CMD_SEND,
     ERR_NOT_READY, ERR_SUCCESS, FRAMES_PER_ROUND, FRAME_LEN, NET_PID,
 };
 use sos_services::pm_protocol::PM_PID;
@@ -162,13 +163,14 @@ pub extern "C" fn rust_main() -> ! {
     // ⑥ RESULT → pm
     let result = reply_msg_mut();
     *result = Message::new();
-    result.payload[0..4].copy_from_slice(&APP_RESULT_MAGIC.to_le_bytes());
-    result.payload[4..8].copy_from_slice(&round_ok.to_le_bytes());
-    result.payload[8..16].copy_from_slice(&rx_bytes.to_le_bytes());
-    result.payload[16..24].copy_from_slice(&throughput.to_le_bytes());
-    result.payload[24..28].copy_from_slice(&(rx_frames as u32).to_le_bytes());
-    result.payload[28..32].copy_from_slice(&(samples.count() as u32).to_le_bytes());
-    result.payload[32..40].copy_from_slice(&samples.avg_ticks().unwrap_or(0).to_le_bytes());
+    encode_app_result(
+        &mut result.payload,
+        round_ok,
+        throughput,
+        rx_frames as u32,
+        samples.count() as u32,
+        samples.avg_ticks().unwrap_or(0),
+    );
     let serr = syscall::ipc_send(PM_PID, result);
     putstr("[sos-services] net-test: RESULT sent to pm (round_ok ");
     putdec(round_ok as usize);
