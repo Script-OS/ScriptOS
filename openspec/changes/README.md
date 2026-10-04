@@ -11,8 +11,8 @@ OpenSpec 工作流：`proposal.md`（why/what）→ `design.md`（how）→ `tas
 | [`c5-durable-audit-delivery/`](c5-durable-audit-delivery/proposal.md) | C5 首次用户激活前的 durable Audit/self-accounting 决策 | PROPOSED；待裁决，不作为 implementation authority。 |
 | [`platform-dtb-structural-admission/`](platform-dtb-structural-admission/proposal.md) | DTB 唯一root/完整END/padding/map准入 | PROPOSED；真实parser错误接纳已保全，未改OS实现。 |
 | [`platform-reservation-ram-union/`](platform-reservation-ram-union/proposal.md) | 多RAM相邻联集覆盖保留区 | PROPOSED；两种来源跨tuple误拒绝，纯ledger对照成功，未实施。 |
-| [`platform-inventory-node-retention/`](platform-inventory-node-retention/proposal.md) | 拓扑identity/IRQ-only节点全集 | PROPOSED；parent记录与IRQ遗漏已观察，不新建资源服务，未实施。 |
-| [`platform-mmio-owner-isolation/`](platform-mmio-owner-isolation/proposal.md) | rounded MMIO页对RAM/资源owner独占 | PROPOSED；真实parser+纯ledger相交观察，非guest/MMIO，未实施。 |
+| [`platform-inventory-node-retention/`](platform-inventory-node-retention/proposal.md) | 拓扑identity/IRQ-only节点全集 | 已实施（d39b120e）；真实DTB导出、host/cross证据见原change；非OS启动验收。 |
+| [`platform-mmio-owner-isolation/`](platform-mmio-owner-isolation/proposal.md) | rounded MMIO页对RAM/资源owner独占 | 已实施（ccd219b8）；host parser/ledger证据见原change；非guest MMIO验收。 |
 | [`native-version-chain-contract/`](native-version-chain-contract/proposal.md) | Native 版本 header/aux 范围规范冲突 | PROPOSED；审计及既有测试复验已交付，正文与实现未改。 |
 | [`native-interface-state-reconciliation/`](native-interface-state-reconciliation/proposal.md) | Native 当前 Kernel ABI 与 host/runtime 证据分层同步 | PROPOSED；限定文档修正范围，尚未实施，不开 C5 apply。 |
 | [`filesystem-instance-state-ownership/`](filesystem-instance-state-ownership/proposal.md) | fs实例状态的Rust线程/借用owner | PROPOSED；16项补查、15项原tests与仅编译边界已保全，4项修复任务未实施。 |
@@ -33,14 +33,14 @@ OpenSpec 工作流：`proposal.md`（why/what）→ `design.md`（how）→ `tas
 | [`raw-store-receipt-admission-order-contract-reconciliation/`](raw-store-receipt-admission-order-contract-reconciliation/proposal.md) | RawStore Receipt准入自身metadata Read与业务效果顺序 | PROPOSED；限定准入I/O措辞，保持业务/Caller payload/COW/Write前置门，未实施。 |
 | [`wait-terminal-snapshot-integrity/`](wait-terminal-snapshot-integrity/proposal.md) | 普通发布进入 Terminal 保留序号、ordinary ACK 清终态 level | PROPOSED；两处隔离 host 复现已保全，主线修正未实施。 |
 | [`wait-contract-evidence-reconciliation/`](wait-contract-evidence-reconciliation/proposal.md) | WAIT-1 当前证据与恢复时返回 snapshot 契约同步 | PROPOSED；限定文档修正范围，不新增 runtime 语义或 C5 apply。 |
-| [`legacy-lore-fs-root-provenance/`](legacy-lore-fs-root-provenance/proposal.md) | lorefs恢复根的成功发布身份 | PROPOSED；retained库P2立项，未修改实现，不代签正式RawStore/VFS。 |
-| [`legacy-lore-rollback-publication/`](legacy-lore-rollback-publication/proposal.md) | lorefs回滚先验证根再切换 | PROPOSED；retained库P2立项，未修改实现，不代签正式RawStore/VFS。 |
+| [`legacy-lore-fs-root-provenance/`](legacy-lore-fs-root-provenance/proposal.md) | lorefs恢复根的成功发布身份 | 已实施（d18dda62）；exact root为内存分支元数据，c27补恢复；非正式durable VFS。 |
+| [`legacy-lore-rollback-publication/`](legacy-lore-rollback-publication/proposal.md) | lorefs回滚先验证根再切换 | 已实施（c27b12a5）；独立host恢复复验通过；guest IPC/unknown边界见最新报告。 |
 | [`legacy-lore-tree-namespace-validation/`](legacy-lore-tree-namespace-validation/proposal.md) | lorefs恢复树路径与父目录闭包 | PROPOSED；retained库P2立项，未修改实现，不代签正式RawStore/VFS。 |
 | [`legacy-lore-disk-mount-admission/`](legacy-lore-disk-mount-admission/proposal.md) | 旧lore磁盘完整准入后落claim | PROPOSED；retained库P2立项，未修改实现，不代签正式RawStore/VFS。 |
 | [`legacy-workspace-dynamic-slot-selection/`](legacy-workspace-dynamic-slot-selection/proposal.md) | 动态workspace跳过保留槽选择 | PROPOSED；限定审计立项，未改OS实现，不代签正式create/focus或M1。 |
 | [`legacy-workspace-scatter-prefix-integrity/`](legacy-workspace-scatter-prefix-integrity/proposal.md) | workspace散帧与连续前缀完整性 | PROPOSED；限定审计立项，未改OS实现，不代签正式create/focus或M1。 |
 | [`legacy-workspace-restart-contract-reconciliation/`](legacy-workspace-restart-contract-reconciliation/proposal.md) | restart的first-fit说明与实际接口一致 | PROPOSED；限定审计立项，未改OS实现，不代签正式create/focus或M1。 |
-| [`network-rx-completion-integrity/`](network-rx-completion-integrity/proposal.md) | 网络 RX 完成记录的范围与身份完整性 | PROPOSED；限定P2已审计，未改OS实现，NET-1仍M1后置。 |
+| [`network-rx-completion-integrity/`](network-rx-completion-integrity/proposal.md) | 网络 RX 完成记录的范围与身份完整性 | 已实施（2e650400）；host/RV64证据见原change；非guest或NET-1验收。 |
 | [`network-tx-completion-custody/`](network-tx-completion-custody/proposal.md) | 网络 TX 超时后的完成关联与 DMA 保留 | PROPOSED；限定P2已审计，未改OS实现，NET-1仍M1后置。 |
 | [`network-virtqueue-publication-integrity/`](network-virtqueue-publication-integrity/proposal.md) | 网络 virtqueue 的发布、观察与通知顺序 | PROPOSED；限定P2已审计，未改OS实现，NET-1仍M1后置。 |
 | [`legacy-net-dma-state-retention/`](legacy-net-dma-state-retention/proposal.md) | 旧网络服务初始化保留启动 DMA 地址 | PROPOSED；限定P2已审计，未改OS实现，NET-1仍M1后置。 |
@@ -120,6 +120,8 @@ C4 审计修复子 change 已完成，保留现路径及证据引用；当前[�
 [Formal trap汇编逐项审计](poc-to-target-cutover/reviews/20261004-formal-trap.md)补查20项正式入口/frame/CSR/continuation接缝；19个输入全程保持，隔离S/U裸机QEMU实际执行原汇编并验证31 GPR往返。Rust authority为fixture替代桩，未确认新缺陷、不新增修复项目，不代签正式HS/VS启动、256KiB栈或登录/shell/app/deps。
 
 **独立审计（2026-10-04，M1登录/app-deps主链）**：[逐项报告](poc-to-target-cutover/reviews/20261004-m1-login-app-chain.md)核对A/B/BP/C/D/E/F/G共33片；C5设计交接与runtime分开，现有主链缺口仍由原change承接，未确认新独立缺陷。9条严格OpenSpec验证RC0，未编译或跑QEMU，不能代签当前登录、shell、普通应用或`/app`/`/deps`运行。
+
+**独立复审（2026-10-04，lore分支根恢复）**：[报告](poc-to-target-cutover/reviews/20261004-lore-branch-root.md)确认d18的非main重建串树P2，归已有rollback项目；c27修正库经锁定原依赖版本的host复验。12项接缝核对、6条strict通过；无原Rust测试或guest，本轮不代签正式VFS及登录/app-deps。表中五项已提交修复的早期PROPOSED导航已按限定实施收据更正。
 
 ## 为什么 plan.md 是一个 umbrella change 而不是按 P0–P8 拆成九个
 

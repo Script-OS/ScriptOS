@@ -1,0 +1,57 @@
+{
+  "baseline_head": "d18dda62a96fbca4ca546a6356b5c0cf600d6521",
+  "correction_commit": "c27b12a5fece00d9c18b1e002d365869e226732e",
+  "owned_documents": {
+    "openspec/changes/poc-to-target-cutover/reviews/20261004-lore-branch-root.md": {
+      "sha256": "278f53f801a0c2f47785d5ec7843c7d3d349f87dd50ac4ae02478957c6ccaae1"
+    }
+  },
+  "navigation": {
+    "openspec/changes/README.md": {
+      "working_before_sha256": "16c47ec7b0f9f546ba689e490f6a60b33ef50f6d961e90721c8db26ccb1e9c9b",
+      "working_after_sha256": "c7b92f727344c3ec5854ecbcae56352a82a9e942141390714708edfd883f9e8e",
+      "replacements": [
+        {
+          "old": "| [`platform-inventory-node-retention/`](platform-inventory-node-retention/proposal.md) | 拓扑identity/IRQ-only节点全集 | PROPOSED；parent记录与IRQ遗漏已观察，不新建资源服务，未实施。 |\n",
+          "new": "| [`platform-inventory-node-retention/`](platform-inventory-node-retention/proposal.md) | 拓扑identity/IRQ-only节点全集 | 已实施（d39b120e）；真实DTB导出、host/cross证据见原change；非OS启动验收。 |\n"
+        },
+        {
+          "old": "| [`platform-mmio-owner-isolation/`](platform-mmio-owner-isolation/proposal.md) | rounded MMIO页对RAM/资源owner独占 | PROPOSED；真实parser+纯ledger相交观察，非guest/MMIO，未实施。 |\n",
+          "new": "| [`platform-mmio-owner-isolation/`](platform-mmio-owner-isolation/proposal.md) | rounded MMIO页对RAM/资源owner独占 | 已实施（ccd219b8）；host parser/ledger证据见原change；非guest MMIO验收。 |\n"
+        },
+        {
+          "old": "| [`legacy-lore-fs-root-provenance/`](legacy-lore-fs-root-provenance/proposal.md) | lorefs恢复根的成功发布身份 | PROPOSED；retained库P2立项，未修改实现，不代签正式RawStore/VFS。 |\n",
+          "new": "| [`legacy-lore-fs-root-provenance/`](legacy-lore-fs-root-provenance/proposal.md) | lorefs恢复根的成功发布身份 | 已实施（d18dda62）；exact root为内存分支元数据，c27补恢复；非正式durable VFS。 |\n"
+        },
+        {
+          "old": "| [`legacy-lore-rollback-publication/`](legacy-lore-rollback-publication/proposal.md) | lorefs回滚先验证根再切换 | PROPOSED；retained库P2立项，未修改实现，不代签正式RawStore/VFS。 |\n",
+          "new": "| [`legacy-lore-rollback-publication/`](legacy-lore-rollback-publication/proposal.md) | lorefs回滚先验证根再切换 | 已实施（c27b12a5）；独立host恢复复验通过；guest IPC/unknown边界见最新报告。 |\n"
+        },
+        {
+          "old": "| [`network-rx-completion-integrity/`](network-rx-completion-integrity/proposal.md) | 网络 RX 完成记录的范围与身份完整性 | PROPOSED；限定P2已审计，未改OS实现，NET-1仍M1后置。 |\n",
+          "new": "| [`network-rx-completion-integrity/`](network-rx-completion-integrity/proposal.md) | 网络 RX 完成记录的范围与身份完整性 | 已实施（2e650400）；host/RV64证据见原change；非guest或NET-1验收。 |\n"
+        }
+      ],
+      "insertions": [
+        {
+          "anchor": "## 为什么 plan.md 是一个 umbrella change 而不是按 P0–P8 拆成九个\n",
+          "after": false,
+          "text": "**独立复审（2026-10-04，lore分支根恢复）**：[报告](poc-to-target-cutover/reviews/20261004-lore-branch-root.md)确认d18的非main重建串树P2，归已有rollback项目；c27修正库经锁定原依赖版本的host复验。12项接缝核对、6条strict通过；无原Rust测试或guest，本轮不代签正式VFS及登录/app-deps。表中五项已提交修复的早期PROPOSED导航已按限定实施收据更正。\n\n"
+        }
+      ]
+    },
+    "openspec/changes/poc-to-target-cutover/plan.md": {
+      "working_before_sha256": "c636a84066b3e1fa7764cbe299cd03611c384d91c2778c1415f4407e49e453ae",
+      "working_after_sha256": "14c5ca3769f204739b5ce23953291e889737529c69d9521e489b6f0031dbc66e",
+      "replacements": [],
+      "insertions": [
+        {
+          "anchor": "## 2. 任务状态和证据等级\n\n",
+          "after": true,
+          "text": "**当前独立复审（2026-10-04，lore分支根恢复）**：按root/rollback合同核对12项，见[报告](reviews/20261004-lore-branch-root.md)。d18的main/s1重建选择缺陷沿既有项目由c27修正；锁定原依赖版本的host恢复、继续写入及三处读失败观察通过，guest IPC/durable/多客户端不代签。6条strict通过，整体OS审计继续。\n\n"
+        }
+      ]
+    }
+  },
+  "scope": "Audit-only evidence and own navigation changes; no implementation or foreign task/design changes."
+}

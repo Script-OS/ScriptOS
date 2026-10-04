@@ -1,0 +1,94 @@
+{
+  "utc": "2026-10-04T04:05:50.310794+00:00",
+  "baseline": "d18dda62a96fbca4ca546a6356b5c0cf600d6521",
+  "correction_commit": "c27b12a5fece00d9c18b1e002d365869e226732e",
+  "scope_items": 12,
+  "members": [
+    {
+      "path": "checks.zip",
+      "bytes": 63174,
+      "sha256": "d014c4494e6c1ca9a5dd8c0e915d3e548fb44e1578f3e39c1ee15be3bee3e1f5"
+    },
+    {
+      "path": "contract-inputs.zip",
+      "bytes": 166661,
+      "sha256": "0013d6c9364426ddd5cdcdb09bf76abaeb1d972424f30907cb2d152b4c1b2cb4"
+    },
+    {
+      "path": "corrected-inputs.zip",
+      "bytes": 93241,
+      "sha256": "889d4c1991d5f25bad391c1d8e8478240fb3369544104eb605c73d2927059ce8"
+    },
+    {
+      "path": "final-receipts.zip",
+      "bytes": 16074,
+      "sha256": "924ce885007e5fbad229349ad79c89f13653d396168747d9e7a7f1c77d793cbf"
+    },
+    {
+      "path": "inputs.zip",
+      "bytes": 150964,
+      "sha256": "5452e49b245609eeb0b5ce408939db67eebb72a009730e3b055d0608b67ae66e"
+    },
+    {
+      "path": "publication.json",
+      "bytes": 4680,
+      "sha256": "9600bab20fe4463f9865c2d214074a551672b6415d65842925dfd136026df25a"
+    },
+    {
+      "path": "verify.py",
+      "bytes": 3233,
+      "sha256": "2de7d09dde3e31f6c4442edb7e2b76524ef3ab015ae8444534dbe4043f2133ec"
+    }
+  ],
+  "member_count": 7,
+  "input_group_counts": [
+    29,
+    12,
+    20,
+    5
+  ],
+  "unique_input_count_not_sum": true,
+  "original_tests": 0,
+  "qemu_runs": 0,
+  "owned_cache_cleanup": {
+    "utc": "2026-10-04T04:05:50.308643+00:00",
+    "removed_owned_paths": [
+      {
+        "path": "target/os-review-20261004/lore-branch-root/cargo-owned",
+        "bytes_before_cleanup": 11147167
+      },
+      {
+        "path": "target/os-review-20261004/lore-branch-root/corrected-cargo-owned",
+        "bytes_before_cleanup": 11153624
+      },
+      {
+        "path": "target/os-review-20261004/lore-branch-root/baseline-pinned-cargo-owned",
+        "bytes_before_cleanup": 10532954
+      },
+      {
+        "path": "target/os-review-20261004/lore-branch-root/corrected-pinned-cargo-owned",
+        "bytes_before_cleanup": 10538701
+      },
+      {
+        "path": "target/os-review-20261004/lore-branch-root/observer-owned",
+        "bytes_before_cleanup": 865200
+      },
+      {
+        "path": "target/os-review-20261004/lore-branch-root/corrected-observer-owned",
+        "bytes_before_cleanup": 895000
+      },
+      {
+        "path": "target/os-review-20261004/lore-branch-root/baseline-pinned-observer-owned",
+        "bytes_before_cleanup": 849744
+      },
+      {
+        "path": "target/os-review-20261004/lore-branch-root/corrected-pinned-observer-owned",
+        "bytes_before_cleanup": 879568
+      }
+    ],
+    "all_absent_after": true,
+    "bytes_removed": 46861958,
+    "foreign_targets_touched": false,
+    "rlib_binary_hashes_recorded_but_bytes_not_archived": true
+  }
+}

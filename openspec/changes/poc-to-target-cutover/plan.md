@@ -61,6 +61,8 @@
 
 ## 2. 任务状态和证据等级
 
+**当前独立复审（2026-10-04，lore分支根恢复）**：按root/rollback合同核对12项，见[报告](reviews/20261004-lore-branch-root.md)。d18的main/s1重建选择缺陷沿既有项目由c27修正；锁定原依赖版本的host恢复、继续写入及三处读失败观察通过，guest IPC/durable/多客户端不代签。6条strict通过，整体OS审计继续。
+
 **当前独立审计（2026-10-04，M1登录/app-deps主链）**：按A/B/BP/C/D/E/F/G的33个实施切片核对合同、当前consumer和提交边界，见[逐项报告](reviews/20261004-m1-login-app-chain.md)。C4历史启动不代签当前工作树，C5设计勾选不表示runtime完成；主链缺口沿原change实施，本轮无新finding/proposal。9条严格OpenSpec验证RC0，0编译/原Rust测试/QEMU；整体OS审计继续。
 
 **当前独立审计（2026-10-04，Formal trap汇编）**：[报告与证据](reviews/20261004-formal-trap.md)补查20项正式入口/frame/CSR/continuation接缝。19个输入在7条命令执行前后保持；一个隔离S/U裸机QEMU fixture实际执行原汇编并验证31 GPR往返、四result槽与CSR/栈断言，未运行原Rust tests。替代Rust桩、fixture offsets及4KiB栈不证明正式HS/VS、authority或256KiB预算；未确认新缺陷，不改实现/task，不代签登录/shell/app/deps。
