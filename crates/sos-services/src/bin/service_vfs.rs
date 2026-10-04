@@ -978,19 +978,31 @@ pub extern "C" fn rust_main() -> ! {
     register_as_provider();
 
     loop {
-        let msg = recv_msg_mut();
-        let err = syscall::ipc_recv(msg);
-        if err != Error::Success {
-            putstr("[sos-services] service-vfs: recv error ");
-            putdec(err as usize);
-            putstr(" — continue\n");
-            continue;
-        }
-        let cmd = unsafe { core::ptr::read_volatile(msg.payload.as_ptr()) };
+        // cap/store/blk 等待可嵌套进入 shutdown_flow 并重用 RECV。
+        // 按原 ecall 读取纪律形成完整 owned 请求后，才进入 handler。
+        let msg = {
+            let recv = recv_msg_mut();
+            let err = syscall::ipc_recv(recv);
+            if err != Error::Success {
+                putstr("[sos-services] service-vfs: recv error ");
+                putdec(err as usize);
+                putstr(" — continue\n");
+                continue;
+            }
+            let mut owned = Message::new();
+            owned.sender = unsafe { core::ptr::read_volatile(&recv.sender as *const u32) };
+            owned.recver = unsafe { core::ptr::read_volatile(&recv.recver as *const u32) };
+            for i in 0..32 {
+                owned.payload[i] =
+                    unsafe { core::ptr::read_volatile(recv.payload.as_ptr().add(i)) };
+            }
+            owned
+        };
+        let cmd = msg.payload[0];
         match cmd {
             CMD_MOUNTS => handle_mounts(),
             CMD_LS | CMD_STAT | CMD_READ | CMD_WRITE | CMD_MKDIR | CMD_RM | CMD_SNAPSHOT
-            | CMD_ROLLBACK => handle_fs(cmd, msg, &tmpfs),
+            | CMD_ROLLBACK => handle_fs(cmd, &msg, &tmpfs),
             CMD_SHUTDOWN => shutdown_flow(),
             other => {
                 putstr("[sos-services] service-vfs: unknown command ");

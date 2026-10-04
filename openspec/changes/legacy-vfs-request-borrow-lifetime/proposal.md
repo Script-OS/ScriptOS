@@ -14,7 +14,7 @@
 
 保持原 cap 拦截、sender/recver、payload 解析、回复关联及 shutdown 后拒绝晚到 FS 请求的行为。按实际 ecall/volatile 纪律取得完整消息，不以改变 unsafe 注释、复制裸指针或假造更短 lifetime 代替所有权修正。
 
-当前仅立项，**PROPOSED，修复未实施**。本项不建立正式 VFS、durable shutdown、`/app`/`/deps` 或 legacy↔formal 桥；C6 J3/C7 K1 的旧 Message/PID runtime 退役仍按原计划。
+本项已在保留 VFS consumer 实施；RV64 ELF 构建及 guest 限制见[证据](evidence.md)。本项不建立正式 VFS、durable shutdown、`/app`/`/deps` 或 legacy↔formal 桥；C6 J3/C7 K1 的旧 Message/PID runtime 退役仍按原计划。
 
 ## Capabilities
 

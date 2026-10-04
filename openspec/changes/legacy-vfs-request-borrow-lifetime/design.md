@@ -21,3 +21,7 @@ Rust 的共享引用参数在函数调用期间仍受保护；从外层 UnsafeCe
 若已有可运行保留链，受控验证 FS 请求等待期间的 PM shutdown、晚到 FS 拒绝和退出批准；仅在合法修复后路径验证，不执行旧无效借用。旧 boot HPA 问题未闭合时明确记录 guest 未运行，源码/编译不能代签 guest。不得用只检查 helper 字符串或复刻实现的测试冒充运行证明。
 
 本项不要求为测试抽出新 executor/transport 服务。普通登录、shell、应用及 `/app`/`/deps` 沿 C5 原验收，整机停止和持久重启沿 I2/I3。
+
+## 实施核对（2026-10-04）
+
+GO 后主循环在一次 `ipc_recv` 成功后沿原逐字段 volatile 纪律复制 sender、recver 与32字节 payload，形成局部 `Message`；静态 RECV 的独占借用在 `handle_fs` 前结束。后者仍按原 cap/store/blk、回复与 shutdown 路径执行。`reply` 对 RECV 当前 sender 的原读取纪律保留；正常 provider 回包仍使用独立 REPLY，shutdown 后晚到 FS 的 `ERR_STORE` 路由也未改。实际构建与未运行的 guest 边界见[证据](evidence.md)。

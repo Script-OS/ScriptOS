@@ -62,3 +62,7 @@ python3 openspec/changes/poc-to-target-cutover/reviews/evidence/vfs-private-ipc-
 ```
 
 只读校验归档，current另报当前漂移；整体OS审计继续。
+
+## 后续修复追踪（2026-10-04）
+
+上文同槽借用结论是修复前历史状态。独立 [legacy-vfs-request-borrow-lifetime](../../legacy-vfs-request-borrow-lifetime/proposal.md) 已让主循环在处理前按原字段级 volatile 纪律取得完整 owned `Message`；cap/store/blk 等待中的 shutdown 不再重借用外层请求对象。其[执行证据](../../legacy-vfs-request-borrow-lifetime/evidence.md)记录 RV64 service-vfs ELF 构建及 guest 未验收边界。RamFs 实例状态、backend/I/O 与正式停止协议仍属各自项目。
