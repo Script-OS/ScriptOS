@@ -119,6 +119,68 @@ fn anonymous_fault(operation: MmAnonymousOperation, page_gva: u64) -> ReceivedFa
     }
 }
 
+#[test]
+fn pinned_dma_and_anonymous_admission_share_request_identity() {
+    let caller = driver_caller();
+    let mut registry = registry();
+    let profile = DmaWindowProfileKey::new(17).unwrap();
+    let first = registry
+        .prepare_pinned_dma_window_publication(
+            caller,
+            MmSystemMemoryRequestId::new(1).unwrap(),
+            profile,
+        )
+        .unwrap();
+    assert_eq!(
+        registry.prepare_anonymous_admission(caller, reserve(1, 1)),
+        Err(MmRuntimeLayoutError::StaleRequest)
+    );
+    registry.commit_pinned_dma_window_publication(first);
+    let anonymous = registry
+        .prepare_anonymous_admission(caller, reserve(2, 1))
+        .unwrap();
+    let anonymous = registry
+        .commit_anonymous_admission_after_kernel_commit(anonymous, 11, 0)
+        .unwrap();
+    assert_eq!(
+        registry.prepare_pinned_dma_window_publication(
+            caller,
+            MmSystemMemoryRequestId::new(2).unwrap(),
+            DmaWindowProfileKey::new(18).unwrap(),
+        ),
+        Err(MmRuntimeLayoutError::StaleRequest)
+    );
+    let pending = registry
+        .prepare_pinned_dma_window_publication(
+            caller,
+            MmSystemMemoryRequestId::new(3).unwrap(),
+            DmaWindowProfileKey::new(18).unwrap(),
+        )
+        .unwrap();
+    assert_eq!(
+        registry.prepare_anonymous_admission(caller, reserve(4, 1)),
+        Err(MmRuntimeLayoutError::WrongPhase)
+    );
+    assert_eq!(
+        registry
+            .handle_anonymous_release(caller, release(4, anonymous), |_| {
+                panic!("conflicting release reached kernel")
+            })
+            .unwrap(),
+        MmSystemMemoryReply::Failed(MmSystemMemoryProviderStatus::WrongPhase)
+    );
+    assert_eq!(registry.layout(0).unwrap().request_high_water, 3);
+    registry.commit_pinned_dma_window_publication(pending);
+    assert_eq!(
+        registry
+            .handle_anonymous_release(caller, release(3, anonymous), |_| {
+                panic!("reused DMA request reached kernel")
+            })
+            .unwrap(),
+        MmSystemMemoryReply::Failed(MmSystemMemoryProviderStatus::StaleRequest)
+    );
+}
+
 // Only this local MM transition is exercised here. Synthetic terminal kernel outcomes are not
 // evidence that an actual MemoryControl capability, workspace promise, PTE or fault path exists.
 #[test]

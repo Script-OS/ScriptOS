@@ -10,7 +10,7 @@ SystemMemory v1 要求 request id 在当前 exact Process generation 内严格�
 
 在原 MM requester/root/profile 事实内受理 Pinned DMA：新请求遵循共用高水位，绑定 operation/profile；已受理请求只恢复原字段及 kernel 首次 publication。较低且未受理、其它操作已占用的 key、字段漂移均须在 op5 effect 前结构化拒绝。ambiguous outcome 保留原请求和消费事实。
 
-状态 **PROPOSED，未实施**。见[逐项审计](../poc-to-target-cutover/reviews/20261003-mm-request-identity.md)：13项既有host tests通过，另一个错误现状观察执行3个case；03编译失败与04摘要更正均保留。
+状态 **已实施**。本项修正的宿主、正式 MM 构建和栈证据见[evidence](evidence/20261005-mm-pinned-dma-request-identity.md)；原错误现状和失败观察仍保留在[逐项审计](../poc-to-target-cutover/reviews/20261003-mm-request-identity.md)。
 
 ## Capabilities
 

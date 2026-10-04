@@ -152,7 +152,7 @@ impl MmAnonymousOperation {
         } == other
     }
 
-    fn release_request(self) -> Option<MmSystemMemoryRequest> {
+    pub(super) fn release_request(self) -> Option<MmSystemMemoryRequest> {
         self.release.map(|release| match release {
             MmAnonymousReleaseState::Pending(request)
             | MmAnonymousReleaseState::Released(request)
@@ -383,6 +383,7 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
                 Err(MmRuntimeLayoutError::StaleRequest)
             };
         }
+        self.require_no_conflicting_pinned_dma(root_index, requester, request.request_id())?;
         let layout = self.layouts[root_index].as_ref().unwrap();
         if request.request_id().raw() <= layout.request_high_water {
             return Err(MmRuntimeLayoutError::StaleRequest);
@@ -548,6 +549,13 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
         let (caller_root, requester) = self
             .resolve_requester(caller)
             .map_err(|_| runtime_native::trap::KernelCallError::NonCanonicalSuccess)?;
+        if let Err(error) =
+            self.require_no_conflicting_pinned_dma(caller_root, requester, request_id)
+        {
+            return Ok(MmSystemMemoryReply::Failed(
+                crate::mm_runtime_layout_failure_status(error),
+            ));
+        }
         if request_id.raw()
             > self.layouts[caller_root]
                 .as_ref()

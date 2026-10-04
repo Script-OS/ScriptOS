@@ -25,7 +25,7 @@ use shared::{
         BootMemoryImportStreamView,
     },
     kernel_abi::{
-        BulkBufferProfileKey, HandleType, RawHandle, ReceivedCallerIdentity,
+        BulkBufferProfileKey, DmaWindowProfileKey, HandleType, RawHandle, ReceivedCallerIdentity,
         ReceivedInvocationEnvelope, ReceivedIssuerKind, ReceivedSubjectKind,
         VirtualLayoutReservationId,
     },
@@ -307,6 +307,43 @@ pub struct PreparedMmRuntimeLayoutRelease {
     record: MmRuntimeLayoutReservation,
 }
 
+/// One authenticated request for a boot-resident DMA profile. The kernel remains the sole
+/// authority for the pin, Buffer and original source grant; MM retains only request admission.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct MmPinnedDmaAdmission {
+    requester: MmSystemMemoryRequester,
+    request: MmSystemMemoryRequestId,
+    profile_key: DmaWindowProfileKey,
+    published: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+#[must_use = "a pinned DMA admission must be committed only after kernel publication succeeds"]
+pub struct PreparedMmPinnedDmaPublication {
+    root_index: usize,
+    slot_index: usize,
+    admission: MmPinnedDmaAdmission,
+    address_space: BootMemoryImportIdentity,
+}
+
+impl PreparedMmPinnedDmaPublication {
+    pub const fn requester(&self) -> MmSystemMemoryRequester {
+        self.admission.requester
+    }
+
+    pub const fn request(&self) -> MmSystemMemoryRequestId {
+        self.admission.request
+    }
+
+    pub const fn profile_key(&self) -> DmaWindowProfileKey {
+        self.admission.profile_key
+    }
+
+    pub const fn address_space(&self) -> BootMemoryImportIdentity {
+        self.address_space
+    }
+}
+
 impl PreparedMmRuntimeLayoutRelease {
     pub const fn record(&self) -> MmRuntimeLayoutReservation {
         self.record
@@ -343,6 +380,7 @@ pub struct MmAddressSpaceLayout {
     requester: Option<MmSystemMemoryRequester>,
     request_high_water: u64,
     retryable_abort: Option<MmRuntimeLayoutReservation>,
+    pinned_dma: [Option<MmPinnedDmaAdmission>; shared::boot_root::MAX_ROOT_IMAGE_MAPPINGS],
     regions: VirtualLayoutRegistry<MM_LAYOUT_REGIONS_PER_ROOT>,
     #[cfg(feature = "c4-memory-import")]
     memory_usage: MemoryPageLimits,
@@ -362,6 +400,7 @@ impl MmAddressSpaceLayout {
             requester: None,
             request_high_water: 0,
             retryable_abort: None,
+            pinned_dma: [None; shared::boot_root::MAX_ROOT_IMAGE_MAPPINGS],
             regions: VirtualLayoutRegistry::new(),
             #[cfg(feature = "c4-memory-import")]
             memory_usage: MemoryPageLimits {
@@ -689,24 +728,161 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
         Ok(())
     }
 
-    /// Resolve the exact driver Process and target AddressSpace for a pinned-DMA request from
-    /// kernel-minted Receive facts. The request payload supplies neither identity; the machine
-    /// profile key remains a non-authoritative selector checked by MemoryControl.
-    pub fn driver_dma_window_target(
-        &self,
+    /// Admit a pinned-DMA request against the same per-root request sequence as device, bulk and
+    /// anonymous operations. One profile has one boot-resident Buffer object; exact retries still
+    /// call MemoryControl to recover the original source handle and grant. A kernel outcome that
+    /// MM cannot prove effect-free keeps this bounded admission pending until exact recovery or
+    /// generation teardown, so no higher request can pass it.
+    pub fn prepare_pinned_dma_window_publication(
+        &mut self,
         caller: ReceivedCallerIdentity,
-    ) -> Result<(MmSystemMemoryRequester, BootMemoryImportIdentity), MmRuntimeLayoutError> {
+        request: MmSystemMemoryRequestId,
+        profile_key: DmaWindowProfileKey,
+    ) -> Result<PreparedMmPinnedDmaPublication, MmRuntimeLayoutError> {
         if self.phase != MmBootRegistryPhase::Active {
             return Err(MmRuntimeLayoutError::NotActive);
         }
         let (layout_index, requester) = self.resolve_requester(caller)?;
-        let address_space = self
-            .layouts
-            .get(layout_index)
-            .and_then(Option::as_ref)
+        let layout = self.layouts[layout_index]
+            .as_ref()
+            .ok_or(MmRuntimeLayoutError::WrongPhase)?;
+        if layout.requester.is_some_and(|bound| bound != requester) {
+            return Err(MmRuntimeLayoutError::UnauthorizedCaller);
+        }
+        for (slot_index, admission) in layout.pinned_dma.iter().copied().enumerate() {
+            let Some(admission) = admission else { continue };
+            if admission.requester != requester {
+                continue;
+            }
+            if admission.request == request {
+                if admission.profile_key != profile_key {
+                    return Err(MmRuntimeLayoutError::StaleRequest);
+                }
+                return Ok(PreparedMmPinnedDmaPublication {
+                    root_index: layout_index,
+                    slot_index,
+                    admission,
+                    address_space: layout.address_space,
+                });
+            }
+            if admission.profile_key == profile_key && admission.published {
+                return Err(MmRuntimeLayoutError::StaleRequest);
+            }
+            if !admission.published {
+                return Err(MmRuntimeLayoutError::WrongPhase);
+            }
+        }
+        if self.runtime_layouts.iter().copied().any(|slot| {
+            matches!(slot,
+                MmRuntimeLayoutSlot::Projecting(record)
+                    | MmRuntimeLayoutSlot::Reserved(record)
+                    | MmRuntimeLayoutSlot::ReleasePending(record)
+                    if record.requester == requester && record.request == request)
+        }) || self
+            .last_runtime_releases
+            .iter()
+            .flatten()
+            .any(|record| record.requester == requester && record.request == request)
+            || layout
+                .retryable_abort
+                .is_some_and(|record| record.requester == requester && record.request == request)
+        {
+            return Err(MmRuntimeLayoutError::StaleRequest);
+        }
+        if self.runtime_layouts.iter().copied().any(|slot| {
+            matches!(slot,
+                MmRuntimeLayoutSlot::Projecting(record)
+                    | MmRuntimeLayoutSlot::ReleasePending(record)
+                    if record.requester == requester)
+        }) {
+            return Err(MmRuntimeLayoutError::WrongPhase);
+        }
+        #[cfg(feature = "c4-memory-import")]
+        {
+            if self.anonymous_operations.iter().flatten().any(|operation| {
+                operation.requester() == requester
+                    && (operation.request().request_id() == request
+                        || operation
+                            .release_request()
+                            .is_some_and(|release| release.request_id() == request))
+            }) {
+                return Err(MmRuntimeLayoutError::StaleRequest);
+            }
+            self.require_no_pending_anonymous(requester)?;
+        }
+        if request.raw() <= layout.request_high_water {
+            return Err(MmRuntimeLayoutError::StaleRequest);
+        }
+        let slot_index = layout
+            .pinned_dma
+            .iter()
+            .position(Option::is_none)
+            .ok_or(MmRuntimeLayoutError::CapacityExceeded)?;
+        let admission = MmPinnedDmaAdmission {
+            requester,
+            request,
+            profile_key,
+            published: false,
+        };
+        let address_space = layout.address_space;
+        let layout = self.layouts[layout_index]
+            .as_mut()
+            .expect("the authenticated root layout must remain present");
+        layout.requester = Some(requester);
+        layout.request_high_water = request.raw();
+        layout.retryable_abort = None;
+        layout.pinned_dma[slot_index] = Some(admission);
+        Ok(PreparedMmPinnedDmaPublication {
+            root_index: layout_index,
+            slot_index,
+            admission,
+            address_space,
+        })
+    }
+
+    /// A successful op5 result only marks MM's request fact; it does not copy or reissue the
+    /// kernel-owned Buffer/source grant. Published exact retries pass through op5 again.
+    pub fn commit_pinned_dma_window_publication(
+        &mut self,
+        prepared: PreparedMmPinnedDmaPublication,
+    ) {
+        let layout = self.layouts[prepared.root_index]
+            .as_mut()
+            .expect("the admitted DMA root must remain present");
+        assert_eq!(layout.address_space, prepared.address_space);
+        let current = layout.pinned_dma[prepared.slot_index]
+            .as_mut()
+            .expect("the admitted DMA slot must remain occupied");
+        assert_eq!(current.requester, prepared.admission.requester);
+        assert_eq!(current.request, prepared.admission.request);
+        assert_eq!(current.profile_key, prepared.admission.profile_key);
+        current.published = true;
+    }
+
+    fn require_no_conflicting_pinned_dma(
+        &self,
+        layout_index: usize,
+        requester: MmSystemMemoryRequester,
+        request: MmSystemMemoryRequestId,
+    ) -> Result<(), MmRuntimeLayoutError> {
+        for admission in self.layouts[layout_index]
+            .as_ref()
             .ok_or(MmRuntimeLayoutError::WrongPhase)?
-            .address_space;
-        Ok((requester, address_space))
+            .pinned_dma
+            .iter()
+            .flatten()
+        {
+            if admission.requester != requester {
+                continue;
+            }
+            if admission.request == request {
+                return Err(MmRuntimeLayoutError::StaleRequest);
+            }
+            if !admission.published {
+                return Err(MmRuntimeLayoutError::WrongPhase);
+            }
+        }
+        Ok(())
     }
 
     /// Resolve one bulk profile exclusively from the authenticated caller root and its opaque
@@ -835,6 +1011,7 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
                 MmRuntimeLayoutSlot::Vacant { .. } | MmRuntimeLayoutSlot::Retired => unreachable!(),
             };
         }
+        self.require_no_conflicting_pinned_dma(layout_index, requester, request)?;
         if self
             .last_runtime_releases
             .iter()
@@ -992,6 +1169,7 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
                 MmRuntimeLayoutSlot::Vacant { .. } | MmRuntimeLayoutSlot::Retired => unreachable!(),
             };
         }
+        self.require_no_conflicting_pinned_dma(owner_layout_index, requester, request)?;
         if self
             .last_runtime_releases
             .iter()
@@ -1882,6 +2060,210 @@ mod tests {
     }
 
     #[test]
+    fn pinned_dma_uses_the_root_request_sequence_without_a_virtual_reservation() {
+        let caller = driver_caller();
+        let profile = DmaWindowProfileKey::new(17).unwrap();
+        let other_profile = DmaWindowProfileKey::new(18).unwrap();
+        let mut registry = MmBootRegistry::<1, 1, 1>::new();
+        registry
+            .stage(BootMemoryImportStreamView::parse(&fixture()).unwrap())
+            .unwrap();
+        registry.mark_ready().unwrap();
+        let device = projection(
+            registry
+                .prepare_degraded_device_layout_reservation(caller, request(2), spec(1, 12, false))
+                .unwrap(),
+        );
+        registry.commit_device_layout_projection(device);
+        let regions = registry.layout(0).unwrap().regions().count();
+        let operation = registry.next_layout_operation;
+        #[cfg(feature = "c4-memory-import")]
+        let usage = registry.layout(0).unwrap().memory_usage;
+
+        for stale in [request(1), request(2)] {
+            assert_eq!(
+                registry.prepare_pinned_dma_window_publication(caller, stale, profile),
+                Err(MmRuntimeLayoutError::StaleRequest)
+            );
+        }
+        let first = registry
+            .prepare_pinned_dma_window_publication(caller, request(3), profile)
+            .unwrap();
+        assert_eq!(first.requester().process().slot, caller.process_slot);
+        assert_eq!(
+            first.address_space(),
+            registry.layout(0).unwrap().address_space()
+        );
+        assert_eq!(first.request(), request(3));
+        assert_eq!(first.profile_key(), profile);
+        assert_eq!(registry.layout(0).unwrap().request_high_water, 3);
+        assert_eq!(registry.layout(0).unwrap().regions().count(), regions);
+        assert_eq!(registry.runtime_layout_count(), 1);
+        assert_eq!(registry.next_layout_operation, operation);
+        #[cfg(feature = "c4-memory-import")]
+        assert_eq!(registry.layout(0).unwrap().memory_usage, usage);
+        assert_eq!(
+            registry.prepare_pinned_dma_window_publication(caller, request(3), other_profile),
+            Err(MmRuntimeLayoutError::StaleRequest)
+        );
+        assert_eq!(
+            registry.prepare_degraded_device_layout_reservation(
+                caller,
+                request(3),
+                spec(1, 12, false)
+            ),
+            Err(MmRuntimeLayoutError::StaleRequest)
+        );
+        assert_eq!(
+            registry.prepare_degraded_device_layout_reservation(
+                caller,
+                request(4),
+                spec(1, 12, false)
+            ),
+            Err(MmRuntimeLayoutError::WrongPhase)
+        );
+        assert_eq!(
+            registry.prepare_pinned_dma_window_publication(caller, request(4), other_profile),
+            Err(MmRuntimeLayoutError::WrongPhase)
+        );
+        let retry = registry
+            .prepare_pinned_dma_window_publication(caller, request(3), profile)
+            .unwrap();
+        assert_eq!(retry, first);
+        // The first op5 result may be unknown; dropping its local token cannot release the key.
+        drop(first);
+        registry.commit_pinned_dma_window_publication(retry);
+        assert_eq!(
+            registry.prepare_pinned_dma_window_publication(caller, request(4), profile),
+            Err(MmRuntimeLayoutError::StaleRequest)
+        );
+        let newer_device = projection(
+            registry
+                .prepare_degraded_device_layout_reservation(caller, request(4), spec(1, 12, false))
+                .unwrap(),
+        );
+        registry.commit_device_layout_projection(newer_device);
+        assert_eq!(registry.layout(0).unwrap().request_high_water, 4);
+        assert_eq!(
+            registry.prepare_pinned_dma_window_publication(caller, request(4), other_profile),
+            Err(MmRuntimeLayoutError::StaleRequest)
+        );
+        let replay = registry
+            .prepare_pinned_dma_window_publication(caller, request(3), profile)
+            .unwrap();
+        assert!(replay.admission.published);
+    }
+
+    #[test]
+    fn pinned_dma_admission_is_bounded_and_caller_local() {
+        let caller = driver_caller();
+        let mut registry = MmBootRegistry::<1, 1, 1>::new();
+        registry
+            .stage(BootMemoryImportStreamView::parse(&fixture()).unwrap())
+            .unwrap();
+        registry.mark_ready().unwrap();
+        let first_profile = DmaWindowProfileKey::new(1).unwrap();
+        let pending = registry
+            .prepare_pinned_dma_window_publication(caller, request(1), first_profile)
+            .unwrap();
+        let wrong_caller = ReceivedCallerIdentity {
+            process_generation: caller.process_generation + 1,
+            ..caller
+        };
+        assert_eq!(
+            registry.prepare_pinned_dma_window_publication(wrong_caller, request(1), first_profile),
+            Err(MmRuntimeLayoutError::UnauthorizedCaller)
+        );
+        assert_eq!(
+            registry.prepare_pinned_dma_window_publication(caller, request(2), first_profile),
+            Err(MmRuntimeLayoutError::WrongPhase)
+        );
+        registry.commit_pinned_dma_window_publication(pending);
+        for index in 1..shared::boot_root::MAX_ROOT_IMAGE_MAPPINGS {
+            let profile = DmaWindowProfileKey::new(index as u64 + 1).unwrap();
+            let admitted = registry
+                .prepare_pinned_dma_window_publication(caller, request(index as u64 + 1), profile)
+                .unwrap();
+            registry.commit_pinned_dma_window_publication(admitted);
+        }
+        let previous_high_water = registry.layout(0).unwrap().request_high_water;
+        assert_eq!(
+            registry.prepare_pinned_dma_window_publication(
+                caller,
+                request(previous_high_water + 1),
+                DmaWindowProfileKey::new(previous_high_water + 1).unwrap(),
+            ),
+            Err(MmRuntimeLayoutError::CapacityExceeded)
+        );
+        assert_eq!(
+            registry.layout(0).unwrap().request_high_water,
+            previous_high_water
+        );
+    }
+
+    #[test]
+    fn pinned_dma_and_bulk_keys_are_isolated_by_authenticated_root() {
+        let mut registry = MmBootRegistry::<2, 2, 2>::new();
+        registry
+            .stage(BootMemoryImportStreamView::parse(&bulk_fixture()).unwrap())
+            .unwrap();
+        registry.mark_ready().unwrap();
+        let bulk_owner = ReceivedCallerIdentity {
+            process_slot: 9,
+            ..bulk_caller()
+        };
+        let other = driver_caller();
+        let owner_dma = registry
+            .prepare_pinned_dma_window_publication(
+                bulk_owner,
+                request(1),
+                DmaWindowProfileKey::new(17).unwrap(),
+            )
+            .unwrap();
+        assert_eq!(owner_dma.requester().process().slot, 9);
+        assert_eq!(registry.layout(1).unwrap().request_high_water, 1);
+        assert_eq!(registry.layout(0).unwrap().request_high_water, 0);
+        assert_eq!(
+            registry.prepare_degraded_bulk_buffer_window_reservation(
+                bulk_owner,
+                request(1),
+                BulkBufferProfileKey::new(17).unwrap(),
+            ),
+            Err(MmRuntimeLayoutError::StaleRequest)
+        );
+        let other_dma = registry
+            .prepare_pinned_dma_window_publication(
+                other,
+                request(1),
+                DmaWindowProfileKey::new(18).unwrap(),
+            )
+            .unwrap();
+        registry.commit_pinned_dma_window_publication(other_dma);
+        registry.commit_pinned_dma_window_publication(owner_dma);
+        let bulk = projection(
+            registry
+                .prepare_degraded_bulk_buffer_window_reservation(
+                    bulk_owner,
+                    request(2),
+                    BulkBufferProfileKey::new(17).unwrap(),
+                )
+                .unwrap(),
+        );
+        assert_eq!(bulk.record().requester().process().slot, 9);
+        assert_eq!(registry.layout(1).unwrap().request_high_water, 2);
+        assert_eq!(registry.layout(0).unwrap().request_high_water, 1);
+        assert_eq!(
+            registry.prepare_pinned_dma_window_publication(
+                bulk_owner,
+                request(2),
+                DmaWindowProfileKey::new(19).unwrap(),
+            ),
+            Err(MmRuntimeLayoutError::StaleRequest)
+        );
+        registry.abort_runtime_layout_projection(bulk);
+    }
+
+    #[test]
     fn candidate_owns_records_and_activation_is_monotonic() {
         let mut registry = MmBootRegistry::<1, 1, 1>::new();
         {
@@ -1965,7 +2347,11 @@ mod tests {
         let view = BootMemoryImportStreamView::parse(&words).unwrap();
         registry.stage(view).unwrap();
         assert_eq!(
-            registry.driver_dma_window_target(caller),
+            registry.prepare_pinned_dma_window_publication(
+                caller,
+                first_request,
+                DmaWindowProfileKey::new(17).unwrap(),
+            ),
             Err(MmRuntimeLayoutError::NotActive)
         );
         assert_eq!(
@@ -1973,25 +2359,17 @@ mod tests {
             Err(MmRuntimeLayoutError::NotActive)
         );
         registry.mark_ready().unwrap();
-        let (dma_requester, dma_address_space) = registry.driver_dma_window_target(caller).unwrap();
-        assert_eq!(
-            dma_requester.process(),
-            BootMemoryImportIdentity {
-                slot: caller.process_slot,
-                generation: caller.process_generation,
-            }
-        );
-        assert_eq!(
-            dma_address_space,
-            registry.layout(0).unwrap().address_space()
-        );
         let wrong_generation = ReceivedCallerIdentity {
             subject_primary: 8,
             issuer_revision: 8,
             ..caller
         };
         assert_eq!(
-            registry.driver_dma_window_target(wrong_generation),
+            registry.prepare_pinned_dma_window_publication(
+                wrong_generation,
+                first_request,
+                DmaWindowProfileKey::new(17).unwrap(),
+            ),
             Err(MmRuntimeLayoutError::UnauthorizedCaller)
         );
         assert_eq!(

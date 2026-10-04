@@ -654,38 +654,49 @@ fn handle_reserve(
 
 #[cfg(target_os = "scriptos")]
 fn handle_acquire_pinned_dma_window(
-    registry: &SystemMmBootRegistry,
+    registry: &mut SystemMmBootRegistry,
     caller: ReceivedCallerIdentity,
     request: MmSystemMemoryRequestId,
     profile_key: shared::kernel_abi::DmaWindowProfileKey,
     deadline: AbsoluteDeadline,
 ) -> MmSystemMemoryReply {
-    let (requester, address_space) = match registry.driver_dma_window_target(caller) {
-        Ok(target) => target,
-        Err(error) => {
-            return MmSystemMemoryReply::Failed(mm_runtime_layout_failure_status(error));
-        }
-    };
+    let prepared =
+        match registry.prepare_pinned_dma_window_publication(caller, request, profile_key) {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                return MmSystemMemoryReply::Failed(mm_runtime_layout_failure_status(error));
+            }
+        };
+    let requester = prepared.requester();
+    let address_space = prepared.address_space();
     let address_space =
         MemoryControlAddressSpaceIdentity::new(address_space.slot, address_space.generation)
             .unwrap_or_else(|| runtime_native::entry_contract_failure());
     let process = requester.process();
     let process = MemoryControlProcessIdentity::new(process.slot, process.generation)
         .unwrap_or_else(|| runtime_native::entry_contract_failure());
-    let request = MemoryControlPublishPinnedDmaWindowRequest::new(
+    let descriptor = MemoryControlPublishPinnedDmaWindowRequest::new(
         address_space,
         process,
-        request.raw(),
-        profile_key,
+        prepared.request().raw(),
+        prepared.profile_key(),
     )
     .unwrap_or_else(|| runtime_native::entry_contract_failure());
 
-    match invoke_pinned_dma_window(request, deadline) {
-        Ok(publication) => MmSystemMemoryReply::PinnedDmaWindow {
-            buffer: publication.buffer(),
-            gva: publication.gva(),
-            length: publication.length(),
-        },
+    match invoke_pinned_dma_window(descriptor, deadline) {
+        Ok(publication) => {
+            registry.commit_pinned_dma_window_publication(prepared);
+            MmSystemMemoryReply::PinnedDmaWindow {
+                buffer: publication.buffer(),
+                gva: publication.gva(),
+                length: publication.length(),
+            }
+        }
+        // StalePermit does not prove that no first pin was published: its source may have been
+        // closed or reclaimed. Keep the admission so a higher request cannot mint a new pin.
+        Err(KernelCallError::Kernel(KernelStatus::StalePermit)) => {
+            MmSystemMemoryReply::Failed(MmSystemMemoryProviderStatus::StaleRequest)
+        }
         Err(KernelCallError::Kernel(status)) => MmSystemMemoryReply::Failed(
             recoverable_memory_control_status(status)
                 .unwrap_or_else(|| runtime_native::entry_contract_failure()),
