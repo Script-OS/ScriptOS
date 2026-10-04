@@ -1,0 +1,51 @@
+{
+  "baseline_head": "f70144d9cc3cc5b9e234415f5eaa6455c7d45883",
+  "owned_documents": {
+    "openspec/changes/poc-to-target-cutover/reviews/20261004-retained-private-ipc.md": {
+      "sha256": "bb2ae997a338590f18246c3ab5ea84b74d8e28fc01a037337d62168628b1698c"
+    },
+    "openspec/changes/legacy-assembler-request-borrow-lifetime/.openspec.yaml": {
+      "sha256": "b0f6955b21b7719691781ee3dab70b33c499fa77bfc34cda9d950c56bd45a64d"
+    },
+    "openspec/changes/legacy-assembler-request-borrow-lifetime/proposal.md": {
+      "sha256": "830483837cc2b9a12f675156de66e5c2f318aad6a12e65a2f5d778723e4266c0"
+    },
+    "openspec/changes/legacy-assembler-request-borrow-lifetime/design.md": {
+      "sha256": "9dd004ae310d9e060bc8888760d2281da28978955da62e5ba948feaa8d284755"
+    },
+    "openspec/changes/legacy-assembler-request-borrow-lifetime/tasks.md": {
+      "sha256": "4948bfa1a73258c3fac2eb1b6f186b86f6cc39f71975950975ee927615e11201"
+    }
+  },
+  "navigation": {
+    "openspec/changes/README.md": {
+      "working_before_sha256": "06119933005ef282611f934e3dbaca6cd33450fa08c23f7ba31c57fd4181c6b2",
+      "working_after_sha256": "7a72764b10e4e7f2feaaf7c09e4379afac79386a6ef991306aa442ded37151cf",
+      "replacements": [],
+      "insertions": [
+        {
+          "anchor": "| [`legacy-vfs-request-borrow-lifetime/`](legacy-vfs-request-borrow-lifetime/proposal.md)",
+          "after": false,
+          "text": "| [`legacy-assembler-request-borrow-lifetime/`](legacy-assembler-request-borrow-lifetime/proposal.md) | 保留assembler launch的同槽消息借用 | PROPOSED；普通checkout等待重借RECV，源码/语言合同确认P2，4项未实施；不代签formal launch/app-deps。 |\n"
+        },
+        {
+          "anchor": "## 为什么 plan.md 是一个 umbrella change 而不是按 P0–P8 拆成九个\n",
+          "after": false,
+          "text": "**独立审计（2026-10-04，保留服务私有IPC）**：[逐项报告](poc-to-target-cutover/reviews/20261004-retained-private-ipc.md)核对20项task/spec接缝；新增assembler launch共享请求与普通checkout同槽重借用P2，单独立项4个未实施任务。store/blk独立回复、PM owned消息与其它已核路径分层；6条strict通过，未构建/测试/QEMU，不改实现/原任务。\n\n"
+        }
+      ]
+    },
+    "openspec/changes/poc-to-target-cutover/plan.md": {
+      "working_before_sha256": "100e5eed6d76be2418060edd0aee761966aa27e09bb6067801c2bd6baff3816f",
+      "working_after_sha256": "bb03f787ad7bf2939f9725febf0b1c375fd382e05b3e38ead1392db665b165a5",
+      "replacements": [],
+      "insertions": [
+        {
+          "anchor": "## 2. 任务状态和证据等级\n\n",
+          "after": true,
+          "text": "**当前独立审计（2026-10-04，保留服务私有IPC）**：按原task J/D48、D43与C5 F3–F5/C7 K1核20项，见[报告](reviews/20261004-retained-private-ipc.md)。确认assembler请求参数跨普通checkout等待，recv_reply重借同RECV，立[独立修正](../legacy-assembler-request-borrow-lifetime/proposal.md)，4项未实施。VFS同类问题归原项目；store/blk独立槽、PM owned消息不误报。6条strict通过，无Rust构建/tests/QEMU、产品或原任务改动，不代签登录/shell/app-deps；整体OS审计继续。\n\n"
+        }
+      ]
+    }
+  }
+}

@@ -16,6 +16,7 @@ OpenSpec 工作流：`proposal.md`（why/what）→ `design.md`（how）→ `tas
 | [`native-version-chain-contract/`](native-version-chain-contract/proposal.md) | Native 版本 header/aux 范围规范冲突 | PROPOSED；审计及既有测试复验已交付，正文与实现未改。 |
 | [`native-interface-state-reconciliation/`](native-interface-state-reconciliation/proposal.md) | Native 当前 Kernel ABI 与 host/runtime 证据分层同步 | PROPOSED；限定文档修正范围，尚未实施，不开 C5 apply。 |
 | [`filesystem-instance-state-ownership/`](filesystem-instance-state-ownership/proposal.md) | fs实例状态的Rust线程/借用owner | 已实施（5942baea）；23项host/RV64收据见原change，guest未运行；私有消息借用另立项。 |
+| [`legacy-assembler-request-borrow-lifetime/`](legacy-assembler-request-borrow-lifetime/proposal.md) | 保留assembler launch的同槽消息借用 | PROPOSED；普通checkout等待重借RECV，源码/语言合同确认P2，4项未实施；不代签formal launch/app-deps。 |
 | [`legacy-vfs-request-borrow-lifetime/`](legacy-vfs-request-borrow-lifetime/proposal.md) | 保留VFS请求与嵌套shutdown的消息借用 | PROPOSED；源码/语言合同确认P2，4项未实施任务；未执行UB/guest，不改wire或正式关闭合同。 |
 | [`legacy-argv-rust-memory-boundary/`](legacy-argv-rust-memory-boundary/proposal.md) | 保留argv适配器的Rust访存前提 | PROPOSED；safe裸地址/静态引用边界确认，4项修复任务未实施。 |
 | [`legacy-argv-write-bounds/`](legacy-argv-write-bounds/proposal.md) | 保留PM argv终止符与容量一致性 | PROPOSED；满长未终止源在safe seam写出1025字节，3项修复任务未实施。 |
@@ -131,6 +132,8 @@ C4 审计修复子 change 已完成，保留现路径及证据引用；当前[�
 **独立复审（2026-10-04，初始栈绑定）**：[逐项报告](poc-to-target-cutover/reviews/20261004-start-stack-binding.md)核对19项原task/spec。未提交工作树修正已补齐Stack、pager/population与双guard；123项唯一原host、RV64 library、正式kernel-only ELF及2条strict通过。本轮无新finding，不修改实现/原tasks；无signed chain/QEMU/登录/app-deps验收。
 
 **独立复审（2026-10-04，旧网络DMA参数）**：[逐项报告](poc-to-target-cutover/reviews/20261004-net-dma-retention.md)核对18项状态布局/GO/首次构造/switch/guest边界；2项同源原host、真实crate配置的RV64平铺镜像及3条strict通过。未提交修正解决先写后清；task1.4仍待实际反向首次切换，不改实现/原tasks、不代签NET-1/M1。
+
+**独立审计（2026-10-04，保留服务私有IPC）**：[逐项报告](poc-to-target-cutover/reviews/20261004-retained-private-ipc.md)核对20项task/spec接缝；新增assembler launch共享请求与普通checkout同槽重借用P2，单独立项4个未实施任务。store/blk独立回复、PM owned消息与其它已核路径分层；6条strict通过，未构建/测试/QEMU，不改实现/原任务。
 
 ## 为什么 plan.md 是一个 umbrella change 而不是按 P0–P8 拆成九个
 

@@ -61,6 +61,8 @@
 
 ## 2. 任务状态和证据等级
 
+**当前独立审计（2026-10-04，保留服务私有IPC）**：按原task J/D48、D43与C5 F3–F5/C7 K1核20项，见[报告](reviews/20261004-retained-private-ipc.md)。确认assembler请求参数跨普通checkout等待，recv_reply重借同RECV，立[独立修正](../legacy-assembler-request-borrow-lifetime/proposal.md)，4项未实施。VFS同类问题归原项目；store/blk独立槽、PM owned消息不误报。6条strict通过，无Rust构建/tests/QEMU、产品或原任务改动，不代签登录/shell/app-deps；整体OS审计继续。
+
 **当前独立复审（2026-10-04，旧网络DMA参数）**：按[原项目](../legacy-net-dma-state-retention/proposal.md)逐项核18条接缝，见[报告](reviews/20261004-net-dma-retention.md)。冻结未提交工作字节的2项同源helper原tests、configured RV64 service-net和3条strict通过；1.4仍未勾，simulated-first→virtio真实descriptor/QueuePFN/echo未验收。无新finding、产品改动或guest重跑；镜像重叠债务独立保留，整体OS审计继续。
 
 **当前独立复审（2026-10-04，初始栈绑定）**：按[原修正项](../start-stack-binding-integrity/proposal.md)逐项核19条接缝，见[报告](reviews/20261004-start-stack-binding.md)。冻结未提交lifecycle修正的123项原host tests、RV64 library与正式kernel-only ELF build、2条strict均通过；原5tasks仍unchecked，本轮未确认新finding、未改实现或phase。未执行签名/QEMU，不代签登录、shell或`/app`/`/deps`；整体OS审计继续。
