@@ -1721,8 +1721,13 @@ page_count；D90 先恢复 Decommit，再释放源剩余页，Virtual 最后关�
 MM 只对成功 Installed 计 resident；HS 已物化但尚未安装的页不能一并退款。kernel 原
 Decommit 记录关闭的 mapped attachment 数，exact HS Committed 后随 ABI10 完成观察返回，
 MM 在原记录中一次结算。fault 重试推进原 pending 事务并重查 Virtual；满额但仍有未确认
-Decommit 时在固定期限内恢复后再判容量。完整 allocator empty/drain、有界终态 ACK 与
-真实跨层运行仍须验证，当前 anonymous client grants 和 HS 十一根 guard 继续关闭。
+Decommit 时在固定期限内恢复后再判容量。§253（2026-09-13）的“anonymous client grants
+和 HS 十一根 guard 关闭”是当时 checkpoint，不是当前状态。当前 C4 roster 只向 Package
+与 assembler 授予匿名四类操作；kernel op7 从原 Active MemoryControl 重验 descriptor、grant
+及本代 BootRoot target，HS 私有 gateway 由 stopped workspace/Frozen owner 执行。C4 phase
+exit 已有独立出口验收。本轮 host journal/codec 复验及这些既有记录的边界见[证据分层](../../../openspec/changes/anonymous-current-evidence-reconciliation/evidence/20261005-current-evidence.md)。
+普通进程授权、完整 allocator empty/drain、有界终态 ACK、真实 Native transport 与完整 H4
+仍须按原任务验证；真实 all-hart TLB/fence、aperture 与物理 backing 回收也没有由 host 证据代签。
 把仍在使用的 private block 错报为空只会使该 Process 后续访问
 失效或得到重新物化的零页，绝不能释放其他 Process、shared object 或 device 的 backing。
 

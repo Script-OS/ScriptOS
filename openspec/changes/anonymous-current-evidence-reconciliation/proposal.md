@@ -8,9 +8,9 @@
 
 ## What Changes
 
-仅同步 `memory-service.md:1718–1719` 附近的当前证据结语：为旧 grants/guard 限制标明历史 checkpoint，引用现有受限 C4 授权、正式消费者与出口记录，分开本轮 host 复验和仍缺少的完整运行证据。带日期的 §253–256 历史记录保持。
+仅同步 Memory Service「empty page purge 与跨层回收」段末的当前证据结语：为旧 grants/guard 限制标明历史 checkpoint，引用现有受限 C4 授权、正式消费者与出口记录，分开本轮 host 复验和仍缺少的完整运行证据。带日期的 §253–256 历史记录保持。
 
-本 change 仅 PROPOSED，尚未修改权威正文；不改变匿名内存事务、授权、wire、资源预算或唯一 ActiveBatch。
+本 change 仅同步文档事实；不改变匿名内存事务、授权、wire、资源预算或唯一 ActiveBatch。
 
 ## Capabilities
 
@@ -20,4 +20,4 @@
 
 拟修改范围仅为 Memory Service 当前证据段。D127 的带日期实施记录、Native ABI10、HS gateway v5、C4 出口状态和 C5 apply 状态不凭本项改变。Fault、Wait、VM 与其它既有债务由原 change 持有。
 
-证据见[匿名内存 operation journal 逐项审计](../poc-to-target-cutover/reviews/20261003-anonymous-operation.md)。
+证据见[匿名内存 operation journal 逐项审计](../poc-to-target-cutover/reviews/20261003-anonymous-operation.md)及[本项证据分层记录](evidence/20261005-current-evidence.md)。
