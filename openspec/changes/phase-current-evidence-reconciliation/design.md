@@ -14,6 +14,7 @@
 2. M1 与 proposal 只引用证据 owner，不另建状态 authority；保留 C5 尚未开放 apply 及普通用户闭包缺失的边界。
 3. 保留带日期历史 checkpoint，不全仓替换“六根/十根”历史字样。
 4. 构建指南保留 no-clobber、role separation、`PublishIndeterminate` 和 host/runtime 区分。环境私钥配置按执行窗口记录，不把指南变成私钥路径 owner，不内嵌密钥、不重建签名产物或重跑 QEMU。
+5. BootstrapPreparationRecord 只替换“当前实现与验收”末段的过期 C4 出口声明，指向原 C4 复核及唯一 phase 游标；保留 codec/Head/unknown mutation/Write-Flush corpus 的原边界。原 C4 无用户 preparation 与尚未实施的普通 Assembly 激活分别陈述，不改文件格式或验收要求。
 
 ## Risks / Trade-offs
 

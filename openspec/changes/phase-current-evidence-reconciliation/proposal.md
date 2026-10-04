@@ -8,6 +8,8 @@
 
 ## What Changes
 
+assembler preparation 补充审计还确认，[BootstrapPreparationRecord](../../../docs/interfaces/storage-formats/bootstrap-preparation-record-v1.0.md)“当前实现与验收”末段仍否认同盘重启、同链故障矩阵与 C4 exit，和原出口报告的两次实际消费者、五份原 mount 对照及故障闭包直接冲突。本项目追加这一处无日期状态投影；只引用既有 C4 出口，不改格式、恢复/持久化合同或用户激活要求。补充依据见[逐项审计](../poc-to-target-cutover/reviews/20261004-assembler-prepare.md)。
+
 仅同步上述当前 phase/roster 投影与构建指南的当前工具入口、selector 和证据摘要，引用原 phase 游标、plan §2 与 C4 出口。当前计数/API 从原 CLI、shared 常量及唯一 machine source 导出；保留带日期历史 checkpoint，不修改阶段的目标、依赖或验收要求。
 
 本 change 为 PROPOSED，未改上述正文。按当前 phase 游标，C5 为 DESIGN HANDOFF READY / APPLY NOT EXECUTED，尚无登录、shell 或普通 `/app`/`/deps` 运行闭包。
@@ -18,7 +20,7 @@
 
 ## Impact
 
-拟修改仅限 M1 当前一句、umbrella proposal 的阶段摘要，以及 `openspec/dev/build-and-toolchain.md` 行70与90–103的当前说明。指南中的角色分离、发布不确定性、无跨文件事务和 runtime authority 边界必须保留；旧环境“key 未配置”只能作为有日期的历史观察，不能否定已保全的出口。长期 task VERIFIED、C7 删除门、普通用户和 C5 durable Audit 决策不受本项改变；Native heap README 由[独立同步项](../native-heap-consumer-evidence-reconciliation/proposal.md)持有。
+拟修改仅限 M1 当前一句、umbrella proposal 的阶段摘要、`openspec/dev/build-and-toolchain.md` 行70与90–103的当前说明，以及 BootstrapPreparationRecord 当前验收末段。指南中的角色分离、发布不确定性、无跨文件事务和 runtime authority 边界必须保留；旧环境“key 未配置”只能作为有日期的历史观察，不能否定已保全的出口。preparation 不包含 User/AssemblyRevision，不授 Ready 或普通启动权；原 C4 同链出口与本轮 host 复验分别引用，不声称重跑签名/QEMU。长期 task VERIFIED、C7 删除门、普通用户和 C5 durable Audit 决策不受本项改变；Native heap README 由[独立同步项](../native-heap-consumer-evidence-reconciliation/proposal.md)持有。
 
 证据见[Native heap 审计的前置状态核对](../poc-to-target-cutover/reviews/20261003-native-heap.md)、[当前 phase 游标](../poc-to-target-cutover/milestones/closed-world-cutover.md) §15.2.1 与[原 C4 出口](../c4-runtime-acceptance-evidence/post-repair-acceptance.md)。本轮没有重新执行启动验收。
 

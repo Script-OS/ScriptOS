@@ -1,0 +1,50 @@
+{
+  "baseline_head": "abd377aea7d2d3c304c11f6f3b6fc61b56a2ca84",
+  "owned_documents": {
+    "openspec/changes/phase-current-evidence-reconciliation/proposal.md": {
+      "sha256": "9f652477b9801a398ae1822319ee1f8851c99ae092b7bc76792ad2d8c14ddcd9",
+      "frozen_before_sha256": "2ce15937f3023a8b668975582cb9ac302c955c6d37607c514e680211b1c76100",
+      "kind": "existing_root_audit_proposal_extension"
+    },
+    "openspec/changes/phase-current-evidence-reconciliation/design.md": {
+      "sha256": "a9b91a3ffa68540df8356f42611ab5e128186ca0363127ba790d6a2561dd2c69",
+      "frozen_before_sha256": "794550b2f28118ba72016b310214919988f2ec634c3e7f7b6669474497d053be",
+      "kind": "existing_root_audit_proposal_extension"
+    },
+    "openspec/changes/phase-current-evidence-reconciliation/tasks.md": {
+      "sha256": "a29ba7b5dcc46d28e6c86f83fad28319bb4a67ac33de28f660ead4fe4ec03e2b",
+      "frozen_before_sha256": "89dcbb20a021a7c2c0fee6c55a21b85f101b98570ce9a8ae9ae87048a77adb35",
+      "kind": "existing_root_audit_proposal_extension"
+    },
+    "openspec/changes/poc-to-target-cutover/reviews/20261004-assembler-prepare.md": {
+      "sha256": "f1daed324ad4fba694baaa3e010b08e8f29625ffcd5eedc58c180283ef26352a",
+      "kind": "new_audit_report"
+    }
+  },
+  "navigation": {
+    "openspec/changes/README.md": {
+      "working_before_sha256": "d45bbb2e9ebfb5c46f422a927625be7eb79f568555742eee16e72f6db6cc77b0",
+      "working_after_sha256": "08cf65c1994a3d0d0f5a34de749380ef59b485079db39d9c3f76c3ee373e20a4",
+      "replacements": [],
+      "insertions": [
+        {
+          "anchor": "## 为什么 plan.md 是一个 umbrella change 而不是按 P0–P8 拆成九个\n",
+          "after": false,
+          "text": "**独立审计（2026-10-04，assembler preparation）**：[15项报告](poc-to-target-cutover/reviews/20261004-assembler-prepare.md)核对当前Identity/catalog消费、domain-4恢复/持久化与unknown effect；39项原host测试、2条strict通过。BootstrapPreparationRecord当前C4出口声明过期，补入既有[phase同步项目](phase-current-evidence-reconciliation/proposal.md)，未直接改正文/实现。原preparation不能代签普通用户/app/deps激活。\n\n"
+        }
+      ]
+    },
+    "openspec/changes/poc-to-target-cutover/plan.md": {
+      "working_before_sha256": "b69f36beda93739354bdd5dd9fd4c4e1357d602d99e8643f1b3a71c4930126ab",
+      "working_after_sha256": "84afa01309362432112c07b7f4c2bc20df53d28a1c9c6ccc9348426211bac48a",
+      "replacements": [],
+      "insertions": [
+        {
+          "anchor": "## 2. 任务状态和证据等级\n\n",
+          "after": true,
+          "text": "**当前独立审计（2026-10-04，assembler preparation）**：按task5.5/ASM-1核15项，见[报告](reviews/20261004-assembler-prepare.md)。39项原host tests（prepare6/preparation10/raw20/durable3）、2条strict通过；317输入/10 path crates，53depfiles/164本地路径保全，专属123,603,089-byte Cargo缓存已清。durable原17 Write/Flush事件形成36快照观察，不计为guest或额外tests。当前文档否认已保全原C4出口的一段追加[既有phase项目](../phase-current-evidence-reconciliation/proposal.md)；仅提案扩展，原task/正文/产品不改，普通用户激活仍未由preparation代签。\n\n"
+        }
+      ]
+    }
+  }
+}
