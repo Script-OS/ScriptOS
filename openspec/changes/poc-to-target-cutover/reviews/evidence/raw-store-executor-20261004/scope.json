@@ -1,0 +1,293 @@
+{
+  "clauses": [
+    {
+      "id": "RE01",
+      "contract": "5.2 / operation-neutral writer；`raw-store.rs:2418,3164`",
+      "judgment": "唯一执行器消费真实 `RawStoreDurableGenerationPlan` 表面，实际 ReceiptOnly plan 没有另造持久化序列。其他 plan 只作泛型调用静态核对。"
+    },
+    {
+      "id": "RE02",
+      "contract": "§6 write-set、transaction 的顺序；`:3164–3241`",
+      "judgment": "成功场景逐页核原 plan renderer 的完整字节与 offsets，顺序为2页 write-set→transaction→Flush1。不是仅计调用次数。"
+    },
+    {
+      "id": "RE03",
+      "contract": "§6 inactive anchor / durable 线性点；`:3243–3276`",
+      "judgment": "Flush1 后才写 actual inactive anchor，再 Flush2；host 回调的 Write/Flush 顺序与原 deadline 均受断言。真实缓存落盘顺序未执行。"
+    },
+    {
+      "id": "RE04",
+      "contract": "§6 promotion/install；`:2437–2473`",
+      "judgment": "成功路径只调用一次真实 `promote_after_durable`，先 promotion 后安装 generation 3 owner，返回原 context；宿主重读文件解析出3。不能据此证明真实 provider cleanup 或持久掉电。"
+    },
+    {
+      "id": "RE05",
+      "contract": "§6 原 owner 恢复；`:2440–2452,3294–3307`",
+      "judgment": "第一笔 Write 的 Cancelled/Unavailable 在零文件 I/O fixture 中，各调用一次真实 `recover_before_device_effect`，安装 generation 2 owner并保留 context。该证明依赖 fixture 的明确零效果，不证明 actual driver 的状态来源。"
+    },
+    {
+      "id": "RE06",
+      "contract": "§6 已知 Write 后不得恢复；`:3308–3316`",
+      "judgment": "第一页 Success 后第二页依次注入6类非重试失败，全为 Fatal，mounted 槽为空，recover/promote均未调用。真实磁盘残页回收仍属正式 mount/device。"
+    },
+    {
+      "id": "RE07",
+      "contract": "5.8 Flush1 失败；`:3239–3242,3321–3333`",
+      "judgment": "6类非重试状态均 Fatal、无 owner 恢复或提升，未写 anchor；执行器不把已写 transaction 当成功提交。"
+    },
+    {
+      "id": "RE08",
+      "contract": "5.8 Flush2 失败；`:3271–3274,3321–3333`",
+      "judgment": "6类状态均 Fatal；host 文件在 anchor Write 后已可解析generation 3，但执行器仍不提升mounted owner或回复Durable。文件字节可见性不是Flush成功，也不是模拟掉电缓存。"
+    },
+    {
+      "id": "RE09",
+      "contract": "§6 QueueExhausted 保持原请求；`:3290–3293,3325–3330`",
+      "judgment": "首次Write两次、Flush1一次backpressure，记录3次yield；Write bytes/handle/request及所有deadline保持，随后Durable。yield是计数callback，未执行真实等待或取消竞争。"
+    },
+    {
+      "id": "RE10",
+      "contract": "5.8 transport / cleanup 不证明零效果；`:3315`",
+      "judgment": "首笔Write分别注入DeadlineExceeded、ProviderDead和NonCanonicalSuccess，均Fatal、仅1次调用、不恢复owner。NonCanonical是callback返回分类，不是执行真实Close失败。"
+    },
+    {
+      "id": "RE11",
+      "contract": "§6 page/block 几何；`:4328–4338`",
+      "judgment": "512/1024/2048/4096 byte block 下最后完整页合法，非对齐、容量末端及u64溢出被拒绝。I/O fixture实际只使用512-byte block。"
+    },
+    {
+      "id": "RE12",
+      "contract": "§6 renderer/owner异常；`:3180–3190,3213–3225,3250–3261,2442,2460`",
+      "judgment": "静态确认Runtime renderer错误、promotion错误或mounted非空均Fatal；本轮真实plan无这些错误，没有追加伪造plan断言当作原核心故障证明。"
+    },
+    {
+      "id": "RE13",
+      "contract": "§6 Snapshot/Invocation custody；`:4467–4558`",
+      "judgment": "start成功或失败都Close control snapshot；Invocation Close失败压过先前provider/timeout，snapshot失败在收割Invocation之后仍Fatal。仅静态核对，本轮callbacks替代了整个call_block_once。"
+    },
+    {
+      "id": "RE14",
+      "contract": "§6 原deadline与唯一cleanup grace；`:4563–4642`",
+      "judgment": "第一次expiry/epoch失效cancel同Invocation，只申请一次reap grace；第二次失败与不规范TakeResult终止。没有新provider请求或新的业务deadline。仅静态核对。"
+    },
+    {
+      "id": "RE15",
+      "contract": "§6 cleanup不能恢复业务Success/重试；`:4636–4642`",
+      "judgment": "进入cleanup后即使取得late provider信封，也返回原transport deadline；调用者不会据QueueExhausted再发Write。本轮没有实际late Reply或Clock运行。"
+    },
+    {
+      "id": "RE16",
+      "contract": "DEV-1 已发布请求不可撤回；`block-driver.rs:460–524`",
+      "judgment": "dispatch前ensure/pre-revalidate失败withdraw_staged并Unavailable；mark_dispatched/publish后按completion收尾。完成后的revalidate错误仍有Unavailable分支。源码可见分支不等于有效Reply可达。"
+    },
+    {
+      "id": "RE17",
+      "contract": "原B20待证接缝；`buffer.rs:1010–1051`；`invocation.rs:2413–2442,3327–3337`；`ipc_core.rs:4278–4309`",
+      "judgment": "Published observation来自固定binding；terminal-revoked不能Describe，Reply按原deadline/epoch和exact Invocation终态仲裁。尚无证据证明其他post-I/O复核错误能在仍有效调用中交付Unavailable，保持B20待证；没有做新的内核测试或不可达全证明。"
+    },
+    {
+      "id": "RE18",
+      "contract": "Device §6.1 / RawStore §6 的零效果含义",
+      "judgment": "**确认P2合同歧义**：Device复核漂移的泛化Unavailable没有operation/phase限制，而RawStore恢复要求provider明确保证未发布Write效果。新项目只澄清既有文档，不把待证分支记成已证实实现缺陷，也不改编码或增加receipt。"
+    },
+    {
+      "id": "RE19",
+      "contract": "5.2/5.8 原完整consumer矩阵",
+      "judgment": "实际ReceiptOnly plan补执行器证据；Put/Ref、crash cut、reply-loss、D90/D130整代回收和真正硬件Write/Flush矩阵沿原C4/C5证据，不从7项宿主观察推出完整出口。"
+    },
+    {
+      "id": "RE20",
+      "contract": "当前修复task与运行资格",
+      "judgment": "下节5项实施收据可同步导航；host/ELF、已勾task不代表guest或ordinary producer就绪。本轮未重新执行这5项修复的构建/host gate，完整登录/shell/app-deps仍待原C5。"
+    }
+  ],
+  "new_findings": 1,
+  "finding_kind": "P2 existing-document effect-semantics ambiguity; no confirmed new production-reachable defect",
+  "new_repair_proposals": [
+    "block-unavailable-effect-contract-reconciliation"
+  ],
+  "proposal_unchecked_tasks": 3,
+  "original_tests_executed": 0,
+  "audit_observations_unique": 7,
+  "scripted_io_scenarios_unique": 25,
+  "geometry_block_sizes": [
+    512,
+    1024,
+    2048,
+    4096
+  ],
+  "test_executions_with_preliminary_repeat": 14,
+  "final_observation_counts": {
+    "passed": 7,
+    "failed": 0,
+    "ignored": 0,
+    "measured": 0,
+    "filtered": 6
+  },
+  "command_count": 9,
+  "strict_commands": 4,
+  "core_inputs_final": 94,
+  "source_inputs_final": 79,
+  "local_compiler_dependencies": 57,
+  "supplemental_inventory_inputs": [
+    {
+      "path": "openspec/changes/start-stack-binding-integrity/tasks.md",
+      "bytes": 824,
+      "sha256": "b1626c807c5ea3606091aa32570b4027e9c8351f814daab5b258aa1bab52d711",
+      "timing": "Collected after the executor runs for task/evidence status only; any earlier core-input guard is separately recorded."
+    },
+    {
+      "path": "openspec/changes/start-stack-binding-integrity/evidence.md",
+      "bytes": 2734,
+      "sha256": "d0e521484b7627ee7966aab48599dace84bfded924d06bac5fbed89988fa1207",
+      "timing": "Collected after the executor runs for task/evidence status only; any earlier core-input guard is separately recorded."
+    },
+    {
+      "path": "openspec/changes/layout-digest-contract-reconciliation/tasks.md",
+      "bytes": 467,
+      "sha256": "6938d62ce86d054921cf0f6a59c594f659e90632adc77567bff9e939e33c01d9",
+      "timing": "Collected after the executor runs for task/evidence status only; any earlier core-input guard is separately recorded."
+    },
+    {
+      "path": "openspec/changes/layout-digest-contract-reconciliation/evidence.md",
+      "bytes": 863,
+      "sha256": "94a3fdea9531fa0da529a89b08f29332d5b0e83802400965b4e7898d02da1bb4",
+      "timing": "Collected after the executor runs for task/evidence status only; any earlier core-input guard is separately recorded."
+    },
+    {
+      "path": "openspec/changes/legacy-scheduler-idle-watchdog-eligibility/tasks.md",
+      "bytes": 917,
+      "sha256": "3086b2f1ca9c9baca6130a5762beb5531de27d887051073e208ccbb3336cdc81",
+      "timing": "Collected after the executor runs for task/evidence status only; any earlier core-input guard is separately recorded."
+    },
+    {
+      "path": "openspec/changes/legacy-scheduler-idle-watchdog-eligibility/evidence.md",
+      "bytes": 1979,
+      "sha256": "8ba0972e26005f85dfa6de4ac9b2b130b7943282ee85fa7cfeae4d4be4a52a1f",
+      "timing": "Collected after the executor runs for task/evidence status only; any earlier core-input guard is separately recorded."
+    },
+    {
+      "path": "openspec/changes/legacy-assembler-request-borrow-lifetime/tasks.md",
+      "bytes": 817,
+      "sha256": "13a8f1f22ae4322d8ac8aa98e80eaa9e3e6d72f7e57a761e2ce72d7cec4d3159",
+      "timing": "Collected after the executor runs for task/evidence status only; any earlier core-input guard is separately recorded."
+    },
+    {
+      "path": "openspec/changes/legacy-assembler-request-borrow-lifetime/evidence.md",
+      "bytes": 2200,
+      "sha256": "37c75e4639baecdd5f0f445946021fc1d4d4ef98cbb9c30e168ea71ae8b21f4b",
+      "timing": "Collected after the executor runs for task/evidence status only; any earlier core-input guard is separately recorded."
+    },
+    {
+      "path": "openspec/changes/legacy-vfs-request-borrow-lifetime/tasks.md",
+      "bytes": 751,
+      "sha256": "734da7ede5d9d4292176c03b38c3e597f46aef439af8ab71747398679f7ee123",
+      "timing": "Collected after the executor runs for task/evidence status only; any earlier core-input guard is separately recorded."
+    },
+    {
+      "path": "openspec/changes/legacy-vfs-request-borrow-lifetime/evidence.md",
+      "bytes": 1999,
+      "sha256": "1c1f31f43e58c2361afb663a55d8d0d9225c3926467c82fe8eb6adcc96f9d805",
+      "timing": "Collected after the executor runs for task/evidence status only; any earlier core-input guard is separately recorded."
+    },
+    {
+      "path": "openspec/changes/dma-binding-key-generation-integrity/tasks.md",
+      "bytes": 857,
+      "sha256": "02ed020fcd61bac73f21622aeeca89d05104df1467345be83bf2297be7c2fb90",
+      "timing": "Supplement collected during publication after d030dd4e, after all executor tests; evidence receipt only, no source/test rerun."
+    },
+    {
+      "path": "openspec/changes/dma-binding-key-generation-integrity/evidence.md",
+      "bytes": 2382,
+      "sha256": "45b5d7019a3257dfef40bcb57f77b6c5a597c1ee2c0e5f34b59c22fd04ecac8d",
+      "timing": "Supplement collected during publication after d030dd4e, after all executor tests; evidence receipt only, no source/test rerun."
+    }
+  ],
+  "original_function_bodies_executed": 5,
+  "original_enum_bodies_compiled": 4,
+  "whole_original_packaging_modules_compiled": [
+    "atomic_file.rs",
+    "raw_store_image.rs",
+    "raw_store_mount.rs",
+    "raw_store_seed.rs"
+  ],
+  "filtered_original_packaging_tests": 6,
+  "actual_plan_type": "RawStoreReceiptOnlyPlan after genuine formatter/mount/admission; empty object/ref roots",
+  "bootstrap_executor_executed": false,
+  "actual_ipc_buffer_custody_device_power_failure_executed": false,
+  "rv64_or_qemu_executed": false,
+  "post_io_effectful_unavailable_reachability_proved": false,
+  "login_shell_app_deps_verified": false,
+  "implementation_files_modified": false,
+  "original_task_state_modified": false,
+  "architecture_body_modified": false,
+  "whole_os_goal_remains_active": true,
+  "status_sync_tasks_checked": [
+    5,
+    3,
+    5,
+    4,
+    4
+  ],
+  "artifacts": {
+    "artifacts/debug/build/blake3-62bcf0890ba5cb7c/build_script_build-62bcf0890ba5cb7c.d": {
+      "bytes": 650,
+      "sha256": "3e1457be8d387e1b3e89ad62c5c196ddee0265886d41d15e7453399efca3b0ae"
+    },
+    "artifacts/debug/deps/arrayvec-a0ca65778b1e19bd.d": {
+      "bytes": 3403,
+      "sha256": "464df1986239e5183807d14a2cee8b32bd08f0762f9ca4bb1cb7b4d5bb16daf4"
+    },
+    "artifacts/debug/deps/blake3-7ffa86d6add1213f.d": {
+      "bytes": 3301,
+      "sha256": "a797fc3d5271396cb84fc3d2a4e42f551d5f60785e9d47356097893312fde6d0"
+    },
+    "artifacts/debug/deps/cc-f9e05474f3fd4e70.d": {
+      "bytes": 5350,
+      "sha256": "ac86b656f3ca80bab8c44f61059f8333598b3c4a4d41ee978749518f17a675d0"
+    },
+    "artifacts/debug/deps/cfg_if-3abd7c49ed626d40.d": {
+      "bytes": 839,
+      "sha256": "f4fe3da747ebfb0bed612982f2f989e7fe1a0986a41ca0883ee5c3aeaf4e5164"
+    },
+    "artifacts/debug/deps/constant_time_eq-3f23fb8e6f2d9340.d": {
+      "bytes": 2693,
+      "sha256": "b67f5483263c5b0a82aaaf0968bdc2776649fcc40dca6cd0356524cf49fcb3f9"
+    },
+    "artifacts/debug/deps/find_msvc_tools-67e5e43fae8f6e1e.d": {
+      "bytes": 1812,
+      "sha256": "d284140631ebbfc72baee835bacc01638cb81e4cec1a2720b72337b2c6e28bed"
+    },
+    "artifacts/debug/deps/raw_store_executor_audit-0cbcb8117be04a93.d": {
+      "bytes": 1597,
+      "sha256": "07d6f38b727e84127623eac61ab16819ac084096e6929767c8abe53b6e9c520a"
+    },
+    "artifacts/debug/deps/runtime_native-9992c4405e17e8d4.d": {
+      "bytes": 1104,
+      "sha256": "c1b3de0300d2e491a2919b79eec36dfb550c833e21a4e29fb78eb0cd0414af6e"
+    },
+    "artifacts/debug/deps/shared-99fc428e9cfc7cd8.d": {
+      "bytes": 17533,
+      "sha256": "b86dd9fa9775f0a33203f5e9f44efa6560d027f30648d1c0529b34ddb8ed85f8"
+    },
+    "artifacts/debug/deps/shlex-8aa323d9ae589e9f.d": {
+      "bytes": 1233,
+      "sha256": "bf9de67fc701505ad239c1acd6013e533eb8779c9fa2ed30d090a0f58fadb96b"
+    },
+    "artifacts/test-program": {
+      "bytes": 2790296,
+      "sha256": "cf5812b7e2fe550f09fe311b848c324c5dcb8497b1f11192928420710ee7c1af"
+    }
+  },
+  "cleanup": {
+    "only_target": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261004/raw-store-executor/cargo-target",
+    "bytes_before": 148357829,
+    "artifact_readback_required_before_cleanup": true,
+    "other_worker_caches_touched": false,
+    "owned_host_raw_images_remaining": 0
+  },
+  "additional_status_sync_tasks_checked": [
+    4
+  ],
+  "status_navigation_changes_total": 6
+}

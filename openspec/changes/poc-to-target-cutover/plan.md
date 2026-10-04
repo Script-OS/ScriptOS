@@ -61,6 +61,8 @@
 
 ## 2. 任务状态和证据等级
 
+**当前独立复审（2026-10-04，RawStore执行器）**：[20项报告](reviews/20261004-raw-store-executor.md)补5.2/5.8/STORE-1/DEV-1提交序列与恢复分类；五个原函数体配真实ReceiptOnly plan执行7项host观察、25场景，两次共14次执行仅7个测试名。57个local编译依赖已冻结，最终94输入/79 source-Cargo及lock保护；确认Unavailable合同歧义，独立文档立项未实施。真实post-I/O Reply可达性、硬件/QEMU与普通登录/app-deps仍未验收，不改原tasks。
+
 **当前独立审计（2026-10-04，物理账本）**：[18项报告](reviews/20261004-frame-ledger.md)补审MM-1/BOOT-1/DEV-1的原FrameLedger分配、失败原子性、typed lease、隔离和归还边界，未确认新缺陷。76份最终输入（66 source/Cargo）保护下20原tests+4宿主观察通过；初测后依据dep-info补收独立tests文件并复跑，48次执行仅24个不同测试名。wrapper/boot owner静态核，无新hardware/C5普通app/deps证据，不勾原任务。
 
 **当前独立审计（2026-10-04，旧装配器增量）**：[20项报告](reviews/20261004-legacy-assembler-reconciliation.md)核D40旧效应与冷装配活跃键；新增[替换效应撤销](../legacy-assembler-replacement-effect-teardown/proposal.md)及[传递撤出](../legacy-assembler-transitive-withdrawal/proposal.md)两项P2，共8未实施任务。33 core在前8命令固定、8 supplemental仅后3strict/出版固定；8函数体/20精确摘录、1build/6宿主观察/3strict，0原模块tests/Cargo/RV64/QEMU/实际IPC/普通启动。NORMAL不调用F1，formal与C5 app/deps独立验收。

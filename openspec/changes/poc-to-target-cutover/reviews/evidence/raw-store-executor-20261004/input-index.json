@@ -1,0 +1,668 @@
+{
+  "head": "1d1c78876623d2f123306a8d2fa219d221f9d176",
+  "inputs": [
+    {
+      "path": "Cargo.lock",
+      "bytes": 11919,
+      "sha256": "68234d494905208f67b8c8f71956c02d8651cda2f8d115f70ba720108f734bfe",
+      "equals_head": true,
+      "kind": "source"
+    },
+    {
+      "path": "Cargo.toml",
+      "bytes": 878,
+      "sha256": "f50a988843ddcbf2ef4fdbfbcf7defde1587c2ea6016569d2d28e79f7cd0e349",
+      "equals_head": true,
+      "kind": "source"
+    },
+    {
+      "path": "crates/packaging/Cargo.toml",
+      "bytes": 829,
+      "sha256": "ebaa07028df1d0e9b0d268e133220e81122746225995b075ea5bf6108e306234",
+      "equals_head": true,
+      "kind": "source"
+    },
+    {
+      "path": "crates/packaging/src/atomic_file.rs",
+      "bytes": 3682,
+      "sha256": "29aca3450cabe8cb03e065a6d06058b4d42d3102732f4baa68a31ee95e6d24be",
+      "equals_head": true,
+      "kind": "source"
+    },
+    {
+      "path": "crates/packaging/src/raw_store_image.rs",
+      "bytes": 32786,
+      "sha256": "c1e1ac032950d64916869763c2f625eb851c44f829f1bf3d78c938772e371fa4",
+      "equals_head": true,
+      "kind": "source"
+    },
+    {
+      "path": "crates/packaging/src/raw_store_mount.rs",
+      "bytes": 19038,
+      "sha256": "d008a02481bf55dd2ab57c193bf7b7791b478f001bf24e7ac542d4398608c034",
+      "equals_head": true,
+      "kind": "source"
+    },
+    {
+      "path": "crates/packaging/src/raw_store_seed.rs",
+      "bytes": 9871,
+      "sha256": "86e7fe319edda76da5719200162bdc8cba7d11b9ff2477d217e42acc98e42ddd",
+      "equals_head": true,
+      "kind": "source"
+    },
+    {
+      "path": "crates/runtime-native/Cargo.toml",
+      "bytes": 622,
+      "sha256": "eb19a103213d17f882a4ff02f5ea1ae9fda5a87ecf9862e6f602f6460b98b655",
+      "equals_head": true,
+      "kind": "source"
+    },
+    {
+      "path": "crates/runtime-native/src/bin/contract-probe.rs",
+      "bytes": 816,
+      "sha256": "cab79203d2dfc6e1824043d4a333c59c97fc2d6d75984826a63f95725fdeb16a",
+      "equals_head": true,
+      "kind": "source"
+    },
+    {
+      "path": "crates/runtime-native/src/heap.rs",
+      "bytes": 11353,
+      "sha256": "24e2a232d61406188d019df087009faccfa6d954e281f8eb5bd94b572e747cf7",
+      "equals_head": true,
+      "kind": "source"
+    },
+    {
+      "path": "crates/runtime-native/src/heap/tests.rs",
+      "bytes": 8216,
+      "sha256": "f8542de2745fd9ffebe12a33c815a3bab66e586deb81e914dd603460c5da0d02",
+      "equals_head": true,
+      "kind": "source"
+    },
+    {
+      "path": "crates/runtime-native/src/lib.rs",
+      "bytes": 6712,
+      "sha256": "0e18b2876baf79fe671daef963e26e460613e04f08dfa2e56a3f068d423273ee",
+      "equals_head": true,
+      "kind": "source"
+    },
+    {
+      "path": "crates/runtime-native/src/memory.rs",
+      "bytes": 20907,
+      "sha256": "afb93da9124e339a029811a80a329df0e4cef7dabba0f2af1684601c1e4e24a0",
+      "equals_head": true,
+      "kind": "source"
+    },
+    {
+      "path": "crates/runtime-native/src/memory/tests.rs",
+      "bytes": 20828,
+      "sha256": "20e0ecc884af8d55584c008568d0194c5802fc6060a0024b5d334857f73a67a6",
+      "equals_head": true,
+      "kind": "source"
+    },
+    {
+      "path": "crates/runtime-native/src/trap.rs",
+      "bytes": 167239,
+      "sha256": "6c954e84021bef639542e3903cace89e1652ae10aa43343b2ee3dad2ed25bb24",
+      "equals_head": true,
+      "kind": "source"
+    },
+    {
+      "path": "crates/shared/Cargo.toml",
+      "bytes": 968,
+      "sha256": "7fbbb73d8f9b555f9b33c559fce096dbb69bd7d52f9e7c61b7e9c96e575bab9d",
+      "equals_head": true,
+      "kind": "source"
+    },
+    {
+      "path": "crates/shared/src/assembly_data_grant.rs",
+      "bytes": 9433,
+      "sha256": "be229e883094e8d6d067afdd6f744ccc1b08edbfea7ab422a45d1bc4b0b0d43c",
+      "equals_head": true,
+      "kind": "source"
+    },
+    {
+      "path": "crates/shared/src/audit_record.rs",
+      "bytes": 25561,
+      "sha256": "c8959a62831a6361a31b0d91fa3b72ffdfc8304053d73ebfa70e16a5b21672f7",
+      "equals_head": true,
+      "kind": "source"
+    },
+    {
+      "path": "crates/shared/src/block_service.rs",
+      "bytes": 24728,
+      "sha256": "0713c275b5fd9adc82fdbaf7803a69b7b7259c7bb8048c0988204fb010e20481",
+      "equals_head": true,
+      "kind": "source"
+    },
+    {
+      "path": "crates/shared/src/boot_bundle.rs",
+      "bytes": 42193,
+      "sha256": "7448db0a1d561a41af18729714a812f024a31769d3a26870313bf46563e0b458",
+      "equals_head": true,
+      "kind": "source"
+    },
+    {
+      "path": "crates/shared/src/boot_control.rs",
+      "bytes": 20747,
+      "sha256": "52eee8b15288f9d5e72429b9d3797dab4e2d6e9f52b8594331cb5c5fb2bb4a8b",
+      "equals_head": true,
+      "kind": "source"
+    },
+    {
+      "path": "crates/shared/src/boot_kernel.rs",
+      "bytes": 39044,
+      "sha256": "fa26b87311b13338f9c6256614bb970247ebba90de718641938fd6da752ec8cd",
+      "equals_head": true,
+      "kind": "source"
+    },
+    {
+      "path": "crates/shared/src/boot_memory_import.rs",
+      "bytes": 72081,
+      "sha256": "791f20f1bcdb2657633410ca7148fcc70cac152b7cc5fce3dce7eb8784a52f8a",
+      "equals_head": true,
+      "kind": "source"
+    },
+    {
+      "path": "crates/shared/src/boot_policy.rs",
+      "bytes": 54424,
+      "sha256": "f4659b5d8733965155010ed43c6fee6991c33e003e88ec53c62f6fcf170fa31c",
+      "equals_head": true,
+      "kind": "source"
+    },
+    {
+      "path": "crates/shared/src/boot_private_handoff.rs",
+      "bytes": 49332,
+      "sha256": "24beb78b2d68a24588e8bfe733af5c7c9034c52b2286ce51d9ed337ee5dc1d05",
+      "equals_head": true,
+      "kind": "source"
+    },
+    {
+      "path": "crates/shared/src/boot_resident_gateway.rs",
+      "bytes": 44875,
+      "sha256": "a2e5920b3da40966dd36eb40c9aba866212f0af6f87640de3246b9b2dc5bf613",
+      "equals_head": true,
+      "kind": "source"
+    },
+    {
+      "path": "crates/shared/src/boot_root.rs",
+      "bytes": 62561,
+      "sha256": "0c3d5886c2db26b89fa66dcd1edcc42066bfd142a80da3688d1af543465a6d69",
+      "equals_head": true,
+      "kind": "source"
+    },
+    {
+      "path": "crates/shared/src/boot_slot.rs",
+      "bytes": 23912,
+      "sha256": "d3d4d449aeac92b763a5af1615f0f7726a0327e4b350a9241b43d64f3555b256",
+      "equals_head": true,
+      "kind": "source"
+    },
+    {
+      "path": "crates/shared/src/bootstrap_catalog.rs",
+      "bytes": 23100,
+      "sha256": "cafb614d726ae20391fee440da687563db69d37eb02acf7769a7d565b36903c7",
+      "equals_head": true,
+      "kind": "source"
+    },
+    {
+      "path": "crates/shared/src/bootstrap_preparation.rs",
+      "bytes": 12314,
+      "sha256": "3d515169e94850e4af0d52c7a3b76bd5bafb849b766301574ab2f07f027ee6bd",
+      "equals_head": true,
+      "kind": "source"
+    },
+    {
+      "path": "crates/shared/src/build_provenance.rs",
+      "bytes": 19275,
+      "sha256": "74dc0bcf5dca141fed071bc2311b038a63ca954d810ae7ac6e1b2844dd312bf4",
+      "equals_head": true,
+      "kind": "source"
+    },
+    {
+      "path": "crates/shared/src/content_abi_contract.rs",
+      "bytes": 22038,
+      "sha256": "94d705725dd5bf1c2b7cb34325bd75ce1cd4eb30733240d4be60df4e2137213e",
+      "equals_head": true,
+      "kind": "source"
+    },
+    {
+      "path": "crates/shared/src/credential_enrollment.rs",
+      "bytes": 10421,
+      "sha256": "a0d423b9044a81d2400de45a0a4f6adf8c0bb28a1f030efd94d6898a615ed4bd",
+      "equals_head": true,
+      "kind": "source"
+    },
+    {
+      "path": "crates/shared/src/credential_record.rs",
+      "bytes": 10044,
+      "sha256": "2d8789f503649a227999f08852d8d9e70589c6249c010d64f736d512c93d2033",
+      "equals_head": true,
+      "kind": "source"
+    },
+    {
+      "path": "crates/shared/src/dependency_forest.rs",
+      "bytes": 10637,
+      "sha256": "57c3ee470529ee017377fe2091a6394991f23e7ee0a08a07c673f4b919f27160",
+      "equals_head": true,
+      "kind": "source"
+    },
+    {
+      "path": "crates/shared/src/device_gateway.rs",
+      "bytes": 62366,
+      "sha256": "40ab470f040e9503d977b3afdece7b743b30d97143076c9faed5fdca513c62c6",
+      "equals_head": true,
+      "kind": "source"
+    },
+    {
+      "path": "crates/shared/src/entropy_source.rs",
+      "bytes": 13476,
+      "sha256": "87bda2855a3888d0cff776ef5d043ffc2512f8fe40647bfdb73f8739ddb2e185",
+      "equals_head": true,
+      "kind": "source"
+    },
+    {
+      "path": "crates/shared/src/entry_contract.rs",
+      "bytes": 17295,
+      "sha256": "b3febeb2bcf9089d7c513ed2d8c834af7e56e5f383d0f927bb3c23be4de81238",
+      "equals_head": true,
+      "kind": "source"
+    },
+    {
+      "path": "crates/shared/src/environment_policy.rs",
+      "bytes": 2274,
+      "sha256": "8cf8aa6455c1b73b697fcf94a7be8dce0305941660d5cad3e29d8d20407ef07c",
+      "equals_head": true,
+      "kind": "source"
+    },
+    {
+      "path": "crates/shared/src/fault_ipc.rs",
+      "bytes": 20543,
+      "sha256": "07bfedab43caead8516e61171106ac0de60fc222d4a07cdbebb0aaf7716fbb3c",
+      "equals_head": true,
+      "kind": "source"
+    },
+    {
+      "path": "crates/shared/src/identity_creation.rs",
+      "bytes": 14090,
+      "sha256": "a4b9c0a20d1efddebab003922eb88cb5a0c18ee52c0f8af03f25b174793e3fe7",
+      "equals_head": true,
+      "kind": "source"
+    },
+    {
+      "path": "crates/shared/src/identity_membership.rs",
+      "bytes": 5621,
+      "sha256": "dd1cacf724fd98f1e6bfb9fd449bd114b358a2da34da1acf77ff0c83cf78745a",
+      "equals_head": true,
+      "kind": "source"
+    },
+    {
+      "path": "crates/shared/src/identity_service.rs",
+      "bytes": 15490,
+      "sha256": "97bc10acb816d3cb648dcb2bdf6a6314aef747255253a37c60565d2caee5cf12",
+      "equals_head": true,
+      "kind": "source"
+    },
+    {
+      "path": "crates/shared/src/identity_user_record.rs",
+      "bytes": 7151,
+      "sha256": "ddd985bacec144f8ae4d2938dc3105499add26cc98984c095e70360c62009497",
+      "equals_head": true,
+      "kind": "source"
+    },
+    {
+      "path": "crates/shared/src/interface_contract.rs",
+      "bytes": 33539,
+      "sha256": "f709ea1253df46680c7b1f37a8980e765cdc56126f3e70bea85d03a4ed86758f",
+      "equals_head": true,
+      "kind": "source"
+    },
+    {
+      "path": "crates/shared/src/interface_policy.rs",
+      "bytes": 10928,
+      "sha256": "d1a43f91d7c1273c8fa8aa483db4f8923fa6915d21356ae0877514dfce088e35",
+      "equals_head": true,
+      "kind": "source"
+    },
+    {
+      "path": "crates/shared/src/invocation_policy.rs",
+      "bytes": 24879,
+      "sha256": "d57edf67f0b0c5881e4743802ecbd578509f6c10a5d42a25edf02aedb19ee8af",
+      "equals_head": true,
+      "kind": "source"
+    },
+    {
+      "path": "crates/shared/src/kernel_abi.rs",
+      "bytes": 192699,
+      "sha256": "1240a3e513ee5652a8416ccb3089e3e5b55504dd9676c85fedc0e5e94ae9f0de",
+      "equals_head": true,
+      "kind": "source"
+    },
+    {
+      "path": "crates/shared/src/lib.rs",
+      "bytes": 20495,
+      "sha256": "2d06edee27cc16e8901666670d0cc9b43dfc75fb6165686b5d36d04e571523f9",
+      "equals_head": true,
+      "kind": "source"
+    },
+    {
+      "path": "crates/shared/src/machine_generation.rs",
+      "bytes": 41897,
+      "sha256": "f934f670e27790c33085596fbcc59052eb008340831d0bccdadb8d065e74fbc6",
+      "equals_head": true,
+      "kind": "source"
+    },
+    {
+      "path": "crates/shared/src/memory_control_anonymous.rs",
+      "bytes": 21902,
+      "sha256": "9dd8f944f38a0b57b658d203e8079233199d5629e5fce42f5af85e1cb478e640",
+      "equals_head": true,
+      "kind": "source"
+    },
+    {
+      "path": "crates/shared/src/memory_security.rs",
+      "bytes": 731,
+      "sha256": "8f3f1c270cbc4bb1b36159d8298b7790d04d6581639aedef4420707162ad8f1a",
+      "equals_head": true,
+      "kind": "source"
+    },
+    {
+      "path": "crates/shared/src/memory_service.rs",
+      "bytes": 48290,
+      "sha256": "8541540b56590c24f9915f3de600ec5abd17faffe7b36e5fd3bf9d2624e6cca0",
+      "equals_head": true,
+      "kind": "source"
+    },
+    {
+      "path": "crates/shared/src/native_notes.rs",
+      "bytes": 22077,
+      "sha256": "95586216e6f1fa12272bc8ccb577e8e73ef3d73eb9999da4d7fe1e41451a4e72",
+      "equals_head": true,
+      "kind": "source"
+    },
+    {
+      "path": "crates/shared/src/native_profile.rs",
+      "bytes": 4921,
+      "sha256": "3aea671bc7edcf963d448c840bd560fe90e76f900c1cee22368d148beaa20468",
+      "equals_head": true,
+      "kind": "source"
+    },
+    {
+      "path": "crates/shared/src/package_catalog_service.rs",
+      "bytes": 16710,
+      "sha256": "7fab374449947b65f05a561e70ac572210754f756fb6e01173a6432be61c6348",
+      "equals_head": true,
+      "kind": "source"
+    },
+    {
+      "path": "crates/shared/src/package_manifest.rs",
+      "bytes": 59734,
+      "sha256": "5a5c3d1a8bf5d81b198b64d4128a96ef8f29b9ae8c6358e01ea6abd8c9ebf429",
+      "equals_head": true,
+      "kind": "source"
+    },
+    {
+      "path": "crates/shared/src/package_object_storage.rs",
+      "bytes": 20085,
+      "sha256": "3b62cca21bb74f98a462e44adb4bec61a9426df2360000addd5c7eaf49ec2886",
+      "equals_head": true,
+      "kind": "source"
+    },
+    {
+      "path": "crates/shared/src/package_publication.rs",
+      "bytes": 12360,
+      "sha256": "b33163a2e14e63b2e2185b8ad2a4641e5817c27242f504a78c1aeb8e5871f43d",
+      "equals_head": true,
+      "kind": "source"
+    },
+    {
+      "path": "crates/shared/src/package_record.rs",
+      "bytes": 8795,
+      "sha256": "90833d492573cbbc516a30f65e9c5d52ca81a332c52cdd8276764d7e13bae41a",
+      "equals_head": true,
+      "kind": "source"
+    },
+    {
+      "path": "crates/shared/src/package_requirements.rs",
+      "bytes": 18410,
+      "sha256": "a50f92df66e4febed7c0e8778f0ddaa04934677d2816acdb999d0969c5ef1bbb",
+      "equals_head": true,
+      "kind": "source"
+    },
+    {
+      "path": "crates/shared/src/package_service_requirements.rs",
+      "bytes": 12248,
+      "sha256": "71f148254db46c93fd07c1a7d549e74f32bca582668ed9213575fbd425836177",
+      "equals_head": true,
+      "kind": "source"
+    },
+    {
+      "path": "crates/shared/src/platform_resource.rs",
+      "bytes": 7161,
+      "sha256": "48b73c29bf421e4852281b773b15f26b2c97970ab942714c2ecb41efedda85ed",
+      "equals_head": true,
+      "kind": "source"
+    },
+    {
+      "path": "crates/shared/src/random_service.rs",
+      "bytes": 27248,
+      "sha256": "1fc5e7233dc7d82bedb070a566e11d9d61912364848f31a881599388d9884879",
+      "equals_head": true,
+      "kind": "source"
+    },
+    {
+      "path": "crates/shared/src/raw_store.rs",
+      "bytes": 994397,
+      "sha256": "7d0f85bb294edb53c28353b0a87bbc6894d607f3be18aaca238566cab46fe6ce",
+      "equals_head": true,
+      "kind": "source"
+    },
+    {
+      "path": "crates/shared/src/raw_store_service.rs",
+      "bytes": 168796,
+      "sha256": "53e146e1832d1a29a66c1321b10ffeb7cf59377055a5bf6ccf6cb695f1275372",
+      "equals_head": true,
+      "kind": "source"
+    },
+    {
+      "path": "crates/shared/src/resource_policy.rs",
+      "bytes": 3593,
+      "sha256": "0af55227b6499bcbb931baa9d8065ae5797bbd3278d5f76edba0b5c61c5645b6",
+      "equals_head": true,
+      "kind": "source"
+    },
+    {
+      "path": "crates/shared/src/startup_abi.rs",
+      "bytes": 29006,
+      "sha256": "5d94ee4f6b2d3adfd141df9bc2c295510f7bc4f9bdddcdefe7f6061e6f9f724f",
+      "equals_head": true,
+      "kind": "source"
+    },
+    {
+      "path": "crates/shared/src/state_schema.rs",
+      "bytes": 4902,
+      "sha256": "08bf59416fa0e488940144a7f63f2fb3e12b7367d9e9a093578eac66131ce44c",
+      "equals_head": true,
+      "kind": "source"
+    },
+    {
+      "path": "crates/shared/src/system_boot.rs",
+      "bytes": 163739,
+      "sha256": "ce217221606418270a860ba1bc3ae7c5087fe0ad8e3f86a8574cc5ea364c8869",
+      "equals_head": true,
+      "kind": "source"
+    },
+    {
+      "path": "crates/shared/src/workspace_memory_gateway.rs",
+      "bytes": 49898,
+      "sha256": "8f375d7e9a569ca2a47926c34ad3a5fcc779fd40cbac569c04d028f75fd1817d",
+      "equals_head": true,
+      "kind": "source"
+    },
+    {
+      "path": "crates/sos-kernel/src/buffer.rs",
+      "bytes": 141088,
+      "sha256": "3d1b4775828f3254bbf90cbc972ce01ae768b705b9f2042ffe7e856273fb141d",
+      "equals_head": true,
+      "kind": "source"
+    },
+    {
+      "path": "crates/sos-kernel/src/invocation.rs",
+      "bytes": 208039,
+      "sha256": "5abc35304d22f8e05219eeb116e8465d4bb72bb5f146375fd9fcfe5d348f4cfa",
+      "equals_head": true,
+      "kind": "source",
+      "collected_head": "02a313f7ca74853b450d92d212232a240236e4d9",
+      "guarded_from_command": "05-final-executor-observations",
+      "scope": "Static Invocation reply arbitration; not compiled or executed by this harness."
+    },
+    {
+      "path": "crates/sos-kernel/src/ipc_core.rs",
+      "bytes": 615803,
+      "sha256": "a4d2057f7aa7c751961220362c607c6cdab37ea0b17298fe9b8592f15d4c3b94",
+      "equals_head": true,
+      "kind": "source"
+    },
+    {
+      "path": "crates/system-services/Cargo.toml",
+      "bytes": 1879,
+      "sha256": "ba8acfa3c769aea8c266533d67d5828b5a944fd54d9dd25bf8d539448b75d807",
+      "equals_head": true,
+      "kind": "source"
+    },
+    {
+      "path": "crates/system-services/src/bin/block-driver.rs",
+      "bytes": 49911,
+      "sha256": "eeddad2ca55bcdd308b03222f5ea51a5c128ced6fff011ed7f7e38af76104f73",
+      "equals_head": true,
+      "kind": "source"
+    },
+    {
+      "path": "crates/system-services/src/bin/raw-store.rs",
+      "bytes": 196129,
+      "sha256": "24bc9fbcd0d9dd651e239c0c481b87baa92e88ecd75d89bc22c7c73833f5c092",
+      "equals_head": true,
+      "kind": "source"
+    },
+    {
+      "path": "crates/system-services/src/device_data.rs",
+      "bytes": 53035,
+      "sha256": "2713022f327845b09ef002fbfcc763641f8023b6f49fb2eb34ccfde53df4cf78",
+      "equals_head": true,
+      "kind": "source"
+    },
+    {
+      "path": "crates/system-services/src/lib.rs",
+      "bytes": 12644,
+      "sha256": "5d4d6b49bcc8b65bce9bc1c7ede22f46b3029bf0894348226fbfe03608b329ae",
+      "equals_head": true,
+      "kind": "source"
+    },
+    {
+      "path": "docs/architecture/storage/persistent-raw-store.md",
+      "bytes": 115586,
+      "sha256": "b40d5c2c7d34565161f618ad20b4e71731e47c37ed9ff945a013a845eb9844f6",
+      "equals_head": false,
+      "kind": "document"
+    },
+    {
+      "path": "docs/architecture/system-services/device-and-resource.md",
+      "bytes": 125804,
+      "sha256": "7535e59b19fc04cbc0e4fda1c428af7c84f3057b619ce4d25bcd15e83b036cbb",
+      "equals_head": true,
+      "kind": "document"
+    },
+    {
+      "path": "docs/interfaces/storage-formats/raw-store-v1.1.md",
+      "bytes": 66280,
+      "sha256": "b491750f5370d16d989e9e3c9ed17dd3c8af10c2f3b079ac900bfd82c24672c0",
+      "equals_head": true,
+      "kind": "document"
+    },
+    {
+      "path": "openspec/changes/layout-digest-contract-reconciliation/design.md",
+      "bytes": 1507,
+      "sha256": "c4173505bc843b4bd7a0764acfe63bb9a955f9af206fd0b43dcee88f2bb92c94",
+      "equals_head": true,
+      "kind": "document"
+    },
+    {
+      "path": "openspec/changes/layout-digest-contract-reconciliation/evidence.md",
+      "bytes": 863,
+      "sha256": "94a3fdea9531fa0da529a89b08f29332d5b0e83802400965b4e7898d02da1bb4",
+      "equals_head": true,
+      "kind": "document"
+    },
+    {
+      "path": "openspec/changes/layout-digest-contract-reconciliation/proposal.md",
+      "bytes": 1758,
+      "sha256": "22042eacee6e1a5cdf8f2b6c752b33e0fb60eee0c4c658a0d67f5c78e7d756d5",
+      "equals_head": true,
+      "kind": "document"
+    },
+    {
+      "path": "openspec/changes/layout-digest-contract-reconciliation/tasks.md",
+      "bytes": 467,
+      "sha256": "6938d62ce86d054921cf0f6a59c594f659e90632adc77567bff9e939e33c01d9",
+      "equals_head": true,
+      "kind": "document"
+    },
+    {
+      "path": "openspec/changes/poc-to-target-cutover/plan.md",
+      "bytes": 1025843,
+      "sha256": "786501a7e9cd814f5e45a64e8fabd7a1b50d921c1ac0d80003cc13e534a81fe2",
+      "equals_head": false,
+      "kind": "document"
+    },
+    {
+      "path": "openspec/changes/poc-to-target-cutover/reviews/20261003-block-data-plane.md",
+      "bytes": 10450,
+      "sha256": "19b6877020f8541bc658b1a9bb3ac2af9cf980015f69d87849a2e2bfc2ec86d9",
+      "equals_head": true,
+      "kind": "document"
+    },
+    {
+      "path": "openspec/changes/poc-to-target-cutover/reviews/20261003-persistent-raw-store.md",
+      "bytes": 11287,
+      "sha256": "50e423679b4ca797aa7fa4e100b09d603815a3de90b0d4fb69e1e41227a485a4",
+      "equals_head": true,
+      "kind": "document"
+    },
+    {
+      "path": "openspec/changes/poc-to-target-cutover/tasks.md",
+      "bytes": 321680,
+      "sha256": "4492d4bd9ef12f888201341d82a69c2b9dc19ba432a9d6774bd7c235aaf21e1c",
+      "equals_head": false,
+      "kind": "document"
+    },
+    {
+      "path": "openspec/changes/start-stack-binding-integrity/design.md",
+      "bytes": 3334,
+      "sha256": "55b55850bde6635b0b6e32fdef24a77d28a648c73cfa89f25043771b11590884",
+      "equals_head": true,
+      "kind": "document"
+    },
+    {
+      "path": "openspec/changes/start-stack-binding-integrity/evidence.md",
+      "bytes": 2734,
+      "sha256": "d0e521484b7627ee7966aab48599dace84bfded924d06bac5fbed89988fa1207",
+      "equals_head": true,
+      "kind": "document"
+    },
+    {
+      "path": "openspec/changes/start-stack-binding-integrity/proposal.md",
+      "bytes": 2135,
+      "sha256": "6142f815ab5c83ea7113dc2d9016314bc1a9cfa1d26a6df93a5d098a8841acf9",
+      "equals_head": true,
+      "kind": "document"
+    },
+    {
+      "path": "openspec/changes/start-stack-binding-integrity/tasks.md",
+      "bytes": 824,
+      "sha256": "b1626c807c5ea3606091aa32570b4027e9c8351f814daab5b258aa1bab52d711",
+      "equals_head": true,
+      "kind": "document"
+    }
+  ],
+  "limits": "Five original executor function bodies are extracted without edits. Host Block callbacks and owner buffer replace transport/hardware. Original formatter/mount/planner modules are compiled.",
+  "input_timing": "Commands 01-04 guard 93 inputs; Invocation arbitration source and generated harness Cargo.lock are additionally frozen before final command 05. No product source dependency was missing from the first compiled harness."
+}
