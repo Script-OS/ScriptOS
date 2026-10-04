@@ -1,0 +1,84 @@
+{
+  "baseline_head": "6f91c5fb0f07c3ad41c7398e912bd058e08e68fd",
+  "publication_head": "7b8b6f713b8f782c5e7bf53c09f33c6fc4943709",
+  "owned_documents": {
+    "openspec/changes/poc-to-target-cutover/reviews/20261004-hs-terminal-rotation.md": {
+      "bytes": 8282,
+      "sha256": "b3acbf0f48e24326d6d16107cdfcb7805ee3ab3088eea6f317789d10f40ec9f3"
+    },
+    "openspec/changes/legacy-srst-terminal-guest-reentry/.openspec.yaml": {
+      "bytes": 57,
+      "sha256": "b0f6955b21b7719691781ee3dab70b33c499fa77bfc34cda9d950c56bd45a64d"
+    },
+    "openspec/changes/legacy-srst-terminal-guest-reentry/proposal.md": {
+      "bytes": 2581,
+      "sha256": "5a4596d594f26805c1035537e43cfd8109781f48ecff7c8bf14d11ee0b624af4"
+    },
+    "openspec/changes/legacy-srst-terminal-guest-reentry/design.md": {
+      "bytes": 2320,
+      "sha256": "6385453ae7c78d314eebeb2db3593199a06812a1b46d38283a2a41072e5d16b5"
+    },
+    "openspec/changes/legacy-srst-terminal-guest-reentry/tasks.md": {
+      "bytes": 847,
+      "sha256": "2453b977831b362b3185758a38370f8d8157468b33a5d980c760150c59b97f69"
+    }
+  },
+  "navigation": {
+    "openspec/changes/README.md": {
+      "replacements": [
+        {
+          "old": "| [`legacy-workspace-restart-contract-reconciliation/`](legacy-workspace-restart-contract-reconciliation/proposal.md) | restart的first-fit说明与实际接口一致 | PROPOSED；限定审计立项，未改OS实现，不代签正式create/focus或M1。 |",
+          "new": "| [`legacy-workspace-restart-contract-reconciliation/`](legacy-workspace-restart-contract-reconciliation/proposal.md) | restart的first-fit说明与实际接口一致 | 已实施（6f91c5fb），5项已勾；shared/HS/runner只改注释，未重跑restart或普通Workspace。 |"
+        },
+        {
+          "old": "**独立审计（2026-10-04，旧guest生命周期）**：[18项报告](poc-to-target-cutover/reviews/20261004-legacy-guest-lifecycle.md)确认普通identity创建仅复制镜像而保留旧backing尾内容的P2，立[完整初始化项目](legacy-guest-create-backing-initialization/proposal.md)，5项未实施；[容量/销毁说明对账](legacy-guest-lifecycle-contract-reconciliation/proposal.md)另有3项。8项宿主观察与3条strict完成，未执行guest/正式scrub/QEMU；动态slot原修复已实施，散帧和workspace restart沿原项目。",
+          "new": "**独立审计（2026-10-04，旧guest生命周期）**：[18项报告](poc-to-target-cutover/reviews/20261004-legacy-guest-lifecycle.md)确认的[完整backing初始化](legacy-guest-create-backing-initialization/proposal.md)已由e953132b实施，5项已勾；收据记录7项宿主测试/RV64库构建。[容量/销毁说明](legacy-guest-lifecycle-contract-reconciliation/proposal.md)由caa22fa4同步，3项已勾；restart说明由6f91c5fb同步。原8项观察与3strict仍为历史审计，guest受独立boot overlap阻塞，不代签正式scrub或M1。"
+        },
+        {
+          "old": "**独立审计（2026-10-04，旧G-stage拓扑）**：[16项报告](poc-to-target-cutover/reviews/20261004-legacy-gstage-topology.md)确认RAM/MMIO根项共用mid产生额外GPA别名的P2，先立[中间表分离项目](legacy-gstage-root-table-separation/proposal.md)，5项未实施。4项原MMU宿主PTE观察与2条strict完成，未执行guest/设备/QEMU；正式C4采用独立后端。",
+          "new": "**独立审计（2026-10-04，旧G-stage拓扑）**：[16项报告](poc-to-target-cutover/reviews/20261004-legacy-gstage-topology.md)确认的[中间表分离项目](legacy-gstage-root-table-separation/proposal.md)已由7b8b6f71实施，5项已勾；收据记录完整mmu原模块host PTE/allocator及RV64库构建通过。原4项观察/2strict保留为历史审计，guest/硬件翻译仍因boot overlap未验收，正式C4沿独立后端。"
+        }
+      ],
+      "insertions": [
+        {
+          "anchor": "| [`legacy-boot-image-hpa-overlap/`](legacy-boot-image-hpa-overlap/proposal.md) | retained kernel真实内存范围与固定服务放置 | PROPOSED；5项未实施。当前独立release ELF再次确认MM/IP冲突，完整放置方案及A/B guest待验收。 |\n",
+          "after": true,
+          "text": "| [`legacy-srst-terminal-guest-reentry/`](legacy-srst-terminal-guest-reentry/proposal.md) | VERIFY再次SRST后无successor的Done guest重入 | PROPOSED；P2 caller接缝，4项未实施；原loop/sched宿主观察确认，未执行真实guest/CSR。 |\n| [`legacy-guest-create-backing-initialization/`](legacy-guest-create-backing-initialization/proposal.md) | 旧identity guest首次Ready前完整backing初始化 | 已实施（e953132b），5项已勾；7项宿主/RV64库收据归档，guest因boot overlap未验收。 |\n| [`legacy-guest-lifecycle-contract-reconciliation/`](legacy-guest-lifecycle-contract-reconciliation/proposal.md) | guest槽/PT组容量及destroy守卫说明 | 已实施（caa22fa4），3项已勾；限定注释同步，无运行时代码/测试重跑。 |\n| [`legacy-gstage-root-table-separation/`](legacy-gstage-root-table-separation/proposal.md) | 旧RAM/MMIO根项的独立中间表 | 已实施（7b8b6f71），5项已勾；host PTE/allocator及RV64库收据通过，guest翻译未验收。 |\n"
+        },
+        {
+          "anchor": "## 为什么 plan.md 是一个 umbrella change 而不是按 P0–P8 拆成九个\n",
+          "after": false,
+          "text": "**独立复审（2026-10-04，HS terminal退出）**：[18项报告](poc-to-target-cutover/reviews/20261004-hs-terminal-rotation.md)补原轮转caller：VERIFY WB再次SRST、无Ready successor时会再次请求进入Done guest，独立P2立项、4项未实施。原sched10tests与6项精确控制流宿主观察完成；未执行guest/CSR/reset。四项既有guest/G-stage修复导航按收据同步，普通登录/app-deps沿C5。\n\n"
+        }
+      ],
+      "working_before_sha256": "a708bb6e13751e030aef3516c8533a34c0c2f6ae0f63d67278f1181d3ef5655b",
+      "working_after_sha256": "22075876c2ac9dcb6baf2b8c0007e05374d4b5d332439ac757cce886fc31f6c2",
+      "foreign_working_bytes_preserved": true
+    },
+    "openspec/changes/poc-to-target-cutover/plan.md": {
+      "replacements": [
+        {
+          "old": "**当前独立审计（2026-10-04，旧G-stage拓扑）**：[16项报告](reviews/20261004-legacy-gstage-topology.md)核对D28/D44/D50、Task H/PT-4及workspace接点；新增[RAM/MMIO根窗口中间表分离P2](../legacy-gstage-root-table-separation/proposal.md)，5项未实施。冻结29输入，4项原MMU宿主PTE观察、2条strict完成；0原模块tests/Cargo/RV64/QEMU/guest/设备执行，正式C4与M1用户闭环分别验收。",
+          "new": "**当前独立审计（2026-10-04，旧G-stage拓扑）**：[16项报告](reviews/20261004-legacy-gstage-topology.md)确认的[中间表分离](../legacy-gstage-root-table-separation/proposal.md)已由7b8b6f71实施，5项已勾；实施host PTE/allocator与RV64库收据归原项目，原4项观察/2strict仍为历史审计，不代签guest翻译或正式C4。"
+        },
+        {
+          "old": "**当前独立审计（2026-10-04，旧guest生命周期）**：[18项报告](reviews/20261004-legacy-guest-lifecycle.md)核create内容、region/PT/guest回滚、Running拒绝与restart接点；[完整backing初始化P2](../legacy-guest-create-backing-initialization/proposal.md)5项、[旧说明对账](../legacy-guest-lifecycle-contract-reconciliation/proposal.md)3项未实施。26 core在前13命令固定，10 supplemental仅第14命令/出版固定；2build、8宿主观察、3strict，0原模块tests/Cargo/RV64/QEMU/guest/正式scrub。M1登录/shell/app/deps独立验收。",
+          "new": "**当前独立审计（2026-10-04，旧guest生命周期）**：[18项报告](reviews/20261004-legacy-guest-lifecycle.md)确认的[完整初始化](../legacy-guest-create-backing-initialization/proposal.md)由e953132b实施，5项已勾；[容量/销毁说明](../legacy-guest-lifecycle-contract-reconciliation/proposal.md)由caa22fa4同步，3项已勾；restart说明由6f91c5fb同步。原8项host观察/3strict与新实施收据分开，真实guest仍受独立HPA冲突阻塞，不授予正式scrub/Workspace/M1出口。"
+        }
+      ],
+      "insertions": [
+        {
+          "anchor": "## 2. 任务状态和证据等级\n\n",
+          "after": true,
+          "text": "**当前独立复审（2026-10-04，HS terminal退出）**：[18项报告](reviews/20261004-hs-terminal-rotation.md)按guest四态和SRST收口核原caller，确认VERIFY无successor时unwrap_or(current)把Done送入下一次guest entry；独立P2、4项未实施，不改watchdog。24输入/14 source-Cargo、5原摘录、原sched10tests及6项host观察保全；原guest/CSR/SBI和正式shutdown未执行，C5普通登录/shell/app-deps仍待原门。\n\n"
+        }
+      ],
+      "working_before_sha256": "e2cbbee8491229af74872e1b5b4c3c1294aeba198c1add3bca72b96fa317e849",
+      "working_after_sha256": "097492a1cb0ae94df5c805947ba43e2cc77bcf9a59242f0f87aa599622912685",
+      "foreign_working_bytes_preserved": true
+    }
+  },
+  "implementation_files_modified": false,
+  "original_tasks_specs_architecture_modified": false,
+  "head_advancement_not_runtime_rerun": true
+}

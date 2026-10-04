@@ -1,0 +1,174 @@
+{
+  "head": "6f91c5fb0f07c3ad41c7398e912bd058e08e68fd",
+  "inputs": [
+    {
+      "path": "Cargo.lock",
+      "bytes": 11919,
+      "sha256": "68234d494905208f67b8c8f71956c02d8651cda2f8d115f70ba720108f734bfe",
+      "kind": "source",
+      "equals_head": true
+    },
+    {
+      "path": "Cargo.toml",
+      "bytes": 878,
+      "sha256": "f50a988843ddcbf2ef4fdbfbcf7defde1587c2ea6016569d2d28e79f7cd0e349",
+      "kind": "source",
+      "equals_head": true
+    },
+    {
+      "path": "crates/hivebase/Cargo.toml",
+      "bytes": 675,
+      "sha256": "2534caa26c5034558daf879298dd650e149018737433ef2605757a47734d3319",
+      "kind": "source",
+      "equals_head": true
+    },
+    {
+      "path": "crates/hivebase/src/console.rs",
+      "bytes": 7403,
+      "sha256": "3a161c0f8a8448dc4d89f0d8856a863f9616c20c0b3b548439910f1a7ff8ca33",
+      "kind": "source",
+      "equals_head": true
+    },
+    {
+      "path": "crates/hivebase/src/context.rs",
+      "bytes": 20721,
+      "sha256": "6563900a66f8f03e6c396c96d8b7976fcb922ecddc6e4794a790f85f86b9feff",
+      "kind": "source",
+      "equals_head": true
+    },
+    {
+      "path": "crates/hivebase/src/csr.rs",
+      "bytes": 2102,
+      "sha256": "40c29e6263e1fd216d3fe6f6ccf0eb3fe6f7aace6d4957935dcaf3d559885ae1",
+      "kind": "source",
+      "equals_head": true
+    },
+    {
+      "path": "crates/hivebase/src/formal_start.rs",
+      "bytes": 1299,
+      "sha256": "467c6bb86965b83d8444d9c38198c11651e520123da30f14fe31b82577c2ca0f",
+      "kind": "source",
+      "equals_head": true
+    },
+    {
+      "path": "crates/hivebase/src/hs_entry.S",
+      "bytes": 16994,
+      "sha256": "8b80cfcc3654b48f41bf9a3cb6b673815b86a31d1f19ad12cb41a652818288f4",
+      "kind": "source",
+      "equals_head": true
+    },
+    {
+      "path": "crates/hivebase/src/lib.rs",
+      "bytes": 42080,
+      "sha256": "11d8909d949a93502dd26bfd0f1ae8290f2f7b2930f42735849487eeeb56cd14",
+      "kind": "source",
+      "equals_head": true
+    },
+    {
+      "path": "crates/hivebase/src/lifecycle.rs",
+      "bytes": 25986,
+      "sha256": "33ea7b57c3d751602973b38b546964a9200d6d875ffb66af6aa5960f058df4ee",
+      "kind": "source",
+      "equals_head": false
+    },
+    {
+      "path": "crates/hivebase/src/mp.rs",
+      "bytes": 37414,
+      "sha256": "cf0fa9c60f52016eb3ce4002975d238b4118f3af3ef9a339962d3215d0f91fce",
+      "kind": "source",
+      "equals_head": true
+    },
+    {
+      "path": "crates/hivebase/src/sched.rs",
+      "bytes": 14468,
+      "sha256": "ae3cea3650466264bafcfd41c2a6e9fa0faa2d1d4a9420e8a8c89df09743c47b",
+      "kind": "source",
+      "equals_head": true
+    },
+    {
+      "path": "crates/hivebase/src/trap.rs",
+      "bytes": 27648,
+      "sha256": "0c0388f30a9fef039347e2077d79a20d18c58f3749866b2437869ea23712378e",
+      "kind": "source",
+      "equals_head": true
+    },
+    {
+      "path": "crates/hivebase/src/workspace.rs",
+      "bytes": 40164,
+      "sha256": "424276203de8867bd259b1167268fc531abf75ac38835f8e5cfb85955e19391d",
+      "kind": "source",
+      "equals_head": true
+    },
+    {
+      "path": "docs/architecture/kernel/process-thread-and-scheduling.md",
+      "bytes": 76957,
+      "sha256": "87c4a58580afc4c4652c543efb64c4278d08a592a463172f8629ab9424581033",
+      "kind": "contract",
+      "equals_head": true
+    },
+    {
+      "path": "docs/architecture/lifecycle/shutdown-and-reboot.md",
+      "bytes": 14275,
+      "sha256": "bf587877523850e2295911d40ccc9ea72c00a33d9bacd9c7d54cee06dcebcd3a",
+      "kind": "contract",
+      "equals_head": false
+    },
+    {
+      "path": "docs/decisions/index.md",
+      "bytes": 22663,
+      "sha256": "091452ae04b80a8cf2e798d7b9780dc588eab475bb703d308cfb3e48ebd6d22c",
+      "kind": "contract",
+      "equals_head": false
+    },
+    {
+      "path": "openspec/changes/legacy-scheduler-idle-watchdog-eligibility/design.md",
+      "bytes": 1460,
+      "sha256": "e235bbaa14afaa9fc6220e1f7fad3ea068056b51f4bc9f4af365f1c609c6909b",
+      "kind": "contract",
+      "equals_head": true
+    },
+    {
+      "path": "openspec/changes/legacy-scheduler-idle-watchdog-eligibility/evidence.md",
+      "bytes": 1979,
+      "sha256": "8ba0972e26005f85dfa6de4ac9b2b130b7943282ee85fa7cfeae4d4be4a52a1f",
+      "kind": "contract",
+      "equals_head": true
+    },
+    {
+      "path": "openspec/changes/legacy-scheduler-idle-watchdog-eligibility/proposal.md",
+      "bytes": 1650,
+      "sha256": "66a9e7e96f8275b62189e30e58e8331c88a0e7dd27c8d7685c65c71eeb0b9849",
+      "kind": "contract",
+      "equals_head": true
+    },
+    {
+      "path": "openspec/changes/legacy-scheduler-idle-watchdog-eligibility/tasks.md",
+      "bytes": 917,
+      "sha256": "3086b2f1ca9c9baca6130a5762beb5531de27d887051073e208ccbb3336cdc81",
+      "kind": "contract",
+      "equals_head": true
+    },
+    {
+      "path": "openspec/changes/poc-to-target-cutover/plan.md",
+      "bytes": 1026915,
+      "sha256": "e2cbbee8491229af74872e1b5b4c3c1294aeba198c1add3bca72b96fa317e849",
+      "kind": "contract",
+      "equals_head": false
+    },
+    {
+      "path": "openspec/changes/poc-to-target-cutover/reviews/20261004-hs-rotation-rpc.md",
+      "bytes": 13087,
+      "sha256": "ec0698dfd883241cbdd2bf5924fdf770e48f7777a9d733e16bb90c5526544a54",
+      "kind": "contract",
+      "equals_head": true
+    },
+    {
+      "path": "openspec/changes/poc-to-target-cutover/tasks.md",
+      "bytes": 321680,
+      "sha256": "4492d4bd9ef12f888201341d82a69c2b9dc19ba432a9d6774bd7c235aaf21e1c",
+      "kind": "contract",
+      "equals_head": false
+    }
+  ],
+  "scope": "Original complete sched module plus three exact legacy rotation functions and exact GuestState definitions; all other runtime/CSR/guest/firmware interfaces are host adapters. Not a complete HiveBase or formal artifact."
+}

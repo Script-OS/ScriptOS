@@ -61,6 +61,8 @@
 
 ## 2. 任务状态和证据等级
 
+**当前独立复审（2026-10-04，HS terminal退出）**：[18项报告](reviews/20261004-hs-terminal-rotation.md)按guest四态和SRST收口核原caller，确认VERIFY无successor时unwrap_or(current)把Done送入下一次guest entry；独立P2、4项未实施，不改watchdog。24输入/14 source-Cargo、5原摘录、原sched10tests及6项host观察保全；原guest/CSR/SBI和正式shutdown未执行，C5普通登录/shell/app-deps仍待原门。
+
 **当前独立复审（2026-10-04，retained boot放置）**：[18项报告](reviews/20261004-legacy-boot-placement.md)按既有HPA项目5项tasks复核当前release kernel与准入/allocator边界。RW LOAD至0x855e5030，覆盖MM/IP；仅改flat loader不能消除BSS冲突。161输入/150 source-Cargo、95个构建前冻结的本地编译依赖保全；解析adapter的初次失败及修正均记录。该项目仍5项未实施，无新项目/源码修复、全部服务构建或QEMU；普通登录/shell/app-deps仍沿原consumer验收。
 
 **当前独立复审（2026-10-04，RawStore执行器）**：[20项报告](reviews/20261004-raw-store-executor.md)补5.2/5.8/STORE-1/DEV-1提交序列与恢复分类；五个原函数体配真实ReceiptOnly plan执行7项host观察、25场景，两次共14次执行仅7个测试名。57个local编译依赖已冻结，最终94输入/79 source-Cargo及lock保护；确认Unavailable合同歧义，独立文档立项未实施。真实post-I/O Reply可达性、硬件/QEMU与普通登录/app-deps仍未验收，不改原tasks。
@@ -69,9 +71,9 @@
 
 **当前独立审计（2026-10-04，旧装配器增量）**：[20项报告](reviews/20261004-legacy-assembler-reconciliation.md)核D40旧效应与冷装配活跃键；新增[替换效应撤销](../legacy-assembler-replacement-effect-teardown/proposal.md)及[传递撤出](../legacy-assembler-transitive-withdrawal/proposal.md)两项P2，共8未实施任务。33 core在前8命令固定、8 supplemental仅后3strict/出版固定；8函数体/20精确摘录、1build/6宿主观察/3strict，0原模块tests/Cargo/RV64/QEMU/实际IPC/普通启动。NORMAL不调用F1，formal与C5 app/deps独立验收。
 
-**当前独立审计（2026-10-04，旧guest生命周期）**：[18项报告](reviews/20261004-legacy-guest-lifecycle.md)核create内容、region/PT/guest回滚、Running拒绝与restart接点；[完整backing初始化P2](../legacy-guest-create-backing-initialization/proposal.md)5项、[旧说明对账](../legacy-guest-lifecycle-contract-reconciliation/proposal.md)3项未实施。26 core在前13命令固定，10 supplemental仅第14命令/出版固定；2build、8宿主观察、3strict，0原模块tests/Cargo/RV64/QEMU/guest/正式scrub。M1登录/shell/app/deps独立验收。
+**当前独立审计（2026-10-04，旧guest生命周期）**：[18项报告](reviews/20261004-legacy-guest-lifecycle.md)确认的[完整初始化](../legacy-guest-create-backing-initialization/proposal.md)由e953132b实施，5项已勾；[容量/销毁说明](../legacy-guest-lifecycle-contract-reconciliation/proposal.md)由caa22fa4同步，3项已勾；restart说明由6f91c5fb同步。原8项host观察/3strict与新实施收据分开，真实guest仍受独立HPA冲突阻塞，不授予正式scrub/Workspace/M1出口。
 
-**当前独立审计（2026-10-04，旧G-stage拓扑）**：[16项报告](reviews/20261004-legacy-gstage-topology.md)核对D28/D44/D50、Task H/PT-4及workspace接点；新增[RAM/MMIO根窗口中间表分离P2](../legacy-gstage-root-table-separation/proposal.md)，5项未实施。冻结29输入，4项原MMU宿主PTE观察、2条strict完成；0原模块tests/Cargo/RV64/QEMU/guest/设备执行，正式C4与M1用户闭环分别验收。
+**当前独立审计（2026-10-04，旧G-stage拓扑）**：[16项报告](reviews/20261004-legacy-gstage-topology.md)确认的[中间表分离](../legacy-gstage-root-table-separation/proposal.md)已由7b8b6f71实施，5项已勾；实施host PTE/allocator与RV64库收据归原项目，原4项观察/2strict仍为历史审计，不代签guest翻译或正式C4。
 
 **当前独立审计（2026-10-04，HS轮转/RPC）**：[22项报告](reviews/20261004-hs-rotation-rpc.md)核对S1/S2调度、跨hart请求槽和正式trap入口；新增[watchdog绕过idle-disarm的P2](../legacy-scheduler-idle-watchdog-eligibility/proposal.md)，5项未实施、产品未改。冻结59输入，10个原调度模块测试和6项host观察完成，2条strict通过；host使用mock邻接模块，0 Cargo/QEMU/硬件执行，不代签M1多hart或用户闭环。
 

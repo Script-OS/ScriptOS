@@ -19,6 +19,10 @@ OpenSpec 工作流：`proposal.md`（why/what）→ `design.md`（how）→ `tas
 | [`legacy-assembler-request-borrow-lifetime/`](legacy-assembler-request-borrow-lifetime/proposal.md) | 保留assembler launch的同槽消息借用 | 已实施（1d1c7887），4项已勾；owned Message及RV64 ELF构建收据已归档，guest受独立boot HPA重叠阻塞，不代签formal launch/app-deps。 |
 | [`legacy-vfs-request-borrow-lifetime/`](legacy-vfs-request-borrow-lifetime/proposal.md) | 保留VFS请求与嵌套shutdown的消息借用 | 已实施（02a313f7），4项已勾；owned Message及RV64 ELF构建收据已归档，真实shutdown/late FS guest受独立boot HPA重叠阻塞。 |
 | [`legacy-boot-image-hpa-overlap/`](legacy-boot-image-hpa-overlap/proposal.md) | retained kernel真实内存范围与固定服务放置 | PROPOSED；5项未实施。当前独立release ELF再次确认MM/IP冲突，完整放置方案及A/B guest待验收。 |
+| [`legacy-srst-terminal-guest-reentry/`](legacy-srst-terminal-guest-reentry/proposal.md) | VERIFY再次SRST后无successor的Done guest重入 | PROPOSED；P2 caller接缝，4项未实施；原loop/sched宿主观察确认，未执行真实guest/CSR。 |
+| [`legacy-guest-create-backing-initialization/`](legacy-guest-create-backing-initialization/proposal.md) | 旧identity guest首次Ready前完整backing初始化 | 已实施（e953132b），5项已勾；7项宿主/RV64库收据归档，guest因boot overlap未验收。 |
+| [`legacy-guest-lifecycle-contract-reconciliation/`](legacy-guest-lifecycle-contract-reconciliation/proposal.md) | guest槽/PT组容量及destroy守卫说明 | 已实施（caa22fa4），3项已勾；限定注释同步，无运行时代码/测试重跑。 |
+| [`legacy-gstage-root-table-separation/`](legacy-gstage-root-table-separation/proposal.md) | 旧RAM/MMIO根项的独立中间表 | 已实施（7b8b6f71），5项已勾；host PTE/allocator及RV64库收据通过，guest翻译未验收。 |
 | [`legacy-assembler-transitive-withdrawal/`](legacy-assembler-transitive-withdrawal/proposal.md) | 旧装配图撤出提供者时的反向依赖闭包 | 已实施（646e44e3），4项已勾；收据记录5项宿主回归及RV64 ELF，实际guest仍受boot overlap阻塞。 |
 | [`legacy-assembler-replacement-effect-teardown/`](legacy-assembler-replacement-effect-teardown/proposal.md) | 旧装配条目替换与L-Raise的效应撤销 | 已实施（de54b9ae），4项已勾；收据记录10项宿主回归及RV64 ELF，替换下游失效与重名键owner债务另拆。 |
 | [`legacy-argv-rust-memory-boundary/`](legacy-argv-rust-memory-boundary/proposal.md) | 保留argv适配器的Rust访存前提 | PROPOSED；safe裸地址/静态引用边界确认，4项修复任务未实施。 |
@@ -45,7 +49,7 @@ OpenSpec 工作流：`proposal.md`（why/what）→ `design.md`（how）→ `tas
 | [`legacy-lore-disk-mount-admission/`](legacy-lore-disk-mount-admission/proposal.md) | 旧lore磁盘完整准入后落claim | PROPOSED；retained库P2立项，未修改实现，不代签正式RawStore/VFS。 |
 | [`legacy-workspace-dynamic-slot-selection/`](legacy-workspace-dynamic-slot-selection/proposal.md) | 动态workspace跳过保留槽选择 | PROPOSED；限定审计立项，未改OS实现，不代签正式create/focus或M1。 |
 | [`legacy-workspace-scatter-prefix-integrity/`](legacy-workspace-scatter-prefix-integrity/proposal.md) | workspace散帧与连续前缀完整性 | PROPOSED；限定审计立项，未改OS实现，不代签正式create/focus或M1。 |
-| [`legacy-workspace-restart-contract-reconciliation/`](legacy-workspace-restart-contract-reconciliation/proposal.md) | restart的first-fit说明与实际接口一致 | PROPOSED；限定审计立项，未改OS实现，不代签正式create/focus或M1。 |
+| [`legacy-workspace-restart-contract-reconciliation/`](legacy-workspace-restart-contract-reconciliation/proposal.md) | restart的first-fit说明与实际接口一致 | 已实施（6f91c5fb），5项已勾；shared/HS/runner只改注释，未重跑restart或普通Workspace。 |
 | [`network-rx-completion-integrity/`](network-rx-completion-integrity/proposal.md) | 网络 RX 完成记录的范围与身份完整性 | 已实施（2e650400）；host/RV64证据见原change；非guest或NET-1验收。 |
 | [`network-tx-completion-custody/`](network-tx-completion-custody/proposal.md) | 网络 TX 超时后的完成关联与 DMA 保留 | PROPOSED；限定P2已审计，未改OS实现，NET-1仍M1后置。 |
 | [`network-virtqueue-publication-integrity/`](network-virtqueue-publication-integrity/proposal.md) | 网络 virtqueue 的发布、观察与通知顺序 | 已实施（4d202aa8）；host/RV64/fence收据见原change，本轮未重跑；非guest或NET-1验收。 |
@@ -151,9 +155,9 @@ C4 审计修复子 change 已完成，保留现路径及证据引用；当前[�
 
 **独立审计（2026-10-04，HS轮转/RPC）**：[22项逐项报告](poc-to-target-cutover/reviews/20261004-hs-rotation-rpc.md)核对旧调度、请求槽与正式HS trap接线。原idle资格P2已由[修复项目](legacy-scheduler-idle-watchdog-eligibility/proposal.md)在dbde29f3实施，5项已勾；收据记录13项原模块/接缝host及RV64 rlib通过。原审计10个模块tests和6项宿主观察另记，不代签idle-hook guest、formal多hart或登录/shell/app-deps。
 
-**独立审计（2026-10-04，旧G-stage拓扑）**：[16项报告](poc-to-target-cutover/reviews/20261004-legacy-gstage-topology.md)确认RAM/MMIO根项共用mid产生额外GPA别名的P2，先立[中间表分离项目](legacy-gstage-root-table-separation/proposal.md)，5项未实施。4项原MMU宿主PTE观察与2条strict完成，未执行guest/设备/QEMU；正式C4采用独立后端。
+**独立审计（2026-10-04，旧G-stage拓扑）**：[16项报告](poc-to-target-cutover/reviews/20261004-legacy-gstage-topology.md)确认的[中间表分离项目](legacy-gstage-root-table-separation/proposal.md)已由7b8b6f71实施，5项已勾；收据记录完整mmu原模块host PTE/allocator及RV64库构建通过。原4项观察/2strict保留为历史审计，guest/硬件翻译仍因boot overlap未验收，正式C4沿独立后端。
 
-**独立审计（2026-10-04，旧guest生命周期）**：[18项报告](poc-to-target-cutover/reviews/20261004-legacy-guest-lifecycle.md)确认普通identity创建仅复制镜像而保留旧backing尾内容的P2，立[完整初始化项目](legacy-guest-create-backing-initialization/proposal.md)，5项未实施；[容量/销毁说明对账](legacy-guest-lifecycle-contract-reconciliation/proposal.md)另有3项。8项宿主观察与3条strict完成，未执行guest/正式scrub/QEMU；动态slot原修复已实施，散帧和workspace restart沿原项目。
+**独立审计（2026-10-04，旧guest生命周期）**：[18项报告](poc-to-target-cutover/reviews/20261004-legacy-guest-lifecycle.md)确认的[完整backing初始化](legacy-guest-create-backing-initialization/proposal.md)已由e953132b实施，5项已勾；收据记录7项宿主测试/RV64库构建。[容量/销毁说明](legacy-guest-lifecycle-contract-reconciliation/proposal.md)由caa22fa4同步，3项已勾；restart说明由6f91c5fb同步。原8项观察与3strict仍为历史审计，guest受独立boot overlap阻塞，不代签正式scrub或M1。
 
 **独立审计（2026-10-04，旧装配器增量）**：[20项报告](poc-to-target-cutover/reviews/20261004-legacy-assembler-reconciliation.md)确认的[替换效应遗留](legacy-assembler-replacement-effect-teardown/proposal.md)及[传递撤出](legacy-assembler-transitive-withdrawal/proposal.md)已分别由de54b9ae/646e44e3实施，各4项已勾；新收据记录10项/5项宿主回归与RV64 ELF。原6项宿主观察及3strict仍为历史审计证据，guest受boot overlap阻塞；替换下游失效和重名键owner债务另拆，普通app/deps沿原C5。
 
@@ -162,6 +166,8 @@ C4 审计修复子 change 已完成，保留现路径及证据引用；当前[�
 **独立复审（2026-10-04，RawStore执行器）**：[20项报告](poc-to-target-cutover/reviews/20261004-raw-store-executor.md)补五个原函数体的host执行，真实ReceiptOnly plan配脚本Block callbacks，7项观察/25场景通过；确认Unavailable效果合同歧义，单独文档立项、3项未实施。B20真实有效Reply可达性仍待证，无RV64/QEMU/硬件或登录/app-deps验收；六项已提交修复导航按实施收据同步。
 
 **独立复审（2026-10-04，retained boot放置）**：[18项报告](poc-to-target-cutover/reviews/20261004-legacy-boot-placement.md)补当前legacy kernel真实ELF：运行时跨度约5.9MiB，平铺约700KiB，仍覆盖MM/IP槽；静态准入下界、B偏移及全部既有容量下18槽条件下界一并核对。沿既有HPA项目，5项未实施；无完整服务构建/QEMU或登录/app-deps验收。四项既有修复导航只按实施收据同步。
+
+**独立复审（2026-10-04，HS terminal退出）**：[18项报告](poc-to-target-cutover/reviews/20261004-hs-terminal-rotation.md)补原轮转caller：VERIFY WB再次SRST、无Ready successor时会再次请求进入Done guest，独立P2立项、4项未实施。原sched10tests与6项精确控制流宿主观察完成；未执行guest/CSR/reset。四项既有guest/G-stage修复导航按收据同步，普通登录/app-deps沿C5。
 
 ## 为什么 plan.md 是一个 umbrella change 而不是按 P0–P8 拆成九个
 
