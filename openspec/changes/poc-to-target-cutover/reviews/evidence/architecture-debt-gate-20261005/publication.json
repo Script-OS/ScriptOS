@@ -1,0 +1,82 @@
+{
+  "baseline_head": "3a5453dbfd5da782ffe1edc88b02893bba0aa411",
+  "owned_documents": {
+    "openspec/changes/poc-to-target-cutover/reviews/20261005-architecture-debt-gate.md": {
+      "bytes": 9413,
+      "sha256": "b3663c23f00935ce25637d79c8d6a71818b52645190486616b64e8330ff8156a"
+    },
+    "openspec/changes/poc-to-target-cutover/reviews/evidence/architecture-debt-gate-20261005/index.md": {
+      "bytes": 2879,
+      "sha256": "b89e98797a6c864a09a81adbe3f78764a07a276f0959706f1c1f12d97580b4bc"
+    },
+    "openspec/changes/architecture-debt-scan-error-propagation/.openspec.yaml": {
+      "bytes": 57,
+      "sha256": "400a86a0f64a2d0d1500789daaec0e7381d0b4bbebc85240b5d59c7d62bf0ac6"
+    },
+    "openspec/changes/architecture-debt-scan-error-propagation/tasks.md": {
+      "bytes": 916,
+      "sha256": "7cd5d6c70fe5b8bd9cc9e04313c38b787126d4132ab55503e24a02d82fe3a7bc"
+    },
+    "openspec/changes/architecture-debt-scan-error-propagation/design.md": {
+      "bytes": 1352,
+      "sha256": "8edb52b291b81ec2d3ebb0e38f4d668a1faab3ec8f404ef833f7ebe6f248b7c9"
+    },
+    "openspec/changes/architecture-debt-scan-error-propagation/proposal.md": {
+      "bytes": 1746,
+      "sha256": "82faf3ce139460194d3ceb292116f3b800946accf628def9533426dfed0f7db0"
+    },
+    "openspec/changes/architecture-debt-observation-scope/.openspec.yaml": {
+      "bytes": 57,
+      "sha256": "400a86a0f64a2d0d1500789daaec0e7381d0b4bbebc85240b5d59c7d62bf0ac6"
+    },
+    "openspec/changes/architecture-debt-observation-scope/tasks.md": {
+      "bytes": 941,
+      "sha256": "20a21e0fd1649fda78a7b6d1e3b2a08ede75491f94fee8dcaf4a2b76984d5f56"
+    },
+    "openspec/changes/architecture-debt-observation-scope/design.md": {
+      "bytes": 1614,
+      "sha256": "1f60272e9287deca249bafe058ef7d3bc7e34dd7a7d17a0bb016ec568ea51bb9"
+    },
+    "openspec/changes/architecture-debt-observation-scope/proposal.md": {
+      "bytes": 2277,
+      "sha256": "3a467d5662c0c7e7c59ef7ad6a237015f1835b3195f06b695d26b14b30a53441"
+    }
+  },
+  "navigation": {
+    "openspec/changes/README.md": {
+      "replacements": [
+        {
+          "old": "| [`anonymous-current-evidence-reconciliation/`](anonymous-current-evidence-reconciliation/proposal.md) | 匿名内存当前 C4 授权与回收证据分层 | PROPOSED；仅同步 grants/guard 的过期现在时，尚未修改正文，不代签完整 H4。 |\n",
+          "new": "| [`anonymous-current-evidence-reconciliation/`](anonymous-current-evidence-reconciliation/proposal.md) | 匿名内存当前 C4 授权与回收证据分层 | IMPLEMENTED 7d2a80cc；原3/3，Package/assembler限定授权、原C4与host分层已核；普通进程/H4及实际跨层回收仍未代签。 |\n"
+        },
+        {
+          "old": "| [`block-unavailable-effect-contract-reconciliation/`](block-unavailable-effect-contract-reconciliation/proposal.md) | Block Unavailable与RawStore首Write恢复的效果语义 | PROPOSED；P2文档合同歧义，3项未实施；实际post-I/O有效Reply可达性仍待证，不改Rust/编码。 |\n",
+          "new": "| [`block-unavailable-effect-contract-reconciliation/`](block-unavailable-effect-contract-reconciliation/proposal.md) | Block Unavailable与RawStore首Write恢复的效果语义 | IMPLEMENTED 18f27e7c；原3/3，按Staged/Dispatched区分Write零效果恢复与未知效果；纯合同同步，post-I/O有效Reply可达性仍待证。 |\n"
+        }
+      ],
+      "insertions": [
+        {
+          "anchor": "| Change | 定位 | 状态 |\n|---|---|---|\n",
+          "after": true,
+          "text": "| [`architecture-debt-scan-error-propagation/`](architecture-debt-scan-error-propagation/proposal.md) | 债务扫描失败的退出状态与诊断传播 | PROPOSED；P2，全12类rg exit2仍报zero已实证，4项未实施；不改阈值或实际余债。 |\n| [`architecture-debt-observation-scope/`](architecture-debt-observation-scope/proposal.md) | host PID/否定说明/合法私有mapping的债务分类 | PROPOSED；P2，历史/当前609输入与计数反例保全，4项未实施；保留真实legacy，不抬高baseline。 |\n"
+        },
+        {
+          "anchor": "## 为什么 plan.md 是一个 umbrella change 而不是按 P0–P8 拆成九个\n",
+          "after": false,
+          "text": "**独立复审（2026-10-05，架构债务门）**：[24项报告](poc-to-target-cutover/reviews/20261005-architecture-debt-gate.md)确认扫描错误吞掉与host PID/说明误分类两个独立P2，各4项PROPOSED。七次shim/一次真实权限错误/两次live/四次冻结门保全，609源/六项目strict核通过；原847/819、626/610仍RC1。7d2a80cc/18f27e7c各3/3限定文档收据已核。未改产品门/阈值，未运行Cargo/guest；清约4GiB inactive Cargo缓存，28最终ELF哈希未变。登录/shell/app-deps仍独立。\n\n"
+        }
+      ]
+    },
+    "openspec/changes/poc-to-target-cutover/plan.md": {
+      "replacements": [],
+      "insertions": [
+        {
+          "anchor": "## 2. 任务状态和证据等级\n\n",
+          "after": true,
+          "text": "**当前独立复审（2026-10-05，架构债务门）**：[24项报告](reviews/20261005-architecture-debt-gate.md)按P0-C/C6/C7及formal调用点审查：全扫描错误可报zero、宿主PID和否定legacy说明误分类分别立项，各4项未实施。历史156/当前453源及14次shell/rg收据保全，六项目strict；原实际余债仍RC1，不抬threshold。anonymous/Block effect原6/6仅文档范围接受；清理自有审计副本及inactive Cargo residue，保留28最终ELF/C4 raw与冻结输入。不代签当前正式启动/C5/app-deps，整体审计继续。\n\n"
+        }
+      ]
+    }
+  },
+  "limits": "Only own proposals/report/evidence/nav hunks. Preserve shared WIP/staged rows; no root push."
+}

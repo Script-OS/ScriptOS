@@ -1,0 +1,105 @@
+{
+  "report_ids": 24,
+  "confirmed_proposed_findings": 2,
+  "new_tasks_unchecked": 8,
+  "accepted_prior_doc_tasks": 6,
+  "real_live_checker_runs": 2,
+  "frozen_checker_runs": 4,
+  "shim_checker_executions": 7,
+  "shim_distinct_conditions": 5,
+  "real_rg_unreadable_executions": 1,
+  "head_epochs": {
+    "default_live": "7d2a80cc943a045cf214946a5362e294f4116abc",
+    "details_live_and_controls": "18f27e7cd26c784bc59c1fd983ea76ace73f4f0f",
+    "census": "9c89f1c058d2bc6f22cc1d8ebb6c3da1520273a4"
+  },
+  "source_inputs": {
+    "current_files": 453,
+    "current_bytes": 20096478,
+    "historical_files": 156,
+    "historical_bytes": 2392140
+  },
+  "not_run": [
+    "Cargo/Rust tests",
+    "target build",
+    "signing/key read",
+    "QEMU/guest",
+    "login/shell/app/deps"
+  ],
+  "cargo_residue_cleanup": {
+    "roots": [
+      "target/c4-exit-cargo",
+      "target/scriptos-rv64"
+    ],
+    "removed_logical_bytes": 4312106758,
+    "retained_final_elf_count": 28,
+    "limits": "Only inactive deps/build/incremental/.fingerprint; C4 audit/raw/key and final ELF preserved."
+  },
+  "scope": "Own reviews/evidence/new proposals/navigation only. Original scanner/baseline and peer repair/architecture bodies untouched.",
+  "spec_inputs": {
+    "openspec/changes/poc-to-target-cutover/milestones/closed-world-cutover.md": {
+      "bytes": 23524,
+      "sha256": "a9701ad19eb071a8691f7e6d32c3da4e10018066b122ea0931065602a2892c8d",
+      "commit": "3a5453dbfd5da782ffe1edc88b02893bba0aa411",
+      "matches_working_bytes": false
+    },
+    "openspec/changes/formal-profile-artifact-reconciliation/proposal.md": {
+      "bytes": 1793,
+      "sha256": "f429142d60b78384648b8e5a631879443d2b40e6655c4875b83dec36619a6d29",
+      "commit": "3a5453dbfd5da782ffe1edc88b02893bba0aa411",
+      "matches_working_bytes": true
+    },
+    "openspec/changes/formal-profile-artifact-reconciliation/tasks.md": {
+      "bytes": 1136,
+      "sha256": "22dc5dea28bbc59e3d36158cd6bb703cb8d58b5a3872d3c9a189d1d3a3488334",
+      "commit": "3a5453dbfd5da782ffe1edc88b02893bba0aa411",
+      "matches_working_bytes": true
+    },
+    "openspec/dev/implementation-guidelines.md": {
+      "bytes": 13505,
+      "sha256": "b157404214ff4bf27bbcbe39030b97d6ba154ce90413a702504e95afd67955b9",
+      "commit": "3a5453dbfd5da782ffe1edc88b02893bba0aa411",
+      "matches_working_bytes": true
+    },
+    "openspec/changes/architecture-debt-scan-error-propagation/.openspec.yaml": {
+      "bytes": 57,
+      "sha256": "400a86a0f64a2d0d1500789daaec0e7381d0b4bbebc85240b5d59c7d62bf0ac6",
+      "scope": "Root-owned PROPOSED snapshot; no production implementation"
+    },
+    "openspec/changes/architecture-debt-scan-error-propagation/design.md": {
+      "bytes": 1352,
+      "sha256": "8edb52b291b81ec2d3ebb0e38f4d668a1faab3ec8f404ef833f7ebe6f248b7c9",
+      "scope": "Root-owned PROPOSED snapshot; no production implementation"
+    },
+    "openspec/changes/architecture-debt-scan-error-propagation/proposal.md": {
+      "bytes": 1746,
+      "sha256": "82faf3ce139460194d3ceb292116f3b800946accf628def9533426dfed0f7db0",
+      "scope": "Root-owned PROPOSED snapshot; no production implementation"
+    },
+    "openspec/changes/architecture-debt-scan-error-propagation/tasks.md": {
+      "bytes": 916,
+      "sha256": "7cd5d6c70fe5b8bd9cc9e04313c38b787126d4132ab55503e24a02d82fe3a7bc",
+      "scope": "Root-owned PROPOSED snapshot; no production implementation"
+    },
+    "openspec/changes/architecture-debt-observation-scope/.openspec.yaml": {
+      "bytes": 57,
+      "sha256": "400a86a0f64a2d0d1500789daaec0e7381d0b4bbebc85240b5d59c7d62bf0ac6",
+      "scope": "Root-owned PROPOSED snapshot; no production implementation"
+    },
+    "openspec/changes/architecture-debt-observation-scope/design.md": {
+      "bytes": 1614,
+      "sha256": "1f60272e9287deca249bafe058ef7d3bc7e34dd7a7d17a0bb016ec568ea51bb9",
+      "scope": "Root-owned PROPOSED snapshot; no production implementation"
+    },
+    "openspec/changes/architecture-debt-observation-scope/proposal.md": {
+      "bytes": 2277,
+      "sha256": "3a467d5662c0c7e7c59ef7ad6a237015f1835b3195f06b695d26b14b30a53441",
+      "scope": "Root-owned PROPOSED snapshot; no production implementation"
+    },
+    "openspec/changes/architecture-debt-observation-scope/tasks.md": {
+      "bytes": 941,
+      "sha256": "20a21e0fd1649fda78a7b6d1e3b2a08ede75491f94fee8dcaf4a2b76984d5f56",
+      "scope": "Root-owned PROPOSED snapshot; no production implementation"
+    }
+  }
+}

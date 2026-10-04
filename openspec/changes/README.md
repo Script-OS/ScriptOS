@@ -7,6 +7,8 @@ OpenSpec 工作流：`proposal.md`（why/what）→ `design.md`（how）→ `tas
 
 | Change | 定位 | 状态 |
 |---|---|---|
+| [`architecture-debt-scan-error-propagation/`](architecture-debt-scan-error-propagation/proposal.md) | 债务扫描失败的退出状态与诊断传播 | PROPOSED；P2，全12类rg exit2仍报zero已实证，4项未实施；不改阈值或实际余债。 |
+| [`architecture-debt-observation-scope/`](architecture-debt-observation-scope/proposal.md) | host PID/否定说明/合法私有mapping的债务分类 | PROPOSED；P2，历史/当前609输入与计数反例保全，4项未实施；保留真实legacy，不抬高baseline。 |
 | [`poc-to-target-cutover/`](poc-to-target-cutover/proposal.md) | 长期实施程序与唯一 ActiveBatch | `C5-FIRST-USER-ACTIVATION` DESIGN GATE；C3/C4 exit 已达，C5 apply 未开，umbrella 不归档。 |
 | [`c5-durable-audit-delivery/`](c5-durable-audit-delivery/proposal.md) | C5 首次用户激活前的 durable Audit/self-accounting 决策 | PROPOSED；待裁决，不作为 implementation authority。 |
 | [`platform-dtb-structural-admission/`](platform-dtb-structural-admission/proposal.md) | DTB 唯一root/完整END/padding/map准入 | PROPOSED；真实parser错误接纳已保全，未改OS实现。 |
@@ -47,7 +49,7 @@ OpenSpec 工作流：`proposal.md`（why/what）→ `design.md`（how）→ `tas
 | [`audit-record-current-evidence-reconciliation/`](audit-record-current-evidence-reconciliation/proposal.md) | Audit record当前typed stream接线及证据说明 | 已实施（abc14faa），4项已勾；仅文档状态与引用同步，未重跑typed Audit/签名/QEMU。 |
 | [`raw-store-segment-generation-contract-reconciliation/`](raw-store-segment-generation-contract-reconciliation/proposal.md) | RawStore Free/Active的segment代际递增时机 | PROPOSED；架构回收时递增与格式激活时递增冲突，仅副本同步，不实施GC。 |
 | [`raw-store-receipt-admission-order-contract-reconciliation/`](raw-store-receipt-admission-order-contract-reconciliation/proposal.md) | RawStore Receipt准入自身metadata Read与业务效果顺序 | PROPOSED；限定准入I/O措辞，保持业务/Caller payload/COW/Write前置门，未实施。 |
-| [`block-unavailable-effect-contract-reconciliation/`](block-unavailable-effect-contract-reconciliation/proposal.md) | Block Unavailable与RawStore首Write恢复的效果语义 | PROPOSED；P2文档合同歧义，3项未实施；实际post-I/O有效Reply可达性仍待证，不改Rust/编码。 |
+| [`block-unavailable-effect-contract-reconciliation/`](block-unavailable-effect-contract-reconciliation/proposal.md) | Block Unavailable与RawStore首Write恢复的效果语义 | IMPLEMENTED 18f27e7c；原3/3，按Staged/Dispatched区分Write零效果恢复与未知效果；纯合同同步，post-I/O有效Reply可达性仍待证。 |
 | [`wait-terminal-snapshot-integrity/`](wait-terminal-snapshot-integrity/proposal.md) | 普通发布进入 Terminal 保留序号、ordinary ACK 清终态 level | PROPOSED；两处隔离 host 复现已保全，主线修正未实施。 |
 | [`wait-contract-evidence-reconciliation/`](wait-contract-evidence-reconciliation/proposal.md) | WAIT-1 当前证据与恢复时返回 snapshot 契约同步 | 已实施（8c1a8a6b），5项已勾；限定文档同步收据，无Rust或guest复验。 |
 | [`legacy-lore-fs-root-provenance/`](legacy-lore-fs-root-provenance/proposal.md) | lorefs恢复根的成功发布身份 | 已实施（d18dda62）；exact root为内存分支元数据，c27补恢复；非正式durable VFS。 |
@@ -71,7 +73,7 @@ OpenSpec 工作流：`proposal.md`（why/what）→ `design.md`（how）→ `tas
 | [`native-uaccess-contract-reconciliation/`](native-uaccess-contract-reconciliation/proposal.md) | 通用/typed uaccess 范围与完整/分段 helper 消费者说明 | IMPLEMENTED 12edf022；原6/6，480B通用/656B typed与完整/分段消费者注释已复核，执行体未改；原host不代签fault guest。 |
 | [`vm-local-table-topology-integrity/`](vm-local-table-topology-integrity/proposal.md) | 同根/跨根本地页表 alias 的 detach/free 预检 | PROPOSED；三项隔离 host 观察已保全，尚未实施修复，用户可达性未证明。 |
 | [`fault-current-evidence-reconciliation/`](fault-current-evidence-reconciliation/proposal.md) | Fault wire、MM 双来源与正式 trap 当前接线说明 | PROPOSED；仅文档/注释同步，47 项既有 host tests 通过不代签完整 PAGER-1。 |
-| [`anonymous-current-evidence-reconciliation/`](anonymous-current-evidence-reconciliation/proposal.md) | 匿名内存当前 C4 授权与回收证据分层 | PROPOSED；仅同步 grants/guard 的过期现在时，尚未修改正文，不代签完整 H4。 |
+| [`anonymous-current-evidence-reconciliation/`](anonymous-current-evidence-reconciliation/proposal.md) | 匿名内存当前 C4 授权与回收证据分层 | IMPLEMENTED 7d2a80cc；原3/3，Package/assembler限定授权、原C4与host分层已核；普通进程/H4及实际跨层回收仍未代签。 |
 | [`native-heap-consumer-evidence-reconciliation/`](native-heap-consumer-evidence-reconciliation/proposal.md) | Native heap 当前 Package/assembler 与 host 控制区证据 | PROPOSED；仅 README 状态同步，保留完整 H3–H6 与普通用户门。 |
 | [`phase-current-evidence-reconciliation/`](phase-current-evidence-reconciliation/proposal.md) | M1/umbrella 的当前 C3/C4 roster 与 phase 投影 | PROPOSED；限定两处旧六根/十根表述，不改变 phase owner 或 C5 apply。 |
 | [`start-stack-binding-integrity/`](start-stack-binding-integrity/proposal.md) | 初始Stack selector的kind与pager/population机械重验 | 已实施（bde20419），5项已勾；实施收据记录1004 host、定向BootWired及RV64/formal kernel-only构建通过，完整guest/ordinary未验收。 |
@@ -194,6 +196,8 @@ C4 审计修复子 change 已完成，保留现路径及证据引用；当前[�
 **独立因果对照与收据复审（2026-10-04）**：[18项报告](poc-to-target-cutover/reviews/20261004-secondary-block-causal-controls.md)保全三轮新QEMU观察：原二进制B往返后重现block2144；恢复ready仍失败；保持Err的观察确认A请求迟到完成后错误套B偏移。两次隔离RV64构建/两strict，三个runner均外部TERM/143，无修复或SRST通过。82821d3d assembler4/4、a84ad953 DMA5/5、150fe892 stack docs2/2收据静态已核，Root未重跑其验收；三个stopped-child宿主对照未确认缺陷。原B四项仍待完成，LB17归C6/C7，正式登录/app-deps独立。
 
 **独立复审（2026-10-05，block ordering与合同修复）**：[28项报告](poc-to-target-cutover/reviews/20261005-block-ordering-and-contract-receipts.md)逐项核四项合同原16/16及2ecd60b6 ordering原5/5。相同草稿/提交源、真实RV64汇编摘录与设备读写/reset收据已核；Flush推断、完整trace/ELF未保留、正式债务门RC1/无Ready-SRST均保留。UART固定marker接点交原C6迁移清单。六项目strict通过，Root无新Cargo/签名/guest或产品修改，不代签登录/shell/app-deps。
+
+**独立复审（2026-10-05，架构债务门）**：[24项报告](poc-to-target-cutover/reviews/20261005-architecture-debt-gate.md)确认扫描错误吞掉与host PID/说明误分类两个独立P2，各4项PROPOSED。七次shim/一次真实权限错误/两次live/四次冻结门保全，609源/六项目strict核通过；原847/819、626/610仍RC1。7d2a80cc/18f27e7c各3/3限定文档收据已核。未改产品门/阈值，未运行Cargo/guest；清约4GiB inactive Cargo缓存，28最终ELF哈希未变。登录/shell/app-deps仍独立。
 
 ## 为什么 plan.md 是一个 umbrella change 而不是按 P0–P8 拆成九个
 
