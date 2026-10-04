@@ -19,6 +19,7 @@ OpenSpec 工作流：`proposal.md`（why/what）→ `design.md`（how）→ `tas
 | [`legacy-assembler-request-borrow-lifetime/`](legacy-assembler-request-borrow-lifetime/proposal.md) | 保留assembler launch的同槽消息借用 | 已实施（1d1c7887），4项已勾；owned Message及RV64 ELF构建收据已归档，guest受独立boot HPA重叠阻塞，不代签formal launch/app-deps。 |
 | [`legacy-vfs-request-borrow-lifetime/`](legacy-vfs-request-borrow-lifetime/proposal.md) | 保留VFS请求与嵌套shutdown的消息借用 | 已实施（02a313f7），4项已勾；owned Message及RV64 ELF构建收据已归档，真实shutdown/late FS guest受独立boot HPA重叠阻塞。 |
 | [`legacy-boot-image-hpa-overlap/`](legacy-boot-image-hpa-overlap/proposal.md) | retained kernel真实内存范围与固定服务放置 | PROPOSED；5项未实施。当前独立release ELF再次确认MM/IP冲突，完整放置方案及A/B guest待验收。 |
+| [`legacy-normal-harness-process-ownership/`](legacy-normal-harness-process-ownership/proposal.md) | 旧NORMAL wrapper及runner的child进程归属 | 部分实施（0951993b），4/5项已勾；8项隔离宿主测试收据通过，guest task2.1待boot产物与HPA重叠阻塞解除。 |
 | [`legacy-srst-terminal-guest-reentry/`](legacy-srst-terminal-guest-reentry/proposal.md) | VERIFY再次SRST后无successor的Done guest重入 | PROPOSED；P2 caller接缝，4项未实施；原loop/sched宿主观察确认，未执行真实guest/CSR。 |
 | [`legacy-guest-create-backing-initialization/`](legacy-guest-create-backing-initialization/proposal.md) | 旧identity guest首次Ready前完整backing初始化 | 已实施（e953132b），5项已勾；7项宿主/RV64库收据归档，guest因boot overlap未验收。 |
 | [`legacy-guest-lifecycle-contract-reconciliation/`](legacy-guest-lifecycle-contract-reconciliation/proposal.md) | guest槽/PT组容量及destroy守卫说明 | 已实施（caa22fa4），3项已勾；限定注释同步，无运行时代码/测试重跑。 |
@@ -153,7 +154,7 @@ C4 审计修复子 change 已完成，保留现路径及证据引用；当前[�
 
 **当前启动链复验（2026-10-04）**：[逐项报告](poc-to-target-cutover/reviews/20261004-current-boot-revalidation.md)确认当前官方门在十一根profile精确比较处RC1；双次候选相同，五角色17个digest字段与checked source不一致。已立[整代工件同步项目](formal-profile-artifact-reconciliation/proposal.md)，PROPOSED未实施。3525次host测试执行通过（跨配置，7ignored）；未生成签名raw/运行QEMU，历史C4成功不代签当前工件或C5激活。
 
-**独立审计（2026-10-04，M1持久化/关机/切换）**：[H/I/J/K逐项报告](poc-to-target-cutover/reviews/20261004-m1-persistence-cutover.md)核对剩余13片，与主链33片合计46片。确认旧NORMAL驱动全局按名终止进程的P2，先立[进程归属项目](legacy-normal-harness-process-ownership/proposal.md)，5项未实施。6条strict与2项宿主mock观察通过；未编译/跑QEMU，设计勾选不代签fork、受控关机、D121或生产cutover。
+**独立审计（2026-10-04，M1持久化/关机/切换）**：[H/I/J/K逐项报告](poc-to-target-cutover/reviews/20261004-m1-persistence-cutover.md)核对剩余13片，与主链33片合计46片。[旧NORMAL进程归属](legacy-normal-harness-process-ownership/proposal.md)由0951993b部分实施，4项已勾、原QEMU task2.1未勾；收据记录8项隔离wrapper宿主测试，原run.sh因缺boot ELF在preflight返回1，未进入guest，HPA重叠沿独立项目。原6strict/2mock仍为历史审计，未代签fork、受控关机、D121或cutover。
 
 **独立审计（2026-10-04，HS轮转/RPC）**：[22项逐项报告](poc-to-target-cutover/reviews/20261004-hs-rotation-rpc.md)核对旧调度、请求槽与正式HS trap接线。原idle资格P2已由[修复项目](legacy-scheduler-idle-watchdog-eligibility/proposal.md)在dbde29f3实施，5项已勾；收据记录13项原模块/接缝host及RV64 rlib通过。原审计10个模块tests和6项宿主观察另记，不代签idle-hook guest、formal多hart或登录/shell/app-deps。
 

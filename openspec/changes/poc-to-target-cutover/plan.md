@@ -79,7 +79,7 @@
 
 **当前独立审计（2026-10-04，HS轮转/RPC）**：[22项报告](reviews/20261004-hs-rotation-rpc.md)核对S1/S2调度、跨hart请求槽和正式trap入口；新增[watchdog绕过idle-disarm的P2](../legacy-scheduler-idle-watchdog-eligibility/proposal.md)，5项未实施、产品未改。冻结59输入，10个原调度模块测试和6项host观察完成，2条strict通过；host使用mock邻接模块，0 Cargo/QEMU/硬件执行，不代签M1多hart或用户闭环。
 
-**当前独立审计（2026-10-04，H/I/J/K）**：[剩余13片报告](reviews/20261004-m1-persistence-cutover.md)接续A–G的33片，现按task/spec核完M1交接46片；原runtime仍待实施，fork/tuple journal/受控关机/资源矩阵/C6–C7由原change承接。新增[旧NORMAL驱动进程归属P2](../legacy-normal-harness-process-ownership/proposal.md)，5项未实施、原脚本未改。162输入无漂移，6条strict与2项无真实signal的宿主mock观察符合预期，0编译/原Rust测试/QEMU；当前profile P1沿原项目，整体OS审计继续。
+**当前独立审计（2026-10-04，H/I/J/K）**：[剩余13片报告](reviews/20261004-m1-persistence-cutover.md)接续A–G的33片，按task/spec核完M1交接46片；正式runtime仍待实施，fork/tuple journal/受控关机/资源矩阵/C6–C7由原change承接。[旧NORMAL进程归属P2](../legacy-normal-harness-process-ownership/proposal.md)已由0951993b部分实施，原5项中4项已勾、guest task2.1保留未勾；收据记录8项隔离wrapper宿主测试，原run.sh缺boot ELF而preflight RC1、无QEMU argv/guest，HPA重叠独立待修。原162输入/6strict/2mock为历史审计，本次只同步收据导航；当前profile P1沿原项目，整体OS审计继续。
 
 **当前启动链复验（2026-10-04）**：当前官方formal门在十一根构建后的checked profile比较处RC1；两份原生成器候选字节相同，五角色17个digest字段变化，见[12项报告](reviews/20261004-current-boot-revalidation.md)。已立[整代工件同步项目](../formal-profile-artifact-reconciliation/proposal.md)，5项task未实施；产品profile未改。631输入无漂移，3525次配置化host测试执行通过/7ignored，原15项verdict通过；29工件/496depfiles/308本地路径归档，专属1793003996-byte Cargo缓存已清。未生成签名raw或运行QEMU；旧C4出口仍属旧链，当前工件freshness与登录/shell/app/deps继续按各自门验收。
 
