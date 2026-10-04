@@ -303,8 +303,8 @@ uninitialized resident storage marker，不能用固定常量、legacy镜像地�
 半初始化状态。
 
 `ResidentPageAuthority`是`ProductionRuntimeAuthority`的长期同级owner，不属于boot materializer，也不随
-materializer `Retired`而销毁。当前closed-world build profile为1024个resident slots、每页最多16个exact
-PTE attachments；后者允许同一sealed页被M1最大16个boot roots各映射一次，而全局有效PTE仍受1024个VM leaf
+materializer `Retired`而销毁。C3 build profile为1024个resident slots、1024个VM leaf attachments；当前C4
+为2048个resident slots、4096个VM leaf attachments。每页最多16个exact PTE attachments；后者允许同一sealed页被M1最大16个boot roots各映射一次，而全局有效PTE仍受本构建的VM leaf
 attachments的独立上限约束。这两个数都是kernel image/BSS与恢复预算共同验证的实现ceiling，不进入Native
 ABI。超过任一上限必须在发布PTE前返回`ResourceExhausted`。未来若同一kernel boot incarnation支持服务
 generation重建，必须复用原authority和key；只可通过page generation/boot identity区分新旧页面，禁止在仍有
@@ -379,21 +379,21 @@ backing/content/scrub 只能从这些 live facts 派生。wire 继续使用 `SBH
 authority。VU、PM、MM 和 driver 都不能直接调用、构造或序列化 gateway receipt。
 
 当前 M1 profile 在 source/control 所属的同一 boot-private G-stage root branch 内，为长期 resident
-arena 保留连续 4MiB GPA 范围；它与 source、control、kernel placement 和 Device aperture 均不重叠，
+arena 保留连续 GPA 范围（C3 为4MiB、C4 为8MiB）；它与 source、control、kernel placement 和 Device aperture 均不重叠，
 并按 2MiB 对齐。该build profile定义
 `BOOT_PRIVATE_RESIDENT_ARENA_BASE = BOOT_PRIVATE_CONTROL_WINDOW_BASE +
-BOOT_PRIVATE_CONTROL_BACKING_BYTES`（当前为`0xC420_0000`），end为`0xC460_0000`；这些常量不进入ABI。
+BOOT_PRIVATE_CONTROL_BACKING_BYTES`（当前为`0xC420_0000`），end在C3为`0xC460_0000`、C4为`0xC4A0_0000`；这些常量不进入ABI。
 HiveBase 在首次进入 SoS 前从唯一 D121 ledger 取得一个绑定machine-profile workspace、
-覆盖两个连续2MiB frame的`WorkspaceFrameLease`，清零后以两个 RWX G-stage megapage leaf
-一次发布。原reservation持续持有完整4MiB lease，随formal kernel incarnation存活，
+覆盖C3两个或C4四个连续2MiB frame的`WorkspaceFrameLease`，清零后以对应数量的 RWX G-stage megapage leaf
+一次发布。原reservation持续持有完整extent lease，随formal kernel incarnation存活，
 不在单页scrub时拆分、归还或重映射；未发布时可清零释放，已发布时必须等整个private
-branch撤销及fence后才能清零释放，独立Drop只能隔离。`ResidentPageAuthority` 的 1024 个 slot 与该 arena 的
-1024 个 4KiB page 一一对应；semantic resident与temporary import transport必须共同计入这1024格，
-不能先允许1024个语义页、再在构造stream时额外申请transport页。generation admission须按actual
+branch撤销及fence后才能清零释放，独立Drop只能隔离。`ResidentPageAuthority` 的 slot 与该 arena 的
+4KiB page 一一对应（C3为1024、C4为2048）；semantic resident与temporary import transport必须共同计入本构建的物理槽，
+不能先占满语义页、再在构造stream时额外申请transport页。generation admission须按actual
 root/object/semantic-page counts计算exact stream bytes和向上取整的transport page count，并同时证明
-`semantic pages + transport pages <= 1024`以及对应VS leaf总数不超过global 1024 ceiling。最大schema
-仍可描述1024条semantic page record，但这只是codec上限，不表示该最坏artifact可被当前M1物化；例如
-16 roots、128 objects的最坏元数据形态最多只能同时容纳959个semantic pages与65个transport pages。
+`semantic pages + transport pages <= physical resident slots`以及对应VS leaf总数不超过独立global leaf ceiling。
+C3/C4最大schema分别可描述1024/2048条semantic page record，但这只是codec上限，不表示最坏artifact可被物化；
+C3在16 roots、128 objects的最坏元数据形态最多只能同时容纳959个semantic pages与65个transport pages。
 只有 HiveBase 保存 HPA/extent owner；SoS semantic backing receipt只得到exact
 `GPA + backing operation + HiveBase WorkspaceResourceIdentity`。最后一项来自formal trap provenance，按
 `(slot,generation)`打包进Acquire success并由success receipt digest绑定；它与request中的SoS
@@ -454,7 +454,7 @@ identity、workspace、policy、source length/digest 或 backing operation 不�
 aborted tombstone 至少保留到 SoS 消费 receipt 并开始该 slot 的更高 acquire；开始复用以后旧重试只能
 返回 terminal stale，不能重新产生 receipt 或影响新 owner。operation id 耗尽使该 slot 永久 retired。
 
-生产ledger直接内嵌于formal boot-workspace composite owner，1024-slot backing storage在HiveBase静态区
+生产ledger直接内嵌于formal boot-workspace composite owner，本构建的1024/2048-slot backing storage在HiveBase静态区
 一次原地初始化，owner只持move-only独占lease；它不进入16KiB boot stack，也不是可独立安装、替换或跨
 generation rekey的authority。operation id对整个Bound session全局单调。每slot只保留Acquire、Initialize、
 terminal与一条当前generation rejection的有界记录，另有唯一whole-window Seal和global rejection记录；合法
@@ -464,7 +464,7 @@ adapter一次内容拒绝后可以用更高operation纠正，第二条不同的�
 semantic Initialize不接受SoS提供的内容指针：HiveBase每次从仍live source lease重算完整bundle digest，解析
 root与RootImagePlan，重算plan/image object digest，再由mapping kind、page index机械得到zero/copy policy、
 exact source offset与source bytes。transport Acquire固定page index对应的stream offset/bytes；Initialize不得
-改写这两个字段。Seal从resident page 0重读当前唯一`SOSMMI5` header，核对generation/source epoch/bundle、
+改写这两个字段。Seal从resident page 0重读本构建选定的`SOSMMI5`（C3）或`SOSMMI6`（C4）header，核对generation/source epoch/bundle、
 actual root/object/resident/bulk-profile counts与logical bytes，按同一binding和AddressSpace唯一收齐全部页
 并重算aggregate。v4及更早decoder已经删除，不能把保留word全零解释成旧格式或普通class。成功
 的sealed content与whole-window seal直接以各自operation id作为seal epoch，不再增加第二个epoch authority。
@@ -1317,15 +1317,17 @@ authority fact，不进入bytes。所有 reserved/padding 必须为零。`transf
 做域分离 BLAKE3-256。stream 只给 generation-qualified locator，不给 GPA/HPA/PTE pointer/backing/
 rollback authority；也不含尚未发生的 ready-contract/import-operation digest。
 
-当前唯一storage revision是`SOSMMI5\0`/revision 5；v4 decoder已经删除。header固定
-24 words；每条record先放`(tag, ordinal, payload_words)`三个words，随后root/object/page/bulk-profile payload分别固定
-16/52/24/16 words。header依次绑定logical word count、actual root/object/resident/bulk-profile count、BootGeneration、
+storage revision由构建profile唯一选定：C3为`SOSMMI5\0`/revision 5，当前C4为`SOSMMI6\0`/revision 6；
+每个parser只接受本构建的revision，不运行时协商或回退到另一版本。C3 header/root payload分别为24/16 words；
+C4为38/19 words，其中header words 24–37编码14-word memory policy，root新增virtual/preserve/resident三项limits。
+每条record先放`(tag, ordinal, payload_words)`三个words，object/page/bulk-profile payload在两版中均固定为
+52/24/16 words。header依次绑定logical word count、actual root/object/resident/bulk-profile count、BootGeneration、
 source lease epoch、bundle digest、object slot next/high-water、next MappingId、next SecurityScopeId、registry
 digest与transfer digest；words 22–23必须为零。root payload绑定canonical root index/role、exact AddressSpace、
 layout generation、唯一LayoutWindow、semantic placement digest、SecurityScope、连续object slot range与object-set digest。object payload同时编码
 materializer的MemoryObject记录与lifecycle已接受的MappingRecord：generation/root/mapping identity、object与
 mapping generation、workspace/scope/ChargeOwner、kind/share/RWX、page/range/alignment/guards、zero或root-image
-source，以及MappingRecord的binding/population/content-seal/AddressSpace。v5在object payload word 46
+source，以及MappingRecord的binding/population/content-seal/AddressSpace。v5/v6在object payload word 46
 编码`MemorySecurityClass`（整个`u64`只能为`0=Ordinary`或`1=SystemSecret`，高56位必须为零），words
 47–51仍必须为零；v4的46–51全零解释不保留。page payload不重复class：decoder必须用其exact
 root/mapping locator经registry唯一的mapping-to-object binding查回已经校验的object word 46；不存在caller或
@@ -1344,14 +1346,16 @@ MemoryObject/AddressSpace/layout generation/LayoutWindow；target slot不得被r
 每条记录还绑定该owner root完整policy-set digest。它只是generation-qualified projection，不是Buffer、mapping或
 Endpoint capability；SYSTEM MM和kernel仍须在op6短事务中重查live对象及Endpoint generation。
 
-closed-world codec最大profile是16 roots、128 objects、1024 resident page records和128 bulk-profile records，
-因此序列化上限只能按schema公式
-`24 + 16*(3+16) + 128*(3+52) + 1024*(3+24) + 128*(3+16)`得到37,448 words，即299,584 bytes；这是SYSTEM MM
-package可解析的codec ceiling，不是当前M1物理并发承诺，也不是Native ABI。BootGeneration admission还必须
-以本代actual counts重算transport页数并与semantic pages共同满足上述1024 resident/leaf ceiling。实际window只按本代actual count
-取exact bytes，再向上页对齐映射；尾页exact bytes之后必须全零。kernel writer与MM parser都使用shared
-authority-free verifier和同一v5 transfer-digest domain
-`ScriptOS Boot Memory Import Substrate Stream v5\0`，禁止各自维护第二份字段解释。
+closed-world codec的C3 profile是16 roots、128 objects、1024 resident page records和128 bulk-profile records，
+序列化上限按schema公式`24 + 16*(3+16) + 128*(3+52) + 1024*(3+24) + 128*(3+16)`
+得到37,448 words / 299,584 bytes。当前C4将resident record ceiling改为2048，header/root长度为38/19，
+对应`38 + 16*(3+19) + 128*(3+52) + 2048*(3+24) + 128*(3+16)`
+=65,158 words / 521,264 bytes。这是SYSTEM MM package可解析的codec ceiling，不是Native ABI或已承诺的同时live页数。
+C4物理resident arena为2048页，VM leaf attachment ceiling为4096；两者分别约束物理页和映射叶，不能互相代替。
+BootGeneration admission还必须以本代actual counts计算exact stream bytes及向上取整的transport页数，
+令semantic与transport合计满足本代物理resident及独立leaf峰值。尾页exact bytes之后必须全零。
+kernel writer与MM parser都使用shared authority-free verifier及本构建选定的v5/v6 transfer-digest domain，
+禁止各自维护第二份字段解释。
 
 实现状态机把stream construction与late commit明确分开。materializer在`PagesPublished`后同步重算
 registry/root/object/page事实，以有界cursor逐页申请transport resident、绑定Building AddressSpace的RO+NX
