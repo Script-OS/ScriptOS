@@ -947,7 +947,10 @@ business request digest统一绑定store id、base domain、transaction operatio
 规范化语义字段：ObjectPut绑定expected object id和total bytes；RefCAS绑定ref key、expected object/
 sequence与desired object；ObjectRelease绑定object id。chunk边界和Buffer handle不进入ObjectPut digest，
 因此同一内容可以改变分块重试；payload内容由expected object id和commit时whole-object复算闭合。Receipt
-admission发生在任何COW分配、Buffer读取或block I/O以前。只有Success以及已经读取current roots才能确定的
+admission可以读取从current Receipt root验证所需的authenticated metadata pages；这些Read使用
+mounted owner派生的exact Receipt path、固定provider read Buffer及原request deadline。分类完成前
+仍禁止读取caller payload Buffer、访问business trees、进行COW authoring/分配或发出持久Write/Flush。
+只有Success以及已经读取current roots才能确定的
 terminal `NotFound/Conflict`写入新Receipt并推进high-water；InvalidRequest/NotAuthorized/StaleOperation和
 未产生效果的Cancelled/ResourceExhausted/Unavailable不写Receipt。AbortObjectPut只对易失stream执行关闭并
 返回`0, 0`；operation已经耐久时不删除对象、不回退磁盘transaction，而是精确重放原
