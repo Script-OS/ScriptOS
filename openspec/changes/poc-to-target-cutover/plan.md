@@ -61,6 +61,8 @@
 
 ## 2. 任务状态和证据等级
 
+**当前独立审计（2026-10-04，旧guest生命周期）**：[18项报告](reviews/20261004-legacy-guest-lifecycle.md)核create内容、region/PT/guest回滚、Running拒绝与restart接点；[完整backing初始化P2](../legacy-guest-create-backing-initialization/proposal.md)5项、[旧说明对账](../legacy-guest-lifecycle-contract-reconciliation/proposal.md)3项未实施。26 core在前13命令固定，10 supplemental仅第14命令/出版固定；2build、8宿主观察、3strict，0原模块tests/Cargo/RV64/QEMU/guest/正式scrub。M1登录/shell/app/deps独立验收。
+
 **当前独立审计（2026-10-04，旧G-stage拓扑）**：[16项报告](reviews/20261004-legacy-gstage-topology.md)核对D28/D44/D50、Task H/PT-4及workspace接点；新增[RAM/MMIO根窗口中间表分离P2](../legacy-gstage-root-table-separation/proposal.md)，5项未实施。冻结29输入，4项原MMU宿主PTE观察、2条strict完成；0原模块tests/Cargo/RV64/QEMU/guest/设备执行，正式C4与M1用户闭环分别验收。
 
 **当前独立审计（2026-10-04，HS轮转/RPC）**：[22项报告](reviews/20261004-hs-rotation-rpc.md)核对S1/S2调度、跨hart请求槽和正式trap入口；新增[watchdog绕过idle-disarm的P2](../legacy-scheduler-idle-watchdog-eligibility/proposal.md)，5项未实施、产品未改。冻结59输入，10个原调度模块测试和6项host观察完成，2条strict通过；host使用mock邻接模块，0 Cargo/QEMU/硬件执行，不代签M1多hart或用户闭环。

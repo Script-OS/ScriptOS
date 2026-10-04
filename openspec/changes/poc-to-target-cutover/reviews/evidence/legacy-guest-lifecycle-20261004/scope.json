@@ -1,0 +1,167 @@
+{
+  "clauses": [
+    {
+      "id": "LC01",
+      "contract": "旧guest owner与formal生命周期分开；lib:135–149、formal_start:6–26",
+      "judgment": "旧fixture/create与rotation由非formal start接入，formal入口走独立raw/boot generation。此表核旧guest表，不代签Process StartFact、D90/D130或C4根服务完成。"
+    },
+    {
+      "id": "LC02",
+      "contract": "两种独立容量；lifecycle:3/32、alloc:424–442",
+      "judgment": "MAX_GUESTS=8，PT_POOL_GROUPS=64；模块头“与页表池组数一致”失真。allocator观察实际占8个guest后还有56组页表，清理后64组。说明债务由独立项目处理，不修改容量或加表。"
+    },
+    {
+      "id": "LC03",
+      "contract": "region拒绝不领取后续资源；lifecycle:80–95",
+      "judgment": "原allocator拒绝超过范围的请求，create返回NoRegion；host观察free_total不变、slot0不存在、仍可分配64个PT组。没有非法指针/镜像长度输入，也不声称原机器RAM准入已测。"
+    },
+    {
+      "id": "LC04",
+      "contract": "PT失败归还已领region；lifecycle:96–105",
+      "judgment": "原allocator先占满64组，create取region后PT失败，返回NoPageTable；free_total恢复、guest槽未发布。原被占PT组保持可逐一释放，最终64组可取。frame mark为mock，不代签真实清内容或frame ledger。"
+    },
+    {
+      "id": "LC05",
+      "contract": "guest满槽归还region和PT；lifecycle:106–117",
+      "judgment": "原8次empty create填guest表；第9次返回GuestTableFull，free_total与失败前相同，剩余56个PT组。Ready guest全回收后region总量和64组PT恢复。没有增加reserve队列或改变失败继续运行语义。"
+    },
+    {
+      "id": "LC06",
+      "contract": "初始化后发布完整context；lifecycle:626–650",
+      "judgment": "init_guest_slot先建identity映射，复制image_len，再写新context及region/prefix/image信息，默认Ready。alloc_slot已置in_use，但当前路径由单决策owner串行，无已确认重入观察；本轮不将其扩为SMP Draft/Prepared发布协议。"
+    },
+    {
+      "id": "LC07",
+      "contract": "**P2：新guest所属完整范围必须有初始内容**",
+      "judgment": "原region_free/alloc只记账，init只写image_len。原create→写旧owner内容→Dead→destroy→较短create同一区域，Ready的新context/image正确，但旧image[16..64]及128..160 marker均仍存在。是内容初始化缺口，不是无效指针或OOB实验。"
+    },
+    {
+      "id": "LC08",
+      "contract": "identity fixture使用同一初始化入口；lifecycle:440–476",
+      "judgment": "host先填有效2MiB范围0x5a，再原create_fixture复制32-byte镜像，余区保持0x5a且Ready。该控制限定identity镜像owner，不执行B1 guest，也没有把初始宿主填充值声称真实固件RAM内容。"
+    },
+    {
+      "id": "LC09",
+      "contract": "Running不得直接回收；lifecycle:499–518",
+      "judgment": "原destroy返回BadHandle，slot/region/PT仍归原guest；host控制确实观察到未释放。将状态Dead后可清理。ws_destroy还另核current_guest_ptr，当前secondary仍parking，不据旧注释断言多执行hart drain已完成。"
+    },
+    {
+      "id": "LC10",
+      "contract": "Ready回收与extras/prefix顺序；lifecycle:510–529",
+      "judgment": "原guard只拒Running；empty-image Ready destroy实际成功并恢复资源。extras先独立free，再按region_start还前缀，region_free按原start记录忽略传入size。本轮没有运行散帧销毁、实际fence或D90 closure；旧“仅Dead/Done”说明由对账项目修正。"
+    },
+    {
+      "id": "LC11",
+      "contract": "原restart重载与上下文复位；lifecycle:535–566、lib:353–354",
+      "judgment": "当前唯一直接restart caller在B完成后调用；hostidentity控制恢复原镜像、Ready、寄存器/idle/starve初值，尾内容仍保留。同guest操作不等于新owner handoff，未将尾内容另报第二个缺陷；也未把该入口推广为offset/loader/scatter或Running重启支持。"
+    },
+    {
+      "id": "LC12",
+      "contract": "loader/offset内容不能整区误清；lifecycle:180–198/270–305/375–403",
+      "judgment": "kernel/B fixture由QEMU loader拥有完整镜像；offset probe只复制probe_hpa局部，入口按GUEST_OFFSET换算。它们未走普通init_guest_slot，修复不得无条件擦除32MiB已装载镜像。本轮静态核接点，未执行这些fixture。"
+    },
+    {
+      "id": "LC13",
+      "contract": "有效镜像/region几何是既有caller前提",
+      "judgment": "原create入口传compiled guest symbol范围，内部直接做pointer差与复制；本轮使用有效source及足够且对齐的backing。未执行非法长度/指针、超界写或把未来可变producer假设写成当前失败。实施需重新核现有镜像和实际返回region范围。"
+    },
+    {
+      "id": "LC14",
+      "contract": "当前动态slot修复已实施",
+      "judgment": "原change的5项任务已勾，workspace当前next_dynamic_slot从2起选；不重复立项或把历史W17当当前未修复。本轮未重跑其专属host harness，已有证据仅沿原项目保留。"
+    },
+    {
+      "id": "LC15",
+      "contract": "其它workspace债务分开",
+      "judgment": "scatter-prefix-integrity与restart-contract-reconciliation当前各5项未勾；本轮直接restart不是ws_restart的destroy+create/new_id语义。两项由原change承接，不用内容初始化顺手修改散帧布局、地址保留或new_id。"
+    },
+    {
+      "id": "LC16",
+      "contract": "正式resident/scrub仍为唯一formal权威",
+      "judgment": "address-space正文要求attachment/PTE/TLB闭合及exact scrub后复用；原formal生命周期与旧整数guest表不同。本轮未执行正式scrub、generation推进或RootLost回收，旧内容观察不能证明正式owner存在相同缺陷。"
+    },
+    {
+      "id": "LC17",
+      "contract": "证据计数与输入时序",
+      "judgment": "26 core在前13命令守卫，10 supplemental仅第14命令/出版守卫；2build、8观察、3strict，0原模块tests。context为精确纯摘录，memory allocator与两模式MMU/frame是fixture，不能称完整HiveBase/实际HPA验证。"
+    },
+    {
+      "id": "LC18",
+      "contract": "用户启动闭环仍独立验收",
+      "judgment": "两个新项目合计8未实施任务；初始化修正不让登录/shell/app/deps、M1 normal多hart或persistent fork自动完成。当前profile P1及原C5/C6/C7项目继续，整体OS审计不关闭。"
+    }
+  ],
+  "new_findings": 2,
+  "runtime_findings": 1,
+  "documentation_findings": 1,
+  "findings": [
+    {
+      "change": "legacy-guest-create-backing-initialization",
+      "priority": "P2",
+      "unchecked_tasks": 5
+    },
+    {
+      "change": "legacy-guest-lifecycle-contract-reconciliation",
+      "priority": "P3",
+      "unchecked_tasks": 3
+    }
+  ],
+  "new_repair_proposals": [
+    "legacy-guest-create-backing-initialization",
+    "legacy-guest-lifecycle-contract-reconciliation"
+  ],
+  "unchecked_repair_tasks": 8,
+  "core_inputs": 26,
+  "supplemental_inputs": 10,
+  "command_count": 14,
+  "strict_commands": 3,
+  "compilations": 2,
+  "original_module_tests": 0,
+  "new_observations": 8,
+  "cargo_runs": 0,
+  "qemu_runs": 0,
+  "input_timing": "First 13 commands guarded 26 core inputs plus three adapters. Supplemental inputs were collected later and guarded for command 14/publication only.",
+  "artifacts": {
+    "observe.rs": {
+      "bytes": 9245,
+      "sha256": "7a7319e91f2e1eac2d4990bbd1079bc162d9f62bb48d0433f23e381b8cc7acf0"
+    },
+    "context_fixture.rs": {
+      "bytes": 10407,
+      "sha256": "a2043cf24692e993db6ab0a08a90498df0d222dca5d261809e5f53154b75bceb"
+    },
+    "context-excerpt.json": {
+      "bytes": 444,
+      "sha256": "15361b4e6224d173a2d88a8927838d88f414eb6951590d0f1a8e2bd3f036a96d"
+    },
+    "observe-memory": {
+      "bytes": 1095216,
+      "sha256": "22e33eb52bf0b5c9a48cdb0917cb786c130e2ceb352e9fe9e1cb807698fc54d5"
+    },
+    "observe-memory.d": {
+      "bytes": 1126,
+      "sha256": "7089e7c0327de26fb7df49e629af6293ac44c21a38d27a8a462874210a6b29df"
+    },
+    "observe-allocator": {
+      "bytes": 1094768,
+      "sha256": "23a0e6f05c725bfbd5fd4843001a563895b74b42ae43600dfdc641d09d83ece3"
+    },
+    "observe-allocator.d": {
+      "bytes": 1358,
+      "sha256": "280ed7e6fddce9346f86ce248a2c9e83c3ca9a4e754aa831324d664fe7579f46"
+    }
+  },
+  "original_lifecycle_imported_whole": true,
+  "original_allocator_imported_in_allocator_mode": true,
+  "context_is_exact_pure_excerpt": true,
+  "memory_allocator_is_fixture": true,
+  "mmu_and_frame_accounting_are_fixtures": true,
+  "host_owned_backing_content_observed": true,
+  "full_hivebase_crate_compiled": false,
+  "hardware_execution": false,
+  "guest_content_read": false,
+  "formal_scrub_executed": false,
+  "product_files_modified": false,
+  "original_tasks_specs_architecture_modified": false,
+  "whole_os_goal_remains_active": true
+}
