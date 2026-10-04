@@ -6,7 +6,7 @@
 
 有效/未知 parent 的 IRQ-only fixtures 均 parse Ok 且 interrupts=0；补 reg 后，有效 counterpart 保留 interrupt，未知 parent 则 UnknownInterruptParent。合法最小树有两个悬空 parent 记录，真实 QEMU DTB 有18个。D121 明确要求纯拓扑 identity/解析关系保留，以及 interrupt-bearing 节点不能消失。
 
-证据见[逐项审计](../poc-to-target-cutover/reviews/20261003-platform-inventory.md)与其冻结输入/原始观察。此项 **PROPOSED，未实施**。
+原始缺口证据见[逐项审计](../poc-to-target-cutover/reviews/20261003-platform-inventory.md)与其冻结输入/原始观察；修复及验证见[实施证据](evidence.md)。此项已实施。
 
 ## What Changes
 

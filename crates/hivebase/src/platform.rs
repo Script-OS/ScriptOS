@@ -71,6 +71,9 @@ pub enum InventoryError {
     DuplicatePhandle,
     UnknownInterruptParent,
     InvalidInterruptSpecifier,
+    UnsupportedResource {
+        node: NodeId,
+    },
     OverlappingRam,
     MmioIsolationConflict,
     ReservationOutsideRam,
@@ -875,6 +878,18 @@ impl PlatformInventory {
                     return Err(InventoryError::InvalidInterruptSpecifier);
                 }
             }
+        }
+        // Every interrupt was retained and its parent/specifier checked above. An enabled
+        // IRQ-only node with no supported kind cannot be published as a topology-only fact.
+        for node in self.nodes().iter().filter(|node| {
+            node.enabled
+                && node.kind == ResourceKind::Empty
+                && self
+                    .interrupts()
+                    .iter()
+                    .any(|interrupt| interrupt.node == node.id)
+        }) {
+            return Err(InventoryError::UnsupportedResource { node: node.id });
         }
         Ok(())
     }
@@ -1849,9 +1864,6 @@ fn finalize_node(
 ) -> Result<(), InventoryError> {
     let frame = frames[depth - 1];
     let kind = classify(frame);
-    if kind == ResourceKind::Empty {
-        return Ok(());
-    }
     inventory.push_node(
         limits,
         ResourceNode {
@@ -2527,6 +2539,35 @@ mod tests {
         builder.finish()
     }
 
+    fn irq_only_fixture(parent: u32, with_reg: bool) -> Vec<u8> {
+        let mut builder = DtbBuilder::new();
+        begin_root(&mut builder);
+        add_memory(&mut builder, &[0, 0x8000_0000, 0, 0x1000_0000]);
+        add_cpus(&mut builder, &[(0, None, 1)]);
+        builder.begin("soc");
+        builder.prop_cells("#address-cells", &[2]);
+        builder.prop_cells("#size-cells", &[2]);
+        builder.prop("ranges", &[]);
+        builder.prop_cells("interrupt-parent", &[parent]);
+        builder.begin("plic@c000000");
+        builder.prop_compat(&["riscv,plic0"]);
+        builder.prop("interrupt-controller", &[]);
+        builder.prop_cells("#interrupt-cells", &[1]);
+        builder.prop_cells("phandle", &[9]);
+        builder.prop_cells("reg", &[0, 0x0c00_0000, 0, 0x0060_0000]);
+        builder.end();
+        builder.begin("future");
+        builder.prop_compat(&["vendor,future-device"]);
+        builder.prop_cells("interrupts", &[4]);
+        if with_reg {
+            builder.prop_cells("reg", &[0, 0x1010_0000, 0, 0x1000]);
+        }
+        builder.end();
+        builder.end();
+        builder.end();
+        builder.finish()
+    }
+
     fn mmio_owner_fixture(
         compatible: &str,
         base: u64,
@@ -2802,6 +2843,18 @@ mod tests {
     #[test]
     fn qemu_like_tree_preserves_all_ranges_harts_devices_and_interrupts() {
         let inventory = parse_dtb(&qemu_like_fixture()).unwrap();
+        assert_eq!(inventory.nodes().len(), 17);
+        assert!(inventory
+            .nodes()
+            .iter()
+            .any(|node| { node.parent == NodeId::NONE && node.kind == ResourceKind::Empty }));
+        assert!(inventory.nodes().iter().all(|node| {
+            node.parent == NodeId::NONE
+                || inventory
+                    .nodes()
+                    .iter()
+                    .any(|parent| parent.id == node.parent)
+        }));
         let ram: Vec<_> = inventory
             .ranges()
             .iter()
@@ -2839,6 +2892,120 @@ mod tests {
             assert!(inventory.nodes().iter().any(|node| node.kind == kind));
         }
         assert_eq!(inventory.interrupts().len(), 3);
+    }
+
+    #[test]
+    fn topology_nodes_are_bounded_and_bound_into_digest_without_resource_objects() {
+        let bytes = minimal_fixture();
+        let inventory = parse_dtb(&bytes).unwrap();
+        assert_eq!(inventory.nodes().len(), 5);
+        assert_eq!(
+            inventory
+                .nodes()
+                .iter()
+                .filter(|node| node.kind == ResourceKind::Empty)
+                .count(),
+            2
+        );
+        assert_eq!(inventory.ranges().len(), 1);
+        assert_eq!(inventory.harts().len(), 1);
+        assert_eq!(inventory.interrupts().len(), 0);
+        assert!(inventory.nodes().iter().all(|node| {
+            node.parent == NodeId::NONE
+                || inventory
+                    .nodes()
+                    .iter()
+                    .any(|parent| parent.id == node.parent)
+        }));
+        assert_eq!(
+            parse_dtb_with_limits(
+                &bytes,
+                InventoryLimits {
+                    nodes: 4,
+                    ..InventoryLimits::M1
+                }
+            ),
+            Err(InventoryError::ResourceBudgetExceeded {
+                class: CapacityClass::Node,
+                required: 5,
+                ceiling: 4,
+            })
+        );
+        let mut changed = inventory;
+        let topology = changed
+            .nodes()
+            .iter()
+            .position(|node| node.kind == ResourceKind::Empty)
+            .unwrap();
+        changed.nodes[topology].enabled = false;
+        assert_ne!(changed.canonical_digest(), inventory.canonical_digest());
+
+        let mut duplicate_topology_phandle = DtbBuilder::new();
+        begin_root(&mut duplicate_topology_phandle);
+        add_memory(
+            &mut duplicate_topology_phandle,
+            &[0, 0x8000_0000, 0, 0x1000_0000],
+        );
+        add_cpus(&mut duplicate_topology_phandle, &[(0, None, 1)]);
+        for name in ["aliases", "chosen"] {
+            duplicate_topology_phandle.begin(name);
+            duplicate_topology_phandle.prop_cells("phandle", &[77]);
+            duplicate_topology_phandle.end();
+        }
+        duplicate_topology_phandle.end();
+        assert_eq!(
+            parse_dtb(&duplicate_topology_phandle.finish()),
+            Err(InventoryError::DuplicatePhandle)
+        );
+    }
+
+    #[test]
+    fn irq_only_unknown_nodes_check_parent_before_unsupported_admission() {
+        assert!(matches!(
+            parse_dtb(&irq_only_fixture(9, false)),
+            Err(InventoryError::UnsupportedResource { node }) if node.is_present()
+        ));
+        assert_eq!(
+            parse_dtb(&irq_only_fixture(99, false)),
+            Err(InventoryError::UnknownInterruptParent)
+        );
+
+        let with_reg = parse_dtb(&irq_only_fixture(9, true)).unwrap();
+        let unknown = with_reg
+            .nodes()
+            .iter()
+            .find(|node| node.kind == ResourceKind::MmioOther)
+            .unwrap();
+        assert_eq!(
+            with_reg
+                .interrupts()
+                .iter()
+                .filter(|irq| irq.node == unknown.id)
+                .count(),
+            1
+        );
+        assert!(with_reg
+            .ranges()
+            .iter()
+            .any(|range| { range.node == unknown.id && range.kind == RangeKind::Mmio }));
+        assert_eq!(
+            parse_dtb(&irq_only_fixture(99, true)),
+            Err(InventoryError::UnknownInterruptParent)
+        );
+        assert_eq!(
+            parse_dtb_with_limits(
+                &irq_only_fixture(9, false),
+                InventoryLimits {
+                    interrupts: 0,
+                    ..InventoryLimits::M1
+                }
+            ),
+            Err(InventoryError::ResourceBudgetExceeded {
+                class: CapacityClass::Interrupt,
+                required: 1,
+                ceiling: 0,
+            })
+        );
     }
 
     #[test]
@@ -3650,6 +3817,13 @@ mod tests {
         let inventory = parse_dtb(&blob).unwrap();
         assert!(inventory.first_enabled_ram().is_some());
         assert!(inventory.harts().iter().any(|hart| hart.enabled));
+        assert!(inventory.nodes().iter().all(|node| {
+            node.parent == NodeId::NONE
+                || inventory
+                    .nodes()
+                    .iter()
+                    .any(|parent| parent.id == node.parent)
+        }));
     }
 
     fn push_u32(bytes: &mut Vec<u8>, value: u32) {
