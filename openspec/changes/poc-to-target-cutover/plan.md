@@ -61,6 +61,8 @@
 
 ## 2. 任务状态和证据等级
 
+**当前独立审计（2026-10-04，Native recipe）**：按task4.2、NATIVE-1/ASM-1和C5 F2/F5核16项，见[报告](reviews/20261004-native-recipe.md)。6项原host recipe tests、2条strict通过；318输入/10 path crates冻结，52实际depfiles的137本地路径全部保全，专属114,359,812-byte Cargo缓存已清。没有新增提案、产品/原task修改或guest运行；kernel stack文档副本归既有修正任务，MM实际安装/seal、Entry与actual deps执行仍未由host物化代签。
+
 **当前独立审计（2026-10-04，正式对象转移/观察边界）**：按IPC-1/AUTH-1、InitialHandle与C5 F1/F2核18项，见[报告](reviews/20261004-formal-transfer-boundary.md)。当前formal零附件/唯一真实bulk Buffer及MM exact结果门守住本表Invocation观察边界；generic helper范围不误判为当前可达缺陷。5项唯一原host测试（补充输入后复跑）与2条strict通过，338基础+40外部include资产/12 path crates保全，专属386,763,180-byte Cargo缓存已清理；无新增提案、产品/原任务修改或guest证据。C5普通launch新增入口必须重验observer/result归属，登录/shell/app-deps仍按原切片。
 
 **当前独立审计（2026-10-04，保留服务私有IPC）**：按原task J/D48、D43与C5 F3–F5/C7 K1核20项，见[报告](reviews/20261004-retained-private-ipc.md)。确认assembler请求参数跨普通checkout等待，recv_reply重借同RECV，立[独立修正](../legacy-assembler-request-borrow-lifetime/proposal.md)，4项未实施。VFS同类问题归原项目；store/blk独立槽、PM owned消息不误报。6条strict通过，无Rust构建/tests/QEMU、产品或原任务改动，不代签登录/shell/app-deps；整体OS审计继续。
