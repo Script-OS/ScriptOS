@@ -1,0 +1,40 @@
+{
+  "baseline_head": "da9d64c1f6f755c443e15b5454b65fb49496a34b",
+  "owned_documents": {
+    "openspec/changes/poc-to-target-cutover/reviews/20261004-net-dma-retention.md": {
+      "sha256": "14f8eaf633c5b9f8b5ffb75cff1230e35d8822f91d93c0f11f9cc3f7fe404d79"
+    }
+  },
+  "navigation": {
+    "openspec/changes/README.md": {
+      "working_before_sha256": "f799b755d7358b05d399f9e88614d205dafcf77f536f6b2d9c4876dfe24a2eee",
+      "working_after_sha256": "06119933005ef282611f934e3dbaca6cd33450fa08c23f7ba31c57fd4181c6b2",
+      "replacements": [
+        {
+          "old": "| [`legacy-net-dma-state-retention/`](legacy-net-dma-state-retention/proposal.md) | 旧网络服务初始化保留启动 DMA 地址 | PROPOSED；限定P2已审计，未改OS实现，NET-1仍M1后置。 |\n",
+          "new": "| [`legacy-net-dma-state-retention/`](legacy-net-dma-state-retention/proposal.md) | 旧网络服务初始化保留启动 DMA 地址 | 未提交工作树修正已独立复验：2项同源helper、configured RV64 bin通过；原guest task1.4待补，非NET-1/M1验收。 |\n"
+        }
+      ],
+      "insertions": [
+        {
+          "anchor": "## 为什么 plan.md 是一个 umbrella change 而不是按 P0–P8 拆成九个\n",
+          "after": false,
+          "text": "**独立复审（2026-10-04，旧网络DMA参数）**：[逐项报告](poc-to-target-cutover/reviews/20261004-net-dma-retention.md)核对18项状态布局/GO/首次构造/switch/guest边界；2项同源原host、真实crate配置的RV64平铺镜像及3条strict通过。未提交修正解决先写后清；task1.4仍待实际反向首次切换，不改实现/原tasks、不代签NET-1/M1。\n\n"
+        }
+      ]
+    },
+    "openspec/changes/poc-to-target-cutover/plan.md": {
+      "working_before_sha256": "72f8a98050080c8c14d7f160538becf0a290e930cc6311e86aa0d784a610936e",
+      "working_after_sha256": "100e5eed6d76be2418060edd0aee761966aa27e09bb6067801c2bd6baff3816f",
+      "replacements": [],
+      "insertions": [
+        {
+          "anchor": "## 2. 任务状态和证据等级\n\n",
+          "after": true,
+          "text": "**当前独立复审（2026-10-04，旧网络DMA参数）**：按[原项目](../legacy-net-dma-state-retention/proposal.md)逐项核18条接缝，见[报告](reviews/20261004-net-dma-retention.md)。冻结未提交工作字节的2项同源helper原tests、configured RV64 service-net和3条strict通过；1.4仍未勾，simulated-first→virtio真实descriptor/QueuePFN/echo未验收。无新finding、产品改动或guest重跑；镜像重叠债务独立保留，整体OS审计继续。\n\n"
+        }
+      ]
+    }
+  },
+  "scope": "Independent report/evidence/exact navigation; no source or original change/task updates."
+}

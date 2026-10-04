@@ -1,0 +1,10 @@
+{
+  "utc": "2026-10-04T05:54:58.595843+00:00",
+  "owned_cache_path": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261004/net-dma-retention/cargo-owned",
+  "owned_cache_bytes": 26238821,
+  "owned_test_path": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261004/net-dma-retention/helper-tests",
+  "owned_test_bytes": 1053296,
+  "absent_after": true,
+  "archive_verified_before_cleanup": true,
+  "other_targets_deleted": false
+}

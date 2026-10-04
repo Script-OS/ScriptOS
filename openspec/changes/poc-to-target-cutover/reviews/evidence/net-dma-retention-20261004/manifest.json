@@ -1,0 +1,43 @@
+{
+  "utc": "2026-10-04T06:00:05.240701+00:00",
+  "baseline_head": "da9d64c1f6f755c443e15b5454b65fb49496a34b",
+  "files": {
+    "artifacts.zip": {
+      "bytes": 8614,
+      "sha256": "6099abd1a80e3999a7eb39a89484e8df3f40c9fe0f3ea79469afc07caf9f8ab9"
+    },
+    "checks.zip": {
+      "bytes": 36002,
+      "sha256": "89bb66441609fbc67f1a7333cd17b7b0ff20b02260823e6e29b43485380597fe"
+    },
+    "cleanup.json": {
+      "bytes": 467,
+      "sha256": "2ee691391be3a9a385845657ffcd1b3dcd172366e73962afe6ccc3911b15753d"
+    },
+    "inputs.zip": {
+      "bytes": 1445040,
+      "sha256": "f269566cf850433b58c7d5b007d8d844f0a57aa46ba21c1701e8885b9b53dacc"
+    },
+    "publication-check.zip": {
+      "bytes": 5763,
+      "sha256": "ec5381dac9ff8ff466117637f2141ec366f6b99067f966febcc158644d63d1d6"
+    },
+    "publication.json": {
+      "bytes": 2736,
+      "sha256": "6c33007ac2f7505a892c159eec72bc2d293d5c930064d2bcb1de00c609d7af87"
+    },
+    "verify.py": {
+      "bytes": 4893,
+      "sha256": "a0581856189e36947947d358b7ae8ec056736d853021be8397b67d588fc2a74b"
+    }
+  },
+  "inputs": 164,
+  "source_inputs": 150,
+  "review_items": 18,
+  "original_tests": 2,
+  "commands": 8,
+  "strict_passes": 3,
+  "qemu_runs": 0,
+  "scope": "Uncommitted legacy DMA state repair independently reviewed; no implementation/original tasks modified.",
+  "limits": "Current-input verifier explicitly distinguishes exact own plan navigation from other drift; original broad tests and guest failure receipts are not this audit executions."
+}

@@ -44,7 +44,7 @@ OpenSpec 工作流：`proposal.md`（why/what）→ `design.md`（how）→ `tas
 | [`network-rx-completion-integrity/`](network-rx-completion-integrity/proposal.md) | 网络 RX 完成记录的范围与身份完整性 | 已实施（2e650400）；host/RV64证据见原change；非guest或NET-1验收。 |
 | [`network-tx-completion-custody/`](network-tx-completion-custody/proposal.md) | 网络 TX 超时后的完成关联与 DMA 保留 | PROPOSED；限定P2已审计，未改OS实现，NET-1仍M1后置。 |
 | [`network-virtqueue-publication-integrity/`](network-virtqueue-publication-integrity/proposal.md) | 网络 virtqueue 的发布、观察与通知顺序 | 已实施（4d202aa8）；host/RV64/fence收据见原change，本轮未重跑；非guest或NET-1验收。 |
-| [`legacy-net-dma-state-retention/`](legacy-net-dma-state-retention/proposal.md) | 旧网络服务初始化保留启动 DMA 地址 | PROPOSED；限定P2已审计，未改OS实现，NET-1仍M1后置。 |
+| [`legacy-net-dma-state-retention/`](legacy-net-dma-state-retention/proposal.md) | 旧网络服务初始化保留启动 DMA 地址 | 未提交工作树修正已独立复验：2项同源helper、configured RV64 bin通过；原guest task1.4待补，非NET-1/M1验收。 |
 | [`network-roundtrip-metric-correlation/`](network-roundtrip-metric-correlation/proposal.md) | 网络往返时延指标使用真实帧关联 | PROPOSED；限定P2已审计，未改OS实现，NET-1仍M1后置。 |
 | [`ramfs-live-inode-retention/`](ramfs-live-inode-retention/proposal.md) | RamFS unlink后live inode内容/身份保留与最后close回收 | PROPOSED；旧引用读写replacement已复现，未改OS实现；FAT adapter归C5 E2。 |
 | [`ramfs-file-offset-integrity/`](ramfs-file-offset-integrity/proposal.md) | RamFS FileOps u64偏移缩窄为u32的错误写入 | PROPOSED；4GiB覆盖及最大值append已复现，未改OS实现，不开formal VFS。 |
@@ -129,6 +129,8 @@ C4 审计修复子 change 已完成，保留现路径及证据引用；当前[�
 **独立审计（2026-10-04，VFS私有IPC）**：[逐项报告](poc-to-target-cutover/reviews/20261004-vfs-private-ipc.md)核对18项原接收/嵌套shutdown/批准与C5交界，确认RECV共享参数和重新独占借用重叠的限定P2，单独立项、未实施。7条strict成功，初次元数据拒绝另保留；0编译/原Rust tests/QEMU。5942的RamFs实例修复收据单独归属，C7旧runtime退役仍按原计划。
 
 **独立复审（2026-10-04，初始栈绑定）**：[逐项报告](poc-to-target-cutover/reviews/20261004-start-stack-binding.md)核对19项原task/spec。未提交工作树修正已补齐Stack、pager/population与双guard；123项唯一原host、RV64 library、正式kernel-only ELF及2条strict通过。本轮无新finding，不修改实现/原tasks；无signed chain/QEMU/登录/app-deps验收。
+
+**独立复审（2026-10-04，旧网络DMA参数）**：[逐项报告](poc-to-target-cutover/reviews/20261004-net-dma-retention.md)核对18项状态布局/GO/首次构造/switch/guest边界；2项同源原host、真实crate配置的RV64平铺镜像及3条strict通过。未提交修正解决先写后清；task1.4仍待实际反向首次切换，不改实现/原tasks、不代签NET-1/M1。
 
 ## 为什么 plan.md 是一个 umbrella change 而不是按 P0–P8 拆成九个
 
