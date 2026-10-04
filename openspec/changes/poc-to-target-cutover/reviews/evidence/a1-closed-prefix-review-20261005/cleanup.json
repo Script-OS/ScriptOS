@@ -1,0 +1,52 @@
+{
+  "started_utc": "2026-10-04T21:41:26.463612+00:00",
+  "finished_utc": "2026-10-04T21:41:26.782252+00:00",
+  "archive_sha256_before_after": "96d5a7a73f7fac629b56256794e8d7033255daeddcc9857ce9019ffd7c6f6bf8",
+  "readback_before_rc": 0,
+  "readback_after_rc": 0,
+  "removed": [
+    {
+      "path": "host/source",
+      "files": 570,
+      "logical_bytes": 21084230
+    },
+    {
+      "path": "host/cargo-target",
+      "files": 425,
+      "logical_bytes": 153814370
+    },
+    {
+      "path": "followup/source",
+      "files": 570,
+      "logical_bytes": 21084457
+    },
+    {
+      "path": "followup/cargo-target",
+      "files": 97,
+      "logical_bytes": 24419473
+    },
+    {
+      "path": "source",
+      "files": 5,
+      "logical_bytes": 2123170
+    },
+    {
+      "path": "parent",
+      "files": 5,
+      "logical_bytes": 2098403
+    },
+    {
+      "path": "inputs",
+      "files": 15,
+      "logical_bytes": 70568
+    },
+    {
+      "path": "final-git",
+      "files": 7,
+      "logical_bytes": 2402710
+    }
+  ],
+  "logical_bytes_removed": 227097381,
+  "only_this_review_owned_paths": true,
+  "shared_cargo_cache_or_foreign_wip_removed": false
+}

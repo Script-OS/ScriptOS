@@ -61,6 +61,8 @@
 
 ## 2. 任务状态和证据等级
 
+**当前独立复审（2026-10-05，A1审计前缀）**：[12项报告](reviews/20261005-a1-closed-prefix-review.md)限定接受2c4ec4dc的local window/typed wire：creation-order空洞、withdraw、Drain交付后关闭、唯一seal及exact ack退款成立。独立初冻1192项与decoder后置35项全过，合计1227执行/1192唯一；两轮570输入及最终五核心文件Git对账保全。正式18,272-byte栈与profile仅转引实施日志，原debt仍拒绝；A2–A4、signed raw/guest及普通登录/shell/app-deps另核，整体OS审计继续。
+
 **当前独立复审（2026-10-05，AnonymousMemory执行契约）**：[12项报告](reviews/20261005-anonymous-memory-contract-recheck.md)限定接受deefa672的R1–R4：公开poll为unsafe，跨异步effect/unknown的payload与控制区寿命义务明确，NativeHeap安全外观原owner证明保持。570同源冻结输入、302执行/287唯一host、原54身份全覆盖，四个target编译控制和两个实际consumer ELF通过；Assembler摘要变化，整代profile/full formal、签名/guest与登录/shell/app-deps另核，整体OS审计继续。
 
 **当前独立复审（2026-10-05，StartPermit寿命）**：[20项报告](reviews/20261005-startpermit-lifetime-recheck.md)接受3320ef0a原4项限定实现：Close/finalization两个事件在原bounded slot闭合，预算单次归还、MAX退休、容量背压与旧raw拒绝成立。1,271执行/1,116唯一host，actual ELF bootstrap63,200/65,536、51 S1 root最大425,232/507,904和打包门通过；555同源输入及原漏数/修正收据保全。未执行普通PM/真实trap/硬件/guest；Native unsafe/profile与用户登录/shell/app-deps另核，整体审计继续。

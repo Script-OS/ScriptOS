@@ -1,0 +1,39 @@
+[
+  {
+    "argv": [
+      "python3",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/a1-closed-prefix-review-20261005/verify.py"
+    ],
+    "started_utc": "2026-10-04T21:35:25.015506+00:00",
+    "finished_utc": "2026-10-04T21:35:25.158921+00:00",
+    "returncode": 0,
+    "stdout": "readback.stdout",
+    "stderr": "readback.stderr"
+  },
+  {
+    "argv": [
+      "openspec",
+      "validate",
+      "c5-durable-audit-delivery",
+      "--strict"
+    ],
+    "started_utc": "2026-10-04T21:35:25.159219+00:00",
+    "finished_utc": "2026-10-04T21:35:25.376753+00:00",
+    "returncode": 0,
+    "stdout": "c5-strict.stdout",
+    "stderr": "c5-strict.stderr"
+  },
+  {
+    "argv": [
+      "openspec",
+      "validate",
+      "poc-to-target-cutover",
+      "--strict"
+    ],
+    "started_utc": "2026-10-04T21:35:25.376991+00:00",
+    "finished_utc": "2026-10-04T21:35:25.526312+00:00",
+    "returncode": 0,
+    "stdout": "umbrella-strict.stdout",
+    "stderr": "umbrella-strict.stderr"
+  }
+]
