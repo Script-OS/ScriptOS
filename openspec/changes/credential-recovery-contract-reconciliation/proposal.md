@@ -8,7 +8,7 @@
 
 ## What Changes
 
-同步已裁定的 Credential Ready/调用窗口和限定的当前恢复证据段，区分 host 内在检查、源码分类/准入与原 C4 guest 出口。依据见[24项审计](../poc-to-target-cutover/reviews/20261003-credential-recovery.md)。本 change 为 PROPOSED，本轮不实施。
+同步已裁定的 Credential Ready/调用窗口和限定的当前恢复证据段，区分 host 内在检查、源码分类/准入与原 C4 guest 出口。依据见[24项审计](../poc-to-target-cutover/reviews/20261003-credential-recovery.md)和[本项证据记录](evidence/20261005-current-contract.md)。本 change 已完成限定文档同步。
 
 ## Capabilities
 
@@ -16,6 +16,6 @@
 
 ## Impact
 
-拟修改只限上述三份文档的 Credential 当前合同/证据段。保留 record/journal/Entry/grant revision 1、64事件上限、双窗口与原 secret lifecycle；不修改实现、预算、KDF参数、attempt/rotation/session/admission、task/phase 或 C5 apply。
+修改只限上述三份文档的 Credential 当前合同/证据段。保留 record/journal/Entry/grant revision 1、64事件上限、双窗口与原 secret lifecycle；不修改实现、预算、KDF参数、attempt/rotation/session/admission、原 task/phase 或 C5 apply。
 
 Identity §2.25.2/7 当前证据由[既有项目](../identity-recovery-contract-reconciliation/proposal.md)处理，本项只处理 §2.25.3 Credential 段，避免重复范围。

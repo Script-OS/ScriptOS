@@ -3,7 +3,8 @@
 本格式属于Credential独占raw domain 3，执行[security profile v1](../service-protocols/credential-security-v1.0.md)。
 Identity不获得该domain读取权，不接收salt/verifier。当前实现严格codec、同verifier版本相邻
 检查与Identity创建候选绑定。临时§146的[enrollment日志](credential-enrollment-journal-v1.0.md)
-已接完整内部历史与原双domain raw恢复corpus；当前来源和真实服务恢复继续5.1/5.4。
+已接完整内部历史与原双domain raw恢复corpus；正式Credential Entry只读恢复已接线，原C4
+guest验收限于空库启动/重启与故障回收，合成非空历史的host证据不代签非空secret guest或C5认证。
 
 ## Canonical wire
 
@@ -87,6 +88,7 @@ Endpoint/代际、独立store和实际Head上的持久事实，不能由这些by
 按独立授权/journal关联当前用户，不能拿旧Created中的原凭据tuple代替新版本提交授权。
 
 Credential先恢复自己的持久事实，再向已Ready的Identity查询，Identity不反向等待它。
-初始enrollment已有同一Head日志与host原raw恢复验证；attempt/rotation日志、运行raw adapter
-和KDF仍待接线。record/相邻检查不证明完整历史、重试结果、来源真实性或Ready，C4也不因此
+初始enrollment已有同一Head日志与host原raw恢复验证；正式只读raw adapter已有受限接线，
+attempt/rotation日志和KDF仍待接线。record/相邻检查不证明完整历史、重试结果、来源真实性
+或Ready，C4也不因此
 生成默认密码或真实credential。

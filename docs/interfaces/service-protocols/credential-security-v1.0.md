@@ -72,7 +72,7 @@ exact UserId/credential generation/authentication epoch、当前Endpoint/Machine
 ## C4恢复入口与秘密页
 
 C4使用`SOS.CRD.BOOT.v1!`入口，只完成原enrollment Head恢复；其ReadyContract为
-`ScriptOS Credential Recovery ReadyContract v1\0`。这不是verify、CryptoReady或登录许可。
+`ScriptOS Credential Recovery ReadyContract v2\0`。这不是verify、CryptoReady或登录许可。
 当前没有Credential provider Endpoint，也不持有未使用的Entropy client；原十一根
 StartAfter的Entropy/Identity边保持，C5上线enrollment/rotation时另行修订完整操作合同。
 
@@ -88,8 +88,8 @@ MM只需AcquireBulkBufferWindow。原Invoke right没有operation子集，实际p
 owner deadline window为u64::MAX/2，实际调用沿各自Endpoint的ReturnOnAnyTerminal规则。
 两个key各用request ID 1/2获取，只有明确Pending可在同一ID/首次deadline内重试，最多4次。
 错地址、错长度、相同Buffer handle或未知publication都失败。业务call和cleanup grace各有
-独立的1,000,000-tick上限，grace只回收同一调用，不重新执行业务；Ready后的idle sleep
-同样为1,000,000 ticks。
+独立的100,000,000,000-tick上限（§422/§438仿真缩放），grace只回收同一调用，
+不重新执行业务；Ready后的idle sleep仍为1,000,000 ticks。
 
 Ordinary Identity页在无outstanding invocation时也用于公开descriptor暂存：先编码原raw或
 Identity描述符并复制到该页，SnapshotControlBuffer同步生成独立不可变对象后，不论成功失败
@@ -110,7 +110,8 @@ Ready v2额外绑定control staging所用profile key 2及原480-byte snapshot上
 是不同证据，二者都必须验收。
 
 当前独立Native ELF、原plan/image、ExecutionContext、initial-handle工件、provenance和
-machine profile输入已实现；完整generation准入仍待整代接线。现有SystemSecret bulk联合门只支持Entropy→rng；
-Credential→raw须增加绑定角色、Endpoint、operation、完整owner映射及原回收规则的精确门，
-不能放宽generic Ordinary门。raw provider自身及下游I/O暂存的秘密数据路径也须在5.2核对
-并闭合。ELF分类和host调用脚本不能代替该端到端证据，十一根实际启动仍在5.6–5.8。
+machine profile输入已实现；正式Credential Entry、双MM窗口及其专用Secret/Ordinary联合准入、
+raw domain 3只读恢复和十一根C4无用户出口已有独立证据。原C4 guest只证明空库启动、重启与
+故障回收；host合成非空历史不代签真实非空secret guest、完整D90分类回收或下游raw I/O秘密
+路径。C5仍须完成可信采集、KDF、持久尝试门、轮换、会话和用户admission；不得从Ready推出
+CryptoReady或登录许可。证据层级见[本次合同同步](../../../openspec/changes/credential-recovery-contract-reconciliation/evidence/20261005-current-contract.md)。
