@@ -28,8 +28,12 @@ DT_SYMENT固定24，dynsym[0]全零。DT_STRTAB/STRSZ限定完整字符串表，
 
 DT_VERSYM按相同dynsym index索引；VERNEED/NUM、VERDEF/NUM成对存在且count非零，出现任一
 版本链时必须有VERSYM。每类链至多4096个header/aux访问；版本映射总数至多4096。
-record revision固定1；next/aux为有界前向4-byte对齐偏移，不能重叠自身header、越过下个
-record边界或出现count与终止不一致。版本字符串的标准ELF hash必须一致，index不能重复。
+record revision固定1。header的next字段只定位同类链中的下一个header，不限定当前header的
+auxiliary chain范围；首个aux由当前header的aux偏移定位，后续aux由aux记录自己的next偏移
+逐项定位。每个header与aux的完整字节范围都必须唯一落在file-backed PT_LOAD内；VERNEED与
+VERDEF的全部范围合并后，任意重叠或别名均拒绝。非零next为相对当前记录起点的前向偏移，
+至少跨过自身记录且按4-byte对齐；header/aux计数及各链末记录next=0必须精确一致。版本字符串
+的标准ELF hash必须一致，index不能重复。
 
 VERNEED.vn_file唯一对应当前ELF的一条DT_NEEDED，每个needed ordinal最多一条VERNEED。
 每个aux给出非保留version index、非空version name；不接受weak/未知flag或隐藏需求index。

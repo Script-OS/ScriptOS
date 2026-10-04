@@ -8,7 +8,7 @@ Native 原始 ELF 只在包内容验证阶段解析，运行权来自后续 exac
 
 ## Decisions
 
-拟将“不能越过下个 record 边界”替换为：header 的 next 只定位下一 header，不界定其 auxiliary chain；每个记录的完整字节范围必须在唯一 file-backed PT_LOAD 内；VERNEED 和 VERDEF 的全部 header/aux 范围统一拒绝 overlap/alias。链计数和最后一个 next=0 仍精确匹配；非终止 offset 仍前向、至少跨过自身记录并按 4 bytes 对齐。
+将“不能越过下个 record 边界”替换为：header 的 next 只定位下一 header，不界定其 auxiliary chain；每个记录的完整字节范围必须在唯一 file-backed PT_LOAD 内；VERNEED 和 VERDEF 的全部 header/aux 范围统一拒绝 overlap/alias。链计数和最后一个 next=0 仍精确匹配；非终止 offset 仍前向、至少跨过自身记录并按 4 bytes 对齐。
 
 不在此修复中重新定义“header/aux 访问”容量用语或增加新上限；若容量语义另有冲突，应独立审计，不能凭实现反向扩大 normative 限额。
 

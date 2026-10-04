@@ -6,9 +6,9 @@
 
 ## What Changes
 
-先立项修正文档中的范围约束：`vn_next/vd_next` 定位下一个 header，auxiliary chain 由自己的 offset/count 定位；两类版本链的全部 header/aux 原始范围必须互不重叠。保留唯一 file-backed 范围、checked arithmetic、前向 4-byte 对齐、计数、终止、版本/hash/flag/index 与当前容量门。
+修正文档中的范围约束：`vn_next/vd_next` 定位下一个 header，auxiliary chain 由自己的 offset/count 定位；两类版本链的全部 header/aux 原始范围必须互不重叠。保留唯一 file-backed 范围、checked arithmetic、前向 4-byte 对齐、计数、终止、版本/hash/flag/index 与当前容量门。
 
-本 change 是审计提案，当前只交付反例、既有测试复验及修正范围；尚未修改接口正文或实现。它不改变 provider 选择、profile 支持集、身份算法、ABI 或 C5 apply 状态。
+本 change 修正权威接口正文，并归档反例与既有测试证据；不修改 parser 实现。它不改变 provider 选择、profile 支持集、身份算法、ABI 或 C5 apply 状态。
 
 ## Capabilities
 
@@ -16,4 +16,4 @@
 
 ## Impact
 
-拟修改 `docs/interfaces/storage-formats/native-symbol-requirements-v1.0.md` 的版本链范围条款。现有 `native_dynamic` 测试已覆盖真实 grouped/interleaved 正例与 overlap/alias/termination 负例。证据见 [本轮 Native 审计](../poc-to-target-cutover/reviews/20261003-native-load-path.md)。
+修改 `docs/interfaces/storage-formats/native-symbol-requirements-v1.0.md` 的版本链范围条款。现有 `native_dynamic` 测试覆盖真实 grouped/interleaved 正例与 overlap/alias/termination 负例。证据见 [本轮 Native 审计](../poc-to-target-cutover/reviews/20261003-native-load-path.md)。
