@@ -1,0 +1,83 @@
+{
+  "head": "1c6fd8439fb6be66f5a3059d2d91c21f655231a0",
+  "inputs": {
+    "crates/sos-kernel/src/formal_trap.S": {
+      "sha256": "7e93c531180263f3b5a6f9af782935525530c086964fef66ee919ea6baba1197",
+      "bytes": 13185
+    },
+    "crates/sos-kernel/src/formal_runtime.rs": {
+      "sha256": "87e0f85c54d8baaea5242ee486de31ad733c36200da4980e148d684f72d37a65",
+      "bytes": 675432
+    },
+    "crates/sos-kernel/src/bin/formal-c3.rs": {
+      "sha256": "1736b9bbede090efc18221dd9312479466c8ce9cc564d24b9daa7aa2a8094b46",
+      "bytes": 16430
+    },
+    "crates/sos-kernel/src/formal_entry.S": {
+      "sha256": "2cfb1cdf6be2a5a41cc7e585c970f3f110ad0594502919af37216c701b9bad2b",
+      "bytes": 7775
+    },
+    "crates/sos-kernel/src/uaccess.S": {
+      "sha256": "527a4049f3981817c7733f96316955942fb2fd068fc7462715a4d0a88ae825d7",
+      "bytes": 4723
+    },
+    "crates/sos-kernel/src/csr.rs": {
+      "sha256": "abe2edc250068f89e883f77b963f79a76319a1e6e05131dea1a2a6aa6898c274",
+      "bytes": 1868
+    },
+    "crates/sos-kernel/src/trap.rs": {
+      "sha256": "f2297521b35dd1f47818f8f430a2c1440ce045f8efd2a88dd8c84857e7bc6d56",
+      "bytes": 56650
+    },
+    "crates/sos-kernel/src/entry.S": {
+      "sha256": "70ca83da8ef4697c733c8407d99804cc3434f74adba620fbe3ab8c33725a48c6",
+      "bytes": 7769
+    },
+    "crates/sos-kernel/formal-linker.ld": {
+      "sha256": "0085b61d0b0fcb6e2eebf3dde87d50aa471df7ffe3b7344f1e4f1285068c5794",
+      "bytes": 1845
+    },
+    "crates/boot/verify-formal-abi.sh": {
+      "sha256": "f2b9732679ed1afda40373414f453b2f893c6cff1c03d01b2b63e8c73b48ea17",
+      "bytes": 138513
+    },
+    "targets/scriptos-rv64.json": {
+      "sha256": "8b019b91904e7591aef9f7efd56d6821346c6dff9f6f7b8205f014899ed9b6fc",
+      "bytes": 759
+    },
+    "docs/interfaces/kernel-abi/native-abi-v10.0.md": {
+      "sha256": "2e7503e2649a07f8ac6caf3b29f4c2a5ef3ff89e04783b6cdcc9eee9329e03ae",
+      "bytes": 6319
+    },
+    "docs/interfaces/kernel-abi/native-abi-v9.1.md": {
+      "sha256": "a1ff18d8565324dd963b9056e552c928c6c74cce3a8da869716337e052467b82",
+      "bytes": 130804
+    },
+    "docs/decisions/D126-kernel-bootstrap-entry-registers.md": {
+      "sha256": "b2601833cd6ca9ad6269bc088730bce13a1ac3b1d78af8f14405364c225bd982",
+      "bytes": 12040
+    },
+    "openspec/changes/poc-to-target-cutover/tasks.md": {
+      "sha256": "4492d4bd9ef12f888201341d82a69c2b9dc19ba432a9d6774bd7c235aaf21e1c",
+      "bytes": 321680
+    },
+    "openspec/changes/poc-to-target-cutover/plan.md": {
+      "sha256": "e983263ce0810a9ce5c1481d51aa82db9683f3d5d6cea58ab7140ea082f16c89",
+      "bytes": 1016420
+    },
+    "openspec/changes/poc-to-target-cutover/reviews/20261003-scheduler-time.md": {
+      "sha256": "f6eced8c6c71329165af28ed982e5f0cbbff7b50adfb84fe394e56ad5b569874",
+      "bytes": 8257
+    },
+    "openspec/changes/poc-to-target-cutover/reviews/20261003-native-uaccess.md": {
+      "sha256": "4dc2e9375c7cc3e3d66a273f746a50fcb7705dd4806d444d951437202ba2779f",
+      "bytes": 12308
+    },
+    "openspec/changes/poc-to-target-cutover/reviews/20261003-boot-elf.md": {
+      "sha256": "90bfa71174713b2c0045856de789d36e379422119eca7da593d9309fd34e120e",
+      "bytes": 10565
+    }
+  },
+  "input_count": 19,
+  "scoped_snapshot_not_entire_os_build": true
+}

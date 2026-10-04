@@ -61,6 +61,8 @@
 
 ## 2. 任务状态和证据等级
 
+**当前独立审计（2026-10-04，Formal trap汇编）**：[报告与证据](reviews/20261004-formal-trap.md)补查20项正式入口/frame/CSR/continuation接缝。19个输入在7条命令执行前后保持；一个隔离S/U裸机QEMU fixture实际执行原汇编并验证31 GPR往返、四result槽与CSR/栈断言，未运行原Rust tests。替代Rust桩、fixture offsets及4KiB栈不证明正式HS/VS、authority或256KiB预算；未确认新缺陷，不改实现/task，不代签登录/shell/app/deps。
+
 **当前独立审计（2026-10-04，纯布局机制）**：[报告与证据](reviews/20261004-layout-core.md)补查18项layout-core及boot/MM静态消费边界。9项唯一原tests一次通过，23条纯数值原库观察另计；716项冻结输入执行前后保持。未确认新缺陷，不增加权威实体或修复项目，不改实现、任务勾选，也不代签启动后登录/shell/普通应用及/app/deps。
 
 **当前独立审计（2026-10-04，保留legacy块驱动）**：补查20项FS-BLK/D124条款。[报告与证据](reviews/20261004-legacy-block.md)保全4项唯一原tests一次通过、两份metadata consumer、10条owned-memory观察及冻结原库RV64汇编。确认safe地址、完成关联、屏障顺序及失败后状态四组P2，按D124归已有C6 J3/C7 K1候选退役输入；不是已完成删除manifest，不新增旧驱动升级/兼容层。729个输入执行前后保持，后续共享源码变化另记；未改OS实现、C5/C6/C7任务勾选或验收登录/shell/普通/app/deps。

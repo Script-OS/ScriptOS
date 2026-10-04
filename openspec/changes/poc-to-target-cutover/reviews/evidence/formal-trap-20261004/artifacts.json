@@ -1,0 +1,14 @@
+{
+  "roundtrip.elf": {
+    "bytes": 11456,
+    "sha256": "cf047ff3b31c3fe07bc32c2b8c5c3f998d8c2012732613c6203df23e431001d8"
+  },
+  "fixture.o": {
+    "bytes": 5544,
+    "sha256": "6821c3b8a17c5e986c960b8db6a25cb2f6f46d3660dcd0a9e4fb6eb5d925fb5b"
+  },
+  "formal-trap.o": {
+    "bytes": 4968,
+    "sha256": "c7055c52f5fef0b60f0cbfe4fcdef62814cdfcac4156184b7ab0b2d2bb07b6f6"
+  }
+}

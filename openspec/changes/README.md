@@ -117,6 +117,8 @@ C4 审计修复子 change 已完成，保留现路径及证据引用；当前[�
 
 [纯布局机制逐项审计](poc-to-target-cutover/reviews/20261004-layout-core.md)补查18项layout-core与boot/MM消费边界，9项原tests一次通过，23条纯数值原库观察另计；未确认新缺陷，不新增修复项目。716项输入执行前后保持，熵quality/registry权威仍属调用方，未修改实现或验收登录/shell/app/deps。
 
+[Formal trap汇编逐项审计](poc-to-target-cutover/reviews/20261004-formal-trap.md)补查20项正式入口/frame/CSR/continuation接缝；19个输入全程保持，隔离S/U裸机QEMU实际执行原汇编并验证31 GPR往返。Rust authority为fixture替代桩，未确认新缺陷、不新增修复项目，不代签正式HS/VS启动、256KiB栈或登录/shell/app/deps。
+
 ## 为什么 plan.md 是一个 umbrella change 而不是按 P0–P8 拆成九个
 
 - 「一次 runtime cutover」（D112）：C1–C6 的 M1 替代切片共享 C7 原子切换，阶段是构建/证据里程碑，**不是可独立部署的 runtime 版本**。P0–P8 还保存 M1 后任务，不能把全部长期功能误设为 C7 前置。
