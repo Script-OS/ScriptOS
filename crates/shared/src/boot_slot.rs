@@ -436,6 +436,67 @@ mod tests {
     }
 
     #[test]
+    fn header_rejects_length_version_algorithm_and_bundle_range_boundaries() {
+        let bundle = valid_inner_bundle();
+        let header = unsigned_header(&bundle, [1; 32]);
+
+        assert_eq!(
+            BootSlotHeaderView::parse(
+                &header[..BOOT_SLOT_HEADER_BLOCK_BYTES - 1],
+                PHYSICAL_SLOT_BYTES
+            )
+            .unwrap_err(),
+            BootSlotError::Truncated
+        );
+        let mut oversized_block = header.clone();
+        oversized_block.push(0);
+        assert_eq!(
+            BootSlotHeaderView::parse(&oversized_block, PHYSICAL_SLOT_BYTES).unwrap_err(),
+            BootSlotError::InvalidHeader
+        );
+
+        let mut version = header.clone();
+        put_u16(&mut version, 8, BOOT_SLOT_VERSION + 1);
+        assert_eq!(
+            BootSlotHeaderView::parse(&version, PHYSICAL_SLOT_BYTES).unwrap_err(),
+            BootSlotError::UnsupportedVersion(BOOT_SLOT_VERSION + 1)
+        );
+
+        let mut algorithm = header.clone();
+        put_u16(
+            &mut algorithm,
+            12,
+            BOOT_SLOT_SIGNATURE_ALGORITHM_ED25519 + 1,
+        );
+        assert_eq!(
+            BootSlotHeaderView::parse(&algorithm, PHYSICAL_SLOT_BYTES).unwrap_err(),
+            BootSlotError::UnsupportedSignatureAlgorithm(BOOT_SLOT_SIGNATURE_ALGORITHM_ED25519 + 1)
+        );
+
+        let mut zero_bundle = header.clone();
+        put_u64(&mut zero_bundle, 48, 0);
+        assert_eq!(
+            BootSlotHeaderView::parse(&zero_bundle, PHYSICAL_SLOT_BYTES).unwrap_err(),
+            BootSlotError::BundleRangeInvalid
+        );
+
+        let mut over_ceiling = header.clone();
+        put_u64(&mut over_ceiling, 48, MAX_BOOT_BUNDLE_BYTES as u64 + 1);
+        assert_eq!(
+            BootSlotHeaderView::parse(&over_ceiling, PHYSICAL_SLOT_BYTES).unwrap_err(),
+            BootSlotError::BundleRangeInvalid
+        );
+
+        let mut end_past_slot = header;
+        put_u64(&mut end_past_slot, 16, BOOT_SLOT_BUNDLE_OFFSET + 1);
+        put_u64(&mut end_past_slot, 48, 2);
+        assert_eq!(
+            BootSlotHeaderView::parse(&end_past_slot, BOOT_SLOT_BUNDLE_OFFSET + 1).unwrap_err(),
+            BootSlotError::BundleRangeInvalid
+        );
+    }
+
+    #[test]
     fn trust_roster_rejects_zero_duplicate_and_unbounded_keys() {
         let key = TrustedBootKey::new([1; 32], [2; 32]).unwrap();
         assert_eq!(
@@ -452,7 +513,7 @@ mod tests {
     #[cfg(feature = "boot-auth")]
     mod authenticated {
         use super::*;
-        use ed25519_dalek::{Signer, SigningKey};
+        use ed25519_dalek::{Signer, SigningKey, VerifyingKey};
 
         fn signed_fixture(bundle: &[u8]) -> (Vec<u8>, TrustedBootKey) {
             let signing = SigningKey::from_bytes(&[0x42; 32]);
@@ -509,6 +570,56 @@ mod tests {
                 )
                 .unwrap_err(),
                 BootSlotError::BundleDigestMismatch
+            );
+        }
+
+        #[test]
+        fn malformed_and_weak_roster_keys_are_rejected_after_key_id_match() {
+            let bundle = valid_inner_bundle();
+            let (header, key) = signed_fixture(&bundle);
+
+            let malformed_public_key = (2..=u8::MAX)
+                .find_map(|y| {
+                    let mut bytes = [0; 32];
+                    bytes[0] = y;
+                    VerifyingKey::from_bytes(&bytes).err().map(|_| bytes)
+                })
+                .expect("compressed Edwards encodings include malformed points");
+            let malformed_key = TrustedBootKey::new(key.key_id(), malformed_public_key).unwrap();
+            let malformed_keys = [malformed_key];
+            let malformed_roster = TrustedBootRoster::new(3, &malformed_keys).unwrap();
+            assert_eq!(
+                authenticate_boot_slot_header(&header, PHYSICAL_SLOT_BYTES, malformed_roster)
+                    .unwrap_err(),
+                BootSlotError::InvalidVerifyingKey
+            );
+
+            // The canonical Edwards encoding of the identity is nonzero but small-order.
+            let mut weak_public_key = [0; 32];
+            weak_public_key[0] = 1;
+            let weak_key = TrustedBootKey::new(key.key_id(), weak_public_key).unwrap();
+            let weak_keys = [weak_key];
+            let weak_roster = TrustedBootRoster::new(3, &weak_keys).unwrap();
+            assert_eq!(
+                authenticate_boot_slot_header(&header, PHYSICAL_SLOT_BYTES, weak_roster)
+                    .unwrap_err(),
+                BootSlotError::SignatureMismatch
+            );
+        }
+
+        #[test]
+        fn noncanonical_signature_scalar_is_rejected_with_known_roster_key() {
+            let bundle = valid_inner_bundle();
+            let (header, key) = signed_fixture(&bundle);
+            let keys = [key];
+            let roster = TrustedBootRoster::new(3, &keys).unwrap();
+
+            let mut noncanonical_signature = header;
+            noncanonical_signature[160..192].fill(0xff);
+            assert_eq!(
+                authenticate_boot_slot_header(&noncanonical_signature, PHYSICAL_SLOT_BYTES, roster)
+                    .unwrap_err(),
+                BootSlotError::SignatureMismatch
             );
         }
 

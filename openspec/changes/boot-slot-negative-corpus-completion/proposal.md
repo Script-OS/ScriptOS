@@ -10,7 +10,7 @@
 
 在现有 `shared::boot_slot` 测试模块补齐可重复的 key/signature 专项向量和 header/range 负例。每个 crypto case 保持其它 header 字段有效，使用 known roster key，确保实际进入目标验签分支；同时保留合法正对照。语料不接触外部私钥，不修改验证算法、roster、policy epoch、wire version 或启动事务。
 
-本 change 为 **PROPOSED**；本轮只复验既有测试，没有新增测试或修改实现。HiveBase hardware/transport、candidate install/acceptance 和普通用户执行分别沿原任务推进，不纳入这个最小闭环。
+本 change 已在现有 `shared::boot_slot` owner 测试模块补入负例；验证实现未修改。HiveBase hardware/transport、candidate install/acceptance 和普通用户执行分别沿原任务推进，不纳入这个最小闭环。
 
 ## Capabilities
 
@@ -18,4 +18,4 @@
 
 ## Impact
 
-拟修改 `crates/shared/src/boot_slot.rs` 的测试区。若新语料发现实现违约，保留失败证据并单独立项，不在本项静默修算法。运行定向 host 门并清理自有 Cargo target；这些结果不代替 HS/DMA/QEMU 或完整 BOOT-1 验收，不改变唯一 ActiveBatch/C5 apply。
+仅修改 `crates/shared/src/boot_slot.rs` 的测试区。若新语料发现实现违约，保留失败证据并单独立项，不在本项静默修算法。运行定向 host 门并清理自有 Cargo target；这些结果不代替 HS/DMA/QEMU 或完整 BOOT-1 验收，不改变唯一 ActiveBatch/C5 apply。
