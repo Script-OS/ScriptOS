@@ -211,6 +211,10 @@ pub struct VirtioChannel {
     pending_tx: Option<PendingTx>,
     /// RX used 环游标（已回收帧数）。
     used_rx: u16,
+    /// RX 描述符当前是否已发布给设备。故障态下保留此状态与 DMA backing。
+    rx_published: [bool; QUEUE_CAP],
+    /// Used completion 不可信后，队列不能继续回收、重填或重新初始化。
+    rx_failed: bool,
     metrics: ChannelMetrics,
     /// 注入时间源（rdtime ticks；服务侧 syscall 10）。
     clock: fn() -> u64,
@@ -238,6 +242,8 @@ impl VirtioChannel {
             used_tx: 0,
             pending_tx: None,
             used_rx: 0,
+            rx_published: [false; QUEUE_CAP],
+            rx_failed: false,
             metrics: ChannelMetrics::default(),
             clock,
             ready_ok: false,
@@ -249,6 +255,11 @@ impl VirtioChannel {
     /// → 队列（QueuePFN）→ DRIVER_OK；无 FEATURES_OK——legacy 语义）。
     /// 失败 → DeviceError（结构化；失败阶段经 init_stage 诊断）。
     pub fn init(&mut self) -> Result<(), ChannelError> {
+        // A malformed completion leaves device DMA ownership uncertain. This POC has no
+        // authority-bearing reset/quiesce receipt, so it cannot safely reactivate the queue.
+        if self.rx_failed {
+            return Err(ChannelError::DeviceError);
+        }
         // 自定位设备槽：扫描 8 槽找 magic + device_id==1（QEMU 11 实测
         // net 落槽 7 = 0x10008000——不硬编码槽号，平台事实自证明）
         self.init_stage = 1;
@@ -358,6 +369,7 @@ impl VirtioChannel {
     fn refill_rx_all(&mut self) {
         for i in 0..QUEUE_CAP {
             self.fill_rx_desc(i as u16);
+            self.rx_published[i] = true;
         }
         for i in 0..QUEUE_CAP {
             self.rx_avail_push(i as u16);
@@ -373,6 +385,11 @@ impl VirtioChannel {
         dma_write32(self.dma_va, off + 4, (addr >> 32) as u32);
         dma_write32(self.dma_va, off + 8, FRAME_BUF_SIZE as u32);
         dma_write32(self.dma_va, off + 12, DESC_F_WRITE);
+    }
+
+    fn rx_device_error(&mut self) -> ChannelError {
+        self.rx_failed = true;
+        ChannelError::DeviceError
     }
 
     /// RX avail 环压入（ring[avail.idx & 127] = idx；idx += 1）。
@@ -484,29 +501,50 @@ impl VirtioChannel {
     /// 重填 + 返回帧长；无帧 → Ok(None)——NotReady 由上层映射。无 MMIO
     /// （kick 由上层在需要时执行）。legacy：RX 缓冲 = [hdr 10B][L2 帧]。
     pub fn rx_reap(&mut self, now: u64, out: &mut [u8]) -> Result<Option<usize>, ChannelError> {
+        if self.rx_failed {
+            return Err(ChannelError::DeviceError);
+        }
         core::sync::atomic::fence(core::sync::atomic::Ordering::Acquire);
         let used_idx = dma_read16(self.dma_va, USED_RX_OFF + 2);
-        if used_idx == self.used_rx {
+        let used_distance = used_idx.wrapping_sub(self.used_rx);
+        if used_distance == 0 {
             return Ok(None);
         }
+        let published_count = self
+            .rx_published
+            .iter()
+            .filter(|&&published| published)
+            .count();
+        if used_distance as usize > published_count || used_distance as usize > QUEUE_CAP {
+            return Err(self.rx_device_error());
+        }
         let ring_off = USED_RX_OFF + 4 + (self.used_rx as usize & (QUEUE_CAP - 1)) * 8;
-        let elem = dma_read32(self.dma_va, ring_off) as u16; // desc 下标
+        let raw_id = dma_read32(self.dma_va, ring_off);
+        let elem = match usize::try_from(raw_id) {
+            Ok(elem) if elem < QUEUE_CAP && self.rx_published[elem] => elem,
+            _ => return Err(self.rx_device_error()),
+        };
         let len = dma_read32(self.dma_va, ring_off + 4) as usize;
+        if !(NET_HDR_LEN..=FRAME_BUF_SIZE).contains(&len) {
+            return Err(self.rx_device_error());
+        }
         // legacy：len 含 10 字节 virtio_net_hdr；帧长 = len - NET_HDR_LEN
-        if len < NET_HDR_LEN || len - NET_HDR_LEN > out.len() {
+        if len - NET_HDR_LEN > out.len() {
             // 帧未被消费：不推进 used 游标，调用方换大缓冲重试（不静默截断）
             return Err(ChannelError::BufferTooSmall);
         }
         let frame_len = len - NET_HDR_LEN;
-        let buf_va = self.dma_va + RX_BUFS_OFF + elem as usize * FRAME_BUF_SIZE;
+        let buf_va = self.dma_va + RX_BUFS_OFF + elem * FRAME_BUF_SIZE;
         for i in 0..frame_len {
             // SAFETY：buf_va 为已映射 DMA 块内地址。
             out[i] = unsafe { core::ptr::read_volatile((buf_va + NET_HDR_LEN + i) as *const u8) };
         }
         self.used_rx = self.used_rx.wrapping_add(1);
+        self.rx_published[elem] = false;
         // 重填该描述符（复用同一下标）——帧已拷出，缓冲可再用
-        self.fill_rx_desc(elem);
-        self.rx_avail_push(elem);
+        self.fill_rx_desc(elem as u16);
+        self.rx_avail_push(elem as u16);
+        self.rx_published[elem] = true;
         self.metrics.rx_frames += 1;
         self.metrics.rx_bytes += frame_len as u64;
         self.metrics.end_ticks = now;
@@ -561,6 +599,13 @@ mod tests {
     /// 测试用假时钟（环操作测试不取时——返回 0 即可）。
     fn fake_clock() -> u64 {
         0
+    }
+
+    fn publish_rx_completion(va: usize, used_idx: u16, slot: usize, id: u32, len: u32) {
+        let ring_off = USED_RX_OFF + 4 + slot * 8;
+        dma_write32(va, ring_off, id);
+        dma_write32(va, ring_off + 4, len);
+        dma_write16(va, USED_RX_OFF + 2, used_idx);
     }
 
     fn fake_mmio() -> std::vec::Vec<u32> {
@@ -753,7 +798,88 @@ mod tests {
         // 帧未被消费：used 游标不动、指标不变，换大缓冲可重试成功
         assert_eq!(ch.used_rx, 0);
         assert_eq!(ch.metrics.rx_frames, 0);
+        assert_eq!(ch.rx_failed, false);
         let mut big = [0u8; FRAME_BUF_SIZE];
         assert_eq!(ch.rx_reap(0, &mut big).unwrap(), Some(100));
+    }
+
+    #[test]
+    fn rx_reap_rejects_malformed_completion_before_any_effect() {
+        for (used_idx, id, len, unpublish_zero) in [
+            (1, 65_536, 10, false),
+            (1, 128, 10, false),
+            (1, 0, FRAME_BUF_SIZE as u32 + 1, false),
+            (1, 0, (NET_HDR_LEN - 1) as u32, false),
+            (1, 0, 10, true),
+            ((QUEUE_CAP + 1) as u16, 0, 10, false),
+        ] {
+            let (_buf, va) = fake_dma();
+            let mut ch = VirtioChannel::new(0, va, 0x8560_0000, fake_clock);
+            ch.refill_rx_all();
+            let src = va + RX_BUFS_OFF;
+            // Marker bytes make accidental payload access observable.
+            for i in 0..FRAME_BUF_SIZE {
+                unsafe { core::ptr::write_volatile((src + i) as *mut u8, 0xA5) };
+            }
+            if unpublish_zero {
+                ch.rx_published[0] = false;
+            }
+            publish_rx_completion(va, used_idx, 0, id, len);
+            let before_desc = [
+                dma_read32(va, DESC_RX_OFF),
+                dma_read32(va, DESC_RX_OFF + 4),
+                dma_read32(va, DESC_RX_OFF + 8),
+                dma_read32(va, DESC_RX_OFF + 12),
+            ];
+            let before_published = ch.rx_published;
+            let before_avail = dma_read16(va, AVAIL_RX_OFF + 2);
+            let mut out = [0x5Au8; FRAME_BUF_SIZE];
+            assert_eq!(ch.rx_reap(99, &mut out), Err(ChannelError::DeviceError));
+            assert_eq!(ch.rx_failed, true);
+            assert_eq!(ch.used_rx, 0);
+            assert_eq!(ch.rx_published, before_published);
+            assert_eq!(dma_read16(va, AVAIL_RX_OFF + 2), before_avail);
+            assert_eq!(
+                [
+                    dma_read32(va, DESC_RX_OFF),
+                    dma_read32(va, DESC_RX_OFF + 4),
+                    dma_read32(va, DESC_RX_OFF + 8),
+                    dma_read32(va, DESC_RX_OFF + 12),
+                ],
+                before_desc
+            );
+            assert!(out.iter().all(|&byte| byte == 0x5A));
+            assert_eq!(ch.metrics.rx_frames, 0);
+            assert_eq!(ch.metrics.rx_bytes, 0);
+            assert_eq!(ch.metrics.end_ticks, 0);
+            // A failed queue cannot resume from a fresh init without reset/quiesce proof.
+            assert_eq!(ch.init(), Err(ChannelError::DeviceError));
+            assert_eq!(ch.rx_reap(100, &mut out), Err(ChannelError::DeviceError));
+            assert_eq!(dma_read16(va, AVAIL_RX_OFF + 2), before_avail);
+        }
+    }
+
+    #[test]
+    fn rx_reap_validates_capacity_and_wraps_used_cursor() {
+        for len in [NET_HDR_LEN, FRAME_BUF_SIZE] {
+            let (_buf, va) = fake_dma();
+            let mut ch = VirtioChannel::new(0, va, 0x8560_0000, fake_clock);
+            ch.refill_rx_all();
+            ch.used_rx = u16::MAX;
+            let data_len = len - NET_HDR_LEN;
+            let src = va + RX_BUFS_OFF + 7 * FRAME_BUF_SIZE;
+            for i in 0..data_len {
+                unsafe { core::ptr::write_volatile((src + NET_HDR_LEN + i) as *mut u8, 0xC3) };
+            }
+            publish_rx_completion(va, 0, QUEUE_CAP - 1, 7, len as u32);
+            let mut out = [0u8; FRAME_BUF_SIZE - NET_HDR_LEN];
+            assert_eq!(ch.rx_reap(42, &mut out), Ok(Some(data_len)));
+            assert_eq!(ch.used_rx, 0);
+            assert_eq!(ch.rx_failed, false);
+            assert!(out[..data_len].iter().all(|&byte| byte == 0xC3));
+            assert_eq!(ch.metrics.rx_frames, 1);
+            assert_eq!(ch.metrics.rx_bytes, data_len as u64);
+            assert_eq!(ch.metrics.end_ticks, 42);
+        }
     }
 }

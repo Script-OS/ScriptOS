@@ -143,6 +143,18 @@ mod tests {
         let mut backing = std::vec![0u8; 2 * 1024 * 1024];
         let va = backing.as_mut_ptr() as usize;
         let mut channel = VirtioChannel::new(0, va, 0x8560_0000, now);
+        // Production reaches recv only after init has published RX descriptors. Set up
+        // a modeled legacy MMIO window so this primitive test exercises that precondition.
+        let mut mmio = std::vec![
+            0u32;
+            crate::virtio::VIRTIO_MMIO_SLOTS * crate::virtio::VIRTIO_MMIO_SLOT_STRIDE / 4
+        ];
+        mmio[0] = crate::virtio::MAGIC_VIRTIO;
+        mmio[1] = crate::virtio::VERSION_LEGACY;
+        mmio[2] = crate::virtio::DEVICE_ID_NET;
+        mmio[0x034 / 4] = crate::virtio::QUEUE_CAP as u32;
+        channel.mmio = mmio.as_mut_ptr() as usize;
+        channel.init().unwrap();
         let expected: [&[u8]; 1] = [b"virtio-echo"];
         let mut samples = EchoSamples::<1>::new();
         samples.sent(0, 100);

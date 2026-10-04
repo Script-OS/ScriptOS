@@ -8,7 +8,7 @@
 
 ## What Changes
 
-在读 payload 或改变 cursor/descriptor/metrics 前，保留并校验完整 id、已发布 RX 槽及 completion 距离，要求 NET_HDR_LEN <= len <= 当前 descriptor capacity。真正 caller 缓冲不足继续保留帧以供重试；malformed device completion 使用现有 DeviceError 并停止不确定队列的继续消费/重填。拒绝不得读取相邻槽、panic 或部分提交。该 change 为 **PROPOSED，未实施**。
+在读 payload 或改变 cursor/descriptor/metrics 前，保留并校验完整 id、已发布 RX 槽及 completion 距离，要求 NET_HDR_LEN <= len <= 当前 descriptor capacity。真正 caller 缓冲不足继续保留帧以供重试；malformed device completion 使用现有 DeviceError 并停止不确定队列的继续消费/重填。拒绝不得读取相邻槽、panic 或部分提交。实现和验证见[结果记录](evidence/results.md)。
 
 ## Capabilities
 

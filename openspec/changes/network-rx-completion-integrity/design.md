@@ -6,4 +6,6 @@ BufferTooSmall 只表示已验证帧大于 caller buffer，保持 cursor、paylo
 
 host 观察链接未修改 rlib，使用 owned 2MiB backing 和 modeled legacy MMIO 完成真实 init/prefill；它验证算法后果，不是实际设备、guest 或正式 File/BufferHandle consumer。id=128 的 panic 已被 host 捕获，但它发生在修改状态之后，不能当成安全拒绝。
 
-本轮仅立项，不实施上述修正。
+已实施的 RX 队列在 `VirtioChannel` 内保存已发布槽位及失败状态。每次 reap 先校验 16-bit used 距离不超过当前已发布数，再以完整 u32 校验 id 范围和发布状态，并校验 len 在 `[NET_HDR_LEN, FRAME_BUF_SIZE]`。只有全部设备记录检查通过后才检查 caller 容量及读取帧。设备记录错误进入粘滞失败态；因当前旧驱动没有可证明 DMA quiesce 的 reset receipt，同实例 `init` 也拒绝，DMA backing 保留。caller 缓冲不足则维持可重试的 `BufferTooSmall`，不推进状态。
+
+host 测试使用 owned DMA 与 modeled MMIO/used ring，覆盖有效边界、wrap、畸形 id/len/distance、失败前后状态和失败态 init 拒绝。它不代表真实 NIC 注入、guest 中断行为或 teardown receipt；NET-1/DEV-2 与用户运行门保持各自范围。
