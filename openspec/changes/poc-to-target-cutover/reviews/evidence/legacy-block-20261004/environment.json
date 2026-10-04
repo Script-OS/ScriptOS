@@ -1,0 +1,10 @@
+{
+  "overrides": {
+    "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261004/legacy-block-root/cargo-target",
+    "CARGO_INCREMENTAL": "0",
+    "CARGO_PROFILE_DEV_DEBUG": "0",
+    "CARGO_PROFILE_TEST_DEBUG": "0"
+  },
+  "removed_variable_names": [],
+  "inherited_environment_values_not_archived": true
+}

@@ -1,0 +1,119 @@
+{
+  "status": "confirmed_debts_and_candidate_input_only_not_completed_c6_deletion_manifest",
+  "existing_owners": [
+    "c6-m1-cutover-rehearsal/J3",
+    "c7-m1-production-cutover/K1"
+  ],
+  "requires": [
+    "J1/J2 applicable guest and resource gates",
+    "real C6 commit",
+    "replacement evidence",
+    "clean checkout/Git rollback rehearsal"
+  ],
+  "implementation_changed_by_this_audit": false,
+  "legacy_upgrade_project_created": false,
+  "confirmed_groups": [
+    {
+      "id": "LEGBLK-1",
+      "priority": 2,
+      "symbols": [
+        "VirtioBlk public address fields",
+        "init",
+        "init_nth",
+        "enqueue",
+        "kick",
+        "reap",
+        "transfer"
+      ],
+      "clauses": [
+        "LB04",
+        "LB05"
+      ]
+    },
+    {
+      "id": "LEGBLK-2",
+      "priority": 2,
+      "symbols": [
+        "enqueue",
+        "reap"
+      ],
+      "clauses": [
+        "LB13",
+        "LB14",
+        "LB16"
+      ]
+    },
+    {
+      "id": "LEGBLK-3",
+      "priority": 2,
+      "symbols": [
+        "enqueue",
+        "kick",
+        "reap",
+        "try_one"
+      ],
+      "clauses": [
+        "LB10",
+        "LB11",
+        "LB12"
+      ]
+    },
+    {
+      "id": "LEGBLK-4",
+      "priority": 2,
+      "symbols": [
+        "init_nth",
+        "VirtioBlk::ready_ok",
+        "VirtioBlk::capacity"
+      ],
+      "clauses": [
+        "LB07"
+      ]
+    }
+  ],
+  "candidate_consumer_paths": [
+    "crates/virtio-blk/Cargo.toml",
+    "crates/virtio-blk/src/lib.rs",
+    "crates/virtio-blk/README.md",
+    "crates/sos-services/Cargo.toml",
+    "crates/sos-services/src/bin/service_blk.rs",
+    "crates/boot/run.sh"
+  ],
+  "legacy_test_mappings": [
+    {
+      "old_test": "tests::ring_layout_is_sane",
+      "candidate_policy": "new_contract_replaces_legacy_layout",
+      "replacement_path": "crates/virtio-block-core/src/lib.rs",
+      "replacement_test": "policy_and_queue_placement_are_checked_without_authority_claims"
+    },
+    {
+      "old_test": "tests::enqueue_in_writes_three_desc_chain",
+      "candidate_policy": "equivalent_direction_and_new_contract",
+      "replacement_path": "crates/virtio-block-core/src/lib.rs",
+      "replacement_test": "direct_request_plan_emits_exact_read_write_and_flush_chains"
+    },
+    {
+      "old_test": "tests::enqueue_out_data_is_device_read",
+      "candidate_policy": "equivalent_direction_and_new_contract",
+      "replacement_path": "crates/virtio-block-core/src/lib.rs",
+      "replacement_test": "direct_request_plan_emits_exact_read_write_and_flush_chains"
+    },
+    {
+      "old_test": "tests::reap_waits_then_reads_status",
+      "candidate_policy": "new_exact_completion_contract_plus_outer_runtime_gates",
+      "replacement_path": "crates/virtio-block-core/src/lib.rs",
+      "replacement_test": "completion_validation_requires_exact_used_entry_and_status_shape"
+    }
+  ],
+  "replacement_tests_not_run_in_this_audit": true,
+  "remaining_runtime_evidence": [
+    "outer used delta and ticket epoch",
+    "interrupt closure",
+    "real transport reset/quiescence",
+    "real read/write/flush",
+    "capacity/resource matrix"
+  ],
+  "existing_formal_ordering_change": "block-dma-mmio-ordering-integrity",
+  "legacy_used_len_not_reported_as_defect": true,
+  "does_not_require_deleting_entire_run_sh_or_all_old_assertions": true
+}

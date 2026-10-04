@@ -1,0 +1,35 @@
+{
+  "original_test_count": 4,
+  "tests": [
+    {
+      "attribute_line": 385,
+      "function_line": 386,
+      "name": "ring_layout_is_sane",
+      "full_test_name": "tests::ring_layout_is_sane",
+      "source_path": "crates/virtio-blk/src/lib.rs"
+    },
+    {
+      "attribute_line": 395,
+      "function_line": 396,
+      "name": "enqueue_in_writes_three_desc_chain",
+      "full_test_name": "tests::enqueue_in_writes_three_desc_chain",
+      "source_path": "crates/virtio-blk/src/lib.rs"
+    },
+    {
+      "attribute_line": 424,
+      "function_line": 425,
+      "name": "enqueue_out_data_is_device_read",
+      "full_test_name": "tests::enqueue_out_data_is_device_read",
+      "source_path": "crates/virtio-blk/src/lib.rs"
+    },
+    {
+      "attribute_line": 435,
+      "function_line": 436,
+      "name": "reap_waits_then_reads_status",
+      "full_test_name": "tests::reap_waits_then_reads_status",
+      "source_path": "crates/virtio-blk/src/lib.rs"
+    }
+  ],
+  "tests_executed_once": true,
+  "frozen_archive_sha256": "2878e0bbfb7920ba8d86f45466f9e7464ed813101d10a40733093159e433b06f"
+}

@@ -1,0 +1,130 @@
+{
+  "baseline_head": "cbe5b8479eaff0503f41aacea255490cef7c2975",
+  "created": "2026-10-04T02:16:01.593086+00:00",
+  "members": {
+    "candidate-retirement.json": {
+      "sha256": "5e59bd3bcb14133570b54410ceadb77805c04d773211f1b40b5d8a6120b56c11",
+      "bytes": 3324
+    },
+    "census.json": {
+      "sha256": "cd82f5b46ea26e9524ae23d80f8100eed75fc0a660355b3b6312ff500f8b27a7",
+      "bytes": 1098
+    },
+    "cleanup.json": {
+      "sha256": "7495aa38e377284e19b76c574ad228258c3cba966c03d0503c6557d83527582f",
+      "bytes": 1767
+    },
+    "concurrent-changes.json": {
+      "sha256": "533e8263e029cb3c0f45bddd8574827e1a72c0e68455fe182b469f797c466ab1",
+      "bytes": 8551
+    },
+    "delivery-check.json": {
+      "sha256": "e4037782d668e80e87b5e3490261f21f4167f002af9e6d115d9c99538ab7ca70",
+      "bytes": 16045
+    },
+    "delivery-check.zip": {
+      "sha256": "57f0f0f50c3383058c2d812b507cd4bce112aec8437a64cea887210839c02e90",
+      "bytes": 9149
+    },
+    "end.json": {
+      "sha256": "c056fef2352a8ff41dfc0ac73bfc808c09e1638cbdfb7efa552f78eb3226061a",
+      "bytes": 355
+    },
+    "environment.json": {
+      "sha256": "e7ea30e3be30604162e8159052843f0f956f8957d286b03d2e712717f82b03a2",
+      "bytes": 342
+    },
+    "inputs.json": {
+      "sha256": "20dfc36680e3684fdec2151857878452808d5d73ec845cfd11cfc1752a6aed90",
+      "bytes": 125609
+    },
+    "inputs.zip": {
+      "sha256": "2878e0bbfb7920ba8d86f45466f9e7464ed813101d10a40733093159e433b06f",
+      "bytes": 5332636
+    },
+    "inventory.json": {
+      "sha256": "6c566bd7efc50279df23c5362ed21e21e5dd9d68bb3d659e33c9fafe51f827d5",
+      "bytes": 11308
+    },
+    "legacy-block-rv64.s": {
+      "sha256": "00febdad77b92f26cd734244e25ec60d02a9006af523012c6b2e604a606f9e6b",
+      "bytes": 8738
+    },
+    "local-dependencies.json": {
+      "sha256": "e7a3efdba3592574c813b50ea395b5570c92cbabbd97788831334243e9069228",
+      "bytes": 197
+    },
+    "lowering-preflight-notes.json": {
+      "sha256": "cc9323e54669a7a4841f2481e98f3049eaaa4b005a88126f2c0e3a1bd5a20d21",
+      "bytes": 600
+    },
+    "lowering-run.json": {
+      "sha256": "4ec327ccb5a43339ac5c89c8c241620bb289c7678f5de18ef99ad95ac065140f",
+      "bytes": 4997
+    },
+    "observations.json": {
+      "sha256": "481a2ac3867638ab23ea7c24843ad8b5ad269bddfed99449a42bda9634a7918c",
+      "bytes": 998
+    },
+    "owned-documents.zip": {
+      "sha256": "229e73f51b568c736e0c6811c817b472852cd87f31b9dc0f60c85667a0ab340e",
+      "bytes": 6972
+    },
+    "publication.json": {
+      "sha256": "052c5fa6d237fb48b768528f82488efee1e2ec4459ce75cd796187e9b7ca7635",
+      "bytes": 2868
+    },
+    "raw-execution.zip": {
+      "sha256": "c1b565f29180cb4655fefd49b4cb868004ef0826771d6994e6e479c5053add81",
+      "bytes": 880882
+    },
+    "rlib.json": {
+      "sha256": "8004ff1fcfba85e1289c695d1412998d3e7a5b5592ac0993428031bcf21a7e88",
+      "bytes": 264
+    },
+    "root-check.json": {
+      "sha256": "daf257034c9d2ec2b034109ea9d25022c26d18359c402ea58518c918096d69b3",
+      "bytes": 1181
+    },
+    "runs.json": {
+      "sha256": "980d66abf6f8f2fbe79e243a7c05d1a65858915ada27fd5f56f3c6e1b7f5f911",
+      "bytes": 10246
+    },
+    "source-slices.json": {
+      "sha256": "fdafe052b88898186549ee884d140c0776e5bbff68f4a306d9781728c47e251d",
+      "bytes": 55958
+    },
+    "validate-c6-m1-cutover-rehearsal.stderr": {
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "bytes": 0
+    },
+    "validate-c6-m1-cutover-rehearsal.stdout": {
+      "sha256": "7972f5a41861ebfe860c497e19dd551285810439d79f78de16280fac10b3b7d1",
+      "bytes": 42
+    },
+    "validate-c7-m1-production-cutover.stderr": {
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "bytes": 0
+    },
+    "validate-c7-m1-production-cutover.stdout": {
+      "sha256": "81ac7c59e7eed3cae8593bf364a5d61a53c4e67915e6ecb3f398d325b299a3a5",
+      "bytes": 43
+    },
+    "validate-poc-to-target-cutover.stderr": {
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "bytes": 0
+    },
+    "validate-poc-to-target-cutover.stdout": {
+      "sha256": "99b62dd83dcd9a1a828cb66f2ba014608519e2189e538d82b33bdecc3c8f8440",
+      "bytes": 40
+    },
+    "validation.json": {
+      "sha256": "b8678d54ee71750123d7c5a1d959b619f23399c5d5de9e25d955ef51a9e695be",
+      "bytes": 1733
+    },
+    "verify.py": {
+      "sha256": "e17f654e88df13e21e761dfb7a57ca10363ad1ebec357df6f3f34e66ff751bb8",
+      "bytes": 8805
+    }
+  }
+}

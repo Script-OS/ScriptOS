@@ -1,0 +1,298 @@
+{
+  "review": "openspec/changes/poc-to-target-cutover/reviews/20261004-legacy-block.md",
+  "verification": [
+    {
+      "label": "default",
+      "argv": [
+        "python3",
+        "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/poc-to-target-cutover/reviews/evidence/legacy-block-20261004/verify.py"
+      ],
+      "returncode": 0,
+      "stdout": "OK: frozen evidence; 20 clauses; 729 inputs; 4 original tests; 2 compile-only accepts; 10 owned-memory observations; RV64 library lowering; four existing C6/C7 retirement groups; 3 strict validations\n",
+      "stderr": ""
+    },
+    {
+      "label": "current",
+      "argv": [
+        "python3",
+        "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/poc-to-target-cutover/reviews/evidence/legacy-block-20261004/verify.py",
+        "--current"
+      ],
+      "returncode": 0,
+      "stdout": "{\n  \"current_input_drift\": {\n    \"crates/apps/src/bin/shell.rs\": {\n      \"frozen_sha256\": \"af3e70f447ae243038141c4837d23244ef3d6d00af41e64474921b9f4286d12c\",\n      \"current_sha256\": \"874736c913cea839311cac1f364068160c88dd4ffb5ba36dbd9642ec680571e2\"\n    },\n    \"crates/apps/src/lib.rs\": {\n      \"frozen_sha256\": \"a214406dfcd38dd8f5f58fa012f94ca138dad7e4e79fed9510e479d6ee1c696d\",\n      \"current_sha256\": \"125e642dd42ea87bdd17a070c6d24623b0ca173b011d8da549b116be005fd7af\"\n    },\n    \"crates/apps/src/line_edit.rs\": {\n      \"frozen_sha256\": \"866be0246374b445a1ba703af78f8ec20f5ddb98625c97da8385aea0ff21b1cf\",\n      \"current_sha256\": \"0d354ff2585a15b2776957a01aaa4b3c18b9b259926c1e97662d504c77811fcf\"\n    },\n    \"crates/apps/tests/line_edit_tests.rs\": {\n      \"frozen_sha256\": \"fbcf6fa73d27af4b74b9629c444be6f2be9ab80a0235887d3f1c19d699e748a2\",\n      \"current_sha256\": \"df40eb09bdce268b81818cd12ccab789c1810e468aa360b1dd5037a1dec9956b\"\n    },\n    \"crates/packaging/src/bin/provision-raw-store.rs\": {\n      \"frozen_sha256\": \"0489e7e7f4807d8777822f0fdc2ae9b47abdf01e515c2392e5418162911188a4\",\n      \"current_sha256\": \"89747810ba823a38c86ee1126a47a1fc70ed56763b01933abd700cf8e63e3dac\"\n    },\n    \"crates/sos-kernel/src/wait.rs\": {\n      \"frozen_sha256\": \"0ee4fc4a2f8ec09efbd4babb739851fdf0dd992a75217c82fa9ccc5be9241840\",\n      \"current_sha256\": \"59bf28905daa98167ae4e043cd6b8c3187578895cb3897d26ef3018925ecb72c\"\n    },\n    \"crates/sos-services/src/bin/service_pm.rs\": {\n      \"frozen_sha256\": \"6b09208068f6d6cd163854393c0e3203d66349a318dfd976e246e42f0e753ff3\",\n      \"current_sha256\": \"1298376d20ae0eef0231aea594e0e0e67dad33a03b53e0718f8abd5aa8c07a45\"\n    },\n    \"crates/system-services/src/bin/entropy.rs\": {\n      \"frozen_sha256\": \"1f19fe51e996898a9c73f743a26298c117fcb103bcf55d890bd561ba1cfe819f\",\n      \"current_sha256\": \"91ec7a5bb30f20c84919a635f80442c85ac78993d63efcf776532b76a3b52c9f\"\n    },\n    \"crates/system-services/src/mm_core.rs\": {\n      \"frozen_sha256\": \"c22ff7a5adae92234b7532c36c28f463a89f5da8c21c33a4c2cbd8cb857ba65c\",\n      \"current_sha256\": \"a1fb55f381f161ba03ec6d55f50bb5240959788d1f28e35dafa3031cbc6f15e3\"\n    },\n    \"docs/interfaces/service-protocols/random-interface-v1.1.md\": {\n      \"frozen_sha256\": \"4ee57c48a5c61922d5a04218c0daa251726e5006d704042cd8adc155530a0d1b\",\n      \"current_sha256\": \"e80672a586182edd7fe7a2898f2b0f4d7d8fd37c29badf6a7a29783bcf63e3f0\"\n    },\n    \"docs/interfaces/storage-formats/boot-bundle-v1.1.md\": {\n      \"frozen_sha256\": \"3ab93df703f378bb487ccc1260f636c4e136deb977ba979281422ac86ac90db3\",\n      \"current_sha256\": \"c3d22de49153d0915741237e7bf5c8a3f4a9fe0e133f0b0ec63273560b38e8ff\"\n    },\n    \"docs/interfaces/storage-formats/build-provenance-v1.1.md\": {\n      \"frozen_sha256\": \"22582aac30c7c00d5243d17ebd2413b9c65d09187bedc7f4da59e1e4a6565087\",\n      \"current_sha256\": \"844bcedd5cb92ceca52f675925052d7b1fe9e117da5159ef356ff521fe76ab94\"\n    },\n    \"docs/interfaces/storage-formats/native-load-recipe-v1.0.md\": {\n      \"frozen_sha256\": \"36447cfa79eeab567193a2a061cbe370b079c3da0cbbed9e9db5a2543194fd42\",\n      \"current_sha256\": \"b6444b093a4a1d72ec124fb9020f1c3b4e1ba9b64896f91a2df4cadb1e559cbe\"\n    },\n    \"docs/interfaces/storage-formats/native-notes-v1.0.md\": {\n      \"frozen_sha256\": \"2949d3ae548ceb59cdbf8b1a3445f6f3f4fddaf20b9861bc727dba084fb4e1e2\",\n      \"current_sha256\": \"0fcc3460544788406ca469fba9d17fb9372bf2eab22b3ead3c295b90a760edb8\"\n    },\n    \"docs/interfaces/storage-formats/native-semantic-profile-v1.0.md\": {\n      \"frozen_sha256\": \"bad2b6d6f878bd41c2591404c70fc9c200471604ab6d48d03364149b54f4872f\",\n      \"current_sha256\": \"0e7b80d7311ca075688a5b507ec90fbabfedc64275cadf3c89b2154e3c9516ae\"\n    },\n    \"docs/interfaces/storage-formats/native-symbol-requirements-v1.0.md\": {\n      \"frozen_sha256\": \"087cdeba32fdd37512a4521982409d05fd8cca5c70c35c0f6d53e0b2ce29b765\",\n      \"current_sha256\": \"ea2f64c6e3ee5e69b38be9a639bd65d4ce88d6c13ba150e9b440c1a56a302965\"\n    }\n  },\n  \"current_scope_drift\": [],\n  \"historical_tests_do_not_attest_current_workspace\": true\n}\nOK: frozen evidence; 20 clauses; 729 inputs; 4 original tests; 2 compile-only accepts; 10 owned-memory observations; RV64 library lowering; four existing C6/C7 retirement groups; 3 strict validations\n",
+      "stderr": ""
+    }
+  ],
+  "report_clause_ids": {
+    "ids": [
+      "LB01",
+      "LB02",
+      "LB03",
+      "LB04",
+      "LB05",
+      "LB06",
+      "LB07",
+      "LB08",
+      "LB09",
+      "LB10",
+      "LB11",
+      "LB12",
+      "LB13",
+      "LB14",
+      "LB15",
+      "LB16",
+      "LB17",
+      "LB18",
+      "LB19",
+      "LB20"
+    ],
+    "count": 20,
+    "unique": 20,
+    "contiguous": true
+  },
+  "frozen_evidence": {
+    "verifier_claim": "729 inputs; 4 original tests; 2 compile-only accepts; 10 owned-memory observations; RV64 library lowering; four existing C6/C7 retirement groups; 3 strict validations",
+    "input_zip_source": {
+      "member": "crates/virtio-blk/src/lib.rs",
+      "bytes": 16333,
+      "sha256": "acfb98ab80c700b1ab697d6c897fd749802c7386bc94a01ec2f924507565c3a4"
+    },
+    "rv64_source_matches_input_zip": true,
+    "rv64_library_lowering_only": {
+      "kind": "frozen_original_crate_compiler_lowering_not_service_elf_or_test",
+      "service_linked": false,
+      "machine_code_executed": false,
+      "assembly_sha256": "00febdad77b92f26cd734244e25ec60d02a9006af523012c6b2e604a606f9e6b"
+    },
+    "original_tests": {
+      "count": 4,
+      "census_names": [
+        "tests::ring_layout_is_sane",
+        "tests::enqueue_in_writes_three_desc_chain",
+        "tests::enqueue_out_data_is_device_read",
+        "tests::reap_waits_then_reads_status"
+      ],
+      "run_names": [
+        "tests::enqueue_in_writes_three_desc_chain",
+        "tests::enqueue_out_data_is_device_read",
+        "tests::reap_waits_then_reads_status",
+        "tests::ring_layout_is_sane"
+      ],
+      "names_match": true,
+      "returncode": 0,
+      "summary": [
+        "ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s"
+      ],
+      "raw_stdout_member": {
+        "archive": "openspec/changes/poc-to-target-cutover/reviews/evidence/legacy-block-20261004/raw-execution.zip",
+        "member": "legacy-block-root/virtio-blk-tests.stdout",
+        "bytes": 305,
+        "sha256": "37abc415e4bfc262595847c6f9e10f591c3b67ef38cef903643dcb38bade2acf",
+        "matches_runs_stdout_sha256": true
+      }
+    },
+    "metadata_only": [
+      {
+        "id": "safe_raw_addresses",
+        "kind": "compile_only_no_execution",
+        "returncode": 0,
+        "output": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261004/legacy-block-root/observer-artifacts/safe_raw_addresses.rmeta"
+      },
+      {
+        "id": "safe_address_mutation",
+        "kind": "compile_only_no_execution",
+        "returncode": 0,
+        "output": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261004/legacy-block-root/observer-artifacts/safe_address_mutation.rmeta"
+      }
+    ],
+    "observations": {
+      "count": 10,
+      "actual_device_or_guest": false,
+      "owned_aligned_memory_only": true,
+      "primitive_late_completion_not_transfer_reset_observation": true
+    },
+    "candidate_retirement": {
+      "group_ids": [
+        "LEGBLK-1",
+        "LEGBLK-2",
+        "LEGBLK-3",
+        "LEGBLK-4"
+      ],
+      "owner_groups": [
+        "c6-m1-cutover-rehearsal/J3",
+        "c7-m1-production-cutover/K1"
+      ],
+      "status": "confirmed_debts_and_candidate_input_only_not_completed_c6_deletion_manifest",
+      "implementation_changed": false,
+      "legacy_upgrade_project_created": false,
+      "confirmed_groups": [
+        {
+          "id": "LEGBLK-1",
+          "clauses": [
+            "LB04",
+            "LB05"
+          ]
+        },
+        {
+          "id": "LEGBLK-2",
+          "clauses": [
+            "LB13",
+            "LB14",
+            "LB16"
+          ]
+        },
+        {
+          "id": "LEGBLK-3",
+          "clauses": [
+            "LB10",
+            "LB11",
+            "LB12"
+          ]
+        },
+        {
+          "id": "LEGBLK-4",
+          "clauses": [
+            "LB07"
+          ]
+        }
+      ]
+    },
+    "strict_validations": [
+      {
+        "id": "poc-to-target-cutover",
+        "returncode": 0
+      },
+      {
+        "id": "c6-m1-cutover-rehearsal",
+        "returncode": 0
+      },
+      {
+        "id": "c7-m1-production-cutover",
+        "returncode": 0
+      }
+    ],
+    "exclusive_cleanup": {
+      "records": [
+        {
+          "path": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261004/legacy-block-root/cargo-target",
+          "initially_absent": true,
+          "size_kib_before_removal": 1132,
+          "removed": true,
+          "utc": "2026-10-04T02:10:54.221211+00:00"
+        },
+        {
+          "path": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261004/legacy-block-root/observer-artifacts",
+          "initially_absent": true,
+          "size_kib_before_removal": 488,
+          "removed": true,
+          "utc": "2026-10-04T02:10:54.225105+00:00"
+        }
+      ],
+      "currently_absent": {
+        "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261004/legacy-block-root/cargo-target": true,
+        "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261004/legacy-block-root/observer-artifacts": true
+      },
+      "count_removed": 2
+    },
+    "metadata_only_outputs_in_raw_archive": [
+      {
+        "member": "legacy-block-root/safe_raw_addresses.stdout",
+        "bytes": 0
+      },
+      {
+        "member": "legacy-block-root/safe_address_mutation.stdout",
+        "bytes": 0
+      }
+    ]
+  },
+  "current_workspace": {
+    "verifier_returncode": 0,
+    "current_input_drift": {
+      "crates/apps/src/bin/shell.rs": {
+        "frozen_sha256": "af3e70f447ae243038141c4837d23244ef3d6d00af41e64474921b9f4286d12c",
+        "current_sha256": "874736c913cea839311cac1f364068160c88dd4ffb5ba36dbd9642ec680571e2"
+      },
+      "crates/apps/src/lib.rs": {
+        "frozen_sha256": "a214406dfcd38dd8f5f58fa012f94ca138dad7e4e79fed9510e479d6ee1c696d",
+        "current_sha256": "125e642dd42ea87bdd17a070c6d24623b0ca173b011d8da549b116be005fd7af"
+      },
+      "crates/apps/src/line_edit.rs": {
+        "frozen_sha256": "866be0246374b445a1ba703af78f8ec20f5ddb98625c97da8385aea0ff21b1cf",
+        "current_sha256": "0d354ff2585a15b2776957a01aaa4b3c18b9b259926c1e97662d504c77811fcf"
+      },
+      "crates/apps/tests/line_edit_tests.rs": {
+        "frozen_sha256": "fbcf6fa73d27af4b74b9629c444be6f2be9ab80a0235887d3f1c19d699e748a2",
+        "current_sha256": "df40eb09bdce268b81818cd12ccab789c1810e468aa360b1dd5037a1dec9956b"
+      },
+      "crates/packaging/src/bin/provision-raw-store.rs": {
+        "frozen_sha256": "0489e7e7f4807d8777822f0fdc2ae9b47abdf01e515c2392e5418162911188a4",
+        "current_sha256": "89747810ba823a38c86ee1126a47a1fc70ed56763b01933abd700cf8e63e3dac"
+      },
+      "crates/sos-kernel/src/wait.rs": {
+        "frozen_sha256": "0ee4fc4a2f8ec09efbd4babb739851fdf0dd992a75217c82fa9ccc5be9241840",
+        "current_sha256": "59bf28905daa98167ae4e043cd6b8c3187578895cb3897d26ef3018925ecb72c"
+      },
+      "crates/sos-services/src/bin/service_pm.rs": {
+        "frozen_sha256": "6b09208068f6d6cd163854393c0e3203d66349a318dfd976e246e42f0e753ff3",
+        "current_sha256": "1298376d20ae0eef0231aea594e0e0e67dad33a03b53e0718f8abd5aa8c07a45"
+      },
+      "crates/system-services/src/bin/entropy.rs": {
+        "frozen_sha256": "1f19fe51e996898a9c73f743a26298c117fcb103bcf55d890bd561ba1cfe819f",
+        "current_sha256": "91ec7a5bb30f20c84919a635f80442c85ac78993d63efcf776532b76a3b52c9f"
+      },
+      "crates/system-services/src/mm_core.rs": {
+        "frozen_sha256": "c22ff7a5adae92234b7532c36c28f463a89f5da8c21c33a4c2cbd8cb857ba65c",
+        "current_sha256": "a1fb55f381f161ba03ec6d55f50bb5240959788d1f28e35dafa3031cbc6f15e3"
+      },
+      "docs/interfaces/service-protocols/random-interface-v1.1.md": {
+        "frozen_sha256": "4ee57c48a5c61922d5a04218c0daa251726e5006d704042cd8adc155530a0d1b",
+        "current_sha256": "e80672a586182edd7fe7a2898f2b0f4d7d8fd37c29badf6a7a29783bcf63e3f0"
+      },
+      "docs/interfaces/storage-formats/boot-bundle-v1.1.md": {
+        "frozen_sha256": "3ab93df703f378bb487ccc1260f636c4e136deb977ba979281422ac86ac90db3",
+        "current_sha256": "c3d22de49153d0915741237e7bf5c8a3f4a9fe0e133f0b0ec63273560b38e8ff"
+      },
+      "docs/interfaces/storage-formats/build-provenance-v1.1.md": {
+        "frozen_sha256": "22582aac30c7c00d5243d17ebd2413b9c65d09187bedc7f4da59e1e4a6565087",
+        "current_sha256": "844bcedd5cb92ceca52f675925052d7b1fe9e117da5159ef356ff521fe76ab94"
+      },
+      "docs/interfaces/storage-formats/native-load-recipe-v1.0.md": {
+        "frozen_sha256": "36447cfa79eeab567193a2a061cbe370b079c3da0cbbed9e9db5a2543194fd42",
+        "current_sha256": "b6444b093a4a1d72ec124fb9020f1c3b4e1ba9b64896f91a2df4cadb1e559cbe"
+      },
+      "docs/interfaces/storage-formats/native-notes-v1.0.md": {
+        "frozen_sha256": "2949d3ae548ceb59cdbf8b1a3445f6f3f4fddaf20b9861bc727dba084fb4e1e2",
+        "current_sha256": "0fcc3460544788406ca469fba9d17fb9372bf2eab22b3ead3c295b90a760edb8"
+      },
+      "docs/interfaces/storage-formats/native-semantic-profile-v1.0.md": {
+        "frozen_sha256": "bad2b6d6f878bd41c2591404c70fc9c200471604ab6d48d03364149b54f4872f",
+        "current_sha256": "0e7b80d7311ca075688a5b507ec90fbabfedc64275cadf3c89b2154e3c9516ae"
+      },
+      "docs/interfaces/storage-formats/native-symbol-requirements-v1.0.md": {
+        "frozen_sha256": "087cdeba32fdd37512a4521982409d05fd8cca5c70c35c0f6d53e0b2ce29b765",
+        "current_sha256": "ea2f64c6e3ee5e69b38be9a639bd65d4ce88d6c13ba150e9b440c1a56a302965"
+      }
+    },
+    "drift_count": 16,
+    "scope_drift": [],
+    "historical_tests_do_not_attest_current_workspace": true,
+    "interpretation": "Verifier confirms frozen package integrity but reports current source/input drift. This is not evidence that all current inputs match; full raw verifier stdout is preserved in current.stdout."
+  },
+  "limitations": [
+    "No Rust tests rerun in this check.",
+    "Frozen original tests are recorded as having run once in archived evidence; this check inspected census and archived runs only.",
+    "Two accepted metadata-only witnesses were not executed.",
+    "Owned-memory observations are not hardware or guest execution.",
+    "RV64 artifact is lowering of frozen original library, not linked service ELF; no machine code execution.",
+    "No protocol or architecture judgment made."
+  ],
+  "artifacts": {
+    "stdout_default": "default.stdout",
+    "stderr_default": "default.stderr",
+    "exit_default": "default.exit-code",
+    "stdout_current": "current.stdout",
+    "stderr_current": "current.stderr",
+    "exit_current": "current.exit-code",
+    "run_metadata": "verifier-runs.json"
+  }
+}

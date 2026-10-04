@@ -1,0 +1,71 @@
+{
+  "utc": "2026-10-04T02:10:53.429716+00:00",
+  "head": "cbe5b8479eaff0503f41aacea255490cef7c2975",
+  "drift_after_original_execution": {
+    "crates/apps/src/bin/shell.rs": {
+      "frozen_sha256": "af3e70f447ae243038141c4837d23244ef3d6d00af41e64474921b9f4286d12c",
+      "current_sha256": "874736c913cea839311cac1f364068160c88dd4ffb5ba36dbd9642ec680571e2",
+      "current_bytes": 41623
+    },
+    "crates/apps/src/lib.rs": {
+      "frozen_sha256": "a214406dfcd38dd8f5f58fa012f94ca138dad7e4e79fed9510e479d6ee1c696d",
+      "current_sha256": "125e642dd42ea87bdd17a070c6d24623b0ca173b011d8da549b116be005fd7af",
+      "current_bytes": 64844
+    },
+    "crates/apps/src/line_edit.rs": {
+      "frozen_sha256": "866be0246374b445a1ba703af78f8ec20f5ddb98625c97da8385aea0ff21b1cf",
+      "current_sha256": "0d354ff2585a15b2776957a01aaa4b3c18b9b259926c1e97662d504c77811fcf",
+      "current_bytes": 10253
+    },
+    "crates/apps/tests/line_edit_tests.rs": {
+      "frozen_sha256": "fbcf6fa73d27af4b74b9629c444be6f2be9ab80a0235887d3f1c19d699e748a2",
+      "current_sha256": "df40eb09bdce268b81818cd12ccab789c1810e468aa360b1dd5037a1dec9956b",
+      "current_bytes": 6855
+    },
+    "crates/packaging/src/bin/provision-raw-store.rs": {
+      "frozen_sha256": "0489e7e7f4807d8777822f0fdc2ae9b47abdf01e515c2392e5418162911188a4",
+      "current_sha256": "89747810ba823a38c86ee1126a47a1fc70ed56763b01933abd700cf8e63e3dac",
+      "current_bytes": 4176
+    },
+    "crates/sos-kernel/src/wait.rs": {
+      "frozen_sha256": "0ee4fc4a2f8ec09efbd4babb739851fdf0dd992a75217c82fa9ccc5be9241840",
+      "current_sha256": "3bfabf3df3b0be78cea88e8a9fc21ca11e945cdc9f8add2e6ad7cf79b429d3cc",
+      "current_bytes": 183832
+    },
+    "crates/sos-services/src/bin/service_pm.rs": {
+      "frozen_sha256": "6b09208068f6d6cd163854393c0e3203d66349a318dfd976e246e42f0e753ff3",
+      "current_sha256": "1298376d20ae0eef0231aea594e0e0e67dad33a03b53e0718f8abd5aa8c07a45",
+      "current_bytes": 275967
+    },
+    "crates/system-services/src/bin/entropy.rs": {
+      "frozen_sha256": "1f19fe51e996898a9c73f743a26298c117fcb103bcf55d890bd561ba1cfe819f",
+      "current_sha256": "91ec7a5bb30f20c84919a635f80442c85ac78993d63efcf776532b76a3b52c9f",
+      "current_bytes": 75137
+    },
+    "docs/interfaces/service-protocols/random-interface-v1.1.md": {
+      "frozen_sha256": "4ee57c48a5c61922d5a04218c0daa251726e5006d704042cd8adc155530a0d1b",
+      "current_sha256": "e80672a586182edd7fe7a2898f2b0f4d7d8fd37c29badf6a7a29783bcf63e3f0",
+      "current_bytes": 30816
+    },
+    "docs/interfaces/storage-formats/native-symbol-requirements-v1.0.md": {
+      "frozen_sha256": "087cdeba32fdd37512a4521982409d05fd8cca5c70c35c0f6d53e0b2ce29b765",
+      "current_sha256": "92ab4cbe1e5d5ed8eeee6ecd6bd01cb1cc2fb5b15d01141b781c5a78151c5d46",
+      "current_bytes": 7912
+    }
+  },
+  "status_porcelain": " M crates/apps/src/bin/shell.rs\n M crates/apps/src/lib.rs\n M crates/apps/src/line_edit.rs\n M crates/apps/tests/line_edit_tests.rs\n M crates/packaging/src/bin/provision-raw-store.rs\n M crates/sos-kernel/src/wait.rs\n M crates/sos-services/src/bin/service_pm.rs\n M crates/system-services/src/bin/entropy.rs\n M docs/architecture/execution/shell-and-command-execution.md\n M docs/architecture/foundations/authority-and-trust.md\n M docs/architecture/index.md\n M docs/architecture/kernel/ipc.md\n M docs/architecture/lifecycle/boot-and-initialization.md\n M docs/architecture/lifecycle/service-startup.md\n M docs/architecture/lifecycle/shutdown-and-reboot.md\n M docs/architecture/storage/hivebase-layout.md\n M docs/architecture/storage/persistent-raw-store.md\n M docs/architecture/system-model/layer-model.md\n M docs/architecture/system-services/filesystem-and-namespace.md\n M docs/architecture/system-services/identity-and-credentials.md\n M docs/architecture/system-services/memory-service.md\n M docs/architecture/system-services/process-manager.md\n M docs/architecture/system-services/terminal-and-io.md\n M docs/architecture/system-services/workspace-environment.md\n M docs/architecture/workspace/app-deps-safe-data.md\n M docs/architecture/workspace/lifecycle.md\n M docs/decisions/D113-startcommit-wire.md\n M docs/decisions/D125-machine-generation-manifest.md\n M docs/decisions/D128-interactive-activation.md\n M docs/decisions/D131-startup-audit-collection.md\n M docs/decisions/index.md\n M docs/interfaces/service-protocols/random-interface-v1.1.md\n M docs/interfaces/storage-formats/native-symbol-requirements-v1.0.md\n M docs/roadmap/milestones/m1.md\n M openspec/changes/README.md\n M openspec/changes/c5-durable-audit-delivery/design.md\n M openspec/changes/c5-durable-audit-delivery/proposal.md\n M openspec/changes/c5-durable-audit-delivery/tasks.md\n M openspec/changes/entropy-random-quality-rejection-contract/proposal.md\n M openspec/changes/entropy-random-quality-rejection-contract/tasks.md\n M openspec/changes/legacy-argv-write-bounds/design.md\n M openspec/changes/legacy-argv-write-bounds/proposal.md\n M openspec/changes/legacy-argv-write-bounds/tasks.md\n M openspec/changes/legacy-shell-command-completion/tasks.md\n M openspec/changes/native-version-chain-contract/design.md\n M openspec/changes/native-version-chain-contract/proposal.md\n M openspec/changes/native-version-chain-contract/tasks.md\n M openspec/changes/poc-to-target-cutover/design.md\n M openspec/changes/poc-to-target-cutover/milestones/closed-world-cutover.md\n M openspec/changes/poc-to-target-cutover/plan.md\n M openspec/changes/poc-to-target-cutover/proposal.md\n M openspec/changes/poc-to-target-cutover/tasks.md\n M openspec/changes/random-secret-reclaim-evidence-reconciliation/proposal.md\n M openspec/changes/random-secret-reclaim-evidence-reconciliation/tasks.md\n M openspec/changes/raw-store-cli-input-validation/tasks.md\n M openspec/project.md\n?? .agent/\n?? .claude/\n?? .codebuddy/\n?? .codex/\n?? .continue/\n?? .cursor/\n?? .gemini/\n?? .github/\n?? .kiro/\n?? .opencode/\n?? .qoder/\n?? .roo/\n?? .trae/\n?? .windsurf/\n?? docs/architecture/lifecycle/m1-runtime-composition.md\n?? docs/decisions/D132-local-sos-authority.md\n?? docs/decisions/D133-storage-cow-principle.md\n?? docs/decisions/D134-startup-blueprint-switch-boundary.md\n?? docs/decisions/D135-staged-startup-blueprints.md\n?? docs/decisions/D136-bounded-asynchronous-audit.md\n?? docs/decisions/D137-workspace-persistent-fork.md\n?? docs/decisions/D138-minimal-orderly-shutdown.md\n?? docs/decisions/D139-m1-runtime-composition.md\n?? openspec/changes/c5-durable-audit-delivery/implementation-plan.md\n?? openspec/changes/c5-native-application-launch/\n?? openspec/changes/c5-native-shell-experience/\n?? openspec/changes/c5-normal-workspace-runtime/\n?? openspec/changes/c5-orderly-shutdown/\n?? openspec/changes/c5-raw-store-space-reclamation/\n?? openspec/changes/c5-service-startup-blueprint/\n?? openspec/changes/c5-stream-terminal-foundation/\n?? openspec/changes/c5-trusted-user-activation/\n?? openspec/changes/c5-workspace-revision-projection/\n?? openspec/changes/c5-workspace-vfs-environment/\n?? openspec/changes/c6-m1-cutover-rehearsal/\n?? openspec/changes/c7-m1-production-cutover/\n?? openspec/changes/entropy-random-quality-rejection-contract/evidence/\n?? openspec/changes/legacy-argv-write-bounds/evidence/\n?? openspec/changes/legacy-shell-command-completion/evidence/\n?? openspec/changes/native-version-chain-contract/evidence/\n?? openspec/changes/poc-to-target-cutover/m1-architecture-decisions.md\n?? openspec/changes/poc-to-target-cutover/m1-e2e-plan.md\n?? openspec/changes/poc-to-target-cutover/m1-implementation-handoff.md\n?? openspec/changes/poc-to-target-cutover/reviews/20261004-legacy-block.md\n?? openspec/changes/poc-to-target-cutover/reviews/evidence/legacy-block-20261004/\n?? openspec/changes/random-secret-reclaim-evidence-reconciliation/evidence.md\n?? openspec/changes/raw-store-cli-input-validation/evidence/\n",
+  "observed_not_modified_by_this_audit": true,
+  "legacy_scope_current_equal": [
+    "crates/virtio-blk/src/lib.rs",
+    "crates/virtio-blk/Cargo.toml",
+    "crates/virtio-blk/README.md",
+    "crates/sos-services/src/bin/service_blk.rs",
+    "crates/sos-services/Cargo.toml",
+    "crates/system-services/src/bin/block-driver.rs",
+    "crates/virtio-block-core/src/lib.rs",
+    "docs/decisions/D124-modern-virtio-boot-block.md",
+    "openspec/changes/c6-m1-cutover-rehearsal/implementation-plan.md",
+    "openspec/changes/c7-m1-production-cutover/implementation-plan.md",
+    "openspec/changes/block-dma-mmio-ordering-integrity/proposal.md"
+  ]
+}

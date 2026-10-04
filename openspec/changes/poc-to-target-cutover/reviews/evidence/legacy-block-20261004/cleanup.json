@@ -1,0 +1,42 @@
+{
+  "records": [
+    {
+      "path": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261004/legacy-block-root/cargo-target",
+      "initially_absent": true,
+      "size_kib_before_removal": 1132,
+      "removed": true,
+      "utc": "2026-10-04T02:10:54.221211+00:00"
+    },
+    {
+      "path": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261004/legacy-block-root/observer-artifacts",
+      "initially_absent": true,
+      "size_kib_before_removal": 488,
+      "removed": true,
+      "utc": "2026-10-04T02:10:54.225105+00:00"
+    }
+  ],
+  "artifact_hashes_before_removal": [
+    {
+      "path": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261004/legacy-block-root/observer-artifacts/legacy-block-rv64.s",
+      "bytes": 8738,
+      "sha256": "00febdad77b92f26cd734244e25ec60d02a9006af523012c6b2e604a606f9e6b"
+    },
+    {
+      "path": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261004/legacy-block-root/observer-artifacts/owned-observer",
+      "bytes": 479168,
+      "sha256": "e5ae087382af822abab43ec4256b4dcd22144f7273749bbdecb15f55d2d51df2"
+    },
+    {
+      "path": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261004/legacy-block-root/observer-artifacts/safe_address_mutation.rmeta",
+      "bytes": 2675,
+      "sha256": "2b73da6785d37b6b72ede26c069d7428f75fbb8e1b9aef9eb8b7ec26c713b2c0"
+    },
+    {
+      "path": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261004/legacy-block-root/observer-artifacts/safe_raw_addresses.rmeta",
+      "bytes": 2431,
+      "sha256": "7024f99521fb73aa62aa36b1fe7981fa65c7b9d73768b187db7d74b83927c76c"
+    }
+  ],
+  "only_this_audits_exclusive_paths_removed": true,
+  "rv64_assembly_retained": true
+}

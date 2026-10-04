@@ -1,0 +1,33 @@
+{
+  "utc": "2026-10-04T02:10:53.191598+00:00",
+  "original_tests": [
+    "tests::enqueue_in_writes_three_desc_chain",
+    "tests::enqueue_out_data_is_device_read",
+    "tests::reap_waits_then_reads_status",
+    "tests::ring_layout_is_sane"
+  ],
+  "accepted_metadata_only": [
+    "safe_raw_addresses",
+    "safe_address_mutation"
+  ],
+  "actual_compiled_local_inputs": [
+    "crates/virtio-blk/src/lib.rs"
+  ],
+  "scope_current_equal_at_preparation": [
+    "crates/virtio-blk/src/lib.rs",
+    "crates/virtio-blk/Cargo.toml",
+    "crates/virtio-blk/README.md",
+    "crates/sos-services/src/bin/service_blk.rs",
+    "crates/sos-services/Cargo.toml",
+    "crates/system-services/src/bin/block-driver.rs",
+    "crates/virtio-block-core/src/lib.rs",
+    "docs/decisions/D124-modern-virtio-boot-block.md",
+    "openspec/changes/c6-m1-cutover-rehearsal/implementation-plan.md",
+    "openspec/changes/c7-m1-production-cutover/implementation-plan.md",
+    "openspec/changes/block-dma-mmio-ordering-integrity/proposal.md"
+  ],
+  "raw_address_witness_functions_executed": false,
+  "observer_lines": 10,
+  "rv64_frozen_original_library_not_service_elf": true,
+  "original_tests_rerun": false
+}

@@ -61,6 +61,8 @@
 
 ## 2. 任务状态和证据等级
 
+**当前独立审计（2026-10-04，保留legacy块驱动）**：补查20项FS-BLK/D124条款。[报告与证据](reviews/20261004-legacy-block.md)保全4项唯一原tests一次通过、两份metadata consumer、10条owned-memory观察及冻结原库RV64汇编。确认safe地址、完成关联、屏障顺序及失败后状态四组P2，按D124归已有C6 J3/C7 K1候选退役输入；不是已完成删除manifest，不新增旧驱动升级/兼容层。729个输入执行前后保持，后续共享源码变化另记；未改OS实现、C5/C6/C7任务勾选或验收登录/shell/普通/app/deps。
+
 **当前独立审计（2026-10-04，fs全局状态）**：在原VFS审计后补查16项FS-VFS/FS-RAM所有权条款。[报告与证据](reviews/20261004-filesystem-state.md)确认公开safe global/registry未表达线程和借用owner，统一立[实例状态修正](../filesystem-instance-state-ownership/proposal.md)，PROPOSED、4项任务未实施。15项唯一原串行tests一次通过，3份metadata接受与1份预期拒绝均未执行函数；727个输入、34项并行设计和19个实际本地编译路径已核对。优先删除未消费注册支架并使用原RamFs实例，不新增registry/authority；未改OS实现、原tasks或C5 apply，不代签guest/普通登录、shell及/app/deps。
 
 **当前独立审计（2026-10-04，保留命令前端）**：按原M1/M2、Shell-app、ENV/PIPE/HIST与当前C5分期核对27项。[报告及原证据](reviews/20261004-command-frontend.md)保全51项原host pass、两份仅编译见证、12条原补全helper及4条PM安全假内存观察。safe裸地址读取、PM终止符容量、补全集合/候选容量各自立项，共10项未实施任务。源码/权威正文/原tasks未改，719输入与34foreign保全，专属缓存已清理；不代签guest、登录/shell/普通/app/deps或打开C5 apply。
