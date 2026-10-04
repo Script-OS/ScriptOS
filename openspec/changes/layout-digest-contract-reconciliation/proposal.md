@@ -10,7 +10,7 @@
 
 依据现有 D125 与实际 canonical 字节链，立项修正 ABI 两份继承基础正文的 domain 及“当前唯一格式”文字为 v6；不创造第三种格式或兼容 decoder。
 
-本 change 为 PROPOSED，接口正文与实现尚未修改。其它 Native symbol version-chain、Kernel ABI revision 状态同步由既有独立 change 持有。
+本 change 的 ABI 正文已按核对结果修正。其它 Native symbol version-chain、Kernel ABI revision 状态同步由既有独立 change 持有。
 
 ## Capabilities
 
@@ -18,4 +18,4 @@
 
 ## Impact
 
-拟修改仅限 Native ABI v8.1/v9.1 §4.3 的 MappingSet domain 副本与相邻当前格式句。ABI10 的引用链、D125、v6 实现及 boot bundle 保持既有定义；不全仓改历史版本字样，也不重生签名镜像或 digest fixture。证据见[启动事务审计](../poc-to-target-cutover/reviews/20261003-start-transaction.md)。
+修正仅限 Native ABI v8.1/v9.1 §4.3 的 MappingSet domain 副本与相邻当前格式句。ABI10 的引用链、D125、v6 实现及 boot bundle 保持既有定义；不全仓改历史版本字样，也不重生签名镜像或 digest fixture。原冲突见[启动事务审计](../poc-to-target-cutover/reviews/20261003-start-transaction.md)，修正核对见[证据](evidence.md)。

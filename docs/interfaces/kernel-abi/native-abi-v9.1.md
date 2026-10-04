@@ -878,7 +878,7 @@ wire 不接受调用者自报；assembler authority 只能产生 User，BootServ
 参与编码，record 先按 `MappingId` 严格升序：
 
 ```text
-domain                         "ScriptOS LayoutMappingSet v7\0"
+domain                         "ScriptOS LayoutMappingSet v6\0"
 record_count                   u32 LE
 per record:
   mapping_id                   u64 LE
@@ -908,11 +908,11 @@ per record:
 
 MemoryObject/page range、kind/share、security scope、workspace 与 `ChargeOwner` 因而
 不能在 seal 后由 faulting process、handle transfer 或 D90 路径重报。后续增加新的
-MappingRecord 授权字段时必须推进此 domain 版本；不得在 v7 下静默改变字节解释。
+MappingRecord 授权字段时必须推进此 domain 版本；不得在 v6 下静默改变字节解释。
 计费授权本身仍由 MM/HiveBase typed charge plan 决定，digest 只固定最终选择，不赋予
 assembler 任意选择别人额度的权限。
 
-> **当前硬切事实（2026-08-30）**：上述v7是唯一实现格式。class紧随`share_mode:u8`，是
+> **当前硬切事实（2026-08-30）**：上述v6是唯一实现格式。class紧随`share_mode:u8`，是
 > MappingObjectBinding保存并向MappingRecord视图投影的单一权威字段，不是caller可重复提交的标签。
 > `Ordinary=0`、`SystemSecret=1`之外全部拒绝；没有Default、缺失值或unknown→Ordinary回退。
 > 旧v5 digest只保留于Git历史，target runtime不接受。
