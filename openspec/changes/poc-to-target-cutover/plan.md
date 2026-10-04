@@ -61,6 +61,8 @@
 
 ## 2. 任务状态和证据等级
 
+**当前独立复审（2026-10-05，StartPermit寿命）**：[20项报告](reviews/20261005-startpermit-lifetime-recheck.md)接受3320ef0a原4项限定实现：Close/finalization两个事件在原bounded slot闭合，预算单次归还、MAX退休、容量背压与旧raw拒绝成立。1,271执行/1,116唯一host，actual ELF bootstrap63,200/65,536、51 S1 root最大425,232/507,904和打包门通过；555同源输入及原漏数/修正收据保全。未执行普通PM/真实trap/硬件/guest；Native unsafe/profile与用户登录/shell/app-deps另核，整体审计继续。
+
 **当前独立复审（2026-10-05，MM DMA request）**：[20项报告](reviews/20261005-mm-dma-request-recheck.md)接受38ef6ab3原4项的限定实现：MM admission高水位/跨operation key/pending保留与kernel原source-grant恢复分别成立；77执行/62唯一含一容量补验，actual MM ELF 20,656/131,072及原容量门通过。566同源输入、完整ELF/图/栈输出已归档，未执行Endpoint实际串接、签名/QEMU/硬件；StartPermit和Native unsafe另行复审，整体审计继续。
 
 **当前独立复审（2026-10-05，VM root owner）**：[20项报告](reviews/20261005-vm-root-binding-recheck.md)接受45b0d3fd的原8项/R1–R4限定闭合：151执行/86唯一host，actual ELF entry prefix、bootstrap63,184/65,536及51 S1 root最大425,232/507,904、打包资源门独立通过。完整ELF/plan/image与555同源输入保全，未执行签名/QEMU/硬件；后续DMA与StartPermit独立复审，整体审计和普通登录/shell/app-deps继续。

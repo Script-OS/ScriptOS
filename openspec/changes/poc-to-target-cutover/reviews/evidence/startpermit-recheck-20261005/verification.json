@@ -1,0 +1,29 @@
+{
+  "before_cleanup": {
+    "argv": [
+      "python3",
+      "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/poc-to-target-cutover/reviews/evidence/startpermit-recheck-20261005/verify.py",
+      "--current"
+    ],
+    "started_utc": "2026-10-04T20:03:50.159152+00:00",
+    "finished_utc": "2026-10-04T20:03:51.612304+00:00",
+    "returncode": 0,
+    "stdout": "{\"success\": true, \"manifest_members\": 695, \"tar_members\": 695, \"repo_inputs\": 555, \"inventory_records\": 38, \"inventory_distinct_snapshots\": 35, \"duplicate_inventory_keys\": [[\"baseline\", \"crates/boot/formal-call-depth.awk\"], [\"baseline\", \"crates/boot/formal-call-graph.awk\"], [\"baseline\", \"crates/boot/formal-native-sort-bounds.py\"]], \"formal_recipe_snapshots\": 10, \"host_commands\": 4, \"original_parser_tests\": 1113, \"omitted_should_panic_names\": [\"boot_generation_ledger::runtime_gate_tests::root_termination_wait_token_does_not_repreflight_after_wait_core_drift\", \"formal_runtime::tests::formal_reply_commit_rejects_sepc_drift_after_preflight\", \"wait::tests::prepared_source_rejects_vacant_slot_aba\"], \"reparsed_executions\": 1271, \"unique_tests\": 1116, \"formal_commands\": 23, \"expected_rejects\": [\"fixture-depth-cycles\", \"fixture-depth-unknown\"], \"formal_s1_roots\": 51, \"bootstrap_call_depth_bytes\": 63200, \"strict\": 2, \"current_publication\": \"owned report and navigation match publication.json\"}\n",
+    "stderr": ""
+  },
+  "after_cleanup": {
+    "argv": [
+      "python3",
+      "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/poc-to-target-cutover/reviews/evidence/startpermit-recheck-20261005/verify.py",
+      "--current"
+    ],
+    "started_utc": "2026-10-04T20:03:51.757935+00:00",
+    "finished_utc": "2026-10-04T20:03:53.203389+00:00",
+    "returncode": 0,
+    "stdout": "{\"success\": true, \"manifest_members\": 695, \"tar_members\": 695, \"repo_inputs\": 555, \"inventory_records\": 38, \"inventory_distinct_snapshots\": 35, \"duplicate_inventory_keys\": [[\"baseline\", \"crates/boot/formal-call-depth.awk\"], [\"baseline\", \"crates/boot/formal-call-graph.awk\"], [\"baseline\", \"crates/boot/formal-native-sort-bounds.py\"]], \"formal_recipe_snapshots\": 10, \"host_commands\": 4, \"original_parser_tests\": 1113, \"omitted_should_panic_names\": [\"boot_generation_ledger::runtime_gate_tests::root_termination_wait_token_does_not_repreflight_after_wait_core_drift\", \"formal_runtime::tests::formal_reply_commit_rejects_sepc_drift_after_preflight\", \"wait::tests::prepared_source_rejects_vacant_slot_aba\"], \"reparsed_executions\": 1271, \"unique_tests\": 1116, \"formal_commands\": 23, \"expected_rejects\": [\"fixture-depth-cycles\", \"fixture-depth-unknown\"], \"formal_s1_roots\": 51, \"bootstrap_call_depth_bytes\": 63200, \"strict\": 2, \"current_publication\": \"owned report and navigation match publication.json\"}\n",
+    "stderr": ""
+  },
+  "validator_sha256": "4b33ecdf13fe7b8b2c5e4f876e5124b4a6582116e8f34ac26a4d1326abb2383b",
+  "archive_sha256": "c34f422ec8a12f78d9218746a346eb6cf54dbcfa983452fad9e8c348a28e01d5",
+  "independent_of_cleaned_source_and_cargo": true
+}

@@ -1,0 +1,35 @@
+{
+  "baseline_head": "9b0cbb9c5e6deaa7698c43786460a0a7324dc0fc",
+  "owned_documents": {
+    "openspec/changes/poc-to-target-cutover/reviews/20261005-startpermit-lifetime-recheck.md": {
+      "sha256": "5b2da9e8bd01744c178e115238218aa7db0c0ae61577923c1d5f561a39e38995"
+    }
+  },
+  "navigation": {
+    "openspec/changes/README.md": {
+      "replacements": [
+        {
+          "old": "| [`start-permit-terminal-observation-lifetime/`](start-permit-terminal-observation-lifetime/proposal.md) | StartPermit终态观察与target finalization的关闭寿命 | PROPOSED；14项审计、9项既有host tests及1项typed D90错误现状观察已保全，未实施。 |",
+          "new": "| [`start-permit-terminal-observation-lifetime/`](start-permit-terminal-observation-lifetime/proposal.md) | StartPermit终态观察与target finalization的关闭寿命 | 已实施（3320ef0a），原4/4；独立1,271执行/1,116唯一host、actual C4 kernel入口/51 S1 root/打包门通过；普通PM/真实trap与C5另验。 |"
+        }
+      ],
+      "insertions": [
+        {
+          "anchor": "## 为什么 plan.md 是一个 umbrella change 而不是按 P0–P8 拆成九个\n",
+          "after": false,
+          "text": "**独立复审（2026-10-05，StartPermit寿命）**：[20项报告](poc-to-target-cutover/reviews/20261005-startpermit-lifetime-recheck.md)按原4项接受3320ef0a的限定闭合：观察Close与target finalization任一顺序均只归还一次预算，holder D90与BootRoot共用释放点，旧启动权不复活。1,271执行/1,116唯一host；actual kernel bootstrap63,200/65,536、51 S1 root及打包门通过，555同源输入归档。保留should-panic漏数的audit runner RC1与修正；普通PM/guest及登录/shell/app-deps继续验收。\n\n"
+        }
+      ]
+    },
+    "openspec/changes/poc-to-target-cutover/plan.md": {
+      "insertions": [
+        {
+          "anchor": "## 2. 任务状态和证据等级\n\n",
+          "after": true,
+          "text": "**当前独立复审（2026-10-05，StartPermit寿命）**：[20项报告](reviews/20261005-startpermit-lifetime-recheck.md)接受3320ef0a原4项限定实现：Close/finalization两个事件在原bounded slot闭合，预算单次归还、MAX退休、容量背压与旧raw拒绝成立。1,271执行/1,116唯一host，actual ELF bootstrap63,200/65,536、51 S1 root最大425,232/507,904和打包门通过；555同源输入及原漏数/修正收据保全。未执行普通PM/真实trap/硬件/guest；Native unsafe/profile与用户登录/shell/app-deps另核，整体审计继续。\n\n"
+        }
+      ]
+    }
+  },
+  "generated_utc": "2026-10-04T20:02:58.466136+00:00"
+}
