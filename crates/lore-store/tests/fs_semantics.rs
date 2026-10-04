@@ -8,8 +8,8 @@
 //! 3. `fs_snapshot_branch_isolation_and_rollback`——快照/回滚：snapshot 后
 //!    写入落新分支；rollback 回旧分支 → 新文件消失、旧文件逐字节复原；
 //!    分支树互相隔离；
-//! 4. `fs_bootstrap_skips_blob_commits`——bootstrap：树提交与 blob 提交
-//!    交错（模拟装配图/包内容共存于 main）时定位最新树提交恢复 FS 根；
+//! 4. `fs_bootstrap_uses_published_root_across_blob_commits`——bootstrap：
+//!    树提交与 blob 提交交错时读取显式 FS 根；
 //! 5. `fs_errors_are_structured`——负向：ENOENT/ENOTDIR/EISDIR/EEXIST/
 //!    EINVAL 路径/EOSPC（收紧上限验证），全部结构化返回、无 panic；
 //! 6. `fs_tree_serialization_is_canonical`——canonical 编码：同条目集
@@ -18,7 +18,34 @@
 //!    v0 reserved=0 树 STAT 报 0。
 
 use lore_store::fs::{EntryKind, FsError};
-use lore_store::{FsBackend, FsStore, MemBackend, Repo, TREE_MAGIC};
+use lore_store::{
+    BackendError, BackendStats, FsBackend, FsStore, Hash, MemBackend, Repo, StoreBackend,
+    TREE_MAGIC,
+};
+use std::cell::Cell;
+use std::rc::Rc;
+
+struct FailOnPut {
+    inner: MemBackend,
+    fail_at: Rc<Cell<Option<u64>>>,
+}
+
+impl StoreBackend for FailOnPut {
+    fn get(&self, address: &Hash) -> Result<Option<Vec<u8>>, BackendError> {
+        self.inner.get(address)
+    }
+
+    fn put(&mut self, address: &Hash, data: &[u8]) -> Result<bool, BackendError> {
+        if self.fail_at.get() == Some(self.inner.stats().puts + 1) {
+            return Err(BackendError::new("injected tree publish failure"));
+        }
+        self.inner.put(address, data)
+    }
+
+    fn stats(&self) -> BackendStats {
+        self.inner.stats()
+    }
+}
 
 /// 构造 FsBackend<Repo<MemBackend>>（真实 E2a 语义 + 去重统计）。
 fn new_fs() -> FsBackend<Repo<MemBackend>> {
@@ -100,7 +127,7 @@ fn fs_commits_are_content_addressed_and_deduplicated() {
     );
 
     // 父链保留：历史可从 tip 遍历到根（≥ mkdir + write 两个树提交）。
-    let revisions = fs.store().branch_revisions("main").expect("history");
+    let revisions = fs.store().history("main").expect("history");
     assert!(revisions.len() >= 2, "chain has all tree commits");
 
     // 同内容写到新路径：底层内容对象（chunk + manifest）全部去重。
@@ -191,7 +218,7 @@ fn fs_snapshot_branch_isolation_and_rollback() {
 }
 
 #[test]
-fn fs_bootstrap_skips_blob_commits() {
+fn fs_bootstrap_uses_published_root_across_blob_commits() {
     let mut fs = new_fs();
     fs.bootstrap().expect("bootstrap");
     let repo = fs.store_mut();
@@ -207,7 +234,7 @@ fn fs_bootstrap_skips_blob_commits() {
         .commit_content(b"late-blob")
         .expect("blob 3 (newest tip)");
 
-    // 新 FsBackend（同一后端）bootstrap：跳过 blob tip 定位最新树提交。
+    // 新 FsBackend（同一后端）bootstrap：读取 exact FS root，不扫描 blob tip。
     let repo = fs.into_store();
     let mut fs2 = FsBackend::new(repo);
     fs2.bootstrap().expect("bootstrap 2");
@@ -221,6 +248,90 @@ fn fs_bootstrap_skips_blob_commits() {
     fs2.write("/cfg/app2", b"second\n", 0)
         .expect("write after bootstrap");
     assert_eq!(fs2.read("/cfg/app2").expect("read"), b"second\n");
+}
+
+#[test]
+fn failed_file_write_with_complete_tree_bytes_never_becomes_recovery_root() {
+    let mut fs = new_fs().with_tree_cap(70);
+    fs.bootstrap().unwrap();
+    fs.mkdir("/base", 0).unwrap();
+    let published = fs.tip();
+
+    // Valid, complete tree bytes are legal file content. The content commit succeeds, while
+    // adding the file to the current tree exceeds the deliberately narrow tree cap.
+    let mut payload = Vec::new();
+    payload.extend_from_slice(&TREE_MAGIC.to_le_bytes());
+    payload.extend_from_slice(&1u32.to_le_bytes());
+    payload.extend_from_slice(&12u16.to_le_bytes());
+    payload.push(EntryKind::Dir as u8);
+    payload.push(1);
+    payload.extend_from_slice(&[0u8; 32]);
+    payload.extend_from_slice(&0u64.to_le_bytes());
+    payload.extend_from_slice(&0u64.to_le_bytes());
+    payload.extend_from_slice(b"/payload-dir");
+    assert_eq!(fs.write("/failed", &payload, 0), Err(FsError::NoSpace));
+    assert_eq!(fs.store().fs_root("main").unwrap(), published);
+    assert!(fs.store().history("main").unwrap().len() >= 2);
+
+    let repo = fs.into_store();
+    let mut recovered = FsBackend::new(repo);
+    recovered.bootstrap().unwrap();
+    assert_eq!(recovered.tip(), published);
+    assert_eq!(recovered.stat("/base").unwrap().0, EntryKind::Dir);
+    assert!(matches!(
+        recovered.stat("/payload-dir"),
+        Err(FsError::NotFound { .. })
+    ));
+}
+
+#[test]
+fn backend_failure_after_file_commit_keeps_previous_fs_root() {
+    let fail_at = Rc::new(Cell::new(None));
+    let backend = FailOnPut {
+        inner: MemBackend::new(),
+        fail_at: Rc::clone(&fail_at),
+    };
+    let mut fs = FsBackend::new(Repo::new(backend));
+    fs.bootstrap().unwrap();
+    fs.mkdir("/base", 0).unwrap();
+    let published = fs.tip();
+    // A write performs three puts for file content, then starts publishing the tree.
+    fail_at.set(Some(fs.store().stats().puts + 4));
+    assert!(matches!(
+        fs.write("/after", b"payload", 0),
+        Err(FsError::Store(_))
+    ));
+    assert_eq!(fs.store().fs_root("main").unwrap(), published);
+    fail_at.set(None);
+
+    let repo = fs.into_store();
+    let mut recovered = FsBackend::new(repo);
+    recovered.bootstrap().unwrap();
+    assert_eq!(recovered.tip(), published);
+    assert_eq!(recovered.stat("/base").unwrap().0, EntryKind::Dir);
+    assert!(matches!(
+        recovered.stat("/after"),
+        Err(FsError::NotFound { .. })
+    ));
+}
+
+#[test]
+fn bootstrap_reads_one_published_root_after_long_blob_history() {
+    let mut fs = new_fs();
+    fs.bootstrap().unwrap();
+    fs.mkdir("/base", 0).unwrap();
+    let published = fs.tip();
+    for index in 0..131u32 {
+        fs.store_mut().commit_content(&index.to_le_bytes()).unwrap();
+    }
+    let repo = fs.into_store();
+    let gets_before = repo.stats().gets;
+    let mut recovered = FsBackend::new(repo);
+    recovered.bootstrap().unwrap();
+    let gets_used = recovered.store().stats().gets - gets_before;
+    assert_eq!(recovered.tip(), published);
+    assert_eq!(recovered.stat("/base").unwrap().0, EntryKind::Dir);
+    assert!(gets_used <= 4, "bootstrap read {gets_used} objects");
 }
 
 #[test]
@@ -251,7 +362,7 @@ fn fs_rejects_invalid_tree_namespaces_before_publish() {
     ]);
     valid
         .store_mut()
-        .commit_content(&valid_tree)
+        .commit_root(&valid_tree)
         .expect("commit valid candidate tree");
     valid.bootstrap().expect("restore valid namespace");
     assert_eq!(valid.ls("/a/sub").unwrap().len(), 1);
@@ -310,7 +421,7 @@ fn fs_rejects_invalid_tree_namespaces_before_publish() {
     for (bytes, expected) in invalid_trees {
         let mut fs = new_fs();
         fs.store_mut()
-            .commit_content(&bytes)
+            .commit_root(&bytes)
             .expect("commit candidate tree");
         assert_eq!(fs.bootstrap(), Err(expected));
         assert!(
@@ -334,7 +445,7 @@ fn fs_rejects_invalid_tree_namespaces_before_publish() {
     fs.store_mut().branch_create("bad-tree").unwrap();
     fs.store_mut().branch_switch("bad-tree").unwrap();
     fs.store_mut()
-        .commit_content(&tree(&[("/orphan/child", EntryKind::File)]))
+        .commit_root(&tree(&[("/orphan/child", EntryKind::File)]))
         .unwrap();
     fs.store_mut().branch_switch("main").unwrap();
     assert_eq!(
@@ -521,7 +632,7 @@ fn fs_mtime_roundtrip_and_v0_compat() {
     v0.extend_from_slice(&[0u8; 32]);
     v0.extend_from_slice(&7u64.to_le_bytes());
     v0.extend_from_slice(path);
-    fs.store_mut().commit_content(&v0).expect("commit v0 tree");
+    fs.store_mut().commit_root(&v0).expect("commit v0 tree");
     let repo = fs.into_store();
     let mut fs2 = FsBackend::new(repo);
     fs2.bootstrap().expect("bootstrap v0");

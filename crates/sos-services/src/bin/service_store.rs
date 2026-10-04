@@ -10,9 +10,9 @@
 //!   put 去重返回、stats 计数来自后端自身逻辑）。**F1 追加**：boot 完成后
 //!   向 IPC-REG 注册自身为进程 provider「stor」（pid 6，D42 统一键空间；
 //!   E12 系统级优先的命中目标）。
-//! - recv 循环提供 commit / checkout / branch / history / done / shutdown。
-//! - 共享读数据面：commit/checkout/history 经 MM map 命令把**客户端的区块
-//!   HPA** 只读映射进自身根的瞬时 VA 0x50600000（与存储区块 VA 不重叠）——
+//! - recv 循环提供 commit / checkout / branch / history / FS root / done / shutdown。
+//! - 共享数据面：commit/checkout/history/FS root 经 MM map 命令把**客户端的区块
+//!   HPA** 映射进自身根的瞬时 VA 0x50600000（与存储区块 VA 不重叠）——
 //!   「store 经内核映射后的真实内存访问」逐字节语义；禁止把内容塞进 IPC 流。
 //! - **Task G（D40③/D45）interception 检查点**：checkout 在访问点向 PM
 //!   cap_query **请求者**是否持有 CAP_STORE_READ——策略在 PM（context），
@@ -54,11 +54,12 @@ use sos_services::protocol::CMD_EXIT_REQUEST;
 use sos_services::quiet;
 use sos_services::reg_protocol::CMD_REGISTER;
 use sos_services::store_protocol::{
-    BRANCH_CREATE, BRANCH_SWITCH, CMD_BRANCH, CMD_BRANCH_TIP, CMD_CHECKOUT, CMD_COMMIT, CMD_DONE,
-    CMD_GO, CMD_HISTORY, CMD_SHUTDOWN, ERR_BACKEND, ERR_BRANCH_EXISTS, ERR_BRANCH_NOT_FOUND,
-    ERR_BRANCH_TIP_EMPTY, ERR_CAP_DENIED, ERR_CAP_EXPIRED, ERR_HASH_MISMATCH, ERR_INVALID_ARG,
-    ERR_MALFORMED_OBJECT, ERR_OBJECT_NOT_FOUND, ERR_REVISION_NOT_FOUND, ERR_SUCCESS, MAGIC_BYE_E2B,
-    MAGIC_GO, MAGIC_STORE_READY, NAME_STOR, SCRATCH_VA, STORE_BLOCK_VAS, ST_PID,
+    BRANCH_CREATE, BRANCH_SWITCH, CMD_BRANCH, CMD_BRANCH_TIP, CMD_CHECKOUT, CMD_COMMIT,
+    CMD_COMMIT_FS_ROOT, CMD_DONE, CMD_FS_ROOT, CMD_GO, CMD_HISTORY, CMD_SHUTDOWN, ERR_BACKEND,
+    ERR_BRANCH_EXISTS, ERR_BRANCH_NOT_FOUND, ERR_BRANCH_TIP_EMPTY, ERR_CAP_DENIED, ERR_CAP_EXPIRED,
+    ERR_HASH_MISMATCH, ERR_INVALID_ARG, ERR_MALFORMED_OBJECT, ERR_OBJECT_NOT_FOUND,
+    ERR_REVISION_NOT_FOUND, ERR_SUCCESS, MAGIC_BYE_E2B, MAGIC_GO, MAGIC_STORE_READY, NAME_STOR,
+    SCRATCH_VA, STORE_BLOCK_VAS, ST_PID,
 };
 use sos_services::syscall;
 
@@ -277,12 +278,13 @@ pub extern "C" fn rust_main() -> ! {
             continue;
         }
         match msg.payload[0] {
-            CMD_COMMIT => handle_commit(&mut repo, msg),
+            CMD_COMMIT | CMD_COMMIT_FS_ROOT => handle_commit(&mut repo, msg),
             CMD_CHECKOUT => handle_checkout(&repo, msg),
             CMD_BRANCH => handle_branch(&mut repo, msg),
             CMD_HISTORY => handle_history(&repo, msg),
             CMD_DONE => handle_done(&mut repo, msg),
             CMD_BRANCH_TIP => handle_branch_tip(&repo, msg),
+            CMD_FS_ROOT => handle_fs_root(&repo, msg),
             CMD_SHUTDOWN => {
                 if !quiet() {
                     putstr("[sos-services] service-store: shutdown received — pm exit protocol (D43: dereg stor -> dependents withdraw -> MM reclaim 3 blocks -> exit)\n");
@@ -383,9 +385,10 @@ fn wait_exit_approval(repo: &mut Repo<RamBackend>) -> ! {
         // 提交」），历史查询必须在批准等待期间可用）。
         match msg.payload[0] {
             CMD_CHECKOUT => handle_checkout(&*repo, msg),
-            CMD_COMMIT => handle_commit(&mut *repo, msg),
+            CMD_COMMIT | CMD_COMMIT_FS_ROOT => handle_commit(&mut *repo, msg),
             CMD_BRANCH => handle_branch(&mut *repo, msg),
             CMD_BRANCH_TIP => handle_branch_tip(&*repo, msg),
+            CMD_FS_ROOT => handle_fs_root(&*repo, msg),
             CMD_HISTORY => handle_history(&*repo, msg),
             other => {
                 if !quiet() {
@@ -458,8 +461,10 @@ fn boot_blocks() {
     }
 }
 
-/// 命令 2：commit(hpa, len)——共享读映射 → E2a Repo 真实提交 → revision 写回。
+/// Commit ordinary content or a published FS tree. The latter updates the branch root in
+/// the same store-owner step as the commit, after all deterministic admission has succeeded.
 fn handle_commit(repo: &mut Repo<RamBackend>, msg: &Message) {
+    let command = msg.payload[0];
     let hpa = u64::from_le_bytes([
         msg.payload[4],
         msg.payload[5],
@@ -476,20 +481,27 @@ fn handle_commit(repo: &mut Repo<RamBackend>, msg: &Message) {
         msg.payload[14],
         msg.payload[15],
     ]) as usize;
-    if len == 0 || len > CONTENT_MAX {
+    if len == 0
+        || len > CONTENT_MAX
+        || (command == CMD_COMMIT_FS_ROOT && len > sos_services::vfs_protocol::FS_CONTENT_MAX)
+    {
         putstr("[sos-services] service-store: commit = InvalidArg (len)\n");
-        reply(CMD_COMMIT, ERR_INVALID_ARG, 0, 0);
+        reply(command, ERR_INVALID_ARG, 0, 0);
         return;
     }
-    if !mm_map(hpa, SCRATCH_VA, PERM_R) {
-        reply(CMD_COMMIT, ERR_INVALID_ARG, 0, 0);
+    if !mm_map(hpa, SCRATCH_VA, PERM_RW) {
+        reply(command, ERR_INVALID_ARG, 0, 0);
         return;
     }
     // 共享读：经内核映射后的真实内存访问，直接借用切片提交（零堆拷贝）。
-    // SAFETY：SCRATCH_VA 已映射客户端区块（R），len ≤ 区块大小。
+    // SAFETY：SCRATCH_VA 已映射客户端区块（R|W），len ≤ 区块大小。
     let content: &[u8] = unsafe { core::slice::from_raw_parts(SCRATCH_VA as *const u8, len) };
     let stats_before = repo.stats();
-    let outcome = match repo.commit(content) {
+    let outcome = match if command == CMD_COMMIT_FS_ROOT {
+        repo.commit_fs_root(content)
+    } else {
+        repo.commit(content)
+    } {
         Ok(outcome) => outcome,
         Err(e) => {
             let code = lore_err_to_code(&e);
@@ -497,17 +509,12 @@ fn handle_commit(repo: &mut Repo<RamBackend>, msg: &Message) {
             putstr(lore_err_str(&e));
             putstr("\n");
             syscall::unmap_block(own_pid(msg), SCRATCH_VA);
-            reply(CMD_COMMIT, code, 0, 0);
+            reply(command, code, 0, 0);
             return;
         }
     };
-    syscall::unmap_block(own_pid(msg), SCRATCH_VA);
-    // revision 写回客户端区块（R|W 重映射同一 VA）。
-    if !mm_map(hpa, SCRATCH_VA, PERM_RW) {
-        reply(CMD_COMMIT, ERR_INVALID_ARG, 0, 0);
-        return;
-    }
-    // SAFETY：SCRATCH_VA 已映射客户端区块（R|W）。
+    // Revision writeback has no remap/failure step after root publication.
+    // SAFETY：SCRATCH_VA 仍映射客户端区块（R|W）。
     unsafe {
         core::ptr::copy_nonoverlapping(
             outcome.commit.address().as_bytes().as_ptr(),
@@ -529,7 +536,7 @@ fn handle_commit(repo: &mut Repo<RamBackend>, msg: &Message) {
         putstr(")\n");
     }
     reply(
-        CMD_COMMIT,
+        command,
         ERR_SUCCESS,
         outcome.chunk_count as u64,
         outcome.chunks_deduplicated as u64,
@@ -577,6 +584,7 @@ fn handle_checkout(repo: &Repo<RamBackend>, msg: &Message) {
         msg.payload[10],
         msg.payload[11],
     ]) as usize;
+    let caller_max = u32::from_le_bytes(msg.payload[12..16].try_into().unwrap()) as usize;
     if !mm_map(hpa, SCRATCH_VA, PERM_R) {
         reply(CMD_CHECKOUT, ERR_INVALID_ARG, 0, 0);
         return;
@@ -599,7 +607,7 @@ fn handle_checkout(repo: &Repo<RamBackend>, msg: &Message) {
             return;
         }
     };
-    if content.len() > CONTENT_MAX {
+    if content.len() > CONTENT_MAX || (caller_max != 0 && content.len() > caller_max) {
         reply(CMD_CHECKOUT, ERR_INVALID_ARG, 0, 0);
         return;
     }
@@ -707,6 +715,30 @@ fn handle_branch_tip(repo: &Repo<RamBackend>, msg: &Message) {
         putstr("\n");
     }
     reply(CMD_BRANCH_TIP, ERR_SUCCESS, tip.seq, prefix);
+}
+
+/// Read the branch's exact published FS root into the client's shared block.
+fn handle_fs_root(repo: &Repo<RamBackend>, msg: &Message) {
+    let hpa = u64::from_le_bytes(msg.payload[4..12].try_into().unwrap()) as usize;
+    let tag: [u8; 4] = msg.payload[12..16].try_into().unwrap();
+    let name = branch_name(tag);
+    let root = match repo.fs_root(&name) {
+        Ok(root) => root,
+        Err(error) => {
+            reply(CMD_FS_ROOT, lore_err_to_code(&error), 0, 0);
+            return;
+        }
+    };
+    if !mm_map(hpa, SCRATCH_VA, PERM_RW) {
+        reply(CMD_FS_ROOT, ERR_INVALID_ARG, 0, 0);
+        return;
+    }
+    // SAFETY: the client's mapped block has room for the exact 32-byte root.
+    unsafe {
+        core::ptr::copy_nonoverlapping(root.as_bytes().as_ptr(), SCRATCH_VA as *mut u8, 32);
+    }
+    syscall::unmap_block(own_pid(msg), SCRATCH_VA);
+    reply(CMD_FS_ROOT, ERR_SUCCESS, 0, 0);
 }
 
 /// 命令 5：history(branch)——链条目写入客户端区块 offset 0：

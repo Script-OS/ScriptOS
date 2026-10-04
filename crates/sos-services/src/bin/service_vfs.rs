@@ -11,10 +11,10 @@
 //! fs_scenario / normal_boot 头注释）。
 //!
 //! 架构（D51 方案 C 分层混合）：
-//! - `/` = lorefs：lore 仓库当前分支 tip 上的最新树提交（[`lore_store::
+//! - `/` = lorefs：lore 仓库当前分支显式发布的 FS 根（[`lore_store::
 //!   FsBackend`]；树编辑 = CoW 内容提交；快照/回滚 = 分支操作——与既有
-//!   snapshot/rollback 同源）。对象只经 **store 既有 IPC 命令**
-//! （commit/checkout/branch/branch-tip/history + 共享块数据面）存取——
+//!   snapshot/rollback 同源）。对象只经 store IPC 命令
+//! （commit/checkout/branch/FS root + 共享块数据面）存取——
 //! 后端单一所有者 = store，本进程不触碰 store 的后端区块。
 //! - `/tmp` = tmpfs：.bss 内有界 inode 树（64 节点 + 8KiB 文件内容区，
 //!   结构化 ENOSPC）；**内存语义——不参与快照/回滚**（snapshot/rollback 只作用于
@@ -86,7 +86,7 @@ use sos_services::quiet;
 use sos_services::reg_protocol::CMD_REGISTER;
 use sos_services::store_protocol::{
     BRANCH_CREATE, BRANCH_SWITCH, CMD_BRANCH, CMD_BRANCH_TIP, CMD_CHECKOUT, CMD_COMMIT,
-    CMD_HISTORY, ERR_SUCCESS as STORE_ERR_SUCCESS,
+    CMD_COMMIT_FS_ROOT, CMD_FS_ROOT, ERR_SUCCESS as STORE_ERR_SUCCESS,
 };
 use sos_services::syscall;
 use sos_services::vfs_protocol::{
@@ -173,30 +173,15 @@ fn tmpfs_init() {
 /// `vfs_protocol` 布局约定）。客户端区块已由请求处理方映射在
 /// [`SCRATCH_VA`]（本结构的方法只在请求处理期内调用）。
 ///
-/// **FS-1 历史回溯边界（POC 语义，2026-08-16 实测）**：bootstrap/rollback
-/// 沿分支历史逐修订 checkout 找树提交——历史链上含 E2b 的 256KiB blob
-/// 修订，其物化会在 store 的 bump 堆分配 ~750KB（实测 store PANIC：
-/// alloc capacity overflow）且 vfs 的 store-IO 区（16KiB）装不下。POC
-/// 中**树提交只由本进程写出**（单 vfs 实例、零重启——Deferred ② 的
-/// POC 规模），故 [`StoreIpc`] 维护本进程 commit 的修订集：历史回溯对
-/// 集外修订直接视为非树（空内容，零 store 请求）；集内修订正常 checkout。
-/// 升级路径（trigger = 跨进程/重启的树提交出现）：移除 known_revs 短路、
-/// 恢复完整回溯 + store 侧大对象部分物化。
-struct StoreIpc {
-    /// 本进程 commit 的修订集（树提交 + 文件内容提交；checkout 判别用）。
-    known_revs: Vec<Hash>,
-}
+/// 根身份由 store 分支指针持有；bootstrap/rollback 不扫描完整混合历史。
+struct StoreIpc;
 
 impl StoreIpc {
     fn new() -> Self {
-        StoreIpc {
-            known_revs: Vec::new(),
-        }
+        StoreIpc
     }
-}
 
-impl FsStore for StoreIpc {
-    fn commit_content(&mut self, content: &[u8]) -> Result<Hash, lore_store::Error> {
+    fn commit_using(&mut self, content: &[u8], command: u8) -> Result<Hash, lore_store::Error> {
         if content.len() > FS_CONTENT_MAX {
             return Err(lore_store::Error::Backend(lore_store::BackendError::new(
                 "vfs: content over store I/O zone",
@@ -206,42 +191,42 @@ impl FsStore for StoreIpc {
             block_write(STORE_IO_OFF, content);
             let msg = send_msg_mut();
             *msg = Message::new();
-            msg.payload[0] = CMD_COMMIT;
+            msg.payload[0] = command;
             msg.payload[4..12].copy_from_slice(&(client_hpa() as u64).to_le_bytes());
             msg.payload[12..16].copy_from_slice(&(content.len() as u32).to_le_bytes());
             let err = syscall::ipc_send(ST_PID, msg);
             if err != Error::Success {
                 return Err(ipc_err("commit send", err));
             }
-            let reply = wait_store_reply(CMD_COMMIT);
+            let reply = wait_store_reply(command);
             let reply_err = payload_u32(&reply, 4);
             if reply_err != STORE_ERR_SUCCESS {
                 return Err(store_reply_err("commit", reply_err));
             }
             let mut raw = [0u8; 32];
             block_read(STORE_IO_OFF, &mut raw);
-            let rev = Hash::from(raw);
-            // 记录本进程写出的修订（历史回溯的 checkout 判别，见 StoreIpc 注释）。
-            if !self.known_revs.contains(&rev) {
-                self.known_revs.push(rev);
-            }
-            Ok(rev)
+            Ok(Hash::from(raw))
         })
+    }
+}
+
+impl FsStore for StoreIpc {
+    fn commit_content(&mut self, content: &[u8]) -> Result<Hash, lore_store::Error> {
+        self.commit_using(content, CMD_COMMIT)
+    }
+
+    fn commit_root(&mut self, content: &[u8]) -> Result<Hash, lore_store::Error> {
+        self.commit_using(content, CMD_COMMIT_FS_ROOT)
     }
 
     fn checkout_content(&self, revision: &Hash) -> Result<Vec<u8>, lore_store::Error> {
-        if !self.known_revs.contains(revision) {
-            // 非本进程写出的修订（E2b/F1/G 的 blob 链历史）→ POC 中不可能
-            // 是树提交 → 空内容（parse_tree → None = 非树）——避免 store
-            // 侧大对象物化（256KiB blob 物化压垮 store bump 堆，实测）。
-            return Ok(Vec::new());
-        }
         with_store_io(|| {
             block_write(STORE_IO_OFF, revision.as_bytes());
             let msg = send_msg_mut();
             *msg = Message::new();
             msg.payload[0] = CMD_CHECKOUT;
             msg.payload[4..12].copy_from_slice(&(client_hpa() as u64).to_le_bytes());
+            msg.payload[12..16].copy_from_slice(&(FS_CONTENT_MAX as u32).to_le_bytes());
             let err = syscall::ipc_send(ST_PID, msg);
             if err != Error::Success {
                 return Err(ipc_err("checkout send", err));
@@ -252,19 +237,18 @@ impl FsStore for StoreIpc {
                 return Err(store_reply_err("checkout", reply_err));
             }
             let len = payload_u64(&reply, 8) as usize;
-            // 内容超 store-IO 区（16KiB）→ 截断读：树 ≤ 16KiB 完整恢复；
-            // 更大内容 parse_tree 的长度自洽检查失败 = 非树（POC 树 <1KiB，
-            // 文件 ≤ FS_CONTENT_MAX < 区大小——正常路径不受影响）。
-            let cap = if len > STORE_IO_SIZE {
-                STORE_IO_SIZE
-            } else {
-                len
-            };
-            let mut out = Vec::with_capacity(cap);
+            // Published trees and VFS file content are capped before commit. A larger
+            // checkout cannot be returned safely through this legacy shared I/O window.
+            if len > FS_CONTENT_MAX {
+                return Err(lore_store::Error::Backend(lore_store::BackendError::new(
+                    "vfs: checkout exceeds store I/O zone",
+                )));
+            }
+            let mut out = Vec::with_capacity(len);
             let mut chunk = [0u8; 64];
             let mut pos = 0usize;
-            while pos < cap {
-                let n = core::cmp::min(64, cap - pos);
+            while pos < len {
+                let n = core::cmp::min(64, len - pos);
                 block_read(STORE_IO_OFF + pos, &mut chunk[..n]);
                 out.extend_from_slice(&chunk[..n]);
                 pos += n;
@@ -281,36 +265,26 @@ impl FsStore for StoreIpc {
         branch_op(BRANCH_SWITCH, name, "branch switch")
     }
 
-    fn branch_revisions(&self, name: &str) -> Result<Vec<Hash>, lore_store::Error> {
+    fn branch_root(&self, name: &str) -> Result<Hash, lore_store::Error> {
         with_store_io(|| {
             let tag = branch_tag(name);
             let msg = send_msg_mut();
             *msg = Message::new();
-            msg.payload[0] = CMD_HISTORY;
+            msg.payload[0] = CMD_FS_ROOT;
             msg.payload[4..12].copy_from_slice(&(client_hpa() as u64).to_le_bytes());
             msg.payload[12..16].copy_from_slice(&tag.to_le_bytes());
             let err = syscall::ipc_send(ST_PID, msg);
             if err != Error::Success {
-                return Err(ipc_err("history send", err));
+                return Err(ipc_err("fs root send", err));
             }
-            let reply = wait_store_reply(CMD_HISTORY);
+            let reply = wait_store_reply(CMD_FS_ROOT);
             let reply_err = payload_u32(&reply, 4);
             if reply_err != STORE_ERR_SUCCESS {
-                return Err(store_reply_err("history", reply_err));
+                return Err(store_reply_err("fs root", reply_err));
             }
-            let count = payload_u64(&reply, 8) as usize;
-            if 4 + count * 40 > STORE_IO_SIZE {
-                return Err(lore_store::Error::Backend(lore_store::BackendError::new(
-                    "vfs: branch history over store I/O zone",
-                )));
-            }
-            let mut out = Vec::with_capacity(count);
             let mut raw = [0u8; 32];
-            for i in 0..count {
-                block_read(STORE_IO_OFF + 4 + i * 40 + 8, &mut raw);
-                out.push(Hash::from(raw));
-            }
-            Ok(out)
+            block_read(STORE_IO_OFF, &mut raw);
+            Ok(Hash::from(raw))
         })
     }
 }
@@ -653,7 +627,7 @@ fn lorefs() -> &'static mut FsBackend<StoreIpc> {
     // SAFETY：单 hart 顺序执行；请求处理路径唯一持有。
     let slot = unsafe { &mut *LOREFS.0.get() };
     if slot.is_none() {
-        *slot = Some(FsBackend::new(StoreIpc::new()));
+        *slot = Some(FsBackend::new(StoreIpc::new()).with_tree_cap(FS_CONTENT_MAX));
     }
     slot.as_mut().unwrap()
 }
@@ -1301,7 +1275,7 @@ fn dispatch(cmd: u8, path: &str, data_off: usize, data_len: usize, io_off: u32) 
                 if !quiet() {
                     putstr("[sos-services] service-vfs: lorefs bootstrap ok (branch ");
                     putstr(lorefs().current_branch());
-                    putstr(", newest tree commit located among blob commits)\n");
+                    putstr(", exact published FS root recovered)\n");
                 }
             }
             Err(e) => {

@@ -1,11 +1,9 @@
 //! FsBackend（Task FS-1，D51/D52）：lorefs——目录树 ↔ lore 对象映射。
 //!
 //! 模型（D51 方案 C 的 lorefs 后端语义）：
-//! - **根树 = 分支 tip**：`/` 挂载 = lore 仓库当前分支上的最新**树提交**。
-//!   树提交 = 以规范化序列化字节为内容的普通内容提交（切块 → manifest →
-//!   commit，复用 [`crate::store::Repo`] 全套内容寻址/去重/父链机制）——
-//!   与其它 blob 提交（装配图、包内容等）共存于同一分支链，bootstrap /
-//!   rollback 沿分支历史**跳过非树提交**（TREE_MAGIC 判别）定位 FS 根。
+//! - **根树 = 分支上显式发布的 FS root revision**：树和普通文件均复用
+//!   [`crate::store::Repo`] 的内容寻址与父链，但只有成功的树发布更新该引用。
+//!   bootstrap / rollback 读取精确 root，不从混合 blob 历史或字节形状猜测用途。
 //! - **树序列化（canonical）**：条目按 path 字节序排序；同树 → 同字节 →
 //!   同地址。每条 = path 长 + kind + reserved + object 32B + **size u64**
 //!   + **mtime u64（reserved=1）** + path。`reserved=0` = CLOCK-1 及更早
@@ -42,13 +40,10 @@ use crate::backend::StoreBackend;
 use crate::hash::Hash;
 use crate::store::{Error, Repo};
 
-/// 树序列化魔数（"LFST"）——区分树提交与其它 blob 提交（bootstrap 判别）。
+/// 树序列化魔数（"LFST"），用于已发布根的格式校验。
 pub const TREE_MAGIC: u32 = 0x5453_464C;
 /// 树序列化默认上限（字节）——结构化 NoSpace 边界（树无界 = 静默 OOM 禁止）。
 pub const MAX_TREE_BYTES: usize = 64 * 1024;
-/// bootstrap / rollback 的历史回溯上限（条目数；越界视为无树提交——
-/// 分支链被非树提交淹没的场景属配置错误，宁可空树 + 上层诊断）。
-pub const WALK_LIMIT: usize = 64;
 /// 路径总长上限（字节）。
 pub const PATH_MAX: usize = 128;
 /// 树条目 reserved=0：CLOCK-1 及更早（无 mtime 字段）。
@@ -169,26 +164,32 @@ impl From<Error> for FsError {
     }
 }
 
-/// lorefs 的存储接入面（最小语义集）：内容提交 / 内容检出 / 分支操作。
+/// lorefs 的存储接入面：内容提交 / FS 根发布与读取 / 内容检出 / 分支操作。
 ///
 /// - host：`FsStore for Repo<B>`（真实 E2a 语义 + 去重统计证据）；
-/// - 系统：service-vfs 的 IPC 实现（store 既有命令 + 共享块数据面）。
+/// - 系统：service-vfs 的 IPC 实现（store 命令 + 共享块数据面）。
 pub trait FsStore {
     /// 提交 `content` 到**当前分支**，返回新修订地址（父链由实现方维护）。
     fn commit_content(&mut self, content: &[u8]) -> Result<Hash, Error>;
+    /// Commit canonical tree bytes and publish that revision as the current branch FS root.
+    fn commit_root(&mut self, content: &[u8]) -> Result<Hash, Error>;
     /// 检出修订地址的内容（逐对象哈希校验由实现方保证——E2a 语义）。
     fn checkout_content(&self, revision: &Hash) -> Result<Vec<u8>, Error>;
     /// 在当前 tip 创建分支（已存在 → Err）。
     fn branch_create(&mut self, name: &str) -> Result<(), Error>;
     /// 切换分支（不存在 → Err）。
     fn branch_switch(&mut self, name: &str) -> Result<(), Error>;
-    /// 分支修订地址链（最新在前；空分支 = 空）。
-    fn branch_revisions(&self, name: &str) -> Result<Vec<Hash>, Error>;
+    /// Exact published FS root for a branch (ZERO = no tree yet).
+    fn branch_root(&self, name: &str) -> Result<Hash, Error>;
 }
 
 impl<B: StoreBackend> FsStore for Repo<B> {
     fn commit_content(&mut self, content: &[u8]) -> Result<Hash, Error> {
         Ok(self.commit(content)?.commit.address())
+    }
+
+    fn commit_root(&mut self, content: &[u8]) -> Result<Hash, Error> {
+        Ok(self.commit_fs_root(content)?.commit.address())
     }
 
     fn checkout_content(&self, revision: &Hash) -> Result<Vec<u8>, Error> {
@@ -203,12 +204,8 @@ impl<B: StoreBackend> FsStore for Repo<B> {
         self.switch_branch(name)
     }
 
-    fn branch_revisions(&self, name: &str) -> Result<Vec<Hash>, Error> {
-        Ok(self
-            .history(name)?
-            .into_iter()
-            .map(|c| c.address())
-            .collect())
+    fn branch_root(&self, name: &str) -> Result<Hash, Error> {
+        self.fs_root(name)
     }
 }
 
@@ -352,14 +349,12 @@ pub struct FsBackend<S: FsStore> {
     store: S,
     /// 当前分支名（= 仓库当前分支；rollback/snapshot 同步维护）。
     current: String,
-    /// 各分支的 FS 树 tip（ZERO = 该分支尚无树提交 = 空树）。
-    tips: Vec<(String, Hash)>,
+    /// Current exact published root (ZERO = empty tree); branch metadata is authoritative.
+    tip: Hash,
     /// 当前根树（按 path 严格递增）。
     tree: Vec<FsEntry>,
     /// 树序列化上限（默认 [`MAX_TREE_BYTES`]；测试可调小验证 NoSpace）。
     tree_cap: usize,
-    /// 历史（bootstrap/rollback）回溯上限。
-    walk_limit: usize,
 }
 
 impl<S: FsStore> FsBackend<S> {
@@ -368,10 +363,9 @@ impl<S: FsStore> FsBackend<S> {
         FsBackend {
             store,
             current: String::from(crate::store::DEFAULT_BRANCH),
-            tips: Vec::new(),
+            tip: Hash::ZERO,
             tree: Vec::new(),
             tree_cap: MAX_TREE_BYTES,
-            walk_limit: WALK_LIMIT,
         }
     }
 
@@ -381,14 +375,12 @@ impl<S: FsStore> FsBackend<S> {
         self
     }
 
-    /// bootstrap：在当前分支历史上定位最新树提交（跳过非树提交），
-    /// 恢复 FS 根。无树提交（空仓 / 仅 blob 提交）= 空树。
+    /// Restore the exact published root; no root means an empty tree.
     pub fn bootstrap(&mut self) -> Result<(), FsError> {
-        let revisions = self.store.branch_revisions(&self.current)?;
-        if let Some((tip, tree)) = self.find_newest_tree(&revisions)? {
-            self.tree = tree;
-            self.set_tip(tip);
-        }
+        let tip = self.store.branch_root(&self.current)?;
+        let tree = self.load_root(tip)?;
+        self.tree = tree;
+        self.tip = tip;
         Ok(())
     }
 
@@ -399,11 +391,7 @@ impl<S: FsStore> FsBackend<S> {
 
     /// 当前 FS 树 tip（ZERO = 空树；诊断/测试）。
     pub fn tip(&self) -> Hash {
-        self.tips
-            .iter()
-            .find(|(n, _)| n == &self.current)
-            .map(|(_, h)| *h)
-            .unwrap_or(Hash::ZERO)
+        self.tip
     }
 
     /// 树条目快照（诊断/测试）。
@@ -596,39 +584,21 @@ impl<S: FsStore> FsBackend<S> {
         self.store.branch_create(name)?;
         self.store.branch_switch(name)?;
         self.current = name.to_string();
-        self.set_tip(tip);
+        self.tip = tip;
         Ok(())
     }
 
-    /// rollback：分支 switch + FS 根恢复（tip 已知 → 直接恢复；未知分支 →
-    /// 沿其历史定位最新树提交）。根挂载整树回滚（内容随 tip 恢复）。
+    /// rollback：先读取并校验目标分支的 exact published root，再切换分支。
     pub fn rollback(&mut self, name: &str) -> Result<(), FsError> {
         // 先完整读取并验证候选根；任何检出、解析或 namespace 错误都保持
         // store 分支与当前 FS 状态不变。
-        let (tip, tree) = if let Some((_, tip)) = self.tips.iter().find(|(n, _)| n == name) {
-            let tip = *tip;
-            let tree = if tip.is_zero() {
-                Vec::new()
-            } else {
-                let tree = parse_tree(&self.store.checkout_content(&tip)?)
-                    .ok_or(Error::MalformedObject { address: tip })?;
-                validate_tree_namespace(&tree)?;
-                tree
-            };
-            (tip, tree)
-        } else {
-            // 未知分支（外部创建）：历史定位最新树提交。
-            let revisions = self.store.branch_revisions(name)?;
-            match self.find_newest_tree(&revisions)? {
-                Some((tip, tree)) => (tip, tree),
-                None => (Hash::ZERO, Vec::new()),
-            }
-        };
+        let tip = self.store.branch_root(name)?;
+        let tree = self.load_root(tip)?;
 
         self.store.branch_switch(name)?;
         self.current = name.to_string();
         self.tree = tree;
-        self.set_tip(tip);
+        self.tip = tip;
         Ok(())
     }
 
@@ -668,35 +638,19 @@ impl<S: FsStore> FsBackend<S> {
         if bytes.len() > self.tree_cap {
             return Err(FsError::NoSpace);
         }
-        let tip = self.store.commit_content(&bytes)?;
+        let tip = self.store.commit_root(&bytes)?;
         self.tree = next;
-        self.set_tip(tip);
+        self.tip = tip;
         Ok(())
     }
 
-    fn set_tip(&mut self, tip: Hash) {
-        let current = self.current.clone();
-        for (name, t) in &mut self.tips {
-            if *name == current {
-                *t = tip;
-                return;
-            }
+    fn load_root(&self, tip: Hash) -> Result<Vec<FsEntry>, FsError> {
+        if tip.is_zero() {
+            return Ok(Vec::new());
         }
-        self.tips.push((current, tip));
-    }
-
-    /// 沿修订链（最新在前）找首个树提交；越界（walk_limit 内无树）= 无。
-    fn find_newest_tree(
-        &self,
-        revisions: &[Hash],
-    ) -> Result<Option<(Hash, Vec<FsEntry>)>, FsError> {
-        for rev in revisions.iter().take(self.walk_limit) {
-            let bytes = self.store.checkout_content(rev)?;
-            if let Some(tree) = parse_tree(&bytes) {
-                validate_tree_namespace(&tree)?;
-                return Ok(Some((*rev, tree)));
-            }
-        }
-        Ok(None)
+        let tree = parse_tree(&self.store.checkout_content(&tip)?)
+            .ok_or(Error::MalformedObject { address: tip })?;
+        validate_tree_namespace(&tree)?;
+        Ok(tree)
     }
 }

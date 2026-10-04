@@ -346,6 +346,8 @@ pub mod reg_protocol {
 pub mod store_protocol {
     pub const CMD_GO: u8 = 1;
     pub const CMD_COMMIT: u8 = 2;
+    /// Checkout request [12..16] may bound materialized bytes before shared-block write;
+    /// zero is the full legacy block limit. VFS supplies its smaller I/O window bound.
     pub const CMD_CHECKOUT: u8 = 3;
     pub const CMD_BRANCH: u8 = 4;
     pub const CMD_HISTORY: u8 = 5;
@@ -355,6 +357,12 @@ pub mod store_protocol {
     /// J4（D50）分支 tip 查询（只追加新命令，1-7 语义不变；shell snapshot
     /// 打印新分支 tip——seq + revision 前 8 字节，完整地址见 store 日志）。
     pub const CMD_BRANCH_TIP: u8 = 8;
+    /// Retained lorefs: publish a committed tree as this branch's exact FS root.
+    /// Tree bytes are bounded by vfs_protocol::FS_CONTENT_MAX.
+    pub const CMD_COMMIT_FS_ROOT: u8 = 9;
+    /// Retained lorefs: request [4..12]=client HPA, [12..16]=branch tag;
+    /// write exact 32-byte FS root at shared block offset 0, then reply with status.
+    pub const CMD_FS_ROOT: u8 = 10;
     /// 分支动作：1=create、2=switch。
     pub const BRANCH_CREATE: u32 = 1;
     pub const BRANCH_SWITCH: u32 = 2;

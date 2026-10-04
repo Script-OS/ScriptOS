@@ -8,7 +8,7 @@
 
 ## What Changes
 
-恢复只接受既有分支上成功发布的 exact FS 根身份，不再从任意 blob 字节推断提交用途。文件内容落入对象库后若树发布失败，不能改变恢复根。复用既有分支/root-tip 与正式 VFS Head 思路，先确定 retained host 路径的最小落点；不得为旧协议再造长期持久化栈。此项 **PROPOSED，未实施**。
+恢复只接受既有分支上成功发布的 exact FS 根身份，不再从任意 blob 字节推断提交用途。文件内容落入对象库后若树发布失败，不能改变恢复根。retained 路径把根身份并入现有 `Repo` 分支 tip，由 store owner 经共享块协议读写；没有另造 root catalog。实现和验证见[结果记录](evidence/results.md)。
 
 ## Capabilities
 

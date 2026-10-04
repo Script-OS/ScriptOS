@@ -45,6 +45,8 @@ pub struct BranchTip {
     pub revision: Hash,
     /// 最新提交的修订号（0 = 尚无提交）。
     pub seq: u64,
+    /// Last FS tree revision explicitly published on this branch (ZERO = empty FS root).
+    pub fs_root: Hash,
 }
 
 /// 一次提交的结果。
@@ -126,6 +128,7 @@ impl<B: StoreBackend> Repo<B> {
                 BranchTip {
                     revision: Hash::ZERO,
                     seq: 0,
+                    fs_root: Hash::ZERO,
                 },
             )],
             current: String::from(DEFAULT_BRANCH),
@@ -188,6 +191,7 @@ impl<B: StoreBackend> Repo<B> {
             BranchTip {
                 revision,
                 seq: commit.seq,
+                fs_root: tip.fs_root,
             },
         );
         Ok(CommitOutcome {
@@ -196,6 +200,20 @@ impl<B: StoreBackend> Repo<B> {
             chunks_deduplicated,
             manifest_new,
         })
+    }
+
+    /// Commit a tree and publish its exact FS root in the same in-memory branch update.
+    /// Ordinary content commits advance the generic history without changing this root.
+    pub fn commit_fs_root(&mut self, content: &[u8]) -> Result<CommitOutcome, Error> {
+        let outcome = self.commit(content)?;
+        let current = self.current.clone();
+        let index = self.branch_index(&current).expect("current branch exists");
+        self.branches[index].1.fs_root = outcome.commit.address();
+        Ok(outcome)
+    }
+
+    pub fn fs_root(&self, branch: &str) -> Result<Hash, Error> {
+        Ok(self.tip(branch)?.fs_root)
     }
 
     /// `branch` 的修订历史（从最新到最旧，沿父指针到根；只读遍历）。
