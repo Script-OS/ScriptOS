@@ -681,7 +681,7 @@ pub fn snapshot_control_buffer<
     if requested_deadline.clock_epoch != now.clock_epoch {
         return Err(KernelStatus::ClockEpochMismatch);
     }
-    if requested_deadline.ticks < now.ticks {
+    if requested_deadline.ticks <= now.ticks {
         return Err(KernelStatus::DeadlineExceeded);
     }
     if table.available() == 0 {
@@ -1157,7 +1157,7 @@ impl<const N: usize, const BYTES: usize> BufferArena<N, BYTES> {
         if deadline.clock_epoch != now.clock_epoch {
             return Err(KernelStatus::ClockEpochMismatch);
         }
-        if deadline.ticks < now.ticks {
+        if deadline.ticks <= now.ticks {
             return Err(KernelStatus::DeadlineExceeded);
         }
         let slot = self.locate(object)?;
@@ -1283,7 +1283,7 @@ impl<const N: usize, const BYTES: usize> BufferArena<N, BYTES> {
         if now.clock_epoch != prepared.operation.deadline.clock_epoch {
             return Err(KernelStatus::ClockEpochMismatch);
         }
-        if now.ticks > prepared.operation.deadline.ticks {
+        if now.ticks >= prepared.operation.deadline.ticks {
             return Err(KernelStatus::DeadlineExceeded);
         }
         match self.slots[slot] {
@@ -3004,7 +3004,32 @@ mod tests {
             arena.describe_local_bulk_window(object, fixture.provider, fixture.provider_space),
             Err(KernelStatus::WrongState)
         );
+        assert_eq!(
+            arena.prepare_bulk_custody(
+                object,
+                fixture.owner,
+                fixture.owner_space,
+                fixture.invocation,
+                fixture.endpoint,
+                5,
+                fixture.publication,
+                fixture.provider,
+                fixture.provider_space,
+                RETURN_ANY,
+                fixture.deadline,
+                fixture.deadline,
+            ),
+            Err(KernelStatus::DeadlineExceeded)
+        );
+        assert_eq!(
+            arena.bulk_custody_phase(object),
+            Ok(BulkBufferCustodyPhase::CallerOwned)
+        );
         let prepared = prepare_bulk(&mut arena, object, fixture);
+        assert_eq!(
+            arena.preflight_bulk_custody_publication(&prepared, fixture.deadline),
+            Err(KernelStatus::DeadlineExceeded)
+        );
         assert_eq!(
             arena.preflight_bulk_custody_publication(
                 &prepared,
@@ -3506,6 +3531,19 @@ mod tests {
         );
         let mut expired = snapshot_request(process_self, 0x4000, 4);
         expired.deadline = AbsoluteDeadline::new(49, 3);
+        assert_eq!(
+            snapshot_control_buffer(
+                &life,
+                process,
+                &mut table,
+                &mut objects,
+                &mut source,
+                expired,
+                Deadline::new(50, 3),
+            ),
+            Err(KernelStatus::DeadlineExceeded)
+        );
+        expired.deadline = AbsoluteDeadline::new(50, 3);
         assert_eq!(
             snapshot_control_buffer(
                 &life,

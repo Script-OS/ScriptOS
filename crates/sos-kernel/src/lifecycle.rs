@@ -16472,7 +16472,7 @@ impl<
         if requested_deadline.clock_epoch != now.clock_epoch {
             return Err(KernelStatus::ClockEpochMismatch);
         }
-        if requested_deadline.ticks < now.ticks {
+        if requested_deadline.ticks <= now.ticks {
             return Err(KernelStatus::DeadlineExceeded);
         }
 
@@ -25024,7 +25024,7 @@ pub(crate) fn route_buffer_describe_local_window<
     if request.deadline.clock_epoch != now.clock_epoch {
         return Err(KernelStatus::ClockEpochMismatch);
     }
-    if request.deadline.ticks < now.ticks {
+    if request.deadline.ticks <= now.ticks {
         return Err(KernelStatus::DeadlineExceeded);
     }
     let capability = *table.resolve(request.target, HandleType::Buffer, BUFFER_READ)?;
@@ -25082,7 +25082,7 @@ fn validate_start_operation_request(
     if request.deadline.clock_epoch != now.clock_epoch {
         return Err(KernelStatus::ClockEpochMismatch);
     }
-    if request.deadline.ticks < now.ticks {
+    if request.deadline.ticks <= now.ticks {
         return Err(KernelStatus::DeadlineExceeded);
     }
     Ok(())
@@ -37051,6 +37051,18 @@ mod tests {
             observation.system_workspace(),
             fact.context.workspace.workspace.raw()
         );
+        assert_eq!(
+            auth.describe_boot_process_context(
+                fact.process,
+                &table,
+                CapInvokeRequest {
+                    deadline: AbsoluteDeadline::new(50, 3),
+                    ..request
+                },
+                Deadline::new(50, 3),
+            ),
+            Err(KernelStatus::DeadlineExceeded)
+        );
 
         let mut snapshot_only: HandleTable<4> = HandleTable::new();
         let snapshot_grant = GrantCeiling::new(
@@ -37899,7 +37911,7 @@ mod tests {
         let deadline = if operation == META_OPERATION_CLOSE {
             AbsoluteDeadline::new(0, 0)
         } else {
-            AbsoluteDeadline::new(50, 3)
+            AbsoluteDeadline::new(51, 3)
         };
         CapInvokeRequest {
             target,
@@ -38009,6 +38021,28 @@ mod tests {
         let (encoded, total) =
             encode_invocation_descriptor(&[0], &[move_attachment(staged, READ.bits())]);
         objects.set_descriptor(buffer_ref, &encoded[..total]);
+        for (deadline, expected) in [
+            (AbsoluteDeadline::new(50, 3), KernelStatus::DeadlineExceeded),
+            (AbsoluteDeadline::new(49, 3), KernelStatus::DeadlineExceeded),
+            (
+                AbsoluteDeadline::new(51, 4),
+                KernelStatus::ClockEpochMismatch,
+            ),
+        ] {
+            let request = CapInvokeRequest {
+                deadline,
+                ..cap_invoke_request(permit_raw, OP_START_STAGE_HANDLES, buffer_handle)
+            };
+            let rejected =
+                dispatch_formal_cap_invoke(&mut auth, &mut table, &mut objects, request, now);
+            assert_eq!(rejected.words, [expected as u64, 0, 0, 0]);
+            assert_eq!(
+                auth.process_lifecycle(process),
+                Ok(ProcessLifecycle::Prepared)
+            );
+            assert_eq!(auth.handles(process).unwrap().pending(), 0);
+            assert!(table.resolve(staged, HandleType::File, READ).is_ok());
+        }
         let result = dispatch_formal_cap_invoke(
             &mut auth,
             &mut table,
@@ -38020,6 +38054,30 @@ mod tests {
         assert_eq!(auth.handles(process).unwrap().pending(), 1);
 
         // StartCommit：a6=0 无 inline word/attachment。
+        for (deadline, expected) in [
+            (AbsoluteDeadline::new(50, 3), KernelStatus::DeadlineExceeded),
+            (AbsoluteDeadline::new(49, 3), KernelStatus::DeadlineExceeded),
+            (
+                AbsoluteDeadline::new(51, 4),
+                KernelStatus::ClockEpochMismatch,
+            ),
+        ] {
+            let request = CapInvokeRequest {
+                deadline,
+                ..cap_invoke_request(permit_raw, OP_START_COMMIT, RawHandle::INVALID)
+            };
+            let rejected =
+                dispatch_formal_cap_invoke(&mut auth, &mut table, &mut objects, request, now);
+            assert_eq!(rejected.words, [expected as u64, 0, 0, 0]);
+            assert_eq!(
+                auth.process_lifecycle(process),
+                Ok(ProcessLifecycle::Prepared)
+            );
+            assert_eq!(auth.handles(process).unwrap().pending(), 1);
+            assert!(table
+                .resolve(permit_raw, HandleType::StartPermit, Rights::NONE)
+                .is_ok());
+        }
         let result = dispatch_formal_cap_invoke(
             &mut auth,
             &mut table,
@@ -38037,6 +38095,21 @@ mod tests {
         assert_eq!(auth.process_lifecycle(process), Ok(ProcessLifecycle::Live));
         assert_eq!(auth.handles(process).unwrap().occupied(), 1);
         assert_eq!(auth.handles(process).unwrap().pending(), 0);
+
+        let expired_replay = dispatch_formal_cap_invoke(
+            &mut auth,
+            &mut table,
+            &mut objects,
+            CapInvokeRequest {
+                deadline: AbsoluteDeadline::new(50, 3),
+                ..cap_invoke_request(permit_raw, OP_START_COMMIT, RawHandle::INVALID)
+            },
+            now,
+        );
+        assert_eq!(
+            expired_replay.words,
+            [KernelStatus::DeadlineExceeded as u64, 0, 0, 0]
+        );
 
         // 重复 StartCommit：完全相同结果（幂等）。
         let again = dispatch_formal_cap_invoke(
@@ -38106,6 +38179,13 @@ mod tests {
                     ..canonical
                 },
                 KernelStatus::InvalidDescriptor,
+            ),
+            (
+                CapInvokeRequest {
+                    deadline: AbsoluteDeadline::new(50, 3),
+                    ..canonical
+                },
+                KernelStatus::DeadlineExceeded,
             ),
             (
                 CapInvokeRequest {

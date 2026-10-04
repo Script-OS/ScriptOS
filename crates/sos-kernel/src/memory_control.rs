@@ -2703,7 +2703,7 @@ fn validate_request_shape(request: CapInvokeRequest, now: Deadline) -> Result<()
     if request.deadline.clock_epoch != now.clock_epoch {
         return Err(KernelStatus::ClockEpochMismatch);
     }
-    if request.deadline.ticks < now.ticks {
+    if request.deadline.ticks <= now.ticks {
         return Err(KernelStatus::DeadlineExceeded);
     }
     Ok(())
@@ -5253,6 +5253,23 @@ mod tests {
 
         let mut expired = request;
         expired.deadline = AbsoluteDeadline::new(49, 3);
+        assert_eq!(
+            control
+                .dispatch_device_layout_for_test(
+                    BootGenerationId::new(7).unwrap(),
+                    &mut lifecycle,
+                    mm_start,
+                    &table,
+                    &objects,
+                    &fault,
+                    expired,
+                    Deadline::new(50, 3),
+                )
+                .words[0],
+            KernelStatus::DeadlineExceeded as u64
+        );
+
+        expired.deadline = AbsoluteDeadline::new(50, 3);
         assert_eq!(
             control
                 .dispatch_device_layout_for_test(

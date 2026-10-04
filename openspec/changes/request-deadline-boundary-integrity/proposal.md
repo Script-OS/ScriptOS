@@ -10,7 +10,7 @@
 
 立项将有限请求的准入边界统一为同 epoch 且 `now < deadline`，核对 ordinary 与生产 MM/post-MM StartCommit 及其它同类 request gate，保留已有错误码、零效果拒绝和 typed terminal 顺序。不得只修 formal dispatcher，或全仓替换所有 deadline 比较。
 
-本 change 为 PROPOSED；只交付审计及修正计划，尚未修改实现。它把已记录债务拆成独立机械切片，不重开 C4，不启动 C5 apply。
+本 change 已实施；原债务被限定为独立机械切片，不重开 C4，不启动 C5 apply。实现及验证范围见[证据](evidence/results.md)。
 
 ## Capabilities
 
@@ -18,4 +18,4 @@
 
 ## Impact
 
-拟修改 kernel 中实际解释有限请求期限的 gate 与定向回归，范围以[本轮索引](../poc-to-target-cutover/reviews/evidence/start-transaction-20261003/start-transaction-evidence-inventory.md)的逐入口分类为起点。grant ceiling 在截止 tick 可用的既有语义、零 deadline 的 meta operation，以及把 deadline 字段用于 typed status 的 schema 均不在替换范围。证据和运行限制见[逐项审计](../poc-to-target-cutover/reviews/20261003-start-transaction.md)。
+修改 kernel 中实际解释有限请求期限的 gate 与定向回归，范围以[本轮索引](../poc-to-target-cutover/reviews/evidence/start-transaction-20261003/start-transaction-evidence-inventory.md)的逐入口分类为起点。grant ceiling 在截止 tick 可用的既有语义、零 deadline 的 meta operation，以及把 deadline 字段用于 typed status 的 schema 均不在替换范围。证据和运行限制见[逐项审计](../poc-to-target-cutover/reviews/20261003-start-transaction.md)。

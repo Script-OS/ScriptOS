@@ -577,7 +577,7 @@ impl<T: DeviceGatewayTransport, P: DmaControlPageAccess> DeviceGenerationOwner<T
         if request.deadline.clock_epoch != now.clock_epoch {
             return Err(KernelStatus::ClockEpochMismatch);
         }
-        if request.deadline.ticks < now.ticks {
+        if request.deadline.ticks <= now.ticks {
             return Err(KernelStatus::DeadlineExceeded);
         }
         let device_capability =
@@ -2235,7 +2235,7 @@ fn validate_map_request_shape(
     if request.deadline.clock_epoch != now.clock_epoch {
         return Err(KernelStatus::ClockEpochMismatch);
     }
-    if request.deadline.ticks < now.ticks {
+    if request.deadline.ticks <= now.ticks {
         return Err(KernelStatus::DeadlineExceeded);
     }
     Ok(())
@@ -5638,6 +5638,19 @@ mod tests {
                 .words,
             [KernelStatus::DeadlineExceeded as u64, 0, 0, 0]
         );
+        assert_eq!(
+            owner
+                .dispatch_mmio(
+                    &mut life,
+                    driver,
+                    &table,
+                    &mut objects,
+                    request,
+                    Deadline::new(60, 3),
+                )
+                .words,
+            [KernelStatus::DeadlineExceeded as u64, 0, 0, 0]
+        );
         let mut malformed = request;
         malformed.inline_words[0] = 1;
         assert_eq!(
@@ -7464,6 +7477,10 @@ mod tests {
             inline_words: [0, 0],
             descriptor: descriptor_handle,
         };
+        assert_eq!(
+            validate_map_request_shape(map, Deadline::new(60, 3)),
+            Err(KernelStatus::DeadlineExceeded)
+        );
         let mut wrong_map = map;
         wrong_map.descriptor = wrong_descriptor_handle;
         owner.transport_journal = DeviceTransportJournal::BindingClosure {

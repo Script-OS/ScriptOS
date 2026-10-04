@@ -11515,7 +11515,7 @@ where
         if request.deadline.clock_epoch != now.clock_epoch {
             return Err(KernelStatus::ClockEpochMismatch);
         }
-        if request.deadline.ticks < now.ticks {
+        if request.deadline.ticks <= now.ticks {
             return Err(KernelStatus::DeadlineExceeded);
         }
         let (permit, root) = {
@@ -11657,7 +11657,7 @@ where
         if request.deadline.clock_epoch != now.clock_epoch {
             return Err(KernelStatus::ClockEpochMismatch);
         }
-        if request.deadline.ticks < now.ticks {
+        if request.deadline.ticks <= now.ticks {
             return Err(KernelStatus::DeadlineExceeded);
         }
         let permit = {

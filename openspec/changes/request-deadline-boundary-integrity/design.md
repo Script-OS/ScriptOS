@@ -16,3 +16,7 @@
 ## Risks / Trade-offs
 
 现有 formal route fixture 的 deadline 恰好等于 now，实施时必须将正常成功场景改为未来 deadline，并增加独立等号拒绝及前后状态观察；不能删除该测试来掩盖行为变化。扩大检查范围只为同一请求规则，不顺带重写 IPC/Device/MemoryControl 的其它机制。host route 通过不证明真实 BootMonotonic、scheduler 或硬件执行；适用运行门由实际改动范围决定。
+
+## Implementation and evidence
+
+有限请求准入在 lifecycle 的 ordinary Start、Process/Buffer 本地操作，production MM/post-MM StartCommit，Buffer 的 snapshot/bulk custody、MemoryControl 与 Device 的本地入口均按同 epoch 且 `now < deadline` 判断。bulk custody 发布前的最后 fallible gate 同步拒绝等号。LaunchAuthority/grant ceiling、Wait immediate terminal 和 canonical 零 deadline meta 操作保留原语义。原正常 Start fixture 改用未来期限，另以等号、过期及错 epoch 请求检查 Prepare/Stage/Commit 的零效果与后续成功。完整执行结果见[验证记录](evidence/results.md)。
