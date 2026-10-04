@@ -214,7 +214,7 @@ durable-generation trait。它只取回plan线性持有、尚未被磁盘效果�
 shared core和plan本身都无法观察外部Block I/O，所以这个方法与`promote_after_durable`一样不是自证authority，
 只能由正式raw-store root的唯一writer控制流调用。合法调用边严格限定为：本次plan创建后没有任何一笔Block
 `Write`返回typed `Success`，且第一笔write尝试返回provider明确保证尚未发布设备效果的`Cancelled`或
-`Unavailable`。`QueueExhausted`只能在原invocation absolute deadline内重试同一请求；kernel transport/delivery
+`Unavailable`；单看`Unavailable`状态码或“没有收到Success”均不是该保证，阶段约束见[Device §6.1](../system-services/device-and-resource.md)。`QueueExhausted`只能在原invocation absolute deadline内重试同一请求；kernel transport/delivery
 错误、malformed reply、`DeviceError`与`CompletionUnknown`都不能作为恢复证据。成功恢复后，root必须先把
 mounted空槽填回原owner，再清零Receipt/Object/Ref/Allocation authoring scratch，最后凭exact commit ticket把
 stream从`CommitPrepared`退回`Staging`并返回对应普通失败。这个方法不得出现在BootSession plan，也不得在

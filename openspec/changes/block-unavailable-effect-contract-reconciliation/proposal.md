@@ -10,7 +10,7 @@
 
 限定同步 Device 与 RawStore 既有合同：按 operation 和 Staged/Dispatched 区分复核失败、零效果拒绝与效果未知；明确 Write 的恢复依据不能仅是“没有收到 Success”。Read 的 caller copy 资格与磁盘 Write 效果分别说明。保留当前状态编码、双 Flush、原 deadline 和 fail-stop 规则。
 
-本项 **PROPOSED；未实施**。不在本项修改 Rust，也不宣称消除了生产分支疑点。若后续证明真实有效调用可收到效果不明的 Write `Unavailable`，另立实现修复项目并取真实 transport/device 证据。
+本项已完成文档合同同步；不在本项修改 Rust，也不宣称消除了生产分支疑点。若后续证明真实有效调用可收到效果不明的 Write `Unavailable`，另立实现修复项目并取真实 transport/device 证据。
 
 ## Capabilities
 
@@ -18,4 +18,4 @@
 
 ## Impact
 
-拟修改仅限 Device §6.1 的复核失败/状态措辞，以及 RawStore §6 必要的交叉引用。Rust、ABI/wire 编码、实际队列与 owner 生命周期、原 tasks 完成状态不在本项改动范围。宿主注入 `Unavailable` 只检查消费者分类，不证明 provider 能生成该状态或设备没有效果。
+修改仅限 Device §6.1 的复核失败/状态措辞，以及 RawStore §6 必要的交叉引用。Rust、ABI/wire 编码、实际队列与 owner 生命周期、原 tasks 完成状态不在本项改动范围。宿主注入 `Unavailable` 只检查消费者分类，不证明 provider 能生成该状态或设备没有效果。[本项证据记录](evidence/20261005-effect-contract.md)区分这些层级。

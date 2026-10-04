@@ -1261,13 +1261,19 @@ transfer slot。`submit`只把queue slot推进到`Staged`，此时descriptor和`
 最终Buffer revalidation、bounce准备或transport preflight若失败，可用exact ticket执行
 `withdraw_staged`并无副作用归还credit。驱动必须在发布`avail.idx`之前先执行`mark_dispatched`；一旦进入
 `Dispatched`，即使尚未观察到completion也不得再撤回，只能由正常completion或已确认的hardware reset
-终结。这样未发布的Write可以准确返回`Unavailable`，不会被伪报为`CompletionUnknown`；reset碰到仍为
-`Staged`的防御性残留时只产生`Cancelled`，只有已`Dispatched`的Write/Flush才保留unknown effect。
+终结。这样未发布且已撤回的Write可以准确返回`Unavailable`并保证零设备效果，不会被伪报为
+`CompletionUnknown`；reset碰到仍为`Staged`的防御性残留时只产生`Cancelled`，只有已`Dispatched`的
+Write/Flush才保留unknown effect。`Unavailable`数值本身不携带发布阶段：RawStore只可在provider明确保证
+Write没有发布设备效果时凭该结果恢复原owner，不能把“没有收到Success”当作零效果证明。
 
 driver准备每次copy、bounce或completion前，必须用queue中原request的transfer id取回exact BufferHandle和
 原deadline，重新调用`DescribeLocalWindow`，然后把fresh observation交回adapter逐字段比较。GVA、length或
-access任一漂移都返回Unavailable，不能用fresh值覆盖baseline继续执行；slot越界、generation旧值，或LBA、
-block count、buffer offset、operation/window任一不匹配同样是StaleTransfer。device completion只把queue推进Completed，不释放transfer；reset产生的
+access任一漂移都不得用fresh值覆盖baseline继续执行；slot越界、generation旧值，或LBA、
+block count、buffer offset、operation/window任一不匹配同样是StaleTransfer。发布前的复核失败可撤回
+`Staged`并返回零效果的`Unavailable`。发布后的Read即使复核失败也不能向caller copy；这不等于磁盘Write
+没有效果。已`Dispatched`的Write即使在completion后复核失败，也不能用`Unavailable`授予RawStore零效果恢复；若现有状态
+无法表达复核失败与可能已发生的效果，provider必须沿原效果未知/fail-stop边界终结，不能提交可恢复的
+普通回复。Flush没有Buffer复核，非Success也不授予恢复。device completion只把queue推进Completed，不释放transfer；reset产生的
 Cancelled/CompletionUnknown request也继续保留关联，直到相应Reply terminal事务成功后才
 `release_after_terminal`并推进slot generation。当前该host/cross mechanism尚未持有ReplyHandle，也不代替
 caller resource-policy认证；production block root必须把这两个真实事实接入同一runtime gate，不能用
