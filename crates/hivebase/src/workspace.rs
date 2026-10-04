@@ -46,10 +46,11 @@
 //!
 //! **固定 NORMAL fixture 的 first-fit 布局**（alloc.rs init；W2 更新）：
 //! 记录 0 = 0x84000000..0x85000000（B2 的 C/D 区，D 未销毁 → in-use）、
-//! 记录 7 = 0x8E200000..0x8FE00000（30MiB 自由——W2 的 B-ramdisk
+//! 记录 7 = 0x8E200000..0x8F600000（20MiB 自由——W2 的 B-ramdisk
 //! （0x8C000000..0x8E000000）与 B-clone（0x8E000000..0x8E200000）in-use
 //! 预留把自由区起点自 W1 时代的 0x8C000000 迁至 0x8E200000）——ws create
-//! 2MiB 命中记录 7（start 0x8E200000），余量 28MiB 拆入新记录槽（数组
+//! 末端 8MiB 预留 A/B 的 MM/IP 镜像；ws create 2MiB 命中记录 7
+//! （start 0x8E200000），余量 18MiB 拆入新记录槽（数组
 //! 后部）；在这个无低位空洞的布局中，destroy 后 create 的区域 first-fit
 //! 观察到 HPA 0x8E200000。区域释放会 coalesce，别的空闲记录或低位空洞会
 //! 改变下一次 first-fit；因此该地址只解释固定 fixture 的判定锚点，不能

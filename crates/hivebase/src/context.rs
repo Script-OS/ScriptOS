@@ -276,6 +276,13 @@ pub const B_RAMDISK_SIZE: usize = 0x0200_0000; // 32 MiB
 pub const B_CLONE_START: usize = 0x8E00_0000;
 pub const B_CLONE_SIZE: usize = 0x0020_0000; // 2 MiB
 
+/// Legacy MM/IPC service image slots, outside the kernel's enlarged PT_LOAD/BSS.
+/// Both workspaces use the same two GPAs; B maps them to its own HPA pair.
+/// All four HPA frames are permanently reserved from the dynamic allocator.
+pub const SERVICE_IMAGE_GPA_START: usize = 0x8F60_0000;
+pub const B_SERVICE_IMAGE_HPA_START: usize = 0x8FA0_0000;
+pub const SERVICE_IMAGE_PAIR_SIZE: usize = 0x0040_0000; // 2 × 2 MiB
+
 /// B2 hgatp 的 G 阶段偏移：GPA 0x85000000..0x87000000 → HPA 0x87000000..0x89000000。
 pub const GUEST_OFFSET: usize = 0x0200_0000;
 
@@ -314,9 +321,14 @@ const _: () = {
     assert!(B_CLONE_SIZE == 2 * 1024 * 1024);
     assert!(B_CLONE_START % (2 * 1024 * 1024) == 0);
     assert!(B_CLONE_START + B_CLONE_SIZE <= 0x8FE0_0000); // REGION_ALLOC_END
-                                                          // Task H：MMIO 区几何——2MiB 对齐、单叶（2MiB）、root 索引 0（与内核区
-                                                          // root 索引 2 不同根项）、不与任何既有区域重叠、覆盖 QEMU virtio-mmio
-                                                          // 基址 0x10001000。
+    assert!(SERVICE_IMAGE_GPA_START % (2 * 1024 * 1024) == 0);
+    assert!(B_SERVICE_IMAGE_HPA_START == SERVICE_IMAGE_GPA_START + SERVICE_IMAGE_PAIR_SIZE);
+    assert!(B_SERVICE_IMAGE_HPA_START + SERVICE_IMAGE_PAIR_SIZE == 0x8FE0_0000);
+    assert!(B_CLONE_START + B_CLONE_SIZE < SERVICE_IMAGE_GPA_START);
+    assert!(SERVICE_IMAGE_GPA_START >> 30 == KERNEL_GUEST_START >> 30);
+    // Task H：MMIO 区几何——2MiB 对齐、单叶（2MiB）、root 索引 0（与内核区
+    // root 索引 2 不同根项）、不与任何既有区域重叠、覆盖 QEMU virtio-mmio
+    // 基址 0x10001000。
     assert!(MMIO_START % (2 * 1024 * 1024) == 0 && MMIO_SIZE % (2 * 1024 * 1024) == 0);
     assert!(MMIO_SIZE / (2 * 1024 * 1024) == 1);
     assert!(MMIO_START >> 30 == 0 && MMIO_START >> 30 != KERNEL_GUEST_START >> 30);

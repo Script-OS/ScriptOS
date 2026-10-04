@@ -588,7 +588,7 @@ ECHO_PID=$!
 echo "启动真实启动链: QEMU BootROM -> RustSBI Prototyper (rustsbi 0.4.1, M) -> boot(HS)..."
 echo "固件: $FW"
 echo "内核: $ELF"
-echo "服务镜像: PM 0x86C00000, P3 0x86E00000, MM 0x85200000, IPC-REG 0x85400000, STORE 0x86200000, CLIENT-STORE 0x86400000, ASSEMBLER 0x86600000"
+echo "服务镜像: PM 0x86C00000, P3 0x86E00000, MM 0x8F600000, IPC-REG 0x8F800000, STORE 0x86200000, CLIENT-STORE 0x86400000, ASSEMBLER 0x86600000"
 echo "F2: B 区镜像 = 内核平铺 + 内核装配域（pm/mm/ipc-reg/store/assembler）装到 0x87000000 起偏移（+0x02000000），共享 cache 0x89000000（R|X 只读）"
 echo "W2: B workspace = ws 1 真实内核（NORMAL；VERIFY 为 F2 探针 + SRST 收口相位 boot）；B-clone 0x8E000000（cache 首块改指，模式字节 'N'）+ B-ramdisk 0x8C000000（vfs 镜像 0x8C200000，32MiB per-workspace 数据面）"
 echo "I: 执行器映像 cache+0x200000 = 0x89200000（运行期 process_create 装载），wasm 模块 cache+0x400000 = 0x89400000"
@@ -663,14 +663,14 @@ QEMU_CMD="qemu-system-riscv64 \
     -device loader,file=../../target/riscv64gc-unknown-none-elf/release/sos-kernel,addr=0x85000000 \
     -device loader,file=../../target/riscv64gc-unknown-none-elf/release/service-pm,addr=0x86C00000 \
     -device loader,file=../../target/riscv64gc-unknown-none-elf/release/client-test,addr=0x86E00000 \
-    -device loader,file=../../target/riscv64gc-unknown-none-elf/release/service-mm,addr=0x85200000 \
-    -device loader,file=../../target/riscv64gc-unknown-none-elf/release/service-ipc-reg,addr=0x85400000 \
+    -device loader,file=../../target/riscv64gc-unknown-none-elf/release/service-mm,addr=0x8F600000 \
+    -device loader,file=../../target/riscv64gc-unknown-none-elf/release/service-ipc-reg,addr=0x8F800000 \
     -device loader,file=../../target/riscv64gc-unknown-none-elf/release/service-store,addr=0x86200000 \
     -device loader,file=../../target/riscv64gc-unknown-none-elf/release/client-store,addr=0x86400000 \
     -device loader,file=../../target/riscv64gc-unknown-none-elf/release/service-assembler,addr=0x86600000 \
     -device loader,file=target/sos-kernel-b.bin,addr=0x87000000 \
-    -device loader,file=../../target/riscv64gc-unknown-none-elf/release/service-mm,addr=0x87200000 \
-    -device loader,file=../../target/riscv64gc-unknown-none-elf/release/service-ipc-reg,addr=0x87400000 \
+    -device loader,file=../../target/riscv64gc-unknown-none-elf/release/service-mm,addr=0x8FA00000 \
+    -device loader,file=../../target/riscv64gc-unknown-none-elf/release/service-ipc-reg,addr=0x8FC00000 \
     -device loader,file=../../target/riscv64gc-unknown-none-elf/release/service-store,addr=0x88200000 \
     -device loader,file=../../target/riscv64gc-unknown-none-elf/release/service-assembler,addr=0x88600000 \
     -device loader,file=../../target/riscv64gc-unknown-none-elf/release/service-pm,addr=0x88C00000 \
@@ -1590,10 +1590,10 @@ if [ "$MODE" = "interactive" ] || [ "$MODE" = "interactive-debug" ]; then
         echo "完整日志: $LOG" >&2
         exit 1
     fi
-    # ③⁗ MEM-7 coalesce：shrink+destroy 后两条空闲并回 28MiB @ 0x8e200000。
-    if ! grep -qF "[hivebase] region coalesce: 1 merge(s), largest free 28 MiB @ 0x000000008e200000" "$LOG"; then
+    # ③⁗ MEM-7 coalesce：高端 8MiB 固定镜像预留后，空闲并回 20MiB。
+    if ! grep -qF "[hivebase] region coalesce: 1 merge(s), largest free 20 MiB @ 0x000000008e200000" "$LOG"; then
         echo "" >&2
-        echo "错误: 日志中未找到 '[hivebase] region coalesce: 1 merge(s), largest free 28 MiB @ 0x8e200000'，Task MEM-7（相邻空闲合并）验证未通过" >&2
+        echo "错误: 日志中未找到 '[hivebase] region coalesce: 1 merge(s), largest free 20 MiB @ 0x8e200000'，Task MEM-7（相邻空闲合并）验证未通过" >&2
         echo "完整日志: $LOG" >&2
         exit 1
     fi

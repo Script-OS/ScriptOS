@@ -2,25 +2,39 @@
 
 ## 状态
 
-**PROPOSED；未修复。** 本文件保留一个隔离 guest 验证发现，不表示主线 QEMU 启动已成功或已在主线 guest 复现。
+布局修复已实施；实际 release 工件、布局回归、A NORMAL retained guest 和 A/B MM/IP 启动均已验证。完整 VERIFY 与 B shell 收口仍被后续独立故障阻断，不能记作全场景 guest 通过。
 
-## 源码布局事实
+## 修复前的可达冲突
 
-- `crates/sos-kernel/linker.ld` 将 kernel `BASE_ADDRESS` 设为 `0x85000000`，并在 `.bss` 中放置 `_bss_start`、输入 BSS sections、128 KiB stack 与 `_bss_end`。
-- `crates/sos-kernel/src/entry.S` 的 `_start` 读取 `_bss_start`/`_bss_end` 并逐 8 字节写零，之后才调用 `rust_main`。
-- `crates/boot/run.sh` 将 kernel ELF 装到 `0x85000000`；同一 A guest 同时把 `service-mm` 装到 `0x85200000`，把 `service-ipc-reg` 装到 `0x85400000`（run.sh 约第 628、631–632 行）。
-- `crates/sos-kernel/src/mmu.rs` 的 `MM_HPA`、`IP_HPA` 分别为 `0x85200000`、`0x85400000`；`main.rs` 启动时由这两个常量调用 `process_create`。
+原 A kernel ELF 可写 `PT_LOAD=[0x8509e000,0x855e5030)`，原 MM/IP loader HPA 分别为 `0x85200000`/`0x85400000`，均落在其中。B flat kernel 的 BSS 清零到 `0x875e5030`，原 B MM/IP 装载 HPA `0x87200000`/`0x87400000` 同样落在其中。原隔离 QEMU ELF loader 报 ROM region overlap；改用 flat kernel 绕过加载拒绝后，entry 清 BSS 导致两个服务 illegal-instruction。这些修复前 guest 现象来自隔离实验，详见本 change 的早期审计记录；正式源码工件的 ELF 交叠已经独立复核。
 
-以上主线源码关系可达。主线源码在独立 `/tmp/scriptos-boot-overlap-target` release 构建 `sos-kernel` 成功；`riscv64-elf-readelf -lW` 给出的可写 `PT_LOAD` 仍是 `[0x8509e000, 0x855e5030)`，`riscv64-elf-nm -S --size-sort` 显示 `PRODUCTION_RUNTIME_AUTHORITY` 独占 `0x470000` 字节 BSS。构建产物没有写入 runner 的 root `target`；主线 `crates/boot/run.sh` 因缺完整 boot ELF 在 preflight 退出，不能据此声称已观察主线 guest 故障。
+## 实施工件与区间
 
-## 隔离构建/guest 实验
+使用稳定 Rust 工具链、`--locked --offline --release --target riscv64gc-unknown-none-elf`，分别构建 boot、sos-kernel、sos-services 全部 bin、apps 全部 bin 和 HiveBase lib；宿主 fatimg 亦在独立 target 构建。Cargo 输出写到独立 `/tmp/scriptos-boot-layout-target` 和 `/tmp/scriptos-boot-fatimg-target`，不占用仓库共用 target。实际 `readelf -lW` 的 kernel 三个 `PT_LOAD` 为：
 
-在隔离源码副本中复制 `legacy-net-dma-state-retention` 的 `service_net.rs`/`net_state.rs`，临时反转 H 场景为 simulated-first→virtio，并用独立 `CARGO_TARGET_DIR` 构建完整 runner 镜像。该副本仅用于尝试该网络场景，不改主工作区源码或正式 runner。
+| p_paddr | FileSiz | MemSiz | 物理半开区间 |
+| --- | --- | --- | --- |
+| `0x85000000` | `0x85f12` | `0x85f12` | `[0x85000000,0x85085f12)` |
+| `0x85086000` | `0x177f0` | `0x177f0` | `[0x85086000,0x8509d7f0)` |
+| `0x8509e000` | `0x10f18` | `0x547030` | `[0x8509e000,0x855e5030)` |
 
-1. `llvm-readelf -lW .../sos-kernel` 显示 kernel ELF 可写 `LOAD` 段 `VirtAddr/PhysAddr=0x8509e000`、`FileSiz=0x010f18`、`MemSiz=0x547030`，其半开区间终点为 `0x855e5030`。服务装载地址 `0x85200000` 和 `0x85400000` 落入该 `PT_LOAD MemSiz`。
-2. 隔离副本标准 `./run.sh` 启动 QEMU 时输出 ROM region overlap：kernel segment `[0x8509e000, 0x855e5030)` 与 `service-mm` `[0x85200000, 0x85203040)` 重叠；QEMU 退出码为 1。
-3. 为继续诊断，仅在隔离副本把 kernel ELF 改为 objcopy flat loader。QEMU 随后进入 kernel；`entry.S` BSS 清零覆盖已装载服务镜像，日志出现 `fatal: pid 2 (MM), scause=2, sepc=0x40000000` 和 `fatal: pid 3 (IP), scause=2, sepc=0x40000000`，PM 收到 pid 2 exit request，之后持续 timer tick 至 runner 60s 超时。`net_echo.py` 未连到 QEMU，service-net 和 H 场景均未运行。
+`nm` 给出 `_bss_start=0x850af000`、`_bss_end=_stack_top=0x855e5030`。因此 A/B kernel footprint 分别止于 `0x855e5030`/`0x875e5030`，严格低于 MM pool 的 `0x85600000`/`0x87600000` 边界。新服务镜像的实际文件和 HPA：
 
-## 结论与验收边界
+| 镜像 | flat 大小 | HPA 半开区间 |
+| --- | --- | --- |
+| A MM | `0x3040` | `[0x8F600000,0x8F603040)` |
+| A IP | `0x4bb0` | `[0x8F800000,0x8F804BB0)` |
+| B MM | `0x3040` | `[0x8FA00000,0x8FA03040)` |
+| B IP | `0x4bb0` | `[0x8FC00000,0x8FC04BB0)` |
 
-QEMU、RISC-V 构建目标、固件、objcopy 与 runner 所需镜像在隔离实验中均可用；主线独立构建确认 kernel ELF 与固定服务 HPA 相交，平铺加载仅绕过 QEMU 静态装载检查，不能避免 entry 的 BSS 写入。故这项需先解决 image footprint 与 HPA 的不相交契约，之后重新运行完整 guest。实验副本的行为证据不替代主线 guest 验证；没有修改或修复任何正式源文件。
+`tests/check_boot_image_layout.py` 对正式 ELF 和 flat 服务镜像返回 `PASS: boot image layout is clear`。把旧 runner 装载地址喂给同一检查脚本返回 `FAIL: runner service HPA placement`；该负向证明 runner 地址漂移会被拒绝。kernel linker 另在 BSS 越过第三个 2 MiB 块时拒绝链接。
+
+## retained QEMU guest
+
+在隔离运行目录复制当前 `crates/boot/run.sh`，链接本轮正式构建的全部 release 工件及固件、fat-test，避免污染共用 target；QEMU 使用现有完整 loader 清单，不跳过服务镜像。
+
+- 纯净 NORMAL：`verify-normal.sh` 返回 0，A MM/IP 均 boot，shell 执行 echo、ps、run hello、snapshot、caps、blktest、rollback、exit，SRST 正常关闭。该默认序列没有触发 B workspace。
+- 显式 `ws switch 1`：B kernel 进入 VS、建立 Sv39，B MM/IP/store/blk 均 boot；故 B kernel/服务独立 HPA 映射和后续服务镜像装载可达。B 随后在读 `/disk/bin/cmp` 时出现 `service-blk: read disk 1 block 2144 = InvalidArg (virtio I/O)`，PM 报 `/bin fill READ ... err 9` 并 spin，未到 B shell。本轮已终止并回收 QEMU/helper；B 全生命周期验收仍待单独 virtio-blk/FAT 故障修复。
+- VERIFY：A MM/IP 服务进入循环，G/J/W1/J4 完成；W1 的实际 `region coalesce` 三次均记录 `largest free 20 MiB @ 0x8e200000`，与新预留区吻合。H 的 service-net 启动、virtio-net 8 次字节精确回环及宿主 echo helper 完成。此后 `net_test.rs:171` 把 8 字节写入 `Message.payload[32..40]`，而 payload 长度为 32，guest panic；首次 runner 外层 watchdog 超时，最终工件重试在确认相同 panic 后主动停止。该结果编码越界与镜像 HPA 无关，独立拆项后才能重试全场景及 VERIFY 的 B 收口。
+
+以上证明了原 ROM overlap 和服务入口覆盖已消除，不授予 H、B 数据面或完整 M1 验收。完整 guest 闭环的两个独立故障已经通知复审 agent 记录。

@@ -112,12 +112,12 @@ pub const PM_HPA: usize = 0x86C0_0000;
 /// 常量供 run.sh/p1.S 互指使用；内核不直接引用（PM 经请求参数传入）。
 #[allow(dead_code)]
 pub const P3_HPA: usize = 0x86E0_0000;
-/// service-mm 镜像 HPA（D2：QEMU loader 装入，well-known pid 2）。
-pub const MM_HPA: usize = 0x8520_0000;
+/// service-mm 镜像 GPA（A 恒等；B 映到独立 HPA，well-known pid 2）。
+pub const MM_IMAGE_GPA: usize = 0x8F60_0000;
 /// service-mm 用户虚拟区（统一链接 VA，D33）。
 pub const MM_VBASE: usize = 0x4000_0000;
-/// service-ipc-reg 镜像 HPA（D2：QEMU loader 装入，well-known pid 3）。
-pub const IP_HPA: usize = 0x8540_0000;
+/// service-ipc-reg 镜像 GPA（A 恒等；B 映到独立 HPA，well-known pid 3）。
+pub const IP_IMAGE_GPA: usize = 0x8F80_0000;
 /// service-ipc-reg 用户虚拟区（统一链接 VA，D33）。
 pub const IP_VBASE: usize = 0x4000_0000;
 /// service-assembler 镜像 HPA（F1 D36/D44：QEMU loader 装入 0x86600000，
@@ -150,9 +150,9 @@ pub const MM_POOL_REUSE_CS: usize = 0x8640_0000;
 #[allow(dead_code)]
 pub const MM_POOL_REUSE_P3: usize = 0x86E0_0000;
 
-/// 镜像可映射的最低 GPA：内核镜像+栈占用首个 2MiB 区块（0x85000000 起），
-/// 该区块不得以 U=1 暴露给进程（否则用户可读写内核镜像）。
-pub const IMG_HPA_MIN: usize = KERNEL_VBASE + MEGAPAGE;
+/// 内核 PT_LOAD/BSS/栈保留前三个 2MiB 块；它们不得以 U=1 暴露给进程。
+/// linker.ld 对 `_bss_end` 施加同一 0x85600000 上界。
+pub const IMG_HPA_MIN: usize = KERNEL_VBASE + 3 * MEGAPAGE;
 
 /// 中间表项数。
 const MID_ENTRIES: usize = 512;
@@ -167,20 +167,20 @@ const MID_ENTRIES: usize = 512;
 const _: () = {
     assert!(P1_HPA % MEGAPAGE == 0 && P2_HPA % MEGAPAGE == 0);
     assert!(PM_HPA % MEGAPAGE == 0 && P3_HPA % MEGAPAGE == 0);
-    assert!(MM_HPA % MEGAPAGE == 0 && IP_HPA % MEGAPAGE == 0);
+    assert!(MM_IMAGE_GPA % MEGAPAGE == 0 && IP_IMAGE_GPA % MEGAPAGE == 0);
     assert!(ASM_HPA % MEGAPAGE == 0);
     assert!(P1_HPA >= IMG_HPA_MIN && P1_HPA + MEGAPAGE <= KERNEL_VBASE + KERNEL_VSIZE);
     assert!(P2_HPA >= IMG_HPA_MIN && P2_HPA + MEGAPAGE <= KERNEL_VBASE + KERNEL_VSIZE);
     assert!(PM_HPA >= IMG_HPA_MIN && PM_HPA + MEGAPAGE <= KERNEL_VBASE + KERNEL_VSIZE);
     assert!(P3_HPA >= IMG_HPA_MIN && P3_HPA + MEGAPAGE <= KERNEL_VBASE + KERNEL_VSIZE);
-    assert!(MM_HPA >= IMG_HPA_MIN && MM_HPA + MEGAPAGE <= KERNEL_VBASE + KERNEL_VSIZE);
-    assert!(IP_HPA >= IMG_HPA_MIN && IP_HPA + MEGAPAGE <= KERNEL_VBASE + KERNEL_VSIZE);
+    assert!(MM_IMAGE_GPA % MEGAPAGE == 0 && IP_IMAGE_GPA == MM_IMAGE_GPA + MEGAPAGE);
+    assert!(MM_IMAGE_GPA >= KERNEL_VBASE + KERNEL_VSIZE && IP_IMAGE_GPA + MEGAPAGE <= 0x8FE0_0000);
     assert!(ASM_HPA >= IMG_HPA_MIN && ASM_HPA + MEGAPAGE <= KERNEL_VBASE + KERNEL_VSIZE);
     assert!(MM_POOL_START % MEGAPAGE == 0 && MM_POOL_END % MEGAPAGE == 0);
-    assert!(MM_POOL_START >= IMG_HPA_MIN && MM_POOL_END <= KERNEL_VBASE + KERNEL_VSIZE);
+    assert!(MM_POOL_START == IMG_HPA_MIN && MM_POOL_END <= KERNEL_VBASE + KERNEL_VSIZE);
     // 区块池首 6 块（0x85600000..0x86200000）与全部镜像区无重叠
     assert!(MM_POOL_END <= P1_HPA);
-    assert!(IP_HPA + MEGAPAGE <= MM_POOL_START);
+    assert!(MM_POOL_END <= MM_IMAGE_GPA);
     // F1 池扩展块几何：CS 镜像块与 P3 镜像块（死亡镜像复用，裁决 2026-08-14）
     assert!(
         MM_POOL_REUSE_CS % MEGAPAGE == 0
@@ -206,15 +206,15 @@ const _: () = {
     // 复用块不与常活镜像（ASM/P1/P2/PM/MM/IP）重叠
     assert!(MM_POOL_REUSE_CS != ASM_HPA && MM_POOL_REUSE_P3 != ASM_HPA);
     assert!(MM_POOL_REUSE_CS != P1_HPA && MM_POOL_REUSE_CS != P2_HPA && MM_POOL_REUSE_CS != PM_HPA);
-    assert!(MM_POOL_REUSE_CS != MM_HPA && MM_POOL_REUSE_CS != IP_HPA);
+    assert!(MM_POOL_REUSE_CS != MM_IMAGE_GPA && MM_POOL_REUSE_CS != IP_IMAGE_GPA);
     assert!(MM_POOL_REUSE_P3 != P1_HPA && MM_POOL_REUSE_P3 != P2_HPA && MM_POOL_REUSE_P3 != PM_HPA);
     // 全部镜像区两两互异
     assert!(P1_HPA != P2_HPA && P1_HPA != PM_HPA && P1_HPA != P3_HPA);
     assert!(P2_HPA != PM_HPA && P2_HPA != P3_HPA && PM_HPA != P3_HPA);
-    assert!(MM_HPA != IP_HPA && MM_HPA != P1_HPA && IP_HPA != P2_HPA);
+    assert!(MM_IMAGE_GPA != IP_IMAGE_GPA && MM_IMAGE_GPA != P1_HPA && IP_IMAGE_GPA != P2_HPA);
     assert!(
-        ASM_HPA != MM_HPA
-            && ASM_HPA != IP_HPA
+        ASM_HPA != MM_IMAGE_GPA
+            && ASM_HPA != IP_IMAGE_GPA
             && ASM_HPA != P1_HPA
             && ASM_HPA != P2_HPA
             && ASM_HPA != PM_HPA
@@ -354,13 +354,15 @@ fn va_valid(va: usize) -> bool {
     va % MEGAPAGE == 0 && va >= USER_VBASE && va < USER_VEND
 }
 
-/// 镜像/区块 GPA 校验：2MiB 对齐、在本 workspace 窗口内、且不低于
-/// IMG_HPA_MIN（首个 2MiB 属内核镜像，不得映射给进程）；**或落在共享包
-/// cache 区**（D46 Task I）。PT-5：参数是 GPA，不是 HPA。
+/// 镜像/区块 GPA 校验：2MiB 对齐，位于 kernel workspace 的可分配段、
+/// 共享包 cache，或两个固定 MM/IPC 镜像槽。前三个 kernel 2MiB 块不允许
+/// 映给进程。PT-5：参数是 GPA，不是 HPA。
 fn gpa_valid(gpa: usize) -> bool {
     gpa % MEGAPAGE == 0
         && ((gpa >= IMG_HPA_MIN && gpa + MEGAPAGE <= KERNEL_VBASE + KERNEL_VSIZE)
-            || (gpa >= CACHE_VBASE && gpa + MEGAPAGE <= CACHE_VBASE + CACHE_VSIZE))
+            || (gpa >= CACHE_VBASE && gpa + MEGAPAGE <= CACHE_VBASE + CACHE_VSIZE)
+            || gpa == MM_IMAGE_GPA
+            || gpa == IP_IMAGE_GPA)
 }
 
 /// perm 位校验：bit0=R、bit1=W、bit2=X，非 0 且 ≤7。
@@ -436,6 +438,10 @@ pub fn init() {
             idx += 1;
             addr += MEGAPAGE;
             left -= 1;
+        }
+        // Fixed service image GPAs live beyond the kernel's contiguous 32MiB window.
+        for gpa in [MM_IMAGE_GPA, IP_IMAGE_GPA] {
+            mid_kernel[(gpa >> 21) & 0x1FF] = (gpa >> 2) | PTE_KERNEL_LEAF;
         }
 
         // D46（Task I）：cache 区 0x89000000..0x8A000000 只读映射（U=1 R，
@@ -548,7 +554,7 @@ pub fn map_block(pid: usize, va: usize, gpa: usize, perm: usize) -> Error {
         putdec(pid);
         putstr(", GPA ");
         puthex(gpa);
-        putstr(" = InvalidArg (must be 2MiB-aligned, inside workspace window or package cache region)\n");
+        putstr(" = InvalidArg (must be 2MiB-aligned, inside image, workspace, or package cache region)\n");
         return Error::InvalidArg;
     }
     if !perm_valid(perm) {

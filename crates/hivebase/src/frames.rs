@@ -11,7 +11,7 @@ use crate::alloc::{REGION_ALLOC_BASE, REGION_ALLOC_END};
 use crate::console::{putdec, puthex, putstr};
 use crate::context::{
     B_CLONE_SIZE, B_CLONE_START, B_GUEST_SIZE, B_GUEST_START, KERNEL_GUEST_SIZE,
-    KERNEL_GUEST_START, SHARED_CACHE_START,
+    KERNEL_GUEST_START, SERVICE_IMAGE_GPA_START, SHARED_CACHE_START,
 };
 use crate::frame_ledger::{
     BootFrameLease, BootFrameLeasePurpose, FrameLedger, Interval, LedgerError, Reservation,
@@ -22,7 +22,7 @@ use crate::platform::{PlatformInventory, RangeKind};
 
 pub use crate::frame_ledger::FRAME_BYTES as FRAME;
 
-const LEGACY_RESERVATIONS: [Reservation; 5] = [
+const LEGACY_RESERVATIONS: [Reservation; 6] = [
     Reservation {
         range: Interval {
             start: 0x8000_0000,
@@ -48,6 +48,13 @@ const LEGACY_RESERVATIONS: [Reservation; 5] = [
         range: Interval {
             start: SHARED_CACHE_START,
             end: B_CLONE_START + B_CLONE_SIZE,
+        },
+        reason: RES_LEGACY_IMAGE,
+    },
+    Reservation {
+        range: Interval {
+            start: SERVICE_IMAGE_GPA_START,
+            end: REGION_ALLOC_END,
         },
         reason: RES_LEGACY_IMAGE,
     },

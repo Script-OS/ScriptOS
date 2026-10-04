@@ -112,9 +112,9 @@ pub extern "C" fn rust_main(_hartid: usize, _opaque: usize) -> ! {
     .expect("P1 must be created");
     proc::create_process(mmu::PM_HPA, mmu::MEGAPAGE, mmu::PM_VBASE)
         .expect("service-pm must be created");
-    proc::create_process(mmu::MM_HPA, mmu::MEGAPAGE, mmu::MM_VBASE)
+    proc::create_process(mmu::MM_IMAGE_GPA, mmu::MEGAPAGE, mmu::MM_VBASE)
         .expect("service-mm must be created");
-    proc::create_process(mmu::IP_HPA, mmu::MEGAPAGE, mmu::IP_VBASE)
+    proc::create_process(mmu::IP_IMAGE_GPA, mmu::MEGAPAGE, mmu::IP_VBASE)
         .expect("service-ipc-reg must be created");
     proc::create_process(
         mmu::P2_HPA,

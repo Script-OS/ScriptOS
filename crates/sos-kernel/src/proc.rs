@@ -2216,10 +2216,11 @@ fn create_process_with_abi(
     let in_cache_region = gpa % crate::mmu::MEGAPAGE == 0
         && gpa >= crate::mmu::CACHE_VBASE
         && gpa + crate::mmu::MEGAPAGE <= crate::mmu::CACHE_VBASE + crate::mmu::CACHE_VSIZE;
-    if !in_kernel_region && !in_cache_region {
+    let in_service_image = gpa == crate::mmu::MM_IMAGE_GPA || gpa == crate::mmu::IP_IMAGE_GPA;
+    if !in_kernel_region && !in_cache_region && !in_service_image {
         putstr("[sos-kernel] process_create: image guest physical address ");
         puthex(gpa);
-        putstr(" = InvalidArg (2MiB-aligned, inside workspace window or package cache region)\n");
+        putstr(" = InvalidArg (2MiB-aligned, inside image, workspace, or package cache region)\n");
         return Err(Error::InvalidArg);
     }
     if size == 0 || size > crate::mmu::MEGAPAGE {

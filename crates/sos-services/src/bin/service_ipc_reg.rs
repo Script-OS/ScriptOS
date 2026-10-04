@@ -1,7 +1,7 @@
 //! service-ipc-reg —— IPC 管理服务（Task D2，well-known pid 3，D34）。
 //!
 //! VU 用户态进程：独立 Sv39 根（E5）、VA 0x40000000 统一链接、镜像由 QEMU
-//! loader 装配期装入 HPA 0x85400000（run.sh），内核 boot 时经 process_create
+//! loader 装配期装入 GPA 0x8F800000（A 恒等 HPA；B 映到 0x8FC00000），内核 boot 时经 process_create
 //! 原语创建（slot 3）。
 //!
 //! 职责（D34，注册表在服务层——可见性语义的最小面）：

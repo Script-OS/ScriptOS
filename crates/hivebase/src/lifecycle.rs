@@ -23,12 +23,13 @@ use core::cell::UnsafeCell;
 use crate::alloc::{self, AllocError, REGION_ALLOC_BASE};
 use crate::console::{putdec, puthex, putstr};
 use crate::context::{
-    GuestContext, GuestState, GUEST_OFFSET, KERNEL_GUEST_START, MMIO_SIZE, MMIO_START,
-    RAMDISK_SIZE, RAMDISK_START, SHARED_CACHE_SIZE, SHARED_CACHE_START,
+    GuestContext, GuestState, B_SERVICE_IMAGE_HPA_START, GUEST_OFFSET, KERNEL_GUEST_START,
+    MMIO_SIZE, MMIO_START, RAMDISK_SIZE, RAMDISK_START, SERVICE_IMAGE_GPA_START,
+    SERVICE_IMAGE_PAIR_SIZE, SHARED_CACHE_SIZE, SHARED_CACHE_START,
 };
 use crate::mmu::{
     build_bclone_map, build_bramdisk_map, build_identity_map, build_mmio_map, build_offset_map,
-    build_ramdisk_map, build_shared_map,
+    build_ramdisk_map, build_shared_map, map_frame,
 };
 
 /// guest 表容量（句柄空间上限）。
@@ -152,6 +153,8 @@ pub fn create(
 /// 恒等 R|X 映射（追加到同一中间表，不零化——cache 与内核区同属 root 索引 2）。
 /// J4（D50）扩展：hgatp 追加 RAM disk 块设备区（0x8A000000..0x8C000000）
 /// 恒等 **RW** 映射（追加到同一中间表；无 X——数据面）。仅 A guest 映射本区。
+/// MM/IPC 镜像使用 0x8F600000/0x8F800000 两个固定 GPA/HPA 槽，
+/// 位于 kernel BSS 和动态 workspace 分配区之外。
 /// Task H（D16/R7）扩展：hgatp 追加 virtio MMIO 设备区
 /// （0x10000000..0x10200000）恒等 **RW** 映射（追加到独立 MMIO 中间表，root 索引 0；
 /// 无 X——MMIO 寄存器面）。仅 A guest 映射本区（设备归 guest A 的网络渠道服务）。
@@ -181,6 +184,15 @@ pub fn create_kernel_fixture(
     };
     unsafe {
         build_identity_map(root, mid, region_start, region_size);
+        // MM/IPC images live in two reserved frames beyond the kernel BSS.
+        for offset in (0..SERVICE_IMAGE_PAIR_SIZE).step_by(crate::frames::FRAME) {
+            map_frame(
+                root,
+                mid,
+                SERVICE_IMAGE_GPA_START + offset,
+                SERVICE_IMAGE_GPA_START + offset,
+            );
+        }
         // F2（D44）：共享包 cache 区恒等 R|X（只读，无写映射；追加不零化）
         build_shared_map(root, mid, SHARED_CACHE_START, SHARED_CACHE_SIZE);
         // J4（D50）：RAM disk 块设备区恒等 RW（无 X；追加不零化）
@@ -344,7 +356,8 @@ pub fn create_offset_fixture(
 /// - hgatp：偏移映射（GPA 0x85000000..0x87000000 → B 区）+ B-clone（cache
 ///   首块 → 0x8E000000，R|X——模式字节 'N' 落位）+ cache 余 7 块恒等 R|X
 ///   + **B-ramdisk**（GPA 0x8A000000..0x8C000000 → 0x8C000000，RW——B 的
-///   vfs/blk 数据面隔离）；
+///   vfs/blk 数据面隔离）+ MM/IPC 两个 GPA 0x8F600000/0x8F800000
+///   分别映到 B 独立 HPA 0x8FA00000/0x8FC00000；
 /// - 入口 = GPA 0x85000000（内核镜像 QEMU loader 平铺装入 B 区 0x87000000
 ///   起——objcopy 机制，见 run.sh）；**无 memcpy**（内核 + pm/mm/ip/store/
 ///   assembler 装配域镜像均由 loader 装入）。
@@ -376,6 +389,15 @@ pub fn create_workspace_b_fixture(name: &'static str) -> Result<usize, CreateErr
     unsafe {
         // 偏移映射：GPA 0x85000000..0x87000000 → HPA 0x87000000..0x89000000
         build_offset_map(root, mid, KERNEL_GUEST_START, region_start, region_size);
+        // B sees the same service GPAs but owns different physical image frames.
+        for offset in (0..SERVICE_IMAGE_PAIR_SIZE).step_by(crate::frames::FRAME) {
+            map_frame(
+                root,
+                mid,
+                SERVICE_IMAGE_GPA_START + offset,
+                B_SERVICE_IMAGE_HPA_START + offset,
+            );
+        }
         // W2（A1）：cache 首块 → B-clone（R|X）+ 余 7 块恒等 R|X（追加不零化）
         build_bclone_map(root, mid);
         build_shared_map(

@@ -2,18 +2,18 @@
 
 ## Why
 
-隔离 QEMU 试跑观察到 `sos-kernel` ELF 的可写 `PT_LOAD`/BSS 范围与 `run.sh` 为 `service-mm`、`service-ipc-reg` 指定的固定 HPA 相交。标准 QEMU loader 报 ROM region overlap 并退出；临时改为平铺 kernel 镜像后，kernel entry 清 BSS 又覆盖服务镜像，两个服务入口触发 illegal-instruction。主线源码的独立 release 构建现已确认相同的 ELF 范围；主线 `run.sh` 仍缺完整 boot 镜像，guest 现象只来自隔离实验，不能写成主线 guest 已复现。
+`sos-kernel` release ELF 的可写 `PT_LOAD`/BSS 延伸到 `0x855e5030`，覆盖原先的 MM `0x85200000` 和 IPC registry `0x85400000` 装载地址。QEMU ELF loader 拒绝重叠；即使用 flat image 绕过 loader 检查，kernel entry 清 BSS 仍会覆盖服务指令。
 
 ## What Changes
 
-拟建立 kernel image footprint 与静态装载 HPA 之间的单一、可验证的不相交契约。实现时需选择并协调 kernel 链接布局、BSS 初始化范围、guest 固定镜像 HPA 与 runner 装载参数；不得只通过绕开 QEMU overlap 检查掩盖运行时清零覆盖。
+将 A/B 的 MM 和 IPC registry 固定镜像迁到 allocator 尾端四个独立的 2 MiB HPA 槽；A/B 继续使用相同的两个 GPA，经各自 G-stage 映射到不同 HPA。同步更新 HiveBase 的保留记录、guest G-stage、kernel Sv39 和 process image 准入、runner loader 地址，并用真实 kernel ELF `PT_LOAD MemSiz`、BSS/stack 符号及服务 flat image 检查装载区间。linker 限定 kernel BSS 不越过前三个保留的 2 MiB 块。
 
-状态：**PROPOSED / 未修复**。具体源码事实和实验边界见 [证据](evidence.md)。
+状态：**已实施；retained guest 布局验证完成，完整 VERIFY 仍受独立 H 结果编码越界阻断**。范围和日志见 [证据](evidence.md)。
 
 ## Capabilities
 
-`skip_specs: true`；这是现有 boot image placement 与 guest 装载边界的缺陷修复，不增加新的运行时 capability、协议或服务。
+`skip_specs: true`；修复现有 boot image placement，不增加运行时 capability、协议或服务。
 
 ## Impact
 
-拟涉及 `crates/sos-kernel/linker.ld`、`crates/sos-kernel/src/entry.S`、kernel 固定镜像 HPA 常量及 `crates/boot/run.sh` 装载参数。具体触碰范围和地址选择须在实现设计中由实际构建产物确认。本项不包括网络渠道、DMA 状态或 H 场景顺序；这些仍由各自 change 持有。
+涉及 `crates/hivebase` 的固定镜像保留与 G-stage、`crates/sos-kernel` 的 VS 映射/准入与 linker、`crates/boot/run.sh` 装载参数，以及两个服务的地址说明。H 网络结果编码另行立项，不归本项修复。

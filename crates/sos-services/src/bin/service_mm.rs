@@ -1,7 +1,7 @@
 //! service-mm —— Memory Manager 服务（Task D2，well-known pid 2，D34）。
 //!
 //! VU 用户态进程：独立 Sv39 根（E5）、VA 0x40000000 统一链接、镜像由 QEMU
-//! loader 装配期装入 GPA 0x85200000（run.sh；恒等窗口下 = 旧 HPA 常量），
+//! loader 装配期装入 GPA 0x8F600000（A 恒等 HPA；B 映到 0x8FA00000），
 //! 内核 boot 时经 process_create 原语创建（slot 2）。
 //!
 //! 职责（D34，分配策略在服务层、页表操作在内核原语）：

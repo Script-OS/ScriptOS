@@ -34,7 +34,7 @@ use core::cell::UnsafeCell;
 use crate::context::{
     B_CLONE_SIZE, B_CLONE_START, B_GUEST_SIZE, B_GUEST_START, B_RAMDISK_SIZE, B_RAMDISK_START,
     KERNEL_GUEST_SIZE, KERNEL_GUEST_START, PT_SLAB_START, RAMDISK_SIZE, RAMDISK_START,
-    SHARED_CACHE_SIZE, SHARED_CACHE_START,
+    SERVICE_IMAGE_GPA_START, SHARED_CACHE_SIZE, SHARED_CACHE_START,
 };
 
 // ---------------------------------------------------------------------------
@@ -106,10 +106,10 @@ pub enum AllocError {
 /// - 记录 6：0x8E000000..0x8E200000（2MiB，in-use；**W2 A1** B-clone——
 ///   B 的 G 阶段 cache 首块改指本区（模式字节 'N' 落位）；任何 create 都
 ///   无法占用）
-/// - 记录 7：0x8E200000..0x8FE00000（30MiB，自由；剩余区——**W1 的 ws
-///   create first-fit 自 W1 时代的 0x8C000000 迁至本区起点 0x8E200000**
-///   （B-ramdisk/B-clone 前移所致；destroy→create 同区复用机制不变——
-///   判定锚点迁移见 run.sh））
+/// - 记录 7：0x8E200000..0x8F600000（20MiB，自由；W1 的 ws create
+///   first-fit 仍从 0x8E200000 开始）
+/// - 记录 8：0x8F600000..0x8FE00000（8MiB，in-use；A/B 各自的 MM/IPC
+///   固定镜像，不能分发给动态 workspace）
 pub fn init() {
     // SAFETY：单 hart 顺序执行（模块头注释），启动阶段无并发访问者。
     unsafe {
@@ -150,8 +150,13 @@ pub fn init() {
         };
         (&mut *REGIONS.0.get())[7] = RegionRecord {
             start: B_CLONE_START + B_CLONE_SIZE,
-            size: REGION_ALLOC_END - (B_CLONE_START + B_CLONE_SIZE),
+            size: SERVICE_IMAGE_GPA_START - (B_CLONE_START + B_CLONE_SIZE),
             in_use: false,
+        };
+        (&mut *REGIONS.0.get())[8] = RegionRecord {
+            start: SERVICE_IMAGE_GPA_START,
+            size: REGION_ALLOC_END - SERVICE_IMAGE_GPA_START,
+            in_use: true,
         };
     }
 }

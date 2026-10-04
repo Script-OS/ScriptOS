@@ -49,3 +49,6 @@ SECTIONS
         *(.comment)
     }
 }
+
+/* The first three 2MiB leaves are kernel-only; MM pool starts at 0x85600000. */
+ASSERT(_bss_end <= 0x85600000, "kernel image exceeds reserved kernel frames")
