@@ -61,6 +61,8 @@
 
 ## 2. 任务状态和证据等级
 
+**当前独立复审（2026-10-04，H结果载荷）**：[16项报告](reviews/20261004-net-result-payload.md)确认40-byte Message仅有32-byte payload，原app第七字段和PM offset32读取超界。`legacy-net-result-payload-integrity` P2/4unchecked；原RTT5/5与host/cross证据保持。20前采输入（4源不变、8foreign文档快照）/10摘录/7host观察（4错误现状、3局部模型）/2strict/peer历史QEMU日志，0本轮Cargo/RV64/new guest；已有HPA修复f571914b之后仍需该H结果修复和独立B读盘收口，普通C5/M1登录/shell/app-deps不由retained POC签署。
+
 **当前独立复审（2026-10-04，Native入口bridge）**：[20项报告](reviews/20261004-native-entry-bridge.md)确认宏生成safe bridge允许同模块Rust直接调用或取得safe函数指针，原unsafe raw parser所需映射/寿命前提未在调用类型表达。独立P2 `native-entry-bridge-rust-safety-boundary` 4unchecked，不混原raw trap项目。1份源编译前冻结、31份后采清单（28同HEAD）/13consumer声明、metadata RC0/预期RC1/RC0、2strict；0runtime/unit tests/Cargo/RV64/guest，不签署普通登录/shell/app-deps或整机出口。
 
 **当前独立复审（2026-10-04，装配器inactive消费者）**：[20项报告](reviews/20261004-assembler-inactive-consumers.md)确认移除清绑定后same-revision skip漏掉新图仍需的inactive消费者，独立P2、4unchecked；原37c7571b替换失效项目保持4/4完成。25冻结输入（24同HEAD、D40行不变的ADR工作区副本1）/19摘录/15、17、10原回归（共享10原tests）/6新观察/2strict；3个冷热差异及3控制，无Cargo/RV64/QEMU/ordinary launch，failed不重试仍保留。

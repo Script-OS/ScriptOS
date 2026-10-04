@@ -60,6 +60,7 @@ OpenSpec 工作流：`proposal.md`（why/what）→ `design.md`（how）→ `tas
 | [`network-tx-completion-custody/`](network-tx-completion-custody/proposal.md) | 网络 TX 超时后的完成关联与 DMA 保留 | PROPOSED；限定P2已审计，未改OS实现，NET-1仍M1后置。 |
 | [`network-virtqueue-publication-integrity/`](network-virtqueue-publication-integrity/proposal.md) | 网络 virtqueue 的发布、观察与通知顺序 | 已实施（4d202aa8）；host/RV64/fence收据见原change，本轮未重跑；非guest或NET-1验收。 |
 | [`legacy-net-dma-state-retention/`](legacy-net-dma-state-retention/proposal.md) | 旧网络服务初始化保留启动 DMA 地址 | 未提交工作树修正已独立复验：2项同源helper、configured RV64 bin通过；原guest task1.4待补，非NET-1/M1验收。 |
+| [`legacy-net-result-payload-integrity/`](legacy-net-result-payload-integrity/proposal.md) | 原H echo app结果编码和PM消费的32-byte边界 | PROPOSED；P2、4项未实施。原七字段需40B，app发送前panic、PM同范围越界；4现状观察+3局部模型及peer guest日志保全。 |
 | [`network-roundtrip-metric-correlation/`](network-roundtrip-metric-correlation/proposal.md) | 网络往返时延指标使用真实帧关联 | PROPOSED；限定P2已审计，未改OS实现，NET-1仍M1后置。 |
 | [`ramfs-live-inode-retention/`](ramfs-live-inode-retention/proposal.md) | RamFS unlink后live inode内容/身份保留与最后close回收 | PROPOSED；旧引用读写replacement已复现，未改OS实现；FAT adapter归C5 E2。 |
 | [`ramfs-file-offset-integrity/`](ramfs-file-offset-integrity/proposal.md) | RamFS FileOps u64偏移缩窄为u32的错误写入 | PROPOSED；4GiB覆盖及最大值append已复现，未改OS实现，不开formal VFS。 |
@@ -182,6 +183,8 @@ C4 审计修复子 change 已完成，保留现路径及证据引用；当前[�
 **独立复审（2026-10-04，装配器inactive消费者）**：[20项报告](poc-to-target-cutover/reviews/20261004-assembler-inactive-consumers.md)在37c7571b之后确认provider交接/返回无法恢复保留inactive消费者，独立P2、4项未实施。25冻结输入/3Rust source、19原摘录、15/17/10原回归与6新观察、2strict完成；3错误现状+3控制，未执行Cargo/RV64/QEMU/guest，普通app-deps仍独立验收。
 
 **独立复审（2026-10-04，Native入口bridge）**：[20项报告](poc-to-target-cutover/reviews/20261004-native-entry-bridge.md)确认原entry宏生成的safe Rust函数没有承接unsafe raw parser的StartupData义务，独立P2、4项未实施。1份编译前源/31份后采清单/13个consumer声明、3条metadata观察及2strict保全；中间RC1是预期拒绝，无runtime、Cargo/RV64或guest。普通登录、shell与app-deps继续原C5/M1验收。
+
+**独立复审（2026-10-04，H结果载荷）**：[16项报告](poc-to-target-cutover/reviews/20261004-net-result-payload.md)确认fc16f68b样本指标加入后，app写payload32..40与PM同范围读均超出Message实际32B载荷。独立P2、4项未实施；20输入/10原摘录、4现状panic+3紧凑模型、2strict。peer已有guest日志显示8帧byte-exact后net_test:171 panic；本轮0新guest/RV64/Cargo，不混已提交f571914b HPA修复、DMA或B读盘问题。
 
 ## 为什么 plan.md 是一个 umbrella change 而不是按 P0–P8 拆成九个
 

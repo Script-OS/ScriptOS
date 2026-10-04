@@ -1,0 +1,351 @@
+{
+  "capture_utc_start": "2026-10-04T14:31:28.261251+00:00",
+  "capture_utc_end": "2026-10-04T14:31:28.600997+00:00",
+  "head_start": "3fe5e170e42fb90ee97a2752559b334667844d81",
+  "head_end": "3fe5e170e42fb90ee97a2752559b334667844d81",
+  "head_stable": true,
+  "repository_inputs_expected": 20,
+  "repository_inputs_captured": 20,
+  "repository_inputs": [
+    {
+      "path": "crates/shared/src/lib.rs",
+      "bytes": 20880,
+      "sha256": "117bc0bc7053fe6120af07b7e54d579f033e3afded579d237938f3eb954bbe10",
+      "head_sha256": "117bc0bc7053fe6120af07b7e54d579f033e3afded579d237938f3eb954bbe10",
+      "equals_HEAD": true,
+      "tracked_in_HEAD": true,
+      "snapshot_path": "inputs/crates/shared/src/lib.rs",
+      "snapshot_bytes": 20880,
+      "snapshot_sha256": "117bc0bc7053fe6120af07b7e54d579f033e3afded579d237938f3eb954bbe10",
+      "unchanged_during_capture": true,
+      "sha_after": "117bc0bc7053fe6120af07b7e54d579f033e3afded579d237938f3eb954bbe10"
+    },
+    {
+      "path": "crates/sos-services/src/lib.rs",
+      "bytes": 103381,
+      "sha256": "4901c3dcd859c541b62ee1b7bc805753548c5274e62cfe5d6b86d878d0905cbd",
+      "head_sha256": "4901c3dcd859c541b62ee1b7bc805753548c5274e62cfe5d6b86d878d0905cbd",
+      "equals_HEAD": true,
+      "tracked_in_HEAD": true,
+      "snapshot_path": "inputs/crates/sos-services/src/lib.rs",
+      "snapshot_bytes": 103381,
+      "snapshot_sha256": "4901c3dcd859c541b62ee1b7bc805753548c5274e62cfe5d6b86d878d0905cbd",
+      "unchanged_during_capture": true,
+      "sha_after": "4901c3dcd859c541b62ee1b7bc805753548c5274e62cfe5d6b86d878d0905cbd"
+    },
+    {
+      "path": "crates/sos-services/src/bin/net_test.rs",
+      "bytes": 14839,
+      "sha256": "17e8f0fceb2a87344a47c6f14a6fa0c78c43837f5569f3c1fd2cf4c418083c72",
+      "head_sha256": "17e8f0fceb2a87344a47c6f14a6fa0c78c43837f5569f3c1fd2cf4c418083c72",
+      "equals_HEAD": true,
+      "tracked_in_HEAD": true,
+      "snapshot_path": "inputs/crates/sos-services/src/bin/net_test.rs",
+      "snapshot_bytes": 14839,
+      "snapshot_sha256": "17e8f0fceb2a87344a47c6f14a6fa0c78c43837f5569f3c1fd2cf4c418083c72",
+      "unchanged_during_capture": true,
+      "sha_after": "17e8f0fceb2a87344a47c6f14a6fa0c78c43837f5569f3c1fd2cf4c418083c72"
+    },
+    {
+      "path": "crates/sos-services/src/bin/service_pm.rs",
+      "bytes": 277398,
+      "sha256": "666e73040d62b760787f245b7bf5a69641d8f214f7e9438250c5ff9cfe264b12",
+      "head_sha256": "666e73040d62b760787f245b7bf5a69641d8f214f7e9438250c5ff9cfe264b12",
+      "equals_HEAD": true,
+      "tracked_in_HEAD": true,
+      "snapshot_path": "inputs/crates/sos-services/src/bin/service_pm.rs",
+      "snapshot_bytes": 277398,
+      "snapshot_sha256": "666e73040d62b760787f245b7bf5a69641d8f214f7e9438250c5ff9cfe264b12",
+      "unchanged_during_capture": true,
+      "sha_after": "666e73040d62b760787f245b7bf5a69641d8f214f7e9438250c5ff9cfe264b12"
+    },
+    {
+      "path": "openspec/changes/network-roundtrip-metric-correlation/proposal.md",
+      "bytes": 1407,
+      "sha256": "827a54cecc2bd490c9e8c8c4fceddf895a84a922ea06dfee058c30a6afb2c8c1",
+      "head_sha256": "827a54cecc2bd490c9e8c8c4fceddf895a84a922ea06dfee058c30a6afb2c8c1",
+      "equals_HEAD": true,
+      "tracked_in_HEAD": true,
+      "snapshot_path": "inputs/openspec/changes/network-roundtrip-metric-correlation/proposal.md",
+      "snapshot_bytes": 1407,
+      "snapshot_sha256": "827a54cecc2bd490c9e8c8c4fceddf895a84a922ea06dfee058c30a6afb2c8c1",
+      "unchanged_during_capture": true,
+      "sha_after": "827a54cecc2bd490c9e8c8c4fceddf895a84a922ea06dfee058c30a6afb2c8c1"
+    },
+    {
+      "path": "openspec/changes/network-roundtrip-metric-correlation/design.md",
+      "bytes": 1597,
+      "sha256": "1965b387f98b6436a02b2ba54bbd4fbe21f596c19492195435ad671482b84b2b",
+      "head_sha256": "1965b387f98b6436a02b2ba54bbd4fbe21f596c19492195435ad671482b84b2b",
+      "equals_HEAD": true,
+      "tracked_in_HEAD": true,
+      "snapshot_path": "inputs/openspec/changes/network-roundtrip-metric-correlation/design.md",
+      "snapshot_bytes": 1597,
+      "snapshot_sha256": "1965b387f98b6436a02b2ba54bbd4fbe21f596c19492195435ad671482b84b2b",
+      "unchanged_during_capture": true,
+      "sha_after": "1965b387f98b6436a02b2ba54bbd4fbe21f596c19492195435ad671482b84b2b"
+    },
+    {
+      "path": "openspec/changes/network-roundtrip-metric-correlation/tasks.md",
+      "bytes": 656,
+      "sha256": "b01b74939c919598dc72f48edc3117bb68e085126ce0ff29337f034d9d9bbde0",
+      "head_sha256": "b01b74939c919598dc72f48edc3117bb68e085126ce0ff29337f034d9d9bbde0",
+      "equals_HEAD": true,
+      "tracked_in_HEAD": true,
+      "snapshot_path": "inputs/openspec/changes/network-roundtrip-metric-correlation/tasks.md",
+      "snapshot_bytes": 656,
+      "snapshot_sha256": "b01b74939c919598dc72f48edc3117bb68e085126ce0ff29337f034d9d9bbde0",
+      "unchanged_during_capture": true,
+      "sha_after": "b01b74939c919598dc72f48edc3117bb68e085126ce0ff29337f034d9d9bbde0"
+    },
+    {
+      "path": "openspec/changes/network-roundtrip-metric-correlation/evidence.md",
+      "bytes": 1834,
+      "sha256": "076a7720a67592f7ffa3921a2ed5c8dcd2911e16e9a19c08ebe7d7d9ab8706c9",
+      "head_sha256": "076a7720a67592f7ffa3921a2ed5c8dcd2911e16e9a19c08ebe7d7d9ab8706c9",
+      "equals_HEAD": true,
+      "tracked_in_HEAD": true,
+      "snapshot_path": "inputs/openspec/changes/network-roundtrip-metric-correlation/evidence.md",
+      "snapshot_bytes": 1834,
+      "snapshot_sha256": "076a7720a67592f7ffa3921a2ed5c8dcd2911e16e9a19c08ebe7d7d9ab8706c9",
+      "unchanged_during_capture": true,
+      "sha_after": "076a7720a67592f7ffa3921a2ed5c8dcd2911e16e9a19c08ebe7d7d9ab8706c9"
+    },
+    {
+      "path": "openspec/changes/legacy-net-dma-state-retention/proposal.md",
+      "bytes": 1294,
+      "sha256": "16cb1ae6c4ee2253183025b3bdfdb11ae447d4e62ccce66b96c946b8608afbca",
+      "head_sha256": "934600920429e3d3d1cfce02755cbb6b00170995fed3177432a471dac8608abc",
+      "equals_HEAD": false,
+      "tracked_in_HEAD": true,
+      "snapshot_path": "inputs/openspec/changes/legacy-net-dma-state-retention/proposal.md",
+      "snapshot_bytes": 1294,
+      "snapshot_sha256": "16cb1ae6c4ee2253183025b3bdfdb11ae447d4e62ccce66b96c946b8608afbca",
+      "unchanged_during_capture": true,
+      "sha_after": "16cb1ae6c4ee2253183025b3bdfdb11ae447d4e62ccce66b96c946b8608afbca"
+    },
+    {
+      "path": "openspec/changes/legacy-net-dma-state-retention/design.md",
+      "bytes": 1633,
+      "sha256": "cef9a7ff2d027202e387d6d4a55673d07a767a867e6d842bcf66400c3b4bfe4f",
+      "head_sha256": "6d84fcf40a20613addb22500219e948418a766223895aa7ca92e0d8602ad162d",
+      "equals_HEAD": false,
+      "tracked_in_HEAD": true,
+      "snapshot_path": "inputs/openspec/changes/legacy-net-dma-state-retention/design.md",
+      "snapshot_bytes": 1633,
+      "snapshot_sha256": "cef9a7ff2d027202e387d6d4a55673d07a767a867e6d842bcf66400c3b4bfe4f",
+      "unchanged_during_capture": true,
+      "sha_after": "cef9a7ff2d027202e387d6d4a55673d07a767a867e6d842bcf66400c3b4bfe4f"
+    },
+    {
+      "path": "openspec/changes/legacy-net-dma-state-retention/tasks.md",
+      "bytes": 1283,
+      "sha256": "0d7a9bf395f79c49c0a8b1f0a5a1b49addedb2a49ffe5490bdaea1541fe40573",
+      "head_sha256": "bcbe15b870d05219775304fa1baa2301b443b78e811377153f37468fe5f25666",
+      "equals_HEAD": false,
+      "tracked_in_HEAD": true,
+      "snapshot_path": "inputs/openspec/changes/legacy-net-dma-state-retention/tasks.md",
+      "snapshot_bytes": 1283,
+      "snapshot_sha256": "0d7a9bf395f79c49c0a8b1f0a5a1b49addedb2a49ffe5490bdaea1541fe40573",
+      "unchanged_during_capture": true,
+      "sha_after": "0d7a9bf395f79c49c0a8b1f0a5a1b49addedb2a49ffe5490bdaea1541fe40573"
+    },
+    {
+      "path": "openspec/changes/legacy-net-dma-state-retention/evidence.md",
+      "bytes": 5046,
+      "sha256": "357f31b8466a7827bffaa0add61b1d329f04954090289202a5d1004b7ee131c1",
+      "head_sha256": null,
+      "equals_HEAD": false,
+      "tracked_in_HEAD": false,
+      "snapshot_path": "inputs/openspec/changes/legacy-net-dma-state-retention/evidence.md",
+      "snapshot_bytes": 5046,
+      "snapshot_sha256": "357f31b8466a7827bffaa0add61b1d329f04954090289202a5d1004b7ee131c1",
+      "unchanged_during_capture": true,
+      "sha_after": "357f31b8466a7827bffaa0add61b1d329f04954090289202a5d1004b7ee131c1"
+    },
+    {
+      "path": "openspec/changes/legacy-boot-image-hpa-overlap/proposal.md",
+      "bytes": 1365,
+      "sha256": "2daf02260b9b6b64aa00af9c0d6422374fdd34ed7536ddc7188478180c7668a7",
+      "head_sha256": "0a7ae37bf15590ca25992fc3b53c4ebd38d74659bf7836810fa01f6c10402459",
+      "equals_HEAD": false,
+      "tracked_in_HEAD": true,
+      "snapshot_path": "inputs/openspec/changes/legacy-boot-image-hpa-overlap/proposal.md",
+      "snapshot_bytes": 1365,
+      "snapshot_sha256": "2daf02260b9b6b64aa00af9c0d6422374fdd34ed7536ddc7188478180c7668a7",
+      "unchanged_during_capture": true,
+      "sha_after": "2daf02260b9b6b64aa00af9c0d6422374fdd34ed7536ddc7188478180c7668a7"
+    },
+    {
+      "path": "openspec/changes/legacy-boot-image-hpa-overlap/design.md",
+      "bytes": 2456,
+      "sha256": "79f949eea93b4d427fed798ade4735a51682c2755b5f816018c4a6f3e9ab5dc4",
+      "head_sha256": "ca1dea6c283d3a488162839dea2add8937612f78c48a305049f735f84838a52f",
+      "equals_HEAD": false,
+      "tracked_in_HEAD": true,
+      "snapshot_path": "inputs/openspec/changes/legacy-boot-image-hpa-overlap/design.md",
+      "snapshot_bytes": 2456,
+      "snapshot_sha256": "79f949eea93b4d427fed798ade4735a51682c2755b5f816018c4a6f3e9ab5dc4",
+      "unchanged_during_capture": true,
+      "sha_after": "79f949eea93b4d427fed798ade4735a51682c2755b5f816018c4a6f3e9ab5dc4"
+    },
+    {
+      "path": "openspec/changes/legacy-boot-image-hpa-overlap/tasks.md",
+      "bytes": 1075,
+      "sha256": "c529457047d5d4d4cb404b7eecf423ab381983144fb90c1f122fd992c6c9f7f3",
+      "head_sha256": "b751de399f0e44bc8d08ee0ce932aaf8e340e324cccca0e36dd60ae75975e29d",
+      "equals_HEAD": false,
+      "tracked_in_HEAD": true,
+      "snapshot_path": "inputs/openspec/changes/legacy-boot-image-hpa-overlap/tasks.md",
+      "snapshot_bytes": 1075,
+      "snapshot_sha256": "c529457047d5d4d4cb404b7eecf423ab381983144fb90c1f122fd992c6c9f7f3",
+      "unchanged_during_capture": true,
+      "sha_after": "c529457047d5d4d4cb404b7eecf423ab381983144fb90c1f122fd992c6c9f7f3"
+    },
+    {
+      "path": "openspec/changes/legacy-boot-image-hpa-overlap/evidence.md",
+      "bytes": 3908,
+      "sha256": "c516ec851bb43f969f879552877705aecb2180e04e3f1364cb6f682b13b9bca2",
+      "head_sha256": "8cb05cebd5a0137c17de7e9fb43ad74be59f691076a0265b908a388f295ba4bf",
+      "equals_HEAD": false,
+      "tracked_in_HEAD": true,
+      "snapshot_path": "inputs/openspec/changes/legacy-boot-image-hpa-overlap/evidence.md",
+      "snapshot_bytes": 3908,
+      "snapshot_sha256": "c516ec851bb43f969f879552877705aecb2180e04e3f1364cb6f682b13b9bca2",
+      "unchanged_during_capture": true,
+      "sha_after": "c516ec851bb43f969f879552877705aecb2180e04e3f1364cb6f682b13b9bca2"
+    },
+    {
+      "path": "openspec/changes/poc-to-target-cutover/reviews/20261003-network-channel.md",
+      "bytes": 11771,
+      "sha256": "978902a5fdc821bdd6a0957143e569752d268db75aef35fef0cd6647f93ab90a",
+      "head_sha256": "978902a5fdc821bdd6a0957143e569752d268db75aef35fef0cd6647f93ab90a",
+      "equals_HEAD": true,
+      "tracked_in_HEAD": true,
+      "snapshot_path": "inputs/openspec/changes/poc-to-target-cutover/reviews/20261003-network-channel.md",
+      "snapshot_bytes": 11771,
+      "snapshot_sha256": "978902a5fdc821bdd6a0957143e569752d268db75aef35fef0cd6647f93ab90a",
+      "unchanged_during_capture": true,
+      "sha_after": "978902a5fdc821bdd6a0957143e569752d268db75aef35fef0cd6647f93ab90a"
+    },
+    {
+      "path": "openspec/config.yaml",
+      "bytes": 1752,
+      "sha256": "91002cd104247c208c046152a28c40560f0ffdee2574f7690e129c70560cb39d",
+      "head_sha256": "91002cd104247c208c046152a28c40560f0ffdee2574f7690e129c70560cb39d",
+      "equals_HEAD": true,
+      "tracked_in_HEAD": true,
+      "snapshot_path": "inputs/openspec/config.yaml",
+      "snapshot_bytes": 1752,
+      "snapshot_sha256": "91002cd104247c208c046152a28c40560f0ffdee2574f7690e129c70560cb39d",
+      "unchanged_during_capture": true,
+      "sha_after": "91002cd104247c208c046152a28c40560f0ffdee2574f7690e129c70560cb39d"
+    },
+    {
+      "path": "openspec/specs/README.md",
+      "bytes": 980,
+      "sha256": "4485772b489c2684fa01998884b88c391734bc659816c4f5ed4d7593f5bbf193",
+      "head_sha256": "4485772b489c2684fa01998884b88c391734bc659816c4f5ed4d7593f5bbf193",
+      "equals_HEAD": true,
+      "tracked_in_HEAD": true,
+      "snapshot_path": "inputs/openspec/specs/README.md",
+      "snapshot_bytes": 980,
+      "snapshot_sha256": "4485772b489c2684fa01998884b88c391734bc659816c4f5ed4d7593f5bbf193",
+      "unchanged_during_capture": true,
+      "sha_after": "4485772b489c2684fa01998884b88c391734bc659816c4f5ed4d7593f5bbf193"
+    },
+    {
+      "path": "openspec/dev/implementation-guidelines.md",
+      "bytes": 13505,
+      "sha256": "b157404214ff4bf27bbcbe39030b97d6ba154ce90413a702504e95afd67955b9",
+      "head_sha256": "b157404214ff4bf27bbcbe39030b97d6ba154ce90413a702504e95afd67955b9",
+      "equals_HEAD": true,
+      "tracked_in_HEAD": true,
+      "snapshot_path": "inputs/openspec/dev/implementation-guidelines.md",
+      "snapshot_bytes": 13505,
+      "snapshot_sha256": "b157404214ff4bf27bbcbe39030b97d6ba154ce90413a702504e95afd67955b9",
+      "unchanged_during_capture": true,
+      "sha_after": "b157404214ff4bf27bbcbe39030b97d6ba154ce90413a702504e95afd67955b9"
+    }
+  ],
+  "external_log": {
+    "original_path": "/tmp/scriptos-boot-layout-verify-observed.log",
+    "snapshot_path": "inputs/external/tmp/scriptos-boot-layout-verify-observed.log",
+    "bytes": 687728,
+    "sha256": "ff4c670bae09730fa84af8e50ae760a819c74198ef294e8035c9789912110e4d",
+    "sha_after": "ff4c670bae09730fa84af8e50ae760a819c74198ef294e8035c9789912110e4d",
+    "unchanged_during_capture": true,
+    "captured_utc_start": "2026-10-04T14:31:28.261251+00:00",
+    "captured_utc_end": "2026-10-04T14:31:28.600997+00:00",
+    "line_count": 7523,
+    "excerpt_lines_7303_7308": [
+      {
+        "line": 7303,
+        "text": "1111111111111111[sos-kernel] timer tick 1834: switch to P2"
+      },
+      {
+        "line": 7304,
+        "text": "22222222222222222222222222222222222222222222[sos-kernel] timer tick 1835: switch to P3"
+      },
+      {
+        "line": 7305,
+        "text": "[sos-services] net-test: round complete - 8 frames x 1024B byte-exact, rx_bytes 8192, throughput_bps 40922, echo_samples 8, avg_send_call_to_echo_ticks 9616503"
+      },
+      {
+        "line": 7306,
+        "text": "[sos-services] net-test PANIC: crates/sos-services/src/bin/net_test.rs:171 — spin (visible via watchdog)"
+      },
+      {
+        "line": 7307,
+        "text": "[sos-kernel] timer tick 1836: switch to P1"
+      },
+      {
+        "line": 7308,
+        "text": "111111111111111111111111111111111111111111111111[sos-kernel] timer tick 1837: switch to P2"
+      }
+    ],
+    "provenance": "Existing peer-produced log copied as evidence; this task did not run QEMU. No outer exit code inferred from EOF/no SRST.",
+    "sha_after_recheck": "ff4c670bae09730fa84af8e50ae760a819c74198ef294e8035c9789912110e4d",
+    "bytes_after_recheck": 687728,
+    "line_numbering": "LF-delimited physical line numbers (not Python str.splitlines, which treats bare CR as line breaks).",
+    "round_complete_line_7305": "[sos-services] net-test: round complete - 8 frames x 1024B byte-exact, rx_bytes 8192, throughput_bps 40922, echo_samples 8, avg_send_call_to_echo_ticks 9616503",
+    "panic_line_7306": "[sos-services] net-test PANIC: crates/sos-services/src/bin/net_test.rs:171 — spin (visible via watchdog)"
+  },
+  "isolated_copy_comparison": {
+    "root": "/tmp/scriptos-boot-layout-run-20261004",
+    "meaning": "SHA equality only establishes the currently present isolated copy, not build-time provenance.",
+    "files": [
+      {
+        "repo_path": "crates/shared/src/lib.rs",
+        "isolated_path": null,
+        "sha_equal_current": null,
+        "note": "requested source absent from isolated copy; no hash comparison possible"
+      },
+      {
+        "repo_path": "crates/sos-services/src/lib.rs",
+        "isolated_path": null,
+        "sha_equal_current": null,
+        "note": "requested source absent from isolated copy; no hash comparison possible"
+      },
+      {
+        "repo_path": "crates/sos-services/src/bin/net_test.rs",
+        "isolated_path": null,
+        "sha_equal_current": null,
+        "note": "requested source absent from isolated copy; no hash comparison possible"
+      },
+      {
+        "repo_path": "crates/sos-services/src/bin/service_pm.rs",
+        "isolated_path": null,
+        "sha_equal_current": null,
+        "note": "requested source absent from isolated copy; no hash comparison possible"
+      }
+    ],
+    "root_contents_note": "No requested source path exists in the isolated directory: it contains crates/boot/fat-test and crates/boot/target outputs; recursive physical search for net_test.rs, service_pm.rs, crates/shared/src/lib.rs, or crates/sos-services/src/lib.rs returned no matches."
+  },
+  "limitations": [
+    "Dirty contract/document files are snapshots of current working bytes and are not treated as committed implementation.",
+    "No tests, build, or QEMU were run by this task.",
+    "The existing peer log is not this task’s execution; missing terminal SRST does not establish the outer process exit code."
+  ],
+  "capture_footnote": "Log uses carriage returns inside progress output; line excerpts use LF-delimited physical numbering. No QEMU executed by this task; no outer process exit inferred."
+}
