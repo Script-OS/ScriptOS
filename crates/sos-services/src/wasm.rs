@@ -241,8 +241,9 @@ fn rd_i32(buf: &[u8], pos: &mut usize) -> Result<i32, Error> {
             return Err(Error::Malformed);
         }
     }
-    if shift < 32 && (b & 0x40) != 0 {
-        v |= !0u32 << shift;
+    let decoded_bits = shift + 7;
+    if decoded_bits < 32 && (b & 0x40) != 0 {
+        v |= !0u32 << decoded_bits;
     }
     Ok(v as i32)
 }
@@ -262,8 +263,9 @@ fn rd_i64(buf: &[u8], pos: &mut usize) -> Result<i64, Error> {
             return Err(Error::Malformed);
         }
     }
-    if shift < 64 && (b & 0x40) != 0 {
-        v |= !0u64 << shift;
+    let decoded_bits = shift + 7;
+    if decoded_bits < 64 && (b & 0x40) != 0 {
+        v |= !0u64 << decoded_bits;
     }
     Ok(v as i64)
 }
@@ -1287,7 +1289,7 @@ where
 mod tests {
     use super::*;
     extern crate std;
-    use std::vec::Vec;
+    use std::{vec, vec::Vec};
 
     /// 测试模块字节（与 crates/boot/run.sh 的 printf 生成**逐字节互指**，
     /// 与 sos_services::exec_protocol::{MODULE_LEN, EXPECTED_INSTRUCTIONS}
@@ -1403,6 +1405,35 @@ mod tests {
         }
     }
 
+    fn signed_constant_module(width: u8, value: i64) -> Vec<u8> {
+        let (value_type, const_op) = match width {
+            32 => (0x7f, 0x41),
+            64 => (0x7e, 0x42),
+            _ => panic!("unsupported test width"),
+        };
+        let mut module = b"\0asm\x01\0\0\0".to_vec();
+        push_section(&mut module, 1, &[2, 0x60, 1, value_type, 0, 0x60, 0, 0]);
+        push_section(
+            &mut module,
+            2,
+            &[
+                1, 3, b'e', b'n', b'v', 7, b'c', b'a', b'p', b't', b'u', b'r', b'e', 0, 0,
+            ],
+        );
+        push_section(&mut module, 3, &[1, 1]);
+        push_section(&mut module, 7, &[1, 3, b'r', b'u', b'n', 0, 1]);
+
+        let mut body = vec![0, const_op]; // no locals; signed const
+        push_i64_leb(&mut body, value);
+        body.extend_from_slice(&[0x10, 0, 0x0b]); // call capture; end
+        let mut code = Vec::new();
+        push_u32_leb(&mut code, 1);
+        push_u32_leb(&mut code, body.len() as u32);
+        code.extend_from_slice(&body);
+        push_section(&mut module, 10, &code);
+        module
+    }
+
     /// A valid MVP module computes one signed integer operation and passes the
     /// result to an imported capture function, so assertions observe execution.
     fn signed_arithmetic_module(width: u8, lhs: i64, rhs: i64, opcode: u8) -> Vec<u8> {
@@ -1455,6 +1486,34 @@ mod tests {
             None
         });
         (result, captured)
+    }
+
+    #[test]
+    fn signed_leb_negative_constants_decode_through_valid_modules() {
+        for (width, values) in [
+            (32, vec![-7, -65, -129, -8192, i32::MIN as i64]),
+            (64, vec![-7, -65, -129, -8192, -(1i64 << 55), i64::MIN]),
+        ] {
+            for value in values {
+                let bytes = signed_constant_module(width, value);
+                let module = parse(&bytes).expect("valid signed-constant module parses");
+                let mut vs = [0u64; 16];
+                let mut mem = [];
+                let mut captured = None;
+                let result = run(&module, &bytes, &mut vs, &mut mem, |idx, args| {
+                    assert_eq!(idx, 0);
+                    captured = Some(args[0]);
+                    None
+                });
+                assert!(result.is_ok());
+                let expected = if width == 32 {
+                    sext32(value as i32 as u32)
+                } else {
+                    value as u64
+                };
+                assert_eq!(captured, Some(expected), "width={width}, value={value}");
+            }
+        }
     }
 
     #[test]
