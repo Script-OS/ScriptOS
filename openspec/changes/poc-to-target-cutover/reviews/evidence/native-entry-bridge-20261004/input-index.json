@@ -1,0 +1,252 @@
+{
+  "compiler_frozen_source": {
+    "path": "crates/runtime-native/src/lib.rs",
+    "bytes": 6712,
+    "sha256": "0e18b2876baf79fe671daef963e26e460613e04f08dfa2e56a3f068d423273ee",
+    "frozen_before_metadata": true
+  },
+  "post_compile_inventory_head": "0614c2d5b2966cc1905e43ee770626659d18937c",
+  "post_compile_inventory": {
+    "crates/runtime-native/src/bin/contract-probe.rs": {
+      "bytes": 816,
+      "sha256": "cab79203d2dfc6e1824043d4a333c59c97fc2d6d75984826a63f95725fdeb16a",
+      "equal_head": true,
+      "head_sha256": "cab79203d2dfc6e1824043d4a333c59c97fc2d6d75984826a63f95725fdeb16a"
+    },
+    "crates/runtime-native/examples/native-content-consumer.rs": {
+      "bytes": 1605,
+      "sha256": "1ef50c03ecf8a5c888068bfd8cfcb203460d88d598a82cf516109c8b2c19d0ed",
+      "equal_head": true,
+      "head_sha256": "1ef50c03ecf8a5c888068bfd8cfcb203460d88d598a82cf516109c8b2c19d0ed"
+    },
+    "crates/system-services/src/bin/rng-driver.rs": {
+      "bytes": 39558,
+      "sha256": "642e4d3827f6a26d831bd0c469690dcab8b3a8d7eec2b5581a855da4b2a8715a",
+      "equal_head": true,
+      "head_sha256": "642e4d3827f6a26d831bd0c469690dcab8b3a8d7eec2b5581a855da4b2a8715a"
+    },
+    "crates/system-services/src/bin/audit.rs": {
+      "bytes": 5214,
+      "sha256": "60dd42cf3f3b61d872564754a7e9e102db21ccb17fbcd65c4f9da69a0abc2d90",
+      "equal_head": true,
+      "head_sha256": "60dd42cf3f3b61d872564754a7e9e102db21ccb17fbcd65c4f9da69a0abc2d90"
+    },
+    "crates/system-services/src/bin/credential.rs": {
+      "bytes": 7980,
+      "sha256": "cdcc3de7decaa32d70a55808c54e4b6175cb53997a68695af28a96f61c3398c2",
+      "equal_head": true,
+      "head_sha256": "cdcc3de7decaa32d70a55808c54e4b6175cb53997a68695af28a96f61c3398c2"
+    },
+    "crates/system-services/src/bin/memory-manager.rs": {
+      "bytes": 55152,
+      "sha256": "ee0dba40c1e8871680af214e05ac2526d273e7460df6030ec331b2ce1928a76c",
+      "equal_head": true,
+      "head_sha256": "ee0dba40c1e8871680af214e05ac2526d273e7460df6030ec331b2ce1928a76c"
+    },
+    "crates/system-services/src/bin/process-manager.rs": {
+      "bytes": 26159,
+      "sha256": "80088b2068c887841dc31964f007c9956b5e46dfb0bd2d04ad2b126e0773a866",
+      "equal_head": true,
+      "head_sha256": "80088b2068c887841dc31964f007c9956b5e46dfb0bd2d04ad2b126e0773a866"
+    },
+    "crates/system-services/src/bin/identity.rs": {
+      "bytes": 7693,
+      "sha256": "ba84cef28d5bcaffc05483f2d3bdda8dd9d954d59bd9771e8c6bf2289ad38d4c",
+      "equal_head": true,
+      "head_sha256": "ba84cef28d5bcaffc05483f2d3bdda8dd9d954d59bd9771e8c6bf2289ad38d4c"
+    },
+    "crates/system-services/src/bin/assembler.rs": {
+      "bytes": 12712,
+      "sha256": "8932298448b861677453933b9ba027a2d9c125d8a230b85a8c55349c77a7ff9d",
+      "equal_head": true,
+      "head_sha256": "8932298448b861677453933b9ba027a2d9c125d8a230b85a8c55349c77a7ff9d"
+    },
+    "crates/system-services/src/bin/package.rs": {
+      "bytes": 17986,
+      "sha256": "c53b92391f689d20180073dd197d916f664b6512854644ff4e780151c882c96b",
+      "equal_head": true,
+      "head_sha256": "c53b92391f689d20180073dd197d916f664b6512854644ff4e780151c882c96b"
+    },
+    "crates/system-services/src/bin/block-driver.rs": {
+      "bytes": 49911,
+      "sha256": "eeddad2ca55bcdd308b03222f5ea51a5c128ced6fff011ed7f7e38af76104f73",
+      "equal_head": true,
+      "head_sha256": "eeddad2ca55bcdd308b03222f5ea51a5c128ced6fff011ed7f7e38af76104f73"
+    },
+    "crates/system-services/src/bin/entropy.rs": {
+      "bytes": 75137,
+      "sha256": "91ec7a5bb30f20c84919a635f80442c85ac78993d63efcf776532b76a3b52c9f",
+      "equal_head": true,
+      "head_sha256": "91ec7a5bb30f20c84919a635f80442c85ac78993d63efcf776532b76a3b52c9f"
+    },
+    "crates/system-services/src/bin/raw-store.rs": {
+      "bytes": 196129,
+      "sha256": "24bc9fbcd0d9dd651e239c0c481b87baa92e88ecd75d89bc22c7c73833f5c092",
+      "equal_head": true,
+      "head_sha256": "24bc9fbcd0d9dd651e239c0c481b87baa92e88ecd75d89bc22c7c73833f5c092"
+    },
+    "crates/shared/src/startup_abi.rs": {
+      "bytes": 29006,
+      "sha256": "5d94ee4f6b2d3adfd141df9bc2c295510f7bc4f9bdddcdefe7f6061e6f9f724f",
+      "equal_head": true,
+      "head_sha256": "5d94ee4f6b2d3adfd141df9bc2c295510f7bc4f9bdddcdefe7f6061e6f9f724f"
+    },
+    "crates/runtime-native/Cargo.toml": {
+      "bytes": 622,
+      "sha256": "eb19a103213d17f882a4ff02f5ea1ae9fda5a87ecf9862e6f602f6460b98b655",
+      "equal_head": true,
+      "head_sha256": "eb19a103213d17f882a4ff02f5ea1ae9fda5a87ecf9862e6f602f6460b98b655"
+    },
+    "crates/system-services/Cargo.toml": {
+      "bytes": 1879,
+      "sha256": "ba8acfa3c769aea8c266533d67d5828b5a944fd54d9dd25bf8d539448b75d807",
+      "equal_head": true,
+      "head_sha256": "ba8acfa3c769aea8c266533d67d5828b5a944fd54d9dd25bf8d539448b75d807"
+    },
+    "docs/interfaces/kernel-abi/native-abi-v10.0.md": {
+      "bytes": 6319,
+      "sha256": "2e7503e2649a07f8ac6caf3b29f4c2a5ef3ff89e04783b6cdcc9eee9329e03ae",
+      "equal_head": true,
+      "head_sha256": "2e7503e2649a07f8ac6caf3b29f4c2a5ef3ff89e04783b6cdcc9eee9329e03ae"
+    },
+    "docs/interfaces/kernel-abi/native-abi-v9.1.md": {
+      "bytes": 130804,
+      "sha256": "1cd0456883246443b4888e71b23cb8568bec5327ced45a938dd49e8dfa5d4a9e",
+      "equal_head": true,
+      "head_sha256": "1cd0456883246443b4888e71b23cb8568bec5327ced45a938dd49e8dfa5d4a9e"
+    },
+    "docs/architecture/execution/startup-and-exit.md": {
+      "bytes": 258652,
+      "sha256": "8e8aa0f5f1054b08a8c1c603f1ef5fd5b107e8c3d4b6a609e68650f139a1ea10",
+      "equal_head": true,
+      "head_sha256": "8e8aa0f5f1054b08a8c1c603f1ef5fd5b107e8c3d4b6a609e68650f139a1ea10"
+    },
+    "docs/decisions/index.md": {
+      "bytes": 22663,
+      "sha256": "091452ae04b80a8cf2e798d7b9780dc588eab475bb703d308cfb3e48ebd6d22c",
+      "equal_head": false,
+      "head_sha256": "4d15d3d27b9c12c261ee195d5ff0320433acee08a66b6d9670961ec6e0f23ef9"
+    },
+    "openspec/changes/poc-to-target-cutover/reviews/20261003-native-client.md": {
+      "bytes": 13050,
+      "sha256": "1562fedce2c81b9f59e85e30db625ff13586f50a39f96ae23a2265c9fb8332d0",
+      "equal_head": true,
+      "head_sha256": "1562fedce2c81b9f59e85e30db625ff13586f50a39f96ae23a2265c9fb8332d0"
+    },
+    "openspec/changes/poc-to-target-cutover/reviews/20261004-command-frontend.md": {
+      "bytes": 11727,
+      "sha256": "59d0c02a08ad653e391f4054d696488ed31d75fe9b68b7ba91fe5c8a0d7fb8d1",
+      "equal_head": true,
+      "head_sha256": "59d0c02a08ad653e391f4054d696488ed31d75fe9b68b7ba91fe5c8a0d7fb8d1"
+    },
+    "openspec/changes/native-trap-rust-safety-boundary/proposal.md": {
+      "bytes": 2920,
+      "sha256": "f7ed0fb1a92f70561b041bf770ee23dee517b9659b0bbe98be1f690afca6bde9",
+      "equal_head": true,
+      "head_sha256": "f7ed0fb1a92f70561b041bf770ee23dee517b9659b0bbe98be1f690afca6bde9"
+    },
+    "openspec/changes/native-trap-rust-safety-boundary/design.md": {
+      "bytes": 3421,
+      "sha256": "fdd55db8f8dec577c21c1effc313d166658c7dd2b0f251b22c1438c5b292d432",
+      "equal_head": true,
+      "head_sha256": "fdd55db8f8dec577c21c1effc313d166658c7dd2b0f251b22c1438c5b292d432"
+    },
+    "openspec/changes/native-trap-rust-safety-boundary/tasks.md": {
+      "bytes": 771,
+      "sha256": "4d9aeb7ca0b34cebe86e018608a1c9b321c0841e29858848f31336a2f748a17d",
+      "equal_head": true,
+      "head_sha256": "4d9aeb7ca0b34cebe86e018608a1c9b321c0841e29858848f31336a2f748a17d"
+    },
+    "openspec/changes/startup-current-evidence-reconciliation/tasks.md": {
+      "bytes": 519,
+      "sha256": "21df6cbbe7ce06361dca4e17801f525b10a178f1758ea7b554a584af3883de8e",
+      "equal_head": true,
+      "head_sha256": "21df6cbbe7ce06361dca4e17801f525b10a178f1758ea7b554a584af3883de8e"
+    },
+    "openspec/changes/c5-native-application-launch/tasks.md": {
+      "bytes": 765,
+      "sha256": "f3f428003a2e5b4f67a7d8590ec8b9156f0cb3ab5b190911b7a8fab3160a15ad",
+      "equal_head": false,
+      "head_sha256": null
+    },
+    "openspec/changes/c5-native-application-launch/implementation-plan.md": {
+      "bytes": 7142,
+      "sha256": "a6ae30c936a406b3f47c2c46c9d40ff01ead62895e1fbabb305938d9447b3c31",
+      "equal_head": false,
+      "head_sha256": null
+    },
+    "openspec/dev/implementation-guidelines.md": {
+      "bytes": 13505,
+      "sha256": "b157404214ff4bf27bbcbe39030b97d6ba154ce90413a702504e95afd67955b9",
+      "equal_head": true,
+      "head_sha256": "b157404214ff4bf27bbcbe39030b97d6ba154ce90413a702504e95afd67955b9"
+    },
+    "openspec/config.yaml": {
+      "bytes": 1752,
+      "sha256": "91002cd104247c208c046152a28c40560f0ffdee2574f7690e129c70560cb39d",
+      "equal_head": true,
+      "head_sha256": "91002cd104247c208c046152a28c40560f0ffdee2574f7690e129c70560cb39d"
+    },
+    "openspec/specs/README.md": {
+      "bytes": 980,
+      "sha256": "4485772b489c2684fa01998884b88c391734bc659816c4f5ed4d7593f5bbf193",
+      "equal_head": true,
+      "head_sha256": "4485772b489c2684fa01998884b88c391734bc659816c4f5ed4d7593f5bbf193"
+    }
+  },
+  "macro_consumers": [
+    {
+      "path": "crates/runtime-native/src/bin/contract-probe.rs",
+      "invocations": 1
+    },
+    {
+      "path": "crates/runtime-native/examples/native-content-consumer.rs",
+      "invocations": 1
+    },
+    {
+      "path": "crates/system-services/src/bin/rng-driver.rs",
+      "invocations": 1
+    },
+    {
+      "path": "crates/system-services/src/bin/audit.rs",
+      "invocations": 1
+    },
+    {
+      "path": "crates/system-services/src/bin/credential.rs",
+      "invocations": 1
+    },
+    {
+      "path": "crates/system-services/src/bin/memory-manager.rs",
+      "invocations": 1
+    },
+    {
+      "path": "crates/system-services/src/bin/process-manager.rs",
+      "invocations": 1
+    },
+    {
+      "path": "crates/system-services/src/bin/identity.rs",
+      "invocations": 1
+    },
+    {
+      "path": "crates/system-services/src/bin/assembler.rs",
+      "invocations": 1
+    },
+    {
+      "path": "crates/system-services/src/bin/package.rs",
+      "invocations": 1
+    },
+    {
+      "path": "crates/system-services/src/bin/block-driver.rs",
+      "invocations": 1
+    },
+    {
+      "path": "crates/system-services/src/bin/entropy.rs",
+      "invocations": 1
+    },
+    {
+      "path": "crates/system-services/src/bin/raw-store.rs",
+      "invocations": 1
+    }
+  ],
+  "limits": "Only runtime-native/lib.rs was frozen before three metadata observations. Remaining sources/contracts are later read-only inventory, not compiler dependencies or target-build evidence."
+}

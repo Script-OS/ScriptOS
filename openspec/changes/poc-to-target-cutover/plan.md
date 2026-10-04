@@ -61,6 +61,8 @@
 
 ## 2. 任务状态和证据等级
 
+**当前独立复审（2026-10-04，Native入口bridge）**：[20项报告](reviews/20261004-native-entry-bridge.md)确认宏生成safe bridge允许同模块Rust直接调用或取得safe函数指针，原unsafe raw parser所需映射/寿命前提未在调用类型表达。独立P2 `native-entry-bridge-rust-safety-boundary` 4unchecked，不混原raw trap项目。1份源编译前冻结、31份后采清单（28同HEAD）/13consumer声明、metadata RC0/预期RC1/RC0、2strict；0runtime/unit tests/Cargo/RV64/guest，不签署普通登录/shell/app-deps或整机出口。
+
 **当前独立复审（2026-10-04，装配器inactive消费者）**：[20项报告](reviews/20261004-assembler-inactive-consumers.md)确认移除清绑定后same-revision skip漏掉新图仍需的inactive消费者，独立P2、4unchecked；原37c7571b替换失效项目保持4/4完成。25冻结输入（24同HEAD、D40行不变的ADR工作区副本1）/19摘录/15、17、10原回归（共享10原tests）/6新观察/2strict；3个冷热差异及3控制，无Cargo/RV64/QEMU/ordinary launch，failed不重试仍保留。
 
 **当前独立复审（2026-10-04，NORMAL wait终态）**：[20项报告](reviews/20261004-normal-harness-wait-result.md)核三层进程owner，确认自然child终态与USR1 wait值相同、迟到通知会再请求旧PID并改报124；独立P2、4unchecked。13冻结输入/4source、8原tests（7dynamic+1string）、6host观察、2strict；三个runner精确摘录含观察gate，没有完整runner/QEMU/guest/PID复用/误杀。原NORMAL项目4/5部分实施，SRST/provider准入只同步完成收据，整体OS审计继续。

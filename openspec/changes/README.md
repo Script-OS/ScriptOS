@@ -34,6 +34,7 @@ OpenSpec 工作流：`proposal.md`（why/what）→ `design.md`（how）→ `tas
 | [`legacy-argv-write-bounds/`](legacy-argv-write-bounds/proposal.md) | 保留PM argv终止符与容量一致性 | PROPOSED；满长未终止源在safe seam写出1025字节，3项修复任务未实施。 |
 | [`legacy-shell-command-completion/`](legacy-shell-command-completion/proposal.md) | 保留shell的完整命令补全 | PROPOSED；九个名字漏列及32项候选容量确认，3项修复任务未实施。 |
 | [`raw-store-cli-input-validation/`](raw-store-cli-input-validation/proposal.md) | RawStore formatter CLI 的十六进制输入完整拒绝 | PROPOSED；原CLI三类UTF-8边界panic已保全，byte parser与必要回归未实施。 |
+| [`native-entry-bridge-rust-safety-boundary/`](native-entry-bridge-rust-safety-boundary/proposal.md) | Native首次入口bridge的Rust地址与寿命合同 | PROPOSED；P2、4项未实施。原宏safe调用metadata通过，仅加unsafe的拒绝控制符合预期；无实际访存或guest。 |
 | [`native-trap-rust-safety-boundary/`](native-trap-rust-safety-boundary/proposal.md) | 原始Native trap执行的Rust访存安全契约 | PROPOSED；26项审计、54项原host tests及仅编译观察已保全，unsafe边界与调用点修正未实施。 |
 | [`kernel-stack-fact-reconciliation/`](kernel-stack-fact-reconciliation/proposal.md) | 当前 C4 kernel 栈预算与 Native recipe 数字副本同步 | PROPOSED；已有裁决/source/ELF 已核对，不调整预算或实现。 |
 | [`scheduler-readiness-preemption-contract/`](scheduler-readiness-preemption-contract/proposal.md) | 正式调度选择与既有事件就绪抢占规则同步 | 已实施（2cd2c8ce），5项已勾；限定正文同步、保全历史host证据，未重跑Rust/guest。 |
@@ -179,6 +180,8 @@ C4 审计修复子 change 已完成，保留现路径及证据引用；当前[�
 **独立复审（2026-10-04，NORMAL wait终态）**：[20项报告](poc-to-target-cutover/reviews/20261004-normal-harness-wait-result.md)确认child自然返回与wait中断同值、迟到USR1后再次请求kill旧PID的P2，独立4项未实施。原8tests=7wrapper动态+1string、6新host观察、2strict完成；runner仅三原摘录、无QEMU/guest。SRST及provider准入按d5b970eb/b3dee3db收据同步，原NORMAL guest门仍待boot。
 
 **独立复审（2026-10-04，装配器inactive消费者）**：[20项报告](poc-to-target-cutover/reviews/20261004-assembler-inactive-consumers.md)在37c7571b之后确认provider交接/返回无法恢复保留inactive消费者，独立P2、4项未实施。25冻结输入/3Rust source、19原摘录、15/17/10原回归与6新观察、2strict完成；3错误现状+3控制，未执行Cargo/RV64/QEMU/guest，普通app-deps仍独立验收。
+
+**独立复审（2026-10-04，Native入口bridge）**：[20项报告](poc-to-target-cutover/reviews/20261004-native-entry-bridge.md)确认原entry宏生成的safe Rust函数没有承接unsafe raw parser的StartupData义务，独立P2、4项未实施。1份编译前源/31份后采清单/13个consumer声明、3条metadata观察及2strict保全；中间RC1是预期拒绝，无runtime、Cargo/RV64或guest。普通登录、shell与app-deps继续原C5/M1验收。
 
 ## 为什么 plan.md 是一个 umbrella change 而不是按 P0–P8 拆成九个
 

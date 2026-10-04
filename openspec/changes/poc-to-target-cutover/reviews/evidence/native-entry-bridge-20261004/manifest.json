@@ -1,0 +1,30 @@
+{
+  "format": 1,
+  "members": {
+    "input-index.json": {
+      "bytes": 10492,
+      "sha256": "3ae4dbeae6cbf1c5cb5475ed026d4a7035bb67c1e3ee787afc5a009e8b290747"
+    },
+    "scope.json": {
+      "bytes": 1244,
+      "sha256": "9480992b1f7ef71b5c0aaf569bae90a73e3e340fc3774ec3ef3b9d6052b6feb3"
+    },
+    "checks.zip": {
+      "bytes": 66238,
+      "sha256": "2fdb3df74b95be15681d386cfcfd8f636128036fd9444ab49648adde115c26f8"
+    },
+    "inputs.zip": {
+      "bytes": 722574,
+      "sha256": "74feaa8aed7cee4bd2d54e55141d6ce896ed3d692a8fd7c45d8d4e4ceac25bf8"
+    },
+    "publication.json": {
+      "bytes": 4100,
+      "sha256": "03a0efafe3c63cd6f23ae3c7bcb9d5e2d77fcae3d2bf2fd1e4863a62ee6353f0"
+    },
+    "verify.py": {
+      "bytes": 7157,
+      "sha256": "854634008b58c54e90fda5d87b4c3e1f16f048b61b5c31324e9cc4d32cd53e5c"
+    }
+  },
+  "verification": "verify.py reads frozen bytes only; --current additionally compares current working inputs"
+}
