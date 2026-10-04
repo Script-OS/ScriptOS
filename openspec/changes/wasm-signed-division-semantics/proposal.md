@@ -12,7 +12,7 @@
 
 立项修正保留的MVP signed division：两个位宽的除零及不可表示商统一返回既有 `Error::Trap`；正常除法保持截向零，signed remainder的 `MIN % -1` 仍成功并得到0。增加有效Core模块的边界回归及结果断言，区分执行错误与host Rust panic。
 
-本change为PROPOSED，只交付审计和修正计划，尚未修改实现。WASM-1的完整validator、真实Rust Core产物、Component/WIT、host handle adapter和D90接入继续按原任务推进，不开WASM或C5生产apply。
+本change修正两个signed division执行分支并增加有效Core模块回归。WASM-1的完整validator、真实Rust Core产物、Component/WIT、host handle adapter和D90接入继续按原任务推进，不开WASM或C5生产apply。
 
 ## Capabilities
 
@@ -20,4 +20,4 @@
 
 ## Impact
 
-拟修改 `crates/sos-services/src/wasm.rs` 两个signed division分支和定向host回归；旧 `service-exec` 的固定fixture/import→syscall/PM退出路径仍归FINAL-1删除门。本项不修复旧路径的所有差异，也不保留向后兼容语义。正常74条指令/6次print fixture应保持原证据，仅证明其限定机制。
+修改 `crates/sos-services/src/wasm.rs` 两个signed division分支和定向host回归；旧 `service-exec` 的固定fixture/import→syscall/PM退出路径仍归FINAL-1删除门。本项不修复旧路径的所有差异，也不保留向后兼容语义。正常74条指令/6次print fixture保持通过，仅证明其限定机制。

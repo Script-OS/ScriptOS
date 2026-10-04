@@ -1190,7 +1190,7 @@ where
                                 if b as u32 == 0 {
                                     return Err(Error::Trap);
                                 }
-                                sext32((a as i32).wrapping_div(b as i32) as u32)
+                                sext32((a as i32).checked_div(b as i32).ok_or(Error::Trap)? as u32)
                             }
                             0x6E => {
                                 if b as u32 == 0 {
@@ -1239,7 +1239,7 @@ where
                                 if b == 0 {
                                     return Err(Error::Trap);
                                 }
-                                (a as i64).wrapping_div(b as i64) as u64
+                                (a as i64).checked_div(b as i64).ok_or(Error::Trap)? as u64
                             }
                             0x80 => {
                                 if b == 0 {
@@ -1286,6 +1286,8 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    extern crate std;
+    use std::vec::Vec;
 
     /// 测试模块字节（与 crates/boot/run.sh 的 printf 生成**逐字节互指**，
     /// 与 sos_services::exec_protocol::{MODULE_LEN, EXPECTED_INSTRUCTIONS}
@@ -1346,6 +1348,156 @@ mod tests {
         0x41, 0x00, 0x0B, // offset: i32.const 0
         0x04, 0x57, 0x41, 0x53, 0x4D, // "WASM"
     ];
+
+    fn push_u32_leb(out: &mut Vec<u8>, mut value: u32) {
+        loop {
+            let mut byte = (value & 0x7f) as u8;
+            value >>= 7;
+            if value != 0 {
+                byte |= 0x80;
+            }
+            out.push(byte);
+            if value == 0 {
+                break;
+            }
+        }
+    }
+
+    fn push_i64_leb(out: &mut Vec<u8>, mut value: i64) {
+        loop {
+            let mut byte = (value as u8) & 0x7f;
+            value >>= 7;
+            let done = (value == 0 && byte & 0x40 == 0) || (value == -1 && byte & 0x40 != 0);
+            if !done {
+                byte |= 0x80;
+            }
+            out.push(byte);
+            if done {
+                break;
+            }
+        }
+    }
+
+    fn push_section(module: &mut Vec<u8>, id: u8, payload: &[u8]) {
+        module.push(id);
+        push_u32_leb(module, payload.len() as u32);
+        module.extend_from_slice(payload);
+    }
+
+    fn push_signed_const(body: &mut Vec<u8>, width: u8, value: i64) {
+        if width == 32 && value == i32::MIN as i64 {
+            body.extend_from_slice(&[0x41, 1, 0x41, 31, 0x74]); // 1 << 31
+        } else if width == 64 && value == i64::MIN {
+            body.extend_from_slice(&[0x42, 1, 0x42, 63, 0x86]); // 1 << 63
+        } else if value < 0 {
+            let const_op = if width == 32 { 0x41 } else { 0x42 };
+            let sub_op = if width == 32 { 0x6b } else { 0x7d };
+            body.push(const_op);
+            body.push(0);
+            body.push(const_op);
+            push_i64_leb(body, -value);
+            body.push(sub_op);
+        } else {
+            body.push(if width == 32 { 0x41 } else { 0x42 });
+            push_i64_leb(body, value);
+        }
+    }
+
+    /// A valid MVP module computes one signed integer operation and passes the
+    /// result to an imported capture function, so assertions observe execution.
+    fn signed_arithmetic_module(width: u8, lhs: i64, rhs: i64, opcode: u8) -> Vec<u8> {
+        let value_type = match width {
+            32 => 0x7f,
+            64 => 0x7e,
+            _ => panic!("unsupported test width"),
+        };
+        let mut module = b"\0asm\x01\0\0\0".to_vec();
+
+        let types = [2, 0x60, 1, value_type, 0, 0x60, 0, 0];
+        push_section(&mut module, 1, &types);
+
+        let imports = [
+            1, 3, b'e', b'n', b'v', 7, b'c', b'a', b'p', b't', b'u', b'r', b'e', 0, 0,
+        ];
+        push_section(&mut module, 2, &imports);
+        push_section(&mut module, 3, &[1, 1]);
+        push_section(&mut module, 7, &[1, 3, b'r', b'u', b'n', 0, 1]);
+
+        let mut body = Vec::new();
+        body.push(0); // no locals
+        push_signed_const(&mut body, width, lhs);
+        push_signed_const(&mut body, width, rhs);
+        body.push(opcode);
+        body.extend_from_slice(&[0x10, 0, 0x0b]); // call capture; end
+
+        let mut code = Vec::new();
+        push_u32_leb(&mut code, 1);
+        push_u32_leb(&mut code, body.len() as u32);
+        code.extend_from_slice(&body);
+        push_section(&mut module, 10, &code);
+        module
+    }
+
+    fn run_signed_arithmetic(
+        width: u8,
+        lhs: i64,
+        rhs: i64,
+        opcode: u8,
+    ) -> (Result<u64, Error>, Option<u64>) {
+        let bytes = signed_arithmetic_module(width, lhs, rhs, opcode);
+        let module = parse(&bytes).expect("valid signed arithmetic module parses");
+        let mut vs = [0u64; 16];
+        let mut mem = [];
+        let mut captured = None;
+        let result = run(&module, &bytes, &mut vs, &mut mem, |idx, args| {
+            assert_eq!(idx, 0);
+            captured = Some(args[0]);
+            None
+        });
+        (result, captured)
+    }
+
+    #[test]
+    fn signed_division_traps_on_zero_and_unrepresentable_quotients() {
+        for (width, min, div_s) in [(32, i32::MIN as i64, 0x6d), (64, i64::MIN, 0x7f)] {
+            assert_eq!(
+                run_signed_arithmetic(width, 1, 0, div_s),
+                (Err(Error::Trap), None)
+            );
+            assert_eq!(
+                run_signed_arithmetic(width, min, -1, div_s),
+                (Err(Error::Trap), None)
+            );
+        }
+    }
+
+    #[test]
+    fn signed_division_returns_truncated_quotients_through_import() {
+        for (width, div_s, cases) in [
+            (32, 0x6d, [(-7, 3, -2), (7, -3, -2), (-7, -3, 2)]),
+            (64, 0x7f, [(-7, 3, -2), (7, -3, -2), (-7, -3, 2)]),
+        ] {
+            for (lhs, rhs, expected) in cases {
+                let (result, captured) = run_signed_arithmetic(width, lhs, rhs, div_s);
+                assert!(result.is_ok());
+                let expected = if width == 32 {
+                    sext32(expected as i32 as u32)
+                } else {
+                    expected as u64
+                };
+                assert_eq!(captured, Some(expected));
+            }
+        }
+    }
+
+    #[test]
+    fn signed_remainder_min_over_negative_one_is_zero() {
+        for (width, min, rem_s) in [(32, i32::MIN as i64, 0x6f), (64, i64::MIN, 0x81)] {
+            let (result, captured) = run_signed_arithmetic(width, min, -1, rem_s);
+            assert_eq!(result, Ok(9));
+            assert_eq!(captured, Some(0));
+        }
+    }
 
     #[test]
     fn wasm_module_parses_and_runs() {
