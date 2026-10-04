@@ -5,7 +5,7 @@
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::cell::{RefCell, UnsafeCell};
+use core::cell::RefCell;
 
 use crate::vfs::{FileOps, FileSystem, Inode, InodeRef, NodeKind, VfsError};
 
@@ -105,7 +105,7 @@ impl Inner {
     }
 }
 
-/// One ramfs instance. Service holds a process-global copy.
+/// One in-memory filesystem instance, owned by its consumer.
 pub struct RamFs {
     inner: Rc<RefCell<Inner>>,
 }
@@ -375,30 +375,25 @@ impl Inode for RamInode {
     }
 }
 
-/// Process-global instance (lives in service-vfs .bss when linked).
-struct Global(UnsafeCell<Option<RamFs>>);
-unsafe impl Sync for Global {}
-static GLOBAL: Global = Global(UnsafeCell::new(None));
-
-pub fn global() -> &'static RamFs {
-    // SAFETY: single-hart; init once.
-    unsafe {
-        let slot = &mut *GLOBAL.0.get();
-        if slot.is_none() {
-            *slot = Some(RamFs::new());
-        }
-        slot.as_ref().unwrap()
-    }
-}
-
-pub fn init() {
-    let _ = global();
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::vfs::walk;
+
+    #[test]
+    fn instances_are_independent_and_keep_state_across_root_accesses() {
+        let first = RamFs::new();
+        let second = RamFs::new();
+
+        let file = first.root_inode().create("kept", NodeKind::File).unwrap();
+        file.write_at(0, b"state").unwrap();
+
+        let first_file = walk(&first, "/kept").unwrap();
+        let mut bytes = [0; 5];
+        assert_eq!(first_file.read_at(0, &mut bytes), Ok(5));
+        assert_eq!(&bytes, b"state");
+        assert!(matches!(walk(&second, "/kept"), Err(VfsError::NotFound)));
+    }
 
     #[test]
     fn ino_stable_and_root_is_one() {

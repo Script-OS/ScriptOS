@@ -4,7 +4,7 @@ Asterinas `kernel/core/src/fs` 的用户态对应物。换 FS 的边界在本 cr
 
 ```
 src/
-├── lib.rs              init = vfs::init + fs_impls::init
+├── lib.rs              crate exports; backend instances are consumer-owned
 ├── vfs/                FileSystem + Inode + FsType + walk   (Asterinas vfs/)
 └── fs_impls/           concrete backends                   (Asterinas fs_impls/)
     ├── ramfs/          真实 inode 树；挂载名仍 tmpfs

@@ -41,7 +41,7 @@
 //!
 //! 退出：CMD_SHUTDOWN（pm → vfs）→ pm 退出协议（exit_request → 注销
 //! 「vfs 」条目 → MM 回收（本进程名下 0 块——镜像块 owner = pm）→ 批准
-//! → 内核 exit；批准等待期间继续服务命令 1-9，D43 teardown 可读）。
+//! → 内核 exit；收到 shutdown 后停止新 FS 请求，晚到请求结构化拒绝）。
 
 #![no_std]
 #![no_main]
@@ -63,8 +63,8 @@ use alloc::rc::Rc;
 use fs::fs_impls::fatfs::{fat_volume_lba, BlkIoError, BlkStorage, FatFs};
 use fs::fs_impls::ramfs;
 use fs::vfs::{
-    format_dirent, match_mount, parent_and_name, register, walk, FileOps, FileSystem, FsFlags,
-    FsProperties, FsType, Inode, InodeRef, NodeKind, VfsError,
+    format_dirent, match_mount, parent_and_name, walk, FileOps, FileSystem, FsFlags, Inode,
+    InodeRef, NodeKind, VfsError,
 };
 use lore_store::fs::EntryKind;
 use lore_store::virtual_ino;
@@ -157,12 +157,6 @@ static FAT: FatSlot = FatSlot(UnsafeCell::new(None));
 struct Bootstrapped(Cell<bool>);
 /// SAFETY：同 RecvBuf（单 hart 顺序执行）。
 unsafe impl Sync for Bootstrapped {}
-
-// ---- tmpfs 在 `fs::fs_impls::ramfs`（FS-RAM）。挂载名仍 tmpfs。----
-
-fn tmpfs_init() {
-    ramfs::init();
-}
 
 // ---- lorefs 的 store IPC 接入面（FsStore trait 实现）----
 
@@ -786,52 +780,9 @@ fn fs_to_vfs(e: FsError) -> VfsError {
     }
 }
 
-struct TmpMount;
-
-impl FileSystem for TmpMount {
-    fn name(&self) -> &'static str {
-        "tmpfs"
-    }
-    fn root_inode(&self) -> InodeRef {
-        ramfs::global().root_inode()
-    }
-}
-
-struct LoreFsType;
-struct TmpFsType;
-static LORE_FS_TYPE: LoreFsType = LoreFsType;
-static TMP_FS_TYPE: TmpFsType = TmpFsType;
-
-impl FsType for LoreFsType {
-    fn name(&self) -> &'static str {
-        "lorefs"
-    }
-    fn properties(&self) -> FsProperties {
-        FsProperties::empty()
-    }
-    fn create(&self) -> Result<Rc<dyn FileSystem>, VfsError> {
-        Ok(Rc::new(LoreMount))
-    }
-}
-
-impl FsType for TmpFsType {
-    fn name(&self) -> &'static str {
-        "tmpfs"
-    }
-    fn properties(&self) -> FsProperties {
-        FsProperties::empty()
-    }
-    fn create(&self) -> Result<Rc<dyn FileSystem>, VfsError> {
-        Ok(Rc::new(TmpMount))
-    }
-}
-
-fn backend_fs(name: &str) -> &'static dyn FileSystem {
+fn backend_fs<'a>(name: &str, tmpfs: &'a ramfs::RamFs) -> &'a dyn FileSystem {
     match name {
-        "tmpfs" => {
-            static TMP: TmpMount = TmpMount;
-            &TMP
-        }
+        "tmpfs" => tmpfs,
         "fatfs" => {
             static FATM: FatMount = FatMount;
             &FATM
@@ -996,12 +947,6 @@ fn fat_ensure() -> Result<(), VfsError> {
     Ok(())
 }
 
-fn register_fs_types() {
-    fs::init();
-    let _ = register(&LORE_FS_TYPE);
-    let _ = register(&TMP_FS_TYPE);
-}
-
 /// 服务入口（entry.S 清 bss、设链接栈后调用；不返回）。
 #[no_mangle]
 pub extern "C" fn rust_main() -> ! {
@@ -1029,8 +974,7 @@ pub extern "C" fn rust_main() -> ! {
     if !quiet() {
         putstr("[sos-services] service-vfs: go received — mounts: / = lorefs (lore repo branch tip, snapshot/rollback = branch ops), /tmp = tmpfs (volatile, no snapshot), /disk = fatfs (FAT32, virtio-blk) (D51)\n");
     }
-    tmpfs_init();
-    register_fs_types();
+    let tmpfs = ramfs::RamFs::new();
     register_as_provider();
 
     loop {
@@ -1046,7 +990,7 @@ pub extern "C" fn rust_main() -> ! {
         match cmd {
             CMD_MOUNTS => handle_mounts(),
             CMD_LS | CMD_STAT | CMD_READ | CMD_WRITE | CMD_MKDIR | CMD_RM | CMD_SNAPSHOT
-            | CMD_ROLLBACK => handle_fs(cmd, msg),
+            | CMD_ROLLBACK => handle_fs(cmd, msg, &tmpfs),
             CMD_SHUTDOWN => shutdown_flow(),
             other => {
                 putstr("[sos-services] service-vfs: unknown command ");
@@ -1057,7 +1001,7 @@ pub extern "C" fn rust_main() -> ! {
     }
 }
 
-/// pm → vfs 的 CMD_SHUTDOWN：走 pm 退出协议（批准等待期间继续服务）。
+/// pm → vfs 的 CMD_SHUTDOWN：停止受理新 FS 请求，等待 pm 批准退出。
 /// 主循环与 store/cap 等待循环共用——**架构裁决 2026-08-16**：等待循环
 /// 不得丢弃 pm 发送的 shutdown（丢弃 = pm 永久等待死锁，J4 stash 教训）。
 fn shutdown_flow() -> ! {
@@ -1119,7 +1063,7 @@ fn register_as_provider() {
     }
 }
 
-/// 等 pm 批准并退出；期间继续服务命令 1-9（D43 teardown 可读）。
+/// 等 pm 批准并退出；晚到的 FS 请求返回不可用，不再借用文件系统实例。
 fn wait_exit_approval() -> ! {
     loop {
         let msg = recv_msg_mut();
@@ -1141,7 +1085,7 @@ fn wait_exit_approval() -> ! {
         match cmd {
             CMD_MOUNTS => handle_mounts(),
             CMD_LS | CMD_STAT | CMD_READ | CMD_WRITE | CMD_MKDIR | CMD_RM | CMD_SNAPSHOT
-            | CMD_ROLLBACK => handle_fs(cmd, msg),
+            | CMD_ROLLBACK => reply(cmd, ERR_STORE, 0, 0),
             other => {
                 if !quiet() {
                     putstr("[sos-services] service-vfs: command ");
@@ -1166,7 +1110,7 @@ fn handle_mounts() {
 }
 
 /// FS 命令公共前置：cap 拦截 → 客户端区块映射 → 路径读取 → 分发。
-fn handle_fs(cmd: u8, msg: &Message) {
+fn handle_fs(cmd: u8, msg: &Message, tmpfs: &ramfs::RamFs) {
     let requester = unsafe { core::ptr::read_volatile(&msg.sender as *const u32) } as usize;
 
     // ---- cap 拦截（D40③ 同款访问点；策略在 PM）----
@@ -1234,7 +1178,7 @@ fn handle_fs(cmd: u8, msg: &Message) {
         }
     };
 
-    dispatch(cmd, path, data_off, data_len, io_off);
+    dispatch(cmd, path, data_off, data_len, io_off, tmpfs);
 
     syscall::unmap_block(own_pid(), SCRATCH_VA);
 }
@@ -1256,7 +1200,14 @@ fn own_pid() -> usize {
 ///
 /// WRITE 仍走既有 `fs_write`/`tmp_write`：一次 lore 提交（多一次
 /// create 空文件会改 tip seq），ENOSPC 文案逐字。
-fn dispatch(cmd: u8, path: &str, data_off: usize, data_len: usize, io_off: u32) {
+fn dispatch(
+    cmd: u8,
+    path: &str,
+    data_off: usize,
+    data_len: usize,
+    io_off: u32,
+    tmpfs: &ramfs::RamFs,
+) {
     if cmd == CMD_SNAPSHOT {
         fs_snapshot(path);
         return;
@@ -1286,7 +1237,7 @@ fn dispatch(cmd: u8, path: &str, data_off: usize, data_len: usize, io_off: u32) 
     }
 
     if matches!(cmd, CMD_WRITE | CMD_MKDIR | CMD_RM)
-        && backend_fs(fs_name).flags().contains(FsFlags::RDONLY)
+        && backend_fs(fs_name, tmpfs).flags().contains(FsFlags::RDONLY)
     {
         putstr("[sos-services] service-vfs: ");
         put_path(path);
@@ -1315,7 +1266,7 @@ fn dispatch(cmd: u8, path: &str, data_off: usize, data_len: usize, io_off: u32) 
         }
     }
 
-    let fs = backend_fs(fs_name);
+    let fs = backend_fs(fs_name, tmpfs);
     match cmd {
         CMD_LS => dispatch_ls(path, fs, rel, is_tmp),
         CMD_STAT => dispatch_stat(path, fs, rel, is_tmp),
@@ -1328,14 +1279,14 @@ fn dispatch(cmd: u8, path: &str, data_off: usize, data_len: usize, io_off: u32) 
                 } else {
                     rel[1..].split('/').collect()
                 };
-                tmp_write(&comps, data_off, data_len, io_off);
+                tmp_write(tmpfs, &comps, data_off, data_len, io_off);
             } else if is_disk {
                 disk_write(fs, rel, data_off, data_len, io_off);
             } else {
                 fs_write(path, data_off, data_len, io_off);
             }
         }
-        CMD_MKDIR => dispatch_mkdir(path, fs, rel, is_tmp),
+        CMD_MKDIR => dispatch_mkdir(path, fs, rel, is_tmp, tmpfs),
         CMD_RM => dispatch_rm(path, fs, rel, is_tmp),
         _ => reply(cmd, ERR_INVALID_ARG, 0, 0),
     }
@@ -1519,9 +1470,9 @@ fn dispatch_read(path: &str, fs: &dyn FileSystem, rel: &str, is_tmp: bool, offse
     reply(CMD_READ, ERR_SUCCESS, slice.len() as u64, 0);
 }
 
-fn dispatch_mkdir(path: &str, fs: &dyn FileSystem, rel: &str, is_tmp: bool) {
+fn dispatch_mkdir(path: &str, fs: &dyn FileSystem, rel: &str, is_tmp: bool, tmpfs: &ramfs::RamFs) {
     if is_tmp {
-        ramfs::global().set_clock(syscall::time());
+        tmpfs.set_clock(syscall::time());
     }
     let Some((parent_rel, name)) = parent_and_name(rel) else {
         reply(CMD_MKDIR, ERR_EXISTS, 0, 0);
@@ -1919,12 +1870,18 @@ fn disk_write(fs: &dyn FileSystem, rel: &str, data_off: usize, data_len: usize, 
 }
 
 /// 打印 tmpfs 完整路径（诊断行用；comps 为剥去 "tmp" 后的分量）。
-fn tmp_write(comps: &[&str], data_off: usize, data_len: usize, write_off: u32) {
+fn tmp_write(
+    tmpfs: &ramfs::RamFs,
+    comps: &[&str],
+    data_off: usize,
+    data_len: usize,
+    write_off: u32,
+) {
     if comps.is_empty() {
         reply(CMD_WRITE, ERR_ISDIR, 0, 0);
         return;
     }
-    ramfs::global().set_clock(syscall::time());
+    tmpfs.set_clock(syscall::time());
     let rel = {
         let mut s = String::from("/");
         s.push_str(&comps.join("/"));
@@ -1934,7 +1891,7 @@ fn tmp_write(comps: &[&str], data_off: usize, data_len: usize, write_off: u32) {
         reply(CMD_WRITE, ERR_ISDIR, 0, 0);
         return;
     };
-    let parent = match walk(ramfs::global(), parent_rel) {
+    let parent = match walk(tmpfs, parent_rel) {
         Ok(n) => n,
         Err(e) => {
             reply(CMD_WRITE, vfs_err_code(&e), 0, 0);

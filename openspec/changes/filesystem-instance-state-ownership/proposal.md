@@ -10,7 +10,7 @@ RamFS 每次 global 访问都重新构造 `&mut Option<RamFs>`，即使初始化
 
 取消 fs 库公开 safe 的隐式全局可变状态路径。让实际 VFS 服务持有原 `RamFs::new()` 实例，并沿现有请求处理链借用它。已跟踪生产源码只注册、不查询 registry；优先删除未消费的可变注册路径和对应初始化调用，不为保留支架新建实例 registry。保留仍被消费的纯后端说明和不可变 mount 表。
 
-本项为 **PROPOSED；修复未实施**。不考虑旧 API 兼容，不新增 thread context、状态服务、authority 或第二张表，不把 `Rc` backend 扩展成跨线程共享文件系统。现有 inode 保留、宽 offset 和 FAT 目录 offset 的三个修复项目继续独立处理。
+源码修复已实施；验证层级见 [evidence](evidence.md)。不考虑旧 API 兼容，不新增 thread context、状态服务、authority 或第二张表，不把 `Rc` backend 扩展成跨线程共享文件系统。现有 inode 保留、宽 offset 和 FAT 目录 offset 的三个修复项目继续独立处理。
 
 ## Capabilities
 
@@ -18,4 +18,4 @@ RamFS 每次 global 访问都重新构造 `&mut Option<RamFs>`，即使初始化
 
 ## Impact
 
-预计修改 `crates/fs` 的全局入口、初始化及导出，以及 `crates/sos-services/src/bin/service_vfs.rs` 的实际实例消费链。修复前核对全部调用、GO 后初始化与请求状态存续；实现交付后复验合法实例使用、旧全局旁路的编译拒绝和实际 RV64 消费者。正式 VFS/Environment、普通登录、shell、`/app`/`/deps` 仍由原 C5 项目负责，本项不开放 C5 apply。
+修改 `crates/fs` 的全局入口、初始化及导出，以及 `crates/sos-services/src/bin/service_vfs.rs` 的实际实例消费链。GO 后的正常请求继续共享同一实例；shutdown 进入批准等待后，晚到 FS 请求结构化拒绝，不再从嵌套 IPC 等待中重入文件系统。复验合法实例使用、旧全局旁路的编译拒绝和实际 RV64 消费者；主线 guest 未运行。正式 VFS/Environment、普通登录、shell、`/app`/`/deps` 仍由原 C5 项目负责，本项不开放 C5 apply。

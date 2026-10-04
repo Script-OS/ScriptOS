@@ -3,9 +3,6 @@
 //! Guest (`feature = "disk"`): `alloc`+`lfn` only. Host `fatimg` adds `std`.
 //! `File`/`Dir` are not stored on the inode — reopen from `rel` each request.
 
-#[cfg(not(feature = "disk"))]
-pub fn init() {}
-
 #[cfg(feature = "disk")]
 mod live {
     use alloc::rc::Rc;
@@ -567,8 +564,6 @@ mod live {
         }
     }
 
-    pub fn init() {}
-
     #[cfg(test)]
     mod storage_write_tests {
         use super::*;
@@ -628,4 +623,4 @@ mod live {
 }
 
 #[cfg(feature = "disk")]
-pub use live::{fat_volume_lba, init, BlkIoError, BlkStorage, FatFs};
+pub use live::{fat_volume_lba, BlkIoError, BlkStorage, FatFs};

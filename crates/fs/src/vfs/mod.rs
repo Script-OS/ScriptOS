@@ -6,16 +6,16 @@
 //! `FileSystem` ≈ superblock, `Inode` = inode, `walk` = `link_path_walk`.
 //! No `dentry` cache and no `file`/fd this wave (add when needed).
 
+pub mod backend_metadata;
 pub mod file_system;
 pub mod inode;
 pub mod mounts;
-pub mod registry;
 pub mod walk;
 
+pub use backend_metadata::{planned_names, FsProperties};
 pub use file_system::{FileSystem, FsFlags};
 pub use inode::{FileOps, Inode, InodeRef, NodeKind, NodeMeta, VfsError};
 pub use mounts::{match_mount, parent_and_name, STATIC_MOUNTS};
-pub use registry::{look_up, planned_names, register, DynFsType, FsProperties, FsType};
 pub use walk::{strip_mount, walk};
 
 /// Format one LS line: `name` + optional `'/'` + `'\n'`. Service facade only.
@@ -25,10 +25,6 @@ pub fn format_dirent(name: &str, kind: NodeKind, out: &mut alloc::string::String
         out.push('/');
     }
     out.push('\n');
-}
-
-pub(super) fn init() {
-    registry::init();
 }
 
 #[cfg(test)]
