@@ -1,0 +1,172 @@
+{
+  "clauses": [
+    {
+      "id": "FL01",
+      "contract": "MM-1 / D121 唯一物理容量根；`frames.rs:88–146,182–262`",
+      "judgment": "初始化从 enabled RAM/reservation 构造同一 POOL；legacy、boot、workspace 都消费原 ledger。runtime wrappers 静态核对；宿主测试仅构造本地 ledger，不执行 POOL 或初始化流程。"
+    },
+    {
+      "id": "FL02",
+      "contract": "D121 多 RAM、相邻范围和对齐尾部；`frame_ledger.rs:290–378`",
+      "judgment": "先排序、拒绝重叠、合并相邻 RAM，再按2MiB纳管；raw byte 与 alignment tail 分开记录。原多范围/尾部 tests 通过，不表示所有平台配置已验收。"
+    },
+    {
+      "id": "FL03",
+      "contract": "D121 有界但不静默截断；`frame_ledger.rs:294–306,355–378`",
+      "judgment": "RAM、reservation、frame 三类预算在写入对应容量前拒绝；checked arithmetic 不回绕。512-frame 上限是结构化拒绝条件，不是截断后继续启动。"
+    },
+    {
+      "id": "FL04",
+      "contract": "D121 reservation 应由 RAM 联集覆盖；`frame_ledger.rs:381–400,768–779`",
+      "judgment": "合法相邻跨界保留区成功，两端覆盖不掩盖实际 hole。跨界/真实 hole 宿主观察通过；既有 platform 联集修复保持原归属。"
+    },
+    {
+      "id": "FL05",
+      "contract": "MM-1 reservation 不可分配、不可由 runtime 归还；`frame_ledger.rs:245–250,470–489`",
+      "judgment": "free candidate 同时要求 owner=Free 和 reservation mask=0；free 仅接受 exact LegacyRuntime frame。原保留区 test 通过。mask 不是另一个可退款 owner。"
+    },
+    {
+      "id": "FL06",
+      "contract": "MM-1 legacy 区间操作的失败原子性；`frame_ledger.rs:492–527`",
+      "judgment": "全区间先核 alignment、owner 和 matched count，再统一修改；尾部已占用或未占用都不改变有效前缀。新增双向前缀观察通过。"
+    },
+    {
+      "id": "FL07",
+      "contract": "MM-1 typed owner 不被 generic free/mark 回收；`frame_ledger.rs:478–527`",
+      "judgment": "Boot、Workspace 与两种 Quarantine 均不满足 LegacyRuntime 释放条件。原混合 owner test 与组合观察通过；释放 Workspace sibling 不退款隔离容量。"
+    },
+    {
+      "id": "FL08",
+      "contract": "BOOT-1 / D124 连续 extent 不能跨物理洞；`frame_ledger.rs:631–661`",
+      "judgment": "搜索核相邻 frame 的实际 base，Free 的数组邻接不等于物理邻接；洞后重新起算。原失败、洞后起始及 ordinal scatter tests 通过。"
+    },
+    {
+      "id": "FL09",
+      "contract": "BOOT-1 typed boot identity；`frame_ledger.rs:532–556,665–696`",
+      "judgment": "live/quarantined 的相同 purpose/epoch/ordinal 不可重领；exact extent 与全部 frame owner 预检后归还。原重领拒绝和 exact ownership tests 通过。"
+    },
+    {
+      "id": "FL10",
+      "contract": "BOOT-1 boot token 的实际生命周期；`boot_reservation.rs:105–120,422–458,688–729`；`boot_kernel.rs:659–687,702–746`",
+      "judgment": "ledger 本身允许已归还 boot tuple 再次领取，不能宣称它独立阻止 boot ABA。实际 reservation authority 递增 epoch、Closed token 拒绝再次 close；kernel 的回滚使用 Option::take 消费原 token，重试仍须重领。未发现当前生产 caller 保留旧 token 后释放新 owner 的路径；这些 owner 仅静态核对。"
+    },
+    {
+      "id": "FL11",
+      "contract": "MM-1 Workspace lease identity 不因同址重用复活；`frame_ledger.rs:562–574`",
+      "judgment": "原 ledger 的独立 checked epoch 在成功分配时消费；workspace slot/generation、epoch 与 extent 共同匹配。原同址旧 token test 及审计观察通过。"
+    },
+    {
+      "id": "FL12",
+      "contract": "MM-1 Workspace release/quarantine 的完整预检；`frame_ledger.rs:577–628`",
+      "judgment": "所有 frame 必须 exact identity/extent 且无保留位；失败把 move-only lease 交还调用者，不提前释放前段。原 late-frame 错配与错误 identity/range tests 通过。"
+    },
+    {
+      "id": "FL13",
+      "contract": "MM-1 不确定关闭保留容量；`frame_ledger.rs:612–628,699–718`",
+      "judgment": "Quarantine 改 owner 类，不改 Free；typed release、legacy free 与新 claim 均不能回收它。原 boot/workspace 隔离 tests 通过；没有实际 DMA/reset 故障运行。"
+    },
+    {
+      "id": "FL14",
+      "contract": "MM-1 物理 charge 与 logical commitment 分开；`frame_ledger.rs:404–459`",
+      "judgment": "`allocated = legacy + live boot + live workspace + quarantine`；保留位和 owner 不重叠是构造/分配 API 保持的不变量。workspace counts 按 exact identity 统计完整2MiB frame，不伪造4KiB resident/Preserve receipt。原全 owner 分区 test 通过。"
+    },
+    {
+      "id": "FL15",
+      "contract": "MM-1 epoch 耗尽和失败回滚；`frame_ledger.rs:1286–1300,1315–1408`",
+      "judgment": "低级失败不消费 epoch；成功领取后上层回滚仍消费 epoch，避免同址重用。原耗尽 test 与原 WorkspaceMemory 部分 claim 失败 test 通过，旧 commitment/receipt 保留。"
+    },
+    {
+      "id": "FL16",
+      "contract": "D124 opaque lease 与 CPU/DMA mapping authority；`boot_reservation.rs:310–370,499–533`",
+      "judgment": "QEMU HS-Bare profile、decision hart 与 exact lease 是 mapping 前提；CPU/DMA 事实分开签发，不能由裸地址取代。仅静态核；本轮观察中的数字地址未被解引用。"
+    },
+    {
+      "id": "FL17",
+      "contract": "BOOT-1 / D124 归还前的关闭和 scrub；`boot_reservation.rs:443–458,688–729,1207–1236`；`boot_kernel.rs:795–818`",
+      "judgment": "ledger 不签发 closure/scrub 证明；queue/source/arena 与 kernel backing owner 负责关闭后 scrub、归还或隔离。本轮检查调用顺序，不执行数据面、PTE/TLB closure、HFENCE 或 all-hart ACK。"
+    },
+    {
+      "id": "FL18",
+      "contract": "原 MM-1 / BOOT-1 / DEV-1、C5/C6/C7 完成条件",
+      "judgment": "host 账本 tests 不替代正式 generation 联合对账、原 HS 栈门、完整 RAM/hart/device 矩阵或普通应用路径。旧 REGION reservations 和 adapter 仍沿 C7 删除门；普通 Workspace、登录/shell/app/deps 沿原 C5 实施与真实运行验收。"
+    }
+  ],
+  "new_findings": 0,
+  "new_repair_proposals": [],
+  "original_tests_unique": 20,
+  "audit_observations_unique": 4,
+  "test_executions_with_preliminary_repeats": 48,
+  "final_original_counts": {
+    "passed": 20,
+    "failed": 0,
+    "ignored": 0,
+    "measured": 0,
+    "filtered": 47
+  },
+  "final_observation_counts": {
+    "passed": 4,
+    "failed": 0,
+    "ignored": 0,
+    "measured": 0,
+    "filtered": 63
+  },
+  "command_count": 8,
+  "cargo_test_commands": 4,
+  "strict_commands": 2,
+  "core_inputs_final": 76,
+  "source_inputs_final": 66,
+  "supplemental_inventory_inputs": [
+    {
+      "path": "openspec/changes/platform-dtb-structural-admission/tasks.md",
+      "bytes": 644,
+      "sha256": "53f4f09b00209c7598228c900ed4dde39ede80f5985c085dfad69daafe73cde1",
+      "timing": "Task status rechecked and full bytes collected at publication after final tests; not test-guarded."
+    },
+    {
+      "path": "openspec/changes/platform-inventory-node-retention/tasks.md",
+      "bytes": 639,
+      "sha256": "7bc0683c21955ca20321aa744d92a44f3d87c563a3df5476b6542329b17403bb",
+      "timing": "Task status rechecked and full bytes collected at publication after final tests; not test-guarded."
+    },
+    {
+      "path": "openspec/changes/platform-mmio-owner-isolation/tasks.md",
+      "bytes": 680,
+      "sha256": "d59b10876b50c995add49704e93046cbcce986c8a5d598779a378ae605229149",
+      "timing": "Task status rechecked and full bytes collected at publication after final tests; not test-guarded."
+    }
+  ],
+  "whole_original_modules_compiled": [
+    "frame_ledger.rs",
+    "workspace_memory.rs"
+  ],
+  "original_tests_filtered_not_executed": [
+    "workspace_memory_tests.rs:43 tests"
+  ],
+  "runtime_wrappers_or_bootstrap_owners_executed": false,
+  "rv64_or_qemu_or_hardware_executed": false,
+  "actual_closure_or_scrub_or_fence_executed": false,
+  "login_shell_app_deps_verified": false,
+  "implementation_files_modified": false,
+  "original_task_state_modified": false,
+  "whole_os_goal_remains_active": true,
+  "artifacts": {
+    "artifacts/anonymous_operation_hs_harness-1f631ba14acb4cef.d": {
+      "bytes": 1212,
+      "sha256": "51a75823f0e3f050bc812ce37bd1b9fcfe2e8fb89eb3a3f2131314534d2c39b6"
+    },
+    "artifacts/anonymous_operation_hs_harness-1f631ba14acb4cef": {
+      "bytes": 2368880,
+      "sha256": "f579054484e091880b2d924e13fc9c21c6457f641347808a64a0cb0b89ad861f"
+    },
+    "artifacts/shared-e709ba631c1774ff.d": {
+      "bytes": 18936,
+      "sha256": "374ba56bed124435f731cb845d2b3bd7b2ada95a70abebe7cda36d5523328ac6"
+    }
+  },
+  "cleanup": {
+    "only_target": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261004/frame-ledger-review/cargo-target",
+    "bytes_before": 155722020,
+    "artifact_readback_required_before_cleanup": true,
+    "other_worker_caches_touched": false
+  }
+}

@@ -153,6 +153,8 @@ C4 审计修复子 change 已完成，保留现路径及证据引用；当前[�
 
 **独立审计（2026-10-04，旧装配器增量）**：[20项报告](poc-to-target-cutover/reviews/20261004-legacy-assembler-reconciliation.md)确认[替换时旧注册效应遗留](legacy-assembler-replacement-effect-teardown/proposal.md)及[传递依赖者未撤出](legacy-assembler-transitive-withdrawal/proposal.md)两项限定P2，各4项未实施。6项精确原函数摘录宿主观察、3strict完成；未执行固定F1/NORMAL/formal启动/QEMU。C5普通app/deps仍沿原实施项目，C7可由删除实证关闭旧路径债务。
 
+**独立审计（2026-10-04，物理账本）**：[18项报告](poc-to-target-cutover/reviews/20261004-frame-ledger.md)补审HiveBase FrameLedger与typed lease边界；未确认新缺陷、不新增修复立项。最终完整依赖保护下20项原tests与4项宿主观察通过；owner/runtime只静态核对，无新RV64/QEMU/登录/shell/app/deps证据。
+
 ## 为什么 plan.md 是一个 umbrella change 而不是按 P0–P8 拆成九个
 
 - 「一次 runtime cutover」（D112）：C1–C6 的 M1 替代切片共享 C7 原子切换，阶段是构建/证据里程碑，**不是可独立部署的 runtime 版本**。P0–P8 还保存 M1 后任务，不能把全部长期功能误设为 C7 前置。

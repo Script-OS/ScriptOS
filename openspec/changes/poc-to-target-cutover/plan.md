@@ -61,6 +61,8 @@
 
 ## 2. 任务状态和证据等级
 
+**当前独立审计（2026-10-04，物理账本）**：[18项报告](reviews/20261004-frame-ledger.md)补审MM-1/BOOT-1/DEV-1的原FrameLedger分配、失败原子性、typed lease、隔离和归还边界，未确认新缺陷。76份最终输入（66 source/Cargo）保护下20原tests+4宿主观察通过；初测后依据dep-info补收独立tests文件并复跑，48次执行仅24个不同测试名。wrapper/boot owner静态核，无新hardware/C5普通app/deps证据，不勾原任务。
+
 **当前独立审计（2026-10-04，旧装配器增量）**：[20项报告](reviews/20261004-legacy-assembler-reconciliation.md)核D40旧效应与冷装配活跃键；新增[替换效应撤销](../legacy-assembler-replacement-effect-teardown/proposal.md)及[传递撤出](../legacy-assembler-transitive-withdrawal/proposal.md)两项P2，共8未实施任务。33 core在前8命令固定、8 supplemental仅后3strict/出版固定；8函数体/20精确摘录、1build/6宿主观察/3strict，0原模块tests/Cargo/RV64/QEMU/实际IPC/普通启动。NORMAL不调用F1，formal与C5 app/deps独立验收。
 
 **当前独立审计（2026-10-04，旧guest生命周期）**：[18项报告](reviews/20261004-legacy-guest-lifecycle.md)核create内容、region/PT/guest回滚、Running拒绝与restart接点；[完整backing初始化P2](../legacy-guest-create-backing-initialization/proposal.md)5项、[旧说明对账](../legacy-guest-lifecycle-contract-reconciliation/proposal.md)3项未实施。26 core在前13命令固定，10 supplemental仅第14命令/出版固定；2build、8宿主观察、3strict，0原模块tests/Cargo/RV64/QEMU/guest/正式scrub。M1登录/shell/app/deps独立验收。

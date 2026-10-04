@@ -1,0 +1,41 @@
+{
+  "baseline_head": "6bb4c53a71342d01660ebd120efc6c834d703de4",
+  "owned_documents": {
+    "openspec/changes/poc-to-target-cutover/reviews/20261004-frame-ledger.md": {
+      "bytes": 10264,
+      "sha256": "7d8d1ccc63ee3afe83de2a33f4035cc8f4b7b6eb0389b0bb2463cdbef20fff5f"
+    }
+  },
+  "navigation": {
+    "openspec/changes/README.md": {
+      "working_before_sha256": "f21002c40e179875b5fd20d1014916bd58b794ff2a85a590697ba9357bacb08b",
+      "working_after_sha256": "a8fb8f61de179e2a647777f6ea6fb05e12d45c54a49ecc27b479ca259d1eba3c",
+      "insertions": [
+        {
+          "anchor": "## 为什么 plan.md 是一个 umbrella change 而不是按 P0–P8 拆成九个\n",
+          "after": false,
+          "text": "**独立审计（2026-10-04，物理账本）**：[18项报告](poc-to-target-cutover/reviews/20261004-frame-ledger.md)补审HiveBase FrameLedger与typed lease边界；未确认新缺陷、不新增修复立项。最终完整依赖保护下20项原tests与4项宿主观察通过；owner/runtime只静态核对，无新RV64/QEMU/登录/shell/app/deps证据。\n\n"
+        }
+      ],
+      "foreign_working_bytes_preserved": true
+    },
+    "openspec/changes/poc-to-target-cutover/plan.md": {
+      "working_before_sha256": "eba235eff2a2a6fa4798a8da3349b0b65fc50e50cf0bbc6479c214783279db35",
+      "working_after_sha256": "786501a7e9cd814f5e45a64e8fabd7a1b50d921c1ac0d80003cc13e534a81fe2",
+      "insertions": [
+        {
+          "anchor": "## 2. 任务状态和证据等级\n\n",
+          "after": true,
+          "text": "**当前独立审计（2026-10-04，物理账本）**：[18项报告](reviews/20261004-frame-ledger.md)补审MM-1/BOOT-1/DEV-1的原FrameLedger分配、失败原子性、typed lease、隔离和归还边界，未确认新缺陷。76份最终输入（66 source/Cargo）保护下20原tests+4宿主观察通过；初测后依据dep-info补收独立tests文件并复跑，48次执行仅24个不同测试名。wrapper/boot owner静态核，无新hardware/C5普通app/deps证据，不勾原任务。\n\n"
+        }
+      ],
+      "foreign_working_bytes_preserved": true
+    }
+  },
+  "foreign_product_sha256": {
+    "crates/sos-kernel/src/lifecycle.rs": "8113585e9121c1778bd1309115929c217e6ee08cdb4f237a40ac6e8c6a6fa619",
+    "crates/sos-services/src/bin/service_net.rs": "5593b167957698afcd1daf5adb68a980fd75e1b348320ccc1cfa317a9a97e9f7"
+  },
+  "implementation_files_modified": false,
+  "original_tasks_specs_architecture_modified": false
+}
