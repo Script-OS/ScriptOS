@@ -10,7 +10,7 @@
 
 立项限定文档和注释同步：把临时 §246 的旧切片限制标为有日期的历史 checkpoint；为当前受限接线引用现有 ABI10、正式 handler/服务消费者和已有验收入口；同步 `fault.rs` 顶部接线说明。保留当前真正未完成的目标和证据层级。
 
-本 change 目前仅 PROPOSED，尚未修改权威正文或 Rust 注释，不改变 wire、权限、安装/终止顺序、预算或唯一 ActiveBatch。
+本 change 仅同步文档事实与 Rust 顶部注释，不改变 wire、权限、安装/终止顺序、预算或唯一 ActiveBatch。
 
 ## Capabilities
 
@@ -20,4 +20,4 @@
 
 拟修改 `docs/architecture/system-services/memory-service.md` §2.19.6 的临时 §246 当前证据段，以及 `crates/sos-kernel/src/fault.rs` 顶部 C2-D/production 接线注释。带日期的实施计划历史保持；PAGER-1 全量状态、C5 设计门与 apply 状态不凭此同步改变。其它 Native、Wait、VM 已立项问题由原 change 持有。
 
-证据见[FaultDispatch 逐项审计](../poc-to-target-cutover/reviews/20261003-fault-dispatch.md)。
+证据见[FaultDispatch 逐项审计](../poc-to-target-cutover/reviews/20261003-fault-dispatch.md)及[本 change 证据记录](evidence/20261005-current-evidence.md)。

@@ -1,4 +1,4 @@
-//! PAGER-1 内核侧 fault 派发机制（C2-D；host 可测，不接 production trap）。
+//! PAGER-1 内核 fault authority/mechanism（C2-D 是历史切片；host 可测，受限正式 boot-root trap 会调用）。
 //!
 //! 权威语义：`docs/architecture/system-services/memory-service.md` §2.19.6
 //! （PagerBinding 与可信 FaultContext）与 §2.19.7（fault 解析、回复能力与唯一
@@ -20,8 +20,10 @@
 //!    anonymous zero 与 existing resident 分开；page authority 必须认证来源，
 //!    fresh 页由 install commit 在 PTE `V` 发布前机械清零。
 //!
-//! production trap 接线（scause 12/13/15 → 本机制）与真实 Endpoint Invoke
-//! 属 C3 输入源。Install 绝不能只改变本状态机：production 回复必须同时提供
+//! formal_runtime 的 scause 12/13/15 handler 与 SYSTEM MM 的 FaultReceive/FaultReply
+//! 是当前受限正式 consumer（支持范围和执行证据见 Memory Service §2.19.6）。普通进程、
+//! pager replacement、真实 trap/uaccess/RFENCE 与完整 PAGER-1 尚未由此接线或 host fixture 验收。
+//! Install 绝不能只改变本状态机：production 回复必须同时提供
 //! [`FaultInstallCommit`]，把 resident handle 校验/引用/计费、PTE、TLB/I-cache
 //! 和 scheduler wake 收束在同一个不可失败 commit gate。
 

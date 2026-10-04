@@ -1866,9 +1866,18 @@ WaitResult 返回完整 source 位图，sequence 变化即使没有命中 intere
 D130 reservation 和已接收记录仍可占 pending。捕获、接收及这些状态变化的原组合事务
 负责刷新该位，不能通过第二个队列或常驻就绪缓存保存一份副本。
 
-当前实现证据（临时§246）只覆盖已有 ordinary 更新对其它位的保留、原 event proof 与
-生产入口回归。fault 位尚未进入公开 ABI 或实际发布，MM 双 interest 与 typed fault wire
-尚未开通，KernelABIRevision 仍为7；此处不代表 fault/VM/H3 已运行。
+临时§246（2026-09-13）只记录当时共享 WaitSource 的 ordinary 更新：enqueue、direct receive
+和 bounded receive 保留其它 readiness 位，fault 位尚未发布，MM 双 interest/typed fault wire
+未接通且 KernelABIRevision 为7。这是该日期的历史 checkpoint。
+
+当前 Native ABI 为 v10.0（`KernelABIRevision=10`），明确继承 v9.1 §6.1/§6.2 的一次性
+FaultReply key 与 FaultReceive/FaultReply wire。受限正式 boot-root 路径已有 SoS trap handler
+和 MM 双 interest、独立 FaultReceive/FaultReply consumer；`fault.rs` 仍持有唯一 FaultWait/view
+authority。当前源码接线与 host 证据见[FaultDispatch 逐项审计](../../../openspec/changes/poc-to-target-cutover/reviews/20261003-fault-dispatch.md)，
+原 C4 phase exit 见[C4 出口复核](../../../openspec/changes/c4-runtime-acceptance-evidence/post-repair-acceptance.md)。
+这些证据不等于普通进程 admission、pager replacement、深并发或完整 PAGER-1 已验收；该审计没有执行真实
+RISC-V trap/uaccess copy、RFENCE 或正式 HS transport。C4 出口记录也不因本段同步而变成 fault-specific
+硬件验收。完整目标仍由原 PAGER-1/H3 与后续用户闭环门推进。
 
 
 匿名 Reserve 的 view 准入与发布（临时§247）：HS Prepare 前，内核同时占用原 lifecycle
