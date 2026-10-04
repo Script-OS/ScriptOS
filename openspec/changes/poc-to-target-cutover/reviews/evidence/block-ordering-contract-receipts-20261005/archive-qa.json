@@ -1,0 +1,89 @@
+{
+  "utc": "2026-10-04T16:42:28.583108+00:00",
+  "head": "2ecd60b62a833d6395b7dc4689afa96a5b146f18",
+  "report_ids": [
+    "P01",
+    "P02",
+    "P03",
+    "P04",
+    "N01",
+    "N02",
+    "N03",
+    "N04",
+    "N05",
+    "N06",
+    "I01",
+    "I02",
+    "I03",
+    "R01",
+    "R02",
+    "R03",
+    "M01",
+    "M02",
+    "M03",
+    "M04",
+    "M05",
+    "M06",
+    "M07",
+    "M08",
+    "M09",
+    "U01",
+    "U02",
+    "U03"
+  ],
+  "current_readback": {
+    "rc": 0,
+    "stdout": "{\"ok\": true, \"member_count\": 98, \"strict_receipts\": 6, \"accepted_doc_tasks\": 16, \"ordering_snapshot_unchecked\": 5, \"ordering_receipt_checked\": 5, \"owned_current_checked\": true, \"tests_reexecuted\": false}\n",
+    "stderr": ""
+  },
+  "owned_diff_check_rc": 0,
+  "local_links": [
+    {
+      "from": "openspec/changes/poc-to-target-cutover/reviews/20261005-block-ordering-and-contract-receipts.md",
+      "target": "openspec/changes/block-dma-mmio-ordering-integrity/tasks.md",
+      "exists_in_head": true,
+      "owned_new_file": false
+    },
+    {
+      "from": "openspec/changes/poc-to-target-cutover/reviews/20261005-block-ordering-and-contract-receipts.md",
+      "target": "openspec/changes/poc-to-target-cutover/reviews/evidence/block-ordering-contract-receipts-20261005/index.md",
+      "exists_in_head": false,
+      "owned_new_file": true
+    },
+    {
+      "from": "openspec/changes/poc-to-target-cutover/reviews/20261005-block-ordering-and-contract-receipts.md",
+      "target": "openspec/changes/poc-to-target-cutover/reviews/evidence/block-ordering-contract-receipts-20261005/index.md",
+      "exists_in_head": false,
+      "owned_new_file": true
+    },
+    {
+      "from": "openspec/changes/poc-to-target-cutover/reviews/evidence/block-ordering-contract-receipts-20261005/index.md",
+      "target": "openspec/changes/poc-to-target-cutover/reviews/20261005-block-ordering-and-contract-receipts.md",
+      "exists_in_head": false,
+      "owned_new_file": true
+    },
+    {
+      "from": "openspec/changes/poc-to-target-cutover/reviews/evidence/block-ordering-contract-receipts-20261005/index.md",
+      "target": "openspec/changes/poc-to-target-cutover/reviews/evidence/block-ordering-contract-receipts-20261005/manifest.json",
+      "exists_in_head": false,
+      "owned_new_file": true
+    },
+    {
+      "from": "openspec/changes/poc-to-target-cutover/reviews/evidence/block-ordering-contract-receipts-20261005/index.md",
+      "target": "openspec/changes/poc-to-target-cutover/reviews/evidence/block-ordering-contract-receipts-20261005/scope.json",
+      "exists_in_head": false,
+      "owned_new_file": true
+    },
+    {
+      "from": "openspec/changes/poc-to-target-cutover/reviews/evidence/block-ordering-contract-receipts-20261005/index.md",
+      "target": "openspec/changes/poc-to-target-cutover/reviews/evidence/block-ordering-contract-receipts-20261005/bundle.zip",
+      "exists_in_head": false,
+      "owned_new_file": true
+    }
+  ],
+  "harness_repairs": [
+    "First nav helper expected four split columns; actual table has three. Corrected before any navigation write.",
+    "First verifier treated all input inventories as dicts; source-facts uses list/before_* fields. Corrected before passing readback."
+  ],
+  "not_runtime_tests": true
+}

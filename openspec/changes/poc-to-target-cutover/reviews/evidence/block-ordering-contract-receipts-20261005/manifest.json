@@ -1,0 +1,405 @@
+{
+  "utc": "2026-10-04T16:39:14.354837+00:00",
+  "baseline_head": "2ecd60b62a833d6395b7dc4689afa96a5b146f18",
+  "bundle": {
+    "path": "bundle.zip",
+    "bytes": 1204498,
+    "sha256": "ad54985b009603e6373f80c47069cac618451623a3e6a4cd2b2adb7441b35c42"
+  },
+  "member_count": 98,
+  "members": {
+    "block-adapter-ordering/current-block-driver.rs": {
+      "bytes": 50535,
+      "sha256": "4049ee958bc1d5c816c90c64ef807fc9eab5a5c8e9137e82af674ae4f92cd981"
+    },
+    "block-adapter-ordering/external-source.json": {
+      "bytes": 304,
+      "sha256": "fafe061c4c8b015d0f7fdde39df986159d84c456e3eeb429cf0d177cb4d75496"
+    },
+    "block-adapter-ordering/freeze.json": {
+      "bytes": 2171,
+      "sha256": "83b506a1a4cc6f7a15a5f4b4cf14cddb508a22631d72e4fa4738e3b5b495dd89"
+    },
+    "block-adapter-ordering/inputs/crates/hivebase/src/boot_block.rs": {
+      "bytes": 67092,
+      "sha256": "f3233fd46090db5c47556e52f63ce3e7b6d3c048e25fa2261531484d4a150ace"
+    },
+    "block-adapter-ordering/inputs/crates/system-services/src/bin/block-driver.rs": {
+      "bytes": 50535,
+      "sha256": "4049ee958bc1d5c816c90c64ef807fc9eab5a5c8e9137e82af674ae4f92cd981"
+    },
+    "block-adapter-ordering/inputs/crates/virtio-block-core/src/lib.rs": {
+      "bytes": 34581,
+      "sha256": "00fdced4e8521adb2da77919c1cbd6dea795519b55805efff40461dc7a0c2136"
+    },
+    "block-adapter-ordering/inputs/crates/virtio-mmio-core/src/lib.rs": {
+      "bytes": 18691,
+      "sha256": "6662642d132e223e3e2386558939b5bbea1494ba2e1f823b3eb262d4d29efabd"
+    },
+    "block-adapter-ordering/inputs/docs/architecture/system-services/device-and-resource.md": {
+      "bytes": 125804,
+      "sha256": "7535e59b19fc04cbc0e4fda1c428af7c84f3057b619ce4d25bcd15e83b036cbb"
+    },
+    "block-adapter-ordering/inputs/docs/decisions/D121-dtb-resource-adaptation.md": {
+      "bytes": 14737,
+      "sha256": "82ed85eff5874cbac7dab75085232076048ef9593bf8fbde9483fdf8080d7409"
+    },
+    "block-adapter-ordering/inputs/docs/decisions/D124-modern-virtio-boot-block.md": {
+      "bytes": 22267,
+      "sha256": "c90c6d3d04a51a378647df6407eb028b041e3056b519b7e914ebb52e1b4ff4f2"
+    },
+    "block-adapter-ordering/inputs/docs/platforms/qemu/index.md": {
+      "bytes": 15586,
+      "sha256": "61fd3ee8bbc3373864dcee6e54698fbd0c14c7218ca1345fcde3c73c4689f3b6"
+    },
+    "block-adapter-ordering/inputs/openspec/changes/block-dma-mmio-ordering-integrity/design.md": {
+      "bytes": 1655,
+      "sha256": "93df4a33ac9f38ae9a6843c6a3117f46b844c74f6aa45a3aaa18db248d4e01c0"
+    },
+    "block-adapter-ordering/inputs/openspec/changes/block-dma-mmio-ordering-integrity/proposal.md": {
+      "bytes": 2814,
+      "sha256": "c93e61fd90d93df42999636a1ccfd0b5b5471b9da0a77aa26fce917a2daebc7d"
+    },
+    "block-adapter-ordering/inputs/openspec/changes/block-dma-mmio-ordering-integrity/tasks.md": {
+      "bytes": 1285,
+      "sha256": "f431146632641bc3e727e95a84eed7aad89e0e641bdb1866cf26001be442ae83"
+    },
+    "block-adapter-ordering/working-block.diff": {
+      "bytes": 2268,
+      "sha256": "640a2999c2699c4f02729c8a30c33dc8e50e82ea709012449681e9dafb33f72e"
+    },
+    "document-receipts/boot-memory-import-profile-contract/change-docs/design.md": {
+      "bytes": 1709,
+      "sha256": "4ccb2103a0e0beff8dd065ccc27676a395c4f7947392604f94ae80b12c1bac19"
+    },
+    "document-receipts/boot-memory-import-profile-contract/change-docs/evidence.md": {
+      "bytes": 2275,
+      "sha256": "b928659022232804ab089adf056e818e14b2ee872dc62ca81ac421129b059dc6"
+    },
+    "document-receipts/boot-memory-import-profile-contract/change-docs/proposal.md": {
+      "bytes": 1764,
+      "sha256": "aba2d71f5d3ad5b2f59706b9c7098cfc2074515bff7d71b64a06345aaa94511f"
+    },
+    "document-receipts/boot-memory-import-profile-contract/change-docs/tasks.md": {
+      "bytes": 563,
+      "sha256": "97f9c088ada774aff102ff7365dce5ec6838dcf7287806f654e5df7ce439218f"
+    },
+    "document-receipts/boot-memory-import-profile-contract/commit.diff": {
+      "bytes": 30414,
+      "sha256": "91b8d22c788630932370d0b2d134cc3d3bc6cacdb85ca8d8607ee2c52cbee7c1"
+    },
+    "document-receipts/boot-memory-import-profile-contract/name-status.txt": {
+      "bytes": 331,
+      "sha256": "dbe03c4ba807cd39e022865f9eb4971f2306dfcd775c76148f54c50c16c00c44"
+    },
+    "document-receipts/inventory.json": {
+      "bytes": 81689,
+      "sha256": "6427bb6168fe82f371288ef89c4a51db996bcffd721d168a6280e85a6aeb49b4"
+    },
+    "document-receipts/mm-import-window-retirement-contract/change-docs/design.md": {
+      "bytes": 2054,
+      "sha256": "c3d77b6cacfde1d0f860ab207fc82173a3979e2674ecaffbfa2dc6e979dc8471"
+    },
+    "document-receipts/mm-import-window-retirement-contract/change-docs/evidence.md": {
+      "bytes": 1922,
+      "sha256": "c7196cdd60c51fce730d4c76afb6642c7ff8e22e486650cf82e2e7042c356de9"
+    },
+    "document-receipts/mm-import-window-retirement-contract/change-docs/proposal.md": {
+      "bytes": 1903,
+      "sha256": "572a1ff2c52644b1a852d7bb49d999b9830ccba494b26e1e9c23765a8827799a"
+    },
+    "document-receipts/mm-import-window-retirement-contract/change-docs/tasks.md": {
+      "bytes": 650,
+      "sha256": "088d458c0ee63e2cccfef32d4f78080b3c970b4c0dff0b71206a5d4010842fb9"
+    },
+    "document-receipts/mm-import-window-retirement-contract/commit.diff": {
+      "bytes": 12777,
+      "sha256": "3fc30efad3ffad8b51fd78d0b172eb2e1a9cb1bc2e68027020f648927b8f92b4"
+    },
+    "document-receipts/mm-import-window-retirement-contract/name-status.txt": {
+      "bytes": 347,
+      "sha256": "6997577442dca7bd435f9006a4030c8f922b327acef6ec80dbabe41585730f18"
+    },
+    "document-receipts/native-uaccess-contract-reconciliation/change-docs/design.md": {
+      "bytes": 1737,
+      "sha256": "96cd7ac830f46ac3fe3349463d0dceb52a6116e8cd8fe62c0ecda71cfb13ba74"
+    },
+    "document-receipts/native-uaccess-contract-reconciliation/change-docs/evidence.md": {
+      "bytes": 2037,
+      "sha256": "999ab89cc69a153d145a699e341d224f153b495f952ff5e40518a52ccfa7f7b7"
+    },
+    "document-receipts/native-uaccess-contract-reconciliation/change-docs/proposal.md": {
+      "bytes": 1856,
+      "sha256": "695797cc70da5db6bf475664622e6e28ebe636cd101ea607596787d608176624"
+    },
+    "document-receipts/native-uaccess-contract-reconciliation/change-docs/tasks.md": {
+      "bytes": 818,
+      "sha256": "9e730aa27567aec0311390ef1263c78736a852d8139bacf0ccda588ba09f8cd6"
+    },
+    "document-receipts/native-uaccess-contract-reconciliation/commit.diff": {
+      "bytes": 9504,
+      "sha256": "3d0c2d7373663a294c9d58b4a84b7937230725f9f95a3a1dd6067858fb3edbed"
+    },
+    "document-receipts/native-uaccess-contract-reconciliation/name-status.txt": {
+      "bytes": 276,
+      "sha256": "3e68578031b5439346524bf2b1bf35812e661595f341cb9a0324a7758805ab9b"
+    },
+    "document-receipts/notes.md": {
+      "bytes": 13688,
+      "sha256": "425b06111c38d6bc2311e1b4c02544beda409c736bd06c572f521cd98329747e"
+    },
+    "document-receipts/package-catalog-contract-reconciliation/change-docs/design.md": {
+      "bytes": 3243,
+      "sha256": "b0c311ab1efbb4a608d4cc09d59514452e7f3209913ac821ec9cb43ba3cc4294"
+    },
+    "document-receipts/package-catalog-contract-reconciliation/change-docs/evidence.md": {
+      "bytes": 2717,
+      "sha256": "8e696e6c0be6b475bdd70e487fc1bff13ad0d0a6af2b65c1ff86e294fa43f6ba"
+    },
+    "document-receipts/package-catalog-contract-reconciliation/change-docs/proposal.md": {
+      "bytes": 2176,
+      "sha256": "21350200c8dd6763a22bce61ffc310828220b76a8eb745567be30c8349afc20c"
+    },
+    "document-receipts/package-catalog-contract-reconciliation/change-docs/tasks.md": {
+      "bytes": 862,
+      "sha256": "aea9e07814309ff100d1abd3821afcbb568c784b71b9a9d1fabd2a78b36ff308"
+    },
+    "document-receipts/package-catalog-contract-reconciliation/commit.diff": {
+      "bytes": 17502,
+      "sha256": "dc4779093c53ea62df3ae85cb6f86b7a2eab626011de2e8849c5eb1d9abc3a33"
+    },
+    "document-receipts/package-catalog-contract-reconciliation/name-status.txt": {
+      "bytes": 442,
+      "sha256": "146c0dcf143aceb5e7a5bc53807cf3705ff352f67618dc1ecbc64fd97cdd6d3e"
+    },
+    "document-source-facts/inputs/crates/boot/verify-formal-abi.sh": {
+      "bytes": 138513,
+      "sha256": "f2b9732679ed1afda40373414f453b2f893c6cff1c03d01b2b63e8c73b48ea17"
+    },
+    "document-source-facts/inputs/crates/shared/src/audit_record.rs": {
+      "bytes": 25561,
+      "sha256": "c8959a62831a6361a31b0d91fa3b72ffdfc8304053d73ebfa70e16a5b21672f7"
+    },
+    "document-source-facts/inputs/crates/shared/src/boot_memory_import.rs": {
+      "bytes": 72081,
+      "sha256": "791f20f1bcdb2657633410ca7148fcc70cac152b7cc5fce3dce7eb8784a52f8a"
+    },
+    "document-source-facts/inputs/crates/shared/src/boot_private_handoff.rs": {
+      "bytes": 49332,
+      "sha256": "24beb78b2d68a24588e8bfe733af5c7c9034c52b2286ce51d9ed337ee5dc1d05"
+    },
+    "document-source-facts/inputs/crates/shared/src/kernel_abi.rs": {
+      "bytes": 192699,
+      "sha256": "1240a3e513ee5652a8416ccb3089e3e5b55504dd9676c85fedc0e5e94ae9f0de"
+    },
+    "document-source-facts/inputs/crates/shared/src/package_catalog_service.rs": {
+      "bytes": 16710,
+      "sha256": "7fab374449947b65f05a561e70ac572210754f756fb6e01173a6432be61c6348"
+    },
+    "document-source-facts/inputs/crates/shared/src/system_boot.rs": {
+      "bytes": 163739,
+      "sha256": "ce217221606418270a860ba1bc3ae7c5087fe0ad8e3f86a8574cc5ea364c8869"
+    },
+    "document-source-facts/inputs/crates/sos-kernel/src/boot_import_window.rs": {
+      "bytes": 87274,
+      "sha256": "50261f0905658025209973c9163771e82ef37382bf22a96007118ce35dacc20a"
+    },
+    "document-source-facts/inputs/crates/sos-kernel/src/boot_materializer.rs": {
+      "bytes": 499594,
+      "sha256": "2f892f68acc9dc13b0a9030e2106cd656ade8f194e2db9760668d82a047e6632"
+    },
+    "document-source-facts/inputs/crates/sos-kernel/src/boot_private_handoff.rs": {
+      "bytes": 44217,
+      "sha256": "403eb54341a696149fc4a0327bcd92daeda6abe9480b064b64cec5262458c54f"
+    },
+    "document-source-facts/inputs/crates/sos-kernel/src/formal_runtime.rs": {
+      "bytes": 675432,
+      "sha256": "87e0f85c54d8baaea5242ee486de31ad733c36200da4980e148d684f72d37a65"
+    },
+    "document-source-facts/inputs/crates/sos-kernel/src/lifecycle.rs": {
+      "bytes": 1570801,
+      "sha256": "c7834003097609e8685fda74ecd11f59e58ce9e18b2b7d04ead765a126094f2a"
+    },
+    "document-source-facts/inputs/crates/sos-kernel/src/production_runtime.rs": {
+      "bytes": 854120,
+      "sha256": "4fc8050e890a9b4cbdab3a1241a49dda0c5adaeff42f3ed3231c52cfe879b823"
+    },
+    "document-source-facts/inputs/crates/sos-kernel/src/uaccess.rs": {
+      "bytes": 4802,
+      "sha256": "0b72c5800915e8951df6d929c9c1f54b1148322d933d5f09459236eeab25aa92"
+    },
+    "document-source-facts/inputs/crates/sos-kernel/src/vm.rs": {
+      "bytes": 205304,
+      "sha256": "0ad6b8260b34819448ef2a3dd7be2d2b053bf001d86c37b1255f425b43a231f0"
+    },
+    "document-source-facts/inputs/crates/system-services/src/package_runtime.rs": {
+      "bytes": 19639,
+      "sha256": "389b0c02bcba24de9121339b58d9d52c19fdfcdb1c37d28fe2569f4adf39ad90"
+    },
+    "document-source-facts/inputs/openspec/changes/c4-runtime-acceptance-evidence/post-repair-acceptance.md": {
+      "bytes": 10803,
+      "sha256": "e0dd4ce2f4538de8239b745fb84d6f988eee08fb392054a4f320281fd2c6fbe6"
+    },
+    "document-source-facts/inventory.json": {
+      "bytes": 11232,
+      "sha256": "8f0a9ddabc4191b8c5ecf9514909477914a107412bb3556fc94a1ba21817931b"
+    },
+    "document-source-facts/notes.md": {
+      "bytes": 831,
+      "sha256": "d05550689af77f660d4d136a9e93fc1841ef9ba15d7434b5fd9f8dd1207b6bfb"
+    },
+    "uart-marker-inventory/inputs/crates/boot/run.sh": {
+      "bytes": 179276,
+      "sha256": "e51d7caee6581eda148152b59c907f43501d47898873d645a178f4d30f9716e0"
+    },
+    "uart-marker-inventory/inputs/crates/hivebase/src/console.rs": {
+      "bytes": 7403,
+      "sha256": "3a161c0f8a8448dc4d89f0d8856a863f9616c20c0b3b548439910f1a7ff8ca33"
+    },
+    "uart-marker-inventory/inputs/crates/hivebase/src/lib.rs": {
+      "bytes": 42326,
+      "sha256": "7f4d524dedad4d34a3db045f213a921480c2b0e6e7eaefb9acbf619f45713bb8"
+    },
+    "uart-marker-inventory/inputs/crates/hivebase/src/trap.rs": {
+      "bytes": 27648,
+      "sha256": "0c0388f30a9fef039347e2077d79a20d18c58f3749866b2437869ea23712378e"
+    },
+    "uart-marker-inventory/inputs/crates/sos-kernel/src/console.rs": {
+      "bytes": 4650,
+      "sha256": "87b722f2c42642f25d92cfe15d965fee3f7d6f8c4cf91f6688dc6b41a854c90d"
+    },
+    "uart-marker-inventory/inputs/crates/sos-kernel/src/trap.rs": {
+      "bytes": 56650,
+      "sha256": "f2297521b35dd1f47818f8f430a2c1440ce045f8efd2a88dd8c84857e7bc6d56"
+    },
+    "uart-marker-inventory/inputs/crates/sos-services/src/bin/service_assembler.rs": {
+      "bytes": 64215,
+      "sha256": "ba9961f96d82f0121104d0f361f2f28f3c722eff755432170e21a6c9b134d1c8"
+    },
+    "uart-marker-inventory/inputs/crates/sos-services/src/bin/service_pm.rs": {
+      "bytes": 277407,
+      "sha256": "2c0aafb51c8fd4e9e452c714c84d1954929c3c386406364c639cc215bdb1ccf8"
+    },
+    "uart-marker-inventory/inputs/crates/sos-services/src/lib.rs": {
+      "bytes": 106567,
+      "sha256": "dbaa14ae6a7a295faba23c24d4bf614265318044bba3c87a8bbfc12a3cac9371"
+    },
+    "uart-marker-inventory/inputs/openspec/changes/legacy-assembler-inactive-consumer-reconciliation/evidence.md": {
+      "bytes": 2861,
+      "sha256": "07358886428aa7a0b7aa4628a487e1e220b892502a02862a3c7ff4d964631f8d"
+    },
+    "uart-marker-inventory/inputs/openspec/changes/legacy-net-dma-state-retention/evidence.md": {
+      "bytes": 6948,
+      "sha256": "876796bb53363370e340898fad33be573976df52d4ffb81d68096f8b96bf97ce"
+    },
+    "uart-marker-inventory/inventory.json": {
+      "bytes": 28543,
+      "sha256": "0b0d0473588cf6085cc204e5c62410011dd5cc2b04a5b0af156ebaa16b0db08f"
+    },
+    "uart-marker-inventory/notes.md": {
+      "bytes": 2201,
+      "sha256": "86cf7c25900560967c97a952f4dacf06af9243395eed06fc52d0e34f6fb250c7"
+    },
+    "checks/block-dma-mmio-ordering-integrity.stderr": {
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "checks/block-dma-mmio-ordering-integrity.stdout": {
+      "bytes": 52,
+      "sha256": "f8be77eb8ebee5548c1d19a4d1981f65d0a48dd243734a85b5dbb5335347e18d"
+    },
+    "checks/boot-memory-import-profile-contract.stderr": {
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "checks/boot-memory-import-profile-contract.stdout": {
+      "bytes": 54,
+      "sha256": "b8feb1a51a273dd6c124c488007bf2d6984172f751f58cbbf6bc769b5a8f7652"
+    },
+    "checks/mm-import-window-retirement-contract.stderr": {
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "checks/mm-import-window-retirement-contract.stdout": {
+      "bytes": 55,
+      "sha256": "4a21bc81dee6ddcb20d0db36c383458bd8cd591b9e16f6b32a696aa3f49c97c3"
+    },
+    "checks/native-uaccess-contract-reconciliation.stderr": {
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "checks/native-uaccess-contract-reconciliation.stdout": {
+      "bytes": 57,
+      "sha256": "c9de6ddd4a831b2ea973cafda4d01eb65190610fa47b6c41ebdebb2a5f2f0278"
+    },
+    "checks/package-catalog-contract-reconciliation.stderr": {
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "checks/package-catalog-contract-reconciliation.stdout": {
+      "bytes": 58,
+      "sha256": "7927b224f4b1de4e861a2f576f44362bad0fb623230c5c22b0afa06a6c08e21b"
+    },
+    "checks/poc-to-target-cutover.stderr": {
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "checks/poc-to-target-cutover.stdout": {
+      "bytes": 40,
+      "sha256": "99b62dd83dcd9a1a828cb66f2ba014608519e2189e538d82b33bdecc3c8f8440"
+    },
+    "checks/strict-results.json": {
+      "bytes": 1373,
+      "sha256": "d8ace6dfe2677179467b118f73fc37def4d8c70e4a706393c4af506e8a5f224d"
+    },
+    "design-inputs/inventory.json": {
+      "bytes": 928,
+      "sha256": "31d819bb74e82166f46b241fb209fe48735fbc1b929fb457b87857364ccc6100"
+    },
+    "design-inputs/openspec/changes/c5-stream-terminal-foundation/implementation-plan.md": {
+      "bytes": 5029,
+      "sha256": "12d9ac999893f0c694f819ee250435a65c99675f3363705401c238fb0b1cfe12"
+    },
+    "design-inputs/openspec/changes/c6-m1-cutover-rehearsal/implementation-plan.md": {
+      "bytes": 4239,
+      "sha256": "563e2379e31a80cd0d47a93cd0a7e2d6d2182c4f65960fcb5fe7abf4d16bd5e9"
+    },
+    "design-inputs/openspec/changes/poc-to-target-cutover/milestones/closed-world-cutover.md": {
+      "bytes": 23675,
+      "sha256": "1196ef0b2c633fe144791ca697f3c65124a0dc632e66d447a3eb9902d01611bc"
+    },
+    "block-committed-receipt/commit.diff": {
+      "bytes": 30571,
+      "sha256": "3d046c9fdafb27163f69f3620bc590ce59b32304d11519ca282534844680147a"
+    },
+    "block-committed-receipt/inputs/crates/system-services/src/bin/block-driver.rs": {
+      "bytes": 50535,
+      "sha256": "4049ee958bc1d5c816c90c64ef807fc9eab5a5c8e9137e82af674ae4f92cd981"
+    },
+    "block-committed-receipt/inputs/openspec/changes/block-dma-mmio-ordering-integrity/evidence/guest-device-trace.txt": {
+      "bytes": 6997,
+      "sha256": "3087cba7dde15d5acb2584671354969b2a7757b3880aadadf7c304d4fb5406cd"
+    },
+    "block-committed-receipt/inputs/openspec/changes/block-dma-mmio-ordering-integrity/evidence/rv64-disassembly.txt": {
+      "bytes": 8095,
+      "sha256": "ece0b29eeb4d90a1769a8af66209c3db94b3c5d3b324c530faa01acc00fbeb5c"
+    },
+    "block-committed-receipt/inputs/openspec/changes/block-dma-mmio-ordering-integrity/evidence.md": {
+      "bytes": 7537,
+      "sha256": "387ab7fe9ebc97a86685cc70f97a1d1c2989d81b1adfdd44a811b77be40e9f4c"
+    },
+    "block-committed-receipt/inputs/openspec/changes/block-dma-mmio-ordering-integrity/proposal.md": {
+      "bytes": 2905,
+      "sha256": "f0c7747635fd5c7016f56a23179e97bd7871ecbb07bb1c3d6894d9f9e2ab86e9"
+    },
+    "block-committed-receipt/inputs/openspec/changes/block-dma-mmio-ordering-integrity/tasks.md": {
+      "bytes": 1285,
+      "sha256": "8fe628f6a4b2067a21dbe717851727c3b308895996ee6820aeaa173ee7c0400a"
+    },
+    "block-committed-receipt/inventory.json": {
+      "bytes": 1413,
+      "sha256": "07a7bcd9464cb30fe9eb920280cb593b2f941b710381f08cd4d4cea74ff43b1f"
+    }
+  },
+  "limits": "Read-only static/source/commit/strict receipts. No fresh host Rust tests, target build, signing or guest execution."
+}

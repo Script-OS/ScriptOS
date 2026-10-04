@@ -61,6 +61,8 @@
 
 ## 2. 任务状态和证据等级
 
+**当前独立复审（2026-10-05，block ordering与合同修复）**：[28项报告](reviews/20261005-block-ordering-and-contract-receipts.md)核Package4/4、uaccess6/6、import profile3/3、retirement3/3及2ecd60b6 ordering5/5原收据。只读冻结/六项目strict；实际汇编与设备读写/reset由实施方运行，Flush推断/原完整工件留存与正式门RC1、外部TERM/无Ready-SRST限制不抹平。Root只更新审计导航，普通登录/shell/app-deps未因此完成；UART接点归原C6旧断言覆盖，整体OS审计继续。
+
 **当前独立因果对照与修复收据（2026-10-04）**：[18项报告](reviews/20261004-secondary-block-causal-controls.md)三轮新QEMU补原二进制B往返后block2144复现、ready恢复仍失败、A迟到完成后错误offset重试。两次隔离RV64/两strict，三runner外部TERM/143，无修复或双SRST通过；原B4项未勾、最小修复仍待裁定，LB17沿C6/C7。82821d3d assembler4/4、a84ad953 DMA5/5、150fe892 stack docs2/2收据静态已核，未重跑peer验收；三个stopped-child宿主控制无新finding。正式登录/shell/app-deps与D124边界不变。
 
 **当前独立追查（2026-10-04，A/B块读与修复收据）**：[12项QEMU追查](reviews/20261004-secondary-workspace-block-live.md)从8a3beea隔离构建，B cmp/hello成功后切回A block2143失败；两诊断确认poll耗尽、A套B偏移和PFN重装后status0，原B2144因果仍待收敛。五轮含一个旧日志排除案例，均外部TERM/runner143，无整链通过。原B分流4项保持未完，旧LB17归C6/C7；1d14d071 wait与c3810d8a H codec各4/4实施收据静态已核，Root未重跑其host/RV64/guest，不代签C5登录/app-deps。

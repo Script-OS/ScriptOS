@@ -43,7 +43,7 @@ OpenSpec 工作流：`proposal.md`（why/what）→ `design.md`（how）→ `tas
 | [`random-secret-reclaim-evidence-reconciliation/`](random-secret-reclaim-evidence-reconciliation/proposal.md) | Random规范当前D90 secret回收证据同步 | PROPOSED；仅一段过期raw receipt/未逐页scrub陈述，保留generic typed owner与证据范围。 |
 | [`dma-binding-key-generation-integrity/`](dma-binding-key-generation-integrity/proposal.md) | Device generation内DMA binding key递增与全等重试 | 已实施（d030dd4e），4项已勾；收据记录第二pin同/低key零HS transport effect、1005 host及RV64 C4 ELF通过，未验签名/QEMU/普通用户DMA。 |
 | [`raw-store-current-evidence-reconciliation/`](raw-store-current-evidence-reconciliation/proposal.md) | STORE-1完整mount/Ready与transaction范围当前证据同步 | PROPOSED；仅限定状态段，两处八类说明待同步，正文/实现未改。 |
-| [`block-dma-mmio-ordering-integrity/`](block-dma-mmio-ordering-integrity/proposal.md) | VU block DMA发布到MMIO通知的硬件顺序 | PROPOSED；idx后缺少内存写→I/O写屏障，简化RV64 lowering已观察；无正式ELF/guest乱序故障，未修实现。 |
+| [`block-dma-mmio-ordering-integrity/`](block-dma-mmio-ordering-integrity/proposal.md) | VU block DMA发布到MMIO通知的硬件顺序 | IMPLEMENTED 2ecd60b6；原5/5，实际RV64 fence/设备trace收据已核；Flush推断、完整门债务RC1及无Ready/SRST限制保留，不代签C5。 |
 | [`audit-record-current-evidence-reconciliation/`](audit-record-current-evidence-reconciliation/proposal.md) | Audit record当前typed stream接线及证据说明 | 已实施（abc14faa），4项已勾；仅文档状态与引用同步，未重跑typed Audit/签名/QEMU。 |
 | [`raw-store-segment-generation-contract-reconciliation/`](raw-store-segment-generation-contract-reconciliation/proposal.md) | RawStore Free/Active的segment代际递增时机 | PROPOSED；架构回收时递增与格式激活时递增冲突，仅副本同步，不实施GC。 |
 | [`raw-store-receipt-admission-order-contract-reconciliation/`](raw-store-receipt-admission-order-contract-reconciliation/proposal.md) | RawStore Receipt准入自身metadata Read与业务效果顺序 | PROPOSED；限定准入I/O措辞，保持业务/Caller payload/COW/Write前置门，未实施。 |
@@ -68,7 +68,7 @@ OpenSpec 工作流：`proposal.md`（why/what）→ `design.md`（how）→ `tas
 | [`fat-directory-visible-offset/`](fat-directory-visible-offset/proposal.md) | FAT子目录枚举先skip后过滤点目录项导致可见offset错位 | PROPOSED；五offset真实后端观察已确认，未改实现，不引入formal cookie。 |
 | [`wasm-signed-division-semantics/`](wasm-signed-division-semantics/proposal.md) | 旧MVP i32/i64 signed division对MIN/-1的错误成功终局 | PROPOSED；合法Core模块双引擎观察确认，尚未修正，不开正式WASM或C5 apply。 |
 | [`capability-current-evidence-reconciliation/`](capability-current-evidence-reconciliation/proposal.md) | AUTH-1 object routing、Native VU 与 D90 当前证据同步 | PROPOSED；历史切片与受限正式路径分开，正文和实现未改。 |
-| [`native-uaccess-contract-reconciliation/`](native-uaccess-contract-reconciliation/proposal.md) | 通用/typed uaccess 范围与完整/分段 helper 消费者说明 | PROPOSED；限定文档和注释，不扩大通用480B或改变事务。 |
+| [`native-uaccess-contract-reconciliation/`](native-uaccess-contract-reconciliation/proposal.md) | 通用/typed uaccess 范围与完整/分段 helper 消费者说明 | IMPLEMENTED 12edf022；原6/6，480B通用/656B typed与完整/分段消费者注释已复核，执行体未改；原host不代签fault guest。 |
 | [`vm-local-table-topology-integrity/`](vm-local-table-topology-integrity/proposal.md) | 同根/跨根本地页表 alias 的 detach/free 预检 | PROPOSED；三项隔离 host 观察已保全，尚未实施修复，用户可达性未证明。 |
 | [`fault-current-evidence-reconciliation/`](fault-current-evidence-reconciliation/proposal.md) | Fault wire、MM 双来源与正式 trap 当前接线说明 | PROPOSED；仅文档/注释同步，47 项既有 host tests 通过不代签完整 PAGER-1。 |
 | [`anonymous-current-evidence-reconciliation/`](anonymous-current-evidence-reconciliation/proposal.md) | 匿名内存当前 C4 授权与回收证据分层 | PROPOSED；仅同步 grants/guard 的过期现在时，尚未修改正文，不代签完整 H4。 |
@@ -80,11 +80,11 @@ OpenSpec 工作流：`proposal.md`（why/what）→ `design.md`（how）→ `tas
 | [`startup-current-evidence-reconciliation/`](startup-current-evidence-reconciliation/proposal.md) | Startup ABI与LIFE-1/production当前证据同步 | PROPOSED；正文/注释未改，保留ordinary producer与完整运行门。 |
 | [`identity-recovery-contract-reconciliation/`](identity-recovery-contract-reconciliation/proposal.md) | Identity recovery descriptor、Ready/窗口与当前控制面证据同步 | PROPOSED；限定两份文档，恢复实现与C5登录门不变。 |
 | [`credential-recovery-contract-reconciliation/`](credential-recovery-contract-reconciliation/proposal.md) | Credential Ready、调用窗口与当前恢复接线同步 | PROPOSED；限定三份文档，保留秘密生命周期与C5认证门。 |
-| [`package-catalog-contract-reconciliation/`](package-catalog-contract-reconciliation/proposal.md) | Package/assembler Ready、catalog Buffer预算与当前C4证据同步 | PROPOSED；限定合同/当前状态段，用户Promote与C5执行门不变。 |
+| [`package-catalog-contract-reconciliation/`](package-catalog-contract-reconciliation/proposal.md) | Package/assembler Ready、catalog Buffer预算与当前C4证据同步 | IMPLEMENTED 0f9f2b02；原4/4，grant/Ready5/6、operation ceiling1与C4/用户执行边界已核；纯合同同步，未新跑guest。 |
 | [`boot-slot-negative-corpus-completion/`](boot-slot-negative-corpus-completion/proposal.md) | Boot slot key/signature 与 header/range 专项负例补全 | PROPOSED；限定现有测试模块，未确认认证绕过，尚未新增测试或改实现。 |
 | [`boot-precontent-backing-cleanup/`](boot-precontent-backing-cleanup/proposal.md) | Boot Materializing 页经正式 cleanup 入口关闭 BackingLive | 已实施（9fbdf63d）；本轮20项原host复验、6条strict通过；非guest或完整M1验收。 |
-| [`boot-memory-import-profile-contract/`](boot-memory-import-profile-contract/proposal.md) | MM import 当前 C3/C4格式、domain与容量契约对账 | PROPOSED；限定正文副本，C4 exact codec/profile host 已复验，未改格式/预算或实施同步。 |
-| [`mm-import-window-retirement-contract/`](mm-import-window-retirement-contract/proposal.md) | 全窗PTE close、逐页recycle与最终Ready提交点对账 | PROPOSED；规范全批推进与实现逐页进度冲突，未改正文/运行语义或C5 apply。 |
+| [`boot-memory-import-profile-contract/`](boot-memory-import-profile-contract/proposal.md) | MM import 当前 C3/C4格式、domain与容量契约对账 | IMPLEMENTED 377c45ec；原3/3，C3/C4唯一revision、storage/物理/leaf边界已核；未改格式/预算或授C5 apply。 |
+| [`mm-import-window-retirement-contract/`](mm-import-window-retirement-contract/proposal.md) | 全窗PTE close、逐页recycle与最终Ready提交点对账 | IMPLEMENTED e8bd5cbb；原3/3，全窗close后逐页recycle/全页Closed再Ready已核；后页Uncertain与硬件fence空白保留。 |
 | [`start-permit-terminal-observation-lifetime/`](start-permit-terminal-observation-lifetime/proposal.md) | StartPermit终态观察与target finalization的关闭寿命 | PROPOSED；14项审计、9项既有host tests及1项typed D90错误现状观察已保全，未实施。 |
 | [`mm-pinned-dma-request-identity/`](mm-pinned-dma-request-identity/proposal.md) | Pinned DMA接入MM原Process/request受理事实 | PROPOSED；12项审计、13项既有host tests与1项三case错误观察已保全，未实施。 |
 | [`bulk-profile-single-publication/`](bulk-profile-single-publication/proposal.md) | 同一 bulk profile 的单次发布与原 request 恢复 | PROPOSED；18项审计、15项既有host tests及2项错误现状观察已保全，未实施。 |
@@ -192,6 +192,8 @@ C4 审计修复子 change 已完成，保留现路径及证据引用；当前[�
 **独立QEMU追查（2026-10-04，A/B块读）**：[12项追查](poc-to-target-cutover/reviews/20261004-secondary-workspace-block-live.md)冻结8a3beea构建源并完成五条隔离构建；五轮观察含一个旧日志harness排除案例。B cmp/hello成功后切回A于block2143失败；两诊断在A启动时确认poll耗尽、A也错误套B偏移及reset后status0。原B2144完整因果未裁定、无修复或SRST通过；沿原4项分流，LB17仍归C6/C7。wait 1d14d071/H c3810d8a各4/4收据静态已核。
 
 **独立因果对照与收据复审（2026-10-04）**：[18项报告](poc-to-target-cutover/reviews/20261004-secondary-block-causal-controls.md)保全三轮新QEMU观察：原二进制B往返后重现block2144；恢复ready仍失败；保持Err的观察确认A请求迟到完成后错误套B偏移。两次隔离RV64构建/两strict，三个runner均外部TERM/143，无修复或SRST通过。82821d3d assembler4/4、a84ad953 DMA5/5、150fe892 stack docs2/2收据静态已核，Root未重跑其验收；三个stopped-child宿主对照未确认缺陷。原B四项仍待完成，LB17归C6/C7，正式登录/app-deps独立。
+
+**独立复审（2026-10-05，block ordering与合同修复）**：[28项报告](poc-to-target-cutover/reviews/20261005-block-ordering-and-contract-receipts.md)逐项核四项合同原16/16及2ecd60b6 ordering原5/5。相同草稿/提交源、真实RV64汇编摘录与设备读写/reset收据已核；Flush推断、完整trace/ELF未保留、正式债务门RC1/无Ready-SRST均保留。UART固定marker接点交原C6迁移清单。六项目strict通过，Root无新Cargo/签名/guest或产品修改，不代签登录/shell/app-deps。
 
 ## 为什么 plan.md 是一个 umbrella change 而不是按 P0–P8 拆成九个
 

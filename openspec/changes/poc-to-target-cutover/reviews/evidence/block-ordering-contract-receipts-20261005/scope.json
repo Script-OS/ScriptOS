@@ -1,0 +1,53 @@
+{
+  "baseline_head": "2ecd60b62a833d6395b7dc4689afa96a5b146f18",
+  "report_ids": 28,
+  "accepted_doc_tasks": {
+    "package": 4,
+    "native_uaccess": 6,
+    "boot_import_profile": 3,
+    "mm_retirement": 3
+  },
+  "initial_source_freeze_head": "c4779601e42bfeb501b56311009a391bc9044d0f",
+  "modern_ordering_snapshot_tasks_unchecked": 5,
+  "modern_ordering_receipt_tasks_checked": 5,
+  "doc_receipts": [
+    "0f9f2b024bcb2258dacb1e1034eed4accf6ebd6c",
+    "12edf02212f2daed5e7acb5a96d050ea83322390",
+    "377c45ecdbea1b1e1e9830400b97ce320769f383",
+    "e8bd5cbbdb8c89ce051751d4bb8be611e4cf1a65"
+  ],
+  "implementation": "Peer block draft frozen with io,i; identical source later committed in 2ecd60b6. No Root production edits.",
+  "block_receipt": "2ecd60b62a833d6395b7dc4689afa96a5b146f18",
+  "not_run": [
+    "Cargo/Rust host tests",
+    "RV64 ELF build/disassembly",
+    "key access/signing",
+    "QEMU/guest",
+    "login/shell/ordinary app/deps"
+  ],
+  "prior_uart_observation": "existing text receipt retained; no complete original UART log recovered or new guest run",
+  "design_inputs": {
+    "openspec/changes/c6-m1-cutover-rehearsal/implementation-plan.md": {
+      "bytes": 4239,
+      "sha256": "563e2379e31a80cd0d47a93cd0a7e2d6d2182c4f65960fcb5fe7abf4d16bd5e9",
+      "head_blob_exists": false,
+      "matches_head": false,
+      "scope": "concurrent design bytes; no runtime completion claim"
+    },
+    "openspec/changes/c5-stream-terminal-foundation/implementation-plan.md": {
+      "bytes": 5029,
+      "sha256": "12d9ac999893f0c694f819ee250435a65c99675f3363705401c238fb0b1cfe12",
+      "head_blob_exists": false,
+      "matches_head": false,
+      "scope": "concurrent design bytes; no runtime completion claim"
+    },
+    "openspec/changes/poc-to-target-cutover/milestones/closed-world-cutover.md": {
+      "bytes": 23675,
+      "sha256": "1196ef0b2c633fe144791ca697f3c65124a0dc632e66d447a3eb9902d01611bc",
+      "head_blob_exists": true,
+      "matches_head": false,
+      "scope": "concurrent design bytes; no runtime completion claim"
+    }
+  },
+  "cache_cleanup": "No Cargo cache or guest disk created in this audit slice."
+}
