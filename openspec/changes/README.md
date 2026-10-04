@@ -88,7 +88,7 @@ OpenSpec 工作流：`proposal.md`（why/what）→ `design.md`（how）→ `tas
 | [`boot-memory-import-profile-contract/`](boot-memory-import-profile-contract/proposal.md) | MM import 当前 C3/C4格式、domain与容量契约对账 | IMPLEMENTED 377c45ec；原3/3，C3/C4唯一revision、storage/物理/leaf边界已核；未改格式/预算或授C5 apply。 |
 | [`mm-import-window-retirement-contract/`](mm-import-window-retirement-contract/proposal.md) | 全窗PTE close、逐页recycle与最终Ready提交点对账 | IMPLEMENTED e8bd5cbb；原3/3，全窗close后逐页recycle/全页Closed再Ready已核；后页Uncertain与硬件fence空白保留。 |
 | [`start-permit-terminal-observation-lifetime/`](start-permit-terminal-observation-lifetime/proposal.md) | StartPermit终态观察与target finalization的关闭寿命 | PROPOSED；14项审计、9项既有host tests及1项typed D90错误现状观察已保全，未实施。 |
-| [`mm-pinned-dma-request-identity/`](mm-pinned-dma-request-identity/proposal.md) | Pinned DMA接入MM原Process/request受理事实 | PROPOSED；12项审计、13项既有host tests与1项三case错误观察已保全，未实施。 |
+| [`mm-pinned-dma-request-identity/`](mm-pinned-dma-request-identity/proposal.md) | Pinned DMA接入MM原Process/request受理事实 | 已实施（38ef6ab3），原4/4；独立77执行/62唯一host、actual C4 MM ELF 20,656/131,072栈门及容量断言通过；完整Endpoint/MM/op5 guest与C5另验。 |
 | [`bulk-profile-single-publication/`](bulk-profile-single-publication/proposal.md) | 同一 bulk profile 的单次发布与原 request 恢复 | 已实施（2844b1bb），原4/4；49次/36唯一host复验MM/kernel双门与Close寿命，正式ELF值转引收据，非十一根guest或普通app-deps验收。 |
 | [`mm-commitment-candidate-overflow/`](mm-commitment-candidate-overflow/proposal.md) | MM四态候选分账合计的溢出拒绝 | PROPOSED；15项既有host tests与4个当前panic观察已保全，未修复，不代签生产接线。 |
 
@@ -206,6 +206,8 @@ C4 审计修复子 change 已完成，保留现路径及证据引用；当前[�
 **独立复审（2026-10-05，分类器/bulk收据）**：[24项报告](poc-to-target-cutover/reviews/20261005-classifier-and-bulk-receipts.md)核两个原4项清单：4f2a15ae历史/当前609输入同规则投影与10次checker成立，2844b1bb在565同源输入上49次/36唯一host通过。修正一处awk stdout收据措辞，保全6次编译含2次副本漏输入失败；三strict/归档，无新增实现finding或重叠change，不代签十一根guest、登录/shell/app-deps。
 
 **独立复审（2026-10-05，VM root owner）**：[20项报告](poc-to-target-cutover/reviews/20261005-vm-root-binding-recheck.md)核原8项及R1–R4：45b0d3fd在active/inactive resident/stale owner/commit漂移时首个effect前拒绝，fresh unbound abort与合法leaf alias保留。151次/86唯一host通过；独立构建实际ELF，bootstrap63,184/65,536、51 S1 root最大425,232/507,904与producer门通过，完整工件归档。无新增finding，不代签十一根guest或登录/shell/app-deps。
+
+**独立复审（2026-10-05，MM DMA request）**：[20项报告](poc-to-target-cutover/reviews/20261005-mm-dma-request-recheck.md)按原4项限定接受38ef6ab3：op5前受理、跨device/bulk/anonymous key冲突、pending与same-profile消费事实成立，device Release原寿命保留。独立77执行/62唯一host（含一次容量数值补验），actual C4 MM ELF shape与20,656/131,072栈门通过，566同源输入/完整工件归档。非Endpoint→MM→op5 guest、硬件DMA或普通app-deps验收。
 
 ## 为什么 plan.md 是一个 umbrella change 而不是按 P0–P8 拆成九个
 

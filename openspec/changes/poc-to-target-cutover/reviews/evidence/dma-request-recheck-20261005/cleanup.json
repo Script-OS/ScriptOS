@@ -1,0 +1,31 @@
+{
+  "utc": "2026-10-04T19:29:20.087931+00:00",
+  "archive_verified_before_cleanup": true,
+  "owned_paths_only": true,
+  "paths": [
+    {
+      "path": "target/os-review-20261005/dma-request-recheck/host/cargo-target",
+      "logical_bytes": 325308232,
+      "removed": true
+    },
+    {
+      "path": "target/os-review-20261005/dma-request-recheck/host/source",
+      "logical_bytes": 21041910,
+      "removed": true
+    },
+    {
+      "path": "target/os-review-20261005/dma-request-recheck/reading",
+      "logical_bytes": 704003,
+      "removed": true
+    },
+    {
+      "path": "target/os-review-20261005/dma-request-recheck/formal/mm.elf",
+      "logical_bytes": 677792,
+      "removed": true
+    }
+  ],
+  "logical_bytes_removed": 347731937,
+  "disk_free_before": 32488337408,
+  "disk_free_after": 32833052672,
+  "signing_keys_and_foreign_artifacts_untouched": true
+}

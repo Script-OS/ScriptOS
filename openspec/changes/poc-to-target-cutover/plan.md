@@ -61,6 +61,8 @@
 
 ## 2. 任务状态和证据等级
 
+**当前独立复审（2026-10-05，MM DMA request）**：[20项报告](reviews/20261005-mm-dma-request-recheck.md)接受38ef6ab3原4项的限定实现：MM admission高水位/跨operation key/pending保留与kernel原source-grant恢复分别成立；77执行/62唯一含一容量补验，actual MM ELF 20,656/131,072及原容量门通过。566同源输入、完整ELF/图/栈输出已归档，未执行Endpoint实际串接、签名/QEMU/硬件；StartPermit和Native unsafe另行复审，整体审计继续。
+
 **当前独立复审（2026-10-05，VM root owner）**：[20项报告](reviews/20261005-vm-root-binding-recheck.md)接受45b0d3fd的原8项/R1–R4限定闭合：151执行/86唯一host，actual ELF entry prefix、bootstrap63,184/65,536及51 S1 root最大425,232/507,904、打包资源门独立通过。完整ELF/plan/image与555同源输入保全，未执行签名/QEMU/硬件；后续DMA与StartPermit独立复审，整体审计和普通登录/shell/app-deps继续。
 
 **当前独立复审（2026-10-05，分类器/bulk收据）**：[24项报告](reviews/20261005-classifier-and-bulk-receipts.md)对原两个4项清单限定签收：分类器609冻结输入/10次checker，当前808/800与624/610仍拒绝；bulk565同源输入/49执行36唯一，双门、原grant恢复与Close后不重签成立。修正收据的awk先前类别stdout，保留两次副本漏输入失败/三strict；正式ELF仅转引，新的DMA/VM修复及十一根guest、普通登录/shell/app-deps另核，整体审计继续。
