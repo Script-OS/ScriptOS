@@ -294,6 +294,19 @@ pub mod cmd {
         Path,
     }
 
+    /// Builtin names and their dispatch classes share one source so the shell
+    /// completer cannot drift from command dispatch.
+    pub const BUILTINS: &[(&[u8], ShellCmd)] = &[
+        (b"cd", ShellCmd::Cd),
+        (b"exit", ShellCmd::Exit),
+        (b"help", ShellCmd::Help),
+        (b"about", ShellCmd::About),
+        (b"feat", ShellCmd::Feat),
+        (b"export", ShellCmd::Export),
+        (b"unset", ShellCmd::Unset),
+        (b"printenv", ShellCmd::Printenv),
+    ];
+
     /// 空白分词：空格分隔、空段跳过。写入 `out`，返回 token 数（受 `out`
     /// 容量钳制）。不依赖绝对 VA。
     #[inline(never)]
@@ -338,18 +351,15 @@ pub mod cmd {
     /// 内建 vs PATH 分类（v1 不含 demo；未知名 → Path，由 PATH STAT 裁决）。
     #[inline(never)]
     pub fn classify(cmd: &[u8]) -> ShellCmd {
-        match cmd {
-            b"" => ShellCmd::Empty,
-            b"cd" => ShellCmd::Cd,
-            b"exit" => ShellCmd::Exit,
-            b"help" => ShellCmd::Help,
-            b"about" => ShellCmd::About,
-            b"feat" => ShellCmd::Feat,
-            b"export" => ShellCmd::Export,
-            b"unset" => ShellCmd::Unset,
-            b"printenv" => ShellCmd::Printenv,
-            _ => ShellCmd::Path,
+        if cmd.is_empty() {
+            return ShellCmd::Empty;
         }
+        for &(name, class) in BUILTINS {
+            if cmd == name {
+                return class;
+            }
+        }
+        ShellCmd::Path
     }
 
     /// 按 cwd 解析路径（POSIX / FS-1 review 修正）：

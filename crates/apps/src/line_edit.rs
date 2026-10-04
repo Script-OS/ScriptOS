@@ -1,44 +1,36 @@
 //! apps-shell 行编辑（Ctrl+A/E、方向键、Tab 补全）。纯逻辑，host 可测。
 
+use sos_services::bin_protocol::BIN_APPS;
+
 pub const LINE_CAP: usize = 256;
 
-/// 内建 + `/bin` 命令名（Tab 第一 token；与 BIN_APPS + 内建同步）。
-pub const COMMANDS: &[&[u8]] = &[
-    b"about",
-    b"blake3sum",
-    b"blktest",
-    b"caps",
-    b"cat",
-    b"cd",
-    b"clear",
-    b"cmp",
-    b"cp",
-    b"cut",
-    b"dd",
-    b"echo",
-    b"exit",
-    b"feat",
-    b"find",
-    b"help",
-    b"ls",
-    b"mkdir",
-    b"mv",
-    b"ps",
-    b"pwd",
-    b"rm",
-    b"rollback",
-    b"run",
-    b"shell",
-    b"sleep",
-    b"snapshot",
-    b"sort",
-    b"touch",
-    b"tr",
-    b"uniq",
-    b"wc",
-    b"write",
-    b"ws",
-];
+/// 有限命令候选数由现有 BIN_APPS 与 builtin owner 派生。
+pub const COMMAND_COUNT: usize = BIN_APPS.len() + crate::cmd::BUILTINS.len();
+
+fn command_at(index: usize) -> Option<&'static [u8]> {
+    if index < BIN_APPS.len() {
+        Some(BIN_APPS[index].name.as_bytes())
+    } else {
+        crate::cmd::BUILTINS
+            .get(index - BIN_APPS.len())
+            .map(|(name, _)| *name)
+    }
+}
+
+/// 从注册应用和 builtin dispatch 的唯一来源筛选命令候选。
+pub fn filter_commands<'a>(prefix: &[u8], out: &mut [&'a [u8]]) -> usize {
+    let mut count = 0;
+    for index in 0..COMMAND_COUNT {
+        let Some(name) = command_at(index) else {
+            continue;
+        };
+        if name.starts_with(prefix) && count < out.len() {
+            out[count] = name;
+            count += 1;
+        }
+    }
+    count
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Key {

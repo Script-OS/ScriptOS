@@ -32,7 +32,7 @@ use apps::cmd::{
     HELP_FILE_LINE, HELP_SYS_LINE, NORMAL_BANNER, PIPE_BUF_OFF, SHELL_PATH_MAX,
 };
 #[cfg(target_arch = "riscv64")]
-use apps::line_edit::{self, decode, Esc, Key, COMMANDS, HIST_CAP};
+use apps::line_edit::{self, decode, Esc, Key, HIST_CAP};
 #[cfg(target_arch = "riscv64")]
 use shared::{Error, Message, WS_OP_SELF};
 #[cfg(target_arch = "riscv64")]
@@ -546,13 +546,13 @@ fn apply_hist(nav: usize, buf: &mut [u8; LINE_CAP], len: &mut usize, cur: &mut u
 fn do_tab(buf: &mut [u8; LINE_CAP], len: &mut usize, cur: &mut usize, tab_again: &mut bool) {
     let (start, end) = line_edit::token_span(&buf[..], *len, *cur);
     let tok = &buf[start..end];
-    let mut names: [&[u8]; 32] = [&[]; 32];
+    let mut names: [&[u8]; line_edit::COMMAND_COUNT] = [&[]; line_edit::COMMAND_COUNT];
     let mut scratch: [[u8; 48]; 24] = [[0; 48]; 24];
     let mut scratch_len = [0usize; 24];
     let mut unique_dir = false;
 
     let n = if line_edit::is_command_token(&buf[..], start) {
-        line_edit::filter_prefix(COMMANDS, tok, &mut names)
+        line_edit::filter_commands(tok, &mut names)
     } else {
         let (dir_part, name) = line_edit::split_path_token(tok);
         let k = ls_prefix(

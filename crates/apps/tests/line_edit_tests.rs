@@ -1,8 +1,9 @@
 //! apps::line_edit host 单测：按键解码、行内编辑、Tab 公共前缀。
 
 use apps::line_edit::{
-    backspace, common_prefix_len, decode, filter_prefix, insert, is_command_token, kill_to_start,
-    kill_word, replace_token, split_path_token, token_span, Esc, Key, COMMANDS,
+    backspace, common_prefix_len, decode, filter_commands, insert, is_command_token,
+    kill_to_start, kill_word, replace_token, split_path_token, token_span, Esc, Key,
+    COMMAND_COUNT,
 };
 
 #[test]
@@ -124,15 +125,54 @@ fn token_and_command_vs_path() {
 #[test]
 fn tab_common_prefix_from_command_list() {
     let mut out: [&[u8]; 8] = [&[]; 8];
-    let n = filter_prefix(COMMANDS, b"c", &mut out);
+    let n = filter_commands(b"c", &mut out);
     assert!(n >= 3);
     assert!(out[..n].iter().any(|c| *c == b"cat"));
     assert!(out[..n].iter().any(|c| *c == b"cd"));
     let p = common_prefix_len(&out[..n]);
     assert_eq!(p, 1);
-    let n2 = filter_prefix(COMMANDS, b"cap", &mut out);
+    let n2 = filter_commands(b"cap", &mut out);
     assert_eq!(n2, 1);
     assert_eq!(out[0], b"caps");
+}
+
+#[test]
+fn command_completion_covers_registered_apps_and_builtins() {
+    use apps::cmd::{classify, BUILTINS};
+    use sos_services::bin_protocol::BIN_APPS;
+
+    assert_eq!(COMMAND_COUNT, BIN_APPS.len() + BUILTINS.len());
+    let mut all: [&'static [u8]; COMMAND_COUNT] = [&[]; COMMAND_COUNT];
+    let count = filter_commands(b"", &mut all);
+    assert_eq!(count, COMMAND_COUNT);
+
+    for (index, name) in all[..count].iter().enumerate() {
+        assert!(!all[..index].contains(name), "duplicate completion: {name:?}");
+    }
+    for app in BIN_APPS {
+        assert!(all[..count].contains(&app.name.as_bytes()));
+    }
+    for &(name, class) in BUILTINS {
+        assert!(all[..count].contains(&name));
+        assert_eq!(classify(name), class);
+    }
+
+    for missing in [
+        b"head".as_slice(), b"tail", b"grep", b"test", b"lore", b"netstat",
+        b"export", b"unset", b"printenv",
+    ] {
+        let mut candidate: [&[u8]; 1] = [&[]; 1];
+        assert_eq!(filter_commands(missing, &mut candidate), 1, "{missing:?}");
+        assert_eq!(candidate[0], missing);
+    }
+
+    let mut unique: [&[u8]; COMMAND_COUNT] = [&[]; COMMAND_COUNT];
+    let unique_count = filter_commands(b"nets", &mut unique);
+    assert_eq!(&unique[..unique_count], &[b"netstat".as_slice()]);
+
+    let mut full_capacity: [&'static [u8]; COMMAND_COUNT] = [&[]; COMMAND_COUNT];
+    assert_eq!(filter_commands(b"", &mut full_capacity), COMMAND_COUNT);
+    assert_eq!(full_capacity[COMMAND_COUNT - 1], b"printenv");
 }
 
 #[test]

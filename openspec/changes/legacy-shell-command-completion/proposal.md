@@ -12,7 +12,7 @@
 
 从既有 BIN_APPS 命令目录和内建分发的唯一名字来源形成完整补全集合，使 shell 候选容量覆盖该有限集合。增加注册集合、漏列名字、空前缀、唯一/多个候选的必要回归。保留现有纯前缀和 token 替换算法，不新建命令 registry、服务、堆分配或配置项。
 
-本项为 **PROPOSED；修复未实施**。范围只限保留 POC shell 的命令补全，不迁移其执行链，不把静态 BIN_APPS 表扩充为正式 C5 PATH/Action lookup。
+本项已完成修复，并通过 host 回归与 shell 目标构建；验证记录见 `evidence/20261004-validation/results.json`。范围只限保留 POC shell 的命令补全，不迁移其执行链，不把静态 BIN_APPS 表扩充为正式 C5 PATH/Action lookup。
 
 ## Capabilities
 
