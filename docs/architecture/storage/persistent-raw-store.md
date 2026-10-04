@@ -1006,10 +1006,17 @@ metadata真实性。真实root必须继续用block Endpoint和两枚sealed bulk 
 tree/transaction可达闭包后才允许消费该fact。离线formatter可以复用同一anchor encoder，但不能把host
 文件写入成功当成runtime mount receipt。
 
-正式root现已把这个核心的早期输入接到真实block数据面：Anchor A/B与reserved prefix全部来自slot 3的
-authorized Endpoint，并且每页复用slot 3绑定的profile 1 read Buffer。这个接线不扩张pure core的authority；
-core仍只接收已完成I/O后的bytes。实现仍停在步骤4之前，不能因为early admission成功而读取对象、提供
-`SOSRAWST/v1`服务或发布BootRoot Ready。
+历史状态（2026-08-28早期mount admission切片）：Anchor A/B与reserved prefix已从slot 3的authorized
+Endpoint读取，并复用slot 3绑定的profile 1 read Buffer；当时共享核心只消费已完成I/O后的bytes，
+正式root尚未完成步骤4闭包。该记录只描述当时切片，不代表当前root状态。
+
+当前正式入口由 `initialize_raw_store` 按顺序调用 `verify_mount`、`commit_boot_session` 并构造唯一
+`RawStoreServiceOwner`；`verify_mount`完成selected transaction、current/base tree与allocation、
+object、ref、receipt关系及write-set闭包，启动session耐久提交成功后，`publish_ready_and_serve`才发布
+BootRoot Ready并进入Receive。受限C4签名profile已有guest验收：新盘、同盘重启、Package/assembler两个
+真实consumer及指定根退出/Block终态故障矩阵均按其归档范围验证。该证据只覆盖当代C4四个授权domain和
+已验路径，不表示普通用户调用或C5闭环完成；Grow、受权Close、持续cleaning/物理回收以及真实硬件
+掉电持久性仍未完成。STORE-1保持ACTIVE。
 
 同一共享核心现已能把单个Allocation/Object/Ref/Receipt tree page收束为局部data fact：页类型、level、
 segment generation、self pointer、全零导航保留区、payload、key顺序、tree-specific value和BLAKE3 trailer必须完整
@@ -1022,8 +1029,9 @@ root walk才能产生、且绑定该次exact root pair的walked-page fact，tree
 page view，也不能混入另一棵合法树的walked page。这些仍只是后续mount联合验证的输入，不是可缓存的Ready
 或读对象authority。
 
-transaction也遵循同一分层：共享核心现已验证624-byte exact page、八类session transition、selected anchor
-的last-transaction/proposed facts/roots/intent双向binding，以及count-bound ordered write-set digest；它只
+transaction也遵循同一分层：共享核心现已验证624-byte exact page、八类session transition及operation
+kind 1–9（含ObjectRelease）、selected anchor的last-transaction/proposed facts/roots/intent双向
+binding，以及count-bound ordered write-set digest；它只
 产生data fact。实际root仍须把write-set中的每一页与old/new tree diff、allocation generation/live charge、
 object header/payload及receipt逐项对账，才可发布mount Ready。历史base snapshot用于重建差异，不恢复旧
 anchor的写authority。

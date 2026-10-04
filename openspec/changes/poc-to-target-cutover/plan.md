@@ -7266,7 +7266,7 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
 - **Status**：`ACTIVE`
 - **Architecture**：`docs/architecture/storage/persistent-raw-store.md`；线级格式为
   `docs/interfaces/storage-formats/raw-store-v1.1.md`。
-- **Evidence limit**：当前 `DiskBackend` 仅存在 host 去重/分区/重挂载机制证据（QEMU 生产接入已于 2026-08-23 撤回）；尚未证明 typed block data plane、单一权威、boot recovery 与 durable receipt，因此不是 `VERIFIED`。
+- **Evidence limit**：2026-08-23 撤回的旧 `DiskBackend` 仅保留 host 去重/分区/重挂载机制证据；当前正式 RawStore 另有 typed block data plane、mount/BootSession recovery、durable Receipt 与 Ready/Receive owner 接线，并有受限 C4 signed guest 出口及指定 Package/assembler consumer 证据。该证据不覆盖普通用户闭环、Grow、受权 Close、持续清理/物理回收或真实硬件掉电持久性；STORE-1 保持 `ACTIVE`，不标 `VERIFIED`。
 - **Profile hard cut（2026-08-30）**：C3 raw-store只mount/recovery，canonical caller binding为空，
   ObjectPut staging slot/page count为零，ELF只保留read/write两块exact bulk mapping。十项
   `SOSRAWST/v1`格式、operation-id/Receipt和mount core可保留为无权威机制，但C3 resolver

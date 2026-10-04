@@ -316,8 +316,9 @@ proposed capacity内arena page且不得等于transaction self offset，digest必
 object records与allocation变化重建同一ordered set后复算。只持有digest而不能给出exact pair序列，不构成
 write-set closure，也不能证明某页已flush或reachable。
 
-共享authority-free核心现已严格解析上述字段及八类session transition，并只在selected anchor的index、
-last-transaction pair、全部proposed facts/root pairs和intent digest同时匹配时返回selected-transaction data
+共享authority-free核心现已严格解析上述字段、八类session transition及operation kind 1–9（含
+ObjectRelease），并只在selected anchor的index、last-transaction pair、全部proposed
+facts/root pairs和intent digest同时匹配时返回selected-transaction data
 fact；write-set verifier要求exact count、严格offset升序、非零digest并排除transaction self page，错误输入
 不推进journal。base anchor digest与base facts在runtime authoring时还必须对当前selected base逐字复核；
 mount时若旧anchor页已损坏，可使用transaction内受当前anchor引用的base snapshot重建old/new diff，但不能

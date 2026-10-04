@@ -10,7 +10,7 @@
 
 仅同步上述当前状态段及两处 transaction operation 范围说明，引用同一源码/原出口证据，并区分纯核心、正式接线、原 guest 出口和本轮 host 验证。保留带日期的撤回及中间切片历史、authority-free fact 的限制和全部 mount/持久性要求。
 
-本项 **PROPOSED；未实施**。STORE-1 保持 ACTIVE，不开放 C5 apply，不宣称普通用户、Grow、Close、cleaning 或真实硬件持久性已完成。
+本项仅同步已有实现和验收的当前投影；STORE-1 保持 ACTIVE，不开放 C5 apply，不宣称普通用户、Grow、Close、cleaning 或真实硬件持久性已完成。范围按[证据记录](evidence/current-evidence.md)核对。
 
 ## Capabilities
 
@@ -18,6 +18,6 @@
 
 ## Impact
 
-拟修改范围只包括架构 §7 的该当前段、STORE-1 当前 Evidence limit，以及架构 §7/格式 §6.2 两处旧 operation 范围措辞。不得把其它说明 verifier 局部输入限制的条件句一律删除，也不得改 Rust、预算、ReadyContract、ABI 或 task 勾选。
+修改范围只包括架构 §7 的该当前段、STORE-1 当前 Evidence limit，以及架构 §7/格式 §6.2 两处旧 operation 范围措辞。其它说明 verifier 局部输入限制的条件句仍保留；Rust、预算、ReadyContract、ABI 与长期 task 勾选未改。
 
 证据见 [RawStore 逐项审计](../poc-to-target-cutover/reviews/20261003-persistent-raw-store.md) R24。segment generation 和 receipt admission 顺序的合同冲突各自另立项。
