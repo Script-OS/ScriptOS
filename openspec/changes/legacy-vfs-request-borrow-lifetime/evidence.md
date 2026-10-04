@@ -18,4 +18,10 @@ RUSTFLAGS='-C link-arg=-Tcrates/sos-services/linker.ld -C panic=abort' \
   --target riscv64gc-unknown-none-elf --target-dir /tmp/scriptos-vfs-borrow-target --quiet
 ```
 
-RC0，生成 ELF64 RISC-V、入口 `0x40000000`；ELF SHA-256 为 `d41f4ec0dff7723225a7f4896451ce15e8bf01f5311517cb0018f6f4023a06aa`。实际 guest FS 请求等待中的 PM shutdown 尚受独立 [boot image/HPA 重叠](../legacy-boot-image-hpa-overlap/proposal.md) 阻塞，故未宣称真实退出批准或 late FS 时序验收。专属 Cargo target 在记录后清理。
+RC0，生成 ELF64 RISC-V、入口 `0x40000000`；ELF SHA-256 为 `d41f4ec0dff7723225a7f4896451ce15e8bf01f5311517cb0018f6f4023a06aa`。当时的实际 guest 验证受独立 [boot image/HPA 重叠](../legacy-boot-image-hpa-overlap/proposal.md) 阻塞。专属 Cargo target 在记录后清理。
+
+## 布局修复后的 guest 收口（2026-10-05）
+
+`service_vfs.rs` 自本 change 的 `02a313f7` 提交后没有再修改。[完整 VERIFY 归档](../legacy-boot-image-hpa-overlap/evidence/20261005-verify-guest.zip)中的 release `service-vfs` 为 160760 字节、SHA-256 `6131310317bf053f90e6a0251e46164327c30d5db36e7390ccdcf6609515849e`。原 `run.sh` 返回 0；guest 日志先有实际 VFS lorefs/tmpfs/FAT 读写及 cap 拒绝，随后依次记录 PM 发送 `CMD_SHUTDOWN`、VFS 收到关闭请求、向 PM 发送 exit_request、收到 exit grant、内核 `process_exit`，并完成 F2/SRST。归档内原始日志和 runner 输出可逐项核对。
+
+[完整 NORMAL 归档](../legacy-normal-harness-process-ownership/evidence/20261005-normal-guest.zip)第二轮也由原 runner 返回 0：A、B 的 VFS 均启动，真实 shell 命令经 VFS 路由，双 workspace 最终 SRST；它与 VERIFY 使用相同 SHA-256 的 `service-vfs`。上述运行补足普通 guest 服务路径和退出批准的证据，但没有将 PM shutdown 精确插入某次 VFS cap/store/blk 嵌套等待，也没有证明批准等待期间拒绝晚到 FS 请求。后两项仍以源码所有权推理为准，不能由正常退出日志代签其运行时交错或正式 durable shutdown。
