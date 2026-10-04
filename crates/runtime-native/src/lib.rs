@@ -116,14 +116,21 @@ macro_rules! scriptos_native_entry {
             "#
         );
 
+        /// # Safety
+        ///
+        /// Call exactly once as the initial process entry, with `data_va..data_va+data_bytes`
+        /// naming the initialized, readable, immutable StartupData mapping published by a
+        /// successful StartCommit. That mapping must remain valid for the process lifetime;
+        /// `revision` must be the matching Startup ABI revision. `_start` receives these
+        /// registers from the kernel. A Rust caller must establish the same contract.
         #[no_mangle]
-        extern "C" fn __scriptos_native_rust_entry(
+        unsafe extern "C" fn __scriptos_native_rust_entry(
             data_va: usize,
             data_bytes: usize,
             revision: usize,
         ) -> ! {
-            // SAFETY: this bridge runs exactly once at the kernel-published process entry. The
-            // immutable range and register facts were sealed and rechecked by StartCommit.
+            // SAFETY: the bridge's caller establishes the initial-entry and mapping contract
+            // above. StartCommit seals and rechecks those facts for the `_start` path.
             let context = unsafe {
                 $crate::StartupContext::from_entry_registers(data_va, data_bytes, revision)
             }

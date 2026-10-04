@@ -16,4 +16,4 @@
 
 ## Impact
 
-限定 `runtime-native/src/lib.rs::scriptos_native_entry` 及其实际调用点和编译回归。原 `native-trap-rust-safety-boundary` 继续处理 raw invoke 的执行时读写/别名责任，两者不混为一个入口。当前合法 kernel 首次入口未被本轮证明失败；普通 User 登录、shell、`/app`、`/deps` 和完整 guest 验收仍归原 C5/M1 任务。本项只交付提案，四项任务未实施。
+限定 `runtime-native/src/lib.rs::scriptos_native_entry` 及其实际调用点和编译回归。原 `native-trap-rust-safety-boundary` 继续处理 raw invoke 的执行时读写/别名责任，两者不混为一个入口。当前合法 kernel 首次入口未被本轮证明失败；普通 User 登录、shell、`/app`、`/deps` 和完整 guest 验收仍归原 C5/M1 任务。本项已实施，定向结果见[证据](evidence.md)。
