@@ -11,8 +11,14 @@
 
 宿主 mock 仅验证 wrapper 生命周期与输入，不执行真实 `run.sh`、QEMU 或 guest。真实 `run.sh` 的直接 child PID 与全局进程名选择器做了静态核对，不能以此代签 guest 行为。
 
-## 原 NORMAL consumer 复验状态
+## 原 NORMAL consumer 复验
 
-在 `crates/boot` 执行原命令 `./run.sh interactive-debug`，前置检查返回 **RC 1**：缺少 `../../target/riscv64gc-unknown-none-elf/release/boot` ELF，因此未构造 QEMU argv，也未进入 guest 或断言阶段。当前构建目录还缺多项 service/app 镜像；即使补齐产物，已记录的[kernel ELF 与固定 HPA 重叠](../legacy-boot-image-hpa-overlap/proposal.md)仍阻断可靠启动。本项任务 2.1 保持未完成；不能把上述宿主测试或失败的 preflight 计为原 NORMAL 验收。待启动链另项修复与产物齐备后，用单轮原 consumer 保存实际 argv、输入、RC 和断言结果。
+早期 `./run.sh interactive-debug` 因缺 boot ELF 停在前置检查，未进入 guest；该失败仍为历史收据。[kernel ELF 与固定 HPA 重叠](../legacy-boot-image-hpa-overlap/evidence.md)随后已独立修复。本轮在 `9b0cbb9c` 源码上，以 stable Rust、`--locked --offline --release` 构建原 boot、kernel、全部 legacy service 和 app，以及宿主 `fatimg`；使用隔离 Cargo target 和原 `crates/boot` 脚本字节副本，独立目录中的固件与 54 份构建工件按原路径装配。镜像逐件字节数和 SHA-256 在[完整收据](evidence/20261005-normal-guest.zip)的 `build-manifest.json`；原 `run.sh`/`normal_retry.sh` 的 SHA-256 分别为 `e51d7cae…`/`1024c6a2…`，与归档副本完全相同。
+
+运行 `sh normal_retry.sh`；每轮调用原 `./run.sh interactive-debug`，没有删减断言。归档保存 `ps` 捕获的完整 QEMU argv（`qemu-argv.txt`）、原驱动 102 个 literal `printf` 片段构成的 1420 字节输入流（`normal-input.bin`，包含历史上箭头 ESC）、原驱动和 runner 脚本、两轮完整 runner/guest 输出、wrapper 摘要与宿主测试结果。输入文件按驱动源码确定性还原，不声称为 UART 接收端直接抓包。归档 99761 字节，SHA-256 `565264fd42aa6f7f46ce9864e6475139d48f2ef9538c3601d07d0281d3402963`；内嵌 manifest 的 11 个文件逐件读回和哈希核对通过。
+
+第一轮 `run.sh` RC 1：UART 输入在 `grep ell /tmp/note.txt` 丢首字节，guest 实收 `rep ell ...`，原 M8-3 断言正确拒绝。原 retry 驱动没有修改输入或放宽断言，开始第二轮。第二轮 `run.sh`/QEMU **RC 0**，wrapper 输出 `SUCCESS attempt=2`、`DONE`，`sh normal_retry.sh` **RC 0**。完整日志有 `grep ell ... -> 1 matches`、A→B `ws switch 1`、B shell 与命令、B→A `ws switch 0`、两次 `exit` 后的 W2 双 workspace SRST 收口和 F2 OK；原所有 NORMAL 断言由 `run.sh` 执行并通过。本轮未见扇区 2144 I/O 错误，但这不关闭独立的[间歇性 B 块读取分流](../legacy-secondary-workspace-block-regression/proposal.md)。运行后无本轮 QEMU、echo helper 或 retry 子进程残留。
+
+同一工作树重新运行 `tests/test_process_ownership.py`：8/8 通过，涵盖成功、非零、信号、timeout、迟到通知、重试及无关同名进程存活。此结果只验旧 NORMAL harness 的进程归属和原断言，不代签 M1 power、branch tuple、formal Native C5 登录或 `/app`/`/deps`。
 
 本项仅涉及旧验证脚本的进程归属，未改端口、日志命名、产品架构、C6/C7 切换或 M1 power 协议。

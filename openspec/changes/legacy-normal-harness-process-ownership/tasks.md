@@ -6,5 +6,5 @@
 
 ## 2. 原路径复验与交付
 
-- [ ] 2.1 单轮运行原 NORMAL QEMU consumer，保存完整 argv、输入、RC 和断言结果；仅按其实际历史范围验收，不代签 M1 power 或 branch tuple。
+- [x] 2.1 单轮运行原 NORMAL QEMU consumer，保存完整 argv、输入、RC 和断言结果；仅按其实际历史范围验收，不代签 M1 power 或 branch tuple。
 - [x] 2.2 更新本项证据并执行 OpenSpec strict；核对没有混入端口/日志重构、产品架构、C6/C7 切换或其他任务修改。
