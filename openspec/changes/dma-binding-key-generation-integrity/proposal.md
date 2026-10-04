@@ -12,7 +12,7 @@
 
 立项修正既有 Device authority 的 generation 内 key 准入与 replay 身份，保持首个 HS effect 前拒绝冲突。精确 Prepared/Live/回复丢失恢复继续复用原 attachment、operation 和结果；合法的新绑定必须使用更高 key，terminal/recycle 后保留同 generation 的拒绝依据。
 
-本项为 PROPOSED，主线实现、测试和权威规格未改；不开放 C5 apply。
+本项已在原 Device authority 和 pin-use/composite 路径实施；host 回归与 RV64 formal 构建见[证据](evidence.md)。权威规格未改，不开放 C5 apply。
 
 ## Capabilities
 

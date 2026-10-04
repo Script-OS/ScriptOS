@@ -17,3 +17,7 @@ VU binding key 是 Device generation 内的相关身份。pin-use 属于 SYSTEM 
 ## Risks / Trade-offs
 
 已执行的观察只在 host fixture 上让第二个有效 pin 到达本地 pin-use/Device prepare，并立即撤回；没有第二次 HS bind 或硬件 effect。当前 C4 固定 profile 的单次 pin 发布限制仍在，另一个已知 MM identity 问题必须单独修复。未来回归需覆盖 Native 拒绝前的 effect 计数，不能仅复制此错误现状的通过断言。
+
+## 实施核对（2026-10-04）
+
+`DeviceRecord` 复用 MMIO floor 的代内高水位模式：exact Prepared/Live attachment 先匹配；同 key 的不同 pin/window/direction 返回 `StalePermit`，新绑定仅接受高于 floor 的 key。预留 attachment 成功后推进 floor；纯本地撤回、可信 HS terminal abort 和 attachment slot 复用均不回退，Device generation 正式回收后新记录重新从零开始。pin-use 的同 Device/同 key 字段漂移也返回 `StalePermit`。原 composite 在 Device 拒绝新绑定时撤销 fresh pin-use，HS 调用发生在此门之后。测试与尚未执行的 guest 边界见[证据](evidence.md)。

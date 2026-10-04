@@ -6053,6 +6053,50 @@ mod tests {
             Some(DeviceGatewayOperationId::new(22).unwrap())
         );
 
+        // A second live pin must not reuse or regress the Device generation's key. The
+        // composite rolls back its fresh pin-use before any HS transport effect.
+        for key in [55, 54] {
+            let calls_before_reject = owner.gateway.transport.calls;
+            let result = {
+                let (operations, mut transport) = owner.split_operations();
+                let (pins, devices) = objects.dma_bind_parts_mut();
+                map_device_dma(
+                    &mut transport,
+                    pins,
+                    devices,
+                    operations,
+                    life.sealed_caller(driver).unwrap(),
+                    device,
+                    DeviceDmaRequest {
+                        pin: second_receipt,
+                        binding_key: key,
+                        buffer_offset: 0,
+                        length: crate::device::DEVICE_PAGE_SIZE,
+                        direction: DmaDirection::DeviceWrites,
+                    },
+                )
+            };
+            assert_eq!(result, Err(KernelStatus::StalePermit));
+            assert_eq!(owner.gateway.transport.calls, calls_before_reject);
+            assert!(matches!(
+                objects.dma_pins().preflight_device_use(
+                    device,
+                    DeviceDmaRequest {
+                        pin: second_receipt,
+                        binding_key: key,
+                        buffer_offset: 0,
+                        length: crate::device::DEVICE_PAGE_SIZE,
+                        direction: DmaDirection::DeviceWrites,
+                    },
+                ),
+                Ok(PrepareDmaPinUseOutcome::Prepared(prepared)) if prepared.is_fresh()
+            ));
+            assert_eq!(
+                objects.devices().only_live_dma_attachment_for_test(device),
+                Ok(attachment)
+            );
+        }
+
         let wrong_caller = crate::lifecycle::SealedCaller {
             process: ObjectRef::new(HandleType::Process, 99, 1).unwrap(),
             ..life.sealed_caller(driver).unwrap()

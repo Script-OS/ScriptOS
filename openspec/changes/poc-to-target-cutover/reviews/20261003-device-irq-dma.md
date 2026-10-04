@@ -55,3 +55,7 @@
 [证据目录](evidence/device-irq-dma-20261003/README.md)保存126项物理声明、39个 baseline Git 输入及 observed SHA、源片段、完整原始 argv/env/UTC/RC/stdout/stderr、隔离 patch 和 prior seam 边界、两个 proposal 的输入/范围变化、strict validation 与只读核对脚本。Atlas 的 HiveBase 物理位置存在过期项，本报告以当前物理行号为准；scoped 空结果不作全仓缺失证明。
 
 两个本轮 owned Cargo targets 清理前合计1,577,204KiB，按确切路径删除；已有 worktree 和 prior seams 保留。所有新修正 tasks 均未勾选，权威正文未改；并行 M1/C5 设计保留并排除本轮提交。未读取私钥或改启动工件，不把本轮 host/cross 结果代替 C3/C4 原出口、长期 DEV-1 VERIFIED 或登录/shell/普通应用闭包。
+
+## 后续修复追踪（2026-10-04）
+
+上文 key55/key54 获准不同 attachment 是修复前的隔离观察。独立 [dma-binding-key-generation-integrity](../../dma-binding-key-generation-integrity/proposal.md) 已在 Device generation 原记录中加入 DMA key 高水位，按原 composite 撤回冲突 pin-use；[执行证据](../../dma-binding-key-generation-integrity/evidence.md)记录 1005 项 host 回归、RV64 formal 构建及未运行的 guest/硬件边界。MM pinned 请求身份与 block ordering 仍由各自 change 持有。

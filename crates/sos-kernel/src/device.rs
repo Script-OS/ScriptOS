@@ -1655,6 +1655,8 @@ impl<const PINS: usize> DmaPinAuthority<PINS> {
                     attachment,
                     backing: record.backing.expect("Live pin must have a backing pin"),
                 })
+            } else if found.device == device && found.binding_key == request.binding_key {
+                Err(KernelStatus::StalePermit)
             } else {
                 Err(KernelStatus::OperationDenied)
             };
@@ -1662,6 +1664,9 @@ impl<const PINS: usize> DmaPinAuthority<PINS> {
         let fresh = match record.prepared_use {
             None => true,
             Some(found) if found == use_claim => false,
+            Some(found) if found.device == device && found.binding_key == request.binding_key => {
+                return Err(KernelStatus::StalePermit);
+            }
             Some(_) => return Err(KernelStatus::OperationDenied),
         };
         Ok(PrepareDmaPinUseOutcome::Prepared(PreparedDmaPinUse {
@@ -2254,6 +2259,9 @@ struct DeviceRecord {
     /// correlation identities, not authority, but strict monotonicity lets bounded Released
     /// tombstones be compacted without allowing an old key to create a new mapping.
     mmio_mapping_floor: u64,
+    /// Highest DMA binding key admitted for this Device generation. The floor survives local
+    /// abort, terminal detach and bounded attachment-slot reuse, just like the MMIO key floor.
+    dma_binding_floor: u64,
     /// Retained only for a boot-reserved object so a crash after local Device publication but
     /// before Process StartCommit can resume against the same sealed table and operation facts.
     boot_reservation: Option<BootDeviceReservation>,
@@ -2705,6 +2713,7 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
                 references: 1,
                 revocation: prepared.reservation.revocation,
                 mmio_mapping_floor: 0,
+                dma_binding_floor: 0,
                 boot_reservation: Some(prepared.reservation),
                 block_namespace: DeviceBlockNamespaceObservation::new(
                     spec.normal_block_start_lba,
@@ -2882,6 +2891,7 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
                 references: 1,
                 revocation: receipt.revocation,
                 mmio_mapping_floor: 0,
+                dma_binding_floor: 0,
                 boot_reservation: None,
                 block_namespace: None,
                 interrupt: DeviceInterruptFacet::Unarmed,
@@ -3819,6 +3829,7 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
             || use_claim.device != device
             || receipt.custodian != record.binding.driver
             || receipt.workspace != record.binding.workspace
+            || use_claim.binding_key == 0
             || use_claim.length == 0
             || use_claim.object_offset % DEVICE_PAGE_SIZE != 0
             || use_claim.length % DEVICE_PAGE_SIZE != 0
@@ -3917,12 +3928,21 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
                     return Ok((found.id, found.mapping_operation));
                 }
                 AttachmentSlot::PreparedDma(found) | AttachmentSlot::LiveDma(found)
+                    if found.device == device && found.binding_key == use_claim.binding_key =>
+                {
+                    return Err(KernelStatus::StalePermit);
+                }
+                AttachmentSlot::PreparedDma(found) | AttachmentSlot::LiveDma(found)
                     if found.pin == prepared.pin =>
                 {
                     return Err(KernelStatus::AlreadyCompleted);
                 }
                 _ => {}
             }
+        }
+        let device_slot = self.locate_live(device)?;
+        if use_claim.binding_key <= self.record(device_slot)?.dma_binding_floor {
+            return Err(KernelStatus::StalePermit);
         }
         let (slot, generation) = self.reserve_attachment()?;
         let id = DeviceAttachmentId::new(slot as u32, generation, DeviceAttachmentKind::Dma)
@@ -3947,6 +3967,10 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
             quiesce_sequence: None,
             unmap_operation: None,
         });
+        let DeviceSlot::Live { record, .. } = &mut self.devices[device_slot] else {
+            unreachable!("located live Device must remain live in the same mutation gate")
+        };
+        record.dma_binding_floor = use_claim.binding_key;
         Ok((id, None))
     }
 
@@ -6515,6 +6539,120 @@ mod tests {
     }
 
     #[test]
+    fn dma_binding_keys_are_monotone_within_one_device_generation() {
+        let driver = process(1);
+        let mut devices = Devices::new();
+        let device = devices
+            .mint(receipt(driver, DmaIsolation::IommuDomain, 1))
+            .unwrap();
+        let mut first = DeviceDmaRequest {
+            pin: pin(driver, PinnedDmaKind::TransferredBuffer),
+            binding_key: 55,
+            buffer_offset: 0,
+            length: DEVICE_PAGE_SIZE,
+            direction: DmaDirection::DeviceWrites,
+        };
+        let (first_id, operation) = devices
+            .prepare_dma(device, sealed(driver), &pin_use(device, first))
+            .unwrap();
+        assert_eq!(operation, None);
+        assert_eq!(
+            devices.prepare_dma(
+                device,
+                sealed(driver),
+                &pin_use(
+                    device,
+                    DeviceDmaRequest {
+                        binding_key: 0,
+                        ..first
+                    }
+                )
+            ),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(
+            devices.prepare_dma(device, sealed(driver), &pin_use(device, first)),
+            Ok((first_id, None))
+        );
+
+        let mut second = first;
+        second.pin.pin = DmaPinId::new(3, 4).unwrap();
+        let mut drift = first;
+        drift.buffer_offset = DEVICE_PAGE_SIZE;
+        for request in [
+            second,
+            drift,
+            DeviceDmaRequest {
+                binding_key: 54,
+                ..second
+            },
+        ] {
+            assert_eq!(
+                devices.prepare_dma(device, sealed(driver), &pin_use(device, request)),
+                Err(KernelStatus::StalePermit)
+            );
+        }
+        second.binding_key = 56;
+        let (second_id, _) = devices
+            .prepare_dma(device, sealed(driver), &pin_use(device, second))
+            .unwrap();
+        let mapping_operation = DeviceGatewayOperationId::new(10).unwrap();
+        devices
+            .bind_prepared_dma_operation(second_id, mapping_operation)
+            .unwrap();
+        devices
+            .abort_prepared_dma_terminal(second_id, mapping_operation)
+            .unwrap();
+        assert_eq!(
+            devices.prepare_dma(device, sealed(driver), &pin_use(device, second)),
+            Err(KernelStatus::StalePermit)
+        );
+        second.binding_key = u64::MAX;
+        let (max_id, _) = devices
+            .prepare_dma(device, sealed(driver), &pin_use(device, second))
+            .unwrap();
+        devices.abort_attachment(max_id).unwrap();
+        second.binding_key = u64::MAX - 1;
+        assert_eq!(
+            devices.prepare_dma(device, sealed(driver), &pin_use(device, second)),
+            Err(KernelStatus::StalePermit)
+        );
+        // Exact Prepared replay remains available even after a later key raised the floor.
+        assert_eq!(
+            devices.prepare_dma(device, sealed(driver), &pin_use(device, first)),
+            Ok((first_id, None))
+        );
+
+        devices.abort_attachment(first_id).unwrap();
+        let exit = ExitOperationId::new(90).unwrap();
+        let mut operations = DeviceGatewayOperationAuthority::from_floor_for_test(100).unwrap();
+        let revoke = devices
+            .begin_device_revoke(device, driver, exit, &mut operations)
+            .unwrap();
+        let binding = devices.binding(device).unwrap();
+        devices
+            .record_device_released(device, released(binding, device, revoke.operation))
+            .unwrap();
+        let reclaim = devices.finish_driver_revoke(driver, exit).unwrap();
+        devices.preflight_driver_reclaim(reclaim).unwrap();
+        devices.commit_driver_reclaim(reclaim);
+        devices.release(device);
+        let replacement = devices
+            .mint(receipt(driver, DmaIsolation::IommuDomain, 2))
+            .unwrap();
+        assert_eq!(replacement.slot, device.slot);
+        assert_ne!(replacement.generation, device.generation);
+        assert_eq!(
+            devices.prepare_dma(device, sealed(driver), &pin_use(device, first)),
+            Err(KernelStatus::StaleHandle)
+        );
+        first.binding_key = 1;
+        assert!(devices
+            .prepare_dma(replacement, sealed(driver), &pin_use(replacement, first))
+            .is_ok());
+    }
+
+    #[test]
     fn dma_pin_is_live_resolved_single_device_and_reverse_ordered() {
         let driver = process(1);
         let (mut resident, object, resolved) = resident_dma_pages(PageShareMode::WriteTransferred);
@@ -6624,6 +6762,16 @@ mod tests {
             devices.live_dma_attachment(attachment).unwrap().dma_binding,
             Some(dma_binding)
         );
+        assert!(matches!(
+            pins.preflight_device_use(
+                device,
+                DeviceDmaRequest {
+                    buffer_offset: DEVICE_PAGE_SIZE,
+                    ..request
+                }
+            ),
+            Err(KernelStatus::StalePermit)
+        ));
         assert_eq!(
             pins.begin_unpin(pin, &mut operations),
             Err(KernelStatus::OperationDenied)
