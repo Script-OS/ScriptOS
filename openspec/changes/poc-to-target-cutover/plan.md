@@ -61,6 +61,8 @@
 
 ## 2. 任务状态和证据等级
 
+**当前独立审计（2026-10-04，旧G-stage拓扑）**：[16项报告](reviews/20261004-legacy-gstage-topology.md)核对D28/D44/D50、Task H/PT-4及workspace接点；新增[RAM/MMIO根窗口中间表分离P2](../legacy-gstage-root-table-separation/proposal.md)，5项未实施。冻结29输入，4项原MMU宿主PTE观察、2条strict完成；0原模块tests/Cargo/RV64/QEMU/guest/设备执行，正式C4与M1用户闭环分别验收。
+
 **当前独立审计（2026-10-04，HS轮转/RPC）**：[22项报告](reviews/20261004-hs-rotation-rpc.md)核对S1/S2调度、跨hart请求槽和正式trap入口；新增[watchdog绕过idle-disarm的P2](../legacy-scheduler-idle-watchdog-eligibility/proposal.md)，5项未实施、产品未改。冻结59输入，10个原调度模块测试和6项host观察完成，2条strict通过；host使用mock邻接模块，0 Cargo/QEMU/硬件执行，不代签M1多hart或用户闭环。
 
 **当前独立审计（2026-10-04，H/I/J/K）**：[剩余13片报告](reviews/20261004-m1-persistence-cutover.md)接续A–G的33片，现按task/spec核完M1交接46片；原runtime仍待实施，fork/tuple journal/受控关机/资源矩阵/C6–C7由原change承接。新增[旧NORMAL驱动进程归属P2](../legacy-normal-harness-process-ownership/proposal.md)，5项未实施、原脚本未改。162输入无漂移，6条strict与2项无真实signal的宿主mock观察符合预期，0编译/原Rust测试/QEMU；当前profile P1沿原项目，整体OS审计继续。

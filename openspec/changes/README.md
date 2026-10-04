@@ -147,6 +147,8 @@ C4 审计修复子 change 已完成，保留现路径及证据引用；当前[�
 
 **独立审计（2026-10-04，HS轮转/RPC）**：[22项逐项报告](poc-to-target-cutover/reviews/20261004-hs-rotation-rpc.md)核对旧调度、请求槽与正式HS trap接线。确认idle guest在第64次轮转被watchdog重新选中的P2，先立[idle资格项目](legacy-scheduler-idle-watchdog-eligibility/proposal.md)，5项未实施。10个原模块测试和6项宿主观察完成，邻接模块为mock；不代签硬件、QEMU或登录/shell/app/deps。
 
+**独立审计（2026-10-04，旧G-stage拓扑）**：[16项报告](poc-to-target-cutover/reviews/20261004-legacy-gstage-topology.md)确认RAM/MMIO根项共用mid产生额外GPA别名的P2，先立[中间表分离项目](legacy-gstage-root-table-separation/proposal.md)，5项未实施。4项原MMU宿主PTE观察与2条strict完成，未执行guest/设备/QEMU；正式C4采用独立后端。
+
 ## 为什么 plan.md 是一个 umbrella change 而不是按 P0–P8 拆成九个
 
 - 「一次 runtime cutover」（D112）：C1–C6 的 M1 替代切片共享 C7 原子切换，阶段是构建/证据里程碑，**不是可独立部署的 runtime 版本**。P0–P8 还保存 M1 后任务，不能把全部长期功能误设为 C7 前置。

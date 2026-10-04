@@ -1,0 +1,54 @@
+{
+  "utc": "2026-10-04T09:27:38.095422+00:00",
+  "baseline_head": "8c867609668790840be63b9ec0410e65992afc91",
+  "owned_documents": {
+    "openspec/changes/poc-to-target-cutover/reviews/20261004-legacy-gstage-topology.md": {
+      "bytes": 9110,
+      "sha256": "668e6cf3456c2e0ddc9aa2edd8faa526a54d38051493717fb646ec30ae973328"
+    },
+    "openspec/changes/legacy-gstage-root-table-separation/.openspec.yaml": {
+      "bytes": 57,
+      "sha256": "f26ec4c57b7bc81881314e43876f22ee77c612adc0824ebfc3141d96290cc002"
+    },
+    "openspec/changes/legacy-gstage-root-table-separation/proposal.md": {
+      "bytes": 1812,
+      "sha256": "855e1f5c3a485ad8378f102581a54c4cd2b3dd018e29ac7e16ebb8dafa535813"
+    },
+    "openspec/changes/legacy-gstage-root-table-separation/design.md": {
+      "bytes": 1198,
+      "sha256": "35306eb70b0984b11e9b65f66d685db2a399497a132afd9868502b9af8d1cd12"
+    },
+    "openspec/changes/legacy-gstage-root-table-separation/tasks.md": {
+      "bytes": 875,
+      "sha256": "9083425483774cf4be428ec89f758c780634e027a0ae0a962a6b0cd45ddfc812"
+    }
+  },
+  "navigation": {
+    "openspec/changes/README.md": {
+      "working_before_sha256": "05428e2f63151957cc10f79069d9b358088faed4c79451636b4918c455e55175",
+      "working_after_sha256": "2c7093a4df3f9cf74cf57eda861e39f2ba5db42b328f5c8e33f1d2b26e48ec6b",
+      "insertions": [
+        {
+          "anchor": "## 为什么 plan.md 是一个 umbrella change 而不是按 P0–P8 拆成九个\n",
+          "after": false,
+          "text": "**独立审计（2026-10-04，旧G-stage拓扑）**：[16项报告](poc-to-target-cutover/reviews/20261004-legacy-gstage-topology.md)确认RAM/MMIO根项共用mid产生额外GPA别名的P2，先立[中间表分离项目](legacy-gstage-root-table-separation/proposal.md)，5项未实施。4项原MMU宿主PTE观察与2条strict完成，未执行guest/设备/QEMU；正式C4采用独立后端。\n\n"
+        }
+      ],
+      "foreign_working_bytes_preserved": true
+    },
+    "openspec/changes/poc-to-target-cutover/plan.md": {
+      "working_before_sha256": "68dce039275272eb2655a3da3f246a20062e97760170a3cc442e3cb723d6a204",
+      "working_after_sha256": "a328189db586d9e38e75ae7fee9d3a5a813c8797d7e35976c72e31d2d76773c7",
+      "insertions": [
+        {
+          "anchor": "## 2. 任务状态和证据等级\n\n",
+          "after": true,
+          "text": "**当前独立审计（2026-10-04，旧G-stage拓扑）**：[16项报告](reviews/20261004-legacy-gstage-topology.md)核对D28/D44/D50、Task H/PT-4及workspace接点；新增[RAM/MMIO根窗口中间表分离P2](../legacy-gstage-root-table-separation/proposal.md)，5项未实施。冻结29输入，4项原MMU宿主PTE观察、2条strict完成；0原模块tests/Cargo/RV64/QEMU/guest/设备执行，正式C4与M1用户闭环分别验收。\n\n"
+        }
+      ],
+      "foreign_working_bytes_preserved": true
+    }
+  },
+  "implementation_files_modified": false,
+  "original_tasks_specs_architecture_modified": false
+}

@@ -1,0 +1,117 @@
+{
+  "clauses": [
+    {
+      "id": "LG01",
+      "contract": "旧D28适配器与formal owner分开；lib:39–62/148、formal_start:6–26",
+      "judgment": "非formal start沿旧lifecycle/rotation，formal入口初始化后进入raw generation。模块被声明不代表两套owner相同。本轮未作新RV64链接调用图，不以旧MMU观察代签C4。"
+    },
+    {
+      "id": "LG02",
+      "contract": "PT-4整组容量与所有权；alloc:422–490",
+      "judgment": "32KiB步长含16KiB root、4KiB mid和12KiB padding；pt_alloc返回base/base+0x4000，64组，pt_free按root回收整组。源码静态核对，没有执行耗尽/释放/复用测试。分离所需表应先核原空余空间，不能新增全局池或减少组数掩盖问题。"
+    },
+    {
+      "id": "LG03",
+      "contract": "hgatp使用Sv39x4根；mmu:45–49/64–77",
+      "judgment": "MODE8/root PPN、root2048项、mid512项；map_range将下一层指针写入GPA根索引，2MiB leaf写入低级索引。原API是unsafe，几何是caller前提；观察使用有效对齐表/范围，不用非法越界调用证明问题。"
+    },
+    {
+      "id": "LG04",
+      "contract": "新建表零化、追加映射保留；mmu:87–101/151–160",
+      "judgment": "identity/offset均先清root/mid；extend/map_frame不清表。A/B观察沿原构建入口，重建控制实际清旧root[0]/MMIO。没有运行extend/map_frame硬件consumer或新allocator复用。"
+    },
+    {
+      "id": "LG05",
+      "contract": "**P2：不同root窗口不能无意共享叶集合**；mmu:68–77/224–232",
+      "judgment": "RAM root[2]和MMIO root[0]都写同mid地址。A/B观察均读到root[0]==root[2]，低RAM别名和高MMIO别名同时存在。注释的“索引无冲突”只说明写入未覆盖，不能证明每个根窗口只映射自己的范围。"
+    },
+    {
+      "id": "LG06",
+      "contract": "A内核恒等映射；lifecycle:180–186",
+      "judgment": "原顺序identity→shared→ramdisk→MMIO；host同序得到GPA85000123→HPA85000123。加MMIO前低05000123未映射，加后也指向85000123，flags0xdf。没有执行完整create_kernel_fixture、镜像装载或guest读写。"
+    },
+    {
+      "id": "LG07",
+      "contract": "B内核偏移映射；lifecycle:375–387",
+      "judgment": "原offset将85000000→87000000，加入MMIO后05000000也→87000000，flags0xdf。B仍指向自己的原HPA；本轮没有证明B访问A的内存或任何跨guest访问。"
+    },
+    {
+      "id": "LG08",
+      "contract": "cache与clone只读可执行；mmu:164–177/194–205",
+      "judgment": "A原cache及低09000000别名均→89000000/flags0xdb；B首块及低别名→8e000000，余块89200000仍恒等。只核原PTE中的R/X无W，不代签VS用户W^X、package身份或cache授权。"
+    },
+    {
+      "id": "LG09",
+      "contract": "ramdisk为RW/NX；mmu:183–192/213–221",
+      "judgment": "A原8a000000及低0a000000→8a000000；B两GPA→8c000000，flags0xd7无X。原A/B的数据HPA差异保持，额外GPA范围仍存在。没有执行blk、filesystem或持久化。"
+    },
+    {
+      "id": "LG10",
+      "contract": "MMIO仅在原声明窗口；context:258–259、mmu:231–232",
+      "judgment": "原10000000..10200000映射为RW/NX，但90000000也→10000000，同flags0xd7；加MMIO前两处均无映射。本轮仅读取叶值，不读写设备寄存器，不证明所有2MiB物理页有设备或设备总线接受访问。"
+    },
+    {
+      "id": "LG11",
+      "contract": "撤销指定RAM叶与邻叶；mmu:105–117/123–130",
+      "judgment": "原unmap_frame清RAM叶，同时其低别名消失；下一RAM叶和MMIO保留。这说明alias共享同一叶，不是独立重复叶或TLB缓存。没有执行hfence，不把PTE清零写成硬件失效确认。"
+    },
+    {
+      "id": "LG12",
+      "contract": "重新建表清旧根与叶；mmu:87–90",
+      "judgment": "原A构建→MMIO→再次A构建后，root[0]=0、低RAM/高MMIO别名和旧MMIO叶均消失，预期RAM保留。此为同一宿主内存重建控制，不等于allocator实际分配/回收复用回归。"
+    },
+    {
+      "id": "LG13",
+      "contract": "workspace仍使用RAM mid；workspace:617/765/822/902",
+      "judgment": "原caller从root+PT_GROUP_MID_OFF派生mid，grow/map/unmap/shrink继续依赖该位置。修复必须核这些接点；既有散帧/连续前缀缺陷由原项目承接，本轮未运行或改动它们。"
+    },
+    {
+      "id": "LG14",
+      "contract": "formal G-stage按root index规划；boot_kernel:460–528/1208–1260",
+      "judgment": "formal plan为root_index找L1，拒绝private/device根冲突，物化按计划页写根；Device使用独立target/backing。仅静态核此分界，没有重跑formal原测试、设备撤销或硬件页表验收。旧中间表别名不扩张成正式backend缺陷。"
+    },
+    {
+      "id": "LG15",
+      "contract": "host观察、strict与运行验收分层",
+      "judgment": "原MMU真实写宿主PTE，walker与地址常量是fixture；8条RC0含4项观察、2strict和1编译。无原模块tests、Cargo/RV64/QEMU/guest/设备操作；strict只证明OpenSpec结构，不能把错误现状的通过断言称修复。"
+    },
+    {
+      "id": "LG16",
+      "contract": "普通启动与用户闭环仍逐项验收",
+      "judgment": "profile新旧不一致的P1沿原项目；十一根fresh/restart、M1普通登录/shell/app/deps不由旧fixture的页表观察代签。本项只提出旧owner的最小修正，整体OS审计继续。"
+    }
+  ],
+  "new_findings": 1,
+  "priority": "P2",
+  "new_repair_proposals": [
+    "legacy-gstage-root-table-separation"
+  ],
+  "unchecked_repair_tasks": 5,
+  "command_count": 8,
+  "strict_commands": 2,
+  "compilations": 1,
+  "original_module_tests": 0,
+  "new_observations": 4,
+  "cargo_runs": 0,
+  "qemu_runs": 0,
+  "artifacts": {
+    "observe.rs": {
+      "bytes": 5505,
+      "sha256": "db8932eeca3601f4a5a9ad3aa6426caff079a3a81eb2c57f57dd2d4f582122bf"
+    },
+    "observe.d": {
+      "bytes": 751,
+      "sha256": "0c383414d359e539070b7642d85fa6fa72c157d3dd1f9635b311fc0175aa39b7"
+    },
+    "observe": {
+      "bytes": 1051768,
+      "sha256": "4ebf7318edb9148259ce8c8c8b93073b9c7fb8df32c78a7d6abe5e7b72520abf"
+    }
+  },
+  "host_pte_bytes": true,
+  "full_hivebase_crate_compiled": false,
+  "hardware_execution": false,
+  "product_files_modified": false,
+  "original_tasks_specs_architecture_modified": false,
+  "whole_os_goal_remains_active": true
+}
