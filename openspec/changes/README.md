@@ -8,7 +8,7 @@ OpenSpec 工作流：`proposal.md`（why/what）→ `design.md`（how）→ `tas
 | Change | 定位 | 状态 |
 |---|---|---|
 | [`architecture-debt-scan-error-propagation/`](architecture-debt-scan-error-propagation/proposal.md) | 债务扫描失败的退出状态与诊断传播 | 已实施（a1976e33），原4/4；独立错误传播检查13条完整记录、24次实际调用，后续分类器另核，不改实际余债。 |
-| [`architecture-debt-observation-scope/`](architecture-debt-observation-scope/proposal.md) | host PID/否定说明/合法私有mapping的债务分类 | PROPOSED；P2，历史/当前609输入与计数反例保全，4项未实施；保留真实legacy，不抬高baseline。 |
+| [`architecture-debt-observation-scope/`](architecture-debt-observation-scope/proposal.md) | host PID/否定说明/合法私有mapping的债务分类 | 已实施（4f2a15ae），原4/4；609冻结输入/10次独立checker复核成立，baseline PID819→800，当前808/624仍拒绝；收据stdout措辞已校正。 |
 | [`poc-to-target-cutover/`](poc-to-target-cutover/proposal.md) | 长期实施程序与唯一 ActiveBatch | `C5-FIRST-USER-ACTIVATION` DESIGN GATE；C3/C4 exit 已达，C5 apply 未开，umbrella 不归档。 |
 | [`c5-durable-audit-delivery/`](c5-durable-audit-delivery/proposal.md) | C5 首次用户激活前的 durable Audit/self-accounting 决策 | PROPOSED；待裁决，不作为 implementation authority。 |
 | [`platform-dtb-structural-admission/`](platform-dtb-structural-admission/proposal.md) | DTB 唯一root/完整END/padding/map准入 | PROPOSED；真实parser错误接纳已保全，未改OS实现。 |
@@ -89,7 +89,7 @@ OpenSpec 工作流：`proposal.md`（why/what）→ `design.md`（how）→ `tas
 | [`mm-import-window-retirement-contract/`](mm-import-window-retirement-contract/proposal.md) | 全窗PTE close、逐页recycle与最终Ready提交点对账 | IMPLEMENTED e8bd5cbb；原3/3，全窗close后逐页recycle/全页Closed再Ready已核；后页Uncertain与硬件fence空白保留。 |
 | [`start-permit-terminal-observation-lifetime/`](start-permit-terminal-observation-lifetime/proposal.md) | StartPermit终态观察与target finalization的关闭寿命 | PROPOSED；14项审计、9项既有host tests及1项typed D90错误现状观察已保全，未实施。 |
 | [`mm-pinned-dma-request-identity/`](mm-pinned-dma-request-identity/proposal.md) | Pinned DMA接入MM原Process/request受理事实 | PROPOSED；12项审计、13项既有host tests与1项三case错误观察已保全，未实施。 |
-| [`bulk-profile-single-publication/`](bulk-profile-single-publication/proposal.md) | 同一 bulk profile 的单次发布与原 request 恢复 | PROPOSED；18项审计、15项既有host tests及2项错误现状观察已保全，未实施。 |
+| [`bulk-profile-single-publication/`](bulk-profile-single-publication/proposal.md) | 同一 bulk profile 的单次发布与原 request 恢复 | 已实施（2844b1bb），原4/4；49次/36唯一host复验MM/kernel双门与Close寿命，正式ELF值转引收据，非十一根guest或普通app-deps验收。 |
 | [`mm-commitment-candidate-overflow/`](mm-commitment-candidate-overflow/proposal.md) | MM四态候选分账合计的溢出拒绝 | PROPOSED；15项既有host tests与4个当前panic观察已保全，未修复，不代签生产接线。 |
 
 逐项审计记录：[Native host 加载路径](poc-to-target-cutover/reviews/20261003-native-load-path.md)、[Buffer custody 与 D130](poc-to-target-cutover/reviews/20261003-buffer-custody-d130.md)、[WaitCore / Invocation / D90](poc-to-target-cutover/reviews/20261003-wait-core.md)、[Capability / IPC 授权链](poc-to-target-cutover/reviews/20261003-capability-authority.md)、[Native uaccess / copyout](poc-to-target-cutover/reviews/20261003-native-uaccess.md)。Buffer、capability 与 uaccess 审计没有确认新的实现修正；wait 审计确认两处机制边界缺陷及文档冲突，已分别立项，尚未实施。capability 文档同步另立项，49 个既有 tests 与一个隔离 Borrow Duplicate 补验通过不代签完整 AUTH-1；uaccess 的14项host tests也不代表真实fault/CSR验收，范围与消费者说明另立项。新增提案不改变唯一 ActiveBatch 或 apply 状态。
@@ -202,6 +202,8 @@ C4 审计修复子 change 已完成，保留现路径及证据引用；当前[�
 **独立复审（2026-10-05，Block后置复核）**：[20项报告](poc-to-target-cutover/reviews/20261005-block-reply-reachability.md)沿真实Buffer/Reply dispatcher排查B20，原deadline、静态budget与Published revoke等候选路径未证明错误恢复可达；B20仍待证。a1976e33 coherent副本8项既有host测试通过、两strict；初次编译输入遗漏及并行WIP漂移分别保全，无formal RV64/QEMU或登录/app-deps签收，未新增实现项目。
 
 **独立复审（2026-10-05，VM拓扑/扫描收据）**：[24项报告](poc-to-target-cutover/reviews/20261005-vm-topology-and-scan-receipts.md)按原VM8项与扫描器4项核验：三个PTE alias修复成立，root/ASID引用遗漏归原VM change的4项follow-up；扫描错误传播限定接受。554同源文本、VM132次/71唯一、扫描24次/13完整元数据与三strict归档，无新增重叠change或生产实现，不代签正式启动、登录/shell/app-deps。
+
+**独立复审（2026-10-05，分类器/bulk收据）**：[24项报告](poc-to-target-cutover/reviews/20261005-classifier-and-bulk-receipts.md)核两个原4项清单：4f2a15ae历史/当前609输入同规则投影与10次checker成立，2844b1bb在565同源输入上49次/36唯一host通过。修正一处awk stdout收据措辞，保全6次编译含2次副本漏输入失败；三strict/归档，无新增实现finding或重叠change，不代签十一根guest、登录/shell/app-deps。
 
 ## 为什么 plan.md 是一个 umbrella change 而不是按 P0–P8 拆成九个
 

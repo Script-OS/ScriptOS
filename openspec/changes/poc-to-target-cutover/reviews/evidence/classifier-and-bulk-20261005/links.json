@@ -1,0 +1,31 @@
+{
+  "utc": "2026-10-04T18:42:34.894150+00:00",
+  "links": [
+    {
+      "source": "openspec/changes/poc-to-target-cutover/reviews/20261005-classifier-and-bulk-receipts.md",
+      "target": "evidence/classifier-and-bulk-20261005/manifest.json"
+    },
+    {
+      "source": "openspec/changes/architecture-debt-observation-scope/evidence/20261005-observation-scope.md",
+      "target": "exclusions.tsv"
+    },
+    {
+      "source": "openspec/changes/README.md",
+      "target": "architecture-debt-observation-scope/proposal.md"
+    },
+    {
+      "source": "openspec/changes/README.md",
+      "target": "bulk-profile-single-publication/proposal.md"
+    },
+    {
+      "source": "openspec/changes/README.md",
+      "target": "poc-to-target-cutover/reviews/20261005-classifier-and-bulk-receipts.md"
+    },
+    {
+      "source": "openspec/changes/poc-to-target-cutover/plan.md",
+      "target": "reviews/20261005-classifier-and-bulk-receipts.md"
+    }
+  ],
+  "count": 6,
+  "all_exist": true
+}

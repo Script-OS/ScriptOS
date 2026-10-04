@@ -1,0 +1,19 @@
+{
+  "utc": "2026-10-04T18:42:34.974185+00:00",
+  "archive_verified_before_cleanup": true,
+  "owned_only": true,
+  "paths": [
+    {
+      "path": "target/os-review-20261005/classifier-and-bulk/bulk/cargo-target",
+      "logical_bytes_removed": 217697832,
+      "removed": true
+    },
+    {
+      "path": "target/os-review-20261005/classifier-and-bulk/bulk/source",
+      "logical_bytes_removed": 20993327,
+      "removed": true
+    }
+  ],
+  "total_logical_bytes_removed": 238691159,
+  "signing_keys_existing_elfs_peer_wip_preserved": true
+}

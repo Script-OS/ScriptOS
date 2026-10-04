@@ -61,6 +61,8 @@
 
 ## 2. 任务状态和证据等级
 
+**当前独立复审（2026-10-05，分类器/bulk收据）**：[24项报告](reviews/20261005-classifier-and-bulk-receipts.md)对原两个4项清单限定签收：分类器609冻结输入/10次checker，当前808/800与624/610仍拒绝；bulk565同源输入/49执行36唯一，双门、原grant恢复与Close后不重签成立。修正收据的awk先前类别stdout，保留两次副本漏输入失败/三strict；正式ELF仅转引，新的DMA/VM修复及十一根guest、普通登录/shell/app-deps另核，整体审计继续。
+
 **当前独立复审（2026-10-05，VM拓扑/扫描收据）**：[24项报告](reviews/20261005-vm-topology-and-scan-receipts.md)核原VM8项/扫描器4项；30bddf99的PTE alias拒绝经默认61/C4 67复跑，root/ASID引用仍漏，原change追加4项待办，不能按8checked声明签收整体闭合。a1976e33错误传播经24次实际调用/13条完整元数据限定接受，后续分类器另核。554同源输入、四项观察和失败收据/三strict已归档；无新RV64/QEMU或普通登录/shell/app-deps验收，整体审计继续。
 
 **当前独立复审（2026-10-05，Block后置复核）**：[20项报告](reviews/20261005-block-reply-reachability.md)按原5.2/5.8与effect合同1.1–1.3追查B20：真实dispatcher、固定binding、grant/deadline与Reply仲裁已逐项核，尚未证明post-I/O错误能交付有效Unavailable，也未穷尽全部寿命路径。a1976e33 coherent副本8项既有host测试通过、两strict；保留失败构建/重构输入及并行WIP时点，不新增生产修复或代签当前启动/C5/app-deps，整体审计继续。

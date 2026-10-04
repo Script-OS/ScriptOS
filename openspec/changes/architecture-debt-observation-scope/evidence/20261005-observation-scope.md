@@ -26,7 +26,7 @@ Fixture root: `/tmp/obs-scope-shim/repo`, with the checker and baseline copied f
 | `PATH=/tmp/obs-scope-shim/failbin:$PATH sh crates/boot/check-architecture-debt.sh --details` | 2 | Injected classification `awk` failure is reported as `architecture debt classification failed`; it cannot become a zero count. |
 | `PATH=/tmp/obs-scope-shim/rgfail:$PATH sh crates/boot/check-architecture-debt.sh` | 2 | Injected `rg` status 2 is reported as scan failure at `legacy_syscall`; it cannot become a zero count. |
 
-Exact stdout/stderr captures for these fixture invocations are under `evidence/captures/shim-*`. The injected-failure invocations write no stdout; their stderr captures preserve the injected diagnostic and checker error. The positive capture shows the exact four retained legacy lines and has no stderr.
+Exact stdout/stderr captures for these fixture invocations are under `evidence/captures/`. The injected `rg` failure writes no stdout. The injected `awk` failure retains the already printed `legacy_syscall` summary (112 bytes); the failing category's partial output is captured by command substitution and is not emitted as a category result or overall success. Both stderr captures preserve the injected diagnostic and checker error. The positive capture shows the exact four retained legacy lines and has no stderr.
 
 ## Checker runs
 
