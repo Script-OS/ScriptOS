@@ -1,8 +1,10 @@
 # Invocation audit record v1.1
 
 > D131的单条Terminal记录编码。数值revision=1表示major family，遵循接口版本治理。
-> 本切片仅固定record codec；AuditStream handle/Drain/Wait尚未激活，不能在Native ABI v5中启用
-> 保留tag。公开typed stream接线须与下一Native major、七根artifact/profile一起硬切。
+> 历史切片说明：codec 阶段只固定记录格式；当时不得在 Native ABI v5 中启用保留的
+> AuditStream tag，公开 typed stream 接线须随后续 Native major 一起硬切。该限制不表示当前
+> stream 未接线。Native ABI v10.0 继承 [v9.1 的 AuditStream 条款](native-abi-v9.1.md#auditstream-v1d131)，
+> 固定 tag 33、Drain/Wait wire；当前 formal dispatcher 已接入这两条路径。
 
 ## 编码与身份
 
@@ -74,5 +76,10 @@ test覆盖至少两个identity类别、root/delegated上下文、有/无received
 以及reserved、tag、identity/publication不一致、presence残留和固定边界；不能只用同一encoder
 输出回喂decoder作为唯一证据。kernel producer从准备好的Terminal快照只读投影，复用
 SealedCaller的唯一身份编码；投影/编码成功不消费source，也不能反向铸造sealed caller。
-partial-copy、Wait/source联合提交与生产Drain stack证明继续由后续2.7切片提供，
-本codec及投影不自动使Audit root或七根运行完成。
+这些 codec 与只读投影是 record 规范的机制边界，不单独证明生产交付。当前 Drain 在 exact
+Audit authority、656-byte typed Write permit 和 source revalidation 后执行 copyout，成功才提交
+source 消费；Wait 使用现有 WaitCore。原 tasks 2.7/2.8、C4 guest 出口及其各自证明范围见本 change
+的[证据记录](../../../openspec/changes/audit-record-current-evidence-reconciliation/evidence.md)。
+本轮只复核文档、ABI 继承和 formal 接线，没有重跑 signer、QEMU 或 guest copyout。C5 durable
+checkpoint/self-accounting 的运行交付、首次用户登录、shell 与普通 `/app`/`/deps` 运行仍未完成；
+不能由本记录或 codec 测试宣布完成。

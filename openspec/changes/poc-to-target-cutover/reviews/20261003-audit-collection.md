@@ -1,6 +1,6 @@
 # 2026-10-03 Audit collection 逐项审计
 
-源码基线 `9b1eb136b3f1d4d9649c22f7fe44d3c75535e64f`。按 AUDIT-1、tasks 2.6/2.7/2.8/5.8、D131、audit-record v1.1 与 Native v10.0 继承的 v9.1 AuditStream 条款核对25项。**未确认新的 Audit 实现缺陷；确认 record 文档无日期的当前接线/证据说明过期**，独立立项 [`audit-record-current-evidence-reconciliation`](../../audit-record-current-evidence-reconciliation/proposal.md)，PROPOSED、未实施。
+源码基线 `9b1eb136b3f1d4d9649c22f7fe44d3c75535e64f`。按 AUDIT-1、tasks 2.6/2.7/2.8/5.8、D131、audit-record v1.1 与 Native v10.0 继承的 v9.1 AuditStream 条款核对25项。**未确认新的 Audit 实现缺陷；确认 record 文档无日期的当前接线/证据说明过期**。后续 change [`audit-record-current-evidence-reconciliation`](../../audit-record-current-evidence-reconciliation/proposal.md) 已完成文档同步：保留 v5 codec 历史边界，引用当前 v10.0/v9.1 与既有验收；未改 ABI 布局、代码或历史任务记录，验证和状态分层见该项[证据记录](../../audit-record-current-evidence-reconciliation/evidence.md)。
 
 32条既有 host 命令实际通过42项，0失败/0忽略：codec 11、initial-handle/spool contract 1、wire 1、typed trap helper 1、Invocation arena/source 23、ledger 4、capability 1。初始 inventory 的48项声明中另6项是既有 Wait/uaccess overlap，本轮未运行、不累计。Audit bin 的 host `main` 为空且没有测试，不当作 collector 验证。未改 Rust、测试、ABI、预算、锁文件、权威正文或原 task 勾选；未运行 signer、QEMU 或普通应用。专属 Cargo 缓存934548KiB已清理。
 
