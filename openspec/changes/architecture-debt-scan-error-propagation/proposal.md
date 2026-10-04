@@ -10,7 +10,7 @@
 
 在既有脚本内区分成功有匹配、正常无匹配和扫描执行失败。任一类别未完成扫描时，必须保留可定位的错误并使整个门非零退出；不以空或部分stdout签收该类别为CLEARED、不打印整体通过/归零结语。沿用已有参数、模式、12类pattern、扫描范围和monotonic baseline，修复仅限错误传播。
 
-本项 **PROPOSED；未实施**。宿主对照未修改产品脚本、baseline或正式启动实现。
+已修复扫描状态传播；宿主 shim、真实不可读文件以及真实 default/details 结果见[验证记录](evidence/scan-error-propagation.md)。未修改 baseline、pattern、scope 或正式启动实现。
 
 ## Capabilities
 

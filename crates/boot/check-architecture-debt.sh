@@ -51,14 +51,29 @@ check_debt() {
     pattern=$2
     description=$3
 
-    matches=$(rg -n \
+    if matches=$(rg -n \
         -g '*.rs' -g '*.S' -g '*.sh' -g '*.toml' \
         -g '!crates/boot/target/**' \
         -g '!crates/boot/check-architecture-debt.sh' \
         -g '!crates/boot/verify-*.sh' \
         -g '!crates/boot/*_retry.sh' \
-        -e "$pattern" $RG_SCOPE 2>/dev/null || true)
-    if [ -n "$matches" ]; then
+        -e "$pattern" $RG_SCOPE
+    ); then
+        rg_status=0
+    else
+        rg_status=$?
+    fi
+    case "$rg_status" in
+        0) ;;
+        1) matches= ;;
+        *)
+            printf 'architecture debt scan failed: category=%s rg_status=%s\n' \
+                "$name" "$rg_status" >&2
+            exit 2
+            ;;
+    esac
+
+    if [ "$rg_status" -eq 0 ] && [ -n "$matches" ]; then
         count=$(printf '%s\n' "$matches" | wc -l | tr -d ' ')
     else
         count=0

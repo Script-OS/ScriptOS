@@ -1,0 +1,12 @@
+legacy_syscall           current=84    limit=84    DEBT       历史 0-12 syscall 定义、wrapper 或消费者
+pid_message_ipc          current=847   limit=819   REGRESSION PID/Message 作为路由、身份或服务发现
+process_context          current=0     limit=0     CLEARED    Process 同时承担 Thread/trap/wait 状态
+fixed_megapage           current=236   limit=236   DEBT       固定 2MiB 用户映射原语或布局
+raw_console              current=19    limit=19    DEBT       普通进程 raw console syscall/固件输入
+production_verify        current=205   limit=205   DEBT       生产源中的 VERIFY/NORMAL 场景分支
+direct_srst              current=88    limit=88    DEBT       非 HiveBase MachineShutdownOperation 的 SRST 路径
+qemu_exec_loader         current=23    limit=23    DEBT       QEMU loader 直接装入 kernel/service/app executable
+raw_device_mapping       current=34    limit=37    DEBT       固定 MMIO/RAM disk/cache 可见区域
+cross_process_uaccess    current=2     limit=2     DEBT       等待后跨上下文写保存的用户地址
+embedded_scenario        current=16    limit=16    DEBT       生产服务内嵌固定步骤场景编排
+raw_hpa_gpa              current=626   limit=610   REGRESSION VU/服务/启动路径中的裸 HPA/GPA 契约
