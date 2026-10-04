@@ -1,0 +1,35 @@
+{
+  "members": [
+    {
+      "path": "checks.zip",
+      "bytes": 61703,
+      "sha256": "2ed0375b46fbc1935d33e852951299978b8b0a4d1131a4c262a063bbffb47390"
+    },
+    {
+      "path": "input-index.json",
+      "bytes": 46752,
+      "sha256": "f21b5e337ab13cd99ea8732aa10e12e19b0fd5a84d8fde2c3799b6ab1eea1171"
+    },
+    {
+      "path": "inputs.zip",
+      "bytes": 1249018,
+      "sha256": "096c9bb89825e1e31ba7e23504f15f8d953f19c75b85e1d0f91db55890b6a15c"
+    },
+    {
+      "path": "publication.json",
+      "bytes": 2232,
+      "sha256": "e375ed42ca67dc40a9c17ad42d8a294f57afe71794d08fef66dc5fa7988b0dcb"
+    },
+    {
+      "path": "scope.json",
+      "bytes": 13169,
+      "sha256": "4e736899c518603531d658baab5c1396c718989ee5f2bc1b00542b174b458b26"
+    },
+    {
+      "path": "verify.py",
+      "bytes": 4734,
+      "sha256": "78873f14de4cf43bdef9aaa905416336ecc6b9a976401864cb0a6879c704b4fd"
+    }
+  ],
+  "limits": "Audit-only frozen document/source evidence; zero runtime execution."
+}

@@ -61,6 +61,8 @@
 
 ## 2. 任务状态和证据等级
 
+**当前独立审计（2026-10-04，M1登录/app-deps主链）**：按A/B/BP/C/D/E/F/G的33个实施切片核对合同、当前consumer和提交边界，见[逐项报告](reviews/20261004-m1-login-app-chain.md)。C4历史启动不代签当前工作树，C5设计勾选不表示runtime完成；主链缺口沿原change实施，本轮无新finding/proposal。9条严格OpenSpec验证RC0，0编译/原Rust测试/QEMU；整体OS审计继续。
+
 **当前独立审计（2026-10-04，Formal trap汇编）**：[报告与证据](reviews/20261004-formal-trap.md)补查20项正式入口/frame/CSR/continuation接缝。19个输入在7条命令执行前后保持；一个隔离S/U裸机QEMU fixture实际执行原汇编并验证31 GPR往返、四result槽与CSR/栈断言，未运行原Rust tests。替代Rust桩、fixture offsets及4KiB栈不证明正式HS/VS、authority或256KiB预算；未确认新缺陷，不改实现/task，不代签登录/shell/app/deps。
 
 **当前独立审计（2026-10-04，纯布局机制）**：[报告与证据](reviews/20261004-layout-core.md)补查18项layout-core及boot/MM静态消费边界。9项唯一原tests一次通过，23条纯数值原库观察另计；716项冻结输入执行前后保持。未确认新缺陷，不增加权威实体或修复项目，不改实现、任务勾选，也不代签启动后登录/shell/普通应用及/app/deps。
