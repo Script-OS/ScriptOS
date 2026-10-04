@@ -266,6 +266,18 @@ Thread的原slot只作为本次短事务的只读锚点，排除退出Process的
 首个Ready候选；不得重新选择已经冻结的Thread，也不得因为PM通常位于低slot而优先选择PM。没有合法候选时
 进入可恢复idle，后续IPC、timer或device wake仍从最低合法Ready slot恢复。这个锚点不持久化为第二个cursor。
 
+上述普通 Yield、D90 successor 与 idle 规则之外，formal 当前另有一条受限的事件就绪抢占边：在
+InvokeStart、外部中断、provider Reply 的终结唤醒，以及 provider Receive 完成用户拷贝并 Delivered
+恢复时，只从本次已整体预检的 future-wake batch 中选择最低槽号、且不是 current 的 waking Thread。
+批外已经 Ready 的 Thread 不参与；空 batch 或只有 current 的 wake 保持原 current restore。它不改变普通
+Yield 的候选集，也不改变 D90 successor 或 idle 的选择。事件边在首个相关提交 effect 前固定 target、
+exact source/target generation、frame、AddressSpace、vHart 与 lifecycle/VM switch token；随后 exact
+提交整批 wake，再沿 Running→Ready、prepared AddressSpace switch、target Ready→Running 的不可失败尾段
+恢复目标。已选 target 的权威校验失败时 fail-stop，不回退到 current。Ready 仍只有
+`FormalPublicationState.threads[]` 一个真值；WaitCore winner、原 trap frame 和 current tuple 均不重选或
+重建。external trap 保留自己的异步边界：不推进 `sepc`、不写 syscall `a0..a3` reply，也不把 current
+改成 Waiting；terminal-only D90 route 不走这条抢占边。
+
 每次选择都先只读固定source与target的exact Process/Thread generation、state、frame、kernel stack、
 AddressSpace/satp、vHart以及lifecycle AddressSpace-switch token；全部可失败验证在推进syscall frame、改变
 Thread state或写硬件satp以前完成。提交尾段先把调用方reply写入其kernel-owned frame并只推进一次`sepc`，
@@ -528,7 +540,8 @@ post-MM child permit wait、current-relative Ready 选择和 resumable idle。PM
 object/source generation 与 revocation。formal scheduler 对 future wake batch 先整体校验，
 再消费已固定的 terminal result 并写入 saved frame。这里的接线和受限验收不等于普通
 `WaitMany`、通用 Process/Thread source 与 completion、Waiting 状态下的通用 D90、AtomicWait、
-运行期抢占、多 hart wake 或普通用户执行闭包已经完成；源码顺序断言和 host WaitCore 测试
+周期 timer/CPU quota 抢占、多 hart wake 或普通用户执行闭包已经完成；事件就绪抢占仅限 §2.21.2
+所列 formal batch 尾部，不能外推为通用运行期抢占。源码顺序断言和 host WaitCore 测试
 也不能单独证明这些运行路径。
 
 WaitCore 将 result 保存在 kernel-owned entry，wake path 不保存或写入用户 VA。恢复时按
@@ -703,6 +716,8 @@ Running区间的执行时间之和计量，持久单位为纳秒；同一workspa
 wake 只使 Thread 具备 Ready 资格，不凭空增加 CPU budget、提升 priority 或改变 workspace quota。IPC direct handoff 的 donation 仍服从 origin budget、priority ceiling、deadline 和调用深度；调用完成/取消后未用预算归还，不能被 provider 永久保留。AtomicWait 因为没有可信 owner，不进行隐式 priority inheritance。
 
 SYSTEM root 使用与普通 Thread 相同的调度状态机。BootServiceSet 可以为 pager、PM、shutdown/reclaim control path 明确预留有界 recovery CPU budget、priority ceiling 和每周期上限，这解决的是“资源压力时仍能推进恢复”，不是授予 SYSTEM 无界自由执行。reserve 使用和耗尽必须计数/审计；reserve 仍无法推进时按相应 generation unhealthy/forced path 升级，不能无限抢占普通 workspace。
+
+当前 formal 已接入 §2.21.2 所列事件尾部的受限 readiness preemption；它按本次 future-wake batch 切换，不是时间片或 quota 抢占。timer 当前用于 idle deadline 恢复，运行中 Thread 的周期 timer routing、CPU 计量与 quota 强制让出仍未闭合；CPU budget 的持久策略描述不证明 scheduler 已完成实际计量或跨 authority 结算。
 
 当 ready queue 为空时，内核读取最近的合法 wait deadline，编程 timer，然后进入 WFI/平台 idle；IPC、timer、device interrupt 或跨 hart kick 重新产生 Ready Thread。`所有线程 Waiting` 是事件驱动系统的正常状态，不再等同于内核死锁并 halt。真正的死锁/饥饿由有界 watchdog、等待图诊断和服务 health contract 报告，但诊断不能凭“当前没有 Running”直接关机。没有任何未来 deadline 的系统也可以等待外部 interrupt；机器掉电只能走 D99 显式 operation 或 fatal policy。
 

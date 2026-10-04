@@ -257,10 +257,14 @@ future wake 与 scheduler publication。在同一不可分 mutation gate 内必�
 其后只能不可失败地提交 wake 和 journal 收尾。同一个 claim
 的 trap/reply-loss 重试只能返回 AlreadyPublished，不能重复提高 readiness sequence。
 active VU 的 `interrupt|9` 不是一次 syscall completion：它不推进当前 Thread 的 `sepc`，
-不写 `a0..a3` reply，不把当前 Thread 改成 Waiting，也不强制抢占当前 Running Thread；
-本次 gate 只允许让其它 Thread 变为 Ready，真正切换必须等后续显式 Yield 或既定 scheduler
-决策。只有从 resumable idle 接收 external trap 时，才允许在完成全部预演后选择 canonical
-Ready target，并以正式 AddressSpace switch 恢复它。
+不写 `a0..a3` reply，也不把 current Thread 改成 Waiting。对 MmArmed、MmActive、PM 与 ordinary
+active route，本次 external event 可以沿 §2.21.2 的受限 readiness-preemption 尾部切换：只选本次
+整体预检 future-wake batch 中最低槽号、且不是 current 的 waking Thread；批外 Ready 不参与，空批或
+self-only wake 恢复原 current。terminal-only D90 route 保持精确原 restore。目标及 lifecycle/VM switch
+在首个 event effect 前预检；随后提交 exact wake batch，并经 Running→Ready、prepared AddressSpace
+switch、target Ready→Running 的不可失败尾段恢复目标。若无该批内目标，external event 只发布 Ready，
+保持原 current。idle 收到 external trap 时继续按 idle 规则从 wake/Ready 集合选 canonical target；
+它不使用 active route 的批内抢占选择。
 
 VU 只能凭 exact Device handle 和 WaitOne 返回的同一 sequence 请求
 `AcknowledgeInterrupt`。VS 通过 private function 23 完成同一 claim tuple；HiveBase 必须先

@@ -26,3 +26,7 @@
 [证据目录](evidence/scheduler-time-20261003/README.md)保全全部 argv/env/UTC/RC、原 stdout/stderr、源码 SHA、物理声明与分类、既有选择历史及工作树任务快照。五份核对源码、Cargo manifest 与 Cargo.lock 本轮未改；独占 Cargo target 实测772160KiB后已按确切路径清理，原日志保留。
 
 CPU按认证timebase计量、persistent quota、donation/fairness、普通多Thread与所有 enabled hart 的调度/remote wake仍是长期目标和原C5普通runtime门。本轮没有替它们立虚假的完成结论；新增提案只同步既有规则，原任务勾选、权威正文、启动工件和C5 apply不变。并行M1设计文档保留并排除提交。
+
+## 文档合同跟踪（2026-10-04）
+
+[scheduler-readiness-preemption-contract](../../scheduler-readiness-preemption-contract/proposal.md) 已完成限定正文同步：§2.21.2 区分普通 Yield、D90 successor、idle 与受限事件 batch；§2.21.8/WAIT-1 区分事件就绪抢占和仍未接入的周期 timer/CPU quota；fault §2.24.7.1 同步 active external route。见该 change 的 [证据记录](../../scheduler-readiness-preemption-contract/evidence.md)。这只关闭文档合同冲突；不增加 guest CSR/PLIC、运行中 timer、CPU metering 或 SMP 证据，原 C5 apply 与任务状态保持不变。
