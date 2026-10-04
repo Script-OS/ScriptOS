@@ -6,7 +6,7 @@
 
 真实 parser 对 header memreserve 和 reserved-memory 两种来源均返回 ReservationOutsideRam；同一字节范围改由单一 RAM tuple 表达则成功。未修改的 FrameLedger::build 对相同两段相邻 RAM 与跨界保留区成功，两个 frame 均 reserved，不能分配。真正有 RAM hole 的对照仍被正确拒绝。
 
-证据见[逐项审计](../poc-to-target-cutover/reviews/20261003-platform-inventory.md)与其冻结输入/原始观察。此项 **PROPOSED，未实施**。
+基线证据见[逐项审计](../poc-to-target-cutover/reviews/20261003-platform-inventory.md)与其冻结输入/原始观察；修复及验证见[结果记录](evidence/results.md)。
 
 ## What Changes
 

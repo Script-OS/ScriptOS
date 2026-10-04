@@ -4,4 +4,4 @@
 
 FrameLedger 仍是 allocation/accounting owner；parser 只验证 hardware facts。观察中的 4MiB 模型没有加入 pre-C7 legacy reservations，它证明纯账本已支持此形态，不声称这个小内存配置可启动当前 OS。
 
-实现前按当前周边代码再次复核；本审计只交付设计和 tasks，不改 OS 实现，也不开放 C5 apply。
+实现按当前周边代码复核后落在原 inventory validator 与其 parser tests 内；不改 FrameLedger owner，不扩展 boot minimum、旧 REGION、C6 矩阵或 C5 apply 范围。

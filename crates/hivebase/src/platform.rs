@@ -801,12 +801,7 @@ impl PlatformInventory {
                 )
         }) {
             let reservation_end = reservation.end()?;
-            if !ram.iter().any(|candidate| {
-                candidate.kind == RangeKind::Ram
-                    && candidate.enabled
-                    && candidate.base <= reservation.base
-                    && candidate.end().is_ok_and(|end| reservation_end <= end)
-            }) {
+            if !reservation_covered_by_ram(&ram, reservation.base, reservation_end)? {
                 return Err(InventoryError::ReservationOutsideRam);
             }
         }
@@ -1987,6 +1982,31 @@ fn overlaps(left: ResourceRange, right: ResourceRange) -> Result<bool, Inventory
     Ok(left.base < right.end()? && right.base < left.end()?)
 }
 
+fn reservation_covered_by_ram(
+    ranges: &[ResourceRange],
+    start: u64,
+    end: u64,
+) -> Result<bool, InventoryError> {
+    let mut cursor = start;
+    while cursor < end {
+        let mut covered_until = cursor;
+        for candidate in ranges
+            .iter()
+            .filter(|range| range.kind == RangeKind::Ram && range.enabled && range.base <= cursor)
+        {
+            let candidate_end = candidate.end()?;
+            if cursor < candidate_end {
+                covered_until = covered_until.max(candidate_end);
+            }
+        }
+        if covered_until == cursor {
+            return Ok(false);
+        }
+        cursor = covered_until.min(end);
+    }
+    Ok(true)
+}
+
 fn intervals_overlap(
     left_start: usize,
     left_end: usize,
@@ -2511,6 +2531,51 @@ mod tests {
         set_u32(blob, 36, (structure_bytes + bytes.len()) as u32);
     }
 
+    fn reservation_coverage_fixture(
+        ram: &[(u64, u64)],
+        reservation: (u64, u64),
+        in_reserved_memory: bool,
+    ) -> Vec<u8> {
+        let mut builder = DtbBuilder::new();
+        if !in_reserved_memory {
+            builder.reserve(reservation.0, reservation.1);
+        }
+        begin_root(&mut builder);
+        let regs: Vec<u32> = ram
+            .iter()
+            .flat_map(|(base, bytes)| {
+                [
+                    (base >> 32) as u32,
+                    *base as u32,
+                    (bytes >> 32) as u32,
+                    *bytes as u32,
+                ]
+            })
+            .collect();
+        add_memory(&mut builder, &regs);
+        if in_reserved_memory {
+            builder.begin("reserved-memory");
+            builder.prop_cells("#address-cells", &[2]);
+            builder.prop_cells("#size-cells", &[2]);
+            builder.prop("ranges", &[]);
+            builder.begin(&std::format!("firmware@{:x}", reservation.0));
+            builder.prop_cells(
+                "reg",
+                &[
+                    (reservation.0 >> 32) as u32,
+                    reservation.0 as u32,
+                    (reservation.1 >> 32) as u32,
+                    reservation.1 as u32,
+                ],
+            );
+            builder.end();
+            builder.end();
+        }
+        add_cpus(&mut builder, &[(0, None, 1)]);
+        builder.end();
+        builder.finish()
+    }
+
     #[test]
     fn rejects_noncanonical_roots_ends_node_padding_and_overlapping_reservations() {
         let mut two_roots = DtbBuilder::new();
@@ -2583,6 +2648,84 @@ mod tests {
             parse_dtb(&overlapping_reservations.finish()),
             Err(InventoryError::InvalidRange)
         );
+    }
+
+    #[test]
+    fn reservations_are_covered_by_the_enabled_ram_union() {
+        const START: u64 = 0x8000_0000;
+        const HALF: u64 = 0x20_0000;
+        const CROSSING: (u64, u64) = (START + HALF - 0x1000, 0x2000);
+        let adjacent_reversed = [(START + HALF, HALF), (START, HALF)];
+
+        for in_reserved_memory in [false, true] {
+            let bytes =
+                reservation_coverage_fixture(&adjacent_reversed, CROSSING, in_reserved_memory);
+            let inventory = parse_dtb(&bytes).expect("adjacent RAM union covers reservation");
+            let kind = if in_reserved_memory {
+                RangeKind::ReservedRam
+            } else {
+                RangeKind::FirmwareReservation
+            };
+            assert!(inventory
+                .ranges()
+                .iter()
+                .any(|range| range.kind == kind && range.base == CROSSING.0));
+
+            let boundary = reservation_coverage_fixture(
+                &adjacent_reversed,
+                (START, HALF * 2),
+                in_reserved_memory,
+            );
+            assert!(
+                parse_dtb(&boundary).is_ok(),
+                "exact union boundaries are covered"
+            );
+
+            let hole = reservation_coverage_fixture(
+                &[(START, HALF), (START + HALF + 0x1000, HALF)],
+                CROSSING,
+                in_reserved_memory,
+            );
+            assert_eq!(parse_dtb(&hole), Err(InventoryError::ReservationOutsideRam));
+        }
+
+        let single_range = reservation_coverage_fixture(&[(START, HALF * 2)], CROSSING, false);
+        assert!(parse_dtb(&single_range).is_ok());
+
+        let mut disabled_ram = DtbBuilder::new();
+        disabled_ram.reserve(CROSSING.0, CROSSING.1);
+        begin_root(&mut disabled_ram);
+        disabled_ram.begin("memory@80000000");
+        disabled_ram.prop_str("device_type", "memory");
+        disabled_ram.prop_str("status", "disabled");
+        disabled_ram.prop_cells("reg", &[0, START as u32, 0, (HALF * 2) as u32]);
+        disabled_ram.end();
+        add_cpus(&mut disabled_ram, &[(0, None, 1)]);
+        disabled_ram.end();
+        assert_eq!(
+            parse_dtb(&disabled_ram.finish()),
+            Err(InventoryError::MissingEnabledRam)
+        );
+
+        let two_ranges = reservation_coverage_fixture(&adjacent_reversed, CROSSING, false);
+        assert_eq!(
+            parse_dtb_with_limits(
+                &two_ranges,
+                InventoryLimits {
+                    ranges: 1,
+                    ..InventoryLimits::M1
+                }
+            ),
+            Err(InventoryError::ResourceBudgetExceeded {
+                class: CapacityClass::Range,
+                required: 2,
+                ceiling: 1,
+            })
+        );
+
+        let overflow =
+            reservation_coverage_fixture(&[(START, HALF * 2)], (u64::MAX - 0xfff, 0x2000), false);
+        assert_eq!(parse_dtb(&overflow), Err(InventoryError::InvalidRange));
     }
 
     #[test]
