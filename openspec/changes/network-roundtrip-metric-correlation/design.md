@@ -6,4 +6,4 @@
 
 本轮两条观察仅调用实际unchanged rlib的TX/RX primitives及modeled init，手动注入相同payload；不是完整Channel send→真实对端echo或网络测量。报告不声称当前PM吞吐比较因该缺陷失败。吞吐长期范围/时钟频率治理仍需NET-1性能接口，避免借此添加第二个监控系统。
 
-本轮仅立项，不实施上述修正。
+实现将 `ChannelMetrics` 限定为收发计数、字节和吞吐；`service-net` 的 metrics 回复中原时延槽现为 `rx_bytes`。保留的 `net-test` 和 PM echo 场景以完整帧字节匹配唯一已发送帧，在发起 send IPC 前记录起点，在收包复制到本进程后记录终点；未匹配、重复或歧义帧不形成样本。每轮显式输出样本数和平均 ticks，空集以无样本表达。host 模拟设备测试和 RV64 编译的层级见[结果记录](evidence.md)。

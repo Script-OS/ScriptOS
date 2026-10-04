@@ -20,6 +20,7 @@
 #![no_std]
 
 pub mod channel;
+pub mod echo;
 pub mod simulated;
 pub mod virtio;
 

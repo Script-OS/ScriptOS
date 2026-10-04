@@ -13,9 +13,9 @@
 //! ② 逐帧 CMD_SEND（offset/len；HPA 参数填 0——R7 预映射 VA，服务侧忽略）
 //!    → 等回复 err=0；
 //! ③ 逐帧 CMD_RECV → NotReady 重试（yield 间隔，有界）→ 写接收区；
-//! ④ 发送区 vs 接收区逐字节校验（byte-exact 不变式；破坏 → round_ok≠0）；
-//! ⑤ CMD_METRICS → 当前渠道指标；
-//! ⑥ RESULT → pm（round_ok + rx_bytes + throughput_bps + frames）；
+//! ④ RX 按完整帧内容关联到唯一 TX，按 send 调用→匹配 echo 计算样本；
+//! ⑤ CMD_METRICS → 当前渠道吞吐与计数；
+//! ⑥ RESULT → pm（round_ok + rx_bytes + throughput_bps + frames + echo 样本）；
 //! ⑦ exit_request → 批准 → process_exit（watch 已清 → 无死亡记录）。
 //!
 //! 帧数据面纪律：帧字节经服务预映射 VA 搬运（禁止 IPC 消息流冒充——
@@ -26,6 +26,7 @@
 
 use core::arch::global_asm;
 use core::panic::PanicInfo;
+use net::echo::EchoSamples;
 
 global_asm!(include_str!("../../app_entry.S"));
 
@@ -79,10 +80,21 @@ pub extern "C" fn rust_main() -> ! {
 
     // ① 构造 8 帧到发送区（确定性 pattern；接收区清零）
     build_frames();
+    let expected: [&[u8]; FRAMES_PER_ROUND] = core::array::from_fn(|i| {
+        // SAFETY: the mapped app block holds all eight initialized TX frames for this round.
+        unsafe {
+            core::slice::from_raw_parts(
+                (W_BASE + APP_TX_OFF + i * FRAME_LEN) as *const u8,
+                FRAME_LEN,
+            )
+        }
+    });
+    let mut samples = EchoSamples::<FRAMES_PER_ROUND>::new();
 
     // ② 逐帧 send
     let mut round_ok: u32 = 0;
     for i in 0..FRAMES_PER_ROUND {
+        samples.sent(i, syscall::time() as u64);
         let code = round_send(i);
         if code != ERR_SUCCESS {
             putstr("[sos-services] net-test: send frame ");
@@ -102,16 +114,33 @@ pub extern "C" fn rust_main() -> ! {
                 round_ok = ROUND_ERR_RETRY;
                 break;
             }
+            // RX bytes were written by another process before its IPC reply.
+            let mut frame = [0u8; FRAME_LEN];
+            for (offset, byte) in frame.iter_mut().enumerate() {
+                // SAFETY: round_recv checked the exact length in the mapped RX slot.
+                *byte = unsafe {
+                    core::ptr::read_volatile(
+                        (W_BASE + APP_RX_OFF + i * FRAME_LEN + offset) as *const u8,
+                    )
+                };
+            }
+            if samples
+                .received(&frame, &expected, syscall::time() as u64)
+                .is_none()
+            {
+                round_ok = ROUND_ERR_MISMATCH;
+                break;
+            }
         }
     }
 
-    // ④ byte-exact 校验（发送区 vs 接收区，8KiB 逐字节 volatile）
-    if round_ok == 0 && !verify_roundtrip() {
+    // ④ 每个 RX 已按完整帧内容与唯一 TX 身份关联，顺序可与发送不同。
+    if round_ok == 0 && samples.count() != FRAMES_PER_ROUND {
         round_ok = ROUND_ERR_MISMATCH;
     }
 
     // ⑤ 指标查询（当前渠道累计；RESULT 数据源）
-    let (throughput, _avg_latency, rx_frames) = query_metrics();
+    let (throughput, rx_frames) = query_metrics();
     let rx_bytes = rx_frames as u64 * FRAME_LEN as u64;
 
     if round_ok == 0 {
@@ -119,6 +148,10 @@ pub extern "C" fn rust_main() -> ! {
         putdec(rx_bytes as usize);
         putstr(", throughput_bps ");
         putdec(throughput as usize);
+        putstr(", echo_samples ");
+        putdec(samples.count());
+        putstr(", avg_send_call_to_echo_ticks ");
+        putdec(samples.avg_ticks().unwrap_or(0) as usize);
         putstr("\n");
     } else {
         putstr("[sos-services] net-test: round FAILED (code ");
@@ -134,6 +167,8 @@ pub extern "C" fn rust_main() -> ! {
     result.payload[8..16].copy_from_slice(&rx_bytes.to_le_bytes());
     result.payload[16..24].copy_from_slice(&throughput.to_le_bytes());
     result.payload[24..28].copy_from_slice(&(rx_frames as u32).to_le_bytes());
+    result.payload[28..32].copy_from_slice(&(samples.count() as u32).to_le_bytes());
+    result.payload[32..40].copy_from_slice(&samples.avg_ticks().unwrap_or(0).to_le_bytes());
     let serr = syscall::ipc_send(PM_PID, result);
     putstr("[sos-services] net-test: RESULT sent to pm (round_ok ");
     putdec(round_ok as usize);
@@ -221,7 +256,7 @@ fn round_recv(i: usize) -> bool {
         let reply = wait_reply(CMD_RECV);
         let code = payload_u32(&reply, 4);
         if code == ERR_SUCCESS {
-            return true;
+            return payload_u64(&reply, 8) as usize == FRAME_LEN;
         }
         if code != ERR_NOT_READY {
             putstr("[sos-services] net-test: recv frame ");
@@ -244,32 +279,8 @@ fn round_recv(i: usize) -> bool {
     }
 }
 
-/// 发送区 vs 接收区逐字节校验（8KiB）。返回是否 byte-exact。
-fn verify_roundtrip() -> bool {
-    for i in 0..FRAMES_PER_ROUND * FRAME_LEN {
-        // SAFETY：两区均位于可写块内。
-        unsafe {
-            let tx = core::ptr::read_volatile((W_BASE + APP_TX_OFF + i) as *const u8);
-            let rx = core::ptr::read_volatile((W_BASE + APP_RX_OFF + i) as *const u8);
-            if tx != rx {
-                putstr("[sos-services] net-test: MISMATCH at byte ");
-                putdec(i);
-                putstr(" (frame ");
-                putdec(i / FRAME_LEN);
-                putstr(", tx ");
-                putdec(tx as usize);
-                putstr(" rx ");
-                putdec(rx as usize);
-                putstr(")\n");
-                return false;
-            }
-        }
-    }
-    true
-}
-
-/// CMD_METRICS → (throughput_bps, avg_latency_ticks, rx_frames)。
-fn query_metrics() -> (u64, u64, u32) {
+/// CMD_METRICS → (throughput_bps, rx_frames)。往返样本由应用按帧身份测量。
+fn query_metrics() -> (u64, u32) {
     let mut req = Message::new();
     req.payload[0] = CMD_METRICS;
     let err = syscall::ipc_send(NET_PID, &req);
@@ -277,14 +288,10 @@ fn query_metrics() -> (u64, u64, u32) {
         putstr("[sos-services] net-test: metrics IPC failed err ");
         putdec(err as usize);
         putstr("\n");
-        return (0, 0, 0);
+        return (0, 0);
     }
     let reply = wait_reply(CMD_METRICS);
-    (
-        payload_u64(&reply, 8),
-        payload_u64(&reply, 16),
-        payload_u32(&reply, 24),
-    )
+    (payload_u64(&reply, 8), payload_u32(&reply, 24))
 }
 
 /// 等批准并退出（app 无继续服务义务——批准即 exit）。

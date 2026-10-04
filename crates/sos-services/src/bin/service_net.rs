@@ -513,7 +513,7 @@ fn handle_recv(msg: &Message) {
 }
 
 /// 命令 3：metrics——当前渠道累计指标。回复 [8..16]=throughput_bps、
-/// [16..24]=avg_latency_ticks、[24..28]=rx_frames u32；完整指标行打印
+/// [16..24]=rx_bytes、[24..28]=rx_frames u32；完整指标行打印
 /// 服务日志（run.sh 判定 + pm 断言的数据源）。
 fn handle_metrics(msg: &Message) {
     let active = state_read(STATE_ACTIVE);
@@ -537,8 +537,6 @@ fn handle_metrics(msg: &Message) {
         putdec(m.elapsed_ticks() as usize);
         putstr(" throughput_bps=");
         putdec(m.throughput_bps() as usize);
-        putstr(" avg_latency_ticks=");
-        putdec(m.avg_latency_ticks() as usize);
         putstr("\n");
     }
     let reply = reply_msg_mut();
@@ -546,7 +544,7 @@ fn handle_metrics(msg: &Message) {
     reply.payload[0] = CMD_METRICS;
     reply.payload[4..8].copy_from_slice(&ERR_SUCCESS.to_le_bytes());
     reply.payload[8..16].copy_from_slice(&m.throughput_bps().to_le_bytes());
-    reply.payload[16..24].copy_from_slice(&m.avg_latency_ticks().to_le_bytes());
+    reply.payload[16..24].copy_from_slice(&m.rx_bytes.to_le_bytes());
     reply.payload[24..28].copy_from_slice(&(m.rx_frames as u32).to_le_bytes());
     send_reply(msg, reply);
 }

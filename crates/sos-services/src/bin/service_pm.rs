@@ -73,6 +73,7 @@
 use core::arch::global_asm;
 use core::cell::UnsafeCell;
 use core::panic::PanicInfo;
+use net::echo::EchoSamples;
 
 global_asm!(include_str!("../../entry.S"));
 
@@ -1604,7 +1605,7 @@ fn handle_net_demo(sender: usize, _msg: &Message) {
 /// ② 逐帧 CMD_SEND（offset/len 元数据——帧字节经预映射 VA 搬运，禁止 IPC
 ///    消息流冒充）→ 回复 err=0；
 /// ③ 逐帧 CMD_RECV → NotReady 重试（yield 间隔，有界）→ RX 区；
-/// ④ TX vs RX 8KiB 逐字节校验（byte-exact 不变式；破坏 → PANIC 可见）；
+/// ④ RX 按完整帧内容与唯一 TX 关联（byte-exact，不要求设备按序交付）；
 /// ⑤ CMD_METRICS → throughput/rx_frames 断言（rx_frames 恰 8）。
 /// 返回 (ok, rx_bytes, throughput_bps, rx_frames)。
 fn demo_net_round() -> (bool, u64, u64, u32) {
@@ -1637,9 +1638,20 @@ fn demo_net_round() -> (bool, u64, u64, u32) {
         // SAFETY：RX 区在 shell W 块内。
         unsafe { core::ptr::write_volatile((SHELL_W_VA_PM + N_NET_RX_OFF + i) as *mut u8, 0) };
     }
+    let expected: [&[u8]; FRAMES_PER_ROUND] = core::array::from_fn(|i| {
+        // SAFETY: all TX frames were initialized in the mapped shell block above.
+        unsafe {
+            core::slice::from_raw_parts(
+                (SHELL_W_VA_PM + N_NET_TX_OFF + i * FRAME_LEN) as *const u8,
+                FRAME_LEN,
+            )
+        }
+    });
+    let mut samples = EchoSamples::<FRAMES_PER_ROUND>::new();
 
     // ② 逐帧 send。
     for j in 0..FRAMES_PER_ROUND {
+        samples.sent(j, syscall::time() as u64);
         let req = unsafe { &mut *REPLY.0.get() };
         *req = Message::new();
         req.payload[0] = CMD_NET_SEND;
@@ -1695,6 +1707,22 @@ fn demo_net_round() -> (bool, u64, u64, u32) {
                     putstr("\n");
                     return (false, 0, 0, 0);
                 }
+                let mut frame = [0u8; FRAME_LEN];
+                for (offset, byte) in frame.iter_mut().enumerate() {
+                    // SAFETY: the service reported FRAME_LEN bytes in this mapped RX slot.
+                    *byte = unsafe {
+                        core::ptr::read_volatile(
+                            (SHELL_W_VA_PM + N_NET_RX_OFF + j * FRAME_LEN + offset) as *const u8,
+                        )
+                    };
+                }
+                if samples
+                    .received(&frame, &expected, syscall::time() as u64)
+                    .is_none()
+                {
+                    putstr("[sos-services] service-pm: demo net: unassociated echo frame\n");
+                    return (false, 0, 0, 0);
+                }
                 break;
             }
             if code != ERR_NOT_READY {
@@ -1716,28 +1744,17 @@ fn demo_net_round() -> (bool, u64, u64, u32) {
         }
     }
 
-    // ④ TX vs RX 逐字节校验（8KiB）。
-    for i in 0..FRAMES_PER_ROUND * FRAME_LEN {
-        // SAFETY：两区均在 shell W 块 pm 侧映射内。
-        let tx =
-            unsafe { core::ptr::read_volatile((SHELL_W_VA_PM + N_NET_TX_OFF + i) as *const u8) };
-        let rx =
-            unsafe { core::ptr::read_volatile((SHELL_W_VA_PM + N_NET_RX_OFF + i) as *const u8) };
-        if tx != rx {
-            putstr("[sos-services] service-pm: demo net: MISMATCH at byte ");
-            putdec(i);
-            putstr(" (frame ");
-            putdec(i / FRAME_LEN);
-            putstr(", tx ");
-            putdec(tx as usize);
-            putstr(" rx ");
-            putdec(rx as usize);
-            putstr(")\n");
-            return (false, 0, 0, 0);
-        }
+    // ④ 每个 RX 已与唯一完整 TX 帧匹配；样本起点是 send IPC 提交前。
+    if samples.count() != FRAMES_PER_ROUND {
+        return (false, 0, 0, 0);
     }
+    putstr("[sos-services] service-pm: demo net: echo_samples ");
+    putdec(samples.count());
+    putstr(" avg_send_call_to_echo_ticks ");
+    putdec(samples.avg_ticks().unwrap_or(0) as usize);
+    putstr("\n");
 
-    // ⑤ 指标（真实 CMD_METRICS——throughput/avg_latency/rx_frames）。
+    // ⑤ 指标（真实 CMD_METRICS——throughput/rx_frames）。
     let req = unsafe { &mut *REPLY.0.get() };
     *req = Message::new();
     req.payload[0] = CMD_NET_METRICS;
@@ -4772,8 +4789,11 @@ fn h_scenario() {
 
     // ⑧ app1（slot 5）→ 轮 1（virtio）→ RESULT 校验 → 退出协议
     let app1 = h_app_create("app1");
-    let (ok, rx_bytes, tp) = h_app_round(app1);
-    if ok != 0 || rx_bytes != (FRAMES_PER_ROUND * FRAME_LEN) as u64 {
+    let (ok, rx_bytes, tp, samples, avg_ticks) = h_app_round(app1);
+    if ok != 0
+        || rx_bytes != (FRAMES_PER_ROUND * FRAME_LEN) as u64
+        || samples != FRAMES_PER_ROUND as u32
+    {
         putstr("[sos-services] service-pm: PANIC: H app1 round mismatch (ok ");
         putdec(ok as usize);
         putstr(", rx_bytes ");
@@ -4789,6 +4809,10 @@ fn h_scenario() {
     putdec(FRAME_LEN);
     putstr("B byte-exact, throughput_bps ");
     putdec(tp as usize);
+    putstr(", echo_samples ");
+    putdec(samples as usize);
+    putstr(", avg_send_call_to_echo_ticks ");
+    putdec(avg_ticks as usize);
     putstr("\n");
     h_exit_protocol(app1, "app1");
 
@@ -4798,8 +4822,11 @@ fn h_scenario() {
     // ⑩ app2（slot 5——slot 2 filler 仍存活占位）→ 轮 2（simulated）→
     //    指标断言（virtio > simulated，违反 → PANIC——禁止放宽）→ 退出协议
     let app2 = h_app_create("app2");
-    let (ok, rx_bytes, tp) = h_app_round(app2);
-    if ok != 0 || rx_bytes != (FRAMES_PER_ROUND * FRAME_LEN) as u64 {
+    let (ok, rx_bytes, tp, samples, avg_ticks) = h_app_round(app2);
+    if ok != 0
+        || rx_bytes != (FRAMES_PER_ROUND * FRAME_LEN) as u64
+        || samples != FRAMES_PER_ROUND as u32
+    {
         putstr("[sos-services] service-pm: PANIC: H app2 round mismatch (ok ");
         putdec(ok as usize);
         putstr(", rx_bytes ");
@@ -4815,6 +4842,10 @@ fn h_scenario() {
     putdec(FRAME_LEN);
     putstr("B byte-exact, throughput_bps ");
     putdec(tp as usize);
+    putstr(", echo_samples ");
+    putdec(samples as usize);
+    putstr(", avg_send_call_to_echo_ticks ");
+    putdec(avg_ticks as usize);
     putstr("\n");
     // SAFETY：单 hart 顺序执行。
     let tp_v = unsafe { *H_VIRTIO_TP.0.get() };
@@ -4885,8 +4916,8 @@ fn h_app_create(label: &str) -> usize {
 }
 
 /// H app 一轮：GO → RESULT（+ 死亡记录判别——app 提前死亡 → PANIC 可见）。
-/// 返回 (round_ok, rx_bytes, throughput_bps)。
-fn h_app_round(pid: usize) -> (u32, u64, u64) {
+/// 返回 (round_ok, rx_bytes, throughput_bps, echo_samples, avg_send_call_to_echo_ticks)。
+fn h_app_round(pid: usize) -> (u32, u64, u64, u32, u64) {
     let go = unsafe { &mut *REPLY.0.get() };
     *go = Message::new();
     go.payload[0..4].copy_from_slice(&APP_GO_MAGIC.to_le_bytes());
@@ -4904,6 +4935,8 @@ fn h_app_round(pid: usize) -> (u32, u64, u64) {
         payload_u32(&result, 4),
         payload_u64(&result, 8),
         payload_u64(&result, 16),
+        payload_u32(&result, 28),
+        payload_u64(&result, 32),
     )
 }
 
@@ -5533,7 +5566,9 @@ fn argv_scan(src_va: usize, off: usize, len: usize) -> Option<usize> {
             return None;
         }
     }
-    let total = 4usize.checked_add(4usize.checked_mul(argc)?)?.checked_add(len)?;
+    let total = 4usize
+        .checked_add(4usize.checked_mul(argc)?)?
+        .checked_add(len)?;
     if total > ARGV_MAX {
         return None;
     }

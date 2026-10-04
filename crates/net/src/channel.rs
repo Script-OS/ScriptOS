@@ -22,20 +22,16 @@ pub enum ChannelError {
 /// G_TIME_SLICE_TICKS 的片长基准互指：500_000 ticks = 50ms）。
 pub const TICKS_PER_SEC: u64 = 10_000_000;
 
-/// 渠道指标（tx/rx 帧数 + 字节、elapsed、吞吐、平均时延）。
+/// 渠道指标（tx/rx 帧数 + 字节、elapsed、吞吐）。
 ///
-/// 度量纪律：latency = 每帧 send 完成时刻 → recv 收到时刻的 rdtime 差累计；
 /// elapsed = 首帧 send 到末帧 recv；throughput_bps = rx_bytes × 8 × TICKS_PER_SEC
-/// / elapsed（rx 方向吞吐——回显往返的净吞吐）。除零/空集 → 0（结构化的
-/// 空集语义，不 panic）。
+/// / elapsed（rx 方向吞吐）。普通 L2 RX 没有发送帧身份，不能推断往返时延。
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ChannelMetrics {
     pub tx_frames: u64,
     pub rx_frames: u64,
     pub tx_bytes: u64,
     pub rx_bytes: u64,
-    /// 累计往返时延（ticks；每帧 send → recv 的差之和）。
-    pub latency_ticks: u64,
     /// 首帧 send 时刻（ticks；0 = 未开始）。
     pub start_ticks: u64,
     /// 末帧 recv 时刻（ticks）。
@@ -59,15 +55,6 @@ impl ChannelMetrics {
             0
         } else {
             self.rx_bytes * 8 * TICKS_PER_SEC / elapsed
-        }
-    }
-
-    /// 平均往返时延（ticks）。rx_frames = 0 → 0。
-    pub fn avg_latency_ticks(&self) -> u64 {
-        if self.rx_frames == 0 {
-            0
-        } else {
-            self.latency_ticks / self.rx_frames
         }
     }
 }
@@ -96,20 +83,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn metrics_math_throughput_and_latency() {
+    fn metrics_math_throughput() {
         let m = ChannelMetrics {
             tx_frames: 10,
             rx_frames: 10,
             tx_bytes: 10240,
             rx_bytes: 10240,
-            latency_ticks: 150_000_000,
             start_ticks: 1_000_000,
             end_ticks: 11_000_000,
         };
         // 10240 B × 8 = 81920 bits；10s（10^8 ticks @ 10MHz）→ 8192 bps
         assert_eq!(m.elapsed_ticks(), 10_000_000);
         assert_eq!(m.throughput_bps(), 81920);
-        assert_eq!(m.avg_latency_ticks(), 15_000_000);
     }
 
     #[test]
@@ -117,7 +102,6 @@ mod tests {
         let m = ChannelMetrics::default();
         assert_eq!(m.elapsed_ticks(), 0);
         assert_eq!(m.throughput_bps(), 0);
-        assert_eq!(m.avg_latency_ticks(), 0);
         // end < start（异常时序）→ elapsed 0、throughput 0（不 panic、不 wrap）
         let bad = ChannelMetrics {
             start_ticks: 100,

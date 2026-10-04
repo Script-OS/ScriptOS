@@ -8,7 +8,7 @@
 
 ## What Changes
 
-停止用RX槽号推断往返帧关联。原L2 Channel保留可验证收发计数与吞吐；往返测量由已有echo app/benchmark对实际帧身份和样本时刻关联后输出。没有关联的普通RX不生成RTT样本，样本可用性和计数明确，不把0 timestamp/空样本伪装为测得0。该 change 为 **PROPOSED，未实施**。
+停止用RX槽号推断往返帧关联。原L2 Channel保留可验证收发计数与吞吐；往返测量由已有echo app/benchmark对实际帧身份和样本时刻关联后输出。没有关联的普通RX不生成RTT样本，样本可用性和计数明确，不把0 timestamp/空样本伪装为测得0。该 change 已在保留的网络 POC 路径实施，验证层级见[结果记录](evidence.md)。
 
 ## Capabilities
 
@@ -16,4 +16,4 @@
 
 ## Impact
 
-拟修改 crates/net/src/{channel,virtio}.rs 与必要的既有 net_test/PM benchmark/metrics消费说明和定向回归；不为普通L2帧追加OS私有头、不新增协议或测量服务，也不保留错误槽号算法以兼容旧输出。原NET-1的正式性能接口仍须定义准确可用性语义。
+修改 crates/net/src/{channel,virtio,simulated,echo}.rs 与既有 net_test/PM benchmark/metrics 消费说明和定向回归；不为普通 L2 帧追加 OS 私有头，不新增 wire 协议或测量服务，也不保留错误槽号算法以兼容旧输出。原 NET-1 的正式性能接口仍须定义准确可用性语义。

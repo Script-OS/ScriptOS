@@ -132,14 +132,12 @@ impl Channel for SimulatedChannel {
             buf[i] = unsafe { core::ptr::read_volatile((base + i) as *const u8) };
         }
         // 消费 + bucket 推进（帧长成比例——token bucket 限速语义）
-        let enq = self.enqueued[self.head];
         self.head = (self.head + 1) % SIM_QUEUE_CAP;
         self.count -= 1;
         self.next_ready =
             ready.saturating_add((len as u64).saturating_mul(TICKS_PER_SEC) / self.rate_bps.max(1));
         self.metrics.rx_frames += 1;
         self.metrics.rx_bytes += len as u64;
-        self.metrics.latency_ticks += now.saturating_sub(enq);
         self.metrics.end_ticks = now;
         Ok(len)
     }
@@ -303,14 +301,10 @@ mod tests {
         // 与 bucket 合成后低于 512B/s 名义速率的帧率上限）
         let tp = m.throughput_bps();
         assert!(tp > 3500 && tp < 9000, "throughput_bps = {}", tp);
-        // 平均时延 ≥ min_delay（每帧至少 1s 延迟）
-        assert!(m.avg_latency_ticks() >= SIM_MIN_DELAY_TICKS);
-        // 指标单调：latency 累计 = 各帧 (recv - enqueue) 之和
-        assert!(m.latency_ticks >= SIM_QUEUE_CAP as u64 * SIM_MIN_DELAY_TICKS);
     }
 
     #[test]
-    fn latency_measures_send_to_recv() {
+    fn elapsed_measures_send_to_recv_without_claiming_rtt() {
         reset_clock();
         let (_buf, va) = fake_bufs();
         let mut ch = SimulatedChannel::new(va, fake_now);
@@ -320,7 +314,7 @@ mod tests {
         let mut out = [0u8; SIM_FRAME_MAX];
         ch.recv(&mut out).unwrap();
         let m = ch.metrics();
-        assert_eq!(m.latency_ticks, SIM_MIN_DELAY_TICKS + 250_000);
+        assert_eq!(m.elapsed_ticks(), SIM_MIN_DELAY_TICKS + 250_000);
         // end_ticks = 基准 1_000_000 + 延迟推进
         assert_eq!(m.end_ticks, 1_000_000 + SIM_MIN_DELAY_TICKS + 250_000);
     }

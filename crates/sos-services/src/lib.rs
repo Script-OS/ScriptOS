@@ -1069,7 +1069,7 @@ mod blk_disk_id_tests {
 /// - CMD_SWITCH 请求 [4..8]=目标渠道 id——**热切换驱动**（app 零修改：
 ///   渠道选择在服务侧，GO 语义两轮相同，D26）。
 /// - CMD_METRICS：无参数；回复 [4..8]=err、[8..16]=throughput_bps u64、
-///   [16..24]=avg_latency_ticks u64、[24..28]=rx_frames u32；完整指标行
+///   [16..24]=rx_bytes u64、[24..28]=rx_frames u32；完整指标行
 ///   由服务日志打印（run.sh 判定）。
 /// - CMD_SHUTDOWN（pm → net）：走 pm 退出协议（批准等待期间继续服务 1-4，
 ///   blk 同款 D43 teardown 可读）。
@@ -1110,7 +1110,8 @@ pub mod net_protocol {
     /// pm → app 的 go 魔数（payload[0..4]；两轮相同——GO 语义两轮相同，D26）。
     pub const APP_GO_MAGIC: u32 = 0x4C00_0002;
     /// app → pm 的轮次结果魔数（payload[0..4]；[4..8]=round_ok u32、
-    /// [8..16]=rx_bytes u64、[16..24]=throughput_bps u64、[24..28]=frames u32）。
+    /// [8..16]=rx_bytes u64、[16..24]=throughput_bps u64、[24..28]=frames u32、
+    /// [28..32]=关联 echo 样本数、[32..40]=send 调用到匹配 echo 的平均 ticks）。
     pub const APP_RESULT_MAGIC: u32 = 0x4C00_0003;
     /// 服务自注册的进程 provider 名（"net " 的 u32 LE；D42 统一键空间）。
     pub const NAME_NET: u32 = 0x2074_656E;

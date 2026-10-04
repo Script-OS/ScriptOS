@@ -211,8 +211,6 @@ pub struct VirtioChannel {
     pending_tx: Option<PendingTx>,
     /// RX used 环游标（已回收帧数）。
     used_rx: u16,
-    /// 每帧 send 完成时刻（latency 度量；下标 = 帧号 % QUEUE_CAP）。
-    tx_times: [u64; QUEUE_CAP],
     metrics: ChannelMetrics,
     /// 注入时间源（rdtime ticks；服务侧 syscall 10）。
     clock: fn() -> u64,
@@ -240,7 +238,6 @@ impl VirtioChannel {
             used_tx: 0,
             pending_tx: None,
             used_rx: 0,
-            tx_times: [0; QUEUE_CAP],
             metrics: ChannelMetrics::default(),
             clock,
             ready_ok: false,
@@ -322,7 +319,6 @@ impl VirtioChannel {
         self.used_tx = 0;
         self.used_rx = 0;
         self.pending_tx = None;
-        self.tx_times.fill(0);
         self.init_stage = 0;
         Ok(())
     }
@@ -398,7 +394,7 @@ impl VirtioChannel {
     /// TX 入队（纯内存：帧头 + 帧拷贝 + 描述符 + avail + release fence）。
     /// kick 由 send 在 fence 之后执行。legacy：描述符指向
     /// [virtio_net_hdr 10B | L2 帧]——总长 = NET_HDR_LEN + data.len()。
-    pub fn tx_enqueue(&mut self, data: &[u8], now: u64) -> Result<(), ChannelError> {
+    pub fn tx_enqueue(&mut self, data: &[u8]) -> Result<(), ChannelError> {
         if self.pending_tx.is_some() {
             return Err(ChannelError::DeviceError);
         }
@@ -439,7 +435,6 @@ impl VirtioChannel {
         dma_write16(self.dma_va, AVAIL_TX_OFF + 2, avail_idx.wrapping_add(1));
         // release fence：描述符/avail 写对设备可见后才 kick
         core::sync::atomic::fence(core::sync::atomic::Ordering::Release);
-        self.tx_times[idx as usize] = now;
         self.next_tx = (idx + 1) & (QUEUE_CAP as u16 - 1);
         Ok(())
     }
@@ -514,7 +509,6 @@ impl VirtioChannel {
         self.rx_avail_push(elem);
         self.metrics.rx_frames += 1;
         self.metrics.rx_bytes += frame_len as u64;
-        self.metrics.latency_ticks += now.saturating_sub(self.tx_times[elem as usize]);
         self.metrics.end_ticks = now;
         Ok(Some(frame_len))
     }
@@ -523,7 +517,7 @@ impl VirtioChannel {
 impl Channel for VirtioChannel {
     fn send(&mut self, data: &[u8]) -> Result<(), ChannelError> {
         let now = (self.clock)();
-        self.tx_enqueue(data, now)?;
+        self.tx_enqueue(data)?;
         // 设备侧 kick（fence 已在 tx_enqueue 内）；QEMU virtio-net TX = 队列 1
         self.kick_queue(1);
         self.tx_reap()?;
@@ -592,7 +586,7 @@ mod tests {
         let hpa = 0x8560_0000; // 假 HPA（DMA 块物理基址）
         let mut ch = VirtioChannel::new(0, va, hpa, fake_clock);
         let frame = [0x42u8; 600];
-        assert!(ch.tx_enqueue(&frame, 1_000_000).is_ok());
+        assert!(ch.tx_enqueue(&frame).is_ok());
         // 描述符 0：addr = hpa + TX_BUFS_OFF、len = 600 + 10（virtio_net_hdr）、
         // flags = 0
         assert_eq!(dma_read32(va, DESC_TX_OFF), (hpa + TX_BUFS_OFF) as u32);
@@ -610,8 +604,6 @@ mod tests {
         let byte0 = unsafe { core::ptr::read_volatile((buf_va + NET_HDR_LEN) as *const u8) };
         assert_eq!(hdr0, 0);
         assert_eq!(byte0, 0x42);
-        // 记录 send 时刻（latency 度量）
-        assert_eq!(ch.tx_times[0], 1_000_000);
     }
 
     #[test]
@@ -619,7 +611,7 @@ mod tests {
         let (_buf, va) = fake_dma();
         let mut ch = VirtioChannel::new(0, va, 0x8560_0000, fake_clock);
         let big = [0u8; FRAME_BUF_SIZE]; // + 10B hdr 超限
-        assert_eq!(ch.tx_enqueue(&big, 0), Err(ChannelError::BufferTooSmall));
+        assert_eq!(ch.tx_enqueue(&big), Err(ChannelError::BufferTooSmall));
         // 失败不推进游标（无残留描述符）
         assert_eq!(ch.next_tx, 0);
     }
@@ -629,11 +621,8 @@ mod tests {
         let (_buf, va) = fake_dma();
         let mut ch = VirtioChannel::new(0, va, 0x8560_0000, fake_clock);
         let frame = [0x24u8; 512];
-        assert!(ch.tx_enqueue(&frame, 5_000_000).is_ok());
-        assert_eq!(
-            ch.tx_enqueue(b"next", 5_000_001),
-            Err(ChannelError::DeviceError)
-        );
+        assert!(ch.tx_enqueue(&frame).is_ok());
+        assert_eq!(ch.tx_enqueue(b"next"), Err(ChannelError::DeviceError));
         // 设备尚未确认 → 有界等待耗尽，迟到 used 也不能重新赋予成功结果。
         assert_eq!(ch.tx_reap(), Err(ChannelError::DeviceError));
         dma_write16(va, USED_TX_OFF + 2, 1);
@@ -644,10 +633,7 @@ mod tests {
         let first_byte =
             unsafe { core::ptr::read_volatile((va + TX_BUFS_OFF + NET_HDR_LEN) as *const u8) };
         for _ in 0..129 {
-            assert_eq!(
-                ch.tx_enqueue(b"next", 6_000_000),
-                Err(ChannelError::DeviceError)
-            );
+            assert_eq!(ch.tx_enqueue(b"next"), Err(ChannelError::DeviceError));
         }
         assert_eq!(dma_read16(va, AVAIL_TX_OFF + 2), avail);
         assert_eq!(ch.next_tx, 1);
@@ -664,7 +650,7 @@ mod tests {
         assert_eq!(ch.pending_tx.is_none(), true);
         assert_eq!(ch.next_tx, 0);
         assert_eq!(ch.used_tx, 0);
-        assert_eq!(ch.tx_enqueue(b"after-reset", 7_000_000), Ok(()));
+        assert_eq!(ch.tx_enqueue(b"after-reset"), Ok(()));
     }
 
     #[test]
@@ -672,24 +658,24 @@ mod tests {
         for (used_idx, completed_id) in [(1u16, 1u32), (2, 0)] {
             let (_buf, va) = fake_dma();
             let mut ch = VirtioChannel::new(0, va, 0x8560_0000, fake_clock);
-            ch.tx_enqueue(b"frame", 10).unwrap();
+            ch.tx_enqueue(b"frame").unwrap();
             dma_write16(va, USED_TX_OFF + 2, used_idx);
             dma_write32(va, USED_TX_OFF + 4, completed_id);
             assert_eq!(ch.tx_reap(), Err(ChannelError::DeviceError));
-            assert_eq!(ch.tx_enqueue(b"reuse", 11), Err(ChannelError::DeviceError));
+            assert_eq!(ch.tx_enqueue(b"reuse"), Err(ChannelError::DeviceError));
             assert_eq!(ch.used_tx, 0);
         }
 
         let (_buf, va) = fake_dma();
         let mut ch = VirtioChannel::new(0, va, 0x8560_0000, fake_clock);
         ch.used_tx = u16::MAX;
-        ch.tx_enqueue(b"wrapped", 12).unwrap();
+        ch.tx_enqueue(b"wrapped").unwrap();
         dma_write16(va, USED_TX_OFF + 2, 0);
         dma_write32(va, USED_TX_OFF + 4 + (QUEUE_CAP - 1) * 8, 0);
         assert_eq!(ch.tx_reap(), Ok(()));
         assert_eq!(ch.used_tx, 0);
         assert_eq!(ch.pending_tx.is_none(), true);
-        assert_eq!(ch.tx_enqueue(b"next", 13), Ok(()));
+        assert_eq!(ch.tx_enqueue(b"next"), Ok(()));
     }
 
     #[test]
@@ -737,10 +723,9 @@ mod tests {
         for i in 0..100 {
             assert_eq!(out[i], i as u8);
         }
-        // 指标：1 帧 100 字节 + latency（now 7M - tx_times[3]=0 → 7M）
+        // RX 槽 3 与 TX 身份无关，只计入帧数与字节数。
         assert_eq!(ch.metrics.rx_frames, 1);
         assert_eq!(ch.metrics.rx_bytes, 100);
-        assert_eq!(ch.metrics.latency_ticks, 7_000_000);
         assert_eq!(ch.metrics.end_ticks, 7_000_000);
         // 描述符 3 已重填（avail.idx = 129、ring 槽 128 回绕到 ring[0] = 3）
         assert_eq!(dma_read16(va, AVAIL_RX_OFF + 2), (QUEUE_CAP + 1) as u16);
