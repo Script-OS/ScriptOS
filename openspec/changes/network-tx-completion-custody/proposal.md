@@ -8,7 +8,7 @@
 
 ## What Changes
 
-沿现有单 in-flight 纪律保留 exact pending descriptor/游标，校验 used 距离和 id 后才能完成当前 send。超时表示已发布帧结果未知，阻止新提交及 descriptor/buffer 复用；不把未知结果当成未发送、自动重试或免费队列槽。只有确认设备 reset/quiesce 后才能清 pending 并重用。该 change 为 **PROPOSED，未实施**。
+沿现有单 in-flight 纪律保留 exact pending descriptor/游标，校验 used 距离和 id 后才能完成当前 send。超时表示已发布帧结果未知，阻止新提交及 descriptor/buffer 复用；不把未知结果当成未发送、自动重试或免费队列槽。只有确认设备 reset/quiesce 后才能清 pending 并重用。本 change 已在保留的 virtio-net 驱动中实施，验证见[结果记录](evidence/results.md)。
 
 ## Capabilities
 

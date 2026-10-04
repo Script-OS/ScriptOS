@@ -6,4 +6,4 @@ bounded polling 耗尽后驱动进入结果未知/停止准入状态。未知提
 
 验收覆盖迟到确认、wrong id、used delta、129 次调用、16-bit wrap、reset 后重新准入和失败不计成功指标。当前观察是真实 host 方法在 modeled MMIO 上的执行，不证明 guest 故障或普通用户路径。
 
-本轮仅立项，不实施上述修正。
+实施沿用现有单飞行路径：`tx_enqueue` 在 avail 发布前记录 exact descriptor/used 游标；`tx_reap` 仅接受距离为一且 id 与 pending 相同的完成。超时或错误完成将 pending 标为结果未知，后续 enqueue 直接拒绝；迟到 used 不会使旧调用重新成功。`init` 写设备状态零后读回零，成功重建队列才清 pending 和游标。legacy service 原 send 错误继续映射为 `ERR_DEVICE`，切往 simulated 不释放 virtio DMA，切回后仍由同一 pending 拒绝新发送。实际验证及运行限制见[结果记录](evidence/results.md)。
