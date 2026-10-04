@@ -1000,6 +1000,25 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
         {
             return Err(MmRuntimeLayoutError::StaleRequest);
         }
+        // Projecting blocks a concurrent duplicate; after publication the same slot retains the
+        // consumed profile. Exact-key recovery above bypasses this check, while a definite abort
+        // removes the slot and restores only its original request retry.
+        if self.runtime_layouts.iter().copied().any(|slot| {
+            let record = match slot {
+                MmRuntimeLayoutSlot::Projecting(record)
+                | MmRuntimeLayoutSlot::Reserved(record)
+                | MmRuntimeLayoutSlot::ReleasePending(record) => Some(record),
+                MmRuntimeLayoutSlot::Vacant { .. } | MmRuntimeLayoutSlot::Retired => None,
+            };
+            record.is_some_and(|record| {
+                record.requester == requester
+                    && record
+                        .bulk_buffer_target()
+                        .is_some_and(|target| target.profile.profile_key == profile_key.raw())
+            })
+        }) {
+            return Err(MmRuntimeLayoutError::StaleRequest);
+        }
         if self.runtime_layouts.iter().copied().any(|slot| {
             matches!(
                 slot,
@@ -2199,7 +2218,8 @@ mod tests {
         registry
             .stage(BootMemoryImportStreamView::parse(&bulk_fixture()).unwrap())
             .unwrap();
-        assert_eq!(registry.bulk_window(0).unwrap().profile_key, 17);
+        assert_eq!(registry.bulk_window(0).unwrap().profile_key, 18);
+        assert_eq!(registry.bulk_window(1).unwrap().profile_key, 17);
         registry.mark_ready().unwrap();
         let caller = ReceivedCallerIdentity {
             subject_role: 3,
@@ -2256,6 +2276,8 @@ mod tests {
         registry.mark_ready().unwrap();
         let caller = bulk_caller();
         let profile = BulkBufferProfileKey::new(17).unwrap();
+        let independent_caller = driver_caller();
+        let independent_profile = BulkBufferProfileKey::new(18).unwrap();
         let prepared = projection(
             registry
                 .prepare_degraded_bulk_buffer_window_reservation(caller, request(1), profile)
@@ -2279,6 +2301,33 @@ mod tests {
         assert_eq!(record.bulk_buffer_target().unwrap().owner_gva(), 0x1_0000);
         assert_eq!(record.bulk_buffer_handle(), None);
         assert_eq!(record.device_spec(), None);
+
+        let provider_region_count = registry.layout(0).unwrap().regions().count();
+        let owner_region_count = registry.layout(1).unwrap().regions().count();
+        let owner_request_high_water = registry.layout(1).unwrap().request_high_water;
+        let next_layout_operation = registry.next_layout_operation;
+        #[cfg(feature = "c4-memory-import")]
+        let owner_memory_usage = registry.layout(1).unwrap().memory_usage;
+        assert_eq!(
+            registry.prepare_degraded_bulk_buffer_window_reservation(caller, request(2), profile,),
+            Err(MmRuntimeLayoutError::StaleRequest)
+        );
+        assert_eq!(registry.runtime_layout_count(), 1);
+        assert_eq!(
+            registry.layout(0).unwrap().regions().count(),
+            provider_region_count
+        );
+        assert_eq!(
+            registry.layout(1).unwrap().regions().count(),
+            owner_region_count
+        );
+        assert_eq!(
+            registry.layout(1).unwrap().request_high_water,
+            owner_request_high_water
+        );
+        assert_eq!(registry.next_layout_operation, next_layout_operation);
+        #[cfg(feature = "c4-memory-import")]
+        assert_eq!(registry.layout(1).unwrap().memory_usage, owner_memory_usage);
 
         let replay = projection(
             registry
@@ -2316,6 +2365,48 @@ mod tests {
             registry.prepare_degraded_bulk_buffer_window_reservation(caller, request(1), profile),
             Ok(MmRuntimeLayoutReserveDecision::Ready(published))
         );
+        assert_eq!(
+            registry.prepare_degraded_bulk_buffer_window_reservation(caller, request(2), profile,),
+            Err(MmRuntimeLayoutError::StaleRequest)
+        );
+        assert_eq!(registry.runtime_layout_count(), 1);
+        assert_eq!(
+            registry.layout(0).unwrap().regions().count(),
+            provider_region_count
+        );
+        assert_eq!(
+            registry.layout(1).unwrap().regions().count(),
+            owner_region_count
+        );
+        assert_eq!(
+            registry.layout(1).unwrap().request_high_water,
+            owner_request_high_water
+        );
+        assert_eq!(registry.next_layout_operation, next_layout_operation);
+        #[cfg(feature = "c4-memory-import")]
+        assert_eq!(registry.layout(1).unwrap().memory_usage, owner_memory_usage);
+
+        let independent = projection(
+            registry
+                .prepare_degraded_bulk_buffer_window_reservation(
+                    independent_caller,
+                    request(1),
+                    independent_profile,
+                )
+                .unwrap(),
+        );
+        assert_eq!(independent.record().requester().root_role(), 2);
+        assert_eq!(
+            independent
+                .record()
+                .bulk_buffer_target()
+                .unwrap()
+                .profile
+                .profile_key,
+            18
+        );
+        assert_eq!(registry.runtime_layout_count(), 2);
+        registry.abort_runtime_layout_projection(independent);
         assert_eq!(
             registry.device_layout_reservation(published.id()),
             Err(MmRuntimeLayoutError::StaleReservation)
@@ -2595,13 +2686,13 @@ mod tests {
         let mut page_template = [0u64; BOOT_MEMORY_IMPORT_PAGE_PAYLOAD_WORDS];
         page_template.copy_from_slice(baseline_view.page_payload(0).unwrap());
 
-        let logical_words = expected_stream_words(2, 2, 2, 1).unwrap();
+        let logical_words = expected_stream_words(2, 2, 2, 2).unwrap();
         let mut words = std::vec![0u64; logical_words];
         words[0] = BOOT_MEMORY_IMPORT_STREAM_MAGIC;
         words[1] = BOOT_MEMORY_IMPORT_STREAM_REVISION as u64;
         words[2] = logical_words as u64;
         words[3] = pack(2, 2);
-        words[4] = pack(2, 1);
+        words[4] = pack(2, 2);
         words[5] = 7;
         words[6] = 9;
         put_digest(&mut words, 7, [0x11; 32]);
@@ -2721,27 +2812,57 @@ mod tests {
         }
 
         let bulk_start = pages_start + 2 * page_words;
-        put_record_header(
-            &mut words,
-            bulk_start,
-            BULK_TAG,
-            0,
-            BOOT_MEMORY_IMPORT_BULK_WINDOW_PAYLOAD_WORDS,
-        );
-        let bulk = &mut words[bulk_start + BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS..];
-        bulk[0] = pack(1, 0);
-        bulk[1] = 17;
-        bulk[2] = pack(0, 1);
-        bulk[3] = 1 | (1 << 32);
-        bulk[4] = 8;
-        bulk[5] = 100;
-        bulk[6] = 2;
-        bulk[7] = pack(1, 1);
-        bulk[8] = pack(3, 1);
-        bulk[9] = 1;
-        bulk[10] = 0x4000;
-        bulk[11] = 0x4000_0000;
-        put_digest(bulk, 12, [0x81; 32]);
+        let mut provider_root_zero_profile = [0u64; BOOT_MEMORY_IMPORT_BULK_WINDOW_PAYLOAD_WORDS];
+        provider_root_zero_profile[0] = pack(0, 1);
+        provider_root_zero_profile[1] = 18;
+        provider_root_zero_profile[2] = pack(0, 1);
+        provider_root_zero_profile[3] = 1 | (1 << 32);
+        provider_root_zero_profile[4] = 8;
+        provider_root_zero_profile[5] = 100;
+        provider_root_zero_profile[6] = 1;
+        provider_root_zero_profile[7] = pack(0, 1);
+        provider_root_zero_profile[8] = pack(4, 1);
+        provider_root_zero_profile[9] = 1;
+        provider_root_zero_profile[10] = 0x1_0000;
+        provider_root_zero_profile[11] = 0x4000_0000;
+        put_digest(&mut provider_root_zero_profile, 12, [0x82; 32]);
+
+        let mut provider_root_one_profile = [0u64; BOOT_MEMORY_IMPORT_BULK_WINDOW_PAYLOAD_WORDS];
+        provider_root_one_profile[0] = pack(1, 0);
+        provider_root_one_profile[1] = 17;
+        provider_root_one_profile[2] = pack(0, 1);
+        provider_root_one_profile[3] = 1 | (1 << 32);
+        provider_root_one_profile[4] = 8;
+        provider_root_one_profile[5] = 100;
+        provider_root_one_profile[6] = 2;
+        provider_root_one_profile[7] = pack(1, 1);
+        provider_root_one_profile[8] = pack(3, 1);
+        provider_root_one_profile[9] = 1;
+        provider_root_one_profile[10] = 0x4000;
+        provider_root_one_profile[11] = 0x4000_0000;
+        put_digest(&mut provider_root_one_profile, 12, [0x81; 32]);
+
+        for (index, profile) in [provider_root_zero_profile, provider_root_one_profile]
+            .into_iter()
+            .enumerate()
+        {
+            let start = bulk_start
+                + index
+                    * (BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS
+                        + BOOT_MEMORY_IMPORT_BULK_WINDOW_PAYLOAD_WORDS);
+            put_record_header(
+                &mut words,
+                start,
+                BULK_TAG,
+                index,
+                BOOT_MEMORY_IMPORT_BULK_WINDOW_PAYLOAD_WORDS,
+            );
+            words[start + BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS
+                ..start
+                    + BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS
+                    + BOOT_MEMORY_IMPORT_BULK_WINDOW_PAYLOAD_WORDS]
+                .copy_from_slice(&profile);
+        }
 
         let transfer = compute_transfer_digest(&words);
         put_digest(&mut words, 18, transfer);

@@ -20541,6 +20541,140 @@ mod tests {
             .close(drifted_descriptor, &mut objects)
             .unwrap();
 
+        // A distinct, otherwise placeable reservation cannot mint a second Buffer from the
+        // same sealed profile, even with spare Buffer and source-handle capacity.
+        let second_reservation = VirtualLayoutReservationId::new(1, 1).unwrap();
+        let second_request = MemoryControlPublishBulkBufferWindowRequest::new(
+            request.owner_address_space(),
+            request.owner_process(),
+            2,
+            request.profile_key(),
+            second_reservation,
+            provider_gva + 2 * crate::vm::PAGE_SIZE,
+        )
+        .unwrap();
+        let second_object = objects.mint_buffer(&encode(second_request)).unwrap();
+        let second_revocation = objects.current_revocation(second_object).unwrap();
+        let second_descriptor = lifecycle
+            .live_handles(mm_process)
+            .unwrap()
+            .issue(
+                second_object,
+                GrantCeiling::new(
+                    GrantBounds::new(BUFFER_READ, Deadline::new(1_100, 9), 0, 0),
+                    second_revocation,
+                ),
+            )
+            .unwrap();
+        assert!(objects.buffer_available() > 0);
+        assert!(lifecycle.handles(mm_process).unwrap().available() > 0);
+        let occupied_before_second = lifecycle.handles(mm_process).unwrap().occupied();
+        let second = memory_control.publish_bulk_buffer_window(
+            &ledger,
+            lifecycle.as_mut(),
+            mm_start,
+            &mut endpoints,
+            &mut objects,
+            resident.authority_mut().unwrap(),
+            &mut fault,
+            invoke(second_descriptor),
+            Deadline::new(1_065, 9),
+        );
+        assert_eq!(second.words[0], KernelStatus::StalePermit as u64);
+        assert_eq!(
+            lifecycle.handles(mm_process).unwrap().occupied(),
+            occupied_before_second
+        );
+        assert!(
+            objects
+                .bulk_buffer_for_request(generation, owner_process, 2)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            fault.published_view_observation(
+                provider_space,
+                crate::lifecycle::MappingId::from_runtime_layout(second_reservation),
+            ),
+            Err(KernelStatus::InvalidHandle)
+        );
+        assert_eq!(
+            objects
+                .bulk_buffer_for_request(generation, owner_process, 1)
+                .unwrap()
+                .unwrap(),
+            (buffer, binding)
+        );
+
+        objects.revoke_caller_owned_bulk(buffer, binding).unwrap();
+        let second_after_terminal = memory_control.publish_bulk_buffer_window(
+            &ledger,
+            lifecycle.as_mut(),
+            mm_start,
+            &mut endpoints,
+            &mut objects,
+            resident.authority_mut().unwrap(),
+            &mut fault,
+            invoke(second_descriptor),
+            Deadline::new(1_068, 9),
+        );
+        assert_eq!(second_after_terminal.words[0], KernelStatus::StalePermit as u64);
+
+        // Both the source descriptor and the original Buffer can be closed; neither closure
+        // erases the generation-local profile consumption fact.
+        lifecycle
+            .live_handles(mm_process)
+            .unwrap()
+            .close(provider_buffer_handle, &mut objects)
+            .unwrap();
+        assert!(
+            objects
+                .bulk_buffer_for_request(generation, owner_process, 1)
+                .unwrap()
+                .is_none()
+        );
+        let original_object = objects.mint_buffer(&encode(request)).unwrap();
+        let original_revocation = objects.current_revocation(original_object).unwrap();
+        let original_descriptor = lifecycle
+            .live_handles(mm_process)
+            .unwrap()
+            .issue(
+                original_object,
+                GrantCeiling::new(
+                    GrantBounds::new(BUFFER_READ, Deadline::new(1_100, 9), 0, 0),
+                    original_revocation,
+                ),
+            )
+            .unwrap();
+        let retry_after_close = memory_control.publish_bulk_buffer_window(
+            &ledger,
+            lifecycle.as_mut(),
+            mm_start,
+            &mut endpoints,
+            &mut objects,
+            resident.authority_mut().unwrap(),
+            &mut fault,
+            invoke(original_descriptor),
+            Deadline::new(1_070, 9),
+        );
+        assert_eq!(retry_after_close.words[0], KernelStatus::StalePermit as u64);
+        assert!(
+            objects
+                .bulk_buffer_for_request(generation, owner_process, 1)
+                .unwrap()
+                .is_none()
+        );
+        lifecycle
+            .live_handles(mm_process)
+            .unwrap()
+            .close(original_descriptor, &mut objects)
+            .unwrap();
+        lifecycle
+            .live_handles(mm_process)
+            .unwrap()
+            .close(second_descriptor, &mut objects)
+            .unwrap();
+
         assert_eq!(ledger.health().unwrap().ready_mask, 0b011);
         core::mem::forget(boot);
         core::mem::forget(resident);

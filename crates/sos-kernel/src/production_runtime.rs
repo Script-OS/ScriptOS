@@ -3975,7 +3975,7 @@ where
         // aggregate; no reference escapes this call.
         let lifecycle = unsafe { &mut *core::ptr::addr_of_mut!((*target).lifecycle) };
         let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
-        let control = unsafe { &*core::ptr::addr_of!((*target).memory_control) };
+        let control = unsafe { &mut *core::ptr::addr_of_mut!((*target).memory_control) };
         let resident_state = unsafe { &mut *core::ptr::addr_of_mut!((*target).resident) };
         let resident = match resident_state.authority_mut() {
             Ok(resident) => &*resident,

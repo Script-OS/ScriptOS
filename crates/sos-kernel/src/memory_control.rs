@@ -193,6 +193,8 @@ pub(crate) struct MemoryControlBulkProfileBinding {
     profile: MachineBulkBufferWindowProfile,
     policy_set_digest: [u8; 32],
     endpoint: ObjectRef,
+    // Generation-local publication fact; it survives source Close and Buffer reclamation.
+    published_request_id: Option<u64>,
 }
 
 impl MemoryControlBulkProfileBinding {
@@ -260,6 +262,7 @@ impl MemoryControlBulkProfileBinding {
             profile,
             policy_set_digest: record.policy_set_digest,
             endpoint,
+            published_request_id: None,
         })
     }
 
@@ -285,6 +288,10 @@ impl MemoryControlBulkProfileBinding {
 
     pub(crate) const fn policy_set_digest(self) -> [u8; 32] {
         self.policy_set_digest
+    }
+
+    const fn published_request_id(self) -> Option<u64> {
+        self.published_request_id
     }
 }
 
@@ -1742,7 +1749,7 @@ impl MemoryControlAuthority {
         const RESIDENT_ATTACHMENTS: usize,
         const FAULT_VIEWS: usize,
     >(
-        &self,
+        &mut self,
         ledger: &BootGenerationLedger,
         lifecycle: &mut StartCommitAuthority<
             PROCESSES,
@@ -1812,7 +1819,7 @@ impl MemoryControlAuthority {
         const RESIDENT_ATTACHMENTS: usize,
         const FAULT_VIEWS: usize,
     >(
-        &self,
+        &mut self,
         ledger: &BootGenerationLedger,
         lifecycle: &mut StartCommitAuthority<
             PROCESSES,
@@ -1883,6 +1890,12 @@ impl MemoryControlAuthority {
         let sealed =
             self.bulk_profile_binding(active, owner_blueprint.root_index, decoded.profile_key())?;
         if sealed.policy_set_digest() != owner_blueprint.bulk_buffer_window_policy_digest() {
+            return Err(KernelStatus::StalePermit);
+        }
+        if sealed
+            .published_request_id()
+            .is_some_and(|published| published != decoded.request_id())
+        {
             return Err(KernelStatus::StalePermit);
         }
         let profile = sealed.profile();
@@ -1975,6 +1988,9 @@ impl MemoryControlAuthority {
             owner,
             decoded.request_id(),
         )? {
+            if sealed.published_request_id() != Some(decoded.request_id()) {
+                return Err(KernelStatus::StalePermit);
+            }
             let expected = crate::buffer::BulkBufferBinding::from_mm_authority(
                 owner_receipt.generation(),
                 decoded.request_id(),
@@ -2029,6 +2045,11 @@ impl MemoryControlAuthority {
                 .permits(rights, now, 0, buffer_revocation)
                 .map_err(map_grant_use_error)?;
             return Ok([handle.raw(), owner_mapping.base, owner_mapping.size]);
+        }
+
+        // A closed or reclaimed Buffer cannot turn the consumed profile into a fresh grant.
+        if sealed.published_request_id().is_some() {
+            return Err(KernelStatus::StalePermit);
         }
 
         if lifecycle.handles(current_start.process)?.available() == 0 {
@@ -2102,6 +2123,16 @@ impl MemoryControlAuthority {
             .expect("bulk publication preflight fixed the live MM HandleTable")
             .issue(buffer, grant)
             .expect("bulk publication preflight fixed one MM HandleTable slot");
+        let profile = self.bulk_profiles[..self.bulk_profile_count]
+            .iter_mut()
+            .flatten()
+            .find(|binding| {
+                binding.owner_root_index() == owner_blueprint.root_index
+                    && binding.profile_key() == decoded.profile_key().raw()
+            })
+            .expect("bulk publication preflight fixed the active profile");
+        assert_eq!(profile.published_request_id(), None);
+        profile.published_request_id = Some(decoded.request_id());
         Ok([handle.raw(), owner_mapping.base, owner_mapping.size])
     }
 
@@ -4227,6 +4258,7 @@ mod tests {
                 profile,
                 policy_set_digest: digest,
                 endpoint: ObjectRef::new(HandleType::Endpoint, 2, 3).unwrap(),
+                published_request_id: None,
             };
             let derived = derive(
                 owner_blueprint,
@@ -4489,6 +4521,7 @@ mod tests {
                 profile,
                 policy_set_digest: digest,
                 endpoint: ObjectRef::new(HandleType::Endpoint, 2 + index as u32, 3).unwrap(),
+                published_request_id: None,
             };
             let derived = MemoryControlAuthority::new()
                 .derive_bulk_provider_mapping_for_binding(

@@ -10,7 +10,7 @@ MM host 观察在原 4 页输入下被额度拒绝；合法的 7 页测试输入
 
 立项在原 MM admission 与 kernel bulk publication 事务内落实 generation/owner/profile 的单次发布约束。原 request 的等值恢复保留唯一 Buffer、provider reservation、source handle/grant；换 request id 不得重新发布同一 profile。拒绝须发生在新增选址、计费、Buffer/handle 或 mapping effect 前。
 
-状态 **PROPOSED，未实施**。证据见 [普通 SYSTEM MM 请求逐项审计](../poc-to-target-cutover/reviews/20261003-mm-system-runtime.md)。15 项既有 host tests 通过，两项错误现状观察另计；所有零选、编译错误、额度拒绝与修正记录保留。
+本项已实施，验证与边界见[完成收据](evidence/20261005-bulk-single-publication.md)。原始问题证据保留在[普通 SYSTEM MM 请求逐项审计](../poc-to-target-cutover/reviews/20261003-mm-system-runtime.md)；其中的错误现状观察只描述修复前行为。
 
 ## Capabilities
 
@@ -18,6 +18,6 @@ MM host 观察在原 4 页输入下被额度拒绝；合法的 7 页测试输入
 
 ## Impact
 
-拟限于 `mm_registry` 的 bulk admission、原 MemoryControl/Buffer publication 事实与相关回归。单次消费事实由既有 generation 生命周期保存；设计须说明 source Close、Buffer terminal/回收后为何不能重新发布，不能仅扫描 live 对象后默认可重签，也不能引入平行 policy resolver/registry。
+改动限于 `mm_registry` 的 bulk admission、原 MemoryControl profile journal 与相关回归。MM 的 `Reserved` layout 保留当前 generation 的消费事实；kernel 在同一 profile journal 中保存首次成功的 request id，直到 MemoryControl retire。source Close、Buffer terminal/回收不会清除该事实；live Buffer 查询为空时也不能重新签发。
 
 DMA、匿名 commitment、generic custody、D90/D130 和请求序号命名域的其它问题独立处理。生产额度、C4 工件、权威规范正文及 C5 apply 不由本提案改变。
