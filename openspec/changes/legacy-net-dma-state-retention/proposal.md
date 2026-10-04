@@ -8,7 +8,7 @@
 
 ## What Changes
 
-在同一状态初始化边界先清旧内容，再保存已接收启动参数；保持 state flags 与 DMA 地址不相互覆盖。定向验证 simulated-first→virtio 首次构造使用原 GO HPA，并拒绝无效设备地址而非继续准备 queue。该 change 为 **PROPOSED，未实施**。
+在同一状态初始化边界先清旧内容，再保存已接收启动参数；保持 state flags 与 DMA 地址不相互覆盖。virtio 首次构造前拒绝零、未对齐或无法表示 legacy QueuePFN 的 DMA 地址。旧 `service_net` 状态/地址路径及 retained guest 的 simulated-first→virtio 首次切换均已验证，见[证据](evidence.md)。
 
 ## Capabilities
 

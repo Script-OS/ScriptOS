@@ -41,6 +41,9 @@ use core::panic::PanicInfo;
 
 global_asm!(include_str!("../../net_entry.S"));
 
+#[path = "../net_state.rs"]
+mod net_state;
+
 use net::channel::{Channel, ChannelError, ChannelMetrics};
 use net::simulated::SimulatedChannel;
 use net::virtio::{VirtioChannel, VIRTIO_MMIO_BASE};
@@ -114,16 +117,6 @@ fn state_write(addr: usize, v: u32) {
     unsafe { core::ptr::write_volatile(addr as *mut u32, v) };
 }
 
-/// 状态区 u64 写（volatile）。
-fn state_write64(addr: usize, v: u64) {
-    // SAFETY：addr 为可写状态块内地址（8 字节对齐要求由调用方保证——本
-    // 服务只在 4 对齐地址写 u32；u64 经两次 u32 组合写入避免对齐假设）。
-    let lo = v as u32;
-    let hi = (v >> 32) as u32;
-    state_write(addr, lo);
-    state_write(addr + 4, hi);
-}
-
 /// 状态区 u64 读（两个 volatile u32 组合）。
 fn state_read64(addr: usize) -> u64 {
     (state_read(addr) as u64) | ((state_read(addr + 4) as u64) << 32)
@@ -132,6 +125,12 @@ fn state_read64(addr: usize) -> u64 {
 /// 构造 virtio 驱动（就位构造 + MMIO 初始化 + 证据行）。失败 → PANIC spin
 /// （禁止静默——设备初始化失败必须可见）。
 fn virtio_boot(dma_hpa: usize) {
+    if !net_state::valid_dma_hpa(dma_hpa) {
+        putstr("[sos-services] service-net: PANIC: invalid virtio DMA HPA ");
+        puthex(dma_hpa);
+        putstr("\n");
+        loop {}
+    }
     // SAFETY：VIRTIO_STATE 位于可写状态块内；就位构造后立即 init。
     unsafe {
         core::ptr::write(
@@ -244,14 +243,13 @@ pub extern "C" fn rust_main() -> ! {
         puthex(NET_SCRATCH_VA);
         putstr(")\n");
     }
-    state_write64(STATE_DMA_HPA, dma_hpa as u64);
-    // 状态区清零（可写块 = 复用的 MM 池块，内容为前主残留——就绪标志/
-    // 渠道标志必须以零为「未构造」哨兵；实测残留非零值使 switch 跳过
-    // simulated_boot、驱动实例从未构造、指标读垃圾——踩坑修复）
-    for i in 0..0x20 {
-        // SAFETY：状态区位于可写块内（0x40426000 起）。
-        unsafe { core::ptr::write_volatile((0x4042_6000 + i) as *mut u8, 0) };
-    }
+    // 状态块来自复用的 MM 池，先清全部 flags/旧地址，再保存 GO 的 DMA HPA。
+    net_state::initialize_state(dma_hpa as u64, |word, value| {
+        state_write(
+            STATE_VIRTIO_READY + word * core::mem::size_of::<u32>(),
+            value,
+        );
+    });
 
     // 初始渠道驱动；simulated 驱动无条件构造（纯数据结构初始化、无设备
     // 交互——switch 热切换的目标面）
@@ -568,7 +566,17 @@ fn handle_switch(msg: &Message) {
             if state_read(STATE_VIRTIO_READY) == 0 {
                 // 切回 virtio：以 boot GO 的 DMA 块 HPA 重建 + 初始化（R7 场景
                 // 不切回——通用语义完整保留）
-                virtio_boot(state_read64(STATE_DMA_HPA) as usize);
+                let dma_hpa = state_read64(STATE_DMA_HPA) as usize;
+                if !net_state::valid_dma_hpa(dma_hpa) {
+                    putstr(
+                        "[sos-services] service-net: switch -> virtio rejected invalid DMA HPA ",
+                    );
+                    puthex(dma_hpa);
+                    putstr("\n");
+                    reply(CMD_SWITCH, ERR_DEVICE, 0, 0);
+                    return;
+                }
+                virtio_boot(dma_hpa);
             }
             state_write(STATE_ACTIVE, CHANNEL_VIRTIO);
         }
