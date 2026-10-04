@@ -74,6 +74,79 @@ check_debt() {
     esac
 
     if [ "$rg_status" -eq 0 ] && [ -n "$matches" ]; then
+        case "$name" in
+            pid_message_ipc|raw_hpa_gpa)
+                if filtered_matches=$(printf '%s\n' "$matches" | LC_ALL=C awk -v category="$name" '
+                    function is_pid_token(token) {
+                        return token == "Message" || token == "recver_pid" ||
+                            token == "sender_pid" || token ~ /^[A-Z][A-Z0-9_]*_PID$/
+                    }
+                    function is_host_pid(token) {
+                        return token == "ECHO_PID" || token == "TAIL_PID" ||
+                            token == "QEMU_PID" || token == "TIMER_PID" ||
+                            token == "INJECT_PID" || token == "RUN_SH_PID"
+                    }
+                    function parse_match(record, first_colon, rest, second_colon) {
+                        first_colon = index(record, ":")
+                        if (!first_colon) return 0
+                        rest = substr(record, first_colon + 1)
+                        second_colon = index(rest, ":")
+                        if (!second_colon || substr(rest, 1, second_colon - 1) !~ /^[0-9]+$/) return 0
+                        path = substr(record, 1, first_colon - 1)
+                        source = substr(rest, second_colon + 1)
+                        return 1
+                    }
+                    function flush_token() {
+                        if (token != "") {
+                            if (!(category == "pid_message_ipc" && path == "crates/boot/run.sh" && is_host_pid(token)))
+                                cleaned = cleaned token
+                            token = ""
+                        }
+                    }
+                    {
+                        path = ""; source = ""; cleaned = ""; token = ""
+                        if (!parse_match($0)) {
+                            print "architecture debt output parse failed" > "/dev/stderr"
+                            exit 2
+                        }
+                        if (category == "pid_message_ipc" && path == "crates/boot/run.sh") {
+                            for (i = 1; i <= length(source); i++) {
+                                char = substr(source, i, 1)
+                                if (char ~ /[[:alnum:]_]/) token = token char
+                                else { flush_token(); cleaned = cleaned char }
+                            }
+                            flush_token()
+                            keep = 0
+                            for (i = 1; i <= length(cleaned); i++) {
+                                char = substr(cleaned, i, 1)
+                                if (char ~ /[[:alnum:]_]/) token = token char
+                                else {
+                                    if (is_pid_token(token)) keep = 1
+                                    token = ""
+                                }
+                            }
+                            if (is_pid_token(token)) keep = 1
+                            if (!keep) next
+                        }
+                        if (category == "pid_message_ipc" &&
+                            ((path == "crates/system-services/src/bin/process-manager.rs" && source == "//! It does not implement workspace assembly and does not inherit the legacy PID/Message PM. The") ||
+                             (path == "crates/system-services/src/lib.rs" && source == "//! frozen `sos-services` regression runtime: no PID routing, legacy Message, QEMU-loader address,"))) next
+                        if (category == "raw_hpa_gpa" &&
+                            ((path == "crates/hivebase/src/boot_block.rs" && source == "/// distinct: QEMU M1 currently supplies a coherent HPA-backed mapping, but the request engine never") ||
+                             (path == "crates/sos-kernel/src/boot_materializer.rs" && source == "/// backing authority；`BootResidentPageFact` 中的 GPA 只能作为已验证历史事实读取。"))) next
+                        print $0
+                    }
+                '); then
+                    matches=$filtered_matches
+                else
+                    echo "architecture debt classification failed: category=$name" >&2
+                    exit 2
+                fi
+                ;;
+        esac
+    fi
+
+    if [ "$rg_status" -eq 0 ] && [ -n "$matches" ]; then
         count=$(printf '%s\n' "$matches" | wc -l | tr -d ' ')
     else
         count=0

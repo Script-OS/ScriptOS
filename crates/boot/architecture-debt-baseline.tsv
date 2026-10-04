@@ -1,7 +1,7 @@
 # category max_count
 # 2026-08-20 P0-C 初始快照。只允许随迁移下调；禁止为通过检查而抬高。
 legacy_syscall 84
-pid_message_ipc 819
+pid_message_ipc 800
 process_context 0
 fixed_megapage 236
 raw_console 19

@@ -1,0 +1,47 @@
+snapshot	category	path	matching_line_multiplicity	excluded_source_line
+historical	pid_message_ipc	crates/boot/run.sh	1	    TAIL_PID=$!
+historical	pid_message_ipc	crates/boot/run.sh	1	    kill "$ECHO_PID" 2>/dev/null
+historical	pid_message_ipc	crates/boot/run.sh	1	    kill "$TAIL_PID" 2>/dev/null
+historical	pid_message_ipc	crates/boot/run.sh	1	( sleep 180; kill -TERM "$QEMU_PID" 2>/dev/null; sleep 2; kill -KILL "$QEMU_PID" 2>/dev/null ) &
+historical	pid_message_ipc	crates/boot/run.sh	1	ECHO_PID=$!
+historical	pid_message_ipc	crates/boot/run.sh	1	QEMU_PID=$!
+historical	pid_message_ipc	crates/boot/run.sh	1	TIMER_PID=$!
+historical	pid_message_ipc	crates/boot/run.sh	1	kill "$ECHO_PID" 2>/dev/null
+historical	pid_message_ipc	crates/boot/run.sh	1	kill "$TIMER_PID" 2>/dev/null
+historical	pid_message_ipc	crates/boot/run.sh	1	wait "$ECHO_PID" 2>/dev/null
+historical	pid_message_ipc	crates/boot/run.sh	1	wait "$QEMU_PID"
+historical	pid_message_ipc	crates/boot/run.sh	1	wait "$TIMER_PID" 2>/dev/null
+current	pid_message_ipc	crates/boot/run.sh	1	        kill -KILL "$QEMU_PID" 2>/dev/null || :
+current	pid_message_ipc	crates/boot/run.sh	1	        kill -TERM "$QEMU_PID" 2>/dev/null || :
+current	pid_message_ipc	crates/boot/run.sh	1	    ECHO_PID=
+current	pid_message_ipc	crates/boot/run.sh	1	    QEMU_PID=
+current	pid_message_ipc	crates/boot/run.sh	1	    QEMU_PID=$!
+current	pid_message_ipc	crates/boot/run.sh	1	    TAIL_PID=
+current	pid_message_ipc	crates/boot/run.sh	1	    TAIL_PID=$!
+current	pid_message_ipc	crates/boot/run.sh	1	    [ -n "$QEMU_PID" ] || return 0
+current	pid_message_ipc	crates/boot/run.sh	2	    if owned_child_is_running "$QEMU_PID"; then
+current	pid_message_ipc	crates/boot/run.sh	2	    stop_owned_child "$ECHO_PID"
+current	pid_message_ipc	crates/boot/run.sh	1	    stop_owned_child "$INJECT_PID"
+current	pid_message_ipc	crates/boot/run.sh	2	    stop_owned_child "$TAIL_PID"
+current	pid_message_ipc	crates/boot/run.sh	1	    stop_owned_child "$TIMER_PID"
+current	pid_message_ipc	crates/boot/run.sh	1	    wait "$QEMU_PID"
+current	pid_message_ipc	crates/boot/run.sh	1	    wait "$QEMU_PID" 2>/dev/null || :
+current	pid_message_ipc	crates/boot/run.sh	1	  kill -USR1 "$RUN_SH_PID" 2>/dev/null
+current	pid_message_ipc	crates/boot/run.sh	2	ECHO_PID=
+current	pid_message_ipc	crates/boot/run.sh	1	ECHO_PID=$!
+current	pid_message_ipc	crates/boot/run.sh	2	INJECT_PID=
+current	pid_message_ipc	crates/boot/run.sh	1	INJECT_PID=$!
+current	pid_message_ipc	crates/boot/run.sh	2	QEMU_PID=
+current	pid_message_ipc	crates/boot/run.sh	1	QEMU_PID=$!
+current	pid_message_ipc	crates/boot/run.sh	1	RUN_SH_PID=$$
+current	pid_message_ipc	crates/boot/run.sh	1	TAIL_PID=
+current	pid_message_ipc	crates/boot/run.sh	2	TIMER_PID=
+current	pid_message_ipc	crates/boot/run.sh	1	TIMER_PID=$!
+current	pid_message_ipc	crates/boot/run.sh	1	stop_owned_child "$ECHO_PID"
+current	pid_message_ipc	crates/boot/run.sh	1	stop_owned_child "$INJECT_PID"
+current	pid_message_ipc	crates/boot/run.sh	1	stop_owned_child "$TIMER_PID"
+current	pid_message_ipc	crates/boot/run.sh	1	wait "$QEMU_PID"
+current	pid_message_ipc	crates/system-services/src/bin/process-manager.rs	1	//! It does not implement workspace assembly and does not inherit the legacy PID/Message PM. The
+current	pid_message_ipc	crates/system-services/src/lib.rs	1	//! frozen `sos-services` regression runtime: no PID routing, legacy Message, QEMU-loader address,
+current	raw_hpa_gpa	crates/hivebase/src/boot_block.rs	1	/// distinct: QEMU M1 currently supplies a coherent HPA-backed mapping, but the request engine never
+current	raw_hpa_gpa	crates/sos-kernel/src/boot_materializer.rs	1	/// backing authority；`BootResidentPageFact` 中的 GPA 只能作为已验证历史事实读取。

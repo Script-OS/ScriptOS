@@ -12,7 +12,7 @@ P0-C的`pid_message_ipc`声称观测“PID/Message作为路由、身份或服务
 
 同一修正规则必须同时投影初始输入和当前输入，记录每条排除依据及前后计数；沿原baseline只下调的纪律，不提高额度、不删除/改名被审计源码规避、不承诺本项目使正式门全绿。单独的扫描错误传播由其[原项目](../architecture-debt-scan-error-propagation/proposal.md)负责。
 
-本项 **PROPOSED；未实施**。不新增运行时实体、AST服务或另一份债务权威账本。
+本项 **已实施**。不新增运行时实体、AST服务或另一份债务权威账本。
 
 ## Capabilities
 
@@ -20,4 +20,4 @@ P0-C的`pid_message_ipc`声称观测“PID/Message作为路由、身份或服务
 
 ## Impact
 
-限于原checker的相关观测规则、必要且有原输入依据的baseline下调、外部宿主验证与本项证据。完整profile同步、真正legacy债务退役、普通登录/shell/app-deps继续独立实施。
+限于原checker的相关观测规则、依据4315d58e原输入将PID/Message baseline从819下调至800、外部宿主验证与本项证据。raw HPA/GPA baseline保持610。完整profile同步、真正legacy债务退役、普通登录/shell/app-deps继续独立实施。
