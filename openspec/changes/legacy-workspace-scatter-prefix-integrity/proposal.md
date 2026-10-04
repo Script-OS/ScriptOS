@@ -8,7 +8,7 @@ workspace 逐项审计 W18–W20 确认 P2：GuestContext 规定 region_size = p
 
 ## What Changes
 
-在既有前缀/散帧表示下保持 append-only GPA 布局。已有散帧时继续追加散帧，不再扩展其前方的连续前缀；无散帧时才尝试连续扩容。grow/shrink 成功后总大小、prefix、extra 数量及各 GPA→HPA 一致，失败不留下部分布局修改。代码和当前源码宿主回归已实施；实际 guest 映射与回收验证仍待[启动镜像 HPA 重叠](../legacy-boot-image-hpa-overlap/proposal.md)修复后补齐，见[实施证据](evidence.md)。
+在既有前缀/散帧表示下保持 append-only GPA 布局。已有散帧时继续追加散帧，不再扩展其前方的连续前缀；无散帧时才尝试连续扩容。grow/shrink 成功后总大小、prefix、extra 数量及各 GPA→HPA 一致，失败不留下部分布局修改。代码和当前源码宿主回归已实施；启动镜像布局修复后，实际 guest 的 G-stage 页表映射与回收验证也已完成，见[实施证据](evidence.md)。
 
 ## Capabilities
 
