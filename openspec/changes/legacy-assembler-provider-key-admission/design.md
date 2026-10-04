@@ -6,4 +6,6 @@
 
 本项不假定旧格式已经规定重复键非法，而是修正“格式接受后 effect 无法按条目撤销”的缺口。拒绝时停止本次更新/保留诊断及旧图；成功路径不引入自动重试或 fallback runtime。一个条目的旧 revision 与新 revision 先后提供相同键属于原替换场景，不等于两条存活 entry 共享键，必须保留其成功控制。
 
+实现先将图内 name/revision 复制到原有有界数组，再对变更或新增条目完成 package 与内容 checkout，把已验证的 `Entry` descriptor 保存在固定 `MAX_ENTRIES` 数组；同 revision 条目复用现存 descriptor，不重复读包。准入检查拒绝重复 entry name、同包重复 p 键以及跨 entry 重复 p 键。任何拒绝直接返回，旧条目表和注册表未被撤出或覆盖；成功时在旧效应撤销后装入已验证 descriptor，随后沿原注册/绑定与 L-Raise 逻辑继续。整个新图检查不从会被 checkout 覆盖的 scratch 重新读取图字节，也不新增持久 owner 或效应日志。
+
 验证包括：两个不同 entry 同键被挡在 effects 前；移除/失败不能污染另一 live provider；唯一键的失败回滚保持原 provider；更新和冷装配使用同一准入；容量/无效包/重复列表检查有限终止。当前 host 会接受歧义图，是缺陷观察，不是未来拒绝测试 PASS。只核旧 retained 入口，不扩展真实 IPC caller 授权、正式多版本或普通应用解析。

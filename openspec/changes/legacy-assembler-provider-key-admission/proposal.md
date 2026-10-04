@@ -4,7 +4,7 @@
 
 保留图的格式检查没有识别跨 entry 的同名 provider 键。IPC-REG 对同键覆盖，但只记录共同的 assembler PID；`provider_name_of` 则返回首个匹配条目。两个条目都记录 reg=true，实际注册只有一条。移除其中一个会注销仍存活条目的键；另一个条目装配失败时，L-Raise 也会注销原已存活 provider 的键，留下 active/reg=true 与 lookup NotFound 的矛盾。
 
-原修复证据假设图内键唯一，但所查合同没有把它定义为已经执行的 legacy 准入规则。当前源码宿主观察确认上述撤销归属缺口，见[逐项复审](../poc-to-target-cutover/reviews/20261004-assembler-replacement-consumers.md)。本项为独立 P2、PROPOSED，四项未实施；不扩大为不同调用者授权或正式 typed bindings 的缺陷。
+原修复证据假设图内键唯一，但所查合同没有把它定义为已经执行的 legacy 准入规则。当前源码宿主观察确认上述撤销归属缺口，见[逐项复审](../poc-to-target-cutover/reviews/20261004-assembler-replacement-consumers.md)。本项为独立 P2，现已在旧图准入处修复；[实施证据](evidence.md)限定其宿主与RV64验证范围，不扩大为不同调用者授权或正式 typed bindings 的缺陷。
 
 ## What Changes
 

@@ -732,6 +732,49 @@ fn reconcile(graph_rev: &[u8; 32]) {
         new_revs[i] = rev;
     }
 
+    // Validate every new package before withdrawing any effect from the old
+    // graph. The scratch block is reused by checkout, so retain the bounded
+    // descriptors here rather than reading graph bytes again after preflight.
+    let mut prepared = [EMPTY_ENTRY; MAX_ENTRIES];
+    for i in 0..count {
+        if new_names[..i].contains(&new_names[i]) {
+            putstr("[sos-services] service-assembler: reconcile REJECT (duplicate entry name)\n");
+            return;
+        }
+        let prior = unsafe {
+            (&*ENTRIES.0.get())
+                .iter()
+                .find(|e| e.present && e.name == new_names[i])
+        };
+        if let Some(e) = prior.filter(|e| e.pkg_rev == new_revs[i]) {
+            prepared[i] = *e;
+        } else {
+            let mut candidate = EMPTY_ENTRY;
+            candidate.name = new_names[i];
+            candidate.pkg_rev = new_revs[i];
+            candidate.realm = REALM_DEFAULT;
+            candidate.present = true;
+            if !unsafe { load_pkg(hpa, &mut candidate) } {
+                putstr("[sos-services] service-assembler: reconcile REJECT (package preflight)\n");
+                return;
+            }
+            prepared[i] = candidate;
+        }
+        for p in 0..prepared[i].p_count {
+            let key = prepared[i].p_keys[p];
+            if prepared[i].p_keys[..p].contains(&key)
+                || prepared[..i]
+                    .iter()
+                    .any(|e| e.p_keys[..e.p_count].contains(&key))
+            {
+                putstr(
+                    "[sos-services] service-assembler: reconcile REJECT (duplicate provider key)\n",
+                );
+                return;
+            }
+        }
+    }
+
     // ① 移除：旧图有、新图无
     // SAFETY：单 hart 顺序执行。
     unsafe {
@@ -775,9 +818,8 @@ fn reconcile(graph_rev: &[u8; 32]) {
                             entries[idx].reg[p] = false;
                         }
                     }
-                    // 旧效应全部撤销后才公布新 revision，并仅重装该条目。
-                    entries[idx].pkg_rev = rev;
-                    entries[idx].realm = REALM_DEFAULT;
+                    // 旧效应全部撤销后才公布已验证的新 descriptor。
+                    entries[idx] = prepared[i];
                     let n = re_attach(entries, idx);
                     putstr("[sos-services] service-assembler: reconcile: subtree [entry ");
                     put_tag(name);
@@ -808,11 +850,7 @@ fn reconcile(graph_rev: &[u8; 32]) {
                         );
                         loop {}
                     }
-                    entries[idx] = EMPTY_ENTRY;
-                    entries[idx].name = name;
-                    entries[idx].pkg_rev = rev;
-                    entries[idx].realm = REALM_DEFAULT;
-                    entries[idx].present = true;
+                    entries[idx] = prepared[i];
                     if re_attach(entries, idx) == usize::MAX {
                         // L-Raise 已在 re_attach 内完成（回滚 + 记录）
                         putstr("[sos-services] service-assembler: reconcile: added entry ");
@@ -831,17 +869,9 @@ fn reconcile(graph_rev: &[u8; 32]) {
     }
 }
 
-/// 装载 + 注册 p 键 + 解析 d 键。成功返回绑定数；失败返回 usize::MAX 并
-/// 完成 L-Raise（回滚已注册 p 键 + 失败记录 + 不自动重试）。
+/// 注册已通过装载准入的 p 键并解析 d 键。成功返回绑定数；失败返回
+/// usize::MAX 并完成 L-Raise（回滚已注册 p 键 + 失败记录 + 不自动重试）。
 fn re_attach(entries: &mut [Entry; MAX_ENTRIES], idx: usize) -> usize {
-    let hpa = scratch_hpa();
-    // 装载：checkout 包描述符 + 解析 + checkout 内容 revision（可达证据）
-    // SAFETY：单 hart 顺序执行。
-    if !unsafe { load_pkg(hpa, &mut entries[idx]) } {
-        // SAFETY：单 hart 顺序执行。
-        unsafe { l_raise(entries, idx) };
-        return usize::MAX;
-    }
     // 注册 p 键（效应建立）
     for i in 0..entries[idx].p_count {
         let key = entries[idx].p_keys[i];
