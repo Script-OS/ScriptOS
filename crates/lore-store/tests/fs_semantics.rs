@@ -224,6 +224,133 @@ fn fs_bootstrap_skips_blob_commits() {
 }
 
 #[test]
+fn fs_rejects_invalid_tree_namespaces_before_publish() {
+    fn tree(entries: &[(&str, EntryKind)]) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&TREE_MAGIC.to_le_bytes());
+        bytes.extend_from_slice(&(entries.len() as u32).to_le_bytes());
+        for (path, kind) in entries {
+            bytes.extend_from_slice(&(path.len() as u16).to_le_bytes());
+            bytes.push(*kind as u8);
+            bytes.push(1); // v1
+            bytes.extend_from_slice(&[0; 32]);
+            bytes.extend_from_slice(&0u64.to_le_bytes()); // size
+            bytes.extend_from_slice(&0u64.to_le_bytes()); // mtime
+            bytes.extend_from_slice(path.as_bytes());
+        }
+        bytes
+    }
+
+    let max_path = format!("/{}", "x".repeat(lore_store::fs::PATH_MAX - 1));
+    let mut valid = new_fs();
+    let valid_tree = tree(&[
+        ("/a", EntryKind::Dir),
+        ("/a/sub", EntryKind::Dir),
+        ("/a/sub/file", EntryKind::File),
+        (max_path.as_str(), EntryKind::File),
+    ]);
+    valid
+        .store_mut()
+        .commit_content(&valid_tree)
+        .expect("commit valid candidate tree");
+    valid.bootstrap().expect("restore valid namespace");
+    assert_eq!(valid.ls("/a/sub").unwrap().len(), 1);
+    assert_eq!(valid.stat(max_path.as_str()).unwrap().0, EntryKind::File);
+
+    let too_long = format!("/{}", "x".repeat(lore_store::fs::PATH_MAX));
+    let invalid_trees: Vec<(Vec<u8>, FsError)> = vec![
+        (
+            tree(&[("relative", EntryKind::File)]),
+            FsError::BadPath {
+                path: "relative".into(),
+            },
+        ),
+        (
+            tree(&[("/a//b", EntryKind::File)]),
+            FsError::BadPath {
+                path: "/a//b".into(),
+            },
+        ),
+        (
+            tree(&[("/a/../b", EntryKind::File)]),
+            FsError::BadPath {
+                path: "/a/../b".into(),
+            },
+        ),
+        (
+            tree(&[("/a/./b", EntryKind::File)]),
+            FsError::BadPath {
+                path: "/a/./b".into(),
+            },
+        ),
+        (
+            tree(&[("/a/", EntryKind::File)]),
+            FsError::BadPath { path: "/a/".into() },
+        ),
+        (
+            tree(&[("/", EntryKind::Dir)]),
+            FsError::BadPath { path: "/".into() },
+        ),
+        (
+            tree(&[(too_long.as_str(), EntryKind::File)]),
+            FsError::BadPath { path: too_long },
+        ),
+        (
+            tree(&[("/ghost/child", EntryKind::File)]),
+            FsError::NotFound {
+                path: "/ghost".into(),
+            },
+        ),
+        (
+            tree(&[("/a", EntryKind::File), ("/a/child", EntryKind::File)]),
+            FsError::NotADirectory { path: "/a".into() },
+        ),
+    ];
+
+    for (bytes, expected) in invalid_trees {
+        let mut fs = new_fs();
+        fs.store_mut()
+            .commit_content(&bytes)
+            .expect("commit candidate tree");
+        assert_eq!(fs.bootstrap(), Err(expected));
+        assert!(
+            fs.entries().is_empty(),
+            "invalid candidate must not publish entries"
+        );
+        assert!(
+            fs.tip().is_zero(),
+            "invalid candidate must not advance tree tip"
+        );
+        assert_eq!(fs.ls("/").expect("root remains usable"), Vec::new());
+        assert_eq!(fs.stat("/"), Ok((EntryKind::Dir, lore_store::Hash::ZERO)));
+    }
+
+    let mut fs = new_fs();
+    fs.bootstrap().unwrap();
+    fs.mkdir("/safe", 0).unwrap();
+    fs.write("/safe/known", b"still readable", 0).unwrap();
+    let original_entries = fs.entries().to_vec();
+    let original_tip = fs.tip();
+    fs.store_mut().branch_create("bad-tree").unwrap();
+    fs.store_mut().branch_switch("bad-tree").unwrap();
+    fs.store_mut()
+        .commit_content(&tree(&[("/orphan/child", EntryKind::File)]))
+        .unwrap();
+    fs.store_mut().branch_switch("main").unwrap();
+    assert_eq!(
+        fs.rollback("bad-tree"),
+        Err(FsError::NotFound {
+            path: "/orphan".into()
+        })
+    );
+    assert_eq!(fs.current_branch(), "main");
+    assert_eq!(fs.store().current_branch(), "main");
+    assert_eq!(fs.entries(), original_entries.as_slice());
+    assert_eq!(fs.tip(), original_tip);
+    assert_eq!(fs.read("/safe/known").unwrap(), b"still readable");
+}
+
+#[test]
 fn fs_errors_are_structured() {
     // CLOCK-2 条目 +8B：8 头 + "/a"（54B）+ "/file0"（58B）= 120。
     // 120 容纳两条目；第三条（"/b" 54B）必超。

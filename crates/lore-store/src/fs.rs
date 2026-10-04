@@ -238,6 +238,32 @@ fn check_path(path: &str, allow_root: bool) -> Result<(), FsError> {
     Ok(())
 }
 
+/// 恢复树使用与编辑面相同的绝对路径规则，并要求每个父条目是目录。
+fn validate_tree_namespace(entries: &[FsEntry]) -> Result<(), FsError> {
+    for entry in entries {
+        check_path(&entry.path, false)?;
+        if let Some(i) = entry.path.rfind('/') {
+            if i > 0 {
+                let parent = &entry.path[..i];
+                match entries.binary_search_by(|candidate| candidate.path.as_str().cmp(parent)) {
+                    Ok(index) if entries[index].kind == EntryKind::Dir => {}
+                    Ok(_) => {
+                        return Err(FsError::NotADirectory {
+                            path: parent.to_string(),
+                        })
+                    }
+                    Err(_) => {
+                        return Err(FsError::NotFound {
+                            path: parent.to_string(),
+                        })
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// 序列化树（canonical：条目按 path 排序由调用方保证）。
 /// CLOCK-2：reserved=1 + size 后跟 mtime（新树一律 v1）。
 fn serialize_tree(entries: &[FsEntry]) -> Vec<u8> {
@@ -577,27 +603,32 @@ impl<S: FsStore> FsBackend<S> {
     /// rollback：分支 switch + FS 根恢复（tip 已知 → 直接恢复；未知分支 →
     /// 沿其历史定位最新树提交）。根挂载整树回滚（内容随 tip 恢复）。
     pub fn rollback(&mut self, name: &str) -> Result<(), FsError> {
-        self.store.branch_switch(name)?;
-        self.current = name.to_string();
-        if let Some((_, tip)) = self.tips.iter().find(|(n, _)| n == name) {
+        // 先完整读取并验证候选根；任何检出、解析或 namespace 错误都保持
+        // store 分支与当前 FS 状态不变。
+        let (tip, tree) = if let Some((_, tip)) = self.tips.iter().find(|(n, _)| n == name) {
             let tip = *tip;
-            self.tree = if tip.is_zero() {
+            let tree = if tip.is_zero() {
                 Vec::new()
             } else {
-                parse_tree(&self.store.checkout_content(&tip)?)
-                    .ok_or(Error::MalformedObject { address: tip })?
+                let tree = parse_tree(&self.store.checkout_content(&tip)?)
+                    .ok_or(Error::MalformedObject { address: tip })?;
+                validate_tree_namespace(&tree)?;
+                tree
             };
-            return Ok(());
-        }
-        // 未知分支（外部创建）：历史定位最新树提交。
-        let revisions = self.store.branch_revisions(name)?;
-        if let Some((tip, tree)) = self.find_newest_tree(&revisions)? {
-            self.tree = tree;
-            self.set_tip(tip);
+            (tip, tree)
         } else {
-            self.tree = Vec::new();
-            self.set_tip(Hash::ZERO);
-        }
+            // 未知分支（外部创建）：历史定位最新树提交。
+            let revisions = self.store.branch_revisions(name)?;
+            match self.find_newest_tree(&revisions)? {
+                Some((tip, tree)) => (tip, tree),
+                None => (Hash::ZERO, Vec::new()),
+            }
+        };
+
+        self.store.branch_switch(name)?;
+        self.current = name.to_string();
+        self.tree = tree;
+        self.set_tip(tip);
         Ok(())
     }
 
@@ -662,6 +693,7 @@ impl<S: FsStore> FsBackend<S> {
         for rev in revisions.iter().take(self.walk_limit) {
             let bytes = self.store.checkout_content(rev)?;
             if let Some(tree) = parse_tree(&bytes) {
+                validate_tree_namespace(&tree)?;
                 return Ok(Some((*rev, tree)));
             }
         }
