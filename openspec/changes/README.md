@@ -7,7 +7,7 @@ OpenSpec 工作流：`proposal.md`（why/what）→ `design.md`（how）→ `tas
 
 | Change | 定位 | 状态 |
 |---|---|---|
-| [`architecture-debt-scan-error-propagation/`](architecture-debt-scan-error-propagation/proposal.md) | 债务扫描失败的退出状态与诊断传播 | PROPOSED；P2，全12类rg exit2仍报zero已实证，4项未实施；不改阈值或实际余债。 |
+| [`architecture-debt-scan-error-propagation/`](architecture-debt-scan-error-propagation/proposal.md) | 债务扫描失败的退出状态与诊断传播 | 已实施（a1976e33），原4/4；独立错误传播检查13条完整记录、24次实际调用，后续分类器另核，不改实际余债。 |
 | [`architecture-debt-observation-scope/`](architecture-debt-observation-scope/proposal.md) | host PID/否定说明/合法私有mapping的债务分类 | PROPOSED；P2，历史/当前609输入与计数反例保全，4项未实施；保留真实legacy，不抬高baseline。 |
 | [`poc-to-target-cutover/`](poc-to-target-cutover/proposal.md) | 长期实施程序与唯一 ActiveBatch | `C5-FIRST-USER-ACTIVATION` DESIGN GATE；C3/C4 exit 已达，C5 apply 未开，umbrella 不归档。 |
 | [`c5-durable-audit-delivery/`](c5-durable-audit-delivery/proposal.md) | C5 首次用户激活前的 durable Audit/self-accounting 决策 | PROPOSED；待裁决，不作为 implementation authority。 |
@@ -71,7 +71,7 @@ OpenSpec 工作流：`proposal.md`（why/what）→ `design.md`（how）→ `tas
 | [`wasm-signed-division-semantics/`](wasm-signed-division-semantics/proposal.md) | 旧MVP i32/i64 signed division对MIN/-1的错误成功终局 | PROPOSED；合法Core模块双引擎观察确认，尚未修正，不开正式WASM或C5 apply。 |
 | [`capability-current-evidence-reconciliation/`](capability-current-evidence-reconciliation/proposal.md) | AUTH-1 object routing、Native VU 与 D90 当前证据同步 | PROPOSED；历史切片与受限正式路径分开，正文和实现未改。 |
 | [`native-uaccess-contract-reconciliation/`](native-uaccess-contract-reconciliation/proposal.md) | 通用/typed uaccess 范围与完整/分段 helper 消费者说明 | IMPLEMENTED 12edf022；原6/6，480B通用/656B typed与完整/分段消费者注释已复核，执行体未改；原host不代签fault guest。 |
-| [`vm-local-table-topology-integrity/`](vm-local-table-topology-integrity/proposal.md) | 同根/跨根本地页表 alias 的 detach/free 预检 | PROPOSED；三项隔离 host 观察已保全，尚未实施修复，用户可达性未证明。 |
+| [`vm-local-table-topology-integrity/`](vm-local-table-topology-integrity/proposal.md) | 同根/跨根本地页表 alias 的 detach/free 预检 | 部分实施（30bddf99）；原PTE alias修复61/67独立回归通过；[root/ASID follow-up](vm-local-table-topology-integrity/followups/20261005-root-binding-preflight.md) P2/4项待修，原范围尚未闭合，用户可达性未证明。 |
 | [`fault-current-evidence-reconciliation/`](fault-current-evidence-reconciliation/proposal.md) | Fault wire、MM 双来源与正式 trap 当前接线说明 | PROPOSED；仅文档/注释同步，47 项既有 host tests 通过不代签完整 PAGER-1。 |
 | [`anonymous-current-evidence-reconciliation/`](anonymous-current-evidence-reconciliation/proposal.md) | 匿名内存当前 C4 授权与回收证据分层 | IMPLEMENTED 7d2a80cc；原3/3，Package/assembler限定授权、原C4与host分层已核；普通进程/H4及实际跨层回收仍未代签。 |
 | [`native-heap-consumer-evidence-reconciliation/`](native-heap-consumer-evidence-reconciliation/proposal.md) | Native heap 当前 Package/assembler 与 host 控制区证据 | PROPOSED；仅 README 状态同步，保留完整 H3–H6 与普通用户门。 |
@@ -200,6 +200,8 @@ C4 审计修复子 change 已完成，保留现路径及证据引用；当前[�
 **独立复审（2026-10-05，架构债务门）**：[24项报告](poc-to-target-cutover/reviews/20261005-architecture-debt-gate.md)确认扫描错误吞掉与host PID/说明误分类两个独立P2，各4项PROPOSED。七次shim/一次真实权限错误/两次live/四次冻结门保全，609源/六项目strict核通过；原847/819、626/610仍RC1。7d2a80cc/18f27e7c各3/3限定文档收据已核。未改产品门/阈值，未运行Cargo/guest；清约4GiB inactive Cargo缓存，28最终ELF哈希未变。登录/shell/app-deps仍独立。
 
 **独立复审（2026-10-05，Block后置复核）**：[20项报告](poc-to-target-cutover/reviews/20261005-block-reply-reachability.md)沿真实Buffer/Reply dispatcher排查B20，原deadline、静态budget与Published revoke等候选路径未证明错误恢复可达；B20仍待证。a1976e33 coherent副本8项既有host测试通过、两strict；初次编译输入遗漏及并行WIP漂移分别保全，无formal RV64/QEMU或登录/app-deps签收，未新增实现项目。
+
+**独立复审（2026-10-05，VM拓扑/扫描收据）**：[24项报告](poc-to-target-cutover/reviews/20261005-vm-topology-and-scan-receipts.md)按原VM8项与扫描器4项核验：三个PTE alias修复成立，root/ASID引用遗漏归原VM change的4项follow-up；扫描错误传播限定接受。554同源文本、VM132次/71唯一、扫描24次/13完整元数据与三strict归档，无新增重叠change或生产实现，不代签正式启动、登录/shell/app-deps。
 
 ## 为什么 plan.md 是一个 umbrella change 而不是按 P0–P8 拆成九个
 

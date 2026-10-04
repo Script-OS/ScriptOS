@@ -1,0 +1,42 @@
+{
+  "baseline_head": "214a998b309db9a31ce74d59102784d153a40338",
+  "owned_documents": {
+    "openspec/changes/poc-to-target-cutover/reviews/20261005-vm-topology-and-scan-receipts.md": {
+      "sha256": "2af786ef133a9709eef01e7adc58e4ec27adbbbbcbe980bb491cdf72809f2b9d"
+    },
+    "openspec/changes/vm-local-table-topology-integrity/followups/20261005-root-binding-preflight.md": {
+      "sha256": "a20214f80399628fd3bf0588906d01bab98739c0067b176a00838bde67a3e9ef"
+    }
+  },
+  "navigation": {
+    "openspec/changes/README.md": {
+      "replacements": [
+        {
+          "old": "| [`architecture-debt-scan-error-propagation/`](architecture-debt-scan-error-propagation/proposal.md) | 债务扫描失败的退出状态与诊断传播 | PROPOSED；P2，全12类rg exit2仍报zero已实证，4项未实施；不改阈值或实际余债。 |",
+          "new": "| [`architecture-debt-scan-error-propagation/`](architecture-debt-scan-error-propagation/proposal.md) | 债务扫描失败的退出状态与诊断传播 | 已实施（a1976e33），原4/4；独立错误传播检查13条完整记录、24次实际调用，后续分类器另核，不改实际余债。 |"
+        },
+        {
+          "old": "| [`vm-local-table-topology-integrity/`](vm-local-table-topology-integrity/proposal.md) | 同根/跨根本地页表 alias 的 detach/free 预检 | PROPOSED；三项隔离 host 观察已保全，尚未实施修复，用户可达性未证明。 |",
+          "new": "| [`vm-local-table-topology-integrity/`](vm-local-table-topology-integrity/proposal.md) | 同根/跨根本地页表 alias 的 detach/free 预检 | 部分实施（30bddf99）；原PTE alias修复61/67独立回归通过；[root/ASID follow-up](vm-local-table-topology-integrity/followups/20261005-root-binding-preflight.md) P2/4项待修，原范围尚未闭合，用户可达性未证明。 |"
+        }
+      ],
+      "insertions": [
+        {
+          "anchor": "## 为什么 plan.md 是一个 umbrella change 而不是按 P0–P8 拆成九个\n",
+          "after": false,
+          "text": "**独立复审（2026-10-05，VM拓扑/扫描收据）**：[24项报告](poc-to-target-cutover/reviews/20261005-vm-topology-and-scan-receipts.md)按原VM8项与扫描器4项核验：三个PTE alias修复成立，root/ASID引用遗漏归原VM change的4项follow-up；扫描错误传播限定接受。554同源文本、VM132次/71唯一、扫描24次/13完整元数据与三strict归档，无新增重叠change或生产实现，不代签正式启动、登录/shell/app-deps。\n\n"
+        }
+      ]
+    },
+    "openspec/changes/poc-to-target-cutover/plan.md": {
+      "insertions": [
+        {
+          "anchor": "## 2. 任务状态和证据等级\n\n",
+          "after": true,
+          "text": "**当前独立复审（2026-10-05，VM拓扑/扫描收据）**：[24项报告](reviews/20261005-vm-topology-and-scan-receipts.md)核原VM8项/扫描器4项；30bddf99的PTE alias拒绝经默认61/C4 67复跑，root/ASID引用仍漏，原change追加4项待办，不能按8checked声明签收整体闭合。a1976e33错误传播经24次实际调用/13条完整元数据限定接受，后续分类器另核。554同源输入、四项观察和失败收据/三strict已归档；无新RV64/QEMU或普通登录/shell/app-deps验收，整体审计继续。\n\n"
+        }
+      ]
+    }
+  },
+  "generated_utc": "2026-10-04T18:17:20.434975+00:00"
+}

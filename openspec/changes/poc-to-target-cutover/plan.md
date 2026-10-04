@@ -61,6 +61,8 @@
 
 ## 2. 任务状态和证据等级
 
+**当前独立复审（2026-10-05，VM拓扑/扫描收据）**：[24项报告](reviews/20261005-vm-topology-and-scan-receipts.md)核原VM8项/扫描器4项；30bddf99的PTE alias拒绝经默认61/C4 67复跑，root/ASID引用仍漏，原change追加4项待办，不能按8checked声明签收整体闭合。a1976e33错误传播经24次实际调用/13条完整元数据限定接受，后续分类器另核。554同源输入、四项观察和失败收据/三strict已归档；无新RV64/QEMU或普通登录/shell/app-deps验收，整体审计继续。
+
 **当前独立复审（2026-10-05，Block后置复核）**：[20项报告](reviews/20261005-block-reply-reachability.md)按原5.2/5.8与effect合同1.1–1.3追查B20：真实dispatcher、固定binding、grant/deadline与Reply仲裁已逐项核，尚未证明post-I/O错误能交付有效Unavailable，也未穷尽全部寿命路径。a1976e33 coherent副本8项既有host测试通过、两strict；保留失败构建/重构输入及并行WIP时点，不新增生产修复或代签当前启动/C5/app-deps，整体审计继续。
 
 **当前独立复审（2026-10-05，架构债务门）**：[24项报告](reviews/20261005-architecture-debt-gate.md)按P0-C/C6/C7及formal调用点审查：全扫描错误可报zero、宿主PID和否定legacy说明误分类分别立项，各4项未实施。历史156/当前453源及14次shell/rg收据保全，六项目strict；原实际余债仍RC1，不抬threshold。anonymous/Block effect原6/6仅文档范围接受；清理自有审计副本及inactive Cargo residue，保留28最终ELF/C4 raw与冻结输入。不代签当前正式启动/C5/app-deps，整体审计继续。

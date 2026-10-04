@@ -1,0 +1,19 @@
+{
+  "utc": "2026-10-04T18:19:46.737669+00:00",
+  "archive_verified_before_cleanup": true,
+  "owned_only": true,
+  "paths": [
+    {
+      "path": "target/os-review-20261005/topology-and-scan/vm/cargo-target",
+      "logical_bytes_removed": 197220559,
+      "removed": true
+    },
+    {
+      "path": "target/os-review-20261005/topology-and-scan/vm/source",
+      "logical_bytes_removed": 20958315,
+      "removed": true
+    }
+  ],
+  "total_logical_bytes_removed": 218178874,
+  "signing_keys_target_elfs_peer_wip_preserved": true
+}
