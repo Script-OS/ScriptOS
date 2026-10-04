@@ -1108,8 +1108,10 @@ pub(crate) fn dispatch_current_boot_root_ready(
 /// formal trap 已在同一临界区内调用 authority 的 `start_commit_preflight` +
 /// `commit_start`（authority 的 `publication` 字段即本类型），与机制簿记构成
 /// wire 的唯一线性化点；satp/entry/SP/TLS/ready queue 均从 preflighted
-/// AddressSpace/InitialThreadPlan 发布。尚缺的是 D114 BootGeneration、assembler
-/// authority 与 SYSTEM MM page/pager 输入，不得从 legacy PID/镜像补填。
+/// AddressSpace/InitialThreadPlan 发布。受限 BootRoot producer 已通过 D114
+/// BootGeneration 与 SYSTEM MM page/pager 输入进入该路径；普通 User/assembler
+/// producer 仍须由其 trusted LaunchAuthority 提供同类 exact 输入，不能从 legacy
+/// PID/镜像补填。
 pub struct ProductionProcessPublication {
     // 只有本模块能构造 production publication token；否则两个安全构造出的
     // ZST 可以同时经 trait 返回同一 Process HandleTable 的 `&mut`。
@@ -1150,9 +1152,10 @@ unsafe fn production_thread_ptr(slot: usize) -> *mut Thread {
 /// 生产 lifecycle authority：容量与生产表一致（PROCESSES = MAX_PROCS、
 /// THREADS = MAX_THREADS、HANDLES = 每进程表容量）；Process/Thread 真值经
 /// [`ProductionProcessPublication`] 提交到 statics。唯一访问点
-/// [`life_authority`]；formal trap 路由已接线，但 production 输入源
-///（LaunchAuthority/BootGeneration、SYSTEM MM ResidentPage/pager）未接入前无
-/// ScriptOsNative 进程可凭旧世界事实铸造。
+/// [`life_authority`]；formal trap 路由服务于受限 BootRoot 启动，exact
+/// LaunchAuthority/BootGeneration 与 SYSTEM MM ResidentPage/pager 输入由正式
+/// materializer 提供。普通 User/assembler producer 未获得该 BootRoot authority，
+/// 不得凭 legacy PID/镜像事实铸造 ScriptOsNative 进程。
 pub type ProductionLifeAuthority = RuntimeLifeAuthority<ProductionProcessPublication>;
 
 /// 生产 lifecycle authority 唯一访问点（trap.rs formal 路由专用）。

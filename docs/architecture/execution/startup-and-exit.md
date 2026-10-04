@@ -618,7 +618,7 @@ capability。重复提交同一 permit 返回缓存的 StartFact；其他 permit
 lifecycle epoch 返回 `AlreadyCompleted/StalePermit`，不能启动第二次。
 
 首次 VU entry 的 `a0/a1/a2` 分别是 sealed StartupData VA、exact canonical bytes 和
-Startup ABI revision 1（`a2` 高 32 bit 为零）；`sp` 16-byte aligned，`tp` 无 TLS 时为零，
+Startup ABI revision 2（`a2` 高 32 bit 为零）；`sp` 16-byte aligned，`tp` 无 TLS 时为零，
 `a3..a7`、`ra` 和其余 GPR 为零。`_start` 自行以 PC-relative 序列建立 `gp`。StartupData
 字节由受信 producer/boot semantic verifier 在 seal 前按共享 decoder 验证；StartCommit
 只重验同一代 RO+NX、content-sealed、FullyMapped mapping 的 exact range/revision 和真实 PTE，
@@ -657,7 +657,11 @@ New|Ready|Running|Blocked -> Frozen -> Terminated
 
 进程可以有多个线程；一个或全部线程处于 `Waiting` 时，进程仍然是 `Live`。历史 POC 的 `ProcState::{Running, Blocked, Exited}` 曾把进程生命周期和线程调度混在一起，而且可能在所有映射尚未完成时先标记 Running。CORE-1 已删除这组混合状态并建立独立 Process/Thread 表。
 
-#### LIFE-1 当前实现切片：D113 机制已收口，生产输入仍待 C3/C7
+#### LIFE-1 当前实现：受限 BootRoot 生产接线已运行，普通启动仍待闭环
+
+旧切片曾把 D113 机制与 C3/C7 生产输入分开记录；2026-10-03 的启动事务审计确认，
+“生产输入仍待 C3/C7”已不是当前受限 BootRoot 状态。该旧限制作为历史 checkpoint 保留，
+不再用作当前接线结论。
 
 `sos-kernel::lifecycle` 已按 D113 删除 generic `KernelPermit`、外部
 `GrantSnapshotId` 和 AddressSpace image-facts PC/SP：启动授权是 scoped
@@ -691,9 +695,15 @@ death-journal/FIFO reference；之后每次至多为一个 Pending Invocation准
 再撤BorrowScope并发布terminal；最后才drain FIFO、推进Endpoint Dead并铸造receipt。provider AddressSpace
 已Frozen是这条路径的正常输入，不是`ProcessExiting`错误；但Frozen只允许quiescent投影，不能伪装成current
 执行。阶段间失败保留Closing或完整已终结Invocation以便exact retry，单阶段内部仍保持mutation后的不可失败
-提交；所有progress wakes都必须交给scheduler。当前host测试已经覆盖Closing -> 单Invocation terminal ->
-receipt的三步推进及Frozen provider的bulk mapping return，production D90 coordinator/scheduler rendezvous
-仍待接线，因此generic bulk provider-death继续fail closed。
+提交；所有progress wakes都必须交给scheduler。当前受限 C4 BootRoot 生产链已接入 BootGeneration coordinator、
+formal trap 与 D90 teardown；原 C4 出口记录了十一根启动及其所列 root 故障闭包。原 host 测试另覆盖
+Closing -> 单Invocation terminal -> receipt 的三步推进及 Frozen provider 的 bulk mapping return。它们不推出
+普通 User/assembler 启动、generic ordinary provider-death、shared ReadBorrowed 消费者或完整多-member
+路径已验收。普通启动仍需自己的 trusted admission、MM layout、Native assembly 和运行证据；generic
+provider-death 与 shared ReadBorrowed 保留各自的支持与验收门。旧 C3/C7 待生产输入说法是早期切片
+checkpoint；2026-10-03 审计确认它不描述当前受限 BootRoot 接线。详见
+[启动事务逐项审计](../../../openspec/changes/poc-to-target-cutover/reviews/20261003-start-transaction.md)
+与[原 C4 出口](../../../openspec/changes/c4-runtime-acceptance-evidence/post-repair-acceptance.md)。
 DEV-1 的 post-start DeviceHandle install 还会在同一 gate 标记
 `device_reclaim_required`；driver 退出后，只有 Device authority 在 exact
 Process/ExitOperation 下完成 lease revoke、hardware stop 和全部 MMIO/DMA detach 才能
@@ -1696,7 +1706,7 @@ Boot seal 的 `MappingSetDigest` 只能由 lifecycle 对 canonical mapping set �
 持有独立 LaunchAuthority，LaunchOperationId 的去重域是该 authority，不是跨 root 的全局数字。
 `pager` 必须是 exact `(generation, role)` 的 `BootWired`，entropy quality 来自已固定的 placement
 plan。每个 C3 boot root 必须有独立的 RO+NX sealed StartupData mapping/range，并以
-Startup ABI revision 1 进入 seal；headless root 使用 canonical `NoEnvironment`，所以 Env mapping
+Startup ABI revision 2 进入 seal；headless root 使用 canonical `NoEnvironment`，所以 Env mapping
 显式为 `None`。不能用 entry/code mapping 冒充 StartupData，也不能因无 argv/env 而省略 128-byte
 header。
 

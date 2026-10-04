@@ -10,7 +10,7 @@
 
 立项同步启动 entry 的 Startup ABI2，并将 LIFE-1 当前说明与 production publication 注释分为机制、受限 C3/C4 实际运行、普通启动剩余门。保留 exact 初始寄存器、StartFact、D90 和授权规则。
 
-本 change 为 PROPOSED；当前只交付审计，正文和源码注释均未修改。登录、shell、普通 `/app`/`/deps` 与 C5 apply 状态保持原门。
+本 change 已实施，仅同步指定正文与注释。登录、shell、普通 `/app`/`/deps` 与 C5 apply 状态保持原门。
 
 ## Capabilities
 
@@ -18,4 +18,4 @@
 
 ## Impact
 
-拟修改 `startup-and-exit.md` 的 entry revision 与无日期 LIFE-1 当前证据段，以及 `proc.rs` 相应 production 输入注释；不改函数行为，不重写历史 checkpoint。MappingSet domain 冲突由[独立提案](../layout-digest-contract-reconciliation/proposal.md)持有。范围和边界见[逐项审计](../poc-to-target-cutover/reviews/20261003-start-transaction.md)及[原 C4 出口](../c4-runtime-acceptance-evidence/post-repair-acceptance.md)。
+修改仅限 `startup-and-exit.md` 的 entry revision 与无日期 LIFE-1 当前证据段，以及 `proc.rs` 相应 production 输入注释；不改函数行为，不重写历史 checkpoint。MappingSet domain 冲突由[独立提案](../layout-digest-contract-reconciliation/proposal.md)持有。范围和边界见[逐项审计](../poc-to-target-cutover/reviews/20261003-start-transaction.md)及[原 C4 出口](../c4-runtime-acceptance-evidence/post-repair-acceptance.md)。
