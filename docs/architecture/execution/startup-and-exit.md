@@ -2008,7 +2008,8 @@ identity、transfer/ready/import-operation facts并返回kernel-private move-onl
 `Closing`（语义上即window closed、awaiting scrub）；这里不另设`WindowClosedAwaitingScrub`状态或第二份
 journal。HiveBase此后才按exact backing operation scrub/revoke。gateway失败时MM保持
 StartedNotReady、私有candidate registry保留并按同一identity重试，绝不能为了恢复读取而重开window。
-全部`ScrubbedResidentReceipt`预检通过后统一推进resident generation。最终mutation gate才将SYSTEM MM
+`Closing`中每页凭exact scrub receipt、retirement与closed-page fact联合预检后立即回收该页；
+未成功页保留原进度，全部页`Recycled`后才进入`Closed`。最终mutation gate才将SYSTEM MM
 私有registry变成唯一策略owner、`BootRootMaterializer`永久退役、handoff consumed、BootGeneration记录
 handoff digest/sequence，最后发布MM Ready。`ScrubbedResidentReceipt`表示擦除已发生，不能在PTE可读时
 预取；仅有scrub receipt或仅有PTE closure fact都不能回收backing。syscall成功结果即使尚未被MM观察，也不存在“Ready但无

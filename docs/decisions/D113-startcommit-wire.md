@@ -63,6 +63,6 @@ Buffer/MemoryObject，不进入将被导入的 MemoryObject/MappingRecord/Virtua
 但必须进入 boot teardown 的机械 PTE/resident journal。MM bootstrap 期间固定在 decision hart，
 成功 Ready composite 或 generation teardown 都必须在 source/materializer 可释放前撤销窗口、完成
 相应fence并取得exact closure；HiveBase只能在closure后scrub/revoke，失败时保持window已关闭但MM未
-Ready的可重试状态，不能重开映射。全部exact scrub receipts核对后才推进resident generation。Native ABI只保留一次 `ImportWindowDescribe`；旧
+Ready的可重试状态，不能重开映射。整窗PTE/fence关闭后，`Closing`中每页凭exact scrub receipt、retirement与closed-page fact联合预检，成功即回收该页并推进其resident generation；其余页保持原`Closing`进度，全部`Recycled`后window才`Closed`并准入最终Ready。Native ABI只保留一次 `ImportWindowDescribe`；旧
 `SnapshotDescribe/SnapshotRead` 编号、三-word chunk 和最大 serialized `.bss` staging 直接删除，
 不保留 decoder 或 fallback。

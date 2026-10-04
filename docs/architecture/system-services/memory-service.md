@@ -1265,9 +1265,10 @@ MM StartedNotReady
   -> MM prepares private import, still not discoverable as Ready
   -> effect-free whole-window close prepare
   -> close every temporary PTE and complete every exact fence
-  -> WindowClosedAwaitingScrub (MM remains not Ready; window cannot reopen)
+  -> Closing (PTE/fence已整窗关闭；MM remains not Ready; window cannot reopen)
   -> HiveBase scrub/revoke each exact backing operation (exact-idempotent retry)
-  -> preflight all ScrubbedResidentReceipt, then recycle all page generations
+  -> each page: preflight exact scrub + retirement + closed-page facts, then recycle that page
+  -> Closed only after all pages are Recycled
   -> final infallible Ready commit
        1. MM registry becomes sole owner of exact imported registry state
        2. BootRootMaterializer state -> Transferred/Retired
@@ -1295,9 +1296,10 @@ composite在清PTE后只需完成exact resident-hart fence。若未来放宽该�
 
 `ScrubbedResidentReceipt`表示擦除已经发生，绝不能在PTE仍可读时预取。Ready composite先为整窗所有页
 effect-free准备unmap/retire token；任一失败全部abort回`Armed`。提交后整窗PTE和translation先永久关闭，
-authority进入`WindowClosedAwaitingScrub`，此时MM仍为StartedNotReady且不能重开window。HiveBase随后按
-exact `(ResidentPageId generation, backing operation)` scrub/revoke；失败只保留该安全中间态并允许
-exact-idempotent重试。全部receipt只读预检通过后才统一消费resident attachment并推进page generation，
+authority进入既有`Closing`（即window closed、awaiting scrub），此时MM仍为StartedNotReady且不能重开window。
+HiveBase随后按exact `(ResidentPageId generation, backing operation)` scrub/revoke；失败保留原`Closing`进度并允许
+exact-idempotent重试。每页将scrub receipt与原retirement及closed-page fact联合预检，成功即消费该页attachment
+并推进其generation；尚未成功的页继续持有原token，已回收页不重发请求。全部页`Recycled`后window才`Closed`，
 随后才能进入最终不可失败的registry/handoff/Ready提交。仅有scrub receipt或仅有PTE closure fact都不能
 回收backing。
 
@@ -1434,7 +1436,7 @@ MemoryControl activation前证明旧epoch全终态并建立新的epoch-local nam
 仍是原 owner。parse/build 尚未封存时必须先清空不完整前缀，再按有界预算与退避重新解析整个 immutable
 import stream；Candidate 一旦完整封存，则不能仅因 `BootRootReady` 返回普通错误而销毁、换 digest 或
 重新读取 window。当前 wire 不暴露 window 仍为 Armed 还是已经进入不可重开的
-`WindowClosedAwaitingScrub`，而后者发生 scrub/revoke 暂时失败时必须依赖同一 Candidate 等值重试。
+`Closing`，而后者发生 scrub/revoke 暂时失败时必须依赖同一 Candidate 等值重试。
 因此 Ready 已开始后只重放同一 ready-contract call，直到 exact-idempotent success 或 authorized
 generation teardown；丢失成功返回同样按原请求重试。失败报告只更新 `MMInitializationPending` 的 latest stage/status/digest diagnostics，不把 generation 置
 Unhealthy，也不部分提交某个 object。MM 真正 D90 或 HiveBase 明确放弃本代时，terminal teardown

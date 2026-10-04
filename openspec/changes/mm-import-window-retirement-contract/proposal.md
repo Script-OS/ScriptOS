@@ -8,9 +8,9 @@ D113 的 D115 补充、`startup-and-exit.md`、`memory-service.md` 仍要求全�
 
 ## What Changes
 
-立项区分整窗不可分的 PTE close gate、Closing 中单页 exact recycle gate、Closed 后不可失败的 ownership/Ready gate。拟以既有 journal 的单向逐页进度表达恢复，不新增状态、receipt 数组或 owner；在规范对账完成前不改实现。
+区分整窗不可分的 PTE close gate、Closing 中单页 exact recycle gate、Closed 后不可失败的 ownership/Ready gate。以既有 journal 的单向逐页进度表达恢复，不新增状态、receipt 数组或 owner；本项只同步规范，不改实现。
 
-状态 PROPOSED；审计与证据见 [逐项报告](../poc-to-target-cutover/reviews/20261003-mm-handoff.md)。
+文档对账已完成；审计与证据见 [逐项报告](../poc-to-target-cutover/reviews/20261003-mm-handoff.md)和[本次记录](evidence.md)。
 
 ## Capabilities
 
@@ -18,6 +18,6 @@ D113 的 D115 补充、`startup-and-exit.md`、`memory-service.md` 仍要求全�
 
 ## Impact
 
-拟同步 D113 的 D115 补充及 startup/memory-service 中的 scrub/recycle 条款。保留 whole-window preflight、PTE clear/fence 在前、相同请求重试、每页两份 proof 共同消费、全部回收前 NotReady，以及最终 registry→materializer retirement→handoff/control→ledger Ready 顺序。
+同步 D113 的 D115 补充及 startup/memory-service 中的 scrub/recycle 条款。保留 whole-window preflight、PTE clear/fence 在前、相同请求重试、每页两份 proof 共同消费、全部回收前 NotReady，以及最终 registry→materializer retirement→handoff/control→ledger Ready 顺序。
 
 格式数值由 [另一项](../boot-memory-import-profile-contract/proposal.md)持有。内容前 cleanup 沿 [已有 P1](../boot-precontent-backing-cleanup/proposal.md)，不混入本项。C4 正常出口及 C5 设计/apply 门不变。
