@@ -8,7 +8,7 @@
 
 ## What Changes
 
-在旧格式仍保留时，统一准入版本、claim形状、几何/used范围及完整日志结束条件；拒绝截断/尾部残余，禁止用 clamp 掩盖损坏。mount 的确定性准入检查全部成功后才落claim。此项 **PROPOSED，未实施**。
+在旧格式仍保留时，统一准入版本、claim形状、几何/used范围及完整日志结束条件；拒绝截断/尾部残余，禁止用 clamp 掩盖损坏。mount 的确定性准入检查全部成功后才落claim。此项已在保留的 host `DiskBackend` 路径实施；该路径仍非生产后端。
 
 ## Capabilities
 

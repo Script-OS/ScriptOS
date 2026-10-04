@@ -172,9 +172,10 @@ pub struct DiskBackend<I: SectorIo> {
 }
 
 impl<I: SectorIo> DiskBackend<I> {
-    /// 读超块、领一个空闲半区、扫描已有对象建索引。
+    /// 读超块、验证空闲半区并扫描已有对象；完整准入成功后才写 claim。
     pub fn mount(io: I) -> Result<Self, BackendError> {
-        if io.sectors() < 4 {
+        let sectors = io.sectors();
+        if sectors < 4 {
             return Err(BackendError::new("lore disk too small"));
         }
         let mut super_sec = [0u8; 512];
@@ -189,13 +190,16 @@ impl<I: SectorIo> DiskBackend<I> {
                 .try_into()
                 .unwrap(),
         );
-        if magic != LORE_DISK_MAGIC || version != LORE_DISK_VERSION {
+        if magic != LORE_DISK_MAGIC {
+            // 保留旧 mount 的显式 autoformat 行为；已识别格式的版本错误拒绝。
             super_sec = [0u8; 512];
             super_sec[SUPER_OFF_MAGIC..SUPER_OFF_MAGIC + 4]
                 .copy_from_slice(&LORE_DISK_MAGIC.to_le_bytes());
             super_sec[SUPER_OFF_VERSION..SUPER_OFF_VERSION + 4]
                 .copy_from_slice(&LORE_DISK_VERSION.to_le_bytes());
             io.write(0, &super_sec)?;
+        } else if version != LORE_DISK_VERSION {
+            return Err(BackendError::new("lore disk version mismatch"));
         }
         let claim0 = u32::from_le_bytes(
             super_sec[SUPER_OFF_CLAIM0..SUPER_OFF_CLAIM0 + 4]
@@ -207,6 +211,9 @@ impl<I: SectorIo> DiskBackend<I> {
                 .try_into()
                 .unwrap(),
         );
+        if claim0 > 1 || claim1 > 1 {
+            return Err(BackendError::new("lore disk claim invalid"));
+        }
         let part: u8 = if claim0 == 0 {
             0
         } else if claim1 == 0 {
@@ -214,23 +221,15 @@ impl<I: SectorIo> DiskBackend<I> {
         } else {
             return Err(BackendError::new("lore disk both halves claimed"));
         };
-        let claim_off = if part == 0 {
-            SUPER_OFF_CLAIM0
-        } else {
-            SUPER_OFF_CLAIM1
-        };
-        super_sec[claim_off..claim_off + 4].copy_from_slice(&1u32.to_le_bytes());
-        io.write(0, &super_sec)?;
-
-        let data_sectors = io.sectors().saturating_sub(1);
-        let half = core::cmp::max(1, data_sectors / 2);
-        let start_lba = 1 + u64::from(part) * half;
-        let part_bytes = half * 512;
+        let (start_lba, part_bytes) = part_geometry(sectors, part)?;
         let used = u64::from_le_bytes(
             super_sec[used_off(part)..used_off(part) + 8]
                 .try_into()
                 .unwrap(),
         );
+        if used > part_bytes {
+            return Err(BackendError::new("lore disk used exceeds partition"));
+        }
         let objects = u64::from_le_bytes(
             super_sec[obj_off(part)..obj_off(part) + 8]
                 .try_into()
@@ -257,7 +256,7 @@ impl<I: SectorIo> DiskBackend<I> {
             part,
             start_lba,
             part_bytes,
-            used: core::cmp::min(used, part_bytes),
+            used,
             index: Vec::new(),
             objects,
             bytes,
@@ -266,6 +265,13 @@ impl<I: SectorIo> DiskBackend<I> {
             gets: Cell::new(0),
         };
         backend.rebuild_index()?;
+        let claim_off = if part == 0 {
+            SUPER_OFF_CLAIM0
+        } else {
+            SUPER_OFF_CLAIM1
+        };
+        super_sec[claim_off..claim_off + 4].copy_from_slice(&1u32.to_le_bytes());
+        backend.io.write(0, &super_sec)?;
         Ok(backend)
     }
 
@@ -274,7 +280,8 @@ impl<I: SectorIo> DiskBackend<I> {
         if part > 1 {
             return Err(BackendError::new("lore disk part must be 0 or 1"));
         }
-        if io.sectors() < 4 {
+        let sectors = io.sectors();
+        if sectors < 4 {
             return Err(BackendError::new("lore disk too small"));
         }
         let mut super_sec = [0u8; 512];
@@ -287,21 +294,42 @@ impl<I: SectorIo> DiskBackend<I> {
         if magic != LORE_DISK_MAGIC {
             return Err(BackendError::new("lore disk magic mismatch"));
         }
-        let data_sectors = io.sectors().saturating_sub(1);
-        let half = core::cmp::max(1, data_sectors / 2);
-        let start_lba = 1 + u64::from(part) * half;
-        let part_bytes = half * 512;
+        let version = u32::from_le_bytes(
+            super_sec[SUPER_OFF_VERSION..SUPER_OFF_VERSION + 4]
+                .try_into()
+                .unwrap(),
+        );
+        if version != LORE_DISK_VERSION {
+            return Err(BackendError::new("lore disk version mismatch"));
+        }
+        let claim0 = u32::from_le_bytes(
+            super_sec[SUPER_OFF_CLAIM0..SUPER_OFF_CLAIM0 + 4]
+                .try_into()
+                .unwrap(),
+        );
+        let claim1 = u32::from_le_bytes(
+            super_sec[SUPER_OFF_CLAIM1..SUPER_OFF_CLAIM1 + 4]
+                .try_into()
+                .unwrap(),
+        );
+        if claim0 > 1 || claim1 > 1 || (part == 0 && claim0 != 1) || (part == 1 && claim1 != 1) {
+            return Err(BackendError::new("lore disk claim invalid"));
+        }
+        let (start_lba, part_bytes) = part_geometry(sectors, part)?;
         let used = u64::from_le_bytes(
             super_sec[used_off(part)..used_off(part) + 8]
                 .try_into()
                 .unwrap(),
         );
+        if used > part_bytes {
+            return Err(BackendError::new("lore disk used exceeds partition"));
+        }
         let mut backend = DiskBackend {
             io,
             part,
             start_lba,
             part_bytes,
-            used: core::cmp::min(used, part_bytes),
+            used,
             index: Vec::new(),
             objects: u64::from_le_bytes(
                 super_sec[obj_off(part)..obj_off(part) + 8]
@@ -336,11 +364,15 @@ impl<I: SectorIo> DiskBackend<I> {
     fn rebuild_index(&mut self) -> Result<(), BackendError> {
         self.index.clear();
         let mut pos = 0u64;
-        while pos + DISK_OBJ_HDR as u64 <= self.used {
+        while pos < self.used {
+            if self.used - pos < DISK_OBJ_HDR as u64 {
+                return Err(BackendError::new("lore disk object log truncated"));
+            }
             let mut hdr = [0u8; DISK_OBJ_HDR];
             self.read_bytes(pos, &mut hdr)?;
             let len = u32::from_le_bytes(hdr[0..4].try_into().unwrap()) as u64;
-            if pos + DISK_OBJ_HDR as u64 + len > self.used {
+            let remaining = self.used - pos - DISK_OBJ_HDR as u64;
+            if len > remaining {
                 return Err(BackendError::new("lore disk object log truncated"));
             }
             let mut addr = [0u8; 32];
@@ -351,6 +383,9 @@ impl<I: SectorIo> DiskBackend<I> {
                 len: len as u32,
             });
             pos += DISK_OBJ_HDR as u64 + len;
+        }
+        if pos != self.used {
+            return Err(BackendError::new("lore disk object log truncated"));
         }
         Ok(())
     }
@@ -404,6 +439,31 @@ impl<I: SectorIo> DiskBackend<I> {
             .copy_from_slice(&self.put_deduplicated.to_le_bytes());
         self.io.write(0, &super_sec)
     }
+}
+
+fn part_geometry(sectors: u64, part: u8) -> Result<(u64, u64), BackendError> {
+    let data_sectors = sectors
+        .checked_sub(1)
+        .ok_or(BackendError::new("lore disk too small"))?;
+    let half = core::cmp::max(1, data_sectors / 2);
+    let start_lba = 1u64
+        .checked_add(
+            u64::from(part)
+                .checked_mul(half)
+                .ok_or(BackendError::new("lore disk geometry overflow"))?,
+        )
+        .ok_or(BackendError::new("lore disk geometry overflow"))?;
+    let part_bytes = half
+        .checked_mul(512)
+        .ok_or(BackendError::new("lore disk geometry overflow"))?;
+    if start_lba
+        .checked_add(half)
+        .filter(|end| *end <= sectors)
+        .is_none()
+    {
+        return Err(BackendError::new("lore disk geometry invalid"));
+    }
+    Ok((start_lba, part_bytes))
 }
 
 fn used_off(part: u8) -> usize {
