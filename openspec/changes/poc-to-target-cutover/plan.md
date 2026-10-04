@@ -61,6 +61,8 @@
 
 ## 2. 任务状态和证据等级
 
+**当前独立复审（2026-10-04，retained boot放置）**：[18项报告](reviews/20261004-legacy-boot-placement.md)按既有HPA项目5项tasks复核当前release kernel与准入/allocator边界。RW LOAD至0x855e5030，覆盖MM/IP；仅改flat loader不能消除BSS冲突。161输入/150 source-Cargo、95个构建前冻结的本地编译依赖保全；解析adapter的初次失败及修正均记录。该项目仍5项未实施，无新项目/源码修复、全部服务构建或QEMU；普通登录/shell/app-deps仍沿原consumer验收。
+
 **当前独立复审（2026-10-04，RawStore执行器）**：[20项报告](reviews/20261004-raw-store-executor.md)补5.2/5.8/STORE-1/DEV-1提交序列与恢复分类；五个原函数体配真实ReceiptOnly plan执行7项host观察、25场景，两次共14次执行仅7个测试名。57个local编译依赖已冻结，最终94输入/79 source-Cargo及lock保护；确认Unavailable合同歧义，独立文档立项未实施。真实post-I/O Reply可达性、硬件/QEMU与普通登录/app-deps仍未验收，不改原tasks。
 
 **当前独立审计（2026-10-04，物理账本）**：[18项报告](reviews/20261004-frame-ledger.md)补审MM-1/BOOT-1/DEV-1的原FrameLedger分配、失败原子性、typed lease、隔离和归还边界，未确认新缺陷。76份最终输入（66 source/Cargo）保护下20原tests+4宿主观察通过；初测后依据dep-info补收独立tests文件并复跑，48次执行仅24个不同测试名。wrapper/boot owner静态核，无新hardware/C5普通app/deps证据，不勾原任务。

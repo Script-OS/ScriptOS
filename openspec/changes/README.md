@@ -18,13 +18,16 @@ OpenSpec 工作流：`proposal.md`（why/what）→ `design.md`（how）→ `tas
 | [`filesystem-instance-state-ownership/`](filesystem-instance-state-ownership/proposal.md) | fs实例状态的Rust线程/借用owner | 已实施（5942baea）；23项host/RV64收据见原change，guest未运行；私有消息借用另立项。 |
 | [`legacy-assembler-request-borrow-lifetime/`](legacy-assembler-request-borrow-lifetime/proposal.md) | 保留assembler launch的同槽消息借用 | 已实施（1d1c7887），4项已勾；owned Message及RV64 ELF构建收据已归档，guest受独立boot HPA重叠阻塞，不代签formal launch/app-deps。 |
 | [`legacy-vfs-request-borrow-lifetime/`](legacy-vfs-request-borrow-lifetime/proposal.md) | 保留VFS请求与嵌套shutdown的消息借用 | 已实施（02a313f7），4项已勾；owned Message及RV64 ELF构建收据已归档，真实shutdown/late FS guest受独立boot HPA重叠阻塞。 |
+| [`legacy-boot-image-hpa-overlap/`](legacy-boot-image-hpa-overlap/proposal.md) | retained kernel真实内存范围与固定服务放置 | PROPOSED；5项未实施。当前独立release ELF再次确认MM/IP冲突，完整放置方案及A/B guest待验收。 |
+| [`legacy-assembler-transitive-withdrawal/`](legacy-assembler-transitive-withdrawal/proposal.md) | 旧装配图撤出提供者时的反向依赖闭包 | 已实施（646e44e3），4项已勾；收据记录5项宿主回归及RV64 ELF，实际guest仍受boot overlap阻塞。 |
+| [`legacy-assembler-replacement-effect-teardown/`](legacy-assembler-replacement-effect-teardown/proposal.md) | 旧装配条目替换与L-Raise的效应撤销 | 已实施（de54b9ae），4项已勾；收据记录10项宿主回归及RV64 ELF，替换下游失效与重名键owner债务另拆。 |
 | [`legacy-argv-rust-memory-boundary/`](legacy-argv-rust-memory-boundary/proposal.md) | 保留argv适配器的Rust访存前提 | PROPOSED；safe裸地址/静态引用边界确认，4项修复任务未实施。 |
 | [`legacy-argv-write-bounds/`](legacy-argv-write-bounds/proposal.md) | 保留PM argv终止符与容量一致性 | PROPOSED；满长未终止源在safe seam写出1025字节，3项修复任务未实施。 |
 | [`legacy-shell-command-completion/`](legacy-shell-command-completion/proposal.md) | 保留shell的完整命令补全 | PROPOSED；九个名字漏列及32项候选容量确认，3项修复任务未实施。 |
 | [`raw-store-cli-input-validation/`](raw-store-cli-input-validation/proposal.md) | RawStore formatter CLI 的十六进制输入完整拒绝 | PROPOSED；原CLI三类UTF-8边界panic已保全，byte parser与必要回归未实施。 |
 | [`native-trap-rust-safety-boundary/`](native-trap-rust-safety-boundary/proposal.md) | 原始Native trap执行的Rust访存安全契约 | PROPOSED；26项审计、54项原host tests及仅编译观察已保全，unsafe边界与调用点修正未实施。 |
 | [`kernel-stack-fact-reconciliation/`](kernel-stack-fact-reconciliation/proposal.md) | 当前 C4 kernel 栈预算与 Native recipe 数字副本同步 | PROPOSED；已有裁决/source/ELF 已核对，不调整预算或实现。 |
-| [`scheduler-readiness-preemption-contract/`](scheduler-readiness-preemption-contract/proposal.md) | 正式调度选择与既有事件就绪抢占规则同步 | PROPOSED；原18项审计/28项checks保全，Device审计追加IRQ active external同因段落；正文与实现未改。 |
+| [`scheduler-readiness-preemption-contract/`](scheduler-readiness-preemption-contract/proposal.md) | 正式调度选择与既有事件就绪抢占规则同步 | 已实施（2cd2c8ce），5项已勾；限定正文同步、保全历史host证据，未重跑Rust/guest。 |
 | [`entropy-random-quality-rejection-contract/`](entropy-random-quality-rejection-contract/proposal.md) | 生产Random合法quality/profile不匹配的拒绝分类 | PROPOSED；codec合法Test quality应由provider返回NotAuthorized，现返回InvalidRequest；主线未改，无普通用户可达证明。 |
 | [`random-secret-reclaim-evidence-reconciliation/`](random-secret-reclaim-evidence-reconciliation/proposal.md) | Random规范当前D90 secret回收证据同步 | PROPOSED；仅一段过期raw receipt/未逐页scrub陈述，保留generic typed owner与证据范围。 |
 | [`dma-binding-key-generation-integrity/`](dma-binding-key-generation-integrity/proposal.md) | Device generation内DMA binding key递增与全等重试 | 已实施（d030dd4e），4项已勾；收据记录第二pin同/低key零HS transport effect、1005 host及RV64 C4 ELF通过，未验签名/QEMU/普通用户DMA。 |
@@ -35,7 +38,7 @@ OpenSpec 工作流：`proposal.md`（why/what）→ `design.md`（how）→ `tas
 | [`raw-store-receipt-admission-order-contract-reconciliation/`](raw-store-receipt-admission-order-contract-reconciliation/proposal.md) | RawStore Receipt准入自身metadata Read与业务效果顺序 | PROPOSED；限定准入I/O措辞，保持业务/Caller payload/COW/Write前置门，未实施。 |
 | [`block-unavailable-effect-contract-reconciliation/`](block-unavailable-effect-contract-reconciliation/proposal.md) | Block Unavailable与RawStore首Write恢复的效果语义 | PROPOSED；P2文档合同歧义，3项未实施；实际post-I/O有效Reply可达性仍待证，不改Rust/编码。 |
 | [`wait-terminal-snapshot-integrity/`](wait-terminal-snapshot-integrity/proposal.md) | 普通发布进入 Terminal 保留序号、ordinary ACK 清终态 level | PROPOSED；两处隔离 host 复现已保全，主线修正未实施。 |
-| [`wait-contract-evidence-reconciliation/`](wait-contract-evidence-reconciliation/proposal.md) | WAIT-1 当前证据与恢复时返回 snapshot 契约同步 | PROPOSED；限定文档修正范围，不新增 runtime 语义或 C5 apply。 |
+| [`wait-contract-evidence-reconciliation/`](wait-contract-evidence-reconciliation/proposal.md) | WAIT-1 当前证据与恢复时返回 snapshot 契约同步 | 已实施（8c1a8a6b），5项已勾；限定文档同步收据，无Rust或guest复验。 |
 | [`legacy-lore-fs-root-provenance/`](legacy-lore-fs-root-provenance/proposal.md) | lorefs恢复根的成功发布身份 | 已实施（d18dda62）；exact root为内存分支元数据，c27补恢复；非正式durable VFS。 |
 | [`legacy-lore-rollback-publication/`](legacy-lore-rollback-publication/proposal.md) | lorefs回滚先验证根再切换 | 已实施（c27b12a5）；独立host恢复复验通过；guest IPC/unknown边界见最新报告。 |
 | [`legacy-lore-tree-namespace-validation/`](legacy-lore-tree-namespace-validation/proposal.md) | lorefs恢复树路径与父目录闭包 | PROPOSED；retained库P2立项，未修改实现，不代签正式RawStore/VFS。 |
@@ -152,11 +155,13 @@ C4 审计修复子 change 已完成，保留现路径及证据引用；当前[�
 
 **独立审计（2026-10-04，旧guest生命周期）**：[18项报告](poc-to-target-cutover/reviews/20261004-legacy-guest-lifecycle.md)确认普通identity创建仅复制镜像而保留旧backing尾内容的P2，立[完整初始化项目](legacy-guest-create-backing-initialization/proposal.md)，5项未实施；[容量/销毁说明对账](legacy-guest-lifecycle-contract-reconciliation/proposal.md)另有3项。8项宿主观察与3条strict完成，未执行guest/正式scrub/QEMU；动态slot原修复已实施，散帧和workspace restart沿原项目。
 
-**独立审计（2026-10-04，旧装配器增量）**：[20项报告](poc-to-target-cutover/reviews/20261004-legacy-assembler-reconciliation.md)确认[替换时旧注册效应遗留](legacy-assembler-replacement-effect-teardown/proposal.md)及[传递依赖者未撤出](legacy-assembler-transitive-withdrawal/proposal.md)两项限定P2，各4项未实施。6项精确原函数摘录宿主观察、3strict完成；未执行固定F1/NORMAL/formal启动/QEMU。C5普通app/deps仍沿原实施项目，C7可由删除实证关闭旧路径债务。
+**独立审计（2026-10-04，旧装配器增量）**：[20项报告](poc-to-target-cutover/reviews/20261004-legacy-assembler-reconciliation.md)确认的[替换效应遗留](legacy-assembler-replacement-effect-teardown/proposal.md)及[传递撤出](legacy-assembler-transitive-withdrawal/proposal.md)已分别由de54b9ae/646e44e3实施，各4项已勾；新收据记录10项/5项宿主回归与RV64 ELF。原6项宿主观察及3strict仍为历史审计证据，guest受boot overlap阻塞；替换下游失效和重名键owner债务另拆，普通app/deps沿原C5。
 
 **独立审计（2026-10-04，物理账本）**：[18项报告](poc-to-target-cutover/reviews/20261004-frame-ledger.md)补审HiveBase FrameLedger与typed lease边界；未确认新缺陷、不新增修复立项。最终完整依赖保护下20项原tests与4项宿主观察通过；owner/runtime只静态核对，无新RV64/QEMU/登录/shell/app/deps证据。
 
 **独立复审（2026-10-04，RawStore执行器）**：[20项报告](poc-to-target-cutover/reviews/20261004-raw-store-executor.md)补五个原函数体的host执行，真实ReceiptOnly plan配脚本Block callbacks，7项观察/25场景通过；确认Unavailable效果合同歧义，单独文档立项、3项未实施。B20真实有效Reply可达性仍待证，无RV64/QEMU/硬件或登录/app-deps验收；六项已提交修复导航按实施收据同步。
+
+**独立复审（2026-10-04，retained boot放置）**：[18项报告](poc-to-target-cutover/reviews/20261004-legacy-boot-placement.md)补当前legacy kernel真实ELF：运行时跨度约5.9MiB，平铺约700KiB，仍覆盖MM/IP槽；静态准入下界、B偏移及全部既有容量下18槽条件下界一并核对。沿既有HPA项目，5项未实施；无完整服务构建/QEMU或登录/app-deps验收。四项既有修复导航只按实施收据同步。
 
 ## 为什么 plan.md 是一个 umbrella change 而不是按 P0–P8 拆成九个
 
