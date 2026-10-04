@@ -1,0 +1,54 @@
+{
+  "utc": "2026-10-04T08:33:37.538237+00:00",
+  "baseline_head": "17cffd6a1f7842ed2e8092ea9ae0bf83616ede15",
+  "owned_documents": {
+    "openspec/changes/poc-to-target-cutover/reviews/20261004-m1-persistence-cutover.md": {
+      "bytes": 13215,
+      "sha256": "2ec828a27c3f36c00db78934d690e8a2adab946fe6fdb1db3daadb0e809fa484"
+    },
+    "openspec/changes/legacy-normal-harness-process-ownership/.openspec.yaml": {
+      "bytes": 57,
+      "sha256": "b0f6955b21b7719691781ee3dab70b33c499fa77bfc34cda9d950c56bd45a64d"
+    },
+    "openspec/changes/legacy-normal-harness-process-ownership/proposal.md": {
+      "bytes": 1752,
+      "sha256": "9cb72f5d14f35e1b78ede5a32105375e5aba37ffaa3d63002264640eb64272a8"
+    },
+    "openspec/changes/legacy-normal-harness-process-ownership/design.md": {
+      "bytes": 1956,
+      "sha256": "d40d4a7506430435513cdaefa9dd26f4dd67472bd3dc7878021fef8594880e1c"
+    },
+    "openspec/changes/legacy-normal-harness-process-ownership/tasks.md": {
+      "bytes": 912,
+      "sha256": "76ad11ec292a3f0f4ab492b0e96a3c55c8043d7bcb8122a15e6eb6dc0d9c4bd0"
+    }
+  },
+  "navigation": {
+    "openspec/changes/README.md": {
+      "working_before_sha256": "b534a569ad0099d446d2b221d70119dc0edba563dc12e355efb09f22f87051aa",
+      "working_after_sha256": "5597678ce0c12d821751cd426c95dc3290dd7ac60b6d6e4a7509657a92ab313f",
+      "insertions": [
+        {
+          "anchor": "## 为什么 plan.md 是一个 umbrella change 而不是按 P0–P8 拆成九个\n",
+          "after": false,
+          "text": "**独立审计（2026-10-04，M1持久化/关机/切换）**：[H/I/J/K逐项报告](poc-to-target-cutover/reviews/20261004-m1-persistence-cutover.md)核对剩余13片，与主链33片合计46片。确认旧NORMAL驱动全局按名终止进程的P2，先立[进程归属项目](legacy-normal-harness-process-ownership/proposal.md)，5项未实施。6条strict与2项宿主mock观察通过；未编译/跑QEMU，设计勾选不代签fork、受控关机、D121或生产cutover。\n\n"
+        }
+      ],
+      "foreign_working_bytes_preserved": true
+    },
+    "openspec/changes/poc-to-target-cutover/plan.md": {
+      "working_before_sha256": "99b4e27047a86cfc9769a68c03499c711e6ebf34f1fbd57d32d53eacf7270188",
+      "working_after_sha256": "676a10dae4b064c0946c155bdbbb3c9ae1e555b708b5a83ad3a738fbfde04655",
+      "insertions": [
+        {
+          "anchor": "## 2. 任务状态和证据等级\n\n",
+          "after": true,
+          "text": "**当前独立审计（2026-10-04，H/I/J/K）**：[剩余13片报告](reviews/20261004-m1-persistence-cutover.md)接续A–G的33片，现按task/spec核完M1交接46片；原runtime仍待实施，fork/tuple journal/受控关机/资源矩阵/C6–C7由原change承接。新增[旧NORMAL驱动进程归属P2](../legacy-normal-harness-process-ownership/proposal.md)，5项未实施、原脚本未改。162输入无漂移，6条strict与2项无真实signal的宿主mock观察符合预期，0编译/原Rust测试/QEMU；当前profile P1沿原项目，整体OS审计继续。\n\n"
+        }
+      ],
+      "foreign_working_bytes_preserved": true
+    }
+  },
+  "implementation_files_modified": false,
+  "original_tasks_specs_architecture_modified": false
+}

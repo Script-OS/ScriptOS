@@ -143,6 +143,8 @@ C4 审计修复子 change 已完成，保留现路径及证据引用；当前[�
 
 **当前启动链复验（2026-10-04）**：[逐项报告](poc-to-target-cutover/reviews/20261004-current-boot-revalidation.md)确认当前官方门在十一根profile精确比较处RC1；双次候选相同，五角色17个digest字段与checked source不一致。已立[整代工件同步项目](formal-profile-artifact-reconciliation/proposal.md)，PROPOSED未实施。3525次host测试执行通过（跨配置，7ignored）；未生成签名raw/运行QEMU，历史C4成功不代签当前工件或C5激活。
 
+**独立审计（2026-10-04，M1持久化/关机/切换）**：[H/I/J/K逐项报告](poc-to-target-cutover/reviews/20261004-m1-persistence-cutover.md)核对剩余13片，与主链33片合计46片。确认旧NORMAL驱动全局按名终止进程的P2，先立[进程归属项目](legacy-normal-harness-process-ownership/proposal.md)，5项未实施。6条strict与2项宿主mock观察通过；未编译/跑QEMU，设计勾选不代签fork、受控关机、D121或生产cutover。
+
 ## 为什么 plan.md 是一个 umbrella change 而不是按 P0–P8 拆成九个
 
 - 「一次 runtime cutover」（D112）：C1–C6 的 M1 替代切片共享 C7 原子切换，阶段是构建/证据里程碑，**不是可独立部署的 runtime 版本**。P0–P8 还保存 M1 后任务，不能把全部长期功能误设为 C7 前置。

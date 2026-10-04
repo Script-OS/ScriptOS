@@ -61,6 +61,8 @@
 
 ## 2. 任务状态和证据等级
 
+**当前独立审计（2026-10-04，H/I/J/K）**：[剩余13片报告](reviews/20261004-m1-persistence-cutover.md)接续A–G的33片，现按task/spec核完M1交接46片；原runtime仍待实施，fork/tuple journal/受控关机/资源矩阵/C6–C7由原change承接。新增[旧NORMAL驱动进程归属P2](../legacy-normal-harness-process-ownership/proposal.md)，5项未实施、原脚本未改。162输入无漂移，6条strict与2项无真实signal的宿主mock观察符合预期，0编译/原Rust测试/QEMU；当前profile P1沿原项目，整体OS审计继续。
+
 **当前启动链复验（2026-10-04）**：当前官方formal门在十一根构建后的checked profile比较处RC1；两份原生成器候选字节相同，五角色17个digest字段变化，见[12项报告](reviews/20261004-current-boot-revalidation.md)。已立[整代工件同步项目](../formal-profile-artifact-reconciliation/proposal.md)，5项task未实施；产品profile未改。631输入无漂移，3525次配置化host测试执行通过/7ignored，原15项verdict通过；29工件/496depfiles/308本地路径归档，专属1793003996-byte Cargo缓存已清。未生成签名raw或运行QEMU；旧C4出口仍属旧链，当前工件freshness与登录/shell/app/deps继续按各自门验收。
 
 **当前独立审计（2026-10-04，assembler preparation）**：按task5.5/ASM-1核15项，见[报告](reviews/20261004-assembler-prepare.md)。39项原host tests（prepare6/preparation10/raw20/durable3）、2条strict通过；317输入/10 path crates，53depfiles/164本地路径保全，专属123,603,089-byte Cargo缓存已清。durable原17 Write/Flush事件形成36快照观察，不计为guest或额外tests。当前文档否认已保全原C4出口的一段追加[既有phase项目](../phase-current-evidence-reconciliation/proposal.md)；仅提案扩展，原task/正文/产品不改，普通用户激活仍未由preparation代签。
