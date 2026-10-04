@@ -140,15 +140,17 @@ formal artifact 不复用上述 legacy `Process` 结构。它的 Process 只有
 `Vacant/Reserved/Live/Retired`、generation、Sv39 `satp`、唯一 HandleTable、initial Thread 和
 live-thread count；Thread 只有 generation、Process owner、Native execution class、
 `regs[32]+sepc` frame 与 `Vacant/Reserved/Ready/Running/Waiting/Frozen/Exited/Retired`。没有 PID、
-message queue、watcher、legacy ABI class、WaitResult/FaultWait 占位字段或场景名。每 Thread 使用独立
-256KiB kernel stack；该数值只属于 formal M1 production 实现，legacy 迁移路径的 16KiB 不构成第二种
-ABI。这里的 256KiB 也不是 D126 的 64KiB kernel bootstrap input stack：前者由 formal
+message queue、watcher、legacy ABI class、WaitResult/FaultWait 占位字段或场景名。当前 C4 formal
+profile 为每个 Thread 和 kernel idle domain 分配独立 512KiB kernel stack，runtime IPC live-token 上限为
+496KiB，另留 16KiB non-IPC reserve；未启用 `c4-memory-import` 的 C3 profile 仍为 256/240/16KiB。
+legacy 迁移路径的 16KiB 不构成第二种 ABI。这里的 kernel runtime stack 也不是 D126 的 64KiB kernel bootstrap input stack：前者由 formal
 publication owner 为每个 Thread 和 kernel idle domain 分配，承担每次 trap/调度调用链；后者只由
 HiveBase 在进入 kernel ELF 时提供一次，不能替代任何 runtime stack 证明。最终 ELF 必须同时保留两组
 独立 anchor，并用 release `.stack_sizes` 与 exact call target 检查 runtime 路径，不能因为 64KiB
 bootstrap mapping 存在就替代 Thread/idle stack 的容量证明。
 
-2026-09-08按用户裁决把runtime stack从32KiB提高到256KiB。容量是M1资源预算，不是ABI，
+2026-09-08 按用户裁决把 runtime stack 从 32KiB 提高到 256KiB；这是当时的预算 checkpoint。当前 C4
+正式 ELF anchors 与源码 profile 为 512KiB stack、496KiB IPC live-token、16KiB reserve。容量是 M1 资源预算，不是 ABI，
 不再为维持旧24KiB门而反复拆单帧或增加scratch；优先保留直接、可复核的调用链。扩大容量仍须
 核对最终ELF完整深度、kernel image/backing和签名bundle，不放宽未知调用边、递归或终止原子性。
 已有scratch保留其当前事务语义，后续仅在独立简化切片中删除确实多余的搬运。
@@ -158,7 +160,8 @@ prepared token 放进同一个 Rust frame。入口只取得唯一 storage、核�
 cause、解码 ABI words，然后立即进入 `#[inline(never)] -> !` 的 route/operation handler；handler 之间
 不共享大型 result union，也不按值传递 TrapFrame 或 move-only aggregate。每个 handler 及其实际可达
 callee chain 都要在 release ELF 中有独立栈证据。单个函数的 `.stack_sizes` 只能证明该 frame，不能被
-写成整条调用深度已经安全；任何共同 dispatcher 自身超过 256KiB 都是所有 formal trap 的 P0 阻塞。
+写成整条调用深度已经安全；任何共同 dispatcher 自身超过当前 C4 的 512KiB stack ceiling 都是所有 formal trap 的 P0 阻塞；
+C3 profile 的对应 ceiling 为 256KiB。
 
 这里的“实际可达”不能再按“反汇编中恰好带符号的 `jal`”解释。release artifact 门必须同时读取
 `.stack_sizes`、完整直接调用边、递归边与所有无符号直接/间接跳转。可达的无符号 `jal`、`c.j`、
@@ -168,11 +171,12 @@ exact callsite 与唯一 callee 的间接调用才能登记为 `ICALL`。本地 
 继续保持红灯。直接自递归默认拒绝；只有递归深度由独立、受认证的输入上限推出时，才能登记
 `RECURSION_BOUND`，并把 `frame_size * max_active_frames` 纳入深度。多函数递归环没有这种快捷许可。
 
-240KiB 是 256KiB Thread/idle stack 的 runtime token/call-depth ceiling，另外保留16KiB给
+当前 C4 的 496KiB 是 512KiB Thread/idle stack 的 runtime token/call-depth ceiling，另外保留 16KiB 给
 trap/uaccess与未计入handler根的入口开销。64KiB 则只约束从
 `formal_bootstrap_root_active` 开始的完整 bootstrap 栈域。两个门必须分别从真实 root 计算，不能用单函数
 frame、fan-out classifier 或手工相加代签。任何已知超限、递归或 `UNKNOWN` root 都要让默认验证命令在
 签名/QEMU等外部门以前非零退出；“其它已纳入 root 的路径通过”不能被写成 formal stack gate 全绿。
+C3 profile 对应的 runtime token/call-depth ceiling 为 240KiB，stack ceiling 为 256KiB。
 
 Process/Thread reservations 和 current `{Thread, frame, satp, kernel-stack-top}`
 投影与表共处一块不移动的 formal publication storage。formal bootstrap 已在该 storage/runtime

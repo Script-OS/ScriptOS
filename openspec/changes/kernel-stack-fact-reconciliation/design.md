@@ -14,4 +14,4 @@
 
 只同步现在时；不全局替换旧 256/240 数字。复用原 C4 门并只读查看 ELF anchors，无需重建、重签或重复 QEMU。当前 ordinary MM/launch 未完成，正确预算文字不授予执行权限。
 
-调度正文当前 formal Thread/idle 与 dispatcher ceiling 的无条件数字也按同一规则核对；不能把该正文中的 legacy 16KiB 或带日期的 2026-09-08 checkpoint 改成 C4 budget。本轮 C4 features 下的 host publication 测试不代签 guest 完整 call-depth。
+调度正文当前 formal Thread/idle 与 dispatcher ceiling 的无条件数字也按同一规则核对；不能把该正文中的 legacy 16KiB 或带日期的 2026-09-08 checkpoint 改成 C4 budget。同步后 dispatcher 上限按对应profile表示：C4为512KiB，C3为256KiB；完整 runtime call-depth 仍以各自正式 ELF 门为证。本轮不运行 host publication 测试，也不以其代签 guest 完整 call-depth。

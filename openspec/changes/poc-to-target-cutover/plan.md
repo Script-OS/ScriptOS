@@ -233,7 +233,7 @@ ordinary共享只读D130借用在首个真实consumer前闭合；若只需原有
 空库无用户；C5真实admission后才完成用户Assembly/Action与启动，不能使用占位UserId。
 C4 Audit沿D131保持有界收集及终止预留，C5持久checkpoint/self-accounting仍是首次用户激活硬门。
 C3历史证据冻结，新generation按原签名/formal/raw门完整对账，不保留运行期兼容模式。
-Thread/idle 256KiB、runtime 240KiB+entry 16KiB、bootstrap 64KiB、HS 128KiB保持；容量按实际需求增加。
+C3 曾采用 Thread/idle 256KiB、runtime live-token 240KiB、非 IPC 预留 16KiB；当前 C4 Thread/idle 实际分配 512KiB、runtime live-token 上限 496KiB、非 IPC 预留 16KiB。D126 bootstrap 64KiB 与 HS 128KiB 独立保持；后续容量调整须重新走预算与正式门。
 
 > 以下带日期的 §279 以后条目与 §2.1 历史条目均为历史 checkpoint，保留其当时输入和结论；不作为本次当前状态、下一步或 C4 出口的权威。
 

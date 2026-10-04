@@ -19,8 +19,9 @@ NativeElfDeclarations单独核对；本recipe本身不证明这些声明存在�
 - PT_LOAD按虚拟地址排序，首段所在页为0；非空，filesz不大于memsz，文件范围完整。
   对齐至少4096且为2的幂，vaddr和offset模alignment相等。只接受R、RX、RW；
   按4096向外取整后不允许任何LOAD页重叠，地址加法全部检查溢出。
-- 正好一个非执行GNU_STACK，flags=RW，filesz=memsz=0。栈容量由运行时策略决定，
-  此字段不改变既有Thread/idle256KiB、runtime240KiB+16KiB entry配置。
+- 正好一个非执行GNU_STACK，flags=RW，filesz=memsz=0。此字段只约束ELF声明形状，
+  不分配kernel stack，也不决定Native VU栈容量；Thread/idle stack与runtime budget
+  由对应代际的[kernel runtime policy](../../architecture/kernel/process-thread-and-scheduling.md)决定。
 - 正好一个非空GNU_RELRO，flags=R，起点等于某个RW LOAD起点；其memsz范围完整
   落在该LOAD中，结束页对齐。文件offset与该LOAD一致，filesz不超过该LOAD文件部分。
   最终该区间向下取整的所有页为R，其余LOAD页保留原权限；段外没有映射请求。
