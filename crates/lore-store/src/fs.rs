@@ -169,6 +169,8 @@ impl From<Error> for FsError {
 /// - host：`FsStore for Repo<B>`（真实 E2a 语义 + 去重统计证据）；
 /// - 系统：service-vfs 的 IPC 实现（store 命令 + 共享块数据面）。
 pub trait FsStore {
+    /// Current repository branch. Failure leaves the filesystem view untouched.
+    fn current_branch(&self) -> Result<String, Error>;
     /// 提交 `content` 到**当前分支**，返回新修订地址（父链由实现方维护）。
     fn commit_content(&mut self, content: &[u8]) -> Result<Hash, Error>;
     /// Commit canonical tree bytes and publish that revision as the current branch FS root.
@@ -184,6 +186,10 @@ pub trait FsStore {
 }
 
 impl<B: StoreBackend> FsStore for Repo<B> {
+    fn current_branch(&self) -> Result<String, Error> {
+        Ok(Repo::current_branch(self).to_string())
+    }
+
     fn commit_content(&mut self, content: &[u8]) -> Result<Hash, Error> {
         Ok(self.commit(content)?.commit.address())
     }
@@ -377,8 +383,10 @@ impl<S: FsStore> FsBackend<S> {
 
     /// Restore the exact published root; no root means an empty tree.
     pub fn bootstrap(&mut self) -> Result<(), FsError> {
-        let tip = self.store.branch_root(&self.current)?;
+        let current = self.store.current_branch()?;
+        let tip = self.store.branch_root(&current)?;
         let tree = self.load_root(tip)?;
+        self.current = current;
         self.tree = tree;
         self.tip = tip;
         Ok(())

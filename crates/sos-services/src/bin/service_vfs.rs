@@ -86,7 +86,7 @@ use sos_services::quiet;
 use sos_services::reg_protocol::CMD_REGISTER;
 use sos_services::store_protocol::{
     BRANCH_CREATE, BRANCH_SWITCH, CMD_BRANCH, CMD_BRANCH_TIP, CMD_CHECKOUT, CMD_COMMIT,
-    CMD_COMMIT_FS_ROOT, CMD_FS_ROOT, ERR_SUCCESS as STORE_ERR_SUCCESS,
+    CMD_COMMIT_FS_ROOT, CMD_CURRENT_BRANCH, CMD_FS_ROOT, ERR_SUCCESS as STORE_ERR_SUCCESS,
 };
 use sos_services::syscall;
 use sos_services::vfs_protocol::{
@@ -211,6 +211,33 @@ impl StoreIpc {
 }
 
 impl FsStore for StoreIpc {
+    fn current_branch(&self) -> Result<String, lore_store::Error> {
+        let msg = send_msg_mut();
+        *msg = Message::new();
+        msg.payload[0] = CMD_CURRENT_BRANCH;
+        let err = syscall::ipc_send(ST_PID, msg);
+        if err != Error::Success {
+            return Err(ipc_err("current branch send", err));
+        }
+        let response = wait_store_reply(CMD_CURRENT_BRANCH);
+        let code = payload_u32(&response, 4);
+        if code != STORE_ERR_SUCCESS {
+            return Err(store_reply_err("current branch", code));
+        }
+        let len = response.payload[8] as usize;
+        if len == 0 || len > 23 {
+            return Err(lore_store::Error::Backend(lore_store::BackendError::new(
+                "vfs: invalid current branch reply length",
+            )));
+        }
+        let name = core::str::from_utf8(&response.payload[9..9 + len]).map_err(|_| {
+            lore_store::Error::Backend(lore_store::BackendError::new(
+                "vfs: invalid current branch UTF-8",
+            ))
+        })?;
+        Ok(String::from(name))
+    }
+
     fn commit_content(&mut self, content: &[u8]) -> Result<Hash, lore_store::Error> {
         self.commit_using(content, CMD_COMMIT)
     }

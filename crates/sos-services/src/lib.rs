@@ -363,6 +363,9 @@ pub mod store_protocol {
     /// Retained lorefs: request [4..12]=client HPA, [12..16]=branch tag;
     /// write exact 32-byte FS root at shared block offset 0, then reply with status.
     pub const CMD_FS_ROOT: u8 = 10;
+    /// Retained lorefs: reply [8]=current branch name length, [9..]=UTF-8 bytes.
+    /// Names exceeding the reply's 23-byte space are rejected by the store owner.
+    pub const CMD_CURRENT_BRANCH: u8 = 11;
     /// 分支动作：1=create、2=switch。
     pub const BRANCH_CREATE: u32 = 1;
     pub const BRANCH_SWITCH: u32 = 2;

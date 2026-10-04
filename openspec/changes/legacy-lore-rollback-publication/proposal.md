@@ -8,7 +8,7 @@
 
 ## What Changes
 
-用既有访问面先读取并完整校验目标根候选，全部可失败读取/解析成功后才切换 store，随后一次发布 current/tree/tip。读取/解析失败不得改变当前分支及可写视图。此项 **PROPOSED，未实施**。
+用既有访问面先读取并完整校验目标根候选，全部可失败读取/解析成功后才切换 store，随后一次发布 current/tree/tip。读取/解析失败不得改变当前分支及可写视图。host `FsBackend`/`Repo` 与 retained `StoreIpc` 的 current-branch 查询均已接线；验证层级及 IPC 未知结果边界见 [evidence](evidence.md)。
 
 ## Capabilities
 

@@ -30,6 +30,28 @@ struct FailOnPut {
     fail_at: Rc<Cell<Option<u64>>>,
 }
 
+struct FailOnGet {
+    inner: MemBackend,
+    fail: Rc<Cell<bool>>,
+}
+
+impl StoreBackend for FailOnGet {
+    fn get(&self, address: &Hash) -> Result<Option<Vec<u8>>, BackendError> {
+        if self.fail.get() {
+            return Err(BackendError::new("injected root checkout failure"));
+        }
+        self.inner.get(address)
+    }
+
+    fn put(&mut self, address: &Hash, data: &[u8]) -> Result<bool, BackendError> {
+        self.inner.put(address, data)
+    }
+
+    fn stats(&self) -> BackendStats {
+        self.inner.stats()
+    }
+}
+
 impl StoreBackend for FailOnPut {
     fn get(&self, address: &Hash) -> Result<Option<Vec<u8>>, BackendError> {
         self.inner.get(address)
@@ -215,6 +237,91 @@ fn fs_snapshot_branch_isolation_and_rollback() {
         Err(FsError::NotFound { .. }) => {}
         other => panic!("main write must not leak into s1, got {other:?}"),
     }
+}
+
+#[test]
+fn rollback_checkout_failure_keeps_branch_and_tree_writable() {
+    let fail = Rc::new(Cell::new(false));
+    let backend = FailOnGet {
+        inner: MemBackend::new(),
+        fail: Rc::clone(&fail),
+    };
+    let mut fs = FsBackend::new(Repo::new(backend));
+    fs.bootstrap().unwrap();
+    fs.mkdir("/base", 0).unwrap();
+    fs.write("/base/file", b"main", 0).unwrap();
+    fs.snapshot("s1").unwrap();
+    fs.mkdir("/snapshot-only", 0).unwrap();
+    let before_entries = fs.entries().to_vec();
+    let before_tip = fs.tip();
+
+    assert!(matches!(
+        fs.rollback("absent"),
+        Err(FsError::Store(lore_store::Error::BranchNotFound { .. }))
+    ));
+    assert_eq!(fs.current_branch(), "s1");
+    assert_eq!(fs.entries(), before_entries.as_slice());
+    assert_eq!(fs.tip(), before_tip);
+
+    // branch_root is an in-memory lookup. The first backend read is checkout of
+    // the known main root; its failure must happen before branch_switch.
+    fail.set(true);
+    assert!(matches!(fs.rollback("main"), Err(FsError::Store(_))));
+    assert_eq!(fs.current_branch(), "s1");
+    assert_eq!(fs.store().current_branch(), "s1");
+    assert_eq!(fs.store().branch_root("s1").unwrap(), before_tip);
+    assert_eq!(fs.entries(), before_entries.as_slice());
+    assert_eq!(fs.tip(), before_tip);
+
+    // The failed rollback must not poison the next write on the still-current branch.
+    fail.set(false);
+    fs.write("/snapshot-next", b"s1 continuation", 0).unwrap();
+    let repo = fs.into_store();
+    let mut recovered = FsBackend::new(repo);
+    recovered.bootstrap().unwrap();
+    assert_eq!(recovered.current_branch(), "s1");
+    assert_eq!(
+        recovered.read("/snapshot-next").unwrap(),
+        b"s1 continuation"
+    );
+    assert_eq!(recovered.stat("/snapshot-only").unwrap().0, EntryKind::Dir);
+    recovered.rollback("main").unwrap();
+    assert_eq!(recovered.read("/base/file").unwrap(), b"main");
+    assert!(matches!(
+        recovered.stat("/snapshot-only"),
+        Err(FsError::NotFound { .. })
+    ));
+}
+
+#[test]
+fn rebuilding_on_non_default_branch_bootstraps_and_writes_that_branch() {
+    let mut fs = new_fs();
+    fs.bootstrap().unwrap();
+    fs.mkdir("/base", 0).unwrap();
+    fs.snapshot("s1").unwrap();
+    fs.write("/s1-only", b"s1", 0).unwrap();
+
+    let repo = fs.into_store();
+    let mut recovered = FsBackend::new(repo);
+    recovered.bootstrap().unwrap();
+    assert_eq!(recovered.current_branch(), "s1");
+    assert_eq!(recovered.store().current_branch(), "s1");
+    assert_eq!(recovered.read("/s1-only").unwrap(), b"s1");
+    recovered.write("/continued", b"still s1", 0).unwrap();
+
+    let mut recovered = FsBackend::new(recovered.into_store());
+    recovered.bootstrap().unwrap();
+    assert_eq!(recovered.current_branch(), "s1");
+    assert_eq!(recovered.read("/continued").unwrap(), b"still s1");
+    recovered.rollback("main").unwrap();
+    assert!(matches!(
+        recovered.stat("/s1-only"),
+        Err(FsError::NotFound { .. })
+    ));
+    assert!(matches!(
+        recovered.stat("/continued"),
+        Err(FsError::NotFound { .. })
+    ));
 }
 
 #[test]
@@ -458,7 +565,22 @@ fn fs_rejects_invalid_tree_namespaces_before_publish() {
     assert_eq!(fs.store().current_branch(), "main");
     assert_eq!(fs.entries(), original_entries.as_slice());
     assert_eq!(fs.tip(), original_tip);
+    assert_eq!(fs.store().branch_root("main").unwrap(), original_tip);
+    fs.write("/safe/after-failure", b"main remains writable", 0)
+        .unwrap();
     assert_eq!(fs.read("/safe/known").unwrap(), b"still readable");
+    let repo = fs.into_store();
+    let mut recovered = FsBackend::new(repo);
+    recovered.bootstrap().unwrap();
+    assert_eq!(recovered.current_branch(), "main");
+    assert_eq!(
+        recovered.read("/safe/after-failure").unwrap(),
+        b"main remains writable"
+    );
+    assert!(matches!(
+        recovered.stat("/orphan/child"),
+        Err(FsError::NotFound { .. })
+    ));
 }
 
 #[test]

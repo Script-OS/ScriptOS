@@ -55,11 +55,11 @@ use sos_services::quiet;
 use sos_services::reg_protocol::CMD_REGISTER;
 use sos_services::store_protocol::{
     BRANCH_CREATE, BRANCH_SWITCH, CMD_BRANCH, CMD_BRANCH_TIP, CMD_CHECKOUT, CMD_COMMIT,
-    CMD_COMMIT_FS_ROOT, CMD_DONE, CMD_FS_ROOT, CMD_GO, CMD_HISTORY, CMD_SHUTDOWN, ERR_BACKEND,
-    ERR_BRANCH_EXISTS, ERR_BRANCH_NOT_FOUND, ERR_BRANCH_TIP_EMPTY, ERR_CAP_DENIED, ERR_CAP_EXPIRED,
-    ERR_HASH_MISMATCH, ERR_INVALID_ARG, ERR_MALFORMED_OBJECT, ERR_OBJECT_NOT_FOUND,
-    ERR_REVISION_NOT_FOUND, ERR_SUCCESS, MAGIC_BYE_E2B, MAGIC_GO, MAGIC_STORE_READY, NAME_STOR,
-    SCRATCH_VA, STORE_BLOCK_VAS, ST_PID,
+    CMD_COMMIT_FS_ROOT, CMD_CURRENT_BRANCH, CMD_DONE, CMD_FS_ROOT, CMD_GO, CMD_HISTORY,
+    CMD_SHUTDOWN, ERR_BACKEND, ERR_BRANCH_EXISTS, ERR_BRANCH_NOT_FOUND, ERR_BRANCH_TIP_EMPTY,
+    ERR_CAP_DENIED, ERR_CAP_EXPIRED, ERR_HASH_MISMATCH, ERR_INVALID_ARG, ERR_MALFORMED_OBJECT,
+    ERR_OBJECT_NOT_FOUND, ERR_REVISION_NOT_FOUND, ERR_SUCCESS, MAGIC_BYE_E2B, MAGIC_GO,
+    MAGIC_STORE_READY, NAME_STOR, SCRATCH_VA, STORE_BLOCK_VAS, ST_PID,
 };
 use sos_services::syscall;
 
@@ -285,6 +285,7 @@ pub extern "C" fn rust_main() -> ! {
             CMD_DONE => handle_done(&mut repo, msg),
             CMD_BRANCH_TIP => handle_branch_tip(&repo, msg),
             CMD_FS_ROOT => handle_fs_root(&repo, msg),
+            CMD_CURRENT_BRANCH => handle_current_branch(&repo, msg),
             CMD_SHUTDOWN => {
                 if !quiet() {
                     putstr("[sos-services] service-store: shutdown received — pm exit protocol (D43: dereg stor -> dependents withdraw -> MM reclaim 3 blocks -> exit)\n");
@@ -389,6 +390,7 @@ fn wait_exit_approval(repo: &mut Repo<RamBackend>) -> ! {
             CMD_BRANCH => handle_branch(&mut *repo, msg),
             CMD_BRANCH_TIP => handle_branch_tip(&*repo, msg),
             CMD_FS_ROOT => handle_fs_root(&*repo, msg),
+            CMD_CURRENT_BRANCH => handle_current_branch(&*repo, msg),
             CMD_HISTORY => handle_history(&*repo, msg),
             other => {
                 if !quiet() {
@@ -739,6 +741,27 @@ fn handle_fs_root(repo: &Repo<RamBackend>, msg: &Message) {
     }
     syscall::unmap_block(own_pid(msg), SCRATCH_VA);
     reply(CMD_FS_ROOT, ERR_SUCCESS, 0, 0);
+}
+
+/// Return the store owner's current branch so VFS bootstrap restores the branch it will write.
+fn handle_current_branch(repo: &Repo<RamBackend>, msg: &Message) {
+    let name = repo.current_branch().as_bytes();
+    if name.is_empty() || name.len() > 23 {
+        reply(CMD_CURRENT_BRANCH, ERR_INVALID_ARG, 0, 0);
+        return;
+    }
+    let response = unsafe { &mut *REPLY.0.get() };
+    *response = Message::new();
+    response.payload[0] = CMD_CURRENT_BRANCH;
+    response.payload[4..8].copy_from_slice(&ERR_SUCCESS.to_le_bytes());
+    response.payload[8] = name.len() as u8;
+    response.payload[9..9 + name.len()].copy_from_slice(name);
+    let err = syscall::ipc_send(msg.sender as usize, response);
+    if err != Error::Success {
+        putstr("[sos-services] service-store: current branch reply send failed err ");
+        putdec(err as usize);
+        putstr("\n");
+    }
 }
 
 /// 命令 5：history(branch)——链条目写入客户端区块 offset 0：
