@@ -17,6 +17,7 @@ mod boot_resident_gateway;
 mod boot_runtime;
 mod boot_start;
 pub mod buffer;
+pub mod byte_channel;
 pub mod capability;
 pub mod device;
 pub mod device_gateway;
