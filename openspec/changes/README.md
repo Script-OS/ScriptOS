@@ -15,7 +15,8 @@ OpenSpec 工作流：`proposal.md`（why/what）→ `design.md`（how）→ `tas
 | [`platform-mmio-owner-isolation/`](platform-mmio-owner-isolation/proposal.md) | rounded MMIO页对RAM/资源owner独占 | 已实施（ccd219b8）；host parser/ledger证据见原change；非guest MMIO验收。 |
 | [`native-version-chain-contract/`](native-version-chain-contract/proposal.md) | Native 版本 header/aux 范围规范冲突 | PROPOSED；审计及既有测试复验已交付，正文与实现未改。 |
 | [`native-interface-state-reconciliation/`](native-interface-state-reconciliation/proposal.md) | Native 当前 Kernel ABI 与 host/runtime 证据分层同步 | PROPOSED；限定文档修正范围，尚未实施，不开 C5 apply。 |
-| [`filesystem-instance-state-ownership/`](filesystem-instance-state-ownership/proposal.md) | fs实例状态的Rust线程/借用owner | PROPOSED；16项补查、15项原tests与仅编译边界已保全，4项修复任务未实施。 |
+| [`filesystem-instance-state-ownership/`](filesystem-instance-state-ownership/proposal.md) | fs实例状态的Rust线程/借用owner | 已实施（5942baea）；23项host/RV64收据见原change，guest未运行；私有消息借用另立项。 |
+| [`legacy-vfs-request-borrow-lifetime/`](legacy-vfs-request-borrow-lifetime/proposal.md) | 保留VFS请求与嵌套shutdown的消息借用 | PROPOSED；源码/语言合同确认P2，4项未实施任务；未执行UB/guest，不改wire或正式关闭合同。 |
 | [`legacy-argv-rust-memory-boundary/`](legacy-argv-rust-memory-boundary/proposal.md) | 保留argv适配器的Rust访存前提 | PROPOSED；safe裸地址/静态引用边界确认，4项修复任务未实施。 |
 | [`legacy-argv-write-bounds/`](legacy-argv-write-bounds/proposal.md) | 保留PM argv终止符与容量一致性 | PROPOSED；满长未终止源在safe seam写出1025字节，3项修复任务未实施。 |
 | [`legacy-shell-command-completion/`](legacy-shell-command-completion/proposal.md) | 保留shell的完整命令补全 | PROPOSED；九个名字漏列及32项候选容量确认，3项修复任务未实施。 |
@@ -124,6 +125,8 @@ C4 审计修复子 change 已完成，保留现路径及证据引用；当前[�
 **独立复审（2026-10-04，lore分支根恢复）**：[报告](poc-to-target-cutover/reviews/20261004-lore-branch-root.md)确认d18的非main重建串树P2，归已有rollback项目；c27修正库经锁定原依赖版本的host复验。12项接缝核对、6条strict通过；无原Rust测试或guest，本轮不代签正式VFS及登录/app-deps。表中五项已提交修复的早期PROPOSED导航已按限定实施收据更正。
 
 **独立复审（2026-10-04，Boot cleanup / M1收尾）**：[报告](poc-to-target-cutover/reviews/20261004-boot-cleanup-m1-tail.md)核对Boot修复12项和H/I/J/K的13片；20项原host tests与6条strict通过，无QEMU。本轮无新finding，不改实现/原tasks；内容前回收修复与完整fork/关机/资源矩阵/生产切换仍待runtime出口分开。网络修复导航按原实施收据更新。
+
+**独立审计（2026-10-04，VFS私有IPC）**：[逐项报告](poc-to-target-cutover/reviews/20261004-vfs-private-ipc.md)核对18项原接收/嵌套shutdown/批准与C5交界，确认RECV共享参数和重新独占借用重叠的限定P2，单独立项、未实施。7条strict成功，初次元数据拒绝另保留；0编译/原Rust tests/QEMU。5942的RamFs实例修复收据单独归属，C7旧runtime退役仍按原计划。
 
 ## 为什么 plan.md 是一个 umbrella change 而不是按 P0–P8 拆成九个
 

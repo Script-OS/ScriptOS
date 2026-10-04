@@ -61,6 +61,8 @@
 
 ## 2. 任务状态和证据等级
 
+**当前独立审计（2026-10-04，VFS私有IPC）**：18项原task/spec接缝见[报告](reviews/20261004-vfs-private-ipc.md)。确认保留VFS的请求Message参数跨嵌套shutdown与RECV独占重借用冲突，立[限定修正](../legacy-vfs-request-borrow-lifetime/proposal.md)，四项任务未实施。7条strict成功、初次缺metadata拒绝保留；无Rust编译/tests/QEMU，不代签C5 VFS/in-flight关闭或/app/deps。整体OS审计继续。
+
 **当前独立复审（2026-10-04，Boot cleanup / M1收尾）**：按task/spec核对25项，见[报告](reviews/20261004-boot-cleanup-m1-tail.md)。9fb内容前正式cleanup修复经20项原host tests、6条strict复验；H/I/J/K十三片仍设计交接，无整机fork/关机/资源矩阵/生产切换证据。未确认新缺陷，未改实现或原任务勾选；整体OS审计继续。
 
 **当前独立复审（2026-10-04，lore分支根恢复）**：按root/rollback合同核对12项，见[报告](reviews/20261004-lore-branch-root.md)。d18的main/s1重建选择缺陷沿既有项目由c27修正；锁定原依赖版本的host恢复、继续写入及三处读失败观察通过，guest IPC/durable/多客户端不代签。6条strict通过，整体OS审计继续。

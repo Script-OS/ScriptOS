@@ -1,0 +1,57 @@
+{
+  "baseline_head": "e9195c9a4d7676cd87ee49600effd5975ab81c9d",
+  "owned_documents": {
+    "openspec/changes/poc-to-target-cutover/reviews/20261004-vfs-private-ipc.md": {
+      "sha256": "5393f67fe959d9eb1fb7e43b11844248acc0bd1f5d419d27f9014a08e8ca8221"
+    },
+    "openspec/changes/legacy-vfs-request-borrow-lifetime/proposal.md": {
+      "sha256": "e0a803fdf8928c14f06f6f774056ad0ad7dda29c779d3c192632fb5665756df5"
+    },
+    "openspec/changes/legacy-vfs-request-borrow-lifetime/design.md": {
+      "sha256": "b224e05a869fe9c65da883a5c49220e43cffe3c024c61588caf60e5ccdc12ffe"
+    },
+    "openspec/changes/legacy-vfs-request-borrow-lifetime/tasks.md": {
+      "sha256": "cc8af31c45c475f864985abc7951c2d6a8b4cf9ac528fec8592cdaa184e741b9"
+    },
+    "openspec/changes/legacy-vfs-request-borrow-lifetime/.openspec.yaml": {
+      "sha256": "b0f6955b21b7719691781ee3dab70b33c499fa77bfc34cda9d950c56bd45a64d"
+    }
+  },
+  "navigation": {
+    "openspec/changes/README.md": {
+      "working_before_sha256": "48471a058b98ff241b6bce483f6673fdd46f09ed472090b0a4253b7ae0056913",
+      "working_after_sha256": "8f53f769d975caa6c63ebde6c8aa173f5daa7e32884a24b4f5431f3780b7d155",
+      "replacements": [
+        {
+          "old": "| [`filesystem-instance-state-ownership/`](filesystem-instance-state-ownership/proposal.md) | fs实例状态的Rust线程/借用owner | PROPOSED；16项补查、15项原tests与仅编译边界已保全，4项修复任务未实施。 |\n",
+          "new": "| [`filesystem-instance-state-ownership/`](filesystem-instance-state-ownership/proposal.md) | fs实例状态的Rust线程/借用owner | 已实施（5942baea）；23项host/RV64收据见原change，guest未运行；私有消息借用另立项。 |\n"
+        }
+      ],
+      "insertions": [
+        {
+          "anchor": "## 为什么 plan.md 是一个 umbrella change 而不是按 P0–P8 拆成九个\n",
+          "after": false,
+          "text": "**独立审计（2026-10-04，VFS私有IPC）**：[逐项报告](poc-to-target-cutover/reviews/20261004-vfs-private-ipc.md)核对18项原接收/嵌套shutdown/批准与C5交界，确认RECV共享参数和重新独占借用重叠的限定P2，单独立项、未实施。7条strict成功，初次元数据拒绝另保留；0编译/原Rust tests/QEMU。5942的RamFs实例修复收据单独归属，C7旧runtime退役仍按原计划。\n\n"
+        },
+        {
+          "anchor": "| [`filesystem-instance-state-ownership/`](filesystem-instance-state-ownership/proposal.md) | fs实例状态的Rust线程/借用owner | 已实施（5942baea）；23项host/RV64收据见原change，guest未运行；私有消息借用另立项。 |\n",
+          "after": true,
+          "text": "| [`legacy-vfs-request-borrow-lifetime/`](legacy-vfs-request-borrow-lifetime/proposal.md) | 保留VFS请求与嵌套shutdown的消息借用 | PROPOSED；源码/语言合同确认P2，4项未实施任务；未执行UB/guest，不改wire或正式关闭合同。 |\n"
+        }
+      ]
+    },
+    "openspec/changes/poc-to-target-cutover/plan.md": {
+      "working_before_sha256": "d5893fcb1f9e98d00b7d6b409958ac7024dfd71c2dbc3798396d1fc500651223",
+      "working_after_sha256": "c8709891eea64fb6a38c628d2626b6f4675fa9f3018541f5110afa50b8936a5a",
+      "replacements": [],
+      "insertions": [
+        {
+          "anchor": "## 2. 任务状态和证据等级\n\n",
+          "after": true,
+          "text": "**当前独立审计（2026-10-04，VFS私有IPC）**：18项原task/spec接缝见[报告](reviews/20261004-vfs-private-ipc.md)。确认保留VFS的请求Message参数跨嵌套shutdown与RECV独占重借用冲突，立[限定修正](../legacy-vfs-request-borrow-lifetime/proposal.md)，四项任务未实施。7条strict成功、初次缺metadata拒绝保留；无Rust编译/tests/QEMU，不代签C5 VFS/in-flight关闭或/app/deps。整体OS审计继续。\n\n"
+        }
+      ]
+    }
+  },
+  "scope": "Own unimplemented change/report/evidence/navigation only; no product or foreign architecture/tasks."
+}
