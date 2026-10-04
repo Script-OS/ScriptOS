@@ -8184,7 +8184,7 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
 
 ### PKG-1 SYSTEM Package Store
 
-- **Status**：`ACTIVE`（C4包/catalog真实服务实施；4.1–4.5设计门完成，runtime尚未实现）
+- **Status**：`ACTIVE`（C4 无用户 Package Store/catalog 恢复、只读服务与 assembler 准备已通过原出口；C5 用户 staging、Promote 与装配执行仍待实施）
 - **Depends on**：C3 exact七根出口、STORE-1、MM-1/2、AUTH-1、IPC-1、LIFE-1、BOOT-1；
   typed D90 published/unpublished final closure必须已取代raw reclaim bool路径。
 - **Architecture**：`docs/architecture/storage/immutable-package-store.md` §2.12、D92、D125。

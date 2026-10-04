@@ -8,7 +8,7 @@
 
 ## What Changes
 
-沿已裁定的 §256/§258/§310 和最终 C4 出口，同步 catalog descriptor/Ready 数值与限定当前证据段。依据见[逐项审计](../poc-to-target-cutover/reviews/20261003-package-catalog.md)。本项目 PROPOSED，本轮不实施正文修正。
+沿已裁定的 §256/§258/§310 和最终 C4 出口，同步 catalog descriptor/Ready 数值与限定当前证据段。依据见[逐项审计](../poc-to-target-cutover/reviews/20261003-package-catalog.md)及本 change 的[evidence](evidence.md)。
 
 ## Capabilities
 
@@ -16,6 +16,6 @@
 
 ## Impact
 
-拟修改限四处文档范围：catalog 接口的上述合同/当前状态；包存储架构开头与 §2.12.2 的当前实施说明；bootstrap catalog 格式的当前交付/验收说明；plan 的 PKG-1 Status 一行。保留带日期的设计 checkpoint、原失败证据和未来义务，不重写 D92/D125 或 publication journal 历史。
+修改范围限四处文档范围：catalog 接口的上述合同/当前状态；包存储架构开头与 §2.12.2 的当前实施说明；bootstrap catalog 格式的当前交付/验收说明；plan 的 PKG-1 Status 一行。保留带日期的设计 checkpoint、原失败证据和未来义务，不重写 D92/D125 或 publication journal 历史。
 
 C4 的只读恢复、独立 revision Ref、历史闭包与当前 trust 校验已有接线；该事实不意味着运行期用户 Promote API、Assembly 激活、首用户登录/shell、普通 `/app`/`/deps` 或长期 PKG-1 VERIFIED 已完成。本项不打开 C5 apply，也不修改实现、预算、测试、签名盘或密钥。

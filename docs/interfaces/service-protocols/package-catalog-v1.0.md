@@ -10,7 +10,7 @@
 Ref sequence；服务 journal 只恢复 publication 历史，空 journal 不能否定离线已发布
 catalog。shared 持有 wire；system-services 从独立 revision 观察与 `VerifiedCatalog`
 编码。Package 五槽 Entry/Ready 已把 DescribeCatalog/ReadCatalogRange Endpoint 写入
-grant table（grant 4 / ReadyContract v4）。Native Entry 从 MM 匿名页 heap 分配 catalog、
+grant table（Package grant policy revision 5 / ReadyContract v5）。Native Entry 从 MM 匿名页 heap 分配 catalog、
 完整 record 与固定 `MAX_READ_BYTES` mapping scratch；恢复 journal 自身仍是固定容量 BSS。
 原一页 owner 窗口只用于逐段传输，不是这些大缓冲的最终存储。Native 在 Ready 前按独立
 revision Ref 绑定 catalog，并对当前 Native winners 运行完整 object/provenance 与 profile
@@ -20,9 +20,9 @@ assembler 六槽 consumer 的 catalog 窗口为两页 Ordinary，Range
 domain 4 raw 另有一页 Ordinary，不借用本接口槽。Native assembler 在三窗之后走
 Identity/recover/Describe/Range/persist：Describe receipt 先核独立 CatalogBinding，
 Range 全文重新核长度、ObjectId 与 commitment，再逐项核 receipt 的 action/node 数量和
-forest 顺序下的 exact PackageRevision，一致后才持久化并 Ready（grant 5 / ReadyContract v5）。
+forest 顺序下的 exact PackageRevision，一致后才持久化并 Ready（assembler grant policy revision 6 / ReadyContract v6）。
 receipt 不可用或与正文不一致时不进入 ObjectPut/RefCAS；恢复到匹配的旧 Head 也要重做本代查询。
-本代已有十一根 Ready 与 Crypto deposit 的新盘验收输入，但同盘重启与同链故障矩阵仍未结论；C4 exit 未达。详见 [当前 phase 游标](../../../openspec/changes/poc-to-target-cutover/milestones/closed-world-cutover.md#1521-当前-phase-游标2026-10-02)。
+C4 phase exit 已达：最终验收完成同链新盘、同盘重启、真实 Package/assembler consumer 与故障闭包。出口范围及层级见[最终出口复核](../../../openspec/changes/c4-runtime-acceptance-evidence/post-repair-acceptance.md)和[当前 phase 游标](../../../openspec/changes/poc-to-target-cutover/milestones/closed-world-cutover.md#1521-当前-phase-游标2026-10-03)。本接口仍只提供两项只读操作；C4 consumer 无用户，未实现运行期用户 Promote、Assembly 激活或普通 `/app`、`/deps` 执行。
 
 ## 调用与来源
 
@@ -58,7 +58,7 @@ Package独立接收机器`CatalogBinding`，不得从本次读盘或本响应派
 Describe需要最多8192-byte窗口，实际返回长度为128 + node_count×72。Range 使用同一
 两页 Ordinary 窗口分块复制 catalog 正文；全文接收写入 caller-owned 目的地，不在
 assembler 增加 156KiB BSS。attachment使用原 Handle `Borrow`、RW rights、同call
-absolute deadline，depth/reserved/operation_budget_ceiling为0；bulk授权另由原
+absolute deadline，depth/reserved为0，`operation_budget_ceiling`为1；provider 在实际 `DescribeLocalWindow` 前消费一次 operation。该值与 shared descriptor、machine provider policy 同源。bulk授权另由原
 MM/profile绑定`WriteTransferred`、Ordinary class与一次operation。结果放入两页
 Ordinary IPC Buffer，不引入长作用域ReadBorrowed cache。
 

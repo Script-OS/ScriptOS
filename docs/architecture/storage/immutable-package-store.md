@@ -5,7 +5,10 @@
 > provisioning source，磁盘自报值不生成expected。Package实际重验record/对象/当前trust后，
 > assembler消费同代已授权、绑定exact revisions与原发布事实的结果；它不构成用户启动授权。
 > [Catalog v1](../../interfaces/storage-formats/bootstrap-package-catalog-v1.0.md)复用原dependency
-> forest及action seed，shared/host构建导入和离线raw provisioning已实现；runtime Endpoint消费仍待接线。
+> forest及action seed。C4 Package Entry 已接入独立 CatalogBinding、revision Ref、历史闭包与当前
+> trust 校验；assembler 通过 Describe/Range 消费 receipt 与全文并持久 preparation。最终 C4
+> phase exit 的 guest 范围见[验收复核](../../../openspec/changes/c4-runtime-acceptance-evidence/post-repair-acceptance.md)。
+> 该无用户准备不实现运行期用户 Promote、Assembly 激活、普通 `/app`/`/deps` 或用户执行授权。
 
 > 迁移说明（2026-08-21 docs 重组）：本文内容自原 `docs/ARCHITECTURE.md`（已拆分）迁入，正文与编号未改写；
 > 原章节编号保留为稳定引用锚点。章节号 → 文件映射见 [`architecture/index.md`](../index.md)。
@@ -65,7 +68,7 @@ host文件存在或回复发送都不能代替它。后到候选核对既有winn
 domain claim或durable publication。[package record v1](../../interfaces/storage-formats/package-record-v1.0.md)
 现已固定完整manifest、所有对象映射、原policy快照及所选证明集合，Native host检查复用
 原full-self/profile/当前provenance与逐映射完整读取。发布格式及原raw计划/页镜像恢复
-已通过C4的4.4设计门，真实Package服务仍待实施。候选要求policy快照匹配当前输入；
+已通过C4的4.4设计门；C4 Package Entry 已在 Ready 前恢复 publication journal、核全部历史成功闭包，并按独立 catalog binding 与 revision Ref 验证当前 Native winners 的对象、provenance 和 profile；assembler 对 receipt 与 catalog 全文重新核对后持久 preparation。最终 C4 phase exit 包含真实正常 Entry、同链新盘/重启及故障闭包，详见[验收复核](../../../openspec/changes/c4-runtime-acceptance-evidence/post-repair-acceptance.md)。本出口无用户；运行期用户 staging/Promote、Assembly 激活和普通应用执行仍属后续门。候选要求policy快照匹配当前输入；
 已发布记录按独立当前policy重验原证明，roster增补不会仅因快照不同而失效，撤销key或
 epoch变化仍拒绝当前检查。历史发布结果保留，候选或当前检查成功都不代替启动授权。
 

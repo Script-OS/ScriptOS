@@ -58,11 +58,8 @@ shared codec只证明canonical结构。host构建器从原checked DependencyBind
 commitment，再按forest node顺序用真实manifest、所有objects与当前独立provenance policy
 重跑DependencyBindings::check_forest和逐action检查。错误entry、换provider、坏原对象、
 撤销/错epoch均失败。成功仅得到可继续评估的无用户依赖图，不证明raw claims、revision索引
-publication或运行权限；Package实际读盘/当前trust与assembler的同代Endpoint消费仍须5.3/5.5。
+publication或运行权限；Package实际读盘/当前trust与assembler的同代Endpoint消费由5.3/5.5接线并纳入最终C4出口。
 
 ## 当前实现与验收
 
-shared有界无分配codec、完整定位绑定与host真实Native构建/导入、离线raw provisioning已实现；
-target服务与machine输入交付尚未接通。原文件实际Open→RecoverOpen及全部record证明回读已覆盖，
-两次mount均按实际store及catalog bytes核对预期绑定。正反测试覆盖独立wire、四项绑定不匹配、所有截断、reserved/长度/
-名称/根覆盖、相同consumer两合法provider、entry variant、原对象/签名/epoch与完整导入。
+shared有界无分配codec、host真实Native构建/导入与离线raw provisioning已有实现及host corpus。C4 target Package Entry 已接入 machine CatalogBinding、catalog全文与独立 revision Ref 校验，Ready 前完成历史闭包及当前 trust 检查；assembler 在同代 Endpoint 上读取 receipt/全文，核对 action/node 数量和 exact revision 后持久 preparation。最终 C4 phase exit 的同链新盘、同盘重启和真实 consumer 范围见[验收复核](../../../openspec/changes/c4-runtime-acceptance-evidence/post-repair-acceptance.md)。本轮审计另有142项唯一既有 host tests 通过、1项 formal ELF ignored；其606个 raw Write/Flush 快照和 RecoverOpen 属 host durable model，不是 guest/QEMU 或物理掉电证据。上述 C4 consumer 无用户，不覆盖运行期 Promote、Assembly 激活或普通 `/app`/`/deps` 执行。正反 host 测试覆盖独立wire、四项绑定不匹配、所有截断、reserved/长度/名称/根覆盖、相同consumer两合法provider、entry variant、原对象/签名/epoch与完整导入。
