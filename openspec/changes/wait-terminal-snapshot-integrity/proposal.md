@@ -10,9 +10,9 @@
 
 ## What Changes
 
-立项统一普通 publication 的序号耗尽边界，并禁止 ordinary level consumption 改写 Terminal snapshot。复用现有 source state、预演 token 和 typed Terminal 生命周期；不增加 source 状态表、manager、ABI 或兼容路径。
+统一普通 publication 的序号耗尽边界，并禁止 ordinary level consumption 改写 Terminal snapshot。复用现有 source state、预演 token 和 typed Terminal 生命周期；不增加 source 状态表、manager、ABI 或兼容路径。
 
-当前仅交付提案和证据。主线 Rust、权威正文与 C5 apply 状态未修改。
+主线 Rust 已完成修复，定向 host 回归及 formal kernel 目标构建通过；执行记录见 [evidence/results.md](evidence/results.md)。权威正文与 C5 apply 状态未修改。
 
 ## Capabilities
 
@@ -20,4 +20,4 @@
 
 ## Impact
 
-拟修改 `crates/sos-kernel/src/wait.rs` 的普通 publish/preflight、event preview/revalidation 与 exact ACK 边界，以及相应定向测试。Endpoint、Device、AuditStream 的 typed authority 只做调用影响核对；若发现另一项独立缺陷，另立项。实测、输入和适用限制见[逐项审计](../poc-to-target-cutover/reviews/20261003-wait-core.md)。WAIT-1 文档冲突由[独立 change](../wait-contract-evidence-reconciliation/proposal.md)持有。
+修改 `crates/sos-kernel/src/wait.rs` 的普通 publish/preflight、event preview/revalidation 与 exact ACK 边界，以及相应定向测试。Endpoint、Device、AuditStream 的 typed authority 只做调用影响核对；若发现另一项独立缺陷，另立项。实测、输入和适用限制见[逐项审计](../poc-to-target-cutover/reviews/20261003-wait-core.md)。WAIT-1 文档冲突由[独立 change](../wait-contract-evidence-reconciliation/proposal.md)持有。

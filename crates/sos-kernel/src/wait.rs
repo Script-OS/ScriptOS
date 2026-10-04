@@ -184,6 +184,14 @@ impl SourceSlot {
     }
 }
 
+/// `u64::MAX` belongs only to a typed Terminal snapshot, never an ordinary publication.
+fn next_ordinary_sequence(sequence: u64) -> Result<u64, KernelStatus> {
+    match sequence.checked_add(1) {
+        Some(next) if next < u64::MAX => Ok(next),
+        _ => Err(KernelStatus::ResourceExhausted),
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum WaitState {
     Idle,
@@ -1053,10 +1061,7 @@ impl<const THREADS: usize, const SOURCES: usize, const REGISTRATIONS: usize>
     ) -> Result<WakeBatch<THREADS>, KernelStatus> {
         let source_slot = self.locate_source(source)?;
         let sequence = match self.sources[source_slot] {
-            SourceSlot::Live { sequence, .. } if sequence == u64::MAX => {
-                return Err(KernelStatus::ResourceExhausted);
-            }
-            SourceSlot::Live { sequence, .. } => sequence + 1,
+            SourceSlot::Live { sequence, .. } => next_ordinary_sequence(sequence)?,
             SourceSlot::Vacant { .. } | SourceSlot::Retired => unreachable!(),
         };
         self.sources[source_slot] = SourceSlot::Live {
@@ -1100,10 +1105,7 @@ impl<const THREADS: usize, const SOURCES: usize, const REGISTRATIONS: usize>
     pub fn preflight_publish_readiness(&self, source: WaitSourceId) -> Result<(), KernelStatus> {
         let source_slot = self.locate_source(source)?;
         match self.sources[source_slot] {
-            SourceSlot::Live {
-                sequence: u64::MAX, ..
-            } => Err(KernelStatus::ResourceExhausted),
-            SourceSlot::Live { .. } => Ok(()),
+            SourceSlot::Live { sequence, .. } => next_ordinary_sequence(sequence).map(|_| ()),
             SourceSlot::Vacant { .. } | SourceSlot::Retired => unreachable!(),
         }
     }
@@ -1310,9 +1312,7 @@ impl<const THREADS: usize, const SOURCES: usize, const REGISTRATIONS: usize>
                         let after_sequence = if terminal {
                             u64::MAX
                         } else {
-                            sequence
-                                .checked_add(1)
-                                .ok_or(KernelStatus::ResourceExhausted)?
+                            next_ordinary_sequence(sequence)?
                         };
                         (
                             SourceSlot::Live {
@@ -1614,9 +1614,7 @@ impl<const THREADS: usize, const SOURCES: usize, const REGISTRATIONS: usize>
                             let after_sequence = if terminal {
                                 u64::MAX
                             } else {
-                                sequence
-                                    .checked_add(1)
-                                    .ok_or(KernelStatus::ResourceExhausted)?
+                                next_ordinary_sequence(sequence)?
                             };
                             (
                                 SourceSlot::Live {
@@ -1911,7 +1909,10 @@ impl<const THREADS: usize, const SOURCES: usize, const REGISTRATIONS: usize>
                 generation,
                 readiness: found_readiness,
                 sequence: found_sequence,
-            } if found_sequence == sequence && found_readiness == readiness => {
+            } if found_sequence != u64::MAX
+                && found_sequence == sequence
+                && found_readiness == readiness =>
+            {
                 self.sources[source_slot] = SourceSlot::Live {
                     generation,
                     readiness: 0,
@@ -3207,6 +3208,159 @@ mod tests {
             Err(KernelStatus::StalePermit)
         );
         assert_eq!(core.source_snapshot(source), Ok((2, 1)));
+    }
+
+    #[test]
+    fn ordinary_sequence_exhaustion_preserves_wait_and_terminal_custody() {
+        let mut core = core();
+        let source = core.create_source().unwrap();
+        core.sources[source.slot as usize] = SourceSlot::Live {
+            generation: source.generation,
+            readiness: 0,
+            sequence: u64::MAX - 2,
+        };
+        core.preflight_publish_readiness(source).unwrap();
+        assert!(core
+            .publish_readiness(source, 0)
+            .unwrap()
+            .as_slice()
+            .is_empty());
+        assert_eq!(core.source_snapshot(source), Ok((u64::MAX - 1, 0)));
+
+        let wait = prepared(
+            core.prepare_wait(
+                thread(0, 1),
+                &[WaitSpec {
+                    source,
+                    interests: 2,
+                    observed_sequence: u64::MAX - 1,
+                    user_key: 91,
+                }],
+                Deadline::new(50, 3),
+                Deadline::new(10, 3),
+            )
+            .unwrap(),
+        );
+        assert_eq!(
+            core.commit_wait(wait, Deadline::new(11, 3)),
+            Ok(WaitCommit::Waiting)
+        );
+        let sources = core.sources;
+        let waits = core.waits;
+        let registrations = core.registrations;
+        assert_eq!(
+            core.preflight_publish_readiness(source),
+            Err(KernelStatus::ResourceExhausted)
+        );
+        assert_eq!(
+            core.publish_readiness(source, 2),
+            Err(KernelStatus::ResourceExhausted)
+        );
+        assert_eq!(
+            core.publish_readiness_exact(source, u64::MAX, 2),
+            Err(KernelStatus::StalePermit)
+        );
+        assert!(matches!(
+            core.preflight_publish_readiness_batch::<1>(&[(source, 2, false)]),
+            Err(KernelStatus::ResourceExhausted)
+        ));
+        assert!(matches!(
+            core.preflight_wait_event_batch_after_freeze::<1>(
+                &[WaitEvent::PublishReadiness {
+                    source,
+                    readiness: 2,
+                    terminal: false
+                }],
+                &[thread(1, 2)],
+            ),
+            Err(KernelStatus::ResourceExhausted)
+        ));
+        let freeze = core
+            .preflight_freeze_threads_exact::<4>(&[thread(1, 2)])
+            .unwrap();
+        assert!(matches!(
+            core.preflight_wait_event_batch_after_prepared_freeze::<1, 4>(
+                &[WaitEvent::PublishReadiness {
+                    source,
+                    readiness: 2,
+                    terminal: false
+                }],
+                &freeze,
+            ),
+            Err(KernelStatus::ResourceExhausted)
+        ));
+        assert_eq!(core.sources, sources);
+        assert_eq!(core.waits, waits);
+        assert_eq!(core.registrations, registrations);
+
+        assert_eq!(
+            core.publish_terminal_readiness(source, 2)
+                .unwrap()
+                .as_slice(),
+            &[wait]
+        );
+        assert_eq!(core.source_snapshot(source), Ok((u64::MAX, 2)));
+        assert_eq!(core.registration_count(), 0);
+        let sources = core.sources;
+        let waits = core.waits;
+        let registrations = core.registrations;
+        assert_eq!(
+            core.consume_readiness_exact(source, u64::MAX, 2),
+            Err(KernelStatus::StalePermit)
+        );
+        assert_eq!(core.sources, sources);
+        assert_eq!(core.waits, waits);
+        assert_eq!(core.registrations, registrations);
+        assert!(core
+            .publish_terminal_readiness(source, 2)
+            .unwrap()
+            .as_slice()
+            .is_empty());
+        assert_eq!(core.take_result(wait).unwrap().readiness_sequence, u64::MAX);
+        core.preflight_destroy_terminal_source(source, 2).unwrap();
+        assert!(core.destroy_source(source).unwrap().as_slice().is_empty());
+        let replacement = core.create_source().unwrap();
+        assert_ne!(replacement, source);
+        assert_eq!(core.source_snapshot(replacement), Ok((0, 0)));
+    }
+
+    #[test]
+    fn prepared_freeze_revalidation_rejects_ordinary_terminal_sequence() {
+        let mut core = core();
+        let source = core.create_source().unwrap();
+        core.sources[source.slot as usize] = SourceSlot::Live {
+            generation: source.generation,
+            readiness: 0,
+            sequence: u64::MAX - 2,
+        };
+        let freeze = core
+            .preflight_freeze_threads_exact::<4>(&[thread(0, 1)])
+            .unwrap();
+        let preview = core
+            .preflight_wait_event_batch_after_prepared_freeze::<1, 4>(
+                &[WaitEvent::PublishReadiness {
+                    source,
+                    readiness: 1,
+                    terminal: false,
+                }],
+                &freeze,
+            )
+            .unwrap();
+        core.sources[source.slot as usize] = SourceSlot::Live {
+            generation: source.generation,
+            readiness: 0,
+            sequence: u64::MAX - 1,
+        };
+        let sources = core.sources;
+        let waits = core.waits;
+        let registrations = core.registrations;
+        assert_eq!(
+            core.revalidate_wait_event_batch_after_prepared_freeze(&preview, &freeze),
+            Err(KernelStatus::ResourceExhausted)
+        );
+        assert_eq!(core.sources, sources);
+        assert_eq!(core.waits, waits);
+        assert_eq!(core.registrations, registrations);
     }
 
     #[test]

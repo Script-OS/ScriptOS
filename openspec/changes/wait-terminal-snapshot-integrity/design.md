@@ -2,7 +2,7 @@
 
 WaitCore 是 source sequence、readiness、registration 与单赢家 WaitResult 的唯一机制 owner；对象 authority 持有 typed operation 状态及关闭资源。Terminal 已用 MAX 编码，不需要新增 Terminal 布尔真值或 provider 私有 sequence。
 
-当前 `publish_readiness_exact` 已拒绝提交 MAX，但 generic publish 和 batch 不一致；batch 的初次预演和 prepared-freeze 后重验又分别计算普通 next sequence。`consume_readiness_exact` 只比较当前 sequence/level，没有区分普通 level 与 Terminal。合法 Terminal 发布后 ACK 就能复现第二处，不依赖第一处。
+修复前 `publish_readiness_exact` 已拒绝提交 MAX，但 generic publish 和 batch 不一致；batch 的初次预演和 prepared-freeze 后重验又分别计算普通 next sequence。`consume_readiness_exact` 只比较当前 sequence/level，没有区分普通 level 与 Terminal。合法 Terminal 发布后 ACK 就能复现第二处，不依赖第一处。
 
 ## Goals / Non-Goals
 
@@ -19,4 +19,4 @@ WaitCore 是 source sequence、readiness、registration 与单赢家 WaitResult 
 
 host 复现的普通 MAX 边界通过 tests 模块直接播种 source slot，并不代表正常 provider 已执行约 2^64 次事件。ACK 复现直接调用 kernel-internal helper；真实 Device ACK 要求 Armed 与 exact pending claim，当前未证明这条外层路径能 ACK Terminal。回归应验证机制边界，不能据此新增 guest 授权旁路或扩大 C4/C5 验收结论。
 
-审计补丁中的两个测试断言错误现状，**不能直接合入当成正确性回归**。实施时应改为期望拒绝及完整前后快照相等，并覆盖合法最后一个普通事件、普通 batch、freeze 后重验、exact 外部发布、Terminal retry/destroy 与单赢家 wake。无需重新复制完整 scheduler 状态机。
+审计补丁中的两个测试断言错误现状，**不能直接合入当成正确性回归**。本次已改为期望拒绝及完整前后快照相等，覆盖合法最后一个普通事件、普通 batch、freeze 后重验、exact 外部发布、Terminal retry/destroy 与单赢家 wake；没有复制完整 scheduler 状态机。结果见 [验证记录](evidence/results.md)。
