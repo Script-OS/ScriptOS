@@ -547,6 +547,41 @@ if ! command -v python3 >/dev/null 2>&1; then
 fi
 NET_ECHO_LOG="target/net-echo.log"
 : > "$NET_ECHO_LOG"
+ECHO_PID=
+TAIL_PID=
+QEMU_PID=
+TIMER_PID=
+INJECT_PID=
+INPUT_DIR=
+INPUT_FIFO=
+stop_owned_child() {
+    owned_pid=$1
+    [ -n "$owned_pid" ] || return 0
+    kill "$owned_pid" 2>/dev/null || :
+    wait "$owned_pid" 2>/dev/null || :
+}
+stop_owned_qemu() {
+    [ -n "$QEMU_PID" ] || return 0
+    kill -TERM "$QEMU_PID" 2>/dev/null || :
+    kill -KILL "$QEMU_PID" 2>/dev/null || :
+    wait "$QEMU_PID" 2>/dev/null || :
+}
+cleanup_owned_children() {
+    trap - 0 HUP INT TERM USR1
+    stop_owned_child "$TIMER_PID"
+    stop_owned_qemu
+    stop_owned_child "$INJECT_PID"
+    stop_owned_child "$TAIL_PID"
+    stop_owned_child "$ECHO_PID"
+    if [ -n "$INPUT_DIR" ]; then
+        [ ! -e "$INPUT_FIFO" ] || rm -f "$INPUT_FIFO"
+        rmdir "$INPUT_DIR" 2>/dev/null || :
+    fi
+}
+trap cleanup_owned_children 0
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 python3 net_echo.py 2>> "$NET_ECHO_LOG" &
 ECHO_PID=$!
 
@@ -675,16 +710,22 @@ if [ "$MODE" = "interactive" ] || [ "$MODE" = "interactive-debug" ]; then
     else
         echo "interactive-debug 模式（'D'）: 应用级 debug——命令执行证据行打印（exec 链/退出与死亡转换行）；判定 = 现 NORMAL 全判定集；敲 exit → 全链级联 → SRST → QEMU 退出码 0"
     fi
-    # POSIX：非交互 shell 中后台命令的 stdin 会被置为 /dev/null——QEMU 必须
-    # 前台运行才能真正继承脚本 stdin（终端或管道直通 UART）；tail 先起
-    # （后台读日志文件，实时回显终端）。QEMU 退出码即命令返回值。
+    # 后台命令默认 stdin=/dev/null；显式复制本轮 stdin 给 QEMU，保持
+    # 终端/管道到 UART 的直通，并让本脚本持有可等待的 QEMU child 身份。
     tail -f "$LOG" &
     TAIL_PID=$!
-    $QEMU_CMD > "$LOG" 2>&1
+    exec 3<&0
+    $QEMU_CMD <&3 > "$LOG" 2>&1 &
+    QEMU_PID=$!
+    exec 3<&-
+    wait "$QEMU_PID"
     QEMU_STATUS=$?
-    kill "$TAIL_PID" 2>/dev/null
+    QEMU_PID=
+    stop_owned_child "$TAIL_PID"
+    TAIL_PID=
     # Task H：QEMU 结束后终止 echo helper（生命周期与验证模式一致）
-    kill "$ECHO_PID" 2>/dev/null
+    stop_owned_child "$ECHO_PID"
+    ECHO_PID=
     if [ "$QEMU_STATUS" -ne 0 ]; then
         echo "" >&2
         echo "错误: QEMU 退出码 ${QEMU_STATUS}（交互模式期望 0 = shell exit → 级联收口 → SRST 正常关机；非 0 = QEMU 被 kill/异常退出）" >&2
@@ -1888,12 +1929,31 @@ fi
 # sleep 节奏经管道逐条注入（每条 < 16 字节——UART RX FIFO 16B 不溢出；
 # 2-5s 间隔覆盖命令处理时间）。T0=40s：shell 于 ~tick 450（~23s）进入
 # 读行循环，40s 时注入首条——留 ~17s 裕量（压力复验稳定；判定基于日志
-# 行存在性，不依赖精确时序）。`$!` 仍为 QEMU 进程 pid（管道末元素）。
-# 不用 tee 的原因同前（保持可精确终止）；输入侧为 subshell，QEMU 退出后
-# 其 printf 触发 SIGPIPE 自然结束。
+# 行存在性，不依赖精确时序）。输入侧和 QEMU 各由本脚本单独持有并回收。
 # J4（D50）：在 run crash 之后追加 snapshot/caps/blktest/rollback 四命令
 # （各 2s 间隔；全部 < 16B）。
-( sleep 40
+INPUT_DIR=$(mktemp -d "${TMPDIR:-/tmp}/scriptos-verify-input.XXXXXX") || exit 1
+INPUT_FIFO="$INPUT_DIR/input"
+mkfifo "$INPUT_FIFO" || exit 1
+( producer_sleep_pid=
+  producer_stop() {
+    trap - HUP INT TERM
+    [ -z "$producer_sleep_pid" ] || {
+      kill "$producer_sleep_pid" 2>/dev/null || :
+      wait "$producer_sleep_pid" 2>/dev/null || :
+    }
+    exit 143
+  }
+  trap producer_stop HUP INT TERM
+  sleep() {
+    command sleep "$@" &
+    producer_sleep_pid=$!
+    wait "$producer_sleep_pid"
+    sleep_status=$?
+    producer_sleep_pid=
+    return "$sleep_status"
+  }
+  sleep 40
   printf 'echo hi\n'
   sleep 2
   printf 'badcmd\n'
@@ -1915,23 +1975,44 @@ fi
   printf 'rollback main\n'
   sleep 2
   printf 'exit\n'
-) | $QEMU_CMD > "$LOG" 2>&1 &
+) > "$INPUT_FIFO" &
+INJECT_PID=$!
+$QEMU_CMD < "$INPUT_FIFO" > "$LOG" 2>&1 &
 QEMU_PID=$!
 
-# 兜底超时 180s（J 相位交互输入使总时长 ~70s；正常路径 boot 经 SBI
-# shutdown 在输入节奏结束 + 级联收口后退出）：若 QEMU 挂死，哨兵进程
-# 终止它，防止自动化卡住（被超时终止视为失败）。
-( sleep 180; kill -TERM "$QEMU_PID" 2>/dev/null; sleep 2; kill -KILL "$QEMU_PID" 2>/dev/null ) &
+# 兜底超时 180s：哨兵仅通知本轮脚本，脚本自身负责关闭并回收子进程；
+# 不让哨兵在 QEMU 已回收后继续持有可能复用的 PID。
+RUN_SH_PID=$$
+TIMED_OUT=0
+USR1_WAIT_STATUS=$((128 + $(kill -l USR1)))
+trap 'TIMED_OUT=1' USR1
+( sleep 180 &
+  sleep_pid=$!
+  trap 'kill "$sleep_pid" 2>/dev/null || :; wait "$sleep_pid" 2>/dev/null || :; exit 0' TERM
+  wait "$sleep_pid" || exit 0
+  kill -USR1 "$RUN_SH_PID" 2>/dev/null
+) &
 TIMER_PID=$!
 
 wait "$QEMU_PID"
 QEMU_STATUS=$?
-kill "$TIMER_PID" 2>/dev/null
-wait "$TIMER_PID" 2>/dev/null
+if [ "$TIMED_OUT" -eq 1 ] && [ "$QEMU_STATUS" -eq "$USR1_WAIT_STATUS" ]; then
+    stop_owned_qemu
+    QEMU_STATUS=124
+fi
+QEMU_PID=
+stop_owned_child "$TIMER_PID"
+TIMER_PID=
+stop_owned_child "$INJECT_PID"
+INJECT_PID=
+[ ! -e "$INPUT_FIFO" ] || rm -f "$INPUT_FIFO"
+rmdir "$INPUT_DIR" 2>/dev/null || :
+INPUT_DIR=
+INPUT_FIFO=
 
 # Task H：QEMU 结束后终止 echo helper 并打印其日志（判定证据的一部分）
-kill "$ECHO_PID" 2>/dev/null
-wait "$ECHO_PID" 2>/dev/null
+stop_owned_child "$ECHO_PID"
+ECHO_PID=
 echo "---- net-echo helper log ----"
 cat "$NET_ECHO_LOG"
 
@@ -1940,7 +2021,7 @@ cat "$LOG"
 
 if [ "$QEMU_STATUS" -ne 0 ]; then
     echo "" >&2
-    echo "错误: QEMU 退出码 ${QEMU_STATUS}（期望 0；被 60s 兜底超时终止同样视为失败）" >&2
+    echo "错误: QEMU 退出码 ${QEMU_STATUS}（期望 0；被 180s 兜底超时终止同样视为失败）" >&2
     echo "完整日志: $LOG" >&2
     exit 1
 fi

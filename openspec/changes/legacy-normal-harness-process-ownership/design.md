@@ -12,6 +12,8 @@
 
 保持原 stdin 管道和 UART 命令注入，保留 guest 日志判定及 child 返回码。未知端口 owner/旧日志不是本轮 child，拒绝或报告冲突；本项不通过引入额外 daemon、兼容模式或更宽的 kill pattern 处理它们。
 
+实现使用本轮私有 FIFO，让 wrapper 的注入器和 `run.sh` 分别成为可等待的直接 child。`run.sh` 显式复制原 stdin 到后台 QEMU；默认验证模式的注入器也使用私有 FIFO。每个创建者记录自身直接 child 的 PID，watchdog 只向创建它的脚本发送超时信号，由该脚本终止并等待未回收的 child。注入器及 watchdog 在当前 `sleep` 被中断时一并回收它，避免只终止外层 shell 后留下睡眠进程。wait 正常完成后的迟到超时信号不得再把已回收 PID 当作终止目标。
+
 ## 验证边界
 
 宿主 helper 场景覆盖成功、child 非零、timeout、wrapper 被信号终止和重试；同时运行一个无关、可识别的测试 child，证明其继续存活且没有收到信号。必须核实本轮所有 child 已回收，不能只断言 wrapper 返回。

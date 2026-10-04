@@ -9,10 +9,7 @@
 # 与 B 的 "[B]sos" 都出现后才开始注入（A boot 完成 → B 由 op 6 触发创建 →
 # B 静默 boot ~15s；两者齐备 = 双栈就绪，此后 B 静默空转不污染 A 的
 # 证据行）。上限 300s——boot 超时 = flake 失败进入下一轮。
-# watchdog 自匹配防护：pgrep pattern 用字符类 [4]/[y] 写法——wrapper 的
-# cmdline 含字面 "qemu-system-riscv6[4]" 不会被正则命中（否则 pgrep 先
-# 匹配到自己的 wrapper、kill 自杀于 xargs 中途、QEMU 未被杀 → 尝试永久
-# 挂起，实测踩坑）。
+# watchdog 只通知本轮 wrapper；run.sh 回收自己创建的 QEMU/echo/tail。
 # **Task M3+N2+N3（2026-08-16）**：提示符带 cwd（sos:/> / sos:/tmp>）；
 # 注入序列在 rollback main 之后追加 help/about/feat。
 # **Task Shell-app / D54**：demo ×7 删除（→ ROADMAP）；help/about/feat 保留。
@@ -26,19 +23,68 @@
 # 但非交互 → 结构化拒绝 + 前台不变）；切换块保持——switch 1 后 [B]sos
 # 立即出现（shell 跳变检测重印，无需回车）与 switch 0 后 [A]sos 立即
 # 出现的顺序判定在 run.sh interactive-debug 断言段（W2FIX_FLAT）。
-cd /Users/lordcasser/workspace/projects/ScriptOS/crates/boot || exit 9
+cd "$(dirname "$0")" || exit 9
+INPUT_DIR=$(mktemp -d "${TMPDIR:-/tmp}/scriptos-normal-retry.XXXXXX") || exit 1
+INPUT_FIFO="$INPUT_DIR/input"
+PRODUCER_PID=
+RUN_PID=
+WATCH_PID=
+TIMED_OUT=0
+USR1_WAIT_STATUS=$((128 + $(kill -l USR1)))
+stop_owned_child() {
+  owned_pid=$1
+  [ -n "$owned_pid" ] || return 0
+  kill "$owned_pid" 2>/dev/null || :
+  wait "$owned_pid" 2>/dev/null || :
+}
+cleanup_owned_children() {
+  trap - 0 HUP INT TERM USR1
+  stop_owned_child "$WATCH_PID"
+  stop_owned_child "$RUN_PID"
+  stop_owned_child "$PRODUCER_PID"
+  [ ! -e "$INPUT_FIFO" ] || rm -f "$INPUT_FIFO"
+  rmdir "$INPUT_DIR" 2>/dev/null || :
+}
+trap cleanup_owned_children 0
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'TIMED_OUT=1' USR1
+RETRY_PID=$$
 RC=1
 for attempt in 1 2 3 4 5 6 7 8 9 10; do
-  pgrep -f "qemu-system-riscv6[4]" | xargs -r kill 2>/dev/null
-  pgrep -f "net_echo.p[y]" | xargs -r kill 2>/dev/null
-  sleep 3
+  TIMED_OUT=0
   # 注入侧与 run.sh 并行启动：不清空旧 log 会立刻命中上一轮的
   # "sos:/>" / "ws op: self -> ws id 1"，命令灌进 UART 过早。
   : > target/boot.log
   echo "===== NORMAL attempt $attempt ====="
-  ( sleep 1200; pgrep -f "qemu-system-riscv6[4]" | xargs -r kill 2>/dev/null ) &
-  WATCH=$!
-  ( n=0
+  mkfifo "$INPUT_FIFO" || exit 1
+  ( sleep 1200 &
+    sleep_pid=$!
+    trap 'kill "$sleep_pid" 2>/dev/null || :; wait "$sleep_pid" 2>/dev/null || :; exit 0' TERM
+    wait "$sleep_pid" || exit 0
+    kill -USR1 "$RETRY_PID" 2>/dev/null
+  ) &
+  WATCH_PID=$!
+  ( producer_sleep_pid=
+    producer_stop() {
+      trap - HUP INT TERM
+      [ -z "$producer_sleep_pid" ] || {
+        kill "$producer_sleep_pid" 2>/dev/null || :
+        wait "$producer_sleep_pid" 2>/dev/null || :
+      }
+      exit 143
+    }
+    trap producer_stop HUP INT TERM
+    sleep() {
+      command sleep "$@" &
+      producer_sleep_pid=$!
+      wait "$producer_sleep_pid"
+      sleep_status=$?
+      producer_sleep_pid=
+      return "$sleep_status"
+    }
+    n=0
     while [ $n -lt 150 ]; do
       grep -q "sos:/>" target/boot.log 2>/dev/null && grep -q "ws op: self -> ws id 1" target/boot.log 2>/dev/null && break
       n=$((n + 1)); sleep 2
@@ -170,10 +216,24 @@ for attempt in 1 2 3 4 5 6 7 8 9 10; do
     printf 'ls\n'; sleep 3
     printf 'exit\n'; sleep 2
     printf 'exit\n'
-  ) | ./run.sh interactive-debug > /tmp/normal_out_$attempt.txt 2>&1
+  ) > "$INPUT_FIFO" &
+  PRODUCER_PID=$!
+  ./run.sh interactive-debug < "$INPUT_FIFO" > /tmp/normal_out_$attempt.txt 2>&1 &
+  RUN_PID=$!
+  wait "$RUN_PID"
   RC=$?
-  kill $WATCH 2>/dev/null
-  wait $WATCH 2>/dev/null
+  # Only an interrupted wait still owns an unreaped child. A watchdog signal
+  # arriving after a normal wait must not turn the reaped PID into a kill target.
+  if [ "$TIMED_OUT" -eq 1 ] && [ "$RC" -eq "$USR1_WAIT_STATUS" ]; then
+    stop_owned_child "$RUN_PID"
+    RC=124
+  fi
+  RUN_PID=
+  stop_owned_child "$WATCH_PID"
+  WATCH_PID=
+  stop_owned_child "$PRODUCER_PID"
+  PRODUCER_PID=
+  rm -f "$INPUT_FIFO"
   cp target/boot.log /tmp/normal_log_$attempt.txt
   if [ "$RC" -eq 0 ]; then
     echo "SUCCESS attempt=$attempt"

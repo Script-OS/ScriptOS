@@ -1,6 +1,6 @@
 # M1 持久化、关机、资源验收与生产切换审计（2026-10-04）
 
-本轮按 H1–H4、I1–I3、J1–J3、K1–K3 的 task/spec 核对13个实施切片，接续 [A–G主链的33项报告](20261004-m1-login-app-chain.md)，共同覆盖当前M1交接的46片。确认一项独立P2：旧NORMAL验证工具用全局进程名清理/timeout，会把其他验证或交互会话纳入终止目标；已先立 [进程归属项目](../legacy-normal-harness-process-ownership/proposal.md)，5项任务均未实施，原脚本未改。
+本轮按 H1–H4、I1–I3、J1–J3、K1–K3 的 task/spec 核对13个实施切片，接续 [A–G主链的33项报告](20261004-m1-login-app-chain.md)，共同覆盖当前M1交接的46片。确认一项独立P2：旧NORMAL验证工具用全局进程名清理/timeout，会把其他验证或交互会话纳入终止目标；已先立 [进程归属项目](../../legacy-normal-harness-process-ownership/proposal.md)，5项任务均未实施，原脚本未改。
 
 四个change的tasks各勾选3项**设计交接**，implementation-plan均明确 `runtime NOT IMPLEMENTED`。本轮不把这些勾选、旧文件树分支命令、guest SRST、host codec或C4根启动算作M1运行成果。fork/rollback、多owner关机、D121矩阵和唯一默认生产入口仍由原change交付；没有为已规划缺口重复立项。
 
@@ -49,6 +49,8 @@ H-R raw物理回收在总交接中明确后置，不计这13片，也不借满�
 `run.sh:681–687` 创建tail、前台QEMU及echo并在普通返回时清理部分child；`1917–1933` 的验证分支已保存QEMU/timer PID并wait，但不能使外层全局选择器正确。实现应回到原创建者确定归属，补齐信号/失败/timeout的回收，且保留交互stdin。固定18001端口、共享日志/镜像及hardcoded目录属于可独立处理的工具隔离债务，不扩大本P2范围。
 
 观察两种返回：逐字复制原wrapper，邻接run.sh为消费stdin的mock，PATH内pkill只记录参数、sleep不等待。child返回0和17、mock pkill返回0和1；两次均记录上述两条无scope argv、原8条输入和原返回码传播。mock未枚举或signal任何进程，normal_retry未执行。证据仅证明宿主wrapper选择/传播，不能证明QEMU启动或guest行为。新项目沿上述接缝修复并以无关child存活、本轮child全回收及原NORMAL consumer复验验收，不替代C5 power协议。
+
+实施追踪（2026-10-04）：[进程归属项目](../../legacy-normal-harness-process-ownership/evidence.md)已完成脚本改造与8项宿主隔离回归；本机原 `./run.sh interactive-debug` 因缺少boot ELF在preflight返回1，未进入QEMU，故原NORMAL consumer复验仍未完成。以上不改写本次审计时的原始选择器观察。
 
 ## 验证和交付
 
