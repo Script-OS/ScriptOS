@@ -1,0 +1,32 @@
+{
+  "note": "QA-only verifier iterations; none ran Cargo, tests, guest, signing, QEMU, or archive programs. Product checks in the evidence were not rerun.",
+  "attempts": [
+    {
+      "attempt": 1,
+      "returncode": 1,
+      "failure": "Independent QA adapter expected package/target fields directly on host test_runs; archive stores them in test_identities.",
+      "raw_stdout": "qa-attempt-1.stdout",
+      "raw_stderr": "qa-attempt-1.stderr",
+      "timestamp": "not retained before correction",
+      "product_commands_run": false
+    },
+    {
+      "attempt": 2,
+      "returncode": 0,
+      "scope": "First complete archive/report/navigation-presence pass before adding explicit parsing of navigation link targets.",
+      "raw_stdout": "qa-attempt-2.stdout",
+      "raw_stderr": "qa-attempt-2.stderr",
+      "timestamp": "not separately recorded",
+      "product_commands_run": false
+    },
+    {
+      "attempt": 3,
+      "returncode": 0,
+      "scope": "Final pass with report and publication-navigation links resolved individually.",
+      "raw_stdout": "qa.stdout",
+      "raw_stderr": "qa.stderr",
+      "execution_metadata": "qa-execution.json",
+      "product_commands_run": false
+    }
+  ]
+}

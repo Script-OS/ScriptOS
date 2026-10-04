@@ -1,0 +1,136 @@
+[
+  {
+    "label": "cargo-version",
+    "argv": [
+      "/Users/lordcasser/.rustup/toolchains/nightly-2026-07-20-aarch64-apple-darwin/bin/cargo",
+      "-vV"
+    ],
+    "cwd": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261005/anonymous-memory-contract-recheck/target-check",
+    "started_utc": "2026-10-04T20:54:36.790940+00:00",
+    "finished_utc": "2026-10-04T20:54:36.800390+00:00",
+    "returncode": 0
+  },
+  {
+    "label": "rustc-version",
+    "argv": [
+      "/Users/lordcasser/.rustup/toolchains/nightly-2026-07-20-aarch64-apple-darwin/bin/rustc",
+      "-vV"
+    ],
+    "cwd": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261005/anonymous-memory-contract-recheck/target-check",
+    "started_utc": "2026-10-04T20:54:36.800560+00:00",
+    "finished_utc": "2026-10-04T20:54:36.813153+00:00",
+    "returncode": 0
+  },
+  {
+    "label": "lock",
+    "argv": [
+      "/Users/lordcasser/.rustup/toolchains/nightly-2026-07-20-aarch64-apple-darwin/bin/cargo",
+      "generate-lockfile",
+      "--offline"
+    ],
+    "cwd": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261005/anonymous-memory-contract-recheck/target-check",
+    "started_utc": "2026-10-04T20:54:36.813322+00:00",
+    "finished_utc": "2026-10-04T20:54:36.842775+00:00",
+    "returncode": 0
+  },
+  {
+    "label": "raw-safe",
+    "argv": [
+      "/Users/lordcasser/.rustup/toolchains/nightly-2026-07-20-aarch64-apple-darwin/bin/cargo",
+      "check",
+      "--locked",
+      "--offline",
+      "-Z",
+      "json-target-spec",
+      "-Z",
+      "build-std=core,compiler_builtins",
+      "-Z",
+      "build-std-features=compiler-builtins-mem",
+      "--target",
+      "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261005/anonymous-memory-contract-recheck/target-check/scriptos-rv64.json",
+      "--message-format=json",
+      "-p",
+      "audit-raw-safe",
+      "--lib"
+    ],
+    "cwd": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261005/anonymous-memory-contract-recheck/target-check",
+    "started_utc": "2026-10-04T20:54:36.842962+00:00",
+    "finished_utc": "2026-10-04T20:54:43.670975+00:00",
+    "returncode": 101
+  },
+  {
+    "label": "anonymous-safe",
+    "argv": [
+      "/Users/lordcasser/.rustup/toolchains/nightly-2026-07-20-aarch64-apple-darwin/bin/cargo",
+      "check",
+      "--locked",
+      "--offline",
+      "-Z",
+      "json-target-spec",
+      "-Z",
+      "build-std=core,compiler_builtins",
+      "-Z",
+      "build-std-features=compiler-builtins-mem",
+      "--target",
+      "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261005/anonymous-memory-contract-recheck/target-check/scriptos-rv64.json",
+      "--message-format=json",
+      "-p",
+      "audit-anonymous-safe",
+      "--lib"
+    ],
+    "cwd": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261005/anonymous-memory-contract-recheck/target-check",
+    "started_utc": "2026-10-04T20:54:43.671439+00:00",
+    "finished_utc": "2026-10-04T20:54:43.744775+00:00",
+    "returncode": 101
+  },
+  {
+    "label": "raw-legal",
+    "argv": [
+      "/Users/lordcasser/.rustup/toolchains/nightly-2026-07-20-aarch64-apple-darwin/bin/cargo",
+      "check",
+      "--locked",
+      "--offline",
+      "-Z",
+      "json-target-spec",
+      "-Z",
+      "build-std=core,compiler_builtins",
+      "-Z",
+      "build-std-features=compiler-builtins-mem",
+      "--target",
+      "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261005/anonymous-memory-contract-recheck/target-check/scriptos-rv64.json",
+      "--message-format=json",
+      "-p",
+      "audit-raw-legal",
+      "--lib"
+    ],
+    "cwd": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261005/anonymous-memory-contract-recheck/target-check",
+    "started_utc": "2026-10-04T20:54:43.745771+00:00",
+    "finished_utc": "2026-10-04T20:54:43.813965+00:00",
+    "returncode": 0
+  },
+  {
+    "label": "pure-constructor",
+    "argv": [
+      "/Users/lordcasser/.rustup/toolchains/nightly-2026-07-20-aarch64-apple-darwin/bin/cargo",
+      "check",
+      "--locked",
+      "--offline",
+      "-Z",
+      "json-target-spec",
+      "-Z",
+      "build-std=core,compiler_builtins",
+      "-Z",
+      "build-std-features=compiler-builtins-mem",
+      "--target",
+      "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261005/anonymous-memory-contract-recheck/target-check/scriptos-rv64.json",
+      "--message-format=json",
+      "-p",
+      "audit-pure-constructor",
+      "--lib"
+    ],
+    "cwd": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261005/anonymous-memory-contract-recheck/target-check",
+    "started_utc": "2026-10-04T20:54:43.814535+00:00",
+    "finished_utc": "2026-10-04T20:54:43.882985+00:00",
+    "returncode": 0
+  }
+]

@@ -1,0 +1,40 @@
+{
+  "attempts": [
+    {
+      "attempt": 1,
+      "returncode": 1,
+      "failed_assertion": "identities == stored",
+      "script": "validation-initial.py",
+      "manifest": "manifest-initial.json",
+      "stderr": "validation-initial.stderr",
+      "reason": "portable verifier guessed bin:scriptos-pm instead of the exact recorded scriptos-pm target identity",
+      "product_commands_rerun": false,
+      "stderr_origin": "tool output transcribed after failure; not a separately redirected process stream"
+    },
+    {
+      "attempt": 2,
+      "returncode": 1,
+      "script": "validation-second.py",
+      "manifest": "manifest-second.json",
+      "failed_assertion": "compile_commands return codes in assumed order",
+      "reason": "verifier counted all seven target records as four fixture commands; three records are cargo-version, rustc-version and lock preparation",
+      "product_commands_rerun": false
+    },
+    {
+      "attempt": 3,
+      "returncode": 1,
+      "script": "validation-third.py",
+      "manifest": "manifest-third.json",
+      "failed_assertion": "all seven command labels compared to four fixture labels",
+      "reason": "the label comparison still included three successful preparation records; now filter exact fixture labels and separately validate preparation",
+      "product_commands_rerun": false
+    },
+    {
+      "attempt": 4,
+      "returncode": 0,
+      "stdout": "readback.stdout",
+      "stderr": "readback.stderr",
+      "product_commands_rerun": false
+    }
+  ]
+}

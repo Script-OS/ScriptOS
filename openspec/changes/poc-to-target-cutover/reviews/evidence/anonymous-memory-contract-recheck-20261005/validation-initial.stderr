@@ -1,0 +1,4 @@
+Traceback (most recent call last):
+  File "openspec/changes/poc-to-target-cutover/reviews/evidence/anonymous-memory-contract-recheck-20261005/verify.py", line 54, in <module>
+    assert identities == stored
+AssertionError

@@ -1,0 +1,74 @@
+[
+  {
+    "name": "package",
+    "argv": [
+      "/Users/lordcasser/.rustup/toolchains/nightly-2026-07-20-aarch64-apple-darwin/bin/cargo",
+      "build",
+      "--locked",
+      "--offline",
+      "-Z",
+      "json-target-spec",
+      "-Z",
+      "build-std=core,alloc,compiler_builtins",
+      "-Z",
+      "build-std-features=compiler-builtins-mem",
+      "-p",
+      "scriptos-system-services",
+      "--release",
+      "--target",
+      "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261005/anonymous-memory-contract-recheck/target-check/scriptos-rv64.json",
+      "--message-format=json",
+      "--features",
+      "c4-memory-import,package-verification",
+      "--bin",
+      "scriptos-package"
+    ],
+    "cwd": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261005/anonymous-memory-contract-recheck/host/source",
+    "started_utc": "2026-10-04T20:56:11.611824+00:00",
+    "finished_utc": "2026-10-04T20:56:35.620072+00:00",
+    "returncode": 0,
+    "environment_overrides": {
+      "RUSTC": "/Users/lordcasser/.rustup/toolchains/nightly-2026-07-20-aarch64-apple-darwin/bin/rustc",
+      "RUSTFLAGS": "-Zunstable-options -C panic=immediate-abort -Z emit-stack-sizes=y -C jump-tables=no -C lto=fat -C embed-bitcode=yes -C link-arg=-pie -C link-arg=--no-dynamic-linker -C link-arg=-z -C link-arg=rodynamic -C link-arg=--build-id=none -C link-arg=-Tcrates/runtime-native/package-linker.ld",
+      "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261005/anonymous-memory-contract-recheck/target-check/cargo-target",
+      "CARGO_BUILD_JOBS": "1",
+      "CARGO_INCREMENTAL": "0"
+    }
+  },
+  {
+    "name": "assembler",
+    "argv": [
+      "/Users/lordcasser/.rustup/toolchains/nightly-2026-07-20-aarch64-apple-darwin/bin/cargo",
+      "build",
+      "--locked",
+      "--offline",
+      "-Z",
+      "json-target-spec",
+      "-Z",
+      "build-std=core,compiler_builtins",
+      "-Z",
+      "build-std-features=compiler-builtins-mem",
+      "-p",
+      "scriptos-system-services",
+      "--release",
+      "--target",
+      "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261005/anonymous-memory-contract-recheck/target-check/scriptos-rv64.json",
+      "--message-format=json",
+      "--features",
+      "c4-memory-import",
+      "--bin",
+      "scriptos-assembler"
+    ],
+    "cwd": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261005/anonymous-memory-contract-recheck/host/source",
+    "started_utc": "2026-10-04T20:56:35.621143+00:00",
+    "finished_utc": "2026-10-04T20:56:54.970205+00:00",
+    "returncode": 0,
+    "environment_overrides": {
+      "RUSTC": "/Users/lordcasser/.rustup/toolchains/nightly-2026-07-20-aarch64-apple-darwin/bin/rustc",
+      "RUSTFLAGS": "-Zunstable-options -C panic=immediate-abort -Z emit-stack-sizes=y -C jump-tables=no -C link-arg=-pie -C link-arg=--no-dynamic-linker -C link-arg=-z -C link-arg=rodynamic -C link-arg=--build-id=none -C link-arg=-Tcrates/runtime-native/assembler-linker.ld",
+      "CARGO_TARGET_DIR": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261005/anonymous-memory-contract-recheck/target-check/cargo-target",
+      "CARGO_BUILD_JOBS": "1",
+      "CARGO_INCREMENTAL": "0"
+    }
+  }
+]

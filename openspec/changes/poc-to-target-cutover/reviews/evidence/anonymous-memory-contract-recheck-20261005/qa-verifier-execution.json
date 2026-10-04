@@ -1,0 +1,13 @@
+{
+  "argv": [
+    "/opt/homebrew/opt/python@3.14/bin/python3.14",
+    "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/poc-to-target-cutover/reviews/evidence/anonymous-memory-contract-recheck-20261005/verify.py"
+  ],
+  "cwd": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/poc-to-target-cutover/reviews/evidence/anonymous-memory-contract-recheck-20261005",
+  "started_utc": "2026-10-04T21:12:31.664114+00:00",
+  "finished_utc": "2026-10-04T21:12:31.753365+00:00",
+  "returncode": 0,
+  "stdout_file": "verifier.stdout",
+  "stderr_file": "verifier.stderr",
+  "purpose": "Portable archive data readback only; no commands from archive executed."
+}

@@ -1,0 +1,46 @@
+{
+  "status": "PASS",
+  "owned_local_links": 8,
+  "checks": [
+    {
+      "from": "openspec/changes/poc-to-target-cutover/reviews/20261005-anonymous-memory-contract-recheck.md",
+      "target": "20261005-native-trap-safety-recheck.md",
+      "exists": true
+    },
+    {
+      "from": "openspec/changes/poc-to-target-cutover/reviews/20261005-anonymous-memory-contract-recheck.md",
+      "target": "../../native-trap-rust-safety-boundary/followups/20261005-anonymous-memory-execution-contract.md",
+      "exists": true
+    },
+    {
+      "from": "openspec/changes/poc-to-target-cutover/reviews/20261005-anonymous-memory-contract-recheck.md",
+      "target": "evidence/anonymous-memory-contract-recheck-20261005/manifest.json",
+      "exists": true
+    },
+    {
+      "from": "openspec/changes/poc-to-target-cutover/reviews/20261005-anonymous-memory-contract-recheck.md",
+      "target": "../../native-trap-rust-safety-boundary/evidence/20261005-anonymous-memory-execution-contract.md",
+      "exists": true
+    },
+    {
+      "from": "openspec/changes/README.md",
+      "target": "native-trap-rust-safety-boundary/proposal.md",
+      "exists": true
+    },
+    {
+      "from": "openspec/changes/README.md",
+      "target": "native-trap-rust-safety-boundary/followups/20261005-anonymous-memory-execution-contract.md",
+      "exists": true
+    },
+    {
+      "from": "openspec/changes/README.md",
+      "target": "poc-to-target-cutover/reviews/20261005-anonymous-memory-contract-recheck.md",
+      "exists": true
+    },
+    {
+      "from": "openspec/changes/poc-to-target-cutover/plan.md",
+      "target": "reviews/20261005-anonymous-memory-contract-recheck.md",
+      "exists": true
+    }
+  ]
+}

@@ -1,0 +1,28 @@
+[
+  {
+    "argv": [
+      "openspec",
+      "validate",
+      "native-trap-rust-safety-boundary",
+      "--strict"
+    ],
+    "started_utc": "2026-10-04T21:12:47.511470+00:00",
+    "finished_utc": "2026-10-04T21:12:47.664527+00:00",
+    "returncode": 0,
+    "stdout": "native-trap-rust-safety-boundary-strict.stdout",
+    "stderr": "native-trap-rust-safety-boundary-strict.stderr"
+  },
+  {
+    "argv": [
+      "openspec",
+      "validate",
+      "poc-to-target-cutover",
+      "--strict"
+    ],
+    "started_utc": "2026-10-04T21:12:47.664785+00:00",
+    "finished_utc": "2026-10-04T21:12:47.808897+00:00",
+    "returncode": 0,
+    "stdout": "poc-to-target-cutover-strict.stdout",
+    "stderr": "poc-to-target-cutover-strict.stderr"
+  }
+]
