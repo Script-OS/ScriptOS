@@ -1,0 +1,39 @@
+{
+  "members": [
+    {
+      "path": "checks.zip",
+      "bytes": 554483,
+      "sha256": "cbe7d5c367ebd0ba3c19223818919b52e84b45d9b12822a314eeea1fc99bee86"
+    },
+    {
+      "path": "input-index.json",
+      "bytes": 18705,
+      "sha256": "c52238fba53b8beaf71cd37b8a78cf185e54b236755e73a3e280a428cdc1312f"
+    },
+    {
+      "path": "inputs.zip",
+      "bytes": 965941,
+      "sha256": "82bf9c7330b94d2c7838b6f8569f8ce7316c23eadbb20fbabec3ba771ce1e98e"
+    },
+    {
+      "path": "publication.json",
+      "bytes": 3116,
+      "sha256": "134ee10b43a9b76bef784823f73cf94cb3361c31565f5b0bf38c7e67cb02813b"
+    },
+    {
+      "path": "scope.json",
+      "bytes": 9540,
+      "sha256": "3650028a42a0a57d4857984d3c88ddb396bc55d42b5c67206b93967d853e57d3"
+    },
+    {
+      "path": "verify.py",
+      "bytes": 7474,
+      "sha256": "df5d387d428bb05ed7e143c074b3e1ae4954c036dc6b672be025bb301c3c1a7c"
+    }
+  ],
+  "limits": [
+    "Original sched/rpc modules compiled in a host fixture with mock neighbors, not a full HiveBase crate.",
+    "One observation asserts a current defect; no fix, Cargo, QEMU, hardware or guest execution.",
+    "Do not execute ZIP code or binary to verify evidence; use the read-only verifier."
+  ]
+}
