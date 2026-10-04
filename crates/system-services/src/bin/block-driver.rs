@@ -574,6 +574,7 @@ impl DriverRuntime {
         fence(Ordering::Release);
         self.available_index = self.available_index.wrapping_add(1);
         write_dma_u16(AVAILABLE_RING_OFFSET + 2, self.available_index);
+        // MmioRegisters::write32 orders the avail.idx RAM store before QueueNotify's MMIO store.
         notify_queue(&mut self.mmio, 0);
     }
 
@@ -718,16 +719,26 @@ impl ModernBlockRegisterAccess for MmioRegisters {
             fail_after_ready(BlockBootstrapFailureStage::RuntimeState);
         }
         // SAFETY: MM mapped this exact writable page and the transport core only uses aligned
-        // modern VirtIO register offsets inside it.
-        unsafe { read_volatile(self.base.add(offset as usize).cast::<u32>()) }
+        // modern VirtIO register offsets inside it. The I/O fences order prior register reads
+        // and writes before this read, and this read before following RAM accesses.
+        unsafe {
+            core::arch::asm!("fence io,i", options(nostack, preserves_flags));
+            let value = read_volatile(self.base.add(offset as usize).cast::<u32>());
+            core::arch::asm!("fence i,rw", options(nostack, preserves_flags));
+            value
+        }
     }
 
     fn write32(&mut self, offset: u32, value: u32) {
         if u64::from(offset) + 4 > PAGE_BYTES || offset % 4 != 0 {
             fail_after_ready(BlockBootstrapFailureStage::RuntimeState);
         }
-        // SAFETY: same mapping proof as `read32`; volatile preserves MMIO ordering semantics.
-        unsafe { write_volatile(self.base.add(offset as usize).cast::<u32>(), value) }
+        // SAFETY: same mapping proof as `read32`. The fence orders prior coherent DMA writes
+        // (including avail.idx) and MMIO operations before this device-register output.
+        unsafe {
+            core::arch::asm!("fence iorw,o", options(nostack, preserves_flags));
+            write_volatile(self.base.add(offset as usize).cast::<u32>(), value);
+        }
     }
 }
 

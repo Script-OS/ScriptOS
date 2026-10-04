@@ -1,0 +1,101 @@
+Source: /tmp/scriptos-block-ordering-trace.log (SHA-256 6e124d019a346604ce1f72935d881638605b83b3eacd75dbbc56ed17c7050798)
+QEMU 11.1.1 trace event lines are one-based positions in the full 31,115-line trace. Pointer values are process-local QEMU values.
+
+## last reset and queue reactivation
+28711: virtio_blk_rw_complete vdev 0x104c771d0 req 0xb96e8c140 ret 0
+28712: virtio_blk_req_complete vdev 0x104c771d0 req 0xb96e8c140 status 0
+28713: virtio_mmio_write_offset virtio_mmio_write offset 0x70 value 0x0
+28714: virtio_mmio_write_offset virtio_mmio_write offset 0x30 value 0x0
+28715: virtio_mmio_write_offset virtio_mmio_write offset 0x70 value 0x0
+28716: virtio_mmio_write_offset virtio_mmio_write offset 0x70 value 0x1
+28717: virtio_mmio_write_offset virtio_mmio_write offset 0x70 value 0x3
+28718: virtio_mmio_write_offset virtio_mmio_write offset 0x14 value 0x0
+28719: virtio_mmio_write_offset virtio_mmio_write offset 0x14 value 0x1
+28720: virtio_mmio_write_offset virtio_mmio_write offset 0x24 value 0x0
+28721: virtio_mmio_write_offset virtio_mmio_write offset 0x20 value 0x240
+28722: virtio_mmio_write_offset virtio_mmio_write offset 0x24 value 0x1
+28723: virtio_mmio_write_offset virtio_mmio_write offset 0x20 value 0x1
+28724: virtio_mmio_write_offset virtio_mmio_write offset 0x70 value 0xb
+28725: virtio_mmio_write_offset virtio_mmio_write offset 0x30 value 0x0
+28726: virtio_mmio_write_offset virtio_mmio_write offset 0x38 value 0x8
+28727: virtio_mmio_queue_write mmio_queue write 0x8 max 1024
+28728: virtio_mmio_write_offset virtio_mmio_write offset 0x80 value 0x91e5e000
+28729: virtio_mmio_write_offset virtio_mmio_write offset 0x84 value 0x0
+28730: virtio_mmio_write_offset virtio_mmio_write offset 0x90 value 0x91e5e080
+28731: virtio_mmio_write_offset virtio_mmio_write offset 0x94 value 0x0
+28732: virtio_mmio_write_offset virtio_mmio_write offset 0xa0 value 0x91e5e0a0
+28733: virtio_mmio_write_offset virtio_mmio_write offset 0xa4 value 0x0
+28734: virtio_mmio_write_offset virtio_mmio_write offset 0x44 value 0x1
+28735: virtio_mmio_write_offset virtio_mmio_write offset 0x70 value 0xf
+28736: virtio_queue_notify vdev 0x104c771d0 n 0 vq 0xb97b50000
+28737: virtio_mmio_write_offset virtio_mmio_write offset 0x70 value 0x0
+28738: virtio_mmio_write_offset virtio_mmio_write offset 0x70 value 0x1
+28739: virtio_mmio_write_offset virtio_mmio_write offset 0x70 value 0x3
+28740: virtio_mmio_write_offset virtio_mmio_write offset 0x14 value 0x0
+28741: virtio_mmio_write_offset virtio_mmio_write offset 0x14 value 0x1
+28742: virtio_mmio_write_offset virtio_mmio_write offset 0x24 value 0x0
+28743: virtio_mmio_write_offset virtio_mmio_write offset 0x20 value 0x0
+28744: virtio_mmio_write_offset virtio_mmio_write offset 0x24 value 0x1
+28745: virtio_mmio_write_offset virtio_mmio_write offset 0x20 value 0x1
+28746: virtio_mmio_write_offset virtio_mmio_write offset 0x70 value 0xb
+28747: virtio_mmio_write_offset virtio_mmio_write offset 0x30 value 0x0
+28748: virtio_mmio_write_offset virtio_mmio_write offset 0x38 value 0x8
+28749: virtio_mmio_queue_write mmio_queue write 0x8 max 1024
+28750: virtio_mmio_write_offset virtio_mmio_write offset 0x80 value 0x91e8d000
+28751: virtio_mmio_write_offset virtio_mmio_write offset 0x84 value 0x0
+28752: virtio_mmio_write_offset virtio_mmio_write offset 0x90 value 0x91e8d080
+28753: virtio_mmio_write_offset virtio_mmio_write offset 0x94 value 0x0
+28754: virtio_mmio_write_offset virtio_mmio_write offset 0xa0 value 0x91e8d0a0
+28755: virtio_mmio_write_offset virtio_mmio_write offset 0xa4 value 0x0
+
+## read/write and completion/ACK
+30415: virtio_blk_handle_read vdev 0x104c771d0 req 0xb96e8c140 sector 136120 nsectors 8
+30416: virtio_blk_rw_complete vdev 0x104c771d0 req 0xb96e8c140 ret 0
+30417: virtio_blk_req_complete vdev 0x104c771d0 req 0xb96e8c140 status 0
+30418: virtio_mmio_write_offset virtio_mmio_write offset 0x64 value 0x1
+30419: virtio_queue_notify vdev 0x104c771d0 n 0 vq 0xb97b50000
+30420: virtio_blk_handle_write vdev 0x104c771d0 req 0xb96e8c140 sector 136136 nsectors 8
+30421: virtio_blk_rw_complete vdev 0x104c771d0 req 0xb96e8c140 ret 0
+30422: virtio_blk_req_complete vdev 0x104c771d0 req 0xb96e8c140 status 0
+30423: virtio_mmio_write_offset virtio_mmio_write offset 0x64 value 0x1
+30424: virtio_queue_notify vdev 0x104c771d0 n 0 vq 0xb97b50000
+30425: virtio_blk_handle_write vdev 0x104c771d0 req 0xb96e8c140 sector 136144 nsectors 8
+30426: virtio_blk_rw_complete vdev 0x104c771d0 req 0xb96e8c140 ret 0
+30427: virtio_blk_req_complete vdev 0x104c771d0 req 0xb96e8c140 status 0
+30428: virtio_mmio_write_offset virtio_mmio_write offset 0x64 value 0x1
+
+## completion without read/write handler (Flush inference)
+30429: virtio_queue_notify vdev 0x104c771d0 n 0 vq 0xb97b50000
+30430: virtio_blk_req_complete vdev 0x104c771d0 req 0xb96e8c140 status 0
+30431: virtio_mmio_write_offset virtio_mmio_write offset 0x64 value 0x1
+30432: virtio_queue_notify vdev 0x104c771d0 n 0 vq 0xb97b50000
+30433: virtio_blk_handle_write vdev 0x104c771d0 req 0xb96e8c140 sector 133128 nsectors 8
+30434: virtio_blk_rw_complete vdev 0x104c771d0 req 0xb96e8c140 ret 0
+30435: virtio_blk_req_complete vdev 0x104c771d0 req 0xb96e8c140 status 0
+30436: virtio_mmio_write_offset virtio_mmio_write offset 0x64 value 0x1
+30437: virtio_queue_notify vdev 0x104c771d0 n 0 vq 0xb97b50000
+30438: virtio_blk_req_complete vdev 0x104c771d0 req 0xb96e8c140 status 0
+30439: virtio_mmio_write_offset virtio_mmio_write offset 0x64 value 0x1
+
+## later read/write/Flush/ACK
+31045: virtio_blk_handle_write vdev 0x104c771d0 req 0xb96e8c140 sector 136192 nsectors 8
+31046: virtio_blk_rw_complete vdev 0x104c771d0 req 0xb96e8c140 ret 0
+31047: virtio_blk_req_complete vdev 0x104c771d0 req 0xb96e8c140 status 0
+31048: virtio_mmio_write_offset virtio_mmio_write offset 0x64 value 0x1
+31049: virtio_queue_notify vdev 0x104c771d0 n 0 vq 0xb97b50000
+31050: virtio_blk_handle_write vdev 0x104c771d0 req 0xb96e8c140 sector 136200 nsectors 8
+31051: virtio_blk_rw_complete vdev 0x104c771d0 req 0xb96e8c140 ret 0
+31052: virtio_blk_req_complete vdev 0x104c771d0 req 0xb96e8c140 status 0
+31053: virtio_mmio_write_offset virtio_mmio_write offset 0x64 value 0x1
+31054: virtio_queue_notify vdev 0x104c771d0 n 0 vq 0xb97b50000
+31055: virtio_blk_req_complete vdev 0x104c771d0 req 0xb96e8c140 status 0
+31056: virtio_mmio_write_offset virtio_mmio_write offset 0x64 value 0x1
+31057: virtio_queue_notify vdev 0x104c771d0 n 0 vq 0xb97b50000
+31058: virtio_blk_handle_write vdev 0x104c771d0 req 0xb96e8c140 sector 133120 nsectors 8
+31059: virtio_blk_rw_complete vdev 0x104c771d0 req 0xb96e8c140 ret 0
+31060: virtio_blk_req_complete vdev 0x104c771d0 req 0xb96e8c140 status 0
+31061: virtio_mmio_write_offset virtio_mmio_write offset 0x64 value 0x1
+31062: virtio_queue_notify vdev 0x104c771d0 n 0 vq 0xb97b50000
+31063: virtio_blk_req_complete vdev 0x104c771d0 req 0xb96e8c140 status 0
+31064: virtio_mmio_write_offset virtio_mmio_write offset 0x64 value 0x1
+31065: virtio_queue_notify vdev 0x104c771d0 n 0 vq 0xb97b50000

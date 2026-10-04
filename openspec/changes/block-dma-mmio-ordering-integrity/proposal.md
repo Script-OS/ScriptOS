@@ -12,7 +12,7 @@ Device §2.1 把 fence 责任留在 HiveBase/Native 各自的 authority adapter�
 
 在既有 VU block authority adapter 内补足 admitted coherent-DMA profile 的发布到 MMIO 通知顺序，明确 volatile access 与硬件 I/O ordering 的职责。先保留 descriptor/entry→idx 的 release，再保证 idx→QueueNotify 覆盖内存写和 I/O 写。检查同一 MMIO adapter 的初始化、reset 与 interrupt-closure 访问，避免把不存在的硬件 ordering 写入 safety 注释。
 
-本项为 PROPOSED、未实施。主线 Rust、测试、ABI、预算、权威规格与原 task 勾选不变，不开放 C5 apply。
+本项已在 VU block MMIO adapter 实施；构建、反汇编、聚焦回归和真实 guest 设备观察见 [验收记录](evidence.md)。未改公共 ABI、预算、权威规格和原 cutover task，不开放 C5 apply。
 
 ## Capabilities
 
