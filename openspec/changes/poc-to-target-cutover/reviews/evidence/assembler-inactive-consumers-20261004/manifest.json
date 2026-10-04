@@ -1,0 +1,29 @@
+{
+  "members": {
+    "checks.zip": {
+      "bytes": 508420,
+      "sha256": "034abd2978dc3b8b14eafde399febe22a7098153fd456dab1032b8dfb5820f6d"
+    },
+    "input-index.json": {
+      "bytes": 7666,
+      "sha256": "d28285a4c15573d987b66e707f3bda6dd0c730bedea17cc901109222f47e496f"
+    },
+    "inputs.zip": {
+      "bytes": 554592,
+      "sha256": "b4c0447ac627d76d5dfd8b26b93588a8e549c92da4e48c6d72f31a0988740e15"
+    },
+    "publication.json": {
+      "bytes": 5453,
+      "sha256": "9f17a702908f2d6e37bb23b49b41f9c58f3a10ce03a07abc9a34027eb058fa89"
+    },
+    "scope.json": {
+      "bytes": 1511,
+      "sha256": "d8e316b4ffd3da3d35de94bdc06b0c0143cc53ab1dfcb373d1d7381be67203f9"
+    },
+    "verify.py": {
+      "bytes": 7620,
+      "sha256": "4b5d10c69fee19c06fcd8a70784f2e325ee4e5fcacb35275009c6051fc4412b7"
+    }
+  },
+  "limits": "Frozen host evidence; the verifier reads bytes only and never executes archived code."
+}

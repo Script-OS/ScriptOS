@@ -1,0 +1,50 @@
+{
+  "baseline_head": "9e0ddf67a2c93066942cc70be00c54fbca1a8fe7",
+  "review_clauses": 20,
+  "frozen_inputs": 25,
+  "source_files": 3,
+  "cargo_metadata": 2,
+  "original_test_files": 7,
+  "contract_files": 13,
+  "equal_baseline_head": 24,
+  "different_working_contract": "docs/decisions/index.md",
+  "d40_line_equal_head": true,
+  "supplemental_publication_inputs": 7,
+  "source_excerpts": 19,
+  "function_excerpts": 9,
+  "original_suites": [
+    15,
+    17,
+    10
+  ],
+  "shared_original_tests": 10,
+  "unique_original_tests": 22,
+  "observer_original_control_run": 10,
+  "new_host_observations": 6,
+  "wrong_current": 3,
+  "controls": 3,
+  "successful_commands": 10,
+  "strict_commands": 2,
+  "new_proposals": 1,
+  "unchecked_tasks": 4,
+  "initial_preflight_failure": {
+    "rc": 1,
+    "reason": "nonexistent crates/sos-services/Cargo.lock; corrected to inventoried root Cargo.lock",
+    "tests_started": false
+  },
+  "limits": [
+    "current-source function excerpts in host model store/IPC/registry/VA adapter",
+    "no whole production module compiled",
+    "no Cargo or RV64 build",
+    "no QEMU or guest",
+    "no formal typed graph, ordinary login/shell/app-deps validation",
+    "no signing key access",
+    "wrong-current observation PASS is not a repair PASS"
+  ],
+  "archived_binary": {
+    "path": "observer",
+    "bytes": 1360376,
+    "sha256": "750e0cfa3ebf086a85c7bae22d20e92d01a248d01fb1a4b6c38e49ee6f930417",
+    "purpose": "frozen host observation artifact, never executed by verifier"
+  }
+}

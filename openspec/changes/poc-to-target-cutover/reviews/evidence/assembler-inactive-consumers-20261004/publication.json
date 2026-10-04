@@ -1,0 +1,95 @@
+{
+  "baseline_head": "9e0ddf67a2c93066942cc70be00c54fbca1a8fe7",
+  "publication_head": "6b32b2044bd14c67645c86d01dad459a97f35800",
+  "owned_documents": {
+    "openspec/changes/poc-to-target-cutover/reviews/20261004-assembler-inactive-consumers.md": {
+      "bytes": 6387,
+      "sha256": "b33f18cc9377da23eb6514642dfec019ba5ba8b814b87d30b51e114f8ed43d6d"
+    },
+    "openspec/changes/legacy-assembler-inactive-consumer-reconciliation/.openspec.yaml": {
+      "bytes": 57,
+      "sha256": "b0f6955b21b7719691781ee3dab70b33c499fa77bfc34cda9d950c56bd45a64d"
+    },
+    "openspec/changes/legacy-assembler-inactive-consumer-reconciliation/proposal.md": {
+      "bytes": 1870,
+      "sha256": "ac1bfeba1aa645d66b1b330b3503b8c77eddce9b9fbf142de1245e3854678277"
+    },
+    "openspec/changes/legacy-assembler-inactive-consumer-reconciliation/design.md": {
+      "bytes": 1618,
+      "sha256": "4cc54377085a4b059b1655ce01cdf3f61d40dc7734b8c6705ac8b310f2d5693f"
+    },
+    "openspec/changes/legacy-assembler-inactive-consumer-reconciliation/tasks.md": {
+      "bytes": 833,
+      "sha256": "bec111ebd21ebf63946b8af62a47d1bf50a043aebdda172d64ef496f953c42fe"
+    }
+  },
+  "navigation": {
+    "openspec/changes/README.md": {
+      "working_before_sha256": "9ddcd60f4a3ef25921c5d6b8b7937b8b628c32647977ad309a263b532a253709",
+      "working_after_sha256": "16ed151da32316f35833e196d6dfe620175aa8403f8fd99af386fdc6efa17558",
+      "replacements": [],
+      "insertions": [
+        {
+          "anchor": "| [`legacy-assembler-replacement-dependent-invalidation/`](legacy-assembler-replacement-dependent-invalidation/proposal.md)",
+          "after": false,
+          "text": "| [`legacy-assembler-inactive-consumer-reconciliation/`](legacy-assembler-inactive-consumer-reconciliation/proposal.md) | 显式图更新中保留 inactive 消费者的恢复 | PROPOSED；P2、4项未实施。provider交接/返回时增量只有A、冷图A/B/C；failed不自动重试另保留。 |\n"
+        },
+        {
+          "anchor": "## 为什么 plan.md 是一个 umbrella change 而不是按 P0–P8 拆成九个\n",
+          "after": false,
+          "text": "**独立复审（2026-10-04，装配器inactive消费者）**：[20项报告](poc-to-target-cutover/reviews/20261004-assembler-inactive-consumers.md)在37c7571b之后确认provider交接/返回无法恢复保留inactive消费者，独立P2、4项未实施。25冻结输入/3Rust source、19原摘录、15/17/10原回归与6新观察、2strict完成；3错误现状+3控制，未执行Cargo/RV64/QEMU/guest，普通app-deps仍独立验收。\n\n"
+        }
+      ]
+    },
+    "openspec/changes/poc-to-target-cutover/plan.md": {
+      "working_before_sha256": "346de61542aae0a1e43e15d6e1f7c4c214333be10bd260d78e53d595b5adbe47",
+      "working_after_sha256": "abd9516669fd5fead39796ee54059ae095a27d4ea8c8a7713ad2fe57fdb4f947",
+      "replacements": [],
+      "insertions": [
+        {
+          "anchor": "## 2. 任务状态和证据等级\n\n",
+          "after": true,
+          "text": "**当前独立复审（2026-10-04，装配器inactive消费者）**：[20项报告](reviews/20261004-assembler-inactive-consumers.md)确认移除清绑定后same-revision skip漏掉新图仍需的inactive消费者，独立P2、4unchecked；原37c7571b替换失效项目保持4/4完成。25冻结输入（24同HEAD、D40行不变的ADR工作区副本1）/19摘录/15、17、10原回归（共享10原tests）/6新观察/2strict；3个冷热差异及3控制，无Cargo/RV64/QEMU/ordinary launch，failed不重试仍保留。\n\n"
+        }
+      ]
+    }
+  },
+  "supplemental_publication_inputs": {
+    "openspec/project.md": {
+      "bytes": 3863,
+      "sha256": "95341511f34e9736c64f91247567b8f4e840e8611f059f4f39854f50ef460c4f",
+      "purpose": "publication-only prerequisite/navigation beforeimage, not a host-test input"
+    },
+    "openspec/dev/implementation-guidelines.md": {
+      "bytes": 13505,
+      "sha256": "b157404214ff4bf27bbcbe39030b97d6ba154ce90413a702504e95afd67955b9",
+      "purpose": "publication-only prerequisite/navigation beforeimage, not a host-test input"
+    },
+    "docs/architecture/index.md": {
+      "bytes": 22117,
+      "sha256": "4a4256cd9f4dcc79e93ddb168650670b6ba0495745f9e1a9dcbddc8702a8c0e9",
+      "purpose": "publication-only prerequisite/navigation beforeimage, not a host-test input"
+    },
+    "openspec/changes/poc-to-target-cutover/plan.md": {
+      "bytes": 1028179,
+      "sha256": "346de61542aae0a1e43e15d6e1f7c4c214333be10bd260d78e53d595b5adbe47",
+      "purpose": "publication-only prerequisite/navigation beforeimage, not a host-test input"
+    },
+    "openspec/changes/poc-to-target-cutover/milestones/closed-world-cutover.md": {
+      "bytes": 23675,
+      "sha256": "1196ef0b2c633fe144791ca697f3c65124a0dc632e66d447a3eb9902d01611bc",
+      "purpose": "publication-only prerequisite/navigation beforeimage, not a host-test input"
+    },
+    "docs/roadmap/milestones/m1.md": {
+      "bytes": 24813,
+      "sha256": "475dcc061af43e051e1543651141f389395d08e72a20a389a935651a4192d1cd",
+      "purpose": "publication-only prerequisite/navigation beforeimage, not a host-test input"
+    },
+    "openspec/changes/README.md": {
+      "bytes": 54401,
+      "sha256": "9ddcd60f4a3ef25921c5d6b8b7937b8b628c32647977ad309a263b532a253709",
+      "purpose": "publication-only prerequisite/navigation beforeimage, not a host-test input"
+    }
+  },
+  "source_and_original_tasks_modified": false
+}

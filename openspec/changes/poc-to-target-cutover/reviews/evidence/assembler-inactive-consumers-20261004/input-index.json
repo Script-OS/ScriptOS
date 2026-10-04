@@ -1,0 +1,155 @@
+{
+  "baseline_head": "9e0ddf67a2c93066942cc70be00c54fbca1a8fe7",
+  "inputs": {
+    "crates/sos-services/src/bin/service_assembler.rs": {
+      "bytes": 62829,
+      "sha256": "f352955e2c1f99d3656b790afcd869d53b79a0754f9ed05281f4f14d5268da6a",
+      "baseline_head_sha256": "f352955e2c1f99d3656b790afcd869d53b79a0754f9ed05281f4f14d5268da6a",
+      "equal_head": true
+    },
+    "crates/sos-services/src/bin/service_ipc_reg.rs": {
+      "bytes": 27137,
+      "sha256": "b5e7357424ffe1bbc69bc8c0b1275b3a9114fb210123caf41121ccfa8e40c88b",
+      "baseline_head_sha256": "b5e7357424ffe1bbc69bc8c0b1275b3a9114fb210123caf41121ccfa8e40c88b",
+      "equal_head": true
+    },
+    "crates/sos-services/src/lib.rs": {
+      "bytes": 103381,
+      "sha256": "4901c3dcd859c541b62ee1b7bc805753548c5274e62cfe5d6b86d878d0905cbd",
+      "baseline_head_sha256": "4901c3dcd859c541b62ee1b7bc805753548c5274e62cfe5d6b86d878d0905cbd",
+      "equal_head": true
+    },
+    "crates/sos-services/Cargo.toml": {
+      "bytes": 2249,
+      "sha256": "a2b55981568c669ac530744fa9af51864da58a1aba41d02359fbdc9ed8328752",
+      "baseline_head_sha256": "a2b55981568c669ac530744fa9af51864da58a1aba41d02359fbdc9ed8328752",
+      "equal_head": true
+    },
+    "Cargo.lock": {
+      "bytes": 11919,
+      "sha256": "68234d494905208f67b8c8f71956c02d8651cda2f8d115f70ba720108f734bfe",
+      "baseline_head_sha256": "68234d494905208f67b8c8f71956c02d8651cda2f8d115f70ba720108f734bfe",
+      "equal_head": true
+    },
+    "openspec/changes/legacy-assembler-transitive-withdrawal/tests/make_fixture.py": {
+      "bytes": 2964,
+      "sha256": "de563c96596d6fc3a06d6e50d6cbae1fdc2dbb22df18de63e5720ecda728a8b6",
+      "baseline_head_sha256": "de563c96596d6fc3a06d6e50d6cbae1fdc2dbb22df18de63e5720ecda728a8b6",
+      "equal_head": true
+    },
+    "openspec/changes/legacy-assembler-transitive-withdrawal/tests/host.rs": {
+      "bytes": 14498,
+      "sha256": "b710b43e400bf9c2e7758c22282cdb0192eadd12b8e4e9afa41196839539dd8c",
+      "baseline_head_sha256": "b710b43e400bf9c2e7758c22282cdb0192eadd12b8e4e9afa41196839539dd8c",
+      "equal_head": true
+    },
+    "openspec/changes/legacy-assembler-transitive-withdrawal/tests/run.sh": {
+      "bytes": 395,
+      "sha256": "eb3d87235853bd579a53ca274fd77e6576b064151e31b86c73cfcc08d5d2a443",
+      "baseline_head_sha256": "eb3d87235853bd579a53ca274fd77e6576b064151e31b86c73cfcc08d5d2a443",
+      "equal_head": true
+    },
+    "openspec/changes/legacy-assembler-replacement-dependent-invalidation/tests/run.py": {
+      "bytes": 1139,
+      "sha256": "76f0110d219b4afc7ceed59c1cce7f500ee96332b687293f818439ed602b27ee",
+      "baseline_head_sha256": "76f0110d219b4afc7ceed59c1cce7f500ee96332b687293f818439ed602b27ee",
+      "equal_head": true
+    },
+    "openspec/changes/legacy-assembler-replacement-dependent-invalidation/tests/cases.rs": {
+      "bytes": 5210,
+      "sha256": "8babb33920131850f658c307583bcbd4e9113c1cac6767f268a827809526caf1",
+      "baseline_head_sha256": "8babb33920131850f658c307583bcbd4e9113c1cac6767f268a827809526caf1",
+      "equal_head": true
+    },
+    "openspec/changes/legacy-assembler-provider-key-admission/tests/run.py": {
+      "bytes": 1144,
+      "sha256": "e7a632c4ba44ced3d752bc485ea79ddfa41253cc746f73db87f8ba8be47e01ae",
+      "baseline_head_sha256": "e7a632c4ba44ced3d752bc485ea79ddfa41253cc746f73db87f8ba8be47e01ae",
+      "equal_head": true
+    },
+    "openspec/changes/legacy-assembler-provider-key-admission/tests/admission.rs": {
+      "bytes": 2670,
+      "sha256": "61dc7d785a9cc1432bc5550c9fc2c52eb97b89618826885247634b86830482e4",
+      "baseline_head_sha256": "61dc7d785a9cc1432bc5550c9fc2c52eb97b89618826885247634b86830482e4",
+      "equal_head": true
+    },
+    "openspec/changes/legacy-assembler-replacement-dependent-invalidation/.openspec.yaml": {
+      "bytes": 57,
+      "sha256": "b0f6955b21b7719691781ee3dab70b33c499fa77bfc34cda9d950c56bd45a64d",
+      "baseline_head_sha256": "b0f6955b21b7719691781ee3dab70b33c499fa77bfc34cda9d950c56bd45a64d",
+      "equal_head": true
+    },
+    "openspec/changes/legacy-assembler-replacement-dependent-invalidation/proposal.md": {
+      "bytes": 1799,
+      "sha256": "e9a9a1b0801e92d327d79c6133be8b66fb14f0375d93c2912313f8bbf01002f8",
+      "baseline_head_sha256": "e9a9a1b0801e92d327d79c6133be8b66fb14f0375d93c2912313f8bbf01002f8",
+      "equal_head": true
+    },
+    "openspec/changes/legacy-assembler-replacement-dependent-invalidation/design.md": {
+      "bytes": 2243,
+      "sha256": "a23c66c3b6aea538f4b07a29bf9b9a73892e0bd38b7eb01458ddf59d91210f2a",
+      "baseline_head_sha256": "a23c66c3b6aea538f4b07a29bf9b9a73892e0bd38b7eb01458ddf59d91210f2a",
+      "equal_head": true
+    },
+    "openspec/changes/legacy-assembler-replacement-dependent-invalidation/tasks.md": {
+      "bytes": 803,
+      "sha256": "ea401169b8019cc8b54f5d7555df3360411ade69cea79b4a8e7a545486c732f1",
+      "baseline_head_sha256": "ea401169b8019cc8b54f5d7555df3360411ade69cea79b4a8e7a545486c732f1",
+      "equal_head": true
+    },
+    "openspec/changes/legacy-assembler-replacement-dependent-invalidation/evidence.md": {
+      "bytes": 2687,
+      "sha256": "10b58016983290b2a80c39ff0725fbc80aba26ea9c1c2998921c22e907816403",
+      "baseline_head_sha256": "10b58016983290b2a80c39ff0725fbc80aba26ea9c1c2998921c22e907816403",
+      "equal_head": true
+    },
+    "openspec/changes/legacy-assembler-transitive-withdrawal/proposal.md": {
+      "bytes": 1341,
+      "sha256": "45c1f97619e82f02dcce9817cd52102308f76251486a8fcac35c6c68e468454c",
+      "baseline_head_sha256": "45c1f97619e82f02dcce9817cd52102308f76251486a8fcac35c6c68e468454c",
+      "equal_head": true
+    },
+    "openspec/changes/legacy-assembler-transitive-withdrawal/design.md": {
+      "bytes": 692,
+      "sha256": "944742263915235d471e7becf72556af663a18fa3cf4954c9b2576b39010f0fa",
+      "baseline_head_sha256": "944742263915235d471e7becf72556af663a18fa3cf4954c9b2576b39010f0fa",
+      "equal_head": true
+    },
+    "openspec/changes/legacy-assembler-transitive-withdrawal/tasks.md": {
+      "bytes": 881,
+      "sha256": "26547bfe1272f8d529fcb384a24724c16bce8911cb6921111124f907e49ef361",
+      "baseline_head_sha256": "26547bfe1272f8d529fcb384a24724c16bce8911cb6921111124f907e49ef361",
+      "equal_head": true
+    },
+    "openspec/changes/legacy-assembler-provider-key-admission/tasks.md": {
+      "bytes": 802,
+      "sha256": "6e46a3fe989bf0ae7d89c70317bf26aaf7dde5cb6f31488b4cd2cc241140056d",
+      "baseline_head_sha256": "6e46a3fe989bf0ae7d89c70317bf26aaf7dde5cb6f31488b4cd2cc241140056d",
+      "equal_head": true
+    },
+    "docs/decisions/index.md": {
+      "bytes": 22663,
+      "sha256": "091452ae04b80a8cf2e798d7b9780dc588eab475bb703d308cfb3e48ebd6d22c",
+      "baseline_head_sha256": "4d15d3d27b9c12c261ee195d5ff0320433acee08a66b6d9670961ec6e0f23ef9",
+      "equal_head": false
+    },
+    "docs/architecture/system-services/assembler.md": {
+      "bytes": 916,
+      "sha256": "9fd4a5fd31c747caccbcf81e5b5adb8c479f1b8bc36f9c98b4eab9c7ac97973d",
+      "baseline_head_sha256": "9fd4a5fd31c747caccbcf81e5b5adb8c479f1b8bc36f9c98b4eab9c7ac97973d",
+      "equal_head": true
+    },
+    "openspec/config.yaml": {
+      "bytes": 1752,
+      "sha256": "91002cd104247c208c046152a28c40560f0ffdee2574f7690e129c70560cb39d",
+      "baseline_head_sha256": "91002cd104247c208c046152a28c40560f0ffdee2574f7690e129c70560cb39d",
+      "equal_head": true
+    },
+    "openspec/specs/README.md": {
+      "bytes": 980,
+      "sha256": "4485772b489c2684fa01998884b88c391734bc659816c4f5ed4d7593f5bbf193",
+      "baseline_head_sha256": "4485772b489c2684fa01998884b88c391734bc659816c4f5ed4d7593f5bbf193",
+      "equal_head": true
+    }
+  }
+}
