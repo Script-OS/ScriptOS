@@ -1,6 +1,6 @@
 # 保留 guest 创建、内容初始化与回收逐项审计（2026-10-04）
 
-本轮核对旧B1/B2/W1创建、销毁、restart及allocator接缝，共18项。确认一项P2：**普通identity create复用region时，只复制新镜像，旧镜像尾部与镜像外旧内容仍留在Ready guest的整个映射范围内**；先立 [完整backing初始化项目](../legacy-guest-create-backing-initialization/proposal.md)，5项未实施。另将容量/允许销毁状态的旧说明拆为 [说明对账项目](../legacy-guest-lifecycle-contract-reconciliation/proposal.md)，3项未实施，不混入内容修复。
+本轮核对旧B1/B2/W1创建、销毁、restart及allocator接缝，共18项。确认一项P2：**普通identity create复用region时，只复制新镜像，旧镜像尾部与镜像外旧内容仍留在Ready guest的整个映射范围内**；先立 [完整backing初始化项目](../../legacy-guest-create-backing-initialization/proposal.md)，5项未实施。另将容量/允许销毁状态的旧说明拆为 [说明对账项目](../../legacy-guest-lifecycle-contract-reconciliation/proposal.md)，3项未实施，不混入内容修复。
 
 观察直接运行原lifecycle控制流，但使用宿主backing和受控allocator接缝；没有实际guest读取旧数据、HS物理内存操作、页表/TLB或正式C4 scrub执行。当前保留动态guest是固定探针，本轮确认初始化机制缺口，不能据此宣称已发生用户数据跨workspace读取或M1失败。
 
@@ -57,3 +57,7 @@ python3 openspec/changes/poc-to-target-cutover/reviews/evidence/legacy-guest-lif
 ```
 
 只读verifier不执行ZIP代码或binary；`--current`另报core/supplemental漂移，不能产生新的test/boot结果。全部源码行号来自冻结字节。
+
+## 后续修复跟踪（2026-10-04）
+
+[legacy-guest-create-backing-initialization](../../legacy-guest-create-backing-initialization/proposal.md) 已在共享 identity 初始化入口清完整实际 region，再覆盖新镜像和发布 Ready；[验证记录](../../legacy-guest-create-backing-initialization/evidence.md)保全 7 项宿主测试、RV64 构建和原 guest 阻塞边界。上述观察是修复前的历史记录，容量/状态说明项目仍独立。

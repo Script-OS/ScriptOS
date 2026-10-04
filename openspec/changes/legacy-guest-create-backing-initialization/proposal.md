@@ -10,7 +10,7 @@
 
 在原guest初始化owner中，按已获得的有效region完整初始化内容，再复制原镜像并发布Ready。保持region/页表/槽位的原失败回滚、配额和复用方式。正常镜像内容不变，未被镜像覆盖的区域以明确的初始值交给新guest。
 
-本项 PROPOSED，实施任务未执行，产品源码未改。
+本 change 已在原 identity 初始化 owner 内实现完整 backing 初始化；宿主、RV64 与未执行边界见[evidence](evidence.md)。
 
 ## Capabilities
 
@@ -18,4 +18,4 @@
 
 ## Impact
 
-主要接缝为 `crates/hivebase/src/lifecycle.rs::init_guest_slot` 及其create/create_fixture调用方。必须区分QEMU loader拥有内容的kernel/B fixture和局部offset probe，不能无条件擦除它们的已装载镜像；restart仍是同一guest的原操作，不扩张成全workspace重建。workspace grow/shrink、散帧前缀、正式C4/D130与M1 runtime分别沿原项目。C7若以实证删除旧路径，可由删除/替代证据关闭。
+改动限于 `crates/hivebase/src/lifecycle.rs::init_guest_slot` 及其定向回归。QEMU loader拥有内容的kernel/B fixture和局部offset probe走其他入口，其已装载镜像不被擦除；restart仍是同一guest的原操作，不扩张成全workspace重建。workspace grow/shrink、散帧前缀、正式C4/D130与M1 runtime分别沿原项目。

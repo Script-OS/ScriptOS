@@ -613,7 +613,7 @@ unsafe fn get_slot_mut(handle: usize) -> Option<&'static mut GuestSlot> {
     }
 }
 
-/// 初始化一个 guest 槽：构建 G 阶段恒等映射 + 复制镜像 + 初始上下文。
+/// 初始化一个 guest 槽：构建 G 阶段恒等映射 + 清空整个 backing + 复制镜像 + 初始上下文。
 unsafe fn init_guest_slot(
     handle: usize,
     name: &'static str,
@@ -627,6 +627,9 @@ unsafe fn init_guest_slot(
     build_identity_map(root, mid, region_start, region_size);
     let image_len = image_end as usize - image_start as usize;
     let dst = region_start as *mut u8;
+    // region_size 是分配器实际交付的长度；先清完整新 owner 范围，再覆盖镜像。
+    // loader-owned kernel/B 区及局部 offset probe 不走这个 identity 入口。
+    core::ptr::write_bytes(dst, 0, region_size);
     for i in 0..image_len {
         *dst.add(i) = *image_start.add(i);
     }
