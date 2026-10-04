@@ -557,13 +557,29 @@ INPUT_FIFO=
 stop_owned_child() {
     owned_pid=$1
     [ -n "$owned_pid" ] || return 0
-    kill "$owned_pid" 2>/dev/null || :
+    if owned_child_is_running "$owned_pid"; then
+        kill "$owned_pid" 2>/dev/null || :
+    fi
     wait "$owned_pid" 2>/dev/null || :
+}
+owned_child_is_running() {
+    owned_pid=$1
+    [ -n "$owned_pid" ] || return 1
+    case "
+$(jobs -pr)
+" in
+        *"
+$owned_pid
+"*) return 0 ;;
+        *) return 1 ;;
+    esac
 }
 stop_owned_qemu() {
     [ -n "$QEMU_PID" ] || return 0
-    kill -TERM "$QEMU_PID" 2>/dev/null || :
-    kill -KILL "$QEMU_PID" 2>/dev/null || :
+    if owned_child_is_running "$QEMU_PID"; then
+        kill -TERM "$QEMU_PID" 2>/dev/null || :
+        kill -KILL "$QEMU_PID" 2>/dev/null || :
+    fi
     wait "$QEMU_PID" 2>/dev/null || :
 }
 cleanup_owned_children() {
@@ -1984,8 +2000,12 @@ QEMU_PID=$!
 # 不让哨兵在 QEMU 已回收后继续持有可能复用的 PID。
 RUN_SH_PID=$$
 TIMED_OUT=0
-USR1_WAIT_STATUS=$((128 + $(kill -l USR1)))
-trap 'TIMED_OUT=1' USR1
+watchdog_timeout() {
+    if owned_child_is_running "$QEMU_PID"; then
+        TIMED_OUT=1
+    fi
+}
+trap watchdog_timeout USR1
 ( sleep 180 &
   sleep_pid=$!
   trap 'kill "$sleep_pid" 2>/dev/null || :; wait "$sleep_pid" 2>/dev/null || :; exit 0' TERM
@@ -1996,7 +2016,7 @@ TIMER_PID=$!
 
 wait "$QEMU_PID"
 QEMU_STATUS=$?
-if [ "$TIMED_OUT" -eq 1 ] && [ "$QEMU_STATUS" -eq "$USR1_WAIT_STATUS" ]; then
+if [ "$TIMED_OUT" -eq 1 ]; then
     stop_owned_qemu
     QEMU_STATUS=124
 fi

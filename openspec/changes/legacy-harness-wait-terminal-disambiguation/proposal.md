@@ -2,11 +2,11 @@
 
 ## Why
 
-当前 `normal_retry.sh` 和 `run.sh` 用 `TIMED_OUT && status == 128+SIGUSR1` 判断 wait 被 watchdog 中断。但 child 自然返回相同状态也是合法的 wait 结果。若随后收到迟到 USR1，代码会把已完成的退出改为 124，并再次请求 kill 已回收 PID。
+当前 `normal_retry.sh` 和 `run.sh` 曾用 `TIMED_OUT && status == 128+SIGUSR1` 判断 wait 被 watchdog 中断。但 child 自然返回相同状态也是合法的 wait 结果。若随后收到迟到 USR1，代码会把已完成的退出改为 124，并再次请求 kill 已回收 PID。
 
-当前宿主的受控 child 返回 158，确认其已被回收后才释放迟到信号观察窗口：wrapper 报告 124 并请求一次旧 PID；原 runner wait 接缝请求 TERM/KILL。信号请求由 adapter 记录并抑制，未证明实际 PID 复用或未知进程被终止。见[逐项复审](../poc-to-target-cutover/reviews/20261004-normal-harness-wait-result.md)。
+原宿主审计的受控 child 返回 158，确认其已被回收后才释放迟到信号观察窗口：wrapper 报告 124 并请求一次旧 PID；原 runner wait 接缝请求 TERM/KILL。信号请求由 adapter 记录并抑制，未证明实际 PID 复用或未知进程被终止。修复后的同值回归保留 158 且零旧 PID signal 请求。见[逐项复审](../poc-to-target-cutover/reviews/20261004-normal-harness-wait-result.md)与[本 change 证据](evidence.md)。
 
-这是一项限定旧工具的 P2、PROPOSED，四项未实施任务。原进程归属项目的全局按名终止修复保持其部分实施状态；新问题由其明确的“wait 正常完成后不得再终止旧 PID”约束定位，不代签 NORMAL guest 或 M1 power。
+这是一项限定旧工具的 P2 修复，四项任务与回归证据见本 change。原进程归属项目的全局按名终止修复保持其部分实施状态；新问题由其明确的“wait 正常完成后不得再终止旧 PID”约束定位，不代签 NORMAL guest 或 M1 power。
 
 ## What Changes
 

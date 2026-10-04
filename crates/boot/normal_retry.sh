@@ -30,11 +30,24 @@ PRODUCER_PID=
 RUN_PID=
 WATCH_PID=
 TIMED_OUT=0
-USR1_WAIT_STATUS=$((128 + $(kill -l USR1)))
+owned_child_is_running() {
+  owned_pid=$1
+  [ -n "$owned_pid" ] || return 1
+  case "
+$(jobs -pr)
+" in
+    *"
+$owned_pid
+"*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
 stop_owned_child() {
   owned_pid=$1
   [ -n "$owned_pid" ] || return 0
-  kill "$owned_pid" 2>/dev/null || :
+  if owned_child_is_running "$owned_pid"; then
+    kill "$owned_pid" 2>/dev/null || :
+  fi
   wait "$owned_pid" 2>/dev/null || :
 }
 cleanup_owned_children() {
@@ -49,7 +62,12 @@ trap cleanup_owned_children 0
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
-trap 'TIMED_OUT=1' USR1
+watchdog_timeout() {
+  if owned_child_is_running "$RUN_PID"; then
+    TIMED_OUT=1
+  fi
+}
+trap watchdog_timeout USR1
 RETRY_PID=$$
 RC=1
 for attempt in 1 2 3 4 5 6 7 8 9 10; do
@@ -222,9 +240,9 @@ for attempt in 1 2 3 4 5 6 7 8 9 10; do
   RUN_PID=$!
   wait "$RUN_PID"
   RC=$?
-  # Only an interrupted wait still owns an unreaped child. A watchdog signal
-  # arriving after a normal wait must not turn the reaped PID into a kill target.
-  if [ "$TIMED_OUT" -eq 1 ] && [ "$RC" -eq "$USR1_WAIT_STATUS" ]; then
+  # The USR1 handler records timeout only while this direct child is still a
+  # running shell job. A late notification after wait completion is ignored.
+  if [ "$TIMED_OUT" -eq 1 ]; then
     stop_owned_child "$RUN_PID"
     RC=124
   fi
