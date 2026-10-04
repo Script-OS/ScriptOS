@@ -343,10 +343,11 @@ predicate 成立，只能以副作用调用猜状态或再次阻塞；因此 lev
 `sos-kernel::wait::WaitCore` 已经实现一个固定容量的机制内核，并已接入 production
 Thread bind/freeze/unbind 生命周期。formal C3 的PM permit阻塞、MM Endpoint timed WaitOne、idle/timer恢复和
 MM Ready唤醒PM已经接入production trap/scheduler；ordinary Invocation/Device WaitOne、post-MM child permit
-wait、current-relative Ready-thread选择与无候选时的resumable idle也已经接入受限formal C3路径。仍未闭合的是
-普通WaitMany、D90对Waiting的完整终结，以及PM/MM prepared wait在首个WaitCore mutation以前对原current
-execution、HandleTable snapshot、capability/revocation、WaitSource和generation的最终全等重验。因此这些路径
-不能被写成“通用scheduler已经完成”，也不能仅凭单个formal handler frame宣称256KiB Thread stack安全。
+wait、current-relative Ready-thread选择与无候选时的resumable idle也已经接入受限formal C3路径。
+PM/MM prepared wait在首个WaitCore mutation以前会最终重验原current execution、HandleTable snapshot、
+capability/revocation、WaitSource与generation。受限正式接线仍不能外推为普通WaitMany、通用
+Process/Thread source、Waiting状态下的通用D90联合终结、AtomicWait、运行期抢占、多 hart wake或普通用户
+执行闭包已完成；也不能仅凭单个formal handler frame宣称256KiB Thread stack安全。
 WaitCore内部只保存
 generational `WaitSourceId`、每 Thread 一个 `WaitEntry` 和有界 registration pool；
 `prepare_wait` 先做全量校验、第一次 poll 与 registration 容量预检，再把 entry 置为
@@ -410,8 +411,9 @@ per-Thread entry：`next_deadline` 只比较 Registering/Waiting 的绝对 deadl
 Thread 仍在 kernel 调用路径，只保存 DeadlineExceeded/ClockEpochMismatch 供
 `commit_wait` 观察；只有此前真正 Waiting 的 WaitId 才进入 WakeBatch。初期 Thread
 上限固定，确定性 O(ThreadCount) 扫描比新增 timer wheel 更少状态；真实 profile 证明
-扫描成本成为瓶颈后才可在同一 API 后替换数据结构。尚缺的是把最近期限实际编程到
-production timer interrupt，并在 ready-empty 时 WFI，不是再造一套 deadline 语义。
+扫描成本成为瓶颈后才可在同一 API 后替换数据结构。formal C3 已将最近期限接入受限
+production timer/idle 路径；普通 scheduler 的通用 timer routing、运行期抢占和多 hart
+timer/wake 仍未闭合。
 
 formal C3 的首次 timer/idle 接线必须由 SYSTEM MM 的 pre-Ready Endpoint `WaitOne`
 驱动，并保持与上述通用语义完全相同。实现顺序固定为：先开放 MM 当前执行身份下的
@@ -512,14 +514,29 @@ closed world制造第二套可调度guest状态。
 也不能复用 fatal halt loop。后续抢占扩展只能在同一 WaitCore、scheduler current publication 与
 ASID switch 事务上增加来源，不能再定义第二套 formal-only deadline 状态机。
 
-bind/cancel/unbind 已经接入 production Thread create 与旧 exit freeze，但这不表示
-D90 已完成：当前退出仍缺 TerminationFact、attachment snapshot、receipt 和
-CompletionRecord。mechanism library 中第一个真实 `WaitObjectAccess` 已由下节的
-`InvocationAuthority` 实现，但 production composite object authority 仍未接入它，
-mechanism Endpoint source 也已存在，Process/Thread source 仍未建立；per-Thread copyout、deadline
-选择到 production timer 的编程/重编程、ready-empty WFI、
-AtomicWaitKey/unmap/CoW 和跨 hart wake 仍属于 WAIT-1 后续切片。所以这一步证明的是
-typed-source prepare 与等待状态机的机械边界，不是 `wait_control` 已经可以由 VU 调用。
+bind/cancel/unbind 已接入 production Thread create 与 exit freeze。D90 的 bounded BootRoot
+退出和相关的十一根回收链已有 C4 Native/QEMU 验收；formal publication/WaitCore 也已有
+exact ThreadKey 集合与 canonical registration shape 的 freeze 证明。两者都不代表普通
+`Waiting` Thread 的通用 D90 联合终结已接通：当前 formal `freeze_process_threads` 对
+`Waiting` 仍受限于闭世界“D90 target 不是 Waiting”的前提。C4 bounded BootRoot 退出证据
+不能替代普通 Process/Thread completion 与 wait/D90 并发路径的通用验收。
+
+WAIT-1 的 formal production 接线已覆盖受限 C3 路径：PM permit `WaitOne`、MM Endpoint timed
+`WaitOne`、timer/idle 恢复、MM Ready 唤醒 PM，以及 ordinary Invocation/Device `WaitOne`、
+post-MM child permit wait、current-relative Ready 选择和 resumable idle。PM/MM prepared wait
+在首次 WaitCore mutation 前会重验原 current execution、HandleTable snapshot、capability、
+object/source generation 与 revocation。formal scheduler 对 future wake batch 先整体校验，
+再消费已固定的 terminal result 并写入 saved frame。这里的接线和受限验收不等于普通
+`WaitMany`、通用 Process/Thread source 与 completion、Waiting 状态下的通用 D90、AtomicWait、
+运行期抢占、多 hart wake 或普通用户执行闭包已经完成；源码顺序断言和 host WaitCore 测试
+也不能单独证明这些运行路径。
+
+WaitCore 将 result 保存在 kernel-owned entry，wake path 不保存或写入用户 VA。恢复时按
+WaitId 精确消费 winning terminal result；对成功 readiness，sequence、level、spec index 与
+user key 来自同一次 winning source observation。该观察可在 typed operation 前立即变化，
+所以调用方必须由后续 typed operation 重查当前 authority/state，或带新 sequence 再 wait。
+需要用户 copyout 的操作仍在恢复时按当前 MappingRecord 做有界、fault-safe copyout；映射
+失效时返回结构化 fault/error，不得使用旧翻译。
 
 ### 2.21.4 防止丢失唤醒和重复唤醒
 
@@ -531,7 +548,7 @@ typed-source prepare 与等待状态机的机械边界，不是 `wait_control` �
 4. registration 完成后重新读取 predicate/sequence。检查和登记之间发生过变化时直接消费该变化，不进入 Waiting；
 5. 与 D90 lifecycle gate 一起把 Thread 从 Running 提交为 `Waiting(WaitId)`；
 6. source ready、deadline、handle revoke、provider death、显式 wait cancel 以同一个 `Pending -> Terminal(cause)` 线性化转换竞争；单 hart 可以由统一 gate 实现，SMP 可以使用锁或 compare-and-swap，但只能有一个胜者把此前确实 Waiting 的 Thread 入 Ready 一次，其余路径只做 detach/观测，不能再次 enqueue；
-7. Thread 真正恢复 syscall 时重新 poll 全部 specs，返回当前 ReadySet、sequence 和 terminal cause。
+7. Thread 恢复 syscall 时按 exact WaitId 消费在线性化点保存的 winning `WaitResult`；成功结果中的 `spec_index`、`user_key`、sequence 和 level 来自同一次 winning observation，失败结果返回同一 terminal winner 的 status/cause。不得在恢复时重新 poll 并用较晚 readiness 改写 winner，或混合旧 sequence 与新 level。调用方再由对应 typed operation 重查当前 authority/state，或携带返回 sequence 重试 wait。
 
 ready 是可重新检查的状态，不默认预留资源。例如两个 Thread 同时等待同一个 receive endpoint，都可能被告知 endpoint ready，其中一个先取走消息后，另一个 receive 得到 `WouldBlock` 并重新 wait；内核不能为了避免正常竞争把 readiness 偷偷升级成消息所有权。真正需要一次性所有权的对象应由它自己的 operation 返回 reservation/handle。
 
@@ -704,7 +721,7 @@ Thread frame。错误终止的 `halt` 永远不参与这条路径，避免把 pa
 | 情况 | 必须发生的结果 |
 |---|---|
 | source 在检查后、registration 前 ready | 二次 predicate/sequence 检查发现变化，Thread 不睡眠 |
-| 两个 source、timeout 与 cancel 同时到达 | 只有一个 terminal CAS 把 Thread 入队；恢复后重新 poll 得到完整 ReadySet/原因 |
+| 两个 source、timeout 与 cancel 同时到达 | 只有一个 terminal CAS 把 Thread 入队；恢复后精确交付该 winner 保存的结果，后续 typed operation 重查当前状态 |
 | handle/Thread slot 已复用后收到旧 wake | generation/WaitId 不匹配，丢弃 stale wake，不能命中新对象 |
 | 同 Process 另一个 Thread unmap wait output buffer | wake 不跨上下文写用户 VA；恢复 copyout 时重新校验 mapping |
 | wait specs/注册资源耗尽 | 原子返回 ResourceExhausted，Thread 保持 Running；不得半挂 waiter |

@@ -10,7 +10,7 @@
 
 立项限定文档修正：把 WAIT-1 的当前状态按已接入受限 formal、已有 host 机制和仍未闭合的通用路径区分；将恢复步骤与既有 exact winning-result/future-readiness 契约同步，保留 typed operation 重新检查当前 authority 的职责。
 
-当前只交付审计与提案，权威正文和 Rust 未修改。若复核发现真正需要改变既有返回语义，先交权威裁决，不能借本项修改 runtime。
+本项已按审计结论完成限定文档同步：权威正文区分受限 formal 接线与普通路径未闭合，并让 syscall 恢复交付既有 terminal winner。Rust、ABI 与 phase 均未修改。
 
 ## Capabilities
 
@@ -18,4 +18,4 @@
 
 ## Impact
 
-拟修改 `process-thread-and-scheduling.md` 的 WAIT-1 当前实现段和 §2.21.4 第 7 步；IPC/ABI 是交叉核对 authority。旧栈数字由[现有预算事实 change](../kernel-stack-fact-reconciliation/proposal.md)持有，不在此重复扩张范围。Terminal 机制缺陷由[独立 change](../wait-terminal-snapshot-integrity/proposal.md)持有。证据见[本轮逐项审计](../poc-to-target-cutover/reviews/20261003-wait-core.md)。
+本项修改 `process-thread-and-scheduling.md` 的 WAIT-1 当前实现段和 §2.21.4 第 7 步；IPC/ABI 作为交叉核对 authority。旧栈数字由[现有预算事实 change](../kernel-stack-fact-reconciliation/proposal.md)持有，本项未改动。Terminal 机制缺陷由[独立 change](../wait-terminal-snapshot-integrity/proposal.md)持有。证据见[本轮逐项审计](../poc-to-target-cutover/reviews/20261003-wait-core.md)及本 change 的 [evidence](evidence.md)。
