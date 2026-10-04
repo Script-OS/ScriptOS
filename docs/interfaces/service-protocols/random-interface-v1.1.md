@@ -427,11 +427,14 @@ Reply、timeout、cancel或provider death都不得把scratch内容输入DRBG；�
 Entropy私有scrub receipt/API；typed exact scrub receipt只属于backing跨owner回收、generation复用与D90。
 这里不把SystemSecret开放成一般bulk class。
 
-当前 resident authority 已禁止缺少 scrub receipt 的 backing generation 复用，但 D90 仍允许 raw
-`ReclaimDomain::AddressSpace` receipt，且 release 路径尚未完成逐页 scrub/recycle。因而 class propagation
-完成也不等于 secret teardown 已闭合：Entropy/Credential production root 前必须先完成 generic typed
-AddressSpace reclaim 与 exact scrub receipt，失败时允许 Process 退出等待，但 secret backing必须保持
-隔离且不可复用；禁止为 Entropy 增加第二条私有 reclaim 旁路。
+当前 D90 address-space teardown 已沿 generic typed owner 链闭合：冻结并 detach 后进入
+`DetachedAwaitingScrub`，lifecycle 为每个 resident page 生成 exact scrub request，只消费匹配的
+`ScrubbedResidentReceipt`，全部完成后才允许 reclaim/recycle。generation owner 在同一链调用
+backing scrub，并将 exact receipt 交回 lifecycle。原 C4 出口记录覆盖十一根 production-root
+启动及其所列故障闭包；D90 审计与 Entropy/RNG 审计分别记录了 host lifecycle receipt 证据和本次
+源码对照。它们不证明本轮重新运行了 guest/物理清零，也不覆盖 ordinary user、所有 pager replacement、
+SMP 或真实硬件持久性验收。SystemSecret 仍须隔离至 generic typed cleanup 完成；无法完成时保持
+Quarantined 且不可复用，禁止为 Entropy 增加私有 reclaim 旁路。详见[Entropy/RNG E19](../../../openspec/changes/poc-to-target-cutover/reviews/20261003-entropy-rng.md)、[D90 审计](../../../openspec/changes/poc-to-target-cutover/reviews/20261003-d90-completion.md)及[原 C4 出口](../../../openspec/changes/c4-runtime-acceptance-evidence/post-repair-acceptance.md)。
 
 ## 10. 实现与验收切片
 

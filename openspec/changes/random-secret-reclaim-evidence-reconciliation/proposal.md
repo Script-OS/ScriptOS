@@ -10,7 +10,7 @@
 
 仅同步该段当前证据陈述，引用 generic typed owner 链与原 C4 验收，保留 SystemSecret classification、隔离、exact scrub receipt 和无法回收时 quarantine 的规范要求。带日期历史 checkpoint 不修改。
 
-本项 PROPOSED，尚未修改协议正文，不开放 C5 apply，也不宣称所有 ordinary/SMP/真实硬件回收已经验收。
+本项已实施，仅修正该段当前证据投影；不开放 C5 apply，也不宣称所有 ordinary/SMP/真实硬件回收已经验收。
 
 ## Capabilities
 
@@ -18,6 +18,6 @@
 
 ## Impact
 
-拟修改仅限 RandomInterface §9 结尾的一段当前证据。保持同节规范条款、generic D90/D130 路径与 secret lifecycle 不变；不勾选长期 RNG-1、PAGER-1 或 C5 tasks。
+修改仅限 RandomInterface §9 结尾的一段当前证据。保持同节规范条款、generic D90/D130 路径与 secret lifecycle 不变；不勾选长期 RNG-1、PAGER-1 或 C5 tasks。
 
 证据见[Entropy/RNG 逐项审计](../poc-to-target-cutover/reviews/20261003-entropy-rng.md) E19 和[已有 D90 审计](../poc-to-target-cutover/reviews/20261003-d90-completion.md)。
