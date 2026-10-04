@@ -61,6 +61,8 @@
 
 ## 2. 任务状态和证据等级
 
+**当前独立审计（2026-10-04，正式对象转移/观察边界）**：按IPC-1/AUTH-1、InitialHandle与C5 F1/F2核18项，见[报告](reviews/20261004-formal-transfer-boundary.md)。当前formal零附件/唯一真实bulk Buffer及MM exact结果门守住本表Invocation观察边界；generic helper范围不误判为当前可达缺陷。5项唯一原host测试（补充输入后复跑）与2条strict通过，338基础+40外部include资产/12 path crates保全，专属386,763,180-byte Cargo缓存已清理；无新增提案、产品/原任务修改或guest证据。C5普通launch新增入口必须重验observer/result归属，登录/shell/app-deps仍按原切片。
+
 **当前独立审计（2026-10-04，保留服务私有IPC）**：按原task J/D48、D43与C5 F3–F5/C7 K1核20项，见[报告](reviews/20261004-retained-private-ipc.md)。确认assembler请求参数跨普通checkout等待，recv_reply重借同RECV，立[独立修正](../legacy-assembler-request-borrow-lifetime/proposal.md)，4项未实施。VFS同类问题归原项目；store/blk独立槽、PM owned消息不误报。6条strict通过，无Rust构建/tests/QEMU、产品或原任务改动，不代签登录/shell/app-deps；整体OS审计继续。
 
 **当前独立复审（2026-10-04，旧网络DMA参数）**：按[原项目](../legacy-net-dma-state-retention/proposal.md)逐项核18条接缝，见[报告](reviews/20261004-net-dma-retention.md)。冻结未提交工作字节的2项同源helper原tests、configured RV64 service-net和3条strict通过；1.4仍未勾，simulated-first→virtio真实descriptor/QueuePFN/echo未验收。无新finding、产品改动或guest重跑；镜像重叠债务独立保留，整体OS审计继续。

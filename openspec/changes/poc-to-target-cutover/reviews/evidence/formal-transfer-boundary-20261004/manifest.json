@@ -1,0 +1,63 @@
+{
+  "utc": "2026-10-04T06:55:22.792083+00:00",
+  "baseline_head": "ef44caed2068842fbb2510541f2b5df6afb7785a",
+  "files": {
+    "checks-initial.zip": {
+      "bytes": 91165,
+      "sha256": "288aa8131be67ca7e0acce6a3779edcc0b086a7e62c88c7496f8c6c5ba439ebf"
+    },
+    "checks.zip": {
+      "bytes": 188692,
+      "sha256": "6f1f87a27ff772e2b21773e359684b3aa20b5838df4f14f9b4eaaddf5bf6e165"
+    },
+    "cleanup.json": {
+      "bytes": 1558,
+      "sha256": "d6ab97d251885fa983145627343f7eae9ece2a7af26bff6d5ab6f94ffc73b676"
+    },
+    "dependency-files.zip": {
+      "bytes": 26067,
+      "sha256": "1e510558e408c597e107fbd6f16e8d1e8ee4d49b0b0a694d3de0e7873296fbfa"
+    },
+    "inputs.zip": {
+      "bytes": 3704294,
+      "sha256": "70dbd489899e401a4cd96abe8c81c48f67393763c106dd797b06f4aade7b0536"
+    },
+    "publication-check.zip": {
+      "bytes": 4418,
+      "sha256": "1d3f4e2f92d5ef2319a0c4923628d5190a36c737454371e6f209e910a6cea977"
+    },
+    "publication.json": {
+      "bytes": 2341,
+      "sha256": "941d8c17f25588731f5ff9d084482626c62ce84267adaa8695d462fc96acdcb5"
+    },
+    "supplemental-assets.zip": {
+      "bytes": 63699,
+      "sha256": "0ac3b966e5ef7549eb6ff4a81360d2d03222aa6bf528855aad66f886dd85aeb2"
+    },
+    "test-artifacts.zip": {
+      "bytes": 9240254,
+      "sha256": "49b63220802091423bf2784f633d1143e844120e4444ade6103fef198675d833"
+    },
+    "verify.py": {
+      "bytes": 8735,
+      "sha256": "ca260ca6078960eb14f3204164e8cc1142099fddacdefcd3717c3c17c5046293"
+    }
+  },
+  "inputs": 378,
+  "initial_inputs": 338,
+  "supplemental_assets": 40,
+  "source_inputs": 320,
+  "path_crates": 12,
+  "review_items": 18,
+  "commands": 17,
+  "strict_passes": 2,
+  "new_confirmed_findings": 0,
+  "new_proposals": 0,
+  "original_tests": 5,
+  "rust_host_test_builds": 3,
+  "original_test_executions": 10,
+  "rv64_builds": 0,
+  "qemu_runs": 0,
+  "scope": "Formal transfer/Invocation observer boundary. No product source, original tasks or architecture changes.",
+  "limits": "Original host seams and pure canonical validation plus static formal source trace. No guest or ordinary launch proof."
+}

@@ -135,6 +135,8 @@ C4 审计修复子 change 已完成，保留现路径及证据引用；当前[�
 
 **独立审计（2026-10-04，保留服务私有IPC）**：[逐项报告](poc-to-target-cutover/reviews/20261004-retained-private-ipc.md)核对20项task/spec接缝；新增assembler launch共享请求与普通checkout同槽重借用P2，单独立项4个未实施任务。store/blk独立回复、PM owned消息与其它已核路径分层；6条strict通过，未构建/测试/QEMU，不改实现/原任务。
 
+**独立审计（2026-10-04，正式对象转移/观察边界）**：[18项报告](poc-to-target-cutover/reviews/20261004-formal-transfer-boundary.md)核对当前入口类型门、InitialHandle staging、Reply失败回滚和本表最后observer；未确认新增修复项。5项唯一原host测试（补充输入后复跑）、2条strict通过，338基础+40外部include资产冻结；未执行guest，不代签普通launch/登录/shell/app-deps。
+
 ## 为什么 plan.md 是一个 umbrella change 而不是按 P0–P8 拆成九个
 
 - 「一次 runtime cutover」（D112）：C1–C6 的 M1 替代切片共享 C7 原子切换，阶段是构建/证据里程碑，**不是可独立部署的 runtime 版本**。P0–P8 还保存 M1 后任务，不能把全部长期功能误设为 C7 前置。
