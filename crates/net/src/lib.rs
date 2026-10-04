@@ -2,10 +2,10 @@
 //!
 //! 统一渠道接口：应用只见性能指标，渠道切换对应用透明（GO 语义两轮相同，
 //! D26）。双驱动：
-//! - [`virtio`]：virtio-mmio（modern，Version=2）网络设备驱动——MMIO 初始化
-//!   （magic/version/DeviceFeatures 读、DriverFeatures 写、FEATURES_OK、
-//!   status ACKNOWLEDGE|DRIVER|DRIVER_OK、config 0x100 读 MAC）、TX 队列 0 +
-//!   RX 队列 1（描述符/avail/used 环在 DMA 块内，dma_hpa 换算 VA→HPA）、
+//! - [`virtio`]：virtio-mmio legacy（Version=1）网络设备驱动——MMIO 初始化
+//!   （magic/version/DeviceFeatures 读、DriverFeatures 写、QueuePFN、
+//!   status ACKNOWLEDGE|DRIVER|DRIVER_OK、config 0x100 读 MAC）、RX 队列 0 +
+//!   TX 队列 1（描述符/avail/used 环在 DMA 块内，dma_hpa 换算 VA→HPA）、
 //!   QueueNotify 踢、RX 预填 + used ring 轮询（无中断，poll 有界）。
 //! - [`simulated`]：模拟低速渠道——固定容量待发队列 + rdtime 截止时间 +
 //!   token bucket（时间源 = 注入 clock；真实延迟/限速/指标，禁止「返回成功」）。

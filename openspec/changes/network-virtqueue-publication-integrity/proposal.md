@@ -8,7 +8,7 @@
 
 ## What Changes
 
-修正既有 legacy split-ring 发布链：descriptor/entry 在 idx 前可见；确认新的 used.idx 后再读取完成 metadata/payload；idx 发布到通知的 adapter 明确设备可见顺序。对未协商 event-index 的 profile，RX 重填后在需要通知时通知设备，不依赖设备永久主动扫描。该 change 为 **PROPOSED，未实施**。
+修正既有 legacy split-ring 发布链：descriptor/entry 在 idx 前可见；确认新的 used.idx 后再读取完成 metadata/payload；idx 发布到通知的 adapter 明确设备可见顺序。对未协商 event-index 的 profile，RX 重填后按 used.flags 通知设备，不依赖设备永久主动扫描。源码修正已实施；目标指令、host mock 与 guest 边界见 [evidence](evidence.md)。
 
 ## Capabilities
 

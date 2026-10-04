@@ -33,8 +33,8 @@
 //! RX 预填 128 描述符 + used ring 轮询（无中断，poll 有界）。驱动自定位
 //! 设备槽：init 扫描 8 槽（0x10001000 起 0x1000 间距）找 device_id==1。
 //!
-//! 内存序：avail 写后 `fence(Release)` 再 kick；used 读前 `fence(Acquire)`
-//! （设备 DMA 与 CPU 的顺序屏障；host 测试不触达 kick/MMIO，纯内存部分可测）。
+//! 内存序：descriptor/avail entry → avail.idx、used.idx → completion 读取、
+//! avail.idx → MMIO notify 分别使用设备可见的 RV64 fence。
 
 use crate::channel::{Channel, ChannelError, ChannelMetrics};
 
@@ -190,6 +190,50 @@ fn dma_read16(dma: usize, off: usize) -> u16 {
     unsafe { core::ptr::read_volatile((dma + off) as *const u16) }
 }
 
+/// Publish descriptor and ring-entry stores before the device-visible available index.
+#[inline]
+fn before_avail_idx() {
+    #[cfg(target_arch = "riscv64")]
+    unsafe {
+        core::arch::asm!("fence w,w", options(nostack, preserves_flags));
+    }
+    #[cfg(not(target_arch = "riscv64"))]
+    core::sync::atomic::fence(core::sync::atomic::Ordering::Release);
+}
+
+/// The observed used index orders subsequent completion metadata and payload reads.
+#[inline]
+fn after_used_idx() {
+    #[cfg(target_arch = "riscv64")]
+    unsafe {
+        core::arch::asm!("fence r,r", options(nostack, preserves_flags));
+    }
+    #[cfg(not(target_arch = "riscv64"))]
+    core::sync::atomic::fence(core::sync::atomic::Ordering::Acquire);
+}
+
+/// The new available index must precede the device's notification-suppression flag read.
+#[inline]
+fn before_used_flags() {
+    #[cfg(target_arch = "riscv64")]
+    unsafe {
+        core::arch::asm!("fence w,r", options(nostack, preserves_flags));
+    }
+    #[cfg(not(target_arch = "riscv64"))]
+    core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+}
+
+/// DMA writes and the suppression read must precede the MMIO notification write.
+#[inline]
+fn before_mmio_write() {
+    #[cfg(target_arch = "riscv64")]
+    unsafe {
+        core::arch::asm!("fence rw,o", options(nostack, preserves_flags));
+    }
+    #[cfg(not(target_arch = "riscv64"))]
+    core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+}
+
 /// virtio 渠道驱动（**RX 队列 0 + TX 队列 1**——QEMU virtio-net 的
 /// virtio_net_add_queue 先 add RX 后 add TX（QEMU 11.0.3 virtio-net.c
 /// 源码实证）；描述符/avail/used 环在 DMA 块内）。
@@ -312,9 +356,8 @@ impl VirtioChannel {
         if !self.setup_queue(0, DESC_RX_OFF) || !self.setup_queue(1, DESC_TX_OFF) {
             return Err(ChannelError::DeviceError);
         }
-        // RX 预填 128 描述符 + kick（队列 0）
+        // RX 预填 128 描述符，设备确认 DRIVER_OK 后再通知队列 0。
         self.refill_rx_all();
-        self.kick_queue(0);
         // DRIVER_OK（legacy 活跃信号——无 FEATURES_OK 位，实测 Version=1）
         mmio_write32(
             self.mmio,
@@ -326,6 +369,7 @@ impl VirtioChannel {
         if !self.ready_ok {
             return Err(ChannelError::DeviceError);
         }
+        self.notify_available(0, USED_RX_OFF);
         self.next_tx = 0;
         self.used_tx = 0;
         self.used_rx = 0;
@@ -349,19 +393,20 @@ impl VirtioChannel {
         // QueueAlign = 4（used 环 4 字节对齐；非零即触发 QEMU 环就绪——
         // 与 legacy 布局常量的 used 4 对齐推算一致）
         mmio_write32(self.mmio, REG_QUEUE_ALIGN, 4);
-        // QueuePFN（legacy 唯一地址面：环基址 >> 12；desc 基址 4KiB 对齐）
-        mmio_write32(
-            self.mmio,
-            REG_QUEUE_PFN,
-            ((self.dma_hpa + desc_off) >> 12) as u32,
-        );
-        // 清 avail/used 环头（队列首次使用为零；防御性清零保证幂等 init）
+        // 清 avail/used 环头，再把队列地址交给设备。
         let avail_off = desc_off + QUEUE_CAP * 16;
         let used_off = (avail_off + 4 + QUEUE_CAP * 2 + 3) & !3;
         dma_write16(self.dma_va, avail_off, 0);
         dma_write16(self.dma_va, avail_off + 2, 0);
         dma_write16(self.dma_va, used_off, 0);
         dma_write16(self.dma_va, used_off + 2, 0);
+        before_mmio_write();
+        // QueuePFN（legacy 唯一地址面：环基址 >> 12；desc 基址 4KiB 对齐）
+        mmio_write32(
+            self.mmio,
+            REG_QUEUE_PFN,
+            ((self.dma_hpa + desc_off) >> 12) as u32,
+        );
         true
     }
 
@@ -400,16 +445,21 @@ impl VirtioChannel {
             AVAIL_RX_OFF + 4 + (avail_idx as usize & (QUEUE_CAP - 1)) * 2,
             idx,
         );
+        before_avail_idx();
         dma_write16(self.dma_va, AVAIL_RX_OFF + 2, avail_idx.wrapping_add(1));
     }
 
-    /// 队列 kick（QueueNotify；上层在 fence 后调用）。
-    pub fn kick_queue(&mut self, q: u32) {
-        mmio_write32(self.mmio, REG_QUEUE_NOTIFY, q);
+    /// Non-event-index legacy transport: used.flags bit 0 suppresses available notifications.
+    fn notify_available(&self, q: u32, used_off: usize) {
+        before_used_flags();
+        if dma_read16(self.dma_va, used_off) & 1 == 0 {
+            before_mmio_write();
+            mmio_write32(self.mmio, REG_QUEUE_NOTIFY, q);
+        }
     }
 
-    /// TX 入队（纯内存：帧头 + 帧拷贝 + 描述符 + avail + release fence）。
-    /// kick 由 send 在 fence 之后执行。legacy：描述符指向
+    /// TX 入队（纯内存：帧头 + 帧拷贝 + 描述符 + avail）。
+    /// notify 由 send 在发布之后执行。legacy：描述符指向
     /// [virtio_net_hdr 10B | L2 帧]——总长 = NET_HDR_LEN + data.len()。
     pub fn tx_enqueue(&mut self, data: &[u8]) -> Result<(), ChannelError> {
         if self.pending_tx.is_some() {
@@ -449,9 +499,8 @@ impl VirtioChannel {
             used_at_publish: self.used_tx,
             uncertain: false,
         });
+        before_avail_idx();
         dma_write16(self.dma_va, AVAIL_TX_OFF + 2, avail_idx.wrapping_add(1));
-        // release fence：描述符/avail 写对设备可见后才 kick
-        core::sync::atomic::fence(core::sync::atomic::Ordering::Release);
         self.next_tx = (idx + 1) & (QUEUE_CAP as u16 - 1);
         Ok(())
     }
@@ -465,12 +514,11 @@ impl VirtioChannel {
         if pending.uncertain || pending.used_at_publish != self.used_tx {
             return Err(ChannelError::DeviceError);
         }
-        // acquire fence：设备写 used 对 CPU 可见
-        core::sync::atomic::fence(core::sync::atomic::Ordering::Acquire);
         let mut bound = TX_REAP_BOUND;
         loop {
             let used_idx = dma_read16(self.dma_va, USED_TX_OFF + 2);
             if used_idx != self.used_tx {
+                after_used_idx();
                 let ring_off = USED_TX_OFF + 4 + (self.used_tx as usize & (QUEUE_CAP - 1)) * 8;
                 let completed_id = dma_read32(self.dma_va, ring_off);
                 if used_idx != self.used_tx.wrapping_add(1)
@@ -499,17 +547,17 @@ impl VirtioChannel {
 
     /// RX 回收（有界单帧：有帧 → 跳过 virtio_net_hdr 拷贝 L2 帧 + 描述符
     /// 重填 + 返回帧长；无帧 → Ok(None)——NotReady 由上层映射。无 MMIO
-    /// （kick 由上层在需要时执行）。legacy：RX 缓冲 = [hdr 10B][L2 帧]。
+    /// （通知由 recv 在成功重填后执行）。legacy：RX 缓冲 = [hdr 10B][L2 帧]。
     pub fn rx_reap(&mut self, now: u64, out: &mut [u8]) -> Result<Option<usize>, ChannelError> {
         if self.rx_failed {
             return Err(ChannelError::DeviceError);
         }
-        core::sync::atomic::fence(core::sync::atomic::Ordering::Acquire);
         let used_idx = dma_read16(self.dma_va, USED_RX_OFF + 2);
         let used_distance = used_idx.wrapping_sub(self.used_rx);
         if used_distance == 0 {
             return Ok(None);
         }
+        after_used_idx();
         let published_count = self
             .rx_published
             .iter()
@@ -556,8 +604,8 @@ impl Channel for VirtioChannel {
     fn send(&mut self, data: &[u8]) -> Result<(), ChannelError> {
         let now = (self.clock)();
         self.tx_enqueue(data)?;
-        // 设备侧 kick（fence 已在 tx_enqueue 内）；QEMU virtio-net TX = 队列 1
-        self.kick_queue(1);
+        // QEMU virtio-net TX = 队列 1。
+        self.notify_available(1, USED_TX_OFF);
         self.tx_reap()?;
         self.metrics.tx_frames += 1;
         self.metrics.tx_bytes += data.len() as u64;
@@ -570,7 +618,10 @@ impl Channel for VirtioChannel {
     fn recv(&mut self, buf: &mut [u8]) -> Result<usize, ChannelError> {
         let now = (self.clock)();
         match self.rx_reap(now, buf)? {
-            Some(len) => Ok(len),
+            Some(len) => {
+                self.notify_available(0, USED_RX_OFF);
+                Ok(len)
+            }
             None => Err(ChannelError::NotReady),
         }
     }
@@ -649,6 +700,48 @@ mod tests {
         let byte0 = unsafe { core::ptr::read_volatile((buf_va + NET_HDR_LEN) as *const u8) };
         assert_eq!(hdr0, 0);
         assert_eq!(byte0, 0x42);
+    }
+
+    #[test]
+    fn init_notifies_prefilled_rx_queue_after_driver_ready() {
+        let (_buf, va) = fake_dma();
+        let mut mmio = fake_mmio();
+        let notify = REG_QUEUE_NOTIFY / 4;
+        mmio[notify] = u32::MAX;
+        let mut ch = VirtioChannel::new(mmio.as_mut_ptr() as usize, va, 0x8560_0000, fake_clock);
+
+        assert_eq!(ch.init(), Ok(()));
+        assert!(ch.ready_ok);
+        assert_eq!(dma_read16(va, AVAIL_RX_OFF + 2), QUEUE_CAP as u16);
+        assert_eq!(
+            mmio[notify], 0,
+            "initial RX queue notification must use queue 0"
+        );
+    }
+
+    #[test]
+    fn tx_notify_and_reap_continue_across_queue_wrap() {
+        let (_buf, va) = fake_dma();
+        let mut mmio = fake_mmio();
+        let notify = REG_QUEUE_NOTIFY / 4;
+        let mut ch = VirtioChannel::new(mmio.as_mut_ptr() as usize, va, 0x8560_0000, fake_clock);
+
+        for completion in 0..(QUEUE_CAP + 3) {
+            let descriptor = ch.next_tx;
+            ch.tx_enqueue(&[completion as u8]).unwrap();
+            mmio[notify] = u32::MAX;
+            ch.notify_available(1, USED_TX_OFF);
+            assert_eq!(mmio[notify], 1);
+
+            let used_idx = ch.used_tx.wrapping_add(1);
+            let ring_off = USED_TX_OFF + 4 + (ch.used_tx as usize & (QUEUE_CAP - 1)) * 8;
+            dma_write32(va, ring_off, u32::from(descriptor));
+            dma_write16(va, USED_TX_OFF + 2, used_idx);
+            assert_eq!(ch.tx_reap(), Ok(()));
+            assert_eq!(ch.used_tx, used_idx);
+            assert!(ch.pending_tx.is_none());
+        }
+        assert_eq!(dma_read16(va, AVAIL_TX_OFF + 2), (QUEUE_CAP + 3) as u16);
     }
 
     #[test]
@@ -775,6 +868,68 @@ mod tests {
         // 描述符 3 已重填（avail.idx = 129、ring 槽 128 回绕到 ring[0] = 3）
         assert_eq!(dma_read16(va, AVAIL_RX_OFF + 2), (QUEUE_CAP + 1) as u16);
         assert_eq!(dma_read16(va, AVAIL_RX_OFF + 4), 3);
+    }
+
+    #[test]
+    fn recv_refills_and_notifies_across_more_than_one_queue() {
+        let (_buf, va) = fake_dma();
+        let mut mmio = fake_mmio();
+        let notify = REG_QUEUE_NOTIFY / 4;
+        mmio[notify] = u32::MAX;
+        let mut ch = VirtioChannel::new(mmio.as_mut_ptr() as usize, va, 0x8560_0000, fake_clock);
+        ch.refill_rx_all();
+        let mut out = [0u8; 1];
+
+        for completion in 0..(QUEUE_CAP + 3) {
+            let slot = completion % QUEUE_CAP;
+            let used_idx = (completion + 1) as u16;
+            let src = va + RX_BUFS_OFF + slot * FRAME_BUF_SIZE;
+            unsafe {
+                core::ptr::write_volatile((src + NET_HDR_LEN) as *mut u8, completion as u8);
+            }
+            publish_rx_completion(va, used_idx, slot, slot as u32, (NET_HDR_LEN + 1) as u32);
+
+            mmio[notify] = u32::MAX;
+            assert_eq!(ch.recv(&mut out), Ok(1));
+            assert_eq!(out[0], completion as u8);
+            assert_eq!(
+                mmio[notify], 0,
+                "RX completion {completion} must notify queue 0"
+            );
+            assert_eq!(
+                dma_read16(va, AVAIL_RX_OFF + 2),
+                (QUEUE_CAP + completion + 1) as u16
+            );
+            assert_eq!(ch.used_rx, used_idx);
+        }
+    }
+
+    #[test]
+    fn recv_obeys_used_flags_and_does_not_notify_without_completion() {
+        let (_buf, va) = fake_dma();
+        let mut mmio = fake_mmio();
+        let notify = REG_QUEUE_NOTIFY / 4;
+        mmio[notify] = u32::MAX;
+        let mut ch = VirtioChannel::new(mmio.as_mut_ptr() as usize, va, 0x8560_0000, fake_clock);
+        ch.refill_rx_all();
+        let mut out = [0u8; 1];
+
+        assert_eq!(ch.recv(&mut out), Err(ChannelError::NotReady));
+        assert_eq!(mmio[notify], u32::MAX);
+
+        unsafe {
+            core::ptr::write_volatile((va + RX_BUFS_OFF + NET_HDR_LEN) as *mut u8, 0x6D);
+        }
+        publish_rx_completion(va, 1, 0, 0, (NET_HDR_LEN + 1) as u32);
+        dma_write16(va, USED_RX_OFF, 1);
+        assert_eq!(ch.recv(&mut out), Ok(1));
+        assert_eq!(out[0], 0x6D);
+        assert_eq!(
+            mmio[notify],
+            u32::MAX,
+            "used.flags bit 0 suppresses notification"
+        );
+        assert_eq!(dma_read16(va, AVAIL_RX_OFF + 2), (QUEUE_CAP + 1) as u16);
     }
 
     #[test]
