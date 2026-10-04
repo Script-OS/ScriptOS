@@ -1,4 +1,4 @@
-# 原 Native trap change 的 AnonymousMemory 执行契约待闭合项
+# 原 Native trap change 的 AnonymousMemory 执行契约 follow-up
 
 ## 复审结论与原任务归属
 
@@ -26,11 +26,15 @@ P2；归属原 task 1.1–1.3 的 mapping effect 与真实 consumer 接合。`4b
 
 不增加语言对象 registry、第二套 trap executor、ABI/wire/profile 容量；不改 MM journal、kernel authority 或 C5 用户闭环。此项不执行无效地址、悬垂引用或别名违规的 guest 实验。
 
-## 原 change 待实施任务
+## 实施结果
 
-- [ ] R1 沿 client Start、MM admission/op7、kernel Decommit/Release 和 unknown recovery 核清 effect 时序；分别说明 AnonymousMemory 与 NativeHeap 的 owner 前提。
-- [ ] R2 在原 client 执行边界表达未被证明的 Rust 寿命/别名与 wired control storage 义务，覆盖跨 poll 的 Pending/unknown 时段；合法 heap consumer 用原 owner 证明接合，无新增安全执行旁路。
-- [ ] R3 将当前安全真实执行的接受观察转换为编译拒绝；保留 pure constructor/纯 begin、合法 scalar 调用和合法 NativeHeap 路径控制，明确仅编译不执行的范围。
-- [ ] R4 回归原 54 项 host 身份及 C4 memory/heap、受影响服务；验证合法 RV64 consumer，并归档原始失败/成功命令、同源输入和自有 Cargo 清理。profile 重建及正式签名/guest 门由原 owner 对新一代工件验证，未通过部分继续保持 OPEN。
+原执行入口已改为 `unsafe`，控制存储、payload 引用终止及跨 Pending/unknown 的 quarantine 义务由调用方承担；`NativeHeap` 的安全外观继续以原 unsafe constructor 和 allocator 空页/隔离约束为前提。实施范围、原始命令与清理记录见[本项收据](../evidence/20261005-anonymous-memory-execution-contract.md)。本项的 host 与目标编译检查已完成；完整 profile、签名 raw、guest 与 C5 用户链路继续由各自原 change 验收。
+
+## 原 change follow-up 任务
+
+- [x] R1 沿 client Start、MM admission/op7、kernel Decommit/Release 和 unknown recovery 核清 effect 时序；分别说明 AnonymousMemory 与 NativeHeap 的 owner 前提。
+- [x] R2 在原 client 执行边界表达未被证明的 Rust 寿命/别名与 wired control storage 义务，覆盖跨 poll 的 Pending/unknown 时段；合法 heap consumer 用原 owner 证明接合，无新增安全执行旁路。
+- [x] R3 将当前安全真实执行的接受观察转换为编译拒绝；保留 pure constructor/纯 begin、合法 scalar 调用和合法 NativeHeap 路径控制，明确仅编译不执行的范围。
+- [x] R4 回归原 54 项 host 身份及 C4 memory/heap、受影响服务；验证合法 RV64 consumer，并归档原始失败/成功命令、同源输入和自有 Cargo 清理。profile 重建及正式签名/guest 门由原 owner 对新一代工件验证，未通过部分继续保持 OPEN。
 
 原五项 implementation checkbox 和原 owner 证据保留为历史声明；本 follow-up 的完成情况决定后续独立验收，不能以原五项已勾选代签本问题。

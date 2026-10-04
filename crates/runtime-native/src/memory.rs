@@ -174,12 +174,23 @@ impl AnonymousMemory {
 
     /// Perform at most one kernel call. The caller schedules further progress explicitly;
     /// neither OOM nor timeout starts a background worker or an unbounded retry loop.
+    ///
+    /// # Safety
+    /// This object, its handles, and all control storage used by the call must remain live and
+    /// wired outside the affected anonymous payload. Before polling a request that can change a
+    /// mapping, the caller must end Rust references to the affected payload; MM authorization
+    /// and serial request IDs do not establish Rust lifetimes or aliasing. In particular, a
+    /// Decommit may remove live pages after Start, before this method reports completion.
+    /// Keep the request and affected payload quarantined across Pending, errors, cancellation,
+    /// and unknown outcomes. Re-establish access only after a definitive result permits it;
+    /// dropping this client or closing an Invocation does not cancel an MM effect. A Release
+    /// still requires its reservation to be empty under the MM protocol.
     #[cfg(target_os = "scriptos")]
-    pub fn poll(&mut self) -> Result<Progress, Error> {
+    pub unsafe fn poll(&mut self) -> Result<Progress, Error> {
         self.poll_with(&mut |call| {
-            // SAFETY: poll_step owns its wired control storage and only exposes a completed
-            // TakeResult after checking the copied envelope. MM mapping changes follow the
-            // serialized request state and do not leave borrowed payload references live.
+            // SAFETY: poll_step keeps its copyin/copyout storage live during this synchronous
+            // call. The caller of poll supplies the outstanding control and payload lifetime
+            // obligations, including effects that can complete after this call returns.
             unsafe { crate::trap::invoke(call) }
         })
     }

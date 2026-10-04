@@ -200,8 +200,9 @@ impl<'a> NativeHeap<'a> {
 
     #[cfg(target_os = "scriptos")]
     pub fn poll(&mut self) -> Result<Progress, Error> {
-        // SAFETY: construction binds the actual C4 provider and control/payload storage.
-        // poll_with completes MM transitions before it exposes newly mapped payload.
+        // SAFETY: the unsafe constructor binds the actual C4 provider and wired control
+        // storage. The allocator keeps affected pages empty or quarantined through Pending and
+        // unknown outcomes; it exposes newly mapped payload only after a completed transition.
         unsafe {
             self.poll_with(&mut |call| {
                 // SAFETY: the serialized MM request owns its wired control and result storage.
