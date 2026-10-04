@@ -1,5 +1,7 @@
 # 标准流、ByteChannel 与终端输入输出（原 §2.22.2–3、§2.22.7–8）
 
+> **M1部署（D139）**：UART driver与Terminal是SYSTEM普通服务，物理设备和seat分别持有。默认Terminal内部login-control发布交互门、组织typed激活；秘密Move到Credential后本地不保留。Terminal与normal shell经本机typed通道交接，单seat/session，ControllerReady后才attach。详见[M1登录合同](../lifecycle/m1-runtime-composition.md#6-默认登录secretbuffer与会话)。
+
 > 迁移说明（2026-08-21 docs 重组）：本文内容自原 `docs/ARCHITECTURE.md`（已拆分）迁入，正文与编号未改写；
 > 原章节编号保留为稳定引用锚点。章节号 → 文件映射见 [`architecture/index.md`](../index.md)。
 

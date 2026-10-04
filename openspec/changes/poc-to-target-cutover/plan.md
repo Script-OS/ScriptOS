@@ -61,6 +61,8 @@
 
 ## 2. 任务状态和证据等级
 
+**当前独立复审（2026-10-05，M1设计提交闭包）**：[设计复审](reviews/20261005-m1-design-publication-review.md)承接46片历史审计，按108份候选的历史哈希、差异与Git依赖收口：同步D139已定owner及A1/C1有限状态，C1引用已提交复审证据，H-R物理回收继续后置。设计独立入库，C1四源码与实施收据另交；本轮文档检查不代签runtime、登录/shell或`/app`、`/deps`，整体审计继续。
+
 **当前独立复审（2026-10-05，C1字节流核心）**：[13项报告](reviews/20261005-c1-byte-channel-review.md)限定接受有界ring与原WaitCore的host组合；确认小原子写在部分credit下直接等待WRITABLE会空转，原C1合同已明确BROKEN interest加失败写同门sequence、credit变化发布及重新Write，不增加等待位。两轮各572输入，14次host执行/13唯一通过；C1仅2.1 partial，typed创建/wire/CapInvoke/计费/D90与普通包T2仍open。规范引用的未提交M1设计另作自洽文档提交，不夹入机制提交；启动/登录/shell/app-deps不因此完成，整体OS审计继续。
 
 **当前独立复审（2026-10-05，A1审计前缀）**：[12项报告](reviews/20261005-a1-closed-prefix-review.md)限定接受2c4ec4dc的local window/typed wire：creation-order空洞、withdraw、Drain交付后关闭、唯一seal及exact ack退款成立。独立初冻1192项与decoder后置35项全过，合计1227执行/1192唯一；两轮570输入及最终五核心文件Git对账保全。正式18,272-byte栈与profile仅转引实施日志，原debt仍拒绝；A2–A4、signed raw/guest及普通登录/shell/app-deps另核，整体OS审计继续。
@@ -192,6 +194,19 @@
 
 **当前独立审计（2026-10-03，Formal调度、计时与idle）**：按CORE-1/WAIT-1、Thread/time §2.21.2/2.21.7/2.21.8逐项核对18项，没有确认新的实现缺陷。28条exact命令各选中并通过1项，分类为21项host状态fixture、2项helper、5项source/assembly字符串断言。正文未交代临时§389既有用户选择的受限readiness preemption，已立[限定文档同步项](../scheduler-readiness-preemption-contract/proposal.md)；当前formal预算的C3/C4副本补入[既有stack同步项](../kernel-stack-fact-reconciliation/proposal.md)。两项均PROPOSED、未实施。完整[报告与证据](reviews/20261003-scheduler-time.md)保留原输出、Git输入、选择历史及任务快照；owned Cargo target清理前772160KiB，已删除。host测试不代签guest CSR/WFI/SMP、运行期timer/CPU quota抢占或普通用户登录/shell/`/app`/`/deps`。权威正文、原task勾选与C5 apply不变，并行M1设计改动排除本轮提交。
 
+2026-10-03设计进展：用户确认[D132本机每SoS实例PM/MM/Audit](../../../docs/decisions/D132-local-sos-authority.md)及[D133持久CoW原则](../../../docs/decisions/D133-storage-cow-principle.md)。权威正文与ADR已同步；本机bootstrap/assembler交接、D1持久Audit、D4 clone对象/回收范围及D5关机保证仍为设计门，生产apply未开。
+
+D1后续确认：[D136](../../../docs/decisions/D136-bounded-asynchronous-audit.md)接受普通业务先成功、审计异步持久及断电有界丢失；容量压力先暂停新业务。按实验性OS最小闭环推进，详细批次/额度接口与有限预算继续设计，不以旧草案的全部精细机制作为实施要求。此确认不打开生产apply，也不代替D5关机裁决。
+
+D4/D5后续确认：[D137](../../../docs/decisions/D137-workspace-persistent-fork.md)将当前操作正式命名fork，默认父本一致、独立可写持久恢复；clone留给未来。M1静止快照、rollback干净启动，物理回收后置。[D138](../../../docs/decisions/D138-minimal-orderly-shutdown.md)固定必要数据关闭及选定审计持久边界，最终维护尾部可失；D135补充默认服务故障停受影响依赖/保留诊断/显式恢复，无自动重启循环。本轮用户范围选择已完成，下一步收敛最小工程合同与逐片交付说明，生产apply未开。
+
+
+同日D3新增[服务启动蓝图提案](../c5-service-startup-blueprint/proposal.md)。[D134](../../../docs/decisions/D134-startup-blueprint-switch-boundary.md)确认下一次启动替换，[D135](../../../docs/decisions/D135-staged-startup-blueprints.md)确认基础资源Ready即OS已启动、D3负责其后系统服务。目标roster不能继承C4全部roots，须逐项迁移；D128安全顺序保留，原发布者/循环部署重新设计。基础闭包、精确入口/部署与配置持久合同仍待定，生产apply未开。
+
+随后用户确认：workspace就绪蓝图末项启动可替换加载器，加载器依据系统存储配置执行有权用户可改造的上层图；各实现自定格式，OS只固定启动/能力/生命周期接口。最小交接即末项完成，不等整图验证/服务Ready；坏配置停图，保留诊断和上一份可用配置，由明确选择决定下次恢复，不自动回退。已同步D135及正文，后续合同见[D3定稿及实施交接](../c5-service-startup-blueprint/implementation-plan.md)。
+
+本轮用户接受四项建议：受限/只读/绑定本次版本的最小配置入口先就绪，默认加载器独立常驻，必需目标全部达成后记录可用并保留匹配loader/config/包引用，M1采用服务级编排与typed登录内部流程。已补充后续agent合同检查表与验证切片；精确存储/权限/入口/停止/恢复仍需闭合，D1/D4/D5不由本次确认扩展，生产apply未开。
+
 任务状态只使用五种值：
 
 | 状态 | 含义 |
@@ -202,11 +217,15 @@
 | `VERIFIED` | 所有验收门通过，旧路径已删除，文档和状态表已回填 |
 | `BLOCKED` | 架构输入或外部条件确实缺失；必须写明证据，不能用来代替困难实现 |
 
-当前唯一 `ActiveBatch = C5-FIRST-USER-ACTIVATION`，当前窗口只进行 C5 设计门；C3、C4 phase exit 已达。C4 审计修复与补验收已闭合，最终 clean-checkout 官方 gate RC=0，最终 signed input 的新盘、同盘重启与两个真实 consumer 均 RC=0。原 mount 的五份精确快照确认 anchor 19→20→22→22→23、preparation Head/396B 内容与重启 Object/Ref roots 幂等，Identity verified empty recovery。Package/Identity/Credential/assembler 逐根死亡、PM loss、Block Read/Flush 回复前退出、持久页损坏均完成十一根原 D90/D130 与 Audit issued/drained/retained 对账；实际 raw committed-capacity exhaustion 由原 ObjectPut/COW 模型直接验证。范围与最终输入见 [C4 出口复核](../c4-runtime-acceptance-evidence/post-repair-acceptance.md)，完整成功及失败日志已在 Git 归档。
+当前唯一`ActiveBatch = C5-FIRST-USER-ACTIVATION`，设计交接已完成，有限实施沿原切片推进；C3、C4历史phase exit已达。C4审计修复与补验收的最终clean-checkout gate、signed input新盘/同盘重启、两个真实consumer及故障对账见[C4出口复核](../c4-runtime-acceptance-evidence/post-repair-acceptance.md)，完整日志已在Git归档。这些是其exact输入的历史出口，不是当前工作树正式全门或guest复验。
 
-C4 exit 不代表长期 task `VERIFIED`、C5、C7 或 M1 完成。旧 POC 整体删除仍在 C7/M1。当前 C5 apply 未开：D131 尚未落定持久 Audit/self-accounting 递归交付及额度确认协议；[具体候选](../c5-durable-audit-delivery/design.md)待用户裁决，不能用草案授予启动业务权限。只暂停依赖该决策的切片。下一步依次固定权威 ADR/接口/真实预算，再接 trusted enrollment/login、exact admission、普通 Native 装配、env/namespace、terminal/shell 与 `/app`/`/deps`。D130 首个普通长作用域 ReadBorrowed consumer 的 live owner 核验仍是前置门。
+C4 exit不代表长期task `VERIFIED`、C5、C7或M1完成。旧POC整体删除仍在C7/M1。当前C5架构与实施交接已完成：D132–D138业务范围及[D139运行组成](../../../docs/decisions/D139-m1-runtime-composition.md)已固定，Audit闭合前缀/额度、分阶段seed/单assembler、配置单writer、Terminal登录、CoW/fork选择和停止依赖不再待用户裁决。[M1总计划](m1-e2e-plan.md)及[46切片交接](m1-implementation-handoff.md)覆盖12个change。A1 local window/typed wire有限实施已由2c4ec4dc及独立复审确认；C1局部机制已获host复审，四源码与实施收据随后独立提交。A2–A4、C1生产接线、B1/B2与普通启动等继续按前置产出唯一wire、真实预算和consumer。D130首个普通长作用域ReadBorrowed的实际live-owner验收等审计门仍须在相应consumer前关闭；host/guest/C6/C7不因设计交付勾选，当前正式全门的真实余债拒绝结果保留。
+
+**默认loader参考取舍（2026-10-03，后续澄清）**：用户明确zinit不契合或需大规模改造时仅参考，不必直接使用。[固定源码评估](../c5-service-startup-blueprint/zinit-reuse.md)显示较多宿主接口耦合，当前以设计参考为主，取消BP1最小移植验证和BP3必须使用上游核心的前置；仅独立、少量适配且有净收益的代码可选复用。仍为46切片，D139合同不变，无vendor、目标编译或运行兼容结论。
 
 当前实现事实：Package Entry 的 MMNativeHeap scratch 在 Ready 前核全历史成功闭包与当前 catalog/current trust；assembler preparation 的 heap 在 Ready 前 dealloc/decommit/release。正常消费者与 all-Ready 后 assembler 退出均有直接 Native 证据；该事实不授予用户激活。
+
+**M1端到端设计交接（2026-10-03后续收敛）**：[总计划](m1-e2e-plan.md)、[裁决记录](m1-architecture-decisions.md)和[46切片](m1-implementation-handoff.md)已覆盖D111十二项。12个change逐项给出文件入口、前置、提交/失败/恢复与验收；D139同步权威工程合同。具体wire/真实工件预算属于首个适用实施切片，尚未执行。本页早期“范围/工程语义待定”日志仅保留讨论时事实，当前状态以§2本段和tasks §6为准；不重开C3/C4，不冒充登录/shell或M1已实现。
 
 **当前独立审计（2026-10-03，依赖与Native装配）**：按tasks 4.1/4.2与Native ELF/静态LoadPlan逐项核对18项，未确认新的实现缺陷。[逐项报告与证据](reviews/20261003-dependency-native-load.md)保全两条实际命令、五个binary的102项既有host tests、35个Git输入及69个静态引用fixture。provider1/provider2的1.0.0/1.0.1替代选择不等于双版本同时运行；双import/variant/重复节点与真实RuntimeCode环均为host内容证据。runner派生metadata更正保留原日志；567416KiB独占Cargo缓存已清理。当前Native launch/VFS的普通StartCommit、多版本与运行期`/app`/`/deps`任务继续沿既有C5门，本轮不新增提案或开放apply，C4出口不变。
 

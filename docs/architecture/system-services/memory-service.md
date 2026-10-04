@@ -1,5 +1,7 @@
 # MemoryObject、commitment 与用户态 pager（原 §2.19）
 
+> **M1目标补充（D139）**：每kernel有自己的MM。MM接管前一次物化的有界对象集含Foundation和固定WorkspaceSeed；seed只准备、OSReady后才执行，同样必须导入/回收。MM Ready后materializer永久退役，普通SYSTEM服务使用普通MM装载。下文C3/C4 exact roster与profile是既有代的规格/证据，新代按[M1组成合同](../lifecycle/m1-runtime-composition.md#2-三个启动阶段与第一个assembler)重建class、作用域、初始授权和预算；不得把未执行seed漏出handoff或全机共用一个MM。
+
 > 2026-09-09 当前阶段：D131 的 C3 七根已验收；C4 十一根无用户准备进入实施，
 > 见[实施窗口](../../../openspec/changes/poc-to-target-cutover/c4-implementation-design.md)。
 > 下文带日期的六根、未接线与不可达记录保留历史含义，不覆盖当前阶段结论。
@@ -8,6 +10,14 @@
 > 原章节编号保留为稳定引用锚点。章节号 → 文件映射见 [`architecture/index.md`](../index.md)。
 
 ## 2.19 MemoryObject、commitment 与用户态 pager（D93–D98）
+
+**作用域（D132，2026-10-03 用户确认）**：每个 SoS 内核实例拥有自己的本地 SYSTEM MM，
+只管理本内核的 AddressSpace、MappingRecord、MemoryObject、commitment 与 VS fault。
+本节“唯一 MM”、handoff 后唯一 registry 和 pager binding 均按该实例解释。HiveBase 继续统一
+持有物理帧、G-stage 和全机资源，不由 SYSTEM control VM 的 MM 远程管理 normal VM 的虚拟内存。
+历史 C3/C4 的 exact SYSTEM root/profile 和 wire 仍只证明该 SYSTEM 实例；normal VM 的本地
+bootstrap、预算及实例标识必须另行固定，不能复制运行期 handle 或扩大既有 MemoryControl。
+共享 sealed bytes 仍经 HiveBase 授权与目标侧重封，不能共享可变 registry。
 
 这一节解决的不是“把 2MiB block 改成 4KiB block”这么简单。真正需要固定的是：内存的逻辑身份放在哪里、虚拟区间由谁解释、物理页由谁提供、一次 fault 能授权什么，以及 MM 自己死亡或缺页时系统还能不能闭合账本。正常路径和恶意路径必须使用同一组对象与 epoch，不能先实现一个裸地址 pager，再指望后续补权限。
 
@@ -1176,7 +1186,7 @@ group base，再从该 base checked-add 每个 member offset。布局器若只�
 结构化失败而不是降级。
 
 唯一的启动期例外是尚无 SYSTEM MM 可调用时的 BootServiceSet genesis layout sealer。
-BootGeneration transaction 只能为本 generation 中、尚未发布的 `BootWired` roots 各维护一份
+BootGeneration transaction 只能为本 generation 中、尚未发布的已签 `BootWired` 条目（Foundation及固定WorkspaceSeed）各维护一份
 有界 registry；placement 流必须绑定 exact `(BootGenerationId, RootRoleId,
 AddressSpaceId, LayoutGeneration)`。它不得暴露通用 map/layout API，也不得为普通进程或
 MM Ready 后创建的 root 选址。approved boot entropy 存在时由 boot authority 提供并保存其

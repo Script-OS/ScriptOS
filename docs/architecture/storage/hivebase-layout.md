@@ -1,5 +1,7 @@
 # 存储与同步底座：lore（原 §2.3）
 
+> **M1落地（D139）**：本地VFS使用路径复制B+树、内联短内容和有界extent，在线随机写只处理修改单元；FastCDC/packing是不可变导入或后续优化方向，不作为M1写入前置。fork不产生新身份，raw物理回收后置。详见[M1持久版本](../lifecycle/m1-runtime-composition.md#7-vfsenvironment与持久版本)，现有Package固定分块格式保持其单独权威。
+
 > 迁移说明（2026-08-21 docs 重组）：本文内容自原 `docs/ARCHITECTURE.md`（已拆分）迁入，正文与编号未改写；
 > 原章节编号保留为稳定引用锚点。章节号 → 文件映射见 [`architecture/index.md`](../index.md)。
 
@@ -7,6 +9,7 @@
 
 - **复用 [lore](https://github.com/EpicGames/lore) 的对象语义与 host 侧能力**（内容寻址 + Merkle 树 + 不可变修订链 + 分块去重 + 稀疏物化 + 轻量分支）。系统内按 D35 实现 no_std 语义子集（blake3 + 自研 FastCDC 分块器），lore 本体经 CLI/server 二进制定位 host 侧；不再声称将 lore crate 直接嵌入系统。
 - **统一底座**：软件包仓库与 workspace 数据同步**共用同一套 lore 存储原语**（去重、只读共享、按需物化天然满足"包只读共享不占额外硬盘"）。
+- **持久CoW（D133/D137，2026-10-03）**：snapshot/fork共享已授权的不可变对象与未改子树；写入产生新内容和必要元数据，不完整复制软件树、用户数据或guest磁盘。Package、safe、data继续分离owner，物理共享不转移权限或计费归属。具体分块/树结构/保留与回收须独立固定，不能把CoW误解为零碎片或删除即物理退款；M1后置的内存页CoW不限制这里的存储语义。D137明确fork初始默认与父本一致、后续独立写；物理cleaning后置，逻辑删除不虚报已归还空间，满盘明确拒写。
 - **persistent raw store 是权威介质**：QEMU 挂载的 raw 磁盘承载 lore 对象、manifest、不可变包版本、依赖对象、workspace 数据和引用账本。FAT `/disk` 仅是经授权的普通/可移除数据面，不承载系统二进制权威。
 - **正式 data 格式与服务边界**：normal suffix 使用
   [`raw-store v1`](../../interfaces/storage-formats/raw-store-v1.1.md)；mount/recovery、BootSession、

@@ -1,5 +1,7 @@
 # StartCommit wire 与启动契约收束（D113–D116，原 `docs/ARCHITECTURE.md` §4 子块）
 
+> **后续收敛（2026-10-03，D139）**：[D139](D139-m1-runtime-composition.md)与[M1组成合同](../architecture/lifecycle/m1-runtime-composition.md)固定本地单assembler、Foundation/WorkspaceSeed阶段、普通可替换loader、assembler配置持久owner及Terminal login-control。D114/D115的一次性物化扩展到固定seed但仍在MM Ready后永久退役；旧generation的exact roster/wire/验证证据不改写成新代已实现。D128安全激活顺序保留，交互门由Terminal发布。
+
 > 迁移说明（2026-08-21 docs 重组）：本文内容自原 `docs/ARCHITECTURE.md`（已拆分）迁入，正文与编号未改写；
 > 原章节编号保留为稳定引用锚点。章节号 → 文件映射见 [`architecture/index.md`](../architecture/index.md)。
 

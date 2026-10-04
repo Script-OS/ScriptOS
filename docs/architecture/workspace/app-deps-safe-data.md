@@ -22,6 +22,8 @@ username 是 Identity Service 当前 login/display alias 在该 workspace namesp
 - 新 PackageRevision 从旧 safe revision 建 CoW 分支，迁移成功后与新 AssemblyRevision 原子提交；rollback 同时恢复旧 assembly 和 safe head；
 - 同一 safe branch 只有一个 write lease。并行不兼容版本绑定不同分支，不提供通用 state merge。
 
+M1按D139将升级准备与可见性分开：停止旧writer并撤write lease后，VFS创建受限candidate SafeBranch并共享旧root；同schema继承，不兼容schema无exact批准迁移Action时拒绝。新branch先durable，assembler再以一个AssemblyHead CAS发布新代码与StateBinding；VFS不另持全局“当前safe”选择。未发布候选不能被普通lookup取得写权，失败保留旧Assembly/分支；workspace rollback则按[M1选择journal](../lifecycle/m1-runtime-composition.md#8-fork分支选择与rollback)恢复全部参与版本。
+
 StateBinding固定owner/scope、PackageId、branch和schema/迁移选择，普通safe写入只更新
 branch head，不要求重建Assembly或代码实例。snapshot分别固定assembly与safe heads；
 rollback即使检出相同装配bytes也必须干净重激活、重新认证本代对象并取得write lease，

@@ -1,0 +1,163 @@
+{
+  "success": true,
+  "verifier": {
+    "argv": [
+      "python3",
+      "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/poc-to-target-cutover/reviews/evidence/m1-design-publication-20261005/verify.py",
+      "--current"
+    ],
+    "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+    "started_utc": "2026-10-04T22:39:19.510062+00:00",
+    "finished_utc": "2026-10-04T22:39:19.590586+00:00",
+    "returncode": 0,
+    "stdout_file": "target/os-review-20261005/m1-design-publication-review/mechanical-final/publication-qa/verifier.stdout",
+    "stderr_file": "target/os-review-20261005/m1-design-publication-review/mechanical-final/publication-qa/verifier.stderr",
+    "stdout": "{\n  \"success\": true,\n  \"members\": 379,\n  \"initial_files\": 108,\n  \"final_files\": 108,\n  \"changed_docs\": 21,\n  \"final_strict_rc0\": 14,\n  \"m1_slices\": 46,\n  \"runtime_executions\": 0,\n  \"current_paths\": 113,\n  \"current_drift\": []\n}",
+    "stderr": ""
+  },
+  "archive": {
+    "manifest_sha256": "e590a1d9cabe1ed8931423be59fc7c4032c8e23238ef8ccf0a01ac43c6057a3b",
+    "manifest_stable": true,
+    "archive_path": "openspec/changes/poc-to-target-cutover/reviews/evidence/m1-design-publication-20261005/design-inputs-and-checks.tar.gz",
+    "archive_bytes": 3075351,
+    "archive_sha256": "1fbcef68d405285b1b47d1c2c9eba41671b02e6b052d77f1ffd113f3819633b2",
+    "archive_stable": true,
+    "declared_bytes": 3075351,
+    "declared_sha256": "1fbcef68d405285b1b47d1c2c9eba41671b02e6b052d77f1ffd113f3819633b2",
+    "declared_members": 379,
+    "members_read": 379,
+    "member_records": 379,
+    "all_member_hashes_match": true
+  },
+  "inputs": {
+    "initial_count": 108,
+    "final_count": 108,
+    "delta_count": 21,
+    "final_check_counts": {
+      "source_files": 108,
+      "tracked_worktree_diff": 34,
+      "new_worktree_design": 74,
+      "frozen_bytes": 2579253,
+      "worktree_matches_before": 108,
+      "input_copy_matches": 108,
+      "worktree_matches_after": 108,
+      "candidate_markdown_files": 97,
+      "relative_links": 925,
+      "candidate_git_linked": 925,
+      "worktree_linked": 925,
+      "missing_from_both": 0,
+      "anchor_suspicious": 0,
+      "strict_commands": 14,
+      "strict_rc0": 14,
+      "m1_slice_headings": 46
+    }
+  },
+  "report": {
+    "path": "openspec/changes/poc-to-target-cutover/reviews/20261005-m1-design-publication-review.md",
+    "sha256_before": "7987e998481f8853a0f5f600ac3d3c72a70a97e8cc643e9d7891329aa8c1294c",
+    "sha256_after": "7987e998481f8853a0f5f600ac3d3c72a70a97e8cc643e9d7891329aa8c1294c",
+    "stable_during_check": true,
+    "checks": {
+      "379成员": true,
+      "2,579,253 bytes": true,
+      "21份文档": true,
+      "97个Markdown来源的925条相对链接": true,
+      "14条strict全部RC0": true,
+      "46片": true
+    },
+    "candidate_links": 4,
+    "candidate_links_resolved": 4,
+    "unresolved_links": [],
+    "link_rows": [
+      {
+        "target": "20261004-m1-login-app-chain.md",
+        "resolved_path": "openspec/changes/poc-to-target-cutover/reviews/20261004-m1-login-app-chain.md",
+        "candidate_reachable": true,
+        "fragment": null
+      },
+      {
+        "target": "20261004-m1-persistence-cutover.md",
+        "resolved_path": "openspec/changes/poc-to-target-cutover/reviews/20261004-m1-persistence-cutover.md",
+        "candidate_reachable": true,
+        "fragment": null
+      },
+      {
+        "target": "evidence/m1-design-publication-20261005/manifest.json",
+        "resolved_path": "openspec/changes/poc-to-target-cutover/reviews/evidence/m1-design-publication-20261005/manifest.json",
+        "candidate_reachable": true,
+        "fragment": null
+      },
+      {
+        "target": "evidence/m1-design-publication-20261005/verify.py",
+        "resolved_path": "openspec/changes/poc-to-target-cutover/reviews/evidence/m1-design-publication-20261005/verify.py",
+        "candidate_reachable": true,
+        "fragment": null
+      }
+    ]
+  },
+  "c1_tasks_2_1_to_2_4": {
+    "2.1 交付同一有界ring的host机制：partial/atomic write、credit、半关闭、failed copyout无消费；用原WaitCore序列测试data/EOF及atomic背压，证据见[独立复审](../poc-to-target-cutover/reviews/20261005-c1-byte-channel-review.md)。四个机制源与实施方收据随后独立提交；本项不包含2.2–2.4。": true,
+    "2.2 固定唯一ByteSource/ByteSink wire/codec、读写结果及精确sequence返回；验证stdio既有slot/type合同和受权创建入口，不重复分配handle tag。": false,
+    "2.3 将真实对象引用/创建/关闭/D90、WaitCore publication、CapInvoke copyin/copyout与资源计费接入同一authority gate，验证cancel/错代/死端无双重refund或丢唤醒。": false,
+    "2.4 用普通测试包完成实际互传与持续背压，核T2工件/栈/预算及guest运行；随后再推进C2–C4。": false
+  },
+  "audit_tasks_2_1_to_2_4": {
+    "2.1 交付有界创建序窗口、withdraw/drain/唯一seal/exact ack及唯一shared typed wire，限定接受Git `2c4ec4dc` 的local window/接线，证据见[A1独立复审](../poc-to-target-cutover/reviews/20261005-a1-closed-prefix-review.md)。本项不签署持续持久交付或当前正式启动。": true,
+    "2.2 A2：实现Audit自域批次/Head durable提交、原operation恢复及exact ack，完成实际raw回读和关键持久点重启。": false,
+    "2.3 A3：交付真实profile/栈/页/维护预留、持续压力暂停与恢复，验证normal/SYSTEM两侧净额度和满盘停止。": false,
+    "2.4 A4：将异步checkpoint状态接入两侧启动/首次激活与关机业务cut；触发不得等待自己的Terminal，真实consumer与guest另验。": false
+  },
+  "excluded_owner_paths": {
+    "count": 5,
+    "c1_production_file_count": 4,
+    "implementation_receipt_count": 1,
+    "all_hashes_match": true,
+    "rows": [
+      {
+        "path": "crates/shared/src/lib.rs",
+        "manifest_sha256": "21c145d4b21551f9917ed62d56eb14de86fff1a6bd26400c4aad1e62164487ca",
+        "current_sha256": "21c145d4b21551f9917ed62d56eb14de86fff1a6bd26400c4aad1e62164487ca",
+        "matches": true
+      },
+      {
+        "path": "crates/shared/src/byte_stream.rs",
+        "manifest_sha256": "501e38d9c33f9edef29311361f61135459d2880d67b7778882d5ab4a990ce50c",
+        "current_sha256": "501e38d9c33f9edef29311361f61135459d2880d67b7778882d5ab4a990ce50c",
+        "matches": true
+      },
+      {
+        "path": "crates/sos-kernel/src/lib.rs",
+        "manifest_sha256": "96a73962db17b4ab8f7432e92811a37937b89918abd9deb1303ef40b43adc9af",
+        "current_sha256": "96a73962db17b4ab8f7432e92811a37937b89918abd9deb1303ef40b43adc9af",
+        "matches": true
+      },
+      {
+        "path": "crates/sos-kernel/src/byte_channel.rs",
+        "manifest_sha256": "35585fbf31ebcee37bdb1836489f170a761935f608098fc5b2f42615fd16d1c5",
+        "current_sha256": "35585fbf31ebcee37bdb1836489f170a761935f608098fc5b2f42615fd16d1c5",
+        "matches": true
+      },
+      {
+        "path": "openspec/changes/c5-stream-terminal-foundation/evidence/20261005-c1-channel-core.md",
+        "manifest_sha256": "2f408fc721e42f3d6c0a831e192a87e0fba709449660669b93492d4f6b07d5a7",
+        "current_sha256": "2f408fc721e42f3d6c0a831e192a87e0fba709449660669b93492d4f6b07d5a7",
+        "matches": true
+      }
+    ]
+  },
+  "head_before": "8763f99559a6cb6ca0954ef2b0dcb62120d055cb",
+  "head_after": "8763f99559a6cb6ca0954ef2b0dcb62120d055cb",
+  "head_stable": true,
+  "verifier_result": {
+    "success": true,
+    "members": 379,
+    "initial_files": 108,
+    "final_files": 108,
+    "changed_docs": 21,
+    "final_strict_rc0": 14,
+    "m1_slices": 46,
+    "runtime_executions": 0,
+    "current_paths": 113,
+    "current_drift": []
+  }
+}

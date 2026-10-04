@@ -1,0 +1,81 @@
+# Implementation Plan: 普通SYSTEM与用户Native启动
+
+> 状态：DESIGN HANDOFF READY / runtime NOT IMPLEMENTED。本文件是umbrella plan的逐片展开，不是第二份进度账本。当前只交付架构和实施方案；实施时从这里领取一个前置已满足的切片，投影到当前tasks并在plan回填证据。
+> 权威：[M1运行组成](../../../docs/architecture/lifecycle/m1-runtime-composition.md)、[D139](../../../docs/decisions/D139-m1-runtime-composition.md)。共同的规格产出、资源和验收规则见[实施总交接](../poc-to-target-cutover/m1-implementation-handoff.md)。下列语义名不是已分配opcode；标为“计划”的文件尚不存在。
+
+## Scope and files
+
+- `crates/system-services/src/bin/package.rs`（既有语义/模块入口；不代表目标已实现）
+- `crates/system-services/src/bin/assembler.rs`
+- `crates/system-services/src/assembler_runtime.rs`
+- `crates/system-services/src/bin/memory-manager.rs`
+- `crates/shared/src/memory_service.rs`
+- `crates/shared/src/memory_control_anonymous.rs`
+- `crates/system-services/src/bin/process-manager.rs`
+- `crates/package-native-core/src/native_load.rs`
+- `crates/packaging/src/native_load_plan.rs`
+- `crates/packaging/src/package_publication.rs`
+- `docs/interfaces/storage-formats/package-publication-journal-v1.0.md`
+
+计划新增（实现前按邻近模块组织确认，不复制legacy服务）：
+
+- `crates/shared/src/assembly_launch.rs`
+- `crates/system-services/src/assembly_runtime.rs`
+- `docs/interfaces/service-protocols/assembly-launch-v1.0.md`
+- `docs/interfaces/storage-formats/assembly-head-v1.0.md`
+
+## Ordered slices
+
+### F1 — 普通launch共同规格与SYSTEM授权
+
+| 项目 | 合同 |
+|---|---|
+| 前置 | D139、B1；Native version/layout及start-stack审计门 |
+| 交付与提交点 | 固定Assembly/Head持久结构、Action lookup、Launch prepare/query/abort、EntryContract slots、MM loading收据。普通SYSTEM authority来自本地assembler初始scoped grant/机器批准service policy；User authority来自admission。二者共用密封StartPrepare/StartCommit，不把包名/配置UserId当授权。 |
+| 拒绝/失败/恢复 | 错误subject/grant/scope、deadline==now、布局/EntryContract冲突提前拒绝；不能在StartCommit内分配/查Package或调用provider；不新增第二launch机制。 |
+| 必须验收 | T1权限矩阵、prepare/commit/abort与handle escrow、同operation重放；唯一shared codec按实际注册版本，无重复Rust布局。 |
+| 交接给 | F2、BP1/BP2、E1/C接口 |
+
+### F2 — 最早普通SYSTEM服务启动
+
+| 项目 | 合同 |
+|---|---|
+| 前置 | F1、B2的SYSTEM assembler/Package/raw；normal消费另需B3/B4 |
+| 交付与提交点 | assembler恢复自身Head后按exact Action读sealed包，MM为普通进程准备layout/stack/TLS/StartupData/grants，PM消费permit。ordinary SYSTEM的初始代码/栈先由MM完整驻留，单Thread服务不依赖未交付的demand heap；仍是普通MM对象而非boot seed。先运行NoEnvironment最小SYSTEM测试服务，再用同机制启动真实loader/Identity/Terminal等；本片不等D真实用户或E完整namespace。 |
+| 拒绝/失败/恢复 | pre-Start释放自己的prepared资源，post-Start仅D90；loader故障由生命周期观察停止受影响服务，不重开materializer。首ordinary ReadBorrowed消费者核D130实际source/live attachment。 |
+| 必须验收 | T2 ET_DYN/栈/W^X/guard/fence.i与Start初始栈；T3真实SYSTEM普通VU entry→typed Ready→exit；T4grant越权/异常退出与无提前退款。 |
+| 交接给 | BP3；C2/C3、D2、E2/E3；B4 normal同机制 |
+
+### F3 — 真实用户single-member launch
+
+| 项目 | 合同 |
+|---|---|
+| 前置 | F2、D3、E2/E3、C4；D4组织首次登录 |
+| 交付与提交点 | 同一launch路径消费真实admission、当前Assembly/Action、namespace、EnvView与stdio，启动普通shell及小应用。/bin仅ActionView；初始User/Workspace从密封context，startup display字段无权威。heap/stack沿ordinary MM commitments。 |
+| 拒绝/失败/恢复 | 用户不能请求SYSTEM grants或重放admission；wrong namespace/env/旧Action权限撤销拒绝；执行未知结果查询原LaunchOperation，不重复启动。 |
+| 必须验收 | T3实际认证用户single-member返回结果/Completion、heap合法fault与guard拒绝；T4用户崩溃仅原owner D90、无BootRoot依赖。 |
+| 交接给 | G1/G2、F4/F5；D4出口 |
+
+### F4 — Promote、Assembly激活及版本投影
+
+| 项目 | 合同 |
+|---|---|
+| 前置 | F3、E2及原Package publication journal |
+| 交付与提交点 | 接用户staging→受权Promote→完整Package/current-trust验证→immutable发布，再单独构造Assembly闭包并CAS本地Head。safe升级先停止受影响writer/撤lease，VFS准备CoW candidate；同schema继承，不兼容schema须exact迁移Action（旧RO/新RW），无迁移则拒绝。candidate durable后与StateBinding一同随AssemblyHead CAS公开，VFS无另一当前safe指针。旧Action/进程pin旧revision；新lookup见新Head。/app与/deps只投影exact实例bytes；依赖失败不退回同名latest。 |
+| 拒绝/失败/恢复 | Promote成功/Head失败报告已安装未激活；每阶段reply-loss查询原operation；未授权bytes不能被provider raw权限洗白。满盘保留旧Head，不GC活对象。 |
+| 必须验收 | T1提交分离、first-winner与引用闭包；T3从SDK制作/安装/更新，旧Action仍固定旧代码；safe写权须当前合法lease，不能旧Action复活旧writer。至少覆盖同schema分支共享和无迁移拒绝；T6Package、safe候选与AssemblyHead各持久边界恢复无错配。 |
+| 交接给 | F5、H2 assembly snapshot、J1 |
+
+### F5 — multi-member与ordinary资源闭环
+
+| 项目 | 合同 |
+|---|---|
+| 前置 | F3/F4；既有Native ABI/版本/layout裁决已同步 |
+| 交付与提交点 | 真实direct ContentBinding装载多member ET_DYN；至少一个非纯RELATIVE依赖调用及两个provider版本改变可观察结果。相同consumer不同binding形成不同closure/instance；补齐MM ordinary Reserve/commit/grow/release和fault consumer，接D122 heap/合法stack fault及process exit回收；权限绑定真实User/Process/Mapping，不能借BootRoot grant。 |
+| 拒绝/失败/恢复 | 未知note/ABI/relocation稳定拒绝；无runtime symbol/name search；write窗口关闭后RX/RELRO；unknown资源留原operation/quarantine，不偷退款。 |
+| 必须验收 | T2 SDK clean build与relocation corpus；T3真实依赖执行结果、ASLR/heap/stack/all-hart；T4fault/取消/D90资源集合回到合法余量；不得用host ELF解析替代guest执行。 |
+| 交接给 | G3真实pipeline、多版本/资源M1验收、J |
+
+## Exit and evidence
+
+每片输出实际修改文件、唯一wire/codec版本、原operation与commit边界、测试命令/输入/exit及证据位置；未运行项目显式标记。先关闭对应consumer所需机制，再扩大场景。外部harness只观察/注入规定测试能力，不改变production安全状态机。各slice完成投影到umbrella plan；本计划无运行完成勾选。

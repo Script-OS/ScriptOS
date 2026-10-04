@@ -1,5 +1,7 @@
 # Shell 与命令执行契约（原 §2.22.9）
 
+> **M1默认shell范围（D139）**：支持word、单/双引号、转义、`$NAME`、pipeline和`<`/`>`/`>>`；builtin仅help/cd/export/exit，其他功能用普通Actions。暂不实现glob、命令替换、作业控制或脚本；下文多shell/handoff为后续目标。pipeline先准备端点，部分启动失败停止已启动成员并close，末stage给默认退出码；Ctrl-C按exact子进程handles停止，不增进程组。退出关闭本次激活后回可信登录。完整交接见[M1应用合同](../lifecycle/m1-runtime-composition.md#9-普通应用shell与关机交接)。
+
 > 迁移说明（2026-08-21 docs 重组）：本文内容自原 `docs/ARCHITECTURE.md`（已拆分）迁入，正文与编号未改写；
 > 原章节编号保留为稳定引用锚点。章节号 → 文件映射见 [`architecture/index.md`](../index.md)。
 
@@ -73,7 +75,7 @@ ControllerLease 只管理自己的 TerminalSession。它不包含 WorkspaceFocus
 
 M1 的普通 `exit` 结束当前唯一用户激活而不是关闭机器：controller relinquish/进程退出使
 Terminal Provider 禁止输入并撤销 session endpoints，assembler 停止 `BoundToLauncher` 子项、
-关闭 session/env overlay 并恢复 trusted login presentation。`shutdown` 必须走独立的
+关闭本次认证session/env overlay；Terminal的login-control恢复trusted login presentation，assembler不采集新的秘密。`shutdown` 必须走独立的
 MachineShutdownOperation。后续存在多个 workspace/session 时，`exit` 仅关闭当前 TerminalSession，
 `logout` 才撤销可用于跨 workspace 重新 admission 的认证会话；两者在 M1 不预建空壳 API。
 

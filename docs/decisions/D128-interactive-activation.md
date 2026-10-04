@@ -1,12 +1,21 @@
 # 机器启动后的认证、workspace admission 与 shell 激活（D128）
 
+> **后续收敛（2026-10-03，D139）**：[D139](D139-m1-runtime-composition.md)与[M1组成合同](../architecture/lifecycle/m1-runtime-composition.md)固定本地单assembler、Foundation/WorkspaceSeed阶段、普通可替换loader、assembler配置持久owner及Terminal login-control。D114/D115的一次性物化扩展到固定seed但仍在MM Ready后永久退役；旧generation的exact roster/wire/验证证据不改写成新代已实现。D128安全激活顺序保留，交互门由Terminal发布。
+
 > 状态：2026-08-29 用户确认。权威运行语义见
 > [`architecture/system-services/identity-and-credentials.md`](../architecture/system-services/identity-and-credentials.md)
 > §2.25.11；本文件只记录决策与理由。
 
+> 2026-10-03范围修订：[D135](D135-staged-startup-blueprints.md)区分基础OS启动、上层系统服务
+> 准备与每次用户激活。下表中把PM发布`InteractiveGateReady`作为机器启动出口的阶段定义已被
+> 取代；PM发布者、bootstrap assembler承载循环及不新增login/session服务的部署限制重新进入
+> D3设计门。认证/admission/StartCommit/ControllerReady/attach安全顺序与各业务owner保持。
+> D135后续确认默认加载器独立常驻，M1以登录服务节点接入本typed激活流程，步骤级工作流后置；
+> 此选择不指定登录循环的具体进程承载，也不把加载器变成认证或准入owner。
+
 | # | 决策 | 理由 |
 |---|---|---|
-| D128 | 机器启动与用户交互激活是两台独立状态机。PM 在 exact BootGeneration 的 required roots 和 trusted presentation Ready 后发布 generation-bound `InteractiveGateReady` fact；它不是新的 BootGeneration phase、capability 或用户 admission。bootstrap assembler 内部运行可重入 `InteractiveActivationLoop`，依次完成 trusted login、Credential authentication、Identity 对 exact WorkspaceGeneration 的 admission、assembly/env/namespace 准备、detached TerminalSession、普通 shell StartCommit、`ControllerReady` 和 seat attach。M1 不新增 login/session SystemService，不让 PM 直接启动 shell；认证或 admission 失败不使健康 generation unhealthy | 机器健康不应依赖某个用户能否登录；把策略留在已有 assembler/Identity/Credential/Terminal 权威内，可以在不增加第二个 supervisor 的情况下闭合重试、退出和故障清理 |
+| D128（阶段/部署经D135/D139修订） | 基础OS启动、上层服务准备与用户激活分别完成。`InteractiveGateReady`只表示exact交互前置满足，不是新BootGeneration phase、capability或admission。M1默认DAG以登录入口为服务节点，内部可重入typed流程依次执行trusted login、Credential authentication、Identity exact workspace admission、assembly/env/namespace准备、detached TerminalSession、普通shell StartCommit、ControllerReady和seat attach。默认加载器独立常驻观察/协调服务，SYSTEM Terminal中的逻辑模块发布交互门并承载登录控制；不让PM直接选择shell，认证/admission失败不使健康OS失效 | 用户交互与基础资源就绪分开；可替换加载器编排服务，各业务owner检查安全门。原bootstrap assembler内置循环由Terminal模块替代，不增加login daemon，步骤级插件化后置 |
 | D128-A | M1 local seat 只有 `TrustedPresentation` 与 `TerminalSession(exact generation)` 两种互斥输入模式，单 normal workspace 已是 scheduler foreground，不依赖 FOCUS-1。shell 必须验证 StartupData/initial handles 并报告 `ControllerReady` 后才能接收输入；StartCommit 后的失败通过 D90 停止 exact shell、关闭 session并回到登录，不伪造回滚。shell `exit` 结束用户激活而非 machine shutdown | 防止登录残留输入泄露给 shell、双 input consumer 和“进程 Live 即可抢终端”；同时把 M1 最小闭环与后续多 workspace focus 清楚分层 |
 | D128-B | UserId 跨 workspace 稳定，但 authority 不跨 workspace 自动传递。后续 A→B 可复用仍满足 freshness 的窄 workspace-entry 认证状态以省去重复输密码，但必须对 B 的 exact generation fresh admission；A 的 membership、handles、TerminalSession 和进程 context 不转移。随后才由 FOCUS-1 切换 scheduler/seat，并区分 `exit` 与跨 workspace `logout` | 易用性来自复用“已认证的同一用户”这一事实，而不是把 A 的授权复制到 B；每次 admission 保留 target generation、membership revision 与撤销边界 |
 

@@ -35,6 +35,7 @@
 | §2.10 页表与物理内存所有权 | [`kernel/address-space-and-memory.md`](kernel/address-space-and-memory.md) |
 | §2.11 运行时权威与服务职责 | [`foundations/authority-and-trust.md`](foundations/authority-and-trust.md) |
 | §2.12 包对象、Package Store 与不可变代际 | [`storage/immutable-package-store.md`](storage/immutable-package-store.md) |
+| M1运行组成：两VM、seed、配置、调用、Audit、登录、CoW与停止交接 | [`lifecycle/m1-runtime-composition.md`](lifecycle/m1-runtime-composition.md) |
 | §2.13.1 启动交接 | [`lifecycle/boot-and-initialization.md`](lifecycle/boot-and-initialization.md) |
 | §2.13.2 原生 namespace | [`storage/namespace-layout.md`](storage/namespace-layout.md) |
 | §2.13.3 data/safe/tmp/mnt | [`workspace/app-deps-safe-data.md`](workspace/app-deps-safe-data.md) |
@@ -113,6 +114,7 @@ loader kernel只属于C7前冻结回归资产，不是另一个启动revision或
 
 > 已通过默认决策收口的原问题（GUI 归属 D20、补充模型时机 D21、进程包装范围 D22、隔离语义 D23、server 拓扑 D24、标记 API D25、驱动分层 D26）不再列为未决。
 > 跨 workspace UserId、认证、成员关系、默认不可见性、`/data/<username>` 与 group 目标模型已由 D69/D74/D117–D120 收口；完整 group enforcement、共享 UI、账户恢复与设备根密钥仍按触发条件后续设计，但不能回退为固定单用户标签、可编辑 passwd/shadow 文件或共享 group 密码。
+> 2026-10-03：D132–D138确认每SoS本地资源服务、分阶段可替换启动、有界异步审计、持久fork与最小数据关闭保证。[D139](../decisions/D139-m1-runtime-composition.md)将工程合同收敛到[M1运行组成](lifecycle/m1-runtime-composition.md)：每VM单assembler、有限signed seed、配置单writer/RO入口、Terminal登录、本机typed通道、闭合Audit前缀、路径复制CoW树及串行恢复。当前没有剩余D1–D5用户待决项；唯一wire与实际预算、runtime按[46切片](../../openspec/changes/poc-to-target-cutover/m1-implementation-handoff.md)实施。远程workspace、clone语义、物理回收和在线替换继续后置。
 
 ## 7. 文档维护规则
 

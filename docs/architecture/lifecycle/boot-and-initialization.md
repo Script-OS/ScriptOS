@@ -1,8 +1,7 @@
 # 启动文件系统与启动交接（原 §2.13 主干）
 
-> 2026-09-09：C3七根出口与C4设计门已完成，当前按[十一根实施窗口](../../../openspec/changes/poc-to-target-cutover/c4-implementation-design.md)接线。
-> C4默认唯一normal workspace只准备声明/依赖输入；已有用户记录不等于本代认证，
-> 不使用占位UserId生成用户Assembly、admission或StartCommit。新root运行出口尚未达到。
+> 2026-10-03：C4出口已达；M1目标按D132–D139分阶段组成，下述旧C3/C4 wire与逐代证据保留。
+> 新拓扑尚未实现，目标部署不冒充已有运行事实；完整合同见[M1运行组成](m1-runtime-composition.md)。
 
 > 迁移说明（2026-08-21 docs 重组）：本文内容自原 `docs/ARCHITECTURE.md`（已拆分）迁入，正文与编号未改写；
 > 原章节编号保留为稳定引用锚点。章节号 → 文件映射见 [`architecture/index.md`](../index.md)。
@@ -20,9 +19,32 @@ SYSTEM boot workspace不计作第二个用户 workspace，旧 A/B workspace 仅�
 raw-slot orchestrator 不接收可替换的 workspace identity；测试需要多个 workspace 时只能由独立
 test generation 显式装配。
 
-QEMU M1 在 machine-local `WorkspaceResourceIdentity` 空间保留 slot 0/generation 1 给 SYSTEM boot
-workspace；该空间随 reboot 重建，slot 0 永不授予 normal workspace。assembler 后续创建的默认 normal
-workspace 是另一项显式事务，而不是 boot slot、SYSTEM identity 或测试 A/B 拓扑的派生结果。
+QEMU M1保留SYSTEM control VM和一个机器预配置的normal VM；runtime resource slot/generation由HiveBase分配。normal容器先启动无用户支持服务，首次membership只来自真实UserCreatedFact，不调用通用用户CreateWorkspace。每VM独立PM/MM/Audit和一个持续持有本地AssemblyHead的assembler，SYSTEM assembler不写normal的Head。该选择见[D139](../../decisions/D139-m1-runtime-composition.md)。
+
+#### 启动阶段与蓝图边界（D135）
+
+基础OS的PM→MM→Audit完成后即OSReady；此时上层服务尚未执行。固定workspace就绪步骤继续建立所选加载器的依赖，**最后一项通过普通启动路径启动可替换加载器**。它接收上下文、只读配置入口、所授能力并能报告状态即完成最小交接，不等待整个上层服务图。
+
+| 阶段 | SYSTEM | normal | 完成/失败边界 |
+|---|---|---|---|
+| 基础OS | PM、MM、Audit | 本地PM、MM、Audit | Foundation Ready；根故障按本地generation合同收尾 |
+| 固定workspace就绪 | block/rng → raw/Entropy → Package → 本地assembler → loader | 本机服务引用 → 本地assembler → loader | seed真实Ready、loader最小交接；seed/loader失败停止对应就绪链，不伪称基础根死亡 |
+| 默认上层图 | Identity/Credential、UART/Terminal，启动预配置normal容器 | VFS、Environment | 必需目标达成；运行期失败停止受影响依赖并保留诊断 |
+| 每次用户激活 | Terminal内login-control组织typed认证/admission | assembler准备namespace/env/session并启动shell | ControllerReady后attach；失败结束attempt，shell退出回登录 |
+
+固定seed解决首个assembler与Package的自举问题。沿D114/D115的一次性物化机制，在MM接管前准备已签`Foundation`和`WorkspaceSeed`的映射/初始句柄/StartPermit，seed在OSReady后才执行；全部对象进入同一MM handoff，materializer在MM Ready时永久退役。SYSTEM seed为block/rng/raw/Entropy/Package/assembler；normal seed仅assembler。loader不是seed。normal kernel/seed所需受保护来源在boot设备交付SYSTEM driver前取得并保留，延后创建VM不重新抢占设备。完整来源、必要性与C4迁移见[M1组成合同](m1-runtime-composition.md#2-三个启动阶段与第一个assembler)。
+
+OS只固定加载器启动/能力/生命周期，不固定其配置格式。默认实现是独立常驻普通服务，用有界DAG推进服务并观察Ready/death；assembler执行launch，PM和原owner执行生命周期与D90。默认登录节点在SYSTEM Terminal中实现独立逻辑模块，不新增login daemon，不把认证步骤暴露为任意编排变量。
+
+系统存储中的配置由对应workspace的assembler单writer持久发布，绑定exact loader/action、config及必要包引用。交接采用仅覆盖选定配置字节的RO Buffer view，无须完整VFS/env。当前实例固定原版本，有权限用户的发布只改变下一次选择；权限来自机器策略对真实初始owner的单独管理grant，配置文本不产生权限。
+
+最小交接、必需目标达成、last-usable记录持久化是三个不同事实。默认图达到可信登录入口及其前置即可标记可用，不等实际用户登录。坏图停图并留诊断，不自动回退；下一次选择由受权管理会话或停机后的受信host provisioning明确修改，重新核验工件和权限，不回滚用户数据或凭据。具体发布/恢复步骤见[配置合同](m1-runtime-composition.md#3-启动配置管理与显式恢复)。网络、在线替换、自动重启循环、步骤级登录工作流均不属M1。
+
+#### 现有联合启动路径与待拆分部署
+
+以下保留C3/C4及原C5联合启动设计的来源/物化机制。原来把Package、Identity、Credential、
+Terminal等列入同一BootServiceSet的部署，以及PM发布交互门的安排，按D135列为待迁移合同，
+不能据此推导目标基础OS的永久root集合。机制与历史证据保留，不要求目标兼容旧部署。
 
 C3 使用显式 feature 构建独立 `boot-formal-c3`，其 machine source 与 host raw-image tooling 共享同一
 typed 文件；默认 `boot` 不采用 test roster。artifact 隔离必须在最终 ELF 上验证 legacy scenario、
@@ -39,7 +61,7 @@ Ready/Running Thread 或中断路由。当前 entry 随即 fail closed。下一�
 owner 开始 raw generation transaction，不能复制 host composite、回接 legacy `proc.rs` 或用第二个静态 owner
 充当过渡。
 
-启动文件系统采用分阶段交接：
+现有联合启动路径采用以下交接：
 
 1. persistent raw slot 中的 signed bundle 全局恰好包含一份 load-ready
    `KernelBootstrapPlan + KernelImageBytes`，以及 BootServiceSet、PM、block driver、persistent
@@ -102,7 +124,7 @@ owner 开始 raw generation transaction，不能复制 host composite、回接 l
 6. SYSTEM Package Store 恢复对象索引、引用账本与 sealed cache；Identity/Credential Service 恢复各自 SYSTEM-reserved store并发布 ready epoch；Entropy Service 恢复时不得重放旧 DRBG state，只有 approved source 通过 health policy 后才发布 CryptoReady；
 7. 所有 BootServiceSet required roots、persistent control stores 与 trusted local presentation
    闭包 Ready 后，PM 重查 exact generation 的 Ready facts 并发布 generation-bound
-   `InteractiveGateReady`。这是机器启动状态机的成功出口，不是新的 BootGeneration phase，
+   `InteractiveGateReady`。按D135，这是交互服务准备的出口，不是OS启动完成，也不是新的 BootGeneration phase，
    也不是用户 admission 或 capability，
    不是“用户已经登录”或“shell 已经运行”；密码错误、用户取消和 workspace admission 拒绝都
    只能结束一次用户激活尝试，不能把健康的 BootGeneration 改成 unhealthy；
@@ -133,7 +155,8 @@ LaunchAuthority，也不等于已激活的用户 AssemblyRevision。Identity/Cre
 C4 出口只证明上述十一根、持久控制面恢复和 catalog/装配输入准备闭合。不要求 trusted local seat、
 用户 admission、normal 用户环境激活或首个普通 Native 程序启动。
 
-C5 使用包含 Terminal Provider 的新 exact generation；所有运行期身份、handle、permit 都重新
+C5原联合部署设计使用包含Terminal Provider的新exact generation；D135要求重新裁定其阶段与失败范围，
+不能把该安排当作Terminal必须属于基础root的依据。所有运行期身份、handle、permit都重新
 由本代合法路径建立，不能从 C4 搬运。空库时先经 trusted local seat 与 CryptoReady 完成
 IdentityBootstrapPermit 的首用户及初始 membership 事务，随后回到正常认证。再按 D128 完成
 exact workspace admission、assembly/namespace/env、普通 StartCommit 和 ControllerReady/seat attach。

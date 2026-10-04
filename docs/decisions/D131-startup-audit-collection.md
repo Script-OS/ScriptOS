@@ -6,6 +6,16 @@
 
 ## 决策与理由
 
+**作用域补充（D132，2026-10-03 用户确认）**：本文件C3七根/C4十一根指SYSTEM boot VM。
+每个本机SoS内核实例各有本地Audit；“同一generation唯一Audit/消费者/source”在exact kernel/
+workspace generation内成立。normal VM独立建立source、额度和终止预留，不能借用SYSTEM实例的
+运行期stream或复制其身份。D131的收集语义与C5 durable门保留。
+
+**持久保证补充（D136，2026-10-03 用户确认）**：[D136](D136-bounded-asynchronous-audit.md)
+允许普通业务先成功、审计异步落盘，断电可能丢失有界成功业务审计；容量压力先暂停新业务。
+下文C3/C4累计不退款和耗尽即Unhealthy保留为有限代事实，C5不机械继承。采用实验性OS的最小
+闭环，不追求零损失或精确丢失统计；批次确认、资源预留和具体失效范围仍需设计。
+
 把已有AUDIT-1职责中的最小收集部分提前为独立SYSTEM Audit root。
 kernel产生固定成本事实，Audit持有交付后的记录及存储策略，PM只监督生命周期。
 这是一份独立观察权和长期存储owner，不能由PM临时spool或HiveBase磁盘写入代替。

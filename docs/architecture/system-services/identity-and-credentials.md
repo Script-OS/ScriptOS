@@ -1,5 +1,7 @@
 # 身份、凭据与跨 workspace 主体（新增 §2.25）
 
+> **M1运行组成（D139）**：默认login-control由SYSTEM Terminal中的独立逻辑模块承载，它发布InteractiveGateReady，消费两侧Audit checkpoint、Credential/Identity和normal支持服务事实；不持有verifier或替代admission。normal为预配置无用户容器，首次enrollment才提交真实UserCreatedFact/membership。启动配置管理与MachinePowerControl等机器管理权由machine policy分别显式授权真实初始owner，不能从normal membership自动派生；每次调用仍验证当前会话/epoch。详见[M1配置及登录合同](../lifecycle/m1-runtime-composition.md)。
+
 > 状态：**权威系统手册正文**。本章固定 ScriptOS 本机身份域、凭据验证、
 > workspace 成员关系、创建 workspace 时的身份事务，以及 user/group 与内核执行
 > 身份之间的边界。决策摘要见 D117–D120。
@@ -133,14 +135,14 @@ Credential Service 只公开 verify、enroll、rotate、revoke、受限状态查
 验证输入使用 `SecretBufferHandle` 或同等 typed sensitive buffer，而不是普通 env、argv、
 终端历史、可 dump 的共享字符串或日志 payload。该 buffer 至少带
 `Sensitive + NoDump + NoClone + ScrubOnRelease` 属性；只允许 Credential Service
-在一次调用作用域内 Borrow，超长输入在进入 KDF 前有界拒绝，释放和 abort 都必须清零。
+接收跨服务Move；KDF只在Credential本地借用受保护映射，不能把跨服务交接降为Borrow。超长输入在进入KDF前有界拒绝，释放、失败和abort都必须清零。
 终端的 trusted input mode 只负责安全采集，不因此取得 verifier 或用户管理权。
 
 凭据对象保存在 persistent raw store 的 SYSTEM-reserved、只由 Credential Service
 持有的 sealed 区域中：
 
 - 不进入 VFS、Package Store、`/safe`、workspace data、普通备份枚举或 package GC；
-- 不随 workspace snapshot、rollback、clone 或同步回退/复制；
+- 不随 workspace snapshot、rollback、fork 或同步回退/复制；
 - RAM cache 和 rate-limit 加速状态可以重建，CredentialRecord/journal 才是持久权威；
 - 当前架构只保证运行时不可由普通 workspace 读取。没有设备根密钥与 anti-rollback
   设计前，不宣称 raw disk 被离线窃取时已经具备 at-rest confidentiality。
@@ -227,8 +229,8 @@ Created Head提交点生效。shared已检查原raw引用、direct User、epoch 
 
 - workspace snapshot/rollback 只恢复 assembly/data/safe/env 等 workspace revision，
   不回滚密码、账户状态、成员关系或认证 epoch；
-- clone 不复制原 workspace 的成员列表。默认只把执行 clone 的 UserId 作为新 workspace
-  owner；额外成员必须在同一创建请求中显式列出并逐项授权；
+- D137的fork不创建workspace或UserId，沿用当前上下文的有效授权检查，不复制或回滚成员事实。
+  未来clone语义另定；若创建新workspace，仍须走下文D119创建事务，额外成员逐项授权；
 - parent/lineage 只用于历史与 UI，不产生继承成员、继承权限或父 workspace 管理子
   workspace 的 ambient right；
 - suspend/revoke 关闭新的 admission 和新的身份派生；已经运行的进程不被内核原地改写
@@ -291,13 +293,12 @@ C4 exact 十一根只恢复 Identity/Credential 控制面并完成无用户准�
 缺少 trusted local seat 的 headless generation 中建立首用户或签发用户 admission。首用户与
 首次普通用户执行在 C5 的可信终端路径完成（D125/D128，2026-09-07 用户裁决）。
 
-Identity/Credential Service 必须存在于可登录 machine generation 的 BootServiceSet 中，
-从 SYSTEM-reserved store 恢复后再开放 normal workspace admission。它们可以与 Package
+D135/D139下Identity/Credential是SYSTEM默认上层蓝图的普通服务，不再属于Foundation或固定seed；必须从SYSTEM-reserved store恢复并达到各自Ready后才开放normal workspace admission。它们可以与 Package
 Store 并行恢复，但 Identity 依赖 persistent store ready，凭据 enrollment/rotation 还
 依赖 Entropy Service `CryptoReady`。验证已有密码不要求生成新 salt，但不能在无熵时
 新建/轮换 verifier 或签发依赖不可预测 secret 的外部凭据。
 
-BootServiceSet 的最小依赖方向是 `store ready -> Identity resolver ready -> Credential
+默认上层图消费已Ready raw，依赖方向是 `store ready -> Identity resolver ready -> Credential
 verify ready`；Entropy Service 可以更早以 Unseeded 启动，CryptoReady 只是 enrollment/
 rotation gate。Identity 恢复 UserRecord/membership 不回调 Credential，Credential 恢复
 verifier 不修改 Identity，因而启动阶段没有双向等待。assembler、Terminal Provider 可以
@@ -318,7 +319,7 @@ verifier 不修改 Identity，因而启动阶段没有双向等待。assembler�
   credential；崩溃重试时只允许复用同一 bootstrap OperationId 的 Prepared credential，
   其他 prepared/active 记录都使空库条件失败；
 - 当前没有 `UserCreatedFact`，且 bootstrap permit 尚未消费；
-- 请求来自 BootServiceSet 绑定的 trusted local seat/recovery UI，而不是网络或普通
+- 请求来自机器/装配策略密封且经当前Terminal交互门核验的trusted local seat，而不是网络或普通
   workspace；
 - permit 绑定 BootGeneration 允许的 exact 初始 normal WorkspaceGeneration 与 owner
   membership digest；M1 由此建立单 workspace direct User membership，不使用固定 UserId
@@ -389,9 +390,9 @@ GroupMembershipRevision
   是该 group 的有效成员；没有默认值时只记录 UserId owner；
 - POSIX `uid_t/gid_t` 只是 Linux/personality adapter 在其 sandbox/namespace 内维护的
   映射，不能成为 ScriptOS 核心身份或持久 owner；
-- group membership 与用户 membership 一样不进入 workspace snapshot/clone/rollback。
-  clone 默认只给发起 UserId owner，不因其属于某 group 就复制原 workspace 的 group
-  admission，除非创建请求显式包含并获授权。
+- group membership与用户membership一样不进入workspace snapshot/fork/rollback；fork不新建
+  membership。未来若创建新workspace，group admission仍须创建请求显式包含并获授权，
+  不因内容分支或父本关系自动复制；clone名称的具体行为另定。
 
 M1 只实现单用户的真实 Identity/Credential/认证/admission 闭环和直接 User grant。完整
 group CRUD、group-derived grant、VFS group owner/default create group 与 POSIX uid/gid
@@ -405,7 +406,7 @@ adapter按路线图分阶段实现。M1 的 schema 使用 PrincipalRef 是为避
 | payload 自报另一个 UserId/username | Identity/assembler/provider只相信 CallContext 与 typed session/admission handle；拒绝或忽略 payload 身份 |
 | 复制 AuthenticatedSession 为字符串 | 没有可导出的 bearer token；只有 generational typed handle 能被受控转移 |
 | workspace rollback 到“密码修改前” | 凭据与 authentication epoch 不回滚；旧密码/旧 session 不复活 |
-| clone 一个 owner 很多的 workspace | 新 workspace 默认只有 clone 发起 UserId 为 owner；原成员和 group 不复制 |
+| fork 当前workspace的持久数据 | 不创建UserId/workspace/membership；数据分支不复制或回滚成员、group及凭据 |
 | 删除用户后创建同名用户 | 得到新 UserId；旧数据、审计、membership 与 handle 绝不转移 |
 | Credential Service 死亡 | 已运行进程不改身份；新 verify/rotate和旧 service-generation session使用失败，root有界恢复 |
 | Identity Service 死亡 | 已运行进程和现有资源handle按自身epoch继续；新 admission/member/create fail closed，root有界恢复 |
@@ -443,7 +444,7 @@ adapter按路线图分阶段实现。M1 的 schema 使用 PrincipalRef 是为避
    故障恢复；
 4. 完成单 workspace 的 direct User membership、WorkspaceAdmissionHandle、assembler
    LaunchAuthority 派生和真实登录到 shell；
-5. 完成跨 workspace create transaction、snapshot/clone/rollback 排除项和撤销竞争；
+5. 完成跨 workspace create transaction、snapshot/fork/rollback 排除项和撤销竞争；
 6. 再按路线图加入 group CRUD/group-derived grants、VFS group policy 与 POSIX adapter。
 
 前五步未闭合时，不得用固定 UserId、环境变量 `USER`、空密码、测试 harness 注入身份或
@@ -451,19 +452,31 @@ adapter按路线图分阶段实现。M1 的 schema 使用 PrincipalRef 是为避
 
 ### 2.25.11 从 InteractiveGateReady 到用户 shell
 
-机器启动和用户激活是两台相邻但独立的状态机。BootServiceSet required roots、身份/凭据
-store 和 trusted local presentation 都 Ready 后，PM 重查这些
-exact-generation facts 并发布 generation-bound `InteractiveGateReady`；它不是新的
-BootGeneration phase、用户 admission 或可转授 authority，也不以某个用户成功登录为健康条件。
+按[D135](../../decisions/D135-staged-startup-blueprints.md)，基础OS启动、上层系统服务准备与
+每次用户激活分别有完成条件。基础资源组件Ready时OS已启动；身份/凭据store与trusted local
+presentation随后作为上层交互配置的依赖准备。`InteractiveGateReady`表示这些exact-generation
+前置事实可用，不是OS启动完成、新的BootGeneration phase、用户admission或可转授authority，
+也不以某个用户成功登录为健康条件。[D139](../../decisions/D139-m1-runtime-composition.md)已将
+此门的发布与可重入登录控制固定于SYSTEM Terminal的逻辑模块；本地assembler只承担
+admission后的普通装配和launch，PM保持生命周期职责。
 空 identity store 的 enrollment 分支还必须等待 CryptoReady；已有 verifier 的正常登录不把
 CryptoReady 误设为前置门。
-generation 进入 unhealthy 后该 fact 不得再开始新的激活尝试。之后每次登录、退出或 shell
-崩溃都由 bootstrap assembler 内部的可重入 `InteractiveActivationLoop` 处理。M1 不为这段
-逻辑新增 login daemon、session supervisor 或新的 SystemService root。
+generation进入unhealthy或该门所需服务事实失效后，不得开始新的激活尝试。每次登录、退出
+或shell崩溃由Terminal内可重入激活循环处理；下文原owner的认证、准入、装配和Terminal事务
+保持，不增加login daemon或将Terminal提升为Foundation root。
+
+D135进一步确认M1默认DAG以登录入口为服务节点，内部保留下述typed激活流程，不将凭据采集、
+认证、admission逐步暴露为通用可重排节点。独立常驻加载器观察登录服务的Ready/失败与停止，
+不接管Credential/Identity/assembler/Terminal的业务权威。默认配置可用以可信登录入口及所
+声明的必需前置Ready为目标，不等待实际用户登录；Terminal承载登录循环的精确合同见
+[M1组成§6](../lifecycle/m1-runtime-composition.md#6-默认登录secretbuffer与会话)。
 
 ```text
-MachineBoot
-  -> RequiredRootsReady
+FoundationOSBoot
+  -> OSReady (描述性阶段事实)
+
+SystemServiceStartup
+  -> InteractiveDependenciesReady
   -> InteractiveGateReady
 
 InteractiveActivationAttempt

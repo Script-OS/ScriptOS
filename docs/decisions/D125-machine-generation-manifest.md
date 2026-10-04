@@ -1,5 +1,11 @@
 # MachineGenerationManifest、信任根注入与默认单 workspace（D125）
 
+> **后续收敛（2026-10-03，D139）**：[D139](D139-m1-runtime-composition.md)与[M1组成合同](../architecture/lifecycle/m1-runtime-composition.md)固定本地单assembler、Foundation/WorkspaceSeed阶段、普通可替换loader、assembler配置持久owner及Terminal login-control。D114/D115的一次性物化扩展到固定seed但仍在MM Ready后永久退役；旧generation的exact roster/wire/验证证据不改写成新代已实现。D128安全激活顺序保留，交互门由Terminal发布。
+
+> **2026-10-03作用域澄清**：[D132](D132-local-sos-authority.md)确认本机每个SoS实例各有PM/MM/Audit。
+> 本文C3/C4 exact roster只描述SYSTEM boot VM；normal VM是另一kernel实例，须有自己的经验证根集合和预算。
+> 唯一normal workspace约束保持，远程workspace不进入当前M1。
+
 > **2026-09-08目标更新**：[D131](D131-startup-audit-collection.md)依据用户授权加入独立Audit root，
 > C3改为七根、C4改为十一根。本文带日期的exact-six生成源、对象索引及实测状态保留为历史实现证据；
 > 新generation的canonical顺序/依赖/对象索引以D131为准，不能继续按旧六根目标验收。

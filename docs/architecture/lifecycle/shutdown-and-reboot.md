@@ -1,11 +1,18 @@
 # Workspace 停止与整机关机/重启事务（原 §2.20）
 
+> **M1停止次序（D139）**：关新准入→停止输入/用户应用→VFS/Env/assembler数据提交→normal Audit选定业务cut→normal服务/根→SYSTEM普通业务→SYSTEM Audit业务cut→raw Close/flush→剩余根/transport→HiveBase reset。provider/transport活到依赖它的收据被消费，尾部维护记录可失；收到请求和关机已完成分别报告。详见[M1交接](m1-runtime-composition.md#9-普通应用shell与关机交接)。
+
 > 迁移说明（2026-08-21 docs 重组）：本文内容自原 `docs/ARCHITECTURE.md`（已拆分）迁入，正文与编号未改写；
 > 原章节编号保留为稳定引用锚点。章节号 → 文件映射见 [`architecture/index.md`](../index.md)。
 
 ## 2.20 Workspace 停止与整机关机/重启事务（D99）
 
 关机不是“最后一个 shell 退出以后顺手发一次 SBI”，而是跨 machine、workspace、process 三层的单向生命周期事务。这里先定义基本系统必须具备的最小闭环；完整设备热拔出、通用跨服务持久化事务和网络会话迁移仍然后置。用户身份认证已由 §2.25 独立收口，关机只能消费已经签发的 MachinePowerControl/可信 CallerContext，不能借此把密码或成员策略塞进 HiveBase 或 PM。
+
+**M1保证补充（D138）**：[D138](../../decisions/D138-minimal-orderly-shutdown.md)确认必要数据和
+选定业务审计完成持久关闭即可满足数据关闭保证；最后维护/退出尾部允许易失。盘上Clean
+不证明之后到reset之间全程健康，不要求额外持久reset witness；下次仍核对存储完整性和
+必要恢复。下文的运行期Unclean结果与盘上已成立的数据关闭事实必须分别解释。
 
 ### 2.20.1 三种终止必须分开
 
@@ -94,7 +101,7 @@ Running
 2. 普通 command、应用和 provider 收到 typed stop notification。provider 先停止接新调用，再在有界时间内完成或取消 in-flight operation，随后由各进程自行声明退出并进入 D90；这不是向 PM 申请退出许可。
 3. assembler 按 AssemblyRevision 的反向依赖图撤出普通 provider。固定 PID、注册顺序、服务名字典序或手写 shutdown 链都不能替代依赖图。
 4. 普通 assembly 完全退出后，assembler 发布 `AssemblyDrained`。runtime/bootstrap assembler 随后也可以退出；PM 仍保持 generation 生命周期根。
-5. BootServiceSet root 按 `StartAfter` 所表达依赖的逆拓扑停止。持久 store/block 路径必须保持到需要持久化的普通状态已经收口，SYSTEM MM 必须保持到其他 VU 地址空间和 D90 内存 attachment 已回收；PM 是最后退出的 VU root。
+5. 根和存储服务按显式停止依赖收尾，不能机械逆转`StartAfter`：Audit早于存储启动，却必须在存储退出前持久提交选定业务批次。store/block保持到必要数据及审计收口，SYSTEM MM保持到其他VU地址空间和D90内存attachment已回收；PM是最后退出的VU root。
 6. 内核确认没有可运行 VU thread、pending D90 kernel attachment、可达 user endpoint 或未关闭地址空间后，停止本 workspace vCPU/timer/interrupt delivery，向 HiveBase 发布一次性 `KernelQuiesced` fact。
 7. HiveBase 把 generation 标为 Stopped。若 operation 是 workspace restart，只有旧 generation 的 G-stage/资源账本已经达到可安全复用的终态，才允许重新创建；这一要求不能用整机关机的“不再复用、马上 reset”捷径替代。
 
@@ -111,7 +118,7 @@ Running
 3. PM、assembler 或 kernel 本身失效时，HiveBase 停止调度整个 workspace、解除 timer deadline，并把它从 machine runnable set 移除；
 4. machine shutdown 路径不再复用该 workspace 的 frame/device resource，直接在全机 freeze 后进入 reset，因此可以在完整 driver detach/DMA reclaim 尚未实现时保证最终可终止；同样的 shortcut 不允许用于运行中机器的 workspace restart。
 
-任何 forced、receipt 缺失、持久 flush 失败或 SYSTEM root 异常都会使结果成为 `Unclean`。`Unclean` 仍然允许按最终 deadline 关机，但不能打印 clean、发布伪造的 durable receipt 或让下一次 boot 跳过恢复。禁止因 shutdown IPC 发送失败而 panic/spin，禁止一个普通服务用“不回复”永久阻止掉电。
+观察到forced、receipt缺失、持久flush失败或SYSTEM root异常时，运行结果为`Unclean`，仍允许按最终deadline关机，但不能发布伪造的durable receipt。若数据关闭尚未成功，不写Clean；若Closed已持久后才发生异常，原记录仍只证明此前数据关闭，不能解释为整机关机全过程成功。下次启动执行原存储检查和必要恢复，不要求失效存储补写最后失败见证。禁止因shutdown IPC发送失败而panic/spin，禁止普通服务用不回复永久阻止关机。
 
 fatal/emergency shutdown 可以跳过普通用户态 draining，但仍应先冻结所有可控 workspace、停止副 hart 并解除调度；如果平台已经失去这些机制，HiveBase 必须记录它实际完成到了哪一步，不能把 emergency 路径描述为 orderly shutdown。
 
@@ -122,11 +129,11 @@ D99 不定义跨全部服务的通用 transaction manager。关机只要求一�
 - boot 时，bootstrap persistent store 为当前 machine/boot generation 写入 `BootSessionOpen(SessionId, GenerationId)`；
 - ShutdownCommitted 后，VFS/safe/store 停止接收新 mutation，已经提交的写必须完成到 durable revision 或明确取消；
 - store 在自身 operation 全部 settle 后请求 block provider drain queue，并在设备支持时执行 cache flush/barrier；
-- 所有必须 receipt 都成功、没有 forced workspace 后，由 persistent store 追加对应的 `BootSessionClosed(SessionId, Clean)` 并再次确认 durable；
+- 必要数据及选定业务审计已持久、所需receipt成功且关闭阶段尚无forced失败后，由persistent store追加对应的`BootSessionClosed(SessionId, Clean)`并再次确认durable；随后维护/退出审计允许形成有界易失尾部；
 - HiveBase 只持有并校验绑定 SessionId/ShutdownOperationId 的 opaque completion receipt，不把 lore、文件系统或 block transaction policy搬进 HS；
 - closed record 缺失、flush unsupported/失败、receipt 不匹配或上次 session 仍为 open 时，下次启动必须进入 unclean recovery 判定。
 
-`BootSessionClosed` 只能证明本次 orderly close 的必要条件已经满足，不原子包含所有 workspace snapshot，也不替代后续要设计的持久事务。无法写入 clean record 时仍继续 poweroff/reboot，只是结果保持 Unclean。
+`BootSessionClosed`按D138只证明本session必要数据关闭条件已持久满足，不原子包含所有workspace snapshot，也不证明之后的服务退出、硬件状态或最终reset健康。无法写入close record时仍继续poweroff/reboot，运行结果保持Unclean；下次以实际持久状态检查和恢复。
 
 ### 2.20.8 ResetCommit 与 poweroff/reboot 共路
 
@@ -134,7 +141,7 @@ D99 不定义跨全部服务的通用 transaction manager。关机只要求一�
 
 1. 从 runnable set 移除全部 guest，解除所有虚拟 timer deadline；
 2. 停止/park 副 hart 并收齐平台允许范围内的 halt acknowledgment；
-3. 固定最终 ShutdownResult 与审计尾记录；
+3. 固定当时可观察的最终ShutdownResult与审计尾记录；按D138不要求这些最后尾部再次持久化；
 4. `PowerOff` 调用 platform shutdown，`RebootCurrentGeneration` 调用 platform reboot；两者此前的收口路径完全相同；
 5. SBI 意外返回时进入本地不可运行 halt，不得重新调度一个已经 ResetCommitted 的 workspace。
 

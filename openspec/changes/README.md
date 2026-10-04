@@ -5,12 +5,28 @@ OpenSpec 工作流：`proposal.md`（why/what）→ `design.md`（how）→ `tas
 
 ## 活跃 change
 
+2026-10-05 [M1设计提交闭包复审](poc-to-target-cutover/reviews/20261005-m1-design-publication-review.md)：承接46片审计，修正设计发布依赖、D139已定owner和A1/C1有限状态；设计与C1机制分开提交，全文档发布不代表登录或普通应用可用。
+
+2026-10-03 的 [M1 端到端分解](poc-to-target-cutover/m1-e2e-plan.md)将剩余工作映射到十二项验收；[五项架构裁决](poc-to-target-cutover/m1-architecture-decisions.md)中，D2本地控制作用域已由D132确认，D4存储CoW原则由D133确认并在[D137](../../docs/decisions/D137-workspace-persistent-fork.md)进一步确定当前fork/静止快照语义，D3蓝图替换时机由D134、基础OS与上层服务阶段边界及加载器失败策略由D135确认，D1异步审计与容量背压由D136确认，D5最小clean边界由[D138](../../docs/decisions/D138-minimal-orderly-shutdown.md)确认；D139已补齐工程语义，[46个切片](poc-to-target-cutover/m1-implementation-handoff.md)给出完整实施交接。A1 local window/typed wire已有限实施并复审；C1局部机制已获host复审，四源码与实施收据随后独立提交。其余wire/真实预算/consumer沿原切片交付，C5出口与C7生产切换未完成；下列C5–C7 change同属唯一ActiveBatch的依赖计划，不构成第二条运行主线。
+
 | Change | 定位 | 状态 |
 |---|---|---|
 | [`architecture-debt-scan-error-propagation/`](architecture-debt-scan-error-propagation/proposal.md) | 债务扫描失败的退出状态与诊断传播 | 已实施（a1976e33），原4/4；独立错误传播检查13条完整记录、24次实际调用，后续分类器另核，不改实际余债。 |
 | [`architecture-debt-observation-scope/`](architecture-debt-observation-scope/proposal.md) | host PID/否定说明/合法私有mapping的债务分类 | 已实施（4f2a15ae），原4/4；609冻结输入/10次独立checker复核成立，baseline PID819→800，当前808/624仍拒绝；收据stdout措辞已校正。 |
-| [`poc-to-target-cutover/`](poc-to-target-cutover/proposal.md) | 长期实施程序与唯一 ActiveBatch | `C5-FIRST-USER-ACTIVATION` DESIGN GATE；C3/C4 exit 已达，C5 apply 未开，umbrella 不归档。 |
-| [`c5-durable-audit-delivery/`](c5-durable-audit-delivery/proposal.md) | C5 首次用户激活前的 durable Audit/self-accounting 决策 | PROPOSED；待裁决，不作为 implementation authority。 |
+| [`poc-to-target-cutover/`](poc-to-target-cutover/proposal.md) | 长期实施程序与唯一 ActiveBatch | `C5-FIRST-USER-ACTIVATION`有限实施中；C3/C4 exit已达，C5出口与C7生产切换未完成，umbrella不归档。 |
+| [`c5-durable-audit-delivery/`](c5-durable-audit-delivery/proposal.md) | C5 首次用户激活前的 durable Audit/self-accounting | A1 local window/typed wire有限实施（2c4ec4dc）已复审；A2–A4保持未完成，不代签持续持久交付。 |
+| [`c5-normal-workspace-runtime/`](c5-normal-workspace-runtime/proposal.md) | normal VM、本地控制权威与同机SYSTEM gateway | PROPOSED / DESIGN HANDOFF READY；B1–B4，分阶段seed、本地单assembler与typed通道已定。 |
+| [`c5-service-startup-blueprint/`](c5-service-startup-blueprint/proposal.md) | 基础层之后的服务分类、DAG蓝图与默认登录流程组织 | PROPOSED；D134/D135策略含四项后续建议已确认；独立常驻/受限读取/必需目标可用/服务级编排已定。加载器故障停止受影响依赖、留诊断并显式恢复，不自动重启循环；D139已收敛配置/生命周期语义，BP1–BP5负责规格与实现。 |
+| [`c5-stream-terminal-foundation/`](c5-stream-terminal-foundation/proposal.md) | typed流、ByteChannel、UART与trusted terminal | C1局部机制host复审完成，四源码与实施收据独立提交；2.2–2.4及C2–C4未完成，不直启shell。 |
+| [`c5-trusted-user-activation/`](c5-trusted-user-activation/proposal.md) | SecretBuffer、真实KDF/enrollment/session/admission | PROPOSED；真实trusted seat/VM/durable Audit前置。 |
+| [`c5-workspace-vfs-environment/`](c5-workspace-vfs-environment/proposal.md) | typed VFS、data/safe/cwd/symlink、Environment | PROPOSED；持久owner/wire与真实用户consumer待闭。 |
+| [`c5-native-application-launch/`](c5-native-application-launch/proposal.md) | 用户Promote、AssemblyHead、ordinary Native与多版本deps | PROPOSED；真实admission、VFS/env/stream前置。 |
+| [`c5-native-shell-experience/`](c5-native-shell-experience/proposal.md) | 普通shell/coreutils、并发pipeline与退出回登录 | PROPOSED；消费正式用户launch与terminal协议。 |
+| [`c5-workspace-revision-projection/`](c5-workspace-revision-projection/proposal.md) | snapshot/rollback/fork最小持久投影 | PROPOSED；[D137](../../docs/decisions/D137-workspace-persistent-fork.md)已确认停止用户应用后的静止快照、默认父本一致的独立可写持久fork，以及rollback后干净启动并重新登录；D139已固定目录owner/同cut/单向恢复，H1–H4负责格式与实现。fork不创建新User/Workspace。 |
+| [`c5-raw-store-space-reclamation/`](c5-raw-store-space-reclamation/proposal.md) | 原raw owner内的有限物理空间回收 | PROPOSED；物理回收不是M1硬门；逻辑删除不保证立即物理退款，满盘拒绝写入；有限回收与维护reserve后置设计。 |
+| [`c5-orderly-shutdown/`](c5-orderly-shutdown/proposal.md) | 受权关机、durable close与HS ResetCommit | DESIGN HANDOFF READY；[D138](../../docs/decisions/D138-minimal-orderly-shutdown.md)已确认clean仅证明数据关闭事实与选定业务审计持久，最终维护尾部可失；D139已固定停止依赖，I1–I3交付精确接口与真实consumer。 |
+| [`c6-m1-cutover-rehearsal/`](c6-m1-cutover-rehearsal/proposal.md) | 同链M1全矩阵、删除映射与Git回滚排练 | PROPOSED；C5出口后开窗。 |
+| [`c7-m1-production-cutover/`](c7-m1-production-cutover/proposal.md) | 正式runtime原子切换与M1复验 | PROPOSED；C6全绿/覆盖无缺口/回滚排练后开窗。 |
 | [`platform-dtb-structural-admission/`](platform-dtb-structural-admission/proposal.md) | DTB 唯一root/完整END/padding/map准入 | PROPOSED；真实parser错误接纳已保全，未改OS实现。 |
 | [`platform-reservation-ram-union/`](platform-reservation-ram-union/proposal.md) | 多RAM相邻联集覆盖保留区 | PROPOSED；两种来源跨tuple误拒绝，纯ledger对照成功，未实施。 |
 | [`platform-inventory-node-retention/`](platform-inventory-node-retention/proposal.md) | 拓扑identity/IRQ-only节点全集 | 已实施（d39b120e）；真实DTB导出、host/cross证据见原change；非OS启动验收。 |

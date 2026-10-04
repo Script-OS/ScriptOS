@@ -1,0 +1,43 @@
+# C5 raw store 有限空间回收 — 设计
+
+## Status
+
+PROPOSED / M1后置。D137已确认当前M1不要求physical cleaning；以下为后续候选，不是fork交付前置。M1逻辑删除与满盘拒写沿原owner处理，空间不可提前退款。
+
+## Context
+
+权威为[raw架构](../../../docs/architecture/storage/persistent-raw-store.md)、
+[raw格式](../../../docs/interfaces/storage-formats/raw-store-v1.1.md)及[D75容量](../../../docs/architecture/storage/capacity-accounting.md)。
+raw不解析上层Merkle子引用；上层未释放的direct claim即保留要求。Release成功不等于物理退款。
+
+## Proposed Decisions
+
+1. 原raw owner执行维护。候选选择与空间重排是私有机制，不接受caller指定offset/free bool，
+   不另设owner持有磁盘索引或完整反向引用表。索引派生缓存可丢弃，不能成为释放authority。
+2. 先证明所有domain均不再持有目标object claim，再在COW Object index中删除对应项并提交新anchor。
+   删除业务Ref或释放一个domain claim不证明全局对象可删除。旧anchor/base/reader仍保护原record。
+3. victim segment仍有live record时先复制并验证内容，以新Object/metadata roots保持相同内容身份和
+   授权事实；成功flush与anchor提交前旧位置继续有效。未知写效果沿原raw协议fail-stop/恢复，
+   不能在运行期盲目重新搬一份并退款。
+4. 新root已经发布不意味着旧segment立即可用。只有current/base/in-flight transaction和reader
+   都不再引用旧offset，才以独立reclaim transaction发布Free及新复用代际；generation防ABA。
+   维护progress须可从已认证roots/journal恢复，未提交复制最多留下可识别孤立bytes。
+5. 后续回收候选先采用有限维护窗口：收紧新mutation admission、settle已有事务、保留或等待reader结束，
+   每轮页/CPU/IO有限，整体受几何和profile预算约束。是否与普通读写并行须另外证明，不能顺带开放。
+6. 维护空间来自真实保留额度，足以容纳最坏live搬迁、COW索引、事务和anchor。不能以即将释放的
+   空间支付其尚未完成的释放；无可回收对象或预算不足返回结构化结果。
+7. logical claim charge只随原claim事务改变；physical charged只随真实reclaim改变。阶段性统计
+   同时反映未回收旧页，禁止提前退款。上层不因周期性trim获得其他domain明细。
+
+## Interface / Format Gate
+
+核定既有CleanSegment/ReclaimSegment的可执行状态转换、Object removal、claim全集证明、
+reader pin/epoch、maintenance admission、进度恢复、reserve算法与错误/重放矩阵。格式若不足须按
+D129硬切，不借reserved字段默默启用。不存在精确规格前不分派生产实现。
+
+## Validation
+
+已无claim对象与仍跨domain共享对象并存；current/base引用同页；reader跨维护存活；
+全活victim/全死victim/满盘/无reserve；每个Write/Flush/anchor/reclaim点故障；旧generation
+读者不能访问复用页。重复“写入→snapshot/修改→删除最后保留→回收→重启”并核对实际可再分配页。
+回收只移除已无owner持有的内容，不能把保留政策当作垃圾识别算法。

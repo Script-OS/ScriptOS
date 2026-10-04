@@ -1,8 +1,8 @@
 # Tasks: poc-to-target-cutover
 
-> 本文件投影当前唯一 **C5-FIRST-USER-ACTIVATION** ActiveBatch；当前只有 C5 设计门，生产 apply 未开。
+> 本文件投影当前唯一 **C5-FIRST-USER-ACTIVATION** ActiveBatch；设计交接已完成，有限实施沿各change的tasks推进，C5出口与C7生产切换未完成。
 > §1–5 保留已完成 C3/C4 设计、实施、审计修复与验收证据。2026-10-03 C4 phase exit 达成：最终官方 clean gate、新盘/同盘重启、两个真实 consumer、五份原 mount 对照，以及四新根/PM/Block Read/Flush/持久损坏的 D90/D130/Audit 闭包通过；详见 [C4 出口复核](../c4-runtime-acceptance-evidence/post-repair-acceptance.md)。旧 §441–§442 与带日期日志保留当时输入，当前结论以该复核为准。
-> C4 exit 不表示长期 task VERIFIED 或 M1。当前没有登录、shell、普通应用或 `/app`/`/deps` 的运行闭包；C5 durable Audit/self-accounting 待裁决，D130 ordinary live owner、trusted terminal/KDF/auth/admission 门保留。
+> C4 exit 不表示长期 task VERIFIED 或 M1。当前没有登录、shell、普通应用或 `/app`/`/deps` 的运行闭包；C5 durable Audit/self-accounting语义已由D136/D139固定，A1 local window/typed wire有限实施已复审，A2–A4仍未完成。C1局部机制仅完成host复审、四源码与实施收据独立提交；D130 ordinary live owner、trusted terminal/KDF/auth/admission门保留。
 > 缩放授权仍见 §422/§438；不改授权常量。开工先读 [plan §2](plan.md#2-任务状态和证据等级)、[phase 游标](milestones/closed-world-cutover.md#1521-当前-phase-游标2026-10-03) 与 [M1 归属](../../../docs/roadmap/milestones/m1.md)。
 > 只能推进前置门已满足的切片；完成时同次回填状态与证据。缺少架构决策只暂停依赖切片，不新增旁路或制造授权。
 
@@ -779,10 +779,14 @@ Start返回20；独立短程复核命中实际64槽无Vacant分支，排除sourc
   - 审计校正（2026-10-02）：以下 §442 不能作为当前出口。当前 authority 已同步，替代 Ready 入口计数的外部提交观察与同盘恢复已通过；5.8 尚开放，因此 C4 exit 与 C5 apply 仍未授予。
   - 完成记录（2026-10-02，§442）：**临时接线移除**——§428–§430 诊断仪表 115 行（4 静态＋写入点，3 文件）全部删除，grep 全库零残留；§430 真修复保留；临时 keep 脚本全删，无替代 executable source。**测试债三补全闭**——anchor UnknownFlags 按名断言、BeginObjectPut 超容三层 fail-closed 无截断、LaunchAuthority uses 计数×4 恢复测试断言 0；host 全绿（kernel 1086/ssvc 256/shared 283）。**终链（出口链）**：raw `c9fc9352`、kernel `f96224bd`、boot `16e0002f`、profile `091817a9`；`verify-formal-abi.sh` RC=0（host/cross/ELF/debt 无回归/签名回读）＋ELEVEN census 复验通过（ready 0xe4b14）。**联合复核**：成功证据（§437/§439/§442）＋失败证据（§441 guest 三实验＋host 26 项负向）闭合；docs 同步 §438。**决策点移交真机里程碑**：仿真缩放常量定稿（原窗口重签 vs 随代定稿）——§438 记录在案。**C5 投影**：enrollment/KDF/可信登录依赖就绪（四新 root Ready＋空库＋normal workspace 输入持久化）；前置门：C5 持久 Audit/self-accounting 门保留、D130 剩余 owner 核验（§440）；旧 POC 整体删除仍在 C7/M1。C4 不标长期 VERIFIED（stage-only 验收）。**5.1–5.9 全部完成。**
 
-## 6. C5 设计门（当前窗口；生产 apply 未开）
+## 6. C5 设计交接（已完成；有限实施状态见各change tasks）
 
-- [ ] 6.1 裁决 [durable Audit/self-accounting 候选](../c5-durable-audit-delivery/design.md)，落定已闭合前缀、未知后缀、exact replay 与额度确认权威；草案不能代替 ADR 或授权业务。
-- [ ] 6.2 在 6.1 完成后固定权威正文/ADR、wire/codec 和真实 C5 generation/domain/页/IO 预算，再投影登录、shell、普通 Native 与 `/app`/`/deps` 的可执行最小切片；当前不启动这些生产实现。
+- [x] 6.0 盘点D111十二项、既有代码/证据和缺口，形成[M1总计划](m1-e2e-plan.md)；历史C4证据不冒充用户闭环。
+- [x] 6.1 依据D136/D139完成Audit最小语义：闭合创建前缀、一次一批、durable后exact ack、有限压力/维护预留和异步checkpoint，见[权威正文](../../../docs/architecture/lifecycle/m1-runtime-composition.md#5-审计批次与有限额度)与[A实施方案](../c5-durable-audit-delivery/implementation-plan.md)。wire和实际预算由A1/A3交付，不在此勾选。
+- [x] 6.2 同步权威正文/ADR、12个change的proposal/design/tasks并补[46个实施切片](m1-implementation-handoff.md)，列明依赖、模块、唯一规格产物、提交/失败/恢复和真实consumer验收；本项勾选仅覆盖设计交接，wire、工件预算与运行分别由原实施task验证。
+- [x] 6.3 收敛[M1工程选择](m1-architecture-decisions.md)：分阶段seed及本地单assembler、配置owner/RO入口/恢复、Terminal激活、typed本机通道、CoW树/fork journal与最小停止序；新增[D139](../../../docs/decisions/D139-m1-runtime-composition.md)并同步对应架构章节。
+
+2026-10-03阶段内讨论的D132–D138确认历程保存在各ADR与裁决记录；早期“具体工程合同待定”的进度已由本节交付取代。2026-10-05 A1有限实施及C1局部机制host复审见各change tasks与plan §2；A2–A4、C1生产接线、B1/B2与普通启动等继续按前置推进，不表示change可归档或M1已达，不把未来runtime测试预先打勾。
 
 ## 后续 backlog（不是当前 apply 待办）
 

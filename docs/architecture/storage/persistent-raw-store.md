@@ -1,5 +1,7 @@
 # Persistent raw store
 
+> **M1新profile（D139）**：raw作为SYSTEM固定WorkspaceSeed在block后启动；Foundation仅PM/MM/Audit。caller域为SYSTEM的Package/Identity/Credential/assembler/Audit及normal的assembler/Audit/VFS/Environment，共九个逻辑domain，ID由profile生成。normal调用通过本机typed通道重验，不能伪装SYSTEM root。下文C3/C4 root-only caller与四domain是已有代合同；B/F须将生产者、MM grant和raw验证同代迁移。上层引用与提交见[M1组成](../lifecycle/m1-runtime-composition.md)，不改变raw opaque对象/Head及D138关闭语义。
+
 > 状态：**权威架构**。磁盘线级格式见
 > [`raw-store-v1.1.md`](../../interfaces/storage-formats/raw-store-v1.1.md)，普通块设备边界见
 > [`device-and-resource.md`](../system-services/device-and-resource.md)，启动顺序见
@@ -1037,8 +1039,10 @@ object header/payload及receipt逐项对账，才可发布mount Ready。历史ba
 anchor的写authority。
 
 clean shutdown必须先停止新调用、等待in-flight mutation terminal、flush block路径，再提交Closed
-anchor；Power coordinator只能消费该durable close receipt。超时、driver death或flush uncertainty保留
-Open，下一boot按unclean recovery处理，不能伪造Closed。
+anchor；Power coordinator只能消费该durable close receipt。close尚未成功时的超时、driver death或flush
+uncertainty保留Open，下一boot按unclean recovery处理，不能伪造Closed。按[D138](../../decisions/D138-minimal-orderly-shutdown.md)，
+已持久Closed只证明数据关闭，不证明之后到reset的全过程健康；下次仍执行原mount完整性检查，
+不要求raw为最后的服务退出或硬件异常另造持久见证。
 
 ## 8. 容量、扩容与回收
 

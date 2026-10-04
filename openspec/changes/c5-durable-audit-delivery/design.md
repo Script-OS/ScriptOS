@@ -1,29 +1,61 @@
-# C5 durable Audit delivery decision draft
+# C5 durable Audit delivery
 
 ## Decision status
 
-待用户裁决。本文件不能作为已批准 ADR 或 implementation authority。依据 D131、IPC 启动审计正文、boot-audit-design §后续持久化，以及 OpenSpec config 的缺决策暂停规则。
+2026-10-03 用户确认 [D136](../../../docs/decisions/D136-bounded-asynchronous-audit.md)：普通业务可以先成功，审计随后落盘；断电可能丢失有界的成功业务审计；容量压力先暂停新业务。按实验性 OS 的范围完成最小闭环，不追求零损失和精确丢失统计。
 
-## Proposed invariant
+保证与工程语义已由D136/D139收敛：闭合创建前缀、一次一批、stream内有界状态和exact ack。A1 local window/typed wire已有有限实施和独立复审；真实持续预算与持久consumer仍由A2–A4交付，不再有待用户裁决的语义门。
 
-1. 每个普通或 Audit 持久化跨服务 Invocation 都保留原 OwnCall、trusted context 和 capsule，没有 no_audit、provider 身份豁免或隐式 DelegatedCall。
-2. checkpoint 的对象是一个 kernel 证明已闭合并成功交付的固定前缀。EventId 是创建顺序；不能从最大已读序号猜较早 Pending 已结束。seal 必须拒绝穿过 Pending 或未交付 Terminal，明确记录未 Dispatched 撤回的额度边界。kernel 生成不可变 cut、实际 delivery count/digest 与 generation 身份；Audit 不能以自报 count/digest 删除 source。
-3. Audit 通过自己独占的 raw domain，将该 cut 的记录、前一 checkpoint 身份和 batch identity 写为不可变对象，再原子推进唯一 Head。durable 成功只来自原 RawStore 已完成 Write/Flush 的精确 receipt。相同 batch replay 必须返回原对象/Head/序号；未知写效果时保留原记录与原 batch，不 Abort 或继续用户业务。
-4. 本次持久化产生的全部 OwnCall 记录属于有界待交付后缀，由原 Audit owner 保存到下一批。启动用户门只接受启动业务前缀的 durable checkpoint，并确认后缀拥有真实预留和可用 sink。后缀不是已持久化；崩溃恢复诚实报告最后已提交 checkpoint 及缺失/不确定的下一批。不能把最后一次物理写完成伪装成无限自证的 terminal instant。
-5. 不以 Drain、Close 或 slot 复用退款。C5 新的额度归还只发生在 exact sealed cut 的已确认持久交付点，单调推进同一 AuditStream binding 的 acknowledged prefix；重复或错代不产生第二次额度。它归还累计 admission/spool 使用额度，不删除 kernel 尚未交付的 capsule，也不清除 SYSTEM termination facts。D131 的 C3/C4 no-refund 边界作为历史有限 generation 语义保留，C5 用新的无兼容协议。
-6. 交付后缀、尚未确认批次和正常请求各有经真实 artifact/页预算验证的上界。spool/存储不足或 sink 失效时，在新增业务 effect 前拒绝并沿原 Unhealthy/D90 收束；不扩成无限队列。空闲时允许保留一个有界 maintenance 后缀，不能为证明最后一次写入而无限制造新批次。
-7. stream 只给本代唯一 SYSTEM Audit 的 exact 初始 capability。checkpoint cut/确认不能 Move/Delegate，普通调用不能提交、触发或借用归还权限。新 raw domain 的权限、staging 与有界 I/O 预算随新 signed generation 原子批准；当前四域不隐式扩权。
+## Goals / Non-Goals
+
+**Goals**：有界收集、异步批量持久化、确认后回收额度、容量背压、重启识别最后有效 checkpoint，以及首次用户激活前的启动审计持久门。
+
+**Non-Goals**：业务与审计原子提交、零审计损失、精确恢复丢失条数、无限历史保留、完整查询/隐私系统、同代 Audit 自动替换，以及为审计新增管理服务或通用事务层。正常关机保证已由[D138](../../../docs/decisions/D138-minimal-orderly-shutdown.md)确认，关闭接口由对应change完成。
+
+## Current implementation evidence
+
+已核对的 `crates/system-services/src/bin/audit.rs::audit_main` 将成功 Drain 的定长记录追加到易失 spool；这只能证明收集。C3/C4 的累计不退款和耗尽即 Unhealthy 是有限 generation 的历史合同，不是 D136 的容量压力目标。当前代码尚不提供本 change 的批次持久化和额度循环。
+
+## Minimal delivery design
+
+1. kernel 保留未交付的调用记录，Audit 在有空位时 Drain 到有界缓存。Drain 只转移 RAM 中的保存责任，不代表落盘，不归还累计额度。
+2. Audit 选定一批记录，复用 raw-store 写入批次和提交位置。按D139从已闭合、已交付的创建前缀取批次；一次只处理一笔，先做简单的串行路径。
+3. raw 持久提交成功后，Audit 确认对应批次，原 stream 回收相应累计额度。重复确认不得重复归还；不能释放尚未交付的 capsule 或清除独立终止事实。
+4. 这次持久化新增的实际跨服务 Invocation 仍正常记录，进入后续批次。Drain/Wait 等本地机制不新增 Invocation。业务持续运行时继续批量交付；空闲且业务记录已持久后，允许保留有界维护尾部。
+5. 普通业务达到高水位先暂停准入，为已准入操作收尾和交付留资源。空间恢复后继续准入，不新增无界等待队列，也不覆盖旧记录腾位置。
+
+创建顺序与完成顺序不同：较早调用仍 Pending 时，后面的 Terminal 可以 Drain，但不能把最大已读 EventId 当成完整前缀。观察超时也不能直接替代真实 Terminal；已记录的未知效果终局不等于业务没有发生。闭合边界沿既有binding的Pending/TerminalUndelivered/Delivered/Withdrawn-before-dispatch表达；ReadProgress/SealPrefix/AcknowledgePrefix复用唯一AuditStream，未dispatch撤回参与闭合与退款但不制造Terminal，无公开receipt handle或kernel摘要。
+
+例如已确认到 100，本次固定 101–200；写入又产生 201–218，则本次只确认至 200。后续事件可能含并行业务，不全是维护记录。这些数字只是说明，损失上界来自整个未持久窗口，不保证最多丢一批。
 
 ## Ownership and commit boundaries
 
-kernel 持有未交付 capsule、原 SYSTEM termination fact 和 generation admission；Audit 持有实际 copyout 成功后的记录及持久交付状态；raw-store 独占 Object/Ref/receipt 和块事务 authority；block 独占设备 completion。PM 监督生命周期，assembler 消费真实 checkpoint readiness，不能代签 durable。checkpoint seal、原 raw durable commit、exact prefix acknowledgement 是三个独立线性化点，须保存中间失败和重放状态。
+kernel 负责未交付记录、准入额度和终止预留；Audit 负责已交付记录和持久批次；raw-store 负责持久对象、Head 与原存储回执；block 负责设备操作。Audit 是既有可信 owner，由它验证原 raw 成功事实，kernel 不解析磁盘内容或假装直接见证 Flush。
 
-实现前须用现有 stream binding 表达 cut/ack，并证明为何需要的最小状态不能由已有事实导出；不得先造一批 public receipt handles。额度确认不是用户提供 durable bool：只能在唯一可信 Audit 的 exact transaction 下消费 kernel seal，原 raw receipt 的完整绑定验证由 Audit 的业务 authority 承担。kernel 不解析持久对象内容，也不伪称自己观察了物理 Flush。
+固定批次、raw durable commit、额度确认是不同步骤，分别处理失败即可，不引入跨服务通用事务。首次用户激活执行方消费真实 checkpoint readiness；D135 的加载器负责所声明依赖的编排，不能代签持久结果。基础 OS Ready 不等待上层持久 sink，首次用户激活门保持。
 
-## Verification required before apply completion
+## Capacity and failure limits
 
-固定 wire/codec 与资源上界后，必须覆盖：较早 Pending 与较晚 Terminal、draft 撤回、copyout 失败、spool/source 满载、seal/ack 错代和重放、batch 部分写与两次 Flush cut、成功但 Reply 丢失、Head first-winner、未知结果停止业务、Audit/raw/block 死亡，以及普通进程伪造 checkpoint/额度确认。Native 最终输入须证明 durable 启动前缀后才允许真实 admission，持续调用超过原 2048 累计上限仍有界，断电后复用原 batch/Head 并报告 uncertain suffix。
+选定有限缓存、批次阈值和维护预留，覆盖必要的记录槽位、RAM、raw staging 与 I/O；真实数值由实现工件核算。验证连续批次能释放足够额度、压力时仍能落盘，避免把整个额度都交给新业务。不要求支持任意负载或所有故障下持续前进，超出能力时可以暂停或停止相应路径。
 
-## Alternative
+D132 下每个 kernel 独立核算。如果 normal Audit 的落盘经过本机 gateway/SYSTEM 服务，需要检查各实际参与方的有限资源，不建立全机 EventId 或共享退款权。部署固定每kernel独立Audit，normal经B3通道持久到SYSTEM raw中的独立domain。
 
-另行证明受 kernel 约束的专用 delivery context，可把维护链账目纳入同一持久交付事务。当前没有现成递归闭包证明；该选择需要重新明确每个 hop 的 owner、可信父链、最终不确定性和普通调用隔离。本草案不以这个候选默许 capsule 豁免。
+容量压力先暂停已获确认。Audit是本地Foundation根，其死亡沿原根失败合同收尾；sink压力先关普通业务准入，raw未知效果停当前路径；不自动增加全机重启策略。原 raw 判定写效果未知时，遵守其 fail-stop/下代恢复合同，不换 ID 重发未知写。
+
+RAM 额度循环不代表磁盘历史无限增长。没有获准删除/回收路径时，满盘可以保持业务暂停；历史保留与物理回收不混入本 change。
+
+## Recovery
+
+重启先按原 raw 合同 mount，再识别最后有效批次/Head。孤立批次对象不能当作提交成功；Head 已持久而旧 kernel 尚未确认，不影响该批次的持久事实。新代建立自己的 stream，不复活旧 handle、旧操作 ID 或 RAM 额度。
+
+提交回复丢失或结果未知时，同代不假装失败后重新写一遍，下代按实际持久状态判定。恢复只说明最后有效 checkpoint 及其后可能有未持久记录；不推算准确丢失数量，不根据审计元数据撤销或重放业务。
+
+## Verification and implementation slices
+
+先覆盖六类验收：正常批量交付和额度复用；高水位暂停后能继续落盘并恢复；重复/错代确认不释放错误额度；较早 Pending 不被最大已读 ID 跳过；关键提交点断电后认对最后 checkpoint；满盘或未知写效果时停止继续业务。首次激活另验证启动记录确已持久。不要求穷举所有并发组合，更强恢复能力单独立项。
+
+实施顺序固定A1窗口与codec→A2持久批次→A3压力和实际预算→A4启动/关闭consumer。checkpoint触发先返回Accepted并终结Invocation，Audit再推进，避免同步等待自己的Terminal。完整任务见implementation-plan；本文件不代签实现。
+
+## Implementation handoff
+
+D139固定本change跨组件工程选择，详见[M1运行组成](../../../docs/architecture/lifecycle/m1-runtime-composition.md)。[逐片实施方案](implementation-plan.md)给出A1, A2, A3, A4的前置、模块、提交/失败和验收。Target语义已闭合；wire字节布局/实际profile数值在首个规格/工件切片产出，当前没有运行完成证据。

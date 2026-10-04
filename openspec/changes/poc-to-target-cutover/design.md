@@ -2,6 +2,7 @@
 
 ## Context
 
+- 2026-10-03新增[M1端到端实施分解](m1-e2e-plan.md)与[架构裁决记录](m1-architecture-decisions.md)，D132–D139已收敛其语义。它们覆盖C5–C7，有限实施状态以plan §2及各change的tasks为准；本文件下方带日期决策保留历史上下文，不把历史设计门当作当前尚未实施的结论。
 - POC 运行时主干与目标架构的差距、以及"增量构建、一次 runtime cutover"的四步路线，见 [`plan.md`](plan.md) §0「当前结论」。
 - 目标架构完成的唯一定义 = [`plan.md`](plan.md) §1「完成的定义」十六条；M1 只裁剪验收顺序、不裁剪目标（`docs/roadmap/milestones/m1.md` §3.1，D111）。
 - 工程边界（实现纪律、capability/wire 纪律、内存与装载、持久状态、完成门）见 [`../../dev/implementation-guidelines.md`](../../dev/implementation-guidelines.md)——本 design 不复制其内容，实现必须全量遵守。

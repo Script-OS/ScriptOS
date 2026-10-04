@@ -1,5 +1,7 @@
 # Symlink 与 capability-scoped 路径解析（原 §2.13.5）
 
+> **M1后端（D139）**：normal本地VFS持有data/safe/tmp与File/Directory对象，assembler持有namespace和Actions。持久目录、inode和extent采用不可变路径复制B+树，4KiB节点payload、≤256-byte内联内容、≤64KiB extent、4KiB部分更新单元；write/rename/unlink成功须Head durable，旧打开handle保持原branch/FileId。原理、失败与空间边界见[M1持久版本合同](../lifecycle/m1-runtime-composition.md#7-vfsenvironment与持久版本)。这些是待实现格式选择，不是已测性能；raw不解释树，物理回收后置。
+
 > 迁移说明（2026-08-21 docs 重组）：本文内容自原 `docs/ARCHITECTURE.md`（已拆分）迁入，正文与编号未改写；
 > 原章节编号保留为稳定引用锚点。章节号 → 文件映射见 [`architecture/index.md`](../index.md)。
 

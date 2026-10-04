@@ -1,0 +1,66 @@
+# Implementation Plan: 两VM与本机可信调用
+
+> 状态：DESIGN HANDOFF READY / runtime NOT IMPLEMENTED。本文件是umbrella plan的逐片展开，不是第二份进度账本。当前只交付架构和实施方案；实施时从这里领取一个前置已满足的切片，投影到当前tasks并在plan回填证据。
+> 权威：[M1运行组成](../../../docs/architecture/lifecycle/m1-runtime-composition.md)、[D139](../../../docs/decisions/D139-m1-runtime-composition.md)。共同的规格产出、资源和验收规则见[实施总交接](../poc-to-target-cutover/m1-implementation-handoff.md)。下列语义名不是已分配opcode；标为“计划”的文件尚不存在。
+
+## Scope and files
+
+- `crates/hivebase/src/boot_kernel.rs`（既有语义/模块入口；不代表目标已实现）
+- `crates/hivebase/src/boot_private_handoff.rs`
+- `crates/hivebase/src/workspace.rs`
+- `crates/hivebase/src/formal_start.rs`
+- `crates/sos-kernel/src/boot_generation.rs`
+- `crates/sos-kernel/src/ipc.rs`
+- `crates/packaging/src/c3_profile.rs`
+- `docs/interfaces/kernel-abi/kernel-bootstrap-abi-v1.1.md`
+
+计划新增（实现前按邻近模块组织确认，不复制legacy服务）：
+
+- `crates/shared/src/local_workspace_channel.rs`
+- `docs/interfaces/kernel-abi/local-workspace-channel-v1.0.md`
+
+## Ordered slices
+
+### B1 — 分阶段signed profile与来源闭包
+
+| 项目 | 合同 |
+|---|---|
+| 前置 | D132/D139；先关闭m1-e2e-plan §6对应boot/import审计债务 |
+| 交付与提交点 | 版本化Foundation/WorkspaceSeed分类、每VM身份/入口/初始handles/StartAfter/Ready/失败边界。Foundation三根；SYSTEM六seed、normal一seed；九raw caller domains及SYSTEM普通服务授权来源逐项有producer/consumer。machine approved source中绑定normal kernel/root/seed来源，在设备交给driver前留有界lease。 |
+| 拒绝/失败/恢复 | 拒绝普通包请求seed、错误阶段/依赖环/来源复用、域串用；同一header不可接受旧统一root健康语义与新分类两种解释。未知新资源不填旧C4数值。 |
+| 必须验收 | T1 parser/profile canonical与负向语料；输出每VM启动输入/内存owner/初始grant/退出表；以真实artifact预检总页/槽/栈，数值待B2/B4实测后freeze。 |
+| 交接给 | B2、F1、BP1/BP2、A2 raw授权 |
+
+### B2 — 一次性物化与分阶段启动
+
+| 项目 | 合同 |
+|---|---|
+| 前置 | B1；boot-precontent-backing-cleanup及boot/MM import合同门 |
+| 交付与提交点 | 复用现有materializer/handoff：预备所有Foundation/seed且全部计账，Foundation先执行、MM接管时materializer退役，Audit CollectingReady后PM才消费seed permits。分别参数化SYSTEM/normal本地对象域；SYSTEM seed推进到唯一assembler。 |
+| 拒绝/失败/恢复 | MM前后失败沿唯一journal和D90；未启动seed亦回收；禁止MM Ready后补seed物化或读已交设备；seed失效阻止就绪链，不能误写基础root死亡。 |
+| 必须验收 | T1每提交点owner唯一性；T2两kernel/seed ELF与Wired/栈；T3观察OSReady时上层零执行、seed随后真实Ready；T4未启动seed失败回收和Foundation死亡冻结。 |
+| 交接给 | F2/SYSTEM loader；B4 normal物化 |
+
+### B3 — 有界本机通道与typed导出
+
+| 项目 | 合同 |
+|---|---|
+| 前置 | B1、A1；先host机制，guest SYSTEM端在B2后 |
+| 交付与提交点 | HiveBase绑定Wired channel，两kernel局部export/proxy与in-flight表；消息绑定machine/两workspace/kernel/channel generations、seq、interface与trusted origin。实现consumer白名单：raw/Package、Identity admission、Terminal streams/状态；local handles重新mint，Buffer有界copy。Move escrow、Borrow寿命、完成/取消槽独立预留。 |
+| 拒绝/失败/恢复 | 错代/串域/扩大rights拒绝；超时/取消只处理原seq，unknown不能重发或恢复Move source。发布前确定失败可撤销，发布后/未知隔离到D90/通道退役；peer死亡撤销exports，控制资源不依赖pager/死peer。 |
+| 必须验收 | T1授权/重放/Move各发布点/secret scrub/队满cancel；T2Wired调用链；T3两个真实kernel原consumer RPC、身份/计费/audit双方记录；T4 peer death后无stale handle复活和双重退款。 |
+| 交接给 | B4、A3、D4、E、F、C4 |
+
+### B4 — 默认normal容器及完整资源交接
+
+| 项目 | 合同 |
+|---|---|
+| 前置 | B2/B3；SYSTEM F2与BP3已可运行；normal loader用同一F2/BP3能力 |
+| 交付与提交点 | 启动machine预配置normal，绑定真实generation；本地PM/MM/Audit/assembler单实例，导入机器只读初始Assembly、恢复本地Head，SYSTEM不写它。接normal loader最小交接；D才创建用户membership。冻结真实两VM profile、hart/frame/transport预算。 |
+| 拒绝/失败/恢复 | 启动失败回收本normal拥有集合；SYSTEM服务死亡撤销受影响引用；无用户不能生成User EnvView/admission。无通用CreateWorkspace、第二normal或role handoff。 |
+| 必须验收 | T3真实独立G-stage/VMID/本地handles，两MM/PM/Audit互不操作对方对象；T4资源不足、source lease清理与peer death；所有enabled hart跑实际normal workload后对账。 |
+| 交接给 | BP4 normal图、D4首次admission、J2资源矩阵 |
+
+## Exit and evidence
+
+每片输出实际修改文件、唯一wire/codec版本、原operation与commit边界、测试命令/输入/exit及证据位置；未运行项目显式标记。先关闭对应consumer所需机制，再扩大场景。外部harness只观察/注入规定测试能力，不改变production安全状态机。各slice完成投影到umbrella plan；本计划无运行完成勾选。

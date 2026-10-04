@@ -5,8 +5,8 @@
 
 ## 15. 当前执行窗口
 
-当前唯一 ActiveBatch 是 `C5-FIRST-USER-ACTIVATION`，只进行 C5 设计门，生产 apply 未开。C3、C4 phase exit 已达；C4 最终 clean gate、同链新盘/重启/真实消费者及原 mount、四新根/PM/Block 故障整代回收与 Audit、容量对照均已通过，见[出口复核](../../c4-runtime-acceptance-evidence/post-repair-acceptance.md)。D131 durable Audit/self-accounting 待架构裁决，首次用户激活不得越过此门。
-当前状态见 [plan §2](../plan.md#2-任务状态和证据等级)，可执行设计门见 [tasks.md](../tasks.md)。C4 exit 不表示长期 VERIFIED 或 M1；带日期的旧 checkpoint 不覆盖当前状态。
+当前唯一ActiveBatch是`C5-FIRST-USER-ACTIVATION`，设计交接已完成，有限实施沿原切片推进；C5出口及C7生产切换未完成。C3、C4 phase exit已达；C4历史同链正常/故障出口见[出口复核](../../c4-runtime-acceptance-evidence/post-repair-acceptance.md)，不代表当前工作树全门复验。D136/D139已固定durable Audit/self-accounting语义及M1组成；A1 local window/typed wire已有限实施，C1局部机制host复审完成、四源码与实施收据独立提交，首次激活仍必须等待相关wire/真实预算/consumer出口。
+当前状态见[plan §2](../plan.md#2-任务状态和证据等级)，任务投影见[tasks.md](../tasks.md)。C4 exit不表示长期VERIFIED或M1；带日期的旧checkpoint不覆盖当前状态。
 
 **生产切换规则（D112）**：production 不允许双 dispatcher、按服务 strangler、旧
 PM/loader bridge、内核临时启动器或“用旧路径装载 new-ABI probe”。旧 POC 继续由
@@ -67,10 +67,10 @@ C4/C5 边界按 2026-09-07 用户裁决与 D125/D128 修正：C4 不需要可信
 | C2 | **EXIT REACHED** | 保留 4KiB/W^X/guard/pager、RAM extent 与 enabled/online/remote ACK 的 resource-only 证据；不等于 BootGeneration/QEMU 全链完成 |
 | C3 | **EXIT REACHED** | C3 七根 phase exit 保持已达；此状态不表示长期 task `VERIFIED` 或 C7/M1 完成。C4 最新验收输入见下行，不回写为 C3 未完成。 |
 | C4 | **EXIT REACHED** | 审计修复与最终同链正常、故障、资源/Audit 对账及 Git 归档完成；具体输入/层级见[出口复核](../../c4-runtime-acceptance-evidence/post-repair-acceptance.md)。仅本 phase exit，不表示长期 VERIFIED、C5 或 M1。 |
-| C5 | **DESIGN GATE；APPLY NOT OPEN** | 当前唯一 `C5-FIRST-USER-ACTIVATION`。D131 durable Audit/self-accounting 候选待裁决；随后固定权威 wire/预算与真实身份/终端/Native `/app`/`/deps` 激活切片。尚无用户登录、shell 或普通应用运行闭包。 |
+| C5 | **DESIGN HANDOFF READY；LIMITED IMPLEMENTATION；EXIT OPEN** | 当前唯一`C5-FIRST-USER-ACTIVATION`。D132–D139语义及[46切片交接](../m1-implementation-handoff.md)已定；A1 local window/typed wire有限实施已复审，C1局部机制host复审完成、四源码与实施收据独立提交。A2–A4、C1生产接线、B1/B2和普通启动等按前置交付。尚无用户登录、shell或普通应用运行闭包。 |
 
 当前状态与下一切片以 plan §2 为准，本表只投影 phase；历史 checkpoint 不反向覆盖当前门。缩放事实交叉引用：§410 是 ×10，最终 ×100000 的用户授权在 §422/§438；只纠正文档引用，不更改授权常量。
-C3/C4 已达到出口；C4 的历史实施边界保存在[十一根设计](../c4-implementation-design.md)，C5 新 generation 仍须固定完整设计，不创建占位 root。
+C3/C4已达到历史出口；C4的原实施边界保存在[十一根设计](../c4-implementation-design.md)，C5新generation按D139交付唯一profile与真实预算，不创建占位root。
 
 这里的 `EXIT REACHED` 是本节定义的 closed-world **phase exit**，不是对应长期 task 的
 `VERIFIED`，更不是可部署 runtime：production trap/driver/pager binding、normal workspace、

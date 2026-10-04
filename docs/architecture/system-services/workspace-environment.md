@@ -1,5 +1,7 @@
 # SYSTEM Workspace Environment Service 与 StartupData（原 §2.22.1）
 
+> **M1部署（D139）**：Environment是normal VM本地、以SYSTEM主体运行的普通服务；SYSTEM身份不意味着部署于SYSTEM VM。它以NoEnvironment启动，拥有独立raw domain及env base/session/view；用户EnvView在admission后选择。fork仅含持久base，配置读取不依赖Env。详见[M1持久版本合同](../lifecycle/m1-runtime-composition.md#7-vfsenvironment与持久版本)。
+
 > 迁移说明（2026-08-21 docs 重组）：本文内容自原 `docs/ARCHITECTURE.md`（已拆分）迁入，正文与编号未改写；
 > 原章节编号保留为稳定引用锚点。章节号 → 文件映射见 [`architecture/index.md`](../../architecture/index.md)。
 
@@ -64,7 +66,7 @@ WorkspaceEnvRevision
 
 修改必须提交 `expected_revision + bounded mutations` 并以 CAS 产生新 revision；并发
 写冲突返回 `RevisionConflict`，不能 last-writer-wins 静默覆盖。base revision 属于
-workspace metadata，随 workspace snapshot/clone/rollback 选择 exact revision，不作为
+workspace metadata，随 workspace snapshot/fork/rollback 选择 exact revision（D137；fork默认取父本同一持久版本），不作为
 `/data` 中可绕过服务编辑的普通文件。服务自身通过声明 `NoEnvironment` 的普通
 EntryContract 由 assembler 启动，从而不形成“先有 env 才能启动 env 服务”的循环。
 

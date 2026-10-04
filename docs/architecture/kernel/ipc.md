@@ -1,5 +1,7 @@
 # IPC/RPC 权威契约、安全边界与性能路径（原 §2.16）
 
+> **M1合同补充（D139）**：[本机调用](../lifecycle/m1-runtime-composition.md#4-本机调用边界)固定两侧kernel的有界导出/代理通道、可信origin、局部handle重建、Move escrow、未知结果隔离与Wired完成预留；无网络或gateway daemon。[Audit批次](../lifecycle/m1-runtime-composition.md#5-审计批次与有限额度)固定创建序已闭合前缀、一次一批、durable后exact ack退款和有限维护预留；不新增公开receipt或kernel摘要。SecretBuffer跨服务Move与普通调用级bulk Borrow分别规格化，不能复用Borrow来假装完成秘密所有权移交。
+
 > 迁移说明（2026-08-21 docs 重组）：本文内容自原 `docs/ARCHITECTURE.md`（已拆分）迁入，正文与编号未改写；
 > 原章节编号保留为稳定引用锚点。章节号 → 文件映射见 [`architecture/index.md`](../index.md)。
 
@@ -1194,6 +1196,11 @@ kernel拥有未交付的capsule；Audit拥有成功交付后的记录与BootWire
 同代只有一个被授权的消费者，不允许通过普通Move/Delegate把stream交给别的服务，不支持同代
 替换消费者或跨代复用handle。stream退出/撤销由现有generation和D90生命周期关闭，不能产生无owner日志。
 
+D132将此处“同代”“唯一”明确限定为exact SoS kernel/workspace generation。每个本机SoS实例
+各有自己的Audit和kernel-local source；EventId序列、准入额度、WaitSource和终止预留不跨kernel合并。
+跨VM调用保留可信provenance以关联两侧事实，不能让一侧Audit持另一kernel的裸stream handle。
+C5持久cut与sink协议仍须逐作用域闭合，D132不批准任何审计豁免或全机聚合服务。
+
 第一实现采用单条完整记录的有界Drain，复用当前source，暂不引入batch游标或额外日志队列：
 
 - prepare选择现有Terminal中EventId最小的一项，固定exact slot、EventId及完整不可变记录快照。
@@ -1225,6 +1232,7 @@ Audit进程退出时撤销消费者grant并通过D90冻结/解除其Wait注册�
 全source被Active占满时没有可读Terminal，不伪造可读事件；新调用在effect前AuditUnavailable。
 消费者获得有界调度进展，每次恢复仍有工作上限，不引入SYSTEM无限运行或PM偶尔poll的依赖。
 
+以下累计不退款与耗尽即Unhealthy描述D131的C3/C4有限代；C5目标按下文D136区分容量压力与故障。
 spool与SYSTEM终止额度在generation发布前真实预留。按D131累计准入裁决，spool必须覆盖本代
 全部已准入Invocation；source的并发槽数与整个历史额度分开。每次成功create（包括新建的retry/
 delegated调用）计一条，未Dispatched即abort、Drain、Close或slot复用均不退款；失败预检不计数。
@@ -1251,6 +1259,23 @@ C3只承诺有限test generation中的易失保留：正常启动观察到mount/
 同一Audit角色在C5首次用户激活前必须接入持久sink并以durable checkpoint覆盖启动记录；
 Audit写raw-store所产生的递归审计必须在独立self-accounting协议中闭合，当前不豁免普通IPC。
 长期privacy/hash-chain/query仍由AUDIT-1负责，不进入kernel。
+
+#### M1 异步持久化与背压（D136）
+
+[D136](../../decisions/D136-bounded-asynchronous-audit.md)确认M1允许普通业务先成功、审计随后
+批量落盘；断电可能丢失有界的成功业务审计，业务效果不因此回滚。容量压力先暂停新业务，
+保留已准入操作收尾与审计落盘所需资源，容量恢复后继续准入。暂停不要求新增无界等待队列。
+
+未持久记录必须有容量上限，不能静默覆盖；Drain只转移RAM中记录的保存责任，持久批次
+实际提交后才能归还对应累计额度，重复确认不能重复归还。Audit的持久调用仍照常审计并进入
+后续批次，空闲时允许留下有界维护尾部，不要求无限追写最后一条。每kernel独立作用域和
+首次用户激活前的启动记录durable checkpoint保持。
+
+按实验性OS的范围，优先复用原stream、Audit和raw-store完成最小闭环；不要求零损失、
+业务/审计原子提交或精确丢失统计。恢复只认最后有效checkpoint，超出其后的事实不能猜测。
+磁盘满而无可用回收路径时可保持暂停，不由本项引入完整历史管理服务。D139已固定stream内
+闭合前缀、唯一seal/exact ack和异常边界；唯一wire及真实资源数值由A1/A3交付，不新增kernel摘要或公开receipt对象。
+现有raw未知写效果的停止/重启恢复规则保持，正常关机的数据关闭及尾部保证见[D138](../../decisions/D138-minimal-orderly-shutdown.md)。
 
 **Current implementation evidence / Migration debt（2026-09-08）**：历史六根formatted raw mount
 因64-capsule source没有消费者而在ReservedPrefixRead返回AuditUnavailable。现行累计准入默认
@@ -1728,9 +1753,15 @@ direct handoff 只适用于同一可信 SoS 微内核内。跨 workspace 调用�
 
 跨机器 transport 必须使用双向认证、机密性与完整性保护，至少包括 channel epoch、AEAD、单调 sequence/nonce、replay window、peer/workspace/interface binding 和密钥轮换。`CallId` 只解决关联，不单独提供密码学防重放。operation schema 必须声明幂等性/idempotency key 与重试条件；transport 在未知提交结果时不能擅自重放非幂等 mutation。
 
+**当前M1仅本机（D132）**：上段跨机器要求属于后续transport，不能成为本机normal VM启动的前置。
+SYSTEM VM与normal VM之间仍须满足本节既有的来源/目标身份、代际、对象翻译与关闭边界，
+不得用guest自报workspace或共享裸句柄替代。D132的作用域选择现由D139补齐：两侧kernel局部
+引用、HiveBase绑定的有界Wired、可信origin/epoch/sequence与Move escrow；B3仍须交付唯一wire
+和真实consumer，不增加网络发现、远程路由或分布式控制面。
+
 跨 workspace/机器在内核层一律视为异步 transport，即使 libOS 向调用方呈现等待式 `Invoke`。deadline 沿 gateway 只能缩短；断链、对端重启、channel epoch 变化分别返回结构化 transport error。remote reply 必须关联 authenticated call/channel 和目标 generation，不能仅凭 CallId 或来源地址接受。
 
-本地队列依靠内核完整性、唯一 CallId、endpoint epoch 和一次性 ReplyHandle 防止伪造回复/陈旧回复；跨边界再叠加认证加密、sequence 和 replay window。查找不可见对象仍返回 `NotVisible`，不得利用 gateway 错误泄漏远端 workspace、package 或 provider 存在性。
+同kernel本地队列依靠内核完整性、唯一 CallId、endpoint epoch 和一次性 ReplyHandle 防止伪造回复/陈旧回复；本机跨VM再绑定受保护通道的两侧身份、epoch与sequence；跨机器才增加认证加密和网络replay window。查找不可见对象仍返回 `NotVisible`，不得利用 gateway 错误泄漏对端 workspace、package 或 provider 存在性。
 
 ### 2.16.12 失败、审计与可观测性
 

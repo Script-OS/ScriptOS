@@ -1,5 +1,7 @@
 # 控制面监督与崩溃恢复（原 §2.15）
 
+> **M1目标补充（D139）**：基础健康闭包仅PM/MM/Audit；同一已认证输入中的固定WorkspaceSeed在OSReady后执行。PM消费exact permits，不解析上层DAG。每VM只有一个assembler，不执行M1 BootRoleLease热交接。下文v1统一root失败规则是C3/C4合同；新profile必须版本化分类，seed失败停止对应就绪/上层依赖，Foundation死亡才进入原根失败路径。详见[M1运行组成](../lifecycle/m1-runtime-composition.md#2-三个启动阶段与第一个assembler)，不得只删旧root而保留旧授权/健康检查。
+
 > 迁移说明（2026-08-21 docs 重组）：本文内容自原 `docs/ARCHITECTURE.md`（已拆分）迁入，正文与编号未改写；
 > 原章节编号保留为稳定引用锚点。章节号 → 文件映射见 [`architecture/index.md`](../index.md)。
 
@@ -8,6 +10,11 @@
 ### 2.15.1 监督根：PM 执行 BootServiceSet
 
 ScriptOS 不另设通用 supervisor 进程。每个 workspace boot generation 的 PM 是该 generation 的首个 VU 进程和生命周期根；SYSTEM Package Store workspace 也使用同一机制。PM 的 root supervision 权威完全来自 immutable `BootServiceSet`，不是 PM 内置的包名、路径或环境策略。
+
+D132明确该规则按本机 SoS 内核实例应用：每个 PM 只管理本 kernel 的 Process/Thread 和 D90，
+与本地 MM/Audit 形成互不重叠的对象管理域。HiveBase 只接收可信的 VM 生命周期/资源事实，
+不变成全机 PM。下文 C3/C4 七根/十一根属于 SYSTEM boot generation，不能当作 normal VM
+本地 root roster，也不能让一个 PM 通过同值 ProcessId 或跨 VM 消息直接操作对端对象。
 
 `BootServiceSet` 是 boot generation 签名内容的一部分，至少包含：
 
@@ -152,17 +159,26 @@ BootServiceSet 的 boot handoff seal。PM 负责生命周期槽、死亡事实�
 不能从 PID、root role、镜像路径、环境变量或自己的数据库补齐 ExecutionContext，
 也不能把普通 assembler permit 改造成 generation-root permit。
 
-root 集合不是内核硬编码的“五进程表”。这里说的是 C5 interactive generation 的示例：一个可登录、可交互的 machine generation 通常至少列出 SYSTEM MM、bootstrap assembler、最小 block/store、Package Store、Identity Service、Credential Service、Entropy Service，以及 SYSTEM Terminal Provider；不提供登录的 headless/recovery generation 可以按其 exact policy 省略 terminal 或用户身份入口，但不能用硬编码默认 UserId 冒充已认证 normal session。Identity/Credential roots 在 persistent store ready 后恢复；Credential enrollment/rotation 还要等待 Entropy Service `CryptoReady`，不能反向要求 PM/handle/StartCommit 先取得 secure random。Workspace Environment Service 不必进入最小 root 集：assembler 可以用声明 `NoEnvironment` 的普通 EntryContract 启动它，待它恢复 EnvRevision 后再激活需要 env 的 shell/应用。MM 的 pager-critical 工作集和替换实例预算由 BootServiceSet 固定，不能等 MM 已经 fault/死亡后再向它自己申请。普通 shell、应用、可选 provider、用户安装的 driver 和 workspace daemon 禁止进入 BootServiceSet。
+root集合不是内核硬编码的“五进程表”。按[D135阶段边界](../lifecycle/boot-and-initialization.md#启动阶段与蓝图边界d135)
+及[D139组成](../lifecycle/m1-runtime-composition.md)，每VM Foundation仅PM/MM/Audit，其Ready
+即OS启动完成；固定WorkspaceSeed延后执行，再由本地assembler普通启动loader和上层服务。
+目标roster已定，B1/B2负责唯一profile及交接实现；服务属于登录配置必需项不使其成为
+Foundation root，旧已签generation的permit/健康合同不能仅通过改名或删节点改变。
 
-PM 的机器启动职责在重查 exact-generation required-root/trusted-presentation Ready facts 并发布
-generation-bound `InteractiveGateReady` 后结束；该 fact 不是新的 BootGeneration phase 或授权。
-PM 不直接启动
-shell，也不重试密码、选择用户或消费 WorkspaceAdmissionHandle。bootstrap assembler 在同一
-健康 BootGeneration 内运行可重入 `InteractiveActivationLoop`，通过普通 LaunchAuthority/
-StartCommit 拉起 shell；一次认证、admission 或 controller attach 失败只清理该用户激活尝试。
-只有 required root 的 terminal failure/death 或 generation 自身不可恢复故障，才进入本节的
-`StrictGenerationUnhealthy`。这条边界也意味着当前 `normal_boot -> shell` 的 PM 直连路径是
-待删除 POC，不是允许保留的 M1 快捷方式。
+依赖本身继续成立：Identity/Credential须先恢复其持久store；enrollment/rotation还要等待
+`CryptoReady`，不能反向要求PM/handle/StartCommit先取得secure random。Environment可通过
+`NoEnvironment`普通EntryContract自举，在需要EnvBlock的应用前Ready。MM的pager-critical
+工作集须预先获得保证，不能等MM死亡后向自身申请。普通shell、应用、可选provider与用户安装
+的driver不得仅为取得启动方便而提升为基础root。
+
+`InteractiveGateReady`是上层交互服务门，不是OS启动完成、新的BootGeneration phase或授权。
+原D128由PM发布该门、bootstrap assembler承载`InteractiveActivationLoop`的部署安排已由
+D139替换为SYSTEM Terminal登录控制；PM本地生命周期职责不扩展成服务选择或登录策略。PM不重试密码、选择用户或
+消费WorkspaceAdmissionHandle，也不直接选择并启动shell。认证、exact admission、准备、普通
+StartCommit、ControllerReady与seat attach的安全顺序保持，一次认证/准入失败只结束本次激活。
+当前`normal_boot -> shell`直连仍为待删除POC。上层服务失败按所属配置处理，不能仅因它曾是
+C4 root就定义成基础OS失败；当前已签generation的`StrictGenerationUnhealthy`机制在正式迁移前
+仍须执行。
 
 当前C3 headless generation的exact七根顺序、role id与direct `StartAfter` DAG由
 [D131](../../decisions/D131-startup-audit-collection.md)更新D125：PM、MM、Audit、block、
@@ -176,7 +192,7 @@ PM仍只消费整代预封permits，不理解catalog、包选择或用户身份�
 默认normal workspace。首次普通用户执行在C5经可信enrollment/admission完成，Terminal、
 Environment和shell留到C5。两代无可选root或兼容分支，root数量不提升为kernel ABI常量。
 
-以上是目标协议，不得用单个typed mechanism或host fixture冒充整代production证据。当前`formal-c3`已经由
+以上C3/C4部署和当前机制不能代替D139固定的目标阶段合同，也不得用单个typed mechanism或host fixture冒充整代production证据。当前`formal-c3`已经由
 唯一kernel-private coordinator初始化真实`ProductionRuntimeAuthority`，并接通raw-slot generation导入、
 resident/materializer、PM-first StartCommit、First VU，以及PM/MM/ordinary SYSTEM-root的active dispatcher
 主干；PM、MM、block、rng、raw-store与Entropy binary也都已有真实service loop。当前已经闭合的是
@@ -220,7 +236,13 @@ bootstrap assembler 与 bootstrap Package Store 可以向已验证的 runtime �
 
 ### 2.15.3 普通进程与 root process 的恢复权分离
 
-普通进程或 provider 的 restart/withdraw policy 属于 AssemblyRevision，由 assembler 执行；PM 只报告 death fact 并执行 assembler 发出的合法生命周期请求。root process 的 restart policy 属于 BootServiceSet，由 PM 机械执行。禁止把任一侧的策略复制到另一侧：
+普通进程/provider的装配绑定及实际launch由assembler负责；按D135，独立常驻加载器管理其
+服务图的Ready/失败/退出观察与依赖停止协调，通过原owner接口实施。PM报告death fact并执行
+合法生命周期请求，不选择服务或决定普通provider是否重启。D139将M1服务的BoundToLauncher
+绑定由assembler密封，loader死亡后由PM/D90停止所属子树；不自动重启或重发unknown业务。
+BP1/BP3仍须实现精确接口与真实consumer，不能因策略已定就宣称其已实现。root process的
+健康/restart合同仍由该代BootServiceSet限定，M1与后续
+BootRoleLease能力按本节已有边界区分。禁止混淆各层权威：
 
 - assembler 不能替换 PM 或绕过 BootServiceSet 创建 generation root；
 - PM 不能因为某个普通 provider “看起来重要”就自行重启；

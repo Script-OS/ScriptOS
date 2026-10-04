@@ -1,0 +1,50 @@
+# Implementation Plan: 普通shell与公开命令
+
+> 状态：DESIGN HANDOFF READY / runtime NOT IMPLEMENTED。本文件是umbrella plan的逐片展开，不是第二份进度账本。当前只交付架构和实施方案；实施时从这里领取一个前置已满足的切片，投影到当前tasks并在plan回填证据。
+> 权威：[M1运行组成](../../../docs/architecture/lifecycle/m1-runtime-composition.md)、[D139](../../../docs/decisions/D139-m1-runtime-composition.md)。共同的规格产出、资源和验收规则见[实施总交接](../poc-to-target-cutover/m1-implementation-handoff.md)。下列语义名不是已分配opcode；标为“计划”的文件尚不存在。
+
+## Scope and files
+
+- `crates/apps/src/bin/shell.rs`（既有语义/模块入口；不代表目标已实现）
+- `docs/architecture/execution/shell-and-command-execution.md`
+
+计划新增（实现前按邻近模块组织确认，不复制legacy服务）：
+
+- `crates/apps/src/shell_parser.rs`
+- `docs/interfaces/userspace-contracts/m1-shell-v1.0.md`
+
+## Ordered slices
+
+### G1 — 普通ShellAction与最小语法
+
+| 项目 | 合同 |
+|---|---|
+| 前置 | D4/F3、C4；语法可先host开发 |
+| 交付与提交点 | 按InteractiveShellEntryContract校验StartupData/slots、发ControllerReady。parser固定word/单双引号/转义/$NAME/pipe/三种重定向，记录quote对展开的影响（单引号literal，双引号允许env）。builtin仅help/cd/export/exit；空变量展开仍有界，不做glob/substitution/jobs。 |
+| 拒绝/失败/恢复 | 坏引用/空pipeline/不支持操作明确报错；parse不产生capability；exec前必须Action lookup；秘密不入history。 |
+| 必须验收 | T1语法/UTF-8或raw bytes既有字符串边界与限额；T3真实键盘命令、未Ready无输入、exit返回可信登录。 |
+| 交接给 | G2/G3 |
+
+### G2 — 文件、环境与包命令consumer
+
+| 项目 | 合同 |
+|---|---|
+| 前置 | G1、E2/E3、F4 |
+| 交付与提交点 | 以普通Actions交付最小ls/cat/mkdir/touch/write/cp/mv/rm、env查看/持久commit和package install/list/activate；pwd/cwd由Directory句柄、非字符串权限。固定每命令argv/帮助/退出码与实际服务操作；管理snapshot/power命令由H/I各自交付。 |
+| 拒绝/失败/恢复 | 命令不能借shell身份扩权；目录symlink逃逸/readonly app/bin写入拒绝；部分write/cp返回实际提交及错误，不能报全成功。 |
+| 必须验收 | T3由真实用户命令完成D111文件/空间/环境/包链；T4权限与越界；记录公开consumer操作，不把内部测试helper当命令。 |
+| 交接给 | H3/I3管理入口、J1 |
+
+### G3 — 重定向、并发pipeline与中止
+
+| 项目 | 合同 |
+|---|---|
+| 前置 | G1/G2、C1/C4、F5 |
+| 交付与提交点 | 先建有界channels/文件stdio，再连续启动各stage形成并发，关闭shell多余端点。默认返回末stage code，其他Completion可查；Ctrl-C通过ForegroundEpoch停止exact成员。已发生文件truncate不被后续Start失败掩盖。 |
+| 拒绝/失败/恢复 | 第n阶段失败停止前n-1个、全部close；consumer早退触发broken pipe；输入只有一个消费者；无/tmp文件pipe、无进程组、无固定PID。 |
+| 必须验收 | T3超channel容量的producer→多stage→file，比较输出与partial counts；T4早退/中间crash/部分Start/旧Ctrl-C/EOF，全部Process/handle/credit对账。 |
+| 交接给 | H/I用户入口、J1 |
+
+## Exit and evidence
+
+每片输出实际修改文件、唯一wire/codec版本、原operation与commit边界、测试命令/输入/exit及证据位置；未运行项目显式标记。先关闭对应consumer所需机制，再扩大场景。外部harness只观察/注入规定测试能力，不改变production安全状态机。各slice完成投影到umbrella plan；本计划无运行完成勾选。

@@ -13,7 +13,7 @@
 │   apps use libos/service adapters                                │
 ├──────────────────────────────────────────────────────────────────┤
 │ SoS system layer                                                 │
-│   normal ws: assembler, PM, MM, IPC, FS, driver, network         │
+│   each SoS VM: local PM / MM / Audit; normal ws providers       │
 │   SYSTEM control ws: Package/Identity/Credential/Terminal etc.   │
 │   VS microkernel: IPC, scheduling, paging, interrupts            │
 ├──────────────────────────────────────────────────────────────────┤
@@ -30,9 +30,14 @@
 kernel-private、无普通 trap/IPC 创建入口的 `BootRootMaterializer`：SYSTEM MM 尚未 Ready 时
 它只为 authenticated BootServiceSet 的 unpublished `BootWired` roots 暂存对象/layout/
 resident accounting。SYSTEM MM 用 sealed `BootMemoryHandoff` permit 原子接管并发布 Ready
-后，该 materializer 永久退役；因此分层图仍只有一个运行期 SYSTEM MM，不存在隐藏内核 MM
+后，该 materializer 永久退役；因此每个 SoS 内核实例仍只有一个本地运行期 SYSTEM MM，不存在隐藏内核 MM
 或双 registry。权威状态机见
 [`memory-service.md` §2.19](../system-services/memory-service.md)。
+
+[D132](../../decisions/D132-local-sos-authority.md)确认当前只处理本机 VM/GuestOS 形态：每个 SoS
+实例有自己的 PM/MM/Audit，管理本内核对象；HiveBase 统一物理资源与虚拟化职责。SYSTEM control
+VM 和唯一 normal VM 各自建立本地根，机器级服务通过本机受保护调用边界访问。远程 workspace
+不进入当前设计与验收；下文网络/分布式仍为后续方向。
 
 **二进制来源与 `/bin` 权威（D66/D67）**：`crates/apps` 是 ScriptOS 自有应用的源码仓库，不是运行时安装树。NORMAL 环境中的二进制权威来源是 persistent raw store 内经 Package Store 校验的不可变 `PackageRevision`；FAT `/disk/bin`、QEMU `-device loader` 和固定 cache 区只能是迁移期载体，不得成为目标启动或 exec 权威。`/bin` 是 assembler 从当前 `AssemblyRevision` 生成的只读 action 投影，不存放或复制二进制字节。
 
@@ -50,7 +55,7 @@ QEMU loader或`BootRootMaterializer`创建；后者只在SoS运行后物化SYSTE
 - **内存三层职责**（D13；完整对象、commitment 与 pager 契约见 `docs/architecture/system-services/memory-service.md` §2.19 / D93–D98）：
   - HiveBase：G 阶段页表（hgatp，workspace GPA 窗口 ↔ HPA 帧）+ 物理帧池 + 配额。
   - SoS 内核：VS 级 satp（进程 GVA ↔ GPA；分页原语，不含分配策略）。
-  - SYSTEM Memory Manager：`MemoryObject`、`MappingRecord`、commitment、页驻留/回收策略与 VS fault 解析权威；它通过 typed grant 请求 HiveBase 兑现 workspace 资源，不把“申请哪块 HPA”的策略塞进内核。
+  - 每个 SoS 实例的 SYSTEM Memory Manager：本内核 `MemoryObject`、`MappingRecord`、commitment、页驻留/回收策略与 VS fault 解析权威；它通过 typed grant 请求 HiveBase 兑现本 workspace 资源，不把“申请哪块 HPA”的策略塞进内核。
   - 内存属性正交描述：`Reclaim = DropAndReload(BackingRevision) | Preserve`、`Mobility = Movable | Pinned`、`Residency = Pageable | Wired`，并分开 `SecurityScope`、`ChargeOwner` 与 lifecycle attachments。包/只读文件页可重建；heap/stack 为 Preserve+Movable；pager-critical 工作集为 Wired；DMA 至少为 Wired+Pinned。
   - G 阶段默认按 2MiB workspace extent 管理，VS 进程页从正式独立地址空间起使用 4KiB；对齐的 2MiB VS leaf 只是可拆分优化。HiveBase 决定物理放置与 hotplug，MM 决定分配/回收，内核只执行已经授权的映射与 fault 派发。
 - **IPC/RPC**：完整权威契约见 `docs/architecture/kernel/ipc.md` §2.16。IPC 管理服务只负责 endpoint 建立、注册事实与受控解析；assembler 持有 `InterfaceId -> provider` 的装配权威；微内核持有不可伪造 handle、可信调用上下文、路由、调度交接、队列和映射机制。稳态调用使用激活期签发的 `EndpointHandle`，不按 PID 或字符串重新发现服务。IPC 执行资源使用弹性普通池和内核专有紧急回收池；耗尽只允许**有界回收与重试**，失败归因初始调用者并返回结构化错误，禁止无限回收直到成功。provider 死亡使对应 endpoint epoch 失效；assembler 根据死亡事实执行依赖撤出或 reconciliation，PM 不持装配策略。
