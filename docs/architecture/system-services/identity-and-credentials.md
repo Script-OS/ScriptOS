@@ -80,8 +80,9 @@ data/safe，也不能读取 Credential Service 的 verifier。列出用户与列
 
 C4的[UserRecord v1](../../interfaces/storage-formats/identity-user-record-v1.0.md)已固定原非零u64
 UserId、不可变创建来源与精确递增修订，shared提供严格codec和相邻状态检查。创建来源内联
-原Receive投影与operation token，不反向引用UserCreatedFact形成哈希环；完整head/journal、
-名字唯一性、never-reuse分配与提交恢复仍须接线，格式检查不证明用户已创建或可登录。
+原Receive投影与operation token，不反向引用UserCreatedFact形成哈希环；正式Identity只读
+恢复已核完整创建head/journal、名字唯一性和never-reuse历史，并在受限C4空库guest中发布Ready。
+格式检查与该出口均不证明真实首用户创建、后续账户修改、当前membership授权或可登录。
 
 ### 2.25.3 凭据不是文件，也不是用户记录字段
 
@@ -305,8 +306,9 @@ verifier 不修改 Identity，因而启动阶段没有双向等待。assembler�
 
 临时§148的[Identity recovery interface v1](../../interfaces/service-protocols/identity-recovery-v1.0.md)
 已实现只读恢复查询核心和原记录响应，Credential原双domain恢复corpus通过该响应消费
-实际Identity Head历史；target当前Endpoint、MM bulk与Entry/Ready仍待接线，查询计数
-不能代替认证、bootstrap permit或admission。
+实际Identity Head历史；正式Endpoint、MM bulk与Entry/Ready已接入受限C4十一根路径，
+原guest只验空库控制面及重启/故障回收。查询计数、host非空历史和C4 Ready均不能代替
+真实首用户创建、认证、bootstrap permit或admission。
 
 首个用户不能靠硬编码 `uid=0/password`、空密码、镜像中的通用 hash 或普通 workspace
 自注册产生。boot generation 向 trusted local enrollment path 交付一次性

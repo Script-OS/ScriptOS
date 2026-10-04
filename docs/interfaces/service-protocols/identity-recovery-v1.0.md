@@ -13,8 +13,8 @@ Package receipt/catalog 并持久化准备输入，成功后才 Ready。assemble
 已用真实 Native ELF 绑定该 client 槽与 Identity
 owner 页。domain 4 raw 是独立 client 槽，不借用本接口。Identity Native raw
 页与 Package 相同：linker NOLOAD FileSiz=0 / MemSiz=4KiB。
-machine selector 已交付；完整 Ready 前置门、domain 4 故障闭环与十一根运行仍在
-OpenSpec 5.3/5.5/5.6 接线。
+machine selector 已交付；正式 Identity Entry、MM/raw 窗口、Ready/Receive 及 C4 十一根无用户
+出口已有独立证据。原 C4 guest 只覆盖空库控制面与重启/故障回收，不代签非空创建历史或 C5 登录。
 
 ## 调用与来源
 
@@ -68,7 +68,7 @@ Identity先完成独立恢复并Ready；Credential随后查询，不让Identity�
 
 Describe需要104-byte窗口，Resolve固定预留880-byte最大窗口，实际返回长度可更短。
 attachment使用原Handle `Borrow`、RW rights、同call absolute deadline，depth/reserved/
-operation_budget_ceiling为0；bulk授权另由原MM/profile绑定`WriteTransferred`、Ordinary
+operation_budget_ceiling为1（一次DescribeLocalWindow消费）；bulk授权另由原MM/profile绑定`WriteTransferred`、Ordinary
 class与一次operation。Identity返回的是受访问控制的身份metadata，不包含秘密verifier。
 本接口最大结果能放入一页既有IPC Buffer，不引入长作用域ReadBorrowed cache。
 
@@ -148,21 +148,22 @@ EntryContractId为16 bytes `SOS.IDN.BOOT.v1!`，grant policy revision 1；复用
 接入caller/operation到domain的联合检查。原RawStoreBootDomainBinding增加非空、严格
 升序且只含已知operation的集合，绑定角色和domain仍各自唯一。Ready中的domain policy
 revision升为2，逐项绑定role、domain、operation数量及原u32编号；不改变raw磁盘或IPC格式。
-当前C3绑定仍为空，Identity三项只读集合在host测试中已逐项验证，实际四domain绑定随
-十一根整代接入。临时§152已接MM实际Receive的operation gate：当前provider与kernel
-adapter读取同一shared C3合同表，使用导入registry中的root index选择操作集合；不从
-请求提供的角色或index选表。Ready前核对导入root数量、顺序与角色，Ready摘要v5绑定
-完整操作表。表仍只有七根，Identity的AcquireBulk权限随十一根整体加入。Identity实际
-Receive、MM profile/固定页与整代接线仍在5.2/5.4，不新增Native handle mask，也不把
-静态数组当作实际来源验证。
+历史C3绑定为空；Identity三项只读集合已在host测试中逐项验证，C4四domain绑定与
+十一根同代接入。临时§152的C3切片已接MM实际Receive的operation gate：provider与kernel
+adapter读取同一shared七根表，使用导入registry中的root index选择操作集合；不从
+请求提供的角色或index选表，原Ready v5绑定完整操作表。当前C4十一根表/Ready v7已将
+Identity的AcquireBulk权限与正式MM profile/页同代接入。
+实际Receive须从原初始Endpoint取得envelope，不新增Native handle mask，也不把静态数组
+当作实际来源验证。
 
 Identity Endpoint queue为2，每origin最多1个outstanding。两项均为Own/Start、一次
 operation、0 inline、恰1或5个descriptor word、一个Borrow RW Buffer，无委托；统一
-`ReturnOnAnyTerminal`，失败body无效。最大call期限2,500,000 ticks，CPU预留500,000
+`ReturnOnAnyTerminal`，失败body无效。最大call期限250,000,000,000 ticks，CPU预留500,000
 ticks；resident新增预留0（bulk页已由MM预留），I/O bytes按104/880，queue预留1，
 per-origin budget等于单call预留。完整两条原InvocationPolicyRuleProfile参与Ready摘要。
 
-Receive等待窗口1,000,000 ticks，raw单次请求窗口1,000,000 ticks；启动请求沿原最多4次
+Receive等待窗口100,000,000,000 ticks，raw单次请求窗口100,000,000,000 ticks；
+启动请求沿原最多4次
 尝试，每次仍受Boot/Clock绝对期限约束。tick到时间的换算由machine Clock决定，不能把
 这些整数当跨机器毫秒。raw读取使用profile key 1的一页Ordinary、WriteTransferred、RW
 Buffer，单次bulk operation预算1，owner deadline window为u64::MAX/2；实际有限deadline
@@ -185,10 +186,10 @@ Head序号已经超过预算时，只读该journal就拒绝，不继续读取其
 也不返回NotFound。只读服务仍在查询前检查caller，输出沿原精确观察格式。
 当前reader的source adapter必须读取同一受信raw session中本domain的完整claimed对象；
 其它domain推进raw anchor不要求新增全局snapshot，捕获的Head及对象hash固定逻辑历史。
-host磁盘corpus已消费该路径；Native raw IPC、MM窗口与实际Identity入口继续接线。
+host磁盘corpus已消费该路径；正式Native raw IPC、MM窗口与Identity入口已有受限C4接线。
 
 Ready仅在本代初始来源与raw session核验、完整Head历史恢复、固定有界缓冲区及provider
-循环准备完成后发布。摘要域为`ScriptOS Identity Recovery ReadyContract v1\0`，绑定
+循环准备完成后发布。摘要域为`ScriptOS Identity Recovery ReadyContract v2\0`，绑定
 Entry/grant、五handle/rights/interface、必要operation、完整canonical invocation rules、
 queue/deadline/history/bulk和原响应/记录布局。runtime实际Head/count不写进静态摘要。
 root角色、dependency indices、machine grant identity和raw domain映射由原整代profile
@@ -202,6 +203,6 @@ Identity Created返回NotFound，Credential恢复拒绝。另有wire及核心正
 原最新/历史事件、membership、独立store/event绑定、缺前缀/尾部与输出原子性。
 临时§149已固定上述Identity启动合同，并测试完整64-event边界及第65条拒绝。
 临时§150的原恢复corpus也已改走当前caller检查入口，并覆盖不授权请求在坏历史/短output
-之前拒绝。host测试没有实际Endpoint或MM；root executable/producer、真实Receive来源、
-raw四domain整代绑定、MM的Identity profile/固定页、Ready前动作及其余三root合同仍须接线，不能由
-这些测试代签5.1完成。
+之前拒绝。上述host测试不执行实际Endpoint或MM；正式root/producer、Receive、raw四domain
+绑定、MM profile/固定页与C4无用户出口已有另层证据。原guest只验空库和故障闭包，不能由
+host或该出口推出非空账户、首用户enrollment、当前账户变更、认证/admission或普通应用已完成。

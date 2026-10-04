@@ -10,7 +10,7 @@
 
 统一立项同步 Identity recovery 协议的现行 descriptor/Ready/窗口数值，以及该协议和架构正文中的 Identity 当前实现证据。保留 v1 wire、创建事务和授权语义；区分完整创建历史检查、受限 C4 无用户服务运行与 C5 登录门。
 
-本 change 为 PROPOSED；本轮只交付审计与提案，权威正文和实现均未修改。依据与范围见[逐项审计](../poc-to-target-cutover/reviews/20261003-identity-recovery.md)及[原 C4 出口](../c4-runtime-acceptance-evidence/post-repair-acceptance.md)。
+本 change 已完成限定文档同步；实现仍未修改。依据与范围见[逐项审计](../poc-to-target-cutover/reviews/20261003-identity-recovery.md)、[原 C4 出口](../c4-runtime-acceptance-evidence/post-repair-acceptance.md)及[本项证据记录](evidence/20261005-current-contract.md)。
 
 ## Capabilities
 
@@ -18,4 +18,4 @@
 
 ## Impact
 
-拟修改仅限 `docs/interfaces/service-protocols/identity-recovery-v1.0.md` 和 `docs/architecture/system-services/identity-and-credentials.md` 中的 Identity 当前证据段。保留有日期历史输入、C4/C5 边界及完整 IDENTITY-1 Required gates；不实施 Credential/KDF、membership 变更、session、admission、assembler 用户启动或 VFS。UserRecord/创建日志中的后续账户修改与当前创建许可要求仍有效，不因已完成只读恢复而一并删除。
+修改仅限 `docs/interfaces/service-protocols/identity-recovery-v1.0.md` 和 `docs/architecture/system-services/identity-and-credentials.md` 中的 Identity 当前证据段。保留有日期历史输入、C4/C5 边界及完整 IDENTITY-1 Required gates；不实施 Credential/KDF、membership 变更、session、admission、assembler 用户启动或 VFS。UserRecord/创建日志中的后续账户修改与当前创建许可要求仍有效，不因已完成只读恢复而一并删除。
