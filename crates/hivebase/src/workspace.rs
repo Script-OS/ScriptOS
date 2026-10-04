@@ -759,41 +759,43 @@ fn ws_grow(id: usize, units: usize) -> (usize, usize) {
         }
     };
     // SAFETY：单 hart trap 上下文；handle 在册。
-    let (start, old_size, root) = unsafe {
+    let (start, old_size, root, extra_n) = unsafe {
         match crate::lifecycle::ctx_mut(handle) {
-            Some(ctx) => (ctx.region_start, ctx.region_size, ctx.hgatp_root),
+            Some(ctx) => (
+                ctx.region_start,
+                ctx.region_size,
+                ctx.hgatp_root,
+                ctx.extra_n as usize,
+            ),
             None => return (ERR_INVALID_ARG, 0),
         }
     };
     let mid = root + crate::alloc::PT_GROUP_MID_OFF;
-    // 先吃紧邻（MEM-1）。失败则 PT-3 散帧：GPA 窗口向高长、HPA 可非邻。
-    if let Ok(new_size) = crate::alloc::region_grow(start, extra) {
-        unsafe {
-            crate::mmu::extend_identity_map(root, mid, start + old_size, extra);
-            crate::mmu::hfence_gvma();
-            if let Some(ctx) = crate::lifecycle::ctx_mut(handle) {
-                ctx.region_size = new_size;
-                ctx.prefix_size = new_size;
+    // 已有散帧时，连续前缀不得穿过散帧 GPA；只从总窗口末尾追加。
+    if extra_n == 0 {
+        if let Ok(new_size) = crate::alloc::region_grow(start, extra) {
+            unsafe {
+                crate::mmu::extend_identity_map(root, mid, start + old_size, extra);
+                crate::mmu::hfence_gvma();
+                if let Some(ctx) = crate::lifecycle::ctx_mut(handle) {
+                    ctx.region_size = new_size;
+                    ctx.prefix_size = new_size;
+                }
             }
+            if crate::hs_note() {
+                putstr("[hivebase] ws op: grow -> ws id ");
+                putdec(id);
+                putstr(", region ");
+                puthex(start);
+                putstr(" size ");
+                putdec(new_size >> 20);
+                putstr(" MiB\n");
+            }
+            return (ERR_SUCCESS, new_size);
         }
-        if crate::hs_note() {
-            putstr("[hivebase] ws op: grow -> ws id ");
-            putdec(id);
-            putstr(", region ");
-            puthex(start);
-            putstr(" size ");
-            putdec(new_size >> 20);
-            putstr(" MiB\n");
-        }
-        return (ERR_SUCCESS, new_size);
     }
     let units_n = extra / WS_REGION_SIZE;
-    let extra_n = unsafe {
-        crate::lifecycle::ctx_mut(handle)
-            .map(|c| c.extra_n as usize)
-            .unwrap_or(0)
-    };
-    if extra_n + units_n > 16 {
+    if extra_n > 16 || units_n > 16 - extra_n {
         putstr("[hivebase] ws op: grow id ");
         putdec(id);
         putstr(" DENIED: scatter slot exhausted (NoSpace)\n");
@@ -882,9 +884,14 @@ fn ws_shrink(id: usize, units: usize) -> (usize, usize) {
         }
     };
     // SAFETY：单 hart trap 上下文；handle 在册。
-    let (start, old_size, root) = unsafe {
+    let (start, old_size, root, extra_n) = unsafe {
         match crate::lifecycle::ctx_mut(handle) {
-            Some(ctx) => (ctx.region_start, ctx.region_size, ctx.hgatp_root),
+            Some(ctx) => (
+                ctx.region_start,
+                ctx.region_size,
+                ctx.hgatp_root,
+                ctx.extra_n as usize,
+            ),
             None => return (ERR_INVALID_ARG, 0),
         }
     };
@@ -895,7 +902,24 @@ fn ws_shrink(id: usize, units: usize) -> (usize, usize) {
         return (ERR_INVALID_ARG, 0);
     }
     let mid = root + crate::alloc::PT_GROUP_MID_OFF;
-    let mut remain = extra;
+    let scatter_bytes = extra_n * WS_REGION_SIZE;
+    let prefix_reclaim = extra.saturating_sub(scatter_bytes);
+    // 先确认连续前缀可以收缩。失败时尚未拆除散帧映射或释放其 HPA。
+    let new_prefix = if prefix_reclaim == 0 {
+        None
+    } else {
+        match crate::alloc::region_shrink(start, prefix_reclaim) {
+            Ok(size) => Some(size),
+            Err(_) => {
+                putstr("[hivebase] ws op: shrink id ");
+                putdec(id);
+                putstr(" DENIED: cannot return high end (NoSpace)\n");
+                return (ERR_NOSPACE, 0);
+            }
+        }
+    };
+    let scatter_reclaim = extra - prefix_reclaim;
+    let mut remain = scatter_reclaim;
     unsafe {
         if let Some(ctx) = crate::lifecycle::ctx_mut(handle) {
             while remain >= WS_REGION_SIZE && ctx.extra_n > 0 {
@@ -910,33 +934,18 @@ fn ws_shrink(id: usize, units: usize) -> (usize, usize) {
                 remain -= WS_REGION_SIZE;
             }
         }
-    }
-    let new_size = if remain == 0 {
-        old_size - extra
-    } else {
-        match crate::alloc::region_shrink(start, remain) {
-            Ok(n) => n,
-            Err(_) => {
-                putstr("[hivebase] ws op: shrink id ");
-                putdec(id);
-                putstr(" DENIED: cannot return high end (NoSpace)\n");
-                return (ERR_NOSPACE, 0);
-            }
-        }
-    };
-    unsafe {
-        if remain > 0 {
-            crate::mmu::shrink_identity_map(root, mid, start + new_size, remain);
+        if let Some(size) = new_prefix {
+            crate::mmu::shrink_identity_map(root, mid, start + size, prefix_reclaim);
             if let Some(ctx) = crate::lifecycle::ctx_mut(handle) {
-                ctx.prefix_size = new_size;
-                ctx.region_size = new_size;
+                ctx.prefix_size = size;
             }
         }
         crate::mmu::hfence_gvma();
         if let Some(ctx) = crate::lifecycle::ctx_mut(handle) {
-            ctx.region_size = new_size;
+            ctx.region_size = old_size - extra;
         }
     }
+    let new_size = old_size - extra;
     if crate::hs_note() {
         putstr("[hivebase] ws op: shrink -> ws id ");
         putdec(id);

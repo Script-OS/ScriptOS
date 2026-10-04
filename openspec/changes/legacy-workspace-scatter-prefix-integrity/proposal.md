@@ -8,7 +8,7 @@ workspace 逐项审计 W18–W20 确认 P2：GuestContext 规定 region_size = p
 
 ## What Changes
 
-在既有前缀/散帧表示下保持 append-only GPA 布局。已有散帧时继续追加散帧，不再扩展其前方的连续前缀；无散帧时才尝试连续扩容。grow/shrink 成功后总大小、prefix、extra 数量及各 GPA→HPA 一致，失败不留下部分布局修改。此项 **PROPOSED，未实施**。
+在既有前缀/散帧表示下保持 append-only GPA 布局。已有散帧时继续追加散帧，不再扩展其前方的连续前缀；无散帧时才尝试连续扩容。grow/shrink 成功后总大小、prefix、extra 数量及各 GPA→HPA 一致，失败不留下部分布局修改。代码和当前源码宿主回归已实施；实际 guest 映射与回收验证仍待[启动镜像 HPA 重叠](../legacy-boot-image-hpa-overlap/proposal.md)修复后补齐，见[实施证据](evidence.md)。
 
 ## Capabilities
 
@@ -16,4 +16,4 @@ workspace 逐项审计 W18–W20 确认 P2：GuestContext 规定 region_size = p
 
 ## Impact
 
-拟修改 crates/hivebase/src/workspace.rs 的旧动态 grow/shrink 局部逻辑及回归。复用已有 allocator/MMU，不搬移现有散帧、不增加 compaction、allocator、journal 或 manager；正式 MM gateway/all-hart revoke 仍由原 MM 项目处理。
+修改 crates/hivebase/src/workspace.rs 的旧动态 grow/shrink 局部逻辑及回归。复用已有 allocator/MMU，不搬移现有散帧、不增加 compaction、allocator、journal 或 manager；正式 MM gateway/all-hart revoke 仍由原 MM 项目处理。
