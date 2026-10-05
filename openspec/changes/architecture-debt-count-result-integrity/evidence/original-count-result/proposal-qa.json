@@ -1,0 +1,263 @@
+{
+  "scope": "read-only QA of requested proposal/evidence; archive cases not rerun; no Cargo/QEMU/signing/key reads",
+  "archive": {
+    "actual_sha256": "0b78a5852ee283d63d8510bd331a5446d38a5ec69430d418ac2dccc2ce9fc4ff",
+    "expected_sha256": "0b78a5852ee283d63d8510bd331a5446d38a5ec69430d418ac2dccc2ce9fc4ff",
+    "sha_matches": true,
+    "actual_member_count": 25,
+    "expected_member_count": 25,
+    "member_paths_match": true,
+    "member_mismatches": []
+  },
+  "original_cases": {
+    "count": 8,
+    "all_match": true,
+    "records": [
+      {
+        "case": "real-count-positive-default",
+        "argv": [
+          "sh",
+          "crates/boot/check-architecture-debt.sh"
+        ],
+        "cwd": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261005/debt-count-pipeline-review/fixture",
+        "exit_code_index": 1,
+        "exit_code_record": 1,
+        "stdout_matches": true,
+        "stderr_matches": true,
+        "rc_matches": true
+      },
+      {
+        "case": "real-count-positive-zero",
+        "argv": [
+          "sh",
+          "crates/boot/check-architecture-debt.sh",
+          "--expect-zero"
+        ],
+        "cwd": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261005/debt-count-pipeline-review/fixture",
+        "exit_code_index": 1,
+        "exit_code_record": 1,
+        "stdout_matches": true,
+        "stderr_matches": true,
+        "rc_matches": true
+      },
+      {
+        "case": "wc-empty-error-default",
+        "argv": [
+          "sh",
+          "crates/boot/check-architecture-debt.sh"
+        ],
+        "cwd": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261005/debt-count-pipeline-review/fixture",
+        "exit_code_index": 0,
+        "exit_code_record": 0,
+        "stdout_matches": true,
+        "stderr_matches": true,
+        "rc_matches": true
+      },
+      {
+        "case": "wc-empty-error-zero",
+        "argv": [
+          "sh",
+          "crates/boot/check-architecture-debt.sh",
+          "--expect-zero"
+        ],
+        "cwd": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261005/debt-count-pipeline-review/fixture",
+        "exit_code_index": 0,
+        "exit_code_record": 0,
+        "stdout_matches": true,
+        "stderr_matches": true,
+        "rc_matches": true
+      },
+      {
+        "case": "wc-zero-error-default",
+        "argv": [
+          "sh",
+          "crates/boot/check-architecture-debt.sh"
+        ],
+        "cwd": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261005/debt-count-pipeline-review/fixture",
+        "exit_code_index": 0,
+        "exit_code_record": 0,
+        "stdout_matches": true,
+        "stderr_matches": true,
+        "rc_matches": true
+      },
+      {
+        "case": "wc-zero-error-zero",
+        "argv": [
+          "sh",
+          "crates/boot/check-architecture-debt.sh",
+          "--expect-zero"
+        ],
+        "cwd": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261005/debt-count-pipeline-review/fixture",
+        "exit_code_index": 0,
+        "exit_code_record": 0,
+        "stdout_matches": true,
+        "stderr_matches": true,
+        "rc_matches": true
+      },
+      {
+        "case": "real-count-empty-default",
+        "argv": [
+          "sh",
+          "crates/boot/check-architecture-debt.sh"
+        ],
+        "cwd": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261005/debt-count-pipeline-review/fixture",
+        "exit_code_index": 0,
+        "exit_code_record": 0,
+        "stdout_matches": true,
+        "stderr_matches": true,
+        "rc_matches": true
+      },
+      {
+        "case": "real-count-empty-zero",
+        "argv": [
+          "sh",
+          "crates/boot/check-architecture-debt.sh",
+          "--expect-zero"
+        ],
+        "cwd": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261005/debt-count-pipeline-review/fixture",
+        "exit_code_index": 0,
+        "exit_code_record": 0,
+        "stdout_matches": true,
+        "stderr_matches": true,
+        "rc_matches": true
+      }
+    ],
+    "CR_alignment": "CR07 = positive default/zero; CR08 = empty-output injected wc-error default/zero; CR09 = zero-output injected wc-error default/zero; CR10 = normal empty default/zero"
+  },
+  "git_provenance": {
+    "commit": "3fd9572435f811c7d1c58ac5418abcf6add34934",
+    "captured_git_reads": [
+      {
+        "argv": [
+          "git",
+          "show",
+          "3fd9572435f811c7d1c58ac5418abcf6add34934:crates/boot/check-architecture-debt.sh"
+        ],
+        "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+        "exit_code": 0
+      },
+      {
+        "argv": [
+          "git",
+          "show",
+          "3fd9572435f811c7d1c58ac5418abcf6add34934:crates/boot/architecture-debt-baseline.tsv"
+        ],
+        "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+        "exit_code": 0
+      },
+      {
+        "argv": [
+          "git",
+          "show",
+          "3fd9572435f811c7d1c58ac5418abcf6add34934:crates/boot/verify-formal-abi.sh"
+        ],
+        "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+        "exit_code": 0
+      }
+    ],
+    "replayed_reads": [
+      {
+        "argv": [
+          "git",
+          "show",
+          "3fd9572435f811c7d1c58ac5418abcf6add34934:crates/boot/check-architecture-debt.sh"
+        ],
+        "exit_code": 0,
+        "bytes": 8968,
+        "sha256": "6d8a81a1e894934b5d9b9813ba92b61dc8d222675600240ce6f6d8a0ac49de6f",
+        "matches_expected": true
+      },
+      {
+        "argv": [
+          "git",
+          "show",
+          "3fd9572435f811c7d1c58ac5418abcf6add34934:crates/boot/architecture-debt-baseline.tsv"
+        ],
+        "exit_code": 0,
+        "bytes": 345,
+        "sha256": "1aab9ca4d69e77699e1591eb212fec333e38aca3dbec49f3bd82842dd89a4fb9",
+        "matches_expected": true
+      },
+      {
+        "argv": [
+          "git",
+          "show",
+          "3fd9572435f811c7d1c58ac5418abcf6add34934:crates/boot/verify-formal-abi.sh"
+        ],
+        "exit_code": 0,
+        "bytes": 138514,
+        "sha256": "49abf0460e6863300f50c89f18ffcd272a4e693e36b28a30571f191546bae613",
+        "matches_expected": true
+      }
+    ],
+    "checker_baseline_hashes_match": true,
+    "verifier_capture_matches": true
+  },
+  "tasks": {
+    "checked": 1,
+    "open": 3,
+    "total": 4
+  },
+  "markdown_local_links": {
+    "files_checked": [
+      "openspec/changes/architecture-debt-count-result-integrity/proposal.md",
+      "openspec/changes/architecture-debt-count-result-integrity/design.md",
+      "openspec/changes/architecture-debt-count-result-integrity/tasks.md",
+      "openspec/changes/architecture-debt-count-result-integrity/evidence/original-count-result/README.md",
+      "openspec/changes/poc-to-target-cutover/reviews/20261005-architecture-debt-count-result.md",
+      "openspec/changes/poc-to-target-cutover/plan.md"
+    ],
+    "count": 190,
+    "broken_count": 0,
+    "broken": []
+  },
+  "strict_validations": [
+    {
+      "argv": [
+        "openspec",
+        "validate",
+        "architecture-debt-count-result-integrity",
+        "--strict"
+      ],
+      "exit_code": 0,
+      "output": "Change 'architecture-debt-count-result-integrity' is valid"
+    },
+    {
+      "argv": [
+        "openspec",
+        "validate",
+        "poc-to-target-cutover",
+        "--strict"
+      ],
+      "exit_code": 0,
+      "output": "Change 'poc-to-target-cutover' is valid"
+    }
+  ],
+  "global_git_diff_check": {
+    "argv": [
+      "git",
+      "diff",
+      "--check"
+    ],
+    "exit_code": 0,
+    "output": ""
+  },
+  "classification": "Git and static archive/link checks are not implementation execution validation; only the archived historical 8 checker invocations are execution records.",
+  "root_owned_whitespace_checks": {
+    "tracked_root_file": {
+      "argv": [
+        "git",
+        "diff",
+        "--check",
+        "--",
+        "openspec/changes/poc-to-target-cutover/plan.md"
+      ],
+      "exit_code": 0,
+      "output": ""
+    },
+    "new_or_untracked_root_files": "static trailing space/tab scan over proposal/design/tasks/.openspec.yaml/evidence README+manifest/review report",
+    "static_scan_exit_code": 0,
+    "trailing_whitespace_findings": [],
+    "scope_note": "Global git diff --check ran over the shared checkout and passed. Peer WIP in crates/shared/src/boot_policy.rs may be included in the global command; no judgment about or modification to that path."
+  }
+}

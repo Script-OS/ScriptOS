@@ -61,6 +61,8 @@
 
 ## 2. 任务状态和证据等级
 
+**当前独立审计（2026-10-05，债务计数错误）**：[12接点报告](reviews/20261005-architecture-debt-count-result.md)确认计数管道吞掉wc错误：一条超限命中在空/0错误输出下default/zero四次均RC0，另保全4次真阳性/空输入控制。独立[P2立项](../architecture-debt-count-result-integrity/proposal.md)，1项审计完成、3项修复/复验未实施；既有rg/分类修复保持，baseline与实际债务拒绝不变。只限原checker计数，无新runtime/签名/guest证据，整体审计及登录/shell/app-deps继续。
+
 **当前独立复审（2026-10-05，M1设计提交闭包）**：[设计复审](reviews/20261005-m1-design-publication-review.md)承接46片历史审计，按108份候选的历史哈希、差异与Git依赖收口：同步D139已定owner及A1/C1有限状态，C1引用已提交复审证据，H-R物理回收继续后置。设计独立入库，C1四源码与实施收据另交；本轮文档检查不代签runtime、登录/shell或`/app`、`/deps`，整体审计继续。
 
 **当前独立复审（2026-10-05，C1字节流核心）**：[13项报告](reviews/20261005-c1-byte-channel-review.md)限定接受有界ring与原WaitCore的host组合；确认小原子写在部分credit下直接等待WRITABLE会空转，原C1合同已明确BROKEN interest加失败写同门sequence、credit变化发布及重新Write，不增加等待位。两轮各572输入，14次host执行/13唯一通过；C1仅2.1 partial，typed创建/wire/CapInvoke/计费/D90与普通包T2仍open。规范引用的未提交M1设计另作自洽文档提交，不夹入机制提交；启动/登录/shell/app-deps不因此完成，整体OS审计继续。
