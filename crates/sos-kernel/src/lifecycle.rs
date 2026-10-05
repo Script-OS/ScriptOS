@@ -242,11 +242,7 @@ impl ExecutionSubject {
 
     /// Check the exact subject/issuer binding shared by the library and kernel binaries.
     /// This predicate neither authenticates the supplied facts nor grants launch authority.
-    pub const fn matches_issuer(
-        self,
-        issuer: PermitIssuer,
-        package: PackageInstanceId,
-    ) -> bool {
+    pub const fn matches_issuer(self, issuer: PermitIssuer, package: PackageInstanceId) -> bool {
         match (self, issuer) {
             (Self::User(_), PermitIssuer::Assembler { .. }) => true,
             (

@@ -61,6 +61,8 @@
 
 ## 2. 任务状态和证据等级
 
+**当前 ABI11 整代 profile 投影（2026-10-06）**：[原 change 本轮证据](../formal-profile-artifact-reconciliation/evidence/20261006-abi11-reprojection.md)保全修正后的两次原 producer、十一根实际 ELF、完整 29 字段审阅及五文件机械格式修复。最终 profile 140799 字节、SHA-256 `7b803fb1efa21ca959a67707e5a01241dc5687ddf470db6778e765caa9f668c6`，原官方复跑越过 profile/cross/ELF/调用图/栈/rustfmt；14 组结果共 3666 次通过执行、10 ignored，非唯一用例数。642 构建输入前后全等；完整调用最终 RC=1，原债务门仍为 `808/800` 与 `624/610`，规则/基线不变，归 C6/C7 的实际替代/退役。未到 signed raw/root semantics/guest，原 1.3/2.1/2.2 继续开放；自有 Cargo target 清理 2011063589 字节。该切片不代签 M1 system/normal9/4、普通 SYSTEM target/grants 或登录/shell/app-deps。
+
 **F1 独立 kernel binary 编译门修复（2026-10-06）**：[原 2.3 修复证据](../c5-native-application-launch/evidence/20261005-f1-kernel-binary-visibility.md)闭合完整正式脚本新确认的 E0624：library 的同一 exact subject/issuer/package predicate 提供有文档的必要 public 可见性，判定 body 与 authority 不变。实际 none-elf `sos-kernel` binary cross build RC=0；原正式脚本复跑越过该门和十一根构建后，在未同步 checked profile 比较门 RC=1。完整失败/成功日志与实际 ELF 已归档。该修复不代签整代 profile、签名/guest 或完整 F1/B1；[bc5c 独立复验](reviews/20261005-f1-system-identity-review.md)的 host 与 actual PM/MM 结论继续限定其固定输入，后续门由原 change 各自验收。
 
 **BP1 loader接口/默认DAG codec（2026-10-05）**：[原change实施收据](../c5-service-startup-blueprint/evidence/20261005-bp1-loader-dag-codec.md)固定格式无关入口语义及无权威DAG v1字节，host parser/encoder和预算/节点拒绝测试通过；未接真实assembler普通launch、配置Head、资源grant、Ready/Stop或guest。BP2–BP5及B1/F1/A2继续开放。

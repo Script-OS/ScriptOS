@@ -1014,19 +1014,18 @@ mod tests {
         }),
         ..HANDLES[0]
     }];
-    const ENTROPY_DEVICE_HANDLES: [MachineInitialHandlePolicy; 1] =
-        [MachineInitialHandlePolicy {
-            publication: MachineHandlePublicationProfile::Device(MachineDevicePolicyProfile {
-                platform_resource_digest: [0xB2; 32],
-                device_class: DeviceClass::Entropy,
-                isolation: DmaIsolation::NoIommuBounce,
-                grant_rights: crate::device_gateway::DEVICE_RIGHT_MAP_MMIO,
-                activation_policy_revision: 1,
-                normal_block_start_lba: 0,
-                logical_block_bytes: 0,
-            }),
-            ..HANDLES[0]
-        }];
+    const ENTROPY_DEVICE_HANDLES: [MachineInitialHandlePolicy; 1] = [MachineInitialHandlePolicy {
+        publication: MachineHandlePublicationProfile::Device(MachineDevicePolicyProfile {
+            platform_resource_digest: [0xB2; 32],
+            device_class: DeviceClass::Entropy,
+            isolation: DmaIsolation::NoIommuBounce,
+            grant_rights: crate::device_gateway::DEVICE_RIGHT_MAP_MMIO,
+            activation_policy_revision: 1,
+            normal_block_start_lba: 0,
+            logical_block_bytes: 0,
+        }),
+        ..HANDLES[0]
+    }];
     const ENDPOINT_RULES: [InvocationPolicyRuleProfile; 1] = [InvocationPolicyRuleProfile {
         operation: OperationId(1),
         mode: InvokeMode::Start,

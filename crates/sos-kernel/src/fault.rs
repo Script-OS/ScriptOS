@@ -12236,7 +12236,7 @@ mod tests {
     extern crate std;
 
     use super::*;
-    use std::panic::{AssertUnwindSafe, catch_unwind};
+    use std::panic::{catch_unwind, AssertUnwindSafe};
 
     const PAGE: u64 = 4096;
 
@@ -13144,7 +13144,7 @@ mod tests {
     #[test]
     fn initial_publish_commit_rejects_cross_lease_before_mutation() {
         extern crate std;
-        use std::panic::{AssertUnwindSafe, catch_unwind};
+        use std::panic::{catch_unwind, AssertUnwindSafe};
 
         let mut authority = FaultAuthority::armed_for_test();
         let space_a = AddressSpaceId::new(0, 1).unwrap();
@@ -13194,7 +13194,7 @@ mod tests {
     #[test]
     fn publish_rechecks_unpublished_owner_state_before_mutation() {
         extern crate std;
-        use std::panic::{AssertUnwindSafe, catch_unwind};
+        use std::panic::{catch_unwind, AssertUnwindSafe};
 
         let mut authority = FaultAuthority::armed_for_test();
         let space = space_id();
@@ -13267,7 +13267,7 @@ mod tests {
     #[test]
     fn linear_initial_consumers_fail_stop_before_mutation() {
         extern crate std;
-        use std::panic::{AssertUnwindSafe, catch_unwind};
+        use std::panic::{catch_unwind, AssertUnwindSafe};
 
         let mut authority = FaultAuthority::unarmed();
         let space_a = AddressSpaceId::new(0, 1).unwrap();
