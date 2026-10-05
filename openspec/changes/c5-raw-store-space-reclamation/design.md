@@ -35,6 +35,16 @@ raw不解析上层Merkle子引用；上层未释放的direct claim即保留要�
 reader pin/epoch、maintenance admission、进度恢复、reserve算法与错误/重放矩阵。格式若不足须按
 D129硬切，不借reserved字段默默启用。不存在精确规格前不分派生产实现。
 
+当前规格与 shared core 有一处必须在 1.2 解决的格式门：系统事务的 Receipt root
+必须与 base root 逐字相同（`raw-store-v1.1` §8；
+`raw_store_receipt_relation_initially_closed`）。因此，若选中 segment 含当前 Receipt
+tree 的页，现有 `CleanSegment` 不能把这些页搬到新 offset，同时通过 mount 的
+Receipt/transaction 关系门。只挑不含 Receipt 页的 victim 不能证明有限空间最终可回收。
+1.2 必须决定如何在不产生业务 receipt、不放宽当前完整性门的条件下证明一次纯物理
+Receipt tree 迁移；若 v1.1 的 operation/closure 无法表达，按 D129 整代硬切格式。
+这个问题只属于本后置回收 change，不修改当前 M1 的 raw producer/consumer 或
+`ObjectRelease` 语义。
+
 ## Validation
 
 已无claim对象与仍跨domain共享对象并存；current/base引用同页；reader跨维护存活；
