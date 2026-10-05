@@ -61,6 +61,8 @@
 
 ## 2. 任务状态和证据等级
 
+**当前独立复审（2026-10-05，B1 双 VM source 与九 raw policy）**：[17接点报告](reviews/20261005-b1-source-and-raw-policy-review.md)限定接受纯 parser、host encoder 和九 caller 值层；原 B1 规格已分开本地成功/失败终态及父 source 释放，消除新设计中 SYSTEM 等 normal 的前置环和 rollback 推进启动的错误。两轮各 634 固定 Git 输入下，shared feature 256、encoder 2、更新后 raw policy default/feature 12/13 独立通过；真实 default/details 仍 RC1、808/800 与624/610。B1 2.2/2.3 的签名/实际双 VM consumer、资源与 guest 验收继续开放，后续 slot/control codec 另审；本报告不代表登录、shell 或 app/deps 完成。
+
 **当前独立复审（2026-10-05，债务计数修复）**：[14接点报告](reviews/20261005-architecture-debt-count-recheck.md)接受cd05cdae原P2计数修复；12条件×3模式36次独立外部正反结果符合预期，工具错误/无效或超范围结果RC2，合法大数保持比较。修前/修后真实default/details共4次仍RC1、808/800与624/610；P2原4项限定闭合，无threshold/scope/profile/runtime变化。正式全门/签名/guest及登录/shell/app-deps继续原项目，整体审计继续。
 
 **当前独立复审（2026-10-05，B1 Device存在性）**：[6接点报告](reviews/20261005-b1-device-publication-review.md)接受a02c8494原2路径修复：block/rng必有对应class的唯一Device，其他M1条目拒绝；86份固定Git输入下default模块11/11独立通过，222只list，初次harness路径错误保留。owner feature12仅转引，B1 2.2/2.3、双VM签名/实际consumer与登录/shell/app-deps仍open，整体OS审计继续。
