@@ -61,6 +61,8 @@
 
 ## 2. 任务状态和证据等级
 
+**F1 独立 kernel binary 编译门修复（2026-10-06）**：[原 2.3 修复证据](../c5-native-application-launch/evidence/20261005-f1-kernel-binary-visibility.md)闭合完整正式脚本新确认的 E0624：library 的同一 exact subject/issuer/package predicate 提供有文档的必要 public 可见性，判定 body 与 authority 不变。实际 none-elf `sos-kernel` binary cross build RC=0；原正式脚本复跑越过该门和十一根构建后，在未同步 checked profile 比较门 RC=1。完整失败/成功日志与实际 ELF 已归档。该修复不代签整代 profile、签名/guest 或完整 F1/B1；[bc5c 独立复验](reviews/20261005-f1-system-identity-review.md)的 host 与 actual PM/MM 结论继续限定其固定输入，后续门由原 change 各自验收。
+
 **BP1 loader接口/默认DAG codec（2026-10-05）**：[原change实施收据](../c5-service-startup-blueprint/evidence/20261005-bp1-loader-dag-codec.md)固定格式无关入口语义及无权威DAG v1字节，host parser/encoder和预算/节点拒绝测试通过；未接真实assembler普通launch、配置Head、资源grant、Ready/Stop或guest。BP2–BP5及B1/F1/A2继续开放。
 
 **BP1/F1 exact Action 目标缺口（2026-10-05）**：DAG v1 节点的 PackageRevision/Entry ordinal 不能区分同一包入口在不同已检查 provider/deployment 下的 Assembly、Action 与 LoadPlan；现有 host `NativeAction` 只涵盖 User，不能代签普通 SYSTEM 服务。已拆为[BP1 2.1a](../c5-service-startup-blueprint/tasks.md)与[F1 2.1](../c5-native-application-launch/tasks.md)开放项，先定义可持久重建的共同目标与分别授权，再改 BP1/BP2 codec 和真实 launch consumer；已交付的 BP1 结构/资源 host 测试不变，也不授启动权。

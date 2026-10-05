@@ -240,7 +240,9 @@ impl ExecutionSubject {
         }
     }
 
-    pub(crate) const fn matches_issuer(
+    /// Check the exact subject/issuer binding shared by the library and kernel binaries.
+    /// This predicate neither authenticates the supplied facts nor grants launch authority.
+    pub const fn matches_issuer(
         self,
         issuer: PermitIssuer,
         package: PackageInstanceId,
