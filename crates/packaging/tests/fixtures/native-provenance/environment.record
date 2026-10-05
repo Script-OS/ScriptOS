@@ -1,5 +1,5 @@
 ScriptOS corpus declared environment v1
 os=macos
 arch=aarch64
-output-directory="/Users/lordcasser/workspace/projects/ScriptOS/output/rust-build/native-content-evidence-20261005-a"
+output-directory="/private/tmp/scriptos-f1-self-fixture-20261006/content-a-final"
 input-set=output directory and tool observations; not a hermetic-host assertion

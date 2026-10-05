@@ -29,7 +29,14 @@ ProcessSelf不能用父进程self代替。当前StartPrepare返回的ProcessHand
 `install_kernel_handle`安装，它只有观察引用、rights/budget为零；不能对它Restrict/Delegate
 凭空增加SnapshotControlBuffer权。现有`prepare_boot_process_self_handle`只接受BootRoot
 草稿，不作为普通创建入口。普通self producer须由同一lifecycle draft/permit绑定并进入
-原staging/StartCommit，不新增持久self对象名或通过BootRoot借权。此项尚未实现。
+原staging/StartCommit，不新增持久self对象名或通过BootRoot借权。
+
+2026-10-06 的 [F1 bounded common 切片](../c5-native-application-launch/evidence/20261006-f1-process-self.md)
+已由 Native ABI 12 的 StartStageProcessSelf 沿 exact ordinary Prepared Process/permit 生成不可见
+self grant，和 Move/Delegate 共用 Commit/Abort/Close/D90。User/System、实际 descriptor 路由、
+Snapshot 及 Live self 的 D130 final closure 已有宿主证据。该 kernel/wire 来源仍须由普通
+assembler 从已批准 Assembly 的槽规则调用；持久来源认证、Namespace、普通 MM Prepared
+和正式普通启动 consumer 尚未接线，不能把 common mechanism 当作完整 4.2/F1 交付。
 
 Namespace必须从已提交的七根输入取得，不能由env字符串、裸路径或另一个进程的Namespace
 handle自动推出。当前packaging只有静态描述，缺少实际VFS对象producer；这是独立运行接线

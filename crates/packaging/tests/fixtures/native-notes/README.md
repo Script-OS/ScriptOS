@@ -1,7 +1,7 @@
 # Native note carrier
 
 These are real LLVM 23.1.1 RV64 ET_DYN link outputs for the header/PT_NOTE stage.
-The KernelABIRevision is 11 and StartupDataRevision is 2.
+The KernelABIRevision is 12 and StartupDataRevision is 2. This carrier was rebuilt on 2026-10-06 with the independent literal in `build.py`.
 They contain a single `ret`, deliberately opaque profile markers, and empty
 imports/service requirements. They are not SDK applications, valid startup
 implementations, promoted packages, or provider-closure evidence.
@@ -12,7 +12,7 @@ Rebuild in a fresh scratch directory with LLVM clang, ld.lld and llvm-objcopy on
 python3 crates/packaging/tests/fixtures/native-notes/build.py target/native-notes-fixture
 ```
 
-The 2026-10-05 rebuild used clang and llvm-objcopy from
+The 2026-10-06 ABI 12 rebuild used clang and llvm-objcopy from
 `/opt/homebrew/opt/llvm/bin` and `ld.lld` from `/opt/homebrew/bin`; all are LLVM
 23.1.1. No QEMU or guest execution was run for this rebuild.
 
@@ -21,10 +21,10 @@ The 2026-10-05 rebuild used clang and llvm-objcopy from
 header patch is applied. Both retain the two standard PT_NOTE records; only the
 first file retains section headers. Raw ObjectHash necessarily differs.
 
-| File | Bytes | SHA256 |
+| file | bytes | SHA256 |
 | --- | ---: | --- |
-| carrier.elf | 2680 | `a7692185c1078d0752aa4963042c851bbdcfd1474096133ebe7ea33fcd6af7df` |
-| carrier-no-sections.elf | 1249 | `03e194ad7d9844514149e7b7a043bbbb0daa715b9b3414e3906c910baab415d8` |
+| carrier.elf | 2680 | `d4a27e1d5e34eaf5e0810ef72c88554c835c7e01fa87e9bcb90c3cb58b0bd107` |
+| carrier-no-sections.elf | 1249 | `092ebf2d476c315e0ff4052956bc58b8f35b315a737774aabd7b8c86e2b48ce6` |
 
 The generator independently writes the descriptor layout. Its two fixed empty
 digest vectors are checked by the host reader against the shared BLAKE3 codec.

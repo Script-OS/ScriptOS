@@ -61,6 +61,8 @@ fn caller(kind: ReceivedSubjectKind) -> ReceivedCallerIdentity {
             package_instance_id: 6,
             issuer_revision: 8,
         },
+        // This helper creates valid schema-one UserRecords; System is explicitly unsupported.
+        ReceivedSubjectKind::System => panic!("UserRecord v1 has no System creator fixture"),
         ReceivedSubjectKind::BootRoot => ReceivedCallerIdentity {
             process_slot: 2,
             process_generation: 3,

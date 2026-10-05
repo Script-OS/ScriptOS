@@ -36,7 +36,8 @@ use shared::kernel_abi::{
     PROCESS_CONTROL_BUFFER_MAX_BYTES, PROCESS_OPERATION_DESCRIBE_BOOT_CONTEXT,
     PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER, RECEIVED_INVOCATION_ENVELOPE_HEADER_BYTES,
     RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES, REPLY_OPERATION_COMMIT, START_PERMIT_OPERATION_COMMIT,
-    START_PERMIT_READY_COMMIT_ELIGIBLE, START_PERMIT_READY_MASK, START_PERMIT_READY_TERMINAL,
+    START_PERMIT_OPERATION_STAGE_PROCESS_SELF, START_PERMIT_READY_COMMIT_ELIGIBLE,
+    START_PERMIT_READY_MASK, START_PERMIT_READY_TERMINAL,
 };
 use shared::memory_service::MmSystemMemoryRequest;
 use shared::random_service::{RandomEndpointRequest, RandomServiceReply};
@@ -823,6 +824,33 @@ impl TrapCall {
             deadline,
             inline_words: [0, 0],
             descriptor: RawHandle::INVALID,
+        })
+    }
+
+    /// Stage the prepared target process's intrinsic self grant through the exact descriptor Buffer.
+    /// The kernel consumes the five descriptor words; this wrapper carries no parallel encoding.
+    pub fn start_stage_process_self(
+        target: RawHandle,
+        descriptor: RawHandle,
+        deadline: AbsoluteDeadline,
+    ) -> Result<Self, KernelStatus> {
+        require_handle_type(target, shared::kernel_abi::HandleType::StartPermit)?;
+        require_handle_type(descriptor, shared::kernel_abi::HandleType::Buffer)?;
+        if deadline.clock_epoch == 0 {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        Self::cap_invoke(CapInvokeRequest {
+            target,
+            control: CapInvokeControl::new(
+                START_PERMIT_OPERATION_STAGE_PROCESS_SELF,
+                InvokeMode::Blocking,
+                0,
+                0,
+            )
+            .expect("StartStageProcessSelf fixed control is canonical"),
+            deadline,
+            inline_words: [0, 0],
+            descriptor,
         })
     }
 
@@ -3542,6 +3570,50 @@ mod tests {
                 inline_words: [0, 0],
                 descriptor: RawHandle::INVALID,
             }))
+        );
+        let process_self_descriptor = RawHandle::new(18, 2, HandleType::Buffer).unwrap();
+        let stage_process_self =
+            TrapCall::start_stage_process_self(permit, process_self_descriptor, commit_deadline)
+                .unwrap();
+        assert_eq!(
+            decode_request(stage_process_self.call() as u64, stage_process_self.words()),
+            Ok(DecodedKernelRequest::CapInvoke(CapInvokeRequest {
+                target: permit,
+                control: CapInvokeControl::new(
+                    START_PERMIT_OPERATION_STAGE_PROCESS_SELF,
+                    InvokeMode::Blocking,
+                    0,
+                    0,
+                )
+                .unwrap(),
+                deadline: commit_deadline,
+                inline_words: [0, 0],
+                descriptor: process_self_descriptor,
+            }))
+        );
+        assert_eq!(
+            TrapCall::start_stage_process_self(
+                permit,
+                process_self_descriptor,
+                AbsoluteDeadline::new(500, 0),
+            ),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        assert_eq!(
+            TrapCall::start_stage_process_self(
+                permit,
+                RawHandle::new(18, 2, HandleType::File).unwrap(),
+                commit_deadline,
+            ),
+            Err(KernelStatus::WrongHandleType)
+        );
+        assert_eq!(
+            TrapCall::start_stage_process_self(
+                RawHandle::new(13, 4, HandleType::File).unwrap(),
+                process_self_descriptor,
+                commit_deadline,
+            ),
+            Err(KernelStatus::WrongHandleType)
         );
         let close = TrapCall::close_start_permit(permit).unwrap();
         assert_eq!(

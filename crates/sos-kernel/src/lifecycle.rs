@@ -2,7 +2,7 @@
 //! StartStageHandles → StartCommit → Process Live + Thread Ready → D90
 //! freeze/reclaim/finalize` 的 host-testable 提交点。
 //!
-//! wire 唯一权威是 `docs/interfaces/kernel-abi/native-abi-v11.1.md`，其启动合同继承
+//! wire 唯一权威是 `docs/interfaces/kernel-abi/native-abi-v12.0.md`，其启动合同继承
 //! `native-abi-v9.1.md` §4.3；本模块
 //! 只实现其状态机，不重写 wire。StartPrepare 原子完成 AddressSpace
 //! `sealed-unbound -> DraftBound`、分配 Draft Process/Thread、seal StartPermit
@@ -53,9 +53,10 @@ use crate::capability::{
     commit_abort_initial_handles, commit_boot_initial_handles, dispatch_cap_invoke,
     for_each_staged_grant, map_grant_use_error, pin_boot_staged_start_permits,
     preflight_abort_boot_initial_handles, preflight_abort_initial_handles,
-    preflight_boot_initial_handles, preflight_initial_handles, prepare_initial_handles_at,
-    publish_boot_initial_handles, publish_initial_handles, read_invocation_descriptor,
-    read_invocation_descriptor_variable, take_aborted_boot_initial_handles, HandleTable,
+    preflight_boot_initial_handles, preflight_initial_handles_for_process,
+    prepare_initial_handles_at, publish_boot_initial_handles, publish_initial_handles,
+    read_invocation_descriptor, read_invocation_descriptor_variable,
+    stage_process_self_initial_handle, take_aborted_boot_initial_handles, HandleTable,
     HandleTableSnapshotId, ObjectAccess, ObjectRef, PreparedBootInitialHandle, PreparedHandleClose,
     TransferRequest, BUFFER_READ, BUFFER_READ_WRITE, MAX_HANDLES_PER_PROCESS,
 };
@@ -95,6 +96,7 @@ use shared::kernel_abi::{
     PROCESS_OPERATION_DESCRIBE_BOOT_CONTEXT, PROCESS_RIGHT_DESCRIBE_BOOT_CONTEXT,
     START_PERMIT_OPERATION_COMMIT as OP_START_COMMIT,
     START_PERMIT_OPERATION_STAGE_HANDLES as OP_START_STAGE_HANDLES,
+    START_PERMIT_OPERATION_STAGE_PROCESS_SELF as OP_START_STAGE_PROCESS_SELF,
 };
 use shared::memory_security::MemorySecurityClass;
 #[cfg(feature = "c4-memory-import")]
@@ -5698,7 +5700,7 @@ impl<
         {
             return Err(KernelStatus::InvalidDescriptor);
         }
-        let revocation = self.boot_process_revocation(draft.process, draft.lifecycle_epoch)?;
+        let revocation = self.process_revocation(draft.process, draft.lifecycle_epoch)?;
         PreparedBootInitialHandle::from_typed_producer(
             target_slot,
             draft.process,
@@ -5797,7 +5799,7 @@ impl<
                     ProcessSlot::Live { fact, .. } => fact.lifecycle_epoch,
                     _ => return Err(KernelStatus::OperationDenied),
                 };
-                self.boot_process_revocation(object, lifecycle_epoch)
+                self.process_revocation(object, lifecycle_epoch)
             }
             HandleType::StartPermit => self.boot_permit_revocation(object),
             _ => Err(KernelStatus::WrongHandleType),
@@ -5834,7 +5836,7 @@ impl<
             } => (boot_generation, published_owner, coordinator),
             PermitSlot::Prepared { .. } => return Err(KernelStatus::OperationDenied),
             PermitSlot::Consumed { .. } | PermitSlot::Aborted { .. } => {
-                return Err(KernelStatus::StalePermit)
+                return Err(KernelStatus::StalePermit);
             }
             PermitSlot::BootReserved { .. } => return Err(KernelStatus::OperationDenied),
             PermitSlot::Vacant { .. } | PermitSlot::Retired => unreachable!(),
@@ -6038,7 +6040,7 @@ impl<
         Ok(draft)
     }
 
-    fn boot_process_revocation(
+    fn process_revocation(
         &self,
         process: ObjectRef,
         expected_epoch: LifecycleEpoch,
@@ -13934,6 +13936,144 @@ impl<
         })
     }
 
+    /// Produce only the exact ordinary target's self observation in its invisible initial table.
+    /// The returned ProcessHandle remains a zero-rights observer. No caller object is transferred.
+    pub fn start_stage_process_self<const SOURCE: usize>(
+        &mut self,
+        source: &mut HandleTable<SOURCE>,
+        coordinator: ObjectRef,
+        permit: ObjectRef,
+        target_slot: u32,
+        bounds: GrantBounds,
+        now: Deadline,
+    ) -> Result<usize, KernelStatus> {
+        if coordinator.kind != HandleType::Process || coordinator.generation == 0 {
+            return Err(KernelStatus::WrongHandleType);
+        }
+        if bounds.rights.bits() & !shared::kernel_abi::PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER != 0
+            || bounds.operation_budget_ceiling == 0
+            || bounds.delegation_depth != 0
+            || bounds.deadline.ticks == 0
+            || bounds.deadline.ticks == u64::MAX
+            || bounds.deadline.clock_epoch == 0
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let permit_slot = self
+            .locate_permit(permit)
+            .map_err(map_permit_locate_error)?;
+        let (
+            issuer,
+            process,
+            epoch,
+            authority,
+            authority_generation,
+            revocation_epoch,
+            bound_coordinator,
+            context,
+            abi_revision,
+            execution_class,
+        ) = match self.permits[permit_slot] {
+            PermitSlot::Prepared {
+                issuer,
+                process,
+                lifecycle_epoch,
+                authority,
+                authority_generation,
+                revocation_epoch,
+                coordinator,
+                context,
+                abi_revision,
+                plan,
+                ..
+            } => (
+                issuer,
+                process,
+                lifecycle_epoch,
+                authority,
+                authority_generation,
+                revocation_epoch,
+                coordinator,
+                context,
+                abi_revision,
+                plan.execution_class,
+            ),
+            PermitSlot::Consumed { .. } => return Err(KernelStatus::AlreadyCompleted),
+            PermitSlot::Aborted { .. } => return Err(KernelStatus::StalePermit),
+            PermitSlot::BootReserved { .. } => return Err(KernelStatus::OperationDenied),
+            PermitSlot::Vacant { .. } | PermitSlot::Retired => unreachable!(),
+        };
+        if !matches!(issuer, PermitIssuer::Assembler { .. })
+            || !matches!(
+                context.subject,
+                ExecutionSubject::User(_) | ExecutionSubject::System { .. }
+            )
+            || bound_coordinator.is_some_and(|owner| owner != coordinator)
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        source.preflight_pin_start_permit(permit)?;
+        let process_slot = self.require_prepared_with_permit(process, permit)?;
+        if !matches!(self.processes[process_slot],
+            ProcessSlot::Prepared { lifecycle_epoch, image, .. }
+                if lifecycle_epoch == epoch && image.context == context
+                    && image.abi_revision == abi_revision
+                    && image.plan.execution_class == execution_class)
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        self.recheck_authority_scope(
+            authority,
+            authority_generation,
+            revocation_epoch,
+            now,
+            abi_revision,
+            execution_class,
+            context,
+            issuer,
+        )?;
+        let authority_slot = self.locate_launch_authority(authority)?;
+        let (scope, staged) = match self.authorities[authority_slot] {
+            LaunchAuthoritySlot::Occupied { scope, staged, .. } => (scope, staged),
+            _ => unreachable!("scope recheck fixed the occupied authority"),
+        };
+        if bounds.deadline.clock_epoch != now.clock_epoch {
+            return Err(KernelStatus::ClockEpochMismatch);
+        }
+        if bounds.deadline.ticks <= now.ticks {
+            return Err(KernelStatus::DeadlineExceeded);
+        }
+        if bounds.deadline.ticks > scope.deadline.ticks {
+            return Err(KernelStatus::OperationDenied);
+        }
+        if staged
+            .checked_add(1)
+            .is_none_or(|total| total > scope.resource_budget)
+        {
+            return Err(KernelStatus::ResourceExhausted);
+        }
+        let revocation = self.process_revocation(process, epoch)?;
+        stage_process_self_initial_handle(
+            self.publication.handles_mut(process_slot),
+            permit,
+            target_slot,
+            process,
+            GrantCeiling::new(bounds, revocation),
+        )?;
+        source.commit_pin_start_permit(permit);
+        match &mut self.permits[permit_slot] {
+            PermitSlot::Prepared {
+                coordinator: owner, ..
+            } => *owner = Some(coordinator),
+            _ => unreachable!("staging cannot change the permit state"),
+        }
+        match &mut self.authorities[authority_slot] {
+            LaunchAuthoritySlot::Occupied { staged: used, .. } => *used += 1,
+            _ => unreachable!("scope recheck fixed the occupied authority"),
+        }
+        Ok(self.publication.handles(process_slot).pending())
+    }
+
     /// StartStageHandles（wire §4.3）：`attachment_count = 1..=8`，
     /// `words[i]` 是 `attachments[i]` 的目标 local slot（本批与既有 staging 中
     /// 唯一且小于实现上限）。只接受 `Move | Delegate`，Borrow 拒绝；可多次累积
@@ -14351,7 +14491,7 @@ impl<
                 hasher.update(&[grant.bounds.delegation_depth]);
                 hasher.update(&revocation.authority.to_le_bytes());
                 hasher.update(&revocation.epoch.to_le_bytes());
-                hasher.update(&[view.mode as u8]);
+                hasher.update(&[view.mode.map_or(4, |mode| mode as u8)]);
                 Ok(())
             },
         )?;
@@ -15639,12 +15779,25 @@ impl<
         // 是合法 StartCommit；重查失败 = terminal abort（无任何发布 mutation）。
         let staged_count = self.publication.handles(process_slot).pending();
         if staged_count != 0 {
-            if let Err(status) = preflight_initial_handles(
+            let process_revocation = match self.process_revocation(process, epoch) {
+                Ok(revocation) => revocation,
+                Err(status) => {
+                    return Err(self.terminal_abort(
+                        source,
+                        process_slot,
+                        permit_slot,
+                        objects,
+                        status,
+                    ));
+                }
+            };
+            if let Err(status) = preflight_initial_handles_for_process(
                 &*source,
                 self.publication.handles(process_slot),
                 permit,
                 &*objects,
                 now,
+                Some((process, process_revocation)),
             ) {
                 return Err(self.terminal_abort(
                     source,
@@ -16562,7 +16715,7 @@ impl<
         process: ObjectRef,
     ) -> Result<RevocationStamp, KernelStatus> {
         let fact = self.start_fact(process)?;
-        self.boot_process_revocation(process, fact.lifecycle_epoch)
+        self.process_revocation(process, fact.lifecycle_epoch)
     }
 
     /// Mechanism half of `ProcessSelf::DescribeBootContext`.
@@ -17263,7 +17416,7 @@ impl<
                     ..
                 } => continue,
                 PermitSlot::Consumed { .. } | PermitSlot::Aborted { .. } => {
-                    return Err(KernelStatus::StalePermit)
+                    return Err(KernelStatus::StalePermit);
                 }
                 PermitSlot::BootReserved { .. } => return Err(KernelStatus::OperationDenied),
                 PermitSlot::Vacant { .. } | PermitSlot::Retired => {
@@ -20565,14 +20718,14 @@ impl<
     /// 计算 InitialGrantDigest（审计 only）：domain-separated BLAKE3-256。
     /// 按目标 slot 升序遍历 staging；失败与 staged-grant 重查同源。
     ///
-    /// canonical 字节格式（当前 v11.1 继承 native-abi-v9.1.md §4.3，与文档逐字节一致）：
+    /// canonical 字节格式（当前 v12.0 继承 native-abi-v9.1.md §4.3，与文档逐字节一致）：
     /// 域分离串 `"ScriptOS InitialGrantDigest v1\0"`，随后每条 staged grant
     /// （目标 slot 升序）依次编码：target slot(u64 LE)、target slot
     /// generation(u32 LE)、object slot(u32 LE)、object type(u16 LE)、object
     /// generation(u32 LE)、rights(u64 LE)、deadline ticks(u64 LE)、deadline
     /// clock epoch(u32 LE)、operation budget(u64 LE)、delegation depth(u8)、
     /// revocation authority(u64 LE)、revocation epoch(u64 LE)、transfer
-    /// mode(u8)。
+    /// source/transfer byte(u8；target-self=4)。
     fn compute_initial_grant_digest<O: ObjectAccess>(
         &self,
         process_slot: usize,
@@ -20582,7 +20735,27 @@ impl<
         let mut hasher = blake3::Hasher::new();
         hasher.update(b"ScriptOS InitialGrantDigest v1\0");
         for_each_staged_grant(self.publication.handles(process_slot), permit, |view| {
-            let revocation = objects.current_revocation(view.capability.object)?;
+            let revocation = if view.mode.is_none() {
+                let process = match self.processes[process_slot] {
+                    ProcessSlot::Prepared { generation, .. } => {
+                        ObjectRef::new(HandleType::Process, process_slot as u32, generation)
+                            .expect("prepared process generation is valid")
+                    }
+                    _ => return Err(KernelStatus::StalePermit),
+                };
+                let epoch = match self.processes[process_slot] {
+                    ProcessSlot::Prepared {
+                        lifecycle_epoch, ..
+                    } => lifecycle_epoch,
+                    _ => unreachable!(),
+                };
+                if view.capability.object != process {
+                    return Err(KernelStatus::OperationDenied);
+                }
+                self.process_revocation(process, epoch)?
+            } else {
+                objects.current_revocation(view.capability.object)?
+            };
             let grant = view.capability.grant;
             hasher.update(&(view.target_slot as u64).to_le_bytes());
             hasher.update(&view.target_generation.to_le_bytes());
@@ -20596,7 +20769,7 @@ impl<
             hasher.update(&[grant.bounds.delegation_depth]);
             hasher.update(&revocation.authority.to_le_bytes());
             hasher.update(&revocation.epoch.to_le_bytes());
-            hasher.update(&[view.mode as u8]);
+            hasher.update(&[view.mode.map_or(4, |mode| mode as u8)]);
             Ok(())
         })?;
         let hash = hasher.finalize();
@@ -25246,6 +25419,9 @@ pub fn dispatch_formal_cap_invoke<
         (HandleType::StartPermit, OP_START_STAGE_HANDLES) => {
             route_start_stage_handles(life, caller, table, objects, request, now)
         }
+        (HandleType::StartPermit, OP_START_STAGE_PROCESS_SELF) => {
+            route_start_stage_process_self(life, caller, table, objects, request, now)
+        }
         (HandleType::StartPermit, OP_START_COMMIT) => {
             route_start_commit(life, table, objects, request, now)
         }
@@ -25414,6 +25590,66 @@ fn route_start_prepare<
         now,
     )?;
     Ok([prepared.process.raw(), prepared.permit.raw(), 0])
+}
+
+/// StartStageProcessSelf reads one canonical five-word descriptor with no attachment.
+#[allow(clippy::type_complexity)]
+fn route_start_stage_process_self<
+    const PROCESSES: usize,
+    const THREADS: usize,
+    const PERMITS: usize,
+    const HANDLES: usize,
+    const ADDRESS_SPACES: usize,
+    const AUTHORITIES: usize,
+    const VM_POOL: usize,
+    P: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+    O: ObjectAccess,
+    const N: usize,
+>(
+    life: &mut StartCommitAuthority<
+        PROCESSES,
+        THREADS,
+        PERMITS,
+        HANDLES,
+        ADDRESS_SPACES,
+        AUTHORITIES,
+        P,
+        VM_POOL,
+    >,
+    caller: ObjectRef,
+    table: &mut HandleTable<N>,
+    objects: &O,
+    request: CapInvokeRequest,
+    now: Deadline,
+) -> Result<[u64; 3], KernelStatus> {
+    if request.control.inline_count() != 0
+        || request.control.attachment_count() != 0
+        || request.inline_words != [0, 0]
+        || request.descriptor == RawHandle::INVALID
+    {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+    validate_start_operation_request(request, now)?;
+    let parsed = read_invocation_descriptor(table, objects, request.descriptor, 0, now)?;
+    if parsed.delegation_parent().is_some() {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+    let words = parsed.words();
+    if words.len() != 5 || words[0] > u32::MAX as u64 || words[3] > u32::MAX as u64 {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+    let bounds = GrantBounds::new(
+        Rights::from_bits(words[1]),
+        Deadline::new(words[2], words[3] as u32),
+        words[4],
+        0,
+    );
+    let permit = table
+        .resolve(request.target, HandleType::StartPermit, Rights::NONE)?
+        .object;
+    let count =
+        life.start_stage_process_self(table, caller, permit, words[0] as u32, bounds, now)?;
+    Ok([count as u64, 0, 0])
 }
 
 /// StartStageHandles 路由：变长 descriptor（attachment_count = 1..=8，
@@ -39047,7 +39283,11 @@ mod tests {
         assert_eq!(auth.start_fact(process).unwrap().start_commit_sequence, 1);
     }
 
-    fn retained_permit_typed_completion_case(close_before: bool, ack_before_close: bool) {
+    fn retained_permit_typed_completion_case(
+        close_before: bool,
+        ack_before_close: bool,
+        process_self: bool,
+    ) {
         let mut auth = D130Auth::new(NoopPublication::new());
         let mut fault = D130Fault::armed_for_test();
         let mut resident = D130Resident::new(ResidentCapabilityKey::for_test());
@@ -39072,8 +39312,27 @@ mod tests {
         .unwrap();
         let permit_raw = prepared.permit;
         let permit = testutil::resolve_ref(&source, permit_raw, HandleType::StartPermit).unwrap();
+        let process =
+            testutil::resolve_ref(&source, prepared.process, HandleType::Process).unwrap();
+        if process_self {
+            let rights =
+                Rights::from_bits(shared::kernel_abi::PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER);
+            assert_eq!(
+                auth.start_stage_process_self(
+                    &mut source,
+                    coordinator(),
+                    permit,
+                    0,
+                    GrantBounds::new(rights, Deadline::new(80, 3), 4, 0),
+                    Deadline::new(50, 3),
+                ),
+                Ok(1)
+            );
+        }
         let mut external = FakeObjects::new();
         let fact = commit(&mut auth, &mut source, permit, &mut external).unwrap();
+        assert_eq!(fact.process, process);
+        let external_counts_after_start = (external.retains, external.releases);
         let usage_after_prepare = auth.authority_usage(authority).unwrap();
         if ack_before_close {
             let child_permit = object(HandleType::StartPermit, 1, 1);
@@ -39190,6 +39449,13 @@ mod tests {
             AddressSpaceClosureKind::PublishedD90
         );
         assert_eq!(auth.completion_record(fact.process), Ok(completion));
+        if process_self {
+            assert_eq!(completion.handle_table_closure.closed_handle_count(), 1);
+            assert_eq!(
+                (external.retains, external.releases),
+                external_counts_after_start
+            );
+        }
         if ack_before_close {
             assert!(matches!(
                 auth.permits[1],
@@ -39280,10 +39546,15 @@ mod tests {
     }
 
     #[test]
+    fn process_self_live_d90_closes_the_published_self_observation_without_external_refs() {
+        retained_permit_typed_completion_case(false, false, true);
+    }
+
+    #[test]
     fn terminal_observation_closes_on_both_sides_of_typed_completion_and_ack() {
-        retained_permit_typed_completion_case(false, false);
-        retained_permit_typed_completion_case(false, true);
-        retained_permit_typed_completion_case(true, false);
+        retained_permit_typed_completion_case(false, false, false);
+        retained_permit_typed_completion_case(false, true, false);
+        retained_permit_typed_completion_case(true, false, false);
     }
 
     #[test]
@@ -40435,5 +40706,891 @@ mod tests {
             }
             _ => unreachable!("committed address space must be Live"),
         }
+    }
+
+    #[test]
+    fn process_self_grant_is_invisible_until_user_and_system_commit() {
+        const SELF_RIGHT: Rights =
+            Rights::from_bits(shared::kernel_abi::PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER);
+
+        for system in [false, true] {
+            let mut auth = Auth::new(NoopPublication::new());
+            let mut source: HandleTable<4> = HandleTable::new();
+            let authority = auth
+                .mint_launch_authority(if system {
+                    system_scope()
+                } else {
+                    testutil::fixture_scope(package())
+                })
+                .unwrap();
+            let space = auth
+                .mint_sealed_address_space(if system {
+                    system_layout()
+                } else {
+                    testutil::fixture_layout(launch(), assembly())
+                })
+                .unwrap();
+            let prepared = testutil::prepare_launch(
+                &mut auth,
+                &mut source,
+                authority,
+                space,
+                &testutil::fixture_words(launch(), assembly(), package()),
+            )
+            .unwrap();
+            let process_raw = prepared.process;
+            let process =
+                testutil::resolve_ref(&source, prepared.process, HandleType::Process).unwrap();
+            let permit =
+                testutil::resolve_ref(&source, prepared.permit, HandleType::StartPermit).unwrap();
+            let bounds = GrantBounds::new(SELF_RIGHT, Deadline::new(80, 3), 4, 0);
+            let before_usage = auth.authority_usage(authority).unwrap();
+            assert_eq!(
+                auth.sealed_caller(process),
+                Err(KernelStatus::OperationDenied)
+            );
+            assert_eq!(
+                auth.start_stage_process_self(
+                    &mut source,
+                    coordinator(),
+                    permit,
+                    0,
+                    bounds,
+                    Deadline::new(50, 3),
+                ),
+                Ok(1)
+            );
+            let table = auth.handles(process).unwrap();
+            assert_eq!(table.pending(), 1);
+            assert_eq!(table.occupied(), 0);
+            assert_eq!(
+                table.resolve(
+                    RawHandle::new(0, 1, HandleType::Process).unwrap(),
+                    HandleType::Process,
+                    SELF_RIGHT,
+                ),
+                Err(KernelStatus::InvalidHandle)
+            );
+            assert_eq!(
+                auth.authority_usage(authority),
+                Ok((before_usage.0, before_usage.1 + 1))
+            );
+
+            let fact = commit(&mut auth, &mut source, permit, &mut FakeObjects::new()).unwrap();
+            let target = RawHandle::new(0, 1, HandleType::Process).unwrap();
+            let capability = *auth
+                .handles(process)
+                .unwrap()
+                .resolve(target, HandleType::Process, SELF_RIGHT)
+                .unwrap();
+            assert_eq!(capability.object, process);
+            assert_eq!(capability.grant.bounds, bounds);
+            assert_eq!(auth.handles(process).unwrap().pending(), 0);
+            assert_eq!(auth.handles(process).unwrap().occupied(), 1);
+            assert_eq!(
+                auth.authority_usage(authority),
+                Ok((before_usage.0, before_usage.1))
+            );
+            assert_eq!(auth.sealed_caller(process).unwrap().process, process);
+            assert_eq!(
+                auth.start_stage_process_self(
+                    &mut source,
+                    coordinator(),
+                    permit,
+                    1,
+                    bounds,
+                    Deadline::new(50, 3),
+                ),
+                Err(KernelStatus::AlreadyCompleted)
+            );
+
+            // The original StartPrepare observer retains no ProcessSelf authority.
+            let observer_raw = process_raw;
+            let observer = source
+                .resolve(observer_raw, HandleType::Process, Rights::NONE)
+                .unwrap();
+            assert_eq!(observer.object, process);
+            assert_eq!(observer.grant.bounds.rights, Rights::NONE);
+            assert_eq!(
+                source.resolve(observer_raw, HandleType::Process, SELF_RIGHT),
+                Err(KernelStatus::OperationDenied)
+            );
+
+            // InitialGrantDigest encodes the SelfStaged mode with its dedicated canonical tag.
+            let revocation = auth
+                .process_revocation(process, fact.lifecycle_epoch)
+                .unwrap();
+            assert_eq!(capability.grant.revocation, revocation);
+            let mut hasher = blake3::Hasher::new();
+            hasher.update(b"ScriptOS InitialGrantDigest v1\0");
+            hasher.update(&0u64.to_le_bytes());
+            hasher.update(&1u32.to_le_bytes());
+            hasher.update(&process.slot.to_le_bytes());
+            hasher.update(&(HandleType::Process as u16).to_le_bytes());
+            hasher.update(&process.generation.to_le_bytes());
+            hasher.update(&SELF_RIGHT.bits().to_le_bytes());
+            hasher.update(&80u64.to_le_bytes());
+            hasher.update(&3u32.to_le_bytes());
+            hasher.update(&4u64.to_le_bytes());
+            hasher.update(&[0]);
+            hasher.update(&revocation.authority.to_le_bytes());
+            hasher.update(&revocation.epoch.to_le_bytes());
+            hasher.update(&[4]);
+            assert_eq!(
+                fact.initial_grant_digest,
+                InitialGrantDigest::from_bytes(*hasher.finalize().as_bytes())
+            );
+        }
+    }
+
+    #[test]
+    fn process_self_staging_composes_with_move_and_delegate_and_rejects_atomically() {
+        const SELF_RIGHT: Rights =
+            Rights::from_bits(shared::kernel_abi::PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER);
+        let mut auth = Auth::new(NoopPublication::new());
+        let mut source: HandleTable<8> = HandleTable::new();
+        let (authority, process, permit) = prepared(&mut auth, &mut source);
+        let moved = source
+            .issue(object(HandleType::File, 81, 1), grant(READ, 1))
+            .unwrap();
+        let delegated = source
+            .issue(object(HandleType::Directory, 82, 1), grant(READ, 2))
+            .unwrap();
+        let mut objects = FakeObjects::new();
+        let self_bounds = GrantBounds::new(SELF_RIGHT, Deadline::new(80, 3), 4, 0);
+        assert_eq!(
+            auth.start_stage_process_self(
+                &mut source,
+                coordinator(),
+                permit,
+                0,
+                self_bounds,
+                Deadline::new(50, 3),
+            ),
+            Ok(1)
+        );
+        let requests = [
+            TransferRequest {
+                source: moved,
+                mode: TransferMode::Move,
+                requested: bounds(READ, 1),
+            },
+            TransferRequest {
+                source: delegated,
+                mode: TransferMode::Delegate,
+                requested: bounds(READ, 1),
+            },
+        ];
+        assert_eq!(
+            auth.start_stage_handles(
+                &mut source,
+                coordinator(),
+                permit,
+                &requests,
+                &[1, 2],
+                &mut objects,
+            ),
+            Ok(3)
+        );
+        assert_eq!(objects.retains, 1);
+        assert_eq!(auth.handles(process).unwrap().pending(), 3);
+        let usage = auth.authority_usage(authority).unwrap();
+        let snapshot = source.snapshot_id();
+
+        // A duplicate target slot and a target outside the fixed table leave prior staging intact.
+        assert_eq!(
+            auth.start_stage_process_self(
+                &mut source,
+                coordinator(),
+                permit,
+                0,
+                self_bounds,
+                Deadline::new(50, 3),
+            ),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        assert_eq!(
+            auth.start_stage_process_self(
+                &mut source,
+                coordinator(),
+                permit,
+                u32::MAX,
+                self_bounds,
+                Deadline::new(50, 3),
+            ),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        assert_eq!(
+            auth.start_stage_process_self(
+                &mut source,
+                ObjectRef::new(HandleType::Process, coordinator().slot + 1, 1).unwrap(),
+                permit,
+                3,
+                self_bounds,
+                Deadline::new(50, 3),
+            ),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(source.snapshot_id(), snapshot);
+        assert_eq!(auth.handles(process).unwrap().pending(), 3);
+        assert_eq!(auth.authority_usage(authority), Ok(usage));
+        assert_eq!(objects.retains, 1);
+        assert_eq!(
+            source.resolve(moved, HandleType::File, READ),
+            Err(KernelStatus::OperationDenied)
+        );
+
+        commit(&mut auth, &mut source, permit, &mut objects).unwrap();
+        let target = auth.handles(process).unwrap();
+        assert!(target
+            .resolve(
+                RawHandle::new(0, 1, HandleType::Process).unwrap(),
+                HandleType::Process,
+                SELF_RIGHT
+            )
+            .is_ok());
+        assert!(target
+            .resolve(
+                RawHandle::new(1, 1, HandleType::File).unwrap(),
+                HandleType::File,
+                READ
+            )
+            .is_ok());
+        assert!(target
+            .resolve(
+                RawHandle::new(2, 1, HandleType::Directory).unwrap(),
+                HandleType::Directory,
+                READ
+            )
+            .is_ok());
+        assert_eq!(objects.retains, 1);
+    }
+
+    #[test]
+    fn process_self_rejections_and_terminal_abort_restore_move_once() {
+        const SELF_RIGHT: Rights =
+            Rights::from_bits(shared::kernel_abi::PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER);
+        let mut auth = Auth::new(NoopPublication::new());
+        let mut source: HandleTable<8> = HandleTable::new();
+        let authority = auth
+            .mint_launch_authority(LaunchAuthorityScope {
+                resource_budget: 3,
+                ..testutil::fixture_scope(package())
+            })
+            .unwrap();
+        let space = auth
+            .mint_sealed_address_space(testutil::fixture_layout(launch(), assembly()))
+            .unwrap();
+        let prepared_launch = testutil::prepare_launch(
+            &mut auth,
+            &mut source,
+            authority,
+            space,
+            &testutil::fixture_words(launch(), assembly(), package()),
+        )
+        .unwrap();
+        let process =
+            testutil::resolve_ref(&source, prepared_launch.process, HandleType::Process).unwrap();
+        let permit =
+            testutil::resolve_ref(&source, prepared_launch.permit, HandleType::StartPermit)
+                .unwrap();
+        let original = source
+            .issue(object(HandleType::Directory, 91, 1), grant(READ, 1))
+            .unwrap();
+        let original_parts = original.decode().unwrap();
+        let delegated = source
+            .issue(object(HandleType::File, 92, 1), grant(READ, 2))
+            .unwrap();
+        let self_bounds = GrantBounds::new(SELF_RIGHT, Deadline::new(80, 3), 4, 0);
+        let mut objects = FakeObjects::new();
+        assert_eq!(
+            auth.start_stage_process_self(
+                &mut source,
+                coordinator(),
+                permit,
+                0,
+                self_bounds,
+                Deadline::new(50, 3),
+            ),
+            Ok(1)
+        );
+        let transfers = [
+            TransferRequest {
+                source: original,
+                mode: TransferMode::Move,
+                requested: bounds(READ, 1),
+            },
+            TransferRequest {
+                source: delegated,
+                mode: TransferMode::Delegate,
+                requested: bounds(READ, 1),
+            },
+        ];
+        assert_eq!(
+            auth.start_stage_handles(
+                &mut source,
+                coordinator(),
+                permit,
+                &transfers,
+                &[1, 2],
+                &mut objects,
+            ),
+            Ok(3)
+        );
+        assert_eq!(objects.retains, 1);
+        let usage = auth.authority_usage(authority).unwrap();
+        let snapshot = source.snapshot_id();
+
+        // Exhausted budget and authority revocation are rejected without changing staged state.
+        assert_eq!(auth.authority_usage(authority), Ok(usage));
+        assert_eq!(
+            auth.start_stage_process_self(
+                &mut source,
+                coordinator(),
+                permit,
+                3,
+                self_bounds,
+                Deadline::new(50, 3),
+            ),
+            Err(KernelStatus::ResourceExhausted)
+        );
+        match &mut auth.authorities[authority.slot as usize] {
+            LaunchAuthoritySlot::Occupied { scope, .. } => {
+                scope.workspace.generation = scope.workspace.generation + 1;
+            }
+            _ => unreachable!(),
+        }
+        assert_eq!(
+            auth.start_stage_process_self(
+                &mut source,
+                coordinator(),
+                permit,
+                3,
+                self_bounds,
+                Deadline::new(50, 3),
+            ),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(auth.set_authority_revocation_epoch(authority, 2), Ok(()));
+        assert_eq!(
+            auth.start_stage_process_self(
+                &mut source,
+                coordinator(),
+                permit,
+                3,
+                self_bounds,
+                Deadline::new(50, 3),
+            ),
+            Err(KernelStatus::StalePermit)
+        );
+        assert_eq!(auth.handles(process).unwrap().pending(), 3);
+        assert_eq!(auth.authority_usage(authority), Ok(usage));
+        assert_eq!(source.snapshot_id(), snapshot);
+
+        // The changed authority makes Commit terminal. Move is restored with its original raw
+        // generation; Delegate releases exactly once, while SelfStaged has no external
+        // retain/release effect. Close is idempotent.
+        assert_eq!(
+            commit(&mut auth, &mut source, permit, &mut objects),
+            Err(KernelStatus::StalePermit)
+        );
+        assert_eq!(
+            auth.process_lifecycle(process),
+            Ok(ProcessLifecycle::StartFailed)
+        );
+        assert_eq!(auth.handles(process).unwrap().pending(), 0);
+        assert_eq!(auth.handles(process).unwrap().occupied(), 0);
+        assert_eq!(
+            source
+                .resolve(original, HandleType::Directory, READ)
+                .unwrap()
+                .object,
+            object(HandleType::Directory, 91, 1)
+        );
+        assert_eq!(original.decode().unwrap(), original_parts);
+        assert_eq!(
+            source
+                .resolve(delegated, HandleType::File, READ)
+                .unwrap()
+                .object,
+            object(HandleType::File, 92, 1)
+        );
+        assert_eq!(objects.retains, 1);
+        assert_eq!(objects.releases, 1);
+        assert_eq!(auth.authority_usage(authority), Ok((usage.0, 0)));
+        assert_eq!(
+            auth.start_stage_process_self(
+                &mut source,
+                coordinator(),
+                permit,
+                3,
+                self_bounds,
+                Deadline::new(50, 3),
+            ),
+            Err(KernelStatus::StalePermit)
+        );
+        let snapshot_after_abort = source.snapshot_id();
+        assert_eq!(auth.close_permit(&mut source, permit, &mut objects), Ok(0));
+        assert_eq!(auth.close_permit(&mut source, permit, &mut objects), Ok(0));
+        assert_eq!(objects.releases, 1);
+        assert_eq!(source.snapshot_id(), snapshot_after_abort);
+        assert_eq!(auth.authority_usage(authority), Ok((usage.0, 0)));
+
+        // BootReserved RootRole permits stay on their typed boot transaction and cannot enter
+        // the ordinary ProcessSelf staging path.
+        let mut boot_auth = Auth::new(NoopPublication::new());
+        let mut boot_source: HandleTable<8> = HandleTable::new();
+        let draft = boot_draft(
+            &mut boot_auth,
+            BootGenerationId::new(91).unwrap(),
+            RootRoleId::new(2).unwrap(),
+            LaunchOperationId::new(503).unwrap(),
+            0,
+        );
+        boot_source
+            .issue(draft.permit(), grant(Rights::NONE, 0))
+            .unwrap();
+        assert_eq!(
+            boot_auth.start_stage_process_self(
+                &mut boot_source,
+                draft.process(),
+                draft.permit(),
+                0,
+                self_bounds,
+                Deadline::new(50, 3),
+            ),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(boot_auth.handles(draft.process()).unwrap().pending(), 0);
+    }
+
+    #[test]
+    fn process_self_deadline_and_assembly_drift_terminally_abort_staging() {
+        const SELF_RIGHT: Rights =
+            Rights::from_bits(shared::kernel_abi::PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER);
+        for deadline_case in [true, false] {
+            let mut auth = Auth::new(NoopPublication::new());
+            let mut source: HandleTable<8> = HandleTable::new();
+            let (authority, process, permit) = prepared(&mut auth, &mut source);
+            let moved = source
+                .issue(object(HandleType::Directory, 93, 1), grant(READ, 1))
+                .unwrap();
+            let moved_parts = moved.decode().unwrap();
+            let mut objects = FakeObjects::new();
+            assert_eq!(
+                auth.start_stage_process_self(
+                    &mut source,
+                    coordinator(),
+                    permit,
+                    0,
+                    GrantBounds::new(SELF_RIGHT, Deadline::new(80, 3), 4, 0),
+                    Deadline::new(50, 3),
+                ),
+                Ok(1)
+            );
+            assert_eq!(
+                stage(
+                    &mut auth,
+                    &mut source,
+                    permit,
+                    moved,
+                    TransferMode::Move,
+                    1,
+                    &mut objects,
+                ),
+                Ok(2)
+            );
+            if !deadline_case {
+                let ProcessSlot::Prepared { image, .. } =
+                    &mut auth.processes[process.slot as usize]
+                else {
+                    unreachable!();
+                };
+                let AddressSpaceSlot::DraftBound { layout, .. } =
+                    &mut auth.address_spaces[image.address_space.slot as usize]
+                else {
+                    unreachable!();
+                };
+                layout.seal.assembly_revision =
+                    AssemblyRevision::new(assembly().raw() + 1).unwrap();
+            }
+            let expected = if deadline_case {
+                KernelStatus::DeadlineExceeded
+            } else {
+                KernelStatus::OperationDenied
+            };
+            assert!(matches!(
+                auth.start_commit_preflight(
+                    &mut source,
+                    permit,
+                    &mut objects,
+                    Deadline::new(if deadline_case { 81 } else { 50 }, 3),
+                ),
+                Err(status) if status == expected
+            ));
+            assert_eq!(
+                auth.process_lifecycle(process),
+                Ok(ProcessLifecycle::StartFailed)
+            );
+            assert_eq!(auth.handles(process).unwrap().pending(), 0);
+            assert_eq!(auth.handles(process).unwrap().occupied(), 0);
+            assert_eq!(
+                source
+                    .resolve(moved, HandleType::Directory, READ)
+                    .unwrap()
+                    .object,
+                object(HandleType::Directory, 93, 1)
+            );
+            assert_eq!(moved.decode().unwrap(), moved_parts);
+            assert_eq!(auth.authority_usage(authority), Ok((1, 0)));
+            assert_eq!(objects.retains, 0);
+            assert_eq!(objects.releases, 0);
+        }
+    }
+
+    #[test]
+    fn process_self_grant_bounds_rejections_are_effect_free() {
+        const SELF_RIGHT: Rights =
+            Rights::from_bits(shared::kernel_abi::PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER);
+        let mut auth = Auth::new(NoopPublication::new());
+        let mut source: HandleTable<4> = HandleTable::new();
+        let (authority, process, permit) = prepared(&mut auth, &mut source);
+        let baseline_source = source.snapshot_id();
+        let baseline_target = auth.handles(process).unwrap().snapshot_id();
+        let baseline_usage = auth.authority_usage(authority).unwrap();
+        let valid = GrantBounds::new(SELF_RIGHT, Deadline::new(80, 3), 4, 0);
+        let cases = [
+            (
+                GrantBounds::new(
+                    Rights::from_bits(SELF_RIGHT.bits() | (1u64 << 63)),
+                    valid.deadline,
+                    4,
+                    0,
+                ),
+                KernelStatus::InvalidDescriptor,
+            ),
+            (
+                GrantBounds::new(SELF_RIGHT, valid.deadline, 4, 1),
+                KernelStatus::InvalidDescriptor,
+            ),
+            (
+                GrantBounds::new(SELF_RIGHT, valid.deadline, 0, 0),
+                KernelStatus::InvalidDescriptor,
+            ),
+            (
+                GrantBounds::new(SELF_RIGHT, Deadline::new(0, 3), 4, 0),
+                KernelStatus::InvalidDescriptor,
+            ),
+            (
+                GrantBounds::new(SELF_RIGHT, Deadline::new(u64::MAX, 3), 4, 0),
+                KernelStatus::InvalidDescriptor,
+            ),
+            (
+                GrantBounds::new(SELF_RIGHT, Deadline::new(50, 3), 4, 0),
+                KernelStatus::DeadlineExceeded,
+            ),
+            (
+                GrantBounds::new(SELF_RIGHT, Deadline::new(101, 3), 4, 0),
+                KernelStatus::OperationDenied,
+            ),
+            (
+                GrantBounds::new(SELF_RIGHT, Deadline::new(80, 0), 4, 0),
+                KernelStatus::InvalidDescriptor,
+            ),
+            (
+                GrantBounds::new(SELF_RIGHT, Deadline::new(80, 4), 4, 0),
+                KernelStatus::ClockEpochMismatch,
+            ),
+        ];
+        for (bounds, expected) in cases {
+            assert_eq!(
+                auth.start_stage_process_self(
+                    &mut source,
+                    coordinator(),
+                    permit,
+                    0,
+                    bounds,
+                    Deadline::new(50, 3),
+                ),
+                Err(expected)
+            );
+            assert_eq!(source.snapshot_id(), baseline_source);
+            assert_eq!(
+                auth.handles(process).unwrap().snapshot_id(),
+                baseline_target
+            );
+            assert_eq!(auth.authority_usage(authority), Ok(baseline_usage));
+            assert_eq!(
+                auth.process_lifecycle(process),
+                Ok(ProcessLifecycle::Prepared)
+            );
+        }
+    }
+
+    #[test]
+    fn process_self_dispatch_requires_native_five_word_descriptor() {
+        use crate::capability::BUFFER_READ;
+
+        const SELF_RIGHT: Rights =
+            Rights::from_bits(shared::kernel_abi::PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER);
+        let mut auth = Auth::new(NoopPublication::new());
+        let mut table: HandleTable<8> = HandleTable::new();
+        let mut objects = FormalObjects::new();
+        let (authority, process, permit) = prepared(&mut auth, &mut table);
+        let permit_raw = RawHandle::new(1, 1, HandleType::StartPermit).unwrap();
+        assert_eq!(
+            table
+                .resolve(permit_raw, HandleType::StartPermit, Rights::NONE)
+                .unwrap()
+                .object,
+            permit
+        );
+        let descriptor_object = object(HandleType::Buffer, 120, 1);
+        let descriptor_handle = table
+            .issue(descriptor_object, grant(BUFFER_READ, 0))
+            .unwrap();
+        let now = Deadline::new(50, 3);
+        let usage = auth.authority_usage(authority).unwrap();
+        let snapshot = table.snapshot_id();
+
+        // Wrong word count and ABI 11 are both rejected before any lifecycle mutation.
+        let (encoded, total) = encode_invocation_descriptor(&[0, SELF_RIGHT.bits(), 80, 3], &[]);
+        objects.set_descriptor(descriptor_object, &encoded[..total]);
+        let result = dispatch_formal_cap_invoke(
+            &mut auth,
+            &mut table,
+            &mut objects,
+            cap_invoke_request(permit_raw, OP_START_STAGE_PROCESS_SELF, descriptor_handle),
+            now,
+        );
+        assert_eq!(
+            result.words,
+            [KernelStatus::InvalidDescriptor as u64, 0, 0, 0]
+        );
+        assert_eq!(auth.handles(process).unwrap().pending(), 0);
+
+        let (mut encoded, total) =
+            encode_invocation_descriptor(&[0, SELF_RIGHT.bits(), 80, 3, 4], &[]);
+        encoded[..4].copy_from_slice(&(KERNEL_ABI_REVISION - 1).to_le_bytes());
+        objects.set_descriptor(descriptor_object, &encoded[..total]);
+        let result = dispatch_formal_cap_invoke(
+            &mut auth,
+            &mut table,
+            &mut objects,
+            cap_invoke_request(permit_raw, OP_START_STAGE_PROCESS_SELF, descriptor_handle),
+            now,
+        );
+        assert_eq!(
+            result.words,
+            [KernelStatus::InvalidDescriptor as u64, 0, 0, 0]
+        );
+        assert_eq!(auth.handles(process).unwrap().pending(), 0);
+
+        // A structurally valid delegated descriptor has a ReplyHandle context; this operation
+        // rejects the unsupported delegation parent before pinning the permit or spending budget.
+        let (mut encoded, total) =
+            encode_invocation_descriptor(&[0, SELF_RIGHT.bits(), 80, 3, 4], &[]);
+        let delegated = shared::kernel_abi::INVOCATION_DESCRIPTOR_DELEGATED.to_le_bytes();
+        encoded[6..8].copy_from_slice(&delegated);
+        let reply = RawHandle::new(7, 1, HandleType::Reply)
+            .unwrap()
+            .raw()
+            .to_le_bytes();
+        encoded[24..32].copy_from_slice(&reply);
+        objects.set_descriptor(descriptor_object, &encoded[..total]);
+        let result = dispatch_formal_cap_invoke(
+            &mut auth,
+            &mut table,
+            &mut objects,
+            cap_invoke_request(permit_raw, OP_START_STAGE_PROCESS_SELF, descriptor_handle),
+            now,
+        );
+        assert_eq!(
+            result.words,
+            [KernelStatus::InvalidDescriptor as u64, 0, 0, 0]
+        );
+        assert_eq!(auth.handles(process).unwrap().pending(), 0);
+        assert_eq!(auth.authority_usage(authority), Ok(usage));
+        assert_eq!(table.snapshot_id(), snapshot);
+
+        let (encoded, total) = encode_invocation_descriptor(&[0, SELF_RIGHT.bits(), 80, 3, 4], &[]);
+        objects.set_descriptor(descriptor_object, &encoded[..total]);
+        let result = dispatch_formal_cap_invoke(
+            &mut auth,
+            &mut table,
+            &mut objects,
+            cap_invoke_request(permit_raw, OP_START_STAGE_PROCESS_SELF, descriptor_handle),
+            now,
+        );
+        assert_eq!(result.words, [KernelStatus::Success as u64, 1, 0, 0]);
+        assert_eq!(auth.handles(process).unwrap().pending(), 1);
+        assert_eq!(auth.authority_usage(authority), Ok((usage.0, usage.1 + 1)));
+    }
+
+    #[test]
+    fn committed_process_self_grant_drives_snapshot_control_buffer() {
+        struct SnapshotSource {
+            bytes: [u8; 4],
+            calls: usize,
+        }
+        impl crate::buffer::ControlBufferSnapshotSource for SnapshotSource {
+            fn copy_control_snapshot(
+                &mut self,
+                _fact: StartFact,
+                _local_va: u64,
+                output: &mut [u8],
+            ) -> Result<(), KernelStatus> {
+                self.calls += 1;
+                if output.len() != self.bytes.len() {
+                    return Err(KernelStatus::InvalidUserBuffer);
+                }
+                output.copy_from_slice(&self.bytes);
+                Ok(())
+            }
+        }
+
+        let mut auth = Auth::new(NoopPublication::new());
+        let mut source: HandleTable<4> = HandleTable::new();
+        let (_, process, permit) = prepared(&mut auth, &mut source);
+        let self_right =
+            Rights::from_bits(shared::kernel_abi::PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER);
+        assert_eq!(
+            auth.start_stage_process_self(
+                &mut source,
+                coordinator(),
+                permit,
+                0,
+                GrantBounds::new(self_right, Deadline::new(80, 3), 4, 0),
+                Deadline::new(50, 3),
+            ),
+            Ok(1)
+        );
+        commit(&mut auth, &mut source, permit, &mut FakeObjects::new()).unwrap();
+
+        // Move the process-local table into the existing pure snapshot composite, whose API takes
+        // the lifecycle authority and table as separate projections just like production.
+        let mut target_table = core::mem::replace(
+            auth.publication.handles_mut(process.slot as usize),
+            HandleTable::new(),
+        );
+        let self_handle = RawHandle::new(0, 1, HandleType::Process).unwrap();
+        let mut objects: crate::objects::ObjectAuthority<
+            2,
+            { shared::kernel_abi::PROCESS_CONTROL_BUFFER_MAX_BYTES as usize },
+        > = crate::objects::ObjectAuthority::new();
+        let mut snapshot_source = SnapshotSource {
+            bytes: [1, 2, 3, 4],
+            calls: 0,
+        };
+        let words = crate::buffer::snapshot_control_buffer(
+            &auth,
+            process,
+            &mut target_table,
+            &mut objects,
+            &mut snapshot_source,
+            CapInvokeRequest {
+                target: self_handle,
+                control: CapInvokeControl::new(
+                    shared::kernel_abi::PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER,
+                    InvokeMode::Blocking,
+                    2,
+                    0,
+                )
+                .unwrap(),
+                deadline: AbsoluteDeadline::new(70, 3),
+                inline_words: [0x4000, 4],
+                descriptor: RawHandle::INVALID,
+            },
+            Deadline::new(50, 3),
+        )
+        .unwrap();
+        assert_eq!(words[1..], [4, 0]);
+        assert_eq!(snapshot_source.calls, 1);
+        let buffer_handle = RawHandle::from_raw_unchecked(words[0]);
+        let buffer = target_table
+            .resolve(
+                buffer_handle,
+                HandleType::Buffer,
+                crate::capability::BUFFER_READ,
+            )
+            .unwrap()
+            .object;
+        let mut copied = [0; 4];
+        objects.read_buffer_exact(buffer, &mut copied).unwrap();
+        assert_eq!(copied, [1, 2, 3, 4]);
+        *auth.publication.handles_mut(process.slot as usize) = target_table;
+    }
+
+    #[test]
+    fn process_self_coordinator_exit_closes_staged_child_table_without_publishing_it() {
+        const SELF_RIGHT: Rights =
+            Rights::from_bits(shared::kernel_abi::PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER);
+        let mut auth = ClosureAuth::new(NoopPublication::new());
+        let mut source: HandleTable<12> = HandleTable::new();
+        let (_, coordinator_process, coordinator_permit, _, _) =
+            prepared_for_closure(&mut auth, &mut source);
+        let coordinator_fact = commit(
+            &mut auth,
+            &mut source,
+            coordinator_permit,
+            &mut FakeObjects::new(),
+        )
+        .unwrap();
+        let (authority, child, child_permit, child_observer, _) =
+            prepared_for_closure(&mut auth, &mut source);
+        let usage = auth.authority_usage(authority).unwrap();
+        assert_eq!(
+            auth.start_stage_process_self(
+                &mut source,
+                coordinator_process,
+                child_permit,
+                0,
+                GrantBounds::new(SELF_RIGHT, Deadline::new(80, 3), 4, 0),
+                Deadline::new(50, 3),
+            ),
+            Ok(1)
+        );
+        assert_eq!(auth.handles(child).unwrap().pending(), 1);
+        assert_eq!(auth.handles(child).unwrap().occupied(), 0);
+
+        let coordinator_slot = coordinator_process.slot as usize;
+        let replaced = core::mem::replace(auth.publication.handles_mut(coordinator_slot), source);
+        assert!(replaced.is_quiescent());
+        let mut waits: WaitCore<4, 0, 0> = WaitCore::new();
+        waits
+            .bind_thread(
+                ThreadKey::new(
+                    coordinator_fact.thread.slot,
+                    coordinator_fact.thread.generation,
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        let mut objects = FakeObjects::new();
+        auth.declare_exit_with_waits(
+            coordinator_process,
+            exit_id(),
+            TerminationCause::ExitDeclared,
+            TerminationActor::ProcessSelf,
+            0,
+            &mut objects,
+            &mut waits,
+        )
+        .unwrap();
+
+        assert_eq!(
+            auth.process_lifecycle(child),
+            Ok(ProcessLifecycle::StartFailed)
+        );
+        assert_eq!(auth.handles(child).unwrap().pending(), 0);
+        assert_eq!(auth.handles(child).unwrap().occupied(), 0);
+        assert_eq!(auth.authority_usage(authority), Ok((usage.0, 0)));
+        assert_eq!(objects.retains, 0);
+        assert_eq!(objects.releases, 0);
+        let coordinator_table = auth.publication.handles(coordinator_slot);
+        assert_eq!(
+            coordinator_table.resolve(child_observer, HandleType::Process, SELF_RIGHT,),
+            Err(KernelStatus::OperationDenied)
+        );
     }
 }

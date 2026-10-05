@@ -587,9 +587,9 @@ mod tests {
         assert_eq!(
             artifact.package_revision_digest,
             [
-                // ABI11 is part of the canonical package identity, including for this synthetic ELF.
-                255, 153, 162, 253, 149, 19, 161, 171, 24, 224, 105, 28, 239, 165, 208, 31, 118,
-                174, 138, 13, 107, 232, 55, 42, 164, 217, 9, 221, 168, 77, 79, 112,
+                // ABI12 is part of the canonical package identity, including for this synthetic ELF.
+                13, 101, 70, 72, 6, 122, 106, 71, 51, 211, 172, 83, 94, 211, 184, 97, 26, 141, 222,
+                88, 11, 60, 84, 177, 124, 44, 16, 88, 225, 133, 121, 77,
             ]
         );
         let view = shared::build_provenance::BuildProvenanceView::parse(

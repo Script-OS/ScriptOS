@@ -1,5 +1,5 @@
 Local, non-hermetic corpus build.
 os=macos
 arch=aarch64
-output="/Users/lordcasser/workspace/projects/ScriptOS/output/rust-build/native-closure-run"
-generator="/tmp/scriptos-f1-fixture-target/debug/examples/build-native-closure-corpus"
+output="/private/tmp/scriptos-f1-self-fixture-20261006/closure-final"
+generator="/tmp/scriptos-f1-self-fixture-target/debug/examples/build-native-closure-corpus"

@@ -251,6 +251,13 @@ enum Slot {
         capability: Capability,
         operation: ObjectRef,
     },
+    /// Ordinary target-self observation from the exact lifecycle draft. It has no caller
+    /// table source or transferable reservation. Only the same StartPermit may publish/abort it.
+    SelfStaged {
+        generation: u32,
+        capability: Capability,
+        operation: ObjectRef,
+    },
     /// generation 已用尽，当前 Process 生命周期内永不再签发。
     Retired,
 }
@@ -327,7 +334,10 @@ impl<const N: usize> HandleTable<N> {
             .filter(|slot| {
                 matches!(
                     slot,
-                    Slot::Escrowed { .. } | Slot::Reserved { .. } | Slot::BootStaged { .. }
+                    Slot::Escrowed { .. }
+                        | Slot::Reserved { .. }
+                        | Slot::BootStaged { .. }
+                        | Slot::SelfStaged { .. }
                 )
             })
             .count()
@@ -346,6 +356,7 @@ impl<const N: usize> HandleTable<N> {
                         ..
                     }
                     | Slot::BootStaged { .. }
+                    | Slot::SelfStaged { .. }
             )
         })
     }
@@ -485,6 +496,16 @@ impl<const N: usize> HandleTable<N> {
                     hash_capability(&mut hasher, capability);
                     hash_object_ref(&mut hasher, operation);
                 }
+                Slot::SelfStaged {
+                    generation,
+                    capability,
+                    operation,
+                } => {
+                    hasher.update(&[6]);
+                    hasher.update(&generation.to_le_bytes());
+                    hash_capability(&mut hasher, capability);
+                    hash_object_ref(&mut hasher, operation);
+                }
                 Slot::Retired => {
                     hasher.update(&[5]);
                 }
@@ -518,6 +539,7 @@ impl<const N: usize> HandleTable<N> {
                 Slot::Vacant { .. } | Slot::Retired => continue,
                 Slot::Escrowed { .. }
                 | Slot::BootStaged { .. }
+                | Slot::SelfStaged { .. }
                 | Slot::Reserved {
                     published: false, ..
                 } => return Err(KernelStatus::StalePermit),
@@ -684,7 +706,8 @@ impl<const N: usize> HandleTable<N> {
                 Slot::Occupied { capability, .. }
                 | Slot::Escrowed { capability, .. }
                 | Slot::Reserved { capability, .. }
-                | Slot::BootStaged { capability, .. } => capability,
+                | Slot::BootStaged { capability, .. }
+                | Slot::SelfStaged { capability, .. } => capability,
                 Slot::Vacant { .. } | Slot::Retired => continue,
             };
             if capability.object.kind != HandleType::StartPermit {
@@ -717,7 +740,8 @@ impl<const N: usize> HandleTable<N> {
                     published: false,
                     ..
                 }
-                | Slot::BootStaged { operation, .. } => *operation,
+                | Slot::BootStaged { operation, .. }
+                | Slot::SelfStaged { operation, .. } => *operation,
                 _ => continue,
             };
             if operation.kind != HandleType::StartPermit || !permits.contains(&Some(operation)) {
@@ -738,6 +762,7 @@ impl<const N: usize> HandleTable<N> {
                 | Slot::Escrowed { capability, .. }
                 | Slot::Reserved { capability, .. }
                 | Slot::BootStaged { capability, .. }
+                | Slot::SelfStaged { capability, .. }
                     if capability.object == permit =>
                 {
                     *capability
@@ -832,6 +857,7 @@ impl<const N: usize> HandleTable<N> {
                 Slot::Escrowed { .. }
                 | Slot::Reserved { .. }
                 | Slot::BootStaged { .. }
+                | Slot::SelfStaged { .. }
                 | Slot::Vacant { .. }
                 | Slot::Retired,
             ) => return Err(KernelStatus::OperationDenied),
@@ -1100,6 +1126,7 @@ impl<const N: usize> HandleTable<N> {
             // Reserved raw values 从未发布，不能通过猜测观察 Prepared target。
             Slot::Reserved { .. }
             | Slot::BootStaged { .. }
+            | Slot::SelfStaged { .. }
             | Slot::Vacant { next_generation: 1 } => Err(KernelStatus::InvalidHandle),
             Slot::Vacant { .. } | Slot::Retired => Err(KernelStatus::StaleHandle),
         }
@@ -1116,6 +1143,7 @@ impl<const N: usize> HandleTable<N> {
             | Slot::Escrowed { .. }
             | Slot::Reserved { .. }
             | Slot::BootStaged { .. }
+            | Slot::SelfStaged { .. }
             | Slot::Retired => return Err(KernelStatus::HandleTableFull),
         };
         let raw = RawHandle::new(slot as u32, generation, capability.object.kind)
@@ -1137,6 +1165,7 @@ impl<const N: usize> HandleTable<N> {
             | Slot::Escrowed { .. }
             | Slot::Reserved { .. }
             | Slot::BootStaged { .. }
+            | Slot::SelfStaged { .. }
             | Slot::Retired => return None,
         };
         self.slots[slot] = vacated_after(generation);
@@ -1160,6 +1189,7 @@ impl<const N: usize> HandleTable<N> {
             Slot::Occupied { .. } | Slot::Escrowed { .. } => return Err(KernelStatus::StaleHandle),
             Slot::Reserved { .. }
             | Slot::BootStaged { .. }
+            | Slot::SelfStaged { .. }
             | Slot::Vacant { next_generation: 1 } => return Err(KernelStatus::InvalidHandle),
             Slot::Vacant { .. } | Slot::Retired => return Err(KernelStatus::StaleHandle),
         }
@@ -1703,6 +1733,39 @@ fn prepare_handle_reservations<O: ObjectAccess, const S: usize, const T: usize>(
     Ok(requests.len())
 }
 
+/// Stage the target's lifecycle-owned observation without fabricating a caller source.
+/// The lifecycle owner supplies the exact Prepared target and current revocation stamp.
+pub(crate) fn stage_process_self_initial_handle<const T: usize>(
+    target: &mut HandleTable<T>,
+    operation: ObjectRef,
+    target_slot: u32,
+    process: ObjectRef,
+    grant: GrantCeiling,
+) -> Result<(), KernelStatus> {
+    validate_initial_operation(operation)?;
+    if process.kind != HandleType::Process || process.generation == 0 {
+        return Err(KernelStatus::WrongHandleType);
+    }
+    let slot = target_slot as usize;
+    let Some(Slot::Vacant { next_generation }) = target.slots.get(slot) else {
+        return Err(KernelStatus::InvalidDescriptor);
+    };
+    let generation = *next_generation;
+    RawHandle::new(target_slot, generation, HandleType::Process)
+        .ok_or(KernelStatus::ResourceExhausted)?;
+    target.slots[slot] = Slot::SelfStaged {
+        generation,
+        capability: Capability {
+            object: process,
+            grant,
+            retention: Retention::Owned,
+            mobility: Mobility::Movable,
+        },
+        operation,
+    };
+    Ok(())
+}
+
 /// StartCommit 前失败/取消使用：撤销全部 target reservation；Move source 恢复为
 /// 原 `Occupied(slot,generation,capability)`，Delegate reservation 持有的引用精确
 /// release。没有 Close/重签发，Move raw handle 与 generation 逐字恢复。
@@ -1728,7 +1791,7 @@ pub(crate) fn preflight_abort_initial_handles<const S: usize, const T: usize>(
     validate_initial_operation(operation)?;
     let mut source_slots = [usize::MAX; T];
     let mut target_slots = [usize::MAX; T];
-    let mut modes = [TransferMode::Move; T];
+    let mut modes = [None; T];
     collect_initial_handle_staging(
         source,
         target,
@@ -1750,7 +1813,7 @@ pub(crate) fn commit_abort_initial_handles<O: ObjectAccess, const S: usize, cons
 ) -> usize {
     let mut source_slots = [usize::MAX; T];
     let mut target_slots = [usize::MAX; T];
-    let mut modes = [TransferMode::Move; T];
+    let mut modes = [None; T];
     let count = collect_initial_handle_staging(
         source,
         target,
@@ -1766,7 +1829,7 @@ pub(crate) fn commit_abort_initial_handles<O: ObjectAccess, const S: usize, cons
     );
 
     for index in 0..count {
-        if modes[index] != TransferMode::Move {
+        if modes[index] != Some(TransferMode::Move) {
             continue;
         }
         let source_slot = source_slots[index];
@@ -1790,6 +1853,11 @@ pub(crate) fn commit_abort_initial_handles<O: ObjectAccess, const S: usize, cons
                 generation,
                 capability,
                 ..
+            }
+            | Slot::SelfStaged {
+                generation,
+                capability,
+                ..
             } => (generation, capability),
             _ => unreachable!("validated target reservation must remain reserved"),
         };
@@ -1798,7 +1866,7 @@ pub(crate) fn commit_abort_initial_handles<O: ObjectAccess, const S: usize, cons
         };
         if matches!(
             modes[index],
-            TransferMode::Delegate | TransferMode::DelegateExact
+            Some(TransferMode::Delegate | TransferMode::DelegateExact)
         ) {
             objects.release(capability.object);
         }
@@ -2073,7 +2141,7 @@ pub(crate) fn pin_boot_staged_start_permits<const T: usize>(
 pub struct StagedGrantView {
     pub target_slot: u32,
     pub target_generation: u32,
-    pub mode: TransferMode,
+    pub mode: Option<TransferMode>,
     pub capability: Capability,
 }
 
@@ -2100,13 +2168,18 @@ pub fn for_each_staged_grant<const T: usize>(
                 if *published {
                     return Err(KernelStatus::StalePermit);
                 }
-                (*generation, *capability, *found, *mode)
+                (*generation, *capability, *found, Some(*mode))
             }
             Slot::BootStaged {
                 generation,
                 capability,
                 operation: found,
-            } => (*generation, *capability, *found, TransferMode::Move),
+            } => (*generation, *capability, *found, Some(TransferMode::Move)),
+            Slot::SelfStaged {
+                generation,
+                capability,
+                operation: found,
+            } => (*generation, *capability, *found, None),
             _ => continue,
         };
         if found != operation {
@@ -2134,10 +2207,26 @@ pub fn preflight_initial_handles<O: ObjectAccess, const S: usize, const T: usize
     objects: &O,
     now: Deadline,
 ) -> Result<usize, KernelStatus> {
+    preflight_initial_handles_for_process(source, target, operation, objects, now, None)
+}
+
+/// Only lifecycle may supply the exact Prepared process/epoch for target-self validation.
+pub(crate) fn preflight_initial_handles_for_process<
+    O: ObjectAccess,
+    const S: usize,
+    const T: usize,
+>(
+    source: &HandleTable<S>,
+    target: &HandleTable<T>,
+    operation: ObjectRef,
+    objects: &O,
+    now: Deadline,
+    process_self: Option<(ObjectRef, RevocationStamp)>,
+) -> Result<usize, KernelStatus> {
     validate_initial_operation(operation)?;
     let mut source_slots = [usize::MAX; T];
     let mut target_slots = [usize::MAX; T];
-    let mut modes = [TransferMode::Move; T];
+    let mut modes = [None; T];
     let count = collect_initial_handle_staging(
         source,
         target,
@@ -2147,11 +2236,25 @@ pub fn preflight_initial_handles<O: ObjectAccess, const S: usize, const T: usize
         &mut modes,
     )?;
     for target_slot in &target_slots[..count] {
-        let capability = match target.slots[*target_slot] {
-            Slot::Reserved { capability, .. } => capability,
-            _ => unreachable!("validated target reservation must remain reserved"),
+        let (capability, current_revocation) = match target.slots[*target_slot] {
+            Slot::Reserved { capability, .. } => {
+                (capability, objects.current_revocation(capability.object)?)
+            }
+            Slot::SelfStaged { capability, .. } => {
+                let (process, revocation) = process_self.ok_or(KernelStatus::OperationDenied)?;
+                if capability.object != process
+                    || capability.grant.bounds.rights.bits()
+                        & !shared::kernel_abi::PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER
+                        != 0
+                    || capability.grant.bounds.operation_budget_ceiling == 0
+                    || capability.grant.bounds.delegation_depth != 0
+                {
+                    return Err(KernelStatus::OperationDenied);
+                }
+                (capability, revocation)
+            }
+            _ => unreachable!("validated target reservation must remain staged"),
         };
-        let current_revocation = objects.current_revocation(capability.object)?;
         capability
             .grant
             .permits(Rights::NONE, now, 0, current_revocation)
@@ -2176,7 +2279,7 @@ pub fn publish_initial_handles<const S: usize, const T: usize>(
 ) -> usize {
     let mut source_slots = [usize::MAX; T];
     let mut target_slots = [usize::MAX; T];
-    let mut modes = [TransferMode::Move; T];
+    let mut modes = [None; T];
     let count = collect_initial_handle_staging(
         source,
         target,
@@ -2198,6 +2301,11 @@ pub fn publish_initial_handles<const S: usize, const T: usize>(
                 generation,
                 capability,
                 ..
+            }
+            | Slot::SelfStaged {
+                generation,
+                capability,
+                ..
             } => (generation, capability),
             _ => unreachable!("validated target reservation must remain reserved"),
         };
@@ -2209,7 +2317,7 @@ pub fn publish_initial_handles<const S: usize, const T: usize>(
         };
     }
     for index in 0..count {
-        if modes[index] != TransferMode::Move {
+        if modes[index] != Some(TransferMode::Move) {
             continue;
         }
         let source_slot = source_slots[index];
@@ -2228,10 +2336,21 @@ fn collect_initial_handle_staging<const S: usize, const T: usize>(
     operation: ObjectRef,
     source_slots: &mut [usize; T],
     target_slots: &mut [usize; T],
-    modes: &mut [TransferMode; T],
+    modes: &mut [Option<TransferMode>; T],
 ) -> Result<usize, KernelStatus> {
     let mut count = 0;
     for (target_slot, state) in target.slots.iter().enumerate() {
+        if let Slot::SelfStaged {
+            operation: found, ..
+        } = state
+        {
+            if *found != operation {
+                return Err(KernelStatus::StalePermit);
+            }
+            target_slots[count] = target_slot;
+            count += 1;
+            continue;
+        }
         let Slot::Reserved {
             capability,
             operation: found,
@@ -2273,7 +2392,7 @@ fn collect_initial_handle_staging<const S: usize, const T: usize>(
         }
         source_slots[count] = *source_slot as usize;
         target_slots[count] = target_slot;
-        modes[count] = *mode;
+        modes[count] = Some(*mode);
         count += 1;
     }
 
@@ -2286,7 +2405,7 @@ fn collect_initial_handle_staging<const S: usize, const T: usize>(
         .count();
     let move_count = modes[..count]
         .iter()
-        .filter(|mode| **mode == TransferMode::Move)
+        .filter(|mode| **mode == Some(TransferMode::Move))
         .count();
     if count == 0 || source_count != move_count {
         return Err(KernelStatus::StalePermit);
@@ -3072,6 +3191,7 @@ pub(crate) fn preflight_release_request_attachments<const T: usize>(
             | Slot::Escrowed { .. }
             | Slot::Reserved { .. }
             | Slot::BootStaged { .. }
+            | Slot::SelfStaged { .. }
             | Slot::Retired => {}
         }
     }

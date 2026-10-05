@@ -1,8 +1,8 @@
-//! ScriptOS Native kernel ABI revision 11 的线级契约。
+//! ScriptOS Native kernel ABI revision 12 的线级契约。
 //!
 //! 本模块只描述“位如何解释”，不放进程、调度、授权或 provider 策略。所有
 //! 来自非可信调用方的整数都必须先经过本模块定义的解码和保留位校验，不能
-//! 直接转成 Rust `enum`。完整寄存器语义见 `docs/interfaces/kernel-abi/native-abi-v11.1.md`。
+//! 直接转成 Rust `enum`。完整寄存器语义见 `docs/interfaces/kernel-abi/native-abi-v12.0.md`。
 
 use core::mem::{align_of, size_of};
 
@@ -11,7 +11,7 @@ use crate::byte_stream::{BYTE_SINK_OPERATION_WRITE, BYTE_SOURCE_OPERATION_READ};
 /// ScriptOS Native kernel ABI 的精确修订号。
 ///
 /// `StartCommit` 必须要求调用方和系统支持完全相同的值；不存在向后兼容范围。
-pub const KERNEL_ABI_REVISION: u32 = 11;
+pub const KERNEL_ABI_REVISION: u32 = 12;
 
 /// Native ELF manifest 中声明的 trap ABI class。
 #[repr(u16)]
@@ -305,11 +305,13 @@ pub const META_OPERATION_RESTRICT: OperationId = OperationId(0xffff_ff01);
 pub const META_OPERATION_DUPLICATE: OperationId = OperationId(0xffff_ff02);
 
 /// LaunchAuthority / StartPermit are kernel-intrinsic interfaces. Their operation numbers are
-/// part of Native ABI revision 11 and therefore live in the shared wire schema rather than in a
+/// part of Native ABI revision 12 and therefore live in the shared wire schema rather than in a
 /// kernel implementation module.
 pub const LAUNCH_AUTHORITY_OPERATION_START_PREPARE: OperationId = OperationId(1);
 pub const START_PERMIT_OPERATION_STAGE_HANDLES: OperationId = OperationId(1);
 pub const START_PERMIT_OPERATION_COMMIT: OperationId = OperationId(2);
+/// Stage the calling process's exact ProcessSelf grant through an immutable Buffer descriptor.
+pub const START_PERMIT_OPERATION_STAGE_PROCESS_SELF: OperationId = OperationId(3);
 
 /// `BootMemoryHandoff` v1 唯一的只读 bootstrap transport operation。成功结果是 kernel
 /// 在 exact MM AddressSpace 中安装的 sealed `RO+NX` temporary window 的 GVA、exact bytes
@@ -1477,9 +1479,9 @@ impl AbsoluteDeadline {
 
 /// 每次调用允许直接放在 `a4..a5` 的小参数数量。
 pub const MAX_INLINE_WORDS: u8 = 2;
-/// revision 11 的每次调用 attachment 上限。
+/// revision 12 的每次调用 attachment 上限。
 pub const MAX_HANDLE_ATTACHMENTS: u8 = 8;
-/// revision 11 invocation descriptor 中的额外 `u64` 参数上限。
+/// revision 12 invocation descriptor 中的额外 `u64` 参数上限。
 pub const MAX_DESCRIPTOR_WORDS: u16 = 16;
 /// canonical header + 16 words + 8 attachments 的最大精确窗口。
 pub const MAX_INVOCATION_DESCRIPTOR_BYTES: u32 = 32 + 16 * 8 + 8 * 40;
@@ -1520,7 +1522,7 @@ pub const INVOCATION_RESULT_ENVELOPE_HEADER_BYTES: usize = 48;
 /// Header plus the maximum delivered caller-local handle array.
 pub const INVOCATION_RESULT_ENVELOPE_MAX_BYTES: usize =
     INVOCATION_RESULT_ENVELOPE_HEADER_BYTES + MAX_HANDLE_ATTACHMENTS as usize * 8;
-/// revision 11 的单次 wait-many 目标上限。
+/// revision 12 的单次 wait-many 目标上限。
 pub const MAX_WAIT_SPECS: u8 = 16;
 
 /// `StartPermit` 的内在 wait facet：exact StartAfter 依赖已全部 Ready，
@@ -1534,7 +1536,7 @@ pub const START_PERMIT_READY_MASK: u32 =
 /// `cap_invoke.a1` 的位级控制字。
 ///
 /// 低到高依次为 operation:32、mode:8、inline_count:8、attachment_count:8、
-/// flags:8。revision 11 的 flags 必须为 0。
+/// flags:8。revision 12 的 flags 必须为 0。
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CapInvokeControl(u64);
@@ -1622,7 +1624,7 @@ impl WaitOperation {
 
 /// `wait_control.a0` 的位级控制字。
 ///
-/// operation:8、spec_count:8、flags:16、reserved:32；revision 11 中 flags 与
+/// operation:8、spec_count:8、flags:16、reserved:32；revision 12 中 flags 与
 /// reserved 都必须为 0。
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1858,7 +1860,7 @@ pub struct GrantRestriction {
     pub operation_budget_ceiling: u64,
     pub deadline_epoch: u32,
     pub delegation_depth: u8,
-    /// revision 11 必须全部为 0。
+    /// revision 12 必须全部为 0。
     pub reserved: [u8; 3],
 }
 
@@ -1940,7 +1942,7 @@ impl GrantRestriction {
 pub struct InvocationDescriptorHeader {
     pub abi_revision: u32,
     pub header_bytes: u16,
-    /// revision 11 只允许 [`INVOCATION_DESCRIPTOR_DELEGATED`]。
+    /// revision 12 只允许 [`INVOCATION_DESCRIPTOR_DELEGATED`]。
     pub flags: u16,
     pub word_count: u16,
     pub attachment_count: u16,
@@ -2696,7 +2698,7 @@ impl InvocationResultEnvelope {
 pub struct WaitSpec {
     pub target: RawHandle,
     pub interests: u32,
-    /// revision 11 必须为 0。
+    /// revision 12 必须为 0。
     pub flags: u32,
     pub expected: u64,
     pub user_key: u64,
@@ -3166,6 +3168,15 @@ fn decode_cap_invoke(words: [u64; 7]) -> Result<DecodedKernelRequest, KernelStat
             if control.mode() != InvokeMode::Blocking
                 || control.inline_count() != 0
                 || control.attachment_count() == 0
+                || !has_finite_deadline
+                || descriptor == RawHandle::INVALID =>
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        (HandleType::StartPermit, START_PERMIT_OPERATION_STAGE_PROCESS_SELF)
+            if control.mode() != InvokeMode::Blocking
+                || control.inline_count() != 0
+                || control.attachment_count() != 0
                 || !has_finite_deadline
                 || descriptor == RawHandle::INVALID =>
         {
@@ -4293,6 +4304,105 @@ mod tests {
                 Err(KernelStatus::InvalidDescriptor)
             );
         }
+    }
+
+    #[test]
+    fn process_self_stage_has_one_canonical_start_permit_transport_shape() {
+        let permit = RawHandle::new(2, 3, HandleType::StartPermit).unwrap();
+        let descriptor = RawHandle::new(3, 4, HandleType::Buffer).unwrap();
+        let control = CapInvokeControl::new(
+            START_PERMIT_OPERATION_STAGE_PROCESS_SELF,
+            InvokeMode::Blocking,
+            0,
+            0,
+        )
+        .unwrap();
+        let canonical = [permit.raw(), control.raw(), 100, 5, 0, 0, descriptor.raw()];
+        assert!(matches!(
+            decode_request(
+                KernelCall::CapInvoke as u64,
+                TrapRequestWords { words: canonical }
+            ),
+            Ok(DecodedKernelRequest::CapInvoke(_))
+        ));
+
+        for words in [
+            [permit.raw(), control.raw(), 100, 0, 0, 0, descriptor.raw()],
+            [
+                permit.raw(),
+                control.raw(),
+                100,
+                5,
+                0,
+                0,
+                RawHandle::INVALID.raw(),
+            ],
+            [permit.raw(), control.raw(), 100, 5, 1, 0, descriptor.raw()],
+            [permit.raw(), control.raw(), 100, 5, 0, 1, descriptor.raw()],
+            [
+                permit.raw(),
+                CapInvokeControl::new(
+                    START_PERMIT_OPERATION_STAGE_PROCESS_SELF,
+                    InvokeMode::Send,
+                    0,
+                    0,
+                )
+                .unwrap()
+                .raw(),
+                100,
+                5,
+                0,
+                0,
+                descriptor.raw(),
+            ],
+            [
+                permit.raw(),
+                CapInvokeControl::new(
+                    START_PERMIT_OPERATION_STAGE_PROCESS_SELF,
+                    InvokeMode::Blocking,
+                    1,
+                    0,
+                )
+                .unwrap()
+                .raw(),
+                100,
+                5,
+                0,
+                0,
+                descriptor.raw(),
+            ],
+            [
+                permit.raw(),
+                CapInvokeControl::new(
+                    START_PERMIT_OPERATION_STAGE_PROCESS_SELF,
+                    InvokeMode::Blocking,
+                    0,
+                    1,
+                )
+                .unwrap()
+                .raw(),
+                100,
+                5,
+                0,
+                0,
+                descriptor.raw(),
+            ],
+        ] {
+            assert_eq!(
+                decode_request(KernelCall::CapInvoke as u64, TrapRequestWords { words }),
+                Err(KernelStatus::InvalidDescriptor)
+            );
+        }
+        let non_buffer = RawHandle::new(5, 2, HandleType::File).unwrap();
+        assert_eq!(
+            decode_request(
+                KernelCall::CapInvoke as u64,
+                TrapRequestWords {
+                    words: [permit.raw(), control.raw(), 100, 5, 0, 0, non_buffer.raw()]
+                },
+            ),
+            Err(KernelStatus::WrongHandleType)
+        );
     }
 
     #[test]

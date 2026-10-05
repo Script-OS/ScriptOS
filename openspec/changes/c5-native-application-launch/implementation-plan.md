@@ -109,3 +109,7 @@ F5 的 placement 成本门见[tasks 3.1](tasks.md)：修复前 host `NativeLoadP
 ## Exit and evidence
 
 每片输出实际修改文件、唯一wire/codec版本、原operation与commit边界、测试命令/输入/exit及证据位置；未运行项目显式标记。先关闭对应consumer所需机制，再扩大场景。外部harness只观察/注入规定测试能力，不改变production安全状态机。各slice完成投影到umbrella plan；本计划无运行完成勾选。
+
+## Ordinary ProcessSelf bounded common slice
+
+原 [initial-capability-source-design](../poc-to-target-cutover/initial-capability-source-design.md) 的普通 self producer 缺口先沿 lifecycle/capability owner 关闭。StartPrepare 的 ProcessHandle 只观察，原 Caller Move/Delegate 不能扩权；因此分配明确的 StartPermit target-self operation，而非伪造 source slot 或 BootRoot draft。Native 预留位置义务要求 hard cut 到 ABI 12，实际 fixtures、provenance 和 checked formal profile 需同源重建。实现只新增不可见 self staging 状态，生命周期和 authority 仍归原 owner；同一普通 Commit/Abort/D90 消费其计账。EntryContract slot/policy 来源、原 assembler runtime、immutable Assembly/source admission 及 MM Prepared 仍按 F1/BP1 原项交付，本片只核 common kernel/wire。
