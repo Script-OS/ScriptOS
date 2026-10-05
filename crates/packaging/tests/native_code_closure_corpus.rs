@@ -18,7 +18,7 @@ use packaging::native_deployment_bindings::{
 };
 use packaging::native_elf::NativeElfDeclarations;
 use packaging::native_load::NativeLoadRecipe;
-use packaging::native_load_plan::NativeLoadPlan;
+use packaging::native_load_plan::{NativeLoadPlacement, NativeLoadPlan};
 use packaging::state_bindings::{self, StateBindings};
 use shared::build_provenance::{provenance_signing_key_id, TrustedProvenanceKey};
 use shared::entry_contract::Purpose;
@@ -358,7 +358,9 @@ fn verify_relocations(inputs: &[PackageInput<'_>], closure: &NativeCodeClosure) 
     assert!(checked_imports >= 2);
 }
 
-fn assert_plan_member_materializes(plan: &NativeLoadPlan<'_>, index: usize, bases: &[u64]) {
+fn assert_plan_member_materializes(placement: &NativeLoadPlacement<'_, '_>, index: usize) {
+    let plan = placement.plan();
+    let bases = placement.bases();
     let member = &plan.members()[index];
     assert_eq!(
         member.relocations().len(),
@@ -366,7 +368,7 @@ fn assert_plan_member_materializes(plan: &NativeLoadPlan<'_>, index: usize, base
     );
     let size = member.recipe().image_bytes() as usize;
     let mut image = vec![0xa5; size + 16];
-    assert_eq!(plan.materialize(index as u16, bases, &mut image), Ok(size));
+    assert_eq!(placement.materialize(index as u16, &mut image), Ok(size));
     assert_eq!(&image[size..], &[0xa5; 16]);
     for bound in member.relocations() {
         let value = bases[usize::from(bound.target_member)]
@@ -548,8 +550,9 @@ fn checked_load_plan_binds_real_members_and_relocations() {
                 let bases: Vec<_> = (0..plan.members().len())
                     .map(|i| 0x100_0000 + i as u64 * 0x100_0000)
                     .collect();
+                let placement = plan.place(&bases).unwrap();
                 for index in 0..plan.members().len() {
-                    assert_plan_member_materializes(plan, index, &bases);
+                    assert_plan_member_materializes(&placement, index);
                 }
                 assert_eq!(plan.members().len(), closure.members().len());
                 for (index, member) in plan.members().iter().enumerate() {
@@ -649,58 +652,81 @@ fn checked_load_plan_rejects_overlap_of_distinct_identical_members_without_outpu
     ];
     let bindings = [binding(0, 1, 1, 0), binding(0, 2, 2, 0)];
     with_checked_plan(&inputs, &bindings, 0, |plan, _deployment| {
-        let image_bytes = plan.members()[1].recipe().image_bytes();
-        let assert_failure = |member, bases: &[u64], output_len, expected| {
-            let mut output = vec![0xa5; output_len];
+        let assert_place_failure = |bases: &[u64], member, expected| {
+            let output_bytes = plan.members()[member as usize].recipe().image_bytes() as usize;
+            let mut output = vec![0xa5; output_bytes + 16];
             let before = output.clone();
-            assert_eq!(plan.materialize(member, bases, &mut output), Err(expected));
+            assert_eq!(
+                plan.place(bases)
+                    .and_then(|placement| placement.materialize(member, &mut output)),
+                Err(expected)
+            );
             assert_eq!(output, before);
         };
-        assert_failure(
-            0,
+        let assert_failure =
+            |placement: &NativeLoadPlacement<'_, '_>, member, output_len, expected| {
+                let mut output = vec![0xa5; output_len];
+                let before = output.clone();
+                assert_eq!(placement.materialize(member, &mut output), Err(expected));
+                assert_eq!(output, before);
+            };
+        // Placement validates every member, including a later member that has
+        // not been requested for materialization.
+        assert_place_failure(
             &[0x100_0000, 0x200_0000, 0x200_0000],
-            plan.members()[0].recipe().image_bytes() as usize + 16,
+            0,
             packaging::native_load_plan::Error::Recipe(packaging::native_load::Error::Overlap),
         );
-        assert_failure(
-            0,
+        assert_place_failure(
             &[0x100_0001, 0x200_0000, 0x300_0000],
-            plan.members()[0].recipe().image_bytes() as usize + 16,
+            0,
             packaging::native_load_plan::Error::Recipe(packaging::native_load::Error::Address),
         );
-        assert_failure(
-            0,
+        assert_place_failure(
             &[u64::MAX, 0x200_0000, 0x300_0000],
-            plan.members()[0].recipe().image_bytes() as usize + 16,
+            0,
             packaging::native_load_plan::Error::Recipe(packaging::native_load::Error::Address),
         );
-        assert_failure(
+        assert_place_failure(
+            &[0x100_0000, 0x200_0000, 0x300_0001],
             0,
+            packaging::native_load_plan::Error::Recipe(packaging::native_load::Error::Address),
+        );
+        assert_place_failure(
+            &[0x100_0000, 0x200_0000, u64::MAX],
+            0,
+            packaging::native_load_plan::Error::Recipe(packaging::native_load::Error::Address),
+        );
+        assert_place_failure(
             &[0x100_0000, 0x200_0000],
-            plan.members()[0].recipe().image_bytes() as usize + 16,
+            0,
             packaging::native_load_plan::Error::Reference,
         );
-        assert_failure(
-            0,
+        assert_place_failure(
             &[0x100_0000, 0x200_0000, 0x300_0000, 0x400_0000],
-            plan.members()[0].recipe().image_bytes() as usize + 16,
-            packaging::native_load_plan::Error::Reference,
-        );
-        assert_failure(
-            99,
-            &[0x100_0000, 0x200_0000, 0x300_0000],
-            plan.members()[0].recipe().image_bytes() as usize + 16,
-            packaging::native_load_plan::Error::Reference,
-        );
-        assert_failure(
             0,
-            &[0x100_0000, 0x200_0000, 0x300_0000],
+            packaging::native_load_plan::Error::Reference,
+        );
+
+        let bases = [0x100_0000, 0x200_0000, 0x300_0000];
+        let placement = plan.place(&bases).unwrap();
+        assert_failure(
+            &placement,
+            0,
             plan.members()[0].recipe().image_bytes() as usize - 1,
             packaging::native_load_plan::Error::Recipe(
                 packaging::native_load::Error::OutputTooSmall,
             ),
         );
-        assert!(image_bytes > 0);
+        assert_failure(
+            &placement,
+            99,
+            plan.members()[0].recipe().image_bytes() as usize + 16,
+            packaging::native_load_plan::Error::Reference,
+        );
+        for index in 0..plan.members().len() {
+            assert_plan_member_materializes(&placement, index);
+        }
     });
 
     let inputs = [
@@ -718,13 +744,97 @@ fn checked_load_plan_rejects_overlap_of_distinct_identical_members_without_outpu
         let mut output = vec![0xa5; plan.members()[1].recipe().image_bytes() as usize + 16];
         let before = output.clone();
         assert_eq!(
-            plan.materialize(1, &bases, &mut output),
+            plan.place(&bases)
+                .and_then(|placement| placement.materialize(1, &mut output)),
             Err(packaging::native_load_plan::Error::Recipe(
                 packaging::native_load::Error::Address
             ))
         );
         assert_eq!(output, before);
     });
+}
+
+#[test]
+#[ignore = "explicit host geometry observation; no timing threshold or guest budget claim"]
+fn checked_placement_materializes_scaled_real_closures() {
+    use std::hint::black_box;
+    use std::time::Instant;
+
+    for count in [4usize, 8, 16, 32, 64] {
+        let inputs: Vec<_> = (0..count)
+            .map(|node| {
+                cycle_package(
+                    if node == 0 {
+                        0
+                    } else if node % 2 == 1 {
+                        1
+                    } else {
+                        2
+                    },
+                    false,
+                )
+            })
+            .collect();
+        let choices: Vec<_> = (0..count)
+            .map(|node| {
+                let provider = if node + 1 < count { node + 1 } else { node - 1 };
+                binding(node as u16, 1, provider as u16, 0)
+            })
+            .collect();
+        with_checked_plan(&inputs, &choices, 0, |plan, _| {
+            assert_eq!(plan.members().len(), count);
+            let bases: Vec<_> = (0..count)
+                .map(|index| 0x100_0000 + index as u64 * 0x100_0000)
+                .collect();
+            let placement = plan.place(&bases).unwrap();
+            let mut outputs: Vec<_> = plan
+                .members()
+                .iter()
+                .map(|member| vec![0xa5; member.recipe().image_bytes() as usize + 16])
+                .collect();
+            for (index, output) in outputs.iter_mut().enumerate() {
+                assert_plan_member_materializes(&placement, index);
+                let providers: Vec<_> = plan.members()[index]
+                    .providers()
+                    .iter()
+                    .map(|&provider| {
+                        (
+                            plan.members()[provider as usize].recipe(),
+                            bases[provider as usize],
+                        )
+                    })
+                    .collect();
+                let mut expected = output.clone();
+                let size = plan.members()[index]
+                    .recipe()
+                    .materialize(bases[index], &providers, &mut expected)
+                    .unwrap();
+                assert_eq!(placement.materialize(index as u16, output), Ok(size));
+                assert_eq!(output, &expected);
+            }
+            let rounds = 100usize;
+            let mut samples_ns = Vec::new();
+            for _ in 0..3 {
+                let start = Instant::now();
+                for _ in 0..rounds {
+                    // Include one complete placement check in every batch.
+                    let placement = plan.place(black_box(&bases)).unwrap();
+                    for (index, output) in outputs.iter_mut().enumerate() {
+                        assert!(
+                            black_box(placement.materialize(index as u16, black_box(output)))
+                                .is_ok()
+                        );
+                    }
+                }
+                samples_ns.push(start.elapsed().as_nanos());
+            }
+            println!(
+                "PLACEMENT members={count} rounds={rounds} trials=3 samples_ns={samples_ns:?} whole_closure_overlap_pairs={} image_bytes={}",
+                count * (count - 1) / 2,
+                plan.members().iter().map(|member| member.recipe().image_bytes()).sum::<u64>()
+            );
+        });
+    }
 }
 
 #[test]
@@ -825,8 +935,9 @@ fn real_runtime_cycle_is_finite_and_all_members_relocate_after_node_relabelling(
             with_checked_plan(&inputs, &choices, renamed(0), |plan, _| {
                 assert_eq!(plan.members().len(), 3);
                 let bases = [0x100_0000, 0x200_0000, 0x300_0000];
+                let placement = plan.place(&bases).unwrap();
                 for index in 0..plan.members().len() {
-                    assert_plan_member_materializes(plan, index, &bases);
+                    assert_plan_member_materializes(&placement, index);
                 }
                 let projection = plan.projection();
                 let digest = plan.content_digest();

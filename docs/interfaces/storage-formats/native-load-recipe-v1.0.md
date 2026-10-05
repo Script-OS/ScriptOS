@@ -10,6 +10,14 @@ NEEDED表由实际note slot/checked边派生，复用本层的相对重定位解
 详见[LoadPlan内容设计](../../../openspec/changes/poc-to-target-cutover/assembly-identity-design.md#nativeloadplan静态内容与实际地址临时128)。
 recipe原有显式provider接口仍是无权威的底层几何接口；source-bound消费方使用plan。
 
+source-bound host plan 先调用 `NativeLoadPlan::place(&bases)`，在任何成员输出前核对
+完整闭包的数量、alignment、加法和两两不重叠，返回借用同一 plan 与不可变 bases 的
+`NativeLoadPlacement`。批次内调用该视图的 `materialize(member, output)`，不能换入
+另一份 plan 或 bases，也不重复扫描完整闭包；改变布局须在旧借用结束后重新 place。
+recipe 的 direct provider、relocation 和 buffer 检查仍在每个成员写入前执行，任意成员
+返回 Err 时其 buffer 不变，其余成员仍可沿同一不可变布局物化。这个 host 数据视图不
+分配 guest 地址、不 seal，也不代表 ordinary MM Prepared 事务已经接线。
+
 本阶段复用[native-symbol-requirements-v1.0](native-symbol-requirements-v1.0.md)的header、
 dynamic和版本符号解析，不从section headers补救。ScriptOS notes/manifest仍由
 NativeElfDeclarations单独核对；本recipe本身不证明这些声明存在或相符。

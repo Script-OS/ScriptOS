@@ -86,7 +86,9 @@ BP1 的默认图目前只有 PackageRevision/Entry ordinal，同一包入口在�
 | 必须验收 | T2 SDK clean build与relocation corpus；T3真实依赖执行结果、ASLR/heap/stack/all-hart；T4fault/取消/D90资源集合回到合法余量；不得用host ELF解析替代guest执行。 |
 | 交接给 | G3真实pipeline、多版本/资源M1验收、J |
 
-F5 的 placement 成本门见[tasks 3.1](tasks.md)：当前 host `NativeLoadPlan::materialize` 每物化一个 member 都重验全部 bases 并对比每对区间，按现有逐 member 用法，一次 N-member 闭包有 `N²(N-1)/2` 次 overlap 比较。[固定输入审计](../poc-to-target-cutover/reviews/20261005-native-closure-geometry-review.md)已用实际 checked 4–64 member fixture 验证调用路径和结果；这是原 F5 的架构债务，不混入 B1 producer。实际 loader 应沿同一次不可变 closure/MM Prepared 布局确定整组核对边界，在首个输出前完成整组 alignment/overflow/overlap 核对，并保留每成员失败不触及该输出的边界；不能仅删掉每次检查，也不新增第二份 placement 权威。当前 host 时间观测不替代实际 member 上限、编译配置、guest budget 和失败/回收验收。
+F5 的 placement 成本门见[tasks 3.1](tasks.md)：修复前 host `NativeLoadPlan::materialize` 每物化一个 member 都重验全部 bases 并对比每对区间，按原逐 member 用法，一次 N-member 闭包有 `N²(N-1)/2` 次 overlap 比较。[固定输入审计](../poc-to-target-cutover/reviews/20261005-native-closure-geometry-review.md)已用实际 checked 4–64 member fixture 验证调用路径和结果；这是原 F5 的架构债务，不混入 B1 producer。实际 loader 应沿同一次不可变 closure/MM Prepared 布局确定整组核对边界，在首个输出前完成整组 alignment/overflow/overlap 核对，并保留每成员失败不触及该输出的边界；不能仅删掉每次检查，也不新增第二份 placement 权威。当前 host 时间观测不替代实际 member 上限、编译配置、guest budget 和失败/回收验收。
+
+上述修复前 API 已由[host placement 局部交付](evidence/20261005-f5-native-placement.md)硬切替换：`NativeLoadPlan::place` 先核整组，返回私有字段、不可变借用的 `NativeLoadPlacement`；成员物化不能替换 plan/bases，仍沿原 recipe 完成 direct provider/relocation/buffer 检查。每批完整闭包扫描为 `N(N-1)/2` 对，64 成员从 129024 降到 2016；不包含 recipe 的局部比较。完整包装层与实际 fixtures 的 debug/release 正反语料通过，没有 global cache、新运行权威或 quota 调整。此 host view 不代表 MM Prepared、实际 Native 进程或 guest deadline 已交付，原 3.1/F5 保持开放。
 
 ## Exit and evidence
 

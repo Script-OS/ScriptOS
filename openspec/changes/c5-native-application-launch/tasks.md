@@ -14,4 +14,6 @@
 
 ## 3. F5 implementation prerequisites
 
-- [ ] 3.1 在原普通 launch/MM Prepared 事务中确定整组 Native placement 的核对归属与次数，消除逐 member 物化重复扫描同一完整闭包的成本；固定同一 checked closure 与不可变 bases，保留首个输出前的整组 alignment/overflow/overlap 核对，以及每成员失败不触及该输出的边界。按实际工件规模、资源上限和真实 consumer 测量验收，不通过缩小既有 quota、删除核对或另造全局 cache/owner 规避。当前 host API 的立方比较次数与 4–64 member 观测见[独立审计](../poc-to-target-cutover/reviews/20261005-native-closure-geometry-review.md)；尚未发生 guest deadline 验收，也未决定最终 API。
+- [ ] 3.1 在原普通 launch/MM Prepared 事务中确定整组 Native placement 的核对归属与次数，消除逐 member 物化重复扫描同一完整闭包的成本；固定同一 checked closure 与不可变 bases，保留首个输出前的整组 alignment/overflow/overlap 核对，以及每成员失败不触及该输出的边界。按实际工件规模、资源上限和真实 consumer 测量验收，不通过缩小既有 quota、删除核对或另造全局 cache/owner 规避。修复前 host API 的立方比较次数与 4–64 member 观测见[独立审计](../poc-to-target-cutover/reviews/20261005-native-closure-geometry-review.md)；尚未发生 guest deadline 验收，实际 MM Prepared consumer 未接线。
+
+host 部分已按[局部修复证据](evidence/20261005-f5-native-placement.md)硬切为一次 `place(&bases)` 核完整闭包，返回借用同一 checked plan 与不可变 bases 的视图，再逐 member 物化；完整 packaging 套件、失败输出边界、不可变借用 doctest 与 4–64 实际 checked fixture 的 debug/release 观测通过。原普通 MM Prepared、真实运行预算/上限与 guest consumer 未接线，3.1 保持开放；原审计的每成员 API 描述是修复前固定输入，不代表当前 API。

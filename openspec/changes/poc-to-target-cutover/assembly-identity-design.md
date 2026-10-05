@@ -731,8 +731,9 @@ ordinal的实际provider。复用原recipe的符号、version、type/size和defi
 不引入第二个resolver。三种已支持的64位绝对重定位不增加成员间距离约束。
 
 placement只承诺每成员image范围及全部LOAD alignment；成员内部保持p_vaddr关系。
-MM仍为每个成员选择进程内base。host materialize先检查整个成员表的base数量、各自
-alignment、加法及两两不重叠，再沿原recipe物化指定成员。两个不同member即使raw
+MM仍为每个成员选择进程内base。host plan 先以 `place(&bases)` 检查整个成员表的base数量、各自
+alignment、加法及两两不重叠，返回借用同一 checked plan 和不可变 bases 的局部视图，
+再在批次内沿原recipe物化指定成员；成员调用不再重验整个闭包。两个不同member即使raw
 相同也不得重叠；同一member被多个边引用只使用一个base。host输出是未sealed模板，
 没有MM mapping、entropy或StartCommit证明。
 

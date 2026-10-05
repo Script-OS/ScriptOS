@@ -249,18 +249,15 @@ impl<'a> NativeLoadPlan<'a> {
         Ok(())
     }
 
-    /// Materialize one host template with all member bases supplied by placement.
-    /// Validate the WHOLE closure first: even distinct byte-identical members
-    /// must not overlap. No output is touched on failure; this performs no MM
-    /// installation, randomization, seal or process-wide publication.
-    pub fn materialize(
-        &self,
-        member: u16,
-        bases: &[u64],
-        output: &mut [u8],
-    ) -> Result<usize, Error> {
-        let index = usize::from(member);
-        let member = self.members.get(index).ok_or(Error::Reference)?;
+    /// Check the whole closure before any member output can be written.
+    /// Even distinct byte-identical members must not overlap. The returned
+    /// view borrows this exact checked plan and the complete immutable bases;
+    /// materializing members cannot substitute a different plan or placement.
+    /// This performs no MM installation, randomization, seal or publication.
+    pub fn place<'placement>(
+        &'placement self,
+        bases: &'placement [u64],
+    ) -> Result<NativeLoadPlacement<'placement, 'a>, Error> {
         if bases.len() != self.members.len() {
             return Err(Error::Reference);
         }
@@ -283,19 +280,56 @@ impl<'a> NativeLoadPlan<'a> {
                 }
             }
         }
+        Ok(NativeLoadPlacement { plan: self, bases })
+    }
+}
+
+/// One validated host placement, borrowing its source and bases for the whole
+/// materialization batch. This is a data view, not a cache or runtime authority.
+/// Bases cannot change while this view is still used:
+///
+/// ```compile_fail
+/// use packaging::native_load_plan::NativeLoadPlan;
+/// fn replace_base(plan: &NativeLoadPlan<'_>, mut bases: Vec<u64>) {
+///     let placement = plan.place(&bases).unwrap();
+///     bases[0] = 0;
+///     placement.materialize(0, &mut []).unwrap();
+/// }
+/// ```
+pub struct NativeLoadPlacement<'placement, 'source> {
+    plan: &'placement NativeLoadPlan<'source>,
+    bases: &'placement [u64],
+}
+
+impl<'placement, 'source> NativeLoadPlacement<'placement, 'source> {
+    pub fn plan(&self) -> &'placement NativeLoadPlan<'source> {
+        self.plan
+    }
+
+    pub fn bases(&self) -> &'placement [u64] {
+        self.bases
+    }
+
+    /// Materialize one member under the already checked closure geometry.
+    /// Recipe/provider/relocation checks remain local to this output and finish
+    /// before writing it. Any failure leaves this output untouched and does not
+    /// invalidate the immutable placement for other members.
+    pub fn materialize(&self, member: u16, output: &mut [u8]) -> Result<usize, Error> {
+        let index = usize::from(member);
+        let member = self.plan.members.get(index).ok_or(Error::Reference)?;
         let providers: Vec<_> = member
             .providers
             .iter()
             .map(|&index| {
                 (
-                    &self.members[usize::from(index)].recipe,
-                    bases[usize::from(index)],
+                    &self.plan.members[usize::from(index)].recipe,
+                    self.bases[usize::from(index)],
                 )
             })
             .collect();
         member
             .recipe
-            .materialize(bases[index], &providers, output)
+            .materialize(self.bases[index], &providers, output)
             .map_err(Error::Recipe)
     }
 }

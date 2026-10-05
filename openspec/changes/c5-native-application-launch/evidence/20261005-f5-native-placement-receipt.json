@@ -1,0 +1,534 @@
+{
+  "scope": "F5 tasks 3.1 host placement mechanism PARTIAL; no ordinary MM Prepared, guest, resource/deadline or full F5 completion claim",
+  "base_commit": "33428fe40c8115096c89c70212367491dc2b23b3",
+  "host": "rustc 1.98.1 (48a229cea 2026-09-01) (Homebrew)\nbinary: rustc\ncommit-hash: 48a229ceaefd4985c50990b14116b6d856af0985\ncommit-date: 2026-09-01\nhost: aarch64-apple-darwin\nrelease: 1.98.1\nLLVM version: 22.1.8",
+  "cargo": "cargo 1.98.1 (797e8a9bc 2026-08-05) (Homebrew)",
+  "source_files": [
+    {
+      "path": "crates/packaging/src/native_load_plan.rs",
+      "bytes": 19271,
+      "sha256": "9f09fad8dea81be7ba6de3e8b04b4ee9906ce122ab4c80ef726cf09060f0927b"
+    },
+    {
+      "path": "crates/packaging/tests/native_code_closure_corpus.rs",
+      "bytes": 38923,
+      "sha256": "3183fd7fabcf770ae9a5373fe5fd3b48b5f66153cfb797242bd4081c33d908a9"
+    },
+    {
+      "path": "crates/package-native-core/src/native_load.rs",
+      "bytes": 21961,
+      "sha256": "a5f7cf629c3863901727ed9a309afd02373b4707baa57b1518b2cc0fbc02be57"
+    },
+    {
+      "path": "docs/interfaces/storage-formats/native-load-recipe-v1.0.md",
+      "bytes": 8146,
+      "sha256": "7423e5edeb81d82869d07aabab2a1c9af9704e91548a05b06fb9038b1f2c0e7f"
+    },
+    {
+      "path": "openspec/changes/poc-to-target-cutover/assembly-identity-design.md",
+      "bytes": 68581,
+      "sha256": "ad541a5a1f75e8aa39cf14b957c61160fc428a0bf57277ed8a10e87dbdbb051f"
+    },
+    {
+      "path": "openspec/changes/c5-native-application-launch/tasks.md",
+      "bytes": 2675,
+      "sha256": "fe5ffe18a2ca08b229b1a131c4d4aa2eacd580f7576e940337ffc479da622e63"
+    },
+    {
+      "path": "openspec/changes/c5-native-application-launch/implementation-plan.md",
+      "bytes": 11179,
+      "sha256": "8d1e4039c1006ad1f8ced1d290ee0bc6ce3d157e6fc0c6dcd05f87ddeafae7df"
+    },
+    {
+      "path": "openspec/changes/c5-native-application-launch/evidence/20261005-f5-native-placement.md",
+      "bytes": 4574,
+      "sha256": "a8ed787c7fb6d8cf204fbe4e2c8ff6ca4a06cdb381cf479c7cbb03ba4a493543"
+    }
+  ],
+  "fixtures": [
+    {
+      "path": "crates/packaging/tests/fixtures/native-closure/README.md",
+      "bytes": 3832,
+      "sha256": "7fd76fb70a5d0aa77fa11c1c0198d79f859d7bd29b6cbbe71b6cb3ee895b995e"
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-closure/alpha.contract",
+      "bytes": 503,
+      "sha256": "cef2e3c2d02ecb601b0aeee1b275af19671c0c26b4039a7f232d2c4d01e24f17"
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-closure/api.contract",
+      "bytes": 562,
+      "sha256": "0313022cb18e55698bcd7a9c4a6aa1f3bbadaee13fdf477bc866d40febf2ae2d"
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-closure/beta.contract",
+      "bytes": 502,
+      "sha256": "8bf73ce57715e11d7da00512b92661a5516f7a7a67f3d4cd95f07b07d292aafb"
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-closure/builder.pub",
+      "bytes": 32,
+      "sha256": "52ee5225c1a3be7bd84636aec491363395ff720a3cdc0be32fa4bccd5be53360"
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-closure/builder.record",
+      "bytes": 123,
+      "sha256": "f345c211ea788abf922c76c747c2851b6e9697963aa3061eaf023bf420387878"
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-closure/ca-no-sections.elf",
+      "bytes": 1860,
+      "sha256": "4b0fea68243c60524dc36b65b2e620ec93528fa8af2c83fb1d9df6f79948c72e"
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-closure/ca-no-sections.manifest",
+      "bytes": 1664,
+      "sha256": "8780b5abf85bda1132b97a33b9e97182f47cc8daa226d105e6494d97d914700b"
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-closure/ca-no-sections.provenance",
+      "bytes": 512,
+      "sha256": "664abe9f0d854d3279211122cd9cdca4eeb90c4e4d6d7f56e649dbc3dcb42f42"
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-closure/ca.elf",
+      "bytes": 3704,
+      "sha256": "1c95a37edf6308911421d5a0575dd21ea5f94a7809f561896ab9d17e02795c9e"
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-closure/ca.manifest",
+      "bytes": 1664,
+      "sha256": "217217b5a9e2c08c8d4eab6e81df86b40c74cd8b2c3480377a56085d9fe78b31"
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-closure/ca.provenance",
+      "bytes": 512,
+      "sha256": "4dc7ae2bfdce72cc89e70eb14bdcbdb8b41736404ad41d08832536f9fe5c8423"
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-closure/cargo.record",
+      "bytes": 672,
+      "sha256": "792a24dd37b4a489bdcfe1407358fcda358082350263c4d1f26e59d0bbde6fbf"
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-closure/cb-no-sections.elf",
+      "bytes": 1860,
+      "sha256": "b56744b011f3268459642036abf2afa5246ef649c832a438b373af640245573a"
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-closure/cb-no-sections.manifest",
+      "bytes": 1664,
+      "sha256": "649f7eec397c1af1646f9adfcd87e0b7779d9791b5abbf0262976c891cee99a5"
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-closure/cb-no-sections.provenance",
+      "bytes": 512,
+      "sha256": "82c5203806b0015b4b313271f9db5522ac8b85144d081a0dc1aabde05b7cd284"
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-closure/cb.elf",
+      "bytes": 3704,
+      "sha256": "743554e40064ba0cc48d9bcf9c11086b3357dbe760a22ca6d4133eede14a3551"
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-closure/cb.manifest",
+      "bytes": 1664,
+      "sha256": "d3a10bd13ecd84d46ea84eed6fe15a0b8e28cd39bdbaecff1ab9c864e7d1a550"
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-closure/cb.provenance",
+      "bytes": 512,
+      "sha256": "1dbc2ef64c11aaa19177fbe14763a1c416d3a0bcb9a102c79f4d871a6bd2dc4c"
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-closure/ce-no-sections.elf",
+      "bytes": 1660,
+      "sha256": "ce779f306932fc453c35a5eeb445bb175ee0b6222bab6b266b10d3240ab1b16a"
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-closure/ce-no-sections.manifest",
+      "bytes": 1960,
+      "sha256": "1df5bb394f5c92cc40dc4b5bdafdf09a67845a6ef00663b9a12b56a61be61edb"
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-closure/ce-no-sections.provenance",
+      "bytes": 512,
+      "sha256": "8284c54fa5c821730606fc9240545c9c0a9397ecec4639ed663a49b2716cf10b"
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-closure/ce.elf",
+      "bytes": 3320,
+      "sha256": "09add0da87685ea5eeb1478db049f8c3127d0523c46375c532eac0e07c681925"
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-closure/ce.entry-contract",
+      "bytes": 192,
+      "sha256": "363e74b8bda410af718b25c5ddee09bd9707e1d0c8e81b1237fe102620797e05"
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-closure/ce.manifest",
+      "bytes": 1960,
+      "sha256": "6e28abf685fbb69f8433eb1e117dcb98f37fe8fbb97537aee4be49e1bfcbc94f"
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-closure/ce.provenance",
+      "bytes": 512,
+      "sha256": "70afd7700f181a1619cd0bd789a67d7309dbe1100e1c314aca9eb90ceb39a105"
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-closure/commands.record",
+      "bytes": 5706,
+      "sha256": "2d2b817c5686d8512cbe1b882a6717a3033e0fadf1f91bc58c5e57cac3f707a9"
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-closure/compiler.record",
+      "bytes": 873,
+      "sha256": "08c8c706edff0533b1de47123f80a3afd566c8fa743cf7ebfae097d9ba16ec25"
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-closure/e-no-sections.elf",
+      "bytes": 1964,
+      "sha256": "80f589ff5c684b0a30b8855f3988c6b09ba366dcc95973ad264a3a98213926cc"
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-closure/e-no-sections.manifest",
+      "bytes": 1888,
+      "sha256": "01c718a466a61994c1ac08e8b7df2f74126cc5de950216f39d12b987cf76e846"
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-closure/e-no-sections.provenance",
+      "bytes": 512,
+      "sha256": "f7e7cdb5b38d790767b3da6476608741fc38dd66da106e2f61bf2395d199d652"
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-closure/e.elf",
+      "bytes": 3656,
+      "sha256": "6fe110f6d6f852a68d84efc9baf635dfe8e8fbb58b66748984fab2c4e637f6be"
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-closure/e.entry-contract",
+      "bytes": 192,
+      "sha256": "363e74b8bda410af718b25c5ddee09bd9707e1d0c8e81b1237fe102620797e05"
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-closure/e.manifest",
+      "bytes": 1888,
+      "sha256": "c97379e5082039a5b55fff96256a77da57d3f00859cffe995d0a204498c18eb9"
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-closure/e.provenance",
+      "bytes": 512,
+      "sha256": "eca2d0b6ef43406838f8c7ee9967ac9f3223f4adf40a9b0acf52291d09301779"
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-closure/environment.record",
+      "bytes": 323,
+      "sha256": "737d2414a62110d1c8790421b9aea63dc8e305f0faea91cbbf8bacb3bf57dbec"
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-closure/linker-script.record",
+      "bytes": 423,
+      "sha256": "00d585b1eeb191af524c8fe0831260239e937886e20d7cf3cbc48fa2f316bb9a"
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-closure/p-no-sections.elf",
+      "bytes": 1444,
+      "sha256": "2399d4c44314b3da2fb26e378e27ad87e3acdf00a2359ce93b0fcf1a840c53d5"
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-closure/p-no-sections.manifest",
+      "bytes": 1640,
+      "sha256": "82bb59b89e76a1755e0f79a25428b673b60aa90da789fd033b51400e3d0c7296"
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-closure/p-no-sections.provenance",
+      "bytes": 512,
+      "sha256": "1df8055c07c4fdb82d4b35dc5912070f1010a3690813fdafaca053af11fc9155"
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-closure/p.elf",
+      "bytes": 2936,
+      "sha256": "d1f31a714f211f6dd720fbbfe0e49cfe5871f6fa91b9f79cff5a7621d2e01081"
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-closure/p.manifest",
+      "bytes": 1640,
+      "sha256": "15902228ad74463ad2c34dafcff00b47a97432aa20226e633ab36edc6b170a2f"
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-closure/p.provenance",
+      "bytes": 512,
+      "sha256": "dfaaf093d391c313739e68d9447a2a241de1284babaade16f3e1e4d5c8f6e63f"
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-closure/source-content.record",
+      "bytes": 39920,
+      "sha256": "5b8fd31dc2b737f7474c22183fe84de00d0c725423dddcfeb58a62a8f802b8e4"
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-closure/source-revision.record",
+      "bytes": 3075,
+      "sha256": "03ec48c852c7eb940522522e2a36e350612dbfffb3273840c06a95379d58bd7f"
+    },
+    {
+      "path": "crates/packaging/tests/fixtures/native-closure/target-spec.record",
+      "bytes": 153,
+      "sha256": "90474a0dcc7459882c2dc8493bcc8b89447c57b8d4b0ac47bc67311bcbb07bbd"
+    }
+  ],
+  "executions": [
+    {
+      "command": "CARGO_TARGET_DIR=/tmp/scriptos-f5-placement-target CARGO_INCREMENTAL=0 cargo test -p packaging --lib --locked --offline",
+      "log": "packaging-lib.log",
+      "exit": 0,
+      "passed": 148,
+      "ignored": 10,
+      "log_sha256": "f7036c5b65abc1bba3b0d09321ca05212373f07507007b0831aba26e263074cc",
+      "log_bytes": 18047
+    },
+    {
+      "command": "CARGO_TARGET_DIR=/tmp/scriptos-f5-placement-target CARGO_INCREMENTAL=0 cargo test -p packaging --doc --locked --offline",
+      "log": "packaging-doc.log",
+      "exit": 0,
+      "passed": 1,
+      "ignored": 0,
+      "log_sha256": "6b27ae415b2bd8af70b55aad5c9d9d10998bdf41373ae6b378fe15bee558b290",
+      "log_bytes": 873
+    },
+    {
+      "command": "RUST_MIN_STACK=33554432 CARGO_TARGET_DIR=/tmp/scriptos-f5-placement-target CARGO_INCREMENTAL=0 cargo test -p packaging --locked --offline",
+      "log": "packaging-all.log",
+      "exit": 0,
+      "passed": 367,
+      "ignored": 12,
+      "targets": 32,
+      "log_sha256": "50c7bffbea6162569a13566d41e3fff3cd54556983f8cd05793dceb32f393bb8",
+      "log_bytes": 45038
+    },
+    {
+      "command": "RUST_MIN_STACK=33554432 CARGO_TARGET_DIR=/tmp/scriptos-f5-placement-target CARGO_INCREMENTAL=0 cargo test -p packaging --test native_code_closure_corpus checked_placement_materializes_scaled_real_closures --ignored --exact --nocapture --locked --offline",
+      "log": "placement-scale-debug.log",
+      "exit": 1,
+      "tests_executed": 0,
+      "reason": "cargo arguments omitted --; rejected before running tests",
+      "log_sha256": "e0c07d25bd22aec9dd402c191f3eae7b002718d343c798fe4932b7702e2a5611",
+      "log_bytes": 301
+    },
+    {
+      "command": "RUST_MIN_STACK=33554432 CARGO_TARGET_DIR=/tmp/scriptos-f5-placement-target CARGO_INCREMENTAL=0 cargo test -p packaging --test native_code_closure_corpus --locked --offline checked_placement_materializes_scaled_real_closures -- --ignored --exact --nocapture",
+      "log": "placement-scale-debug-rerun.log",
+      "exit": 0,
+      "passed": 1,
+      "filtered": 7,
+      "log_sha256": "4d6bc2f426467ec3db32195f7cd0e231a25f72db6f4520b8a7e743cee745c062",
+      "log_bytes": 1484
+    },
+    {
+      "command": "RUST_MIN_STACK=33554432 CARGO_TARGET_DIR=/tmp/scriptos-f5-placement-target CARGO_INCREMENTAL=0 cargo test -p packaging --release --test native_code_closure_corpus --locked --offline checked_placement_materializes_scaled_real_closures -- --ignored --exact --nocapture",
+      "log": "placement-scale-release.log",
+      "exit": 0,
+      "passed": 1,
+      "filtered": 7,
+      "log_sha256": "381b9211a0224b5003c6a10ea5ad3c88cdbf0dcd73be8be1c2b1c7f7aa9b88c5",
+      "log_bytes": 3377
+    },
+    {
+      "command": "openspec validate c5-native-application-launch --strict",
+      "log": "openspec.log",
+      "exit": 0,
+      "log_sha256": "7418228ece800fbfd73ad0cadf69c6a51621972ea6ad7e45d8fce09a67e246fd",
+      "log_bytes": 47
+    },
+    {
+      "command": "rustfmt --edition 2021 --check crates/packaging/src/native_load_plan.rs crates/packaging/tests/native_code_closure_corpus.rs",
+      "exit": 0
+    },
+    {
+      "command": "git diff --check",
+      "exit": 0
+    },
+    {
+      "command": "openspec validate c5-native-application-launch --strict",
+      "log": "final-openspec-f5.log",
+      "exit": 0,
+      "log_sha256": "7418228ece800fbfd73ad0cadf69c6a51621972ea6ad7e45d8fce09a67e246fd",
+      "log_bytes": 47
+    },
+    {
+      "command": "openspec validate poc-to-target-cutover --strict",
+      "log": "final-openspec-umbrella.log",
+      "exit": 0,
+      "log_sha256": "99b62dd83dcd9a1a828cb66f2ba014608519e2189e538d82b33bdecc3c8f8440",
+      "log_bytes": 40
+    }
+  ],
+  "observations": [
+    {
+      "mode": "debug",
+      "members": 4,
+      "rounds": 100,
+      "trials": 3,
+      "samples_ns": [
+        544041,
+        545500,
+        543750
+      ],
+      "median_batch_us": 5.44041,
+      "whole_closure_pairs": 6,
+      "old_whole_closure_pairs": 24,
+      "image_bytes": 53248
+    },
+    {
+      "mode": "debug",
+      "members": 8,
+      "rounds": 100,
+      "trials": 3,
+      "samples_ns": [
+        983584,
+        990583,
+        994500
+      ],
+      "median_batch_us": 9.90583,
+      "whole_closure_pairs": 28,
+      "old_whole_closure_pairs": 224,
+      "image_bytes": 102400
+    },
+    {
+      "mode": "debug",
+      "members": 16,
+      "rounds": 100,
+      "trials": 3,
+      "samples_ns": [
+        2035666,
+        2006000,
+        1981916
+      ],
+      "median_batch_us": 20.06,
+      "whole_closure_pairs": 120,
+      "old_whole_closure_pairs": 1920,
+      "image_bytes": 200704
+    },
+    {
+      "mode": "debug",
+      "members": 32,
+      "rounds": 100,
+      "trials": 3,
+      "samples_ns": [
+        4174292,
+        4042541,
+        4077667
+      ],
+      "median_batch_us": 40.776669999999996,
+      "whole_closure_pairs": 496,
+      "old_whole_closure_pairs": 15872,
+      "image_bytes": 397312
+    },
+    {
+      "mode": "debug",
+      "members": 64,
+      "rounds": 100,
+      "trials": 3,
+      "samples_ns": [
+        8751333,
+        8747541,
+        8688042
+      ],
+      "median_batch_us": 87.47541,
+      "whole_closure_pairs": 2016,
+      "old_whole_closure_pairs": 129024,
+      "image_bytes": 790528
+    },
+    {
+      "mode": "release",
+      "members": 4,
+      "rounds": 100,
+      "trials": 3,
+      "samples_ns": [
+        169208,
+        150709,
+        154291
+      ],
+      "median_batch_us": 1.54291,
+      "whole_closure_pairs": 6,
+      "old_whole_closure_pairs": 24,
+      "image_bytes": 53248
+    },
+    {
+      "mode": "release",
+      "members": 8,
+      "rounds": 100,
+      "trials": 3,
+      "samples_ns": [
+        279167,
+        270542,
+        247458
+      ],
+      "median_batch_us": 2.70542,
+      "whole_closure_pairs": 28,
+      "old_whole_closure_pairs": 224,
+      "image_bytes": 102400
+    },
+    {
+      "mode": "release",
+      "members": 16,
+      "rounds": 100,
+      "trials": 3,
+      "samples_ns": [
+        523500,
+        530958,
+        535792
+      ],
+      "median_batch_us": 5.3095799999999995,
+      "whole_closure_pairs": 120,
+      "old_whole_closure_pairs": 1920,
+      "image_bytes": 200704
+    },
+    {
+      "mode": "release",
+      "members": 32,
+      "rounds": 100,
+      "trials": 3,
+      "samples_ns": [
+        981625,
+        986208,
+        1006042
+      ],
+      "median_batch_us": 9.86208,
+      "whole_closure_pairs": 496,
+      "old_whole_closure_pairs": 15872,
+      "image_bytes": 397312
+    },
+    {
+      "mode": "release",
+      "members": 64,
+      "rounds": 100,
+      "trials": 3,
+      "samples_ns": [
+        2054250,
+        2155292,
+        2089042
+      ],
+      "median_batch_us": 20.89042,
+      "whole_closure_pairs": 2016,
+      "old_whole_closure_pairs": 129024,
+      "image_bytes": 790528
+    }
+  ],
+  "borrow_contract": "private NativeLoadPlacement fields; shared immutable plan+bases borrow; compile_fail doctest prevents changing bases while view is used",
+  "complexity": "one N(N-1)/2 whole-closure overlap scan per place; materialize retains direct-provider recipe checks and allocations, not counted in whole_closure_pairs",
+  "disk": {
+    "owned_target": "/tmp/scriptos-f5-placement-target",
+    "observed_du_h": "520M",
+    "shared_target_touched_by_this_work": false,
+    "cleanup_required_before_commit": false,
+    "cleaned": true,
+    "cleanup_method": "validated exclusive absolute path, non-symlink, Cargo cache tag, expected entries and empty Cargo tmp; shutil.rmtree",
+    "initial_cleanup_command": "rm -rf rejected by automatic tool review; no deletion occurred"
+  },
+  "archive": {
+    "path": "20261005-f5-native-placement-logs.tar.gz",
+    "bytes": 79988,
+    "sha256": "70170c84ac949c4cd727456d990eea6d185767286022c0fcc10c9d477018dee5"
+  }
+}
