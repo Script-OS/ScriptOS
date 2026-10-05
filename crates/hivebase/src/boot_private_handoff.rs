@@ -1007,6 +1007,9 @@ impl BootPrivateHandoffOwner {
         if crate::context::this_hart() != crate::mp::init_hart_id() {
             return Err(BootPrivateHandoffOwnerError::WrongHart);
         }
+        let roots = manifest
+            .boot_service_set_policy()
+            .ok_or(BootPrivateHandoffOwnerError::ResidentGateway)?;
         // SAFETY: the decision hart serializes this one-shot publication. Reject replacement
         // before preparing a second live composite owner; the slot is written only at the end.
         let slot = unsafe { &mut *BOOT_PRIVATE_HANDOFF_OWNER.0.get() };
@@ -1058,7 +1061,7 @@ impl BootPrivateHandoffOwner {
             .ok_or(BootPrivateHandoffOwnerError::InvalidBacking)?;
         let memory_admission = crate::workspace_memory::boot_memory_admission(
             manifest.machine_policy_epoch(),
-            manifest.boot_service_set_policy(),
+            roots,
             materialization_source.bytes(),
             kernel.receipt().workspace(),
         )

@@ -9,12 +9,15 @@ use crate::boot_control::BOOT_CONTROL_RECORD_BYTES;
 #[cfg(test)]
 use crate::boot_kernel::KernelBootstrapPlacementWindow;
 use crate::boot_kernel::{KernelBootstrapPlacementProfile, KernelDeviceApertureProfile};
-use crate::boot_policy::BootServiceSetPolicyProfile;
+use crate::boot_policy::{BootServiceSetPolicyProfile, M1BootTopologyPolicyProfile};
 use crate::boot_slot::{TrustedBootKey, TrustedBootRoster, MAX_TRUSTED_BOOT_KEYS};
 use crate::bootstrap_catalog::CatalogBinding;
 use crate::build_provenance::{
     verify_build_provenance_attestation, BuildProvenanceError, TrustedProvenanceKey,
     VerifiedBuildProvenanceFact, MAX_TRUSTED_PROVENANCE_KEYS,
+};
+use crate::m1_boot_source::{
+    M1_BOOT_SOURCE_HEADER_BLOCK_BYTES, M1_BOOT_SOURCE_SLOT_OFFSET, MAX_M1_BOOT_SOURCE_BYTES,
 };
 use crate::platform_resource::{
     canonical_platform_resource_digest, PlatformResourceDigestInput, PlatformResourceDigestKind,
@@ -24,6 +27,18 @@ const MIN_LOGICAL_BLOCK_BYTES: u32 = 512;
 const MAX_LOGICAL_BLOCK_BYTES: u32 = 4096;
 const BOOT_SLOT_BUNDLE_OFFSET: u64 = 4096;
 pub const BOOT_MACHINE_POLICY_DIGEST_DOMAIN: &[u8] = b"SOS.boot-machine-policy.v5\0";
+pub const M1_BOOT_MACHINE_POLICY_DIGEST_DOMAIN: &[u8] = b"SOS.boot-machine-policy.v6\0";
+
+/// Classification comes from the one provisioning input, never a disk header or runtime mode.
+/// The M1 topology is the sole owner of both root profiles and kernel-pair approvals.
+#[derive(Clone, Copy, Debug)]
+enum MachineBootProfile<'roots> {
+    SingleKernel(BootServiceSetPolicyProfile<'roots>),
+    M1 {
+        topology: M1BootTopologyPolicyProfile<'roots>,
+        normal_kernel_bootstrap: KernelBootstrapPlacementProfile,
+    },
+}
 
 /// Exact logical-block interval owned by one machine-generation protected boot policy.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -170,7 +185,7 @@ pub struct MachineGenerationManifest<'keys, 'roots> {
     candidate_attempt_ceiling: u32,
     trusted_keys: &'keys [TrustedBootKey],
     provenance_policy: ProvenanceTrustPolicy<'keys>,
-    boot_service_set_policy: BootServiceSetPolicyProfile<'roots>,
+    boot_profile: MachineBootProfile<'roots>,
     bootstrap_catalog: CatalogBinding,
 }
 
@@ -192,6 +207,87 @@ impl<'keys, 'roots> MachineGenerationManifest<'keys, 'roots> {
         boot_service_set_policy: BootServiceSetPolicyProfile<'roots>,
         bootstrap_catalog: CatalogBinding,
     ) -> Option<Self> {
+        Self::new_with_profile(
+            machine_policy_epoch,
+            boot_resource,
+            block_resource_digest,
+            logical_block_bytes,
+            control_pages,
+            slots,
+            kernel_bootstrap_profile,
+            kernel_device_aperture,
+            candidate_attempt_ceiling,
+            trusted_keys,
+            provenance_trust_policy_epoch,
+            provenance_keys,
+            MachineBootProfile::SingleKernel(boot_service_set_policy),
+            bootstrap_catalog,
+        )
+    }
+
+    /// Construct the complete, post-ELF M1 machine input. `kernel_bootstrap` is ordered SYSTEM,
+    /// normal. Both profiles describe GPA geometry in different VMs; their addresses may overlap.
+    /// The device aperture belongs only to SYSTEM. This value is not a SoS compilation input:
+    /// its topology approves both final kernel ELFs and their actual plan/image objects.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_m1(
+        machine_policy_epoch: u64,
+        boot_resource: PlatformResourceDigestInput,
+        block_resource_digest: [u8; 32],
+        logical_block_bytes: u32,
+        control_pages: [MachineBootRange; 2],
+        slots: [MachineBootRange; 2],
+        kernel_bootstrap: [KernelBootstrapPlacementProfile; 2],
+        system_device_aperture: KernelDeviceApertureProfile,
+        candidate_attempt_ceiling: u32,
+        trusted_keys: &'keys [TrustedBootKey],
+        provenance_trust_policy_epoch: u64,
+        provenance_keys: &'keys [TrustedProvenanceKey],
+        topology: M1BootTopologyPolicyProfile<'roots>,
+        bootstrap_catalog: CatalogBinding,
+    ) -> Option<Self> {
+        Self::new_with_profile(
+            machine_policy_epoch,
+            boot_resource,
+            block_resource_digest,
+            logical_block_bytes,
+            control_pages,
+            slots,
+            kernel_bootstrap[0],
+            system_device_aperture,
+            candidate_attempt_ceiling,
+            trusted_keys,
+            provenance_trust_policy_epoch,
+            provenance_keys,
+            MachineBootProfile::M1 {
+                topology,
+                normal_kernel_bootstrap: kernel_bootstrap[1],
+            },
+            bootstrap_catalog,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn new_with_profile(
+        machine_policy_epoch: u64,
+        boot_resource: PlatformResourceDigestInput,
+        block_resource_digest: [u8; 32],
+        logical_block_bytes: u32,
+        control_pages: [MachineBootRange; 2],
+        slots: [MachineBootRange; 2],
+        kernel_bootstrap_profile: KernelBootstrapPlacementProfile,
+        kernel_device_aperture: KernelDeviceApertureProfile,
+        candidate_attempt_ceiling: u32,
+        trusted_keys: &'keys [TrustedBootKey],
+        provenance_trust_policy_epoch: u64,
+        provenance_keys: &'keys [TrustedProvenanceKey],
+        boot_profile: MachineBootProfile<'roots>,
+        bootstrap_catalog: CatalogBinding,
+    ) -> Option<Self> {
+        let boot_profile_digest = match boot_profile {
+            MachineBootProfile::SingleKernel(roots) => roots.policy_digest(),
+            MachineBootProfile::M1 { topology, .. } => topology.policy_digest(),
+        };
         if machine_policy_epoch == 0
             || !boot_resource.is_well_formed()
             || digest_is_zero(&block_resource_digest)
@@ -199,7 +295,7 @@ impl<'keys, 'roots> MachineGenerationManifest<'keys, 'roots> {
             || !valid_logical_block_size(logical_block_bytes)
             || trusted_keys.is_empty()
             || trusted_keys.len() > MAX_TRUSTED_BOOT_KEYS
-            || boot_service_set_policy.policy_digest() == [0; 32]
+            || boot_profile_digest == [0; 32]
         {
             return None;
         }
@@ -223,16 +319,26 @@ impl<'keys, 'roots> MachineGenerationManifest<'keys, 'roots> {
             Some(bytes) => bytes,
             None => return None,
         };
-        let minimum_slot_bytes =
-            match BOOT_SLOT_BUNDLE_OFFSET.checked_add(logical_block_bytes as u64) {
-                Some(bytes) => bytes,
-                None => return None,
-            };
-        let maximum_slot_bytes =
-            match BOOT_SLOT_BUNDLE_OFFSET.checked_add(MAX_BOOT_BUNDLE_BYTES as u64) {
-                Some(bytes) => bytes,
-                None => return None,
-            };
+        let (slot_offset, minimum_content, maximum_content) = match boot_profile {
+            MachineBootProfile::SingleKernel(_) => (
+                BOOT_SLOT_BUNDLE_OFFSET,
+                u64::from(logical_block_bytes),
+                MAX_BOOT_BUNDLE_BYTES as u64,
+            ),
+            MachineBootProfile::M1 { .. } => (
+                M1_BOOT_SOURCE_SLOT_OFFSET,
+                M1_BOOT_SOURCE_HEADER_BLOCK_BYTES as u64,
+                MAX_M1_BOOT_SOURCE_BYTES,
+            ),
+        };
+        let minimum_slot_bytes = match slot_offset.checked_add(minimum_content) {
+            Some(bytes) => bytes,
+            None => return None,
+        };
+        let maximum_slot_bytes = match slot_offset.checked_add(maximum_content) {
+            Some(bytes) => bytes,
+            None => return None,
+        };
         if slot_bytes_a != slot_bytes_b
             || slot_bytes_a < minimum_slot_bytes
             || slot_bytes_a > maximum_slot_bytes
@@ -301,7 +407,7 @@ impl<'keys, 'roots> MachineGenerationManifest<'keys, 'roots> {
             candidate_attempt_ceiling,
             trusted_keys,
             provenance_policy,
-            boot_service_set_policy,
+            boot_profile,
             bootstrap_catalog,
         })
     }
@@ -374,8 +480,12 @@ impl<'keys, 'roots> MachineGenerationManifest<'keys, 'roots> {
         start
     }
 
-    pub const fn kernel_bootstrap_profile(self) -> KernelBootstrapPlacementProfile {
-        self.kernel_bootstrap_profile
+    /// Single-kernel placement only. A M1 value cannot be interpreted as the old generation.
+    pub const fn kernel_bootstrap_profile(self) -> Option<KernelBootstrapPlacementProfile> {
+        match self.boot_profile {
+            MachineBootProfile::SingleKernel(_) => Some(self.kernel_bootstrap_profile),
+            MachineBootProfile::M1 { .. } => None,
+        }
     }
 
     pub const fn kernel_device_aperture(self) -> KernelDeviceApertureProfile {
@@ -390,8 +500,32 @@ impl<'keys, 'roots> MachineGenerationManifest<'keys, 'roots> {
         self.trusted_keys
     }
 
-    pub const fn boot_service_set_policy(self) -> BootServiceSetPolicyProfile<'roots> {
-        self.boot_service_set_policy
+    /// The old unified root-set contract is absent for M1; callers must reject the wrong format.
+    pub const fn boot_service_set_policy(self) -> Option<BootServiceSetPolicyProfile<'roots>> {
+        match self.boot_profile {
+            MachineBootProfile::SingleKernel(roots) => Some(roots),
+            MachineBootProfile::M1 { .. } => None,
+        }
+    }
+
+    pub const fn m1_boot_topology(self) -> Option<M1BootTopologyPolicyProfile<'roots>> {
+        match self.boot_profile {
+            MachineBootProfile::SingleKernel(_) => None,
+            MachineBootProfile::M1 { topology, .. } => Some(topology),
+        }
+    }
+
+    /// SYSTEM then normal, from the same machine input as the topology approval.
+    pub const fn m1_kernel_bootstrap_profiles(
+        self,
+    ) -> Option<[KernelBootstrapPlacementProfile; 2]> {
+        match self.boot_profile {
+            MachineBootProfile::SingleKernel(_) => None,
+            MachineBootProfile::M1 {
+                normal_kernel_bootstrap,
+                ..
+            } => Some([self.kernel_bootstrap_profile, normal_kernel_bootstrap]),
+        }
     }
 
     pub const fn bootstrap_catalog_binding(self) -> CatalogBinding {
@@ -410,7 +544,7 @@ impl<'keys, 'roots> MachineGenerationManifest<'keys, 'roots> {
             self.candidate_attempt_ceiling,
             self.trusted_keys,
             self.provenance_policy,
-            self.boot_service_set_policy,
+            self.boot_profile,
             self.bootstrap_catalog,
         )
     }
@@ -430,11 +564,19 @@ fn canonical_machine_policy_digest(
     candidate_attempt_ceiling: u32,
     trusted_keys: &[TrustedBootKey],
     provenance_policy: ProvenanceTrustPolicy<'_>,
-    boot_service_set_policy: BootServiceSetPolicyProfile<'_>,
+    boot_profile: MachineBootProfile<'_>,
     bootstrap_catalog: CatalogBinding,
 ) -> [u8; 32] {
     let mut hasher = blake3::Hasher::new();
-    hasher.update(BOOT_MACHINE_POLICY_DIGEST_DOMAIN);
+    match boot_profile {
+        MachineBootProfile::SingleKernel(_) => {
+            hasher.update(BOOT_MACHINE_POLICY_DIGEST_DOMAIN);
+        }
+        MachineBootProfile::M1 { .. } => {
+            hasher.update(M1_BOOT_MACHINE_POLICY_DIGEST_DOMAIN);
+            hasher.update(&[2]);
+        }
+    }
     hasher.update(&machine_policy_epoch.to_le_bytes());
     hasher.update(&block_resource_digest);
     hasher.update(&logical_block_bytes.to_le_bytes());
@@ -445,6 +587,16 @@ fn canonical_machine_policy_digest(
     for window in kernel_bootstrap_profile.windows() {
         hasher.update(&window.start().to_le_bytes());
         hasher.update(&window.end().to_le_bytes());
+    }
+    if let MachineBootProfile::M1 {
+        normal_kernel_bootstrap,
+        ..
+    } = boot_profile
+    {
+        for window in normal_kernel_bootstrap.windows() {
+            hasher.update(&window.start().to_le_bytes());
+            hasher.update(&window.end().to_le_bytes());
+        }
     }
     hasher.update(&kernel_device_aperture.start().to_le_bytes());
     hasher.update(&kernel_device_aperture.end().to_le_bytes());
@@ -459,7 +611,14 @@ fn canonical_machine_policy_digest(
         .write_preimage_component(&mut provenance_bytes)
         .expect("private checked provenance input fits its bounded preimage");
     hasher.update(&provenance_bytes[..provenance_len]);
-    hasher.update(&boot_service_set_policy.policy_digest());
+    match boot_profile {
+        MachineBootProfile::SingleKernel(roots) => {
+            hasher.update(&roots.policy_digest());
+        }
+        MachineBootProfile::M1 { topology, .. } => {
+            hasher.update(&topology.policy_digest());
+        }
+    }
     hasher.update(&bootstrap_catalog.to_bytes());
     *hasher.finalize().as_bytes()
 }
@@ -801,7 +960,11 @@ mod tests {
             push(&range.start_lba().to_le_bytes());
             push(&range.block_count().to_le_bytes());
         }
-        for window in canonical.kernel_bootstrap_profile().windows() {
+        for window in canonical
+            .kernel_bootstrap_profile()
+            .expect("single-kernel test manifest")
+            .windows()
+        {
             push(&window.start().to_le_bytes());
             push(&window.end().to_le_bytes());
         }
@@ -824,7 +987,12 @@ mod tests {
             provenance_component[start + 32..start + 64].copy_from_slice(&key.public_key());
         }
         push(&provenance_component);
-        push(&canonical.boot_service_set_policy().policy_digest());
+        push(
+            &canonical
+                .boot_service_set_policy()
+                .expect("single-kernel test manifest")
+                .policy_digest(),
+        );
         push(&canonical.bootstrap_catalog_binding().to_bytes());
         let digest = blake3::hash(&preimage[..cursor]);
         assert_eq!(canonical.policy_digest(), *digest.as_bytes());
@@ -860,9 +1028,17 @@ mod tests {
         let boot = keys();
         let provenance_keys = provenance_keys();
         let canonical = manifest(&boot, &provenance_keys);
-        assert_eq!(canonical.boot_service_set_policy().roots().len(), 2);
+        assert_eq!(
+            canonical
+                .boot_service_set_policy()
+                .expect("single-kernel test manifest")
+                .roots()
+                .len(),
+            2
+        );
         assert!(canonical
             .boot_service_set_policy()
+            .expect("single-kernel test manifest")
             .runtime_memory()
             .is_none());
         assert_eq!(canonical.validate(), Ok(()));

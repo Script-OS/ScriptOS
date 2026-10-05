@@ -201,18 +201,17 @@ pub(crate) fn validate_c4_generation_inputs(
     if manifest.bootstrap_catalog_binding() != catalog {
         return Err(C4ProfileError::InvalidCatalogBinding);
     }
-    if manifest
+    let manifest_profile = manifest
         .boot_service_set_policy()
-        .runtime_memory()
-        .is_none()
-    {
+        .ok_or(C4ProfileError::InvalidProfile)?;
+    if manifest_profile.runtime_memory().is_none() {
         return Err(C4ProfileError::InvalidProfile);
     }
-    let roots: &[MachineBootRootProfile<'_>; C4_ROOT_COUNT] = manifest
-        .boot_service_set_policy()
-        .roots()
-        .try_into()
-        .map_err(|_| C4ProfileError::InvalidProfile)?;
+    let roots: &[MachineBootRootProfile<'_>; C4_ROOT_COUNT] =
+        manifest_profile
+            .roots()
+            .try_into()
+            .map_err(|_| C4ProfileError::InvalidProfile)?;
     validate_c4_roster(roots)?;
     let profiles = c4_root_profiles(
         pm, mm, audit, block, rng, raw_store, entropy, package, identity, credential, assembler,
@@ -1358,6 +1357,7 @@ mod tests {
         assert_eq!(
             qemu_virt_m1_c3::manifest()
                 .boot_service_set_policy()
+                .expect("the canonical machine manifest has a single-kernel C4 profile")
                 .roots()
                 .len(),
             C4_ROOT_COUNT
@@ -1499,8 +1499,11 @@ mod tests {
         let live = qemu_virt_m1_c3::manifest();
         assert_ne!(c4_manifest.policy_digest(), live.policy_digest());
         assert_eq!(c4_manifest.bootstrap_catalog_binding(), catalog());
-        assert_eq!(live.boot_service_set_policy().roots().len(), 11);
-        assert!(live.boot_service_set_policy().runtime_memory().is_some());
+        let profile = live
+            .boot_service_set_policy()
+            .expect("the canonical machine manifest has a single-kernel C4 profile");
+        assert_eq!(profile.roots().len(), 11);
+        assert!(profile.runtime_memory().is_some());
         assert_eq!(
             live.bootstrap_catalog_binding(),
             qemu_virt_m1_c3::bootstrap_catalog_binding()

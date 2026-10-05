@@ -144,6 +144,10 @@ fn write_validated_bundle(
     manifest
         .validate()
         .map_err(|_| RawImageBuildError::InvalidManifest)?;
+    if manifest.boot_service_set_policy().is_none() || manifest.kernel_bootstrap_profile().is_none()
+    {
+        return Err(RawImageBuildError::InvalidManifest);
+    }
     validate_image_geometry(manifest, image_bytes)?;
     if boot_bundle_digest(bundle) != expected_bundle_digest {
         return Err(RawImageBuildError::InvalidBundle);
@@ -477,13 +481,17 @@ mod tests {
             canonical.logical_block_bytes(),
             canonical.control_pages(),
             canonical.slots(),
-            canonical.kernel_bootstrap_profile(),
+            canonical
+                .kernel_bootstrap_profile()
+                .expect("the canonical machine manifest has a single-kernel placement"),
             canonical.kernel_device_aperture(),
             canonical.candidate_attempt_ceiling(),
             &trusted_keys,
             provenance_policy.epoch(),
             provenance_policy.keys(),
-            canonical.boot_service_set_policy(),
+            canonical
+                .boot_service_set_policy()
+                .expect("the canonical machine manifest has a single-kernel C4 profile"),
             canonical.bootstrap_catalog_binding(),
         )
         .unwrap();
@@ -591,6 +599,33 @@ mod tests {
             ),
             Err(RawImageBuildError::OutputAlreadyExists)
         ));
+    }
+
+    #[test]
+    fn m1_manifest_is_rejected_before_legacy_raw_provisioning() {
+        let directory = TestDirectory::new();
+        let output = directory.path.join("m1.raw");
+        let missing_key = directory.path.join("absent-key.der");
+        let manifest = crate::m1_boot_source::tests::approved_machine_fixture();
+        // Invalid geometry, bundles and catalog would fail later preflights; none can select
+        // the old writer for an M1 manifest, read a signing key or create a staging/output file.
+        assert!(matches!(
+            write_validated_bundle(
+                None,
+                manifest,
+                &[],
+                7,
+                [0; 32],
+                &missing_key,
+                &output,
+                1,
+                Some((&[], &[])),
+            ),
+            Err(RawImageBuildError::InvalidManifest)
+        ));
+        assert!(!output.exists());
+        assert!(!temporary_path(&output).exists());
+        assert_eq!(fs::read_dir(&directory.path).unwrap().count(), 0);
     }
 
     #[test]

@@ -261,7 +261,9 @@ fn synthetic_local_rosters_emit_deterministic_source_and_reject_invalid_inputs()
         .is_err());
     }
     // C4's eleven-root input is intentionally rejected as neither synthetic M1 roster.
-    let c4_roots = packaging::qemu_virt_m1_c3::manifest().boot_service_set_policy();
+    let c4_roots = packaging::qemu_virt_m1_c3::manifest()
+        .boot_service_set_policy()
+        .expect("the canonical machine manifest has a single-kernel C4 profile");
     assert!(emit_m1_local_kernel_source(5, true, c4_roots, placement(), build(true)).is_err());
 }
 

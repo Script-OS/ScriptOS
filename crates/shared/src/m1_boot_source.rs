@@ -55,6 +55,31 @@ pub struct M1BootSourcePolicy {
     pub protected_slot_bytes: u64,
 }
 
+impl M1BootSourcePolicy {
+    /// Project the existing envelope policy from the complete M1 machine input. The manifest
+    /// supplies the topology, workspace IDs and protected capacity together; no disk claim or
+    /// single-kernel root set can select them. This checked data projection grants no I/O or boot
+    /// authority and does not replace slot authentication or actual artifact reconciliation.
+    #[cfg(feature = "machine-generation")]
+    pub fn from_manifest(
+        manifest: crate::machine_generation::MachineGenerationManifest<'_, '_>,
+        generation_sequence: u64,
+    ) -> Option<Self> {
+        if generation_sequence == 0 {
+            return None;
+        }
+        manifest.validate().ok()?;
+        let topology = manifest.m1_boot_topology()?;
+        Some(Self {
+            generation_sequence,
+            topology_policy_digest: topology.policy_digest(),
+            system_workspace_id: topology.system().roots().roots()[0].system_workspace_id,
+            normal_workspace_id: topology.normal().roots().roots()[0].system_workspace_id,
+            protected_slot_bytes: manifest.slots()[0].bytes(manifest.logical_block_bytes())?,
+        })
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct M1BootSourceView<'a> {
     bytes: &'a [u8],

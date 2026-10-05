@@ -3042,7 +3042,9 @@ mod tests {
         let authenticated = verify_authenticated_boot_bundle(bundle, receipt).unwrap();
         let policy = ManifestBootRootPolicy::new(
             manifest.machine_policy_epoch(),
-            manifest.boot_service_set_policy(),
+            manifest
+                .boot_service_set_policy()
+                .expect("single-kernel test manifest"),
         )
         .unwrap();
         verify_boot_root_plans(authenticated, &policy).unwrap();

@@ -142,7 +142,10 @@ pub fn assemble_exact_seven_c3_boot_bundle(
     ];
     let derived_profile = BootServiceSetPolicyProfile::new(&profiles)
         .ok_or(BootBundleAssemblyError::InvalidArtifactProfile)?;
-    compare_manifest_profile(manifest.boot_service_set_policy(), derived_profile)?;
+    let manifest_profile = manifest
+        .boot_service_set_policy()
+        .ok_or(BootBundleAssemblyError::InvalidArtifactProfile)?;
+    compare_manifest_profile(manifest_profile, derived_profile)?;
     let provenance_policy = manifest.provenance_policy();
     let provenance_signing_key_ids = provenance_signing_key_ids(
         [pm, mm, audit, block, rng, raw_store],
@@ -242,9 +245,14 @@ pub fn assemble_c4_boot_bundle(
             assembler, catalog,
         )
         .map_err(BootBundleAssemblyError::C4Profile)?;
+    let manifest_profile =
+        manifest
+            .boot_service_set_policy()
+            .ok_or(BootBundleAssemblyError::C4Profile(
+                crate::c4_profile::C4ProfileError::InvalidProfile,
+            ))?;
     let profiles: &[MachineBootRootProfile<'_>;
-         shared::system_boot::C4_SYSTEM_ROOT_COUNT as usize] = manifest
-        .boot_service_set_policy()
+         shared::system_boot::C4_SYSTEM_ROOT_COUNT as usize] = manifest_profile
         .roots()
         .try_into()
         .expect("the complete C4 gate validated the exact root count");
@@ -915,7 +923,9 @@ pub(crate) mod tests {
     #[test]
     fn checked_machine_profile_is_the_only_eleven_root_manifest_input() {
         let manifest = qemu_virt_m1_c3::manifest();
-        let profile = manifest.boot_service_set_policy();
+        let profile = manifest
+            .boot_service_set_policy()
+            .expect("the canonical machine manifest has a single-kernel C4 profile");
         let roots = profile.roots();
         assert_eq!(
             roots.len(),
@@ -993,7 +1003,9 @@ pub(crate) mod tests {
     #[test]
     fn checked_machine_profile_places_every_c3_root_in_exclusive_layout_window() {
         let manifest = qemu_virt_m1_c3::manifest();
-        let profile = manifest.boot_service_set_policy();
+        let profile = manifest
+            .boot_service_set_policy()
+            .expect("the canonical machine manifest has a single-kernel C4 profile");
         let window_start = qemu_virt_m1_c3::C3_LAYOUT_WINDOW_START;
         let window_end = qemu_virt_m1_c3::C3_LAYOUT_WINDOW_END;
         let window_bytes = window_end.checked_sub(window_start).unwrap();

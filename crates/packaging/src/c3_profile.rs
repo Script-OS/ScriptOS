@@ -942,7 +942,9 @@ mod tests {
 
     #[test]
     fn checked_machine_source_is_exact_emitter_output() {
-        let profile = crate::qemu_virt_m1_c3::manifest().boot_service_set_policy();
+        let profile = crate::qemu_virt_m1_c3::manifest()
+            .boot_service_set_policy()
+            .expect("the canonical machine manifest has a single-kernel C4 profile");
         assert_eq!(
             emit_boot_service_set_profile_source(profile).unwrap(),
             include_str!("../../../machines/qemu-virt-m1-profile.rs")

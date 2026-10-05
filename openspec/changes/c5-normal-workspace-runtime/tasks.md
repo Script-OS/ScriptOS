@@ -20,6 +20,8 @@ shared 已将两侧固定索引与 pair 摘要纳入 v3 画像值层，正反测
 
 2.2 的无环编译前置另有[本地 typed 源码投影与后置对账](evidence/20261006-b1-local-kernel-source.md)：复用原 root/grant/内存序列化器和 M1 同一结构检查，输出本 VM 的 epoch、角色选择、placement 与 stack/page-table 参数；生成 API 不接收任何最终 kernel 或全机摘要。合成两侧输入的源码编译回读只证明 host 投影闭环。真实 root artifact/provenance、唯一机器 provisioning、两份 kernel 构建及完整 manifest producer 和私有 handoff 尚未接线，2.2/2.3 不勾选。
 
+原 2.2 的[完整机器输入分型与 source 投影](evidence/20261006-b1-complete-machine-input.md)在既有 Manifest 内绑定两侧 placement 与唯一 topology v3，以 v6/tag2 固定完整 preimage；source 对账入口从同一 Manifest 取得 topology、workspace 与槽容量。旧 C3/C4 消费者在原副作用之前拒绝 M1。此为数据与拒绝门前置，实际九/四根 producer、九 raw caller grants、私有 handoff、资源与 guest 尚未完成，2.2/2.3/2.5 保持开放。
+
 - [x] 2.4 修复 v3 golden assertion 的 feature 边界：仅在 `boot-handoff` 启用时调用 `policy_digest()`，默认 feature 保留同一 topology 值层正反测试；原 E0599、双配置完整 shared test target 与清理见[修复证据](evidence/20261005-b1-v3-feature-gate.md)。未改 production feature 或 v3 preimage；原[独立审计](../poc-to-target-cutover/reviews/20261005-b1-v3-and-assembler-review.md)的 B1 2.2/2.3 仍开放。
 
 - [ ] 2.5 闭合 2.3 同一代的 seed failure consumer：消费 machine-approved Foundation/WorkspaceSeed 分类，区分 StartCommit 的已认证目标终态与 PM 的错误 grant、非 canonical 回复及未完成/未知结果；seed 失败保留诊断并按依赖范围阻止就绪，独立 seed 仍按已批准依赖继续，Foundation 失败保留冻结语义。必须共同交付 kernel health/readiness、PM 终态观察、合法 Wait/Close 和原 owner 的 D90 回收，不能只按 status 值吞错或在当前 Unhealthy/Live/Consumed 前置下猜测重等、重发、close、退款。验收覆盖 normal/system、独立与依赖 seed、Foundation 对照、错误回复、stale/replay 及合法资源释放点；[固定输入反例和消费者前置](../poc-to-target-cutover/reviews/20261005-b1-seed-failure-consumer-review.md)。本项是原 B1 的细分交付，不另建启动或清理 owner。

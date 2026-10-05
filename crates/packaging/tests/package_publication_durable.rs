@@ -86,13 +86,15 @@ fn machine<'a>(
         base.logical_block_bytes(),
         base.control_pages(),
         base.slots(),
-        base.kernel_bootstrap_profile(),
+        base.kernel_bootstrap_profile()
+            .expect("the canonical machine manifest has a single-kernel placement"),
         base.kernel_device_aperture(),
         base.candidate_attempt_ceiling(),
         base.trusted_keys(),
         epoch,
         keys,
-        base.boot_service_set_policy(),
+        base.boot_service_set_policy()
+            .expect("the canonical machine manifest has a single-kernel C4 profile"),
         packaging::qemu_virt_m1_c3::bootstrap_catalog_binding(),
     )
     .unwrap()

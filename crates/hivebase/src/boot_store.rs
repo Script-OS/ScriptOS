@@ -85,14 +85,12 @@ impl<'keys> BootMachinePolicy<'keys> {
     fn from_validated_manifest<'roots>(
         manifest: MachineGenerationManifest<'keys, 'roots>,
     ) -> Result<Self, BootStoreError> {
+        let roots = manifest
+            .boot_service_set_policy()
+            .ok_or(BootStoreError::InvalidPolicy)?;
         // The original workspace owner binds the complete runtime journal before Frozen.
         // Reject a binary compiled without the matching import/journal contract.
-        if manifest
-            .boot_service_set_policy()
-            .runtime_memory()
-            .is_some()
-            && !cfg!(feature = "c4-memory-import")
-        {
+        if roots.runtime_memory().is_some() && !cfg!(feature = "c4-memory-import") {
             return Err(BootStoreError::InvalidPolicy);
         }
         let machine_policy_epoch = manifest.machine_policy_epoch();
@@ -100,7 +98,9 @@ impl<'keys> BootMachinePolicy<'keys> {
         let logical_block_bytes = manifest.logical_block_bytes();
         let control_pages = manifest.control_pages();
         let slots = manifest.slots();
-        let kernel_bootstrap_profile = manifest.kernel_bootstrap_profile();
+        let kernel_bootstrap_profile = manifest
+            .kernel_bootstrap_profile()
+            .ok_or(BootStoreError::InvalidPolicy)?;
         let kernel_device_aperture = manifest.kernel_device_aperture();
         let candidate_attempt_ceiling = manifest.candidate_attempt_ceiling();
         let trusted_keys = manifest.trusted_keys();

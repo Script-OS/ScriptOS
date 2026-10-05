@@ -88,6 +88,48 @@ B1 2.2/2.3 验收须保留实际构建依赖和 exact 工件：改变已批准 r
 generation sequence 不应改变同一组工件的稳定 machine policy。不能使用占位 revision、ELF
 摘要排除区或二次构建后忽略不匹配来闭合。当前 codec/host fixture 不证明此工件门已通过。
 
+### 1.2 完整 M1 machine-generation preimage
+
+M1 使用同一 provisioning owner 产生的 `MachineGenerationManifest::new_m1`。它的完整
+machine policy 在两份 kernel ELF 完成后才构造；完整 topology、任一侧最终 revision 或
+machine digest 不得进入 SoS 编译输入。旧 `SingleKernel` 构造的 `SOS.boot-machine-policy.v5\0`
+preimage 和字节顺序保持不变。M1 分支使用 `SOS.boot-machine-policy.v6\0`，其后紧接
+`tag:u8=2`，再按以下顺序编码：
+
+1. 共同字段：`machine_policy_epoch:u64-le`、`block_resource_digest:32`、
+   `logical_block_bytes:u32-le`；control page 0、control page 1、A slot、B slot 的
+   `(start_lba:u64-le, block_count:u64-le)`。
+2. SYSTEM 的三个 kernel placement windows，然后 normal 的三个 windows；每个 window 为
+   `(start:u64-le, end:u64-le)`。
+3. SYSTEM device aperture `(start:u64-le,end:u64-le)`、
+   `candidate_attempt_ceiling:u32-le`、`trusted_key_count:u32-le`，再逐项编码
+   `key_id:32 || public_key:32`。
+4. 既有 provenance component：`epoch:u64-le || key_count:u32-le || reserved:u32-le=0`，
+   然后按 key ID 严格递增编码每项 `key_id:32 || public_key:32`；再接唯一
+   `M1BootTopologyPolicyProfile` v3 digest、最后的 104-byte canonical `CatalogBinding`。
+
+M1 topology digest 固定 SYSTEM/normal 顺序，包含两侧 workspace/root policy、已批准的
+kernel revision、plan/image object 索引及 digest、roles 和 raw caller bindings。generation
+sequence、source digest、local bundle digest不属于稳定 machine-policy preimage，仍由签名
+slot/source 与启动回执核对。这里不改变任一 bundle/object digest 算法。
+
+SYSTEM 与 normal 位于不同 VM，二者 GPA placement windows 可以重叠。SYSTEM aperture 只按
+SYSTEM kernel windows 检查；这不放宽 HPA reservation、物理 backing 或 owner 排他规则。
+`MachineGenerationManifest::boot_service_set_policy()` 与
+`kernel_bootstrap_profile()` 对 M1 返回 `None`；旧 C3/C4 root-set、placement、image 与
+formal entry 消费者必须用原错误路径拒绝 M1，不能默取 SYSTEM profile。现有
+`M1BootSourcePolicy::from_manifest(manifest, generation_sequence)` 是 source parser 使用的
+既有投影：从该 manifest 取 topology digest、两侧 workspace ID 与受保护 slot 总容量，再
+接收当前 generation sequence。它不新增 DTO，不验签，也不授予读盘或启动权限。
+
+Machine manifest 对槽容量按分支校验：旧 `SingleKernel` 使用 `BOOT_SLOT_BUNDLE_OFFSET` 与
+单 bundle `MAX_BOOT_BUNDLE_BYTES`；M1 使用 source slot offset 4096 和
+`MAX_M1_BOOT_SOURCE_BYTES`，其中上界为
+`2 * MAX_BOOT_BUNDLE_BYTES + 8191`，并要求至少容纳 4096-byte source header block。M1 的
+source parser 再按 `4096 + exact_source_bytes` 检查真实受保护槽总容量。不得先用旧单 bundle
+上界拒绝合法的双 bundle source，也不得把格式上限当作当前机器槽的可用容量；例如本机
+QEMU 每个 protected slot 的 32 MiB 限制仍更窄。
+
 ## 2. Slot v2 header 与 control
 
 槽仍有 4096-byte header block，source 固定从槽内 offset 4096 开始。v2 header 沿用

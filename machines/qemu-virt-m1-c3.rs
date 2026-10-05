@@ -2361,6 +2361,8 @@ pub fn kernel_bootstrap_policy() -> ([u8; 32], KernelBootstrapPlacementProfile) 
     let manifest = manifest();
     (
         manifest.policy_digest(),
-        manifest.kernel_bootstrap_profile(),
+        manifest
+            .kernel_bootstrap_profile()
+            .expect("the canonical C3 machine manifest has a single-kernel placement"),
     )
 }

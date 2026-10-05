@@ -9,9 +9,7 @@ use shared::{
         boot_bundle_digest, boot_object_digest, BootBundleError, BootBundleView, BootObjectKind,
         MAX_BOOT_BUNDLE_BYTES,
     },
-    boot_policy::{
-        M1BootTopologyPolicyProfile, M1WorkspaceBootPolicyProfile, MachineHandlePublicationProfile,
-    },
+    boot_policy::{M1WorkspaceBootPolicyProfile, MachineHandlePublicationProfile},
     boot_root::{
         BootExecutionContextPlan, BootHandleSourceKind, InitialHandlePlanView, RootImagePlanView,
     },
@@ -27,6 +25,7 @@ use shared::{
         M1_BOOT_SOURCE_HEADER_BLOCK_BYTES, M1_BOOT_SOURCE_HEADER_BYTES, M1_BOOT_SOURCE_MAGIC,
         M1_BOOT_SOURCE_SLOT_OFFSET, M1_BOOT_SOURCE_VERSION,
     },
+    machine_generation::MachineGenerationManifest,
 };
 
 use crate::kernel_elf::{
@@ -236,9 +235,8 @@ pub fn encode_m1_boot_source(
     Ok(bytes)
 }
 
-/// Reconcile two complete local bundles and original kernel ELFs with one reviewed topology,
-/// then encode the source. The caller must obtain `topology` and slot capacity from the current
-/// machine manifest; this host function does not grant signing or boot authority.
+/// Reconcile both complete local bundles and original kernel ELFs with the same checked machine
+/// manifest that owns topology and protected slot capacity. This host function grants no authority.
 #[allow(clippy::too_many_arguments)]
 pub fn encode_approved_m1_boot_source(
     system_bundle_bytes: &[u8],
@@ -247,10 +245,14 @@ pub fn encode_approved_m1_boot_source(
     normal_elf: &[u8],
     system_kernel_policy: KernelElfBuildPolicy,
     normal_kernel_policy: KernelElfBuildPolicy,
-    topology: M1BootTopologyPolicyProfile<'_>,
+    manifest: MachineGenerationManifest<'_, '_>,
     generation_sequence: u64,
-    protected_slot_bytes: u64,
 ) -> Result<Vec<u8>, M1BootSourceEncodeError> {
+    let policy = M1BootSourcePolicy::from_manifest(manifest, generation_sequence)
+        .ok_or(M1BootSourceEncodeError::ApprovalMismatch)?;
+    let topology = manifest
+        .m1_boot_topology()
+        .ok_or(M1BootSourceEncodeError::ApprovalMismatch)?;
     let system = topology.system();
     let normal = topology.normal();
     if system_kernel_policy.kernel_image_bytes_object != system.kernel_image_object_index()
@@ -286,10 +288,10 @@ pub fn encode_approved_m1_boot_source(
         system_bundle_bytes,
         normal_bundle_bytes,
         generation_sequence,
-        topology.policy_digest(),
-        system.roots().roots()[0].system_workspace_id,
-        normal.roots().roots()[0].system_workspace_id,
-        protected_slot_bytes,
+        policy.topology_policy_digest,
+        policy.system_workspace_id,
+        policy.normal_workspace_id,
+        policy.protected_slot_bytes,
     )
 }
 
@@ -498,7 +500,7 @@ fn put_u64(bytes: &mut [u8], offset: usize, value: u64) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::boot_bundle::{
         encode_boot_bundle, BootBundleObject, BootBundleRoot, BootBundleSpec,
@@ -1340,11 +1342,259 @@ mod tests {
         .unwrap()
     }
 
+    // Only common physical/public provisioning data is reused from C4. The topology below is
+    // synthetic host input, not a production M1 approval or immutable machine configuration.
+    fn machine_with(
+        topology: M1BootTopologyPolicyProfile<'static>,
+        placement: [shared::boot_kernel::KernelBootstrapPlacementProfile; 2],
+        slots: [shared::machine_generation::MachineBootRange; 2],
+        aperture: shared::boot_kernel::KernelDeviceApertureProfile,
+    ) -> Option<MachineGenerationManifest<'static, 'static>> {
+        let common = crate::qemu_virt_m1_c3::manifest();
+        MachineGenerationManifest::new_m1(
+            common.machine_policy_epoch(),
+            common.boot_resource(),
+            common.block_resource_digest(),
+            common.logical_block_bytes(),
+            common.control_pages(),
+            slots,
+            placement,
+            aperture,
+            common.candidate_attempt_ceiling(),
+            common.trusted_keys(),
+            common.provenance_policy().epoch(),
+            common.provenance_policy().keys(),
+            topology,
+            common.bootstrap_catalog_binding(),
+        )
+    }
+
+    fn machine_for(
+        topology: M1BootTopologyPolicyProfile<'static>,
+    ) -> MachineGenerationManifest<'static, 'static> {
+        let common = crate::qemu_virt_m1_c3::manifest();
+        let placement = common.kernel_bootstrap_profile().unwrap();
+        machine_with(
+            topology,
+            [placement; 2],
+            common.slots(),
+            common.kernel_device_aperture(),
+        )
+        .unwrap()
+    }
+
+    pub(crate) fn approved_machine_fixture() -> MachineGenerationManifest<'static, 'static> {
+        machine_for(make_topology(
+            system_fixture().approved,
+            normal_fixture().approved,
+        ))
+    }
+
+    #[test]
+    fn m1_machine_preimage_has_complete_v6_order_and_explicit_classification() {
+        let manifest = approved_machine_fixture();
+        manifest.validate().unwrap();
+        assert!(manifest.boot_service_set_policy().is_none());
+        assert!(manifest.kernel_bootstrap_profile().is_none());
+        let topology = manifest.m1_boot_topology().unwrap();
+        let placements = manifest.m1_kernel_bootstrap_profiles().unwrap();
+        assert_eq!(placements[0], placements[1]); // Different VMs can use identical GPA geometry.
+        let mut bytes = b"SOS.boot-machine-policy.v6\0".to_vec();
+        bytes.push(2);
+        bytes.extend_from_slice(&manifest.machine_policy_epoch().to_le_bytes());
+        bytes.extend_from_slice(&manifest.block_resource_digest());
+        bytes.extend_from_slice(&manifest.logical_block_bytes().to_le_bytes());
+        for range in manifest.control_pages().into_iter().chain(manifest.slots()) {
+            bytes.extend_from_slice(&range.start_lba().to_le_bytes());
+            bytes.extend_from_slice(&range.block_count().to_le_bytes());
+        }
+        for placement in placements {
+            for window in placement.windows() {
+                bytes.extend_from_slice(&window.start().to_le_bytes());
+                bytes.extend_from_slice(&window.end().to_le_bytes());
+            }
+        }
+        bytes.extend_from_slice(&manifest.kernel_device_aperture().start().to_le_bytes());
+        bytes.extend_from_slice(&manifest.kernel_device_aperture().end().to_le_bytes());
+        bytes.extend_from_slice(&manifest.candidate_attempt_ceiling().to_le_bytes());
+        bytes.extend_from_slice(&(manifest.trusted_keys().len() as u32).to_le_bytes());
+        for key in manifest.trusted_keys() {
+            bytes.extend_from_slice(&key.key_id());
+            bytes.extend_from_slice(&key.public_key());
+        }
+        let provenance = manifest.provenance_policy();
+        bytes.extend_from_slice(&provenance.epoch().to_le_bytes());
+        bytes.extend_from_slice(&(provenance.keys().len() as u32).to_le_bytes());
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        for key in provenance.keys() {
+            bytes.extend_from_slice(&key.key_id());
+            bytes.extend_from_slice(&key.public_key());
+        }
+        bytes.extend_from_slice(&topology.policy_digest());
+        bytes.extend_from_slice(&manifest.bootstrap_catalog_binding().to_bytes());
+        assert_eq!(manifest.policy_digest(), *blake3::hash(&bytes).as_bytes());
+        let first = M1BootSourcePolicy::from_manifest(manifest, 7).unwrap();
+        let next = M1BootSourcePolicy::from_manifest(manifest, 8).unwrap();
+        assert_eq!(first.topology_policy_digest, next.topology_policy_digest);
+        assert_eq!(first.system_workspace_id, 8);
+        assert_eq!(first.normal_workspace_id, 7);
+        assert_eq!(
+            first.protected_slot_bytes,
+            manifest.slots()[0].bytes(512).unwrap()
+        );
+        assert!(M1BootSourcePolicy::from_manifest(manifest, 0).is_none());
+        assert!(M1BootSourcePolicy::from_manifest(crate::qemu_virt_m1_c3::manifest(), 7).is_none());
+    }
+
+    #[test]
+    fn m1_machine_binds_both_placements_and_topology_without_cross_vm_alias_rule() {
+        use shared::boot_kernel::{
+            KernelBootstrapPlacementProfile, KernelBootstrapPlacementWindow,
+        };
+        let manifest = approved_machine_fixture();
+        let topology = manifest.m1_boot_topology().unwrap();
+        let placements = manifest.m1_kernel_bootstrap_profiles().unwrap();
+        let shifted = KernelBootstrapPlacementProfile::new([
+            KernelBootstrapPlacementWindow::new(0x4000_1000, 0x6000_0000).unwrap(),
+            placements[0].windows()[1],
+            placements[0].windows()[2],
+        ])
+        .unwrap();
+        for index in 0..2 {
+            let mut changed = placements;
+            changed[index] = shifted;
+            let value = machine_with(
+                topology,
+                changed,
+                manifest.slots(),
+                manifest.kernel_device_aperture(),
+            )
+            .unwrap();
+            assert_ne!(value.policy_digest(), manifest.policy_digest());
+        }
+        let aperture_overlap = KernelBootstrapPlacementProfile::new([
+            KernelBootstrapPlacementWindow::new(0x2000_0000, 0x2020_0000).unwrap(),
+            placements[0].windows()[1],
+            placements[0].windows()[2],
+        ])
+        .unwrap();
+        assert!(machine_with(
+            topology,
+            [aperture_overlap, placements[1]],
+            manifest.slots(),
+            manifest.kernel_device_aperture()
+        )
+        .is_none());
+        assert!(machine_with(
+            topology,
+            [placements[0], aperture_overlap],
+            manifest.slots(),
+            manifest.kernel_device_aperture()
+        )
+        .is_some());
+        for system in [true, false] {
+            let original = if system {
+                topology.system()
+            } else {
+                topology.normal()
+            };
+            let altered = M1WorkspaceBootPolicyProfile::new(
+                system,
+                original.roots(),
+                [0x91; 32],
+                original.kernel_plan_digest(),
+                original.kernel_image_digest(),
+            )
+            .unwrap();
+            let changed = if system {
+                make_topology(altered, topology.normal())
+            } else {
+                make_topology(topology.system(), altered)
+            };
+            assert_ne!(
+                machine_for(changed).policy_digest(),
+                manifest.policy_digest()
+            );
+        }
+        for index in 0..9 {
+            for mask_change in [false, true] {
+                let mut bindings = topology.raw_store().bindings();
+                if mask_change {
+                    bindings[index].operation_mask = 3;
+                } else {
+                    bindings[index].domain = RawStoreDomainId::new(100 + index as u64).unwrap();
+                }
+                let changed = M1BootTopologyPolicyProfile::new(
+                    topology.system(),
+                    topology.normal(),
+                    M1RawStorePolicyProfile::new(&bindings).unwrap(),
+                )
+                .unwrap();
+                assert_ne!(
+                    machine_for(changed).policy_digest(),
+                    manifest.policy_digest()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn m1_machine_slot_bound_uses_complete_source_capacity() {
+        use shared::machine_generation::MachineBootRange;
+        let manifest = approved_machine_fixture();
+        let topology = manifest.m1_boot_topology().unwrap();
+        let placements = manifest.m1_kernel_bootstrap_profiles().unwrap();
+        let capacity =
+            M1_BOOT_SOURCE_SLOT_OFFSET + shared::m1_boot_source::MAX_M1_BOOT_SOURCE_BYTES;
+        let max_blocks = capacity / 512;
+        let slots = |blocks| {
+            [
+                MachineBootRange::new(2048, blocks).unwrap(),
+                MachineBootRange::new(2048 + blocks, blocks).unwrap(),
+            ]
+        };
+        for blocks in [16, 128 * 1024 * 1024 / 512, max_blocks] {
+            let value = machine_with(
+                topology,
+                placements,
+                slots(blocks),
+                manifest.kernel_device_aperture(),
+            )
+            .unwrap();
+            value.validate().unwrap();
+            assert_eq!(
+                M1BootSourcePolicy::from_manifest(value, 7)
+                    .unwrap()
+                    .protected_slot_bytes,
+                blocks * 512
+            );
+        }
+        for blocks in [8, max_blocks + 1, u64::MAX / 512 + 1] {
+            assert!(machine_with(
+                topology,
+                placements,
+                slots(blocks),
+                manifest.kernel_device_aperture()
+            )
+            .is_none());
+        }
+        let mut mismatched = slots(16);
+        mismatched[1] = MachineBootRange::new(mismatched[1].start_lba(), 17).unwrap();
+        assert!(machine_with(
+            topology,
+            placements,
+            mismatched,
+            manifest.kernel_device_aperture()
+        )
+        .is_none());
+    }
+
     #[test]
     fn approved_m1_source_reconciles_system_and_normal_bundles() {
         let system = system_fixture();
         let normal = normal_fixture();
         let topology = make_topology(system.approved, normal.approved);
+        let manifest = machine_for(topology);
         let elf = crate::elf_page_template::tests::formal_fixture();
         let system_policy = KernelElfBuildPolicy {
             kernel_image_bytes_object: 37,
@@ -1363,11 +1613,24 @@ mod tests {
             &elf,
             system_policy,
             normal_policy,
-            topology,
+            manifest,
             7,
-            1 << 20,
         )
         .unwrap();
+        assert_eq!(
+            encode_approved_m1_boot_source(
+                &[],
+                &[],
+                &[],
+                &[],
+                system_policy,
+                normal_policy,
+                crate::qemu_virt_m1_c3::manifest(),
+                7,
+            )
+            .unwrap_err(),
+            M1BootSourceEncodeError::ApprovalMismatch
+        );
         let digest = m1_boot_source_digest(&source);
         let parsed = M1BootSourceView::parse(
             &source,
@@ -1376,7 +1639,9 @@ mod tests {
                 topology_policy_digest: topology.policy_digest(),
                 system_workspace_id: 8,
                 normal_workspace_id: 7,
-                protected_slot_bytes: 1 << 20,
+                protected_slot_bytes: manifest.slots()[0]
+                    .bytes(manifest.logical_block_bytes())
+                    .unwrap(),
             },
             &digest,
         )
@@ -1394,9 +1659,8 @@ mod tests {
             &elf,
             system_policy,
             normal_policy,
-            topology,
+            manifest,
             8,
-            1 << 20,
         )
         .unwrap();
         assert_ne!(
@@ -1410,7 +1674,9 @@ mod tests {
                 topology_policy_digest: topology.policy_digest(),
                 system_workspace_id: 8,
                 normal_workspace_id: 7,
-                protected_slot_bytes: 1 << 20,
+                protected_slot_bytes: manifest.slots()[0]
+                    .bytes(manifest.logical_block_bytes())
+                    .unwrap(),
             },
             &m1_boot_source_digest(&next_source),
         )
@@ -1423,9 +1689,8 @@ mod tests {
             &elf,
             system_policy,
             normal_policy,
-            topology,
+            manifest,
             7,
-            1 << 20,
         )
         .is_err());
         let mut changed_elf = elf.clone();
@@ -1437,9 +1702,8 @@ mod tests {
             &elf,
             system_policy,
             normal_policy,
-            topology,
+            manifest,
             7,
-            1 << 20,
         )
         .is_err());
         assert!(encode_approved_m1_boot_source(
@@ -1452,9 +1716,8 @@ mod tests {
                 ..system_policy
             },
             normal_policy,
-            topology,
+            manifest,
             7,
-            1 << 20,
         )
         .is_err());
         assert!(encode_approved_m1_boot_source(
@@ -1464,9 +1727,17 @@ mod tests {
             &elf,
             system_policy,
             normal_policy,
-            topology,
+            machine_with(
+                topology,
+                manifest.m1_kernel_bootstrap_profiles().unwrap(),
+                [
+                    shared::machine_generation::MachineBootRange::new(2048, 16).unwrap(),
+                    shared::machine_generation::MachineBootRange::new(2064, 16).unwrap()
+                ],
+                manifest.kernel_device_aperture(),
+            )
+            .unwrap(),
             7,
-            4096,
         )
         .is_err());
         let wrong_revision = M1WorkspaceBootPolicyProfile::new(
@@ -1485,9 +1756,8 @@ mod tests {
             &elf,
             system_policy,
             normal_policy,
-            wrong_topology,
+            machine_for(wrong_topology),
             7,
-            1 << 20,
         )
         .is_err());
     }

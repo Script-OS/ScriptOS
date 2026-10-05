@@ -27,6 +27,36 @@ normal namespace从LBA 133120开始；正式host authoring固定96MiB，原发�
 运行出口仍待5.7/5.8验收。下文带旧日期的六根/七根、旧对象索引、旧版本和“当前”实测句子
 均保留当时证据含义，不能作为本代输入。后文运行期内存部分已更新本代实际额度和准入。
 
+### MachineGenerationManifest 的 M1 变体（2026-10-06）
+
+`MachineGenerationManifest` 现区分 private `SingleKernel` 与 `M1` profile。原
+`SingleKernel` 构造与 `SOS.boot-machine-policy.v5\0` preimage 字节顺序保持不变；它仍只表达
+一个 BootServiceSet 与一组 kernel placement。M1 使用 `new_m1`，以同一 machine owner 提供
+双 VM topology 和 SYSTEM、normal 两组 local kernel placement。M1 是 v6 machine generation，
+不从旧 `boot_service_set_policy()` 或 `kernel_bootstrap_profile()` getter 合成、选择或默认
+SYSTEM。M1 manifest 在两个 ELF 构建完成后生成，不得进入 SoS 编译输入；早期 local source
+继续只投影本 VM 实际消费的输入。
+
+M1 的稳定 preimage 精确为：`SOS.boot-machine-policy.v6\0`，随后 `tag:u8=2`；接着复用原
+v5 的共同字段及顺序：`machine_policy_epoch:u64-le`、`block_resource_digest:32`、
+`logical_block_bytes:u32-le`、control page 0/1 与 A/B slot 的 `(start_lba:u64-le,
+block_count:u64-le)`，然后按 **SYSTEM 三 placement windows、normal 三 placement
+windows** 编码各自 `(start:u64-le,end:u64-le)`。接下来是 SYSTEM device aperture 的
+`start/end:u64-le`、`candidate_attempt_ceiling:u32-le`、`trusted_key_count:u32-le` 与每项
+`key_id:32 || public_key:32`、原 provenance preimage component、唯一
+`M1BootTopologyPolicyProfile` v3 digest，最后是原 104-byte `CatalogBinding`。source 的
+generation sequence 不进入该稳定摘要；它仍是签名 source/slot 的逐代字段。
+
+旧 `SingleKernel` preimage 不加 tag、不改 v5 的字段顺序。M1 的 normal GPA placement 与
+SYSTEM GPA placement 可以重叠，因为它们属于不同 VM；SYSTEM aperture 只与 SYSTEM 的
+kernel windows 校验。此点不改变各自映射背后的 HPA reservation、owner 排他或物理资源准入。
+M1 topology 同时持有两侧 root/profile 与 kernel pair 批准；不能把旧单一 BootServiceSet
+当作统一 M1 healthy root set。旧 C3/C4 root、placement、bundle/image 消费者遇到 M1 必须
+通过 `None`/既有错误路径拒绝，不能取 SYSTEM 一侧作为默认值。
+
+这段描述的是 shared machine-generation 编码合同，不代表 machine manifest producer、HiveBase
+双侧 ELF 对账、私有 handoff 或 SoS 双侧 consumer 已完成；B1 任务保持开放。
+
 ## D125：machine generation 的信任输入只能有一个编译期来源
 
 `BootMachinePolicy` 不能从 raw disk、DTB、设备枚举顺序、环境变量、QEMU 命令行或测试 fixture
@@ -42,17 +72,21 @@ manifest 至少固定：
 - expected logical block size；
 - 两张 4096-byte boot-control page 的 exact block ranges；
 - 两个等长 A/B protected boot slot 的 exact block ranges；
-- kernel image、bootstrap stack与VS page-table arena的三组exact machine placement windows；
-- SYSTEM workspace 的exact Device guest-physical aperture。当前C3 profile要求该可见range为4KiB
+- `SingleKernel` profile 中 kernel image、bootstrap stack与VS page-table arena的三组exact
+  machine placement windows；M1 profile 分别保存 SYSTEM 与 normal 各三组windows；
+- `SingleKernel` 的 SYSTEM workspace，或 M1 SYSTEM VM 的exact Device guest-physical aperture。
+  当前C3 profile要求该可见range为4KiB
   对齐、非空、不超过2MiB且完整落在同一Sv39x4 L0 table；其所在1GiB root branch由Device独占，
-  不能与任何kernel placement window或boot-private branch共享；
+  不能与同一 SYSTEM kernel 的placement window或boot-private branch共享；
 - candidate attempt ceiling；
 - 有界、key-id 与 public key 均唯一的 Ed25519 trust roster，其中每项只有 opaque `key_id`
   与 public key。相同 public key 不能以不同 key-id 重复出现，避免外部 signing key 对应多个
   slot identity；
 - 独立provenance trust epoch与按派生key ID排序的完整公钥roster；
 - 根工件生成前固定的`bootstrap_catalog: CatalogBinding`，104-byte canonical编码位于v5 preimage末尾；
-- exact BootServiceSet policy profile：canonical root顺序、generation-local nonzero
+- `SingleKernel` profile 使用 exact BootServiceSet policy；M1 profile 使用双 VM topology 与
+  每 VM 的 local root/profile/kernel pair approval，不以一个根集合代替两侧。前者的字段为
+  canonical root顺序、generation-local nonzero
   `RootRoleId`、唯一PM genesis、direct `StartAfter` mask、每个root的四类object/package digest、
   SYSTEM ExecutionContext与ABI/loader/grant revisions、有限launch/initial-grant window、唯一MM
   handoff recipient、每个root唯一的`LayoutWindow=[start,end)`与nonzero/16-byte-aligned最大stack
@@ -68,9 +102,10 @@ mapping/guard；最大stack random padding必须非零且16-byte aligned。任�
 无法容纳都在任何AddressSpace/PTE/object mutation前拒绝。SYSTEM MM接管时获得的仍是seal固定的
 同一窗口，不能从machine profile、bundle或运行时服务再选择第二份值。
 
-root policy 是同一 machine-generation manifest 的一部分，不是 signed bundle 自己声明的
-“允许列表”。其 canonical digest 必须进入 machine-policy digest，使host provisioner、HiveBase
-handoff 与formal SoS consumer对同一 profile 对账。运行时的bundle digest、boot attempt、slot/source
+root/topology policy 是同一 machine-generation manifest 的一部分，不是 signed bundle 自己声明的
+“允许列表”。`SingleKernel` 纳入其 BootServiceSet digest；M1 纳入唯一 topology v3 digest。对应
+摘要必须进入 machine-policy digest，使host provisioner、HiveBase handoff 与formal SoS consumer
+对同一 profile 对账。运行时的bundle digest、boot attempt、slot/source
 epoch属于本次受保护事务的correlation fact，不能编译进profile；root plan/context/handle/image object
 digest可以编译进profile，因为这些对象不包含formal kernel bytes或machine-policy digest，不产生
 hash自引用。formal kernel自身的object/image digest不得反向进入它内嵌的machine policy。
@@ -86,7 +121,9 @@ protected I/O 前进入 recovery。
 
 1. formal boot/HiveBase 工件中的不可变 machine policy；
 2. raw image builder 的 protected-range 布局、初始 canonical boot-control page 和 A/B slot
-   placement；同一source也供formal SoS kernel编译取得placement与exact BootRootPolicy profile；
+   placement；`SingleKernel` 同一source也供formal SoS kernel编译取得placement与exact
+   BootRootPolicy profile。M1 的两个 SoS 则编译消费同一 provisioning source 的早期本地投影，
+   完整 manifest 不进入两个 ELF；
 3. signed BootBundle producer对root顺序、依赖、object引用和package digest的构建期对账。producer
    只能序列化manifest已经决定的事实，不能从目录扫描、文件名或运行时服务发现补选root。
 

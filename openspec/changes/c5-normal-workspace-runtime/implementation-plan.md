@@ -63,6 +63,8 @@ MM 的[本地 typed 合同、complete artifact 与 Entry gate](evidence/20261005
 
 无环编译前置已增加[本地 typed 源码投影及后置逐字节对账](evidence/20261006-b1-local-kernel-source.md)。现有 M1 workspace 构造器与 pre-ELF 投影复用同一 root 结构检查；后置对账从完整 workspace profile 取得同一本地 root 集合，保持最终 ELF revision/pair digests 在编译输入之外。生成源码实际编译回读采用明确合成的九/四根输入，不证明这些根的工件、provenance、资源或授权已交付。完整 producer 须从唯一 provisioning source 验证实际 artifacts、审阅该投影并构建两个 ELF，再重建 exact pair、核对完整 manifest；正式 SoS 入口与私有 handoff 迁移仍归 2.3。
 
+原 B1 2.2 已增加[完整机器输入分型与 source 投影](evidence/20261006-b1-complete-machine-input.md)：唯一 Manifest 的 M1 分支包含既有 topology v3 和 SYSTEM/normal placement，完整摘要为 v6/tag2；approved source encoder 从该 Manifest 投影既有 source policy 并保留实际 ELF/root/object 对账。旧 root-set/placement 消费者明确拒绝 M1。合成 host 画像不等于真实机器 provisioning；完整 artifact orchestration、两侧 local source adapter、raw caller/grant、HiveBase/SoS 私有关联及 guest 仍按原 2.2/2.3/2.5 交付。
+
 ### B2 — 一次性物化与分阶段启动
 
 | 项目 | 合同 |

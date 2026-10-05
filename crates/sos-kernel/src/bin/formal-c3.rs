@@ -211,7 +211,7 @@ extern "C" fn formal_rust_entry(snapshot: *const FormalEntrySnapshot) -> ! {
     }
     let Some(policy) = ManifestBootRootPolicy::new(
         manifest.machine_policy_epoch(),
-        manifest.boot_service_set_policy(),
+        manifest.boot_service_set_policy().unwrap_or_else(|| fail()),
     ) else {
         fail();
     };
@@ -239,7 +239,9 @@ extern "C" fn formal_rust_entry(snapshot: *const FormalEntrySnapshot) -> ! {
             &presented_snapshot,
             state,
             manifest.policy_digest(),
-            manifest.kernel_bootstrap_profile(),
+            manifest
+                .kernel_bootstrap_profile()
+                .unwrap_or_else(|| fail()),
         ) else {
             fail();
         };

@@ -69,7 +69,9 @@ mod tests {
             qemu_virt_m1_c3::kernel_bootstrap_policy(),
             (
                 manifest.policy_digest(),
-                manifest.kernel_bootstrap_profile()
+                manifest
+                    .kernel_bootstrap_profile()
+                    .expect("the canonical machine manifest has a single-kernel placement")
             )
         );
     }

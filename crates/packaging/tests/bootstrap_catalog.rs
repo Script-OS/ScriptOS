@@ -427,13 +427,15 @@ fn provisioned_catalog_and_full_records_survive_actual_file_recovery() {
         base.logical_block_bytes(),
         base.control_pages(),
         base.slots(),
-        base.kernel_bootstrap_profile(),
+        base.kernel_bootstrap_profile()
+            .expect("the canonical machine manifest has a single-kernel placement"),
         base.kernel_device_aperture(),
         base.candidate_attempt_ceiling(),
         base.trusted_keys(),
         1,
         &keys,
-        base.boot_service_set_policy(),
+        base.boot_service_set_policy()
+            .expect("the canonical machine manifest has a single-kernel C4 profile"),
         packaging::qemu_virt_m1_c3::bootstrap_catalog_binding(),
     )
     .unwrap();
@@ -452,13 +454,15 @@ fn provisioned_catalog_and_full_records_survive_actual_file_recovery() {
         base.logical_block_bytes(),
         base.control_pages(),
         base.slots(),
-        base.kernel_bootstrap_profile(),
+        base.kernel_bootstrap_profile()
+            .expect("the canonical machine manifest has a single-kernel placement"),
         base.kernel_device_aperture(),
         base.candidate_attempt_ceiling(),
         base.trusted_keys(),
         1,
         &revoked_keys,
-        base.boot_service_set_policy(),
+        base.boot_service_set_policy()
+            .expect("the canonical machine manifest has a single-kernel C4 profile"),
         binding,
     )
     .unwrap();
