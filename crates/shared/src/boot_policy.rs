@@ -734,6 +734,7 @@ pub struct M1WorkspaceBootPolicyProfile<'profile> {
 
 pub const M1_SYSTEM_ROOT_COUNT: u32 = 9;
 pub const M1_NORMAL_ROOT_COUNT: u32 = 4;
+pub const M1_FOUNDATION_ROOT_COUNT: u32 = 3;
 
 const M1_SYSTEM_BOOT_ROLES: [M1BootEntryRole; M1_SYSTEM_ROOT_COUNT as usize] = [
     M1BootEntryRole::ProcessManager,

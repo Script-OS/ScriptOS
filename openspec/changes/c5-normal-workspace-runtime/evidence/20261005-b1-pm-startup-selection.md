@@ -27,3 +27,16 @@ M1 的两个本地 PM 使用同一 Native ELF。机器批准的 RootImageBytes �
 - `git diff --check` 与 `openspec validate c5-normal-workspace-runtime --strict`：通过。
 
 尚无把此 ELF 和真实 build provenance 接入 machine manifest 的完整 root/初始 grant producer；MM、Audit、seed、九 raw domain、两 kernel 私有 handoff、资源预检及 guest 启动未完成。B1 2.2/2.3 不勾选。本片的 cross 成功只证明 PM ELF 可构建，host 转换只证明 ELF→PM plan/image；均不等于已运行两 VM。
+
+## Seed terminal 的 PM 边界补正
+
+2026-10-05 复核发现：旧 PM 循环把任意 permit terminal 都转为 `process_exit_declare(ProviderDead, PermitTerminal)`。在 M1，索引 3 起是 WorkspaceSeed；其 terminal 不表示 Foundation PM 死亡。现在 M1 PM 只在 Foundation permit terminal 时保留旧退出路径；seed terminal 跳过 StartCommit，继续观察后续固定 seed，并保持 PM 自身存活。未在 terminal 分支调用 Close：当前 kernel 的 typed boot-permit Close 要求目标 root 已有 live start，未启动失败 seed 不符合该前置。该行为不制造成功、Ready 或额外授权。
+
+验证使用独立 `CARGO_TARGET_DIR=/tmp/scriptos-m1-seed-pm-target`：
+
+- `cargo test --manifest-path crates/system-services/Cargo.toml --features m1-boot --bin scriptos-pm`：7 passed，包括两侧 seed terminal 和 Foundation terminal 分支。
+- 同命令以 `--features m1-boot,c4-memory-import` 运行：7 passed；默认配置：7 passed。
+- `cargo fmt --manifest-path crates/system-services/Cargo.toml -- --check` 与 `git diff --check`：通过。
+- 按上文正式 Native flags 重新交叉编译 `--features m1-boot --bin scriptos-pm`：exit 0，当前 ELF SHA-256 `27a5ca7132fe752e158a68709b3bbdb827a8ef01dfc50fb1111c272a76a265ea`。
+
+这只纠正 PM 自身的错误退出。当前 `boot_generation_ledger::commit_root_start_failed` 仍将任意非 PM root 失败记为全代 `Unhealthy`，并 terminalize 所有未启动 permits；当前 typed Close 仍拒绝未启动失败 seed。B1 2.3 必须在同代 signed entry 分类的实际 kernel consumer 中完成局部依赖失败、观测释放与 D90 owner 回收；此处 host mock 和交叉编译不构成真实 kernel/guest 验收。

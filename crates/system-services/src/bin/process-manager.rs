@@ -40,8 +40,6 @@ use shared::system_boot::{
     c4_pm_boot_clock_handle as pm_boot_clock_handle,
     c4_pm_child_start_permit as pm_child_start_permit, C4_SYSTEM_ROOT_COUNT as SYSTEM_ROOT_COUNT,
 };
-#[cfg(all(any(target_os = "scriptos", test), feature = "m1-boot"))]
-use shared::system_boot::{m1_pm_boot_clock_handle, m1_pm_child_start_permit, m1_pm_root_count};
 #[cfg(all(
     any(target_os = "scriptos", test),
     not(feature = "m1-boot"),
@@ -49,6 +47,11 @@ use shared::system_boot::{m1_pm_boot_clock_handle, m1_pm_child_start_permit, m1_
 ))]
 use shared::system_boot::{
     pm_boot_clock_handle, pm_child_start_permit, C3_SYSTEM_ROOT_COUNT as SYSTEM_ROOT_COUNT,
+};
+#[cfg(all(any(target_os = "scriptos", test), feature = "m1-boot"))]
+use shared::{
+    boot_policy::M1_FOUNDATION_ROOT_COUNT,
+    system_boot::{m1_pm_boot_clock_handle, m1_pm_child_start_permit, m1_pm_root_count},
 };
 #[cfg(all(test, not(feature = "m1-boot")))]
 use tests::invoke;
@@ -123,7 +126,7 @@ fn pm_main(context: StartupContext<'static>) -> ! {
             )
         });
         let mut expected_sequence = 0;
-        loop {
+        let commit_eligible = loop {
             let deadline = request_deadline(clock).unwrap_or_else(|error| {
                 fail_after_ready(
                     PmBootstrapFailureStage::Deadline,
@@ -149,14 +152,23 @@ fn pm_main(context: StartupContext<'static>) -> ! {
             };
             expected_sequence = observation.readiness_sequence();
             if observation.terminal() {
+                #[cfg(feature = "m1-boot")]
+                if root_index >= M1_FOUNDATION_ROOT_COUNT {
+                    // A failed seed is not a PM failure. Kernel B1 must handle the terminal
+                    // observation and its dependency-scoped cleanup.
+                    break false;
+                }
                 fail_after_ready(
                     PmBootstrapFailureStage::PermitTerminal,
                     KernelStatus::ProviderDead,
                 );
             }
             if observation.commit_eligible() {
-                break;
+                break true;
             }
+        };
+        if !commit_eligible {
+            continue;
         }
 
         let deadline = request_deadline(clock).unwrap_or_else(|error| {
@@ -755,7 +767,7 @@ mod m1_tests {
         assert_eq!(stopped.0, stop_after);
     }
 
-    fn run_roster(system: bool, root_count: u32) {
+    fn run_roster(system: bool, root_count: u32, terminal_from: Option<u32>) {
         let clock = m1_pm_boot_clock_handle(root_count).unwrap();
         let ticks = 100;
         let epoch = 1;
@@ -793,10 +805,20 @@ mod m1_tests {
                     words: [
                         0,
                         child as u64,
-                        pack_wait_observation(0, START_PERMIT_READY_COMMIT_ELIGIBLE),
+                        pack_wait_observation(
+                            0,
+                            if terminal_from.is_some_and(|first| child >= first) {
+                                START_PERMIT_READY_TERMINAL
+                            } else {
+                                START_PERMIT_READY_COMMIT_ELIGIBLE
+                            },
+                        ),
                     ],
                 }),
             ));
+            if terminal_from.is_some_and(|first| child >= first) {
+                continue;
+            }
             queue.push_back((
                 clock_now,
                 Ok(KernelCallSuccess {
@@ -817,12 +839,70 @@ mod m1_tests {
 
     #[test]
     fn normal_pm_consumes_only_three_local_permits_then_yields() {
-        run_roster(false, M1_NORMAL_ROOT_COUNT);
+        run_roster(false, M1_NORMAL_ROOT_COUNT, None);
     }
 
     #[test]
     fn system_pm_consumes_only_eight_local_permits_then_yields() {
-        run_roster(true, M1_SYSTEM_ROOT_COUNT);
+        run_roster(true, M1_SYSTEM_ROOT_COUNT, None);
+    }
+
+    #[test]
+    fn normal_seed_terminal_does_not_declare_pm_exit() {
+        run_roster(false, M1_NORMAL_ROOT_COUNT, Some(M1_FOUNDATION_ROOT_COUNT));
+    }
+
+    #[test]
+    fn system_seed_terminal_preserves_pm_while_observing_remaining_seeds() {
+        run_roster(true, M1_SYSTEM_ROOT_COUNT, Some(M1_FOUNDATION_ROOT_COUNT));
+    }
+
+    #[test]
+    fn foundation_terminal_still_declares_pm_exit() {
+        let clock = m1_pm_boot_clock_handle(M1_NORMAL_ROOT_COUNT).unwrap();
+        let permit = m1_pm_child_start_permit(1, M1_NORMAL_ROOT_COUNT).unwrap();
+        let clock_now = TrapCall::clock_now(clock).unwrap();
+        let ticks = 100;
+        let deadline = AbsoluteDeadline::new(ticks + PM_BOOT_REQUEST_WINDOW_TICKS, 1);
+        let exit = TrapCall::process_exit_declare(
+            KernelStatus::ProviderDead as u32,
+            PmBootstrapFailureStage::PermitTerminal as u32,
+        );
+        run_until_stop(
+            startup(false),
+            VecDeque::from([
+                (
+                    clock_now,
+                    Ok(KernelCallSuccess {
+                        words: [ticks, 1, 0],
+                    }),
+                ),
+                (
+                    TrapCall::boot_root_ready(pm_ready_contract_digest()).unwrap(),
+                    empty(),
+                ),
+                (
+                    clock_now,
+                    Ok(KernelCallSuccess {
+                        words: [ticks, 1, 0],
+                    }),
+                ),
+                (
+                    TrapCall::wait_start_permit(
+                        permit,
+                        START_PERMIT_READY_COMMIT_ELIGIBLE | START_PERMIT_READY_TERMINAL,
+                        0,
+                        deadline,
+                    )
+                    .unwrap(),
+                    Ok(KernelCallSuccess {
+                        words: [0, 1, pack_wait_observation(0, START_PERMIT_READY_TERMINAL)],
+                    }),
+                ),
+                (exit, empty()),
+            ]),
+            exit,
+        );
     }
 
     #[test]
