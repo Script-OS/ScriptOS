@@ -22,6 +22,7 @@ pub mod identity_root;
 pub mod initial_capability_bindings;
 pub mod kernel_bootstrap;
 pub mod kernel_elf;
+pub mod m1_boot_source;
 pub mod namespace_bindings;
 mod namespace_projection;
 pub mod native_capability_bindings;

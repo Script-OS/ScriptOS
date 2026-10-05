@@ -1,0 +1,228 @@
+//! Host-only canonical encoder for the authority-free M1 source envelope.
+//!
+//! This encodes two already canonical BootBundle byte strings. It does not select a machine
+//! policy, sign a slot, or grant boot authority.
+
+use shared::{
+    boot_bundle::{boot_bundle_digest, BootBundleError, BootBundleView, MAX_BOOT_BUNDLE_BYTES},
+    m1_boot_source::{
+        m1_boot_source_digest, M1BootSourceError, M1BootSourcePolicy, M1BootSourceView,
+        M1_BOOT_SOURCE_HEADER_BLOCK_BYTES, M1_BOOT_SOURCE_HEADER_BYTES, M1_BOOT_SOURCE_MAGIC,
+        M1_BOOT_SOURCE_SLOT_OFFSET, M1_BOOT_SOURCE_VERSION,
+    },
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum M1BootSourceEncodeError {
+    InnerBundle(BootBundleError),
+    Source(M1BootSourceError),
+    SizeOverflow,
+    SourceCapacityExceeded,
+}
+
+impl From<BootBundleError> for M1BootSourceEncodeError {
+    fn from(error: BootBundleError) -> Self {
+        Self::InnerBundle(error)
+    }
+}
+
+impl From<M1BootSourceError> for M1BootSourceEncodeError {
+    fn from(error: M1BootSourceError) -> Self {
+        Self::Source(error)
+    }
+}
+
+/// Encode the canonical SYSTEM-then-normal source and verify it with the shared parser.
+///
+/// `protected_slot_bytes` is the complete protected slot size, including the slot header block.
+pub fn encode_m1_boot_source(
+    system_bundle_bytes: &[u8],
+    normal_bundle_bytes: &[u8],
+    generation_sequence: u64,
+    topology_policy_digest: [u8; 32],
+    system_workspace_id: u64,
+    normal_workspace_id: u64,
+    protected_slot_bytes: u64,
+) -> Result<Vec<u8>, M1BootSourceEncodeError> {
+    let system_bundle = BootBundleView::parse(system_bundle_bytes)?;
+    let normal_bundle = BootBundleView::parse(normal_bundle_bytes)?;
+    if system_bundle.header().generation_sequence != generation_sequence
+        || normal_bundle.header().generation_sequence != generation_sequence
+    {
+        return Err(M1BootSourceEncodeError::Source(
+            M1BootSourceError::GenerationMismatch,
+        ));
+    }
+    if system_bundle_bytes.is_empty()
+        || normal_bundle_bytes.is_empty()
+        || system_bundle_bytes.len() > MAX_BOOT_BUNDLE_BYTES
+        || normal_bundle_bytes.len() > MAX_BOOT_BUNDLE_BYTES
+    {
+        return Err(M1BootSourceEncodeError::Source(
+            M1BootSourceError::BundleRangeInvalid,
+        ));
+    }
+
+    let system_offset = M1_BOOT_SOURCE_HEADER_BLOCK_BYTES;
+    let system_end = system_offset
+        .checked_add(system_bundle_bytes.len())
+        .ok_or(M1BootSourceEncodeError::SizeOverflow)?;
+    let normal_offset = system_end
+        .checked_add(M1_BOOT_SOURCE_HEADER_BLOCK_BYTES - 1)
+        .ok_or(M1BootSourceEncodeError::SizeOverflow)?
+        & !(M1_BOOT_SOURCE_HEADER_BLOCK_BYTES - 1);
+    let source_bytes = normal_offset
+        .checked_add(normal_bundle_bytes.len())
+        .ok_or(M1BootSourceEncodeError::SizeOverflow)?;
+    let source_bytes_u64 =
+        u64::try_from(source_bytes).map_err(|_| M1BootSourceEncodeError::SizeOverflow)?;
+    let slot_end = M1_BOOT_SOURCE_SLOT_OFFSET
+        .checked_add(source_bytes_u64)
+        .ok_or(M1BootSourceEncodeError::SizeOverflow)?;
+    if protected_slot_bytes < M1_BOOT_SOURCE_SLOT_OFFSET || slot_end > protected_slot_bytes {
+        return Err(M1BootSourceEncodeError::SourceCapacityExceeded);
+    }
+
+    let mut bytes = vec![0u8; source_bytes];
+    bytes[0..8].copy_from_slice(&M1_BOOT_SOURCE_MAGIC);
+    put_u16(&mut bytes, 8, M1_BOOT_SOURCE_VERSION);
+    put_u16(&mut bytes, 10, M1_BOOT_SOURCE_HEADER_BYTES as u16);
+    put_u64(&mut bytes, 16, source_bytes_u64);
+    put_u64(&mut bytes, 24, generation_sequence);
+    bytes[32..64].copy_from_slice(&topology_policy_digest);
+    put_u64(&mut bytes, 64, system_workspace_id);
+    put_u64(&mut bytes, 72, normal_workspace_id);
+    put_u64(&mut bytes, 80, system_offset as u64);
+    put_u64(
+        &mut bytes,
+        88,
+        u64::try_from(system_bundle_bytes.len())
+            .map_err(|_| M1BootSourceEncodeError::SizeOverflow)?,
+    );
+    bytes[96..128].copy_from_slice(&boot_bundle_digest(system_bundle_bytes));
+    put_u64(&mut bytes, 128, normal_offset as u64);
+    put_u64(
+        &mut bytes,
+        136,
+        u64::try_from(normal_bundle_bytes.len())
+            .map_err(|_| M1BootSourceEncodeError::SizeOverflow)?,
+    );
+    bytes[144..176].copy_from_slice(&boot_bundle_digest(normal_bundle_bytes));
+    bytes[system_offset..system_end].copy_from_slice(system_bundle_bytes);
+    bytes[normal_offset..source_bytes].copy_from_slice(normal_bundle_bytes);
+
+    let policy = M1BootSourcePolicy {
+        generation_sequence,
+        topology_policy_digest,
+        system_workspace_id,
+        normal_workspace_id,
+        protected_slot_bytes,
+    };
+    let digest = m1_boot_source_digest(&bytes);
+    M1BootSourceView::parse(&bytes, policy, &digest)?;
+    Ok(bytes)
+}
+
+fn put_u16(bytes: &mut [u8], offset: usize, value: u16) {
+    bytes[offset..offset + 2].copy_from_slice(&value.to_le_bytes());
+}
+
+fn put_u64(bytes: &mut [u8], offset: usize, value: u64) {
+    bytes[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::boot_bundle::{
+        encode_boot_bundle, BootBundleObject, BootBundleRoot, BootBundleSpec,
+    };
+    use shared::boot_bundle::BootObjectKind;
+
+    fn bundle(generation_sequence: u64) -> Vec<u8> {
+        let kinds = [
+            BootObjectKind::RootImagePlan,
+            BootObjectKind::ExecutionContext,
+            BootObjectKind::InitialHandlePlan,
+            BootObjectKind::RootImagePlan,
+            BootObjectKind::ExecutionContext,
+            BootObjectKind::InitialHandlePlan,
+            BootObjectKind::RootImageBytes,
+            BootObjectKind::KernelBootstrapPlan,
+            BootObjectKind::KernelImageBytes,
+        ];
+        encode_boot_bundle(&BootBundleSpec {
+            generation_sequence,
+            roots: vec![
+                BootBundleRoot {
+                    root_role_id: 10,
+                    pm_genesis: true,
+                    kernel_abi_revision: 1,
+                    root_image_plan_object: 0,
+                    execution_context_object: 1,
+                    initial_handle_plan_object: 2,
+                    dependencies: vec![],
+                },
+                BootBundleRoot {
+                    root_role_id: 20,
+                    pm_genesis: false,
+                    kernel_abi_revision: 1,
+                    root_image_plan_object: 3,
+                    execution_context_object: 4,
+                    initial_handle_plan_object: 5,
+                    dependencies: vec![0],
+                },
+            ],
+            objects: kinds
+                .into_iter()
+                .enumerate()
+                .map(|(index, kind)| BootBundleObject {
+                    kind,
+                    bytes: vec![index as u8 + 1],
+                })
+                .collect(),
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn canonical_source_roundtrips_with_shared_parser() {
+        let system = bundle(7);
+        let normal = bundle(7);
+        let topology = [9; 32];
+        let source = encode_m1_boot_source(&system, &normal, 7, topology, 11, 12, 1 << 20).unwrap();
+        let digest = m1_boot_source_digest(&source);
+        let parsed = M1BootSourceView::parse(
+            &source,
+            M1BootSourcePolicy {
+                generation_sequence: 7,
+                topology_policy_digest: topology,
+                system_workspace_id: 11,
+                normal_workspace_id: 12,
+                protected_slot_bytes: 1 << 20,
+            },
+            &digest,
+        )
+        .unwrap();
+        assert_eq!(parsed.bytes(), source);
+        assert_eq!(parsed.system_digest(), boot_bundle_digest(&system));
+        assert_eq!(parsed.normal_digest(), boot_bundle_digest(&normal));
+    }
+
+    #[test]
+    fn rejects_generation_mismatch_and_insufficient_slot() {
+        let system = bundle(7);
+        let wrong_generation = bundle(8);
+        assert_eq!(
+            encode_m1_boot_source(&system, &wrong_generation, 7, [9; 32], 11, 12, 1 << 20),
+            Err(M1BootSourceEncodeError::Source(
+                M1BootSourceError::GenerationMismatch
+            ))
+        );
+        let normal = bundle(7);
+        assert_eq!(
+            encode_m1_boot_source(&system, &normal, 7, [9; 32], 11, 12, 4096),
+            Err(M1BootSourceEncodeError::SourceCapacityExceeded)
+        );
+    }
+}

@@ -6,6 +6,10 @@
 generation sequence、protected slot 容量和预期 source digest；核 canonical envelope、
 两份 BootBundle v1、两级 digest、两份序号与物理范围后返回只读本地视图。
 
+后续 host `packaging::m1_boot_source::encode_m1_boot_source` 接受两份**已编码**本地
+BootBundle bytes，按同一布局写零填充与摘要，并立即用 shared parser 回读。它只实现
+可复用的编码机制，不选择 machine policy、构建 normal ELF、核 M1 9/4 roster 或签 slot。
+
 新 slot/control v2、machine-policy preimage、九个 raw caller domain、真实 normal
 kernel/roots、packaging 签名 producer、HiveBase 来源及本地 Frozen terminal、两个 kernel
 的 Foundation/seed 消费、资源预检和 guest 验收均未实现；B1 2.2/2.3 仍开放。现有 C4
@@ -25,8 +29,12 @@ slot/control、单 source lease 与原 kernel/PM 健康语义仍在生产代码�
   未触碰共享的 `target/`。仅有原 `bootstrap_preparation` dead-code warnings。
 - 最终 parser SHA-256 `577d5262be524e34af3966e9dbb380a54bd8a363774726666e979761b43d4593`；
   修订后的格式规格 SHA-256 `a7234df48f3c4c238d77bb6e87a58d5d00a67f23fadebab0278c8aa07982b633`。
-  `openspec validate c5-normal-workspace-runtime --strict`、限定 diff check 及四个受影响
+  `openspec validate c5-normal-workspace-runtime --strict`、限定 diff check 及受影响
   Markdown 的本地链接检查均通过。
+- host encoder 的两个定向测试以独立 target 执行
+  `cargo test -p packaging --lib m1_boot_source`，2 passed、0 failed；该 target 已清理。
+  `rustfmt --check --edition 2021 crates/packaging/src/m1_boot_source.rs` 与 diff check 通过。
+  encoder SHA-256 `3c0916d0a1cb53f488f1732e69eeea5ab6bcd03a2a7d05c362ba7972fb0bb894`。
 
 一轮独立设计审查指出原 C4 `CommitMaterialized` 会物理关闭整份 source；若让 SYSTEM
 本地 Frozen 等待 normal 延后启动后的父 source 释放，将形成前置环。规格与 D123/
