@@ -3,7 +3,7 @@ use packaging::dependency_bindings::{
     ContentBinding, ContentProvider, DependencyBindings, PackageInput,
 };
 use packaging::external_views::{ExternalViews, MountTarget, ViewBinding, ViewInput};
-use packaging::initial_capability_bindings::Deployment;
+use packaging::initial_capability_bindings::{Deployment, DeploymentRealm};
 use packaging::namespace_bindings::*;
 use packaging::state_bindings::{self as state, StateBindings};
 use shared::assembly_data_grant::{
@@ -215,7 +215,7 @@ fn seven_roots_use_the_same_checked_content_and_state_with_independent_bytes() {
 fn deployment() -> Deployment<'static> {
     Deployment {
         workspace: 1,
-        user: 7,
+        realm: DeploymentRealm::User(7),
         key: "app",
     }
 }
@@ -254,7 +254,7 @@ fn namespace_projection_rebuilds_content_and_checks_outer_domain() {
             ..deployment()
         },
         Deployment {
-            user: 8,
+            realm: DeploymentRealm::User(8),
             ..deployment()
         },
     ] {
@@ -1084,7 +1084,7 @@ mod initial_capability_join {
     fn deployment() -> Deployment<'static> {
         Deployment {
             workspace: 1,
-            user: 7,
+            realm: DeploymentRealm::User(7),
             key: "app",
         }
     }
@@ -1210,7 +1210,7 @@ mod initial_capability_join {
                 ..deployment()
             },
             Deployment {
-                user: 0,
+                realm: DeploymentRealm::User(0),
                 ..deployment()
             },
             Deployment {
@@ -1244,7 +1244,7 @@ mod initial_capability_join {
                 ..deployment()
             },
             Deployment {
-                user: 8,
+                realm: DeploymentRealm::User(8),
                 ..deployment()
             },
             Deployment {

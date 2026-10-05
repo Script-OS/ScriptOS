@@ -10,10 +10,59 @@ use shared::kernel_abi::{
 };
 use shared::package_service_requirements::ServiceRequirement;
 
+/// Persistent subject choice, not evidence of machine authority or admission.
+/// SYSTEM uses the workspace resource parent; User uses its selected User parent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum DeploymentRealm {
+    System,
+    User(u64),
+}
+
+impl DeploymentRealm {
+    /// Namespace/state domain only. Absence of User bindings proves no authority.
+    pub fn user(self) -> Option<u64> {
+        match self {
+            Self::System => None,
+            Self::User(user) => Some(user),
+        }
+    }
+
+    pub(crate) fn is_well_formed(self) -> bool {
+        !matches!(self, Self::User(0))
+    }
+
+    pub(crate) fn encode(self, out: &mut Vec<u8>) {
+        match self {
+            Self::System => out.push(1),
+            Self::User(user) => {
+                out.push(2);
+                out.extend_from_slice(&user.to_le_bytes());
+            }
+        }
+    }
+
+    pub(crate) fn decode(input: &mut &[u8]) -> Option<Self> {
+        let (realm, length) = match *input.first()? {
+            1 => (Self::System, 1),
+            2 => {
+                let user = u64::from_le_bytes(input.get(1..9)?.try_into().ok()?);
+                if user == 0 {
+                    return None;
+                }
+                (Self::User(user), 9)
+            }
+            _ => return None,
+        };
+        *input = &input[length..];
+        Some(realm)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Deployment<'a> {
     pub workspace: u64,
-    pub user: u64,
+    pub realm: DeploymentRealm,
+    /// Unique declaration key within a workspace, independent of realm.
     pub key: &'a str,
 }
 
@@ -111,7 +160,7 @@ impl<'a> InitialCapabilityBindings<'a> {
         choices: &[SlotChoice<'a>],
     ) -> Result<Self, Error> {
         if deployment.workspace == 0
-            || deployment.user == 0
+            || !deployment.realm.is_well_formed()
             || !crate::external_views::valid_key(deployment.key)
         {
             return Err(Error::Domain);
@@ -121,7 +170,7 @@ impl<'a> InitialCapabilityBindings<'a> {
                 graph,
                 root,
                 deployment.workspace,
-                deployment.user,
+                deployment.realm.user(),
                 deployment.key,
             )
             .map_err(Error::Namespace)?;

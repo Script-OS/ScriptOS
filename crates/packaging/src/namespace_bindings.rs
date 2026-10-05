@@ -249,12 +249,12 @@ impl<'a> NamespaceBindings<'a> {
         dependencies: &DependencyBindings<'_>,
         node: u16,
         workspace: u64,
-        user: u64,
+        user: Option<u64>,
         deployment: &str,
     ) -> Result<(), Error> {
         if self.input.node != node
             || self.input.workspace != workspace
-            || self.input.user != Some(user)
+            || self.input.user != user
             || self.input.deployment != deployment
         {
             return Err(Error::Domain);

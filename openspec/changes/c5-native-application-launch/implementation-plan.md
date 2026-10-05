@@ -48,7 +48,17 @@ F1 尚未闭合。普通 SYSTEM 的 machine scoped grant 来源与 mint producer
 
 BP1 的默认图目前只有 PackageRevision/Entry ordinal，同一包入口在不同 provider/deployment 选择下不能固定同一个 Action/LoadPlan。F1 的[tasks 2.1](tasks.md)仍须定义从不可变 Assembly、checked deployment 和正确 SYSTEM/User 授权来源导出的持久 exact target，再让 BP1/BP2 引用它；已完成的 System subject/wire 支持不替代该目标，也不得把现有 User-oriented `NativeAction` digest 当 SYSTEM target，或靠配置自报 digest、UserId=0 补洞。此项未完成时，BP1 host parser 的通过不授真实 launch。
 
-见[普通目标边界审阅](evidence/20261006-ordinary-target-boundary-review.md)。下一步静态范围涵盖 deployment subject、namespace matching、resource parent、Action binding 与 load-plan reconstruction，并记录所需的格式代际切换和反例。任务 2.1 与 BP1 2.1a 在来源可追溯性及真实 consumer 的同目标行为得到验证前仍保持开放。
+见[普通目标边界审阅](evidence/20261006-ordinary-target-boundary-review.md)。本轮静态前置涵盖 deployment subject、namespace matching、resource parent、Action binding 与 load-plan reconstruction，格式代际切换和反例按下节记录。任务 2.1 与 BP1 2.1a 在来源可追溯性及真实 consumer 的同目标行为得到验证前仍保持开放。
+
+#### F1 2.1 静态部署域前置切片
+
+本片沿原 checked factory/import 和 NativeLoadPlan 表达 `Deployment(workspace, realm, key)`：显式 `SYSTEM` 或非零 `UserId`，不新增运行身份或授权来源。SYSTEM 可以位于 SYSTEM 或 normal workspace，实例资源直接受原 WorkspacePolicy 收窄；User 继续受 UserLimits 再受 workspace 收窄。User 资源行只覆盖实际 User，不为 SYSTEM 生成 UserId=0 或伪 admission。
+
+Namespace v1 继续固定完整静态选择，匹配外层 realm 的 User 私有绑定域：SYSTEM 对应 `user=None`，User 对应相同非零 UserId。`None` 本身不授 SYSTEM 权限；checked `/app`、`/deps` 和其余选择不创建 VFS 对象、NamespaceHandle 或 lease。最早 loader 的 Entry 是否需要 namespace grant 仍由真实 EntryContract 决定，本片不新增必需槽，不建立 SYSTEM VFS。本片保留原 DataGrant 的 User 接收者检查：当前 SYSTEM 的 data/mount 不能引用这类 grant，工作区 storage owner 也不能代替执行 subject。空 private/data/mount 是当前首个 fixture 的实际选择，不构成未来所有 SYSTEM 服务的数据访问合同；若需要 SYSTEM view，须沿原 namespace/F1/E 的授权 owner 明确合同，不能伪造 User 或放宽现有检查。`NoEnvironment` 保持独立。
+
+Window/Related/Workspace/Action/LoadPlan 的 producer、importer 和摘要 domain 同步硬切 v2，realm 统一编码为 `SYSTEM=1:u8` 或 `User=2:u8 + UserId:u64le`。namespace 分量仍为 v1 的 OptionUser；旧外层 magic、未知 realm、UserId=0、realm/namespace 错配均拒绝。部署键仍在每个 workspace 唯一，Action 按 `(workspace, realm, name)` 排序，realm 内 UserId 排序，声明/包的宿主序号不成为持久目标。
+
+该切片只验证静态共同表达、重新检查与实际 ELF load-plan 派生。machine scoped grant、User admission、已批准不可变 Assembly 的持久 exact target、SourceFactory、BP1 node/BP2 记录、真实 Start/MM Prepared 与 guest 尚未交付；2.1、BP1 2.1a 和 F2 保持开放。产品、实际 signed ELF 正反语料、完整测试及清理见[静态部署域证据](evidence/20261006-f1-static-deployment-realms.md)。
 
 [生产 assembler 接点审计](../poc-to-target-cutover/reviews/20261005-b1-v3-and-assembler-review.md)进一步固定 F1/F2 的实际前置：旧 assembler 初始六 handle 没有普通 LaunchAuthority/PM client，旧 Entry 在 Ready 前必调 Identity `DescribeRecovery`，Ready 后只有 sleep。D139 的 SYSTEM/normal 共用同一 assembler 主链，由本地批准 profile 与可信本机 exports 参数化；不能重排旧 C4 bytes 或复制常驻 bootstrap assembler。B1/F1 共同交付本地 scoped launch/PM/MM、Package、自域 raw、初始输入及 normal exports 的生产 grant；F2 在 Identity/Credential、用户 namespace/env 尚未运行时完成 assembler 恢复及首普通 loader 的最小交接，原用户 admission 之后仍核真实 Identity。删除 StartAfter 位、忽略 Identity 错误或只报告旧 Ready 均不满足此门。
 

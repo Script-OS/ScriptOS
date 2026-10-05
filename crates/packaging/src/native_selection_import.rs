@@ -2,7 +2,8 @@
 //! Parsing is not publication authentication or runtime authority.
 use crate::dependency_bindings::{DependencyBindings, MAX_CODE_MEMBERS, MAX_CODE_PROJECTION_BYTES};
 use crate::initial_capability_bindings::{
-    Deployment, GrantChoice, GrantLimits, GrantObject, GrantRef, SlotChoice, Source,
+    Deployment, DeploymentRealm, GrantChoice, GrantLimits, GrantObject, GrantRef, SlotChoice,
+    Source,
 };
 use crate::namespace_bindings::NamespaceBindings;
 use crate::native_capability_bindings::{
@@ -68,7 +69,7 @@ struct Provider {
     policy: Policy,
 }
 
-/// Parsed SOSNSEL1 input, borrowing strings and blobs. A successful parse does
+/// Parsed SOSNSEL2 input, borrowing strings and blobs. A successful parse does
 /// not validate cross references, policy intersections or namespace contents.
 pub struct NativeSelectionProjection<'a> {
     bytes: &'a [u8],
@@ -80,7 +81,7 @@ pub struct NativeSelectionProjection<'a> {
     actions: Vec<NativeAction<'a>>,
 }
 
-/// Parsed SOSWSEL1 choices. Remote rows contain related namespace witnesses,
+/// Parsed SOSWSEL2 choices. Remote rows contain related namespace witnesses,
 /// not complete namespaces or enough inputs to recompute provider aggregates.
 /// All exposed metadata remains untrusted until checked against complete input.
 pub struct WorkspaceSelectionProjection<'a> {
@@ -92,7 +93,7 @@ pub struct WorkspaceSelectionProjection<'a> {
 impl<'a> WorkspaceSelectionProjection<'a> {
     pub fn parse(bytes: &'a [u8]) -> Result<Self, ImportError> {
         let mut r = Reader { remaining: bytes };
-        if r.take(8)? != b"SOSWSEL1" {
+        if r.take(8)? != b"SOSWSEL2" {
             return Err(ImportError::Framing);
         }
         let owner = r.workspace()?;
@@ -161,7 +162,7 @@ impl<'a> WorkspaceSelectionProjection<'a> {
 impl<'a> NativeSelectionProjection<'a> {
     pub fn parse(bytes: &'a [u8]) -> Result<Self, ImportError> {
         let mut r = Reader { remaining: bytes };
-        if r.take(8)? != b"SOSNSEL1" {
+        if r.take(8)? != b"SOSNSEL2" {
             return Err(ImportError::Framing);
         }
         Self::parse_body(bytes, r, false)
@@ -198,7 +199,7 @@ impl<'a> NativeSelectionProjection<'a> {
         for index in 0..native_count {
             let deployment = Deployment {
                 workspace: r.u64()?,
-                user: r.u64()?,
+                realm: DeploymentRealm::decode(&mut r.remaining).ok_or(ImportError::Framing)?,
                 key: r.key()?,
             };
             let resources = r.resource()?;
@@ -341,6 +342,9 @@ impl<'a> NativeSelectionProjection<'a> {
 
     /// Re-run the Native capability/deployment checks before exposing the result.
     /// The graph must be checked against actual package/profile/provenance inputs;
+    /// its node references must use the parsed forest's canonical order (for
+    /// example, reconstructed by DependencyBindings::check_forest), not old host
+    /// input ordinals. No index correspondence is inferred from equal package bytes.
     /// namespace rows must follow this parsed declaration order. Their original
     /// checkers still verify the same graph and exact deployment/namespace bytes.
     /// The joint capability checker compares the checked namespaces' state

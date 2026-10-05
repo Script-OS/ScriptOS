@@ -1,6 +1,6 @@
 //! Source-bound ordinary Native load content. This is an unsealed host plan,
 //! not a published load authority, MM mapping or proof of launch admission.
-use crate::initial_capability_bindings::Deployment;
+use crate::initial_capability_bindings::{Deployment, DeploymentRealm};
 use crate::native_deployment_bindings::{NativeDeploymentBindings, WorkspacePolicy};
 use crate::native_elf::NativeElfDeclarations;
 use crate::native_load::NativeLoadRecipe;
@@ -174,13 +174,13 @@ impl<'a> NativeLoadPlan<'a> {
         &self.members
     }
 
-    /// SOSNLDP1 commits geometry, exact bindings and the existing NoTls/eager
+    /// SOSNLDP2 commits geometry, exact bindings and the existing NoTls/eager
     /// loader profile. Actual bases and unsealed output bytes are not persisted.
     pub fn projection(&self) -> Vec<u8> {
-        let mut out = b"SOSNLDP1".to_vec();
+        let mut out = b"SOSNLDP2".to_vec();
         out.extend_from_slice(&self.source);
         out.extend_from_slice(&self.target.workspace.to_le_bytes());
-        out.extend_from_slice(&self.target.user.to_le_bytes());
+        self.target.realm.encode(&mut out);
         blob(&mut out, self.target.key.as_bytes());
         out.extend_from_slice(&self.related);
         blob(&mut out, &self.namespace);
@@ -234,7 +234,7 @@ impl<'a> NativeLoadPlan<'a> {
     pub fn content_digest(&self) -> [u8; 32] {
         let bytes = self.projection();
         let mut hash = blake3::Hasher::new();
-        hash.update(b"ScriptOS Ordinary Native Load Plan v1\0");
+        hash.update(b"ScriptOS Ordinary Native Load Plan v2\0");
         hash.update(&(bytes.len() as u64).to_le_bytes());
         hash.update(&bytes);
         *hash.finalize().as_bytes()
@@ -346,7 +346,8 @@ fn count(out: &mut Vec<u8>, count: usize) {
 /// host decoder bound, not a new runtime quota or a promise to allocate it.
 pub const MAX_PROJECTION_BYTES: usize = 8
     + 32
-    + 16
+    + 8 // Workspace.
+    + 9 // Largest realm: User tag and nonzero UserId; SYSTEM is one byte.
     + 8
     + 64
     + 32
@@ -368,7 +369,7 @@ pub const MAX_PROJECTION_BYTES: usize = 8
             + 4
             + crate::native_load::MAX_RELOCATIONS * 34);
 
-/// Borrowed, UNVERIFIED SOSNLDP1 metadata. Parsing bounds the entire body but
+/// Borrowed, UNVERIFIED SOSNLDP2 metadata. Parsing bounds the entire body but
 /// neither reconstructs recipes nor establishes source/target authority.
 /// Use `check` against an independently derived plan before consuming content.
 pub struct NativeLoadPlanProjection<'a> {
@@ -387,19 +388,19 @@ impl<'a> NativeLoadPlanProjection<'a> {
             return Err(Error::Projection);
         }
         let mut r = Reader { remaining: bytes };
-        if r.take(8)? != b"SOSNLDP1" {
+        if r.take(8)? != b"SOSNLDP2" {
             return Err(Error::Projection);
         }
         let source = r.array()?;
         let workspace = u64::from_le_bytes(r.array()?);
-        let user = u64::from_le_bytes(r.array()?);
+        let realm = DeploymentRealm::decode(&mut r.remaining).ok_or(Error::Projection)?;
         let key = core::str::from_utf8(r.blob(64)?).map_err(|_| Error::Projection)?;
-        if workspace == 0 || user == 0 || !crate::external_views::valid_key(key) {
+        if workspace == 0 || !crate::external_views::valid_key(key) {
             return Err(Error::Projection);
         }
         let target = Deployment {
             workspace,
-            user,
+            realm,
             key,
         };
         let related = r.array()?;

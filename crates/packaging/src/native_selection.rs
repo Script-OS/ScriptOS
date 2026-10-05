@@ -148,9 +148,9 @@ fn project_mode(
     };
     let mut out = Vec::new();
     out.extend_from_slice(match mode {
-        Projection::Window => b"SOSNSEL1",
-        Projection::Related => b"SOSNREL1",
-        Projection::Workspace(_) => b"SOSWSEL1",
+        Projection::Window => b"SOSNSEL2",
+        Projection::Related => b"SOSNREL2",
+        Projection::Workspace(_) => b"SOSWSEL2",
     });
     if let Some(owner) = owner {
         workspace_policy(&mut out, owner);
@@ -175,7 +175,8 @@ fn project_mode(
         full_window
             || declaration.iter().any(|&original| {
                 let deployment = native[usize::from(original)].initial().deployment();
-                deployment.workspace == workspace && user.map_or(true, |u| deployment.user == u)
+                deployment.workspace == workspace
+                    && user.map_or(true, |u| deployment.realm.user() == Some(u))
             })
     };
     let workspace_rows: Vec<_> = bindings
@@ -218,7 +219,7 @@ fn project_mode(
         let instance = &native[usize::from(original)];
         let deployment = instance.initial().deployment();
         u64v(&mut out, deployment.workspace);
-        u64v(&mut out, deployment.user);
+        deployment.realm.encode(&mut out);
         if !related {
             blob(&mut out, deployment.key.as_bytes());
         }

@@ -70,10 +70,13 @@ source deadline，重试保留首次绝对deadline，重启/rollback必须重查
 ## 全部初始槽的静态选择（临时§107）
 
 `InitialCapabilityBindings`在同一DependencyBindings上内部生成NativeServiceBindings，
-结合目标Deployment(workspace、非零User、deployment key)、已检查的NamespaceBindings
-和按target_slot排序的全部槽选择。Namespace须明确绑定该User（即使没有User-private
-state），并重新比较同图派生的/app、/deps；静态user=None仍可用于独立描述，但不能被
-此普通启动组合当作已绑定的执行subject。部署名字只是选择输入，不认证membership。
+结合目标Deployment(workspace、显式realm、deployment key)、已检查的NamespaceBindings
+和按target_slot排序的全部槽选择。User namespace 须绑定相同非零 UserId（即使没有
+User-private state）；SYSTEM 匹配 user=None，并重新比较同图派生的/app、/deps。
+静态选择不创建 NamespaceHandle、不证明 SYSTEM 权限或 User admission；机器 scoped grant
+和 membership 仍须认证。真实 EntryContract 决定是否有 Namespace 槽，没有新增默认必需槽。
+原 data/mount recipient 检查未变：User DataGrant 不能供 SYSTEM 使用，当前 SYSTEM 静态
+namespace 无这类 grant 选择；实际 SYSTEM 数据授权如有需要仍由原 owner 明确合同。
 “同图”在这里指当前图重算出的相关挂载相等，不要求同一checker对象或整幅图相等；
 Service边、未选执行variant和无关子图不属于namespace内容，不能因此拒绝等价namespace。
 

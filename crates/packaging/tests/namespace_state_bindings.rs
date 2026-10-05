@@ -4,6 +4,7 @@ use ed25519_dalek::{Signer, SigningKey};
 use packaging::dependency_bindings::{
     ContentBinding, ContentProvider, DependencyBindings, PackageInput,
 };
+use packaging::initial_capability_bindings::DeploymentRealm;
 use packaging::namespace_bindings::{
     ActionView, ActionVisibility, Error as NamespaceError, NamespaceBindings, NamespaceInput,
     NamespaceProjection, TmpPolicy,
@@ -274,7 +275,7 @@ fn real_user_and_workspace_state_choices_change_namespace_and_related_projection
     let imported_states = StateBindings::check_projections(&state_inputs, &projections).unwrap();
     let deployment = packaging::initial_capability_bindings::Deployment {
         workspace: 1,
-        user: 7,
+        realm: DeploymentRealm::User(7),
         key: "app",
     };
     let imported = parsed

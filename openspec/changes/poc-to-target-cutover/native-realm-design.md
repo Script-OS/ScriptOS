@@ -2,16 +2,17 @@
 
 > 2026-09-09，4.2，临时 §111。按用户授权采用推荐方案。
 > 本文补持久隔离选择；不签发 WorkspaceAdmission，不创建执行容器或 gateway。
-> 下文 `Deployment(workspace,user,key)` 是当前 User-only Native 静态组合的输入，
-> 不是 D139 对普通 SYSTEM 的排除规则。M1 普通 SYSTEM 的持久 subject 与 scoped
-> 授权来源由 [F1 2.1](../c5-native-application-launch/tasks.md) 与 BP1 联合闭合；
-> 它既不是非零 User 的伪装，也不是 BootRoot。
+> F1 2.1 的静态前置将 Deployment 扩为显式 SYSTEM/User realm，共用原检查与重建路径。
+> 已批准的持久 exact target、机器 scoped grant / User admission 来源和实际启动仍由
+> [F1 2.1](../c5-native-application-launch/tasks.md) 与 BP1 联合闭合，静态枚举不授权限。
 
 ## realm 由哪些已有事实组成
 
-`Deployment(workspace,user,key)` 已经固定普通部署域，user 必须非零。workspace、User
-仍须在激活时由各自权威认证，部署键不创建额外身份或额度。realm 不需要另一个自证
-权限的整数，也不需要为每个 RuntimeCode 成员建立独立 policy。
+`Deployment(workspace,realm,key)` 固定普通静态部署域，realm 为 SYSTEM 或带非零 UserId
+的 User。SYSTEM 可以处于 normal workspace；它与 User 的 workspace 来源、machine grant
+或 admission 仍须在激活时认证。SYSTEM 实例直接受 workspace 资源父行约束，User 仍沿
+workspace→User→instance 收窄；部署键不创建身份或额度，也不为每个 RuntimeCode 成员
+建立独立 policy。namespace 的 user=None 只匹配 SYSTEM 的无 User 私有绑定选择，不自证权限。
 
 进程边界沿用对象模型：每个 Process 独立地址空间，全部 sibling Thread 和实际载入的
 RuntimeCode 共享该 Process 的身份、CAP、safe 与故障域。一个库没有自己的普通执行
@@ -98,7 +99,7 @@ candidate、原始limits、最终effective全部入选择，即使两份输入�
 这仍是所调用服务的规则交集，不包含gateway额外buffer/channel开销；实际跨域总资源
 和异步transport账本须在运行门独立检查，不能把一次服务reservation代算所有开销。
 
-SOSNSEL1/SOSNREL1在每个client槽原PolicyGroup之后编码route：同workspace为`0:u8`；
+SOSNSEL2/SOSNREL2在每个client槽原PolicyGroup之后编码route：同workspace为`0:u8`；
 跨workspace为`1:u8`、gateway GrantRef及边界PolicyGroup。SlotRef只用于host关联，
 投影按已有canonical Native/client槽遍历写入，不重复写原input ordinal。related只含
 被遍历Native自己的出边；provider的反向clients不会把其它出口来源/规则带进投影。

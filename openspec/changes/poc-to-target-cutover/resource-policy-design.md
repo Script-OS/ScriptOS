@@ -41,11 +41,13 @@ sealed page可以resident而没有Preserve commitment。不会按resident额度�
 ## 层次只是共同的上限
 
 同一Native组合包含显式workspace行、(workspace,user)行和逐instance行，分别绑定已经
-检查的Deployment域。workspace/user表按数值键严格排序，恰好覆盖所有选中实例使用的
-域；不能遗漏、重复或加入无引用行。instance表与原Native输入顺序恰好对应。
+检查的Deployment域。workspace表覆盖全部实例；User表只覆盖真实User realm，不为
+SYSTEM 添加 UserId=0 或伪 User 行。两表按原数值键严格排序，不能遗漏、重复或加入
+无引用行。instance表与原Native输入顺序恰好对应。
 
-同一workspace内period_ns完全一致，CPU/I/O及全部占用上限从workspace到user到instance
-逐项不增大。不用不同周期的平均比值证明可收窄：平均速率相同也可能允许不同burst。
+同一workspace内period_ns完全一致，User 的 CPU/I/O及全部占用上限从workspace到User
+到instance逐项不增大；SYSTEM instance 直接受同一workspace父行约束，不取得 BootRoot
+reserve 或无限额度。不用不同周期的平均比值证明可收窄：平均速率相同也可能允许不同burst。
 不同workspace可以明确选择不同周期。没有从当前Clock读取默认周期或自动填充quota。
 
 这些数字是ceiling，不是提前分配或保证能同时兑现的reservation。因此多个child的

@@ -7,7 +7,7 @@ use packaging::dependency_bindings::{
 };
 use packaging::external_views::ExternalViews;
 use packaging::initial_capability_bindings::{
-    Deployment, GrantChoice, GrantLimits, SlotChoice, Source,
+    Deployment, DeploymentRealm, GrantChoice, GrantLimits, SlotChoice, Source,
 };
 use packaging::namespace_bindings::{
     ActionView, ActionVisibility, NamespaceBindings, NamespaceInput, TmpPolicy,
@@ -207,7 +207,7 @@ fn with_checked_plan(
             executable: 0,
             deployment: Deployment {
                 workspace: 7,
-                user: 11,
+                realm: DeploymentRealm::User(11),
                 key: "consumer",
             },
             namespace: &namespace,

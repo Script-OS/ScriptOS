@@ -145,7 +145,7 @@ fn actual_two_providers_change_only_the_chosen_dependency_closure() {
 fn actual_provider_choices_bind_imported_assembly_action_and_load_cache() {
     use packaging::external_views::ExternalViews;
     use packaging::initial_capability_bindings::{
-        Deployment, GrantChoice, GrantLimits, SlotChoice, Source,
+        Deployment, DeploymentRealm, GrantChoice, GrantLimits, SlotChoice, Source,
     };
     use packaging::namespace_bindings::{
         ActionView, ActionVisibility, NamespaceBindings, NamespaceInput, TmpPolicy,
@@ -232,7 +232,7 @@ fn actual_provider_choices_bind_imported_assembly_action_and_load_cache() {
                     executable: 0,
                     deployment: Deployment {
                         workspace: 7,
-                        user: 11,
+                        realm: DeploymentRealm::User(11),
                         key: "consumer",
                     },
                     namespace: &namespace,
@@ -303,13 +303,19 @@ fn actual_provider_choices_bind_imported_assembly_action_and_load_cache() {
                     );
                     assert_eq!(
                         imported
-                            .action_binding_projection(owner, 11, "run")
+                            .action_binding_projection(owner, DeploymentRealm::User(11), "run")
                             .unwrap(),
-                        checked.action_binding_projection(owner, 11, "run").unwrap()
+                        checked
+                            .action_binding_projection(owner, DeploymentRealm::User(11), "run")
+                            .unwrap()
                     );
                     assert_eq!(
-                        imported.action_binding_digest(owner, 11, "run").unwrap(),
-                        checked.action_binding_digest(owner, 11, "run").unwrap()
+                        imported
+                            .action_binding_digest(owner, DeploymentRealm::User(11), "run")
+                            .unwrap(),
+                        checked
+                            .action_binding_digest(owner, DeploymentRealm::User(11), "run")
+                            .unwrap()
                     );
                     let imported_plan = NativeLoadPlan::check(imported, owner, 0).unwrap();
                     assert_eq!(imported_plan.projection(), plan.projection());
@@ -434,18 +440,20 @@ fn actual_provider_choices_bind_imported_assembly_action_and_load_cache() {
 
             // An independent wire construction from the selected raw objects,
             // including the direct provider's actual symbol definition.
-            let mut expected = b"SOSNLDP1".to_vec();
+            let mut expected = b"SOSNLDP2".to_vec();
             let mut bad_framing: Vec<(usize, Vec<u8>)> = vec![
-                (0, b"SOSNACT1".to_vec()),
+                (0, b"SOSNACT2".to_vec()),
                 (40, 0u64.to_le_bytes().to_vec()),
-                (48, 0u64.to_le_bytes().to_vec()),
-                (56, u64::MAX.to_le_bytes().to_vec()),
-                (64, vec![0xff]),
-                (114, vec![0]), // Full namespace mode cannot become related-only.
+                (48, vec![0]),
+                (49, 0u64.to_le_bytes().to_vec()),
+                (57, u64::MAX.to_le_bytes().to_vec()),
+                (65, vec![0xff]),
+                (115, vec![0]), // Full namespace mode cannot become related-only.
             ];
-            let mut unchecked_fields = vec![8, 64, 72]; // source, target key, related digest
+            let mut unchecked_fields = vec![8, 65, 73]; // source, target key, related digest
             expected.extend_from_slice(&checked.assembly_content_digest(owner).unwrap());
             expected.extend_from_slice(&7u64.to_le_bytes());
+            expected.push(2); // User realm.
             expected.extend_from_slice(&11u64.to_le_bytes());
             expected.extend_from_slice(&8u64.to_le_bytes());
             expected.extend_from_slice(b"consumer");
@@ -583,14 +591,16 @@ fn actual_provider_choices_bind_imported_assembly_action_and_load_cache() {
                     "field at {at}"
                 );
             }
-            let mut hash_input = b"ScriptOS Ordinary Native Load Plan v1\0".to_vec();
+            let mut hash_input = b"ScriptOS Ordinary Native Load Plan v2\0".to_vec();
             hash_input.extend_from_slice(&(expected.len() as u64).to_le_bytes());
             hash_input.extend_from_slice(&expected);
             assert_eq!(plan.content_digest(), *blake3::hash(&hash_input).as_bytes());
             (
                 checked.related_selection_digest(0).unwrap(),
                 checked.assembly_content_digest(owner).unwrap(),
-                checked.action_binding_digest(owner, 11, "run").unwrap(),
+                checked
+                    .action_binding_digest(owner, DeploymentRealm::User(11), "run")
+                    .unwrap(),
                 plan.content_digest(),
                 bytes,
                 window,

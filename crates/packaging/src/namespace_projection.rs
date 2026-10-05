@@ -157,7 +157,7 @@ impl<'a> NamespaceProjection<'a> {
         node: u16,
         deployment: Deployment<'b>,
     ) -> Result<NamespaceBindings<'b>, Error> {
-        if self.workspace != deployment.workspace || self.user != Some(deployment.user) {
+        if self.workspace != deployment.workspace || self.user != deployment.realm.user() {
             return Err(Error::Domain);
         }
         let namespace = NamespaceBindings::check(
@@ -167,7 +167,7 @@ impl<'a> NamespaceProjection<'a> {
             NamespaceInput {
                 node,
                 workspace: deployment.workspace,
-                user: Some(deployment.user),
+                user: deployment.realm.user(),
                 deployment: deployment.key,
                 actions: ActionView {
                     assembler_deployment: self.assembler,

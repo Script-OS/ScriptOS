@@ -1625,7 +1625,7 @@ fn native_self_binds_full_state_declaration_scope_and_migration_choice() {
 fn native_capabilities_reject_cross_instance_state_writers() {
     use packaging::external_views::ExternalViews;
     use packaging::initial_capability_bindings::{
-        Deployment, GrantChoice, GrantLimits, SlotChoice, Source,
+        Deployment, DeploymentRealm, GrantChoice, GrantLimits, SlotChoice, Source,
     };
     use packaging::namespace_bindings::{
         ActionView, ActionVisibility, NamespaceBindings, NamespaceInput, TmpPolicy,
@@ -1786,12 +1786,12 @@ fn native_capabilities_reject_cross_instance_state_writers() {
                 let deployments = [
                     Deployment {
                         workspace: 7,
-                        user: 11,
+                        realm: DeploymentRealm::User(11),
                         key: "left",
                     },
                     Deployment {
                         workspace,
-                        user,
+                        realm: DeploymentRealm::User(user),
                         key: "right",
                     },
                 ];
@@ -1803,7 +1803,7 @@ fn native_capabilities_reject_cross_instance_state_writers() {
                             manifest: p.manifest,
                             objects: p.objects,
                             workspace: deployment.workspace,
-                            user: Some(deployment.user),
+                            user: Some(deployment.realm.user().expect("fixture uses User realm")),
                         })
                         .collect();
                     // All actual packages are checked in each independent state
@@ -1813,7 +1813,9 @@ fn native_capabilities_reject_cross_instance_state_writers() {
                             node,
                             target: BranchRef {
                                 workspace: deployment.workspace,
-                                user: (scope == StateScope::User).then_some(deployment.user),
+                                user: (scope == StateScope::User).then_some(
+                                    deployment.realm.user().expect("fixture uses User realm"),
+                                ),
                                 package_id: PackageManifest::parse(
                                     graph_inputs[usize::from(node)].manifest,
                                 )
@@ -1838,7 +1840,7 @@ fn native_capabilities_reject_cross_instance_state_writers() {
                         NamespaceInput {
                             node: roots[index],
                             workspace: deployment.workspace,
-                            user: Some(deployment.user),
+                            user: Some(deployment.realm.user().expect("fixture uses User realm")),
                             deployment: deployment.key,
                             actions: ActionView {
                                 assembler_deployment: "assembler",
@@ -1983,17 +1985,17 @@ mod native_service_assembly {
                     [
                         Deployment {
                             workspace: 7,
-                            user: 11,
+                            realm: DeploymentRealm::User(11),
                             key: "app",
                         },
                         Deployment {
                             workspace: 8,
-                            user: 11,
+                            realm: DeploymentRealm::User(11),
                             key: "provider",
                         },
                         Deployment {
                             workspace: 8,
-                            user: 11,
+                            realm: DeploymentRealm::User(11),
                             key: "other",
                         },
                     ],
@@ -2056,17 +2058,17 @@ mod native_service_assembly {
                 let deployments = [
                     Deployment {
                         workspace: 7,
-                        user: 11,
+                        realm: DeploymentRealm::User(11),
                         key: "app",
                     },
                     Deployment {
                         workspace: 8,
-                        user: 11,
+                        realm: DeploymentRealm::User(11),
                         key: "provider",
                     },
                     Deployment {
                         workspace: 8,
-                        user: 11,
+                        realm: DeploymentRealm::User(11),
                         key: "other",
                     },
                 ];
@@ -2284,17 +2286,17 @@ mod native_service_assembly {
                     [
                         Deployment {
                             workspace: 7,
-                            user: 11,
+                            realm: DeploymentRealm::User(11),
                             key: "app",
                         },
                         Deployment {
                             workspace: 8,
-                            user: 11,
+                            realm: DeploymentRealm::User(11),
                             key: "provider",
                         },
                         Deployment {
                             workspace: 7,
-                            user: 11,
+                            realm: DeploymentRealm::User(11),
                             key: "other",
                         },
                     ],
@@ -2747,7 +2749,7 @@ mod native_service_assembly {
                         ..owner
                     };
                     let empty_bytes = checked.workspace_selection_projection(empty_owner).unwrap();
-                    let mut golden = b"SOSWSEL1".to_vec();
+                    let mut golden = b"SOSWSEL2".to_vec();
                     golden.extend_from_slice(&99u64.to_le_bytes());
                     golden.push(2); // TrustedSandbox.
                     golden.extend_from_slice(&9u64.to_le_bytes());
@@ -2782,7 +2784,7 @@ mod native_service_assembly {
                         .is_err()
                     );
                     let mut wrong_magic = empty_bytes.clone();
-                    wrong_magic[..8].copy_from_slice(b"SOSNSEL1");
+                    wrong_magic[..8].copy_from_slice(b"SOSNSEL2");
                     assert!(
                         packaging::native_deployment_bindings::WorkspaceSelectionProjection::parse(
                             &wrong_magic
@@ -2934,7 +2936,7 @@ mod native_service_assembly {
                     let assembly = checked.workspace_selection_projection(owner).unwrap();
                     let assembly_digest = checked.assembly_content_digest(owner).unwrap();
                     let mut expected = Vec::new();
-                    expected.extend_from_slice(b"ScriptOS Ordinary Native Assembly Content v1\0");
+                    expected.extend_from_slice(b"ScriptOS Ordinary Native Assembly Content v2\0");
                     expected.extend_from_slice(&(assembly.len() as u64).to_le_bytes());
                     expected.extend_from_slice(&assembly);
                     assert_eq!(assembly_digest, *blake3::hash(&expected).as_bytes());
@@ -2942,19 +2944,20 @@ mod native_service_assembly {
                     let related = checked.related_projection(0).unwrap();
                     let related_digest = checked.related_selection_digest(0).unwrap();
                     let mut expected = Vec::new();
-                    expected.extend_from_slice(b"ScriptOS Ordinary Native Related Selection v1\0");
+                    expected.extend_from_slice(b"ScriptOS Ordinary Native Related Selection v2\0");
                     expected.extend_from_slice(&(related.len() as u64).to_le_bytes());
                     expected.extend_from_slice(&related);
                     assert_eq!(related_digest, *blake3::hash(&expected).as_bytes());
 
                     let action = checked
-                        .action_binding_projection(owner, 11, "local")
+                        .action_binding_projection(owner, DeploymentRealm::User(11), "local")
                         .unwrap();
                     let target = capabilities.instances()[0].initial().deployment();
                     let mut expected = Vec::new();
-                    expected.extend_from_slice(b"SOSNACT1");
+                    expected.extend_from_slice(b"SOSNACT2");
                     expected.extend_from_slice(&assembly_digest);
                     expected.extend_from_slice(&7u64.to_le_bytes());
+                    expected.push(2); // User realm.
                     expected.extend_from_slice(&11u64.to_le_bytes());
                     expected.extend_from_slice(&(5u64).to_le_bytes());
                     expected.extend_from_slice(b"local");
@@ -2965,9 +2968,11 @@ mod native_service_assembly {
                     expected.extend_from_slice(&(namespace.len() as u64).to_le_bytes());
                     expected.extend_from_slice(namespace);
                     assert_eq!(action, expected);
-                    let digest = checked.action_binding_digest(owner, 11, "local").unwrap();
+                    let digest = checked
+                        .action_binding_digest(owner, DeploymentRealm::User(11), "local")
+                        .unwrap();
                     let mut hash_input = Vec::new();
-                    hash_input.extend_from_slice(b"ScriptOS Ordinary Native Action Binding v1\0");
+                    hash_input.extend_from_slice(b"ScriptOS Ordinary Native Action Binding v2\0");
                     hash_input.extend_from_slice(&(action.len() as u64).to_le_bytes());
                     hash_input.extend_from_slice(&action);
                     assert_eq!(digest, *blake3::hash(&hash_input).as_bytes());
@@ -2984,17 +2989,27 @@ mod native_service_assembly {
                     )
                     .unwrap();
                     assert_ne!(
-                        changed.action_binding_digest(owner, 11, "local").unwrap(),
+                        changed
+                            .action_binding_digest(owner, DeploymentRealm::User(11), "local")
+                            .unwrap(),
                         digest
                     );
                     assert_eq!(changed.related_selection_digest(0), Ok(related_digest));
 
                     assert_eq!(
-                        checked.action_binding_projection(owner, 99, "local"),
+                        checked.action_binding_projection(
+                            owner,
+                            DeploymentRealm::User(99),
+                            "local"
+                        ),
                         Err(ResourceError::ActionTarget)
                     );
                     assert_eq!(
-                        checked.action_binding_projection(owner, 11, "missing"),
+                        checked.action_binding_projection(
+                            owner,
+                            DeploymentRealm::User(11),
+                            "missing"
+                        ),
                         Err(ResourceError::ActionTarget)
                     );
                     assert_eq!(
@@ -3017,16 +3032,24 @@ mod native_service_assembly {
                     )
                     .unwrap();
                     assert_eq!(
-                        remote_changed.action_binding_digest(owner, 11, "local"),
-                        checked.action_binding_digest(owner, 11, "local")
+                        remote_changed.action_binding_digest(
+                            owner,
+                            DeploymentRealm::User(11),
+                            "local"
+                        ),
+                        checked.action_binding_digest(owner, DeploymentRealm::User(11), "local")
                     );
                     assert_ne!(
                         remote_changed.action_binding_digest(
                             checked.workspaces()[1],
-                            11,
+                            DeploymentRealm::User(11),
                             "remote-renamed"
                         ),
-                        checked.action_binding_digest(checked.workspaces()[1], 11, "remote")
+                        checked.action_binding_digest(
+                            checked.workspaces()[1],
+                            DeploymentRealm::User(11),
+                            "remote"
+                        )
                     );
                 });
             }
@@ -3064,10 +3087,18 @@ mod native_service_assembly {
                     )
                     .unwrap();
                     let first = checked
-                        .action_binding_projection(checked.workspaces()[0], 11, "run")
+                        .action_binding_projection(
+                            checked.workspaces()[0],
+                            DeploymentRealm::User(11),
+                            "run",
+                        )
                         .unwrap();
                     let second = checked
-                        .action_binding_projection(checked.workspaces()[1], 11, "run")
+                        .action_binding_projection(
+                            checked.workspaces()[1],
+                            DeploymentRealm::User(11),
+                            "run",
+                        )
                         .unwrap();
                     assert_ne!(first, second);
                     // Distinct source headers alone would not prove lookup
@@ -3075,10 +3106,10 @@ mod native_service_assembly {
                     for (index, bytes) in [first, second].iter().enumerate() {
                         let initial = capabilities.instances()[index].initial();
                         let key = initial.deployment().key.as_bytes();
-                        assert_eq!(&bytes[56..67], b"\x03\0\0\0\0\0\0\0run");
-                        assert_eq!(&bytes[67..75], &(key.len() as u64).to_le_bytes());
-                        assert_eq!(&bytes[75..75 + key.len()], key);
-                        let at = 75 + key.len();
+                        assert_eq!(&bytes[57..68], b"\x03\0\0\0\0\0\0\0run");
+                        assert_eq!(&bytes[68..76], &(key.len() as u64).to_le_bytes());
+                        assert_eq!(&bytes[76..76 + key.len()], key);
+                        let at = 76 + key.len();
                         assert_eq!(
                             &bytes[at..at + 32],
                             &checked.related_selection_digest(index as u16).unwrap()
@@ -3086,7 +3117,11 @@ mod native_service_assembly {
                         assert_eq!(&bytes[at + 40..], initial.namespace_projection());
                     }
                     assert_eq!(
-                        checked.action_binding_projection(checked.workspaces()[0], 12, "run"),
+                        checked.action_binding_projection(
+                            checked.workspaces()[0],
+                            DeploymentRealm::User(12),
+                            "run"
+                        ),
                         Err(ResourceError::ActionTarget)
                     );
                     assert_eq!(
@@ -3095,7 +3130,7 @@ mod native_service_assembly {
                                 workspace: 99,
                                 ..checked.workspaces()[0]
                             },
-                            11,
+                            DeploymentRealm::User(11),
                             "run"
                         ),
                         Err(ResourceError::ActionTarget)
@@ -3161,9 +3196,18 @@ mod native_service_assembly {
                                         .find(|row| row.workspace == workspace)
                                         .unwrap();
                                     assert_ne!(
-                                        base.action_binding_digest(owner, 11, action.name).unwrap(),
+                                        base.action_binding_digest(
+                                            owner,
+                                            DeploymentRealm::User(11),
+                                            action.name
+                                        )
+                                        .unwrap(),
                                         split
-                                            .action_binding_digest(owner, 11, action.name)
+                                            .action_binding_digest(
+                                                owner,
+                                                DeploymentRealm::User(11),
+                                                action.name
+                                            )
                                             .unwrap()
                                     );
                                 }
@@ -3214,10 +3258,18 @@ mod native_service_assembly {
                                             .find(|row| row.workspace == workspace)
                                             .unwrap();
                                         assert_eq!(
-                                            base.action_binding_digest(owner, 11, action.name)
-                                                .unwrap(),
+                                            base.action_binding_digest(
+                                                owner,
+                                                DeploymentRealm::User(11),
+                                                action.name
+                                            )
+                                            .unwrap(),
                                             renumbered
-                                                .action_binding_digest(owner, 11, action.name)
+                                                .action_binding_digest(
+                                                    owner,
+                                                    DeploymentRealm::User(11),
+                                                    action.name
+                                                )
                                                 .unwrap()
                                         );
                                     }
@@ -3289,22 +3341,22 @@ mod native_service_assembly {
                     let deployments = [
                         Deployment {
                             workspace: 7,
-                            user: 11,
+                            realm: DeploymentRealm::User(11),
                             key: "a",
                         },
                         Deployment {
                             workspace: 8,
-                            user: 11,
+                            realm: DeploymentRealm::User(11),
                             key: "p",
                         },
                         Deployment {
                             workspace: workspace_b,
-                            user: 11,
+                            realm: DeploymentRealm::User(11),
                             key: "b",
                         },
                         Deployment {
                             workspace: 8,
-                            user: 11,
+                            realm: DeploymentRealm::User(11),
                             key: "q",
                         },
                     ];
@@ -3600,17 +3652,17 @@ mod native_service_assembly {
                 [
                     Deployment {
                         workspace: 7,
-                        user: 11,
+                        realm: DeploymentRealm::User(11),
                         key: "app",
                     },
                     Deployment {
                         workspace: 7,
-                        user: 11,
+                        realm: DeploymentRealm::User(11),
                         key: "provider",
                     },
                     Deployment {
                         workspace: 7,
-                        user: 11,
+                        realm: DeploymentRealm::User(11),
                         key: "other",
                     },
                 ],
@@ -3883,7 +3935,7 @@ mod native_service_assembly {
                         manifest: package.manifest,
                         objects: package.objects,
                         workspace: deployment.workspace,
-                        user: Some(deployment.user),
+                        user: Some(deployment.realm.user().expect("fixture uses User realm")),
                     }
                 })
                 .collect();
@@ -3922,17 +3974,17 @@ mod native_service_assembly {
             let deployments = [
                 Deployment {
                     workspace: 7,
-                    user: 11,
+                    realm: DeploymentRealm::User(11),
                     key: "app",
                 },
                 Deployment {
                     workspace: 8,
-                    user: 11,
+                    realm: DeploymentRealm::User(11),
                     key: "provider",
                 },
                 Deployment {
                     workspace: 7,
-                    user: 11,
+                    realm: DeploymentRealm::User(11),
                     key: "other",
                 },
             ];
@@ -4093,6 +4145,7 @@ mod native_service_assembly {
 
                     let mut instance_prefix = Vec::new();
                     instance_prefix.extend_from_slice(&7u64.to_le_bytes());
+                    instance_prefix.push(2); // User realm.
                     instance_prefix.extend_from_slice(&11u64.to_le_bytes());
                     instance_prefix.extend_from_slice(&3u64.to_le_bytes());
                     instance_prefix.extend_from_slice(b"app");
@@ -4181,7 +4234,7 @@ mod native_service_assembly {
                         remap(logical),
                         Deployment {
                             workspace: 7,
-                            user: 11,
+                            realm: DeploymentRealm::User(11),
                             key: match logical {
                                 0 => "a",
                                 1 => "b",
@@ -4201,7 +4254,7 @@ mod native_service_assembly {
                         executable: 0,
                         deployment: Deployment {
                             workspace: 7,
-                            user: 11,
+                            realm: DeploymentRealm::User(11),
                             key: match logical {
                                 0 => "a",
                                 1 => "b",
@@ -4389,7 +4442,7 @@ mod native_service_assembly {
                         remap[0],
                         Deployment {
                             workspace: 7,
-                            user: 11,
+                            realm: DeploymentRealm::User(11),
                             key: "a",
                         },
                     );
@@ -4399,7 +4452,7 @@ mod native_service_assembly {
                         remap[1],
                         Deployment {
                             workspace: 7,
-                            user: 11,
+                            realm: DeploymentRealm::User(11),
                             key: "b",
                         },
                     );
@@ -4410,7 +4463,7 @@ mod native_service_assembly {
                         executable: 0,
                         deployment: Deployment {
                             workspace: 7,
-                            user: 11,
+                            realm: DeploymentRealm::User(11),
                             key: "a",
                         },
                         namespace: &a_namespace,
@@ -4425,7 +4478,7 @@ mod native_service_assembly {
                         executable: 0,
                         deployment: Deployment {
                             workspace: 7,
-                            user: 11,
+                            realm: DeploymentRealm::User(11),
                             key: "b",
                         },
                         namespace: &b_namespace,
@@ -4492,7 +4545,7 @@ mod native_service_assembly {
                         remap[1],
                         Deployment {
                             workspace: 8,
-                            user: 11,
+                            realm: DeploymentRealm::User(11),
                             key: "b",
                         },
                     );
@@ -4594,7 +4647,7 @@ mod native_service_assembly {
                         remap[1],
                         Deployment {
                             workspace: 7,
-                            user: 11,
+                            realm: DeploymentRealm::User(11),
                             key: "renamed-b",
                         },
                     );
@@ -4717,17 +4770,17 @@ mod native_service_assembly {
                     [
                         Deployment {
                             workspace: 7,
-                            user: 11,
+                            realm: DeploymentRealm::User(11),
                             key: "app",
                         },
                         Deployment {
                             workspace: 7,
-                            user: 11,
+                            realm: DeploymentRealm::User(11),
                             key: "renamed-provider",
                         },
                         Deployment {
                             workspace: 7,
-                            user: 11,
+                            realm: DeploymentRealm::User(11),
                             key: "other",
                         },
                     ],
@@ -4756,17 +4809,17 @@ mod native_service_assembly {
                     [
                         Deployment {
                             workspace: 7,
-                            user: 11,
+                            realm: DeploymentRealm::User(11),
                             key,
                         },
                         Deployment {
                             workspace: 7,
-                            user: 11,
+                            realm: DeploymentRealm::User(11),
                             key: "provider",
                         },
                         Deployment {
                             workspace: 7,
-                            user: 11,
+                            realm: DeploymentRealm::User(11),
                             key: "other",
                         },
                     ],
@@ -4775,7 +4828,7 @@ mod native_service_assembly {
                             NativeCapabilityBindings::check(graph, inputs, policies).unwrap();
                         let full = selection(&capabilities);
                         let rooted = related(&capabilities, 0);
-                        assert_eq!(&rooted[..8], b"SOSNREL1");
+                        assert_eq!(&rooted[..8], b"SOSNREL2");
                         if let Some((before_full, before_rooted)) = &baseline {
                             assert_ne!(before_full, &full);
                             assert_eq!(before_rooted, &rooted);
@@ -5044,7 +5097,7 @@ mod native_service_assembly {
                             executable: 0,
                             deployment: Deployment {
                                 workspace: 7,
-                                user: 11,
+                                realm: DeploymentRealm::User(11),
                                 key: "app",
                             },
                             namespace,
@@ -5079,7 +5132,7 @@ mod native_service_assembly {
                     0,
                     Deployment {
                         workspace: 7,
-                        user: 11,
+                        realm: DeploymentRealm::User(11),
                         key: "app",
                     },
                     TmpPolicy {
@@ -5638,17 +5691,17 @@ mod native_service_assembly {
                 [
                     Deployment {
                         workspace: 7,
-                        user: 11,
+                        realm: DeploymentRealm::User(11),
                         key: "app",
                     },
                     Deployment {
                         workspace: 8,
-                        user: 11,
+                        realm: DeploymentRealm::User(11),
                         key: "provider",
                     },
                     Deployment {
                         workspace: 7,
-                        user: 33,
+                        realm: DeploymentRealm::User(33),
                         key: "other",
                     },
                 ],
@@ -5997,7 +6050,7 @@ mod native_service_assembly {
                 assert!(empty_binding.correspondence(&empty_binding).is_empty());
                 // Magic, u64-sized four-byte empty forest, five empty u32 tables.
                 let mut expected = [0u8; 40];
-                expected[..8].copy_from_slice(b"SOSNSEL1");
+                expected[..8].copy_from_slice(b"SOSNSEL2");
                 expected[8] = 4;
                 assert_eq!(empty, expected);
                 let parsed =
@@ -6092,17 +6145,17 @@ mod native_service_assembly {
                 [
                     Deployment {
                         workspace: 7,
-                        user: 11,
+                        realm: DeploymentRealm::User(11),
                         key: "app",
                     },
                     Deployment {
                         workspace: 7,
-                        user: 11,
+                        realm: DeploymentRealm::User(11),
                         key: "provider",
                     },
                     Deployment {
                         workspace: 7,
-                        user: 11,
+                        realm: DeploymentRealm::User(11),
                         key: "other",
                     },
                 ],
@@ -6116,17 +6169,17 @@ mod native_service_assembly {
                         [
                             Deployment {
                                 workspace: 7,
-                                user: 11,
+                                realm: DeploymentRealm::User(11),
                                 key: "app",
                             },
                             Deployment {
                                 workspace: 7,
-                                user: 11,
+                                realm: DeploymentRealm::User(11),
                                 key: "provider",
                             },
                             Deployment {
                                 workspace: 7,
-                                user: 11,
+                                realm: DeploymentRealm::User(11),
                                 key: "other",
                             },
                         ],
@@ -6471,7 +6524,7 @@ mod native_service_assembly {
                 ));
                 let mut duplicate = inputs.to_vec();
                 duplicate[1].deployment.key = "app";
-                duplicate[1].deployment.user = 12;
+                duplicate[1].deployment.realm = DeploymentRealm::User(12);
                 assert!(matches!(
                     NativeCapabilityBindings::check(graph, &duplicate, policies),
                     Err(JointError::DuplicateDeployment)
@@ -6769,7 +6822,7 @@ mod native_service_assembly {
                             executable: 0,
                             deployment: Deployment {
                                 workspace: 7,
-                                user: 11,
+                                realm: DeploymentRealm::User(11),
                                 key: "app",
                             },
                             namespace: &namespaces[0],
@@ -6784,7 +6837,7 @@ mod native_service_assembly {
                             executable: 0,
                             deployment: Deployment {
                                 workspace: 7,
-                                user: 11,
+                                realm: DeploymentRealm::User(11),
                                 key: "provider",
                             },
                             namespace: &namespaces[1],
@@ -6841,8 +6894,8 @@ mod native_service_assembly {
     use super::*;
     use packaging::external_views::ExternalViews;
     use packaging::initial_capability_bindings::{
-        Deployment, GrantChoice, GrantLimits, GrantObject, GrantRef, InitialCapabilityBindings,
-        SlotChoice, Source,
+        Deployment, DeploymentRealm, GrantChoice, GrantLimits, GrantObject, GrantRef,
+        InitialCapabilityBindings, SlotChoice, Source,
     };
     use packaging::namespace_bindings::{
         ActionView, ActionVisibility, NamespaceBindings, NamespaceInput, TmpPolicy,
@@ -7244,7 +7297,7 @@ mod native_service_assembly {
             node,
             Deployment {
                 workspace: 7,
-                user: 11,
+                realm: DeploymentRealm::User(11),
                 key: deployment,
             },
         )
@@ -7297,7 +7350,7 @@ mod native_service_assembly {
                 manifest: &p.manifest,
                 objects,
                 workspace: deployment.workspace,
-                user: Some(deployment.user),
+                user: Some(deployment.realm.user().expect("fixture uses User realm")),
             })
             .collect();
         let states = StateBindings::check(&inputs, &[]).unwrap();
@@ -7309,7 +7362,7 @@ mod native_service_assembly {
             NamespaceInput {
                 node,
                 workspace: deployment.workspace,
-                user: Some(deployment.user),
+                user: Some(deployment.realm.user().expect("fixture uses User realm")),
                 deployment: deployment.key,
                 actions: ActionView {
                     assembler_deployment,
@@ -7362,7 +7415,7 @@ mod native_service_assembly {
             0,
             Deployment {
                 workspace: 7,
-                user: 11,
+                realm: DeploymentRealm::User(11),
                 key: "app",
             },
             &namespace,
@@ -7417,7 +7470,7 @@ mod native_service_assembly {
                 checked.deployment(),
                 Deployment {
                     workspace: 7,
-                    user: 11,
+                    realm: DeploymentRealm::User(11),
                     key: "app"
                 }
             );
@@ -7495,17 +7548,17 @@ mod native_service_assembly {
             for deployment in [
                 Deployment {
                     workspace: 0,
-                    user: 11,
+                    realm: DeploymentRealm::User(11),
                     key: "app",
                 },
                 Deployment {
                     workspace: 7,
-                    user: 0,
+                    realm: DeploymentRealm::User(0),
                     key: "app",
                 },
                 Deployment {
                     workspace: 7,
-                    user: 11,
+                    realm: DeploymentRealm::User(11),
                     key: "bad key",
                 },
             ] {
@@ -7856,7 +7909,7 @@ mod native_service_assembly {
         let runtime = Fixture::provider();
         let deployment = Deployment {
             workspace: 7,
-            user: 11,
+            realm: DeploymentRealm::User(11),
             key: "app",
         };
         for selected in 0..2 {
@@ -8011,7 +8064,7 @@ mod native_service_assembly {
                     0,
                     Deployment {
                         workspace: 7,
-                        user: 11,
+                        realm: DeploymentRealm::User(11),
                         key: "app",
                     },
                     &namespace,

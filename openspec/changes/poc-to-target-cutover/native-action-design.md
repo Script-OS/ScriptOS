@@ -2,15 +2,14 @@
 
 > 2026-09-09，4.2，临时 §112。按用户授权采用推荐方案。
 > 当前实现持久声明的组合检查，不签发 ActionHandle、不执行 lookup 或 launch。
-> D139 后本文的 `NativeAction`、`(workspace,User,name)` 与非零 User 检查只描述既有
-> User-only host 组合。M1 普通 SYSTEM 服务（含 normal VM 内的 VFS/Environment）
-> 由 [F1 2.1](../c5-native-application-launch/tasks.md) 与 BP1 共用的新持久 exact Action
-> 合同覆盖；不能把旧 User digest、`user=0` 或 BootRoot 身份充当 SYSTEM 启动权。
+> F1 2.1 的静态前置将名称域扩为 `(workspace,realm,name)`，共用 SYSTEM/User 检查链。
+> 已批准的持久 exact Action、授权与实际 consumer 仍由
+> [F1 2.1](../c5-native-application-launch/tasks.md) 与 BP1 闭合；host digest 不授启动权。
 
 ## 一个声明只保存一次选型
 
 `NativeAction` 保存 `name` 和当前组合内的 `instance` 引用。目标是原
-`NativeDeploymentBindings` 中已经检查的 Native 部署，它已固定 workspace/User、
+`NativeDeploymentBindings` 中已经检查的 Native 部署，它已固定 workspace/realm、
 entry/executable、代码闭包、namespace、初始 CAP、ENV 和资源规则。Action 不再接收
 另一份 entry/profile/subject 字段，也不能在执行失败后自行选择其它 variant。
 需要另一个入口，就先显式装配那个入口对应的部署，再让 Action 引用它。
@@ -22,11 +21,11 @@ entry/executable、代码闭包、namespace、初始 CAP、ENV 和资源规则�
 
 ## 名称域来自目标 subject
 
-名称键取目标部署的 `(workspace,User,name)`。所以不同 User 或 workspace 可以各有
-同名命令，同一域内一个名称只能有一个目标。目标的 User 在原 initial 检查中已经要求
-非零，Action 不提供 `user=None`、SYSTEM 或 payload 自选 User 的入口。
+名称键取目标部署的 `(workspace,realm,name)`。不同 workspace、SYSTEM 和各非零 User
+可有同名命令；同一域内一个名称只能有一个目标。realm 来自已检查部署，Action 不接受
+第二份 subject。排序先 workspace，再 SYSTEM、按 UserId 排序的 User，最后名称 bytes。
 
-`/bin` 的普通进程视图按 namespace 已绑定的 workspace/User 选择这个名称域，再叠加
+`/bin` 的普通进程视图须按经认证的执行 subject 和匹配的 namespace 选择名称域，再叠加
 既有 ActionView 的 AllAuthorized/Named 过滤及当前授权。它不根据当前有哪些目标存活
 来挑一个 User，也不能把“不在本域”解释成搜索其它 User 的同名命令。
 `Named` 里的名称不要求此刻都存在：namespace 固定可见性上限，新 lookup 沿同一个
@@ -42,7 +41,7 @@ binding、所解析的 Action 表及当前 head 联合核对；名字格式合�
 
 这里区分名称域和授权：表里存在目标、具有相同 UserId 或能读 `/bin` 都不签发启动权。
 ActionHandle 的真正签发/转交、调用者资格与 target LaunchAuthority 仍要消费当前
-WorkspaceAdmission/来源 grant；StartCommit 的身份只来自 exact authority scope。
+User admission 或 SYSTEM machine scoped grant；StartCommit 的身份只来自 exact authority scope。
 跨 User/跨 workspace 的控制不能仅凭一个名称或整数走这条普通查找路径，也不能把
 声明理解为 setuid。实际授权协议尚待运行接线，不以这个 checker 的成功代签。
 

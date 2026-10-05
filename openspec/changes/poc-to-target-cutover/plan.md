@@ -61,6 +61,8 @@
 
 ## 2. 任务状态和证据等级
 
+**F1 共同静态部署域前置（2026-10-06）**：[原 change 的 SYSTEM/User v2 证据](../c5-native-application-launch/evidence/20261006-f1-static-deployment-realms.md)将普通部署、namespace 匹配、资源父行、Action 与 LoadPlan 共用原 checked factory/import，并同步硬切五个外层 magic 和四个摘要 domain。最终完整 packaging 调用 RC=0，374 passed/12 ignored；mixed signed ELF 夹具实际重建 canonical 图并核两域来源差异，仍不认证 Assembly 批准、machine grant 或 User admission。原 DataGrant User recipient 边界保留；F1 2.1、BP1 2.1a、F2 与 guest/登录/shell/app-deps 开放。自有 Cargo target 清理553408018逻辑字节。
+
 **B1 本地 kernel 编译输入前置（2026-10-06）**：[原 change 的局部源码投影与对账](../c5-normal-workspace-runtime/evidence/20261006-b1-local-kernel-source.md)复用同一 M1 root 结构检查及完整 root/grant/内存序列化器，生成不含最终 kernel 或全机摘要的本 VM typed 源码；后置完整 workspace profile 重发源码进行逐字节对账。合成九/四根的实际 host 编译回读只证明该数据闭环，真实 root/provenance、唯一 provisioning、两个 kernel ELF/完整 manifest producer 与私有 handoff 未接线；B1 2.2/2.3 及 guest/登录/shell/app-deps 保持开放。
 
 **当前 ABI11 整代 profile 投影（2026-10-06）**：[原 change 本轮证据](../formal-profile-artifact-reconciliation/evidence/20261006-abi11-reprojection.md)保全修正后的两次原 producer、十一根实际 ELF、完整 29 字段审阅及五文件机械格式修复。最终 profile 140799 字节、SHA-256 `7b803fb1efa21ca959a67707e5a01241dc5687ddf470db6778e765caa9f668c6`，原官方复跑越过 profile/cross/ELF/调用图/栈/rustfmt；14 组结果共 3666 次通过执行、10 ignored，非唯一用例数。642 构建输入前后全等；完整调用最终 RC=1，原债务门仍为 `808/800` 与 `624/610`，规则/基线不变，归 C6/C7 的实际替代/退役。未到 signed raw/root semantics/guest，原 1.3/2.1/2.2 继续开放；自有 Cargo target 清理 2011063589 字节。该切片不代签 M1 system/normal9/4、普通 SYSTEM target/grants 或登录/shell/app-deps。
@@ -69,7 +71,7 @@
 
 **BP1 loader接口/默认DAG codec（2026-10-05）**：[原change实施收据](../c5-service-startup-blueprint/evidence/20261005-bp1-loader-dag-codec.md)固定格式无关入口语义及无权威DAG v1字节，host parser/encoder和预算/节点拒绝测试通过；未接真实assembler普通launch、配置Head、资源grant、Ready/Stop或guest。BP2–BP5及B1/F1/A2继续开放。
 
-**BP1/F1 exact Action 目标缺口（2026-10-05）**：DAG v1 节点的 PackageRevision/Entry ordinal 不能区分同一包入口在不同已检查 provider/deployment 下的 Assembly、Action 与 LoadPlan；现有 host `NativeAction` 只涵盖 User，不能代签普通 SYSTEM 服务。已拆为[BP1 2.1a](../c5-service-startup-blueprint/tasks.md)与[F1 2.1](../c5-native-application-launch/tasks.md)开放项，先定义可持久重建的共同目标与分别授权，再改 BP1/BP2 codec 和真实 launch consumer；已交付的 BP1 结构/资源 host 测试不变，也不授启动权。
+**BP1/F1 exact Action 目标缺口（2026-10-05）**：DAG v1 节点的 PackageRevision/Entry ordinal 不能区分同一包入口在不同已检查 provider/deployment 下的 Assembly、Action 与 LoadPlan；当时 host `NativeAction` 仅涵盖 User；后续 F1 静态 v2 前置扩展见本轮收据，仍不代签普通 SYSTEM 服务启动。已拆为[BP1 2.1a](../c5-service-startup-blueprint/tasks.md)与[F1 2.1](../c5-native-application-launch/tasks.md)开放项，先定义可持久重建的共同目标与分别授权，再改 BP1/BP2 codec 和真实 launch consumer；已交付的 BP1 结构/资源 host 测试不变，也不授启动权。
 
 **B1 v3 feature 回归修复（2026-10-05）**：[2.4 修复证据](../c5-normal-workspace-runtime/evidence/20261005-b1-v3-feature-gate.md)仅给 golden hash 断言补 `boot-handoff` gate；默认 shared 223/223、该 feature 265/265 通过，原 E0599 消失，专属 Cargo target 已清理。B1 2.2/2.3、F1/F2/BP3 的生产迁移仍开放。
 

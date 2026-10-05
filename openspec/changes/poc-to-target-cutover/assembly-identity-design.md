@@ -3,9 +3,9 @@
 > 2026-09-09，tasks 4.2设计输入。承接package-manifest-design与临时§89。
 > 临时§136已完成Native/headless静态wire、policy组合与联合identity corpus，关闭tasks 4.2设计门。
 > 新裁决按用户授权记入临时§90，不构造C4运行时或普通用户admission。
-> 本文 4.2 的 ordinary Native 组合限于 User；D139 后 M1 还需普通 SYSTEM 服务，
-> 其共同持久 Action/Assembly 目标与来源认证留在 [F1 2.1](../c5-native-application-launch/tasks.md)
-> 和 BP1 2.1a，不能用旧 User-only digest 或 BootRoot 格式代替。
+> 原 4.2 组合限于 User；F1 静态前置已扩为显式 SYSTEM/User，并硬切选择/Action/LoadPlan v2。
+> 获批准的持久 exact target、来源认证和实际 consumer 仍留在
+> [F1 2.1](../c5-native-application-launch/tasks.md) 与 BP1 2.1a，不由静态摘要代签。
 
 ## 三个时刻不能混成一个hash
 
@@ -24,11 +24,13 @@ Package Store验证包自身，assembler提交部署选择，activation把这些
 持久装配必须保留其稳定workspace/subject部署域。这里的UserId、WorkspaceId是各自权威
 持久记录中的名字，不是凭一个nonzero整数自证身份。输入验证与激活需认证该关联；clone到
 另一个workspace必须重新绑定部署域和授权，不能复制membership、lease或旧运行代际。
-BootRoot身份继续只走immutable BootServiceSet；当前 4.2 ordinary schema不提供SYSTEM枚举捷径。
+BootRoot身份继续只走immutable BootServiceSet；ordinary 的 SYSTEM 枚举只声明选择，不授权限。
 
-当前 4.2 User ordinary执行realm必须带非零UserId；来源仍是WorkspaceAdmission/assembler链。
+当前 Deployment 显式选择 SYSTEM 或 User；User ordinary realm 必须带非零UserId，
+来源仍是WorkspaceAdmission/assembler链。
 M1普通SYSTEM由本地assembler的machine-scoped grant与固定服务策略认证，既不消费User
-admission，也不借BootRoot身份；共同持久格式与实际launch consumer仍须在F1闭合。State和
+admission，也不借BootRoot身份；共同静态字段已由 F1 前置切片交付，获批准的持久目标与
+实际launch consumer仍须在F1闭合。State和
 namespace静态描述中的user=None只表示没有User私有绑定，不能单独证明可执行的SYSTEM subject，
 也不允许拿@workspace存储owner或HiveBase WorkspaceResourceIdentity替代执行身份。
 运行期资源槽/generation只在activation绑定到账本，不能成为持久realm选择。隔离属性与
@@ -275,14 +277,25 @@ namespace完整/相关投影，不生成局部hash。此处的Deployment不是�
 这份差异。空key子集仍是CallerView，实际EnvBlock内容、服务认证和MM seal继续由ENV-1
 运行门实现，不能把静态选择的Ok当成可启动的env映射。
 
-### 当前 checked Native 选择的静态投影（SOSNSEL1）
+### 当前 checked Native 选择的静态投影（SOSNSEL2）
 
-`NativeDeploymentBindings::selection_projection()` 当前输出 `SOSNSEL1` 选择投影，作为
+F1 前置切片将所有外层选择、Action 与 LoadPlan 以及四个摘要 domain 硬切 v2。
+realm 统一为 SYSTEM `1:u8` 或 User `2:u8 + 非零UserId:u64le`，SYSTEM 没有零占位。
+部署键在每个 workspace 唯一，realm 不允许同键重名；Action 排序为 workspace、
+SYSTEM、按 UserId 排序的 User、名称。User 父行只覆盖真实 User；SYSTEM 直接受 workspace
+父预算约束。namespace 分量保留 v1 OptionUser，须与外层 realm 一致；None 不授 SYSTEM
+权限，所有七根选择仍由原 checker 重建，不创建运行 VFS、NamespaceHandle 或 lease。
+NoEnvironment 独立，实际 EntryContract 是否需要 Namespace grant 没有改变。
+原 DataGrant recipient 仍只匹配 User；因此当前 SYSTEM 不能选择非空 data/mount grant，
+不能凭 Workspace storage owner 或虚构 User 绕过。SYSTEM 数据 view 若有需要仍须由原
+namespace/F1/E 的授权 owner 定义；本片没有扩展 DataGrant principal 或格式。
+
+`NativeDeploymentBindings::selection_projection()` 当前输出 `SOSNSEL2` 选择投影，作为
 checked Native 选择的静态 preimage。它不是完整 Assembly wire、全局 hash、decoder、授权
 凭证或 launch/runtime 身份；不能直接把整张表 hash 成某个相关实例的身份。相关实例投影仍
 须按真实依赖和 policy 引用裁剪，不能递归吸收无关 workspace、provider 或 action。
 
-除 8-byte magic `SOSNSEL1` 外，字段按下列顺序编码。本投影外层各列表数量为
+除 8-byte magic `SOSNSEL2` 外，字段按下列顺序编码。本投影外层各列表数量为
 little-endian `u32`；所有 blob/string 先写 little-endian `u64` 字节长度，再写完整 bytes；
 整数均为 little-endian。嵌入的 forest、code、namespace 和既有 304-byte rule 保留各自
 既有格式，不因本投影重编码；其中 forest 内部 root/node count 仍为 `u16`。森林引用统一
@@ -293,7 +306,7 @@ little-endian `u32`；所有 blob/string 先写 little-endian `u64` 字节长度
 | forest | dependency forest blob；保留根序列、共享和环的 checked 投影，内部格式沿用既有 `u16` root/node count |
 | workspace | count；每行 `workspace:u64`、`isolation:u8`（VM=1，TrustedSandbox=2）、`assembler_deployment` blob、11 个资源 `u64`：`period_ns`、`cpu_time_ns`、`io_bytes`、`virtual_pages`、`preserve_pages`、`resident_pages`、`io_queue_entries`、`processes`、`threads`、`handle_entries`、`inbound_invocations` |
 | user | count；每行 `workspace:u64`、`user:u64`、同样 11 个资源 `u64` |
-| Native | count；实例按 `(workspace,key)` 的 declaration order 编码。每行依次为 deployment `workspace:u64`、`user:u64`、`key` blob、本实例 11 个资源 `u64`、root package 的 forest ordinal `u16`、完整 `code_projection` blob、code member count 与每个 member 的 forest ordinal `u16`、完整 namespace projection blob、ENV、choices、ServiceUse、client slots |
+| Native | count；实例按 `(workspace,key)` 的 declaration order 编码。每行依次为 deployment `workspace:u64`、realm（SYSTEM `1:u8`；User `2:u8 + UserId:u64`）、`key` blob、本实例 11 个资源 `u64`、root package 的 forest ordinal `u16`、完整 `code_projection` blob、code member count 与每个 member 的 forest ordinal `u16`、完整 namespace projection blob、ENV、choices、ServiceUse、client slots |
 | ENV | `NoEnvironment=0`；`CallerView=1` 后跟 `maximum_block_bytes:u32`、key count 和逐 key blob |
 | choices | count；每项 `target_slot:u32`、grant present `u8`；启用 grant 按 Source tag 编码：Self=1、Namespace=2、ServiceClient=3（GrantRef）、ServiceProvider=4（`provided_interface:u16`）、Caller=5（mode `u8`）、NamedGrant=6（GrantRef、object `u64`、native `kind:u16`、interface presence `u8`，存在时完整 ServiceRequirement：两个 `u64` interface words、revision `u32`、digest 32 bytes，再跟 mode `u8`）；GrantRef 固定为 `workspace:u64`、deployment blob、`grant:u64`；随后所有 grant limits：rights、operation budget、max lease 各 `u64`，delegation depth `u8` |
 | ServiceUse | count；每项 member `u16`、interface id 两个 `u64`、target slot `u32` |
@@ -301,7 +314,7 @@ little-endian `u32`；所有 blob/string 先写 little-endian `u64` 字节长度
 | route | 同workspace为 `0:u8`；跨workspace为 `1:u8`，随后 gateway GrantRef（workspace `u64`、deployment blob、grant `u64`）及边界 PolicyGroup；owner/目标来自所在client槽，不写原输入SlotRef |
 | PolicyGroup | operation count；每项按 operation 顺序写 candidate 的既有 304-byte canonical rule、原始 OperationResourceLimits（operation `u32`、mode `u8`、call kind `u8`、maximum call `u64`、maximum reservation 四个 `u64`，顺序为 `cpu_ticks`、`resident_pages`、`io_bytes`、`io_queue_entries`、outstanding `u32`、per-origin budget 四个 `u64`，顺序相同、maximum delegation depth `u8`）、effective 的既有 304-byte canonical rule |
 | provider | count；按 canonical Native index、target slot 排序；每项 slot(instance canonical `u16`, target slot `u32`)、provided interface `u16`、PolicyGroup、client count 与排序后的 canonical SlotRef（instance `u16`、target slot `u32`） |
-| Action | count；actions 已按目标 `(workspace,user,name)` canonical 排序，每项 name blob 与 canonical instance `u16` |
+| Action | count；actions 已按目标 `(workspace,realm,name)` canonical 排序，每项 name blob 与 canonical instance `u16` |
 
 Forest lookup、canonical instance map 和 code member lookup 只依赖已经通过 checked graph
 和部署绑定的不变量；查找失败属于实现不变量破坏，不是运行时 fallback。投影保留完整
@@ -312,7 +325,7 @@ ENV。它记录静态选择及其原始 candidate/limit/effective 三份 policy 
 
 ### 完整选择窗口导入（临时§123）
 
-`NativeSelectionProjection::parse` 解码上述 SOSNSEL1。它先按既有各表容量检查
+`NativeSelectionProjection::parse` 解码上述 SOSNSEL2。它先按既有各表容量检查
 count/blob 长度，再恢复部署、ENV、grant source、原始 candidate/limit、边界和 Action。
 304-byte candidate 使用 shared 的原编码逆向解码，保留完整 attachment 和四维预算；
 未知枚举、非零保留字节、非规范 unused slot、截断和尾随均拒绝。parse 成功只说明
@@ -338,7 +351,7 @@ Assembly 发布 wire/hash。发布证据取得、当前可用性、运行状态�
 ### 单workspace的Native选择preimage（临时§125）
 
 `workspace_selection_projection(owner)`把完整host窗口转换为指定workspace的选择内容，
-magic为`SOSWSEL1`。owner显式使用原WorkspacePolicy：非零workspace、隔离类型、
+magic为`SOSWSEL2`。owner显式使用原WorkspacePolicy：非零workspace、隔离类型、
 assembler来源及11维资源上限。若窗口中已有该域，owner必须与checked行完全一致；
 没有该域则表示显式构造空Native装配，仍检查owner本身的名字和资源规则。没有隐式
 默认workspace、假Native或空包图；所有权和初始Head发布仍由创建/提交事务认证。
@@ -346,19 +359,19 @@ assembler来源及11维资源上限。若窗口中已有该域，owner必须与c
 先将owner的全部Native按声明键排列为种子，再按client target slot顺序多源BFS展开
 实际Service provider。先放全体种子，再处理任一远端，回边只引用已有Native；相关
 节点仍通过原多根forest保留完整包级选择、RuntimeCode共享与环。不同workspace的
-持久选择各自独立，不把完整SOSNSEL1窗口复制为同一个跨域Assembly。
+持久选择各自独立，不把完整SOSNSEL2窗口复制为同一个跨域Assembly。
 
 本格式复用前文数字宽度、blob及字段encoder，顺序如下：
 
 | 字段 | 编码及约束 |
 | --- | --- |
-| magic / owner | `SOSWSEL1`；owner workspace `u64`、isolation `u8`、assembler blob、11个资源 `u64` |
+| magic / owner | `SOSWSEL2`；owner workspace `u64`、isolation `u8`、assembler blob、11个资源 `u64` |
 | local count / forest | owner种子数 `u32`；原DependencyForest blob，其roots按全部local种子及随后远端Native的BFS序排列 |
 | remote workspace rows | count及原workspace行；只保留闭包所需远端域，按workspace排序；owner已在头部，不重复 |
-| User rows | count及原User行；只保留全部已收录Native使用的 `(workspace,user)`，按原键排序；没有Native时为空 |
-| Native rows | count及SOSNSEL1原Native字段，所有声明保留workspace/user/key；local使用full namespace，remote使用related namespace；每个client在target slot后显式写provider Native ordinal `u16`，其余沿原字段顺序 |
+| User rows | count及原User行；只保留已收录 User realm 使用的 `(workspace,user)`，SYSTEM 无 User 行，按原键排序；没有Native时为空 |
+| Native rows | count及SOSNSEL2原Native字段，所有声明保留workspace/realm/key；local使用full namespace，remote使用related namespace；每个client在target slot后显式写provider Native ordinal `u16`，其余沿原字段顺序 |
 | provider rows | count及所选provider的canonical slot/interface、原candidate/limit/final；不写反向client count或表 |
-| Actions | 只编码owner域的Action count、name blob及canonical Native target；顺序仍为 `(workspace,user,name)` |
+| Actions | 只编码owner域的Action count、name blob及canonical Native target；顺序仍为 `(workspace,realm,name)` |
 
 Native前local count项恰为owner全部声明，后续项是远端相关选择见证，不能据此取得
 远端namespace、Action或policy管理权。远端显示alias和Action不进入本地版本；真正的
@@ -368,12 +381,12 @@ Native前local count项恰为owner全部声明，后续项是远端相关选择�
 反向client是聚合证据，不另建本地可变client registry。local client的正向槽已完整
 编码；其它域的原client输入仍从获授权的完整联合证据取得并重新核验。原client变化
 但provider final不变，不应仅因这份证据变化生成另一owner选择；final或被选provider
-自身原规则、完整相关选择变化仍必须改变结果。不能从裁剪后的SOSWSEL1重算aggregate。
+自身原规则、完整相关选择变化仍必须改变结果。不能从裁剪后的SOSWSEL2重算aggregate。
 
 `check_workspace_selection(owner, bytes)`复用同一完整checked窗口重新编码，全文一致
 才成功。它不从blob创建组合，也不认证证据来源、是否覆盖所有已发布参与者或当前
-可用性；这些仍沿§121接线。完整SOSNSEL1导入可用于重建检查窗口，但其发布权威也
-须另验。SOSNSEL1/SOSNREL1字节保持，三种投影共用字段encoder，没有兼容解析分支。
+可用性；这些仍沿§121接线。完整SOSNSEL2导入可用于重建检查窗口，但其发布权威也
+须另验。Window/Related/Workspace 同步硬切 v2，共用字段encoder；旧 v1 magic 拒绝，没有兼容解析分支。
 
 空owner编码长度为`149 + assembler名字字节数`：完整owner头、零local count、四个
 零字节的空forest blob，以及workspace/user/Native/provider/Action五个零计数。空内容
@@ -456,7 +469,7 @@ PackageInstance身份。外层必须联合所有持久字段后才形成完整�
 ### 依赖森林导入先重建规范图，再重验实际包（临时§119）
 
 完整target related witness采用一次有限闭图遍历，可以保留跨workspace服务环；图中只有
-局部整数引用，不递归嵌套另一份SOSNREL1或AssemblyHash。未来每workspace外部引用须
+局部整数引用，不递归嵌套另一份SOSNREL2或AssemblyHash。未来每workspace外部引用须
 绑定目标workspace/声明键和exact相关选择，并有获授权的完整preimage取得/核验路径。
 只存若干摘要不能证明跨根共享，reconciliation仍须取得同一联合图的一一对应见证。
 当前完整外层格式与摘要域尚未闭合，不以edge-local描述省掉远端实际依赖或policy。
@@ -491,7 +504,7 @@ dependency_digest字节/域保持，未新增内容相等即获得运行权限�
 相关实例身份也不能使用全局forest：新增不相关部署可以改变全局编码，却不应重建
 原实例。当前Native相关选择投影见下节，完整wire/identity及运行对应证明仍继续实现。
 
-### 当前 Native 相关选择投影（临时§115，SOSNREL1）
+### 当前 Native 相关选择投影（临时§115，SOSNREL2）
 
 `NativeDeploymentBindings::related_projection(instance)` 从一个已检查的 Native 实例出发。
 先给根编号0，沿该实例 client target slot 递增顺序，对已解析的 provider 实例做 BFS。
@@ -509,11 +522,11 @@ Native 进程可达，不因此吸收那个部署的 realm/grant/ENV。实际加
 不导入第二份图、不解析自己刚编码的 bytes、不为每个可能根预存一份森林。借用期内
 保持原包对象和选择有效，后续 activation 仍需按当前 trust/authority 重新核对。
 
-SOSNREL1 与上节共享字段 encoder，长度和数字宽度相同；与 SOSNSEL1 的差别固定为：
+SOSNREL2 与上节共享字段 encoder，长度和数字宽度相同；与 SOSNSEL2 的差别固定为：
 
-- magic 为 `SOSNREL1`；forest 改为上述重新锚定的相关包图。
-- workspace/User 表只保留可达 Native 部署引用的父域，仍按原数值键排序。
-- Native 表按根优先 BFS 排列；保留 workspace/User 和全部自身资源，省略自身声明 key。
+- magic 为 `SOSNREL2`；forest 改为上述重新锚定的相关包图。
+- workspace/User 表只保留可达 Native 部署引用的父域，SYSTEM 只引用 workspace，仍按原数值键排序。
+- Native 表按根优先 BFS 排列；保留 workspace/realm 和全部自身资源，省略自身声明 key。
   namespace 使用既有 related projection，只剔除显式显示 alias，保留 state、grant、
   对象/解析根、ActionView 可见性及 tmp 等实际选择。
 - 每个 client slot 在 `target_slot:u32` 后增加 provider 的 Native canonical ordinal `u16`，
@@ -545,9 +558,9 @@ preimage，不签发PackageInstanceId；下一节检查全局静态对应，完�
 不按输入数组位置分配身份。pair只对传入的两份组合有意义，不得跨版本缓存成授权结果。
 空组合、无对应键或无合格项返回空表。
 
-先按相同workspace/key找唯一候选，再比较完整SOSNREL1 bytes。User、代码/依赖、
+先按相同workspace/key找唯一候选，再比较完整SOSNREL2 bytes。User、代码/依赖、
 相关namespace、grant、ENV和资源/provider policy等任何相关差异都会排除该根。
-声明key自身不进入SOSNREL1，但这里仍用它确定两版显式声明的默认对应；改名不自动
+声明key自身不进入SOSNREL2，但这里仍用它确定两版显式声明的默认对应；改名不自动
 变成rename操作，更不能以另一声明bytes相同来搜索并接管它的运行对象。
 
 单根相等只给出两组局部见证：根优先Native BFS的逐项对应，以及相关forest原包节点
@@ -582,7 +595,7 @@ Native依赖传播也不引入反向clients集合，仍保持§115的final变化
 
 `NativeDeploymentBindings` 可以把多个 workspace/User 的 Native 声明放在同一个联合
 host 检查窗口中；这只表示同一份 checked 输入同时核对跨域 provider 关系、资源边界和
-相关选择，不表示它们属于一份持久 Assembly。SOSNSEL1/SOSNREL1 仍是开发中的选择
+相关选择，不表示它们属于一份持久 Assembly。SOSNSEL2/SOSNREL2 仍是开发中的选择
 preimage，不能作为跨 workspace Assembly 或跨 Head 的持久协议。每个 workspace 独立
 拥有自己的 AssemblyHead、AssemblyRevision、namespace/action view 和 snapshot；普通
 namespace inspect 只能观察当前 workspace 的绑定，不能借联合输入泄漏远端 workspace
@@ -600,7 +613,7 @@ AssemblyHash 解决引用和环。
 对应本 Native 图中的进程。`NativeDeploymentBindings::check` 必须要求每个实例的
 Namespace ActionView `assembler_deployment` 与所属 WorkspacePolicy 完全一致；源名字
 仍作为 external binding 保留，不能由声明自身证明 source authority。workspace 空表仍
-按原语义合法。SOSNSEL1 与 SOSNREL1 在每行 workspace 的 isolation 后、11维资源前
+按原语义合法。SOSNSEL2 与 SOSNREL2 在每行 workspace 的 isolation 后、11维资源前
 编码该字符串 blob（u64字节长度及UTF-8 bytes）；
 related 投影已保留 ActionView 的同一来源，该字段在这里补充父域声明。其余代码、资源
 和 policy 语义不变，不增加兼容分支。
@@ -613,7 +626,7 @@ operation规则，local边不能填入。边界求交作用于该route，不反�
 
 ### 跨域目标的选择与完整检查证据（临时§121）
 
-目标的`SOSNREL1`保留provider final，却有意省略不在正向闭包里的反向client。所以
+目标的`SOSNREL2`保留provider final，却有意省略不在正向闭包里的反向client。所以
 拿到这段bytes、重算摘要，只能证明拿到的是所选内容，不能据此重新核验final的合成。
 从裁剪后的图重建provider则会漏掉原client约束。这不通过取消跨workspace client的
 求交来解决：同一接收槽仍只有一份由provider及全部参与client合成的规则，gateway
@@ -649,9 +662,9 @@ current指向待核对组合。workspace必须是本组合已有域；该域无�
 
 ### Native无交互装配的内容摘要（临时§127）
 
-当前`SOSWSEL1`固定为Native-only/headless v1内容preimage：Action只能引用已检查的
+当前`SOSWSEL2`固定为Native-only/headless v2内容preimage：Action只能引用已检查的
 Native目标，`InteractiveProfile = None`，没有隐式shell、seat或会话策略。增加其它执行
-类型或交互profile时必须换格式和摘要版本，不能在v1下给相同bytes补充新含义。
+类型或交互profile时必须换格式和摘要版本，不能在v2下给相同bytes补充新含义。
 这固定完整Native静态选择的内容版本；目标M1所需的交互装配仍须实现，不能因此裁掉。
 
 三个内容摘要复用仓库已有BLAKE3与长度前缀：
@@ -660,18 +673,18 @@ Native目标，`InteractiveProfile = None`，没有隐式shell、seat或会话�
 
 | API | domain（末尾`\0`表示NUL） | canonical bytes |
 | --- | --- | --- |
-| `assembly_content_digest(owner)` | `ScriptOS Ordinary Native Assembly Content v1\0` | 原`SOSWSEL1`全文 |
-| `related_selection_digest(instance)` | `ScriptOS Ordinary Native Related Selection v1\0` | 原`SOSNREL1`全文 |
-| `action_binding_digest(owner,user,name)` | `ScriptOS Ordinary Native Action Binding v1\0` | 下述`SOSNACT1`全文 |
+| `assembly_content_digest(owner)` | `ScriptOS Ordinary Native Assembly Content v2\0` | 原`SOSWSEL2`全文 |
+| `related_selection_digest(instance)` | `ScriptOS Ordinary Native Related Selection v2\0` | 原`SOSNREL2`全文 |
+| `action_binding_digest(owner,realm,name)` | `ScriptOS Ordinary Native Action Binding v2\0` | 下述`SOSNACT2`全文 |
 
-`action_binding_projection`按以下顺序编码：`SOSNACT1`八字节、source Assembly内容摘要
-32字节、workspace/user各u64、Action name blob、target deployment key blob、related
+`action_binding_projection`按以下顺序编码：`SOSNACT2`八字节、source Assembly内容摘要
+32字节、workspace u64、上述 realm tag/UserId、Action name blob、target deployment key blob、related
 selection摘要32字节、target完整namespace blob。整数为little-endian，blob仍为u64
-字节长度加原bytes。目标只从checked组合的实际`(workspace,user,name)`声明查找，
-不存在或User/域不符返回ActionTarget；owner仍须通过原workspace policy检查。
+字节长度加原bytes。目标只从checked组合的实际`(workspace,realm,name)`声明查找，
+不存在或realm/域不符返回ActionTarget；owner仍须通过原workspace policy检查。
 entry、variant、grant/realm/ENV等由目标相关选择承诺，不允许调用者另给一套覆盖值。
 
-Assembly只保存Action声明，不反向保存SOSNACT1。Action内容固定source，因此同域
+Assembly只保存Action声明，不反向保存SOSNACT2。Action内容固定source，因此同域
 另一Action更名也会改变它的binding digest；远端无关Action不进入本地source。显示
 alias仍在完整namespace内，改名改变Assembly/Action，但不必改变related selection。
 单根related摘要不承诺不同根之间的共享：共享Runtime改成两个相同内容的节点时，
@@ -690,7 +703,7 @@ Assembly包含action的声明键、目标节点、entry及选型，引用图中�
 由获授权assembler签发handle。旧handle pin原绑定，不能在launch时重新按alias搜索。
 
 Native Action声明现按[Action输入设计](native-action-design.md)接入同一部署组合（临时§112）：
-名称以目标workspace/User分域，只引用已选择的部署，不重复entry/profile或subject。
+名称以目标workspace/realm分域，只引用已选择的部署，不重复entry/profile或subject。
 完整wire/身份、lookup签发与旧handle的运行验证仍待闭合，不能把静态声明当执行授权。
 
 Package Store使用已提交exact图与原始ELF生成NativeLoadPlan，固定成员、直接边、符号/
@@ -713,7 +726,7 @@ binding-sensitive缓存必须绑定完整相关输入、支持profile与SourceAs
 ### NativeLoadPlan静态内容与实际地址（临时§128）
 
 NativeLoadPlan由原checked NativeDeployment、明确owner policy及本域实例派生。它固定
-source Assembly内容摘要、目标workspace/User/deployment key、related摘要、完整namespace
+source Assembly内容摘要、目标workspace/realm/deployment key、related摘要、完整namespace
 和原代码闭包；RuntimeCode成员及其DT_NEEDED provider表只从同一图的实际note slot与
 checked代码边取得，调用者不能另给ELF或provider数组。Service仍通过完整相关选择
 承诺，不映射为本进程代码。计划按实例派生，同一装配中同目标的多个Action可共享计划；
@@ -737,7 +750,7 @@ alignment、加法及两两不重叠，返回借用同一 checked plan 和不可
 相同也不得重叠；同一member被多个边引用只使用一个base。host输出是未sealed模板，
 没有MM mapping、entropy或StartCommit证明。
 
-canonical格式`SOSNLDP1`：magic八字节，source摘要32字节，目标workspace/User各u64，
+canonical格式`SOSNLDP2`：magic八字节，source摘要32字节，目标workspace u64、上述 realm tag/UserId，
 key blob，related摘要32字节，完整namespace blob，code projection blob，member count
 u32；随后按原代码BFS顺序写每成员AbiNote256、image_bytes u64、entry presence u8
 （有则entry u64）、RELRO start/end各u64、segment count u32及各段五个u64
@@ -746,7 +759,7 @@ u32及按NEEDED ordinal的member u16；relocation count u32及各条offset u64�
 dynsym u32、addend i64、target member u16、target-relative value u64。所有整数LE，
 blob统一u64字节长度前缀。NoTls/eager、零填充及最终权限算法由现有loader profile固定。
 
-内容摘要为`BLAKE3("ScriptOS Ordinary Native Load Plan v1\0" || length:u64le || bytes)`，
+内容摘要为`BLAKE3("ScriptOS Ordinary Native Load Plan v2\0" || length:u64le || bytes)`，
 直接作为这类binding-sensitive计划内容的cache key，不重复建立另一个closure摘要。
 实际bases和输出bytes不进入它。cache命中仍要求从同一checked装配重编码全文一致；
 来源认证、当前admission、生成者信任与seal独立完成。计划内容不铸造装载权威。
@@ -758,8 +771,10 @@ provider权威或另一套权限/重定位对象。没有parsed digest或materia
 每个blob/count先限界：key复用64字节和原valid_key；namespace/code复用各自原上限；
 members复用4096；segments复用ELF的256 program headers上限，providers复用64个
 ImportsNote槽，relocations复用recipe的4096条。总bytes上限从同一组字段宽度及组件
-上限求和/乘积推导，不新设运行配额。扫描不分配列表，也不按image extent逐页循环。
-workspace/User必须非零，namespace为full模式，code头的member count与外层一致且
+上限求和/乘积推导，不新设运行配额。v2 的最大 User realm 为 tag 加 UserId 共9字节，
+因此总 wire 上限比 v1 增加1字节；SYSTEM 为1字节，无零占位。扫描不分配列表，
+也不按image extent逐页循环。
+workspace 必须非零，realm 必须已知且 UserId 非零，namespace为full模式，code头的member count与外层一致且
 非零；每个AbiNote复用原parse与native_profile检查。未知entry presence、越界provider/
 relocation target、空segment表、截断及尾随拒绝；段几何、其余关联及派生值仍是声明。
 
@@ -788,7 +803,7 @@ provider closure产生不同实例、Assembly、Action、LoadPlan/cache身份。
 | --- | --- |
 | 完整包自身与requirements分域 | [manifest v2](../../../docs/interfaces/storage-formats/package-manifest-v2.0.md)固定全部表和PackageRevision；共享codec及`native_package_contents`、`dependency_bindings`等corpus覆盖所有self对象、原notes/contract/profile、实际签名、错误版本/ABI/symbol/pin和显式variant选择。Service仍以InterfaceId定位，不混入Content slot。 |
 | 两个真实合法provider的五类身份 | `actual_provider_choices_bind_imported_assembly_action_and_load_cache`同时运行full/stripped真实consumer/provider。每个分支只改变exact provider选择，consumer原manifest/ELF/provenance不变；related、owner Assembly、source-bound Action、LoadPlan/cache key及完整bytes均区分。 |
-| 完整导入与错误闭包拒绝 | 同一测试重新parse SOSNSEL1并以原checked graph/namespace重建，再核对SOSWSEL1全文并重派生Action与SOSNLDP1。另一合法provider的window、workspace记录、plan分别在当前图上拒绝；错误window不能到达消费callback。 |
+| 完整导入与错误闭包拒绝 | 同一测试重新parse SOSNSEL2并以原checked graph/namespace重建，再核对SOSWSEL2全文并重派生Action与SOSNLDP2。另一合法provider的window、workspace记录、plan分别在当前图上拒绝；错误window不能到达消费callback。 |
 | policy字段与无关变化边界 | `selection_commits_each_resource_ceiling_period_and_action_target`、`selection_commits_grant_source_and_limits_without_changing_code`和environment/realm矩阵保留实际部署选择。`state_projection_ignores_node_ordinals_and_unrelated_nodes_but_keeps_choices`与namespace的display alias矩阵分别核对branch/访问变化和纯显示变化。正常safe head没有身份输入字段。 |
 | 环、共享、重编号与相关裁剪 | dependency forest、真实Native closure、`runtime_shared_use_and_provider_self_cycle_survive_all_node_permutations`及`related_projection_follows_providers_without_absorbing_other_clients`等保留有向环、共享和相关影响；跨根correspondence仍独立验证，单根digest相同不代签复用。 |
 
