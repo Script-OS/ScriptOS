@@ -2,7 +2,7 @@
 
 ## Why
 
-[Native ABI v9.1 §3](../../../docs/interfaces/kernel-abi/native-abi-v9.1.md)规定 InvocationDescriptor 的 DELEGATED/context 只用于 InvokeStart；普通 OwnCall 必须 flags=0、context words=0。[D84](../../../docs/decisions/D066-ipc-and-original-design.md)要求调用来源由实际 kernel context 盖章，[D113](../../../docs/decisions/D113-startcommit-wire.md)要求启动沿原 scoped authority/permit 事务。
+[Native ABI v9.1 §4.2](../../../docs/interfaces/kernel-abi/native-abi-v9.1.md)规定 InvocationDescriptor 的 DELEGATED/context 只用于 InvokeStart；普通 OwnCall 必须 flags=0、context words=0。[D84](../../../docs/decisions/D066-ipc-and-original-design.md)要求调用来源由实际 kernel context 盖章，[D113](../../../docs/decisions/D113-startcommit-wire.md)要求启动沿原 scoped authority/permit 事务。
 
 固定提交 `0dff401fa68cc0e6ddda9673c0fa545320ebfbbf` 的 StartPrepare、StartStageHandles 读取共享 descriptor 后，未检查 `delegation_parent`。共享 parser 合法保留该字段供 InvokeStart 使用；两个启动 consumer 却会静默忽略它。独立 host 观察只把原 end-to-end fixture 的两个 descriptor header 改成 DELEGATED，并填写从未安装的 Reply raw，原 Prepare、Stage、Commit 仍成功并进入 Live。证据见[审计报告](../poc-to-target-cutover/reviews/20261006-f1-process-self-precommit-review.md)。这是一项 P2 输入合同缺陷，尚未证明真实 VU 可达、身份改变或越权。
 

@@ -14,7 +14,7 @@
 |---|---|
 | F1 2.1 / 普通 self 来源 | `install_kernel_handle` 对 Process/Permit 安装零权观察；不能 Restrict/Delegate 增权。普通 producer 在固定基线缺失，原 F1 开放。 |
 | BootRoot producer / 原 source design | materializer 调 `prepare_boot_process_self_handle`，exact BootRoot draft、非零已知 rights 与 lifecycle revocation；不能直接复用作普通来源。 |
-| Native v11.1→v9.1 §1 / operation 分配 | 固定 ABI 11 的 StartPermit 仅 op1 StageHandles/op2 Commit。新增 op3 要提升受影响 revision；已向实现方反馈，当前原 task 4.1/WIP 转 ABI 12，尚待实际 fixtures/profile/ELF 同源验收。 |
+| Native v11.1 继承 v9.1 §1 保留值规则 / §4.3 StartPermit 操作表 | 固定 ABI 11 的 StartPermit 仅 op1 StageHandles/op2 Commit。新增 op3 要提升受影响 revision；已向实现方反馈，当前原 task 4.1/WIP 转 ABI 12，尚待实际 fixtures/profile/ELF 同源验收。 |
 | Prepared target / 原 authority scope | 新 self 必须指向 permit 的目标 Process，并保持 lifecycle epoch、subject/workspace、assembly/package、authority generation/revocation；calling process 与 target process 不能混写。WIP 已反馈，未验收。 |
 | 初始 grant / source design | 窄 SnapshotControlBuffer 域、非零预算、depth=0、有限同 epoch deadline；观察 rights=0 的合法性按原静态合同，不能借 BootContext 权。真实 EntryContract/approved Assembly policy 仍由原 assembler 门检查。 |
 | staging / coordinator / quota | 首个成功 staging 才 pin exact coordinator/permit；self 无 caller source，需与 Move/Delegate 累积到同一目标表及 authority staged 账。重复 slot、越界、授权/时钟/预算失败必须保持原状态。WIP 尚未固定。 |
