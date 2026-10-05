@@ -1,5 +1,5 @@
 //! Native assembler bootstrap: StartupData selector then catalog (two Ordinary pages),
-//! Identity (one Ordinary page), and domain-4 raw (one Ordinary page) MM owner windows.
+//! and raw (one Ordinary page) MM owner windows.
 //! Preparation and Ready live in Entry; this module does not call them.
 
 use crate::boot_invocation;
@@ -34,12 +34,8 @@ pub fn boot_selector(data: StartupDataView<'_>) -> Result<AssemblerBootProvision
 }
 
 #[cfg(target_os = "scriptos")]
-pub fn acquire_windows(
-    catalog_gva: u64,
-    identity_gva: u64,
-    raw_gva: u64,
-) -> Result<[RawHandle; 3], KernelCallError> {
-    acquire_with(catalog_gva, identity_gva, raw_gva, &mut |call| {
+pub fn acquire_windows(catalog_gva: u64, raw_gva: u64) -> Result<[RawHandle; 2], KernelCallError> {
+    acquire_with(catalog_gva, raw_gva, &mut |call| {
         // SAFETY: this bootstrap helper makes only bounded window-acquisition calls before
         // creating owner-page references.
         unsafe { runtime_native::trap::invoke(call) }
@@ -48,23 +44,12 @@ pub fn acquire_windows(
 
 fn acquire_with(
     catalog_gva: u64,
-    identity_gva: u64,
     raw_gva: u64,
     execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
-) -> Result<[RawHandle; 3], KernelCallError> {
+) -> Result<[RawHandle; 2], KernelCallError> {
     if !separate_windows(
         catalog_gva,
         CATALOG_WINDOW_BYTES as u64,
-        identity_gva,
-        PAGE_BYTES as u64,
-    ) || !separate_windows(
-        catalog_gva,
-        CATALOG_WINDOW_BYTES as u64,
-        raw_gva,
-        RAW_WINDOW_BYTES as u64,
-    ) || !separate_windows(
-        identity_gva,
-        PAGE_BYTES as u64,
         raw_gva,
         RAW_WINDOW_BYTES as u64,
     ) {
@@ -77,24 +62,17 @@ fn acquire_with(
         CATALOG_WINDOW_BYTES as u64,
         execute,
     )?;
-    let identity = acquire_one(
-        2,
-        ASSEMBLER_IDENTITY_PROFILE_KEY,
-        identity_gva,
-        PAGE_BYTES as u64,
-        execute,
-    )?;
     let raw = acquire_one(
-        3,
+        2,
         ASSEMBLER_RAW_PROFILE_KEY,
         raw_gva,
         RAW_WINDOW_BYTES as u64,
         execute,
     )?;
-    if catalog == identity || catalog == raw || identity == raw {
+    if catalog == raw {
         return Err(KernelCallError::NonCanonicalSuccess);
     }
-    Ok([catalog, identity, raw])
+    Ok([catalog, raw])
 }
 
 fn acquire_one(

@@ -2651,7 +2651,6 @@ for formal_root_shape in \
     "$FORMAL_CREDENTIAL_ELF:__scriptos_credential_raw_read_start" \
     "$FORMAL_CREDENTIAL_ELF:__scriptos_credential_identity_read_start" \
     "$FORMAL_ASSEMBLER_ELF:__scriptos_assembler_catalog_read_start" \
-    "$FORMAL_ASSEMBLER_ELF:__scriptos_assembler_identity_read_start" \
     "$FORMAL_ASSEMBLER_ELF:__scriptos_assembler_raw_read_start"
 do
     formal_root_shape_elf=${formal_root_shape%%:*}

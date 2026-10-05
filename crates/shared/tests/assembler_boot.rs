@@ -11,32 +11,30 @@ use shared::memory_service::{
 use shared::system_boot::*;
 
 #[test]
-fn assembler_boot_contract_has_exact_six_consumer_handles() {
+fn assembler_boot_contract_has_exact_five_consumer_handles() {
     assert_eq!(ASSEMBLER_ENTRY_CONTRACT_ID.bytes(), *b"SOS.ASM.BOOT.v1!");
     assert_eq!(ASSEMBLER_ROOT_INDEX, 10);
     assert_eq!(QEMU_VIRT_M1_ROOT_ROLE_IDS[ASSEMBLER_ROOT_INDEX], 11);
-    assert_eq!(ASSEMBLER_GRANT_POLICY_REVISION, 6);
+    assert_eq!(ASSEMBLER_GRANT_POLICY_REVISION, 7);
     assert_eq!(
         ASSEMBLER_READY_CONTRACT_DOMAIN,
-        b"ScriptOS Assembler Bootstrap ReadyContract v6\0"
+        b"ScriptOS Assembler Bootstrap ReadyContract v7\0"
     );
     assert_eq!(
         [
             ASSEMBLER_PROCESS_SELF_SLOT,
             ASSEMBLER_CLOCK_SLOT,
             ASSEMBLER_PACKAGE_CLIENT_SLOT,
-            ASSEMBLER_IDENTITY_CLIENT_SLOT,
             ASSEMBLER_RAW_CLIENT_SLOT,
             ASSEMBLER_MEMORY_CLIENT_SLOT
         ],
-        [0, 1, 2, 3, 4, 5]
+        [0, 1, 2, 3, 4]
     );
     let handles = assembler_initial_handles();
-    assert_eq!(handles.len(), 6);
+    assert_eq!(handles.len(), 5);
     let kinds = [
         HandleType::Process,
         HandleType::Clock,
-        HandleType::Endpoint,
         HandleType::Endpoint,
         HandleType::Endpoint,
         HandleType::Endpoint,
@@ -62,10 +60,6 @@ fn assembler_boot_contract_has_exact_six_consumer_handles() {
         ]
     );
     assert_eq!(
-        ASSEMBLER_IDENTITY_OPERATIONS,
-        [shared::identity_service::DESCRIBE_RECOVERY]
-    );
-    assert_eq!(
         ASSEMBLER_RAW_OPERATIONS,
         [
             shared::raw_store_service::RAW_STORE_OPERATION_DESCRIBE_SESSION,
@@ -82,10 +76,8 @@ fn assembler_boot_contract_has_exact_six_consumer_handles() {
     assert!(!ASSEMBLER_RAW_OPERATIONS
         .contains(&shared::raw_store_service::RAW_STORE_OPERATION_RELEASE_OBJECT));
     assert_eq!(ASSEMBLER_CATALOG_PROFILE_KEY.raw(), 1);
-    assert_eq!(ASSEMBLER_IDENTITY_PROFILE_KEY.raw(), 2);
-    assert_eq!(ASSEMBLER_RAW_PROFILE_KEY.raw(), 3);
+    assert_eq!(ASSEMBLER_RAW_PROFILE_KEY.raw(), 2);
     assert_eq!(ASSEMBLER_CATALOG_BULK_PAGE_COUNT, 2);
-    assert_eq!(ASSEMBLER_IDENTITY_BULK_PAGE_COUNT, 1);
     assert_eq!(ASSEMBLER_RAW_READ_PAGE_COUNT, 1);
 }
 
@@ -102,7 +94,7 @@ fn assembler_ready_digest_matches_independent_canonical_preimage() {
     h.update(ASSEMBLER_READY_CONTRACT_DOMAIN);
     h.update(&ASSEMBLER_ENTRY_CONTRACT_ID.bytes());
     u32le(&mut h, ASSEMBLER_GRANT_POLICY_REVISION);
-    for role in [11u64, 8, 9] {
+    for role in [11u64, 8, 6] {
         u64le(&mut h, role);
     }
     for (slot, kind) in [
@@ -111,14 +103,12 @@ fn assembler_ready_digest_matches_independent_canonical_preimage() {
         (2, HandleType::Endpoint),
         (3, HandleType::Endpoint),
         (4, HandleType::Endpoint),
-        (5, HandleType::Endpoint),
     ] {
         u64le(&mut h, RawHandle::new(slot, 1, kind).unwrap().raw());
     }
     for value in [
         ASSEMBLER_PROCESS_SELF_RIGHTS,
         ASSEMBLER_CLOCK_RIGHTS,
-        ASSEMBLER_CLIENT_RIGHTS,
         ASSEMBLER_CLIENT_RIGHTS,
         ASSEMBLER_CLIENT_RIGHTS,
         ASSEMBLER_CLIENT_RIGHTS,
@@ -140,11 +130,6 @@ fn assembler_ready_digest_matches_independent_canonical_preimage() {
             shared::package_catalog_service::INTERFACE_ID,
             shared::package_catalog_service::INTERFACE_REVISION,
             shared::package_catalog_service::OPERATION_SET_ID,
-        ),
-        (
-            shared::identity_service::INTERFACE_ID,
-            shared::identity_service::INTERFACE_REVISION,
-            shared::identity_service::OPERATION_SET_ID,
         ),
         (
             shared::raw_store_service::RAW_STORE_SERVICE_INTERFACE_ID,
@@ -180,8 +165,6 @@ fn assembler_ready_digest_matches_independent_canonical_preimage() {
         &mut h,
         shared::package_catalog_service::READ_CATALOG_RANGE.0,
     );
-    u32le(&mut h, 1);
-    u32le(&mut h, shared::identity_service::DESCRIBE_RECOVERY.0);
     u32le(&mut h, ASSEMBLER_RAW_OPERATIONS.len() as u32);
     for op in ASSEMBLER_RAW_OPERATIONS {
         u32le(&mut h, op.0);
@@ -200,10 +183,6 @@ fn assembler_ready_digest_matches_independent_canonical_preimage() {
         shared::package_catalog_service::MAX_OBSERVATION_BYTES as u64,
     );
     u64le(&mut h, shared::bootstrap_catalog::MAX_BYTES as u64);
-    u64le(
-        &mut h,
-        shared::identity_service::OBSERVATION_HEADER_BYTES as u64,
-    );
     u32le(
         &mut h,
         shared::raw_store_service::RAW_STORE_SERVICE_REPLY_SCHEMA_REVISION,
@@ -219,7 +198,7 @@ fn assembler_ready_digest_matches_independent_canonical_preimage() {
     u64le(&mut h, shared::bootstrap_preparation::HEADER_BYTES as u64);
     u64le(&mut h, shared::bootstrap_preparation::MAX_BYTES as u64);
     h.update(shared::bootstrap_preparation::HEAD_REF_DOMAIN);
-    for (key, slot, pages) in [(1u64, 2u32, 2u32), (2, 3, 1), (3, 4, 1)] {
+    for (key, slot, pages) in [(1u64, 2u32, 2u32), (2, 3, 1)] {
         u64le(&mut h, key);
         u32le(&mut h, slot);
         u32le(&mut h, pages);

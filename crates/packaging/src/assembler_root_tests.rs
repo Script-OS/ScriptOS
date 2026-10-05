@@ -50,7 +50,7 @@ fn policy() -> AssemblerRootBuildPolicy {
 }
 
 #[test]
-fn assembler_objects_bind_the_six_slot_consumer_and_three_ordinary_windows() {
+fn assembler_objects_bind_the_five_slot_consumer_and_two_ordinary_windows() {
     use shared::boot_policy::MachineHandlePublicationProfile;
     use shared::boot_root::BootHandleSourceKind;
     let artifact = build(policy(), &SigningKey::from_bytes(&[0x85; 32]));
@@ -67,13 +67,13 @@ fn assembler_objects_bind_the_six_slot_consumer_and_three_ordinary_windows() {
         profile.ready_contract_digest,
         assembler_ready_contract_digest()
     );
-    assert_eq!(profile.initial_handle_count, 6);
+    assert_eq!(profile.initial_handle_count, 5);
     assert_eq!(
         profile.grant_policy_revision,
         ASSEMBLER_GRANT_POLICY_REVISION
     );
     let handles = InitialHandlePlanView::parse(artifact.initial_handle_plan()).unwrap();
-    assert_eq!(handles.header().entry_count, 6);
+    assert_eq!(handles.header().entry_count, 5);
     for (index, (kind, source)) in [
         (
             BootHandleSourceKind::ProcessSelf,
@@ -84,7 +84,6 @@ fn assembler_objects_bind_the_six_slot_consumer_and_three_ordinary_windows() {
             shared::boot_root::NO_ROOT_INDEX,
         ),
         (BootHandleSourceKind::EndpointClient, 7),
-        (BootHandleSourceKind::EndpointClient, 8),
         (BootHandleSourceKind::EndpointClient, 5),
         (BootHandleSourceKind::EndpointClient, 1),
     ]
@@ -120,13 +119,13 @@ fn assembler_objects_bind_the_six_slot_consumer_and_three_ordinary_windows() {
         profile.initial_handles,
         &machine::assembler_initial_handle_policies(profile.initial_handle_plan_digest).unwrap()
     );
-    assert_eq!(artifact.mapping_indices(), [2, 3, 4]);
+    assert_eq!(artifact.mapping_indices(), [2, 3]);
     assert_eq!(
         artifact.bulk_profiles(),
-        &machine::assembler_bulk_profiles(2, 3, 4).unwrap()
+        &machine::assembler_bulk_profiles(2, 3).unwrap()
     );
-    assert_eq!(profile.bulk_buffer_windows.len(), 3);
-    for (i, slot) in [2u32, 3, 4].into_iter().enumerate() {
+    assert_eq!(profile.bulk_buffer_windows.len(), 2);
+    for (i, slot) in [2u32, 3].into_iter().enumerate() {
         let bulk = profile.bulk_buffer_windows[i];
         assert_eq!(bulk.profile_key.raw(), i as u64 + 1);
         assert_eq!(bulk.endpoint_client_slot, slot);
@@ -150,13 +149,12 @@ fn assembler_objects_bind_the_six_slot_consumer_and_three_ordinary_windows() {
     for (index, bytes) in [
         (2, 8192u64),
         (3, 4096),
-        (4, 4096),
         (plan.header().stack_mapping_index, policy().stack_bytes),
     ] {
         let mapping = plan.mapping(index as usize).unwrap();
         assert_eq!(mapping.security_class, MemorySecurityClass::Ordinary);
         assert_eq!(mapping.memory_bytes, bytes);
-        if index == 2 || index == 3 || index == 4 {
+        if index == 2 || index == 3 {
             assert_eq!(mapping.kind, RootImageMappingKind::ZeroedPrivate);
             assert_eq!(mapping.source_bytes, 0);
             assert_eq!(mapping.permissions.bits(), 0b11);
@@ -287,7 +285,7 @@ fn canonical_but_wrong_classes_and_profile_routes_fail_revalidation() {
         .unwrap()
         .header()
         .stack_mapping_index;
-    for index in [2u32, 3, 4, stack] {
+    for index in [2u32, 3, stack] {
         let mut bad = artifact.clone();
         bad.plan[mapping_offset(index) + 3] = MemorySecurityClass::SystemSecret.raw();
         RootImagePlanView::parse(&bad.plan).unwrap();
@@ -303,7 +301,7 @@ fn canonical_but_wrong_classes_and_profile_routes_fail_revalidation() {
     extra_writable.plan[rodata + 2] = 0b11;
     RootImagePlanView::parse(&extra_writable.plan).unwrap();
     extra_writable.machine_boot_root_profile().unwrap();
-    for i in 0..3 {
+    for i in 0..2 {
         for field in 0..6 {
             let mut bad = artifact.clone();
             match field {
@@ -329,14 +327,15 @@ fn canonical_but_wrong_classes_and_profile_routes_fail_revalidation() {
     let mut alias = artifact.clone();
     alias.mapping_indices[1] = alias.mapping_indices[0];
     assert!(alias.machine_boot_root_profile().is_err());
-    assert!(machine::assembler_bulk_profiles(2, 2, 4).is_none());
-    assert!(machine::assembler_bulk_profiles(2, 3, 2).is_none());
-    assert!(machine::assembler_bulk_profiles(
-        shared::boot_root::MAX_ROOT_IMAGE_MAPPINGS as u32,
-        3,
-        4
-    )
-    .is_none());
+    assert!(machine::assembler_bulk_profiles(2, 2).is_none());
+    assert!(
+        machine::assembler_bulk_profiles(shared::boot_root::MAX_ROOT_IMAGE_MAPPINGS as u32, 3)
+            .is_none()
+    );
+    assert!(
+        machine::assembler_bulk_profiles(2, shared::boot_root::MAX_ROOT_IMAGE_MAPPINGS as u32)
+            .is_none()
+    );
 }
 
 #[test]
@@ -387,6 +386,36 @@ fn malformed_policy_and_inconsistent_artifact_facts_are_rejected() {
 }
 
 #[test]
+fn obsolete_identity_grants_are_rejected_after_rebinding_handle_digest() {
+    use shared::system_boot::{ASSEMBLER_RAW_CLIENT_SLOT, CREDENTIAL_IDENTITY_CLIENT_SLOT};
+    let artifact = build(policy(), &SigningKey::from_bytes(&[0x88; 32]));
+    let mut identity =
+        machine::CREDENTIAL_INITIAL_HANDLE_INTENTS[CREDENTIAL_IDENTITY_CLIENT_SLOT as usize];
+    identity.target_slot = ASSEMBLER_RAW_CLIENT_SLOT;
+    let current = machine::ASSEMBLER_INITIAL_HANDLE_INTENTS.to_vec();
+    let mut wrong_provider = current.clone();
+    wrong_provider[ASSEMBLER_RAW_CLIENT_SLOT as usize] = identity;
+    let mut obsolete = current.clone();
+    for intent in &mut obsolete[ASSEMBLER_RAW_CLIENT_SLOT as usize..] {
+        intent.target_slot += 1;
+    }
+    obsolete.insert(ASSEMBLER_RAW_CLIENT_SLOT as usize, identity);
+    for (revision, intents) in [(6, current), (7, wrong_provider), (6, obsolete)] {
+        let mut bad = artifact.clone();
+        bad.initial_handle_plan =
+            crate::boot_root::encode_initial_handle_plan(revision, &intents).unwrap();
+        InitialHandlePlanView::parse(&bad.initial_handle_plan).unwrap();
+        let digest =
+            boot_object_digest(BootObjectKind::InitialHandlePlan, &bad.initial_handle_plan);
+        bad.machine_handles = machine::assembler_initial_handle_policies(digest).unwrap();
+        assert_eq!(
+            bad.machine_boot_root_profile().unwrap_err(),
+            AssemblerRootBuildError::InvalidHandlePlan,
+        );
+    }
+}
+
+#[test]
 #[ignore = "requires the formal producer ELF supplied through SCRIPTOS_FORMAL_ASSEMBLER_ELF"]
 fn formal_assembler_elf_is_checked_when_explicitly_supplied() {
     let path =
@@ -397,12 +426,8 @@ fn formal_assembler_elf_is_checked_when_explicitly_supplied() {
         build_assembler_root_artifact(&elf, policy(), provenance(&key), catalog()).unwrap();
     let profile = artifact.machine_boot_root_profile().unwrap();
     let plan = RootImagePlanView::parse(artifact.plan()).unwrap();
-    let [catalog, identity, raw] = artifact.mapping_indices();
-    for (index, bytes) in [
-        (catalog, 2 * ROOT_PAGE_BYTES),
-        (identity, ROOT_PAGE_BYTES),
-        (raw, ROOT_PAGE_BYTES),
-    ] {
+    let [catalog, raw] = artifact.mapping_indices();
+    for (index, bytes) in [(catalog, 2 * ROOT_PAGE_BYTES), (raw, ROOT_PAGE_BYTES)] {
         let mapping = plan.mapping(index as usize).unwrap();
         assert_eq!(mapping.kind, RootImageMappingKind::ZeroedPrivate);
         assert_eq!(mapping.memory_bytes, bytes);
@@ -414,23 +439,18 @@ fn formal_assembler_elf_is_checked_when_explicitly_supplied() {
         profile.bulk_buffer_windows[0].endpoint_client_slot,
         shared::system_boot::ASSEMBLER_PACKAGE_CLIENT_SLOT
     );
-    assert_eq!(profile.bulk_buffer_windows[1].owner_mapping_index, identity);
+    assert_eq!(profile.bulk_buffer_windows[1].owner_mapping_index, raw);
     assert_eq!(
         profile.bulk_buffer_windows[1].endpoint_client_slot,
-        shared::system_boot::ASSEMBLER_IDENTITY_CLIENT_SLOT
-    );
-    assert_eq!(profile.bulk_buffer_windows[2].owner_mapping_index, raw);
-    assert_eq!(
-        profile.bulk_buffer_windows[2].endpoint_client_slot,
         shared::system_boot::ASSEMBLER_RAW_CLIENT_SLOT
     );
     println!(
-        "real assembler ELF: {} bytes; plan: {} bytes; image: {} bytes; catalog mapping: {}; identity mapping: {}; package: {:02x?}",
+        "real assembler ELF: {} bytes; plan: {} bytes; image: {} bytes; catalog mapping: {}; raw mapping: {}; package: {:02x?}",
         elf.len(),
         artifact.plan().len(),
         artifact.image().len(),
         catalog,
-        identity,
+        raw,
         artifact.package_revision_digest()
     );
 }

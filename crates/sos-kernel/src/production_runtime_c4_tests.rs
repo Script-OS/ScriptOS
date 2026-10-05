@@ -15,9 +15,8 @@ use shared::{
     },
     package_catalog_service as package, raw_store_service as raw, system_boot as system,
     system_boot::{
-        ASSEMBLER_IDENTITY_OPERATIONS, ASSEMBLER_PACKAGE_OPERATIONS, ASSEMBLER_RAW_OPERATIONS,
-        CREDENTIAL_IDENTITY_OPERATIONS, CREDENTIAL_RAW_READ_OPERATIONS,
-        IDENTITY_RAW_READ_OPERATIONS, PACKAGE_RAW_READ_OPERATIONS,
+        ASSEMBLER_PACKAGE_OPERATIONS, ASSEMBLER_RAW_OPERATIONS, CREDENTIAL_IDENTITY_OPERATIONS,
+        CREDENTIAL_RAW_READ_OPERATIONS, IDENTITY_RAW_READ_OPERATIONS, PACKAGE_RAW_READ_OPERATIONS,
     },
 };
 
@@ -356,7 +355,7 @@ fn exercise_route(caller: u32, provider: u32, operations: &[OperationId]) -> usi
 }
 
 #[test]
-fn c4_routes_have_exact_23_operations_and_canonical_start_receive_reply() {
+fn c4_routes_have_exact_22_operations_and_canonical_start_receive_reply() {
     let mut count = 0;
     count += exercise_route(
         system::PACKAGE_ROOT_INDEX as u32,
@@ -384,16 +383,11 @@ fn c4_routes_have_exact_23_operations_and_canonical_start_receive_reply() {
         &ASSEMBLER_PACKAGE_OPERATIONS,
     );
     count += exercise_route(
-        system::ASSEMBLER_ROOT_INDEX as u32,
-        system::IDENTITY_ROOT_INDEX as u32,
-        &ASSEMBLER_IDENTITY_OPERATIONS,
-    );
-    count += exercise_route(
         system::CREDENTIAL_ROOT_INDEX as u32,
         system::IDENTITY_ROOT_INDEX as u32,
         &CREDENTIAL_IDENTITY_OPERATIONS,
     );
-    assert_eq!(count, 23);
+    assert_eq!(count, 22);
 }
 
 #[test]
@@ -520,6 +514,11 @@ fn c4_machine_policy_keeps_write_read_write_and_scalar_no_bulk_contract() {
 
 #[test]
 fn c4_shapes_follow_machine_raw_and_shared_catalog_identity_policy_records() {
+    assert!(!c4_services::allows(
+        system::ASSEMBLER_ROOT_INDEX as u32,
+        system::IDENTITY_ROOT_INDEX as u32,
+        identity::DESCRIBE_RECOVERY,
+    ));
     // The machine profile contains ReleaseObject as a raw-store operation, but the C4
     // Assembler subset deliberately excludes it.  Every other machine rule must agree with
     // the live C4 shape and terminal disposition.
@@ -679,6 +678,14 @@ fn c4_exposes_identity_credential_assembler_mm_process_and_clock_handles() {
             system::CREDENTIAL_ROOT_INDEX => &system::credential_initial_handles(),
             _ => &system::assembler_initial_handles(),
         };
+        if root == system::ASSEMBLER_ROOT_INDEX {
+            assert_eq!(handles.len(), system::ASSEMBLER_INITIAL_HANDLE_COUNT);
+            assert_eq!(handles.len(), 5);
+            assert_eq!(
+                system::ASSEMBLER_START_AFTER_MASK,
+                (1 << system::PACKAGE_ROOT_INDEX) | (1 << system::C3_RAW_STORE_ROOT_INDEX)
+            );
+        }
         assert_eq!(handles[0].decode().unwrap().kind, HandleType::Process);
         assert_eq!(
             handles[match root {

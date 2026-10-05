@@ -22,6 +22,8 @@ shared 已将两侧固定索引与 pair 摘要纳入 v3 画像值层，正反测
 
 原 2.2 的[完整机器输入分型与 source 投影](evidence/20261006-b1-complete-machine-input.md)在既有 Manifest 内绑定两侧 placement 与唯一 topology v3，以 v6/tag2 固定完整 preimage；source 对账入口从同一 Manifest 取得 topology、workspace 与槽容量。旧 C3/C4 消费者在原副作用之前拒绝 M1。此为数据与拒绝门前置，实际九/四根 producer、九 raw caller grants、私有 handoff、资源与 guest 尚未完成，2.2/2.3/2.5 保持开放。
 
+原 2.2/2.3 的 [Assembler preparation 依赖迁移](evidence/20261006-b1-assembler-seed-dependencies.md)已同步初始五 handles、两 bulk profiles、Ready v7、真实 ELF/linker 与 kernel 路由，移除 pre-Ready Identity 调用；当前 Package/raw 验证、domain-4 Head 持久化和 heap 释放语义保留。实际新 C4 十一根 preparation guest RC=0，完整原 formal 仍被既有 PID/裸地址债务门拒绝。该局部闭包不交付 M1 九/四根 producer、Identity 未就绪隔离或普通 LaunchAuthority/PM/Identity admission consumer，2.2/2.3/2.5 与 F1/F2 保持开放。
+
 - [x] 2.4 修复 v3 golden assertion 的 feature 边界：仅在 `boot-handoff` 启用时调用 `policy_digest()`，默认 feature 保留同一 topology 值层正反测试；原 E0599、双配置完整 shared test target 与清理见[修复证据](evidence/20261005-b1-v3-feature-gate.md)。未改 production feature 或 v3 preimage；原[独立审计](../poc-to-target-cutover/reviews/20261005-b1-v3-and-assembler-review.md)的 B1 2.2/2.3 仍开放。
 
 - [ ] 2.5 闭合 2.3 同一代的 seed failure consumer：消费 machine-approved Foundation/WorkspaceSeed 分类，区分 StartCommit 的已认证目标终态与 PM 的错误 grant、非 canonical 回复及未完成/未知结果；seed 失败保留诊断并按依赖范围阻止就绪，独立 seed 仍按已批准依赖继续，Foundation 失败保留冻结语义。必须共同交付 kernel health/readiness、PM 终态观察、合法 Wait/Close 和原 owner 的 D90 回收，不能只按 status 值吞错或在当前 Unhealthy/Live/Consumed 前置下猜测重等、重发、close、退款。验收覆盖 normal/system、独立与依赖 seed、Foundation 对照、错误回复、stale/replay 及合法资源释放点；[固定输入反例和消费者前置](../poc-to-target-cutover/reviews/20261005-b1-seed-failure-consumer-review.md)。本项是原 B1 的细分交付，不另建启动或清理 owner。

@@ -53,8 +53,8 @@ pub struct AssemblerRootArtifact {
     initial_handle_plan: Vec<u8>,
     build_provenance_attestation: [u8; BUILD_PROVENANCE_BYTES],
     machine_handles: [MachineInitialHandlePolicy; ASSEMBLER_INITIAL_HANDLE_COUNT],
-    bulk_profiles: [MachineBulkBufferWindowProfile; 3],
-    mapping_indices: [u32; 3],
+    bulk_profiles: [MachineBulkBufferWindowProfile; 2],
+    mapping_indices: [u32; 2],
     catalog_binding: CatalogBinding,
 }
 
@@ -124,12 +124,8 @@ pub fn build_assembler_root_artifact(
     let mapping_indices = root
         .assembler_mapping_indices
         .ok_or(AssemblerRootBuildError::InvalidMapping)?;
-    let bulk_profiles = machine::assembler_bulk_profiles(
-        mapping_indices[0],
-        mapping_indices[1],
-        mapping_indices[2],
-    )
-    .ok_or(AssemblerRootBuildError::InvalidMachineProfile)?;
+    let bulk_profiles = machine::assembler_bulk_profiles(mapping_indices[0], mapping_indices[1])
+        .ok_or(AssemblerRootBuildError::InvalidMachineProfile)?;
     let initial_handle_plan = encode_initial_handle_plan(
         ASSEMBLER_GRANT_POLICY_REVISION,
         &machine::ASSEMBLER_INITIAL_HANDLE_INTENTS,
@@ -194,11 +190,11 @@ impl AssemblerRootArtifact {
     pub fn start_after_mask(&self) -> u16 {
         ASSEMBLER_START_AFTER_MASK
     }
-    /// Exact catalog, Identity-response and domain-4 raw indices recovered from the ELF.
-    pub fn mapping_indices(&self) -> [u32; 3] {
+    /// Exact catalog and raw indices recovered from the ELF.
+    pub fn mapping_indices(&self) -> [u32; 2] {
         self.mapping_indices
     }
-    pub fn bulk_profiles(&self) -> &[MachineBulkBufferWindowProfile; 3] {
+    pub fn bulk_profiles(&self) -> &[MachineBulkBufferWindowProfile; 2] {
         &self.bulk_profiles
     }
     pub fn catalog_binding(&self) -> CatalogBinding {
@@ -233,14 +229,13 @@ impl AssemblerRootArtifact {
         if provisioned.binding() != self.catalog_binding {
             return Err(AssemblerRootBuildError::InvalidPlan);
         }
-        let [catalog, identity, raw] = shared::system_boot::assembler_storage_mapping_indices(
+        let [catalog, raw] = shared::system_boot::assembler_storage_mapping_indices(
             plan,
             self.mapping_indices[0],
             self.mapping_indices[1],
-            self.mapping_indices[2],
         )
         .ok_or(AssemblerRootBuildError::InvalidMapping)?;
-        if [catalog, identity, raw] != self.mapping_indices {
+        if [catalog, raw] != self.mapping_indices {
             return Err(AssemblerRootBuildError::InvalidMapping);
         }
         let initial_handle_plan_digest =
@@ -260,7 +255,7 @@ impl AssemblerRootArtifact {
             || plan.header().loader_policy_revision != ROOT_LOADER_POLICY_REVISION
             || Some(self.machine_handles)
                 != machine::assembler_initial_handle_policies(initial_handle_plan_digest)
-            || Some(self.bulk_profiles) != machine::assembler_bulk_profiles(catalog, identity, raw)
+            || Some(self.bulk_profiles) != machine::assembler_bulk_profiles(catalog, raw)
         {
             return Err(AssemblerRootBuildError::InvalidMachineProfile);
         }

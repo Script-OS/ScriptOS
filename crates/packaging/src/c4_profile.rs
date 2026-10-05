@@ -1333,7 +1333,7 @@ mod tests {
                 );
             }
         }
-        assert_eq!(client_count, 17);
+        assert_eq!(client_count, 16);
 
         let mut provider_count = 0;
         for plan in plans.iter().copied() {

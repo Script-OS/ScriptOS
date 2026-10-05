@@ -1,7 +1,7 @@
 //! C4 bootstrap assembler consumer root.
 //!
-//! Entry reads the StartupData assembler selector, acquires three Ordinary MM windows, then
-//! prepares (Identity, Head recover, catalog receipt/range, persist) in NativeHeap storage.
+//! Entry reads the StartupData assembler selector, acquires two Ordinary MM windows, then
+//! prepares (Head recover, catalog receipt/range, persist) in NativeHeap storage.
 //! The allocation, committed pages and Virtual reservation are released before Ready/idle.
 
 #![cfg_attr(target_os = "scriptos", no_std)]
@@ -23,8 +23,8 @@ mod native {
         StartupContext,
     };
     use scriptos_system_services::{
-        assembler_catalog, assembler_identity, assembler_prepare, assembler_raw, assembler_runtime,
-        bootstrap_heap, kernel_call_failure_status,
+        assembler_catalog, assembler_prepare, assembler_raw, assembler_runtime, bootstrap_heap,
+        kernel_call_failure_status,
     };
     use shared::{bootstrap_preparation::MAX_BYTES, kernel_abi::KernelStatus, system_boot::*};
 
@@ -47,7 +47,6 @@ mod native {
         Clock = 2,
         Context = 3,
         Memory = 4,
-        Identity = 5,
         Recover = 6,
         Catalog = 7,
         Persist = 8,
@@ -58,7 +57,6 @@ mod native {
 
     extern "C" {
         static __scriptos_assembler_catalog_read_start: u8;
-        static __scriptos_assembler_identity_read_start: u8;
         static __scriptos_assembler_raw_read_start: u8;
     }
 
@@ -91,20 +89,15 @@ mod native {
         }
 
         let catalog_page = catalog_page_ptr();
-        let identity_page = identity_page_ptr();
         let raw_page = raw_page_ptr();
-        let buffers = assembler_runtime::acquire_windows(
-            catalog_page as u64,
-            identity_page as u64,
-            raw_page as u64,
-        )
-        .unwrap_or_else(|error| fail(Stage::Memory, kernel_call_failure_status(error), false));
+        let buffers = assembler_runtime::acquire_windows(catalog_page as u64, raw_page as u64)
+            .unwrap_or_else(|error| fail(Stage::Memory, kernel_call_failure_status(error), false));
 
         let client = AnonymousMemory::new(
             handles[ASSEMBLER_PROCESS_SELF_SLOT as usize],
             handles[ASSEMBLER_CLOCK_SLOT as usize],
             handles[ASSEMBLER_MEMORY_CLIENT_SLOT as usize],
-            3, // acquire_windows completed and closed MM requests 1, 2 and 3.
+            2, // acquire_windows completed and closed MM requests 1 and 2.
             ASSEMBLER_CALL_DEADLINE_TICKS,
             ASSEMBLER_CALL_DEADLINE_TICKS,
         )
@@ -141,7 +134,7 @@ mod native {
             prepare_inputs(
                 expected,
                 buffers,
-                [catalog_page, identity_page, raw_page],
+                [catalog_page, raw_page],
                 core::slice::from_raw_parts_mut(pointer.as_ptr(), MAX_BYTES),
             )
         };
@@ -202,8 +195,8 @@ mod native {
     #[inline(never)]
     fn prepare_inputs(
         expected: shared::bootstrap_catalog::CatalogBinding,
-        buffers: [shared::kernel_abi::RawHandle; 3],
-        pages: [*mut u8; 3],
+        buffers: [shared::kernel_abi::RawHandle; 2],
+        pages: [*mut u8; 2],
         destination: &mut [u8],
     ) -> Result<assembler_raw::PersistedPreparation, assembler_prepare::Error> {
         unsafe {
@@ -213,8 +206,6 @@ mod native {
                 pages[0],
                 buffers[1],
                 pages[1],
-                buffers[2],
-                pages[2],
                 destination,
             )
         }
@@ -240,19 +231,6 @@ mod native {
         address as *mut u8
     }
 
-    fn identity_page_ptr() -> *mut u8 {
-        let address: u64;
-        unsafe {
-            core::arch::asm!(
-                "lla {address}, {symbol}",
-                address = out(reg) address,
-                symbol = sym __scriptos_assembler_identity_read_start,
-                options(nostack, nomem)
-            );
-        }
-        address as *mut u8
-    }
-
     fn raw_page_ptr() -> *mut u8 {
         let address: u64;
         unsafe {
@@ -269,13 +247,6 @@ mod native {
     fn fail_prepare(error: assembler_prepare::Error) -> ! {
         use assembler_raw::ReadError;
         let (stage, status) = match error {
-            assembler_prepare::Error::Identity(error) => (
-                Stage::Identity,
-                match error {
-                    assembler_identity::Error::Kernel(error) => kernel_call_failure_status(error),
-                    _ => KernelStatus::WrongState,
-                },
-            ),
             assembler_prepare::Error::Recover(error) => (Stage::Recover, raw_status(error)),
             assembler_prepare::Error::Catalog(error) => (
                 Stage::Catalog,

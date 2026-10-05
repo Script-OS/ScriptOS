@@ -23,9 +23,6 @@ pub(super) fn client(caller: u32, provider: u32) -> Option<RawHandle> {
         (ASSEMBLER_ROOT_INDEX, PACKAGE_ROOT_INDEX) => {
             Some(assembler_initial_handles()[ASSEMBLER_PACKAGE_CLIENT_SLOT as usize])
         }
-        (ASSEMBLER_ROOT_INDEX, IDENTITY_ROOT_INDEX) => {
-            Some(assembler_initial_handles()[ASSEMBLER_IDENTITY_CLIENT_SLOT as usize])
-        }
         (CREDENTIAL_ROOT_INDEX, IDENTITY_ROOT_INDEX) => {
             Some(credential_initial_handles()[CREDENTIAL_IDENTITY_CLIENT_SLOT as usize])
         }
@@ -61,7 +58,6 @@ pub(super) fn allows(
             &ASSEMBLER_RAW_OPERATIONS
         }
         (ASSEMBLER_ROOT_INDEX, PACKAGE_ROOT_INDEX) => &ASSEMBLER_PACKAGE_OPERATIONS,
-        (ASSEMBLER_ROOT_INDEX, IDENTITY_ROOT_INDEX) => &ASSEMBLER_IDENTITY_OPERATIONS,
         (CREDENTIAL_ROOT_INDEX, IDENTITY_ROOT_INDEX) => &CREDENTIAL_IDENTITY_OPERATIONS,
         _ => return false,
     };

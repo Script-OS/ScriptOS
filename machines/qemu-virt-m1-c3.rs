@@ -596,18 +596,6 @@ pub const ASSEMBLER_INITIAL_HANDLE_INTENTS: [InitialHandleIntent;
         interface_id: package_catalog::INTERFACE_ID,
     },
     InitialHandleIntent {
-        target_slot: boot::ASSEMBLER_IDENTITY_CLIENT_SLOT,
-        source_kind: BootHandleSourceKind::EndpointClient,
-        resource_key: IDENTITY_SERVICE_RESOURCE_KEY,
-        source_root_index: boot::IDENTITY_ROOT_INDEX as u32,
-        interface_revision: identity::INTERFACE_REVISION,
-        rights: boot::ASSEMBLER_CLIENT_RIGHTS,
-        operation_budget: 1,
-        delegation_depth: 0,
-        resource_units: boot::IDENTITY_QUEUE_UNITS,
-        interface_id: identity::INTERFACE_ID,
-    },
-    InitialHandleIntent {
         target_slot: boot::ASSEMBLER_RAW_CLIENT_SLOT,
         source_kind: BootHandleSourceKind::EndpointClient,
         resource_key: RAW_STORE_SERVICE_RESOURCE_KEY,
@@ -658,15 +646,11 @@ pub fn assembler_initial_handle_policies(
 
 pub const fn assembler_bulk_profiles(
     catalog_mapping_index: u32,
-    identity_mapping_index: u32,
     raw_mapping_index: u32,
-) -> Option<[MachineBulkBufferWindowProfile; 3]> {
+) -> Option<[MachineBulkBufferWindowProfile; 2]> {
     if catalog_mapping_index >= MAX_ROOT_IMAGE_MAPPINGS as u32
-        || identity_mapping_index >= MAX_ROOT_IMAGE_MAPPINGS as u32
         || raw_mapping_index >= MAX_ROOT_IMAGE_MAPPINGS as u32
-        || catalog_mapping_index == identity_mapping_index
         || catalog_mapping_index == raw_mapping_index
-        || identity_mapping_index == raw_mapping_index
     {
         return None;
     }
@@ -676,15 +660,6 @@ pub const fn assembler_bulk_profiles(
             owner_mapping_index: catalog_mapping_index,
             endpoint_client_slot: boot::ASSEMBLER_PACKAGE_CLIENT_SLOT,
             page_count: boot::ASSEMBLER_CATALOG_BULK_PAGE_COUNT,
-            mode: MachineBulkBufferMode::WriteTransferred,
-            buffer_operation_budget: boot::ASSEMBLER_BULK_OPERATION_BUDGET,
-            buffer_deadline_window_ticks: boot::ASSEMBLER_BULK_DEADLINE_WINDOW_TICKS,
-        },
-        MachineBulkBufferWindowProfile {
-            profile_key: boot::ASSEMBLER_IDENTITY_PROFILE_KEY,
-            owner_mapping_index: identity_mapping_index,
-            endpoint_client_slot: boot::ASSEMBLER_IDENTITY_CLIENT_SLOT,
-            page_count: boot::ASSEMBLER_IDENTITY_BULK_PAGE_COUNT,
             mode: MachineBulkBufferMode::WriteTransferred,
             buffer_operation_budget: boot::ASSEMBLER_BULK_OPERATION_BUDGET,
             buffer_deadline_window_ticks: boot::ASSEMBLER_BULK_DEADLINE_WINDOW_TICKS,

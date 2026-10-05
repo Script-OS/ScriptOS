@@ -44,7 +44,7 @@ domain 4 解释。不截断摘要。提交路径是原 ObjectPut 再对 exact �
 RefCAS；Head 已指向相同有效 record 时复用。本格式文档不授予 raw 写权限。
 
 下代恢复先读实际 session/Head 并验证完整 record。与当前 selector 一致也必须重新取得
-当前 Package/Identity 验证，不能从旧 record 恢复 Ready、用户认证或运行权限。结构合法
+当前 Package 验证，不能从旧 record 恢复 Ready、用户认证或运行权限。结构合法
 但 catalog 已过期时，重建当前输入并以 exact CAS 替换 Head；损坏或来源失败不能当空库。
 
 ## 当前实现与验收
@@ -57,8 +57,9 @@ client（`assembler_raw`）已把 session/Head 观察、分页对象读和 Objec
 不重复提交。恢复得到的 exact Head ID/sequence（或已验证缺席）一直保留到 persist；
 写入或复用前重读 Head，出现、消失、换对象或仅 sequence 改变都以 HeadChanged 停止，
 CAS 始终使用恢复时的原值，不能把后来的观察改作提交基线。
-Package 接口已增加有界 ReadCatalogRange。Native assembler Entry 在三窗之后
-走 Identity、recover、DescribeCatalog、catalog range 与 persist。receipt 与全文必须
+Package 接口已增加有界 ReadCatalogRange。Native assembler Entry 在 catalog/raw 两个 Ordinary 窗口取得之后
+走 recover、DescribeCatalog、catalog range 与 persist。D139 的 seed 不等待 Identity；
+Identity admission 仍由后续普通用户 launch 单独核验。receipt 与全文必须
 分别绑定独立 selector，action/node 数量和 forest 顺序下的 exact revisions 一致后才持久化；
 失败不进入 ObjectPut/RefCAS。准备 codec 目的地来自 MMNativeHeap 分配的 `MAX_BYTES` 缓冲；
 成功后先 dealloc、decommit、release 并确认 heap 已释放，之后才提交 Ready/idle。返回函数

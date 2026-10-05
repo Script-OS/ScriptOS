@@ -5,7 +5,6 @@ use super::*;
 use crate::package_catalog;
 use shared::bootstrap_catalog::{Catalog, CatalogBinding};
 use shared::bootstrap_preparation::{self as preparation, PreparationRecord, HEADER_BYTES};
-use shared::identity_service as identity;
 use shared::kernel_abi::*;
 use shared::package_catalog_service as receipt;
 use shared::raw_store::{
@@ -28,11 +27,8 @@ const CAS_OP: u64 = COMMIT_ANCHOR + 1;
 fn catalog_buffer() -> RawHandle {
     RawHandle::new(30, 1, HandleType::Buffer).unwrap()
 }
-fn identity_buffer() -> RawHandle {
-    RawHandle::new(31, 1, HandleType::Buffer).unwrap()
-}
 fn raw_buffer() -> RawHandle {
-    RawHandle::new(32, 1, HandleType::Buffer).unwrap()
+    RawHandle::new(31, 1, HandleType::Buffer).unwrap()
 }
 fn snapshot() -> RawHandle {
     RawHandle::new(20, 1, HandleType::Buffer).unwrap()
@@ -56,18 +52,6 @@ fn raw_envelope(
         result_attachment_count: 0,
         delivered_attachment_count: 0,
         inline_words,
-        attachments: [RawHandle::INVALID; MAX_HANDLE_ATTACHMENTS as usize],
-    }
-}
-
-fn identity_envelope(status: identity::Status, bytes: u64) -> InvocationResultEnvelope {
-    InvocationResultEnvelope {
-        transport_status: KernelStatus::Success,
-        provider_status: status as u32,
-        delivery_status: KernelStatus::Success,
-        result_attachment_count: 0,
-        delivered_attachment_count: 0,
-        inline_words: [bytes, 0],
         attachments: [RawHandle::INVALID; MAX_HANDLE_ATTACHMENTS as usize],
     }
 }
@@ -106,24 +90,8 @@ fn session() -> RawStoreSessionObservation {
     .unwrap()
 }
 
-fn empty_identity() -> Vec<u8> {
-    let mut output = vec![0; identity::OBSERVATION_HEADER_BYTES];
-    let written = identity::Observation {
-        store_id: STORE,
-        head: None,
-        sequence: 0,
-        created_users: 0,
-        entry: None,
-    }
-    .encode(&mut output)
-    .unwrap();
-    output.truncate(written);
-    output
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
-    Identity,
     Catalog,
     Raw,
 }
@@ -134,27 +102,6 @@ struct Response {
     catalog: Option<receipt::Request>,
     envelope: InvocationResultEnvelope,
     body: Vec<u8>,
-}
-
-fn identity_ok() -> Response {
-    let body = empty_identity();
-    Response {
-        kind: Kind::Identity,
-        raw: None,
-        catalog: None,
-        envelope: identity_envelope(identity::Status::Success, body.len() as u64),
-        body,
-    }
-}
-
-fn identity_unavailable() -> Response {
-    Response {
-        kind: Kind::Identity,
-        raw: None,
-        catalog: None,
-        envelope: identity_envelope(identity::Status::Unavailable, 0),
-        body: vec![],
-    }
 }
 
 fn catalog_range(_expected: CatalogBinding, bytes: &[u8]) -> Response {
@@ -338,7 +285,6 @@ enum Event {
 use Event::*;
 
 struct Fake {
-    identity_page: *mut u8,
     catalog_page: *mut u8,
     raw_page: *mut u8,
     responses: VecDeque<Response>,
@@ -347,23 +293,21 @@ struct Fake {
     /// Kernel-intrinsic LaunchAuthority handles observed on any decoded request. The restore
     /// path must never create or touch one; tests assert this stays zero.
     launch_authority_uses: u32,
+    provider_call_count: usize,
+    first_provider_call: Option<(Kind, Option<RawRequest>)>,
 }
 
 impl Fake {
-    fn new(
-        identity_page: *mut u8,
-        catalog_page: *mut u8,
-        raw_page: *mut u8,
-        responses: Vec<Response>,
-    ) -> Self {
+    fn new(catalog_page: *mut u8, raw_page: *mut u8, responses: Vec<Response>) -> Self {
         Self {
-            identity_page,
             catalog_page,
             raw_page,
             responses: responses.into(),
             active: None,
             events: Vec::new(),
             launch_authority_uses: 0,
+            provider_call_count: 0,
+            first_provider_call: None,
         }
     }
 
@@ -404,7 +348,6 @@ impl Fake {
                     let next = self.responses.front().unwrap();
                     let addr = cap.inline_words[0];
                     match next.kind {
-                        Kind::Identity => assert_eq!(addr, self.identity_page as u64),
                         Kind::Catalog => assert_eq!(addr, self.catalog_page as u64),
                         Kind::Raw => {
                             let expected = next
@@ -421,13 +364,13 @@ impl Fake {
                     }
                     Snapshot
                 }
-                (target, _) if target == initial[ASSEMBLER_IDENTITY_CLIENT_SLOT as usize] => {
-                    assert_eq!(self.responses.front().unwrap().kind, Kind::Identity);
-                    Start
-                }
                 (target, _) if target == initial[ASSEMBLER_PACKAGE_CLIENT_SLOT as usize] => {
                     let next = self.responses.front().unwrap();
                     assert_eq!(next.kind, Kind::Catalog);
+                    if self.provider_call_count == 0 {
+                        self.first_provider_call = Some((Kind::Catalog, None));
+                    }
+                    self.provider_call_count += 1;
                     assert_eq!(
                         call,
                         TrapCall::endpoint_invoke_start(
@@ -445,6 +388,10 @@ impl Fake {
                 }
                 (target, _) if target == initial[ASSEMBLER_RAW_CLIENT_SLOT as usize] => {
                     let request = self.responses.front().unwrap().raw.unwrap();
+                    if self.provider_call_count == 0 {
+                        self.first_provider_call = Some((Kind::Raw, Some(request)));
+                    }
+                    self.provider_call_count += 1;
                     let descriptor = if request.descriptor_word_count() != 0
                         || request.attachment_count() != 0
                     {
@@ -502,13 +449,6 @@ impl Fake {
                             core::slice::from_raw_parts(self.raw_page, chunk_bytes as usize);
                         assert_eq!(observed, response.body.as_slice());
                     }
-                    (Kind::Identity, _) if !response.body.is_empty() => {
-                        core::ptr::copy_nonoverlapping(
-                            response.body.as_ptr(),
-                            self.identity_page,
-                            response.body.len(),
-                        );
-                    }
                     (Kind::Catalog, _) if !response.body.is_empty() => {
                         core::ptr::copy_nonoverlapping(
                             response.body.as_ptr(),
@@ -558,7 +498,6 @@ fn encoded_record(binding: CatalogBinding, catalog: &[u8]) -> Vec<u8> {
 fn prepare(
     expected: CatalogBinding,
     destination: &mut [u8],
-    identity: *mut u8,
     catalog: *mut u8,
     raw: *mut u8,
     fake: &mut Fake,
@@ -568,8 +507,6 @@ fn prepare(
             expected,
             catalog_buffer(),
             catalog,
-            identity_buffer(),
-            identity,
             raw_buffer(),
             raw,
             destination,
@@ -579,64 +516,17 @@ fn prepare(
 }
 
 #[test]
-fn empty_head_reads_catalog_then_puts_and_cas() {
-    let (expected, catalog) = expected_binding();
-    let record = encoded_record(expected, &catalog);
-    let id = PreparationRecord::parse(&record).unwrap().raw_object_id();
-    let mut identity = Page([0; RAW_STORE_PAGE_BYTES]);
-    let mut catalog_page = CatalogPage([0; receipt::WINDOW_BYTES]);
-    let mut raw = Page([0; RAW_STORE_PAGE_BYTES]);
-    let mut dest = vec![0xa5; MAX_BYTES];
-    let mut fake = Fake::new(
-        identity.0.as_mut_ptr(),
-        catalog_page.0.as_mut_ptr(),
-        raw.0.as_mut_ptr(),
-        vec![
-            identity_ok(),
-            session_response(),
-            missing_head(),
-            catalog_description(expected, &catalog),
-            catalog_range(expected, &catalog),
-            session_response(),
-            missing_head(),
-            begin_put(id, record.len() as u64),
-            write_chunk(0, record.len() as u64, &record),
-            commit_put(),
-            cas([0; 32], 0, id),
-        ],
-    );
-    let persisted = prepare(
-        expected,
-        &mut dest,
-        identity.0.as_mut_ptr(),
-        catalog_page.0.as_mut_ptr(),
-        raw.0.as_mut_ptr(),
-        &mut fake,
-    )
-    .unwrap();
-    assert_eq!(persisted.object_id, id);
-    assert_eq!(persisted.ref_sequence, CAS_OP);
-    assert!(fake.responses.is_empty());
-    // The restore path mints no LaunchAuthority: no kernel-intrinsic launch object
-    // is created or exercised while recovering and persisting the preparation.
-    assert_eq!(fake.launch_authority_uses, 0);
-}
-
-#[test]
 fn matching_head_reuses_without_object_put() {
     let (expected, catalog) = expected_binding();
     let record = encoded_record(expected, &catalog);
     let id = PreparationRecord::parse(&record).unwrap().raw_object_id();
-    let mut identity = Page([0; RAW_STORE_PAGE_BYTES]);
     let mut catalog_page = CatalogPage([0; receipt::WINDOW_BYTES]);
     let mut raw = Page([0; RAW_STORE_PAGE_BYTES]);
     let mut dest = vec![0xa5; MAX_BYTES];
     let mut fake = Fake::new(
-        identity.0.as_mut_ptr(),
         catalog_page.0.as_mut_ptr(),
         raw.0.as_mut_ptr(),
         vec![
-            identity_ok(),
             session_response(),
             ref_response(id, HEAD_SEQUENCE),
             object_chunk(
@@ -655,7 +545,6 @@ fn matching_head_reuses_without_object_put() {
     let persisted = prepare(
         expected,
         &mut dest,
-        identity.0.as_mut_ptr(),
         catalog_page.0.as_mut_ptr(),
         raw.0.as_mut_ptr(),
         &mut fake,
@@ -674,33 +563,69 @@ fn matching_head_reuses_without_object_put() {
 }
 
 #[test]
-fn identity_unavailable_stops_before_recover() {
-    let (expected, _) = expected_binding();
-    let mut identity = Page([0; RAW_STORE_PAGE_BYTES]);
+fn empty_head_preparation_starts_with_raw_session_without_identity_grant() {
+    let (expected, catalog) = expected_binding();
+    let record = encoded_record(expected, &catalog);
+    let id = PreparationRecord::parse(&record).unwrap().raw_object_id();
+    let initial = assembler_initial_handles();
+    assert_eq!(initial.len(), 5);
+    assert_eq!(initial[0].decode().unwrap().kind, HandleType::Process);
+    assert_eq!(initial[1].decode().unwrap().kind, HandleType::Clock);
+    assert_eq!(initial[2].decode().unwrap().kind, HandleType::Endpoint);
+    assert_eq!(initial[3].decode().unwrap().kind, HandleType::Endpoint);
+    assert_eq!(initial[4].decode().unwrap().kind, HandleType::Endpoint);
+    assert_eq!(ASSEMBLER_PACKAGE_CLIENT_SLOT, 2);
+    assert_eq!(ASSEMBLER_RAW_CLIENT_SLOT, 3);
+    assert_eq!(ASSEMBLER_MEMORY_CLIENT_SLOT, 4);
+    assert_eq!(ASSEMBLER_GRANT_POLICY_REVISION, 7);
+    assert_eq!(
+        ASSEMBLER_READY_CONTRACT_DOMAIN,
+        b"ScriptOS Assembler Bootstrap ReadyContract v7\0"
+    );
+
     let mut catalog_page = CatalogPage([0; receipt::WINDOW_BYTES]);
     let mut raw = Page([0; RAW_STORE_PAGE_BYTES]);
     let mut dest = vec![0xa5; MAX_BYTES];
     let mut fake = Fake::new(
-        identity.0.as_mut_ptr(),
         catalog_page.0.as_mut_ptr(),
         raw.0.as_mut_ptr(),
-        vec![identity_unavailable()],
+        vec![
+            session_response(),
+            missing_head(),
+            catalog_description(expected, &catalog),
+            catalog_range(expected, &catalog),
+            session_response(),
+            missing_head(),
+            begin_put(id, record.len() as u64),
+            write_chunk(0, record.len() as u64, &record),
+            commit_put(),
+            cas([0; 32], 0, id),
+        ],
     );
-    assert!(matches!(
-        prepare(
-            expected,
-            &mut dest,
-            identity.0.as_mut_ptr(),
-            catalog_page.0.as_mut_ptr(),
-            raw.0.as_mut_ptr(),
-            &mut fake
-        ),
-        Err(Error::Identity(assembler_identity::Error::Provider(
-            identity::Status::Unavailable
-        )))
-    ));
-    assert!(dest.iter().all(|&b| b == 0xa5));
+    let persisted = prepare(
+        expected,
+        &mut dest,
+        catalog_page.0.as_mut_ptr(),
+        raw.0.as_mut_ptr(),
+        &mut fake,
+    )
+    .unwrap();
+    assert_eq!(persisted.object_id, id);
+    assert_eq!(persisted.ref_sequence, CAS_OP);
+    assert_eq!(
+        fake.first_provider_call,
+        Some((
+            Kind::Raw,
+            Some(RawRequest::DescribeSession {
+                buffer_offset: 0,
+                buffer: raw_buffer(),
+            }),
+        ))
+    );
     assert!(fake.responses.is_empty());
+    // Pre-Ready preparation uses the durable raw-store path before requesting catalog data.
+    assert_eq!(fake.provider_call_count, 10);
+    assert_eq!(fake.launch_authority_uses, 0);
 }
 
 #[test]
@@ -714,10 +639,8 @@ fn short_destination_stops_before_any_trap() {
                 expected,
                 catalog_buffer(),
                 4096 as *mut u8,
-                identity_buffer(),
-                8192 as *mut u8,
                 raw_buffer(),
-                12288 as *mut u8,
+                8192 as *mut u8,
                 &mut dest,
                 &mut |_| {
                     events.push("trap");
@@ -734,12 +657,11 @@ fn short_destination_stops_before_any_trap() {
 fn catalog_unavailable_or_mismatched_receipt_cannot_reach_persistence() {
     let (expected, catalog) = expected_binding();
     for case in 0..4 {
-        let mut identity = Page([0; RAW_STORE_PAGE_BYTES]);
         let mut catalog_page = CatalogPage([0; receipt::WINDOW_BYTES]);
         let mut raw = Page([0; RAW_STORE_PAGE_BYTES]);
         let mut dest = vec![0xa5; MAX_BYTES];
         let mut description = catalog_description(expected, &catalog);
-        let mut responses = vec![identity_ok(), session_response(), missing_head()];
+        let mut responses = vec![session_response(), missing_head()];
         let expected_error = match case {
             0 => {
                 description.envelope = catalog_envelope(receipt::Status::Unavailable, [0, 0]);
@@ -771,17 +693,11 @@ fn catalog_unavailable_or_mismatched_receipt_cannot_reach_persistence() {
         if case >= 2 {
             responses.push(catalog_range(expected, &catalog));
         }
-        let mut fake = Fake::new(
-            identity.0.as_mut_ptr(),
-            catalog_page.0.as_mut_ptr(),
-            raw.0.as_mut_ptr(),
-            responses,
-        );
+        let mut fake = Fake::new(catalog_page.0.as_mut_ptr(), raw.0.as_mut_ptr(), responses);
         assert_eq!(
             prepare(
                 expected,
                 &mut dest,
-                identity.0.as_mut_ptr(),
                 catalog_page.0.as_mut_ptr(),
                 raw.0.as_mut_ptr(),
                 &mut fake,
@@ -799,16 +715,13 @@ fn newly_present_head_cannot_replace_the_verified_absence() {
     let (expected, catalog) = expected_binding();
     let record = encoded_record(expected, &catalog);
     let id = PreparationRecord::parse(&record).unwrap().raw_object_id();
-    let mut identity = Page([0; RAW_STORE_PAGE_BYTES]);
     let mut catalog_page = CatalogPage([0; receipt::WINDOW_BYTES]);
     let mut raw = Page([0; RAW_STORE_PAGE_BYTES]);
     let mut dest = vec![0xa5; MAX_BYTES];
     let mut fake = Fake::new(
-        identity.0.as_mut_ptr(),
         catalog_page.0.as_mut_ptr(),
         raw.0.as_mut_ptr(),
         vec![
-            identity_ok(),
             session_response(),
             missing_head(),
             catalog_description(expected, &catalog),
@@ -821,7 +734,6 @@ fn newly_present_head_cannot_replace_the_verified_absence() {
         prepare(
             expected,
             &mut dest,
-            identity.0.as_mut_ptr(),
             catalog_page.0.as_mut_ptr(),
             raw.0.as_mut_ptr(),
             &mut fake

@@ -1822,7 +1822,7 @@ impl ThreadSlot {
 /// 该 ceiling 必须容纳 boot-wired 前缀（≤ `shared::boot_root::MAX_ROOT_IMAGE_MAPPINGS`）
 /// 加上 C4 bulk publish 在 provider AS 上安装的 custody latent view：raw-store 的
 /// 8 条 boot mapping 加 C4 客户窗口（package 1、identity 1、credential 2、
-/// assembler 3）= 15，16 留一格余量。
+/// assembler 2）= 14，16 留两格余量。
 pub const MAX_LAYOUT_MAPPINGS: usize = 16;
 
 /// 一个 kernel authority 同时跟踪的 post-start SYSTEM MM runtime layout

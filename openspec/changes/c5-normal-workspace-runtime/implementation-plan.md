@@ -65,6 +65,8 @@ MM 的[本地 typed 合同、complete artifact 与 Entry gate](evidence/20261005
 
 原 B1 2.2 已增加[完整机器输入分型与 source 投影](evidence/20261006-b1-complete-machine-input.md)：唯一 Manifest 的 M1 分支包含既有 topology v3 和 SYSTEM/normal placement，完整摘要为 v6/tag2；approved source encoder 从该 Manifest 投影既有 source policy 并保留实际 ELF/root/object 对账。旧 root-set/placement 消费者明确拒绝 M1。合成 host 画像不等于真实机器 provisioning；完整 artifact orchestration、两侧 local source adapter、raw caller/grant、HiveBase/SoS 私有关联及 guest 仍按原 2.2/2.3/2.5 交付。
 
+原 B1 2.2/2.3 的 [Assembler preparation 依赖迁移](evidence/20261006-b1-assembler-seed-dependencies.md)已按 D139 移除 Identity pre-Ready 调用并硬切五 handles/两窗口/Ready v7，实际 artifact、ELF、kernel route 与 guest observer 一致。Package/raw 当前验证、Head exact CAS 和 MM heap 释放保留；新 C4 十一根 preparation guest 通过，原 formal 仍因 PID 808/800、裸地址 626/610 拒绝。M1 实际九/四根生产/启动与失败隔离仍待交付，普通 LaunchAuthority/PM/Identity admission 与 Ready 后 launch 继续归 F1/F2/BP3，不能把本片准备合同当成完整 seed 运行合同。
+
 ### B2 — 一次性物化与分阶段启动
 
 | 项目 | 合同 |

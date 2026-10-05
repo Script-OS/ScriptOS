@@ -11,8 +11,6 @@ extern crate alloc;
 
 #[cfg(any(target_os = "scriptos", test))]
 pub mod assembler_catalog;
-#[cfg(any(target_os = "scriptos", test))]
-pub mod assembler_identity;
 pub mod assembler_preparation;
 #[cfg(any(target_os = "scriptos", test))]
 pub mod assembler_prepare;

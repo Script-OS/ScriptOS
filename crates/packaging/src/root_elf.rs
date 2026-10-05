@@ -40,7 +40,6 @@ const CREDENTIAL_STATE_START_SYMBOL: &[u8] = b"__scriptos_credential_state_start
 const CREDENTIAL_RAW_READ_START_SYMBOL: &[u8] = b"__scriptos_credential_raw_read_start";
 const CREDENTIAL_IDENTITY_READ_START_SYMBOL: &[u8] = b"__scriptos_credential_identity_read_start";
 const ASSEMBLER_CATALOG_READ_START_SYMBOL: &[u8] = b"__scriptos_assembler_catalog_read_start";
-const ASSEMBLER_IDENTITY_READ_START_SYMBOL: &[u8] = b"__scriptos_assembler_identity_read_start";
 const ASSEMBLER_RAW_READ_START_SYMBOL: &[u8] = b"__scriptos_assembler_raw_read_start";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,8 +74,8 @@ pub struct RootElfArtifact {
     pub package_raw_mapping_index: Option<u32>,
     /// Credential mode only: state, raw-read and Identity-response mapping indices.
     pub credential_mapping_indices: Option<[u32; 3]>,
-    /// Assembler mode only: catalog, Identity-response and domain-4 raw mapping indices.
-    pub assembler_mapping_indices: Option<[u32; 3]>,
+    /// Assembler mode only: catalog and raw mapping indices.
+    pub assembler_mapping_indices: Option<[u32; 2]>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -449,7 +448,6 @@ fn build_root_elf_artifact_from_startup(
     } else if matches!(mode, RootElfMode::Assembler) {
         &[
             ASSEMBLER_CATALOG_READ_START_SYMBOL,
-            ASSEMBLER_IDENTITY_READ_START_SYMBOL,
             ASSEMBLER_RAW_READ_START_SYMBOL,
         ]
     } else if policy.driver_dma_page_count.is_some() {
@@ -622,10 +620,9 @@ fn build_root_elf_artifact_from_startup(
     let assembler_mapping_indices = if matches!(mode, RootElfMode::Assembler) {
         let expected = [
             u64::from(shared::system_boot::ASSEMBLER_CATALOG_BULK_PAGE_COUNT) * ROOT_PAGE_BYTES,
-            u64::from(shared::system_boot::ASSEMBLER_IDENTITY_BULK_PAGE_COUNT) * ROOT_PAGE_BYTES,
             u64::from(shared::system_boot::ASSEMBLER_RAW_READ_PAGE_COUNT) * ROOT_PAGE_BYTES,
         ];
-        let mut found = [0u32; 3];
+        let mut found = [0u32; 2];
         for (symbol_index, declared_start) in template.required_absolute_symbols.iter().enumerate()
         {
             let declared_start =
@@ -2045,49 +2042,23 @@ pub(crate) mod tests {
         let mut elf = entropy_fixture_elf();
         let names = [
             b"__scriptos_assembler_catalog_read_start".as_slice(),
-            b"__scriptos_assembler_identity_read_start".as_slice(),
             b"__scriptos_assembler_raw_read_start".as_slice(),
         ];
         let mut strings = vec![0u8];
-        let mut offsets = [0u32; 3];
         for (index, name) in names.iter().enumerate() {
-            offsets[index] = strings.len() as u32;
+            put_u32(&mut elf, 0x3118 + index * 24, strings.len() as u32);
             strings.extend_from_slice(name);
             strings.push(0);
         }
         elf[0x3160..0x3160 + 96].fill(0);
         elf[0x3160..0x3160 + strings.len()].copy_from_slice(&strings);
         put_u64(&mut elf, 0x30a0, strings.len() as u64);
-        for (index, offset) in offsets.into_iter().enumerate() {
-            put_u32(&mut elf, 0x3118 + index * 24, offset);
-        }
-        put_u64(
-            &mut elf,
-            ELF_HEADER_BYTES + 2 * PROGRAM_HEADER_BYTES + 40,
-            2 * ROOT_PAGE_BYTES,
-        );
-        put_u64(
-            &mut elf,
-            ELF_HEADER_BYTES + 3 * PROGRAM_HEADER_BYTES + 16,
-            0x4000,
-        );
-        put_u64(
-            &mut elf,
-            ELF_HEADER_BYTES + 3 * PROGRAM_HEADER_BYTES + 24,
-            0x4000,
-        );
-        put_u64(
-            &mut elf,
-            ELF_HEADER_BYTES + 4 * PROGRAM_HEADER_BYTES + 16,
-            0x5000,
-        );
-        put_u64(
-            &mut elf,
-            ELF_HEADER_BYTES + 4 * PROGRAM_HEADER_BYTES + 24,
-            0x5000,
-        );
-        put_u64(&mut elf, 0x3118 + 24 + 8, 0x4000);
-        put_u64(&mut elf, 0x3118 + 2 * 24 + 8, 0x5000);
+        put_u64(&mut elf, 0x3060, 72); // Null symbol plus the two named owner windows.
+        program_header(&mut elf, 2, PT_LOAD, PF_R | PF_W, 0, 0x2000, 0, 8192);
+        program_header(&mut elf, 3, PT_LOAD, PF_R | PF_W, 0, 0x4000, 0, 4096);
+        program_header(&mut elf, 4, PT_GNU_STACK, PF_R | PF_W, 0, 0, 0, 0);
+        put_u16(&mut elf, 56, 5);
+        put_u64(&mut elf, 0x3130 + 8, 0x4000);
         elf
     }
 
@@ -2101,7 +2072,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn assembler_requires_two_named_ordinary_pages() {
+    fn assembler_requires_two_named_ordinary_windows() {
         let mut wrong_entry = assembler_policy();
         wrong_entry.entry_contract = shared::system_boot::PACKAGE_ENTRY_CONTRACT_ID;
         assert_eq!(
@@ -2109,13 +2080,9 @@ pub(crate) mod tests {
             RootElfBuildError::InvalidPolicy
         );
         let artifact = build_assembler(&assembler_fixture_elf(), assembler_policy()).unwrap();
-        assert_eq!(artifact.assembler_mapping_indices, Some([2, 3, 4]));
+        assert_eq!(artifact.assembler_mapping_indices, Some([2, 3]));
         let plan = RootImagePlanView::parse(&artifact.plan).unwrap();
-        for (index, bytes) in [
-            (2usize, 2 * ROOT_PAGE_BYTES),
-            (3, ROOT_PAGE_BYTES),
-            (4, ROOT_PAGE_BYTES),
-        ] {
+        for (index, bytes) in [(2usize, 2 * ROOT_PAGE_BYTES), (3, ROOT_PAGE_BYTES)] {
             let mapping = plan.mapping(index).unwrap();
             assert_eq!(mapping.kind, RootImageMappingKind::ZeroedPrivate);
             assert_eq!(mapping.security_class, MemorySecurityClass::Ordinary);
@@ -2138,7 +2105,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn assembler_rejects_aliased_extra_or_nonabsolute_windows() {
+    fn assembler_rejects_invalid_windows_and_allows_ordinary_data() {
         let mut missing = assembler_fixture_elf();
         put_u32(&mut missing, 0x3118, 0);
         assert_eq!(
@@ -2164,7 +2131,7 @@ pub(crate) mod tests {
         let mut length = assembler_fixture_elf();
         put_u64(
             &mut length,
-            ELF_HEADER_BYTES + 4 * PROGRAM_HEADER_BYTES + 40,
+            ELF_HEADER_BYTES + 3 * PROGRAM_HEADER_BYTES + 40,
             2 * ROOT_PAGE_BYTES,
         );
         assert_eq!(
@@ -2172,10 +2139,10 @@ pub(crate) mod tests {
             RootElfBuildError::InvalidAssemblerWindows
         );
         let mut extra = assembler_fixture_elf();
-        program_header(&mut extra, 6, PT_LOAD, PF_R | PF_W, 0, 0x6000, 0, 4096);
-        put_u16(&mut extra, 56, 7);
+        program_header(&mut extra, 5, PT_LOAD, PF_R | PF_W, 0, 0x6000, 0, 4096);
+        put_u16(&mut extra, 56, 6);
         let extra_artifact = build_assembler(&extra, assembler_policy()).unwrap();
-        assert_eq!(extra_artifact.assembler_mapping_indices, Some([2, 3, 4]));
+        assert_eq!(extra_artifact.assembler_mapping_indices, Some([2, 3]));
     }
 
     #[test]

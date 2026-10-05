@@ -17,11 +17,8 @@ fn handle(slot: u32, kind: HandleType) -> RawHandle {
 fn catalog_buffer() -> RawHandle {
     handle(30, HandleType::Buffer)
 }
-fn identity_buffer() -> RawHandle {
-    handle(31, HandleType::Buffer)
-}
 fn raw_buffer() -> RawHandle {
-    handle(33, HandleType::Buffer)
+    handle(31, HandleType::Buffer)
 }
 fn invocation() -> RawHandle {
     handle(32, HandleType::Invocation)
@@ -30,12 +27,12 @@ fn invocation() -> RawHandle {
 fn mm_script(
     replies: &[(u64, MmSystemMemoryReply)],
     close_failure: bool,
-) -> (Result<[RawHandle; 3], KernelCallError>, Vec<&'static str>) {
+) -> (Result<[RawHandle; 2], KernelCallError>, Vec<&'static str>) {
     let mut completed = 0;
     let mut events = Vec::new();
-    let mut deadlines = [None, None, None];
+    let mut deadlines = [None, None];
     let initial = assembler_initial_handles();
-    let result = acquire_with(0x1000, 0x3000, 0x4000, &mut |call| match decode_request(
+    let result = acquire_with(0x1000, 0x3000, &mut |call| match decode_request(
         call.call() as u64,
         call.words(),
     )
@@ -73,7 +70,6 @@ fn mm_script(
                 request: MmSystemMemoryRequestId::new(id).unwrap(),
                 profile_key: match id {
                     1 => ASSEMBLER_CATALOG_PROFILE_KEY,
-                    2 => ASSEMBLER_IDENTITY_PROFILE_KEY,
                     _ => ASSEMBLER_RAW_PROFILE_KEY,
                 },
             };
@@ -149,24 +145,13 @@ fn mm_pending_is_bounded_same_request_and_each_window_has_distinct_binding() {
         gva: 0x1000,
         length: 8192,
     };
-    let identity = MmSystemMemoryReply::BulkBufferWindow {
-        buffer: identity_buffer(),
+    let raw = MmSystemMemoryReply::BulkBufferWindow {
+        buffer: raw_buffer(),
         gva: 0x3000,
         length: 4096,
     };
-    let raw = MmSystemMemoryReply::BulkBufferWindow {
-        buffer: raw_buffer(),
-        gva: 0x4000,
-        length: 4096,
-    };
-    let (result, events) = mm_script(
-        &[(1, pending), (1, catalog), (2, identity), (3, raw)],
-        false,
-    );
-    assert_eq!(
-        result,
-        Ok([catalog_buffer(), identity_buffer(), raw_buffer()])
-    );
+    let (result, events) = mm_script(&[(1, pending), (1, catalog), (2, raw)], false);
+    assert_eq!(result, Ok([catalog_buffer(), raw_buffer()]));
     assert_eq!(events.iter().filter(|e| **e == "yield").count(), 1);
     let (result, events) = mm_script(&[(1, pending)], true);
     assert!(result.is_err());
@@ -181,44 +166,27 @@ fn mm_pending_is_bounded_same_request_and_each_window_has_distinct_binding() {
             length: 8192,
         },
         MmSystemMemoryReply::BulkBufferWindow {
-            buffer: identity_buffer(),
+            buffer: raw_buffer(),
             gva: 0x4000,
             length: 4096,
         },
         MmSystemMemoryReply::BulkBufferWindow {
-            buffer: identity_buffer(),
+            buffer: raw_buffer(),
             gva: 0x3000,
             length: 8192,
         },
-        MmSystemMemoryReply::BulkBufferWindow {
-            buffer: raw_buffer(),
-            gva: 0x5000,
-            length: 4096,
-        },
-        MmSystemMemoryReply::BulkBufferWindow {
-            buffer: raw_buffer(),
-            gva: 0x4000,
-            length: 8192,
-        },
     ] {
-        let (result, events) = mm_script(&[(1, catalog), (2, identity), (3, invalid)], false);
+        let (result, events) = mm_script(&[(1, catalog), (2, invalid)], false);
         assert!(result.is_err());
         assert_eq!(events.last(), Some(&"close"));
     }
-    assert!(acquire_with(0x1000, 0x1000, 0x4000, &mut |_| panic!(
-        "aliased page invoked MM"
-    ))
-    .is_err());
-    assert!(acquire_with(0x1000, 0x2000, 0x4000, &mut |_| panic!(
+    assert!(acquire_with(0x1000, 0x1000, &mut |_| panic!("aliased page invoked MM")).is_err());
+    assert!(acquire_with(0x1000, 0x2000, &mut |_| panic!(
         "overlapping window invoked MM"
     ))
     .is_err());
-    assert!(acquire_with(0x1000, 0x3000, 0x2000, &mut |_| panic!(
-        "raw overlapping catalog invoked MM"
-    ))
-    .is_err());
-    assert!(acquire_with(0x1000, 0x3000, 0x3000, &mut |_| panic!(
-        "raw aliased identity invoked MM"
+    assert!(acquire_with(0x1000, 0x2000, &mut |_| panic!(
+        "aliased catalog and raw owner invoked MM"
     ))
     .is_err());
 }
@@ -226,17 +194,17 @@ fn mm_pending_is_bounded_same_request_and_each_window_has_distinct_binding() {
 #[test]
 fn unaligned_or_zero_owner_stops_before_any_trap() {
     let mut events = Vec::new();
-    assert!(acquire_with(0, 0x2000, 0x4000, &mut |_| {
+    assert!(acquire_with(0, 0x2000, &mut |_| {
         events.push("trap");
         Ok(KernelCallSuccess { words: [0, 0, 0] })
     })
     .is_err());
-    assert!(acquire_with(0x1001, 0x2000, 0x4000, &mut |_| {
+    assert!(acquire_with(0x1001, 0x2000, &mut |_| {
         events.push("trap");
         Ok(KernelCallSuccess { words: [0, 0, 0] })
     })
     .is_err());
-    assert!(acquire_with(0x1000, 0x3000, 0x4001, &mut |_| {
+    assert!(acquire_with(0x1000, 0x3001, &mut |_| {
         events.push("trap");
         Ok(KernelCallSuccess { words: [0, 0, 0] })
     })

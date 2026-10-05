@@ -374,7 +374,7 @@ pub const IDENTITY_START_AFTER_MASK: u16 = 1u16 << C3_RAW_STORE_ROOT_INDEX;
 pub const CREDENTIAL_START_AFTER_MASK: u16 =
     (1u16 << C3_ENTROPY_ROOT_INDEX) | (1u16 << IDENTITY_ROOT_INDEX);
 pub const ASSEMBLER_START_AFTER_MASK: u16 =
-    (1u16 << PACKAGE_ROOT_INDEX) | (1u16 << IDENTITY_ROOT_INDEX);
+    (1u16 << PACKAGE_ROOT_INDEX) | (1u16 << C3_RAW_STORE_ROOT_INDEX);
 
 /// Joint eleven-root StartAfter roster: live C3 prefix plus the four new-root masks.
 /// Construction input only. Production flattened edges still come from the unique profile.
@@ -403,7 +403,7 @@ const _: () =
 pub const C4_FLATTENED_START_AFTER: [u32; C4_START_AFTER_EDGE_COUNT] =
     flatten_start_after(&C4_DIRECT_DEPENDENCY_MASKS);
 const _: () = {
-    let expected = [0u32, 1, 2, 2, 3, 4, 5, 5, 6, 8, 7, 8];
+    let expected = [0u32, 1, 2, 2, 3, 4, 5, 5, 6, 8, 5, 7];
     let mut index = 0;
     while index < C4_START_AFTER_EDGE_COUNT {
         if C4_FLATTENED_START_AFTER[index] != expected[index] {
@@ -1421,10 +1421,9 @@ pub fn package_ready_contract_digest() -> [u8; 32] {
     *h.finalize().as_bytes()
 }
 
-/// C4 bootstrap assembler is a consumer root. It owns no provider Endpoint. Its sealed clients
-/// are Package DescribeCatalog/ReadCatalogRange, Identity DescribeRecovery, the domain-4 raw
-/// subset, and MM bulk acquisition. Persistence and Ready-after-prepare remain later wiring.
-/// Domain 4 operations must not ride Package or Identity slots.
+/// Assembler bootstrap owns no provider Endpoint. Its sealed clients are Package catalog,
+/// its raw domain and MM. Preparation verifies the catalog and durably publishes its Head
+/// before Ready; Identity is an ordinary service launched after the seed stage.
 pub const ASSEMBLER_ENTRY_CONTRACT_ID: EntryContractId =
     match EntryContractId::new(*b"SOS.ASM.BOOT.v1!") {
         Some(value) => value,
@@ -1433,11 +1432,10 @@ pub const ASSEMBLER_ENTRY_CONTRACT_ID: EntryContractId =
 pub const ASSEMBLER_PROCESS_SELF_SLOT: u32 = 0;
 pub const ASSEMBLER_CLOCK_SLOT: u32 = 1;
 pub const ASSEMBLER_PACKAGE_CLIENT_SLOT: u32 = 2;
-pub const ASSEMBLER_IDENTITY_CLIENT_SLOT: u32 = 3;
-pub const ASSEMBLER_RAW_CLIENT_SLOT: u32 = 4;
-pub const ASSEMBLER_MEMORY_CLIENT_SLOT: u32 = 5;
-pub const ASSEMBLER_INITIAL_HANDLE_COUNT: usize = 6;
-pub const ASSEMBLER_GRANT_POLICY_REVISION: u32 = 6;
+pub const ASSEMBLER_RAW_CLIENT_SLOT: u32 = 3;
+pub const ASSEMBLER_MEMORY_CLIENT_SLOT: u32 = 4;
+pub const ASSEMBLER_INITIAL_HANDLE_COUNT: usize = 5;
+pub const ASSEMBLER_GRANT_POLICY_REVISION: u32 = 7;
 pub const ASSEMBLER_PROCESS_SELF_RIGHTS: u64 =
     PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER | PROCESS_RIGHT_DESCRIBE_BOOT_CONTEXT;
 pub const ASSEMBLER_CLOCK_RIGHTS: u64 = crate::kernel_abi::CLOCK_RIGHT_READ_NOW;
@@ -1448,7 +1446,6 @@ pub const ASSEMBLER_IDLE_SLEEP_TICKS: u64 = 1_000_000;
 // §422 emulation widening x100000 (user-authorized 2026-10-02).
 pub const ASSEMBLER_RAW_REQUEST_WINDOW_TICKS: u64 = 100_000_000_000;
 pub const ASSEMBLER_CATALOG_BULK_PAGE_COUNT: u32 = 2;
-pub const ASSEMBLER_IDENTITY_BULK_PAGE_COUNT: u32 = 1;
 pub const ASSEMBLER_RAW_READ_PAGE_COUNT: u32 = 1;
 pub const ASSEMBLER_BULK_OPERATION_BUDGET: u64 = 1;
 pub const ASSEMBLER_BULK_DEADLINE_WINDOW_TICKS: u64 = u64::MAX / 2;
@@ -1457,12 +1454,7 @@ pub const ASSEMBLER_CATALOG_PROFILE_KEY: BulkBufferProfileKey = match BulkBuffer
     Some(value) => value,
     None => panic!("the Assembler catalog profile key must be non-zero"),
 };
-pub const ASSEMBLER_IDENTITY_PROFILE_KEY: BulkBufferProfileKey = match BulkBufferProfileKey::new(2)
-{
-    Some(value) => value,
-    None => panic!("the Assembler Identity profile key must be non-zero"),
-};
-pub const ASSEMBLER_RAW_PROFILE_KEY: BulkBufferProfileKey = match BulkBufferProfileKey::new(3) {
+pub const ASSEMBLER_RAW_PROFILE_KEY: BulkBufferProfileKey = match BulkBufferProfileKey::new(2) {
     Some(value) => value,
     None => panic!("the Assembler raw-read profile key must be non-zero"),
 };
@@ -1470,8 +1462,6 @@ pub const ASSEMBLER_PACKAGE_OPERATIONS: [crate::kernel_abi::OperationId; 2] = [
     crate::package_catalog_service::DESCRIBE_CATALOG,
     crate::package_catalog_service::READ_CATALOG_RANGE,
 ];
-pub const ASSEMBLER_IDENTITY_OPERATIONS: [crate::kernel_abi::OperationId; 1] =
-    [crate::identity_service::DESCRIBE_RECOVERY];
 /// Decided domain-4 subset. ReleaseObject is excluded.
 pub const ASSEMBLER_RAW_OPERATIONS: [crate::kernel_abi::OperationId; 9] = [
     crate::raw_store_service::RAW_STORE_OPERATION_DESCRIBE_SESSION,
@@ -1485,13 +1475,12 @@ pub const ASSEMBLER_RAW_OPERATIONS: [crate::kernel_abi::OperationId; 9] = [
     crate::raw_store_service::RAW_STORE_OPERATION_COMPARE_EXCHANGE_REF,
 ];
 pub const ASSEMBLER_READY_CONTRACT_DOMAIN: &[u8] =
-    b"ScriptOS Assembler Bootstrap ReadyContract v6\0";
+    b"ScriptOS Assembler Bootstrap ReadyContract v7\0";
 
 pub const fn assembler_initial_handles() -> [RawHandle; ASSEMBLER_INITIAL_HANDLE_COUNT] {
     let kinds = [
         HandleType::Process,
         HandleType::Clock,
-        HandleType::Endpoint,
         HandleType::Endpoint,
         HandleType::Endpoint,
         HandleType::Endpoint,
@@ -1511,9 +1500,7 @@ pub const fn assembler_initial_handles() -> [RawHandle; ASSEMBLER_INITIAL_HANDLE
 
 #[cfg(feature = "boot-handoff")]
 pub fn assembler_ready_contract_digest() -> [u8; 32] {
-    use crate::{
-        identity_service as identity, package_catalog_service as catalog, raw_store_service as raw,
-    };
+    use crate::{package_catalog_service as catalog, raw_store_service as raw};
     let mut h = blake3::Hasher::new();
     h.update(ASSEMBLER_READY_CONTRACT_DOMAIN);
     h.update(&ASSEMBLER_ENTRY_CONTRACT_ID.bytes());
@@ -1521,7 +1508,7 @@ pub fn assembler_ready_contract_digest() -> [u8; 32] {
     for index in [
         ASSEMBLER_ROOT_INDEX,
         PACKAGE_ROOT_INDEX,
-        IDENTITY_ROOT_INDEX,
+        C3_RAW_STORE_ROOT_INDEX as usize,
     ] {
         h.update(&QEMU_VIRT_M1_ROOT_ROLE_IDS[index].to_le_bytes());
     }
@@ -1531,7 +1518,6 @@ pub fn assembler_ready_contract_digest() -> [u8; 32] {
     for value in [
         ASSEMBLER_PROCESS_SELF_RIGHTS,
         ASSEMBLER_CLOCK_RIGHTS,
-        ASSEMBLER_CLIENT_RIGHTS,
         ASSEMBLER_CLIENT_RIGHTS,
         ASSEMBLER_CLIENT_RIGHTS,
         ASSEMBLER_CLIENT_RIGHTS,
@@ -1553,11 +1539,6 @@ pub fn assembler_ready_contract_digest() -> [u8; 32] {
             catalog::INTERFACE_ID,
             catalog::INTERFACE_REVISION,
             catalog::OPERATION_SET_ID,
-        ),
-        (
-            identity::INTERFACE_ID,
-            identity::INTERFACE_REVISION,
-            identity::OPERATION_SET_ID,
         ),
         (
             raw::RAW_STORE_SERVICE_INTERFACE_ID,
@@ -1589,7 +1570,6 @@ pub fn assembler_ready_contract_digest() -> [u8; 32] {
     }
     for ops in [
         ASSEMBLER_PACKAGE_OPERATIONS.as_slice(),
-        ASSEMBLER_IDENTITY_OPERATIONS.as_slice(),
         ASSEMBLER_RAW_OPERATIONS.as_slice(),
     ] {
         h.update(&(ops.len() as u32).to_le_bytes());
@@ -1605,7 +1585,6 @@ pub fn assembler_ready_contract_digest() -> [u8; 32] {
     h.update(&(catalog::OBSERVATION_HEADER_BYTES as u64).to_le_bytes());
     h.update(&(catalog::MAX_OBSERVATION_BYTES as u64).to_le_bytes());
     h.update(&(crate::bootstrap_catalog::MAX_BYTES as u64).to_le_bytes());
-    h.update(&(identity::OBSERVATION_HEADER_BYTES as u64).to_le_bytes());
     h.update(&raw::RAW_STORE_SERVICE_REPLY_SCHEMA_REVISION.to_le_bytes());
     h.update(&(raw::RAW_STORE_SESSION_OBSERVATION_BYTES as u64).to_le_bytes());
     h.update(&(raw::RAW_STORE_REF_OBSERVATION_BYTES as u64).to_le_bytes());
@@ -1617,12 +1596,6 @@ pub fn assembler_ready_contract_digest() -> [u8; 32] {
             ASSEMBLER_CATALOG_PROFILE_KEY,
             ASSEMBLER_PACKAGE_CLIENT_SLOT,
             ASSEMBLER_CATALOG_BULK_PAGE_COUNT,
-            ASSEMBLER_BULK_DEADLINE_WINDOW_TICKS,
-        ),
-        (
-            ASSEMBLER_IDENTITY_PROFILE_KEY,
-            ASSEMBLER_IDENTITY_CLIENT_SLOT,
-            ASSEMBLER_IDENTITY_BULK_PAGE_COUNT,
             ASSEMBLER_BULK_DEADLINE_WINDOW_TICKS,
         ),
         (
@@ -1647,16 +1620,14 @@ pub fn assembler_ready_contract_digest() -> [u8; 32] {
     *h.finalize().as_bytes()
 }
 
-/// Catalog, Identity, and domain-4 raw owner pages recovered from the assembler ELF.
-/// Catalog is two Ordinary pages; Identity and raw remain one page each.
-/// Head recover/ObjectPut use these pages plus a caller-owned stack destination.
+/// Catalog and raw owner windows recovered from the assembler ELF. Catalog uses two
+/// Ordinary pages and raw uses one. Head recovery/ObjectPut also use caller-owned memory.
 #[cfg(feature = "boot-handoff")]
 pub fn assembler_storage_mapping_indices(
     plan: crate::boot_root::RootImagePlanView<'_>,
     catalog: u32,
-    identity: u32,
     raw: u32,
-) -> Option<[u32; 3]> {
+) -> Option<[u32; 2]> {
     use crate::boot_root::{RootImageMappingKind, ROOT_PAGE_BYTES};
     use crate::memory_security::MemorySecurityClass;
     let header = plan.header();
@@ -1667,10 +1638,8 @@ pub fn assembler_storage_mapping_indices(
         header.startup_mapping_index,
         header.env_mapping_index,
     ];
-    if catalog == identity
-        || catalog == raw
-        || identity == raw
-        || [catalog, identity, raw]
+    if catalog == raw
+        || [catalog, raw]
             .iter()
             .any(|index| *index >= header.mapping_count || reserved.contains(index))
     {
@@ -1690,7 +1659,6 @@ pub fn assembler_storage_mapping_indices(
             .then_some(())
     };
     exact(catalog, ASSEMBLER_CATALOG_BULK_PAGE_COUNT)?;
-    exact(identity, ASSEMBLER_IDENTITY_BULK_PAGE_COUNT)?;
     exact(raw, ASSEMBLER_RAW_READ_PAGE_COUNT)?;
     let stack = plan.mapping(header.stack_mapping_index as usize).ok()?;
     if stack.kind != RootImageMappingKind::Stack
@@ -1703,7 +1671,7 @@ pub fn assembler_storage_mapping_indices(
             return None;
         }
     }
-    Some([catalog, identity, raw])
+    Some([catalog, raw])
 }
 
 pub const PM_PROCESS_SELF_SLOT: u32 = 0;
@@ -3166,7 +3134,7 @@ mod tests {
             hasher.update(&digest);
         }
         let digest = *hasher.finalize().as_bytes();
-        // C4 MM roster and Package v5 / Assembler v6 bind both actual heap consumers.
+        // C4 MM roster and Package v5 / Assembler v7 bind both actual heap consumers.
         // Same canonical fixture under default C3 and c4-memory-import feature unification.
         // The C4 Package/Identity Borrow attachments carry one operation ceiling unit, so this
         // pin moves with those Endpoint policies (see `package_invocation_rule`).
@@ -3176,9 +3144,9 @@ mod tests {
         assert_eq!(
             digest,
             [
-                0x32, 0xa8, 0x49, 0x8f, 0xbc, 0x1a, 0xcf, 0x38, 0xfb, 0x39, 0x2e, 0x08, 0x1a, 0xd1,
-                0x20, 0x32, 0xe7, 0x2f, 0xcf, 0x83, 0xad, 0x74, 0xb3, 0x1b, 0x79, 0xb3, 0x3c, 0x0c,
-                0x07, 0x61, 0x8b, 0x85,
+                0x7c, 0x6f, 0xd5, 0xa4, 0xa6, 0xf5, 0xe1, 0xfe, 0x67, 0x71, 0x9d, 0x00, 0xca, 0xfa,
+                0xfb, 0x95, 0xcd, 0xad, 0x67, 0xae, 0x80, 0x97, 0x1e, 0x7f, 0x1e, 0x09, 0x09, 0x11,
+                0x8f, 0x5b, 0x80, 0x6e,
             ]
         );
         std::println!("NAMED_READY_FACTS={digest:02x?}");
@@ -3263,7 +3231,7 @@ mod tests {
 
     #[cfg(feature = "boot-handoff")]
     #[test]
-    fn m1_mm_local_contract_keeps_assembler_identity_operations_and_slot_together() {
+    fn m1_mm_local_contract_keeps_assembler_operations_and_slot_together() {
         for (system, expected_roles) in [
             (true, &[1, 2, 3, 4, 5, 6, 7, 8, 11][..]),
             (false, &[1, 2, 3, 11][..]),
@@ -3296,7 +3264,7 @@ mod tests {
                 );
                 let expected_slot = match client.root_role_id {
                     1..=3 => None,
-                    11 => Some(5),
+                    11 => Some(4),
                     _ => Some(4),
                 };
                 assert_eq!(
@@ -3306,7 +3274,7 @@ mod tests {
             }
             let assembler = clients.last().unwrap();
             assert_eq!(assembler.root_role_id, 11);
-            assert_eq!(assembler.endpoint.unwrap().decode().unwrap().slot, 5);
+            assert_eq!(assembler.endpoint.unwrap().decode().unwrap().slot, 4);
             assert_eq!(
                 assembler.operations.iter().collect::<std::vec::Vec<_>>(),
                 [4, 5, 6, 7, 8].map(crate::kernel_abi::OperationId)
@@ -3322,10 +3290,13 @@ mod tests {
             QEMU_M1_NORMAL_MM_CLIENTS[3].operations,
             C3_MM_CLIENT_OPERATIONS[3]
         );
-        assert_ne!(
+        assert_eq!(
             QEMU_M1_SYSTEM_MM_CLIENTS[8].endpoint,
-            Some(identity_initial_handles()[IDENTITY_MEMORY_CLIENT_SLOT as usize])
+            Some(assembler_initial_handles()[ASSEMBLER_MEMORY_CLIENT_SLOT as usize])
         );
+        assert!(!QEMU_M1_SYSTEM_MM_CLIENTS.iter().any(|client| {
+            client.root_role_id == QEMU_VIRT_M1_ROOT_ROLE_IDS[IDENTITY_ROOT_INDEX]
+        }));
 
         let normal = m1_mm_ready_contract_digest(false);
         assert_ne!(normal, [0; 32]);
@@ -3343,7 +3314,7 @@ mod tests {
         changed[3].operations = M1_MM_BULK_OPERATIONS;
         assert_ne!(normal, m1_mm_ready_contract_digest_for(false, &changed));
         changed = QEMU_M1_NORMAL_MM_CLIENTS;
-        changed[3].endpoint = Some(block_driver_memory_endpoint_handle());
+        changed[3].endpoint = RawHandle::new(5, 1, HandleType::Endpoint);
         assert_ne!(normal, m1_mm_ready_contract_digest_for(false, &changed));
     }
 
@@ -3831,11 +3802,11 @@ mod tests {
         );
         assert_eq!(
             ASSEMBLER_START_AFTER_MASK,
-            (1u16 << PACKAGE_ROOT_INDEX) | (1u16 << IDENTITY_ROOT_INDEX)
+            (1u16 << PACKAGE_ROOT_INDEX) | (1u16 << C3_RAW_STORE_ROOT_INDEX)
         );
         assert_eq!(
             C4_FLATTENED_START_AFTER,
-            [0, 1, 2, 2, 3, 4, 5, 5, 6, 8, 7, 8]
+            [0, 1, 2, 2, 3, 4, 5, 5, 6, 8, 5, 7]
         );
         assert_eq!(&C4_FLATTENED_START_AFTER[..6], &[0, 1, 2, 2, 3, 4]);
         assert!(start_after_masks_are_canonical(&C4_DIRECT_DEPENDENCY_MASKS));

@@ -1,6 +1,6 @@
 //! Assembler domain-4 preparation Head recovery. Inputs must come from its authenticated raw
 //! domain. This checks one immutable BootstrapPreparationRecord named by Head, not current
-//! Package/Identity verification, persistence, or Ready.
+//! Package verification, persistence, or Ready.
 
 use core::convert::Infallible;
 use shared::bootstrap_preparation::{self as preparation, PreparationRecord};

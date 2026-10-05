@@ -81,7 +81,7 @@ def main():
     fault.add_argument("--exit-role", type=int, choices=(1, 4, 8, 9, 10, 11), help="independent self-exit fixture: prove final D90/D130 instead of healthy Ready completion")
     parser.add_argument("--block-operation", choices=("read", "flush"), help="role 4 fixture: require exact Pending operation and original provider-death terminal")
     fault.add_argument("--ready-failed-role", type=int, choices=(6,), help="persistent corruption: require exact raw-store ReadyFailed InvalidDescriptor and final D90/D130")
-    parser.add_argument("--observe-preparation", action="store_true", help="observe original assembler DescribeRecovery/preparation before scratch release")
+    parser.add_argument("--observe-preparation", action="store_true", help="observe original assembler preparation before scratch release")
     parser.add_argument("--observe-audit-terminals", action="store_true", help="account for original consumed and retained payload-free audit event sequences through a fault teardown")
     parser.add_argument("--diagnose-resumable-idle", action="store_true", help="record the first post-D90 resumable idle as a non-passing diagnostic")
     parser.add_argument("--generation", type=int, default=1)
@@ -183,7 +183,6 @@ def main():
                               "prepare_return": return_address, "store_id": store_id.hex(), "catalog_binding": binding.hex(),
                               "actions": actions, "nodes": int.from_bytes(catalog_bytes[node_offset:node_offset + 2], "little"),
                               "catalog_bytes": catalog_bytes.hex(),
-                              "identity_bytes": str(args.output / "consumer-identity.bin"),
                               "preparation_bytes": str(args.output / "consumer-preparation.bin"),
                               "result": str(args.output / "consumer.json")}
     if fault_role:
