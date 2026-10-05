@@ -33,6 +33,10 @@
 
 当前仅交付[shared authority-free 画像合同](evidence/20261005-b1-shared-profile.md)：两VM固定 roster、现有root profile字段复用、Foundation/seed 分类、最小依赖及独立摘要。现有C4机器manifest仍签旧统一十一root；normal kernel/root/seed签名producer、物理source lease、九raw domain、SYSTEM普通服务issuer和启动consumer未接线。B1不算完成，不把shared摘要当成已签机器profile或原T1完整parser。
 
+新一代同槽双VM签名source的[canonical字节与消费边界](../../../docs/interfaces/storage-formats/m1-boot-source-v2.0.md)已固定为B1实现输入：一个A/B identity签两份局部bundle、slot/control v2硬切，并将machine topology、两kernel及两VM source lease纳入核对。[shared纯parser的局部证据](evidence/20261005-b1-source-codec.md)不代表signed producer或生产consumer，B1状态不变。
+
+原 C4 private handoff 的 `CommitMaterialized` 会物理关闭整份 source，再与唯一 inventory freeze 联合提交；M1 必须按新规格改为每 VM local loan/aperture closure + 本地 Frozen 的联合提交，父 backing 在 normal 延后启动期间保留。若让 SYSTEM 等父物理释放，PM 与 normal 启动会形成前置环；B1 2.3 的 terminal/幂等 key/回滚语料必须覆盖此处。
+
 ### B2 — 一次性物化与分阶段启动
 
 | 项目 | 合同 |

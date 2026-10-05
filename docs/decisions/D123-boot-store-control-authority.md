@@ -8,6 +8,11 @@
 > [`D125`](D125-machine-generation-manifest.md)，
 > 实施状态见 [`plan.md` 的 BOOT-1](../../openspec/changes/poc-to-target-cutover/plan.md)。
 
+> M1 双 VM 的后继规格见 [boot source v2.0](../interfaces/storage-formats/m1-boot-source-v2.0.md)。
+> 本文以下 v1 `CommitMaterialized` 与 source release/Frozen 联合提交只适用于单份
+> SYSTEM bundle；后继 M1 每 VM 先关闭自己的借用/aperture 并取得本地 Frozen，父
+> immutable backing 要留到 normal 借用也关闭。SYSTEM PM 不等待父 backing 物理释放。
+
 ## D123：boot store 不是普通 block namespace
 
 ScriptOS 的 raw store 可以同时承载 boot、SYSTEM metadata 与普通持久对象，但能够决定

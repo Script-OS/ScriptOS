@@ -1200,6 +1200,13 @@ rollback side branch:
     -> InventoryBound            # materializer已Retired且全部本地owner归还；才允许重新物化
 ```
 
+上图描述单 VM v1 source closure。M1 双 VM [source v2](../../interfaces/storage-formats/m1-boot-source-v2.0.md)
+把 `SourceReleasePending -> RootsMaterialized` 中的前置收据限定为**本 VM 借用/aperture
+关闭与本地 InventoryFrozen 的联合 terminal**；HiveBase 继续保留同一父 source 的 normal
+借用，直到两个本地 closure 都结束才物理释放。SYSTEM PM 不等待 normal 启动或父 source
+释放。新 terminal 仍需 exact resident/rollback、operation、root-set、workspace/VM kind、
+source epoch 与 local digest 全等；不能拿旧 v1 整份 source release receipt 代签本地收据。
+
 `RootViewsUnpublished`不是“可以启动”的别名，也不是第二份fault registry。它只表示ledger已经接住
 每个root唯一的move-only lease，而root receipt、联合resident receipt与调度可见性仍不存在。
 `RootViewsRollbackPending`同样只是一条关闭态：进入它以后不能再走resident commit、source release、

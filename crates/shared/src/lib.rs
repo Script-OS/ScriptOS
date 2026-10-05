@@ -48,6 +48,8 @@ pub mod interface_contract;
 pub mod interface_policy;
 pub mod invocation_policy;
 pub mod kernel_abi;
+#[cfg(feature = "boot-handoff")]
+pub mod m1_boot_source;
 #[cfg(feature = "machine-generation")]
 pub mod machine_generation;
 #[cfg(feature = "c4-memory-import")]
