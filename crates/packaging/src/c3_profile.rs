@@ -6,9 +6,10 @@
 use std::fmt::Write;
 
 use shared::{
+    boot_kernel::{KernelBootstrapPlacementProfile, KERNEL_PAGE_BYTES},
     boot_policy::{
-        BootServiceSetMemoryPolicyProfile, BootServiceSetPolicyProfile, MachineBootRootProfile,
-        MachineHandlePublicationProfile,
+        BootServiceSetMemoryPolicyProfile, BootServiceSetPolicyProfile,
+        M1WorkspaceBootPolicyProfile, MachineBootRootProfile, MachineHandlePublicationProfile,
     },
     boot_root::RootImagePlanView,
     device_gateway::{DeviceClass, DmaDirection, DmaIsolation, PinnedDmaKind},
@@ -19,7 +20,10 @@ use shared::{
     kernel_abi::{ExecutionClass, HandleType, InvokeMode, TrapAbiClass},
 };
 
-use crate::{c3_system_boot::C3SystemRootArtifact, entropy_root::EntropyRootArtifact};
+use crate::{
+    c3_system_boot::C3SystemRootArtifact, entropy_root::EntropyRootArtifact,
+    kernel_elf::KernelElfBuildPolicy,
+};
 
 /// Failure while projecting seven complete artifacts into the generated typed source.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,6 +32,7 @@ pub enum C3ProfileSourceError {
     InvalidRootIdentity { root_index: usize },
     InvalidDependencyGraph { root_index: usize },
     InvalidProfile,
+    LocalKernelSourceMismatch,
     NonRepresentable(&'static str),
 }
 
@@ -190,6 +195,88 @@ pub fn emit_boot_service_set_profile_source(
         );
     }
     Ok(source)
+}
+
+/// Serialize one local M1 kernel's pre-ELF construction input.
+///
+/// The provisioning owner must first validate its actual root artifacts and supply the same
+/// local facts to the later complete machine producer. This helper checks structure and emits
+/// typed source only: it neither authenticates those artifacts nor grants boot authority.
+/// Its inputs deliberately exclude all kernel revisions, kernel pair digests, and complete
+/// machine/topology digests. The existing root serializer preserves every grant/memory field.
+pub fn emit_m1_local_kernel_source(
+    machine_policy_epoch: u64,
+    system: bool,
+    profile: BootServiceSetPolicyProfile<'_>,
+    placement: KernelBootstrapPlacementProfile,
+    kernel_build: KernelElfBuildPolicy,
+) -> Result<String, C3ProfileSourceError> {
+    let profile = M1WorkspaceBootPolicyProfile::check_local_roots(system, profile)
+        .ok_or(C3ProfileSourceError::InvalidProfile)?;
+    if machine_policy_epoch == 0
+        || !kernel_build.is_well_formed()
+        || kernel_build.kernel_image_bytes_object != (profile.roots().len() * 4 + 1) as u32
+        // The ELF producer places the stack after its low guard and retains one high guard.
+        || kernel_build.stack_bytes + 2 * KERNEL_PAGE_BYTES
+            > placement.windows()[1].end() - placement.windows()[1].start()
+        || kernel_build.page_table_bytes
+            > placement.windows()[2].end() - placement.windows()[2].start()
+    {
+        return Err(C3ProfileSourceError::InvalidProfile);
+    }
+    let mut source = emit_boot_service_set_profile_source(profile)?;
+    writeln!(source, "\npub const M1_SYSTEM: bool = {system};").unwrap();
+    writeln!(
+        source,
+        "pub const MACHINE_POLICY_EPOCH: u64 = {machine_policy_epoch};"
+    )
+    .unwrap();
+    writeln!(
+        source,
+        "pub const KERNEL_STACK_BYTES: u64 = {};",
+        kernel_build.stack_bytes
+    )
+    .unwrap();
+    writeln!(
+        source,
+        "pub const KERNEL_PAGE_TABLE_BYTES: u64 = {};",
+        kernel_build.page_table_bytes
+    )
+    .unwrap();
+    source.push_str("pub const KERNEL_BOOTSTRAP_PROFILE: shared::boot_kernel::KernelBootstrapPlacementProfile =\n    match shared::boot_kernel::KernelBootstrapPlacementProfile::new([\n");
+    for window in placement.windows() {
+        writeln!(source, "        match shared::boot_kernel::KernelBootstrapPlacementWindow::new({}, {}) {{ Some(window) => window, None => panic!(\"generated placement window is valid\"), }},", window.start(), window.end()).unwrap();
+    }
+    source.push_str("    ]) { Some(profile) => profile, None => panic!(\"generated placement is valid\"), };\n\n");
+    source.push_str("pub fn m1_local_roots() -> shared::boot_policy::BootServiceSetPolicyProfile<'static> {\n    match shared::boot_policy::M1WorkspaceBootPolicyProfile::check_local_roots(M1_SYSTEM, profile()) {\n        Some(roots) => roots,\n        None => panic!(\"generated local M1 roots are valid\"),\n    }\n}\n");
+    Ok(source)
+}
+
+/// Reconcile a reviewed pre-ELF source with the later, complete local workspace approval.
+///
+/// Regeneration compares every encoded local field, not a caller-declared digest. Kernel
+/// revision and pair digests are deliberately used only by the existing artifact approval
+/// gates; they are never serialized back into the kernel's compile input. The machine producer
+/// must also establish the real build/provenance relationship and approve these placement and
+/// sizing inputs. Equality here is a host data check, not that production approval.
+pub fn check_m1_local_kernel_source(
+    source: &str,
+    machine_policy_epoch: u64,
+    approved: M1WorkspaceBootPolicyProfile<'_>,
+    placement: KernelBootstrapPlacementProfile,
+    kernel_build: KernelElfBuildPolicy,
+) -> Result<(), C3ProfileSourceError> {
+    let expected = emit_m1_local_kernel_source(
+        machine_policy_epoch,
+        approved.is_system(),
+        approved.roots(),
+        placement,
+        kernel_build,
+    )?;
+    if source != expected {
+        return Err(C3ProfileSourceError::LocalKernelSourceMismatch);
+    }
+    Ok(())
 }
 
 fn emit_handles(

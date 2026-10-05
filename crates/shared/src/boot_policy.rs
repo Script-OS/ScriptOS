@@ -763,17 +763,37 @@ impl<'profile> M1WorkspaceBootPolicyProfile<'profile> {
         kernel_plan_digest: [u8; 32],
         kernel_image_digest: [u8; 32],
     ) -> Option<Self> {
+        let roots = Self::check_local_roots(system, roots)?;
+        if digest_is_zero(&kernel_revision_digest)
+            || digest_is_zero(&kernel_plan_digest)
+            || digest_is_zero(&kernel_image_digest)
+        {
+            return None;
+        }
+        Some(Self {
+            roots,
+            system,
+            kernel_revision_digest,
+            kernel_plan_digest,
+            kernel_image_digest,
+        })
+    }
+
+    /// Check the existing local M1 roster before a kernel ELF exists.
+    ///
+    /// This returns the same authority-free root input, with no kernel approval or fallback
+    /// digest. The final workspace constructor repeats this check before binding its actual
+    /// ELF revision and plan/image digests; both stages therefore use one structural contract.
+    pub fn check_local_roots(
+        system: bool,
+        roots: BootServiceSetPolicyProfile<'profile>,
+    ) -> Option<BootServiceSetPolicyProfile<'profile>> {
         let expected: &[M1BootEntryRole] = if system {
             &M1_SYSTEM_BOOT_ROLES
         } else {
             &M1_NORMAL_BOOT_ROLES
         };
-        if roots.roots().len() != expected.len()
-            || roots.runtime_memory().is_none()
-            || digest_is_zero(&kernel_revision_digest)
-            || digest_is_zero(&kernel_plan_digest)
-            || digest_is_zero(&kernel_image_digest)
-        {
+        if roots.roots().len() != expected.len() || roots.runtime_memory().is_none() {
             return None;
         }
         for (index, root) in roots.roots().iter().enumerate() {
@@ -821,17 +841,15 @@ impl<'profile> M1WorkspaceBootPolicyProfile<'profile> {
         {
             return None;
         }
-        Some(Self {
-            roots,
-            system,
-            kernel_revision_digest,
-            kernel_plan_digest,
-            kernel_image_digest,
-        })
+        Some(roots)
     }
 
     pub const fn roots(self) -> BootServiceSetPolicyProfile<'profile> {
         self.roots
+    }
+
+    pub const fn is_system(self) -> bool {
+        self.system
     }
 
     pub const fn roles(self) -> &'static [M1BootEntryRole] {
@@ -1732,6 +1750,10 @@ mod tests {
         let normal_set =
             BootServiceSetPolicyProfile::new_with_runtime_memory(&normal_roots, &normal_memory)
                 .unwrap();
+        assert!(M1WorkspaceBootPolicyProfile::check_local_roots(true, system_set).is_some());
+        assert!(M1WorkspaceBootPolicyProfile::check_local_roots(false, normal_set).is_some());
+        assert!(M1WorkspaceBootPolicyProfile::check_local_roots(false, system_set).is_none());
+        assert!(M1WorkspaceBootPolicyProfile::check_local_roots(true, normal_set).is_none());
         let system =
             M1WorkspaceBootPolicyProfile::new(true, system_set, [0x11; 32], [0x12; 32], [0x13; 32])
                 .unwrap();

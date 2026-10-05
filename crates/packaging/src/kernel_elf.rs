@@ -34,6 +34,18 @@ pub struct KernelElfBuildPolicy {
     pub page_table_bytes: u64,
 }
 
+impl KernelElfBuildPolicy {
+    pub(crate) fn is_well_formed(self) -> bool {
+        [self.stack_bytes, self.page_table_bytes]
+            .into_iter()
+            .all(|bytes| {
+                bytes >= KERNEL_PAGE_BYTES
+                    && bytes % KERNEL_PAGE_BYTES == 0
+                    && bytes <= MAX_BOOT_BUNDLE_BYTES as u64
+            })
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KernelElfArtifact {
     plan: Vec<u8>,
@@ -108,13 +120,7 @@ pub fn build_kernel_elf_artifact(
     elf: &[u8],
     policy: KernelElfBuildPolicy,
 ) -> Result<KernelElfArtifact, KernelElfBuildError> {
-    if policy.stack_bytes < KERNEL_PAGE_BYTES
-        || policy.stack_bytes % KERNEL_PAGE_BYTES != 0
-        || policy.stack_bytes > MAX_BOOT_BUNDLE_BYTES as u64
-        || policy.page_table_bytes < KERNEL_PAGE_BYTES
-        || policy.page_table_bytes % KERNEL_PAGE_BYTES != 0
-        || policy.page_table_bytes > MAX_BOOT_BUNDLE_BYTES as u64
-    {
+    if !policy.is_well_formed() {
         return Err(KernelElfBuildError::InvalidPolicy);
     }
 

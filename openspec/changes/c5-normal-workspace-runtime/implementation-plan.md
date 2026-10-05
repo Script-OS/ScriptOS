@@ -61,6 +61,8 @@ PM 已有[四/九根本地授权表拒绝门](evidence/20261005-b1-pm-grant-topo
 
 MM 的[本地 typed 合同、complete artifact 与 Entry gate](evidence/20261005-b1-mm-local-contract.md)现已在既有 shared/packaging/registry/Entry 中交付：按实际语义角色固定九/四表，Ready 同时覆盖 mode/role/op/Endpoint；实际 kernel import 的完整 roster 先核对，再沿原 Receive 身份门服务。M1 MM 的实际 RV64 ELF 与两侧 artifact、strict import 正反语料通过。旧 kernel adapter 尚无受批准 M1 local input，F1/F2 assembler 主链及普通 launch 仍开放；本片不切换旧 generation，不完成 2.2/2.3/2.5 或 full MM/guest 验收。
 
+无环编译前置已增加[本地 typed 源码投影及后置逐字节对账](evidence/20261006-b1-local-kernel-source.md)。现有 M1 workspace 构造器与 pre-ELF 投影复用同一 root 结构检查；后置对账从完整 workspace profile 取得同一本地 root 集合，保持最终 ELF revision/pair digests 在编译输入之外。生成源码实际编译回读采用明确合成的九/四根输入，不证明这些根的工件、provenance、资源或授权已交付。完整 producer 须从唯一 provisioning source 验证实际 artifacts、审阅该投影并构建两个 ELF，再重建 exact pair、核对完整 manifest；正式 SoS 入口与私有 handoff 迁移仍归 2.3。
+
 ### B2 — 一次性物化与分阶段启动
 
 | 项目 | 合同 |
