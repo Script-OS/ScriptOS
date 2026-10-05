@@ -4380,6 +4380,14 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
 ### LIFE-1 StartCommit、D90 与 Process/Thread completion
 
 - **Status**：`ACTIVE`
+- **Progress（2026-10-06，原启动 OwnCall 输入完整性）**：
+  [独立修复与收据](../start-descriptor-own-call-integrity/evidence/20261006-start-own-call.md)
+  在原 StartPrepare/StartStageHandles 的 descriptor parser 后、首个 mutation 前拒绝
+  delegated parent；已有 Self+Move+Delegate staging 保持 exact table/grant/coordinator/预算与引用，
+  真实本地 Reply 的 installed/stale 和不存在 context 均拒绝，合法 OwnCall 与 IPC 委托控制保留。
+  默认/C4 全量 kernel lib 分别 1046/1144 passed，实际 RISC-V kernel binary 构建与 ELF 读回 RC0。
+  shared parser/GrantRestriction、ABI 12、原 scope 和 D90 owner 不变；完整正式门既有债务、
+  approved Assembly/Namespace/MM Prepared、普通 assembler/PM consumer、C5/C7 和 guest 继续开放。
 - **Progress（2026-08-24，D113/VM/D90 formal slice）**：generic
   `KernelPermit`、启动 `GrantSnapshotId` 与 AddressSpace image-facts PC/SP 已从
   目标机制删除。`StartCommitAuthority` 现在使用 scoped `LaunchAuthority`、

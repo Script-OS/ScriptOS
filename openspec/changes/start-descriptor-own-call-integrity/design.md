@@ -4,7 +4,7 @@ Target invariant：InvocationDescriptor 是共享字节结构；允许某个结�
 
 Current implementation evidence：固定 0dff 下生产 parser 的五处 consumer 中，InvokeStart 消费 context，Reply result 与 MM exact result 明确拒绝 context；StartPrepare 与 StartStageHandles 未读取它。共享 header 只验证 Reply raw 的类型/编码，不证明该 raw 在当前本地表存在。1 项隔离 host 观察已确认两个启动路由会忽略一个不存在的 context，正常完成原启动事务。
 
-Migration debt：正式 assembler/普通应用 consumer 及当前 ABI 12 target-self 切片尚在建设，不能把 host launch router 的成功解释成 guest 可达。此 change 只修已存在的两个 consumer，不扩展其 runtime 接线。
+Migration debt：ABI 12 target-self common 来源已在 `4662704f` 沿原 F1 4.1 局部交付，新增 operation 独立在 mutation 前拒绝 delegated context；正式 assembler/普通应用 consumer 仍未接线，不能把 host launch router 的成功解释成 guest 可达。此 change 只修已存在的两个 consumer，不扩展其 runtime 接线。
 
 ## Goals / Non-Goals
 

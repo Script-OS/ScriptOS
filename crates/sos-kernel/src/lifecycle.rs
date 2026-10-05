@@ -25577,6 +25577,9 @@ fn route_start_prepare<
     }
     validate_start_operation_request(request, now)?;
     let parsed = read_invocation_descriptor(table, objects, request.descriptor, 1, now)?;
+    if parsed.delegation_parent().is_some() {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
     let attachment = parsed.attachments()[0];
     let authority = table
         .resolve(request.target, HandleType::LaunchAuthority, Rights::NONE)?
@@ -25695,6 +25698,9 @@ fn route_start_stage_handles<
     }
     validate_start_operation_request(request, now)?;
     let parsed = read_invocation_descriptor_variable(table, objects, request.descriptor, now)?;
+    if parsed.delegation_parent().is_some() {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
     let count = parsed.attachments().len();
     if count != declared_count {
         return Err(KernelStatus::InvalidDescriptor);
@@ -38853,6 +38859,133 @@ mod tests {
         }
     }
 
+    /// Mint a real invocation through InvocationAuthority, then let ReplyArena create and
+    /// install its Reply observation. This is intentionally an owner-level test fixture, not an
+    /// InvokeStart/Receive integration fixture.
+    fn install_owner_reply(
+        invocations: &mut InvocationArena<2>,
+        replies: &mut ReplyArena<2>,
+        waits: &mut WaitCore<2, 4, 4>,
+        provider_table: &mut HandleTable<8>,
+    ) -> (ObjectRef, RawHandle, ObjectRef) {
+        use crate::invocation::{
+            InvocationAuditBinding, InvocationAuthority, InvocationBinding, InvocationBudgetSet,
+            InvocationChargeDomain, InvocationGrantDigest, InvocationPolicyDecision,
+        };
+        use crate::lifecycle::{
+            AssemblyRevision, ExecutionSubject, PackageInstanceId, PermitIssuer, UserId,
+            WorkspaceGeneration, WorkspaceId,
+        };
+        use shared::kernel_abi::{InvokeMode, OperationId, MAX_DESCRIPTOR_WORDS};
+
+        let caller = object(HandleType::Process, 20, 1);
+        let provider = coordinator();
+        let endpoint = object(HandleType::Endpoint, 22, 1);
+        let identity = SealedCaller {
+            process: caller,
+            subject: ExecutionSubject::User(UserId::new(20).unwrap()),
+            workspace: WorkspaceGeneration {
+                workspace: WorkspaceId::new(20).unwrap(),
+                generation: 1,
+            },
+            package_instance: PackageInstanceId::new(20).unwrap(),
+            issuer: PermitIssuer::Assembler {
+                assembly: AssemblyRevision::new(20).unwrap(),
+            },
+        };
+        let provider_identity = SealedCaller {
+            process: provider,
+            subject: ExecutionSubject::User(UserId::new(21).unwrap()),
+            workspace: WorkspaceGeneration {
+                workspace: WorkspaceId::new(21).unwrap(),
+                generation: 1,
+            },
+            package_instance: PackageInstanceId::new(21).unwrap(),
+            issuer: PermitIssuer::Assembler {
+                assembly: AssemblyRevision::new(21).unwrap(),
+            },
+        };
+        let budget = InvocationBudgetSet::new(10, 1, 64, 1);
+        let policy = InvocationPolicyDecision {
+            operation_units: 1,
+            maximum_call_ticks: 100,
+            reservation: budget,
+            per_origin_outstanding_limit: 4,
+            per_origin_budget_limit: InvocationBudgetSet::new(40, 4, 256, 4),
+            maximum_delegation_depth: 4,
+            bulk_terminal_disposition: crate::invocation::BulkTerminalDisposition::NoBulk,
+        };
+        let digest = InvocationGrantDigest::from_authority([0x5A; 32]);
+        let request = crate::invocation::InvocationRequest {
+            expected_interface_revision: 1,
+            operation: OperationId(7),
+            inline_count: 1,
+            inline: [1, 0],
+            descriptor_word_count: 0,
+            descriptor_words: [0; MAX_DESCRIPTOR_WORDS as usize],
+            attachment_count: 0,
+        };
+        let binding = InvocationBinding {
+            caller: identity,
+            caller_table: HandleTable::<1>::new().snapshot_id(),
+            invocation_grant: digest,
+            provider,
+            endpoint,
+            endpoint_epoch: 1,
+            deadline: Deadline::new(90, 3),
+            revocation: RevocationStamp::new(20, 1),
+            request,
+            charge_domain: InvocationChargeDomain {
+                provider_package_instance_id: [21, 0],
+                provider_workspace_id: [21, 0],
+                invocation_policy_id: 1,
+            },
+            policy,
+            audit: InvocationAuditBinding {
+                provider_identity,
+                provider_package_instance_id: [21, 0],
+                provider_workspace_id: [21, 0],
+                interface_id: [7, 0],
+                interface_revision: 1,
+                operation_set_id: 1,
+                invocation_policy_id: 1,
+                policy_set_digest: crate::invocation::PolicySetDigest::from_authority([0x5A; 32]),
+                mode: InvokeMode::Start,
+            },
+            expects_reply: true,
+        };
+        let invocation = {
+            let mut authority = InvocationAuthority::new(invocations, waits);
+            authority.create(binding, Deadline::new(50, 3)).unwrap()
+        };
+        let (reply_binding, revocation) = {
+            let authority = InvocationAuthority::new(invocations, waits);
+            (
+                authority.reply_binding(invocation).unwrap(),
+                authority.current_revocation(invocation).unwrap(),
+            )
+        };
+        {
+            let mut authority = InvocationAuthority::new(invocations, waits);
+            ObjectAccess::retain(&mut authority, invocation).unwrap();
+        }
+        let reply = replies
+            .create(invocation, reply_binding, revocation)
+            .unwrap();
+        let reply_rights =
+            Rights::from_bits(crate::reply::REPLY_USE.bits() | crate::reply::REPLY_DELEGATE.bits());
+        let raw = provider_table
+            .issue(
+                reply,
+                GrantCeiling::new(
+                    GrantBounds::new(reply_rights, Deadline::new(90, 3), 1, 1),
+                    revocation,
+                ),
+            )
+            .unwrap();
+        (reply, raw, invocation)
+    }
+
     #[allow(clippy::type_complexity)]
     fn live_process_ref<
         const P: usize,
@@ -38898,6 +39031,169 @@ mod tests {
         let words = testutil::fixture_words(launch(), assembly(), package());
         let (encoded, total) =
             encode_invocation_descriptor(&words, &[move_attachment(space_handle, READ.bits())]);
+        objects.set_descriptor(buffer_ref, &encoded[..total]);
+        let prepare_usage = auth.authority_usage(authority_ref).unwrap();
+        let sealed_space_before = match auth.address_spaces[space.slot as usize] {
+            AddressSpaceSlot::InitialLayoutSealed {
+                generation, layout, ..
+            } => (generation, initial_layout_seal_digest(&layout.seal)),
+            _ => panic!("test setup must leave the address space sealed"),
+        };
+        let mut owner_waits: WaitCore<2, 4, 4> = WaitCore::new();
+        let mut owner_invocations: InvocationArena<2> =
+            InvocationArena::with_audit_capacity_for_test(64, &mut owner_waits);
+        let mut owner_replies: ReplyArena<2> = ReplyArena::new();
+        let (reply_object, installed_reply_raw, invocation) = install_owner_reply(
+            &mut owner_invocations,
+            &mut owner_replies,
+            &mut owner_waits,
+            &mut table,
+        );
+        assert_eq!(
+            table
+                .resolve(installed_reply_raw, HandleType::Reply, Rights::NONE)
+                .unwrap()
+                .object,
+            reply_object
+        );
+        let reply_cap = table
+            .resolve(
+                installed_reply_raw,
+                HandleType::Reply,
+                crate::reply::REPLY_DELEGATE,
+            )
+            .unwrap();
+        let owner_revocation =
+            crate::invocation::InvocationAuthority::new(&mut owner_invocations, &mut owner_waits)
+                .current_revocation(invocation)
+                .unwrap();
+        assert_eq!(
+            reply_cap
+                .grant
+                .permits(crate::reply::REPLY_DELEGATE, now, 1, owner_revocation,),
+            Ok(())
+        );
+        assert_eq!(
+            owner_replies
+                .binding_for_delegation(reply_object, coordinator())
+                .unwrap()
+                .0,
+            invocation
+        );
+        let prepare_snapshot = table.snapshot_id();
+        let absent_reply_raw = RawHandle::new(99, 1, HandleType::Reply).unwrap();
+        for reply_raw in [absent_reply_raw, installed_reply_raw] {
+            let (mut delegated, delegated_len) =
+                encode_invocation_descriptor(&words, &[move_attachment(space_handle, READ.bits())]);
+            delegated[6..8].copy_from_slice(
+                &shared::kernel_abi::INVOCATION_DESCRIPTOR_DELEGATED.to_le_bytes(),
+            );
+            delegated[24..32].copy_from_slice(&reply_raw.raw().to_le_bytes());
+            objects.set_descriptor(buffer_ref, &delegated[..delegated_len]);
+            let before_owner_refs = crate::invocation::InvocationAuthority::new(
+                &mut owner_invocations,
+                &mut owner_waits,
+            )
+            .reference_count(invocation)
+            .unwrap();
+            let rejected = dispatch_formal_cap_invoke(
+                &mut auth,
+                &mut table,
+                &mut objects,
+                cap_invoke_request(authority_handle, OP_START_PREPARE, buffer_handle),
+                now,
+            );
+            assert_eq!(
+                rejected.words,
+                [KernelStatus::InvalidDescriptor as u64, 0, 0, 0]
+            );
+            assert_eq!(table.snapshot_id(), prepare_snapshot);
+            assert_eq!(auth.authority_usage(authority_ref), Ok(prepare_usage));
+            assert!(matches!(
+                auth.address_spaces[space.slot as usize],
+                AddressSpaceSlot::InitialLayoutSealed { generation, layout, .. }
+                    if generation == sealed_space_before.0
+                        && initial_layout_seal_digest(&layout.seal) == sealed_space_before.1
+            ));
+            assert!(matches!(
+                auth.processes[0],
+                ProcessSlot::Vacant { next_generation: 1 }
+            ));
+            assert!(matches!(
+                auth.permits[0],
+                PermitSlot::Vacant { next_generation: 1 }
+            ));
+            assert_eq!(
+                owner_replies.binding_for_use(reply_object, coordinator()),
+                Ok((
+                    invocation,
+                    crate::invocation::InvocationAuthority::new(
+                        &mut owner_invocations,
+                        &mut owner_waits,
+                    )
+                    .reply_binding(invocation)
+                    .unwrap()
+                ))
+            );
+            assert_eq!(
+                crate::invocation::InvocationAuthority::new(
+                    &mut owner_invocations,
+                    &mut owner_waits,
+                )
+                .reference_count(invocation),
+                Ok(before_owner_refs)
+            );
+        }
+        table
+            .close(installed_reply_raw, &mut FakeObjects::new())
+            .unwrap();
+        assert_eq!(
+            table.resolve(installed_reply_raw, HandleType::Reply, Rights::NONE),
+            Err(KernelStatus::StaleHandle)
+        );
+        assert_eq!(owner_replies.release(reply_object), Ok(Some(invocation)));
+        {
+            let mut owner = crate::invocation::InvocationAuthority::new(
+                &mut owner_invocations,
+                &mut owner_waits,
+            );
+            ObjectAccess::release(&mut owner, invocation);
+            ObjectAccess::release(&mut owner, invocation);
+        }
+        let (mut delegated, delegated_len) =
+            encode_invocation_descriptor(&words, &[move_attachment(space_handle, READ.bits())]);
+        delegated[6..8]
+            .copy_from_slice(&shared::kernel_abi::INVOCATION_DESCRIPTOR_DELEGATED.to_le_bytes());
+        delegated[24..32].copy_from_slice(&installed_reply_raw.raw().to_le_bytes());
+        objects.set_descriptor(buffer_ref, &delegated[..delegated_len]);
+        let stale_snapshot = table.snapshot_id();
+        let stale_rejected = dispatch_formal_cap_invoke(
+            &mut auth,
+            &mut table,
+            &mut objects,
+            cap_invoke_request(authority_handle, OP_START_PREPARE, buffer_handle),
+            now,
+        );
+        assert_eq!(
+            stale_rejected.words,
+            [KernelStatus::InvalidDescriptor as u64, 0, 0, 0]
+        );
+        assert_eq!(table.snapshot_id(), stale_snapshot);
+        assert_eq!(auth.authority_usage(authority_ref), Ok(prepare_usage));
+        assert!(matches!(
+            auth.address_spaces[space.slot as usize],
+            AddressSpaceSlot::InitialLayoutSealed { generation, layout, .. }
+                if generation == sealed_space_before.0
+                    && initial_layout_seal_digest(&layout.seal) == sealed_space_before.1
+        ));
+        assert!(matches!(
+            auth.processes[0],
+            ProcessSlot::Vacant { next_generation: 1 }
+        ));
+        assert!(matches!(
+            auth.permits[0],
+            PermitSlot::Vacant { next_generation: 1 }
+        ));
         objects.set_descriptor(buffer_ref, &encoded[..total]);
         let result = dispatch_formal_cap_invoke(
             &mut auth,
@@ -38960,6 +39256,210 @@ mod tests {
             assert_eq!(auth.handles(process).unwrap().pending(), 0);
             assert!(table.resolve(staged, HandleType::File, READ).is_ok());
         }
+        let permit = table
+            .resolve(permit_raw, HandleType::StartPermit, Rights::NONE)
+            .unwrap()
+            .object;
+        let self_right =
+            Rights::from_bits(shared::kernel_abi::PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER);
+        assert_eq!(
+            auth.start_stage_process_self(
+                &mut table,
+                coordinator(),
+                permit,
+                0,
+                GrantBounds::new(self_right, Deadline::new(80, 3), 4, 0),
+                now,
+            ),
+            Ok(1)
+        );
+        let delegated_source = table
+            .issue(object(HandleType::File, 8, 1), grant(READ, 2))
+            .unwrap();
+        let initial_transfers = [
+            crate::capability::TransferRequest {
+                source: staged,
+                mode: TransferMode::Move,
+                requested: GrantBounds::new(READ, Deadline::new(80, 3), 4, 0),
+            },
+            crate::capability::TransferRequest {
+                source: delegated_source,
+                mode: TransferMode::Delegate,
+                requested: GrantBounds::new(READ, Deadline::new(80, 3), 4, 1),
+            },
+        ];
+        assert_eq!(
+            auth.start_stage_handles(
+                &mut table,
+                coordinator(),
+                permit,
+                &initial_transfers,
+                &[1, 2],
+                &mut objects,
+            ),
+            Ok(3)
+        );
+        assert_eq!(auth.handles(process).unwrap().pending(), 3);
+        let grant_digest_before = auth
+            .compute_initial_grant_digest(process.slot as usize, permit, &mut objects)
+            .unwrap();
+        assert_eq!(table.start_permit_is_coordinator_pinned(permit), Ok(true));
+        assert_eq!(
+            table.resolve(staged, HandleType::File, READ),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert!(table
+            .resolve(delegated_source, HandleType::File, READ)
+            .is_ok());
+
+        let (owner_reply, owner_reply_raw, invocation) = install_owner_reply(
+            &mut owner_invocations,
+            &mut owner_replies,
+            &mut owner_waits,
+            &mut table,
+        );
+        let incoming = table
+            .issue(object(HandleType::File, 9, 1), grant(READ, 1))
+            .unwrap();
+        let stage_start_snapshot = table.snapshot_id();
+        let stage_usage = auth.authority_usage(authority_ref).unwrap();
+        let target_snapshot = auth.handles(process).unwrap().snapshot_id();
+        assert_eq!(
+            table
+                .resolve(owner_reply_raw, HandleType::Reply, Rights::NONE)
+                .unwrap()
+                .object,
+            owner_reply
+        );
+        let absent_reply_raw = RawHandle::new(99, 1, HandleType::Reply).unwrap();
+        for reply_raw in [absent_reply_raw, owner_reply_raw] {
+            let (mut delegated, delegated_len) =
+                encode_invocation_descriptor(&[3], &[move_attachment(incoming, READ.bits())]);
+            delegated[6..8].copy_from_slice(
+                &shared::kernel_abi::INVOCATION_DESCRIPTOR_DELEGATED.to_le_bytes(),
+            );
+            delegated[24..32].copy_from_slice(&reply_raw.raw().to_le_bytes());
+            objects.set_descriptor(buffer_ref, &delegated[..delegated_len]);
+            let before_owner_refs = crate::invocation::InvocationAuthority::new(
+                &mut owner_invocations,
+                &mut owner_waits,
+            )
+            .reference_count(invocation)
+            .unwrap();
+            let external_counts = (objects.retains, objects.releases);
+            let rejected = dispatch_formal_cap_invoke(
+                &mut auth,
+                &mut table,
+                &mut objects,
+                cap_invoke_request(permit_raw, OP_START_STAGE_HANDLES, buffer_handle),
+                now,
+            );
+            assert_eq!(
+                rejected.words,
+                [KernelStatus::InvalidDescriptor as u64, 0, 0, 0]
+            );
+            assert_eq!(table.snapshot_id(), stage_start_snapshot);
+            assert_eq!(
+                auth.handles(process).unwrap().snapshot_id(),
+                target_snapshot
+            );
+            assert_eq!(auth.authority_usage(authority_ref), Ok(stage_usage));
+            assert_eq!(auth.handles(process).unwrap().pending(), 3);
+            assert_eq!(table.start_permit_is_coordinator_pinned(permit), Ok(true));
+            assert!(matches!(
+                auth.permits[permit.slot as usize],
+                PermitSlot::Prepared { process: staged_process, coordinator: Some(staged_coordinator), .. }
+                    if staged_process == process && staged_coordinator == coordinator()
+            ));
+            assert_eq!((objects.retains, objects.releases), external_counts);
+            assert_eq!(
+                auth.compute_initial_grant_digest(process.slot as usize, permit, &mut objects),
+                Ok(grant_digest_before)
+            );
+            assert_eq!(
+                crate::invocation::InvocationAuthority::new(
+                    &mut owner_invocations,
+                    &mut owner_waits
+                )
+                .reference_count(invocation),
+                Ok(before_owner_refs)
+            );
+            assert_eq!(
+                owner_replies
+                    .binding_for_use(owner_reply, coordinator())
+                    .unwrap()
+                    .0,
+                invocation
+            );
+            assert_eq!(
+                table.resolve(incoming, HandleType::File, READ).is_ok(),
+                true
+            );
+        }
+        table
+            .close(owner_reply_raw, &mut FakeObjects::new())
+            .unwrap();
+        assert_eq!(owner_replies.release(owner_reply), Ok(Some(invocation)));
+        {
+            let mut owner = crate::invocation::InvocationAuthority::new(
+                &mut owner_invocations,
+                &mut owner_waits,
+            );
+            ObjectAccess::release(&mut owner, invocation);
+            ObjectAccess::release(&mut owner, invocation);
+        }
+        assert_eq!(
+            table.resolve(owner_reply_raw, HandleType::Reply, Rights::NONE),
+            Err(KernelStatus::StaleHandle)
+        );
+        let (mut delegated, delegated_len) =
+            encode_invocation_descriptor(&[3], &[move_attachment(incoming, READ.bits())]);
+        delegated[6..8]
+            .copy_from_slice(&shared::kernel_abi::INVOCATION_DESCRIPTOR_DELEGATED.to_le_bytes());
+        delegated[24..32].copy_from_slice(&owner_reply_raw.raw().to_le_bytes());
+        objects.set_descriptor(buffer_ref, &delegated[..delegated_len]);
+        let stale_snapshot = table.snapshot_id();
+        let stale_external_counts = (objects.retains, objects.releases);
+        let stale_rejected = dispatch_formal_cap_invoke(
+            &mut auth,
+            &mut table,
+            &mut objects,
+            cap_invoke_request(permit_raw, OP_START_STAGE_HANDLES, buffer_handle),
+            now,
+        );
+        assert_eq!(
+            stale_rejected.words,
+            [KernelStatus::InvalidDescriptor as u64, 0, 0, 0]
+        );
+        assert_eq!(table.snapshot_id(), stale_snapshot);
+        assert_eq!(
+            auth.handles(process).unwrap().snapshot_id(),
+            target_snapshot
+        );
+        assert_eq!(auth.authority_usage(authority_ref), Ok(stage_usage));
+        assert_eq!(auth.handles(process).unwrap().pending(), 3);
+        assert_eq!(table.start_permit_is_coordinator_pinned(permit), Ok(true));
+        assert_eq!((objects.retains, objects.releases), stale_external_counts);
+        assert!(matches!(
+            auth.permits[permit.slot as usize],
+            PermitSlot::Prepared { process: staged_process, coordinator: Some(staged_coordinator), .. }
+                if staged_process == process && staged_coordinator == coordinator()
+        ));
+        assert_eq!(
+            auth.compute_initial_grant_digest(process.slot as usize, permit, &mut objects),
+            Ok(grant_digest_before)
+        );
+        assert_eq!(
+            table.resolve(staged, HandleType::File, READ),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert!(table
+            .resolve(delegated_source, HandleType::File, READ)
+            .is_ok());
+
+        let (encoded, total) =
+            encode_invocation_descriptor(&[3], &[move_attachment(incoming, READ.bits())]);
+        objects.set_descriptor(buffer_ref, &encoded[..total]);
         let result = dispatch_formal_cap_invoke(
             &mut auth,
             &mut table,
@@ -38967,8 +39467,8 @@ mod tests {
             cap_invoke_request(permit_raw, OP_START_STAGE_HANDLES, buffer_handle),
             now,
         );
-        assert_eq!(result.words, [KernelStatus::Success as u64, 1, 0, 0]);
-        assert_eq!(auth.handles(process).unwrap().pending(), 1);
+        assert_eq!(result.words, [KernelStatus::Success as u64, 4, 0, 0]);
+        assert_eq!(auth.handles(process).unwrap().pending(), 4);
 
         // StartCommit：a6=0 无 inline word/attachment。
         for (deadline, expected) in [
@@ -38990,7 +39490,7 @@ mod tests {
                 auth.process_lifecycle(process),
                 Ok(ProcessLifecycle::Prepared)
             );
-            assert_eq!(auth.handles(process).unwrap().pending(), 1);
+            assert_eq!(auth.handles(process).unwrap().pending(), 4);
             assert!(table
                 .resolve(permit_raw, HandleType::StartPermit, Rights::NONE)
                 .is_ok());
@@ -39010,7 +39510,7 @@ mod tests {
         assert_eq!(result.words[1], 1);
         assert_eq!(result.words[2], 1);
         assert_eq!(auth.process_lifecycle(process), Ok(ProcessLifecycle::Live));
-        assert_eq!(auth.handles(process).unwrap().occupied(), 1);
+        assert_eq!(auth.handles(process).unwrap().occupied(), 4);
         assert_eq!(auth.handles(process).unwrap().pending(), 0);
 
         let expired_replay = dispatch_formal_cap_invoke(
