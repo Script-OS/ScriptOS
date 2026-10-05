@@ -36,6 +36,12 @@
 Entry ordinal，必须由受信 Package consumer 对该 revision 实际读取并核对；配置不能
 自报一个名字来替代 exact Action。node ID 只在此图中定位，不是进程、handle 或身份。
 
+当前 node 仍缺少可持久重建的 exact Action 目标引用：同一 PackageRevision/Entry 可随
+provider/deployment 选择绑定到不同 Assembly、Action 和 LoadPlan。此 v1 codec 只可作
+host 结构验证；BP1/F1 的[开放任务](../../../openspec/changes/c5-service-startup-blueprint/tasks.md)
+须先覆盖普通 SYSTEM 与 User 目标并修订格式，BP3 才能把图节点交给真实 launch。不能
+将 Entry ordinal、host 组合输入序号或配置自报 digest 视为 ActionHandle 或启动授权。
+
 每个 12-byte edge 记录：offset 0 `dependent:u32`，4 `prerequisite:u32`，8
 `kind:u8`，9..11 零。两端必须是本图不同节点，所有边合并后须无环。`kind=1 Requires`
 表示先等 prerequisite 的 exact Ready，并把失败传播给 dependent；`kind=2 StartAfter`

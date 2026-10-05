@@ -32,6 +32,8 @@ BP1、BP2的codec和host级纯逻辑可以先行。BP3必须等F2的真实ordina
 
 BP1已按[实施收据](evidence/20261005-bp1-loader-dag-codec.md)交付独立入口语义、默认DAG v1 canonical bytes与共享无权威parser/encoder。`check_admission`仅消费调用方独立批准的本地workspace/预算和只读节点检查，不能从图声明获得权限；真实Package/Action、grants、启动上下文、服务实例与停止结果仍由BP2/BP3/F1原consumer接通。另一格式的loader不依赖默认DAG模块，尚无实际替代loader guest验收。
 
+**开放的 exact target 修复。** 现有 DAG node 只保存 PackageRevision 与 PackageManifest Entry ordinal；同一 package/Entry 在不同 provider/deployment 选择下可对应不同的 Assembly、Action binding 与 LoadPlan。Entry 不是已检查的 ordinary Action。F1 须先给出 SYSTEM 普通服务和 User Action 共用、可持久重建的 exact target 引用；BP1 随后修订 node codec，BP2 在选择记录中绑定同一引用，BP3 在首个 launch 前核对实际 Assembly/Package/授权。现有 `NativeAction` checker 只处理 User 目标，其输入 instance ordinal 不可持久化；不能把它的 digest 直接塞给 SYSTEM 节点或从配置自报值铸权。此项列为 tasks 2.1a，未由 2.1 的 host codec 验收覆盖。
+
 ## BP2 — assembler-owned configuration and selection
 
 **Dependencies.** B1确认seed/profile给各assembler的启动上下文；F1/F2提供精确PackageRevision/Action绑定合同，但BP2 codec与assembler-owned持久选择不等待F2 runtime已运行。配置codec可先于B4运行。SYSTEM与normal assembler分别是各自workspace的唯一owner；SYSTEM assembler不得改normal运行Head。

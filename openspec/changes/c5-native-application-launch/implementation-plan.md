@@ -42,6 +42,8 @@
 
 当前身份链的具体前置见[B1/F1 独立复审](../poc-to-target-cutover/reviews/20261005-m1-identity-contract-review.md)：现有内核与 Receive 只接受 Assembler→User、BootServiceSet→BootRoot，普通 StartPrepare 另有 pager/issuer 消费者。F1 必须在同一共同规格中闭合普通 SYSTEM 的批准来源、密封身份、普通 MM layout、Receive 与 Audit 四份身份；只放宽 LaunchAuthority 校验不满足交付。与 B1/A2 协同移交 raw domain selector，跨 VM 的可信 origin 仍由 B3 消费。表示法按现有实体和真实 consumer 推导，本计划不预分配新 tag、伪造 User 或新增 launch 路径。
 
+BP1 的默认图目前只有 PackageRevision/Entry ordinal，同一包入口在不同 provider/deployment 选择下不能固定同一个 Action/LoadPlan。F1 的[tasks 2.1](tasks.md)先定义从不可变 Assembly、checked deployment 和正确 SYSTEM/User 授权来源导出的持久 exact target，再让 BP1/BP2 引用它；不得把现有 User-only `NativeAction` digest 直接当 SYSTEM 目标，也不得靠配置自报 digest 或 UserId=0 补洞。此项未完成时，BP1 host parser 的通过不授真实 launch。
+
 [生产 assembler 接点审计](../poc-to-target-cutover/reviews/20261005-b1-v3-and-assembler-review.md)进一步固定 F1/F2 的实际前置：旧 assembler 初始六 handle 没有普通 LaunchAuthority/PM client，旧 Entry 在 Ready 前必调 Identity `DescribeRecovery`，Ready 后只有 sleep。D139 的 SYSTEM/normal 共用同一 assembler 主链，由本地批准 profile 与可信本机 exports 参数化；不能重排旧 C4 bytes 或复制常驻 bootstrap assembler。B1/F1 共同交付本地 scoped launch/PM/MM、Package、自域 raw、初始输入及 normal exports 的生产 grant；F2 在 Identity/Credential、用户 namespace/env 尚未运行时完成 assembler 恢复及首普通 loader 的最小交接，原用户 admission 之后仍核真实 Identity。删除 StartAfter 位、忽略 Identity 错误或只报告旧 Ready 均不满足此门。
 
 ### F2 — 最早普通SYSTEM服务启动
