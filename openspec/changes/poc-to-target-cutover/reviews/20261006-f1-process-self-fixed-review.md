@@ -47,3 +47,5 @@ Root用固定生产 profile producer、保存的十一根实际 ELF、官方公�
 原完整formal round-2记录的HEAD是d99，但它构建的是当时ABI12工作树：558项round-2源指纹前后相同，Root逐项核对也全部匹配固定466；97项最终源码/fixture与固定466匹配，实际15ELF保全。整体 **RC1** 的终止因是原 `pid_message_ipc current=808 limit=800` 与 `raw_hpa_gpa current=624 limit=610`，没有放宽债务或预算门。无签名raw/QEMU receipts。本次host/projection构建首次成功；Root nm检查器曾把ordinary-only label误要求在formal-C3也存在，随后校正检查对象和脚本路径，保留检查器失败记录，不作为产品构建失败。
 
 完整实施证据仍见[原报告](../../c5-native-application-launch/evidence/20261006-f1-process-self.md)和[原归档](../../c5-native-application-launch/evidence/20261006-f1-process-self.tar.xz)。独立Root输入、命令/日志、源校验、profile、nm、只读QA和清理收据见[本轮证据包](evidence/f1-process-self-fixed-20261006.tar.gz)与[manifest](evidence/f1-process-self-fixed-20261006-manifest.json)。本轮只清理Root专属`/tmp/scriptos-root-abi12-process-self-audit-20261006-4662704fd445`，共享target/他人缓存不动；Root未改产品实现。
+
+**后续摘要勘误（2026-10-06）**：上文终止因只列PID与raw，遗漏同一原 `formal-final-round2.log:946741` 的 `fixed_megapage current=237 limit=236 REGRESSION`；实际原日志共三项回归，非后续D90修复新增。固定来源、逐行delta与两个非用户映射测试反例见[独立对账](20261006-debt-regression-delta-review.md)。原日志/工件/本轮证据包不改，原整体RC1及未到signed raw/guest的边界保持；分类修正单独立项，实施验收待独立固定提交。

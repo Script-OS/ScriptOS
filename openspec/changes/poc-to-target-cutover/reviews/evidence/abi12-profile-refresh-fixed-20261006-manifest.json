@@ -1,0 +1,52 @@
+{
+  "schema": "scriptos-root-review-evidence-v1",
+  "fixed_commit": "9cb73b95f49065f02e05abf860ccdf1700f0f1d7",
+  "fixed_source_files": 6,
+  "files": [
+    {
+      "path": "fixed-source/crates/boot/verify-formal-abi.sh",
+      "bytes": 138514,
+      "sha256": "8a72047d17991c9affc385138ec09d4a3fac127bc8279f626afb254b8aa30063"
+    },
+    {
+      "path": "fixed-source/machines/qemu-virt-m1-profile.rs",
+      "bytes": 140799,
+      "sha256": "507c287766eefdc8e89b444589de46f27230a2201d26ea9c5f5f641ea9fe85f9"
+    },
+    {
+      "path": "fixed-source/openspec/changes/formal-profile-artifact-reconciliation/design.md",
+      "bytes": 4027,
+      "sha256": "3e38c64047006098fd1c2fcbf961ece84049e20914fab54e772658610cab775d"
+    },
+    {
+      "path": "fixed-source/openspec/changes/formal-profile-artifact-reconciliation/evidence/20261006-abi12-artifact-refresh.md",
+      "bytes": 2595,
+      "sha256": "c2c07f42ea131be85f531a68feb5f52be496bd5970bf934e3248faa889fafd68"
+    },
+    {
+      "path": "fixed-source/openspec/changes/formal-profile-artifact-reconciliation/proposal.md",
+      "bytes": 2828,
+      "sha256": "c795f930b9fc29b242d22c6f7ff35642352011fc5ffdf1734f54f8561d36d911"
+    },
+    {
+      "path": "fixed-source/openspec/changes/formal-profile-artifact-reconciliation/tasks.md",
+      "bytes": 3589,
+      "sha256": "649f042a8be3e642a320d795fe8505d2a37d0569496533a6087d25e5e6135351"
+    },
+    {
+      "path": "parent-profile.rs",
+      "bytes": 140799,
+      "sha256": "cb6cd1f738a28bbdd26797b0e6562a9f414d70dc31afb721c6ff1199a01b4ed8"
+    },
+    {
+      "path": "root/initial-key-scope-inventory.json",
+      "bytes": 280401,
+      "sha256": "7f7eba96aa6c40a2376929df6e91d95602a0532a30df1c5bb49b02a66389a7ae"
+    },
+    {
+      "path": "root/inventory.json",
+      "bytes": 282161,
+      "sha256": "8c901e65cf2d839f564fbf6373de941cf1a95c7116bcc3599885d6276edf1dbb"
+    }
+  ]
+}

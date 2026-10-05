@@ -1,0 +1,342 @@
+{
+  "schema": "scriptos-root-review-evidence-v1",
+  "fixed_commit": "60dcd3c52b59f6dfea8cbaaff6289cf97d9b0810",
+  "fixed_source_files": 17,
+  "files": [
+    {
+      "path": "actual-saved-elfs/sos-kernel",
+      "bytes": 1433408,
+      "sha256": "271c6dd6e8d9ec6828b207331a77d7bf9b9ba83c1cce937b0c3507eea90d3519"
+    },
+    {
+      "path": "actual-saved-elfs/sos-kernel-formal-c3",
+      "bytes": 2443896,
+      "sha256": "e76355a7632485858082648440e39e4ce991231b812f2cd52d540598e148f721"
+    },
+    {
+      "path": "fixed-source/crates/boot/architecture-debt-baseline.tsv",
+      "bytes": 345,
+      "sha256": "1aab9ca4d69e77699e1591eb212fec333e38aca3dbec49f3bd82842dd89a4fb9"
+    },
+    {
+      "path": "fixed-source/crates/boot/check-architecture-debt.sh",
+      "bytes": 9832,
+      "sha256": "45f76a84bbbc39ede87014d61bba02a5bb64d2b3f75ca2d93d2ed6ffc54c2365"
+    },
+    {
+      "path": "fixed-source/crates/boot/verify-formal-abi.sh",
+      "bytes": 138514,
+      "sha256": "8a72047d17991c9affc385138ec09d4a3fac127bc8279f626afb254b8aa30063"
+    },
+    {
+      "path": "fixed-source/crates/shared/src/kernel_abi.rs",
+      "bytes": 203580,
+      "sha256": "97d582e377861cdd4969ccb2815f5b35a5e399a3904d37d92bb24634efd9da6c"
+    },
+    {
+      "path": "fixed-source/crates/sos-kernel/src/capability.rs",
+      "bytes": 212615,
+      "sha256": "a545839403e773214b11957f5d9170fd77c66e297c80238c8bb21e850a21d748"
+    },
+    {
+      "path": "fixed-source/crates/sos-kernel/src/fault.rs",
+      "bytes": 733969,
+      "sha256": "f65d8cd9f3194301e9a423c34cf972de6446772be70a0d4aa345d9f3e107786e"
+    },
+    {
+      "path": "fixed-source/crates/sos-kernel/src/ipc_core.rs",
+      "bytes": 615803,
+      "sha256": "a4d2057f7aa7c751961220362c607c6cdab37ea0b17298fe9b8592f15d4c3b94"
+    },
+    {
+      "path": "fixed-source/crates/sos-kernel/src/lifecycle.rs",
+      "bytes": 1696293,
+      "sha256": "3c513e38ed4fc92e5897ace790fefb52133305775b9b221b2c2529a3b1f56e43"
+    },
+    {
+      "path": "fixed-source/crates/sos-kernel/src/objects.rs",
+      "bytes": 22993,
+      "sha256": "fd7b2276c430d8a93589ef1422d84fbcd488fb5c7b7f1bc0fefe4ca1693d9b51"
+    },
+    {
+      "path": "fixed-source/crates/sos-kernel/src/proc.rs",
+      "bytes": 111097,
+      "sha256": "8c89d2e7fb92bc834b5a49346fcb1303b7ed46ab7d3a7516c2ee217cee8d0bac"
+    },
+    {
+      "path": "fixed-source/docs/architecture/execution/startup-and-exit.md",
+      "bytes": 260738,
+      "sha256": "6162b3d8fb9affeccec8ae315fcd296453f61794f59787bf27ef4d2f6179366d"
+    },
+    {
+      "path": "fixed-source/docs/interfaces/kernel-abi/native-abi-v12.0.md",
+      "bytes": 4193,
+      "sha256": "da4224f19255343da4f805c2bf6f0b859c4f59423f89ec212ef4f30c6d48d6de"
+    },
+    {
+      "path": "fixed-source/machines/qemu-virt-m1-profile.rs",
+      "bytes": 140799,
+      "sha256": "507c287766eefdc8e89b444589de46f27230a2201d26ea9c5f5f641ea9fe85f9"
+    },
+    {
+      "path": "fixed-source/openspec/changes/process-observation-final-close-integrity/design.md",
+      "bytes": 4518,
+      "sha256": "ca772efcd13744980ffc113c8da7c966b26b40ebd979e90ce1f75a512871bd78"
+    },
+    {
+      "path": "fixed-source/openspec/changes/process-observation-final-close-integrity/evidence/20261006-process-observation.md",
+      "bytes": 7109,
+      "sha256": "4d34cdf0218a0bcd388b5b692149d6c4378d02ec9009af577b0150391f7287e9"
+    },
+    {
+      "path": "fixed-source/openspec/changes/process-observation-final-close-integrity/proposal.md",
+      "bytes": 2072,
+      "sha256": "e7fa17488bd8d429b77a2f444ce389c0f556cebe991b886619bc3579926fc54a"
+    },
+    {
+      "path": "fixed-source/openspec/changes/process-observation-final-close-integrity/tasks.md",
+      "bytes": 1869,
+      "sha256": "7bfb629abe27a6669061b8f24a55dca97f8d426a93a543d4a01cebaa1fcb680c"
+    },
+    {
+      "path": "root/actual-holder-matrix-execution.json",
+      "bytes": 1242,
+      "sha256": "ee8b06f4115a2fe60895c616e3668e92bf91ddd42bbf20f73f12acec0ceb5f31"
+    },
+    {
+      "path": "root/actual-holder-matrix.stderr",
+      "bytes": 70572,
+      "sha256": "f91319471acf26dbff7676fe5412a91bdc6df9d03205fe842d110f181a248692"
+    },
+    {
+      "path": "root/actual-holder-matrix.stdout",
+      "bytes": 328,
+      "sha256": "1932629582b61d18637ccb968fdbd9a28ad0ee9495a36b7d61ac76d59d7eeeff"
+    },
+    {
+      "path": "root/baseline-inventory.json",
+      "bytes": 911596,
+      "sha256": "6e9f722468e30787a0fb7c85364b92016a5ea7bf41e9037d897acd2026f8c708"
+    },
+    {
+      "path": "root/cleanup.json",
+      "bytes": 313,
+      "sha256": "e3d0ee57271ed2e20ce5d6636a4ccacc9ac38e54004ac103a0229d60c6b73921"
+    },
+    {
+      "path": "root/d90-cargo-version.txt",
+      "bytes": 335,
+      "sha256": "1c272edb385652db28e84f7bf1a4fb965e5c86439ba88b14303cb70c30e7b0c7"
+    },
+    {
+      "path": "root/d90-rustc-version.txt",
+      "bytes": 192,
+      "sha256": "e2211d4c0760a2a3b03eab88e42f8848952b7aa2ed649277a8fdbf3ce1838fd4"
+    },
+    {
+      "path": "root/d90-source-manifest.json",
+      "bytes": 172173,
+      "sha256": "699ee007efa25a2ea2eae8eb1f768c5c0daa246c542502b6db2a407c8a76060b"
+    },
+    {
+      "path": "root/d90-verification.json",
+      "bytes": 1940,
+      "sha256": "a8bc5fc139cfcc4d8ddcb1930d2da5ac208369d7e3d35a52a7d3eb8d470e792e"
+    },
+    {
+      "path": "root/initial-baseline-inventory.json",
+      "bytes": 908640,
+      "sha256": "e3831920a4433606969ab1d820ed91b288c46437bc0773e306b53ad6eef3d5f4"
+    },
+    {
+      "path": "root/initial-package-fixed-reviews.py",
+      "bytes": 5899,
+      "sha256": "ca9a1ea84bedd501bf4b1c3f4a8c50200299e76b8641a574bc386e0e5491ec60"
+    },
+    {
+      "path": "root/initial-package-observation.json",
+      "bytes": 287,
+      "sha256": "adfe54cae5669787d35ce780408338254e105ebada616d1bec2739c9381055bb"
+    },
+    {
+      "path": "root/initial-read-saved-elfs.py",
+      "bytes": 3189,
+      "sha256": "cf2495bb48944f9cd127dacfef210ce9cfa1e55f9b8e9f4ccaf66b45d3c723d2"
+    },
+    {
+      "path": "root/initial-readelf-checker-observation.json",
+      "bytes": 372,
+      "sha256": "2a9c86f520509bdbd7fd9106380f3f5ba0c8d28125126aecc43285559508e263"
+    },
+    {
+      "path": "root/initial-sos-kernel-formal-c3-readelf-execution.json",
+      "bytes": 736,
+      "sha256": "c462c55f513a0ff5e5fcb9f6d2325ac5ea14dcb6a935bf46c2f38064ddfd337d"
+    },
+    {
+      "path": "root/initial-sos-kernel-formal-c3-readelf.stderr",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "root/initial-sos-kernel-formal-c3-readelf.stdout",
+      "bytes": 1106723,
+      "sha256": "7af43f246d820c0339bc9753c21b73deabd4da35fd6776e386eb43f41c5fa76c"
+    },
+    {
+      "path": "root/initial-sos-kernel-readelf-execution.json",
+      "bytes": 706,
+      "sha256": "e43606e700172679bf3c6deaab6d4bbcb214397da4f09daf0ec6bdd9c15e141e"
+    },
+    {
+      "path": "root/initial-sos-kernel-readelf.stderr",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "root/initial-sos-kernel-readelf.stdout",
+      "bytes": 1237154,
+      "sha256": "95e1e89558138dbb4642121994494444ca9d3270f78f982f946971905a3bcabc"
+    },
+    {
+      "path": "root/live-self-control-execution.json",
+      "bytes": 1324,
+      "sha256": "b36c1bee406f32044be17dc4d7204457a63b6181d172873eab2c84ca97d132ef"
+    },
+    {
+      "path": "root/live-self-control.stderr",
+      "bytes": 68255,
+      "sha256": "05d44df26a0f86ceb4364d81ddc6caad053d2666d04aec7d2e576434c7e0af43"
+    },
+    {
+      "path": "root/live-self-control.stdout",
+      "bytes": 227,
+      "sha256": "ac3ae27a77c97ba7775683b6b93e7579166081831d63ad527d5a1ed53bc663f4"
+    },
+    {
+      "path": "root/package-fixed-reviews.py",
+      "bytes": 5862,
+      "sha256": "44df4c6125752e6534c2faf6ea2b0e474503d3bf7007caf417815150ee59a349"
+    },
+    {
+      "path": "root/peer-build-input-checks.json",
+      "bytes": 214,
+      "sha256": "b385075a64d70f37fa23950456e9118f4fe4474c01d0ec42a7532ccdd08562ff"
+    },
+    {
+      "path": "root/production-diff-checks.json",
+      "bytes": 432,
+      "sha256": "c39f70f8abd752c2874f1efcbb74eb5f92ffd9035cab058331a8a30a8d9f3f44"
+    },
+    {
+      "path": "root/read-saved-elfs.py",
+      "bytes": 3523,
+      "sha256": "2303a0a79be23499e2ab0e0c63d5509d3cab4951b6b7418f02ba47e2babf89cc"
+    },
+    {
+      "path": "root/readelf-version.txt",
+      "bytes": 48,
+      "sha256": "eb24b3edb462e34ac342c5b3aaae4c3db8780b9195d063703a00f0fd8b751cee"
+    },
+    {
+      "path": "root/review-source-inventory.json",
+      "bytes": 4691,
+      "sha256": "9f1330be57fde852786aa56979a807b2a4a5a11ee5ab669e2a8b40bfddb1c388"
+    },
+    {
+      "path": "root/run-d90-check.py",
+      "bytes": 5444,
+      "sha256": "384f2926d6f71c68545431998390a2092c711df7b22127d0b56b89d57561cdf8"
+    },
+    {
+      "path": "root/saved-elf-verification.json",
+      "bytes": 1084,
+      "sha256": "c786e21e2a2bb20a338748191367cac4ece1028c047ea488e3d866c6d754cfe8"
+    },
+    {
+      "path": "root/second-read-saved-elfs.py",
+      "bytes": 3320,
+      "sha256": "daf55ac67cace83595b92fdf8f30779863cabd261bee9a1e352f963df17ca5b8"
+    },
+    {
+      "path": "root/second-readelf-checker-observation.json",
+      "bytes": 371,
+      "sha256": "f48a2e0f06cfa53a85a415783cb12a55445581324585a3cc86fb36e48203aa47"
+    },
+    {
+      "path": "root/sos-kernel-formal-c3-readelf-execution.json",
+      "bytes": 736,
+      "sha256": "00c8392d6a7820d8f9eea1b0270f24adb4079277489122102019e99cc9d2d977"
+    },
+    {
+      "path": "root/sos-kernel-formal-c3-readelf.stderr",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "root/sos-kernel-formal-c3-readelf.stdout",
+      "bytes": 1106723,
+      "sha256": "7af43f246d820c0339bc9753c21b73deabd4da35fd6776e386eb43f41c5fa76c"
+    },
+    {
+      "path": "root/sos-kernel-readelf-execution.json",
+      "bytes": 706,
+      "sha256": "50844b3d12bd3e3ad7f59cd019b1c1282ffe93a5957f385e221455648bc7dc47"
+    },
+    {
+      "path": "root/sos-kernel-readelf.stderr",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "root/sos-kernel-readelf.stdout",
+      "bytes": 1237154,
+      "sha256": "95e1e89558138dbb4642121994494444ca9d3270f78f982f946971905a3bcabc"
+    },
+    {
+      "path": "root/terminal-abort-control-execution.json",
+      "bytes": 1308,
+      "sha256": "ff60994903aa14f225a246b3689dd9cdc94d1889e7b8d8e76d5af3be2d9d7b8f"
+    },
+    {
+      "path": "root/terminal-abort-control.stderr",
+      "bytes": 68255,
+      "sha256": "fc4a24ee5b52d9b3937597712394de7b57d4c0d5d535a0744cc470802804d8d1"
+    },
+    {
+      "path": "root/terminal-abort-control.stdout",
+      "bytes": 201,
+      "sha256": "6b8a80515cc39e152afb7dc4c3c51a53cac90effc805c38866f504e8734d3592"
+    },
+    {
+      "path": "root/terminal-capacity-control-execution.json",
+      "bytes": 1320,
+      "sha256": "b5bb3310ad9b5a5b87b89dfef8f75fcfa589da78c128bd728964904ce58d6b5b"
+    },
+    {
+      "path": "root/terminal-capacity-control.stderr",
+      "bytes": 68255,
+      "sha256": "fc4a24ee5b52d9b3937597712394de7b57d4c0d5d535a0744cc470802804d8d1"
+    },
+    {
+      "path": "root/terminal-capacity-control.stdout",
+      "bytes": 207,
+      "sha256": "63ff1908457f65ddcbd708b032d61a343e39ce1644846ae7cc0ee98c9a9a73b3"
+    },
+    {
+      "path": "root/terminal-close-control-execution.json",
+      "bytes": 1322,
+      "sha256": "2ea4a15788a35b73341f09d76b47b7f5b62aa41281998ddef3fc8ca2f7031c48"
+    },
+    {
+      "path": "root/terminal-close-control.stderr",
+      "bytes": 68255,
+      "sha256": "fc4a24ee5b52d9b3937597712394de7b57d4c0d5d535a0744cc470802804d8d1"
+    },
+    {
+      "path": "root/terminal-close-control.stdout",
+      "bytes": 215,
+      "sha256": "27e6b53d0ff831ab0660b6902f523b6d01ecd393d64b3afdc6dc1fec7dcb95c8"
+    }
+  ]
+}
