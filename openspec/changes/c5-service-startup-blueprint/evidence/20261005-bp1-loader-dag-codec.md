@@ -15,3 +15,5 @@
 - 专属 `/tmp/scriptos-bp1-target` 清理前约371 MiB，测试后删除；主树 `target` 未触碰。
 
 本切片没有运行所选loader、assembler普通launch、同盘配置、真实ResourceLimits或guest Ready/Stop。BP2–BP5及B1/F1/A2等原生产依赖仍开放；本收据不作为M1登录、shell或`/app`、`/deps`验收。
+
+Root 对固定 `f2a1a40b` 的[独立逐项审计](../../poc-to-target-cutover/reviews/20261005-bp1-loader-codec-review.md)接受结构解析与静态 ceiling 比较的 host 证据；持久 Action 目标合同另行核对。91 个真实 shared 输入与提交逐 blob/bytes/mode/SHA 相等；Root 直接 rustc 的原集成目标 4/4、独立 oracle 3/3 通过，含四节点全部 4096 个图、最大图和全部严格截断。它不代签本收据中的 Cargo 全套结果，也不完成真实资源预留或 guest consumer。
