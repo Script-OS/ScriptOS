@@ -102,20 +102,26 @@ DMA 已 quiesce，且两个带 VM kind、workspace ID、local digest/bounds 的�
 同一已认证不可变字节；任何普通 IPC 中的同值结构都不是 lease。一个 VM 的 resident
 回执不能撤销另一 VM 尚未使用的来源。v1 的 `CommitMaterialized` 将**整份** source
 物理关闭并与唯一 `InventoryFrozen` 联合提交，不能直接复用作 M1 的本地 terminal。
-M1 每 VM 的 terminal 在同一个不可失败提交中只关闭该 VM 的 source aperture/借用、
-撤销该 VM 的 G-stage 映射并完成 fence，同时提交该 VM 的 `Bound -> Frozen` 和 exact
-local closure ack；不 scrub/释放 HiveBase 仍持有的父 backing。该 VM 只有收到本地
-ack 与 Frozen 双收据并核对 resident/rollback、VM kind、workspace ID、local digest 后
-才能推进本地 `RootsMaterialized`、交 PM。SYSTEM 的 PM 不等待 normal 的物化。
+M1 **成功**的本地 resident terminal 在同一个不可失败提交中只关闭该 VM 的 source
+aperture/借用、撤销该 VM 的 G-stage 映射并完成 fence，同时提交该 VM 的
+`Bound -> Frozen` 和 exact local release ack；不 scrub/释放 HiveBase 仍持有的父 backing。
+该 VM 只有收到本地 release ack 与 Frozen 双收据并核对 resident、VM kind、workspace
+ID、local digest 后才能推进 `RootsMaterialized`、交 PM。SYSTEM 的 PM 不等待 normal 物化。
+**失败**的本地 cleanup terminal 先以原 rollback receipt 证明本地页/authority 已关闭，
+再取得 local rollback ack 与 `BootInventoryFailedReceipt`；它只清理该 VM 的 ledger，
+不得进入 Frozen、`RootsMaterialized` 或 PM handoff。
 每个本地借用以 `(boot_attempt, physical_slot_generation, source_lease_epoch,
 source_digest, VM kind, workspace ID, local offset, local bytes, local digest)` 为不可混用的
 身份；父 lease 只由 HiveBase 保管。每个 VM 的状态从 `Unused` 至多一次进入 `Borrowed`，
-再由对应 kernel 的 exact resident 或 rollback closure 进入 `Closed`。整代启动失败时，
-尚为 `Unused` 的 normal 借用由 HiveBase 在原 attempt 失败清理中关闭；不得伪造该 VM
-曾物化的 kernel 回执。父 lease 仅在两项均 `Closed`、全部 reader 和 DMA 均已关闭后
+再由对应 kernel 的 exact success 或 rollback closure 进入带结果的 `Closed`。整代启动
+失败时，尚为 `Unused` 的 normal 借用由 HiveBase 在原 attempt 失败清理中关闭；这只
+产生 unused-abort 的父 source 清理事实，不产生本地 Frozen、`RootsMaterialized`、
+`BootInventoryFailedReceipt` 或伪 kernel 回执。父 lease 仅在两项均到达各自合法终态、
+全部 reader 和 DMA 均已关闭后
 才物理释放或 scrub；此动作不补造第二份本地 Frozen。local terminal 的幂等键至少
-包含上述借用身份、本地 BootGenerationId、exact resident `operation_digest` 或 rollback
-digest、root-set digest；父释放另以 attempt/source epoch/outer digest 和两项 local closure
+包含上述借用身份、本地 BootGenerationId、exact resident `operation_digest` 与 root-set
+digest，或 exact rollback digest 与零 root-set 字段；父释放另以 attempt/source epoch/
+outer digest 和两项 typed local closure
 digest 为幂等键。同值重试查询原 outcome，不产生第二借用或第二次释放。
 中途失败必须保留唯一回收 owner，并按原 attempt/epoch/VM kind/local digest 继续或
 fail-stop；不能重新读盘补造 normal 回执或以 SYSTEM 的回执释放 normal 字节。
@@ -126,6 +132,13 @@ Foundation health closure；其余固定 seed 的预封 StartPermit 必须在本
 Ready 后按 machine 依赖消费。seed 死亡停止对应就绪/上层图，不写 Foundation root 死亡；
 普通 package launch 不得构造 seed。具体 owner 表、grants、Ready/D90 与双 VM 内存
 预检是 B1 2.3 的生产 consumer 门，本规格本身不声称通过。
+
+Candidate 只有在**同一 source identity** 的 SYSTEM/normal 两套本地成功 closure、
+两侧 machine-required Foundation 与固定 seed Ready、原持久 store recovery 完成且 durable
+boot acceptance receipt 提交后才可提升 LastGood。单侧 `Frozen`、SYSTEM FoundationReady、
+父 source 释放、或某个 loader 的配置 `last-usable` 均不能单独提升；失败仍按原 InFlight/
+attempt 处理。B1 生产 consumer 须将 exact required Ready 集合与持久验收点实现并验证，
+不得沿用旧十一 root mask 的健康解释。
 
 ## 5. 实施与拒绝语料
 

@@ -10,8 +10,10 @@
 
 > M1 双 VM 的后继规格见 [boot source v2.0](../interfaces/storage-formats/m1-boot-source-v2.0.md)。
 > 本文以下 v1 `CommitMaterialized` 与 source release/Frozen 联合提交只适用于单份
-> SYSTEM bundle；后继 M1 每 VM 先关闭自己的借用/aperture 并取得本地 Frozen，父
-> immutable backing 要留到 normal 借用也关闭。SYSTEM PM 不等待父 backing 物理释放。
+> SYSTEM bundle；后继 M1 仅在本 VM **成功 resident closure** 时联合关闭借用/aperture
+> 并取得本地 Frozen 后交 PM。失败 rollback 只取得分型 Failed receipt 并清 ledger，
+> 未借用的 normal 只可随整代失败作 unused abort；两者都不能伪造 Frozen。
+> 父 immutable backing 要留到 normal 借用也关闭。SYSTEM PM 不等待父 backing 物理释放。
 
 ## D123：boot store 不是普通 block namespace
 

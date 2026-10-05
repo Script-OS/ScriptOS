@@ -24,12 +24,13 @@ slot/control、单 source lease 与原 kernel/PM 健康语义仍在生产代码�
   `cargo clean --target-dir target/m1-source-parent-review` 清理 573 文件、105.5 MiB，
   未触碰共享的 `target/`。仅有原 `bootstrap_preparation` dead-code warnings。
 - 最终 parser SHA-256 `577d5262be524e34af3966e9dbb380a54bd8a363774726666e979761b43d4593`；
-  格式规格 SHA-256 `42c52cefde1e3c0d47aa5e68e5707a53abb779ac7c282fef02587d25eaf64131`。
+  修订后的格式规格 SHA-256 `a7234df48f3c4c238d77bb6e87a58d5d00a67f23fadebab0278c8aa07982b633`。
   `openspec validate c5-normal-workspace-runtime --strict`、限定 diff check 及四个受影响
   Markdown 的本地链接检查均通过。
 
 一轮独立设计审查指出原 C4 `CommitMaterialized` 会物理关闭整份 source；若让 SYSTEM
 本地 Frozen 等待 normal 延后启动后的父 source 释放，将形成前置环。规格与 D123/
-启动事务已明确 M1 每 VM 的 local loan/aperture closure + 本地 Frozen 联合 terminal，
-父 immutable backing 由 HiveBase 等两 VM closure 后再释放。此合同尚待 B1 2.3
+启动事务已明确 M1 **成功 resident** 的 local loan/aperture closure + 本地 Frozen 联合
+terminal；失败 rollback 走分型 Failed，未借用 normal 仅作父 source unused abort。父
+immutable backing 由 HiveBase 等两 VM 合法终态后再释放。此合同尚待 B1 2.3
 production private handoff 与故障语料验证。
