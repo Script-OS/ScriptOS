@@ -1,0 +1,168 @@
+{
+  "fixed_commit": "bc06a948175f99f9753379d18254d226219f4dfc",
+  "fixed_source_reconstruction": {
+    "base_archives": {
+      "base_f1_archive": {
+        "path": "openspec/changes/poc-to-target-cutover/reviews/evidence/f1-system-identity-20261005.tar.gz",
+        "bytes": 1586926,
+        "sha256": "a0eedaf47a29493c0320731c5d5051ddd73a84cabde228e3f1d56f9e95f74c62"
+      },
+      "base_mm_archive": {
+        "path": "openspec/changes/poc-to-target-cutover/reviews/evidence/b1-mm-local-contract-20261005.tar.gz",
+        "bytes": 3965773,
+        "sha256": "6ae2fab776e874c85c7a8c65dfc7e0f635edb01aa18a21d175f0f7511e89f24e"
+      }
+    },
+    "total_files": 642,
+    "reused_files": 641,
+    "delta_files": 1,
+    "delta_paths": [
+      "crates/sos-kernel/src/lifecycle.rs"
+    ]
+  },
+  "external_peer_archive": {
+    "path": "openspec/changes/c5-native-application-launch/evidence/20261005-f1-kernel-binary-visibility.tar.gz",
+    "bytes": 1167853,
+    "sha256": "69d30d8752b104e0653d7bb42fed8ea51e18dd065a8576060169c7d026c40d8b",
+    "fixed_commit": "bc06a948175f99f9753379d18254d226219f4dfc",
+    "actual_elf_member": "sos-kernel.elf"
+  },
+  "executions": {
+    "root_cross_builds": 1,
+    "exit_code": 0,
+    "root_host_tests": 0,
+    "root_full_formal_gate": false,
+    "root_signing": false,
+    "root_guest": false
+  },
+  "actual_elf": {
+    "path": "sos-kernel.elf",
+    "bytes": 1426048,
+    "sha256": "cca6bb7bf84567b77b0318c3f83c7baf718ef7309b3db8d9dd63e0e2521f7f5a",
+    "elf64_riscv": true
+  },
+  "scope": "One actual ordinary sos-kernel binary cross build; no full formal gate, profile/image/signing, guest or test-suite replay",
+  "archive": {
+    "path": "f1-kernel-binary-visibility-20261006.tar.gz",
+    "bytes": 438189,
+    "sha256": "3538b85a89361fdfc22100f66936168ffd6c56f81a84d557bc89e5c222a29721",
+    "member_count": 19,
+    "logical_bytes": 2472780
+  },
+  "members": [
+    {
+      "path": "fixed/crates/sos-kernel/src/lifecycle.rs",
+      "bytes": 1610145,
+      "mode": "0o644",
+      "sha256": "73f7f14ff78f8f9fa78a7120d6452f8aefb4fca12e128a22efb31684daaf3781"
+    },
+    {
+      "path": "fixed/openspec/changes/c5-native-application-launch/evidence/20261005-f1-kernel-binary-visibility.md",
+      "bytes": 2971,
+      "mode": "0o644",
+      "sha256": "2dd87c874ae6ff981547856a5a624a5058ff2247ad018ed12f8f62a1caf188b0"
+    },
+    {
+      "path": "fixed/openspec/changes/c5-native-application-launch/implementation-plan.md",
+      "bytes": 12989,
+      "mode": "0o644",
+      "sha256": "cb12d7031b4945deb354805e77750c60e0118bfd88ad00e9e7a9d53b8afcb7b5"
+    },
+    {
+      "path": "fixed/openspec/changes/c5-native-application-launch/tasks.md",
+      "bytes": 4844,
+      "mode": "0o644",
+      "sha256": "37975817703095478671cabdf9581fe5d7a96690de23e9b91d7b992b48f7d753"
+    },
+    {
+      "path": "review/actual-elf-reconstruction.json",
+      "bytes": 650,
+      "mode": "0o644",
+      "sha256": "5e027271ee27e33bfeedff9fd07dbe2e5fcb027a926896afc9737e176b3cfd2c"
+    },
+    {
+      "path": "review/cargo-version.txt",
+      "bytes": 335,
+      "mode": "0o644",
+      "sha256": "1c272edb385652db28e84f7bf1a4fb965e5c86439ba88b14303cb70c30e7b0c7"
+    },
+    {
+      "path": "review/change-verification.json",
+      "bytes": 418,
+      "mode": "0o644",
+      "sha256": "915ac2a8f163da8fd17f396b6edb380df79ef58aa6929188659a2429ca218673"
+    },
+    {
+      "path": "review/execution-record.json",
+      "bytes": 1900,
+      "mode": "0o644",
+      "sha256": "8c890bec56ede15d060f4a7291777d8608e8959217b705a659d30133e9ef2acf"
+    },
+    {
+      "path": "review/fixed-source-reconstruction.json",
+      "bytes": 237665,
+      "mode": "0o644",
+      "sha256": "5e8515104bf262e2a4c71a654847caa7a6cb2b1359e049b53f91c8779a3f35ea"
+    },
+    {
+      "path": "review/ordinary-binary-build.stderr",
+      "bytes": 407610,
+      "mode": "0o644",
+      "sha256": "73673bd6780ff226c7d20a2c7304c77fbc0279ce108e4cf2614a09621d7d4ad6"
+    },
+    {
+      "path": "review/ordinary-binary-build.stdout",
+      "bytes": 0,
+      "mode": "0o644",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "review/package-review.py",
+      "bytes": 7488,
+      "mode": "0o644",
+      "sha256": "324b0b9fb4c5800ecdf933731b5e1f501aeb2e5e71dac39d58f6205d37ad3851"
+    },
+    {
+      "path": "review/peer-evidence-fixed-verification.json",
+      "bytes": 1265,
+      "mode": "0o644",
+      "sha256": "e765fb18bad22405496c11918f46c11ee0a123298b9628c9970d4212d5bd9911"
+    },
+    {
+      "path": "review/peer-evidence-qa-preparation.json",
+      "bytes": 2561,
+      "mode": "0o644",
+      "sha256": "a6d0bb96c40e9f1ee077308afc93139d23a5075d4511629f1d754b8207575a3d"
+    },
+    {
+      "path": "review/report.md",
+      "bytes": 5041,
+      "mode": "0o644",
+      "sha256": "2428dc2937dcc1049796b236d411c0d972e3a512698c27b8c1223d33f6a08a5e"
+    },
+    {
+      "path": "review/run-review.py",
+      "bytes": 4906,
+      "mode": "0o644",
+      "sha256": "e59ed7f97ebadeb7fa1c30ffdb9c919d4bf0ffbc2d1cd87c22ba3efeb799c339"
+    },
+    {
+      "path": "review/rustc-version.txt",
+      "bytes": 192,
+      "mode": "0o644",
+      "sha256": "e2211d4c0760a2a3b03eab88e42f8848952b7aa2ed649277a8fdbf3ce1838fd4"
+    },
+    {
+      "path": "review/source-manifest.json",
+      "bytes": 171329,
+      "mode": "0o644",
+      "sha256": "2da3da4c1f1e7aae48feca27e7749b3d916f2c56d3ebe79e772eee32321c031e"
+    },
+    {
+      "path": "review/verification.json",
+      "bytes": 471,
+      "mode": "0o644",
+      "sha256": "e7273c8341eb1565a13d477390705b0664c97e1bd826c981547b0fcff3bd7944"
+    }
+  ]
+}
