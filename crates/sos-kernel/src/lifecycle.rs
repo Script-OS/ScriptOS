@@ -19750,7 +19750,9 @@ impl<
         for (index, entry) in handles[..handle_count].iter().enumerate() {
             let plan = entry.as_ref().ok_or(KernelStatus::StalePermit)?;
             match plan.object().kind {
-                HandleType::Process if plan.object() == process => {}
+                // Process handles are lifecycle-owned observations. Closing one only
+                // removes this exact table slot; it neither releases nor finalizes its target.
+                HandleType::Process => {}
                 HandleType::StartPermit => {
                     self.preflight_terminal_start_permit_observation(plan.object())?
                 }
@@ -39783,10 +39785,254 @@ mod tests {
         assert_eq!(auth.start_fact(process).unwrap().start_commit_sequence, 1);
     }
 
+    #[derive(Clone, Copy)]
+    enum D90ForeignProcessObserver {
+        ChildStartFailed,
+        ChildLive,
+    }
+
+    #[derive(Clone, Copy)]
+    enum CompletedObserverClosePhase {
+        Completed,
+        Reused,
+    }
+
+    // Shared host fixture for the original published fault/Wait/D130/D90 path.
+    // It uses the Process's unique publication table and real completion facts.
+    fn finish_published_observation_holder(
+        auth: &mut D130Auth,
+        fault: &mut D130Fault,
+        resident: &mut D130Resident,
+        lease: UnpublishedViewLease<MAX_LAYOUT_MAPPINGS>,
+        fact: StartFact,
+        external: &mut FakeObjects,
+        authority: ObjectRef,
+        reject_unsupported: bool,
+    ) -> CompletionRecord {
+        let usage_after_prepare = auth.authority_usage(authority).unwrap();
+        let publish = fault
+            .preflight_publish_initial_views(
+                &lease,
+                ThreadKey::new(fact.thread.slot, fact.thread.generation).unwrap(),
+                fact.process,
+                fact.lifecycle_epoch,
+                d130_fault_origin(fact),
+            )
+            .unwrap();
+        fault.commit_publish_initial_views(lease, publish);
+        let mut waits: WaitCore<2, 4, 4> = WaitCore::new();
+        waits
+            .bind_thread(ThreadKey::new(fact.thread.slot, fact.thread.generation).unwrap())
+            .unwrap();
+        let freeze = auth
+            .prepare_d90_exit_freeze(
+                fault,
+                fact.process,
+                exit_id(),
+                TerminationCause::ExitDeclared,
+                TerminationActor::ProcessSelf,
+                0,
+                &waits,
+            )
+            .unwrap();
+        auth.revalidate_d90_exit_freeze(fault, &freeze, &waits)
+            .unwrap();
+        auth.commit_d90_exit_freeze(fault, freeze, external, &mut waits);
+        auth.begin_reclaim(fact.process, exit_id()).unwrap();
+        let reclaim = auth
+            .prepare_d130_address_space_reclaim(fact.process, exit_id(), fault, resident)
+            .unwrap();
+        auth.commit_d130_address_space_reclaim(reclaim, fault, resident)
+            .unwrap();
+        let mut scrubbed = 0;
+        while let Some(request) = auth
+            .next_resident_scrub_request(fact.process, exit_id(), resident)
+            .unwrap()
+        {
+            let receipt =
+                ScrubbedResidentReceipt::from_hivebase(request.page(), request.backing_operation())
+                    .unwrap();
+            auth.commit_resident_scrub(fact.process, exit_id(), resident, receipt)
+                .unwrap();
+            scrubbed += 1;
+        }
+        assert_eq!(scrubbed, 6);
+        let mut handoff = BootMemoryHandoffAuthority::new();
+        let mut control = MemoryControlAuthority::new();
+        let mut facets = BootMachineFacetAuthority::new();
+        let mut endpoints: EndpointArena<1, 1> = EndpointArena::new();
+        let mut invocations: InvocationArena<1> =
+            InvocationArena::with_audit_capacity_for_test(64, &mut waits);
+        let mut replies: ReplyArena<1> = ReplyArena::new();
+        let external_counts_before_final = (external.retains, external.releases);
+        let mut router = BootObjectRouter::new_with_memory_control(
+            external,
+            &mut handoff,
+            &mut control,
+            &mut facets,
+            None,
+        );
+        let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+        if reject_unsupported {
+            // Fault injection adds one unsupported kind beside a real producer's
+            // Process observation. Rejection must apply to the whole D90 plan.
+            let unsupported = object(HandleType::File, 7, 1);
+            auth.publication
+                .handles_mut(fact.process.slot as usize)
+                .issue(unsupported, grant(READ, 0))
+                .unwrap();
+            let snapshot = auth
+                .publication
+                .handles(fact.process.slot as usize)
+                .snapshot_id();
+            assert!(matches!(
+                auth.prepare_published_d90_final_release(
+                    fact.process,
+                    exit_id(),
+                    fault,
+                    &mut ipc,
+                    &mut router,
+                    resident,
+                ),
+                Err(KernelStatus::UnsupportedOperation)
+            ));
+            assert_eq!(
+                auth.publication
+                    .handles(fact.process.slot as usize)
+                    .snapshot_id(),
+                snapshot
+            );
+            assert_eq!(
+                auth.process_lifecycle(fact.process),
+                Ok(ProcessLifecycle::Reclaiming)
+            );
+            assert!(auth.completion_of(fact.process).is_none());
+            assert_eq!(
+                auth.authority_usage(authority).unwrap(),
+                usage_after_prepare
+            );
+            let table = auth.publication.handles_mut(fact.process.slot as usize);
+            let mut plans = [None; 4];
+            table.prepare_final_close_plan(&mut plans).unwrap();
+            let injection = plans
+                .iter()
+                .flatten()
+                .find(|plan| plan.object() == unsupported)
+                .unwrap();
+            assert_eq!(table.commit_final_close(*injection), unsupported);
+        }
+        let mut expected_plans = [None; 4];
+        let (_, expected_count) = auth
+            .publication
+            .handles(fact.process.slot as usize)
+            .prepare_final_close_plan(&mut expected_plans)
+            .unwrap();
+        let expected_external_releases = expected_plans[..expected_count]
+            .iter()
+            .flatten()
+            .filter(|plan| plan.object().kind == HandleType::StartPermit)
+            .count();
+        let pre_close_snapshot = auth
+            .publication
+            .handles(fact.process.slot as usize)
+            .snapshot_id();
+        let mut final_release = auth
+            .prepare_published_d90_final_release(
+                fact.process,
+                exit_id(),
+                fault,
+                &mut ipc,
+                &mut router,
+                resident,
+            )
+            .unwrap();
+        // A prepared D90 release must still reject a different exact table snapshot
+        // before touching the table, fault domain, target, quota or external references.
+        let actual_snapshot = final_release.handle_snapshot;
+        final_release.handle_snapshot = HandleTable::<1>::new().snapshot_id();
+        assert_ne!(final_release.handle_snapshot, actual_snapshot);
+        assert_eq!(
+            auth.validate_prepared_published_d90_final_release(
+                &final_release,
+                fault,
+                &mut ipc,
+                &mut router,
+                resident,
+            ),
+            Err(KernelStatus::StalePermit)
+        );
+        assert_eq!(
+            auth.publication
+                .handles(fact.process.slot as usize)
+                .snapshot_id(),
+            pre_close_snapshot
+        );
+        assert_eq!(
+            auth.process_lifecycle(fact.process),
+            Ok(ProcessLifecycle::Reclaiming)
+        );
+        assert!(auth.completion_of(fact.process).is_none());
+        assert_eq!(
+            auth.authority_usage(authority).unwrap(),
+            usage_after_prepare
+        );
+        final_release.handle_snapshot = actual_snapshot;
+        auth.validate_prepared_published_d90_final_release(
+            &final_release,
+            fault,
+            &mut ipc,
+            &mut router,
+            resident,
+        )
+        .unwrap();
+        let completion = auth.commit_published_d90_final_release(
+            fault,
+            final_release,
+            &mut ipc,
+            &mut router,
+            resident,
+        );
+        drop(ipc);
+        drop(router);
+        assert_eq!(
+            completion.handle_table_closure.pre_close_snapshot(),
+            pre_close_snapshot
+        );
+        assert_eq!(
+            completion.handle_table_closure.post_close_snapshot(),
+            auth.publication
+                .handles(fact.process.slot as usize)
+                .snapshot_id()
+        );
+        assert_eq!(
+            completion.handle_table_closure.closed_handle_count(),
+            expected_count as u32
+        );
+        assert!(auth
+            .publication
+            .handles(fact.process.slot as usize)
+            .is_quiescent());
+        assert_eq!(
+            (external.retains, external.releases),
+            (
+                external_counts_before_final.0,
+                external_counts_before_final.1 + expected_external_releases
+            )
+        );
+        assert_eq!(
+            completion.address_space_closure.kind(),
+            AddressSpaceClosureKind::PublishedD90
+        );
+        assert_eq!(auth.completion_record(fact.process), Ok(completion));
+        completion
+    }
+
     fn retained_permit_typed_completion_case(
         close_before: bool,
         ack_before_close: bool,
         process_self: bool,
+        foreign_observer: Option<D90ForeignProcessObserver>,
+        completed_observer: Option<CompletedObserverClosePhase>,
     ) {
         let mut auth = D130Auth::new(NoopPublication::new());
         let mut fault = D130Fault::armed_for_test();
@@ -39832,8 +40078,99 @@ mod tests {
         let mut external = FakeObjects::new();
         let fact = commit(&mut auth, &mut source, permit, &mut external).unwrap();
         assert_eq!(fact.process, process);
-        let external_counts_after_start = (external.retains, external.releases);
-        let usage_after_prepare = auth.authority_usage(authority).unwrap();
+        let mut foreign_process = None;
+        let mut foreign_raw = None;
+        if let Some(observer_state) = foreign_observer {
+            let owner_slot = fact.process.slot as usize;
+            let mut owner_table =
+                core::mem::replace(auth.publication.handles_mut(owner_slot), HandleTable::new());
+            let child_launch = LaunchOperationId::new(51).unwrap();
+            let child_space = auth
+                .mint_sealed_address_space(testutil::fixture_layout(child_launch, assembly()))
+                .unwrap();
+            let child = testutil::prepare_launch(
+                &mut auth,
+                &mut owner_table,
+                authority,
+                child_space,
+                &testutil::fixture_words(child_launch, assembly(), package()),
+            )
+            .unwrap();
+            let child_cap = *owner_table
+                .resolve(child.process, HandleType::Process, Rights::NONE)
+                .unwrap();
+            assert_eq!(
+                child_cap.grant.bounds,
+                GrantBounds::new(Rights::NONE, Deadline::new(0, 0), 0, 0)
+            );
+            assert_ne!(child_cap.object, fact.process);
+            foreign_process = Some(child_cap.object);
+            foreign_raw = Some(child.process);
+            match observer_state {
+                D90ForeignProcessObserver::ChildStartFailed => {
+                    let close_child = CapInvokeRequest {
+                        target: child.permit,
+                        control: CapInvokeControl::new(
+                            META_OPERATION_CLOSE,
+                            InvokeMode::Blocking,
+                            0,
+                            0,
+                        )
+                        .unwrap(),
+                        deadline: AbsoluteDeadline::new(0, 0),
+                        inline_words: [0, 0],
+                        descriptor: RawHandle::INVALID,
+                    };
+                    assert_eq!(
+                        route_close_start_permit(
+                            &mut auth,
+                            &mut owner_table,
+                            &mut external,
+                            close_child,
+                        ),
+                        Ok([0, 0, 0])
+                    );
+                    assert_eq!(
+                        auth.process_lifecycle(child_cap.object),
+                        Ok(ProcessLifecycle::StartFailed)
+                    );
+                }
+                D90ForeignProcessObserver::ChildLive => {
+                    let child_permit =
+                        testutil::resolve_ref(&owner_table, child.permit, HandleType::StartPermit)
+                            .unwrap();
+                    commit(&mut auth, &mut owner_table, child_permit, &mut external).unwrap();
+                    assert_eq!(
+                        route_close_start_permit(
+                            &mut auth,
+                            &mut owner_table,
+                            &mut external,
+                            CapInvokeRequest {
+                                target: child.permit,
+                                control: CapInvokeControl::new(
+                                    META_OPERATION_CLOSE,
+                                    InvokeMode::Blocking,
+                                    0,
+                                    0
+                                )
+                                .unwrap(),
+                                deadline: AbsoluteDeadline::new(0, 0),
+                                inline_words: [0, 0],
+                                descriptor: RawHandle::INVALID,
+                            },
+                        ),
+                        Ok([0, 0, 0])
+                    );
+                    assert_eq!(
+                        auth.process_lifecycle(child_cap.object),
+                        Ok(ProcessLifecycle::Live)
+                    );
+                }
+            }
+            let replaced =
+                core::mem::replace(auth.publication.handles_mut(owner_slot), owner_table);
+            assert!(replaced.is_quiescent());
+        }
         if ack_before_close {
             let child_permit = object(HandleType::StartPermit, 1, 1);
             auth.permits[1] = PermitSlot::Aborted {
@@ -39863,98 +40200,85 @@ mod tests {
                 Ok([0, 0, 0])
             );
         }
-        let publish = fault
-            .preflight_publish_initial_views(
-                &lease,
-                ThreadKey::new(fact.thread.slot, fact.thread.generation).unwrap(),
-                fact.process,
-                fact.lifecycle_epoch,
-                d130_fault_origin(fact),
-            )
-            .unwrap();
-        fault.commit_publish_initial_views(lease, publish);
-        let mut waits: WaitCore<2, 4, 4> = WaitCore::new();
-        waits
-            .bind_thread(ThreadKey::new(fact.thread.slot, fact.thread.generation).unwrap())
-            .unwrap();
-        let freeze = auth
-            .prepare_d90_exit_freeze(
-                &fault,
-                fact.process,
-                exit_id(),
-                TerminationCause::ExitDeclared,
-                TerminationActor::ProcessSelf,
-                0,
-                &waits,
-            )
-            .unwrap();
-        auth.revalidate_d90_exit_freeze(&fault, &freeze, &waits)
-            .unwrap();
-        auth.commit_d90_exit_freeze(&mut fault, freeze, &mut external, &mut waits);
-        auth.begin_reclaim(fact.process, exit_id()).unwrap();
-        let reclaim = auth
-            .prepare_d130_address_space_reclaim(fact.process, exit_id(), &mut fault, &mut resident)
-            .unwrap();
-        auth.commit_d130_address_space_reclaim(reclaim, &mut fault, &mut resident)
-            .unwrap();
-        let mut scrubbed = 0;
-        while let Some(request) = auth
-            .next_resident_scrub_request(fact.process, exit_id(), &resident)
-            .unwrap()
-        {
-            let receipt =
-                ScrubbedResidentReceipt::from_hivebase(request.page(), request.backing_operation())
-                    .unwrap();
-            auth.commit_resident_scrub(fact.process, exit_id(), &mut resident, receipt)
+        let usage_after_prepare = auth.authority_usage(authority).unwrap();
+        if process_self {
+            let table = auth.publication.handles_mut(fact.process.slot as usize);
+            let (raw, _) = table
+                .unique_occupied_handle_for_object(fact.process)
+                .unwrap()
                 .unwrap();
-            scrubbed += 1;
+            let mut plans = [None; 4];
+            let (_, count) = table.prepare_final_close_plan(&mut plans).unwrap();
+            // Restrict preserves the raw handle and slot generation. Supplying the
+            // current snapshot isolates the exact capability comparison in the plan.
+            table
+                .restrict(
+                    raw,
+                    GrantBounds::new(
+                        Rights::from_bits(
+                            shared::kernel_abi::PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER,
+                        ),
+                        Deadline::new(70, 3),
+                        2,
+                        0,
+                    ),
+                )
+                .unwrap();
+            let narrowed_snapshot = table.snapshot_id();
+            assert_eq!(
+                table.validate_final_close_plan(narrowed_snapshot, &plans, count),
+                Err(KernelStatus::StalePermit)
+            );
+            assert_eq!(table.snapshot_id(), narrowed_snapshot);
+            assert_eq!(
+                auth.process_lifecycle(fact.process),
+                Ok(ProcessLifecycle::Live)
+            );
+            assert_eq!(
+                auth.authority_usage(authority).unwrap(),
+                usage_after_prepare
+            );
         }
-        assert_eq!(scrubbed, 6);
-        let mut handoff = BootMemoryHandoffAuthority::new();
-        let mut control = MemoryControlAuthority::new();
-        let mut facets = BootMachineFacetAuthority::new();
-        let mut endpoints: EndpointArena<1, 1> = EndpointArena::new();
-        let mut invocations: InvocationArena<1> =
-            InvocationArena::with_audit_capacity_for_test(64, &mut waits);
-        let mut replies: ReplyArena<1> = ReplyArena::new();
-        let mut router = BootObjectRouter::new_with_memory_control(
-            &mut external,
-            &mut handoff,
-            &mut control,
-            &mut facets,
-            None,
-        );
-        let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
-        let final_release = auth
-            .prepare_published_d90_final_release(
-                fact.process,
-                exit_id(),
-                &fault,
-                &mut ipc,
-                &mut router,
-                &resident,
-            )
-            .unwrap();
-        let completion = auth.commit_published_d90_final_release(
+        let completion = finish_published_observation_holder(
+            &mut auth,
             &mut fault,
-            final_release,
-            &mut ipc,
-            &mut router,
             &mut resident,
+            lease,
+            fact,
+            &mut external,
+            authority,
+            foreign_observer.is_some(),
         );
-        drop(ipc);
-        drop(router);
         assert_eq!(
             completion.address_space_closure.kind(),
             AddressSpaceClosureKind::PublishedD90
         );
         assert_eq!(auth.completion_record(fact.process), Ok(completion));
-        if process_self {
-            assert_eq!(completion.handle_table_closure.closed_handle_count(), 1);
+        let expected_closed = u32::from(process_self)
+            + u32::from(foreign_raw.is_some())
+            + u32::from(ack_before_close);
+        assert_eq!(
+            completion.handle_table_closure.closed_handle_count(),
+            expected_closed
+        );
+        assert!(auth
+            .publication
+            .handles(fact.process.slot as usize)
+            .is_quiescent());
+        if let Some(raw) = foreign_raw {
             assert_eq!(
-                (external.retains, external.releases),
-                external_counts_after_start
+                auth.publication
+                    .handles(fact.process.slot as usize)
+                    .resolve(raw, HandleType::Process, Rights::NONE),
+                Err(KernelStatus::StaleHandle)
             );
+        }
+        if let Some(target) = foreign_process {
+            let expected = match foreign_observer.unwrap() {
+                D90ForeignProcessObserver::ChildStartFailed => ProcessLifecycle::StartFailed,
+                D90ForeignProcessObserver::ChildLive => ProcessLifecycle::Live,
+            };
+            assert_eq!(auth.process_lifecycle(target), Ok(expected));
         }
         if ack_before_close {
             assert!(matches!(
@@ -40035,7 +40359,12 @@ mod tests {
                 .resolve(next_raw, HandleType::StartPermit, Rights::NONE)
                 .is_ok());
         }
-        if !ack_before_close {
+        if !ack_before_close
+            && !matches!(
+                completed_observer,
+                Some(CompletedObserverClosePhase::Completed)
+            )
+        {
             auth.acknowledge_completion(fact.process, exit_id())
                 .unwrap();
         }
@@ -40043,18 +40372,198 @@ mod tests {
             route_close_start_permit(&mut auth, &mut source, &mut external, request),
             Err(KernelStatus::StaleHandle)
         );
+        if let Some(phase) = completed_observer {
+            // Keep the actual StartPrepare observer in its creator's table after its
+            // target completed D130/D90. The reused case ACKs and performs another
+            // real StartPrepare; both cases then close the old observation through
+            // a different actual holder's complete published D90 chain.
+            let mut next_source: HandleTable<4> = HandleTable::new();
+            let next_process = match phase {
+                CompletedObserverClosePhase::Completed => None,
+                CompletedObserverClosePhase::Reused => {
+                    let next_launch = LaunchOperationId::new(51).unwrap();
+                    let next_space = auth
+                        .mint_sealed_address_space(testutil::fixture_layout(
+                            next_launch,
+                            assembly(),
+                        ))
+                        .unwrap();
+                    let next = testutil::prepare_launch(
+                        &mut auth,
+                        &mut next_source,
+                        authority,
+                        next_space,
+                        &testutil::fixture_words(next_launch, assembly(), package()),
+                    )
+                    .unwrap();
+                    let target =
+                        testutil::resolve_ref(&next_source, next.process, HandleType::Process)
+                            .unwrap();
+                    assert_eq!(target.slot, fact.process.slot);
+                    assert_ne!(target.generation, fact.process.generation);
+                    assert_eq!(
+                        auth.process_lifecycle(target),
+                        Ok(ProcessLifecycle::Prepared)
+                    );
+                    Some(target)
+                }
+            };
+            let next_snapshot = next_source.snapshot_id();
+            let observer_raw = prepared.process;
+            let observer_capability = *source
+                .resolve(observer_raw, HandleType::Process, Rights::NONE)
+                .unwrap();
+            let (holder_layout, holder_space, holder_lease, _) = build_d130_unpublished_space(
+                &mut auth,
+                &mut fault,
+                &mut resident,
+                LaunchOperationId::new(53).unwrap(),
+                None,
+            );
+            let mut holder_source: HandleTable<4> = HandleTable::new();
+            let holder = testutil::prepare_launch(
+                &mut auth,
+                &mut holder_source,
+                authority,
+                holder_space,
+                &testutil::fixture_words(
+                    holder_layout.seal.launch_operation,
+                    assembly(),
+                    package(),
+                ),
+            )
+            .unwrap();
+            let holder_permit =
+                testutil::resolve_ref(&holder_source, holder.permit, HandleType::StartPermit)
+                    .unwrap();
+            let holder_fact =
+                commit(&mut auth, &mut holder_source, holder_permit, &mut external).unwrap();
+            assert_ne!(holder_fact.process.slot, fact.process.slot);
+            // NoopPublication owns the fixture table assignment. Move the exact
+            // creator table into the actual published holder; no copied/shadow
+            // table or fabricated Process identity enters the D90 plan.
+            let observer_table = core::mem::replace(&mut source, HandleTable::new());
+            let empty = core::mem::replace(
+                auth.publication
+                    .handles_mut(holder_fact.process.slot as usize),
+                observer_table,
+            );
+            assert!(empty.is_quiescent());
+            let holder_quota = auth.authority_usage(authority).unwrap();
+            let holder_references = (external.retains, external.releases);
+            let holder_completion = finish_published_observation_holder(
+                &mut auth,
+                &mut fault,
+                &mut resident,
+                holder_lease,
+                holder_fact,
+                &mut external,
+                authority,
+                true,
+            );
+            assert_eq!(
+                holder_completion.handle_table_closure.closed_handle_count(),
+                1
+            );
+            assert_eq!(
+                auth.completion_record(holder_fact.process),
+                Ok(holder_completion)
+            );
+            assert_eq!(auth.completion_record(fact.process), Ok(completion));
+            assert_eq!(
+                auth.publication
+                    .handles(holder_fact.process.slot as usize)
+                    .resolve(observer_raw, HandleType::Process, Rights::NONE),
+                Err(KernelStatus::StaleHandle)
+            );
+            assert_eq!((external.retains, external.releases), holder_references);
+            assert_eq!(
+                auth.authority_usage(authority).unwrap().0,
+                holder_quota.0 + 1
+            );
+            assert_eq!(next_source.snapshot_id(), next_snapshot);
+            // Independent local-generation fault injection uses the same actual
+            // target/grant after the full holder completed; it cannot manufacture
+            // a successful D90 receipt or mutate either completion/target.
+            let raw = source
+                .issue(observer_capability.object, observer_capability.grant)
+                .unwrap();
+            let mut plans = [None; 4];
+            let (snapshot, count) = source.prepare_final_close_plan(&mut plans).unwrap();
+            source
+                .validate_final_close_plan(snapshot, &plans, count)
+                .unwrap();
+            assert_eq!(source.commit_final_close(plans[0].unwrap()), fact.process);
+            let replacement = source
+                .issue(observer_capability.object, observer_capability.grant)
+                .unwrap();
+            assert_eq!(
+                replacement.decode().unwrap().slot,
+                raw.decode().unwrap().slot
+            );
+            assert_eq!(
+                replacement.decode().unwrap().generation,
+                raw.decode().unwrap().generation + 1
+            );
+            let current_snapshot = source.snapshot_id();
+            assert_eq!(
+                source.validate_final_close_plan(current_snapshot, &plans, count),
+                Err(KernelStatus::StalePermit)
+            );
+            assert_eq!(source.snapshot_id(), current_snapshot);
+            assert_eq!(
+                auth.completion_record(holder_fact.process),
+                Ok(holder_completion)
+            );
+            assert_eq!(auth.completion_record(fact.process), Ok(completion));
+            assert_eq!((external.retains, external.releases), holder_references);
+            if let Some(target) = next_process {
+                assert_eq!(
+                    auth.process_lifecycle(target),
+                    Ok(ProcessLifecycle::Prepared)
+                );
+            }
+        }
     }
 
     #[test]
     fn process_self_live_d90_closes_the_published_self_observation_without_external_refs() {
-        retained_permit_typed_completion_case(false, false, true);
+        retained_permit_typed_completion_case(false, false, true, None, None);
     }
 
     #[test]
     fn terminal_observation_closes_on_both_sides_of_typed_completion_and_ack() {
-        retained_permit_typed_completion_case(false, false, false);
-        retained_permit_typed_completion_case(false, true, false);
-        retained_permit_typed_completion_case(true, false, false);
+        retained_permit_typed_completion_case(false, false, false, None, None);
+        retained_permit_typed_completion_case(false, true, false, None, None);
+        retained_permit_typed_completion_case(true, false, false, None, None);
+    }
+
+    #[test]
+    fn published_d90_closes_real_foreign_observation_for_failed_live_and_mixed_targets() {
+        for state in [
+            D90ForeignProcessObserver::ChildStartFailed,
+            D90ForeignProcessObserver::ChildLive,
+        ] {
+            for process_self in [false, true] {
+                retained_permit_typed_completion_case(
+                    false,
+                    false,
+                    process_self,
+                    Some(state),
+                    None,
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn published_d90_closes_real_observation_after_target_completion_and_reuse() {
+        for phase in [
+            CompletedObserverClosePhase::Completed,
+            CompletedObserverClosePhase::Reused,
+        ] {
+            retained_permit_typed_completion_case(false, false, false, None, Some(phase));
+        }
     }
 
     #[test]

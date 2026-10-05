@@ -39,3 +39,9 @@ RC=0; 1 passed; 0 failed; 0 ignored; 1037 filtered out
 观察的绿色结果证明修复前的不期望行为，不是修复验收。NoopPublication/FakeObjects、fixture authority/layout 和 host-issued `ScrubbedResidentReceipt` 只验证真实 lifecycle/fault/residency/table 机制组合；没有实际 VU、PM runtime、QEMU、Native ProcessSelf、HiveBase scrub 或完整用户启动证据。独立 Luna 只读源码 QA 通过六项检查，没有另跑 Cargo。
 
 收据、固定源码、overlay、完整 stdout/stderr、工具版本、QA 与专属清理记录见[证据包](evidence/d90-process-observation-20261006.tar.gz)和[manifest](evidence/d90-process-observation-20261006-manifest.json)。只清理本次 Root 专属 `/tmp/scriptos-root-d90-process-observer-audit-20261006-d99e55c13daf`；不清理共享 target、其他 agent 缓存或签名钥匙，不调整原预算与债务基线。
+
+## 实施回填：原 Process observation 门修复（2026-10-06）
+
+以上固定 d99 的 P2 观察及证据保持为修复前结论，不把其绿色测试计为修复通过。实施侧沿[原独立 change](../../process-observation-final-close-integrity/tasks.md)移除 Process 与 holder 相等的 preflight 条件；其余产品函数和 Process 不走 external release 的 commit 保持。实际 child StartPrepare/permit Close、Live Commit、self/foreign 混合和空表沿完整 D130/published D90 正常完成。target Completed/复用后，两例另建实际 resident-backed holder，经完整 prepare/validate/commit 生成 count=1 的 closure/completion，并核对 snapshot、quiescent、回放、旧 completion/new generation Prepared 和引用不变。整张实际 creator table 移入唯一 holder table 是 NoopPublication host fixture 的所有权赋值，不是 production Move 或普通 PM/guest 接线。
+
+unsupported mixed File、prepared snapshot、收窄实际 self grant 的 capability drift 和局部 generation 失配负例保留零修改拒绝；StartPermit terminal/child abort、BootRoot composite 和完整 kernel 回归保留。默认/C4 最终 1048/1146 passed；原正式脚本的中止 RC130、首次 profile 比较 RC1 和单独 profile producer 同步均保全，同源最后原门越过profile/cross/ELF/调用图/栈/格式后由既有三项债务PID808/800、固定大页237/236、裸地址624/610拒绝；14组3690通过执行/10 ignored。15实际ELF和专属清理结果见[实施收据](../../process-observation-final-close-integrity/evidence/20261006-process-observation.md)。本段是实施回填，固定提交的独立 Root 验收另记录。NoopPublication/FakeObjects、scope/layout、host scrub receipt、C5/C7/普通 consumer 与 guest 的边界不改变。

@@ -4380,6 +4380,13 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
 ### LIFE-1 StartCommit、D90 与 Process/Thread completion
 
 - **Status**：`ACTIVE`
+- **Progress（2026-10-06，Process observation 最终关闭）**：
+  [原 D90 修复收据](../process-observation-final-close-integrity/evidence/20261006-process-observation.md)
+  在原 exact published final-handle gate 接受全部合法 Process observations，commit 仅移除 holder 本地槽并计入 actual closure fact，target 生命周期/外部引用不变。
+  实际 StartPrepare child StartFailed/Live、self/foreign 混合与空表覆盖完整 fault/Wait/D130 六页 scrub/published D90；target Completed/ACK 后同槽复用另由真实 holder 完整关闭，取得 count=1、snapshot/quiescent/completion/replay。
+  完成/复用的整张 creator table 赋值由 NoopPublication fixture 提供，未声称 production Move；unknown kind、capability/generation 和 prepared snapshot 失配继续零修改拒绝。
+  默认/C4 最终 kernel lib 1048/1146 passed。原正式运行发现独立 checked-profile 漂移后，沿原 [制品同步](../formal-profile-artifact-reconciliation/evidence/20261006-abi12-artifact-refresh.md)单独提交实际 producer 的 12 个派生字段；同源正式复跑14组共3690次通过执行/10 ignored，profile/cross/ELF/调用图/栈/格式通过，原门仍因PID808/800、固定大页237/236、裸地址624/610返回RC1。
+  ABI12、原 owner/StartPermit/BootRoot composite、预算和债务基线保持；普通 assembler/PM、C5/C7、登录/shell/app-deps 与 guest 开放。
 - **Progress（2026-10-06，原启动 OwnCall 输入完整性）**：
   [独立修复与收据](../start-descriptor-own-call-integrity/evidence/20261006-start-own-call.md)
   在原 StartPrepare/StartStageHandles 的 descriptor parser 后、首个 mutation 前拒绝
