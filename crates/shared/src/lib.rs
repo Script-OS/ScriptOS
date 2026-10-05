@@ -61,6 +61,7 @@ pub mod memory_control_anonymous;
 pub mod memory_security;
 pub mod memory_service;
 pub mod resource_policy;
+pub mod service_blueprint;
 pub mod workspace_memory_gateway;
 pub use memory_security::MemorySecurityClass;
 pub mod native_notes;

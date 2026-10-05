@@ -1,6 +1,6 @@
 # C5 服务启动蓝图 — 当前文档窗口任务
 
-> 本tasks只记录本轮已完成的架构转写与交接计划。BP1–BP5的未来实现步骤见[implementation-plan.md](implementation-plan.md)，不在本轮勾选，也不代表生产apply授权。
+> 设计交接已完成；实施状态逐项记录于第 2 节，切片边界见[implementation-plan.md](implementation-plan.md)。BP1 的 host codec 证据不代表 BP2–BP5 或生产 guest 验收。
 
 ## 1. D139 document handoff
 
@@ -12,4 +12,10 @@
 
 ## 2. Implementation window
 
-BP1–BP5尚未进入执行窗口。具体wire、资源预算、guest运行与同盘恢复均需各自切片真实交付；不得将本轮文档完成当作任何runtime门通过。
+- [x] 2.1 BP1：固定[格式无关loader入口合同](../../../docs/interfaces/service-protocols/workspace-loader-v1.0.md)与[默认DAG v1线级格式](../../../docs/interfaces/storage-formats/service-blueprint-dag-v1.0.md)，交付无权威共享codec、canonical正反语料和逐节点父ceiling/授权检查入口；子ceiling可重叠，真实需求/预留由原owner核对。host证据见[BP1收据](evidence/20261005-bp1-loader-dag-codec.md)。不代表真实loader、普通launch或guest Ready。
+- [ ] 2.2 BP2：本地assembler持久配置/next-start/last-usable与同盘选择、受限RO view及管理授权。
+- [ ] 2.3 BP3：真实普通loader进程、图推进、Ready/失败/退出观察、停止与死亡子树清理。
+- [ ] 2.4 BP4：SYSTEM和normal实际默认服务图及Terminal交互门consumer。
+- [ ] 2.5 BP5：显式next-boot恢复与停机host provisioning。
+
+BP1只固定无权威入口和默认配置格式；实际数值资源预算、grants、服务工件与guest运行仍由后续切片从真实生产链取得。不得把本轮host codec当作BP2–BP5或M1完成。

@@ -1,6 +1,6 @@
 # C5 服务启动蓝图 — 实施交接计划
 
-> 此计划把 [D139](../../../docs/decisions/D139-m1-runtime-composition.md) 与 [运行组成正文](../../../docs/architecture/lifecycle/m1-runtime-composition.md) 展开为五个可交接切片。它不打开生产 apply；所有协议、代码、资源预算和guest验收均未因本计划而完成。
+> 此计划把 [D139](../../../docs/decisions/D139-m1-runtime-composition.md) 与 [运行组成正文](../../../docs/architecture/lifecycle/m1-runtime-composition.md) 展开为五个可交接切片。BP1格式无关入口和默认DAG codec已有host证据；BP2–BP5的生产apply、真实资源预算和guest验收仍未完成。
 
 ## Scope and ordering
 
@@ -28,7 +28,9 @@ BP1、BP2的codec和host级纯逻辑可以先行。BP3必须等F2的真实ordina
 
 **Commit/failure.** 本切片是纯codec/interface交付，不产生运行服务或持久选择。非法/超限/非canonical输入返回确定错误，不启动任何图节点；不得把StartCommit或Process Live当作loader交接完成。
 
-**Acceptance.** Host codec对canonical corpus稳定往返；不同格式测试loader只需满足公共入口合同；默认DAG的校验在产生副作用前拒绝所有无效图。通过后交BP2作配置对象载荷、交BP3作默认loader输入，并交B1校对seed发起上下文。
+**Acceptance.** Host codec对canonical corpus稳定往返；格式无关入口合同不依赖默认DAG字段；默认DAG的静态校验在产生副作用前拒绝无效图。真实不同格式loader的入口验收随BP3运行consumer完成。通过后交BP2作配置对象载荷、交BP3作默认loader输入，并交B1校对seed发起上下文。
+
+BP1已按[实施收据](evidence/20261005-bp1-loader-dag-codec.md)交付独立入口语义、默认DAG v1 canonical bytes与共享无权威parser/encoder。`check_admission`仅消费调用方独立批准的本地workspace/预算和只读节点检查，不能从图声明获得权限；真实Package/Action、grants、启动上下文、服务实例与停止结果仍由BP2/BP3/F1原consumer接通。另一格式的loader不依赖默认DAG模块，尚无实际替代loader guest验收。
 
 ## BP2 — assembler-owned configuration and selection
 
