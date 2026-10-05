@@ -9,7 +9,12 @@ use shared::{
         boot_bundle_digest, boot_object_digest, BootBundleError, BootBundleView, BootObjectKind,
         MAX_BOOT_BUNDLE_BYTES,
     },
-    boot_policy::{M1BootTopologyPolicyProfile, M1WorkspaceBootPolicyProfile},
+    boot_policy::{
+        M1BootTopologyPolicyProfile, M1WorkspaceBootPolicyProfile, MachineHandlePublicationProfile,
+    },
+    boot_root::{
+        BootExecutionContextPlan, BootHandleSourceKind, InitialHandlePlanView, RootImagePlanView,
+    },
     boot_slot::TrustedBootRoster,
     m1_boot_control::M1SourceIdentity,
     m1_boot_slot::{
@@ -352,6 +357,60 @@ fn validate_approved_local_bundle(
         ] {
             validate_approved_object(bundle, index * 4 + offset, kind, digest, None)?;
         }
+        let plan = RootImagePlanView::parse(bundle.object_bytes(index * 4)?)
+            .map_err(|_| M1BootSourceEncodeError::ApprovalMismatch)?;
+        let context = BootExecutionContextPlan::parse(bundle.object_bytes(index * 4 + 1)?)
+            .map_err(|_| M1BootSourceEncodeError::ApprovalMismatch)?;
+        let handles = InitialHandlePlanView::parse(bundle.object_bytes(index * 4 + 2)?)
+            .map_err(|_| M1BootSourceEncodeError::ApprovalMismatch)?;
+        let image = bundle.object_bytes(index * 4 + 3)?;
+        let startup = plan
+            .validate_image_bytes((index * 4 + 3) as u32, image)
+            .map_err(|_| M1BootSourceEncodeError::ApprovalMismatch)?;
+        let header = plan.header();
+        if header.execution_class != approved_root.execution_class
+            || header.kernel_abi_revision != approved_root.kernel_abi_revision
+            || header.trap_abi_class != approved_root.trap_abi_class
+            || header.startup_abi_revision != approved_root.startup_abi_revision
+            || header.loader_policy_revision != approved_root.loader_policy_revision
+            || header.package_revision_digest != approved_root.package_revision_digest
+            || startup.header().entry_contract != approved_root.entry_contract
+            || context.root_role_id != approved_root.root_role_id
+            || context.system_workspace_id != approved_root.system_workspace_id
+            || context.workspace_generation != approved_root.workspace_generation
+            || context.identity_policy_revision != approved_root.identity_policy_revision
+            || context.charge_policy_revision != approved_root.charge_policy_revision
+            || context.package_revision_digest != approved_root.package_revision_digest
+            || handles.header().grant_policy_revision != approved_root.grant_policy_revision
+            || handles.header().entry_count != approved_root.initial_handle_count
+        {
+            return Err(M1BootSourceEncodeError::ApprovalMismatch);
+        }
+        for handle_index in 0..handles.header().entry_count as usize {
+            let intent = handles
+                .intent(handle_index)
+                .map_err(|_| M1BootSourceEncodeError::ApprovalMismatch)?;
+            let publication = approved_root.initial_handles[handle_index].publication;
+            let matches_publication = match intent.source_kind {
+                BootHandleSourceKind::EndpointProvider => {
+                    matches!(publication, MachineHandlePublicationProfile::Endpoint(_))
+                }
+                BootHandleSourceKind::HiveBaseGateway
+                | BootHandleSourceKind::BootMonotonicClock => {
+                    matches!(
+                        publication,
+                        MachineHandlePublicationProfile::MachineFacet(_)
+                    )
+                }
+                BootHandleSourceKind::Device => {
+                    matches!(publication, MachineHandlePublicationProfile::Device(_))
+                }
+                _ => matches!(publication, MachineHandlePublicationProfile::None),
+            };
+            if !matches_publication {
+                return Err(M1BootSourceEncodeError::ApprovalMismatch);
+            }
+        }
     }
     if dependency_index != header.dependency_count as usize {
         return Err(M1BootSourceEncodeError::ApprovalMismatch);
@@ -405,6 +464,10 @@ mod tests {
     use crate::boot_bundle::{
         encode_boot_bundle, BootBundleObject, BootBundleRoot, BootBundleSpec,
     };
+    use crate::boot_root::{
+        encode_execution_context, encode_initial_handle_plan, encode_no_environment_startup_data,
+        encode_root_image_plan, RootImageMappingSpec, RootImagePlanSpec,
+    };
     use crate::kernel_elf::build_kernel_elf_artifact;
     use shared::boot_bundle::BootObjectKind;
     use shared::boot_policy::{
@@ -414,65 +477,184 @@ mod tests {
         MachineDevicePolicyProfile, MachineHandlePublicationProfile, MachineInitialHandlePolicy,
         MachineMemoryReserves, M1_RAW_STORE_CALLERS,
     };
+    use shared::boot_root::{
+        BootExecutionContextPlan, BootHandleSourceKind, InitialHandleIntent, RootImageMappingKind,
+        NO_MAPPING_INDEX, NO_ROOT_INDEX, ROOT_PAGE_BYTES, ROOT_STARTUP_ABI_REVISION,
+    };
     use shared::boot_slot::{TrustedBootKey, TrustedBootRoster};
     use shared::device_gateway::{DeviceClass, DmaIsolation, DEVICE_RIGHT_MAP_MMIO};
     use shared::kernel_abi::{ExecutionClass, TrapAbiClass, KERNEL_ABI_REVISION};
     use shared::m1_boot_control::{select_for_policy, M1BootControlState};
+    use shared::memory_security::MemorySecurityClass;
     use shared::raw_store::RawStoreDomainId;
     use shared::resource_policy::MemoryPageLimits;
     use shared::startup_abi::EntryContractId;
+
+    fn test_root_objects(index: usize, workspace_id: u64, device: bool) -> [Vec<u8>; 4] {
+        let revision = [50 + index as u8; 32];
+        let entry = EntryContractId::new([index as u8 + 1; 16]).unwrap();
+        let startup = encode_no_environment_startup_data(entry).unwrap();
+        let mut image = vec![0u8; (3 * ROOT_PAGE_BYTES) as usize];
+        image[(2 * ROOT_PAGE_BYTES) as usize..(2 * ROOT_PAGE_BYTES) as usize + startup.len()]
+            .copy_from_slice(&startup);
+        let mapping =
+            |kind, read, write, execute, group, memory_bytes, source_offset, source_bytes| {
+                RootImageMappingSpec {
+                    kind,
+                    security_class: MemorySecurityClass::Ordinary,
+                    read,
+                    write,
+                    execute,
+                    placement_group: group,
+                    relative_offset: if kind == RootImageMappingKind::Stack {
+                        ROOT_PAGE_BYTES
+                    } else {
+                        0
+                    },
+                    memory_bytes,
+                    alignment: ROOT_PAGE_BYTES,
+                    source_offset,
+                    source_bytes,
+                    guard_low_bytes: if kind == RootImageMappingKind::Stack {
+                        ROOT_PAGE_BYTES
+                    } else {
+                        0
+                    },
+                    guard_high_bytes: if kind == RootImageMappingKind::Stack {
+                        ROOT_PAGE_BYTES
+                    } else {
+                        0
+                    },
+                }
+            };
+        let plan = encode_root_image_plan(&RootImagePlanSpec {
+            kernel_abi_revision: KERNEL_ABI_REVISION,
+            trap_abi_class: TrapAbiClass::ScriptOsNative,
+            startup_abi_revision: ROOT_STARTUP_ABI_REVISION,
+            loader_policy_revision: 1,
+            root_image_bytes_object: (index * 4 + 3) as u32,
+            entry_mapping_index: 0,
+            stack_mapping_index: 2,
+            tls_mapping_index: NO_MAPPING_INDEX,
+            entry_offset: 2,
+            initial_sp_top_offset: 0x3ff0,
+            tls_offset: 0,
+            startup_mapping_index: 1,
+            env_mapping_index: NO_MAPPING_INDEX,
+            startup_data_offset: 0,
+            startup_data_bytes: startup.len() as u32,
+            package_revision_digest: revision,
+            mappings: vec![
+                mapping(
+                    RootImageMappingKind::SealedImage,
+                    true,
+                    false,
+                    true,
+                    0,
+                    2 * ROOT_PAGE_BYTES,
+                    0,
+                    2 * ROOT_PAGE_BYTES,
+                ),
+                mapping(
+                    RootImageMappingKind::SealedImage,
+                    true,
+                    false,
+                    false,
+                    1,
+                    ROOT_PAGE_BYTES,
+                    2 * ROOT_PAGE_BYTES,
+                    ROOT_PAGE_BYTES,
+                ),
+                mapping(
+                    RootImageMappingKind::Stack,
+                    true,
+                    true,
+                    false,
+                    2,
+                    4 * ROOT_PAGE_BYTES,
+                    0,
+                    0,
+                ),
+            ],
+        })
+        .unwrap();
+        let context = encode_execution_context(BootExecutionContextPlan {
+            root_role_id: index as u64 + 1,
+            system_workspace_id: workspace_id,
+            workspace_generation: 1,
+            identity_policy_revision: 1,
+            charge_policy_revision: 1,
+            package_revision_digest: revision,
+        })
+        .unwrap();
+        let intents = if device {
+            vec![InitialHandleIntent {
+                target_slot: 0,
+                source_kind: BootHandleSourceKind::Device,
+                resource_key: index as u64 + 1,
+                source_root_index: NO_ROOT_INDEX,
+                interface_revision: shared::device_gateway::DEVICE_INTERFACE_REVISION,
+                rights: DEVICE_RIGHT_MAP_MMIO,
+                operation_budget: 1,
+                delegation_depth: 0,
+                resource_units: 0,
+                interface_id: shared::device_gateway::DEVICE_INTERFACE_ID,
+            }]
+        } else {
+            vec![]
+        };
+        let handles = encode_initial_handle_plan(1, &intents).unwrap();
+        [plan, context, handles, image]
+    }
 
     fn normal_roots() -> [MachineBootRootProfile<'static>; 4] {
         let empty: &'static [shared::boot_policy::MachineInitialHandlePolicy] = &[];
         let dma: &'static [shared::boot_policy::MachineDriverDmaWindowProfile] = &[];
         let bulk: &'static [shared::boot_policy::MachineBulkBufferWindowProfile] = &[];
-        core::array::from_fn(|index| MachineBootRootProfile {
-            root_role_id: index as u64 + 1,
-            direct_dependency_mask: match index {
-                0 => 0,
-                1 => 1,
-                2 => 1 << 1,
-                _ => 1 << 2,
-            },
-            pm_genesis: index == 0,
-            memory_handoff_recipient: index == 1,
-            root_image_plan_digest: boot_object_digest(
-                BootObjectKind::RootImagePlan,
-                &[(index * 4 + 1) as u8],
-            ),
-            execution_context_digest: boot_object_digest(
-                BootObjectKind::ExecutionContext,
-                &[(index * 4 + 2) as u8],
-            ),
-            initial_handle_plan_digest: boot_object_digest(
-                BootObjectKind::InitialHandlePlan,
-                &[(index * 4 + 3) as u8],
-            ),
-            root_image_bytes_digest: boot_object_digest(
-                BootObjectKind::RootImageBytes,
-                &[(index * 4 + 4) as u8],
-            ),
-            package_revision_digest: [50 + index as u8; 32],
-            ready_contract_digest: [60 + index as u8; 32],
-            entry_contract: EntryContractId::new([index as u8 + 1; 16]).unwrap(),
-            execution_class: ExecutionClass::NativeRv64Integer,
-            kernel_abi_revision: KERNEL_ABI_REVISION,
-            trap_abi_class: TrapAbiClass::ScriptOsNative,
-            startup_abi_revision: 1,
-            loader_policy_revision: 1,
-            system_workspace_id: 7,
-            workspace_generation: 1,
-            identity_policy_revision: 1,
-            charge_policy_revision: 1,
-            grant_policy_revision: 1,
-            initial_handle_count: 0,
-            launch_timeout_ticks: 100,
-            layout_window_start: 0x4000_0000,
-            layout_window_end: 0x8000_0000,
-            max_stack_random_padding: 0x100,
-            initial_handles: empty,
-            driver_dma_windows: dma,
-            bulk_buffer_windows: bulk,
+        core::array::from_fn(|index| {
+            let [plan, context, handles, image] = test_root_objects(index, 7, false);
+            MachineBootRootProfile {
+                root_role_id: index as u64 + 1,
+                direct_dependency_mask: match index {
+                    0 => 0,
+                    1 => 1,
+                    2 => 1 << 1,
+                    _ => 1 << 2,
+                },
+                pm_genesis: index == 0,
+                memory_handoff_recipient: index == 1,
+                root_image_plan_digest: boot_object_digest(BootObjectKind::RootImagePlan, &plan),
+                execution_context_digest: boot_object_digest(
+                    BootObjectKind::ExecutionContext,
+                    &context,
+                ),
+                initial_handle_plan_digest: boot_object_digest(
+                    BootObjectKind::InitialHandlePlan,
+                    &handles,
+                ),
+                root_image_bytes_digest: boot_object_digest(BootObjectKind::RootImageBytes, &image),
+                package_revision_digest: [50 + index as u8; 32],
+                ready_contract_digest: [60 + index as u8; 32],
+                entry_contract: EntryContractId::new([index as u8 + 1; 16]).unwrap(),
+                execution_class: ExecutionClass::NativeRv64Integer,
+                kernel_abi_revision: KERNEL_ABI_REVISION,
+                trap_abi_class: TrapAbiClass::ScriptOsNative,
+                startup_abi_revision: ROOT_STARTUP_ABI_REVISION,
+                loader_policy_revision: 1,
+                system_workspace_id: 7,
+                workspace_generation: 1,
+                identity_policy_revision: 1,
+                charge_policy_revision: 1,
+                grant_policy_revision: 1,
+                initial_handle_count: 0,
+                launch_timeout_ticks: 100,
+                layout_window_start: 0x4000_0000,
+                layout_window_end: 0x8000_0000,
+                max_stack_random_padding: 0x100,
+                initial_handles: empty,
+                driver_dma_windows: dma,
+                bulk_buffer_windows: bulk,
+            }
         })
     }
 
@@ -540,29 +722,37 @@ mod tests {
         let roots = approved.roots().roots();
         let mut objects = Vec::new();
         for (index, root) in roots.iter().enumerate() {
+            let device = approved.roles().len() == 9 && (index == 3 || index == 4);
+            let [plan, context, handles, image] =
+                test_root_objects(index, root.system_workspace_id, device);
             for (kind, digest, bytes) in [
                 (
                     BootObjectKind::RootImagePlan,
                     root.root_image_plan_digest,
-                    vec![(index * 4 + 1) as u8],
+                    plan,
                 ),
                 (
                     BootObjectKind::ExecutionContext,
                     root.execution_context_digest,
-                    vec![(index * 4 + 2) as u8],
+                    context,
                 ),
                 (
                     BootObjectKind::InitialHandlePlan,
                     root.initial_handle_plan_digest,
-                    vec![(index * 4 + 3) as u8],
+                    handles,
                 ),
                 (
                     BootObjectKind::RootImageBytes,
                     root.root_image_bytes_digest,
-                    vec![(index * 4 + 4) as u8],
+                    image,
                 ),
             ] {
-                assert_eq!(boot_object_digest(kind, &bytes), digest);
+                if !mutation
+                    .as_ref()
+                    .is_some_and(|(object_index, _, _)| *object_index == objects.len())
+                {
+                    assert_eq!(boot_object_digest(kind, &bytes), digest);
+                }
                 objects.push(BootBundleObject { kind, bytes });
             }
         }
@@ -606,6 +796,92 @@ mod tests {
         assert_eq!(
             validate_approved_local_bundle(&fixture.bytes, fixture.approved, &fixture.kernel, 7),
             Ok(())
+        );
+    }
+
+    fn normal_with_changed_root(
+        fixture: &NormalFixture,
+        change: impl FnOnce(&mut MachineBootRootProfile<'static>),
+    ) -> M1WorkspaceBootPolicyProfile<'static> {
+        let roots = Box::leak(Box::new(normal_roots()));
+        change(&mut roots[0]);
+        let memory = fixture.approved.roots().runtime_memory().unwrap();
+        let root_set = BootServiceSetPolicyProfile::new_with_runtime_memory(roots, memory).unwrap();
+        M1WorkspaceBootPolicyProfile::new(
+            false,
+            root_set,
+            fixture.approved.kernel_revision_digest(),
+            fixture.approved.kernel_plan_digest(),
+            fixture.approved.kernel_image_digest(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn rejects_approved_root_metadata_that_disagrees_with_decoded_objects() {
+        let fixture = normal_fixture();
+        for approval in [
+            normal_with_changed_root(&fixture, |root| root.package_revision_digest = [99; 32]),
+            normal_with_changed_root(&fixture, |root| {
+                root.entry_contract = EntryContractId::new([99; 16]).unwrap()
+            }),
+            normal_with_changed_root(&fixture, |root| root.identity_policy_revision = 2),
+            normal_with_changed_root(&fixture, |root| root.grant_policy_revision = 2),
+        ] {
+            assert_eq!(
+                validate_approved_local_bundle(&fixture.bytes, approval, &fixture.kernel, 7),
+                Err(M1BootSourceEncodeError::ApprovalMismatch)
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_malformed_root_object_even_when_its_digest_is_approved() {
+        let fixture = normal_fixture();
+        let mut bad_plan = test_root_objects(0, 7, false)[0].clone();
+        bad_plan[0] ^= 1;
+        let approval = normal_with_changed_root(&fixture, |root| {
+            root.root_image_plan_digest =
+                boot_object_digest(BootObjectKind::RootImagePlan, &bad_plan)
+        });
+        let bytes = local_bundle_bytes(
+            approval,
+            &fixture.kernel,
+            7,
+            Some((0, BootObjectKind::RootImagePlan, bad_plan)),
+        );
+        assert!(BootBundleView::parse(&bytes).is_ok());
+        assert_eq!(
+            validate_approved_local_bundle(&bytes, approval, &fixture.kernel, 7),
+            Err(M1BootSourceEncodeError::ApprovalMismatch)
+        );
+    }
+
+    #[test]
+    fn rejects_handle_source_that_disagrees_with_approved_publication() {
+        let fixture = normal_fixture();
+        let device_handles = test_root_objects(0, 7, true)[2].clone();
+        let digest = boot_object_digest(BootObjectKind::InitialHandlePlan, &device_handles);
+        let approval = normal_with_changed_root(&fixture, |root| {
+            root.initial_handle_plan_digest = digest;
+            root.initial_handle_count = 1;
+            root.initial_handles = Box::leak(Box::new([MachineInitialHandlePolicy {
+                initial_handle_plan_digest: digest,
+                handle_index: 0,
+                deadline_window_ticks: 10,
+                publication: MachineHandlePublicationProfile::None,
+            }]));
+        });
+        let bytes = local_bundle_bytes(
+            approval,
+            &fixture.kernel,
+            7,
+            Some((2, BootObjectKind::InitialHandlePlan, device_handles)),
+        );
+        assert!(BootBundleView::parse(&bytes).is_ok());
+        assert_eq!(
+            validate_approved_local_bundle(&bytes, approval, &fixture.kernel, 7),
+            Err(M1BootSourceEncodeError::ApprovalMismatch)
         );
     }
 
@@ -690,8 +966,10 @@ mod tests {
 
     fn system_roots() -> [MachineBootRootProfile<'static>; 9] {
         core::array::from_fn(|index| {
+            let [plan, context, handle_bytes, image] =
+                test_root_objects(index, 8, index == 3 || index == 4);
             let initial_handle_plan_digest =
-                boot_object_digest(BootObjectKind::InitialHandlePlan, &[(index * 4 + 3) as u8]);
+                boot_object_digest(BootObjectKind::InitialHandlePlan, &handle_bytes);
             let handles: &'static [MachineInitialHandlePolicy] = match index {
                 3 | 4 => {
                     let (device_class, normal_block_start_lba, logical_block_bytes) = if index == 3
@@ -729,34 +1007,25 @@ mod tests {
                 7 => (1 << 2) | (1 << 5),
                 _ => (1 << 2) | (1 << 5) | (1 << 7),
             };
-            let image_plan = [(index * 4 + 1) as u8];
-            let execution_context = [(index * 4 + 2) as u8];
-            let image_bytes = [(index * 4 + 4) as u8];
             MachineBootRootProfile {
                 root_role_id: index as u64 + 1,
                 direct_dependency_mask: dependency_mask,
                 pm_genesis: index == 0,
                 memory_handoff_recipient: index == 1,
-                root_image_plan_digest: boot_object_digest(
-                    BootObjectKind::RootImagePlan,
-                    &image_plan,
-                ),
+                root_image_plan_digest: boot_object_digest(BootObjectKind::RootImagePlan, &plan),
                 execution_context_digest: boot_object_digest(
                     BootObjectKind::ExecutionContext,
-                    &execution_context,
+                    &context,
                 ),
                 initial_handle_plan_digest,
-                root_image_bytes_digest: boot_object_digest(
-                    BootObjectKind::RootImageBytes,
-                    &image_bytes,
-                ),
-                package_revision_digest: [0x50 + index as u8; 32],
+                root_image_bytes_digest: boot_object_digest(BootObjectKind::RootImageBytes, &image),
+                package_revision_digest: [50 + index as u8; 32],
                 ready_contract_digest: [0x60 + index as u8; 32],
                 entry_contract: EntryContractId::new([index as u8 + 1; 16]).unwrap(),
                 execution_class: ExecutionClass::NativeRv64Integer,
                 kernel_abi_revision: KERNEL_ABI_REVISION,
                 trap_abi_class: TrapAbiClass::ScriptOsNative,
-                startup_abi_revision: 1,
+                startup_abi_revision: ROOT_STARTUP_ABI_REVISION,
                 loader_policy_revision: 1,
                 system_workspace_id: 8,
                 workspace_generation: 1,
