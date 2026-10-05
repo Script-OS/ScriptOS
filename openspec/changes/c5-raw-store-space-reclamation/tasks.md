@@ -13,4 +13,4 @@
 
 ## 2. Handoff gate
 
-- [ ] 2.1 回填唯一plan/tasks；区分host/cross/guest/掉电恢复，不把格式已有状态值当作已实现。
+- [x] 2.1 回填唯一 [implementation plan](implementation-plan.md)：区分host/cross/guest/掉电恢复，并明确格式已有状态值不代表实现。回收本身仍受1.2 Receipt迁移格式门阻塞；无实现证据未勾选。
