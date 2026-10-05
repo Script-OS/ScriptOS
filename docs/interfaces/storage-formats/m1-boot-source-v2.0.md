@@ -73,7 +73,11 @@ shared codec 在 slot header、control identity 和 source parser 复用同一�
 长度 `2 × MAX_BOOT_BUNDLE_BYTES + 8191`，并在 slot/control 的 machine-supplied
 容量内检查 `4096 + source_bytes`；最短完整 source 必须至少有 4096-byte envelope
 header。control 页仍只提供 CRC/commit marker 完整性，不能代替签名槽、当前机器策略
-或启动 attempt 的私有授权。
+或启动 attempt 的私有授权。两页恢复选择必须先用当前 machine-policy epoch/digest
+和 Candidate attempt ceiling 逐页过滤，再在可接受页中选唯一最高 record generation；
+较新的旧策略页不得遮蔽较旧的当前策略页；同策略同代际双页仍拒绝。shared 的
+`select_for_policy` 只执行此数据过滤与选择，参数须来自已准入的机器策略，不能由
+控制页自报。
 
 ## 3. Source v2 canonical bytes
 

@@ -230,7 +230,7 @@ mod tests {
     };
     use shared::boot_bundle::BootObjectKind;
     use shared::boot_slot::{TrustedBootKey, TrustedBootRoster};
-    use shared::m1_boot_control::{select_newest, M1BootControlState};
+    use shared::m1_boot_control::{select_for_policy, M1BootControlState};
 
     fn bundle(generation_sequence: u64) -> Vec<u8> {
         let kinds = [
@@ -377,7 +377,15 @@ mod tests {
         }
         .encode(policy.protected_slot_bytes)
         .unwrap();
-        let selected = select_newest(&page, &[0; 4096], policy.protected_slot_bytes).unwrap();
+        let selected = select_for_policy(
+            &page,
+            &[0; 4096],
+            policy.protected_slot_bytes,
+            3,
+            [0x29; 32],
+            1,
+        )
+        .unwrap();
         let candidate = selected.state().candidate.unwrap();
         assert!(candidate.matches_slot_header(1, header));
         assert!(!candidate.matches_slot_header(0, header));

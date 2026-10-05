@@ -330,16 +330,30 @@ pub enum M1BootControlSelectionError {
     AmbiguousGeneration,
 }
 
-/// Select the only valid page, or the unique page with the greatest record generation.
-/// Invalid pages are ignored only when the other page is valid; two valid pages at the same
-/// generation are never resolved by byte comparison.
-pub fn select_newest<'a>(
+/// Select the newest page among those matching the current machine policy.
+/// The expected values must come from the admitted machine policy, not either disk page.
+/// A wire-valid page from another policy or over the candidate attempt ceiling is ignored
+/// before comparing generations. This data selection does not grant boot authority.
+pub fn select_for_policy<'a>(
     first: &'a [u8],
     second: &'a [u8],
     slot_capacity_bytes: u64,
+    machine_policy_epoch: u64,
+    machine_policy_digest: [u8; 32],
+    candidate_attempt_ceiling: u32,
 ) -> Result<M1BootControlPage<'a>, M1BootControlSelectionError> {
-    let left = M1BootControlPage::parse(first, slot_capacity_bytes).ok();
-    let right = M1BootControlPage::parse(second, slot_capacity_bytes).ok();
+    let matches_policy = |page: &M1BootControlPage<'a>| {
+        let state = page.state();
+        state.machine_policy_epoch == machine_policy_epoch
+            && state.machine_policy_digest == machine_policy_digest
+            && state.candidate_attempts_started <= candidate_attempt_ceiling
+    };
+    let left = M1BootControlPage::parse(first, slot_capacity_bytes)
+        .ok()
+        .filter(matches_policy);
+    let right = M1BootControlPage::parse(second, slot_capacity_bytes)
+        .ok()
+        .filter(matches_policy);
     match (left, right) {
         (None, None) => Err(M1BootControlSelectionError::BothInvalid),
         (Some(page), None) | (None, Some(page)) => Ok(page),
@@ -699,31 +713,67 @@ mod tests {
     }
 
     #[test]
-    fn newest_selection_is_strict() {
+    fn current_policy_selection_is_strict() {
         let one = page(1);
         let two = page(2);
         assert_eq!(
-            select_newest(&one, &two, SLOT_CAPACITY)
+            select_for_policy(&one, &two, SLOT_CAPACITY, 7, [9; 32], 1)
                 .unwrap()
                 .state()
                 .record_generation,
             2
         );
         assert!(matches!(
-            select_newest(&one, &one, SLOT_CAPACITY),
+            select_for_policy(&one, &one, SLOT_CAPACITY, 7, [9; 32], 1),
             Err(M1BootControlSelectionError::AmbiguousGeneration)
         ));
         let mut bad = one;
         bad[0] = 0;
         assert_eq!(
-            select_newest(&one, &bad, SLOT_CAPACITY)
+            select_for_policy(&one, &bad, SLOT_CAPACITY, 7, [9; 32], 1)
                 .unwrap()
                 .state()
                 .record_generation,
             1
         );
         assert_eq!(
-            select_newest(&bad, &bad, SLOT_CAPACITY),
+            select_for_policy(&bad, &bad, SLOT_CAPACITY, 7, [9; 32], 1),
+            Err(M1BootControlSelectionError::BothInvalid)
+        );
+
+        let mut stale_epoch = state(3);
+        stale_epoch.machine_policy_epoch = 8;
+        let stale_epoch = stale_epoch.encode(SLOT_CAPACITY).unwrap();
+        assert_eq!(
+            select_for_policy(&one, &stale_epoch, SLOT_CAPACITY, 7, [9; 32], 1)
+                .unwrap()
+                .state()
+                .record_generation,
+            1
+        );
+        let mut stale_digest = state(3);
+        stale_digest.machine_policy_digest = [8; 32];
+        let stale_digest = stale_digest.encode(SLOT_CAPACITY).unwrap();
+        assert_eq!(
+            select_for_policy(&one, &stale_digest, SLOT_CAPACITY, 7, [9; 32], 1)
+                .unwrap()
+                .state()
+                .record_generation,
+            1
+        );
+        let mut over_ceiling = state(3);
+        over_ceiling.candidate = Some(identity(1));
+        over_ceiling.candidate_attempts_started = 2;
+        let over_ceiling = over_ceiling.encode(SLOT_CAPACITY).unwrap();
+        assert_eq!(
+            select_for_policy(&one, &over_ceiling, SLOT_CAPACITY, 7, [9; 32], 1)
+                .unwrap()
+                .state()
+                .record_generation,
+            1
+        );
+        assert_eq!(
+            select_for_policy(&stale_epoch, &stale_digest, SLOT_CAPACITY, 7, [9; 32], 1),
             Err(M1BootControlSelectionError::BothInvalid)
         );
     }
