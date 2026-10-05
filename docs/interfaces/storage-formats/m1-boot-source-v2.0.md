@@ -236,7 +236,7 @@ root index。SYSTEM 的角色顺序为 `[1,2,3,4,5,6,7,8,11]`，normal 为 `[1,2
 | block/rng | 3/4 | 无 | 4 | ReserveDeviceLayout、AcquirePinnedDmaWindow |
 | raw/Entropy | 5/6 | 无 | 4 | AcquireBulkBufferWindow |
 | Package | 7 | 无 | 4 | AcquireBulkBufferWindow、Reserve/Commit/Decommit/ReleaseAnonymous |
-| assembler | 8 | 3 | 5 | AcquireBulkBufferWindow、Reserve/Commit/Decommit/ReleaseAnonymous |
+| assembler | 8 | 3 | 4 | AcquireBulkBufferWindow、Reserve/Commit/Decommit/ReleaseAnonymous |
 
 Package 的 retained catalog heap、assembler 的 preparation heap 及它们既有的 typed
 bulk client 是本表的消费者依据；不因此完成新 ordinary launch 或 assembler 主链。

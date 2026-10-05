@@ -55,3 +55,9 @@ guest 启动的是归档中的实际交付 SoS/HS，不是 debug ELF。独立 ob
 本轮自有 `/tmp/scriptos-b1-assembler-seed-target-20261006` 已在实际 ELF/输入/归档保全并读回之后删除：5311 个文件、2681863266 逻辑 bytes、2646480 KiB 分配。未删除共享或 reviewer Cargo target；证据临时重复副本将在固定提交和归档回读后清理。
 
 scoped rustfmt（生成画像保留生产 stdout）、Python AST、两 change 的 OpenSpec strict 及 `git diff --check` 通过。
+
+## MM 表的文档补充（2026-10-06）
+
+`c0966766` 已把 Assembler 的 MM Endpoint 从 slot 5 改为 4，并同步 SYSTEM/normal 的同一 `M1MmClientContract` 来源；[M1 source §3.1](../../../../docs/interfaces/storage-formats/m1-boot-source-v2.0.md#31-qemu-本地-mm-合同) 的表格漏同步，仍写 5。后续限定文档修复只将该格改为 4，与五 handles 的共享构造器、两侧 MM contract 和原 `m1_mm_local_contract_keeps_assembler_operations_and_slot_together` 测试一致。
+
+该补充未改产品或原归档。按实际源码和原固定提交测试核对同一 slot，OpenSpec strict 与 diff check 通过；未重跑 Cargo/guest，原 B1/F1/F2 验收边界不变。
