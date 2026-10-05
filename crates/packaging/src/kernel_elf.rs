@@ -404,6 +404,26 @@ mod tests {
             ),
             Err(KernelElfBuildError::ApprovalMismatch)
         );
+        assert_eq!(
+            build_approved_m1_kernel_elf_artifact(
+                &elf,
+                build_policy.stack_bytes,
+                build_policy.page_table_bytes + KERNEL_PAGE_BYTES,
+                approved,
+            ),
+            Err(KernelElfBuildError::ApprovalMismatch)
+        );
+        let mut changed_non_load_bytes = elf.clone();
+        *changed_non_load_bytes.last_mut().unwrap() ^= 1;
+        assert_eq!(
+            build_approved_m1_kernel_elf_artifact(
+                &changed_non_load_bytes,
+                build_policy.stack_bytes,
+                build_policy.page_table_bytes,
+                approved,
+            ),
+            Err(KernelElfBuildError::ApprovalMismatch)
+        );
         for mismatched in [
             M1WorkspaceBootPolicyProfile::new(false, root_set, [9; 32], plan_digest, image_digest),
             M1WorkspaceBootPolicyProfile::new(false, root_set, revision, [9; 32], image_digest),

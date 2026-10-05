@@ -5,7 +5,11 @@
 
 use ed25519_dalek::{Signer, SigningKey};
 use shared::{
-    boot_bundle::{boot_bundle_digest, BootBundleError, BootBundleView, MAX_BOOT_BUNDLE_BYTES},
+    boot_bundle::{
+        boot_bundle_digest, boot_object_digest, BootBundleError, BootBundleView, BootObjectKind,
+        MAX_BOOT_BUNDLE_BYTES,
+    },
+    boot_policy::{M1BootTopologyPolicyProfile, M1WorkspaceBootPolicyProfile},
     boot_slot::TrustedBootRoster,
     m1_boot_control::M1SourceIdentity,
     m1_boot_slot::{
@@ -20,10 +24,17 @@ use shared::{
     },
 };
 
+use crate::kernel_elf::{
+    build_approved_m1_kernel_elf_artifact, KernelElfArtifact, KernelElfBuildError,
+    KernelElfBuildPolicy,
+};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum M1BootSourceEncodeError {
     InnerBundle(BootBundleError),
     Source(M1BootSourceError),
+    KernelArtifact(KernelElfBuildError),
+    ApprovalMismatch,
     SizeOverflow,
     SourceCapacityExceeded,
 }
@@ -114,6 +125,12 @@ pub fn prepare_m1_signed_slot(
 impl From<BootBundleError> for M1BootSourceEncodeError {
     fn from(error: BootBundleError) -> Self {
         Self::InnerBundle(error)
+    }
+}
+
+impl From<KernelElfBuildError> for M1BootSourceEncodeError {
+    fn from(error: KernelElfBuildError) -> Self {
+        Self::KernelArtifact(error)
     }
 }
 
@@ -214,6 +231,166 @@ pub fn encode_m1_boot_source(
     Ok(bytes)
 }
 
+/// Reconcile two complete local bundles and original kernel ELFs with one reviewed topology,
+/// then encode the source. The caller must obtain `topology` and slot capacity from the current
+/// machine manifest; this host function does not grant signing or boot authority.
+#[allow(clippy::too_many_arguments)]
+pub fn encode_approved_m1_boot_source(
+    system_bundle_bytes: &[u8],
+    normal_bundle_bytes: &[u8],
+    system_elf: &[u8],
+    normal_elf: &[u8],
+    system_kernel_policy: KernelElfBuildPolicy,
+    normal_kernel_policy: KernelElfBuildPolicy,
+    topology: M1BootTopologyPolicyProfile<'_>,
+    generation_sequence: u64,
+    protected_slot_bytes: u64,
+) -> Result<Vec<u8>, M1BootSourceEncodeError> {
+    let system = topology.system();
+    let normal = topology.normal();
+    if system_kernel_policy.kernel_image_bytes_object != system.kernel_image_object_index()
+        || normal_kernel_policy.kernel_image_bytes_object != normal.kernel_image_object_index()
+    {
+        return Err(M1BootSourceEncodeError::ApprovalMismatch);
+    }
+    let system_kernel = build_approved_m1_kernel_elf_artifact(
+        system_elf,
+        system_kernel_policy.stack_bytes,
+        system_kernel_policy.page_table_bytes,
+        system,
+    )?;
+    let normal_kernel = build_approved_m1_kernel_elf_artifact(
+        normal_elf,
+        normal_kernel_policy.stack_bytes,
+        normal_kernel_policy.page_table_bytes,
+        normal,
+    )?;
+    validate_approved_local_bundle(
+        system_bundle_bytes,
+        system,
+        &system_kernel,
+        generation_sequence,
+    )?;
+    validate_approved_local_bundle(
+        normal_bundle_bytes,
+        normal,
+        &normal_kernel,
+        generation_sequence,
+    )?;
+    encode_m1_boot_source(
+        system_bundle_bytes,
+        normal_bundle_bytes,
+        generation_sequence,
+        topology.policy_digest(),
+        system.roots().roots()[0].system_workspace_id,
+        normal.roots().roots()[0].system_workspace_id,
+        protected_slot_bytes,
+    )
+}
+
+fn validate_approved_local_bundle(
+    bytes: &[u8],
+    approved: M1WorkspaceBootPolicyProfile<'_>,
+    kernel: &KernelElfArtifact,
+    generation_sequence: u64,
+) -> Result<(), M1BootSourceEncodeError> {
+    let bundle = BootBundleView::parse(bytes)?;
+    let roots = approved.roots().roots();
+    let header = bundle.header();
+    if header.generation_sequence != generation_sequence
+        || header.root_count as usize != roots.len()
+        || header.object_count as usize != roots.len() * 4 + 2
+        || bundle.kernel_bootstrap_plan_object_index()? as u32
+            != approved.kernel_plan_object_index()
+        || bundle.kernel_image_bytes_object_index()? as u32 != approved.kernel_image_object_index()
+    {
+        return Err(M1BootSourceEncodeError::ApprovalMismatch);
+    }
+    let mut dependency_index = 0usize;
+    for (index, approved_root) in roots.iter().enumerate() {
+        let root = bundle.root(index)?;
+        if root.root_role_id != approved_root.root_role_id
+            || root.is_pm_genesis() != approved_root.pm_genesis
+            || root.kernel_abi_revision != approved_root.kernel_abi_revision
+            || root.root_image_plan_object != (index * 4) as u32
+            || root.execution_context_object != (index * 4 + 1) as u32
+            || root.initial_handle_plan_object != (index * 4 + 2) as u32
+            || root.first_dependency as usize != dependency_index
+            || root.dependency_count != approved_root.direct_dependency_mask.count_ones()
+        {
+            return Err(M1BootSourceEncodeError::ApprovalMismatch);
+        }
+        for previous in 0..index {
+            if approved_root.direct_dependency_mask & (1 << previous) != 0 {
+                if bundle.dependency(dependency_index)? != previous as u32 {
+                    return Err(M1BootSourceEncodeError::ApprovalMismatch);
+                }
+                dependency_index += 1;
+            }
+        }
+        for (offset, kind, digest) in [
+            (
+                0,
+                BootObjectKind::RootImagePlan,
+                approved_root.root_image_plan_digest,
+            ),
+            (
+                1,
+                BootObjectKind::ExecutionContext,
+                approved_root.execution_context_digest,
+            ),
+            (
+                2,
+                BootObjectKind::InitialHandlePlan,
+                approved_root.initial_handle_plan_digest,
+            ),
+            (
+                3,
+                BootObjectKind::RootImageBytes,
+                approved_root.root_image_bytes_digest,
+            ),
+        ] {
+            validate_approved_object(bundle, index * 4 + offset, kind, digest, None)?;
+        }
+    }
+    if dependency_index != header.dependency_count as usize {
+        return Err(M1BootSourceEncodeError::ApprovalMismatch);
+    }
+    validate_approved_object(
+        bundle,
+        approved.kernel_plan_object_index() as usize,
+        BootObjectKind::KernelBootstrapPlan,
+        approved.kernel_plan_digest(),
+        Some(kernel.plan()),
+    )?;
+    validate_approved_object(
+        bundle,
+        approved.kernel_image_object_index() as usize,
+        BootObjectKind::KernelImageBytes,
+        approved.kernel_image_digest(),
+        Some(kernel.image()),
+    )
+}
+
+fn validate_approved_object(
+    bundle: BootBundleView<'_>,
+    index: usize,
+    kind: BootObjectKind,
+    approved_digest: [u8; 32],
+    expected_bytes: Option<&[u8]>,
+) -> Result<(), M1BootSourceEncodeError> {
+    let object = bundle.object(index)?;
+    let bytes = bundle.object_bytes(index)?;
+    if object.kind != kind
+        || object.digest != approved_digest
+        || object.digest != boot_object_digest(kind, bytes)
+        || expected_bytes.is_some_and(|expected| expected != bytes)
+    {
+        return Err(M1BootSourceEncodeError::ApprovalMismatch);
+    }
+    Ok(())
+}
+
 fn put_u16(bytes: &mut [u8], offset: usize, value: u16) {
     bytes[offset..offset + 2].copy_from_slice(&value.to_le_bytes());
 }
@@ -228,9 +405,603 @@ mod tests {
     use crate::boot_bundle::{
         encode_boot_bundle, BootBundleObject, BootBundleRoot, BootBundleSpec,
     };
+    use crate::kernel_elf::build_kernel_elf_artifact;
     use shared::boot_bundle::BootObjectKind;
+    use shared::boot_policy::{
+        BootServiceSetMemoryPolicyProfile, BootServiceSetPolicyProfile,
+        M1BootTopologyPolicyProfile, M1RawStoreCallerBinding, M1RawStorePolicyProfile,
+        M1WorkspaceBootPolicyProfile, MachineBootRootMemoryPolicy, MachineBootRootProfile,
+        MachineDevicePolicyProfile, MachineHandlePublicationProfile, MachineInitialHandlePolicy,
+        MachineMemoryReserves, M1_RAW_STORE_CALLERS,
+    };
     use shared::boot_slot::{TrustedBootKey, TrustedBootRoster};
+    use shared::device_gateway::{DeviceClass, DmaIsolation, DEVICE_RIGHT_MAP_MMIO};
+    use shared::kernel_abi::{ExecutionClass, TrapAbiClass, KERNEL_ABI_REVISION};
     use shared::m1_boot_control::{select_for_policy, M1BootControlState};
+    use shared::raw_store::RawStoreDomainId;
+    use shared::resource_policy::MemoryPageLimits;
+    use shared::startup_abi::EntryContractId;
+
+    fn normal_roots() -> [MachineBootRootProfile<'static>; 4] {
+        let empty: &'static [shared::boot_policy::MachineInitialHandlePolicy] = &[];
+        let dma: &'static [shared::boot_policy::MachineDriverDmaWindowProfile] = &[];
+        let bulk: &'static [shared::boot_policy::MachineBulkBufferWindowProfile] = &[];
+        core::array::from_fn(|index| MachineBootRootProfile {
+            root_role_id: index as u64 + 1,
+            direct_dependency_mask: match index {
+                0 => 0,
+                1 => 1,
+                2 => 1 << 1,
+                _ => 1 << 2,
+            },
+            pm_genesis: index == 0,
+            memory_handoff_recipient: index == 1,
+            root_image_plan_digest: boot_object_digest(
+                BootObjectKind::RootImagePlan,
+                &[(index * 4 + 1) as u8],
+            ),
+            execution_context_digest: boot_object_digest(
+                BootObjectKind::ExecutionContext,
+                &[(index * 4 + 2) as u8],
+            ),
+            initial_handle_plan_digest: boot_object_digest(
+                BootObjectKind::InitialHandlePlan,
+                &[(index * 4 + 3) as u8],
+            ),
+            root_image_bytes_digest: boot_object_digest(
+                BootObjectKind::RootImageBytes,
+                &[(index * 4 + 4) as u8],
+            ),
+            package_revision_digest: [50 + index as u8; 32],
+            ready_contract_digest: [60 + index as u8; 32],
+            entry_contract: EntryContractId::new([index as u8 + 1; 16]).unwrap(),
+            execution_class: ExecutionClass::NativeRv64Integer,
+            kernel_abi_revision: KERNEL_ABI_REVISION,
+            trap_abi_class: TrapAbiClass::ScriptOsNative,
+            startup_abi_revision: 1,
+            loader_policy_revision: 1,
+            system_workspace_id: 7,
+            workspace_generation: 1,
+            identity_policy_revision: 1,
+            charge_policy_revision: 1,
+            grant_policy_revision: 1,
+            initial_handle_count: 0,
+            launch_timeout_ticks: 100,
+            layout_window_start: 0x4000_0000,
+            layout_window_end: 0x8000_0000,
+            max_stack_random_padding: 0x100,
+            initial_handles: empty,
+            driver_dma_windows: dma,
+            bulk_buffer_windows: bulk,
+        })
+    }
+
+    struct NormalFixture {
+        approved: M1WorkspaceBootPolicyProfile<'static>,
+        kernel: KernelElfArtifact,
+        bytes: Vec<u8>,
+    }
+
+    fn normal_fixture() -> NormalFixture {
+        let roots = Box::leak(Box::new(normal_roots()));
+        let limits = MemoryPageLimits {
+            virtual_pages: 1024,
+            preserve_pages: 512,
+            resident_pages: 256,
+        };
+        let root_memory: &'static mut [MachineBootRootMemoryPolicy; 4] =
+            Box::leak(Box::new(core::array::from_fn(|index| {
+                MachineBootRootMemoryPolicy {
+                    root_role_id: roots[index].root_role_id,
+                    limits,
+                }
+            })));
+        let memory = Box::leak(Box::new(BootServiceSetMemoryPolicyProfile {
+            workspace: limits,
+            reserves: MachineMemoryReserves {
+                machine_pages: 512,
+                workspace_pages: 512,
+                pager_pages: 128,
+                reclaim_pages: 64,
+            },
+            roots: root_memory,
+        }));
+        let root_set = BootServiceSetPolicyProfile::new_with_runtime_memory(roots, memory).unwrap();
+        let elf = crate::elf_page_template::tests::formal_fixture();
+        let kernel_policy = KernelElfBuildPolicy {
+            kernel_image_bytes_object: 17,
+            stack_bytes: 64 * 1024,
+            page_table_bytes: 256 * 1024,
+        };
+        let kernel = build_kernel_elf_artifact(&elf, kernel_policy).unwrap();
+        let plan_digest = boot_object_digest(BootObjectKind::KernelBootstrapPlan, kernel.plan());
+        let image_digest = boot_object_digest(BootObjectKind::KernelImageBytes, kernel.image());
+        let revision = shared::boot_kernel::KernelBootstrapPlanView::parse(kernel.plan())
+            .unwrap()
+            .header()
+            .kernel_revision_digest;
+        let approved =
+            M1WorkspaceBootPolicyProfile::new(false, root_set, revision, plan_digest, image_digest)
+                .unwrap();
+        let bytes = local_bundle_bytes(approved, &kernel, 7, None);
+        NormalFixture {
+            approved,
+            kernel,
+            bytes,
+        }
+    }
+
+    fn local_bundle_bytes(
+        approved: M1WorkspaceBootPolicyProfile<'_>,
+        kernel: &KernelElfArtifact,
+        generation_sequence: u64,
+        mutation: Option<(usize, BootObjectKind, Vec<u8>)>,
+    ) -> Vec<u8> {
+        let roots = approved.roots().roots();
+        let mut objects = Vec::new();
+        for (index, root) in roots.iter().enumerate() {
+            for (kind, digest, bytes) in [
+                (
+                    BootObjectKind::RootImagePlan,
+                    root.root_image_plan_digest,
+                    vec![(index * 4 + 1) as u8],
+                ),
+                (
+                    BootObjectKind::ExecutionContext,
+                    root.execution_context_digest,
+                    vec![(index * 4 + 2) as u8],
+                ),
+                (
+                    BootObjectKind::InitialHandlePlan,
+                    root.initial_handle_plan_digest,
+                    vec![(index * 4 + 3) as u8],
+                ),
+                (
+                    BootObjectKind::RootImageBytes,
+                    root.root_image_bytes_digest,
+                    vec![(index * 4 + 4) as u8],
+                ),
+            ] {
+                assert_eq!(boot_object_digest(kind, &bytes), digest);
+                objects.push(BootBundleObject { kind, bytes });
+            }
+        }
+        objects.push(BootBundleObject {
+            kind: BootObjectKind::KernelBootstrapPlan,
+            bytes: kernel.plan().to_vec(),
+        });
+        objects.push(BootBundleObject {
+            kind: BootObjectKind::KernelImageBytes,
+            bytes: kernel.image().to_vec(),
+        });
+        if let Some((index, kind, bytes)) = mutation {
+            objects[index] = BootBundleObject { kind, bytes };
+        }
+        encode_boot_bundle(&BootBundleSpec {
+            generation_sequence,
+            roots: roots
+                .iter()
+                .enumerate()
+                .map(|(index, root)| BootBundleRoot {
+                    root_role_id: root.root_role_id,
+                    pm_genesis: root.pm_genesis,
+                    kernel_abi_revision: root.kernel_abi_revision,
+                    root_image_plan_object: (index * 4) as u32,
+                    execution_context_object: (index * 4 + 1) as u32,
+                    initial_handle_plan_object: (index * 4 + 2) as u32,
+                    dependencies: (0..index)
+                        .filter(|previous| root.direct_dependency_mask & (1 << previous) != 0)
+                        .map(|previous| previous as u32)
+                        .collect(),
+                })
+                .collect(),
+            objects,
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn validates_approved_normal_four_root_bundle() {
+        let fixture = normal_fixture();
+        assert_eq!(
+            validate_approved_local_bundle(&fixture.bytes, fixture.approved, &fixture.kernel, 7),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn rejects_forged_normal_root_dependency_and_object_records() {
+        let fixture = normal_fixture();
+        for bytes in [
+            local_bundle_bytes(
+                fixture.approved,
+                &fixture.kernel,
+                7,
+                Some((0, BootObjectKind::RootImagePlan, vec![0xaa])),
+            ),
+            local_bundle_bytes(
+                fixture.approved,
+                &fixture.kernel,
+                7,
+                Some((5, BootObjectKind::ExecutionContext, vec![0xbb])),
+            ),
+            local_bundle_bytes(
+                fixture.approved,
+                &fixture.kernel,
+                7,
+                Some((15, BootObjectKind::RootImageBytes, vec![0xcc])),
+            ),
+        ] {
+            assert_eq!(
+                validate_approved_local_bundle(&bytes, fixture.approved, &fixture.kernel, 7),
+                Err(M1BootSourceEncodeError::ApprovalMismatch)
+            );
+        }
+        let mut forged_root = fixture.bytes.clone();
+        forged_root[shared::boot_bundle::BOOT_BUNDLE_HEADER_BYTES] = 5;
+        assert_eq!(
+            validate_approved_local_bundle(&forged_root, fixture.approved, &fixture.kernel, 7),
+            Err(M1BootSourceEncodeError::ApprovalMismatch)
+        );
+        let view = BootBundleView::parse(&fixture.bytes).unwrap();
+        let mut forged_digest = fixture.bytes.clone();
+        let digest_offset = view.header().object_table_offset as usize + 24;
+        forged_digest[digest_offset] ^= 0x80;
+        assert!(validate_approved_local_bundle(
+            &forged_digest,
+            fixture.approved,
+            &fixture.kernel,
+            7
+        )
+        .is_err());
+        let mut forged_dependency = fixture.bytes.clone();
+        let dependency_offset = shared::boot_bundle::BOOT_BUNDLE_HEADER_BYTES
+            + 4 * shared::boot_bundle::BOOT_ROOT_RECORD_BYTES;
+        forged_dependency[dependency_offset..dependency_offset + 4]
+            .copy_from_slice(&2u32.to_le_bytes());
+        assert!(validate_approved_local_bundle(
+            &forged_dependency,
+            fixture.approved,
+            &fixture.kernel,
+            7
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn rejects_normal_kernel_pair_and_generation_mismatch() {
+        let fixture = normal_fixture();
+        let bytes = local_bundle_bytes(
+            fixture.approved,
+            &fixture.kernel,
+            7,
+            Some((17, BootObjectKind::KernelImageBytes, vec![0xdd])),
+        );
+        assert_eq!(
+            validate_approved_local_bundle(&bytes, fixture.approved, &fixture.kernel, 7),
+            Err(M1BootSourceEncodeError::ApprovalMismatch)
+        );
+        let wrong_generation = local_bundle_bytes(fixture.approved, &fixture.kernel, 8, None);
+        assert_eq!(
+            validate_approved_local_bundle(&wrong_generation, fixture.approved, &fixture.kernel, 7),
+            Err(M1BootSourceEncodeError::ApprovalMismatch)
+        );
+    }
+
+    fn system_roots() -> [MachineBootRootProfile<'static>; 9] {
+        core::array::from_fn(|index| {
+            let initial_handle_plan_digest =
+                boot_object_digest(BootObjectKind::InitialHandlePlan, &[(index * 4 + 3) as u8]);
+            let handles: &'static [MachineInitialHandlePolicy] = match index {
+                3 | 4 => {
+                    let (device_class, normal_block_start_lba, logical_block_bytes) = if index == 3
+                    {
+                        (DeviceClass::Block, 1, 512)
+                    } else {
+                        (DeviceClass::Entropy, 0, 0)
+                    };
+                    Box::leak(Box::new([MachineInitialHandlePolicy {
+                        initial_handle_plan_digest,
+                        handle_index: 0,
+                        deadline_window_ticks: 10,
+                        publication: MachineHandlePublicationProfile::Device(
+                            MachineDevicePolicyProfile {
+                                platform_resource_digest: [0xb0 + index as u8; 32],
+                                device_class,
+                                isolation: DmaIsolation::NoIommuBounce,
+                                grant_rights: DEVICE_RIGHT_MAP_MMIO,
+                                activation_policy_revision: 1,
+                                normal_block_start_lba,
+                                logical_block_bytes,
+                            },
+                        ),
+                    }]))
+                }
+                _ => &[],
+            };
+            let dependency_mask = match index {
+                0 => 0,
+                1 => 1,
+                2 => 1 << 1,
+                3 | 4 => 1 << 2,
+                5 => (1 << 2) | (1 << 3),
+                6 => (1 << 2) | (1 << 4),
+                7 => (1 << 2) | (1 << 5),
+                _ => (1 << 2) | (1 << 5) | (1 << 7),
+            };
+            let image_plan = [(index * 4 + 1) as u8];
+            let execution_context = [(index * 4 + 2) as u8];
+            let image_bytes = [(index * 4 + 4) as u8];
+            MachineBootRootProfile {
+                root_role_id: index as u64 + 1,
+                direct_dependency_mask: dependency_mask,
+                pm_genesis: index == 0,
+                memory_handoff_recipient: index == 1,
+                root_image_plan_digest: boot_object_digest(
+                    BootObjectKind::RootImagePlan,
+                    &image_plan,
+                ),
+                execution_context_digest: boot_object_digest(
+                    BootObjectKind::ExecutionContext,
+                    &execution_context,
+                ),
+                initial_handle_plan_digest,
+                root_image_bytes_digest: boot_object_digest(
+                    BootObjectKind::RootImageBytes,
+                    &image_bytes,
+                ),
+                package_revision_digest: [0x50 + index as u8; 32],
+                ready_contract_digest: [0x60 + index as u8; 32],
+                entry_contract: EntryContractId::new([index as u8 + 1; 16]).unwrap(),
+                execution_class: ExecutionClass::NativeRv64Integer,
+                kernel_abi_revision: KERNEL_ABI_REVISION,
+                trap_abi_class: TrapAbiClass::ScriptOsNative,
+                startup_abi_revision: 1,
+                loader_policy_revision: 1,
+                system_workspace_id: 8,
+                workspace_generation: 1,
+                identity_policy_revision: 1,
+                charge_policy_revision: 1,
+                grant_policy_revision: 1,
+                initial_handle_count: handles.len() as u32,
+                launch_timeout_ticks: 100,
+                layout_window_start: 0x4000_0000,
+                layout_window_end: 0x8000_0000,
+                max_stack_random_padding: 0x100,
+                initial_handles: handles,
+                driver_dma_windows: &[],
+                bulk_buffer_windows: &[],
+            }
+        })
+    }
+
+    struct SystemFixture {
+        root_set: BootServiceSetPolicyProfile<'static>,
+        approved: M1WorkspaceBootPolicyProfile<'static>,
+        bytes: Vec<u8>,
+    }
+
+    fn system_fixture() -> SystemFixture {
+        let roots = Box::leak(Box::new(system_roots()));
+        let limits = MemoryPageLimits {
+            virtual_pages: 1024,
+            preserve_pages: 512,
+            resident_pages: 256,
+        };
+        let root_memory: &'static mut [MachineBootRootMemoryPolicy; 9] =
+            Box::leak(Box::new(core::array::from_fn(|index| {
+                MachineBootRootMemoryPolicy {
+                    root_role_id: roots[index].root_role_id,
+                    limits,
+                }
+            })));
+        let memory = Box::leak(Box::new(BootServiceSetMemoryPolicyProfile {
+            workspace: limits,
+            reserves: MachineMemoryReserves {
+                machine_pages: 512,
+                workspace_pages: 512,
+                pager_pages: 128,
+                reclaim_pages: 64,
+            },
+            roots: root_memory,
+        }));
+        let root_set = BootServiceSetPolicyProfile::new_with_runtime_memory(roots, memory).unwrap();
+        let elf = crate::elf_page_template::tests::formal_fixture();
+        let kernel = build_kernel_elf_artifact(
+            &elf,
+            KernelElfBuildPolicy {
+                kernel_image_bytes_object: 37,
+                stack_bytes: 64 * 1024,
+                page_table_bytes: 256 * 1024,
+            },
+        )
+        .unwrap();
+        let plan_digest = boot_object_digest(BootObjectKind::KernelBootstrapPlan, kernel.plan());
+        let image_digest = boot_object_digest(BootObjectKind::KernelImageBytes, kernel.image());
+        let revision = shared::boot_kernel::KernelBootstrapPlanView::parse(kernel.plan())
+            .unwrap()
+            .header()
+            .kernel_revision_digest;
+        let approved =
+            M1WorkspaceBootPolicyProfile::new(true, root_set, revision, plan_digest, image_digest)
+                .unwrap();
+        let bytes = local_bundle_bytes(approved, &kernel, 7, None);
+        SystemFixture {
+            root_set,
+            approved,
+            bytes,
+        }
+    }
+
+    fn make_topology(
+        system: M1WorkspaceBootPolicyProfile<'static>,
+        normal: M1WorkspaceBootPolicyProfile<'static>,
+    ) -> M1BootTopologyPolicyProfile<'static> {
+        let bindings: [M1RawStoreCallerBinding; 9] =
+            core::array::from_fn(|index| M1RawStoreCallerBinding {
+                caller: M1_RAW_STORE_CALLERS[index],
+                domain: RawStoreDomainId::new(index as u64 + 1).unwrap(),
+                operation_mask: 1,
+            });
+        M1BootTopologyPolicyProfile::new(
+            system,
+            normal,
+            M1RawStorePolicyProfile::new(&bindings).unwrap(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn approved_m1_source_reconciles_system_and_normal_bundles() {
+        let system = system_fixture();
+        let normal = normal_fixture();
+        let topology = make_topology(system.approved, normal.approved);
+        let elf = crate::elf_page_template::tests::formal_fixture();
+        let system_policy = KernelElfBuildPolicy {
+            kernel_image_bytes_object: 37,
+            stack_bytes: 64 * 1024,
+            page_table_bytes: 256 * 1024,
+        };
+        let normal_policy = KernelElfBuildPolicy {
+            kernel_image_bytes_object: 17,
+            stack_bytes: 64 * 1024,
+            page_table_bytes: 256 * 1024,
+        };
+        let source = encode_approved_m1_boot_source(
+            &system.bytes,
+            &normal.bytes,
+            &elf,
+            &elf,
+            system_policy,
+            normal_policy,
+            topology,
+            7,
+            1 << 20,
+        )
+        .unwrap();
+        let digest = m1_boot_source_digest(&source);
+        let parsed = M1BootSourceView::parse(
+            &source,
+            M1BootSourcePolicy {
+                generation_sequence: 7,
+                topology_policy_digest: topology.policy_digest(),
+                system_workspace_id: 8,
+                normal_workspace_id: 7,
+                protected_slot_bytes: 1 << 20,
+            },
+            &digest,
+        )
+        .unwrap();
+        assert_eq!(parsed.system_digest(), boot_bundle_digest(&system.bytes));
+        assert_eq!(parsed.normal_digest(), boot_bundle_digest(&normal.bytes));
+
+        let system_kernel = build_kernel_elf_artifact(&elf, system_policy).unwrap();
+        let system_next = local_bundle_bytes(system.approved, &system_kernel, 8, None);
+        let normal_next = local_bundle_bytes(normal.approved, &normal.kernel, 8, None);
+        let next_source = encode_approved_m1_boot_source(
+            &system_next,
+            &normal_next,
+            &elf,
+            &elf,
+            system_policy,
+            normal_policy,
+            topology,
+            8,
+            1 << 20,
+        )
+        .unwrap();
+        assert_ne!(
+            m1_boot_source_digest(&source),
+            m1_boot_source_digest(&next_source)
+        );
+        M1BootSourceView::parse(
+            &next_source,
+            M1BootSourcePolicy {
+                generation_sequence: 8,
+                topology_policy_digest: topology.policy_digest(),
+                system_workspace_id: 8,
+                normal_workspace_id: 7,
+                protected_slot_bytes: 1 << 20,
+            },
+            &m1_boot_source_digest(&next_source),
+        )
+        .unwrap();
+
+        assert!(encode_approved_m1_boot_source(
+            &normal.bytes,
+            &system.bytes,
+            &elf,
+            &elf,
+            system_policy,
+            normal_policy,
+            topology,
+            7,
+            1 << 20,
+        )
+        .is_err());
+        let mut changed_elf = elf.clone();
+        changed_elf[0x1001] ^= 1;
+        assert!(encode_approved_m1_boot_source(
+            &system.bytes,
+            &normal.bytes,
+            &changed_elf,
+            &elf,
+            system_policy,
+            normal_policy,
+            topology,
+            7,
+            1 << 20,
+        )
+        .is_err());
+        assert!(encode_approved_m1_boot_source(
+            &system.bytes,
+            &normal.bytes,
+            &elf,
+            &elf,
+            KernelElfBuildPolicy {
+                kernel_image_bytes_object: 36,
+                ..system_policy
+            },
+            normal_policy,
+            topology,
+            7,
+            1 << 20,
+        )
+        .is_err());
+        assert!(encode_approved_m1_boot_source(
+            &system.bytes,
+            &normal.bytes,
+            &elf,
+            &elf,
+            system_policy,
+            normal_policy,
+            topology,
+            7,
+            4096,
+        )
+        .is_err());
+        let wrong_revision = M1WorkspaceBootPolicyProfile::new(
+            true,
+            system.root_set,
+            [0x99; 32],
+            system.approved.kernel_plan_digest(),
+            system.approved.kernel_image_digest(),
+        )
+        .unwrap();
+        let wrong_topology = make_topology(wrong_revision, normal.approved);
+        assert!(encode_approved_m1_boot_source(
+            &system.bytes,
+            &normal.bytes,
+            &elf,
+            &elf,
+            system_policy,
+            normal_policy,
+            wrong_topology,
+            7,
+            1 << 20,
+        )
+        .is_err());
+    }
 
     fn bundle(generation_sequence: u64) -> Vec<u8> {
         let kinds = [
