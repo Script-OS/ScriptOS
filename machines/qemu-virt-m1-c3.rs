@@ -144,6 +144,17 @@ pub const PM_GRANT_POLICY_REVISION: u32 = 2;
 /// `pm_ready_contract_digest` still hashes only the v1 domain.
 pub const C4_PM_GRANT_POLICY_REVISION: u32 = 3;
 const _: () = assert!(C4_PM_GRANT_POLICY_REVISION != PM_GRANT_POLICY_REVISION);
+/// The four/nine-root M1 PM table has a different signed shape from both earlier tables.
+pub const M1_PM_GRANT_POLICY_REVISION: u32 = 4;
+/// QEMU formal startup keeps the existing finite launch window for each local PM generation.
+pub const M1_PM_LAUNCH_TIMEOUT_TICKS: u64 = 12000 * BOOT_MONOTONIC_TICKS_PER_SECOND;
+pub const M1_PM_HANDLE_DEADLINE_WINDOW_TICKS: u64 = u64::MAX / 2;
+const _: () = assert!(
+    M1_PM_GRANT_POLICY_REVISION != C4_PM_GRANT_POLICY_REVISION
+        && M1_PM_GRANT_POLICY_REVISION != PM_GRANT_POLICY_REVISION
+        && M1_PM_LAUNCH_TIMEOUT_TICKS != 0
+        && M1_PM_HANDLE_DEADLINE_WINDOW_TICKS != 0
+);
 pub const PM_PROCESS_SELF_OPERATION_BUDGET: u64 = 1;
 pub const PM_BOOT_CLOCK_OPERATION_BUDGET: u64 = 1;
 pub const MM_SYSTEM_MEMORY_PROVIDER_OPERATION_BUDGET: u64 = 1;
@@ -2001,6 +2012,146 @@ pub fn c4_pm_initial_handle_policies(
             facet_policy_id: BOOT_CLOCK_FACET_POLICY_ID,
         });
     Some(handles)
+}
+
+/// The two M1 PM tables are fixed local windows and require no allocator in machine input.
+const fn m1_pm_intents<const N: usize>() -> [InitialHandleIntent; N] {
+    assert!(
+        N == shared::boot_policy::M1_SYSTEM_ROOT_COUNT as usize + 1
+            || N == shared::boot_policy::M1_NORMAL_ROOT_COUNT as usize + 1
+    );
+    let root_count = N as u32 - 1;
+    let mut intents = [InitialHandleIntent {
+        target_slot: 0,
+        source_kind: BootHandleSourceKind::RootStartPermit,
+        resource_key: 0,
+        source_root_index: NO_ROOT_INDEX,
+        interface_revision: 0,
+        rights: 0,
+        operation_budget: 0,
+        delegation_depth: 0,
+        resource_units: 0,
+        interface_id: [0, 0],
+    }; N];
+    intents[0] = InitialHandleIntent {
+        target_slot: PM_PROCESS_SELF_SLOT,
+        source_kind: BootHandleSourceKind::ProcessSelf,
+        resource_key: 0,
+        source_root_index: NO_ROOT_INDEX,
+        interface_revision: PROCESS_SELF_INTERFACE_REVISION,
+        rights: PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER,
+        operation_budget: PM_PROCESS_SELF_OPERATION_BUDGET,
+        delegation_depth: 0,
+        resource_units: 0,
+        interface_id: PROCESS_SELF_INTERFACE_ID,
+    };
+    let mut root = PM_FIRST_CHILD_PERMIT_SLOT;
+    while root < root_count {
+        intents[root as usize].target_slot = root;
+        intents[root as usize].source_root_index = root;
+        root += 1;
+    }
+    intents[root_count as usize] = InitialHandleIntent {
+        target_slot: root_count,
+        source_kind: BootHandleSourceKind::BootMonotonicClock,
+        resource_key: 0,
+        source_root_index: NO_ROOT_INDEX,
+        interface_revision: BOOT_MONOTONIC_CLOCK_INTERFACE_REVISION,
+        rights: CLOCK_RIGHT_READ_NOW,
+        operation_budget: PM_BOOT_CLOCK_OPERATION_BUDGET,
+        delegation_depth: 0,
+        resource_units: 0,
+        interface_id: BOOT_MONOTONIC_CLOCK_INTERFACE_ID,
+    };
+    intents
+}
+
+pub const M1_SYSTEM_PM_INITIAL_HANDLE_INTENTS: [InitialHandleIntent; 10] = m1_pm_intents();
+pub const M1_NORMAL_PM_INITIAL_HANDLE_INTENTS: [InitialHandleIntent; 5] = m1_pm_intents();
+
+pub const fn m1_pm_initial_handle_intents(system: bool) -> &'static [InitialHandleIntent] {
+    if system {
+        &M1_SYSTEM_PM_INITIAL_HANDLE_INTENTS
+    } else {
+        &M1_NORMAL_PM_INITIAL_HANDLE_INTENTS
+    }
+}
+
+/// Return one machine-approved publication record for the local PM table.
+pub fn m1_pm_initial_handle_policy(
+    initial_handle_plan_digest: [u8; 32],
+    system: bool,
+    index: u32,
+) -> Option<MachineInitialHandlePolicy> {
+    let root_count = if system {
+        shared::boot_policy::M1_SYSTEM_ROOT_COUNT
+    } else {
+        shared::boot_policy::M1_NORMAL_ROOT_COUNT
+    };
+    if initial_handle_plan_digest == [0; 32] || index > root_count {
+        return None;
+    }
+    let publication = if index == root_count {
+        MachineHandlePublicationProfile::MachineFacet(MachineFacetPolicyProfile {
+            operation_set_id: BOOT_MONOTONIC_CLOCK_OPERATION_SET_ID,
+            facet_policy_id: BOOT_CLOCK_FACET_POLICY_ID,
+        })
+    } else {
+        MachineHandlePublicationProfile::None
+    };
+    Some(MachineInitialHandlePolicy {
+        initial_handle_plan_digest,
+        handle_index: index,
+        deadline_window_ticks: M1_PM_HANDLE_DEADLINE_WINDOW_TICKS,
+        publication,
+    })
+}
+
+#[cfg(test)]
+mod m1_pm_initial_handle_tests {
+    use super::*;
+
+    #[test]
+    fn m1_pm_windows_have_exact_local_slots_and_clock_facet() {
+        for (system, root_count) in [
+            (true, shared::boot_policy::M1_SYSTEM_ROOT_COUNT),
+            (false, shared::boot_policy::M1_NORMAL_ROOT_COUNT),
+        ] {
+            let intents = m1_pm_initial_handle_intents(system);
+            assert_eq!(intents.len(), root_count as usize + 1);
+            assert_eq!(intents[0].source_kind, BootHandleSourceKind::ProcessSelf);
+            for root in 1..root_count {
+                let intent = intents[root as usize];
+                assert_eq!(intent.target_slot, root);
+                assert_eq!(intent.source_kind, BootHandleSourceKind::RootStartPermit);
+                assert_eq!(intent.source_root_index, root);
+                assert_eq!(
+                    m1_pm_initial_handle_policy([1; 32], system, root)
+                        .unwrap()
+                        .publication,
+                    MachineHandlePublicationProfile::None
+                );
+            }
+            let clock = intents[root_count as usize];
+            assert_eq!(clock.target_slot, root_count);
+            assert_eq!(clock.source_kind, BootHandleSourceKind::BootMonotonicClock);
+            assert!(matches!(
+                m1_pm_initial_handle_policy([1; 32], system, root_count)
+                    .unwrap()
+                    .publication,
+                MachineHandlePublicationProfile::MachineFacet(MachineFacetPolicyProfile {
+                    operation_set_id: BOOT_MONOTONIC_CLOCK_OPERATION_SET_ID,
+                    facet_policy_id: BOOT_CLOCK_FACET_POLICY_ID,
+                })
+            ));
+            assert!(m1_pm_initial_handle_policy([0; 32], system, 0).is_none());
+            assert!(m1_pm_initial_handle_policy([1; 32], system, root_count + 1).is_none());
+        }
+        assert_ne!(
+            m1_pm_initial_handle_intents(true),
+            m1_pm_initial_handle_intents(false)
+        );
+    }
 }
 
 pub const CONTROL_PAGES: [MachineBootRange; 2] = [

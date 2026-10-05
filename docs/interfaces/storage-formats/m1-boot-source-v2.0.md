@@ -172,6 +172,15 @@ StartupData v2 必须为 `NoEnvironment`、无 provisioning、**恰好一个** a
 任何 permit 前拒绝。两份 PM 的原 ELF/package identity 可以相同，但包含 argv 的
 RootImageBytes digest 按 VM 各自批准。旧 C4 无 argv 的 PM Entry 只属于历史 generation。
 
+QEMU 的 M1 PM 机器输入在 `machines/qemu-virt-m1-c3.rs` 明确分配
+`grant_policy_revision=4`，两侧都使用有限的 `12000 * 10_000_000` ticks launch
+window，以及逐 handle 的 `u64::MAX / 2` ticks deadline window。它们是本机器的
+批准值，不是 source v2 的通用默认值；producer 与 profile projection 必须逐项
+全等核对，不接受调用方提供的 revision、timeout 或 publication 覆盖。只有本地
+clock slot 发布既有 BootMonotonicClock machine facet，其余 slot 不发布 facet；
+ProcessSelf 的 snapshot 权限和 clock 的 ReadNow 权限各使用既有 operation budget
+`1`。这些值的完整双 VM 资源与 guest 验收仍归 B1，不以 host artifact 成功替代。
+
 ## 4. 消费与 lease 闭包
 
 HiveBase 仅在**完整 source**验签、digest、两 bundle canonical、machine topology
