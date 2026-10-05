@@ -48,6 +48,8 @@ F1 尚未闭合。普通 SYSTEM 的 machine scoped grant 来源与 mint producer
 
 BP1 的默认图目前只有 PackageRevision/Entry ordinal，同一包入口在不同 provider/deployment 选择下不能固定同一个 Action/LoadPlan。F1 的[tasks 2.1](tasks.md)仍须定义从不可变 Assembly、checked deployment 和正确 SYSTEM/User 授权来源导出的持久 exact target，再让 BP1/BP2 引用它；已完成的 System subject/wire 支持不替代该目标，也不得把现有 User-oriented `NativeAction` digest 当 SYSTEM target，或靠配置自报 digest、UserId=0 补洞。此项未完成时，BP1 host parser 的通过不授真实 launch。
 
+见[普通目标边界审阅](evidence/20261006-ordinary-target-boundary-review.md)。下一步静态范围涵盖 deployment subject、namespace matching、resource parent、Action binding 与 load-plan reconstruction，并记录所需的格式代际切换和反例。任务 2.1 与 BP1 2.1a 在来源可追溯性及真实 consumer 的同目标行为得到验证前仍保持开放。
+
 [生产 assembler 接点审计](../poc-to-target-cutover/reviews/20261005-b1-v3-and-assembler-review.md)进一步固定 F1/F2 的实际前置：旧 assembler 初始六 handle 没有普通 LaunchAuthority/PM client，旧 Entry 在 Ready 前必调 Identity `DescribeRecovery`，Ready 后只有 sleep。D139 的 SYSTEM/normal 共用同一 assembler 主链，由本地批准 profile 与可信本机 exports 参数化；不能重排旧 C4 bytes 或复制常驻 bootstrap assembler。B1/F1 共同交付本地 scoped launch/PM/MM、Package、自域 raw、初始输入及 normal exports 的生产 grant；F2 在 Identity/Credential、用户 namespace/env 尚未运行时完成 assembler 恢复及首普通 loader 的最小交接，原用户 admission 之后仍核真实 Identity。删除 StartAfter 位、忽略 Identity 错误或只报告旧 Ready 均不满足此门。
 
 ### F2 — 最早普通SYSTEM服务启动
