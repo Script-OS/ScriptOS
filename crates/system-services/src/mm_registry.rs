@@ -686,6 +686,34 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
             .and_then(|_| self.layouts.get(root_index)?.as_ref())
     }
 
+    /// Match the complete kernel-imported local roster before choosing M1 Ready or serving any
+    /// request. The count distinguishes the two fixed rosters only after every role/index matches;
+    /// this observation does not validate a request identity or mint authority.
+    #[cfg(feature = "c4-memory-import")]
+    pub fn m1_local_system_contract(&self) -> Result<bool, MmBootRegistryError> {
+        if self.phase == MmBootRegistryPhase::Vacant {
+            return Err(MmBootRegistryError::WrongPhase);
+        }
+        let header = self.header.ok_or(MmBootRegistryError::WrongPhase)?;
+        let system = match header.root_count {
+            shared::boot_policy::M1_SYSTEM_ROOT_COUNT => true,
+            shared::boot_policy::M1_NORMAL_ROOT_COUNT => false,
+            _ => return Err(MmBootRegistryError::InvalidRecord),
+        };
+        for (index, client) in shared::system_boot::m1_mm_client_contract(system)
+            .iter()
+            .enumerate()
+        {
+            if self.root(index).is_none_or(|root| {
+                root.root_index != index as u32 || root.role != client.root_role_id
+            }) || !client.operations.is_supported()
+            {
+                return Err(MmBootRegistryError::InvalidRecord);
+            }
+        }
+        Ok(system)
+    }
+
     /// Check the current Receive caller against the generation's root-indexed operation contract
     /// before decoding payload or reserving any layout. The contract comes from the same machine
     /// projection as the import, never from the caller. No request high-water or layout is changed.
@@ -2033,6 +2061,206 @@ mod tests {
             package_instance_id: 4,
             issuer_revision: 7,
         }
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    #[test]
+    fn m1_complete_import_roster_selects_local_operations_and_rejects_old_indices() {
+        use shared::system_boot::{m1_mm_client_contract, m1_mm_client_operations};
+        let mut vacant = MmBootRegistry::<11, 11, 11>::new();
+        assert_eq!(
+            vacant.m1_local_system_contract(),
+            Err(MmBootRegistryError::WrongPhase)
+        );
+        for system in [true, false] {
+            let roles = m1_mm_client_contract(system)
+                .iter()
+                .map(|row| row.root_role_id)
+                .collect::<std::vec::Vec<_>>();
+            let words = local_roster_fixture(&roles);
+            let view = BootMemoryImportStreamView::parse(&words).unwrap();
+            let mut registry = MmBootRegistry::<11, 11, 11>::new();
+            registry.stage(view).unwrap();
+            assert_eq!(registry.m1_local_system_contract(), Ok(system));
+            let operations = m1_mm_client_operations(system);
+            let anonymous = shared::memory_service::MM_SYSTEM_MEMORY_OPERATION_RESERVE_ANONYMOUS;
+            let assembler = ReceivedCallerIdentity {
+                subject_role: 11,
+                ..driver_caller()
+            };
+            assert_eq!(
+                registry
+                    .authorize_system_memory_request(mm_envelope(assembler, anonymous), operations),
+                Err(MmRuntimeLayoutError::NotActive)
+            );
+            registry.mark_ready().unwrap();
+            assert_eq!(registry.m1_local_system_contract(), Ok(system));
+            assert_eq!(
+                registry
+                    .authorize_system_memory_request(mm_envelope(assembler, anonymous), operations),
+                Ok(())
+            );
+            for forbidden in [
+                shared::memory_service::MM_SYSTEM_MEMORY_OPERATION_RESERVE_DEVICE_LAYOUT,
+                shared::memory_service::MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_PINNED_DMA_WINDOW,
+            ] {
+                assert_eq!(
+                    registry.authorize_system_memory_request(
+                        mm_envelope(assembler, forbidden),
+                        operations
+                    ),
+                    Err(MmRuntimeLayoutError::UnauthorizedCaller)
+                );
+            }
+            for caller in [
+                ReceivedCallerIdentity {
+                    workspace_id: 4,
+                    ..assembler
+                },
+                ReceivedCallerIdentity {
+                    workspace_generation: 2,
+                    ..assembler
+                },
+                ReceivedCallerIdentity {
+                    subject_primary: 8,
+                    issuer_revision: 8,
+                    ..assembler
+                },
+                ReceivedCallerIdentity {
+                    subject_role: 1,
+                    ..assembler
+                },
+            ] {
+                assert_eq!(
+                    registry.authorize_system_memory_request(
+                        mm_envelope(caller, anonymous),
+                        operations
+                    ),
+                    Err(MmRuntimeLayoutError::UnauthorizedCaller)
+                );
+            }
+            if !system {
+                let old_block = ReceivedCallerIdentity {
+                    subject_role: 4,
+                    ..assembler
+                };
+                assert_eq!(registry.authorize_system_memory_request(mm_envelope(old_block,
+                    shared::memory_service::MM_SYSTEM_MEMORY_OPERATION_RESERVE_DEVICE_LAYOUT), operations),
+                    Err(MmRuntimeLayoutError::UnauthorizedCaller));
+            }
+            assert_eq!(registry.runtime_layout_count(), 0);
+        }
+        for roles in [
+            &[1, 2, 3, 4][..],
+            &[1, 2, 3, 4, 5, 6, 7, 8, 9][..],
+            &shared::system_boot::C3_ROOT_ROLE_IDS[..],
+            &shared::system_boot::QEMU_VIRT_M1_ROOT_ROLE_IDS[..],
+            &[1, 2, 3, 4, 5, 6, 7, 11, 8][..],
+        ] {
+            let words = local_roster_fixture(roles);
+            vacant
+                .stage(BootMemoryImportStreamView::parse(&words).unwrap())
+                .unwrap();
+            assert_eq!(
+                vacant.m1_local_system_contract(),
+                Err(MmBootRegistryError::InvalidRecord)
+            );
+            vacant = MmBootRegistry::new();
+        }
+    }
+
+    /// Expand the existing strict single-root import fixture into a complete local stream. Each
+    /// root keeps one distinct object/page/address space and its own charge role; these test
+    /// records carry no live kernel authority and use fixture budgets, not M1 resource evidence.
+    #[cfg(feature = "c4-memory-import")]
+    fn local_roster_fixture(roles: &[u64]) -> std::vec::Vec<u64> {
+        let base = fixture();
+        let view = BootMemoryImportStreamView::parse(&base).unwrap();
+        let root_base = view.root_payload(0).unwrap();
+        let object_base = view.object_payload(0).unwrap();
+        let page_base = view.page_payload(0).unwrap();
+        let count = roles.len();
+        let mut words = std::vec![0; expected_stream_words(count, count, count, 0).unwrap()];
+        words[..BOOT_MEMORY_IMPORT_HEADER_WORDS]
+            .copy_from_slice(&base[..BOOT_MEMORY_IMPORT_HEADER_WORDS]);
+        words[2] = words.len() as u64;
+        words[3] = pack(count as u32, count as u32);
+        words[4] = pack(count as u32, 0);
+        words[11] = pack(32, 1);
+        words[12] = count as u64 + 1;
+        words[13] = count as u64 + 1;
+        let mut offset = BOOT_MEMORY_IMPORT_HEADER_WORDS;
+        for (index, role) in roles.iter().enumerate() {
+            put_record_header(
+                &mut words,
+                offset,
+                ROOT_TAG,
+                index,
+                BOOT_MEMORY_IMPORT_ROOT_PAYLOAD_WORDS,
+            );
+            let payload = &mut words[offset + BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS
+                ..offset
+                    + BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS
+                    + BOOT_MEMORY_IMPORT_ROOT_PAYLOAD_WORDS];
+            payload.copy_from_slice(root_base);
+            payload[0] = index as u64;
+            payload[1] = *role;
+            payload[2] = pack(16 + index as u32, 1);
+            payload[10] = index as u64 + 1;
+            payload[11] = pack(index as u32, 1);
+            offset +=
+                BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS + BOOT_MEMORY_IMPORT_ROOT_PAYLOAD_WORDS;
+        }
+        for (index, role) in roles.iter().enumerate() {
+            put_record_header(
+                &mut words,
+                offset,
+                OBJECT_TAG,
+                index,
+                BOOT_MEMORY_IMPORT_OBJECT_PAYLOAD_WORDS,
+            );
+            let payload = &mut words[offset + BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS
+                ..offset
+                    + BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS
+                    + BOOT_MEMORY_IMPORT_OBJECT_PAYLOAD_WORDS];
+            payload.copy_from_slice(object_base);
+            payload[1] = pack(index as u32, 0);
+            payload[2] = pack(index as u32, 1);
+            payload[3] = index as u64 + 1;
+            payload[5] = index as u64 + 1;
+            payload[9] = *role;
+            payload[26] = payload[3];
+            payload[28] = payload[2];
+            payload[31] = payload[5];
+            payload[35] = *role;
+            payload[45] = pack(16 + index as u32, 1);
+            offset +=
+                BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS + BOOT_MEMORY_IMPORT_OBJECT_PAYLOAD_WORDS;
+        }
+        for index in 0..count {
+            put_record_header(
+                &mut words,
+                offset,
+                PAGE_TAG,
+                index,
+                BOOT_MEMORY_IMPORT_PAGE_PAYLOAD_WORDS,
+            );
+            let payload = &mut words[offset + BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS
+                ..offset
+                    + BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS
+                    + BOOT_MEMORY_IMPORT_PAGE_PAYLOAD_WORDS];
+            payload.copy_from_slice(page_base);
+            payload[0] = pack(index as u32, 0);
+            payload[5] = payload[0];
+            payload[7] = pack(index as u32, 1);
+            payload[8] += index as u64;
+            payload[9] += index as u64;
+            offset +=
+                BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS + BOOT_MEMORY_IMPORT_PAGE_PAYLOAD_WORDS;
+        }
+        let digest = compute_transfer_digest(&words);
+        put_digest(&mut words, 18, digest);
+        words
     }
 
     fn request(raw: u64) -> MmSystemMemoryRequestId {

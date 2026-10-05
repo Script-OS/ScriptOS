@@ -13,6 +13,12 @@ use core::{cell::UnsafeCell, hint::spin_loop};
 compile_error!("the ScriptOS boot-memory import stream currently requires a little-endian target");
 #[cfg(all(target_os = "scriptos", not(target_pointer_width = "64")))]
 compile_error!("the ScriptOS boot-memory import window currently requires a 64-bit target");
+#[cfg(all(
+    target_os = "scriptos",
+    feature = "m1-boot",
+    not(feature = "c4-memory-import")
+))]
+compile_error!("M1 MM requires the anonymous MemoryControl and SystemMemory import vocabulary");
 
 #[cfg(target_os = "scriptos")]
 use runtime_native::trap::{FaultReceiveDelivery, FaultReplySuccess};
@@ -49,8 +55,8 @@ use shared::{
         MEMORY_CONTROL_DESCRIPTOR_MAX_WORDS, RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES,
     },
     memory_service::{
-        MmDeviceLayoutSpec, MmSystemMemoryProviderStatus, MmSystemMemoryReply,
-        MmSystemMemoryRequest, MmSystemMemoryRequestId,
+        MmDeviceLayoutSpec, MmSystemMemoryOperations, MmSystemMemoryProviderStatus,
+        MmSystemMemoryReply, MmSystemMemoryRequest, MmSystemMemoryRequestId,
     },
     startup_abi::StartupEnvironment,
     system_boot::{
@@ -60,13 +66,21 @@ use shared::{
     },
 };
 
-#[cfg(all(target_os = "scriptos", feature = "c4-memory-import"))]
+#[cfg(all(
+    target_os = "scriptos",
+    feature = "c4-memory-import",
+    not(feature = "m1-boot")
+))]
 use shared::system_boot::{
     c4_mm_ready_contract_digest as mm_ready_contract_digest,
     C4_MM_CLIENT_OPERATIONS as MM_CLIENT_OPERATIONS,
     QEMU_VIRT_M1_ROOT_ROLE_IDS as MM_ROOT_ROLE_IDS,
 };
-#[cfg(all(target_os = "scriptos", not(feature = "c4-memory-import")))]
+#[cfg(all(
+    target_os = "scriptos",
+    not(feature = "c4-memory-import"),
+    not(feature = "m1-boot")
+))]
 use shared::system_boot::{
     mm_ready_contract_digest, C3_MM_CLIENT_OPERATIONS as MM_CLIENT_OPERATIONS,
     C3_ROOT_ROLE_IDS as MM_ROOT_ROLE_IDS,
@@ -166,18 +180,18 @@ fn mm_main(context: StartupContext<'static>) -> ! {
         )
     });
 
-    preflight_runtime_contract(registry).unwrap_or_else(|error| {
-        park_initialization_pending(
-            MmInitializationFailureStage::RuntimeContract,
-            kernel_call_failure_status(error),
-        )
-    });
+    let (operations, ready_contract) =
+        preflight_runtime_contract(registry).unwrap_or_else(|error| {
+            park_initialization_pending(
+                MmInitializationFailureStage::RuntimeContract,
+                kernel_call_failure_status(error),
+            )
+        });
 
     loop {
-        let ready =
-            TrapCall::boot_root_ready(mm_ready_contract_digest()).unwrap_or_else(|status| {
-                park_initialization_pending(MmInitializationFailureStage::ReadyPrepare, status)
-            });
+        let ready = TrapCall::boot_root_ready(ready_contract).unwrap_or_else(|status| {
+            park_initialization_pending(MmInitializationFailureStage::ReadyPrepare, status)
+        });
         match unsafe { invoke(ready) }.and_then(|result| result.expect_empty()) {
             Ok(()) => {
                 registry
@@ -195,7 +209,7 @@ fn mm_main(context: StartupContext<'static>) -> ! {
         }
     }
 
-    serve_system_memory(registry)
+    serve_system_memory(registry, operations)
 }
 
 #[cfg(target_os = "scriptos")]
@@ -218,7 +232,14 @@ fn import_window_description(
 /// BootMonotonic Clock and the provider Endpoint wait facet. A request already visible before
 /// Ready proves a broken StartAfter/invocation-policy graph and is not dequeued.
 #[cfg(target_os = "scriptos")]
-fn preflight_runtime_contract(registry: &SystemMmBootRegistry) -> Result<(), KernelCallError> {
+fn preflight_runtime_contract(
+    registry: &SystemMmBootRegistry,
+) -> Result<(&'static [MmSystemMemoryOperations], [u8; 32]), KernelCallError> {
+    #[cfg(feature = "m1-boot")]
+    let system = registry
+        .m1_local_system_contract()
+        .map_err(|_| KernelCallError::Kernel(KernelStatus::AbiRevisionMismatch))?;
+    #[cfg(not(feature = "m1-boot"))]
     if registry
         .header()
         .is_none_or(|header| header.root_count as usize != MM_CLIENT_OPERATIONS.len())
@@ -260,7 +281,14 @@ fn preflight_runtime_contract(registry: &SystemMmBootRegistry) -> Result<(), Ker
         Err(KernelCallError::Kernel(KernelStatus::DeadlineExceeded)) => Ok(()),
         Ok(_) => Err(KernelCallError::Kernel(KernelStatus::OperationDenied)),
         Err(error) => Err(error),
-    }
+    }?;
+    #[cfg(feature = "m1-boot")]
+    return Ok((
+        shared::system_boot::m1_mm_client_operations(system),
+        shared::system_boot::m1_mm_ready_contract_digest(system),
+    ));
+    #[cfg(not(feature = "m1-boot"))]
+    Ok((&MM_CLIENT_OPERATIONS, mm_ready_contract_digest()))
 }
 
 #[cfg(target_os = "scriptos")]
@@ -282,7 +310,10 @@ fn close_control_buffer(snapshot: ControlBufferSnapshot) -> Result<(), KernelCal
 /// configured SystemMemory operation set, so a missing Reply handle or a noncanonical kernel
 /// envelope is an ABI boundary failure rather than a recoverable client protocol error.
 #[cfg(target_os = "scriptos")]
-fn serve_system_memory(registry: &'static mut SystemMmBootRegistry) -> ! {
+fn serve_system_memory(
+    registry: &'static mut SystemMmBootRegistry,
+    operations: &'static [MmSystemMemoryOperations],
+) -> ! {
     let mut expected_sequence = 0;
     let mut fault_first = true;
     loop {
@@ -297,9 +328,7 @@ fn serve_system_memory(registry: &'static mut SystemMmBootRegistry) -> ! {
             unreachable!("fault work is consumed before ordinary dispatch")
         };
         fault_first = true;
-        if let Err(error) =
-            registry.authorize_system_memory_request(envelope, &MM_CLIENT_OPERATIONS)
-        {
+        if let Err(error) = registry.authorize_system_memory_request(envelope, operations) {
             commit_system_memory_reply(
                 reply,
                 MmSystemMemoryReply::Failed(mm_runtime_layout_failure_status(error)),

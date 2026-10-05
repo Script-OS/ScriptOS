@@ -443,6 +443,29 @@ pub fn build_c4_mm_root_artifact(
     Ok(artifact)
 }
 
+/// Build one M1 local MM artifact. Its unchanged five grants use MemoryControl v4/SystemMemory
+/// v3; its distinct Ready binds the exact four/nine-root local client contract.
+pub fn build_m1_mm_root_artifact(
+    elf: &[u8],
+    policy: C3SystemRootBuildPolicy,
+    provenance: SystemRootBuildProvenance<'_>,
+    system: bool,
+) -> Result<C3SystemRootArtifact, C3SystemRootBuildError> {
+    if policy.root_image_bytes_object != 7 {
+        return Err(C3SystemRootBuildError::InvalidPolicy);
+    }
+    let artifact = assemble_c3_system_root_artifact(
+        elf,
+        policy,
+        provenance,
+        C3SystemRootKind::Mm,
+        shared::system_boot::m1_mm_ready_contract_digest(system),
+        true,
+    )?;
+    artifact.m1_mm_machine_boot_root_profile(system)?;
+    Ok(artifact)
+}
+
 /// Build the canonical startup Audit collector root artifact (root index 2).
 pub fn build_audit_root_artifact(
     elf: &[u8],
@@ -862,6 +885,29 @@ impl C3SystemRootArtifact {
             c4_mm_ready_contract_digest(),
             true,
         )
+    }
+
+    pub fn m1_mm_machine_boot_root_profile(
+        &self,
+        system: bool,
+    ) -> Result<MachineBootRootProfile<'_>, C3SystemRootBuildError> {
+        let profile = self.machine_boot_root_profile_for(
+            C3SystemRootKind::Mm,
+            shared::system_boot::m1_mm_ready_contract_digest(system),
+            true,
+        )?;
+        let plan = RootImagePlanView::parse(&self.plan)
+            .map_err(|_| C3SystemRootBuildError::InvalidPlan)?;
+        let startup = plan
+            .validate_image_bytes(7, &self.image)
+            .map_err(|_| C3SystemRootBuildError::InvalidPlan)?;
+        if startup.header().argv_count != 0
+            || startup.header().environment
+                != shared::startup_abi::StartupEnvironment::NoEnvironment
+        {
+            return Err(C3SystemRootBuildError::InvalidPlan);
+        }
+        Ok(profile)
     }
 
     /// Construction input only. Live [`Self::machine_boot_root_profile`] still requires
@@ -2947,6 +2993,63 @@ mod tests {
         wrong_slot.root_image_bytes_object = 7;
         assert_eq!(
             build_m1_pm_root_artifact(elf, wrong_slot, root_provenance(&signing_key), false),
+            Err(C3SystemRootBuildError::InvalidPolicy)
+        );
+    }
+
+    #[test]
+    fn m1_mm_artifacts_bind_their_complete_local_client_ready_contract() {
+        check_m1_mm_artifacts(&fixture_elf());
+    }
+
+    #[test]
+    #[ignore = "requires SCRIPTOS_M1_MM_ELF from the pinned RV64 M1 MM build"]
+    fn m1_mm_real_elf_builds_both_complete_root_artifacts() {
+        let path = std::env::var("SCRIPTOS_M1_MM_ELF").expect("real M1 MM ELF path is required");
+        check_m1_mm_artifacts(&std::fs::read(path).expect("real M1 MM ELF must be readable"));
+    }
+
+    fn check_m1_mm_artifacts(elf: &[u8]) {
+        let signing_key = SigningKey::from_bytes(&[0x76; 32]);
+        let mut policy = root_policy();
+        policy.root_image_bytes_object = 7;
+        let system =
+            build_m1_mm_root_artifact(elf, policy, root_provenance(&signing_key), true).unwrap();
+        policy.system_workspace_id += 1;
+        policy.workspace_generation += 1;
+        let normal =
+            build_m1_mm_root_artifact(elf, policy, root_provenance(&signing_key), false).unwrap();
+        for (artifact, system) in [(&system, true), (&normal, false)] {
+            let profile = artifact.m1_mm_machine_boot_root_profile(system).unwrap();
+            assert_eq!(profile.initial_handle_count, 5);
+            assert_eq!(
+                profile.grant_policy_revision,
+                qemu_virt_m1_c3::C4_MM_GRANT_POLICY_REVISION
+            );
+            assert_eq!(
+                profile.ready_contract_digest,
+                shared::system_boot::m1_mm_ready_contract_digest(system)
+            );
+            assert!(profile.memory_handoff_recipient);
+            assert!(!profile.pm_genesis);
+            assert_eq!(profile.direct_dependency_mask, 1);
+            assert!(artifact.m1_mm_machine_boot_root_profile(!system).is_err());
+            assert!(artifact.machine_boot_root_profile().is_err());
+            assert!(artifact.c4_mm_machine_boot_root_profile().is_err());
+        }
+        assert_ne!(
+            system.package_revision_digest(),
+            normal.package_revision_digest()
+        );
+        assert_eq!(system.initial_handle_plan(), normal.initial_handle_plan());
+        let mut wrong_deadline = normal.clone();
+        wrong_deadline.machine_handles[4].deadline_window_ticks += 1;
+        assert!(wrong_deadline
+            .m1_mm_machine_boot_root_profile(false)
+            .is_err());
+        policy.root_image_bytes_object = 3;
+        assert_eq!(
+            build_m1_mm_root_artifact(elf, policy, root_provenance(&signing_key), false),
             Err(C3SystemRootBuildError::InvalidPolicy)
         );
     }

@@ -59,6 +59,8 @@ PM 已有[四/九根本地授权表拒绝门](evidence/20261005-b1-pm-grant-topo
 
 2.4 已按[双配置修复证据](evidence/20261005-b1-v3-feature-gate.md)只给 golden assertion 加相同 feature gate；默认 223/223 和 `boot-handoff` 265/265 通过。测试编译回归已关闭，真实 producer、grants、assembler 主链和运行时批准仍属于 2.2/2.3/F1/F2/BP3。
 
+MM 的[本地 typed 合同、complete artifact 与 Entry gate](evidence/20261005-b1-mm-local-contract.md)现已在既有 shared/packaging/registry/Entry 中交付：按实际语义角色固定九/四表，Ready 同时覆盖 mode/role/op/Endpoint；实际 kernel import 的完整 roster 先核对，再沿原 Receive 身份门服务。M1 MM 的实际 RV64 ELF 与两侧 artifact、strict import 正反语料通过。旧 kernel adapter 尚无受批准 M1 local input，F1/F2 assembler 主链及普通 launch 仍开放；本片不切换旧 generation，不完成 2.2/2.3/2.5 或 full MM/guest 验收。
+
 ### B2 — 一次性物化与分阶段启动
 
 | 项目 | 合同 |

@@ -1,0 +1,129 @@
+{
+  "date": "2026-10-05",
+  "base_commit": "7764e08743d0fcb5392ae495579586d74b810b6a",
+  "product_worktree": {
+    "crates/shared/src/system_boot.rs": {
+      "bytes": 176931,
+      "sha256": "5a4bf4d39daf31652a55511af4d80cb289342bc552d8310568cd976dbae5e802"
+    },
+    "crates/packaging/src/c3_system_boot.rs": {
+      "bytes": 138445,
+      "sha256": "773cea1c7f9cef9a411a6de1424b33c4a847f4b6eb300e5e12120e63a8526396"
+    },
+    "crates/system-services/src/mm_registry.rs": {
+      "bytes": 147582,
+      "sha256": "7c38c1b8bec9d014a82b1789810e80f2b35f6fdea3811355f8cc1d0883c8aeb9"
+    },
+    "crates/system-services/src/bin/memory-manager.rs": {
+      "bytes": 58642,
+      "sha256": "cfd79bbd39e67ebc2f60c3396389b2de17763198b4491a68c063b7173ca9e786"
+    }
+  },
+  "mm_elf": {
+    "bytes": 679616,
+    "sha256": "f81565e4da093bcf0aacc02a8dd098eb140b13f3f3f8a5f74eb0d1cc1e0d8690",
+    "toolchain": "nightly-2026-07-20",
+    "target": "targets/scriptos-rv64.json",
+    "features": "m1-boot,c4-memory-import",
+    "provenance": "cross-built Native MM; host artifact uses test provenance only"
+  },
+  "logs": {
+    "mm-cross.log": {
+      "bytes": 2849,
+      "sha256": "d85960b2ad86781a4906667a84e7be5ba8f73c6245083ad57b2eb6da1657df7d",
+      "exit_code": 0,
+      "test_results": []
+    },
+    "mm-real-artifact.log": {
+      "bytes": 1325,
+      "sha256": "a89606b82e114ee5112f52344357500748f403a5164cc20c0c68b1e6fb9d1d34",
+      "exit_code": 0,
+      "test_results": [
+        {
+          "passed": 1,
+          "ignored": 0,
+          "filtered": 157
+        }
+      ]
+    },
+    "mm-registry-host.log": {
+      "bytes": 28503,
+      "sha256": "ff5213f15c5e155944c27419706d761aa6a4355dadac82ff2b6e7f6b79374b09",
+      "exit_code": 0,
+      "test_results": [
+        {
+          "passed": 273,
+          "ignored": 0,
+          "filtered": 0
+        }
+      ]
+    },
+    "packaging-host.log": {
+      "bytes": 16429,
+      "sha256": "a987be7c510342b627098b8a98e3fcf0b9e93f396245dab61c97f38102e5a6b0",
+      "exit_code": 0,
+      "test_results": [
+        {
+          "passed": 148,
+          "ignored": 10,
+          "filtered": 0
+        }
+      ]
+    },
+    "shared-boot.log": {
+      "bytes": 25233,
+      "sha256": "b52d3f812f84134522635a599f04a70b572ba9182070796945901035232ed49b",
+      "exit_code": 0,
+      "test_results": [
+        {
+          "passed": 267,
+          "ignored": 0,
+          "filtered": 0
+        }
+      ]
+    },
+    "shared-c4.log": {
+      "bytes": 25695,
+      "sha256": "56796105bfd4222943f738fbf354a19e89f6345dd6dc26803dc06804451af3ac",
+      "exit_code": 0,
+      "test_results": [
+        {
+          "passed": 272,
+          "ignored": 0,
+          "filtered": 0
+        }
+      ]
+    },
+    "mm-c3-cross.log": {
+      "bytes": 3073,
+      "sha256": "2842a39029134037d06b6e75f8d25fa5eba5f738269ec5ae7c2360d26d237a04",
+      "exit_code": 0,
+      "test_results": []
+    },
+    "mm-c4-cross.log": {
+      "bytes": 2655,
+      "sha256": "3380f345e520b4af33cb71eab0692eb08ca6ad3eb7acdb10a1ba73194be60e88",
+      "exit_code": 0,
+      "test_results": []
+    }
+  },
+  "other_checks": {
+    "rustfmt-check": 0,
+    "diff-check": 0,
+    "openspec-strict": 0
+  },
+  "not_verified": [
+    "approved two-VM machine source",
+    "kernel M1 local input/adapter",
+    "private handoff/lease",
+    "seed failure/health/D90",
+    "ordinary SYSTEM identity/launch",
+    "full resource budgets/debt/call graph",
+    "guest"
+  ],
+  "cleanup": {
+    "owned_target": "/tmp/scriptos-b1-mm-artifact-target",
+    "approx_bytes": 170917888,
+    "policy": "remove after preserving small proof and actual MM ELF; leave shared target intact"
+  }
+}

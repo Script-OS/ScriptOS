@@ -239,6 +239,133 @@ pub const C4_MM_CLIENT_OPERATIONS: [MmSystemMemoryOperations; C4_SYSTEM_ROOT_COU
     operations
 };
 
+/// One acyclic QEMU local-MM contract row. The role, operation subset and local client selector
+/// travel together; an imported index must never select a different historical role.
+#[cfg(feature = "boot-handoff")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct M1MmClientContract {
+    pub root_role_id: u64,
+    pub operations: MmSystemMemoryOperations,
+    pub endpoint: Option<RawHandle>,
+}
+
+#[cfg(feature = "boot-handoff")]
+const M1_MM_DEVICE_OPERATIONS: MmSystemMemoryOperations = MmSystemMemoryOperations::new(&[
+    MM_SYSTEM_MEMORY_OPERATION_RESERVE_DEVICE_LAYOUT,
+    MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_PINNED_DMA_WINDOW,
+])
+.unwrap();
+#[cfg(feature = "boot-handoff")]
+const M1_MM_BULK_OPERATIONS: MmSystemMemoryOperations =
+    MmSystemMemoryOperations::new(&[MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW])
+        .unwrap();
+/// Package retains its catalog heap; each assembler has a local preparation heap. These explicit
+/// subsets do not grant device layout or DMA operations to either content consumer.
+#[cfg(feature = "boot-handoff")]
+const M1_MM_CONTENT_OPERATIONS: MmSystemMemoryOperations = MmSystemMemoryOperations::new(&[
+    MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW,
+    MM_SYSTEM_MEMORY_OPERATION_RESERVE_ANONYMOUS,
+    MM_SYSTEM_MEMORY_OPERATION_COMMIT_ANONYMOUS,
+    MM_SYSTEM_MEMORY_OPERATION_DECOMMIT_ANONYMOUS,
+    MM_SYSTEM_MEMORY_OPERATION_RELEASE_ANONYMOUS,
+])
+.unwrap();
+
+#[cfg(feature = "boot-handoff")]
+pub const QEMU_M1_SYSTEM_MM_CLIENTS: [M1MmClientContract; M1_SYSTEM_ROOT_COUNT as usize] = [
+    M1MmClientContract {
+        root_role_id: QEMU_VIRT_M1_ROOT_ROLE_IDS[0],
+        operations: MmSystemMemoryOperations::EMPTY,
+        endpoint: None,
+    },
+    M1MmClientContract {
+        root_role_id: QEMU_VIRT_M1_ROOT_ROLE_IDS[1],
+        operations: MmSystemMemoryOperations::EMPTY,
+        endpoint: None,
+    },
+    M1MmClientContract {
+        root_role_id: QEMU_VIRT_M1_ROOT_ROLE_IDS[2],
+        operations: MmSystemMemoryOperations::EMPTY,
+        endpoint: None,
+    },
+    M1MmClientContract {
+        root_role_id: QEMU_VIRT_M1_ROOT_ROLE_IDS[3],
+        operations: M1_MM_DEVICE_OPERATIONS,
+        endpoint: Some(block_driver_memory_endpoint_handle()),
+    },
+    M1MmClientContract {
+        root_role_id: QEMU_VIRT_M1_ROOT_ROLE_IDS[4],
+        operations: M1_MM_DEVICE_OPERATIONS,
+        endpoint: Some(rng_driver_memory_endpoint_handle()),
+    },
+    M1MmClientContract {
+        root_role_id: QEMU_VIRT_M1_ROOT_ROLE_IDS[5],
+        operations: M1_MM_BULK_OPERATIONS,
+        endpoint: Some(raw_store_memory_endpoint_handle()),
+    },
+    M1MmClientContract {
+        root_role_id: QEMU_VIRT_M1_ROOT_ROLE_IDS[6],
+        operations: M1_MM_BULK_OPERATIONS,
+        endpoint: Some(entropy_memory_client_handle()),
+    },
+    M1MmClientContract {
+        root_role_id: QEMU_VIRT_M1_ROOT_ROLE_IDS[7],
+        operations: M1_MM_CONTENT_OPERATIONS,
+        endpoint: Some(package_initial_handles()[PACKAGE_MEMORY_CLIENT_SLOT as usize]),
+    },
+    M1MmClientContract {
+        root_role_id: QEMU_VIRT_M1_ROOT_ROLE_IDS[ASSEMBLER_ROOT_INDEX],
+        operations: M1_MM_CONTENT_OPERATIONS,
+        endpoint: Some(assembler_initial_handles()[ASSEMBLER_MEMORY_CLIENT_SLOT as usize]),
+    },
+];
+#[cfg(feature = "boot-handoff")]
+pub const QEMU_M1_NORMAL_MM_CLIENTS: [M1MmClientContract; M1_NORMAL_ROOT_COUNT as usize] = [
+    QEMU_M1_SYSTEM_MM_CLIENTS[0],
+    QEMU_M1_SYSTEM_MM_CLIENTS[1],
+    QEMU_M1_SYSTEM_MM_CLIENTS[2],
+    QEMU_M1_SYSTEM_MM_CLIENTS[8],
+];
+
+#[cfg(feature = "boot-handoff")]
+const fn m1_mm_operations<const N: usize>(
+    clients: &[M1MmClientContract; N],
+) -> [MmSystemMemoryOperations; N] {
+    let mut operations = [MmSystemMemoryOperations::EMPTY; N];
+    let mut index = 0;
+    while index < N {
+        operations[index] = clients[index].operations;
+        index += 1;
+    }
+    operations
+}
+#[cfg(feature = "boot-handoff")]
+const M1_SYSTEM_MM_OPERATIONS: [MmSystemMemoryOperations; M1_SYSTEM_ROOT_COUNT as usize] =
+    m1_mm_operations(&QEMU_M1_SYSTEM_MM_CLIENTS);
+#[cfg(feature = "boot-handoff")]
+const M1_NORMAL_MM_OPERATIONS: [MmSystemMemoryOperations; M1_NORMAL_ROOT_COUNT as usize] =
+    m1_mm_operations(&QEMU_M1_NORMAL_MM_CLIENTS);
+
+/// Construction data only. The MM entry must first match the complete verified import roster;
+/// the kernel must select the same rows through its approved local input before using a selector.
+#[cfg(feature = "boot-handoff")]
+pub const fn m1_mm_client_contract(system: bool) -> &'static [M1MmClientContract] {
+    if system {
+        &QEMU_M1_SYSTEM_MM_CLIENTS
+    } else {
+        &QEMU_M1_NORMAL_MM_CLIENTS
+    }
+}
+
+#[cfg(feature = "boot-handoff")]
+pub const fn m1_mm_client_operations(system: bool) -> &'static [MmSystemMemoryOperations] {
+    if system {
+        &M1_SYSTEM_MM_OPERATIONS
+    } else {
+        &M1_NORMAL_MM_OPERATIONS
+    }
+}
+
 /// Direct StartAfter bits for the four new roots. Construction input only; producers publish
 /// these masks into their offline profiles. Live C3 generation still expands the seven-root
 /// machine profile and does not consume this table.
@@ -1835,6 +1962,8 @@ pub const MM_READY_CONTRACT_DOMAIN: &[u8] = b"ScriptOS SYSTEM MM BootRegistry Re
 pub const C4_MM_READY_CONTRACT_DOMAIN: &[u8] =
     b"ScriptOS SYSTEM MM BootRegistry ReadyContract v7\0";
 const _: () = assert!(MM_READY_CONTRACT_DOMAIN.len() == C4_MM_READY_CONTRACT_DOMAIN.len());
+pub const M1_MM_READY_CONTRACT_DOMAIN: &[u8] =
+    b"ScriptOS M1 Local MM BootRegistry ReadyContract v1\0";
 pub const MM_FAILURE_DOMAIN: &[u8] = b"ScriptOS SYSTEM MM BootRegistry Failure v3\0";
 pub const BLOCK_DRIVER_READY_CONTRACT_DOMAIN: &[u8] =
     b"ScriptOS VirtIO Block Driver ReadyContract v4\0";
@@ -2489,6 +2618,44 @@ pub fn c4_mm_ready_contract_digest() -> [u8; 32] {
     )
 }
 
+/// M1 local approval binds the exact role/operations/client selector and VM kind. Explicit C4
+/// wire vocabulary keeps this construction digest independent of Cargo feature unification.
+#[cfg(feature = "boot-handoff")]
+pub fn m1_mm_ready_contract_digest(system: bool) -> [u8; 32] {
+    m1_mm_ready_contract_digest_for(system, m1_mm_client_contract(system))
+}
+
+#[cfg(feature = "boot-handoff")]
+fn m1_mm_ready_contract_digest_for(system: bool, clients: &[M1MmClientContract]) -> [u8; 32] {
+    let mut roles = [0; M1_SYSTEM_ROOT_COUNT as usize];
+    let mut operations = [MmSystemMemoryOperations::EMPTY; M1_SYSTEM_ROOT_COUNT as usize];
+    assert!(clients.len() <= roles.len());
+    for (index, client) in clients.iter().enumerate() {
+        roles[index] = client.root_role_id;
+        operations[index] = client.operations;
+    }
+    let mut hasher = mm_ready_contract_hasher_with_profile(
+        M1_MM_READY_CONTRACT_DOMAIN,
+        &roles[..clients.len()],
+        &operations[..clients.len()],
+        C4_MM_SYSTEM_MEMORY_INTERFACE_REVISION,
+        C4_MM_SYSTEM_MEMORY_OPERATION_SET_ID,
+        C4_BOOT_MEMORY_IMPORT_STREAM_REVISION,
+        true,
+    );
+    hasher.update(&[u8::from(system)]);
+    for client in clients {
+        hasher.update(
+            &client
+                .endpoint
+                .unwrap_or(RawHandle::INVALID)
+                .raw()
+                .to_le_bytes(),
+        );
+    }
+    *hasher.finalize().as_bytes()
+}
+
 #[cfg(all(test, feature = "boot-handoff"))]
 fn mm_ready_contract_digest_with_operations(
     operations_by_root: &[MmSystemMemoryOperations],
@@ -2514,6 +2681,29 @@ fn mm_ready_contract_digest_with_profile(
     stream_revision: u32,
     include_c4_vocabulary: bool,
 ) -> [u8; 32] {
+    *mm_ready_contract_hasher_with_profile(
+        domain,
+        role_ids,
+        operations_by_root,
+        interface_revision,
+        operation_set_id,
+        stream_revision,
+        include_c4_vocabulary,
+    )
+    .finalize()
+    .as_bytes()
+}
+
+#[cfg(feature = "boot-handoff")]
+fn mm_ready_contract_hasher_with_profile(
+    domain: &[u8],
+    role_ids: &[u64],
+    operations_by_root: &[MmSystemMemoryOperations],
+    interface_revision: u32,
+    operation_set_id: u64,
+    stream_revision: u32,
+    include_c4_vocabulary: bool,
+) -> blake3::Hasher {
     assert_eq!(operations_by_root.len(), role_ids.len());
     assert!(operations_by_root.iter().all(|operations| {
         operations.fits_vocabulary(if include_c4_vocabulary { 8 } else { 4 })
@@ -2588,7 +2778,7 @@ fn mm_ready_contract_digest_with_profile(
             hasher.update(&operation.0.to_le_bytes());
         }
     }
-    *hasher.finalize().as_bytes()
+    hasher
 }
 
 #[cfg(feature = "boot-handoff")]
@@ -3069,6 +3259,92 @@ mod tests {
             C4_PM_INITIAL_HANDLE_COUNT,
             (PM_BOOT_CLOCK_SLOT + 1) as usize
         );
+    }
+
+    #[cfg(feature = "boot-handoff")]
+    #[test]
+    fn m1_mm_local_contract_keeps_assembler_identity_operations_and_slot_together() {
+        for (system, expected_roles) in [
+            (true, &[1, 2, 3, 4, 5, 6, 7, 8, 11][..]),
+            (false, &[1, 2, 3, 11][..]),
+        ] {
+            let clients = m1_mm_client_contract(system);
+            assert_eq!(
+                clients
+                    .iter()
+                    .map(|client| client.root_role_id)
+                    .collect::<std::vec::Vec<_>>(),
+                expected_roles,
+            );
+            for (index, client) in clients.iter().enumerate() {
+                assert_eq!(client.operations, m1_mm_client_operations(system)[index]);
+                assert_eq!(client.operations.is_empty(), client.endpoint.is_none());
+                let expected_operations: &[u32] = match client.root_role_id {
+                    1..=3 => &[],
+                    4 | 5 => &[1, 3],
+                    6 | 7 => &[4],
+                    8 | 11 => &[4, 5, 6, 7, 8],
+                    _ => unreachable!(),
+                };
+                assert_eq!(
+                    client
+                        .operations
+                        .iter()
+                        .map(|op| op.0)
+                        .collect::<std::vec::Vec<_>>(),
+                    expected_operations
+                );
+                let expected_slot = match client.root_role_id {
+                    1..=3 => None,
+                    11 => Some(5),
+                    _ => Some(4),
+                };
+                assert_eq!(
+                    client.endpoint.map(|handle| handle.decode().unwrap().slot),
+                    expected_slot
+                );
+            }
+            let assembler = clients.last().unwrap();
+            assert_eq!(assembler.root_role_id, 11);
+            assert_eq!(assembler.endpoint.unwrap().decode().unwrap().slot, 5);
+            assert_eq!(
+                assembler.operations.iter().collect::<std::vec::Vec<_>>(),
+                [4, 5, 6, 7, 8].map(crate::kernel_abi::OperationId)
+            );
+            assert!(!assembler
+                .operations
+                .contains(&MM_SYSTEM_MEMORY_OPERATION_RESERVE_DEVICE_LAYOUT));
+            assert!(!assembler
+                .operations
+                .contains(&MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_PINNED_DMA_WINDOW));
+        }
+        assert_ne!(
+            QEMU_M1_NORMAL_MM_CLIENTS[3].operations,
+            C3_MM_CLIENT_OPERATIONS[3]
+        );
+        assert_ne!(
+            QEMU_M1_SYSTEM_MM_CLIENTS[8].endpoint,
+            Some(identity_initial_handles()[IDENTITY_MEMORY_CLIENT_SLOT as usize])
+        );
+
+        let normal = m1_mm_ready_contract_digest(false);
+        assert_ne!(normal, [0; 32]);
+        assert_ne!(normal, m1_mm_ready_contract_digest(true));
+        assert_ne!(normal, mm_ready_contract_digest());
+        assert_ne!(normal, c4_mm_ready_contract_digest());
+        assert_ne!(
+            normal,
+            m1_mm_ready_contract_digest_for(true, &QEMU_M1_NORMAL_MM_CLIENTS)
+        );
+        let mut changed = QEMU_M1_NORMAL_MM_CLIENTS;
+        changed[3].root_role_id = 4;
+        assert_ne!(normal, m1_mm_ready_contract_digest_for(false, &changed));
+        changed = QEMU_M1_NORMAL_MM_CLIENTS;
+        changed[3].operations = M1_MM_BULK_OPERATIONS;
+        assert_ne!(normal, m1_mm_ready_contract_digest_for(false, &changed));
+        changed = QEMU_M1_NORMAL_MM_CLIENTS;
+        changed[3].endpoint = Some(block_driver_memory_endpoint_handle());
+        assert_ne!(normal, m1_mm_ready_contract_digest_for(false, &changed));
     }
 
     #[test]

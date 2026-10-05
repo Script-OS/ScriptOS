@@ -181,6 +181,44 @@ clock slot 发布既有 BootMonotonicClock machine facet，其余 slot 不发布
 ProcessSelf 的 snapshot 权限和 clock 的 ReadNow 权限各使用既有 operation budget
 `1`。这些值的完整双 VM 资源与 guest 验收仍归 B1，不以 host artifact 成功替代。
 
+### 3.1 QEMU 本地 MM 合同
+
+QEMU 的早期机器语义输入在 `shared::system_boot` 中把本地 RootRoleId、MM 操作子集
+和 exact client Endpoint 放在同一条 `M1MmClientContract` 中。RootRoleId 沿机器语义
+角色分配，assembler 为 `11`；它不等于 M1BootEntryRole 的摘要 byte，也不等于本地
+root index。SYSTEM 的角色顺序为 `[1,2,3,4,5,6,7,8,11]`，normal 为 `[1,2,3,11]`。
+
+| 角色 | SYSTEM index | normal index | MM client slot | SystemMemory operations |
+|---|---:|---:|---:|---|
+| PM/MM/Audit | 0/1/2 | 0/1/2 | 无 | 无 |
+| block/rng | 3/4 | 无 | 4 | ReserveDeviceLayout、AcquirePinnedDmaWindow |
+| raw/Entropy | 5/6 | 无 | 4 | AcquireBulkBufferWindow |
+| Package | 7 | 无 | 4 | AcquireBulkBufferWindow、Reserve/Commit/Decommit/ReleaseAnonymous |
+| assembler | 8 | 3 | 5 | AcquireBulkBufferWindow、Reserve/Commit/Decommit/ReleaseAnonymous |
+
+Package 的 retained catalog heap、assembler 的 preparation heap 及它们既有的 typed
+bulk client 是本表的消费者依据；不因此完成新 ordinary launch 或 assembler 主链。
+normal 的 Endpoint 只指本 VM 的 MM，不取得 SYSTEM MM、Device 或 MemoryControl。
+操作子集从同一 typed 表派生，禁止截取旧 C3/C4 表或从请求 payload 选择表。
+
+MM Ready 使用独立域 `ScriptOS M1 Local MM BootRegistry ReadyContract v1\0`，在既有
+MM contract 的逐 index role/operation、五个自身 handle、import/interface 与
+MemoryControl vocabulary 后，追加 `u8(system)` 和每条 client Endpoint 的 little-endian raw u64
+（无 client 编为 INVALID/0）。它显式采用现有 import schema 6、SystemMemory v3 和
+MemoryControl v4；摘要不随 Cargo feature 选择旧七/十一根语义。MM 的五 grant 形状
+保持 ProcessSelf、BootMemoryHandoff、MemoryControl、Clock、provider Endpoint，沿
+本机器显式 revision 5 和逐 record policy；local index 1 的 image object 固定为 7。
+StartupData 仍为 NoEnvironment、无 provisioning、零 argv。两侧 Ready 不同，包含
+Ready 的 package revision 分别批准。
+
+M1 MM Entry 先沿 kernel 的 ImportWindowDescribe 验证 stream 并 stage 到原 owned
+registry；初始表 trap preflight/Ready 前按完整 root count、逐 index 和 exact role
+核对本地表，随后返回同源 operations/Ready。请求仍经原 Active、direct Receive、
+origin/current sender、generation/workspace/package 身份门，不凭 role byte 或 argv
+授权。完整 machine producer 与本地 kernel adapter 必须在实际批准的局部输入中消费
+同一表；当前局部 MM artifact/Entry 交付不表示旧 kernel 已切换，也不完成资源/guest
+或 seed failure 验收。
+
 ## 4. 消费与 lease 闭包
 
 HiveBase 仅在**完整 source**验签、digest、两 bundle canonical、machine topology
