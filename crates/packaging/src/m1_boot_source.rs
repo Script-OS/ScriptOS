@@ -386,6 +386,32 @@ fn validate_approved_local_bundle(
         {
             return Err(M1BootSourceEncodeError::ApprovalMismatch);
         }
+        if index == 0 {
+            // PM consumes one permit per other local root and then the clock at the next slot.
+            // A C3/C4 PM table can otherwise be signed into a four- or nine-root M1 bundle
+            // while its executable waits on handles that this workspace never minted.
+            if handles.header().entry_count as usize != roots.len() + 1 {
+                return Err(M1BootSourceEncodeError::ApprovalMismatch);
+            }
+            for slot in 0..=roots.len() {
+                let intent = handles
+                    .intent(slot)
+                    .map_err(|_| M1BootSourceEncodeError::ApprovalMismatch)?;
+                let expected_kind = if slot == 0 {
+                    BootHandleSourceKind::ProcessSelf
+                } else if slot == roots.len() {
+                    BootHandleSourceKind::BootMonotonicClock
+                } else {
+                    BootHandleSourceKind::RootStartPermit
+                };
+                if intent.target_slot != slot as u32
+                    || intent.source_kind != expected_kind
+                    || (slot > 0 && slot < roots.len() && intent.source_root_index != slot as u32)
+                {
+                    return Err(M1BootSourceEncodeError::ApprovalMismatch);
+                }
+            }
+        }
         for handle_index in 0..handles.header().entry_count as usize {
             let intent = handles
                 .intent(handle_index)
@@ -474,8 +500,8 @@ mod tests {
         BootServiceSetMemoryPolicyProfile, BootServiceSetPolicyProfile,
         M1BootTopologyPolicyProfile, M1RawStoreCallerBinding, M1RawStorePolicyProfile,
         M1WorkspaceBootPolicyProfile, MachineBootRootMemoryPolicy, MachineBootRootProfile,
-        MachineDevicePolicyProfile, MachineHandlePublicationProfile, MachineInitialHandlePolicy,
-        MachineMemoryReserves, M1_RAW_STORE_CALLERS,
+        MachineDevicePolicyProfile, MachineFacetPolicyProfile, MachineHandlePublicationProfile,
+        MachineInitialHandlePolicy, MachineMemoryReserves, M1_RAW_STORE_CALLERS,
     };
     use shared::boot_root::{
         BootExecutionContextPlan, BootHandleSourceKind, InitialHandleIntent, RootImageMappingKind,
@@ -483,14 +509,24 @@ mod tests {
     };
     use shared::boot_slot::{TrustedBootKey, TrustedBootRoster};
     use shared::device_gateway::{DeviceClass, DmaIsolation, DEVICE_RIGHT_MAP_MMIO};
-    use shared::kernel_abi::{ExecutionClass, TrapAbiClass, KERNEL_ABI_REVISION};
+    use shared::kernel_abi::{
+        ExecutionClass, TrapAbiClass, BOOT_MONOTONIC_CLOCK_INTERFACE_ID,
+        BOOT_MONOTONIC_CLOCK_INTERFACE_REVISION, BOOT_MONOTONIC_CLOCK_OPERATION_SET_ID,
+        CLOCK_RIGHT_READ_NOW, KERNEL_ABI_REVISION, PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER,
+        PROCESS_SELF_INTERFACE_ID, PROCESS_SELF_INTERFACE_REVISION,
+    };
     use shared::m1_boot_control::{select_for_policy, M1BootControlState};
     use shared::memory_security::MemorySecurityClass;
     use shared::raw_store::RawStoreDomainId;
     use shared::resource_policy::MemoryPageLimits;
     use shared::startup_abi::EntryContractId;
 
-    fn test_root_objects(index: usize, workspace_id: u64, device: bool) -> [Vec<u8>; 4] {
+    fn test_root_objects(
+        index: usize,
+        workspace_id: u64,
+        root_count: usize,
+        device: bool,
+    ) -> [Vec<u8>; 4] {
         let revision = [50 + index as u8; 32];
         let entry = EntryContractId::new([index as u8 + 1; 16]).unwrap();
         let startup = encode_no_environment_startup_data(entry).unwrap();
@@ -587,7 +623,47 @@ mod tests {
             package_revision_digest: revision,
         })
         .unwrap();
-        let intents = if device {
+        let mut intents = if index == 0 {
+            let mut intents = vec![InitialHandleIntent {
+                target_slot: 0,
+                source_kind: BootHandleSourceKind::ProcessSelf,
+                resource_key: 0,
+                source_root_index: NO_ROOT_INDEX,
+                interface_revision: PROCESS_SELF_INTERFACE_REVISION,
+                rights: PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER,
+                operation_budget: 1,
+                delegation_depth: 0,
+                resource_units: 0,
+                interface_id: PROCESS_SELF_INTERFACE_ID,
+            }];
+            for child in 1..root_count {
+                intents.push(InitialHandleIntent {
+                    target_slot: child as u32,
+                    source_kind: BootHandleSourceKind::RootStartPermit,
+                    resource_key: 0,
+                    source_root_index: child as u32,
+                    interface_revision: 0,
+                    rights: 0,
+                    operation_budget: 0,
+                    delegation_depth: 0,
+                    resource_units: 0,
+                    interface_id: [0, 0],
+                });
+            }
+            intents.push(InitialHandleIntent {
+                target_slot: root_count as u32,
+                source_kind: BootHandleSourceKind::BootMonotonicClock,
+                resource_key: 0,
+                source_root_index: NO_ROOT_INDEX,
+                interface_revision: BOOT_MONOTONIC_CLOCK_INTERFACE_REVISION,
+                rights: CLOCK_RIGHT_READ_NOW,
+                operation_budget: 1,
+                delegation_depth: 0,
+                resource_units: 0,
+                interface_id: BOOT_MONOTONIC_CLOCK_INTERFACE_ID,
+            });
+            intents
+        } else if device {
             vec![InitialHandleIntent {
                 target_slot: 0,
                 source_kind: BootHandleSourceKind::Device,
@@ -603,8 +679,46 @@ mod tests {
         } else {
             vec![]
         };
+        if index == 0 && device {
+            intents[1] = InitialHandleIntent {
+                target_slot: 1,
+                source_kind: BootHandleSourceKind::Device,
+                resource_key: 1,
+                source_root_index: NO_ROOT_INDEX,
+                interface_revision: shared::device_gateway::DEVICE_INTERFACE_REVISION,
+                rights: DEVICE_RIGHT_MAP_MMIO,
+                operation_budget: 1,
+                delegation_depth: 0,
+                resource_units: 0,
+                interface_id: shared::device_gateway::DEVICE_INTERFACE_ID,
+            };
+        }
         let handles = encode_initial_handle_plan(1, &intents).unwrap();
         [plan, context, handles, image]
+    }
+
+    fn test_pm_machine_handles(
+        digest: [u8; 32],
+        root_count: usize,
+    ) -> &'static [MachineInitialHandlePolicy] {
+        Box::leak(
+            (0..=root_count)
+                .map(|slot| MachineInitialHandlePolicy {
+                    initial_handle_plan_digest: digest,
+                    handle_index: slot as u32,
+                    deadline_window_ticks: 10,
+                    publication: if slot == root_count {
+                        MachineHandlePublicationProfile::MachineFacet(MachineFacetPolicyProfile {
+                            operation_set_id: BOOT_MONOTONIC_CLOCK_OPERATION_SET_ID,
+                            facet_policy_id: crate::qemu_virt_m1_c3::BOOT_CLOCK_FACET_POLICY_ID,
+                        })
+                    } else {
+                        MachineHandlePublicationProfile::None
+                    },
+                })
+                .collect::<Vec<_>>()
+                .into_boxed_slice(),
+        )
     }
 
     fn normal_roots() -> [MachineBootRootProfile<'static>; 4] {
@@ -612,7 +726,13 @@ mod tests {
         let dma: &'static [shared::boot_policy::MachineDriverDmaWindowProfile] = &[];
         let bulk: &'static [shared::boot_policy::MachineBulkBufferWindowProfile] = &[];
         core::array::from_fn(|index| {
-            let [plan, context, handles, image] = test_root_objects(index, 7, false);
+            let [plan, context, handles, image] = test_root_objects(index, 7, 4, false);
+            let handle_digest = boot_object_digest(BootObjectKind::InitialHandlePlan, &handles);
+            let pm_handles: &'static [MachineInitialHandlePolicy] = if index == 0 {
+                test_pm_machine_handles(handle_digest, 4)
+            } else {
+                empty
+            };
             MachineBootRootProfile {
                 root_role_id: index as u64 + 1,
                 direct_dependency_mask: match index {
@@ -628,10 +748,7 @@ mod tests {
                     BootObjectKind::ExecutionContext,
                     &context,
                 ),
-                initial_handle_plan_digest: boot_object_digest(
-                    BootObjectKind::InitialHandlePlan,
-                    &handles,
-                ),
+                initial_handle_plan_digest: handle_digest,
                 root_image_bytes_digest: boot_object_digest(BootObjectKind::RootImageBytes, &image),
                 package_revision_digest: [50 + index as u8; 32],
                 ready_contract_digest: [60 + index as u8; 32],
@@ -646,12 +763,12 @@ mod tests {
                 identity_policy_revision: 1,
                 charge_policy_revision: 1,
                 grant_policy_revision: 1,
-                initial_handle_count: 0,
+                initial_handle_count: pm_handles.len() as u32,
                 launch_timeout_ticks: 100,
                 layout_window_start: 0x4000_0000,
                 layout_window_end: 0x8000_0000,
                 max_stack_random_padding: 0x100,
-                initial_handles: empty,
+                initial_handles: pm_handles,
                 driver_dma_windows: dma,
                 bulk_buffer_windows: bulk,
             }
@@ -724,7 +841,7 @@ mod tests {
         for (index, root) in roots.iter().enumerate() {
             let device = approved.roles().len() == 9 && (index == 3 || index == 4);
             let [plan, context, handles, image] =
-                test_root_objects(index, root.system_workspace_id, device);
+                test_root_objects(index, root.system_workspace_id, roots.len(), device);
             for (kind, digest, bytes) in [
                 (
                     BootObjectKind::RootImagePlan,
@@ -799,6 +916,55 @@ mod tests {
         );
     }
 
+    #[test]
+    fn rejects_legacy_pm_grants_even_when_machine_profile_approves_their_digest() {
+        let fixture = normal_fixture();
+        let old_handles = test_root_objects(0, 7, 7, false)[2].clone();
+        let digest = boot_object_digest(BootObjectKind::InitialHandlePlan, &old_handles);
+        let approval = normal_with_changed_root(&fixture, |root| {
+            root.initial_handle_plan_digest = digest;
+            root.initial_handle_count = 8;
+            root.initial_handles = test_pm_machine_handles(digest, 7);
+        });
+        let bytes = local_bundle_bytes(
+            approval,
+            &fixture.kernel,
+            7,
+            Some((2, BootObjectKind::InitialHandlePlan, old_handles)),
+        );
+        assert!(BootBundleView::parse(&bytes).is_ok());
+        assert_eq!(
+            validate_approved_local_bundle(&bytes, approval, &fixture.kernel, 7),
+            Err(M1BootSourceEncodeError::ApprovalMismatch)
+        );
+    }
+
+    #[test]
+    fn rejects_pm_permit_for_a_different_local_root() {
+        let fixture = normal_fixture();
+        let mut handles = test_root_objects(0, 7, 4, false)[2].clone();
+        let source_root_index = shared::boot_root::INITIAL_HANDLE_PLAN_HEADER_BYTES
+            + shared::boot_root::INITIAL_HANDLE_RECORD_BYTES
+            + 16;
+        handles[source_root_index..source_root_index + 4].copy_from_slice(&2u32.to_le_bytes());
+        assert!(InitialHandlePlanView::parse(&handles).is_ok());
+        let digest = boot_object_digest(BootObjectKind::InitialHandlePlan, &handles);
+        let approval = normal_with_changed_root(&fixture, |root| {
+            root.initial_handle_plan_digest = digest;
+            root.initial_handles = test_pm_machine_handles(digest, 4);
+        });
+        let bytes = local_bundle_bytes(
+            approval,
+            &fixture.kernel,
+            7,
+            Some((2, BootObjectKind::InitialHandlePlan, handles)),
+        );
+        assert_eq!(
+            validate_approved_local_bundle(&bytes, approval, &fixture.kernel, 7),
+            Err(M1BootSourceEncodeError::ApprovalMismatch)
+        );
+    }
+
     fn normal_with_changed_root(
         fixture: &NormalFixture,
         change: impl FnOnce(&mut MachineBootRootProfile<'static>),
@@ -838,7 +1004,7 @@ mod tests {
     #[test]
     fn rejects_malformed_root_object_even_when_its_digest_is_approved() {
         let fixture = normal_fixture();
-        let mut bad_plan = test_root_objects(0, 7, false)[0].clone();
+        let mut bad_plan = test_root_objects(0, 7, 4, false)[0].clone();
         bad_plan[0] ^= 1;
         let approval = normal_with_changed_root(&fixture, |root| {
             root.root_image_plan_digest =
@@ -860,17 +1026,11 @@ mod tests {
     #[test]
     fn rejects_handle_source_that_disagrees_with_approved_publication() {
         let fixture = normal_fixture();
-        let device_handles = test_root_objects(0, 7, true)[2].clone();
+        let device_handles = test_root_objects(0, 7, 4, true)[2].clone();
         let digest = boot_object_digest(BootObjectKind::InitialHandlePlan, &device_handles);
         let approval = normal_with_changed_root(&fixture, |root| {
             root.initial_handle_plan_digest = digest;
-            root.initial_handle_count = 1;
-            root.initial_handles = Box::leak(Box::new([MachineInitialHandlePolicy {
-                initial_handle_plan_digest: digest,
-                handle_index: 0,
-                deadline_window_ticks: 10,
-                publication: MachineHandlePublicationProfile::None,
-            }]));
+            root.initial_handles = test_pm_machine_handles(digest, 4);
         });
         let bytes = local_bundle_bytes(
             approval,
@@ -967,10 +1127,11 @@ mod tests {
     fn system_roots() -> [MachineBootRootProfile<'static>; 9] {
         core::array::from_fn(|index| {
             let [plan, context, handle_bytes, image] =
-                test_root_objects(index, 8, index == 3 || index == 4);
+                test_root_objects(index, 8, 9, index == 3 || index == 4);
             let initial_handle_plan_digest =
                 boot_object_digest(BootObjectKind::InitialHandlePlan, &handle_bytes);
             let handles: &'static [MachineInitialHandlePolicy] = match index {
+                0 => test_pm_machine_handles(initial_handle_plan_digest, 9),
                 3 | 4 => {
                     let (device_class, normal_block_start_lba, logical_block_bytes) = if index == 3
                     {
