@@ -47,6 +47,8 @@ v2 control 的[逐页当前策略选择](evidence/20261005-b1-control-policy-sel
 
 生产 manifest 前先关闭[无环构建审计](../poc-to-target-cutover/reviews/20261005-b1-kernel-build-graph-review.md)所列合同缺口：现有 exact kernel revision 包含完整 ELF，而正式 SoS 内嵌完整 machine manifest；新 M1 policy 纳入两 revision 后不能沿用该依赖。按 [source §1.1](../../../docs/interfaces/storage-formats/m1-boot-source-v2.0.md#11-无环构建与局部批准输入) 与 [D125 补充](../../../docs/decisions/D125-machine-generation-manifest.md#m1-两-kernel-的无环构建边界2026-10-05)，先审阅两 VM 的局部 root/bootstrap 输入、构建 kernel，再派生 exact revision 与完整 manifest；HiveBase 批准全代，SoS 复核本地输入和私有 handoff 关联。2.2 交付真实构建/生成对账与错误 ELF/revision 拒绝，2.3 同时替换旧 full-digest 比较并闭合 VM/workspace/source/attempt/lease 与 receipt；不另造 source-revision 承诺或用占位 digest。当前 C4 无环，此处是原 B1 的规格前置，非已复现的旧 runtime 故障。
 
+v3 [pair/index 画像值层](evidence/20261005-b1-kernel-pair-policy.md)已验证；真实 producer、完整 machine manifest、HiveBase 对实际 pair 的批准及两 kernel 私有 handoff 仍须在 2.2/2.3 交付。
+
 同一批准还须补齐从原 ELF 到运行时归一化 pair 的关系：`M1WorkspaceBootPolicyProfile` 与 topology v3 固定各侧 revision、局部 plan/image 索引及两个非零 object digest；host 重建实际整组，HiveBase 在物化前与 machine approval 全等，SoS 私有 handoff 再核。不得把 plan header 的 revision 或 bundle 内部自一致当作批准。只推进 topology 摘要合同，不更改 source/slot/control v2 字段布局；旧局部证据保持旧域，shared 字段/hash 测试仍不完成 2.2/2.3。真实双 generation sequence 用例须证明稳定 policy 不变而 source/binding 不同。
 
 ### B2 — 一次性物化与分阶段启动

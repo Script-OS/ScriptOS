@@ -61,7 +61,9 @@
 
 ## 2. 任务状态和证据等级
 
-**当前独立审计（2026-10-05，B1 kernel 构建与批准）**：[8接点报告](reviews/20261005-b1-kernel-build-graph-review.md)确认原 B1 两处规格缺口：exact ELF revision 与完整 manifest 编译会成环；revision 声明不能单独证明运行时 plan/image 的批准。已补 D125/M1 source/B1 的无环局部投影、topology v3 actual pair/固定索引与私有 handoff 对账门，24份固定53e输入只读核对。当前 C4 无环；本轮未改生产代码或运行产品测试，B1 2.2/2.3、真实双VM与登录/shell/app-deps继续开放。
+**当前 B1 v3 值层切片（2026-10-05）**：[pair/index 局部证据](../c5-normal-workspace-runtime/evidence/20261005-b1-kernel-pair-policy.md)将两侧固定局部 kernel 索引和 plan/image object 摘要纳入 topology v3 preimage；shared boot-handoff 265/265 通过。仍无真实 ELF→批准值 producer、manifest/HiveBase actual pair 对账、双 VM handoff 或 guest 验收，B1 2.2/2.3 不勾选。
+
+**当前独立审计（2026-10-05，B1 kernel 构建与批准）**：[8接点报告](reviews/20261005-b1-kernel-build-graph-review.md)确认原 B1 两处规格缺口：exact ELF revision 与完整 manifest 编译会成环；revision 声明不能单独证明运行时 plan/image 的批准。已补 D125/M1 source/B1 的无环局部投影、topology v3 actual pair/固定索引与私有 handoff 对账门，24份固定53e输入只读核对。当前 C4 无环；该审计轮未改生产代码或运行产品测试，B1 2.2/2.3、真实双VM与登录/shell/app-deps继续开放。
 
 **后置独立复审（2026-10-05，B1 identity/policy-first）**：[原报告补审小节](reviews/20261005-b1-slot-control-review.md#后续-ec11c703-独立补审)另固定c703（含ec11），接受五字段whole-source对照及current policy过滤后选页；复用原636输入、仅两份Git delta，634不变，独立定向6/4通过。未发现新缺陷；原2e3结论/10/11/4/门收据不变，未复跑formal/guest或代签B1生产接线。B1 2.2/2.3与登录/shell/app-deps继续开放。
 

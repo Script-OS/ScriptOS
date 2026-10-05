@@ -38,7 +38,7 @@ pub const ROOT_LAYOUT_PAGE_BYTES: u64 = 4096;
 /// Domain for the M1 two-workspace policy preimage. A future signed machine header must bind
 /// this digest explicitly; the C4 root-set digest assigns no Foundation/seed health semantics.
 #[cfg(feature = "boot-handoff")]
-pub const M1_BOOT_TOPOLOGY_POLICY_DIGEST_DOMAIN: &[u8] = b"ScriptOS M1BootTopologyPolicy v2\0";
+pub const M1_BOOT_TOPOLOGY_POLICY_DIGEST_DOMAIN: &[u8] = b"ScriptOS M1BootTopologyPolicy v3\0";
 
 /// Canonical order for validating and hashing machine policy. This is not a runtime role index.
 pub const M1_RAW_STORE_CALLERS: [M1RawStoreCaller; 9] = [
@@ -719,15 +719,17 @@ impl M1BootEntryRole {
     }
 }
 
-/// One local kernel's stable machine approval. The exact signed bundle and kernel bootstrap
-/// binding digests are generation-local slot/source facts and must not enter this policy digest:
-/// a Candidate and LastGood share one machine-policy identity. The producer/consumer must check
-/// the approved revision against the actual authenticated plan and hold separate runtime leases.
+/// One local kernel's stable machine approval. The revision identifies the complete producer ELF;
+/// the two object digests separately approve the exact load-ready plan and image that boot can
+/// inspect without parsing that ELF. A Candidate and LastGood under one policy use this same pair.
+/// The signed bundle and source identities remain generation-local facts.
 #[derive(Clone, Copy, Debug)]
 pub struct M1WorkspaceBootPolicyProfile<'profile> {
     roots: BootServiceSetPolicyProfile<'profile>,
     system: bool,
     kernel_revision_digest: [u8; 32],
+    kernel_plan_digest: [u8; 32],
+    kernel_image_digest: [u8; 32],
 }
 
 const M1_SYSTEM_BOOT_ROLES: [M1BootEntryRole; 9] = [
@@ -754,6 +756,8 @@ impl<'profile> M1WorkspaceBootPolicyProfile<'profile> {
         system: bool,
         roots: BootServiceSetPolicyProfile<'profile>,
         kernel_revision_digest: [u8; 32],
+        kernel_plan_digest: [u8; 32],
+        kernel_image_digest: [u8; 32],
     ) -> Option<Self> {
         let expected: &[M1BootEntryRole] = if system {
             &M1_SYSTEM_BOOT_ROLES
@@ -763,6 +767,8 @@ impl<'profile> M1WorkspaceBootPolicyProfile<'profile> {
         if roots.roots().len() != expected.len()
             || roots.runtime_memory().is_none()
             || digest_is_zero(&kernel_revision_digest)
+            || digest_is_zero(&kernel_plan_digest)
+            || digest_is_zero(&kernel_image_digest)
         {
             return None;
         }
@@ -815,6 +821,8 @@ impl<'profile> M1WorkspaceBootPolicyProfile<'profile> {
             roots,
             system,
             kernel_revision_digest,
+            kernel_plan_digest,
+            kernel_image_digest,
         })
     }
 
@@ -832,6 +840,23 @@ impl<'profile> M1WorkspaceBootPolicyProfile<'profile> {
 
     pub const fn kernel_revision_digest(self) -> [u8; 32] {
         self.kernel_revision_digest
+    }
+
+    /// Canonical local bundle layout: four root objects followed by one kernel plan/image pair.
+    pub const fn kernel_plan_object_index(self) -> u32 {
+        (self.roles().len() * 4) as u32
+    }
+
+    pub const fn kernel_image_object_index(self) -> u32 {
+        self.kernel_plan_object_index() + 1
+    }
+
+    pub const fn kernel_plan_digest(self) -> [u8; 32] {
+        self.kernel_plan_digest
+    }
+
+    pub const fn kernel_image_digest(self) -> [u8; 32] {
+        self.kernel_image_digest
     }
 }
 
@@ -884,6 +909,10 @@ impl<'profile> M1BootTopologyPolicyProfile<'profile> {
         for (kind, workspace) in [(1u8, self.system), (2u8, self.normal)] {
             hasher.update(&[kind]);
             hasher.update(&workspace.kernel_revision_digest);
+            hasher.update(&workspace.kernel_plan_object_index().to_le_bytes());
+            hasher.update(&workspace.kernel_plan_digest);
+            hasher.update(&workspace.kernel_image_object_index().to_le_bytes());
+            hasher.update(&workspace.kernel_image_digest);
             hasher.update(&workspace.roots.policy_digest());
             hasher.update(&(workspace.roles().len() as u32).to_le_bytes());
             for role in workspace.roles() {
@@ -1700,10 +1729,37 @@ mod tests {
         let normal_set =
             BootServiceSetPolicyProfile::new_with_runtime_memory(&normal_roots, &normal_memory)
                 .unwrap();
-        let system = M1WorkspaceBootPolicyProfile::new(true, system_set, [0x11; 32]).unwrap();
-        let normal = M1WorkspaceBootPolicyProfile::new(false, normal_set, [0x21; 32]).unwrap();
+        let system =
+            M1WorkspaceBootPolicyProfile::new(true, system_set, [0x11; 32], [0x12; 32], [0x13; 32])
+                .unwrap();
+        let normal = M1WorkspaceBootPolicyProfile::new(
+            false, normal_set, [0x21; 32], [0x22; 32], [0x23; 32],
+        )
+        .unwrap();
         let raw_store = raw_store_policy();
         let topology = M1BootTopologyPolicyProfile::new(system, normal, raw_store).unwrap();
+        assert_eq!(
+            topology.policy_digest(),
+            [
+                0xb4, 0x38, 0x82, 0x8b, 0x79, 0xa3, 0x4a, 0xb8, 0xe8, 0x7a, 0x77, 0x2a, 0x86, 0xd3,
+                0xee, 0xf6, 0xd2, 0x3c, 0x45, 0xfd, 0x2a, 0x65, 0xec, 0x2d, 0xc5, 0x94, 0x44, 0x21,
+                0xb1, 0x82, 0x95, 0xa4,
+            ]
+        );
+        assert_eq!(
+            (
+                system.kernel_plan_object_index(),
+                system.kernel_image_object_index()
+            ),
+            (36, 37)
+        );
+        assert_eq!(
+            (
+                normal.kernel_plan_object_index(),
+                normal.kernel_image_object_index()
+            ),
+            (16, 17)
+        );
         assert!(topology.system().roles()[..3]
             .iter()
             .all(|role| role.is_foundation()));
@@ -1711,8 +1767,20 @@ mod tests {
             .iter()
             .all(|role| !role.is_foundation()));
         assert!(M1BootTopologyPolicyProfile::new(system, system, raw_store).is_none());
-        assert!(M1WorkspaceBootPolicyProfile::new(false, system_set, [0x11; 32]).is_none());
-        assert!(M1WorkspaceBootPolicyProfile::new(true, system_set, [0; 32]).is_none());
+        assert!(M1WorkspaceBootPolicyProfile::new(
+            false, system_set, [0x11; 32], [0x12; 32], [0x13; 32]
+        )
+        .is_none());
+        for (revision, plan, image) in [
+            ([0; 32], [0x12; 32], [0x13; 32]),
+            ([0x11; 32], [0; 32], [0x13; 32]),
+            ([0x11; 32], [0x12; 32], [0; 32]),
+        ] {
+            assert!(
+                M1WorkspaceBootPolicyProfile::new(true, system_set, revision, plan, image)
+                    .is_none()
+            );
+        }
         let mut missing_audit_dependency = system_roots;
         missing_audit_dependency[3].direct_dependency_mask = 0;
         let incomplete = BootServiceSetPolicyProfile::new_with_runtime_memory(
@@ -1720,7 +1788,10 @@ mod tests {
             &system_memory,
         )
         .unwrap();
-        assert!(M1WorkspaceBootPolicyProfile::new(true, incomplete, [0x11; 32]).is_none());
+        assert!(M1WorkspaceBootPolicyProfile::new(
+            true, incomplete, [0x11; 32], [0x12; 32], [0x13; 32]
+        )
+        .is_none());
 
         for missing_device_index in [3, 4] {
             let mut missing_device = system_roots;
@@ -1733,7 +1804,9 @@ mod tests {
             assert!(M1WorkspaceBootPolicyProfile::new(
                 true,
                 missing_device_set,
-                [0x11; 32]
+                [0x11; 32],
+                [0x12; 32],
+                [0x13; 32]
             )
             .is_none());
         }
@@ -1757,7 +1830,14 @@ mod tests {
             &normal_memory,
         )
         .unwrap();
-        assert!(M1WorkspaceBootPolicyProfile::new(false, normal_device_set, [0x21; 32]).is_none());
+        assert!(M1WorkspaceBootPolicyProfile::new(
+            false,
+            normal_device_set,
+            [0x21; 32],
+            [0x22; 32],
+            [0x23; 32]
+        )
+        .is_none());
 
         #[cfg(feature = "boot-handoff")]
         {
@@ -1782,13 +1862,45 @@ mod tests {
                         .policy_digest()
                 );
             }
-            let changed = M1WorkspaceBootPolicyProfile::new(false, normal_set, [0x23; 32]).unwrap();
+            let changed = M1WorkspaceBootPolicyProfile::new(
+                false, normal_set, [0x24; 32], [0x22; 32], [0x23; 32],
+            )
+            .unwrap();
             assert_ne!(
                 topology.policy_digest(),
                 M1BootTopologyPolicyProfile::new(system, changed, raw_store)
                     .unwrap()
                     .policy_digest()
             );
+            for (system_plan, system_image, normal_plan, normal_image) in [
+                ([0x14; 32], [0x13; 32], [0x22; 32], [0x23; 32]),
+                ([0x12; 32], [0x14; 32], [0x22; 32], [0x23; 32]),
+                ([0x12; 32], [0x13; 32], [0x24; 32], [0x23; 32]),
+                ([0x12; 32], [0x13; 32], [0x22; 32], [0x24; 32]),
+            ] {
+                let changed_system = M1WorkspaceBootPolicyProfile::new(
+                    true,
+                    system_set,
+                    [0x11; 32],
+                    system_plan,
+                    system_image,
+                )
+                .unwrap();
+                let changed_normal = M1WorkspaceBootPolicyProfile::new(
+                    false,
+                    normal_set,
+                    [0x21; 32],
+                    normal_plan,
+                    normal_image,
+                )
+                .unwrap();
+                assert_ne!(
+                    topology.policy_digest(),
+                    M1BootTopologyPolicyProfile::new(changed_system, changed_normal, raw_store)
+                        .unwrap()
+                        .policy_digest()
+                );
+            }
         }
     }
 

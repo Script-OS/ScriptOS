@@ -15,3 +15,5 @@
 - [ ] 2.3 HiveBase 与两个 kernel 消费分类、实际来源 lease、初始 grants/Ready/失败边界；完成 B1 T1 负向语料、每 VM owner 表和真实工件资源预检，再移交 B2/F1/A2。
 
 2.2/2.3 的实现前置及验收补充见[无环构建审计](../poc-to-target-cutover/reviews/20261005-b1-kernel-build-graph-review.md)：局部编译输入先于 kernel ELF，完整 machine manifest 后于 exact ELF revision；topology v3 在同一画像批准实际 plan/image 的固定局部索引和两个 object digest。真实生成/整组工件对账、同 policy 双序号及私有 handoff 的局部批准/全代关联须共同闭合。未交付前保持两项开放，不以规格修订或 codec 测试勾选。
+
+shared 已将两侧固定索引与 pair 摘要纳入 v3 画像值层，正反测试及明确未覆盖范围见[局部证据](evidence/20261005-b1-kernel-pair-policy.md)。它尚未从真实 kernel ELF 派生批准值，也未在 manifest/HiveBase 对 actual pair 执行核对，2.2/2.3 保持开放。
