@@ -11,3 +11,7 @@
 ## 2. F1 implementation prerequisites
 
 - [ ] 2.1 与 BP1 共用一个可持久重建的 exact ordinary target 引用合同：从已批准的不可变 Assembly 和 checked deployment 导出，不把 PackageManifest Entry、host 组合 instance 序号或名称当作独立启动权；覆盖普通 SYSTEM 与 User 两类目标并分别认证其机器 scoped grant / admission 来源。更新 BP1 node 与 BP2 选择记录后，由实际 launch consumer 核对同一目标。当前 User-only `NativeAction` 绑定不足以代表 SYSTEM 服务，见[BP1 开放项](../c5-service-startup-blueprint/tasks.md)。
+
+## 3. F5 implementation prerequisites
+
+- [ ] 3.1 在原普通 launch/MM Prepared 事务中确定整组 Native placement 的核对归属与次数，消除逐 member 物化重复扫描同一完整闭包的成本；固定同一 checked closure 与不可变 bases，保留首个输出前的整组 alignment/overflow/overlap 核对，以及每成员失败不触及该输出的边界。按实际工件规模、资源上限和真实 consumer 测量验收，不通过缩小既有 quota、删除核对或另造全局 cache/owner 规避。当前 host API 的立方比较次数与 4–64 member 观测见[独立审计](../poc-to-target-cutover/reviews/20261005-native-closure-geometry-review.md)；尚未发生 guest deadline 验收，也未决定最终 API。
