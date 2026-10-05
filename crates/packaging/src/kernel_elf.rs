@@ -6,11 +6,12 @@
 //! `KernelBootstrapPlan + KernelImageBytes` pair. HiveBase and SoS never parse ELF at boot.
 
 use shared::{
-    boot_bundle::MAX_BOOT_BUNDLE_BYTES,
+    boot_bundle::{boot_object_digest, BootObjectKind, MAX_BOOT_BUNDLE_BYTES},
     boot_kernel::{
         KernelBootstrapMappingKind, KernelBootstrapPlanView, KERNEL_BOOTSTRAP_MAX_MAPPINGS,
         KERNEL_PAGE_BYTES,
     },
+    boot_policy::M1WorkspaceBootPolicyProfile,
 };
 
 use crate::{
@@ -58,6 +59,7 @@ pub enum KernelElfBuildError {
     SegmentOverlap,
     InvalidEntry,
     SizeOverflow,
+    ApprovalMismatch,
     Plan(KernelBootstrapPlanEncodeError),
 }
 
@@ -221,6 +223,34 @@ pub fn build_kernel_elf_artifact(
     })
 }
 
+/// Rebuild the exact load-ready pair from the original ELF and match the machine-approved
+/// local M1 kernel. The plan's self-reported revision alone is not an approval.
+pub fn build_approved_m1_kernel_elf_artifact(
+    elf: &[u8],
+    stack_bytes: u64,
+    page_table_bytes: u64,
+    approved: M1WorkspaceBootPolicyProfile<'_>,
+) -> Result<KernelElfArtifact, KernelElfBuildError> {
+    let policy = KernelElfBuildPolicy {
+        kernel_image_bytes_object: approved.kernel_image_object_index(),
+        stack_bytes,
+        page_table_bytes,
+    };
+    let artifact = build_kernel_elf_artifact(elf, policy)?;
+    let plan = KernelBootstrapPlanView::parse(artifact.plan()).map_err(|error| {
+        KernelElfBuildError::Plan(KernelBootstrapPlanEncodeError::Decode(error))
+    })?;
+    if plan.header().kernel_revision_digest != approved.kernel_revision_digest()
+        || boot_object_digest(BootObjectKind::KernelBootstrapPlan, artifact.plan())
+            != approved.kernel_plan_digest()
+        || boot_object_digest(BootObjectKind::KernelImageBytes, artifact.image())
+            != approved.kernel_image_digest()
+    {
+        return Err(KernelElfBuildError::ApprovalMismatch);
+    }
+    Ok(artifact)
+}
+
 fn kernel_revision_digest(elf: &[u8], policy: KernelElfBuildPolicy) -> [u8; 32] {
     let mut hasher = blake3::Hasher::new();
     hasher.update(KERNEL_REVISION_DOMAIN);
@@ -234,6 +264,15 @@ fn kernel_revision_digest(elf: &[u8], policy: KernelElfBuildPolicy) -> [u8; 32] 
 mod tests {
     use super::*;
     use crate::elf_page_template::{PF_R, PF_W, PF_X};
+    use shared::{
+        boot_policy::{
+            BootServiceSetMemoryPolicyProfile, BootServiceSetPolicyProfile,
+            MachineBootRootMemoryPolicy, MachineBootRootProfile, MachineMemoryReserves,
+        },
+        kernel_abi::{ExecutionClass, TrapAbiClass, KERNEL_ABI_REVISION},
+        resource_policy::MemoryPageLimits,
+        startup_abi::EntryContractId,
+    };
 
     const ELF_HEADER_BYTES: usize = 64;
     const PROGRAM_HEADER_BYTES: usize = 56;
@@ -247,6 +286,138 @@ mod tests {
             kernel_image_bytes_object: 5,
             stack_bytes: 64 * 1024,
             page_table_bytes: 256 * 1024,
+        }
+    }
+
+    fn normal_root(
+        role: u64,
+        dependency: u16,
+        pm: bool,
+        mm: bool,
+    ) -> MachineBootRootProfile<'static> {
+        MachineBootRootProfile {
+            root_role_id: role,
+            direct_dependency_mask: dependency,
+            pm_genesis: pm,
+            memory_handoff_recipient: mm,
+            root_image_plan_digest: [1; 32],
+            execution_context_digest: [2; 32],
+            initial_handle_plan_digest: [3; 32],
+            root_image_bytes_digest: [4; 32],
+            package_revision_digest: [5; 32],
+            ready_contract_digest: [6; 32],
+            entry_contract: EntryContractId::new([7; 16]).unwrap(),
+            execution_class: ExecutionClass::NativeRv64Integer,
+            kernel_abi_revision: KERNEL_ABI_REVISION,
+            trap_abi_class: TrapAbiClass::ScriptOsNative,
+            startup_abi_revision: 1,
+            loader_policy_revision: 1,
+            system_workspace_id: 2,
+            workspace_generation: 1,
+            identity_policy_revision: 1,
+            charge_policy_revision: 1,
+            grant_policy_revision: 1,
+            initial_handle_count: 0,
+            launch_timeout_ticks: 100,
+            layout_window_start: 0x4000_0000,
+            layout_window_end: 0x8000_0000,
+            max_stack_random_padding: 0x100,
+            initial_handles: &[],
+            driver_dma_windows: &[],
+            bulk_buffer_windows: &[],
+        }
+    }
+
+    #[test]
+    fn m1_approval_rebuilds_exact_elf_pair_and_rejects_changes() {
+        let elf = fixture_elf();
+        let roots = [
+            normal_root(1, 0, true, false),
+            normal_root(2, 1, false, true),
+            normal_root(3, 1 << 1, false, false),
+            normal_root(4, 1 << 2, false, false),
+        ];
+        let limits = MemoryPageLimits {
+            virtual_pages: 1024,
+            preserve_pages: 512,
+            resident_pages: 256,
+        };
+        let root_memory: [MachineBootRootMemoryPolicy; 4] =
+            core::array::from_fn(|index| MachineBootRootMemoryPolicy {
+                root_role_id: roots[index].root_role_id,
+                limits,
+            });
+        let memory = BootServiceSetMemoryPolicyProfile {
+            workspace: limits,
+            reserves: MachineMemoryReserves {
+                machine_pages: 512,
+                workspace_pages: 512,
+                pager_pages: 128,
+                reclaim_pages: 64,
+            },
+            roots: &root_memory,
+        };
+        let root_set =
+            BootServiceSetPolicyProfile::new_with_runtime_memory(&roots, &memory).unwrap();
+        let build_policy = KernelElfBuildPolicy {
+            kernel_image_bytes_object: 17,
+            ..policy()
+        };
+        let artifact = build_kernel_elf_artifact(&elf, build_policy).unwrap();
+        let revision = KernelBootstrapPlanView::parse(artifact.plan())
+            .unwrap()
+            .header()
+            .kernel_revision_digest;
+        let plan_digest = boot_object_digest(BootObjectKind::KernelBootstrapPlan, artifact.plan());
+        let image_digest = boot_object_digest(BootObjectKind::KernelImageBytes, artifact.image());
+        let approved =
+            M1WorkspaceBootPolicyProfile::new(false, root_set, revision, plan_digest, image_digest)
+                .unwrap();
+        assert_eq!(approved.kernel_plan_object_index(), 16);
+        assert_eq!(
+            build_approved_m1_kernel_elf_artifact(
+                &elf,
+                build_policy.stack_bytes,
+                build_policy.page_table_bytes,
+                approved,
+            ),
+            Ok(artifact.clone())
+        );
+
+        let mut changed_elf = elf.clone();
+        changed_elf[0x1001] ^= 1;
+        assert_eq!(
+            build_approved_m1_kernel_elf_artifact(
+                &changed_elf,
+                build_policy.stack_bytes,
+                build_policy.page_table_bytes,
+                approved,
+            ),
+            Err(KernelElfBuildError::ApprovalMismatch)
+        );
+        assert_eq!(
+            build_approved_m1_kernel_elf_artifact(
+                &elf,
+                build_policy.stack_bytes + KERNEL_PAGE_BYTES,
+                build_policy.page_table_bytes,
+                approved,
+            ),
+            Err(KernelElfBuildError::ApprovalMismatch)
+        );
+        for mismatched in [
+            M1WorkspaceBootPolicyProfile::new(false, root_set, [9; 32], plan_digest, image_digest),
+            M1WorkspaceBootPolicyProfile::new(false, root_set, revision, [9; 32], image_digest),
+            M1WorkspaceBootPolicyProfile::new(false, root_set, revision, plan_digest, [9; 32]),
+        ] {
+            assert_eq!(
+                build_approved_m1_kernel_elf_artifact(
+                    &elf,
+                    build_policy.stack_bytes,
+                    build_policy.page_table_bytes,
+                    mismatched.unwrap(),
+                ),
+                Err(KernelElfBuildError::ApprovalMismatch)
+            );
         }
     }
 
