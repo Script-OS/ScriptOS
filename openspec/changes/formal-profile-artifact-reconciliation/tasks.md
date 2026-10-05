@@ -16,3 +16,7 @@
 ## ABI12 同源投影（2026-10-06）
 
 F1 4.1 分配普通 ProcessSelf operation，按原规则硬切 ABI 12，并沿同一十一根 producer 重建 checked profile。官方候选和两次重放均为 140799 字节、SHA-256 `cb6cd1f738a28bbdd26797b0e6562a9f414d70dc31afb721c6ff1199a01b4ed8`；55 个派生字段变化，其余源码字节及角色/权限/预算未变。最后正式门 14 组结果共 3686 次通过执行/10 ignored，profile、cross、ELF、调用图、栈和格式通过，原债务门仍以 808/800、624/610 拒绝。558 项最终构建输入首尾相等，15 份实际 ELF 已保全。见 [F1 同源证据](../c5-native-application-launch/evidence/20261006-f1-process-self.md)；1.3、2.1、2.2 和签名 raw/guest 仍开放。
+
+## ABI12 当前制品同步（2026-10-06）
+
+原 D90 正式验证在 profile exact compare 处拒绝当前制品漂移。沿官方 argv 两次重新生成完整候选，140799 字节、SHA-256 `507c287766eefdc8e89b444589de46f27230a2201d26ea9c5f5f641ea9fe85f9`；仅 role 6/9/10/11 的 12 个制品派生摘要变化，其余 profile 字节、全部 RootImageBytes 摘要、ABI12、角色/权限/窗口/预算保持。同步原 1.2 的唯一 checked source，不绕过比较门。381 项 root producer normal/build closure inputs 与固定 Git 相同，lifecycle WIP 在闭包外并不纳入本片提交；实际十一根 ELF 和两次完整候选见[本片收据](evidence/20261006-abi12-artifact-refresh.md)。完整同源原门继续由 D90 修复复跑，1.3、2.1、2.2 和签名 raw/guest 仍开放。
