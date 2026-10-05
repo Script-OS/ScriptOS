@@ -230,6 +230,7 @@ mod tests {
     };
     use shared::boot_bundle::BootObjectKind;
     use shared::boot_slot::{TrustedBootKey, TrustedBootRoster};
+    use shared::m1_boot_control::{select_newest, M1BootControlState};
 
     fn bundle(generation_sequence: u64) -> Vec<u8> {
         let kinds = [
@@ -363,6 +364,43 @@ mod tests {
             prepared.identity.source_digest(),
             m1_boot_source_digest(&source)
         );
+
+        let page = M1BootControlState {
+            record_generation: 1,
+            machine_policy_epoch: 3,
+            machine_policy_digest: [0x29; 32],
+            last_boot_attempt: 0,
+            candidate_attempts_started: 0,
+            last_good: None,
+            candidate: Some(prepared.identity),
+            in_flight: None,
+        }
+        .encode(policy.protected_slot_bytes)
+        .unwrap();
+        let selected = select_newest(&page, &[0; 4096], policy.protected_slot_bytes).unwrap();
+        let candidate = selected.state().candidate.unwrap();
+        assert!(candidate.matches_slot_header(1, header));
+        assert!(!candidate.matches_slot_header(0, header));
+        for mismatched in [
+            shared::m1_boot_slot::M1BootSlotHeader {
+                physical_slot_generation: header.physical_slot_generation + 1,
+                ..header
+            },
+            shared::m1_boot_slot::M1BootSlotHeader {
+                generation_sequence: header.generation_sequence + 1,
+                ..header
+            },
+            shared::m1_boot_slot::M1BootSlotHeader {
+                source_bytes: header.source_bytes + 1,
+                ..header
+            },
+            shared::m1_boot_slot::M1BootSlotHeader {
+                source_digest: [0x42; 32],
+                ..header
+            },
+        ] {
+            assert!(!candidate.matches_slot_header(1, mismatched));
+        }
     }
 
     #[test]

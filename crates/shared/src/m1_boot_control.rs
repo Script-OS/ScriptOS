@@ -5,6 +5,7 @@
 //! slot header fits. It does not authenticate a slot or assert that the capacity is machine policy
 //! approved. CRC and commit marker are integrity checks, not authentication.
 
+use crate::m1_boot_slot::M1BootSlotHeader;
 use crate::m1_boot_source::{
     M1_BOOT_SOURCE_HEADER_BLOCK_BYTES, M1_BOOT_SOURCE_SLOT_OFFSET, MAX_M1_BOOT_SOURCE_BYTES,
 };
@@ -96,6 +97,17 @@ impl M1SourceIdentity {
     }
     pub const fn source_digest(self) -> [u8; 32] {
         self.source_digest
+    }
+
+    /// Compare every source identity field with a separately authenticated slot header.
+    /// The caller supplies the physical slot selected from machine-approved ranges; this
+    /// data comparison does not authenticate the header or commit an InFlight attempt.
+    pub fn matches_slot_header(self, selected_physical_slot: u8, header: M1BootSlotHeader) -> bool {
+        self.physical_slot == selected_physical_slot
+            && self.physical_slot_generation == header.physical_slot_generation
+            && self.generation_sequence == header.generation_sequence
+            && self.source_bytes == header.source_bytes
+            && self.source_digest == header.source_digest
     }
 }
 

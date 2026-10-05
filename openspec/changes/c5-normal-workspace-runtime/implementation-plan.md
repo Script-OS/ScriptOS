@@ -39,6 +39,8 @@ v2 [slot/control 无权威 codec 的局部证据](evidence/20261005-b1-slot-cont
 
 host 包装层可按调用方给定的 M1 policy、签名 key 和受信 roster [预备签名 slot header 与完整 source control identity](evidence/20261005-b1-signed-slot-host.md)。这只是字节级 producer；生产机器 manifest、真实双 VM artifact、物理写入与启动 consumer 仍属于 B1 2.2/2.3。
 
+shared control identity 另有[完整槽头字段对照](evidence/20261005-b1-identity-binding.md)，host 联合测试证明 control 页选出的 identity 与已验签 header 的物理槽、槽代际、source 序号/长度/摘要须全等。对照只给数据结论；HiveBase 仍需先核当前 machine policy，再按原 durable attempt 顺序建立私有授权。
+
 原 C4 private handoff 的 `CommitMaterialized` 会物理关闭整份 source，再与唯一 inventory freeze 联合提交；M1 必须按新规格改为每 VM 成功 resident local loan/aperture closure + 本地 Frozen 的联合提交，失败 rollback 分型 Failed，父 backing 在 normal 延后启动期间保留。若让 SYSTEM 等父物理释放，PM 与 normal 启动会形成前置环；B1 2.3 的 terminal/幂等 key/回滚及双 VM Candidate 验收语料必须覆盖此处。
 
 ### B2 — 一次性物化与分阶段启动
