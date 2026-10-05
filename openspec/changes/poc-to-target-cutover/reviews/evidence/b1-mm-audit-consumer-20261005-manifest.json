@@ -1,0 +1,212 @@
+{
+  "fixed_commit": "524882e14d98284dcd2a626b041ba106675c64b5",
+  "source_file_count": 24,
+  "executions": {
+    "tests_run": 0,
+    "compile_run": false,
+    "signature_run": false,
+    "guest_run": false
+  },
+  "scope": "Static PM machine-input and MM/Audit migration-consumer audit; no new C4 runtime defect claimed.",
+  "archive": {
+    "path": "b1-mm-audit-consumer-20261005.tar.gz",
+    "bytes": 354255,
+    "sha256": "cd763205f3f28c25fcc1f97a628dce14b6c727bc63807b2c62bf11f6389e69f2",
+    "member_count": 32,
+    "logical_bytes": 2160954
+  },
+  "members": [
+    {
+      "path": "fixed/crates/boot/verify-formal-abi.sh",
+      "bytes": 138514,
+      "mode": "0o755",
+      "sha256": "49abf0460e6863300f50c89f18ffcd272a4e693e36b28a30571f191546bae613"
+    },
+    {
+      "path": "fixed/crates/packaging/src/bin/build_c3_common/mod.rs",
+      "bytes": 28416,
+      "mode": "0o644",
+      "sha256": "89e49607324afc38b81c7841b6252aa89cc6d0933e272dda7f35487a6cf12aff"
+    },
+    {
+      "path": "fixed/crates/packaging/src/c3_system_boot.rs",
+      "bytes": 125760,
+      "mode": "0o644",
+      "sha256": "2f4e59364b574b96b38f0f4f1e6d3ba335442d7d6581566cf039395746905ead"
+    },
+    {
+      "path": "fixed/crates/packaging/src/c4_profile.rs",
+      "bytes": 64483,
+      "mode": "0o644",
+      "sha256": "56880f2e5a1e6d16c9ba76811c8c03a1ad23051070a678834a048bed9ba34499"
+    },
+    {
+      "path": "fixed/crates/packaging/src/m1_boot_source.rs",
+      "bytes": 68202,
+      "mode": "0o644",
+      "sha256": "beda716ab4816a8f25508992022d4840b8d545bdf64c053d1e82d29e8c478f2c"
+    },
+    {
+      "path": "fixed/crates/packaging/src/root_elf.rs",
+      "bytes": 96318,
+      "mode": "0o644",
+      "sha256": "36bb0909500ce1e9d8b6605a928d9dd16e7d4e5cba3df2c6fd0389ab502dfd21"
+    },
+    {
+      "path": "fixed/crates/packaging/src/system_root_package.rs",
+      "bytes": 29167,
+      "mode": "0o644",
+      "sha256": "470fc02858f7db638b512b9e5a098ab94387c71efb69f95fee8a13cccca18600"
+    },
+    {
+      "path": "fixed/crates/shared/src/boot_policy.rs",
+      "bytes": 76977,
+      "mode": "0o644",
+      "sha256": "db42432511ce4a5bc4dc415bf3bbd23e5fcaee057438573355beccd6f0e54750"
+    },
+    {
+      "path": "fixed/crates/shared/src/memory_service.rs",
+      "bytes": 48290,
+      "mode": "0o644",
+      "sha256": "8541540b56590c24f9915f3de600ec5abd17faffe7b36e5fd3bf9d2624e6cca0"
+    },
+    {
+      "path": "fixed/crates/shared/src/system_boot.rs",
+      "bytes": 166297,
+      "mode": "0o644",
+      "sha256": "6b322898a9bd6780e76d2d3369747d7b5108d18f9153efb64994c003b48b2205"
+    },
+    {
+      "path": "fixed/crates/sos-kernel/Cargo.toml",
+      "bytes": 1657,
+      "mode": "0o644",
+      "sha256": "e23ad3b0f6c46abd6f4ccfdfad3ecb7614088367477d43d46773030878157813"
+    },
+    {
+      "path": "fixed/crates/sos-kernel/src/production_runtime.rs",
+      "bytes": 856788,
+      "mode": "0o644",
+      "sha256": "6bfe31a99bf2d00ad097fed4d083517075e8fcb584b2759e966172a21b836c50"
+    },
+    {
+      "path": "fixed/crates/system-services/Cargo.toml",
+      "bytes": 1892,
+      "mode": "0o644",
+      "sha256": "deed1ae0618dbc63a27ee4fd71412ca38db88bf63f2e265f70544ec2f1b90dfa"
+    },
+    {
+      "path": "fixed/crates/system-services/src/bin/audit.rs",
+      "bytes": 5491,
+      "mode": "0o644",
+      "sha256": "1ab2278a128084b35a4b2c7e387a389fd4f32108c46e6eb1941b8f61312862e2"
+    },
+    {
+      "path": "fixed/crates/system-services/src/bin/memory-manager.rs",
+      "bytes": 57712,
+      "mode": "0o644",
+      "sha256": "f8b4d4f3cf0697a6c59ab4e8a5ef50a2b3bfacb6d156e84a9f338c8bb100d30c"
+    },
+    {
+      "path": "fixed/crates/system-services/src/mm_registry.rs",
+      "bytes": 137731,
+      "mode": "0o644",
+      "sha256": "65ec3cdb297e7f94533b3a4442cbf6d0ff51a46b6e5477e22b9e6da7428ebd52"
+    },
+    {
+      "path": "fixed/docs/architecture/lifecycle/m1-runtime-composition.md",
+      "bytes": 25709,
+      "mode": "0o644",
+      "sha256": "70f36c9d4de5d847b0537e1948cffcfb539ac75c567db12710ad308d5a25421a"
+    },
+    {
+      "path": "fixed/docs/decisions/D125-machine-generation-manifest.md",
+      "bytes": 62483,
+      "mode": "0o644",
+      "sha256": "7f20d1271e45ef61dc6d4cdd32a25c05717388190561775de499cf5ac9464295"
+    },
+    {
+      "path": "fixed/machines/qemu-virt-m1-c3.rs",
+      "bytes": 95141,
+      "mode": "0o644",
+      "sha256": "c67e11397dc84fbae3f08d2e00917323dc64c50f1c8090c194afd72a3d6a3185"
+    },
+    {
+      "path": "fixed/openspec/changes/c5-durable-audit-delivery/implementation-plan.md",
+      "bytes": 6208,
+      "mode": "0o644",
+      "sha256": "8f86aa29c3792e560260fcd1761615b205982e0b7704e46029ea673c49a790d3"
+    },
+    {
+      "path": "fixed/openspec/changes/c5-durable-audit-delivery/tasks.md",
+      "bytes": 1593,
+      "mode": "0o644",
+      "sha256": "3f1efe7c1a5bda71b760daccd7b059ce9ad488ded43a2e544ceb725a92d15ebc"
+    },
+    {
+      "path": "fixed/openspec/changes/c5-native-application-launch/implementation-plan.md",
+      "bytes": 10499,
+      "mode": "0o644",
+      "sha256": "ccb8e2ee3e3979b43062e207f6bafbbf569a7da80fa1387fa1676cb8350bf361"
+    },
+    {
+      "path": "fixed/openspec/changes/c5-normal-workspace-runtime/implementation-plan.md",
+      "bytes": 12658,
+      "mode": "0o644",
+      "sha256": "c4c468fc7ddcaa1a9e8713048d9e8c7a561c0bbcdfcbe979965244440039ca41"
+    },
+    {
+      "path": "fixed/openspec/changes/c5-normal-workspace-runtime/tasks.md",
+      "bytes": 4425,
+      "mode": "0o644",
+      "sha256": "812d914d0e1ab07ea0ee798094edf8cba7cbd9f5d4eede44c8e15f7ff6533ef0"
+    },
+    {
+      "path": "review/atlas-observation.json",
+      "bytes": 956,
+      "mode": "0o644",
+      "sha256": "34a7d365e9200dd85f01bdb150795d5264a82d75832ea1494a0c588e321e0780"
+    },
+    {
+      "path": "review/complete-source-manifest.json",
+      "bytes": 6658,
+      "mode": "0o644",
+      "sha256": "8802284923237f66672e6f24a380a72fab063be7444661f1f0a4b9e5d5637509"
+    },
+    {
+      "path": "review/inventory.json",
+      "bytes": 13129,
+      "mode": "0o644",
+      "sha256": "db23c1af3cfda89e09088ab221ec247b583c5fbd339faafd9aa4560fe1165954"
+    },
+    {
+      "path": "review/manifest-count-correction.json",
+      "bytes": 301,
+      "mode": "0o644",
+      "sha256": "ccf2852daa08f5b9762327876ce625139b3f9df1145567dbba1b961135aa895b"
+    },
+    {
+      "path": "review/package-review.py",
+      "bytes": 4686,
+      "mode": "0o644",
+      "sha256": "18b4f8760d7e774cd10d8f8c777c1c2ba746099c2ced9b8b2ca29ec5116d5e12"
+    },
+    {
+      "path": "review/report-preflight-qa.json",
+      "bytes": 2160,
+      "mode": "0o644",
+      "sha256": "e502baf91c97572def20e59175a9611153dbbef9c7b58f0d510fd34e31653ca5"
+    },
+    {
+      "path": "review/report.md",
+      "bytes": 5700,
+      "mode": "0o644",
+      "sha256": "25937eb85b8eee968bf58401f25506e83b341648df566d2e529c6af73fd2c171"
+    },
+    {
+      "path": "review/source-manifest.json",
+      "bytes": 4953,
+      "mode": "0o644",
+      "sha256": "c4785b2e71cb617fd40b06c54ad544757e2da2f0ac50ea2e01657a26508ca201"
+    }
+  ]
+}
