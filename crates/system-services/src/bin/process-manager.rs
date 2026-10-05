@@ -27,18 +27,30 @@ use shared::{
     },
 };
 
+#[cfg(all(test, feature = "m1-boot"))]
+use m1_tests::invoke;
 #[cfg(all(target_os = "scriptos", not(test)))]
 use runtime_native::trap::invoke;
-#[cfg(all(any(target_os = "scriptos", test), feature = "c4-memory-import"))]
+#[cfg(all(
+    any(target_os = "scriptos", test),
+    not(feature = "m1-boot"),
+    feature = "c4-memory-import"
+))]
 use shared::system_boot::{
     c4_pm_boot_clock_handle as pm_boot_clock_handle,
     c4_pm_child_start_permit as pm_child_start_permit, C4_SYSTEM_ROOT_COUNT as SYSTEM_ROOT_COUNT,
 };
-#[cfg(all(any(target_os = "scriptos", test), not(feature = "c4-memory-import")))]
+#[cfg(all(any(target_os = "scriptos", test), feature = "m1-boot"))]
+use shared::system_boot::{m1_pm_boot_clock_handle, m1_pm_child_start_permit, m1_pm_root_count};
+#[cfg(all(
+    any(target_os = "scriptos", test),
+    not(feature = "m1-boot"),
+    not(feature = "c4-memory-import")
+))]
 use shared::system_boot::{
     pm_boot_clock_handle, pm_child_start_permit, C3_SYSTEM_ROOT_COUNT as SYSTEM_ROOT_COUNT,
 };
-#[cfg(test)]
+#[cfg(all(test, not(feature = "m1-boot")))]
 use tests::invoke;
 
 #[cfg(target_os = "scriptos")]
@@ -48,8 +60,9 @@ runtime_native::scriptos_native_entry!(pm_main);
 fn pm_main(context: StartupContext<'static>) -> ! {
     let data = context.data();
     let header = data.header();
+    let expected_argv_count = u32::from(cfg!(feature = "m1-boot"));
     if header.entry_contract != PM_ENTRY_CONTRACT_ID
-        || header.argv_count != 0
+        || header.argv_count != expected_argv_count
         || header.environment != StartupEnvironment::NoEnvironment
         || data.require_absent_provisioning().is_err()
     {
@@ -59,6 +72,27 @@ fn pm_main(context: StartupContext<'static>) -> ! {
         );
     }
 
+    #[cfg(feature = "m1-boot")]
+    let root_count = data
+        .argument(0)
+        .ok()
+        .and_then(m1_pm_root_count)
+        .unwrap_or_else(|| {
+            fail_before_ready(
+                PmBootstrapFailureStage::EntryContract,
+                KernelStatus::AbiRevisionMismatch,
+            )
+        });
+    #[cfg(not(feature = "m1-boot"))]
+    let root_count = SYSTEM_ROOT_COUNT;
+    #[cfg(feature = "m1-boot")]
+    let clock = m1_pm_boot_clock_handle(root_count).unwrap_or_else(|| {
+        fail_before_ready(
+            PmBootstrapFailureStage::EntryContract,
+            KernelStatus::AbiRevisionMismatch,
+        )
+    });
+    #[cfg(not(feature = "m1-boot"))]
     let clock = pm_boot_clock_handle();
     let _ = now(clock).unwrap_or_else(|error| {
         fail_before_ready(
@@ -77,8 +111,12 @@ fn pm_main(context: StartupContext<'static>) -> ! {
             )
         });
 
-    for root_index in 1..SYSTEM_ROOT_COUNT {
-        let permit = pm_child_start_permit(root_index).unwrap_or_else(|| {
+    for root_index in 1..root_count {
+        #[cfg(feature = "m1-boot")]
+        let permit = m1_pm_child_start_permit(root_index, root_count);
+        #[cfg(not(feature = "m1-boot"))]
+        let permit = pm_child_start_permit(root_index);
+        let permit = permit.unwrap_or_else(|| {
             fail_after_ready(
                 PmBootstrapFailureStage::PermitWait,
                 KernelStatus::AbiRevisionMismatch,
@@ -216,7 +254,7 @@ fn fail_after_ready(stage: PmBootstrapFailureStage, status: KernelStatus) -> ! {
 #[cfg(not(target_os = "scriptos"))]
 fn main() {}
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "m1-boot")))]
 mod tests {
     use super::*;
     use runtime_native::trap::{KernelCallError, KernelCallSuccess};
@@ -645,5 +683,179 @@ mod tests {
         assert!(
             idle.find("TrapCall::sleep_until(deadline)").unwrap() > idle.find("loop {").unwrap()
         );
+    }
+}
+
+#[cfg(all(test, feature = "m1-boot"))]
+mod m1_tests {
+    use super::*;
+    use packaging::boot_root::encode_m1_pm_startup_data;
+    use runtime_native::trap::KernelCallSuccess;
+    use shared::{
+        boot_policy::{M1_NORMAL_ROOT_COUNT, M1_SYSTEM_ROOT_COUNT},
+        kernel_abi::pack_wait_observation,
+        startup_abi::STARTUP_ABI_REVISION,
+    };
+    use std::{
+        cell::RefCell,
+        collections::VecDeque,
+        panic::{catch_unwind, panic_any, AssertUnwindSafe},
+    };
+
+    type ExpectedCall = (TrapCall, Result<KernelCallSuccess, KernelCallError>);
+
+    #[derive(Debug)]
+    struct MockStop(TrapCall);
+
+    thread_local! {
+        static EXPECTED: RefCell<VecDeque<ExpectedCall>> = const { RefCell::new(VecDeque::new()) };
+        static STOP_AFTER: RefCell<Option<TrapCall>> = const { RefCell::new(None) };
+    }
+
+    pub(super) unsafe fn invoke(call: TrapCall) -> Result<KernelCallSuccess, KernelCallError> {
+        let (expected, result) = EXPECTED
+            .with(|queue| queue.borrow_mut().pop_front())
+            .unwrap_or_else(|| panic!("unexpected M1 PM trap: {call:?}"));
+        assert_eq!(call, expected);
+        if EXPECTED.with(|queue| queue.borrow().is_empty())
+            && STOP_AFTER.with(|stop| stop.borrow().as_ref() == Some(&call))
+        {
+            panic_any(MockStop(call));
+        }
+        result
+    }
+
+    fn empty() -> Result<KernelCallSuccess, KernelCallError> {
+        Ok(KernelCallSuccess { words: [0; 3] })
+    }
+
+    fn startup(system: bool) -> StartupContext<'static> {
+        let bytes: &'static [u8] = Box::leak(
+            encode_m1_pm_startup_data(system)
+                .unwrap()
+                .into_boxed_slice(),
+        );
+        StartupContext::parse(bytes, usize::from(STARTUP_ABI_REVISION)).unwrap()
+    }
+
+    fn run_until_stop(
+        context: StartupContext<'static>,
+        queue: VecDeque<ExpectedCall>,
+        stop_after: TrapCall,
+    ) {
+        EXPECTED.with(|expected| *expected.borrow_mut() = queue);
+        STOP_AFTER.with(|stop| *stop.borrow_mut() = Some(stop_after));
+        let panic = catch_unwind(AssertUnwindSafe(|| pm_main(context)))
+            .expect_err("M1 PM must reach the mock stop");
+        STOP_AFTER.with(|stop| *stop.borrow_mut() = None);
+        assert!(EXPECTED.with(|expected| expected.borrow().is_empty()));
+        let stopped = panic
+            .downcast::<MockStop>()
+            .expect("M1 PM must stop through the expected trap");
+        assert_eq!(stopped.0, stop_after);
+    }
+
+    fn run_roster(system: bool, root_count: u32) {
+        let clock = m1_pm_boot_clock_handle(root_count).unwrap();
+        let ticks = 100;
+        let epoch = 1;
+        let deadline = AbsoluteDeadline::new(ticks + PM_BOOT_REQUEST_WINDOW_TICKS, epoch);
+        let clock_now = TrapCall::clock_now(clock).unwrap();
+        let mut queue = VecDeque::from([
+            (
+                clock_now,
+                Ok(KernelCallSuccess {
+                    words: [ticks, epoch as u64, 0],
+                }),
+            ),
+            (
+                TrapCall::boot_root_ready(pm_ready_contract_digest()).unwrap(),
+                empty(),
+            ),
+        ]);
+        for child in 1..root_count {
+            let permit = m1_pm_child_start_permit(child, root_count).unwrap();
+            queue.push_back((
+                clock_now,
+                Ok(KernelCallSuccess {
+                    words: [ticks, epoch as u64, 0],
+                }),
+            ));
+            queue.push_back((
+                TrapCall::wait_start_permit(
+                    permit,
+                    START_PERMIT_READY_COMMIT_ELIGIBLE | START_PERMIT_READY_TERMINAL,
+                    0,
+                    deadline,
+                )
+                .unwrap(),
+                Ok(KernelCallSuccess {
+                    words: [
+                        0,
+                        child as u64,
+                        pack_wait_observation(0, START_PERMIT_READY_COMMIT_ELIGIBLE),
+                    ],
+                }),
+            ));
+            queue.push_back((
+                clock_now,
+                Ok(KernelCallSuccess {
+                    words: [ticks, epoch as u64, 0],
+                }),
+            ));
+            queue.push_back((
+                TrapCall::start_commit(permit, deadline).unwrap(),
+                Ok(KernelCallSuccess {
+                    words: [1, child as u64, 0],
+                }),
+            ));
+            queue.push_back((TrapCall::close_start_permit(permit).unwrap(), empty()));
+        }
+        queue.push_back((TrapCall::yield_now(), empty()));
+        run_until_stop(startup(system), queue, TrapCall::yield_now());
+    }
+
+    #[test]
+    fn normal_pm_consumes_only_three_local_permits_then_yields() {
+        run_roster(false, M1_NORMAL_ROOT_COUNT);
+    }
+
+    #[test]
+    fn system_pm_consumes_only_eight_local_permits_then_yields() {
+        run_roster(true, M1_SYSTEM_ROOT_COUNT);
+    }
+
+    #[test]
+    fn pm_rejects_missing_roster_argument_before_clock_or_ready() {
+        let bytes: &'static [u8] = Box::leak(
+            packaging::boot_root::encode_no_environment_startup_data(PM_ENTRY_CONTRACT_ID)
+                .unwrap()
+                .into_boxed_slice(),
+        );
+        let context = StartupContext::parse(bytes, usize::from(STARTUP_ABI_REVISION)).unwrap();
+        let status = KernelStatus::AbiRevisionMismatch;
+        let failed = TrapCall::boot_root_ready_failed(
+            status as u32,
+            pm_failure_digest(PmBootstrapFailureStage::EntryContract as u32, status as u32),
+        )
+        .unwrap();
+        run_until_stop(context, VecDeque::from([(failed, empty())]), failed);
+    }
+
+    #[test]
+    fn pm_rejects_unknown_roster_argument_before_clock_or_ready() {
+        let mut bytes = encode_m1_pm_startup_data(false).unwrap();
+        let payload = shared::startup_abi::STARTUP_DATA_HEADER_BYTES
+            + shared::startup_abi::STARTUP_ARG_RECORD_BYTES;
+        bytes[payload..].copy_from_slice(b"bogus!");
+        let bytes: &'static [u8] = Box::leak(bytes.into_boxed_slice());
+        let context = StartupContext::parse(bytes, usize::from(STARTUP_ABI_REVISION)).unwrap();
+        let status = KernelStatus::AbiRevisionMismatch;
+        let failed = TrapCall::boot_root_ready_failed(
+            status as u32,
+            pm_failure_digest(PmBootstrapFailureStage::EntryContract as u32, status as u32),
+        )
+        .unwrap();
+        run_until_stop(context, VecDeque::from([(failed, empty())]), failed);
     }
 }

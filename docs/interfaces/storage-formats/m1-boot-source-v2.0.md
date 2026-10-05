@@ -161,6 +161,17 @@ padding、隐藏尾部、未知 flags/version、零 digest、重复 workspace ID
 但不能借表索引跨 VM 引用对象或依赖。source 顶层的 VM 顺序和 workspace ID 还须由
 签名 machine profile 逐项核对，不能以等值 digest 代替 VM kind/身份检查。
 
+每份局部 bundle 的 PM Entry/Ready 使用既有 PM contract；其 RootImageBytes 中的
+StartupData v2 必须为 `NoEnvironment`、无 provisioning、**恰好一个** argv：SYSTEM
+为字节串 `system`，normal 为 `normal`。它仅选择同一个 M1 PM ELF 的本地协调窗口，
+不是 VM 身份或授权来源。初始 handle plan 的 slot 0 为 `ProcessSelf`，slot
+`1..root_count-1` 为依序指向本地 root index 的预封 `RootStartPermit`，slot
+`root_count` 为 `BootMonotonicClock`；SYSTEM 的 `root_count=9`，normal 为 `4`。
+完整机器 profile、局部 bundle 和 PM 消费端须对同一 VM kind、StartupData 与 grant
+窗口全等核对；缺失/未知/多余 argv、旧 C3/C4 grant 数或跨本地 root 引用在 PM 获得
+任何 permit 前拒绝。两份 PM 的原 ELF/package identity 可以相同，但包含 argv 的
+RootImageBytes digest 按 VM 各自批准。旧 C4 无 argv 的 PM Entry 只属于历史 generation。
+
 ## 4. 消费与 lease 闭包
 
 HiveBase 仅在**完整 source**验签、digest、两 bundle canonical、machine topology

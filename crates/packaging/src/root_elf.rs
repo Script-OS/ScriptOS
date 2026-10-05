@@ -19,8 +19,8 @@ use shared::{
 
 use crate::{
     boot_root::{
-        encode_no_environment_startup_data, encode_root_image_plan, BootRootEncodeError,
-        RootImageMappingSpec, RootImagePlanSpec,
+        encode_m1_pm_startup_data, encode_no_environment_startup_data, encode_root_image_plan,
+        BootRootEncodeError, RootImageMappingSpec, RootImagePlanSpec,
     },
     elf_page_template::{
         build_rv64_pic_page_template, ElfPageTemplateError, ElfRelocationPolicy, PageTemplateBudget,
@@ -164,6 +164,24 @@ pub fn build_root_elf_artifact(
         return build_root_elf_artifact_with_absent_startup(elf, policy, RootElfMode::RawStore);
     }
     build_root_elf_artifact_with_absent_startup(elf, policy, RootElfMode::Default)
+}
+
+/// Convert the same M1 PM ELF for either local roster. The signed image carries the only
+/// system/normal selector; package identity remains the digest of the unchanged ELF and contract.
+pub fn build_m1_pm_root_elf_artifact(
+    elf: &[u8],
+    policy: RootElfBuildPolicy,
+    system: bool,
+) -> Result<RootElfArtifact, RootElfBuildError> {
+    if policy.entry_contract != shared::system_boot::PM_ENTRY_CONTRACT_ID
+        || policy.driver_dma_page_count.is_some()
+        || policy.raw_store_bulk_buffer_page_count.is_some()
+        || policy.raw_store_staging_page_count != 0
+    {
+        return Err(RootElfBuildError::InvalidPolicy);
+    }
+    let startup = encode_m1_pm_startup_data(system)?;
+    build_root_elf_artifact_from_startup(elf, policy, RootElfMode::Default, &startup)
 }
 
 /// Convert the Entropy root ELF. Unlike the generic producer, all writable PT_LOADs must be the
@@ -924,8 +942,16 @@ fn check_boot_root_startup(
     }
     let view =
         StartupDataView::parse(startup_data).map_err(|_| RootElfBuildError::InvalidPolicy)?;
+    let m1_pm_argument = matches!(mode, RootElfMode::Default)
+        && entry_contract == shared::system_boot::PM_ENTRY_CONTRACT_ID
+        && view.header().argv_count == 1
+        && view
+            .argument(0)
+            .ok()
+            .and_then(shared::system_boot::m1_pm_root_count)
+            .is_some();
     if view.header().entry_contract != entry_contract
-        || view.header().argv_count != 0
+        || (view.header().argv_count != 0 && !m1_pm_argument)
         || view.header().environment != StartupEnvironment::NoEnvironment
     {
         return Err(RootElfBuildError::InvalidPolicy);

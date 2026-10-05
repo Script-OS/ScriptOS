@@ -390,7 +390,20 @@ fn validate_approved_local_bundle(
             // PM consumes one permit per other local root and then the clock at the next slot.
             // A C3/C4 PM table can otherwise be signed into a four- or nine-root M1 bundle
             // while its executable waits on handles that this workspace never minted.
-            if handles.header().entry_count as usize != roots.len() + 1 {
+            if approved_root.entry_contract != shared::system_boot::PM_ENTRY_CONTRACT_ID
+                || approved_root.ready_contract_digest
+                    != shared::system_boot::pm_ready_contract_digest()
+                || startup.header().argv_count != 1
+                || startup.header().environment
+                    != shared::startup_abi::StartupEnvironment::NoEnvironment
+                || startup.require_absent_provisioning().is_err()
+                || startup
+                    .argument(0)
+                    .ok()
+                    .and_then(shared::system_boot::m1_pm_root_count)
+                    != Some(roots.len() as u32)
+                || handles.header().entry_count as usize != roots.len() + 1
+            {
                 return Err(M1BootSourceEncodeError::ApprovalMismatch);
             }
             for slot in 0..=roots.len() {
@@ -491,8 +504,9 @@ mod tests {
         encode_boot_bundle, BootBundleObject, BootBundleRoot, BootBundleSpec,
     };
     use crate::boot_root::{
-        encode_execution_context, encode_initial_handle_plan, encode_no_environment_startup_data,
-        encode_root_image_plan, RootImageMappingSpec, RootImagePlanSpec,
+        encode_execution_context, encode_initial_handle_plan, encode_m1_pm_startup_data,
+        encode_no_environment_startup_data, encode_root_image_plan, RootImageMappingSpec,
+        RootImagePlanSpec,
     };
     use crate::kernel_elf::build_kernel_elf_artifact;
     use shared::boot_bundle::BootObjectKind;
@@ -528,8 +542,16 @@ mod tests {
         device: bool,
     ) -> [Vec<u8>; 4] {
         let revision = [50 + index as u8; 32];
-        let entry = EntryContractId::new([index as u8 + 1; 16]).unwrap();
-        let startup = encode_no_environment_startup_data(entry).unwrap();
+        let entry = if index == 0 {
+            shared::system_boot::PM_ENTRY_CONTRACT_ID
+        } else {
+            EntryContractId::new([index as u8 + 1; 16]).unwrap()
+        };
+        let startup = if index == 0 {
+            encode_m1_pm_startup_data(root_count == 9).unwrap()
+        } else {
+            encode_no_environment_startup_data(entry).unwrap()
+        };
         let mut image = vec![0u8; (3 * ROOT_PAGE_BYTES) as usize];
         image[(2 * ROOT_PAGE_BYTES) as usize..(2 * ROOT_PAGE_BYTES) as usize + startup.len()]
             .copy_from_slice(&startup);
@@ -751,8 +773,16 @@ mod tests {
                 initial_handle_plan_digest: handle_digest,
                 root_image_bytes_digest: boot_object_digest(BootObjectKind::RootImageBytes, &image),
                 package_revision_digest: [50 + index as u8; 32],
-                ready_contract_digest: [60 + index as u8; 32],
-                entry_contract: EntryContractId::new([index as u8 + 1; 16]).unwrap(),
+                ready_contract_digest: if index == 0 {
+                    shared::system_boot::pm_ready_contract_digest()
+                } else {
+                    [60 + index as u8; 32]
+                },
+                entry_contract: if index == 0 {
+                    shared::system_boot::PM_ENTRY_CONTRACT_ID
+                } else {
+                    EntryContractId::new([index as u8 + 1; 16]).unwrap()
+                },
                 execution_class: ExecutionClass::NativeRv64Integer,
                 kernel_abi_revision: KERNEL_ABI_REVISION,
                 trap_abi_class: TrapAbiClass::ScriptOsNative,
@@ -959,6 +989,27 @@ mod tests {
             7,
             Some((2, BootObjectKind::InitialHandlePlan, handles)),
         );
+        assert_eq!(
+            validate_approved_local_bundle(&bytes, approval, &fixture.kernel, 7),
+            Err(M1BootSourceEncodeError::ApprovalMismatch)
+        );
+    }
+
+    #[test]
+    fn rejects_reapproved_pm_startup_for_the_other_workspace_roster() {
+        let fixture = normal_fixture();
+        let system_startup_image = test_root_objects(0, 7, 9, false)[3].clone();
+        let digest = boot_object_digest(BootObjectKind::RootImageBytes, &system_startup_image);
+        let approval = normal_with_changed_root(&fixture, |root| {
+            root.root_image_bytes_digest = digest;
+        });
+        let bytes = local_bundle_bytes(
+            approval,
+            &fixture.kernel,
+            7,
+            Some((3, BootObjectKind::RootImageBytes, system_startup_image)),
+        );
+        assert!(BootBundleView::parse(&bytes).is_ok());
         assert_eq!(
             validate_approved_local_bundle(&bytes, approval, &fixture.kernel, 7),
             Err(M1BootSourceEncodeError::ApprovalMismatch)
@@ -1181,8 +1232,16 @@ mod tests {
                 initial_handle_plan_digest,
                 root_image_bytes_digest: boot_object_digest(BootObjectKind::RootImageBytes, &image),
                 package_revision_digest: [50 + index as u8; 32],
-                ready_contract_digest: [0x60 + index as u8; 32],
-                entry_contract: EntryContractId::new([index as u8 + 1; 16]).unwrap(),
+                ready_contract_digest: if index == 0 {
+                    shared::system_boot::pm_ready_contract_digest()
+                } else {
+                    [0x60 + index as u8; 32]
+                },
+                entry_contract: if index == 0 {
+                    shared::system_boot::PM_ENTRY_CONTRACT_ID
+                } else {
+                    EntryContractId::new([index as u8 + 1; 16]).unwrap()
+                },
                 execution_class: ExecutionClass::NativeRv64Integer,
                 kernel_abi_revision: KERNEL_ABI_REVISION,
                 trap_abi_class: TrapAbiClass::ScriptOsNative,

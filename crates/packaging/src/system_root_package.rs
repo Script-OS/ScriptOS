@@ -20,8 +20,8 @@ use shared::{
 };
 
 use crate::root_elf::{
-    build_audit_root_elf_artifact, build_root_elf_artifact, AuditRootElfBuildPolicy,
-    RootElfArtifact, RootElfBuildError, RootElfBuildPolicy,
+    build_audit_root_elf_artifact, build_m1_pm_root_elf_artifact, build_root_elf_artifact,
+    AuditRootElfBuildPolicy, RootElfArtifact, RootElfBuildError, RootElfBuildPolicy,
 };
 
 const SYSTEM_ROOT_PACKAGE_REVISION_DOMAIN: &[u8] = b"ScriptOS SYSTEM Root PackageRevision v2\0";
@@ -106,6 +106,39 @@ pub fn build_system_root_package_artifact(
     policy: SystemRootPackagePolicy,
     provenance: SystemRootBuildProvenance<'_>,
 ) -> Result<SystemRootPackageArtifact, SystemRootPackageBuildError> {
+    build_system_root_package_artifact_inner(elf, policy, provenance, None)
+}
+
+/// M1 PM uses the same ELF/package identity in both VMs while signing a distinct local-roster
+/// StartupData image for each. All other package and provenance checks stay on the common path.
+pub fn build_m1_pm_root_package_artifact(
+    elf: &[u8],
+    policy: SystemRootPackagePolicy,
+    provenance: SystemRootBuildProvenance<'_>,
+    system: bool,
+) -> Result<SystemRootPackageArtifact, SystemRootPackageBuildError> {
+    if policy.entry_contract != shared::system_boot::PM_ENTRY_CONTRACT_ID
+        || policy.audit_spool
+        || policy.driver_dma_page_count.is_some()
+        || policy.raw_store_bulk_buffer_page_count.is_some()
+        || policy.raw_store_staging_page_count != 0
+    {
+        return Err(SystemRootPackageBuildError::Root(
+            RootElfBuildError::InvalidPolicy,
+        ));
+    }
+    if policy.ready_contract_digest != shared::system_boot::pm_ready_contract_digest() {
+        return Err(SystemRootPackageBuildError::InvalidReadyContract);
+    }
+    build_system_root_package_artifact_inner(elf, policy, provenance, Some(system))
+}
+
+fn build_system_root_package_artifact_inner(
+    elf: &[u8],
+    policy: SystemRootPackagePolicy,
+    provenance: SystemRootBuildProvenance<'_>,
+    m1_pm_system: Option<bool>,
+) -> Result<SystemRootPackageArtifact, SystemRootPackageBuildError> {
     if policy.entry_contract == shared::system_boot::RAW_STORE_ENTRY_CONTRACT_ID {
         if policy.audit_spool {
             return Err(SystemRootPackageBuildError::Root(
@@ -154,18 +187,19 @@ pub fn build_system_root_package_artifact(
             },
         )?
     } else {
-        build_root_elf_artifact(
-            elf,
-            RootElfBuildPolicy {
-                root_image_bytes_object: policy.root_image_bytes_object,
-                stack_bytes: policy.stack_bytes,
-                package_revision_digest,
-                entry_contract: policy.entry_contract,
-                driver_dma_page_count: policy.driver_dma_page_count,
-                raw_store_bulk_buffer_page_count: policy.raw_store_bulk_buffer_page_count,
-                raw_store_staging_page_count: policy.raw_store_staging_page_count,
-            },
-        )?
+        let elf_policy = RootElfBuildPolicy {
+            root_image_bytes_object: policy.root_image_bytes_object,
+            stack_bytes: policy.stack_bytes,
+            package_revision_digest,
+            entry_contract: policy.entry_contract,
+            driver_dma_page_count: policy.driver_dma_page_count,
+            raw_store_bulk_buffer_page_count: policy.raw_store_bulk_buffer_page_count,
+            raw_store_staging_page_count: policy.raw_store_staging_page_count,
+        };
+        match m1_pm_system {
+            Some(system) => build_m1_pm_root_elf_artifact(elf, elf_policy, system)?,
+            None => build_root_elf_artifact(elf, elf_policy)?,
+        }
     };
     let RootElfArtifact {
         plan,
@@ -371,6 +405,79 @@ mod tests {
             builder_identity: [0x64; 32],
             trust_policy_epoch: 7,
             signing_key,
+        }
+    }
+
+    #[test]
+    fn m1_pm_reuses_one_elf_identity_with_two_approved_local_startup_images() {
+        let signing = SigningKey::from_bytes(&[0x53; 32]);
+        let elf = fixture_elf();
+        let mut pm = policy();
+        pm.entry_contract = shared::system_boot::PM_ENTRY_CONTRACT_ID;
+        pm.ready_contract_digest = shared::system_boot::pm_ready_contract_digest();
+        let normal =
+            build_m1_pm_root_package_artifact(&elf, pm, provenance(&signing, b"m1-pm"), false)
+                .unwrap();
+        let system =
+            build_m1_pm_root_package_artifact(&elf, pm, provenance(&signing, b"m1-pm"), true)
+                .unwrap();
+        assert_eq!(
+            normal.package_revision_digest,
+            system.package_revision_digest
+        );
+        assert_eq!(normal.plan, system.plan);
+        assert_ne!(normal.image, system.image);
+        for (artifact, expected) in [
+            (&normal, shared::system_boot::M1_PM_NORMAL_ARGUMENT),
+            (&system, shared::system_boot::M1_PM_SYSTEM_ARGUMENT),
+        ] {
+            let plan = shared::boot_root::RootImagePlanView::parse(&artifact.plan).unwrap();
+            let startup = plan
+                .validate_image_bytes(pm.root_image_bytes_object, &artifact.image)
+                .unwrap();
+            assert_eq!(startup.argument(0).unwrap(), expected);
+            assert!(startup.require_absent_provisioning().is_ok());
+        }
+        pm.ready_contract_digest = [1; 32];
+        assert_eq!(
+            build_m1_pm_root_package_artifact(&elf, pm, provenance(&signing, b"m1-pm"), false,)
+                .unwrap_err(),
+            SystemRootPackageBuildError::InvalidReadyContract
+        );
+    }
+
+    #[test]
+    #[ignore = "requires SCRIPTOS_M1_PM_ELF from the pinned RV64 M1 PM build"]
+    fn m1_pm_real_elf_converts_to_both_local_startup_images() {
+        let path = std::env::var("SCRIPTOS_M1_PM_ELF").expect("real M1 PM ELF path is required");
+        let elf = std::fs::read(path).expect("real M1 PM ELF must be readable");
+        let signing = SigningKey::from_bytes(&[0x53; 32]);
+        let mut pm = policy();
+        pm.entry_contract = shared::system_boot::PM_ENTRY_CONTRACT_ID;
+        pm.ready_contract_digest = shared::system_boot::pm_ready_contract_digest();
+        let normal =
+            build_m1_pm_root_package_artifact(&elf, pm, provenance(&signing, b"m1-pm"), false)
+                .unwrap();
+        let system =
+            build_m1_pm_root_package_artifact(&elf, pm, provenance(&signing, b"m1-pm"), true)
+                .unwrap();
+        assert_eq!(
+            normal.package_revision_digest,
+            system.package_revision_digest
+        );
+        assert_ne!(normal.image, system.image);
+        for (artifact, expected) in [
+            (&normal, shared::system_boot::M1_PM_NORMAL_ARGUMENT),
+            (&system, shared::system_boot::M1_PM_SYSTEM_ARGUMENT),
+        ] {
+            let plan = shared::boot_root::RootImagePlanView::parse(&artifact.plan).unwrap();
+            assert_eq!(
+                plan.validate_image_bytes(pm.root_image_bytes_object, &artifact.image)
+                    .unwrap()
+                    .argument(0)
+                    .unwrap(),
+                expected
+            );
         }
     }
 

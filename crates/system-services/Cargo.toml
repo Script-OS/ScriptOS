@@ -10,6 +10,7 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("scripto
 [features]
 default = []
 c4-memory-import = ["shared/c4-memory-import", "runtime-native/c4-memory-import"]
+m1-boot = []
 package-verification = ["dep:package-native-core"]
 
 [dependencies]

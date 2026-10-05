@@ -11,7 +11,7 @@ use crate::boot_memory_import::{
     BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS, BOOT_MEMORY_IMPORT_ROOT_PAYLOAD_WORDS,
     C3_BOOT_MEMORY_IMPORT_STREAM_REVISION, C4_BOOT_MEMORY_IMPORT_STREAM_REVISION,
 };
-use crate::boot_policy::MachineBulkBufferMode;
+use crate::boot_policy::{MachineBulkBufferMode, M1_NORMAL_ROOT_COUNT, M1_SYSTEM_ROOT_COUNT};
 #[cfg(feature = "boot-handoff")]
 use crate::invocation_policy::BulkTerminalDisposition;
 #[cfg(feature = "boot-handoff")]
@@ -1911,6 +1911,45 @@ pub const fn c4_pm_boot_clock_handle() -> RawHandle {
     }
 }
 
+/// The single M1 PM ELF reads this machine-approved StartupData argument. It does not inspect a
+/// package, discover handles by probing, or infer the other VM's local root table.
+pub const M1_PM_SYSTEM_ARGUMENT: &str = "system";
+pub const M1_PM_NORMAL_ARGUMENT: &str = "normal";
+
+pub fn m1_pm_root_count(argument: &str) -> Option<u32> {
+    match argument {
+        M1_PM_SYSTEM_ARGUMENT => Some(M1_SYSTEM_ROOT_COUNT),
+        M1_PM_NORMAL_ARGUMENT => Some(M1_NORMAL_ROOT_COUNT),
+        _ => None,
+    }
+}
+
+/// M1 PM slots are local to the selected four- or nine-root roster.
+pub const fn m1_pm_child_start_permit(root_index: u32, root_count: u32) -> Option<RawHandle> {
+    if (root_count != M1_SYSTEM_ROOT_COUNT && root_count != M1_NORMAL_ROOT_COUNT)
+        || root_index == 0
+        || root_index >= root_count
+    {
+        return None;
+    }
+    RawHandle::new(
+        root_index,
+        BOOT_INITIAL_HANDLE_GENERATION,
+        HandleType::StartPermit,
+    )
+}
+
+pub const fn m1_pm_boot_clock_handle(root_count: u32) -> Option<RawHandle> {
+    if root_count != M1_SYSTEM_ROOT_COUNT && root_count != M1_NORMAL_ROOT_COUNT {
+        return None;
+    }
+    RawHandle::new(
+        root_count,
+        BOOT_INITIAL_HANDLE_GENERATION,
+        HandleType::Clock,
+    )
+}
+
 const _: () = {
     let mut root_index = 1u32;
     while root_index < C3_SYSTEM_ROOT_COUNT {
@@ -2975,6 +3014,33 @@ mod tests {
         assert_eq!(clock.slot, C3_SYSTEM_ROOT_COUNT);
         assert_eq!(clock.generation, BOOT_INITIAL_HANDLE_GENERATION);
         assert_eq!(clock.kind, HandleType::Clock);
+    }
+
+    #[test]
+    fn m1_pm_roster_argument_selects_only_local_permits_and_clock() {
+        for (argument, count) in [
+            (M1_PM_NORMAL_ARGUMENT, M1_NORMAL_ROOT_COUNT),
+            (M1_PM_SYSTEM_ARGUMENT, M1_SYSTEM_ROOT_COUNT),
+        ] {
+            assert_eq!(m1_pm_root_count(argument), Some(count));
+            assert_eq!(m1_pm_child_start_permit(0, count), None);
+            assert_eq!(m1_pm_child_start_permit(count, count), None);
+            for root_index in 1..count {
+                let permit = m1_pm_child_start_permit(root_index, count)
+                    .unwrap()
+                    .decode()
+                    .unwrap();
+                assert_eq!(permit.slot, root_index);
+                assert_eq!(permit.kind, HandleType::StartPermit);
+            }
+            let clock = m1_pm_boot_clock_handle(count).unwrap().decode().unwrap();
+            assert_eq!(clock.slot, count);
+            assert_eq!(clock.kind, HandleType::Clock);
+        }
+        assert_eq!(m1_pm_root_count(""), None);
+        assert_eq!(m1_pm_root_count("SYSTEM"), None);
+        assert_eq!(m1_pm_child_start_permit(1, C3_SYSTEM_ROOT_COUNT), None);
+        assert_eq!(m1_pm_boot_clock_handle(C4_SYSTEM_ROOT_COUNT), None);
     }
 
     #[test]

@@ -732,7 +732,10 @@ pub struct M1WorkspaceBootPolicyProfile<'profile> {
     kernel_image_digest: [u8; 32],
 }
 
-const M1_SYSTEM_BOOT_ROLES: [M1BootEntryRole; 9] = [
+pub const M1_SYSTEM_ROOT_COUNT: u32 = 9;
+pub const M1_NORMAL_ROOT_COUNT: u32 = 4;
+
+const M1_SYSTEM_BOOT_ROLES: [M1BootEntryRole; M1_SYSTEM_ROOT_COUNT as usize] = [
     M1BootEntryRole::ProcessManager,
     M1BootEntryRole::MemoryManager,
     M1BootEntryRole::Audit,
@@ -743,7 +746,7 @@ const M1_SYSTEM_BOOT_ROLES: [M1BootEntryRole; 9] = [
     M1BootEntryRole::Package,
     M1BootEntryRole::Assembler,
 ];
-const M1_NORMAL_BOOT_ROLES: [M1BootEntryRole; 4] = [
+const M1_NORMAL_BOOT_ROLES: [M1BootEntryRole; M1_NORMAL_ROOT_COUNT as usize] = [
     M1BootEntryRole::ProcessManager,
     M1BootEntryRole::MemoryManager,
     M1BootEntryRole::Audit,

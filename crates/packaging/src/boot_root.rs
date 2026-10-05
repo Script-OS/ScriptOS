@@ -77,6 +77,40 @@ pub fn encode_no_environment_startup_data(
     encode_no_environment_startup_data_with_provisioning(entry_contract, 0, &[])
 }
 
+/// M1 PM's one machine-approved local-roster argument. The argument is data in RootImageBytes;
+/// the local bundle digest and machine profile approve it before the PM process can run.
+pub fn encode_m1_pm_startup_data(system: bool) -> Result<Vec<u8>, BootRootEncodeError> {
+    let argument = if system {
+        shared::system_boot::M1_PM_SYSTEM_ARGUMENT
+    } else {
+        shared::system_boot::M1_PM_NORMAL_ARGUMENT
+    };
+    let payload_offset = STARTUP_DATA_HEADER_BYTES + STARTUP_ARG_RECORD_BYTES;
+    let total_bytes = payload_offset + argument.len();
+    let mut bytes = vec![0u8; total_bytes];
+    bytes[0..8].copy_from_slice(&STARTUP_DATA_MAGIC);
+    put_u16(&mut bytes, 8, STARTUP_ABI_REVISION);
+    put_u16(&mut bytes, 10, STARTUP_DATA_HEADER_BYTES as u16);
+    put_u32(&mut bytes, 12, STARTUP_DATA_FLAG_NO_ENVIRONMENT);
+    put_u32(&mut bytes, 16, total_bytes as u32);
+    put_u32(&mut bytes, 20, 1);
+    put_u16(&mut bytes, 24, STARTUP_ARG_RECORD_BYTES as u16);
+    put_u32(&mut bytes, 28, STARTUP_DATA_HEADER_BYTES as u32);
+    put_u32(&mut bytes, 32, payload_offset as u32);
+    put_u32(&mut bytes, 36, argument.len() as u32);
+    bytes[40..56].copy_from_slice(&shared::system_boot::PM_ENTRY_CONTRACT_ID.bytes());
+    put_u32(&mut bytes, STARTUP_DATA_HEADER_BYTES, payload_offset as u32);
+    put_u32(
+        &mut bytes,
+        STARTUP_DATA_HEADER_BYTES + 4,
+        argument.len() as u32,
+    );
+    bytes[payload_offset..].copy_from_slice(argument.as_bytes());
+    StartupDataView::parse(&bytes)
+        .map_err(|_| BootRootEncodeError::Decode(BootRootPlanError::InvalidStartupData))?;
+    Ok(bytes)
+}
+
 /// Package BootRoot selector: CatalogBinding followed by the provenance-trust preimage.
 pub fn encode_package_boot_provisioning_startup_data(
     entry_contract: EntryContractId,
