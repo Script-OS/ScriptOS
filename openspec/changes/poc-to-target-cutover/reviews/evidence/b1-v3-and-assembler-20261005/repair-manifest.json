@@ -1,0 +1,101 @@
+{
+  "fixed_commit": "0f2ad2fe68ec9b807b3637ef58feb4fae84dc61e",
+  "baseline_commit": "a04064ac83bbd133b63e5ffa8da4f65131da306f",
+  "source_inputs": 636,
+  "source_delta": [
+    "crates/shared/src/boot_policy.rs"
+  ],
+  "delta_scope": "One test assertion feature gate; production bytes unchanged",
+  "baseline_archive": {
+    "path": "inputs-and-results.tar.gz",
+    "sha256": "8a7f81704007e5bd1816eece403a2cb2b86cd06fbf222ddca8a4cedb4cd72a13",
+    "nested_source_sha256": "3e7aaa129b21b0067a5a76e6e66caffefbdab5c5f0cf177220800b1b3201f564"
+  },
+  "archive": {
+    "path": "repair-verification.tar.gz",
+    "count": 13,
+    "logical_bytes": 263164,
+    "compressed_bytes": 69776,
+    "sha256": "5fe4d9046b867efca3135913c250fbb5eed8c5e7a3d701d9d9f26cf90b606cc1"
+  },
+  "members": [
+    {
+      "path": "REPLAY.txt",
+      "bytes": 684,
+      "mode": "0644",
+      "sha256": "72d1e17acd921ce5f8df74c0d41926eb14e697b276810530c0361bad48b05f5b"
+    },
+    {
+      "path": "boot-handoff-topology.json",
+      "bytes": 913,
+      "mode": "0644",
+      "sha256": "29fc1abe71a656556ffef0aff8a0d2220fe03c8f115ce6d5489cc1220aea247d"
+    },
+    {
+      "path": "boot-handoff-topology.stderr",
+      "bytes": 1366,
+      "mode": "0644",
+      "sha256": "29a50080675474b5638ff14fef4780fabf7022946e79df2c9d2952b3eaa3131e"
+    },
+    {
+      "path": "boot-handoff-topology.stdout",
+      "bytes": 201,
+      "mode": "0644",
+      "sha256": "abe0f0580593fbdadd190f7f32b03f6b65ab928fc5b7b17ba1e53ce34dacf067"
+    },
+    {
+      "path": "boot_policy.rs",
+      "bytes": 76793,
+      "mode": "0644",
+      "sha256": "34dfa0188b974e86af9b14c139a846b3103a2fb71a52b3ff6b134b53b36ab187"
+    },
+    {
+      "path": "default-topology.json",
+      "bytes": 875,
+      "mode": "0644",
+      "sha256": "68429fc5a3efdcd4346dd2cb8bcbcc3e17ba064501da9aa528b466e99d5aab11"
+    },
+    {
+      "path": "default-topology.stderr",
+      "bytes": 5261,
+      "mode": "0644",
+      "sha256": "d943f79041f367dca1afc5e32733bdfd137b948a6c6673adf6627126431e47ad"
+    },
+    {
+      "path": "default-topology.stdout",
+      "bytes": 201,
+      "mode": "0644",
+      "sha256": "b53a69cdede3e666e4d80b3368af28d5e268a223303af508d928ec136f611197"
+    },
+    {
+      "path": "inputs.json",
+      "bytes": 169810,
+      "mode": "0644",
+      "sha256": "1ecd373efe25901151d6c54ad678a07463ccad297596b85b2058f4b3f28dc689"
+    },
+    {
+      "path": "source-protection.json",
+      "bytes": 130,
+      "mode": "0644",
+      "sha256": "b6fe1bdd629749b952f1d1bc6f84812952ab205e6e34e2b5c6004bf576ba3a81"
+    },
+    {
+      "path": "source.patch",
+      "bytes": 501,
+      "mode": "0644",
+      "sha256": "23689968a5a29ab6e5d6a37ca0253eae96e84a4fcba9b86cd6895f1c45350fc2"
+    },
+    {
+      "path": "verification.json",
+      "bytes": 2471,
+      "mode": "0644",
+      "sha256": "d6651393dddac85919de9fefbd6999c860363a8735e96dd917fe47b0c8753938"
+    },
+    {
+      "path": "verify-repair.py",
+      "bytes": 3958,
+      "mode": "0644",
+      "sha256": "ceddb625b0a6168c710e68763ddc36da2532b91d399367c36a346464ce80ed01"
+    }
+  ]
+}
