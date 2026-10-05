@@ -3549,6 +3549,14 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
 ### P0-C 基线与架构违规扫描
 
 - **Status**：`IMPLEMENTED`
+- **Progress (2026-10-06，限定大页分类)**：沿原 checker 的严格分类入口，按 path 与完整
+  source 仅排除 DTB RAM-union 和 checked Native host placement 两条数值 fixture；保留真实
+  MEGAPAGE/map_block/unmap_block 与旧布局，不改 baseline。初始4315的156项、当前60的463项
+  完整 eligible 输入与固定Git逐字相等，同一最终规则实际计数分别236/236、235/236；14个
+  host控制及 strict/引用/diff通过。当前default/details仍RC1（PID808/800、raw624/610），
+  expect-zero仍拒绝。原F1/D90日志的三项回归含fixed237/236，历史摘要漏项勘误见
+  [独立审计](reviews/20261006-debt-regression-delta-review.md)，实施与逐成员证据见
+  [本项收据](../architecture-debt-fixed-megapage-scope/evidence/20261006-fixed-megapage-scope.md)。
 - **Progress (2026-08-20)**：`crates/boot/check-architecture-debt.sh` 已把十二类
   旧路径固化为 `architecture-debt-baseline.tsv`；默认门禁止任一计数上升，
   `--expect-zero` 是 FINAL-1 收敛门，`--details` 可定位命中。脚本语法、当前

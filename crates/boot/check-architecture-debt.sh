@@ -75,7 +75,7 @@ check_debt() {
 
     if [ "$rg_status" -eq 0 ] && [ -n "$matches" ]; then
         case "$name" in
-            pid_message_ipc|raw_hpa_gpa)
+            pid_message_ipc|raw_hpa_gpa|fixed_megapage)
                 if filtered_matches=$(printf '%s\n' "$matches" | LC_ALL=C awk -v category="$name" '
                     function is_pid_token(token) {
                         return token == "Message" || token == "recver_pid" ||
@@ -134,6 +134,9 @@ check_debt() {
                         if (category == "raw_hpa_gpa" &&
                             ((path == "crates/hivebase/src/boot_block.rs" && source == "/// distinct: QEMU M1 currently supplies a coherent HPA-backed mapping, but the request engine never") ||
                              (path == "crates/sos-kernel/src/boot_materializer.rs" && source == "/// backing authority；`BootResidentPageFact` 中的 GPA 只能作为已验证历史事实读取。"))) next
+                        if (category == "fixed_megapage" &&
+                            ((path == "crates/hivebase/src/platform.rs" && source == "        const HALF: u64 = 0x20_0000;") ||
+                             (path == "crates/packaging/tests/native_deployment_realms.rs" && source == "        .place(&[0x20_0000, 0x40_0000][..plan.members().len()])"))) next
                         print $0
                     }
                 '); then
