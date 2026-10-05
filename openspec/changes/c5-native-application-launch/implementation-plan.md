@@ -44,6 +44,8 @@
 
 F1 尚未闭合。普通 SYSTEM 的 machine scoped grant 来源与 mint producer、从已批准不可变 Assembly 和 checked deployment 导出的持久 exact ordinary target、BP1/BP2 选择记录与真实 launch consumer 的同目标核对、普通 MM layout/Prepared consumer、raw domain selector 和跨 VM origin 仍须由原切片共同完成。只存在 sealed identity 和 codec 不构成普通服务的生产启动权；B1/BP1 目标 producer 仍按[tasks 2.1](tasks.md)开放，raw domain selector 由 B1/A2 协同、跨 VM 可信 origin 由 B3 消费。F1 的整体验收与 F2 启动交付不能由 2.2 代签。
 
+独立复验及随后完整 formal gate 发现另一入口遗漏，按[tasks 2.3](tasks.md)单独修复：普通 `sos-kernel` binary 的 `proc` 是 library 外的 Rust crate，不能调用 `pub(crate)` 的 `ExecutionSubject::matches_issuer`。保留这个纯 predicate 的 exact 语义和唯一来源，只补必要 public 可见性及其不认证事实/不铸造 authority 的文档，实际 cross build 覆盖普通 binary。此前 host/lib 与 formal-c3 ELF 通过仍只表示原范围；后续 profile、架构债务和整机门各自验收，不混入此可见性修复。
+
 BP1 的默认图目前只有 PackageRevision/Entry ordinal，同一包入口在不同 provider/deployment 选择下不能固定同一个 Action/LoadPlan。F1 的[tasks 2.1](tasks.md)仍须定义从不可变 Assembly、checked deployment 和正确 SYSTEM/User 授权来源导出的持久 exact target，再让 BP1/BP2 引用它；已完成的 System subject/wire 支持不替代该目标，也不得把现有 User-oriented `NativeAction` digest 当 SYSTEM target，或靠配置自报 digest、UserId=0 补洞。此项未完成时，BP1 host parser 的通过不授真实 launch。
 
 [生产 assembler 接点审计](../poc-to-target-cutover/reviews/20261005-b1-v3-and-assembler-review.md)进一步固定 F1/F2 的实际前置：旧 assembler 初始六 handle 没有普通 LaunchAuthority/PM client，旧 Entry 在 Ready 前必调 Identity `DescribeRecovery`，Ready 后只有 sleep。D139 的 SYSTEM/normal 共用同一 assembler 主链，由本地批准 profile 与可信本机 exports 参数化；不能重排旧 C4 bytes 或复制常驻 bootstrap assembler。B1/F1 共同交付本地 scoped launch/PM/MM、Package、自域 raw、初始输入及 normal exports 的生产 grant；F2 在 Identity/Credential、用户 namespace/env 尚未运行时完成 assembler 恢复及首普通 loader 的最小交接，原用户 admission 之后仍核真实 Identity。删除 StartAfter 位、忽略 Identity 错误或只报告旧 Ready 均不满足此门。
