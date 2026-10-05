@@ -1,0 +1,139 @@
+{
+  "success": true,
+  "fixed_product_commit": "0216e4b19662f1d58dc1dc436ca4b7adfcca8788",
+  "archive": {
+    "path": "openspec/changes/poc-to-target-cutover/reviews/evidence/abi11-profile-20261006.tar.gz",
+    "bytes": 18372,
+    "sha256": "b2606489795581a64c2b914282fd462af6dafafc8878075dfc4b847f5665214d",
+    "regular_members": 10,
+    "members": [
+      {
+        "path": "inventory.json",
+        "bytes": 15245,
+        "sha256": "502e2d18dea3afb6f9f4692ec9855fcf28ecd465ce78a7bae3ccd75ee62297dc"
+      },
+      {
+        "path": "inventory.md",
+        "bytes": 2544,
+        "sha256": "c21629d0cce6c698f3fe0b69257b8275733830fb41d6a225cb511c109084525e"
+      },
+      {
+        "path": "mechanical-format-verification.json",
+        "bytes": 5962,
+        "sha256": "b74c354efa9a5c59224d99320c21e5258a1e86755787da12410b77e8670b4981"
+      },
+      {
+        "path": "projection-verification.json",
+        "bytes": 31810,
+        "sha256": "b05149d02032c8cb5aef9d586f5243088b3decaa9d5a7d3eced1dd349cb1e19d"
+      },
+      {
+        "path": "elf-load-comparison.json",
+        "bytes": 4417,
+        "sha256": "de61a0a6bb41fc425e28e840b2dd02248843938db2342b9904b5227968cdae5b"
+      },
+      {
+        "path": "intermediate-input-delta.json",
+        "bytes": 496,
+        "sha256": "62d34d0ea4082fa8fd5d594504c68a75ba14d569a81c9f96976662d19199a92d"
+      },
+      {
+        "path": "source-verification.json",
+        "bytes": 5441,
+        "sha256": "4d7b003d2e17564dac26a4143a74fdfb4f76cd48175926a326a305861c0c85e4"
+      },
+      {
+        "path": "verify-projection.py",
+        "bytes": 5654,
+        "sha256": "f4e212e4df768851965a644a38a8862b4a99abeecf1659013a4387054edc5537"
+      },
+      {
+        "path": "initial-projection-parser-record.json",
+        "bytes": 310,
+        "sha256": "7dbe68bf8b9a8493a3a0aa0f171406cb893d7898a314972a810bb3ccaf93c255"
+      },
+      {
+        "path": "initial-input-delta-error.json",
+        "bytes": 143,
+        "sha256": "f2e71e0dadf0ba1afa52949c0abb6dc9d1f8b8cc0b2ea1c57f737026b9dc1a13"
+      }
+    ]
+  },
+  "referenced_implementation_archive": {
+    "path": "openspec/changes/formal-profile-artifact-reconciliation/evidence/20261006-abi11-reprojection.tar.xz",
+    "bytes": 3671820,
+    "sha256": "6a3465a2d52864e884bb4a287ee3dfce55aac12459fd8fd073c021e48bd0cfd6",
+    "fixed_git_bytes_equal": true
+  },
+  "scope": {
+    "root_rustfmt_commands": 5,
+    "root_cargo_commands": 0,
+    "root_tests": 0,
+    "root_cross_builds": 0,
+    "root_producer_replays": 0,
+    "root_guest_runs": 0,
+    "root_signing": 0,
+    "product_modified_by_root": false
+  },
+  "formatter_stdout_recovery": "All five actual stdout bytes/hash equal fixed Git files; source-verification identifies those blobs. No duplicate source stdout retained in archive.",
+  "build_inputs_proof": {
+    "final_count": 642,
+    "before_after_equal": true,
+    "matched_fixed_git": true,
+    "intermediate_only_delta": "machines/qemu-virt-m1-profile.rs"
+  },
+  "tasks": {
+    "checked": [
+      "1.1",
+      "1.2"
+    ],
+    "open": [
+      "1.3",
+      "2.1",
+      "2.2"
+    ]
+  },
+  "scratch_initial_errors_retained": 2,
+  "actual_final_ELF_artifacts": [
+    {
+      "artifact": "ordinary-kernel",
+      "valid_elf": true,
+      "bytes": 1426040,
+      "sha256": "bad39689f4ac80661913346731f4fd9fe4673284cbdbce80a908bd27f8871648",
+      "class": "ELF64",
+      "endianness": "little",
+      "e_type": 2,
+      "e_machine": 243
+    },
+    {
+      "artifact": "formal-hivebase",
+      "valid_elf": true,
+      "bytes": 814696,
+      "sha256": "42964b4b43a6fced63abc5272e18a9ae74edaf57fde4e4f1f25d58651b1ab199",
+      "class": "ELF64",
+      "endianness": "little",
+      "e_type": 2,
+      "e_machine": 243
+    },
+    {
+      "artifact": "formal-kernel",
+      "valid_elf": true,
+      "bytes": 2443608,
+      "sha256": "aafc34d689849bbb6245d4f4ba48a25d338a0f4f0631447631b43fd9a511661d",
+      "class": "ELF64",
+      "endianness": "little",
+      "e_type": 3,
+      "e_machine": 243
+    },
+    {
+      "artifact": "native-probe",
+      "valid_elf": true,
+      "bytes": 20880,
+      "sha256": "81a2c58f6b2228988b45ccb96c7b70f8316d6c634ca81668eb6103d836aea3c4",
+      "class": "ELF64",
+      "endianness": "little",
+      "e_type": 3,
+      "e_machine": 243
+    }
+  ]
+}
