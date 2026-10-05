@@ -25,3 +25,7 @@ host 部分已按[局部修复证据](evidence/20261005-f5-native-placement.md)�
 - [x] 4.1 在原普通 StartPermit/staging/Commit/D90 事务交付 target-self 来源：由 exact Prepared Process 与生命周期撤销域产生窄 self capability，保持观察 ProcessHandle 零权。Native ABI 硬切 12，operation 3 的唯一五-word descriptor 见 [v12.0](../../../docs/interfaces/kernel-abi/native-abi-v12.0.md)。User/System 共用 coordinator、scope、槽位和有限 deadline/预算门；覆盖混合转交、失败零发布、Close/Abort/Commit 与 coordinator D90 的单次结算。该 bounded common mechanism 不完成 2.1 的获批准 Assembly/exact target、Namespace、MM Prepared 或正式 M1/guest 来源。
 
 局部实施及原正式门结果见 [ProcessSelf 证据](evidence/20261006-f1-process-self.md)：完整 host contracts 940 passed/12 ignored，M1 services 273 passed；正式门 14 组结果为 3686 次通过执行/10 ignored，最终仍由既有 PID 808/800 与裸地址 624/610 债务拒绝。ABI 12 的实际签名 fixtures、ordinary catalog 与十一根 C4 checked profile 已同源重建；签名 raw、guest、普通 assembler consumer 和完整 F1 保持开放。
+
+## 5. F1 审计文档修正
+
+- [ ] 5.1 将 shared operation 3 的注释从 calling process 的 self grant 修正为同一 Prepared target 的 self grant，与 Native v12.0、原 lifecycle producer 和 runtime wrapper 一致；只校正文档方向，不改变 operation、授权或实现。固定 `4662704f` 的独立复核见 [ABI12/ProcessSelf 审计](../poc-to-target-cutover/reviews/20261006-f1-process-self-fixed-review.md)。

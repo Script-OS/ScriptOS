@@ -1,0 +1,306 @@
+{
+  "fixed_commit": "4662704fd44597c17ce9fff4466e2698b0350ae9",
+  "archive": {
+    "path": "openspec/changes/poc-to-target-cutover/reviews/evidence/f1-process-self-fixed-20261006.tar.gz",
+    "bytes": 812742,
+    "sha256": "29b97b77217a9b985a5b8649ac324cafb797a456f8e201b619a415ea13851d2f",
+    "members": 47
+  },
+  "payloads": [
+    {
+      "path": "audit/baseline-inventory.json",
+      "bytes": 42913,
+      "sha256": "ed3529fb028d37d2e6c40f884fbf4f5d99b2260bf48b28f3c5b6f91ad75dccd1"
+    },
+    {
+      "path": "audit/fixed-cleanup.json",
+      "bytes": 553,
+      "sha256": "f13ef28b522310a54ab897a8bc4ca5e81bd70ca1ed1f2adc6f845307d2409073"
+    },
+    {
+      "path": "audit/fixed-diff.stderr",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "audit/fixed-diff.stdout",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "audit/fixed-document-checks.json",
+      "bytes": 452,
+      "sha256": "f571c913f068d7c403a3adc73010d293010561016bcd7f6055014bdb3427a00a"
+    },
+    {
+      "path": "audit/fixed-strict.stderr",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "audit/fixed-strict.stdout",
+      "bytes": 47,
+      "sha256": "7418228ece800fbfd73ad0cadf69c6a51621972ea6ad7e45d8fce09a67e246fd"
+    },
+    {
+      "path": "audit/initial-baseline-inventory.json",
+      "bytes": 85604,
+      "sha256": "b8a067f0b3388e8dfa13d6f85367f359fcf04d193174bf248bb7340286fd0af1"
+    },
+    {
+      "path": "audit/package-fixed-review.py",
+      "bytes": 6967,
+      "sha256": "a6eede4a446e1b1d6dc06fedfbd7c656181d5495caf4a326efae7e6e0456f341"
+    },
+    {
+      "path": "audit/process-self-check-cargo-version.txt",
+      "bytes": 335,
+      "sha256": "1c272edb385652db28e84f7bf1a4fb965e5c86439ba88b14303cb70c30e7b0c7"
+    },
+    {
+      "path": "audit/process-self-check-execution.json",
+      "bytes": 1257,
+      "sha256": "19d2002163332cdd977dedbef4a538d66d888f5033658f80a2d815bbf5c68249"
+    },
+    {
+      "path": "audit/process-self-check-rustc-version.txt",
+      "bytes": 192,
+      "sha256": "e2211d4c0760a2a3b03eab88e42f8848952b7aa2ed649277a8fdbf3ce1838fd4"
+    },
+    {
+      "path": "audit/process-self-check-source-manifest.json",
+      "bytes": 172173,
+      "sha256": "5653800080f9d508a09188a25805d6a986297df3f9f42f8fd190e786503a7e43"
+    },
+    {
+      "path": "audit/process-self-check-verification.json",
+      "bytes": 725,
+      "sha256": "b0df26c448d3ab1c57189bf952610511dbfbd4ee984b568acbce325544e7eb0d"
+    },
+    {
+      "path": "audit/process-self-check.stderr",
+      "bytes": 70752,
+      "sha256": "296e85370a7ca7cd8121f9b2369eb94e13f96519f6b14a2a76c0a60cbe4520ea"
+    },
+    {
+      "path": "audit/process-self-check.stdout",
+      "bytes": 1357,
+      "sha256": "cef510850fca30fa9d24fd087b024d22db96315598080ab64793ec5c70d3fbde"
+    },
+    {
+      "path": "audit/profile-artifact-inputs.json",
+      "bytes": 4621,
+      "sha256": "3e793eceb226ff8e9bc949ef9fa73903e83042e54a4f0237ec7197b5cdc86f91"
+    },
+    {
+      "path": "audit/profile-replay-execution.json",
+      "bytes": 7498,
+      "sha256": "83df91f094c6819c2e0202a04d235755e190233627c52d36c2b884e6eb128918"
+    },
+    {
+      "path": "audit/profile-replay-verification.json",
+      "bytes": 755,
+      "sha256": "caddb109c44ccf1276176cb5ee9bd6694b525f8abb419992f723ef8ca5b5fd33"
+    },
+    {
+      "path": "audit/profile-replay.stderr",
+      "bytes": 7171,
+      "sha256": "af9162b935bb7c31b742cc2705ce5e306f0963721a676972ef6549b296e527f2"
+    },
+    {
+      "path": "audit/profile-replay.stdout",
+      "bytes": 140799,
+      "sha256": "cb6cd1f738a28bbdd26797b0e6562a9f414d70dc31afb721c6ff1199a01b4ed8"
+    },
+    {
+      "path": "audit/review-source-inventory.json",
+      "bytes": 33502,
+      "sha256": "1758a58caffe337bf5ecb0f95b201a97457bb8f44a41bf7a2f3b77291ecc23a3"
+    },
+    {
+      "path": "audit/root-kernel-abi-symbols-initial.json",
+      "bytes": 1161,
+      "sha256": "a0e5266c4e68de300ff34271ef2ddc7dd104aaf879a827a7a6d4472470141f08"
+    },
+    {
+      "path": "audit/root-kernel-abi-symbols.json",
+      "bytes": 1320,
+      "sha256": "6592eec9440f8c507098c3d41672ac8db5be28895fda07a12b609f576631e00e"
+    },
+    {
+      "path": "audit/root-peer-build-input-checks.json",
+      "bytes": 225,
+      "sha256": "de6fbc6c3f172ba19eb8a547730f8363c7b0c2555d4c5c6d38de9f5a6c5de189"
+    },
+    {
+      "path": "audit/root-profile-projection-checks.json",
+      "bytes": 4614,
+      "sha256": "861e5a49a604308e64f8e4e55bb4a803ce2551a0a465f0d95ff07fc440fca211"
+    },
+    {
+      "path": "audit/root-profile-record-checks.json",
+      "bytes": 717,
+      "sha256": "5b5f46816d420b1d12a342c614d1dab3d9285903c0db4e838123eb17905b2f8b"
+    },
+    {
+      "path": "audit/run-process-self-check.py",
+      "bytes": 4754,
+      "sha256": "44502ad84cf7aac8ff167f6b4ef11c36f3e4b157d09e08e87e6a30aac4773514"
+    },
+    {
+      "path": "audit/run-profile-replay.py",
+      "bytes": 5316,
+      "sha256": "1a86be6afe44c63cc3db75950985791938e34255c31730afc862f6e6191519ac"
+    },
+    {
+      "path": "audit/sos-kernel-formal-c3-nm.stderr",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "audit/sos-kernel-formal-c3-nm.stdout",
+      "bytes": 639309,
+      "sha256": "8a719930a121429aea758f204ea06bbc3b15a5497d61115ab8dc21c072a2affb"
+    },
+    {
+      "path": "audit/sos-kernel-nm.stderr",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "audit/sos-kernel-nm.stdout",
+      "bytes": 624961,
+      "sha256": "cf943838b8e568371c4a1c3de504af78734002795cee0833b6ae8e08e9b421ca"
+    },
+    {
+      "path": "fixed-sources/crates/boot/verify-formal-abi.sh",
+      "bytes": 138514,
+      "sha256": "8a72047d17991c9affc385138ec09d4a3fac127bc8279f626afb254b8aa30063"
+    },
+    {
+      "path": "fixed-sources/crates/packaging/src/bin/build-c3-profile-source.rs",
+      "bytes": 5548,
+      "sha256": "1f75a5919d43b4efc0fb19d3d9a65b93a31722f0e598548284e6a2f6df3ba1ab"
+    },
+    {
+      "path": "fixed-sources/crates/packaging/src/bin/build_c3_common/mod.rs",
+      "bytes": 28416,
+      "sha256": "89e49607324afc38b81c7841b6252aa89cc6d0933e272dda7f35487a6cf12aff"
+    },
+    {
+      "path": "fixed-sources/crates/runtime-native/src/trap.rs",
+      "bytes": 176255,
+      "sha256": "476c51446811c02d55d8169ab9a7a662346cc6e9dcd95934e30f9d314af890ca"
+    },
+    {
+      "path": "fixed-sources/crates/shared/src/kernel_abi.rs",
+      "bytes": 203560,
+      "sha256": "c6d7040531cab913d83da131284285de877a4b814b80977d90186e85325e8240"
+    },
+    {
+      "path": "fixed-sources/crates/sos-kernel/src/capability.rs",
+      "bytes": 212615,
+      "sha256": "a545839403e773214b11957f5d9170fd77c66e297c80238c8bb21e850a21d748"
+    },
+    {
+      "path": "fixed-sources/crates/sos-kernel/src/lifecycle.rs",
+      "bytes": 1654450,
+      "sha256": "0701a4ca09a53e8636c2554f68d1d076630d4610c4a179a42d5f379bc168646a"
+    },
+    {
+      "path": "fixed-sources/crates/sos-kernel/src/production_runtime.rs",
+      "bytes": 859663,
+      "sha256": "05f430b89440f00d98174bb0b84acaa349ee3b881824989641905f23865d3925"
+    },
+    {
+      "path": "fixed-sources/docs/interfaces/kernel-abi/native-abi-v11.1.md",
+      "bytes": 6252,
+      "sha256": "4d139a0aeb7c22c75f9ac94f651a468b9687aa0470a893a739bcfc1e628f4596"
+    },
+    {
+      "path": "fixed-sources/docs/interfaces/kernel-abi/native-abi-v12.0.md",
+      "bytes": 4193,
+      "sha256": "da4224f19255343da4f805c2bf6f0b859c4f59423f89ec212ef4f30c6d48d6de"
+    },
+    {
+      "path": "fixed-sources/openspec/changes/c5-native-application-launch/evidence/20261006-f1-process-self.md",
+      "bytes": 5736,
+      "sha256": "3916d66b2cad08aee17de17b433c8991fde105f34eeadc4e9ebc6bfc7400787a"
+    },
+    {
+      "path": "fixed-sources/openspec/changes/c5-native-application-launch/implementation-plan.md",
+      "bytes": 16439,
+      "sha256": "e08f1485c5e4217c3ebd1ff72fc21d1674728326045a00dd91fe6a0bccf67328"
+    },
+    {
+      "path": "fixed-sources/openspec/changes/c5-native-application-launch/tasks.md",
+      "bytes": 6291,
+      "sha256": "19fe23fb321f5ba75ab2a8e1d423c16dd5a05a45c141b1742e2710844ae46b99"
+    },
+    {
+      "path": "fixed-sources/openspec/changes/poc-to-target-cutover/initial-capability-source-design.md",
+      "bytes": 13130,
+      "sha256": "594cf432b82788f266916bd49cb8034d0acf83758064ac43587e9075f809057b"
+    }
+  ],
+  "frozen_build_input_files": 645,
+  "source_inventory_files": 14,
+  "host": {
+    "exit_code": 0,
+    "passed": 13,
+    "failed": 0,
+    "ignored": 0,
+    "filtered_out": 1033
+  },
+  "profile": {
+    "exit_code": 0,
+    "bytes": 140799,
+    "sha256": "cb6cd1f738a28bbdd26797b0e6562a9f414d70dc31afb721c6ff1199a01b4ed8",
+    "checked_byte_equal": true
+  },
+  "implementation_archive": {
+    "path": "openspec/changes/c5-native-application-launch/evidence/20261006-f1-process-self.tar.xz",
+    "bytes": 3363608,
+    "sha256": "2cc9eb2008d65f4853e16f4d2fc2148949274861cd3e9f284ef116d657f18b32"
+  },
+  "cleanup": {
+    "exclusive_path": "/tmp/scriptos-root-abi12-process-self-audit-20261006-4662704fd445",
+    "files": 1430,
+    "logical_file_bytes": 395807909,
+    "allocated_file_bytes": 400658432,
+    "cargo_logical_bytes": 366910313,
+    "source_manifest_readback_verified": true,
+    "temporary_fixture_key_removed": true,
+    "removed": true,
+    "scope": "Only completed Root fixed audit temp; shared target, peer cache, private boot key and unrelated worktree untouched.",
+    "archive_readback_verified_before_cleanup": true,
+    "end_utc": "2026-10-05T20:33:46.978004+00:00"
+  },
+  "document_checks": [
+    {
+      "label": "strict",
+      "argv": [
+        "openspec",
+        "validate",
+        "c5-native-application-launch",
+        "--strict"
+      ],
+      "exit_code": 0
+    },
+    {
+      "label": "diff",
+      "argv": [
+        "git",
+        "diff",
+        "--check",
+        "--",
+        "openspec/changes/poc-to-target-cutover/reviews/20261006-f1-process-self-fixed-review.md",
+        "openspec/changes/c5-native-application-launch/tasks.md"
+      ],
+      "exit_code": 0
+    }
+  ],
+  "wip_product_included": false,
+  "root_product_changed": false,
+  "scope": "Bounded F1 common kernel/wire host and actual-ELF profile replay; original complete formal RC1/debt preserved; no signed raw/guest/ordinary login-shell-app-deps acceptance."
+}
