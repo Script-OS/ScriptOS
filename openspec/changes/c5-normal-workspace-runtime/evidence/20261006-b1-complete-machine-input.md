@@ -45,3 +45,7 @@
 本轮独占 `/tmp/scriptos-m1-machine-manifest-target-20261006`。构建与 watcher 结束、实际 ELF/日志保全后已删除 5035 个文件、2544268180 bytes（2504792 KiB 分配）；未动共享或 reviewer target。证据压缩归档读回后，再删除本轮证据的临时重复副本。
 
 归档 9691248 bytes，SHA-256 `02e5410a219e8251ac3b0e9719fab348ff4a710dabc9ef54ab10f1e4305cec54`；254 个成员，253 项清单逐项读回验证。270 个本地引用目标存在，scoped rustfmt（生成画像保留生产字节）、两 change OpenSpec strict 与 diff check 均通过。
+
+## 归档元数据更正（2026-10-06 独立审阅）
+
+原归档 `build-inputs-final-before.json` 中 checked profile 的 `equal_baseline=true` 错误：记录的新 SHA-256 为 `890b2b09…358b5d`，baseline 为 `507c2877…85f9`，正确值是 `false`。两次 final 输入冻结相等与最终 Git 回读结论不受影响。原归档保留不改；[更正收据](20261006-b1-complete-machine-input-correction.json) 固定原归档/member 哈希、原字段及独立比较结果。
