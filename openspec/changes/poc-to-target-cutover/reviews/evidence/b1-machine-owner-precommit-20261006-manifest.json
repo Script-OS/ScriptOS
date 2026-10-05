@@ -1,0 +1,483 @@
+{
+  "baseline_commit": "2863fad1d57cfa395db0a3456d3161ce34be7597",
+  "status": "precommit architecture/source review only; WIP not accepted",
+  "captured_at_utc": "2026-10-05T22:38:23.140766+00:00",
+  "archive_path": "openspec/changes/poc-to-target-cutover/reviews/evidence/b1-machine-owner-precommit-20261006.tar.gz",
+  "archive_bytes": 774916,
+  "archive_sha256": "0dbef70214c640d05f3060d8ebd20825d100b0ec5dd170338952cd0aaa3aa3c4",
+  "archive_files": 90,
+  "payload_files": 89,
+  "payload": [
+    {
+      "path": "fixed-source-contexts.json",
+      "bytes": 112358,
+      "sha256": "0bdf683f3d0bc947b7188db50d3f882c29783e3c50540645fe925bf205512a09"
+    },
+    {
+      "path": "fixed/crates/hivebase/Cargo.toml",
+      "bytes": 675,
+      "sha256": "2534caa26c5034558daf879298dd650e149018737433ef2605757a47734d3319"
+    },
+    {
+      "path": "fixed/crates/hivebase/src/boot_private_handoff.rs",
+      "bytes": 118922,
+      "sha256": "3e288d7dd57d6338c59fb891384cdbbfe49790867f981b15e59f0e12ccedc18a"
+    },
+    {
+      "path": "fixed/crates/hivebase/src/boot_resident_gateway.rs",
+      "bytes": 108287,
+      "sha256": "583688d8299ba24ad1b18d7077b37c5d5305d189cc4bb707ea5c84ad71534d49"
+    },
+    {
+      "path": "fixed/crates/hivebase/src/boot_store.rs",
+      "bytes": 101391,
+      "sha256": "8d8e61d148d4f6fbdef5d716277f9b1bccb612f4f3aedbee00f3608b02deac85"
+    },
+    {
+      "path": "fixed/crates/hivebase/src/formal_start.rs",
+      "bytes": 1299,
+      "sha256": "467c6bb86965b83d8444d9c38198c11651e520123da30f14fe31b82577c2ca0f"
+    },
+    {
+      "path": "fixed/crates/hivebase/src/raw_boot.rs",
+      "bytes": 10204,
+      "sha256": "093e01cf452792579057a903a6279430865421079c437e9a27827d5cd658a1e1"
+    },
+    {
+      "path": "fixed/crates/hivebase/src/workspace_memory.rs",
+      "bytes": 54467,
+      "sha256": "7394446afc677b57e5d71b4d9c200e9df6da1f8bf8bdf1e03866c74fe094a349"
+    },
+    {
+      "path": "fixed/crates/packaging/Cargo.toml",
+      "bytes": 829,
+      "sha256": "ebaa07028df1d0e9b0d268e133220e81122746225995b075ea5bf6108e306234"
+    },
+    {
+      "path": "fixed/crates/packaging/src/c3_generation.rs",
+      "bytes": 47665,
+      "sha256": "1f768dd2c52e09c97a86f14d40dabc47fcef754225c1d38cdf813df33f51f91f"
+    },
+    {
+      "path": "fixed/crates/packaging/src/c3_profile.rs",
+      "bytes": 40723,
+      "sha256": "66c750e8fda1469eb62c242a3f28daf32170a4acd8fc013509e6787d60bb2ba2"
+    },
+    {
+      "path": "fixed/crates/packaging/src/c4_profile.rs",
+      "bytes": 64483,
+      "sha256": "56880f2e5a1e6d16c9ba76811c8c03a1ad23051070a678834a048bed9ba34499"
+    },
+    {
+      "path": "fixed/crates/packaging/src/kernel_elf.rs",
+      "bytes": 19402,
+      "sha256": "a5489cfa633ba9fc0e80227f44b4404e4cbef238adc9398b96995a1232c0233f"
+    },
+    {
+      "path": "fixed/crates/packaging/src/lib.rs",
+      "bytes": 2413,
+      "sha256": "687bdacba0d491b347ae7304a50af2c2a9953feb343a54c879a2f1cc3dc5a93e"
+    },
+    {
+      "path": "fixed/crates/packaging/src/m1_boot_source.rs",
+      "bytes": 68202,
+      "sha256": "beda716ab4816a8f25508992022d4840b8d545bdf64c053d1e82d29e8c478f2c"
+    },
+    {
+      "path": "fixed/crates/packaging/src/raw_image.rs",
+      "bytes": 28419,
+      "sha256": "a6ed2d582cbde83797bff03c5fa903b76245a88afc93fb1a9e62af12a24780c0"
+    },
+    {
+      "path": "fixed/crates/packaging/tests/bootstrap_catalog.rs",
+      "bytes": 27200,
+      "sha256": "1bd72817d477b2f5419dcee8feff362c820d3e5e00f7b9d7dc94bf5b29f2eb29"
+    },
+    {
+      "path": "fixed/crates/packaging/tests/m1_local_kernel_source.rs",
+      "bytes": 21064,
+      "sha256": "ab9d8a73c3a676097d8d856f3768c7e774537492dd5bb15386cf02b0adf9a467"
+    },
+    {
+      "path": "fixed/crates/packaging/tests/machine_provenance.rs",
+      "bytes": 5088,
+      "sha256": "edfdb24a8a8982cb72f44ca6d89d7d3ff81d11003ec71ff636067b3cd5f68588"
+    },
+    {
+      "path": "fixed/crates/packaging/tests/package_publication_durable.rs",
+      "bytes": 34832,
+      "sha256": "97637d93e05901d2ed318f8bebdff63ec23d4ef49b3a930336448369b05baa80"
+    },
+    {
+      "path": "fixed/crates/packaging/tests/package_record.rs",
+      "bytes": 28993,
+      "sha256": "cc2dddd9dbb7fcd0b87bfa15ff0ce37326448c8db480518b5e71d714d82ce1e3"
+    },
+    {
+      "path": "fixed/crates/shared/Cargo.toml",
+      "bytes": 968,
+      "sha256": "7fbbb73d8f9b555f9b33c559fce096dbb69bd7d52f9e7c61b7e9c96e575bab9d"
+    },
+    {
+      "path": "fixed/crates/shared/src/boot_kernel.rs",
+      "bytes": 39044,
+      "sha256": "fa26b87311b13338f9c6256614bb970247ebba90de718641938fd6da752ec8cd"
+    },
+    {
+      "path": "fixed/crates/shared/src/boot_policy.rs",
+      "bytes": 78104,
+      "sha256": "40e70f6b2fa6f015bcf1b8ebf55e6f634aa620c1503860842a89652c508a1079"
+    },
+    {
+      "path": "fixed/crates/shared/src/machine_generation.rs",
+      "bytes": 41897,
+      "sha256": "f934f670e27790c33085596fbcc59052eb008340831d0bccdadb8d065e74fbc6"
+    },
+    {
+      "path": "fixed/crates/sos-kernel/src/bin/formal-c3.rs",
+      "bytes": 16430,
+      "sha256": "1736b9bbede090efc18221dd9312479466c8ce9cc564d24b9daa7aa2a8094b46"
+    },
+    {
+      "path": "fixed/crates/sos-kernel/src/boot_generation.rs",
+      "bytes": 863775,
+      "sha256": "279f24b255a8f4d665a9a5a514d0b28f102cbef4bb89b7d41ac85c987aa02733"
+    },
+    {
+      "path": "fixed/docs/decisions/D125-machine-generation-manifest.md",
+      "bytes": 62483,
+      "sha256": "7f20d1271e45ef61dc6d4cdd32a25c05717388190561775de499cf5ac9464295"
+    },
+    {
+      "path": "fixed/docs/interfaces/storage-formats/m1-boot-source-v2.0.md",
+      "bytes": 21027,
+      "sha256": "ecc261b6f01c1e6064191713b7a54a883b12f73b0938c35259ce5f9205468eec"
+    },
+    {
+      "path": "fixed/machines/qemu-virt-m1-c3.rs",
+      "bytes": 101183,
+      "sha256": "b03976a2367ea8173b845aadd4f52a24f950e80e24240faad1077e1c8a99358c"
+    },
+    {
+      "path": "fixed/openspec/changes/c5-native-application-launch/tasks.md",
+      "bytes": 7288,
+      "sha256": "1845eb629e99bbbe2afa44f6aa9bd9c212c4a06d11eb1638841addbd2cf9fbe8"
+    },
+    {
+      "path": "fixed/openspec/changes/c5-normal-workspace-runtime/implementation-plan.md",
+      "bytes": 14269,
+      "sha256": "c353d48c2838c3fbfda04d159ecb9cdba7b6b396fec510e138e7860104121f6e"
+    },
+    {
+      "path": "fixed/openspec/changes/c5-normal-workspace-runtime/tasks.md",
+      "bytes": 5273,
+      "sha256": "87cf8a44de496034edba6ac51bf8e985369f1f3ba6e2d0c395ea0bdf0a08d558"
+    },
+    {
+      "path": "original-scoped-input/crates__hivebase__src__boot_private_handoff.rs.json",
+      "bytes": 3697,
+      "sha256": "65e57e5afbc85571eb6e693ab35050b251da09a82d40b5ecf0d86ea8dfef20eb"
+    },
+    {
+      "path": "original-scoped-input/crates__hivebase__src__boot_resident_gateway.rs.json",
+      "bytes": 1416,
+      "sha256": "a4ef44cf2c047d48f654bca5bef78419f58f9c781c14c4ff09c954b7bd897f86"
+    },
+    {
+      "path": "original-scoped-input/crates__hivebase__src__boot_store.rs.json",
+      "bytes": 28904,
+      "sha256": "2eec5fbd72840ab0849a53e02de39cf832717be33c411f581a1902a593836083"
+    },
+    {
+      "path": "original-scoped-input/crates__hivebase__src__formal_start.rs.json",
+      "bytes": 2031,
+      "sha256": "eacfabe124e91664907f9b758db7013e5a41c53763e6da10377bc5a17912b6d7"
+    },
+    {
+      "path": "original-scoped-input/crates__hivebase__src__raw_boot.rs.json",
+      "bytes": 5096,
+      "sha256": "5c20b322473d6a36e7c89bd895a49a58c420ab5ef5a402cd4e9f2d492efa7a3a"
+    },
+    {
+      "path": "original-scoped-input/crates__hivebase__src__workspace_memory.rs.json",
+      "bytes": 1234,
+      "sha256": "f42dae9698a1053aa6b59da17d9c1a15d8ed98b4d8cfd8cc6e7deb2f6488e6b9"
+    },
+    {
+      "path": "original-scoped-input/crates__packaging__src__c3_generation.rs.json",
+      "bytes": 12125,
+      "sha256": "50c3480f2f14699ff030032772ea070a49bafd9b85e468a69454e20118cb50b5"
+    },
+    {
+      "path": "original-scoped-input/crates__packaging__src__c3_profile.rs.json",
+      "bytes": 1338,
+      "sha256": "3f36f878e48ca77491c2fd363411e38fab7af9d9a926a9c92d82c279b1c174d0"
+    },
+    {
+      "path": "original-scoped-input/crates__packaging__src__c4_profile.rs.json",
+      "bytes": 22492,
+      "sha256": "0e141ad26c786c59afd4aea32e88ef421abf513227b07fd0c15dccfab4d9b74b"
+    },
+    {
+      "path": "original-scoped-input/crates__packaging__src__lib.rs.json",
+      "bytes": 2048,
+      "sha256": "5d2ced791d3d371c19db3ea573d1586a4fd85d81f83506650b7f3d6ea090bddc"
+    },
+    {
+      "path": "original-scoped-input/crates__packaging__src__m1_boot_source.rs.json",
+      "bytes": 8790,
+      "sha256": "8a068a9bd7a3322d08b6cb96e3e371f7ac9147d3290d30ec1b2f3bde1cf9757c"
+    },
+    {
+      "path": "original-scoped-input/crates__packaging__src__raw_image.rs.json",
+      "bytes": 10811,
+      "sha256": "cdee6419c72d9fdd1b4e49a021a8dab8f772035f50b2ec45e6e3f50295e38581"
+    },
+    {
+      "path": "original-scoped-input/crates__packaging__tests__bootstrap_catalog.rs.json",
+      "bytes": 5662,
+      "sha256": "1067fc5efbb0e916cc58f98ff3bea9e25753ed31a77defe282c504bdbbcac0f2"
+    },
+    {
+      "path": "original-scoped-input/crates__packaging__tests__m1_local_kernel_source.rs.json",
+      "bytes": 3682,
+      "sha256": "01c4e2e83cecf2aff97d4983ed470164480dff3e634557f01ebfea379381ec41"
+    },
+    {
+      "path": "original-scoped-input/crates__packaging__tests__machine_provenance.rs.json",
+      "bytes": 4426,
+      "sha256": "c1d25ef612b0bd3d0e82ee6e3566a92e0eca86f877553180e5d9fd517e32f40c"
+    },
+    {
+      "path": "original-scoped-input/crates__packaging__tests__package_publication_durable.rs.json",
+      "bytes": 4539,
+      "sha256": "f8b074158bcba1c6ebc82e2814fcdf7093dac1c517a2f1600d45ec14a73642a3"
+    },
+    {
+      "path": "original-scoped-input/crates__packaging__tests__package_record.rs.json",
+      "bytes": 4498,
+      "sha256": "31002be2b76a35e8148b4093f6f6af10084ec69cdf2f01e345ecd7d2883ee557"
+    },
+    {
+      "path": "original-scoped-input/crates__shared__src__boot_policy.rs.json",
+      "bytes": 28433,
+      "sha256": "2348314ebbb6f92beee506cd29293c2ff4c302070403edbc87d1b093c8e08ce2"
+    },
+    {
+      "path": "original-scoped-input/crates__shared__src__machine_generation.rs.json",
+      "bytes": 44739,
+      "sha256": "c4777972e633c3e437ed4902c169b35e0504efdaf3ba626f5e4fe2f251f58cda"
+    },
+    {
+      "path": "original-scoped-input/crates__sos-kernel__src__bin__formal-c3.rs.json",
+      "bytes": 2891,
+      "sha256": "95df248e0675b595a6f4e9c28f9f673d460c8eed0f5fb3fc6b052a29dd97fc7d"
+    },
+    {
+      "path": "original-scoped-input/crates__sos-kernel__src__boot_generation.rs.json",
+      "bytes": 3627,
+      "sha256": "f45c79fe5635056807e174acf5344553388f4ddb3bd848c170a356101bfcc3ac"
+    },
+    {
+      "path": "original-scoped-input/index.json",
+      "bytes": 3640,
+      "sha256": "8f09e2a70e0d936d88d84803f15444ccb81e6ac3e47726ad1bebb6ecc770807f"
+    },
+    {
+      "path": "original-scoped-input/machines__qemu-virt-m1-c3.rs.json",
+      "bytes": 4891,
+      "sha256": "aafa5cdb0a9deb73ba2045a913fa00b8b6b95d28be9464d4dcbcdc930ac397ec"
+    },
+    {
+      "path": "records/context-corrections.json",
+      "bytes": 42154,
+      "sha256": "a05ebbf8bacbc1f41a99a53618d41bb3a8fc377d2be31f08729b7e09b53954e8"
+    },
+    {
+      "path": "records/corrected-inventory.json",
+      "bytes": 42149,
+      "sha256": "2c8c7fd56d2c45141aeedba5d9efe6d0012f64f94f60a95596756966ec32d351"
+    },
+    {
+      "path": "records/current-wip-capture.json",
+      "bytes": 360,
+      "sha256": "ad5c20b9f631d6ee0727e1c09ab1944b56687f8a7f6b3130d86ebf6d698cd3e4"
+    },
+    {
+      "path": "records/initial-legacy-consumer-inventory.json",
+      "bytes": 382839,
+      "sha256": "a286ae6003eca4934fd889b13f1e3352ea73ee0c9c6cfb74afc7e290cc3e381b"
+    },
+    {
+      "path": "records/inventory-readback-qa-intermediate-invalid.json",
+      "bytes": 1970,
+      "sha256": "a1ac512a84275f0ca0350f98f556649d85ff5e121b62c18eae016448e8690883"
+    },
+    {
+      "path": "records/inventory-readback-qa.json",
+      "bytes": 30402,
+      "sha256": "958fdc15ddb030a3a67fa8114f12f0dc408b82909d9a562734c92d26891a1ffb"
+    },
+    {
+      "path": "records/legacy-consumer-inventory.json",
+      "bytes": 507459,
+      "sha256": "02b6fe021eb4d1d4e6dde43aa5a4f8b902f7a7e385013e833e2e879512317221"
+    },
+    {
+      "path": "records/root-capture-manifest.json",
+      "bytes": 14236,
+      "sha256": "d45d5411a79dd2c34085c919982571795ed52cb5262620ccf7431b35bd00cb56"
+    },
+    {
+      "path": "records/wip-keyword-observation.json",
+      "bytes": 409,
+      "sha256": "c6d412f2f757d0a0dedebb32bd7cfc4854e3128674c7634618299fc9758c0eb4"
+    },
+    {
+      "path": "root-inventory-qa.json",
+      "bytes": 31191,
+      "sha256": "27ab476f1ad53504507195b08f1e7a6481ba4f8d2dd7faab7fc6dc751a8f6e78"
+    },
+    {
+      "path": "source-order-checks.json",
+      "bytes": 2292,
+      "sha256": "d24a97d22a1822ce5eaa6cea8dc1e5bd96610bbfe8a88c1f95ddb5eb9c3bbc91"
+    },
+    {
+      "path": "wip.patch",
+      "bytes": 66153,
+      "sha256": "aa37c7518f584eb064677ce14a10591afdfb688fd4c3b3cfb1b40abcc0a3ff14"
+    },
+    {
+      "path": "wip/crates/hivebase/src/boot_private_handoff.rs",
+      "bytes": 119029,
+      "sha256": "ba8728e9d5b329797869ddfbf8a05b937b426c98e718cd86274b2e027873f3cd"
+    },
+    {
+      "path": "wip/crates/hivebase/src/boot_store.rs",
+      "bytes": 101487,
+      "sha256": "6fb3dfe8f26844cedec424f4db7c4a700e010b9efb3f7c1305e37cc5b0c8e6ce"
+    },
+    {
+      "path": "wip/crates/hivebase/src/raw_boot.rs",
+      "bytes": 10289,
+      "sha256": "8c3efccc0c859ced30f9173c40b6578308ce607efab61681c54a20dcf5029e7f"
+    },
+    {
+      "path": "wip/crates/packaging/src/c3_generation.rs",
+      "bytes": 48175,
+      "sha256": "725dcc1897601b3979db6538c8e816059a2ca7f65704959f289383362644cc9b"
+    },
+    {
+      "path": "wip/crates/packaging/src/c3_profile.rs",
+      "bytes": 40821,
+      "sha256": "9e66809c0de0d0bee7e11654f07b08981d40c0e05939c080880d3c686f2736cc"
+    },
+    {
+      "path": "wip/crates/packaging/src/c4_profile.rs",
+      "bytes": 64742,
+      "sha256": "82d131921a157c92a095dbe5bd426726d9fd3382bdf8ed5761bd5335b17a39b9"
+    },
+    {
+      "path": "wip/crates/packaging/src/lib.rs",
+      "bytes": 2526,
+      "sha256": "598e03ff7828cd9b36d44bc3eba510b0468bbfbd02f4b7bbfd5a07d90dca5880"
+    },
+    {
+      "path": "wip/crates/packaging/src/m1_boot_source.rs",
+      "bytes": 79370,
+      "sha256": "b5a41ef30f6c23a6c4ec6d902a32ba290d550889f27f0a43cf5943c1858b27b6"
+    },
+    {
+      "path": "wip/crates/packaging/src/raw_image.rs",
+      "bytes": 29842,
+      "sha256": "77e93f0456a53fe78bde5cf7c11f0e26962d6fbe9029aa88a4041b0d090a9cec"
+    },
+    {
+      "path": "wip/crates/packaging/tests/bootstrap_catalog.rs",
+      "bytes": 27538,
+      "sha256": "22ba4fadd10a466a1767d679cba1c98e8aa8a6972746881a975196429ed3436e"
+    },
+    {
+      "path": "wip/crates/packaging/tests/m1_local_kernel_source.rs",
+      "bytes": 21154,
+      "sha256": "193826d6358b8d9b5e45b1163585437117ede05514118de194f7fc65422a9d6b"
+    },
+    {
+      "path": "wip/crates/packaging/tests/machine_provenance.rs",
+      "bytes": 5257,
+      "sha256": "17003fcf3d3024fa48095d2ff42a3fedea75b6910d5e7787494915eb2c60eb2b"
+    },
+    {
+      "path": "wip/crates/packaging/tests/package_publication_durable.rs",
+      "bytes": 35001,
+      "sha256": "0d3ff48521f2777a97b4d8227d22b5befafe7293a54ab7edc1e276bda2b91d60"
+    },
+    {
+      "path": "wip/crates/packaging/tests/package_record.rs",
+      "bytes": 29162,
+      "sha256": "6ea03d74d9eabe83287b8d954650ba024e6166dacc30f9705fc5154ea8b5c89d"
+    },
+    {
+      "path": "wip/crates/shared/src/m1_boot_source.rs",
+      "bytes": 20462,
+      "sha256": "d5f4152a1d62ee91e520516469263134cfd2b8b4a6388ef5a98fa87c0f84652f"
+    },
+    {
+      "path": "wip/crates/shared/src/machine_generation.rs",
+      "bytes": 48501,
+      "sha256": "5c213a88f3391d89de739121d2412f909ea5f55bcdef4e4189b0c3c2a11d68dd"
+    },
+    {
+      "path": "wip/crates/sos-kernel/src/bin/formal-c3.rs",
+      "bytes": 16516,
+      "sha256": "3bf4246688324bed7840f8398b0411f97735e7f46d52a0a7ea42d55737b7b9f2"
+    },
+    {
+      "path": "wip/crates/sos-kernel/src/boot_generation.rs",
+      "bytes": 863847,
+      "sha256": "892161be4957e446d349c61276dceaf8ed3d3589d8d87489a3ebd8d3c0ee744f"
+    },
+    {
+      "path": "wip/docs/decisions/D125-machine-generation-manifest.md",
+      "bytes": 65374,
+      "sha256": "6ab4d3043d0c1133c0c5a2a0d19919a1159883b5f72ce3e85c861d70dd95130f"
+    },
+    {
+      "path": "wip/docs/interfaces/storage-formats/m1-boot-source-v2.0.md",
+      "bytes": 24082,
+      "sha256": "90666c8ab379e571e6f3a4d94a73e541ff31a3f33daa8aafece4b9db839b14b0"
+    },
+    {
+      "path": "wip/machines/qemu-virt-m1-c3.rs",
+      "bytes": 101283,
+      "sha256": "b1cfe64a30100d728bc840f514a5098c74cbeb20944ebcafe947a5eb87f5ff9d"
+    }
+  ],
+  "fixed_paths": 32,
+  "wip_paths": 21,
+  "production_candidates": 19,
+  "test_candidates": 44,
+  "static_order_checks": 5,
+  "root_corrected_context_checks": 145,
+  "root_candidate_raw_checks": 63,
+  "original_context_label_failures_preserved": 145,
+  "root_cargo_commands": 0,
+  "root_producer_commands": 0,
+  "root_classifier_commands": 0,
+  "root_qemu_commands": 0,
+  "product_changes_by_root": 0,
+  "task_state": {
+    "B1_2_2": "open",
+    "B1_2_3": "open",
+    "B1_2_5": "open",
+    "F1_2_1": "open",
+    "login_shell_app_deps": "not accepted"
+  },
+  "limitations": [
+    "No product edits, Cargo, classifier, producers, signing or QEMU run by Root.",
+    "WIP is captured for review only; it is not a fixed commit or acceptance.",
+    "Inventory is lexical, not a compiler-resolved call graph; Atlas had stale fixed lines.",
+    "All baseline selected source bytes are from exact Git blobs; original erroneous context labels are preserved."
+  ]
+}
