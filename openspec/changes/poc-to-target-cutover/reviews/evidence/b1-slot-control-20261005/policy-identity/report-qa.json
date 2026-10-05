@@ -1,0 +1,667 @@
+{
+  "success": true,
+  "root_six_paths": [
+    "openspec/changes/poc-to-target-cutover/plan.md",
+    "openspec/changes/poc-to-target-cutover/reviews/20261005-b1-slot-control-review.md",
+    "openspec/changes/poc-to-target-cutover/reviews/evidence/b1-slot-control-20261005/policy-identity/README.md",
+    "openspec/changes/poc-to-target-cutover/reviews/evidence/b1-slot-control-20261005/policy-identity/manifest.json",
+    "openspec/changes/poc-to-target-cutover/reviews/evidence/b1-slot-control-20261005/policy-identity/inputs-and-results.tar.gz",
+    "openspec/changes/poc-to-target-cutover/reviews/evidence/b1-slot-control-20261005/policy-identity/report-qa.json"
+  ],
+  "scope": "Deterministic read-only QA of the post-review c703/ec11 policy-identity supplement and its dependency on the frozen 2e3 package. No source modification, compilation, test execution, network, key access, index edit, commit or push.",
+  "new_incremental_archive": {
+    "path": "openspec/changes/poc-to-target-cutover/reviews/evidence/b1-slot-control-20261005/policy-identity/inputs-and-results.tar.gz",
+    "bytes": 243022,
+    "sha256": "bf4627b2bf3c94207bb23056e3a2211176c525c5f421f81d30d6dcd13b6d5f13",
+    "regular_members": 49,
+    "logical_bytes": 987597,
+    "member_mismatch_count": 0,
+    "members": [
+      {
+        "path": "git-inputs.json",
+        "bytes": 3606,
+        "sha256": "3495150574d3b562d52be43b5c15ed090cbb7664890d5474fe193409f1281c31",
+        "matches": true
+      },
+      {
+        "path": "host/base-input-manifest.json",
+        "bytes": 195076,
+        "sha256": "ce900b3f23a98a14f77f87ab6d14efcfc9778b26d1dd947fed40850cc53dab17",
+        "matches": true
+      },
+      {
+        "path": "host/base-reference.json",
+        "bytes": 618,
+        "sha256": "e93a4d0a91728f313ef2c0218b7b7e34396c80353d8ea2ad5464b96c6076cb73",
+        "matches": true
+      },
+      {
+        "path": "host/base-source-tar.sha256.txt",
+        "bytes": 129,
+        "sha256": "9dbc27fd3f9822008261ebf3194716c76f3ab22d2570085d41dd2d23ae63a51c",
+        "matches": true
+      },
+      {
+        "path": "host/c703-delta-summary.json",
+        "bytes": 1595,
+        "sha256": "1e4e743f4d38a9c8957b3737e7915f3263dc6f051106ead64ef57aa0c9a66316",
+        "matches": true
+      },
+      {
+        "path": "host/c703-delta/base/crates/packaging/src/m1_boot_source.rs",
+        "bytes": 15759,
+        "sha256": "1888b044e56b6f41c282ab03f720dea51615108713794227dea150cfd0379adf",
+        "matches": true
+      },
+      {
+        "path": "host/c703-delta/base/crates/shared/src/m1_boot_control.rs",
+        "bytes": 24709,
+        "sha256": "99e1e8acab85b4496d27390be3e727c61b8974205c11949b58a4b4e1ed7c4172",
+        "matches": true
+      },
+      {
+        "path": "host/c703-delta/c703/crates/packaging/src/m1_boot_source.rs",
+        "bytes": 17374,
+        "sha256": "8530d8b01fcce6f54a49f4d6f0d8e26dc8e15ebf91b7eb6188db5c9a6e4ddaf8",
+        "matches": true
+      },
+      {
+        "path": "host/c703-delta/c703/crates/shared/src/m1_boot_control.rs",
+        "bytes": 27487,
+        "sha256": "1c759ad1db1aada77a7ff859d554c6affe4962ee5095baeaa240ec700184c6b4",
+        "matches": true
+      },
+      {
+        "path": "host/c703-input-manifest.json",
+        "bytes": 195076,
+        "sha256": "721d54213674b588f9a63ecfa4f227b482bbd5e1a4a65b11e23e296a5e5b3459",
+        "matches": true
+      },
+      {
+        "path": "host/c703-inputs-after-test.json",
+        "bytes": 209704,
+        "sha256": "54b8e9b008ffaa7e689bec56127e6696df4b99cad908f1865e48e5928a7983a7",
+        "matches": true
+      },
+      {
+        "path": "host/c703-inputs-before-test.json",
+        "bytes": 209704,
+        "sha256": "54b8e9b008ffaa7e689bec56127e6696df4b99cad908f1865e48e5928a7983a7",
+        "matches": true
+      },
+      {
+        "path": "host/cargo-version.meta.json",
+        "bytes": 737,
+        "sha256": "a1c1cc60620a0d9e539accd389c503fb6fbd4c77033eed62bb78d7fa09513787",
+        "matches": true
+      },
+      {
+        "path": "host/cargo-version.stderr.bin",
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "matches": true
+      },
+      {
+        "path": "host/cargo-version.stdout.bin",
+        "bytes": 314,
+        "sha256": "3b1567c88c74558ce1fba8792165c286d34c691ad3e79146edc42b10fe5425e4",
+        "matches": true
+      },
+      {
+        "path": "host/execution-log.md",
+        "bytes": 6807,
+        "sha256": "3c8adf5fe479848d3d858c3632fe0583b2949e1c22833d9a29d4fe9d18106d20",
+        "matches": true
+      },
+      {
+        "path": "host/packaging-m1-boot-source-list-names.txt",
+        "bytes": 325,
+        "sha256": "a9b61d856e2e28d5ca90d39895168a572b4539b03f8767fb44d180e06cda4d16",
+        "matches": true
+      },
+      {
+        "path": "host/packaging-m1-boot-source-list.meta.json",
+        "bytes": 869,
+        "sha256": "a357b3dbdd59285cd71d7c3ca6f4c40c1eb26826b8fea66fcfdd646e1e56f669",
+        "matches": true
+      },
+      {
+        "path": "host/packaging-m1-boot-source-list.stderr.bin",
+        "bytes": 2473,
+        "sha256": "6be54aee0221132b97fd400a4abfa337c14df7e43c90d9a6ca04fe56c8ec47be",
+        "matches": true
+      },
+      {
+        "path": "host/packaging-m1-boot-source-list.stdout.bin",
+        "bytes": 348,
+        "sha256": "79018cd147f25d3416c303cc056b74b769a5c68fb7c65148ee48c702c52c38d0",
+        "matches": true
+      },
+      {
+        "path": "host/packaging-m1-boot-source.meta.json",
+        "bytes": 834,
+        "sha256": "7a89f44d3ec5fd4e74a3cb9438a7ce87e7f7ccbdf7c42dd9435851d89068bfe1",
+        "matches": true
+      },
+      {
+        "path": "host/packaging-m1-boot-source.stderr.bin",
+        "bytes": 702,
+        "sha256": "2315532803f98526e9d798235d328a73a281d76bb15e56ca79bbc0bd710a0c00",
+        "matches": true
+      },
+      {
+        "path": "host/packaging-m1-boot-source.stdout.bin",
+        "bytes": 464,
+        "sha256": "6d138d71d05de5eacb85c289395acce9c77acf79ef299efc246a2d0c07d04437",
+        "matches": true
+      },
+      {
+        "path": "host/production-reference-search.json",
+        "bytes": 3023,
+        "sha256": "5dde873273c58949f11acda3077c973f22bc53d95a38f636c71ef548d435e4ea",
+        "matches": true
+      },
+      {
+        "path": "host/rustc-version.meta.json",
+        "bytes": 737,
+        "sha256": "cc755a0ff09cf57cf82864ff7558daefac504ab47727ecb4ffa672193594383b",
+        "matches": true
+      },
+      {
+        "path": "host/rustc-version.stderr.bin",
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "matches": true
+      },
+      {
+        "path": "host/rustc-version.stdout.bin",
+        "bytes": 203,
+        "sha256": "03152e4743690e8e6ef7e039b482b60e697bdba87c3a88c738c47343432b6584",
+        "matches": true
+      },
+      {
+        "path": "host/shared-m1-boot-control-list-names.txt",
+        "bytes": 439,
+        "sha256": "72e46b6be3070ee4988abb5cfc3bca495890fceee90f8994befb33093fa6a32d",
+        "matches": true
+      },
+      {
+        "path": "host/shared-m1-boot-control-list.meta.json",
+        "bytes": 901,
+        "sha256": "ec2507f99bbccd33258ad1a4a009858831a26f5c328b5221b46658ceea9a7fa4",
+        "matches": true
+      },
+      {
+        "path": "host/shared-m1-boot-control-list.stderr.bin",
+        "bytes": 1552,
+        "sha256": "898206afbdcfb5c778ba9cc81a0e5a8074307b0bbc5b862ff7d7073295f9c3f6",
+        "matches": true
+      },
+      {
+        "path": "host/shared-m1-boot-control-list.stdout.bin",
+        "bytes": 462,
+        "sha256": "763b2e3d587346a7800a2967fdb947c72f677089e937e45ad8b09531c8d60fd1",
+        "matches": true
+      },
+      {
+        "path": "host/shared-m1-boot-control.meta.json",
+        "bytes": 867,
+        "sha256": "79a7490f860326268d9ad76192f594be3497f97c606d5d67080c266342bc4c06",
+        "matches": true
+      },
+      {
+        "path": "host/shared-m1-boot-control.stderr.bin",
+        "bytes": 1224,
+        "sha256": "e08d2aa6893ac328e05a4112a3e8151fe8829840ca62770413ab9736b691e4e8",
+        "matches": true
+      },
+      {
+        "path": "host/shared-m1-boot-control.stdout.bin",
+        "bytes": 590,
+        "sha256": "627436914af0bf56fcca0d0520b0701c602b53396d6e373f26a4d928bc0f15ee",
+        "matches": true
+      },
+      {
+        "path": "host/test-function-assertion-map.md",
+        "bytes": 2832,
+        "sha256": "3839fffcc5bc46cccf50a8ac6dd2eed75a7d1fcbdbf5f345e55b29ede0d9b914",
+        "matches": true
+      },
+      {
+        "path": "host/test-summary.json",
+        "bytes": 4932,
+        "sha256": "150e441fc795c94ec58ab8a84466ede5d22635a8574bf92a4e379ed282ed1cc6",
+        "matches": true
+      },
+      {
+        "path": "host/tree-packaging-default.meta.json",
+        "bytes": 820,
+        "sha256": "79a7f5d379ef646c1c62a3a7f128a57f7859a7031cbf8b3b638b9f60570f280b",
+        "matches": true
+      },
+      {
+        "path": "host/tree-packaging-default.stderr.bin",
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "matches": true
+      },
+      {
+        "path": "host/tree-packaging-default.stdout.bin",
+        "bytes": 9429,
+        "sha256": "8b210064aeb8395c6f92cd21fca117464353504944b792f0210c58e9894b4958",
+        "matches": true
+      },
+      {
+        "path": "host/tree-shared-boot-handoff.meta.json",
+        "bytes": 858,
+        "sha256": "fdf400eda27eeb8965ad86b13e5fc8787e6f10ab7ca306e1922e41a149ecd773",
+        "matches": true
+      },
+      {
+        "path": "host/tree-shared-boot-handoff.stderr.bin",
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "matches": true
+      },
+      {
+        "path": "host/tree-shared-boot-handoff.stdout.bin",
+        "bytes": 754,
+        "sha256": "5f9d634ada52a6e87fa3cfe0044af8d638cfe3a1849b23f44bfbba88d73f4511",
+        "matches": true
+      },
+      {
+        "path": "patches/identity-header.patch",
+        "bytes": 7064,
+        "sha256": "251f70b3210b6de3503fad7ad0d9cf131b71157da93d743f88db7b3719dc8969",
+        "matches": true
+      },
+      {
+        "path": "patches/policy-selection.patch",
+        "bytes": 10549,
+        "sha256": "da4d7a93d658ed336eb98eab67a7862451c31e48522d2a2f644e3d5a7accc997",
+        "matches": true
+      },
+      {
+        "path": "snapshots/docs/interfaces/storage-formats/m1-boot-source-v2.0.md",
+        "bytes": 12543,
+        "sha256": "5ccf42512f64c8e644d176f4ac52c86b75b8f1f98b3bd5238177cc64f85d6853",
+        "matches": true
+      },
+      {
+        "path": "snapshots/openspec/changes/c5-normal-workspace-runtime/evidence/20261005-b1-control-policy-selection.md",
+        "bytes": 1396,
+        "sha256": "2843a7581061192014a4f9467906d6312efcb1c9b20dff1f92361163670db69e",
+        "matches": true
+      },
+      {
+        "path": "snapshots/openspec/changes/c5-normal-workspace-runtime/evidence/20261005-b1-identity-binding.md",
+        "bytes": 1437,
+        "sha256": "d0f6258489677b8132693ad1e5a744721a6cae1d06085864eb1ade350d901f75",
+        "matches": true
+      },
+      {
+        "path": "snapshots/openspec/changes/c5-normal-workspace-runtime/implementation-plan.md",
+        "bytes": 8443,
+        "sha256": "23d7dc18edd9509467ffd456457ec63574cf7d422de9ce2191f8ebcffa3b3644",
+        "matches": true
+      },
+      {
+        "path": "snapshots/openspec/changes/c5-normal-workspace-runtime/tasks.md",
+        "bytes": 1832,
+        "sha256": "3ae99b30139abe5f01d41b49f8481fb7ccd58017a82fefe3613afa7ff9215b39",
+        "matches": true
+      }
+    ]
+  },
+  "base_dependency": {
+    "outer_path": "openspec/changes/poc-to-target-cutover/reviews/evidence/b1-slot-control-20261005/inputs-and-results.tar.gz",
+    "outer_bytes": 3996207,
+    "outer_sha256": "5c4dbcd4008e288b676ecbc1de6fbb765a933f0e2eef9c1d4eb5edfb924e0783",
+    "expected_outer_sha256": "5c4dbcd4008e288b676ecbc1de6fbb765a933f0e2eef9c1d4eb5edfb924e0783",
+    "source_member": "host/source.tar.gz",
+    "source_sha256": "271470c4dd475aa069c37ad12e5f37cdc3dbdbf602b1bc6df4ce322e88d15a72",
+    "expected_source_sha256": "271470c4dd475aa069c37ad12e5f37cdc3dbdbf602b1bc6df4ce322e88d15a72",
+    "base_commit": "2e3bea17d1304abf08a42a79f93d8a7a6a2e49ce",
+    "base_source_count": 636,
+    "all_636_base_inputs_match_git": true,
+    "c703_checkpoint": "c7033f8560fdfcb5551cf22c72c7ccb678f586b8",
+    "c703_input_count": 636,
+    "c703_overlay_inputs_match_git_mode_blob_bytes_sha": true,
+    "two_exact_deltas": [
+      {
+        "path": "crates/packaging/src/m1_boot_source.rs",
+        "base_bytes": 15759,
+        "base_sha256": "1888b044e56b6f41c282ab03f720dea51615108713794227dea150cfd0379adf",
+        "c703_bytes": 17374,
+        "c703_sha256": "8530d8b01fcce6f54a49f4d6f0d8e26dc8e15ebf91b7eb6188db5c9a6e4ddaf8",
+        "base_delta_exact": true,
+        "c703_delta_exact": true,
+        "matches_delta_summary": true
+      },
+      {
+        "path": "crates/shared/src/m1_boot_control.rs",
+        "base_bytes": 24709,
+        "base_sha256": "99e1e8acab85b4496d27390be3e727c61b8974205c11949b58a4b4e1ed7c4172",
+        "c703_bytes": 27487,
+        "c703_sha256": "1c759ad1db1aada77a7ff859d554c6affe4962ee5095baeaa240ec700184c6b4",
+        "base_delta_exact": true,
+        "c703_delta_exact": true,
+        "matches_delta_summary": true
+      }
+    ],
+    "unchanged_inputs": 634,
+    "two_changed_inputs": 2,
+    "overlay_matches_all_636_c703_inputs": true,
+    "c703_before_after_inputs_equal": true,
+    "lock_unchanged": true,
+    "per_input_mismatch_count": 0
+  },
+  "git_references": {
+    "snapshots_count": 5,
+    "snapshots": [
+      {
+        "path": "snapshots/docs/interfaces/storage-formats/m1-boot-source-v2.0.md",
+        "commit": "c7033f8560fdfcb5551cf22c72c7ccb678f586b8",
+        "mode": "100644",
+        "blob_oid": "a4803430ce625206a22871efaaf3414d62101cad",
+        "bytes": 12543,
+        "sha256": "5ccf42512f64c8e644d176f4ac52c86b75b8f1f98b3bd5238177cc64f85d6853",
+        "matches_git": true
+      },
+      {
+        "path": "snapshots/openspec/changes/c5-normal-workspace-runtime/implementation-plan.md",
+        "commit": "c7033f8560fdfcb5551cf22c72c7ccb678f586b8",
+        "mode": "100644",
+        "blob_oid": "b23a301b173f2ccccc91667031c075513b333959",
+        "bytes": 8443,
+        "sha256": "23d7dc18edd9509467ffd456457ec63574cf7d422de9ce2191f8ebcffa3b3644",
+        "matches_git": true
+      },
+      {
+        "path": "snapshots/openspec/changes/c5-normal-workspace-runtime/tasks.md",
+        "commit": "c7033f8560fdfcb5551cf22c72c7ccb678f586b8",
+        "mode": "100644",
+        "blob_oid": "6533432f99e580301d4398a1f38a63771bd8c3c7",
+        "bytes": 1832,
+        "sha256": "3ae99b30139abe5f01d41b49f8481fb7ccd58017a82fefe3613afa7ff9215b39",
+        "matches_git": true
+      },
+      {
+        "path": "snapshots/openspec/changes/c5-normal-workspace-runtime/evidence/20261005-b1-identity-binding.md",
+        "commit": "c7033f8560fdfcb5551cf22c72c7ccb678f586b8",
+        "mode": "100644",
+        "blob_oid": "fd43fc92a3e700cd25fd4bd02103208cc7bfcc7f",
+        "bytes": 1437,
+        "sha256": "d0f6258489677b8132693ad1e5a744721a6cae1d06085864eb1ade350d901f75",
+        "matches_git": true
+      },
+      {
+        "path": "snapshots/openspec/changes/c5-normal-workspace-runtime/evidence/20261005-b1-control-policy-selection.md",
+        "commit": "c7033f8560fdfcb5551cf22c72c7ccb678f586b8",
+        "mode": "100644",
+        "blob_oid": "44c6f1f4959e50d2ee85f3d28da6c568250dddcf",
+        "bytes": 1396,
+        "sha256": "2843a7581061192014a4f9467906d6312efcb1c9b20dff1f92361163670db69e",
+        "matches_git": true
+      }
+    ],
+    "all_five_exact_git": true,
+    "patches_count": 2,
+    "patches": [
+      {
+        "path": "patches/identity-header.patch",
+        "commit": "ec11d66ad9107374c13b9311c22bb889c10f45c5",
+        "parent": "e3d27ad56bb610b53abcba2f04d4190152e05f8c",
+        "bytes": 7064,
+        "sha256": "251f70b3210b6de3503fad7ad0d9cf131b71157da93d743f88db7b3719dc8969",
+        "matches_git": true
+      },
+      {
+        "path": "patches/policy-selection.patch",
+        "commit": "c7033f8560fdfcb5551cf22c72c7ccb678f586b8",
+        "parent": "02bcdad03db9fb0bb009faad439f8d45688d811f",
+        "bytes": 10549,
+        "sha256": "da4d7a93d658ed336eb98eab67a7862451c31e48522d2a2f644e3d5a7accc997",
+        "matches_git": true
+      }
+    ],
+    "all_two_exact_git": true
+  },
+  "saved_actual_tests": {
+    "records": [
+      {
+        "name": "shared-m1-boot-control",
+        "argv": [
+          "cargo",
+          "test",
+          "--locked",
+          "--offline",
+          "-p",
+          "shared",
+          "--lib",
+          "--features",
+          "boot-handoff",
+          "m1_boot_control"
+        ],
+        "rc": 0,
+        "stdout_bytes": 590,
+        "stdout_sha256": "627436914af0bf56fcca0d0520b0701c602b53396d6e373f26a4d928bc0f15ee",
+        "stderr_bytes": 1224,
+        "stderr_sha256": "e08d2aa6893ac328e05a4112a3e8151fe8829840ca62770413ab9736b691e4e8",
+        "list_argv": [
+          "cargo",
+          "test",
+          "--locked",
+          "--offline",
+          "-p",
+          "shared",
+          "--lib",
+          "--features",
+          "boot-handoff",
+          "m1_boot_control",
+          "--",
+          "--list"
+        ],
+        "list_rc": 0,
+        "listed_count": 6,
+        "passed_count": 6,
+        "passed_lines": [
+          "test m1_boot_control::tests::rejects_semantic_identity_and_in_flight_errors ... ok",
+          "test m1_boot_control::tests::rejects_v1_mixed_control_and_corrupt_envelopes ... ok",
+          "test m1_boot_control::tests::round_trip_and_crc32c_vector ... ok",
+          "test m1_boot_control::tests::source_size_and_slot_capacity_are_bounded ... ok",
+          "test m1_boot_control::tests::parser_rejects_noncanonical_and_mismatched_identity_fields ... ok",
+          "test m1_boot_control::tests::current_policy_selection_is_strict ... ok"
+        ],
+        "listed_names": [
+          "m1_boot_control::tests::current_policy_selection_is_strict",
+          "m1_boot_control::tests::parser_rejects_noncanonical_and_mismatched_identity_fields",
+          "m1_boot_control::tests::rejects_semantic_identity_and_in_flight_errors",
+          "m1_boot_control::tests::rejects_v1_mixed_control_and_corrupt_envelopes",
+          "m1_boot_control::tests::round_trip_and_crc32c_vector",
+          "m1_boot_control::tests::source_size_and_slot_capacity_are_bounded"
+        ],
+        "expected_filtered": 259,
+        "locked_offline": true,
+        "matches_summary_meta_and_saved_files": true
+      },
+      {
+        "name": "packaging-m1-boot-source",
+        "argv": [
+          "cargo",
+          "test",
+          "--locked",
+          "--offline",
+          "-p",
+          "packaging",
+          "--lib",
+          "m1_boot_source"
+        ],
+        "rc": 0,
+        "stdout_bytes": 464,
+        "stdout_sha256": "6d138d71d05de5eacb85c289395acce9c77acf79ef299efc246a2d0c07d04437",
+        "stderr_bytes": 702,
+        "stderr_sha256": "2315532803f98526e9d798235d328a73a281d76bb15e56ca79bbc0bd710a0c00",
+        "list_argv": [
+          "cargo",
+          "test",
+          "--locked",
+          "--offline",
+          "-p",
+          "packaging",
+          "--lib",
+          "m1_boot_source",
+          "--",
+          "--list"
+        ],
+        "list_rc": 0,
+        "listed_count": 4,
+        "passed_count": 4,
+        "passed_lines": [
+          "test m1_boot_source::tests::rejects_generation_mismatch_and_insufficient_slot ... ok",
+          "test m1_boot_source::tests::canonical_source_roundtrips_with_shared_parser ... ok",
+          "test m1_boot_source::tests::prepares_signed_slot_and_exact_control_identity ... ok",
+          "test m1_boot_source::tests::rejects_untrusted_key_wrong_policy_oversize_and_tampered_source ... ok"
+        ],
+        "listed_names": [
+          "m1_boot_source::tests::canonical_source_roundtrips_with_shared_parser",
+          "m1_boot_source::tests::prepares_signed_slot_and_exact_control_identity",
+          "m1_boot_source::tests::rejects_generation_mismatch_and_insufficient_slot",
+          "m1_boot_source::tests::rejects_untrusted_key_wrong_policy_oversize_and_tampered_source"
+        ],
+        "expected_filtered": 136,
+        "locked_offline": true,
+        "matches_summary_meta_and_saved_files": true
+      }
+    ],
+    "counts": {
+      "shared_m1_boot_control": {
+        "passed": 6,
+        "filtered": 259
+      },
+      "packaging_m1_boot_source": {
+        "passed": 4,
+        "filtered": 136
+      }
+    },
+    "all_argv_locked_offline_rc_and_saved_utf8_bytes_sha_match": true,
+    "no_rerun": true,
+    "asserts_not_counted_as_test_functions": true,
+    "unique_coverage_not_added_to_original_10_11_4": true,
+    "identity_negative_headers_reverified": false,
+    "identity_claim": "Four edited header values are boolean comparison negatives; the evidence does not claim fresh signature verification."
+  },
+  "production_reference_search": {
+    "commit": "c7033f8560fdfcb5551cf22c72c7ccb678f586b8",
+    "tracked_rust_files_checked": 414,
+    "match_count": 15,
+    "matched_paths": [
+      "crates/packaging/src/m1_boot_source.rs",
+      "crates/shared/src/m1_boot_control.rs"
+    ],
+    "exactly_only_definition_and_packaging_test_files": true,
+    "interpretation": "Lexical search only; not a compiled or whole-program call-graph proof."
+  },
+  "original_evidence_preservation": {
+    "outer_sha256": "5c4dbcd4008e288b676ecbc1de6fbb765a933f0e2eef9c1d4eb5edfb924e0783",
+    "expected_sha256": "5c4dbcd4008e288b676ecbc1de6fbb765a933f0e2eef9c1d4eb5edfb924e0783",
+    "original_scenarios_preserved": true,
+    "SC01_SC16_original_report_prefix_matches_7bbfa110": true,
+    "no_counted_unique_test_union": true
+  },
+  "tasks": {
+    "B1_2_2_and_2_3": [
+      "- [ ] 2.2 machine manifest/packaging 生产真实 normal kernel、Foundation、seed 来源，绑定新代 header/digest 与九个受限 raw caller domain，拒绝旧统一 root 健康解释。九 caller 的[值层和摘要](evidence/20261005-b1-raw-domain-policy.md)、v2 [slot/control codec](evidence/20261005-b1-slot-control-codec.md)与 host [签名 header 预备器](evidence/20261005-b1-signed-slot-host.md)已先行；尚无由 machine manifest 授权的真实双 VM artifact producer 或运行授权。",
+      "- [ ] 2.3 HiveBase 与两个 kernel 消费分类、实际来源 lease、初始 grants/Ready/失败边界；完成 B1 T1 负向语料、每 VM owner 表和真实工件资源预检，再移交 B2/F1/A2。"
+    ],
+    "both_open": true
+  },
+  "strict_validation": [
+    {
+      "argv": [
+        "openspec",
+        "validate",
+        "c5-normal-workspace-runtime",
+        "--strict"
+      ],
+      "exit_code": 0,
+      "stdout": "Change 'c5-normal-workspace-runtime' is valid\n",
+      "stderr": ""
+    },
+    {
+      "argv": [
+        "openspec",
+        "validate",
+        "poc-to-target-cutover",
+        "--strict"
+      ],
+      "exit_code": 0,
+      "stdout": "Change 'poc-to-target-cutover' is valid\n",
+      "stderr": ""
+    }
+  ],
+  "root_six_path_diff_check": {
+    "argv": [
+      "git",
+      "diff",
+      "--check",
+      "--",
+      "openspec/changes/poc-to-target-cutover/plan.md",
+      "openspec/changes/poc-to-target-cutover/reviews/20261005-b1-slot-control-review.md",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/b1-slot-control-20261005/policy-identity/README.md",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/b1-slot-control-20261005/policy-identity/manifest.json",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/b1-slot-control-20261005/policy-identity/inputs-and-results.tar.gz",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/b1-slot-control-20261005/policy-identity/report-qa.json"
+    ],
+    "exit_code": 0,
+    "stdout": "",
+    "stderr": ""
+  },
+  "root_six_path_trailing_whitespace": {
+    "scanned_text_paths": [
+      "openspec/changes/poc-to-target-cutover/plan.md",
+      "openspec/changes/poc-to-target-cutover/reviews/20261005-b1-slot-control-review.md",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/b1-slot-control-20261005/policy-identity/README.md",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/b1-slot-control-20261005/policy-identity/manifest.json",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/b1-slot-control-20261005/policy-identity/report-qa.json"
+    ],
+    "findings": []
+  },
+  "local_links": {
+    "source_files": [
+      "openspec/changes/poc-to-target-cutover/reviews/20261005-b1-slot-control-review.md",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/b1-slot-control-20261005/policy-identity/README.md",
+      "openspec/changes/poc-to-target-cutover/plan.md",
+      "openspec/changes/c5-normal-workspace-runtime/tasks.md"
+    ],
+    "count": 203,
+    "broken": []
+  },
+  "strict_validation_current_input_hashes": {
+    "openspec/changes/poc-to-target-cutover/plan.md": {
+      "bytes": 1043349,
+      "sha256": "1a71b538ed1a8fa4d3c07edf9c7c5991412194ebca9c593a1064541d38cea0b9"
+    },
+    "openspec/changes/poc-to-target-cutover/reviews/20261005-b1-slot-control-review.md": {
+      "bytes": 11476,
+      "sha256": "7041b21f9e907e895e2b0d4f466ecc2ceaf73ab319ddfe55e18a417d370cf8fb"
+    },
+    "openspec/changes/poc-to-target-cutover/reviews/evidence/b1-slot-control-20261005/policy-identity/README.md": {
+      "bytes": 2117,
+      "sha256": "022a9aaa2ab52648a41482f6b80d375cc30726f40fbd50de3f2e6474b83bfae0"
+    },
+    "openspec/changes/poc-to-target-cutover/reviews/evidence/b1-slot-control-20261005/policy-identity/manifest.json": {
+      "bytes": 9927,
+      "sha256": "9ba0adb56bd4491f877605b3a05ce6ec9d8bd5dc4a8a34540fe0c7625f4aca30"
+    },
+    "openspec/changes/poc-to-target-cutover/reviews/evidence/b1-slot-control-20261005/policy-identity/inputs-and-results.tar.gz": {
+      "bytes": 243022,
+      "sha256": "bf4627b2bf3c94207bb23056e3a2211176c525c5f421f81d30d6dcd13b6d5f13"
+    },
+    "openspec/changes/c5-normal-workspace-runtime/tasks.md": {
+      "bytes": 1832,
+      "sha256": "3ae99b30139abe5f01d41b49f8481fb7ccd58017a82fefe3613afa7ff9215b39"
+    }
+  },
+  "interpretation": "The original SC01–SC16 review and 2e3 test/evidence identity remain separate from this c703/ec11 supplement. The new 6/4 scoped executions are recorded separately and are not additive unique coverage. Static Git checks and lexical counts are not execution validation."
+}

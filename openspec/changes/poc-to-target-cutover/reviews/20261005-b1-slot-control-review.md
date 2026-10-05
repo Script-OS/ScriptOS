@@ -24,3 +24,17 @@
 独立源码、两份 Git patch、固定 spec/task 与实现代理证据快照、命令/RC/输出和 feature tree 见[便携收据](evidence/b1-slot-control-20261005/README.md)。三条 feature tree 初始摘要的字符数/字节数标签已按原输出更正，保留原摘要与更正记录，命令/RC/测试结果未变。本轮按已发布 `2e3bea17` 冻结，排除之后的设计记录、control/header identity 对照切片及其他工作树改动，不混入测试结果。
 
 没有新增已确认缺陷，故未创建重复修复项目，也未修改产品实现。整体 OS 审计继续，接下来核对原 B1 的 machine 策略和 production consumer，再按依赖推进启动、登录、shell、普通应用与 `/app`、`/deps` 的真实闭包。
+
+## 后续 ec11/c703 独立补审
+
+本节另固定 `c7033f8560fdfcb5551cf22c72c7ccb678f586b8`，覆盖 `ec11d66a` 的 identity/header 对照和 `c7033f85` 的 policy-first selector。上文 SC01–SC16、原 `2e3` 测试及证据身份保持不变；本节没有把两个 checkpoint 合成一次验收。
+
+| ID | 补审接点 | 结论 |
+|---|---|---|
+| SC17 | control/header 完整来源身份 | `matches_slot_header` 对照 physical slot、physical generation、generation sequence、whole-source 长度及 digest 五项。slot capacity、固定 offset、key/签名由前置 header 认证和机器范围核验承担；该 bool 不证明这些前置，也不铸造 receipt。packaging 正例读回 control identity 后，分别改变五项核拒绝；四份修改后的 header 是纯比较负例，未重新验签，不能称为签名 tamper 语料。 |
+| SC18 | SC09 的后置落实 | 原 wire-only `select_newest` 被 `select_for_policy` 替换，没有保留兼容 selector。每页先 strict parse/capacity，再按调用方 current epoch/digest/ceiling 过滤，最后在可接受页中选唯一最高 record generation。同策略同代双页拒绝；单合法页可选、双页不可接受拒绝。参数来源仍须由 admitted machine policy 保证。静态核对与原 HiveBase 恢复顺序一致。 |
+| SC19 | 拒绝语料到达点 | 较新旧 epoch 页、较新错误 digest 页和较新 over-ceiling 页均先经合法 state encode，故不是只因 CRC/布局损坏被丢弃；它们不能遮蔽较旧当前页。负例沿原测试函数扩展，不把每个 assert 加算成独立测试。 |
+| SC20 | 固定同源与实际执行 | 复用上一包的 636 项冻结源码，仅叠加两份实际变化的 Git 文件；其余 634 项、原锁及所有运行前后输入逐项一致。shared boot-handoff `m1_boot_control` 实际 6/6、259 filtered；packaging `m1_boot_source` 实际 4/4、136 filtered，均 `--locked --offline`。这些是本节的重跑结果，不加算为原 10/11/4 的新唯一覆盖；未跑完整 suite 或 fresh architecture gate。 |
+| SC21 | 实际接线与范围 | 全 `.rs` 搜索核对新函数只在 shared 定义/测试和 packaging 测试出现；固定 HiveBase/kernel 源仍用旧 v1 authority。Atlas incoming 结果只限 focus closure，其空值未用作全仓无调用证明。新 helper 没有完成 B1 machine preimage、durable attempt、双 VM lease 或普通 SYSTEM 身份；B1 2.2/2.3 继续开放。本节未确认新的实现缺陷，未修改产品代码或 C1 工作。 |
+
+小型[补审证据](evidence/b1-slot-control-20261005/policy-identity/README.md)引用原已提交 source 包，保存两文件 delta、完整输入对账和实际命令输出，不重复归档整个 workspace。原包与补包分别有独立 SHA/QA；没有新签名 raw、QEMU、重启或用户/app-deps 验收。

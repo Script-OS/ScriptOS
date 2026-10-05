@@ -61,6 +61,8 @@
 
 ## 2. 任务状态和证据等级
 
+**后置独立复审（2026-10-05，B1 identity/policy-first）**：[原报告补审小节](reviews/20261005-b1-slot-control-review.md#后续-ec11c703-独立补审)另固定c703（含ec11），接受五字段whole-source对照及current policy过滤后选页；复用原636输入、仅两份Git delta，634不变，独立定向6/4通过。未发现新缺陷；原2e3结论/10/11/4/门收据不变，未复跑formal/guest或代签B1生产接线。B1 2.2/2.3与登录/shell/app-deps继续开放。
+
 **当前独立复审（2026-10-05，B1 slot/control 与 host 签名准备）**：[16接点报告](reviews/20261005-b1-slot-control-review.md)限定接受6dad682f/2e3bea17纯codec与header准备；636份固定Git输入下定向10/11/4通过，459份真实债务输入default/details仍RC1、808/800与624/610。生产恢复必须保留当前machine policy逐页过滤后选择及same-queue WRITE/FLUSH提交，旧manifest/全源lease不代签M1。未确认新codec缺陷，B1 2.2/2.3与实际双VM、登录/shell/app-deps继续开放。
 
 **当前独立复审（2026-10-05，B1 双 VM source 与九 raw policy）**：[17接点报告](reviews/20261005-b1-source-and-raw-policy-review.md)限定接受纯 parser、host encoder 和九 caller 值层；原 B1 规格已分开本地成功/失败终态及父 source 释放，消除新设计中 SYSTEM 等 normal 的前置环和 rollback 推进启动的错误。两轮各 634 固定 Git 输入下，shared feature 256、encoder 2、更新后 raw policy default/feature 12/13 独立通过；真实 default/details 仍 RC1、808/800 与624/610。B1 2.2/2.3 的签名/实际双 VM consumer、资源与 guest 验收继续开放，后续 slot/control codec 另审；本报告不代表登录、shell 或 app/deps 完成。
