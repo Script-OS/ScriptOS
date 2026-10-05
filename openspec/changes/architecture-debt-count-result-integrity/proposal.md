@@ -1,5 +1,7 @@
 # 架构债务计数结果完整性
 
+> 状态：已实施；修复后结果与真实剩余债务见[独立复验](evidence/final-count-result/README.md)。
+
 ## Why
 
 P0-C 要求 default 禁止计数增加、`--expect-zero` 拒绝任何非零债务。扫描错误传播和观测范围两项已分别完成，但当前 checker 的计数阶段仍使用 `printf | wc -l | tr -d ' '`：`wc` 失败会被最后成功的 `tr` 掩盖，空计数进入条件比较后也没有拒绝路径。

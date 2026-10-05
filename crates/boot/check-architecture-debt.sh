@@ -147,7 +147,34 @@ check_debt() {
     fi
 
     if [ "$rg_status" -eq 0 ] && [ -n "$matches" ]; then
-        count=$(printf '%s\n' "$matches" | wc -l | tr -d ' ')
+        if count_output=$(wc -l <<EOF
+$matches
+EOF
+        ); then
+            :
+        else
+            count_status=$?
+            printf 'architecture debt count failed: category=%s stage=wc status=%s\n' \
+                "$name" "$count_status" >&2
+            exit 2
+        fi
+        count=${count_output#"${count_output%%[! ]*}"}
+        case "$count" in
+            ''|*[!0-9]*)
+                printf 'architecture debt count failed: category=%s stage=parse output=%s\n' \
+                    "$name" "$count_output" >&2
+                exit 2
+                ;;
+        esac
+        while [ "${count#0}" != "$count" ]; do
+            count=${count#0}
+        done
+        [ -n "$count" ] || count=0
+        if ! [ "$count" -ge 0 ] 2>/dev/null; then
+            printf 'architecture debt count failed: category=%s stage=range output=%s\n' \
+                "$name" "$count_output" >&2
+            exit 2
+        fi
     else
         count=0
     fi
