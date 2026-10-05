@@ -1,0 +1,192 @@
+{
+  "fixed_commit": "e44e19aa46058406f6bc1619d76e2ce37470ea59",
+  "scope": "Root object host semantics and current PM/MM migration inputs; no production authority or guest execution.",
+  "inherited_source_archive": {
+    "path": "b1-elf-bundle-reconciliation-20261005.tar.gz",
+    "bytes": 3748956,
+    "sha256": "1bd365103a2ef90fe6b01d690d009c98d738e81f8263e00ff59f6359236fa2fc",
+    "member_count": 652,
+    "logical_bytes": 21662659
+  },
+  "changed_product_inputs": [
+    "crates/packaging/src/m1_boot_source.rs"
+  ],
+  "executions": {
+    "existing_test_functions": 11,
+    "independent_test_functions": 2,
+    "total_passing_functions": 13,
+    "metadata_matrix_rows": 10,
+    "nonlocal_image_reference_rows": 1,
+    "initial_oracle_error": {
+      "executed": 2,
+      "passed": 1,
+      "failed": 1,
+      "scope": "unchanged startup ABI incorrectly labelled mismatch"
+    }
+  },
+  "archive": {
+    "path": "b1-root-semantics-20261005.tar.gz",
+    "bytes": 246583,
+    "sha256": "6c18eb8a9a12e4b9991e2fd9a1ee5fee69af2b1f9bf6b05da8e2cd4ea9703b9e",
+    "member_count": 26,
+    "logical_bytes": 2267529
+  },
+  "members": [
+    {
+      "path": "fixed/crates/packaging/src/m1_boot_source.rs",
+      "bytes": 58668,
+      "mode": "0o644",
+      "sha256": "6d63de3b2521cde9223a9f483b981372bdae6fd71b25b05712178fa3d1d49119"
+    },
+    {
+      "path": "fixed/crates/shared/src/boot_policy.rs",
+      "bytes": 76793,
+      "mode": "0o644",
+      "sha256": "34dfa0188b974e86af9b14c139a846b3103a2fb71a52b3ff6b134b53b36ab187"
+    },
+    {
+      "path": "fixed/crates/shared/src/boot_root.rs",
+      "bytes": 62561,
+      "mode": "0o644",
+      "sha256": "0c3d5886c2db26b89fa66dcd1edcc42066bfd142a80da3688d1af543465a6d69"
+    },
+    {
+      "path": "fixed/crates/shared/src/system_boot.rs",
+      "bytes": 163739,
+      "mode": "0o644",
+      "sha256": "ce217221606418270a860ba1bc3ae7c5087fe0ad8e3f86a8574cc5ea364c8869"
+    },
+    {
+      "path": "fixed/crates/sos-kernel/src/boot_generation.rs",
+      "bytes": 863775,
+      "mode": "0o644",
+      "sha256": "279f24b255a8f4d665a9a5a514d0b28f102cbef4bb89b7d41ac85c987aa02733"
+    },
+    {
+      "path": "fixed/crates/system-services/src/bin/memory-manager.rs",
+      "bytes": 57712,
+      "mode": "0o644",
+      "sha256": "f8b4d4f3cf0697a6c59ab4e8a5ef50a2b3bfacb6d156e84a9f338c8bb100d30c"
+    },
+    {
+      "path": "fixed/crates/system-services/src/bin/process-manager.rs",
+      "bytes": 26359,
+      "mode": "0o644",
+      "sha256": "c24a8bfe9e14bb9556b5df1069db0307863020a2430f01b70a7f68c9a9bb90b7"
+    },
+    {
+      "path": "review/execution-record.json",
+      "bytes": 2266,
+      "mode": "0o644",
+      "sha256": "0cd06b05f3ae287b8f545e1a04421e7fab3fca0652f91314d2e777cc5fc25e5d"
+    },
+    {
+      "path": "review/existing-tests.stderr",
+      "bytes": 873,
+      "mode": "0o644",
+      "sha256": "3bb5623d34d36e3505715c18e54dd5faefbf6b9bb24d337e35ba1019bfada055"
+    },
+    {
+      "path": "review/existing-tests.stdout",
+      "bytes": 1111,
+      "mode": "0o644",
+      "sha256": "13815d9b413f32fa4b99fd973a4f0e07d6f2c782dca27c09750ae0ddd0a3ff49"
+    },
+    {
+      "path": "review/independent-tests-initial.rs",
+      "bytes": 4195,
+      "mode": "0o644",
+      "sha256": "393e51a9525f0915c29327c7ecdbd9a4035696d1cc45ac702472912418b3509c"
+    },
+    {
+      "path": "review/independent-tests.rs",
+      "bytes": 4267,
+      "mode": "0o644",
+      "sha256": "4e4ca9ad9cb8540bc7d9dd5a1b363453ae66b769ac6556d9888c378983163ca6"
+    },
+    {
+      "path": "review/independent-tests.stderr",
+      "bytes": 873,
+      "mode": "0o644",
+      "sha256": "d51043262cf831d0ef8926665c21e110b53770da209c96ece6568b824df11858"
+    },
+    {
+      "path": "review/independent-tests.stdout",
+      "bytes": 542,
+      "mode": "0o644",
+      "sha256": "89b1496b32add933d8f736dcf78c95d72f6b25b28e3e48888366e05d64fba438"
+    },
+    {
+      "path": "review/initial-attempt-scope.json",
+      "bytes": 294,
+      "mode": "0o644",
+      "sha256": "0a6c0d1dd821ecdfaca7b9916f417fd718bb9272387e1a9588df9db021abfb17"
+    },
+    {
+      "path": "review/initial-execution-record.json",
+      "bytes": 2271,
+      "mode": "0o644",
+      "sha256": "fcc529f455ba4da4f076296b101b7590db5f95adef9e53ea4119569cf7b55346"
+    },
+    {
+      "path": "review/initial-independent-tests.stderr",
+      "bytes": 751504,
+      "mode": "0o644",
+      "sha256": "5d22438bb21c006efcf40eed11f82b87652fadf0dc94fb457564d37097d5c4ff"
+    },
+    {
+      "path": "review/initial-independent-tests.stdout",
+      "bytes": 558,
+      "mode": "0o644",
+      "sha256": "115604d96039aed43c78a4290c9785e6bde3f38ba1f21a89aca8f176e08893e1"
+    },
+    {
+      "path": "review/initial-overlay.json",
+      "bytes": 309,
+      "mode": "0o644",
+      "sha256": "506d7436b8083aafc0f52232372fd49df5ec2ea7aab62ac1f75cf7f8da4e7bdf"
+    },
+    {
+      "path": "review/overlay.json",
+      "bytes": 318,
+      "mode": "0o644",
+      "sha256": "5581d2808a9db27abcbe68d8ef1c493c37d074b4c220b5c6c8acc61d3e4058ff"
+    },
+    {
+      "path": "review/package-review.py",
+      "bytes": 4679,
+      "mode": "0o644",
+      "sha256": "cbeac5f1fcddc74895e2491b8e1a8c34fe9ce81db5fd35735fe40e8735add431"
+    },
+    {
+      "path": "review/report.md",
+      "bytes": 4827,
+      "mode": "0o644",
+      "sha256": "6bc563ee1026af035d672e030568098e3a767cb375cb001fd7adaafa17f1a536"
+    },
+    {
+      "path": "review/retry-review.py",
+      "bytes": 3298,
+      "mode": "0o644",
+      "sha256": "0af0d0e4bff2abfee70aa81b772e6fc8702cd1a26d2e8228ec0802eed5a47258"
+    },
+    {
+      "path": "review/run-review.py",
+      "bytes": 4761,
+      "mode": "0o644",
+      "sha256": "3752e954364a8a3f9c75c85ae1b7ba828cf7f78967c2c37ada79faa4653978ef"
+    },
+    {
+      "path": "review/source-manifest.json",
+      "bytes": 170705,
+      "mode": "0o644",
+      "sha256": "acc061f46c506f18f77343dc787250ff03f02360e640f827174f73c6e1219568"
+    },
+    {
+      "path": "review/verification.json",
+      "bytes": 271,
+      "mode": "0o644",
+      "sha256": "ac67324952ae340310f1b5e61ab752630a1e0b5dc90e14cd277db5c7ba63e59c"
+    }
+  ]
+}
