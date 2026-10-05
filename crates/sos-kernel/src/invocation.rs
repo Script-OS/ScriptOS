@@ -591,6 +591,14 @@ fn hash_sealed_caller(hasher: &mut blake3::Hasher, caller: SealedCaller) {
             hasher.update(&generation.raw().to_le_bytes());
             hasher.update(&role.raw().to_le_bytes());
         }
+        ExecutionSubject::System {
+            assembly,
+            package_instance,
+        } => {
+            hasher.update(&[2]);
+            hasher.update(&assembly.raw().to_le_bytes());
+            hasher.update(&package_instance.raw().to_le_bytes());
+        }
     }
     hasher.update(&caller.workspace.workspace.raw().to_le_bytes());
     hasher.update(&caller.workspace.generation.to_le_bytes());
@@ -1679,6 +1687,17 @@ impl<
         validate_typed_ref(binding.caller.process, HandleType::Process)?;
         validate_typed_ref(binding.provider, HandleType::Process)?;
         validate_typed_ref(binding.endpoint, HandleType::Endpoint)?;
+        if !binding
+            .caller
+            .subject
+            .matches_issuer(binding.caller.issuer, binding.caller.package_instance)
+            || !binding.audit.provider_identity.subject.matches_issuer(
+                binding.audit.provider_identity.issuer,
+                binding.audit.provider_identity.package_instance,
+            )
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
         if binding.endpoint_epoch == 0
             || !binding.request.is_well_formed()
             || !binding.charge_domain.is_well_formed()
@@ -4956,6 +4975,84 @@ mod tests {
             authority.call_context(next).unwrap().audit_trace.sequence,
             2
         );
+    }
+
+    #[test]
+    fn ordinary_system_terminal_audit_projects_all_identities_and_rejects_aliases_without_consuming(
+    ) {
+        use crate::lifecycle::{AssemblyRevision, PackageInstanceId};
+        let mut waits = Core::new();
+        let mut arena = Arena::with_audit_capacity_for_test(64, &mut waits);
+        let caller = object(HandleType::Process, 1);
+        let provider = object(HandleType::Process, 2);
+        let endpoint = object(HandleType::Endpoint, 3);
+        let mut expected = binding(caller, provider, endpoint, 9, Deadline::new(100, 6));
+        let system = |mut identity: SealedCaller| {
+            let PermitIssuer::Assembler { assembly } = identity.issuer else {
+                unreachable!()
+            };
+            identity.subject = ExecutionSubject::System {
+                assembly,
+                package_instance: identity.package_instance,
+            };
+            identity
+        };
+        expected.caller = system(expected.caller);
+        expected.audit.provider_identity = system(expected.audit.provider_identity);
+        let mut authority = InvocationAuthority::new(&mut arena, &mut waits);
+        for provider_alias in [false, true] {
+            let mut bad = expected;
+            let identity = if provider_alias {
+                &mut bad.audit.provider_identity
+            } else {
+                &mut bad.caller
+            };
+            identity.issuer = PermitIssuer::Assembler {
+                assembly: AssemblyRevision::new(6).unwrap(),
+            };
+            assert_eq!(
+                authority.create(bad, Deadline::new(1, 6)),
+                Err(KernelStatus::InvalidDescriptor)
+            );
+            assert_eq!(authority.audit_occupancy(), 0);
+        }
+        let invocation = authority.create(expected, Deadline::new(1, 6)).unwrap();
+        authority
+            .publish_dispatched(invocation, Deadline::new(2, 6))
+            .unwrap();
+        authority.cancel(invocation, Deadline::new(3, 6)).unwrap();
+        let prepared = authority.prepare_terminal_audit_drain().unwrap();
+        let wire = prepared.record().to_wire_record().unwrap();
+        for identity in [
+            wire.origin,
+            wire.current_sender,
+            wire.charge_owner,
+            wire.provider,
+        ] {
+            assert_eq!(
+                identity.subject_kind,
+                shared::kernel_abi::ReceivedSubjectKind::System
+            );
+            assert!(identity.is_well_formed());
+        }
+        for position in 0..4 {
+            let mut malformed = *prepared.record();
+            let identity = match position {
+                0 => &mut malformed.context.origin,
+                1 => &mut malformed.context.current_sender,
+                2 => &mut malformed.context.charge_owner,
+                _ => &mut malformed.provider,
+            };
+            identity.package_instance = PackageInstanceId::new(4).unwrap();
+            assert_eq!(
+                malformed.to_wire_record(),
+                Err(KernelStatus::InvalidDescriptor)
+            );
+        }
+        authority
+            .revalidate_terminal_audit_drain(&prepared)
+            .unwrap();
+        assert_eq!(authority.audit_occupancy(), 1);
     }
 
     #[test]

@@ -493,6 +493,7 @@ fn put64(b: &mut [u8], o: usize, v: u64) {
 
 #[cfg(test)]
 mod tests {
+    extern crate std;
     use super::*;
     use crate::invocation_policy::{InvocationBudgetProfile, InvocationPolicyDecisionProfile};
     const GOLDEN: &[u8] = include_bytes!("../tests/fixtures/interface-contract-v1.bin");
@@ -547,6 +548,10 @@ mod tests {
     }
     #[test]
     fn independent_golden_has_exact_structure_protocol_and_prefix() {
+        assert_eq!(u32::from_le_bytes(GOLDEN[36..40].try_into().unwrap()), 11);
+        let mut old_revision = std::vec::Vec::from(GOLDEN);
+        old_revision[36..40].copy_from_slice(&10u32.to_le_bytes());
+        assert!(InterfaceContract::parse(&old_revision).is_err());
         let contract = InterfaceContract::parse(GOLDEN).unwrap();
         assert_eq!(contract.interface_id(), [0x0102_0304_0506_0708, 9]);
         assert_eq!(contract.revision(), 3);

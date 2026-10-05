@@ -1,6 +1,6 @@
 # ByteSource / ByteSink I/O wire v1.0
 
-> 状态：Native ABI v10 的读写 wire 与 shared codec 已固定；匿名通道的生产对象创建、
+> 状态：Native ABI v11 的读写 wire 与 shared codec 已固定；匿名通道的生产对象创建、
 > CapInvoke 路由、WaitCore 发布、D90 和普通进程互传仍属
 > [`c5-stream-terminal-foundation` C1](../../../openspec/changes/c5-stream-terminal-foundation/tasks.md) 的 2.2–2.4。
 > 本规格不能单独授权任何进程创建或签发 Byte handle。

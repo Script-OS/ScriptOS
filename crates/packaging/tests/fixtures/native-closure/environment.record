@@ -1,5 +1,5 @@
 Local, non-hermetic corpus build.
 os=macos
 arch=aarch64
-output="/Users/lordcasser/workspace/projects/ScriptOS/target/review-2026-09-13/h4-terminal-ack/corpus-rebuild-2026-09-13/native-closure"
-generator="/Users/lordcasser/workspace/projects/ScriptOS/target/h4-terminal-ack-build/debug/examples/build-native-closure-corpus"
+output="/Users/lordcasser/workspace/projects/ScriptOS/output/rust-build/native-closure-run"
+generator="/tmp/scriptos-f1-fixture-target/debug/examples/build-native-closure-corpus"

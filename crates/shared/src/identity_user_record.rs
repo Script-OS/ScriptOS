@@ -3,7 +3,7 @@
 //! Parsing checks one immutable record. The Identity service must independently recover its
 //! authoritative head, creation commit, complete history, unique names and nonreused ID allocation.
 
-use crate::kernel_abi::ReceivedCallerIdentity;
+use crate::kernel_abi::{ReceivedCallerIdentity, ReceivedSubjectKind};
 
 pub const HEADER_BYTES: usize = 136;
 pub const MAX_LOGIN_NAME_BYTES: usize = 64;
@@ -154,6 +154,7 @@ fn validate(input: &RecordInput<'_>) -> Result<(), Error> {
     if input.user_id == 0
         || input.identity_revision == 0
         || !input.created_by.is_well_formed()
+        || matches!(input.created_by.subject_kind, ReceivedSubjectKind::System)
         || input.creation_operation == [0; 32]
     {
         return Err(Error::Format);
@@ -192,4 +193,66 @@ fn u16_at(bytes: &[u8], at: usize) -> u16 {
 
 fn u64_at(bytes: &[u8], at: usize) -> u64 {
     u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::kernel_abi::ReceivedIssuerKind;
+
+    fn caller(kind: ReceivedSubjectKind) -> ReceivedCallerIdentity {
+        match kind {
+            ReceivedSubjectKind::User => ReceivedCallerIdentity {
+                process_slot: 1,
+                process_generation: 2,
+                subject_kind: ReceivedSubjectKind::User,
+                issuer_kind: ReceivedIssuerKind::Assembler,
+                workspace_generation: 3,
+                subject_primary: 4,
+                subject_role: 0,
+                workspace_id: 5,
+                package_instance_id: 6,
+                issuer_revision: 7,
+            },
+            ReceivedSubjectKind::System => ReceivedCallerIdentity {
+                process_slot: 1,
+                process_generation: 2,
+                subject_kind: ReceivedSubjectKind::System,
+                issuer_kind: ReceivedIssuerKind::Assembler,
+                workspace_generation: 3,
+                subject_primary: 0xf123_4567_89ab_cdef,
+                subject_role: 0xe234_5678_9abc_def1,
+                workspace_id: 5,
+                package_instance_id: 0xe234_5678_9abc_def1,
+                issuer_revision: 0xf123_4567_89ab_cdef,
+            },
+            ReceivedSubjectKind::BootRoot => unreachable!(),
+        }
+    }
+
+    fn record(created_by: ReceivedCallerIdentity) -> RecordInput<'static> {
+        RecordInput {
+            user_id: 11,
+            identity_revision: 1,
+            created_by,
+            creation_operation: [0x5a; 32],
+            state: UserState::Draft,
+            login_name: "member",
+            display_name: Some("Member"),
+        }
+    }
+
+    #[test]
+    fn schema_one_rejects_system_creator_without_writing_or_parsing_it() {
+        let system = caller(ReceivedSubjectKind::System);
+        assert!(system.is_well_formed());
+        let mut output = [0xa5; MAX_BYTES];
+        assert_eq!(encode(&record(system), &mut output), Err(Error::Format));
+        assert_eq!(output, [0xa5; MAX_BYTES]);
+
+        let mut bytes = [0; MAX_BYTES];
+        let len = encode(&record(caller(ReceivedSubjectKind::User)), &mut bytes).unwrap();
+        bytes[32..88].copy_from_slice(&system.to_le_bytes());
+        assert_eq!(UserRecord::parse(&bytes[..len]).unwrap_err(), Error::Format);
+    }
 }

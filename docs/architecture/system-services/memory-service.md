@@ -1720,7 +1720,7 @@ operation 全部字段，只选择它仍拥有的页，先检查所有涉及 ext
 G-stage/fence/scrub、归还空 extent 的原 lease，最后发布 Released。其它 range 的 resident
 与 commitment 保留；VirtualReserve 的释放须等原对象所有 Preserve 终结。Released 是
 原 journal 内的幂等终态，不能被迟到的 Commit/Materialize 复活。SoS 在自己的关闭证明
-完成之前不得发送 Release。Native ABI10 op7 只向匿名 client 公开 Reserve/Preserve/Decommit
+完成之前不得发送 Release。Native ABI11 op7 只向匿名 client 公开 Reserve/Preserve/Decommit
 以及 Reserve-only 的 public Release；Preserve source Release 仍是 D90/HS 私有路径，
 Released 观察不进入 Native op7。
 当前 live 实现复用原 kernel runtime gate：关闭前已有 Pending/Delivered fault 就明确 Abort；
@@ -1880,8 +1880,8 @@ D130 reservation 和已接收记录仍可占 pending。捕获、接收及这些�
 和 bounded receive 保留其它 readiness 位，fault 位尚未发布，MM 双 interest/typed fault wire
 未接通且 KernelABIRevision 为7。这是该日期的历史 checkpoint。
 
-当前 Native ABI 为 v10.0（`KernelABIRevision=10`），明确继承 v9.1 §6.1/§6.2 的一次性
-FaultReply key 与 FaultReceive/FaultReply wire。受限正式 boot-root 路径已有 SoS trap handler
+当前 Native ABI 为 v11.1（`KernelABIRevision=11`），明确继承 v9.1 §6.1/§6.2 的一次性
+FaultReply key；FaultReceive 使用 v11.1 的 envelope revision 2，并增加普通 SYSTEM exact owner。受限正式 boot-root 路径已有 SoS trap handler
 和 MM 双 interest、独立 FaultReceive/FaultReply consumer；`fault.rs` 仍持有唯一 FaultWait/view
 authority。当前源码接线与 host 证据见[FaultDispatch 逐项审计](../../../openspec/changes/poc-to-target-cutover/reviews/20261003-fault-dispatch.md)，
 原 C4 phase exit 见[C4 出口复核](../../../openspec/changes/c4-runtime-acceptance-evidence/post-repair-acceptance.md)。
@@ -1911,7 +1911,7 @@ TerminalRollback 时，成功观察只表示原 HS commitment 已确认；不发
 
 Reserve/Preserve/Decommit 继续使用原 MemoryControl op7 wire；Decommit method tag 为 3，
 15-word descriptor 不变，Committed 结果的 packed observation 携带实际退还的 mapped resident
-页数。其 Native ABI10 定量边界见 [`native-abi-v10.0.md`](../../interfaces/kernel-abi/native-abi-v10.0.md)。逐 fault 运输使用 ABI10 的独立 Endpoint intrinsic。未知结果不退款。旧 Native ELF/trap revision 拒绝；同一 ABI10 generation 内仍须恢复原事务。
+页数。其 Native ABI11 定量边界见 [`native-abi-v11.1.md`](../../interfaces/kernel-abi/native-abi-v11.1.md)。逐 fault 运输使用 ABI11 的独立 Endpoint intrinsic。未知结果不退款。旧 Native ELF/trap revision 拒绝；同一 ABI11 generation 内仍须恢复原事务。
 匿名请求的更高 authenticated request id 即使被拒绝，也会退休较低终态回复的重放保证；
 这不改变 C3 device/bulk/query 序列。MM 的 `retire_requested` 可标记仍存活的 Committed
 Reserve，但 GC 继续保留其布局、fault routing 与 live fact。失败 Release 恢复原 Reserve

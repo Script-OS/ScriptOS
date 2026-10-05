@@ -2363,7 +2363,10 @@ fn validate_formal_received_boot_root_identity(
     }
     let (subject_generation, role) = match sealed.subject {
         crate::lifecycle::ExecutionSubject::BootRoot { generation, role } => (generation, role),
-        crate::lifecycle::ExecutionSubject::User(_) => return Err(KernelStatus::OperationDenied),
+        crate::lifecycle::ExecutionSubject::User(_)
+        | crate::lifecycle::ExecutionSubject::System { .. } => {
+            return Err(KernelStatus::OperationDenied)
+        }
     };
     let issuer_generation = match sealed.issuer {
         crate::lifecycle::PermitIssuer::BootServiceSet { generation } => generation,
@@ -3054,7 +3057,10 @@ where
     let sealed = lifecycle.sealed_caller(process)?;
     let role = match sealed.subject {
         crate::lifecycle::ExecutionSubject::BootRoot { role, .. } => role,
-        crate::lifecycle::ExecutionSubject::User(_) => return Err(KernelStatus::OperationDenied),
+        crate::lifecycle::ExecutionSubject::User(_)
+        | crate::lifecycle::ExecutionSubject::System { .. } => {
+            return Err(KernelStatus::OperationDenied)
+        }
     };
     if role != blueprint.role {
         return Err(KernelStatus::StalePermit);
@@ -3183,7 +3189,10 @@ where
     let identity = lifecycle.sealed_caller(current.process())?;
     let (subject_generation, role) = match identity.subject {
         crate::lifecycle::ExecutionSubject::BootRoot { generation, role } => (generation, role),
-        crate::lifecycle::ExecutionSubject::User(_) => return Err(KernelStatus::OperationDenied),
+        crate::lifecycle::ExecutionSubject::User(_)
+        | crate::lifecycle::ExecutionSubject::System { .. } => {
+            return Err(KernelStatus::OperationDenied)
+        }
     };
     let issuer_generation = match identity.issuer {
         crate::lifecycle::PermitIssuer::BootServiceSet { generation } => generation,
@@ -4254,7 +4263,9 @@ where
             let context = termination.context.ok_or(KernelStatus::StalePermit)?;
             let subject_generation = match context.subject {
                 ExecutionSubject::BootRoot { generation, .. } => generation,
-                ExecutionSubject::User(_) => return Err(KernelStatus::OperationDenied),
+                ExecutionSubject::User(_) | ExecutionSubject::System { .. } => {
+                    return Err(KernelStatus::OperationDenied)
+                }
             };
             if context.process != process || Some(subject_generation) != generation {
                 return Err(KernelStatus::StalePermit);
@@ -6929,7 +6940,9 @@ where
             let (blueprint, receipt) = ledger.active_started_root_runtime_facts(start)?;
             let subject_generation = match start.context.subject {
                 ExecutionSubject::BootRoot { generation, .. } => generation,
-                ExecutionSubject::User(_) => return Err(KernelStatus::StalePermit),
+                ExecutionSubject::User(_) | ExecutionSubject::System { .. } => {
+                    return Err(KernelStatus::StalePermit)
+                }
             };
             if subject_generation != generation
                 || receipt.generation() != generation
@@ -7029,7 +7042,9 @@ where
             let (blueprint, receipt) = ledger.active_started_root_runtime_facts(start)?;
             let subject_generation = match start.context.subject {
                 ExecutionSubject::BootRoot { generation, .. } => generation,
-                ExecutionSubject::User(_) => return Err(KernelStatus::StalePermit),
+                ExecutionSubject::User(_) | ExecutionSubject::System { .. } => {
+                    return Err(KernelStatus::StalePermit)
+                }
             };
             if subject_generation != generation
                 || receipt.generation() != generation
@@ -9526,7 +9541,8 @@ where
         let caller_identity = lifecycle.sealed_caller(caller_process)?;
         let (caller_subject_generation, caller_role) = match caller_identity.subject {
             crate::lifecycle::ExecutionSubject::BootRoot { generation, role } => (generation, role),
-            crate::lifecycle::ExecutionSubject::User(_) => {
+            crate::lifecycle::ExecutionSubject::User(_)
+            | crate::lifecycle::ExecutionSubject::System { .. } => {
                 return Err(KernelStatus::OperationDenied)
             }
         };
@@ -12989,6 +13005,22 @@ fn classify_start_provenance(
     start: StartFact,
 ) -> Result<bool, KernelStatus> {
     match (start.context.subject, start.issuer) {
+        (ExecutionSubject::System { .. }, PermitIssuer::Assembler { .. }) => {
+            if !start
+                .context
+                .subject
+                .matches_issuer(start.issuer, start.context.package_instance)
+            {
+                return Err(KernelStatus::OperationDenied);
+            }
+            if ledger_member {
+                return Err(KernelStatus::StalePermit);
+            }
+            Ok(false)
+        }
+        (ExecutionSubject::System { .. }, PermitIssuer::BootServiceSet { .. }) => {
+            Err(KernelStatus::OperationDenied)
+        }
         (ExecutionSubject::User(_), PermitIssuer::Assembler { .. }) if !ledger_member => Ok(false),
         (ExecutionSubject::User(_), PermitIssuer::Assembler { .. }) => {
             Err(KernelStatus::StalePermit)
@@ -17891,6 +17923,50 @@ mod tests {
             issuer_revision: generation.raw(),
         };
         (process, sealed, identity)
+    }
+
+    #[test]
+    fn root_classifier_accepts_exact_ordinary_system_and_rejects_boot_or_alias_provenance() {
+        let assembly = AssemblyRevision::new(0x8000_0000_0000_0003).unwrap();
+        let issuer = PermitIssuer::Assembler { assembly };
+        let mut exact = classifier_start(ExecutionSubject::User(UserId::new(11).unwrap()), issuer);
+        exact.context.subject = ExecutionSubject::System {
+            assembly,
+            package_instance: exact.context.package_instance,
+        };
+        for generation in [None, Some(BootGenerationId::new(7).unwrap())] {
+            assert_eq!(
+                classify_start_provenance(generation, false, exact),
+                Ok(false)
+            );
+            assert_eq!(
+                classify_start_provenance(generation, true, exact),
+                Err(KernelStatus::StalePermit)
+            );
+        }
+        for alias in 0..3 {
+            let mut bad = exact;
+            match alias {
+                0 => {
+                    bad.issuer = PermitIssuer::Assembler {
+                        assembly: AssemblyRevision::new(4).unwrap(),
+                    }
+                }
+                1 => {
+                    bad.context.package_instance =
+                        PackageInstanceId::new(exact.context.package_instance.raw() + 1).unwrap()
+                }
+                _ => {
+                    bad.issuer = PermitIssuer::BootServiceSet {
+                        generation: BootGenerationId::new(7).unwrap(),
+                    }
+                }
+            }
+            assert_eq!(
+                classify_start_provenance(Some(BootGenerationId::new(7).unwrap()), false, bad),
+                Err(KernelStatus::OperationDenied)
+            );
+        }
     }
 
     #[test]

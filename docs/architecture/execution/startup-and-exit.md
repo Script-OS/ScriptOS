@@ -174,27 +174,33 @@ FaultReply 等其他一次性对象必须使用各自 type/schema，禁止多个
 
 ```text
 ExecutionSubject
-├── User(UserId)                           # 只来自 WorkspaceAdmission/assembler 链
-└── BootRoot(BootGenerationId, RootRoleId) # 只来自已认证 BootServiceSet
+├── User(UserId)                                      # WorkspaceAdmission/assembler 用户链
+├── BootRoot(BootGenerationId, RootRoleId)            # 已认证 BootServiceSet
+└── System { assembly: AssemblyRevision,
+            package_instance: PackageInstanceId }    # 普通 Assembler 启动的服务
 ```
 
 `BootRoot` 是不可登录、generation-scoped 的 SYSTEM control identity；它既不是
-`UserRecord`，也不进入 `PrincipalRef = User | Group` 的成员关系数据库。普通 assembler
-authority 只能派生 `User`，BootServiceSet authority 只能派生与自身 exact generation/role
-相同的 `BootRoot`。磁盘中的 role/sequence 只是已签名输入；本地
-`BootGenerationId`、`PackageInstanceId`、ProcessId 和 capability generation 仍由 SoS
-铸造，不能直接采用磁盘整数。`ExecutionContext`、CallContext、ChargeOwner 和审计事实
-都保存这个 typed subject，provider 不得把 `BootRoot` 强转成 UserId 后复用用户策略。
+`UserRecord`，也不进入 `PrincipalRef = User | Group` 的成员关系数据库。普通 Assembler issuer
+可以按 sealed launch scope 派生 `User` 或 `System`；System scope 精确绑定目标
+`AssemblyRevision` 与 `PackageInstanceId`。BootServiceSet issuer 仍只能派生与自身 exact
+generation/role 相同的 `BootRoot`，保留其专用 gate 与 BootWired 路径。磁盘中的 role/sequence
+只是已签名输入；本地 `BootGenerationId`、`PackageInstanceId`、ProcessId 和 capability generation
+仍由 SoS 铸造，不能直接采用磁盘整数。`ExecutionContext`、CallContext、ChargeOwner 和审计事实
+都保存 typed subject；provider 依据 User、BootRoot、System 的各自语义授权，不能将其互相强转。
 
-这里的 `PackageInstanceId` 也不是机器全局裸编号。安全域是
-`(ExecutionSubject, WorkspaceGeneration, PackageInstanceId)`：boot materializer 在已经占住 exact
-Process 槽之后，按 canonical root 顺序从 1 开始做 generation-local 单调分配，并立即把它
-绑定到 exact `BootRoot` subject、SYSTEM workspace、reserved Process 与
-`root_input_digest`。StartPrepare不得在`ExecutionContext -> BoundExecutionContext -> StartFact ->
-SealedCaller`链上把它降格为WorkspaceId；只需要计费归属的代码必须显式投影
-`WorkspaceGeneration.workspace`。因此它既不能由 root index/role 的磁盘整数冒充，也不需要把一份机器级
-PackageInstance 高水位移交给 runtime assembler。普通 workspace 在自己的 subject/workspace
-域中独立分配；任何只保存裸 `PackageInstanceId` 的授权接口都属于不完整身份。
+System 是运行时 execution identity，不表示 `UserRecord` 或 Membership schema 已可持久化它。
+现有 schema 1 明确只接受 User 与 BootRoot；未来由普通 SYSTEM issuer 创建用户或授予 membership，须先定义对应持久记录版本、
+创建授权与恢复合同。
+
+`PackageInstanceId` 处于 `(ExecutionSubject, WorkspaceGeneration, PackageInstanceId)` 安全域。
+Boot materializer 在占住 exact Process 槽之后，按 canonical root 顺序从 1 开始做 generation-local
+单调分配，并绑定 exact `BootRoot`、SYSTEM workspace、reserved Process 与 `root_input_digest`。
+普通 System 实例则由 Assembler issuer 绑定到 exact assembly revision 与 package instance；这两个
+nonzero `u64` ID 是既有身份字段，不新增实体或从环境、caller bytes 推导。StartPrepare 必须在
+`ExecutionContext -> BoundExecutionContext -> StartFact -> SealedCaller` 全链保留 package instance，
+不能将其降为 WorkspaceId。计费代码从 `WorkspaceGeneration.workspace` 显式投影 workspace；任何只保存
+裸 `PackageInstanceId` 的授权接口都不完整。
 
 Native ABI v5切片已经删除`BootRootLaunchSpec.workspace_generation`：它与已经携带
 `WorkspaceGeneration`的`BoundExecutionContext`重复且可能分歧。boot launch scope现在只能从
@@ -316,8 +322,9 @@ Endpoint invocation custody提交。普通/initial MappingId严格小于`2^32`�
 每条 record 的 exact MemoryObject generation/object-page base、kind/share、
 SecurityScope、WorkspaceId 与
 `ChargeOwner=(ExecutionSubject, WorkspaceId, PackageInstanceId)` 也
-必须进入 digest；fault、handle transfer、unmap 或 D90 都不得从当前执行者重新推导
-对象/安全域/计费身份。ChargeOwner 必须来自 MM/HiveBase 已批准的 typed charge plan；
+必须进入 digest；System 的 subject tag 为 2，primary 编码 assembly revision，role 编码 package
+instance，且必须与 common package instance 相同。fault、handle transfer、unmap 或 D90 都不得从当前
+执行者重新推导对象/安全域/计费身份。ChargeOwner 必须来自 MM/HiveBase 已批准的 typed charge plan；
 被 digest 固定不等于 assembler 获得任意转嫁额度的权限。
 
 `MappingSetDigest` 不是 `InitialLayoutSealDigest` 的别名。后者再以独立域绑定 seal
@@ -357,9 +364,11 @@ Stack MappingId, MappingEpoch)`；`StartPrepare` 成功时再原子绑定到
 2. assembler 固定 executable/runtime/deps、namespace、EnvView 和 initial grants；
 3. SYSTEM MM 建立随机布局与首栈，loader 完成 eager relocation、RELRO、W^X 和
    I-cache 同步，AddressSpace 进入 `InitialLayoutSealed`；
-4. `StartPrepare(LaunchAuthority, Move(AddressSpace))` 从 authority scope 派生
-   User/Workspace 身份，分配 Draft ProcessId 与初始 ThreadId，返回私有
-   ProcessHandle 和线性 StartPermit；调用者不能在 payload 中自报这些身份；
+4. `StartPrepare(LaunchAuthority, Move(AddressSpace))` 从 Assembler issuer 的 sealed scope 派生
+   User 或 `System { assembly, package_instance }` 身份，分配 Draft ProcessId 与初始 ThreadId，返回私有
+   ProcessHandle 和线性 StartPermit；普通 System 要求 descriptor assembly、System assembly 与 layout seal
+   assembly 全等，descriptor package instance 与 System package instance 全等，并要求 `ServicePager`；
+   调用者不能在 payload 中自报身份，BootWired 继续只走专用 BootServiceSet gate；
 5. `StartStageHandles(StartPermit)` 分批 staging InitialHandleTable，只接受 exact
    generation 的 Move 与受限 Delegate；控制本次 launch 的 exact StartPermit
    不得被 escrow 到自身尚不可见的目标表，但其它 launch 的 StartPermit 可以
@@ -371,7 +380,7 @@ Stack MappingId, MappingEpoch)`；`StartPrepare` 成功时再原子绑定到
 上述三个 launch operation 在触碰 descriptor、handle staging 或 lifecycle authority 前，先按
 `(HandleType, OperationId)` 机械验证 Blocking mode、zero inline、control/descriptor attachment
 count、descriptor presence 和有限 request deadline。request deadline 必须与本次 kernel-owned
-BootMonotonic snapshot 同 epoch 且尚未到期；它只约束本次调用尝试，不取代 LaunchAuthority 的
+BootMonotonic snapshot 同 epoch，且严格满足 `now < deadline.ticks`；`deadline == now` 已到期。它只约束本次调用尝试，不取代 LaunchAuthority 的
 deadline/revocation ceiling。非规范、旧 epoch 或已过期请求无权把仍有效的 launch 推进到
 StartFailed；只有定位到 exact permit 后发现其 authority/seal/generation 等内在事实失效，才按
 terminal abort 处理。shared wire decoder 与 lifecycle route 必须各自重复这一检查，不能把前者

@@ -1,6 +1,6 @@
 # Implementation Plan: 普通SYSTEM与用户Native启动
 
-> 状态：DESIGN HANDOFF READY / runtime NOT IMPLEMENTED。本文件是umbrella plan的逐片展开，不是第二份进度账本。当前只交付架构和实施方案；实施时从这里领取一个前置已满足的切片，投影到当前tasks并在plan回填证据。
+> 状态：DESIGN HANDOFF READY / bounded F1 common kernel/wire identity slice implemented。该切片只覆盖普通 SYSTEM 身份及共同 kernel/wire consumers；immutable Assembly/exact target 与 machine-grant producer、普通 MM Prepared 和 guest delivery 仍未实现，完整 F1/F5 仍开放。本文件是umbrella plan的逐片展开，不是第二份进度账本；实施时从这里领取一个前置已满足的切片，投影到当前tasks并在plan回填证据。
 > 权威：[M1运行组成](../../../docs/architecture/lifecycle/m1-runtime-composition.md)、[D139](../../../docs/decisions/D139-m1-runtime-composition.md)。共同的规格产出、资源和验收规则见[实施总交接](../poc-to-target-cutover/m1-implementation-handoff.md)。下列语义名不是已分配opcode；标为“计划”的文件尚不存在。
 
 ## Scope and files
@@ -40,9 +40,11 @@
 | 必须验收 | T1权限矩阵、prepare/commit/abort与handle escrow、同operation重放；唯一shared codec按实际注册版本，无重复Rust布局。 |
 | 交接给 | F2、BP1/BP2、E1/C接口 |
 
-当前身份链的具体前置见[B1/F1 独立复审](../poc-to-target-cutover/reviews/20261005-m1-identity-contract-review.md)：现有内核与 Receive 只接受 Assembler→User、BootServiceSet→BootRoot，普通 StartPrepare 另有 pager/issuer 消费者。F1 必须在同一共同规格中闭合普通 SYSTEM 的批准来源、密封身份、普通 MM layout、Receive 与 Audit 四份身份；只放宽 LaunchAuthority 校验不满足交付。与 B1/A2 协同移交 raw domain selector，跨 VM 的可信 origin 仍由 B3 消费。表示法按现有实体和真实 consumer 推导，本计划不预分配新 tag、伪造 User 或新增 launch 路径。
+已完成的 bounded common slice 见[tasks 2.2](tasks.md)与[F1 SYSTEM identity evidence](evidence/20261005-f1-system-identity.md)：内核现支持 sealed `ExecutionSubject::System { assembly, package_instance }`，在与 User 共用的 Assembler StartPrepare/Stage/Commit + `ServicePager` 路径中作 exact scope/context/issuer/layout/charge 校验，并由 SealedCaller、Receive、Fault、Audit 和 ordinary exit 共用 canonical identity；BootServiceSet 专用 gate 明确拒绝 System。Native ABI revision 11（规范 v11.1）固定 Receive revision 3、Fault revision 2 和 AuditRecord revision 2（规范 v2.1）；UserRecord/Membership schema 1 仍拒绝 System。此前[B1/F1 独立复审](../poc-to-target-cutover/reviews/20261005-m1-identity-contract-review.md)记录的是当时的基线，不能再读作当前内核/wire 仍为 User-only。
 
-BP1 的默认图目前只有 PackageRevision/Entry ordinal，同一包入口在不同 provider/deployment 选择下不能固定同一个 Action/LoadPlan。F1 的[tasks 2.1](tasks.md)先定义从不可变 Assembly、checked deployment 和正确 SYSTEM/User 授权来源导出的持久 exact target，再让 BP1/BP2 引用它；不得把现有 User-only `NativeAction` digest 直接当 SYSTEM 目标，也不得靠配置自报 digest 或 UserId=0 补洞。此项未完成时，BP1 host parser 的通过不授真实 launch。
+F1 尚未闭合。普通 SYSTEM 的 machine scoped grant 来源与 mint producer、从已批准不可变 Assembly 和 checked deployment 导出的持久 exact ordinary target、BP1/BP2 选择记录与真实 launch consumer 的同目标核对、普通 MM layout/Prepared consumer、raw domain selector 和跨 VM origin 仍须由原切片共同完成。只存在 sealed identity 和 codec 不构成普通服务的生产启动权；B1/BP1 目标 producer 仍按[tasks 2.1](tasks.md)开放，raw domain selector 由 B1/A2 协同、跨 VM 可信 origin 由 B3 消费。F1 的整体验收与 F2 启动交付不能由 2.2 代签。
+
+BP1 的默认图目前只有 PackageRevision/Entry ordinal，同一包入口在不同 provider/deployment 选择下不能固定同一个 Action/LoadPlan。F1 的[tasks 2.1](tasks.md)仍须定义从不可变 Assembly、checked deployment 和正确 SYSTEM/User 授权来源导出的持久 exact target，再让 BP1/BP2 引用它；已完成的 System subject/wire 支持不替代该目标，也不得把现有 User-oriented `NativeAction` digest 当 SYSTEM target，或靠配置自报 digest、UserId=0 补洞。此项未完成时，BP1 host parser 的通过不授真实 launch。
 
 [生产 assembler 接点审计](../poc-to-target-cutover/reviews/20261005-b1-v3-and-assembler-review.md)进一步固定 F1/F2 的实际前置：旧 assembler 初始六 handle 没有普通 LaunchAuthority/PM client，旧 Entry 在 Ready 前必调 Identity `DescribeRecovery`，Ready 后只有 sleep。D139 的 SYSTEM/normal 共用同一 assembler 主链，由本地批准 profile 与可信本机 exports 参数化；不能重排旧 C4 bytes 或复制常驻 bootstrap assembler。B1/F1 共同交付本地 scoped launch/PM/MM、Package、自域 raw、初始输入及 normal exports 的生产 grant；F2 在 Identity/Credential、用户 namespace/env 尚未运行时完成 assembler 恢复及首普通 loader 的最小交接，原用户 admission 之后仍核真实 Identity。删除 StartAfter 位、忽略 Identity 错误或只报告旧 Ready 均不满足此门。
 

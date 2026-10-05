@@ -4149,7 +4149,9 @@ impl BootGenerationLedger {
         let fact = caller.into_start_fact();
         let (generation, role) = match fact.context.subject {
             ExecutionSubject::BootRoot { generation, role } => (generation, role),
-            ExecutionSubject::User(_) => return Err(BootGenerationLedgerError::InvalidFailureFact),
+            ExecutionSubject::User(_) | ExecutionSubject::System { .. } => {
+                return Err(BootGenerationLedgerError::InvalidFailureFact)
+            }
         };
         if fact.issuer != (PermitIssuer::BootServiceSet { generation }) {
             return Err(BootGenerationLedgerError::InvalidFailureFact);
@@ -5371,6 +5373,9 @@ impl BootGenerationLedger {
         let (generation, role) = match fact.context.subject {
             ExecutionSubject::BootRoot { generation, role } => (generation, role),
             ExecutionSubject::User(_) => {
+                return Err(BootGenerationLedgerError::InvalidReadyReceipt)
+            }
+            ExecutionSubject::System { .. } => {
                 return Err(BootGenerationLedgerError::InvalidReadyReceipt)
             }
         };
@@ -6924,7 +6929,9 @@ impl BootGenerationLedger {
         }
         let (generation, role) = match start.context.subject {
             ExecutionSubject::BootRoot { generation, role } => (generation, role),
-            ExecutionSubject::User(_) => return Err(KernelStatus::OperationDenied),
+            ExecutionSubject::User(_) | ExecutionSubject::System { .. } => {
+                return Err(KernelStatus::OperationDenied)
+            }
         };
         let issuer_generation = match start.issuer {
             PermitIssuer::BootServiceSet { generation } => generation,
@@ -7923,16 +7930,19 @@ impl BootGenerationLedger {
             return Err(BootGenerationLedgerError::InvalidFailureFact);
         };
         let subject = context.subject;
+        if !subject.matches_instance(context.package_instance) {
+            return Err(BootGenerationLedgerError::InvalidFailureFact);
+        }
         let Some(blueprint) = self.blueprint else {
             return match subject {
-                ExecutionSubject::User(_) => Ok(None),
+                ExecutionSubject::User(_) | ExecutionSubject::System { .. } => Ok(None),
                 ExecutionSubject::BootRoot { .. } => {
                     Err(BootGenerationLedgerError::InvalidRootReceipt)
                 }
             };
         };
         match subject {
-            ExecutionSubject::User(_) => Ok(self
+            ExecutionSubject::User(_) | ExecutionSubject::System { .. } => Ok(self
                 .roots
                 .iter()
                 .take(blueprint.root_count as usize)
@@ -8759,6 +8769,14 @@ fn hash_start_fact(hasher: &mut blake3::Hasher, fact: StartFact) {
             hasher.update(&generation.raw().to_le_bytes());
             hasher.update(&role.raw().to_le_bytes());
         }
+        ExecutionSubject::System {
+            assembly,
+            package_instance,
+        } => {
+            hasher.update(&[2]);
+            hasher.update(&assembly.raw().to_le_bytes());
+            hasher.update(&package_instance.raw().to_le_bytes());
+        }
     }
     hasher.update(&fact.context.workspace.workspace.raw().to_le_bytes());
     hasher.update(&fact.context.workspace.generation.to_le_bytes());
@@ -8828,7 +8846,7 @@ fn hash_root_materialization_receipt(
             hasher.update(&generation.raw().to_le_bytes());
             hasher.update(&role.raw().to_le_bytes());
         }
-        ExecutionSubject::User(_) => {
+        ExecutionSubject::User(_) | ExecutionSubject::System { .. } => {
             unreachable!("root receipt constructor rejects a user execution subject")
         }
     }
@@ -9474,7 +9492,7 @@ mod runtime_gate_tests {
             let old_generation = BootGenerationId::new(90).unwrap();
             let role = match start.context.subject {
                 ExecutionSubject::BootRoot { role, .. } => role,
-                ExecutionSubject::User(_) => unreachable!(),
+                ExecutionSubject::User(_) | ExecutionSubject::System { .. } => unreachable!(),
             };
             start.context.subject = ExecutionSubject::BootRoot {
                 generation: old_generation,

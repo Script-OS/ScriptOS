@@ -1,6 +1,6 @@
 # Tasks: 普通SYSTEM与用户Native启动
 
-> 当前窗口只完成设计交接；以下勾选不代表wire、代码、资源预算、guest或M1完成。未来实施步骤在[implementation-plan.md](implementation-plan.md)，领取前投影当前切片并检查umbrella phase。不得因本文件设计清单已完成就归档本change。
+> 本 change 包含设计交接和一个范围受限的 F1 common kernel/wire 实施切片。勾选只表示对应切片及证据已完成，不代表 exact ordinary target producer、普通 MM Prepared、guest 或完整 F1/F5/M1 已交付。后续步骤见[implementation-plan.md](implementation-plan.md)；领取前投影当前切片并检查 umbrella phase，不得因本文件的局部完成项归档本 change。
 
 ## 1. Design handoff
 
@@ -8,9 +8,10 @@
 - [x] 1.2 补齐5个实施切片的前置、模块范围、提交/失败/恢复合同和真实consumer，见implementation-plan。
 - [x] 1.3 固定正向/拒绝/故障/恢复的验收交接及非目标；数值wire分配与真实工件预算归首个适用实施切片，不冒充已验证。
 
-## 2. F1 implementation prerequisites
+## 2. F1 prerequisites and bounded common slice
 
-- [ ] 2.1 与 BP1 共用一个可持久重建的 exact ordinary target 引用合同：从已批准的不可变 Assembly 和 checked deployment 导出，不把 PackageManifest Entry、host 组合 instance 序号或名称当作独立启动权；覆盖普通 SYSTEM 与 User 两类目标并分别认证其机器 scoped grant / admission 来源。更新 BP1 node 与 BP2 选择记录后，由实际 launch consumer 核对同一目标。当前 User-only `NativeAction` 绑定不足以代表 SYSTEM 服务，见[BP1 开放项](../c5-service-startup-blueprint/tasks.md)。
+- [ ] 2.1 与 BP1 共用一个可持久重建的 exact ordinary target 引用合同：从已批准的不可变 Assembly 和 checked deployment 导出，不把 PackageManifest Entry、host 组合 instance 序号或名称当作独立启动权；覆盖普通 SYSTEM 与 User 两类目标并分别认证其机器 scoped grant / admission 来源。更新 BP1 node 与 BP2 选择记录后，由实际 launch consumer 核对同一目标。当前 User-oriented `NativeAction` 绑定尚不能提供 SYSTEM 的持久 exact target 或其 machine scoped grant；普通 SYSTEM 的 kernel/wire identity slice 已在 2.2 完成。见[BP1 开放项](../c5-service-startup-blueprint/tasks.md)。
+- [x] 2.2 完成 bounded ordinary SYSTEM identity common kernel/wire slice：sealed `ExecutionSubject::System { assembly: AssemblyRevision, package_instance: PackageInstanceId }` 经与 User 共用的 Assembler StartPrepare/Stage/Commit 路径和 `ServicePager`；精确校验 scope/context/issuer/layout/charge owner 并执行 canonical 编解码；共同消费者覆盖 `SealedCaller`、Receive、Fault、Audit 与 ordinary exit，BootServiceSet 专用 gate 拒绝 System。Native ABI revision 固定为 11（规范 v11.1），Receive revision 3、Fault revision 2、AuditRecord revision 2（规范 v2.1）；UserRecord/Membership schema 1 继续拒绝 System。相关真实 fixtures 已重建并签名，current golden/catalog inputs 已同步，见[F1 SYSTEM identity evidence](evidence/20261005-f1-system-identity.md)。此项仅完成 kernel/wire slice，不包括 immutable Assembly/exact target producer、machine grant/mint producer、普通 MM Prepared 或 guest 交付；因此 2.1 与完整 F1 保持开放。
 
 ## 3. F5 implementation prerequisites
 

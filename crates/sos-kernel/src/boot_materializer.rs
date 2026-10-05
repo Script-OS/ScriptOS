@@ -10898,7 +10898,9 @@ fn encode_charge_owner(
 fn boot_subject(subject: ExecutionSubject) -> Result<(u64, u64), BootMaterializerError> {
     match subject {
         ExecutionSubject::BootRoot { generation, role } => Ok((generation.raw(), role.raw())),
-        ExecutionSubject::User(_) => Err(BootMaterializerError::InvalidContext),
+        ExecutionSubject::User(_) | ExecutionSubject::System { .. } => {
+            Err(BootMaterializerError::InvalidContext)
+        }
     }
 }
 
@@ -11418,6 +11420,14 @@ fn hash_subject(hasher: &mut blake3::Hasher, subject: ExecutionSubject) {
             hasher.update(&[1]);
             hasher.update(&generation.raw().to_le_bytes());
             hasher.update(&role.raw().to_le_bytes());
+        }
+        ExecutionSubject::System {
+            assembly,
+            package_instance,
+        } => {
+            hasher.update(&[2]);
+            hasher.update(&assembly.raw().to_le_bytes());
+            hasher.update(&package_instance.raw().to_le_bytes());
         }
     }
 }

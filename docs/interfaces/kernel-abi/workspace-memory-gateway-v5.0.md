@@ -13,7 +13,7 @@ InventoryFrozen 和 bound generation；页面 digest 只验证完整性，不代
 workspace quota、extent lease、resident bitmap 与 operation 终态来自原 HS journal。
 调用者不能用 receipt 铸造 quota，也不能以 payload 中的 GPA 或计数选择待释放 backing。
 
-这里的 `Release` 是 HS 私有 gateway action；Native ABI10 的 public `Release` 仅作用于
+这里的 `Release` 是 HS 私有 gateway action；Native ABI11 的 public `Release` 仅作用于
 Reserve。gateway `Release` 使用原 Committed operation 的完整请求作为 exact key。PreserveCommit 的 Release
 只选择该 source 当前仍拥有的页，owner tag 为原 operation slot + 1；已经转移给其它 source
 的页（包括后来 recommit 的页）不受影响。VirtualReserve 仍关闭原 range 与 guards。
@@ -147,7 +147,7 @@ Committed；Abort → Aborted；Observe → Prepared/Committed/Aborted；Acknowl
 也不接受 Materialize 或 Release。其 range 是请求中的完整 exact range；不存在独立的
 page_index、GPA 或 resident 字段。
 
-[Native ABI10](native-abi-v10.0.md) 的 MemoryControl op7 公开三种 method 的 ACK，
+[Native ABI11](native-abi-v11.1.md) 的 MemoryControl op7 公开三种 method 的 ACK，
 以及仅 Reserve 的空 Virtual Release。私有 Preserve Release 继续供 D90 使用，不能被
 误删或改成 Native 公共动作。Native 材料化仍由原 FaultReply 路径定位当前 owner。
 上下层分别保留各自未知结果；ACK 只退休已确认且无引用的原记录，不能替代关闭证据。

@@ -38,7 +38,9 @@ fn consume(context: runtime_native::StartupContext<'static>) -> ! {
     if status < 0 {
         entry_contract_failure();
     }
-    let _ = invoke(TrapCall::process_exit_declare(status as u32, 0));
+    // SAFETY: ProcessSelf is the required slot-0 entry grant; this exit request carries only
+    // scalar status/selector words and no user-memory pointers or handle attachments.
+    let _ = unsafe { invoke(TrapCall::process_exit_declare(status as u32, 0)) };
     // Accepted exit cannot return. A rejected/invalid result is a boundary failure.
     entry_contract_failure()
 }

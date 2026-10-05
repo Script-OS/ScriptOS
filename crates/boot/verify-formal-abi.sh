@@ -2909,7 +2909,7 @@ expect_absolute_symbol() {
     fi
 }
 
-expect_absolute_symbol 000000000000000a SOS_KERNEL_ABI_REVISION
+expect_absolute_symbol 000000000000000b SOS_KERNEL_ABI_REVISION
 expect_absolute_symbol 0000000000000001 SOS_NATIVE_TRAP_ABI
 expect_absolute_symbol 0000000000000000 SOS_CALL_CAP_INVOKE
 expect_absolute_symbol 0000000000000001 SOS_CALL_WAIT_CONTROL

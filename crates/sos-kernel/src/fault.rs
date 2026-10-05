@@ -508,21 +508,32 @@ impl FaultContext {
             subject: ExecutionSubject,
             workspace: WorkspaceId,
             package: PackageInstanceId,
-        ) -> FaultOwner {
+        ) -> Result<FaultOwner, KernelStatus> {
             use shared::kernel_abi::ReceivedSubjectKind;
+            if !subject.matches_instance(package) {
+                return Err(KernelStatus::InvalidDescriptor);
+            }
             let (subject_kind, subject_id, subject_generation) = match subject {
                 ExecutionSubject::User(user) => (ReceivedSubjectKind::User, user.raw(), 0),
                 ExecutionSubject::BootRoot { generation, role } => {
                     (ReceivedSubjectKind::BootRoot, role.raw(), generation.raw())
                 }
+                ExecutionSubject::System {
+                    assembly,
+                    package_instance,
+                } => (
+                    ReceivedSubjectKind::System,
+                    package_instance.raw(),
+                    assembly.raw(),
+                ),
             };
-            FaultOwner {
+            Ok(FaultOwner {
                 subject_kind,
                 subject_id,
                 subject_generation,
                 workspace: workspace.raw(),
                 package_instance: package.raw(),
-            }
+            })
         }
         let envelope = ReceivedFaultEnvelope {
             fault: FaultIdentity {
@@ -555,12 +566,12 @@ impl FaultContext {
                 self.origin.subject,
                 self.origin.workspace,
                 self.origin.package_instance,
-            ),
+            )?,
             charge_owner: owner(
                 self.charge_owner.subject,
                 self.charge_owner.workspace,
                 self.charge_owner.package_instance,
-            ),
+            )?,
             reply: self.reply.to_wire(),
         };
         envelope.validate()?;
@@ -749,6 +760,15 @@ fn hash_charge_owner_for_d130(hasher: &mut blake3::Hasher, owner: ChargeOwner) {
             hasher.update(&[1]);
             hasher.update(&generation.raw().to_le_bytes());
             hasher.update(&role.raw().to_le_bytes());
+        }
+        ExecutionSubject::System {
+            assembly,
+            package_instance,
+        } => {
+            hasher.update(&[2]);
+            hasher.update(&assembly.raw().to_le_bytes());
+            hasher.update(&package_instance.raw().to_le_bytes());
+            hasher.update(&owner.package_instance.raw().to_le_bytes());
         }
     }
     hasher.update(&owner.workspace.raw().to_le_bytes());
@@ -4028,7 +4048,12 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         if *mutation != ResidentLocalMutation::Idle || bulk_custody.is_some() {
             return Err(KernelStatus::AlreadyCompleted);
         }
-        if request.charge_owner.workspace != request.expected_workspace {
+        if request.charge_owner.workspace != request.expected_workspace
+            || !request
+                .charge_owner
+                .subject
+                .matches_instance(request.charge_owner.package_instance)
+        {
             return Err(KernelStatus::OperationDenied);
         }
         if claims.source == ResidentPageSource::VerifiedImmutable && request.final_permissions.write
@@ -8656,6 +8681,7 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
             || process.generation == 0
             || lifecycle_epoch.raw() == 0
             || origin.workspace.raw() == 0
+            || !origin.subject.matches_instance(origin.package_instance)
         {
             return Err(KernelStatus::InvalidDescriptor);
         }
@@ -10394,6 +10420,7 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
             || process.generation == 0
             || lifecycle_epoch.raw() == 0
             || origin.workspace.raw() == 0
+            || !origin.subject.matches_instance(origin.package_instance)
         {
             return Err(KernelStatus::InvalidDescriptor);
         }
@@ -11689,6 +11716,14 @@ fn fault_domain_thread_set_digest(
             hasher.update(&generation.raw().to_le_bytes());
             hasher.update(&role.raw().to_le_bytes());
         }
+        ExecutionSubject::System {
+            assembly,
+            package_instance,
+        } => {
+            hasher.update(&[2]);
+            hasher.update(&assembly.raw().to_le_bytes());
+            hasher.update(&package_instance.raw().to_le_bytes());
+        }
     }
     hasher.update(&origin.workspace.raw().to_le_bytes());
     hasher.update(&origin.package_instance.raw().to_le_bytes());
@@ -11775,6 +11810,14 @@ fn fault_domain_release_digest<const THREADS: usize>(
             hasher.update(&[1]);
             hasher.update(&generation.raw().to_le_bytes());
             hasher.update(&role.raw().to_le_bytes());
+        }
+        ExecutionSubject::System {
+            assembly,
+            package_instance,
+        } => {
+            hasher.update(&[2]);
+            hasher.update(&assembly.raw().to_le_bytes());
+            hasher.update(&package_instance.raw().to_le_bytes());
         }
     }
     hasher.update(&origin.workspace.raw().to_le_bytes());
@@ -11891,6 +11934,14 @@ fn hash_dynamic_view(view: KernelMappingView) -> [u8; 32] {
             hasher.update(&generation.raw().to_le_bytes());
             hasher.update(&role.raw().to_le_bytes());
         }
+        ExecutionSubject::System {
+            assembly,
+            package_instance,
+        } => {
+            hasher.update(&[2]);
+            hasher.update(&assembly.raw().to_le_bytes());
+            hasher.update(&package_instance.raw().to_le_bytes());
+        }
     }
     hasher.update(&view.charge_owner.workspace.raw().to_le_bytes());
     hasher.update(&view.charge_owner.package_instance.raw().to_le_bytes());
@@ -11979,6 +12030,14 @@ fn hash_initial_view_entry(hasher: &mut blake3::Hasher, view: KernelMappingView)
             hasher.update(&generation.raw().to_le_bytes());
             hasher.update(&role.raw().to_le_bytes());
         }
+        ExecutionSubject::System {
+            assembly,
+            package_instance,
+        } => {
+            hasher.update(&[2]);
+            hasher.update(&assembly.raw().to_le_bytes());
+            hasher.update(&package_instance.raw().to_le_bytes());
+        }
     }
     hasher.update(&view.charge_owner.workspace.raw().to_le_bytes());
     hasher.update(&view.charge_owner.package_instance.raw().to_le_bytes());
@@ -12053,6 +12112,10 @@ fn validate_new_view<const VIEWS: usize>(
         || view.workspace.raw() == 0
         || view.charge_owner.workspace != view.workspace
         || view.charge_owner.package_instance.raw() == 0
+        || !view
+            .charge_owner
+            .subject
+            .matches_instance(view.charge_owner.package_instance)
     {
         return Err(KernelStatus::InvalidDescriptor);
     }
@@ -12173,7 +12236,7 @@ mod tests {
     extern crate std;
 
     use super::*;
-    use std::panic::{catch_unwind, AssertUnwindSafe};
+    use std::panic::{AssertUnwindSafe, catch_unwind};
 
     const PAGE: u64 = 4096;
 
@@ -13081,7 +13144,7 @@ mod tests {
     #[test]
     fn initial_publish_commit_rejects_cross_lease_before_mutation() {
         extern crate std;
-        use std::panic::{catch_unwind, AssertUnwindSafe};
+        use std::panic::{AssertUnwindSafe, catch_unwind};
 
         let mut authority = FaultAuthority::armed_for_test();
         let space_a = AddressSpaceId::new(0, 1).unwrap();
@@ -13131,7 +13194,7 @@ mod tests {
     #[test]
     fn publish_rechecks_unpublished_owner_state_before_mutation() {
         extern crate std;
-        use std::panic::{catch_unwind, AssertUnwindSafe};
+        use std::panic::{AssertUnwindSafe, catch_unwind};
 
         let mut authority = FaultAuthority::armed_for_test();
         let space = space_id();
@@ -13204,7 +13267,7 @@ mod tests {
     #[test]
     fn linear_initial_consumers_fail_stop_before_mutation() {
         extern crate std;
-        use std::panic::{catch_unwind, AssertUnwindSafe};
+        use std::panic::{AssertUnwindSafe, catch_unwind};
 
         let mut authority = FaultAuthority::unarmed();
         let space_a = AddressSpaceId::new(0, 1).unwrap();
@@ -17808,6 +17871,114 @@ mod tests {
             DispatchDecision::Captured(fault) => receive_captured_fault(authority, fault),
             other => panic!("expected dispatched stack fault, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn ordinary_system_fault_dispatch_projects_exact_origin_and_charge_owner() {
+        use crate::lifecycle::AssemblyRevision;
+        let subject = ExecutionSubject::System {
+            assembly: AssemblyRevision::new(0xf123_4567_89ab_cdef).unwrap(),
+            package_instance: PackageInstanceId::new(30).unwrap(),
+        };
+        let owner = ChargeOwner {
+            subject,
+            ..charge_owner()
+        };
+        let mut code = code_view();
+        code.charge_owner = owner;
+        let mut stack = stack_view();
+        stack.charge_owner = owner;
+        let mut authority = FaultAuthority::armed_for_test();
+        let token = authority
+            .prepare_initial_views(
+                space_id(),
+                InitialPagerMode::ServicePager(binding()),
+                &[code, stack],
+            )
+            .unwrap();
+        let lease = authority.commit_initial_views(token);
+        let system_origin = FaultOrigin {
+            subject,
+            ..origin()
+        };
+        let alias_origin = FaultOrigin {
+            package_instance: PackageInstanceId::new(31).unwrap(),
+            ..system_origin
+        };
+        assert!(matches!(
+            authority.preflight_publish_initial_views(
+                &lease,
+                ThreadKey::new(3, 1).unwrap(),
+                process_ref(),
+                epoch(),
+                alias_origin,
+            ),
+            Err(KernelStatus::InvalidDescriptor)
+        ));
+        let published = authority
+            .preflight_publish_initial_views(
+                &lease,
+                ThreadKey::new(3, 1).unwrap(),
+                process_ref(),
+                epoch(),
+                system_origin,
+            )
+            .unwrap();
+        authority.commit_publish_initial_views(lease, published);
+        assert_eq!(
+            authority.bind_thread(
+                thread_key(),
+                process_ref(),
+                epoch(),
+                space_id(),
+                alias_origin,
+            ),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        authority
+            .bind_thread(
+                thread_key(),
+                process_ref(),
+                epoch(),
+                space_id(),
+                system_origin,
+            )
+            .unwrap();
+        let context = dispatched_stack(&mut authority, thread_key());
+        let wire = context.to_wire().unwrap();
+        assert_eq!(
+            wire.origin.subject_kind,
+            shared::kernel_abi::ReceivedSubjectKind::System
+        );
+        assert_eq!(wire.origin.subject_generation, 0xf123_4567_89ab_cdef);
+        assert_eq!(wire.origin.subject_id, 30);
+        assert_eq!(wire.origin, wire.charge_owner);
+        assert_eq!(
+            shared::fault_ipc::ReceivedFaultEnvelope::decode(&wire.encode().unwrap()),
+            Ok(wire)
+        );
+        for charge_alias in [false, true] {
+            let mut malformed = context;
+            if charge_alias {
+                malformed.charge_owner.package_instance = PackageInstanceId::new(31).unwrap();
+            } else {
+                malformed.origin.package_instance = PackageInstanceId::new(31).unwrap();
+            }
+            assert_eq!(malformed.to_wire(), Err(KernelStatus::InvalidDescriptor));
+        }
+        assert_eq!(authority.address_space_pending(space_id()), Ok(1));
+        let mut hasher = blake3::Hasher::new();
+        hash_charge_owner_for_d130(&mut hasher, owner);
+        let original = *hasher.finalize().as_bytes();
+        let mut hasher = blake3::Hasher::new();
+        hash_charge_owner_for_d130(
+            &mut hasher,
+            ChargeOwner {
+                package_instance: PackageInstanceId::new(31).unwrap(),
+                ..owner
+            },
+        );
+        assert_ne!(*hasher.finalize().as_bytes(), original);
     }
 
     #[test]

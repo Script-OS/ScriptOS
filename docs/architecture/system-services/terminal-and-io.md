@@ -14,7 +14,7 @@ ByteSourceHandle: Read / PollReadable / Close
 ByteSinkHandle:   Write / Flush / PollWritable / Close
 ```
 
-两者都是 generational typed handle，read/write 通过 `docs/architecture/kernel/process-thread-and-scheduling.md` §2.21 `WaitSource` 暴露 readiness。Native ABI v10 的匿名 ByteChannel v1 使用唯一的[caller-local range 读写 wire](../../interfaces/service-protocols/byte-stream-v1.0.md)：一次请求只复制当前 credit/数据允许的有界前缀，不存在额外 inline 或 `BufferHandle` 附件形状。接口实现可以来自 terminal、匿名 channel、文件、日志或受控 adapter，但调用者不能根据裸地址、PID 或文件路径冒充 endpoint。
+两者都是 generational typed handle，read/write 通过 `docs/architecture/kernel/process-thread-and-scheduling.md` §2.21 `WaitSource` 暴露 readiness。Native ABI v11 的匿名 ByteChannel v1 使用唯一的[caller-local range 读写 wire](../../interfaces/service-protocols/byte-stream-v1.0.md)：一次请求只复制当前 credit/数据允许的有界前缀，不存在额外 inline 或 `BufferHandle` 附件形状。接口实现可以来自 terminal、匿名 channel、文件、日志或受控 adapter，但调用者不能根据裸地址、PID 或文件路径冒充 endpoint。
 
 每个 sink 还公开两项不可伪造的能力属性，而不是让程序从路径猜测：
 

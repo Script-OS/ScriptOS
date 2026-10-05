@@ -6,7 +6,7 @@ use crate::kernel_abi::{
 };
 
 pub const INVOCATION_AUDIT_RECORD_BYTES: usize = 656;
-pub const INVOCATION_AUDIT_RECORD_REVISION: u32 = 1;
+pub const INVOCATION_AUDIT_RECORD_REVISION: u32 = 2;
 pub const INVOCATION_AUDIT_RECORD_KIND_TERMINAL: u32 = 1;
 
 /// The canonical, payload-free facts for one terminal invocation audit event.
@@ -352,13 +352,28 @@ mod tests {
         }
     }
 
+    fn system_identity(seed: u64, assembly: u64, package_instance: u64) -> ReceivedCallerIdentity {
+        ReceivedCallerIdentity {
+            process_slot: seed as u32,
+            process_generation: seed as u32 + 1,
+            subject_kind: ReceivedSubjectKind::System,
+            issuer_kind: ReceivedIssuerKind::Assembler,
+            workspace_generation: seed as u32 + 2,
+            subject_primary: assembly,
+            subject_role: package_instance,
+            workspace_id: seed + 5,
+            package_instance_id: package_instance,
+            issuer_revision: assembly,
+        }
+    }
+
     /// Construct the wire image directly so decode tests do not inherit encoder mistakes.
     fn canonical_bytes(delegated: bool, received: bool) -> [u8; INVOCATION_AUDIT_RECORD_BYTES] {
         let origin = boot_identity(10);
         let sender = if delegated { user_identity(20) } else { origin };
         let provider = boot_identity(40);
         let mut bytes = [0u8; INVOCATION_AUDIT_RECORD_BYTES];
-        put_u32(&mut bytes, 0, 1);
+        put_u32(&mut bytes, 0, 2);
         put_u32(&mut bytes, 4, 656);
         put_u32(&mut bytes, 8, 1);
         put_u32(&mut bytes, 16, 3);
@@ -500,6 +515,69 @@ mod tests {
     }
 
     #[test]
+    fn system_identity_aliases_are_canonical_at_all_four_audit_positions() {
+        let identities = [
+            system_identity(10, 0xf123_4567_89ab_cdef, 0xe234_5678_9abc_def1),
+            system_identity(20, 0xd345_6789_abcd_ef01, 0xc456_789a_bcde_f012),
+            system_identity(30, 0xb567_89ab_cdef_0123, 0xa678_9abc_def0_1234),
+            system_identity(40, 0x9876_5432_10fe_dcba, 0x8765_4321_0fed_cba9),
+        ];
+        let positions = [40, 96, 264, 400];
+        let mut expected_bytes = canonical_bytes(false, false);
+        for (position, identity) in positions.into_iter().zip(identities) {
+            put_identity(&mut expected_bytes, position, identity);
+        }
+        put_pair(
+            &mut expected_bytes,
+            480,
+            [identities[3].package_instance_id, 0],
+        );
+        put_pair(&mut expected_bytes, 496, [identities[3].workspace_id, 0]);
+        let mut expected = expected_record(false, false);
+        expected.origin = identities[0];
+        expected.current_sender = identities[1];
+        expected.charge_owner = identities[2];
+        expected.provider = identities[3];
+        expected.provider_package_instance_id = [identities[3].package_instance_id, 0];
+        expected.provider_workspace_id = [identities[3].workspace_id, 0];
+        let decoded = InvocationAuditRecord::decode(&expected_bytes).unwrap();
+        assert_eq!(decoded, expected);
+        let mut output = [0xa5; INVOCATION_AUDIT_RECORD_BYTES];
+        decoded.encode_into(&mut output).unwrap();
+        assert_eq!(output, expected_bytes);
+
+        for position in positions {
+            for alias_offset in [16usize, 24, 40, 48] {
+                let mut malformed = expected_bytes;
+                malformed[position + alias_offset] ^= 1;
+                assert_eq!(
+                    InvocationAuditRecord::decode(&malformed),
+                    Err(KernelStatus::InvalidDescriptor),
+                    "SYSTEM identity at {position}, alias offset {alias_offset}"
+                );
+            }
+        }
+
+        for index in 0..4 {
+            let mut malformed = expected;
+            let identity = match index {
+                0 => &mut malformed.origin,
+                1 => &mut malformed.current_sender,
+                2 => &mut malformed.charge_owner,
+                _ => &mut malformed.provider,
+            };
+            identity.subject_primary ^= 1;
+            output.fill(0xa5);
+            assert_eq!(
+                malformed.encode_into(&mut output),
+                Err(KernelStatus::InvalidDescriptor),
+                "SYSTEM identity index {index}"
+            );
+            assert_eq!(output, [0xa5; INVOCATION_AUDIT_RECORD_BYTES]);
+        }
+    }
+
+    #[test]
     fn malformed_tags_identities_and_publication_are_rejected() {
         for (offset, value) in [(592, 3), (648, 255), (456, HandleType::Reply as u8)] {
             let mut bytes = canonical_bytes(false, false);
@@ -569,7 +647,7 @@ mod tests {
 
     #[test]
     fn framing_and_presence_tags_are_strict() {
-        for (offset, value) in [(0, 2), (4, 655), (8, 2)] {
+        for (offset, value) in [(0, 1), (4, 655), (8, 2)] {
             let mut bytes = canonical_bytes(false, false);
             put_u32(&mut bytes, offset, value);
             assert!(InvocationAuditRecord::decode(&bytes).is_err());

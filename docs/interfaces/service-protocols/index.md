@@ -8,7 +8,7 @@
 
 ## 已定稿
 
-- [`ByteSource / ByteSink I/O wire v1.0`](byte-stream-v1.0.md)：Native ABI v10 的
+- [`ByteSource / ByteSink I/O wire v1.0`](byte-stream-v1.0.md)：Native ABI v11 的
   nonblocking Read/Write 请求、typed 结果与 WaitCore sequence 传递；当前只固定
   shared codec，匿名通道的受权创建和 production/guest 消费仍在原 C1 项目中。
 

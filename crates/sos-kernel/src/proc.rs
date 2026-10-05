@@ -157,7 +157,7 @@ pub enum ThreadState {
 pub enum ProcessAbi {
     /// 历史 0-12 POC syscall 面（迁移期窗口，C7 原子切换时删除）。
     LegacySyscall = 0,
-    /// Current Native ABI（`shared::kernel_abi` / docs/interfaces/kernel-abi/native-abi-v10.0.md）。
+    /// Current Native ABI（`shared::kernel_abi` / docs/interfaces/kernel-abi/native-abi-v11.1.md）。
     ScriptOsNative = 1,
 }
 
@@ -650,6 +650,10 @@ fn active_runtime_caller(
     let fact = lifecycle.start_fact(caller)?;
     let generation = ledger.active_runtime_generation()?;
     if fact.process != fact.context.process
+        || !fact
+            .context
+            .subject
+            .matches_issuer(fact.issuer, fact.context.package_instance)
         || match (fact.context.subject, fact.issuer) {
             (
                 ExecutionSubject::BootRoot {
@@ -661,6 +665,7 @@ fn active_runtime_caller(
                 },
             ) => subject_generation != generation || issuer_generation != generation,
             (ExecutionSubject::User(_), PermitIssuer::Assembler { .. }) => false,
+            (ExecutionSubject::System { .. }, PermitIssuer::Assembler { .. }) => false,
             _ => true,
         }
     {

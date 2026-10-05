@@ -8,7 +8,7 @@ use core::fmt;
 
 use crate::kernel_abi::{KernelStatus, ReceivedSubjectKind};
 
-pub const RECEIVED_FAULT_ENVELOPE_REVISION: u32 = 1;
+pub const RECEIVED_FAULT_ENVELOPE_REVISION: u32 = 2;
 pub const RECEIVED_FAULT_ENVELOPE_BYTES: usize = 192;
 pub const FAULT_REPLY_REQUEST_WORDS: usize = 6;
 
@@ -96,7 +96,9 @@ impl FaultIdentity {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FaultOwner {
     pub subject_kind: ReceivedSubjectKind,
+    /// UserId, BootRoot role, or System PackageInstanceId, according to kind.
     pub subject_id: u64,
+    /// Zero for User; BootGenerationId for BootRoot; AssemblyRevision for System.
     pub subject_generation: u64,
     pub workspace: u64,
     pub package_instance: u64,
@@ -112,6 +114,11 @@ impl FaultOwner {
         match self.subject_kind {
             ReceivedSubjectKind::User if self.subject_generation == 0 => Ok(()),
             ReceivedSubjectKind::BootRoot if self.subject_generation != 0 => Ok(()),
+            ReceivedSubjectKind::System
+                if self.subject_generation != 0 && self.subject_id == self.package_instance =>
+            {
+                Ok(())
+            }
             _ => Err(KernelStatus::InvalidDescriptor),
         }
     }
@@ -134,6 +141,7 @@ impl FaultOwner {
         let subject_kind = match read_u32(bytes, 0) {
             0 => ReceivedSubjectKind::User,
             1 => ReceivedSubjectKind::BootRoot,
+            2 => ReceivedSubjectKind::System,
             _ => return Err(KernelStatus::InvalidDescriptor),
         };
         let owner = Self {
@@ -422,14 +430,15 @@ mod tests {
     }
 
     fn owner(kind: ReceivedSubjectKind) -> FaultOwner {
+        let (subject_id, subject_generation) = match kind {
+            ReceivedSubjectKind::User => (2, 0),
+            ReceivedSubjectKind::BootRoot => (2, 3),
+            ReceivedSubjectKind::System => (5, 7),
+        };
         FaultOwner {
             subject_kind: kind,
-            subject_id: 2,
-            subject_generation: if kind == ReceivedSubjectKind::User {
-                0
-            } else {
-                3
-            },
+            subject_id,
+            subject_generation,
             workspace: 4,
             package_instance: 5,
         }
@@ -461,7 +470,11 @@ mod tests {
         let expected = envelope();
         let bytes = expected.encode().unwrap();
         assert_eq!(ReceivedFaultEnvelope::decode(&bytes), Ok(expected));
-        assert_eq!(bytes[0], 1);
+        assert_eq!(
+            u32::from_le_bytes(bytes[0..4].try_into().unwrap()),
+            2,
+            "fault envelope revision is an independent wire value"
+        );
         assert_eq!(u32::from_le_bytes(bytes[4..8].try_into().unwrap()), 192);
     }
 
@@ -482,7 +495,7 @@ mod tests {
             ReceivedFaultEnvelope::decode(&extra),
             Err(KernelStatus::InvalidDescriptor)
         );
-        for (offset, value) in [(0, 2u32), (4, 191), (10, 1)] {
+        for (offset, value) in [(0, 1u32), (4, 191), (10, 1)] {
             let mut bad = bytes;
             bad[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
             assert_eq!(
@@ -552,6 +565,79 @@ mod tests {
             FaultOwner::decode(&bytes),
             Err(KernelStatus::InvalidDescriptor)
         );
+
+        let mut system = owner(ReceivedSubjectKind::System);
+        assert_eq!(system.subject_id, system.package_instance);
+        assert_ne!(system.subject_generation, 0);
+        let mut system_bytes = [0u8; FaultOwner::BYTE_LEN];
+        system_bytes[0..4].copy_from_slice(&2u32.to_le_bytes());
+        system_bytes[8..16].copy_from_slice(&5u64.to_le_bytes());
+        system_bytes[16..24].copy_from_slice(&7u64.to_le_bytes());
+        system_bytes[24..32].copy_from_slice(&4u64.to_le_bytes());
+        system_bytes[32..40].copy_from_slice(&5u64.to_le_bytes());
+        assert_eq!(FaultOwner::decode(&system_bytes), Ok(system));
+        assert_eq!(system.encode().unwrap(), system_bytes);
+        system.subject_id += 1;
+        assert_eq!(
+            system.encode(),
+            Err(KernelStatus::InvalidDescriptor),
+            "SYSTEM subject_id must equal its common package_instance"
+        );
+        system.subject_id = system.package_instance;
+        system.subject_generation = 0;
+        assert_eq!(system.validate(), Err(KernelStatus::InvalidDescriptor));
+
+        let mut malformed_system = system_bytes;
+        malformed_system[0..4].copy_from_slice(&3u32.to_le_bytes());
+        assert_eq!(
+            FaultOwner::decode(&malformed_system),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        malformed_system = system_bytes;
+        malformed_system[8..16].copy_from_slice(&6u64.to_le_bytes());
+        assert_eq!(
+            FaultOwner::decode(&malformed_system),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        malformed_system = system_bytes;
+        malformed_system[16..24].fill(0);
+        assert_eq!(
+            FaultOwner::decode(&malformed_system),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+    }
+
+    #[test]
+    fn system_owners_roundtrip_at_both_fault_envelope_boundaries() {
+        let mut origin = owner(ReceivedSubjectKind::System);
+        let mut charge_owner = origin;
+        charge_owner.subject_id = 11;
+        charge_owner.package_instance = 11;
+        charge_owner.subject_generation = 13;
+        let expected = ReceivedFaultEnvelope {
+            origin,
+            charge_owner,
+            ..envelope()
+        };
+        let bytes = expected.encode().unwrap();
+        assert_eq!(ReceivedFaultEnvelope::decode(&bytes), Ok(expected));
+
+        let mut old_revision = bytes;
+        old_revision[0..4].copy_from_slice(&1u32.to_le_bytes());
+        assert_eq!(
+            ReceivedFaultEnvelope::decode(&old_revision),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+
+        origin.subject_id += 1;
+        let malformed = ReceivedFaultEnvelope { origin, ..expected };
+        assert_eq!(malformed.encode(), Err(KernelStatus::InvalidDescriptor));
+        charge_owner.package_instance += 1;
+        let malformed = ReceivedFaultEnvelope {
+            charge_owner,
+            ..expected
+        };
+        assert_eq!(malformed.encode(), Err(KernelStatus::InvalidDescriptor));
     }
 
     #[test]

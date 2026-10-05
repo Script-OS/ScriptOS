@@ -1,7 +1,10 @@
 //! Identity-domain membership bytes. A parsed record grants no admission or workspace authority.
 //! Initial Prepared membership becomes effective only through the exact creation commit fact.
 
-use crate::{assembly_data_grant::PrincipalRef, kernel_abi::ReceivedCallerIdentity};
+use crate::{
+    assembly_data_grant::PrincipalRef,
+    kernel_abi::{ReceivedCallerIdentity, ReceivedSubjectKind},
+};
 
 pub const BYTES: usize = 144;
 const MAGIC: &[u8; 8] = b"SOSWMR01";
@@ -147,6 +150,9 @@ fn validate(input: &RecordInput) -> Result<(), Error> {
         || subject == 0
         || input.membership_epoch == 0
         || !input.granted_by.is_well_formed()
+        // Schema 1 predates ordinary SYSTEM creation policy; a new observation tag is not
+        // permission to add a new durable issuer class to this immutable record format.
+        || matches!(input.granted_by.subject_kind, ReceivedSubjectKind::System)
         || input.operation == [0; 32]
     {
         return Err(Error::Format);
@@ -164,4 +170,71 @@ fn validate(input: &RecordInput) -> Result<(), Error> {
 
 fn u64_at(bytes: &[u8], at: usize) -> u64 {
     u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::kernel_abi::ReceivedIssuerKind;
+
+    fn caller(system: bool) -> ReceivedCallerIdentity {
+        if system {
+            ReceivedCallerIdentity {
+                process_slot: 1,
+                process_generation: 2,
+                subject_kind: ReceivedSubjectKind::System,
+                issuer_kind: ReceivedIssuerKind::Assembler,
+                workspace_generation: 3,
+                subject_primary: 0xf123_4567_89ab_cdef,
+                subject_role: 0xe234_5678_9abc_def1,
+                workspace_id: 5,
+                package_instance_id: 0xe234_5678_9abc_def1,
+                issuer_revision: 0xf123_4567_89ab_cdef,
+            }
+        } else {
+            ReceivedCallerIdentity {
+                process_slot: 1,
+                process_generation: 2,
+                subject_kind: ReceivedSubjectKind::User,
+                issuer_kind: ReceivedIssuerKind::Assembler,
+                workspace_generation: 3,
+                subject_primary: 4,
+                subject_role: 0,
+                workspace_id: 5,
+                package_instance_id: 6,
+                issuer_revision: 7,
+            }
+        }
+    }
+
+    fn record(granted_by: ReceivedCallerIdentity) -> RecordInput {
+        RecordInput {
+            workspace_id: 11,
+            workspace_generation: 12,
+            subject: PrincipalRef::User(13),
+            rights: Rights {
+                admission: admission::ENTER,
+                membership: 0,
+                workspace: 0,
+            },
+            membership_epoch: 14,
+            state: State::Prepared,
+            granted_by,
+            operation: [0x5a; 32],
+        }
+    }
+
+    #[test]
+    fn schema_one_rejects_system_grantor_without_writing_or_parsing_it() {
+        let system = caller(true);
+        assert!(system.is_well_formed());
+        let mut output = [0xa5; BYTES];
+        assert_eq!(encode(&record(system), &mut output), Err(Error::Format));
+        assert_eq!(output, [0xa5; BYTES]);
+
+        let mut bytes = [0; BYTES];
+        encode(&record(caller(false)), &mut bytes).unwrap();
+        bytes[56..112].copy_from_slice(&system.to_le_bytes());
+        assert_eq!(MembershipRecord::parse(&bytes), Err(Error::Format));
+    }
 }

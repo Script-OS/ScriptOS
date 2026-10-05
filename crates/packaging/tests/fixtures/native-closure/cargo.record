@@ -1,4 +1,4 @@
 Cargo is not used to compile these Native payloads; they are assembly linked by the recorded LLVM commands.
-Host generator executable="/Users/lordcasser/workspace/projects/ScriptOS/target/h4-terminal-ack-build/debug/examples/build-native-closure-corpus"
-Host generator blake3=92c3aba6cf57787f04b931ef41d1d061baaa3c3f570b05ed3890462775f2ac3d
-argv=["target/h4-terminal-ack-build/debug/examples/build-native-closure-corpus", "/Users/lordcasser/workspace/projects/ScriptOS/target/review-2026-09-13/h4-terminal-ack/corpus-rebuild-2026-09-13/native-closure", "/Users/lordcasser/workspace/projects/ScriptOS/target/review-2026-09-13/h4-live-decommit/corpus-signing-test-key.der"]
+Host generator executable="/tmp/scriptos-f1-fixture-target/debug/examples/build-native-closure-corpus"
+Host generator blake3=d429c938cd1a06ddcdb8ca16521053e93c16d88b26b292250ac441c2d7ac3446
+argv=["/tmp/scriptos-f1-fixture-target/debug/examples/build-native-closure-corpus", "output/rust-build/native-closure-run", "/tmp/scriptos-f1-fixture-test-key.der"]

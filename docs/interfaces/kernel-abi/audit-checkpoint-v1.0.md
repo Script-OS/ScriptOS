@@ -1,6 +1,6 @@
 # AuditStream closed-prefix checkpoint v1.0
 
-> D136/D139, C5 A1. This is the AuditStream interface revision 2 extension in Native ABI v10.0.
+> D136/D139, C5 A1. This is the AuditStream interface revision 2 extension in Native ABI v11.1.
 > The [v9.1 AuditStream v1](native-abi-v9.1.md#auditstream-v1d131) remains a historical contract;
 > this revision is a hard cut for a newly built machine generation. The 656-byte
 > [Invocation audit record](audit-record-v1.1.md) is unchanged.

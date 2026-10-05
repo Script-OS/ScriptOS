@@ -2,7 +2,8 @@
 //! StartStageHandles → StartCommit → Process Live + Thread Ready → D90
 //! freeze/reclaim/finalize` 的 host-testable 提交点。
 //!
-//! wire 唯一权威是 `docs/interfaces/kernel-abi/native-abi-v10.0.md` §4.3；本模块
+//! wire 唯一权威是 `docs/interfaces/kernel-abi/native-abi-v11.1.md`，其启动合同继承
+//! `native-abi-v9.1.md` §4.3；本模块
 //! 只实现其状态机，不重写 wire。StartPrepare 原子完成 AddressSpace
 //! `sealed-unbound -> DraftBound`、分配 Draft Process/Thread、seal StartPermit
 //! 并安装 a1=ProcessHandle / a2=StartPermit 到 caller table；StartCommit 拆成
@@ -214,15 +215,52 @@ impl RootRoleId {
     }
 }
 
-/// 内核密封的执行主体。Boot root 不得借用/保留一个 UserId；它的身份只在
-/// exact BootGeneration + RootRole 内成立。
+/// 内核密封的执行主体。普通 SYSTEM 固定 exact AssemblyRevision/PackageInstance；
+/// Boot root 的身份只在 exact BootGeneration + RootRole 内成立。两者均不借用 UserId。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExecutionSubject {
     User(UserId),
+    System {
+        assembly: AssemblyRevision,
+        package_instance: PackageInstanceId,
+    },
     BootRoot {
         generation: BootGenerationId,
         role: RootRoleId,
     },
+}
+
+impl ExecutionSubject {
+    pub(crate) const fn matches_instance(self, package: PackageInstanceId) -> bool {
+        match self {
+            Self::System {
+                package_instance, ..
+            } => package_instance.raw() == package.raw(),
+            Self::User(_) | Self::BootRoot { .. } => true,
+        }
+    }
+
+    pub(crate) const fn matches_issuer(
+        self,
+        issuer: PermitIssuer,
+        package: PackageInstanceId,
+    ) -> bool {
+        match (self, issuer) {
+            (Self::User(_), PermitIssuer::Assembler { .. }) => true,
+            (
+                Self::System {
+                    assembly,
+                    package_instance,
+                },
+                PermitIssuer::Assembler { assembly: issued },
+            ) => assembly.raw() == issued.raw() && package_instance.raw() == package.raw(),
+            (
+                Self::BootRoot { generation, .. },
+                PermitIssuer::BootServiceSet { generation: issued },
+            ) => generation.raw() == issued.raw(),
+            _ => false,
+        }
+    }
 }
 
 /// 页计费归属。它由 MappingRecord 固定，不从当前 fault origin 临时推导，
@@ -394,6 +432,7 @@ impl LaunchAuthorityScope {
             && matches!(self.execution_class, ExecutionClass::NativeRv64Integer)
             && match (self.issuer, self.subject) {
                 (IssuerClass::Assembler, ExecutionSubject::User(_))
+                | (IssuerClass::Assembler, ExecutionSubject::System { .. })
                 | (IssuerClass::BootServiceSet, ExecutionSubject::BootRoot { .. }) => true,
                 _ => false,
             }
@@ -926,6 +965,14 @@ impl SealedCaller {
         }
         let (subject_kind, subject_primary, subject_role) = match self.subject {
             ExecutionSubject::User(user) => (ReceivedSubjectKind::User, user.raw(), 0),
+            ExecutionSubject::System {
+                assembly,
+                package_instance,
+            } => (
+                ReceivedSubjectKind::System,
+                assembly.raw(),
+                package_instance.raw(),
+            ),
             ExecutionSubject::BootRoot { generation, role } => {
                 (ReceivedSubjectKind::BootRoot, generation.raw(), role.raw())
             }
@@ -13663,7 +13710,7 @@ impl<
         if now.clock_epoch != scope.deadline.clock_epoch {
             return Err(KernelStatus::ClockEpochMismatch);
         }
-        if now.ticks > scope.deadline.ticks {
+        if now.ticks >= scope.deadline.ticks {
             return Err(KernelStatus::DeadlineExceeded);
         }
         if self.launch_operation_in_use(authority, descriptor.launch_operation) {
@@ -13707,11 +13754,20 @@ impl<
         };
         if layout.seal.launch_operation != descriptor.launch_operation
             || layout.seal.assembly_revision != descriptor.assembly_revision
+            || !scope.subject.matches_issuer(
+                PermitIssuer::Assembler {
+                    assembly: descriptor.assembly_revision,
+                },
+                descriptor.package_instance,
+            )
         {
             return Err(KernelStatus::OperationDenied);
         }
         match (scope.subject, layout.seal.pager) {
-            (ExecutionSubject::User(_), InitialPagerMode::ServicePager(_)) => {}
+            (
+                ExecutionSubject::User(_) | ExecutionSubject::System { .. },
+                InitialPagerMode::ServicePager(_),
+            ) => {}
             (
                 ExecutionSubject::BootRoot { generation, role },
                 InitialPagerMode::BootWired {
@@ -13791,9 +13847,11 @@ impl<
             pager: layout.seal.pager,
         };
         let issuer = match scope.subject {
-            ExecutionSubject::User(_) => PermitIssuer::Assembler {
-                assembly: descriptor.assembly_revision,
-            },
+            ExecutionSubject::User(_) | ExecutionSubject::System { .. } => {
+                PermitIssuer::Assembler {
+                    assembly: descriptor.assembly_revision,
+                }
+            }
             ExecutionSubject::BootRoot { .. } => {
                 unreachable!("assembler-only StartPrepare cannot carry a BootRoot subject")
             }
@@ -14201,6 +14259,10 @@ impl<
             now,
             abi_revision,
             thread_plan.execution_class,
+            context,
+            PermitIssuer::BootServiceSet {
+                generation: draft.boot_generation,
+            },
         )?;
         let authority_slot = self.locate_launch_authority(draft.authority)?;
         let expected_staged = match self.authorities[authority_slot] {
@@ -15499,6 +15561,8 @@ impl<
             now,
             abi_revision,
             plan.execution_class,
+            image.context,
+            issuer,
         ) {
             return Err(self.terminal_abort(source, process_slot, permit_slot, objects, status));
         }
@@ -15532,6 +15596,22 @@ impl<
                 permit_slot,
                 objects,
                 KernelStatus::StalePermit,
+            ));
+        }
+        // Ordinary SYSTEM target and pager remain exact through publication. The seal digest
+        // binds the layout, but does not replace its relation to the permit's issuer/context.
+        if !matches!(
+            (&self.address_spaces[space_slot], issuer),
+            (AddressSpaceSlot::DraftBound { layout, .. }, PermitIssuer::Assembler { assembly })
+                if layout.seal.assembly_revision == assembly
+                    && matches!(layout.seal.pager, InitialPagerMode::ServicePager(_))
+        ) {
+            return Err(self.terminal_abort(
+                source,
+                process_slot,
+                permit_slot,
+                objects,
+                KernelStatus::OperationDenied,
             ));
         }
         // 布局机械核对通过后返回初始执行状态（entry/SP/TLS TP）。
@@ -16579,6 +16659,13 @@ impl<
         match self.process_lifecycle(process)? {
             ProcessLifecycle::Live => {
                 let fact = self.start_fact(process)?;
+                if !fact
+                    .context
+                    .subject
+                    .matches_issuer(fact.issuer, fact.context.package_instance)
+                {
+                    return Err(KernelStatus::InvalidDescriptor);
+                }
                 Ok(SealedCaller {
                     process,
                     subject: fact.context.subject,
@@ -20434,6 +20521,8 @@ impl<
         now: Deadline,
         abi_revision: u32,
         execution_class: ExecutionClass,
+        context: ExecutionContext,
+        issuer: PermitIssuer,
     ) -> Result<(), KernelStatus> {
         let slot = self
             .locate_launch_authority(authority)
@@ -20450,7 +20539,7 @@ impl<
                 if now.clock_epoch != scope.deadline.clock_epoch {
                     return Err(KernelStatus::ClockEpochMismatch);
                 }
-                if now.ticks > scope.deadline.ticks {
+                if now.ticks >= scope.deadline.ticks {
                     return Err(KernelStatus::DeadlineExceeded);
                 }
                 if abi_revision != KERNEL_ABI_REVISION || scope.abi_revision != KERNEL_ABI_REVISION
@@ -20458,6 +20547,14 @@ impl<
                     return Err(KernelStatus::AbiRevisionMismatch);
                 }
                 if execution_class != scope.execution_class {
+                    return Err(KernelStatus::OperationDenied);
+                }
+                if context.subject != scope.subject
+                    || context.workspace != scope.workspace
+                    || !context
+                        .subject
+                        .matches_issuer(issuer, context.package_instance)
+                {
                     return Err(KernelStatus::OperationDenied);
                 }
                 Ok(())
@@ -20470,7 +20567,7 @@ impl<
     /// 计算 InitialGrantDigest（审计 only）：domain-separated BLAKE3-256。
     /// 按目标 slot 升序遍历 staging；失败与 staged-grant 重查同源。
     ///
-    /// canonical 字节格式（native-abi-v10.0.md §4.3，与文档逐字节一致）：
+    /// canonical 字节格式（当前 v11.1 继承 native-abi-v9.1.md §4.3，与文档逐字节一致）：
     /// 域分离串 `"ScriptOS InitialGrantDigest v1\0"`，随后每条 staged grant
     /// （目标 slot 升序）依次编码：target slot(u64 LE)、target slot
     /// generation(u32 LE)、object slot(u32 LE)、object type(u16 LE)、object
@@ -23416,6 +23513,10 @@ fn validate_mapping_object_binding(record: &MappingRecord) -> Result<(), KernelS
             .checked_add(object_pages)
             .is_none()
         || record.charge_owner.workspace != record.binding.workspace
+        || !record
+            .charge_owner
+            .subject
+            .matches_instance(record.charge_owner.package_instance)
     {
         return Err(KernelStatus::InvalidDescriptor);
     }
@@ -23700,6 +23801,14 @@ fn layout_mapping_digest(mappings: &[Option<MappingRecord>; MAX_LAYOUT_MAPPINGS]
                 hasher.update(&[1]);
                 hasher.update(&generation.raw().to_le_bytes());
                 hasher.update(&role.raw().to_le_bytes());
+            }
+            ExecutionSubject::System {
+                assembly,
+                package_instance,
+            } => {
+                hasher.update(&[2]);
+                hasher.update(&assembly.raw().to_le_bytes());
+                hasher.update(&package_instance.raw().to_le_bytes());
             }
         }
         hasher.update(&record.charge_owner.workspace.raw().to_le_bytes());
@@ -24108,6 +24217,14 @@ fn hash_charge_owner(hasher: &mut blake3::Hasher, owner: ChargeOwner) {
             hasher.update(&[1]);
             hasher.update(&generation.raw().to_le_bytes());
             hasher.update(&role.raw().to_le_bytes());
+        }
+        ExecutionSubject::System {
+            assembly,
+            package_instance,
+        } => {
+            hasher.update(&[2]);
+            hasher.update(&assembly.raw().to_le_bytes());
+            hasher.update(&package_instance.raw().to_le_bytes());
         }
     }
     hasher.update(&owner.workspace.raw().to_le_bytes());
@@ -27165,6 +27282,292 @@ mod tests {
         let process = testutil::resolve_ref(source, process, HandleType::Process).unwrap();
         let permit = testutil::resolve_ref(source, permit, HandleType::StartPermit).unwrap();
         (authority, process, permit)
+    }
+
+    fn system_scope() -> LaunchAuthorityScope {
+        LaunchAuthorityScope {
+            subject: ExecutionSubject::System {
+                assembly: assembly(),
+                package_instance: PackageInstanceId::new(package()).unwrap(),
+            },
+            ..testutil::fixture_scope(package())
+        }
+    }
+
+    fn system_layout() -> SealedLayout {
+        testutil::mutate_layout(
+            &testutil::fixture_layout(launch(), assembly()),
+            |mappings| {
+                for record in mappings.iter_mut().flatten() {
+                    record.charge_owner.subject = system_scope().subject;
+                    record.charge_owner.package_instance =
+                        PackageInstanceId::new(package()).unwrap();
+                }
+            },
+        )
+    }
+
+    fn system_prepared(
+        auth: &mut Auth,
+        source: &mut HandleTable<4>,
+    ) -> (ObjectRef, ObjectRef, ObjectRef) {
+        let authority = auth.mint_launch_authority(system_scope()).unwrap();
+        let space = auth.mint_sealed_address_space(system_layout()).unwrap();
+        let result = testutil::prepare_launch(
+            auth,
+            source,
+            authority,
+            space,
+            &testutil::fixture_words(launch(), assembly(), package()),
+        )
+        .unwrap();
+        (
+            authority,
+            testutil::resolve_ref(source, result.process, HandleType::Process).unwrap(),
+            testutil::resolve_ref(source, result.permit, HandleType::StartPermit).unwrap(),
+        )
+    }
+
+    #[test]
+    fn ordinary_system_uses_prepare_stage_commit_sealed_caller_and_generic_exit() {
+        let mut auth = Auth::new(NoopPublication::new());
+        let mut source = HandleTable::<4>::new();
+        let file = source
+            .issue(object(HandleType::File, 1, 1), grant(READ, 1))
+            .unwrap();
+        let (_, process, permit) = system_prepared(&mut auth, &mut source);
+        assert_eq!(
+            auth.sealed_caller(process),
+            Err(KernelStatus::OperationDenied)
+        );
+        let mut objects = FakeObjects::new();
+        stage(
+            &mut auth,
+            &mut source,
+            permit,
+            file,
+            TransferMode::Move,
+            0,
+            &mut objects,
+        )
+        .unwrap();
+        let fact = commit(&mut auth, &mut source, permit, &mut objects).unwrap();
+        assert_eq!(fact.context.subject, system_scope().subject);
+        assert_eq!(
+            fact.issuer,
+            PermitIssuer::Assembler {
+                assembly: assembly()
+            }
+        );
+        assert_eq!(auth.handles(process).unwrap().occupied(), 1);
+        let caller = auth.sealed_caller(process).unwrap();
+        let received = caller.received_identity().unwrap();
+        assert_eq!(received.subject_kind, ReceivedSubjectKind::System);
+        assert_eq!(received.subject_primary, assembly().raw());
+        assert_eq!(received.subject_role, package());
+        assert_eq!(received.subject_role, received.package_instance_id);
+        assert_eq!(received.subject_primary, received.issuer_revision);
+        assert_eq!(
+            ReceivedCallerIdentity::from_le_bytes(received.to_le_bytes()),
+            Some(received)
+        );
+        let _fault = testutil::fault_for_live_layouts(&auth);
+        let termination = auth
+            .declare_exit(
+                process,
+                exit_id(),
+                TerminationCause::ExitDeclared,
+                TerminationActor::ProcessSelf,
+                0,
+            )
+            .unwrap();
+        assert_eq!(termination.context.unwrap().subject, system_scope().subject);
+        assert_eq!(
+            auth.sealed_caller(process),
+            Err(KernelStatus::ProcessExiting)
+        );
+    }
+
+    #[test]
+    fn ordinary_system_prepare_rejects_scope_alias_boot_pager_and_exact_deadline_atomically() {
+        for case in 0..4 {
+            let mut auth = Auth::new(NoopPublication::new());
+            let mut source = HandleTable::<4>::new();
+            let mut scope = system_scope();
+            let mut layout = system_layout();
+            if case == 0 {
+                scope.subject = ExecutionSubject::System {
+                    assembly: AssemblyRevision::new(assembly().raw() + 1).unwrap(),
+                    package_instance: PackageInstanceId::new(package()).unwrap(),
+                };
+            } else if case == 1 {
+                scope.subject = ExecutionSubject::System {
+                    assembly: assembly(),
+                    package_instance: PackageInstanceId::new(package() + 1).unwrap(),
+                };
+            } else if case == 2 {
+                layout.seal.pager = InitialPagerMode::BootWired {
+                    generation: BootGenerationId::new(70).unwrap(),
+                    role: RootRoleId::new(1).unwrap(),
+                };
+                layout = testutil::mutate_layout(&layout, |mappings| {
+                    for record in mappings.iter_mut().flatten() {
+                        if record.binding.kind == MappingObjectKind::Stack {
+                            record.population = MappingPopulation::FullyMapped;
+                        }
+                    }
+                });
+            }
+            let authority = auth.mint_launch_authority(scope).unwrap();
+            let space = auth.mint_sealed_address_space(layout).unwrap();
+            let handle = install_kernel_handle(&mut source, space).unwrap();
+            let before = source.snapshot_id();
+            let expected = if case == 3 {
+                KernelStatus::DeadlineExceeded
+            } else {
+                KernelStatus::OperationDenied
+            };
+            assert_eq!(
+                auth.start_prepare(
+                    &mut source,
+                    authority,
+                    &testutil::fixture_words(launch(), assembly(), package()),
+                    handle,
+                    TransferMode::Move,
+                    Deadline::new(if case == 3 { 100 } else { 50 }, 3),
+                ),
+                Err(expected),
+                "case {case}"
+            );
+            assert_eq!(source.snapshot_id(), before);
+            assert_eq!(auth.authority_usage(authority), Ok((2, 0)));
+            assert!(matches!(
+                auth.address_spaces[space.slot as usize],
+                AddressSpaceSlot::InitialLayoutSealed { .. }
+            ));
+        }
+        assert!(!LaunchAuthorityScope {
+            issuer: IssuerClass::BootServiceSet,
+            ..system_scope()
+        }
+        .is_well_formed());
+    }
+
+    #[test]
+    fn ordinary_system_commit_rechecks_scope_context_issuer_layout_and_deadline() {
+        for case in 0..6 {
+            let mut auth = Auth::new(NoopPublication::new());
+            let mut source = HandleTable::<4>::new();
+            let (authority, process, permit) = system_prepared(&mut auth, &mut source);
+            let other_assembly = AssemblyRevision::new(assembly().raw() + 1).unwrap();
+            let other_package = PackageInstanceId::new(package() + 1).unwrap();
+            match case {
+                0 | 1 => {
+                    let ProcessSlot::Prepared { image, .. } =
+                        &mut auth.processes[process.slot as usize]
+                    else {
+                        unreachable!()
+                    };
+                    if case == 0 {
+                        image.context.subject = ExecutionSubject::System {
+                            assembly: other_assembly,
+                            package_instance: PackageInstanceId::new(package()).unwrap(),
+                        };
+                    } else {
+                        image.context.package_instance = other_package;
+                    }
+                }
+                2 => {
+                    let PermitSlot::Prepared { issuer, .. } =
+                        &mut auth.permits[permit.slot as usize]
+                    else {
+                        unreachable!()
+                    };
+                    *issuer = PermitIssuer::Assembler {
+                        assembly: other_assembly,
+                    };
+                }
+                3 => {
+                    let LaunchAuthoritySlot::Occupied { scope, .. } =
+                        &mut auth.authorities[authority.slot as usize]
+                    else {
+                        unreachable!()
+                    };
+                    scope.subject = ExecutionSubject::System {
+                        assembly: assembly(),
+                        package_instance: other_package,
+                    };
+                }
+                4 => {
+                    let ProcessSlot::Prepared { image, .. } = auth.processes[process.slot as usize]
+                    else {
+                        unreachable!()
+                    };
+                    let AddressSpaceSlot::DraftBound { layout, .. } =
+                        &mut auth.address_spaces[image.address_space.slot as usize]
+                    else {
+                        unreachable!()
+                    };
+                    layout.seal.assembly_revision = other_assembly;
+                }
+                _ => {}
+            }
+            let expected = if case == 5 {
+                KernelStatus::DeadlineExceeded
+            } else {
+                KernelStatus::OperationDenied
+            };
+            assert!(
+                matches!(auth.start_commit_preflight(
+                &mut source, permit, &mut FakeObjects::new(), Deadline::new(if case == 5 { 100 } else { 50 }, 3),
+            ), Err(status) if status == expected),
+                "case {case}"
+            );
+            assert_eq!(
+                auth.process_lifecycle(process),
+                Ok(ProcessLifecycle::StartFailed)
+            );
+            assert_eq!(auth.authority_usage(authority), Ok((1, 0)));
+            assert_eq!(
+                auth.sealed_caller(process),
+                Err(KernelStatus::OperationDenied)
+            );
+        }
+    }
+
+    #[test]
+    fn system_mapping_charge_owner_is_canonical_and_digest_binds_both_exact_ids() {
+        let layout = system_layout();
+        let original = layout.seal.mapping_set_digest;
+        for field in 0..2 {
+            let changed = testutil::mutate_layout(&layout, |mappings| {
+                let owner = &mut mappings.iter_mut().flatten().next().unwrap().charge_owner;
+                owner.subject = ExecutionSubject::System {
+                    assembly: AssemblyRevision::new(assembly().raw() + u64::from(field == 0))
+                        .unwrap(),
+                    package_instance: PackageInstanceId::new(package() + u64::from(field == 1))
+                        .unwrap(),
+                };
+                if field == 1 {
+                    owner.package_instance = PackageInstanceId::new(package() + 1).unwrap();
+                }
+            });
+            assert_ne!(changed.seal.mapping_set_digest, original);
+        }
+        let alias = testutil::mutate_layout(&layout, |mappings| {
+            mappings
+                .iter_mut()
+                .flatten()
+                .next()
+                .unwrap()
+                .charge_owner
+                .package_instance = PackageInstanceId::new(package() + 1).unwrap();
+        });
+        let mut auth = Auth::new(NoopPublication::new());
+        assert_eq!(
+            auth.mint_sealed_address_space(alias),
+            Err(KernelStatus::InvalidDescriptor)
+        );
     }
 
     #[test]
@@ -36550,7 +36953,7 @@ mod tests {
 
     #[test]
     fn digest_is_deterministic_and_domain_separated() {
-        // 独立重算 canonical 编码（native-abi-v10.0.md §4.3 文档格式），验证
+        // 独立重算 canonical 编码（当前 v11.1 继承 native-abi-v9.1.md §4.3），验证
         // StartFact digest = golden：target slot(u64) + target slot
         // generation(u32) + object slot(u32) + type(u16) + object
         // generation(u32) + rights/deadline/budget/delegation/revocation/mode。

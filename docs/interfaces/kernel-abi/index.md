@@ -1,7 +1,7 @@
 # kernel ABI
 
-> 状态：当前 VU 规格为 [`native-abi-v10.0.md`](native-abi-v10.0.md)，Native major 10 硬切新增匿名 ACK 与空 Virtual Release；
-> ReceivedInvocationEnvelope v2 与 AuditRecord v1.1 独立版本化。
+> 状态：当前 VU 规格为 [`native-abi-v11.1.md`](native-abi-v11.1.md)，Native major 11 硬切普通 System execution identity；
+> ReceivedInvocationEnvelope v3 与 AuditRecord v2.1 独立版本化。v10 的匿名 ACK 与空 Virtual Release 继续沿用。
 > 十一根闭包接线正在验证，不以 wire 固定代替启动成功证据，不保留旧 major decoder。
 > HiveBase 第一次进入 SoS kernel 的独立机器契约 =
 > [`kernel-bootstrap-abi-v1.1.md`](kernel-bootstrap-abi-v1.1.md)。二者不是同一 revision domain，
@@ -13,4 +13,4 @@
 > 版本命名统一遵循 [`../versioning.md`](../versioning.md)。
 
 D131 的单条 InvocationTerminal 记录使用独立的
-[`audit-record-v1.1.md`](audit-record-v1.1.md)；typed AuditStream 的寄存器、授权和等待契约见 Native v10.0。
+[`audit-record-v2.1.md`](audit-record-v2.1.md)；typed AuditStream 的寄存器、授权和等待契约见 Native v11.1。
