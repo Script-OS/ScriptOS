@@ -3,6 +3,9 @@
 > 2026-09-09，tasks 4.2设计输入。承接package-manifest-design与临时§89。
 > 临时§136已完成Native/headless静态wire、policy组合与联合identity corpus，关闭tasks 4.2设计门。
 > 新裁决按用户授权记入临时§90，不构造C4运行时或普通用户admission。
+> 本文 4.2 的 ordinary Native 组合限于 User；D139 后 M1 还需普通 SYSTEM 服务，
+> 其共同持久 Action/Assembly 目标与来源认证留在 [F1 2.1](../c5-native-application-launch/tasks.md)
+> 和 BP1 2.1a，不能用旧 User-only digest 或 BootRoot 格式代替。
 
 ## 三个时刻不能混成一个hash
 
@@ -21,10 +24,12 @@ Package Store验证包自身，assembler提交部署选择，activation把这些
 持久装配必须保留其稳定workspace/subject部署域。这里的UserId、WorkspaceId是各自权威
 持久记录中的名字，不是凭一个nonzero整数自证身份。输入验证与激活需认证该关联；clone到
 另一个workspace必须重新绑定部署域和授权，不能复制membership、lease或旧运行代际。
-BootRoot身份继续只走immutable BootServiceSet，ordinary schema不提供SYSTEM枚举捷径。
+BootRoot身份继续只走immutable BootServiceSet；当前 4.2 ordinary schema不提供SYSTEM枚举捷径。
 
-ordinary执行realm必须带非零UserId；来源仍是WorkspaceAdmission/assembler链。State和
-namespace静态描述中的user=None只表示没有User私有绑定，不是可执行的Workspace subject，
+当前 4.2 User ordinary执行realm必须带非零UserId；来源仍是WorkspaceAdmission/assembler链。
+M1普通SYSTEM由本地assembler的machine-scoped grant与固定服务策略认证，既不消费User
+admission，也不借BootRoot身份；共同持久格式与实际launch consumer仍须在F1闭合。State和
+namespace静态描述中的user=None只表示没有User私有绑定，不能单独证明可执行的SYSTEM subject，
 也不允许拿@workspace存储owner或HiveBase WorkspaceResourceIdentity替代执行身份。
 运行期资源槽/generation只在activation绑定到账本，不能成为持久realm选择。隔离属性与
 授权资源规则由[资源策略](resource-policy-design.md)及[Native 部署域](native-realm-design.md)

@@ -2,6 +2,10 @@
 
 > 2026-09-09，4.2，临时 §111。按用户授权采用推荐方案。
 > 本文补持久隔离选择；不签发 WorkspaceAdmission，不创建执行容器或 gateway。
+> 下文 `Deployment(workspace,user,key)` 是当前 User-only Native 静态组合的输入，
+> 不是 D139 对普通 SYSTEM 的排除规则。M1 普通 SYSTEM 的持久 subject 与 scoped
+> 授权来源由 [F1 2.1](../c5-native-application-launch/tasks.md) 与 BP1 联合闭合；
+> 它既不是非零 User 的伪装，也不是 BootRoot。
 
 ## realm 由哪些已有事实组成
 

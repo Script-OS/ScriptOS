@@ -2,6 +2,10 @@
 
 > 2026-09-09，4.2，临时 §112。按用户授权采用推荐方案。
 > 当前实现持久声明的组合检查，不签发 ActionHandle、不执行 lookup 或 launch。
+> D139 后本文的 `NativeAction`、`(workspace,User,name)` 与非零 User 检查只描述既有
+> User-only host 组合。M1 普通 SYSTEM 服务（含 normal VM 内的 VFS/Environment）
+> 由 [F1 2.1](../c5-native-application-launch/tasks.md) 与 BP1 共用的新持久 exact Action
+> 合同覆盖；不能把旧 User digest、`user=0` 或 BootRoot 身份充当 SYSTEM 启动权。
 
 ## 一个声明只保存一次选型
 
