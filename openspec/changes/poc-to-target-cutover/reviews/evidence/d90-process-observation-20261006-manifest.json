@@ -1,0 +1,229 @@
+{
+  "fixed_commit": "d99e55c13daf916e0ce52a4a7bff77aa9c297351",
+  "archive": {
+    "path": "openspec/changes/poc-to-target-cutover/reviews/evidence/d90-process-observation-20261006.tar.gz",
+    "bytes": 709579,
+    "sha256": "2d5097e05c5dcf3d6a713784d42a4185c8486611fe2beead5dfb8bf26d1d183a",
+    "members": 34
+  },
+  "payloads": [
+    {
+      "path": "audit/baseline-inventory.json",
+      "bytes": 8400,
+      "sha256": "8bb48f4ef433a1f3bd06e1ed0c3b9175ad5384baf0789aa9726a3242d244b453"
+    },
+    {
+      "path": "audit/observer-cleanup.json",
+      "bytes": 488,
+      "sha256": "0e84c28797e1ebd8af04aca6cdfbbb625c55723a7bc93afe03a44c8cfdf3b557"
+    },
+    {
+      "path": "audit/observer-diff.stderr",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "audit/observer-diff.stdout",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "audit/observer-document-checks.json",
+      "bytes": 471,
+      "sha256": "6401362cc89ffdd0230081a602d6f3a9d682a0b5b8176aa94067b6cabf3a6adc"
+    },
+    {
+      "path": "audit/observer-strict.stderr",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "audit/observer-strict.stdout",
+      "bytes": 60,
+      "sha256": "7f01a827d6b5d33c70c9c75ee12c0946ff69d2dec8c67ce9590357a133ae2fb7"
+    },
+    {
+      "path": "audit/package-process-observer-audit.py",
+      "bytes": 7104,
+      "sha256": "38edc2f0106e6f2c31565f11e99dbed65c086e52be30759f56bfd836e862acfb"
+    },
+    {
+      "path": "audit/probe-source-qa.json",
+      "bytes": 5109,
+      "sha256": "e60ea791734fc3b902b529191cf6b2d202b01d63f6ba86a663c4d50181d88504"
+    },
+    {
+      "path": "audit/process-observer-probe-cargo-version.txt",
+      "bytes": 335,
+      "sha256": "1c272edb385652db28e84f7bf1a4fb965e5c86439ba88b14303cb70c30e7b0c7"
+    },
+    {
+      "path": "audit/process-observer-probe-execution.json",
+      "bytes": 1338,
+      "sha256": "b3c5ae4a86e4c3d150cc1b609c84429ae8b6fe471f75f9789d9e1aeb5e95b95e"
+    },
+    {
+      "path": "audit/process-observer-probe-overlay.json",
+      "bytes": 682,
+      "sha256": "e210122b7dedfad24ab78706eabb7552b751c6808d82998571a9f8e01830524c"
+    },
+    {
+      "path": "audit/process-observer-probe-rustc-version.txt",
+      "bytes": 192,
+      "sha256": "e2211d4c0760a2a3b03eab88e42f8848952b7aa2ed649277a8fdbf3ce1838fd4"
+    },
+    {
+      "path": "audit/process-observer-probe-source-manifest.json",
+      "bytes": 171879,
+      "sha256": "2fab8738b2ea78fab994a8cb2ade12f632bc7937d5c894d1392e6fbec35952af"
+    },
+    {
+      "path": "audit/process-observer-probe-verification.json",
+      "bytes": 782,
+      "sha256": "43ca331174e8f8e23a243b6d6318a9e43565a5583b127ba867779be06c4898ac"
+    },
+    {
+      "path": "audit/process-observer-probe.diff",
+      "bytes": 8810,
+      "sha256": "23182619af19af1f00919ffa2ccc1be43e1d53302f13b6abaafb90c8e2f3860c"
+    },
+    {
+      "path": "audit/process-observer-probe.rs",
+      "bytes": 8229,
+      "sha256": "1d9aafa128900b29f65b1b861e1971c43d5bc04c0eacf23f6fac2d4880d0b2c5"
+    },
+    {
+      "path": "audit/process-observer-probe.stderr",
+      "bytes": 70776,
+      "sha256": "cdc3229ac8e5d887f4a99bb1c946a14b6f219b0a961efec3cab4caf602996f1f"
+    },
+    {
+      "path": "audit/process-observer-probe.stdout",
+      "bytes": 556,
+      "sha256": "b78c96464a4e77dc8ad2e03583a9f4ed67aabb71ef19c0d3b3fdfe5e6c48eeb8"
+    },
+    {
+      "path": "audit/review-contract-inventory.json",
+      "bytes": 11434,
+      "sha256": "80dd9c94106732c20824fd0a2621fa9b39ac480789e481717bb218d1963726fb"
+    },
+    {
+      "path": "audit/run-process-observer-probe.py",
+      "bytes": 5741,
+      "sha256": "c7475e1e8116de124090466e13695fea147071d0a2d2203eda4f3267b721f94b"
+    },
+    {
+      "path": "fixed-sources/crates/security/src/lib.rs",
+      "bytes": 12288,
+      "sha256": "d2b856c5092bb009ff64996356ed233d62d799a2ec4eff58f4d603f28a9e6c38"
+    },
+    {
+      "path": "fixed-sources/crates/shared/src/kernel_abi.rs",
+      "bytes": 199889,
+      "sha256": "d3280ded6b44690a4d419b72c60ce472097532aef7e1bac81a5d7b33e50b0431"
+    },
+    {
+      "path": "fixed-sources/crates/sos-kernel/src/capability.rs",
+      "bytes": 208222,
+      "sha256": "8c3538a1c29c3b312fd243a6353e8b6b0dad4362328cda344f8489f405a5973d"
+    },
+    {
+      "path": "fixed-sources/crates/sos-kernel/src/lifecycle.rs",
+      "bytes": 1610114,
+      "sha256": "fa0bc2affd7c3e01f701f5266408799083b64ca2c16ce830f8a0f3365b7dfcbc"
+    },
+    {
+      "path": "fixed-sources/crates/sos-kernel/src/objects.rs",
+      "bytes": 22993,
+      "sha256": "fd7b2276c430d8a93589ef1422d84fbcd488fb5c7b7f1bc0fefe4ca1693d9b51"
+    },
+    {
+      "path": "fixed-sources/crates/sos-kernel/src/production_runtime.rs",
+      "bytes": 859663,
+      "sha256": "05f430b89440f00d98174bb0b84acaa349ee3b881824989641905f23865d3925"
+    },
+    {
+      "path": "fixed-sources/docs/architecture/execution/startup-and-exit.md",
+      "bytes": 260738,
+      "sha256": "6162b3d8fb9affeccec8ae315fcd296453f61794f59787bf27ef4d2f6179366d"
+    },
+    {
+      "path": "fixed-sources/docs/decisions/D113-startcommit-wire.md",
+      "bytes": 9899,
+      "sha256": "145a62ceffcfaf417b61919c24d106f815ca32a95b2535185caaa7b0de27df77"
+    },
+    {
+      "path": "fixed-sources/docs/decisions/D130-address-space-reclaim.md",
+      "bytes": 53909,
+      "sha256": "ccfad64e5d4a8a8c7187efae02ab2be9a1bbd4d32d37b8f93a41289ce12decd9"
+    },
+    {
+      "path": "fixed-sources/docs/interfaces/kernel-abi/native-abi-v9.1.md",
+      "bytes": 130804,
+      "sha256": "1cd0456883246443b4888e71b23cb8568bec5327ced45a938dd49e8dfa5d4a9e"
+    },
+    {
+      "path": "fixed-sources/openspec/changes/c5-native-application-launch/implementation-plan.md",
+      "bytes": 15589,
+      "sha256": "d0104e12012236a025840103ce3a833d3e1aa0d7728b33118619b108511a209b"
+    },
+    {
+      "path": "fixed-sources/openspec/changes/c5-native-application-launch/tasks.md",
+      "bytes": 5065,
+      "sha256": "b2ebcdcc2d564e462ffd3b12c45deab84d049ae95b0f08ed41dc8b9e0e3e1501"
+    },
+    {
+      "path": "fixed-sources/openspec/changes/start-permit-terminal-observation-lifetime/tasks.md",
+      "bytes": 946,
+      "sha256": "7788aec7b0979e1a0ee9fc10081f216ff447ae103d5fc66734cc297581c32835"
+    }
+  ],
+  "source_inventory_files": 13,
+  "frozen_build_input_files": 644,
+  "observation": {
+    "exit_code": 0,
+    "passed": 1,
+    "failed": 0,
+    "ignored": 0,
+    "filtered_out": 1037,
+    "interpretation": "Confirmed undesired pre-fix host behavior with positive control; not repaired acceptance"
+  },
+  "cleanup": {
+    "exclusive_path": "/tmp/scriptos-root-d90-process-observer-audit-20261006-d99e55c13daf",
+    "files": 1118,
+    "logical_file_bytes": 314028461,
+    "allocated_file_bytes": 317952000,
+    "cargo_logical_bytes": 292339535,
+    "source_manifest_readback_verified": true,
+    "removed": true,
+    "scope": "Only this Root audit temp; no shared target, peer cache, key or foreign worktree removed.",
+    "archive_readback_verified_before_cleanup": true,
+    "end_utc": "2026-10-05T20:11:51.298892+00:00"
+  },
+  "document_checks": [
+    {
+      "label": "strict",
+      "argv": [
+        "openspec",
+        "validate",
+        "process-observation-final-close-integrity",
+        "--strict"
+      ],
+      "exit_code": 0
+    },
+    {
+      "label": "diff",
+      "argv": [
+        "git",
+        "diff",
+        "--check",
+        "--",
+        "openspec/changes/process-observation-final-close-integrity",
+        "openspec/changes/poc-to-target-cutover/reviews/20261006-d90-process-observation-review.md"
+      ],
+      "exit_code": 0
+    }
+  ],
+  "wip_product_included": false,
+  "scope": "Fixed host lifecycle/fault/residency/table mechanism; no production VU/PM/QEMU/Native ProcessSelf or ordinary login/shell/app-deps acceptance."
+}
