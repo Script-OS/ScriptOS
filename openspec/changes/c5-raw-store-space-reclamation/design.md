@@ -40,8 +40,21 @@ D129硬切，不借reserved字段默默启用。不存在精确规格前不分�
 `raw_store_receipt_relation_initially_closed`）。因此，若选中 segment 含当前 Receipt
 tree 的页，现有 `CleanSegment` 不能把这些页搬到新 offset，同时通过 mount 的
 Receipt/transaction 关系门。只挑不含 Receipt 页的 victim 不能证明有限空间最终可回收。
-1.2 必须决定如何在不产生业务 receipt、不放宽当前完整性门的条件下证明一次纯物理
-Receipt tree 迁移；若 v1.1 的 operation/closure 无法表达，按 D129 整代硬切格式。
+现已确认 v1.1 的 operation/closure 不能表达此迁移；1.2 选择按 D129 设计下一 major
+`raw-store-v2.1`，不把新语义塞进 v1.1 reserved 字段或静默放宽 v1.1 mount。下一代仍由
+原 owner 使用 `CleanSegment` 完成 live 页搬迁，不另增“Receipt 搬迁”operation：仅该
+maintenance operation 可在不产生业务 receipt 的条件下改变 Receipt root，前提是从
+authenticated base/current root 完整遍历后，按 canonical key 顺序逐项证明 Receipt
+key/value 字节完全相同、两棵树分别满足各自 anchor generation 上界，并将所有新页纳入
+同代 write-set、Allocation/physical ledger 与 anchor closure。页 offset/tree digest 可以
+改变，任一 entry 新增、删除或改值都拒绝。旧 Receipt 页在 base/reader pin 解除前仍受保护。
+`ReclaimSegment` 和其它非业务系统事务继续要求 Receipt root 精确不变；业务事务仍按原
+operation-matched receipt 关系证明，不得借 `CleanSegment` 制造 terminal。
+
+这是**格式方向裁决**，不是已发布的 v2.1 格式或 1.2 完成：下一步必须把上述逻辑等价
+证明与 page/transaction/anchor 版本、writer 状态机、failure/replay、reserve 和 reader pin
+合成唯一完整规格，再同代修改 shared parser、mount 与 runtime。当前 v1.1 生产路径继续
+严格拒绝不同的 system Receipt roots。
 这个问题只属于本后置回收 change，不修改当前 M1 的 raw producer/consumer 或
 `ObjectRelease` 语义。
 

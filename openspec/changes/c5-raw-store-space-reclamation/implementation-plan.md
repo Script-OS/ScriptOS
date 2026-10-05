@@ -1,6 +1,6 @@
 # Implementation Plan: RawStore 有限空间回收
 
-> 状态：HANDOFF COMPLETE / IMPLEMENTATION BLOCKED AT 1.2。本文完成后续实施交接，不表示任何回收运行时已实现。C5 为 M1 后置；物理空间未真实回收前不报告容量退款。
+> 状态：HANDOFF COMPLETE / 1.2 详细规格未完成。本文完成后续实施交接，不表示任何回收运行时已实现。C5 为 M1 后置；物理空间未真实回收前不报告容量退款。
 > 权威：[RawStore 架构](../../../docs/architecture/storage/persistent-raw-store.md)、[RawStore v1.1 格式](../../../docs/interfaces/storage-formats/raw-store-v1.1.md)、[容量核算](../../../docs/architecture/storage/capacity-accounting.md)、[D129](../../../docs/decisions/D129-interface-versioning.md)、[D137](../../../docs/decisions/D137-workspace-persistent-fork.md)。本 change 的候选语义与 Receipt 格式门见 [design](design.md)。
 
 ## Scope and current facts
@@ -20,9 +20,9 @@
 
 以下均为未实施任务。除 1.2 的决策门外，前项完成且有证据后才可领取后项。
 
-### 1.2 — 唯一格式与状态机规格（当前阻塞）
+### 1.2 — 唯一格式与状态机规格（当前开放）
 
-先解决纯物理 Receipt tree 迁移：既不产生业务 receipt，也不放宽完整性门；证明 current/base Receipt root 如何保持可认证，并给出掉电后可确定前进或停止的恢复规则。若 v1.1 的 operation/closure 不能表达，按 D129 整代硬切，更新权威架构、格式与 mount/shared 同代合同。此门未关闭前，不开始生产回收 authoring。
+已按[设计中的格式裁决](design.md#interface--format-gate)确认 v1.1 的 operation/closure 不能表达纯物理 Receipt tree 迁移，选择下一 major `raw-store-v2.1` 硬切：沿用原 owner 的 `CleanSegment`，以完整 authenticated base/current Receipt entry 字节相等证明纯物理重排，不产生业务 receipt；其它系统事务的 Receipt root 仍须精确不变。此裁决尚未成为已发布格式。必须继续证明新旧 root、Allocation/physical ledger 和 write-set 如何一同闭合，并给出掉电后可确定前进或停止的恢复规则；同代更新权威架构、格式与 mount/shared/runtime 合同。此门未关闭前，不开始生产回收 authoring。
 
 同一规格必须唯一固定：全域无 claim 的证明输入及 closure；Object index removal 与物理 record 生命周期；Clean 的 root/Allocation 转换、Reclaim 的独立提交时机及 segment generation 语义；current/base/in-flight transaction 与 reader pin/epoch 的保留边界；maintenance admission、唯一writer与有限窗口；最坏搬迁所需 reserve 及其来源；progress/journal 的持久恢复；每个 Write、Flush、anchor 与 reclaim 边界的 unknown/failure/replay 矩阵；logical charge 与 physical charge 的不同退款点。不得把 reserved 字段当作现成 wire 语义，也不新增 owner、反向索引或后台 GC 服务来绕过原 owner。
 
@@ -66,6 +66,6 @@
 ## Current status and evidence
 
 - 1.1 D137 范围选择：已记录于 [tasks](tasks.md)。
-- 1.2 格式/架构门：BLOCKED；Receipt 页纯物理迁移的表达与 mount 闭包仍无已确认方案。不得宣称 1.2 完成，不开始依赖它的回收生产实现。
+- 1.2 格式/架构门：OPEN；已选择 next-major `CleanSegment` 的 Receipt 内容等价证明方向，详见 [design](design.md#interface--format-gate)，但完整 wire/closure、reserve、恢复与 crash matrix 未完成。不得宣称 1.2 完成，不开始依赖它的回收生产实现。
 - 1.3–1.6：NOT STARTED；无 Clean/Reclaim 生产运行、cross build、guest 回收或掉电恢复证据。
 - 2.1 文档交接：本 plan 固定唯一事实入口、实施顺序、1.2 阻塞点与 host/cross/guest/掉电恢复证据边界；tasks 对应项仅据此完成。
