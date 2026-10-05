@@ -1,0 +1,162 @@
+{
+  "success": true,
+  "errors": [],
+  "checks": {
+    "causal_outer_manifest_members": {
+      "ok": true,
+      "detail": {
+        "member_count": 7,
+        "bad": []
+      }
+    },
+    "causal_bundle_all_member_hashes": {
+      "ok": true,
+      "detail": {
+        "members": 99,
+        "indexed_members": 99,
+        "bundle_bytes": 1461420,
+        "bundle_sha256": "030f22869ffd1b64301af861b987d6c5ba9357c47c1ae3fe6e4b674e6804c459",
+        "expected_sha256": "030f22869ffd1b64301af861b987d6c5ba9357c47c1ae3fe6e4b674e6804c459",
+        "bad": []
+      }
+    },
+    "causal_records_support_roundtrip_ready_late_and_term_boundaries": {
+      "ok": true,
+      "detail": {
+        "old_original_control": {
+          "event_sequence": [
+            "ws switch 1\n",
+            "cmp /bin/cmp /disk/bin/cmp\n",
+            "run hello\n",
+            "ws switch 0\n",
+            "cmp /bin/cmp /disk/bin/cmp\n",
+            "ws switch 1\n",
+            "cmp /bin/cmp /disk/bin/cmp\n",
+            "observed guest error after switch"
+          ],
+          "b2144_error_line": "[sos-services] service-blk: read disk 1 block 2144 = InvalidArg (virtio I/O)",
+          "evidence_lines": [
+            "cmp /bin/cmp /disk/bin/cmp -> identical",
+            "HELLO from package launch (D48)",
+            "cmp /bin/cmp /disk/bin/cmp -> identical",
+            "[sos-services] service-blk: read disk 1 block 2144 = InvalidArg (virtio I/O)",
+            "cmp /bin/cmp /disk/bin/cmp -> Store (structured, not silent)"
+          ],
+          "finding": "Failure is after A→B cmp/HELLO→A cmp identical→B again; it is not first B startup."
+        },
+        "ready_comparison_failed": true,
+        "late_same_request_completion_after_err": true,
+        "late_error_retained": true,
+        "runner_observations": [
+          {
+            "run": "original-control",
+            "returncode": 143,
+            "termination": "SIGTERM owned process group after observation",
+            "end_reason": "guest_error_observed",
+            "completed_steps": 5
+          },
+          {
+            "run": "ready-restored",
+            "returncode": 143,
+            "termination": "SIGTERM owned process group after observation",
+            "end_reason": "guest_error_observed",
+            "completed_steps": 5
+          },
+          {
+            "run": "late-observed",
+            "returncode": 143,
+            "termination": "SIGTERM owned process group after observation",
+            "end_reason": "guest_error_observed",
+            "completed_steps": 3
+          }
+        ],
+        "scope_root_cause_complete": false
+      }
+    },
+    "forty_run_archive_all_member_hashes": {
+      "ok": true,
+      "detail": {
+        "archive_bytes": 528455,
+        "archive_sha256": "3afc723ab66e70ae27dbd2d77035045cd27bd69896b597eb6b0e4dcee6188011",
+        "manifest_members": 88,
+        "zip_members": 89,
+        "bad": []
+      }
+    },
+    "forty_run_results_scope_and_controller_termination": {
+      "ok": true,
+      "detail": {
+        "attempts": 40,
+        "outcomes": {
+          "B_shell_ready": 40
+        },
+        "runner_rc_after_stop": {
+          "143": 40
+        },
+        "controller_rc": {
+          "0": 40
+        },
+        "elapsed_s_min_max": [
+          4.5,
+          5.77
+        ],
+        "block2144_errors_in_40_logs": [],
+        "A_switch_back_seen_in_runner_logs": [],
+        "source_revision": "c802da8f",
+        "only_first_A_to_B": true
+      }
+    }
+  },
+  "archives": {
+    "causal_controls_bundle": {
+      "path": "openspec/changes/poc-to-target-cutover/reviews/evidence/secondary-block-causal-controls-20261004/bundle.zip",
+      "bytes": 1461420,
+      "sha256": "030f22869ffd1b64301af861b987d6c5ba9357c47c1ae3fe6e4b674e6804c459",
+      "members": 99
+    },
+    "forty_run_nonrepro": {
+      "path": "openspec/changes/legacy-secondary-workspace-block-regression/evidence/20261005-b-read-nonrepro.zip",
+      "bytes": 528455,
+      "sha256": "3afc723ab66e70ae27dbd2d77035045cd27bd69896b597eb6b0e4dcee6188011",
+      "members": 89,
+      "listed_members": 88
+    }
+  },
+  "evidence_summary": {
+    "legacy_tasks": "1.1/1.2 remain diagnostic; tasks 1.3/1.4 are not accepted by these observations",
+    "original_binary_control": "A→B cmp identical and HELLO → A cmp identical → B again; read disk 1 block 2144 = InvalidArg; controlled process stopped after error, runner RC 143",
+    "ready_restored": "Restoring STATUS=7 did not prevent the second-B block-2144 failure; snapshot reported status 7 and used.idx 0",
+    "late_observed": {
+      "A_request_dma_gpa": "0x85810000",
+      "A_request_queue_pfn": "0x85810",
+      "initial_used_idx": "0",
+      "initial_status_byte": "0xff",
+      "observed_late_used_idx": "1",
+      "observed_late_status_byte": "0",
+      "B_offset_dma_gpa_seen_in_failed_audit": "0x87810000",
+      "error_still_reported": true,
+      "ticks_conversion_verified": false
+    },
+    "forty_rounds": {
+      "attempts": 40,
+      "observed": "B_shell_ready",
+      "historical_block2144_error_count": 0,
+      "roundtrip_covered": false,
+      "runner_termination": "all RC 143 after controller-owned SIGTERM",
+      "controller_rcs": "all 0",
+      "source_revision": "c802da8f"
+    }
+  },
+  "limits": {
+    "causal_record": "Original binary control reproduces block 2144 only after A→B→A→B; ready-restored diagnostic also fails on second B. Late-observed instrumented run observes same published A request complete after Err and then reports the offset application seen in the failed audit. This is timing-perturbed observation, not full first-B root cause or proof that the offset relation is the sole cause.",
+    "forty_run_record": "40 controlled fresh boots reached B shell after first A→B; no block-2144 error in their logs. They do not include A→B→A→B. Controller returns 0 after observed readiness, then actively SIGTERM-stops the owned runner; runner RC 143 is not a natural exit or complete lifecycle success.",
+    "not_proven": [
+      "complete original first-B root cause",
+      "a minimal production fix",
+      "all timing/device-state causes",
+      "natural guest exit in the 40-run batch",
+      "A→B→A→B roundtrip outcome in the 40-run batch",
+      "raw tick to wall-clock conversion"
+    ]
+  }
+}
