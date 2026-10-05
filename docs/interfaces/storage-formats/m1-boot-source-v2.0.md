@@ -1,6 +1,7 @@
 # M1 双 VM boot source v2.0
 
-> 状态：B1 线级规格，**尚无 producer/consumer 或运行验收**。本格式只供 D139 的一台
+> 状态：B1 线级规格，已有 shared 无权威 source/slot/control codec，**尚无生产
+> producer/consumer 或运行验收**。本格式只供 D139 的一台
 > SYSTEM VM 与一台预配置 normal VM 使用。旧 [boot slot v1.1](boot-slot-v1.1.md) 的
 > 十一 root 健康解释不能用于本格式；实施时须以新 machine generation 硬切，不能在同一
 > header 下尝试 v1 fallback。每个 VM 内的 canonical root/object 编码仍使用
@@ -68,6 +69,11 @@ identity 的 bytes/digest 在 v2 下始终表示**完整 source**。其长度上
 与 machine slot 共同收窄，不能继续以单 bundle 的 64 MiB ceiling 判断，也不能把
 v1 control identity 指向 v2 slot。control 中的 machine-policy epoch/digest 必须等于
 本代新 policy，任何旧 control/slot 混合均在副作用前拒绝。
+shared codec 在 slot header、control identity 和 source parser 复用同一个最大 source
+长度 `2 × MAX_BOOT_BUNDLE_BYTES + 8191`，并在 slot/control 的 machine-supplied
+容量内检查 `4096 + source_bytes`；最短完整 source 必须至少有 4096-byte envelope
+header。control 页仍只提供 CRC/commit marker 完整性，不能代替签名槽、当前机器策略
+或启动 attempt 的私有授权。
 
 ## 3. Source v2 canonical bytes
 

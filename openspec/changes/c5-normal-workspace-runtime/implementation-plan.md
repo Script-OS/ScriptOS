@@ -35,6 +35,8 @@
 
 新一代同槽双VM签名source的[canonical字节与消费边界](../../../docs/interfaces/storage-formats/m1-boot-source-v2.0.md)已固定为B1实现输入：一个A/B identity签两份局部bundle、slot/control v2硬切，并将machine topology、两kernel及两VM source lease纳入核对。[shared纯parser的局部证据](evidence/20261005-b1-source-codec.md)不代表signed producer或生产consumer，B1状态不变。
 
+v2 [slot/control 无权威 codec 的局部证据](evidence/20261005-b1-slot-control-codec.md)已覆盖 exact source identity、签名槽头检查、control 页容量/CRC/状态拒绝；它仍未从 M1 machine manifest 取得签名策略，也未让 HiveBase 消费或切换生产 A/B 状态机。
+
 原 C4 private handoff 的 `CommitMaterialized` 会物理关闭整份 source，再与唯一 inventory freeze 联合提交；M1 必须按新规格改为每 VM 成功 resident local loan/aperture closure + 本地 Frozen 的联合提交，失败 rollback 分型 Failed，父 backing 在 normal 延后启动期间保留。若让 SYSTEM 等父物理释放，PM 与 normal 启动会形成前置环；B1 2.3 的 terminal/幂等 key/回滚及双 VM Candidate 验收语料必须覆盖此处。
 
 ### B2 — 一次性物化与分阶段启动

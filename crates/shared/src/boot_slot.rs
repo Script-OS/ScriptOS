@@ -212,7 +212,7 @@ impl<'a> TrustedBootRoster<'a> {
     }
 
     #[cfg(feature = "boot-auth")]
-    fn find(self, key_id: &[u8; 32]) -> Option<TrustedBootKey> {
+    pub(crate) fn find(self, key_id: &[u8; 32]) -> Option<TrustedBootKey> {
         self.keys.iter().copied().find(|key| key.key_id == *key_id)
     }
 }

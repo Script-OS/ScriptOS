@@ -12,6 +12,8 @@ pub const M1_BOOT_SOURCE_VERSION: u16 = 2;
 pub const M1_BOOT_SOURCE_HEADER_BYTES: usize = 192;
 pub const M1_BOOT_SOURCE_HEADER_BLOCK_BYTES: usize = 4096;
 pub const M1_BOOT_SOURCE_SLOT_OFFSET: u64 = 4096;
+pub const MAX_M1_BOOT_SOURCE_BYTES: u64 =
+    (MAX_BOOT_BUNDLE_BYTES as u64) * 2 + (M1_BOOT_SOURCE_HEADER_BLOCK_BYTES as u64 * 2 - 1);
 pub const M1_BOOT_SOURCE_DIGEST_DOMAIN: &[u8] = b"ScriptOS M1BootSource v2\0";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -97,13 +99,7 @@ impl<'a> M1BootSourceView<'a> {
         }
 
         let source_bytes = read_u64(bytes, 16)?;
-        let max_source_bytes = (MAX_BOOT_BUNDLE_BYTES as u64)
-            .checked_mul(2)
-            .and_then(|bundles| {
-                bundles.checked_add((M1_BOOT_SOURCE_HEADER_BLOCK_BYTES * 2 - 1) as u64)
-            })
-            .ok_or(M1BootSourceError::SourceCapacityExceeded)?;
-        if source_bytes > max_source_bytes {
+        if source_bytes > MAX_M1_BOOT_SOURCE_BYTES {
             return Err(M1BootSourceError::SourceCapacityExceeded);
         }
         let generation_sequence = read_u64(bytes, 24)?;

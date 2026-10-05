@@ -8,7 +8,7 @@ C4只启动SYSTEM control workspace。普通Native的ExecutionContext即使带Wo
 
 D132已确认每个本机SoS实例各有本地PM/MM/Audit；以同一机器策略建立唯一normal workspace、复用受验证kernel/bootstrap机制，固定两侧可信gateway、对象转移、启动与回收协议。
 
-状态为 **B1 shared 画像/source/raw caller 值层 PARTIAL / production runtime 未完成**，见[部分证据](evidence/20261005-b1-raw-domain-policy.md)。前置和裁决见 [M1 分解](../poc-to-target-cutover/m1-e2e-plan.md)。新语义已由正文/ADR确认；OpenSpec不复制第二份规格权威。
+状态为 **B1 shared 画像/source/slot/control/raw caller 值层 PARTIAL / production runtime 未完成**，见[部分证据](evidence/20261005-b1-slot-control-codec.md)。前置和裁决见 [M1 分解](../poc-to-target-cutover/m1-e2e-plan.md)。新语义已由正文/ADR确认；OpenSpec不复制第二份规格权威。
 
 ## Impact
 
