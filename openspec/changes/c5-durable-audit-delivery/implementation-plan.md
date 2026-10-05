@@ -41,6 +41,8 @@
 | 必须验收 | T1每个持久边界恢复/重复ack；T3 SYSTEM真实raw写入并回读，T6 Head前后强停重启；记录业务成功可早于durable。 |
 | 交接给 | A3/A4；BP4交互前置与I2业务cut |
 
+生产接线前置：当前 `audit.rs` 只把记录 Drain 到易失 spool，尚未消费 A1 的 ReadProgress/SealPrefix/AcknowledgePrefix；其启动合同只交付 AuditStream 与时钟。现有 C3 raw domain binding 为空，C4 四个 binding 仅属 Package/Identity/Credential/assembler。A2 须在同一 machine-approved 启动画像中给 SYSTEM Audit 唯一 raw domain、endpoint 与 ObjectPut/ReadRef/ReadObjectRange/RefCAS 所需最小 operation mask，再让 Audit 按原 operation ID/请求意图完成批次对象、Head CAS、exact ack 与恢复；不能借用别的 root 的 domain 或把无授权 codec 当作持久 sink。此授权/consumer 接线属于 A2 原任务，保持 2.2 未完成。
+
 ### A3 — 有限资源及压力暂停闭环
 
 | 项目 | 合同 |
