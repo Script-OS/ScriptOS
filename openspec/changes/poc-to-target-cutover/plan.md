@@ -61,6 +61,8 @@
 
 ## 2. 任务状态和证据等级
 
+**当前独立复审（2026-10-05，债务计数修复）**：[14接点报告](reviews/20261005-architecture-debt-count-recheck.md)接受cd05cdae原P2计数修复；12条件×3模式36次独立外部正反结果符合预期，工具错误/无效或超范围结果RC2，合法大数保持比较。修前/修后真实default/details共4次仍RC1、808/800与624/610；P2原4项限定闭合，无threshold/scope/profile/runtime变化。正式全门/签名/guest及登录/shell/app-deps继续原项目，整体审计继续。
+
 **当前独立复审（2026-10-05，B1 Device存在性）**：[6接点报告](reviews/20261005-b1-device-publication-review.md)接受a02c8494原2路径修复：block/rng必有对应class的唯一Device，其他M1条目拒绝；86份固定Git输入下default模块11/11独立通过，222只list，初次harness路径错误保留。owner feature12仅转引，B1 2.2/2.3、双VM签名/实际consumer与登录/shell/app-deps仍open，整体OS审计继续。
 
 **当前独立审计与修复（2026-10-05，债务计数错误）**：[12接点报告](reviews/20261005-architecture-debt-count-result.md)确认计数管道吞掉wc错误：一条超限命中在空/0错误输出下default/zero四次均RC0，另保全4次真阳性/空输入控制。独立[P2修复](../architecture-debt-count-result-integrity/proposal.md)现已完成，修复后[15组外部对照与真实门收据](../architecture-debt-count-result-integrity/evidence/final-count-result/README.md)证明计数错误RC2拒绝，真实default/details仍因PID808/800、raw624/610返回RC1；既有rg/分类修复保持，baseline与实际债务拒绝不变。只限原checker计数，无新runtime/签名/guest证据，整体审计及登录/shell/app-deps继续。

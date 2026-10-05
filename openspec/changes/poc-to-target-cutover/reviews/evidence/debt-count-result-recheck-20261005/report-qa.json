@@ -1,0 +1,784 @@
+{
+  "scope": "deterministic read-only QA of Root P2 receipt; no re-execution of archived checker cases and no Cargo/QEMU/signing/key reads",
+  "archive": {
+    "path": "openspec/changes/poc-to-target-cutover/reviews/evidence/debt-count-result-recheck-20261005/inputs-and-results.tar.gz",
+    "actual_bytes": 274402,
+    "expected_bytes": 274402,
+    "actual_sha256": "98772b160d910e3d84f3e76e463b90075ab9581ba20c71069bd463421e0d8964",
+    "expected_sha256": "98772b160d910e3d84f3e76e463b90075ab9581ba20c71069bd463421e0d8964",
+    "sha_matches": true,
+    "actual_member_count": 103,
+    "expected_member_count": 103,
+    "manifest_member_count": 103,
+    "member_paths_match": true,
+    "member_mismatches": []
+  },
+  "independent_matrix": {
+    "case_count": 36,
+    "conditions": 12,
+    "modes": [
+      "default",
+      "details",
+      "zero"
+    ],
+    "full_condition_mode_grid": true,
+    "all_expected_exit_diagnostic_and_count_fields_match": true,
+    "cases": [
+      {
+        "name": "positive-one-default",
+        "argv": [
+          "sh",
+          "crates/boot/check-architecture-debt.sh"
+        ],
+        "cwd": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261005/debt-count-pipeline-review/final-count-independent/fixture",
+        "exit_code": 1,
+        "expected_exit_code": 1,
+        "stdout_member": "independent/positive-one-default.stdout",
+        "stdout_sha256": "bd334659c263dd2990bd0391421a79df5265e06e59d47b24491926184ae5e2fd",
+        "stderr_member": "independent/positive-one-default.stderr",
+        "stderr_sha256": "4def5f2f1c4938520ae820e334ebbe13352fe9bc92fff5018589ad784a72f317",
+        "expected_fields_match": true
+      },
+      {
+        "name": "positive-one-zero",
+        "argv": [
+          "sh",
+          "crates/boot/check-architecture-debt.sh",
+          "--expect-zero"
+        ],
+        "cwd": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261005/debt-count-pipeline-review/final-count-independent/fixture",
+        "exit_code": 1,
+        "expected_exit_code": 1,
+        "stdout_member": "independent/positive-one-zero.stdout",
+        "stdout_sha256": "f7ff2ce14d4f1ef57ce9fbf356620741901de017e579329989a26c0a1cec67a4",
+        "stderr_member": "independent/positive-one-zero.stderr",
+        "stderr_sha256": "4def5f2f1c4938520ae820e334ebbe13352fe9bc92fff5018589ad784a72f317",
+        "expected_fields_match": true
+      },
+      {
+        "name": "positive-one-details",
+        "argv": [
+          "sh",
+          "crates/boot/check-architecture-debt.sh",
+          "--details"
+        ],
+        "cwd": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261005/debt-count-pipeline-review/final-count-independent/fixture",
+        "exit_code": 1,
+        "expected_exit_code": 1,
+        "stdout_member": "independent/positive-one-details.stdout",
+        "stdout_sha256": "e64ef10d4c1c64f1dd6729b0a6c714d92831cbdf2506791d5d12429435644887",
+        "stderr_member": "independent/positive-one-details.stderr",
+        "stderr_sha256": "4def5f2f1c4938520ae820e334ebbe13352fe9bc92fff5018589ad784a72f317",
+        "expected_fields_match": true
+      },
+      {
+        "name": "positive-two-default",
+        "argv": [
+          "sh",
+          "crates/boot/check-architecture-debt.sh"
+        ],
+        "cwd": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261005/debt-count-pipeline-review/final-count-independent/fixture",
+        "exit_code": 1,
+        "expected_exit_code": 1,
+        "stdout_member": "independent/positive-two-default.stdout",
+        "stdout_sha256": "845d5972910a9e2d4cde22bfb058244350d6b547c00921571592581549a5d0d9",
+        "stderr_member": "independent/positive-two-default.stderr",
+        "stderr_sha256": "4def5f2f1c4938520ae820e334ebbe13352fe9bc92fff5018589ad784a72f317",
+        "expected_fields_match": true
+      },
+      {
+        "name": "positive-two-zero",
+        "argv": [
+          "sh",
+          "crates/boot/check-architecture-debt.sh",
+          "--expect-zero"
+        ],
+        "cwd": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261005/debt-count-pipeline-review/final-count-independent/fixture",
+        "exit_code": 1,
+        "expected_exit_code": 1,
+        "stdout_member": "independent/positive-two-zero.stdout",
+        "stdout_sha256": "d667d5938defeb23c356c0d3992fb3e12a50978cc02e04e85082d5a3fdc7245a",
+        "stderr_member": "independent/positive-two-zero.stderr",
+        "stderr_sha256": "4def5f2f1c4938520ae820e334ebbe13352fe9bc92fff5018589ad784a72f317",
+        "expected_fields_match": true
+      },
+      {
+        "name": "positive-two-details",
+        "argv": [
+          "sh",
+          "crates/boot/check-architecture-debt.sh",
+          "--details"
+        ],
+        "cwd": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261005/debt-count-pipeline-review/final-count-independent/fixture",
+        "exit_code": 1,
+        "expected_exit_code": 1,
+        "stdout_member": "independent/positive-two-details.stdout",
+        "stdout_sha256": "4bd8fc37df8103ca730f740ac053656f993ad62a93cc7b318ce307d1abf51b3a",
+        "stderr_member": "independent/positive-two-details.stderr",
+        "stderr_sha256": "4def5f2f1c4938520ae820e334ebbe13352fe9bc92fff5018589ad784a72f317",
+        "expected_fields_match": true
+      },
+      {
+        "name": "normal-empty-default",
+        "argv": [
+          "sh",
+          "crates/boot/check-architecture-debt.sh"
+        ],
+        "cwd": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261005/debt-count-pipeline-review/final-count-independent/fixture",
+        "exit_code": 0,
+        "expected_exit_code": 0,
+        "stdout_member": "independent/normal-empty-default.stdout",
+        "stdout_sha256": "63e14781994b536facbaf652a22c77ec68d8c4616f1e0b15a008b0eed0b45f80",
+        "stderr_member": "independent/normal-empty-default.stderr",
+        "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "expected_fields_match": true
+      },
+      {
+        "name": "normal-empty-zero",
+        "argv": [
+          "sh",
+          "crates/boot/check-architecture-debt.sh",
+          "--expect-zero"
+        ],
+        "cwd": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261005/debt-count-pipeline-review/final-count-independent/fixture",
+        "exit_code": 0,
+        "expected_exit_code": 0,
+        "stdout_member": "independent/normal-empty-zero.stdout",
+        "stdout_sha256": "caf736efbc2d170f84dc199f8d6c71447c12b26d3dbcaf093315ae6c7b8f33f4",
+        "stderr_member": "independent/normal-empty-zero.stderr",
+        "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "expected_fields_match": true
+      },
+      {
+        "name": "normal-empty-details",
+        "argv": [
+          "sh",
+          "crates/boot/check-architecture-debt.sh",
+          "--details"
+        ],
+        "cwd": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261005/debt-count-pipeline-review/final-count-independent/fixture",
+        "exit_code": 0,
+        "expected_exit_code": 0,
+        "stdout_member": "independent/normal-empty-details.stdout",
+        "stdout_sha256": "63e14781994b536facbaf652a22c77ec68d8c4616f1e0b15a008b0eed0b45f80",
+        "stderr_member": "independent/normal-empty-details.stderr",
+        "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "expected_fields_match": true
+      },
+      {
+        "name": "wc-empty-error-default",
+        "argv": [
+          "sh",
+          "crates/boot/check-architecture-debt.sh"
+        ],
+        "cwd": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261005/debt-count-pipeline-review/final-count-independent/fixture",
+        "exit_code": 2,
+        "expected_exit_code": 2,
+        "stdout_member": "independent/wc-empty-error-default.stdout",
+        "stdout_sha256": "d984bf155d7d4ddb3d1180a7e34063db1e32a1dc0f18078d6e3cc7b6b2787944",
+        "stderr_member": "independent/wc-empty-error-default.stderr",
+        "stderr_sha256": "3101e6fa92fdcd2c979ec8e3340dee0c936c6bea57ed4b07547b646ee335538d",
+        "expected_fields_match": true
+      },
+      {
+        "name": "wc-empty-error-zero",
+        "argv": [
+          "sh",
+          "crates/boot/check-architecture-debt.sh",
+          "--expect-zero"
+        ],
+        "cwd": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261005/debt-count-pipeline-review/final-count-independent/fixture",
+        "exit_code": 2,
+        "expected_exit_code": 2,
+        "stdout_member": "independent/wc-empty-error-zero.stdout",
+        "stdout_sha256": "929054ecc1bdbb18ba01d55398de34a1137f90afed09e9cfbea15b038e5d396c",
+        "stderr_member": "independent/wc-empty-error-zero.stderr",
+        "stderr_sha256": "3101e6fa92fdcd2c979ec8e3340dee0c936c6bea57ed4b07547b646ee335538d",
+        "expected_fields_match": true
+      },
+      {
+        "name": "wc-empty-error-details",
+        "argv": [
+          "sh",
+          "crates/boot/check-architecture-debt.sh",
+          "--details"
+        ],
+        "cwd": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261005/debt-count-pipeline-review/final-count-independent/fixture",
+        "exit_code": 2,
+        "expected_exit_code": 2,
+        "stdout_member": "independent/wc-empty-error-details.stdout",
+        "stdout_sha256": "d984bf155d7d4ddb3d1180a7e34063db1e32a1dc0f18078d6e3cc7b6b2787944",
+        "stderr_member": "independent/wc-empty-error-details.stderr",
+        "stderr_sha256": "3101e6fa92fdcd2c979ec8e3340dee0c936c6bea57ed4b07547b646ee335538d",
+        "expected_fields_match": true
+      },
+      {
+        "name": "wc-zero-error-default",
+        "argv": [
+          "sh",
+          "crates/boot/check-architecture-debt.sh"
+        ],
+        "cwd": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261005/debt-count-pipeline-review/final-count-independent/fixture",
+        "exit_code": 2,
+        "expected_exit_code": 2,
+        "stdout_member": "independent/wc-zero-error-default.stdout",
+        "stdout_sha256": "d984bf155d7d4ddb3d1180a7e34063db1e32a1dc0f18078d6e3cc7b6b2787944",
+        "stderr_member": "independent/wc-zero-error-default.stderr",
+        "stderr_sha256": "3101e6fa92fdcd2c979ec8e3340dee0c936c6bea57ed4b07547b646ee335538d",
+        "expected_fields_match": true
+      },
+      {
+        "name": "wc-zero-error-zero",
+        "argv": [
+          "sh",
+          "crates/boot/check-architecture-debt.sh",
+          "--expect-zero"
+        ],
+        "cwd": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261005/debt-count-pipeline-review/final-count-independent/fixture",
+        "exit_code": 2,
+        "expected_exit_code": 2,
+        "stdout_member": "independent/wc-zero-error-zero.stdout",
+        "stdout_sha256": "929054ecc1bdbb18ba01d55398de34a1137f90afed09e9cfbea15b038e5d396c",
+        "stderr_member": "independent/wc-zero-error-zero.stderr",
+        "stderr_sha256": "3101e6fa92fdcd2c979ec8e3340dee0c936c6bea57ed4b07547b646ee335538d",
+        "expected_fields_match": true
+      },
+      {
+        "name": "wc-zero-error-details",
+        "argv": [
+          "sh",
+          "crates/boot/check-architecture-debt.sh",
+          "--details"
+        ],
+        "cwd": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261005/debt-count-pipeline-review/final-count-independent/fixture",
+        "exit_code": 2,
+        "expected_exit_code": 2,
+        "stdout_member": "independent/wc-zero-error-details.stdout",
+        "stdout_sha256": "d984bf155d7d4ddb3d1180a7e34063db1e32a1dc0f18078d6e3cc7b6b2787944",
+        "stderr_member": "independent/wc-zero-error-details.stderr",
+        "stderr_sha256": "3101e6fa92fdcd2c979ec8e3340dee0c936c6bea57ed4b07547b646ee335538d",
+        "expected_fields_match": true
+      },
+      {
+        "name": "wc-empty-success-invalid-default",
+        "argv": [
+          "sh",
+          "crates/boot/check-architecture-debt.sh"
+        ],
+        "cwd": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261005/debt-count-pipeline-review/final-count-independent/fixture",
+        "exit_code": 2,
+        "expected_exit_code": 2,
+        "stdout_member": "independent/wc-empty-success-invalid-default.stdout",
+        "stdout_sha256": "d984bf155d7d4ddb3d1180a7e34063db1e32a1dc0f18078d6e3cc7b6b2787944",
+        "stderr_member": "independent/wc-empty-success-invalid-default.stderr",
+        "stderr_sha256": "6a138bd718929c6386fb26e40829e810240477668d97450d38b20047e4149b54",
+        "expected_fields_match": true
+      },
+      {
+        "name": "wc-empty-success-invalid-zero",
+        "argv": [
+          "sh",
+          "crates/boot/check-architecture-debt.sh",
+          "--expect-zero"
+        ],
+        "cwd": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261005/debt-count-pipeline-review/final-count-independent/fixture",
+        "exit_code": 2,
+        "expected_exit_code": 2,
+        "stdout_member": "independent/wc-empty-success-invalid-zero.stdout",
+        "stdout_sha256": "929054ecc1bdbb18ba01d55398de34a1137f90afed09e9cfbea15b038e5d396c",
+        "stderr_member": "independent/wc-empty-success-invalid-zero.stderr",
+        "stderr_sha256": "6a138bd718929c6386fb26e40829e810240477668d97450d38b20047e4149b54",
+        "expected_fields_match": true
+      },
+      {
+        "name": "wc-empty-success-invalid-details",
+        "argv": [
+          "sh",
+          "crates/boot/check-architecture-debt.sh",
+          "--details"
+        ],
+        "cwd": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261005/debt-count-pipeline-review/final-count-independent/fixture",
+        "exit_code": 2,
+        "expected_exit_code": 2,
+        "stdout_member": "independent/wc-empty-success-invalid-details.stdout",
+        "stdout_sha256": "d984bf155d7d4ddb3d1180a7e34063db1e32a1dc0f18078d6e3cc7b6b2787944",
+        "stderr_member": "independent/wc-empty-success-invalid-details.stderr",
+        "stderr_sha256": "6a138bd718929c6386fb26e40829e810240477668d97450d38b20047e4149b54",
+        "expected_fields_match": true
+      },
+      {
+        "name": "wc-nonnumeric-success-invalid-default",
+        "argv": [
+          "sh",
+          "crates/boot/check-architecture-debt.sh"
+        ],
+        "cwd": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261005/debt-count-pipeline-review/final-count-independent/fixture",
+        "exit_code": 2,
+        "expected_exit_code": 2,
+        "stdout_member": "independent/wc-nonnumeric-success-invalid-default.stdout",
+        "stdout_sha256": "d984bf155d7d4ddb3d1180a7e34063db1e32a1dc0f18078d6e3cc7b6b2787944",
+        "stderr_member": "independent/wc-nonnumeric-success-invalid-default.stderr",
+        "stderr_sha256": "961e054e2c1443f897d5d0589e94ac15dc4be173aaff69ea7e9c0b2a12141c7a",
+        "expected_fields_match": true
+      },
+      {
+        "name": "wc-nonnumeric-success-invalid-zero",
+        "argv": [
+          "sh",
+          "crates/boot/check-architecture-debt.sh",
+          "--expect-zero"
+        ],
+        "cwd": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261005/debt-count-pipeline-review/final-count-independent/fixture",
+        "exit_code": 2,
+        "expected_exit_code": 2,
+        "stdout_member": "independent/wc-nonnumeric-success-invalid-zero.stdout",
+        "stdout_sha256": "929054ecc1bdbb18ba01d55398de34a1137f90afed09e9cfbea15b038e5d396c",
+        "stderr_member": "independent/wc-nonnumeric-success-invalid-zero.stderr",
+        "stderr_sha256": "961e054e2c1443f897d5d0589e94ac15dc4be173aaff69ea7e9c0b2a12141c7a",
+        "expected_fields_match": true
+      },
+      {
+        "name": "wc-nonnumeric-success-invalid-details",
+        "argv": [
+          "sh",
+          "crates/boot/check-architecture-debt.sh",
+          "--details"
+        ],
+        "cwd": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261005/debt-count-pipeline-review/final-count-independent/fixture",
+        "exit_code": 2,
+        "expected_exit_code": 2,
+        "stdout_member": "independent/wc-nonnumeric-success-invalid-details.stdout",
+        "stdout_sha256": "d984bf155d7d4ddb3d1180a7e34063db1e32a1dc0f18078d6e3cc7b6b2787944",
+        "stderr_member": "independent/wc-nonnumeric-success-invalid-details.stderr",
+        "stderr_sha256": "961e054e2c1443f897d5d0589e94ac15dc4be173aaff69ea7e9c0b2a12141c7a",
+        "expected_fields_match": true
+      },
+      {
+        "name": "wc-overrange-success-invalid-default",
+        "argv": [
+          "sh",
+          "crates/boot/check-architecture-debt.sh"
+        ],
+        "cwd": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261005/debt-count-pipeline-review/final-count-independent/fixture",
+        "exit_code": 2,
+        "expected_exit_code": 2,
+        "stdout_member": "independent/wc-overrange-success-invalid-default.stdout",
+        "stdout_sha256": "d984bf155d7d4ddb3d1180a7e34063db1e32a1dc0f18078d6e3cc7b6b2787944",
+        "stderr_member": "independent/wc-overrange-success-invalid-default.stderr",
+        "stderr_sha256": "e65ce90ea9c9bb870fe9aca1ac2e3108e76f20aff87b0af3f2e6a2c8d8151871",
+        "expected_fields_match": true
+      },
+      {
+        "name": "wc-overrange-success-invalid-zero",
+        "argv": [
+          "sh",
+          "crates/boot/check-architecture-debt.sh",
+          "--expect-zero"
+        ],
+        "cwd": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261005/debt-count-pipeline-review/final-count-independent/fixture",
+        "exit_code": 2,
+        "expected_exit_code": 2,
+        "stdout_member": "independent/wc-overrange-success-invalid-zero.stdout",
+        "stdout_sha256": "929054ecc1bdbb18ba01d55398de34a1137f90afed09e9cfbea15b038e5d396c",
+        "stderr_member": "independent/wc-overrange-success-invalid-zero.stderr",
+        "stderr_sha256": "e65ce90ea9c9bb870fe9aca1ac2e3108e76f20aff87b0af3f2e6a2c8d8151871",
+        "expected_fields_match": true
+      },
+      {
+        "name": "wc-overrange-success-invalid-details",
+        "argv": [
+          "sh",
+          "crates/boot/check-architecture-debt.sh",
+          "--details"
+        ],
+        "cwd": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261005/debt-count-pipeline-review/final-count-independent/fixture",
+        "exit_code": 2,
+        "expected_exit_code": 2,
+        "stdout_member": "independent/wc-overrange-success-invalid-details.stdout",
+        "stdout_sha256": "d984bf155d7d4ddb3d1180a7e34063db1e32a1dc0f18078d6e3cc7b6b2787944",
+        "stderr_member": "independent/wc-overrange-success-invalid-details.stderr",
+        "stderr_sha256": "e65ce90ea9c9bb870fe9aca1ac2e3108e76f20aff87b0af3f2e6a2c8d8151871",
+        "expected_fields_match": true
+      },
+      {
+        "name": "wc-leadingzero-success-default",
+        "argv": [
+          "sh",
+          "crates/boot/check-architecture-debt.sh"
+        ],
+        "cwd": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261005/debt-count-pipeline-review/final-count-independent/fixture",
+        "exit_code": 1,
+        "expected_exit_code": 1,
+        "stdout_member": "independent/wc-leadingzero-success-default.stdout",
+        "stdout_sha256": "bd334659c263dd2990bd0391421a79df5265e06e59d47b24491926184ae5e2fd",
+        "stderr_member": "independent/wc-leadingzero-success-default.stderr",
+        "stderr_sha256": "4def5f2f1c4938520ae820e334ebbe13352fe9bc92fff5018589ad784a72f317",
+        "expected_fields_match": true
+      },
+      {
+        "name": "wc-leadingzero-success-zero",
+        "argv": [
+          "sh",
+          "crates/boot/check-architecture-debt.sh",
+          "--expect-zero"
+        ],
+        "cwd": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261005/debt-count-pipeline-review/final-count-independent/fixture",
+        "exit_code": 1,
+        "expected_exit_code": 1,
+        "stdout_member": "independent/wc-leadingzero-success-zero.stdout",
+        "stdout_sha256": "f7ff2ce14d4f1ef57ce9fbf356620741901de017e579329989a26c0a1cec67a4",
+        "stderr_member": "independent/wc-leadingzero-success-zero.stderr",
+        "stderr_sha256": "4def5f2f1c4938520ae820e334ebbe13352fe9bc92fff5018589ad784a72f317",
+        "expected_fields_match": true
+      },
+      {
+        "name": "wc-leadingzero-success-details",
+        "argv": [
+          "sh",
+          "crates/boot/check-architecture-debt.sh",
+          "--details"
+        ],
+        "cwd": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261005/debt-count-pipeline-review/final-count-independent/fixture",
+        "exit_code": 1,
+        "expected_exit_code": 1,
+        "stdout_member": "independent/wc-leadingzero-success-details.stdout",
+        "stdout_sha256": "e64ef10d4c1c64f1dd6729b0a6c714d92831cbdf2506791d5d12429435644887",
+        "stderr_member": "independent/wc-leadingzero-success-details.stderr",
+        "stderr_sha256": "4def5f2f1c4938520ae820e334ebbe13352fe9bc92fff5018589ad784a72f317",
+        "expected_fields_match": true
+      },
+      {
+        "name": "wc-large-valid-success-default",
+        "argv": [
+          "sh",
+          "crates/boot/check-architecture-debt.sh"
+        ],
+        "cwd": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261005/debt-count-pipeline-review/final-count-independent/fixture",
+        "exit_code": 1,
+        "expected_exit_code": 1,
+        "stdout_member": "independent/wc-large-valid-success-default.stdout",
+        "stdout_sha256": "2d750dd4084924463184f27da016a52294a6df2153032fc8b3caf5dabece6885",
+        "stderr_member": "independent/wc-large-valid-success-default.stderr",
+        "stderr_sha256": "4def5f2f1c4938520ae820e334ebbe13352fe9bc92fff5018589ad784a72f317",
+        "expected_fields_match": true
+      },
+      {
+        "name": "wc-large-valid-success-zero",
+        "argv": [
+          "sh",
+          "crates/boot/check-architecture-debt.sh",
+          "--expect-zero"
+        ],
+        "cwd": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261005/debt-count-pipeline-review/final-count-independent/fixture",
+        "exit_code": 1,
+        "expected_exit_code": 1,
+        "stdout_member": "independent/wc-large-valid-success-zero.stdout",
+        "stdout_sha256": "79af7372b85bf080352a5aae08c08fb8f50638d85cfc91633a14622d0f73fe05",
+        "stderr_member": "independent/wc-large-valid-success-zero.stderr",
+        "stderr_sha256": "4def5f2f1c4938520ae820e334ebbe13352fe9bc92fff5018589ad784a72f317",
+        "expected_fields_match": true
+      },
+      {
+        "name": "wc-large-valid-success-details",
+        "argv": [
+          "sh",
+          "crates/boot/check-architecture-debt.sh",
+          "--details"
+        ],
+        "cwd": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261005/debt-count-pipeline-review/final-count-independent/fixture",
+        "exit_code": 1,
+        "expected_exit_code": 1,
+        "stdout_member": "independent/wc-large-valid-success-details.stdout",
+        "stdout_sha256": "7a729ac6a03cf4e740582f7baa783ecb81850e64e84cb5508981530d367b3b6f",
+        "stderr_member": "independent/wc-large-valid-success-details.stderr",
+        "stderr_sha256": "4def5f2f1c4938520ae820e334ebbe13352fe9bc92fff5018589ad784a72f317",
+        "expected_fields_match": true
+      },
+      {
+        "name": "rg-error-default",
+        "argv": [
+          "sh",
+          "crates/boot/check-architecture-debt.sh"
+        ],
+        "cwd": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261005/debt-count-pipeline-review/final-count-independent/fixture",
+        "exit_code": 2,
+        "expected_exit_code": 2,
+        "stdout_member": "independent/rg-error-default.stdout",
+        "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "stderr_member": "independent/rg-error-default.stderr",
+        "stderr_sha256": "8ca9eefd8729e061c58a3070b7f50502dae2b991a531cb48ed191be6c26a4725",
+        "expected_fields_match": true
+      },
+      {
+        "name": "rg-error-zero",
+        "argv": [
+          "sh",
+          "crates/boot/check-architecture-debt.sh",
+          "--expect-zero"
+        ],
+        "cwd": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261005/debt-count-pipeline-review/final-count-independent/fixture",
+        "exit_code": 2,
+        "expected_exit_code": 2,
+        "stdout_member": "independent/rg-error-zero.stdout",
+        "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "stderr_member": "independent/rg-error-zero.stderr",
+        "stderr_sha256": "8ca9eefd8729e061c58a3070b7f50502dae2b991a531cb48ed191be6c26a4725",
+        "expected_fields_match": true
+      },
+      {
+        "name": "rg-error-details",
+        "argv": [
+          "sh",
+          "crates/boot/check-architecture-debt.sh",
+          "--details"
+        ],
+        "cwd": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261005/debt-count-pipeline-review/final-count-independent/fixture",
+        "exit_code": 2,
+        "expected_exit_code": 2,
+        "stdout_member": "independent/rg-error-details.stdout",
+        "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "stderr_member": "independent/rg-error-details.stderr",
+        "stderr_sha256": "8ca9eefd8729e061c58a3070b7f50502dae2b991a531cb48ed191be6c26a4725",
+        "expected_fields_match": true
+      },
+      {
+        "name": "classification-error-default",
+        "argv": [
+          "sh",
+          "crates/boot/check-architecture-debt.sh"
+        ],
+        "cwd": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261005/debt-count-pipeline-review/final-count-independent/fixture",
+        "exit_code": 2,
+        "expected_exit_code": 2,
+        "stdout_member": "independent/classification-error-default.stdout",
+        "stdout_sha256": "f7552b0489398a274f1ad9ca2faa3fef69560dd57d8b449142ed072a054b1b94",
+        "stderr_member": "independent/classification-error-default.stderr",
+        "stderr_sha256": "6daab0f8f43ec7c9d8192b36214e63817d6b2d6534df732ecb95cb01e6387c87",
+        "expected_fields_match": true
+      },
+      {
+        "name": "classification-error-zero",
+        "argv": [
+          "sh",
+          "crates/boot/check-architecture-debt.sh",
+          "--expect-zero"
+        ],
+        "cwd": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261005/debt-count-pipeline-review/final-count-independent/fixture",
+        "exit_code": 2,
+        "expected_exit_code": 2,
+        "stdout_member": "independent/classification-error-zero.stdout",
+        "stdout_sha256": "277667cfc929352f2235156e80a70c121f05bb66955919092788bea01bab5c8b",
+        "stderr_member": "independent/classification-error-zero.stderr",
+        "stderr_sha256": "6daab0f8f43ec7c9d8192b36214e63817d6b2d6534df732ecb95cb01e6387c87",
+        "expected_fields_match": true
+      },
+      {
+        "name": "classification-error-details",
+        "argv": [
+          "sh",
+          "crates/boot/check-architecture-debt.sh",
+          "--details"
+        ],
+        "cwd": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261005/debt-count-pipeline-review/final-count-independent/fixture",
+        "exit_code": 2,
+        "expected_exit_code": 2,
+        "stdout_member": "independent/classification-error-details.stdout",
+        "stdout_sha256": "f7552b0489398a274f1ad9ca2faa3fef69560dd57d8b449142ed072a054b1b94",
+        "stderr_member": "independent/classification-error-details.stderr",
+        "stderr_sha256": "6daab0f8f43ec7c9d8192b36214e63817d6b2d6534df732ecb95cb01e6387c87",
+        "expected_fields_match": true
+      }
+    ],
+    "RR_alignment": "RR06 positive/normal-empty; RR07 wc failures; RR08 invalid empty/nonnumeric/overrange; RR09 leading-zero and legal large count; RR10 rg/classification failure, each condition across default/details/zero"
+  },
+  "preflight": {
+    "exit_code": 1,
+    "checker_cases_executed": 0,
+    "reason": "Root preflight incorrectly required literal test command, while the actual candidate uses POSIX [; stopped before any checker execution",
+    "stderr": "Traceback (most recent call last):\n  File \"<stdin>\", line 11, in <module>\nAssertionError\n",
+    "old_frozen_checker_sha256": "45f76a84bbbc39ede87014d61bba02a5bb64d2b3f75ca2d93d2ed6ffc54c2365",
+    "source_or_os_failure": false
+  },
+  "real_checker_gates": {
+    "count": 4,
+    "all_four_rc1_and_overages_present": true,
+    "records": [
+      {
+        "revision": "current-before-count-fix",
+        "commit": "98e341012519e0756a9f5948e11a6e418f0292e9",
+        "case": "default",
+        "argv": [
+          "sh",
+          "crates/boot/check-architecture-debt.sh"
+        ],
+        "exit_code": 1,
+        "expected_rc": 1,
+        "stdout_sha256": "88863b234db10a208efa5ab929abef4057e913dffe7a5395a947cb07cbf348e6",
+        "stderr_sha256": "4def5f2f1c4938520ae820e334ebbe13352fe9bc92fff5018589ad784a72f317",
+        "has_both_overages": true
+      },
+      {
+        "revision": "current-before-count-fix",
+        "commit": "98e341012519e0756a9f5948e11a6e418f0292e9",
+        "case": "details",
+        "argv": [
+          "sh",
+          "crates/boot/check-architecture-debt.sh",
+          "--details"
+        ],
+        "exit_code": 1,
+        "expected_rc": 1,
+        "stdout_sha256": "651bc6f6150606166339163e8bde73e123a53afbfbcc41488c6d114f2ec1ce07",
+        "stderr_sha256": "4def5f2f1c4938520ae820e334ebbe13352fe9bc92fff5018589ad784a72f317",
+        "has_both_overages": true
+      },
+      {
+        "revision": "current-after-count-fix",
+        "commit": "c572c3f4451e7607fda6734a8beefb06a1282d78",
+        "case": "default",
+        "argv": [
+          "sh",
+          "crates/boot/check-architecture-debt.sh"
+        ],
+        "exit_code": 1,
+        "expected_rc": 1,
+        "stdout_sha256": "88863b234db10a208efa5ab929abef4057e913dffe7a5395a947cb07cbf348e6",
+        "stderr_sha256": "4def5f2f1c4938520ae820e334ebbe13352fe9bc92fff5018589ad784a72f317",
+        "has_both_overages": true
+      },
+      {
+        "revision": "current-after-count-fix",
+        "commit": "c572c3f4451e7607fda6734a8beefb06a1282d78",
+        "case": "details",
+        "argv": [
+          "sh",
+          "crates/boot/check-architecture-debt.sh",
+          "--details"
+        ],
+        "exit_code": 1,
+        "expected_rc": 1,
+        "stdout_sha256": "2c1a3bf7ddc0623909d6b760c4824f2ddc9e8232832a70a32078ce6f754b382f",
+        "stderr_sha256": "4def5f2f1c4938520ae820e334ebbe13352fe9bc92fff5018589ad784a72f317",
+        "has_both_overages": true
+      }
+    ]
+  },
+  "source_census": {
+    "listed_count": 455,
+    "all_455_current_paths_match_bytes_and_sha": true,
+    "mismatches": [],
+    "source_census_unchanged_after_recorded": true
+  },
+  "implementation_git": {
+    "commit": "cd05cdaee5262ced19ebe65901b42324689acee9",
+    "recorded_checker_sha256": "45f76a84bbbc39ede87014d61bba02a5bb64d2b3f75ca2d93d2ed6ffc54c2365",
+    "recorded_baseline_sha256": "1aab9ca4d69e77699e1591eb212fec333e38aca3dbec49f3bd82842dd89a4fb9",
+    "git_reads": [
+      {
+        "argv": [
+          "git",
+          "show",
+          "cd05cdaee5262ced19ebe65901b42324689acee9:crates/boot/check-architecture-debt.sh"
+        ],
+        "exit_code": 0,
+        "bytes": 9832,
+        "sha256": "45f76a84bbbc39ede87014d61bba02a5bb64d2b3f75ca2d93d2ed6ffc54c2365",
+        "matches_expected": true
+      },
+      {
+        "argv": [
+          "git",
+          "show",
+          "cd05cdaee5262ced19ebe65901b42324689acee9:crates/boot/architecture-debt-baseline.tsv"
+        ],
+        "exit_code": 0,
+        "bytes": 345,
+        "sha256": "1aab9ca4d69e77699e1591eb212fec333e38aca3dbec49f3bd82842dd89a4fb9",
+        "matches_expected": true
+      }
+    ],
+    "archived_checker_matches_manifest": true,
+    "archived_baseline_matches_manifest": true,
+    "current_checker_equals_commit": true,
+    "current_baseline_equals_commit": true
+  },
+  "owner_cases": {
+    "count": 15,
+    "manifest_marks_root_separate": false,
+    "not_root_execution": true
+  },
+  "task_status": {
+    "p2_checked": 4,
+    "p2_open": 0,
+    "p2_total": 4,
+    "formal_profile_task_count": 5,
+    "formal_profile_open_count": 3,
+    "legacy_block_task_count": 4,
+    "legacy_block_open_count": 4,
+    "b1_2_2_2_3_lines": [
+      "- [ ] 2.2 machine manifest/packaging 生产真实 normal kernel、Foundation、seed 来源，绑定新代 header/digest 与九个受限 raw caller domain，拒绝旧统一 root 健康解释。",
+      "- [ ] 2.3 HiveBase 与两个 kernel 消费分类、实际来源 lease、初始 grants/Ready/失败边界；完成 B1 T1 负向语料、每 VM owner 表和真实工件资源预检，再移交 B2/F1/A2。"
+    ],
+    "b1_2_2_2_3_open": true,
+    "legacy_block_tasks": [
+      "- [ ] 1.1 保全可复现的A→B运行、实际工件/源来源及扇区2144失败；核原PM传参、DMA地址、queue完成和FAT请求，不从合并IoError推断根因。",
+      "- [ ] 1.2 确认根因后记录最小修改范围和回归条件；区分既有消费者修复与原C6/C7退役替代，不添加固定offset猜测、无证据重试或legacy升级旁路。",
+      "- [ ] 1.3 完成选定修复/替代验收，保持A NORMAL控制并复验B读取cmp、进入shell及生命周期；H和完整VERIFY按独立修复分别汇合，不放宽失败断言。",
+      "- [ ] 1.4 完成OpenSpec strict、来源/结果证据与专属产物清理；保留D124正式modern-only与普通C5登录/app-deps边界。"
+    ]
+  },
+  "links": {
+    "files_checked": [
+      "openspec/changes/poc-to-target-cutover/reviews/20261005-architecture-debt-count-recheck.md",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/debt-count-result-recheck-20261005/README.md",
+      "openspec/changes/poc-to-target-cutover/plan.md"
+    ],
+    "local_relative_link_count": 191,
+    "broken_count": 0,
+    "broken": []
+  },
+  "commands": [
+    {
+      "argv": [
+        "openspec",
+        "validate",
+        "architecture-debt-count-result-integrity",
+        "--strict"
+      ],
+      "exit_code": 0,
+      "output": "Change 'architecture-debt-count-result-integrity' is valid\n"
+    },
+    {
+      "argv": [
+        "openspec",
+        "validate",
+        "poc-to-target-cutover",
+        "--strict"
+      ],
+      "exit_code": 0,
+      "output": "Change 'poc-to-target-cutover' is valid\n"
+    },
+    {
+      "argv": [
+        "git",
+        "diff",
+        "--check",
+        "--",
+        "openspec/changes/poc-to-target-cutover/plan.md"
+      ],
+      "exit_code": 0,
+      "output": ""
+    }
+  ],
+  "root_whitespace": {
+    "files_scanned": [
+      "openspec/changes/poc-to-target-cutover/reviews/20261005-architecture-debt-count-recheck.md",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/debt-count-result-recheck-20261005/README.md",
+      "openspec/changes/poc-to-target-cutover/reviews/evidence/debt-count-result-recheck-20261005/manifest.json",
+      "openspec/changes/poc-to-target-cutover/plan.md"
+    ],
+    "trailing_space_or_tab_findings": [],
+    "plan_diff_check_exit_code": 0
+  },
+  "classification": "Git/source census/archive checks are static integrity audits; only the preserved 36 checker invocations and four real gate invocations are historical execution evidence. Owner 15 is separate."
+}
