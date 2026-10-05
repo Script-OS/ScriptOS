@@ -1,0 +1,208 @@
+{
+  "fixed_commit": "3f6dfe8b5f7f8511f755d74fd2ae6d4593fa8739",
+  "fixed_source_reconstruction": {
+    "base_archive": {
+      "path": "b1-mm-local-contract-20261005.tar.gz",
+      "manifest_path": "b1-mm-local-contract-20261005-manifest.json",
+      "bytes": 3965773,
+      "sha256": "6ae2fab776e874c85c7a8c65dfc7e0f635edb01aa18a21d175f0f7511e89f24e",
+      "fixed_source_commit": "33428fe40c8115096c89c70212367491dc2b23b3",
+      "publication_commit": "454859577b260fee538d6253d16ea5ed0a76d882"
+    },
+    "total_files": 639,
+    "reused_files": 637,
+    "delta_files": 2,
+    "delta_paths": [
+      "crates/packaging/src/native_load_plan.rs",
+      "crates/packaging/tests/native_code_closure_corpus.rs"
+    ]
+  },
+  "additional_fixed_spec_files": 8,
+  "executions": {
+    "integration_passing_functions": 9,
+    "doctest_passing_cases": 1,
+    "independent_functions": 1,
+    "positive_geometry_rows": 6,
+    "geometry_rejection_rows": 15,
+    "member_rejection_rows": 8,
+    "view_stability_rows": 1,
+    "scale_rows": 5,
+    "root_full_suite": false,
+    "root_release": false,
+    "root_cross": false,
+    "root_signing": false,
+    "root_guest": false
+  },
+  "scope": "Host actual checked Native closure geometry, immutable borrow boundary and member failure recovery; no MM Prepared, new signing/cross, guest or runtime budget acceptance",
+  "archive": {
+    "path": "f5-native-placement-20261005.tar.gz",
+    "bytes": 270880,
+    "sha256": "b5f7658faf4baae1d7850564cdd5cd9b4d042f60d62038c0614fe15977fb1f5c",
+    "member_count": 27,
+    "logical_bytes": 733511
+  },
+  "members": [
+    {
+      "path": "fixed/crates/packaging/src/native_load_plan.rs",
+      "bytes": 19271,
+      "mode": "0o644",
+      "sha256": "9f09fad8dea81be7ba6de3e8b04b4ee9906ce122ab4c80ef726cf09060f0927b"
+    },
+    {
+      "path": "fixed/crates/packaging/tests/native_code_closure_corpus.rs",
+      "bytes": 38923,
+      "mode": "0o644",
+      "sha256": "3183fd7fabcf770ae9a5373fe5fd3b48b5f66153cfb797242bd4081c33d908a9"
+    },
+    {
+      "path": "fixed/docs/interfaces/storage-formats/native-load-recipe-v1.0.md",
+      "bytes": 8146,
+      "mode": "0o644",
+      "sha256": "7423e5edeb81d82869d07aabab2a1c9af9704e91548a05b06fb9038b1f2c0e7f"
+    },
+    {
+      "path": "fixed/openspec/changes/c5-native-application-launch/evidence/20261005-f5-native-placement-logs.tar.gz",
+      "bytes": 79988,
+      "mode": "0o644",
+      "sha256": "70170c84ac949c4cd727456d990eea6d185767286022c0fcc10c9d477018dee5"
+    },
+    {
+      "path": "fixed/openspec/changes/c5-native-application-launch/evidence/20261005-f5-native-placement-receipt.json",
+      "bytes": 18979,
+      "mode": "0o644",
+      "sha256": "3f63753207c817dc439f189fff82e52d861fdfc4ea3629203b95972970cb3b5f"
+    },
+    {
+      "path": "fixed/openspec/changes/c5-native-application-launch/evidence/20261005-f5-native-placement.md",
+      "bytes": 4574,
+      "mode": "0o644",
+      "sha256": "a8ed787c7fb6d8cf204fbe4e2c8ff6ca4a06cdb381cf479c7cbb03ba4a493543"
+    },
+    {
+      "path": "fixed/openspec/changes/c5-native-application-launch/implementation-plan.md",
+      "bytes": 11179,
+      "mode": "0o644",
+      "sha256": "8d1e4039c1006ad1f8ced1d290ee0bc6ce3d157e6fc0c6dcd05f87ddeafae7df"
+    },
+    {
+      "path": "fixed/openspec/changes/c5-native-application-launch/tasks.md",
+      "bytes": 2675,
+      "mode": "0o644",
+      "sha256": "fe5ffe18a2ca08b229b1a131c4d4aa2eacd580f7576e940337ffc479da622e63"
+    },
+    {
+      "path": "fixed/openspec/changes/poc-to-target-cutover/assembly-identity-design.md",
+      "bytes": 68581,
+      "mode": "0o644",
+      "sha256": "ad541a5a1f75e8aa39cf14b957c61160fc428a0bf57277ed8a10e87dbdbb051f"
+    },
+    {
+      "path": "fixed/openspec/changes/poc-to-target-cutover/reviews/20261005-native-closure-geometry-review.md",
+      "bytes": 3576,
+      "mode": "0o644",
+      "sha256": "537b615b54695cae3da08671608e449dc965ab574652991c4c3fedafb7f0799d"
+    },
+    {
+      "path": "review/execution-record.json",
+      "bytes": 3753,
+      "mode": "0o644",
+      "sha256": "9b66937a82532b390800af7b28046a24397a2039df37d4ddebeaa5adf423b4e7"
+    },
+    {
+      "path": "review/existing-actual-scaled-closure.stderr",
+      "bytes": 730,
+      "mode": "0o644",
+      "sha256": "d1fe1da91f06dc7ea0a4b902ba64fa70038d70ff40819683aeececad6ec7db5d"
+    },
+    {
+      "path": "review/existing-actual-scaled-closure.stdout",
+      "bytes": 820,
+      "mode": "0o644",
+      "sha256": "0350a7591c732e0b1d8363c341d4810773e18a47866135cd85d77923dea66ff3"
+    },
+    {
+      "path": "review/fixed-source-reconstruction.json",
+      "bytes": 234443,
+      "mode": "0o644",
+      "sha256": "af54d22e0ae4831fba273a74e90ce180d986d6e08ab9d63b697bf147eb545fe7"
+    },
+    {
+      "path": "review/independent-corpus-test.rs",
+      "bytes": 5651,
+      "mode": "0o644",
+      "sha256": "fd163cefa29195a83ad3cb5d6608c6268961ceef9c6781d37329bfc0b318dd1f"
+    },
+    {
+      "path": "review/native-closure-corpus.stderr",
+      "bytes": 3176,
+      "mode": "0o644",
+      "sha256": "b4864e1122ec4d666b55a79fd715960f42f5321b74b94a55957f9cff1409f08e"
+    },
+    {
+      "path": "review/native-closure-corpus.stdout",
+      "bytes": 3963,
+      "mode": "0o644",
+      "sha256": "261f2dfbf17e8f3cf7ab8674c14c18646a8f49146e900576973c343d8827ce3d"
+    },
+    {
+      "path": "review/observations.json",
+      "bytes": 5466,
+      "mode": "0o644",
+      "sha256": "e7a20082ff24e709ae8ff61b64570be32fbb04e2bd7b5ff6e13a6a2aa2496685"
+    },
+    {
+      "path": "review/overlay.json",
+      "bytes": 372,
+      "mode": "0o644",
+      "sha256": "eb60e0b34e2c4f9082f5c3371202af45e52d94417296bba0968997d9034f6938"
+    },
+    {
+      "path": "review/package-review.py",
+      "bytes": 6520,
+      "mode": "0o644",
+      "sha256": "1bf1610f204d9a663ecfe5e2a36fa6e907c34444e9ba9b63b1fc7633ad1a5ef7"
+    },
+    {
+      "path": "review/peer-evidence-qa.json",
+      "bytes": 25182,
+      "mode": "0o644",
+      "sha256": "fc2f2c9f40c033dbb090426b4c69cbadefd2536b866c4b3756ce107a2dbc3187"
+    },
+    {
+      "path": "review/placement-borrow-compile-fail.stderr",
+      "bytes": 1095,
+      "mode": "0o644",
+      "sha256": "9bb2c1119e020c5307b3dd208db64c853db4b75c993cc8620806b0e6ff95bd29"
+    },
+    {
+      "path": "review/placement-borrow-compile-fail.stdout",
+      "bytes": 231,
+      "mode": "0o644",
+      "sha256": "c12889e5d1a18855ef3120582ac71498d28e6b8780b32eba4e67eb06b878f1f9"
+    },
+    {
+      "path": "review/report.md",
+      "bytes": 8690,
+      "mode": "0o644",
+      "sha256": "e4d56115f3758714318100e46706cd3ff32292e876da38bda0c88c6993c20fb3"
+    },
+    {
+      "path": "review/run-review.py",
+      "bytes": 6165,
+      "mode": "0o644",
+      "sha256": "05deaca3d07f5f02e81972eb3fcc1505fc2628c9005334a66becc58fe92cc3e2"
+    },
+    {
+      "path": "review/source-manifest.json",
+      "bytes": 170763,
+      "mode": "0o644",
+      "sha256": "a99d40cdf0c7d364f10f220b3d71396aa8a323c60bbd433ac372449aa92b8b0b"
+    },
+    {
+      "path": "review/verification.json",
+      "bytes": 599,
+      "mode": "0o644",
+      "sha256": "bb60ecbfac7eb2d49bfe95c4f987f6eaa0b0c7bc12c3c16f268fbd3a4d96bd9f"
+    }
+  ]
+}
