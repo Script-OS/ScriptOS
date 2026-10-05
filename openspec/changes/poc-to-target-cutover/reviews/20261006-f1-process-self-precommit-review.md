@@ -37,3 +37,7 @@
 ## 实施回填（2026-10-06，主实现方）
 
 [OwnCall 修复证据](../../start-descriptor-own-call-integrity/evidence/20261006-start-own-call.md)将上述现状观察反转为提前拒绝，并补真实本地 Reply installed/stale 与已有 mixed staging 的不变性。默认/C4 全量 kernel lib 分别 1046/1144 passed，实际 RISC-V kernel binary 和 ELF 读回 RC0。原固定输入的错误成功观察仍作为审计证据保留，不计作修复验收；本段不代替独立复核。原 F1 4.1 的 ABI12/ProcessSelf 及其批准来源、普通 consumer/guest 边界保持独立。
+
+## 独立修复复核（2026-10-06，Root）
+
+固定 `8d59bedf` 的[逐项复核](20261006-start-own-call-fixed-review.md)确认原两个 OwnCall consumer 的 P2 已修复；独立5项启动路由和1项IPC委托控制通过，同源输入与实际kernel ELF已读回。仅关闭该输入缺陷，原0dff观察及本报告其余历史结论不改写；完整正式门、ordinary guest与foreign Process D90仍按各自项目验收。
