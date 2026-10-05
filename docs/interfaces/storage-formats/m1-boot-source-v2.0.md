@@ -6,6 +6,8 @@
 > 十一 root 健康解释不能用于本格式；实施时须以新 machine generation 硬切，不能在同一
 > header 下尝试 v1 fallback。每个 VM 内的 canonical root/object 编码仍使用
 > [BootBundle v1.1](boot-bundle-v1.1.md)，其 parser 不因此取得签名或启动权威。
+> 2026-10-05 补充无环构建与 topology v3 的实际 kernel pair 批准；该补充尚未实现，旧局部
+> topology v2 证据只证明当时值层合同，不覆盖本次新增批准。
 
 ## 1. 唯一选择与信任边界
 
@@ -21,9 +23,11 @@ slot/resource 上限。slot/source 中随版本变化的 generation sequence、l
 和 source digest 不进入稳定 machine-policy digest；它们由本次签名槽核 exact 值。
 磁盘自报的 workspace ID、topology digest 或签名 key ID 都不得扩张 machine policy。
 
-M1 topology policy 摘要域为 `ScriptOS M1BootTopologyPolicy v2\0`。摘要先按 SYSTEM、
-normal 顺序纳入 VM kind、稳定 kernel revision、各自 root-set policy digest、角色数量
-与角色 byte；再纳入 raw caller binding 数量 `9:u32-le`，并按固定的
+M1 topology policy 摘要域推进为 `ScriptOS M1BootTopologyPolicy v3\0`。摘要先按 SYSTEM、
+normal 顺序纳入 `VM kind:u8 || kernel_revision_digest:32 || kernel_plan_object_index:u32-le
+|| kernel_plan_object_digest:32 || kernel_image_object_index:u32-le || kernel_image_object_digest:32
+|| root_set_policy_digest:32 || role_count:u32-le || role_bytes`；再纳入 raw caller binding 数量
+`9:u32-le`，并按固定的
 SYSTEM Package、Identity、Credential、assembler、Audit，normal assembler、Audit、
 VFS、Environment 顺序，对每项编码 `caller:u8 || domain:u64-le || operation_mask:u16-le`。
 caller byte 为 `1..=9`；每个 domain 必须是不同的合法非零 caller domain，每个 mask
@@ -40,6 +44,49 @@ source、重算 source 与两份 local digest，并验证两份 bundle 的 canon
 lease。SYSTEM 先启动；normal 可延后启动，但不得重新读取已交设备或从普通包补 seed。
 HiveBase 不解释普通 root 权限和服务 DAG；每个 kernel 只能用自己的私有 handoff 核对
 本地 bundle、M1 角色/画像、初始 grants、Foundation/seed Ready 与失败边界。
+
+### 1.1 无环构建与局部批准输入
+
+`kernel_revision_digest` 沿用现有 kernel artifact producer 的 exact 算法：
+`BLAKE3-256("ScriptOS KernelElfPageTemplate v1\0" || stack_bytes:u64-le ||
+page_table_bytes:u64-le || complete_kernel_ELF_bytes)`。对象索引不进入此 revision；
+本次 local bundle/object 与 kernel binding 仍由签名 source 和私有启动回执另行核对。
+完整 machine/topology policy 依赖两个最终 ELF，因此不能再作为这两个 ELF 的编译输入。
+
+M1 的构建顺序为：真实 root artifacts → 受审阅的两 VM 局部 root/bootstrap 输入 → 两 kernel
+ELF → exact kernel revisions → 唯一完整 machine manifest → HiveBase/boot 与两 local bundle、
+source/raw。局部输入只含本 VM 实际消费的角色、workspace identity、root/grant/内存与 kernel
+placement 等事实，不含自身或 peer ELF revision、完整 topology/machine digest，或任何由后继
+工件派生的值。早期局部投影和后期完整 manifest 必须来自同一 provisioning source 并严格对账；
+不增第二份运行时 policy、独立手填 revision 或旧格式兼容路径。
+
+HiveBase 在私有 execution/handoff 发布前按完整 manifest 比对实际 kernel revision、plan/image、
+source、VM/workspace、attempt/lease。SoS 只从该 VM 的受保护 handoff 接收完整 machine/topology
+绑定事实，独立复核自己编译的局部批准输入、实际 source/plan/image 和 exact VM/workspace/
+attempt/lease，再沿本地回执保持同一完整 identity。普通 payload 的同值字段不能代替私有
+handoff 的 owner、trap provenance 或授权；仅移除旧入口的 machine digest 比较不完成迁移。
+
+完整 topology 的每 VM 批准须在同一个 `M1WorkspaceBootPolicyProfile` 中绑定真实 producer
+派生的 revision 与 plan/image 两个非零 object digest，以及固定的局部 object 索引。索引来自
+canonical 四 object/root 的本地布局：`plan_index = 4 * local_root_count`，`image_index =
+plan_index + 1`，SYSTEM 为 36/37，normal 为 16/17；不重新编号或借另一 VM 的局部索引。
+object digest 复用 `boot_object_digest` 的 kind/length/exact bytes 算法，分别使用
+`KernelBootstrapPlan` 与 `KernelImageBytes`；不增加第二个摘要算法或审批实体。
+source/runtime 不携带原始完整 ELF，不能由 header 声明的 revision 单独证明归一化 pair
+与该 ELF 的关系。host 在生成批准及签名前从同一真实 ELF/构建参数重建并核对整组；HiveBase
+在物化前重算实际 pair digests 并与批准索引/revision 全等，SoS 再核对应的私有 handoff。
+仅验证 bundle 内部 object digest 自一致不等于 machine approval。
+
+相同 ELF、stack/page-table 参数与固定局部索引确定同一 pair；仅换 generation sequence 会改变
+bundle/source/kernel binding，不改变上述稳定批准。这不撤销 §1 的稳定/逐代分层。更换 kernel
+ELF 或批准 layout 本来就需要新 machine generation。v3 只推进尚未生产的 topology policy 摘要
+合同；source/slot/control v2 字节布局不变，旧 v2 topology 的局部 codec 证据保留原范围，
+不能代签 v3 批准。生产工件只接受本代完整 policy，不探测旧摘要或旧健康解释。
+
+B1 2.2/2.3 验收须保留实际构建依赖和 exact 工件：改变已批准 revision 或真实 ELF 任一侧而
+不更新另一侧必须在物化前拒绝；跨 VM 的局部输入、source 或 handoff 不可互换；改变 bundle
+generation sequence 不应改变同一组工件的稳定 machine policy。不能使用占位 revision、ELF
+摘要排除区或二次构建后忽略不匹配来闭合。当前 codec/host fixture 不证明此工件门已通过。
 
 ## 2. Slot v2 header 与 control
 

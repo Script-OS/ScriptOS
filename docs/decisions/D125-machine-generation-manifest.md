@@ -114,11 +114,42 @@ NodeId、raw phandle、枚举序号、capacity、feature bits 与 queue ceiling�
 - machine policy 变更必须产生新 machine generation，并重新生成 formal boot 与 raw image
   provisioning 输出；不得只替换其中一个产物。
 
-闭包构建顺序固定为：先由已锁定toolchain/package source生成不含machine policy的root
+C3/C4 的闭包构建顺序固定为：先由已锁定toolchain/package source生成不含machine policy的root
 artifacts；再把其canonical object/package digests写入唯一typed manifest并生成BootRootPolicy；随后
 构建内嵌该policy的formal SoS kernel；最后才组装包含kernel pair与root objects的bundle、签名并
 发布raw image。禁止先构建kernel、再让kernel image digest参与自身policy，或在签名后回填root
 policy字段。
+
+### M1 两 kernel 的无环构建边界（2026-10-05）
+
+[M1 source v2](../interfaces/storage-formats/m1-boot-source-v2.0.md#11-无环构建与局部批准输入)
+要求完整 machine policy 批准两份 exact kernel revision。现有 revision 由完整 ELF 与 bootstrap
+stack/page-table 大小派生，因此 M1 不能继续把含这些 revision 的完整 manifest 编入 SoS ELF。
+这一补充替代 M1 的旧构建顺序；上面的 C3/C4 工件及其历史证据保持原语义。
+
+唯一 provisioning source 先生成并审阅两 VM 的局部 root/bootstrap 输入，再构建两个 SoS kernel
+工件，随后从最终 ELF 派生 revision、生成完整 M1 manifest，最后构建内嵌该 manifest 的
+HiveBase/boot 与 signed source/raw。SoS 的不可变局部输入只包含本 VM 的角色、workspace、
+root/grant/内存与 kernel placement 等实际消费事实；不得含自身或 peer 最终 ELF 的 revision、
+完整 topology/machine digest，或任何依赖这些后继工件的值。它是同一来源的受审阅投影，
+不另设可由磁盘、环境变量或普通 IPC 替换的 policy 来源。
+
+后置完整 manifest 的 M1 topology 同时批准各 VM 的 revision、固定局部 plan/image 索引及两个
+实际 object digest，复用现有 object hash，不把含 generation sequence 的 bundle/binding digest
+纳入稳定 policy。原始 ELF 不在线上；仅比 plan header 自报 revision 不能证明实际 pair 来源。
+host 由同一真实 ELF/构建参数重建并核对整组，HiveBase 在物化前核对批准与实际 pair。
+相同 ELF/参数/局部 layout 的双序号 Candidate/LastGood 仍共享稳定 policy。
+
+HiveBase 用完整 manifest 核准两份实际 kernel plan/image、签名槽及 source，并把 exact
+machine/topology、VM/workspace、attempt 和 source lease 绑定到私有 execution/handoff。
+SoS 从自己的受保护 handoff 核对局部批准输入和实际 source/plan/image；完整 machine identity
+作为已由 HiveBase 批准的绑定事实沿本地 receipt 保持一致，不再由内嵌自身 revision 的 manifest
+重新计算。修改正式入口的旧 full-digest 比较必须同时交付这些局部比较、私有 trap/VM provenance
+和回执关联；单独删比较、相信普通同值 payload 或保留 v1 fallback 都不满足此边界。
+
+不得用零/占位 revision、截去或回填 ELF 字段、忽略第二次构建不一致来消除循环。
+原 B1 2.2/2.3 必须交付真实工件的无环依赖、逐字节生成对账、错误批准/串 VM 拒绝与原资源门；
+本次只固定构建合同，尚未实现 M1 producer/consumer。
 
 ## C3 exact-six generated source 与原子构建闭包（2026-08-31）
 

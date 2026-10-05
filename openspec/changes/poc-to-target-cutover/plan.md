@@ -61,6 +61,8 @@
 
 ## 2. 任务状态和证据等级
 
+**当前独立审计（2026-10-05，B1 kernel 构建与批准）**：[8接点报告](reviews/20261005-b1-kernel-build-graph-review.md)确认原 B1 两处规格缺口：exact ELF revision 与完整 manifest 编译会成环；revision 声明不能单独证明运行时 plan/image 的批准。已补 D125/M1 source/B1 的无环局部投影、topology v3 actual pair/固定索引与私有 handoff 对账门，24份固定53e输入只读核对。当前 C4 无环；本轮未改生产代码或运行产品测试，B1 2.2/2.3、真实双VM与登录/shell/app-deps继续开放。
+
 **后置独立复审（2026-10-05，B1 identity/policy-first）**：[原报告补审小节](reviews/20261005-b1-slot-control-review.md#后续-ec11c703-独立补审)另固定c703（含ec11），接受五字段whole-source对照及current policy过滤后选页；复用原636输入、仅两份Git delta，634不变，独立定向6/4通过。未发现新缺陷；原2e3结论/10/11/4/门收据不变，未复跑formal/guest或代签B1生产接线。B1 2.2/2.3与登录/shell/app-deps继续开放。
 
 **当前独立复审（2026-10-05，B1 slot/control 与 host 签名准备）**：[16接点报告](reviews/20261005-b1-slot-control-review.md)限定接受6dad682f/2e3bea17纯codec与header准备；636份固定Git输入下定向10/11/4通过，459份真实债务输入default/details仍RC1、808/800与624/610。生产恢复必须保留当前machine policy逐页过滤后选择及same-queue WRITE/FLUSH提交，旧manifest/全源lease不代签M1。未确认新codec缺陷，B1 2.2/2.3与实际双VM、登录/shell/app-deps继续开放。
