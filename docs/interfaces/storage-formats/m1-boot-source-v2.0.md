@@ -20,6 +20,17 @@ slot/resource 上限。slot/source 中随版本变化的 generation sequence、l
 和 source digest 不进入稳定 machine-policy digest；它们由本次签名槽核 exact 值。
 磁盘自报的 workspace ID、topology digest 或签名 key ID 都不得扩张 machine policy。
 
+M1 topology policy 摘要域为 `ScriptOS M1BootTopologyPolicy v2\0`。摘要先按 SYSTEM、
+normal 顺序纳入 VM kind、稳定 kernel revision、各自 root-set policy digest、角色数量
+与角色 byte；再纳入 raw caller binding 数量 `9:u32-le`，并按固定的
+SYSTEM Package、Identity、Credential、assembler、Audit，normal assembler、Audit、
+VFS、Environment 顺序，对每项编码 `caller:u8 || domain:u64-le || operation_mask:u16-le`。
+caller byte 为 `1..=9`；每个 domain 必须是不同的合法非零 caller domain，每个 mask
+非零且只包含 raw-store 当前十个 operation 的位。这个顺序仅是机器策略摘要的 canonical
+编码，不是运行时 role 索引；具体 domain 号和允许的 operation 子集由机器画像批准。
+该值层合同本身不铸造服务身份、raw handle 或 Receive 授权，生产 consumer 必须核对真实
+主体和 grant。
+
 启动选择顺序仍为：HiveBase 验当前 machine policy/resource 与 trust roster，认证完整
 slot header，按控制页 durable 提交本次 InFlight，再在已验证的受保护槽范围读 exact
 source、重算 source 与两份 local digest，并验证两份 bundle 的 canonical layout 和

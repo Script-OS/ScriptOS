@@ -10,7 +10,7 @@ generation sequence、protected slot 容量和预期 source digest；核 canonic
 BootBundle bytes，按同一布局写零填充与摘要，并立即用 shared parser 回读。它只实现
 可复用的编码机制，不选择 machine policy、构建 normal ELF、核 M1 9/4 roster 或签 slot。
 
-新 slot/control v2、machine-policy preimage、九个 raw caller domain、真实 normal
+新 slot/control v2、machine-policy preimage 的生产签名、九个 raw caller domain 的生产授权、真实 normal
 kernel/roots、packaging 签名 producer、HiveBase 来源及本地 Frozen terminal、两个 kernel
 的 Foundation/seed 消费、资源预检和 guest 验收均未实现；B1 2.2/2.3 仍开放。现有 C4
 slot/control、单 source lease 与原 kernel/PM 健康语义仍在生产代码中，不接受本新格式。

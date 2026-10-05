@@ -127,8 +127,12 @@ const _: () = {
         index += 1;
     }
 };
-const RAW_STORE_KNOWN_OPERATION_MASK: u16 =
+pub const RAW_STORE_KNOWN_OPERATION_MASK: u16 =
     u16::MAX >> (u16::BITS - RAW_STORE_SERVICE_OPERATIONS.len() as u32);
+
+pub const fn raw_store_operation_mask_is_canonical(mask: u16) -> bool {
+    mask != 0 && mask & !RAW_STORE_KNOWN_OPERATION_MASK == 0
+}
 
 /// Compile the canonical nonempty operation list into pointer-free provider policy.
 /// Reject duplicates, reordering and unknown IDs instead of normalizing an ambiguous policy.

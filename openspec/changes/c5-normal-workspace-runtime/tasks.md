@@ -11,5 +11,5 @@
 ## 2. B1 分阶段签名画像
 
 - [x] 2.1 shared 层固定两 VM 的 Foundation/WorkspaceSeed 角色、StartAfter 最小依赖、稳定 kernel revision/root profile 批准及独立 M1 digest 域；host 正反测试见[部分证据](evidence/20261005-b1-shared-profile.md)。这仅是 authority-free 画像合同，不代表签名源或启动运行已迁移。
-- [ ] 2.2 machine manifest/packaging 生产真实 normal kernel、Foundation、seed 来源，绑定新代 header/digest 与九个受限 raw caller domain，拒绝旧统一 root 健康解释。
+- [ ] 2.2 machine manifest/packaging 生产真实 normal kernel、Foundation、seed 来源，绑定新代 header/digest 与九个受限 raw caller domain，拒绝旧统一 root 健康解释。九 caller 的 shared 值层和摘要已先行，见[局部收据](evidence/20261005-b1-raw-domain-policy.md)；尚无签名 producer 或运行授权。
 - [ ] 2.3 HiveBase 与两个 kernel 消费分类、实际来源 lease、初始 grants/Ready/失败边界；完成 B1 T1 负向语料、每 VM owner 表和真实工件资源预检，再移交 B2/F1/A2。

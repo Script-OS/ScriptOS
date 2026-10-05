@@ -31,7 +31,7 @@
 | 必须验收 | T1 parser/profile canonical与负向语料；输出每VM启动输入/内存owner/初始grant/退出表；以真实artifact预检总页/槽/栈，数值待B2/B4实测后freeze。 |
 | 交接给 | B2、F1、BP1/BP2、A2 raw授权 |
 
-当前仅交付[shared authority-free 画像合同](evidence/20261005-b1-shared-profile.md)：两VM固定 roster、现有root profile字段复用、Foundation/seed 分类、最小依赖及独立摘要。现有C4机器manifest仍签旧统一十一root；normal kernel/root/seed签名producer、物理source lease、九raw domain、SYSTEM普通服务issuer和启动consumer未接线。B1不算完成，不把shared摘要当成已签机器profile或原T1完整parser。
+当前已交付[shared authority-free 画像合同](evidence/20261005-b1-shared-profile.md)与[九 raw caller 值层合同](evidence/20261005-b1-raw-domain-policy.md)：两VM固定 roster、现有root profile字段复用、Foundation/seed 分类、最小依赖及独立摘要。现有C4机器manifest仍签旧统一十一root；normal kernel/root/seed签名producer、物理source lease、九raw domain生产授权、SYSTEM普通服务issuer和启动consumer未接线。B1不算完成，不把shared摘要当成已签机器profile或原T1完整parser。
 
 新一代同槽双VM签名source的[canonical字节与消费边界](../../../docs/interfaces/storage-formats/m1-boot-source-v2.0.md)已固定为B1实现输入：一个A/B identity签两份局部bundle、slot/control v2硬切，并将machine topology、两kernel及两VM source lease纳入核对。[shared纯parser的局部证据](evidence/20261005-b1-source-codec.md)不代表signed producer或生产consumer，B1状态不变。
 

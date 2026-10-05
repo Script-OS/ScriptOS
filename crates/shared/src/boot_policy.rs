@@ -13,6 +13,8 @@ use crate::{
     },
     invocation_policy::{invocation_policy_rules_are_canonical, InvocationPolicyRuleProfile},
     kernel_abi::{BulkBufferProfileKey, DmaWindowProfileKey, ExecutionClass, TrapAbiClass},
+    raw_store::RawStoreDomainId,
+    raw_store_service::raw_store_operation_mask_is_canonical,
     resource_policy::MemoryPageLimits,
     startup_abi::EntryContractId,
 };
@@ -36,7 +38,80 @@ pub const ROOT_LAYOUT_PAGE_BYTES: u64 = 4096;
 /// Domain for the M1 two-workspace policy preimage. A future signed machine header must bind
 /// this digest explicitly; the C4 root-set digest assigns no Foundation/seed health semantics.
 #[cfg(feature = "boot-handoff")]
-pub const M1_BOOT_TOPOLOGY_POLICY_DIGEST_DOMAIN: &[u8] = b"ScriptOS M1BootTopologyPolicy v1\0";
+pub const M1_BOOT_TOPOLOGY_POLICY_DIGEST_DOMAIN: &[u8] = b"ScriptOS M1BootTopologyPolicy v2\0";
+
+/// Canonical order for validating and hashing machine policy. This is not a runtime role index.
+pub const M1_RAW_STORE_CALLERS: [M1RawStoreCaller; 9] = [
+    M1RawStoreCaller::SystemPackage,
+    M1RawStoreCaller::SystemIdentity,
+    M1RawStoreCaller::SystemCredential,
+    M1RawStoreCaller::SystemAssembler,
+    M1RawStoreCaller::SystemAudit,
+    M1RawStoreCaller::NormalAssembler,
+    M1RawStoreCaller::NormalAudit,
+    M1RawStoreCaller::NormalVfs,
+    M1RawStoreCaller::NormalEnvironment,
+];
+
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum M1RawStoreCaller {
+    SystemPackage = 1,
+    SystemIdentity = 2,
+    SystemCredential = 3,
+    SystemAssembler = 4,
+    SystemAudit = 5,
+    NormalAssembler = 6,
+    NormalAudit = 7,
+    NormalVfs = 8,
+    NormalEnvironment = 9,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct M1RawStoreCallerBinding {
+    pub caller: M1RawStoreCaller,
+    pub domain: RawStoreDomainId,
+    pub operation_mask: u16,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct M1RawStorePolicyProfile {
+    bindings: [M1RawStoreCallerBinding; 9],
+}
+
+impl M1RawStorePolicyProfile {
+    pub fn new(bindings: &[M1RawStoreCallerBinding]) -> Option<Self> {
+        if bindings.len() != M1_RAW_STORE_CALLERS.len() {
+            return None;
+        }
+        let mut canonical = [bindings[0]; 9];
+        let mut index = 0;
+        while index < bindings.len() {
+            let binding = bindings[index];
+            if binding.caller != M1_RAW_STORE_CALLERS[index]
+                || !raw_store_operation_mask_is_canonical(binding.operation_mask)
+            {
+                return None;
+            }
+            let mut prior = 0;
+            while prior < index {
+                if bindings[prior].domain == binding.domain {
+                    return None;
+                }
+                prior += 1;
+            }
+            canonical[index] = binding;
+            index += 1;
+        }
+        Some(Self {
+            bindings: canonical,
+        })
+    }
+
+    pub const fn bindings(self) -> [M1RawStoreCallerBinding; 9] {
+        self.bindings
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MachineEndpointPolicyProfile {
@@ -766,12 +841,14 @@ impl<'profile> M1WorkspaceBootPolicyProfile<'profile> {
 pub struct M1BootTopologyPolicyProfile<'profile> {
     system: M1WorkspaceBootPolicyProfile<'profile>,
     normal: M1WorkspaceBootPolicyProfile<'profile>,
+    raw_store: M1RawStorePolicyProfile,
 }
 
 impl<'profile> M1BootTopologyPolicyProfile<'profile> {
     pub fn new(
         system: M1WorkspaceBootPolicyProfile<'profile>,
         normal: M1WorkspaceBootPolicyProfile<'profile>,
+        raw_store: M1RawStorePolicyProfile,
     ) -> Option<Self> {
         let system_id = system.roots().roots()[0];
         let normal_id = normal.roots().roots()[0];
@@ -781,7 +858,11 @@ impl<'profile> M1BootTopologyPolicyProfile<'profile> {
         {
             return None;
         }
-        Some(Self { system, normal })
+        Some(Self {
+            system,
+            normal,
+            raw_store,
+        })
     }
 
     pub const fn system(self) -> M1WorkspaceBootPolicyProfile<'profile> {
@@ -790,6 +871,10 @@ impl<'profile> M1BootTopologyPolicyProfile<'profile> {
 
     pub const fn normal(self) -> M1WorkspaceBootPolicyProfile<'profile> {
         self.normal
+    }
+
+    pub const fn raw_store(self) -> M1RawStorePolicyProfile {
+        self.raw_store
     }
 
     #[cfg(feature = "boot-handoff")]
@@ -804,6 +889,12 @@ impl<'profile> M1BootTopologyPolicyProfile<'profile> {
             for role in workspace.roles() {
                 hasher.update(&[*role as u8]);
             }
+        }
+        hasher.update(&(self.raw_store.bindings.len() as u32).to_le_bytes());
+        for binding in self.raw_store.bindings {
+            hasher.update(&[binding.caller as u8]);
+            hasher.update(&binding.domain.raw().to_le_bytes());
+            hasher.update(&binding.operation_mask.to_le_bytes());
         }
         *hasher.finalize().as_bytes()
     }
@@ -860,6 +951,16 @@ mod tests {
         },
         kernel_abi::{InvokeMode, OperationId},
     };
+
+    fn raw_store_policy() -> M1RawStorePolicyProfile {
+        let bindings: [M1RawStoreCallerBinding; 9] =
+            core::array::from_fn(|index| M1RawStoreCallerBinding {
+                caller: M1_RAW_STORE_CALLERS[index],
+                domain: RawStoreDomainId::new(index as u64 + 1).unwrap(),
+                operation_mask: 1,
+            });
+        M1RawStorePolicyProfile::new(&bindings).unwrap()
+    }
 
     const ENTRY: EntryContractId = EntryContractId::new([0xC3; 16]).unwrap();
     const HANDLES: [MachineInitialHandlePolicy; 1] = [MachineInitialHandlePolicy {
@@ -1601,14 +1702,15 @@ mod tests {
                 .unwrap();
         let system = M1WorkspaceBootPolicyProfile::new(true, system_set, [0x11; 32]).unwrap();
         let normal = M1WorkspaceBootPolicyProfile::new(false, normal_set, [0x21; 32]).unwrap();
-        let topology = M1BootTopologyPolicyProfile::new(system, normal).unwrap();
+        let raw_store = raw_store_policy();
+        let topology = M1BootTopologyPolicyProfile::new(system, normal, raw_store).unwrap();
         assert!(topology.system().roles()[..3]
             .iter()
             .all(|role| role.is_foundation()));
         assert!(topology.normal().roles()[3..]
             .iter()
             .all(|role| !role.is_foundation()));
-        assert!(M1BootTopologyPolicyProfile::new(system, system).is_none());
+        assert!(M1BootTopologyPolicyProfile::new(system, system, raw_store).is_none());
         assert!(M1WorkspaceBootPolicyProfile::new(false, system_set, [0x11; 32]).is_none());
         assert!(M1WorkspaceBootPolicyProfile::new(true, system_set, [0; 32]).is_none());
         let mut missing_audit_dependency = system_roots;
@@ -1660,13 +1762,57 @@ mod tests {
         #[cfg(feature = "boot-handoff")]
         {
             assert_ne!(topology.policy_digest(), [0; 32]);
+            for index in 0..9 {
+                let mut changed_bindings = raw_store.bindings();
+                changed_bindings[index].domain = RawStoreDomainId::new(index as u64 + 10).unwrap();
+                let changed_policy = M1RawStorePolicyProfile::new(&changed_bindings).unwrap();
+                assert_ne!(
+                    topology.policy_digest(),
+                    M1BootTopologyPolicyProfile::new(system, normal, changed_policy)
+                        .unwrap()
+                        .policy_digest()
+                );
+                changed_bindings = raw_store.bindings();
+                changed_bindings[index].operation_mask = 3;
+                let changed_policy = M1RawStorePolicyProfile::new(&changed_bindings).unwrap();
+                assert_ne!(
+                    topology.policy_digest(),
+                    M1BootTopologyPolicyProfile::new(system, normal, changed_policy)
+                        .unwrap()
+                        .policy_digest()
+                );
+            }
             let changed = M1WorkspaceBootPolicyProfile::new(false, normal_set, [0x23; 32]).unwrap();
             assert_ne!(
                 topology.policy_digest(),
-                M1BootTopologyPolicyProfile::new(system, changed)
+                M1BootTopologyPolicyProfile::new(system, changed, raw_store)
                     .unwrap()
                     .policy_digest()
             );
         }
+    }
+
+    #[test]
+    fn m1_raw_store_callers_are_ordered_unique_and_digest_bound() {
+        let baseline = raw_store_policy();
+        let mut duplicate_domain = baseline.bindings();
+        duplicate_domain[1].domain = duplicate_domain[0].domain;
+        assert!(M1RawStorePolicyProfile::new(&duplicate_domain).is_none());
+
+        let mut wrong_order = baseline.bindings();
+        wrong_order.swap(0, 1);
+        assert!(M1RawStorePolicyProfile::new(&wrong_order).is_none());
+        let mut repeated_caller = baseline.bindings();
+        repeated_caller[8].caller = repeated_caller[0].caller;
+        assert!(M1RawStorePolicyProfile::new(&repeated_caller).is_none());
+
+        let mut unknown_mask = baseline.bindings();
+        unknown_mask[0].operation_mask =
+            1 << crate::raw_store_service::RAW_STORE_SERVICE_OPERATIONS.len();
+        assert!(M1RawStorePolicyProfile::new(&unknown_mask).is_none());
+
+        let mut zero_mask = baseline.bindings();
+        zero_mask[0].operation_mask = 0;
+        assert!(M1RawStorePolicyProfile::new(&zero_mask).is_none());
     }
 }

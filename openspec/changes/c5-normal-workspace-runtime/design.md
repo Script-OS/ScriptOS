@@ -2,7 +2,7 @@
 
 ## Status
 
-M1 target设计；B1仅有shared画像合同，生产签名源、启动consumer和运行验收尚未完成，见[局部证据](evidence/20261005-b1-shared-profile.md)。
+M1 target设计；B1已有 shared 画像、source codec 和九 raw caller 值层的局部合同，生产签名源、启动consumer和运行验收尚未完成，见[画像证据](evidence/20261005-b1-shared-profile.md)、[source 证据](evidence/20261005-b1-source-codec.md)与[raw domain 证据](evidence/20261005-b1-raw-domain-policy.md)。
 
 ## Context
 权威：[启动](../../../docs/architecture/lifecycle/boot-and-initialization.md)、[权威分工](../../../docs/architecture/foundations/authority-and-trust.md)、[内存](../../../docs/architecture/system-services/memory-service.md)、[跨域IPC](../../../docs/architecture/kernel/ipc.md#21611-跨-workspace跨机器与重放防护)、[realm选择](../poc-to-target-cutover/native-realm-design.md)。
