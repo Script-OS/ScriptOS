@@ -51,6 +51,8 @@ v3 [pair/index 画像值层](evidence/20261005-b1-kernel-pair-policy.md)已验�
 
 同一批准还须补齐从原 ELF 到运行时归一化 pair 的关系：`M1WorkspaceBootPolicyProfile` 与 topology v3 固定各侧 revision、局部 plan/image 索引及两个非零 object digest；host 重建实际整组，HiveBase 在物化前与 machine approval 全等，SoS 私有 handoff 再核。不得把 plan header 的 revision 或 bundle 内部自一致当作批准。只推进 topology 摘要合同，不更改 source/slot/control v2 字段布局；旧局部证据保持旧域，shared 字段/hash 测试仍不完成 2.2/2.3。真实双 generation sequence 用例须证明稳定 policy 不变而 source/binding 不同。
 
+`a04064ac` 的 golden assert 漏掉 hash 方法所需的 `boot-handoff` gate，默认 shared test target 发生 E0599，原 2.4 按[固定输入复现](../poc-to-target-cutover/reviews/20261005-b1-v3-and-assembler-review.md)限定修复。独立审计另将旧十一根 artifact/initial grants、assembler pre-Ready Identity 调用与 Ready 后 sleep 的实际消费者移交 2.2/2.3、F1/F2/BP3；它们是 D139 的原迁移任务，不在此回归中复制或改造 producer/runtime。
+
 ### B2 — 一次性物化与分阶段启动
 
 | 项目 | 合同 |

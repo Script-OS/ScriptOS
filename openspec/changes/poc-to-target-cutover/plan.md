@@ -61,6 +61,8 @@
 
 ## 2. 任务状态和证据等级
 
+**当前独立复审（2026-10-05，B1 v3 与 assembler）**：[12接点报告](reviews/20261005-b1-v3-and-assembler-review.md)接受a040的非零pair/固定索引/v3值层顺序，确认golden漏cfg使default test E0599，原B1追加2.4待修；父default和当前feature各1例通过，当前default library通过，636固定Git输入下default Cargo仍101。真实旧assembler先Identity后Ready、Ready后sleep及C4六grant已移交原B1/F1/BP3，不用重排11根或旧Ready代签9/4与首loader。2.2/2.3、双VM/登录/shell/app-deps保持开放。
+
 **当前 B1 v3 值层切片（2026-10-05）**：[pair/index 局部证据](../c5-normal-workspace-runtime/evidence/20261005-b1-kernel-pair-policy.md)将两侧固定局部 kernel 索引和 plan/image object 摘要纳入 topology v3 preimage；shared boot-handoff 265/265 通过。仍无真实 ELF→批准值 producer、manifest/HiveBase actual pair 对账、双 VM handoff 或 guest 验收，B1 2.2/2.3 不勾选。
 
 **当前独立审计（2026-10-05，B1 kernel 构建与批准）**：[8接点报告](reviews/20261005-b1-kernel-build-graph-review.md)确认原 B1 两处规格缺口：exact ELF revision 与完整 manifest 编译会成环；revision 声明不能单独证明运行时 plan/image 的批准。已补 D125/M1 source/B1 的无环局部投影、topology v3 actual pair/固定索引与私有 handoff 对账门，24份固定53e输入只读核对。当前 C4 无环；该审计轮未改生产代码或运行产品测试，B1 2.2/2.3、真实双VM与登录/shell/app-deps继续开放。
