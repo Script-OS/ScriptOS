@@ -58,6 +58,49 @@ operation-matched receipt 关系证明，不得借 `CleanSegment` 制造 termina
 这个问题只属于本后置回收 change，不修改当前 M1 的 raw producer/consumer 或
 `ObjectRelease` 语义。
 
+### 1.2 维护进度与目标绑定（2026-10-05 部分裁决）
+
+下一 major 仍使用一份 A/B anchor 和原四棵树。一个已提交代至多有一个 `Cleaning`
+segment；维护不需要另一份持久进度 journal。`CleanSegment` 每次只选择一个已认证的
+victim：首次使 `Sealed(g) -> Cleaning(g)`，后续允许 `Cleaning(g) -> Cleaning(g)`；
+每次都要使该 segment 中由 **current roots** 可达的 data-page 集合严格缩小，目标
+segment 不接收新写。已提交 roots 与 Allocation 状态共同给出重启后的剩余工作，未提交
+copy 只是不可达且不可立即复用的物理占用。不能仅比较 Allocation `live_pages` 判断进度，
+因为它还必须计入本次 transaction 的 base-only 页。
+
+v2.1 transaction 保留四组 base/proposed root pair；仅对 `CleanSegment` 与
+`ReclaimSegment`，原 `StoreDomainId@184` 位置改解释为零起始 `victim_segment_index:u64`，
+其余系统操作仍要求该字段为零，业务操作仍要求合法 base domain。victim 的 exact
+generation 与 header digest 从 authenticated base Allocation entry 导出，不再复制一份
+可漂移字段。维护 request digest 必须绑定 operation、base anchor digest、proposed anchor
+intent digest、operation id、victim index/generation；同一 unknown attempt 不能换布局、
+目标或 id 重试。是否沿用 624-byte transaction header、各页 magic/version 与 digest domain，
+须在完整 v2.1 线级规格一次定稿；本裁决不把 v1 reserved 字段当成新语义。
+
+Clean 的逻辑关系证明按 canonical key 同时遍历 authenticated base/current roots：Ref
+和 Receipt 的 entry key/value 分别逐字相同，允许页 offset/digest 和 root pair 改变；
+Object 不得新增 key，保留项的 ObjectId、payload bytes 与经完整验证的内容身份相同。
+只有 complete Ref/claim closure 证明 **所有 domain** 均无该 ObjectId 的 claim，且旧
+record 位于 victim，才允许删除 Object entry；这不产生业务 Receipt，logical charge 已由
+先前的 claim 事务决定。未位于 victim 的 Object record 值不得借 Clean 换位。完整新
+Object record（若有迁移）、四树 COW、Allocation、segment header（若激活新目的 segment）、transaction
+和 anchor 仍经同一 ordered write-set 与两次 Flush 关闭，不能用内容等价替代物理 closure。
+
+最后一次 Clean 的 current roots 不再引用 victim 后，被下一笔覆盖的旧 inactive anchor、
+此前 selected transaction base 和旧 reader epoch 仍可能保留引用。`ReclaimSegment` 的
+新 selected/base 闭包都必须对 victim 无 data-page 引用，旧 reader pin 全部释放，
+在途写已结清；它写入并 durable 提交的 inactive anchor 正好取代仍指向旧页的 anchor。
+在该提交前，旧 anchor 必须仍可恢复，victim 不可复用或退款；提交后才发布
+`Cleaning(g) -> Free(g)` 并将 charged pages 降到 header 一页。
+Free 不递增 generation；以后的 `Free(g) -> Active(g+1)` 是另一次提交和新 immutable
+segment header。运行时 reader pin 是唯一 owner 的易失事实，重启后旧进程消失，但 mount
+仍须从所选 anchor 和 transaction 重新证明物理闭包，不能凭无 reader 文件或内存计数
+跳过认证。
+
+本段仅固定进度来源、victim 身份和逻辑不变式。**1.2 仍开放**：全族 wire/version/hash、
+每轮最坏 COW 放大与真实维护 reserve、精确失败/unknown/重启矩阵及 shared/mount/runtime
+职责合同尚未合成完整可实施规格；此时不得开始生产 Clean/Reclaim authoring。
+
 ## Validation
 
 已无claim对象与仍跨domain共享对象并存；current/base引用同页；reader跨维护存活；
