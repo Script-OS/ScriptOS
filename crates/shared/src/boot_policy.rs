@@ -1738,6 +1738,7 @@ mod tests {
         .unwrap();
         let raw_store = raw_store_policy();
         let topology = M1BootTopologyPolicyProfile::new(system, normal, raw_store).unwrap();
+        #[cfg(feature = "boot-handoff")]
         assert_eq!(
             topology.policy_digest(),
             [

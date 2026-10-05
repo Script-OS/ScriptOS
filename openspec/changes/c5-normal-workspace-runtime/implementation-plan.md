@@ -53,6 +53,8 @@ v3 [pair/index 画像值层](evidence/20261005-b1-kernel-pair-policy.md)已验�
 
 `a04064ac` 的 golden assert 漏掉 hash 方法所需的 `boot-handoff` gate，默认 shared test target 发生 E0599，原 2.4 按[固定输入复现](../poc-to-target-cutover/reviews/20261005-b1-v3-and-assembler-review.md)限定修复。独立审计另将旧十一根 artifact/initial grants、assembler pre-Ready Identity 调用与 Ready 后 sleep 的实际消费者移交 2.2/2.3、F1/F2/BP3；它们是 D139 的原迁移任务，不在此回归中复制或改造 producer/runtime。
 
+2.4 已按[双配置修复证据](evidence/20261005-b1-v3-feature-gate.md)只给 golden assertion 加相同 feature gate；默认 223/223 和 `boot-handoff` 265/265 通过。测试编译回归已关闭，真实 producer、grants、assembler 主链和运行时批准仍属于 2.2/2.3/F1/F2/BP3。
+
 ### B2 — 一次性物化与分阶段启动
 
 | 项目 | 合同 |

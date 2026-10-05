@@ -18,4 +18,4 @@
 
 shared 已将两侧固定索引与 pair 摘要纳入 v3 画像值层，正反测试及明确未覆盖范围见[局部证据](evidence/20261005-b1-kernel-pair-policy.md)。它尚未从真实 kernel ELF 派生批准值，也未在 manifest/HiveBase 对 actual pair 执行核对，2.2/2.3 保持开放。
 
-- [ ] 2.4 修复 v3 golden assertion 的 feature 边界：只在 `boot-handoff` 启用时调用 `policy_digest()`，保留默认 feature 下的同一 topology 值层正反测试；以固定输入验证 default 与 `boot-handoff` 两种真实 shared test target，记录原 E0599、修复结果及清理。不得为通过默认编译跳过整个测试、放宽 production feature 或改 v3 preimage，见[独立审计](../poc-to-target-cutover/reviews/20261005-b1-v3-and-assembler-review.md)。
+- [x] 2.4 修复 v3 golden assertion 的 feature 边界：仅在 `boot-handoff` 启用时调用 `policy_digest()`，默认 feature 保留同一 topology 值层正反测试；原 E0599、双配置完整 shared test target 与清理见[修复证据](evidence/20261005-b1-v3-feature-gate.md)。未改 production feature 或 v3 preimage；原[独立审计](../poc-to-target-cutover/reviews/20261005-b1-v3-and-assembler-review.md)的 B1 2.2/2.3 仍开放。
