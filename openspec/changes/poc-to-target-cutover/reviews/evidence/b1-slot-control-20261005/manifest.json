@@ -1,0 +1,472 @@
+{
+  "scope": "Root independent fixed-checkpoint B1 slot/control v2 and host signed-header review; no new confirmed codec defect",
+  "checkpoints": {
+    "slot_control": "6dad682f299e6707ee533d1dbc3240261f40a862",
+    "signed_host_and_workspace": "2e3bea17d1304abf08a42a79f93d8a7a6a2e49ce"
+  },
+  "archive": {
+    "path": "inputs-and-results.tar.gz",
+    "bytes": 3996207,
+    "sha256": "5c4dbcd4008e288b676ecbc1de6fbb765a933f0e2eef9c1d4eb5edfb924e0783",
+    "regular_members": 81,
+    "logical_bytes": 4747868
+  },
+  "fixed_workspace": {
+    "inputs": 636,
+    "logical_bytes": 21394157,
+    "source_tar_sha256": "271470c4dd475aa069c37ad12e5f37cdc3dbdbf602b1bc6df4ce322e88d15a72",
+    "product_lock_modified": false
+  },
+  "independent_actual_tests": [
+    {
+      "kind": "shared boot-handoff m1_boot",
+      "passed": 10,
+      "failed": 0,
+      "filtered": 255
+    },
+    {
+      "kind": "shared boot-auth m1_boot",
+      "passed": 11,
+      "failed": 0,
+      "filtered": 262
+    },
+    {
+      "kind": "packaging m1_boot_source",
+      "passed": 4,
+      "failed": 0,
+      "filtered": 136
+    }
+  ],
+  "test_accounting": "Each shared filter includes one existing boot_policy topology test. Lists and assert expressions are not added; full suites not run by Root.",
+  "architecture_gate": {
+    "eligible_git_sources": 459,
+    "sources_unchanged": true,
+    "default_rc": 1,
+    "details_rc": 1,
+    "pid_message_ipc": {
+      "count": 808,
+      "limit": 800
+    },
+    "raw_hpa_gpa": {
+      "count": 624,
+      "limit": 610
+    }
+  },
+  "owner_only_results": "Full shared 273/265 and packaging 133 passed/7 ignored are quoted from implementation evidence snapshots; not Root executions.",
+  "not_executed": [
+    "full formal verifier",
+    "cross/ELF verification",
+    "external-key raw signing",
+    "QEMU",
+    "same-disk reboot",
+    "M1 durable attempt/lease execution",
+    "login/shell/app-deps"
+  ],
+  "members": [
+    {
+      "path": "git-inputs.json",
+      "bytes": 8899,
+      "sha256": "6fae73f23f67405dd2381daa902764b1951f04c6238a1d29d9b39bc59bc626a6"
+    },
+    {
+      "path": "host/byte-count-correction.json",
+      "bytes": 1821,
+      "sha256": "398cf55f04b501069b1345b271f8eaa3dcc312578be29e45e16c6a3a619a3c69"
+    },
+    {
+      "path": "host/cargo-version.meta.json",
+      "bytes": 351,
+      "sha256": "5aefeb31e9578772f49c09def11694506bbc0ed70e7fc72278fae552ef3f5f4e"
+    },
+    {
+      "path": "host/cargo-version.stderr.txt",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "host/cargo-version.stdout.txt",
+      "bytes": 314,
+      "sha256": "3b1567c88c74558ce1fba8792165c286d34c691ad3e79146edc42b10fe5425e4"
+    },
+    {
+      "path": "host/execution-log.md",
+      "bytes": 6571,
+      "sha256": "6ced214c01289bf3e6a223ea76c736d40b91cd988d8ebc7df72a7539252d4074"
+    },
+    {
+      "path": "host/freeze-summary.json",
+      "bytes": 721,
+      "sha256": "2adaba5677231e9a85b93c2ad097d4855fa467124202590e5f8261e36dec7323"
+    },
+    {
+      "path": "host/gate/checker-baseline-after.json",
+      "bytes": 759,
+      "sha256": "e681a52603a3d34ca09c3f45719e21764d651b0af7089ecb6985b1db3c91f30c"
+    },
+    {
+      "path": "host/gate/checker-baseline-before.json",
+      "bytes": 713,
+      "sha256": "f1a90a566e33a3dae0c67a8115a1bd9776657ec26c8f2575484d1705f38ddd94"
+    },
+    {
+      "path": "host/gate/eligible-after.json",
+      "bytes": 151388,
+      "sha256": "1beeef28692dda482b035cf1aa921fe908ca2a23e136e0d1faa4f423d842d279"
+    },
+    {
+      "path": "host/gate/eligible-before.json",
+      "bytes": 151388,
+      "sha256": "1beeef28692dda482b035cf1aa921fe908ca2a23e136e0d1faa4f423d842d279"
+    },
+    {
+      "path": "host/gate/eligible-list.meta.json",
+      "bytes": 2348,
+      "sha256": "07a8af30b405b5bc4534329eade1efc6fd34ca7e874e6bab3afec125616f2008"
+    },
+    {
+      "path": "host/gate/eligible-list.stderr.txt",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "host/gate/eligible-list.stdout.txt",
+      "bytes": 17536,
+      "sha256": "1d10aec060db0b468da7ebd146b1b83eb438e60d9a4902589f71c1331bb8b168"
+    },
+    {
+      "path": "host/gate/execution-log.md",
+      "bytes": 3702,
+      "sha256": "42cbdc94ca47de0fe6ce537bfb51ae601a5f06fdd6c2d0347335e97ab895609e"
+    },
+    {
+      "path": "host/gate/gate-default.meta.json",
+      "bytes": 2198,
+      "sha256": "8264f99bc12228fe8d7372d70a4c388fa345efd67ce406fbd8577ccb476bf3a4"
+    },
+    {
+      "path": "host/gate/gate-default.stderr.txt",
+      "bytes": 38,
+      "sha256": "4def5f2f1c4938520ae820e334ebbe13352fe9bc92fff5018589ad784a72f317"
+    },
+    {
+      "path": "host/gate/gate-default.stdout.txt",
+      "bytes": 1302,
+      "sha256": "88863b234db10a208efa5ab929abef4057e913dffe7a5395a947cb07cbf348e6"
+    },
+    {
+      "path": "host/gate/gate-details.meta.json",
+      "bytes": 2215,
+      "sha256": "283ccffd396a21ed037e2e33891555db859de22d691580649bff75fd1c426cf2"
+    },
+    {
+      "path": "host/gate/gate-details.stderr.txt",
+      "bytes": 38,
+      "sha256": "4def5f2f1c4938520ae820e334ebbe13352fe9bc92fff5018589ad784a72f317"
+    },
+    {
+      "path": "host/gate/gate-details.stdout.txt",
+      "bytes": 232361,
+      "sha256": "53c57a45ef8f7f77b5eb8cdd0d322216d0260e05c710d950b07d7b3f0b7dc447"
+    },
+    {
+      "path": "host/gate/summary.json",
+      "bytes": 3340,
+      "sha256": "530d5c57ab934b1ed3fb57cfe23607cf27b99ff93d7ec8564c12be94e4f8e800"
+    },
+    {
+      "path": "host/git-archive.meta.json",
+      "bytes": 345,
+      "sha256": "22b856723372e247b99920a8132e5af63a848ff4a78ac146ffdb9d12c8d28751"
+    },
+    {
+      "path": "host/git-archive.stderr.txt",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "host/input-manifest.json",
+      "bytes": 195076,
+      "sha256": "ce900b3f23a98a14f77f87ab6d14efcfc9778b26d1dd947fed40850cc53dab17"
+    },
+    {
+      "path": "host/packaging-m1-boot-source-list-names.txt",
+      "bytes": 325,
+      "sha256": "a9b61d856e2e28d5ca90d39895168a572b4539b03f8767fb44d180e06cda4d16"
+    },
+    {
+      "path": "host/packaging-m1-boot-source-list.meta.json",
+      "bytes": 480,
+      "sha256": "dbdc54785fde4f234fbe2a97478a86c4d43019d1f9b277065aa6311304f5f73c"
+    },
+    {
+      "path": "host/packaging-m1-boot-source-list.stderr.txt",
+      "bytes": 2168,
+      "sha256": "aeb76c6b61739c76aa8eddcef4eca811b43fc23d0512a231c1a6ce0ad8c8126e"
+    },
+    {
+      "path": "host/packaging-m1-boot-source-list.stdout.txt",
+      "bytes": 348,
+      "sha256": "79018cd147f25d3416c303cc056b74b769a5c68fb7c65148ee48c702c52c38d0"
+    },
+    {
+      "path": "host/packaging-m1-boot-source.meta.json",
+      "bytes": 446,
+      "sha256": "a69718003ecdab2ddb4f46f76f7dc25de1baeb3c5435cb3961282322ae04eebc"
+    },
+    {
+      "path": "host/packaging-m1-boot-source.stderr.txt",
+      "bytes": 699,
+      "sha256": "dbb8a718c20c7ca6aa803fb45025d450724bb7a11819592b424fb795e7cb6a1f"
+    },
+    {
+      "path": "host/packaging-m1-boot-source.stdout.txt",
+      "bytes": 464,
+      "sha256": "6d138d71d05de5eacb85c289395acce9c77acf79ef299efc246a2d0c07d04437"
+    },
+    {
+      "path": "host/rustc-version.meta.json",
+      "bytes": 351,
+      "sha256": "c1a830049d906e99b70c99d937724a08d42cb2f954064d97127acf2db5fc13a0"
+    },
+    {
+      "path": "host/rustc-version.stderr.txt",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "host/rustc-version.stdout.txt",
+      "bytes": 203,
+      "sha256": "03152e4743690e8e6ef7e039b482b60e697bdba87c3a88c738c47343432b6584"
+    },
+    {
+      "path": "host/shared-boot-auth-list-names.txt",
+      "bytes": 855,
+      "sha256": "ef821af072365a4753cb752c4bc46404053d3f044fedceb704b04d6b25d75367"
+    },
+    {
+      "path": "host/shared-boot-auth-list.meta.json",
+      "bytes": 489,
+      "sha256": "7667809f9cffa0eb10850f0a02b873bf6e9b09f16b19cc9b8e673d744427d42d"
+    },
+    {
+      "path": "host/shared-boot-auth-list.stderr.txt",
+      "bytes": 1773,
+      "sha256": "4dc338641c7f5e715f442b228c0a702e41b0fa73efdbe0004e4caec6d24eecb8"
+    },
+    {
+      "path": "host/shared-boot-auth-list.stdout.txt",
+      "bytes": 879,
+      "sha256": "f8735322b199aedcc1ff8c718e94cd50e21399ce448cb6141d55d980bf1855bc"
+    },
+    {
+      "path": "host/shared-boot-auth.meta.json",
+      "bytes": 455,
+      "sha256": "5ed78bbdb1831abb919a3f9493461cc406cc5be3f66ab8bf35fb1dd46d5244e6"
+    },
+    {
+      "path": "host/shared-boot-auth.stderr.txt",
+      "bytes": 1221,
+      "sha256": "db363f7869bb91494abf86364de544bfae53f315221cf1f31c5aadb5d2353a79"
+    },
+    {
+      "path": "host/shared-boot-auth.stdout.txt",
+      "bytes": 1038,
+      "sha256": "fd5b1e4982a686c435a473f969d31e82333304f83ba79bcd0d0918014186cb44"
+    },
+    {
+      "path": "host/shared-boot-handoff-list-names.txt",
+      "bytes": 781,
+      "sha256": "bffed6ef02dfc3fb9d75ea7ce4aa268ab298bdbe5dfae760b2b37545a946fc41"
+    },
+    {
+      "path": "host/shared-boot-handoff-list.meta.json",
+      "bytes": 498,
+      "sha256": "01dec70496e68382d4952f7f8011187da55ae4aa10444bcea48cc80f549fe697"
+    },
+    {
+      "path": "host/shared-boot-handoff-list.stderr.txt",
+      "bytes": 1546,
+      "sha256": "7c07ff0d6592c0b8e6b52b8d7a373e571bf9c7c12d053974fad9d4417dbf91a4"
+    },
+    {
+      "path": "host/shared-boot-handoff-list.stdout.txt",
+      "bytes": 805,
+      "sha256": "2e60b202e0a3c28cdc09c8ef21b943ea9c458f6b46778e2c260bf8300fd8848c"
+    },
+    {
+      "path": "host/shared-boot-handoff.meta.json",
+      "bytes": 464,
+      "sha256": "1b8daabc7bf86843d9326a486c4d418e8c6dadc0cd23f2e87ec0825d970960d4"
+    },
+    {
+      "path": "host/shared-boot-handoff.stderr.txt",
+      "bytes": 1221,
+      "sha256": "75310576bd95db1ace970e978267e43ff50321a4186b3494c5d198fba7d6236e"
+    },
+    {
+      "path": "host/shared-boot-handoff.stdout.txt",
+      "bytes": 958,
+      "sha256": "e56f72640ac0415f36d3b90cdf95dbde923a18b08a7e191e1f1f688400ddd245"
+    },
+    {
+      "path": "host/source.tar.gz",
+      "bytes": 3731603,
+      "sha256": "271470c4dd475aa069c37ad12e5f37cdc3dbdbf602b1bc6df4ce322e88d15a72"
+    },
+    {
+      "path": "host/test-scope-accounting.txt",
+      "bytes": 823,
+      "sha256": "f8c6d3db6c66bba620ce35afaa052d2ecdd1a5d0ebdee35bcb9e7ccbc5ac32b4"
+    },
+    {
+      "path": "host/test-summary.initial-character-counts.json",
+      "bytes": 4314,
+      "sha256": "e9e9e6037660fea28bd666a5df924eba8e67d1e9d80e25d307158b250f2faf80"
+    },
+    {
+      "path": "host/test-summary.json",
+      "bytes": 4314,
+      "sha256": "a0999c6042ccffd85a329a8297e6f0102d7ab2a8a07b27f53c281af0c1a9b81d"
+    },
+    {
+      "path": "host/tree-packaging-default.meta.json",
+      "bytes": 433,
+      "sha256": "b4c28744180ab2105799e8cf96effd26f8725d722760138c4279ae1a81c2b14a"
+    },
+    {
+      "path": "host/tree-packaging-default.stderr.txt",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "host/tree-packaging-default.stdout.txt",
+      "bytes": 9384,
+      "sha256": "f07197980ccabc6a386953ca3258223be7bc68d637d847a62a896c298ce7b035"
+    },
+    {
+      "path": "host/tree-shared-boot-auth.meta.json",
+      "bytes": 463,
+      "sha256": "406ed73f2ce66959a633d292d5287dd8b852b931d908572a11ef233e3b9475e5"
+    },
+    {
+      "path": "host/tree-shared-boot-auth.stderr.txt",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "host/tree-shared-boot-auth.stdout.txt",
+      "bytes": 2668,
+      "sha256": "d43929c62ab629e4553b6ead3f16883d365452e136f7286a040477b3f77a70a7"
+    },
+    {
+      "path": "host/tree-shared-boot-handoff.meta.json",
+      "bytes": 472,
+      "sha256": "c324a0158db6884c68d8d2fb3d96b744c7e2ab03ba0062c7946087ba72911b15"
+    },
+    {
+      "path": "host/tree-shared-boot-handoff.stderr.txt",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "host/tree-shared-boot-handoff.stdout.txt",
+      "bytes": 751,
+      "sha256": "d93f46726aed5bad1ad80ed5122502111b5b63f5bce4bf7dc8b79aa5b961325b"
+    },
+    {
+      "path": "patches/signed-slot-host.patch",
+      "bytes": 14517,
+      "sha256": "6665a1f655f5483f0de906bf0a7c3de01fb1da67a9c95a6d1d7b59adf98226d0"
+    },
+    {
+      "path": "patches/slot-control-codec.patch",
+      "bytes": 60471,
+      "sha256": "8e4f568d7ab60284a4bd629f6332832b45f54fc89ddd2dd5b99b516ede9318bb"
+    },
+    {
+      "path": "production-boundary.json",
+      "bytes": 3618,
+      "sha256": "0d84312018fdddfaa2660f1ba1758d6834f6b349a4c4d628d08282cef56f8dd9"
+    },
+    {
+      "path": "snapshots/docs/architecture/lifecycle/m1-runtime-composition.md",
+      "bytes": 25709,
+      "sha256": "70f36c9d4de5d847b0537e1948cffcfb539ac75c567db12710ad308d5a25421a"
+    },
+    {
+      "path": "snapshots/docs/decisions/D139-m1-runtime-composition.md",
+      "bytes": 4354,
+      "sha256": "14193f8e074b400dbbb633acfbdff2f475be73586f89c62850c48cb329f6d3ca"
+    },
+    {
+      "path": "snapshots/docs/interfaces/storage-formats/m1-boot-source-v2.0.md",
+      "bytes": 12142,
+      "sha256": "b9f0bc1d4d1d4c4d8ec33da667f0141198cdad9787198f27f78ee44eccf092d1"
+    },
+    {
+      "path": "snapshots/openspec/changes/c5-normal-workspace-runtime/.openspec.yaml",
+      "bytes": 57,
+      "sha256": "f7d9a80c07e7b3a65f4101a1d6c4eb500c651b87fc7ecda3871c38281cdb4d15"
+    },
+    {
+      "path": "snapshots/openspec/changes/c5-normal-workspace-runtime/design.md",
+      "bytes": 5982,
+      "sha256": "c04ab5f298ca2b23ff2399c74a64100cc56a7b6f180527e7d0695f5fe8cca261"
+    },
+    {
+      "path": "snapshots/openspec/changes/c5-normal-workspace-runtime/evidence/20261005-b1-raw-domain-policy.md",
+      "bytes": 2939,
+      "sha256": "a73c21cbeb9d726eff5654eefc35fe43c3d58487c492cad9590da32045e323ca"
+    },
+    {
+      "path": "snapshots/openspec/changes/c5-normal-workspace-runtime/evidence/20261005-b1-shared-profile.md",
+      "bytes": 5572,
+      "sha256": "b24fd73b299d65afa917d3552f09ae7967ca9c26828d95fcdac0773f62c619ef"
+    },
+    {
+      "path": "snapshots/openspec/changes/c5-normal-workspace-runtime/evidence/20261005-b1-signed-slot-host.md",
+      "bytes": 1766,
+      "sha256": "72b1ce35ab8539d762ad863fc2ef884e0324704a954e06511630414c0420635a"
+    },
+    {
+      "path": "snapshots/openspec/changes/c5-normal-workspace-runtime/evidence/20261005-b1-slot-control-codec.md",
+      "bytes": 3213,
+      "sha256": "a6978251d38be8ab3c2ce7049797e70d56f4db921150b3b9d32c2ac1f36efd1e"
+    },
+    {
+      "path": "snapshots/openspec/changes/c5-normal-workspace-runtime/evidence/20261005-b1-source-codec.md",
+      "bytes": 3629,
+      "sha256": "96a22e601205f36958917538bb342d9d516118af6537cd4530ec8c9d2b8dc2e3"
+    },
+    {
+      "path": "snapshots/openspec/changes/c5-normal-workspace-runtime/implementation-plan.md",
+      "bytes": 7716,
+      "sha256": "79fefb800c671b1db043130557c73fada29dc832a6e7f90745debf1b2ba3cdb5"
+    },
+    {
+      "path": "snapshots/openspec/changes/c5-normal-workspace-runtime/proposal.md",
+      "bytes": 1397,
+      "sha256": "edb6d071d661fd54955aa849c8e5a657e3f6fcb61910c53ccb66cc8d28e8a0a2"
+    },
+    {
+      "path": "snapshots/openspec/changes/c5-normal-workspace-runtime/tasks.md",
+      "bytes": 1832,
+      "sha256": "3ae99b30139abe5f01d41b49f8481fb7ccd58017a82fefe3613afa7ff9215b39"
+    },
+    {
+      "path": "snapshots/openspec/changes/poc-to-target-cutover/m1-e2e-plan.md",
+      "bytes": 10627,
+      "sha256": "4bf4fdb892e88ef5918c25126a857f5fa8b30dd89b4ba01b8cb1aa4e1a142694"
+    },
+    {
+      "path": "snapshots/openspec/changes/poc-to-target-cutover/m1-implementation-handoff.md",
+      "bytes": 11706,
+      "sha256": "2631e4ce9d9b46288b1dc223c23459431d8816f2496568fd12a6dc28efe3abac"
+    },
+    {
+      "path": "snapshots/openspec/dev/implementation-guidelines.md",
+      "bytes": 13505,
+      "sha256": "b157404214ff4bf27bbcbe39030b97d6ba154ce90413a702504e95afd67955b9"
+    }
+  ]
+}

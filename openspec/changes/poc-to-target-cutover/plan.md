@@ -61,6 +61,8 @@
 
 ## 2. 任务状态和证据等级
 
+**当前独立复审（2026-10-05，B1 slot/control 与 host 签名准备）**：[16接点报告](reviews/20261005-b1-slot-control-review.md)限定接受6dad682f/2e3bea17纯codec与header准备；636份固定Git输入下定向10/11/4通过，459份真实债务输入default/details仍RC1、808/800与624/610。生产恢复必须保留当前machine policy逐页过滤后选择及same-queue WRITE/FLUSH提交，旧manifest/全源lease不代签M1。未确认新codec缺陷，B1 2.2/2.3与实际双VM、登录/shell/app-deps继续开放。
+
 **当前独立复审（2026-10-05，B1 双 VM source 与九 raw policy）**：[17接点报告](reviews/20261005-b1-source-and-raw-policy-review.md)限定接受纯 parser、host encoder 和九 caller 值层；原 B1 规格已分开本地成功/失败终态及父 source 释放，消除新设计中 SYSTEM 等 normal 的前置环和 rollback 推进启动的错误。两轮各 634 固定 Git 输入下，shared feature 256、encoder 2、更新后 raw policy default/feature 12/13 独立通过；真实 default/details 仍 RC1、808/800 与624/610。B1 2.2/2.3 的签名/实际双 VM consumer、资源与 guest 验收继续开放，后续 slot/control codec 另审；本报告不代表登录、shell 或 app/deps 完成。
 
 **当前独立复审（2026-10-05，债务计数修复）**：[14接点报告](reviews/20261005-architecture-debt-count-recheck.md)接受cd05cdae原P2计数修复；12条件×3模式36次独立外部正反结果符合预期，工具错误/无效或超范围结果RC2，合法大数保持比较。修前/修后真实default/details共4次仍RC1、808/800与624/610；P2原4项限定闭合，无threshold/scope/profile/runtime变化。正式全门/签名/guest及登录/shell/app-deps继续原项目，整体审计继续。
