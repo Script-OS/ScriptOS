@@ -19,3 +19,5 @@
 shared 已将两侧固定索引与 pair 摘要纳入 v3 画像值层，正反测试及明确未覆盖范围见[局部证据](evidence/20261005-b1-kernel-pair-policy.md)。它尚未从真实 kernel ELF 派生批准值，也未在 manifest/HiveBase 对 actual pair 执行核对，2.2/2.3 保持开放。
 
 - [x] 2.4 修复 v3 golden assertion 的 feature 边界：仅在 `boot-handoff` 启用时调用 `policy_digest()`，默认 feature 保留同一 topology 值层正反测试；原 E0599、双配置完整 shared test target 与清理见[修复证据](evidence/20261005-b1-v3-feature-gate.md)。未改 production feature 或 v3 preimage；原[独立审计](../poc-to-target-cutover/reviews/20261005-b1-v3-and-assembler-review.md)的 B1 2.2/2.3 仍开放。
+
+- [ ] 2.5 闭合 2.3 同一代的 seed failure consumer：消费 machine-approved Foundation/WorkspaceSeed 分类，区分 StartCommit 的已认证目标终态与 PM 的错误 grant、非 canonical 回复及未完成/未知结果；seed 失败保留诊断并按依赖范围阻止就绪，独立 seed 仍按已批准依赖继续，Foundation 失败保留冻结语义。必须共同交付 kernel health/readiness、PM 终态观察、合法 Wait/Close 和原 owner 的 D90 回收，不能只按 status 值吞错或在当前 Unhealthy/Live/Consumed 前置下猜测重等、重发、close、退款。验收覆盖 normal/system、独立与依赖 seed、Foundation 对照、错误回复、stale/replay 及合法资源释放点；[固定输入反例和消费者前置](../poc-to-target-cutover/reviews/20261005-b1-seed-failure-consumer-review.md)。本项是原 B1 的细分交付，不另建启动或清理 owner。

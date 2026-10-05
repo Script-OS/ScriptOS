@@ -55,6 +55,8 @@ v3 [pair/index 画像值层](evidence/20261005-b1-kernel-pair-policy.md)已验�
 
 PM 已有[四/九根本地授权表拒绝门](evidence/20261005-b1-pm-grant-topology.md)和[StartupData/真实 ELF 局部转换及运行消费](evidence/20261005-b1-pm-startup-selection.md)：同一 M1 PM ELF 由签名 RootImageBytes 内的唯一 `system`/`normal` 参数选择本地 permit/clock 窗口，source 编码前核对 VM roster/Entry/Ready/grants，host 和固定 RV64 交叉编译通过。完整 PM root/grant machine producer、MM/Audit/seed、两 kernel runtime 批准与资源/guest 验收仍未接线；2.2/2.3 不因此完成。
 
+2.3 的失败消费进一步拆为原 tasks 2.5，见[独立 seed failure 审计](../poc-to-target-cutover/reviews/20261005-b1-seed-failure-consumer-review.md)：PM 的 wait-terminal 局部修正不覆盖 StartCommit 返回的已认证目标 StartFailed，也不提供 kernel 的 M1 分类。当前 ledger 对任意 non-PM root 失败置全代 Unhealthy，正式 Wait 要求 Active 且健康，Close 要求 exact started target 的 Live Process/Consumed permit，不能直接用再次 Wait 或 mock Close 补齐目标终态。实现须在同一代 consumer 中消费受批准分类，区分 PM 自身错误、未知结果与目标失败，闭合依赖范围的 readiness/诊断、合法 observation 关闭和原 owner 的 D90 回收；以两 VM 的独立/依赖 seed、Foundation 失败及 stale/replay/资源释放语料验收。该前置保持开放，不将 status=ResourceExhausted 一律解释为 seed 失败，也不为局部 host 测试放宽现有身份和生命周期校验。
+
 2.4 已按[双配置修复证据](evidence/20261005-b1-v3-feature-gate.md)只给 golden assertion 加相同 feature gate；默认 223/223 和 `boot-handoff` 265/265 通过。测试编译回归已关闭，真实 producer、grants、assembler 主链和运行时批准仍属于 2.2/2.3/F1/F2/BP3。
 
 ### B2 — 一次性物化与分阶段启动
