@@ -703,7 +703,14 @@ impl<'profile> M1WorkspaceBootPolicyProfile<'profile> {
                 (true, M1BootEntryRole::Rng) => Some(DeviceClass::Entropy),
                 _ => None,
             };
+            let has_device_publication = root.initial_handles.iter().any(|handle| {
+                matches!(
+                    handle.publication,
+                    MachineHandlePublicationProfile::Device(_)
+                )
+            });
             if (!root.driver_dma_windows.is_empty() && device_class.is_none())
+                || has_device_publication != device_class.is_some()
                 || root.initial_handles.iter().any(|handle| {
                     matches!(
                         handle.publication,
@@ -861,6 +868,31 @@ mod tests {
         deadline_window_ticks: 10,
         publication: MachineHandlePublicationProfile::None,
     }];
+    const BLOCK_DEVICE_HANDLES: [MachineInitialHandlePolicy; 1] = [MachineInitialHandlePolicy {
+        publication: MachineHandlePublicationProfile::Device(MachineDevicePolicyProfile {
+            platform_resource_digest: [0xB1; 32],
+            device_class: DeviceClass::Block,
+            isolation: DmaIsolation::NoIommuBounce,
+            grant_rights: crate::device_gateway::DEVICE_RIGHT_MAP_MMIO,
+            activation_policy_revision: 1,
+            normal_block_start_lba: 1,
+            logical_block_bytes: 512,
+        }),
+        ..HANDLES[0]
+    }];
+    const ENTROPY_DEVICE_HANDLES: [MachineInitialHandlePolicy; 1] =
+        [MachineInitialHandlePolicy {
+            publication: MachineHandlePublicationProfile::Device(MachineDevicePolicyProfile {
+                platform_resource_digest: [0xB2; 32],
+                device_class: DeviceClass::Entropy,
+                isolation: DmaIsolation::NoIommuBounce,
+                grant_rights: crate::device_gateway::DEVICE_RIGHT_MAP_MMIO,
+                activation_policy_revision: 1,
+                normal_block_start_lba: 0,
+                logical_block_bytes: 0,
+            }),
+            ..HANDLES[0]
+        }];
     const ENDPOINT_RULES: [InvocationPolicyRuleProfile; 1] = [InvocationPolicyRuleProfile {
         operation: OperationId(1),
         mode: InvokeMode::Start,
@@ -1521,7 +1553,7 @@ mod tests {
 
     #[test]
     fn m1_boot_topology_validates_stages_and_kernel_revisions() {
-        let system_roots = [
+        let mut system_roots = [
             root(1, 0, true, false),
             root(2, 1, false, true),
             root(3, 1 << 1, false, false),
@@ -1532,6 +1564,8 @@ mod tests {
             root(8, 1 << 2 | 1 << 5, false, false),
             root(11, 1 << 2 | 1 << 5 | 1 << 7, false, false),
         ];
+        system_roots[3].initial_handles = &BLOCK_DEVICE_HANDLES;
+        system_roots[4].initial_handles = &ENTROPY_DEVICE_HANDLES;
         let mut normal_roots = [
             root(1, 0, true, false),
             root(2, 1, false, true),
@@ -1585,6 +1619,22 @@ mod tests {
         )
         .unwrap();
         assert!(M1WorkspaceBootPolicyProfile::new(true, incomplete, [0x11; 32]).is_none());
+
+        for missing_device_index in [3, 4] {
+            let mut missing_device = system_roots;
+            missing_device[missing_device_index].initial_handles = &HANDLES;
+            let missing_device_set = BootServiceSetPolicyProfile::new_with_runtime_memory(
+                &missing_device,
+                &system_memory,
+            )
+            .unwrap();
+            assert!(M1WorkspaceBootPolicyProfile::new(
+                true,
+                missing_device_set,
+                [0x11; 32]
+            )
+            .is_none());
+        }
 
         let normal_device_handles = [MachineInitialHandlePolicy {
             publication: MachineHandlePublicationProfile::Device(MachineDevicePolicyProfile {
