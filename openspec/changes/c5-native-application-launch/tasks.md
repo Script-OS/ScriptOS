@@ -28,4 +28,5 @@ host 部分已按[局部修复证据](evidence/20261005-f5-native-placement.md)�
 
 ## 5. F1 审计文档修正
 
-- [ ] 5.1 将 shared operation 3 的注释从 calling process 的 self grant 修正为同一 Prepared target 的 self grant，与 Native v12.0、原 lifecycle producer 和 runtime wrapper 一致；只校正文档方向，不改变 operation、授权或实现。固定 `4662704f` 的独立复核见 [ABI12/ProcessSelf 审计](../poc-to-target-cutover/reviews/20261006-f1-process-self-fixed-review.md)。
+- [x] 5.1 将 shared operation 3 的注释从 calling process 的 self grant 修正为同一 Prepared target 的 self grant，与 Native v12.0、原 lifecycle producer 和 runtime wrapper 一致；只校正文档方向，不改变 operation、授权或实现。固定 `4662704f` 的独立复核见 [ABI12/ProcessSelf 审计](../poc-to-target-cutover/reviews/20261006-f1-process-self-fixed-review.md)。
+  验收：ABI v12.0 §1 将 operation 3 定义为普通 Prepared Process 初始表中的 ProcessSelf observation；`runtime-native::TrapCall::start_stage_process_self` 以 StartPermit 为 target，原 lifecycle route/`StartCommitAuthority::start_stage_process_self` 从 permit 解析 Prepared target 并产生 observation，StartPrepare 返回的 ProcessHandle 仍为零权观察；descriptor operation 编号和 wire schema 未改。`rustfmt --check`、OpenSpec strict 与限定 `git diff --check` 通过；未构建或新增测试。2.1 与 3.1 继续开放。

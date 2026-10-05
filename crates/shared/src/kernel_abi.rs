@@ -310,7 +310,7 @@ pub const META_OPERATION_DUPLICATE: OperationId = OperationId(0xffff_ff02);
 pub const LAUNCH_AUTHORITY_OPERATION_START_PREPARE: OperationId = OperationId(1);
 pub const START_PERMIT_OPERATION_STAGE_HANDLES: OperationId = OperationId(1);
 pub const START_PERMIT_OPERATION_COMMIT: OperationId = OperationId(2);
-/// Stage the calling process's exact ProcessSelf grant through an immutable Buffer descriptor.
+/// Stage the exact Prepared target Process's ProcessSelf observation grant through an immutable Buffer descriptor.
 pub const START_PERMIT_OPERATION_STAGE_PROCESS_SELF: OperationId = OperationId(3);
 
 /// `BootMemoryHandoff` v1 唯一的只读 bootstrap transport operation。成功结果是 kernel
