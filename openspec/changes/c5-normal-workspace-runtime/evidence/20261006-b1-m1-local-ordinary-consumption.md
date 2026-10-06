@@ -1,6 +1,6 @@
 # B1 M1 local ordinary 消费接线
 
-开始基线 `befa82aec44a5f912ff1ab52217ebb76d00b60bc`，已 exact push/remote 核验。原2.3.1 secret-bulk片已独立验收，本片先记录原2.3的实际消费者缺口，2.3.2暂不勾选。
+开始基线 `befa82aec44a5f912ff1ab52217ebb76d00b60bc`，已 exact push/remote 核验。原2.3.1 secret-bulk片已独立验收；以下固定反例记录当时原2.3的实际消费者缺口，2.3.2在该输入阶段保持开放。后续五个修复子项及[最终有限覆盖对账](20261007-b1-m1-local-consumer-coverage.md)共同验收当前 boot-root local source/role 迁移。
 
 ## 固定反例
 
@@ -22,6 +22,6 @@ Shared 与实际 MM Entry/registry 已有完整 M1 local client 表，SYSTEM Ass
 
 SYSTEM Assembler8→Package7/Raw5仅消费同一已批准的preparation接口与operation子集；原九项Raw集合排除ReleaseObject。NORMAL本地没有Package/Raw provider，不能从本地序号3误认Block或承接不存在的本地provider。跨VM transport、普通app loader/LaunchAuthority/PM/Identity仍属于已记录的后续change，不混入本片。
 
-## 待验收
+## 最终有限验收
 
-待原消费者修复、SYSTEM/NORMAL正反与旧index碰撞拒绝、同source identity/role/接口绑定的stale/foreign控制、所有相关gate覆盖和实际构建/证据/清理。完整9/4 semantic source正例与本片runtime local路由分别列示；不能由pure helper或compiled全库测试冒称双kernel/guest/运行资源闭合。原2.2/2.3/2.5保持开放。
+Clock/ProcessSelf、MM、C4、Device、Entropy 五个修复子项分别保留固定旧代码因果对照和最终控制；同source identity/role/接口绑定、missing/foreign/stale拒绝及后续gate的有限源码覆盖、独立审核与计数修正见[最终对账](20261007-b1-m1-local-consumer-coverage.md)。完整9/4 semantic source正例与本片runtime local路由分别列示；不能由pure helper或compiled全库测试冒称双kernel/guest/运行资源闭合。原2.2/2.3/2.5保持开放。

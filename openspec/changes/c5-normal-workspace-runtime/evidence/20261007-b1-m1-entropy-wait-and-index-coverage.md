@@ -14,9 +14,9 @@
 
 原 Start/Invocation 的 index 分支前已有同源 actual client/provider 门，C4 actual provider 在这些 codec 前派发。Receive RNG descriptor 在同源 client/provenance/rights 之后重复核 wire shape；Reply parser 先由 actual-provider trap 约束，caller/provenance 在解析后的原路径再次核验。index 只在上述门和固定批准映射共同成立时解释 codec。新增有限值层控制枚举三种合法来源的 caller/provider 组合；SYSTEM Raw5→Block3 的四操作和 Entropy6→RNG4 的 FillBatch 分别由原 Start/Invocation/Received shape 消费，拒绝错 revision 与 NORMAL/missing source。
 
-Luna v2 仅对固定 bf42 三份源码做文字清点：60 个生产 index 条件、28 个函数；屏蔽注释/字符串后 119 个实际直接调用，shared6/native56/test57。C4 外置测试的父 cfg(test) 已纳入；v1 误把这些 caller 当生产、并把 formal_runtime:14684 `.find` 字符串计作调用。v1 保留为 `original-inaccurate-census.*`，不可作为最终清点依据。固定三输入 SHA 逐字节回核，无 foreign code drift。该清点不推断授权、安全或 native 执行。
+Luna 对固定 bf42 三份源码做文字清点：60 个 C3 具名 index 条件、28 个函数。v2 的 119 是屏蔽注释/字符串后的同名引用数，旧文将其误称实际直接调用；后续 v3 按 callee/receiver 排除 `ProductionLifeAuthority.enter_formal_first_vu`，得到 118 个直接调用，shared6/native55/test57，未解析引用0。C4 外置测试的父 cfg(test) 已纳入；v1 曾误把这些 caller 当生产、并把 formal_runtime:14684 `.find` 字符串计作调用。历史报告和本归档保留，不作为最终调用计数；更正字段、alias/numeric 补表及全函数复核见[有限覆盖对账](20261007-b1-m1-local-consumer-coverage.md)。固定三输入 SHA 逐字节回核，无 foreign code drift。文字清点不推断授权、安全或 native 执行。
 
-PM/MM/Audit bootstrap、permit、health/Ready 的固定 index 属于 Foundation 阶段路由；完整有限覆盖继续沿原 `2.3.2` 验收，不能在未 Active 阶段强加 Active getter。同代 seed terminal/Wait/Close/D90、真实 source/producer/resource/guest 继续各自原子项。
+PM/MM/Audit bootstrap、permit、health/Ready 的固定 index 属于 Foundation 阶段路由。FirstVU 与当前 MM pre-Ready 已处于 ledger Active，须消费各自原阶段的完整 StartFact/receipt 门；真正 pre-Active 的 Audit materializer 则消费已批准 blueprint 和实际 draft/publication facts。同代 seed terminal/Wait/Close/D90、真实 source/producer/resource/guest 继续各自原子项。
 
 ## 因果对照与实际控制
 
