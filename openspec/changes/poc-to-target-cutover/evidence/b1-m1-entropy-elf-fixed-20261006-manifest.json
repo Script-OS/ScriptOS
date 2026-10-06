@@ -1,0 +1,64 @@
+{
+  "schema": "b1-m1-entropy-root-fixed-audit-v1",
+  "fixed_implementation_commit": "065d59348c4627c6ce23803adf752ba30cf16a6f",
+  "report": {
+    "path": "openspec/changes/poc-to-target-cutover/reviews/20261006-b1-m1-entropy-elf-fixed-review.md",
+    "bytes": 8776,
+    "sha256": "14732a27d717a95a8df6c32e7ebb4d76888f4f41854d872e028a99288de46ec7"
+  },
+  "root_archive": {
+    "path": "openspec/changes/poc-to-target-cutover/evidence/b1-m1-entropy-elf-fixed-20261006.tar.gz",
+    "bytes": 3241763,
+    "sha256": "6f959e03c142b2be1a5bd898e8b842148de235b9abe8aeaf75707b9abaefeb57",
+    "members": 738,
+    "indexed_payloads": 737,
+    "payload_bytes": 14792025
+  },
+  "peer_archive": {
+    "path": "openspec/changes/c5-normal-workspace-runtime/evidence/20261006-b1-m1-entropy-artifact.tar.xz",
+    "bytes": 1237516,
+    "sha256": "f2cdbf8ab761defb2621956057a99119bbc6c2000a580957211059089d875f96",
+    "members": 382,
+    "indexed_payloads": 381,
+    "payload_bytes": 9682408,
+    "success": true
+  },
+  "root_execution": {
+    "commands": 13,
+    "host_commands": 9,
+    "distinct_tests_passed": 9,
+    "failed": 0,
+    "ignored": 0,
+    "fresh_rv64_builds": 3,
+    "expected_compile_rejections": 1,
+    "actual_artifact_files": 18,
+    "root_peer_files_equal": 21
+  },
+  "fixed_inputs": {
+    "files": 475,
+    "bytes": 10562350,
+    "peer_git_joins": 183,
+    "root_depfiles": 100,
+    "root_repository_joins": 157,
+    "external_hash_only": 860,
+    "unresolved": 0
+  },
+  "cleanup": {
+    "success": true,
+    "removed_owned_temp": "/tmp/scriptos-root-b1-m1-entropy-elf-review-20261006-065d59348c46",
+    "canonical_temp": "/private/tmp/scriptos-root-b1-m1-entropy-elf-review-20261006-065d59348c46",
+    "file_count": 1391,
+    "unique_file_inodes": 1391,
+    "logical_bytes": 386260604,
+    "allocated_bytes": 389959680,
+    "cargo_logical_bytes": 375433984,
+    "protected_key_accesses": 0,
+    "foreign_targets_removed": 0,
+    "completed_utc": "2026-10-06T04:12:20.182223+00:00"
+  },
+  "root_product_edits": 0,
+  "root_protected_key_accesses": 0,
+  "root_formal_qemu_commands": 0,
+  "b1_tasks_complete": false,
+  "full_m1_login_shell_apps_acceptance": false
+}
