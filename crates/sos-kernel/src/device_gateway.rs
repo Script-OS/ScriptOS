@@ -120,6 +120,19 @@ impl<T, P> DeviceGenerationOwnerSlot<T, P> {
 }
 
 impl<T: DeviceGatewayTransport, P: DmaControlPageAccess> DeviceGenerationOwnerSlot<T, P> {
+    /// CSR ingress is a read-only projection of the original Device pending fact and the
+    /// sole generation transport journal. It never admits a second private transaction.
+    pub(crate) fn interrupts_blocked(&self, has_pending_interrupt: bool) -> bool {
+        has_pending_interrupt
+            || match self {
+                Self::Live(owner) => {
+                    !matches!(owner.transport_journal, DeviceTransportJournal::Idle)
+                        || owner.gateway.reconciliation_required()
+                }
+                Self::Vacant | Self::Armed { .. } => false,
+            }
+    }
+
     pub(crate) fn arm(
         &mut self,
         generation: crate::lifecycle::BootGenerationId,
@@ -6841,6 +6854,255 @@ mod tests {
                 .all(|(_, _, _, result)| *result == Err(KernelStatus::WouldBlock)),
             "uncertain exact Stop replies: {outcomes:?}"
         );
+    }
+
+    #[test]
+    fn stop_pending_masks_independent_irq_until_original_journal_is_consumed() {
+        use crate::formal_runtime::{
+            formal_active_sie_mask_from_blocked, formal_resumable_idle_sie_mask_from_blocked,
+        };
+
+        struct StopAndInterruptTransport {
+            wire: InterruptWireTransport,
+            pending_once: Option<DeviceGatewayFunction>,
+        }
+        impl DeviceGatewayTransport for StopAndInterruptTransport {
+            fn call(&mut self, function: DeviceGatewayFunction, args: [u64; 6]) -> [u64; 8] {
+                if self.pending_once == Some(function) {
+                    self.pending_once = None;
+                    return [
+                        if function == DeviceGatewayFunction::BeginRevoke {
+                            u64::MAX
+                        } else {
+                            DeviceGatewayStatus::ResetPending as u64
+                        },
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                    ];
+                }
+                if function == DeviceGatewayFunction::QuiesceDevice {
+                    assert_eq!(args[5], 0);
+                    return [0, args[0], args[1], args[2], args[3], args[4], 0, 0];
+                }
+                self.wire.call(function, args)
+            }
+        }
+
+        for stage in [
+            DeviceGatewayFunction::BeginRevoke,
+            DeviceGatewayFunction::QuiesceDevice,
+            DeviceGatewayFunction::StopAndReleaseDevice,
+        ] {
+            let (life, mut objects, driver, device_a, _) = live_device_fixture();
+            let fact = life.start_fact(driver).unwrap();
+            let physical_b = PhysicalDeviceId::new(2, 1).unwrap();
+            let lease_b = DeviceLeaseId::new(2, 1).unwrap();
+            let grant_b = PhysicalDeviceLeaseGrant::new(
+                physical_b,
+                lease_b,
+                7,
+                11,
+                DeviceClass::Block,
+                DmaIsolation::NoIommuBounce,
+                WorkspaceResourceIdentity::new(2, 1).unwrap(),
+                1,
+                [
+                    DeviceWindowGrant::new(0, 2, true).unwrap(),
+                    DeviceWindowGrant::unused(),
+                    DeviceWindowGrant::unused(),
+                    DeviceWindowGrant::unused(),
+                ],
+            )
+            .unwrap();
+            let device_b = objects
+                .mint_device(
+                    DeviceLeaseReceipt::from_gateway_grant(
+                        grant_b,
+                        driver,
+                        fact.lifecycle_epoch,
+                        fact.context.workspace.workspace,
+                        fact.address_space,
+                        1,
+                        RevocationStamp::new(9, 1),
+                    )
+                    .unwrap(),
+                )
+                .unwrap();
+            let binding_b = objects.devices().binding(device_b).unwrap();
+            let mut waits = WaitCore::<2, 2, 2>::new();
+            let source_a = objects
+                .devices_mut()
+                .arm_interrupt_wait_source(&mut waits, device_a)
+                .unwrap();
+            let source_b = objects
+                .devices_mut()
+                .arm_interrupt_wait_source(&mut waits, device_b)
+                .unwrap();
+            let claim_b = DeviceInterruptClaimGrant::new(
+                DeviceInterruptRouteId::new(2, 1).unwrap(),
+                physical_b,
+                lease_b,
+                7,
+                9,
+                1,
+            )
+            .unwrap();
+            let mut slot = DeviceGenerationOwnerSlot::Live(DeviceGenerationOwner::new(
+                BootGenerationId::new(1).unwrap(),
+                DeviceGatewayOperationAuthority::from_floor_for_test(20).unwrap(),
+                DeviceGatewaySession::new(StopAndInterruptTransport {
+                    wire: InterruptWireTransport {
+                        pending: Some(claim_b),
+                        completed: None,
+                        revoke: None,
+                        corrupt_read_once: false,
+                        reject_complete_once: false,
+                        corrupt_complete_once: false,
+                        corrupt_stop_once: false,
+                        reads: 0,
+                        completions: 0,
+                        stops: 0,
+                    },
+                    pending_once: Some(stage),
+                }),
+                NoDmaControlPage,
+            ));
+            assert!(!slot.interrupts_blocked(objects.devices().has_pending_interrupt()));
+            let exit = ExitOperationId::new(70).unwrap();
+            let begin =
+                |owner: &mut DeviceGenerationOwner<StopAndInterruptTransport, NoDmaControlPage>,
+                 objects: &mut Objects,
+                 waits: &mut WaitCore<2, 2, 2>| {
+                    owner
+                        .begin_device_lifecycle_revoke(
+                            objects.devices_mut(),
+                            waits,
+                            device_a,
+                            driver,
+                            exit,
+                            |_| Ok(()),
+                            |(), _, _| {},
+                        )
+                        .map(|_| ())
+                };
+            if stage != DeviceGatewayFunction::BeginRevoke {
+                begin(slot.get_mut().unwrap(), &mut objects, &mut waits).unwrap();
+            }
+            if stage == DeviceGatewayFunction::StopAndReleaseDevice {
+                slot.get_mut()
+                    .unwrap()
+                    .quiesce_device_lifecycle_revoke(objects.devices_mut(), device_a, driver, exit)
+                    .unwrap();
+            }
+            let result = match stage {
+                DeviceGatewayFunction::BeginRevoke => {
+                    begin(slot.get_mut().unwrap(), &mut objects, &mut waits)
+                }
+                DeviceGatewayFunction::QuiesceDevice => slot
+                    .get_mut()
+                    .unwrap()
+                    .quiesce_device_lifecycle_revoke(objects.devices_mut(), device_a, driver, exit),
+                DeviceGatewayFunction::StopAndReleaseDevice => {
+                    slot.get_mut().unwrap().finish_device_lifecycle_revoke(
+                        objects.devices_mut(),
+                        &mut waits,
+                        device_a,
+                        driver,
+                        exit,
+                    )
+                }
+                _ => unreachable!(),
+            };
+            assert_eq!(result, Err(KernelStatus::WouldBlock));
+            assert!(!objects.devices().has_pending_interrupt());
+            assert_eq!(waits.next_deadline(), Ok(None));
+            let blocked = slot.interrupts_blocked(objects.devices().has_pending_interrupt());
+            assert_eq!(
+                formal_active_sie_mask_from_blocked(blocked),
+                0,
+                "pending stage {stage:?}"
+            );
+            assert_eq!(formal_resumable_idle_sie_mask_from_blocked(blocked), 1 << 5);
+            let retained = objects
+                .devices()
+                .preflight_device_revoke_start(device_a, driver, exit)
+                .unwrap()
+                .unwrap();
+            assert_eq!(retained.operation.raw(), 20);
+            // The mask prevents native ingress; the original foreign-operation gate remains strict.
+            assert_eq!(
+                slot.get_mut().unwrap().read_interrupt_claim(),
+                Err(KernelStatus::ProviderDead)
+            );
+            assert_eq!(slot.get_mut().unwrap().gateway.transport.wire.reads, 0);
+            assert_eq!(objects.devices().binding(device_b), Ok(binding_b));
+            assert_eq!(waits.source_snapshot(source_b), Ok((0, 0)));
+            if stage == DeviceGatewayFunction::BeginRevoke {
+                begin(slot.get_mut().unwrap(), &mut objects, &mut waits).unwrap();
+            }
+            if stage != DeviceGatewayFunction::StopAndReleaseDevice {
+                slot.get_mut()
+                    .unwrap()
+                    .quiesce_device_lifecycle_revoke(objects.devices_mut(), device_a, driver, exit)
+                    .unwrap();
+            }
+            slot.get_mut()
+                .unwrap()
+                .finish_device_lifecycle_revoke(
+                    objects.devices_mut(),
+                    &mut waits,
+                    device_a,
+                    driver,
+                    exit,
+                )
+                .unwrap();
+            assert_eq!(
+                waits.source_snapshot(source_a),
+                Err(KernelStatus::StaleHandle)
+            );
+            assert!(!slot.interrupts_blocked(objects.devices().has_pending_interrupt()));
+            assert_eq!(formal_active_sie_mask_from_blocked(false), 1 << 9);
+            let delivery =
+                publish_device_interrupt(slot.get_mut().unwrap(), objects.devices_mut(), &mut waits)
+                    .unwrap()
+                    .unwrap();
+            assert_eq!(delivery.device, device_b);
+            assert_eq!(
+                objects.devices().pending_interrupt_claim(device_b, 1),
+                Ok(claim_b)
+            );
+            assert_eq!(waits.source_snapshot(source_b), Ok((1, 1)));
+            assert_eq!(
+                formal_active_sie_mask_from_blocked(
+                    slot.interrupts_blocked(objects.devices().has_pending_interrupt())
+                ),
+                0
+            );
+            let ack = objects
+                .devices()
+                .preflight_interrupt_ack(&waits, device_b, claim_b)
+                .unwrap();
+            slot.get_mut()
+                .unwrap()
+                .complete_interrupt_claim(claim_b)
+                .unwrap();
+            objects.devices_mut().commit_interrupt_ack(&mut waits, ack);
+            slot.get_mut()
+                .unwrap()
+                .commit_finish_interrupt_completion(claim_b);
+            assert!(!slot.interrupts_blocked(objects.devices().has_pending_interrupt()));
+            assert_eq!(objects.devices().binding(device_b), Ok(binding_b));
+            assert_eq!(slot.get_mut().unwrap().gateway.transport.wire.reads, 1);
+            assert_eq!(
+                slot.get_mut().unwrap().gateway.transport.wire.completions,
+                1
+            );
+        }
     }
 
     #[test]

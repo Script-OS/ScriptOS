@@ -620,6 +620,11 @@ response被本地ledger消费并完成scrub后，page才可借给下一事务。
 `reconciliation_operation`，12–24就不得开始或恢复另一条private事务。这里的互斥边界是整个generation
 owner，而不是某个wire子协议；MMIO、DMA和interrupt不能各自维持一条不确定事务。
 
+VS restore/idle 的 SEIE 必须同时观察原 Device pending claim 与该 transport journal；Live owner
+非 Idle 或 gateway 仍需 reconciliation 时不得准入新的外部 interrupt。原 Active resource progress
+返回 pending 后，先扫描独立 Ready 与处理到期 Wait，再以原 idle 栈重置循环重试；不得在没有有限
+deadline 时仅屏蔽 SEIE 后 WFI。journal 被原操作消费以后才重新开启 ingress，不增加缓存 mask。
+
 physical external interrupt不直接变成VU trap或普通IPC message。HiveBase先在per-generation bounded
 claim ledger记录`PhysicalDeviceId + lease/epoch + source identity/epoch + sequence`，再只向该workspace
 当前formal generation的exact decision hart注入VSEIP。VS external trap通过function 22读取此前formal

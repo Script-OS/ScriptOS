@@ -7838,12 +7838,13 @@ where
         owner.commit_finish_interrupt_delivery(claim);
     }
 
-    /// Total machine-neutral fact consumed by the formal RISC-V artifact's CSR projection.
+    /// Read-only CSR projection of the original Device and generation transport owners.
     #[cfg(target_arch = "riscv64")]
-    pub(crate) unsafe fn formal_has_pending_device_interrupt(target: *mut Self) -> bool {
-        unsafe { &*core::ptr::addr_of!((*target).objects) }
+    pub(crate) unsafe fn formal_device_interrupts_blocked(target: *mut Self) -> bool {
+        let pending = unsafe { &*core::ptr::addr_of!((*target).objects) }
             .devices()
-            .has_pending_interrupt()
+            .has_pending_interrupt();
+        unsafe { &*core::ptr::addr_of!((*target).device_generation) }.interrupts_blocked(pending)
     }
 
     /// Rebind the sole PM execution admitted after the exact MM StartCommit failure.  This is a

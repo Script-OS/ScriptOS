@@ -4742,34 +4742,34 @@ unsafe fn write_sie(value: u64) {
 const FORMAL_VS_STIE: u64 = 1u64 << 5;
 const FORMAL_VS_SEIE: u64 = 1u64 << 9;
 
-const fn formal_active_sie_mask_from_pending(has_pending_device_interrupt: bool) -> u64 {
-    if has_pending_device_interrupt {
+pub(crate) const fn formal_active_sie_mask_from_blocked(interrupts_blocked: bool) -> u64 {
+    if interrupts_blocked {
         0
     } else {
         FORMAL_VS_SEIE
     }
 }
 
-const fn formal_resumable_idle_sie_mask_from_pending(has_pending_device_interrupt: bool) -> u64 {
-    FORMAL_VS_STIE | formal_active_sie_mask_from_pending(has_pending_device_interrupt)
+pub(crate) const fn formal_resumable_idle_sie_mask_from_blocked(interrupts_blocked: bool) -> u64 {
+    FORMAL_VS_STIE | formal_active_sie_mask_from_blocked(interrupts_blocked)
 }
 
 #[cfg(target_arch = "riscv64")]
 unsafe fn formal_active_sie_mask(runtime: *mut FormalRuntime) -> u64 {
-    formal_active_sie_mask_from_pending(unsafe {
-        FormalRuntime::formal_has_pending_device_interrupt(runtime)
+    formal_active_sie_mask_from_blocked(unsafe {
+        FormalRuntime::formal_device_interrupts_blocked(runtime)
     })
 }
 
 #[cfg(target_arch = "riscv64")]
 unsafe fn formal_resumable_idle_sie_mask(runtime: *mut FormalRuntime) -> u64 {
-    formal_resumable_idle_sie_mask_from_pending(unsafe {
-        FormalRuntime::formal_has_pending_device_interrupt(runtime)
+    formal_resumable_idle_sie_mask_from_blocked(unsafe {
+        FormalRuntime::formal_device_interrupts_blocked(runtime)
     })
 }
 
-/// Assembly restore consumes the sole Device-authority pending fact. The returned mask is a
-/// machine projection only; it is not cached in scheduler or Device state.
+/// Assembly restore consumes the original Device and private transport facts. The returned
+/// mask is a machine projection only; it is not cached in scheduler or Device state.
 #[cfg(target_arch = "riscv64")]
 #[no_mangle]
 pub extern "C" fn formal_active_sie_mask_rust() -> usize {
@@ -5191,11 +5191,13 @@ pub extern "C" fn formal_resumable_idle_arm_rust() -> usize {
     }
     let now = unsafe { FormalRuntime::formal_boot_now(runtime) }
         .unwrap_or_else(|_| formal_runtime_stop());
-    match unsafe { progress_generation_resources(runtime, publication, now) } {
-        Ok(true) => unsafe { formal_resumable_idle_entry() },
-        Ok(false) | Err(KernelStatus::WouldBlock) => {}
-        Err(_) => formal_runtime_stop(),
-    }
+    let resources_pending =
+        match unsafe { progress_generation_resources(runtime, publication, now) } {
+            Ok(true) => unsafe { formal_resumable_idle_entry() },
+            Ok(false) => false,
+            Err(KernelStatus::WouldBlock) => true,
+            Err(_) => formal_runtime_stop(),
+        };
     match unsafe { &*publication }.preflight_formal_next_ready_target(|target| unsafe {
         FormalRuntime::formal_scheduler_target_available(
             runtime,
@@ -5216,6 +5218,12 @@ pub extern "C" fn formal_resumable_idle_arm_rust() -> usize {
     if !wakes.as_slice().is_empty() {
         formal_checked_sbi_time(u64::MAX);
         unsafe { formal_resume_wait(runtime, publication, observed_generation, wakes) }
+    }
+    if resources_pending {
+        // Ready survivors and expired waits had their original scheduling opportunity. Retry
+        // the retained operation on a reset idle stack before arming WFI: Stop can block SEIE
+        // even when WaitCore has no finite deadline to provide another kernel entry.
+        unsafe { formal_resumable_idle_entry() }
     }
     let deadline = waits
         .next_deadline()
@@ -13008,6 +13016,13 @@ mod tests {
         assert!(arm.find("read_sstatus()").unwrap() < arm_health);
         assert!(arm_health < arm.find("formal_boot_now").unwrap());
         assert!(arm_health < arm.find("expire_due").unwrap());
+        let progress = arm.find("let resources_pending =").unwrap();
+        let ready = arm.find("preflight_formal_next_ready_target").unwrap();
+        let expiry = arm.find("expire_due").unwrap();
+        let retry = arm.find("if resources_pending {").unwrap();
+        let deadline = arm.find("next_deadline").unwrap();
+        assert!(progress < ready && ready < expiry && expiry < retry && retry < deadline);
+        assert!(arm[retry..deadline].contains("formal_resumable_idle_entry()"));
 
         let trap_start = source
             .find("pub extern \"C\" fn formal_resumable_idle_trap_rust()")
@@ -15338,14 +15353,14 @@ mod tests {
 
     #[test]
     fn formal_device_pending_masks_are_exact_and_idle_requires_timer_progress() {
-        assert_eq!(formal_active_sie_mask_from_pending(false), FORMAL_VS_SEIE);
-        assert_eq!(formal_active_sie_mask_from_pending(true), 0);
+        assert_eq!(formal_active_sie_mask_from_blocked(false), FORMAL_VS_SEIE);
+        assert_eq!(formal_active_sie_mask_from_blocked(true), 0);
         assert_eq!(
-            formal_resumable_idle_sie_mask_from_pending(false),
+            formal_resumable_idle_sie_mask_from_blocked(false),
             FORMAL_VS_STIE | FORMAL_VS_SEIE
         );
         assert_eq!(
-            formal_resumable_idle_sie_mask_from_pending(true),
+            formal_resumable_idle_sie_mask_from_blocked(true),
             FORMAL_VS_STIE
         );
         assert_eq!(preflight_formal_idle_external_reentry(true, true), Ok(()));
