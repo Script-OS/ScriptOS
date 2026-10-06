@@ -69,6 +69,8 @@ MM 的[本地 typed 合同、complete artifact 与 Entry gate](evidence/20261005
 
 B1 的 [完整 root provenance 输入门](evidence/20261006-b1-source-provenance.md)已补入既有 approved source encoder，按同一 Manifest 的 canonical 九/四根、PackageRevision、epoch 和 roster 验签。此 host 前置仍不完成 B1 2.2/2.3/2.5；实际完整 producer、lease/handoff 与分类 consumer 必须共同交付后才能签收 B2 前置。
 
+原 B1 2.2 的 [两侧 Foundation 六工件生产入口](evidence/20261006-b1-foundation-artifacts.md)现已复用既有 M1 PM/MM 与 Audit builder，固定两侧3/7/11、组内 workspace/gen 一致及跨 VM workspace 不同；新 M1 配置实际 PM/MM/Audit ELF 生成六份完整 artifact。packaging lib 157 passed/11 ignored，独立 actual 用例1 passed；fixture 部署/provenance 不代签唯一 provisioning 或最终 Manifest 批准。完整九/四根、两 kernel、source/handoff、grants 和运行时仍开放，2.2/2.3/2.5 不勾选。
+
 ### B2 — 一次性物化与分阶段启动
 
 | 项目 | 合同 |

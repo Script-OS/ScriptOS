@@ -475,6 +475,51 @@ pub fn build_audit_root_artifact(
     build_c3_system_root_artifact(elf, policy, provenance, C3SystemRootKind::Audit)
 }
 
+/// Produce the two M1 Foundation groups in SYSTEM/normal order, each in PM/MM/Audit order.
+/// The three ELF inputs are shared across the VMs; deployment and detached build records remain
+/// explicit per artifact. Fixed local image indices and workspace consistency are checked before
+/// building either group. Audit uses its existing collector/spool contract in both VMs.
+///
+/// These six artifacts are pre-kernel construction inputs, not an approved M1 root set. The full
+/// producer must add the WorkspaceSeeds, derive the actual kernel pair, and reconcile all nine/
+/// four roots and attestations with the same final machine manifest before encoding a source.
+pub fn build_m1_foundation_root_artifacts(
+    elfs: [&[u8]; 3],
+    policies: [[C3SystemRootBuildPolicy; 3]; 2],
+    provenance: [[SystemRootBuildProvenance<'_>; 3]; 2],
+) -> Result<[[C3SystemRootArtifact; 3]; 2], C3SystemRootBuildError> {
+    for group in &policies {
+        for (index, policy) in group.iter().copied().enumerate() {
+            validate_c3_system_root_policy(policy)?;
+            if policy.root_image_bytes_object != index as u32 * 4 + 3
+                || policy.system_workspace_id != group[0].system_workspace_id
+                || policy.workspace_generation != group[0].workspace_generation
+            {
+                return Err(C3SystemRootBuildError::InvalidPolicy);
+            }
+        }
+    }
+    if policies[0][0].system_workspace_id == policies[1][0].system_workspace_id {
+        return Err(C3SystemRootBuildError::InvalidPolicy);
+    }
+    let [system_provenance, normal_provenance] = provenance;
+    let build_group = |policies: [C3SystemRootBuildPolicy; 3],
+                       provenance: [SystemRootBuildProvenance<'_>; 3],
+                       system|
+     -> Result<[C3SystemRootArtifact; 3], C3SystemRootBuildError> {
+        let [pm, mm, audit] = provenance;
+        Ok([
+            build_m1_pm_root_artifact(elfs[0], policies[0], pm, system)?,
+            build_m1_mm_root_artifact(elfs[1], policies[1], mm, system)?,
+            build_audit_root_artifact(elfs[2], policies[2], audit)?,
+        ])
+    };
+    Ok([
+        build_group(policies[0], system_provenance, true)?,
+        build_group(policies[1], normal_provenance, false)?,
+    ])
+}
+
 /// Build the canonical VirtIO block-driver SYSTEM root artifact (root index 3).
 pub fn build_block_driver_root_artifact(
     elf: &[u8],
@@ -1764,6 +1809,212 @@ mod tests {
             trust_policy_epoch: 7,
             signing_key,
         }
+    }
+
+    fn m1_foundation_policies() -> [[C3SystemRootBuildPolicy; 3]; 2] {
+        std::array::from_fn(|vm| {
+            std::array::from_fn(|root| C3SystemRootBuildPolicy {
+                root_image_bytes_object: root as u32 * 4 + 3,
+                system_workspace_id: root_policy().system_workspace_id + vm as u64,
+                ..root_policy()
+            })
+        })
+    }
+
+    fn m1_foundation_provenance(signing: &SigningKey) -> [[SystemRootBuildProvenance<'_>; 3]; 2] {
+        std::array::from_fn(|_| std::array::from_fn(|_| root_provenance(signing)))
+    }
+
+    #[test]
+    fn m1_foundation_groups_bind_all_six_local_artifacts() {
+        check_m1_foundation_groups([
+            &fixture_elf(),
+            &fixture_elf(),
+            &crate::root_elf::tests::audit_fixture_elf(),
+        ]);
+    }
+
+    #[test]
+    fn m1_foundation_groups_reject_mixed_local_policies_before_building() {
+        let signing = SigningKey::from_bytes(&[0x76; 32]);
+        let valid = m1_foundation_policies();
+        for vm in 0..2 {
+            for root in 0..3 {
+                for field in 0..3 {
+                    let mut wrong = valid;
+                    let policy = &mut wrong[vm][root];
+                    match field {
+                        0 => policy.root_image_bytes_object += 4,
+                        1 => policy.system_workspace_id += 2,
+                        _ => policy.workspace_generation += 1,
+                    }
+                    assert_eq!(
+                        build_m1_foundation_root_artifacts(
+                            [&[]; 3],
+                            wrong,
+                            m1_foundation_provenance(&signing),
+                        ),
+                        Err(C3SystemRootBuildError::InvalidPolicy),
+                        "VM {vm}, root {root}, field {field}",
+                    );
+                }
+            }
+        }
+        let mut same_workspace = valid;
+        for policy in &mut same_workspace[1] {
+            policy.system_workspace_id = valid[0][0].system_workspace_id;
+        }
+        assert_eq!(
+            build_m1_foundation_root_artifacts(
+                [&[]; 3],
+                same_workspace,
+                m1_foundation_provenance(&signing),
+            ),
+            Err(C3SystemRootBuildError::InvalidPolicy),
+        );
+    }
+
+    #[test]
+    fn m1_foundation_groups_propagate_original_elf_and_provenance_rejections() {
+        let signing = SigningKey::from_bytes(&[0x76; 32]);
+        let ordinary = fixture_elf();
+        let audit = crate::root_elf::tests::audit_fixture_elf();
+        let elfs = [&ordinary[..], &ordinary[..], &audit[..]];
+        for root in 0..3 {
+            let mut wrong = elfs;
+            wrong[root] = &[];
+            assert!(matches!(
+                build_m1_foundation_root_artifacts(
+                    wrong,
+                    m1_foundation_policies(),
+                    m1_foundation_provenance(&signing),
+                ),
+                Err(C3SystemRootBuildError::Package(
+                    SystemRootPackageBuildError::Root(_)
+                )),
+            ));
+        }
+        for vm in 0..2 {
+            for root in 0..3 {
+                let mut wrong = m1_foundation_provenance(&signing);
+                wrong[vm][root].trust_policy_epoch = 0;
+                assert!(matches!(
+                    build_m1_foundation_root_artifacts(elfs, m1_foundation_policies(), wrong),
+                    Err(C3SystemRootBuildError::Package(
+                        SystemRootPackageBuildError::InvalidProvenance(_)
+                    )),
+                ));
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires pinned M1 PM/MM/Audit ELFs via SCRIPTOS_M1_{PM,MM,AUDIT}_ELF"]
+    fn m1_foundation_real_elfs_build_both_local_groups() {
+        let elfs = ["PM", "MM", "AUDIT"].map(|role| {
+            let path = std::env::var(format!("SCRIPTOS_M1_{role}_ELF"))
+                .expect("actual M1 Foundation ELF path is required");
+            std::fs::read(path).expect("actual M1 Foundation ELF must be readable")
+        });
+        let artifacts = check_m1_foundation_groups(elfs.each_ref().map(Vec::as_slice));
+        if let Some(path) = std::env::var_os("SCRIPTOS_M1_FOUNDATION_ARTIFACT_DIR") {
+            let directory = std::path::Path::new(&path);
+            std::fs::create_dir_all(directory).unwrap();
+            for (vm, group) in ["system", "normal"].into_iter().zip(&artifacts) {
+                for (role, artifact) in ["pm", "mm", "audit"].into_iter().zip(group) {
+                    for (kind, bytes) in [
+                        ("plan", artifact.plan()),
+                        ("image", artifact.image()),
+                        ("context", artifact.execution_context()),
+                        ("handles", artifact.initial_handle_plan()),
+                        (
+                            "provenance",
+                            artifact.build_provenance_attestation().as_slice(),
+                        ),
+                    ] {
+                        std::fs::write(directory.join(format!("{vm}-{role}.{kind}")), bytes)
+                            .unwrap();
+                    }
+                }
+            }
+        }
+    }
+
+    fn check_m1_foundation_groups(elfs: [&[u8]; 3]) -> [[C3SystemRootArtifact; 3]; 2] {
+        let signing = SigningKey::from_bytes(&[0x76; 32]);
+        let policies = m1_foundation_policies();
+        let artifacts =
+            build_m1_foundation_root_artifacts(elfs, policies, m1_foundation_provenance(&signing))
+                .unwrap();
+        for (vm, group) in artifacts.iter().enumerate() {
+            let system = vm == 0;
+            let profiles = [
+                group[0].m1_pm_machine_boot_root_profile(system).unwrap(),
+                group[1].m1_mm_machine_boot_root_profile(system).unwrap(),
+                group[2].machine_boot_root_profile().unwrap(),
+            ];
+            for (root, (artifact, profile)) in group.iter().zip(profiles).enumerate() {
+                assert_eq!(profile.root_role_id, C3_ROOT_ROLE_IDS[root]);
+                assert_eq!(profile.direct_dependency_mask, [0, 1, 2][root]);
+                assert_eq!(profile.pm_genesis, root == 0);
+                assert_eq!(profile.memory_handoff_recipient, root == 1);
+                assert_eq!(
+                    profile.system_workspace_id,
+                    policies[vm][root].system_workspace_id
+                );
+                assert_eq!(
+                    profile.workspace_generation,
+                    policies[vm][root].workspace_generation
+                );
+                let plan = RootImagePlanView::parse(artifact.plan()).unwrap();
+                assert_eq!(plan.header().root_image_bytes_object, root as u32 * 4 + 3);
+                assert_eq!(
+                    BuildProvenanceView::parse(artifact.build_provenance_attestation())
+                        .unwrap()
+                        .payload()
+                        .package_revision_digest,
+                    artifact.package_revision_digest(),
+                );
+                assert!(profile.driver_dma_windows.is_empty());
+                assert!(profile.bulk_buffer_windows.is_empty());
+                assert!(profile.initial_handles.iter().all(|handle| !matches!(
+                    handle.publication,
+                    shared::boot_policy::MachineHandlePublicationProfile::Device(_)
+                )));
+            }
+            // A Foundation prefix does not satisfy either complete nine/four-root M1 admission.
+            let prefix = shared::boot_policy::BootServiceSetPolicyProfile::new(&profiles).unwrap();
+            assert!(
+                shared::boot_policy::M1WorkspaceBootPolicyProfile::check_local_roots(
+                    system, prefix
+                )
+                .is_none()
+            );
+            assert!(group[0].m1_pm_machine_boot_root_profile(!system).is_err());
+            assert!(group[1].m1_mm_machine_boot_root_profile(!system).is_err());
+        }
+        assert_eq!(
+            artifacts[0][0].package_revision_digest(),
+            artifacts[1][0].package_revision_digest()
+        );
+        assert_ne!(artifacts[0][0].image(), artifacts[1][0].image());
+        assert_ne!(
+            artifacts[0][1].package_revision_digest(),
+            artifacts[1][1].package_revision_digest()
+        );
+        assert_eq!(
+            artifacts[0][2].package_revision_digest(),
+            artifacts[1][2].package_revision_digest()
+        );
+        assert_eq!(artifacts[0][2].plan(), artifacts[1][2].plan());
+        assert_eq!(artifacts[0][2].image(), artifacts[1][2].image());
+        for root in 0..3 {
+            assert_ne!(
+                artifacts[0][root].execution_context(),
+                artifacts[1][root].execution_context()
+            );
+        }
+        artifacts
     }
 
     fn fixture_elf() -> Vec<u8> {
