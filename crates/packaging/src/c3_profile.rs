@@ -9,7 +9,9 @@ use shared::{
     boot_kernel::{KernelBootstrapPlacementProfile, KERNEL_PAGE_BYTES},
     boot_policy::{
         BootServiceSetMemoryPolicyProfile, BootServiceSetPolicyProfile,
-        M1WorkspaceBootPolicyProfile, MachineBootRootProfile, MachineHandlePublicationProfile,
+        M1BootTopologyPolicyProfile, M1RawStoreCaller, M1RawStoreCallerBinding,
+        M1RawStorePolicyProfile, M1RawStoreRootBuildProfile, M1WorkspaceBootPolicyProfile,
+        MachineBootRootProfile, MachineHandlePublicationProfile,
     },
     boot_root::RootImagePlanView,
     device_gateway::{DeviceClass, DmaDirection, DmaIsolation, PinnedDmaKind},
@@ -18,6 +20,7 @@ use shared::{
         InvocationTransferModeSet,
     },
     kernel_abi::{ExecutionClass, HandleType, InvokeMode, TrapAbiClass},
+    raw_store::RawStoreDomainId,
 };
 
 use crate::{
@@ -195,6 +198,102 @@ pub fn emit_boot_service_set_profile_source(
         );
     }
     Ok(source)
+}
+
+/// Emit the exact pre-ELF M1 RawStore profile as one typed constant.
+///
+/// The boot-root roles are paired to their semantic caller rows by domain and operation mask;
+/// role IDs are never inferred from caller discriminants or roster indices.
+pub fn emit_m1_raw_store_root_source(
+    profile: M1RawStoreRootBuildProfile,
+) -> Result<String, C3ProfileSourceError> {
+    let bindings = profile.raw_store().bindings();
+    let boot = profile.boot_bindings();
+    let role_for = |caller: M1RawStoreCaller| -> Result<u64, C3ProfileSourceError> {
+        let row = bindings
+            .iter()
+            .find(|binding| binding.caller == caller)
+            .ok_or(C3ProfileSourceError::InvalidProfile)?;
+        boot.iter()
+            .find(|binding| {
+                binding.domain == row.domain && binding.operation_mask == row.operation_mask
+            })
+            .map(|binding| binding.root_role_id)
+            .ok_or(C3ProfileSourceError::InvalidProfile)
+    };
+    let audit_role = role_for(M1RawStoreCaller::SystemAudit)?;
+    let package_role = role_for(M1RawStoreCaller::SystemPackage)?;
+    let assembler_role = role_for(M1RawStoreCaller::SystemAssembler)?;
+
+    let mut source =
+        String::from("// Generated from the checked pre-ELF M1 RawStore profile; do not edit.\n\n");
+    writeln!(
+        source,
+        "pub const PROFILE: shared::boot_policy::M1RawStoreRootBuildProfile = match shared::boot_policy::M1RawStorePolicyProfile::new(&["
+    )
+    .unwrap();
+    for binding in bindings {
+        writeln!(
+            source,
+            "    shared::boot_policy::M1RawStoreCallerBinding {{ caller: shared::boot_policy::M1RawStoreCaller::{}, domain: match shared::raw_store::RawStoreDomainId::new({}) {{ Some(domain) => domain, None => panic!(\"generated RawStore domain is nonzero\"), }}, operation_mask: {} }},",
+            m1_raw_store_caller_name(binding.caller),
+            binding.domain.raw(),
+            binding.operation_mask
+        )
+        .unwrap();
+    }
+    writeln!(
+        source,
+        "]) {{\n    Some(raw_store) => match shared::boot_policy::M1RawStoreRootBuildProfile::new(raw_store, {}, {}, {}, {}) {{\n        Some(profile) => profile,\n        None => panic!(\"generated M1 RawStore roles are distinct\"),\n    }},\n    None => panic!(\"generated M1 RawStore policy is canonical\"),\n}};",
+        profile.root_role_id(), audit_role, package_role, assembler_role
+    )
+    .unwrap();
+    Ok(source)
+}
+
+/// Compare generated pre-ELF M1 RawStore source with roles and all caller rows in the checked
+/// final topology. This is a data reconciliation check, not source authentication or approval.
+pub fn check_m1_raw_store_root_source(
+    source: &str,
+    topology: M1BootTopologyPolicyProfile<'_>,
+) -> Result<(), C3ProfileSourceError> {
+    let expected = emit_m1_raw_store_root_source(topology.raw_store_root_build_profile())?;
+    if source != expected {
+        return Err(C3ProfileSourceError::InvalidProfile);
+    }
+    Ok(())
+}
+
+fn m1_raw_store_caller_name(caller: M1RawStoreCaller) -> &'static str {
+    match caller {
+        M1RawStoreCaller::SystemPackage => "SystemPackage",
+        M1RawStoreCaller::SystemIdentity => "SystemIdentity",
+        M1RawStoreCaller::SystemCredential => "SystemCredential",
+        M1RawStoreCaller::SystemAssembler => "SystemAssembler",
+        M1RawStoreCaller::SystemAudit => "SystemAudit",
+        M1RawStoreCaller::NormalAssembler => "NormalAssembler",
+        M1RawStoreCaller::NormalAudit => "NormalAudit",
+        M1RawStoreCaller::NormalVfs => "NormalVfs",
+        M1RawStoreCaller::NormalEnvironment => "NormalEnvironment",
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn m1_raw_store_test_profile() -> M1RawStoreRootBuildProfile {
+    let operation_mask = shared::raw_store_service::raw_store_boot_operation_mask(&[
+        shared::raw_store_service::RAW_STORE_OPERATION_READ_OBJECT_RANGE,
+        shared::raw_store_service::RAW_STORE_OPERATION_BEGIN_OBJECT_PUT,
+    ])
+    .unwrap();
+    let domains = [90, 10, 70, 30, 50, 20, 80, 40, 60];
+    let bindings: [M1RawStoreCallerBinding; 9] =
+        core::array::from_fn(|index| M1RawStoreCallerBinding {
+            caller: shared::boot_policy::M1_RAW_STORE_CALLERS[index],
+            domain: RawStoreDomainId::new(domains[index]).unwrap(),
+            operation_mask,
+        });
+    let raw_store = M1RawStorePolicyProfile::new(&bindings).unwrap();
+    M1RawStoreRootBuildProfile::new(raw_store, 77, 83, 19, 41).unwrap()
 }
 
 /// Serialize one local M1 kernel's pre-ELF construction input.
@@ -727,6 +826,163 @@ mod tests {
         entropy_root::EntropyRootBuildPolicy,
         system_root_package::{NativeBuildContract, SystemRootBuildProvenance},
     };
+    use shared::{
+        boot_policy::{
+            MachineBootRootMemoryPolicy, MachineDevicePolicyProfile, MachineInitialHandlePolicy,
+            MachineMemoryReserves,
+        },
+        device_gateway::{DeviceClass, DmaIsolation, DEVICE_RIGHT_MAP_MMIO},
+        resource_policy::MemoryPageLimits,
+        startup_abi::EntryContractId,
+    };
+
+    const M1_TEST_ENTRY: EntryContractId = EntryContractId::new([0xC3; 16]).unwrap();
+    const M1_TEST_LIMITS: MemoryPageLimits = MemoryPageLimits {
+        virtual_pages: 1024,
+        preserve_pages: 512,
+        resident_pages: 256,
+    };
+    const M1_TEST_HANDLE: MachineInitialHandlePolicy = MachineInitialHandlePolicy {
+        initial_handle_plan_digest: [3; 32],
+        handle_index: 0,
+        deadline_window_ticks: 10,
+        publication: MachineHandlePublicationProfile::None,
+    };
+    const M1_TEST_BLOCK_HANDLE: MachineInitialHandlePolicy = MachineInitialHandlePolicy {
+        publication: MachineHandlePublicationProfile::Device(MachineDevicePolicyProfile {
+            platform_resource_digest: [0xB1; 32],
+            device_class: DeviceClass::Block,
+            isolation: DmaIsolation::NoIommuBounce,
+            grant_rights: DEVICE_RIGHT_MAP_MMIO,
+            activation_policy_revision: 1,
+            normal_block_start_lba: 1,
+            logical_block_bytes: 512,
+        }),
+        ..M1_TEST_HANDLE
+    };
+    const M1_TEST_ENTROPY_HANDLE: MachineInitialHandlePolicy = MachineInitialHandlePolicy {
+        publication: MachineHandlePublicationProfile::Device(MachineDevicePolicyProfile {
+            platform_resource_digest: [0xB2; 32],
+            device_class: DeviceClass::Entropy,
+            isolation: DmaIsolation::NoIommuBounce,
+            grant_rights: DEVICE_RIGHT_MAP_MMIO,
+            activation_policy_revision: 1,
+            normal_block_start_lba: 0,
+            logical_block_bytes: 0,
+        }),
+        ..M1_TEST_HANDLE
+    };
+
+    fn m1_test_root(
+        role_id: u64,
+        dependency_mask: u16,
+        pm_genesis: bool,
+        memory_handoff: bool,
+        system_workspace_id: u64,
+        handles: &'static [MachineInitialHandlePolicy],
+    ) -> MachineBootRootProfile<'static> {
+        MachineBootRootProfile {
+            root_role_id: role_id,
+            direct_dependency_mask: dependency_mask,
+            pm_genesis,
+            memory_handoff_recipient: memory_handoff,
+            root_image_plan_digest: [1; 32],
+            execution_context_digest: [2; 32],
+            initial_handle_plan_digest: [3; 32],
+            root_image_bytes_digest: [4; 32],
+            package_revision_digest: [5; 32],
+            ready_contract_digest: [6; 32],
+            entry_contract: M1_TEST_ENTRY,
+            execution_class: ExecutionClass::NativeRv64Integer,
+            kernel_abi_revision: shared::kernel_abi::KERNEL_ABI_REVISION,
+            trap_abi_class: TrapAbiClass::ScriptOsNative,
+            startup_abi_revision: 1,
+            loader_policy_revision: 1,
+            system_workspace_id,
+            workspace_generation: 1,
+            identity_policy_revision: 1,
+            charge_policy_revision: 1,
+            grant_policy_revision: 1,
+            initial_handle_count: handles.len() as u32,
+            launch_timeout_ticks: 100,
+            layout_window_start: 0x4000_0000,
+            layout_window_end: 0x8000_0000,
+            max_stack_random_padding: 0x100,
+            initial_handles: handles,
+            driver_dma_windows: &[],
+            bulk_buffer_windows: &[],
+        }
+    }
+
+    fn checked_m1_topology(
+        raw_store: M1RawStorePolicyProfile,
+        provider_role: u64,
+        audit_role: u64,
+    ) -> M1BootTopologyPolicyProfile<'static> {
+        let system_roots = [
+            m1_test_root(1, 0, true, false, 1, &[]),
+            m1_test_root(2, 1, false, true, 1, &[]),
+            m1_test_root(audit_role, 1 << 1, false, false, 1, &[]),
+            m1_test_root(4, 1 << 2, false, false, 1, &[M1_TEST_BLOCK_HANDLE]),
+            m1_test_root(5, 1 << 2, false, false, 1, &[M1_TEST_ENTROPY_HANDLE]),
+            m1_test_root(provider_role, 1 << 2 | 1 << 3, false, false, 1, &[]),
+            m1_test_root(7, 1 << 2 | 1 << 4, false, false, 1, &[]),
+            m1_test_root(19, 1 << 2 | 1 << 5, false, false, 1, &[]),
+            m1_test_root(41, 1 << 2 | 1 << 5 | 1 << 7, false, false, 1, &[]),
+        ];
+        let normal_roots = [
+            m1_test_root(101, 0, true, false, 2, &[]),
+            m1_test_root(102, 1, false, true, 2, &[]),
+            m1_test_root(103, 1 << 1, false, false, 2, &[]),
+            m1_test_root(104, 1 << 2, false, false, 2, &[]),
+        ];
+        let system_memory_roots: &'static mut [MachineBootRootMemoryPolicy; 9] =
+            Box::leak(Box::new(core::array::from_fn(|index| {
+                MachineBootRootMemoryPolicy {
+                    root_role_id: system_roots[index].root_role_id,
+                    limits: M1_TEST_LIMITS,
+                }
+            })));
+        let normal_memory_roots: &'static mut [MachineBootRootMemoryPolicy; 4] =
+            Box::leak(Box::new(core::array::from_fn(|index| {
+                MachineBootRootMemoryPolicy {
+                    root_role_id: normal_roots[index].root_role_id,
+                    limits: M1_TEST_LIMITS,
+                }
+            })));
+        let system_reserves = MachineMemoryReserves {
+            machine_pages: 512,
+            workspace_pages: 512,
+            pager_pages: 128,
+            reclaim_pages: 64,
+        };
+        let system_memory = Box::leak(Box::new(BootServiceSetMemoryPolicyProfile {
+            workspace: M1_TEST_LIMITS,
+            reserves: system_reserves,
+            roots: system_memory_roots,
+        }));
+        let normal_memory = Box::leak(Box::new(BootServiceSetMemoryPolicyProfile {
+            workspace: M1_TEST_LIMITS,
+            reserves: system_reserves,
+            roots: normal_memory_roots,
+        }));
+        let system_roots: &'static mut [MachineBootRootProfile<'static>; 9] =
+            Box::leak(Box::new(system_roots));
+        let normal_roots: &'static mut [MachineBootRootProfile<'static>; 4] =
+            Box::leak(Box::new(normal_roots));
+        let system_set =
+            BootServiceSetPolicyProfile::new_with_runtime_memory(system_roots, system_memory)
+                .unwrap();
+        let normal_set =
+            BootServiceSetPolicyProfile::new_with_runtime_memory(normal_roots, normal_memory)
+                .unwrap();
+        let system =
+            M1WorkspaceBootPolicyProfile::new(true, system_set, [1; 32], [2; 32], [3; 32]).unwrap();
+        let normal =
+            M1WorkspaceBootPolicyProfile::new(false, normal_set, [4; 32], [5; 32], [6; 32])
+                .unwrap();
+        M1BootTopologyPolicyProfile::new(system, normal, raw_store).unwrap()
+    }
 
     fn root_policy(root_image_bytes_object: u32) -> C3SystemRootBuildPolicy {
         C3SystemRootBuildPolicy {
@@ -986,6 +1242,112 @@ mod tests {
         assert!(
             output.status.success(),
             "generated source failed to compile\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        );
+    }
+
+    #[test]
+    fn emitted_m1_raw_store_source_round_trips_checked_profile() {
+        let profile = m1_raw_store_test_profile();
+        let source = emit_m1_raw_store_root_source(profile).unwrap();
+        assert!(source.contains("pub const PROFILE:"));
+        assert!(source.contains("M1RawStoreCaller::SystemPackage"));
+        assert!(source.contains("M1RawStoreCaller::NormalEnvironment"));
+        assert!(source.contains("new(90)"));
+        assert!(source.contains("new(10)"));
+        assert!(source.contains("new(60)"));
+        assert!(source.contains("operation_mask: 18"));
+
+        if let Some(path) = std::env::var_os("SCRIPTOS_M1_RAW_STORE_BUILD_SOURCE_OUT") {
+            fs::write(path, &source).unwrap();
+        }
+
+        let mut executable_source = source;
+        executable_source.push_str(
+            "\nfn main() { for byte in PROFILE.elf_metadata() { print!(\"{:02x}\", byte); } }\n",
+        );
+        let package_dir = temp_compile_dir();
+        let source_dir = package_dir.join("src");
+        fs::create_dir_all(&source_dir).unwrap();
+        let shared_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../shared")
+            .canonicalize()
+            .unwrap();
+        fs::write(
+            package_dir.join("Cargo.toml"),
+            format!(
+                "[package]\nname = \"m1-raw-store-profile-smoke\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n[dependencies]\nshared = {{ path = {:?} }}\n",
+                shared_path
+            ),
+        )
+        .unwrap();
+        fs::write(source_dir.join("main.rs"), executable_source).unwrap();
+
+        let cargo_program = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+        let output = Command::new(cargo_program)
+            .current_dir(&package_dir)
+            .env("CARGO_NET_OFFLINE", "true")
+            .arg("run")
+            .arg("--quiet")
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+        let _ = fs::remove_dir_all(&package_dir);
+        assert!(
+            output.status.success(),
+            "generated M1 RawStore source failed to compile/run\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        );
+        let expected_hex: String = profile
+            .elf_metadata()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        assert_eq!(stdout.trim(), expected_hex);
+    }
+
+    #[test]
+    fn m1_raw_store_source_reconciliation_rejects_row_and_actual_role_drift() {
+        let profile = m1_raw_store_test_profile();
+        let source = emit_m1_raw_store_root_source(profile).unwrap();
+        let base = checked_m1_topology(profile.raw_store(), 77, 83);
+        assert_eq!(check_m1_raw_store_root_source(&source, base), Ok(()));
+
+        let mut domain_rows = profile.raw_store().bindings();
+        domain_rows[8].domain = RawStoreDomainId::new(61).unwrap();
+        let domain_policy = M1RawStorePolicyProfile::new(&domain_rows).unwrap();
+        assert_eq!(
+            check_m1_raw_store_root_source(&source, checked_m1_topology(domain_policy, 77, 83)),
+            Err(C3ProfileSourceError::InvalidProfile)
+        );
+
+        let mut mask_rows = profile.raw_store().bindings();
+        mask_rows[8].operation_mask = 16;
+        let mask_policy = M1RawStorePolicyProfile::new(&mask_rows).unwrap();
+        assert_eq!(
+            check_m1_raw_store_root_source(&source, checked_m1_topology(mask_policy, 77, 83)),
+            Err(C3ProfileSourceError::InvalidProfile)
+        );
+
+        assert_eq!(
+            check_m1_raw_store_root_source(
+                &source,
+                checked_m1_topology(profile.raw_store(), 78, 83)
+            ),
+            Err(C3ProfileSourceError::InvalidProfile)
+        );
+        assert_eq!(
+            check_m1_raw_store_root_source(
+                &source,
+                checked_m1_topology(profile.raw_store(), 77, 84)
+            ),
+            Err(C3ProfileSourceError::InvalidProfile)
+        );
+
+        let drifted_source = source.replace("new(60)", "new(61)");
+        assert_ne!(source, drifted_source);
+        assert_eq!(
+            check_m1_raw_store_root_source(&drifted_source, base),
+            Err(C3ProfileSourceError::InvalidProfile)
         );
     }
 

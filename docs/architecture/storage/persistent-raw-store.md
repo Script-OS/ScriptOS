@@ -653,6 +653,20 @@ base domain：Package、Identity、Credential与bootstrap assembler；新ReadyCo
 M1业务域来自同一checked九caller raw policy，SYSTEM三个BootRoot授权行只是其中的subset，
 不能替代九域stream/staging roster。该业务值投影先于ELF构建，不包含最终kernel批准值；
 实际M1 ELF、Ready、grants与staging资源仍须由唯一机器provisioning共同批准并对账。
+M1 RawStore root 的编译输入绑定同一九caller policy及实际provider/Audit/Package/Assembler role，
+只由其中三个SYSTEM boot role派生授权行；九域各64页共576页，zero-file-byte Secret scratch tail
+必须由实际ELF/linker bounds精确重建。新的M1 Ready digest域绑定原common facts、三boot行、
+576页、actual provider role及九caller完整semantic/domain/operation mask。生成源码不含最终
+kernel或全机摘要，后置从final topology重发逐字节对账；typed完整artifact builder同时核对
+新Ready、角色、初始grant/Bulk与staging。此编译/工件值检查不授权普通SYSTEM/User请求。
+编译端将同一`PROFILE.elf_metadata()`保留在原readonly/NX load的`.rodata`中；producer要求唯一
+`__scriptos_m1_raw_store_build_profile` symbol及200字节完整相等，不新增mapping。其显式LE布局为：
+8字节`SOSMRW01`、u16 revision1及6字节零保留、provider/Audit/Package/Assembler四个u64 role、
+u32 caller count9及4字节零保留，再按semantic order排列九个16字节行（u8 caller、u16 mask、
+5字节零保留、u64 domain）。它是Native源码/provenance批准范围内的编译值，不能独立成为authority。
+M1 Ready v6为`BLAKE3(domain || common_digest || provider_role:u64LE || caller_count:u32LE ||
+nine(caller:u8,domain:u64LE,mask:u16LE))`，其中common digest沿原RawStore资源与操作事实的
+preimage使用同一v6 domain、三boot行和576页。C3/C4 Ready v4/v5保持原独立合同。
 
 root只在BootSession第二次Flush与generation promotion完成后，才一次性消费promoted
 generation owner，并把sealed boot context、live geometry、两枚exact block Buffer、受证明的唯一可变页

@@ -80,7 +80,7 @@ pub struct M1RawStorePolicyProfile {
 }
 
 impl M1RawStorePolicyProfile {
-    pub fn new(bindings: &[M1RawStoreCallerBinding]) -> Option<Self> {
+    pub const fn new(bindings: &[M1RawStoreCallerBinding]) -> Option<Self> {
         if bindings.len() != M1_RAW_STORE_CALLERS.len() {
             return None;
         }
@@ -88,14 +88,14 @@ impl M1RawStorePolicyProfile {
         let mut index = 0;
         while index < bindings.len() {
             let binding = bindings[index];
-            if binding.caller != M1_RAW_STORE_CALLERS[index]
+            if binding.caller as u8 != M1_RAW_STORE_CALLERS[index] as u8
                 || !raw_store_operation_mask_is_canonical(binding.operation_mask)
             {
                 return None;
             }
             let mut prior = 0;
             while prior < index {
-                if bindings[prior].domain == binding.domain {
+                if bindings[prior].domain.raw() == binding.domain.raw() {
                     return None;
                 }
                 prior += 1;
@@ -112,10 +112,30 @@ impl M1RawStorePolicyProfile {
         self.bindings
     }
 
+    const fn binding(self, caller: M1RawStoreCaller) -> M1RawStoreCallerBinding {
+        let index = match caller {
+            M1RawStoreCaller::SystemPackage => 0,
+            M1RawStoreCaller::SystemIdentity => 1,
+            M1RawStoreCaller::SystemCredential => 2,
+            M1RawStoreCaller::SystemAssembler => 3,
+            M1RawStoreCaller::SystemAudit => 4,
+            M1RawStoreCaller::NormalAssembler => 5,
+            M1RawStoreCaller::NormalAudit => 6,
+            M1RawStoreCaller::NormalVfs => 7,
+            M1RawStoreCaller::NormalEnvironment => 8,
+        };
+        self.bindings[index]
+    }
+
     /// Numeric provider-domain projection of this checked nine-caller policy. This is a
     /// pre-ELF business-value view only; it does not authorize runtime calls or select an image.
-    pub fn domains(self) -> [RawStoreDomainId; 9] {
-        let mut domains = self.bindings.map(|binding| binding.domain);
+    pub const fn domains(self) -> [RawStoreDomainId; 9] {
+        let mut domains = [self.bindings[0].domain; 9];
+        let mut copy = 0;
+        while copy < domains.len() {
+            domains[copy] = self.bindings[copy].domain;
+            copy += 1;
+        }
         let mut index = 1;
         while index < domains.len() {
             let value = domains[index];
@@ -128,6 +148,153 @@ impl M1RawStorePolicyProfile {
             index += 1;
         }
         domains
+    }
+}
+
+/// Pre-ELF RawStore root input derived from the same checked nine-caller policy used by M1.
+/// This is an authority-free build profile; it does not select a final kernel or grant access.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct M1RawStoreRootBuildProfile {
+    raw_store: M1RawStorePolicyProfile,
+    root_role_id: u64,
+    audit_role_id: u64,
+    package_role_id: u64,
+    assembler_role_id: u64,
+}
+
+impl M1RawStoreRootBuildProfile {
+    pub const STAGING_SLOT_COUNT: usize = 9;
+    pub const STAGING_PAGE_COUNT: u32 = (Self::STAGING_SLOT_COUNT
+        * crate::raw_store_service::RAW_STORE_OBJECT_PUT_STAGING_PAGES_PER_SLOT)
+        as u32;
+    pub const ELF_METADATA_BYTES: usize = 200;
+
+    pub const fn new(
+        raw_store: M1RawStorePolicyProfile,
+        root_role_id: u64,
+        audit_role_id: u64,
+        package_role_id: u64,
+        assembler_role_id: u64,
+    ) -> Option<Self> {
+        if root_role_id == 0
+            || audit_role_id == 0
+            || package_role_id == 0
+            || assembler_role_id == 0
+            || root_role_id == audit_role_id
+            || root_role_id == package_role_id
+            || root_role_id == assembler_role_id
+            || audit_role_id == package_role_id
+            || audit_role_id == assembler_role_id
+            || package_role_id == assembler_role_id
+        {
+            return None;
+        }
+        Some(Self {
+            raw_store,
+            root_role_id,
+            audit_role_id,
+            package_role_id,
+            assembler_role_id,
+        })
+    }
+
+    pub const fn root_role_id(self) -> u64 {
+        self.root_role_id
+    }
+
+    pub const fn raw_store(self) -> M1RawStorePolicyProfile {
+        self.raw_store
+    }
+
+    pub const fn domains(self) -> [RawStoreDomainId; 9] {
+        self.raw_store.domains()
+    }
+
+    /// Existing boot-only Receive authorization rows, projected by semantic caller and actual role.
+    pub const fn boot_bindings(self) -> [RawStoreBootDomainBinding; 3] {
+        let audit = self.raw_store.binding(M1RawStoreCaller::SystemAudit);
+        let package = self.raw_store.binding(M1RawStoreCaller::SystemPackage);
+        let assembler = self.raw_store.binding(M1RawStoreCaller::SystemAssembler);
+        let mut bindings = [
+            RawStoreBootDomainBinding {
+                root_role_id: self.audit_role_id,
+                domain: audit.domain,
+                operation_mask: audit.operation_mask,
+            },
+            RawStoreBootDomainBinding {
+                root_role_id: self.package_role_id,
+                domain: package.domain,
+                operation_mask: package.operation_mask,
+            },
+            RawStoreBootDomainBinding {
+                root_role_id: self.assembler_role_id,
+                domain: assembler.domain,
+                operation_mask: assembler.operation_mask,
+            },
+        ];
+        let mut index = 1;
+        while index < bindings.len() {
+            let value = bindings[index];
+            let mut insert = index;
+            while insert > 0 && bindings[insert - 1].root_role_id > value.root_role_id {
+                bindings[insert] = bindings[insert - 1];
+                insert -= 1;
+            }
+            bindings[insert] = value;
+            index += 1;
+        }
+        bindings
+    }
+
+    /// Encode the exact compile-time M1 RawStore profile consumed by the target ELF.
+    pub const fn elf_metadata(self) -> [u8; Self::ELF_METADATA_BYTES] {
+        let mut bytes = [0u8; Self::ELF_METADATA_BYTES];
+        let magic = *b"SOSMRW01";
+        let mut index = 0;
+        while index < magic.len() {
+            bytes[index] = magic[index];
+            index += 1;
+        }
+        bytes[8] = 1;
+        bytes[9] = 0;
+        let offsets = [16, 24, 32, 40];
+        let roles = [
+            self.root_role_id,
+            self.audit_role_id,
+            self.package_role_id,
+            self.assembler_role_id,
+        ];
+        index = 0;
+        while index < roles.len() {
+            let encoded = roles[index].to_le_bytes();
+            let mut byte = 0;
+            while byte < encoded.len() {
+                bytes[offsets[index] + byte] = encoded[byte];
+                byte += 1;
+            }
+            index += 1;
+        }
+        bytes[48] = 9;
+        bytes[49] = 0;
+        bytes[50] = 0;
+        bytes[51] = 0;
+        let bindings = self.raw_store.bindings();
+        index = 0;
+        while index < bindings.len() {
+            let offset = 56 + index * 16;
+            bytes[offset] = bindings[index].caller as u8;
+            let mask = bindings[index].operation_mask.to_le_bytes();
+            bytes[offset + 1] = mask[0];
+            bytes[offset + 2] = mask[1];
+            let domain = bindings[index].domain.raw().to_le_bytes();
+            let mut byte = 0;
+            while byte < domain.len() {
+                bytes[offset + 8 + byte] = domain[byte];
+                byte += 1;
+            }
+            index += 1;
+        }
+        bytes
     }
 }
 
@@ -942,53 +1109,36 @@ impl<'profile> M1BootTopologyPolicyProfile<'profile> {
         self.raw_store
     }
 
+    /// Rebuild the pre-ELF RawStore root input from values already approved by this topology.
+    /// This accessor is post-ELF reconciliation only; build producers must construct the same
+    /// profile from their original local provisioning input before compiling the kernel.
+    pub fn raw_store_root_build_profile(self) -> M1RawStoreRootBuildProfile {
+        let role_id = |role| {
+            let index = self
+                .system
+                .roles()
+                .iter()
+                .position(|candidate| *candidate == role)
+                .expect("checked M1 SYSTEM roster contains each RawStore role");
+            self.system.roots().roots()[index].root_role_id
+        };
+        M1RawStoreRootBuildProfile::new(
+            self.raw_store,
+            role_id(M1BootEntryRole::RawStore),
+            role_id(M1BootEntryRole::Audit),
+            role_id(M1BootEntryRole::Package),
+            role_id(M1BootEntryRole::Assembler),
+        )
+        .expect("checked M1 SYSTEM root roles are nonzero and unique")
+    }
+
     /// Project the SYSTEM M1 boot-root callers onto the existing RawStore boot binding shape.
     ///
     /// This is a read-only reconciliation prelude over the fully checked topology, including its
     /// final kernel approval. It is not a kernel/ELF compilation input, capability grant, runtime
     /// table switch, or evidence that the RawStore provider consumes the projection.
     pub fn system_boot_raw_bindings(self) -> [RawStoreBootDomainBinding; 3] {
-        let project = |role: M1BootEntryRole, caller: M1RawStoreCaller| {
-            let root_index = self
-                .system
-                .roles()
-                .iter()
-                .position(|candidate| *candidate == role)
-                .expect("checked M1 SYSTEM roster contains each boot caller role");
-            let root_role_id = self.system.roots().roots()[root_index].root_role_id;
-            let caller_policy = self
-                .raw_store
-                .bindings()
-                .into_iter()
-                .find(|binding| binding.caller == caller)
-                .expect("checked M1 raw policy contains each SYSTEM boot caller");
-            RawStoreBootDomainBinding {
-                root_role_id,
-                domain: caller_policy.domain,
-                operation_mask: caller_policy.operation_mask,
-            }
-        };
-
-        // These enum pairs are semantic roster matches, not casts between role and caller IDs.
-        let mut bindings = [
-            project(M1BootEntryRole::Audit, M1RawStoreCaller::SystemAudit),
-            project(M1BootEntryRole::Package, M1RawStoreCaller::SystemPackage),
-            project(
-                M1BootEntryRole::Assembler,
-                M1RawStoreCaller::SystemAssembler,
-            ),
-        ];
-        // RawStoreBootDomainBinding's existing canonical policy orders by the actual role value.
-        if bindings[0].root_role_id > bindings[1].root_role_id {
-            bindings.swap(0, 1);
-        }
-        if bindings[1].root_role_id > bindings[2].root_role_id {
-            bindings.swap(1, 2);
-        }
-        if bindings[0].root_role_id > bindings[1].root_role_id {
-            bindings.swap(0, 1);
-        }
-        bindings
+        self.raw_store_root_build_profile().boot_bindings()
     }
 
     #[cfg(feature = "boot-handoff")]
@@ -1069,6 +1219,43 @@ mod tests {
         },
         kernel_abi::{InvokeMode, OperationId},
     };
+
+    const fn metadata_domain(raw: u64) -> RawStoreDomainId {
+        match RawStoreDomainId::new(raw) {
+            Some(domain) => domain,
+            None => panic!("valid test domain"),
+        }
+    }
+
+    const fn metadata_profile() -> M1RawStoreRootBuildProfile {
+        let raw_domains = [509, 731, 211, 907, 103, 613, 307, 809, 401];
+        let mut bindings = [M1RawStoreCallerBinding {
+            caller: M1RawStoreCaller::SystemPackage,
+            domain: metadata_domain(raw_domains[0]),
+            operation_mask: 1,
+        }; 9];
+        let mut index = 0;
+        while index < bindings.len() {
+            bindings[index] = M1RawStoreCallerBinding {
+                caller: M1_RAW_STORE_CALLERS[index],
+                domain: metadata_domain(raw_domains[index]),
+                operation_mask: 1 << index,
+            };
+            index += 1;
+        }
+        let raw_store = match M1RawStorePolicyProfile::new(&bindings) {
+            Some(profile) => profile,
+            None => panic!("valid test policy"),
+        };
+        match M1RawStoreRootBuildProfile::new(raw_store, 77, 83, 19, 41) {
+            Some(profile) => profile,
+            None => panic!("valid test roles"),
+        }
+    }
+
+    const METADATA_PROFILE: M1RawStoreRootBuildProfile = metadata_profile();
+    const METADATA_BYTES: [u8; M1RawStoreRootBuildProfile::ELF_METADATA_BYTES] =
+        METADATA_PROFILE.elf_metadata();
 
     fn raw_store_policy() -> M1RawStorePolicyProfile {
         let bindings: [M1RawStoreCallerBinding; 9] =
@@ -1830,6 +2017,13 @@ mod tests {
         .unwrap();
         let raw_store = raw_store_policy();
         let topology = M1BootTopologyPolicyProfile::new(system, normal, raw_store).unwrap();
+        let raw_build = topology.raw_store_root_build_profile();
+        assert_eq!(raw_build.root_role_id(), 6);
+        assert_eq!(raw_build.raw_store(), raw_store);
+        assert_eq!(
+            raw_build.boot_bindings(),
+            topology.system_boot_raw_bindings()
+        );
         let bindings = topology.system_boot_raw_bindings();
         assert_eq!(bindings.map(|binding| binding.root_role_id), [3, 8, 11]);
         assert_eq!(bindings.map(|binding| binding.domain.raw()), [5, 1, 4]);
@@ -2335,5 +2529,62 @@ mod tests {
             profile.bindings().map(|binding| binding.operation_mask),
             [1, 2, 4, 8, 16, 32, 64, 128, 256]
         );
+    }
+
+    #[test]
+    fn m1_raw_store_root_build_profile_pairs_actual_roles_with_semantic_callers() {
+        let mut bindings = raw_store_policy().bindings();
+        let domains = [509, 731, 211, 907, 103, 613, 307, 809, 401];
+        let masks = [1, 2, 4, 8, 16, 32, 64, 128, 256];
+        for index in 0..bindings.len() {
+            bindings[index].domain = RawStoreDomainId::new(domains[index]).unwrap();
+            bindings[index].operation_mask = masks[index];
+        }
+        let raw_store = M1RawStorePolicyProfile::new(&bindings).unwrap();
+        let profile = M1RawStoreRootBuildProfile::new(raw_store, 77, 83, 19, 41).unwrap();
+        assert_eq!(profile.root_role_id(), 77);
+        assert_eq!(
+            profile.domains().map(RawStoreDomainId::raw),
+            [103, 211, 307, 401, 509, 613, 731, 809, 907]
+        );
+        let boot = profile.boot_bindings();
+        assert_eq!(boot.map(|binding| binding.root_role_id), [19, 41, 83]);
+        assert_eq!(boot.map(|binding| binding.domain.raw()), [509, 907, 103]);
+        assert_eq!(boot.map(|binding| binding.operation_mask), [1, 8, 16]);
+        assert_eq!(M1RawStoreRootBuildProfile::STAGING_SLOT_COUNT, 9);
+        assert_eq!(M1RawStoreRootBuildProfile::STAGING_PAGE_COUNT, 576);
+
+        assert!(M1RawStoreRootBuildProfile::new(raw_store, 0, 83, 19, 41).is_none());
+        assert!(M1RawStoreRootBuildProfile::new(raw_store, 77, 77, 19, 41).is_none());
+        assert!(M1RawStoreRootBuildProfile::new(raw_store, 77, 83, 83, 41).is_none());
+        assert!(M1RawStoreRootBuildProfile::new(raw_store, 77, 83, 19, 19).is_none());
+    }
+
+    #[test]
+    fn m1_raw_store_elf_metadata_is_exact_and_zero_fills_reserved_bytes() {
+        assert_eq!(&METADATA_BYTES[0..8], b"SOSMRW01");
+        assert_eq!(&METADATA_BYTES[8..10], &[1, 0]);
+        assert_eq!(&METADATA_BYTES[10..16], &[0; 6]);
+        for (index, role) in [77u64, 83, 19, 41].into_iter().enumerate() {
+            let offset = 16 + index * 8;
+            assert_eq!(&METADATA_BYTES[offset..offset + 8], &role.to_le_bytes());
+        }
+        assert_eq!(&METADATA_BYTES[48..52], &9u32.to_le_bytes());
+        assert_eq!(&METADATA_BYTES[52..56], &[0; 4]);
+
+        let bindings = METADATA_PROFILE.raw_store().bindings();
+        for (index, binding) in bindings.into_iter().enumerate() {
+            let offset = 56 + index * 16;
+            assert_eq!(METADATA_BYTES[offset], binding.caller as u8);
+            assert_eq!(
+                &METADATA_BYTES[offset + 1..offset + 3],
+                &binding.operation_mask.to_le_bytes()
+            );
+            assert_eq!(&METADATA_BYTES[offset + 3..offset + 8], &[0; 5]);
+            assert_eq!(
+                &METADATA_BYTES[offset + 8..offset + 16],
+                &binding.domain.raw().to_le_bytes()
+            );
+        }
     }
 }

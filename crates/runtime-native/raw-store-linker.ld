@@ -2,7 +2,7 @@
  *
  * The dedicated zero-file-byte RW+NX PT_LOADs are two exact one-page owner-local block buffers.
  * The existing Secret scratch load ends with the compiled ObjectPut staging range.
- * Its exact bounds are empty in C3 and 256 pages in C4; the producer checks that contract.
+ * Its exact bounds are empty in C3, 256 pages in C4 and 576 in M1; the producer checks that contract.
  */
 OUTPUT_ARCH(riscv)
 ENTRY(_start)
@@ -40,6 +40,7 @@ SECTIONS
     .rodata : {
         *(.srodata .srodata.*)
         *(.rodata .rodata.*)
+        KEEP(*(.scriptos.raw_store.profile))
     } :rodata
 
     . = ALIGN(4K);

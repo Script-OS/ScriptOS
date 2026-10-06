@@ -106,7 +106,7 @@ pub fn build_system_root_package_artifact(
     policy: SystemRootPackagePolicy,
     provenance: SystemRootBuildProvenance<'_>,
 ) -> Result<SystemRootPackageArtifact, SystemRootPackageBuildError> {
-    build_system_root_package_artifact_inner(elf, policy, provenance, None)
+    build_system_root_package_artifact_inner(elf, policy, provenance, None, None)
 }
 
 /// M1 PM uses the same ELF/package identity in both VMs while signing a distinct local-roster
@@ -130,7 +130,28 @@ pub fn build_m1_pm_root_package_artifact(
     if policy.ready_contract_digest != shared::system_boot::pm_ready_contract_digest() {
         return Err(SystemRootPackageBuildError::InvalidReadyContract);
     }
-    build_system_root_package_artifact_inner(elf, policy, provenance, Some(system))
+    build_system_root_package_artifact_inner(elf, policy, provenance, Some(system), None)
+}
+
+/// Build the M1 RawStore package using the same checked compile profile as its Native target.
+pub fn build_m1_raw_store_root_package_artifact(
+    elf: &[u8],
+    policy: SystemRootPackagePolicy,
+    provenance: SystemRootBuildProvenance<'_>,
+    profile: shared::boot_policy::M1RawStoreRootBuildProfile,
+) -> Result<SystemRootPackageArtifact, SystemRootPackageBuildError> {
+    if policy.entry_contract != shared::system_boot::RAW_STORE_ENTRY_CONTRACT_ID
+        || policy.audit_spool
+        || policy.driver_dma_page_count.is_some()
+        || policy.raw_store_bulk_buffer_page_count
+            != Some(shared::system_boot::RAW_STORE_BLOCK_BUFFER_PAGE_COUNT)
+    {
+        return Err(SystemRootPackageBuildError::Root(
+            RootElfBuildError::InvalidPolicy,
+        ));
+    }
+    crate::root_elf::check_m1_raw_store_elf_build_profile(elf, profile)?;
+    build_system_root_package_artifact_inner(elf, policy, provenance, None, Some(profile))
 }
 
 fn build_system_root_package_artifact_inner(
@@ -138,6 +159,7 @@ fn build_system_root_package_artifact_inner(
     policy: SystemRootPackagePolicy,
     provenance: SystemRootBuildProvenance<'_>,
     m1_pm_system: Option<bool>,
+    m1_raw_store: Option<shared::boot_policy::M1RawStoreRootBuildProfile>,
 ) -> Result<SystemRootPackageArtifact, SystemRootPackageBuildError> {
     if policy.entry_contract == shared::system_boot::RAW_STORE_ENTRY_CONTRACT_ID {
         if policy.audit_spool {
@@ -145,7 +167,14 @@ fn build_system_root_package_artifact_inner(
                 RootElfBuildError::InvalidPolicy,
             ));
         }
-        let expected_staging = if policy.ready_contract_digest
+        let expected_staging = if let Some(profile) = m1_raw_store {
+            if policy.ready_contract_digest
+                != shared::system_boot::m1_raw_store_ready_contract_digest(profile)
+            {
+                return Err(SystemRootPackageBuildError::InvalidReadyContract);
+            }
+            shared::boot_policy::M1RawStoreRootBuildProfile::STAGING_PAGE_COUNT
+        } else if policy.ready_contract_digest
             == shared::system_boot::raw_store_ready_contract_digest()
         {
             0

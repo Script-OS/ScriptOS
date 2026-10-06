@@ -16,6 +16,12 @@
 compile_error!("the ScriptOS raw-store root requires a little-endian target");
 #[cfg(all(target_os = "scriptos", not(target_pointer_width = "64")))]
 compile_error!("the ScriptOS raw-store root requires a 64-bit target");
+#[cfg(all(
+    target_os = "scriptos",
+    feature = "m1-boot",
+    not(feature = "c4-memory-import")
+))]
+compile_error!("the M1 raw-store root requires the current SYSTEM MM contract");
 
 #[cfg(target_os = "scriptos")]
 use core::hint::spin_loop;
@@ -88,30 +94,73 @@ use shared::{
     system_boot::{
         raw_store_block_endpoint_handle, raw_store_boot_clock_handle, raw_store_failure_digest,
         raw_store_memory_endpoint_handle, raw_store_process_self_handle,
-        raw_store_service_endpoint_handle, C3_RAW_STORE_ROOT_INDEX, C3_ROOT_ROLE_IDS,
-        RAW_STORE_BLOCK_BUFFER_PAGE_COUNT, RAW_STORE_BLOCK_READ_PROFILE_KEY,
-        RAW_STORE_BLOCK_WRITE_PROFILE_KEY, RAW_STORE_ENTRY_CONTRACT_ID,
-        RAW_STORE_MOUNT_MAX_ALLOCATION_AUTHORING_PAGES,
+        raw_store_service_endpoint_handle, RAW_STORE_BLOCK_BUFFER_PAGE_COUNT,
+        RAW_STORE_BLOCK_READ_PROFILE_KEY, RAW_STORE_BLOCK_WRITE_PROFILE_KEY,
+        RAW_STORE_ENTRY_CONTRACT_ID, RAW_STORE_MOUNT_MAX_ALLOCATION_AUTHORING_PAGES,
         RAW_STORE_MOUNT_MAX_COMMITTED_CAPACITY_BYTES, RAW_STORE_MOUNT_MAX_SEGMENT_COUNT,
         RAW_STORE_RECEIVE_WINDOW_TICKS, RAW_STORE_REQUEST_WINDOW_TICKS,
     },
 };
 
-#[cfg(all(target_os = "scriptos", feature = "c4-memory-import"))]
+#[cfg(all(
+    target_os = "scriptos",
+    feature = "c4-memory-import",
+    not(feature = "m1-boot")
+))]
 use shared::system_boot::{
     c4_raw_store_ready_contract_digest as runtime_ready_contract_digest,
     C4_RAW_STORE_BOOT_DOMAIN_BINDINGS as RUNTIME_DOMAIN_BINDINGS,
-    C4_RAW_STORE_OBJECT_PUT_STAGING_PAGE_COUNT,
+    C4_RAW_STORE_OBJECT_PUT_STAGING_PAGE_COUNT as RUNTIME_STAGING_PAGE_COUNT,
     C4_RAW_STORE_OBJECT_PUT_STAGING_SLOT_COUNT as RUNTIME_STAGING_SLOTS,
     C4_RAW_STORE_PROVIDER_DOMAINS as RUNTIME_PROVIDER_DOMAINS,
 };
-#[cfg(all(target_os = "scriptos", not(feature = "c4-memory-import")))]
+#[cfg(all(
+    target_os = "scriptos",
+    not(feature = "c4-memory-import"),
+    not(feature = "m1-boot")
+))]
 use shared::system_boot::{
     raw_store_ready_contract_digest as runtime_ready_contract_digest,
     C3_RAW_STORE_BOOT_DOMAIN_BINDINGS as RUNTIME_DOMAIN_BINDINGS,
     C3_RAW_STORE_OBJECT_PUT_STAGING_SLOT_COUNT as RUNTIME_STAGING_SLOTS,
     C3_RAW_STORE_PROVIDER_DOMAINS as RUNTIME_PROVIDER_DOMAINS,
 };
+
+#[cfg(all(target_os = "scriptos", feature = "m1-boot"))]
+mod machine_raw_store {
+    include!(env!("SCRIPTOS_M1_RAW_STORE_PROFILE_RS"));
+}
+
+#[cfg(all(target_os = "scriptos", feature = "m1-boot"))]
+const RUNTIME_STAGING_SLOTS: usize =
+    shared::boot_policy::M1RawStoreRootBuildProfile::STAGING_SLOT_COUNT;
+#[cfg(all(target_os = "scriptos", feature = "m1-boot"))]
+const RUNTIME_STAGING_PAGE_COUNT: u32 =
+    shared::boot_policy::M1RawStoreRootBuildProfile::STAGING_PAGE_COUNT;
+#[cfg(all(target_os = "scriptos", feature = "m1-boot"))]
+const RUNTIME_PROVIDER_DOMAINS: [RawStoreDomainId; RUNTIME_STAGING_SLOTS] =
+    machine_raw_store::PROFILE.domains();
+#[cfg(all(target_os = "scriptos", feature = "m1-boot"))]
+const RUNTIME_DOMAIN_BINDINGS: [shared::raw_store_service::RawStoreBootDomainBinding; 3] =
+    machine_raw_store::PROFILE.boot_bindings();
+#[cfg(all(target_os = "scriptos", feature = "m1-boot"))]
+const RUNTIME_ROOT_ROLE: u64 = machine_raw_store::PROFILE.root_role_id();
+#[cfg(all(target_os = "scriptos", not(feature = "m1-boot")))]
+const RUNTIME_ROOT_ROLE: u64 =
+    shared::system_boot::C3_ROOT_ROLE_IDS[shared::system_boot::C3_RAW_STORE_ROOT_INDEX as usize];
+
+#[cfg(all(target_os = "scriptos", feature = "m1-boot"))]
+fn runtime_ready_contract_digest() -> [u8; 32] {
+    shared::system_boot::m1_raw_store_ready_contract_digest(machine_raw_store::PROFILE)
+}
+
+// The same checked compile input remains inspectable in the original read-only ELF load.
+#[cfg(all(target_os = "scriptos", feature = "m1-boot"))]
+#[no_mangle]
+#[link_section = ".scriptos.raw_store.profile"]
+pub static __scriptos_m1_raw_store_build_profile: [u8;
+    shared::boot_policy::M1RawStoreRootBuildProfile::ELF_METADATA_BYTES] =
+    machine_raw_store::PROFILE.elf_metadata();
 
 #[cfg(target_os = "scriptos")]
 const PAGE_BYTES: usize = 4096;
@@ -238,7 +287,7 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
             .decode()
             .filter(|parts| parts.kind == HandleType::Buffer);
         let anchor = mounted.anchor();
-        if boot_context.root_role() != C3_ROOT_ROLE_IDS[C3_RAW_STORE_ROOT_INDEX as usize]
+        if boot_context.root_role() != RUNTIME_ROOT_ROLE
             || read.is_none()
             || write.is_none()
             || read_buffer == write_buffer
@@ -2767,13 +2816,13 @@ static STREAM_STORAGE: SingleThreadState<
 > = SingleThreadState(UnsafeCell::new(MaybeUninit::uninit()));
 
 // Provider-private, wired payload storage. It shares the existing Secret scratch PT_LOAD but
-// has exact linker bounds so the producer can verify the compiled C4 256-page contract.
+// has exact linker bounds so the producer can verify the selected 256/576-page contract.
 #[cfg(all(target_os = "scriptos", feature = "c4-memory-import"))]
 #[link_section = ".scriptos.raw_store.staging"]
 static OBJECT_PUT_STAGING: SingleThreadState<
-    [[u8; PAGE_BYTES]; C4_RAW_STORE_OBJECT_PUT_STAGING_PAGE_COUNT as usize],
+    [[u8; PAGE_BYTES]; RUNTIME_STAGING_PAGE_COUNT as usize],
 > = SingleThreadState(UnsafeCell::new(
-    [[0; PAGE_BYTES]; C4_RAW_STORE_OBJECT_PUT_STAGING_PAGE_COUNT as usize],
+    [[0; PAGE_BYTES]; RUNTIME_STAGING_PAGE_COUNT as usize],
 ));
 
 #[cfg(target_os = "scriptos")]
@@ -2815,7 +2864,7 @@ fn initialize_raw_store(
         )
     });
     let boot_context = describe_boot_context();
-    if boot_context.root_role() != C3_ROOT_ROLE_IDS[C3_RAW_STORE_ROOT_INDEX as usize] {
+    if boot_context.root_role() != RUNTIME_ROOT_ROLE {
         fail_before_ready(
             RawStoreBootstrapFailureStage::EntryContract,
             KernelStatus::OperationDenied,

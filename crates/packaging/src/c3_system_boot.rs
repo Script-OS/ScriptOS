@@ -6,8 +6,8 @@
 use shared::{
     boot_bundle::{boot_object_digest, BootObjectKind},
     boot_policy::{
-        MachineBootRootProfile, MachineBulkBufferWindowProfile, MachineDriverDmaWindowProfile,
-        MachineInitialHandlePolicy,
+        M1RawStoreRootBuildProfile, MachineBootRootProfile, MachineBulkBufferWindowProfile,
+        MachineDriverDmaWindowProfile, MachineInitialHandlePolicy,
     },
     boot_root::{
         BootExecutionContextPlan, InitialHandlePlanView, RootImagePlanView,
@@ -40,8 +40,9 @@ use crate::{
     },
     qemu_virt_m1_c3,
     system_root_package::{
-        build_m1_pm_root_package_artifact, build_system_root_package_artifact,
-        SystemRootBuildProvenance, SystemRootPackageBuildError, SystemRootPackagePolicy,
+        build_m1_pm_root_package_artifact, build_m1_raw_store_root_package_artifact,
+        build_system_root_package_artifact, SystemRootBuildProvenance, SystemRootPackageBuildError,
+        SystemRootPackagePolicy,
     },
 };
 
@@ -438,6 +439,7 @@ pub fn build_c4_mm_root_artifact(
         C3SystemRootKind::Mm,
         c4_mm_ready_contract_digest(),
         true,
+        None,
     )?;
     artifact.c4_mm_machine_boot_root_profile()?;
     Ok(artifact)
@@ -461,6 +463,7 @@ pub fn build_m1_mm_root_artifact(
         C3SystemRootKind::Mm,
         shared::system_boot::m1_mm_ready_contract_digest(system),
         true,
+        None,
     )?;
     artifact.m1_mm_machine_boot_root_profile(system)?;
     Ok(artifact)
@@ -541,6 +544,7 @@ pub fn build_c4_block_driver_root_artifact(
         C3SystemRootKind::BlockDriver,
         c4_block_driver_ready_contract_digest(),
         true,
+        None,
     )?;
     artifact.c4_block_driver_machine_boot_root_profile()?;
     Ok(artifact)
@@ -567,6 +571,7 @@ pub fn build_c4_rng_driver_root_artifact(
         C3SystemRootKind::RngDriver,
         c4_rng_driver_ready_contract_digest(),
         true,
+        None,
     )?;
     artifact.c4_rng_driver_machine_boot_root_profile()?;
     Ok(artifact)
@@ -597,8 +602,33 @@ pub fn build_c4_raw_store_root_artifact(
         C3SystemRootKind::RawStore,
         c4_raw_store_ready_contract_digest(),
         true,
+        None,
     )?;
     artifact.c4_raw_store_machine_boot_root_profile()?;
+    Ok(artifact)
+}
+
+/// Produce the SYSTEM M1 RawStore seed from its checked pre-ELF compile input.
+/// This does not grant ordinary/normal callers or approve the complete machine topology.
+pub fn build_m1_raw_store_root_artifact(
+    elf: &[u8],
+    policy: C3SystemRootBuildPolicy,
+    provenance: SystemRootBuildProvenance<'_>,
+    profile: M1RawStoreRootBuildProfile,
+) -> Result<C3SystemRootArtifact, C3SystemRootBuildError> {
+    if policy.root_image_bytes_object != C3_RAW_STORE_ROOT_INDEX * 4 + 3 {
+        return Err(C3SystemRootBuildError::InvalidPolicy);
+    }
+    let artifact = assemble_c3_system_root_artifact(
+        elf,
+        policy,
+        provenance,
+        C3SystemRootKind::RawStore,
+        shared::system_boot::m1_raw_store_ready_contract_digest(profile),
+        true,
+        Some(profile),
+    )?;
+    artifact.m1_raw_store_machine_boot_root_profile(profile)?;
     Ok(artifact)
 }
 
@@ -615,6 +645,7 @@ fn build_c3_system_root_artifact(
         kind,
         kind.ready_contract_digest(),
         false,
+        None,
     )?;
     artifact.machine_boot_root_profile()?;
     Ok(artifact)
@@ -627,6 +658,7 @@ fn assemble_c3_system_root_artifact(
     kind: C3SystemRootKind,
     ready_contract_digest: [u8; 32],
     c4: bool,
+    m1_raw_store: Option<M1RawStoreRootBuildProfile>,
 ) -> Result<C3SystemRootArtifact, C3SystemRootBuildError> {
     if c4
         && !matches!(
@@ -639,31 +671,42 @@ fn assemble_c3_system_root_artifact(
     {
         return Err(C3SystemRootBuildError::InvalidMachineProfile);
     }
+    if m1_raw_store.is_some() && (!c4 || !matches!(kind, C3SystemRootKind::RawStore)) {
+        return Err(C3SystemRootBuildError::InvalidMachineProfile);
+    }
     validate_c3_system_root_policy(policy)?;
     if ready_contract_digest == [0; 32] {
         return Err(C3SystemRootBuildError::InvalidMachineProfile);
     }
-    let package = build_system_root_package_artifact(
-        elf,
-        SystemRootPackagePolicy {
-            root_image_bytes_object: policy.root_image_bytes_object,
-            stack_bytes: policy.stack_bytes,
-            entry_contract: kind.entry_contract(),
-            ready_contract_digest,
-            driver_dma_page_count: kind.driver_dma_page_count(),
-            raw_store_bulk_buffer_page_count: kind.raw_store_bulk_page_count(),
-            raw_store_staging_page_count: if c4 && matches!(kind, C3SystemRootKind::RawStore) {
-                shared::system_boot::C4_RAW_STORE_OBJECT_PUT_STAGING_PAGE_COUNT
-            } else {
-                0
-            },
-            audit_spool: kind.audit_spool(),
+    let package_policy = SystemRootPackagePolicy {
+        root_image_bytes_object: policy.root_image_bytes_object,
+        stack_bytes: policy.stack_bytes,
+        entry_contract: kind.entry_contract(),
+        ready_contract_digest,
+        driver_dma_page_count: kind.driver_dma_page_count(),
+        raw_store_bulk_buffer_page_count: kind.raw_store_bulk_page_count(),
+        raw_store_staging_page_count: if m1_raw_store.is_some() {
+            M1RawStoreRootBuildProfile::STAGING_PAGE_COUNT
+        } else if c4 && matches!(kind, C3SystemRootKind::RawStore) {
+            shared::system_boot::C4_RAW_STORE_OBJECT_PUT_STAGING_PAGE_COUNT
+        } else {
+            0
         },
-        provenance,
-    )?;
-    let root_role_id = *C3_ROOT_ROLE_IDS
-        .get(kind.root_index() as usize)
-        .ok_or(C3SystemRootBuildError::InvalidMachineProfile)?;
+        audit_spool: kind.audit_spool(),
+    };
+    let package = match m1_raw_store {
+        Some(profile) => {
+            build_m1_raw_store_root_package_artifact(elf, package_policy, provenance, profile)?
+        }
+        None => build_system_root_package_artifact(elf, package_policy, provenance)?,
+    };
+    let root_role_id = m1_raw_store
+        .map(|profile| profile.root_role_id())
+        .unwrap_or(
+            *C3_ROOT_ROLE_IDS
+                .get(kind.root_index() as usize)
+                .ok_or(C3SystemRootBuildError::InvalidMachineProfile)?,
+        );
     let execution_context = crate::boot_root::encode_execution_context(BootExecutionContextPlan {
         root_role_id,
         system_workspace_id: policy.system_workspace_id,
@@ -798,7 +841,12 @@ fn assemble_c3_system_root_artifact(
         initial_handle_plan,
         build_provenance_attestation: package.build_provenance_attestation,
         root_role_id,
-        direct_dependency_mask: kind.direct_dependency_mask(),
+        direct_dependency_mask: kind.direct_dependency_mask()
+            | if m1_raw_store.is_some() {
+                1 << C3_AUDIT_ROOT_INDEX
+            } else {
+                0
+            },
         pm_genesis: kind.pm_genesis(),
         memory_handoff_recipient: kind.memory_handoff_recipient(),
         ready_contract_digest,
@@ -913,7 +961,7 @@ impl C3SystemRootArtifact {
             }
             _ => return Err(C3SystemRootBuildError::InvalidMachineProfile),
         };
-        self.machine_boot_root_profile_for(kind, kind.ready_contract_digest(), false)
+        self.machine_boot_root_profile_for(kind, kind.ready_contract_digest(), false, None)
     }
 
     /// Construction input only. Live [`Self::machine_boot_root_profile`] still requires
@@ -929,6 +977,7 @@ impl C3SystemRootArtifact {
             C3SystemRootKind::Mm,
             c4_mm_ready_contract_digest(),
             true,
+            None,
         )
     }
 
@@ -940,6 +989,7 @@ impl C3SystemRootArtifact {
             C3SystemRootKind::Mm,
             shared::system_boot::m1_mm_ready_contract_digest(system),
             true,
+            None,
         )?;
         let plan = RootImagePlanView::parse(&self.plan)
             .map_err(|_| C3SystemRootBuildError::InvalidPlan)?;
@@ -968,6 +1018,20 @@ impl C3SystemRootArtifact {
             C3SystemRootKind::RawStore,
             c4_raw_store_ready_contract_digest(),
             true,
+            None,
+        )
+    }
+
+    /// Revalidate the M1 RawStore artifact against the same pre-ELF profile.
+    pub fn m1_raw_store_machine_boot_root_profile(
+        &self,
+        profile: M1RawStoreRootBuildProfile,
+    ) -> Result<MachineBootRootProfile<'_>, C3SystemRootBuildError> {
+        self.machine_boot_root_profile_for(
+            C3SystemRootKind::RawStore,
+            shared::system_boot::m1_raw_store_ready_contract_digest(profile),
+            true,
+            Some(profile),
         )
     }
 
@@ -978,6 +1042,7 @@ impl C3SystemRootArtifact {
             C3SystemRootKind::BlockDriver,
             c4_block_driver_ready_contract_digest(),
             true,
+            None,
         )
     }
 
@@ -988,6 +1053,7 @@ impl C3SystemRootArtifact {
             C3SystemRootKind::RngDriver,
             c4_rng_driver_ready_contract_digest(),
             true,
+            None,
         )
     }
 
@@ -996,6 +1062,7 @@ impl C3SystemRootArtifact {
         kind: C3SystemRootKind,
         expected_ready: [u8; 32],
         c4: bool,
+        m1_raw_store: Option<M1RawStoreRootBuildProfile>,
     ) -> Result<MachineBootRootProfile<'_>, C3SystemRootBuildError> {
         if c4
             && !matches!(
@@ -1008,6 +1075,18 @@ impl C3SystemRootArtifact {
         {
             return Err(C3SystemRootBuildError::InvalidMachineProfile);
         }
+        if m1_raw_store.is_some() && (!c4 || !matches!(kind, C3SystemRootKind::RawStore)) {
+            return Err(C3SystemRootBuildError::InvalidMachineProfile);
+        }
+        let expected_role = m1_raw_store
+            .map(|profile| profile.root_role_id())
+            .unwrap_or(C3_ROOT_ROLE_IDS[kind.root_index() as usize]);
+        let expected_dependencies = kind.direct_dependency_mask()
+            | if m1_raw_store.is_some() {
+                1 << C3_AUDIT_ROOT_INDEX
+            } else {
+                0
+            };
         let plan = RootImagePlanView::parse(&self.plan)
             .map_err(|_| C3SystemRootBuildError::InvalidPlan)?;
         let context = BootExecutionContextPlan::parse(&self.execution_context)
@@ -1027,10 +1106,10 @@ impl C3SystemRootArtifact {
             .any(|digest| *digest == [0; 32])
             || self.package_revision_digest == [0; 32]
             || self.ready_contract_digest == [0; 32]
-            || self.root_role_id != C3_ROOT_ROLE_IDS[kind.root_index() as usize]
+            || self.root_role_id != expected_role
             || self.entry_contract != kind.entry_contract()
             || self.ready_contract_digest != expected_ready
-            || self.direct_dependency_mask != kind.direct_dependency_mask()
+            || self.direct_dependency_mask != expected_dependencies
             || self.pm_genesis != kind.pm_genesis()
             || self.memory_handoff_recipient != kind.memory_handoff_recipient()
             || self.launch_timeout_ticks != qemu_virt_m1_c3::SYSTEM_ROOT_LAUNCH_TIMEOUT_TICKS
@@ -2399,6 +2478,271 @@ mod tests {
                     std::fs::write(directory.join(format!("{profile}-raw-store.{kind}")), bytes)
                         .unwrap();
                 }
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires the generated M1 profile and separately built C3/C4/M1 Native ELFs"]
+    fn m1_raw_store_elf_binds_checked_compile_input_and_complete_artifact() {
+        use crate::{
+            root_elf::RootElfBuildError, system_root_package::SystemRootPackageBuildError,
+        };
+        use object::{Object, ObjectSection, ObjectSegment, ObjectSymbol};
+        use shared::boot_policy::M1RawStorePolicyProfile;
+
+        let compiled = crate::c3_profile::m1_raw_store_test_profile();
+        let elf = std::fs::read(std::env::var("SCRIPTOS_M1_RAW_STORE_ROOT_ELF").unwrap()).unwrap();
+        let signing_key = SigningKey::from_bytes(&[0x7d; 32]);
+        let mut policy = root_policy();
+        policy.root_image_bytes_object = 23;
+        policy.stack_bytes = 512 * 1024;
+        let build = |bytes: &[u8], input| {
+            build_m1_raw_store_root_artifact(bytes, policy, root_provenance(&signing_key), input)
+        };
+        let artifact = build(&elf, compiled).unwrap();
+        let profile = artifact
+            .m1_raw_store_machine_boot_root_profile(compiled)
+            .unwrap();
+        assert_eq!(profile.root_role_id, 77);
+        assert_eq!(
+            profile.direct_dependency_mask,
+            (1 << C3_AUDIT_ROOT_INDEX) | (1 << C3_BLOCK_DRIVER_ROOT_INDEX)
+        );
+        assert_eq!(
+            profile.ready_contract_digest,
+            shared::system_boot::m1_raw_store_ready_contract_digest(compiled)
+        );
+        assert_eq!(profile.initial_handles.len(), 5);
+        assert_eq!(profile.bulk_buffer_windows.len(), 2);
+        assert_eq!(
+            profile.grant_policy_revision,
+            qemu_virt_m1_c3::RAW_STORE_GRANT_POLICY_REVISION
+        );
+        let context = BootExecutionContextPlan::parse(artifact.execution_context()).unwrap();
+        assert_eq!(context.root_role_id, compiled.root_role_id());
+        let plan = RootImagePlanView::parse(artifact.plan()).unwrap();
+        assert_eq!(plan.header().root_image_bytes_object, 23);
+        assert_eq!(plan.header().mapping_count, 8);
+        assert!(
+            shared::system_boot::raw_store_storage_security_classes_match(
+                plan,
+                [
+                    profile.bulk_buffer_windows[0].owner_mapping_index,
+                    profile.bulk_buffer_windows[1].owner_mapping_index,
+                ]
+            )
+        );
+        let file = object::File::parse(elf.as_slice()).unwrap();
+        let address = |name: &str| {
+            file.symbols()
+                .find(|s| s.name().ok() == Some(name))
+                .unwrap()
+                .address()
+        };
+        let start = address("__scriptos_raw_store_staging_start");
+        let end = address("__scriptos_raw_store_staging_end");
+        assert_eq!(
+            end - start,
+            u64::from(M1RawStoreRootBuildProfile::STAGING_PAGE_COUNT) * ROOT_PAGE_BYTES
+        );
+        let scratch = (0..plan.header().mapping_count)
+            .map(|i| plan.mapping(i as usize).unwrap())
+            .find(|mapping| {
+                mapping.relative_offset == address("__scriptos_raw_store_scratch_start")
+            })
+            .unwrap();
+        assert_eq!(scratch.relative_offset + scratch.memory_bytes, end);
+        assert!(start > scratch.relative_offset);
+        assert_eq!(scratch.source_bytes, 0);
+        assert_eq!(
+            scratch.security_class,
+            shared::memory_security::MemorySecurityClass::SystemSecret
+        );
+        assert!(artifact.machine_boot_root_profile().is_err());
+        assert!(artifact.c4_raw_store_machine_boot_root_profile().is_err());
+        assert!(
+            build_raw_store_root_artifact(&elf, policy, root_provenance(&signing_key)).is_err()
+        );
+        assert!(
+            build_c4_raw_store_root_artifact(&elf, policy, root_provenance(&signing_key)).is_err()
+        );
+        for env in [
+            "SCRIPTOS_RAW_STORE_ROOT_ELF",
+            "SCRIPTOS_C4_RAW_STORE_ROOT_ELF",
+        ] {
+            let older = std::fs::read(std::env::var(env).unwrap()).unwrap();
+            assert!(build(&older, compiled).is_err());
+        }
+        let rejected = C3SystemRootBuildError::Package(SystemRootPackageBuildError::Root(
+            RootElfBuildError::InvalidRawStoreBuildProfile,
+        ));
+        for roles in [
+            [78, 83, 19, 41],
+            [77, 84, 19, 41],
+            [77, 83, 20, 41],
+            [77, 83, 19, 42],
+        ] {
+            let changed = M1RawStoreRootBuildProfile::new(
+                compiled.raw_store(),
+                roles[0],
+                roles[1],
+                roles[2],
+                roles[3],
+            )
+            .unwrap();
+            assert_eq!(build(&elf, changed).unwrap_err(), rejected);
+            assert!(artifact
+                .m1_raw_store_machine_boot_root_profile(changed)
+                .is_err());
+        }
+        for index in 0..9 {
+            for change_mask in [false, true] {
+                let mut rows = compiled.raw_store().bindings();
+                if change_mask {
+                    rows[index].operation_mask ^= 1;
+                } else {
+                    rows[index].domain =
+                        shared::raw_store::RawStoreDomainId::new(1000 + index as u64).unwrap();
+                }
+                let changed = M1RawStoreRootBuildProfile::new(
+                    M1RawStorePolicyProfile::new(&rows).unwrap(),
+                    77,
+                    83,
+                    19,
+                    41,
+                )
+                .unwrap();
+                assert_eq!(build(&elf, changed).unwrap_err(), rejected);
+                assert!(artifact
+                    .m1_raw_store_machine_boot_root_profile(changed)
+                    .is_err());
+            }
+        }
+        let symbol = file
+            .symbols()
+            .find(|s| s.name().ok() == Some("__scriptos_m1_raw_store_build_profile"))
+            .unwrap();
+        let segment = file
+            .segments()
+            .find(|s| {
+                s.data_range(symbol.address(), symbol.size())
+                    .unwrap()
+                    .is_some()
+            })
+            .unwrap();
+        let metadata_offset =
+            (segment.file_range().0 + symbol.address() - segment.address()) as usize;
+        for byte in 0..M1RawStoreRootBuildProfile::ELF_METADATA_BYTES {
+            let mut changed = elf.clone();
+            changed[metadata_offset + byte] ^= 1;
+            assert_eq!(
+                build(&changed, compiled).unwrap_err(),
+                rejected,
+                "metadata byte {byte}"
+            );
+        }
+        let shoff = u64::from_le_bytes(elf[40..48].try_into().unwrap()) as usize;
+        let section_header = shoff + symbol.section_index().unwrap().0 * 64;
+        let flags = u64::from_le_bytes(
+            elf[section_header + 8..section_header + 16]
+                .try_into()
+                .unwrap(),
+        );
+        for changed_flags in [flags & !2, flags | 1, flags | 4] {
+            let mut changed = elf.clone();
+            changed[section_header + 8..section_header + 16]
+                .copy_from_slice(&changed_flags.to_le_bytes());
+            assert_eq!(build(&changed, compiled).unwrap_err(), rejected);
+        }
+        let mut wrong_abi = elf.clone();
+        wrong_abi[7] = 3;
+        assert_eq!(
+            build(&wrong_abi, compiled).unwrap_err(),
+            C3SystemRootBuildError::Package(SystemRootPackageBuildError::Root(
+                RootElfBuildError::UnsupportedElfFlags
+            ),)
+        );
+        let table = file
+            .section_by_name(".symtab")
+            .unwrap()
+            .file_range()
+            .unwrap()
+            .0 as usize;
+        let symbol_offset = table + symbol.index().0 * 24;
+        let mut size = elf.clone();
+        size[symbol_offset + 16..symbol_offset + 24].copy_from_slice(&199u64.to_le_bytes());
+        assert_eq!(build(&size, compiled).unwrap_err(), rejected);
+        let mut missing = elf.clone();
+        missing[symbol_offset..symbol_offset + 4].fill(0);
+        assert_eq!(build(&missing, compiled).unwrap_err(), rejected);
+        let mut duplicate = elf.clone();
+        let other = table + if symbol.index().0 == 1 { 2 } else { 1 } * 24;
+        duplicate[other..other + 24].copy_from_slice(&elf[symbol_offset..symbol_offset + 24]);
+        assert_eq!(build(&duplicate, compiled).unwrap_err(), rejected);
+        let phoff = u64::from_le_bytes(elf[32..40].try_into().unwrap()) as usize;
+        let count = u16::from_le_bytes(elf[56..58].try_into().unwrap()) as usize;
+        for index in 0..count {
+            let header = phoff + index * 56;
+            if u32::from_le_bytes(elf[header..header + 4].try_into().unwrap()) == 1
+                && u64::from_le_bytes(elf[header + 8..header + 16].try_into().unwrap())
+                    == segment.file_range().0
+            {
+                let mut writable = elf.clone();
+                writable[header + 4..header + 8].copy_from_slice(&6u32.to_le_bytes());
+                assert_eq!(build(&writable, compiled).unwrap_err(), rejected);
+            }
+        }
+        let package_policy = SystemRootPackagePolicy {
+            root_image_bytes_object: 23,
+            stack_bytes: policy.stack_bytes,
+            entry_contract: RAW_STORE_ENTRY_CONTRACT_ID,
+            ready_contract_digest: profile.ready_contract_digest,
+            driver_dma_page_count: None,
+            raw_store_bulk_buffer_page_count: Some(1),
+            raw_store_staging_page_count: M1RawStoreRootBuildProfile::STAGING_PAGE_COUNT,
+            audit_spool: false,
+        };
+        for (ready, pages) in [
+            (raw_store_ready_contract_digest(), 576),
+            (profile.ready_contract_digest, 256),
+        ] {
+            let changed = SystemRootPackagePolicy {
+                ready_contract_digest: ready,
+                raw_store_staging_page_count: pages,
+                ..package_policy
+            };
+            assert_eq!(
+                build_m1_raw_store_root_package_artifact(
+                    &elf,
+                    changed,
+                    root_provenance(&signing_key),
+                    compiled
+                )
+                .unwrap_err(),
+                SystemRootPackageBuildError::InvalidReadyContract
+            );
+        }
+        let mapped = (0..plan.header().mapping_count)
+            .map(|i| plan.mapping(i as usize).unwrap().memory_bytes)
+            .sum::<u64>();
+        println!("M1 RawStore ELF={} plan={} image={} mapped_bytes={} staging_pages=576 metadata_bytes=200 scratch_bytes={} stack_bytes={} role={} ready={:02x?}",
+            elf.len(), artifact.plan().len(), artifact.image().len(), mapped, scratch.memory_bytes,
+            policy.stack_bytes, profile.root_role_id, profile.ready_contract_digest);
+        if let Some(directory) = std::env::var_os("SCRIPTOS_RAW_STORE_ARTIFACT_DIR") {
+            let directory = std::path::Path::new(&directory);
+            std::fs::create_dir_all(directory).unwrap();
+            for (kind, bytes) in [
+                ("plan", artifact.plan()),
+                ("image", artifact.image()),
+                ("context", artifact.execution_context()),
+                ("handles", artifact.initial_handle_plan()),
+                (
+                    "provenance",
+                    artifact.build_provenance_attestation().as_slice(),
+                ),
+            ] {
+                std::fs::write(directory.join(format!("m1-raw-store.{kind}")), bytes).unwrap();
             }
         }
     }

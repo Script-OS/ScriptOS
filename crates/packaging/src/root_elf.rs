@@ -52,7 +52,7 @@ pub struct RootElfBuildPolicy {
     pub driver_dma_page_count: Option<u32>,
     /// Require two distinct dedicated zero-file-byte RW+NX mappings of this many pages each.
     pub raw_store_bulk_buffer_page_count: Option<u32>,
-    /// Exact provider-private staging tail in the Secret scratch load: C3 zero, C4 256 pages.
+    /// Exact provider-private staging tail in the Secret scratch load: C3 zero, C4/M1 256/576 pages.
     pub raw_store_staging_page_count: u32,
 }
 
@@ -111,6 +111,7 @@ pub enum RootElfBuildError {
     InvalidEntry,
     InvalidDriverDmaWindow,
     InvalidRawStoreBulkWindows,
+    InvalidRawStoreBuildProfile,
     InvalidEntropyWindow,
     InvalidAuditSpool,
     InvalidIdentityRawWindow,
@@ -119,6 +120,59 @@ pub enum RootElfBuildError {
     InvalidAssemblerWindows,
     SizeOverflow,
     Plan(BootRootEncodeError),
+}
+
+/// Match the M1 root's inspectable, read-only compile input before producing its signed bytes.
+/// Native provenance still approves the executable code; this check only binds its profile data.
+pub(crate) fn check_m1_raw_store_elf_build_profile(
+    elf: &[u8],
+    profile: shared::boot_policy::M1RawStoreRootBuildProfile,
+) -> Result<(), RootElfBuildError> {
+    use object::{Object, ObjectSection, ObjectSegment, ObjectSymbol, SectionFlags, SegmentFlags};
+    let file = object::File::parse(elf).map_err(|_| RootElfBuildError::MalformedElf)?;
+    let mut symbols = file.symbols().filter(|symbol| {
+        symbol.name_bytes().ok() == Some(b"__scriptos_m1_raw_store_build_profile")
+    });
+    let symbol = symbols
+        .next()
+        .ok_or(RootElfBuildError::InvalidRawStoreBuildProfile)?;
+    if symbols.next().is_some()
+        || symbol.is_undefined()
+        || symbol.is_common()
+        || symbol.section_index().is_none()
+        || symbol.size()
+            != shared::boot_policy::M1RawStoreRootBuildProfile::ELF_METADATA_BYTES as u64
+    {
+        return Err(RootElfBuildError::InvalidRawStoreBuildProfile);
+    }
+    let section = file
+        .section_by_index(symbol.section_index().unwrap())
+        .map_err(|_| RootElfBuildError::MalformedElf)?;
+    if section.name_bytes().ok() != Some(b".rodata")
+        || !matches!(section.flags(), SectionFlags::Elf { sh_flags } if sh_flags & 0b111 == 0b010)
+        || section
+            .data_range(symbol.address(), symbol.size())
+            .map_err(|_| RootElfBuildError::MalformedElf)?
+            != Some(profile.elf_metadata().as_slice())
+    {
+        return Err(RootElfBuildError::InvalidRawStoreBuildProfile);
+    }
+    let mut bytes = None;
+    for segment in file.segments() {
+        if let Some(data) = segment
+            .data_range(symbol.address(), symbol.size())
+            .map_err(|_| RootElfBuildError::MalformedElf)?
+        {
+            if bytes.is_some() || segment.flags() != (SegmentFlags::Elf { p_flags: 4 }) {
+                return Err(RootElfBuildError::InvalidRawStoreBuildProfile);
+            }
+            bytes = Some(data);
+        }
+    }
+    if bytes != Some(profile.elf_metadata().as_slice()) {
+        return Err(RootElfBuildError::InvalidRawStoreBuildProfile);
+    }
+    Ok(())
 }
 
 impl From<ElfPageTemplateError> for RootElfBuildError {
@@ -396,6 +450,7 @@ fn build_root_elf_artifact_from_startup(
         || ![
             0,
             shared::system_boot::C4_RAW_STORE_OBJECT_PUT_STAGING_PAGE_COUNT,
+            shared::boot_policy::M1RawStoreRootBuildProfile::STAGING_PAGE_COUNT,
         ]
         .contains(&policy.raw_store_staging_page_count)
     {

@@ -11,7 +11,9 @@ use crate::boot_memory_import::{
     BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS, BOOT_MEMORY_IMPORT_ROOT_PAYLOAD_WORDS,
     C3_BOOT_MEMORY_IMPORT_STREAM_REVISION, C4_BOOT_MEMORY_IMPORT_STREAM_REVISION,
 };
-use crate::boot_policy::{MachineBulkBufferMode, M1_NORMAL_ROOT_COUNT, M1_SYSTEM_ROOT_COUNT};
+use crate::boot_policy::{
+    M1RawStoreRootBuildProfile, MachineBulkBufferMode, M1_NORMAL_ROOT_COUNT, M1_SYSTEM_ROOT_COUNT,
+};
 #[cfg(feature = "boot-handoff")]
 use crate::invocation_policy::BulkTerminalDisposition;
 #[cfg(feature = "boot-handoff")]
@@ -1980,6 +1982,7 @@ pub const RAW_STORE_READY_CONTRACT_DOMAIN: &[u8] =
 /// contract to v5. 5.6 generation replaces v4 atomically. This is not a runtime probe.
 pub const C4_RAW_STORE_READY_CONTRACT_DOMAIN: &[u8] =
     b"ScriptOS Persistent RawStore ReadyContract v5\0";
+pub const M1_RAW_STORE_READY_CONTRACT_DOMAIN: &[u8] = b"ScriptOS RawStore ReadyContract v6\0";
 const _: () =
     assert!(RAW_STORE_READY_CONTRACT_DOMAIN.len() == C4_RAW_STORE_READY_CONTRACT_DOMAIN.len());
 pub const RAW_STORE_FAILURE_DOMAIN: &[u8] = b"ScriptOS Persistent RawStore Failure v1\0";
@@ -3019,6 +3022,31 @@ pub fn c4_raw_store_ready_contract_digest() -> [u8; 32] {
     )
 }
 
+/// Ready contract for the M1 SYSTEM RawStore root, derived only from its pre-ELF build profile.
+/// The final machine topology is deliberately not an input to this kernel artifact digest.
+#[cfg(feature = "boot-handoff")]
+pub fn m1_raw_store_ready_contract_digest(profile: M1RawStoreRootBuildProfile) -> [u8; 32] {
+    let common_digest = raw_store_ready_contract_digest_with(
+        M1_RAW_STORE_READY_CONTRACT_DOMAIN,
+        &profile.boot_bindings(),
+        M1RawStoreRootBuildProfile::STAGING_PAGE_COUNT,
+        C4_MM_SYSTEM_MEMORY_INTERFACE_REVISION,
+        C4_MM_SYSTEM_MEMORY_OPERATION_SET_ID,
+    );
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(M1_RAW_STORE_READY_CONTRACT_DOMAIN);
+    hasher.update(&common_digest);
+    hasher.update(&profile.root_role_id().to_le_bytes());
+    let bindings = profile.raw_store().bindings();
+    hasher.update(&(bindings.len() as u32).to_le_bytes());
+    for binding in bindings {
+        hasher.update(&[binding.caller as u8]);
+        hasher.update(&binding.domain.raw().to_le_bytes());
+        hasher.update(&binding.operation_mask.to_le_bytes());
+    }
+    *hasher.finalize().as_bytes()
+}
+
 #[cfg(feature = "boot-handoff")]
 fn raw_store_ready_contract_digest_with(
     domain: &[u8],
@@ -4024,6 +4052,101 @@ mod tests {
                 )
             );
         }
+    }
+
+    #[cfg(feature = "boot-handoff")]
+    #[test]
+    fn m1_raw_store_ready_binds_pre_elf_roles_and_all_nine_caller_rows() {
+        use crate::boot_policy::{
+            M1RawStoreCallerBinding, M1RawStorePolicyProfile, M1RawStoreRootBuildProfile,
+            M1_RAW_STORE_CALLERS,
+        };
+        use crate::raw_store::RawStoreDomainId;
+
+        let raw_domains = [509, 731, 211, 907, 103, 613, 307, 809, 401];
+        let rows: [M1RawStoreCallerBinding; 9] =
+            core::array::from_fn(|index| M1RawStoreCallerBinding {
+                caller: M1_RAW_STORE_CALLERS[index],
+                domain: RawStoreDomainId::new(raw_domains[index]).unwrap(),
+                operation_mask: 1 << index,
+            });
+        let make_profile = |bindings: &[M1RawStoreCallerBinding; 9],
+                            provider: u64,
+                            audit: u64,
+                            package: u64,
+                            assembler: u64| {
+            M1RawStoreRootBuildProfile::new(
+                M1RawStorePolicyProfile::new(bindings).unwrap(),
+                provider,
+                audit,
+                package,
+                assembler,
+            )
+            .unwrap()
+        };
+        let original_profile = make_profile(&rows, 77, 83, 19, 41);
+        let original = m1_raw_store_ready_contract_digest(original_profile);
+        assert_ne!(original, [0; 32]);
+        assert_eq!(
+            M1_RAW_STORE_READY_CONTRACT_DOMAIN,
+            b"ScriptOS RawStore ReadyContract v6\0"
+        );
+        assert_eq!(M1RawStoreRootBuildProfile::STAGING_SLOT_COUNT, 9);
+        assert_eq!(M1RawStoreRootBuildProfile::STAGING_PAGE_COUNT, 576);
+
+        let mut expected = blake3::Hasher::new();
+        expected.update(M1_RAW_STORE_READY_CONTRACT_DOMAIN);
+        expected.update(&raw_store_ready_contract_digest_with(
+            M1_RAW_STORE_READY_CONTRACT_DOMAIN,
+            &original_profile.boot_bindings(),
+            576,
+            C4_MM_SYSTEM_MEMORY_INTERFACE_REVISION,
+            C4_MM_SYSTEM_MEMORY_OPERATION_SET_ID,
+        ));
+        expected.update(&77u64.to_le_bytes());
+        expected.update(&9u32.to_le_bytes());
+        for binding in rows {
+            expected.update(&[binding.caller as u8]);
+            expected.update(&binding.domain.raw().to_le_bytes());
+            expected.update(&binding.operation_mask.to_le_bytes());
+        }
+        assert_eq!(original, *expected.finalize().as_bytes());
+
+        for roles in [
+            [78, 83, 19, 41],
+            [77, 84, 19, 41],
+            [77, 83, 20, 41],
+            [77, 83, 19, 42],
+        ] {
+            assert_ne!(
+                original,
+                m1_raw_store_ready_contract_digest(make_profile(
+                    &rows, roles[0], roles[1], roles[2], roles[3]
+                ))
+            );
+        }
+
+        for index in 0..rows.len() {
+            let mut changed_domain = rows;
+            changed_domain[index].domain = RawStoreDomainId::new(1000 + index as u64).unwrap();
+            assert_ne!(
+                original,
+                m1_raw_store_ready_contract_digest(make_profile(&changed_domain, 77, 83, 19, 41)),
+                "domain row {index} must be Ready-bound"
+            );
+
+            let mut changed_mask = rows;
+            changed_mask[index].operation_mask = 3;
+            assert_ne!(
+                original,
+                m1_raw_store_ready_contract_digest(make_profile(&changed_mask, 77, 83, 19, 41)),
+                "operation row {index} must be Ready-bound"
+            );
+        }
+        assert_ne!(
+            raw_store_ready_contract_digest(),
+            c4_raw_store_ready_contract_digest()
+        );
     }
 
     #[cfg(feature = "boot-handoff")]
