@@ -60,6 +60,14 @@ placement 等事实，不含自身或 peer ELF revision、完整 topology/machin
 工件派生的值。早期局部投影和后期完整 manifest 必须来自同一 provisioning source 并严格对账；
 不增第二份运行时 policy、独立手填 revision 或旧格式兼容路径。
 
+host 的 approved source 编码入口必须同时消费 SYSTEM 九根、normal 四根的完整 detached
+build provenance，按各侧 canonical local root index 一一核对；缺失或多余证明拒绝。证明的
+PackageRevision 必须与已核对的实际 root plan/context 和同一 Manifest 批准值一致，epoch 和
+trusted key roster 只从该 Manifest 的 provenance policy 取得，并执行原严格验签。证明本身
+不绑定 workspace；两 VM 使用同一 PackageRevision 时可复用同一有效证明，VM/context 的
+批准仍由 bundle 核对门负责。detached 证明不加入 source 字节或改变 package identity；
+本 host 门不代替真实工件 producer、boot 签名、私有 source lease 或运行授权。
+
 HiveBase 在私有 execution/handoff 发布前按完整 manifest 比对实际 kernel revision、plan/image、
 source、VM/workspace、attempt/lease。SoS 只从该 VM 的受保护 handoff 接收完整 machine/topology
 绑定事实，独立复核自己编译的局部批准输入、实际 source/plan/image 和 exact VM/workspace/

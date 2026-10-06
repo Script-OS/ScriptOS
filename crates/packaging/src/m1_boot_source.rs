@@ -14,6 +14,7 @@ use shared::{
         BootExecutionContextPlan, BootHandleSourceKind, InitialHandlePlanView, RootImagePlanView,
     },
     boot_slot::TrustedBootRoster,
+    build_provenance::BuildProvenanceError,
     m1_boot_control::M1SourceIdentity,
     m1_boot_slot::{
         authenticate_m1_boot_slot_header, verify_m1_boot_slot_payload, M1BootSlotError,
@@ -39,6 +40,16 @@ pub enum M1BootSourceEncodeError {
     Source(M1BootSourceError),
     KernelArtifact(KernelElfBuildError),
     ApprovalMismatch,
+    InvalidProvenanceCount {
+        system: bool,
+        expected: usize,
+        actual: usize,
+    },
+    InvalidProvenance {
+        system: bool,
+        root_index: usize,
+        error: BuildProvenanceError,
+    },
     SizeOverflow,
     SourceCapacityExceeded,
 }
@@ -235,12 +246,17 @@ pub fn encode_m1_boot_source(
     Ok(bytes)
 }
 
-/// Reconcile both complete local bundles and original kernel ELFs with the same checked machine
-/// manifest that owns topology and protected slot capacity. This host function grants no authority.
+/// Reconcile both complete local bundles, detached root provenance and original kernel ELFs
+/// with the same checked machine manifest that owns topology, trust and protected slot capacity.
+/// Attestations follow each VM's canonical local root order. Expected package revisions come
+/// from the rechecked bundle/profile; signatures never select their own epoch or trust roster.
+/// This host function grants no authority and leaves detached provenance outside source bytes.
 #[allow(clippy::too_many_arguments)]
 pub fn encode_approved_m1_boot_source(
     system_bundle_bytes: &[u8],
     normal_bundle_bytes: &[u8],
+    system_provenance: &[&[u8]],
+    normal_provenance: &[&[u8]],
     system_elf: &[u8],
     normal_elf: &[u8],
     system_kernel_policy: KernelElfBuildPolicy,
@@ -284,6 +300,26 @@ pub fn encode_approved_m1_boot_source(
         &normal_kernel,
         generation_sequence,
     )?;
+    for (approved, attestations) in [(system, system_provenance), (normal, normal_provenance)] {
+        let roots = approved.roots().roots();
+        if attestations.len() != roots.len() {
+            return Err(M1BootSourceEncodeError::InvalidProvenanceCount {
+                system: approved.is_system(),
+                expected: roots.len(),
+                actual: attestations.len(),
+            });
+        }
+        for (root_index, (root, attestation)) in roots.iter().zip(attestations).enumerate() {
+            manifest
+                .provenance_policy()
+                .verify(attestation, root.package_revision_digest)
+                .map_err(|error| M1BootSourceEncodeError::InvalidProvenance {
+                    system: approved.is_system(),
+                    root_index,
+                    error,
+                })?;
+        }
+    }
     encode_m1_boot_source(
         system_bundle_bytes,
         normal_bundle_bytes,
@@ -511,6 +547,7 @@ pub(crate) mod tests {
         RootImagePlanSpec,
     };
     use crate::kernel_elf::build_kernel_elf_artifact;
+    use ed25519_dalek::{Signer, SigningKey};
     use shared::boot_bundle::BootObjectKind;
     use shared::boot_policy::{
         BootServiceSetMemoryPolicyProfile, BootServiceSetPolicyProfile,
@@ -524,6 +561,11 @@ pub(crate) mod tests {
         NO_MAPPING_INDEX, NO_ROOT_INDEX, ROOT_PAGE_BYTES, ROOT_STARTUP_ABI_REVISION,
     };
     use shared::boot_slot::{TrustedBootKey, TrustedBootRoster};
+    use shared::build_provenance::{
+        encode_build_provenance_attestation, encode_build_provenance_signed_prefix,
+        provenance_signing_key_id, BuildProvenanceError, BuildProvenancePayload,
+        BUILD_PROVENANCE_BYTES, BUILD_PROVENANCE_SIGNATURE_OFFSET,
+    };
     use shared::device_gateway::{DeviceClass, DmaIsolation, DEVICE_RIGHT_MAP_MMIO};
     use shared::kernel_abi::{
         ExecutionClass, TrapAbiClass, BOOT_MONOTONIC_CLOCK_INTERFACE_ID,
@@ -1383,6 +1425,42 @@ pub(crate) mod tests {
         .unwrap()
     }
 
+    fn synthetic_root_provenance(
+        package_revision_digest: [u8; 32],
+        epoch: u64,
+        signing: &SigningKey,
+    ) -> [u8; BUILD_PROVENANCE_BYTES] {
+        let payload = BuildProvenancePayload {
+            trust_policy_epoch: epoch,
+            package_revision_digest,
+            source_revision_digest: [0x71; 32],
+            source_content_digest: [0x72; 32],
+            compiler_identity_digest: [0x73; 32],
+            target_spec_digest: [0x74; 32],
+            cargo_invocation_digest: [0x75; 32],
+            codegen_flags_digest: [0x76; 32],
+            linker_script_digest: [0x77; 32],
+            build_environment_digest: [0x78; 32],
+            builder_identity: [0x79; 32],
+        };
+        let key_id = provenance_signing_key_id(signing.verifying_key().to_bytes());
+        let prefix = encode_build_provenance_signed_prefix(payload, key_id).unwrap();
+        encode_build_provenance_attestation(prefix, signing.sign(&prefix).to_bytes()).unwrap()
+    }
+
+    fn synthetic_provenance_set(
+        profile: M1WorkspaceBootPolicyProfile<'static>,
+        epoch: u64,
+        signing: &SigningKey,
+    ) -> Vec<[u8; BUILD_PROVENANCE_BYTES]> {
+        profile
+            .roots()
+            .roots()
+            .iter()
+            .map(|root| synthetic_root_provenance(root.package_revision_digest, epoch, signing))
+            .collect()
+    }
+
     pub(crate) fn approved_machine_fixture() -> MachineGenerationManifest<'static, 'static> {
         machine_for(make_topology(
             system_fixture().approved,
@@ -1594,7 +1672,21 @@ pub(crate) mod tests {
         let system = system_fixture();
         let normal = normal_fixture();
         let topology = make_topology(system.approved, normal.approved);
+        // These root profiles and attestations are synthetic host fixtures. They exercise the
+        // public encoder's complete manifest-owned verification path, not production provenance.
+        let signing = SigningKey::from_bytes(&[0x53; 32]);
         let manifest = machine_for(topology);
+        let provenance_epoch = manifest.provenance_policy().epoch();
+        let system_records = synthetic_provenance_set(system.approved, provenance_epoch, &signing);
+        let normal_records = synthetic_provenance_set(normal.approved, provenance_epoch, &signing);
+        let system_provenance: Vec<&[u8]> = system_records
+            .iter()
+            .map(|record| record.as_slice())
+            .collect();
+        let normal_provenance: Vec<&[u8]> = normal_records
+            .iter()
+            .map(|record| record.as_slice())
+            .collect();
         let elf = crate::elf_page_template::tests::formal_fixture();
         let system_policy = KernelElfBuildPolicy {
             kernel_image_bytes_object: 37,
@@ -1609,6 +1701,8 @@ pub(crate) mod tests {
         let source = encode_approved_m1_boot_source(
             &system.bytes,
             &normal.bytes,
+            &system_provenance,
+            &normal_provenance,
             &elf,
             &elf,
             system_policy,
@@ -1621,6 +1715,8 @@ pub(crate) mod tests {
             encode_approved_m1_boot_source(
                 &[],
                 &[],
+                &system_provenance,
+                &normal_provenance,
                 &[],
                 &[],
                 system_policy,
@@ -1655,6 +1751,8 @@ pub(crate) mod tests {
         let next_source = encode_approved_m1_boot_source(
             &system_next,
             &normal_next,
+            &system_provenance,
+            &normal_provenance,
             &elf,
             &elf,
             system_policy,
@@ -1685,6 +1783,8 @@ pub(crate) mod tests {
         assert!(encode_approved_m1_boot_source(
             &normal.bytes,
             &system.bytes,
+            &normal_provenance,
+            &system_provenance,
             &elf,
             &elf,
             system_policy,
@@ -1698,6 +1798,8 @@ pub(crate) mod tests {
         assert!(encode_approved_m1_boot_source(
             &system.bytes,
             &normal.bytes,
+            &system_provenance,
+            &normal_provenance,
             &changed_elf,
             &elf,
             system_policy,
@@ -1709,6 +1811,8 @@ pub(crate) mod tests {
         assert!(encode_approved_m1_boot_source(
             &system.bytes,
             &normal.bytes,
+            &system_provenance,
+            &normal_provenance,
             &elf,
             &elf,
             KernelElfBuildPolicy {
@@ -1723,6 +1827,8 @@ pub(crate) mod tests {
         assert!(encode_approved_m1_boot_source(
             &system.bytes,
             &normal.bytes,
+            &system_provenance,
+            &normal_provenance,
             &elf,
             &elf,
             system_policy,
@@ -1752,6 +1858,8 @@ pub(crate) mod tests {
         assert!(encode_approved_m1_boot_source(
             &system.bytes,
             &normal.bytes,
+            &system_provenance,
+            &normal_provenance,
             &elf,
             &elf,
             system_policy,
@@ -1760,6 +1868,223 @@ pub(crate) mod tests {
             7,
         )
         .is_err());
+    }
+
+    #[test]
+    fn approved_m1_encoder_verifies_every_root_provenance_for_its_package_revision() {
+        let system = system_fixture();
+        let normal = normal_fixture();
+        let topology = make_topology(system.approved, normal.approved);
+        let signing = SigningKey::from_bytes(&[0x53; 32]);
+        let manifest = machine_for(topology);
+        let epoch = manifest.provenance_policy().epoch();
+        let system_records = synthetic_provenance_set(system.approved, epoch, &signing);
+        let normal_records = synthetic_provenance_set(normal.approved, epoch, &signing);
+        let system_provenance: Vec<&[u8]> = system_records
+            .iter()
+            .map(|record| record.as_slice())
+            .collect();
+        let normal_provenance: Vec<&[u8]> = normal_records
+            .iter()
+            .map(|record| record.as_slice())
+            .collect();
+        let elf = crate::elf_page_template::tests::formal_fixture();
+        let system_policy = KernelElfBuildPolicy {
+            kernel_image_bytes_object: 37,
+            stack_bytes: 64 * 1024,
+            page_table_bytes: 256 * 1024,
+        };
+        let normal_policy = KernelElfBuildPolicy {
+            kernel_image_bytes_object: 17,
+            stack_bytes: 64 * 1024,
+            page_table_bytes: 256 * 1024,
+        };
+        let check_error = |system_provenance: &[&[u8]],
+                           normal_provenance: &[&[u8]],
+                           expected: M1BootSourceEncodeError| {
+            assert_eq!(
+                encode_approved_m1_boot_source(
+                    &system.bytes,
+                    &normal.bytes,
+                    system_provenance,
+                    normal_provenance,
+                    &elf,
+                    &elf,
+                    system_policy,
+                    normal_policy,
+                    manifest,
+                    7,
+                )
+                .unwrap_err(),
+                expected,
+            );
+        };
+
+        // PackageRevision is workspace-neutral: the matching first four synthetic roots have
+        // identical revisions, so their exact attestations are valid for either VM.
+        assert_eq!(&system_provenance[..4], normal_provenance.as_slice());
+        encode_approved_m1_boot_source(
+            &system.bytes,
+            &normal.bytes,
+            &system_provenance,
+            &system_provenance[..4],
+            &elf,
+            &elf,
+            system_policy,
+            normal_policy,
+            manifest,
+            7,
+        )
+        .unwrap();
+
+        for (system_side, actual, expected) in [
+            (true, system_provenance.as_slice(), system_records.len()),
+            (false, normal_provenance.as_slice(), normal_records.len()),
+        ] {
+            let mut short = actual.to_vec();
+            short.pop();
+            let mut long = actual.to_vec();
+            long.push(actual[0]);
+            let (short_system, short_normal) = if system_side {
+                (short.as_slice(), normal_provenance.as_slice())
+            } else {
+                (system_provenance.as_slice(), short.as_slice())
+            };
+            check_error(
+                short_system,
+                short_normal,
+                M1BootSourceEncodeError::InvalidProvenanceCount {
+                    system: system_side,
+                    expected,
+                    actual: expected - 1,
+                },
+            );
+            let (long_system, long_normal) = if system_side {
+                (long.as_slice(), normal_provenance.as_slice())
+            } else {
+                (system_provenance.as_slice(), long.as_slice())
+            };
+            check_error(
+                long_system,
+                long_normal,
+                M1BootSourceEncodeError::InvalidProvenanceCount {
+                    system: system_side,
+                    expected,
+                    actual: expected + 1,
+                },
+            );
+            let (missing_system, missing_normal) = if system_side {
+                (&[][..], normal_provenance.as_slice())
+            } else {
+                (system_provenance.as_slice(), &[][..])
+            };
+            check_error(
+                missing_system,
+                missing_normal,
+                M1BootSourceEncodeError::InvalidProvenanceCount {
+                    system: system_side,
+                    expected,
+                    actual: 0,
+                },
+            );
+        }
+
+        let mut reversed_system = system_provenance.clone();
+        reversed_system.reverse();
+        check_error(
+            &reversed_system,
+            &normal_provenance,
+            M1BootSourceEncodeError::InvalidProvenance {
+                system: true,
+                root_index: 0,
+                error: BuildProvenanceError::PackageRevisionMismatch,
+            },
+        );
+        let mut reversed_normal = normal_provenance.clone();
+        reversed_normal.reverse();
+        check_error(
+            &system_provenance,
+            &reversed_normal,
+            M1BootSourceEncodeError::InvalidProvenance {
+                system: false,
+                root_index: 0,
+                error: BuildProvenanceError::PackageRevisionMismatch,
+            },
+        );
+
+        let unknown_signing = SigningKey::from_bytes(&[0x54; 32]);
+        for (system_side, records) in [(true, &system_records), (false, &normal_records)] {
+            let roots = if system_side {
+                system.approved.roots().roots()
+            } else {
+                normal.approved.roots().roots()
+            };
+            for root_index in 0..records.len() {
+                let revision = roots[root_index].package_revision_digest;
+                for invalid_kind in 0..6 {
+                    let mut system_bytes: Vec<Vec<u8>> = system_records
+                        .iter()
+                        .map(|record| record.to_vec())
+                        .collect();
+                    let mut normal_bytes: Vec<Vec<u8>> = normal_records
+                        .iter()
+                        .map(|record| record.to_vec())
+                        .collect();
+                    let bytes = if system_side {
+                        &mut system_bytes[root_index]
+                    } else {
+                        &mut normal_bytes[root_index]
+                    };
+                    let (bad_bytes, error) = match invalid_kind {
+                        0 => {
+                            *bytes = synthetic_root_provenance(revision, epoch, &unknown_signing)
+                                .to_vec();
+                            (None, BuildProvenanceError::UnknownSigningKey)
+                        }
+                        1 => {
+                            *bytes =
+                                synthetic_root_provenance(revision, epoch + 1, &signing).to_vec();
+                            (None, BuildProvenanceError::TrustPolicyEpochMismatch)
+                        }
+                        2 => {
+                            let mut different_revision = revision;
+                            different_revision[0] ^= 1;
+                            *bytes = synthetic_root_provenance(different_revision, epoch, &signing)
+                                .to_vec();
+                            (None, BuildProvenanceError::PackageRevisionMismatch)
+                        }
+                        3 => {
+                            bytes[BUILD_PROVENANCE_SIGNATURE_OFFSET] ^= 1;
+                            (None, BuildProvenanceError::SignatureMismatch)
+                        }
+                        4 => (
+                            Some(BUILD_PROVENANCE_BYTES - 1),
+                            BuildProvenanceError::InvalidLength,
+                        ),
+                        _ => {
+                            bytes[448] = 1;
+                            (None, BuildProvenanceError::NonZeroReserved)
+                        }
+                    };
+                    if let Some(length) = bad_bytes {
+                        bytes.truncate(length);
+                    }
+                    let system_slices: Vec<&[u8]> =
+                        system_bytes.iter().map(Vec::as_slice).collect();
+                    let normal_slices: Vec<&[u8]> =
+                        normal_bytes.iter().map(Vec::as_slice).collect();
+                    check_error(
+                        &system_slices,
+                        &normal_slices,
+                        M1BootSourceEncodeError::InvalidProvenance {
+                            system: system_side,
+                            root_index,
+                            error,
+                        },
+                    );
+                }
+            }
+        }
     }
 
     fn bundle(generation_sequence: u64) -> Vec<u8> {

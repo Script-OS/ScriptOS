@@ -67,6 +67,8 @@
 
 **B1 完整机器输入数据前置（2026-10-06）**：[原 change 的 Manifest 分型与 source 投影](../c5-normal-workspace-runtime/evidence/20261006-b1-complete-machine-input.md)复用既有 owner/topology，绑定 SYSTEM/normal placement 与 v6/tag2 全字段摘要；approved encoder 从同一 Manifest 投影 source policy，旧消费者在副作用前拒绝 M1。当前 formal 工件仍属旧 C4，实际 M1 双 VM producer、九 raw grants、私有 handoff、资源/guest 与 B1 2.2/2.3/2.5 保持开放，不能以类型/host 拒绝门代签运行授权。
 
+**B1 完整 root provenance 前置（2026-10-06）**：[原 change 的输入门](../c5-normal-workspace-runtime/evidence/20261006-b1-source-provenance.md)在同一 approved source encoder 必需消费九/四根 canonical detached 证明，按同一 Manifest 验已核对 PackageRevision、epoch、roster。完整 packaging lib 154 passed/10 ignored，13 根拒绝矩阵及相同 package 跨 VM 复用通过；合成 host 证据不代签真实工件整组、source lease/local handoff 或资源/guest，B1 2.2/2.3/2.5 仍开放。
+
 **B1 Assembler preparation 依赖迁移（2026-10-06）**：[原 change 的局部闭包](../c5-normal-workspace-runtime/evidence/20261006-b1-assembler-seed-dependencies.md)同步五 handles、两 bulk profiles、Ready v7、实际 ELF/linker 与 kernel route，移除 pre-Ready Identity 调用，保留 Package/raw 验证、domain-4 Head exact CAS 和释放 heap 后 Ready。新 C4 十一根准备 guest RC=0；完整原 formal 累计 3681 passed/10 ignored 后仍被 PID 808/800、裸地址 626/610 拒绝。当前 C4 健康闭包不代签 M1 九/四编排、Identity 未就绪隔离或普通 LaunchAuthority/PM/Identity admission；B1 2.2/2.3/2.5、F1/F2/BP3 保持开放。
 
 **B1 本地 kernel 编译输入前置（2026-10-06）**：[原 change 的局部源码投影与对账](../c5-normal-workspace-runtime/evidence/20261006-b1-local-kernel-source.md)复用同一 M1 root 结构检查及完整 root/grant/内存序列化器，生成不含最终 kernel 或全机摘要的本 VM typed 源码；后置完整 workspace profile 重发源码进行逐字节对账。合成九/四根的实际 host 编译回读只证明该数据闭环，真实 root/provenance、唯一 provisioning、两个 kernel ELF/完整 manifest producer 与私有 handoff 未接线；B1 2.2/2.3 及 guest/登录/shell/app-deps 保持开放。
