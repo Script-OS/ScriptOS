@@ -83,6 +83,8 @@
 
 **BP1/F1 exact Action 目标缺口（2026-10-05）**：DAG v1 节点的 PackageRevision/Entry ordinal 不能区分同一包入口在不同已检查 provider/deployment 下的 Assembly、Action 与 LoadPlan；当时 host `NativeAction` 仅涵盖 User；后续 F1 静态 v2 前置扩展见本轮收据，仍不代签普通 SYSTEM 服务启动。已拆为[BP1 2.1a](../c5-service-startup-blueprint/tasks.md)与[F1 2.1](../c5-native-application-launch/tasks.md)开放项，先定义可持久重建的共同目标与分别授权，再改 BP1/BP2 codec 和真实 launch consumer；已交付的 BP1 结构/资源 host 测试不变，也不授启动权。
 
+**BP1/F1 持久引用 host 切片（2026-10-06）**：[原 change 证据](../c5-native-application-launch/evidence/20261006-f1-pinned-action-reference.md)共用原 RawStore ObjectId 固定完整 Native-only/headless SOSWSEL2，加 realm/声明名选择原 checked Action；默认 DAG 硬切 v2，原 checker 先核 exact source 再核完整独立 composition/owner，沿原 LoadPlan 重建。实际完整 checked source 超过原 256 KiB 明确拒绝；不保存 host ordinal、不查 later Head。来源认证/取得、完整闭包强保留、BP2 记录、machine grant/User admission、整图真实准入及 runtime 保持原 F1 2.1/BP1 2.1a 开放。
+
 **B1 v3 feature 回归修复（2026-10-05）**：[2.4 修复证据](../c5-normal-workspace-runtime/evidence/20261005-b1-v3-feature-gate.md)仅给 golden hash 断言补 `boot-handoff` gate；默认 shared 223/223、该 feature 265/265 通过，原 E0599 消失，专属 Cargo target 已清理。B1 2.2/2.3、F1/F2/BP3 的生产迁移仍开放。
 
 **当前独立复审（2026-10-05，B1 v3 与 assembler）**：[12接点报告](reviews/20261005-b1-v3-and-assembler-review.md)接受a040的非零pair/固定索引/v3值层顺序，确认golden漏cfg使default test E0599，原B1追加2.4待修；父default和当前feature各1例通过，当前default library通过，636固定Git输入下default Cargo仍101。真实旧assembler先Identity后Ready、Ready后sleep及C4六grant已移交原B1/F1/BP3，不用重排11根或旧Ready代签9/4与首loader。2.2/2.3、双VM/登录/shell/app-deps保持开放。

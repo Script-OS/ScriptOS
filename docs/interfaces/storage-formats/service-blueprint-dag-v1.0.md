@@ -1,5 +1,9 @@
 # Service blueprint DAG v1.0
 
+> **Historical, inactive format.** New configurations use [Service blueprint DAG v2.0](service-blueprint-dag-v2.0.md).
+> The v1 bytes below are retained to document the retired layout; they are not accepted by the
+> current codec.
+
 > BP1 默认 loader 的无权威配置字节。其它 loader 可使用不同格式，但必须遵守
 > [workspace loader 入口合同](../service-protocols/workspace-loader-v1.0.md)。解析成功
 > 只证明 canonical 图形状，不证明 PackageRevision、provider、权限、资源预留或 Ready。

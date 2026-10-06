@@ -58,6 +58,21 @@ pub struct NativeLoadPlan<'a> {
 }
 
 impl<'a> NativeLoadPlan<'a> {
+    /// Resolve a pinned declaration against exact source bytes and independently
+    /// checked inputs before using the original load-plan checker. Source policy,
+    /// retained closure, real grants and whole-graph admission remain external.
+    pub fn check_action_reference(
+        deployment: &NativeDeploymentBindings<'a, '_>,
+        owner: WorkspacePolicy<'_>,
+        source: &[u8],
+        reference: shared::native_action::NativeActionReference<'_>,
+    ) -> Result<Self, Error> {
+        let action = deployment
+            .resolve_action_reference(owner, source, reference)
+            .map_err(Error::Deployment)?;
+        Self::check(deployment, owner, action.instance)
+    }
+
     /// Derive only from this owner's actual checked Native selection. Package
     /// self/profile/provenance and all deployment policy checks have already
     /// run against the immutable graph. Current source authority is separate.
@@ -180,7 +195,13 @@ impl<'a> NativeLoadPlan<'a> {
         let mut out = b"SOSNLDP2".to_vec();
         out.extend_from_slice(&self.source);
         out.extend_from_slice(&self.target.workspace.to_le_bytes());
-        self.target.realm.encode(&mut out);
+        let mut encoded_realm = [0; 9];
+        let length = self
+            .target
+            .realm
+            .encode_into(&mut encoded_realm)
+            .expect("checked realm");
+        out.extend_from_slice(&encoded_realm[..length]);
         blob(&mut out, self.target.key.as_bytes());
         out.extend_from_slice(&self.related);
         blob(&mut out, &self.namespace);

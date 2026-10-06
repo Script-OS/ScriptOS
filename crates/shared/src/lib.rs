@@ -60,6 +60,7 @@ pub mod machine_generation;
 pub mod memory_control_anonymous;
 pub mod memory_security;
 pub mod memory_service;
+pub mod native_action;
 pub mod resource_policy;
 pub mod service_blueprint;
 pub mod workspace_memory_gateway;

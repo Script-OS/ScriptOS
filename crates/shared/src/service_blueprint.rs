@@ -1,14 +1,15 @@
 //! Bounded, authority-free codec for the default workspace service DAG.
 //!
 //! The selected assembler owns configuration and launch authority. Decoding a graph never
-//! grants a handle, proves a package revision, reserves resources, or starts a service.
+//! grants a handle, authorizes an action, reserves resources, or starts a service.
 
+use crate::native_action::NativeActionReference;
 use crate::resource_policy::ResourceLimits;
 
-pub const MAGIC: [u8; 8] = *b"SOSDAG01";
-pub const VERSION: u16 = 1;
+pub const MAGIC: [u8; 8] = *b"SOSDAG02";
+pub const VERSION: u16 = 2;
 pub const HEADER_BYTES: usize = 32;
-pub const NODE_BYTES: usize = 136;
+pub const NODE_BYTES: usize = 208;
 pub const EDGE_BYTES: usize = 12;
 pub const MAX_NODES: usize = 64;
 pub const MAX_EDGES: usize = MAX_NODES * (MAX_NODES - 1) / 2;
@@ -51,11 +52,10 @@ impl DependencyKind {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Node {
+pub struct Node<'a> {
     pub id: u32,
-    /// Entry ordinal in the exact PackageRevision named below.
-    pub action_entry: u32,
-    pub package_revision: [u8; 32],
+    /// Immutable source and realm-qualified action name are part of the DAG preimage.
+    pub target: NativeActionReference<'a>,
     pub required_target: bool,
     /// Claimed ceilings; only the owning assembler can approve and reserve them.
     pub limits: ResourceLimits,
@@ -151,18 +151,17 @@ impl<'a> ServiceBlueprint<'a> {
         let mut last_id = 0;
         let mut has_target = false;
         for index in 0..node_count {
+            let offset = HEADER_BYTES + index * NODE_BYTES;
+            NativeActionReference::parse(&bytes[offset + 8..offset + 120])
+                .map_err(|_| Error::Node)?;
             let node = view.node_at(index);
             if node.id <= last_id {
                 return Err(Error::Order);
             }
-            if node.package_revision == [0; 32]
-                || !node.limits.is_well_formed()
-                || !node.limits.memory_page_limits().is_well_formed()
-            {
+            if !node.limits.is_well_formed() || !node.limits.memory_page_limits().is_well_formed() {
                 return Err(Error::Node);
             }
-            let offset = HEADER_BYTES + index * NODE_BYTES;
-            if bytes[offset + 40] > 1 || bytes[offset + 41..offset + 48].iter().any(|b| *b != 0) {
+            if bytes[offset + 4] > 1 || bytes[offset + 5..offset + 8].iter().any(|b| *b != 0) {
                 return Err(Error::Reserved);
             }
             last_id = node.id;
@@ -204,20 +203,18 @@ impl<'a> ServiceBlueprint<'a> {
         self.edge_count
     }
 
-    pub fn node(self, index: usize) -> Option<Node> {
+    pub fn node(self, index: usize) -> Option<Node<'a>> {
         (index < self.node_count).then(|| self.node_at(index))
     }
 
-    fn node_at(self, index: usize) -> Node {
+    fn node_at(self, index: usize) -> Node<'a> {
         let offset = HEADER_BYTES + index * NODE_BYTES;
-        let mut package_revision = [0; 32];
-        package_revision.copy_from_slice(&self.bytes[offset + 8..offset + 40]);
         Node {
             id: read_u32(self.bytes, offset),
-            action_entry: read_u32(self.bytes, offset + 4),
-            package_revision,
-            required_target: self.bytes[offset + 40] == 1,
-            limits: read_limits(self.bytes, offset + 48),
+            target: NativeActionReference::parse(&self.bytes[offset + 8..offset + 120])
+                .expect("parsed ServiceBlueprint validates every NativeActionReference"),
+            required_target: self.bytes[offset + 4] == 1,
+            limits: read_limits(self.bytes, offset + 120),
         }
     }
 
@@ -246,7 +243,7 @@ impl<'a> ServiceBlueprint<'a> {
         self,
         workspace: WorkspaceKind,
         budget: ResourceLimits,
-        mut check_node: impl FnMut(Node) -> Result<(), NodeRejection>,
+        mut check_node: impl FnMut(Node<'a>) -> Result<(), NodeRejection>,
     ) -> Result<(), AdmissionError> {
         if self.workspace != workspace {
             return Err(AdmissionError::Workspace);
@@ -305,7 +302,7 @@ impl<'a> ServiceBlueprint<'a> {
 /// Encode into caller-owned memory; parsing the result enforces the same canonical rules.
 pub fn encode_into(
     workspace: WorkspaceKind,
-    nodes: &[Node],
+    nodes: &[Node<'_>],
     edges: &[Dependency],
     output: &mut [u8],
 ) -> Result<usize, Error> {
@@ -325,10 +322,11 @@ pub fn encode_into(
     for (index, node) in nodes.iter().enumerate() {
         let offset = HEADER_BYTES + index * NODE_BYTES;
         bytes[offset..offset + 4].copy_from_slice(&node.id.to_le_bytes());
-        bytes[offset + 4..offset + 8].copy_from_slice(&node.action_entry.to_le_bytes());
-        bytes[offset + 8..offset + 40].copy_from_slice(&node.package_revision);
-        bytes[offset + 40] = u8::from(node.required_target);
-        write_limits(bytes, offset + 48, node.limits);
+        bytes[offset + 4] = u8::from(node.required_target);
+        node.target
+            .encode_into(&mut bytes[offset + 8..offset + 120])
+            .map_err(|_| Error::Node)?;
+        write_limits(bytes, offset + 120, node.limits);
     }
     for (index, edge) in edges.iter().enumerate() {
         let offset = HEADER_BYTES + nodes.len() * NODE_BYTES + index * EDGE_BYTES;

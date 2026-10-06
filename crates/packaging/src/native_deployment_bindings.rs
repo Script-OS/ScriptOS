@@ -9,6 +9,7 @@ use shared::interface_policy::{
     intersect_provider_policy, resolve_resources, OperationResourceLimits,
 };
 use shared::invocation_policy::InvocationPolicyRuleProfile;
+use shared::native_action::NativeActionReference;
 use shared::resource_policy::ResourceLimits;
 use std::collections::BTreeSet;
 
@@ -94,6 +95,9 @@ pub enum Error {
     ExternalTarget,
     WorkspacePolicy,
     WorkspaceSelection,
+    ActionReference(shared::native_action::Error),
+    ActionSource,
+    ActionSourceCapacity,
     Policy(shared::interface_policy::Error),
 }
 
@@ -334,6 +338,65 @@ impl<'a, 'bindings> NativeDeploymentBindings<'a, 'bindings> {
         crate::native_selection::workspace(self, owner)
     }
 
+    /// Pin the complete immutable Native-only owner source and its declaration.
+    /// The caller must publish/retain these exact source bytes through its approved
+    /// local RawStore context. This does not authenticate publication or mint a grant.
+    pub fn action_reference(
+        &self,
+        owner: WorkspacePolicy<'_>,
+        realm: DeploymentRealm,
+        name: &str,
+    ) -> Result<NativeActionReference<'a>, Error> {
+        let source = self.workspace_selection_projection(owner)?;
+        check_action_source_capacity(&source)?;
+        let action = self.find_action(owner.workspace, realm, name)?;
+        Ok(NativeActionReference {
+            source_object_id: crate::raw_store_seed::object_id(&source),
+            realm,
+            name: action.name,
+        })
+    }
+
+    /// Resolve bytes fetched by exact ObjectId in an independently approved local
+    /// read domain. First check their identity, then compare the complete owner
+    /// source with independently checked composition evidence, then select its
+    /// original declaration. No later Head or caller-supplied deployment is used.
+    /// Re-encoding is not standalone evidence retrieval or source authentication.
+    pub fn resolve_action_reference(
+        &self,
+        owner: WorkspacePolicy<'_>,
+        source: &[u8],
+        reference: NativeActionReference<'_>,
+    ) -> Result<NativeAction<'a>, Error> {
+        reference
+            .encode_into(&mut [0; shared::native_action::BYTES])
+            .map_err(Error::ActionReference)?;
+        check_action_source_capacity(source)?;
+        if crate::raw_store_seed::object_id(source) != reference.source_object_id {
+            return Err(Error::ActionSource);
+        }
+        self.check_workspace_selection(owner, source)?;
+        self.find_action(owner.workspace, reference.realm, reference.name)
+    }
+
+    fn find_action(
+        &self,
+        workspace: u64,
+        realm: DeploymentRealm,
+        name: &str,
+    ) -> Result<NativeAction<'a>, Error> {
+        self.actions
+            .iter()
+            .copied()
+            .find(|action| {
+                let target = self.capabilities.instances()[usize::from(action.instance)]
+                    .initial()
+                    .deployment();
+                (target.workspace, target.realm, action.name) == (workspace, realm, name)
+            })
+            .ok_or(Error::ActionTarget)
+    }
+
     /// Content digest of the complete Native-only, headless v2 owner selection.
     /// SOSWSEL2 fixes InteractiveProfile to absent; adding another execution or
     /// interactive profile requires a new format/version. This is not a kernel
@@ -368,22 +431,16 @@ impl<'a, 'bindings> NativeDeploymentBindings<'a, 'bindings> {
         name: &str,
     ) -> Result<Vec<u8>, Error> {
         let source = self.assembly_content_digest(owner)?;
-        let action = self
-            .actions
-            .iter()
-            .find(|action| {
-                let deployment = self.capabilities.instances()[usize::from(action.instance)]
-                    .initial()
-                    .deployment();
-                (deployment.workspace, deployment.realm, action.name)
-                    == (owner.workspace, realm, name)
-            })
-            .ok_or(Error::ActionTarget)?;
+        let action = self.find_action(owner.workspace, realm, name)?;
         let initial = self.capabilities.instances()[usize::from(action.instance)].initial();
         let mut bytes = b"SOSNACT2".to_vec();
         bytes.extend_from_slice(&source);
         bytes.extend_from_slice(&owner.workspace.to_le_bytes());
-        realm.encode(&mut bytes);
+        let mut encoded_realm = [0; 9];
+        let length = realm
+            .encode_into(&mut encoded_realm)
+            .expect("checked realm");
+        bytes.extend_from_slice(&encoded_realm[..length]);
         for field in [action.name.as_bytes(), initial.deployment().key.as_bytes()] {
             bytes.extend_from_slice(&(field.len() as u64).to_le_bytes());
             bytes.extend_from_slice(field);
@@ -498,6 +555,13 @@ impl<'a, 'bindings> NativeDeploymentBindings<'a, 'bindings> {
             })
             .collect()
     }
+}
+
+fn check_action_source_capacity(bytes: &[u8]) -> Result<(), Error> {
+    if bytes.len() as u64 > shared::raw_store::RAW_STORE_OBJECT_MAX_PAYLOAD_BYTES {
+        return Err(Error::ActionSourceCapacity);
+    }
+    Ok(())
 }
 
 fn content_digest(domain: &[u8], bytes: &[u8]) -> [u8; 32] {

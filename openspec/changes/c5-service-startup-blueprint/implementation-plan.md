@@ -22,7 +22,7 @@ BP1、BP2的codec和host级纯逻辑可以先行。BP3必须等F2的真实ordina
 
 **Dependencies.** D139固定WorkspaceSeed后由各assembler普通launch loader；B1给出实际seed启动输入。BP1只定loader能力/生命周期接口和默认DAG codec，不负责实现seed materialization或普通服务launch。codec可在BP2/BP3 runtime依赖前由host构建与测向量。
 
-**Files.** Existing inputs: `crates/shared/src/startup_abi.rs`, `crates/shared/src/system_boot.rs`, `docs/architecture/lifecycle/m1-runtime-composition.md`。Planned: `docs/interfaces/service-protocols/workspace-loader-v1.0.md`（格式无关入口/能力/状态/停止合同）、`docs/interfaces/storage-formats/service-blueprint-dag-v1.0.md`（仅默认DAG）、`crates/shared/src/service_blueprint.rs`、`crates/shared/tests/service_blueprint.rs`。DAG parser不进入kernel、PM或HiveBase。
+**Files.** Existing inputs: `crates/shared/src/startup_abi.rs`, `crates/shared/src/system_boot.rs`, `docs/architecture/lifecycle/m1-runtime-composition.md`。Current host contracts: `docs/interfaces/service-protocols/workspace-loader-v1.0.md`（格式无关入口/能力/状态/停止合同）、`docs/interfaces/storage-formats/service-blueprint-dag-v2.0.md`（仅默认DAG）、`crates/shared/src/native_action.rs`、`crates/shared/src/service_blueprint.rs`、对应共享测试及原 packaging checker/LoadPlan。DAG parser不进入kernel、PM或HiveBase。
 
 **Deliver.** 固定Start上下文的字段语义、只读配置view绑定、最小交接/状态/Stop结果、DAG节点/依赖/目标/资源限制、canonical编码与版本；给定正反向量，覆盖`Requires`与`StartAfter`区别、缺节点/错revision/循环/越权/超预算在副作用前拒绝。OS入口只承载loader合同，不强制所有loader使用DAG格式。
 
@@ -32,7 +32,7 @@ BP1、BP2的codec和host级纯逻辑可以先行。BP3必须等F2的真实ordina
 
 BP1已按[实施收据](evidence/20261005-bp1-loader-dag-codec.md)交付独立入口语义、默认DAG v1 canonical bytes与共享无权威parser/encoder。`check_admission`仅消费调用方独立批准的本地workspace/预算和只读节点检查，不能从图声明获得权限；真实Package/Action、grants、启动上下文、服务实例与停止结果仍由BP2/BP3/F1原consumer接通。另一格式的loader不依赖默认DAG模块，尚无实际替代loader guest验收。
 
-**开放的 exact target 修复。** 现有 DAG node 只保存 PackageRevision 与 PackageManifest Entry ordinal；同一 package/Entry 在不同 provider/deployment 选择下可对应不同的 Assembly、Action binding 与 LoadPlan。Entry 不是已检查的 ordinary Action。F1 须先给出 SYSTEM 普通服务和 User Action 共用、可持久重建的 exact target 引用；BP1 随后修订 node codec，BP2 在选择记录中绑定同一引用，BP3 在首个 launch 前核对实际 Assembly/Package/授权。F1 静态前置已将 `NativeAction` 和原部署/import/load-plan 链扩为显式 SYSTEM/User，硬切选择及摘要 v2；输入 instance ordinal 仍不可持久化，host digest 不证明 Assembly 批准、machine grant 或 admission。BP1/BP2 和实际 launch 须消费后续共同 exact target，不能从配置自报值铸权。此项列为 tasks 2.1a，未由 2.1 的 host codec 验收覆盖。
+**exact target 的当前交接。** 历史 DAG v1 的 PackageRevision/Entry 不能区分完整部署。当前[默认 DAG v2](../../../docs/interfaces/storage-formats/service-blueprint-dag-v2.0.md)节点消费 F1 的[共同引用](../../../docs/interfaces/storage-formats/native-action-reference-v1.0.md)：原 raw ObjectId 固定完整 Native-only/headless SOSWSEL2，以 realm/声明名定位原 Action，省去冗余派生摘要和 host 输入序号。原 host resolver 先核 exact source bytes/ObjectId，再核完整独立 checked composition/owner，最后导出原 LoadPlan；不是 standalone source decoder、source authentication 或 launch grant。来源原 approved owner 的取得与认证、显式闭包保留、BP2 记录及首个 launch 前整图联合准入仍待实际 consumer 接通，tasks 2.1a 保持开放。局部实现与测试见[F1/BP1 证据](../c5-native-application-launch/evidence/20261006-f1-pinned-action-reference.md)。
 
 ## BP2 — assembler-owned configuration and selection
 

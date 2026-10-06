@@ -2,7 +2,7 @@
 
 > BP1 的格式无关语义合同。此文不分配 kernel opcode、handle tag 或 StartupData
 > 新字段；BP3 才把它接入真实普通 launch 和状态/停止 consumer。默认 DAG 是可选的
-> loader 配置格式，见[service blueprint DAG](../storage-formats/service-blueprint-dag-v1.0.md)。
+> loader 配置格式，见[service blueprint DAG v2.0](../storage-formats/service-blueprint-dag-v2.0.md)。
 
 ## 入口与授权
 

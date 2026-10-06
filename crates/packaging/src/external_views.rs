@@ -319,13 +319,7 @@ fn path_overlap(a: &[u8], b: &[u8]) -> bool {
 }
 
 pub(crate) fn valid_key(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= dg::MAX_KEY_BYTES
-        && value != "."
-        && value != ".."
-        && value
-            .bytes()
-            .all(|b| b >= 32 && b != 127 && b != b'/' && b != b'\\')
+    shared::native_action::valid_declaration_key(value)
 }
 
 pub(crate) fn valid_owner(owner: dg::Owner) -> bool {

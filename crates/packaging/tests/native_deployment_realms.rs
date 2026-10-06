@@ -20,6 +20,7 @@ use packaging::native_service_bindings::{ServiceSlotPolicy, ServiceUseBinding};
 use packaging::state_bindings::{self, StateBindings};
 use shared::build_provenance::{provenance_signing_key_id, TrustedProvenanceKey};
 use shared::environment_policy::EnvironmentPolicy;
+use shared::native_action::NativeActionReference;
 use shared::resource_policy::ResourceLimits;
 
 macro_rules! content {
@@ -74,7 +75,7 @@ fn limits() -> ResourceLimits {
         inbound_invocations: 0,
     }
 }
-fn build(realm: DeploymentRealm) -> (Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>) {
+fn build(realm: DeploymentRealm) -> (Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>) {
     let deployment_key = "app";
     let edge = ContentBinding {
         consumer: 0,
@@ -289,6 +290,70 @@ fn build(realm: DeploymentRealm) -> (Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>) {
     workspace_view.check(workspace, &deployment).unwrap();
     assert_eq!(workspace_view.local_instances().len(), 1);
     assert!(workspace_view.remote_instances().is_empty());
+    let reference = deployment
+        .action_reference(workspace, realm, "run")
+        .unwrap();
+    // Independently compute the original physical object key, not the Assembly digest.
+    let mut raw_hash = blake3::Hasher::new();
+    raw_hash.update(shared::raw_store::RAW_STORE_OBJECT_ID_DIGEST_DOMAIN);
+    raw_hash.update(&workspace_bytes);
+    assert_eq!(reference.source_object_id, *raw_hash.finalize().as_bytes());
+    assert_ne!(
+        reference.source_object_id,
+        deployment.assembly_content_digest(workspace).unwrap()
+    );
+    let mut reference_bytes = vec![0; shared::native_action::BYTES];
+    reference.encode_into(&mut reference_bytes).unwrap();
+    let persisted = NativeActionReference::parse(&reference_bytes).unwrap();
+    assert_eq!(
+        deployment
+            .resolve_action_reference(workspace, &workspace_bytes, persisted)
+            .unwrap()
+            .instance,
+        0
+    );
+    for wrong in [
+        NativeActionReference {
+            realm: match realm {
+                DeploymentRealm::System => DeploymentRealm::User(11),
+                _ => DeploymentRealm::System,
+            },
+            ..persisted
+        },
+        NativeActionReference {
+            name: "missing",
+            ..persisted
+        },
+    ] {
+        assert_eq!(
+            deployment.resolve_action_reference(workspace, &workspace_bytes, wrong),
+            Err(packaging::native_deployment_bindings::Error::ActionTarget)
+        );
+    }
+    assert!(deployment
+        .resolve_action_reference(
+            WorkspacePolicy {
+                workspace: 8,
+                ..workspace
+            },
+            &workspace_bytes,
+            persisted
+        )
+        .is_err());
+    assert_eq!(
+        deployment.resolve_action_reference(
+            workspace,
+            &vec![0; shared::raw_store::RAW_STORE_OBJECT_MAX_PAYLOAD_BYTES as usize + 1],
+            persisted
+        ),
+        Err(packaging::native_deployment_bindings::Error::ActionSourceCapacity)
+    );
+    let mut changed = workspace_bytes.clone();
+    changed[0] ^= 1;
+    assert_eq!(
+        deployment.resolve_action_reference(workspace, &changed, persisted),
+        Err(packaging::native_deployment_bindings::Error::ActionSource)
+    );
 
     let namespace_bytes = namespace.namespace_projection();
     let parsed_namespace =
@@ -320,6 +385,10 @@ fn build(realm: DeploymentRealm) -> (Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>) {
         .is_err());
 
     let plan = NativeLoadPlan::check(&deployment, workspace, 0).unwrap();
+    let referenced_plan =
+        NativeLoadPlan::check_action_reference(&deployment, workspace, &workspace_bytes, persisted)
+            .unwrap();
+    assert_eq!(referenced_plan.projection(), plan.projection());
     let plan_bytes = plan.projection();
     NativeLoadPlanProjection::parse(&plan_bytes)
         .unwrap()
@@ -464,14 +533,47 @@ fn build(realm: DeploymentRealm) -> (Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>) {
     )
     .unwrap();
     let other_plan = NativeLoadPlan::check(&other_deployment, workspace, 0).unwrap();
+    let other_source = other_deployment
+        .workspace_selection_projection(workspace)
+        .unwrap();
+    let other_reference = other_deployment
+        .action_reference(workspace, realm, "run")
+        .unwrap();
+    assert_ne!(other_reference.source_object_id, persisted.source_object_id);
+    // Same package, Entry and Action spelling cannot silently select a different provider.
+    assert_eq!(
+        deployment.resolve_action_reference(workspace, &other_source, persisted),
+        Err(packaging::native_deployment_bindings::Error::ActionSource)
+    );
+    assert_eq!(
+        deployment.resolve_action_reference(workspace, &other_source, other_reference),
+        Err(packaging::native_deployment_bindings::Error::WorkspaceSelection)
+    );
+    assert_eq!(
+        other_deployment.resolve_action_reference(workspace, &workspace_bytes, persisted),
+        Err(packaging::native_deployment_bindings::Error::WorkspaceSelection)
+    );
+    assert!(NativeLoadPlan::check_action_reference(
+        &other_deployment,
+        workspace,
+        &workspace_bytes,
+        persisted
+    )
+    .is_err());
     assert!(NativeLoadPlanProjection::parse(&plan.projection())
         .unwrap()
         .check(&other_plan)
         .is_err());
-    (workspace_bytes, related, action, plan.projection())
+    (
+        workspace_bytes,
+        related,
+        action,
+        plan.projection(),
+        reference_bytes,
+    )
 }
 
-fn mixed(reversed: bool) -> (Vec<u8>, [u8; 32], Vec<u8>, Vec<u8>) {
+fn mixed(reversed: bool) -> (Vec<u8>, [u8; 32], Vec<u8>, Vec<u8>, Vec<u8>) {
     let original = [0usize, 1, 0, 2];
     let order = if reversed {
         [3usize, 2, 1, 0]
@@ -690,6 +792,27 @@ fn mixed(reversed: bool) -> (Vec<u8>, [u8; 32], Vec<u8>, Vec<u8>) {
     )
     .unwrap();
     assert_eq!(deployment.users().len(), 1);
+    let source = deployment
+        .workspace_selection_projection(workspace)
+        .unwrap();
+    let references = [
+        deployment
+            .action_reference(workspace, DeploymentRealm::System, "run")
+            .unwrap(),
+        deployment
+            .action_reference(workspace, DeploymentRealm::User(11), "run")
+            .unwrap(),
+    ];
+    assert_eq!(
+        references[0].source_object_id,
+        references[1].source_object_id
+    );
+    let mut reference_bytes = vec![0; shared::native_action::BYTES * 2];
+    for (index, reference) in references.into_iter().enumerate() {
+        reference
+            .encode_into(&mut reference_bytes[index * shared::native_action::BYTES..])
+            .unwrap();
+    }
     let selection = deployment.selection_projection();
     let parsed = NativeSelectionProjection::parse(&selection).unwrap();
     // Parsed roots are canonical forest ordinals, not the original host node
@@ -761,6 +884,18 @@ fn mixed(reversed: bool) -> (Vec<u8>, [u8; 32], Vec<u8>, Vec<u8>) {
             assert_eq!(checked.capabilities().instances().len(), 2);
             let system_plan = NativeLoadPlan::check(checked, workspace, 0).unwrap();
             let user_plan = NativeLoadPlan::check(checked, workspace, 1).unwrap();
+            // Reload fixed reference bytes and independently rebuild the composition.
+            for (index, expected) in [&system_plan, &user_plan].into_iter().enumerate() {
+                let offset = index * shared::native_action::BYTES;
+                let persisted = NativeActionReference::parse(
+                    &reference_bytes[offset..offset + shared::native_action::BYTES],
+                )
+                .unwrap();
+                let plan =
+                    NativeLoadPlan::check_action_reference(checked, workspace, &source, persisted)
+                        .unwrap();
+                assert_eq!(plan.projection(), expected.projection());
+            }
             assert_ne!(system_plan.projection(), user_plan.projection());
             assert!(NativeLoadPlanProjection::parse(&system_plan.projection())
                 .unwrap()
@@ -840,7 +975,7 @@ fn mixed(reversed: bool) -> (Vec<u8>, [u8; 32], Vec<u8>, Vec<u8>) {
     let action = deployment
         .action_binding_projection(workspace, DeploymentRealm::System, "run")
         .unwrap();
-    (selection, digest, related, action)
+    (selection, digest, related, action, reference_bytes)
 }
 
 #[test]

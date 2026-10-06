@@ -219,7 +219,12 @@ fn project_mode(
         let instance = &native[usize::from(original)];
         let deployment = instance.initial().deployment();
         u64v(&mut out, deployment.workspace);
-        deployment.realm.encode(&mut out);
+        let mut encoded_realm = [0; 9];
+        let length = deployment
+            .realm
+            .encode_into(&mut encoded_realm)
+            .expect("checked realm");
+        out.extend_from_slice(&encoded_realm[..length]);
         if !related {
             blob(&mut out, deployment.key.as_bytes());
         }
