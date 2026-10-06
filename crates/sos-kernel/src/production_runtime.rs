@@ -5763,7 +5763,7 @@ where
     }
 
     /// Observe the complete canonical root set without resolving recycled lifecycle slots.
-    /// The final wave is one local commit, so a partial set is never a legal idle boundary.
+    /// A root already completed by its original owner is skipped by later generation cleanup.
     ///
     /// # Safety
     /// The caller owns the idle mutation gate and verified the hardware/current idle tuple.
@@ -5774,51 +5774,13 @@ where
         if ledger.next_pm_terminated_root_d90()?.is_some() {
             return Ok(false);
         }
-        let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
-        let mut completed = 0;
-        let total = ledger
+        let known_mask = ledger
             .known_root_mask()
-            .map_err(published_root_closure_status)?
-            .count_ones() as usize;
-        for index in 0..total {
-            let root = ledger
-                .root_materialization_receipt(index)
-                .map_err(published_root_closure_status)?;
-            let termination = ledger
-                .root_termination_fact(root.process())
-                .map_err(published_root_closure_status)?
-                .ok_or(KernelStatus::WrongState)?;
-            if lifecycle.termination_fact(termination.process)? != termination {
-                return Err(KernelStatus::StalePermit);
-            }
-            if let Ok(completion) = lifecycle.completion_record(termination.process) {
-                let ledger_acknowledged = if termination.cause == TerminationCause::StartFailed {
-                    let plan = ledger
-                        .root_start_plan_for_unpublished_rollback(index)
-                        .map_err(published_root_closure_status)?;
-                    ledger
-                        .terminal_root_completion_acknowledged(plan, completion)
-                        .map_err(published_root_closure_status)?
-                } else {
-                    ledger
-                        .published_root_completion_acknowledged(completion)
-                        .map_err(published_root_closure_status)?
-                };
-                if !lifecycle.completion_acknowledged(completion.process, completion.exit)?
-                    || !ledger_acknowledged
-                {
-                    return Err(KernelStatus::WrongState);
-                }
-                completed += 1;
-            }
-        }
-        if completed != 0 && completed != total {
-            return Err(KernelStatus::WrongState);
-        }
-        Ok(total != 0 && completed == total)
+            .map_err(published_root_closure_status)?;
+        Ok(known_mask != 0 && ledger.completed_root_mask()? == known_mask)
     }
 
-    /// Prepare every root and ledger completion slot before the first final effect.
+    /// Prepare every pending root and ledger completion slot before the first final effect.
     /// Commit in canonical root order under the same gate; PM closes its child permit
     /// observations before child finalization recycles those permits. No per-root progress
     /// phase escapes this activation, and no external operation occurs in the commit tail.
@@ -5851,6 +5813,13 @@ where
         if ledger.next_pm_terminated_root_d90()?.is_some() {
             return Err(KernelStatus::WrongState);
         }
+        let completed_mask = ledger.completed_root_mask()?;
+        let known_mask = ledger
+            .known_root_mask()
+            .map_err(published_root_closure_status)?;
+        if completed_mask == known_mask {
+            return Ok(false);
+        }
         let registry_retirement =
             boot.prepare_terminal_registry_retirement(ledger, lifecycle, memory_control)?;
         // A committed MM import already retired the boot registry. Retain the original
@@ -5864,7 +5833,9 @@ where
                 .root_termination_fact(active.start().process)
                 .map_err(published_root_closure_status)?
                 .ok_or(KernelStatus::WrongState)?;
-            if lifecycle.termination_fact(termination.process)? != termination {
+            if completed_mask & (1u16 << active.root_index()) == 0
+                && lifecycle.termination_fact(termination.process)? != termination
+            {
                 return Err(KernelStatus::StalePermit);
             }
             memory_control.preflight_retire(active, &termination)?;
@@ -5900,6 +5871,9 @@ where
                 if pm_index.replace(index).is_some() {
                     return Err(KernelStatus::StalePermit);
                 }
+            }
+            if completed_mask & (1u16 << index) != 0 {
+                continue;
             }
             let termination = ledger
                 .root_termination_fact(receipt.process())
@@ -5979,8 +5953,8 @@ where
         }
         // All fallible preparation is complete. The remaining operations assert the facts
         // owned by these plans and cannot publish a partially completed wave to another caller.
-        let pm = plans[pm_index].take().ok_or(KernelStatus::StalePermit)?;
-        for entry in core::iter::once(pm).chain(plans.into_iter().flatten()) {
+        let pm = plans[pm_index].take();
+        for entry in pm.into_iter().chain(plans.into_iter().flatten()) {
             let completion = match entry {
                 RootFinalRelease::Published(prepared, root) => {
                     let completion = lifecycle.commit_published_d90_final_release(

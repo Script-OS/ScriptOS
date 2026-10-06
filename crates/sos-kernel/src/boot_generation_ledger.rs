@@ -2215,6 +2215,7 @@ impl BootGenerationLedger {
         if self.next_pm_terminated_root_d90()?.is_some() {
             return Err(KernelStatus::WrongState);
         }
+        let completed_mask = self.completed_root_mask()?;
         let blueprint = self.blueprint.as_ref().ok_or(KernelStatus::StalePermit)?;
         let pm = blueprint.pm_root_index as usize;
         let mm = blueprint.mm_root_index as usize;
@@ -2222,14 +2223,18 @@ impl BootGenerationLedger {
             .iter()
             .enumerate()
             .filter(move |(index, _)| {
-                *index != pm && *index != mm && self.started_mask & (1u16 << *index) != 0
+                *index != pm
+                    && *index != mm
+                    && self.started_mask & (1u16 << *index) != 0
+                    && completed_mask & (1u16 << *index) == 0
             })
             .map(|(_, fact)| fact.expect("all started roots passed the D90 barrier"));
         Ok(
             ordinary.chain([mm, pm].into_iter().filter_map(move |index| {
-                (self.started_mask & (1u16 << index) != 0).then(|| {
-                    self.root_termination_facts[index].expect("D90 barrier retains root fact")
-                })
+                (self.started_mask & (1u16 << index) != 0 && completed_mask & (1u16 << index) == 0)
+                    .then(|| {
+                        self.root_termination_facts[index].expect("D90 barrier retains root fact")
+                    })
             })),
         )
     }
@@ -2243,8 +2248,12 @@ impl BootGenerationLedger {
         if self.next_pm_terminated_root_d90()?.is_some() {
             return Err(KernelStatus::WrongState);
         }
+        let completed_mask = self.completed_root_mask()?;
         let generation = self.generation.ok_or(KernelStatus::WrongState)?;
         for (index, journal) in self.root_view_journal.iter().enumerate() {
+            if completed_mask & (1u16 << index) != 0 {
+                continue;
+            }
             if matches!(journal, Some(RootViewJournalEntry::RolledBack(_))) {
                 let root = self
                     .preflight_root(generation, index as u32)
@@ -2258,7 +2267,9 @@ impl BootGenerationLedger {
             .iter()
             .enumerate()
             .filter_map(move |(index, journal)| {
-                matches!(journal, Some(RootViewJournalEntry::RolledBack(_))).then(|| {
+                (completed_mask & (1u16 << index) == 0
+                    && matches!(journal, Some(RootViewJournalEntry::RolledBack(_))))
+                .then(|| {
                     self.root_termination_facts[index]
                         .expect("validated ledger rollback retains exact StartFailed fact")
                 })
@@ -7082,6 +7093,57 @@ impl BootGenerationLedger {
             return Err(BootGenerationLedgerError::InvalidRootReceipt);
         }
         Ok(self.root_address_space_closure_facts[root_index])
+    }
+
+    /// Observe completed roots from the original retained records, after the owner has joined
+    /// lifecycle completion and its acknowledgement. Old Process/AddressSpace slots may already
+    /// belong to another generation; no live object lookup is part of this observation.
+    /// This mask does not admit reclaim: callers retain their original generation/D90 gates.
+    pub(crate) fn completed_root_mask(&self) -> Result<u16, KernelStatus> {
+        let count = self
+            .known_root_mask()
+            .map_err(|_| KernelStatus::StalePermit)?
+            .count_ones() as usize;
+        if self.root_completion_records[count..]
+            .iter()
+            .any(Option::is_some)
+            || self.root_completion_acknowledged[count..]
+                .iter()
+                .any(|ack| *ack)
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let mut mask = 0;
+        for index in 0..count {
+            let Some(completion) = self.root_completion_records[index] else {
+                if self.root_completion_acknowledged[index] {
+                    return Err(KernelStatus::StalePermit);
+                }
+                continue;
+            };
+            if completion.process
+                != self.roots[index]
+                    .ok_or(KernelStatus::StalePermit)?
+                    .process()
+                || self.root_termination_facts[index] != Some(completion.termination)
+            {
+                return Err(KernelStatus::StalePermit);
+            }
+            let acknowledged = if completion.termination.cause == TerminationCause::StartFailed {
+                let root = self
+                    .root_start_plan_for_unpublished_rollback(index)
+                    .map_err(|_| KernelStatus::StalePermit)?;
+                self.terminal_root_completion_acknowledged(root, completion)
+            } else {
+                self.published_root_completion_acknowledged(completion)
+            }
+            .map_err(|_| KernelStatus::StalePermit)?;
+            if !acknowledged {
+                return Err(KernelStatus::WrongState);
+            }
+            mask |= 1u16 << index;
+        }
+        Ok(mask)
     }
 
     #[cfg(test)]
@@ -12944,6 +13006,16 @@ mod runtime_gate_tests {
         ledger
             .preflight_terminal_root_closure(child_plan, child_termination, child_rollback)
             .unwrap();
+        let pm_closure = ledger
+            .preflight_published_root_closure(
+                pm_final.process(),
+                pm_final.exit(),
+                termination.lifecycle_epoch,
+                pm_final.address_space(),
+                pm_final.expected_initial_layout_seal_digest(),
+                termination,
+            )
+            .unwrap();
         let pm_completion = lifecycle.commit_published_d90_final_release(
             &mut fault,
             pm_final,
@@ -13006,6 +13078,208 @@ mod runtime_gate_tests {
             Some(child_completion)
         );
         assert!(ledger.root_completion_acknowledged[child_index]);
+
+        assert_eq!(ledger.completed_root_mask(), Ok(child_bit));
+        assert!(ledger
+            .rolled_back_generation_roots()
+            .unwrap()
+            .next()
+            .is_none());
+        assert!(ledger
+            .terminated_generation_roots()
+            .unwrap()
+            .eq([termination]));
+
+        let saved_completion = ledger.root_completion_records[child_index];
+        ledger.root_completion_records[child_index] = None;
+        assert_eq!(ledger.completed_root_mask(), Err(KernelStatus::StalePermit));
+        ledger.root_completion_records[child_index] = saved_completion;
+        ledger.root_completion_acknowledged[child_index] = false;
+        assert_eq!(ledger.completed_root_mask(), Err(KernelStatus::WrongState));
+        assert!(ledger.rolled_back_generation_roots().is_err());
+        ledger.root_completion_acknowledged[child_index] = true;
+        let saved_closure = ledger.root_address_space_closure_facts[child_index];
+        ledger.root_address_space_closure_facts[child_index] = None;
+        assert_eq!(ledger.completed_root_mask(), Err(KernelStatus::StalePermit));
+        ledger.root_address_space_closure_facts[child_index] = saved_closure;
+        ledger.root_completion_records[MAX_BOOT_ROOTS - 1] = saved_completion;
+        assert_eq!(ledger.completed_root_mask(), Err(KernelStatus::StalePermit));
+        ledger.root_completion_records[MAX_BOOT_ROOTS - 1] = None;
+
+        drop(ipc);
+        drop(router);
+        let (_reused_process_layout, reused_process, _reused_process_lease) =
+            build_boot_unpublished_root(
+                &mut lifecycle,
+                &mut fault,
+                &mut resident,
+                generation,
+                RootRoleId::new(44).unwrap(),
+                crate::lifecycle::LaunchOperationId::new(901).unwrap(),
+                0,
+            );
+        assert_eq!(reused_process.process().slot, child_plan.process().slot);
+        assert_ne!(
+            reused_process.process().generation,
+            child_plan.process().generation
+        );
+        // The published record also remains canonical after its AddressSpace slot was reused.
+        ledger.commit_published_root_completion(pm_closure, pm_completion);
+        assert_eq!(ledger.completed_root_mask(), Err(KernelStatus::WrongState));
+        lifecycle
+            .acknowledge_completion(pm_completion.process, pm_completion.exit)
+            .unwrap();
+        ledger
+            .acknowledge_published_root_completion(pm_completion.process, pm_completion.exit)
+            .unwrap();
+        let completed = child_bit | 1u16 << blueprint.pm_root_index;
+        let (_reused_space_layout, reused_space, _reused_space_lease) = build_boot_unpublished_root(
+            &mut lifecycle,
+            &mut fault,
+            &mut resident,
+            generation,
+            RootRoleId::new(45).unwrap(),
+            crate::lifecycle::LaunchOperationId::new(902).unwrap(),
+            0,
+        );
+        assert_eq!(
+            reused_space.address_space().slot,
+            child_plan.address_space().slot
+        );
+        assert_ne!(
+            reused_space.address_space().generation,
+            child_plan.address_space().generation
+        );
+        assert_eq!(
+            lifecycle.termination_fact(child_plan.process()),
+            Ok(child_termination)
+        );
+        assert_eq!(
+            lifecycle.process_lifecycle(reused_process.process()),
+            Ok(crate::lifecycle::ProcessLifecycle::Prepared)
+        );
+        assert!(lifecycle
+            .address_space_phase(
+                ObjectRef::new(
+                    HandleType::AddressSpace,
+                    child_plan.address_space().slot,
+                    child_plan.address_space().generation,
+                )
+                .unwrap()
+            )
+            .is_err());
+        // The actual lifecycle slots have changed; retained completion is still canonical.
+        // Other roots remain pending, and this observation neither repairs nor refunds them.
+        assert_eq!(ledger.completed_root_mask(), Ok(completed));
+        assert_ne!(
+            ledger.completed_root_mask().unwrap(),
+            ledger.known_root_mask().unwrap()
+        );
+        assert!(ledger
+            .rolled_back_generation_roots()
+            .unwrap()
+            .next()
+            .is_none());
+        assert!(ledger
+            .terminated_generation_roots()
+            .unwrap()
+            .next()
+            .is_none());
+        // A valid acknowledged published record cannot certify a different ledger slot.
+        let mm_index = mm_plan.root_index() as usize;
+        assert_eq!(ledger.root_completion_records[mm_index], None);
+        ledger.root_completion_records[mm_index] = Some(pm_completion);
+        assert_eq!(ledger.completed_root_mask(), Err(KernelStatus::StalePermit));
+        ledger.root_completion_records[mm_index] = None;
+        ledger.root_completion_records[child_index] = Some(pm_completion);
+        assert_eq!(ledger.completed_root_mask(), Err(KernelStatus::StalePermit));
+        ledger.root_completion_records[child_index] = saved_completion;
+        assert_eq!(reused_space.process().slot, pm_start.process.slot);
+        assert_ne!(
+            reused_space.process().generation,
+            pm_start.process.generation
+        );
+        assert_eq!(
+            lifecycle.termination_fact(pm_start.process),
+            Ok(termination)
+        );
+        // Occupation preserves the old tombstone. The next real completion replaces it;
+        // the generation ledger's original typed records must survive that replacement too.
+        for (layout, draft, lease, old_process) in [
+            (
+                _reused_process_layout,
+                reused_process,
+                _reused_process_lease,
+                child_plan.process(),
+            ),
+            (
+                _reused_space_layout,
+                reused_space,
+                _reused_space_lease,
+                pm_start.process,
+            ),
+        ] {
+            let seal = initial_layout_seal_digest_for_authority(&layout.seal);
+            let table = lifecycle.prepare_boot_root_handle_abort(&draft).unwrap();
+            let failure = lifecycle.prepare_boot_start_failure(&draft, None).unwrap();
+            let rollback = fault.prepare_unpublished_fault_rollback(&lease).unwrap();
+            let detach = lifecycle
+                .preflight_boot_unpublished_detach_from_draft(
+                    &draft, seal, &lease, &fault, &resident,
+                )
+                .unwrap();
+            lifecycle.commit_boot_unpublished_detach(detach, &mut resident);
+            let rollback = fault
+                .commit_unpublished_fault_rollback(lease, rollback)
+                .unwrap();
+            lifecycle.commit_boot_root_handle_abort(table, &mut BootObjects::new());
+            let next =
+                lifecycle.commit_boot_start_failure(failure, KernelStatus::ProcessExiting as u64);
+            while let Some(request) = lifecycle
+                .next_resident_scrub_request(next.process, next.exit, &resident)
+                .unwrap()
+            {
+                let receipt = crate::fault::ScrubbedResidentReceipt::from_hivebase(
+                    request.page(),
+                    request.backing_operation(),
+                )
+                .unwrap();
+                lifecycle
+                    .commit_resident_scrub(next.process, next.exit, &mut resident, receipt)
+                    .unwrap();
+            }
+            let final_release = lifecycle
+                .prepare_unpublished_rollback_final_release(
+                    &draft, 3, seal, rollback, &resident, &waits,
+                )
+                .unwrap();
+            let replaced = lifecycle.commit_unpublished_rollback_final_release(
+                final_release,
+                &mut waits,
+                &mut resident,
+            );
+            assert_eq!(lifecycle.completion_record(next.process), Ok(replaced));
+            assert!(lifecycle.termination_fact(old_process).is_err());
+            assert!(lifecycle.completion_record(old_process).is_err());
+            assert_eq!(ledger.completed_root_mask(), Ok(completed));
+            assert!(ledger
+                .terminated_generation_roots()
+                .unwrap()
+                .next()
+                .is_none());
+            assert!(ledger
+                .rolled_back_generation_roots()
+                .unwrap()
+                .next()
+                .is_none());
+        }
+        assert_eq!(ledger.completed_root_mask(), Ok(completed));
+        assert_ne!(completed, ledger.known_root_mask().unwrap());
+        assert!(ledger
+            .terminated_generation_roots()
+            .unwrap()
+            .next()
+            .is_none());
     }
 }
 
