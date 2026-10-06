@@ -89,8 +89,11 @@ const RESIDENT_ROOT_INDEX: usize =
 const RESIDENT_MID_INDEX: usize =
     (BOOT_PRIVATE_RESIDENT_ARENA_BASE as usize >> 21) & (MID_ENTRIES - 1);
 const RESIDENT_LEAF_COUNT: usize = BOOT_PRIVATE_RESIDENT_ARENA_BYTES as usize / MEGAPAGE_BYTES;
-const SOURCE_LEAF_CEILING: usize =
+pub(crate) const SOURCE_L0_TABLE_COUNT: usize =
     BOOT_PRIVATE_SOURCE_WINDOW_CEILING_BYTES as usize / MEGAPAGE_BYTES;
+const SOURCE_PAGE_BYTES: usize = 4096;
+const SOURCE_PAGE_CEILING: usize = SOURCE_L0_TABLE_COUNT * MID_ENTRIES;
+const SOURCE_L0_TABLE_BYTES: usize = SOURCE_L0_TABLE_COUNT * TABLE_BYTES;
 #[cfg(target_arch = "riscv64")]
 const BOOT_DMA_BACKING_SLOTS: usize = 16;
 #[cfg(target_arch = "riscv64")]
@@ -101,11 +104,16 @@ const BOOT_DMA_BINDING_SLOTS: usize = 16;
 const _: () = {
     assert!(core::mem::size_of::<usize>() == 8);
     assert!(ROOT_BYTES == 16 * 1024);
+    assert!(SOURCE_PAGE_BYTES == TABLE_BYTES);
+    assert!(
+        SOURCE_PAGE_CEILING * SOURCE_PAGE_BYTES
+            == BOOT_PRIVATE_SOURCE_WINDOW_CEILING_BYTES as usize
+    );
     assert!(TABLE_BYTES == 4096);
     assert!(SOURCE_ROOT_INDEX == CONTROL_ROOT_INDEX);
     assert!(SOURCE_ROOT_INDEX == RESIDENT_ROOT_INDEX);
     assert!(SOURCE_MID_INDEX == 0);
-    assert!(CONTROL_MID_INDEX == SOURCE_LEAF_CEILING);
+    assert!(CONTROL_MID_INDEX == SOURCE_L0_TABLE_COUNT);
     assert!(RESIDENT_MID_INDEX == CONTROL_MID_INDEX + 1);
     assert!(BOOT_PRIVATE_RESIDENT_ARENA_BYTES as usize % MEGAPAGE_BYTES == 0);
     assert!(RESIDENT_LEAF_COUNT != 0);
@@ -137,9 +145,9 @@ pub(crate) enum BootPrivateHandoffOwnerError {
     ResidentGateway,
 }
 
-/// Move-only ownership of one new boot workspace's root and dedicated private L1 table.
+/// Move-only publication ownership of one boot workspace's root, private L1 and source L0 tables.
 ///
-/// The constructor is unsafe because only the future C3 boot workspace page-table owner can prove
+/// The constructor is unsafe because the original prepared kernel execution must prove
 /// these tables are live, exclusive, host-physical-addressable in HS-Bare, and absent from every
 /// other root. The enclosing `BootWorkspaceGStageOwner` derives the current M1's sole decision-hart
 /// residency from the machine inventory, so this aperture's local `hfence.gvma` is complete while
@@ -150,6 +158,7 @@ pub(crate) struct BootWorkspaceGStageTables {
     workspace: WorkspaceResourceIdentity,
     root: NonNull<usize>,
     private_mid: NonNull<usize>,
+    source_l0: NonNull<usize>,
 }
 
 impl BootWorkspaceGStageTables {
@@ -157,9 +166,11 @@ impl BootWorkspaceGStageTables {
         workspace: WorkspaceResourceIdentity,
         root: NonNull<usize>,
         private_mid: NonNull<usize>,
+        source_l0: NonNull<usize>,
     ) -> Result<Self, BootPrivateApertureError> {
         let root_addr = root.as_ptr() as usize;
         let mid_addr = private_mid.as_ptr() as usize;
+        let source_l0_addr = source_l0.as_ptr() as usize;
         if workspace.generation() == 0 {
             return Err(BootPrivateApertureError::InvalidWorkspace);
         }
@@ -167,7 +178,11 @@ impl BootWorkspaceGStageTables {
             || mid_addr % TABLE_BYTES != 0
             || !physical_range_valid(root_addr, ROOT_BYTES)
             || !physical_range_valid(mid_addr, TABLE_BYTES)
+            || source_l0_addr % TABLE_BYTES != 0
+            || !physical_range_valid(source_l0_addr, SOURCE_L0_TABLE_BYTES)
             || ranges_overlap(root_addr, ROOT_BYTES, mid_addr, TABLE_BYTES)?
+            || ranges_overlap(root_addr, ROOT_BYTES, source_l0_addr, SOURCE_L0_TABLE_BYTES)?
+            || ranges_overlap(mid_addr, TABLE_BYTES, source_l0_addr, SOURCE_L0_TABLE_BYTES)?
         {
             return Err(BootPrivateApertureError::InvalidTableOwnership);
         }
@@ -175,6 +190,7 @@ impl BootWorkspaceGStageTables {
             workspace,
             root,
             private_mid,
+            source_l0,
         })
     }
 
@@ -248,7 +264,7 @@ pub(crate) fn prepare_aperture(
     validate_backings(source, control, resident_backing)?;
     validate_table_backing_separation(&tables, source, control, resident_backing)?;
     validate_tables_empty(&tables)?;
-    let source_leaf_count = source.window_bytes() / MEGAPAGE_BYTES;
+    let source_leaf_count = source.window_bytes() / SOURCE_PAGE_BYTES;
     Ok(PreparedBootPrivateAperture {
         tables,
         source,
@@ -283,10 +299,14 @@ pub(crate) fn commit_aperture(prepared: PreparedBootPrivateAperture) -> BootPriv
     // root branch is invalid; publishing the root entry last is the only mapping linearization.
     unsafe {
         core::ptr::write_bytes(mid, 0, MID_ENTRIES);
+        let lower = prepared.tables.source_l0.as_ptr();
         for index in 0..prepared.source_leaf_count {
-            let hpa = prepared.source.hpa_start() + index * MEGAPAGE_BYTES;
+            let hpa = prepared.source.hpa_start() + index * SOURCE_PAGE_BYTES;
+            lower.add(index).write(leaf_pte(hpa, PTE_SOURCE));
+        }
+        for index in 0..prepared.source_leaf_count.div_ceil(MID_ENTRIES) {
             mid.add(SOURCE_MID_INDEX + index)
-                .write(leaf_pte(hpa, PTE_SOURCE));
+                .write(table_pte(lower.add(index * MID_ENTRIES) as usize));
         }
         mid.add(CONTROL_MID_INDEX)
             .write(leaf_pte(prepared.control.hpa_start(), PTE_PRIVATE_RW));
@@ -451,8 +471,11 @@ impl BootPrivateApertureMap {
         // interleaving mapper. Clearing all source leaves precedes the mandatory G-stage fence;
         // the independent control/resident leaves and root branch remain valid.
         unsafe {
-            for index in 0..self.source_leaf_count {
+            for index in 0..self.source_leaf_count.div_ceil(MID_ENTRIES) {
                 mid.add(SOURCE_MID_INDEX + index).write(0);
+            }
+            for index in 0..self.source_leaf_count {
+                self.tables.source_l0.as_ptr().add(index).write(0);
             }
             mapping_release_fence();
             hfence_gvma();
@@ -478,6 +501,7 @@ impl Drop for BootPrivateApertureMap {
             mapping_release_fence();
             hfence_gvma();
             core::ptr::write_bytes(mid, 0, MID_ENTRIES);
+            core::ptr::write_bytes(self.tables.source_l0.as_ptr(), 0, SOURCE_PAGE_CEILING);
             mapping_release_fence();
         }
         self.resident.commit_release_after_aperture_revoke();
@@ -1595,14 +1619,14 @@ fn validate_backings(
         || resident.reservation_epoch() == 0
         || resident.reservation_epoch() == source.source_window_id()
         || resident.reservation_epoch() == control.reservation_epoch()
-        || source.hpa_start() % MEGAPAGE_BYTES != 0
+        || source.hpa_start() % SOURCE_PAGE_BYTES != 0
         || control.hpa_start() % MEGAPAGE_BYTES != 0
         || resident.host_start() % MEGAPAGE_BYTES != 0
         || !physical_range_valid(source.hpa_start(), source.window_bytes())
         || !physical_range_valid(control.hpa_start(), control.backing_bytes())
         || !physical_range_valid(resident.host_start(), resident.backing_bytes())
         || source.window_bytes() == 0
-        || source.window_bytes() % MEGAPAGE_BYTES != 0
+        || source.window_bytes() % SOURCE_PAGE_BYTES != 0
         || source.window_bytes() > BOOT_PRIVATE_SOURCE_WINDOW_CEILING_BYTES as usize
         || source.visible_bytes() == 0
         || source.visible_bytes() > source.window_bytes()
@@ -1635,18 +1659,18 @@ fn validate_backings(
 fn validate_tables_empty(
     tables: &BootWorkspaceGStageTables,
 ) -> Result<(), BootPrivateApertureError> {
-    let root_addr = tables.root.as_ptr() as usize;
-    let mid_addr = tables.private_mid.as_ptr() as usize;
-    if ranges_overlap(root_addr, ROOT_BYTES, mid_addr, TABLE_BYTES)? {
-        return Err(BootPrivateApertureError::InvalidTableOwnership);
-    }
-    // SAFETY: the target's constructor proves both table allocations are live and exclusive.
+    // SAFETY: the move-only constructor proves all table spans live, exclusive and disjoint.
     unsafe {
         if tables.root.as_ptr().add(SOURCE_ROOT_INDEX).read() != 0 {
             return Err(BootPrivateApertureError::MappingConflict);
         }
         for index in 0..MID_ENTRIES {
             if tables.private_mid.as_ptr().add(index).read() != 0 {
+                return Err(BootPrivateApertureError::MappingConflict);
+            }
+        }
+        for index in 0..SOURCE_PAGE_CEILING {
+            if tables.source_l0.as_ptr().add(index).read() != 0 {
                 return Err(BootPrivateApertureError::MappingConflict);
             }
         }
@@ -1663,36 +1687,20 @@ fn validate_table_backing_separation(
     if resident.workspace() != tables.workspace() {
         return Err(BootPrivateApertureError::InvalidBacking);
     }
-    let root = tables.root.as_ptr() as usize;
-    let mid = tables.private_mid.as_ptr() as usize;
-    if ranges_overlap(root, ROOT_BYTES, source.hpa_start(), source.window_bytes())?
-        || ranges_overlap(
-            root,
-            ROOT_BYTES,
-            control.hpa_start(),
-            control.backing_bytes(),
-        )?
-        || ranges_overlap(mid, TABLE_BYTES, source.hpa_start(), source.window_bytes())?
-        || ranges_overlap(
-            mid,
-            TABLE_BYTES,
-            control.hpa_start(),
-            control.backing_bytes(),
-        )?
-        || ranges_overlap(
-            root,
-            ROOT_BYTES,
-            resident.host_start(),
-            resident.backing_bytes(),
-        )?
-        || ranges_overlap(
-            mid,
-            TABLE_BYTES,
-            resident.host_start(),
-            resident.backing_bytes(),
-        )?
-    {
-        return Err(BootPrivateApertureError::InvalidTableOwnership);
+    for (table, table_bytes) in [
+        (tables.root.as_ptr() as usize, ROOT_BYTES),
+        (tables.private_mid.as_ptr() as usize, TABLE_BYTES),
+        (tables.source_l0.as_ptr() as usize, SOURCE_L0_TABLE_BYTES),
+    ] {
+        for (backing, bytes) in [
+            (source.hpa_start(), source.window_bytes()),
+            (control.hpa_start(), control.backing_bytes()),
+            (resident.host_start(), resident.backing_bytes()),
+        ] {
+            if ranges_overlap(table, table_bytes, backing, bytes)? {
+                return Err(BootPrivateApertureError::InvalidTableOwnership);
+            }
+        }
     }
     Ok(())
 }
@@ -1706,14 +1714,28 @@ fn validate_live_mapping(map: &BootPrivateApertureMap) -> Result<(), BootPrivate
         if root.add(SOURCE_ROOT_INDEX).read() != table_pte(mid as usize) {
             return Err(BootPrivateApertureError::MappingCorrupt);
         }
-        for index in 0..map.source_leaf_count {
-            let hpa = map.source.hpa_start() + index * MEGAPAGE_BYTES;
-            if mid.add(SOURCE_MID_INDEX + index).read() != leaf_pte(hpa, PTE_SOURCE) {
+        let lower = map.tables.source_l0.as_ptr();
+        let lower_count = map.source_leaf_count.div_ceil(MID_ENTRIES);
+        for index in 0..SOURCE_L0_TABLE_COUNT {
+            let expected = if index < lower_count {
+                table_pte(lower.add(index * MID_ENTRIES) as usize)
+            } else {
+                0
+            };
+            if mid.add(SOURCE_MID_INDEX + index).read() != expected {
                 return Err(BootPrivateApertureError::MappingCorrupt);
             }
         }
-        for index in map.source_leaf_count..SOURCE_LEAF_CEILING {
-            if mid.add(SOURCE_MID_INDEX + index).read() != 0 {
+        for index in 0..SOURCE_PAGE_CEILING {
+            let expected = if index < map.source_leaf_count {
+                leaf_pte(
+                    map.source.hpa_start() + index * SOURCE_PAGE_BYTES,
+                    PTE_SOURCE,
+                )
+            } else {
+                0
+            };
+            if lower.add(index).read() != expected {
                 return Err(BootPrivateApertureError::MappingCorrupt);
             }
         }
@@ -1760,6 +1782,11 @@ fn validate_closed_boot_mapping(
         }
         for index in SOURCE_MID_INDEX..CONTROL_MID_INDEX {
             if mid.add(index).read() != 0 {
+                return Err(BootPrivateApertureError::MappingCorrupt);
+            }
+        }
+        for index in 0..SOURCE_PAGE_CEILING {
+            if map.tables.source_l0.as_ptr().add(index).read() != 0 {
                 return Err(BootPrivateApertureError::MappingCorrupt);
             }
         }
@@ -1991,7 +2018,7 @@ mod tests {
     struct Root([usize; ROOT_ENTRIES]);
 
     #[repr(C, align(4096))]
-    struct Mid([usize; MID_ENTRIES]);
+    struct Mid([usize; MID_ENTRIES], [usize; SOURCE_PAGE_CEILING]);
 
     fn workspace() -> WorkspaceResourceIdentity {
         WorkspaceResourceIdentity::new(0, 1).unwrap()
@@ -2084,9 +2111,144 @@ mod tests {
                 workspace(),
                 NonNull::new(root.0.as_mut_ptr()).unwrap(),
                 NonNull::new(mid.0.as_mut_ptr()).unwrap(),
+                NonNull::new(mid.1.as_mut_ptr()).unwrap(),
             )
             .unwrap()
         }
+    }
+
+    #[test]
+    fn exact_page_source_maps_exclude_adjacent_parent_bytes_and_close_every_lower_leaf() {
+        // Synthetic HPAs identify adjacent parent bytes; the actual page tables are owned
+        // aligned host arrays. This tests original PTE publication/revoke, not hardware TLBs.
+        let parent = 0x1_0000_0000usize;
+        for pages in [1, 511, 512, 513, SOURCE_PAGE_CEILING] {
+            let mut root = Root([0; ROOT_ENTRIES]);
+            let mut mid = Mid([0; MID_ENTRIES], [0; SOURCE_PAGE_CEILING]);
+            let local = BootSourceApertureBacking::for_test(
+                7,
+                parent + SOURCE_PAGE_BYTES,
+                pages * SOURCE_PAGE_BYTES,
+                pages * SOURCE_PAGE_BYTES - 1,
+            );
+            let prepared =
+                prepare_aperture(tables(&mut root, &mut mid), local, control(), resident())
+                    .unwrap();
+            assert_eq!(root.0[SOURCE_ROOT_INDEX], 0);
+            assert!(mid.0.iter().chain(mid.1.iter()).all(|pte| *pte == 0));
+            let mut map = commit_aperture(prepared);
+            let root_target = (root.0[SOURCE_ROOT_INDEX] & !0x3ff) << 2;
+            assert_eq!(root_target, mid.0.as_ptr() as usize);
+            let mut seen = 0;
+            for branch in 0..SOURCE_L0_TABLE_COUNT {
+                let entry = mid.0[SOURCE_MID_INDEX + branch];
+                if branch * MID_ENTRIES < pages {
+                    assert_eq!(entry & 0x3ff, PTE_V); // A table, never a coarse source leaf.
+                    assert_eq!(
+                        (entry & !0x3ff) << 2,
+                        mid.1.as_ptr() as usize + branch * TABLE_BYTES
+                    );
+                } else {
+                    assert_eq!(entry, 0);
+                }
+            }
+            for (index, entry) in mid.1.iter().copied().enumerate() {
+                if index < pages {
+                    let hpa = (entry & !0x3ff) << 2;
+                    assert_eq!(hpa, parent + (index + 1) * SOURCE_PAGE_BYTES);
+                    assert_ne!(hpa, parent); // The parent header page is never a mapped leaf.
+                    assert!(hpa < parent + (pages + 1) * SOURCE_PAGE_BYTES);
+                    assert_eq!(entry & 0x3ff, PTE_SOURCE);
+                    assert_eq!(entry & (PTE_W | PTE_X | PTE_D), 0);
+                    seen += 1;
+                } else {
+                    assert_eq!(entry, 0);
+                }
+            }
+            assert_eq!(seen, pages);
+            assert!(map.matches_trap_provenance(workspace(), map.hgatp_root()));
+            let control_before = mid.0[CONTROL_MID_INDEX];
+            let resident_before = mid.0[RESIDENT_MID_INDEX];
+            let close = map.preflight_close_source().unwrap();
+            assert_eq!(seen, mid.1.iter().filter(|pte| **pte != 0).count());
+            map.commit_close_source(close);
+            assert!(mid.0[SOURCE_MID_INDEX..CONTROL_MID_INDEX]
+                .iter()
+                .all(|pte| *pte == 0));
+            assert!(mid.1.iter().all(|pte| *pte == 0));
+            assert_eq!(mid.0[CONTROL_MID_INDEX], control_before);
+            assert_eq!(mid.0[RESIDENT_MID_INDEX], resident_before);
+            assert!(map.matches_trap_provenance(workspace(), map.hgatp_root()));
+            drop(map);
+            assert_eq!(root.0[SOURCE_ROOT_INDEX], 0);
+        }
+    }
+
+    #[test]
+    fn lower_table_ownership_and_backing_aliases_reject_before_publication() {
+        let mut root = Root([0; ROOT_ENTRIES]);
+        let mut mid = Mid([0; MID_ENTRIES], [0; SOURCE_PAGE_CEILING]);
+        for address in [
+            root.0.as_mut_ptr() as usize,
+            mid.0.as_mut_ptr() as usize,
+            mid.1.as_mut_ptr() as usize + 1,
+            MAX_HPA_EXCLUSIVE - SOURCE_L0_TABLE_BYTES + TABLE_BYTES,
+        ] {
+            let result = unsafe {
+                BootWorkspaceGStageTables::from_owned_tables(
+                    workspace(),
+                    NonNull::new(root.0.as_mut_ptr()).unwrap(),
+                    NonNull::new(mid.0.as_mut_ptr()).unwrap(),
+                    NonNull::new(address as *mut usize).unwrap(),
+                )
+            };
+            assert_eq!(
+                result.err(),
+                Some(BootPrivateApertureError::InvalidTableOwnership)
+            );
+        }
+        let aliased =
+            BootSourceApertureBacking::for_test(7, mid.1.as_ptr() as usize, SOURCE_PAGE_BYTES, 1);
+        assert_eq!(
+            prepare_aperture(tables(&mut root, &mut mid), aliased, control(), resident()).err(),
+            Some(BootPrivateApertureError::InvalidTableOwnership)
+        );
+        assert_eq!(root.0[SOURCE_ROOT_INDEX], 0);
+        assert!(mid.0.iter().chain(mid.1.iter()).all(|pte| *pte == 0));
+    }
+
+    #[test]
+    fn active_or_unused_lower_corruption_blocks_preflight_without_removing_other_pages() {
+        let mut root = Root([0; ROOT_ENTRIES]);
+        let mut mid = Mid([0; MID_ENTRIES], [0; SOURCE_PAGE_CEILING]);
+        mid.1[SOURCE_PAGE_CEILING - 1] = PTE_V;
+        assert_eq!(
+            prepare_aperture(tables(&mut root, &mut mid), source(), control(), resident()).err(),
+            Some(BootPrivateApertureError::MappingConflict)
+        );
+        assert_eq!(root.0[SOURCE_ROOT_INDEX], 0);
+        mid.1[SOURCE_PAGE_CEILING - 1] = 0;
+        let mut map = commit_aperture(
+            prepare_aperture(tables(&mut root, &mut mid), source(), control(), resident()).unwrap(),
+        );
+        for index in [0, 511, 512, SOURCE_PAGE_CEILING - 1] {
+            let before = mid.1[index];
+            mid.1[index] ^= PTE_W;
+            assert_eq!(
+                map.preflight_close_source().err(),
+                Some(BootPrivateApertureError::MappingCorrupt)
+            );
+            assert_ne!(mid.0[SOURCE_MID_INDEX], 0);
+            assert_ne!(mid.0[CONTROL_MID_INDEX], 0);
+            assert_ne!(mid.1[1], 0);
+            mid.1[index] = before;
+        }
+        let close = map.preflight_close_source().unwrap();
+        map.commit_close_source(close);
+        mid.1[0] = PTE_V;
+        assert!(!map.matches_trap_provenance(workspace(), map.hgatp_root()));
+        mid.1[0] = 0;
+        assert!(map.matches_trap_provenance(workspace(), map.hgatp_root()));
     }
 
     #[test]
@@ -2177,7 +2339,7 @@ mod tests {
         memory.prepare(&mut ledger, request).unwrap();
         memory.commit(&ledger, request).unwrap();
         let mut root = Root([0; ROOT_ENTRIES]);
-        let mut mid = Mid([0; MID_ENTRIES]);
+        let mut mid = Mid([0; MID_ENTRIES], [0; SOURCE_PAGE_CEILING]);
         let mut map = commit_aperture(
             prepare_aperture(tables(&mut root, &mut mid), source(), control(), resident()).unwrap(),
         );
@@ -2535,7 +2697,7 @@ mod tests {
         memory.commit(&ledger, preserve).unwrap();
 
         let mut root = Root([0; ROOT_ENTRIES]);
-        let mut mid = Mid([0; MID_ENTRIES]);
+        let mut mid = Mid([0; MID_ENTRIES], [0; SOURCE_PAGE_CEILING]);
         let mut map = commit_aperture(
             prepare_aperture(tables(&mut root, &mut mid), source(), control(), resident()).unwrap(),
         );
@@ -2637,7 +2799,7 @@ mod tests {
             WorkspaceResourceIdentity::new(0, 2).unwrap(),
         ] {
             let mut root = Root([0; ROOT_ENTRIES]);
-            let mut mid = Mid([0; MID_ENTRIES]);
+            let mut mid = Mid([0; MID_ENTRIES], [0; SOURCE_PAGE_CEILING]);
             let backing = BootResidentArenaBacking::for_test(
                 wrong_workspace,
                 resident_backing().reservation_epoch(),
@@ -2655,13 +2817,14 @@ mod tests {
             ));
             assert!(root.0.iter().all(|entry| *entry == 0));
             assert!(mid.0.iter().all(|entry| *entry == 0));
+            assert!(mid.1.iter().all(|entry| *entry == 0));
         }
     }
 
     #[test]
     fn resident_workspace_is_rechecked_before_and_after_source_closure() {
         let mut root = Root([0; ROOT_ENTRIES]);
-        let mut mid = Mid([0; MID_ENTRIES]);
+        let mut mid = Mid([0; MID_ENTRIES], [0; SOURCE_PAGE_CEILING]);
         let prepared =
             prepare_aperture(tables(&mut root, &mut mid), source(), control(), resident()).unwrap();
         let mut live = commit_aperture(prepared);
@@ -2696,7 +2859,7 @@ mod tests {
     #[test]
     fn source_control_and_resident_publish_on_one_private_branch_then_source_closes() {
         let mut root = Root([0; ROOT_ENTRIES]);
-        let mut mid = Mid([0; MID_ENTRIES]);
+        let mut mid = Mid([0; MID_ENTRIES], [0; SOURCE_PAGE_CEILING]);
         let prepared =
             prepare_aperture(tables(&mut root, &mut mid), source(), control(), resident()).unwrap();
         assert_eq!(root.0[SOURCE_ROOT_INDEX], 0);
@@ -2709,16 +2872,18 @@ mod tests {
             root.0[SOURCE_ROOT_INDEX],
             table_pte(mid.0.as_ptr() as usize)
         );
-        assert_eq!(mid.0[0], leaf_pte(source().hpa_start(), PTE_SOURCE));
+        assert_eq!(mid.0[0], table_pte(mid.1.as_ptr() as usize));
+        assert_eq!(mid.0[1], table_pte(mid.1.as_ptr() as usize + TABLE_BYTES));
+        assert_eq!(mid.1[0], leaf_pte(source().hpa_start(), PTE_SOURCE));
         assert_eq!(
-            mid.0[1],
-            leaf_pte(source().hpa_start() + MEGAPAGE_BYTES, PTE_SOURCE)
+            mid.1[1],
+            leaf_pte(source().hpa_start() + SOURCE_PAGE_BYTES, PTE_SOURCE)
         );
         assert_eq!(
             mid.0[CONTROL_MID_INDEX],
             leaf_pte(control().hpa_start(), PTE_PRIVATE_RW)
         );
-        assert_eq!(mid.0[0] & (PTE_W | PTE_X | PTE_D), 0);
+        assert_eq!(mid.1[0] & (PTE_W | PTE_X | PTE_D), 0);
         assert_eq!(mid.0[CONTROL_MID_INDEX] & PTE_X, 0);
         assert_ne!(mid.0[CONTROL_MID_INDEX] & (PTE_W | PTE_D), 0);
         for index in 0..RESIDENT_LEAF_COUNT {
@@ -2758,12 +2923,13 @@ mod tests {
         drop(live);
         assert_eq!(root.0[SOURCE_ROOT_INDEX], 0);
         assert!(mid.0.iter().all(|entry| *entry == 0));
+        assert!(mid.1.iter().all(|entry| *entry == 0));
     }
 
     #[test]
     fn conflict_or_corruption_never_partially_mutates_tables() {
         let mut root = Root([0; ROOT_ENTRIES]);
-        let mut mid = Mid([0; MID_ENTRIES]);
+        let mut mid = Mid([0; MID_ENTRIES], [0; SOURCE_PAGE_CEILING]);
         mid.0[9] = 0x55;
         let result = prepare_aperture(tables(&mut root, &mut mid), source(), control(), resident());
         assert!(matches!(
@@ -2789,7 +2955,7 @@ mod tests {
     #[test]
     fn backing_alias_misalignment_and_oversize_are_rejected() {
         let mut root = Root([0; ROOT_ENTRIES]);
-        let mut mid = Mid([0; MID_ENTRIES]);
+        let mut mid = Mid([0; MID_ENTRIES], [0; SOURCE_PAGE_CEILING]);
         let alias = BootHandoffControlBacking::for_test(
             8,
             source().hpa_start() + MEGAPAGE_BYTES,
@@ -2802,7 +2968,7 @@ mod tests {
 
         let bad = BootSourceApertureBacking::for_test(
             7,
-            source().hpa_start() + 4096,
+            source().hpa_start() + 1,
             source().window_bytes(),
             source().visible_bytes(),
         );
