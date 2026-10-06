@@ -91,10 +91,10 @@ const FORMAL_IPC_LIVE_SET_BYTES: usize =
         + core::mem::size_of::<CurrentUserRangePermit<'static>>();
 const FORMAL_TERMINAL_PUBLICATION_LIVE_SET_BYTES: usize =
     core::mem::size_of::<PreparedFormalTerminalPublication>();
-#[cfg(any(test, feature = "formal-c3"))]
+#[cfg(any(test, feature = "formal-c3", feature = "formal-m1"))]
 pub const FORMAL_TERMINAL_PHASE_A_LIVE_TOKEN_BYTES: usize =
     crate::boot_start::ORDINARY_D90_TERMINAL_TOKEN_SET_BYTES;
-#[cfg(any(test, feature = "formal-c3"))]
+#[cfg(any(test, feature = "formal-c3", feature = "formal-m1"))]
 pub const FORMAL_TERMINAL_PHASE_B_LIVE_TOKEN_BYTES: usize =
     crate::boot_start::ORDINARY_D90_COMMIT_PHASE_BYTES;
 

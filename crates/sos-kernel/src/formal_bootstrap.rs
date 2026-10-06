@@ -14,15 +14,18 @@ use shared::boot_kernel::{
     KERNEL_BOOTSTRAP_ENTRY_VSSTATUS, KERNEL_BOOTSTRAP_IDENTITY_ADDRESS_END,
     KERNEL_BOOTSTRAP_MAX_MAPPINGS, KERNEL_BOOTSTRAP_PLACEMENT_GROUPS, KERNEL_PAGE_BYTES,
 };
+use shared::boot_policy::{BootServiceSetPolicyProfile, M1WorkspaceBootPolicyProfile};
 use shared::boot_private_handoff::{
     BootPrivateHandoffError, BootPrivateHandoffPage, HandoffOperation, HandoffOwner, HandoffStatus,
     BOOT_PRIVATE_CONTROL_VIRTUAL_BASE, BOOT_PRIVATE_CONTROL_WINDOW_BASE,
     BOOT_PRIVATE_DMA_CONTROL_BASE, BOOT_PRIVATE_DMA_CONTROL_BYTES, BOOT_PRIVATE_HANDOFF_PAGE_BYTES,
     BOOT_PRIVATE_SOURCE_WINDOW_BASE, BOOT_PRIVATE_SOURCE_WINDOW_CEILING_BYTES,
 };
+use shared::boot_root::RootImagePlanView;
 
 use crate::boot_generation::{
     verify_authenticated_boot_bundle, AuthenticatedBootBundle, BootGenerationVerificationError,
+    BootRootPolicy, ManifestBootRootPolicy,
 };
 
 const MAX_BOOTSTRAP_RANGES: usize = KERNEL_BOOTSTRAP_MAX_MAPPINGS as usize + 2;
@@ -54,6 +57,11 @@ pub enum FormalBootstrapError {
     Handoff(BootPrivateHandoffError),
     WrongHandoffState,
     MachinePolicyMismatch,
+    InvalidCompiledInput,
+    LocalSourceIdentityMismatch,
+    LocalRootPolicyMismatch,
+    LocalKernelBuildMismatch,
+    M1NativeNotAdmitted,
     InvalidSourceWindow,
     SourceLengthMismatch,
     Bundle(BootGenerationVerificationError),
@@ -85,6 +93,213 @@ impl From<BootBundleError> for FormalBootstrapError {
 impl From<KernelBootstrapPlanError> for FormalBootstrapError {
     fn from(error: KernelBootstrapPlanError) -> Self {
         Self::KernelPlan(error)
+    }
+}
+
+/// Immutable facts selected by the kernel binary before its ELF is built.
+///
+/// M1 deliberately has no final kernel revision, peer identity, or full machine digest: those
+/// are approved by HiveBase after both actual ELFs exist. This input is neither that approval
+/// nor a source loan. The local consumer remains closed before any PTE commit permission.
+#[derive(Clone, Copy, Debug)]
+pub enum FormalKernelBootInput<'profile> {
+    SingleKernel {
+        trust_policy_epoch: u64,
+        roots: BootServiceSetPolicyProfile<'profile>,
+        machine_policy_digest: [u8; 32],
+        placement: KernelBootstrapPlacementProfile,
+    },
+    M1Local {
+        trust_policy_epoch: u64,
+        system: bool,
+        roots: BootServiceSetPolicyProfile<'profile>,
+        placement: KernelBootstrapPlacementProfile,
+        stack_bytes: u64,
+        page_table_bytes: u64,
+    },
+}
+
+impl<'profile> FormalKernelBootInput<'profile> {
+    pub fn root_policy(self) -> Result<ManifestBootRootPolicy<'profile>, FormalBootstrapError> {
+        let (epoch, roots) = match self {
+            Self::SingleKernel {
+                trust_policy_epoch,
+                roots,
+                machine_policy_digest,
+                ..
+            } => {
+                if machine_policy_digest == [0; 32] {
+                    return Err(FormalBootstrapError::InvalidCompiledInput);
+                }
+                (trust_policy_epoch, roots)
+            }
+            Self::M1Local {
+                trust_policy_epoch,
+                system,
+                roots,
+                placement,
+                stack_bytes,
+                page_table_bytes,
+            } => {
+                let roots = M1WorkspaceBootPolicyProfile::check_local_roots(system, roots)
+                    .ok_or(FormalBootstrapError::InvalidCompiledInput)?;
+                let windows = placement.windows();
+                if stack_bytes == 0
+                    || stack_bytes % KERNEL_PAGE_BYTES != 0
+                    || page_table_bytes == 0
+                    || page_table_bytes % KERNEL_PAGE_BYTES != 0
+                    || page_table_bytes / KERNEL_PAGE_BYTES > MAX_BOOTSTRAP_PAGE_TABLE_PAGES as u64
+                    || stack_bytes
+                        .checked_add(2 * KERNEL_PAGE_BYTES)
+                        .is_none_or(|bytes| bytes > windows[1].end() - windows[1].start())
+                    || page_table_bytes > windows[2].end() - windows[2].start()
+                {
+                    return Err(FormalBootstrapError::InvalidCompiledInput);
+                }
+                (trust_policy_epoch, roots)
+            }
+        };
+        ManifestBootRootPolicy::new(epoch, roots).ok_or(FormalBootstrapError::InvalidCompiledInput)
+    }
+
+    /// Validate the immutable control snapshot before exposing its source window.
+    pub fn check_presented(self, page: BootPrivateHandoffPage) -> Result<(), FormalBootstrapError> {
+        if !crate::boot_runtime::is_canonical_source_presented(page) {
+            return Err(FormalBootstrapError::WrongHandoffState);
+        }
+        self.root_policy()?;
+        let epoch = match self {
+            Self::SingleKernel {
+                trust_policy_epoch, ..
+            }
+            | Self::M1Local {
+                trust_policy_epoch, ..
+            } => trust_policy_epoch,
+        };
+        if page.trust_policy_epoch() != epoch {
+            return Err(FormalBootstrapError::MachinePolicyMismatch);
+        }
+        match self {
+            Self::SingleKernel { .. } if page.m1_local_source().is_some() => {
+                Err(FormalBootstrapError::WrongHandoffState)
+            }
+            Self::SingleKernel { .. } => Ok(()),
+            Self::M1Local { system, roots, .. } => {
+                let identity = page
+                    .m1_local_source()
+                    .ok_or(FormalBootstrapError::LocalSourceIdentityMismatch)?;
+                if identity.is_system() != system
+                    || identity.workspace_id() != roots.root(0).unwrap().system_workspace_id
+                {
+                    return Err(FormalBootstrapError::LocalSourceIdentityMismatch);
+                }
+                Ok(())
+            }
+        }
+    }
+
+    pub fn prepare<'source>(
+        self,
+        source_bytes: &'source [u8],
+        control_page: &[u8],
+        state: FormalBootstrapMachineState,
+    ) -> Result<PreparedFormalBootstrap<'source>, FormalBootstrapError> {
+        if control_page.len() != BOOT_PRIVATE_HANDOFF_PAGE_BYTES {
+            return Err(FormalBootstrapError::Handoff(
+                BootPrivateHandoffError::InvalidPageBytes,
+            ));
+        }
+        let page = BootPrivateHandoffPage::parse_digest_verified(control_page)?.page();
+        self.check_presented(page)?;
+        match self {
+            Self::SingleKernel {
+                machine_policy_digest,
+                placement,
+                ..
+            } => prepare_formal_bootstrap(
+                source_bytes,
+                control_page,
+                state,
+                machine_policy_digest,
+                placement,
+            ),
+            Self::M1Local {
+                roots,
+                placement,
+                stack_bytes,
+                page_table_bytes,
+                ..
+            } => {
+                let decision_vhart = validate_bootstrap_machine_state(state)?;
+                if page.source_window_bytes() > BOOT_PRIVATE_SOURCE_WINDOW_CEILING_BYTES
+                    || page.source_window_bytes() < page.bundle_bytes()
+                    || page.source_window_bytes() % KERNEL_PAGE_BYTES != 0
+                {
+                    return Err(FormalBootstrapError::InvalidSourceWindow);
+                }
+                if u64::try_from(source_bytes.len()).ok() != Some(page.bundle_bytes()) {
+                    return Err(FormalBootstrapError::SourceLengthMismatch);
+                }
+                let authenticity = BootBundleAuthenticityReceipt::from_m1_local(
+                    page.m1_local_source()
+                        .ok_or(FormalBootstrapError::LocalSourceIdentityMismatch)?,
+                    page.trust_policy_epoch(),
+                    page.generation_sequence(),
+                )
+                .ok_or(FormalBootstrapError::LocalSourceIdentityMismatch)?;
+                let authenticated = verify_authenticated_boot_bundle(source_bytes, authenticity)
+                    .map_err(FormalBootstrapError::Bundle)?;
+                let bundle = authenticated.view();
+                let plan_index = roots.roots().len() * 4;
+                if bundle.header().object_count as usize != plan_index + 2
+                    || bundle.kernel_bootstrap_plan_object_index()? != plan_index
+                    || bundle.kernel_image_bytes_object_index()? != plan_index + 1
+                    || !self.root_policy()?.allows_root_set(bundle)
+                {
+                    return Err(FormalBootstrapError::LocalRootPolicyMismatch);
+                }
+                for index in 0..roots.roots().len() {
+                    let root = bundle.root(index)?;
+                    if root.root_image_plan_object as usize != index * 4
+                        || root.execution_context_object as usize != index * 4 + 1
+                        || root.initial_handle_plan_object as usize != index * 4 + 2
+                        || RootImagePlanView::parse(bundle.object_bytes(index * 4)?)
+                            .map_err(|_| FormalBootstrapError::LocalRootPolicyMismatch)?
+                            .header()
+                            .root_image_bytes_object as usize
+                            != index * 4 + 3
+                    {
+                        return Err(FormalBootstrapError::LocalRootPolicyMismatch);
+                    }
+                }
+                // The original authenticator has already hashed every actual object byte and
+                // checked the whole local source against its retained private identity.
+                let plan = KernelBootstrapPlanView::parse(bundle.object_bytes(plan_index)?)?;
+                let header = plan.header();
+                if plan
+                    .mapping(header.stack_mapping_index as usize)?
+                    .memory_bytes
+                    != stack_bytes
+                    || plan
+                        .mapping(header.page_table_mapping_index as usize)?
+                        .memory_bytes
+                        != page_table_bytes
+                {
+                    return Err(FormalBootstrapError::LocalKernelBuildMismatch);
+                }
+                let _validated = prepare_authenticated_formal_bootstrap(
+                    authenticated,
+                    page,
+                    state,
+                    placement,
+                    decision_vhart,
+                )?;
+                // Admission still requires the original owner to join the exact source loan,
+                // protected VM route, execution/map state and terminal receipt. No prepared
+                // value or page-table arena escapes this read-only compilation slice.
+                Err(FormalBootstrapError::M1NativeNotAdmitted)
+            }
+        }
     }
 }
 
@@ -398,7 +613,10 @@ impl RelocatedBootstrapReceipt {
         self.0.into_supervisor_branch_seal()
     }
 
-    #[cfg(all(feature = "formal-c3", target_arch = "riscv64"))]
+    #[cfg(all(
+        any(feature = "formal-c3", feature = "formal-m1"),
+        target_arch = "riscv64"
+    ))]
     fn new(receipt: BootstrapVsRootReceipt) -> Self {
         Self(receipt)
     }
@@ -565,7 +783,10 @@ fn live_image_offset(symbol: u64, base: u64, image_start: u64, image_end: u64) -
     Some(offset)
 }
 
-#[cfg(all(feature = "formal-c3", target_arch = "riscv64"))]
+#[cfg(all(
+    any(feature = "formal-c3", feature = "formal-m1"),
+    target_arch = "riscv64"
+))]
 unsafe fn read_formal_relocation(pointer: *const u8) -> FormalRelocation {
     // SAFETY: the entry assembly proved the sealed table is 8-byte aligned and each record is a
     // complete 24-byte Elf64_Rela before Rust reaches this function.
@@ -581,7 +802,10 @@ unsafe fn read_formal_relocation(pointer: *const u8) -> FormalRelocation {
 /// Recheck every live relocation target after the assembly pass. The table and all range symbols
 /// are inside the same ET_DYN image; subtracting the exact image base converts them back to the
 /// linker offsets authenticated by the kernel binding digest.
-#[cfg(all(feature = "formal-c3", target_arch = "riscv64"))]
+#[cfg(all(
+    any(feature = "formal-c3", feature = "formal-m1"),
+    target_arch = "riscv64"
+))]
 pub fn validate_live_relocations(
     receipt: BootstrapVsRootReceipt,
     rela_start_address: u64,
@@ -859,19 +1083,7 @@ pub fn prepare_formal_bootstrap<'source>(
     expected_machine_policy_digest: [u8; 32],
     placement: KernelBootstrapPlacementProfile,
 ) -> Result<PreparedFormalBootstrap<'source>, FormalBootstrapError> {
-    if KernelBootstrapEntryRegisters::from_words(state.registers.words()) != Some(state.registers) {
-        return Err(FormalBootstrapError::InvalidEntryRegisters);
-    }
-    let decision_vhart = validate_decision_vhart(state.registers.decision_vhart())?;
-    if state.current_vsatp != 0 {
-        return Err(FormalBootstrapError::NotVsBare);
-    }
-    if state.current_vsstatus != KERNEL_BOOTSTRAP_ENTRY_VSSTATUS || state.current_vsie != 0 {
-        return Err(FormalBootstrapError::InterruptStateNotQuiescent);
-    }
-    if state.current_vstvec != 0 || state.current_vsscratch != 0 {
-        return Err(FormalBootstrapError::TrapStateNotQuiescent);
-    }
+    let decision_vhart = validate_bootstrap_machine_state(state)?;
     if control_page.len() != BOOT_PRIVATE_HANDOFF_PAGE_BYTES {
         return Err(FormalBootstrapError::Handoff(
             BootPrivateHandoffError::InvalidPageBytes,
@@ -913,6 +1125,35 @@ pub fn prepare_formal_bootstrap<'source>(
     .ok_or(FormalBootstrapError::WrongHandoffState)?;
     let authenticated = verify_authenticated_boot_bundle(source_bytes, authenticity)
         .map_err(FormalBootstrapError::Bundle)?;
+    prepare_authenticated_formal_bootstrap(authenticated, page, state, placement, decision_vhart)
+}
+
+fn validate_bootstrap_machine_state(
+    state: FormalBootstrapMachineState,
+) -> Result<u8, FormalBootstrapError> {
+    if KernelBootstrapEntryRegisters::from_words(state.registers.words()) != Some(state.registers) {
+        return Err(FormalBootstrapError::InvalidEntryRegisters);
+    }
+    let decision_vhart = validate_decision_vhart(state.registers.decision_vhart())?;
+    if state.current_vsatp != 0 {
+        return Err(FormalBootstrapError::NotVsBare);
+    }
+    if state.current_vsstatus != KERNEL_BOOTSTRAP_ENTRY_VSSTATUS || state.current_vsie != 0 {
+        return Err(FormalBootstrapError::InterruptStateNotQuiescent);
+    }
+    if state.current_vstvec != 0 || state.current_vsscratch != 0 {
+        return Err(FormalBootstrapError::TrapStateNotQuiescent);
+    }
+    Ok(decision_vhart)
+}
+
+fn prepare_authenticated_formal_bootstrap<'source>(
+    authenticated: AuthenticatedBootBundle<'source>,
+    page: shared::boot_private_handoff::BootPrivateHandoffPage,
+    state: FormalBootstrapMachineState,
+    placement: KernelBootstrapPlacementProfile,
+    decision_vhart: u8,
+) -> Result<PreparedFormalBootstrap<'source>, FormalBootstrapError> {
     let bundle = authenticated.view();
     let plan_index = bundle.kernel_bootstrap_plan_object_index()?;
     let image_index = bundle.kernel_image_bytes_object_index()?;
@@ -1225,6 +1466,10 @@ impl BootstrapPageTableBuilder<'_> {
         Ok(page)
     }
 }
+
+#[cfg(all(test, feature = "c4-memory-import"))]
+#[path = "formal_bootstrap_tests.rs"]
+mod local_compiler_tests;
 
 #[cfg(test)]
 mod tests {

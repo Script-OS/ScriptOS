@@ -1391,11 +1391,11 @@ pub(crate) struct PreparedBootRootD90<
     waits: PreparedWaitEventBatch<WAIT_THREADS, BOOT_ROOT_D90_WAIT_EVENTS>,
 }
 
-#[cfg(any(test, feature = "formal-c3"))]
+#[cfg(any(test, feature = "formal-c3", feature = "formal-m1"))]
 const ORDINARY_D90_SCHEDULER_TOKEN_BYTES: usize = 64;
 /// Live-token phase A: all read-only proofs coexist before the first D90 mutation.  This is a
 /// phase profile only; the release trap frame/depth gate accounts for the remaining call chain.
-#[cfg(any(test, feature = "formal-c3"))]
+#[cfg(any(test, feature = "formal-c3", feature = "formal-m1"))]
 pub(crate) const ORDINARY_D90_TERMINAL_TOKEN_SET_BYTES: usize =
     core::mem::size_of::<PreparedBootRootD90<32, MAX_BOOT_ROOTS, 32>>()
         + core::mem::size_of::<crate::formal_runtime::PreparedFormalTerminalPublication>()
@@ -1406,13 +1406,13 @@ pub(crate) const ORDINARY_D90_TERMINAL_TOKEN_SET_BYTES: usize =
         + ORDINARY_D90_SCHEDULER_TOKEN_BYTES;
 /// Live-token phase B: after D90 is consumed, its compact committed fact/wake result coexists
 /// with the formal publication and the final address-space proof.
-#[cfg(any(test, feature = "formal-c3"))]
+#[cfg(any(test, feature = "formal-c3", feature = "formal-m1"))]
 pub(crate) const ORDINARY_D90_COMMIT_PHASE_BYTES: usize =
     core::mem::size_of::<BootGenerationWaitCommit<TerminationFact, 32>>()
         + core::mem::size_of::<crate::formal_runtime::PreparedFormalTerminalPublication>()
         + core::mem::size_of::<crate::formal_runtime::PreparedFormalOrdinaryTerminalAddressSpace>()
         + ORDINARY_D90_SCHEDULER_TOKEN_BYTES;
-#[cfg(any(test, feature = "formal-c3"))]
+#[cfg(any(test, feature = "formal-c3", feature = "formal-m1"))]
 const _: () = {
     assert!(
         ORDINARY_D90_TERMINAL_TOKEN_SET_BYTES

@@ -12,10 +12,13 @@ use std::{
 
 use packaging::{
     c3_profile::{check_m1_local_kernel_source, emit_m1_local_kernel_source, C3ProfileSourceError},
-    kernel_elf::KernelElfBuildPolicy,
+    kernel_elf::{build_kernel_elf_artifact, KernelElfBuildPolicy},
 };
 use shared::{
-    boot_kernel::{KernelBootstrapPlacementProfile, KernelBootstrapPlacementWindow},
+    boot_bundle::{boot_object_digest, BootObjectKind},
+    boot_kernel::{
+        KernelBootstrapPlacementProfile, KernelBootstrapPlacementWindow, KernelBootstrapPlanView,
+    },
     boot_policy::{
         BootServiceSetMemoryPolicyProfile, BootServiceSetPolicyProfile,
         M1WorkspaceBootPolicyProfile, MachineBootRootMemoryPolicy, MachineBootRootProfile,
@@ -67,7 +70,7 @@ static RNG_HANDLE: [MachineInitialHandlePolicy; 1] = [MachineInitialHandlePolicy
     ..PLAIN_HANDLE[0]
 }];
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 enum Change {
     None,
     Workspace,
@@ -173,9 +176,9 @@ fn policy(system: bool, change: Change) -> BootServiceSetPolicyProfile<'static> 
 
 fn placement() -> KernelBootstrapPlacementProfile {
     KernelBootstrapPlacementProfile::new([
-        KernelBootstrapPlacementWindow::new(0x1000_0000, 0x1100_0000).unwrap(),
+        KernelBootstrapPlacementWindow::new(0x1000_0000, 0x1200_0000).unwrap(),
         KernelBootstrapPlacementWindow::new(0x1200_0000, 0x1202_0000).unwrap(),
-        KernelBootstrapPlacementWindow::new(0x1300_0000, 0x1302_0000).unwrap(),
+        KernelBootstrapPlacementWindow::new(0x1300_0000, 0x1308_0000).unwrap(),
     ])
     .unwrap()
 }
@@ -184,7 +187,7 @@ fn build(system: bool) -> KernelElfBuildPolicy {
     KernelElfBuildPolicy {
         kernel_image_bytes_object: if system { 37 } else { 17 },
         stack_bytes: 0x1_0000,
-        page_table_bytes: 0x1_0000,
+        page_table_bytes: 0x4_0000,
     }
 }
 
@@ -239,7 +242,8 @@ fn synthetic_local_rosters_emit_deterministic_source_and_reject_invalid_inputs()
             emit_m1_local_kernel_source(5, system, roots, placement(), oversized_stack).is_err()
         );
         let mut oversized_table = build(system);
-        oversized_table.page_table_bytes = 0x3_0000;
+        oversized_table.page_table_bytes =
+            placement().windows()[2].end() - placement().windows()[2].start() + PAGE;
         assert!(
             emit_m1_local_kernel_source(5, system, roots, placement(), oversized_table).is_err()
         );
@@ -387,7 +391,7 @@ fn generated_rust_compiles_runs_and_round_trips_both_local_rosters() {
         .canonicalize()
         .unwrap();
     fs::write(package_dir.0.join("Cargo.toml"), format!(
-        "[package]\nname = \"m1-local-source-roundtrip\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n[dependencies]\nshared = {{ path = {:?}, features = [\"machine-generation\", \"raw-store-format\", \"package-format\"] }}\nblake3 = \"1.8\"\n", shared_path,
+        "[package]\nname = \"m1-local-source-roundtrip\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n[workspace]\n\n[dependencies]\nshared = {{ path = {:?}, features = [\"machine-generation\", \"raw-store-format\", \"package-format\"] }}\nblake3 = \"1.8\"\n", shared_path,
     )).unwrap();
     let mut expected = Vec::new();
     for system in [true, false] {
@@ -446,7 +450,7 @@ fn main() {
         "generated source failed to compile/run\nstdout:\n{stdout}\nstderr:\n{stderr}"
     );
     let expected_lines = expected.iter().map(|(digest, system, count, policy, source_len, source_hash)| format!(
-        "receipt:{}:{}:{}\n{}|{:02x?}|5|{}|{}|{}|{}|268435456|285212672|301989888|302120960|318767104|318898176",
+        "receipt:{}:{}:{}\n{}|{:02x?}|5|{}|{}|{}|{}|268435456|301989888|301989888|302120960|318767104|319291392",
         if *system { "system" } else { "normal" }, source_len, source_hash,
         if *system { "system" } else { "normal" }, digest, system, count,
         policy.stack_bytes, policy.page_table_bytes,
@@ -543,4 +547,189 @@ fn stack_capacity_includes_both_guard_pages_while_page_tables_fit_exactly() {
             "system={system}: page-table bytes exceed their window"
         );
     }
+}
+
+fn compiler_evidence_dir() -> PathBuf {
+    PathBuf::from(
+        std::env::var_os("SCRIPTOS_M1_COMPILER_EVIDENCE_DIR")
+            .expect("SCRIPTOS_M1_COMPILER_EVIDENCE_DIR must name the evidence output directory"),
+    )
+}
+
+fn read_local_source(directory: &PathBuf, system: bool) -> Vec<u8> {
+    fs::read(
+        directory
+            .join("source")
+            .join(if system { "system.rs" } else { "normal.rs" }),
+    )
+    .expect("run m1_local_kernel_source_emits_compiler_inputs first")
+}
+
+#[test]
+#[ignore = "writes explicit M1 local kernel source inputs to SCRIPTOS_M1_COMPILER_EVIDENCE_DIR"]
+fn m1_local_kernel_source_emits_compiler_inputs() {
+    let directory = compiler_evidence_dir();
+    let source_directory = directory.join("source");
+    fs::create_dir_all(&source_directory).expect("create evidence source directory");
+
+    for system in [true, false] {
+        let source = emit_m1_local_kernel_source(
+            5,
+            system,
+            policy(system, Change::None),
+            placement(),
+            build(system),
+        )
+        .expect("emit checked local M1 compile input");
+        let name = if system { "system.rs" } else { "normal.rs" };
+        fs::write(source_directory.join(name), source.as_bytes())
+            .expect("write generated M1 compile input");
+    }
+}
+
+#[test]
+#[ignore = "consumes separately supplied M1 kernel ELFs and prior emitted sources from the evidence directory"]
+fn actual_kernel_elf_builds_reconcile_local_compile_inputs_and_report_artifact_hashes() {
+    let directory = compiler_evidence_dir();
+    let kernel_directory = directory.join("kernels");
+    let artifact_directory = directory.join("artifacts");
+    fs::create_dir_all(&artifact_directory).expect("create evidence artifact directory");
+
+    assert_ne!(
+        fs::read(kernel_directory.join("system.elf")).unwrap(),
+        fs::read(kernel_directory.join("normal.elf")).unwrap(),
+        "each VM must retain its distinct actual ELF before switching compiler inputs"
+    );
+
+    let mut receipt = String::from(
+        "vm\telf_bytes\telf_blake3\trevision\tplan_bytes\tplan_blake3\timage_bytes\timage_blake3\n",
+    );
+    for system in [true, false] {
+        let vm = if system { "system" } else { "normal" };
+        let elf_path = kernel_directory.join(format!("{vm}.elf"));
+        let elf = fs::read(&elf_path).unwrap_or_else(|error| {
+            panic!(
+                "cannot read supplied kernel ELF {}: {error}",
+                elf_path.display()
+            )
+        });
+        let build_policy = build(system);
+        let artifact = build_kernel_elf_artifact(&elf, build_policy)
+            .unwrap_or_else(|error| panic!("{vm} kernel ELF rejected: {error:?}"));
+        let plan = KernelBootstrapPlanView::parse(artifact.plan())
+            .unwrap_or_else(|error| panic!("{vm} generated plan rejected: {error:?}"));
+        for index in 0..plan.header().mapping_count as usize {
+            let mapping = plan.mapping(index).unwrap();
+            let window = placement()
+                .window(mapping.placement_group as usize)
+                .unwrap();
+            assert!(
+                mapping.relative_offset + mapping.memory_bytes + mapping.guard_high_bytes
+                    <= window.end() - window.start(),
+                "{vm}: actual mapping exceeds compiled window"
+            );
+        }
+        let revision = plan.header().kernel_revision_digest;
+        let plan_digest = boot_object_digest(BootObjectKind::KernelBootstrapPlan, artifact.plan());
+        let image_digest = boot_object_digest(BootObjectKind::KernelImageBytes, artifact.image());
+        let approved =
+            workspace_profile(system, Change::None, [revision, plan_digest, image_digest]);
+        let source = read_local_source(&directory, system);
+        let source = std::str::from_utf8(&source).expect("emitted Rust source is UTF-8");
+        assert_eq!(
+            check_m1_local_kernel_source(source, 5, approved, placement(), build_policy),
+            Ok(()),
+            "{vm} source must match its original pre-ELF local inputs"
+        );
+
+        fs::write(
+            artifact_directory.join(format!("{vm}.plan")),
+            artifact.plan(),
+        )
+        .expect("write generated kernel plan");
+        fs::write(
+            artifact_directory.join(format!("{vm}.image")),
+            artifact.image(),
+        )
+        .expect("write generated kernel image");
+        receipt.push_str(&format!(
+            "{vm}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+            elf.len(),
+            blake3::hash(&elf).to_hex(),
+            hex(&revision),
+            artifact.plan().len(),
+            blake3::hash(artifact.plan()).to_hex(),
+            artifact.image().len(),
+            blake3::hash(artifact.image()).to_hex(),
+        ));
+
+        if system {
+            assert_eq!(
+                check_m1_local_kernel_source(
+                    source,
+                    5,
+                    workspace_profile(false, Change::None, [revision, plan_digest, image_digest]),
+                    placement(),
+                    build(false),
+                ),
+                Err(C3ProfileSourceError::LocalKernelSourceMismatch),
+                "SYSTEM source must reject a NORMAL profile"
+            );
+            assert_eq!(
+                check_m1_local_kernel_source(source, 6, approved, placement(), build_policy),
+                Err(C3ProfileSourceError::LocalKernelSourceMismatch),
+                "epoch drift must be rejected"
+            );
+            let shifted = KernelBootstrapPlacementProfile::new([
+                KernelBootstrapPlacementWindow::new(0x1400_0000, 0x1500_0000).unwrap(),
+                placement().windows()[1],
+                placement().windows()[2],
+            ])
+            .unwrap();
+            assert_eq!(
+                check_m1_local_kernel_source(source, 5, approved, shifted, build_policy),
+                Err(C3ProfileSourceError::LocalKernelSourceMismatch),
+                "placement drift must be rejected"
+            );
+            for change in [Change::Grant, Change::Memory, Change::Root] {
+                assert_eq!(
+                    check_m1_local_kernel_source(
+                        source,
+                        5,
+                        workspace_profile(true, change, [revision, plan_digest, image_digest]),
+                        placement(),
+                        build_policy,
+                    ),
+                    Err(C3ProfileSourceError::LocalKernelSourceMismatch),
+                    "root policy drift {change:?} must be rejected"
+                );
+            }
+            let mut changed_stack = build_policy;
+            changed_stack.stack_bytes += PAGE;
+            assert_eq!(
+                check_m1_local_kernel_source(source, 5, approved, placement(), changed_stack),
+                Err(C3ProfileSourceError::LocalKernelSourceMismatch),
+                "stack size drift must be rejected"
+            );
+            let mut changed_tables = build_policy;
+            changed_tables.page_table_bytes += PAGE;
+            assert_eq!(
+                check_m1_local_kernel_source(source, 5, approved, placement(), changed_tables),
+                Err(C3ProfileSourceError::LocalKernelSourceMismatch),
+                "page-table size drift must be rejected"
+            );
+        }
+    }
+    fs::write(artifact_directory.join("kernel-artifacts.tsv"), receipt)
+        .expect("write actual ELF and generated artifact hashes");
+}
+
+fn hex(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut output = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        output.push(DIGITS[(byte >> 4) as usize] as char);
+        output.push(DIGITS[(byte & 0x0f) as usize] as char);
+    }
+    output
 }

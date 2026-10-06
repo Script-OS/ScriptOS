@@ -7,6 +7,7 @@ description = "SoS 极简微内核（VS 模式 guest，Task C1）：IPC/调度/�
 [features]
 default = []
 formal-c3 = ["shared/machine-generation"]
+formal-m1 = ["c4-memory-import"]
 c4-memory-import = ["shared/c4-memory-import", "scriptos-system-services/c4-memory-import"]
 
 # C1 零外部依赖：SBI 调用（console/TIME/SRST）经 ecall 内联汇编发出，
@@ -35,3 +36,8 @@ packaging = { path = "../packaging" }
 name = "sos-kernel-formal-c3"
 path = "src/bin/formal-c3.rs"
 required-features = ["formal-c3"]
+
+[[bin]]
+name = "sos-kernel-formal-m1"
+path = "src/bin/formal-m1.rs"
+required-features = ["formal-m1"]

@@ -6759,7 +6759,7 @@ where
     /// Last-gate VM proof for the formal ordinary terminal publication. The publication token
     /// has already fixed either the exact successor tuple or the idle SATP; this method only
     /// reserves the corresponding lifecycle AddressSpace switch and does no scheduler lookup.
-    #[cfg(any(test, feature = "formal-c3"))]
+    #[cfg(any(test, feature = "formal-c3", feature = "formal-m1"))]
     pub(crate) unsafe fn prepare_formal_ordinary_terminal_address_space_into(
         target: *mut Self,
         execution: &FormalFirstVuExecution,

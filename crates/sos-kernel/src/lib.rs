@@ -24,7 +24,7 @@ pub mod device_gateway;
 pub mod endpoint;
 pub mod fault;
 pub mod formal_bootstrap;
-#[cfg(any(test, feature = "formal-c3"))]
+#[cfg(any(test, feature = "formal-c3", feature = "formal-m1"))]
 pub mod formal_runtime;
 pub mod invocation;
 pub mod invocation_policy;
