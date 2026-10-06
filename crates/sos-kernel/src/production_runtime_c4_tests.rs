@@ -35,6 +35,12 @@ struct WireShape {
     attachment: RawHandle,
 }
 
+fn role(index: u32) -> crate::lifecycle::RootRoleId {
+    crate::boot_generation_ledger::runtime_role_fixture_for_test(None)
+        .runtime_root_role(index)
+        .unwrap()
+}
+
 fn buffer() -> RawHandle {
     RawHandle::new(7, 2, HandleType::Buffer).unwrap()
 }
@@ -219,8 +225,12 @@ fn start_request(target: RawHandle, wire: &WireShape) -> CapInvokeRequest {
     }
 }
 
-fn invocation_request(provider: u32, wire: &WireShape) -> InvocationRequest {
-    let (_, _, revision, _) = super::formal_provider_endpoint_contract(provider).unwrap();
+fn invocation_request(
+    ledger: &BootGenerationLedger,
+    provider: u32,
+    wire: &WireShape,
+) -> InvocationRequest {
+    let (_, _, revision, _) = super::formal_provider_endpoint_contract(ledger, provider).unwrap();
     InvocationRequest {
         expected_interface_revision: revision,
         operation: wire.operation,
@@ -233,15 +243,24 @@ fn invocation_request(provider: u32, wire: &WireShape) -> InvocationRequest {
 }
 
 fn exercise_route(caller: u32, provider: u32, operations: &[OperationId]) -> usize {
-    let target = super::formal_ordinary_invoke_client_handle(
+    exercise_source_route(
         &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
         caller,
         provider,
+        operations,
     )
-    .unwrap();
+}
+
+fn exercise_source_route(
+    ledger: &BootGenerationLedger,
+    caller: u32,
+    provider: u32,
+    operations: &[OperationId],
+) -> usize {
+    let target = super::formal_ordinary_invoke_client_handle(ledger, caller, provider).unwrap();
     let (provider_handle, _, revision, _) =
-        super::formal_provider_endpoint_contract(provider).unwrap();
-    assert!(super::formal_root_receives_service_calls(provider));
+        super::formal_provider_endpoint_contract(ledger, provider).unwrap();
+    assert!(super::formal_root_receives_service_calls(ledger, provider));
     let receive = CapInvokeRequest {
         target: provider_handle,
         control: CapInvokeControl::new(
@@ -259,13 +278,14 @@ fn exercise_route(caller: u32, provider: u32, operations: &[OperationId]) -> usi
         descriptor: RawHandle::INVALID,
     };
     assert_eq!(
-        super::validate_formal_active_provider_receive_request(provider, receive),
+        super::validate_formal_active_provider_receive_request(ledger, provider, receive),
         Ok((
             0x5000,
             shared::kernel_abi::RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES
         ))
     );
     assert!(super::validate_formal_active_provider_receive_request(
+        ledger,
         provider,
         CapInvokeRequest {
             target: RawHandle::new(31, 9, HandleType::Endpoint).unwrap(),
@@ -275,11 +295,24 @@ fn exercise_route(caller: u32, provider: u32, operations: &[OperationId]) -> usi
     .is_err());
     let mut count = 0;
     for &operation in operations {
-        assert!(c4_services::is_provider(provider));
-        assert_eq!(c4_services::client(caller, provider), Some(target));
-        assert!(c4_services::allows(caller, provider, operation));
+        assert!(c4_services::is_provider(
+            ledger.runtime_root_role(provider).unwrap()
+        ));
+        assert_eq!(
+            c4_services::client(
+                ledger.runtime_root_role(caller).unwrap(),
+                ledger.runtime_root_role(provider).unwrap()
+            ),
+            Some(target)
+        );
+        assert!(c4_services::allows(
+            ledger.runtime_root_role(caller).unwrap(),
+            ledger.runtime_root_role(provider).unwrap(),
+            operation
+        ));
         let wire = service_wire(provider, operation);
-        let (inline, words, rights) = c4_services::shape(provider, operation).unwrap();
+        let (inline, words, rights) =
+            c4_services::shape(ledger.runtime_root_role(provider).unwrap(), operation).unwrap();
         assert_eq!(
             (inline, words),
             (wire.inline_count, wire.descriptor_word_count)
@@ -288,13 +321,17 @@ fn exercise_route(caller: u32, provider: u32, operations: &[OperationId]) -> usi
 
         let start = start_request(target, &wire);
         assert_eq!(
-            c4_services::validate_start(caller, provider, start),
+            c4_services::validate_start(
+                ledger.runtime_root_role(caller).unwrap(),
+                ledger.runtime_root_role(provider).unwrap(),
+                start
+            ),
             Ok(()),
             "caller={caller} provider={provider} operation={operation:?}"
         );
         if wire.descriptor_word_count != 0 {
             assert!(super::validate_formal_ordinary_invoke_start_request(
-                &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
+                ledger,
                 caller,
                 CapInvokeRequest {
                     descriptor: RawHandle::INVALID,
@@ -304,30 +341,26 @@ fn exercise_route(caller: u32, provider: u32, operations: &[OperationId]) -> usi
             .is_err());
         }
         assert_eq!(
-            super::validate_formal_ordinary_invoke_start_request(
-                &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
-                caller,
-                start
-            ),
+            super::validate_formal_ordinary_invoke_start_request(ledger, caller, start),
             Ok((target, provider))
         );
 
-        let request = invocation_request(provider, &wire);
+        let request = invocation_request(ledger, provider, &wire);
         let disposition = if rights.is_some() {
             BulkTerminalDisposition::ReturnOnAnyTerminal
         } else {
             BulkTerminalDisposition::NoBulk
         };
         assert!(c4_services::validate_request(
-            caller,
-            provider,
+            ledger.runtime_root_role(caller).unwrap(),
+            ledger.runtime_root_role(provider).unwrap(),
             request,
             disposition
         ));
         assert_eq!(request.expected_interface_revision, revision);
         assert_eq!(
             super::validate_formal_ordinary_invocation_request(
-                &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
+                ledger,
                 caller,
                 provider,
                 request,
@@ -339,12 +372,7 @@ fn exercise_route(caller: u32, provider: u32, operations: &[OperationId]) -> usi
 
         let envelope = received(provider, &wire);
         assert_eq!(
-            super::validate_formal_provider_received_request(
-                &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
-                provider,
-                caller,
-                envelope
-            ),
+            super::validate_formal_provider_received_request(ledger, provider, caller, envelope),
             Ok(())
         );
         let reply_invoke = CapInvokeRequest {
@@ -362,7 +390,11 @@ fn exercise_route(caller: u32, provider: u32, operations: &[OperationId]) -> usi
         )
         .unwrap();
         assert_eq!(
-            c4_services::validate_reply(provider, envelope, reply),
+            c4_services::validate_reply(
+                ledger.runtime_root_role(provider).unwrap(),
+                envelope,
+                reply
+            ),
             Ok(())
         );
         count += 1;
@@ -421,7 +453,11 @@ fn c4_rejects_wrong_caller_revision_and_descriptor_padding() {
     let wrong_start = start_request(target, &wrong_wire);
 
     assert_eq!(
-        c4_services::validate_start(system::PACKAGE_ROOT_INDEX as u32, provider, wrong_start,),
+        c4_services::validate_start(
+            role(system::PACKAGE_ROOT_INDEX as u32),
+            role(provider),
+            wrong_start,
+        ),
         Err(shared::kernel_abi::KernelStatus::UnsupportedOperation)
     );
     assert!(super::validate_formal_ordinary_invoke_start_request(
@@ -446,11 +482,15 @@ fn c4_rejects_wrong_caller_revision_and_descriptor_padding() {
         descriptor: RawHandle::INVALID,
     };
     assert_eq!(
-        c4_services::validate_start(caller, provider, excluded),
+        c4_services::validate_start(role(caller), role(provider), excluded),
         Err(shared::kernel_abi::KernelStatus::UnsupportedOperation)
     );
 
-    let mut request = invocation_request(provider, &wire);
+    let mut request = invocation_request(
+        &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
+        provider,
+        &wire,
+    );
     request.expected_interface_revision += 1;
     assert_eq!(
         super::validate_formal_ordinary_invocation_request(
@@ -467,7 +507,7 @@ fn c4_rejects_wrong_caller_revision_and_descriptor_padding() {
     let mut malformed = received(provider, &wire);
     malformed.descriptor_words[wire.descriptor_word_count as usize] = 1;
     assert_eq!(
-        c4_services::validate_received(caller, provider, malformed),
+        c4_services::validate_received(role(caller), role(provider), malformed),
         Err(shared::kernel_abi::KernelStatus::InvalidDescriptor)
     );
 }
@@ -478,19 +518,19 @@ fn c4_machine_policy_keeps_write_read_write_and_scalar_no_bulk_contract() {
     // §433: the WriteObjectChunk attachment is custody-matched Read|Write (the raw window is
     // sealed WriteTransferred); a Read-only request was rejected by the bulk custody gate.
     assert_eq!(
-        c4_services::shape(system::C3_RAW_STORE_ROOT_INDEX, write),
+        c4_services::shape(role(system::C3_RAW_STORE_ROOT_INDEX), write),
         Some((2, 2, Some(BUFFER_READ_WRITE)))
     );
     assert_eq!(
         c4_services::shape(
-            system::C3_RAW_STORE_ROOT_INDEX,
+            role(system::C3_RAW_STORE_ROOT_INDEX),
             raw::RAW_STORE_OPERATION_BEGIN_OBJECT_PUT
         ),
         Some((2, 4, None))
     );
     assert_eq!(
         c4_services::shape(
-            system::C3_RAW_STORE_ROOT_INDEX,
+            role(system::C3_RAW_STORE_ROOT_INDEX),
             raw::RAW_STORE_OPERATION_COMPARE_EXCHANGE_REF
         ),
         Some((1, 13, None))
@@ -498,16 +538,20 @@ fn c4_machine_policy_keeps_write_read_write_and_scalar_no_bulk_contract() {
 
     let caller = system::ASSEMBLER_ROOT_INDEX as u32;
     let provider = system::C3_RAW_STORE_ROOT_INDEX;
-    let write_request = invocation_request(provider, &raw_wire(write));
-    assert!(c4_services::validate_request(
-        caller,
+    let write_request = invocation_request(
+        &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
         provider,
+        &raw_wire(write),
+    );
+    assert!(c4_services::validate_request(
+        role(caller),
+        role(provider),
         write_request,
         BulkTerminalDisposition::ReturnOnAnyTerminal,
     ));
     assert!(!c4_services::validate_request(
-        caller,
-        provider,
+        role(caller),
+        role(provider),
         write_request,
         BulkTerminalDisposition::NoBulk,
     ));
@@ -515,16 +559,20 @@ fn c4_machine_policy_keeps_write_read_write_and_scalar_no_bulk_contract() {
         raw::RAW_STORE_OPERATION_BEGIN_OBJECT_PUT,
         raw::RAW_STORE_OPERATION_COMPARE_EXCHANGE_REF,
     ] {
-        let request = invocation_request(provider, &raw_wire(operation));
-        assert!(c4_services::validate_request(
-            caller,
+        let request = invocation_request(
+            &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
             provider,
+            &raw_wire(operation),
+        );
+        assert!(c4_services::validate_request(
+            role(caller),
+            role(provider),
             request,
             BulkTerminalDisposition::NoBulk,
         ));
         assert!(!c4_services::validate_request(
-            caller,
-            provider,
+            role(caller),
+            role(provider),
             request,
             BulkTerminalDisposition::ReturnOnAnyTerminal,
         ));
@@ -538,8 +586,8 @@ fn c4_machine_policy_keeps_write_read_write_and_scalar_no_bulk_contract() {
 #[test]
 fn c4_shapes_follow_machine_raw_and_shared_catalog_identity_policy_records() {
     assert!(!c4_services::allows(
-        system::ASSEMBLER_ROOT_INDEX as u32,
-        system::IDENTITY_ROOT_INDEX as u32,
+        role(system::ASSEMBLER_ROOT_INDEX as u32),
+        role(system::IDENTITY_ROOT_INDEX as u32),
         identity::DESCRIBE_RECOVERY,
     ));
     // The machine profile contains ReleaseObject as a raw-store operation, but the C4
@@ -549,14 +597,14 @@ fn c4_shapes_follow_machine_raw_and_shared_catalog_identity_policy_records() {
         if !ASSEMBLER_RAW_OPERATIONS.contains(&rule.operation) {
             assert_eq!(rule.operation, raw::RAW_STORE_OPERATION_RELEASE_OBJECT);
             assert!(!c4_services::allows(
-                system::ASSEMBLER_ROOT_INDEX as u32,
-                system::C3_RAW_STORE_ROOT_INDEX,
+                role(system::ASSEMBLER_ROOT_INDEX as u32),
+                role(system::C3_RAW_STORE_ROOT_INDEX),
                 rule.operation,
             ));
             continue;
         }
         let (inline, descriptors, rights) =
-            c4_services::shape(system::C3_RAW_STORE_ROOT_INDEX, rule.operation).unwrap();
+            c4_services::shape(role(system::C3_RAW_STORE_ROOT_INDEX), rule.operation).unwrap();
         assert_eq!(rule.mode, InvokeMode::Start);
         assert_eq!(
             rule.call_kind,
@@ -588,10 +636,10 @@ fn c4_shapes_follow_machine_raw_and_shared_catalog_identity_policy_records() {
 
     for rule in system::PACKAGE_INVOCATION_RULES {
         let (inline, descriptors, rights) =
-            c4_services::shape(system::PACKAGE_ROOT_INDEX as u32, rule.operation).unwrap();
+            c4_services::shape(role(system::PACKAGE_ROOT_INDEX as u32), rule.operation).unwrap();
         assert!(c4_services::allows(
-            system::ASSEMBLER_ROOT_INDEX as u32,
-            system::PACKAGE_ROOT_INDEX as u32,
+            role(system::ASSEMBLER_ROOT_INDEX as u32),
+            role(system::PACKAGE_ROOT_INDEX as u32),
             rule.operation,
         ));
         assert_eq!(rule.minimum_inline_words, inline);
@@ -612,10 +660,10 @@ fn c4_shapes_follow_machine_raw_and_shared_catalog_identity_policy_records() {
     }
     for rule in system::IDENTITY_INVOCATION_RULES {
         let (inline, descriptors, rights) =
-            c4_services::shape(system::IDENTITY_ROOT_INDEX as u32, rule.operation).unwrap();
+            c4_services::shape(role(system::IDENTITY_ROOT_INDEX as u32), rule.operation).unwrap();
         assert!(c4_services::allows(
-            system::CREDENTIAL_ROOT_INDEX as u32,
-            system::IDENTITY_ROOT_INDEX as u32,
+            role(system::CREDENTIAL_ROOT_INDEX as u32),
+            role(system::IDENTITY_ROOT_INDEX as u32),
             rule.operation,
         ));
         assert_eq!(rule.minimum_inline_words, inline);
@@ -669,21 +717,21 @@ fn c4_reply_validation_accepts_canonical_success_and_rejects_unknown_shape() {
             attachment_count: 0,
         };
         assert_eq!(
-            c4_services::validate_reply(provider, envelope, reply),
+            c4_services::validate_reply(role(provider), envelope, reply),
             Ok(())
         );
 
         let mut wrong_inline = reply;
         wrong_inline.inline = [0, 0];
         assert_eq!(
-            c4_services::validate_reply(provider, envelope, wrong_inline),
+            c4_services::validate_reply(role(provider), envelope, wrong_inline),
             Err(shared::kernel_abi::KernelStatus::InvalidDescriptor)
         );
         let mut unknown_status = reply;
         unknown_status.provider_status = u32::MAX;
         unknown_status.inline = [0, 0];
         assert_eq!(
-            c4_services::validate_reply(provider, envelope, unknown_status),
+            c4_services::validate_reply(role(provider), envelope, unknown_status),
             Err(shared::kernel_abi::KernelStatus::InvalidDescriptor)
         );
     }
@@ -747,4 +795,123 @@ fn c4_exposes_identity_credential_assembler_mm_process_and_clock_handles() {
         BUFFER_READ_WRITE.bits(),
         shared::kernel_abi::BUFFER_RIGHT_READ | shared::kernel_abi::BUFFER_RIGHT_WRITE
     );
+}
+
+#[test]
+fn m1_system_assembler_raw_service_routes_use_actual_role() {
+    let ledger = crate::boot_generation_ledger::runtime_role_fixture_for_test(Some(true));
+    assert_eq!(ledger.runtime_root_role(8).unwrap().raw(), 11);
+    assert_eq!(ledger.runtime_root_role(5).unwrap().raw(), 6);
+    assert_eq!(
+        exercise_source_route(&ledger, 8, 5, &ASSEMBLER_RAW_OPERATIONS),
+        9
+    );
+    let target = system::assembler_initial_handles()[system::ASSEMBLER_RAW_CLIENT_SLOT as usize];
+    let release = CapInvokeRequest {
+        target,
+        control: CapInvokeControl::new(
+            raw::RAW_STORE_OPERATION_RELEASE_OBJECT,
+            InvokeMode::Start,
+            1,
+            0,
+        )
+        .unwrap(),
+        deadline: AbsoluteDeadline::new(100, 3),
+        inline_words: [1, 0],
+        descriptor: RawHandle::INVALID,
+    };
+    assert_eq!(
+        super::validate_formal_ordinary_invoke_start_request(&ledger, 8, release),
+        Err(KernelStatus::UnsupportedOperation)
+    );
+    // Package has only the three reads, even when the target slot equals the Assembler slot.
+    let write = start_request(
+        target,
+        &raw_wire(raw::RAW_STORE_OPERATION_WRITE_OBJECT_CHUNK),
+    );
+    assert_eq!(
+        super::validate_formal_ordinary_invoke_start_request(&ledger, 7, write),
+        Err(KernelStatus::UnsupportedOperation)
+    );
+}
+
+#[test]
+fn m1_system_assembler_package_service_routes_use_actual_role() {
+    let ledger = crate::boot_generation_ledger::runtime_role_fixture_for_test(Some(true));
+    assert_eq!(ledger.runtime_root_role(8).unwrap().raw(), 11);
+    assert_eq!(ledger.runtime_root_role(7).unwrap().raw(), 8);
+    assert_eq!(
+        exercise_source_route(&ledger, 8, 7, &ASSEMBLER_PACKAGE_OPERATIONS),
+        2
+    );
+    assert_eq!(super::formal_provider_endpoint_contract(&ledger, 8), None);
+    assert!(!super::formal_root_receives_service_calls(&ledger, 8));
+    assert_eq!(
+        super::formal_service_bulk_rights(&ledger, 8, identity::DESCRIBE_RECOVERY),
+        None
+    );
+}
+
+#[test]
+fn m1_normal_and_missing_sources_reject_absent_c4_provider_collisions() {
+    let normal = crate::boot_generation_ledger::runtime_role_fixture_for_test(Some(false));
+    let missing = BootGenerationLedger::new();
+    assert_eq!(normal.runtime_root_role(3).unwrap().raw(), 11);
+    // NORMAL index3 is Assembler, not the old Block provider; the others do not exist at all.
+    for ledger in [&normal, &missing] {
+        for provider in [3, 5, 7, 8, 9, 10] {
+            assert_eq!(
+                super::formal_provider_endpoint_contract(ledger, provider),
+                None
+            );
+            assert!(!super::formal_root_receives_service_calls(ledger, provider));
+            for operation in [
+                raw::RAW_STORE_OPERATION_READ_REF,
+                package::DESCRIBE_CATALOG,
+                identity::DESCRIBE_RECOVERY,
+                shared::block_service::BLOCK_SERVICE_OPERATION_READ,
+                shared::entropy_source::ENTROPY_SOURCE_OPERATION_FILL_BATCH,
+            ] {
+                assert_eq!(
+                    super::formal_service_bulk_rights(ledger, provider, operation),
+                    None
+                );
+            }
+            assert_eq!(
+                super::formal_ordinary_invoke_client_handle(ledger, 3, provider),
+                None
+            );
+            let wire = raw_wire(raw::RAW_STORE_OPERATION_READ_REF);
+            assert!(super::validate_formal_provider_received_request(
+                ledger,
+                provider,
+                3,
+                received(5, &wire)
+            )
+            .is_err());
+        }
+        for (provider, slot, operation) in [
+            (
+                5,
+                system::ASSEMBLER_RAW_CLIENT_SLOT,
+                raw::RAW_STORE_OPERATION_READ_REF,
+            ),
+            (
+                7,
+                system::ASSEMBLER_PACKAGE_CLIENT_SLOT,
+                package::DESCRIBE_CATALOG,
+            ),
+        ] {
+            let target = system::assembler_initial_handles()[slot as usize];
+            let wire = service_wire(provider, operation);
+            assert_eq!(
+                super::validate_formal_ordinary_invoke_start_request(
+                    ledger,
+                    3,
+                    start_request(target, &wire)
+                ),
+                Err(KernelStatus::OperationDenied)
+            );
+        }
+    }
 }

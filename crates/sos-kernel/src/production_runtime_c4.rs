@@ -1,64 +1,64 @@
 //! C4 service wire routing. These helpers carry no runtime authority: the parent keeps the
 //! current BootGeneration, Endpoint, Invocation, Borrow and MM bulk transaction proofs.
 use super::*;
+use crate::lifecycle::RootRoleId;
 use shared::{
     identity_service as identity, package_catalog_service as package, raw_store_service as raw,
     system_boot::*,
 };
 
-pub(super) fn client(caller: u32, provider: u32) -> Option<RawHandle> {
-    match (caller as usize, provider as usize) {
-        (PACKAGE_ROOT_INDEX, p) if p == C3_RAW_STORE_ROOT_INDEX as usize => {
+const C4_RAW_STORE_ROLE: u64 = QEMU_VIRT_M1_ROOT_ROLE_IDS[C3_RAW_STORE_ROOT_INDEX as usize];
+const C4_PACKAGE_ROLE: u64 = QEMU_VIRT_M1_ROOT_ROLE_IDS[PACKAGE_ROOT_INDEX];
+const C4_IDENTITY_ROLE: u64 = QEMU_VIRT_M1_ROOT_ROLE_IDS[IDENTITY_ROOT_INDEX];
+const C4_CREDENTIAL_ROLE: u64 = QEMU_VIRT_M1_ROOT_ROLE_IDS[CREDENTIAL_ROOT_INDEX];
+const C4_ASSEMBLER_ROLE: u64 = QEMU_VIRT_M1_ROOT_ROLE_IDS[ASSEMBLER_ROOT_INDEX];
+
+pub(super) fn client(caller: RootRoleId, provider: RootRoleId) -> Option<RawHandle> {
+    match (caller.raw(), provider.raw()) {
+        (C4_PACKAGE_ROLE, C4_RAW_STORE_ROLE) => {
             Some(package_initial_handles()[PACKAGE_RAW_CLIENT_SLOT as usize])
         }
-        (IDENTITY_ROOT_INDEX, p) if p == C3_RAW_STORE_ROOT_INDEX as usize => {
+        (C4_IDENTITY_ROLE, C4_RAW_STORE_ROLE) => {
             Some(identity_initial_handles()[IDENTITY_RAW_CLIENT_SLOT as usize])
         }
-        (CREDENTIAL_ROOT_INDEX, p) if p == C3_RAW_STORE_ROOT_INDEX as usize => {
+        (C4_CREDENTIAL_ROLE, C4_RAW_STORE_ROLE) => {
             Some(credential_initial_handles()[CREDENTIAL_RAW_CLIENT_SLOT as usize])
         }
-        (ASSEMBLER_ROOT_INDEX, p) if p == C3_RAW_STORE_ROOT_INDEX as usize => {
+        (C4_ASSEMBLER_ROLE, C4_RAW_STORE_ROLE) => {
             Some(assembler_initial_handles()[ASSEMBLER_RAW_CLIENT_SLOT as usize])
         }
-        (ASSEMBLER_ROOT_INDEX, PACKAGE_ROOT_INDEX) => {
+        (C4_ASSEMBLER_ROLE, C4_PACKAGE_ROLE) => {
             Some(assembler_initial_handles()[ASSEMBLER_PACKAGE_CLIENT_SLOT as usize])
         }
-        (CREDENTIAL_ROOT_INDEX, IDENTITY_ROOT_INDEX) => {
+        (C4_CREDENTIAL_ROLE, C4_IDENTITY_ROLE) => {
             Some(credential_initial_handles()[CREDENTIAL_IDENTITY_CLIENT_SLOT as usize])
         }
         _ => None,
     }
 }
 
-pub(super) fn is_provider(root: u32) -> bool {
-    root == C3_RAW_STORE_ROOT_INDEX
-        || matches!(root as usize, PACKAGE_ROOT_INDEX | IDENTITY_ROOT_INDEX)
+pub(super) fn is_provider(root: RootRoleId) -> bool {
+    matches!(
+        root.raw(),
+        C4_RAW_STORE_ROLE | C4_PACKAGE_ROLE | C4_IDENTITY_ROLE
+    )
 }
 
 pub(super) fn allows(
-    caller: u32,
-    provider: u32,
+    caller: RootRoleId,
+    provider: RootRoleId,
     operation: shared::kernel_abi::OperationId,
 ) -> bool {
     if client(caller, provider).is_none() {
         return false;
     }
-    let operations: &[shared::kernel_abi::OperationId] = match (caller as usize, provider as usize)
-    {
-        (PACKAGE_ROOT_INDEX, p) if p == C3_RAW_STORE_ROOT_INDEX as usize => {
-            &PACKAGE_RAW_READ_OPERATIONS
-        }
-        (IDENTITY_ROOT_INDEX, p) if p == C3_RAW_STORE_ROOT_INDEX as usize => {
-            &IDENTITY_RAW_READ_OPERATIONS
-        }
-        (CREDENTIAL_ROOT_INDEX, p) if p == C3_RAW_STORE_ROOT_INDEX as usize => {
-            &CREDENTIAL_RAW_READ_OPERATIONS
-        }
-        (ASSEMBLER_ROOT_INDEX, p) if p == C3_RAW_STORE_ROOT_INDEX as usize => {
-            &ASSEMBLER_RAW_OPERATIONS
-        }
-        (ASSEMBLER_ROOT_INDEX, PACKAGE_ROOT_INDEX) => &ASSEMBLER_PACKAGE_OPERATIONS,
-        (CREDENTIAL_ROOT_INDEX, IDENTITY_ROOT_INDEX) => &CREDENTIAL_IDENTITY_OPERATIONS,
+    let operations: &[shared::kernel_abi::OperationId] = match (caller.raw(), provider.raw()) {
+        (C4_PACKAGE_ROLE, p) if p == C4_RAW_STORE_ROLE => &PACKAGE_RAW_READ_OPERATIONS,
+        (C4_IDENTITY_ROLE, p) if p == C4_RAW_STORE_ROLE => &IDENTITY_RAW_READ_OPERATIONS,
+        (C4_CREDENTIAL_ROLE, p) if p == C4_RAW_STORE_ROLE => &CREDENTIAL_RAW_READ_OPERATIONS,
+        (C4_ASSEMBLER_ROLE, p) if p == C4_RAW_STORE_ROLE => &ASSEMBLER_RAW_OPERATIONS,
+        (C4_ASSEMBLER_ROLE, C4_PACKAGE_ROLE) => &ASSEMBLER_PACKAGE_OPERATIONS,
+        (C4_CREDENTIAL_ROLE, C4_IDENTITY_ROLE) => &CREDENTIAL_IDENTITY_OPERATIONS,
         _ => return false,
     };
     operations.contains(&operation)
@@ -67,32 +67,26 @@ pub(super) fn allows(
 // Wire vocabulary only; the live machine policy independently authorizes budgets, exact Borrow
 // bounds and the caller/provider pair. Scalar operations with descriptors are not bulk calls.
 pub(super) fn shape(
-    provider: u32,
+    provider: RootRoleId,
     operation: shared::kernel_abi::OperationId,
 ) -> Option<(u8, u8, Option<Rights>)> {
-    match (provider as usize, operation) {
-        (p, raw::RAW_STORE_OPERATION_DESCRIBE_SESSION) if p == C3_RAW_STORE_ROOT_INDEX as usize => {
+    match (provider.raw(), operation) {
+        (p, raw::RAW_STORE_OPERATION_DESCRIBE_SESSION) if p == C4_RAW_STORE_ROLE => {
             Some((0, 1, Some(BUFFER_READ_WRITE)))
         }
-        (p, raw::RAW_STORE_OPERATION_READ_OBJECT_RANGE)
-            if p == C3_RAW_STORE_ROOT_INDEX as usize =>
-        {
+        (p, raw::RAW_STORE_OPERATION_READ_OBJECT_RANGE) if p == C4_RAW_STORE_ROLE => {
             Some((0, 7, Some(BUFFER_READ_WRITE)))
         }
-        (p, raw::RAW_STORE_OPERATION_READ_REF) if p == C3_RAW_STORE_ROOT_INDEX as usize => {
+        (p, raw::RAW_STORE_OPERATION_READ_REF) if p == C4_RAW_STORE_ROLE => {
             Some((0, 5, Some(BUFFER_READ_WRITE)))
         }
-        (p, raw::RAW_STORE_OPERATION_DESCRIBE_CAPACITY)
-            if p == C3_RAW_STORE_ROOT_INDEX as usize =>
-        {
+        (p, raw::RAW_STORE_OPERATION_DESCRIBE_CAPACITY) if p == C4_RAW_STORE_ROLE => {
             Some((0, 0, None))
         }
-        (p, raw::RAW_STORE_OPERATION_BEGIN_OBJECT_PUT) if p == C3_RAW_STORE_ROOT_INDEX as usize => {
+        (p, raw::RAW_STORE_OPERATION_BEGIN_OBJECT_PUT) if p == C4_RAW_STORE_ROLE => {
             Some((2, 4, None))
         }
-        (p, raw::RAW_STORE_OPERATION_WRITE_OBJECT_CHUNK)
-            if p == C3_RAW_STORE_ROOT_INDEX as usize =>
-        {
+        (p, raw::RAW_STORE_OPERATION_WRITE_OBJECT_CHUNK) if p == C4_RAW_STORE_ROLE => {
             // §433: custody-matched Read|Write. The raw bulk window is sealed WriteTransferred
             // and the lifecycle bulk gate rejects any requested-rights disagreement with the
             // sealed share mode (OperationDenied), so the wire/kernel import must carry RW.
@@ -101,23 +95,21 @@ pub(super) fn shape(
         (
             p,
             raw::RAW_STORE_OPERATION_COMMIT_OBJECT_PUT | raw::RAW_STORE_OPERATION_ABORT_OBJECT_PUT,
-        ) if p == C3_RAW_STORE_ROOT_INDEX as usize => Some((1, 0, None)),
-        (p, raw::RAW_STORE_OPERATION_COMPARE_EXCHANGE_REF)
-            if p == C3_RAW_STORE_ROOT_INDEX as usize =>
-        {
+        ) if p == C4_RAW_STORE_ROLE => Some((1, 0, None)),
+        (p, raw::RAW_STORE_OPERATION_COMPARE_EXCHANGE_REF) if p == C4_RAW_STORE_ROLE => {
             Some((1, 13, None))
         }
-        (PACKAGE_ROOT_INDEX, package::DESCRIBE_CATALOG) => Some((0, 1, Some(BUFFER_READ_WRITE))),
-        (PACKAGE_ROOT_INDEX, package::READ_CATALOG_RANGE) => Some((0, 3, Some(BUFFER_READ_WRITE))),
-        (IDENTITY_ROOT_INDEX, identity::DESCRIBE_RECOVERY) => Some((0, 1, Some(BUFFER_READ_WRITE))),
-        (IDENTITY_ROOT_INDEX, identity::RESOLVE_CREATION) => Some((0, 5, Some(BUFFER_READ_WRITE))),
+        (C4_PACKAGE_ROLE, package::DESCRIBE_CATALOG) => Some((0, 1, Some(BUFFER_READ_WRITE))),
+        (C4_PACKAGE_ROLE, package::READ_CATALOG_RANGE) => Some((0, 3, Some(BUFFER_READ_WRITE))),
+        (C4_IDENTITY_ROLE, identity::DESCRIBE_RECOVERY) => Some((0, 1, Some(BUFFER_READ_WRITE))),
+        (C4_IDENTITY_ROLE, identity::RESOLVE_CREATION) => Some((0, 5, Some(BUFFER_READ_WRITE))),
         _ => None,
     }
 }
 
 pub(super) fn validate_start(
-    caller: u32,
-    provider: u32,
+    caller: RootRoleId,
+    provider: RootRoleId,
     request: CapInvokeRequest,
 ) -> Result<(), KernelStatus> {
     if !allows(caller, provider, request.control.operation()) {
@@ -149,8 +141,8 @@ pub(super) fn validate_start(
 }
 
 pub(super) fn validate_request(
-    caller: u32,
-    provider: u32,
+    caller: RootRoleId,
+    provider: RootRoleId,
     request: InvocationRequest,
     disposition: BulkTerminalDisposition,
 ) -> bool {
@@ -169,19 +161,17 @@ pub(super) fn validate_request(
 }
 
 pub(super) fn validate_received(
-    caller: u32,
-    provider: u32,
+    caller: RootRoleId,
+    provider: RootRoleId,
     envelope: ReceivedInvocationEnvelope,
 ) -> Result<(), KernelStatus> {
     if !allows(caller, provider, envelope.operation) {
         return Err(KernelStatus::OperationDenied);
     }
-    let canonical = match provider as usize {
-        p if p == C3_RAW_STORE_ROOT_INDEX as usize => {
-            raw::RawStoreEndpointRequest::decode(envelope).is_ok()
-        }
-        PACKAGE_ROOT_INDEX => package::Request::decode(envelope).is_ok(),
-        IDENTITY_ROOT_INDEX => identity::Request::decode(envelope).is_ok(),
+    let canonical = match provider.raw() {
+        p if p == C4_RAW_STORE_ROLE => raw::RawStoreEndpointRequest::decode(envelope).is_ok(),
+        C4_PACKAGE_ROLE => package::Request::decode(envelope).is_ok(),
+        C4_IDENTITY_ROLE => identity::Request::decode(envelope).is_ok(),
         _ => false,
     };
     if canonical {
@@ -225,7 +215,7 @@ pub(super) fn reply_request(
 }
 
 pub(super) fn validate_reply(
-    provider: u32,
+    provider: RootRoleId,
     request: ReceivedInvocationEnvelope,
     reply: ReplyRequest,
 ) -> Result<(), KernelStatus> {
@@ -238,14 +228,14 @@ pub(super) fn validate_reply(
         inline_words: reply.inline,
         attachments: [RawHandle::INVALID; shared::kernel_abi::MAX_HANDLE_ATTACHMENTS as usize],
     };
-    let canonical = match provider as usize {
-        p if p == C3_RAW_STORE_ROOT_INDEX as usize => raw::RawStoreEndpointRequest::decode(request)
+    let canonical = match provider.raw() {
+        p if p == C4_RAW_STORE_ROLE => raw::RawStoreEndpointRequest::decode(request)
             .ok()
             .is_some_and(|request| raw::RawStoreServiceReply::decode(request, envelope).is_ok()),
-        PACKAGE_ROOT_INDEX => package::Request::decode(request)
+        C4_PACKAGE_ROLE => package::Request::decode(request)
             .ok()
             .is_some_and(|request| package::Reply::decode(request, envelope).is_ok()),
-        IDENTITY_ROOT_INDEX => identity::Request::decode(request)
+        C4_IDENTITY_ROLE => identity::Request::decode(request)
             .ok()
             .is_some_and(|request| identity::Reply::decode(request, envelope).is_ok()),
         _ => false,

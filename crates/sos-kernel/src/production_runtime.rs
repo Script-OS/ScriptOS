@@ -836,7 +836,7 @@ impl PreparedFormalOrdinaryInvocationObservation {
         {
             return Err(KernelStatus::StalePermit);
         }
-        let provider_handle = formal_provider_endpoint_contract(self.provider_root_index)
+        let provider_handle = formal_provider_endpoint_contract(ledger, self.provider_root_index)
             .ok_or(KernelStatus::OperationDenied)?
             .0;
         let provider_table = lifecycle.process_handle_table(self.provider_identity.process)?;
@@ -1259,27 +1259,38 @@ pub(crate) fn formal_ordinary_invoke_client_handle(
     caller_root_index: u32,
     provider_root_index: u32,
 ) -> Option<RawHandle> {
-    if provider_root_index == shared::system_boot::C3_MM_ROOT_INDEX {
-        if ledger.runtime_root_role(provider_root_index).ok()?.raw()
-            != shared::system_boot::C3_ROOT_ROLE_IDS[shared::system_boot::C3_MM_ROOT_INDEX as usize]
-        {
-            return None;
-        }
+    let caller_role = ledger.runtime_root_role(caller_root_index).ok()?;
+    let provider_role = ledger.runtime_root_role(provider_root_index).ok()?;
+    if provider_role.raw()
+        == shared::system_boot::C3_ROOT_ROLE_IDS[shared::system_boot::C3_MM_ROOT_INDEX as usize]
+    {
         return formal_ordinary_root_memory_endpoint_handle(ledger, caller_root_index);
     }
     #[cfg(feature = "c4-memory-import")]
-    if let Some(handle) = c4_services::client(caller_root_index, provider_root_index) {
+    if let Some(handle) = c4_services::client(caller_role, provider_role) {
         return Some(handle);
     }
-    match (caller_root_index, provider_root_index) {
-        (
-            shared::system_boot::C3_RAW_STORE_ROOT_INDEX,
-            shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
-        ) => Some(shared::system_boot::raw_store_block_endpoint_handle()),
-        (
-            shared::system_boot::C3_ENTROPY_ROOT_INDEX,
-            shared::system_boot::C3_RNG_DRIVER_ROOT_INDEX,
-        ) => Some(shared::system_boot::entropy_source_client_handle()),
+    match (caller_role.raw(), provider_role.raw()) {
+        (caller, provider)
+            if caller
+                == shared::system_boot::C3_ROOT_ROLE_IDS
+                    [shared::system_boot::C3_RAW_STORE_ROOT_INDEX as usize]
+                && provider
+                    == shared::system_boot::C3_ROOT_ROLE_IDS
+                        [shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX as usize] =>
+        {
+            Some(shared::system_boot::raw_store_block_endpoint_handle())
+        }
+        (caller, provider)
+            if caller
+                == shared::system_boot::C3_ROOT_ROLE_IDS
+                    [shared::system_boot::C3_ENTROPY_ROOT_INDEX as usize]
+                && provider
+                    == shared::system_boot::C3_ROOT_ROLE_IDS
+                        [shared::system_boot::C3_RNG_DRIVER_ROOT_INDEX as usize] =>
+        {
+            Some(shared::system_boot::entropy_source_client_handle())
+        }
         _ => None,
     }
 }
@@ -1314,8 +1325,12 @@ fn validate_formal_ordinary_invoke_start_request(
         return Err(KernelStatus::UnsupportedOperation);
     }
     #[cfg(feature = "c4-memory-import")]
-    if c4_services::is_provider(provider_root_index) {
-        c4_services::validate_start(caller_root_index, provider_root_index, request)?;
+    if c4_services::is_provider(ledger.runtime_root_role(provider_root_index)?) {
+        c4_services::validate_start(
+            ledger.runtime_root_role(caller_root_index)?,
+            ledger.runtime_root_role(provider_root_index)?,
+            request,
+        )?;
         return Ok((expected_target, provider_root_index));
     }
     match provider_root_index {
@@ -1415,18 +1430,24 @@ fn formal_block_operation_carries_bulk(operation: shared::kernel_abi::OperationI
 
 #[cfg(any(test, target_arch = "riscv64"))]
 fn formal_service_bulk_rights(
+    ledger: &BootGenerationLedger,
     provider: u32,
     operation: shared::kernel_abi::OperationId,
 ) -> Option<Rights> {
-    if (provider == shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX
+    let role = ledger.runtime_root_role(provider).ok()?;
+    if (role.raw()
+        == shared::system_boot::C3_ROOT_ROLE_IDS
+            [shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX as usize]
         && formal_block_operation_carries_bulk(operation))
-        || (provider == shared::system_boot::C3_RNG_DRIVER_ROOT_INDEX
+        || (role.raw()
+            == shared::system_boot::C3_ROOT_ROLE_IDS
+                [shared::system_boot::C3_RNG_DRIVER_ROOT_INDEX as usize]
             && operation == shared::entropy_source::ENTROPY_SOURCE_OPERATION_FILL_BATCH)
     {
         return Some(BUFFER_READ_WRITE);
     }
     #[cfg(feature = "c4-memory-import")]
-    if let Some((_, _, rights)) = c4_services::shape(provider, operation) {
+    if let Some((_, _, rights)) = c4_services::shape(role, operation) {
         return rights;
     }
     None
@@ -1643,8 +1664,9 @@ fn validate_formal_ordinary_invocation_request(
 ) -> Result<(), KernelStatus> {
     let _ = formal_ordinary_invoke_client_handle(ledger, caller_root_index, provider_root_index)
         .ok_or(KernelStatus::OperationDenied)?;
-    let (_, _, expected_revision, _) = formal_provider_endpoint_contract(provider_root_index)
-        .ok_or(KernelStatus::OperationDenied)?;
+    let (_, _, expected_revision, _) =
+        formal_provider_endpoint_contract(ledger, provider_root_index)
+            .ok_or(KernelStatus::OperationDenied)?;
     if !expects_reply
         || !request.is_well_formed()
         || request.expected_interface_revision != expected_revision
@@ -1652,10 +1674,10 @@ fn validate_formal_ordinary_invocation_request(
         return Err(KernelStatus::StalePermit);
     }
     #[cfg(feature = "c4-memory-import")]
-    if c4_services::is_provider(provider_root_index) {
+    if c4_services::is_provider(ledger.runtime_root_role(provider_root_index)?) {
         return if c4_services::validate_request(
-            caller_root_index,
-            provider_root_index,
+            ledger.runtime_root_role(caller_root_index)?,
+            ledger.runtime_root_role(provider_root_index)?,
             request,
             bulk_terminal_disposition,
         ) {
@@ -2025,11 +2047,12 @@ pub(crate) fn validate_formal_invocation_close_request(
 
 #[cfg(any(test, target_arch = "riscv64"))]
 fn validate_formal_active_provider_receive_request(
+    ledger: &BootGenerationLedger,
     provider_root_index: u32,
     request: CapInvokeRequest,
 ) -> Result<(u64, usize), KernelStatus> {
-    let (expected, _, _, _) = formal_provider_endpoint_contract(provider_root_index)
-        .filter(|_| formal_root_receives_service_calls(provider_root_index))
+    let (expected, _, _, _) = formal_provider_endpoint_contract(ledger, provider_root_index)
+        .filter(|_| formal_root_receives_service_calls(ledger, provider_root_index))
         .ok_or(KernelStatus::OperationDenied)?;
     if request.target != expected
         || request.control.operation() != ENDPOINT_OPERATION_RECEIVE
@@ -2450,17 +2473,22 @@ fn validate_formal_received_boot_root_identity(
 }
 
 #[cfg(any(test, target_arch = "riscv64"))]
-fn formal_root_receives_service_calls(root: u32) -> bool {
-    if matches!(
-        root,
-        shared::system_boot::C3_MM_ROOT_INDEX
-            | shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX
-            | shared::system_boot::C3_RNG_DRIVER_ROOT_INDEX
-    ) {
+fn formal_root_receives_service_calls(ledger: &BootGenerationLedger, root: u32) -> bool {
+    let Ok(role) = ledger.runtime_root_role(root) else {
+        return false;
+    };
+    if [
+        shared::system_boot::C3_MM_ROOT_INDEX,
+        shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
+        shared::system_boot::C3_RNG_DRIVER_ROOT_INDEX,
+    ]
+    .iter()
+    .any(|&index| role.raw() == shared::system_boot::C3_ROOT_ROLE_IDS[index as usize])
+    {
         return true;
     }
     #[cfg(feature = "c4-memory-import")]
-    if c4_services::is_provider(root) {
+    if c4_services::is_provider(role) {
         return true;
     }
     false
@@ -2468,59 +2496,89 @@ fn formal_root_receives_service_calls(root: u32) -> bool {
 
 /// Canonical provider selector and publication identity for the admitted C3 roots.
 #[cfg(any(test, target_arch = "riscv64"))]
-fn formal_provider_endpoint_contract(root_index: u32) -> Option<(RawHandle, [u64; 2], u32, u64)> {
+fn formal_provider_endpoint_contract(
+    ledger: &BootGenerationLedger,
+    root_index: u32,
+) -> Option<(RawHandle, [u64; 2], u32, u64)> {
     use shared::{block_service, entropy_source, random_service, raw_store_service, system_boot};
-    Some(match root_index {
-        system_boot::C3_MM_ROOT_INDEX => (
+    let role = ledger.runtime_root_role(root_index).ok()?;
+    Some(match role.raw() {
+        role if role == system_boot::C3_ROOT_ROLE_IDS[system_boot::C3_MM_ROOT_INDEX as usize] => (
             system_boot::mm_system_memory_endpoint_handle(),
             MM_SYSTEM_MEMORY_INTERFACE_ID,
             MM_SYSTEM_MEMORY_INTERFACE_REVISION,
             MM_SYSTEM_MEMORY_OPERATION_SET_ID,
         ),
-        system_boot::C3_BLOCK_DRIVER_ROOT_INDEX => (
-            system_boot::block_driver_service_endpoint_handle(),
-            block_service::BLOCK_SERVICE_INTERFACE_ID,
-            block_service::BLOCK_SERVICE_INTERFACE_REVISION,
-            block_service::BLOCK_SERVICE_OPERATION_SET_ID,
-        ),
-        system_boot::C3_RNG_DRIVER_ROOT_INDEX => (
-            system_boot::rng_driver_source_endpoint_handle(),
-            entropy_source::ENTROPY_SOURCE_INTERFACE_ID,
-            entropy_source::ENTROPY_SOURCE_INTERFACE_REVISION,
-            entropy_source::ENTROPY_SOURCE_OPERATION_SET_ID,
-        ),
-        system_boot::C3_RAW_STORE_ROOT_INDEX => (
-            system_boot::raw_store_service_endpoint_handle(),
-            raw_store_service::RAW_STORE_SERVICE_INTERFACE_ID,
-            raw_store_service::RAW_STORE_SERVICE_INTERFACE_REVISION,
-            raw_store_service::RAW_STORE_SERVICE_OPERATION_SET_ID,
-        ),
-        system_boot::C3_ENTROPY_ROOT_INDEX => (
-            system_boot::entropy_random_provider_handle(),
-            random_service::RANDOM_SERVICE_INTERFACE_ID,
-            random_service::RANDOM_SERVICE_INTERFACE_REVISION,
-            random_service::RANDOM_SERVICE_OPERATION_SET_ID,
-        ),
+        role if role
+            == system_boot::C3_ROOT_ROLE_IDS[system_boot::C3_BLOCK_DRIVER_ROOT_INDEX as usize] =>
+        {
+            (
+                system_boot::block_driver_service_endpoint_handle(),
+                block_service::BLOCK_SERVICE_INTERFACE_ID,
+                block_service::BLOCK_SERVICE_INTERFACE_REVISION,
+                block_service::BLOCK_SERVICE_OPERATION_SET_ID,
+            )
+        }
+        role if role
+            == system_boot::C3_ROOT_ROLE_IDS[system_boot::C3_RNG_DRIVER_ROOT_INDEX as usize] =>
+        {
+            (
+                system_boot::rng_driver_source_endpoint_handle(),
+                entropy_source::ENTROPY_SOURCE_INTERFACE_ID,
+                entropy_source::ENTROPY_SOURCE_INTERFACE_REVISION,
+                entropy_source::ENTROPY_SOURCE_OPERATION_SET_ID,
+            )
+        }
+        role if role
+            == system_boot::C3_ROOT_ROLE_IDS[system_boot::C3_RAW_STORE_ROOT_INDEX as usize] =>
+        {
+            (
+                system_boot::raw_store_service_endpoint_handle(),
+                raw_store_service::RAW_STORE_SERVICE_INTERFACE_ID,
+                raw_store_service::RAW_STORE_SERVICE_INTERFACE_REVISION,
+                raw_store_service::RAW_STORE_SERVICE_OPERATION_SET_ID,
+            )
+        }
+        role if role
+            == system_boot::C3_ROOT_ROLE_IDS[system_boot::C3_ENTROPY_ROOT_INDEX as usize] =>
+        {
+            (
+                system_boot::entropy_random_provider_handle(),
+                random_service::RANDOM_SERVICE_INTERFACE_ID,
+                random_service::RANDOM_SERVICE_INTERFACE_REVISION,
+                random_service::RANDOM_SERVICE_OPERATION_SET_ID,
+            )
+        }
         #[cfg(feature = "c4-memory-import")]
-        index if index as usize == system_boot::PACKAGE_ROOT_INDEX => (
-            system_boot::package_initial_handles()[system_boot::PACKAGE_PROVIDER_SLOT as usize],
-            shared::package_catalog_service::INTERFACE_ID,
-            shared::package_catalog_service::INTERFACE_REVISION,
-            shared::package_catalog_service::OPERATION_SET_ID,
-        ),
+        role if role
+            == system_boot::QEMU_VIRT_M1_ROOT_ROLE_IDS[system_boot::PACKAGE_ROOT_INDEX] =>
+        {
+            (
+                system_boot::package_initial_handles()[system_boot::PACKAGE_PROVIDER_SLOT as usize],
+                shared::package_catalog_service::INTERFACE_ID,
+                shared::package_catalog_service::INTERFACE_REVISION,
+                shared::package_catalog_service::OPERATION_SET_ID,
+            )
+        }
         #[cfg(feature = "c4-memory-import")]
-        index if index as usize == system_boot::IDENTITY_ROOT_INDEX => (
-            system_boot::identity_initial_handles()[system_boot::IDENTITY_PROVIDER_SLOT as usize],
-            shared::identity_service::INTERFACE_ID,
-            shared::identity_service::INTERFACE_REVISION,
-            shared::identity_service::OPERATION_SET_ID,
-        ),
+        role if role
+            == system_boot::QEMU_VIRT_M1_ROOT_ROLE_IDS[system_boot::IDENTITY_ROOT_INDEX] =>
+        {
+            (
+                system_boot::identity_initial_handles()
+                    [system_boot::IDENTITY_PROVIDER_SLOT as usize],
+                shared::identity_service::INTERFACE_ID,
+                shared::identity_service::INTERFACE_REVISION,
+                shared::identity_service::OPERATION_SET_ID,
+            )
+        }
         _ => return None,
     })
 }
 
 #[cfg(any(test, target_arch = "riscv64"))]
 fn validate_formal_provider_endpoint_route(
+    ledger: &BootGenerationLedger,
     root_index: u32,
     handle: RawHandle,
     route: EndpointRoute,
@@ -2528,7 +2586,8 @@ fn validate_formal_provider_endpoint_route(
     provider_identity: SealedCaller,
 ) -> Result<(), KernelStatus> {
     let (expected_handle, interface, revision, operations) =
-        formal_provider_endpoint_contract(root_index).ok_or(KernelStatus::OperationDenied)?;
+        formal_provider_endpoint_contract(ledger, root_index)
+            .ok_or(KernelStatus::OperationDenied)?;
     if handle != expected_handle {
         return Err(KernelStatus::OperationDenied);
     }
@@ -2546,11 +2605,13 @@ fn validate_formal_provider_endpoint_route(
 
 #[cfg(any(test, target_arch = "riscv64"))]
 fn validate_formal_active_mm_endpoint_route(
+    ledger: &BootGenerationLedger,
     route: EndpointRoute,
     provider: ObjectRef,
     provider_identity: SealedCaller,
 ) -> Result<(), KernelStatus> {
     validate_formal_provider_endpoint_route(
+        ledger,
         shared::system_boot::C3_MM_ROOT_INDEX,
         shared::system_boot::mm_system_memory_endpoint_handle(),
         route,
@@ -3151,8 +3212,12 @@ fn validate_formal_provider_received_request(
     envelope: ReceivedInvocationEnvelope,
 ) -> Result<(), KernelStatus> {
     #[cfg(feature = "c4-memory-import")]
-    if c4_services::is_provider(provider_root_index) {
-        return c4_services::validate_received(caller_root_index, provider_root_index, envelope);
+    if c4_services::is_provider(ledger.runtime_root_role(provider_root_index)?) {
+        return c4_services::validate_received(
+            ledger.runtime_root_role(caller_root_index)?,
+            ledger.runtime_root_role(provider_root_index)?,
+            envelope,
+        );
     }
     match provider_root_index {
         shared::system_boot::C3_MM_ROOT_INDEX => {
@@ -3246,7 +3311,7 @@ where
     let start = lifecycle.start_fact(current.process())?;
     let (blueprint, receipt) = ledger.active_started_root_runtime_facts(start)?;
     let root_index = receipt.root_index();
-    if !formal_root_receives_service_calls(root_index) {
+    if !formal_root_receives_service_calls(ledger, root_index) {
         return Err(KernelStatus::OperationDenied);
     }
     if health.ready_mask & (1u16 << root_index) == 0 {
@@ -3301,7 +3366,7 @@ fn validate_formal_ordinary_invocation_wait_provenance(
     bulk_terminal_disposition: BulkTerminalDisposition,
 ) -> Result<(), KernelStatus> {
     let (_, expected_interface, expected_revision, expected_operations) =
-        formal_provider_endpoint_contract(provider_root_index)
+        formal_provider_endpoint_contract(ledger, provider_root_index)
             .ok_or(KernelStatus::OperationDenied)?;
     let _ = formal_ordinary_invoke_client_handle(ledger, caller_root_index, provider_root_index)
         .ok_or(KernelStatus::OperationDenied)?;
@@ -8073,7 +8138,7 @@ where
             return Err(KernelStatus::StalePermit);
         }
         let provider_identity = lifecycle.sealed_caller(route.provider)?;
-        let provider_handle = formal_provider_endpoint_contract(provider_root_index)
+        let provider_handle = formal_provider_endpoint_contract(ledger, provider_root_index)
             .ok_or(KernelStatus::OperationDenied)?
             .0;
         let canonical_provider_endpoint = lifecycle
@@ -8088,6 +8153,7 @@ where
             return Err(KernelStatus::StalePermit);
         }
         validate_formal_provider_endpoint_route(
+            ledger,
             provider_root_index,
             provider_handle,
             route,
@@ -8099,8 +8165,9 @@ where
             provider: provider_identity,
         };
         let now = unsafe { Self::formal_boot_now(target) }?;
-        let (_, _, interface_revision, _) = formal_provider_endpoint_contract(provider_root_index)
-            .ok_or(KernelStatus::OperationDenied)?;
+        let (_, _, interface_revision, _) =
+            formal_provider_endpoint_contract(ledger, provider_root_index)
+                .ok_or(KernelStatus::OperationDenied)?;
         let dispatch = InvokeStartRequest {
             caller: current.process(),
             endpoint: expected_target,
@@ -8123,7 +8190,7 @@ where
         let mut peer = InvocationPeerTable::Distinct(provider_table);
         let prepared_slot = core::ptr::addr_of_mut!((*output).prepared);
         unsafe {
-            if formal_service_bulk_rights(provider_root_index, request.control.operation())
+            if formal_service_bulk_rights(ledger, provider_root_index, request.control.operation())
                 .is_some()
             {
                 ipc.prepare_invoke_start_bulk_into(
@@ -8207,7 +8274,7 @@ where
             prepared.prepared.caller_ref().bulk_terminal_disposition(),
         )?;
         #[cfg(feature = "c4-memory-import")]
-        if c4_services::is_provider(provider_root_index) {
+        if c4_services::is_provider(ledger.runtime_root_role(provider_root_index)?) {
             let lifecycle = &*core::ptr::addr_of!((*target).lifecycle);
             let mut attachments =
                 [RawHandle::INVALID; shared::kernel_abi::MAX_HANDLE_ATTACHMENTS as usize];
@@ -8231,15 +8298,20 @@ where
                 prepared.prepared.caller_ref().endpoint_epoch(),
                 attachments,
             )?;
-            c4_services::validate_received(caller_root_index, provider_root_index, envelope)?;
+            c4_services::validate_received(
+                ledger.runtime_root_role(caller_root_index)?,
+                ledger.runtime_root_role(provider_root_index)?,
+                envelope,
+            )?;
         }
         if prepared.prepared.caller_ref().bulk_terminal_disposition()
             == BulkTerminalDisposition::NoBulk
         {
             return Ok(());
         }
-        let required_rights = formal_service_bulk_rights(provider_root_index, request.operation)
-            .ok_or(KernelStatus::OperationDenied)?;
+        let required_rights =
+            formal_service_bulk_rights(ledger, provider_root_index, request.operation)
+                .ok_or(KernelStatus::OperationDenied)?;
         if prepared.prepared.caller_ref().attachments().count() != 1
             || prepared
                 .prepared
@@ -8509,7 +8581,7 @@ where
         {
             return Err(KernelStatus::WrongState);
         }
-        let provider_handle = formal_provider_endpoint_contract(provider_root_index)
+        let provider_handle = formal_provider_endpoint_contract(ledger, provider_root_index)
             .ok_or(KernelStatus::OperationDenied)?
             .0;
         if provider_receipt.generation() != generation
@@ -8541,6 +8613,7 @@ where
             EndpointAuthority::new(endpoints, waits).route(canonical_provider_endpoint)?
         };
         validate_formal_provider_endpoint_route(
+            ledger,
             provider_root_index,
             provider_handle,
             route,
@@ -8736,6 +8809,7 @@ where
         let live_route = EndpointAuthority::new(endpoints, waits)
             .route(observation.canonical_provider_endpoint)?;
         validate_formal_provider_endpoint_route(
+            ledger,
             observation.provider_root_index,
             provider_handle,
             live_route,
@@ -8927,6 +9001,7 @@ where
         let live_route = EndpointAuthority::new(endpoints, waits)
             .route(observation.canonical_provider_endpoint)?;
         validate_formal_provider_endpoint_route(
+            ledger,
             observation.provider_root_index,
             provider_handle,
             live_route,
@@ -9122,8 +9197,9 @@ where
     ) -> Result<(), KernelStatus> {
         let (current, generation, current_identity, provider_root_index) =
             unsafe { validate_formal_current_active_provider_service_trap(target, execution) }?;
+        let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
         let (local_va, capacity) =
-            validate_formal_active_provider_receive_request(provider_root_index, request)?;
+            validate_formal_active_provider_receive_request(ledger, provider_root_index, request)?;
         let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
         let current_start = lifecycle.start_fact(current.process())?;
         let table = lifecycle.process_handle_table(current.process())?;
@@ -9136,6 +9212,7 @@ where
             EndpointAuthority::new(endpoints, waits).route(endpoint_capability.object)?
         };
         validate_formal_provider_endpoint_route(
+            ledger,
             provider_root_index,
             request.target,
             route,
@@ -9230,8 +9307,9 @@ where
         route: EndpointRoute,
         prepared: &PreparedBoundedReceive<4, 6, PRODUCTION_THREAD_SLOTS>,
     ) -> Result<(), KernelStatus> {
+        let ledger = &*core::ptr::addr_of!((*target).boot_generation);
         if root == shared::system_boot::C3_MM_ROOT_INDEX
-            || !formal_root_receives_service_calls(root)
+            || !formal_root_receives_service_calls(ledger, root)
         {
             return Ok(());
         }
@@ -9241,7 +9319,6 @@ where
             PreparedBoundedReceiveOutcome::WouldBlock => return Ok(()),
         };
         let lifecycle = &*core::ptr::addr_of!((*target).lifecycle);
-        let ledger = &*core::ptr::addr_of!((*target).boot_generation);
         let invocations = &mut *core::ptr::addr_of_mut!((*target).invocations);
         let waits = &mut *core::ptr::addr_of_mut!((*target).waits);
         let authority = InvocationAuthority::new(invocations, waits);
@@ -9273,7 +9350,7 @@ where
             disposition,
         )?;
         validate_formal_ordinary_invocation_wait_policy(ledger, route, request, disposition)?;
-        if let Some(required_rights) = formal_service_bulk_rights(root, request.operation) {
+        if let Some(required_rights) = formal_service_bulk_rights(ledger, root, request.operation) {
             let objects = &*core::ptr::addr_of!((*target).objects);
             let buffer = objects
                 .bulk_buffer_for_invocation(invocation)?
@@ -9429,7 +9506,7 @@ where
         if ledger.health().ok_or(KernelStatus::WrongState)?.ready_mask
             & (1u16 << prepared.provider_root_index)
             == 0
-            || formal_provider_endpoint_contract(prepared.provider_root_index).map(|c| c.0)
+            || formal_provider_endpoint_contract(ledger, prepared.provider_root_index).map(|c| c.0)
                 != Some(prepared.endpoint_handle)
         {
             return Err(KernelStatus::StalePermit);
@@ -9566,6 +9643,7 @@ where
     ) -> Result<(), KernelStatus> {
         let (current, generation, current_identity, provider_root_index) =
             unsafe { validate_formal_current_active_provider_service_trap(target, execution) }?;
+        let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
         let now = unsafe { Self::formal_boot_now(target) }?;
         let reply_handle = request.target;
         let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
@@ -9624,7 +9702,7 @@ where
         } else {
             #[cfg(feature = "c4-memory-import")]
             {
-                if !c4_services::is_provider(provider_root_index) {
+                if !c4_services::is_provider(ledger.runtime_root_role(provider_root_index)?) {
                     return Err(KernelStatus::OperationDenied);
                 }
                 c4_services::reply_request(request, current.process(), now)?
@@ -9634,7 +9712,6 @@ where
         };
         let caller_process = live_context.origin.process;
         let caller_start = lifecycle.start_fact(caller_process)?;
-        let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
         let (caller_blueprint, caller_receipt) = {
             if provider_root_index == shared::system_boot::C3_MM_ROOT_INDEX
                 && matches!(
@@ -9681,7 +9758,7 @@ where
         }
         let canonical_provider_endpoint = current_table
             .resolve(
-                formal_provider_endpoint_contract(provider_root_index)
+                formal_provider_endpoint_contract(ledger, provider_root_index)
                     .ok_or(KernelStatus::OperationDenied)?
                     .0,
                 HandleType::Endpoint,
@@ -9694,8 +9771,9 @@ where
             EndpointAuthority::new(endpoints, waits).route(canonical_provider_endpoint)?
         };
         validate_formal_provider_endpoint_route(
+            ledger,
             provider_root_index,
-            formal_provider_endpoint_contract(provider_root_index)
+            formal_provider_endpoint_contract(ledger, provider_root_index)
                 .ok_or(KernelStatus::OperationDenied)?
                 .0,
             route,
@@ -9726,7 +9804,7 @@ where
         #[cfg(feature = "c4-memory-import")]
         // A terminal winner has already returned the loan. Its late Reply still has to
         // reach the original losing attempt, which consumes Reply without publishing a body.
-        if c4_services::is_provider(provider_root_index)
+        if c4_services::is_provider(ledger.runtime_root_role(provider_root_index)?)
             && InvocationAuthority::new(invocations, waits).is_pending(invocation)?
         {
             let mut attachments =
@@ -9742,7 +9820,11 @@ where
                     buffer,
                 )?;
                 if Some(rights)
-                    != formal_service_bulk_rights(provider_root_index, live_request.operation)
+                    != formal_service_bulk_rights(
+                        ledger,
+                        provider_root_index,
+                        live_request.operation,
+                    )
                 {
                     return Err(KernelStatus::StalePermit);
                 }
@@ -9756,11 +9838,15 @@ where
                 attachments,
             )?;
             c4_services::validate_received(
-                caller_blueprint.root_index,
-                provider_root_index,
+                ledger.runtime_root_role(caller_blueprint.root_index)?,
+                ledger.runtime_root_role(provider_root_index)?,
                 envelope,
             )?;
-            c4_services::validate_reply(provider_root_index, envelope, reply_request)?;
+            c4_services::validate_reply(
+                ledger.runtime_root_role(provider_root_index)?,
+                envelope,
+                reply_request,
+            )?;
         }
         let delegated_result = if provider_root_index == shared::system_boot::C3_MM_ROOT_INDEX {
             let reply = FormalActiveMmReplyRequest {
@@ -10024,7 +10110,7 @@ where
             *provider_table.resolve(prepared.reply_handle, HandleType::Reply, REPLY_USE)?;
         let canonical_provider_endpoint = provider_table
             .resolve(
-                formal_provider_endpoint_contract(provider_root_index)
+                formal_provider_endpoint_contract(ledger, provider_root_index)
                     .ok_or(KernelStatus::OperationDenied)?
                     .0,
                 HandleType::Endpoint,
@@ -10037,8 +10123,9 @@ where
             EndpointAuthority::new(endpoints, waits).route(canonical_provider_endpoint)?
         };
         validate_formal_provider_endpoint_route(
+            ledger,
             provider_root_index,
-            formal_provider_endpoint_contract(provider_root_index)
+            formal_provider_endpoint_contract(ledger, provider_root_index)
                 .ok_or(KernelStatus::OperationDenied)?
                 .0,
             route,
@@ -10302,7 +10389,7 @@ where
         {
             return Err(KernelStatus::WrongState);
         }
-        let provider_handle = formal_provider_endpoint_contract(provider_root_index)
+        let provider_handle = formal_provider_endpoint_contract(ledger, provider_root_index)
             .ok_or(KernelStatus::OperationDenied)?
             .0;
         if provider_receipt.generation() != generation
@@ -10334,6 +10421,7 @@ where
             EndpointAuthority::new(endpoints, waits).route(canonical_provider_endpoint)?
         };
         validate_formal_provider_endpoint_route(
+            ledger,
             provider_root_index,
             provider_handle,
             route,
@@ -10380,6 +10468,7 @@ where
                 let random_route =
                     EndpointAuthority::new(endpoints, waits).route(random_capability.object)?;
                 validate_formal_provider_endpoint_route(
+                    ledger,
                     shared::system_boot::C3_ENTROPY_ROOT_INDEX,
                     random_handle,
                     random_route,
@@ -10614,7 +10703,7 @@ where
         if provider_table.snapshot_id() != provider_table_snapshot {
             return Err(KernelStatus::StalePermit);
         }
-        let provider_handle = formal_provider_endpoint_contract(provider_root_index)
+        let provider_handle = formal_provider_endpoint_contract(ledger, provider_root_index)
             .ok_or(KernelStatus::OperationDenied)?
             .0;
         let _ =
@@ -10637,6 +10726,7 @@ where
             return Err(KernelStatus::StalePermit);
         }
         validate_formal_provider_endpoint_route(
+            ledger,
             provider_root_index,
             provider_handle,
             route,
@@ -10733,6 +10823,7 @@ where
                 return Err(KernelStatus::StalePermit);
             }
             validate_formal_provider_endpoint_route(
+                ledger,
                 shared::system_boot::C3_ENTROPY_ROOT_INDEX,
                 proof.random_handle,
                 live_route,
@@ -12325,9 +12416,10 @@ where
     ) -> Result<(), KernelStatus> {
         let (current, receipt) =
             unsafe { Self::validate_formal_current_started_root_trap(target) }?;
+        let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
         let root_index = receipt.root_index();
-        let (expected_handle, _, _, _) =
-            formal_provider_endpoint_contract(root_index).ok_or(KernelStatus::OperationDenied)?;
+        let (expected_handle, _, _, _) = formal_provider_endpoint_contract(ledger, root_index)
+            .ok_or(KernelStatus::OperationDenied)?;
         if current.process() != execution.process()
             || current.thread() != execution.thread()
             || current.address_space_satp() != execution.address_space_satp()
@@ -12365,7 +12457,6 @@ where
         if deadline.clock_epoch != now.clock_epoch {
             return Err(KernelStatus::ClockEpochMismatch);
         }
-        let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
         let health = ledger.health().ok_or(KernelStatus::WrongState)?;
         let pm_mm = (1u16 << shared::system_boot::C3_PM_ROOT_INDEX)
             | (1u16 << shared::system_boot::C3_MM_ROOT_INDEX);
@@ -12394,6 +12485,7 @@ where
             EndpointAuthority::new(endpoints, waits).route(capability.object)?
         };
         validate_formal_provider_endpoint_route(
+            ledger,
             root_index,
             raw,
             route,
@@ -12522,6 +12614,7 @@ where
         };
         let (_, receipt) = ledger.active_started_root_runtime_facts(trap.caller_start)?;
         validate_formal_provider_endpoint_route(
+            ledger,
             receipt.root_index(),
             waited_handle,
             route,
@@ -14093,7 +14186,11 @@ mod tests {
         let caller = shared::system_boot::C3_RAW_STORE_ROOT_INDEX;
         let provider = shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX;
         let target = shared::system_boot::raw_store_block_endpoint_handle();
-        let (_, _, revision, _) = formal_provider_endpoint_contract(provider).unwrap();
+        let (_, _, revision, _) = formal_provider_endpoint_contract(
+            &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
+            provider,
+        )
+        .unwrap();
         for operation in [
             shared::block_service::BLOCK_SERVICE_OPERATION_READ,
             shared::block_service::BLOCK_SERVICE_OPERATION_WRITE,
@@ -16226,6 +16323,7 @@ mod tests {
         );
         assert_eq!(
             validate_formal_active_provider_receive_request(
+                &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                 shared::system_boot::C3_MM_ROOT_INDEX,
                 request
             ),
@@ -16237,6 +16335,7 @@ mod tests {
         };
         assert_eq!(
             validate_formal_active_provider_receive_request(
+                &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                 shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
                 block_request
             ),
@@ -16248,6 +16347,7 @@ mod tests {
         };
         assert_eq!(
             validate_formal_active_provider_receive_request(
+                &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                 shared::system_boot::C3_RNG_DRIVER_ROOT_INDEX,
                 rng_request
             ),
@@ -16255,6 +16355,7 @@ mod tests {
         );
         assert_eq!(
             validate_formal_active_provider_receive_request(
+                &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                 shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
                 request
             ),
@@ -16262,6 +16363,7 @@ mod tests {
         );
         assert_eq!(
             validate_formal_active_provider_receive_request(
+                &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                 shared::system_boot::C3_MM_ROOT_INDEX,
                 block_request
             ),
@@ -16269,6 +16371,7 @@ mod tests {
         );
         assert_eq!(
             validate_formal_active_provider_receive_request(
+                &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                 shared::system_boot::C3_RAW_STORE_ROOT_INDEX,
                 block_request
             ),
@@ -16382,6 +16485,7 @@ mod tests {
         ] {
             assert!(matches!(
                 validate_formal_active_provider_receive_request(
+                    &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                     shared::system_boot::C3_MM_ROOT_INDEX,
                     invalid
                 ),
@@ -16601,6 +16705,7 @@ mod tests {
         }
         assert_eq!(
             validate_formal_active_provider_receive_request(
+                &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                 C3_MM_ROOT_INDEX,
                 active_mm_receive_request(
                     mm_system_memory_endpoint_handle(),
@@ -18938,7 +19043,12 @@ mod tests {
             .route(capability.object)
             .unwrap();
         assert_eq!(
-            validate_formal_active_mm_endpoint_route(route, provider, identity),
+            validate_formal_active_mm_endpoint_route(
+                &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
+                route,
+                provider,
+                identity
+            ),
             Ok(())
         );
         for field in 0..6 {
@@ -18953,7 +19063,12 @@ mod tests {
                 _ => unreachable!(),
             }
             assert_eq!(
-                validate_formal_active_mm_endpoint_route(stale, provider, identity),
+                validate_formal_active_mm_endpoint_route(
+                    &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
+                    stale,
+                    provider,
+                    identity
+                ),
                 Err(KernelStatus::StalePermit),
             );
         }
@@ -19056,6 +19171,7 @@ mod tests {
             let route = authority.route(endpoint).unwrap();
             assert_eq!(
                 validate_formal_provider_endpoint_route(
+                    &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                     root_index,
                     provider_handle,
                     route,
@@ -19074,6 +19190,7 @@ mod tests {
             .unwrap();
             assert_eq!(
                 validate_formal_provider_endpoint_route(
+                    &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                     root_index,
                     wrong_handle,
                     route,
@@ -19084,6 +19201,7 @@ mod tests {
             );
             assert_eq!(
                 validate_formal_provider_endpoint_route(
+                    &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                     shared::system_boot::C3_PM_ROOT_INDEX,
                     provider_handle,
                     route,
@@ -19106,6 +19224,7 @@ mod tests {
                 }
                 assert_eq!(
                     validate_formal_provider_endpoint_route(
+                        &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                         root_index,
                         provider_handle,
                         stale,
