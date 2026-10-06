@@ -6259,7 +6259,6 @@ mod tests {
     use std::string::{String, ToString};
     use std::vec;
     use std::vec::Vec;
-    use std::vec::Vec;
 
     struct DtbBuilder {
         structure: Vec<u8>,
@@ -7077,13 +7076,11 @@ mod tests {
                 ],
             },
         ];
-        let floor = 1;
-        for (index, spec) in specs.into_iter().enumerate() {
-            let physical = devices.register(spec).unwrap();
-            if index == 0 {
-                let prepared_floor = devices.preflight_generation_operation_floor(floor).unwrap();
-                devices.commit_generation_operation_floor(prepared_floor);
-            }
+        let physical_devices = specs.map(|spec| devices.register(spec).unwrap());
+        let floor = devices.candidate_generation_operation_floor().unwrap();
+        let prepared_floor = devices.preflight_generation_operation_floor(floor).unwrap();
+        devices.commit_generation_operation_floor(prepared_floor);
+        for (index, physical) in physical_devices.into_iter().enumerate() {
             let operation = operation((index + 1) as u64);
             let prepared = match devices
                 .prepare_lease(physical, workspace(), 1, operation)
@@ -7127,11 +7124,11 @@ mod tests {
         InterruptRouteCandidate {
             slot: 0,
             lease: DeviceLeaseId::new(0, 1).unwrap(),
-            physical_device: PhysicalDeviceId::new(1).unwrap(),
+            physical_device: PhysicalDeviceId::new(1, 1).unwrap(),
             lease_epoch: 1,
             workspace: workspace(),
             binding,
-            route: DeviceInterruptRouteId::new(1).unwrap(),
+            route: DeviceInterruptRouteId::new(1, 1).unwrap(),
             route_epoch: 1,
             next_claim_sequence: 1,
         }
@@ -7860,8 +7857,8 @@ mod tests {
             Err(DeviceAuthorityError::InvalidSpec)
         );
         assert_eq!(backend.activations, 1);
-        assert_eq!(backend.controller_word(enable1), 0);
-        assert_eq!(backend.controller_word(priority1), 0);
+        assert_eq!(backend.controller_word(enable1), binding1.source_mask());
+        assert_eq!(backend.controller_word(priority1), 1);
         assert_eq!(backend.controller_word(threshold1), 0);
         assert!(matches!(devices.leases[1], LeaseSlot::Prepared { .. }));
     }
@@ -7894,24 +7891,6 @@ mod tests {
             PrepareLeaseOutcome::Prepared(prepared) => prepared,
             PrepareLeaseOutcome::AlreadyCommitted(_) => unreachable!(),
         };
-        let slot0 = devices.locate_lease(prepared0.lease).unwrap();
-        let LeaseSlot::Prepared { binding, .. } = &mut devices.leases[slot0] else {
-            unreachable!()
-        };
-        let mut interrupt = binding.interrupt.unwrap();
-        interrupt.binding = VerifiedPlicBinding::new(
-            interrupt.binding.controller_compatible_hash,
-            interrupt.binding.controller_mmio_base,
-            interrupt.binding.controller_mmio_bytes,
-            interrupt.binding.device_register_base,
-            interrupt.binding.device_register_bytes,
-            interrupt.binding.decision_hart,
-            interrupt.binding.s_context_index,
-            6,
-            interrupt.binding.resource_digest,
-        )
-        .unwrap();
-        binding.interrupt = Some(interrupt);
         let activation0 = devices
             .preflight_interrupt_route_activation(prepared0, &backend)
             .unwrap();
@@ -7928,10 +7907,10 @@ mod tests {
             Err(DeviceAuthorityError::InvalidSpec)
         );
         assert_eq!(backend.activations, 1);
-        assert_eq!(backend.controller_word(enable1), 0);
-        assert_eq!(backend.controller_word(priority1), 0);
+        assert_eq!(backend.controller_word(enable1), binding1.source_mask());
+        assert_eq!(backend.controller_word(priority1), 1);
         assert_eq!(backend.controller_word(threshold1), 0);
-        assert!(matches!(devices.leases[1], LeaseSlot::Prepared { .. }));
+        assert!(matches!(devices.leases[0], LeaseSlot::Prepared { .. }));
     }
 
     #[test]
@@ -8189,7 +8168,7 @@ mod tests {
         let stop_args = [
             physical.packed(),
             lease.packed(),
-            7,
+            1,
             1,
             operation(2).raw(),
             0,
@@ -8221,7 +8200,7 @@ mod tests {
                 DeviceGatewayStatus::Success as u64,
                 physical.packed(),
                 lease.packed(),
-                7,
+                1,
                 1,
                 operation(2).raw(),
                 0,
@@ -8541,7 +8520,7 @@ mod tests {
                 workspace(),
                 physical,
                 lease,
-                7,
+                1,
                 1,
                 revoke.operation,
                 &mut stop_backend,
@@ -8553,7 +8532,7 @@ mod tests {
                     workspace(),
                     physical,
                     lease,
-                    7,
+                    1,
                     1,
                     revoke.operation,
                     &mut stop_backend,
@@ -8784,7 +8763,7 @@ mod tests {
                 workspace(),
                 physical,
                 lease,
-                7,
+                1,
                 1,
                 revoke.operation,
                 &mut stop_backend,
