@@ -33,7 +33,7 @@ target `m1-boot` include 原 `SCRIPTOS_M1_RAW_STORE_PROFILE_RS`，从语义 Syst
 
 两 ELF 均 OSABI0。五 LOAD 的虚址/permissions 相同：text76564/76816B，rodata1272/1664B，零文件 data内存29048B、Catalog8192B、Raw4096B相同；加载字节与 whole ELF 不全等。M1 metadata200B，section flags50、unique LOAD flags4，SHA256 `63901d2ffac50f3fb9d4d7ef535a2019f46bcee9b376e658fb85c6afb04fddb4`。
 
-mapped393216B计 plan 中 Wired 映射（含256KiB stack/StartupData），不含 guard/页表或动态临时 heap。原 BootstrapPreparation MAX_BYTES154660，向 MM 另 reserve/commit38页（155648B），在 Ready 前释放。整代 resident/virtual、其他根和私有 handoff 的资源预算仍未 freeze；不得以局部 mapped 数量代替完整资源验收。
+mapped393216B计 plan 中 Wired 映射（含256KiB stack/StartupData），不含 guard/页表或动态临时 heap。原 BootstrapPreparation MAX_BYTES154660，按 NativeHeap allocator 的64KiB PAGE计算为3页，向 MM 另 reserve/commit48个4KiB页（196608B/192KiB），在 Ready 前释放。整代 resident/virtual、其他根和私有 handoff 的资源预算仍未 freeze；不得以局部 mapped 数量代替完整资源验收。
 
 ## 验证与修正历史
 
@@ -58,6 +58,12 @@ C4 features `c4-memory-import`；M1 加 `m1-boot` 和明确的 generated profile
 - scoped rustfmt、两个 OpenSpec strict 与 diff 检查见归档控制日志。
 
 首轮测试草稿变量引用先于声明，owner编译RC101/E0425；原文本和日志保留。仅修复测试作用域、去掉重复检查，并补齐完整输入 getter/roles/domain/Ready/MM/source拒绝；最终完整与 actual 测试重新编译最终测试文本。owner-final较最终文本早一版 exporter facts扩展；Luna只读QA另指出两组重复actual互拒断言，去重后再跑最终完整与actual两条命令。上述测试文本差异不改变产品/target输入，不将较早日志冒称为最终全部文本执行。原业务/target/compiler warnings未在本片扩大修复范围。没有运行完整 formal/QEMU，因此本片不关闭原裸地址/PID债务或 guest gate。
+
+## 资源说明更正（固定07c70978之后）
+
+独立review发现本片原说明与三progress将allocator页直接当作4KiB MM页，错误写成38页/155648B。正确计算来自固定`07c709786d7932f6fdf67cdbc815981e4c623acf`的`crates/mem/src/lib.rs`（PAGE65536）、`runtime-native/src/heap.rs`（reserve和BackingChange按PAGE/4096转换）及`bin/assembler.rs`（MAX_BYTES154660向上取整）：3个allocator页、48个MM页、196608B。Decommit(0,3)转换为同48页，Release仍在Ready前。源码与实际ELF没有此计算错误，本次只更正说明，不重建或修改产品。
+
+下方原archive及其摘要保持固定历史，包含的progress快照仍保留错误数字；当前MD与三progress以本更正为准。不能据旧归档数字批准运行resident资源；完整预算仍须以actual reservation/commit和整代freeze验证。review后续固定复验会独立确认该数值。
 
 ## 证据与清理
 
