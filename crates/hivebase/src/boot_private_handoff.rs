@@ -257,7 +257,7 @@ impl BootPrivateSourceApertureClosed {
 
     pub(crate) const fn m1_local_identity(
         self,
-    ) -> Option<shared::m1_boot_source::M1LocalSourceIdentity> {
+    ) -> Option<shared::boot_bundle::M1LocalSourceIdentity> {
         self.source.m1_local_identity()
     }
 
@@ -548,7 +548,7 @@ impl BootPrivatePresentation {
         inventory_transition_sequence: u64,
     ) -> Result<Self, BootPrivateHandoffOwnerError> {
         let lease = source.lease();
-        if aperture.source.m1_local_identity().is_some()
+        if aperture.source.m1_local_identity() != lease.m1_local_source()
             || lease.bundle_bytes() != aperture.visible_source_bytes()
             || aperture.source_window_bytes() < aperture.visible_source_bytes()
             || inventory_digest == [0; 32]
@@ -595,12 +595,14 @@ impl BootPrivatePresentation {
             receipt_digest: [0; 32],
             failure_reason: 0,
             root_set_digest: [0; 32],
+            m1_local_source: lease.m1_local_source(),
         }
     }
 
     fn matches_common(self, page: BootPrivateHandoffPage) -> bool {
         let lease = self.source.lease();
-        page.boot_attempt() == lease.boot_attempt()
+        page.m1_local_source() == lease.m1_local_source()
+            && page.boot_attempt() == lease.boot_attempt()
             && page.physical_slot_generation() == lease.physical_slot_generation()
             && page.source_lease_epoch() == lease.source_lease_epoch()
             && page.bundle_bytes() == lease.bundle_bytes()
@@ -708,6 +710,7 @@ impl BootPrivateSession {
             request.inventory_digest(),
             request.resource_operation_floor(),
         )
+        .and_then(|binding| binding.with_m1_local_source(request.m1_local_source()))
         .ok_or(BootPrivateHandoffOwnerError::InvalidRequest)
     }
 
@@ -2108,6 +2111,46 @@ mod tests {
         encode_handoff_page(parts).unwrap()
     }
 
+    fn m1_identity_variant(
+        identity: shared::boot_bundle::M1LocalSourceIdentity,
+        variant: usize,
+    ) -> shared::boot_bundle::M1LocalSourceIdentity {
+        use shared::boot_bundle::M1LocalSourceIdentity;
+
+        let (system, workspace_id, mut source_digest, local_offset) = (
+            identity.is_system(),
+            identity.workspace_id(),
+            identity.source_digest(),
+            identity.local_offset(),
+        );
+        let (system, workspace_id, source_digest, local_offset) = match variant {
+            0 => {
+                let system = !system;
+                let local_offset = if system { 4096 } else { 8192 };
+                (system, workspace_id, source_digest, local_offset)
+            }
+            1 => (system, workspace_id + 1, source_digest, local_offset),
+            2 => {
+                source_digest[0] ^= 0x80;
+                (system, workspace_id, source_digest, local_offset)
+            }
+            3 => (system, workspace_id, source_digest, local_offset + 4096),
+            _ => unreachable!(),
+        };
+        M1LocalSourceIdentity::new(
+            identity.boot_attempt(),
+            identity.physical_slot_generation(),
+            identity.source_lease_epoch(),
+            source_digest,
+            system,
+            workspace_id,
+            local_offset,
+            identity.local_bytes(),
+            identity.local_digest(),
+        )
+        .unwrap()
+    }
+
     fn terminal_request(
         bound_response: BootPrivateHandoffPage,
         operation: HandoffOperation,
@@ -2317,7 +2360,7 @@ mod tests {
             assert!(a.matches_live_backings(system, control()));
             assert!(b.matches_trap_provenance(peer_workspace, b.hgatp_root()));
         }
-        // The current v1 single-source handoff cannot publish a tagged M1 local mapping.
+        // A plain lease cannot be paired with a backing tagged for an M1 local source.
         let lease = shared::boot_bundle::BootBundleSourceLeaseReceipt::new(
             51,
             61,
@@ -2354,6 +2397,121 @@ mod tests {
         assert_eq!(peer_closed.hgatp_root(), b.hgatp_root());
         assert_ne!(closed, peer_closed);
         assert!(mid_b.1.iter().all(|pte| *pte == 0));
+    }
+
+    #[test]
+    fn m1_local_source_presentation_and_bind_preserve_complete_identity() {
+        use shared::m1_boot_source::{m1_boot_source_digest, M1BootSourcePolicy, M1BootSourceView};
+
+        let policy = M1BootSourcePolicy {
+            generation_sequence: 42,
+            topology_policy_digest: [0x71; 32],
+            system_workspace_id: 11,
+            normal_workspace_id: 12,
+            protected_slot_bytes: 64 * 1024,
+        };
+        let bytes = crate::boot_store::m1::tests::source(policy);
+        let view = M1BootSourceView::parse(&bytes, policy, &m1_boot_source_digest(&bytes)).unwrap();
+
+        for system in [true, false] {
+            let identity = view.local_identity(system, 51, 61, 7).unwrap();
+            let window =
+                (identity.local_bytes() as usize).div_ceil(SOURCE_PAGE_BYTES) * SOURCE_PAGE_BYTES;
+            let backing = BootSourceApertureBacking::for_test_m1(
+                identity,
+                0x1_0000_0000 + identity.local_offset() as usize,
+                window,
+            );
+            let mut root = Root([0; ROOT_ENTRIES]);
+            let mut mid = Mid([0; MID_ENTRIES], [0; SOURCE_PAGE_CEILING]);
+            let map = commit_aperture(
+                prepare_aperture(tables(&mut root, &mut mid), backing, control(), resident())
+                    .unwrap(),
+            );
+            let source = BootSourcePresentation::from_test(
+                shared::boot_bundle::BootBundleSourceLeaseReceipt::from_m1_local(identity),
+                policy.generation_sequence,
+                15,
+                [0x22; 32],
+                [0x23; 32],
+            )
+            .unwrap();
+            let presentation =
+                BootPrivatePresentation::new(source, &map, [0x24; 32], 16, 1).unwrap();
+            let (mut session, response_bytes) = BootPrivateSession::publish(presentation).unwrap();
+            let response = parsed(&response_bytes);
+            assert_eq!(response.operation(), HandoffOperation::SourcePresented);
+            assert_eq!(response.m1_local_source(), Some(identity));
+
+            let request_bytes = bind_request(response);
+            let request = BootPrivateHandoffPage::parse_digest_verified(&request_bytes)
+                .unwrap()
+                .page();
+            assert_eq!(request.correlation_digest(), response.message_digest());
+            assert_eq!(request.m1_local_source(), Some(identity));
+            let binding = session.validate_bind_request(request).unwrap();
+            assert_eq!(
+                InventoryBoundReceipt::from_test(binding, 2)
+                    .unwrap()
+                    .m1_local_source(),
+                Some(identity)
+            );
+
+            // These identities are each structurally legal and retain the mapped local digest,
+            // while changing one semantic parent or placement fact.
+            for variant in 0..if system { 3 } else { 4 } {
+                let other = m1_identity_variant(identity, variant);
+                assert_ne!(other, identity);
+                let other_source = BootSourcePresentation::from_test(
+                    shared::boot_bundle::BootBundleSourceLeaseReceipt::from_m1_local(other),
+                    policy.generation_sequence,
+                    15,
+                    [0x22; 32],
+                    [0x23; 32],
+                )
+                .unwrap();
+                assert_eq!(
+                    BootPrivatePresentation::new(other_source, &map, [0x24; 32], 16, 1).err(),
+                    Some(BootPrivateHandoffOwnerError::InvalidBacking)
+                );
+
+                let state_before = session.state;
+                let mut changed = request.parts();
+                changed.m1_local_source = Some(other);
+                let changed_bytes = encode_handoff_page(changed).unwrap();
+                let changed_request = BootPrivateHandoffPage::parse_digest_verified(&changed_bytes)
+                    .unwrap()
+                    .page();
+                assert_eq!(
+                    changed_request.correlation_digest(),
+                    response.message_digest()
+                );
+                assert_eq!(
+                    session.validate_bind_request(changed_request).err(),
+                    Some(BootPrivateHandoffOwnerError::InvalidRequest)
+                );
+                assert_eq!(session.state, state_before);
+            }
+
+            let state_before = session.state;
+            let mut downgraded = request.parts();
+            downgraded.m1_local_source = None;
+            let downgraded_bytes = encode_handoff_page(downgraded).unwrap();
+            let downgraded_request =
+                BootPrivateHandoffPage::parse_digest_verified(&downgraded_bytes)
+                    .unwrap()
+                    .page();
+            assert_eq!(
+                downgraded_request.correlation_digest(),
+                response.message_digest()
+            );
+            assert_eq!(downgraded_request.m1_local_source(), None);
+            assert_eq!(
+                session.validate_bind_request(downgraded_request).err(),
+                Some(BootPrivateHandoffOwnerError::InvalidRequest)
+            );
+            assert_eq!(session.state, state_before);
+        }
     }
 
     #[test]

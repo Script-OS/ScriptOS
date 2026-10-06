@@ -146,6 +146,139 @@ pub struct BootObjectRecord {
     pub digest: [u8; 32],
 }
 
+/// Exact identity of one local M1 source. This copyable data is not a source loan, authenticity
+/// receipt or closure permit. Only the protected HiveBase parent can attach it to a backing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct M1LocalSourceIdentity {
+    boot_attempt: u64,
+    physical_slot_generation: u64,
+    source_lease_epoch: u64,
+    source_digest: [u8; 32],
+    system: bool,
+    workspace_id: u64,
+    local_offset: u64,
+    local_bytes: u64,
+    local_digest: [u8; 32],
+}
+
+impl M1LocalSourceIdentity {
+    /// Validate identity data decoded from a protected handoff. This does not authenticate its
+    /// origin; the parent seal and kernel-private transport must supply that authority.
+    #[allow(clippy::too_many_arguments)]
+    pub const fn new(
+        boot_attempt: u64,
+        physical_slot_generation: u64,
+        source_lease_epoch: u64,
+        source_digest: [u8; 32],
+        system: bool,
+        workspace_id: u64,
+        local_offset: u64,
+        local_bytes: u64,
+        local_digest: [u8; 32],
+    ) -> Option<Self> {
+        let Some(end) = local_offset.checked_add(local_bytes) else {
+            return None;
+        };
+        if boot_attempt == 0
+            || physical_slot_generation == 0
+            || source_lease_epoch == 0
+            || workspace_id == 0
+            || digest_is_zero(&source_digest)
+            || digest_is_zero(&local_digest)
+            || local_bytes == 0
+            || local_bytes > MAX_BOOT_BUNDLE_BYTES as u64
+            || local_offset % 4096 != 0
+            || (system && local_offset != 4096)
+            || (!system && local_offset < 8192)
+            || end > 2 * MAX_BOOT_BUNDLE_BYTES as u64 + 8191
+        {
+            return None;
+        }
+        Some(Self {
+            boot_attempt,
+            physical_slot_generation,
+            source_lease_epoch,
+            source_digest,
+            system,
+            workspace_id,
+            local_offset,
+            local_bytes,
+            local_digest,
+        })
+    }
+
+    /// Canonical complete tuple used by private handoff and local binding/cleanup digests.
+    /// The seven bytes after VM kind are reserved zero; kind 0 is never a local M1 identity.
+    pub fn canonical_bytes(self) -> [u8; 120] {
+        let mut bytes = [0; 120];
+        bytes[0..8].copy_from_slice(&self.boot_attempt.to_le_bytes());
+        bytes[8..16].copy_from_slice(&self.physical_slot_generation.to_le_bytes());
+        bytes[16..24].copy_from_slice(&self.source_lease_epoch.to_le_bytes());
+        bytes[24..56].copy_from_slice(&self.source_digest);
+        bytes[56] = if self.system { 1 } else { 2 };
+        bytes[64..72].copy_from_slice(&self.workspace_id.to_le_bytes());
+        bytes[72..80].copy_from_slice(&self.local_offset.to_le_bytes());
+        bytes[80..88].copy_from_slice(&self.local_bytes.to_le_bytes());
+        bytes[88..120].copy_from_slice(&self.local_digest);
+        bytes
+    }
+
+    pub fn from_canonical_bytes(bytes: &[u8]) -> Option<Self> {
+        if bytes.len() != 120 || bytes[57..64].iter().any(|b| *b != 0) {
+            return None;
+        }
+        let system = match bytes[56] {
+            1 => true,
+            2 => false,
+            _ => return None,
+        };
+        let word = |offset| {
+            Some(u64::from_le_bytes(
+                bytes.get(offset..offset + 8)?.try_into().ok()?,
+            ))
+        };
+        Self::new(
+            word(0)?,
+            word(8)?,
+            word(16)?,
+            bytes[24..56].try_into().ok()?,
+            system,
+            word(64)?,
+            word(72)?,
+            word(80)?,
+            bytes[88..120].try_into().ok()?,
+        )
+    }
+
+    pub const fn boot_attempt(self) -> u64 {
+        self.boot_attempt
+    }
+    pub const fn physical_slot_generation(self) -> u64 {
+        self.physical_slot_generation
+    }
+    pub const fn source_lease_epoch(self) -> u64 {
+        self.source_lease_epoch
+    }
+    pub const fn source_digest(self) -> [u8; 32] {
+        self.source_digest
+    }
+    pub const fn is_system(self) -> bool {
+        self.system
+    }
+    pub const fn workspace_id(self) -> u64 {
+        self.workspace_id
+    }
+    pub const fn local_offset(self) -> u64 {
+        self.local_offset
+    }
+    pub const fn local_bytes(self) -> u64 {
+        self.local_bytes
+    }
+    pub const fn local_digest(self) -> [u8; 32] {
+        self.local_digest
+    }
+}
+
 /// A machine-trust observation delivered over the authenticated HiveBase→SoS handoff.
 ///
 /// Possessing equal bytes in VU memory is not authority.  The SoS consumer must only accept this
@@ -158,6 +291,7 @@ pub struct BootBundleAuthenticityReceipt {
     generation_sequence: u64,
     bundle_bytes: u64,
     bundle_digest: [u8; 32],
+    m1_local_source: Option<M1LocalSourceIdentity>,
 }
 
 /// Identity of the protected, immutable source lease carrying authenticated bundle bytes.
@@ -174,6 +308,7 @@ pub struct BootBundleSourceLeaseReceipt {
     source_lease_epoch: u64,
     bundle_bytes: u64,
     bundle_digest: [u8; 32],
+    m1_local_source: Option<M1LocalSourceIdentity>,
 }
 
 /// HiveBase 对 exact boot-source lease 已完成撤销的持久回执。
@@ -190,6 +325,8 @@ pub struct BootBundleSourceReleaseReceipt {
     boot_generation: u64,
     bundle_digest: [u8; 32],
     operation_digest: [u8; 32],
+    root_set_digest: [u8; 32],
+    m1_local_source: Option<M1LocalSourceIdentity>,
 }
 
 /// HiveBase 对一个已完成本地清理的失败 boot generation 撤销 exact source lease 的
@@ -203,9 +340,38 @@ pub struct BootBundleSourceRollbackReceipt {
     boot_generation: u64,
     bundle_digest: [u8; 32],
     rollback_digest: [u8; 32],
+    m1_local_source: Option<M1LocalSourceIdentity>,
 }
 
 impl BootBundleSourceReleaseReceipt {
+    pub const fn from_m1_local(
+        identity: M1LocalSourceIdentity,
+        boot_generation: u64,
+        operation_digest: [u8; 32],
+        root_set_digest: [u8; 32],
+    ) -> Option<Self> {
+        if boot_generation == 0
+            || digest_is_zero(&operation_digest)
+            || digest_is_zero(&root_set_digest)
+        {
+            return None;
+        }
+        Some(Self {
+            boot_attempt: identity.boot_attempt(),
+            physical_slot_generation: identity.physical_slot_generation(),
+            source_lease_epoch: identity.source_lease_epoch(),
+            boot_generation,
+            bundle_digest: identity.local_digest(),
+            operation_digest,
+            root_set_digest,
+            m1_local_source: Some(identity),
+        })
+    }
+
+    pub const fn m1_local_source(self) -> Option<M1LocalSourceIdentity> {
+        self.m1_local_source
+    }
+
     pub const fn new(
         boot_attempt: u64,
         physical_slot_generation: u64,
@@ -224,6 +390,8 @@ impl BootBundleSourceReleaseReceipt {
             None
         } else {
             Some(Self {
+                m1_local_source: None,
+                root_set_digest: [0; 32],
                 boot_attempt,
                 physical_slot_generation,
                 source_lease_epoch,
@@ -254,12 +422,39 @@ impl BootBundleSourceReleaseReceipt {
         self.bundle_digest
     }
 
+    pub const fn root_set_digest(self) -> [u8; 32] {
+        self.root_set_digest
+    }
+
     pub const fn operation_digest(self) -> [u8; 32] {
         self.operation_digest
     }
 }
 
 impl BootBundleSourceRollbackReceipt {
+    pub const fn from_m1_local(
+        identity: M1LocalSourceIdentity,
+        boot_generation: u64,
+        rollback_digest: [u8; 32],
+    ) -> Option<Self> {
+        if boot_generation == 0 || digest_is_zero(&rollback_digest) {
+            return None;
+        }
+        Some(Self {
+            boot_attempt: identity.boot_attempt(),
+            physical_slot_generation: identity.physical_slot_generation(),
+            source_lease_epoch: identity.source_lease_epoch(),
+            boot_generation,
+            bundle_digest: identity.local_digest(),
+            rollback_digest,
+            m1_local_source: Some(identity),
+        })
+    }
+
+    pub const fn m1_local_source(self) -> Option<M1LocalSourceIdentity> {
+        self.m1_local_source
+    }
+
     pub const fn new(
         boot_attempt: u64,
         physical_slot_generation: u64,
@@ -278,6 +473,7 @@ impl BootBundleSourceRollbackReceipt {
             None
         } else {
             Some(Self {
+                m1_local_source: None,
                 boot_attempt,
                 physical_slot_generation,
                 source_lease_epoch,
@@ -314,6 +510,21 @@ impl BootBundleSourceRollbackReceipt {
 }
 
 impl BootBundleSourceLeaseReceipt {
+    pub const fn from_m1_local(identity: M1LocalSourceIdentity) -> Self {
+        Self {
+            boot_attempt: identity.boot_attempt(),
+            physical_slot_generation: identity.physical_slot_generation(),
+            source_lease_epoch: identity.source_lease_epoch(),
+            bundle_bytes: identity.local_bytes(),
+            bundle_digest: identity.local_digest(),
+            m1_local_source: Some(identity),
+        }
+    }
+
+    pub const fn m1_local_source(self) -> Option<M1LocalSourceIdentity> {
+        self.m1_local_source
+    }
+
     pub const fn new(
         boot_attempt: u64,
         physical_slot_generation: u64,
@@ -330,6 +541,7 @@ impl BootBundleSourceLeaseReceipt {
             None
         } else {
             Some(Self {
+                m1_local_source: None,
                 boot_attempt,
                 physical_slot_generation,
                 source_lease_epoch,
@@ -361,6 +573,29 @@ impl BootBundleSourceLeaseReceipt {
 }
 
 impl BootBundleAuthenticityReceipt {
+    pub const fn from_m1_local(
+        identity: M1LocalSourceIdentity,
+        trust_policy_epoch: u64,
+        generation_sequence: u64,
+    ) -> Option<Self> {
+        if trust_policy_epoch == 0 || generation_sequence == 0 {
+            return None;
+        }
+        Some(Self {
+            boot_attempt: identity.boot_attempt(),
+            physical_slot_generation: identity.physical_slot_generation(),
+            trust_policy_epoch,
+            generation_sequence,
+            bundle_bytes: identity.local_bytes(),
+            bundle_digest: identity.local_digest(),
+            m1_local_source: Some(identity),
+        })
+    }
+
+    pub const fn m1_local_source(self) -> Option<M1LocalSourceIdentity> {
+        self.m1_local_source
+    }
+
     pub const fn new(
         boot_attempt: u64,
         physical_slot_generation: u64,
@@ -379,6 +614,7 @@ impl BootBundleAuthenticityReceipt {
             None
         } else {
             Some(Self {
+                m1_local_source: None,
                 boot_attempt,
                 physical_slot_generation,
                 trust_policy_epoch,
@@ -1208,5 +1444,132 @@ mod tests {
         assert!(BootBundleSourceReleaseReceipt::new(1, 2, 4, 7, [5; 32], [6; 32]).is_some());
         assert!(BootBundleSourceRollbackReceipt::new(1, 2, 4, 7, [5; 32], [0; 32]).is_none());
         assert!(BootBundleSourceRollbackReceipt::new(1, 2, 4, 7, [5; 32], [7; 32]).is_some());
+    }
+
+    fn local_identity(system: bool) -> M1LocalSourceIdentity {
+        M1LocalSourceIdentity::new(
+            2,
+            3,
+            4,
+            [0x31; 32],
+            system,
+            if system { 11 } else { 12 },
+            if system { 4096 } else { 8192 },
+            4096,
+            [0x42; 32],
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn m1_local_identity_has_canonical_nine_fact_round_trip_and_rejects_incomplete_bytes() {
+        for system in [true, false] {
+            let identity = local_identity(system);
+            let bytes = identity.canonical_bytes();
+            assert_eq!(bytes.len(), 120);
+            assert_eq!(u64::from_le_bytes(bytes[0..8].try_into().unwrap()), 2);
+            assert_eq!(u64::from_le_bytes(bytes[8..16].try_into().unwrap()), 3);
+            assert_eq!(u64::from_le_bytes(bytes[16..24].try_into().unwrap()), 4);
+            assert_eq!(&bytes[24..56], &[0x31; 32]);
+            assert_eq!(bytes[56], if system { 1 } else { 2 });
+            assert!(bytes[57..64].iter().all(|byte| *byte == 0));
+            assert_eq!(
+                u64::from_le_bytes(bytes[64..72].try_into().unwrap()),
+                if system { 11 } else { 12 }
+            );
+            assert_eq!(
+                u64::from_le_bytes(bytes[72..80].try_into().unwrap()),
+                if system { 4096 } else { 8192 }
+            );
+            assert_eq!(u64::from_le_bytes(bytes[80..88].try_into().unwrap()), 4096);
+            assert_eq!(&bytes[88..120], &[0x42; 32]);
+            assert_eq!(
+                M1LocalSourceIdentity::from_canonical_bytes(&bytes),
+                Some(identity)
+            );
+
+            for range in [
+                0..8,
+                8..16,
+                16..24,
+                24..56,
+                56..57,
+                64..72,
+                72..80,
+                80..88,
+                88..120,
+            ] {
+                let mut missing = bytes;
+                missing[range].fill(0);
+                assert_eq!(M1LocalSourceIdentity::from_canonical_bytes(&missing), None);
+            }
+            let mut reserved = bytes;
+            reserved[57] = 1;
+            assert_eq!(M1LocalSourceIdentity::from_canonical_bytes(&reserved), None);
+        }
+        assert_eq!(M1LocalSourceIdentity::from_canonical_bytes(&[0; 119]), None);
+        assert_eq!(M1LocalSourceIdentity::from_canonical_bytes(&[0; 121]), None);
+    }
+
+    #[test]
+    fn m1_source_and_binding_receipts_preserve_local_vs_outer_digest_domains() {
+        let identity = local_identity(true);
+        assert_ne!(identity.source_digest(), identity.local_digest());
+
+        let lease = BootBundleSourceLeaseReceipt::from_m1_local(identity);
+        assert_eq!(lease.m1_local_source(), Some(identity));
+        assert_eq!(lease.boot_attempt(), identity.boot_attempt());
+        assert_eq!(
+            lease.physical_slot_generation(),
+            identity.physical_slot_generation()
+        );
+        assert_eq!(lease.source_lease_epoch(), identity.source_lease_epoch());
+        assert_eq!(lease.bundle_bytes(), identity.local_bytes());
+        assert_eq!(lease.bundle_digest(), identity.local_digest());
+
+        let authenticity = BootBundleAuthenticityReceipt::from_m1_local(identity, 5, 6).unwrap();
+        assert_eq!(authenticity.m1_local_source(), Some(identity));
+        assert_eq!(authenticity.boot_attempt(), identity.boot_attempt());
+        assert_eq!(
+            authenticity.physical_slot_generation(),
+            identity.physical_slot_generation()
+        );
+        assert_eq!(authenticity.bundle_bytes(), identity.local_bytes());
+        assert_eq!(authenticity.bundle_digest(), identity.local_digest());
+
+        let root_set_digest = [0x75; 32];
+        let release =
+            BootBundleSourceReleaseReceipt::from_m1_local(identity, 7, [0x53; 32], root_set_digest)
+                .unwrap();
+        assert_eq!(release.m1_local_source(), Some(identity));
+        assert_eq!(release.source_lease_epoch(), identity.source_lease_epoch());
+        assert_eq!(release.bundle_digest(), identity.local_digest());
+        assert_eq!(release.root_set_digest(), root_set_digest);
+        assert!(
+            BootBundleSourceReleaseReceipt::from_m1_local(identity, 7, [0x53; 32], [0; 32],)
+                .is_none()
+        );
+
+        let rollback =
+            BootBundleSourceRollbackReceipt::from_m1_local(identity, 7, [0x64; 32]).unwrap();
+        assert_eq!(rollback.m1_local_source(), Some(identity));
+        assert_eq!(rollback.source_lease_epoch(), identity.source_lease_epoch());
+        assert_eq!(rollback.bundle_digest(), identity.local_digest());
+
+        assert_eq!(
+            BootBundleSourceLeaseReceipt::new(
+                identity.boot_attempt(),
+                identity.physical_slot_generation(),
+                identity.source_lease_epoch(),
+                identity.local_bytes(),
+                identity.local_digest()
+            )
+            .unwrap()
+            .m1_local_source(),
+            None,
+            "legacy-shaped constructors do not synthesize the local source identity"
+        );
+        assert_eq!(identity.source_digest(), [0x31; 32]);
+        assert_eq!(identity.local_digest(), [0x42; 32]);
     }
 }

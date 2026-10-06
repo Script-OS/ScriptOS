@@ -10,9 +10,10 @@ use core::ptr::NonNull;
 #[cfg(not(target_arch = "riscv64"))]
 use core::sync::atomic::{compiler_fence, Ordering};
 
+use shared::boot_bundle::M1LocalSourceIdentity;
 use shared::boot_bundle::MAX_BOOT_BUNDLE_BYTES;
 use shared::device_gateway::WorkspaceResourceIdentity;
-use shared::m1_boot_source::{M1LocalSourceIdentity, MAX_M1_BOOT_SOURCE_BYTES};
+use shared::m1_boot_source::MAX_M1_BOOT_SOURCE_BYTES;
 
 use crate::boot_store::AuthorizedBootSourceAllocation;
 use crate::frame_ledger::{

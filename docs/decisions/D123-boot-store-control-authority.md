@@ -329,12 +329,12 @@ release-fence。SoS acquire 后必须复核 sequence、operation、request diges
 任一 side 不得在对方拥有 page 时修改或观察半写字段；request/response mismatch 使 handoff
 fail closed，不能退回寄存器参数或第二 mailbox。
 
-v1 handoff page 使用下列 exact little-endian 布局；`body_bytes = 360`，其余空间必须为零：
+private handoff page v2 使用下列 exact little-endian 布局；`body_bytes = 480`。v1 magic/version 直接拒绝，不提供回退解码。单 bundle 路径也使用 v2，只将局部身份扩展全置零：
 
 | offset | bytes | field |
 |---:|---:|---|
-| 0 | 8 | magic = `SOSBHP01` |
-| 8 | 2 | version = 1 |
+| 0 | 8 | magic = `SOSBHP02` |
+| 8 | 2 | version = 2 |
 | 10 | 2 | header_bytes = 128 |
 | 12 | 4 | page_bytes = 4096 |
 | 16 | 2 | owner：HiveBase=1 / SoS=2 |
@@ -342,7 +342,7 @@ v1 handoff page 使用下列 exact little-endian 布局；`body_bytes = 360`，�
 | 20 | 2 | status：Request/Success/InvalidRequest/Stale/WrongState/Conflict/Failed |
 | 22 | 2 | flags = 0 |
 | 24 | 8 | nonzero request sequence |
-| 32 | 4 | body_bytes = 360 |
+| 32 | 4 | body_bytes = 480 |
 | 36 | 12 | reserved = 0 |
 | 48 | 32 | correlation digest；request绑定前一响应，response绑定本次request |
 | 80 | 32 | message integrity digest |
@@ -352,10 +352,24 @@ v1 handoff page 使用下列 exact little-endian 布局；`body_bytes = 360`，�
 | 224 | 32×7 | bundle、machine-policy、block-resource、inventory、binding、operation(root-set/rollback)、receipt digests |
 | 448 | 8 | structured failure reason；成功/request时为0 |
 | 456 | 32 | root-set digest；只在 CommitMaterialized request/response 中 nonzero |
-| 488 | 3608 | reserved = 0 |
+| 488 | 120 | M1 local source identity；单 bundle 路径全部为零 |
+| 608 | 3488 | reserved = 0 |
+
+M1 扩展按以下顺序编码：boot attempt、physical slot generation、source lease epoch 三个
+little-endian `u64`；32-byte outer source digest；VM kind 一个 byte（SYSTEM=1、normal=2）；
+7-byte zero reserved；workspace ID、local offset、local bytes 三个 little-endian `u64`；
+32-byte local bundle digest。不能省略任何字段或把 outer digest 当作 local digest。扩展中 attempt、
+slot generation、lease epoch、local bytes/local digest 必须与页中对应公共字段相同，window ID
+必须为同一 epoch，window bytes 必须为 local bytes 的 exact 4 KiB 上取整。
+
+SourcePresented、BindGeneration 与两种 terminal 的请求、响应和保存的 Bound fact 都必须保留
+同一完整扩展；改 VM/workspace/offset/outer digest 或将扩展降级为全零均属于另一身份。
+它是受保护传输的来源事实，不自行授予 Borrowed、source 释放或 inventory mutation authority。
+当前单 kernel native bootstrap 对 M1 扩展在首次 PTE mutation 前明确拒绝；双 VM native 消费者
+须先接入 D125 的局部编译输入和原父 source owner，不能据 v2 codec 支持宣称运行闭环。
 
 message digest 固定为
-`BLAKE3-256("ScriptOS BootPrivateHandoffPage v1\0" || exact_page_with_80..112_zero)`；它是
+`BLAKE3-256("ScriptOS BootPrivateHandoffPage v2\0" || exact_page_with_80..112_zero)`；它是
 无密钥的 torn-write/TOCTOU 检测与 correlation 输入，**不是调用者认证**。任何能够写页的主体都能
 重算它；authority 必须来自 HiveBase 建立的 exact page/aperture mapping、VS trap provenance、
 boot workspace/phase 与 decision-hart gate。decoder 必须区分 canonical parse 和 digest-verified
@@ -365,7 +379,7 @@ parse，不能使用 `authenticated` 命名把无密钥 hash 冒充身份认证�
 
 ```text
 BLAKE3-256(
-  "ScriptOS BootPrivateHandoffReceipt v1\0" ||
+  "ScriptOS BootPrivateHandoffReceipt v2\0" ||
   exact canonical 4096-byte response page，
   其中 message_digest[80..112] 与 receipt_digest[416..448] 同时置零
 )
@@ -407,10 +421,11 @@ digest、machine policy/resource digest 与 immutable inventory digest。成功�
 `Discovered -> Bound`，不关闭 source、不开放 driver，也不允许第二 generation 重绑。
 
 `InventoryBoundReceipt.binding_digest` 的 canonical 算法固定为
-`BLAKE3-256("ScriptOS InventoryBound v1\0" || fields)`，其中 `fields` 按下列顺序无 padding
+`BLAKE3-256("ScriptOS InventoryBound v2\0" || fields)`，其中 `fields` 按下列顺序无 padding
 连接：local generation、boot attempt、physical slot generation、source lease epoch 四个
 little-endian `u64`，随后 bundle/machine-policy/block-resource/inventory 四个 32-byte digest，
 最后 resource operation floor 与 inventory transition sequence 两个 little-endian `u64`。
+最后再追加同样的 120-byte local identity 编码（单 bundle 路径追加 120-byte zero）。
 该算法位于 shared authority-free handoff contract，HiveBase 与 SoS 必须各自从已持有的事实重算；
 digest 相等只证明编码一致，不授予 inventory 或 source authority。
 
@@ -421,6 +436,10 @@ live 的 kernel execution record重建 `kernel_binding_digest`，以 Bound gener
 `root_set_digest` 独立重算最终值，只接受 exact equality。只传最终摘要会让 HiveBase 无法证明
 kernel binding 确实参与计算，禁止保留这种 opaque-trust 旁路。rollback 的 `root_set_digest` 必须为零，
 其 `operation_digest` 仍只表示 actual cleanup/rollback digest。
+M1 typed success source release 另外保留 exact root-set digest，并与本地 ledger 的 joint resident
+receipt 比较；typed rollback 保留同一局部身份且 root-set 必须为零。原 materializer cleanup receipt
+把局部身份带入 ledger，rollback digest 的 v3 seed 绑定 canonical local identity；单 bundle seed
+显式编码全零扩展。仅相同 bundle digest/epoch 或相同 cleanup counts 不足以跨 workspace 复用。
 HiveBase 必须在任何 mutation 前联合预检 source lease、`Bound` receipt、operation digest、仍 live
 且全等的 kernel execution record、protected ranges、FrameLedger owner/accounting、resource
 classifications 与 operation-id floor；随后在同一

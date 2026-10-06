@@ -197,7 +197,8 @@ extern "C" fn formal_rust_entry(snapshot: *const FormalEntrySnapshot) -> ! {
         fail();
     };
     let page = presented.page();
-    if page.owner() != HandoffOwner::HiveBase
+    if page.m1_local_source().is_some()
+        || page.owner() != HandoffOwner::HiveBase
         || page.operation() != HandoffOperation::SourcePresented
         || page.status() != HandoffStatus::Success
         || page.sequence() != 1

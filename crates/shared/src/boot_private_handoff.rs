@@ -10,15 +10,17 @@
 #[cfg(feature = "boot-handoff")]
 use constant_time_eq::constant_time_eq_32;
 
-pub const BOOT_PRIVATE_HANDOFF_MAGIC: [u8; 8] = *b"SOSBHP01";
-pub const BOOT_PRIVATE_HANDOFF_VERSION: u16 = 1;
+use crate::boot_bundle::M1LocalSourceIdentity;
+
+pub const BOOT_PRIVATE_HANDOFF_MAGIC: [u8; 8] = *b"SOSBHP02";
+pub const BOOT_PRIVATE_HANDOFF_VERSION: u16 = 2;
 pub const BOOT_PRIVATE_HANDOFF_HEADER_BYTES: usize = 128;
-pub const BOOT_PRIVATE_HANDOFF_BODY_BYTES: usize = 360;
+pub const BOOT_PRIVATE_HANDOFF_BODY_BYTES: usize = 480;
 pub const BOOT_PRIVATE_HANDOFF_PAGE_BYTES: usize = 4096;
-pub const BOOT_PRIVATE_HANDOFF_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootPrivateHandoffPage v1\0";
+pub const BOOT_PRIVATE_HANDOFF_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootPrivateHandoffPage v2\0";
 pub const BOOT_PRIVATE_HANDOFF_RECEIPT_DIGEST_DOMAIN: &[u8] =
-    b"ScriptOS BootPrivateHandoffReceipt v1\0";
-pub const INVENTORY_BOUND_DIGEST_DOMAIN: &[u8] = b"ScriptOS InventoryBound v1\0";
+    b"ScriptOS BootPrivateHandoffReceipt v2\0";
+pub const INVENTORY_BOUND_DIGEST_DOMAIN: &[u8] = b"ScriptOS InventoryBound v2\0";
 /// QEMU `virt` C3 private bootstrap mapping profile. These addresses never appear in the page or
 /// Native ABI and carry no authority; HiveBase and the SoS bootstrap kernel use them only as one
 /// compile-time placement contract for the kernel-only G-stage/VS-stage aperture.
@@ -132,6 +134,7 @@ pub struct BootInventoryBindingFacts {
     inventory_digest: [u8; 32],
     resource_operation_floor: u64,
     inventory_transition_sequence: u64,
+    m1_local_source: Option<M1LocalSourceIdentity>,
 }
 
 impl BootInventoryBindingFacts {
@@ -162,6 +165,7 @@ impl BootInventoryBindingFacts {
             return None;
         }
         Some(Self {
+            m1_local_source: None,
             boot_generation,
             boot_attempt,
             physical_slot_generation,
@@ -173,6 +177,29 @@ impl BootInventoryBindingFacts {
             resource_operation_floor,
             inventory_transition_sequence,
         })
+    }
+
+    /// Attach the exact local source identity without changing the common source context.
+    /// A previously tagged value cannot be downgraded or rebound to another local identity.
+    pub fn with_m1_local_source(mut self, identity: Option<M1LocalSourceIdentity>) -> Option<Self> {
+        if self.m1_local_source.is_some() && self.m1_local_source != identity {
+            return None;
+        }
+        if let Some(local) = identity {
+            if local.boot_attempt() != self.boot_attempt
+                || local.physical_slot_generation() != self.physical_slot_generation
+                || local.source_lease_epoch() != self.source_lease_epoch
+                || local.local_digest() != self.bundle_digest
+            {
+                return None;
+            }
+        }
+        self.m1_local_source = identity;
+        Some(self)
+    }
+
+    pub const fn m1_local_source(self) -> Option<M1LocalSourceIdentity> {
+        self.m1_local_source
     }
 
     pub const fn boot_generation(self) -> u64 {
@@ -220,6 +247,14 @@ impl BootInventoryBindingFacts {
         hasher.update(&self.inventory_digest);
         hasher.update(&self.resource_operation_floor.to_le_bytes());
         hasher.update(&self.inventory_transition_sequence.to_le_bytes());
+        match self.m1_local_source {
+            Some(identity) => {
+                hasher.update(&identity.canonical_bytes());
+            }
+            None => {
+                hasher.update(&[0; 120]);
+            }
+        }
         *hasher.finalize().as_bytes()
     }
 }
@@ -371,6 +406,7 @@ pub struct BootPrivateHandoffParts {
     pub receipt_digest: [u8; 32],
     pub failure_reason: u64,
     pub root_set_digest: [u8; 32],
+    pub m1_local_source: Option<M1LocalSourceIdentity>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -400,6 +436,10 @@ impl BootPrivateHandoffPage {
             parts,
             message_digest: [0; 32],
         })
+    }
+
+    pub const fn m1_local_source(self) -> Option<M1LocalSourceIdentity> {
+        self.parts.m1_local_source
     }
 
     pub const fn parts(self) -> BootPrivateHandoffParts {
@@ -572,6 +612,24 @@ impl<'a> BootPrivateHandoffDigestVerifiedView<'a> {
 }
 
 fn validate_parts(parts: &BootPrivateHandoffParts) -> Result<(), BootPrivateHandoffError> {
+    if let Some(local) = parts.m1_local_source {
+        let rounded = local
+            .local_bytes()
+            .checked_add(4095)
+            .ok_or(BootPrivateHandoffError::InvalidCombination)?
+            & !4095;
+        if local.boot_attempt() != parts.boot_attempt
+            || local.physical_slot_generation() != parts.physical_slot_generation
+            || local.source_lease_epoch() != parts.source_lease_epoch
+            || local.local_bytes() != parts.bundle_bytes
+            || local.local_digest() != parts.bundle_digest
+            || parts.source_window_id != local.source_lease_epoch()
+            || parts.source_window_bytes != rounded
+        {
+            return Err(BootPrivateHandoffError::InvalidCombination);
+        }
+    }
+
     validate_parts_shape(parts)?;
     #[cfg(feature = "boot-handoff")]
     if parts.owner == HandoffOwner::HiveBase
@@ -735,7 +793,7 @@ fn decode_fields(bytes: &[u8]) -> Result<BootPrivateHandoffParts, BootPrivateHan
         || bytes[40..48].iter().any(|x| *x != 0)
         || bytes[112..128].iter().any(|x| *x != 0)
         || bytes[216..224].iter().any(|x| *x != 0)
-        || bytes[488..].iter().any(|x| *x != 0)
+        || bytes[608..].iter().any(|x| *x != 0)
     {
         return Err(if read_u16(bytes, 22) != 0 {
             BootPrivateHandoffError::NonZeroFlags
@@ -764,6 +822,14 @@ fn decode_fields(bytes: &[u8]) -> Result<BootPrivateHandoffParts, BootPrivateHan
     receipt_digest.copy_from_slice(&bytes[416..448]);
     let mut root_set_digest = [0; 32];
     root_set_digest.copy_from_slice(&bytes[456..488]);
+    let m1_local_source = if bytes[488..608].iter().all(|b| *b == 0) {
+        None
+    } else {
+        Some(
+            M1LocalSourceIdentity::from_canonical_bytes(&bytes[488..608])
+                .ok_or(BootPrivateHandoffError::InvalidCombination)?,
+        )
+    };
     let parts = BootPrivateHandoffParts {
         owner,
         operation,
@@ -790,6 +856,7 @@ fn decode_fields(bytes: &[u8]) -> Result<BootPrivateHandoffParts, BootPrivateHan
         receipt_digest,
         failure_reason: read_u64(bytes, 448),
         root_set_digest,
+        m1_local_source,
     };
     validate_parts(&parts)?;
     Ok(parts)
@@ -829,6 +896,9 @@ fn encode_fields(
     bytes[416..448].copy_from_slice(&parts.receipt_digest);
     put_u64(bytes, 448, parts.failure_reason);
     bytes[456..488].copy_from_slice(&parts.root_set_digest);
+    if let Some(identity) = parts.m1_local_source {
+        bytes[488..608].copy_from_slice(&identity.canonical_bytes());
+    }
 }
 
 #[cfg(feature = "boot-handoff")]
@@ -939,12 +1009,50 @@ mod tests {
             operation_digest: digest(16),
             receipt_digest: digest(17),
             failure_reason: 0,
+            m1_local_source: None,
             root_set_digest: if operation == HandoffOperation::CommitMaterialized {
                 digest(18)
             } else {
                 [0; 32]
             },
         }
+    }
+
+    fn local_identity(system: bool) -> M1LocalSourceIdentity {
+        M1LocalSourceIdentity::new(
+            2,
+            3,
+            4,
+            digest(19),
+            system,
+            if system { 11 } else { 12 },
+            if system { 4096 } else { 8192 },
+            4096,
+            digest(11),
+        )
+        .unwrap()
+    }
+
+    fn m1_source_presented_parts(identity: M1LocalSourceIdentity) -> BootPrivateHandoffParts {
+        let mut parts = base(
+            HandoffOwner::HiveBase,
+            HandoffOperation::SourcePresented,
+            HandoffStatus::Success,
+        );
+        parts.correlation_digest = [0; 32];
+        parts.boot_generation = 0;
+        parts.binding_digest = [0; 32];
+        parts.operation_digest = [0; 32];
+        parts.receipt_digest = [0; 32];
+        parts.boot_attempt = identity.boot_attempt();
+        parts.physical_slot_generation = identity.physical_slot_generation();
+        parts.source_lease_epoch = identity.source_lease_epoch();
+        parts.bundle_bytes = identity.local_bytes();
+        parts.bundle_digest = identity.local_digest();
+        parts.source_window_id = identity.source_lease_epoch();
+        parts.source_window_bytes = (identity.local_bytes() + 4095) & !4095;
+        parts.m1_local_source = Some(identity);
+        parts
     }
 
     #[test]
@@ -1046,6 +1154,59 @@ mod tests {
     }
 
     #[test]
+    fn inventory_binding_rejects_cross_wired_m1_source_identity() {
+        let make_identity = |attempt, slot_generation, lease_epoch, workspace, local_digest| {
+            M1LocalSourceIdentity::new(
+                attempt,
+                slot_generation,
+                lease_epoch,
+                digest(19),
+                true,
+                workspace,
+                4096,
+                4096,
+                local_digest,
+            )
+            .unwrap()
+        };
+        let facts = binding_facts();
+        let identity = make_identity(2, 3, 4, 11, digest(5));
+        let bound = facts.with_m1_local_source(Some(identity)).unwrap();
+        assert_eq!(bound.m1_local_source(), Some(identity));
+        assert_eq!(bound.bundle_digest(), identity.local_digest());
+        assert_eq!(bound.with_m1_local_source(Some(identity)), Some(bound));
+        assert!(
+            bound.with_m1_local_source(None).is_none(),
+            "tagged bindings cannot be downgraded"
+        );
+        assert!(
+            bound
+                .with_m1_local_source(Some(make_identity(2, 3, 4, 12, digest(5))))
+                .is_none(),
+            "a binding cannot be rebound to a different local source"
+        );
+
+        for mismatched in [
+            make_identity(22, 3, 4, 11, digest(5)),
+            make_identity(2, 33, 4, 11, digest(5)),
+            make_identity(2, 3, 44, 11, digest(5)),
+            make_identity(2, 3, 4, 11, digest(55)),
+        ] {
+            assert!(
+                facts.with_m1_local_source(Some(mismatched)).is_none(),
+                "attempt, physical generation, lease epoch and local digest must match the binding"
+            );
+        }
+
+        #[cfg(feature = "boot-handoff")]
+        assert_ne!(
+            bound.binding_digest(),
+            facts.binding_digest(),
+            "the exact 120-byte identity tuple is committed by the binding digest"
+        );
+    }
+
+    #[test]
     fn source_presented_round_trips_canonical() {
         let mut parts = base(
             HandoffOwner::HiveBase,
@@ -1064,6 +1225,119 @@ mod tests {
                 .unwrap()
                 .parts(),
             parts
+        );
+    }
+
+    #[test]
+    fn m1_local_identity_round_trips_v2_and_legacy_v1_is_rejected() {
+        for system in [true, false] {
+            let identity = local_identity(system);
+            let parts = m1_source_presented_parts(identity);
+            let bytes = BootPrivateHandoffPage::new(parts)
+                .unwrap()
+                .encode()
+                .unwrap();
+            assert_eq!(&bytes[0..8], &BOOT_PRIVATE_HANDOFF_MAGIC);
+            assert_eq!(read_u16(&bytes, 8), 2);
+            assert_eq!(&bytes[488..608], &identity.canonical_bytes());
+            assert!(bytes[608..].iter().all(|byte| *byte == 0));
+
+            let decoded = BootPrivateHandoffPage::parse_canonical(&bytes).unwrap();
+            assert_eq!(decoded.parts(), parts);
+            assert_eq!(decoded.m1_local_source(), Some(identity));
+            assert_eq!(decoded.bundle_digest(), identity.local_digest());
+            assert_ne!(
+                decoded.m1_local_source().unwrap().source_digest(),
+                decoded.bundle_digest()
+            );
+        }
+
+        let legacy_parts = base(
+            HandoffOwner::HiveBase,
+            HandoffOperation::SourcePresented,
+            HandoffStatus::Success,
+        );
+        let mut legacy_parts = legacy_parts;
+        legacy_parts.correlation_digest = [0; 32];
+        legacy_parts.boot_generation = 0;
+        legacy_parts.binding_digest = [0; 32];
+        legacy_parts.operation_digest = [0; 32];
+        legacy_parts.receipt_digest = [0; 32];
+        let legacy_v2 = BootPrivateHandoffPage::new(legacy_parts)
+            .unwrap()
+            .encode()
+            .unwrap();
+        assert_eq!(&legacy_v2[488..608], &[0; 120]);
+        assert_eq!(
+            BootPrivateHandoffPage::parse_canonical(&legacy_v2)
+                .unwrap()
+                .m1_local_source(),
+            None,
+            "ordinary v2 source handoffs keep an explicitly absent identity"
+        );
+        let mut v1 = legacy_v2;
+        v1[0..8].copy_from_slice(b"SOSBHP01");
+        put_u16(&mut v1, 8, 1);
+        assert_eq!(
+            BootPrivateHandoffPage::parse_canonical(&v1).unwrap_err(),
+            BootPrivateHandoffError::InvalidMagic,
+            "v1 pages are hard-cut rather than interpreted as v2"
+        );
+    }
+
+    #[test]
+    fn m1_identity_requires_complete_tuple_and_rejects_cross_wired_source_fields() {
+        let identity = local_identity(true);
+        let valid = m1_source_presented_parts(identity);
+        assert!(BootPrivateHandoffPage::new(valid).is_ok());
+
+        let mut wrong_attempt = valid;
+        wrong_attempt.boot_attempt += 1;
+        let mut wrong_slot_generation = valid;
+        wrong_slot_generation.physical_slot_generation += 1;
+        let mut wrong_lease_epoch = valid;
+        wrong_lease_epoch.source_lease_epoch += 1;
+        let mut wrong_bundle_bytes = valid;
+        wrong_bundle_bytes.bundle_bytes += 4096;
+        wrong_bundle_bytes.source_window_bytes = 8192;
+        let mut wrong_bundle_digest = valid;
+        wrong_bundle_digest.bundle_digest = digest(44);
+        let mut wrong_window_id = valid;
+        wrong_window_id.source_window_id += 1;
+        let mut wrong_window_bytes = valid;
+        wrong_window_bytes.source_window_bytes = 8192;
+        for mismatched in [
+            wrong_attempt,
+            wrong_slot_generation,
+            wrong_lease_epoch,
+            wrong_bundle_bytes,
+            wrong_bundle_digest,
+            wrong_window_id,
+            wrong_window_bytes,
+        ] {
+            assert_eq!(
+                BootPrivateHandoffPage::new(mismatched).unwrap_err(),
+                BootPrivateHandoffError::InvalidCombination
+            );
+        }
+
+        let encoded = BootPrivateHandoffPage::new(valid)
+            .unwrap()
+            .encode()
+            .unwrap();
+        let mut missing_workspace = encoded;
+        missing_workspace[488 + 64..488 + 72].fill(0);
+        assert_eq!(
+            BootPrivateHandoffPage::parse_canonical(&missing_workspace).unwrap_err(),
+            BootPrivateHandoffError::InvalidCombination,
+            "a present identity with a missing required tuple field is invalid"
+        );
+        let mut nonzero_identity_reserved = encoded;
+        nonzero_identity_reserved[488 + 57] = 1;
+        assert_eq!(
+            BootPrivateHandoffPage::parse_canonical(&nonzero_identity_reserved).unwrap_err(),
+            BootPrivateHandoffError::InvalidCombination,
+            "identity reserved bytes are validated within the 120-byte tuple"
         );
     }
 
@@ -1195,7 +1469,7 @@ mod tests {
             BootPrivateHandoffError::NonZeroFlags
         );
         let mut bad = good;
-        bad[488] = 1;
+        bad[608] = 1;
         assert_eq!(
             BootPrivateHandoffPage::parse_canonical(&bad).unwrap_err(),
             BootPrivateHandoffError::NonZeroReserved
@@ -1319,7 +1593,7 @@ mod tests {
             BootPrivateHandoffPage::parse_canonical(&bad),
             Err(BootPrivateHandoffError::UnknownStatus(_))
         ));
-        for offset in [36usize, 40, 112, 216, 488, 4095] {
+        for offset in [36usize, 40, 112, 216, 608, 4095] {
             let mut bad = good;
             bad[offset] = 1;
             assert_eq!(

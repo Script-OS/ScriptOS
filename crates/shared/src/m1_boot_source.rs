@@ -4,7 +4,8 @@
 //! checks those facts against the bytes; it does not authenticate a slot or grant boot authority.
 
 use crate::boot_bundle::{
-    boot_bundle_digest, BootBundleError, BootBundleView, MAX_BOOT_BUNDLE_BYTES,
+    boot_bundle_digest, BootBundleError, BootBundleView, M1LocalSourceIdentity,
+    MAX_BOOT_BUNDLE_BYTES,
 };
 
 pub const M1_BOOT_SOURCE_MAGIC: [u8; 8] = *b"SOSM1SRC";
@@ -92,51 +93,6 @@ pub struct M1BootSourceView<'a> {
     source_digest: [u8; 32],
     system_bundle: BootBundleView<'a>,
     normal_bundle: BootBundleView<'a>,
-}
-
-/// Exact identity of one local M1 source. This copyable data is not a source loan, authenticity
-/// receipt or closure permit. Only the protected HiveBase parent can attach it to a backing.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct M1LocalSourceIdentity {
-    boot_attempt: u64,
-    physical_slot_generation: u64,
-    source_lease_epoch: u64,
-    source_digest: [u8; 32],
-    system: bool,
-    workspace_id: u64,
-    local_offset: u64,
-    local_bytes: u64,
-    local_digest: [u8; 32],
-}
-
-impl M1LocalSourceIdentity {
-    pub const fn boot_attempt(self) -> u64 {
-        self.boot_attempt
-    }
-    pub const fn physical_slot_generation(self) -> u64 {
-        self.physical_slot_generation
-    }
-    pub const fn source_lease_epoch(self) -> u64 {
-        self.source_lease_epoch
-    }
-    pub const fn source_digest(self) -> [u8; 32] {
-        self.source_digest
-    }
-    pub const fn is_system(self) -> bool {
-        self.system
-    }
-    pub const fn workspace_id(self) -> u64 {
-        self.workspace_id
-    }
-    pub const fn local_offset(self) -> u64 {
-        self.local_offset
-    }
-    pub const fn local_bytes(self) -> u64 {
-        self.local_bytes
-    }
-    pub const fn local_digest(self) -> [u8; 32] {
-        self.local_digest
-    }
 }
 
 impl<'a> M1BootSourceView<'a> {
@@ -351,17 +307,17 @@ impl<'a> M1BootSourceView<'a> {
         };
         let local_offset =
             (bundle.bytes().as_ptr() as usize).checked_sub(self.bytes.as_ptr() as usize)? as u64;
-        Some(M1LocalSourceIdentity {
+        M1LocalSourceIdentity::new(
             boot_attempt,
             physical_slot_generation,
             source_lease_epoch,
-            source_digest: self.source_digest,
+            self.source_digest,
             system,
             workspace_id,
             local_offset,
-            local_bytes: bundle.bytes().len() as u64,
+            bundle.bytes().len() as u64,
             local_digest,
-        })
+        )
     }
 }
 

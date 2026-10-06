@@ -88,6 +88,7 @@ pub enum BootGenerationVerificationError {
     SourceLeaseSlotMismatch,
     SourceLeaseLengthMismatch,
     SourceLeaseDigestMismatch,
+    SourceLeaseLocalIdentityMismatch,
     ObjectDigestMismatch {
         index: u32,
     },
@@ -2368,6 +2369,9 @@ fn validate_source_lease(
     source_lease: BootBundleSourceLeaseReceipt,
 ) -> Result<(), BootGenerationVerificationError> {
     let receipt = semantic.authenticated().receipt();
+    if source_lease.m1_local_source() != receipt.m1_local_source() {
+        return Err(BootGenerationVerificationError::SourceLeaseLocalIdentityMismatch);
+    }
     if source_lease.boot_attempt() != receipt.boot_attempt() {
         return Err(BootGenerationVerificationError::SourceLeaseAttemptMismatch);
     }
@@ -16543,6 +16547,7 @@ mod tests {
             bundle_bytes: lease.bundle_bytes(),
             generation_sequence: authenticity.generation_sequence(),
             trust_policy_epoch: authenticity.trust_policy_epoch(),
+            m1_local_source: lease.m1_local_source(),
             source_window_id: 1,
             source_window_bytes: lease.bundle_bytes().next_multiple_of(4096),
             boot_generation: 0,

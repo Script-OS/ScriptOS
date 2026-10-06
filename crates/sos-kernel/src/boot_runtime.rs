@@ -3600,7 +3600,8 @@ fn presented_matches_materialization(
         .source_lease()
         .map_err(|_| KernelStatus::StalePermit)?;
     let blueprint = transaction.blueprint();
-    Ok(page.boot_attempt() == source.boot_attempt()
+    Ok(page.m1_local_source() == source.m1_local_source()
+        && page.boot_attempt() == source.boot_attempt()
         && page.physical_slot_generation() == source.physical_slot_generation()
         && page.source_lease_epoch() == source.source_lease_epoch()
         && page.bundle_bytes() == source.bundle_bytes()
@@ -3615,6 +3616,9 @@ fn presented_matches_materialization(
 fn source_lease_from_presented(
     page: shared::boot_private_handoff::BootPrivateHandoffPage,
 ) -> Option<BootBundleSourceLeaseReceipt> {
+    if let Some(identity) = page.m1_local_source() {
+        return Some(BootBundleSourceLeaseReceipt::from_m1_local(identity));
+    }
     BootBundleSourceLeaseReceipt::new(
         page.boot_attempt(),
         page.physical_slot_generation(),
@@ -3636,6 +3640,7 @@ fn verification_status(error: BootGenerationVerificationError) -> KernelStatus {
         | BootGenerationVerificationError::SourceLeaseSlotMismatch
         | BootGenerationVerificationError::SourceLeaseLengthMismatch
         | BootGenerationVerificationError::SourceLeaseDigestMismatch
+        | BootGenerationVerificationError::SourceLeaseLocalIdentityMismatch
         | BootGenerationVerificationError::ObjectDigestMismatch { .. }
         | BootGenerationVerificationError::KernelImageObjectMismatch
         | BootGenerationVerificationError::RootImageObjectMismatch { .. } => {

@@ -7,7 +7,7 @@
 use core::mem::MaybeUninit;
 
 use shared::{
-    boot_bundle::{BootBundleSourceRollbackReceipt, MAX_BOOT_ROOTS},
+    boot_bundle::{BootBundleSourceRollbackReceipt, M1LocalSourceIdentity, MAX_BOOT_ROOTS},
     boot_kernel::boot_generation_materialized_digest,
     device_gateway::DeviceGatewayOperationId,
     invocation_policy::MAX_INVOCATION_POLICY_RULES_PER_SET,
@@ -458,6 +458,7 @@ pub struct BootGenerationRollbackReceipt {
     generation: BootGenerationId,
     bundle_digest: [u8; 32],
     source_lease_epoch: u64,
+    m1_local_source: Option<M1LocalSourceIdentity>,
     released_objects: u32,
     released_mappings: u32,
     released_pages: u64,
@@ -472,6 +473,7 @@ impl BootGenerationRollbackReceipt {
         generation: BootGenerationId,
         bundle_digest: [u8; 32],
         source_lease_epoch: u64,
+        m1_local_source: Option<M1LocalSourceIdentity>,
         released_objects: u32,
         released_mappings: u32,
         released_pages: u64,
@@ -485,10 +487,24 @@ impl BootGenerationRollbackReceipt {
         {
             return None;
         }
+        if let Some(identity) = m1_local_source {
+            if identity.source_lease_epoch() != source_lease_epoch {
+                return None;
+            }
+            let local_digest = identity.local_digest();
+            let mut index = 0;
+            while index < 32 {
+                if local_digest[index] != bundle_digest[index] {
+                    return None;
+                }
+                index += 1;
+            }
+        }
         Some(Self {
             generation,
             bundle_digest,
             source_lease_epoch,
+            m1_local_source,
             released_objects,
             released_mappings,
             released_pages,
@@ -509,6 +525,7 @@ impl BootGenerationRollbackReceipt {
             generation,
             bundle_digest,
             source_lease_epoch,
+            None,
             0,
             0,
             0,
@@ -524,6 +541,10 @@ impl BootGenerationRollbackReceipt {
 
     pub const fn source_lease_epoch(self) -> u64 {
         self.source_lease_epoch
+    }
+
+    pub const fn m1_local_source(self) -> Option<M1LocalSourceIdentity> {
+        self.m1_local_source
     }
 
     pub const fn bundle_digest(self) -> [u8; 32] {
@@ -2411,6 +2432,7 @@ impl BootGenerationLedger {
         let source = self.source_lease.expect("phase has source provenance");
         let facts = receipt.facts();
         if facts.boot_generation() != generation.raw()
+            || facts.m1_local_source() != source.m1_local_source()
             || facts.boot_attempt() != source.boot_attempt()
             || facts.boot_attempt() != blueprint.boot_attempt
             // Clock v1 binds ClockEpoch to the durable HiveBase boot-attempt sequence. Never
@@ -2916,6 +2938,9 @@ impl BootGenerationLedger {
             .expect("SourceReleasePending has a joint resident receipt");
         let release = receipt.source_release();
         if Some(receipt.bound()) != self.inventory_bound
+            || release.m1_local_source() != source.m1_local_source()
+            || (release.m1_local_source().is_some()
+                && release.root_set_digest() != resident.root_set_digest())
             || release.boot_attempt() != source.boot_attempt()
             || release.physical_slot_generation() != source.physical_slot_generation()
             || release.source_lease_epoch() != source.source_lease_epoch()
@@ -6035,6 +6060,7 @@ impl BootGenerationLedger {
             .expect("prepublication phase has source provenance");
         let source_rollback = acknowledgment.source_rollback();
         if Some(acknowledgment.bound()) != self.inventory_bound
+            || source_rollback.m1_local_source() != source.m1_local_source()
             || source_rollback.boot_attempt() != source.boot_attempt()
             || source_rollback.physical_slot_generation() != source.physical_slot_generation()
             || source_rollback.source_lease_epoch() != receipt.source_lease_epoch
@@ -6087,6 +6113,11 @@ impl BootGenerationLedger {
         if receipt.generation != self.generation.expect("phase has generation")
             || receipt.bundle_digest != blueprint.bundle_digest
             || receipt.source_lease_epoch != expected_source_epoch
+            || receipt.m1_local_source
+                != self
+                    .source_lease
+                    .expect("phase has source")
+                    .m1_local_source()
         {
             return Err(BootGenerationLedgerError::InvalidRollbackReceipt);
         }
@@ -12683,5 +12714,158 @@ mod runtime_gate_tests {
             Some(child_completion)
         );
         assert!(ledger.root_completion_acknowledged[child_index]);
+    }
+}
+
+#[cfg(test)]
+mod m1_terminal_identity_tests {
+    use super::*;
+    use shared::{
+        boot_bundle::{BootBundleSourceLeaseReceipt, BootBundleSourceReleaseReceipt},
+        boot_private_handoff::BootInventoryBindingFacts,
+    };
+
+    fn identity(workspace: u64) -> M1LocalSourceIdentity {
+        M1LocalSourceIdentity::new(
+            2, 3, 4, [0x31; 32], false, workspace, 8192, 4096, [0x32; 32],
+        )
+        .unwrap()
+    }
+    // A ledger fixture exercises only retained terminal admission, not native M1 startup.
+    fn ledger(identity: M1LocalSourceIdentity, phase: BootGenerationPhase) -> BootGenerationLedger {
+        let generation = BootGenerationId::new(7).unwrap();
+        let mut ledger = BootGenerationLedger::new();
+        ledger.generation = Some(generation);
+        BootGenerationPolicyRegistry::init_into(&mut ledger.invocation_policies, generation);
+        ledger.policy_generation = Some(generation);
+        ledger.source_lease = Some(BootBundleSourceLeaseReceipt::from_m1_local(identity));
+        ledger.blueprint = Some(crate::boot_generation::boot_generation_blueprint_for_test(
+            identity.local_digest(),
+            1,
+            0,
+            0,
+            BootGenerationRequirements::default(),
+            [None; MAX_BOOT_ROOTS],
+        ));
+        let facts = BootInventoryBindingFacts::new(
+            7,
+            2,
+            3,
+            4,
+            identity.local_digest(),
+            [0x41; 32],
+            [0x42; 32],
+            [0x43; 32],
+            9,
+            2,
+        )
+        .unwrap()
+        .with_m1_local_source(Some(identity))
+        .unwrap();
+        ledger.inventory_bound = Some(BootInventoryBoundReceipt::from_test(facts, 4096, 1, 1));
+        ledger.resident_receipt = Some(BootResidentMaterializationReceipt {
+            generation,
+            source_lease_epoch: 4,
+            bundle_digest: identity.local_digest(),
+            root_mask: 1,
+            resident_pages: 1,
+            resident_attachments: 1,
+            root_set_digest: [0x51; 32],
+            materialized_operation_digest: [0x52; 32],
+        });
+        ledger.phase = phase;
+        ledger
+    }
+    #[test]
+    fn m1_frozen_ack_requires_same_retained_local_source_and_resident_root_set() {
+        for variant in 0..3 {
+            let mut ledger = ledger(identity(12), BootGenerationPhase::SourceReleasePending);
+            let receipt_identity = if variant == 1 {
+                identity(13)
+            } else {
+                identity(12)
+            };
+            let root_set = if variant == 2 { [0x53; 32] } else { [0x51; 32] };
+            let mut facts = ledger.inventory_bound.unwrap().facts();
+            if variant == 1 {
+                facts = BootInventoryBindingFacts::new(
+                    7,
+                    2,
+                    3,
+                    4,
+                    receipt_identity.local_digest(),
+                    [0x41; 32],
+                    [0x42; 32],
+                    [0x43; 32],
+                    9,
+                    2,
+                )
+                .unwrap()
+                .with_m1_local_source(Some(receipt_identity))
+                .unwrap();
+            }
+            let bound = BootInventoryBoundReceipt::from_test(facts, 4096, 1, 1);
+            let release = BootBundleSourceReleaseReceipt::from_m1_local(
+                receipt_identity,
+                7,
+                [0x52; 32],
+                root_set,
+            )
+            .unwrap();
+            let frozen = BootInventoryFrozenReceipt::from_test(bound, release).unwrap();
+            let before = ledger.transition_sequence;
+            if variant == 0 {
+                ledger.acknowledge_inventory_frozen(frozen).unwrap();
+                assert_eq!(ledger.phase(), BootGenerationPhase::RootsMaterialized);
+                ledger.acknowledge_inventory_frozen(frozen).unwrap();
+            } else {
+                assert_eq!(
+                    ledger.acknowledge_inventory_frozen(frozen),
+                    Err(BootGenerationLedgerError::WrongSourceLease)
+                );
+                assert_eq!(ledger.phase(), BootGenerationPhase::SourceReleasePending);
+                assert_eq!(ledger.transition_sequence, before);
+                assert!(ledger.inventory_frozen.is_none());
+            }
+        }
+    }
+    #[test]
+    fn m1_failed_ack_requires_actual_cleanup_identity_and_exact_retry() {
+        let mut ledger = ledger(identity(12), BootGenerationPhase::InventoryBound);
+        let make = |local| {
+            BootGenerationRollbackReceipt::from_materializer_cleanup(
+                BootGenerationId::new(7).unwrap(),
+                [0x32; 32],
+                4,
+                Some(local),
+                1,
+                1,
+                1,
+                1,
+                1,
+                [0x61; 32],
+            )
+            .unwrap()
+        };
+        let rollback = make(identity(12));
+        let bound = ledger.inventory_bound.unwrap();
+        let source =
+            BootBundleSourceRollbackReceipt::from_m1_local(identity(12), 7, [0x61; 32]).unwrap();
+        let failed = BootInventoryFailedReceipt::from_test(bound, source).unwrap();
+        let before = ledger.transition_sequence;
+        assert_eq!(
+            ledger.acknowledge_inventory_failed(make(identity(13)), failed),
+            Err(BootGenerationLedgerError::InvalidRollbackReceipt)
+        );
+        assert_eq!(ledger.transition_sequence, before);
+        assert_eq!(ledger.phase(), BootGenerationPhase::InventoryBound);
+        ledger
+            .acknowledge_inventory_failed(rollback, failed)
+            .unwrap();
+        assert_eq!(ledger.phase(), BootGenerationPhase::Empty);
+        ledger
+            .acknowledge_inventory_failed(rollback, failed)
+            .unwrap();
+        assert!(ledger.source_lease.is_none());
     }
 }

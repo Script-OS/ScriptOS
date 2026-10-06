@@ -792,6 +792,27 @@ impl M1BootSourceBufferSeal {
     pub(crate) const fn committed(&self) -> M1CommittedBootAttempt {
         self.committed
     }
+
+    /// Authenticated local provenance data from the retained parent. These copyable facts do
+    /// not enter Borrowed or authorize a publication/terminal; the original owner must do so.
+    pub(crate) fn local_presentations(
+        &self,
+    ) -> Result<[super::BootSourcePresentation; 2], BootStoreError> {
+        let backings = self.local_aperture_backings()?;
+        let make = |backing: crate::boot_reservation::BootSourceApertureBacking| {
+            let identity = backing
+                .m1_local_identity()
+                .ok_or(BootStoreError::InvalidSourceSeal)?;
+            Ok(super::BootSourcePresentation {
+                lease: shared::boot_bundle::BootBundleSourceLeaseReceipt::from_m1_local(identity),
+                generation_sequence: self.source_policy.generation_sequence,
+                trust_policy_epoch: self.committed.selected.trust_policy_epoch,
+                machine_policy_digest: self.committed.selected.machine_policy_digest,
+                block_resource_digest: self.committed.selected.resource.resource_digest(),
+            })
+        };
+        Ok([make(backings[0])?, make(backings[1])?])
+    }
     pub(crate) const fn source_reservation_epoch(&self) -> u64 {
         self.source_reservation_epoch
     }

@@ -148,7 +148,7 @@ const OBJECT_REGISTRY_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootMemoryObjectRegistry
 const OBJECT_REGISTRY_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootMemoryObjectRegistry v4\0";
 const CAPACITY_RECEIPT_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootCapacityJournal v4\0";
 const ROOT_MATERIALIZATION_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootRootMaterialization v4\0";
-const MATERIALIZER_ROLLBACK_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootMaterializerRollback v2\0";
+const MATERIALIZER_ROLLBACK_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootMaterializerRollback v3\0";
 pub(crate) const MAX_BOOT_MEMORY_OBJECTS: usize = MAX_BOOT_ROOTS * MAX_ROOT_IMAGE_MAPPINGS;
 pub(crate) const MAX_BOOT_RESIDENT_PAGES: usize =
     shared::boot_private_handoff::BOOT_PRIVATE_RESIDENT_PAGE_SLOTS;
@@ -614,6 +614,7 @@ pub(crate) struct BootMaterializerRollbackReceipt {
     generation: BootGenerationId,
     bundle_digest: [u8; 32],
     source_lease_epoch: u64,
+    m1_local_source: Option<shared::boot_bundle::M1LocalSourceIdentity>,
     released_objects: u32,
     released_mappings: u32,
     released_pages: u64,
@@ -659,6 +660,7 @@ impl BootMaterializerRollbackReceipt {
             self.generation,
             self.bundle_digest,
             self.source_lease_epoch,
+            self.m1_local_source,
             self.released_objects,
             self.released_mappings,
             self.released_pages,
@@ -1233,6 +1235,7 @@ pub(crate) struct BootRootMaterializer<
     blueprint: BootGenerationBlueprint,
     source_boot_attempt: u64,
     source_physical_slot_generation: u64,
+    source_m1_local_identity: Option<shared::boot_bundle::M1LocalSourceIdentity>,
     source_lease_epoch: u64,
     phase: BootMaterializerPhase,
     root_launch_capacity: [MaybeUninit<PreparedBootLaunchCapacity>; MAX_BOOT_ROOTS],
@@ -1389,7 +1392,11 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
             .map_err(|_| BootMaterializerError::WrongTransaction)?;
         let source_lease_epoch = source_lease.source_lease_epoch();
         validate_blueprint_capacity::<OBJECTS, PAGES>(generation, blueprint)?;
-        let rollback_digest_state = rollback_digest_seed(generation, blueprint.bundle_digest);
+        let rollback_digest_state = rollback_digest_seed(
+            generation,
+            blueprint.bundle_digest,
+            source_lease.m1_local_source(),
+        );
 
         let this = out.as_mut_ptr();
         // SAFETY: every field is written exactly once and no reference to `Self` is formed until
@@ -1402,6 +1409,8 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
             core::ptr::addr_of_mut!((*this).source_physical_slot_generation)
                 .write(source_lease.physical_slot_generation());
             core::ptr::addr_of_mut!((*this).source_lease_epoch).write(source_lease_epoch);
+            core::ptr::addr_of_mut!((*this).source_m1_local_identity)
+                .write(source_lease.m1_local_source());
             core::ptr::addr_of_mut!((*this).phase)
                 .write(BootMaterializerPhase::LifecycleCapacityOpen);
             write_uninit(core::ptr::addr_of_mut!((*this).root_launch_capacity));
@@ -8546,6 +8555,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                 generation: self.generation,
                 bundle_digest: self.blueprint.bundle_digest,
                 source_lease_epoch: self.source_lease_epoch,
+                m1_local_source: self.source_m1_local_identity,
                 released_objects: self.rollback_released_objects,
                 released_mappings: self.rollback_released_mappings,
                 released_pages: self.rollback_released_pages,
@@ -8930,6 +8940,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                 generation: self.generation,
                 bundle_digest: self.blueprint.bundle_digest,
                 source_lease_epoch: self.source_lease_epoch,
+                m1_local_source: self.source_m1_local_identity,
                 released_objects: self.rollback_released_objects,
                 released_mappings: self.rollback_released_mappings,
                 released_pages: self.rollback_released_pages,
@@ -9257,6 +9268,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                 generation: self.generation,
                 bundle_digest: self.blueprint.bundle_digest,
                 source_lease_epoch: self.source_lease_epoch,
+                m1_local_source: self.source_m1_local_identity,
                 released_objects: self.rollback_released_objects,
                 released_mappings: self.rollback_released_mappings,
                 released_pages: self.rollback_released_pages,
@@ -10015,6 +10027,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
             generation: self.generation,
             bundle_digest: self.blueprint.bundle_digest,
             source_lease_epoch: self.source_lease_epoch,
+            m1_local_source: self.source_m1_local_identity,
             released_objects: self.rollback_released_objects,
             released_mappings: self.rollback_released_mappings,
             released_pages: self.rollback_released_pages,
@@ -10281,6 +10294,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
             .map_err(|_| BootMaterializerError::WrongTransaction)?;
         if transaction.generation() != self.generation
             || transaction.blueprint_ref() != &self.blueprint
+            || source_lease.m1_local_source() != self.source_m1_local_identity
             || source_lease.boot_attempt() != self.source_boot_attempt
             || source_lease.physical_slot_generation() != self.source_physical_slot_generation
             || source_lease.source_lease_epoch() != self.source_lease_epoch
@@ -11183,11 +11197,20 @@ fn hash_live_page(
     }
 }
 
-fn rollback_digest_seed(generation: BootGenerationId, bundle_digest: [u8; 32]) -> [u8; 32] {
+fn rollback_digest_seed(
+    generation: BootGenerationId,
+    bundle_digest: [u8; 32],
+    m1_local_source: Option<shared::boot_bundle::M1LocalSourceIdentity>,
+) -> [u8; 32] {
     let mut hasher = blake3::Hasher::new();
     hasher.update(MATERIALIZER_ROLLBACK_DIGEST_DOMAIN);
     hasher.update(&generation.raw().to_le_bytes());
     hasher.update(&bundle_digest);
+    hasher.update(
+        &m1_local_source
+            .map(|identity| identity.canonical_bytes())
+            .unwrap_or([0; 120]),
+    );
     *hasher.finalize().as_bytes()
 }
 

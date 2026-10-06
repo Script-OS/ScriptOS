@@ -110,6 +110,7 @@ fn encode_terminal_request(
         receipt_digest: [0; 32],
         failure_reason: 0,
         root_set_digest,
+        m1_local_source: facts.m1_local_source(),
     };
     BootPrivateHandoffPage::new(parts).ok()?.encode().ok()
 }
@@ -254,6 +255,7 @@ pub(crate) fn rollback_inventory_generation(
     if rollback.generation().raw() != facts.boot_generation()
         || rollback.bundle_digest() != facts.bundle_digest()
         || rollback.source_lease_epoch() != facts.source_lease_epoch()
+        || rollback.m1_local_source() != facts.m1_local_source()
     {
         return Err(KernelStatus::StalePermit);
     }
@@ -338,7 +340,8 @@ impl BootInventoryBoundReceipt {
             request.inventory_digest(),
             request.resource_operation_floor(),
             transition_sequence,
-        )?;
+        )?
+        .with_m1_local_source(request.m1_local_source())?;
         let binding_digest = facts.binding_digest();
         let mut expected_response = request.parts();
         expected_response.owner = HandoffOwner::HiveBase;
@@ -443,14 +446,22 @@ impl BootInventoryFrozenReceipt {
         if !matches_terminal_response(bound, request, page, HandoffOperation::CommitMaterialized) {
             return None;
         }
-        let source_release = BootBundleSourceReleaseReceipt::new(
-            page.boot_attempt(),
-            page.physical_slot_generation(),
-            page.source_lease_epoch(),
-            page.boot_generation(),
-            page.bundle_digest(),
-            page.operation_digest(),
-        )?;
+        let source_release = match page.m1_local_source() {
+            Some(identity) => BootBundleSourceReleaseReceipt::from_m1_local(
+                identity,
+                page.boot_generation(),
+                page.operation_digest(),
+                page.root_set_digest(),
+            )?,
+            None => BootBundleSourceReleaseReceipt::new(
+                page.boot_attempt(),
+                page.physical_slot_generation(),
+                page.source_lease_epoch(),
+                page.boot_generation(),
+                page.bundle_digest(),
+                page.operation_digest(),
+            )?,
+        };
         Some(Self {
             bound,
             source_release,
@@ -488,7 +499,8 @@ impl BootInventoryFrozenReceipt {
         source_release: BootBundleSourceReleaseReceipt,
     ) -> Option<Self> {
         let facts = bound.facts();
-        if source_release.boot_attempt() != facts.boot_attempt()
+        if source_release.m1_local_source() != facts.m1_local_source()
+            || source_release.boot_attempt() != facts.boot_attempt()
             || source_release.physical_slot_generation() != facts.physical_slot_generation()
             || source_release.source_lease_epoch() != facts.source_lease_epoch()
             || source_release.boot_generation() != facts.boot_generation()
@@ -532,14 +544,21 @@ impl BootInventoryFailedReceipt {
         if !matches_terminal_response(bound, request, page, HandoffOperation::CommitRolledBack) {
             return None;
         }
-        let source_rollback = BootBundleSourceRollbackReceipt::new(
-            page.boot_attempt(),
-            page.physical_slot_generation(),
-            page.source_lease_epoch(),
-            page.boot_generation(),
-            page.bundle_digest(),
-            page.operation_digest(),
-        )?;
+        let source_rollback = match page.m1_local_source() {
+            Some(identity) => BootBundleSourceRollbackReceipt::from_m1_local(
+                identity,
+                page.boot_generation(),
+                page.operation_digest(),
+            )?,
+            None => BootBundleSourceRollbackReceipt::new(
+                page.boot_attempt(),
+                page.physical_slot_generation(),
+                page.source_lease_epoch(),
+                page.boot_generation(),
+                page.bundle_digest(),
+                page.operation_digest(),
+            )?,
+        };
         Some(Self {
             bound,
             source_rollback,
@@ -569,7 +588,8 @@ impl BootInventoryFailedReceipt {
         source_rollback: BootBundleSourceRollbackReceipt,
     ) -> Option<Self> {
         let facts = bound.facts();
-        if source_rollback.boot_attempt() != facts.boot_attempt()
+        if source_rollback.m1_local_source() != facts.m1_local_source()
+            || source_rollback.boot_attempt() != facts.boot_attempt()
             || source_rollback.physical_slot_generation() != facts.physical_slot_generation()
             || source_rollback.source_lease_epoch() != facts.source_lease_epoch()
             || source_rollback.boot_generation() != facts.boot_generation()
@@ -608,6 +628,7 @@ fn matches_terminal_response(
         && request.sequence() == handoff_sequence
         && request.correlation_digest() == bound.response_message_digest()
         && request.boot_generation() == facts.boot_generation()
+        && request.m1_local_source() == facts.m1_local_source()
         && request.boot_attempt() == facts.boot_attempt()
         && request.physical_slot_generation() == facts.physical_slot_generation()
         && request.source_lease_epoch() == facts.source_lease_epoch()
@@ -629,6 +650,7 @@ fn matches_terminal_response(
         && response.sequence() == request.sequence()
         && response.correlation_digest() == request.message_digest()
         && response.boot_generation() == request.boot_generation()
+        && response.m1_local_source() == request.m1_local_source()
         && response.boot_attempt() == request.boot_attempt()
         && response.physical_slot_generation() == request.physical_slot_generation()
         && response.source_lease_epoch() == request.source_lease_epoch()
@@ -656,6 +678,7 @@ mod tests {
     extern crate std;
 
     use super::*;
+    use shared::boot_bundle::M1LocalSourceIdentity;
     use shared::boot_private_handoff::{
         BootPrivateHandoffPage, BootPrivateHandoffParts, BOOT_PRIVATE_HANDOFF_PAGE_BYTES,
     };
@@ -687,7 +710,39 @@ mod tests {
             receipt_digest: [0; 32],
             failure_reason: 0,
             root_set_digest: [0; 32],
+            m1_local_source: None,
         }
+    }
+
+    fn m1_identity(
+        system: bool,
+        source_digest: [u8; 32],
+        workspace_id: u64,
+        local_offset: u64,
+    ) -> M1LocalSourceIdentity {
+        M1LocalSourceIdentity::new(
+            2,
+            3,
+            4,
+            source_digest,
+            system,
+            workspace_id,
+            local_offset,
+            4096,
+            [5; 32],
+        )
+        .unwrap()
+    }
+
+    fn m1_presented_parts(identity: M1LocalSourceIdentity) -> BootPrivateHandoffParts {
+        let mut parts = presented_parts();
+        parts.source_lease_epoch = identity.source_lease_epoch();
+        parts.bundle_bytes = identity.local_bytes();
+        parts.source_window_id = identity.source_lease_epoch();
+        parts.source_window_bytes = identity.local_bytes().next_multiple_of(4096);
+        parts.bundle_digest = identity.local_digest();
+        parts.m1_local_source = Some(identity);
+        parts
     }
 
     fn encode(parts: BootPrivateHandoffParts) -> [u8; BOOT_PRIVATE_HANDOFF_PAGE_BYTES] {
@@ -704,12 +759,14 @@ mod tests {
         encode(parts)
     }
 
-    fn bind_exchange() -> (
+    fn bind_exchange_from_parts(
+        presented_parts: BootPrivateHandoffParts,
+    ) -> (
         [u8; BOOT_PRIVATE_HANDOFF_PAGE_BYTES],
         [u8; BOOT_PRIVATE_HANDOFF_PAGE_BYTES],
         [u8; BOOT_PRIVATE_HANDOFF_PAGE_BYTES],
     ) {
-        let presented = encode(presented_parts());
+        let presented = encode(presented_parts);
         let presented_view = BootPrivateHandoffPage::parse_digest_verified(&presented).unwrap();
         let request =
             encode_bind_generation_request(presented_view, BootGenerationId::new(1).unwrap())
@@ -729,6 +786,8 @@ mod tests {
             request_page.resource_operation_floor(),
             request_page.inventory_transition_sequence() + 1,
         )
+        .unwrap()
+        .with_m1_local_source(request_page.m1_local_source())
         .unwrap();
         let mut response = request_page.parts();
         response.owner = HandoffOwner::HiveBase;
@@ -737,6 +796,14 @@ mod tests {
         response.inventory_transition_sequence = facts.inventory_transition_sequence();
         response.binding_digest = facts.binding_digest();
         (presented, request, encode_success(response))
+    }
+
+    fn bind_exchange() -> (
+        [u8; BOOT_PRIVATE_HANDOFF_PAGE_BYTES],
+        [u8; BOOT_PRIVATE_HANDOFF_PAGE_BYTES],
+        [u8; BOOT_PRIVATE_HANDOFF_PAGE_BYTES],
+    ) {
+        bind_exchange_from_parts(presented_parts())
     }
 
     #[test]
@@ -850,12 +917,47 @@ mod tests {
         }
     }
 
+    fn m1_bound_receipt(identity: M1LocalSourceIdentity) -> BootInventoryBoundReceipt {
+        let (presented, expected_request, response) =
+            bind_exchange_from_parts(m1_presented_parts(identity));
+        let presented_view = BootPrivateHandoffPage::parse_digest_verified(&presented).unwrap();
+        let mut exchange = CapturingExchange {
+            response: Some(response),
+            request: None,
+            calls: 0,
+        };
+        let bound = bind_inventory_generation(
+            presented_view,
+            BootGenerationId::new(1).unwrap(),
+            &mut exchange,
+        )
+        .unwrap();
+        assert_eq!(exchange.calls, 1);
+        assert_eq!(exchange.request, Some(expected_request));
+        let request = BootPrivateHandoffPage::parse_digest_verified(&expected_request)
+            .unwrap()
+            .page();
+        assert_eq!(request.m1_local_source(), Some(identity));
+        assert_eq!(
+            request.correlation_digest(),
+            presented_view.page().message_digest()
+        );
+        assert_eq!(bound.facts().m1_local_source(), Some(identity));
+        bound
+    }
+
     fn rollback_receipt(bound: BootInventoryBoundReceipt) -> BootGenerationRollbackReceipt {
         let facts = bound.facts();
-        BootGenerationRollbackReceipt::from_test(
+        BootGenerationRollbackReceipt::from_materializer_cleanup(
             BootGenerationId::new(facts.boot_generation()).unwrap(),
             facts.bundle_digest(),
             facts.source_lease_epoch(),
+            facts.m1_local_source(),
+            0,
+            0,
+            0,
+            0,
+            0,
             [0x42; 32],
         )
         .unwrap()
@@ -1053,5 +1155,206 @@ mod tests {
             wrong_response
         )
         .is_none());
+    }
+
+    #[test]
+    fn m1_source_bound_frozen_and_failed_clients_preserve_identity_and_rootset() {
+        let identity = m1_identity(true, [0x51; 32], 11, 4096);
+        let (presented, expected_bind_request, bind_response) =
+            bind_exchange_from_parts(m1_presented_parts(identity));
+        let presented_view = BootPrivateHandoffPage::parse_digest_verified(&presented).unwrap();
+        let mut bind_exchange = CapturingExchange {
+            response: Some(bind_response),
+            request: None,
+            calls: 0,
+        };
+        let bound = bind_inventory_generation(
+            presented_view,
+            BootGenerationId::new(1).unwrap(),
+            &mut bind_exchange,
+        )
+        .unwrap();
+        assert_eq!(bind_exchange.calls, 1);
+        assert_eq!(bind_exchange.request, Some(expected_bind_request));
+        assert_eq!(bound.facts().m1_local_source(), Some(identity));
+
+        let root_set_digest = [0x43; 32];
+        let (expected_freeze_request, freeze_response) =
+            terminal_exchange(bound, HandoffOperation::CommitMaterialized);
+        let mut freeze_exchange = CapturingExchange {
+            response: Some(freeze_response),
+            request: None,
+            calls: 0,
+        };
+        let frozen =
+            freeze_inventory_generation(bound, [0x41; 32], root_set_digest, &mut freeze_exchange)
+                .unwrap();
+        assert_eq!(freeze_exchange.calls, 1);
+        assert_eq!(freeze_exchange.request, Some(expected_freeze_request));
+        let freeze_request =
+            BootPrivateHandoffPage::parse_digest_verified(&expected_freeze_request)
+                .unwrap()
+                .page();
+        assert_eq!(freeze_request.m1_local_source(), Some(identity));
+        assert_eq!(freeze_request.root_set_digest(), root_set_digest);
+        assert_eq!(frozen.bound().facts().m1_local_source(), Some(identity));
+        assert_eq!(frozen.source_release().m1_local_source(), Some(identity));
+        assert_eq!(frozen.source_release().root_set_digest(), root_set_digest);
+        assert_eq!(
+            frozen.source_release().bundle_digest(),
+            identity.local_digest()
+        );
+
+        let rollback = rollback_receipt(bound);
+        assert_eq!(rollback.m1_local_source(), Some(identity));
+        let (expected_rollback_request, rollback_response) =
+            terminal_exchange(bound, HandoffOperation::CommitRolledBack);
+        let mut rollback_exchange = CapturingExchange {
+            response: Some(rollback_response),
+            request: None,
+            calls: 0,
+        };
+        let failed =
+            rollback_inventory_generation(bound, rollback, &mut rollback_exchange).unwrap();
+        assert_eq!(rollback_exchange.calls, 1);
+        assert_eq!(rollback_exchange.request, Some(expected_rollback_request));
+        let rollback_request =
+            BootPrivateHandoffPage::parse_digest_verified(&expected_rollback_request)
+                .unwrap()
+                .page();
+        assert_eq!(rollback_request.m1_local_source(), Some(identity));
+        assert_eq!(rollback_request.root_set_digest(), [0; 32]);
+        assert_eq!(failed.bound().facts().m1_local_source(), Some(identity));
+        assert_eq!(failed.source_rollback().m1_local_source(), Some(identity));
+        assert_eq!(
+            failed.source_rollback().bundle_digest(),
+            identity.local_digest()
+        );
+        assert_eq!(
+            failed.source_rollback().rollback_digest(),
+            rollback.rollback_digest()
+        );
+    }
+
+    #[test]
+    fn m1_bind_and_terminal_clients_reject_legal_identity_cross_wires_and_downgrade() {
+        let identity = m1_identity(true, [0x51; 32], 11, 4096);
+        let alternate_identities = [
+            m1_identity(false, [0x51; 32], 12, 8192),
+            m1_identity(true, [0x91; 32], 11, 4096),
+            m1_identity(false, [0x51; 32], 11, 12288),
+        ];
+
+        for alternate in alternate_identities {
+            let (presented, expected_request, response) =
+                bind_exchange_from_parts(m1_presented_parts(identity));
+            let mut response_parts = BootPrivateHandoffPage::parse_digest_verified(&response)
+                .unwrap()
+                .page()
+                .parts();
+            response_parts.m1_local_source = Some(alternate);
+            response_parts.binding_digest = BootInventoryBindingFacts::new(
+                response_parts.boot_generation,
+                response_parts.boot_attempt,
+                response_parts.physical_slot_generation,
+                response_parts.source_lease_epoch,
+                response_parts.bundle_digest,
+                response_parts.machine_policy_digest,
+                response_parts.block_resource_digest,
+                response_parts.inventory_digest,
+                response_parts.resource_operation_floor,
+                response_parts.inventory_transition_sequence,
+            )
+            .unwrap()
+            .with_m1_local_source(Some(alternate))
+            .unwrap()
+            .binding_digest();
+            let response = encode_success(response_parts);
+            let mut exchange = CapturingExchange {
+                response: Some(response),
+                request: None,
+                calls: 0,
+            };
+            assert_eq!(
+                bind_inventory_generation(
+                    BootPrivateHandoffPage::parse_digest_verified(&presented).unwrap(),
+                    BootGenerationId::new(1).unwrap(),
+                    &mut exchange,
+                ),
+                Err(KernelStatus::StalePermit),
+                "Bound must reject a valid but different VM/workspace/source identity"
+            );
+            assert_eq!(exchange.calls, 1);
+            assert_eq!(exchange.request, Some(expected_request));
+
+            let bound = m1_bound_receipt(identity);
+            let (_, response) = terminal_exchange(bound, HandoffOperation::CommitMaterialized);
+            let mut response_parts = BootPrivateHandoffPage::parse_digest_verified(&response)
+                .unwrap()
+                .page()
+                .parts();
+            response_parts.m1_local_source = Some(alternate);
+            let mut exchange = CapturingExchange {
+                response: Some(encode_success(response_parts)),
+                request: None,
+                calls: 0,
+            };
+            assert_eq!(
+                freeze_inventory_generation(bound, [0x41; 32], [0x43; 32], &mut exchange),
+                Err(KernelStatus::StalePermit),
+                "terminal response must match the exact Bound identity"
+            );
+            assert_eq!(exchange.calls, 1);
+
+            let (_, response) = terminal_exchange(bound, HandoffOperation::CommitRolledBack);
+            let mut response_parts = BootPrivateHandoffPage::parse_digest_verified(&response)
+                .unwrap()
+                .page()
+                .parts();
+            response_parts.m1_local_source = Some(alternate);
+            let rollback = rollback_receipt(bound);
+            let mut exchange = CapturingExchange {
+                response: Some(encode_success(response_parts)),
+                request: None,
+                calls: 0,
+            };
+            assert_eq!(
+                rollback_inventory_generation(bound, rollback, &mut exchange),
+                Err(KernelStatus::StalePermit),
+                "Failed response must retain the exact Bound identity"
+            );
+            assert_eq!(exchange.calls, 1);
+        }
+
+        let bound = m1_bound_receipt(identity);
+        for operation in [
+            HandoffOperation::CommitMaterialized,
+            HandoffOperation::CommitRolledBack,
+        ] {
+            let (_, response) = terminal_exchange(bound, operation);
+            let mut response_parts = BootPrivateHandoffPage::parse_digest_verified(&response)
+                .unwrap()
+                .page()
+                .parts();
+            response_parts.m1_local_source = None;
+            let mut exchange = CapturingExchange {
+                response: Some(encode_success(response_parts)),
+                request: None,
+                calls: 0,
+            };
+            let result = match operation {
+                HandoffOperation::CommitMaterialized => {
+                    freeze_inventory_generation(bound, [0x41; 32], [0x43; 32], &mut exchange)
+                        .map(|_| ())
+                }
+                HandoffOperation::CommitRolledBack => {
+                    rollback_inventory_generation(bound, rollback_receipt(bound), &mut exchange)
+                        .map(|_| ())
+                }
+                _ => unreachable!(),
+            };
+            assert_eq!(result, Err(KernelStatus::StalePermit));
+            assert_eq!(exchange.calls, 1);
+        }
     }
 }

@@ -879,7 +879,8 @@ pub fn prepare_formal_bootstrap<'source>(
     }
     let presented = BootPrivateHandoffPage::parse_digest_verified(control_page)?;
     let page = presented.page();
-    if page.owner() != HandoffOwner::HiveBase
+    if page.m1_local_source().is_some()
+        || page.owner() != HandoffOwner::HiveBase
         || page.operation() != HandoffOperation::SourcePresented
         || page.status() != HandoffStatus::Success
     {
@@ -1611,6 +1612,7 @@ mod tests {
             receipt_digest: [0; 32],
             failure_reason: 0,
             root_set_digest: [0; 32],
+            m1_local_source: None,
         })
         .unwrap()
         .encode()
@@ -1658,6 +1660,38 @@ mod tests {
         }
         let leaf_page = (((arena[middle_slot] >> 10) << 12) - arena_gpa) / 4096;
         arena[leaf_page as usize * 512 + leaf]
+    }
+
+    #[test]
+    fn single_kernel_bootstrap_rejects_m1_before_preparing_page_table_commit() {
+        let source = bundle();
+        let mut parts = BootPrivateHandoffPage::parse_digest_verified(&handoff(&source))
+            .unwrap()
+            .page()
+            .parts();
+        let identity = shared::boot_bundle::M1LocalSourceIdentity::new(
+            parts.boot_attempt,
+            parts.physical_slot_generation,
+            parts.source_lease_epoch,
+            [0x71; 32],
+            true,
+            11,
+            4096,
+            parts.bundle_bytes,
+            parts.bundle_digest,
+        )
+        .unwrap();
+        parts.m1_local_source = Some(identity);
+        parts.source_window_id = identity.source_lease_epoch();
+        parts.source_window_bytes = parts.bundle_bytes.next_multiple_of(4096);
+        let page = BootPrivateHandoffPage::new(parts)
+            .unwrap()
+            .encode()
+            .unwrap();
+        assert!(matches!(
+            prepare_formal_bootstrap(&source, &page, state(), MACHINE_DIGEST, profile()),
+            Err(FormalBootstrapError::WrongHandoffState)
+        ));
     }
 
     #[test]

@@ -290,6 +290,7 @@ pub(crate) struct BootGenerationBindingRequest {
     block_resource_digest: [u8; 32],
     discovered_inventory_digest: [u8; 32],
     resource_operation_floor: u64,
+    m1_local_source: Option<shared::boot_bundle::M1LocalSourceIdentity>,
 }
 
 impl BootGenerationBindingRequest {
@@ -318,6 +319,7 @@ impl BootGenerationBindingRequest {
             return None;
         }
         Some(Self {
+            m1_local_source: None,
             boot_generation,
             boot_attempt,
             physical_slot_generation,
@@ -328,6 +330,26 @@ impl BootGenerationBindingRequest {
             discovered_inventory_digest,
             resource_operation_floor,
         })
+    }
+
+    pub(crate) fn with_m1_local_source(
+        mut self,
+        identity: Option<shared::boot_bundle::M1LocalSourceIdentity>,
+    ) -> Option<Self> {
+        if self.m1_local_source.is_some() && self.m1_local_source != identity {
+            return None;
+        }
+        if let Some(local) = identity {
+            if local.boot_attempt() != self.boot_attempt
+                || local.physical_slot_generation() != self.physical_slot_generation
+                || local.source_lease_epoch() != self.source_lease_epoch
+                || local.local_digest() != self.bundle_digest
+            {
+                return None;
+            }
+        }
+        self.m1_local_source = identity;
+        Some(self)
     }
 
     pub(crate) const fn boot_generation(self) -> u64 {
@@ -393,12 +415,19 @@ impl InventoryBoundReceipt {
             request.resource_operation_floor,
             transition_sequence,
         )
+        .and_then(|facts| facts.with_m1_local_source(request.m1_local_source))
         .ok_or(InventoryTransitionError::InvalidRequest)?;
         let binding_digest = facts.binding_digest();
         Ok(Self {
             facts,
             binding_digest,
         })
+    }
+
+    pub(crate) const fn m1_local_source(
+        self,
+    ) -> Option<shared::boot_bundle::M1LocalSourceIdentity> {
+        self.facts.m1_local_source()
     }
 
     pub(crate) const fn boot_generation(self) -> u64 {
@@ -450,7 +479,8 @@ impl InventoryBoundReceipt {
     }
 
     fn matches_request(self, request: BootGenerationBindingRequest) -> bool {
-        self.boot_generation() == request.boot_generation
+        self.m1_local_source() == request.m1_local_source
+            && self.boot_generation() == request.boot_generation
             && self.boot_attempt() == request.boot_attempt
             && self.physical_slot_generation() == request.physical_slot_generation
             && self.source_lease_epoch() == request.source_lease_epoch
@@ -1094,7 +1124,10 @@ impl InventoryAuthorityState {
             terminal_sequence,
             source_release.operation_digest(),
         )?;
-        if source_release.boot_attempt() != bound.boot_attempt()
+        if (source_release.m1_local_source().is_some()
+            && source_release.root_set_digest() != response.root_set_digest)
+            || source_release.m1_local_source() != bound.m1_local_source()
+            || source_release.boot_attempt() != bound.boot_attempt()
             || source_release.physical_slot_generation() != bound.physical_slot_generation()
             || source_release.source_lease_epoch() != bound.source_lease_epoch()
             || source_release.boot_generation() != bound.boot_generation()
@@ -1149,7 +1182,8 @@ impl InventoryAuthorityState {
             terminal_sequence,
             source_rollback.rollback_digest(),
         )?;
-        if source_rollback.boot_attempt() != bound.boot_attempt()
+        if source_rollback.m1_local_source() != bound.m1_local_source()
+            || source_rollback.boot_attempt() != bound.boot_attempt()
             || source_rollback.physical_slot_generation() != bound.physical_slot_generation()
             || source_rollback.source_lease_epoch() != bound.source_lease_epoch()
             || source_rollback.boot_generation() != bound.boot_generation()
@@ -1202,6 +1236,7 @@ fn validate_terminal_response(
     if response.owner != HandoffOwner::HiveBase
         || response.operation != operation
         || response.status != HandoffStatus::Success
+        || response.m1_local_source != bound.m1_local_source()
         || response.boot_generation != bound.boot_generation()
         || response.boot_attempt != bound.boot_attempt()
         || response.physical_slot_generation != bound.physical_slot_generation()
@@ -3503,6 +3538,7 @@ mod tests {
             receipt_digest: [0; 32],
             failure_reason: 0,
             root_set_digest,
+            m1_local_source: bound.m1_local_source(),
         };
         response.receipt_digest = boot_private_handoff_success_receipt_digest(response)
             .unwrap()
