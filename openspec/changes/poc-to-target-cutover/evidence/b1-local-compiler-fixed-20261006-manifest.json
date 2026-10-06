@@ -1,0 +1,49 @@
+{
+  "schema": "scriptos-root-fixed-compiler-review-v1",
+  "scope": "Independent fixed-source host/actual ScriptOS Native compilation and read-only consumer review; synthetic 9/4 root inputs, no full M1/native route/loan/terminal/guest claim.",
+  "fixed_implementation_commit": "13027be5b5d19443a2649ed002ca85fbe970aeec",
+  "published_parent": "6e7f5744f87c81ddcf3ed58965dee89d8b090198",
+  "review": {
+    "path": "openspec/changes/poc-to-target-cutover/reviews/20261006-b1-local-compiler-fixed-review.md",
+    "bytes": 10785,
+    "sha256": "378fde43bddd96ca119677264bbfbe19ab7fcff16675c697cb3cef777804ea83"
+  },
+  "archive": {
+    "path": "openspec/changes/poc-to-target-cutover/evidence/b1-local-compiler-fixed-20261006.tar.xz",
+    "bytes": 15550092,
+    "sha256": "3b2b2274a8a9b30cf81559b5bd0929ae57d12710cb293dd04ba6c8236b3ba54f"
+  },
+  "archive_inventory": {
+    "ordinary_members": 1241,
+    "indexed_payload_files": 1240,
+    "payload_bytes": 191922395,
+    "full_member_bytes_readback": true,
+    "safe_regular_members": true
+  },
+  "controls": {
+    "cargo_commands": 9,
+    "host_test_controls": 5,
+    "positive_test_executions": 31,
+    "distinct_crate_qualified_tests": 21,
+    "native_positive": 3,
+    "missing_input_negative": 1
+  },
+  "fixed_repo_inputs": {
+    "files": 655,
+    "bytes": 22310342
+  },
+  "peer_repo_join": {
+    "files": 228,
+    "bytes": 15425917,
+    "all_bytes_equal": true
+  },
+  "independent_qa": {
+    "path": "target/os-review-20261006/b1-m1-local-compiler-review/luna-inventory/root-replay-independent-qa.json",
+    "bytes": 20471,
+    "sha256": "b20b24fe6792141e1e1739ebb8be95606f3bcd9eede7bf4917ae37044fd105e3"
+  },
+  "pending": "2.3-kernel-identity",
+  "product_edits_by_root": 0,
+  "goal_status": "active",
+  "publication_status": "Prepared before publication; later commit/push and own-target cleanup receipts remain outside fixed archive."
+}

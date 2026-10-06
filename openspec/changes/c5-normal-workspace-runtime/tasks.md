@@ -79,6 +79,10 @@ shared 已将两侧固定索引与 pair 摘要纳入 v3 画像值层，正反测
 
 - [x] 2.3-local-compiler 沿原正式 SoS entry 接入受审阅的 pre-ELF 本地输入：两个 thin bin 共用原 entry/relocation/bootstrap/runtime body，既有 SingleKernel 保留完整 policy/None 合同，M1 只编译本 VM epoch、角色/workspace、root/grant/内存、placement 和 stack/table 尺寸，不含最终 ELF revision/pair 或 full machine/topology digest。用原 root policy、actual local bundle/kernel plan 与原 effect-free bootstrap planning 执行逐项拒绝；合法 M1 在取得 Prepared/PTE commit 许可前仍明确 NativeNotAdmitted，不绕过原 physical route/parent loan/execution/map/receipt 条件。生成九/四根本地输入并构建两份实际 ScriptOS Native SoS ELF，沿原 ELF→kernel pair producer 做后置输入字节对账与漂移拒绝；若 root/provisioning 为合成 fixture，只记录编译接线证据，不勾 actual NORMAL4 producer 或 B1 2.2/2.3/2.5 整体。
 
+### 2026-10-06：B1 原 kernel receipt 身份闭包前置
+
+- [ ] 2.3-kernel-identity 在原 HiveBase kernel preparation/execution-record 内补齐 M1 来源与本地批准路由的数据闭包：从同一已认证 parent/local view 及原 Manifest/native machine profile 区分 single/SYSTEM/normal，完整九元组沿原 presentation、planner、kernel receipt/digest、Bound matcher 与 mapper capability 保留并全等核对；拒绝 Some/None、VM/logical workspace/outer digest/bounds、physical workspace/root/VMID 或实际 kernel pair 串线。该片仅修复原只读 preparation/record 前置，不单独铸 Borrowed、不发布 local 映射、不提前关闭 parent，不放开 SoS NativeNotAdmitted；实际 local loan、原 composite typed terminal 与双 VM 路由发布仍在原 2.3 共同闭合。[固定代码缺口与 compiler 独立复验](../poc-to-target-cutover/reviews/20261006-b1-local-compiler-fixed-review.md)。
+
 ### 2026-10-06：B1 原资源 freeze 的启动期预算精化
 
 - [ ] 2.3-resource-startup 在原 B1 唯一 provisioning/物理资源 freeze 中补齐实际启动到 Ready 的 demand：同时绑定实际9/4 plan、Catalog及恢复输入批准上界、64KiB allocator/4KiB Commit粒度和原 MM/Package/Assembler生命周期。旧Package initial177+必需heap至少80=257，不能沿用256页child resident fixture；原MM import107页仅在close/fence/scrub/recycle后退款，Assembler48页仅在Ready前Decommit+Release后退款。共同闭合child/workspace/physical/arena预算和ordinary app余量，覆盖static-only假接受、精确startup边界、最大已批准输入、pending scrub与heap存活/释放反例。禁止仅提高fixture或数组上限、累加child ceilings、新建resident owner或混入当前local-compiler片。独立[固定源码与旧实际制品下界审计](../poc-to-target-cutover/reviews/20261006-b1-startup-resident-budget-review.md)已另行发布。本项细化原2.3资源freeze，完整2.2/2.3/2.5保持开放。
