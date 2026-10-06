@@ -19,12 +19,12 @@ use shared::{
     kernel_abi::{ExecutionClass, TrapAbiClass, KERNEL_ABI_REVISION},
     memory_security::MemorySecurityClass,
     system_boot::{
-        c4_entropy_ready_contract_digest, entropy_ready_contract_digest, C3_ENTROPY_ROOT_INDEX,
-        C3_RNG_DRIVER_ROOT_INDEX, C3_ROOT_ROLE_IDS, ENTROPY_ENTRY_CONTRACT_ID,
+        c4_entropy_ready_contract_digest, entropy_ready_contract_digest, C3_AUDIT_ROOT_INDEX,
+        C3_ENTROPY_ROOT_INDEX, C3_RNG_DRIVER_ROOT_INDEX, ENTROPY_ENTRY_CONTRACT_ID,
         ENTROPY_GRANT_POLICY_REVISION, ENTROPY_INITIAL_HANDLE_COUNT,
         ENTROPY_SOURCE_BUFFER_DEADLINE_WINDOW_TICKS, ENTROPY_SOURCE_BULK_OPERATION_BUDGET,
         ENTROPY_SOURCE_BULK_PAGE_COUNT, ENTROPY_SOURCE_BULK_PROFILE_KEY,
-        ENTROPY_SOURCE_CLIENT_SLOT,
+        ENTROPY_SOURCE_CLIENT_SLOT, QEMU_VIRT_M1_ROOT_ROLE_IDS,
     },
 };
 
@@ -111,6 +111,7 @@ pub(crate) fn build_entropy_root_objects(
     machine_launch_timeout_ticks: u64,
     provenance: SystemRootBuildProvenance<'_>,
     ready_contract_digest: [u8; 32],
+    start_after_mask: u16,
 ) -> Result<EntropyRootArtifact, EntropyRootBuildError> {
     validate_policy(policy)?;
     if machine_launch_timeout_ticks == 0 {
@@ -152,11 +153,8 @@ pub(crate) fn build_entropy_root_objects(
     let entropy_mapping_indices = elf_artifact
         .entropy_mapping_indices
         .ok_or(EntropyRootBuildError::InvalidMapping)?;
-    let root_role_id = *C3_ROOT_ROLE_IDS
-        .get(C3_ENTROPY_ROOT_INDEX as usize)
-        .ok_or(EntropyRootBuildError::InvalidPolicy)?;
     let execution_context = encode_execution_context(BootExecutionContextPlan {
-        root_role_id,
+        root_role_id: QEMU_VIRT_M1_ROOT_ROLE_IDS[C3_ENTROPY_ROOT_INDEX as usize],
         system_workspace_id: policy.system_workspace_id,
         workspace_generation: policy.workspace_generation,
         identity_policy_revision: policy.identity_policy_revision,
@@ -181,7 +179,6 @@ pub(crate) fn build_entropy_root_objects(
     {
         return Err(EntropyRootBuildError::InvalidMachineProfile);
     }
-    let start_after_mask = 1u16 << C3_RNG_DRIVER_ROOT_INDEX;
     let artifact = EntropyRootArtifact {
         package_revision_digest,
         plan: elf_artifact.plan,
@@ -196,7 +193,7 @@ pub(crate) fn build_entropy_root_objects(
         source_bulk_profile: source_profile,
         entropy_mapping_indices,
     };
-    artifact.machine_boot_root_profile_with_expected(ready_contract_digest)?;
+    artifact.machine_boot_root_profile_for(ready_contract_digest, start_after_mask)?;
     Ok(artifact)
 }
 
@@ -246,18 +243,48 @@ impl EntropyRootArtifact {
     pub fn machine_boot_root_profile(
         &self,
     ) -> Result<MachineBootRootProfile<'_>, EntropyRootBuildError> {
-        self.machine_boot_root_profile_with_expected(entropy_ready_contract_digest())
+        self.machine_boot_root_profile_for(
+            entropy_ready_contract_digest(),
+            1u16 << C3_RNG_DRIVER_ROOT_INDEX,
+        )
     }
 
     pub fn c4_machine_boot_root_profile(
         &self,
     ) -> Result<MachineBootRootProfile<'_>, EntropyRootBuildError> {
-        self.machine_boot_root_profile_with_expected(c4_entropy_ready_contract_digest())
+        self.machine_boot_root_profile_for(
+            c4_entropy_ready_contract_digest(),
+            1u16 << C3_RNG_DRIVER_ROOT_INDEX,
+        )
     }
 
-    fn machine_boot_root_profile_with_expected(
+    /// Revalidate the QEMU SYSTEM seed's local objects and dependencies. This borrows facts;
+    /// admission still requires the complete checked M1 machine/source and detached provenance.
+    pub fn m1_machine_boot_root_profile(
+        &self,
+    ) -> Result<MachineBootRootProfile<'_>, EntropyRootBuildError> {
+        let profile = self.machine_boot_root_profile_for(
+            c4_entropy_ready_contract_digest(),
+            (1u16 << C3_AUDIT_ROOT_INDEX) | (1u16 << C3_RNG_DRIVER_ROOT_INDEX),
+        )?;
+        let plan =
+            RootImagePlanView::parse(&self.plan).map_err(|_| EntropyRootBuildError::InvalidPlan)?;
+        let startup = plan
+            .validate_image_bytes(C3_ENTROPY_ROOT_INDEX * 4 + 3, &self.image)
+            .map_err(|_| EntropyRootBuildError::InvalidPlan)?;
+        if startup.header().argv_count != 0
+            || startup.header().environment
+                != shared::startup_abi::StartupEnvironment::NoEnvironment
+        {
+            return Err(EntropyRootBuildError::InvalidPlan);
+        }
+        Ok(profile)
+    }
+
+    fn machine_boot_root_profile_for(
         &self,
         expected_ready: [u8; 32],
+        expected_start_after_mask: u16,
     ) -> Result<MachineBootRootProfile<'_>, EntropyRootBuildError> {
         let plan =
             RootImagePlanView::parse(&self.plan).map_err(|_| EntropyRootBuildError::InvalidPlan)?;
@@ -275,9 +302,6 @@ impl EntropyRootArtifact {
         let root_image_bytes_digest =
             boot_object_digest(BootObjectKind::RootImageBytes, &self.image);
         validate_entropy_mappings(plan, self.entropy_mapping_indices)?;
-        let expected_root_role = *C3_ROOT_ROLE_IDS
-            .get(C3_ENTROPY_ROOT_INDEX as usize)
-            .ok_or(EntropyRootBuildError::InvalidMachineProfile)?;
         let expected_handles =
             qemu_virt_m1_c3::entropy_initial_handle_policies(initial_handle_plan_digest)
                 .ok_or(EntropyRootBuildError::InvalidMachineProfile)?;
@@ -291,7 +315,7 @@ impl EntropyRootArtifact {
                 .ok_or(EntropyRootBuildError::InvalidMachineProfile)?;
         if plan.header().package_revision_digest != self.package_revision_digest
             || context.package_revision_digest != self.package_revision_digest
-            || context.root_role_id != expected_root_role
+            || context.root_role_id != QEMU_VIRT_M1_ROOT_ROLE_IDS[C3_ENTROPY_ROOT_INDEX as usize]
             || context.system_workspace_id == 0
             || context.workspace_generation == 0
             || context.identity_policy_revision == 0
@@ -307,7 +331,7 @@ impl EntropyRootArtifact {
             || initial_handle_plan_digest == [0; 32]
             || root_image_bytes_digest == [0; 32]
             || self.launch_timeout_ticks != qemu_virt_m1_c3::SYSTEM_ROOT_LAUNCH_TIMEOUT_TICKS
-            || self.start_after_mask != 1u16 << C3_RNG_DRIVER_ROOT_INDEX
+            || self.start_after_mask != expected_start_after_mask
             || self.source_bulk_profile.profile_key != ENTROPY_SOURCE_BULK_PROFILE_KEY
             || self.source_bulk_profile.endpoint_client_slot != ENTROPY_SOURCE_CLIENT_SLOT
             || self.source_bulk_profile.owner_mapping_index != self.entropy_mapping_indices[1]
@@ -447,6 +471,10 @@ fn validate_entropy_mappings(
 #[cfg(test)]
 mod tests {
     use ed25519_dalek::SigningKey;
+    use shared::system_boot::{
+        C3_ROOT_ROLE_IDS, ENTROPY_BOOT_CLOCK_SLOT, ENTROPY_MEMORY_CLIENT_SLOT,
+        ENTROPY_RANDOM_PROVIDER_SLOT,
+    };
 
     use super::*;
 
@@ -656,5 +684,283 @@ mod tests {
             + 2;
         extra_writable.plan[offset] |= 0x02;
         assert!(extra_writable.machine_boot_root_profile().is_err());
+    }
+
+    fn m1_entropy_artifact(elf: &[u8]) -> EntropyRootArtifact {
+        let signing_key = SigningKey::from_bytes(&[0x89; 32]);
+        crate::c3_system_boot::build_m1_entropy_root_artifact(
+            elf,
+            EntropyRootBuildPolicy {
+                root_image_bytes_object: 27,
+                stack_bytes: 64 * 1024,
+                system_workspace_id: 9,
+                workspace_generation: 7,
+                identity_policy_revision: 2,
+                charge_policy_revision: 3,
+            },
+            provenance(&signing_key),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn m1_entropy_artifact_revalidates_its_complete_offline_contract() {
+        let elf = crate::root_elf::tests::entropy_fixture_elf();
+        let artifact = m1_entropy_artifact(&elf);
+        let profile = artifact.m1_machine_boot_root_profile().unwrap();
+        assert_eq!(
+            profile.root_role_id,
+            QEMU_VIRT_M1_ROOT_ROLE_IDS[C3_ENTROPY_ROOT_INDEX as usize]
+        );
+        assert_eq!(
+            profile.direct_dependency_mask,
+            (1 << C3_AUDIT_ROOT_INDEX) | (1 << C3_RNG_DRIVER_ROOT_INDEX)
+        );
+        assert_eq!(
+            profile.ready_contract_digest,
+            c4_entropy_ready_contract_digest()
+        );
+        assert_eq!(profile.initial_handles.len(), 5);
+        assert_eq!(profile.bulk_buffer_windows.len(), 1);
+        assert_eq!(
+            profile.bulk_buffer_windows[0].mode,
+            MachineBulkBufferMode::WriteTransferred
+        );
+        assert_eq!(
+            profile.bulk_buffer_windows[0].page_count,
+            ENTROPY_SOURCE_BULK_PAGE_COUNT
+        );
+        let plan = RootImagePlanView::parse(artifact.plan()).unwrap();
+        assert_eq!(plan.header().root_image_bytes_object, 27);
+        assert_eq!(plan.header().kernel_abi_revision, KERNEL_ABI_REVISION);
+        let [state, source, control] = artifact.entropy_mapping_indices();
+        for index in [state, source] {
+            assert_eq!(
+                plan.mapping(index as usize).unwrap().security_class,
+                MemorySecurityClass::SystemSecret
+            );
+        }
+        assert_eq!(
+            plan.mapping(control as usize).unwrap().security_class,
+            MemorySecurityClass::Ordinary
+        );
+        assert_eq!(
+            artifact.machine_boot_root_profile().unwrap_err(),
+            EntropyRootBuildError::InvalidMachineProfile
+        );
+        assert_eq!(
+            artifact.c4_machine_boot_root_profile().unwrap_err(),
+            EntropyRootBuildError::InvalidMachineProfile
+        );
+        let signing_key = SigningKey::from_bytes(&[0x89; 32]);
+        let c3 = crate::c3_system_boot::build_entropy_root_artifact(
+            &elf,
+            EntropyRootBuildPolicy {
+                root_image_bytes_object: 27,
+                stack_bytes: 64 * 1024,
+                system_workspace_id: 9,
+                workspace_generation: 7,
+                identity_policy_revision: 2,
+                charge_policy_revision: 3,
+            },
+            provenance(&signing_key),
+        )
+        .unwrap();
+        let c4 = crate::c3_system_boot::build_c4_entropy_root_artifact(
+            &elf,
+            EntropyRootBuildPolicy {
+                root_image_bytes_object: 27,
+                stack_bytes: 64 * 1024,
+                system_workspace_id: 9,
+                workspace_generation: 7,
+                identity_policy_revision: 2,
+                charge_policy_revision: 3,
+            },
+            provenance(&signing_key),
+        )
+        .unwrap();
+        assert!(c3.m1_machine_boot_root_profile().is_err());
+        assert!(c4.m1_machine_boot_root_profile().is_err());
+    }
+
+    #[test]
+    fn m1_entropy_rejects_wrong_object_before_elf_parsing_and_contract_drift() {
+        let signing_key = SigningKey::from_bytes(&[0x89; 32]);
+        let policy = EntropyRootBuildPolicy {
+            root_image_bytes_object: 26,
+            stack_bytes: 64 * 1024,
+            system_workspace_id: 9,
+            workspace_generation: 7,
+            identity_policy_revision: 2,
+            charge_policy_revision: 3,
+        };
+        assert_eq!(
+            crate::c3_system_boot::build_m1_entropy_root_artifact(
+                &[],
+                policy,
+                provenance(&signing_key)
+            )
+            .unwrap_err(),
+            EntropyRootBuildError::InvalidPolicy,
+        );
+
+        let original = m1_entropy_artifact(&crate::root_elf::tests::entropy_fixture_elf());
+        let mut cases = Vec::new();
+        let mut missing_audit = original.clone();
+        missing_audit.start_after_mask &= !(1 << C3_AUDIT_ROOT_INDEX);
+        cases.push(missing_audit);
+        let mut missing_rng = original.clone();
+        missing_rng.start_after_mask &= !(1 << C3_RNG_DRIVER_ROOT_INDEX);
+        cases.push(missing_rng);
+        let mut extra_edge = original.clone();
+        extra_edge.start_after_mask |= 1 << C3_ENTROPY_ROOT_INDEX;
+        cases.push(extra_edge);
+        let mut wrong_role = original.clone();
+        wrong_role.execution_context[16] ^= 1;
+        cases.push(wrong_role);
+        let mut wrong_ready = original.clone();
+        wrong_ready.ready_contract_digest[0] ^= 1;
+        cases.push(wrong_ready);
+        let mut wrong_mm_revision = original.clone();
+        let mm_record = shared::boot_root::INITIAL_HANDLE_PLAN_HEADER_BYTES
+            + ENTROPY_MEMORY_CLIENT_SLOT as usize * shared::boot_root::INITIAL_HANDLE_RECORD_BYTES;
+        wrong_mm_revision.initial_handle_plan[mm_record + 20] ^= 1;
+        let changed_handle_digest = boot_object_digest(
+            BootObjectKind::InitialHandlePlan,
+            &wrong_mm_revision.initial_handle_plan,
+        );
+        wrong_mm_revision.machine_handles =
+            qemu_virt_m1_c3::entropy_initial_handle_policies(changed_handle_digest).unwrap();
+        cases.push(wrong_mm_revision);
+        let mut wrong_source_mapping = original.clone();
+        wrong_source_mapping.source_bulk_profile.owner_mapping_index ^= 1;
+        cases.push(wrong_source_mapping);
+        for slot in [ENTROPY_BOOT_CLOCK_SLOT, ENTROPY_RANDOM_PROVIDER_SLOT] {
+            let mut unpublished = original.clone();
+            unpublished.machine_handles[slot as usize].publication =
+                shared::boot_policy::MachineHandlePublicationProfile::None;
+            cases.push(unpublished);
+        }
+        let mut wrong_bulk = original.clone();
+        wrong_bulk.source_bulk_profile.buffer_operation_budget ^= 1;
+        cases.push(wrong_bulk);
+        let mut wrong_provenance = original;
+        wrong_provenance.build_provenance_attestation[24] ^= 1;
+        cases.push(wrong_provenance);
+        assert!(cases
+            .into_iter()
+            .all(|artifact| artifact.m1_machine_boot_root_profile().is_err()));
+    }
+
+    /// Supplies the three selected Native ELFs for the formal entropy artifact preservation run.
+    #[test]
+    #[ignore = "requires the selected C3, C4, and M1 Native entropy ELFs"]
+    fn formal_c3_c4_m1_entropy_artifacts_reach_the_complete_producers() {
+        let c3_elf = std::fs::read(
+            std::env::var_os("SCRIPTOS_ENTROPY_ROOT_ELF").expect("SCRIPTOS_ENTROPY_ROOT_ELF"),
+        )
+        .unwrap();
+        let c4_elf = std::fs::read(
+            std::env::var_os("SCRIPTOS_C4_ENTROPY_ROOT_ELF").expect("SCRIPTOS_C4_ENTROPY_ROOT_ELF"),
+        )
+        .unwrap();
+        let m1_elf = std::fs::read(
+            std::env::var_os("SCRIPTOS_M1_ENTROPY_ROOT_ELF").expect("SCRIPTOS_M1_ENTROPY_ROOT_ELF"),
+        )
+        .unwrap();
+        let signing_key = SigningKey::from_bytes(&[0x80; 32]);
+        let policy = EntropyRootBuildPolicy {
+            root_image_bytes_object: 27,
+            stack_bytes: 64 * 1024,
+            system_workspace_id: 1,
+            workspace_generation: 1,
+            identity_policy_revision: 1,
+            charge_policy_revision: 1,
+        };
+        let c3 = crate::c3_system_boot::build_entropy_root_artifact(
+            &c3_elf,
+            policy,
+            provenance(&signing_key),
+        )
+        .unwrap();
+        let c4 = crate::c3_system_boot::build_c4_entropy_root_artifact(
+            &c4_elf,
+            policy,
+            provenance(&signing_key),
+        )
+        .unwrap();
+        let m1 = crate::c3_system_boot::build_m1_entropy_root_artifact(
+            &m1_elf,
+            policy,
+            provenance(&signing_key),
+        )
+        .unwrap();
+        let c3_profile = c3.machine_boot_root_profile().unwrap();
+        let c4_profile = c4.c4_machine_boot_root_profile().unwrap();
+        let m1_profile = m1.m1_machine_boot_root_profile().unwrap();
+        assert_eq!(
+            c4_profile.ready_contract_digest,
+            m1_profile.ready_contract_digest
+        );
+        assert_eq!(c4.initial_handle_plan(), m1.initial_handle_plan());
+        assert_eq!(c4.entropy_mapping_indices(), m1.entropy_mapping_indices());
+        assert_eq!(c4.source_bulk_profile(), m1.source_bulk_profile());
+        assert_eq!(
+            c3_profile.direct_dependency_mask,
+            1 << C3_RNG_DRIVER_ROOT_INDEX
+        );
+        assert_eq!(
+            c4_profile.direct_dependency_mask,
+            1 << C3_RNG_DRIVER_ROOT_INDEX
+        );
+        assert_eq!(
+            m1_profile.direct_dependency_mask,
+            (1 << C3_AUDIT_ROOT_INDEX) | (1 << C3_RNG_DRIVER_ROOT_INDEX)
+        );
+        if let Some(directory) = std::env::var_os("SCRIPTOS_ENTROPY_ARTIFACT_DIR") {
+            let directory = std::path::PathBuf::from(directory);
+            std::fs::create_dir_all(&directory).unwrap();
+            for (name, artifact, profile) in [
+                ("c3", &c3, c3_profile),
+                ("c4", &c4, c4_profile),
+                ("m1", &m1, m1_profile),
+            ] {
+                let prefix = directory.join(name);
+                std::fs::write(prefix.with_extension("plan"), artifact.plan()).unwrap();
+                std::fs::write(prefix.with_extension("image"), artifact.image()).unwrap();
+                std::fs::write(
+                    prefix.with_extension("context"),
+                    artifact.execution_context(),
+                )
+                .unwrap();
+                std::fs::write(
+                    prefix.with_extension("handles"),
+                    artifact.initial_handle_plan(),
+                )
+                .unwrap();
+                std::fs::write(
+                    prefix.with_extension("provenance"),
+                    artifact.build_provenance_attestation(),
+                )
+                .unwrap();
+                let bulk = artifact.source_bulk_profile();
+                let facts = format!(
+                    "role={}\ndependency_mask={}\nready={:02x?}\npackage_revision={:02x?}\nimage_object={}\nhandle_count={}\nsource_mappings={:?}\nbulk_profile={}\nbulk_owner_mapping={}\nbulk_pages={}\nbulk_mode={:?}\nlaunch_timeout_ticks={}\n",
+                    profile.root_role_id,
+                    profile.direct_dependency_mask,
+                    profile.ready_contract_digest,
+                    profile.package_revision_digest,
+                    RootImagePlanView::parse(artifact.plan()).unwrap().header().root_image_bytes_object,
+                    profile.initial_handle_count,
+                    artifact.entropy_mapping_indices(),
+                    bulk.profile_key.raw(),
+                    bulk.owner_mapping_index,
+                    bulk.page_count,
+                    bulk.mode,
+                    profile.launch_timeout_ticks,
+                );
+                std::fs::write(prefix.with_extension("facts"), facts).unwrap();
+            }
+        }
     }
 }

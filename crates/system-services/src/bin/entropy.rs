@@ -24,6 +24,12 @@ use shared::{
 compile_error!("the ScriptOS entropy root requires a little-endian target");
 #[cfg(all(target_os = "scriptos", not(target_pointer_width = "64")))]
 compile_error!("the ScriptOS entropy root requires a 64-bit target");
+#[cfg(all(
+    target_os = "scriptos",
+    feature = "m1-boot",
+    not(feature = "c4-memory-import")
+))]
+compile_error!("the M1 entropy seed requires the C4 SystemMemory contract");
 
 #[cfg(target_os = "scriptos")]
 use core::{hint::spin_loop, ptr::write_volatile};
@@ -69,9 +75,9 @@ use shared::{
     system_boot::{
         entropy_boot_clock_handle, entropy_failure_digest, entropy_memory_client_handle,
         entropy_process_self_handle, entropy_random_provider_handle, entropy_source_client_handle,
-        C3_ENTROPY_ROOT_INDEX, C3_ROOT_ROLE_IDS, ENTROPY_ENTRY_CONTRACT_ID,
-        ENTROPY_FIRST_SEED_ATTEMPT_TICKS, ENTROPY_RANDOM_CALL_DEADLINE_TICKS,
-        ENTROPY_SOURCE_BATCH_DEADLINE_TICKS, ENTROPY_SOURCE_BULK_PROFILE_KEY,
+        C3_ENTROPY_ROOT_INDEX, ENTROPY_ENTRY_CONTRACT_ID, ENTROPY_FIRST_SEED_ATTEMPT_TICKS,
+        ENTROPY_RANDOM_CALL_DEADLINE_TICKS, ENTROPY_SOURCE_BATCH_DEADLINE_TICKS,
+        ENTROPY_SOURCE_BULK_PROFILE_KEY, QEMU_VIRT_M1_ROOT_ROLE_IDS,
     },
 };
 
@@ -272,7 +278,7 @@ fn entropy_main(context: StartupContext<'static>) -> ! {
                 kernel_call_failure_status(error),
             )
         });
-    if boot_context.root_role() != C3_ROOT_ROLE_IDS[C3_ENTROPY_ROOT_INDEX as usize] {
+    if boot_context.root_role() != QEMU_VIRT_M1_ROOT_ROLE_IDS[C3_ENTROPY_ROOT_INDEX as usize] {
         fail_before_ready(
             EntropyFailureStage::BootContext,
             KernelStatus::OperationDenied,

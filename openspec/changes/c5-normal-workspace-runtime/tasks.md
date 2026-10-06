@@ -36,4 +36,7 @@ shared 已将两侧固定索引与 pair 摘要纳入 v3 画像值层，正反测
 
 - [x] 2.4 修复 v3 golden assertion 的 feature 边界：仅在 `boot-handoff` 启用时调用 `policy_digest()`，默认 feature 保留同一 topology 值层正反测试；原 E0599、双配置完整 shared test target 与清理见[修复证据](evidence/20261005-b1-v3-feature-gate.md)。未改 production feature 或 v3 preimage；原[独立审计](../poc-to-target-cutover/reviews/20261005-b1-v3-and-assembler-review.md)的 B1 2.2/2.3 仍开放。
 
+
+原 B1 2.2 的 [SYSTEM Entropy 局部制品片](evidence/20261006-b1-m1-entropy-artifact.md)复用原 Entropy owner、C4 MM v3 单项 client operation/Ready、五 handles 与一页 WriteTransferred 源窗口；从既有 QEMU 实际 role 常量核 role7，固定 local index6/object27，M1 artifact 同时要求 Audit bit2 和 RNG bit4，旧 C3/C4 RNG-only 投影与新入口互拒。M1 缺 c4-memory-import 在 target 编译前拒绝。实际三种 RV64 ELF 与完整 plan/image/context/handles/provenance 已验；C4/M1 五个 LOAD 的布局和加载字节相等，whole ELF 与 PackageRevision 分别绑定，不宣称二进制全等。完整9/4 producer、唯一 provisioning、两 kernel/source/handoff、普通调用者及 guest/failure consumer 仍开放，2.2/2.3/2.5 不勾选。
+
 - [ ] 2.5 闭合 2.3 同一代的 seed failure consumer：消费 machine-approved Foundation/WorkspaceSeed 分类，区分 StartCommit 的已认证目标终态与 PM 的错误 grant、非 canonical 回复及未完成/未知结果；seed 失败保留诊断并按依赖范围阻止就绪，独立 seed 仍按已批准依赖继续，Foundation 失败保留冻结语义。必须共同交付 kernel health/readiness、PM 终态观察、合法 Wait/Close 和原 owner 的 D90 回收，不能只按 status 值吞错或在当前 Unhealthy/Live/Consumed 前置下猜测重等、重发、close、退款。验收覆盖 normal/system、独立与依赖 seed、Foundation 对照、错误回复、stale/replay 及合法资源释放点；[固定输入反例和消费者前置](../poc-to-target-cutover/reviews/20261005-b1-seed-failure-consumer-review.md)。本项是原 B1 的细分交付，不另建启动或清理 owner。

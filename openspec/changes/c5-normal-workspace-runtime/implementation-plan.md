@@ -77,6 +77,9 @@ B1 的 [完整 root provenance 输入门](evidence/20261006-b1-source-provenance
 
 [M1 RawStore 编译与工件片](evidence/20261006-b1-m1-raw-store-profile.md)已交付同一 `M1RawStoreRootBuildProfile` 的 pre-ELF source、实际 target、Ready v6 与原完整 artifact consumer，boot3与provider9均由原checked policy派生。actual ELF要求唯一200字节readonly metadata、原Native ABI与精确576页 Secret scratch tail；原五handles、两个一页Bulk、SYSTEM-local RawStore index5/object23及Audit+Block依赖保持明确。完整9/4 topology只后置重发源码，不成为编译依赖。实际三配置与两artifact用例通过；M1测试部署的whole mapped3891200 bytes、stack512KiB是本工件事实，不替代正式机器资源freeze。初版used导致GNU OSABI，被原门拒绝；最终使用exported static与原linker KEEP，原ABI whitelist未放宽。仍须由唯一provisioning共同批准真实roles/MM clients/grants、九/四根、两kernel、source/handoff及ordinary/normal caller transport，原B1项保持开放。
 
+
+原 B1 2.2 的 [SYSTEM Entropy 局部制品片](evidence/20261006-b1-m1-entropy-artifact.md)复用原 Entropy owner、C4 MM v3 单项 client operation/Ready、五 handles 与一页 WriteTransferred 源窗口；从既有 QEMU 实际 role 常量核 role7，固定 local index6/object27，M1 artifact 同时要求 Audit bit2 和 RNG bit4，旧 C3/C4 RNG-only 投影与新入口互拒。M1 缺 c4-memory-import 在 target 编译前拒绝。实际三种 RV64 ELF 与完整 plan/image/context/handles/provenance 已验；C4/M1 五个 LOAD 的布局和加载字节相等，whole ELF 与 PackageRevision 分别绑定，不宣称二进制全等。完整9/4 producer、唯一 provisioning、两 kernel/source/handoff、普通调用者及 guest/failure consumer 仍开放，2.2/2.3/2.5 不勾选。
+
 ### B2 — 一次性物化与分阶段启动
 
 | 项目 | 合同 |

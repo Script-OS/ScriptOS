@@ -1573,7 +1573,13 @@ pub fn build_entropy_root_artifact(
     policy: EntropyRootBuildPolicy,
     provenance: SystemRootBuildProvenance<'_>,
 ) -> Result<EntropyRootArtifact, EntropyRootBuildError> {
-    build_entropy_root_artifact_with_ready(elf, policy, provenance, entropy_ready_contract_digest())
+    build_entropy_root_artifact_with_ready(
+        elf,
+        policy,
+        provenance,
+        entropy_ready_contract_digest(),
+        1u16 << C3_RNG_DRIVER_ROOT_INDEX,
+    )
 }
 
 /// Construct the C4 Entropy root with its explicit SystemMemory revision in package/provenance.
@@ -1587,7 +1593,30 @@ pub fn build_c4_entropy_root_artifact(
         policy,
         provenance,
         c4_entropy_ready_contract_digest(),
+        1u16 << C3_RNG_DRIVER_ROOT_INDEX,
     )
+}
+
+/// Build the QEMU SYSTEM M1 Entropy seed with its canonical object and Audit/RNG dependencies.
+/// Its MM client and service payload keep the same C4 Ready; the complete M1 machine/source
+/// must still approve this local artifact together with its actual MM, grants and other roots.
+pub fn build_m1_entropy_root_artifact(
+    elf: &[u8],
+    policy: EntropyRootBuildPolicy,
+    provenance: SystemRootBuildProvenance<'_>,
+) -> Result<EntropyRootArtifact, EntropyRootBuildError> {
+    if policy.root_image_bytes_object != C3_ENTROPY_ROOT_INDEX * 4 + 3 {
+        return Err(EntropyRootBuildError::InvalidPolicy);
+    }
+    let artifact = build_entropy_root_artifact_with_ready(
+        elf,
+        policy,
+        provenance,
+        c4_entropy_ready_contract_digest(),
+        (1u16 << C3_AUDIT_ROOT_INDEX) | (1u16 << C3_RNG_DRIVER_ROOT_INDEX),
+    )?;
+    artifact.m1_machine_boot_root_profile()?;
+    Ok(artifact)
 }
 
 fn build_entropy_root_artifact_with_ready(
@@ -1595,6 +1624,7 @@ fn build_entropy_root_artifact_with_ready(
     policy: EntropyRootBuildPolicy,
     provenance: SystemRootBuildProvenance<'_>,
     ready_contract_digest: [u8; 32],
+    start_after_mask: u16,
 ) -> Result<EntropyRootArtifact, EntropyRootBuildError> {
     let intents = if ready_contract_digest == c4_entropy_ready_contract_digest() {
         &qemu_virt_m1_c3::C4_ENTROPY_INITIAL_HANDLE_INTENTS
@@ -1617,6 +1647,7 @@ fn build_entropy_root_artifact_with_ready(
         qemu_virt_m1_c3::SYSTEM_ROOT_LAUNCH_TIMEOUT_TICKS,
         provenance,
         ready_contract_digest,
+        start_after_mask,
     )
 }
 
