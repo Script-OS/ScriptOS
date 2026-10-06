@@ -133,6 +133,44 @@ impl<T: DeviceGatewayTransport, P: DmaControlPageAccess> DeviceGenerationOwnerSl
             }
     }
 
+    /// Read the original replay identity and Begin acknowledgement without adding a cursor.
+    pub(crate) fn retained_stop(&self) -> Option<(DeviceRevokeRequest, bool)> {
+        match self {
+            Self::Live(owner) => match owner.transport_journal {
+                DeviceTransportJournal::Stop { request, begun } => Some((request, begun)),
+                _ => None,
+            },
+            Self::Vacant | Self::Armed { .. } => None,
+        }
+    }
+
+    /// Rebind the retained Stop to this original driver/exit. The bool is the existing
+    /// quiesced fact: false resumes Begin/Quiesce, true resumes Release.
+    pub(crate) fn preflight_retained_stop<const DEVICES: usize, const ATTACHMENTS: usize>(
+        &self,
+        devices: &DeviceAuthority<DEVICES, ATTACHMENTS>,
+        driver: ObjectRef,
+        exit: crate::lifecycle::ExitOperationId,
+    ) -> Result<Option<(ObjectRef, bool)>, KernelStatus> {
+        let Some((request, begun)) = self.retained_stop() else {
+            return Ok(None);
+        };
+        if devices.binding(request.device)?.driver != driver {
+            return Ok(None);
+        }
+        if devices.preflight_device_revoke_start(request.device, driver, exit)? != Some(request) {
+            return Err(KernelStatus::StalePermit);
+        }
+        let quiesced = devices.device_is_quiesced(request.device, request)?;
+        if quiesced && !begun {
+            return Err(KernelStatus::WrongState);
+        }
+        if quiesced && devices.preflight_device_stop(request.device, driver, exit)? != request {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok(Some((request.device, quiesced)))
+    }
+
     pub(crate) fn arm(
         &mut self,
         generation: crate::lifecycle::BootGenerationId,
@@ -1251,6 +1289,12 @@ impl<T: DeviceGatewayTransport, P: DmaControlPageAccess> DeviceGenerationOwner<T
         ),
     ) -> Result<(DeviceRevokeRequest, crate::wait::WakeBatch<THREADS>), KernelStatus> {
         let existing = devices.preflight_device_revoke_start(device, driver, exit)?;
+        self.admit_private_transport()?;
+        match self.transport_journal {
+            DeviceTransportJournal::Idle => {}
+            DeviceTransportJournal::Stop { request, .. } if existing == Some(request) => {}
+            _ => return Err(KernelStatus::ProviderDead),
+        }
         let preview = devices.preflight_interrupt_shutdown(waits, device)?;
         let future = admit_wakes(&preview)?;
         let operation = match existing {
@@ -5270,6 +5314,63 @@ mod tests {
     type Life = StartCommitAuthority<2, 2, 2, 4, 2, 2, NoopPublication, 34>;
     type Objects = ObjectAuthority<8, 64, 2, 4>;
 
+    fn second_live_driver_device(life: &mut Life, objects: &mut Objects) -> (ObjectRef, ObjectRef) {
+        let launch = lifecycle::LaunchOperationId::new(51).unwrap();
+        let assembly = lifecycle::AssemblyRevision::new(61).unwrap();
+        let authority = life
+            .mint_launch_authority(lifecycle::testutil::fixture_scope(31))
+            .unwrap();
+        let space = life
+            .mint_sealed_address_space(lifecycle::testutil::fixture_layout(launch, assembly))
+            .unwrap();
+        let mut source = HandleTable::<4>::new();
+        let prepared = lifecycle::testutil::prepare_launch(
+            life,
+            &mut source,
+            authority,
+            space,
+            &lifecycle::testutil::fixture_words(launch, assembly, 31),
+        )
+        .unwrap();
+        let driver =
+            lifecycle::testutil::resolve_ref(&source, prepared.process, HandleType::Process).unwrap();
+        let permit =
+            lifecycle::testutil::resolve_ref(&source, prepared.permit, HandleType::StartPermit)
+                .unwrap();
+        let plan = life
+            .start_commit_preflight(&mut source, permit, objects, Deadline::new(50, 3))
+            .unwrap();
+        let fact = life.commit_start(&mut source, plan);
+        let grant = PhysicalDeviceLeaseGrant::new(
+            PhysicalDeviceId::new(2, 1).unwrap(),
+            DeviceLeaseId::new(2, 1).unwrap(),
+            7,
+            11,
+            DeviceClass::Block,
+            DmaIsolation::NoIommuBounce,
+            WorkspaceResourceIdentity::new(2, 1).unwrap(),
+            1,
+            [
+                DeviceWindowGrant::new(0, 2, true).unwrap(),
+                DeviceWindowGrant::unused(),
+                DeviceWindowGrant::unused(),
+                DeviceWindowGrant::unused(),
+            ],
+        )
+        .unwrap();
+        let receipt = DeviceLeaseReceipt::from_gateway_grant(
+            grant,
+            driver,
+            fact.lifecycle_epoch,
+            fact.context.workspace.workspace,
+            fact.address_space,
+            1,
+            RevocationStamp::new(9, 1),
+        )
+        .unwrap();
+        (driver, objects.mint_device(receipt).unwrap())
+    }
+
     fn live_device_fixture() -> (Life, Objects, ObjectRef, ObjectRef, DeviceLeaseId) {
         let launch = lifecycle::LaunchOperationId::new(50).unwrap();
         let assembly = lifecycle::AssemblyRevision::new(60).unwrap();
@@ -6854,6 +6955,275 @@ mod tests {
                 .all(|(_, _, _, result)| *result == Err(KernelStatus::WouldBlock)),
             "uncertain exact Stop replies: {outcomes:?}"
         );
+    }
+
+    #[test]
+    fn retained_stop_precedes_later_lower_driver_without_foreign_effects() {
+        struct StopTransport {
+            pending_once: Option<DeviceGatewayFunction>,
+            calls: std::vec::Vec<(DeviceGatewayFunction, [u64; 6])>,
+        }
+        impl DeviceGatewayTransport for StopTransport {
+            fn call(&mut self, function: DeviceGatewayFunction, args: [u64; 6]) -> [u64; 8] {
+                self.calls.push((function, args));
+                if self.pending_once == Some(function) {
+                    self.pending_once = None;
+                    return [
+                        if function == DeviceGatewayFunction::BeginRevoke {
+                            u64::MAX
+                        } else {
+                            DeviceGatewayStatus::ResetPending as u64
+                        },
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                    ];
+                }
+                match function {
+                    DeviceGatewayFunction::BeginRevoke => [0, args[0], args[1], 0, 0, 0, 0, 0],
+                    DeviceGatewayFunction::QuiesceDevice
+                    | DeviceGatewayFunction::StopAndReleaseDevice => {
+                        [0, args[0], args[1], args[2], args[3], args[4], 0, 0]
+                    }
+                    _ => panic!("unexpected private function"),
+                }
+            }
+        }
+        for stage in [
+            DeviceGatewayFunction::BeginRevoke,
+            DeviceGatewayFunction::QuiesceDevice,
+            DeviceGatewayFunction::StopAndReleaseDevice,
+        ] {
+            let (mut life, mut objects, driver_b, device_b, _) = live_device_fixture();
+            let (driver_a, device_a) = second_live_driver_device(&mut life, &mut objects);
+            assert!(driver_b.slot < driver_a.slot && device_b.slot < device_a.slot);
+            let exit_a = ExitOperationId::new(70).unwrap();
+            let exit_b = ExitOperationId::new(71).unwrap();
+            let mut waits = WaitCore::<2, 2, 2>::new();
+            let source_b = objects
+                .devices_mut()
+                .arm_interrupt_wait_source(&mut waits, device_b)
+                .unwrap();
+            let source_a = objects
+                .devices_mut()
+                .arm_interrupt_wait_source(&mut waits, device_a)
+                .unwrap();
+            let mut slot = DeviceGenerationOwnerSlot::Live(DeviceGenerationOwner::new(
+                BootGenerationId::new(1).unwrap(),
+                DeviceGatewayOperationAuthority::from_floor_for_test(20).unwrap(),
+                DeviceGatewaySession::new(StopTransport {
+                    pending_once: Some(stage),
+                    calls: std::vec::Vec::new(),
+                }),
+                NoDmaControlPage,
+            ));
+            let begin = |slot: &mut DeviceGenerationOwnerSlot<StopTransport, NoDmaControlPage>,
+                         objects: &mut Objects,
+                         waits: &mut WaitCore<2, 2, 2>,
+                         device,
+                         driver,
+                         exit| {
+                slot.get_mut()
+                    .unwrap()
+                    .begin_device_lifecycle_revoke(
+                        objects.devices_mut(),
+                        waits,
+                        device,
+                        driver,
+                        exit,
+                        |_| Ok(()),
+                        |(), _, _| {},
+                    )
+                    .map(|_| ())
+            };
+            if stage != DeviceGatewayFunction::BeginRevoke {
+                begin(
+                    &mut slot,
+                    &mut objects,
+                    &mut waits,
+                    device_a,
+                    driver_a,
+                    exit_a,
+                )
+                .unwrap();
+            }
+            if stage == DeviceGatewayFunction::StopAndReleaseDevice {
+                slot.get_mut()
+                    .unwrap()
+                    .quiesce_device_lifecycle_revoke(objects.devices_mut(), device_a, driver_a, exit_a)
+                    .unwrap();
+            }
+            let result = match stage {
+                DeviceGatewayFunction::BeginRevoke => begin(
+                    &mut slot,
+                    &mut objects,
+                    &mut waits,
+                    device_a,
+                    driver_a,
+                    exit_a,
+                ),
+                DeviceGatewayFunction::QuiesceDevice => slot
+                    .get_mut()
+                    .unwrap()
+                    .quiesce_device_lifecycle_revoke(objects.devices_mut(), device_a, driver_a, exit_a),
+                DeviceGatewayFunction::StopAndReleaseDevice => {
+                    slot.get_mut().unwrap().finish_device_lifecycle_revoke(
+                        objects.devices_mut(),
+                        &mut waits,
+                        device_a,
+                        driver_a,
+                        exit_a,
+                    )
+                }
+                _ => unreachable!(),
+            };
+            assert_eq!(result, Err(KernelStatus::WouldBlock));
+            let retained = slot.retained_stop().unwrap();
+            assert_eq!(retained.0.device, device_a);
+            assert_eq!(retained.0.operation.raw(), 20);
+            assert_eq!(retained.1, stage != DeviceGatewayFunction::BeginRevoke);
+            // Finite later-loss boundary inputs ordered like the ledger's canonical root scan.
+            // Original Life/D90/IPC admission remains in the production caller.
+            let mut recovered = None;
+            for (driver, exit) in [(driver_b, exit_b), (driver_a, exit_a)] {
+                if let Some(target) = slot
+                    .preflight_retained_stop(objects.devices(), driver, exit)
+                    .unwrap()
+                {
+                    recovered = Some((driver, exit, target));
+                    break;
+                }
+            }
+            assert_eq!(
+                recovered,
+                Some((
+                    driver_a,
+                    exit_a,
+                    (
+                        device_a,
+                        stage == DeviceGatewayFunction::StopAndReleaseDevice
+                    )
+                ))
+            );
+            assert!(slot
+                .preflight_retained_stop(objects.devices(), driver_a, exit_b)
+                .is_err());
+            assert_eq!(
+                objects
+                    .devices()
+                    .preflight_device_revoke_start(device_b, driver_b, exit_b),
+                Ok(None)
+            );
+            assert_eq!(waits.source_snapshot(source_b), Ok((0, 0)));
+            let calls = slot.get_mut().unwrap().gateway.transport.calls.len();
+            let previews = core::cell::Cell::new(0);
+            let published = core::cell::Cell::new(0);
+            assert_eq!(
+                slot.get_mut().unwrap().begin_device_lifecycle_revoke(
+                    objects.devices_mut(),
+                    &mut waits,
+                    device_b,
+                    driver_b,
+                    exit_b,
+                    |_| {
+                        previews.set(previews.get() + 1);
+                        Ok(())
+                    },
+                    |(), _, _| published.set(published.get() + 1)
+                ),
+                Err(KernelStatus::ProviderDead)
+            );
+            assert_eq!(
+                (
+                    previews.get(),
+                    published.get(),
+                    waits.source_snapshot(source_b),
+                    objects
+                        .devices()
+                        .preflight_device_revoke_start(device_b, driver_b, exit_b)
+                ),
+                (0, 0, Ok((0, 0)), Ok(None)),
+                "foreign Begin must reject before callbacks, terminal or revoke commit"
+            );
+            assert_eq!(slot.get_mut().unwrap().gateway.transport.calls.len(), calls);
+            assert_eq!(slot.retained_stop(), Some(retained));
+            assert_eq!(
+                objects
+                    .devices()
+                    .preflight_device_revoke_start(device_b, driver_b, exit_b),
+                Ok(None)
+            );
+            assert_eq!(waits.source_snapshot(source_b), Ok((0, 0)));
+            if !retained.1 {
+                begin(
+                    &mut slot,
+                    &mut objects,
+                    &mut waits,
+                    device_a,
+                    driver_a,
+                    exit_a,
+                )
+                .unwrap();
+            }
+            if stage != DeviceGatewayFunction::StopAndReleaseDevice {
+                slot.get_mut()
+                    .unwrap()
+                    .quiesce_device_lifecycle_revoke(objects.devices_mut(), device_a, driver_a, exit_a)
+                    .unwrap();
+            }
+            slot.get_mut()
+                .unwrap()
+                .finish_device_lifecycle_revoke(
+                    objects.devices_mut(),
+                    &mut waits,
+                    device_a,
+                    driver_a,
+                    exit_a,
+                )
+                .unwrap();
+            assert_eq!(slot.retained_stop(), None);
+            assert_eq!(
+                waits.source_snapshot(source_a),
+                Err(KernelStatus::StaleHandle)
+            );
+            begin(
+                &mut slot,
+                &mut objects,
+                &mut waits,
+                device_b,
+                driver_b,
+                exit_b,
+            )
+            .unwrap();
+            assert_eq!(
+                slot.retained_stop().unwrap().0.operation.raw(),
+                21,
+                "foreign rejection must not consume the operation namespace"
+            );
+            slot.get_mut()
+                .unwrap()
+                .quiesce_device_lifecycle_revoke(objects.devices_mut(), device_b, driver_b, exit_b)
+                .unwrap();
+            slot.get_mut()
+                .unwrap()
+                .finish_device_lifecycle_revoke(
+                    objects.devices_mut(),
+                    &mut waits,
+                    device_b,
+                    driver_b,
+                    exit_b,
+                )
+                .unwrap();
+            assert_eq!(slot.retained_stop(), None);
+            assert_eq!(
+                waits.source_snapshot(source_b),
+                Err(KernelStatus::StaleHandle)
+            );
+        }
     }
 
     #[test]

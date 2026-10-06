@@ -5420,6 +5420,8 @@ where
         {
             return Err(KernelStatus::WrongState);
         }
+        let owner_slot = unsafe { &*core::ptr::addr_of!((*target).device_generation) };
+        let retained_stop = owner_slot.retained_stop();
         let mut selected = None;
         let mut attachment = None;
         let mut window = None;
@@ -5431,13 +5433,56 @@ where
                 return Err(KernelStatus::StalePermit);
             }
             if lifecycle.reclaim_requires_ipc(termination.process, termination.exit)?
-                && !lifecycle
-                    .exit_record_ipc_reclaim_complete(termination.process, termination.exit)?
+                && !lifecycle.exit_record_ipc_reclaim_complete(termination.process, termination.exit)?
             {
                 return Err(KernelStatus::WrongState);
             }
-            let (required, complete) = lifecycle
-                .exit_record_device_reclaim_state(termination.process, termination.exit)?;
+            let (required, complete) =
+                lifecycle.exit_record_device_reclaim_state(termination.process, termination.exit)?;
+            if retained_stop.is_some() {
+                if let Some((device, quiesced)) = owner_slot.preflight_retained_stop(
+                    objects.devices(),
+                    termination.process,
+                    termination.exit,
+                )? {
+                    if !required
+                        || complete
+                        || objects
+                            .custodian_dma_window_to_revoke(generation, termination.process)?
+                            .is_some()
+                    {
+                        return Err(KernelStatus::WrongState);
+                    }
+                    if quiesced {
+                        if objects
+                            .dma_pins()
+                            .custodian_pin_to_reclaim(generation, termination.process)?
+                            .is_some()
+                            || objects
+                                .devices()
+                                .driver_attachment_needing_reclaim(
+                                    termination.process,
+                                    termination.exit,
+                                )?
+                                .is_some()
+                            || objects
+                                .devices()
+                                .driver_device_needing_quiesce(termination.process, termination.exit)?
+                                .is_some()
+                            || objects
+                                .devices()
+                                .driver_device_needing_release(termination.process, termination.exit)?
+                                != Some(device)
+                        {
+                            return Err(KernelStatus::WrongState);
+                        }
+                        release = Some((termination, device));
+                    } else {
+                        selected = Some((termination, device));
+                    }
+                }
+                continue;
+            }
             let found_window =
                 objects.custodian_dma_window_to_revoke(generation, termination.process)?;
             let found_pin = objects
@@ -5486,6 +5531,9 @@ where
                 }
             }
         }
+        if retained_stop.is_some() && selected.is_none() && release.is_none() {
+            return Err(KernelStatus::StalePermit);
+        }
         if window.is_none()
             && selected.is_none()
             && attachment.is_none()
@@ -5495,8 +5543,7 @@ where
         {
             return Ok(false);
         }
-        let owner =
-            unsafe { &mut *core::ptr::addr_of_mut!((*target).device_generation) }.get_mut()?;
+        let owner = unsafe { &mut *core::ptr::addr_of_mut!((*target).device_generation) }.get_mut()?;
         if owner.generation() != generation {
             return Err(KernelStatus::StalePermit);
         }
@@ -5506,17 +5553,19 @@ where
             objects.revoke_custodian_dma_window(generation, termination.process, object)?;
         } else if let Some((termination, device)) = selected {
             let devices = objects.devices_mut();
-            let (_, wakes) = owner.begin_device_lifecycle_revoke(
-                devices,
-                waits,
-                device,
-                termination.process,
-                termination.exit,
-                admit_wakes,
-                publish_wakes,
-            )?;
-            if ledger.phase() == crate::boot_generation_ledger::BootGenerationPhase::Unhealthy {
-                assert!(wakes.as_slice().is_empty());
+            if !matches!(retained_stop, Some((_, true))) {
+                let (_, wakes) = owner.begin_device_lifecycle_revoke(
+                    devices,
+                    waits,
+                    device,
+                    termination.process,
+                    termination.exit,
+                    admit_wakes,
+                    publish_wakes,
+                )?;
+                if ledger.phase() == crate::boot_generation_ledger::BootGenerationPhase::Unhealthy {
+                    assert!(wakes.as_slice().is_empty());
+                }
             }
             owner.quiesce_device_lifecycle_revoke(
                 devices,

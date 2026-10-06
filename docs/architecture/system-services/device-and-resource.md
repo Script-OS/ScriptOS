@@ -620,6 +620,12 @@ response被本地ledger消费并完成scrub后，page才可借给下一事务。
 `reconciliation_operation`，12–24就不得开始或恢复另一条private事务。这里的互斥边界是整个generation
 owner，而不是某个wire子协议；MMIO、DMA和interrupt不能各自维持一条不确定事务。
 
+Stop 恢复选择必须先消费这个 journal 的原 request/begun，并联合 Device binding、driver/exit、
+原 ledger/Life Term 与 IPC closure 重验；后来低序根的回收不能抢先启动另一条 revoke。Begin 的
+transport/journal 准入在 local preview、mint、Terminal/Revoking 和 wake effects 前完成。Release
+重试仍要求原 driver 的 window/quiesce/attachment/pin 已闭合，再走 exact Device stop/source-destroy
+门；后来其它根的资源延后到原 journal 消费以后，不增加 cursor 或放宽 foreign request 拒绝。
+
 VS restore/idle 的 SEIE 必须同时观察原 Device pending claim 与该 transport journal；Live owner
 非 Idle 或 gateway 仍需 reconciliation 时不得准入新的外部 interrupt。原 Active resource progress
 返回 pending 后，先扫描独立 Ready 与处理到期 Wait，再以原 idle 栈重置循环重试；不得在没有有限
@@ -707,7 +713,7 @@ Active seed 的终态 wake 必须先在原 future wake 预检后提交，再进�
 
 function 25使用上述相同request/response布局，但返回独立的`PhysicalDeviceQuiescedGrant`。
 它允许attachment仍存在；kernel将exact grant写入原Revoking slot之后才清空Stop journal。
-全D90与IPC完成后，正式idle路径逐设备调用它，QEMU backend以完整VirtIO reset读回和PLIC
+相应根的D90与IPC完成后，正式idle路径逐设备调用它，QEMU backend以完整VirtIO reset读回和PLIC
 claim closure证明静止；不铸造driver reclaim receipt。fn24仍需全部attachment计数归零。
 PLIC尾段隔离目标source后claim/complete，恢复其它source enable与非本设备claim的CSR状态。
 BeginRevoke到quiesce期间HS仍可保留Revoking route的物理claim，供静止尾段消费。
