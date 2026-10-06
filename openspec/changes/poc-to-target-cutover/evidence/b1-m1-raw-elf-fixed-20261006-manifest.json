@@ -1,0 +1,95 @@
+{
+  "audited_product_commit": "e7b7589a299043d72197dc4cd2adac8f31e20bc1",
+  "verdict": "Pass for original B1 M1 RawStore pre-ELF/Ready/ELF/complete-artifact slice; full B1 and OS runtime acceptance remain open",
+  "report": {
+    "path": "openspec/changes/poc-to-target-cutover/reviews/20261006-b1-m1-raw-elf-fixed-review.md",
+    "bytes": 12656,
+    "sha256": "e9a4e836791dbc7c0f74c4ca2e451bd24a658e09d153df7ed3d22a45c19ef711"
+  },
+  "root_archive": {
+    "path": "openspec/changes/poc-to-target-cutover/evidence/b1-m1-raw-elf-fixed-20261006.tar.gz",
+    "bytes": 5071737,
+    "sha256": "a8756352e0887ec0f0090d42c04e828ac0fa1ea55020ec70d99de363c87f3eca",
+    "members": 817,
+    "indexed_payloads": 816,
+    "payload_bytes": 21030132
+  },
+  "execution": {
+    "success": true,
+    "fixed_commit": "e7b7589a299043d72197dc4cd2adac8f31e20bc1",
+    "commands": 16,
+    "test_commands": 13,
+    "passed": 31,
+    "distinct_tests": 31,
+    "failed": 0,
+    "ignored": 0,
+    "root_fresh_rv64_builds": 3,
+    "root_actual_artifact_files": 15,
+    "inputs": 477,
+    "input_bytes": 10803436,
+    "repository_joins": 187,
+    "temp": "/tmp/scriptos-root-b1-m1-raw-elf-review-20261006-e7b7589a2990",
+    "canonical_temp": "/private/tmp/scriptos-root-b1-m1-raw-elf-review-20261006-e7b7589a2990",
+    "cargo_target": "/tmp/scriptos-root-b1-m1-raw-elf-review-20261006-e7b7589a2990/cargo-target",
+    "product_edits_by_root": 0,
+    "protected_key_accesses_by_root": 0,
+    "formal_gate_qemu_commands": 0,
+    "declared_inputs_unchanged": true
+  },
+  "peer_archive": {
+    "success": true,
+    "fixed_commit": "e7b7589a299043d72197dc4cd2adac8f31e20bc1",
+    "path": "openspec/changes/c5-normal-workspace-runtime/evidence/20261006-b1-m1-raw-store-profile.tar.xz",
+    "bytes": 1454772,
+    "sha256": "a1ca6458a181faf3d391e2732c29c714ad6ad80a5dea4ef16a3df33e8cc83781",
+    "members": 401,
+    "indexed_payloads": 400,
+    "payload_bytes": 14572401
+  },
+  "root_peer_artifacts_matched": 18,
+  "generated_include_matched": true,
+  "root_cargo_input_observations": {
+    "raw_depfiles": 101,
+    "fixed_repository_dependency_joins": 157,
+    "generated_dependency_joins": 2,
+    "external_hash_only": 860,
+    "unresolved": 0,
+    "test_compiler_binary_hash_only": 7
+  },
+  "cleanup": {
+    "success": true,
+    "removed_owned_temp": "/tmp/scriptos-root-b1-m1-raw-elf-review-20261006-e7b7589a2990",
+    "canonical_temp": "/private/tmp/scriptos-root-b1-m1-raw-elf-review-20261006-e7b7589a2990",
+    "file_count": 1413,
+    "unique_file_inodes": 1413,
+    "logical_bytes": 414572831,
+    "allocated_bytes": 418316288,
+    "cargo_logical_bytes": 401361138,
+    "pre_cleanup_durable_archive_readback": {
+      "path": "openspec/changes/poc-to-target-cutover/evidence/b1-m1-raw-elf-fixed-20261006.tar.gz",
+      "bytes": 5071395,
+      "sha256": "b87d89c7630ab483786f3624f57aceeb0d13f85ab42d5e815369bff434c0dc90",
+      "members": 816,
+      "indexed_payloads": 815,
+      "payload_bytes": 21029288,
+      "all_payloads_readback_equal": true
+    },
+    "protected_key_accesses": 0,
+    "foreign_targets_removed": 0,
+    "completed_utc": "2026-10-06T03:39:24.215457+00:00"
+  },
+  "boundaries": {
+    "B1_2_2_open": true,
+    "B1_2_3_open": true,
+    "B1_2_5_open": true,
+    "real_machine_provisioning": false,
+    "grants_MM_transport_acceptance": false,
+    "guest_login_shell_app_deps_acceptance": false,
+    "full_external_hermetic_snapshot": false,
+    "root_product_edits": 0,
+    "root_protected_key_accesses": 0
+  },
+  "self_reference_boundary": "Outer report/manifest are not included in Root tar; payload-manifest.json excludes itself; later publication/QA receipts remain outside this fixed tar.",
+  "audited_product_parent": "a91ac252734e0a4387bc19a36915267ad7304705",
+  "audit_publication_expected_parent": "e7b7589a299043d72197dc4cd2adac8f31e20bc1"
+}
