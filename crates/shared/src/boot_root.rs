@@ -18,6 +18,7 @@ use crate::kernel_abi::{
     MEMORY_CONTROL_INTERFACE_ID, MEMORY_CONTROL_INTERFACE_REVISION, MEMORY_CONTROL_KNOWN_RIGHTS,
 };
 use crate::memory_security::MemorySecurityClass;
+use crate::resource_policy::MemoryPageLimits;
 use crate::startup_abi::{
     StartupDataError, StartupDataView, StartupEnvironment, STARTUP_ABI_REVISION,
     STARTUP_DATA_HEADER_BYTES, STARTUP_DATA_MAX_BYTES,
@@ -277,6 +278,35 @@ impl<'a> RootImagePlanView<'a> {
 
     pub const fn expected_image_bytes(self) -> u64 {
         self.expected_image_bytes
+    }
+
+    /// Initial Wired demand in the existing 4KiB ceiling dimensions. Guards occupy virtual
+    /// pages only; private/zero/stack contents need preservation, and every mapped page is
+    /// resident. This is a plan projection, not a reservation, runtime ledger or approval.
+    pub fn memory_page_usage(self) -> Result<MemoryPageLimits, BootRootPlanError> {
+        let mut usage = MemoryPageLimits {
+            virtual_pages: 0,
+            preserve_pages: 0,
+            resident_pages: 0,
+        };
+        let add = |left: u64, right: u64| {
+            left.checked_add(right)
+                .ok_or(BootRootPlanError::CapacityExceeded)
+        };
+        for index in 0..self.header.mapping_count as usize {
+            let mapping = self.mapping(index)?;
+            let pages = mapping.memory_bytes / ROOT_PAGE_BYTES;
+            let virtual_pages = add(
+                add(pages, mapping.guard_low_bytes / ROOT_PAGE_BYTES)?,
+                mapping.guard_high_bytes / ROOT_PAGE_BYTES,
+            )?;
+            usage.virtual_pages = add(usage.virtual_pages, virtual_pages)?;
+            usage.resident_pages = add(usage.resident_pages, pages)?;
+            if mapping.kind != RootImageMappingKind::SealedImage {
+                usage.preserve_pages = add(usage.preserve_pages, pages)?;
+            }
+        }
+        Ok(usage)
     }
 
     pub fn mapping(self, index: usize) -> Result<RootImageMapping, BootRootPlanError> {
@@ -1110,6 +1140,14 @@ mod tests {
             RootImageMappingKind::SealedImage
         );
         assert_eq!(image.mapping(2).unwrap().kind, RootImageMappingKind::Stack);
+        assert_eq!(
+            image.memory_page_usage().unwrap(),
+            MemoryPageLimits {
+                virtual_pages: 9,
+                preserve_pages: 4,
+                resident_pages: 7,
+            }
+        );
         let context = BootExecutionContextPlan::parse(&valid_context()).unwrap();
         assert_eq!(context.root_role_id, 7);
         let handle_bytes = valid_handle_plan();

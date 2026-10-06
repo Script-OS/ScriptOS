@@ -27,6 +27,7 @@ use shared::{
         M1_BOOT_SOURCE_SLOT_OFFSET, M1_BOOT_SOURCE_VERSION,
     },
     machine_generation::MachineGenerationManifest,
+    resource_policy::MemoryPageLimits,
 };
 
 use crate::kernel_elf::{
@@ -339,6 +340,15 @@ fn validate_approved_local_bundle(
 ) -> Result<(), M1BootSourceEncodeError> {
     let bundle = BootBundleView::parse(bytes)?;
     let roots = approved.roots().roots();
+    let memory = approved
+        .roots()
+        .runtime_memory()
+        .ok_or(M1BootSourceEncodeError::ApprovalMismatch)?;
+    let mut workspace_usage = MemoryPageLimits {
+        virtual_pages: 0,
+        preserve_pages: 0,
+        resident_pages: 0,
+    };
     let header = bundle.header();
     if header.generation_sequence != generation_sequence
         || header.root_count as usize != roots.len()
@@ -397,6 +407,21 @@ fn validate_approved_local_bundle(
         }
         let plan = RootImagePlanView::parse(bundle.object_bytes(index * 4)?)
             .map_err(|_| M1BootSourceEncodeError::ApprovalMismatch)?;
+        let usage = plan
+            .memory_page_usage()
+            .map_err(|_| M1BootSourceEncodeError::ApprovalMismatch)?;
+        let add = |left: u64, right: u64| {
+            left.checked_add(right)
+                .ok_or(M1BootSourceEncodeError::SizeOverflow)
+        };
+        workspace_usage.virtual_pages = add(workspace_usage.virtual_pages, usage.virtual_pages)?;
+        workspace_usage.preserve_pages = add(workspace_usage.preserve_pages, usage.preserve_pages)?;
+        workspace_usage.resident_pages = add(workspace_usage.resident_pages, usage.resident_pages)?;
+        if !usage.fits_within(memory.roots[index].limits)
+            || !workspace_usage.fits_within(memory.workspace)
+        {
+            return Err(M1BootSourceEncodeError::ApprovalMismatch);
+        }
         let context = BootExecutionContextPlan::parse(bundle.object_bytes(index * 4 + 1)?)
             .map_err(|_| M1BootSourceEncodeError::ApprovalMismatch)?;
         let handles = InitialHandlePlanView::parse(bundle.object_bytes(index * 4 + 2)?)
@@ -988,6 +1013,137 @@ pub(crate) mod tests {
             validate_approved_local_bundle(&fixture.bytes, fixture.approved, &fixture.kernel, 7),
             Ok(())
         );
+    }
+
+    fn approval_with_memory(
+        approved: M1WorkspaceBootPolicyProfile<'static>,
+        workspace: MemoryPageLimits,
+        limits: Vec<MemoryPageLimits>,
+    ) -> M1WorkspaceBootPolicyProfile<'static> {
+        let roots = approved.roots().roots();
+        assert_eq!(roots.len(), limits.len());
+        let root_memory: &'static [MachineBootRootMemoryPolicy] = Box::leak(
+            roots
+                .iter()
+                .zip(limits)
+                .map(|(root, limits)| MachineBootRootMemoryPolicy {
+                    root_role_id: root.root_role_id,
+                    limits,
+                })
+                .collect::<Vec<_>>()
+                .into_boxed_slice(),
+        );
+        let prior = *approved.roots().runtime_memory().unwrap();
+        let memory = Box::leak(Box::new(BootServiceSetMemoryPolicyProfile {
+            workspace,
+            reserves: prior.reserves,
+            roots: root_memory,
+        }));
+        let root_set = BootServiceSetPolicyProfile::new_with_runtime_memory(roots, memory).unwrap();
+        M1WorkspaceBootPolicyProfile::new(
+            approved.is_system(),
+            root_set,
+            approved.kernel_revision_digest(),
+            approved.kernel_plan_digest(),
+            approved.kernel_image_digest(),
+        )
+        .unwrap()
+    }
+
+    fn add_memory_usage(total: &mut MemoryPageLimits, usage: MemoryPageLimits) {
+        total.virtual_pages += usage.virtual_pages;
+        total.preserve_pages += usage.preserve_pages;
+        total.resident_pages += usage.resident_pages;
+    }
+
+    fn lower_memory_dimension(limits: &mut MemoryPageLimits, dimension: usize) {
+        let value = match dimension {
+            0 => &mut limits.virtual_pages,
+            1 => &mut limits.preserve_pages,
+            _ => &mut limits.resident_pages,
+        };
+        *value = value.checked_sub(1).expect("fixture usage is nonzero");
+    }
+
+    #[test]
+    fn approved_local_bundle_memory_usage_fits_root_and_workspace_limits() {
+        let normal = normal_fixture();
+        let system = system_fixture();
+        let formal = crate::elf_page_template::tests::formal_fixture();
+        let system_kernel = build_kernel_elf_artifact(
+            &formal,
+            KernelElfBuildPolicy {
+                kernel_image_bytes_object: 37,
+                stack_bytes: 64 * 1024,
+                page_table_bytes: 256 * 1024,
+            },
+        )
+        .unwrap();
+
+        let check = |approved: M1WorkspaceBootPolicyProfile<'static>,
+                     bytes: &[u8],
+                     kernel: &KernelElfArtifact| {
+            let bundle = BootBundleView::parse(bytes).unwrap();
+            let usage: Vec<_> = (0..approved.roots().roots().len())
+                .map(|index| {
+                    RootImagePlanView::parse(bundle.object_bytes(index * 4).unwrap())
+                        .unwrap()
+                        .memory_page_usage()
+                        .unwrap()
+                })
+                .collect();
+            let mut total = MemoryPageLimits {
+                virtual_pages: 0,
+                preserve_pages: 0,
+                resident_pages: 0,
+            };
+            for item in usage.iter().copied() {
+                add_memory_usage(&mut total, item);
+            }
+            assert_eq!(
+                validate_approved_local_bundle(bytes, approved, kernel, 7),
+                Ok(())
+            );
+
+            let exact = approval_with_memory(approved, total, usage.clone());
+            assert_eq!(
+                validate_approved_local_bundle(bytes, exact, kernel, 7),
+                Ok(())
+            );
+            for root_index in 0..usage.len() {
+                for dimension in 0..3 {
+                    let mut limits = usage.clone();
+                    lower_memory_dimension(&mut limits[root_index], dimension);
+                    let approval = approval_with_memory(approved, total, limits);
+                    assert_eq!(
+                        validate_approved_local_bundle(bytes, approval, kernel, 7),
+                        Err(M1BootSourceEncodeError::ApprovalMismatch),
+                        "root {root_index}, memory dimension {dimension}"
+                    );
+                }
+            }
+            for dimension in 0..3 {
+                let mut workspace = total;
+                lower_memory_dimension(&mut workspace, dimension);
+                let approval = approval_with_memory(approved, workspace, usage.clone());
+                assert_eq!(
+                    validate_approved_local_bundle(bytes, approval, kernel, 7),
+                    Err(M1BootSourceEncodeError::ApprovalMismatch),
+                    "workspace memory dimension {dimension}"
+                );
+            }
+
+            // Child ceilings may overlap; admission sums actual plan usage, not the ceilings.
+            let overlapping = vec![total; usage.len()];
+            let approval = approval_with_memory(approved, total, overlapping);
+            assert_eq!(
+                validate_approved_local_bundle(bytes, approval, kernel, 7),
+                Ok(())
+            );
+        };
+
+        check(normal.approved, &normal.bytes, &normal.kernel);
+        check(system.approved, &system.bytes, &system_kernel);
     }
 
     #[test]

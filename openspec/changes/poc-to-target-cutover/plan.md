@@ -8880,3 +8880,8 @@ Yield允许MM丢弃已终局队列项、Audit消费记录。实际完成2,046轮
 ### 2026-10-06：SYSTEM 九根组合制品
 
 原 B1 2.2 的 [SYSTEM 九根组合制品入口](../c5-normal-workspace-runtime/evidence/20261006-b1-m1-system-nine-artifacts.md)已按原 owner 生产 canonical PM/MM/Audit/Block/RNG/RawStore/Entropy/Package/Assembler 九份完整 artifact，固定3..35对象与实际roles1,2,3,4,5,6,7,8,11；同一deployment/Catalog/完整RawProfile及独立trust roster/epoch逐项复验，Block/RNG复用同一C4 MM v3/DMA合同并拒绝M1缺feature。九实际RV64 ELF、45二进制parts与9facts、packaging166/16 ignored和显式actual1通过；typed pre-kernel source编译运行核36对象摘要及九PackageRevision/Ready。静态mapped7741440B含SystemSecret3215360B，另Package2MiB持续heap与Assembler192KiB临时heap；显式memory fixture不是资源freeze。此片不交付NORMAL四根、完整唯一provisioning、两kernel/source/handoff、ordinary authority/transport、seed failure或guest，2.2/2.3/2.5及F1/F2/BP3保持开放。
+
+
+### 2026-10-06：初始 root 内存预检
+
+原 B1 2.3 的[初始 root 内存预检](../c5-normal-workspace-runtime/evidence/20261006-b1-initial-root-memory-preflight.md)现由原 RootImagePlanView 向 kernel C4 与 approved M1 source encoder 提供同一三维页用量；输出 source 前按已批准每根上限及实际 workspace 总量拒绝超限。guard 只计 virtual，全部 mapped 页计 resident，非 SealedImage 页计 preserve；不合计 child ceilings 或增加预算。SYSTEM9/NORMAL4 的每根/每维与 workspace 边界、重叠 ceilings 已测；packaging167/16 ignored、shared240/356、kernel1048/1144通过。固定九实际 plan 回读总1908/1606/1890页，Audit352 resident、Raw850 preserve/950 resident均拒绝旧 fixture。动态heap、kernel/页表/handoff、唯一双VM provisioning与物理资源freeze尚未闭合，2.2/2.3/2.5仍开放。

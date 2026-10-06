@@ -2456,8 +2456,6 @@ fn derive_boot_generation_blueprint(
                 .ok_or(BootGenerationVerificationError::BlueprintCapacityExceeded)?;
         }
 
-        #[cfg(feature = "c4-memory-import")]
-        let mut virtual_pages = 0u64;
         let mut immutable_image_pages = 0u64;
         let mut private_image_pages = 0u64;
         let mut zeroed_private_pages = 0u64;
@@ -2469,18 +2467,6 @@ fn derive_boot_generation_blueprint(
                 }
             })?;
             let pages = mapping.memory_bytes / ROOT_PAGE_BYTES;
-            #[cfg(feature = "c4-memory-import")]
-            {
-                checked_add_u64(&mut virtual_pages, pages)?;
-                checked_add_u64(
-                    &mut virtual_pages,
-                    mapping.guard_low_bytes / ROOT_PAGE_BYTES,
-                )?;
-                checked_add_u64(
-                    &mut virtual_pages,
-                    mapping.guard_high_bytes / ROOT_PAGE_BYTES,
-                )?;
-            }
             let counter = match mapping.kind {
                 RootImageMappingKind::SealedImage => &mut immutable_image_pages,
                 RootImageMappingKind::PrivateImage => &mut private_image_pages,
@@ -2495,23 +2481,23 @@ fn derive_boot_generation_blueprint(
 
         #[cfg(feature = "c4-memory-import")]
         {
-            let preserve_pages = private_image_pages
-                .checked_add(zeroed_private_pages)
-                .ok_or(BootGenerationVerificationError::BlueprintCapacityExceeded)?;
-            let resident_pages = preserve_pages
-                .checked_add(immutable_image_pages)
-                .ok_or(BootGenerationVerificationError::BlueprintCapacityExceeded)?;
-            let usage = MemoryPageLimits {
-                virtual_pages,
-                preserve_pages,
-                resident_pages,
-            };
+            let usage = image_plan
+                .memory_page_usage()
+                .map_err(|error| match error {
+                    BootRootPlanError::CapacityExceeded => {
+                        BootGenerationVerificationError::BlueprintCapacityExceeded
+                    }
+                    error => BootGenerationVerificationError::RootPlan {
+                        root_index: root_index as u32,
+                        error,
+                    },
+                })?;
             if !usage.fits_within(semantic.memory_limits[root_index]) {
                 return Err(BootGenerationVerificationError::BlueprintCapacityExceeded);
             }
-            checked_add_u64(&mut workspace_usage.virtual_pages, virtual_pages)?;
-            checked_add_u64(&mut workspace_usage.preserve_pages, preserve_pages)?;
-            checked_add_u64(&mut workspace_usage.resident_pages, resident_pages)?;
+            checked_add_u64(&mut workspace_usage.virtual_pages, usage.virtual_pages)?;
+            checked_add_u64(&mut workspace_usage.preserve_pages, usage.preserve_pages)?;
+            checked_add_u64(&mut workspace_usage.resident_pages, usage.resident_pages)?;
             if !workspace_usage.fits_within(semantic.memory_policy.workspace_limits) {
                 return Err(BootGenerationVerificationError::BlueprintCapacityExceeded);
             }
