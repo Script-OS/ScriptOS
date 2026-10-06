@@ -71,6 +71,8 @@ B1 的 [完整 root provenance 输入门](evidence/20261006-b1-source-provenance
 
 原 B1 2.2 的 [两侧 Foundation 六工件生产入口](evidence/20261006-b1-foundation-artifacts.md)现已复用既有 M1 PM/MM 与 Audit builder，固定两侧3/7/11、组内 workspace/gen 一致及跨 VM workspace 不同；新 M1 配置实际 PM/MM/Audit ELF 生成六份完整 artifact。packaging lib 157 passed/11 ignored，独立 actual 用例1 passed；fixture 部署/provenance 不代签唯一 provisioning 或最终 Manifest 批准。完整九/四根、两 kernel、source/handoff、grants 和运行时仍开放，2.2/2.3/2.5 不勾选。
 
+同一 B1 数据前置新增 [SYSTEM boot RawStore 三项投影](evidence/20261006-b1-system-boot-raw-bindings.md)：由 checked topology 将实际 SYSTEM role 与原九 caller policy 的 Audit/Package/Assembler domain/mask 配对并按真实 role 排序；非序数角色/独立策略值和 30 项 operation mask 行为已核对。合法 ordinary User、ordinary System（均在 SYSTEM workspace）及同 generation/同 role 的 normal-workspace BootRoot 均被 gate 拒绝。shared 默认配置 230 passed、`boot-handoff` 配置 273 passed，均 RC=0。该投影发生在 final kernel 批准之后，只是只读对账输入，不是无环 pre-ELF 编译值、grant 或 provider runtime table。仍需一个原 provisioning 闭环共同完成 pre-ELF 机器值到真实 RawStore ELF、初始 grant、Ready 与实测 staging 预算，再与 final topology 逐字段对账；ordinary/normal 的真实 grant 与 transport consumer 也未接线。不要由三行投影勾选 B1 2.2/2.3/2.5。
+
 ### B2 — 一次性物化与分阶段启动
 
 | 项目 | 合同 |

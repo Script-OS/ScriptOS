@@ -14,7 +14,7 @@ use crate::{
     invocation_policy::{invocation_policy_rules_are_canonical, InvocationPolicyRuleProfile},
     kernel_abi::{BulkBufferProfileKey, DmaWindowProfileKey, ExecutionClass, TrapAbiClass},
     raw_store::RawStoreDomainId,
-    raw_store_service::raw_store_operation_mask_is_canonical,
+    raw_store_service::{raw_store_operation_mask_is_canonical, RawStoreBootDomainBinding},
     resource_policy::MemoryPageLimits,
     startup_abi::EntryContractId,
 };
@@ -924,6 +924,55 @@ impl<'profile> M1BootTopologyPolicyProfile<'profile> {
         self.raw_store
     }
 
+    /// Project the SYSTEM M1 boot-root callers onto the existing RawStore boot binding shape.
+    ///
+    /// This is a read-only reconciliation prelude over the fully checked topology, including its
+    /// final kernel approval. It is not a kernel/ELF compilation input, capability grant, runtime
+    /// table switch, or evidence that the RawStore provider consumes the projection.
+    pub fn system_boot_raw_bindings(self) -> [RawStoreBootDomainBinding; 3] {
+        let project = |role: M1BootEntryRole, caller: M1RawStoreCaller| {
+            let root_index = self
+                .system
+                .roles()
+                .iter()
+                .position(|candidate| *candidate == role)
+                .expect("checked M1 SYSTEM roster contains each boot caller role");
+            let root_role_id = self.system.roots().roots()[root_index].root_role_id;
+            let caller_policy = self
+                .raw_store
+                .bindings()
+                .into_iter()
+                .find(|binding| binding.caller == caller)
+                .expect("checked M1 raw policy contains each SYSTEM boot caller");
+            RawStoreBootDomainBinding {
+                root_role_id,
+                domain: caller_policy.domain,
+                operation_mask: caller_policy.operation_mask,
+            }
+        };
+
+        // These enum pairs are semantic roster matches, not casts between role and caller IDs.
+        let mut bindings = [
+            project(M1BootEntryRole::Audit, M1RawStoreCaller::SystemAudit),
+            project(M1BootEntryRole::Package, M1RawStoreCaller::SystemPackage),
+            project(
+                M1BootEntryRole::Assembler,
+                M1RawStoreCaller::SystemAssembler,
+            ),
+        ];
+        // RawStoreBootDomainBinding's existing canonical policy orders by the actual role value.
+        if bindings[0].root_role_id > bindings[1].root_role_id {
+            bindings.swap(0, 1);
+        }
+        if bindings[1].root_role_id > bindings[2].root_role_id {
+            bindings.swap(1, 2);
+        }
+        if bindings[0].root_role_id > bindings[1].root_role_id {
+            bindings.swap(0, 1);
+        }
+        bindings
+    }
+
     #[cfg(feature = "boot-handoff")]
     pub fn policy_digest(self) -> [u8; 32] {
         let mut hasher = blake3::Hasher::new();
@@ -1763,6 +1812,298 @@ mod tests {
         .unwrap();
         let raw_store = raw_store_policy();
         let topology = M1BootTopologyPolicyProfile::new(system, normal, raw_store).unwrap();
+        let bindings = topology.system_boot_raw_bindings();
+        assert_eq!(bindings.map(|binding| binding.root_role_id), [3, 8, 11]);
+        assert_eq!(bindings.map(|binding| binding.domain.raw()), [5, 1, 4]);
+        assert!(crate::raw_store_service::raw_store_boot_domain_bindings_are_canonical(&bindings));
+
+        // Role IDs are machine values, not enum ordinals. Reorder them independently of roster
+        // positions and verify the caller/domain/mask tuples remain paired after canonical sort.
+        let reordered_ids = [41, 19, 83, 7, 66, 3, 28, 55, 12];
+        let mut reordered_roots = system_roots;
+        for (root, role) in reordered_roots.iter_mut().zip(reordered_ids) {
+            root.root_role_id = role;
+        }
+        let reordered_memory_roots: [MachineBootRootMemoryPolicy; 9] =
+            core::array::from_fn(|index| MachineBootRootMemoryPolicy {
+                root_role_id: reordered_roots[index].root_role_id,
+                limits: MEMORY_LIMITS,
+            });
+        let reordered_memory = BootServiceSetMemoryPolicyProfile {
+            roots: &reordered_memory_roots,
+            ..MEMORY_POLICY
+        };
+        let reordered_set = BootServiceSetPolicyProfile::new_with_runtime_memory(
+            &reordered_roots,
+            &reordered_memory,
+        )
+        .unwrap();
+        let reordered_system = M1WorkspaceBootPolicyProfile::new(
+            true,
+            reordered_set,
+            [0x31; 32],
+            [0x32; 32],
+            [0x33; 32],
+        )
+        .unwrap();
+
+        let mut changed_raw_bindings = raw_store.bindings();
+        changed_raw_bindings[0].domain = RawStoreDomainId::new(731).unwrap();
+        changed_raw_bindings[0].operation_mask = 3;
+        changed_raw_bindings[3].domain = RawStoreDomainId::new(211).unwrap();
+        changed_raw_bindings[3].operation_mask = 5;
+        changed_raw_bindings[4].domain = RawStoreDomainId::new(509).unwrap();
+        changed_raw_bindings[4].operation_mask = 9;
+        let changed_raw = M1RawStorePolicyProfile::new(&changed_raw_bindings).unwrap();
+        let changed_topology =
+            M1BootTopologyPolicyProfile::new(reordered_system, normal, changed_raw).unwrap();
+        let changed_projection = changed_topology.system_boot_raw_bindings();
+        assert_eq!(
+            changed_projection.map(|binding| binding.root_role_id),
+            [12, 55, 83]
+        );
+        assert_eq!(
+            changed_projection.map(|binding| binding.domain.raw()),
+            [211, 731, 509]
+        );
+        assert_eq!(
+            changed_projection.map(|binding| binding.operation_mask),
+            [5, 3, 9]
+        );
+
+        // The existing provider gate accepts only direct SYSTEM BootRoot identities represented
+        // by this derived table. It does not infer a role from a caller enum or request payload.
+        fn received(
+            caller: crate::kernel_abi::ReceivedCallerIdentity,
+        ) -> crate::kernel_abi::ReceivedInvocationEnvelope {
+            use crate::kernel_abi::{
+                AbsoluteDeadline, ReceivedInvocationEnvelope, MAX_DESCRIPTOR_WORDS,
+                MAX_HANDLE_ATTACHMENTS,
+            };
+            ReceivedInvocationEnvelope {
+                expects_reply: true,
+                delegated: false,
+                interface_revision: crate::raw_store_service::RAW_STORE_SERVICE_INTERFACE_REVISION,
+                operation: crate::kernel_abi::OperationId(1),
+                inline_count: 0,
+                descriptor_word_count: 0,
+                attachment_count: 0,
+                delegation_depth: 0,
+                deadline: AbsoluteDeadline::new(100, 3),
+                call_slot: 1,
+                call_generation: 1,
+                audit_trace_epoch: 3,
+                audit_trace_sequence: 1,
+                endpoint_slot: 9,
+                endpoint_generation: 1,
+                endpoint_epoch: 1,
+                origin: caller,
+                current_sender: caller,
+                inline_words: [0; 2],
+                descriptor_words: [0; MAX_DESCRIPTOR_WORDS as usize],
+                attachments: [crate::kernel_abi::RawHandle::INVALID;
+                    MAX_HANDLE_ATTACHMENTS as usize],
+            }
+        }
+        let boot_identity = |role: u64| crate::kernel_abi::ReceivedCallerIdentity {
+            process_slot: 4,
+            process_generation: 2,
+            subject_kind: crate::kernel_abi::ReceivedSubjectKind::BootRoot,
+            issuer_kind: crate::kernel_abi::ReceivedIssuerKind::BootServiceSet,
+            workspace_generation: 1,
+            subject_primary: 5,
+            subject_role: role,
+            workspace_id: 1,
+            package_instance_id: role + 100,
+            issuer_revision: 5,
+        };
+        for (index, role) in [3, 8, 11].into_iter().enumerate() {
+            assert_eq!(
+                crate::raw_store_service::authorize_raw_store_boot_request(
+                    received(boot_identity(role)),
+                    5,
+                    1,
+                    &bindings,
+                ),
+                Some(RawStoreDomainId::new([5, 1, 4][index]).unwrap())
+            );
+        }
+        let mut request = received(boot_identity(55));
+        request.operation = crate::kernel_abi::OperationId(2);
+        assert_eq!(
+            crate::raw_store_service::authorize_raw_store_boot_request(
+                request,
+                5,
+                1,
+                &changed_projection,
+            ),
+            Some(RawStoreDomainId::new(731).unwrap())
+        );
+        let mut request = received(boot_identity(12));
+        request.operation = crate::kernel_abi::OperationId(3);
+        assert_eq!(
+            crate::raw_store_service::authorize_raw_store_boot_request(
+                request,
+                5,
+                1,
+                &changed_projection,
+            ),
+            Some(RawStoreDomainId::new(211).unwrap())
+        );
+        let mut request = received(boot_identity(83));
+        request.operation = crate::kernel_abi::OperationId(2);
+        assert_eq!(
+            crate::raw_store_service::authorize_raw_store_boot_request(
+                request,
+                5,
+                1,
+                &changed_projection,
+            ),
+            None
+        );
+        for binding in changed_projection {
+            for operation in 1..=10 {
+                let mut request = received(boot_identity(binding.root_role_id));
+                request.operation = crate::kernel_abi::OperationId(operation);
+                let expected = if binding.operation_mask & (1 << (operation - 1)) != 0 {
+                    Some(binding.domain)
+                } else {
+                    None
+                };
+                assert_eq!(
+                    crate::raw_store_service::authorize_raw_store_boot_request(
+                        request,
+                        5,
+                        1,
+                        &changed_projection,
+                    ),
+                    expected,
+                    "role {} operation {}",
+                    binding.root_role_id,
+                    operation
+                );
+            }
+        }
+        let mut denied = boot_identity(6); // SYSTEM RawStore provider is not its own client.
+        assert_eq!(
+            crate::raw_store_service::authorize_raw_store_boot_request(
+                received(denied),
+                5,
+                1,
+                &bindings
+            ),
+            None
+        );
+        denied = boot_identity(0); // Missing/invalid root role.
+        assert_eq!(
+            crate::raw_store_service::authorize_raw_store_boot_request(
+                received(denied),
+                5,
+                1,
+                &bindings
+            ),
+            None
+        );
+        denied = boot_identity(8);
+        denied.subject_primary = 6;
+        denied.issuer_revision = 6;
+        assert_eq!(
+            crate::raw_store_service::authorize_raw_store_boot_request(
+                received(denied),
+                5,
+                1,
+                &bindings
+            ),
+            None
+        );
+        denied = boot_identity(8);
+        denied.issuer_kind = crate::kernel_abi::ReceivedIssuerKind::Assembler;
+        assert_eq!(
+            crate::raw_store_service::authorize_raw_store_boot_request(
+                received(denied),
+                5,
+                1,
+                &bindings
+            ),
+            None
+        );
+        denied = boot_identity(8);
+        denied.subject_role = 10;
+        assert_eq!(
+            crate::raw_store_service::authorize_raw_store_boot_request(
+                received(denied),
+                5,
+                1,
+                &bindings
+            ),
+            None
+        );
+        denied = boot_identity(normal.roots().roots()[3].root_role_id);
+        denied.workspace_id = 2; // Normal uses the same local role value in another workspace.
+        assert!(received(denied).is_well_formed());
+        assert_eq!(
+            crate::raw_store_service::authorize_raw_store_boot_request(
+                received(denied),
+                5,
+                1,
+                &bindings
+            ),
+            None
+        );
+        let mut delegated = received(boot_identity(8));
+        delegated.delegated = true;
+        delegated.delegation_depth = 1;
+        assert_eq!(
+            crate::raw_store_service::authorize_raw_store_boot_request(delegated, 5, 1, &bindings),
+            None
+        );
+        let mut sender_drift = received(boot_identity(8));
+        sender_drift.current_sender = boot_identity(11);
+        assert_eq!(
+            crate::raw_store_service::authorize_raw_store_boot_request(
+                sender_drift,
+                5,
+                1,
+                &bindings
+            ),
+            None
+        );
+        let mut no_reply = received(boot_identity(8));
+        no_reply.expects_reply = false;
+        assert_eq!(
+            crate::raw_store_service::authorize_raw_store_boot_request(no_reply, 5, 1, &bindings),
+            None
+        );
+        let mut ordinary_user = boot_identity(8);
+        ordinary_user.subject_kind = crate::kernel_abi::ReceivedSubjectKind::User;
+        ordinary_user.issuer_kind = crate::kernel_abi::ReceivedIssuerKind::Assembler;
+        ordinary_user.subject_primary = 77;
+        ordinary_user.subject_role = 0;
+        ordinary_user.issuer_revision = 5;
+        assert!(received(ordinary_user).is_well_formed());
+        assert_eq!(
+            crate::raw_store_service::authorize_raw_store_boot_request(
+                received(ordinary_user),
+                5,
+                1,
+                &bindings
+            ),
+            None
+        );
+        denied = boot_identity(8);
+        denied.subject_kind = crate::kernel_abi::ReceivedSubjectKind::System;
+        denied.issuer_kind = crate::kernel_abi::ReceivedIssuerKind::Assembler;
+        denied.package_instance_id = denied.subject_role;
+        assert!(received(denied).is_well_formed());
+        assert_eq!(
+            crate::raw_store_service::authorize_raw_store_boot_request(
+                received(denied),
+                5,
+                1,
+                &bindings
+            ),
+            None
+        );
         #[cfg(feature = "boot-handoff")]
         assert_eq!(
             topology.policy_digest(),
