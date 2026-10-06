@@ -33,14 +33,36 @@ use shared::boot_slot::{
 };
 #[cfg(test)]
 use shared::build_provenance::TrustedProvenanceKey;
+use shared::m1_boot_source::{
+    M1BootSourcePolicy, M1_BOOT_SOURCE_HEADER_BLOCK_BYTES, M1_BOOT_SOURCE_SLOT_OFFSET,
+    MAX_M1_BOOT_SOURCE_BYTES,
+};
 use shared::machine_generation::{
     MachineBootRange as BootBlockRange, MachineGenerationManifest, MachineGenerationManifestError,
 };
+
+#[path = "boot_store/m1.rs"]
+pub(crate) mod m1;
+
+/// The same admitted machine input selects one hard wire contract before protected I/O.
+/// These are immutable manifest facts; disk bytes cannot select a branch or a placement.
+#[derive(Clone, Copy, Debug)]
+enum BootStoreSourceProfile {
+    SingleKernel(KernelBootstrapPlacementProfile),
+    M1 {
+        topology_digest: [u8; 32],
+        system_workspace_id: u64,
+        normal_workspace_id: u64,
+        kernel_placements: [KernelBootstrapPlacementProfile; 2],
+    },
+}
 
 const BOOT_CONTROL_COMMIT_DIGEST_DOMAIN: &[u8] = b"SOS.boot-control-commit.v1\0";
 const MIN_LOGICAL_BLOCK_BYTES: u32 = 512;
 const MAX_LOGICAL_BLOCK_BYTES: u32 = 4096;
 const CONTROL_PAGE_BYTES: u64 = 4096;
+const _: () =
+    assert!(shared::m1_boot_control::M1_BOOT_CONTROL_RECORD_BYTES == BOOT_CONTROL_RECORD_BYTES);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BootStoreError {
@@ -74,7 +96,7 @@ pub struct BootMachinePolicy<'keys> {
     logical_block_bytes: u32,
     control_pages: [BootBlockRange; 2],
     slots: [BootBlockRange; 2],
-    kernel_bootstrap_profile: KernelBootstrapPlacementProfile,
+    source_profile: BootStoreSourceProfile,
     kernel_device_aperture: KernelDeviceApertureProfile,
     candidate_attempt_ceiling: u32,
     trusted_keys: &'keys [TrustedBootKey],
@@ -85,22 +107,38 @@ impl<'keys> BootMachinePolicy<'keys> {
     fn from_validated_manifest<'roots>(
         manifest: MachineGenerationManifest<'keys, 'roots>,
     ) -> Result<Self, BootStoreError> {
-        let roots = manifest
-            .boot_service_set_policy()
-            .ok_or(BootStoreError::InvalidPolicy)?;
-        // The original workspace owner binds the complete runtime journal before Frozen.
-        // Reject a binary compiled without the matching import/journal contract.
-        if roots.runtime_memory().is_some() && !cfg!(feature = "c4-memory-import") {
-            return Err(BootStoreError::InvalidPolicy);
-        }
+        let source_profile = if let Some(topology) = manifest.m1_boot_topology() {
+            if !cfg!(feature = "c4-memory-import") {
+                return Err(BootStoreError::InvalidPolicy);
+            }
+            BootStoreSourceProfile::M1 {
+                topology_digest: topology.policy_digest(),
+                system_workspace_id: topology.system().roots().roots()[0].system_workspace_id,
+                normal_workspace_id: topology.normal().roots().roots()[0].system_workspace_id,
+                kernel_placements: manifest
+                    .m1_kernel_bootstrap_profiles()
+                    .ok_or(BootStoreError::InvalidPolicy)?,
+            }
+        } else {
+            let roots = manifest
+                .boot_service_set_policy()
+                .ok_or(BootStoreError::InvalidPolicy)?;
+            // The original workspace owner binds the complete runtime journal before Frozen.
+            // Reject a binary compiled without the matching import/journal contract.
+            if roots.runtime_memory().is_some() && !cfg!(feature = "c4-memory-import") {
+                return Err(BootStoreError::InvalidPolicy);
+            }
+            BootStoreSourceProfile::SingleKernel(
+                manifest
+                    .kernel_bootstrap_profile()
+                    .ok_or(BootStoreError::InvalidPolicy)?,
+            )
+        };
         let machine_policy_epoch = manifest.machine_policy_epoch();
         let block_resource_digest = manifest.block_resource_digest();
         let logical_block_bytes = manifest.logical_block_bytes();
         let control_pages = manifest.control_pages();
         let slots = manifest.slots();
-        let kernel_bootstrap_profile = manifest
-            .kernel_bootstrap_profile()
-            .ok_or(BootStoreError::InvalidPolicy)?;
         let kernel_device_aperture = manifest.kernel_device_aperture();
         let candidate_attempt_ceiling = manifest.candidate_attempt_ceiling();
         let trusted_keys = manifest.trusted_keys();
@@ -125,11 +163,27 @@ impl<'keys> BootMachinePolicy<'keys> {
         let slot_bytes_b = slots[1]
             .bytes(logical_block_bytes)
             .ok_or(BootStoreError::InvalidPolicy)?;
-        let minimum_slot_bytes = (BOOT_SLOT_HEADER_BLOCK_BYTES as u64)
-            .checked_add(u64::from(logical_block_bytes))
+        let m1 = matches!(source_profile, BootStoreSourceProfile::M1 { .. });
+        let minimum_payload_bytes = if m1 {
+            M1_BOOT_SOURCE_HEADER_BLOCK_BYTES as u64
+        } else {
+            u64::from(logical_block_bytes)
+        };
+        let maximum_payload_bytes = if m1 {
+            MAX_M1_BOOT_SOURCE_BYTES
+        } else {
+            MAX_BOOT_BUNDLE_BYTES as u64
+        };
+        let payload_offset = if m1 {
+            M1_BOOT_SOURCE_SLOT_OFFSET
+        } else {
+            BOOT_SLOT_BUNDLE_OFFSET
+        };
+        let minimum_slot_bytes = payload_offset
+            .checked_add(minimum_payload_bytes)
             .ok_or(BootStoreError::InvalidPolicy)?;
-        let maximum_slot_bytes = BOOT_SLOT_BUNDLE_OFFSET
-            .checked_add(MAX_BOOT_BUNDLE_BYTES as u64)
+        let maximum_slot_bytes = payload_offset
+            .checked_add(maximum_payload_bytes)
             .ok_or(BootStoreError::InvalidPolicy)?;
         if slot_bytes_a != slot_bytes_b
             || slot_bytes_a < minimum_slot_bytes
@@ -151,7 +205,7 @@ impl<'keys> BootMachinePolicy<'keys> {
             logical_block_bytes,
             control_pages,
             slots,
-            kernel_bootstrap_profile,
+            source_profile,
             kernel_device_aperture,
             candidate_attempt_ceiling,
             trusted_keys,
@@ -159,8 +213,27 @@ impl<'keys> BootMachinePolicy<'keys> {
         })
     }
 
-    /// The sole production constructor: validate one D125 embedded manifest before policy exists.
+    /// Validate the single-kernel D125 input before policy exists.
     pub(crate) fn from_manifest<'roots>(
+        manifest: MachineGenerationManifest<'keys, 'roots>,
+    ) -> Result<Self, BootStoreError> {
+        if manifest.m1_boot_topology().is_some() {
+            return Err(BootStoreError::InvalidPolicy);
+        }
+        Self::validate_manifest(manifest)
+    }
+
+    /// M1 is selected from the complete machine input, never by probing a disk header.
+    pub(crate) fn from_m1_manifest<'roots>(
+        manifest: MachineGenerationManifest<'keys, 'roots>,
+    ) -> Result<Self, BootStoreError> {
+        if manifest.m1_boot_topology().is_none() {
+            return Err(BootStoreError::InvalidPolicy);
+        }
+        Self::validate_manifest(manifest)
+    }
+
+    fn validate_manifest<'roots>(
         manifest: MachineGenerationManifest<'keys, 'roots>,
     ) -> Result<Self, BootStoreError> {
         manifest.validate().map_err(|error| match error {
@@ -209,8 +282,49 @@ impl<'keys> BootMachinePolicy<'keys> {
         self.candidate_attempt_ceiling
     }
 
-    pub const fn kernel_bootstrap_profile(self) -> KernelBootstrapPlacementProfile {
-        self.kernel_bootstrap_profile
+    pub const fn kernel_bootstrap_profile(self) -> Option<KernelBootstrapPlacementProfile> {
+        match self.source_profile {
+            BootStoreSourceProfile::SingleKernel(profile) => Some(profile),
+            BootStoreSourceProfile::M1 { .. } => None,
+        }
+    }
+
+    pub const fn is_m1(self) -> bool {
+        matches!(self.source_profile, BootStoreSourceProfile::M1 { .. })
+    }
+
+    pub const fn m1_kernel_bootstrap_profile(
+        self,
+        system: bool,
+    ) -> Option<KernelBootstrapPlacementProfile> {
+        match self.source_profile {
+            BootStoreSourceProfile::M1 {
+                kernel_placements, ..
+            } => Some(kernel_placements[if system { 0 } else { 1 }]),
+            BootStoreSourceProfile::SingleKernel(_) => None,
+        }
+    }
+
+    pub fn m1_source_policy(self, generation_sequence: u64) -> Option<M1BootSourcePolicy> {
+        let BootStoreSourceProfile::M1 {
+            topology_digest,
+            system_workspace_id,
+            normal_workspace_id,
+            ..
+        } = self.source_profile
+        else {
+            return None;
+        };
+        if generation_sequence == 0 {
+            return None;
+        }
+        Some(M1BootSourcePolicy {
+            generation_sequence,
+            topology_policy_digest: topology_digest,
+            system_workspace_id,
+            normal_workspace_id,
+            protected_slot_bytes: self.slot_bytes(),
+        })
     }
 
     pub const fn kernel_device_aperture(self) -> KernelDeviceApertureProfile {
@@ -514,12 +628,12 @@ struct BootControlDurabilityReceipt {
 }
 
 #[derive(Debug)]
-enum BootControlCommitPhase {
+enum BootControlCommitPhase<Committed = CommittedBootAttempt> {
     WritePending(BootControlWriteTicket),
     FlushReady(AuthorizedBootControlFlush),
     FlushPending(BootControlFlushTicket),
     Completed {
-        committed: CommittedBootAttempt,
+        committed: Committed,
         receipt: BootControlDurabilityReceipt,
     },
 }
@@ -740,15 +854,43 @@ impl<'keys> PolicyBoundBootStoreIo<'keys> {
         prepared: &PreparedBootAttempt,
         commit_digest: [u8; 32],
     ) -> Result<BootControlWriteTicket, BootStoreError> {
-        if self.pending_control_commit.is_some()
-            || prepared.control_commit_digest(self.admitted)? != commit_digest
-        {
+        if prepared.control_commit_digest(self.admitted)? != commit_digest {
+            return Err(BootStoreError::StaleTransition);
+        }
+        self.begin_checked_control_page_write(prepared.target_page, &prepared.page, commit_digest)
+    }
+
+    /// Only the exact control authority may call this after checking its prepared transition.
+    /// Both hard formats use this same D124 write/flush owner; no arbitrary LBA is accepted.
+    fn begin_checked_control_page_write(
+        &mut self,
+        target_page: u8,
+        page: &[u8; BOOT_CONTROL_RECORD_BYTES],
+        commit_digest: [u8; 32],
+    ) -> Result<BootControlWriteTicket, BootStoreError> {
+        if self.pending_control_commit.is_some() || digest_is_zero(&commit_digest) {
+            return Err(BootStoreError::StaleTransition);
+        }
+        let policy = self.admitted.policy;
+        let (epoch, digest) = if policy.is_m1() {
+            let state =
+                shared::m1_boot_control::M1BootControlPage::parse(page, policy.slot_bytes())
+                    .map_err(|_| BootStoreError::InvalidControlState)?
+                    .state();
+            (state.machine_policy_epoch, state.machine_policy_digest)
+        } else {
+            let state = BootControlPage::parse(page)
+                .map_err(|_| BootStoreError::InvalidControlState)?
+                .state();
+            (state.machine_policy_epoch, state.machine_policy_digest)
+        };
+        if epoch != policy.machine_policy_epoch || digest != policy.policy_digest {
             return Err(BootStoreError::StaleTransition);
         }
         let range = self
             .admitted
             .policy
-            .control_page(prepared.target_page as usize)
+            .control_page(target_page as usize)
             .ok_or(BootStoreError::InvalidControlState)?;
         range
             .bytes(self.admitted.policy.logical_block_bytes)
@@ -759,7 +901,7 @@ impl<'keys> PolicyBoundBootStoreIo<'keys> {
         let authorization = AuthorizedBootControlWrite {
             logical_lba: range.start_lba(),
             logical_blocks,
-            page: &prepared.page,
+            page,
         };
         let request_id = self
             .adapter
@@ -1049,6 +1191,9 @@ impl<'keys> BootControlAuthority<'keys> {
         second: &[u8],
     ) -> Result<Self, BootStoreError> {
         let policy = admitted.policy;
+        if policy.is_m1() {
+            return Err(BootStoreError::InvalidPolicy);
+        }
         let left = BootControlPage::parse(first)
             .ok()
             .map(BootControlPage::state)
@@ -1967,7 +2112,7 @@ mod tests {
         ]
     }
 
-    fn ranges() -> ([BootBlockRange; 2], [BootBlockRange; 2]) {
+    pub(super) fn ranges() -> ([BootBlockRange; 2], [BootBlockRange; 2]) {
         (
             [
                 BootBlockRange::new(8, 8).unwrap(),
@@ -1980,7 +2125,7 @@ mod tests {
         )
     }
 
-    fn kernel_profile() -> KernelBootstrapPlacementProfile {
+    pub(super) fn kernel_profile() -> KernelBootstrapPlacementProfile {
         KernelBootstrapPlacementProfile::new([
             KernelBootstrapPlacementWindow::new(0x4000_0000, 0x6000_0000).unwrap(),
             KernelBootstrapPlacementWindow::new(0x6000_0000, 0x7000_0000).unwrap(),
@@ -1989,11 +2134,11 @@ mod tests {
         .unwrap()
     }
 
-    fn device_aperture() -> KernelDeviceApertureProfile {
+    pub(super) fn device_aperture() -> KernelDeviceApertureProfile {
         KernelDeviceApertureProfile::new(0x2000_0000, 0x2020_0000).unwrap()
     }
 
-    fn root(
+    pub(super) fn root(
         role: u64,
         dependency: u16,
         pm_genesis: bool,
@@ -2033,7 +2178,7 @@ mod tests {
         }
     }
 
-    fn machine_resource() -> PlatformResourceDigestInput {
+    pub(super) fn machine_resource() -> PlatformResourceDigestInput {
         PlatformResourceDigestInput::new(
             PlatformResourceDigestKind::VirtioMmioTransport,
             7,
@@ -2043,7 +2188,7 @@ mod tests {
         )
     }
 
-    fn provenance_keys() -> &'static [TrustedProvenanceKey; 1] {
+    pub(super) fn provenance_keys() -> &'static [TrustedProvenanceKey; 1] {
         const PUBLIC_KEY: [u8; 32] = [
             0xd7, 0x5a, 0x98, 0x01, 0x82, 0xb1, 0x0a, 0xb7, 0xd5, 0x4b, 0xfe, 0xd3, 0xc9, 0x64,
             0x07, 0x3a, 0x0e, 0xe1, 0x72, 0xf3, 0xda, 0xa6, 0x23, 0x25, 0xaf, 0x02, 0x1a, 0x68,
@@ -2054,7 +2199,7 @@ mod tests {
         &KEYS
     }
 
-    fn policy<'a>(keys: &'a [TrustedBootKey]) -> BootMachinePolicy<'a> {
+    pub(super) fn policy<'a>(keys: &'a [TrustedBootKey]) -> BootMachinePolicy<'a> {
         let (control, slots) = ranges();
         let provenance_keys = provenance_keys();
         let roots = [root(1, 0, true, false, 1), root(2, 1, false, true, 7)];

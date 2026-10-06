@@ -16,3 +16,6 @@ shared = { path = "../shared", features = ["machine-generation"] }
 blake3 = { version = "1.8", default-features = false }
 virtio-block-core = { path = "../virtio-block-core" }
 virtio-mmio-core = { path = "../virtio-mmio-core" }
+
+[dev-dependencies]
+ed25519-dalek = { version = "3.0.0", default-features = false }
