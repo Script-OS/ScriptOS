@@ -28,6 +28,11 @@ pub const SCRIPTOS_KERNEL_IMAGE_ABI_REVISION: u32 = 1;
 pub const KERNEL_BOOTSTRAP_ABI_REVISION: u32 = 1;
 pub const HIVEBASE_KERNEL_LOADER_POLICY_REVISION: u32 = 1;
 pub const KERNEL_BOOTSTRAP_ENTRY_FEATURES_V1: u64 = 0;
+/// Fixed QEMU native boot routes, in SYSTEM/normal order. These are immutable platform facts,
+/// not a constructor or permission to select another workspace from a guest payload.
+pub const QEMU_VIRT_BOOT_VMIDS: [u16; 2] = [1, 2];
+pub const QEMU_VIRT_BOOT_WORKSPACE_GENERATION: u32 = 1;
+pub const QEMU_VIRT_BOOT_DECISION_VHART: u64 = 1;
 /// Exact RV64 VS entry status: UXL=2 (VU XLEN=64), all other bits zero. UXL is WARL and
 /// may be a read-only copy of hstatus.VSXL; a literal zero is not a valid RV64 entry contract.
 pub const KERNEL_BOOTSTRAP_ENTRY_VSSTATUS: u64 = 2 << 32;

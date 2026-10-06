@@ -13,8 +13,8 @@ use crate::boot_reservation::{
     prepare_source, BootSourceApertureBacking, BootSourceReservation, PreparedBootSourceClose,
 };
 use crate::device::{
-    commit_bootstrap_source_closed, preflight_bootstrap_source_closed, BootstrapQuiescedReceipt,
-    PreparedBootstrapSourceClosed, ProtectedBootBlockAdapter,
+    commit_bootstrap_retired, preflight_bootstrap_retired, BootstrapQuiescedReceipt,
+    PreparedBootstrapRetired, ProtectedBootBlockAdapter,
 };
 use shared::boot_bundle::{
     BootBundleAuthenticityReceipt, BootBundleSourceLeaseReceipt, BootBundleSourceReleaseReceipt,
@@ -332,7 +332,7 @@ impl<'keys> BootMachinePolicy<'keys> {
         })
     }
 
-    fn m1_kernel_approval(self, system: bool) -> Option<m1::M1KernelApproval> {
+    pub(crate) fn m1_kernel_approval(self, system: bool) -> Option<m1::M1KernelApproval> {
         match self.source_profile {
             BootStoreSourceProfile::M1 {
                 kernel_approvals, ..
@@ -1828,7 +1828,7 @@ enum PreparedBootSourceBackingClose {
 
 #[derive(Debug)]
 enum PreparedBootDeviceSourceClose {
-    Receipt(PreparedBootstrapSourceClosed),
+    Receipt(PreparedBootstrapRetired),
     #[cfg(test)]
     Synthetic,
 }
@@ -1900,7 +1900,7 @@ impl BootSourceBufferSeal {
             BootSourceBacking::Synthetic => Ok(PreparedBootSourceBackingClose::Synthetic),
         }?;
         let device = match &self.quiesced {
-            BootQuiescedBacking::Receipt(receipt) => preflight_bootstrap_source_closed(receipt)
+            BootQuiescedBacking::Receipt(receipt) => preflight_bootstrap_retired(receipt)
                 .map(PreparedBootDeviceSourceClose::Receipt)
                 .map_err(|_| BootStoreError::InvalidSourceSeal),
             #[cfg(test)]
@@ -1921,9 +1921,7 @@ impl BootSourceBufferSeal {
             _ => unreachable!("source backing preflight and commit variants must remain exact"),
         }
         match prepared.device {
-            PreparedBootDeviceSourceClose::Receipt(device) => {
-                commit_bootstrap_source_closed(device)
-            }
+            PreparedBootDeviceSourceClose::Receipt(device) => commit_bootstrap_retired(device),
             #[cfg(test)]
             PreparedBootDeviceSourceClose::Synthetic => {}
         }

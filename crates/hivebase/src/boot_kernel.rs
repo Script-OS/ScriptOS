@@ -33,8 +33,8 @@ use crate::boot_private_handoff::{
     BootWorkspaceGStageTables, SOURCE_L0_TABLE_COUNT,
 };
 use crate::boot_reservation::{
-    map_kernel_extent, BootHandoffControlBacking, BootResidentArenaReservation,
-    BootSourceApertureBacking,
+    map_kernel_extent, BootHandoffControlBacking, BootHandoffPageReservation,
+    BootResidentArenaReservation, BootSourceApertureBacking,
 };
 use crate::boot_store::{
     BootKernelMaterializationSource, BootSourceLeaseAuthority, BootSourcePresentation,
@@ -66,9 +66,10 @@ const MAX_VMID: u16 = (1 << 14) - 1;
 const MAX_PHYSICAL_EXCLUSIVE: usize = 1usize << 56;
 
 const SYSTEM_BOOT_WORKSPACE_SLOT: u32 = 0;
-const SYSTEM_BOOT_WORKSPACE_GENERATION: u32 = 1;
-const SYSTEM_BOOT_VHART: u64 = 1;
-const SYSTEM_BOOT_VMID: u16 = 1;
+const SYSTEM_BOOT_WORKSPACE_GENERATION: u32 =
+    shared::boot_kernel::QEMU_VIRT_BOOT_WORKSPACE_GENERATION;
+const SYSTEM_BOOT_VHART: u64 = shared::boot_kernel::QEMU_VIRT_BOOT_DECISION_VHART;
+const SYSTEM_BOOT_VMID: u16 = shared::boot_kernel::QEMU_VIRT_BOOT_VMIDS[0];
 
 const PTE_V: usize = 1 << 0;
 const PTE_R: usize = 1 << 1;
@@ -133,6 +134,10 @@ pub(crate) struct KernelBootstrapMachineProfile {
     windows: [KernelBootstrapPlacementWindow; KERNEL_BOOTSTRAP_PLACEMENT_GROUPS as usize],
     device_aperture: KernelDeviceApertureProfile,
     placement_quality: KernelPlacementQuality,
+    m1_route: Option<(
+        M1LocalSourceIdentity,
+        crate::boot_store::m1::M1KernelApproval,
+    )>,
 }
 
 impl KernelBootstrapMachineProfile {
@@ -165,6 +170,56 @@ impl KernelBootstrapMachineProfile {
             windows: placement.windows(),
             device_aperture,
             placement_quality: KernelPlacementQuality::DegradedNoEntropy,
+            m1_route: None,
+        })
+    }
+
+    /// Approved fixed local route, projected from the retained authenticated parent and the same
+    /// complete machine policy. Neither a guest tuple nor a logical WorkspaceId selects a route.
+    pub(crate) fn qemu_virt_m1_local_boot(
+        source: &BootSourceLeaseAuthority,
+        policy: crate::boot_store::BootMachinePolicy<'_>,
+        system: bool,
+    ) -> Result<Self, KernelBootstrapMaterializationError> {
+        if crate::context::this_hart() != crate::mp::init_hart_id() {
+            return Err(KernelBootstrapMaterializationError::InvalidMachineProfile);
+        }
+        let decision_hart = u64::try_from(crate::mp::init_hart_id())
+            .map_err(|_| KernelBootstrapMaterializationError::InvalidMachineProfile)?;
+        let index = if system { 0 } else { 1 };
+        let workspace = WorkspaceResourceIdentity::new(
+            index,
+            shared::boot_kernel::QEMU_VIRT_BOOT_WORKSPACE_GENERATION,
+        )
+        .ok_or(KernelBootstrapMaterializationError::InvalidMachineProfile)?;
+        let presentation = source
+            .presentation_for(workspace)
+            .ok_or(KernelBootstrapMaterializationError::SourceIdentityMismatch)?;
+        let identity = presentation
+            .lease()
+            .m1_local_source()
+            .ok_or(KernelBootstrapMaterializationError::SourceIdentityMismatch)?;
+        if identity.is_system() != system
+            || policy.policy_digest() != presentation.machine_policy_digest()
+        {
+            return Err(KernelBootstrapMaterializationError::SourceIdentityMismatch);
+        }
+        let placement = policy
+            .m1_kernel_bootstrap_profile(system)
+            .ok_or(KernelBootstrapMaterializationError::InvalidMachineProfile)?;
+        let approval = policy
+            .m1_kernel_approval(system)
+            .ok_or(KernelBootstrapMaterializationError::InvalidMachineProfile)?;
+        Ok(Self {
+            machine_policy_digest: policy.policy_digest(),
+            workspace,
+            decision_hart,
+            decision_vhart: shared::boot_kernel::QEMU_VIRT_BOOT_DECISION_VHART,
+            vmid: shared::boot_kernel::QEMU_VIRT_BOOT_VMIDS[index as usize],
+            windows: placement.windows(),
+            device_aperture: policy.kernel_device_aperture(),
+            placement_quality: KernelPlacementQuality::DegradedNoEntropy,
+            m1_route: Some((identity, approval)),
         })
     }
 }
@@ -235,9 +290,8 @@ pub(crate) fn prepare_kernel_bootstrap<'a>(
     let presentation = source.presentation();
     let lease = presentation.lease();
     let bytes = source.bytes();
-    // The current production profile admits only the original single-kernel route.
-    // A complete M1 tuple is data; protected local route/loan admission is still pending.
-    if lease.m1_local_source().is_some()
+    // Only the original protected route constructor admits a complete authenticated local tuple.
+    if lease.m1_local_source() != profile.m1_route.map(|(identity, _)| identity)
         || profile.machine_policy_digest != presentation.machine_policy_digest()
         || bytes.len() as u64 != lease.bundle_bytes()
         || boot_bundle_digest(bytes) != lease.bundle_digest()
@@ -263,6 +317,17 @@ pub(crate) fn prepare_kernel_bootstrap<'a>(
     let plan = KernelBootstrapPlanView::parse(plan_bytes)?;
     plan.validate_image_object(image_index as u32, image_object.bytes)?;
     let header = plan.header();
+    if let Some((_, approval)) = profile.m1_route {
+        if !approval.matches_plan(
+            plan_index as u32,
+            image_index as u32,
+            header.kernel_revision_digest,
+            plan_object.digest,
+            image_object.digest,
+        ) {
+            return Err(KernelBootstrapMaterializationError::SourceIdentityMismatch);
+        }
+    }
 
     let mut group_spans = [0u64; KERNEL_BOOTSTRAP_PLACEMENT_GROUPS as usize];
     let mut group_alignments = [KERNEL_PAGE_BYTES; KERNEL_BOOTSTRAP_PLACEMENT_GROUPS as usize];
@@ -654,11 +719,12 @@ impl<const N: usize> KernelExtentSet<N> {
         }
     }
 
-    fn all_owned(&self) -> bool {
-        self.extents[..self.count]
-            .iter()
-            .flatten()
-            .all(|extent| crate::frames::owns_boot_extent(&extent.lease))
+    fn all_owned(&self, epoch: u64) -> bool {
+        self.extents[..self.count].iter().flatten().all(|extent| {
+            extent.lease.epoch() == epoch
+                && extent.lease.purpose() == self.purpose
+                && crate::frames::owns_boot_extent(&extent.lease)
+        })
     }
 
     fn release_all(&mut self) {
@@ -698,13 +764,17 @@ struct KernelBootstrapBacking {
     vs_tables: KernelExtentSet<MAX_VS_TABLE_EXTENTS>,
     gstage: KernelExtentSet<MAX_GSTAGE_EXTENTS>,
     disposition: KernelBackingDisposition,
+    allocation_epoch: u64,
 }
 
 impl KernelBootstrapBacking {
     fn claim(
         prepared: &PreparedKernelBootstrap<'_>,
+        control: &BootHandoffPageReservation,
     ) -> Result<Self, KernelBootstrapMaterializationError> {
-        let epoch = prepared.presentation.lease().source_lease_epoch();
+        let epoch = control
+            .kernel_allocation_epoch(prepared.profile.workspace)
+            .map_err(|_| KernelBootstrapMaterializationError::BackingAuthorityMismatch)?;
         let resident = KernelExtentSet::claim(
             prepared.resident_pages,
             BootFrameLeasePurpose::KernelResident,
@@ -758,6 +828,7 @@ impl KernelBootstrapBacking {
             vs_tables,
             gstage,
             disposition: KernelBackingDisposition::Prepublication,
+            allocation_epoch: epoch,
         })
     }
 
@@ -795,10 +866,10 @@ impl KernelBootstrapBacking {
     }
 
     fn all_owned(&self) -> bool {
-        self.resident.all_owned()
-            && self.stack.all_owned()
-            && self.vs_tables.all_owned()
-            && self.gstage.all_owned()
+        self.resident.all_owned(self.allocation_epoch)
+            && self.stack.all_owned(self.allocation_epoch)
+            && self.vs_tables.all_owned(self.allocation_epoch)
+            && self.gstage.all_owned(self.allocation_epoch)
     }
 
     fn mark_published(&mut self) {
@@ -888,12 +959,29 @@ pub(crate) fn prepare_kernel_handoff(
     source: BootSourceApertureBacking,
     control: BootHandoffControlBacking,
     resident: BootResidentArenaReservation,
+    source_owner: &mut BootSourceLeaseAuthority,
 ) -> Result<PreparedKernelHandoff, KernelBootstrapMaterializationError> {
+    if source_owner
+        .aperture_backing_for(kernel.profile.workspace)
+        .ok()
+        != Some(source)
+        || kernel.backing.allocation_epoch != control.reservation_epoch()
+    {
+        return Err(KernelBootstrapMaterializationError::SourceIdentityMismatch);
+    }
+    let loan = source_owner
+        .preflight_aperture_publication(
+            kernel.presentation,
+            kernel.profile.workspace,
+            kernel.gstage_root.as_ptr() as usize,
+        )
+        .map_err(|_| KernelBootstrapMaterializationError::SourceIdentityMismatch)?;
     let device_tables = kernel.take_device_gstage_tables()?;
     let private_tables = kernel.take_private_gstage_tables()?;
     let prepared =
         prepare_aperture(private_tables, source, control, resident).map_err(map_aperture_error)?;
     let aperture = commit_aperture(prepared);
+    source_owner.commit_aperture_publication(loan);
     Ok(PreparedKernelHandoff {
         aperture: Some(aperture),
         device_tables: Some(device_tables),
@@ -980,8 +1068,9 @@ impl Drop for PreparedKernelHandoff {
 
 pub(crate) fn materialize_kernel_bootstrap(
     prepared: PreparedKernelBootstrap<'_>,
+    control: &BootHandoffPageReservation,
 ) -> Result<PreparedKernelExecution, KernelBootstrapMaterializationError> {
-    let mut backing = KernelBootstrapBacking::claim(&prepared)?;
+    let mut backing = KernelBootstrapBacking::claim(&prepared, control)?;
     backing.scrub_all();
 
     let mut facts = [None; KERNEL_BOOTSTRAP_MAX_MAPPINGS as usize];
@@ -1737,6 +1826,9 @@ pub(crate) struct KernelBootstrapExecutionRecord {
 }
 
 impl PreparedKernelExecution {
+    pub(crate) const fn workspace(&self) -> WorkspaceResourceIdentity {
+        self.profile.workspace
+    }
     fn take_device_gstage_tables(
         &mut self,
     ) -> Result<DeviceGStageTableTarget, KernelBootstrapMaterializationError> {
@@ -1791,7 +1883,7 @@ impl PreparedKernelExecution {
         inventory_transition_sequence: u64,
     ) -> Result<KernelBootstrapReceipt, KernelBootstrapMaterializationError> {
         let current = source
-            .current_presentation()
+            .presentation_for(self.profile.workspace)
             .ok_or(KernelBootstrapMaterializationError::SourceIdentityMismatch)?;
         let resident = aperture.resident_backing().map_err(map_aperture_error)?;
         if !self.private_tables_moved
@@ -1801,6 +1893,7 @@ impl PreparedKernelExecution {
             || digest_is_zero(&inventory_digest)
             || resource_operation_floor == 0
             || inventory_transition_sequence == 0
+            || self.backing.allocation_epoch != aperture.control_reservation_epoch()
             || !self.backing.all_owned()
             || aperture.workspace() != self.profile.workspace
             || aperture.hgatp_root() != self.gstage_root.as_ptr() as usize
@@ -2106,6 +2199,55 @@ mod tests {
             prepare_formal_timer_plan(&frame, FORMAL_STIP, frame.sepc, 1, 0x9000),
             Err(FormalTimerPlanError::InvalidProvenance)
         );
+    }
+
+    #[test]
+    fn stopped_formal_frame_rejects_same_root_peer_vmid_and_wrong_hart() {
+        let mut frame = frame();
+        frame.hgatp_value = formal_hgatp_value(
+            frame.hgatp_root,
+            shared::boot_kernel::QEMU_VIRT_BOOT_VMIDS[0],
+        );
+        let peer_hgatp = formal_hgatp_value(
+            frame.hgatp_root,
+            shared::boot_kernel::QEMU_VIRT_BOOT_VMIDS[1],
+        );
+        assert_eq!(
+            exact_formal_trap_provenance(
+                &frame,
+                frame.sepc,
+                frame.decision_hart,
+                frame.hgatp_value
+            ),
+            WorkspaceResourceIdentity::from_packed(frame.workspace_packed)
+                .ok_or(FormalTimerPlanError::InvalidProvenance)
+        );
+        let before = (
+            frame.regs,
+            frame.sepc,
+            frame.workspace_packed,
+            frame.hgatp_root,
+            frame.hgatp_value,
+        );
+        for (hart, hgatp) in [
+            (frame.decision_hart, peer_hgatp),
+            (frame.decision_hart + 1, frame.hgatp_value),
+        ] {
+            assert_eq!(
+                exact_formal_trap_provenance(&frame, frame.sepc, hart, hgatp),
+                Err(FormalTimerPlanError::InvalidProvenance)
+            );
+            assert_eq!(
+                (
+                    frame.regs,
+                    frame.sepc,
+                    frame.workspace_packed,
+                    frame.hgatp_root,
+                    frame.hgatp_value
+                ),
+                before
+            );
+        }
     }
 
     #[test]

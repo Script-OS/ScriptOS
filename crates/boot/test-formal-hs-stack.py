@@ -29,6 +29,27 @@ def load_helper():
 HELPER = load_helper()
 
 
+class HashDomainTests(unittest.TestCase):
+    def setUp(self):
+        shared = SCRIPT_DIR.parent / "shared/src"
+        self.bundle = (shared / "boot_bundle.rs").read_text()
+        self.m1 = (shared / "m1_boot_source.rs").read_text()
+
+    def test_whole_parent_needs_one_more_conservative_frame_than_one_bundle(self):
+        self.assertEqual(HELPER.hs_hash_recursion_bound(self.bundle, self.m1), 18)
+        self.assertEqual((64 * 1024 * 1024 // 1024).bit_length(), 17)
+
+    def test_capacity_or_padding_drift_requires_a_new_domain_proof(self):
+        for bundle, m1 in (
+            (self.bundle.replace("64 * 1024 * 1024;", "128 * 1024 * 1024;"), self.m1),
+            (self.bundle, self.m1.replace("HEADER_BLOCK_BYTES: usize = 4096;", "HEADER_BLOCK_BYTES: usize = 8192;")),
+            (self.bundle, self.m1.replace("(MAX_BOOT_BUNDLE_BYTES as u64) * 2 +", "(MAX_BOOT_BUNDLE_BYTES as u64) * 3 +")),
+        ):
+            with self.subTest(bundle_changed=bundle != self.bundle, m1_changed=m1 != self.m1):
+                with self.assertRaises(ValueError):
+                    HELPER.hs_hash_recursion_bound(bundle, m1)
+
+
 def parse_fixture(readelf, objdump, elf):
     symbols_text = subprocess.check_output([readelf, "-sW", str(elf)], text=True)
     disassembly = subprocess.check_output(

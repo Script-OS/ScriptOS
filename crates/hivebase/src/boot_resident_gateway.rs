@@ -1454,6 +1454,7 @@ pub(crate) type ProductionWorkspaceMemoryJournal =
 #[cfg(target_arch = "riscv64")]
 struct ProductionLedgerStorage {
     claimed: bool,
+    workspace: Option<WorkspaceResourceIdentity>,
     ledger: MaybeUninit<ProductionBootResidentOperationLedger>,
     memory: MaybeUninit<ProductionWorkspaceMemoryJournal>,
     memory_admission: Option<(
@@ -1463,7 +1464,22 @@ struct ProductionLedgerStorage {
 }
 
 #[cfg(target_arch = "riscv64")]
-struct ProductionLedgerCell(UnsafeCell<ProductionLedgerStorage>);
+impl ProductionLedgerStorage {
+    const fn new() -> Self {
+        Self {
+            claimed: false,
+            workspace: None,
+            ledger: MaybeUninit::uninit(),
+            memory: MaybeUninit::uninit(),
+            memory_admission: None,
+        }
+    }
+}
+
+#[cfg(target_arch = "riscv64")]
+struct ProductionLedgerCell(
+    UnsafeCell<[ProductionLedgerStorage; shared::boot_kernel::QEMU_VIRT_BOOT_VMIDS.len()]>,
+);
 
 #[cfg(target_arch = "riscv64")]
 // SAFETY: the decision hart claims the storage once before formal entry; the returned move-only
@@ -1472,12 +1488,10 @@ unsafe impl Sync for ProductionLedgerCell {}
 
 #[cfg(target_arch = "riscv64")]
 static PRODUCTION_LEDGER: ProductionLedgerCell =
-    ProductionLedgerCell(UnsafeCell::new(ProductionLedgerStorage {
-        claimed: false,
-        ledger: MaybeUninit::uninit(),
-        memory: MaybeUninit::uninit(),
-        memory_admission: None,
-    }));
+    ProductionLedgerCell(UnsafeCell::new(
+        [const { ProductionLedgerStorage::new() };
+            shared::boot_kernel::QEMU_VIRT_BOOT_VMIDS.len()],
+    ));
 
 #[cfg(target_arch = "riscv64")]
 pub(crate) struct ProductionBootResidentLedgerLease {
@@ -1487,6 +1501,7 @@ pub(crate) struct ProductionBootResidentLedgerLease {
 #[cfg(target_arch = "riscv64")]
 impl ProductionBootResidentLedgerLease {
     pub(crate) fn claim(
+        workspace: WorkspaceResourceIdentity,
         memory_admission: Option<(
             crate::workspace_memory::WorkspaceMemoryBinding,
             crate::workspace_memory::WorkspaceMemoryUsage,
@@ -1495,14 +1510,31 @@ impl ProductionBootResidentLedgerLease {
         if crate::context::this_hart() != crate::mp::init_hart_id() {
             return Err(BootResidentGatewayFatal::LedgerInvariant);
         }
-        // SAFETY: decision-hart serialization protects the one-shot claim. The storage is never
-        // reset or rekeyed within the kernel incarnation.
-        let storage = unsafe { &mut *PRODUCTION_LEDGER.0.get() };
+        if workspace.generation() != shared::boot_kernel::QEMU_VIRT_BOOT_WORKSPACE_GENERATION {
+            return Err(BootResidentGatewayFatal::LedgerInvariant);
+        }
+        let storage_index = workspace.slot() as usize;
+        let Some(vmid) = shared::boot_kernel::QEMU_VIRT_BOOT_VMIDS.get(storage_index) else {
+            return Err(BootResidentGatewayFatal::LedgerInvariant);
+        };
+        // The VMID table is the fixed machine profile paired with these local physical slots.
+        if *vmid == 0 {
+            return Err(BootResidentGatewayFatal::LedgerInvariant);
+        }
+        if let Some((binding, _)) = memory_admission {
+            if binding.physical_workspace != workspace {
+                return Err(BootResidentGatewayFatal::LedgerInvariant);
+            }
+        }
+        // SAFETY: decision-hart serialization protects each slot's one-shot claim. A claimed
+        // slot is never reset or rekeyed within the kernel incarnation.
+        let storage = unsafe { &mut (*PRODUCTION_LEDGER.0.get())[storage_index] };
         if storage.claimed {
             return Err(BootResidentGatewayFatal::LedgerInvariant);
         }
         BootResidentOperationLedger::init_in_place(&mut storage.ledger);
         ProductionWorkspaceMemoryJournal::init_in_place(&mut storage.memory);
+        storage.workspace = Some(workspace);
         storage.memory_admission = memory_admission;
         storage.claimed = true;
         Ok(Self {

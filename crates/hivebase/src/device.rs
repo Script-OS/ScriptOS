@@ -234,13 +234,14 @@ impl VerifiedPlicBinding {
     }
 }
 
-/// Preflight proof for the first legal resource operation of one frozen inventory generation.
-/// It is HiveBase-private and can only be committed by the decision hart while no formal device
-/// lease is active.
+/// Preflight proof for the generation's legal resource operation floor. The first transition is
+/// HiveBase-private and can only be committed by the decision hart while no formal device lease
+/// is active; repeating the already-enabled exact floor is an idempotent protected operation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct PreparedGenerationOperationFloor {
     floor: u64,
     observed_high_watermark: u64,
+    already_enabled: bool,
 }
 
 impl PreparedGenerationOperationFloor {
@@ -392,7 +393,7 @@ enum PhysicalOwner {
     BootstrapOwned(BootstrapOwnerBinding),
     BootstrapQuiescing(BootstrapOwnerBinding),
     Quiesced(BootstrapQuiescedBinding),
-    BootstrapSourceClosed(BootstrapQuiescedBinding),
+    BootstrapRetired(BootstrapQuiescedBinding),
     BootstrapQuarantined(BootstrapOwnerBinding),
     DriverLeased(DeviceLeaseId),
 }
@@ -593,15 +594,15 @@ struct PreparedBootstrapQuiesced {
 }
 
 #[derive(Debug)]
-#[must_use = "a preflighted source closure must commit after the source borrow closes"]
-pub(crate) struct PreparedBootstrapSourceClosed {
+#[must_use = "a preflighted bootstrap retirement must commit after exact raw reader quiescence"]
+pub(crate) struct PreparedBootstrapRetired {
     binding: BootstrapQuiescedBinding,
 }
 
 /// Exact physical-owner receipt minted only after the request journal, reset, QueueReady,
 /// interrupt and DMA closure facts have all matched the BootstrapQuiescing owner.
 #[derive(Debug)]
-#[must_use = "a quiesced bootstrap device must feed source seal or formal driver handoff"]
+#[must_use = "a quiesced bootstrap device must retire its raw reader or hand off to a formal driver"]
 pub(crate) struct BootstrapQuiescedReceipt {
     binding: BootstrapQuiescedBinding,
 }
@@ -2850,7 +2851,7 @@ impl<const DEVICES: usize, const LEASES: usize> PhysicalDeviceAuthority<DEVICES,
                     record.owner,
                     PhysicalOwner::Unleased
                         | PhysicalOwner::Quiesced(_)
-                        | PhysicalOwner::BootstrapSourceClosed(_)
+                        | PhysicalOwner::BootstrapRetired(_)
                 ) {
                     return Err(DeviceAuthorityError::AlreadyLeased);
                 }
@@ -2883,8 +2884,8 @@ impl<const DEVICES: usize, const LEASES: usize> PhysicalDeviceAuthority<DEVICES,
     }
 
     fn candidate_generation_operation_floor(&self) -> Result<u64, DeviceAuthorityError> {
-        if self.generation_operation_floor.is_some() {
-            return Err(DeviceAuthorityError::WrongState);
+        if let Some(floor) = self.generation_operation_floor {
+            return Ok(floor);
         }
         self.operation_high_watermark()?
             .checked_add(1)
@@ -2933,8 +2934,18 @@ impl<const DEVICES: usize, const LEASES: usize> PhysicalDeviceAuthority<DEVICES,
         &self,
         floor: u64,
     ) -> Result<PreparedGenerationOperationFloor, DeviceAuthorityError> {
-        if floor == 0 || self.generation_operation_floor.is_some() {
+        if floor == 0 {
             return Err(DeviceAuthorityError::WrongState);
+        }
+        if let Some(enabled_floor) = self.generation_operation_floor {
+            if enabled_floor != floor {
+                return Err(DeviceAuthorityError::WrongState);
+            }
+            return Ok(PreparedGenerationOperationFloor {
+                floor,
+                observed_high_watermark: 0,
+                already_enabled: true,
+            });
         }
         let observed_high_watermark = self.operation_high_watermark()?;
         if observed_high_watermark.checked_add(1) != Some(floor) {
@@ -2943,10 +2954,15 @@ impl<const DEVICES: usize, const LEASES: usize> PhysicalDeviceAuthority<DEVICES,
         Ok(PreparedGenerationOperationFloor {
             floor,
             observed_high_watermark,
+            already_enabled: false,
         })
     }
 
     fn commit_generation_operation_floor(&mut self, prepared: PreparedGenerationOperationFloor) {
+        if prepared.already_enabled {
+            assert_eq!(self.generation_operation_floor, Some(prepared.floor));
+            return;
+        }
         assert!(self.generation_operation_floor.is_none());
         assert_eq!(
             self.operation_high_watermark()
@@ -3179,32 +3195,32 @@ impl<const DEVICES: usize, const LEASES: usize> PhysicalDeviceAuthority<DEVICES,
         BootstrapQuiescedReceipt { binding }
     }
 
-    fn preflight_bootstrap_source_closed(
+    fn preflight_bootstrap_retired(
         &self,
         receipt: &BootstrapQuiescedReceipt,
-    ) -> Result<PreparedBootstrapSourceClosed, DeviceAuthorityError> {
+    ) -> Result<PreparedBootstrapRetired, DeviceAuthorityError> {
         let binding = receipt.binding;
         let slot = self.locate_device(binding.owner.physical_device)?;
         let record = self.device_record(slot)?;
         if !matches!(record.owner, PhysicalOwner::Quiesced(found) if found == binding) {
             return Err(DeviceAuthorityError::WrongState);
         }
-        Ok(PreparedBootstrapSourceClosed { binding })
+        Ok(PreparedBootstrapRetired { binding })
     }
 
-    fn commit_bootstrap_source_closed(&mut self, prepared: PreparedBootstrapSourceClosed) {
+    fn commit_bootstrap_retired(&mut self, prepared: PreparedBootstrapRetired) {
         let binding = prepared.binding;
         let slot = self
             .locate_device(binding.owner.physical_device)
-            .expect("source-close preflight fixed the exact physical-device generation");
+            .expect("bootstrap-retirement preflight fixed the exact physical-device generation");
         let record = self
             .device_record_mut(slot)
-            .expect("source-close preflight fixed the live physical-device slot");
+            .expect("bootstrap-retirement preflight fixed the live physical-device slot");
         assert!(
             matches!(record.owner, PhysicalOwner::Quiesced(found) if found == binding),
-            "no authority mutation may interleave source-close preflight/commit"
+            "no authority mutation may interleave bootstrap-retirement preflight/commit"
         );
-        record.owner = PhysicalOwner::BootstrapSourceClosed(binding);
+        record.owner = PhysicalOwner::BootstrapRetired(binding);
     }
 
     fn quarantine_live_bootstrap(
@@ -3274,7 +3290,7 @@ impl<const DEVICES: usize, const LEASES: usize> PhysicalDeviceAuthority<DEVICES,
             };
         } else if !matches!(
             record.owner,
-            PhysicalOwner::Unleased | PhysicalOwner::BootstrapSourceClosed(_)
+            PhysicalOwner::Unleased | PhysicalOwner::BootstrapRetired(_)
         ) {
             return Err(DeviceAuthorityError::AlreadyLeased);
         }
@@ -4677,16 +4693,16 @@ fn quarantine_live_bootstrap_owner(
         .map_err(device_boot_error)
 }
 
-pub(crate) fn preflight_bootstrap_source_closed(
+pub(crate) fn preflight_bootstrap_retired(
     receipt: &BootstrapQuiescedReceipt,
-) -> Result<PreparedBootstrapSourceClosed, DeviceAuthorityError> {
-    authority_mut()?.preflight_bootstrap_source_closed(receipt)
+) -> Result<PreparedBootstrapRetired, DeviceAuthorityError> {
+    authority_mut()?.preflight_bootstrap_retired(receipt)
 }
 
-pub(crate) fn commit_bootstrap_source_closed(prepared: PreparedBootstrapSourceClosed) {
+pub(crate) fn commit_bootstrap_retired(prepared: PreparedBootstrapRetired) {
     authority_mut()
-        .expect("source-close preflight fixed decision-hart device authority")
-        .commit_bootstrap_source_closed(prepared);
+        .expect("bootstrap-retirement preflight fixed decision-hart device authority")
+        .commit_bootstrap_retired(prepared);
 }
 
 fn device_boot_error(error: DeviceAuthorityError) -> BootBlockTransportError {
@@ -5119,7 +5135,7 @@ fn gateway_dispatch_for_workspace(
     args: [u64; 6],
     workspace: WorkspaceResourceIdentity,
 ) -> [u64; 8] {
-    let frozen = match crate::platform::frozen_receipt() {
+    let frozen = match crate::platform::frozen_receipt(workspace) {
         Some(receipt) => receipt,
         None => return failure(DeviceAuthorityError::WrongState),
     };
@@ -5344,7 +5360,7 @@ pub(crate) fn gateway_dispatch_formal_interrupt(
     args: [u64; 6],
     workspace: WorkspaceResourceIdentity,
 ) -> [u64; 8] {
-    let frozen = match crate::platform::frozen_receipt() {
+    let frozen = match crate::platform::frozen_receipt(workspace) {
         Some(receipt) => receipt,
         None => return failure(DeviceAuthorityError::WrongState),
     };
@@ -5371,7 +5387,8 @@ pub(crate) fn gateway_dispatch_formal_interrupt(
 pub(crate) fn ingress_formal_external_interrupt(
     workspace: WorkspaceResourceIdentity,
 ) -> Result<(), DeviceAuthorityError> {
-    let frozen = crate::platform::frozen_receipt().ok_or(DeviceAuthorityError::WrongState)?;
+    let frozen =
+        crate::platform::frozen_receipt(workspace).ok_or(DeviceAuthorityError::WrongState)?;
     let authority = authority_mut()?;
     if !authority.admits_frozen_inventory(frozen) {
         return Err(DeviceAuthorityError::WrongState);
@@ -5395,7 +5412,7 @@ pub(crate) fn gateway_dispatch_formal<B: GStageMmioBackend, const APERTURES: usi
         None => return failure(DeviceAuthorityError::InvalidSpec),
     };
     if function == DeviceGatewayFunction::CommitLease {
-        let frozen = match crate::platform::frozen_receipt() {
+        let frozen = match crate::platform::frozen_receipt(workspace) {
             Some(receipt) => receipt,
             None => return failure(DeviceAuthorityError::WrongState),
         };
@@ -5442,7 +5459,7 @@ pub(crate) fn gateway_dispatch_formal<B: GStageMmioBackend, const APERTURES: usi
     ) {
         return gateway_dispatch_for_workspace(function as u64, args, workspace);
     }
-    let frozen = match crate::platform::frozen_receipt() {
+    let frozen = match crate::platform::frozen_receipt(workspace) {
         Some(receipt) => receipt,
         None => return failure(DeviceAuthorityError::WrongState),
     };
@@ -5493,7 +5510,7 @@ pub(crate) fn gateway_dispatch_formal_dma<
     ) {
         return failure(DeviceAuthorityError::InvalidSpec);
     }
-    let frozen = match crate::platform::frozen_receipt() {
+    let frozen = match crate::platform::frozen_receipt(workspace) {
         Some(receipt) => receipt,
         None => return failure(DeviceAuthorityError::WrongState),
     };
@@ -8830,10 +8847,8 @@ mod tests {
                 .unwrap_err(),
             DeviceAuthorityError::AlreadyLeased
         );
-        let source_closed = authority
-            .preflight_bootstrap_source_closed(&receipt)
-            .unwrap();
-        authority.commit_bootstrap_source_closed(source_closed);
+        let retired = authority.preflight_bootstrap_retired(&receipt).unwrap();
+        authority.commit_bootstrap_retired(retired);
         let floor = authority.candidate_generation_operation_floor().unwrap();
         let prepared_floor = authority
             .preflight_generation_operation_floor(floor)
@@ -8948,6 +8963,16 @@ mod tests {
             PrepareLeaseOutcome::AlreadyCommitted(_) => panic!("unexpected committed lease"),
         };
         authority.commit_lease(prepared_lease).unwrap();
+        assert_eq!(authority.candidate_generation_operation_floor(), Ok(42));
+        assert_eq!(
+            authority.preflight_generation_operation_floor(43),
+            Err(DeviceAuthorityError::WrongState)
+        );
+        assert_eq!(authority.generation_operation_floor, Some(42));
+        let repeated_floor = authority.preflight_generation_operation_floor(42).unwrap();
+        assert!(repeated_floor.already_enabled);
+        authority.commit_generation_operation_floor(repeated_floor);
+        assert_eq!(authority.generation_operation_floor, Some(42));
         assert_eq!(
             authority.gateway_operation_floor(prepared_lease.lease),
             Ok(42)
@@ -8982,10 +9007,7 @@ mod tests {
             authority.register(block_spec([8; 32], 0x2000)),
             Err(DeviceAuthorityError::WrongState)
         );
-        assert_eq!(
-            authority.candidate_generation_operation_floor(),
-            Err(DeviceAuthorityError::WrongState)
-        );
+        assert_eq!(authority.candidate_generation_operation_floor(), Ok(42));
         assert_eq!(
             authority.preflight_generation_operation_floor(43),
             Err(DeviceAuthorityError::WrongState)

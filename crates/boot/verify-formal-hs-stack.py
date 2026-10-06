@@ -16,6 +16,27 @@ ASSEMBLY = (
 )
 
 
+def hs_hash_recursion_bound(bundle_source, m1_source):
+    """Bound SerialJoin's active frames for every admitted Hasher.update input.
+
+    The pinned BLAKE3 update chooses a power-of-two subtree no larger than its
+    input, then alignment may only shrink it. Portable recursion halves that
+    subtree to one 1024-byte chunk. Count its root and leaf frames conservatively;
+    do not depend on the M1 digest prefix further reducing the actual subtree.
+    """
+    declarations = (
+        "pub const MAX_BOOT_BUNDLE_BYTES: usize = 64 * 1024 * 1024;",
+        "pub const M1_BOOT_SOURCE_HEADER_BLOCK_BYTES: usize = 4096;",
+        "pub const MAX_M1_BOOT_SOURCE_BYTES: u64 =\n"
+        "    (MAX_BOOT_BUNDLE_BYTES as u64) * 2 + (M1_BOOT_SOURCE_HEADER_BLOCK_BYTES as u64 * 2 - 1);",
+    )
+    if declarations[0] not in bundle_source.splitlines() or any(
+            declaration not in m1_source for declaration in declarations[1:]):
+        raise ValueError("HS hash proof no longer matches its closed input domain")
+    maximum_update_bytes = 2 * (64 * 1024 * 1024) + (4096 * 2 - 1)
+    return (maximum_update_bytes // 1024).bit_length()
+
+
 def read_symbols(text):
     symbols = {}
     for line in text.splitlines():
@@ -139,10 +160,12 @@ def run(args):
         if len(fields) == 2 and fields[0].isdigit():
             graph.extend(f"SIZE\t{name.strip()}\t{fields[0]}" for name in fields[1].split(","))
     graph.extend(f"SIZE\t{name}\t0" for name in ASSEMBLY)
-    # Same bounded serial hash and validated DAG domains as the SoS proof.
+    # HS also hashes the whole immutable two-bundle parent; SoS sees only a local bundle.
     source = (script_dir.parent / "shared/src/boot_bundle.rs").read_text()
+    m1_source = (script_dir.parent / "shared/src/m1_boot_source.rs").read_text()
+    hash_bound = hs_hash_recursion_bound(source, m1_source)
     for pattern, declaration, bound in (
-        (r"6blake321compress_subtree_wide.*10SerialJoin", "pub const MAX_BOOT_BUNDLE_BYTES: usize = 64 * 1024 * 1024;", 17),
+        (r"6blake321compress_subtree_wide.*10SerialJoin", "pub const MAX_BOOT_BUNDLE_BYTES: usize = 64 * 1024 * 1024;", hash_bound),
         (r"6shared11boot_bundle10visit_root$", "pub const MAX_BOOT_ROOTS: usize = 16;", 16),
     ):
         matches = [name for name in symbols if re.search(pattern, name)]

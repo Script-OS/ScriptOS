@@ -290,6 +290,9 @@ pub(crate) struct BootGenerationBindingRequest {
     block_resource_digest: [u8; 32],
     discovered_inventory_digest: [u8; 32],
     resource_operation_floor: u64,
+    bundle_bytes: u64,
+    generation_sequence: u64,
+    trust_policy_epoch: u64,
     m1_local_source: Option<shared::boot_bundle::M1LocalSourceIdentity>,
 }
 
@@ -329,7 +332,25 @@ impl BootGenerationBindingRequest {
             block_resource_digest,
             discovered_inventory_digest,
             resource_operation_floor,
+            bundle_bytes: 0,
+            generation_sequence: 0,
+            trust_policy_epoch: 0,
         })
+    }
+
+    pub(crate) fn with_source_presentation(
+        mut self,
+        bundle_bytes: u64,
+        generation_sequence: u64,
+        trust_policy_epoch: u64,
+    ) -> Option<Self> {
+        if bundle_bytes == 0 || generation_sequence == 0 || trust_policy_epoch == 0 {
+            return None;
+        }
+        self.bundle_bytes = bundle_bytes;
+        self.generation_sequence = generation_sequence;
+        self.trust_policy_epoch = trust_policy_epoch;
+        Some(self)
     }
 
     pub(crate) fn with_m1_local_source(
@@ -393,6 +414,9 @@ impl BootGenerationBindingRequest {
 pub(crate) struct InventoryBoundReceipt {
     facts: BootInventoryBindingFacts,
     binding_digest: [u8; 32],
+    bundle_bytes: u64,
+    generation_sequence: u64,
+    trust_policy_epoch: u64,
 }
 
 impl InventoryBoundReceipt {
@@ -421,6 +445,9 @@ impl InventoryBoundReceipt {
         Ok(Self {
             facts,
             binding_digest,
+            bundle_bytes: request.bundle_bytes,
+            generation_sequence: request.generation_sequence,
+            trust_policy_epoch: request.trust_policy_epoch,
         })
     }
 
@@ -480,6 +507,9 @@ impl InventoryBoundReceipt {
 
     fn matches_request(self, request: BootGenerationBindingRequest) -> bool {
         self.m1_local_source() == request.m1_local_source
+            && self.bundle_bytes == request.bundle_bytes
+            && self.generation_sequence == request.generation_sequence
+            && self.trust_policy_epoch == request.trust_policy_epoch
             && self.boot_generation() == request.boot_generation
             && self.boot_attempt() == request.boot_attempt
             && self.physical_slot_generation() == request.physical_slot_generation
@@ -1241,6 +1271,10 @@ fn validate_terminal_response(
         || response.boot_attempt != bound.boot_attempt()
         || response.physical_slot_generation != bound.physical_slot_generation()
         || response.source_lease_epoch != bound.source_lease_epoch()
+        || (bound.m1_local_source().is_some()
+            && (response.bundle_bytes != bound.bundle_bytes
+                || response.generation_sequence != bound.generation_sequence
+                || response.trust_policy_epoch != bound.trust_policy_epoch))
         || response.resource_operation_floor != bound.resource_operation_floor()
         || response.inventory_transition_sequence != terminal_sequence
         || response.bundle_digest != bound.bundle_digest()
@@ -2167,15 +2201,49 @@ mod runtime {
     use super::*;
     use core::cell::UnsafeCell;
 
+    use crate::boot_store::{BootSourceLeaseAuthority, BootSourcePresentation};
+    use shared::device_gateway::WorkspaceResourceIdentity;
+
+    const LOCAL_SOURCE_COUNT: usize = 2;
+
+    fn physical_slot_for_workspace(workspace: WorkspaceResourceIdentity) -> Option<usize> {
+        if workspace.generation() != shared::boot_kernel::QEMU_VIRT_BOOT_WORKSPACE_GENERATION {
+            return None;
+        }
+        let index = usize::try_from(workspace.slot()).ok()?;
+        (index < shared::boot_kernel::QEMU_VIRT_BOOT_VMIDS.len()).then_some(index)
+    }
+
+    fn presentation_matches_request(
+        presentation: BootSourcePresentation,
+        request: BootGenerationBindingRequest,
+    ) -> bool {
+        let lease = presentation.lease();
+        lease.boot_attempt() == request.boot_attempt
+            && lease.physical_slot_generation() == request.physical_slot_generation
+            && lease.source_lease_epoch() == request.source_lease_epoch
+            && lease.bundle_digest() == request.bundle_digest
+            && lease.m1_local_source() == request.m1_local_source
+            && presentation.machine_policy_digest() == request.machine_policy_digest
+            && presentation.block_resource_digest() == request.block_resource_digest
+            && lease.bundle_bytes() == request.bundle_bytes
+            && presentation.generation_sequence() == request.generation_sequence
+            && presentation.trust_policy_epoch() == request.trust_policy_epoch
+    }
+
     struct InventorySlot {
-        authority: InventoryAuthorityState,
+        authorities: [InventoryAuthorityState; LOCAL_SOURCE_COUNT],
+        presentations: [Option<BootSourcePresentation>; LOCAL_SOURCE_COUNT],
+        m1_enrolled: bool,
         inventory: PlatformInventory,
     }
 
     impl InventorySlot {
         const fn empty() -> Self {
             Self {
-                authority: InventoryAuthorityState::empty(),
+                authorities: [InventoryAuthorityState::empty(); LOCAL_SOURCE_COUNT],
+                presentations: [None; LOCAL_SOURCE_COUNT],
+                m1_enrolled: false,
                 inventory: PlatformInventory::empty(),
             }
         }
@@ -2199,14 +2267,14 @@ mod runtime {
         // SAFETY: the decision hart is the only writer. The immutable inventory and mutable
         // transition authority are disjoint fields so later phase changes never create an
         // overlapping `&mut` with the published inventory reference.
-        let authority = unsafe { &mut (*slot).authority };
-        if authority.is_visible() {
+        let authorities = unsafe { &mut (*slot).authorities };
+        if authorities[0].is_visible() {
             return Ok(unsafe { &(*slot).inventory });
         }
-        if let SlotState::DiscoveryFailed(error) = authority.state {
+        if let SlotState::DiscoveryFailed(error) = authorities[0].state {
             return Err(error);
         }
-        if matches!(authority.state, SlotState::GenerationFailed(_)) {
+        if matches!(authorities[0].state, SlotState::GenerationFailed(_)) {
             return Err(InventoryError::GenerationFailed);
         }
         let result = read_blob(addr).and_then(parse_dtb);
@@ -2214,13 +2282,17 @@ mod runtime {
             Ok(inventory) => {
                 // SAFETY: no reference to the inventory has been published while state is Empty.
                 unsafe { (*slot).inventory = inventory };
-                authority
-                    .record_discovered(writer_hart)
-                    .map_err(|_| InventoryError::InvalidStructure)?;
+                for authority in authorities.iter_mut() {
+                    authority
+                        .record_discovered(writer_hart)
+                        .map_err(|_| InventoryError::InvalidStructure)?;
+                }
                 Ok(unsafe { &(*slot).inventory })
             }
             Err(error) => {
-                authority.fail(error);
+                for authority in authorities.iter_mut() {
+                    authority.fail(error);
+                }
                 Err(error)
             }
         }
@@ -2229,18 +2301,100 @@ mod runtime {
     pub fn discovered() -> Option<&'static PlatformInventory> {
         // SAFETY: after publication, only the disjoint transition authority may change.
         let slot = unsafe { &*INVENTORY.0.get() };
-        slot.authority.is_visible().then_some(&slot.inventory)
+        slot.authorities[0].is_visible().then_some(&slot.inventory)
     }
 
-    pub(crate) fn frozen_receipt() -> Option<InventoryFrozenReceipt> {
-        let slot = unsafe { &*INVENTORY.0.get() };
-        slot.authority.frozen_receipt()
+    pub(crate) fn enroll_m1_sources(
+        source: &BootSourceLeaseAuthority,
+    ) -> Result<(), InventoryTransitionError> {
+        let slot = INVENTORY.0.get();
+        // SAFETY: the recorded decision hart is the only transition writer.
+        let authorities = unsafe { &mut (*slot).authorities };
+        let retained_presentations = unsafe { &mut (*slot).presentations };
+        let m1_enrolled = unsafe { &mut (*slot).m1_enrolled };
+        let caller_hart = crate::context::this_hart();
+        if caller_hart != crate::mp::init_hart_id() {
+            return Err(InventoryTransitionError::WrongHart);
+        }
+        if *m1_enrolled
+            || authorities.iter().any(|authority| {
+                !matches!(authority.state, SlotState::Discovered)
+                    || authority.transition_sequence != 1
+                    || authority.writer_hart != caller_hart
+            })
+        {
+            return Err(InventoryTransitionError::WrongState);
+        }
+        let seal = source
+            .current_m1_source()
+            .ok_or(InventoryTransitionError::InvalidRequest)?;
+        let presentations = seal
+            .local_presentations()
+            .map_err(|_| InventoryTransitionError::InvalidRequest)?;
+        for (index, presentation) in presentations.iter().copied().enumerate() {
+            let Some(identity) = presentation.lease().m1_local_source() else {
+                return Err(InventoryTransitionError::InvalidRequest);
+            };
+            if identity.is_system() != (index == 0)
+                || identity.boot_attempt() != presentations[0].lease().boot_attempt()
+                || identity.source_lease_epoch() != presentations[0].lease().source_lease_epoch()
+                || presentation.generation_sequence() == 0
+                || presentation.trust_policy_epoch() == 0
+                || digest_is_zero(&presentation.machine_policy_digest())
+                || digest_is_zero(&presentation.block_resource_digest())
+            {
+                return Err(InventoryTransitionError::InvalidRequest);
+            }
+        }
+        *retained_presentations = [Some(presentations[0]), Some(presentations[1])];
+        *m1_enrolled = true;
+        Ok(())
     }
 
-    pub(crate) fn discovered_binding_facts() -> Result<([u8; 32], u64), InventoryTransitionError> {
+    fn authority_index_for_workspace(
+        presentations: &[Option<BootSourcePresentation>; LOCAL_SOURCE_COUNT],
+        m1_enrolled: bool,
+        workspace: WorkspaceResourceIdentity,
+    ) -> Option<usize> {
+        let index = physical_slot_for_workspace(workspace)?;
+        if m1_enrolled {
+            let presentation = presentations[index]?;
+            let identity = presentation.lease().m1_local_source()?;
+            (identity.is_system() == (index == 0)).then_some(index)
+        } else if index == 0 {
+            Some(0)
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn frozen_receipt(
+        workspace: WorkspaceResourceIdentity,
+    ) -> Option<InventoryFrozenReceipt> {
+        let slot = INVENTORY.0.get();
+        let presentations = unsafe { &(*slot).presentations };
+        let m1_enrolled = unsafe { (*slot).m1_enrolled };
+        let authorities = unsafe { &(*slot).authorities };
+        let index = authority_index_for_workspace(presentations, m1_enrolled, workspace)?;
+        authorities[index].frozen_receipt().filter(|receipt| {
+            receipt
+                .bound()
+                .m1_local_source()
+                .map_or(index == 0, |identity| identity.is_system() == (index == 0))
+        })
+    }
+
+    pub(crate) fn discovered_binding_facts(
+        workspace: WorkspaceResourceIdentity,
+    ) -> Result<([u8; 32], u64), InventoryTransitionError> {
         let slot = INVENTORY.0.get();
         let inventory_digest = unsafe { (&(*slot).inventory).canonical_digest() };
-        let authority = unsafe { &(*slot).authority };
+        let presentations = unsafe { &(*slot).presentations };
+        let m1_enrolled = unsafe { (*slot).m1_enrolled };
+        let authorities = unsafe { &(*slot).authorities };
+        let index = authority_index_for_workspace(presentations, m1_enrolled, workspace)
+            .ok_or(InventoryTransitionError::InvalidRequest)?;
+        let authority = &authorities[index];
         let transition_sequence =
             authority.discovered_transition_sequence(crate::context::this_hart())?;
         Ok((inventory_digest, transition_sequence))
@@ -2254,7 +2408,29 @@ mod runtime {
         // the sole transition writer. Avoid taking `&mut InventorySlot`, which would overlap the
         // published `&PlatformInventory`.
         let actual_inventory_digest = unsafe { (&(*slot).inventory).canonical_digest() };
-        let authority = unsafe { &mut (*slot).authority };
+        let authorities = unsafe { &mut (*slot).authorities };
+        let presentations = unsafe { &(*slot).presentations };
+        let m1_enrolled = unsafe { (*slot).m1_enrolled };
+        let index = if let Some(identity) = request.m1_local_source {
+            if !m1_enrolled {
+                return Err(InventoryTransitionError::InvalidRequest);
+            }
+            presentations
+                .iter()
+                .position(|presentation| {
+                    presentation.is_some_and(|registered| {
+                        presentation_matches_request(registered, request)
+                            && registered.lease().m1_local_source() == Some(identity)
+                    })
+                })
+                .ok_or(InventoryTransitionError::InvalidRequest)?
+        } else {
+            if m1_enrolled {
+                return Err(InventoryTransitionError::InvalidRequest);
+            }
+            0
+        };
+        let authority = &mut authorities[index];
         authority.bind_boot_generation(
             request,
             actual_inventory_digest,
@@ -2266,7 +2442,11 @@ mod runtime {
         bound: InventoryBoundReceipt,
     ) -> Result<u64, InventoryTransitionError> {
         let slot = INVENTORY.0.get();
-        let authority = unsafe { &mut (*slot).authority };
+        let authorities = unsafe { &mut (*slot).authorities };
+        let presentations = unsafe { &(*slot).presentations };
+        let m1_enrolled = unsafe { (*slot).m1_enrolled };
+        let index = authority_index_for_bound(presentations, m1_enrolled, bound)?;
+        let authority = &mut authorities[index];
         authority.terminal_sequence(bound, crate::context::this_hart())
     }
 
@@ -2276,13 +2456,22 @@ mod runtime {
         response: BootPrivateHandoffParts,
     ) -> Result<PreparedInventoryFrozen, InventoryTransitionError> {
         let slot = INVENTORY.0.get();
-        let authority = unsafe { &mut (*slot).authority };
+        let authorities = unsafe { &mut (*slot).authorities };
+        let presentations = unsafe { &(*slot).presentations };
+        let m1_enrolled = unsafe { (*slot).m1_enrolled };
+        let index = authority_index_for_bound(presentations, m1_enrolled, bound)?;
+        let authority = &mut authorities[index];
         authority.preflight_frozen(bound, source_release, response, crate::context::this_hart())
     }
 
     pub(crate) fn commit_frozen(prepared: PreparedInventoryFrozen) -> InventoryFrozenReceipt {
         let slot = INVENTORY.0.get();
-        let authority = unsafe { &mut (*slot).authority };
+        let authorities = unsafe { &mut (*slot).authorities };
+        let presentations = unsafe { &(*slot).presentations };
+        let m1_enrolled = unsafe { (*slot).m1_enrolled };
+        let index = authority_index_for_bound(presentations, m1_enrolled, prepared.receipt.bound)
+            .expect("prepared frozen receipt identifies an enrolled inventory authority");
+        let authority = &mut authorities[index];
         authority.commit_frozen(prepared)
     }
 
@@ -2292,7 +2481,11 @@ mod runtime {
         response: BootPrivateHandoffParts,
     ) -> Result<PreparedInventoryFailed, InventoryTransitionError> {
         let slot = INVENTORY.0.get();
-        let authority = unsafe { &mut (*slot).authority };
+        let authorities = unsafe { &mut (*slot).authorities };
+        let presentations = unsafe { &(*slot).presentations };
+        let m1_enrolled = unsafe { (*slot).m1_enrolled };
+        let index = authority_index_for_bound(presentations, m1_enrolled, bound)?;
+        let authority = &mut authorities[index];
         authority.preflight_failed(
             bound,
             source_rollback,
@@ -2303,8 +2496,37 @@ mod runtime {
 
     pub(crate) fn commit_failed(prepared: PreparedInventoryFailed) -> InventoryFailedReceipt {
         let slot = INVENTORY.0.get();
-        let authority = unsafe { &mut (*slot).authority };
+        let authorities = unsafe { &mut (*slot).authorities };
+        let presentations = unsafe { &(*slot).presentations };
+        let m1_enrolled = unsafe { (*slot).m1_enrolled };
+        let index = authority_index_for_bound(presentations, m1_enrolled, prepared.receipt.bound)
+            .expect("prepared failed receipt identifies an enrolled inventory authority");
+        let authority = &mut authorities[index];
         authority.commit_failed(prepared)
+    }
+
+    fn authority_index_for_bound(
+        presentations: &[Option<BootSourcePresentation>; LOCAL_SOURCE_COUNT],
+        m1_enrolled: bool,
+        bound: InventoryBoundReceipt,
+    ) -> Result<usize, InventoryTransitionError> {
+        match bound.m1_local_source() {
+            Some(identity) => {
+                if !m1_enrolled {
+                    return Err(InventoryTransitionError::InvalidRequest);
+                }
+                presentations
+                    .iter()
+                    .position(|presentation| {
+                        presentation.is_some_and(|presentation| {
+                            presentation.lease().m1_local_source() == Some(identity)
+                        })
+                    })
+                    .ok_or(InventoryTransitionError::InvalidRequest)
+            }
+            None if !m1_enrolled => Ok(0),
+            None => Err(InventoryTransitionError::InvalidRequest),
+        }
     }
 
     fn read_blob(addr: usize) -> Result<&'static [u8], InventoryError> {
@@ -2330,8 +2552,8 @@ pub use runtime::discover_from_ptr;
 
 #[cfg(target_arch = "riscv64")]
 pub(crate) use runtime::{
-    bind_boot_generation, commit_failed, commit_frozen, discovered_binding_facts, frozen_receipt,
-    preflight_failed, preflight_frozen, terminal_sequence,
+    bind_boot_generation, commit_failed, commit_frozen, discovered_binding_facts,
+    enroll_m1_sources, frozen_receipt, preflight_failed, preflight_frozen, terminal_sequence,
 };
 
 #[cfg(test)]

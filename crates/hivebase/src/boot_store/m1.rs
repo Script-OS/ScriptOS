@@ -610,8 +610,8 @@ fn identity_matches_header(identity: M1SourceIdentity, header: M1BootSlotHeader)
 
 /// Bounded kernel-pair approval projected from the same complete Manifest. No root-policy
 /// lifetime or caller-supplied replacement policy is retained by the protected store.
-#[derive(Clone, Copy, Debug)]
-pub(super) struct M1KernelApproval {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct M1KernelApproval {
     revision: [u8; 32],
     plan_index: u32,
     image_index: u32,
@@ -632,7 +632,25 @@ impl M1KernelApproval {
         }
     }
 
-    fn verify(self, bundle: shared::boot_bundle::BootBundleView<'_>) -> Result<(), BootStoreError> {
+    pub(crate) fn matches_plan(
+        self,
+        plan_index: u32,
+        image_index: u32,
+        revision: [u8; 32],
+        plan_digest: [u8; 32],
+        image_digest: [u8; 32],
+    ) -> bool {
+        self.plan_index == plan_index
+            && self.image_index == image_index
+            && self.revision == revision
+            && self.plan_digest == plan_digest
+            && self.image_digest == image_digest
+    }
+
+    pub(crate) fn verify(
+        self,
+        bundle: shared::boot_bundle::BootBundleView<'_>,
+    ) -> Result<(), BootStoreError> {
         use shared::boot_bundle::{boot_object_digest, BootObjectKind};
         use shared::boot_kernel::KernelBootstrapPlanView;
         let invalid = |_| BootStoreError::SlotAuthenticationFailed;
@@ -698,7 +716,7 @@ impl M1BootControlAuthority<'_> {
 
 /// Move-only immutable parent backing. This proof retains the original physical reservation
 /// and device quiesce receipt; parsing bytes or copying an identity cannot construct it.
-/// Local source loans and their terminal/fence protocol are a later state of this same owner.
+/// The same owner retains both local loans and releases the parent after their legal closures.
 #[derive(Debug)]
 #[must_use = "the immutable M1 parent must remain owned until both local loans close"]
 pub(crate) struct M1BootSourceBufferSeal {
@@ -708,6 +726,8 @@ pub(crate) struct M1BootSourceBufferSeal {
     queue_reservation_epoch: u64,
     source: crate::boot_reservation::BootSourceReservation,
     quiesced: crate::device::BootstrapQuiescedReceipt,
+    loans: [M1SourceLoanState; 2],
+    parent_release_digest: Option<[u8; 32]>,
 }
 
 impl M1BootSourceBufferSeal {
@@ -754,12 +774,17 @@ impl M1BootSourceBufferSeal {
                 queue_reservation_epoch: quiesced.queue_reservation_epoch(),
                 source,
                 quiesced,
+                loans: [M1SourceLoanState::Unused; 2],
+                parent_release_digest: None,
             }),
             Err(error) => Err((error, quiesced, source)),
         }
     }
 
     pub(crate) fn source_view(&self) -> Result<M1BootSourceView<'_>, BootStoreError> {
+        if self.parent_release_digest.is_some() {
+            return Err(BootStoreError::ConflictingSourceClosure);
+        }
         M1BootSourceView::parse(
             self.source.bytes(),
             self.source_policy,
@@ -834,7 +859,13 @@ impl super::BootSourceLeaseAuthority {
         {
             return Err((BootStoreError::InvalidSourceSeal, source));
         }
+        let retired = match crate::device::preflight_bootstrap_retired(&source.quiesced) {
+            Ok(retired) => retired,
+            Err(_) => return Err((BootStoreError::InvalidSourceSeal, source)),
+        };
         self.state = super::BootSourceLeaseState::M1Sealed(source);
+        // Queue/request/DMA quiescence retires the raw reader. The immutable parent remains live.
+        crate::device::commit_bootstrap_retired(retired);
         Ok(())
     }
 
@@ -843,6 +874,463 @@ impl super::BootSourceLeaseAuthority {
             super::BootSourceLeaseState::M1Sealed(source) => Some(source),
             _ => None,
         }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum M1SourceLoanState {
+    Unused,
+    Borrowed {
+        workspace: shared::device_gateway::WorkspaceResourceIdentity,
+        hgatp_root: usize,
+    },
+    Closed {
+        closure_digest: [u8; 32],
+    },
+}
+
+#[must_use = "the exact parent loan must commit with aperture publication"]
+pub(crate) struct PreparedM1SourceBorrow {
+    index: usize,
+    identity: shared::boot_bundle::M1LocalSourceIdentity,
+    workspace: shared::device_gateway::WorkspaceResourceIdentity,
+    hgatp_root: usize,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum M1LocalTerminalReceipt {
+    Materialized(shared::boot_bundle::BootBundleSourceReleaseReceipt),
+    RolledBack(shared::boot_bundle::BootBundleSourceRollbackReceipt),
+}
+
+#[must_use = "local source close, inventory terminal and response must commit together"]
+pub(crate) struct PreparedM1LocalSourceClose {
+    index: usize,
+    identity: shared::boot_bundle::M1LocalSourceIdentity,
+    workspace: shared::device_gateway::WorkspaceResourceIdentity,
+    hgatp_root: usize,
+    receipt: M1LocalTerminalReceipt,
+    closure_digest: [u8; 32],
+    unused_normal: Option<PreparedM1UnusedAbort>,
+    parent: Option<crate::boot_reservation::PreparedBootSourceClose>,
+    parent_release_digest: Option<[u8; 32]>,
+}
+
+impl PreparedM1LocalSourceClose {
+    pub(crate) const fn receipt(&self) -> M1LocalTerminalReceipt {
+        self.receipt
+    }
+
+    /// The machine owner proves normal is still unpublished. Capture its Unused abort and the
+    /// resulting parent release before either local terminal or response publication starts.
+    pub(crate) fn include_unused_normal_abort(
+        mut self,
+        source: &super::BootSourceLeaseAuthority,
+    ) -> Result<Self, BootStoreError> {
+        if self.index != 0
+            || !matches!(self.receipt, M1LocalTerminalReceipt::RolledBack(_))
+            || self.unused_normal.is_some()
+            || self.parent.is_some()
+        {
+            return Err(BootStoreError::ConflictingSourceClosure);
+        }
+        let workspace = shared::device_gateway::WorkspaceResourceIdentity::new(
+            1,
+            shared::boot_kernel::QEMU_VIRT_BOOT_WORKSPACE_GENERATION,
+        )
+        .expect("fixed normal route");
+        let abort = source.preflight_m1_unused_abort(workspace)?;
+        let super::BootSourceLeaseState::M1Sealed(parent) = &source.state else {
+            return Err(BootStoreError::InvalidSourceSeal);
+        };
+        if parent.loans[self.index]
+            != (M1SourceLoanState::Borrowed {
+                workspace: self.workspace,
+                hgatp_root: self.hgatp_root,
+            })
+            || parent.local_presentations()?[self.index]
+                .lease()
+                .m1_local_source()
+                != Some(self.identity)
+        {
+            return Err(BootStoreError::ConflictingSourceClosure);
+        }
+        let (close, digest) =
+            parent.preflight_parent_release([self.closure_digest, abort.closure_digest])?;
+        self.parent = Some(close);
+        self.parent_release_digest = Some(digest);
+        self.unused_normal = Some(abort);
+        Ok(self)
+    }
+}
+
+pub(crate) struct PreparedM1UnusedAbort {
+    index: usize,
+    identity: shared::boot_bundle::M1LocalSourceIdentity,
+    closure_digest: [u8; 32],
+    parent: Option<crate::boot_reservation::PreparedBootSourceClose>,
+    parent_release_digest: Option<[u8; 32]>,
+}
+
+impl M1BootSourceBufferSeal {
+    fn local_index(
+        workspace: shared::device_gateway::WorkspaceResourceIdentity,
+    ) -> Result<usize, BootStoreError> {
+        if workspace.generation() != shared::boot_kernel::QEMU_VIRT_BOOT_WORKSPACE_GENERATION
+            || workspace.slot() as usize >= shared::boot_kernel::QEMU_VIRT_BOOT_VMIDS.len()
+        {
+            return Err(BootStoreError::InvalidSourceSeal);
+        }
+        Ok(workspace.slot() as usize)
+    }
+
+    fn preflight_parent_close(
+        &self,
+        index: usize,
+        closure_digest: [u8; 32],
+    ) -> Result<
+        (
+            Option<crate::boot_reservation::PreparedBootSourceClose>,
+            Option<[u8; 32]>,
+        ),
+        BootStoreError,
+    > {
+        if self.parent_release_digest.is_some() {
+            return Err(BootStoreError::ConflictingSourceClosure);
+        }
+        let M1SourceLoanState::Closed {
+            closure_digest: peer_digest,
+        } = self.loans[1 - index]
+        else {
+            return Ok((None, None));
+        };
+        let mut closures = [peer_digest; 2];
+        closures[index] = closure_digest;
+        let (close, digest) = self.preflight_parent_release(closures)?;
+        Ok((Some(close), Some(digest)))
+    }
+
+    fn preflight_parent_release(
+        &self,
+        closures: [[u8; 32]; 2],
+    ) -> Result<(crate::boot_reservation::PreparedBootSourceClose, [u8; 32]), BootStoreError> {
+        if self.parent_release_digest.is_some() {
+            return Err(BootStoreError::ConflictingSourceClosure);
+        }
+        let close = self
+            .source
+            .preflight_close_sealed()
+            .map_err(|_| BootStoreError::SourceReclaimFailed)?;
+        let mut h = blake3::Hasher::new();
+        h.update(b"SOS.m1-parent-release.v1\0");
+        h.update(&self.committed.selected.identity.source_digest());
+        h.update(&self.source_reservation_epoch.to_le_bytes());
+        for digest in closures {
+            h.update(&digest);
+        }
+        Ok((close, *h.finalize().as_bytes()))
+    }
+
+    fn commit_local_close(
+        &mut self,
+        index: usize,
+        closure_digest: [u8; 32],
+        parent: Option<crate::boot_reservation::PreparedBootSourceClose>,
+        parent_release_digest: Option<[u8; 32]>,
+    ) {
+        assert!(self.parent_release_digest.is_none());
+        self.loans[index] = M1SourceLoanState::Closed { closure_digest };
+        if let Some(parent) = parent {
+            assert!(self
+                .loans
+                .iter()
+                .all(|loan| matches!(loan, M1SourceLoanState::Closed { .. })));
+            self.source.commit_close_sealed(parent);
+            self.parent_release_digest = Some(
+                parent_release_digest.expect("both exact closures fixed the parent release digest"),
+            );
+        } else {
+            assert!(parent_release_digest.is_none());
+        }
+    }
+}
+
+impl super::BootSourceLeaseAuthority {
+    pub(crate) fn presentation_for(
+        &self,
+        workspace: shared::device_gateway::WorkspaceResourceIdentity,
+    ) -> Option<super::BootSourcePresentation> {
+        match &self.state {
+            super::BootSourceLeaseState::M1Sealed(parent) => {
+                let index = M1BootSourceBufferSeal::local_index(workspace).ok()?;
+                if matches!(parent.loans[index], M1SourceLoanState::Closed { .. }) {
+                    return None;
+                }
+                parent.local_presentations().ok().map(|p| p[index])
+            }
+            _ if workspace.slot() == 0
+                && workspace.generation()
+                    == shared::boot_kernel::QEMU_VIRT_BOOT_WORKSPACE_GENERATION =>
+            {
+                self.current_presentation()
+            }
+            _ => None,
+        }
+    }
+
+    pub(crate) fn materialization_source_for(
+        &self,
+        workspace: shared::device_gateway::WorkspaceResourceIdentity,
+    ) -> Option<super::BootKernelMaterializationSource<'_>> {
+        match &self.state {
+            super::BootSourceLeaseState::M1Sealed(parent) => {
+                let index = M1BootSourceBufferSeal::local_index(workspace).ok()?;
+                let presentation = self.presentation_for(workspace)?;
+                let view = parent.source_view().ok()?;
+                let bytes = if index == 0 {
+                    view.system_bundle().bytes()
+                } else {
+                    view.normal_bundle().bytes()
+                };
+                Some(super::BootKernelMaterializationSource {
+                    presentation,
+                    bytes,
+                })
+            }
+            _ if workspace.slot() == 0
+                && workspace.generation()
+                    == shared::boot_kernel::QEMU_VIRT_BOOT_WORKSPACE_GENERATION =>
+            {
+                self.kernel_materialization_source()
+            }
+            _ => None,
+        }
+    }
+
+    pub(crate) fn aperture_backing_for(
+        &self,
+        workspace: shared::device_gateway::WorkspaceResourceIdentity,
+    ) -> Result<crate::boot_reservation::BootSourceApertureBacking, BootStoreError> {
+        match &self.state {
+            super::BootSourceLeaseState::M1Sealed(parent) => {
+                let index = M1BootSourceBufferSeal::local_index(workspace)?;
+                if matches!(parent.loans[index], M1SourceLoanState::Closed { .. }) {
+                    return Err(BootStoreError::InvalidSourceSeal);
+                }
+                Ok(parent.local_aperture_backings()?[index])
+            }
+            _ if workspace.slot() == 0
+                && workspace.generation()
+                    == shared::boot_kernel::QEMU_VIRT_BOOT_WORKSPACE_GENERATION =>
+            {
+                self.current_aperture_backing()
+            }
+            _ => Err(BootStoreError::InvalidSourceSeal),
+        }
+    }
+
+    pub(crate) fn preflight_aperture_publication(
+        &self,
+        presentation: super::BootSourcePresentation,
+        workspace: shared::device_gateway::WorkspaceResourceIdentity,
+        hgatp_root: usize,
+    ) -> Result<Option<PreparedM1SourceBorrow>, BootStoreError> {
+        if self.presentation_for(workspace) != Some(presentation) || hgatp_root == 0 {
+            return Err(BootStoreError::InvalidSourceSeal);
+        }
+        let super::BootSourceLeaseState::M1Sealed(parent) = &self.state else {
+            return Ok(None);
+        };
+        let index = M1BootSourceBufferSeal::local_index(workspace)?;
+        if parent.loans[index] != M1SourceLoanState::Unused {
+            return Err(BootStoreError::SourceBusy);
+        }
+        Ok(Some(PreparedM1SourceBorrow {
+            index,
+            identity: presentation
+                .lease()
+                .m1_local_source()
+                .ok_or(BootStoreError::InvalidSourceSeal)?,
+            workspace,
+            hgatp_root,
+        }))
+    }
+
+    pub(crate) fn commit_aperture_publication(&mut self, prepared: Option<PreparedM1SourceBorrow>) {
+        let Some(prepared) = prepared else {
+            return;
+        };
+        let super::BootSourceLeaseState::M1Sealed(parent) = &mut self.state else {
+            panic!("publication retained exact parent");
+        };
+        assert_eq!(parent.loans[prepared.index], M1SourceLoanState::Unused);
+        assert_eq!(
+            parent.local_presentations().expect("sealed exact source")[prepared.index]
+                .lease()
+                .m1_local_source(),
+            Some(prepared.identity)
+        );
+        parent.loans[prepared.index] = M1SourceLoanState::Borrowed {
+            workspace: prepared.workspace,
+            hgatp_root: prepared.hgatp_root,
+        };
+    }
+
+    pub(crate) fn preflight_m1_terminal(
+        &self,
+        bound: crate::platform::InventoryBoundReceipt,
+        kernel: crate::boot_kernel::KernelBootstrapReceipt,
+        materialized: bool,
+        operation_digest: [u8; 32],
+        root_set_digest: [u8; 32],
+    ) -> Result<PreparedM1LocalSourceClose, BootStoreError> {
+        let super::BootSourceLeaseState::M1Sealed(parent) = &self.state else {
+            return Err(BootStoreError::InvalidSourceSeal);
+        };
+        let workspace = kernel.workspace();
+        let index = M1BootSourceBufferSeal::local_index(workspace)?;
+        let identity = bound
+            .m1_local_source()
+            .ok_or(BootStoreError::InvalidSourceSeal)?;
+        if !kernel.matches_bound(bound)
+            || self
+                .presentation_for(workspace)
+                .map(|p| p.lease().m1_local_source())
+                != Some(Some(identity))
+            || parent.loans[index]
+                != (M1SourceLoanState::Borrowed {
+                    workspace,
+                    hgatp_root: kernel.hgatp_root(),
+                })
+        {
+            return Err(BootStoreError::ConflictingSourceClosure);
+        }
+        let receipt = if materialized {
+            M1LocalTerminalReceipt::Materialized(
+                shared::boot_bundle::BootBundleSourceReleaseReceipt::from_m1_local(
+                    identity,
+                    bound.boot_generation(),
+                    operation_digest,
+                    root_set_digest,
+                )
+                .ok_or(BootStoreError::InvalidSourceSeal)?,
+            )
+        } else {
+            M1LocalTerminalReceipt::RolledBack(
+                shared::boot_bundle::BootBundleSourceRollbackReceipt::from_m1_local(
+                    identity,
+                    bound.boot_generation(),
+                    operation_digest,
+                )
+                .ok_or(BootStoreError::InvalidSourceSeal)?,
+            )
+        };
+        let mut h = blake3::Hasher::new();
+        h.update(b"SOS.m1-local-source-close.v1\0");
+        h.update(&identity.canonical_bytes());
+        h.update(&workspace.packed().to_le_bytes());
+        h.update(&(kernel.hgatp_root() as u64).to_le_bytes());
+        h.update(&kernel.receipt_digest());
+        h.update(&bound.binding_digest());
+        h.update(&[u8::from(materialized)]);
+        h.update(&operation_digest);
+        if materialized {
+            h.update(&root_set_digest);
+        }
+        let closure_digest = *h.finalize().as_bytes();
+        let (close, digest) = parent.preflight_parent_close(index, closure_digest)?;
+        Ok(PreparedM1LocalSourceClose {
+            index,
+            identity,
+            workspace,
+            hgatp_root: kernel.hgatp_root(),
+            receipt,
+            closure_digest,
+            unused_normal: None,
+            parent: close,
+            parent_release_digest: digest,
+        })
+    }
+
+    pub(crate) fn commit_m1_terminal(
+        &mut self,
+        prepared: PreparedM1LocalSourceClose,
+        closed: crate::boot_private_handoff::BootPrivateSourceApertureClosed,
+    ) -> M1LocalTerminalReceipt {
+        assert_eq!(closed.m1_local_identity(), Some(prepared.identity));
+        assert_eq!(closed.workspace(), prepared.workspace);
+        assert_eq!(closed.hgatp_root(), prepared.hgatp_root);
+        if let Some(abort) = prepared.unused_normal {
+            self.commit_m1_unused_abort(abort);
+        }
+        let super::BootSourceLeaseState::M1Sealed(parent) = &mut self.state else {
+            panic!("terminal preflight retained exact parent");
+        };
+        assert_eq!(
+            parent.loans[prepared.index],
+            M1SourceLoanState::Borrowed {
+                workspace: prepared.workspace,
+                hgatp_root: prepared.hgatp_root
+            }
+        );
+        parent.commit_local_close(
+            prepared.index,
+            prepared.closure_digest,
+            prepared.parent,
+            prepared.parent_release_digest,
+        );
+        prepared.receipt
+    }
+
+    /// Whole-attempt abort only: an unpublished local never invents a kernel generation/terminal.
+    pub(crate) fn preflight_m1_unused_abort(
+        &self,
+        workspace: shared::device_gateway::WorkspaceResourceIdentity,
+    ) -> Result<PreparedM1UnusedAbort, BootStoreError> {
+        let super::BootSourceLeaseState::M1Sealed(parent) = &self.state else {
+            return Err(BootStoreError::InvalidSourceSeal);
+        };
+        let index = M1BootSourceBufferSeal::local_index(workspace)?;
+        if parent.loans[index] != M1SourceLoanState::Unused {
+            return Err(BootStoreError::SourceBusy);
+        }
+        let identity = parent.local_presentations()?[index]
+            .lease()
+            .m1_local_source()
+            .ok_or(BootStoreError::InvalidSourceSeal)?;
+        let mut h = blake3::Hasher::new();
+        h.update(b"SOS.m1-unused-source-abort.v1\0");
+        h.update(&identity.canonical_bytes());
+        let closure_digest = *h.finalize().as_bytes();
+        let (close, digest) = parent.preflight_parent_close(index, closure_digest)?;
+        Ok(PreparedM1UnusedAbort {
+            index,
+            identity,
+            closure_digest,
+            parent: close,
+            parent_release_digest: digest,
+        })
+    }
+
+    pub(crate) fn commit_m1_unused_abort(&mut self, prepared: PreparedM1UnusedAbort) {
+        let super::BootSourceLeaseState::M1Sealed(parent) = &mut self.state else {
+            panic!("unused abort retained exact parent");
+        };
+        assert_eq!(parent.loans[prepared.index], M1SourceLoanState::Unused);
+        assert_eq!(
+            parent
+                .local_presentations()
+                .expect("exact parent before unused cleanup")[prepared.index]
+                .lease()
+                .m1_local_source(),
+            Some(prepared.identity)
+        );
+        parent.commit_local_close(
+            prepared.index,
+            prepared.closure_digest,
+            prepared.parent,
+            prepared.parent_release_digest,
+        );
     }
 }
 

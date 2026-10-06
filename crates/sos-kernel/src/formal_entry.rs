@@ -329,7 +329,7 @@ fn read_satp() -> u64 {
 
 // Keep the actual validation result observable in the original terminal loop. This is a
 // debugger-only a0 value, not an admission receipt or a transport contract. In particular,
-// malformed local input and the explicitly unadmitted M1 path must remain distinguishable
+// malformed local input and other bootstrap failures must remain distinguishable
 // after optimization, so that the native artifact really consumes its compiled local facts.
 fn fail_bootstrap(error: FormalBootstrapError) -> ! {
     let diagnostic: u64 = match error {
@@ -344,7 +344,6 @@ fn fail_bootstrap(error: FormalBootstrapError) -> ! {
         FormalBootstrapError::LocalSourceIdentityMismatch => 9,
         FormalBootstrapError::LocalRootPolicyMismatch => 10,
         FormalBootstrapError::LocalKernelBuildMismatch => 11,
-        FormalBootstrapError::M1NativeNotAdmitted => 12,
         FormalBootstrapError::InvalidSourceWindow => 13,
         FormalBootstrapError::SourceLengthMismatch => 14,
         FormalBootstrapError::Bundle(_) => 15,

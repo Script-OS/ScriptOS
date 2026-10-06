@@ -1,7 +1,7 @@
 //! C3 boot-private G-stage aperture authority.
 //!
 //! The source and mailbox backing remain owned by `boot_reservation`; this module owns only the
-//! exact page-table publication and removal facts for one SYSTEM boot workspace. It deliberately
+//! exact page-table publication and removal facts for each fixed local boot workspace. It
 //! has no legacy `GuestContext` adapter and is not reachable through the ordinary device gateway.
 
 #![allow(dead_code)]
@@ -717,6 +717,17 @@ impl BootPrivateSession {
             request.inventory_digest(),
             request.resource_operation_floor(),
         )
+        .and_then(|binding| {
+            if request.m1_local_source().is_some() {
+                binding.with_source_presentation(
+                    request.bundle_bytes(),
+                    self.presentation.source.generation_sequence(),
+                    self.presentation.source.trust_policy_epoch(),
+                )
+            } else {
+                Some(binding)
+            }
+        })
         .and_then(|binding| binding.with_m1_local_source(request.m1_local_source()))
         .ok_or(BootPrivateHandoffOwnerError::InvalidRequest)
     }
@@ -846,12 +857,11 @@ impl BootPrivateSession {
 /// is intentionally absent from ordinary IPC/device dispatch and admits no generic release
 /// callback.
 #[cfg(target_arch = "riscv64")]
-pub(crate) struct BootPrivateHandoffOwner {
+struct BootPrivateLocalHandoff {
     page: BootHandoffPageReservation,
     aperture: BootPrivateApertureMap,
     device_apertures: MmioApertureAuthority<BOOT_DEVICE_APERTURE_SLOTS>,
     gstage: BootWorkspaceGStageOwner,
-    source: BootSourceLeaseAuthority,
     session: BootPrivateSession,
     resident_ledger: ProductionBootResidentLedgerLease,
     dma_backings: DmaBackingPinAuthority<BOOT_DMA_BACKING_SLOTS, BOOT_DMA_WORKSPACE_SLOTS>,
@@ -1010,17 +1020,18 @@ impl BootResidentDataPlane for BootPrivateResidentDataPlane<'_> {
 }
 
 #[cfg(target_arch = "riscv64")]
-impl BootPrivateHandoffOwner {
+impl BootPrivateLocalHandoff {
     fn validate_memory_frozen(
         &self,
         workspace: WorkspaceResourceIdentity,
         hgatp_root: usize,
+        source_owner: &BootSourceLeaseAuthority,
     ) -> Result<(), BootPrivateHandoffOwnerError> {
-        self.validate_trap_provenance(workspace, hgatp_root)?;
+        self.validate_trap_provenance(workspace, hgatp_root, source_owner)?;
         let BootPrivateSessionState::Frozen(frozen) = self.session.state else {
             return Err(BootPrivateHandoffOwnerError::InventoryTransition);
         };
-        if crate::platform::frozen_receipt() != Some(frozen)
+        if crate::platform::frozen_receipt(workspace) != Some(frozen)
             || !self.kernel.matches_bound(frozen.bound())
         {
             return Err(BootPrivateHandoffOwnerError::InventoryTransition);
@@ -1038,8 +1049,9 @@ impl BootPrivateHandoffOwner {
         &mut self,
         workspace: WorkspaceResourceIdentity,
         hgatp_root: usize,
+        source_owner: &BootSourceLeaseAuthority,
     ) -> Result<(), BootPrivateHandoffOwnerError> {
-        self.validate_memory_frozen(workspace, hgatp_root)?;
+        self.validate_memory_frozen(workspace, hgatp_root, source_owner)?;
         let mut page = [0u8; BOOT_PRIVATE_HANDOFF_PAGE_BYTES];
         self.page.read_page_into(&mut page);
         crate::frames::with_workspace_ledger(|ledger| {
@@ -1052,28 +1064,16 @@ impl BootPrivateHandoffOwner {
         Ok(())
     }
 
-    /// Publish directly into the one machine-boot slot. Keeping the composite owner out of a
-    /// by-value return avoids duplicating it in the caller's bounded HS boot stack frame.
-    pub(crate) fn publish_and_install(
+    fn publish(
         mut page: BootHandoffPageReservation,
-        source: BootSourceLeaseAuthority,
+        source: &BootSourceLeaseAuthority,
         kernel_handoff: PreparedKernelHandoff,
-        manifest: shared::machine_generation::MachineGenerationManifest<'_, '_>,
-    ) -> Result<(), BootPrivateHandoffOwnerError> {
-        if crate::context::this_hart() != crate::mp::init_hart_id() {
-            return Err(BootPrivateHandoffOwnerError::WrongHart);
-        }
-        let roots = manifest
-            .boot_service_set_policy()
-            .ok_or(BootPrivateHandoffOwnerError::ResidentGateway)?;
-        // SAFETY: the decision hart serializes this one-shot publication. Reject replacement
-        // before preparing a second live composite owner; the slot is written only at the end.
-        let slot = unsafe { &mut *BOOT_PRIVATE_HANDOFF_OWNER.0.get() };
-        if slot.is_some() {
-            return Err(BootPrivateHandoffOwnerError::Conflict);
-        }
+        resident_ledger: ProductionBootResidentLedgerLease,
+        workspace: WorkspaceResourceIdentity,
+        resource_operation_floor: u64,
+    ) -> Result<Self, BootPrivateHandoffOwnerError> {
         let source_backing = source
-            .current_aperture_backing()
+            .aperture_backing_for(workspace)
             .map_err(|_| BootPrivateHandoffOwnerError::InvalidBacking)?;
         let control_backing = page
             .mapping_backing()
@@ -1083,16 +1083,14 @@ impl BootPrivateHandoffOwner {
             return Err(BootPrivateHandoffOwnerError::InvalidBacking);
         }
         let source_presentation = source
-            .current_presentation()
+            .presentation_for(workspace)
             .ok_or(BootPrivateHandoffOwnerError::InvalidBacking)?;
         let (inventory_digest, inventory_transition_sequence) =
-            crate::platform::discovered_binding_facts()
+            crate::platform::discovered_binding_facts(workspace)
                 .map_err(|_| BootPrivateHandoffOwnerError::InventoryTransition)?;
-        let resource_operation_floor = crate::device::candidate_resource_operation_floor()
-            .map_err(|_| BootPrivateHandoffOwnerError::ResourceAccounting)?;
         let presentation = BootPrivatePresentation::new(
             source_presentation,
-            &aperture,
+            aperture,
             inventory_digest,
             resource_operation_floor,
             inventory_transition_sequence,
@@ -1100,7 +1098,7 @@ impl BootPrivateHandoffOwner {
         let (session, response) = BootPrivateSession::publish(presentation)?;
         let (aperture, device_tables, kernel) = kernel_handoff
             .finalize(
-                &source,
+                source,
                 inventory_digest,
                 resource_operation_floor,
                 inventory_transition_sequence,
@@ -1109,35 +1107,18 @@ impl BootPrivateHandoffOwner {
         let gstage = BootWorkspaceGStageOwner::from_boot_execution(device_tables, kernel.receipt())
             .map_err(|_| BootPrivateHandoffOwnerError::KernelExecution)?;
         let device_apertures = MmioApertureAuthority::new(gstage.profile());
-        if source_presentation.machine_policy_digest() != manifest.policy_digest() {
-            return Err(BootPrivateHandoffOwnerError::ResidentGateway);
-        }
-        let materialization_source = source
-            .kernel_materialization_source()
-            .ok_or(BootPrivateHandoffOwnerError::InvalidBacking)?;
-        let memory_admission = crate::workspace_memory::boot_memory_admission(
-            manifest.machine_policy_epoch(),
-            roots,
-            materialization_source.bytes(),
-            kernel.receipt().workspace(),
-        )
-        .map_err(|_| BootPrivateHandoffOwnerError::ResidentGateway)?;
-        let resident_ledger = ProductionBootResidentLedgerLease::claim(memory_admission)
-            .map_err(|_| BootPrivateHandoffOwnerError::ResidentGateway)?;
         page.write_page_from(&response);
-        *slot = Some(Self {
+        Ok(Self {
             page,
             aperture,
             device_apertures,
             gstage,
-            source,
             session,
             resident_ledger,
             dma_backings: DmaBackingPinAuthority::new(),
             dma_bindings: DmaDeviceBindingAuthority::new(),
             kernel,
-        });
-        Ok(())
+        })
     }
 
     /// Linearize the one formal VS-Bare entry immediately before the assembly path installs the
@@ -1170,8 +1151,10 @@ impl BootPrivateHandoffOwner {
         &mut self,
         workspace: WorkspaceResourceIdentity,
         hgatp_root: usize,
+        source_owner: &mut BootSourceLeaseAuthority,
+        peer: &mut Option<BootPrivateLocalState>,
     ) -> Result<(), BootPrivateHandoffOwnerError> {
-        self.validate_trap_provenance(workspace, hgatp_root)?;
+        self.validate_trap_provenance(workspace, hgatp_root, source_owner)?;
         let mut request_bytes = [0u8; BOOT_PRIVATE_HANDOFF_PAGE_BYTES];
         self.page.read_page_into(&mut request_bytes);
         let request = BootPrivateHandoffPage::parse_digest_verified(&request_bytes)
@@ -1187,7 +1170,7 @@ impl BootPrivateHandoffOwner {
         match request.operation() {
             HandoffOperation::BindGeneration => self.bind(request_bytes, request),
             HandoffOperation::CommitMaterialized | HandoffOperation::CommitRolledBack => {
-                self.commit_terminal(request_bytes, request)
+                self.commit_terminal(request_bytes, request, source_owner, peer)
             }
             HandoffOperation::SourcePresented => Err(BootPrivateHandoffOwnerError::InvalidRequest),
         }
@@ -1199,16 +1182,17 @@ impl BootPrivateHandoffOwner {
         &mut self,
         workspace: WorkspaceResourceIdentity,
         hgatp_root: usize,
+        source_owner: &BootSourceLeaseAuthority,
     ) -> Result<(), BootPrivateHandoffOwnerError> {
-        self.validate_trap_provenance(workspace, hgatp_root)?;
+        self.validate_trap_provenance(workspace, hgatp_root, source_owner)?;
         let (bound, source) = match self.session.state {
             BootPrivateSessionState::Bound { receipt, .. } => {
-                let source = self
-                    .source
-                    .kernel_materialization_source()
+                let source = source_owner
+                    .materialization_source_for(workspace)
                     .ok_or(BootPrivateHandoffOwnerError::InvalidBacking)?;
                 let lease = source.presentation().lease();
-                if lease.boot_attempt() != receipt.boot_attempt()
+                if lease.m1_local_source() != receipt.m1_local_source()
+                    || lease.boot_attempt() != receipt.boot_attempt()
                     || lease.physical_slot_generation() != receipt.physical_slot_generation()
                     || lease.source_lease_epoch() != receipt.source_lease_epoch()
                     || lease.bundle_digest() != receipt.bundle_digest()
@@ -1272,8 +1256,9 @@ impl BootPrivateHandoffOwner {
         arguments: [u64; 6],
         workspace: WorkspaceResourceIdentity,
         hgatp_root: usize,
+        source_owner: &BootSourceLeaseAuthority,
     ) -> Result<[u64; 8], BootPrivateHandoffOwnerError> {
-        self.validate_trap_provenance(workspace, hgatp_root)?;
+        self.validate_trap_provenance(workspace, hgatp_root, source_owner)?;
         let gateway_function = DeviceGatewayFunction::from_raw(function);
         if matches!(
             gateway_function,
@@ -1322,8 +1307,9 @@ impl BootPrivateHandoffOwner {
         &mut self,
         workspace: WorkspaceResourceIdentity,
         hgatp_root: usize,
+        source_owner: &BootSourceLeaseAuthority,
     ) -> Result<(), BootPrivateHandoffOwnerError> {
-        self.validate_trap_provenance(workspace, hgatp_root)?;
+        self.validate_trap_provenance(workspace, hgatp_root, source_owner)?;
         crate::device::ingress_formal_external_interrupt(workspace)
             .map_err(|_| BootPrivateHandoffOwnerError::KernelExecution)
     }
@@ -1332,6 +1318,7 @@ impl BootPrivateHandoffOwner {
         &self,
         workspace: WorkspaceResourceIdentity,
         hgatp_root: usize,
+        source_owner: &BootSourceLeaseAuthority,
     ) -> Result<(), BootPrivateHandoffOwnerError> {
         if crate::context::this_hart() != crate::mp::init_hart_id() {
             return Err(BootPrivateHandoffOwnerError::WrongHart);
@@ -1368,9 +1355,8 @@ impl BootPrivateHandoffOwner {
             return Err(BootPrivateHandoffOwnerError::KernelExecution);
         }
         if self.session.source_is_live() {
-            let source = self
-                .source
-                .current_aperture_backing()
+            let source = source_owner
+                .aperture_backing_for(workspace)
                 .map_err(|_| BootPrivateHandoffOwnerError::InvalidBacking)?;
             if !self.aperture.matches_live_backings(source, control) {
                 return Err(BootPrivateHandoffOwnerError::InvalidBacking);
@@ -1396,6 +1382,8 @@ impl BootPrivateHandoffOwner {
         &mut self,
         request_bytes: [u8; BOOT_PRIVATE_HANDOFF_PAGE_BYTES],
         request: BootPrivateHandoffPage,
+        source_owner: &mut BootSourceLeaseAuthority,
+        peer: &mut Option<BootPrivateLocalState>,
     ) -> Result<(), BootPrivateHandoffOwnerError> {
         let (bound, operation) = self.session.validate_terminal_request(request)?;
         if !self.kernel.matches_bound(bound) {
@@ -1419,14 +1407,21 @@ impl BootPrivateHandoffOwner {
 
         match operation {
             HandoffOperation::CommitMaterialized => {
-                let source = self
-                    .source
-                    .preflight_materialized(request.boot_generation(), request.operation_digest())
-                    .map_err(|_| BootPrivateHandoffOwnerError::SourceClosure)?;
+                let source = PreparedBootLocalSourceTerminal::preflight(
+                    source_owner,
+                    bound,
+                    self.kernel.receipt(),
+                    request,
+                    false,
+                )
+                .map_err(|_| BootPrivateHandoffOwnerError::SourceClosure)?;
                 let response_parts = self.session.terminal_response(request, terminal_sequence)?;
-                let inventory =
-                    crate::platform::preflight_frozen(bound, source.receipt(), response_parts)
-                        .map_err(|_| BootPrivateHandoffOwnerError::InventoryTransition)?;
+                let inventory = crate::platform::preflight_frozen(
+                    bound,
+                    source.release_receipt(),
+                    response_parts,
+                )
+                .map_err(|_| BootPrivateHandoffOwnerError::InventoryTransition)?;
                 let resource_floor = crate::device::preflight_resource_operation_floor(
                     bound.resource_operation_floor(),
                 )
@@ -1445,7 +1440,7 @@ impl BootPrivateHandoffOwner {
                 let closed = self.aperture.commit_close_source(aperture);
                 assert_eq!(closed.source_window_id(), request.source_window_id());
                 assert_eq!(closed.source_window_bytes(), request.source_window_bytes());
-                let source_receipt = self.source.commit_materialized(source);
+                let source_receipt = source.commit(source_owner, closed).release_receipt();
                 assert_eq!(
                     source_receipt.operation_digest(),
                     request.operation_digest()
@@ -1458,20 +1453,36 @@ impl BootPrivateHandoffOwner {
                 Ok(())
             }
             HandoffOperation::CommitRolledBack => {
-                let source = self
-                    .source
-                    .preflight_rolled_back(request.boot_generation(), request.operation_digest())
-                    .map_err(|_| BootPrivateHandoffOwnerError::SourceClosure)?;
+                let abort_unused_normal = bound.m1_local_source().is_some()
+                    && self.kernel.receipt().workspace().slot() == 0
+                    && matches!(peer, Some(BootPrivateLocalState::Unpublished(_)));
+                let source = PreparedBootLocalSourceTerminal::preflight(
+                    source_owner,
+                    bound,
+                    self.kernel.receipt(),
+                    request,
+                    abort_unused_normal,
+                )
+                .map_err(|_| BootPrivateHandoffOwnerError::SourceClosure)?;
                 let response_parts = self.session.terminal_response(request, terminal_sequence)?;
-                let inventory =
-                    crate::platform::preflight_failed(bound, source.receipt(), response_parts)
-                        .map_err(|_| BootPrivateHandoffOwnerError::InventoryTransition)?;
+                let inventory = crate::platform::preflight_failed(
+                    bound,
+                    source.rollback_receipt(),
+                    response_parts,
+                )
+                .map_err(|_| BootPrivateHandoffOwnerError::InventoryTransition)?;
                 let response = encode_handoff_page(response_parts)?;
 
+                // Every fallible preflight, including the joint parent release, completed above.
+                // Normal has no published aperture: reclaim its kernel/resident backing and
+                // quarantine its mailbox before the typed source/inventory/response commit tail.
+                if abort_unused_normal {
+                    drop(peer.take());
+                }
                 let closed = self.aperture.commit_close_source(aperture);
                 assert_eq!(closed.source_window_id(), request.source_window_id());
                 assert_eq!(closed.source_window_bytes(), request.source_window_bytes());
-                let source_receipt = self.source.commit_rolled_back(source);
+                let source_receipt = source.commit(source_owner, closed).rollback_receipt();
                 assert_eq!(source_receipt.rollback_digest(), request.operation_digest());
                 let failed = crate::platform::commit_failed(inventory);
                 assert_eq!(failed.source_rollback(), source_receipt);
@@ -1487,28 +1498,426 @@ impl BootPrivateHandoffOwner {
 }
 
 #[cfg(target_arch = "riscv64")]
-struct BootPrivateHandoffOwnerCell(core::cell::UnsafeCell<Option<BootPrivateHandoffOwner>>);
+enum PreparedBootLocalSourceTerminal {
+    Materialized(crate::boot_store::PreparedBootSourceMaterialized),
+    RolledBack(crate::boot_store::PreparedBootSourceRolledBack),
+    M1(crate::boot_store::m1::PreparedM1LocalSourceClose),
+}
 
 #[cfg(target_arch = "riscv64")]
-// SAFETY: installation and every exchange are restricted to the one init/decision hart. The C3
-// boot scheduler must keep the owning workspace pinned there while the aperture is live.
+impl PreparedBootLocalSourceTerminal {
+    fn preflight(
+        source: &BootSourceLeaseAuthority,
+        bound: InventoryBoundReceipt,
+        kernel: crate::boot_kernel::KernelBootstrapReceipt,
+        request: BootPrivateHandoffPage,
+        abort_unused_normal: bool,
+    ) -> Result<Self, crate::boot_store::BootStoreError> {
+        if bound.m1_local_source().is_some() {
+            let prepared = source.preflight_m1_terminal(
+                bound,
+                kernel,
+                request.operation() == HandoffOperation::CommitMaterialized,
+                request.operation_digest(),
+                request.root_set_digest(),
+            )?;
+            return if abort_unused_normal {
+                prepared.include_unused_normal_abort(source).map(Self::M1)
+            } else {
+                Ok(Self::M1(prepared))
+            };
+        }
+        match request.operation() {
+            HandoffOperation::CommitMaterialized => source
+                .preflight_materialized(request.boot_generation(), request.operation_digest())
+                .map(Self::Materialized),
+            HandoffOperation::CommitRolledBack => source
+                .preflight_rolled_back(request.boot_generation(), request.operation_digest())
+                .map(Self::RolledBack),
+            _ => Err(crate::boot_store::BootStoreError::InvalidSourceSeal),
+        }
+    }
+    fn release_receipt(&self) -> shared::boot_bundle::BootBundleSourceReleaseReceipt {
+        match self {
+            Self::Materialized(p) => p.receipt(),
+            Self::M1(p) => match p.receipt() {
+                crate::boot_store::m1::M1LocalTerminalReceipt::Materialized(r) => r,
+                _ => unreachable!("validated materialized operation"),
+            },
+            _ => unreachable!("validated materialized operation"),
+        }
+    }
+    fn rollback_receipt(&self) -> shared::boot_bundle::BootBundleSourceRollbackReceipt {
+        match self {
+            Self::RolledBack(p) => p.receipt(),
+            Self::M1(p) => match p.receipt() {
+                crate::boot_store::m1::M1LocalTerminalReceipt::RolledBack(r) => r,
+                _ => unreachable!("validated rollback operation"),
+            },
+            _ => unreachable!("validated rollback operation"),
+        }
+    }
+    fn commit(
+        self,
+        source: &mut BootSourceLeaseAuthority,
+        closed: BootPrivateSourceApertureClosed,
+    ) -> crate::boot_store::m1::M1LocalTerminalReceipt {
+        match self {
+            Self::Materialized(p) => crate::boot_store::m1::M1LocalTerminalReceipt::Materialized(
+                source.commit_materialized(p),
+            ),
+            Self::RolledBack(p) => crate::boot_store::m1::M1LocalTerminalReceipt::RolledBack(
+                source.commit_rolled_back(p),
+            ),
+            Self::M1(p) => source.commit_m1_terminal(p, closed),
+        }
+    }
+}
+
+#[cfg(target_arch = "riscv64")]
+impl crate::boot_store::m1::M1LocalTerminalReceipt {
+    fn release_receipt(self) -> shared::boot_bundle::BootBundleSourceReleaseReceipt {
+        match self {
+            Self::Materialized(r) => r,
+            _ => unreachable!("exact materialized terminal"),
+        }
+    }
+    fn rollback_receipt(self) -> shared::boot_bundle::BootBundleSourceRollbackReceipt {
+        match self {
+            Self::RolledBack(r) => r,
+            _ => unreachable!("exact rollback terminal"),
+        }
+    }
+}
+
+#[cfg(target_arch = "riscv64")]
+struct BootPrivateUnpublishedLocal {
+    page: BootHandoffPageReservation,
+    kernel: crate::boot_kernel::PreparedKernelExecution,
+    resident: BootResidentArenaReservation,
+    resident_ledger: ProductionBootResidentLedgerLease,
+}
+
+#[cfg(target_arch = "riscv64")]
+enum BootPrivateLocalState {
+    Unpublished(BootPrivateUnpublishedLocal),
+    Published(BootPrivateLocalHandoff),
+    Quarantined,
+}
+
+/// Original machine owner: one immutable parent, two fixed local slots. The delayed normal
+/// local contains no published source aperture and remains Unused until its actual publication.
+#[cfg(target_arch = "riscv64")]
+pub(crate) struct BootPrivateHandoffOwner {
+    locals: [Option<BootPrivateLocalState>; shared::boot_kernel::QEMU_VIRT_BOOT_VMIDS.len()],
+    source: BootSourceLeaseAuthority,
+    resource_operation_floor: u64,
+}
+
+#[cfg(target_arch = "riscv64")]
+impl BootPrivateHandoffOwner {
+    fn preflight_installation() -> Result<(), BootPrivateHandoffOwnerError> {
+        if crate::context::this_hart() != crate::mp::init_hart_id() {
+            return Err(BootPrivateHandoffOwnerError::WrongHart);
+        }
+        if unsafe { *BOOT_PRIVATE_HANDOFF_OWNER.installed.get() } {
+            return Err(BootPrivateHandoffOwnerError::Conflict);
+        }
+        Ok(())
+    }
+
+    /// Initialize the original cell field by field. Never construct/copy the two-slot owner on
+    /// the bounded HS stack. Once installed, every later error retains the exact parent owner.
+    fn install(
+        source: BootSourceLeaseAuthority,
+        floor: u64,
+    ) -> Result<&'static mut Self, BootPrivateHandoffOwnerError> {
+        Self::preflight_installation()?;
+        let owner = unsafe { (&mut *BOOT_PRIVATE_HANDOFF_OWNER.owner.get()).as_mut_ptr() };
+        // SAFETY: only the serialized decision hart reaches an uninstalled cell. Every field is
+        // initialized before publication; each local starts empty without reading uninit bytes.
+        unsafe {
+            core::ptr::addr_of_mut!((*owner).source).write(source);
+            core::ptr::addr_of_mut!((*owner).resource_operation_floor).write(floor);
+            for index in 0..shared::boot_kernel::QEMU_VIRT_BOOT_VMIDS.len() {
+                core::ptr::addr_of_mut!((*owner).locals[index]).write(None);
+            }
+            *BOOT_PRIVATE_HANDOFF_OWNER.installed.get() = true;
+            Ok(&mut *owner)
+        }
+    }
+
+    pub(crate) fn prepare_and_install(
+        page: BootHandoffPageReservation,
+        source: BootSourceLeaseAuthority,
+        kernel: crate::boot_kernel::PreparedKernelExecution,
+        resident: BootResidentArenaReservation,
+        manifest: shared::machine_generation::MachineGenerationManifest<'_, '_>,
+    ) -> Result<(), BootPrivateHandoffOwnerError> {
+        Self::preflight_installation()?;
+        let workspace = WorkspaceResourceIdentity::new(
+            0,
+            shared::boot_kernel::QEMU_VIRT_BOOT_WORKSPACE_GENERATION,
+        )
+        .expect("fixed profile");
+        if kernel.workspace() != workspace {
+            return Err(BootPrivateHandoffOwnerError::InvalidProvenance);
+        }
+        let roots = manifest
+            .boot_service_set_policy()
+            .ok_or(BootPrivateHandoffOwnerError::ResidentGateway)?;
+        let source_view = source
+            .materialization_source_for(workspace)
+            .ok_or(BootPrivateHandoffOwnerError::InvalidBacking)?;
+        if source_view
+            .presentation()
+            .lease()
+            .m1_local_source()
+            .is_some()
+            || source_view.presentation().machine_policy_digest() != manifest.policy_digest()
+        {
+            return Err(BootPrivateHandoffOwnerError::ResidentGateway);
+        }
+        let memory_admission = crate::workspace_memory::boot_memory_admission(
+            manifest.machine_policy_epoch(),
+            roots,
+            source_view.bytes(),
+            workspace,
+        )
+        .map_err(|_| BootPrivateHandoffOwnerError::ResidentGateway)?;
+        let ledger = ProductionBootResidentLedgerLease::claim(workspace, memory_admission)
+            .map_err(|_| BootPrivateHandoffOwnerError::ResidentGateway)?;
+        let floor = crate::device::candidate_resource_operation_floor()
+            .map_err(|_| BootPrivateHandoffOwnerError::ResourceAccounting)?;
+        let owner = Self::install(source, floor)?;
+        owner.locals[0] = Some(BootPrivateLocalState::Unpublished(
+            BootPrivateUnpublishedLocal {
+                page,
+                kernel,
+                resident,
+                resident_ledger: ledger,
+            },
+        ));
+        Ok(())
+    }
+
+    pub(crate) fn prepare_m1_and_install(
+        source: BootSourceLeaseAuthority,
+        manifest: shared::machine_generation::MachineGenerationManifest<'_, '_>,
+    ) -> Result<(), BootPrivateHandoffOwnerError> {
+        Self::preflight_installation()?;
+        let policy = crate::boot_store::BootMachinePolicy::from_manifest(manifest)
+            .map_err(|_| BootPrivateHandoffOwnerError::InvalidBacking)?;
+        let topology = manifest
+            .m1_boot_topology()
+            .ok_or(BootPrivateHandoffOwnerError::InvalidBacking)?;
+        let floor = crate::device::candidate_resource_operation_floor()
+            .map_err(|_| BootPrivateHandoffOwnerError::ResourceAccounting)?;
+        let owner = Self::install(source, floor)?;
+        for (index, system) in [true, false].into_iter().enumerate() {
+            let profile =
+                crate::boot_kernel::KernelBootstrapMachineProfile::qemu_virt_m1_local_boot(
+                    &owner.source,
+                    policy,
+                    system,
+                )
+                .map_err(|_| BootPrivateHandoffOwnerError::KernelExecution)?;
+            let workspace = profile.workspace();
+            let page = crate::boot_reservation::prepare_handoff_page(workspace)
+                .map_err(|_| BootPrivateHandoffOwnerError::InvalidBacking)?;
+            let source_view = owner
+                .source
+                .materialization_source_for(workspace)
+                .ok_or(BootPrivateHandoffOwnerError::InvalidBacking)?;
+            let prepared = crate::boot_kernel::prepare_kernel_bootstrap(&source_view, profile)
+                .map_err(|_| BootPrivateHandoffOwnerError::KernelExecution)?;
+            let kernel = crate::boot_kernel::materialize_kernel_bootstrap(prepared, &page)
+                .map_err(|_| BootPrivateHandoffOwnerError::KernelExecution)?;
+            let resident = crate::boot_reservation::prepare_resident_arena(workspace)
+                .map_err(|_| BootPrivateHandoffOwnerError::InvalidBacking)?;
+            let roots = if system {
+                topology.system().roots()
+            } else {
+                topology.normal().roots()
+            };
+            let memory = crate::workspace_memory::boot_memory_admission(
+                manifest.machine_policy_epoch(),
+                roots,
+                source_view.bytes(),
+                workspace,
+            )
+            .map_err(|_| BootPrivateHandoffOwnerError::ResidentGateway)?;
+            let resident_ledger = ProductionBootResidentLedgerLease::claim(workspace, memory)
+                .map_err(|_| BootPrivateHandoffOwnerError::ResidentGateway)?;
+            owner.locals[index] = Some(BootPrivateLocalState::Unpublished(
+                BootPrivateUnpublishedLocal {
+                    page,
+                    kernel,
+                    resident,
+                    resident_ledger,
+                },
+            ));
+        }
+        crate::platform::enroll_m1_sources(&owner.source)
+            .map_err(|_| BootPrivateHandoffOwnerError::InventoryTransition)?;
+        // The preparation frame ends before the initial-entry path publishes SYSTEM. Normal
+        // remains Unpublished, so no source aperture or Borrowed loan is fabricated for it.
+        Ok(())
+    }
+
+    // This scratch frame must return before VS entry saves the persistent HS continuation sp.
+    // Otherwise every later guest trap inherits publication scratch below the 128KiB stack top.
+    #[inline(never)]
+    fn publish_local(&mut self, index: usize) -> Result<(), BootPrivateHandoffOwnerError> {
+        if !matches!(
+            self.locals.get(index),
+            Some(Some(BootPrivateLocalState::Unpublished(_)))
+        ) {
+            return Err(BootPrivateHandoffOwnerError::Conflict);
+        }
+        let Some(BootPrivateLocalState::Unpublished(local)) = self.locals[index].take() else {
+            unreachable!("checked unpublished local under decision-hart serialization");
+        };
+        self.locals[index] = Some(BootPrivateLocalState::Quarantined);
+        let workspace = local.kernel.workspace();
+        let source = self
+            .source
+            .aperture_backing_for(workspace)
+            .map_err(|_| BootPrivateHandoffOwnerError::InvalidBacking)?;
+        let control = local
+            .page
+            .mapping_backing()
+            .map_err(|_| BootPrivateHandoffOwnerError::InvalidBacking)?;
+        let handoff = crate::boot_kernel::prepare_kernel_handoff(
+            local.kernel,
+            source,
+            control,
+            local.resident,
+            &mut self.source,
+        )
+        .map_err(|_| BootPrivateHandoffOwnerError::KernelExecution)?;
+        let published = BootPrivateLocalHandoff::publish(
+            local.page,
+            &self.source,
+            handoff,
+            local.resident_ledger,
+            workspace,
+            self.resource_operation_floor,
+        )?;
+        self.locals[index] = Some(BootPrivateLocalState::Published(published));
+        Ok(())
+    }
+
+    fn parts_mut(
+        &mut self,
+        workspace: WorkspaceResourceIdentity,
+        root: usize,
+    ) -> Result<
+        (
+            &mut BootPrivateLocalHandoff,
+            &mut BootSourceLeaseAuthority,
+            &mut Option<BootPrivateLocalState>,
+        ),
+        BootPrivateHandoffOwnerError,
+    > {
+        if workspace.generation() != shared::boot_kernel::QEMU_VIRT_BOOT_WORKSPACE_GENERATION {
+            return Err(BootPrivateHandoffOwnerError::InvalidProvenance);
+        }
+        if workspace.slot() as usize >= self.locals.len() {
+            return Err(BootPrivateHandoffOwnerError::InvalidProvenance);
+        }
+        let (system, normal) = self.locals.split_at_mut(1);
+        let (selected, peer) = if workspace.slot() == 0 {
+            (&mut system[0], &mut normal[0])
+        } else {
+            (&mut normal[0], &mut system[0])
+        };
+        let Some(BootPrivateLocalState::Published(local)) = selected else {
+            return Err(BootPrivateHandoffOwnerError::InvalidProvenance);
+        };
+        local.validate_trap_provenance(workspace, root, &self.source)?;
+        Ok((local, &mut self.source, peer))
+    }
+
+    fn trap_local(
+        &self,
+        workspace: WorkspaceResourceIdentity,
+        root: usize,
+    ) -> Result<&BootPrivateLocalHandoff, BootPrivateHandoffOwnerError> {
+        if workspace.generation() != shared::boot_kernel::QEMU_VIRT_BOOT_WORKSPACE_GENERATION {
+            return Err(BootPrivateHandoffOwnerError::InvalidProvenance);
+        }
+        let Some(Some(BootPrivateLocalState::Published(local))) =
+            self.locals.get(workspace.slot() as usize)
+        else {
+            return Err(BootPrivateHandoffOwnerError::InvalidProvenance);
+        };
+        local.validate_trap_provenance(workspace, root, &self.source)?;
+        Ok(local)
+    }
+
+    pub(crate) fn commit_formal_kernel_entry(
+        &mut self,
+    ) -> Result<NonNull<BootKernelTrapFrame>, BootPrivateHandoffOwnerError> {
+        let Some(BootPrivateLocalState::Published(local)) = self.locals[0].as_mut() else {
+            return Err(BootPrivateHandoffOwnerError::Conflict);
+        };
+        local.commit_formal_kernel_entry()
+    }
+}
+
+#[cfg(target_arch = "riscv64")]
+struct BootPrivateHandoffOwnerCell {
+    owner: core::cell::UnsafeCell<core::mem::MaybeUninit<BootPrivateHandoffOwner>>,
+    installed: core::cell::UnsafeCell<bool>,
+}
+
+#[cfg(target_arch = "riscv64")]
+// SAFETY: installation, entry and every exchange are restricted to the init/decision hart.
 unsafe impl Sync for BootPrivateHandoffOwnerCell {}
 
 #[cfg(target_arch = "riscv64")]
-static BOOT_PRIVATE_HANDOFF_OWNER: BootPrivateHandoffOwnerCell =
-    BootPrivateHandoffOwnerCell(core::cell::UnsafeCell::new(None));
+static BOOT_PRIVATE_HANDOFF_OWNER: BootPrivateHandoffOwnerCell = BootPrivateHandoffOwnerCell {
+    owner: core::cell::UnsafeCell::new(core::mem::MaybeUninit::uninit()),
+    installed: core::cell::UnsafeCell::new(false),
+};
+
+#[cfg(target_arch = "riscv64")]
+fn installed_owner_mut() -> Option<&'static mut BootPrivateHandoffOwner> {
+    // SAFETY: all callers have already gated the serialized decision hart. No reference to the
+    // uninitialized value escapes before the one-shot installed flag is set.
+    unsafe {
+        (*BOOT_PRIVATE_HANDOFF_OWNER.installed.get())
+            .then(|| (&mut *BOOT_PRIVATE_HANDOFF_OWNER.owner.get()).assume_init_mut())
+    }
+}
+
+#[cfg(target_arch = "riscv64")]
+fn installed_owner() -> Option<&'static BootPrivateHandoffOwner> {
+    unsafe {
+        (*BOOT_PRIVATE_HANDOFF_OWNER.installed.get())
+            .then(|| (&*BOOT_PRIVATE_HANDOFF_OWNER.owner.get()).assume_init_ref())
+    }
+}
 
 /// Consume the one formal-entry transition from the installed composite owner. The returned state
 /// is derived from the execution record; callers cannot provide pc, sp, VMID or virtual-hart data.
 #[cfg(target_arch = "riscv64")]
-pub(crate) fn enter_formal_kernel() -> ! {
+pub(crate) fn enter_formal_kernel(within_attempt_deadline: impl Fn() -> bool) -> ! {
     if crate::context::this_hart() != crate::mp::init_hart_id() {
         crate::console::halt();
     }
     // SAFETY: the decision hart is the sole owner and formal entry is a one-shot record state.
-    let owner = unsafe { &mut *BOOT_PRIVATE_HANDOFF_OWNER.0.get() }
-        .as_mut()
-        .unwrap_or_else(|| crate::console::halt());
+    let owner = installed_owner_mut().unwrap_or_else(|| crate::console::halt());
+    if !within_attempt_deadline() {
+        crate::console::halt();
+    }
+    owner
+        .publish_local(0)
+        .unwrap_or_else(|_| crate::console::halt());
+    if !within_attempt_deadline() {
+        crate::console::halt();
+    }
     let frame = owner
         .commit_formal_kernel_entry()
         .unwrap_or_else(|_| crate::console::halt());
@@ -1548,17 +1957,18 @@ pub(crate) fn dispatch_exchange(
     let function = validate_exchange_doorbell(function, arguments)?;
     // SAFETY: same decision-hart serialization as installation. `exchange` does not return until
     // the complete response page is release-published.
-    let owner = unsafe { &mut *BOOT_PRIVATE_HANDOFF_OWNER.0.get() }
-        .as_mut()
-        .ok_or(BootPrivateHandoffOwnerError::Conflict)?;
+    let owner = installed_owner_mut().ok_or(BootPrivateHandoffOwnerError::Conflict)?;
+    let (local, source, peer) = owner.parts_mut(workspace, hgatp_root)?;
     match function {
-        BootPrivateHandoffFunction::Exchange => owner.exchange(workspace, hgatp_root)?,
+        BootPrivateHandoffFunction::Exchange => {
+            local.exchange(workspace, hgatp_root, source, peer)?
+        }
         BootPrivateHandoffFunction::ResidentExchange => {
-            owner.resident_exchange(workspace, hgatp_root)?
+            local.resident_exchange(workspace, hgatp_root, source)?
         }
         BootPrivateHandoffFunction::WorkspaceMemoryExchange => {
             #[cfg(feature = "c4-memory-import")]
-            owner.workspace_memory_exchange(workspace, hgatp_root)?;
+            local.workspace_memory_exchange(workspace, hgatp_root, source)?;
             #[cfg(not(feature = "c4-memory-import"))]
             return Err(BootPrivateHandoffOwnerError::InvalidRequest);
         }
@@ -1580,10 +1990,9 @@ pub(crate) fn dispatch_device(
     }
     // SAFETY: the exact provenance gate below and decision-hart serialization are shared with
     // private source handoff; no second G-stage/table owner can be installed.
-    let owner = unsafe { &mut *BOOT_PRIVATE_HANDOFF_OWNER.0.get() }
-        .as_mut()
-        .ok_or(BootPrivateHandoffOwnerError::Conflict)?;
-    owner.device_gateway(function, arguments, workspace, hgatp_root)
+    let owner = installed_owner_mut().ok_or(BootPrivateHandoffOwnerError::Conflict)?;
+    let (local, source, _) = owner.parts_mut(workspace, hgatp_root)?;
+    local.device_gateway(function, arguments, workspace, hgatp_root, source)
 }
 
 /// Standard VS RFENCE through the entered generation's immutable single-vHart route.
@@ -1598,11 +2007,9 @@ pub(crate) fn dispatch_rfence(
         return Err(BootPrivateHandoffOwnerError::WrongHart);
     }
     // SAFETY: the decision hart owns this record; nested HS interrupts remain disabled.
-    let owner = unsafe { &*BOOT_PRIVATE_HANDOFF_OWNER.0.get() }
-        .as_ref()
-        .ok_or(BootPrivateHandoffOwnerError::Conflict)?;
-    owner.validate_trap_provenance(workspace, hgatp_root)?;
-    let receipt = owner.kernel.receipt();
+    let owner = installed_owner().ok_or(BootPrivateHandoffOwnerError::Conflict)?;
+    let local = owner.trap_local(workspace, hgatp_root)?;
+    let receipt = local.kernel.receipt();
     Ok(crate::mp::boot_remote_fence(
         function,
         arguments,
@@ -1620,10 +2027,9 @@ pub(crate) fn ingress_external_interrupt(
     if crate::context::this_hart() != crate::mp::init_hart_id() {
         return Err(BootPrivateHandoffOwnerError::WrongHart);
     }
-    let owner = unsafe { &mut *BOOT_PRIVATE_HANDOFF_OWNER.0.get() }
-        .as_mut()
-        .ok_or(BootPrivateHandoffOwnerError::Conflict)?;
-    owner.external_interrupt(workspace, hgatp_root)
+    let owner = installed_owner_mut().ok_or(BootPrivateHandoffOwnerError::Conflict)?;
+    let (local, source, _) = owner.parts_mut(workspace, hgatp_root)?;
+    local.external_interrupt(workspace, hgatp_root, source)
 }
 
 fn encode_handoff_page(

@@ -61,7 +61,6 @@ pub enum FormalBootstrapError {
     LocalSourceIdentityMismatch,
     LocalRootPolicyMismatch,
     LocalKernelBuildMismatch,
-    M1NativeNotAdmitted,
     InvalidSourceWindow,
     SourceLengthMismatch,
     Bundle(BootGenerationVerificationError),
@@ -100,7 +99,8 @@ impl From<KernelBootstrapPlanError> for FormalBootstrapError {
 ///
 /// M1 deliberately has no final kernel revision, peer identity, or full machine digest: those
 /// are approved by HiveBase after both actual ELFs exist. This input is neither that approval
-/// nor a source loan. The local consumer remains closed before any PTE commit permission.
+/// nor a source loan. An actual PrivateSourcePresented consumer reuses the original authenticated
+/// bootstrap planner after HiveBase has approved and published its local source.
 #[derive(Clone, Copy, Debug)]
 pub enum FormalKernelBootInput<'profile> {
     SingleKernel {
@@ -287,17 +287,15 @@ impl<'profile> FormalKernelBootInput<'profile> {
                 {
                     return Err(FormalBootstrapError::LocalKernelBuildMismatch);
                 }
-                let _validated = prepare_authenticated_formal_bootstrap(
+                // HiveBase published this exact local source through its approved route and
+                // retained loan. Continue through the original validated page-table transaction.
+                prepare_authenticated_formal_bootstrap(
                     authenticated,
                     page,
                     state,
                     placement,
                     decision_vhart,
-                )?;
-                // Admission still requires the original owner to join the exact source loan,
-                // protected VM route, execution/map state and terminal receipt. No prepared
-                // value or page-table arena escapes this read-only compilation slice.
-                Err(FormalBootstrapError::M1NativeNotAdmitted)
+                )
             }
         }
     }

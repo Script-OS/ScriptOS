@@ -1,7 +1,7 @@
-//! Read-only M1 local bootstrap admission boundary fixtures.
+//! M1 local bootstrap admission and original page-table commit fixtures.
 //!
 //! These byte fixtures exercise the compiled consumer contract. They are not artifacts emitted
-//! by the production root producer and reaching `M1NativeNotAdmitted` does not admit native boot.
+//! by the production root producer; host page-table construction does not prove guest execution.
 
 extern crate std;
 
@@ -635,16 +635,32 @@ fn input_with_root_digest_drift(fixture: &Fixture) -> FormalKernelBootInput<'sta
 }
 
 #[test]
-fn m1_local_system_and_normal_bundles_validate_then_stop_before_native_admission() {
+fn m1_local_system_and_normal_bundles_build_the_original_bootstrap_root() {
     for is_system in [true, false] {
         let fixture = fixture(is_system);
         let page = handoff(&fixture);
+        let prepared = input(&fixture)
+            .prepare(&fixture.bytes, &page, state())
+            .unwrap();
+        let presented = BootPrivateHandoffPage::parse_digest_verified(&page)
+            .unwrap()
+            .page();
         assert_eq!(
-            input(&fixture)
-                .prepare(&fixture.bytes, &page, state())
-                .unwrap_err(),
-            FormalBootstrapError::M1NativeNotAdmitted,
+            prepared.authenticated.receipt().m1_local_source(),
+            presented.m1_local_source()
         );
+        assert_eq!(prepared.authenticated.view().bytes(), fixture.bytes);
+        assert_eq!(
+            prepared.authenticated.view().header().root_count,
+            if is_system { 9 } else { 4 }
+        );
+        let binding = prepared.kernel_binding_digest;
+        let arena_base = prepared.page_table_base;
+        let mut arena = vec![0u64; prepared.page_table_bytes as usize / 8];
+        let root = prepared.commit_page_tables(arena_base, &mut arena).unwrap();
+        assert_eq!(root.kernel_binding_digest(), binding);
+        assert_eq!(root.decision_vhart(), 1);
+        assert_ne!(root.vsatp(), 0);
     }
 }
 
