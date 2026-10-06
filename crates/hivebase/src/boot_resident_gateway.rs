@@ -13,7 +13,9 @@ use core::mem::MaybeUninit;
 #[cfg(target_arch = "riscv64")]
 use core::{cell::UnsafeCell, ptr::NonNull};
 
-use shared::boot_bundle::{boot_object_digest, BootBundleView, BootObjectKind};
+use shared::boot_bundle::{
+    boot_object_digest, BootBundleView, BootObjectKind, BootObjectRecord, MAX_BOOT_ROOTS,
+};
 use shared::boot_memory_import::{
     expected_stream_words, BootMemoryImportTransferHasher, BOOT_MEMORY_IMPORT_HEADER_WORDS,
     BOOT_MEMORY_IMPORT_STREAM_FLAGS, BOOT_MEMORY_IMPORT_STREAM_MAGIC,
@@ -30,7 +32,10 @@ use shared::boot_resident_gateway::{
     ResidentGatewayOwner, ResidentGatewayPageKind, ResidentGatewayStatus,
     BOOT_RESIDENT_GATEWAY_PAGE_BYTES,
 };
-use shared::boot_root::{RootImageMappingKind, RootImagePlanView, ROOT_PAGE_BYTES};
+use shared::boot_root::{
+    RootImageMapping, RootImageMappingKind, RootImagePlanView, MAX_ROOT_IMAGE_MAPPINGS,
+    ROOT_PAGE_BYTES,
+};
 use shared::device_gateway::{DmaBackingPinId, WorkspaceResourceIdentity};
 
 use crate::device::{
@@ -399,11 +404,24 @@ impl StoredResponse {
     }
 }
 
+/// Copyable plan facts inside the existing ledger, never a source lease or borrowed pointer.
+/// The image declaration is retained only after its actual bytes and packing were checked.
+struct ValidatedRootImage {
+    mappings: [Option<RootImageMapping>; MAX_ROOT_IMAGE_MAPPINGS],
+    image_object_index: u32,
+    expected_image_bytes: u64,
+    image: Option<BootObjectRecord>,
+}
+
 pub(crate) struct BootResidentOperationLedger<const SLOTS: usize> {
     last_operation_id: u64,
     slots: [ResidentSlotRecord; SLOTS],
     seal: SealOperationRecord,
     global_error: ErrorOperationRecord,
+    // Production retains one immutable Bound source for this ledger's entire materialization.
+    // Address/length only prevent mixing byte borrows; the enclosing owner supplies authority.
+    semantic_source: Option<(BootResidentGatewayBinding, usize, usize)>,
+    root_images: [Option<ValidatedRootImage>; MAX_BOOT_ROOTS],
 }
 
 impl<const SLOTS: usize> BootResidentOperationLedger<SLOTS> {
@@ -414,6 +432,8 @@ impl<const SLOTS: usize> BootResidentOperationLedger<SLOTS> {
             slots: [ResidentSlotRecord::vacant(); SLOTS],
             seal: SealOperationRecord::EMPTY,
             global_error: ErrorOperationRecord::EMPTY,
+            semantic_source: None,
+            root_images: [const { None }; MAX_BOOT_ROOTS],
         }
     }
 
@@ -503,6 +523,12 @@ impl<const SLOTS: usize> BootResidentOperationLedger<SLOTS> {
             core::ptr::addr_of_mut!((*this).last_operation_id).write(0);
             core::ptr::addr_of_mut!((*this).seal).write(SealOperationRecord::EMPTY);
             core::ptr::addr_of_mut!((*this).global_error).write(ErrorOperationRecord::EMPTY);
+            core::ptr::addr_of_mut!((*this).semantic_source).write(None);
+            let roots = core::ptr::addr_of_mut!((*this).root_images)
+                .cast::<Option<ValidatedRootImage>>();
+            for index in 0..MAX_BOOT_ROOTS {
+                roots.add(index).write(None);
+            }
             let slots = core::ptr::addr_of_mut!((*this).slots).cast::<ResidentSlotRecord>();
             for index in 0..SLOTS {
                 slots.add(index).write(ResidentSlotRecord::vacant());
@@ -533,6 +559,29 @@ impl<const SLOTS: usize> BootResidentOperationLedger<SLOTS> {
             )
         {
             return Err(BootResidentGatewayFatal::LedgerInvariant);
+        }
+        // A replay may not reuse a warm projection under another binding or byte borrow.
+        // Frozen has no source and still retains this exact binding for its release operations.
+        if let Some((expected, address, length)) = self.semantic_source {
+            let reason = if binding != expected {
+                Some(FAILURE_WRONG_BINDING)
+            } else if source.is_some_and(|source| {
+                source.bundle_digest != expected.bundle_digest
+                    || source.bytes.as_ptr() as usize != address
+                    || source.bytes.len() != length
+            }) {
+                Some(FAILURE_SOURCE_INVALID)
+            } else {
+                None
+            };
+            if let Some(reason) = reason {
+                return encode_error_response(
+                    request,
+                    request_digest,
+                    ResidentGatewayStatus::InvalidRequest,
+                    reason,
+                );
+            }
         }
         if let Some(record) = self.find_operation(request.operation_id) {
             return if record.key().request_digest == request_digest {
@@ -775,7 +824,7 @@ impl<const SLOTS: usize> BootResidentOperationLedger<SLOTS> {
 
         let page = match request.page_kind {
             ResidentGatewayPageKind::Semantic => {
-                match semantic_page_bytes(request, binding, source) {
+                match self.semantic_page_bytes(request, binding, source) {
                     Ok(page) => page,
                     Err(()) => {
                         return self.record_slot_error(
@@ -1250,80 +1299,116 @@ impl<const SLOTS: usize> BootResidentOperationLedger<SLOTS> {
         self.last_operation_id = request.operation_id;
         encode_stored_response(request, request_digest, StoredResponse::Error(record))
     }
-}
 
-fn semantic_page_bytes(
-    request: BootResidentGatewayParts,
-    binding: BootResidentGatewayBinding,
-    source: BootResidentGatewaySource<'_>,
-) -> Result<[u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES], ()> {
-    // The sealed source authority is the Bound receipt/lease digest carried by `binding`,
-    // already compared against `source` by the enclosing `exchange`. The bundle is not
-    // re-hashed here; object bytes stay individually authenticated below.
-    if source.bundle_digest != binding.bundle_digest
-        || request.object_generation == 0
-        || request.object_page_index != u64::from(request.page_index)
-    {
-        return Err(());
-    }
-    let bundle = BootBundleView::parse(source.bytes).map_err(|_| ())?;
-    let root = bundle.root(request.root_index as usize).map_err(|_| ())?;
-    let plan_object = bundle
-        .object(root.root_image_plan_object as usize)
-        .map_err(|_| ())?;
-    let plan_bytes = bundle
-        .object_bytes(root.root_image_plan_object as usize)
-        .map_err(|_| ())?;
-    if plan_object.kind != BootObjectKind::RootImagePlan
-        || boot_object_digest(plan_object.kind, plan_bytes) != plan_object.digest
-    {
-        return Err(());
-    }
-    let plan = RootImagePlanView::parse(plan_bytes).map_err(|_| ())?;
-    let mapping = plan
-        .mapping(request.mapping_index as usize)
-        .map_err(|_| ())?;
-    let page_delta = u64::from(request.page_index)
-        .checked_mul(ROOT_PAGE_BYTES)
-        .ok_or(())?;
-    if page_delta >= mapping.memory_bytes {
-        return Err(());
-    }
-    let mut page = [0u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES];
-    match (request.content_policy, mapping.kind) {
-        (
-            ResidentGatewayContentPolicy::ZeroPrivate,
-            RootImageMappingKind::ZeroedPrivate | RootImageMappingKind::Stack,
-        ) => Ok(page),
-        (ResidentGatewayContentPolicy::CopyPrivate, RootImageMappingKind::PrivateImage)
-        | (ResidentGatewayContentPolicy::CopySealed, RootImageMappingKind::SealedImage) => {
-            let image_index = plan.header().root_image_bytes_object as usize;
-            let image_object = bundle.object(image_index).map_err(|_| ())?;
-            let image_bytes = bundle.object_bytes(image_index).map_err(|_| ())?;
-            if image_object.kind != BootObjectKind::RootImageBytes
-                || boot_object_digest(image_object.kind, image_bytes) != image_object.digest
-                || plan
-                    .validate_image_object(image_index as u32, image_object.bytes)
-                    .is_err()
-                || request.source_digest != image_object.digest
-            {
-                return Err(());
-            }
-            let expected_offset = mapping.source_offset.checked_add(page_delta).ok_or(())?;
-            let remaining = mapping.source_bytes.checked_sub(page_delta).ok_or(())?;
-            let expected_bytes = remaining.min(ROOT_PAGE_BYTES);
-            if expected_bytes == 0
-                || request.byte_offset != expected_offset
-                || u64::from(request.source_bytes) != expected_bytes
-            {
-                return Err(());
-            }
-            let start = usize::try_from(expected_offset).map_err(|_| ())?;
-            let end = start.checked_add(expected_bytes as usize).ok_or(())?;
-            page[..expected_bytes as usize].copy_from_slice(image_bytes.get(start..end).ok_or(())?);
-            Ok(page)
+    fn semantic_page_bytes(
+        &mut self,
+        request: BootResidentGatewayParts,
+        binding: BootResidentGatewayBinding,
+        source: BootResidentGatewaySource<'_>,
+    ) -> Result<[u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES], ()> {
+        // exchange checked the same immutable Bound source before replay or this fresh request.
+        // Validate each actual plan once, then copy its canonical mappings into the original ledger.
+        if source.bundle_digest != binding.bundle_digest
+            || request.object_generation == 0
+            || request.object_page_index != u64::from(request.page_index)
+        {
+            return Err(());
         }
-        _ => Err(()),
+        let root_image = self
+            .root_images
+            .get_mut(request.root_index as usize)
+            .ok_or(())?;
+        if root_image.is_none() {
+            let bundle = BootBundleView::parse(source.bytes).map_err(|_| ())?;
+            let root = bundle.root(request.root_index as usize).map_err(|_| ())?;
+            let plan_object = bundle
+                .object(root.root_image_plan_object as usize)
+                .map_err(|_| ())?;
+            let plan_bytes = bundle
+                .object_bytes(root.root_image_plan_object as usize)
+                .map_err(|_| ())?;
+            if plan_object.kind != BootObjectKind::RootImagePlan
+                || boot_object_digest(plan_object.kind, plan_bytes) != plan_object.digest
+            {
+                return Err(());
+            }
+            let plan = RootImagePlanView::parse(plan_bytes).map_err(|_| ())?;
+            let mut mappings = [None; MAX_ROOT_IMAGE_MAPPINGS];
+            for (index, mapping) in mappings
+                .iter_mut()
+                .take(plan.header().mapping_count as usize)
+                .enumerate()
+            {
+                *mapping = Some(plan.mapping(index).map_err(|_| ())?);
+            }
+            *root_image = Some(ValidatedRootImage {
+                mappings,
+                image_object_index: plan.header().root_image_bytes_object,
+                expected_image_bytes: plan.expected_image_bytes(),
+                image: None,
+            });
+            self.semantic_source = Some((binding, source.bytes.as_ptr() as usize, source.bytes.len()));
+        }
+        let root_image = root_image.as_mut().ok_or(())?;
+        let mapping = root_image
+            .mappings
+            .get(request.mapping_index as usize)
+            .copied()
+            .flatten()
+            .ok_or(())?;
+        let page_delta = u64::from(request.page_index)
+            .checked_mul(ROOT_PAGE_BYTES)
+            .ok_or(())?;
+        if page_delta >= mapping.memory_bytes {
+            return Err(());
+        }
+        let mut page = [0u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES];
+        match (request.content_policy, mapping.kind) {
+            (
+                ResidentGatewayContentPolicy::ZeroPrivate,
+                RootImageMappingKind::ZeroedPrivate | RootImageMappingKind::Stack,
+            ) => Ok(page),
+            (ResidentGatewayContentPolicy::CopyPrivate, RootImageMappingKind::PrivateImage)
+            | (ResidentGatewayContentPolicy::CopySealed, RootImageMappingKind::SealedImage) => {
+                if root_image.image.is_none() {
+                    let bundle = BootBundleView::parse(source.bytes).map_err(|_| ())?;
+                    let image_index = root_image.image_object_index as usize;
+                    let image_object = bundle.object(image_index).map_err(|_| ())?;
+                    let image_bytes = bundle.object_bytes(image_index).map_err(|_| ())?;
+                    if image_object.kind != BootObjectKind::RootImageBytes
+                        || boot_object_digest(image_object.kind, image_bytes) != image_object.digest
+                        // The canonical parser fixed this index and exact packed byte count.
+                        || image_object.bytes != root_image.expected_image_bytes
+                    {
+                        return Err(());
+                    }
+                    root_image.image = Some(image_object);
+                }
+                let image_object = root_image.image.ok_or(())?;
+                if request.source_digest != image_object.digest {
+                    return Err(());
+                }
+                let image_start = usize::try_from(image_object.offset).map_err(|_| ())?;
+                let image_end = image_start
+                    .checked_add(usize::try_from(image_object.bytes).map_err(|_| ())?)
+                    .ok_or(())?;
+                let image_bytes = source.bytes.get(image_start..image_end).ok_or(())?;
+                let expected_offset = mapping.source_offset.checked_add(page_delta).ok_or(())?;
+                let remaining = mapping.source_bytes.checked_sub(page_delta).ok_or(())?;
+                let expected_bytes = remaining.min(ROOT_PAGE_BYTES);
+                if expected_bytes == 0
+                    || request.byte_offset != expected_offset
+                    || u64::from(request.source_bytes) != expected_bytes
+                {
+                    return Err(());
+                }
+                let start = usize::try_from(expected_offset).map_err(|_| ())?;
+                let end = start.checked_add(expected_bytes as usize).ok_or(())?;
+                page[..expected_bytes as usize].copy_from_slice(image_bytes.get(start..end).ok_or(())?);
+                Ok(page)
+            }
+            _ => Err(()),
+        }
     }
 }
 
