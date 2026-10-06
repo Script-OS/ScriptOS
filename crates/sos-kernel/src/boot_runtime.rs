@@ -3556,6 +3556,13 @@ pub(crate) fn is_canonical_source_presented(
 fn authenticity_from_presented(
     page: shared::boot_private_handoff::BootPrivateHandoffPage,
 ) -> Option<BootBundleAuthenticityReceipt> {
+    if let Some(identity) = page.m1_local_source() {
+        return BootBundleAuthenticityReceipt::from_m1_local(
+            identity,
+            page.trust_policy_epoch(),
+            page.generation_sequence(),
+        );
+    }
     BootBundleAuthenticityReceipt::new(
         page.boot_attempt(),
         page.physical_slot_generation(),
@@ -3686,6 +3693,221 @@ pub(crate) fn materializer_status(error: BootMaterializerError) -> KernelStatus 
 #[cfg(test)]
 mod production_source_tests {
     use super::*;
+
+    fn m1_identity(
+        system: bool,
+        workspace_id: u64,
+        source_digest_byte: u8,
+        local_offset: u64,
+        local_digest_byte: u8,
+    ) -> shared::boot_bundle::M1LocalSourceIdentity {
+        shared::boot_bundle::M1LocalSourceIdentity::new(
+            7,
+            9,
+            11,
+            [source_digest_byte; 32],
+            system,
+            workspace_id,
+            local_offset,
+            4096,
+            [local_digest_byte; 32],
+        )
+        .unwrap()
+    }
+
+    fn source_presented_bytes(
+        identity: Option<shared::boot_bundle::M1LocalSourceIdentity>,
+    ) -> [u8; BOOT_PRIVATE_HANDOFF_PAGE_BYTES] {
+        use shared::boot_private_handoff::BootPrivateHandoffParts;
+
+        let (boot_attempt, slot_generation, source_epoch, bundle_bytes, bundle_digest) =
+            match identity {
+                Some(identity) => (
+                    identity.boot_attempt(),
+                    identity.physical_slot_generation(),
+                    identity.source_lease_epoch(),
+                    identity.local_bytes(),
+                    identity.local_digest(),
+                ),
+                None => (7, 9, 11, 4096, [0x41; 32]),
+            };
+        let rounded = bundle_bytes.checked_add(4095).unwrap() & !4095;
+        BootPrivateHandoffPage::new(BootPrivateHandoffParts {
+            owner: HandoffOwner::HiveBase,
+            operation: HandoffOperation::SourcePresented,
+            status: HandoffStatus::Success,
+            sequence: 1,
+            correlation_digest: [0; 32],
+            boot_attempt,
+            physical_slot_generation: slot_generation,
+            source_lease_epoch: source_epoch,
+            bundle_bytes,
+            generation_sequence: 13,
+            trust_policy_epoch: 17,
+            source_window_id: source_epoch,
+            source_window_bytes: rounded,
+            boot_generation: 0,
+            resource_operation_floor: 19,
+            inventory_transition_sequence: 23,
+            bundle_digest,
+            machine_policy_digest: [0x51; 32],
+            block_resource_digest: [0x52; 32],
+            inventory_digest: [0x53; 32],
+            binding_digest: [0; 32],
+            operation_digest: [0; 32],
+            receipt_digest: [0; 32],
+            failure_reason: 0,
+            root_set_digest: [0; 32],
+            m1_local_source: identity,
+        })
+        .unwrap()
+        .encode()
+        .unwrap()
+    }
+
+    fn presented_page(
+        identity: Option<shared::boot_bundle::M1LocalSourceIdentity>,
+    ) -> BootPrivateHandoffPage {
+        let bytes = source_presented_bytes(identity);
+        let verified = BootPrivateHandoffPage::parse_digest_verified(&bytes).unwrap();
+        let page = verified.page();
+        assert!(is_canonical_source_presented(page));
+        page
+    }
+
+    #[test]
+    fn source_presented_join_preserves_system_and_normal_m1_identity() {
+        for identity in [
+            m1_identity(true, 31, 0x61, 4096, 0x71),
+            m1_identity(false, 37, 0x62, 8192, 0x72),
+        ] {
+            let page = presented_page(Some(identity));
+            let authenticity = authenticity_from_presented(page).unwrap();
+            let source = source_lease_from_presented(page).unwrap();
+
+            assert_eq!(authenticity.boot_attempt(), identity.boot_attempt());
+            assert_eq!(
+                authenticity.physical_slot_generation(),
+                identity.physical_slot_generation()
+            );
+            assert_eq!(authenticity.trust_policy_epoch(), page.trust_policy_epoch());
+            assert_eq!(
+                authenticity.generation_sequence(),
+                page.generation_sequence()
+            );
+            assert_eq!(authenticity.bundle_bytes(), identity.local_bytes());
+            assert_eq!(authenticity.bundle_digest(), identity.local_digest());
+            assert_eq!(authenticity.m1_local_source(), Some(identity));
+            assert_eq!(source.boot_attempt(), identity.boot_attempt());
+            assert_eq!(
+                source.physical_slot_generation(),
+                identity.physical_slot_generation()
+            );
+            assert_eq!(source.source_lease_epoch(), identity.source_lease_epoch());
+            assert_eq!(source.bundle_bytes(), identity.local_bytes());
+            assert_eq!(source.bundle_digest(), identity.local_digest());
+            assert_eq!(source.m1_local_source(), Some(identity));
+            assert_eq!(
+                crate::boot_generation::validate_source_lease(authenticity, source),
+                Ok(())
+            );
+        }
+    }
+
+    #[test]
+    fn source_presented_join_rejects_each_local_identity_drift_in_both_directions() {
+        let workspace_pair = (
+            m1_identity(true, 31, 0x61, 4096, 0x71),
+            m1_identity(true, 32, 0x61, 4096, 0x71),
+        );
+        let outer_digest_pair = (
+            m1_identity(true, 31, 0x61, 4096, 0x71),
+            m1_identity(true, 31, 0x63, 4096, 0x71),
+        );
+        let vm_kind_pair = (
+            m1_identity(true, 31, 0x61, 4096, 0x71),
+            m1_identity(false, 31, 0x61, 8192, 0x71),
+        );
+        let local_offset_pair = (
+            m1_identity(false, 37, 0x62, 8192, 0x72),
+            m1_identity(false, 37, 0x62, 12288, 0x72),
+        );
+        let pairs = [
+            workspace_pair,
+            outer_digest_pair,
+            vm_kind_pair,
+            local_offset_pair,
+        ];
+
+        for (identity_a, identity_b) in pairs {
+            let page_a = presented_page(Some(identity_a));
+            let page_b = presented_page(Some(identity_b));
+            let authenticity_a = authenticity_from_presented(page_a).unwrap();
+            let lease_b = source_lease_from_presented(page_b).unwrap();
+            assert_eq!(
+                crate::boot_generation::validate_source_lease(authenticity_a, lease_b),
+                Err(BootGenerationVerificationError::SourceLeaseLocalIdentityMismatch)
+            );
+
+            let authenticity_b = authenticity_from_presented(page_b).unwrap();
+            let lease_a = source_lease_from_presented(page_a).unwrap();
+            assert_eq!(
+                crate::boot_generation::validate_source_lease(authenticity_b, lease_a),
+                Err(BootGenerationVerificationError::SourceLeaseLocalIdentityMismatch)
+            );
+        }
+    }
+
+    #[test]
+    fn source_presented_join_keeps_single_source_absence_and_rejects_some_none_downgrade() {
+        let page_none = presented_page(None);
+        let authenticity_none = authenticity_from_presented(page_none).unwrap();
+        let lease_none = source_lease_from_presented(page_none).unwrap();
+        assert_eq!(authenticity_none.m1_local_source(), None);
+        assert_eq!(lease_none.m1_local_source(), None);
+        assert_eq!(
+            authenticity_none.trust_policy_epoch(),
+            page_none.trust_policy_epoch()
+        );
+        assert_eq!(
+            authenticity_none.generation_sequence(),
+            page_none.generation_sequence()
+        );
+        assert_eq!(
+            crate::boot_generation::validate_source_lease(authenticity_none, lease_none),
+            Ok(())
+        );
+
+        let identity = m1_identity(true, 31, 0x61, 4096, 0x71);
+        let page_some = presented_page(Some(identity));
+        let authenticity_some = authenticity_from_presented(page_some).unwrap();
+        let lease_some = source_lease_from_presented(page_some).unwrap();
+        let legacy_lease = BootBundleSourceLeaseReceipt::new(
+            identity.boot_attempt(),
+            identity.physical_slot_generation(),
+            identity.source_lease_epoch(),
+            identity.local_bytes(),
+            identity.local_digest(),
+        )
+        .unwrap();
+        assert_eq!(
+            crate::boot_generation::validate_source_lease(authenticity_some, legacy_lease),
+            Err(BootGenerationVerificationError::SourceLeaseLocalIdentityMismatch)
+        );
+        let legacy_authenticity = BootBundleAuthenticityReceipt::new(
+            identity.boot_attempt(),
+            identity.physical_slot_generation(),
+            page_some.trust_policy_epoch(),
+            page_some.generation_sequence(),
+            identity.local_bytes(),
+            identity.local_digest(),
+        )
+        .unwrap();
+        assert_eq!(
+            crate::boot_generation::validate_source_lease(legacy_authenticity, lease_some),
+            Err(BootGenerationVerificationError::SourceLeaseLocalIdentityMismatch)
+        );
+    }
 
     #[test]
     fn production_boot_entropy_is_explicitly_degraded() {

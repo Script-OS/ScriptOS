@@ -2335,7 +2335,7 @@ pub(crate) fn prepare_verified_boot_generation_source_into<'a, P: BootRootPolicy
     };
     verify_boot_root_plans_into(authenticated, policy, semantic)?;
     let semantic = unsafe { semantic.assume_init_ref() };
-    validate_source_lease(semantic, source_lease)?;
+    validate_source_lease(semantic.authenticated().receipt(), source_lease)?;
     let blueprint = derive_boot_generation_blueprint(semantic)?;
     unsafe {
         core::ptr::addr_of_mut!((*ptr).blueprint).write(blueprint);
@@ -2355,7 +2355,7 @@ pub fn prepare_boot_generation_materialization(
     semantic: SemanticallyVerifiedBootBundle<'_>,
     source_lease: BootBundleSourceLeaseReceipt,
 ) -> Result<BootGenerationMaterializationSource<'_>, BootGenerationVerificationError> {
-    validate_source_lease(&semantic, source_lease)?;
+    validate_source_lease(semantic.authenticated().receipt(), source_lease)?;
     let blueprint = derive_boot_generation_blueprint(&semantic)?;
     Ok(BootGenerationMaterializationSource {
         semantic,
@@ -2364,11 +2364,10 @@ pub fn prepare_boot_generation_materialization(
     })
 }
 
-fn validate_source_lease(
-    semantic: &SemanticallyVerifiedBootBundle<'_>,
+pub(crate) fn validate_source_lease(
+    receipt: BootBundleAuthenticityReceipt,
     source_lease: BootBundleSourceLeaseReceipt,
 ) -> Result<(), BootGenerationVerificationError> {
-    let receipt = semantic.authenticated().receipt();
     if source_lease.m1_local_source() != receipt.m1_local_source() {
         return Err(BootGenerationVerificationError::SourceLeaseLocalIdentityMismatch);
     }
