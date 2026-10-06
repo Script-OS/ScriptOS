@@ -46,6 +46,8 @@ BP1已按[实施收据](evidence/20261005-bp1-loader-dag-codec.md)交付独立�
 
 **Acceptance.** 双assembler独立写入边界；host预置选择可供首次启动读取而不依赖用户注册；错workspace/越权/same-name替换/旧revision/并发CAS拒绝；next-start发布不改变当前实例；提交各崩溃点后可读回唯一选择；未全达成不得写last-usable；last-usable提交失败不得假报可恢复且不得失去旧引用。在线编辑授权按D2/D3 consumer合同验收。交BP3配置读取与BP5离线恢复。
 
+原 BP2 的 [v1 configuration/selection codec](../../../docs/interfaces/storage-formats/blueprint-selection-v1.0.md)仅固定两种 canonical 数据记录，未分配第二个 Head、Ref key、revision counter 或 publication owner。config 复用原 Native Action Reference，按 M1 §2.1 限所选 loader 为 ordinary SYSTEM，拒绝合法 User loader；opaque payload 与声明 raw dependencies 保留。选择 record 同时保存不同的 next-start/last-usable 事实，以 stable WorkspaceId 和 StoreId 绑定持久作用域。运行代际/instance 仍归 Start/observation，不把 durable record 变成 grant 或 TargetsReady proof。局部 host 验证见[证据](evidence/20261006-bp2-selection-codec.md)，不完成上述 durable claims/完整闭包、CAS/operation recovery、管理/RO view 或 BP3/BP5 consumer；原正式 assembler Head 仍是 preparation record，2.2 继续开放。
+
 ## BP3 — resident loader progress, observation and stop
 
 **Dependencies.** BP1 interface+DAG codec、BP2配置选择/readonly view、F2普通SYSTEM launch。先完成SYSTEM单VM图，不等待B4 normal runtime；任何跨VM依赖再要求B3通道与目标侧局部引用。

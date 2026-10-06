@@ -87,6 +87,8 @@
 
 **BP1/F1 持久引用 host 切片（2026-10-06）**：[原 change 证据](../c5-native-application-launch/evidence/20261006-f1-pinned-action-reference.md)共用原 RawStore ObjectId 固定完整 Native-only/headless SOSWSEL2，加 realm/声明名选择原 checked Action；默认 DAG 硬切 v2，原 checker 先核 exact source 再核完整独立 composition/owner，沿原 LoadPlan 重建。实际完整 checked source 超过原 256 KiB 明确拒绝；不保存 host ordinal、不查 later Head。来源认证/取得、完整闭包强保留、BP2 记录、machine grant/User admission、整图真实准入及 runtime 保持原 F1 2.1/BP1 2.1a 开放。
 
+**BP2 配置/选择 codec 前置（2026-10-06）**：[原 change 证据](../c5-service-startup-blueprint/evidence/20261006-bp2-selection-codec.md)固定 immutable opaque config 与同 assembler owner 的 next-start/last-usable 数据记录，复用原 exact Action Reference，按 M1 §2.1 拒绝合法 User loader。声明 raw 依赖只核 canonical 和 loader source membership，不认证完整闭包/retain。最终 shared 默认237、boot-handoff280及原 DAG/config/selection 集成2次通过，均无 failed/ignored；初版 User loader 允许由 review 纠正并保全。未切正式 preparation Head，未新增 Ref key/revision owner；真实 CAS/operation recovery、durable claims、管理/RO view、必需目标与 BP2/BP3/BP5 consumer 继续开放。
+
 **B1 v3 feature 回归修复（2026-10-05）**：[2.4 修复证据](../c5-normal-workspace-runtime/evidence/20261005-b1-v3-feature-gate.md)仅给 golden hash 断言补 `boot-handoff` gate；默认 shared 223/223、该 feature 265/265 通过，原 E0599 消失，专属 Cargo target 已清理。B1 2.2/2.3、F1/F2/BP3 的生产迁移仍开放。
 
 **当前独立复审（2026-10-05，B1 v3 与 assembler）**：[12接点报告](reviews/20261005-b1-v3-and-assembler-review.md)接受a040的非零pair/固定索引/v3值层顺序，确认golden漏cfg使default test E0599，原B1追加2.4待修；父default和当前feature各1例通过，当前default library通过，636固定Git输入下default Cargo仍101。真实旧assembler先Identity后Ready、Ready后sleep及C4六grant已移交原B1/F1/BP3，不用重排11根或旧Ready代签9/4与首loader。2.2/2.3、双VM/登录/shell/app-deps保持开放。

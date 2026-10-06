@@ -16,6 +16,9 @@
 - [ ] 2.1a BP1/F1：定义普通 SYSTEM 与 User 服务共用的持久 exact Action 目标引用，绑定选定 Assembly 来源、已检查 deployment/variant/依赖选择、PackageRevision 与目标身份；据此修订 DAG node codec 并在首个 launch 前由原 owner 独立核对。当前 PackageManifest Entry ordinal 不是 Action，host NativeAction 的输入 instance ordinal 也不是持久 PackageInstanceId；F1 静态前置已将普通部署、Action 与 load-plan 硬切为 SYSTEM/User v2；这些 host 摘要仍不是获批准的持久 exact target，不可把自报字段当作 SYSTEM launch 权。
 - [x] 2.1b 原 2.1a 的无权威 host 引用/codec 切片：共用 F1 的 [112-byte Native Action Reference](../../../docs/interfaces/storage-formats/native-action-reference-v1.0.md)，默认图硬切 [DAG v2](../../../docs/interfaces/storage-formats/service-blueprint-dag-v2.0.md)，原完整 checked owner source/ObjectId/realm/name 经原 LoadPlan 重建。SYSTEM/User、输入重排、同包不同 provider、非 canonical 和实际超限来源的 host 验证见[证据](../c5-native-application-launch/evidence/20261006-f1-pinned-action-reference.md)。不完成独立来源授权、闭包保留、BP2 记录、整图真实准入或 runtime；2.1a 保持开放。
 - [ ] 2.2 BP2：本地assembler持久配置/next-start/last-usable与同盘选择、受限RO view及管理授权。
+
+原 2.2 的无权威 [配置/选择 v1 字节合同](../../../docs/interfaces/storage-formats/blueprint-selection-v1.0.md)先行：immutable opaque config 绑定本地 workspace、revision、原 exact ordinary SYSTEM loader reference 与声明 raw 依赖；parser/encoder 拒绝合法 User loader reference，普通 User DAG target 的 admission 合同保留。同 owner 的选择记录分别保存 next-start/可选 last-usable，并绑定 StoreId/workspace。声明列表不是完整闭包批准或递归 retain；实际 Head/CAS、durable claims、管理 grant、RO view、必需目标事实和运行 consumer 未切换，2.2 保持开放。最终源码/测试/保全见[局部证据](evidence/20261006-bp2-selection-codec.md)。
+
 - [ ] 2.3 BP3：真实普通loader进程、图推进、Ready/失败/退出观察、停止与死亡子树清理。
 - [ ] 2.4 BP4：SYSTEM和normal实际默认服务图及Terminal交互门consumer。
 - [ ] 2.5 BP5：显式next-boot恢复与停机host provisioning。

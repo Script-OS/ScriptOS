@@ -17,6 +17,7 @@
 pub mod assembly_data_grant;
 pub mod audit_record;
 pub mod block_service;
+pub mod blueprint_selection;
 pub mod boot_bundle;
 pub mod boot_control;
 pub mod boot_kernel;
