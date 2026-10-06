@@ -1,0 +1,43 @@
+{
+  "schema": "root-fixed-owner-kernel-review-manifest.v1",
+  "fixed_implementation": "bb302c063a98f72e99ed63829ccd48dd24b9a4c3",
+  "owner_analysis_base": "6bda10999b83fc0410bab8a3bfad665248f60737",
+  "scope": "Independent fixed-source receipt repair verification and pending native composite audit; no product edits by Root.",
+  "archive": {
+    "path": "openspec/changes/poc-to-target-cutover/evidence/b1-owner-and-kernel-identity-fixed-20261006.tar.xz",
+    "bytes": 5489712,
+    "sha256": "df289a99b419baa621f6f23d51fb4a0260e815ca3e4ec5c35f3d329995739a14",
+    "ordinary_members": 1228,
+    "payload_members": 1227,
+    "payload_bytes": 41987126
+  },
+  "reviews": [
+    {
+      "path": "openspec/changes/poc-to-target-cutover/reviews/20261006-b1-kernel-receipt-fixed-review.md",
+      "bytes": 6145,
+      "sha256": "02bb79644290d42b7f45edf102750f30486b75699c01365b38ea1d0dfad084fa"
+    },
+    {
+      "path": "openspec/changes/poc-to-target-cutover/reviews/20261006-b1-native-owner-closure-review.md",
+      "bytes": 12859,
+      "sha256": "0eb315d128a412dc40a36f3efbca03a633fcca97d1a71d053274d50cd7fd062a"
+    }
+  ],
+  "tasks": {
+    "path": "openspec/changes/c5-normal-workspace-runtime/tasks.md",
+    "before_sha256": "8271e13ea2d7fa8ff47560daf468a8600dea59c23e5d239bc28f119671092efe",
+    "after_sha256": "04e6384c503692398d64aabf4d1e9ae125b5b6cdc271cbf28c5d581ea477847b",
+    "pending": "2.3-native-owner-composite"
+  },
+  "root_controls": {
+    "final_test_executions": 152,
+    "distinct_test_names": 148,
+    "old_expected_failures": 2,
+    "native_library_controls": 2,
+    "frame_ledger_purpose_controls": 4,
+    "frame_ledger_full_state_zero_effect_comparisons": 8
+  },
+  "product_edits_by_root": 0,
+  "all_archive_members_full_byte_readback": true,
+  "cleanup_and_publication_receipts": "After sealing, retained outside the immutable archive."
+}
