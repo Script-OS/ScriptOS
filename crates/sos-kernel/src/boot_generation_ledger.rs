@@ -1861,6 +1861,59 @@ impl BootGenerationLedger {
         Ok(generation)
     }
 
+    /// Read retained source provenance after publication, including terminal observations.
+    /// A valid single-kernel receipt has no local identity; a missing receipt is an error.
+    /// This does not authorize a caller or replace the live lifecycle/HandleTable gates.
+    pub(crate) fn runtime_local_source_identity(
+        &self,
+    ) -> Result<Option<M1LocalSourceIdentity>, KernelStatus> {
+        if !matches!(
+            self.phase,
+            BootGenerationPhase::Active | BootGenerationPhase::Unhealthy
+        ) {
+            return Err(KernelStatus::WrongState);
+        }
+        let generation = self.generation.ok_or(KernelStatus::StalePermit)?;
+        if self.policy_generation != Some(generation) {
+            return Err(KernelStatus::StalePermit);
+        }
+        let bound = self.inventory_bound.ok_or(KernelStatus::StalePermit)?;
+        self.validate_inventory_binding(bound)
+            .map_err(|_| KernelStatus::StalePermit)?;
+        Ok(self
+            .source_lease
+            .ok_or(KernelStatus::StalePermit)?
+            .m1_local_source())
+    }
+
+    /// Resolve a local index only through the same retained source and approved role roster.
+    /// Callers must additionally join this role to the current StartFact/root receipt.
+    pub(crate) fn runtime_root_role(&self, root_index: u32) -> Result<RootRoleId, KernelStatus> {
+        let local = self.runtime_local_source_identity()?;
+        let blueprint = self.blueprint.as_ref().ok_or(KernelStatus::StalePermit)?;
+        let root = blueprint
+            .root(root_index as usize)
+            .ok_or(KernelStatus::OperationDenied)?;
+        let roles = &shared::system_boot::QEMU_VIRT_M1_ROOT_ROLE_IDS;
+        let expected = if let Some(local) = local {
+            let clients = shared::system_boot::m1_mm_client_contract(local.is_system());
+            if blueprint.root_count as usize != clients.len() {
+                return Err(KernelStatus::StalePermit);
+            }
+            clients.get(root_index as usize).map(|row| row.root_role_id)
+        } else {
+            #[cfg(feature = "c4-memory-import")]
+            let count = roles.len();
+            #[cfg(not(feature = "c4-memory-import"))]
+            let count = shared::system_boot::C3_ROOT_ROLE_IDS.len();
+            roles[..count].get(root_index as usize).copied()
+        };
+        if root.root_index != root_index || expected != Some(root.role.raw()) {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok(root.role)
+    }
+
     /// Classify one exact started BootRoot in the Active generation for the Ready route.
     ///
     /// This is deliberately a read-only provenance check: it does not mint a receipt or expose
@@ -2427,9 +2480,27 @@ impl BootGenerationLedger {
             };
         }
         self.require_phase(BootGenerationPhase::BlueprintDerived)?;
-        let generation = self.generation.expect("phase has generation");
-        let blueprint = self.blueprint.expect("phase has blueprint");
-        let source = self.source_lease.expect("phase has source provenance");
+        self.validate_inventory_binding(receipt)?;
+        self.inventory_bound = Some(receipt);
+        self.phase = BootGenerationPhase::InventoryBound;
+        self.bump_transition();
+        Ok(())
+    }
+
+    fn validate_inventory_binding(
+        &self,
+        receipt: BootInventoryBoundReceipt,
+    ) -> Result<(), BootGenerationLedgerError> {
+        let generation = self
+            .generation
+            .ok_or(BootGenerationLedgerError::InvalidInventoryBinding)?;
+        let blueprint = self
+            .blueprint
+            .as_ref()
+            .ok_or(BootGenerationLedgerError::InvalidInventoryBinding)?;
+        let source = self
+            .source_lease
+            .ok_or(BootGenerationLedgerError::InvalidInventoryBinding)?;
         let facts = receipt.facts();
         if facts.boot_generation() != generation.raw()
             || facts.m1_local_source() != source.m1_local_source()
@@ -2454,9 +2525,6 @@ impl BootGenerationLedger {
         {
             return Err(BootGenerationLedgerError::InvalidInventoryBinding);
         }
-        self.inventory_bound = Some(receipt);
-        self.phase = BootGenerationPhase::InventoryBound;
-        self.bump_transition();
         Ok(())
     }
 
@@ -8911,6 +8979,11 @@ const fn digest_is_zero(digest: &[u8; 32]) -> bool {
 }
 
 #[cfg(test)]
+pub(crate) fn runtime_role_fixture_for_test(local: Option<bool>) -> BootGenerationLedger {
+    runtime_gate_tests::runtime_role_fixture(local)
+}
+
+#[cfg(test)]
 mod runtime_gate_tests {
     use super::*;
     use crate::vm;
@@ -9089,6 +9162,225 @@ mod runtime_gate_tests {
             Err(KernelStatus::AuditUnavailable)
         );
         failure.expect("the real capacity boundary mints the only accepted failure fact")
+    }
+
+    // Source/role projection only. This fixture is not a published lifecycle or a guest boot.
+    pub(super) fn runtime_role_fixture(local: Option<bool>) -> BootGenerationLedger {
+        use shared::{
+            boot_bundle::{BootBundleSourceLeaseReceipt, M1LocalSourceIdentity},
+            boot_private_handoff::BootInventoryBindingFacts,
+            system_boot::*,
+        };
+        let generation = BootGenerationId::new(7).unwrap();
+        let identity = local.map(|system| {
+            M1LocalSourceIdentity::new(
+                1,
+                1,
+                4,
+                [0x31; 32],
+                system,
+                12,
+                if system { 4096 } else { 8192 },
+                4096,
+                [0x32; 32],
+            )
+            .unwrap()
+        });
+        let source = identity
+            .map(BootBundleSourceLeaseReceipt::from_m1_local)
+            .unwrap_or_else(|| {
+                BootBundleSourceLeaseReceipt::new(1, 1, 4, 4096, [0x32; 32]).unwrap()
+            });
+        let mut roles = [0; MAX_BOOT_ROOTS];
+        let count = if let Some(system) = local {
+            let clients = m1_mm_client_contract(system);
+            for (index, row) in clients.iter().enumerate() {
+                roles[index] = row.root_role_id;
+            }
+            clients.len()
+        } else {
+            #[cfg(feature = "c4-memory-import")]
+            let approved = &QEMU_VIRT_M1_ROOT_ROLE_IDS[..];
+            #[cfg(not(feature = "c4-memory-import"))]
+            let approved = &C3_ROOT_ROLE_IDS[..];
+            roles[..approved.len()].copy_from_slice(approved);
+            approved.len()
+        };
+        let mut roots = [None; MAX_BOOT_ROOTS];
+        let layout = testutil::fixture_boot_layout(
+            crate::lifecycle::LaunchOperationId::new(901).unwrap(),
+            boot_assembly(),
+        );
+        for index in 0..count {
+            roots[index] = Some(boot_root_blueprint(
+                index as u32,
+                RootRoleId::new(roles[index]).unwrap(),
+                0,
+                layout,
+                0,
+            ));
+        }
+        let mut ledger = BootGenerationLedger::new();
+        ledger.generation = Some(generation);
+        BootGenerationPolicyRegistry::init_into(&mut ledger.invocation_policies, generation);
+        ledger.policy_generation = Some(generation);
+        ledger.source_lease = Some(source);
+        ledger.blueprint = Some(boot_generation_blueprint_for_test(
+            [0x32; 32],
+            count as u32,
+            0,
+            1,
+            BootGenerationRequirements::default(),
+            roots,
+        ));
+        let facts = BootInventoryBindingFacts::new(
+            7, 1, 1, 4, [0x32; 32], [0x41; 32], [0x42; 32], [0x43; 32], 9, 2,
+        )
+        .unwrap()
+        .with_m1_local_source(identity)
+        .unwrap();
+        ledger.inventory_bound = Some(BootInventoryBoundReceipt::from_test(facts, 4096, 1, 1));
+        ledger.phase = BootGenerationPhase::Active;
+        ledger
+    }
+
+    #[test]
+    fn runtime_source_role_projection_accepts_exact_system_normal_and_single_kernel() {
+        for local in [Some(true), Some(false), None] {
+            let mut ledger = runtime_role_fixture(local);
+            let retained = ledger.source_lease.unwrap().m1_local_source();
+            let count = ledger.blueprint.unwrap().root_count as usize;
+            for phase in [BootGenerationPhase::Active, BootGenerationPhase::Unhealthy] {
+                ledger.phase = phase;
+                let sequence = ledger.transition_sequence;
+                assert_eq!(ledger.runtime_local_source_identity(), Ok(retained));
+                for index in 0..count {
+                    assert_eq!(
+                        ledger.runtime_root_role(index as u32),
+                        Ok(ledger.blueprint.unwrap().root(index).unwrap().role)
+                    );
+                }
+                assert_eq!(
+                    ledger.runtime_root_role(count as u32),
+                    Err(KernelStatus::OperationDenied)
+                );
+                assert_eq!(ledger.transition_sequence, sequence);
+                assert_eq!(ledger.source_lease.unwrap().m1_local_source(), retained);
+            }
+        }
+    }
+
+    #[test]
+    fn runtime_source_role_projection_rejects_missing_foreign_stale_and_index_collision() {
+        use shared::{
+            boot_bundle::{BootBundleSourceLeaseReceipt, M1LocalSourceIdentity},
+            boot_private_handoff::BootInventoryBindingFacts,
+        };
+        let replace_root = |ledger: &mut BootGenerationLedger,
+                            index: usize,
+                            role: RootRoleId,
+                            local_index: u32| {
+            let blueprint = ledger.blueprint.unwrap();
+            let mut roots = core::array::from_fn(|index| blueprint.root(index));
+            let root = roots[index].as_mut().unwrap();
+            root.role = role;
+            root.root_index = local_index;
+            ledger.blueprint = Some(boot_generation_blueprint_for_test(
+                blueprint.bundle_digest,
+                blueprint.root_count,
+                blueprint.pm_root_index,
+                blueprint.mm_root_index,
+                blueprint.requirements,
+                roots,
+            ));
+        };
+        for local in [Some(true), Some(false), None] {
+            for variant in 0..18 {
+                let mut ledger = runtime_role_fixture(local);
+                let last = ledger.blueprint.unwrap().root_count as usize - 1;
+                let source = ledger.source_lease.unwrap();
+                match variant {
+                    0 => ledger.source_lease = None,
+                    1 => ledger.inventory_bound = None,
+                    2 => ledger.blueprint = None,
+                    3 => ledger.policy_generation = None,
+                    4 => ledger.generation = Some(BootGenerationId::new(8).unwrap()),
+                    5 => ledger.blueprint.as_mut().unwrap().boot_attempt = 2,
+                    6 => ledger.blueprint.as_mut().unwrap().physical_slot_generation = 2,
+                    7 => ledger.blueprint.as_mut().unwrap().bundle_digest = [0x33; 32],
+                    8 => ledger.blueprint.as_mut().unwrap().generation_sequence = 2,
+                    9 => ledger.blueprint.as_mut().unwrap().trust_policy_epoch = 2,
+                    10 => {
+                        ledger.source_lease = Some(
+                            BootBundleSourceLeaseReceipt::new(1, 1, 5, 4096, [0x32; 32]).unwrap(),
+                        )
+                    }
+                    11 => {
+                        ledger.source_lease = Some(
+                            BootBundleSourceLeaseReceipt::new(1, 1, 4, 8192, [0x32; 32]).unwrap(),
+                        )
+                    }
+                    12 => ledger.phase = BootGenerationPhase::Empty,
+                    13 => ledger.phase = BootGenerationPhase::BlueprintDerived,
+                    14 => {
+                        replace_root(&mut ledger, last, RootRoleId::new(99).unwrap(), last as u32)
+                    }
+                    15 => {
+                        let role = ledger.blueprint.unwrap().root(last).unwrap().role;
+                        replace_root(&mut ledger, last, role, 99);
+                    }
+                    16 => {
+                        let foreign = M1LocalSourceIdentity::new(
+                            1, 1, 4, [0x31; 32], true, 13, 4096, 4096, [0x32; 32],
+                        )
+                        .unwrap();
+                        let facts = BootInventoryBindingFacts::new(
+                            7, 1, 1, 4, [0x32; 32], [0x41; 32], [0x42; 32], [0x43; 32], 9, 2,
+                        )
+                        .unwrap()
+                        .with_m1_local_source(Some(foreign))
+                        .unwrap();
+                        ledger.inventory_bound =
+                            Some(BootInventoryBoundReceipt::from_test(facts, 4096, 1, 1));
+                    }
+                    17 => {
+                        // Preserve a valid lease but remove its matching inventory binding.
+                        let facts = BootInventoryBindingFacts::new(
+                            7, 2, 1, 4, [0x32; 32], [0x41; 32], [0x42; 32], [0x43; 32], 9, 2,
+                        )
+                        .unwrap();
+                        ledger.inventory_bound =
+                            Some(BootInventoryBoundReceipt::from_test(facts, 4096, 1, 1));
+                    }
+                    _ => unreachable!(),
+                }
+                let sequence = ledger.transition_sequence;
+                assert!(
+                    ledger.runtime_root_role(last as u32).is_err(),
+                    "local={local:?}, variant={variant}"
+                );
+                assert_eq!(ledger.transition_sequence, sequence);
+                if ![0, 10, 11].contains(&variant) {
+                    assert_eq!(ledger.source_lease, Some(source));
+                }
+            }
+        }
+        for system in [true, false] {
+            let mut ledger = runtime_role_fixture(Some(system));
+            let index = if system { 8 } else { 3 };
+            replace_root(
+                &mut ledger,
+                index,
+                RootRoleId::new(if system { 9 } else { 4 }).unwrap(),
+                index as u32,
+            );
+            assert_eq!(
+                ledger.runtime_root_role(index as u32),
+                Err(KernelStatus::StalePermit)
+            );
+            ledger.blueprint.as_mut().unwrap().root_count += 1;
+            assert!(ledger.runtime_root_role(0).is_err());
+        }
     }
 
     fn boot_fault_origin(fact: crate::lifecycle::StartFact) -> crate::fault::FaultOrigin {

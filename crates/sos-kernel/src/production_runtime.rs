@@ -7784,8 +7784,9 @@ where
         {
             return Err(KernelStatus::StalePermit);
         }
-        let (expected_process, _) = Self::formal_ordinary_root_handles(receipt.root_index())
-            .ok_or(KernelStatus::OperationDenied)?;
+        let (expected_process, _) =
+            Self::formal_ordinary_root_handles(ledger, receipt.root_index())
+                .ok_or(KernelStatus::OperationDenied)?;
         Ok((start, receipt.root_index(), expected_process))
     }
 
@@ -7818,25 +7819,33 @@ where
     }
 
     #[cfg(any(test, target_arch = "riscv64"))]
-    fn formal_ordinary_root_handles(root_index: u32) -> Option<(RawHandle, RawHandle)> {
+    fn formal_ordinary_root_handles(
+        ledger: &BootGenerationLedger,
+        root_index: u32,
+    ) -> Option<(RawHandle, RawHandle)> {
         use shared::system_boot::*;
-        Some(match root_index {
-            C3_AUDIT_ROOT_INDEX => (audit_process_self_handle(), audit_boot_clock_handle()),
-            C3_BLOCK_DRIVER_ROOT_INDEX => (
+        let role = ledger.runtime_root_role(root_index).ok()?;
+        Some(match role.raw() {
+            role if role == QEMU_VIRT_M1_ROOT_ROLE_IDS[C3_AUDIT_ROOT_INDEX as usize] => {
+                (audit_process_self_handle(), audit_boot_clock_handle())
+            }
+            role if role == QEMU_VIRT_M1_ROOT_ROLE_IDS[C3_BLOCK_DRIVER_ROOT_INDEX as usize] => (
                 block_driver_process_self_handle(),
                 block_driver_boot_clock_handle(),
             ),
-            C3_RNG_DRIVER_ROOT_INDEX => (
+            role if role == QEMU_VIRT_M1_ROOT_ROLE_IDS[C3_RNG_DRIVER_ROOT_INDEX as usize] => (
                 rng_driver_process_self_handle(),
                 rng_driver_boot_clock_handle(),
             ),
-            C3_RAW_STORE_ROOT_INDEX => (
+            role if role == QEMU_VIRT_M1_ROOT_ROLE_IDS[C3_RAW_STORE_ROOT_INDEX as usize] => (
                 raw_store_process_self_handle(),
                 raw_store_boot_clock_handle(),
             ),
-            C3_ENTROPY_ROOT_INDEX => (entropy_process_self_handle(), entropy_boot_clock_handle()),
+            role if role == QEMU_VIRT_M1_ROOT_ROLE_IDS[C3_ENTROPY_ROOT_INDEX as usize] => {
+                (entropy_process_self_handle(), entropy_boot_clock_handle())
+            }
             #[cfg(feature = "c4-memory-import")]
-            index if index as usize == PACKAGE_ROOT_INDEX => {
+            role if role == QEMU_VIRT_M1_ROOT_ROLE_IDS[PACKAGE_ROOT_INDEX] => {
                 let handles = package_initial_handles();
                 (
                     handles[PACKAGE_PROCESS_SELF_SLOT as usize],
@@ -7844,7 +7853,7 @@ where
                 )
             }
             #[cfg(feature = "c4-memory-import")]
-            index if index as usize == IDENTITY_ROOT_INDEX => {
+            role if role == QEMU_VIRT_M1_ROOT_ROLE_IDS[IDENTITY_ROOT_INDEX] => {
                 let handles = identity_initial_handles();
                 (
                     handles[IDENTITY_PROCESS_SELF_SLOT as usize],
@@ -7852,7 +7861,7 @@ where
                 )
             }
             #[cfg(feature = "c4-memory-import")]
-            index if index as usize == CREDENTIAL_ROOT_INDEX => {
+            role if role == QEMU_VIRT_M1_ROOT_ROLE_IDS[CREDENTIAL_ROOT_INDEX] => {
                 let handles = credential_initial_handles();
                 (
                     handles[CREDENTIAL_PROCESS_SELF_SLOT as usize],
@@ -7860,7 +7869,7 @@ where
                 )
             }
             #[cfg(feature = "c4-memory-import")]
-            index if index as usize == ASSEMBLER_ROOT_INDEX => {
+            role if role == QEMU_VIRT_M1_ROOT_ROLE_IDS[ASSEMBLER_ROOT_INDEX] => {
                 let handles = assembler_initial_handles();
                 (
                     handles[ASSEMBLER_PROCESS_SELF_SLOT as usize],
@@ -7878,6 +7887,18 @@ where
     ) -> Result<(StartFact, u32, RawHandle, RawHandle), KernelStatus> {
         let (start, root_index, expected_process) =
             unsafe { Self::rebind_formal_current_ordinary_root(target, execution) }?;
+        let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
+        let role = ledger.runtime_root_role(root_index)?;
+        if ![
+            shared::system_boot::QEMU_VIRT_M1_ROOT_ROLE_IDS
+                [shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX as usize],
+            shared::system_boot::QEMU_VIRT_M1_ROOT_ROLE_IDS
+                [shared::system_boot::C3_RNG_DRIVER_ROOT_INDEX as usize],
+        ]
+        .contains(&role.raw())
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
         let (driver_process, expected_device) =
             formal_active_driver_root_handles(root_index).ok_or(KernelStatus::OperationDenied)?;
         if driver_process != expected_process {
@@ -11212,10 +11233,11 @@ where
             Ok(facts) => facts,
             Err(status) => return failure(status),
         };
-        let (_, expected_clock) = match Self::formal_ordinary_root_handles(receipt.root_index()) {
-            Some(handles) => handles,
-            None => return failure(KernelStatus::OperationDenied),
-        };
+        let (_, expected_clock) =
+            match Self::formal_ordinary_root_handles(ledger, receipt.root_index()) {
+                Some(handles) => handles,
+                None => return failure(KernelStatus::OperationDenied),
+            };
         if request.target != expected_clock {
             return failure(KernelStatus::OperationDenied);
         }
@@ -11264,10 +11286,11 @@ where
             Ok(facts) => facts,
             Err(status) => return failure(status),
         };
-        let (expected_process, _) = match Self::formal_ordinary_root_handles(receipt.root_index()) {
-            Some(handles) => handles,
-            None => return failure(KernelStatus::OperationDenied),
-        };
+        let (expected_process, _) =
+            match Self::formal_ordinary_root_handles(ledger, receipt.root_index()) {
+                Some(handles) => handles,
+                None => return failure(KernelStatus::OperationDenied),
+            };
         if request.target != expected_process {
             return failure(KernelStatus::OperationDenied);
         }
@@ -14049,6 +14072,57 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "c4-memory-import")]
+    fn check_m1_assembler_control_selectors(system: bool) {
+        use shared::system_boot::*;
+        let expected = Some((
+            assembler_initial_handles()[ASSEMBLER_PROCESS_SELF_SLOT as usize],
+            assembler_initial_handles()[ASSEMBLER_CLOCK_SLOT as usize],
+        ));
+        {
+            let ledger = crate::boot_generation_ledger::runtime_role_fixture_for_test(Some(system));
+            let index = if system { 8 } else { 3 };
+            assert_eq!(ledger.runtime_root_role(index).unwrap().raw(), 11);
+            assert_eq!(
+                ProductionRuntimeAuthority::<TestPublication>::formal_ordinary_root_handles(
+                    &ledger, index
+                ),
+                expected
+            );
+            assert_eq!(expected.unwrap().0.decode().unwrap().slot, 0);
+            assert_eq!(expected.unwrap().1.decode().unwrap().slot, 1);
+            assert_ne!(
+                expected.unwrap().1,
+                identity_initial_handles()[IDENTITY_CLOCK_SLOT as usize]
+            );
+            assert_ne!(expected.unwrap().1, block_driver_boot_clock_handle());
+            assert_eq!(
+                ProductionRuntimeAuthority::<TestPublication>::formal_ordinary_root_handles(
+                    &ledger,
+                    u32::MAX
+                ),
+                None
+            );
+        }
+        let empty = BootGenerationLedger::new();
+        assert_eq!(
+            ProductionRuntimeAuthority::<TestPublication>::formal_ordinary_root_handles(&empty, 3),
+            None
+        );
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    #[test]
+    fn m1_assembler_system_control_selectors_follow_retained_local_role() {
+        check_m1_assembler_control_selectors(true);
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    #[test]
+    fn m1_assembler_normal_control_selectors_follow_retained_local_role() {
+        check_m1_assembler_control_selectors(false);
+    }
+
     #[test]
     fn formal_ordinary_root_handles_cover_control_snapshot_roots() {
         for (root_index, expected_process, expected_clock) in [
@@ -14075,6 +14149,7 @@ mod tests {
         ] {
             assert_eq!(
                 ProductionRuntimeAuthority::<TestPublication>::formal_ordinary_root_handles(
+                    &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                     root_index,
                 ),
                 Some((expected_process, expected_clock))
@@ -14086,6 +14161,7 @@ mod tests {
         ] {
             assert_eq!(
                 ProductionRuntimeAuthority::<TestPublication>::formal_ordinary_root_handles(
+                    &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                     root_index,
                 ),
                 None
@@ -16144,7 +16220,10 @@ mod tests {
         ] {
             let target = handles[memory_slot as usize];
             assert_eq!(
-                ProductionRuntimeAuthority::<TestPublication>::formal_ordinary_root_handles(root),
+                ProductionRuntimeAuthority::<TestPublication>::formal_ordinary_root_handles(
+                    &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
+                    root
+                ),
                 Some((
                     handles[PACKAGE_PROCESS_SELF_SLOT as usize],
                     handles[clock_slot as usize]
@@ -16332,6 +16411,7 @@ mod tests {
     fn formal_c3_does_not_route_package_memory_calls() {
         assert_eq!(
             ProductionRuntimeAuthority::<TestPublication>::formal_ordinary_root_handles(
+                &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                 shared::system_boot::PACKAGE_ROOT_INDEX as u32
             ),
             None

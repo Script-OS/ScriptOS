@@ -704,6 +704,7 @@ fn c4_exposes_identity_credential_assembler_mm_process_and_clock_handles() {
         );
         let (process, clock) =
             super::ProductionRuntimeAuthority::<TestPublication>::formal_ordinary_root_handles(
+                &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                 root as u32,
             )
             .unwrap();
