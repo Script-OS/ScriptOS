@@ -1,0 +1,684 @@
+{
+  "schema": "scriptos.b1-m1-system-assembler-fixed-audit.v1",
+  "fixed_implementation_commit": "07c709786d7932f6fdf67cdbc815981e4c623acf",
+  "baseline_commit": "16ce6483cadebdac02f412b80dc8e0b3602f3d5e",
+  "errata_commit": "cb12baf4125134af13432f8a9c450acb0f967a58",
+  "scope": "SYSTEM Assembler preparation seed pre-ELF input, target, exact artifacts, business and pre-Ready resource release; original B1 2.2/2.3 remain open",
+  "report": {
+    "path": "openspec/changes/poc-to-target-cutover/reviews/20261006-b1-m1-system-assembler-elf-fixed-review.md",
+    "bytes": 12373,
+    "sha256": "729ef9d88106c05629a433059f8e72af4ffe9c20a7465b2746104137db2f16b6"
+  },
+  "archive": {
+    "path": "openspec/changes/poc-to-target-cutover/evidence/b1-m1-system-assembler-elf-fixed-20261006.tar.gz",
+    "bytes": 3939885,
+    "sha256": "91bb5b863e1e43aa4b3cfa53b3f9bfc3b112fab321963b26504c5f8cab3647a9",
+    "members": 844,
+    "indexed_payloads": 843,
+    "payload_bytes": 17764380,
+    "all_payloads_readback_equal": true
+  },
+  "source": {
+    "selected_input_files": 476,
+    "selected_input_bytes": 10775633,
+    "peer_repository_joins": 210,
+    "fixed_git_blobs_verified": true,
+    "actual_depfiles": 99,
+    "repository_dependency_joins": 178,
+    "external_hash_only": 860,
+    "target_generated_inputs": 0,
+    "explicit_root_generated_dependencies": 2,
+    "all_declared_profile_sources": 3,
+    "unresolved": 0,
+    "test_compiler_binary_hash_only": 6
+  },
+  "execution": {
+    "success": true,
+    "fixed_commit": "07c709786d7932f6fdf67cdbc815981e4c623acf",
+    "commands": 21,
+    "test_commands": 15,
+    "passed": 63,
+    "distinct_tests": 63,
+    "failed": 0,
+    "ignored": 0,
+    "root_fresh_rv64_builds": 2,
+    "expected_compile_rejections": 4,
+    "root_actual_artifact_files": 12,
+    "inputs": 476,
+    "input_bytes": 10775633,
+    "repository_joins": 210,
+    "temp": "/tmp/scriptos-root-b1-m1-system-assembler-elf-review-20261006-07c709786d79",
+    "canonical_temp": "/private/tmp/scriptos-root-b1-m1-system-assembler-elf-review-20261006-07c709786d79",
+    "cargo_target": "/tmp/scriptos-root-b1-m1-system-assembler-elf-review-20261006-07c709786d79/cargo-target",
+    "product_edits_by_root": 0,
+    "protected_key_accesses_by_root": 0,
+    "formal_gate_qemu_commands": 0,
+    "declared_inputs_unchanged": true,
+    "assembler_business_tests": 49,
+    "root_runner_oracle_correction": "Initial prefix oracle rejected three legal package_catalog test names after Cargo RC0/49pass; 14host receipts verified and reused without repeating passed tests"
+  },
+  "peer_archive": {
+    "path": "openspec/changes/c5-normal-workspace-runtime/evidence/20261006-b1-m1-system-assembler-artifact.tar.xz",
+    "bytes": 1310304,
+    "sha256": "063b290e923b514b859964a39ce7b39941ccc115dda23c6edd12619b6b690800",
+    "members": 438,
+    "indexed_payloads": 437,
+    "payload_bytes": 10300672,
+    "success": true
+  },
+  "peer_input_fixed_join_count": 210,
+  "root_peer_products": {
+    "success": true,
+    "fixed_commit": "07c709786d7932f6fdf67cdbc815981e4c623acf",
+    "matched_files": 15,
+    "files": [
+      {
+        "root": "profile.rs",
+        "peer": "m1-system-assembler-profile.rs",
+        "bytes": 3002,
+        "sha256": "39b907b29aac788b6f19bc7f942c70637cf67a24cfa96c5861d6e3fceec08891"
+      },
+      {
+        "root": "cross-products/c4-assembler.elf",
+        "peer": "elfs/c4.elf",
+        "bytes": 127968,
+        "sha256": "30630ecf53c47fae7cd28c896c0823c14240fea7f9bafb1c69aa491b18caad91"
+      },
+      {
+        "root": "actual-artifacts/c4.plan",
+        "peer": "artifacts/c4.plan",
+        "bytes": 576,
+        "sha256": "0a03e3b6d627b72e626a51119c2e5425617057cb51020667afe47bfbd61499cc"
+      },
+      {
+        "root": "actual-artifacts/c4.image",
+        "peer": "artifacts/c4.image",
+        "bytes": 86016,
+        "sha256": "80f17acdc6c0daff1bd9870357f62e9c03d862971be3f86e6beb262196a2f318"
+      },
+      {
+        "root": "actual-artifacts/c4.context",
+        "peer": "artifacts/c4.context",
+        "bytes": 128,
+        "sha256": "ae8505b0a8813cedbc09e6b4ac1ab6b193f5e49ba1a52631445448bffc4076f6"
+      },
+      {
+        "root": "actual-artifacts/c4.handles",
+        "peer": "artifacts/c4.handles",
+        "bytes": 384,
+        "sha256": "b1cf9daee049d3c038fc790eb61185b2502f3a3611d47e278093b9b833780621"
+      },
+      {
+        "root": "actual-artifacts/c4.provenance",
+        "peer": "artifacts/c4.provenance",
+        "bytes": 512,
+        "sha256": "603b331224aa0fa175effee162c73b931fa8b0f7de05e008b9b7c2be46330ead"
+      },
+      {
+        "root": "actual-artifacts/c4.facts",
+        "peer": "artifacts/c4.facts",
+        "bytes": 476,
+        "sha256": "9a27ebef5595434847e17a8653f68e64f6f23390e406724b3d25fd34d3d2c885"
+      },
+      {
+        "root": "cross-products/m1-assembler.elf",
+        "peer": "elfs/m1.elf",
+        "bytes": 128360,
+        "sha256": "c07940699f2391d314f2387815f837f53260edbd8d73252c0fb5dff5f5864937"
+      },
+      {
+        "root": "actual-artifacts/m1.plan",
+        "peer": "artifacts/m1.plan",
+        "bytes": 576,
+        "sha256": "e02e4690910ec5599fd87bddd3ada2b2a779c858eb93aeece4579fb8dc46a926"
+      },
+      {
+        "root": "actual-artifacts/m1.image",
+        "peer": "artifacts/m1.image",
+        "bytes": 86016,
+        "sha256": "c3492efffa3605a4d7a647fb9e9cce9751a695caa33eb1b87f401be5478d317a"
+      },
+      {
+        "root": "actual-artifacts/m1.context",
+        "peer": "artifacts/m1.context",
+        "bytes": 128,
+        "sha256": "7945e0a3b84778b33bdae6797b52f5a83cc29dde10d263d4d92d6fdda42cd621"
+      },
+      {
+        "root": "actual-artifacts/m1.handles",
+        "peer": "artifacts/m1.handles",
+        "bytes": 384,
+        "sha256": "b1cf9daee049d3c038fc790eb61185b2502f3a3611d47e278093b9b833780621"
+      },
+      {
+        "root": "actual-artifacts/m1.provenance",
+        "peer": "artifacts/m1.provenance",
+        "bytes": 512,
+        "sha256": "03cebca9ff445f611bc9fdb0f448af6593c7b53e6b11d8f52b22942e5a7c6503"
+      },
+      {
+        "root": "actual-artifacts/m1.facts",
+        "peer": "artifacts/m1.facts",
+        "bytes": 476,
+        "sha256": "2831ea7a4c2886b2e45a40d86bc123141a26bcdba2b411ba42d09788d0063ab9"
+      }
+    ]
+  },
+  "actual_elf_facts": [
+    {
+      "profile": "c4",
+      "elf_bytes": 127968,
+      "elf_sha256": "30630ecf53c47fae7cd28c896c0823c14240fea7f9bafb1c69aa491b18caad91",
+      "osabi": 0,
+      "loads": [
+        {
+          "flags": 5,
+          "file_offset": 4096,
+          "virtual_address": 0,
+          "file_bytes": 76564,
+          "memory_bytes": 76564,
+          "alignment": 4096,
+          "sha256": "7238502f200c02049a2d1e5591a0b447e4a717d9f705c83e9467e112328053b7"
+        },
+        {
+          "flags": 4,
+          "file_offset": 81920,
+          "virtual_address": 77824,
+          "file_bytes": 1272,
+          "memory_bytes": 1272,
+          "alignment": 4096,
+          "sha256": "50903706fa3582e428fcfe7c8f84667e22ac646954e0dcad9635383575f28aa1"
+        },
+        {
+          "flags": 6,
+          "file_offset": 86016,
+          "virtual_address": 81920,
+          "file_bytes": 0,
+          "memory_bytes": 29048,
+          "alignment": 4096,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        {
+          "flags": 6,
+          "file_offset": 86016,
+          "virtual_address": 114688,
+          "file_bytes": 0,
+          "memory_bytes": 8192,
+          "alignment": 4096,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        {
+          "flags": 6,
+          "file_offset": 86016,
+          "virtual_address": 122880,
+          "file_bytes": 0,
+          "memory_bytes": 4096,
+          "alignment": 4096,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        }
+      ],
+      "catalog_window": {
+        "start": 114688,
+        "end": 122880,
+        "bytes": 8192
+      },
+      "raw_window": {
+        "start": 122880,
+        "end": 126976,
+        "bytes": 4096
+      },
+      "m1_metadata": null,
+      "artifact_facts": {
+        "elf_bytes": "127968",
+        "role": "11",
+        "deps": "160",
+        "ready": "[25, da, 51, 83, 45, a0, 83, 32, 34, bd, 2a, 80, 24, 09, 1b, b4, 02, f2, 5c, 92, 53, bb, 69, 58, 50, a5, dd, 65, 3d, a5, eb, ae]",
+        "package_revision": "[4b, 95, 6a, 56, 8d, 5b, cc, 9f, 55, d3, 2b, 4f, f4, 0a, af, ed, fe, 83, d8, 8e, dc, 40, 42, 7b, b8, 86, 3f, e7, 4d, c7, 22, 42]",
+        "plan_bytes": "576",
+        "image_bytes": "86016",
+        "image_object": "41",
+        "mapping_count": "7",
+        "mapped_bytes": "393216",
+        "stack_bytes": "262144",
+        "handles": "5",
+        "bulk_windows": "2",
+        "catalog_mapping": "3",
+        "raw_mapping": "4"
+      },
+      "ready": "25da518345a0833234bd2a8024091bb402f25c9253bb695850a5dd653da5ebae",
+      "package_revision": "4b956a568d5bcc9f55d32b4ff40aafedfe83d88edc40427bb8863fe74dc72242",
+      "plan_bytes": 576,
+      "image_bytes": 86016,
+      "mapping_count": 7,
+      "image_object": 41,
+      "mapped_bytes": 393216,
+      "mappings": [
+        {
+          "index": 0,
+          "kind": 1,
+          "permission": 5,
+          "security_class": 0,
+          "memory_bytes": 77824,
+          "alignment": 4096,
+          "source_offset": 0,
+          "source_bytes": 77824
+        },
+        {
+          "index": 1,
+          "kind": 1,
+          "permission": 1,
+          "security_class": 0,
+          "memory_bytes": 4096,
+          "alignment": 4096,
+          "source_offset": 77824,
+          "source_bytes": 4096
+        },
+        {
+          "index": 2,
+          "kind": 3,
+          "permission": 3,
+          "security_class": 0,
+          "memory_bytes": 32768,
+          "alignment": 4096,
+          "source_offset": 0,
+          "source_bytes": 0
+        },
+        {
+          "index": 3,
+          "kind": 3,
+          "permission": 3,
+          "security_class": 0,
+          "memory_bytes": 8192,
+          "alignment": 4096,
+          "source_offset": 0,
+          "source_bytes": 0
+        },
+        {
+          "index": 4,
+          "kind": 3,
+          "permission": 3,
+          "security_class": 0,
+          "memory_bytes": 4096,
+          "alignment": 4096,
+          "source_offset": 0,
+          "source_bytes": 0
+        },
+        {
+          "index": 5,
+          "kind": 1,
+          "permission": 1,
+          "security_class": 0,
+          "memory_bytes": 4096,
+          "alignment": 4096,
+          "source_offset": 81920,
+          "source_bytes": 4096
+        },
+        {
+          "index": 6,
+          "kind": 4,
+          "permission": 3,
+          "security_class": 0,
+          "memory_bytes": 262144,
+          "alignment": 4096,
+          "source_offset": 0,
+          "source_bytes": 0
+        }
+      ]
+    },
+    {
+      "profile": "m1",
+      "elf_bytes": 128360,
+      "elf_sha256": "c07940699f2391d314f2387815f837f53260edbd8d73252c0fb5dff5f5864937",
+      "osabi": 0,
+      "loads": [
+        {
+          "flags": 5,
+          "file_offset": 4096,
+          "virtual_address": 0,
+          "file_bytes": 76816,
+          "memory_bytes": 76816,
+          "alignment": 4096,
+          "sha256": "f29d0fdfc9b057b0045561d1daca0add3d35591f9395027e86bd4d2ebb6eb550"
+        },
+        {
+          "flags": 4,
+          "file_offset": 81920,
+          "virtual_address": 77824,
+          "file_bytes": 1664,
+          "memory_bytes": 1664,
+          "alignment": 4096,
+          "sha256": "ae874fbf51ded0b3f07e82f0ad0666a63d8cab06d932b4148529bc1dbd6bbef4"
+        },
+        {
+          "flags": 6,
+          "file_offset": 86016,
+          "virtual_address": 81920,
+          "file_bytes": 0,
+          "memory_bytes": 29048,
+          "alignment": 4096,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        {
+          "flags": 6,
+          "file_offset": 86016,
+          "virtual_address": 114688,
+          "file_bytes": 0,
+          "memory_bytes": 8192,
+          "alignment": 4096,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        {
+          "flags": 6,
+          "file_offset": 86016,
+          "virtual_address": 122880,
+          "file_bytes": 0,
+          "memory_bytes": 4096,
+          "alignment": 4096,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        }
+      ],
+      "catalog_window": {
+        "start": 114688,
+        "end": 122880,
+        "bytes": 8192
+      },
+      "raw_window": {
+        "start": 122880,
+        "end": 126976,
+        "bytes": 4096
+      },
+      "m1_metadata": {
+        "symbol": {
+          "name": "__scriptos_m1_raw_store_build_profile",
+          "section": 7,
+          "address": 78032,
+          "size": 200
+        },
+        "bytes": 200,
+        "section_file_offset": 82128,
+        "load_file_offset": 82128,
+        "sha256": "63901d2ffac50f3fb9d4d7ef535a2019f46bcee9b376e658fb85c6afb04fddb4",
+        "section_flags": 50,
+        "load_flags": 4,
+        "raw_store_role": 77,
+        "audit_role": 83,
+        "package_role": 19,
+        "assembler_role": 41,
+        "canonical_caller_rows": [
+          {
+            "caller": 1,
+            "domain": 90,
+            "operation_mask": 7
+          },
+          {
+            "caller": 2,
+            "domain": 10,
+            "operation_mask": 1
+          },
+          {
+            "caller": 3,
+            "domain": 70,
+            "operation_mask": 1
+          },
+          {
+            "caller": 4,
+            "domain": 20,
+            "operation_mask": 511
+          },
+          {
+            "caller": 5,
+            "domain": 80,
+            "operation_mask": 1
+          },
+          {
+            "caller": 6,
+            "domain": 30,
+            "operation_mask": 1
+          },
+          {
+            "caller": 7,
+            "domain": 50,
+            "operation_mask": 1
+          },
+          {
+            "caller": 8,
+            "domain": 40,
+            "operation_mask": 1
+          },
+          {
+            "caller": 9,
+            "domain": 60,
+            "operation_mask": 1
+          }
+        ],
+        "all_reserved_bytes_zero": true
+      },
+      "artifact_facts": {
+        "elf_bytes": "128360",
+        "role": "41",
+        "deps": "164",
+        "ready": "[b3, ac, ed, 86, 94, 37, 8b, 2c, 10, a0, 96, e2, 79, b7, eb, 17, bb, 76, 18, 22, dc, 78, b1, 59, c3, 87, f5, 1a, cb, 06, 57, 19]",
+        "package_revision": "[3b, dd, 3c, ea, bf, 22, f8, 3d, c7, f3, 90, e7, 10, c4, c3, 58, e6, ad, a1, a4, bf, 23, 5d, 26, 1f, 59, ba, be, 61, 32, 16, 15]",
+        "plan_bytes": "576",
+        "image_bytes": "86016",
+        "image_object": "35",
+        "mapping_count": "7",
+        "mapped_bytes": "393216",
+        "stack_bytes": "262144",
+        "handles": "5",
+        "bulk_windows": "2",
+        "catalog_mapping": "3",
+        "raw_mapping": "4"
+      },
+      "ready": "b3aced8694378b2c10a096e279b7eb17bb761822dc78b159c387f51acb065719",
+      "package_revision": "3bdd3ceabf22f83dc7f390e710c4c358e6ada1a4bf235d261f59babe61321615",
+      "plan_bytes": 576,
+      "image_bytes": 86016,
+      "mapping_count": 7,
+      "image_object": 35,
+      "mapped_bytes": 393216,
+      "mappings": [
+        {
+          "index": 0,
+          "kind": 1,
+          "permission": 5,
+          "security_class": 0,
+          "memory_bytes": 77824,
+          "alignment": 4096,
+          "source_offset": 0,
+          "source_bytes": 77824
+        },
+        {
+          "index": 1,
+          "kind": 1,
+          "permission": 1,
+          "security_class": 0,
+          "memory_bytes": 4096,
+          "alignment": 4096,
+          "source_offset": 77824,
+          "source_bytes": 4096
+        },
+        {
+          "index": 2,
+          "kind": 3,
+          "permission": 3,
+          "security_class": 0,
+          "memory_bytes": 32768,
+          "alignment": 4096,
+          "source_offset": 0,
+          "source_bytes": 0
+        },
+        {
+          "index": 3,
+          "kind": 3,
+          "permission": 3,
+          "security_class": 0,
+          "memory_bytes": 8192,
+          "alignment": 4096,
+          "source_offset": 0,
+          "source_bytes": 0
+        },
+        {
+          "index": 4,
+          "kind": 3,
+          "permission": 3,
+          "security_class": 0,
+          "memory_bytes": 4096,
+          "alignment": 4096,
+          "source_offset": 0,
+          "source_bytes": 0
+        },
+        {
+          "index": 5,
+          "kind": 1,
+          "permission": 1,
+          "security_class": 0,
+          "memory_bytes": 4096,
+          "alignment": 4096,
+          "source_offset": 81920,
+          "source_bytes": 4096
+        },
+        {
+          "index": 6,
+          "kind": 4,
+          "permission": 3,
+          "security_class": 0,
+          "memory_bytes": 262144,
+          "alignment": 4096,
+          "source_offset": 0,
+          "source_bytes": 0
+        }
+      ]
+    }
+  ],
+  "resource_errata": {
+    "success": true,
+    "finding": "P2 evidence/documentation: allocator/MM page units mixed",
+    "original_fixed_commit": "07c709786d7932f6fdf67cdbc815981e4c623acf",
+    "errata_commit": "cb12baf4125134af13432f8a9c450acb0f967a58",
+    "confirmed_in_original_b1_tasks": "2.2/2.3 resource evidence; original owner unchanged",
+    "preparation_max_bytes": 154660,
+    "allocator_page_bytes": 65536,
+    "allocator_pages": 3,
+    "mm_page_bytes": 4096,
+    "mm_pages": 48,
+    "reserved_committed_bytes": 196608,
+    "original_reported_mm_pages": 38,
+    "original_reported_bytes": 155648,
+    "understatement_bytes": 40960,
+    "decommit_allocator_range": [
+      0,
+      3
+    ],
+    "product_source_equal_paths": [
+      "crates/packaging/src/assembler_root.rs",
+      "crates/packaging/src/assembler_root_tests.rs",
+      "crates/runtime-native/assembler-linker.ld",
+      "crates/shared/src/system_boot.rs",
+      "crates/system-services/src/bin/assembler.rs"
+    ],
+    "changed_docs": [
+      {
+        "path": "openspec/changes/c5-normal-workspace-runtime/evidence/20261006-b1-m1-system-assembler-artifact.md",
+        "before_bytes": 8308,
+        "before_sha256": "7b86813aed40eb8639ac01c051aabf748c686548625f6e6d3801b5bb515a337d",
+        "after_bytes": 9291,
+        "after_sha256": "c7de314eb3f919af66601426f3199933908c6d335d55e160274bb087d99cb087",
+        "after_git_blob": "ce74f496fa7ab38e03f65485ac066836a04ae3cb",
+        "snapshot": "errata-inputs/openspec/changes/c5-normal-workspace-runtime/evidence/20261006-b1-m1-system-assembler-artifact.md"
+      },
+      {
+        "path": "openspec/changes/c5-normal-workspace-runtime/tasks.md",
+        "before_bytes": 13019,
+        "before_sha256": "7685f43c31bf74f91eed506a6af1f1405df5fe1481890aeb51c082fa4f693449",
+        "after_bytes": 13060,
+        "after_sha256": "ac96870494f09eadf19d1a22378ba05efcb26c79e7a7cc4ba87639a8eb16372d",
+        "after_git_blob": "84e7bb451cf1e26aee3b75fdbbbd6892fd6806b5",
+        "snapshot": "errata-inputs/openspec/changes/c5-normal-workspace-runtime/tasks.md"
+      },
+      {
+        "path": "openspec/changes/c5-normal-workspace-runtime/implementation-plan.md",
+        "before_bytes": 22319,
+        "before_sha256": "f4effd84da9c9cd353045b6cbfd0f9224ed349faab775ef74adff2664dcbbd65",
+        "after_bytes": 22360,
+        "after_sha256": "e649ef9aff00a973ca23b8fa6399ce3baaeada921143933240d20305ba9f898a",
+        "after_git_blob": "2344b24d42159dd4a5699738280099483566378d",
+        "snapshot": "errata-inputs/openspec/changes/c5-normal-workspace-runtime/implementation-plan.md"
+      },
+      {
+        "path": "openspec/changes/poc-to-target-cutover/plan.md",
+        "before_bytes": 1062152,
+        "before_sha256": "ecf516537efd4e86e655717d734fc6dd3ca199ab7a6c289ae90817a5d271968e",
+        "after_bytes": 1062193,
+        "after_sha256": "784f3e0ba15fc3fe60649fd58a5bb5da5314fea6ac9af86e04ca7630b5712d44",
+        "after_git_blob": "a95f7fa23f6b58575fda85909faea5d4fb0faf2a",
+        "snapshot": "errata-inputs/openspec/changes/poc-to-target-cutover/plan.md"
+      }
+    ],
+    "original_archive_preserved": true,
+    "product_runtime_change_needed": false,
+    "root_product_edits": 0,
+    "protected_key_accesses": 0
+  },
+  "cleanup": {
+    "success": true,
+    "removed_owned_temp": "/tmp/scriptos-root-b1-m1-system-assembler-elf-review-20261006-07c709786d79",
+    "canonical_temp": "/private/tmp/scriptos-root-b1-m1-system-assembler-elf-review-20261006-07c709786d79",
+    "file_count": 1396,
+    "unique_file_inodes": 1396,
+    "logical_bytes": 432976769,
+    "allocated_bytes": 436674560,
+    "cargo_logical_bytes": 422024952,
+    "pre_cleanup_durable_archive_readback": {
+      "path": "openspec/changes/poc-to-target-cutover/evidence/b1-m1-system-assembler-elf-fixed-20261006.tar.gz",
+      "bytes": 3939518,
+      "sha256": "e3de040ef6e8fb40ef7dd3c3c2e9a89ff4b3d0b7a42a852dd21f02e1b136e42a",
+      "members": 843,
+      "indexed_payloads": 842,
+      "payload_bytes": 17763497,
+      "all_payloads_readback_equal": true
+    },
+    "protected_key_accesses": 0,
+    "foreign_targets_removed": 0,
+    "completed_utc": "2026-10-06T05:25:25.232295+00:00"
+  },
+  "root_tool_oracle_history": {
+    "fixed_commit": "07c709786d7932f6fdf67cdbc815981e4c623acf",
+    "root_runner_failure": true,
+    "product_failure": false,
+    "cargo_exit_code": 0,
+    "passed_business": 49,
+    "affected_harness_names": [
+      "package_catalog::tests::only_the_assembler_role_may_describe_catalog",
+      "package_catalog::tests::authorized_assembler_reads_only_the_bound_catalog_range",
+      "package_catalog::tests::authorized_assembler_receives_the_encoded_receipt_when_catalog_is_bound"
+    ],
+    "incorrect_oracle": "all names start with assembler_",
+    "correct_oracle": "all harness names contain requested substring assembler_",
+    "passed_focused": 13,
+    "resume_policy": "Recheck all 14 host receipts and logs, retain them, skip those executions; no rerun of passed tests",
+    "initial_runner_sha256": "dba95ef48b473d402145314167c13adcf09a8082fd7d5bdeae9c7cf0ecf70f88"
+  },
+  "boundary": {
+    "formal_qemu_executions": 0,
+    "protected_key_accesses": 0,
+    "product_edits": 0,
+    "foreign_targets_removed": 0,
+    "full_machine_admission_proved": false,
+    "full_generation_resource_freeze": false,
+    "real_login_shell_app_deps_proved": false,
+    "whole_os_goal_status": "active",
+    "original_open_tasks": [
+      "B1 2.2",
+      "B1 2.3",
+      "B1 2.5",
+      "B2/B3/B4",
+      "F1/F2",
+      "BP2/BP3/BP4/BP5",
+      "A2-A4",
+      "Terminal/login and G1-G3 shell",
+      "F3-F5 app/deps and C6/C7"
+    ]
+  },
+  "receipts_after_archive": "Final independent QA, publication and goal-progress receipts retained in scratch outside this fixed archive; report/manifest excluded to avoid self-indexing cycles"
+}
