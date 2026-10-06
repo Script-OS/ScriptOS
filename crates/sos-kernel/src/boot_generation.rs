@@ -31,8 +31,9 @@ use shared::boot_kernel::{
     kernel_bootstrap_binding_digest, KernelBootstrapPlanError, KernelBootstrapPlanView,
 };
 use shared::boot_policy::{
-    BootServiceSetPolicyProfile, MachineBulkBufferWindowProfile, MachineDriverDmaWindowProfile,
-    MachineEndpointPolicyProfile, MachineHandlePublicationProfile,
+    BootServiceSetPolicyProfile, M1WorkspaceBootPolicyProfile, MachineBulkBufferWindowProfile,
+    MachineDriverDmaWindowProfile, MachineEndpointPolicyProfile, MachineHandlePublicationProfile,
+    M1_FOUNDATION_ROOT_COUNT,
 };
 
 use shared::block_service::{BLOCK_SERVICE_INTERFACE_ID, BLOCK_SERVICE_INTERFACE_REVISION};
@@ -217,6 +218,7 @@ pub struct AuthenticatedBootBundle<'a> {
 #[derive(Debug)]
 pub struct SemanticallyVerifiedBootBundle<'a> {
     authenticated: AuthenticatedBootBundle<'a>,
+    foundation_root_mask: u16,
     #[cfg(feature = "c4-memory-import")]
     memory_policy: BootMemoryImportPolicy,
     #[cfg(feature = "c4-memory-import")]
@@ -277,6 +279,8 @@ pub struct BootGenerationBlueprint {
     pub root_count: u32,
     pub pm_root_index: u32,
     pub mm_root_index: u32,
+    /// Health classification approved by the same exact root policy, never by PM argv or role names.
+    pub(crate) foundation_root_mask: u16,
     pub requirements: BootGenerationRequirements,
     roots: [Option<BootRootBlueprint>; MAX_BOOT_ROOTS],
 }
@@ -586,6 +590,12 @@ impl BootInitialHandleGrantApproval<'_> {
 }
 
 impl BootGenerationBlueprint {
+    pub(crate) const fn root_is_foundation(&self, index: u32) -> bool {
+        index < self.root_count
+            && index < MAX_BOOT_ROOTS as u32
+            && self.foundation_root_mask & (1u16 << index) != 0
+    }
+
     pub fn root(&self, index: usize) -> Option<BootRootBlueprint> {
         self.roots.get(index).copied().flatten()
     }
@@ -674,6 +684,11 @@ pub(crate) fn boot_generation_blueprint_for_test(
         root_count,
         pm_root_index,
         mm_root_index,
+        foundation_root_mask: if root_count >= MAX_BOOT_ROOTS as u32 {
+            u16::MAX
+        } else {
+            ((1u32 << root_count) - 1) as u16
+        },
         requirements,
         roots,
     }
@@ -797,6 +812,9 @@ pub trait BootRootPolicy {
 
     fn allows_root_set(&self, bundle: BootBundleView<'_>) -> bool;
 
+    /// Exact health closure for the approved root set. Omission or bits outside the set reject it.
+    fn foundation_root_mask(&self, root_count: u32) -> Option<u16>;
+
     fn allows_image_plan(
         &self,
         root_index: u32,
@@ -899,6 +917,7 @@ pub trait BootRootPolicy {
 pub struct ManifestBootRootPolicy<'profile> {
     trust_policy_epoch: u64,
     profile: BootServiceSetPolicyProfile<'profile>,
+    foundation_root_mask: u16,
 }
 
 impl<'profile> ManifestBootRootPolicy<'profile> {
@@ -917,8 +936,22 @@ impl<'profile> ManifestBootRootPolicy<'profile> {
             Some(Self {
                 trust_policy_epoch,
                 profile,
+                foundation_root_mask: u16::MAX >> (MAX_BOOT_ROOTS - profile.roots().len()),
             })
         }
+    }
+
+    /// Same pre-ELF checked M1 local profile, with its three Foundation roots retained for health.
+    /// This immutable policy adapter does not grant a source lease or runtime admission.
+    pub fn new_m1(
+        trust_policy_epoch: u64,
+        system: bool,
+        profile: BootServiceSetPolicyProfile<'profile>,
+    ) -> Option<Self> {
+        M1WorkspaceBootPolicyProfile::check_local_roots(system, profile)?;
+        let mut policy = Self::new(trust_policy_epoch, profile)?;
+        policy.foundation_root_mask = (1u16 << M1_FOUNDATION_ROOT_COUNT) - 1;
+        Some(policy)
     }
 
     pub const fn profile(self) -> BootServiceSetPolicyProfile<'profile> {
@@ -950,6 +983,10 @@ impl<'profile> ManifestBootRootPolicy<'profile> {
 }
 
 impl BootRootPolicy for ManifestBootRootPolicy<'_> {
+    fn foundation_root_mask(&self, root_count: u32) -> Option<u16> {
+        (root_count as usize == self.profile.roots().len()).then_some(self.foundation_root_mask)
+    }
+
     #[cfg(feature = "c4-memory-import")]
     fn runtime_memory_policy(&self) -> Option<BootMemoryImportPolicy> {
         let root = self.profile.root(0)?;
@@ -1318,6 +1355,11 @@ fn verify_boot_root_plans_into<'a, P: BootRootPolicy>(
     if !policy.allows_root_set(view) {
         return Err(BootGenerationVerificationError::RootSetPolicyDenied);
     }
+    let known_roots = u16::MAX >> (MAX_BOOT_ROOTS as u32 - header.root_count);
+    let foundation_root_mask = policy
+        .foundation_root_mask(header.root_count)
+        .filter(|mask| *mask != 0 && *mask & !known_roots == 0)
+        .ok_or(BootGenerationVerificationError::RootSetPolicyDenied)?;
     verify_kernel_bootstrap_plan(view)?;
     #[cfg(feature = "c4-memory-import")]
     let memory_policy = policy
@@ -1335,6 +1377,7 @@ fn verify_boot_root_plans_into<'a, P: BootRootPolicy>(
     // slot remains unpublished on error; none of these authority-free fields owns a resource.
     unsafe {
         core::ptr::addr_of_mut!((*ptr).authenticated).write(authenticated);
+        core::ptr::addr_of_mut!((*ptr).foundation_root_mask).write(foundation_root_mask);
         #[cfg(feature = "c4-memory-import")]
         {
             core::ptr::addr_of_mut!((*ptr).memory_policy).write(memory_policy);
@@ -2589,6 +2632,15 @@ fn derive_boot_generation_blueprint(
     // one locally minted object identity, even when two immutable mappings have equal bytes.
     requirements.memory_objects = requirements.mapping_records;
 
+    let pm_root_index =
+        pm_root_index.ok_or(BootGenerationVerificationError::BlueprintCapacityExceeded)?;
+    let mm_root_index =
+        mm_root_index.ok_or(BootGenerationVerificationError::BlueprintCapacityExceeded)?;
+    let foundation_core = (1u16 << pm_root_index) | (1u16 << mm_root_index);
+    if semantic.foundation_root_mask & foundation_core != foundation_core {
+        return Err(BootGenerationVerificationError::RootSetPolicyDenied);
+    }
+
     Ok(BootGenerationBlueprint {
         #[cfg(feature = "c4-memory-import")]
         memory_policy: semantic.memory_policy,
@@ -2603,10 +2655,9 @@ fn derive_boot_generation_blueprint(
         trust_policy_epoch: receipt.trust_policy_epoch(),
         generation_sequence: receipt.generation_sequence(),
         root_count: header.root_count,
-        pm_root_index: pm_root_index
-            .ok_or(BootGenerationVerificationError::BlueprintCapacityExceeded)?,
-        mm_root_index: mm_root_index
-            .ok_or(BootGenerationVerificationError::BlueprintCapacityExceeded)?,
+        foundation_root_mask: semantic.foundation_root_mask,
+        pm_root_index,
+        mm_root_index,
         requirements,
         roots,
     })
@@ -3951,6 +4002,7 @@ mod tests {
         #[cfg(feature = "c4-memory-import")]
         memory_limits: Option<MemoryPageLimits>,
         root_set: bool,
+        foundation_roots: Option<u16>,
         image: bool,
         context: bool,
         handle: bool,
@@ -3962,6 +4014,10 @@ mod tests {
     }
 
     impl BootRootPolicy for TestBootRootPolicy {
+        fn foundation_root_mask(&self, root_count: u32) -> Option<u16> {
+            (root_count == 2).then_some(self.foundation_roots).flatten()
+        }
+
         #[cfg(feature = "c4-memory-import")]
         fn runtime_memory_policy(&self) -> Option<BootMemoryImportPolicy> {
             self.memory_policy
@@ -4100,12 +4156,17 @@ mod tests {
     }
 
     struct ThreeRootPolicy {
+        foundation_roots: u16,
         driver_dma_windows: &'static [MachineDriverDmaWindowProfile],
         bulk_buffer_windows: &'static [MachineBulkBufferWindowProfile],
         mm_endpoint: &'static MachineEndpointPolicyProfile,
     }
 
     impl BootRootPolicy for ThreeRootPolicy {
+        fn foundation_root_mask(&self, root_count: u32) -> Option<u16> {
+            (root_count == 3).then_some(self.foundation_roots)
+        }
+
         #[cfg(feature = "c4-memory-import")]
         fn runtime_memory_policy(&self) -> Option<BootMemoryImportPolicy> {
             Some(memory_policy_for_test())
@@ -4338,16 +4399,19 @@ mod tests {
     const NO_DRIVER_DMA_WINDOWS: &[MachineDriverDmaWindowProfile] = &[];
     const NO_BULK_BUFFER_WINDOWS: &[MachineBulkBufferWindowProfile] = &[];
     const THREE_ROOT_POLICY: ThreeRootPolicy = ThreeRootPolicy {
+        foundation_roots: 7,
         driver_dma_windows: NO_DRIVER_DMA_WINDOWS,
         bulk_buffer_windows: NO_BULK_BUFFER_WINDOWS,
         mm_endpoint: &packaging::qemu_virt_m1_c3::MM_SYSTEM_MEMORY_ENDPOINT_POLICY,
     };
     const THREE_ROOT_DMA_POLICY: ThreeRootPolicy = ThreeRootPolicy {
+        foundation_roots: 7,
         driver_dma_windows: &TEST_DRIVER_DMA_WINDOWS,
         bulk_buffer_windows: NO_BULK_BUFFER_WINDOWS,
         mm_endpoint: &packaging::qemu_virt_m1_c3::MM_SYSTEM_MEMORY_ENDPOINT_POLICY,
     };
     const THREE_ROOT_BULK_POLICY: ThreeRootPolicy = ThreeRootPolicy {
+        foundation_roots: 7,
         driver_dma_windows: NO_DRIVER_DMA_WINDOWS,
         bulk_buffer_windows: &TEST_BULK_BUFFER_WINDOWS,
         mm_endpoint: &packaging::qemu_virt_m1_c3::MM_SYSTEM_MEMORY_ENDPOINT_POLICY,
@@ -4359,6 +4423,7 @@ mod tests {
         #[cfg(feature = "c4-memory-import")]
         memory_limits: Some(memory_limits_for_test()),
         root_set: true,
+        foundation_roots: Some(3),
         image: true,
         context: true,
         handle: true,
@@ -16296,6 +16361,76 @@ mod tests {
             ),
             Err(BootGenerationLedgerError::InvalidRootReceipt)
         ));
+    }
+
+    #[test]
+    fn verified_foundation_classification_survives_the_original_source_projection() {
+        let bytes = semantic_three_root_bundle();
+        let authenticated = verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap();
+        for foundation_roots in [3, 7] {
+            let policy = ThreeRootPolicy {
+                foundation_roots,
+                ..THREE_ROOT_POLICY
+            };
+            let mut output = MaybeUninit::uninit();
+            prepare_verified_boot_generation_source_into(
+                authenticated,
+                source_lease(&bytes),
+                &policy,
+                &mut output,
+            )
+            .unwrap();
+            let source = unsafe { output.assume_init() };
+            let blueprint = source.blueprint();
+            assert!(blueprint.root_is_foundation(blueprint.pm_root_index));
+            assert!(blueprint.root_is_foundation(blueprint.mm_root_index));
+            assert_eq!(blueprint.root_is_foundation(2), foundation_roots == 7);
+            for index in [3, 16, u32::MAX] {
+                assert!(!blueprint.root_is_foundation(index));
+            }
+            assert_eq!(
+                blueprint.bundle_digest,
+                authenticated.receipt().bundle_digest()
+            );
+            assert_eq!(source.source_lease(), source_lease(&bytes));
+        }
+    }
+
+    #[test]
+    fn verified_foundation_classification_rejects_missing_unknown_and_coreless_masks() {
+        let bytes = semantic_bundle(true, true, 0x11, [0xA5; 32]);
+        let authenticated = verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap();
+        for foundation_roots in [None, Some(0), Some(4), Some(u16::MAX)] {
+            let policy = TestBootRootPolicy {
+                foundation_roots,
+                ..ALLOW_ROOTS
+            };
+            assert_eq!(
+                verify_boot_root_plans(authenticated, &policy).unwrap_err(),
+                BootGenerationVerificationError::RootSetPolicyDenied
+            );
+        }
+        for foundation_roots in [1, 2] {
+            let policy = TestBootRootPolicy {
+                foundation_roots: Some(foundation_roots),
+                ..ALLOW_ROOTS
+            };
+            let semantic = verify_boot_root_plans(authenticated, &policy).unwrap();
+            assert_eq!(
+                prepare_boot_generation_materialization(semantic, source_lease(&bytes))
+                    .unwrap_err(),
+                BootGenerationVerificationError::RootSetPolicyDenied
+            );
+            assert_eq!(
+                prepare_verified_boot_generation_source_into(
+                    authenticated,
+                    source_lease(&bytes),
+                    &policy,
+                    &mut MaybeUninit::uninit(),
+                ),
+                Err(BootGenerationVerificationError::RootSetPolicyDenied)
+            );
+        }
     }
 
     #[test]

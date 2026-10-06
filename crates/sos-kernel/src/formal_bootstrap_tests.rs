@@ -635,6 +635,34 @@ fn input_with_root_digest_drift(fixture: &Fixture) -> FormalKernelBootInput<'sta
 }
 
 #[test]
+fn m1_compiled_policy_classifies_only_its_checked_local_foundation() {
+    for system in [true, false] {
+        let fixture = fixture(system);
+        let count = if system { 9 } else { 4 };
+        let policy = input(&fixture).root_policy().unwrap();
+        assert_eq!(policy.foundation_root_mask(count), Some(7));
+        assert_eq!(policy.foundation_root_mask(count + 1), None);
+        assert!(ManifestBootRootPolicy::new_m1(13, !system, fixture.roots).is_none());
+        assert!(ManifestBootRootPolicy::new_m1(0, system, fixture.roots).is_none());
+        // The historical single-kernel adapter retains its all-root health closure.
+        let single = ManifestBootRootPolicy::new(13, fixture.roots).unwrap();
+        assert_eq!(
+            single.foundation_root_mask(count),
+            Some((1u16 << count) - 1)
+        );
+
+        let mut roots = fixture.roots.roots().to_vec();
+        roots[3].direct_dependency_mask &= !(1 << 2);
+        let incomplete = BootServiceSetPolicyProfile::new_with_runtime_memory(
+            &roots,
+            fixture.roots.runtime_memory().unwrap(),
+        )
+        .unwrap();
+        assert!(ManifestBootRootPolicy::new_m1(13, system, incomplete).is_none());
+    }
+}
+
+#[test]
 fn m1_local_system_and_normal_bundles_build_the_original_bootstrap_root() {
     for is_system in [true, false] {
         let fixture = fixture(is_system);

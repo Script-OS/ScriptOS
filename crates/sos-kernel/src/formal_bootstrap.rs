@@ -14,7 +14,7 @@ use shared::boot_kernel::{
     KERNEL_BOOTSTRAP_ENTRY_VSSTATUS, KERNEL_BOOTSTRAP_IDENTITY_ADDRESS_END,
     KERNEL_BOOTSTRAP_MAX_MAPPINGS, KERNEL_BOOTSTRAP_PLACEMENT_GROUPS, KERNEL_PAGE_BYTES,
 };
-use shared::boot_policy::{BootServiceSetPolicyProfile, M1WorkspaceBootPolicyProfile};
+use shared::boot_policy::BootServiceSetPolicyProfile;
 use shared::boot_private_handoff::{
     BootPrivateHandoffError, BootPrivateHandoffPage, HandoffOperation, HandoffOwner, HandoffStatus,
     BOOT_PRIVATE_CONTROL_VIRTUAL_BASE, BOOT_PRIVATE_CONTROL_WINDOW_BASE,
@@ -121,7 +121,7 @@ pub enum FormalKernelBootInput<'profile> {
 
 impl<'profile> FormalKernelBootInput<'profile> {
     pub fn root_policy(self) -> Result<ManifestBootRootPolicy<'profile>, FormalBootstrapError> {
-        let (epoch, roots) = match self {
+        let (epoch, roots, m1_system) = match self {
             Self::SingleKernel {
                 trust_policy_epoch,
                 roots,
@@ -131,7 +131,7 @@ impl<'profile> FormalKernelBootInput<'profile> {
                 if machine_policy_digest == [0; 32] {
                     return Err(FormalBootstrapError::InvalidCompiledInput);
                 }
-                (trust_policy_epoch, roots)
+                (trust_policy_epoch, roots, None)
             }
             Self::M1Local {
                 trust_policy_epoch,
@@ -141,8 +141,6 @@ impl<'profile> FormalKernelBootInput<'profile> {
                 stack_bytes,
                 page_table_bytes,
             } => {
-                let roots = M1WorkspaceBootPolicyProfile::check_local_roots(system, roots)
-                    .ok_or(FormalBootstrapError::InvalidCompiledInput)?;
                 let windows = placement.windows();
                 if stack_bytes == 0
                     || stack_bytes % KERNEL_PAGE_BYTES != 0
@@ -156,10 +154,14 @@ impl<'profile> FormalKernelBootInput<'profile> {
                 {
                     return Err(FormalBootstrapError::InvalidCompiledInput);
                 }
-                (trust_policy_epoch, roots)
+                (trust_policy_epoch, roots, Some(system))
             }
         };
-        ManifestBootRootPolicy::new(epoch, roots).ok_or(FormalBootstrapError::InvalidCompiledInput)
+        match m1_system {
+            Some(system) => ManifestBootRootPolicy::new_m1(epoch, system, roots),
+            None => ManifestBootRootPolicy::new(epoch, roots),
+        }
+        .ok_or(FormalBootstrapError::InvalidCompiledInput)
     }
 
     /// Validate the immutable control snapshot before exposing its source window.
