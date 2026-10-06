@@ -113,6 +113,10 @@ pub enum DeviceGatewayStatus {
     /// Exact retry proved that the named operation owns a terminal abort tombstone and no
     /// cross-layer resource remains live. This is stronger than a generic stale-operation error.
     TerminalAborted = 6,
+    /// The exact Revoking lease remains retained because hardware reset/queue/interrupt
+    /// readback has not established quiescence. Only QuiesceDevice/StopAndReleaseDevice may
+    /// return this status, with a zero payload; it does not grant stop or resource release.
+    ResetPending = 7,
 }
 
 impl DeviceGatewayStatus {
@@ -125,6 +129,7 @@ impl DeviceGatewayStatus {
             4 => Some(Self::Exhausted),
             5 => Some(Self::WrongState),
             6 => Some(Self::TerminalAborted),
+            7 => Some(Self::ResetPending),
             _ => None,
         }
     }

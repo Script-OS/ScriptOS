@@ -167,27 +167,34 @@ fn pm_main(context: StartupContext<'static>) -> ! {
                 break true;
             }
         };
-        if !commit_eligible {
-            continue;
-        }
-
-        let deadline = request_deadline(clock).unwrap_or_else(|error| {
-            fail_after_ready(
-                PmBootstrapFailureStage::Deadline,
-                kernel_call_failure_status(error),
-            )
-        });
-        let commit = TrapCall::start_commit(permit, deadline).unwrap_or_else(|status| {
-            fail_after_ready(PmBootstrapFailureStage::StartCommit, status)
-        });
-        unsafe { invoke(commit) }
-            .and_then(runtime_native::trap::StartCommitResult::from_call_success)
-            .unwrap_or_else(|error| {
+        if commit_eligible {
+            let deadline = request_deadline(clock).unwrap_or_else(|error| {
                 fail_after_ready(
-                    PmBootstrapFailureStage::StartCommit,
+                    PmBootstrapFailureStage::Deadline,
                     kernel_call_failure_status(error),
                 )
             });
+            let commit = TrapCall::start_commit(permit, deadline).unwrap_or_else(|status| {
+                fail_after_ready(PmBootstrapFailureStage::StartCommit, status)
+            });
+            let result = unsafe { invoke(commit) }
+                .and_then(runtime_native::trap::StartCommitResult::from_call_success)
+                .unwrap_or_else(|error| {
+                    fail_after_ready(
+                        PmBootstrapFailureStage::StartCommit,
+                        kernel_call_failure_status(error),
+                    )
+                });
+            if let runtime_native::trap::StartCommitResult::TargetFailed { status, .. } = result {
+                #[cfg(feature = "m1-boot")]
+                let seed = root_index >= M1_FOUNDATION_ROOT_COUNT;
+                #[cfg(not(feature = "m1-boot"))]
+                let seed = false;
+                if !seed {
+                    fail_after_ready(PmBootstrapFailureStage::StartCommit, status);
+                }
+            }
+        }
 
         let close = TrapCall::close_start_permit(permit).unwrap_or_else(|status| {
             fail_after_ready(PmBootstrapFailureStage::PermitClose, status)
@@ -458,7 +465,11 @@ mod tests {
         queue.push_back((
             TrapCall::start_commit(pm_child_start_permit(root_index).unwrap(), deadline).unwrap(),
             Ok(KernelCallSuccess {
-                words: [1, sequence, 0],
+                words: [
+                    shared::kernel_abi::START_COMMIT_OUTCOME_STARTED,
+                    1,
+                    sequence,
+                ],
             }),
         ));
         queue.push_back((
@@ -656,7 +667,9 @@ mod tests {
         queue_clock(&mut queue, ticks, epoch);
         queue.push_back((
             TrapCall::start_commit(pm_child_start_permit(1).unwrap(), deadline).unwrap(),
-            Ok(KernelCallSuccess { words: [1, 1, 0] }),
+            Ok(KernelCallSuccess {
+                words: [shared::kernel_abi::START_COMMIT_OUTCOME_STARTED, 1, 1],
+            }),
         ));
         queue.push_back((
             TrapCall::close_start_permit(pm_child_start_permit(1).unwrap()).unwrap(),
@@ -767,7 +780,12 @@ mod m1_tests {
         assert_eq!(stopped.0, stop_after);
     }
 
-    fn run_roster(system: bool, root_count: u32, terminal_from: Option<u32>) {
+    fn run_roster(
+        system: bool,
+        root_count: u32,
+        terminal_from: Option<u32>,
+        target_failed: Option<u32>,
+    ) {
         let clock = m1_pm_boot_clock_handle(root_count).unwrap();
         let ticks = 100;
         let epoch = 1;
@@ -817,6 +835,7 @@ mod m1_tests {
                 }),
             ));
             if terminal_from.is_some_and(|first| child >= first) {
+                queue.push_back((TrapCall::close_start_permit(permit).unwrap(), empty()));
                 continue;
             }
             queue.push_back((
@@ -828,9 +847,30 @@ mod m1_tests {
             queue.push_back((
                 TrapCall::start_commit(permit, deadline).unwrap(),
                 Ok(KernelCallSuccess {
-                    words: [1, child as u64, 0],
+                    words: if target_failed == Some(child) {
+                        [
+                            shared::kernel_abi::START_COMMIT_OUTCOME_TARGET_FAILED,
+                            child as u64,
+                            KernelStatus::ProviderDead as u64,
+                        ]
+                    } else {
+                        [
+                            shared::kernel_abi::START_COMMIT_OUTCOME_STARTED,
+                            child as u64,
+                            child as u64,
+                        ]
+                    },
                 }),
             ));
+            if target_failed == Some(child) && child < M1_FOUNDATION_ROOT_COUNT {
+                let exit = TrapCall::process_exit_declare(
+                    KernelStatus::ProviderDead as u32,
+                    PmBootstrapFailureStage::StartCommit as u32,
+                );
+                queue.push_back((exit, empty()));
+                run_until_stop(startup(system), queue, exit);
+                return;
+            }
             queue.push_back((TrapCall::close_start_permit(permit).unwrap(), empty()));
         }
         queue.push_back((TrapCall::yield_now(), empty()));
@@ -839,22 +879,53 @@ mod m1_tests {
 
     #[test]
     fn normal_pm_consumes_only_three_local_permits_then_yields() {
-        run_roster(false, M1_NORMAL_ROOT_COUNT, None);
+        run_roster(false, M1_NORMAL_ROOT_COUNT, None, None);
     }
 
     #[test]
     fn system_pm_consumes_only_eight_local_permits_then_yields() {
-        run_roster(true, M1_SYSTEM_ROOT_COUNT, None);
+        run_roster(true, M1_SYSTEM_ROOT_COUNT, None, None);
     }
 
     #[test]
     fn normal_seed_terminal_does_not_declare_pm_exit() {
-        run_roster(false, M1_NORMAL_ROOT_COUNT, Some(M1_FOUNDATION_ROOT_COUNT));
+        run_roster(
+            false,
+            M1_NORMAL_ROOT_COUNT,
+            Some(M1_FOUNDATION_ROOT_COUNT),
+            None,
+        );
     }
 
     #[test]
     fn system_seed_terminal_preserves_pm_while_observing_remaining_seeds() {
-        run_roster(true, M1_SYSTEM_ROOT_COUNT, Some(M1_FOUNDATION_ROOT_COUNT));
+        run_roster(
+            true,
+            M1_SYSTEM_ROOT_COUNT,
+            Some(M1_FOUNDATION_ROOT_COUNT),
+            None,
+        );
+    }
+
+    #[test]
+    fn seed_target_failed_closes_the_same_permit_and_continues_roster() {
+        run_roster(
+            false,
+            M1_NORMAL_ROOT_COUNT,
+            None,
+            Some(M1_FOUNDATION_ROOT_COUNT),
+        );
+        run_roster(
+            true,
+            M1_SYSTEM_ROOT_COUNT,
+            None,
+            Some(M1_FOUNDATION_ROOT_COUNT),
+        );
+    }
+
+    #[test]
+    fn foundation_target_failed_declares_pm_exit_at_start_commit() {
+        run_roster(false, M1_NORMAL_ROOT_COUNT, None, Some(1));
     }
 
     #[test]

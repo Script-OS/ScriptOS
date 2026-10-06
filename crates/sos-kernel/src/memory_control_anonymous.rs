@@ -463,8 +463,9 @@ impl MemoryControlAuthority {
         self.anonymous_operations.iter().all(Option::is_none)
     }
 
-    /// One recovery step from the original journal after whole-generation D90/IPC/Device
-    /// closure. No Native request or current MM capability can select an operation here.
+    /// One recovery step from the original journal after the selected D90/IPC/Device closure.
+    /// A local seed Term selects only that frozen target while the original MM stays Active;
+    /// whole-generation recovery retains the original Revoking gate and visits every record.
     pub(crate) fn progress_exited_anonymous<
         const P: usize,
         const T: usize,
@@ -483,6 +484,7 @@ impl MemoryControlAuthority {
         fault: &mut FaultDispatchAuthority<T, A, FV>,
         resident: &mut ResidentPageAuthority<RP, RA>,
         generation: BootGenerationId,
+        selected_root: Option<TerminationFact>,
         mut exchange: impl FnMut(
             WorkspaceMemoryAction,
             MemoryOperationRequest,
@@ -493,22 +495,50 @@ impl MemoryControlAuthority {
         if self.anonymous_exit_complete() {
             return Ok(false);
         }
-        let MemoryControlSlot::Revoking {
-            binding: control_binding,
-            ..
-        } = self.slot
-        else {
-            return Err(KernelStatus::WrongState);
+        let control_binding = match (selected_root, self.slot) {
+            (None, MemoryControlSlot::Revoking { binding, .. }) => binding,
+            (Some(termination), MemoryControlSlot::Active { binding, start, .. }) => {
+                if lifecycle.termination_fact(termination.process)? != termination
+                    || !matches!(termination.context.map(|context| context.subject),
+                        Some(ExecutionSubject::BootRoot { generation: found, .. }) if found == generation)
+                    || lifecycle.start_fact(binding.mm_process)? != start
+                    || lifecycle.process_lifecycle(binding.mm_process)?
+                        != crate::lifecycle::ProcessLifecycle::Live
+                {
+                    return Err(KernelStatus::StalePermit);
+                }
+                binding
+            }
+            _ => return Err(KernelStatus::WrongState),
         };
         if control_binding.generation != generation {
             return Err(KernelStatus::StalePermit);
         }
         let binding = self.anonymous_import.ok_or(KernelStatus::WrongState)?;
-        if self.anonymous_operations.iter().flatten().all(is_terminal) {
-            // Whole-generation closure also abandons all client replay lifetimes. Retire one
-            // terminal HS record before MemoryControl itself can become permanently Retired.
+        let is_selected = |op: &AnonymousOperation| {
+            selected_root.is_none_or(|termination| {
+                op.projection
+                    .is_some_and(|projection| projection.start().process == termination.process)
+            })
+        };
+        if !self.anonymous_operations.iter().flatten().any(is_selected) {
+            return Ok(false);
+        }
+        if self
+            .anonymous_operations
+            .iter()
+            .flatten()
+            .filter(|op| is_selected(op))
+            .all(is_terminal)
+        {
+            // The selected frozen owner's replay lifetime closes with its original HS ACK.
             // Unknown ACK retains the original journal and keeps the outer D90 gate closed.
-            for op in self.anonymous_operations.iter().flatten() {
+            for op in self
+                .anonymous_operations
+                .iter()
+                .flatten()
+                .filter(|op| is_selected(op))
+            {
                 if let Some(projection) = op.projection {
                     if !matches!(projection.start().context.subject,
                         ExecutionSubject::BootRoot { generation: found, .. } if found == generation)
@@ -521,16 +551,16 @@ impl MemoryControlAuthority {
             let index = self
                 .anonymous_operations
                 .iter()
-                .position(Option::is_some)
+                .position(|op| op.as_ref().is_some_and(is_selected))
                 .unwrap();
             self.retire_anonymous_record(resident, generation, binding, index, &mut exchange)?;
             return Ok(true);
         }
-        // Validate every retained target before selecting work. A live or torn owner cannot
+        // Validate every selected target before selecting work. A live or torn owner cannot
         // hide behind an earlier terminal operation. Preserve always precedes Virtual release.
         let mut selected = None;
         for (index, op) in self.anonymous_operations.iter().enumerate() {
-            let Some(op) = op.as_ref().filter(|op| !is_terminal(op)) else {
+            let Some(op) = op.as_ref().filter(|op| is_selected(op) && !is_terminal(op)) else {
                 continue;
             };
             let projection = op.projection.ok_or(KernelStatus::StalePermit)?;
@@ -601,7 +631,8 @@ impl MemoryControlAuthority {
             }
             MemoryControlAnonymousMethod::Reserve => {
                 if self.anonymous_operations.iter().flatten().any(|other| {
-                    other.request.method == MemoryControlAnonymousMethod::Preserve
+                    is_selected(other)
+                        && other.request.method == MemoryControlAnonymousMethod::Preserve
                         && !is_terminal(other)
                         && (other.request.object == op.request.object
                             || other.request.mapping_id == op.request.mapping_id)

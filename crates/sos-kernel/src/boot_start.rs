@@ -18,7 +18,7 @@ use crate::{
     boot_generation_ledger::{
         BootGenerationHealth, BootGenerationLedger, BootGenerationLedgerError,
         BootGenerationWaitCommit, BootRootStartPlan, DeviceGatewayOperationAuthority,
-        PreparedBootPmTermination as PreparedBootPmLedgerTermination, PreparedBootRootAbandon,
+        PreparedBootPmTermination as PreparedBootPmLedgerTermination, PreparedBootRootFailure,
         PreparedBootRootStart, PreparedBootRootTermination,
     },
     boot_machine_facets::{BootMachineFacetAuthority, PreparedBootMachineFacetActivation},
@@ -400,11 +400,15 @@ pub(crate) fn abandon_post_mm_root<
     resident: &mut ResidentPageAuthority<RESIDENT_PAGES, RESIDENT_ATTACHMENTS>,
     coordinator: ObjectRef,
     permit: ObjectRef,
+    scratch: &mut BootStartScratch<PUBLICATION_PERMITS>,
 ) -> Result<BootGenerationWaitCommit<TerminationFact, WAIT_THREADS>, BootRootStartError> {
     let ledger_plan = ledger
         .preflight_permit_abandon_with_wait(coordinator, permit, endpoints.wait_core_mut())
         .map_err(BootRootStartError::LedgerRejected)?;
     let root = ledger_plan.root_start();
+    let output = scratch.abort_slot_mut().as_mut_ptr();
+    // Each proof enters the existing operation scratch only after its preflight succeeds.
+    unsafe { core::ptr::addr_of_mut!((*output).ledger_plan).write(ledger_plan) };
     let lease = ledger
         .preflight_root_view_lease(root)
         .map_err(BootRootStartError::LedgerRejected)?;
@@ -413,18 +417,29 @@ pub(crate) fn abandon_post_mm_root<
         .map_err(BootRootStartError::AuthorityRejected)?;
     reject_pending_boot_device_publication(table_abort.initial_objects(), devices)
         .map_err(|_| BootRootStartError::DeviceReconciliationRequired)?;
+    unsafe { core::ptr::addr_of_mut!((*output).table_abort).write(table_abort) };
+    let table_abort = unsafe { &*core::ptr::addr_of!((*output).table_abort) };
     let start_failure = lifecycle
         .prepare_boot_start_failure_from_ledger(root, Some(coordinator))
         .map_err(BootRootStartError::AuthorityRejected)?;
+    unsafe { core::ptr::addr_of_mut!((*output).start_failure).write(start_failure) };
     let detach = lifecycle
         .preflight_boot_unpublished_detach(root, lease, fault, resident)
         .map_err(BootRootStartError::AuthorityRejected)?;
+    unsafe { core::ptr::addr_of_mut!((*output).detach).write(detach) };
     let fault_rollback = fault
         .prepare_unpublished_fault_rollback(lease)
         .map_err(BootRootStartError::AuthorityRejected)?;
+    unsafe { core::ptr::addr_of_mut!((*output).fault_rollback).write(fault_rollback) };
     let (publication_records, publication_record_count) = publication_permits
         .prepared_boot_provider_records(root.process(), root.context())
         .map_err(BootRootStartError::AuthorityRejected)?;
+
+    unsafe {
+        core::ptr::addr_of_mut!((*output).publication_records).write(publication_records);
+        core::ptr::addr_of_mut!((*output).publication_record_count).write(publication_record_count);
+    }
+    let publication_records = unsafe { &*core::ptr::addr_of!((*output).publication_records) };
 
     let mut table_provider_endpoints = [None; MAX_INITIAL_HANDLE_ENTRIES];
     let mut table_provider_endpoint_count = 0usize;
@@ -506,7 +521,6 @@ pub(crate) fn abandon_post_mm_root<
 
     commit_abandonment(
         ledger,
-        ledger_plan,
         lifecycle,
         endpoints,
         publication_permits,
@@ -516,11 +530,8 @@ pub(crate) fn abandon_post_mm_root<
         devices,
         fault,
         resident,
-        detach,
-        fault_rollback,
-        table_abort,
-        start_failure,
-        &publication_records[..publication_record_count],
+        KernelStatus::OperationDenied,
+        scratch,
     )
 }
 
@@ -854,6 +865,14 @@ pub(crate) unsafe fn prepare_boot_pm_termination_into<
     let mut prepared_child_permits = [None; MAX_BOOT_ROOTS];
 
     for (root_index, root) in ledger_plan.unstarted_roots().iter().copied().enumerate() {
+        if ledger_plan.completed_root_mask() & (1u16 << root_index) != 0 {
+            if root.is_some() {
+                return Err(BootPmTerminationError::LedgerRejected(
+                    BootGenerationLedgerError::InvalidFailureFact,
+                ));
+            }
+            continue;
+        }
         let Some(root) = root else { continue };
         if require_terminal_child_sources {
             let source =
@@ -1098,6 +1117,9 @@ pub(crate) unsafe fn prepare_boot_pm_termination_into<
         provider.newly_closing_count(),
     )
     .map_err(BootPmTerminationError::AuthorityRejected)?;
+    ledger
+        .preflight_retained_terminal_permit_sources(endpoints.wait_core())
+        .map_err(BootPmTerminationError::LedgerRejected)?;
     let (ledger_events, ledger_event_count) = ledger_plan.readiness_events();
     let event_count = ledger_event_count
         .checked_add(provider.destroy_events().len())
@@ -1204,6 +1226,9 @@ pub(crate) unsafe fn commit_boot_pm_termination_in_place<
 
     // Revalidate the newly joined provider and Wait proofs before child cleanup can mutate
     // any authority. The caller retains the same mutation gate through the whole tail.
+    ledger
+        .revalidate_pm_termination_selection(unsafe { prepared.ledger.assume_init_ref() })
+        .expect("PM D90 completed-root selection must remain exact before child cleanup");
     endpoints
         .revalidate_begin_provider_death(unsafe { prepared.provider.assume_init_ref() })
         .expect("PM D90 provider proof must remain exact before child cleanup");
@@ -1581,6 +1606,9 @@ fn prepare_started_boot_root_d90_core<
     )
     .map_err(BootRootExitError::AuthorityRejected)?;
 
+    ledger
+        .preflight_retained_terminal_permit_sources(endpoints.wait_core())
+        .map_err(BootRootExitError::LedgerRejected)?;
     let (ledger_events, ledger_event_count) = ledger_plan.readiness_events();
     let provider_event_count = provider.destroy_events().len();
     let event_count = ledger_event_count.checked_add(provider_event_count).ok_or(
@@ -1710,6 +1738,9 @@ pub(crate) unsafe fn prepare_ordinary_boot_root_d90_core_into<
         provider_ref.newly_closing_count(),
     )
     .map_err(BootRootExitError::AuthorityRejected)?;
+    ledger
+        .preflight_retained_terminal_permit_sources(endpoints.wait_core())
+        .map_err(BootRootExitError::LedgerRejected)?;
     let (ledger_events, ledger_event_count) = ledger_ref.readiness_events();
     let provider_event_count = provider_ref.destroy_events().len();
     let event_count = ledger_event_count.checked_add(provider_event_count).ok_or(
@@ -3076,7 +3107,7 @@ impl<const THREADS: usize> From<BootRootStartError> for BootRootStartFailure<THR
 }
 
 struct PreparedPostMmAbortPlan<const PUBLICATION_PERMITS: usize> {
-    ledger_plan: PreparedBootRootStart,
+    ledger_plan: PreparedBootRootFailure,
     table_abort: PreparedBootRootHandleAbort,
     start_failure: PreparedBootStartFailure,
     detach: crate::lifecycle::PreparedBootUnpublishedDetach,
@@ -3133,7 +3164,7 @@ fn preflight_post_mm_abort_prefix<
     let output = output.as_mut_ptr();
     // Each proof enters its final slot as soon as its own preflight succeeds. A later error
     // leaves an unpublished, drop-free prefix; neither caller observes it on that path.
-    unsafe { core::ptr::addr_of_mut!((*output).ledger_plan).write(ledger_plan) };
+    unsafe { core::ptr::addr_of_mut!((*output).ledger_plan).write(ledger_plan.failure_plan()) };
     let root = ledger_plan.root_start();
     let lease = ledger
         .preflight_root_view_lease(root)
@@ -3994,7 +4025,6 @@ fn commit_abandonment<
     const INVOCATIONS: usize,
 >(
     ledger: &mut BootGenerationLedger,
-    ledger_plan: PreparedBootRootAbandon,
     lifecycle: &mut StartCommitAuthority<
         PROCESSES,
         THREADS,
@@ -4020,15 +4050,31 @@ fn commit_abandonment<
     devices: &mut DeviceAuthority<DEVICES, DEVICE_ATTACHMENTS>,
     fault: &mut FaultDispatchAuthority<THREADS, ADDRESS_SPACES, MAX_LAYOUT_MAPPINGS>,
     resident: &mut ResidentPageAuthority<RESIDENT_PAGES, RESIDENT_ATTACHMENTS>,
-    detach: crate::lifecycle::PreparedBootUnpublishedDetach,
-    fault_rollback: crate::fault::PreparedUnpublishedFaultRollback<MAX_LAYOUT_MAPPINGS>,
-    table_abort: PreparedBootRootHandleAbort,
-    start_failure: PreparedBootStartFailure,
-    publication_records: &[Option<BootPublicationPermitRecord>],
+    status: KernelStatus,
+    scratch: &mut BootStartScratch<PUBLICATION_PERMITS>,
 ) -> Result<BootGenerationWaitCommit<TerminationFact, WAIT_THREADS>, BootRootStartError> {
+    // SAFETY: the coordinator's sibling preflight returned Ok only after writing every field.
+    let admission = unsafe { scratch.abort_slot_mut().assume_init_mut() };
+    if reject_pending_boot_device_publication(admission.table_abort.initial_objects(), devices)
+        .is_err()
+    {
+        return Err(BootRootStartError::DeviceReconciliationRequired);
+    }
+    // Consume the original plans in place; the backing slot is never dropped or reused until
+    // this commit returns. Full publication-record storage remains borrowed in the scratch.
+    let detach = unsafe { core::ptr::addr_of!(admission.detach).read() };
     lifecycle.commit_boot_unpublished_detach(detach, resident);
-    ledger.commit_terminal_root_fault_rollback(ledger_plan.root_start(), fault_rollback, fault);
-    for record in publication_records.iter().flatten().copied() {
+    let fault_rollback = unsafe { core::ptr::addr_of!(admission.fault_rollback).read() };
+    ledger.commit_terminal_root_fault_rollback(
+        admission.ledger_plan.root_start(),
+        fault_rollback,
+        fault,
+    );
+    for record in admission.publication_records[..admission.publication_record_count]
+        .iter()
+        .flatten()
+        .copied()
+    {
         publication_permits.commit_abort_prepared(record.permit, record.generation);
     }
     let mut router = BootObjectRouter::new_with_audit_without_memory_control(
@@ -4038,11 +4084,16 @@ fn commit_abandonment<
         devices,
         invocations,
     );
+    let table_abort = unsafe { core::ptr::addr_of!(admission.table_abort).read() };
     lifecycle.commit_boot_root_handle_abort(table_abort, &mut router);
-    let termination =
-        lifecycle.commit_boot_start_failure(start_failure, KernelStatus::OperationDenied as u64);
+    let start_failure = unsafe { core::ptr::addr_of!(admission.start_failure).read() };
+    let termination = lifecycle.commit_boot_start_failure(start_failure, status as u64);
     let (_, wakes) = ledger
-        .commit_root_abandoned_with_wait(ledger_plan, termination, endpoints.wait_core_mut())
+        .commit_unstarted_root_failure_with_wait(
+            unsafe { core::ptr::addr_of!(admission.ledger_plan).read() },
+            termination,
+            endpoints.wait_core_mut(),
+        )
         .into_parts();
     Ok(BootGenerationWaitCommit::new(termination, wakes))
 }
@@ -4099,56 +4150,30 @@ fn commit_terminal_failure<
     error: BootRootStartError,
     scratch: &mut BootStartScratch<PUBLICATION_PERMITS>,
 ) -> BootRootStartFailure<WAIT_THREADS> {
-    // SAFETY: the coordinator's sibling preflight returned Ok only after writing every field.
-    let admission = unsafe { scratch.abort_slot_mut().assume_init_mut() };
-    if reject_pending_boot_device_publication(admission.table_abort.initial_objects(), devices)
-        .is_err()
-    {
-        return BootRootStartFailure::from(BootRootStartError::DeviceReconciliationRequired);
-    }
-    // Consume the original plans in place; the backing slot is never dropped or reused until
-    // this commit returns. Full publication-record storage remains borrowed in the scratch.
-    let detach = unsafe { core::ptr::addr_of!(admission.detach).read() };
-    lifecycle.commit_boot_unpublished_detach(detach, resident);
-    let fault_rollback = unsafe { core::ptr::addr_of!(admission.fault_rollback).read() };
-    ledger.commit_terminal_root_fault_rollback(
-        admission.ledger_plan.root_start(),
-        fault_rollback,
-        fault,
-    );
-    for record in admission.publication_records[..admission.publication_record_count]
-        .iter()
-        .flatten()
-        .copied()
-    {
-        publication_permits.commit_abort_prepared(record.permit, record.generation);
-    }
-    let mut router = BootObjectRouter::new_with_audit_without_memory_control(
-        endpoints,
-        handoff,
-        machine_facets,
-        devices,
-        invocations,
-    );
-    let table_abort = unsafe { core::ptr::addr_of!(admission.table_abort).read() };
-    lifecycle.commit_boot_root_handle_abort(table_abort, &mut router);
     let status = match error {
-        BootRootStartError::LedgerRejected(_) => KernelStatus::OperationDenied as u64,
-        BootRootStartError::AuthorityRejected(status) => status as u64,
+        BootRootStartError::LedgerRejected(_) => KernelStatus::OperationDenied,
+        BootRootStartError::AuthorityRejected(status) => status,
         BootRootStartError::DeviceReconciliationRequired => {
             unreachable!("ambiguous Device activation cannot enter terminal table cleanup")
         }
     };
-    let start_failure = unsafe { core::ptr::addr_of!(admission.start_failure).read() };
-    let termination = lifecycle.commit_boot_start_failure(start_failure, status);
-    let (_, wakes) = ledger
-        .commit_root_start_failed(
-            admission.ledger_plan,
-            termination,
-            endpoints.wait_core_mut(),
-        )
-        .into_parts();
-    BootRootStartFailure::new(error, wakes)
+    match commit_abandonment(
+        ledger,
+        lifecycle,
+        endpoints,
+        publication_permits,
+        handoff,
+        invocations,
+        machine_facets,
+        devices,
+        fault,
+        resident,
+        status,
+        scratch,
+    ) {
+        Ok(commit) => BootRootStartFailure::new(error, commit.into_parts().1),
+        Err(error) => error.into(),
+    }
 }
 
 #[cfg(test)]

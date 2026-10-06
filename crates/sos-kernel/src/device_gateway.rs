@@ -1071,6 +1071,33 @@ impl<T: DeviceGatewayTransport, P: DmaControlPageAccess> DeviceGenerationOwner<T
         Ok(())
     }
 
+    /// Uncertain Stop replies retain the same operation for reconciliation. Only the original
+    /// admitted transport and exact Stop journal may produce pending; known rejections and
+    /// structural or quarantine failures retain their original errors.
+    fn require_stop_reply(
+        &self,
+        request: DeviceRevokeRequest,
+        require_begun: bool,
+        words: [u64; 8],
+        expected: [u64; 7],
+    ) -> Result<(), KernelStatus> {
+        self.admit_private_transport()?;
+        if !matches!(self.transport_journal,
+            DeviceTransportJournal::Stop { request: found, begun }
+                if found == request && (!require_begun || begun))
+        {
+            return Err(KernelStatus::ProviderDead);
+        }
+        match DeviceGatewayStatus::from_raw(words[0]) {
+            Some(DeviceGatewayStatus::Success) if words[1..] == expected => Ok(()),
+            Some(DeviceGatewayStatus::Success) | None => Err(KernelStatus::WouldBlock),
+            Some(DeviceGatewayStatus::ResetPending) if require_begun && words[1..] == [0; 7] => {
+                Err(KernelStatus::WouldBlock)
+            }
+            Some(_) => Err(map_status(words[0])),
+        }
+    }
+
     pub(crate) fn read_interrupt_claim(
         &mut self,
     ) -> Result<Option<DeviceInterruptClaimGrant>, KernelStatus> {
@@ -1188,6 +1215,7 @@ impl<T: DeviceGatewayTransport, P: DmaControlPageAccess> DeviceGenerationOwner<T
     }
 
     pub(crate) fn begin_device_lifecycle_revoke<
+        Q,
         const DEVICES: usize,
         const ATTACHMENTS: usize,
         const THREADS: usize,
@@ -1200,14 +1228,27 @@ impl<T: DeviceGatewayTransport, P: DmaControlPageAccess> DeviceGenerationOwner<T
         device: ObjectRef,
         driver: ObjectRef,
         exit: crate::lifecycle::ExitOperationId,
+        admit_wakes: impl FnOnce(
+            &crate::wait::PreparedReadinessBatch<THREADS, 1>,
+        ) -> Result<Q, KernelStatus>,
+        publish_wakes: impl FnOnce(
+            Q,
+            &mut WaitCore<THREADS, SOURCES, REGISTRATIONS>,
+            &crate::wait::WakeBatch<THREADS>,
+        ),
     ) -> Result<(DeviceRevokeRequest, crate::wait::WakeBatch<THREADS>), KernelStatus> {
         let existing = devices.preflight_device_revoke_start(device, driver, exit)?;
-        devices.preflight_interrupt_shutdown(waits, device)?;
+        let preview = devices.preflight_interrupt_shutdown(waits, device)?;
+        let future = admit_wakes(&preview)?;
         let operation = match existing {
             Some(request) => request.operation,
             None => self.operations.mint()?,
         };
         let wakes = devices.begin_interrupt_shutdown(waits, device)?;
+        assert_eq!(wakes, *preview.wakes());
+        // Publish survivor wakes before the fallible HS exchange. An uncertain Begin keeps
+        // the original Device journal, while the already committed terminal remains visible.
+        publish_wakes(future, waits, &wakes);
         let request = match existing {
             Some(request) => request,
             None => devices.commit_device_revoke_start(device, driver, exit, operation),
@@ -1307,13 +1348,20 @@ impl<T: DeviceGatewayTransport, P: DmaControlPageAccess> DeviceRevokeGateway
             DeviceGatewayFunction::BeginRevoke,
             [request.lease.packed(), request.operation.raw(), 0, 0, 0, 0],
         );
-        Self::require_private_success(words[0])?;
-        if words[1] != request.lease.packed()
-            || words[2] != request.operation.raw()
-            || words[3..] != [0; 5]
-        {
-            return Err(KernelStatus::ProviderDead);
-        }
+        self.require_stop_reply(
+            request,
+            false,
+            words,
+            [
+                request.lease.packed(),
+                request.operation.raw(),
+                0,
+                0,
+                0,
+                0,
+                0,
+            ],
+        )?;
         self.transport_journal = DeviceTransportJournal::Stop {
             request,
             begun: true,
@@ -1344,16 +1392,20 @@ impl<T: DeviceGatewayTransport, P: DmaControlPageAccess> DeviceRevokeGateway
                 0,
             ],
         );
-        Self::require_private_success(words[0])?;
-        if words[1] != request.physical_device.packed()
-            || words[2] != request.lease.packed()
-            || words[3] != request.lease_epoch
-            || words[4] != request.resource_revision
-            || words[5] != request.operation.raw()
-            || words[6..] != [0; 2]
-        {
-            return Err(KernelStatus::ProviderDead);
-        }
+        self.require_stop_reply(
+            request,
+            true,
+            words,
+            [
+                request.physical_device.packed(),
+                request.lease.packed(),
+                request.lease_epoch,
+                request.resource_revision,
+                request.operation.raw(),
+                0,
+                0,
+            ],
+        )?;
         PhysicalDeviceQuiescedGrant::new(
             request.physical_device,
             request.lease,
@@ -1398,16 +1450,20 @@ impl<T: DeviceGatewayTransport, P: DmaControlPageAccess> DeviceRevokeGateway
                 0,
             ],
         );
-        Self::require_private_success(words[0])?;
-        if words[1] != request.physical_device.packed()
-            || words[2] != request.lease.packed()
-            || words[3] != request.lease_epoch
-            || words[4] != request.resource_revision
-            || words[5] != request.operation.raw()
-            || words[6..] != [0; 2]
-        {
-            return Err(KernelStatus::ProviderDead);
-        }
+        self.require_stop_reply(
+            request,
+            true,
+            words,
+            [
+                request.physical_device.packed(),
+                request.lease.packed(),
+                request.lease_epoch,
+                request.resource_revision,
+                request.operation.raw(),
+                0,
+                0,
+            ],
+        )?;
         PhysicalDeviceStoppedGrant::new(
             request.physical_device,
             request.lease,
@@ -3374,7 +3430,7 @@ pub(crate) fn begin_device_revoke<
     exit: crate::lifecycle::ExitOperationId,
 ) -> Result<(DeviceRevokeRequest, crate::wait::WakeBatch<THREADS>), KernelStatus> {
     let existing = devices.preflight_device_revoke_start(device, driver, exit)?;
-    devices.preflight_interrupt_shutdown(waits, device)?;
+    let _ = devices.preflight_interrupt_shutdown(waits, device)?;
     let operation = match existing {
         Some(request) => request.operation,
         None => operations.mint()?,
@@ -4038,6 +4094,7 @@ fn map_status(raw: u64) -> KernelStatus {
         Some(DeviceGatewayStatus::Exhausted) => KernelStatus::ResourceExhausted,
         Some(DeviceGatewayStatus::WrongState) => KernelStatus::ProviderDead,
         Some(DeviceGatewayStatus::TerminalAborted) => KernelStatus::StalePermit,
+        Some(DeviceGatewayStatus::ResetPending) => KernelStatus::ProviderDead,
         None => KernelStatus::InvalidDescriptor,
     }
 }
@@ -6394,6 +6451,399 @@ mod tests {
     }
 
     #[test]
+    fn active_seed_device_terminal_preflights_and_publishes_survivors_before_unknown_hs() {
+        // Actual Device/Wait/gateway owners with scripted HS. Callback consumption is checked
+        // here; the actual formal scheduler/Life/ledger joint control remains a separate gate.
+        struct BeginAfterPublication<'a> {
+            published: &'a core::cell::Cell<bool>,
+            calls: usize,
+            unknown_once: bool,
+        }
+        impl DeviceGatewayTransport for BeginAfterPublication<'_> {
+            fn call(&mut self, function: DeviceGatewayFunction, args: [u64; 6]) -> [u64; 8] {
+                assert_eq!(function, DeviceGatewayFunction::BeginRevoke);
+                assert!(
+                    self.published.get(),
+                    "terminal survivor wakes must publish before HS"
+                );
+                self.calls += 1;
+                if core::mem::take(&mut self.unknown_once) {
+                    let mut words = [0; 8];
+                    words[0] = u64::MAX;
+                    return words;
+                }
+                [0, args[0], args[1], 0, 0, 0, 0, 0]
+            }
+        }
+        let (_life, mut objects, driver, device, _) = live_device_fixture();
+        let mut waits = WaitCore::<2, 2, 2>::new();
+        let source = objects
+            .devices_mut()
+            .arm_interrupt_wait_source(&mut waits, device)
+            .unwrap();
+        let mut ids = [None; 2];
+        for (slot, id) in ids.iter_mut().enumerate() {
+            let key = crate::wait::ThreadKey::new(slot as u32, 1).unwrap();
+            waits.bind_thread(key).unwrap();
+            let crate::wait::WaitStart::Prepared(wait) = waits
+                .prepare_wait(
+                    key,
+                    &[crate::wait::WaitSpec {
+                        source,
+                        interests: shared::kernel_abi::DEVICE_READY_TERMINAL,
+                        observed_sequence: 0,
+                        user_key: slot as u64,
+                    }],
+                    Deadline::new(100, 3),
+                    Deadline::new(50, 3),
+                )
+                .unwrap()
+            else {
+                panic!("Device terminal is not yet published")
+            };
+            assert_eq!(
+                waits.commit_wait(wait, Deadline::new(51, 3)),
+                Ok(crate::wait::WaitCommit::Waiting)
+            );
+            *id = Some(wait);
+        }
+        let published = core::cell::Cell::new(false);
+        let mut owner = DeviceGenerationOwner::new(
+            BootGenerationId::new(1).unwrap(),
+            DeviceGatewayOperationAuthority::from_floor_for_test(20).unwrap(),
+            DeviceGatewaySession::new(BeginAfterPublication {
+                published: &published,
+                calls: 0,
+                unknown_once: true,
+            }),
+            NoDmaControlPage,
+        );
+        let exit = ExitOperationId::new(70).unwrap();
+        let before = waits.source_snapshot(source);
+        assert_eq!(
+            owner.begin_device_lifecycle_revoke(
+                objects.devices_mut(),
+                &mut waits,
+                device,
+                driver,
+                exit,
+                |preview| {
+                    assert_eq!(
+                        preview.wakes().as_slice(),
+                        &[ids[0].unwrap(), ids[1].unwrap()]
+                    );
+                    Err::<(), _>(KernelStatus::StalePermit)
+                },
+                |(), _, _| panic!("rejected preview published")
+            ),
+            Err(KernelStatus::StalePermit)
+        );
+        assert_eq!(waits.source_snapshot(source), before);
+        assert_eq!(waits.registration_count(), 2);
+        assert_eq!(owner.gateway.transport.calls, 0);
+        assert_eq!(
+            objects
+                .devices()
+                .preflight_device_revoke_start(device, driver, exit),
+            Ok(None)
+        );
+        let result = owner.begin_device_lifecycle_revoke(
+            objects.devices_mut(),
+            &mut waits,
+            device,
+            driver,
+            exit,
+            |preview| Ok(*preview.wakes()),
+            |predicted, waits, wakes| {
+                assert_eq!(wakes, &predicted);
+                assert_eq!(wakes.as_slice(), &[ids[0].unwrap(), ids[1].unwrap()]);
+                for id in wakes.as_slice() {
+                    waits.take_result(*id).unwrap();
+                }
+                published.set(true);
+            },
+        );
+        assert_eq!(result.err(), Some(KernelStatus::WouldBlock));
+        assert!(published.get());
+        assert_eq!(owner.gateway.transport.calls, 1);
+        assert_eq!(
+            waits.source_snapshot(source),
+            Ok((u64::MAX, shared::kernel_abi::DEVICE_READY_TERMINAL))
+        );
+        assert_eq!(waits.registration_count(), 0);
+        let retained = objects
+            .devices()
+            .preflight_device_revoke_start(device, driver, exit)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            retained.operation.raw(),
+            20,
+            "rejected preview must not mint an operation"
+        );
+        let (request, wakes) = owner
+            .begin_device_lifecycle_revoke(
+                objects.devices_mut(),
+                &mut waits,
+                device,
+                driver,
+                exit,
+                |preview| {
+                    assert!(preview.wakes().as_slice().is_empty());
+                    Ok(())
+                },
+                |(), _, wakes| assert!(wakes.as_slice().is_empty()),
+            )
+            .unwrap();
+        assert_eq!(request, retained);
+        assert!(wakes.as_slice().is_empty());
+        assert_eq!(owner.gateway.transport.calls, 2);
+    }
+
+    #[test]
+    fn active_seed_device_stop_uncertainty_retries_only_the_exact_original_journal() {
+        struct StopTransport {
+            reply: Option<(DeviceGatewayFunction, u64, bool)>,
+            calls: std::vec::Vec<(DeviceGatewayFunction, [u64; 6])>,
+        }
+        impl DeviceGatewayTransport for StopTransport {
+            fn call(&mut self, function: DeviceGatewayFunction, args: [u64; 6]) -> [u64; 8] {
+                self.calls.push((function, args));
+                let mut words = match function {
+                    DeviceGatewayFunction::BeginRevoke => [0, args[0], args[1], 0, 0, 0, 0, 0],
+                    DeviceGatewayFunction::QuiesceDevice
+                    | DeviceGatewayFunction::StopAndReleaseDevice => {
+                        [0, args[0], args[1], args[2], args[3], args[4], 0, 0]
+                    }
+                    _ => panic!("unexpected stop transport call"),
+                };
+                if let Some((stage, status, malformed)) = self.reply.take() {
+                    assert_eq!(function, stage);
+                    words[0] = status;
+                    if status != 0 {
+                        words[1..].fill(0);
+                    }
+                    if malformed {
+                        words[7] = 1;
+                    }
+                }
+                words
+            }
+        }
+        let mut outcomes = std::vec::Vec::new();
+        for stage in [
+            DeviceGatewayFunction::BeginRevoke,
+            DeviceGatewayFunction::QuiesceDevice,
+            DeviceGatewayFunction::StopAndReleaseDevice,
+        ] {
+            for (status, malformed) in [
+                (u64::MAX, false),
+                (0, true),
+                (DeviceGatewayStatus::ResetPending as u64, false),
+            ] {
+                if stage == DeviceGatewayFunction::BeginRevoke
+                    && status == DeviceGatewayStatus::ResetPending as u64
+                {
+                    continue;
+                }
+                let (_life, mut objects, driver, device, _) = live_device_fixture();
+                let exit = ExitOperationId::new(70).unwrap();
+                let mut waits = WaitCore::<2, 2, 2>::new();
+                let source = objects
+                    .devices_mut()
+                    .arm_interrupt_wait_source(&mut waits, device)
+                    .unwrap();
+                let mut owner = DeviceGenerationOwner::new(
+                    BootGenerationId::new(1).unwrap(),
+                    DeviceGatewayOperationAuthority::from_floor_for_test(20).unwrap(),
+                    DeviceGatewaySession::new(StopTransport {
+                        reply: None,
+                        calls: std::vec::Vec::new(),
+                    }),
+                    NoDmaControlPage,
+                );
+                if stage != DeviceGatewayFunction::BeginRevoke {
+                    owner
+                        .begin_device_lifecycle_revoke(
+                            objects.devices_mut(),
+                            &mut waits,
+                            device,
+                            driver,
+                            exit,
+                            |_| Ok(()),
+                            |(), _, _| {},
+                        )
+                        .unwrap();
+                }
+                if stage == DeviceGatewayFunction::StopAndReleaseDevice {
+                    owner
+                        .quiesce_device_lifecycle_revoke(
+                            objects.devices_mut(),
+                            device,
+                            driver,
+                            exit,
+                        )
+                        .unwrap();
+                }
+                owner.gateway.transport.reply = Some((stage, status, malformed));
+                let progress =
+                    |owner: &mut DeviceGenerationOwner<StopTransport, NoDmaControlPage>,
+                     objects: &mut Objects,
+                     waits: &mut WaitCore<2, 2, 2>| {
+                        match stage {
+                            DeviceGatewayFunction::BeginRevoke => owner
+                                .begin_device_lifecycle_revoke(
+                                    objects.devices_mut(),
+                                    waits,
+                                    device,
+                                    driver,
+                                    exit,
+                                    |_| Ok(()),
+                                    |(), _, _| {},
+                                )
+                                .map(|_| ()),
+                            DeviceGatewayFunction::QuiesceDevice => owner
+                                .quiesce_device_lifecycle_revoke(
+                                    objects.devices_mut(),
+                                    device,
+                                    driver,
+                                    exit,
+                                ),
+                            DeviceGatewayFunction::StopAndReleaseDevice => owner
+                                .finish_device_lifecycle_revoke(
+                                    objects.devices_mut(),
+                                    waits,
+                                    device,
+                                    driver,
+                                    exit,
+                                ),
+                            _ => unreachable!(),
+                        }
+                    };
+                outcomes.push((
+                    stage,
+                    status,
+                    malformed,
+                    progress(&mut owner, &mut objects, &mut waits),
+                ));
+                let retained = objects
+                    .devices()
+                    .preflight_device_revoke_start(device, driver, exit)
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(retained.operation.raw(), 20);
+                assert!(matches!(owner.transport_journal,
+                    DeviceTransportJournal::Stop { request, begun }
+                    if request == retained && begun == (stage != DeviceGatewayFunction::BeginRevoke)));
+                assert_eq!(
+                    waits.source_snapshot(source),
+                    Ok((u64::MAX, shared::kernel_abi::DEVICE_READY_TERMINAL))
+                );
+                assert_eq!(
+                    objects
+                        .devices()
+                        .device_is_quiesced(device, retained)
+                        .unwrap(),
+                    stage == DeviceGatewayFunction::StopAndReleaseDevice
+                );
+                assert!(objects
+                    .devices_mut()
+                    .finish_driver_revoke(driver, exit)
+                    .is_err());
+                // A known rejection must not become pending merely because Stop is retained.
+                owner.gateway.transport.reply =
+                    Some((stage, DeviceGatewayStatus::WrongState as u64, false));
+                assert_eq!(
+                    progress(&mut owner, &mut objects, &mut waits),
+                    Err(KernelStatus::ProviderDead)
+                );
+                let attempted = owner.gateway.transport.calls.last().copied().unwrap();
+                let calls = owner.gateway.transport.calls.len();
+                let foreign = DeviceRevokeRequest {
+                    operation: DeviceGatewayOperationId::new(21).unwrap(),
+                    ..retained
+                };
+                let foreign_result = match stage {
+                    DeviceGatewayFunction::BeginRevoke => {
+                        DeviceRevokeGateway::begin(&mut owner, foreign)
+                    }
+                    DeviceGatewayFunction::QuiesceDevice => {
+                        DeviceRevokeGateway::quiesce(&mut owner, foreign).map(|_| ())
+                    }
+                    DeviceGatewayFunction::StopAndReleaseDevice => {
+                        DeviceRevokeGateway::stop_and_release(&mut owner, foreign).map(|_| ())
+                    }
+                    _ => unreachable!(),
+                };
+                assert_eq!(foreign_result, Err(KernelStatus::ProviderDead));
+                assert_eq!(owner.gateway.transport.calls.len(), calls);
+                owner.gateway.transport.reply =
+                    Some((stage, DeviceGatewayStatus::ResetPending as u64, true));
+                assert_eq!(
+                    progress(&mut owner, &mut objects, &mut waits),
+                    Err(KernelStatus::ProviderDead)
+                );
+                if stage == DeviceGatewayFunction::BeginRevoke {
+                    owner.gateway.transport.reply =
+                        Some((stage, DeviceGatewayStatus::ResetPending as u64, false));
+                    assert_eq!(
+                        progress(&mut owner, &mut objects, &mut waits),
+                        Err(KernelStatus::ProviderDead)
+                    );
+                }
+                progress(&mut owner, &mut objects, &mut waits).unwrap();
+                assert_eq!(
+                    owner.gateway.transport.calls.last().copied(),
+                    Some(attempted)
+                );
+                if stage == DeviceGatewayFunction::BeginRevoke {
+                    owner
+                        .quiesce_device_lifecycle_revoke(
+                            objects.devices_mut(),
+                            device,
+                            driver,
+                            exit,
+                        )
+                        .unwrap();
+                }
+                if stage != DeviceGatewayFunction::StopAndReleaseDevice {
+                    owner
+                        .finish_device_lifecycle_revoke(
+                            objects.devices_mut(),
+                            &mut waits,
+                            device,
+                            driver,
+                            exit,
+                        )
+                        .unwrap();
+                }
+                assert!(matches!(
+                    owner.transport_journal,
+                    DeviceTransportJournal::Idle
+                ));
+                assert_eq!(
+                    objects
+                        .devices_mut()
+                        .finish_driver_revoke(driver, exit)
+                        .unwrap()
+                        .device_count(),
+                    1
+                );
+                assert_eq!(
+                    waits.source_snapshot(source),
+                    Err(KernelStatus::StaleHandle)
+                );
+            }
+        }
+        assert!(
+            outcomes
+                .iter()
+                .all(|(_, _, _, result)| *result == Err(KernelStatus::WouldBlock)),
+            "uncertain exact Stop replies: {outcomes:?}"
+        );
+    }
+
+    #[test]
     fn interrupt_claim_wait_and_ack_share_one_recoverable_sequence() {
         let (life, mut objects, driver, device, lease) = live_device_fixture();
         let mut waits = WaitCore::<2, 2, 2>::new();
@@ -6677,7 +7127,15 @@ mod tests {
 
         let exit = ExitOperationId::new(70).unwrap();
         let (request, wakes) = owner
-            .begin_device_lifecycle_revoke(objects.devices_mut(), &mut waits, device, driver, exit)
+            .begin_device_lifecycle_revoke(
+                objects.devices_mut(),
+                &mut waits,
+                device,
+                driver,
+                exit,
+                |_| Ok(()),
+                |(), _, _| {},
+            )
             .unwrap();
         assert_eq!(request.operation.raw(), 20);
         assert!(wakes.as_slice().is_empty());
@@ -6697,7 +7155,7 @@ mod tests {
                 driver,
                 exit,
             ),
-            Err(KernelStatus::ProviderDead)
+            Err(KernelStatus::WouldBlock)
         );
         assert_eq!(
             waits.source_snapshot(source),
@@ -6998,7 +7456,15 @@ mod tests {
         );
         assert_eq!(owner.gateway.transport.calls, 0);
         owner
-            .begin_device_lifecycle_revoke(objects.devices_mut(), &mut waits, device, driver, exit)
+            .begin_device_lifecycle_revoke(
+                objects.devices_mut(),
+                &mut waits,
+                device,
+                driver,
+                exit,
+                |_| Ok(()),
+                |(), _, _| {},
+            )
             .unwrap();
         assert_eq!(
             owner.reclaim_device_attachment(&mut life, &mut objects, driver, exit, attachment),
@@ -7098,7 +7564,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             owner.quiesce_device_lifecycle_revoke(objects.devices_mut(), device, driver, exit),
-            Err(KernelStatus::ProviderDead)
+            Err(KernelStatus::WouldBlock)
         );
         assert!(matches!(
             owner.transport_journal,

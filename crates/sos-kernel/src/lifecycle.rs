@@ -105,8 +105,8 @@ mod anonymous;
 #[cfg(all(test, feature = "c4-memory-import"))]
 pub(crate) use anonymous::tests::{
     freeze as anonymous_test_freeze, live as anonymous_test_live,
-    publish as anonymous_test_publish, request as anonymous_test_request,
-    vm_capacity as anonymous_test_vm_capacity,
+    live_in as anonymous_test_live_in, publish as anonymous_test_publish,
+    request as anonymous_test_request, vm_capacity as anonymous_test_vm_capacity,
 };
 #[cfg(feature = "c4-memory-import")]
 pub(crate) use anonymous::AnonymousVirtualLayoutReservation;
@@ -2955,6 +2955,7 @@ struct PendingCommit {
     launch: LaunchOperationId,
     epoch: LifecycleEpoch,
     authority: ObjectRef,
+    revocation_epoch: u32,
     plan: InitialThreadPlan,
     address_space: AddressSpaceId,
     context: ExecutionContext,
@@ -2997,6 +2998,7 @@ struct AbortPlan {
     permit_slot: usize,
     launch: LaunchOperationId,
     authority: ObjectRef,
+    revocation_epoch: u32,
     image: PreparedImage,
     staged_count: usize,
 }
@@ -3353,6 +3355,8 @@ enum PermitSlot {
         generation: u32,
         fact: StartFact,
         authority: ObjectRef,
+        /// Observation keeps the epoch captured by Prepared after target/authority recycling.
+        revocation_epoch: u32,
         observation_open: bool,
         target_finalized: bool,
     },
@@ -3361,6 +3365,7 @@ enum PermitSlot {
         process: ObjectRef,
         launch: LaunchOperationId,
         authority: ObjectRef,
+        revocation_epoch: u32,
         observation_open: bool,
         target_finalized: bool,
     },
@@ -5861,6 +5866,91 @@ impl<
             return Err(KernelStatus::OperationDenied);
         }
         self.boot_permit_revocation(permit)
+    }
+
+    /// Exact boot observation stamp. Prepared retains the live authority check; terminal
+    /// observations retain their captured stamp and do not consult a recycled authority slot.
+    /// The caller derives `root` from the published ledger and validates its retained health.
+    pub(crate) fn boot_root_permit_observation_revocation(
+        &self,
+        owner: ObjectRef,
+        root: BootRootStartPlan,
+    ) -> Result<RevocationStamp, KernelStatus> {
+        let slot = self
+            .locate_permit(root.permit())
+            .map_err(map_permit_locate_error)?;
+        let (authority, revocation_epoch) = match self.permits[slot] {
+            PermitSlot::Prepared { .. } => {
+                let _ = self.boot_launch_draft_from_ledger(root)?;
+                return self
+                    .boot_lifecycle_published_permit_current_revocation(owner, root.permit());
+            }
+            PermitSlot::Consumed {
+                authority,
+                revocation_epoch,
+                observation_open: true,
+                ..
+            } => {
+                self.retained_boot_root_start_fact(root)?;
+                (authority, revocation_epoch)
+            }
+            PermitSlot::Aborted {
+                generation,
+                process,
+                launch,
+                authority,
+                revocation_epoch,
+                observation_open: true,
+                ..
+            } if generation == root.permit().generation
+                && process == root.process()
+                && launch == root.launch_operation()
+                && authority == root.launch_authority() =>
+            {
+                (authority, revocation_epoch)
+            }
+            _ => return Err(KernelStatus::StalePermit),
+        };
+        let owner_start = self.start_fact(owner)?;
+        if owner == root.process()
+            || owner_start.context.process != owner
+            || owner_start.issuer
+                != (PermitIssuer::BootServiceSet {
+                    generation: root.generation(),
+                })
+            || !matches!(owner_start.context.subject,
+                ExecutionSubject::BootRoot { generation, .. } if generation == root.generation())
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let table = self.publication.handles(owner.slot as usize);
+        table.preflight_pin_start_permit(root.permit())?;
+        if table.start_permit_is_coordinator_pinned(root.permit())? {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok(RevocationStamp::new(
+            object_revocation_authority(authority)?,
+            u64::from(revocation_epoch),
+        ))
+    }
+
+    /// Consumed repeat StartCommit observes the original fact while its observation remains
+    /// open. Aborted has no Started result; no producer transaction is reopened in either case.
+    pub(crate) fn observe_boot_root_start_commit(
+        &self,
+        root: BootRootStartPlan,
+    ) -> Result<Option<StartFact>, KernelStatus> {
+        let slot = self
+            .locate_permit(root.permit())
+            .map_err(map_permit_locate_error)?;
+        match self.permits[slot] {
+            PermitSlot::Prepared { .. } => Ok(None),
+            PermitSlot::Consumed {
+                observation_open: true,
+                ..
+            } => self.retained_boot_root_start_fact(root).map(Some),
+            _ => Err(KernelStatus::StalePermit),
+        }
     }
 
     fn validate_boot_launch_draft(&self, draft: &BootRootLaunchDraft) -> Result<(), KernelStatus> {
@@ -11177,9 +11267,9 @@ impl<
         ))
     }
 
-    /// Advance one bounded provider-death/D90 IPC step. The Process must already be Frozen and in
-    /// `Reclaiming`; this method never invents a death fact. First it monotonically closes all
-    /// provider Endpoints to new work. Later calls terminalize at most one Invocation, closing an
+    /// Advance one bounded provider-death/D90 IPC step. The exact frozen Process and its
+    /// already-Closing Endpoints must come from the original D90 composite. Terminalize at
+    /// most one Invocation after its future scheduler wakes have been admitted, closing an
     /// MM-backed bulk projection under a quiescent dual-AddressSpace lease when present. Only a
     /// final call with no Pending Invocation or residual request scope consumes the opaque IPC
     /// receipt into the exact D90 record.
@@ -11217,17 +11307,23 @@ impl<
         provider: ObjectRef,
         exit: ExitOperationId,
         now: Deadline,
+        mut admit_wakes: impl FnMut(
+            &crate::wait::PreparedReadinessBatch<IPC_THREADS, 2>,
+        ) -> Result<(), KernelStatus>,
     ) -> Result<D90IpcReclaimProgress<IPC_THREADS>, KernelStatus> {
         let process_slot = self.locate_process(provider)?;
         let already_complete = match self.processes[process_slot] {
-            ProcessSlot::Reclaiming { exit: record, .. } if record.operation == exit => {
+            ProcessSlot::ExitPending { exit: record, .. }
+            | ProcessSlot::Reclaiming { exit: record, .. }
+                if record.operation == exit =>
+            {
                 if !record.requires_ipc {
                     return Err(KernelStatus::InvalidDescriptor);
                 }
                 record.ipc_closure.is_some()
             }
             ProcessSlot::Reclaiming { .. } => return Err(KernelStatus::AlreadyCompleted),
-            ProcessSlot::ExitPending { .. } => return Err(KernelStatus::StalePermit),
+            ProcessSlot::ExitPending { .. } => return Err(KernelStatus::AlreadyCompleted),
             _ => return Err(KernelStatus::StalePermit),
         };
         if already_complete {
@@ -11240,15 +11336,12 @@ impl<
             });
         }
 
-        let (invalidated_endpoints, wakes) = ipc.begin_provider_death(provider)?;
-        if invalidated_endpoints != 0 {
-            return Ok(D90IpcReclaimProgress {
-                invalidated_endpoints,
-                terminalized_invocations: 0,
-                drained_invocations: 0,
-                wakes,
-                complete: false,
-            });
+        if ipc
+            .preflight_begin_provider_death(provider)?
+            .newly_closing_count()
+            != 0
+        {
+            return Err(KernelStatus::WrongState);
         }
 
         if let Some(invocation) = ipc.next_pending_provider_invocation(provider)? {
@@ -11256,6 +11349,7 @@ impl<
                 let provider_table = self.reclaim_table(provider)?;
                 ipc.prepare_provider_dead_attempt(provider_table, provider, invocation, now)?
             };
+            admit_wakes(prepared.wait_preview())?;
             let bulk = objects.bulk_buffer_for_invocation(prepared.invocation())?;
             if let Some(buffer) = bulk {
                 let terminal = objects.prepare_bulk_buffer_terminal(
@@ -11281,6 +11375,8 @@ impl<
 
                 // From the mapping commit onward every operation is infallible. Provider PTEs and
                 // resident custody close before BorrowScope removal and terminal readiness.
+                self.begin_reclaim(provider, exit)
+                    .expect("the same gate retains the exact frozen D90 owner");
                 let (receipt, lease) =
                     self.commit_bulk_mapping_terminal(mapping, &terminal, resident_pages);
                 let closed = objects.commit_bulk_buffer_terminal(terminal, receipt);
@@ -11296,6 +11392,8 @@ impl<
                 objects.close_bulk_buffer_terminal(closed);
                 self.release_bulk_address_space_mutation(lease);
             } else {
+                self.begin_reclaim(provider, exit)
+                    .expect("the same gate retains the exact frozen D90 owner");
                 let provider_table = self
                     .reclaim_table(provider)
                     .expect("D90 reclaim table remains bound until finalize");
@@ -11316,6 +11414,8 @@ impl<
             ipc.finish_provider_death(provider, provider_table, objects)?
         };
         let (invalidated_endpoints, drained_invocations, wakes, receipt) = death.into_parts();
+        self.begin_reclaim(provider, exit)
+            .expect("the same gate retains the exact frozen D90 owner");
         self.record_ipc_reclaim_receipt(provider, exit, receipt)
             .expect("D90 provider-death step fixed the exact Reclaiming receipt target");
         Ok(D90IpcReclaimProgress {
@@ -14182,18 +14282,49 @@ impl<
     }
 
     /// Prepare the one permitted BootServiceSet post-commit Close.  The coordinator and target
-    /// root identities come from the ledger-owned plan; the raw handle contributes only the exact
+    /// Root identities come from the ledger-owned plan; the raw handle contributes only the exact
     /// PM-local slot/generation selected by the VU.
-    pub(crate) fn preflight_close_consumed_boot_permit(
+    pub(crate) fn preflight_close_terminal_boot_permit(
         &self,
         coordinator: ObjectRef,
         root: BootRootStartPlan,
         raw: RawHandle,
     ) -> Result<PreparedBootPermitObservationClose, KernelStatus> {
-        let target = self.boot_root_live_start_from_ledger(root)?;
+        self.preflight_boot_permit_observation_close(coordinator, root, raw, false)
+    }
+
+    /// Fix the PM raw observation before the original typed abandonment has any effects.
+    /// The resulting proof may be committed only after the permit becomes terminal.
+    pub(crate) fn preflight_abandon_boot_permit_observation(
+        &self,
+        coordinator: ObjectRef,
+        root: BootRootStartPlan,
+        raw: RawHandle,
+    ) -> Result<PreparedBootPermitObservationClose, KernelStatus> {
+        let _ = self.boot_launch_draft_from_ledger(root)?;
+        self.preflight_boot_permit_observation_close(coordinator, root, raw, true)
+    }
+
+    fn preflight_boot_permit_observation_close(
+        &self,
+        coordinator: ObjectRef,
+        root: BootRootStartPlan,
+        raw: RawHandle,
+        prepared: bool,
+    ) -> Result<PreparedBootPermitObservationClose, KernelStatus> {
+        let coordinator_slot = self.locate_process(coordinator)?;
+        let capability = self.publication.handles(coordinator_slot).resolve(
+            raw,
+            HandleType::StartPermit,
+            Rights::NONE,
+        )?;
+        if capability.object != root.permit() {
+            return Err(KernelStatus::StalePermit);
+        }
+        self.boot_root_permit_observation_revocation(coordinator, root)?;
         let coordinator_start = self.start_fact(coordinator)?;
         let same_generation = matches!(
-            (coordinator_start.context.subject, target.context.subject),
+            (coordinator_start.context.subject, root.context().subject),
             (
                 ExecutionSubject::BootRoot { generation: left, .. },
                 ExecutionSubject::BootRoot { generation: right, .. }
@@ -14206,16 +14337,9 @@ impl<
         {
             return Err(KernelStatus::OperationDenied);
         }
-        let coordinator_slot = self.locate_process(coordinator)?;
-        let capability = self.publication.handles(coordinator_slot).resolve(
-            raw,
-            HandleType::StartPermit,
-            Rights::NONE,
-        )?;
-        if capability.object != root.permit() {
-            return Err(KernelStatus::StalePermit);
+        if !prepared {
+            self.preflight_terminal_start_permit_observation(root.permit())?;
         }
-        self.preflight_terminal_start_permit_observation(root.permit())?;
         Ok(PreparedBootPermitObservationClose {
             coordinator,
             permit: root.permit(),
@@ -14223,12 +14347,14 @@ impl<
         })
     }
 
-    /// Infallible mechanical removal after the generation/materializer composite proved the same
-    /// root Started.  No generic StartPermit Close or provider fallback is reachable here.
-    pub(crate) fn commit_close_consumed_boot_permit(
+    /// Infallible mechanical removal of an exact terminal observation. Target lifetime is
+    /// independent: the original permit recycler still requires both Close and target final.
+    pub(crate) fn commit_close_terminal_boot_permit(
         &mut self,
         prepared: PreparedBootPermitObservationClose,
     ) {
+        self.preflight_terminal_start_permit_observation(prepared.permit)
+            .expect("Prepared observation Close requires the original typed abandonment first");
         let slot = prepared.coordinator.slot as usize;
         let table = self.publication.handles_mut(slot);
         let found = table
@@ -14523,6 +14649,7 @@ impl<
                 launch: draft.launch,
                 epoch: draft.lifecycle_epoch,
                 authority: draft.authority,
+                revocation_epoch,
                 plan: thread_plan,
                 address_space,
                 context,
@@ -14616,6 +14743,7 @@ impl<
             launch,
             epoch,
             authority,
+            revocation_epoch,
             plan: thread_plan,
             address_space,
             context,
@@ -14746,6 +14874,7 @@ impl<
             generation: permit.generation,
             fact,
             authority,
+            revocation_epoch,
             observation_open,
             target_finalized: false,
         };
@@ -14812,24 +14941,26 @@ impl<
             }
             _ => return Err(KernelStatus::StalePermit),
         };
-        let (bound_coordinator, boot_observation) = match self.permits[draft.permit_slot] {
-            PermitSlot::Prepared {
-                generation,
-                process,
-                lifecycle_epoch,
-                authority,
-                boot_observation,
-                coordinator,
-                ..
-            } if generation == draft.permit.generation
-                && process == draft.process
-                && lifecycle_epoch == draft.lifecycle_epoch
-                && authority == draft.authority =>
-            {
-                (coordinator, boot_observation)
-            }
-            _ => return Err(KernelStatus::StalePermit),
-        };
+        let (bound_coordinator, boot_observation, revocation_epoch) =
+            match self.permits[draft.permit_slot] {
+                PermitSlot::Prepared {
+                    generation,
+                    process,
+                    lifecycle_epoch,
+                    authority,
+                    boot_observation,
+                    coordinator,
+                    revocation_epoch,
+                    ..
+                } if generation == draft.permit.generation
+                    && process == draft.process
+                    && lifecycle_epoch == draft.lifecycle_epoch
+                    && authority == draft.authority =>
+                {
+                    (coordinator, boot_observation, revocation_epoch)
+                }
+                _ => return Err(KernelStatus::StalePermit),
+            };
         match coordinator {
             None if bound_coordinator.is_none()
                 && boot_observation == BootPermitObservation::Unissued => {}
@@ -14887,6 +15018,7 @@ impl<
                 permit_slot: draft.permit_slot,
                 launch: draft.launch,
                 authority: draft.authority,
+                revocation_epoch,
                 image,
                 // The typed BootStaged abort owns the real reference/budget cleanup. This token
                 // only advances lifecycle state after that commit has made the table quiescent.
@@ -15467,6 +15599,42 @@ impl<
         &self,
         root: BootRootStartPlan,
     ) -> Result<StartFact, KernelStatus> {
+        let fact = self.retained_boot_root_start_fact(root)?;
+        let authority_slot = self.locate_launch_authority(root.launch_authority())?;
+        if !matches!(
+            self.authorities[authority_slot],
+            LaunchAuthoritySlot::Occupied {
+                generation,
+                staged: 0,
+                scope:
+                    LaunchAuthorityScope {
+                        issuer: IssuerClass::BootServiceSet,
+                        subject: ExecutionSubject::BootRoot {
+                            generation: boot,
+                            role,
+                        },
+                        workspace,
+                        abi_revision,
+                        ..
+                    },
+                ..
+            } if generation == root.launch_authority().generation
+                && boot == root.generation()
+                && role == root.role()
+                && workspace == root.context().workspace
+                && abi_revision == KERNEL_ABI_REVISION
+        ) {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok(fact)
+    }
+
+    /// Read only the exact retained Consumed identity. D90 effects still use the full authority
+    /// check above; an observation may survive the target and authority slots being recycled.
+    fn retained_boot_root_start_fact(
+        &self,
+        root: BootRootStartPlan,
+    ) -> Result<StartFact, KernelStatus> {
         let permit_slot = self
             .locate_permit(root.permit())
             .map_err(map_permit_locate_error)?;
@@ -15500,32 +15668,6 @@ impl<
             || fact.abi_revision != KERNEL_ABI_REVISION
             || fact.start_commit_sequence == 0
         {
-            return Err(KernelStatus::StalePermit);
-        }
-        let authority_slot = self.locate_launch_authority(root.launch_authority())?;
-        if !matches!(
-            self.authorities[authority_slot],
-            LaunchAuthoritySlot::Occupied {
-                generation,
-                staged: 0,
-                scope:
-                    LaunchAuthorityScope {
-                        issuer: IssuerClass::BootServiceSet,
-                        subject: ExecutionSubject::BootRoot {
-                            generation: boot,
-                            role,
-                        },
-                        workspace,
-                        abi_revision,
-                        ..
-                    },
-                ..
-            } if generation == root.launch_authority().generation
-                && boot == root.generation()
-                && role == root.role()
-                && workspace == root.context().workspace
-                && abi_revision == KERNEL_ABI_REVISION
-        ) {
             return Err(KernelStatus::StalePermit);
         }
         Ok(fact)
@@ -15861,6 +16003,7 @@ impl<
                 launch,
                 epoch,
                 authority,
+                revocation_epoch,
                 plan: image.plan,
                 address_space: image.address_space,
                 context: image.context,
@@ -15901,6 +16044,7 @@ impl<
             launch,
             epoch,
             authority,
+            revocation_epoch,
             plan: thread_plan,
             address_space,
             context,
@@ -15986,6 +16130,7 @@ impl<
             generation: permit.generation,
             fact,
             authority,
+            revocation_epoch,
             observation_open: true,
             target_finalized: false,
         };
@@ -16080,14 +16225,15 @@ impl<
         let permit_slot = self
             .locate_permit(permit)
             .map_err(map_permit_locate_error)?;
-        let (launch, authority, coordinator) = match self.permits[permit_slot] {
+        let (launch, authority, coordinator, revocation_epoch) = match self.permits[permit_slot] {
             PermitSlot::Prepared {
                 process: owner,
                 launch,
                 authority,
                 coordinator,
+                revocation_epoch,
                 ..
-            } if owner == process => (launch, authority, coordinator),
+            } if owner == process => (launch, authority, coordinator, revocation_epoch),
             PermitSlot::Prepared { .. } => return Err(KernelStatus::StalePermit),
             PermitSlot::Consumed { .. } => return Err(KernelStatus::AlreadyCompleted),
             PermitSlot::Aborted { .. } => return Err(KernelStatus::StalePermit),
@@ -16130,6 +16276,7 @@ impl<
             permit_slot,
             launch,
             authority,
+            revocation_epoch,
             image,
             staged_count,
         })
@@ -16197,6 +16344,7 @@ impl<
             process: plan.process,
             launch: plan.launch,
             authority: plan.authority,
+            revocation_epoch: plan.revocation_epoch,
             observation_open,
             target_finalized: false,
         };
@@ -20557,6 +20705,7 @@ impl<
                     generation,
                     fact,
                     authority,
+                    revocation_epoch,
                     observation_open,
                     target_finalized: false,
                 } if fact.process == process => {
@@ -20570,6 +20719,7 @@ impl<
                             generation,
                             fact,
                             authority,
+                            revocation_epoch,
                             observation_open,
                             target_finalized: true,
                         };
@@ -20582,6 +20732,7 @@ impl<
                     process: owner,
                     launch,
                     authority,
+                    revocation_epoch,
                     observation_open,
                     target_finalized: false,
                 } if owner == process => {
@@ -20594,6 +20745,7 @@ impl<
                             process: owner,
                             launch,
                             authority,
+                            revocation_epoch,
                             observation_open,
                             target_finalized: true,
                         };
@@ -25732,8 +25884,8 @@ fn route_start_stage_handles<
 }
 
 /// StartCommit 路由：a6=0 且无 inline word/attachment；同一 gate 内
-/// preflight 后立即 commit。成功返回 [lifecycle_epoch, start_commit_sequence,
-/// 0]；Consumed permit 幂等返回相同结果。
+/// preflight 后立即 commit。成功返回 [Started, lifecycle_epoch, start_commit_sequence]；
+/// Consumed permit 幂等返回相同结果。
 #[allow(clippy::type_complexity)]
 fn route_start_commit<
     const PROCESSES: usize,
@@ -25776,7 +25928,11 @@ fn route_start_commit<
     // 同一 trap gate：preflight 后立即 commit，无交错。
     let plan = life.start_commit_preflight(table, permit, objects, now)?;
     let fact = life.commit_start(table, plan);
-    Ok([fact.lifecycle_epoch.raw(), fact.start_commit_sequence, 0])
+    Ok([
+        shared::kernel_abi::START_COMMIT_OUTCOME_STARTED,
+        fact.lifecycle_epoch.raw(),
+        fact.start_commit_sequence,
+    ])
 }
 
 /// meta Close(StartPermit) 路由：authority 侧 `close_permit`（pre-commit
@@ -27490,6 +27646,208 @@ mod tests {
             .is_err());
     }
 
+    #[test]
+    fn boot_consumed_observation_survives_authority_recycle_and_close_preserves_target() {
+        let mut auth = Auth::new(NoopPublication::new());
+        let generation = BootGenerationId::new(91).unwrap();
+        let pm = boot_draft(
+            &mut auth,
+            generation,
+            RootRoleId::new(1).unwrap(),
+            LaunchOperationId::new(501).unwrap(),
+            1,
+        );
+        let child = boot_draft(
+            &mut auth,
+            generation,
+            RootRoleId::new(2).unwrap(),
+            LaunchOperationId::new(502).unwrap(),
+            0,
+        );
+        let bounds = GrantBounds::new(Rights::NONE, Deadline::new(90, 3), 0, 0);
+        let handle = auth
+            .prepare_boot_root_start_permit_handle(&pm, &child, 0, bounds)
+            .unwrap();
+        let mut handles = [Some(handle)];
+        let staging = auth
+            .prepare_boot_root_handle_staging(&pm, &handles)
+            .unwrap();
+        auth.commit_boot_root_handle_staging(&pm, staging, &mut handles);
+        let pm_table = auth.handles(pm.process()).unwrap().snapshot_id();
+        let pm_start = auth
+            .preflight_boot_start_commit(
+                &pm,
+                None,
+                pm_table,
+                &FakeObjects::new(),
+                Deadline::new(50, 3),
+            )
+            .unwrap();
+        auth.commit_boot_start_with(
+            pm_start,
+            BootStartPublicationEffects {
+                provides_ipc: false,
+                requires_device_reclaim: false,
+            },
+            |_, _| {},
+        );
+        let mut layout = testutil::fixture_boot_layout(child.launch(), assembly());
+        layout.seal.pager = InitialPagerMode::BootWired {
+            generation,
+            role: child.role(),
+        };
+        let child_table = auth.handles(child.process()).unwrap().snapshot_id();
+        let root = crate::boot_generation_ledger::boot_root_start_plan_for_test(
+            generation,
+            1,
+            1,
+            child.process(),
+            child.thread(),
+            child.permit(),
+            child.role(),
+            child.address_space(),
+            child.authority(),
+            child.launch(),
+            child.context(),
+            child.lifecycle_epoch(),
+            initial_layout_seal_digest_for_authority(&layout.seal),
+            child_table,
+            None,
+        );
+        let raw = RawHandle::new(0, 1, HandleType::StartPermit).unwrap();
+        let original = auth
+            .boot_root_permit_observation_revocation(pm.process(), root)
+            .unwrap();
+        assert_eq!(auth.observe_boot_root_start_commit(root), Ok(None));
+        let start = auth
+            .preflight_boot_start_commit(
+                &child,
+                Some(pm.process()),
+                child_table,
+                &FakeObjects::new(),
+                Deadline::new(50, 3),
+            )
+            .unwrap();
+        let fact = auth.commit_boot_start_with(
+            start,
+            BootStartPublicationEffects {
+                provides_ipc: false,
+                requires_device_reclaim: false,
+            },
+            |_, _| {},
+        );
+        assert_eq!(auth.observe_boot_root_start_commit(root), Ok(Some(fact)));
+        assert_eq!(
+            auth.boot_lifecycle_published_permit_current_revocation(pm.process(), child.permit()),
+            Err(KernelStatus::StalePermit)
+        );
+        auth.set_authority_revocation_epoch(child.authority(), 1)
+            .unwrap();
+        assert_eq!(
+            auth.boot_root_permit_observation_revocation(pm.process(), root),
+            Ok(original)
+        );
+        auth.set_authority_revocation_epoch(child.authority(), u32::MAX)
+            .unwrap();
+        let replacement = auth
+            .mint_launch_authority(testutil::fixture_scope(package()))
+            .unwrap();
+        assert_eq!(replacement.slot, child.authority().slot);
+        assert_ne!(replacement.generation, child.authority().generation);
+        let replacement_usage = auth.authority_usage(replacement).unwrap();
+        let target_lifecycle = auth.process_lifecycle(child.process()).unwrap();
+        let sequence = auth.start_commit_sequence;
+        let table_before = auth.handles(pm.process()).unwrap().snapshot_id();
+        assert_eq!(
+            auth.boot_root_permit_observation_revocation(pm.process(), root),
+            Ok(original)
+        );
+        let wrong_owner = ObjectRef::new(
+            HandleType::Process,
+            pm.process().slot,
+            pm.process().generation + 1,
+        )
+        .unwrap();
+        assert!(auth
+            .boot_root_permit_observation_revocation(wrong_owner, root)
+            .is_err());
+        assert_eq!(auth.start_commit_sequence, sequence);
+        assert_eq!(
+            auth.handles(pm.process()).unwrap().snapshot_id(),
+            table_before
+        );
+        let close = auth
+            .preflight_close_terminal_boot_permit(pm.process(), root, raw)
+            .unwrap();
+        auth.commit_close_terminal_boot_permit(close);
+        assert_eq!(
+            auth.process_lifecycle(child.process()),
+            Ok(target_lifecycle)
+        );
+        assert_eq!(auth.authority_usage(replacement), Ok(replacement_usage));
+        assert_eq!(auth.start_commit_sequence, sequence);
+        assert_eq!(
+            auth.observe_boot_root_start_commit(root),
+            Err(KernelStatus::StalePermit)
+        );
+        assert!(auth
+            .boot_root_permit_observation_revocation(pm.process(), root)
+            .is_err());
+        assert_eq!(
+            auth.handles(pm.process())
+                .unwrap()
+                .resolve(raw, HandleType::StartPermit, Rights::NONE),
+            Err(KernelStatus::StaleHandle)
+        );
+    }
+
+    #[test]
+    fn terminal_permits_keep_the_nonzero_epoch_captured_by_start_prepare() {
+        for abort in [false, true] {
+            let mut auth = Auth::new(NoopPublication::new());
+            let mut source = HandleTable::<4>::new();
+            let authority = auth
+                .mint_launch_authority(testutil::fixture_scope(package()))
+                .unwrap();
+            auth.set_authority_revocation_epoch(authority, 7).unwrap();
+            let space = auth
+                .mint_sealed_address_space(testutil::fixture_layout(launch(), assembly()))
+                .unwrap();
+            let launch = testutil::prepare_launch(
+                &mut auth,
+                &mut source,
+                authority,
+                space,
+                &testutil::fixture_words(launch(), assembly(), package()),
+            )
+            .unwrap();
+            let process =
+                testutil::resolve_ref(&source, launch.process, HandleType::Process).unwrap();
+            let permit =
+                testutil::resolve_ref(&source, launch.permit, HandleType::StartPermit).unwrap();
+            if abort {
+                auth.abort(&mut source, process, &mut FakeObjects::new())
+                    .unwrap();
+                assert!(matches!(
+                    auth.permits[permit.slot as usize],
+                    PermitSlot::Aborted {
+                        revocation_epoch: 7,
+                        ..
+                    }
+                ));
+            } else {
+                commit(&mut auth, &mut source, permit, &mut FakeObjects::new()).unwrap();
+                assert!(matches!(
+                    auth.permits[permit.slot as usize],
+                    PermitSlot::Consumed {
+                        revocation_epoch: 7,
+                        ..
+                    }
+                ));
+            }
+        }
+    }
+
     /// Host mechanism fixture 的可信 caller identity；production 由 trap 从
     /// exact Process slot/generation 投影，不从 descriptor 取得。
     fn coordinator() -> ObjectRef {
@@ -28418,6 +28776,306 @@ mod tests {
             remaining_lease,
         );
         (auth, fault, resident, target, remaining)
+    }
+
+    #[test]
+    fn active_seed_ipc_reclaim_admits_survivor_before_original_terminal_effects() {
+        use crate::endpoint::{
+            EndpointAuthority, EndpointPublication, ENDPOINT_INVOKE, ENDPOINT_RECEIVE,
+            ENDPOINT_WAIT_RECEIVE,
+        };
+        use crate::invocation::{
+            BulkTerminalDisposition, InvocationAuthority, InvocationBudgetSet,
+            InvocationPolicyAuthorization, InvocationPolicyDecision, InvocationRequest,
+            PolicySetDigest, INVOCATION_WAIT,
+        };
+        use crate::ipc_core::{
+            InterfacePolicyAccess, InvocationCallKind, InvokeBlockingCommit, InvokeStartRequest,
+        };
+        use shared::kernel_abi::OperationId;
+        // The six original authorities and canonical Life handle tables are actual. The
+        // immutable endpoint/policy inputs are finite fixtures; NoopPublication is used.
+        // This does not establish FormalPublication/boot-ledger/native/guest execution.
+        struct CapturedCall([SealedCaller; 2]);
+        impl CallerIdentityAccess for CapturedCall {
+            fn sealed_caller(&self, process: ObjectRef) -> Result<SealedCaller, KernelStatus> {
+                self.0
+                    .iter()
+                    .copied()
+                    .find(|caller| caller.process == process)
+                    .ok_or(KernelStatus::StalePermit)
+            }
+        }
+        impl InterfacePolicyAccess for CapturedCall {
+            fn authorize(
+                &self,
+                publication: EndpointPublication,
+                request: InvocationRequest,
+                attachments: &[TransferRequest],
+                mode: InvokeMode,
+                _: InvocationCallKind,
+            ) -> Result<InvocationPolicyAuthorization, KernelStatus> {
+                if publication.operation_set_id != 7
+                    || request.operation != OperationId(42)
+                    || request.inline_count != 1
+                    || !attachments.is_empty()
+                    || mode != InvokeMode::Start
+                {
+                    return Err(KernelStatus::UnsupportedOperation);
+                }
+                Ok(InvocationPolicyAuthorization {
+                    policy_set_digest: PolicySetDigest::from_authority([0xA5; 32]),
+                    decision: InvocationPolicyDecision {
+                        operation_units: 2,
+                        maximum_call_ticks: 1000,
+                        reservation: InvocationBudgetSet::new(10, 1, 64, 1),
+                        per_origin_outstanding_limit: 8,
+                        per_origin_budget_limit: InvocationBudgetSet::new(80, 8, 512, 8),
+                        maximum_delegation_depth: 4,
+                        bulk_terminal_disposition: BulkTerminalDisposition::NoBulk,
+                    },
+                })
+            }
+        }
+        let (mut auth, mut fault, mut resident, provider, caller) = d130_two_live_shared_fixture();
+        let identities = CapturedCall([
+            auth.sealed_caller(caller.process).unwrap(),
+            auth.sealed_caller(provider.process).unwrap(),
+        ]);
+        let mut objects = ObjectAuthority::<2, 64, 1, 1>::new();
+        let mut waits = WaitCore::<2, 10, 8>::new();
+        for fact in [provider, caller] {
+            waits
+                .bind_thread(ThreadKey::new(fact.thread.slot, fact.thread.generation).unwrap())
+                .unwrap();
+        }
+        let mut endpoints = EndpointArena::<2, 2>::new();
+        let mut invocations = InvocationArena::<6>::with_audit_capacity_for_test(64, &mut waits);
+        let mut replies = ReplyArena::<4>::new();
+        let (endpoint, caller_endpoint) = {
+            let mut authority = EndpointAuthority::new(&mut endpoints, &mut waits);
+            let endpoint = authority.create_unpublished(provider.process, 2).unwrap();
+            let publication = EndpointPublication {
+                package_instance_id: [provider.context.package_instance.raw(), 0],
+                workspace_id: [provider.context.workspace.workspace.raw(), 0],
+                interface_id: [5, 6],
+                interface_revision: 3,
+                operation_set_id: 7,
+                invocation_policy_id: 8,
+            };
+            authority
+                .publish_fixture(endpoint, provider.process, publication)
+                .unwrap();
+            let stamp = authority.current_revocation(endpoint).unwrap();
+            let (caller_table, provider_table) = auth
+                .live_tables_mut(caller.process, provider.process)
+                .unwrap();
+            provider_table
+                .issue(
+                    endpoint,
+                    GrantCeiling::new(
+                        GrantBounds::new(
+                            Rights::from_bits(
+                                ENDPOINT_RECEIVE.bits() | ENDPOINT_WAIT_RECEIVE.bits(),
+                            ),
+                            Deadline::new(200, 3),
+                            16,
+                            1,
+                        ),
+                        stamp,
+                    ),
+                )
+                .unwrap();
+            authority.retain(endpoint).unwrap();
+            let handle = caller_table
+                .issue(
+                    endpoint,
+                    GrantCeiling::new(
+                        GrantBounds::new(ENDPOINT_INVOKE, Deadline::new(200, 3), 16, 1),
+                        stamp,
+                    ),
+                )
+                .unwrap();
+            (endpoint, handle)
+        };
+        auth.require_ipc_reclaim(provider.process).unwrap();
+        let (raw, wait) = {
+            let mut ipc =
+                IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+            let (caller_table, provider_table) = auth
+                .live_tables_mut(caller.process, provider.process)
+                .unwrap();
+            let commit = ipc
+                .invoke_blocking(
+                    caller_table,
+                    provider_table,
+                    &mut objects,
+                    &identities,
+                    &identities,
+                    ThreadKey::new(caller.thread.slot, caller.thread.generation).unwrap(),
+                    InvokeStartRequest {
+                        caller: caller.process,
+                        endpoint: caller_endpoint,
+                        request: InvocationRequest {
+                            expected_interface_revision: 3,
+                            operation: OperationId(42),
+                            inline_count: 1,
+                            inline: [0xCAFE, 0],
+                            descriptor_word_count: 0,
+                            descriptor_words: [0; shared::kernel_abi::MAX_DESCRIPTOR_WORDS
+                                as usize],
+                            attachment_count: 0,
+                        },
+                        descriptor: RawHandle::INVALID,
+                        deadline: Deadline::new(100, 3),
+                        invocation_revocation: RevocationStamp::new(30, 1),
+                    },
+                    Deadline::new(1, 3),
+                )
+                .unwrap();
+            let InvokeBlockingCommit::Waiting {
+                invocation, wait, ..
+            } = commit
+            else {
+                panic!("caller must retain an actual pending invocation")
+            };
+            (invocation, wait)
+        };
+        let invocation = auth
+            .handles(caller.process)
+            .unwrap()
+            .resolve(raw, HandleType::Invocation, INVOCATION_WAIT)
+            .unwrap()
+            .object;
+        let exit = ExitOperationId::new(81).unwrap();
+        let frozen = auth
+            .prepare_d90_exit_freeze_without_child_abort(
+                &fault,
+                provider.process,
+                exit,
+                TerminationCause::Fault,
+                TerminationActor::Kernel,
+                0,
+                &waits,
+            )
+            .unwrap();
+        let termination =
+            auth.commit_d90_exit_freeze_without_child_abort(&mut fault, frozen, &mut waits);
+        {
+            let mut ipc =
+                IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+            let (invalidated, wakes) = ipc.begin_provider_death(provider.process).unwrap();
+            assert_eq!(invalidated, 1);
+            assert!(wakes.as_slice().is_empty());
+        }
+        let tables = (
+            auth.handles(caller.process).unwrap().snapshot_id(),
+            auth.handles(provider.process).unwrap().snapshot_id(),
+        );
+        {
+            let mut ipc =
+                IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+            assert_eq!(
+                auth.reclaim_provider_ipc_step(
+                    &mut ipc,
+                    &mut objects,
+                    &fault,
+                    &mut resident,
+                    provider.process,
+                    exit,
+                    Deadline::new(2, 3),
+                    |preview| {
+                        assert_eq!(preview.wakes().as_slice(), &[wait]);
+                        Err(KernelStatus::StalePermit)
+                    }
+                )
+                .err(),
+                Some(KernelStatus::StalePermit)
+            );
+        }
+        assert_eq!(
+            auth.process_lifecycle(provider.process),
+            Ok(ProcessLifecycle::ExitPending)
+        );
+        assert_eq!(auth.termination_fact(provider.process), Ok(termination));
+        assert_eq!(
+            auth.process_lifecycle(caller.process),
+            Ok(ProcessLifecycle::Live)
+        );
+        assert_eq!(
+            InvocationAuthority::new(&mut invocations, &mut waits).result(invocation),
+            Err(KernelStatus::WouldBlock)
+        );
+        assert_eq!(
+            waits.preflight_take_result(wait).err(),
+            Some(KernelStatus::WouldBlock)
+        );
+        assert_eq!(waits.registration_count(), 1);
+        assert_eq!(
+            (
+                auth.handles(caller.process).unwrap().snapshot_id(),
+                auth.handles(provider.process).unwrap().snapshot_id()
+            ),
+            tables
+        );
+        let progress = {
+            let mut ipc =
+                IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+            auth.reclaim_provider_ipc_step(
+                &mut ipc,
+                &mut objects,
+                &fault,
+                &mut resident,
+                provider.process,
+                exit,
+                Deadline::new(2, 3),
+                |preview| {
+                    assert_eq!(preview.wakes().as_slice(), &[wait]);
+                    Ok(())
+                },
+            )
+            .unwrap()
+        };
+        assert_eq!(progress.terminalized_invocations, 1);
+        assert_eq!(progress.wakes.as_slice(), &[wait]);
+        assert!(!progress.complete);
+        assert_eq!(
+            InvocationAuthority::new(&mut invocations, &mut waits)
+                .result(invocation)
+                .unwrap()
+                .transport,
+            KernelStatus::ProviderDead
+        );
+        assert_eq!(waits.registration_count(), 0);
+        assert_eq!(
+            auth.process_lifecycle(caller.process),
+            Ok(ProcessLifecycle::Live)
+        );
+        waits.take_result(wait).unwrap();
+        {
+            let mut ipc =
+                IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+            let done = auth
+                .reclaim_provider_ipc_step(
+                    &mut ipc,
+                    &mut objects,
+                    &fault,
+                    &mut resident,
+                    provider.process,
+                    exit,
+                    Deadline::new(3, 3),
+                    |_| panic!("no pending invocation can mint a wake"),
+                )
+                .unwrap();
+            assert!(done.complete);
+            assert!(done.wakes.as_slice().is_empty());
+        }
+        assert_eq!(
+            auth.exit_record_ipc_reclaim_complete(provider.process, exit),
+            Ok(true)
+        );
+        assert_eq!(auth.start_fact(caller.process), Ok(caller));
+        let _ = endpoint;
     }
 
     #[test]
@@ -39505,12 +40163,15 @@ mod tests {
             now,
         );
         assert_eq!(
-            result.words[0],
-            KernelStatus::Success as u64,
-            "StartCommit 返回 [Success, lifecycle_epoch, start_commit_sequence, 0]"
+            result.words,
+            [
+                KernelStatus::Success as u64,
+                shared::kernel_abi::START_COMMIT_OUTCOME_STARTED,
+                1,
+                1
+            ],
+            "StartCommit 返回 [Success, Started, lifecycle_epoch, start_commit_sequence]"
         );
-        assert_eq!(result.words[1], 1);
-        assert_eq!(result.words[2], 1);
         assert_eq!(auth.process_lifecycle(process), Ok(ProcessLifecycle::Live));
         assert_eq!(auth.handles(process).unwrap().occupied(), 4);
         assert_eq!(auth.handles(process).unwrap().pending(), 0);
@@ -40178,6 +40839,7 @@ mod tests {
                 process: object(HandleType::Process, 1, 1),
                 launch: LaunchOperationId::new(52).unwrap(),
                 authority,
+                revocation_epoch: 0,
                 observation_open: true,
                 target_finalized: true,
             };
@@ -40659,6 +41321,7 @@ mod tests {
                 process,
                 launch: launch(),
                 authority,
+                revocation_epoch: 0,
                 observation_open: true,
                 target_finalized: false,
             };

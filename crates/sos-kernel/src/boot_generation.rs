@@ -2878,7 +2878,7 @@ pub fn object_digest(kind: BootObjectKind, bytes: &[u8]) -> [u8; 32] {
 mod formal_test_machine;
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     extern crate std;
 
     use super::*;
@@ -10130,6 +10130,7 @@ mod tests {
                 &mut resident,
                 pm_process,
                 service_permit,
+                &mut new_boot_start_scratch::<2>(),
             ),
             Err(crate::boot_start::BootRootStartError::DeviceReconciliationRequired)
         );
@@ -10529,6 +10530,7 @@ mod tests {
             &mut resident,
             pm_process,
             service_permit,
+            &mut new_boot_start_scratch::<2>(),
         )
         .unwrap();
         assert!(abandoned.wakes().as_slice().is_empty());
@@ -10830,11 +10832,11 @@ mod tests {
             service_permit
         );
         let root = ledger
-            .active_root_plan_for_permit(pm_process, service_permit)
+            .published_root_plan_for_permit(pm_process, service_permit)
             .unwrap();
         let before_unstarted = lifecycle.handles(pm_process).unwrap().snapshot_id();
         assert!(matches!(
-            lifecycle.preflight_close_consumed_boot_permit(pm_process, root, service_permit_raw),
+            lifecycle.preflight_close_terminal_boot_permit(pm_process, root, service_permit_raw),
             Err(KernelStatus::StalePermit)
         ));
         assert_eq!(
@@ -10868,7 +10870,7 @@ mod tests {
         let wrong_raw = RawHandle::new(1, 1, HandleType::StartPermit).unwrap();
         let before_wrong = lifecycle.handles(pm_process).unwrap().snapshot_id();
         assert!(matches!(
-            lifecycle.preflight_close_consumed_boot_permit(pm_process, root, wrong_raw),
+            lifecycle.preflight_close_terminal_boot_permit(pm_process, root, wrong_raw),
             Err(KernelStatus::StalePermit)
         ));
         assert_eq!(
@@ -10878,9 +10880,9 @@ mod tests {
 
         let before_close = lifecycle.handles(pm_process).unwrap().snapshot_id();
         let prepared = lifecycle
-            .preflight_close_consumed_boot_permit(pm_process, root, service_permit_raw)
+            .preflight_close_terminal_boot_permit(pm_process, root, service_permit_raw)
             .unwrap();
-        lifecycle.commit_close_consumed_boot_permit(prepared);
+        lifecycle.commit_close_terminal_boot_permit(prepared);
         assert_eq!(
             lifecycle.process_lifecycle(service_process),
             Ok(ProcessLifecycle::Live)
@@ -10901,7 +10903,7 @@ mod tests {
 
         let after_close = lifecycle.handles(pm_process).unwrap().snapshot_id();
         assert!(matches!(
-            lifecycle.preflight_close_consumed_boot_permit(pm_process, root, service_permit_raw),
+            lifecycle.preflight_close_terminal_boot_permit(pm_process, root, service_permit_raw),
             Err(KernelStatus::StaleHandle)
         ));
         assert_eq!(
@@ -18182,6 +18184,176 @@ mod tests {
         (f, pm_start, mm_start, target_start)
     }
 
+    /// Production-sized owners with the caller's exact publication and Wait storage.
+    /// Bundle/policy, resident gateway and fault key are finite test inputs. MM Ready comes
+    /// from the original handoff/control transaction, never from a readiness-mask assignment.
+    pub(crate) unsafe fn prepare_formal_ready_mm_runtime<PUB>(
+        runtime: *mut crate::production_runtime::ProductionRuntimeAuthority<PUB>,
+        foundation_roots: u16,
+    ) -> [StartFact; 3]
+    where
+        PUB: crate::lifecycle::ProcessPublicationAccess
+            + crate::lifecycle::ProcessHandleTableAccess<
+                { crate::capability::MAX_HANDLES_PER_PROCESS },
+            >,
+    {
+        use crate::production_runtime::{
+            ProductionRuntimeAuthority as Runtime, PRODUCTION_PUBLICATION_PERMITS,
+        };
+        let policy = ThreeRootPolicy {
+            foundation_roots,
+            mm_endpoint: if cfg!(feature = "c4-memory-import") {
+                &packaging::qemu_virt_m1_c3::C4_MM_SYSTEM_MEMORY_ENDPOINT_POLICY
+            } else {
+                &packaging::qemu_virt_m1_c3::MM_SYSTEM_MEMORY_ENDPOINT_POLICY
+            },
+            ..THREE_ROOT_POLICY
+        };
+        let bytes = semantic_three_root_bundle_with_options(false, true, false, false);
+        let presented = presented_page_for(&bytes);
+        // Disjoint fields of the caller's initialized, stable boxed runtime.
+        let ledger = unsafe { &mut *Runtime::boot_generation_ptr(runtime) };
+        let boot = unsafe { &mut *Runtime::boot_ptr(runtime) };
+        let resident = unsafe { &mut *Runtime::resident_ptr(runtime) };
+        let fault = unsafe { &mut *Runtime::fault_ptr(runtime) };
+        let life = unsafe { &mut *Runtime::lifecycle_ptr(runtime) };
+        let waits = unsafe { &mut *Runtime::waits_ptr(runtime) };
+        let objects = unsafe { &mut *Runtime::objects_ptr(runtime) };
+        let control = unsafe { &mut *Runtime::memory_control_ptr(runtime) };
+        let arena = unsafe { &mut *Runtime::endpoints_ptr(runtime) };
+        let publications = unsafe { &mut *Runtime::publication_permits_ptr(runtime) };
+        let invocations = unsafe { &mut *Runtime::invocations_ptr(runtime) };
+        *fault = crate::production_runtime::ProductionFaultAuthority::armed_for_test();
+        let mut transaction = boot
+            .begin_production_generation_and_bind(
+                ledger,
+                resident,
+                &bytes,
+                &presented,
+                &policy,
+                &mut CorrelatingBindExchange,
+            )
+            .unwrap();
+        let mut gateway = FixtureBootResidentGateway::new();
+        let mut clock = FixtureBootMonotonic {
+            calls: 0,
+            result: Ok(Deadline::new(1_000, 9)),
+        };
+        {
+            let mut endpoints = EndpointAuthority::new(arena, waits);
+            boot.commit_production_residents_with_sources(
+                &mut transaction,
+                resident,
+                fault,
+                life,
+                &mut endpoints,
+                publications,
+                control,
+                objects.devices_mut(),
+                invocations,
+                &mut DegradedBootEntropy,
+                &mut clock,
+                &mut gateway,
+            )
+            .unwrap();
+        }
+        drop(transaction);
+        freeze_production_inventory(ledger, &mut CorrelatingFreezeExchange).unwrap();
+        let pm = boot.initial_handle_object(0, 0).unwrap();
+        let mm_permit = boot.initial_handle_object(0, 1).unwrap();
+        let target_permit = boot.initial_handle_object(0, 2).unwrap();
+        let mm = boot.initial_handle_object(1, 0).unwrap();
+        let mut endpoints = EndpointAuthority::new(arena, waits);
+        boot.start_production_pm(
+            ledger,
+            life,
+            &mut endpoints,
+            publications,
+            control,
+            objects.devices_mut(),
+            fault,
+            resident,
+            Deadline::new(1_001, 9),
+        )
+        .unwrap();
+        let ready = publish_production_boot_root_ready(
+            ledger,
+            life,
+            endpoints.wait_core_mut(),
+            pm,
+            [0xA6; 32],
+        )
+        .unwrap();
+        assert!(ready.wakes().as_slice().is_empty());
+        let pm_start = life.start_fact(pm).unwrap();
+        let mm_start = *boot
+            .start_production_mm(
+                ledger,
+                life,
+                &mut endpoints,
+                publications,
+                control,
+                objects.devices_mut(),
+                fault,
+                resident,
+                mm_permit,
+                Deadline::new(1_001, 9),
+                &mut new_boot_start_scratch::<PRODUCTION_PUBLICATION_PERMITS>(),
+            )
+            .unwrap()
+            .value();
+        let mut output = MaybeUninit::uninit();
+        assert_eq!(
+            boot.commit_production_mm_ready_with_gateway_outcome(
+                ledger,
+                life,
+                resident,
+                control,
+                endpoints.wait_core_mut(),
+                &mut gateway,
+                mm,
+                [0x73; 32],
+                &mut output,
+            )
+            .unwrap(),
+            BootMaterializerCommitOutcome::Committed
+        );
+        let mut device_owner = DeviceGenerationOwnerSlot::vacant();
+        device_owner
+            .arm(
+                ledger.generation().unwrap(),
+                ledger.issue_device_gateway_operations().unwrap(),
+                DeviceGatewaySession::new(FixtureNoopDeviceGateway),
+                SharedDmaControlPage(Rc::new(RefCell::new([0; DMA_CONTROL_PAGE_BYTES]))),
+            )
+            .unwrap();
+        let seed_start = *boot
+            .start_production_post_mm_root(
+                ledger,
+                life,
+                &mut endpoints,
+                publications,
+                invocations,
+                objects.devices_mut(),
+                fault,
+                resident,
+                &mut device_owner,
+                pm,
+                target_permit,
+                Deadline::new(1_001, 9),
+                &mut new_boot_start_scratch::<PRODUCTION_PUBLICATION_PERMITS>(),
+            )
+            .unwrap()
+            .value();
+        assert_eq!(ledger.health().unwrap().ready_mask, 0b011);
+        assert_eq!(
+            boot.handoff_phase(),
+            crate::boot_memory_handoff::BootMemoryHandoffPhase::Committed
+        );
+        assert_eq!(control.phase(), MemoryControlPhase::Active);
+        [pm_start, mm_start, seed_start]
+    }
+
     #[test]
     fn pager_ready_requires_committed_mm_and_exact_non_mm_target() {
         use crate::boot_runtime::preflight_ready_boot_pager_activation as prepare;
@@ -19711,7 +19883,7 @@ mod tests {
         .unwrap();
         assert_eq!(pm_ready.value().ready_mask, 0b001);
         let original_mm_plan = ledger
-            .active_root_plan_for_permit(pm_process, mm_permit)
+            .published_root_plan_for_permit(pm_process, mm_permit)
             .unwrap();
         let mm_fact = *boot
             .start_production_mm(
@@ -19778,7 +19950,7 @@ mod tests {
 
         if exhaust_wait_sources {
             let original_root_plan = ledger
-                .active_root_plan_for_permit(pm_process, driver_permit)
+                .published_root_plan_for_permit(pm_process, driver_permit)
                 .unwrap();
             let mut occupied_wait_sources = std::vec::Vec::new();
             while let Ok(source) = endpoints.wait_core_mut().create_source() {

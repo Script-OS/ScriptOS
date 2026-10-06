@@ -7115,8 +7115,11 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
             unsafe { core::ptr::addr_of!(failure_outcome.start_failure).read() },
             status,
         );
-        let commit =
-            ledger.commit_root_start_failed(ledger_plan, termination, endpoints.wait_core_mut());
+        let commit = ledger.commit_unstarted_root_failure_with_wait(
+            ledger_plan.failure_plan(),
+            termination,
+            endpoints.wait_core_mut(),
+        );
         self.phase = BootMaterializerPhase::MmStartFailed;
         commit.into_parts().1
     }

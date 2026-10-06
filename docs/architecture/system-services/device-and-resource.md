@@ -690,6 +690,16 @@ MMIO aperture、DMA binding或未终结的queue use仍存在时成功。硬件qu
 tombstone返回同一grant。可失败的reset/观测保留原Revoking owner与全部资源，不承诺硬件未变化；
 一旦开始消费物理claim的不可失败尾段，就必须在同一gate内记录quiesce事实，不能回到普通错误返回。
 
+function 25/24 在原 Revoking lease、workspace、完整 request 与物理 owner 全等后，若 VirtIO
+reset timeout、QueueReady 未清或 reset 后 InterruptStatus 仍非零，返回 `ResetPending=7`
+加全零 payload。它保留同一 revoke operation、claim 和全部 attachment，不铸造 quiesced/stopped/
+released grant。wrong hart、SIE、tuple 或阶段仍返回原拒绝状态，不能借 WrongState 表示 pending。
+kernel 只在已准入 transport 和原 exact Stop journal 的 begun 阶段消费 ResetPending 为 WouldBlock；
+其它 function、payload 非零、foreign journal 或 quarantine 不得获得该重试分类。原 Begin/Quiesce/
+Release 的 unknown status 或 malformed success 同样保留 exact Stop/request，不提交完成事实。
+Active seed 的终态 wake 必须先在原 future wake 预检后提交，再进行可失败 HS exchange；pending
+返回允许 idle 继续选择独立存活者，下一次仍由同一 journal 推进，不增加清理 owner 或释放配额。
+
 function 25使用上述相同request/response布局，但返回独立的`PhysicalDeviceQuiescedGrant`。
 它允许attachment仍存在；kernel将exact grant写入原Revoking slot之后才清空Stop journal。
 全D90与IPC完成后，正式idle路径逐设备调用它，QEMU backend以完整VirtIO reset读回和PLIC

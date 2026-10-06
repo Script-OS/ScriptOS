@@ -306,6 +306,7 @@ impl ProductionBootGenerationState {
     pub(crate) fn exchange_exited_workspace_memory(
         &mut self,
         ledger: &BootGenerationLedger,
+        selected_root: Option<crate::lifecycle::TerminationFact>,
         action: shared::workspace_memory_gateway::WorkspaceMemoryAction,
         request: shared::workspace_memory_gateway::MemoryOperationRequest,
     ) -> Result<
@@ -314,7 +315,21 @@ impl ProductionBootGenerationState {
     > {
         use crate::boot_resident_gateway::WorkspaceMemoryExchangeFailure::NotSent;
         use shared::workspace_memory_gateway::WorkspaceMemoryAction;
-        let _ = ledger.terminated_generation_roots().map_err(NotSent)?;
+        match selected_root {
+            Some(termination) => {
+                if ledger.phase() != crate::boot_generation_ledger::BootGenerationPhase::Active
+                    || !ledger
+                        .reclaimable_root_terminations(false)
+                        .map_err(NotSent)?
+                        .any(|found| found == termination)
+                {
+                    return Err(NotSent(KernelStatus::StalePermit));
+                }
+            }
+            None => {
+                let _ = ledger.terminated_generation_roots().map_err(NotSent)?;
+            }
+        }
         let generation = ledger
             .generation()
             .ok_or(NotSent(KernelStatus::WrongState))?;
@@ -1894,6 +1909,99 @@ impl ProductionBootGenerationState {
         Ok(started)
     }
 
+    /// Abandon one prepared post-MM root through its original typed rollback owners.
+    #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
+    pub(crate) fn abandon_production_post_mm_root<
+        const PROCESSES: usize,
+        const THREADS: usize,
+        const PERMITS: usize,
+        const HANDLES: usize,
+        const ADDRESS_SPACES: usize,
+        const AUTHORITIES: usize,
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+        const VM_POOL: usize,
+        const ENDPOINTS: usize,
+        const QUEUE: usize,
+        const WAIT_THREADS: usize,
+        const WAIT_SOURCES: usize,
+        const WAIT_REGISTRATIONS: usize,
+        const PUBLICATION_PERMITS: usize,
+        const DEVICES: usize,
+        const DEVICE_ATTACHMENTS: usize,
+        const INVOCATIONS: usize,
+    >(
+        &mut self,
+        ledger: &mut BootGenerationLedger,
+        lifecycle: &mut StartCommitAuthority<
+            PROCESSES,
+            THREADS,
+            PERMITS,
+            HANDLES,
+            ADDRESS_SPACES,
+            AUTHORITIES,
+            PUB,
+            VM_POOL,
+        >,
+        endpoints: &mut EndpointAuthority<
+            '_,
+            ENDPOINTS,
+            QUEUE,
+            WAIT_THREADS,
+            WAIT_SOURCES,
+            WAIT_REGISTRATIONS,
+        >,
+        publication_permits: &mut PublicationPermitArena<PUBLICATION_PERMITS>,
+        invocations: &mut InvocationArena<INVOCATIONS>,
+        devices: &mut DeviceAuthority<DEVICES, DEVICE_ATTACHMENTS>,
+        fault: &mut FaultDispatchAuthority<
+            THREADS,
+            ADDRESS_SPACES,
+            { crate::lifecycle::MAX_LAYOUT_MAPPINGS },
+        >,
+        resident: &mut ProductionResidentPageState,
+        coordinator: ObjectRef,
+        permit: ObjectRef,
+        scratch: &mut BootStartScratch<PUBLICATION_PERMITS>,
+    ) -> Result<BootGenerationWaitCommit<TerminationFact, WAIT_THREADS>, BootRootStartError> {
+        let pm_mm = (1u16 << shared::system_boot::C3_PM_ROOT_INDEX)
+            | (1u16 << shared::system_boot::C3_MM_ROOT_INDEX);
+        let health = ledger
+            .health()
+            .ok_or(BootRootStartError::AuthorityRejected(
+                KernelStatus::WrongState,
+            ))?;
+        if !self.initialized
+            || !self.mm_started()
+            || self.handoff.phase() != BootMemoryHandoffPhase::Committed
+            || ledger.phase() != crate::boot_generation_ledger::BootGenerationPhase::Active
+            || health.started_mask & pm_mm != pm_mm
+            || health.ready_mask & pm_mm != pm_mm
+        {
+            return Err(BootRootStartError::AuthorityRejected(
+                KernelStatus::WrongState,
+            ));
+        }
+        let resident = resident
+            .authority_mut()
+            .map_err(BootRootStartError::AuthorityRejected)?;
+        crate::boot_start::abandon_post_mm_root(
+            ledger,
+            lifecycle,
+            endpoints,
+            publication_permits,
+            &mut self.handoff,
+            invocations,
+            &mut self.machine_facets,
+            devices,
+            fault,
+            resident,
+            coordinator,
+            permit,
+            scratch,
+        )
+    }
+
     /// Production-owned pre-Frozen materialization rollback. The transaction remains live across
     /// every provider retry, retaining the exact source borrow and exclusive ledger generation.
     /// Early capacity/materialization journals abort directly; published root views use the
@@ -3230,7 +3338,15 @@ pub(crate) fn begin_production_device_lifecycle_revoke<
     ),
     KernelStatus,
 > {
-    owner.begin_device_lifecycle_revoke(devices, waits, device, driver, exit)
+    owner.begin_device_lifecycle_revoke(
+        devices,
+        waits,
+        device,
+        driver,
+        exit,
+        |_| Ok(()),
+        |(), _, _| {},
+    )
 }
 
 /// Production-shaped Device function 24 stop/release. Queue/device quiesce and route detach happen in

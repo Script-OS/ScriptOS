@@ -3107,14 +3107,15 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
         &self,
         waits: &WaitCore<THREADS, SOURCES, REGISTRATIONS>,
         device: ObjectRef,
-    ) -> Result<(), KernelStatus> {
+    ) -> Result<PreparedReadinessBatch<THREADS, 1>, KernelStatus> {
         match self.record(self.locate_active(device)?)?.interrupt {
-            DeviceInterruptFacet::Unarmed => Ok(()),
+            DeviceInterruptFacet::Unarmed => waits.preflight_publish_readiness_batch(&[]),
             DeviceInterruptFacet::Armed { source, .. } => {
-                waits.preflight_publish_terminal_readiness(source, DEVICE_READY_TERMINAL)
+                waits.preflight_publish_readiness_batch(&[(source, DEVICE_READY_TERMINAL, true)])
             }
             DeviceInterruptFacet::Closing { source, .. } => {
-                waits.preflight_destroy_terminal_source(source, DEVICE_READY_TERMINAL)
+                waits.preflight_destroy_terminal_source(source, DEVICE_READY_TERMINAL)?;
+                waits.preflight_publish_readiness_batch(&[])
             }
         }
     }

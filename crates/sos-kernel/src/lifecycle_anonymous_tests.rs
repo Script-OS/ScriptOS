@@ -11,8 +11,16 @@ pub(crate) type Life = StartCommitAuthority<2, 2, 2, 4, 2, 2, NoopPublication, 3
 
 pub(crate) fn live(mut change: impl FnMut(&mut SealedLayout)) -> (Life, StartFact) {
     let mut life = Life::new(NoopPublication::new());
+    let start = live_in(&mut life, RootRoleId::new(2).unwrap(), &mut change);
+    (life, start)
+}
+
+pub(crate) fn live_in<const VM: usize>(
+    life: &mut StartCommitAuthority<2, 2, 2, 4, 2, 2, NoopPublication, VM>,
+    role: RootRoleId,
+    mut change: impl FnMut(&mut SealedLayout),
+) -> StartFact {
     let generation = BootGenerationId::new(7).unwrap();
-    let role = RootRoleId::new(2).unwrap();
     let launch = LaunchOperationId::new(70).unwrap();
     let assembly = AssemblyRevision::new(71).unwrap();
     let mut layout = testutil::fixture_boot_layout(launch, assembly);
@@ -84,7 +92,7 @@ pub(crate) fn live(mut change: impl FnMut(&mut SealedLayout)) -> (Life, StartFac
         |_, _| {},
     );
     assert_eq!(life.start_fact(start.process), Ok(start));
-    (life, start)
+    start
 }
 
 pub(crate) fn request(start: StartFact) -> MemoryControlAnonymousRequest {
@@ -123,8 +131,8 @@ fn root(life: &Life, start: StartFact) -> vm::TableRef {
 
 /// Mechanical fixture only. Production publication authenticates the real Ready MM and Endpoint
 /// through boot_runtime; the journal/resident tests here use an explicitly configured raw pager.
-pub(crate) fn publish(
-    life: &Life,
+pub(crate) fn publish<const VM: usize>(
+    life: &StartCommitAuthority<2, 2, 2, 4, 2, 2, NoopPublication, VM>,
     fault: &mut FaultDispatchAuthority<2, 2, MAX_LAYOUT_MAPPINGS>,
     record: AnonymousVirtualLayoutReservation,
 ) {
@@ -736,8 +744,8 @@ fn exit_blocks_new_admission_and_original_slot_blocks_premature_d90_release() {
     }
 }
 
-pub(crate) fn freeze(
-    life: &mut Life,
+pub(crate) fn freeze<const VM: usize>(
+    life: &mut StartCommitAuthority<2, 2, 2, 4, 2, 2, NoopPublication, VM>,
     fault: &mut FaultDispatchAuthority<2, 2, MAX_LAYOUT_MAPPINGS>,
     start: StartFact,
 ) {

@@ -784,6 +784,7 @@ fn live_release_unknown_can_finish_through_original_d90_journal() {
             &mut fault,
             &mut resident,
             generation(),
+            None,
             |action, wire| {
                 assert_eq!(action, WorkspaceMemoryAction::Release);
                 assert_eq!(wire.operation_id, request.operation_id);
@@ -804,6 +805,7 @@ fn live_release_unknown_can_finish_through_original_d90_journal() {
             &mut fault,
             &mut resident,
             generation(),
+            None,
             |action, _| {
                 assert_eq!(action, WorkspaceMemoryAction::Acknowledge);
                 Err(WorkspaceMemoryExchangeFailure::Uncertain)
@@ -2944,6 +2946,7 @@ fn exited_committed_preserve_releases_before_virtual_and_reuses_resident_generat
             &mut fault,
             &mut resident,
             generation(),
+            None,
             |action, wire| {
                 assert_eq!(action, WorkspaceMemoryAction::Release);
                 assert_eq!(wire.operation_id, preserve.operation_id);
@@ -2982,6 +2985,7 @@ fn exited_committed_preserve_releases_before_virtual_and_reuses_resident_generat
             &mut fault,
             &mut resident,
             generation(),
+            None,
             |_, _| panic!("orphan resident reached HS")
         ),
         Err(KernelStatus::OperationDenied)
@@ -3003,6 +3007,7 @@ fn exited_committed_preserve_releases_before_virtual_and_reuses_resident_generat
             &mut fault,
             &mut resident,
             generation(),
+            None,
             |action, wire| {
                 assert_eq!(action, WorkspaceMemoryAction::Release);
                 assert_eq!(wire.operation_id, 7);
@@ -3022,6 +3027,7 @@ fn exited_committed_preserve_releases_before_virtual_and_reuses_resident_generat
             &mut fault,
             &mut resident,
             generation(),
+            None,
             |_, _| panic!("terminal journal replay sent"),
         ),
         Ok(false)
@@ -3046,6 +3052,7 @@ fn exited_preserve_release_failures_keep_release_pending_and_closed_resident() {
                 &mut fault,
                 &mut resident,
                 generation(),
+                None,
                 |action, wire| {
                     assert_eq!(action, WorkspaceMemoryAction::Release);
                     assert_eq!(wire.operation_id, preserve.operation_id);
@@ -3078,6 +3085,7 @@ fn exited_preserve_release_failures_keep_release_pending_and_closed_resident() {
             &mut fault,
             &mut resident,
             generation(),
+            None,
             |_, _| Ok(MemoryOperationState::Committed),
         ),
         Err(KernelStatus::WouldBlock)
@@ -3114,6 +3122,7 @@ fn exited_pending_operations_recover_original_commit_protocol_before_release() {
             &mut fault,
             &mut resident,
             generation(),
+            None,
             |action, _| {
                 assert_eq!(action, WorkspaceMemoryAction::Prepare);
                 Ok(MemoryOperationState::Prepared)
@@ -3131,6 +3140,7 @@ fn exited_pending_operations_recover_original_commit_protocol_before_release() {
             &mut fault,
             &mut resident,
             generation(),
+            None,
             |action, _| {
                 assert_eq!(action, WorkspaceMemoryAction::Abort);
                 Ok(MemoryOperationState::Aborted)
@@ -3183,6 +3193,7 @@ fn exited_pending_operations_recover_original_commit_protocol_before_release() {
             &mut fault,
             &mut resident,
             generation(),
+            None,
             |action, wire| {
                 assert_eq!(action, WorkspaceMemoryAction::Commit);
                 assert_eq!(wire.operation_id, preserve.operation_id);
@@ -3197,6 +3208,7 @@ fn exited_pending_operations_recover_original_commit_protocol_before_release() {
             &mut fault,
             &mut resident,
             generation(),
+            None,
             |action, wire| {
                 assert_eq!(action, WorkspaceMemoryAction::Release);
                 assert_eq!(wire.operation_id, preserve.operation_id);
@@ -3251,6 +3263,7 @@ fn exited_reserve_late_commit_keeps_prepared_view_and_live_targets_are_rejected(
             &mut fault,
             &mut resident,
             generation(),
+            None,
             |action, _| {
                 assert_eq!(action, WorkspaceMemoryAction::Commit);
                 Ok(MemoryOperationState::Committed)
@@ -3271,6 +3284,7 @@ fn exited_reserve_late_commit_keeps_prepared_view_and_live_targets_are_rejected(
             &mut fault,
             &mut resident,
             generation(),
+            None,
             |action, _| {
                 assert_eq!(action, WorkspaceMemoryAction::Release);
                 Ok(MemoryOperationState::Released)
@@ -3288,6 +3302,7 @@ fn exited_reserve_late_commit_keeps_prepared_view_and_live_targets_are_rejected(
             &mut fault,
             &mut resident,
             generation(),
+            None,
             |_, _| {
                 exchanges += 1;
                 Ok(MemoryOperationState::Released)
@@ -3304,6 +3319,7 @@ fn exited_reserve_late_commit_keeps_prepared_view_and_live_targets_are_rejected(
             &mut fault,
             &mut resident,
             generation(),
+            None,
             |_, _| {
                 exchanges += 1;
                 Ok(MemoryOperationState::Released)
@@ -3707,6 +3723,7 @@ fn live_decommit_unknown_keeps_closed_sources_and_refunds_only_mapped_pages() {
             &mut fault,
             &mut resident,
             generation(),
+            None,
             |action, wire| {
                 assert_eq!(action, WorkspaceMemoryAction::Release);
                 assert_eq!(
@@ -3919,6 +3936,7 @@ fn live_decommit_receipt_preserves_recommit_and_proves_holes_for_d90() {
             &mut fault,
             &mut resident,
             generation(),
+            None,
             |_, _| panic!("unproven source hole reached HS")
         ),
         Err(KernelStatus::StalePermit)
@@ -3932,6 +3950,7 @@ fn live_decommit_receipt_preserves_recommit_and_proves_holes_for_d90() {
                 &mut fault,
                 &mut resident,
                 generation(),
+                None,
                 |action, wire| match action {
                     WorkspaceMemoryAction::Release => {
                         released.push(wire.operation_id);
@@ -4118,6 +4137,7 @@ fn live_decommit_d90_recovers_unknown_commit_before_releasing_sources() {
                 &mut fault,
                 &mut resident,
                 generation(),
+                None,
                 |action, wire| {
                     if action == WorkspaceMemoryAction::Acknowledge {
                         return Ok(MemoryOperationState::Acknowledged);
@@ -4215,12 +4235,220 @@ fn acknowledge_exited(
             return;
         }
         assert_eq!(
-            control.progress_exited_anonymous(life, fault, resident, generation(), |action, _| {
-                assert_eq!(action, WorkspaceMemoryAction::Acknowledge);
-                Ok(MemoryOperationState::Acknowledged)
-            }),
+            control.progress_exited_anonymous(
+                life,
+                fault,
+                resident,
+                generation(),
+                None,
+                |action, _| {
+                    assert_eq!(action, WorkspaceMemoryAction::Acknowledge);
+                    Ok(MemoryOperationState::Acknowledged)
+                }
+            ),
             Ok(true)
         );
     }
     assert!(control.anonymous_exit_complete());
+}
+
+#[test]
+fn active_seed_anonymous_reclaim_preserves_live_mm_and_its_journal() {
+    // Actual Life/Fault/Resident/MemoryControl owners; the pager projection and HS replies are
+    // trusted finite fixtures. This does not prove the production ledger/native/guest gate.
+    let mut life =
+        StartCommitAuthority::<2, 2, 2, 4, 2, 2, NoopPublication, 68>::new(NoopPublication::new());
+    let seed =
+        crate::lifecycle::anonymous_test_live_in(&mut life, RootRoleId::new(2).unwrap(), |_| {});
+    let mm =
+        crate::lifecycle::anonymous_test_live_in(&mut life, RootRoleId::new(3).unwrap(), |_| {});
+    let mut fault = testutil::fault_for_live_layouts(&life);
+    let mut resident = resident();
+    let reserve = anonymous_test_request(seed);
+    let preserve = MemoryControlAnonymousRequest {
+        operation_id: 8,
+        method: MemoryControlAnonymousMethod::Preserve,
+        ..reserve
+    };
+    let independent = MemoryControlAnonymousRequest {
+        operation_id: 9,
+        object: shared::boot_memory_import::BootMemoryImportIdentity {
+            slot: 71,
+            ..reserve.object
+        },
+        mapping_id: 91,
+        reservation: VirtualLayoutReservationId::new(1, 1).unwrap(),
+        ..anonymous_test_request(mm)
+    };
+    let mut control = MemoryControlAuthority::new();
+    let object = control
+        .mint(
+            generation(),
+            1,
+            RootRoleId::new(3).unwrap(),
+            mm.process,
+            mm.lifecycle_epoch,
+            mm.address_space,
+            REGISTRY,
+            0,
+            0,
+        )
+        .unwrap();
+    control
+        .stage_anonymous_import(
+            object,
+            BootMemoryImportPolicy {
+                system_workspace_id: 20,
+                ..crate::boot_generation::memory_policy_for_test()
+            },
+            reserve.import_digest,
+            70,
+            8,
+            90,
+        )
+        .unwrap();
+    control.commit_initial_table_binding(object, HandleTable::<4>::new().snapshot_id());
+    let activation = control.preflight_activate(object, mm, REGISTRY).unwrap();
+    let active = control.commit_activate(activation);
+    for request in [reserve, preserve, independent] {
+        for (action, state) in [
+            (
+                WorkspaceMemoryAction::Prepare,
+                MemoryOperationState::Prepared,
+            ),
+            (
+                WorkspaceMemoryAction::Commit,
+                MemoryOperationState::Committed,
+            ),
+        ] {
+            control
+                .transact_anonymous(
+                    &mut life,
+                    &mut fault,
+                    &mut resident,
+                    generation(),
+                    MemoryControlAnonymousRequest { action, ..request },
+                    workspace(),
+                    |_, _| Ok(state),
+                )
+                .unwrap();
+            if action == WorkspaceMemoryAction::Commit
+                && request.method == MemoryControlAnonymousMethod::Reserve
+            {
+                let projection = control
+                    .committed_anonymous_layout_to_publish(request.operation_id)
+                    .unwrap()
+                    .unwrap();
+                anonymous_test_publish(&life, &mut fault, projection);
+            }
+        }
+    }
+    let survivor = control.anonymous_operations[2].unwrap();
+    let control_slot = control.slot;
+    freeze(&mut life, &mut fault, seed);
+    let termination = life.termination_fact(seed.process).unwrap();
+    let before = control.anonymous_operations;
+    assert_eq!(
+        control.progress_exited_anonymous(
+            &mut life,
+            &mut fault,
+            &mut resident,
+            generation(),
+            None,
+            |_, _| panic!("Active cannot enter whole-generation recovery")
+        ),
+        Err(KernelStatus::WrongState)
+    );
+    let wrong = TerminationFact {
+        status: termination.status + 1,
+        ..termination
+    };
+    assert_eq!(
+        control.progress_exited_anonymous(
+            &mut life,
+            &mut fault,
+            &mut resident,
+            generation(),
+            Some(wrong),
+            |_, _| panic!("torn Term reached HS")
+        ),
+        Err(KernelStatus::StalePermit)
+    );
+    assert_eq!(control.anonymous_operations, before);
+    assert_eq!(
+        control.progress_exited_anonymous(
+            &mut life,
+            &mut fault,
+            &mut resident,
+            generation(),
+            Some(termination),
+            |action, wire| {
+                assert_eq!(
+                    (action, wire.operation_id),
+                    (WorkspaceMemoryAction::Release, preserve.operation_id)
+                );
+                Err(WorkspaceMemoryExchangeFailure::Uncertain)
+            }
+        ),
+        Err(KernelStatus::WouldBlock)
+    );
+    assert_eq!(
+        control.anonymous_operations[1].unwrap().phase,
+        AnonymousPhase::ReleasePending
+    );
+    let mut seen = std::vec::Vec::new();
+    for _ in 0..8 {
+        let progress = control
+            .progress_exited_anonymous(
+                &mut life,
+                &mut fault,
+                &mut resident,
+                generation(),
+                Some(termination),
+                |action, wire| {
+                    assert!(
+                        wire.operation_id == reserve.operation_id
+                            || wire.operation_id == preserve.operation_id
+                    );
+                    seen.push((action, wire.operation_id));
+                    Ok(match action {
+                        WorkspaceMemoryAction::Release => MemoryOperationState::Released,
+                        WorkspaceMemoryAction::Acknowledge => MemoryOperationState::Acknowledged,
+                        _ => panic!("unexpected recovery action"),
+                    })
+                },
+            )
+            .unwrap();
+        assert_eq!(control.slot, control_slot);
+        assert_eq!(control.active_fact(object, mm), Ok(active));
+        assert_eq!(
+            life.process_lifecycle(mm.process),
+            Ok(crate::lifecycle::ProcessLifecycle::Live)
+        );
+        assert_eq!(control.anonymous_operations[2], Some(survivor));
+        if !progress {
+            break;
+        }
+    }
+    assert_eq!(
+        seen,
+        [
+            (WorkspaceMemoryAction::Release, 8),
+            (WorkspaceMemoryAction::Release, 7),
+            (WorkspaceMemoryAction::Acknowledge, 7),
+            (WorkspaceMemoryAction::Acknowledge, 8)
+        ]
+    );
+    assert_eq!(control.anonymous_operations.iter().flatten().count(), 1);
+    assert_eq!(
+        life.committed_anonymous_layout(
+            mm,
+            MemoryControlAnonymousRequest {
+                method: MemoryControlAnonymousMethod::Preserve,
+                ..independent
+            }
+        ),
+        Ok(survivor.projection.unwrap())
+    );
+    assert!(!control.anonymous_exit_complete());
 }

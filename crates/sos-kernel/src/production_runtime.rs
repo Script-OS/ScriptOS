@@ -342,8 +342,12 @@ where
     PUB: ProcessPublicationAccess + ProcessHandleTableAccess<MAX_HANDLES_PER_PROCESS>,
 {
     fn current_revocation(&self, object: ObjectRef) -> Result<RevocationStamp, KernelStatus> {
+        self.ledger.preflight_published_health()?;
+        let root = self
+            .ledger
+            .published_root_plan_for_permit(self.owner, object)?;
         self.lifecycle
-            .boot_lifecycle_published_permit_current_revocation(self.owner, object)
+            .boot_root_permit_observation_revocation(self.owner, root)
     }
 
     fn buffer_len(&self, _object: ObjectRef) -> Result<usize, KernelStatus> {
@@ -3758,13 +3762,24 @@ pub(crate) fn formal_post_mm_terminal_start_failure_status(
         BootRootStartError::LedgerRejected(_) => KernelStatus::OperationDenied,
         _ => return Err(KernelStatus::StalePermit),
     };
-    if ledger.phase() != BootGenerationPhase::Unhealthy
+    ledger.preflight_published_health()?;
+    let expected_failure =
+        if ledger.root_is_foundation(root.process())? {
+            Some(crate::boot_generation_ledger::BootGenerationFirstFailure::Root {
+            root_index: root.root_index(),
+            reason: crate::boot_generation_ledger::BootGenerationUnhealthyReason::RootStartFailed,
+        })
+        } else {
+            None
+        };
+    let expected_phase = if expected_failure.is_some() {
+        BootGenerationPhase::Unhealthy
+    } else {
+        BootGenerationPhase::Active
+    };
+    if ledger.phase() != expected_phase
         || ledger.root_is_pm_or_mm(root.process())? != (false, false)
-        || ledger.health().and_then(|health| health.unhealthy)
-            != Some(crate::boot_generation_ledger::BootGenerationFirstFailure::Root {
-                root_index: root.root_index(),
-                reason: crate::boot_generation_ledger::BootGenerationUnhealthyReason::RootStartFailed,
-            })
+        || ledger.health().and_then(|health| health.unhealthy) != expected_failure
         || termination.status != status as u64
     {
         return Err(KernelStatus::StalePermit);
@@ -5192,7 +5207,12 @@ where
         if !lifecycle.execution_inactive() {
             return Err(KernelStatus::WrongState);
         }
-        let Some(root) = ledger.next_pm_terminated_root_d90()? else {
+        let next = match ledger.phase() {
+            BootGenerationPhase::Active => ledger.next_unavailable_seed_root_d90()?,
+            BootGenerationPhase::Unhealthy => ledger.next_pm_terminated_root_d90()?,
+            _ => return Err(KernelStatus::WrongState),
+        };
+        let Some(root) = next else {
             return Ok(None);
         };
         let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
@@ -5301,9 +5321,8 @@ where
         }
     }
 
-    /// Advance one IPC reclaim step after the whole generation's D90 barrier. At this point
-    /// every root's Wait has been frozen: the explicit zero-registration gate also rejects any
-    /// unaccounted waiter before effects. This closed-world kernel path never resumes a user.
+    /// Advance one IPC step after the selected D90 barrier. Unhealthy retains its whole-
+    /// generation zero-registration gate; Active preserves independent survivor waits.
     ///
     /// # Safety
     /// The caller owns the idle mutation gate and has verified the hardware/current idle tuple.
@@ -5311,15 +5330,21 @@ where
     pub(crate) unsafe fn progress_generation_ipc_reclaim(
         target: *mut Self,
         now: Deadline,
-    ) -> Result<bool, KernelStatus> {
+        admit_wakes: impl FnMut(
+            &crate::wait::PreparedReadinessBatch<PRODUCTION_THREAD_SLOTS, 2>,
+        ) -> Result<(), KernelStatus>,
+    ) -> Result<BootGenerationWaitCommit<bool, PRODUCTION_THREAD_SLOTS>, KernelStatus> {
         let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
         let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
         let waits = unsafe { &*core::ptr::addr_of!((*target).waits) };
-        if !lifecycle.execution_inactive() || waits.registration_count() != 0 {
+        if !lifecycle.execution_inactive()
+            || (ledger.phase() == crate::boot_generation_ledger::BootGenerationPhase::Unhealthy
+                && waits.registration_count() != 0)
+        {
             return Err(KernelStatus::WrongState);
         }
         let mut selected = None;
-        for termination in ledger.terminated_generation_roots()? {
+        for termination in ledger.reclaimable_root_terminations(false)? {
             if lifecycle.termination_fact(termination.process)? != termination {
                 return Err(KernelStatus::StalePermit);
             }
@@ -5332,7 +5357,7 @@ where
             }
         }
         let Some(termination) = selected else {
-            return Ok(false);
+            return Ok(BootGenerationWaitCommit::new(false, WakeBatch::new()));
         };
         let lifecycle = unsafe { &mut *core::ptr::addr_of_mut!((*target).lifecycle) };
         let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
@@ -5353,7 +5378,6 @@ where
         {
             return Err(KernelStatus::WrongState);
         }
-        lifecycle.begin_reclaim(termination.process, termination.exit)?;
         let progress = lifecycle.reclaim_provider_ipc_step(
             &mut ipc,
             objects,
@@ -5362,11 +5386,14 @@ where
             termination.process,
             termination.exit,
             now,
+            admit_wakes,
         )?;
         assert_eq!(progress.invalidated_endpoints, 0);
-        assert!(progress.wakes.as_slice().is_empty());
+        if ledger.phase() == crate::boot_generation_ledger::BootGenerationPhase::Unhealthy {
+            assert!(progress.wakes.as_slice().is_empty());
+        }
         assert!(progress.complete || progress.terminalized_invocations == 1);
-        Ok(true)
+        Ok(BootGenerationWaitCommit::new(true, progress.wakes))
     }
 
     /// Reclaim Device ownership after every root has passed D90 and IPC reclamation. The
@@ -5375,15 +5402,22 @@ where
     /// # Safety
     /// The caller owns the idle mutation gate and verified the exact hardware/current idle tuple.
     #[inline(never)]
-    pub(crate) unsafe fn progress_generation_device_reclaim(
+    pub(crate) unsafe fn progress_generation_device_reclaim<Q>(
         target: *mut Self,
+        admit_wakes: impl FnOnce(
+            &crate::wait::PreparedReadinessBatch<PRODUCTION_THREAD_SLOTS, 1>,
+        ) -> Result<Q, KernelStatus>,
+        publish_wakes: impl FnOnce(Q, &mut ProductionWaitCore, &WakeBatch<PRODUCTION_THREAD_SLOTS>),
     ) -> Result<bool, KernelStatus> {
         let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
         let generation = ledger.generation().ok_or(KernelStatus::WrongState)?;
         let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
         let waits = unsafe { &*core::ptr::addr_of!((*target).waits) };
         let objects = unsafe { &*core::ptr::addr_of!((*target).objects) };
-        if !lifecycle.execution_inactive() || waits.registration_count() != 0 {
+        if !lifecycle.execution_inactive()
+            || (ledger.phase() == crate::boot_generation_ledger::BootGenerationPhase::Unhealthy
+                && waits.registration_count() != 0)
+        {
             return Err(KernelStatus::WrongState);
         }
         let mut selected = None;
@@ -5392,7 +5426,7 @@ where
         let mut pin = None;
         let mut release = None;
         let mut closure = None;
-        for termination in ledger.terminated_generation_roots()? {
+        for termination in ledger.reclaimable_root_terminations(false)? {
             if lifecycle.termination_fact(termination.process)? != termination {
                 return Err(KernelStatus::StalePermit);
             }
@@ -5478,8 +5512,12 @@ where
                 device,
                 termination.process,
                 termination.exit,
+                admit_wakes,
+                publish_wakes,
             )?;
-            assert!(wakes.as_slice().is_empty());
+            if ledger.phase() == crate::boot_generation_ledger::BootGenerationPhase::Unhealthy {
+                assert!(wakes.as_slice().is_empty());
+            }
             owner.quiesce_device_lifecycle_revoke(
                 devices,
                 device,
@@ -5542,13 +5580,21 @@ where
     ) -> Result<bool, KernelStatus> {
         let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
         let generation = ledger.generation().ok_or(KernelStatus::WrongState)?;
+        if ledger.phase() == crate::boot_generation_ledger::BootGenerationPhase::Active
+            && ledger.pending_seed_root_reclaim_mask()? == 0
+        {
+            return Ok(false);
+        }
         let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
         let waits = unsafe { &*core::ptr::addr_of!((*target).waits) };
-        if !lifecycle.execution_inactive() || waits.registration_count() != 0 {
+        if !lifecycle.execution_inactive()
+            || (ledger.phase() == crate::boot_generation_ledger::BootGenerationPhase::Unhealthy
+                && waits.registration_count() != 0)
+        {
             return Err(KernelStatus::WrongState);
         }
         let mut selected = None;
-        for termination in ledger.terminated_generation_roots()? {
+        for termination in ledger.reclaimable_root_terminations(false)? {
             if lifecycle.termination_fact(termination.process)? != termination {
                 return Err(KernelStatus::StalePermit);
             }
@@ -5574,18 +5620,44 @@ where
             }
             let control = unsafe { &mut *core::ptr::addr_of_mut!((*target).memory_control) };
             let boot = unsafe { &mut *core::ptr::addr_of_mut!((*target).boot) };
-            if control.progress_exited_anonymous(
-                lifecycle,
-                fault,
-                resident.authority_mut()?,
-                generation,
-                |action, request| boot.exchange_exited_workspace_memory(ledger, action, request),
-            )? {
-                return Ok(true);
+            let active =
+                ledger.phase() == crate::boot_generation_ledger::BootGenerationPhase::Active;
+            if active {
+                let fact = ledger
+                    .retained_mm_memory_control_fact()
+                    .map_err(published_root_closure_status)?;
+                ledger.validate_active_memory_control(control.active_fact(
+                    fact.object(),
+                    *lifecycle.start_fact_ref(fact.start().process)?,
+                )?)?;
+            }
+            for selected_root in ledger
+                .reclaimable_root_terminations(false)?
+                .filter(|_| active)
+                .map(Some)
+                .chain(core::iter::once(None).filter(|_| !active))
+            {
+                if control.progress_exited_anonymous(
+                    lifecycle,
+                    fault,
+                    resident.authority_mut()?,
+                    generation,
+                    selected_root,
+                    |action, request| {
+                        boot.exchange_exited_workspace_memory(
+                            ledger,
+                            selected_root,
+                            action,
+                            request,
+                        )
+                    },
+                )? {
+                    return Ok(true);
+                }
             }
         }
         let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
-        for termination in ledger.terminated_generation_roots()? {
+        for termination in ledger.reclaimable_root_terminations(false)? {
             let space = termination.address_space.ok_or(KernelStatus::StalePermit)?;
             if let Some(id) = lifecycle.exited_runtime_layout_to_reclaim(generation, space)? {
                 if selected.is_none() {
@@ -5639,9 +5711,17 @@ where
     ) -> Result<bool, KernelStatus> {
         let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
         let generation = ledger.generation().ok_or(KernelStatus::WrongState)?;
+        if ledger.phase() == crate::boot_generation_ledger::BootGenerationPhase::Active
+            && ledger.pending_seed_root_reclaim_mask()? == 0
+        {
+            return Ok(false);
+        }
         let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
         let waits = unsafe { &*core::ptr::addr_of!((*target).waits) };
-        if !lifecycle.execution_inactive() || waits.registration_count() != 0 {
+        if !lifecycle.execution_inactive()
+            || (ledger.phase() == crate::boot_generation_ledger::BootGenerationPhase::Unhealthy
+                && waits.registration_count() != 0)
+        {
             return Err(KernelStatus::WrongState);
         }
         let resident = unsafe { &mut *core::ptr::addr_of_mut!((*target).resident) };
@@ -5651,10 +5731,7 @@ where
         let resident = resident.authority_mut()?;
         let mut selected = None;
         let mut mm = None;
-        for termination in ledger
-            .terminated_generation_roots()?
-            .chain(ledger.rolled_back_generation_roots()?)
-        {
+        for termination in ledger.reclaimable_root_terminations(true)? {
             if lifecycle.termination_fact(termination.process)? != termination {
                 return Err(KernelStatus::StalePermit);
             }
@@ -5795,7 +5872,8 @@ where
         let generation = ledger.generation().ok_or(KernelStatus::WrongState)?;
         let lifecycle = unsafe { &mut *core::ptr::addr_of_mut!((*target).lifecycle) };
         let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
-        if !lifecycle.execution_inactive() || waits.registration_count() != 0 {
+        let active = ledger.phase() == crate::boot_generation_ledger::BootGenerationPhase::Active;
+        if !lifecycle.execution_inactive() || (!active && waits.registration_count() != 0) {
             return Err(KernelStatus::WrongState);
         }
         let resident_state = unsafe { &mut *core::ptr::addr_of_mut!((*target).resident) };
@@ -5810,22 +5888,34 @@ where
         let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
         let invocations = unsafe { &mut *core::ptr::addr_of_mut!((*target).invocations) };
         let replies = unsafe { &mut *core::ptr::addr_of_mut!((*target).replies) };
-        if ledger.next_pm_terminated_root_d90()?.is_some() {
+        if active {
+            if ledger.next_unavailable_seed_root_d90()?.is_some() {
+                return Err(KernelStatus::WrongState);
+            }
+        } else if ledger.next_pm_terminated_root_d90()?.is_some() {
             return Err(KernelStatus::WrongState);
         }
         let completed_mask = ledger.completed_root_mask()?;
         let known_mask = ledger
             .known_root_mask()
             .map_err(published_root_closure_status)?;
-        if completed_mask == known_mask {
+        let selected_mask = if active {
+            ledger.pending_seed_root_reclaim_mask()?
+        } else {
+            known_mask & !completed_mask
+        };
+        if selected_mask == 0 {
             return Ok(false);
         }
-        let registry_retirement =
-            boot.prepare_terminal_registry_retirement(ledger, lifecycle, memory_control)?;
+        let registry_retirement = if active {
+            None
+        } else {
+            boot.prepare_terminal_registry_retirement(ledger, lifecycle, memory_control)?
+        };
         // A committed MM import already retired the boot registry. Retain the original
         // ledger activation/termination facts while every root's final plan is prepared;
         // Revoking must survive MM's handle close until the whole wave has acknowledged.
-        let control_retirement = if registry_retirement.is_none() {
+        let control_retirement = if !active && registry_retirement.is_none() {
             let active = ledger
                 .retained_mm_memory_control_fact()
                 .map_err(published_root_closure_status)?;
@@ -5864,6 +5954,11 @@ where
             .count_ones() as usize;
         let mut pm_index = None;
         for (index, slot) in plans[..count].iter_mut().enumerate() {
+            // Select before resolving a Life slot: independent roots and acknowledged roots
+            // remain outside the local wave, including after exact Process/AS slot reuse.
+            if selected_mask & (1u16 << index) == 0 {
+                continue;
+            }
             let receipt = ledger
                 .root_materialization_receipt(index)
                 .map_err(published_root_closure_status)?;
@@ -5871,9 +5966,6 @@ where
                 if pm_index.replace(index).is_some() {
                     return Err(KernelStatus::StalePermit);
                 }
-            }
-            if completed_mask & (1u16 << index) != 0 {
-                continue;
             }
             let termination = ledger
                 .root_termination_fact(receipt.process())
@@ -5925,7 +6017,6 @@ where
                 RootFinalRelease::Published(prepared, root)
             });
         }
-        let pm_index = pm_index.ok_or(KernelStatus::StalePermit)?;
         // Each table was checked individually above. Shared Buffer/Device observations must
         // also fit the total release count across this whole final wave before any effect.
         for entry in plans.iter().flatten() {
@@ -5953,7 +6044,7 @@ where
         }
         // All fallible preparation is complete. The remaining operations assert the facts
         // owned by these plans and cannot publish a partially completed wave to another caller.
-        let pm = plans[pm_index].take();
+        let pm = pm_index.and_then(|index| plans[index].take());
         for entry in pm.into_iter().chain(plans.into_iter().flatten()) {
             let completion = match entry {
                 RootFinalRelease::Published(prepared, root) => {
@@ -5994,8 +6085,18 @@ where
         }
         drop(router);
         drop(ipc);
-        assert!(unsafe { Self::generation_root_reclaim_complete(target) }
-            .expect("the same gate committed the exact canonical root completions and acks"));
+        if active {
+            assert_eq!(
+                ledger
+                    .completed_root_mask()
+                    .expect("the same gate committed exact selected root completions and acks")
+                    & selected_mask,
+                selected_mask
+            );
+        } else {
+            assert!(unsafe { Self::generation_root_reclaim_complete(target) }
+                .expect("the same gate committed the exact canonical root completions and acks"));
+        }
         if let Some((active, termination)) = control_retirement {
             memory_control.commit_retire(active, &termination);
         }
@@ -6521,7 +6622,7 @@ where
     /// Common current proof; MM additionally retains its Ready control/handoff admission.
     /// The selector is supplied by the kernel's typed D90 path, never by the user request.
     #[cfg(any(test, target_arch = "riscv64"))]
-    unsafe fn validate_formal_terminal_source(
+    pub(crate) unsafe fn validate_formal_terminal_source(
         target: *mut Self,
         expected: &FormalFirstVuExecution,
         mm: bool,
@@ -6916,6 +7017,32 @@ where
         }
     }
 
+    /// Read-only scheduler filter. Publication first proves its candidate tuple; Lifecycle and
+    /// the ledger then bind the exact StartFact and current or prospective failure closure.
+    #[cfg(any(test, feature = "formal-c3", feature = "formal-m1"))]
+    pub(crate) unsafe fn formal_scheduler_target_available(
+        target: *mut Self,
+        process: ObjectRef,
+        thread: ObjectRef,
+        prospective_loss: Option<BootRootStartPlan>,
+        observed_generation: Option<BootGenerationId>,
+    ) -> Result<bool, KernelStatus> {
+        let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
+        let start = lifecycle.start_fact_ref(process)?;
+        if start.thread != thread {
+            return Err(KernelStatus::StalePermit);
+        }
+        let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
+        match observed_generation {
+            Some(generation) => ledger.started_root_execution_available_after_health_preflight(
+                generation,
+                start,
+                prospective_loss,
+            ),
+            None => ledger.preflight_started_root_execution_availability(start, prospective_loss),
+        }
+    }
+
     /// Last-gate VM proof for the formal ordinary terminal publication. The publication token
     /// has already fixed either the exact successor tuple or the idle SATP; this method only
     /// reserves the corresponding lifecycle AddressSpace switch and does no scheduler lookup.
@@ -6924,6 +7051,7 @@ where
         target: *mut Self,
         execution: &FormalFirstVuExecution,
         publication: &crate::formal_runtime::PreparedFormalTerminalPublication,
+        prospective_loss: BootRootStartPlan,
         output: *mut crate::formal_runtime::PreparedFormalOrdinaryTerminalAddressSpace,
     ) -> Result<(), KernelStatus> {
         let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
@@ -6956,7 +7084,12 @@ where
                 {
                     return Err(KernelStatus::StalePermit);
                 }
-                ledger.validate_terminal_started_root_runtime_facts(target_start)?;
+                if !ledger.preflight_started_root_execution_availability(
+                    target_start,
+                    Some(prospective_loss),
+                )? {
+                    return Err(KernelStatus::OperationDenied);
+                }
                 let target_space = ObjectRef::new(
                     HandleType::AddressSpace,
                     target_start.address_space.slot,
@@ -7293,7 +7426,7 @@ where
             Rights::NONE,
         )?;
         let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
-        let plan = ledger.active_root_plan_for_permit(pm_start.process, permit)?;
+        let plan = ledger.published_root_plan_for_permit(pm_start.process, permit)?;
         if plan.root_index() != shared::system_boot::C3_AUDIT_ROOT_INDEX {
             return Err(KernelStatus::StalePermit);
         }
@@ -11785,7 +11918,8 @@ where
         execution: &FormalFirstVuExecution,
         request: CapInvokeRequest,
     ) -> Result<FormalStartPermitRoute, KernelStatus> {
-        let current = unsafe { Self::validate_formal_current_pm_trap(target) }?;
+        let current = unsafe { Self::validate_formal_current_pm_trap(target) }
+            .or_else(|_| unsafe { Self::validate_formal_unhealthy_pm_trap(target) })?;
         if current.process() != execution.process()
             || current.thread() != execution.thread()
             || current.frame() != execution.frame()
@@ -11807,7 +11941,7 @@ where
             Rights::NONE,
         )?;
         let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
-        let root = ledger.active_root_plan_for_permit(current.process(), permit)?;
+        let root = ledger.published_root_plan_for_permit(current.process(), permit)?;
         Ok(classify_formal_start_permit_route(root))
     }
 
@@ -11819,7 +11953,8 @@ where
         request: CapInvokeRequest,
         scratch: &mut crate::boot_start::BootStartScratch<PRODUCTION_PUBLICATION_PERMITS>,
     ) -> Result<TrapResultWords, KernelStatus> {
-        let current = unsafe { Self::validate_formal_current_pm_trap(target) }?;
+        let current = unsafe { Self::validate_formal_current_pm_trap(target) }
+            .or_else(|_| unsafe { Self::validate_formal_unhealthy_pm_trap(target) })?;
         if current.process() != execution.process()
             || current.thread() != execution.thread()
             || current.frame() != execution.frame()
@@ -11842,19 +11977,39 @@ where
         }
         let (permit, root) = {
             let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
-            let permit = lifecycle.resolve_process_handle_object(
-                current.process(),
+            let capability = lifecycle.process_handle_table(current.process())?.resolve(
                 request.target,
                 HandleType::StartPermit,
                 Rights::NONE,
             )?;
+            let permit = capability.object;
             let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
-            let root = ledger.active_root_plan_for_permit(current.process(), permit)?;
+            let root = ledger.published_root_plan_for_permit(current.process(), permit)?;
+            let revocation =
+                lifecycle.boot_root_permit_observation_revocation(current.process(), root)?;
+            capability
+                .grant
+                .permits(Rights::NONE, now, 0, revocation)
+                .map_err(map_grant_use_error)?;
             if !matches!(
                 classify_formal_start_permit_route(root),
                 FormalStartPermitRoute::PostMm
             ) {
                 return Err(KernelStatus::OperationDenied);
+            }
+            if let Some(fact) = lifecycle.observe_boot_root_start_commit(root)? {
+                ledger.validate_retained_root_start_observation(root, fact)?;
+                return Ok(TrapResultWords {
+                    words: [
+                        KernelStatus::Success as u64,
+                        shared::kernel_abi::START_COMMIT_OUTCOME_STARTED,
+                        fact.lifecycle_epoch.raw(),
+                        fact.start_commit_sequence,
+                    ],
+                });
+            }
+            if ledger.phase() != BootGenerationPhase::Active {
+                return Err(KernelStatus::WrongState);
             }
             (permit, root)
         };
@@ -11892,7 +12047,11 @@ where
                 if !error.wakes().as_slice().is_empty() {
                     production_boot_fatal();
                 }
-                if ledger.phase() == BootGenerationPhase::Unhealthy {
+                if ledger
+                    .root_termination_fact(root.process())
+                    .unwrap_or_else(|_| production_boot_fatal())
+                    .is_some()
+                {
                     if boot.handoff_phase()
                         != crate::boot_memory_handoff::BootMemoryHandoffPhase::Committed
                         || memory_control.phase()
@@ -11910,7 +12069,14 @@ where
                         error.error(),
                     )
                     .unwrap_or_else(|_| production_boot_fatal());
-                    return Err(status);
+                    return Ok(TrapResultWords {
+                        words: [
+                            KernelStatus::Success as u64,
+                            shared::kernel_abi::START_COMMIT_OUTCOME_TARGET_FAILED,
+                            termination.lifecycle_epoch.raw(),
+                            status as u64,
+                        ],
+                    });
                 }
                 let health = ledger.health();
                 let post_mm_shape = match (health, formal_known_root_mask(ledger)) {
@@ -11946,9 +12112,9 @@ where
         Ok(TrapResultWords {
             words: [
                 KernelStatus::Success as u64,
+                shared::kernel_abi::START_COMMIT_OUTCOME_STARTED,
                 fact.lifecycle_epoch.raw(),
                 fact.start_commit_sequence,
-                0,
             ],
         })
     }
@@ -11961,7 +12127,8 @@ where
         request: CapInvokeRequest,
         scratch: &mut crate::boot_start::BootStartScratch<PRODUCTION_PUBLICATION_PERMITS>,
     ) -> Result<TrapResultWords, KernelStatus> {
-        let current = unsafe { Self::validate_formal_current_pm_trap(target) }?;
+        let current = unsafe { Self::validate_formal_current_pm_trap(target) }
+            .or_else(|_| unsafe { Self::validate_formal_unhealthy_pm_trap(target) })?;
         if current.process() != execution.process()
             || current.thread() != execution.thread()
             || current.frame() != execution.frame()
@@ -11984,19 +12151,39 @@ where
         }
         let permit = {
             let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
-            let permit = lifecycle.resolve_process_handle_object(
-                current.process(),
+            let capability = lifecycle.process_handle_table(current.process())?.resolve(
                 request.target,
                 HandleType::StartPermit,
                 Rights::NONE,
             )?;
+            let permit = capability.object;
             let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
-            let root = ledger.active_root_plan_for_permit(current.process(), permit)?;
+            let root = ledger.published_root_plan_for_permit(current.process(), permit)?;
             if !matches!(
                 classify_formal_start_permit_route(root),
                 FormalStartPermitRoute::Mm
             ) {
                 return Err(KernelStatus::OperationDenied);
+            }
+            let revocation =
+                lifecycle.boot_root_permit_observation_revocation(current.process(), root)?;
+            capability
+                .grant
+                .permits(Rights::NONE, now, 0, revocation)
+                .map_err(map_grant_use_error)?;
+            if let Some(fact) = lifecycle.observe_boot_root_start_commit(root)? {
+                ledger.validate_retained_root_start_observation(root, fact)?;
+                return Ok(TrapResultWords {
+                    words: [
+                        KernelStatus::Success as u64,
+                        shared::kernel_abi::START_COMMIT_OUTCOME_STARTED,
+                        fact.lifecycle_epoch.raw(),
+                        fact.start_commit_sequence,
+                    ],
+                });
+            }
+            if ledger.phase() != BootGenerationPhase::Active {
+                return Err(KernelStatus::WrongState);
             }
             permit
         };
@@ -12041,9 +12228,9 @@ where
         Ok(TrapResultWords {
             words: [
                 KernelStatus::Success as u64,
+                shared::kernel_abi::START_COMMIT_OUTCOME_STARTED,
                 fact.lifecycle_epoch.raw(),
                 fact.start_commit_sequence,
-                0,
             ],
         })
     }
@@ -12087,7 +12274,7 @@ where
             Rights::NONE,
         )?;
         let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
-        let root = ledger.active_root_plan_for_permit(current.process(), permit)?;
+        let root = ledger.published_root_plan_for_permit(current.process(), permit)?;
         let health = ledger.health().ok_or(KernelStatus::WrongState)?;
         let pm_bit = 1u16 << shared::system_boot::C3_PM_ROOT_INDEX;
         let boot = unsafe { &*core::ptr::addr_of!((*target).boot) };
@@ -12120,14 +12307,16 @@ where
         }
     }
 
-    /// Typed post-commit close for the exact PM-owned StartPermit observation.
+    /// Close the exact PM observation, first committing typed abandonment if still Prepared.
     #[cfg(target_arch = "riscv64")]
     pub(crate) unsafe fn dispatch_formal_permit_close(
         target: *mut Self,
         execution: &FormalFirstVuExecution,
         request: CapInvokeRequest,
+        scratch: &mut crate::boot_start::BootStartScratch<PRODUCTION_PUBLICATION_PERMITS>,
     ) -> Result<TrapResultWords, KernelStatus> {
-        let current = unsafe { Self::validate_formal_current_pm_trap(target) }?;
+        let current = unsafe { Self::validate_formal_current_pm_trap(target) }
+            .or_else(|_| unsafe { Self::validate_formal_unhealthy_pm_trap(target) })?;
         if current.process() != execution.process()
             || current.thread() != execution.thread()
             || current.frame() != execution.frame()
@@ -12149,40 +12338,61 @@ where
             Rights::NONE,
         )?;
         let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
-        let root = ledger.active_root_plan_for_permit(current.process(), permit)?;
-        if root.root_index() == shared::system_boot::C3_MM_ROOT_INDEX {
-            let health = ledger.health().ok_or(KernelStatus::WrongState)?;
-            let expected_started = (1u16 << shared::system_boot::C3_PM_ROOT_INDEX)
-                | (1u16 << shared::system_boot::C3_MM_ROOT_INDEX);
-            let boot = unsafe { &*core::ptr::addr_of!((*target).boot) };
+        let root = ledger.published_root_plan_for_permit(current.process(), permit)?;
+        let prepared_target = matches!(lifecycle.observe_boot_root_start_commit(root), Ok(None));
+        let close = if prepared_target {
+            lifecycle.preflight_abandon_boot_permit_observation(
+                current.process(),
+                root,
+                request.target,
+            )?
+        } else {
+            lifecycle.preflight_close_terminal_boot_permit(
+                current.process(),
+                root,
+                request.target,
+            )?
+        };
+        if prepared_target {
+            if !matches!(
+                classify_formal_start_permit_route(root),
+                FormalStartPermitRoute::PostMm
+            ) {
+                return Err(KernelStatus::OperationDenied);
+            }
             let memory_control = unsafe { &*core::ptr::addr_of!((*target).memory_control) };
-            let mm_pre_ready = health.started_mask == expected_started
-                && health.ready_mask == (1u16 << shared::system_boot::C3_PM_ROOT_INDEX)
-                && health.unhealthy.is_none()
-                && ledger.pending_source_release().is_none()
-                && boot.mm_started()
-                && boot.handoff_phase() == BootMemoryHandoffPhase::Armed
-                && memory_control.phase() == MemoryControlPhase::Prepared;
-            if mm_pre_ready {
-                let prepared = lifecycle.preflight_close_consumed_boot_permit(
+            if memory_control.phase() != MemoryControlPhase::Active {
+                return Err(KernelStatus::WrongState);
+            }
+            let ledger = unsafe { &mut *core::ptr::addr_of_mut!((*target).boot_generation) };
+            let lifecycle = unsafe { &mut *core::ptr::addr_of_mut!((*target).lifecycle) };
+            let boot = unsafe { &mut *core::ptr::addr_of_mut!((*target).boot) };
+            let mut endpoints = EndpointAuthority::new(
+                unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) },
+                unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) },
+            );
+            let objects = unsafe { &mut *core::ptr::addr_of_mut!((*target).objects) };
+            let abandoned = boot
+                .abandon_production_post_mm_root(
+                    ledger,
+                    lifecycle,
+                    &mut endpoints,
+                    unsafe { &mut *core::ptr::addr_of_mut!((*target).publication_permits) },
+                    unsafe { &mut *core::ptr::addr_of_mut!((*target).invocations) },
+                    objects.devices_mut(),
+                    unsafe { &mut *core::ptr::addr_of_mut!((*target).fault) },
+                    unsafe { &mut *core::ptr::addr_of_mut!((*target).resident) },
                     current.process(),
-                    root,
-                    request.target,
-                )?;
-                let lifecycle = unsafe { &mut *core::ptr::addr_of_mut!((*target).lifecycle) };
-                lifecycle.commit_close_consumed_boot_permit(prepared);
-                return Ok(TrapResultWords {
-                    words: [KernelStatus::Success as u64, 0, 0, 0],
-                });
+                    permit,
+                    scratch,
+                )
+                .map_err(map_boot_root_start_error)?;
+            if !abandoned.wakes().as_slice().is_empty() {
+                production_boot_fatal();
             }
         }
-        let prepared = lifecycle.preflight_close_consumed_boot_permit(
-            current.process(),
-            root,
-            request.target,
-        )?;
         let lifecycle = unsafe { &mut *core::ptr::addr_of_mut!((*target).lifecycle) };
-        lifecycle.commit_close_consumed_boot_permit(prepared);
+        lifecycle.commit_close_terminal_boot_permit(close);
         Ok(TrapResultWords {
             words: [KernelStatus::Success as u64, 0, 0, 0],
         })
@@ -12771,6 +12981,13 @@ where
         let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
         let (_, receipt) =
             ledger.started_root_runtime_facts_after_health_preflight(observed_generation, start)?;
+        if !ledger.started_root_execution_available_after_health_preflight(
+            observed_generation,
+            &start,
+            None,
+        )? {
+            return Err(KernelStatus::OperationDenied);
+        }
         if receipt.process() != process
             || receipt.thread() != thread
             || receipt.address_space() != start.address_space
@@ -12865,7 +13082,7 @@ where
         )?;
         let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
         let trap = FormalWaitTrapIdentity::capture(lifecycle, ledger, &current)?;
-        let audit = ledger.active_root_plan_for_permit(current.process(), permit)?;
+        let audit = ledger.published_root_plan_for_permit(current.process(), permit)?;
         let health = ledger.health().ok_or(KernelStatus::WrongState)?;
         let expected_started = (1u16 << shared::system_boot::C3_PM_ROOT_INDEX)
             | (1u16 << shared::system_boot::C3_MM_ROOT_INDEX);
@@ -13000,7 +13217,7 @@ where
         )?;
         let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
         let trap = FormalWaitTrapIdentity::capture(lifecycle, ledger, &current)?;
-        let plan = ledger.active_root_plan_for_permit(current.process(), permit)?;
+        let plan = ledger.published_root_plan_for_permit(current.process(), permit)?;
         if plan.root_index() == shared::system_boot::C3_PM_ROOT_INDEX
             || plan.root_index() == shared::system_boot::C3_MM_ROOT_INDEX
         {
@@ -13012,15 +13229,10 @@ where
         let health = ledger.health().ok_or(KernelStatus::WrongState)?;
         let pm_mm = (1u16 << shared::system_boot::C3_PM_ROOT_INDEX)
             | (1u16 << shared::system_boot::C3_MM_ROOT_INDEX);
-        let root_bit = 1u16
-            .checked_shl(u32::from(plan.root_index()))
-            .ok_or(KernelStatus::StalePermit)?;
         let boot = unsafe { &*core::ptr::addr_of!((*target).boot) };
         let memory_control = unsafe { &*core::ptr::addr_of!((*target).memory_control) };
         if health.started_mask & pm_mm != pm_mm
             || health.ready_mask & pm_mm != pm_mm
-            || health.started_mask & root_bit != 0
-            || health.ready_mask & root_bit != 0
             || health.unhealthy.is_some()
             || ledger.pending_source_release().is_some()
             || boot.handoff_phase() != crate::boot_memory_handoff::BootMemoryHandoffPhase::Committed
@@ -13029,8 +13241,8 @@ where
             return Err(KernelStatus::WrongState);
         }
         let source = ledger.resolve_start_permit_wait_source(permit, interests)?;
-        let waited_revocation = lifecycle
-            .boot_lifecycle_published_permit_current_revocation(current.process(), permit)?;
+        let waited_revocation =
+            lifecycle.boot_root_permit_observation_revocation(current.process(), plan)?;
         let waits = unsafe { &*core::ptr::addr_of!((*target).waits) };
         waits.source_snapshot(source)?;
         let (target_start, address_space) = match scheduler_target {
@@ -13143,8 +13355,9 @@ where
                 }
                 let live_source =
                     ledger.resolve_start_permit_wait_source(live_object, interests)?;
-                let live_revocation = lifecycle
-                    .boot_lifecycle_published_permit_current_revocation(owner, live_object)?;
+                let root = ledger.published_root_plan_for_permit(owner, live_object)?;
+                let live_revocation =
+                    lifecycle.boot_root_permit_observation_revocation(owner, root)?;
                 if Some(live_source) != wait_source || Some(live_revocation) != waited_revocation {
                     return Err(KernelStatus::StalePermit);
                 }

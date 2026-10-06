@@ -1750,9 +1750,15 @@ pub struct BootMonotonicInstant {
 /// Typed observation returned by a successful StartCommit. It is not a transferable receipt or
 /// an authorization object; the kernel-owned StartFact remains the lifecycle truth.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct StartCommitResult {
-    lifecycle_epoch: u64,
-    start_commit_sequence: u64,
+pub enum StartCommitResult {
+    Started {
+        lifecycle_epoch: u64,
+        start_commit_sequence: u64,
+    },
+    TargetFailed {
+        lifecycle_epoch: u64,
+        status: KernelStatus,
+    },
 }
 
 /// Authority-free description of the immutable bootstrap window. The GVA is meaningful only in
@@ -2052,21 +2058,37 @@ impl StartPermitWaitResult {
 
 impl StartCommitResult {
     pub fn from_call_success(result: KernelCallSuccess) -> Result<Self, KernelCallError> {
-        if result.words[0] == 0 || result.words[1] == 0 || result.words[2] != 0 {
+        let [outcome, lifecycle_epoch, detail] = result.words;
+        if lifecycle_epoch == 0 {
             return Err(KernelCallError::NonCanonicalSuccess);
         }
-        Ok(Self {
-            lifecycle_epoch: result.words[0],
-            start_commit_sequence: result.words[1],
-        })
+        match outcome {
+            shared::kernel_abi::START_COMMIT_OUTCOME_STARTED if detail != 0 => Ok(Self::Started {
+                lifecycle_epoch,
+                start_commit_sequence: detail,
+            }),
+            shared::kernel_abi::START_COMMIT_OUTCOME_TARGET_FAILED => {
+                let status = KernelStatus::from_raw(detail)
+                    .filter(|status| *status != KernelStatus::Success)
+                    .ok_or(KernelCallError::NonCanonicalSuccess)?;
+                Ok(Self::TargetFailed {
+                    lifecycle_epoch,
+                    status,
+                })
+            }
+            _ => Err(KernelCallError::NonCanonicalSuccess),
+        }
     }
 
     pub const fn lifecycle_epoch(self) -> u64 {
-        self.lifecycle_epoch
-    }
-
-    pub const fn start_commit_sequence(self) -> u64 {
-        self.start_commit_sequence
+        match self {
+            Self::Started {
+                lifecycle_epoch, ..
+            }
+            | Self::TargetFailed {
+                lifecycle_epoch, ..
+            } => lifecycle_epoch,
+        }
     }
 }
 
@@ -3931,13 +3953,37 @@ mod tests {
             Err(KernelCallError::NonCanonicalSuccess)
         );
         assert_eq!(
-            StartCommitResult::from_call_success(KernelCallSuccess { words: [9, 11, 0] }),
-            Ok(StartCommitResult {
+            StartCommitResult::from_call_success(KernelCallSuccess {
+                words: [shared::kernel_abi::START_COMMIT_OUTCOME_STARTED, 9, 11]
+            }),
+            Ok(StartCommitResult::Started {
                 lifecycle_epoch: 9,
                 start_commit_sequence: 11,
             })
         );
-        for words in [[0, 11, 0], [9, 0, 0], [9, 11, 1]] {
+        assert_eq!(
+            StartCommitResult::from_call_success(KernelCallSuccess {
+                words: [
+                    shared::kernel_abi::START_COMMIT_OUTCOME_TARGET_FAILED,
+                    9,
+                    KernelStatus::ProviderDead as u64
+                ],
+            }),
+            Ok(StartCommitResult::TargetFailed {
+                lifecycle_epoch: 9,
+                status: KernelStatus::ProviderDead,
+            })
+        );
+        for words in [
+            [0, 9, 11],
+            [1, 0, 11],
+            [1, 9, 0],
+            [2, 0, 7],
+            [2, 9, 0],
+            [2, 9, u64::MAX],
+            [3, 9, 11],
+            [9, 11, 0],
+        ] {
             assert_eq!(
                 StartCommitResult::from_call_success(KernelCallSuccess { words }),
                 Err(KernelCallError::NonCanonicalSuccess)

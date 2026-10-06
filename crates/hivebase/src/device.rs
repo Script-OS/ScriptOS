@@ -45,6 +45,8 @@ pub enum DeviceAuthorityError {
     StaleOperation,
     AlreadyLeased,
     WrongState,
+    /// Hardware reset/readback has not completed; retain the exact Revoking owner for retry.
+    ResetPending,
     ResourceExhausted,
     GenerationRetired,
 }
@@ -1215,10 +1217,14 @@ impl<A: QemuInterruptAccess> DeviceHardwareStopBackend for QemuInterruptBackend<
         }
         // Full device reset stops every queue. C3 Block/RNG use queue zero; verify that queue's
         // Ready readback too, using the same bounded transport mechanism as their drivers.
-        virtio_mmio_core::reset_modern_device(&mut registers, 0)
-            .map_err(|_| DeviceAuthorityError::WrongState)?;
+        virtio_mmio_core::reset_modern_device(&mut registers, 0).map_err(|error| match error {
+            virtio_mmio_core::ModernTransportError::DeviceResetFailed => {
+                DeviceAuthorityError::ResetPending
+            }
+            _ => DeviceAuthorityError::WrongState,
+        })?;
         if registers.read32(virtio_mmio_core::REG_INTERRUPT_STATUS) != 0 {
-            return Err(DeviceAuthorityError::WrongState);
+            return Err(DeviceAuthorityError::ResetPending);
         }
         Ok(PreparedQemuDeviceQuiesce {
             binding,
@@ -5056,6 +5062,7 @@ fn status(error: DeviceAuthorityError) -> DeviceGatewayStatus {
         DeviceAuthorityError::AlreadyLeased => DeviceGatewayStatus::Busy,
         DeviceAuthorityError::ResourceExhausted => DeviceGatewayStatus::Exhausted,
         DeviceAuthorityError::WrongState => DeviceGatewayStatus::WrongState,
+        DeviceAuthorityError::ResetPending => DeviceGatewayStatus::ResetPending,
     }
 }
 
@@ -9646,11 +9653,169 @@ mod bootstrap_interrupt_tests {
             let mut backend = QemuInterruptBackend::new(access);
             assert!(matches!(
                 stop(&mut backend, binding, None),
-                Err(DeviceAuthorityError::WrongState)
+                Err(DeviceAuthorityError::ResetPending)
             ));
             assert!(controller_writes(&backend.access).is_empty());
             assert_eq!(backend.access.model.borrow().claim_reads, 0);
         }
+    }
+
+    #[test]
+    fn retained_stop_gateway_distinguishes_reset_pending_from_identity_and_state_failure() {
+        // Actual authority and gateway seam, with the original QEMU backend over model MMIO.
+        // The finite Revoking fixture does not establish native trap provenance or DMA effects.
+        let mut replies = Vec::new();
+        for function in [
+            DeviceGatewayFunction::QuiesceDevice,
+            DeviceGatewayFunction::StopAndReleaseDevice,
+        ] {
+            for case in 0..3 {
+                let (plic, access) = baseline();
+                let (spec, _, _) = stop_inputs(plic);
+                let mut authority = super::device_quiesce_tests::fixture();
+                authority.device_record_mut(0).unwrap().spec = spec;
+                let (before, operation) = match &mut authority.leases[0] {
+                    LeaseSlot::Revoking {
+                        binding,
+                        revoke_operation,
+                        ..
+                    } => {
+                        let interrupt = binding.interrupt.as_mut().unwrap();
+                        interrupt.binding = plic;
+                        interrupt.pending = None;
+                        (*binding, *revoke_operation)
+                    }
+                    _ => unreachable!(),
+                };
+                if function == DeviceGatewayFunction::StopAndReleaseDevice {
+                    authority.release_dma_binding(DeviceLeaseId::new(0, 1).unwrap());
+                    authority.release_mmio_aperture(DeviceLeaseId::new(0, 1).unwrap());
+                }
+                let expected = match authority.leases[0] {
+                    LeaseSlot::Revoking { binding, .. } => binding,
+                    _ => unreachable!(),
+                };
+                let args = [
+                    before.physical_device.packed(),
+                    DeviceLeaseId::new(0, 1).unwrap().packed(),
+                    before.lease_epoch,
+                    spec.resource_revision,
+                    operation.raw(),
+                    0,
+                ];
+                let mut backend = QemuInterruptBackend::new(access);
+                {
+                    let mut model = backend.access.model.borrow_mut();
+                    match case {
+                        0 => model.reset_timeout = true,
+                        1 => model.queue_ready_stuck = true,
+                        _ => model.set_device(
+                            DEVICE + u64::from(virtio_mmio_core::REG_INTERRUPT_STATUS),
+                            1,
+                        ),
+                    }
+                }
+                let reply = gateway_dispatch_interrupt(
+                    function,
+                    args,
+                    before.workspace,
+                    &mut authority,
+                    &mut backend,
+                );
+                replies.push((function, case, reply));
+                assert!(matches!(authority.leases[0],
+                    LeaseSlot::Revoking { binding, revoke_operation, quiesced: false, .. }
+                        if binding == expected && revoke_operation == operation));
+                assert!(matches!(authority.device_record(0).unwrap().owner,
+                    PhysicalOwner::DriverLeased(lease) if lease == DeviceLeaseId::new(0, 1).unwrap()));
+                assert!(controller_writes(&backend.access).is_empty());
+                assert_eq!(backend.access.model.borrow().claim_reads, 0);
+                let writes = backend.access.model.borrow().writes.len();
+                let mut foreign = args;
+                foreign[4] += 1;
+                assert_eq!(
+                    gateway_dispatch_interrupt(
+                        function,
+                        foreign,
+                        before.workspace,
+                        &mut authority,
+                        &mut backend
+                    )[0],
+                    DeviceGatewayStatus::WrongState as u64
+                );
+                backend.access.hart += 1;
+                assert_eq!(
+                    gateway_dispatch_interrupt(
+                        function,
+                        args,
+                        before.workspace,
+                        &mut authority,
+                        &mut backend
+                    )[0],
+                    DeviceGatewayStatus::WrongState as u64
+                );
+                backend.access.hart -= 1;
+                assert_eq!(backend.access.model.borrow().writes.len(), writes);
+                {
+                    let mut model = backend.access.model.borrow_mut();
+                    model.reset_timeout = false;
+                    model.queue_ready_stuck = false;
+                    model.set_device(
+                        DEVICE + u64::from(virtio_mmio_core::REG_INTERRUPT_STATUS),
+                        0,
+                    );
+                }
+                let completed = gateway_dispatch_interrupt(
+                    function,
+                    args,
+                    before.workspace,
+                    &mut authority,
+                    &mut backend,
+                );
+                assert_eq!(completed[0], DeviceGatewayStatus::Success as u64);
+                let writes = backend.access.model.borrow().writes.len();
+                assert_eq!(
+                    gateway_dispatch_interrupt(
+                        function,
+                        args,
+                        before.workspace,
+                        &mut authority,
+                        &mut backend
+                    ),
+                    completed
+                );
+                assert_eq!(backend.access.model.borrow().writes.len(), writes);
+                if function == DeviceGatewayFunction::QuiesceDevice {
+                    assert!(matches!(authority.leases[0],
+                        LeaseSlot::Revoking { binding, revoke_operation, quiesced: true, .. }
+                            if binding.active_dma_bindings == 1 && binding.active_mmio_apertures == 1 && revoke_operation == operation));
+                    authority.release_dma_binding(DeviceLeaseId::new(0, 1).unwrap());
+                    authority.release_mmio_aperture(DeviceLeaseId::new(0, 1).unwrap());
+                    assert_eq!(
+                        gateway_dispatch_interrupt(
+                            DeviceGatewayFunction::StopAndReleaseDevice,
+                            args,
+                            before.workspace,
+                            &mut authority,
+                            &mut backend
+                        )[0],
+                        DeviceGatewayStatus::Success as u64
+                    );
+                    assert_eq!(backend.access.model.borrow().writes.len(), writes);
+                }
+                assert!(matches!(authority.leases[0], LeaseSlot::Released { .. }));
+                assert!(matches!(
+                    authority.device_record(0).unwrap().owner,
+                    PhysicalOwner::Unleased
+                ));
+            }
+        }
+        assert!(
+            replies
+                .iter()
+                .all(|(_, _, reply)| *reply == [7, 0, 0, 0, 0, 0, 0, 0]),
+            "retained reset replies: {replies:?}"
+        );
     }
 
     #[test]
@@ -9804,7 +9969,7 @@ mod device_quiesce_tests {
     }
 
     // Authority/counter fixture only: these tests do not claim to run DMA or volatile MMIO.
-    fn fixture() -> PhysicalDeviceAuthority<1, 1> {
+    pub(super) fn fixture() -> PhysicalDeviceAuthority<1, 1> {
         let route = DeviceInterruptRouteId::new(0, 1).unwrap();
         let plic = VerifiedPlicBinding::new(
             QEMU_PLIC_COMPATIBLE_HASH,
