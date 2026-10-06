@@ -210,6 +210,23 @@ impl M1RawStoreRootBuildProfile {
         self.raw_store.domains()
     }
 
+    /// One boot-only caller's actual role and exclusive RawStore domain. This projection
+    /// carries build facts only; ordinary and normal callers have no boot Receive row.
+    pub const fn boot_binding(self, caller: M1RawStoreCaller) -> Option<RawStoreBootDomainBinding> {
+        let root_role_id = match caller {
+            M1RawStoreCaller::SystemAudit => self.audit_role_id,
+            M1RawStoreCaller::SystemPackage => self.package_role_id,
+            M1RawStoreCaller::SystemAssembler => self.assembler_role_id,
+            _ => return None,
+        };
+        let binding = self.raw_store.binding(caller);
+        Some(RawStoreBootDomainBinding {
+            root_role_id,
+            domain: binding.domain,
+            operation_mask: binding.operation_mask,
+        })
+    }
+
     /// Existing boot-only Receive authorization rows, projected by semantic caller and actual role.
     pub const fn boot_bindings(self) -> [RawStoreBootDomainBinding; 3] {
         let audit = self.raw_store.binding(M1RawStoreCaller::SystemAudit);
@@ -2551,6 +2568,23 @@ mod tests {
         assert_eq!(boot.map(|binding| binding.root_role_id), [19, 41, 83]);
         assert_eq!(boot.map(|binding| binding.domain.raw()), [509, 907, 103]);
         assert_eq!(boot.map(|binding| binding.operation_mask), [1, 8, 16]);
+        for (caller, expected) in [
+            (M1RawStoreCaller::SystemPackage, boot[0]),
+            (M1RawStoreCaller::SystemAssembler, boot[1]),
+            (M1RawStoreCaller::SystemAudit, boot[2]),
+        ] {
+            assert_eq!(profile.boot_binding(caller), Some(expected));
+        }
+        for caller in [
+            M1RawStoreCaller::SystemIdentity,
+            M1RawStoreCaller::SystemCredential,
+            M1RawStoreCaller::NormalAssembler,
+            M1RawStoreCaller::NormalAudit,
+            M1RawStoreCaller::NormalVfs,
+            M1RawStoreCaller::NormalEnvironment,
+        ] {
+            assert_eq!(profile.boot_binding(caller), None);
+        }
         assert_eq!(M1RawStoreRootBuildProfile::STAGING_SLOT_COUNT, 9);
         assert_eq!(M1RawStoreRootBuildProfile::STAGING_PAGE_COUNT, 576);
 

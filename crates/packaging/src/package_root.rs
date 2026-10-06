@@ -1,10 +1,11 @@
 //! Offline Package artifact construction using the original boot objects and machine inputs.
-//! The complete eleven-root generation supplies runtime admission; this producer publishes none.
+//! The complete machine generation supplies runtime admission; this producer publishes none.
 
 use shared::{
     boot_bundle::{boot_object_digest, BootObjectKind},
     boot_policy::{
-        MachineBootRootProfile, MachineBulkBufferWindowProfile, MachineInitialHandlePolicy,
+        M1RawStoreCaller, M1RawStoreRootBuildProfile, MachineBootRootProfile,
+        MachineBulkBufferWindowProfile, MachineInitialHandlePolicy,
     },
     boot_root::{
         BootExecutionContextPlan, InitialHandlePlanView, RootImageMappingKind, RootImagePlanView,
@@ -19,8 +20,9 @@ use shared::{
     memory_security::MemorySecurityClass,
     startup_abi::{EntryContractId, StartupEnvironment},
     system_boot::{
-        package_ready_contract_digest, PACKAGE_ENTRY_CONTRACT_ID, PACKAGE_GRANT_POLICY_REVISION,
-        PACKAGE_INITIAL_HANDLE_COUNT, PACKAGE_ROOT_INDEX, PACKAGE_START_AFTER_MASK,
+        m1_package_ready_contract_digest, package_ready_contract_digest, C3_AUDIT_ROOT_INDEX,
+        PACKAGE_ENTRY_CONTRACT_ID, PACKAGE_GRANT_POLICY_REVISION, PACKAGE_INITIAL_HANDLE_COUNT,
+        PACKAGE_RAW_READ_OPERATIONS, PACKAGE_ROOT_INDEX, PACKAGE_START_AFTER_MASK,
         QEMU_VIRT_M1_ROOT_ROLE_IDS,
     },
 };
@@ -31,7 +33,10 @@ use crate::{
         encode_package_boot_provisioning_startup_data, BootRootEncodeError,
     },
     qemu_virt_m1_c3 as machine,
-    root_elf::{build_package_root_elf_artifact, PackageRootElfBuildPolicy, RootElfBuildError},
+    root_elf::{
+        build_package_root_elf_artifact, check_m1_raw_store_elf_build_profile,
+        PackageRootElfBuildPolicy, RootElfBuildError,
+    },
     system_root_package::{
         build_provenance_attestation, system_root_package_revision_digest,
         SystemRootBuildProvenance, SystemRootPackageBuildError,
@@ -51,6 +56,9 @@ pub struct PackageRootBuildPolicy {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PackageRootArtifact {
     package_revision_digest: [u8; 32],
+    ready_contract_digest: [u8; 32],
+    start_after_mask: u16,
+    m1_build_profile: Option<M1RawStoreRootBuildProfile>,
     plan: Vec<u8>,
     image: Vec<u8>,
     execution_context: Vec<u8>,
@@ -102,6 +110,49 @@ pub fn build_package_root_artifact(
     catalog: CatalogBinding,
     provenance_keys: &[TrustedProvenanceKey],
 ) -> Result<PackageRootArtifact, PackageRootBuildError> {
+    build_package_root_objects(elf, policy, provenance, catalog, provenance_keys, None)
+}
+
+/// Build the SYSTEM Package seed at local index 7 using its provider's checked pre-ELF input.
+/// Complete machine admission, final topology reconciliation and runtime grants remain joint.
+pub fn build_m1_package_root_artifact(
+    elf: &[u8],
+    policy: PackageRootBuildPolicy,
+    provenance: SystemRootBuildProvenance<'_>,
+    catalog: CatalogBinding,
+    provenance_keys: &[TrustedProvenanceKey],
+    profile: M1RawStoreRootBuildProfile,
+) -> Result<PackageRootArtifact, PackageRootBuildError> {
+    if policy.root_image_bytes_object != PACKAGE_ROOT_INDEX as u32 * 4 + 3
+        || profile
+            .boot_binding(M1RawStoreCaller::SystemPackage)
+            .unwrap()
+            .operation_mask
+            != shared::raw_store_service::raw_store_boot_operation_mask(
+                &PACKAGE_RAW_READ_OPERATIONS,
+            )
+            .unwrap()
+    {
+        return Err(PackageRootBuildError::InvalidPolicy);
+    }
+    build_package_root_objects(
+        elf,
+        policy,
+        provenance,
+        catalog,
+        provenance_keys,
+        Some(profile),
+    )
+}
+
+fn build_package_root_objects(
+    elf: &[u8],
+    policy: PackageRootBuildPolicy,
+    provenance: SystemRootBuildProvenance<'_>,
+    catalog: CatalogBinding,
+    provenance_keys: &[TrustedProvenanceKey],
+    m1_profile: Option<M1RawStoreRootBuildProfile>,
+) -> Result<PackageRootArtifact, PackageRootBuildError> {
     if policy.stack_bytes < ROOT_PAGE_BYTES
         || policy.stack_bytes % ROOT_PAGE_BYTES != 0
         || policy.system_workspace_id == 0
@@ -111,17 +162,30 @@ pub fn build_package_root_artifact(
     {
         return Err(PackageRootBuildError::InvalidPolicy);
     }
+    check_m1_raw_store_elf_build_profile(elf, m1_profile)?;
+    let (root_role_id, ready_contract_digest, start_after_mask) = match m1_profile {
+        Some(profile) => (
+            profile
+                .boot_binding(M1RawStoreCaller::SystemPackage)
+                .unwrap()
+                .root_role_id,
+            m1_package_ready_contract_digest(profile),
+            PACKAGE_START_AFTER_MASK | (1 << C3_AUDIT_ROOT_INDEX),
+        ),
+        None => (
+            QEMU_VIRT_M1_ROOT_ROLE_IDS[PACKAGE_ROOT_INDEX],
+            package_ready_contract_digest(),
+            PACKAGE_START_AFTER_MASK,
+        ),
+    };
     let provenance_trust_roster = provenance_trust_roster_bytes(provenance_keys)?;
     let startup_data = encode_package_boot_provisioning_startup_data(
         PACKAGE_ENTRY_CONTRACT_ID,
         catalog,
         &provenance_trust_preimage(provenance.trust_policy_epoch, &provenance_trust_roster)?,
     )?;
-    let package_revision_digest = system_root_package_revision_digest(
-        elf,
-        PACKAGE_ENTRY_CONTRACT_ID,
-        package_ready_contract_digest(),
-    )?;
+    let package_revision_digest =
+        system_root_package_revision_digest(elf, PACKAGE_ENTRY_CONTRACT_ID, ready_contract_digest)?;
     let root = build_package_root_elf_artifact(
         elf,
         PackageRootElfBuildPolicy {
@@ -147,7 +211,7 @@ pub fn build_package_root_artifact(
     ))
     .ok_or(PackageRootBuildError::InvalidMachineProfile)?;
     let execution_context = encode_execution_context(BootExecutionContextPlan {
-        root_role_id: QEMU_VIRT_M1_ROOT_ROLE_IDS[PACKAGE_ROOT_INDEX],
+        root_role_id,
         system_workspace_id: policy.system_workspace_id,
         workspace_generation: policy.workspace_generation,
         identity_policy_revision: policy.identity_policy_revision,
@@ -156,6 +220,9 @@ pub fn build_package_root_artifact(
     })?;
     let artifact = PackageRootArtifact {
         package_revision_digest,
+        ready_contract_digest,
+        start_after_mask,
+        m1_build_profile: m1_profile,
         plan: root.plan,
         image: root.image,
         execution_context,
@@ -171,7 +238,14 @@ pub fn build_package_root_artifact(
             provenance,
         )?,
     };
-    artifact.machine_boot_root_profile()?;
+    match m1_profile {
+        Some(profile) => {
+            artifact.m1_machine_boot_root_profile(profile)?;
+        }
+        None => {
+            artifact.machine_boot_root_profile()?;
+        }
+    }
     Ok(artifact)
 }
 
@@ -198,10 +272,10 @@ impl PackageRootArtifact {
         PACKAGE_ENTRY_CONTRACT_ID
     }
     pub fn ready_contract_digest(&self) -> [u8; 32] {
-        package_ready_contract_digest()
+        self.ready_contract_digest
     }
     pub fn start_after_mask(&self) -> u16 {
-        PACKAGE_START_AFTER_MASK
+        self.start_after_mask
     }
     pub fn raw_mapping_index(&self) -> u32 {
         self.raw_mapping_index
@@ -218,6 +292,51 @@ impl PackageRootArtifact {
     pub fn machine_boot_root_profile(
         &self,
     ) -> Result<MachineBootRootProfile<'_>, PackageRootBuildError> {
+        if self.m1_build_profile.is_some() {
+            return Err(PackageRootBuildError::InvalidMachineProfile);
+        }
+        self.machine_boot_root_profile_for(
+            QEMU_VIRT_M1_ROOT_ROLE_IDS[PACKAGE_ROOT_INDEX],
+            package_ready_contract_digest(),
+            PACKAGE_START_AFTER_MASK,
+            None,
+        )
+    }
+
+    /// Recheck the complete local seed contract against the same checked build input.
+    pub fn m1_machine_boot_root_profile(
+        &self,
+        profile: M1RawStoreRootBuildProfile,
+    ) -> Result<MachineBootRootProfile<'_>, PackageRootBuildError> {
+        if self.m1_build_profile != Some(profile) {
+            return Err(PackageRootBuildError::InvalidMachineProfile);
+        }
+        let binding = profile
+            .boot_binding(M1RawStoreCaller::SystemPackage)
+            .unwrap();
+        if binding.operation_mask
+            != shared::raw_store_service::raw_store_boot_operation_mask(
+                &PACKAGE_RAW_READ_OPERATIONS,
+            )
+            .unwrap()
+        {
+            return Err(PackageRootBuildError::InvalidMachineProfile);
+        }
+        self.machine_boot_root_profile_for(
+            binding.root_role_id,
+            m1_package_ready_contract_digest(profile),
+            PACKAGE_START_AFTER_MASK | (1 << C3_AUDIT_ROOT_INDEX),
+            Some(PACKAGE_ROOT_INDEX as u32 * 4 + 3),
+        )
+    }
+
+    fn machine_boot_root_profile_for(
+        &self,
+        root_role_id: u64,
+        ready_contract_digest: [u8; 32],
+        start_after_mask: u16,
+        image_object: Option<u32>,
+    ) -> Result<MachineBootRootProfile<'_>, PackageRootBuildError> {
         let plan =
             RootImagePlanView::parse(&self.plan).map_err(|_| PackageRootBuildError::InvalidPlan)?;
         let context = BootExecutionContextPlan::parse(&self.execution_context)
@@ -227,7 +346,10 @@ impl PackageRootArtifact {
         let provenance = BuildProvenanceView::parse(&self.build_provenance_attestation)
             .map_err(|_| PackageRootBuildError::InvalidProvenance)?;
         let startup = plan
-            .validate_image_bytes(plan.header().root_image_bytes_object, &self.image)
+            .validate_image_bytes(
+                image_object.unwrap_or(plan.header().root_image_bytes_object),
+                &self.image,
+            )
             .map_err(|_| PackageRootBuildError::InvalidPlan)?;
         if startup.header().entry_contract != PACKAGE_ENTRY_CONTRACT_ID
             || startup.header().argv_count != 0
@@ -271,7 +393,9 @@ impl PackageRootArtifact {
         if plan.header().package_revision_digest != self.package_revision_digest
             || context.package_revision_digest != self.package_revision_digest
             || provenance.payload().package_revision_digest != self.package_revision_digest
-            || context.root_role_id != QEMU_VIRT_M1_ROOT_ROLE_IDS[PACKAGE_ROOT_INDEX]
+            || context.root_role_id != root_role_id
+            || self.ready_contract_digest != ready_contract_digest
+            || self.start_after_mask != start_after_mask
             || context.system_workspace_id == 0
             || context.workspace_generation == 0
             || context.identity_policy_revision == 0

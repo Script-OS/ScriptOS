@@ -122,17 +122,24 @@ pub enum RootElfBuildError {
     Plan(BootRootEncodeError),
 }
 
-/// Match the M1 root's inspectable, read-only compile input before producing its signed bytes.
+/// Match the consumer's inspectable, read-only M1 RawStore compile input before signing bytes.
 /// Native provenance still approves the executable code; this check only binds its profile data.
 pub(crate) fn check_m1_raw_store_elf_build_profile(
     elf: &[u8],
-    profile: shared::boot_policy::M1RawStoreRootBuildProfile,
+    profile: Option<shared::boot_policy::M1RawStoreRootBuildProfile>,
 ) -> Result<(), RootElfBuildError> {
     use object::{Object, ObjectSection, ObjectSegment, ObjectSymbol, SectionFlags, SegmentFlags};
     let file = object::File::parse(elf).map_err(|_| RootElfBuildError::MalformedElf)?;
     let mut symbols = file.symbols().filter(|symbol| {
         symbol.name_bytes().ok() == Some(b"__scriptos_m1_raw_store_build_profile")
     });
+    let Some(profile) = profile else {
+        return if symbols.next().is_none() {
+            Ok(())
+        } else {
+            Err(RootElfBuildError::InvalidRawStoreBuildProfile)
+        };
+    };
     let symbol = symbols
         .next()
         .ok_or(RootElfBuildError::InvalidRawStoreBuildProfile)?;

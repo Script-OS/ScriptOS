@@ -1,4 +1,4 @@
-//! C4 Package Store recovery root. Entry reads the StartupData Package selector, recovers the
+//! Package Store recovery root. Entry reads the StartupData Package selector, recovers the
 //! journal and every historical success closure, binds the catalog against independent revision Refs, then verifies each
 //! winner record's storage, signatures and complete Native contents, then Ready and Receive. Failure is
 //! ReadyFailed, not Unavailable after Ready.
@@ -42,6 +42,58 @@ mod native {
         kernel_abi::KernelStatus, package_object_storage::MAX_READ_BYTES,
         package_record::MAX_BYTES as RECORD_MAX_BYTES, system_boot::*,
     };
+
+    #[cfg(feature = "m1-boot")]
+    mod machine_raw_store {
+        include!(env!("SCRIPTOS_M1_RAW_STORE_PROFILE_RS"));
+    }
+    #[cfg(feature = "m1-boot")]
+    const PACKAGE_RAW_BINDING: shared::raw_store_service::RawStoreBootDomainBinding =
+        match machine_raw_store::PROFILE
+            .boot_binding(shared::boot_policy::M1RawStoreCaller::SystemPackage)
+        {
+            Some(binding) => binding,
+            None => panic!("the checked profile contains the SYSTEM Package boot binding"),
+        };
+    #[cfg(feature = "m1-boot")]
+    const _: () = assert!(
+        PACKAGE_RAW_BINDING.operation_mask
+            == match shared::raw_store_service::raw_store_boot_operation_mask(
+                &PACKAGE_RAW_READ_OPERATIONS
+            ) {
+                Some(mask) => mask,
+                None => panic!("the Package read operations are canonical"),
+            },
+        "the M1 Package seed requires exactly its three RawStore read operations"
+    );
+    #[cfg(feature = "m1-boot")]
+    const RUNTIME_PACKAGE_ROLE: u64 = PACKAGE_RAW_BINDING.root_role_id;
+    #[cfg(feature = "m1-boot")]
+    const RUNTIME_ASSEMBLER_ROLE: u64 = match machine_raw_store::PROFILE
+        .boot_binding(shared::boot_policy::M1RawStoreCaller::SystemAssembler)
+    {
+        Some(binding) => binding.root_role_id,
+        None => panic!("the checked profile contains the SYSTEM Assembler boot binding"),
+    };
+    #[cfg(not(feature = "m1-boot"))]
+    const RUNTIME_PACKAGE_ROLE: u64 = QEMU_VIRT_M1_ROOT_ROLE_IDS[PACKAGE_ROOT_INDEX];
+    #[cfg(not(feature = "m1-boot"))]
+    const RUNTIME_ASSEMBLER_ROLE: u64 = QEMU_VIRT_M1_ROOT_ROLE_IDS[ASSEMBLER_ROOT_INDEX];
+    #[cfg(feature = "m1-boot")]
+    fn runtime_ready_contract_digest() -> [u8; 32] {
+        m1_package_ready_contract_digest(machine_raw_store::PROFILE)
+    }
+    #[cfg(not(feature = "m1-boot"))]
+    fn runtime_ready_contract_digest() -> [u8; 32] {
+        package_ready_contract_digest()
+    }
+    // Keep the same checked RawStore build input inspectable in Package's readonly LOAD.
+    #[cfg(feature = "m1-boot")]
+    #[no_mangle]
+    #[link_section = ".scriptos.raw_store.profile"]
+    pub static __scriptos_m1_raw_store_build_profile: [u8;
+        shared::boot_policy::M1RawStoreRootBuildProfile::ELF_METADATA_BYTES] =
+        machine_raw_store::PROFILE.elf_metadata();
 
     #[repr(transparent)]
     struct Local<T>(UnsafeCell<T>);
@@ -160,10 +212,10 @@ mod native {
         }
         .and_then(process_boot_context_from_call_success)
         .unwrap_or_else(|error| fail(Stage::Context, kernel_call_failure_status(error), false));
-        if own.root_role() != QEMU_VIRT_M1_ROOT_ROLE_IDS[PACKAGE_ROOT_INDEX] {
+        if own.root_role() != RUNTIME_PACKAGE_ROLE {
             fail(Stage::Context, KernelStatus::OperationDenied, false);
         }
-        let policy = CallerPolicy::new(own, QEMU_VIRT_M1_ROOT_ROLE_IDS[ASSEMBLER_ROOT_INDEX])
+        let policy = CallerPolicy::new(own, RUNTIME_ASSEMBLER_ROLE)
             .unwrap_or_else(|_| fail(Stage::Context, KernelStatus::AbiRevisionMismatch, false));
         let owner = raw_page_ptr();
         let buffer = package_runtime::acquire_raw_window(owner as u64)
@@ -301,7 +353,7 @@ mod native {
                 fail(Stage::Catalog, KernelStatus::WrongState, false);
             }
         });
-        let ready = TrapCall::boot_root_ready(package_ready_contract_digest())
+        let ready = TrapCall::boot_root_ready(runtime_ready_contract_digest())
             .unwrap_or_else(|status| fail(Stage::Ready, status, false));
         unsafe { invoke(ready) }
             .and_then(KernelCallSuccess::expect_empty)

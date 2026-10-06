@@ -37,6 +37,7 @@ SECTIONS
     .dynstr : { *(.dynstr) } :rodata
     .rela.dyn : { *(.rela.dyn) } :rodata
     .rodata : {
+        KEEP(*(.scriptos.raw_store.profile))
         *(.srodata .srodata.*)
         *(.rodata .rodata.*)
     } :rodata

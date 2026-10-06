@@ -150,7 +150,7 @@ pub fn build_m1_raw_store_root_package_artifact(
             RootElfBuildError::InvalidPolicy,
         ));
     }
-    crate::root_elf::check_m1_raw_store_elf_build_profile(elf, profile)?;
+    crate::root_elf::check_m1_raw_store_elf_build_profile(elf, Some(profile))?;
     build_system_root_package_artifact_inner(elf, policy, provenance, None, Some(profile))
 }
 

@@ -1275,6 +1275,7 @@ pub const PACKAGE_RAW_READ_OPERATIONS: [crate::kernel_abi::OperationId; 3] = [
     crate::raw_store_service::RAW_STORE_OPERATION_READ_REF,
 ];
 pub const PACKAGE_READY_CONTRACT_DOMAIN: &[u8] = b"ScriptOS Package Recovery ReadyContract v5\0";
+pub const M1_PACKAGE_READY_CONTRACT_DOMAIN: &[u8] = b"ScriptOS Package Recovery ReadyContract v6\0";
 
 pub const fn package_initial_handles() -> [RawHandle; PACKAGE_INITIAL_HANDLE_COUNT] {
     let kinds = [
@@ -1351,16 +1352,54 @@ const fn package_invocation_rule(
 
 #[cfg(feature = "boot-handoff")]
 pub fn package_ready_contract_digest() -> [u8; 32] {
+    package_ready_contract_digest_with(
+        PACKAGE_READY_CONTRACT_DOMAIN,
+        QEMU_VIRT_M1_ROOT_ROLE_IDS[PACKAGE_ROOT_INDEX],
+        QEMU_VIRT_M1_ROOT_ROLE_IDS[ASSEMBLER_ROOT_INDEX],
+    )
+}
+
+/// SYSTEM Package consumes the same pre-ELF RawStore profile as its provider. Only the
+/// Package/Assembler roles and Package's sealed RawStore binding enter this Ready contract.
+#[cfg(feature = "boot-handoff")]
+pub fn m1_package_ready_contract_digest(profile: M1RawStoreRootBuildProfile) -> [u8; 32] {
+    use crate::boot_policy::M1RawStoreCaller;
+    let package = profile
+        .boot_binding(M1RawStoreCaller::SystemPackage)
+        .unwrap();
+    let assembler = profile
+        .boot_binding(M1RawStoreCaller::SystemAssembler)
+        .unwrap();
+    let common = package_ready_contract_digest_with(
+        M1_PACKAGE_READY_CONTRACT_DOMAIN,
+        package.root_role_id,
+        assembler.root_role_id,
+    );
+    let mut h = blake3::Hasher::new();
+    h.update(M1_PACKAGE_READY_CONTRACT_DOMAIN);
+    h.update(&common);
+    h.update(&profile.root_role_id().to_le_bytes());
+    h.update(&package.domain.raw().to_le_bytes());
+    h.update(&package.operation_mask.to_le_bytes());
+    *h.finalize().as_bytes()
+}
+
+#[cfg(feature = "boot-handoff")]
+fn package_ready_contract_digest_with(
+    domain: &[u8],
+    package_role: u64,
+    assembler_role: u64,
+) -> [u8; 32] {
     use crate::invocation_policy::{
         encode_invocation_policy_rule, invocation_policy_rules_are_canonical,
     };
     use crate::{package_catalog_service as catalog, raw_store_service as raw};
     let mut h = blake3::Hasher::new();
-    h.update(PACKAGE_READY_CONTRACT_DOMAIN);
+    h.update(domain);
     h.update(&PACKAGE_ENTRY_CONTRACT_ID.bytes());
     h.update(&PACKAGE_GRANT_POLICY_REVISION.to_le_bytes());
-    for index in [PACKAGE_ROOT_INDEX, ASSEMBLER_ROOT_INDEX] {
-        h.update(&QEMU_VIRT_M1_ROOT_ROLE_IDS[index].to_le_bytes());
+    for role in [package_role, assembler_role] {
+        h.update(&role.to_le_bytes());
     }
     for handle in package_initial_handles() {
         h.update(&handle.raw().to_le_bytes());
@@ -4052,6 +4091,65 @@ mod tests {
                 )
             );
         }
+    }
+
+    #[cfg(feature = "boot-handoff")]
+    #[test]
+    fn m1_package_ready_binds_its_consumed_roles_and_raw_binding() {
+        use crate::boot_policy::{
+            M1RawStoreCallerBinding, M1RawStorePolicyProfile, M1_RAW_STORE_CALLERS,
+        };
+        let rows: [M1RawStoreCallerBinding; 9] =
+            core::array::from_fn(|index| M1RawStoreCallerBinding {
+                caller: M1_RAW_STORE_CALLERS[index],
+                domain: RawStoreDomainId::new(100 + index as u64).unwrap(),
+                operation_mask: if index == 0 { 7 } else { 1 << index },
+            });
+        let make = |rows: &[M1RawStoreCallerBinding; 9], roles: [u64; 4]| {
+            M1RawStoreRootBuildProfile::new(
+                M1RawStorePolicyProfile::new(rows).unwrap(),
+                roles[0],
+                roles[1],
+                roles[2],
+                roles[3],
+            )
+            .unwrap()
+        };
+        let original = m1_package_ready_contract_digest(make(&rows, [77, 83, 19, 41]));
+        assert_ne!(original, [0; 32]);
+        assert_ne!(original, package_ready_contract_digest());
+        for roles in [[78, 83, 19, 41], [77, 83, 20, 41], [77, 83, 19, 42]] {
+            assert_ne!(
+                original,
+                m1_package_ready_contract_digest(make(&rows, roles))
+            );
+        }
+        let mut other = rows;
+        other[0].domain = RawStoreDomainId::new(300).unwrap();
+        assert_ne!(
+            original,
+            m1_package_ready_contract_digest(make(&other, [77, 83, 19, 41]))
+        );
+        other = rows;
+        other[0].operation_mask = 3;
+        assert_ne!(
+            original,
+            m1_package_ready_contract_digest(make(&other, [77, 83, 19, 41]))
+        );
+        // Unrelated RawStore consumers do not expand Package's local service contract.
+        for index in 1..rows.len() {
+            other = rows;
+            other[index].domain = RawStoreDomainId::new(300).unwrap();
+            other[index].operation_mask = 7;
+            assert_eq!(
+                original,
+                m1_package_ready_contract_digest(make(&other, [77, 83, 19, 41]))
+            );
+        }
+        assert_eq!(
+            original,
+            m1_package_ready_contract_digest(make(&rows, [77, 84, 19, 41]))
+        );
     }
 
     #[cfg(feature = "boot-handoff")]

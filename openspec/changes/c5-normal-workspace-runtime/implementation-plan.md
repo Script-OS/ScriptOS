@@ -80,6 +80,8 @@ B1 的 [完整 root provenance 输入门](evidence/20261006-b1-source-provenance
 
 原 B1 2.2 的 [SYSTEM Entropy 局部制品片](evidence/20261006-b1-m1-entropy-artifact.md)复用原 Entropy owner、C4 MM v3 单项 client operation/Ready、五 handles 与一页 WriteTransferred 源窗口；从既有 QEMU 实际 role 常量核 role7，固定 local index6/object27，M1 artifact 同时要求 Audit bit2 和 RNG bit4，旧 C3/C4 RNG-only 投影与新入口互拒。M1 缺 c4-memory-import 在 target 编译前拒绝。实际三种 RV64 ELF 与完整 plan/image/context/handles/provenance 已验；C4/M1 五个 LOAD 的布局和加载字节相等，whole ELF 与 PackageRevision 分别绑定，不宣称二进制全等。完整9/4 producer、唯一 provisioning、两 kernel/source/handoff、普通调用者及 guest/failure consumer 仍开放，2.2/2.3/2.5 不勾选。
 
+原 B1 2.2 的 [SYSTEM Package 局部制品片](evidence/20261006-b1-m1-package-artifact.md)复用原 owner 和同一 checked RawStore pre-ELF 输入；target 从语义 caller 读取实际 Package/Assembler role，保留 200B readonly metadata，Ready v6 绑定消费事实而 artifact getter 对完整 profile 全等。M1 精确三读 mask7、Audit/Raw 依赖36、local index7/object31，原 C4 v5 及新入口互拒；Ready 相同的 Audit role/normal row 漂移仍拒绝。shared240/355、Package88、packaging163/14 ignored 通过，实际 C4/M1 双 ELF 用例显式1 passed；保留初版 alloc/LTO recipe 错误及原门拒绝记录后按原 formal codegen 通过。Catalog/provenance StartupData、五 handles、一页 Raw Bulk 与原 MM 2MiB heap 生命周期保持；完整9/4 producer、唯一 provisioning、两 kernel/source/handoff、普通 authority/transport、failure/guest 尚未交付，2.2/2.3/2.5 不勾选。
+
 ### B2 — 一次性物化与分阶段启动
 
 | 项目 | 合同 |
