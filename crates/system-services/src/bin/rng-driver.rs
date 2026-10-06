@@ -1,4 +1,4 @@
-//! C3 VirtIO entropy-source root: MM-owned mappings, Device-owned transport and one bounded batch.
+//! SYSTEM VirtIO entropy-source root: MM-owned mappings, Device-owned transport and one bounded batch.
 //!
 //! The driver publishes raw device samples to the later Entropy Service. It does not credit
 //! entropy, claim `CryptoReady`, expose a physical lease or accept caller-provided source identity.
@@ -10,6 +10,12 @@
 compile_error!("the ScriptOS VirtIO rng root requires a little-endian target");
 #[cfg(all(target_os = "scriptos", not(target_pointer_width = "64")))]
 compile_error!("the ScriptOS VirtIO rng root requires a 64-bit target");
+#[cfg(all(
+    target_os = "scriptos",
+    feature = "m1-boot",
+    not(feature = "c4-memory-import")
+))]
+compile_error!("the ScriptOS M1 VirtIO rng root requires c4-memory-import");
 
 #[cfg(target_os = "scriptos")]
 use core::{

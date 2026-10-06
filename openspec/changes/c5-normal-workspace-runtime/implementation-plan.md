@@ -117,3 +117,8 @@ B1 的 [完整 root provenance 输入门](evidence/20261006-b1-source-provenance
 ## Exit and evidence
 
 每片输出实际修改文件、唯一wire/codec版本、原operation与commit边界、测试命令/输入/exit及证据位置；未运行项目显式标记。先关闭对应consumer所需机制，再扩大场景。外部harness只观察/注入规定测试能力，不改变production安全状态机。各slice完成投影到umbrella plan；本计划无运行完成勾选。
+
+
+### 2026-10-06：SYSTEM 九根组合制品
+
+原 B1 2.2 的 [SYSTEM 九根组合制品入口](evidence/20261006-b1-m1-system-nine-artifacts.md)已按原 owner 生产 canonical PM/MM/Audit/Block/RNG/RawStore/Entropy/Package/Assembler 九份完整 artifact，固定3..35对象与实际roles1,2,3,4,5,6,7,8,11；同一deployment/Catalog/完整RawProfile及独立trust roster/epoch逐项复验，Block/RNG复用同一C4 MM v3/DMA合同并拒绝M1缺feature。九实际RV64 ELF、45二进制parts与9facts、packaging166/16 ignored和显式actual1通过；typed pre-kernel source编译运行核36对象摘要及九PackageRevision/Ready。静态mapped7741440B含SystemSecret3215360B，另Package2MiB持续heap与Assembler192KiB临时heap；显式memory fixture不是资源freeze。此片不交付NORMAL四根、完整唯一provisioning、两kernel/source/handoff、ordinary authority/transport、seed failure或guest，2.2/2.3/2.5及F1/F2/BP3保持开放。

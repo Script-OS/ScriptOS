@@ -8875,3 +8875,8 @@ Yield允许MM丢弃已终局队列项、Audit消费记录。实际完成2,046轮
 本次不修改kernel/ledger/PTE或返回状态，也不从循环数推断累计额度；其他root同样消耗准入。
 在容量回复处停止observer，运行副本已删除，输入/trace摘要已核验。它证明容量失败分支及
 一次真实回复，不证明压力下的正常启动或后续PM整代收尾；partial-store fault和D90仍待完成。
+
+
+### 2026-10-06：SYSTEM 九根组合制品
+
+原 B1 2.2 的 [SYSTEM 九根组合制品入口](../c5-normal-workspace-runtime/evidence/20261006-b1-m1-system-nine-artifacts.md)已按原 owner 生产 canonical PM/MM/Audit/Block/RNG/RawStore/Entropy/Package/Assembler 九份完整 artifact，固定3..35对象与实际roles1,2,3,4,5,6,7,8,11；同一deployment/Catalog/完整RawProfile及独立trust roster/epoch逐项复验，Block/RNG复用同一C4 MM v3/DMA合同并拒绝M1缺feature。九实际RV64 ELF、45二进制parts与9facts、packaging166/16 ignored和显式actual1通过；typed pre-kernel source编译运行核36对象摘要及九PackageRevision/Ready。静态mapped7741440B含SystemSecret3215360B，另Package2MiB持续heap与Assembler192KiB临时heap；显式memory fixture不是资源freeze。此片不交付NORMAL四根、完整唯一provisioning、两kernel/source/handoff、ordinary authority/transport、seed failure或guest，2.2/2.3/2.5及F1/F2/BP3保持开放。

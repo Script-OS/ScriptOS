@@ -1,4 +1,4 @@
-//! C3 VirtIO block root: MM-owned mappings, Device-owned transport and a bounded SOSBLOCK loop.
+//! SYSTEM VirtIO block root: MM-owned mappings, Device-owned transport and a bounded SOSBLOCK loop.
 //!
 //! The root has one thread and one in-flight request. It never discovers a device, accepts a
 //! physical address, allocates DMA memory or derives caller identity from a payload.
@@ -10,6 +10,12 @@
 compile_error!("the ScriptOS VirtIO block root requires a little-endian target");
 #[cfg(all(target_os = "scriptos", not(target_pointer_width = "64")))]
 compile_error!("the ScriptOS VirtIO block root requires a 64-bit target");
+#[cfg(all(
+    target_os = "scriptos",
+    feature = "m1-boot",
+    not(feature = "c4-memory-import")
+))]
+compile_error!("the ScriptOS M1 VirtIO block root requires c4-memory-import");
 
 #[cfg(target_os = "scriptos")]
 use core::{

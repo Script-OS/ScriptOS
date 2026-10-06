@@ -1,0 +1,485 @@
+use super::*;
+use crate::{
+    assembler_root::{build_m1_system_assembler_root_artifact, AssemblerRootBuildPolicy},
+    c3_profile::{emit_m1_local_kernel_source, emit_m1_raw_store_root_source},
+    kernel_elf::KernelElfBuildPolicy,
+    package_root::{build_m1_package_root_artifact, PackageRootBuildPolicy},
+    root_elf::{self, tests as elf_tests},
+    system_root_package::{NativeBuildContract, SystemRootBuildProvenance},
+};
+use ed25519_dalek::SigningKey;
+use shared::{
+    boot_policy::{
+        BootServiceSetMemoryPolicyProfile, BootServiceSetPolicyProfile, M1RawStoreCallerBinding,
+        M1RawStorePolicyProfile, M1RawStoreRootBuildProfile, M1WorkspaceBootPolicyProfile,
+        MachineBootRootMemoryPolicy, MachineMemoryReserves,
+    },
+    boot_root::RootImagePlanView,
+    bootstrap_catalog::CatalogBinding,
+    build_provenance::TrustedProvenanceKey,
+    raw_store::RawStoreDomainId,
+    resource_policy::MemoryPageLimits,
+    system_boot::{ASSEMBLER_RAW_OPERATIONS, PACKAGE_RAW_READ_OPERATIONS},
+};
+
+const DOMAINS: [u64; 9] = [90, 10, 70, 20, 80, 30, 50, 40, 60];
+const STACKS: [u64; 9] = [
+    64 * 1024,
+    128 * 1024,
+    64 * 1024,
+    64 * 1024,
+    64 * 1024,
+    512 * 1024,
+    64 * 1024,
+    128 * 1024,
+    256 * 1024,
+];
+const OBJECTS: [u32; 9] = [3, 7, 11, 15, 19, 23, 27, 31, 35];
+const ROLES: [u64; 9] = [1, 2, 3, 4, 5, 6, 7, 8, 11];
+const DEPS: [u16; 9] = [0, 1, 2, 4, 4, 12, 20, 36, 164];
+
+fn profile() -> M1RawStoreRootBuildProfile {
+    let package_mask =
+        shared::raw_store_service::raw_store_boot_operation_mask(&PACKAGE_RAW_READ_OPERATIONS)
+            .unwrap();
+    let assembler_mask =
+        shared::raw_store_service::raw_store_boot_operation_mask(&ASSEMBLER_RAW_OPERATIONS)
+            .unwrap();
+    let rows: [M1RawStoreCallerBinding; 9] =
+        core::array::from_fn(|index| M1RawStoreCallerBinding {
+            caller: shared::boot_policy::M1_RAW_STORE_CALLERS[index],
+            domain: RawStoreDomainId::new(DOMAINS[index]).unwrap(),
+            operation_mask: match index {
+                0 => package_mask,
+                3 => assembler_mask,
+                _ => 1,
+            },
+        });
+    let raw = M1RawStorePolicyProfile::new(&rows).unwrap();
+    let profile = M1RawStoreRootBuildProfile::new(raw, 6, 3, 8, 11).unwrap();
+    assert_eq!(
+        profile
+            .boot_binding(M1RawStoreCaller::SystemPackage)
+            .unwrap()
+            .operation_mask,
+        7
+    );
+    assert_eq!(
+        profile
+            .boot_binding(M1RawStoreCaller::SystemAssembler)
+            .unwrap()
+            .operation_mask,
+        511
+    );
+    profile
+}
+
+fn policies() -> [C3SystemRootBuildPolicy; 9] {
+    core::array::from_fn(|index| C3SystemRootBuildPolicy {
+        root_image_bytes_object: OBJECTS[index],
+        stack_bytes: STACKS[index],
+        system_workspace_id: 1,
+        workspace_generation: 1,
+        identity_policy_revision: 1,
+        charge_policy_revision: 1,
+    })
+}
+
+fn provenance<'a>(key: &'a SigningKey) -> SystemRootBuildProvenance<'a> {
+    SystemRootBuildProvenance {
+        source_revision_digest: [0xA5; 32],
+        source_content_digest: [0xA5; 32],
+        native_build: NativeBuildContract {
+            compiler: b"syntheticNativeBuild",
+            target_spec: b"syntheticNativeBuild",
+            cargo: b"syntheticNativeBuild",
+            codegen: b"syntheticNativeBuild",
+            linker_script: b"syntheticNativeBuild",
+        },
+        build_environment_digest: [0xA5; 32],
+        builder_identity: [0xA5; 32],
+        trust_policy_epoch: 7,
+        signing_key: key,
+    }
+}
+
+fn provenance_rows<'a>(key: &'a SigningKey) -> [SystemRootBuildProvenance<'a>; 9] {
+    core::array::from_fn(|_| provenance(key))
+}
+
+fn catalog() -> CatalogBinding {
+    CatalogBinding::new([1; 32], [2; 32], 146, [3; 32]).unwrap()
+}
+
+fn build(
+    elfs: &[Vec<u8>; 9],
+    policies: [C3SystemRootBuildPolicy; 9],
+    profile: M1RawStoreRootBuildProfile,
+    key: &SigningKey,
+) -> Result<M1SystemRootArtifacts, BootBundleAssemblyError> {
+    let trusted = [TrustedProvenanceKey::from_public_key(key.verifying_key().to_bytes()).unwrap()];
+    build_m1_system_root_artifacts(
+        core::array::from_fn(|index| elfs[index].as_slice()),
+        policies,
+        provenance_rows(key),
+        catalog(),
+        &trusted,
+        profile,
+    )
+}
+
+#[test]
+fn m1_system_preflight_rejects_mixed_deployment_and_raw_profile_before_elf_parsing() {
+    let raw = profile();
+    if let Some(path) = std::env::var_os("SCRIPTOS_M1_SYSTEM_RAW_PROFILE_RS_OUTPUT") {
+        std::fs::write(path, emit_m1_raw_store_root_source(raw).unwrap()).unwrap();
+    }
+    let key = SigningKey::from_bytes(&[0xA5; 32]);
+    let empty = std::array::from_fn(|_| Vec::new());
+    let good = policies();
+    for index in 0..9 {
+        let mut changed = good;
+        changed[index].root_image_bytes_object += 4;
+        assert_eq!(
+            build(&empty, changed, raw, &key),
+            Err(BootBundleAssemblyError::InvalidArtifact { root_index: index })
+        );
+        changed = good;
+        changed[index].system_workspace_id += 1;
+        assert!(matches!(
+            build(&empty, changed, raw, &key),
+            Err(BootBundleAssemblyError::InvalidArtifact { .. })
+        ));
+        changed = good;
+        changed[index].workspace_generation += 1;
+        assert!(matches!(
+            build(&empty, changed, raw, &key),
+            Err(BootBundleAssemblyError::InvalidArtifact { .. })
+        ));
+        let mut attestations = provenance_rows(&key);
+        attestations[index].trust_policy_epoch = if index == 0 { 0 } else { 8 };
+        assert!(matches!(
+            build_m1_system_root_artifacts(
+                core::array::from_fn(|_| &[][..]),
+                good,
+                attestations,
+                catalog(),
+                &[TrustedProvenanceKey::from_public_key(key.verifying_key().to_bytes()).unwrap()],
+                raw,
+            ),
+            Err(BootBundleAssemblyError::InvalidArtifact { root_index }) if root_index == index
+        ));
+    }
+    for roles in [[7, 3, 8, 11], [6, 4, 8, 11], [6, 3, 9, 11], [6, 3, 8, 12]] {
+        let changed = M1RawStoreRootBuildProfile::new(
+            raw.raw_store(),
+            roles[0],
+            roles[1],
+            roles[2],
+            roles[3],
+        )
+        .unwrap();
+        assert_eq!(
+            build(&empty, good, changed, &key),
+            Err(BootBundleAssemblyError::InvalidArtifactProfile)
+        );
+    }
+    for (row, mask) in [(0, 6), (3, 510)] {
+        let mut rows = raw.raw_store().bindings();
+        rows[row].operation_mask = mask;
+        let changed_raw = M1RawStorePolicyProfile::new(&rows).unwrap();
+        let changed = M1RawStoreRootBuildProfile::new(changed_raw, 6, 3, 8, 11).unwrap();
+        assert_eq!(
+            build(&empty, good, changed, &key),
+            Err(BootBundleAssemblyError::InvalidArtifactProfile)
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires separately built M1 SYSTEM root ELFs"]
+fn m1_system_real_elfs_build_and_export_all_nine_local_artifacts() {
+    let names = [
+        "pm",
+        "mm",
+        "audit",
+        "block",
+        "rng",
+        "raw-store",
+        "entropy",
+        "package",
+        "assembler",
+    ];
+    let directory =
+        std::env::var("SCRIPTOS_M1_SYSTEM_ELF_DIR").expect("M1 SYSTEM ELF directory required");
+    let elfs: [Vec<u8>; 9] = names.map(|name| {
+        std::fs::read(std::path::Path::new(&directory).join(format!("{name}.elf"))).unwrap()
+    });
+    let raw = profile();
+    let key = SigningKey::from_bytes(&[0xA5; 32]);
+    let built =
+        build(&elfs, policies(), raw, &key).expect("build complete local M1 SYSTEM artifacts");
+    let roots = built.root_profiles().unwrap();
+    assert_eq!(roots.map(|root| root.root_role_id), ROLES);
+    assert_eq!(roots.map(|root| root.direct_dependency_mask), DEPS);
+    assert_eq!(roots[3].initial_handles.len(), 5);
+    assert_eq!(roots[4].initial_handles.len(), 5);
+    assert_eq!(
+        roots[3].ready_contract_digest,
+        shared::system_boot::c4_block_driver_ready_contract_digest()
+    );
+    assert_eq!(
+        roots[4].ready_contract_digest,
+        shared::system_boot::c4_rng_driver_ready_contract_digest()
+    );
+    assert_eq!(roots[3].driver_dma_windows.len(), 1);
+    assert_eq!(roots[4].driver_dma_windows.len(), 1);
+    assert!(roots[3..]
+        .iter()
+        .filter(|root| !root.driver_dma_windows.is_empty())
+        .all(|root| root.bulk_buffer_windows.is_empty()));
+    assert_eq!(
+        roots[3].driver_dma_windows[0].allowed_direction,
+        shared::device_gateway::DmaDirection::Bidirectional
+    );
+    assert_eq!(
+        roots[4].driver_dma_windows[0].allowed_direction,
+        shared::device_gateway::DmaDirection::DeviceWrites
+    );
+    assert_eq!(
+        built.core_roots()[5]
+            .m1_raw_store_machine_boot_root_profile(raw)
+            .unwrap()
+            .ready_contract_digest,
+        shared::system_boot::m1_raw_store_ready_contract_digest(raw)
+    );
+    assert!(root_elf::check_m1_raw_store_elf_build_profile(&elfs[5], Some(raw)).is_ok());
+    let block_plan = RootImagePlanView::parse(built.core_roots()[3].plan()).unwrap();
+    assert_eq!(
+        block_plan
+            .mapping(roots[3].driver_dma_windows[0].mapping_index as usize)
+            .unwrap()
+            .security_class,
+        shared::memory_security::MemorySecurityClass::SystemSecret
+    );
+    let rng_plan = RootImagePlanView::parse(built.core_roots()[4].plan()).unwrap();
+    assert_eq!(
+        rng_plan
+            .mapping(roots[4].driver_dma_windows[0].mapping_index as usize)
+            .unwrap()
+            .security_class,
+        shared::memory_security::MemorySecurityClass::Ordinary
+    );
+    built
+        .verify_provenance(
+            7,
+            &[TrustedProvenanceKey::from_public_key(key.verifying_key().to_bytes()).unwrap()],
+        )
+        .unwrap();
+    assert!(built
+        .verify_provenance(
+            8,
+            &[TrustedProvenanceKey::from_public_key(key.verifying_key().to_bytes()).unwrap()]
+        )
+        .is_err());
+
+    for old_raw in [
+        elf_tests::raw_store_fixture_elf(),
+        elf_tests::c4_raw_store_fixture_elf(),
+    ] {
+        let mut rejected_old_input = elfs.clone();
+        rejected_old_input[5] = old_raw;
+        assert!(matches!(
+            build(&rejected_old_input, policies(), raw, &key),
+            Err(BootBundleAssemblyError::InvalidArtifact { root_index: 5 })
+        ));
+    }
+
+    let changed_rows = {
+        let mut rows = raw.raw_store().bindings();
+        rows[8].domain = RawStoreDomainId::new(601).unwrap();
+        M1RawStoreRootBuildProfile::new(M1RawStorePolicyProfile::new(&rows).unwrap(), 6, 3, 8, 11)
+            .unwrap()
+    };
+    assert!(matches!(
+        build(&elfs, policies(), changed_rows, &key),
+        Err(BootBundleAssemblyError::InvalidArtifact { root_index: 5 })
+    ));
+    assert!(built
+        .package()
+        .m1_machine_boot_root_profile(changed_rows)
+        .is_err());
+    assert!(built
+        .assembler()
+        .m1_system_machine_boot_root_profile(changed_rows)
+        .is_err());
+
+    let trusted = [TrustedProvenanceKey::from_public_key(key.verifying_key().to_bytes()).unwrap()];
+    let extra = SigningKey::from_bytes(&[0xA6; 32]);
+    let mut expanded_trust = [
+        trusted[0],
+        TrustedProvenanceKey::from_public_key(extra.verifying_key().to_bytes()).unwrap(),
+    ];
+    expanded_trust.sort_by_key(|key| key.key_id());
+    assert_eq!(
+        built.verify_provenance(7, &expanded_trust),
+        Err(BootBundleAssemblyError::InvalidArtifactProfile)
+    );
+    let mut wrong_signer = provenance_rows(&key);
+    wrong_signer[8] = provenance(&extra);
+    assert!(matches!(
+        build_m1_system_root_artifacts(
+            core::array::from_fn(|index| elfs[index].as_slice()),
+            policies(),
+            wrong_signer,
+            catalog(),
+            &trusted,
+            raw,
+        ),
+        Err(BootBundleAssemblyError::InvalidProvenance { root_index: 8, .. })
+    ));
+
+    let mut old_mm = built.clone();
+    old_mm.core[1] =
+        crate::c3_system_boot::build_c4_mm_root_artifact(&elfs[1], policies()[1], provenance(&key))
+            .unwrap();
+    assert!(matches!(
+        old_mm.root_profiles(),
+        Err(BootBundleAssemblyError::InvalidArtifact { root_index: 1 })
+    ));
+    let mut wrong_driver = built.clone();
+    wrong_driver.core[4] = built.core[3].clone();
+    assert!(matches!(
+        wrong_driver.root_profiles(),
+        Err(BootBundleAssemblyError::InvalidArtifact { root_index: 4 })
+    ));
+    let mut wrong_stored_profile = built.clone();
+    wrong_stored_profile.raw_profile = changed_rows;
+    assert!(matches!(
+        wrong_stored_profile.root_profiles(),
+        Err(BootBundleAssemblyError::InvalidArtifact { root_index: 5 })
+    ));
+    let mut mismatched_catalog = built.clone();
+    let p = policies()[7];
+    mismatched_catalog.package = build_m1_package_root_artifact(
+        &elfs[7],
+        PackageRootBuildPolicy {
+            root_image_bytes_object: p.root_image_bytes_object,
+            stack_bytes: p.stack_bytes,
+            system_workspace_id: p.system_workspace_id,
+            workspace_generation: p.workspace_generation,
+            identity_policy_revision: p.identity_policy_revision,
+            charge_policy_revision: p.charge_policy_revision,
+        },
+        provenance(&key),
+        CatalogBinding::new([4; 32], [5; 32], 146, [6; 32]).unwrap(),
+        &trusted,
+        raw,
+    )
+    .unwrap();
+    assert_eq!(
+        mismatched_catalog.root_profiles().unwrap_err(),
+        BootBundleAssemblyError::InvalidArtifactProfile
+    );
+    let p = policies()[8];
+    let mut mismatched_assembler_catalog = built.clone();
+    mismatched_assembler_catalog.assembler = build_m1_system_assembler_root_artifact(
+        &elfs[8],
+        AssemblerRootBuildPolicy {
+            root_image_bytes_object: p.root_image_bytes_object,
+            stack_bytes: p.stack_bytes,
+            system_workspace_id: p.system_workspace_id,
+            workspace_generation: p.workspace_generation,
+            identity_policy_revision: p.identity_policy_revision,
+            charge_policy_revision: p.charge_policy_revision,
+        },
+        provenance(&key),
+        CatalogBinding::new([4; 32], [5; 32], 146, [6; 32]).unwrap(),
+        raw,
+    )
+    .unwrap();
+    assert_eq!(
+        mismatched_assembler_catalog.root_profiles().unwrap_err(),
+        BootBundleAssemblyError::InvalidArtifactProfile
+    );
+
+    if let Some(path) = std::env::var_os("SCRIPTOS_M1_SYSTEM_ARTIFACT_DIR") {
+        let dir = std::path::Path::new(&path);
+        std::fs::create_dir_all(dir).unwrap();
+        let objects = built.root_objects();
+        let attestations = built.provenance_attestations();
+        for (index, name) in names.iter().enumerate() {
+            for (kind, bytes) in [
+                ("plan", objects[index][0]),
+                ("context", objects[index][1]),
+                ("handles", objects[index][2]),
+                ("image", objects[index][3]),
+                ("provenance", attestations[index].as_slice()),
+            ] {
+                std::fs::write(dir.join(format!("{name}.{kind}")), bytes).unwrap();
+            }
+            let plan = RootImagePlanView::parse(objects[index][0]).unwrap();
+            let mapped_bytes: u64 = (0..plan.header().mapping_count)
+                .map(|mapping| plan.mapping(mapping as usize).unwrap().memory_bytes)
+                .sum();
+            let profile = roots[index];
+            let secret_bytes: u64 = (0..plan.header().mapping_count)
+                .map(|mapping| plan.mapping(mapping as usize).unwrap())
+                .filter(|mapping| {
+                    mapping.security_class
+                        == shared::memory_security::MemorySecurityClass::SystemSecret
+                })
+                .map(|mapping| mapping.memory_bytes)
+                .sum();
+            let facts = format!(
+                "root_index={index}\nrole={}\ndeps={}\nobject={}\nstack_bytes={}\nmapped_bytes={mapped_bytes}\nsecret_bytes={secret_bytes}\npackage_revision={:02x?}\nready={:02x?}\ndma={:?}\nbulk={:?}\n",
+                profile.root_role_id, profile.direct_dependency_mask, OBJECTS[index], STACKS[index], profile.package_revision_digest, profile.ready_contract_digest,
+                profile.driver_dma_windows, profile.bulk_buffer_windows,
+            );
+            std::fs::write(dir.join(format!("{name}.facts")), facts).unwrap();
+        }
+    }
+
+    if let Some(path) = std::env::var_os("SCRIPTOS_M1_SYSTEM_LOCAL_KERNEL_PROFILE_RS_OUTPUT") {
+        let limits = MemoryPageLimits {
+            virtual_pages: 1024,
+            preserve_pages: 512,
+            resident_pages: 256,
+        };
+        let workspace = MemoryPageLimits {
+            virtual_pages: 16384,
+            preserve_pages: 8192,
+            resident_pages: 4096,
+        };
+        let memory_roots: [MachineBootRootMemoryPolicy; 9] =
+            core::array::from_fn(|index| MachineBootRootMemoryPolicy {
+                root_role_id: roots[index].root_role_id,
+                limits,
+            });
+        let memory = BootServiceSetMemoryPolicyProfile {
+            workspace,
+            reserves: MachineMemoryReserves {
+                machine_pages: 128,
+                workspace_pages: 128,
+                pager_pages: 128,
+                reclaim_pages: 128,
+            },
+            roots: &memory_roots,
+        };
+        let set = BootServiceSetPolicyProfile::new_with_runtime_memory(&roots, &memory).unwrap();
+        M1WorkspaceBootPolicyProfile::check_local_roots(true, set).unwrap();
+        let source = emit_m1_local_kernel_source(
+            7,
+            true,
+            set,
+            crate::qemu_virt_m1_c3::KERNEL_BOOTSTRAP_PROFILE,
+            KernelElfBuildPolicy {
+                kernel_image_bytes_object: 37,
+                stack_bytes: 64 * 1024,
+                page_table_bytes: 256 * 1024,
+            },
+        )
+        .unwrap();
+        std::fs::write(path, source).unwrap();
+    }
+}
