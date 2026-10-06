@@ -807,9 +807,12 @@ impl PreparedFormalOrdinaryInvocationObservation {
     where
         PUB: ProcessPublicationAccess + ProcessHandleTableAccess<MAX_HANDLES_PER_PROCESS>,
     {
-        let _ =
-            formal_ordinary_invoke_client_handle(self.caller_root_index, self.provider_root_index)
-                .ok_or(KernelStatus::OperationDenied)?;
+        let _ = formal_ordinary_invoke_client_handle(
+            ledger,
+            self.caller_root_index,
+            self.provider_root_index,
+        )
+        .ok_or(KernelStatus::OperationDenied)?;
         let health = ledger.health().ok_or(KernelStatus::WrongState)?;
         if health.generation != self.generation
             || health.ready_mask & (1u16 << self.provider_root_index) == 0
@@ -1252,11 +1255,17 @@ mod c4_service_tests;
 /// colliding operation numbers cannot select a service.
 #[cfg(any(test, target_arch = "riscv64"))]
 pub(crate) fn formal_ordinary_invoke_client_handle(
+    ledger: &BootGenerationLedger,
     caller_root_index: u32,
     provider_root_index: u32,
 ) -> Option<RawHandle> {
     if provider_root_index == shared::system_boot::C3_MM_ROOT_INDEX {
-        return formal_ordinary_root_memory_endpoint_handle(caller_root_index);
+        if ledger.runtime_root_role(provider_root_index).ok()?.raw()
+            != shared::system_boot::C3_ROOT_ROLE_IDS[shared::system_boot::C3_MM_ROOT_INDEX as usize]
+        {
+            return None;
+        }
+        return formal_ordinary_root_memory_endpoint_handle(ledger, caller_root_index);
     }
     #[cfg(feature = "c4-memory-import")]
     if let Some(handle) = c4_services::client(caller_root_index, provider_root_index) {
@@ -1276,9 +1285,13 @@ pub(crate) fn formal_ordinary_invoke_client_handle(
 }
 
 #[cfg(any(test, target_arch = "riscv64"))]
-fn formal_ordinary_invoke_provider_root(caller_root_index: u32, target: RawHandle) -> Option<u32> {
+fn formal_ordinary_invoke_provider_root(
+    ledger: &BootGenerationLedger,
+    caller_root_index: u32,
+    target: RawHandle,
+) -> Option<u32> {
     (0..shared::system_boot::QEMU_VIRT_M1_ROOT_ROLE_IDS.len() as u32).find(|&provider| {
-        formal_ordinary_invoke_client_handle(caller_root_index, provider) == Some(target)
+        formal_ordinary_invoke_client_handle(ledger, caller_root_index, provider) == Some(target)
     })
 }
 
@@ -1287,14 +1300,15 @@ fn formal_ordinary_invoke_provider_root(caller_root_index: u32, target: RawHandl
 /// source before the chosen service's operation and shape are checked.
 #[cfg(any(test, target_arch = "riscv64"))]
 fn validate_formal_ordinary_invoke_start_request(
+    ledger: &BootGenerationLedger,
     caller_root_index: u32,
     request: CapInvokeRequest,
 ) -> Result<(RawHandle, u32), KernelStatus> {
     let provider_root_index =
-        formal_ordinary_invoke_provider_root(caller_root_index, request.target)
+        formal_ordinary_invoke_provider_root(ledger, caller_root_index, request.target)
             .ok_or(KernelStatus::OperationDenied)?;
     let expected_target =
-        formal_ordinary_invoke_client_handle(caller_root_index, provider_root_index)
+        formal_ordinary_invoke_client_handle(ledger, caller_root_index, provider_root_index)
             .ok_or(KernelStatus::OperationDenied)?;
     if request.control.mode() != InvokeMode::Start {
         return Err(KernelStatus::UnsupportedOperation);
@@ -1307,6 +1321,7 @@ fn validate_formal_ordinary_invoke_start_request(
     match provider_root_index {
         shared::system_boot::C3_MM_ROOT_INDEX => {
             if !formal_ordinary_root_allows_memory_operation(
+                ledger,
                 caller_root_index,
                 request.control.operation(),
             ) {
@@ -1337,6 +1352,7 @@ fn validate_formal_ordinary_invoke_start_request(
         shared::system_boot::C3_MM_ROOT_INDEX => {
             request.control.inline_count() == 2
                 && formal_ordinary_mm_inline_words_are_canonical(
+                    ledger,
                     caller_root_index,
                     request.control.operation(),
                     request.inline_words,
@@ -1417,56 +1433,80 @@ fn formal_service_bulk_rights(
 }
 
 #[cfg(any(test, target_arch = "riscv64"))]
-fn formal_ordinary_root_memory_endpoint_handle(root_index: u32) -> Option<RawHandle> {
-    Some(match root_index {
-        shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX => {
-            shared::system_boot::block_driver_memory_endpoint_handle()
-        }
-        shared::system_boot::C3_RNG_DRIVER_ROOT_INDEX => {
-            shared::system_boot::rng_driver_memory_endpoint_handle()
-        }
-        shared::system_boot::C3_RAW_STORE_ROOT_INDEX => {
-            shared::system_boot::raw_store_memory_endpoint_handle()
-        }
-        shared::system_boot::C3_ENTROPY_ROOT_INDEX => {
-            shared::system_boot::entropy_memory_client_handle()
-        }
-        #[cfg(feature = "c4-memory-import")]
-        index if index as usize == shared::system_boot::IDENTITY_ROOT_INDEX => {
-            shared::system_boot::identity_initial_handles()
-                [shared::system_boot::IDENTITY_MEMORY_CLIENT_SLOT as usize]
-        }
-        #[cfg(feature = "c4-memory-import")]
-        index if index as usize == shared::system_boot::CREDENTIAL_ROOT_INDEX => {
-            shared::system_boot::credential_initial_handles()
-                [shared::system_boot::CREDENTIAL_MEMORY_CLIENT_SLOT as usize]
-        }
-        #[cfg(feature = "c4-memory-import")]
-        index if index as usize == shared::system_boot::ASSEMBLER_ROOT_INDEX => {
-            shared::system_boot::assembler_initial_handles()
-                [shared::system_boot::ASSEMBLER_MEMORY_CLIENT_SLOT as usize]
-        }
-        #[cfg(feature = "c4-memory-import")]
-        index if index as usize == shared::system_boot::PACKAGE_ROOT_INDEX => {
-            shared::system_boot::package_initial_handles()
-                [shared::system_boot::PACKAGE_MEMORY_CLIENT_SLOT as usize]
-        }
-        _ => return None,
-    })
-}
-
-#[cfg(any(test, target_arch = "riscv64"))]
-fn formal_ordinary_root_allows_memory_operation(
+fn formal_ordinary_root_mm_client_contract(
+    ledger: &BootGenerationLedger,
     root_index: u32,
-    operation: shared::kernel_abi::OperationId,
-) -> bool {
+) -> Option<shared::system_boot::M1MmClientContract> {
+    let role = ledger.runtime_root_role(root_index).ok()?;
+    if let Some(local) = ledger.runtime_local_source_identity().ok()? {
+        let row = *shared::system_boot::m1_mm_client_contract(local.is_system())
+            .get(root_index as usize)?;
+        return (row.root_role_id == role.raw()).then_some(row);
+    }
+    // An authenticated single-kernel source retains its original closed C3/C4 roster.
     #[cfg(feature = "c4-memory-import")]
     let operations = &shared::system_boot::C4_MM_CLIENT_OPERATIONS[..];
     #[cfg(not(feature = "c4-memory-import"))]
     let operations = &shared::system_boot::C3_MM_CLIENT_OPERATIONS[..];
-    operations
-        .get(root_index as usize)
-        .is_some_and(|operations| operations.contains(&operation))
+    let operations = *operations.get(root_index as usize)?;
+    let endpoint = match root_index {
+        shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX => {
+            Some(shared::system_boot::block_driver_memory_endpoint_handle())
+        }
+        shared::system_boot::C3_RNG_DRIVER_ROOT_INDEX => {
+            Some(shared::system_boot::rng_driver_memory_endpoint_handle())
+        }
+        shared::system_boot::C3_RAW_STORE_ROOT_INDEX => {
+            Some(shared::system_boot::raw_store_memory_endpoint_handle())
+        }
+        shared::system_boot::C3_ENTROPY_ROOT_INDEX => {
+            Some(shared::system_boot::entropy_memory_client_handle())
+        }
+        #[cfg(feature = "c4-memory-import")]
+        index if index as usize == shared::system_boot::IDENTITY_ROOT_INDEX => Some(
+            shared::system_boot::identity_initial_handles()
+                [shared::system_boot::IDENTITY_MEMORY_CLIENT_SLOT as usize],
+        ),
+        #[cfg(feature = "c4-memory-import")]
+        index if index as usize == shared::system_boot::CREDENTIAL_ROOT_INDEX => Some(
+            shared::system_boot::credential_initial_handles()
+                [shared::system_boot::CREDENTIAL_MEMORY_CLIENT_SLOT as usize],
+        ),
+        #[cfg(feature = "c4-memory-import")]
+        index if index as usize == shared::system_boot::ASSEMBLER_ROOT_INDEX => Some(
+            shared::system_boot::assembler_initial_handles()
+                [shared::system_boot::ASSEMBLER_MEMORY_CLIENT_SLOT as usize],
+        ),
+        #[cfg(feature = "c4-memory-import")]
+        index if index as usize == shared::system_boot::PACKAGE_ROOT_INDEX => Some(
+            shared::system_boot::package_initial_handles()
+                [shared::system_boot::PACKAGE_MEMORY_CLIENT_SLOT as usize],
+        ),
+        _ => None,
+    };
+    Some(shared::system_boot::M1MmClientContract {
+        root_role_id: role.raw(),
+        operations,
+        endpoint,
+    })
+}
+
+#[cfg(any(test, target_arch = "riscv64"))]
+fn formal_ordinary_root_memory_endpoint_handle(
+    ledger: &BootGenerationLedger,
+    root_index: u32,
+) -> Option<RawHandle> {
+    formal_ordinary_root_mm_client_contract(ledger, root_index)?.endpoint
+}
+
+#[cfg(any(test, target_arch = "riscv64"))]
+fn formal_ordinary_root_allows_memory_operation(
+    ledger: &BootGenerationLedger,
+    root_index: u32,
+    operation: shared::kernel_abi::OperationId,
+) -> bool {
+    formal_ordinary_root_mm_client_contract(ledger, root_index)
+        .is_some_and(|row| row.endpoint.is_some() && row.operations.contains(&operation))
 }
 
 #[cfg(any(test, target_arch = "riscv64"))]
@@ -1511,6 +1551,7 @@ fn validate_formal_driver_device_request(
 
 #[cfg(any(test, target_arch = "riscv64"))]
 fn formal_ordinary_mm_inline_words_are_canonical(
+    ledger: &BootGenerationLedger,
     root_index: u32,
     operation: shared::kernel_abi::OperationId,
     inline_words: [u64; 2],
@@ -1525,7 +1566,7 @@ fn formal_ordinary_mm_inline_words_are_canonical(
             }
             MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_PINNED_DMA_WINDOW => {
                 shared::kernel_abi::DmaWindowProfileKey::new(inline_words[1])
-                    == formal_ordinary_driver_dma_profile_key(root_index)
+                    == formal_ordinary_driver_dma_profile_key(ledger, root_index)
             }
             #[cfg(feature = "c4-memory-import")]
             shared::memory_service::MM_SYSTEM_MEMORY_OPERATION_RESERVE_ANONYMOUS => {
@@ -1570,13 +1611,21 @@ fn formal_mm_descriptor_words_are_canonical(
 
 #[cfg(any(test, target_arch = "riscv64"))]
 fn formal_ordinary_driver_dma_profile_key(
+    ledger: &BootGenerationLedger,
     root_index: u32,
 ) -> Option<shared::kernel_abi::DmaWindowProfileKey> {
-    match root_index {
-        shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX => {
+    let role = ledger.runtime_root_role(root_index).ok()?;
+    match role.raw() {
+        role if role
+            == shared::system_boot::C3_ROOT_ROLE_IDS
+                [shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX as usize] =>
+        {
             Some(shared::system_boot::BLOCK_DRIVER_DMA_PROFILE_KEY)
         }
-        shared::system_boot::C3_RNG_DRIVER_ROOT_INDEX => {
+        role if role
+            == shared::system_boot::C3_ROOT_ROLE_IDS
+                [shared::system_boot::C3_RNG_DRIVER_ROOT_INDEX as usize] =>
+        {
             Some(shared::system_boot::RNG_DRIVER_DMA_PROFILE_KEY)
         }
         _ => None,
@@ -1585,13 +1634,14 @@ fn formal_ordinary_driver_dma_profile_key(
 
 #[cfg(any(test, target_arch = "riscv64"))]
 fn validate_formal_ordinary_invocation_request(
+    ledger: &BootGenerationLedger,
     caller_root_index: u32,
     provider_root_index: u32,
     request: InvocationRequest,
     expects_reply: bool,
     bulk_terminal_disposition: BulkTerminalDisposition,
 ) -> Result<(), KernelStatus> {
-    let _ = formal_ordinary_invoke_client_handle(caller_root_index, provider_root_index)
+    let _ = formal_ordinary_invoke_client_handle(ledger, caller_root_index, provider_root_index)
         .ok_or(KernelStatus::OperationDenied)?;
     let (_, _, expected_revision, _) = formal_provider_endpoint_contract(provider_root_index)
         .ok_or(KernelStatus::OperationDenied)?;
@@ -1624,11 +1674,13 @@ fn validate_formal_ordinary_invocation_request(
                 )
                 && request.attachment_count == 0
                 && formal_ordinary_root_allows_memory_operation(
+                    ledger,
                     caller_root_index,
                     request.operation,
                 )
                 && request.inline_count == 2
                 && formal_ordinary_mm_inline_words_are_canonical(
+                    ledger,
                     caller_root_index,
                     request.operation,
                     request.inline,
@@ -1675,15 +1727,17 @@ fn validate_formal_ordinary_invocation_request(
 
 #[cfg(any(test, target_arch = "riscv64"))]
 fn validate_formal_ordinary_mm_received_request(
+    ledger: &BootGenerationLedger,
     root_index: u32,
     envelope: ReceivedInvocationEnvelope,
 ) -> Result<(), KernelStatus> {
-    let _ = formal_ordinary_root_memory_endpoint_handle(root_index)
+    let _ = formal_ordinary_root_memory_endpoint_handle(ledger, root_index)
         .ok_or(KernelStatus::OperationDenied)?;
-    if !formal_ordinary_root_allows_memory_operation(root_index, envelope.operation) {
+    if !formal_ordinary_root_allows_memory_operation(ledger, root_index, envelope.operation) {
         return Err(KernelStatus::OperationDenied);
     }
     if !formal_ordinary_mm_inline_words_are_canonical(
+        ledger,
         root_index,
         envelope.operation,
         envelope.inline_words,
@@ -1699,10 +1753,11 @@ fn validate_formal_ordinary_mm_received_request(
 
 #[cfg(any(test, target_arch = "riscv64"))]
 fn validate_formal_ordinary_invocation_wait_request(
+    ledger: &BootGenerationLedger,
     root_index: u32,
     request: WaitControlRequest,
 ) -> Result<RawHandle, KernelStatus> {
-    let _ = formal_ordinary_root_memory_endpoint_handle(root_index)
+    let _ = formal_ordinary_root_memory_endpoint_handle(ledger, root_index)
         .ok_or(KernelStatus::OperationDenied)?;
     let (target, interests, _expected) = match request.arguments {
         WaitArguments::One {
@@ -1876,10 +1931,11 @@ fn resolve_formal_ordinary_device_wait_authority<
 
 #[cfg(any(test, target_arch = "riscv64"))]
 fn validate_formal_ordinary_invocation_take_result_request(
+    ledger: &BootGenerationLedger,
     root_index: u32,
     request: CapInvokeRequest,
 ) -> Result<(RawHandle, u64, usize), KernelStatus> {
-    let _ = formal_ordinary_root_memory_endpoint_handle(root_index)
+    let _ = formal_ordinary_root_memory_endpoint_handle(ledger, root_index)
         .ok_or(KernelStatus::OperationDenied)?;
     if request.control.operation() != shared::kernel_abi::INVOCATION_OPERATION_TAKE_RESULT
         || request.control.mode() != InvokeMode::Receive
@@ -1911,10 +1967,11 @@ fn validate_formal_ordinary_invocation_take_result_request(
 
 #[cfg(any(test, target_arch = "riscv64"))]
 fn validate_formal_ordinary_invocation_cancel_request(
+    ledger: &BootGenerationLedger,
     root_index: u32,
     request: CapInvokeRequest,
 ) -> Result<RawHandle, KernelStatus> {
-    let _ = formal_ordinary_root_memory_endpoint_handle(root_index)
+    let _ = formal_ordinary_root_memory_endpoint_handle(ledger, root_index)
         .ok_or(KernelStatus::OperationDenied)?;
     if request.control.operation() != shared::kernel_abi::INVOCATION_OPERATION_CANCEL {
         return Err(KernelStatus::UnsupportedOperation);
@@ -1933,10 +1990,11 @@ fn validate_formal_ordinary_invocation_cancel_request(
 
 #[cfg(any(test, target_arch = "riscv64"))]
 fn validate_formal_ordinary_invocation_close_request(
+    ledger: &BootGenerationLedger,
     root_index: u32,
     request: CapInvokeRequest,
 ) -> Result<RawHandle, KernelStatus> {
-    let _ = formal_ordinary_root_memory_endpoint_handle(root_index)
+    let _ = formal_ordinary_root_memory_endpoint_handle(ledger, root_index)
         .ok_or(KernelStatus::OperationDenied)?;
     validate_formal_invocation_close_request(request)
 }
@@ -2345,6 +2403,7 @@ fn formal_mm_bulk_result_required_rights(mode: PageShareMode) -> Rights {
 
 #[cfg(any(test, target_arch = "riscv64"))]
 fn validate_formal_received_boot_root_identity(
+    ledger: &BootGenerationLedger,
     identity: ReceivedCallerIdentity,
     process: ObjectRef,
     sealed: SealedCaller,
@@ -2380,10 +2439,11 @@ fn validate_formal_received_boot_root_identity(
     if identity.subject_primary != subject_generation.raw()
         || identity.subject_role != role.raw()
         || identity.issuer_revision != issuer_generation.raw()
+        || ledger.runtime_root_role(root_index)? != role
     {
         return Err(KernelStatus::StalePermit);
     }
-    if formal_ordinary_root_memory_endpoint_handle(root_index).is_none() {
+    if formal_ordinary_root_memory_endpoint_handle(ledger, root_index).is_none() {
         return Err(KernelStatus::OperationDenied);
     }
     Ok(())
@@ -2517,8 +2577,10 @@ fn validate_formal_mm_bulk_result_proof<PUB>(
 where
     PUB: ProcessPublicationAccess + ProcessHandleTableAccess<MAX_HANDLES_PER_PROCESS>,
 {
-    if formal_ordinary_root_memory_endpoint_handle(caller_root_index).is_none()
+    let ledger = &runtime.boot_generation;
+    if formal_ordinary_root_memory_endpoint_handle(ledger, caller_root_index).is_none()
         || !formal_ordinary_root_allows_memory_operation(
+            ledger,
             caller_root_index,
             MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW,
         )
@@ -2538,7 +2600,6 @@ where
         } => (request.raw(), profile_key),
         _ => return Err(KernelStatus::UnsupportedOperation),
     };
-    let ledger = &runtime.boot_generation;
     let (caller_blueprint, caller_receipt) =
         ledger.active_pre_ready_root_runtime_facts(caller_start)?;
     if caller_receipt.generation() != generation
@@ -2769,8 +2830,10 @@ fn validate_formal_mm_pinned_dma_result_proof<PUB>(
 where
     PUB: ProcessPublicationAccess + ProcessHandleTableAccess<MAX_HANDLES_PER_PROCESS>,
 {
-    if formal_ordinary_root_memory_endpoint_handle(caller_root_index).is_none()
+    let ledger = &runtime.boot_generation;
+    if formal_ordinary_root_memory_endpoint_handle(ledger, caller_root_index).is_none()
         || !formal_ordinary_root_allows_memory_operation(
+            ledger,
             caller_root_index,
             MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_PINNED_DMA_WINDOW,
         )
@@ -2790,11 +2853,10 @@ where
         } => (request.raw(), profile_key),
         _ => return Err(KernelStatus::UnsupportedOperation),
     };
-    if Some(profile_key) != formal_ordinary_driver_dma_profile_key(caller_root_index) {
+    if Some(profile_key) != formal_ordinary_driver_dma_profile_key(ledger, caller_root_index) {
         return Err(KernelStatus::InvalidDescriptor);
     }
 
-    let ledger = &runtime.boot_generation;
     let (caller_blueprint, caller_receipt) =
         ledger.active_pre_ready_root_runtime_facts(caller_start)?;
     if caller_receipt.generation() != generation
@@ -3066,17 +3128,24 @@ where
         return Err(KernelStatus::StalePermit);
     }
     validate_formal_received_boot_root_identity(
+        ledger,
         envelope.current_sender,
         process,
         sealed,
         active_generation,
         blueprint.root_index,
     )?;
-    validate_formal_provider_received_request(provider_root_index, blueprint.root_index, envelope)
+    validate_formal_provider_received_request(
+        ledger,
+        provider_root_index,
+        blueprint.root_index,
+        envelope,
+    )
 }
 
 #[cfg(any(test, target_arch = "riscv64"))]
 fn validate_formal_provider_received_request(
+    ledger: &BootGenerationLedger,
     provider_root_index: u32,
     caller_root_index: u32,
     envelope: ReceivedInvocationEnvelope,
@@ -3087,7 +3156,13 @@ fn validate_formal_provider_received_request(
     }
     match provider_root_index {
         shared::system_boot::C3_MM_ROOT_INDEX => {
-            validate_formal_ordinary_mm_received_request(caller_root_index, envelope)
+            if ledger.runtime_root_role(provider_root_index)?.raw()
+                != shared::system_boot::C3_ROOT_ROLE_IDS
+                    [shared::system_boot::C3_MM_ROOT_INDEX as usize]
+            {
+                return Err(KernelStatus::StalePermit);
+            }
+            validate_formal_ordinary_mm_received_request(ledger, caller_root_index, envelope)
         }
         shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX => {
             if caller_root_index != shared::system_boot::C3_RAW_STORE_ROOT_INDEX {
@@ -3211,6 +3286,7 @@ where
 
 #[cfg(any(test, target_arch = "riscv64"))]
 fn validate_formal_ordinary_invocation_wait_provenance(
+    ledger: &BootGenerationLedger,
     caller_root_index: u32,
     provider_root_index: u32,
     current_identity: SealedCaller,
@@ -3227,7 +3303,7 @@ fn validate_formal_ordinary_invocation_wait_provenance(
     let (_, expected_interface, expected_revision, expected_operations) =
         formal_provider_endpoint_contract(provider_root_index)
             .ok_or(KernelStatus::OperationDenied)?;
-    let _ = formal_ordinary_invoke_client_handle(caller_root_index, provider_root_index)
+    let _ = formal_ordinary_invoke_client_handle(ledger, caller_root_index, provider_root_index)
         .ok_or(KernelStatus::OperationDenied)?;
     let current_process = current_identity.process;
     if route.provider == current_process {
@@ -3272,6 +3348,7 @@ fn validate_formal_ordinary_invocation_wait_provenance(
         return Err(KernelStatus::StalePermit);
     }
     validate_formal_ordinary_invocation_request(
+        ledger,
         caller_root_index,
         provider_root_index,
         request,
@@ -7951,7 +8028,7 @@ where
         }
         let caller_root_index = caller_receipt.root_index();
         let (expected_target, expected_provider_root_index) =
-            validate_formal_ordinary_invoke_start_request(caller_root_index, request)?;
+            validate_formal_ordinary_invoke_start_request(ledger, caller_root_index, request)?;
         let caller_identity = lifecycle.sealed_caller(current.process())?;
         let endpoint_capability = *lifecycle.handles(current.process())?.resolve(
             expected_target,
@@ -8122,6 +8199,7 @@ where
         let caller_root_index = caller_blueprint.root_index;
         let provider_root_index = provider_blueprint.root_index;
         validate_formal_ordinary_invocation_request(
+            ledger,
             caller_root_index,
             provider_root_index,
             request,
@@ -8423,8 +8501,9 @@ where
         let (provider_blueprint, provider_receipt) =
             ledger.active_started_root_runtime_facts(provider_start)?;
         let provider_root_index = provider_receipt.root_index();
-        let _ = formal_ordinary_invoke_client_handle(caller_root_index, provider_root_index)
-            .ok_or(KernelStatus::OperationDenied)?;
+        let _ =
+            formal_ordinary_invoke_client_handle(ledger, caller_root_index, provider_root_index)
+                .ok_or(KernelStatus::OperationDenied)?;
         let health = ledger.health().ok_or(KernelStatus::WrongState)?;
         if health.generation != generation || health.ready_mask & (1u16 << provider_root_index) == 0
         {
@@ -8469,6 +8548,7 @@ where
             provider_identity,
         )?;
         validate_formal_ordinary_invocation_wait_provenance(
+            ledger,
             caller_root_index,
             provider_root_index,
             caller_identity,
@@ -8538,8 +8618,9 @@ where
             INVOCATION_CANCEL,
             observation_slot,
         )?;
+        let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
         let waited_handle =
-            validate_formal_ordinary_invocation_cancel_request(caller_root_index, request)?;
+            validate_formal_ordinary_invocation_cancel_request(ledger, caller_root_index, request)?;
         let observation = &*observation_slot;
         if waited_handle != observation.waited_handle {
             return Err(KernelStatus::StalePermit);
@@ -8681,6 +8762,7 @@ where
             return Err(KernelStatus::StalePermit);
         }
         validate_formal_ordinary_invocation_wait_provenance(
+            ledger,
             observation.caller_root_index,
             observation.provider_root_index,
             observation.context.origin,
@@ -8763,8 +8845,12 @@ where
             )
         }?;
         let observation = unsafe { &*observation_slot };
-        let (_, local_va, capacity) =
-            validate_formal_ordinary_invocation_take_result_request(caller_root_index, request)?;
+        let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
+        let (_, local_va, capacity) = validate_formal_ordinary_invocation_take_result_request(
+            ledger,
+            caller_root_index,
+            request,
+        )?;
         let now = unsafe { Self::formal_boot_now(target) }?;
         let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
         let table = lifecycle.process_handle_table(observation.current_process)?;
@@ -8867,6 +8953,7 @@ where
             return Err(KernelStatus::StalePermit);
         }
         validate_formal_ordinary_invocation_wait_provenance(
+            ledger,
             observation.caller_root_index,
             observation.provider_root_index,
             observation.context.origin,
@@ -8947,8 +9034,12 @@ where
         {
             return Err(KernelStatus::StalePermit);
         }
-        let handle =
-            validate_formal_ordinary_invocation_close_request(receipt.root_index(), request)?;
+        let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
+        let handle = validate_formal_ordinary_invocation_close_request(
+            ledger,
+            receipt.root_index(),
+            request,
+        )?;
         let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
         let caller_start = lifecycle.start_fact(current.process())?;
         let table = lifecycle.process_handle_table(current.process())?;
@@ -9158,7 +9249,7 @@ where
         let start = lifecycle.start_fact(reply.caller)?;
         let (blueprint, receipt) = ledger.active_started_root_runtime_facts(start)?;
         if receipt.generation() != generation
-            || formal_ordinary_invoke_client_handle(blueprint.root_index, root).is_none()
+            || formal_ordinary_invoke_client_handle(ledger, blueprint.root_index, root).is_none()
             || receipt.root_index() != blueprint.root_index
             || receipt.role() != blueprint.role
         {
@@ -9167,6 +9258,7 @@ where
         let request = authority.request(invocation)?;
         let disposition = authority.bulk_terminal_disposition(invocation)?;
         validate_formal_ordinary_invocation_wait_provenance(
+            ledger,
             blueprint.root_index,
             root,
             lifecycle.sealed_caller(reply.caller)?,
@@ -9542,8 +9634,8 @@ where
         };
         let caller_process = live_context.origin.process;
         let caller_start = lifecycle.start_fact(caller_process)?;
+        let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
         let (caller_blueprint, caller_receipt) = {
-            let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
             if provider_root_index == shared::system_boot::C3_MM_ROOT_INDEX
                 && matches!(
                     live_request.operation,
@@ -9578,6 +9670,7 @@ where
             || caller_blueprint.root_index != caller_receipt.root_index()
             || caller_blueprint.role != caller_receipt.role()
             || formal_ordinary_invoke_client_handle(
+                ledger,
                 caller_blueprint.root_index,
                 provider_root_index,
             )
@@ -9614,6 +9707,7 @@ where
         let live_bulk =
             InvocationAuthority::new(invocations, waits).bulk_terminal_disposition(invocation)?;
         validate_formal_ordinary_invocation_wait_provenance(
+            ledger,
             caller_blueprint.root_index,
             provider_root_index,
             caller_identity,
@@ -9911,6 +10005,7 @@ where
             || caller_blueprint.root_index != caller_receipt.root_index()
             || caller_blueprint.role != caller_receipt.role()
             || formal_ordinary_invoke_client_handle(
+                ledger,
                 caller_blueprint.root_index,
                 provider_root_index,
             )
@@ -9964,6 +10059,7 @@ where
             let expects_reply = authority.expects_reply(invocation)?;
             let bulk = authority.bulk_terminal_disposition(invocation)?;
             validate_formal_ordinary_invocation_wait_provenance(
+                ledger,
                 caller_blueprint.root_index,
                 provider_root_index,
                 caller_identity,
@@ -10136,7 +10232,11 @@ where
         let current_table_snapshot = table.snapshot_id();
         let (raw, entropy_many_input) = match request.arguments {
             WaitArguments::One { .. } => (
-                validate_formal_ordinary_invocation_wait_request(caller_root_index, request)?,
+                validate_formal_ordinary_invocation_wait_request(
+                    ledger,
+                    caller_root_index,
+                    request,
+                )?,
                 None,
             ),
             WaitArguments::Many {
@@ -10194,8 +10294,9 @@ where
         let (provider_blueprint, provider_receipt) =
             ledger.active_started_root_runtime_facts(provider_start)?;
         let provider_root_index = provider_receipt.root_index();
-        let _ = formal_ordinary_invoke_client_handle(caller_root_index, provider_root_index)
-            .ok_or(KernelStatus::OperationDenied)?;
+        let _ =
+            formal_ordinary_invoke_client_handle(ledger, caller_root_index, provider_root_index)
+                .ok_or(KernelStatus::OperationDenied)?;
         let health = ledger.health().ok_or(KernelStatus::WrongState)?;
         if health.generation != generation || health.ready_mask & (1u16 << provider_root_index) == 0
         {
@@ -10240,6 +10341,7 @@ where
             provider_identity,
         )?;
         validate_formal_ordinary_invocation_wait_provenance(
+            ledger,
             caller_root_index,
             provider_root_index,
             caller_identity,
@@ -10452,8 +10554,11 @@ where
         }
         match entropy_many {
             None => {
-                if validate_formal_ordinary_invocation_wait_request(caller_root_index, request)?
-                    != waited_handle
+                if validate_formal_ordinary_invocation_wait_request(
+                    ledger,
+                    caller_root_index,
+                    request,
+                )? != waited_handle
                 {
                     return Err(KernelStatus::StalePermit);
                 }
@@ -10512,8 +10617,9 @@ where
         let provider_handle = formal_provider_endpoint_contract(provider_root_index)
             .ok_or(KernelStatus::OperationDenied)?
             .0;
-        let _ = formal_ordinary_invoke_client_handle(caller_root_index, provider_root_index)
-            .ok_or(KernelStatus::OperationDenied)?;
+        let _ =
+            formal_ordinary_invoke_client_handle(ledger, caller_root_index, provider_root_index)
+                .ok_or(KernelStatus::OperationDenied)?;
         let provider_endpoint = *provider_table.resolve(
             provider_handle,
             HandleType::Endpoint,
@@ -10560,6 +10666,7 @@ where
             return Err(KernelStatus::StalePermit);
         }
         validate_formal_ordinary_invocation_wait_provenance(
+            ledger,
             caller_root_index,
             provider_root_index,
             caller_identity,
@@ -13174,6 +13281,7 @@ mod tests {
             for operation in 0..=9 {
                 assert_eq!(
                     super::formal_ordinary_root_allows_memory_operation(
+                        &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                         root as u32,
                         shared::kernel_abi::OperationId(operation),
                     ),
@@ -13182,6 +13290,7 @@ mod tests {
             }
         }
         assert!(!super::formal_ordinary_root_allows_memory_operation(
+            &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
             u32::MAX,
             shared::kernel_abi::OperationId(4),
         ));
@@ -13478,7 +13587,11 @@ mod tests {
                 word1,
             );
             assert_eq!(
-                validate_formal_ordinary_invoke_start_request(root, request),
+                validate_formal_ordinary_invoke_start_request(
+                    &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
+                    root,
+                    request
+                ),
                 Ok((target, shared::system_boot::C3_MM_ROOT_INDEX))
             );
         }
@@ -13495,6 +13608,7 @@ mod tests {
 
         assert_eq!(
             validate_formal_ordinary_invoke_start_request(
+                &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                 shared::system_boot::C3_RAW_STORE_ROOT_INDEX,
                 ordinary_mm_start_request(
                     block_target,
@@ -13510,6 +13624,7 @@ mod tests {
         );
         assert_eq!(
             validate_formal_ordinary_invoke_start_request(
+                &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                 shared::system_boot::C3_ENTROPY_ROOT_INDEX,
                 ordinary_mm_start_request(
                     shared::system_boot::entropy_memory_client_handle(),
@@ -13529,6 +13644,7 @@ mod tests {
         ] {
             assert_eq!(
                 validate_formal_ordinary_invoke_start_request(
+                    &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                     root,
                     ordinary_mm_start_request(
                         block_target,
@@ -13545,6 +13661,7 @@ mod tests {
         }
         assert_eq!(
             validate_formal_ordinary_invoke_start_request(
+                &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                 shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
                 ordinary_mm_start_request(
                     raw_target,
@@ -13560,6 +13677,7 @@ mod tests {
         );
         assert_eq!(
             validate_formal_ordinary_invoke_start_request(
+                &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                 shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
                 ordinary_mm_start_request(
                     block_target,
@@ -13575,6 +13693,7 @@ mod tests {
         );
         assert_eq!(
             validate_formal_ordinary_invoke_start_request(
+                &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                 shared::system_boot::C3_RAW_STORE_ROOT_INDEX,
                 ordinary_mm_start_request(
                     raw_target,
@@ -13590,6 +13709,7 @@ mod tests {
         );
         assert_eq!(
             validate_formal_ordinary_invoke_start_request(
+                &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                 shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
                 ordinary_mm_start_request(
                     shared::system_boot::block_driver_service_endpoint_handle(),
@@ -13606,6 +13726,7 @@ mod tests {
 
         assert_eq!(
             validate_formal_ordinary_invoke_start_request(
+                &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                 shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
                 ordinary_mm_start_request(
                     block_target,
@@ -13621,6 +13742,7 @@ mod tests {
         );
         assert_eq!(
             validate_formal_ordinary_invoke_start_request(
+                &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                 shared::system_boot::C3_RAW_STORE_ROOT_INDEX,
                 ordinary_mm_start_request(
                     raw_target,
@@ -13636,6 +13758,7 @@ mod tests {
         );
         assert_eq!(
             validate_formal_ordinary_invoke_start_request(
+                &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                 shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
                 ordinary_mm_start_request(
                     block_target,
@@ -13652,6 +13775,7 @@ mod tests {
         for mode in [InvokeMode::Blocking, InvokeMode::Send] {
             assert_eq!(
                 validate_formal_ordinary_invoke_start_request(
+                    &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                     shared::system_boot::C3_RAW_STORE_ROOT_INDEX,
                     ordinary_mm_start_request(
                         raw_target,
@@ -13708,6 +13832,7 @@ mod tests {
         ] {
             assert_eq!(
                 validate_formal_ordinary_invoke_start_request(
+                    &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                     shared::system_boot::C3_RAW_STORE_ROOT_INDEX,
                     request,
                 ),
@@ -13732,6 +13857,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             validate_formal_ordinary_invoke_start_request(
+                &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                 shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
                 wrong_inline,
             ),
@@ -13749,6 +13875,7 @@ mod tests {
         no_deadline.deadline = AbsoluteDeadline::new(0, 0);
         assert_eq!(
             validate_formal_ordinary_invoke_start_request(
+                &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                 shared::system_boot::C3_RAW_STORE_ROOT_INDEX,
                 no_deadline,
             ),
@@ -13780,6 +13907,7 @@ mod tests {
         );
         assert_eq!(
             validate_formal_ordinary_invoke_start_request(
+                &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                 shared::system_boot::C3_RAW_STORE_ROOT_INDEX,
                 describe,
             ),
@@ -13787,6 +13915,7 @@ mod tests {
         );
         assert_eq!(
             validate_formal_ordinary_invoke_start_request(
+                &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                 shared::system_boot::C3_RAW_STORE_ROOT_INDEX,
                 CapInvokeRequest {
                     target: shared::system_boot::raw_store_memory_endpoint_handle(),
@@ -13797,6 +13926,7 @@ mod tests {
         );
         assert_eq!(
             validate_formal_ordinary_invoke_start_request(
+                &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                 shared::system_boot::C3_ENTROPY_ROOT_INDEX,
                 describe,
             ),
@@ -13804,6 +13934,7 @@ mod tests {
         );
         assert_eq!(
             validate_formal_ordinary_invoke_start_request(
+                &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                 shared::system_boot::C3_RAW_STORE_ROOT_INDEX,
                 request(
                     target,
@@ -13830,6 +13961,7 @@ mod tests {
         ] {
             assert_eq!(
                 validate_formal_ordinary_invoke_start_request(
+                    &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                     shared::system_boot::C3_RAW_STORE_ROOT_INDEX,
                     malformed,
                 ),
@@ -13867,6 +13999,7 @@ mod tests {
         };
         assert_eq!(
             validate_formal_ordinary_invoke_start_request(
+                &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                 shared::system_boot::C3_ENTROPY_ROOT_INDEX,
                 request,
             ),
@@ -13894,6 +14027,7 @@ mod tests {
             },
         ] {
             assert!(validate_formal_ordinary_invoke_start_request(
+                &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                 shared::system_boot::C3_ENTROPY_ROOT_INDEX,
                 invalid,
             )
@@ -13901,6 +14035,7 @@ mod tests {
         }
         assert_eq!(
             validate_formal_ordinary_invoke_start_request(
+                &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                 shared::system_boot::C3_RAW_STORE_ROOT_INDEX,
                 request,
             ),
@@ -13920,6 +14055,7 @@ mod tests {
         };
         assert_eq!(
             validate_formal_ordinary_invocation_request(
+                &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                 shared::system_boot::C3_ENTROPY_ROOT_INDEX,
                 shared::system_boot::C3_RNG_DRIVER_ROOT_INDEX,
                 live,
@@ -13929,6 +14065,7 @@ mod tests {
             Ok(())
         );
         assert!(validate_formal_ordinary_invocation_request(
+            &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
             shared::system_boot::C3_ENTROPY_ROOT_INDEX,
             shared::system_boot::C3_RNG_DRIVER_ROOT_INDEX,
             live,
@@ -13940,6 +14077,7 @@ mod tests {
         overflow.descriptor_words[0] = u64::MAX;
         assert_eq!(
             validate_formal_ordinary_invocation_request(
+                &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                 shared::system_boot::C3_ENTROPY_ROOT_INDEX,
                 shared::system_boot::C3_RNG_DRIVER_ROOT_INDEX,
                 overflow,
@@ -13974,7 +14112,11 @@ mod tests {
                 descriptor: RawHandle::new(9, 1, HandleType::Buffer).unwrap(),
             };
             assert_eq!(
-                validate_formal_ordinary_invoke_start_request(caller, request),
+                validate_formal_ordinary_invoke_start_request(
+                    &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
+                    caller,
+                    request
+                ),
                 Ok((target, provider))
             );
             let mut recorded = crate::ipc_core::invocation_request_from_cap(request, revision);
@@ -13982,6 +14124,7 @@ mod tests {
             recorded.descriptor_word_count = 1;
             assert_eq!(
                 validate_formal_ordinary_invocation_request(
+                    &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                     caller,
                     provider,
                     recorded,
@@ -13992,6 +14135,7 @@ mod tests {
             );
             assert_eq!(
                 validate_formal_ordinary_invocation_request(
+                    &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                     caller,
                     provider,
                     recorded,
@@ -14008,6 +14152,7 @@ mod tests {
             ] {
                 assert_eq!(
                     validate_formal_ordinary_invoke_start_request(
+                        &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                         caller,
                         CapInvokeRequest {
                             inline_words: [123, count],
@@ -14021,6 +14166,7 @@ mod tests {
             for words in [0, 2] {
                 assert_eq!(
                     validate_formal_ordinary_invocation_request(
+                        &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                         caller,
                         provider,
                         InvocationRequest {
@@ -14035,6 +14181,7 @@ mod tests {
             }
             assert_eq!(
                 validate_formal_ordinary_invocation_request(
+                    &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                     shared::system_boot::C3_ENTROPY_ROOT_INDEX,
                     provider,
                     recorded,
@@ -14407,6 +14554,7 @@ mod tests {
                     MM_SYSTEM_MEMORY_OPERATION_RESERVE_DEVICE_LAYOUT
                     | MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_PINNED_DMA_WINDOW => {
                         formal_ordinary_mm_inline_words_are_canonical(
+                            &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                             shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
                             request.operation,
                             request.inline,
@@ -14414,6 +14562,7 @@ mod tests {
                     }
                     MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW => {
                         formal_ordinary_mm_inline_words_are_canonical(
+                            &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                             shared::system_boot::C3_RAW_STORE_ROOT_INDEX,
                             request.operation,
                             request.inline,
@@ -15109,7 +15258,11 @@ mod tests {
             shared::system_boot::C3_ENTROPY_ROOT_INDEX,
         ] {
             assert_eq!(
-                validate_formal_ordinary_invocation_wait_request(root, request),
+                validate_formal_ordinary_invocation_wait_request(
+                    &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
+                    root,
+                    request
+                ),
                 Ok(target)
             );
         }
@@ -15118,13 +15271,18 @@ mod tests {
             shared::system_boot::C3_MM_ROOT_INDEX,
         ] {
             assert_eq!(
-                validate_formal_ordinary_invocation_wait_request(root, request),
+                validate_formal_ordinary_invocation_wait_request(
+                    &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
+                    root,
+                    request
+                ),
                 Err(KernelStatus::OperationDenied)
             );
         }
 
         assert_eq!(
             validate_formal_ordinary_invocation_wait_request(
+                &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                 shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
                 WaitControlRequest {
                     control: WaitControlWord::new(WaitOperation::WaitMany, 1).unwrap(),
@@ -15139,6 +15297,7 @@ mod tests {
         );
         assert_eq!(
             validate_formal_ordinary_invocation_wait_request(
+                &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                 shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
                 WaitControlRequest {
                     arguments: WaitArguments::One {
@@ -15153,6 +15312,7 @@ mod tests {
         );
         assert_eq!(
             validate_formal_ordinary_invocation_wait_request(
+                &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                 shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
                 WaitControlRequest {
                     deadline: AbsoluteDeadline {
@@ -15620,7 +15780,11 @@ mod tests {
             shared::system_boot::C3_ENTROPY_ROOT_INDEX,
         ] {
             assert_eq!(
-                validate_formal_ordinary_invocation_take_result_request(root, request),
+                validate_formal_ordinary_invocation_take_result_request(
+                    &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
+                    root,
+                    request
+                ),
                 Ok((target, 0x4000, INVOCATION_RESULT_ENVELOPE_HEADER_BYTES))
             );
         }
@@ -15629,12 +15793,17 @@ mod tests {
             shared::system_boot::C3_MM_ROOT_INDEX,
         ] {
             assert_eq!(
-                validate_formal_ordinary_invocation_take_result_request(root, request),
+                validate_formal_ordinary_invocation_take_result_request(
+                    &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
+                    root,
+                    request
+                ),
                 Err(KernelStatus::OperationDenied)
             );
         }
         assert_eq!(
             validate_formal_ordinary_invocation_take_result_request(
+                &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                 shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
                 take_result_request(
                     target,
@@ -15652,6 +15821,7 @@ mod tests {
         );
         assert_eq!(
             validate_formal_ordinary_invocation_take_result_request(
+                &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                 shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
                 take_result_request(
                     target,
@@ -15759,6 +15929,7 @@ mod tests {
         ] {
             assert_eq!(
                 validate_formal_ordinary_invocation_take_result_request(
+                    &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                     shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
                     invalid
                 ),
@@ -15787,7 +15958,11 @@ mod tests {
             shared::system_boot::C3_ENTROPY_ROOT_INDEX,
         ] {
             assert_eq!(
-                validate_formal_ordinary_invocation_cancel_request(root, canonical),
+                validate_formal_ordinary_invocation_cancel_request(
+                    &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
+                    root,
+                    canonical
+                ),
                 Ok(target)
             );
         }
@@ -15796,12 +15971,17 @@ mod tests {
             shared::system_boot::C3_MM_ROOT_INDEX,
         ] {
             assert_eq!(
-                validate_formal_ordinary_invocation_cancel_request(root, canonical),
+                validate_formal_ordinary_invocation_cancel_request(
+                    &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
+                    root,
+                    canonical
+                ),
                 Err(KernelStatus::OperationDenied)
             );
         }
         assert_eq!(
             validate_formal_ordinary_invocation_cancel_request(
+                &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                 shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
                 close_request(
                     target,
@@ -15880,6 +16060,7 @@ mod tests {
         ] {
             assert_eq!(
                 validate_formal_ordinary_invocation_cancel_request(
+                    &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                     shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
                     invalid
                 ),
@@ -15908,7 +16089,11 @@ mod tests {
             shared::system_boot::C3_ENTROPY_ROOT_INDEX,
         ] {
             assert_eq!(
-                validate_formal_ordinary_invocation_close_request(root, request),
+                validate_formal_ordinary_invocation_close_request(
+                    &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
+                    root,
+                    request
+                ),
                 Ok(target)
             );
         }
@@ -15917,12 +16102,17 @@ mod tests {
             shared::system_boot::C3_MM_ROOT_INDEX,
         ] {
             assert_eq!(
-                validate_formal_ordinary_invocation_close_request(root, request),
+                validate_formal_ordinary_invocation_close_request(
+                    &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
+                    root,
+                    request
+                ),
                 Err(KernelStatus::OperationDenied)
             );
         }
         assert_eq!(
             validate_formal_ordinary_invocation_close_request(
+                &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                 shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
                 close_request(
                     target,
@@ -16011,6 +16201,7 @@ mod tests {
         ] {
             assert_eq!(
                 validate_formal_ordinary_invocation_close_request(
+                    &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                     shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
                     invalid
                 ),
@@ -16200,6 +16391,336 @@ mod tests {
     }
 
     #[cfg(feature = "c4-memory-import")]
+    fn assert_m1_assembler_mm_contract_for_topology(system: bool) {
+        use shared::{memory_service::*, system_boot::*};
+        let ledger = crate::boot_generation_ledger::runtime_role_fixture_for_test(Some(system));
+        let root = if system { 8 } else { 3 };
+        let clients = m1_mm_client_contract(system);
+        let row = clients[root as usize];
+        let contract = formal_ordinary_root_mm_client_contract(&ledger, root).unwrap();
+        assert_eq!(contract, row);
+        assert_eq!(
+            contract.root_role_id,
+            ledger.runtime_root_role(root).unwrap().raw()
+        );
+        assert_eq!(
+            contract.endpoint,
+            Some(assembler_initial_handles()[ASSEMBLER_MEMORY_CLIENT_SLOT as usize])
+        );
+        assert_eq!(
+            formal_ordinary_root_memory_endpoint_handle(&ledger, root),
+            contract.endpoint
+        );
+        assert_eq!(formal_ordinary_driver_dma_profile_key(&ledger, root), None);
+        for operation in 4..=8 {
+            assert!(formal_ordinary_root_allows_memory_operation(
+                &ledger,
+                root,
+                shared::kernel_abi::OperationId(operation)
+            ));
+        }
+        for operation in [
+            MM_SYSTEM_MEMORY_OPERATION_RESERVE_DEVICE_LAYOUT,
+            MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_PINNED_DMA_WINDOW,
+        ] {
+            assert!(!formal_ordinary_root_allows_memory_operation(
+                &ledger, root, operation
+            ));
+            let start = ordinary_mm_start_request(
+                contract.endpoint.unwrap(),
+                operation,
+                InvokeMode::Start,
+                0,
+                RawHandle::INVALID,
+                17,
+                if operation == MM_SYSTEM_MEMORY_OPERATION_RESERVE_DEVICE_LAYOUT {
+                    MmDeviceLayoutSpec::new(1, 12, false).unwrap().to_word()
+                } else {
+                    BLOCK_DRIVER_DMA_PROFILE_KEY.raw()
+                },
+            );
+            assert_eq!(
+                validate_formal_ordinary_invoke_start_request(&ledger, root, start),
+                Err(KernelStatus::UnsupportedOperation)
+            );
+        }
+
+        let request_id = MmSystemMemoryRequestId::new(17).unwrap();
+        let reservation = VirtualLayoutReservationId::new(2, 3).unwrap();
+        let range = MmAnonymousPageRange::new(0, 16).unwrap();
+        let wires = [
+            MmSystemMemoryRequest::AcquireBulkBufferWindow {
+                request: request_id,
+                profile_key: shared::kernel_abi::BulkBufferProfileKey::new(1).unwrap(),
+            },
+            MmSystemMemoryRequest::ReserveAnonymous {
+                request: request_id,
+                spec: MmAnonymousReservationSpec::new(16, 16).unwrap(),
+            },
+            MmSystemMemoryRequest::CommitAnonymous {
+                request: request_id,
+                reservation,
+                range,
+            },
+            MmSystemMemoryRequest::DecommitAnonymous {
+                request: request_id,
+                reservation,
+                range,
+            },
+            MmSystemMemoryRequest::ReleaseAnonymous {
+                request: request_id,
+                reservation,
+            },
+        ];
+        let (_, caller, identity) = sealed_boot_root_identity_fixture(
+            BootGenerationId::new(7).unwrap(),
+            RootRoleId::new(row.root_role_id).unwrap(),
+        );
+        assert_eq!(
+            validate_formal_received_boot_root_identity(
+                &ledger,
+                identity,
+                caller.process,
+                caller,
+                BootGenerationId::new(7).unwrap(),
+                root,
+            ),
+            Ok(())
+        );
+        let missing = BootGenerationLedger::new();
+        assert_eq!(
+            formal_ordinary_root_mm_client_contract(&missing, root),
+            None
+        );
+        assert_eq!(
+            formal_ordinary_root_memory_endpoint_handle(&missing, root),
+            None
+        );
+        assert_eq!(
+            formal_ordinary_invoke_client_handle(&missing, root, C3_MM_ROOT_INDEX),
+            None
+        );
+        assert!(!formal_ordinary_root_allows_memory_operation(
+            &missing,
+            root,
+            MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW
+        ));
+        if system {
+            assert_eq!(
+                formal_ordinary_driver_dma_profile_key(&ledger, C3_BLOCK_DRIVER_ROOT_INDEX),
+                Some(BLOCK_DRIVER_DMA_PROFILE_KEY)
+            );
+            assert_eq!(
+                formal_ordinary_driver_dma_profile_key(&ledger, C3_RNG_DRIVER_ROOT_INDEX),
+                Some(RNG_DRIVER_DMA_PROFILE_KEY)
+            );
+        }
+        for wire in wires {
+            let descriptor_count = wire.descriptor_word_count() as u8;
+            let start = ordinary_mm_start_request(
+                contract.endpoint.unwrap(),
+                wire.operation(),
+                InvokeMode::Start,
+                0,
+                if descriptor_count == 0 {
+                    RawHandle::INVALID
+                } else {
+                    RawHandle::new(9, 1, HandleType::Buffer).unwrap()
+                },
+                wire.inline_words()[0],
+                wire.inline_words()[1],
+            );
+            assert_eq!(
+                validate_formal_ordinary_invoke_start_request(&ledger, root, start),
+                Ok((contract.endpoint.unwrap(), C3_MM_ROOT_INDEX))
+            );
+            let mut invoke = InvocationRequest {
+                expected_interface_revision: MM_SYSTEM_MEMORY_INTERFACE_REVISION,
+                operation: wire.operation(),
+                inline_count: 2,
+                inline: wire.inline_words(),
+                descriptor_word_count: descriptor_count,
+                descriptor_words: [0; shared::kernel_abi::MAX_DESCRIPTOR_WORDS as usize],
+                attachment_count: 0,
+            };
+            invoke.descriptor_words[..descriptor_count as usize]
+                .copy_from_slice(&wire.descriptor_words()[..descriptor_count as usize]);
+            assert_eq!(
+                validate_formal_ordinary_invocation_request(
+                    &ledger,
+                    root,
+                    C3_MM_ROOT_INDEX,
+                    invoke,
+                    true,
+                    BulkTerminalDisposition::NoBulk
+                ),
+                Ok(())
+            );
+            assert_eq!(
+                formal_decode_live_mm_request(invoke, caller, object(HandleType::Endpoint, 1), 1),
+                Ok(wire)
+            );
+            let received = ReceivedInvocationEnvelope {
+                expects_reply: true,
+                delegated: false,
+                interface_revision: MM_SYSTEM_MEMORY_INTERFACE_REVISION,
+                operation: invoke.operation,
+                inline_count: 2,
+                descriptor_word_count: descriptor_count,
+                attachment_count: 0,
+                delegation_depth: 0,
+                deadline: start.deadline,
+                call_slot: 1,
+                call_generation: 1,
+                audit_trace_epoch: 1,
+                audit_trace_sequence: 1,
+                endpoint_slot: 1,
+                endpoint_generation: 1,
+                endpoint_epoch: 1,
+                origin: identity,
+                current_sender: identity,
+                inline_words: invoke.inline,
+                descriptor_words: invoke.descriptor_words,
+                attachments: [RawHandle::INVALID;
+                    shared::kernel_abi::MAX_HANDLE_ATTACHMENTS as usize],
+            };
+            assert_eq!(
+                validate_formal_ordinary_mm_received_request(&ledger, root, received),
+                Ok(())
+            );
+            assert_eq!(
+                validate_formal_provider_received_request(
+                    &ledger,
+                    C3_MM_ROOT_INDEX,
+                    root,
+                    received
+                ),
+                Ok(())
+            );
+            assert_eq!(MmSystemMemoryRequest::decode(received), Ok(wire));
+        }
+        assert_eq!(
+            validate_formal_active_provider_receive_request(
+                C3_MM_ROOT_INDEX,
+                active_mm_receive_request(
+                    mm_system_memory_endpoint_handle(),
+                    ENDPOINT_OPERATION_RECEIVE,
+                    InvokeMode::Receive,
+                    2,
+                    0,
+                    RawHandle::INVALID,
+                    AbsoluteDeadline::new(100, 7),
+                    0x5000,
+                    RECEIVED_INVOCATION_ENVELOPE_HEADER_BYTES as u64
+                ),
+            ),
+            Ok((0x5000, RECEIVED_INVOCATION_ENVELOPE_HEADER_BYTES))
+        );
+
+        // These lifecycle controls use the same local ledger decision as the request path.
+        let invocation = RawHandle::new(9, 3, HandleType::Invocation).unwrap();
+        assert_eq!(
+            validate_formal_ordinary_invocation_wait_request(
+                &ledger,
+                root,
+                wait_one_request(invocation, 1, Deadline::new(100, 7))
+            ),
+            Ok(invocation)
+        );
+        assert!(validate_formal_ordinary_invocation_take_result_request(
+            &ledger,
+            root,
+            close_request(
+                invocation,
+                shared::kernel_abi::INVOCATION_OPERATION_TAKE_RESULT,
+                InvokeMode::Receive,
+                2,
+                0,
+                RawHandle::INVALID,
+                AbsoluteDeadline::new(0, 0),
+                [0x5000, INVOCATION_RESULT_ENVELOPE_HEADER_BYTES as u64],
+            )
+        )
+        .is_ok());
+        assert_eq!(
+            validate_formal_ordinary_invocation_cancel_request(
+                &ledger,
+                root,
+                close_request(
+                    invocation,
+                    shared::kernel_abi::INVOCATION_OPERATION_CANCEL,
+                    InvokeMode::Blocking,
+                    0,
+                    0,
+                    RawHandle::INVALID,
+                    AbsoluteDeadline::new(0, 0),
+                    [0, 0],
+                )
+            ),
+            Ok(invocation)
+        );
+        assert_eq!(
+            validate_formal_ordinary_invocation_close_request(
+                &ledger,
+                root,
+                close_request(
+                    invocation,
+                    shared::kernel_abi::META_OPERATION_CLOSE,
+                    InvokeMode::Blocking,
+                    0,
+                    0,
+                    RawHandle::INVALID,
+                    AbsoluteDeadline::new(0, 0),
+                    [0, 0],
+                )
+            ),
+            Ok(invocation)
+        );
+
+        let single_kernel_source =
+            crate::boot_generation_ledger::runtime_role_fixture_for_test(None);
+        assert_ne!(
+            formal_ordinary_root_mm_client_contract(&single_kernel_source, root),
+            Some(row)
+        );
+        let foreign = crate::boot_generation_ledger::runtime_role_fixture_for_test(Some(!system));
+        assert_ne!(
+            formal_ordinary_root_mm_client_contract(&foreign, root),
+            Some(row)
+        );
+        assert!(validate_formal_received_boot_root_identity(
+            &foreign,
+            identity,
+            caller.process,
+            caller,
+            BootGenerationId::new(7).unwrap(),
+            root
+        )
+        .is_err());
+        assert!(validate_formal_received_boot_root_identity(
+            &single_kernel_source,
+            identity,
+            caller.process,
+            caller,
+            BootGenerationId::new(7).unwrap(),
+            root
+        )
+        .is_err());
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    #[test]
+    fn m1_system_assembler_mm_consumers_share_local_contract() {
+        assert_m1_assembler_mm_contract_for_topology(true);
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    #[test]
+    fn m1_normal_assembler_mm_consumers_share_local_contract() {
+        assert_m1_assembler_mm_contract_for_topology(false);
+    }
+
+    #[cfg(feature = "c4-memory-import")]
     #[test]
     fn formal_heap_consumer_anonymous_requests_preserve_range_and_caller_authority() {
         use shared::memory_service::*;
@@ -16276,7 +16797,11 @@ mod tests {
                     },
                 };
                 assert_eq!(
-                    validate_formal_ordinary_invoke_start_request(root, start),
+                    validate_formal_ordinary_invoke_start_request(
+                        &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
+                        root,
+                        start
+                    ),
                     Ok((target, C3_MM_ROOT_INDEX))
                 );
                 let mut request = InvocationRequest {
@@ -16292,6 +16817,7 @@ mod tests {
                     .copy_from_slice(&wire.descriptor_words()[..count as usize]);
                 let validate = |request| {
                     validate_formal_ordinary_invocation_request(
+                        &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                         root,
                         C3_MM_ROOT_INDEX,
                         request,
@@ -16334,7 +16860,11 @@ mod tests {
                         shared::kernel_abi::MAX_HANDLE_ATTACHMENTS as usize],
                 };
                 assert_eq!(
-                    validate_formal_ordinary_mm_received_request(root, received),
+                    validate_formal_ordinary_mm_received_request(
+                        &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
+                        root,
+                        received
+                    ),
                     Ok(())
                 );
                 assert_eq!(MmSystemMemoryRequest::decode(received), Ok(wire));
@@ -16345,10 +16875,16 @@ mod tests {
                     CREDENTIAL_ROOT_INDEX as u32,
                 ] {
                     assert!(!formal_ordinary_root_allows_memory_operation(
+                        &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                         other,
                         wire.operation()
                     ));
-                    assert!(validate_formal_ordinary_invoke_start_request(other, start).is_err());
+                    assert!(validate_formal_ordinary_invoke_start_request(
+                        &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
+                        other,
+                        start
+                    )
+                    .is_err());
                 }
                 for inline in [
                     [0, request.inline[1]],
@@ -16364,6 +16900,7 @@ mod tests {
                 .is_err());
                 if count != 0 {
                     assert!(validate_formal_ordinary_invoke_start_request(
+                        &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                         root,
                         CapInvokeRequest {
                             descriptor: RawHandle::INVALID,
@@ -16382,6 +16919,7 @@ mod tests {
                         malformed.descriptor_words[..2].copy_from_slice(&words);
                         assert!(validate(malformed).is_err());
                         assert!(validate_formal_ordinary_mm_received_request(
+                            &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                             root,
                             ReceivedInvocationEnvelope {
                                 descriptor_words: malformed.descriptor_words,
@@ -16395,6 +16933,7 @@ mod tests {
                 dirty.descriptor_words[2] = 1;
                 assert!(validate(dirty).is_err());
                 assert!(validate_formal_ordinary_mm_received_request(
+                    &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                     root,
                     ReceivedInvocationEnvelope {
                         descriptor_words: dirty.descriptor_words,
@@ -16418,12 +16957,14 @@ mod tests {
         );
         assert_eq!(
             formal_ordinary_root_memory_endpoint_handle(
+                &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                 shared::system_boot::PACKAGE_ROOT_INDEX as u32
             ),
             None
         );
         for operation in 5..=8 {
             assert!(!formal_ordinary_root_allows_memory_operation(
+                &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                 shared::system_boot::PACKAGE_ROOT_INDEX as u32,
                 shared::kernel_abi::OperationId(operation)
             ));
@@ -17176,6 +17717,7 @@ mod tests {
 
         assert_eq!(
             validate_formal_ordinary_invocation_wait_provenance(
+                &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                 block_root,
                 shared::system_boot::C3_MM_ROOT_INDEX,
                 caller_identity,
@@ -17196,6 +17738,7 @@ mod tests {
         send_audit.mode = InvokeMode::Send;
         assert_eq!(
             validate_formal_ordinary_invocation_wait_provenance(
+                &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                 block_root,
                 shared::system_boot::C3_MM_ROOT_INDEX,
                 caller_identity,
@@ -17215,6 +17758,7 @@ mod tests {
         delegated.delegation.depth = 1;
         assert_eq!(
             validate_formal_ordinary_invocation_wait_provenance(
+                &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                 block_root,
                 shared::system_boot::C3_MM_ROOT_INDEX,
                 caller_identity,
@@ -17234,6 +17778,7 @@ mod tests {
         wrong_origin.origin = provider_identity;
         assert_eq!(
             validate_formal_ordinary_invocation_wait_provenance(
+                &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                 block_root,
                 shared::system_boot::C3_MM_ROOT_INDEX,
                 caller_identity,
@@ -17253,6 +17798,7 @@ mod tests {
         wrong_request.attachment_count = 1;
         assert_eq!(
             validate_formal_ordinary_invocation_wait_provenance(
+                &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                 block_root,
                 shared::system_boot::C3_MM_ROOT_INDEX,
                 caller_identity,
@@ -17272,6 +17818,7 @@ mod tests {
         wrong_reply.authority.endpoint_epoch = route.endpoint_epoch + 1;
         assert_eq!(
             validate_formal_ordinary_invocation_wait_provenance(
+                &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                 block_root,
                 shared::system_boot::C3_MM_ROOT_INDEX,
                 caller_identity,
@@ -17291,6 +17838,7 @@ mod tests {
         wrong_route.provider = caller;
         assert_eq!(
             validate_formal_ordinary_invocation_wait_provenance(
+                &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                 block_root,
                 shared::system_boot::C3_MM_ROOT_INDEX,
                 caller_identity,
@@ -17349,6 +17897,7 @@ mod tests {
         let raw_store_root = shared::system_boot::C3_RAW_STORE_ROOT_INDEX;
         assert_eq!(
             validate_formal_ordinary_invocation_wait_provenance(
+                &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                 raw_store_root,
                 shared::system_boot::C3_MM_ROOT_INDEX,
                 caller_identity,
@@ -17366,6 +17915,7 @@ mod tests {
         );
         assert_eq!(
             validate_formal_ordinary_invocation_wait_provenance(
+                &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                 block_root,
                 shared::system_boot::C3_MM_ROOT_INDEX,
                 caller_identity,
@@ -17385,6 +17935,7 @@ mod tests {
         bad_bulk_request.inline[1] = 0;
         assert_eq!(
             validate_formal_ordinary_invocation_wait_provenance(
+                &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                 raw_store_root,
                 shared::system_boot::C3_MM_ROOT_INDEX,
                 caller_identity,
@@ -18162,10 +18713,15 @@ mod tests {
     #[test]
     fn formal_received_boot_root_identity_rejects_role_drift() {
         let generation = BootGenerationId::new(7).expect("fixture generation");
-        let role = RootRoleId::new(2).expect("fixture role");
+        let role = RootRoleId::new(
+            shared::system_boot::C3_ROOT_ROLE_IDS
+                [shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX as usize],
+        )
+        .expect("fixture role");
         let (process, sealed, identity) = sealed_boot_root_identity_fixture(generation, role);
         assert_eq!(
             validate_formal_received_boot_root_identity(
+                &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                 identity,
                 process,
                 sealed,
@@ -18174,12 +18730,26 @@ mod tests {
             ),
             Ok(())
         );
+        let (other_process, other_sealed, other_identity) =
+            sealed_boot_root_identity_fixture(generation, RootRoleId::new(2).unwrap());
+        assert_eq!(
+            validate_formal_received_boot_root_identity(
+                &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
+                other_identity,
+                other_process,
+                other_sealed,
+                generation,
+                shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
+            ),
+            Err(KernelStatus::StalePermit)
+        );
         let drifted = ReceivedCallerIdentity {
             subject_role: RootRoleId::new(3).expect("fixture drifted role").raw(),
             ..identity
         };
         assert_eq!(
             validate_formal_received_boot_root_identity(
+                &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                 drifted,
                 process,
                 sealed,
@@ -18230,6 +18800,7 @@ mod tests {
         };
         assert_eq!(
             validate_formal_provider_received_request(
+                &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                 shared::system_boot::C3_RNG_DRIVER_ROOT_INDEX,
                 shared::system_boot::C3_ENTROPY_ROOT_INDEX,
                 envelope,
@@ -18238,6 +18809,7 @@ mod tests {
         );
         assert_eq!(
             validate_formal_provider_received_request(
+                &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                 shared::system_boot::C3_RNG_DRIVER_ROOT_INDEX,
                 shared::system_boot::C3_RAW_STORE_ROOT_INDEX,
                 envelope,
@@ -18270,6 +18842,7 @@ mod tests {
         ] {
             assert_eq!(
                 validate_formal_provider_received_request(
+                    &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                     shared::system_boot::C3_RNG_DRIVER_ROOT_INDEX,
                     shared::system_boot::C3_ENTROPY_ROOT_INDEX,
                     malformed,
@@ -18838,6 +19411,7 @@ mod tests {
         let expects_reply = authority.expects_reply(invocation).unwrap();
         let bulk = authority.bulk_terminal_disposition(invocation).unwrap();
         validate_formal_ordinary_invocation_wait_provenance(
+            &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
             shared::system_boot::C3_RAW_STORE_ROOT_INDEX,
             shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
             caller_identity,

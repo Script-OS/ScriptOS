@@ -233,7 +233,12 @@ fn invocation_request(provider: u32, wire: &WireShape) -> InvocationRequest {
 }
 
 fn exercise_route(caller: u32, provider: u32, operations: &[OperationId]) -> usize {
-    let target = super::formal_ordinary_invoke_client_handle(caller, provider).unwrap();
+    let target = super::formal_ordinary_invoke_client_handle(
+        &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
+        caller,
+        provider,
+    )
+    .unwrap();
     let (provider_handle, _, revision, _) =
         super::formal_provider_endpoint_contract(provider).unwrap();
     assert!(super::formal_root_receives_service_calls(provider));
@@ -289,6 +294,7 @@ fn exercise_route(caller: u32, provider: u32, operations: &[OperationId]) -> usi
         );
         if wire.descriptor_word_count != 0 {
             assert!(super::validate_formal_ordinary_invoke_start_request(
+                &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                 caller,
                 CapInvokeRequest {
                     descriptor: RawHandle::INVALID,
@@ -298,7 +304,11 @@ fn exercise_route(caller: u32, provider: u32, operations: &[OperationId]) -> usi
             .is_err());
         }
         assert_eq!(
-            super::validate_formal_ordinary_invoke_start_request(caller, start),
+            super::validate_formal_ordinary_invoke_start_request(
+                &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
+                caller,
+                start
+            ),
             Ok((target, provider))
         );
 
@@ -317,6 +327,7 @@ fn exercise_route(caller: u32, provider: u32, operations: &[OperationId]) -> usi
         assert_eq!(request.expected_interface_revision, revision);
         assert_eq!(
             super::validate_formal_ordinary_invocation_request(
+                &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                 caller,
                 provider,
                 request,
@@ -328,7 +339,12 @@ fn exercise_route(caller: u32, provider: u32, operations: &[OperationId]) -> usi
 
         let envelope = received(provider, &wire);
         assert_eq!(
-            super::validate_formal_provider_received_request(provider, caller, envelope),
+            super::validate_formal_provider_received_request(
+                &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
+                provider,
+                caller,
+                envelope
+            ),
             Ok(())
         );
         let reply_invoke = CapInvokeRequest {
@@ -395,7 +411,12 @@ fn c4_rejects_wrong_caller_revision_and_descriptor_padding() {
     let caller = system::ASSEMBLER_ROOT_INDEX as u32;
     let provider = system::C3_RAW_STORE_ROOT_INDEX;
     let wire = raw_wire(raw::RAW_STORE_OPERATION_READ_REF);
-    let target = super::formal_ordinary_invoke_client_handle(caller, provider).unwrap();
+    let target = super::formal_ordinary_invoke_client_handle(
+        &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
+        caller,
+        provider,
+    )
+    .unwrap();
     let wrong_wire = raw_wire(raw::RAW_STORE_OPERATION_WRITE_OBJECT_CHUNK);
     let wrong_start = start_request(target, &wrong_wire);
 
@@ -404,6 +425,7 @@ fn c4_rejects_wrong_caller_revision_and_descriptor_padding() {
         Err(shared::kernel_abi::KernelStatus::UnsupportedOperation)
     );
     assert!(super::validate_formal_ordinary_invoke_start_request(
+        &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
         system::PACKAGE_ROOT_INDEX as u32,
         wrong_start
     )
@@ -432,6 +454,7 @@ fn c4_rejects_wrong_caller_revision_and_descriptor_padding() {
     request.expected_interface_revision += 1;
     assert_eq!(
         super::validate_formal_ordinary_invocation_request(
+            &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
             caller,
             provider,
             request,
@@ -698,10 +721,12 @@ fn c4_exposes_identity_credential_assembler_mm_process_and_clock_handles() {
             .kind,
             HandleType::Clock
         );
-        assert!(
-            super::formal_ordinary_invoke_client_handle(root as u32, system::C3_MM_ROOT_INDEX,)
-                .is_some()
-        );
+        assert!(super::formal_ordinary_invoke_client_handle(
+            &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
+            root as u32,
+            system::C3_MM_ROOT_INDEX,
+        )
+        .is_some());
         let (process, clock) =
             super::ProductionRuntimeAuthority::<TestPublication>::formal_ordinary_root_handles(
                 &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
