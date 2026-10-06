@@ -1551,6 +1551,8 @@ pub const ASSEMBLER_RAW_OPERATIONS: [crate::kernel_abi::OperationId; 9] = [
 ];
 pub const ASSEMBLER_READY_CONTRACT_DOMAIN: &[u8] =
     b"ScriptOS Assembler Bootstrap ReadyContract v7\0";
+pub const M1_SYSTEM_ASSEMBLER_READY_CONTRACT_DOMAIN: &[u8] =
+    b"ScriptOS M1 SYSTEM Assembler Bootstrap ReadyContract v8\0";
 
 pub const fn assembler_initial_handles() -> [RawHandle; ASSEMBLER_INITIAL_HANDLE_COUNT] {
     let kinds = [
@@ -1575,17 +1577,53 @@ pub const fn assembler_initial_handles() -> [RawHandle; ASSEMBLER_INITIAL_HANDLE
 
 #[cfg(feature = "boot-handoff")]
 pub fn assembler_ready_contract_digest() -> [u8; 32] {
+    assembler_ready_contract_digest_with(
+        ASSEMBLER_READY_CONTRACT_DOMAIN,
+        QEMU_VIRT_M1_ROOT_ROLE_IDS[ASSEMBLER_ROOT_INDEX],
+        QEMU_VIRT_M1_ROOT_ROLE_IDS[PACKAGE_ROOT_INDEX],
+        QEMU_VIRT_M1_ROOT_ROLE_IDS[C3_RAW_STORE_ROOT_INDEX as usize],
+    )
+}
+
+/// The SYSTEM preparation seed consumes its actual role, Package/RawStore providers and
+/// its sealed RawStore binding. This is not the NORMAL Assembler launch contract.
+#[cfg(feature = "boot-handoff")]
+pub fn m1_system_assembler_ready_contract_digest(profile: M1RawStoreRootBuildProfile) -> [u8; 32] {
+    use crate::boot_policy::M1RawStoreCaller;
+    let assembler = profile
+        .boot_binding(M1RawStoreCaller::SystemAssembler)
+        .unwrap();
+    let package = profile
+        .boot_binding(M1RawStoreCaller::SystemPackage)
+        .unwrap();
+    let common = assembler_ready_contract_digest_with(
+        M1_SYSTEM_ASSEMBLER_READY_CONTRACT_DOMAIN,
+        assembler.root_role_id,
+        package.root_role_id,
+        profile.root_role_id(),
+    );
+    let mut h = blake3::Hasher::new();
+    h.update(M1_SYSTEM_ASSEMBLER_READY_CONTRACT_DOMAIN);
+    h.update(&common);
+    h.update(&assembler.domain.raw().to_le_bytes());
+    h.update(&assembler.operation_mask.to_le_bytes());
+    *h.finalize().as_bytes()
+}
+
+#[cfg(feature = "boot-handoff")]
+fn assembler_ready_contract_digest_with(
+    domain: &[u8],
+    assembler_role: u64,
+    package_role: u64,
+    raw_store_role: u64,
+) -> [u8; 32] {
     use crate::{package_catalog_service as catalog, raw_store_service as raw};
     let mut h = blake3::Hasher::new();
-    h.update(ASSEMBLER_READY_CONTRACT_DOMAIN);
+    h.update(domain);
     h.update(&ASSEMBLER_ENTRY_CONTRACT_ID.bytes());
     h.update(&ASSEMBLER_GRANT_POLICY_REVISION.to_le_bytes());
-    for index in [
-        ASSEMBLER_ROOT_INDEX,
-        PACKAGE_ROOT_INDEX,
-        C3_RAW_STORE_ROOT_INDEX as usize,
-    ] {
-        h.update(&QEMU_VIRT_M1_ROOT_ROLE_IDS[index].to_le_bytes());
+    for role in [assembler_role, package_role, raw_store_role] {
+        h.update(&role.to_le_bytes());
     }
     for handle in assembler_initial_handles() {
         h.update(&handle.raw().to_le_bytes());
@@ -4149,6 +4187,64 @@ mod tests {
         assert_eq!(
             original,
             m1_package_ready_contract_digest(make(&rows, [77, 84, 19, 41]))
+        );
+    }
+
+    #[cfg(feature = "boot-handoff")]
+    #[test]
+    fn m1_system_assembler_ready_binds_only_its_consumed_roles_and_raw_binding() {
+        use crate::boot_policy::{
+            M1RawStoreCallerBinding, M1RawStorePolicyProfile, M1_RAW_STORE_CALLERS,
+        };
+        let rows: [M1RawStoreCallerBinding; 9] =
+            core::array::from_fn(|index| M1RawStoreCallerBinding {
+                caller: M1_RAW_STORE_CALLERS[index],
+                domain: RawStoreDomainId::new(100 + index as u64).unwrap(),
+                operation_mask: if index == 3 { 511 } else { 1 },
+            });
+        let make = |rows: &[M1RawStoreCallerBinding; 9], roles: [u64; 4]| {
+            M1RawStoreRootBuildProfile::new(
+                M1RawStorePolicyProfile::new(rows).unwrap(),
+                roles[0],
+                roles[1],
+                roles[2],
+                roles[3],
+            )
+            .unwrap()
+        };
+        let original = m1_system_assembler_ready_contract_digest(make(&rows, [77, 83, 19, 41]));
+        assert_ne!(original, [0; 32]);
+        assert_ne!(original, assembler_ready_contract_digest());
+        for roles in [[78, 83, 19, 41], [77, 83, 20, 41], [77, 83, 19, 42]] {
+            assert_ne!(
+                original,
+                m1_system_assembler_ready_contract_digest(make(&rows, roles))
+            );
+        }
+        for (domain, mask) in [(300, 511), (103, 255)] {
+            let mut other = rows;
+            other[3].domain = RawStoreDomainId::new(domain).unwrap();
+            other[3].operation_mask = mask;
+            assert_ne!(
+                original,
+                m1_system_assembler_ready_contract_digest(make(&other, [77, 83, 19, 41]))
+            );
+        }
+        for index in 0..rows.len() {
+            if index == 3 {
+                continue;
+            }
+            let mut other = rows;
+            other[index].domain = RawStoreDomainId::new(300).unwrap();
+            other[index].operation_mask = 3;
+            assert_eq!(
+                original,
+                m1_system_assembler_ready_contract_digest(make(&other, [77, 83, 19, 41]))
+            );
+        }
+        assert_eq!(
+            original,
+            m1_system_assembler_ready_contract_digest(make(&rows, [77, 84, 19, 41]))
         );
     }
 
