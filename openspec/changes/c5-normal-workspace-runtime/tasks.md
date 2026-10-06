@@ -81,7 +81,7 @@ shared 已将两侧固定索引与 pair 摘要纳入 v3 画像值层，正反测
 
 ### 2026-10-06：B1 原资源 freeze 的启动期预算精化
 
-- [ ] 2.3-resource-startup 在原 B1 唯一 provisioning/物理资源 freeze 中补齐实际启动到 Ready 的 demand：同时绑定实际9/4 plan、Catalog及恢复输入批准上界、64KiB allocator/4KiB Commit粒度和原 MM/Package/Assembler生命周期。旧Package initial177+必需heap至少80=257，不能沿用256页child resident fixture；原MM import107页仅在close/fence/scrub/recycle后退款，Assembler48页仅在Ready前Decommit+Release后退款。共同闭合child/workspace/physical/arena预算和ordinary app余量，覆盖static-only假接受、精确startup边界、最大已批准输入、pending scrub与heap存活/释放反例。禁止仅提高fixture或数组上限、累加child ceilings、新建resident owner或混入当前local-compiler片。独立审计记录 `20261006-b1-startup-resident-budget-review.md` 由 review 线程另行发布。本项细化原2.3资源freeze，完整2.2/2.3/2.5保持开放。
+- [ ] 2.3-resource-startup 在原 B1 唯一 provisioning/物理资源 freeze 中补齐实际启动到 Ready 的 demand：同时绑定实际9/4 plan、Catalog及恢复输入批准上界、64KiB allocator/4KiB Commit粒度和原 MM/Package/Assembler生命周期。旧Package initial177+必需heap至少80=257，不能沿用256页child resident fixture；原MM import107页仅在close/fence/scrub/recycle后退款，Assembler48页仅在Ready前Decommit+Release后退款。共同闭合child/workspace/physical/arena预算和ordinary app余量，覆盖static-only假接受、精确startup边界、最大已批准输入、pending scrub与heap存活/释放反例。禁止仅提高fixture或数组上限、累加child ceilings、新建resident owner或混入当前local-compiler片。独立[固定源码与旧实际制品下界审计](../poc-to-target-cutover/reviews/20261006-b1-startup-resident-budget-review.md)已另行发布。本项细化原2.3资源freeze，完整2.2/2.3/2.5保持开放。
 
 ### 2026-10-06：B1 本地 kernel 编译消费前置
 

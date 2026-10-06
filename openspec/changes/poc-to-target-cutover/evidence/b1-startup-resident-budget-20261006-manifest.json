@@ -1,0 +1,90 @@
+{
+  "fixed_commit": "b2f620b3cc0459c35ad75afe58c9bc30b0004f2f",
+  "review": {
+    "path": "openspec/changes/poc-to-target-cutover/reviews/20261006-b1-startup-resident-budget-review.md",
+    "bytes": 8611,
+    "sha256": "a64eb00597a541c4e944c11b692eec33947aaa829e2eb1afe92becc0ed9bb777"
+  },
+  "archive": {
+    "path": "openspec/changes/poc-to-target-cutover/evidence/b1-startup-resident-budget-20261006.tar.gz",
+    "bytes": 508996,
+    "sha256": "7129ae56c6d662a31a1c5a0412219539c53497d7958231bc82ec3d41d244e2ec",
+    "ordinary_members": 44,
+    "indexed_payloads": 43,
+    "payload_bytes": 2769100,
+    "full_member_readback": true,
+    "root_cargo_commands": 0,
+    "root_product_changes": 0,
+    "owned_cargo_cleanup_required": false
+  },
+  "root_facts": {
+    "path": "target/os-review-20261006/b1-resident-runtime-budget-review/root-fixed-facts.json",
+    "bytes": 106452,
+    "sha256": "8e3219f1174802704144087a18d29b107567c2c02da5b2679155e0cb6ffd64a5"
+  },
+  "luna_startup_inventory": {
+    "path": "target/os-review-20261006/b1-resident-runtime-budget-review/luna-inventory/startup-heap-facts.json",
+    "bytes": 9541,
+    "sha256": "bf396057730613f9d541e482035c248a947a3c9d33f3005a4e7c1523b1ddfaab"
+  },
+  "luna_independent_qa": {
+    "path": "target/os-review-20261006/b1-resident-runtime-budget-review/luna-inventory/root-budget-qa.json",
+    "bytes": 8931,
+    "sha256": "eaab6049ad7ab9031356384083d88b6a270b372c28ae54d55ab347b045e7fe12"
+  },
+  "scope": "Static review of original resident and heap consumers against fixed Git and previously published plan/facts; no new product implementation, Cargo, ELF generation, QEMU/guest, or protected key access.",
+  "source_count": 19,
+  "source_bytes": 2624196,
+  "projections": {
+    "static": {
+      "virtual_pages": 1908,
+      "preserve_pages": 1606,
+      "resident_pages": 1890
+    },
+    "import": {
+      "roots": 9,
+      "memory_objects": 54,
+      "bulk_windows": 6,
+      "words": 54350,
+      "bytes": 434800,
+      "transport_4k_pages": 107,
+      "semantic_plus_transport": 1997,
+      "arena_capacity": 2048,
+      "boundary": "Exact schema arithmetic for previous nine artifacts; requires admission to original materializer; not an executed MM import."
+    },
+    "startup": [
+      {
+        "catalog_bytes": 146,
+        "allocator_pages_for_catalog": 1,
+        "minimum_package_startup_commit_4k_pages": 80,
+        "package_initial_plus_startup_commit_4k_pages": 257,
+        "fits_old_per_root_resident_256": false,
+        "system_initial_plus_package_plus_assembler48": 2018,
+        "headroom_vs_2048": 30,
+        "boundary": "Conditional demand lower bound from explicit allocations; not successful guest Commit or complete service allocation peak."
+      },
+      {
+        "catalog_bytes": 268,
+        "allocator_pages_for_catalog": 1,
+        "minimum_package_startup_commit_4k_pages": 80,
+        "package_initial_plus_startup_commit_4k_pages": 257,
+        "fits_old_per_root_resident_256": false,
+        "system_initial_plus_package_plus_assembler48": 2018,
+        "headroom_vs_2048": 30,
+        "boundary": "Conditional demand lower bound from explicit allocations; not successful guest Commit or complete service allocation peak."
+      },
+      {
+        "catalog_bytes": 154532,
+        "allocator_pages_for_catalog": 3,
+        "minimum_package_startup_commit_4k_pages": 112,
+        "package_initial_plus_startup_commit_4k_pages": 289,
+        "fits_old_per_root_resident_256": false,
+        "system_initial_plus_package_plus_assembler48": 2050,
+        "headroom_vs_2048": -2,
+        "boundary": "Conditional demand lower bound from explicit allocations; not successful guest Commit or complete service allocation peak."
+      }
+    ]
+  },
+  "openspec": "Original B1 2.3-resource-startup Pending registered by implementation peer; independent from ongoing local-compiler slice; 2.2/2.3/2.5 remain open.",
+  "publication_status": "Manifest prepared before publication; subsequent commit/push receipts remain outside the fixed archive."
+}
