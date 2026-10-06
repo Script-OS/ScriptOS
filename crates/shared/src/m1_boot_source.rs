@@ -94,6 +94,51 @@ pub struct M1BootSourceView<'a> {
     normal_bundle: BootBundleView<'a>,
 }
 
+/// Exact identity of one local M1 source. This copyable data is not a source loan, authenticity
+/// receipt or closure permit. Only the protected HiveBase parent can attach it to a backing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct M1LocalSourceIdentity {
+    boot_attempt: u64,
+    physical_slot_generation: u64,
+    source_lease_epoch: u64,
+    source_digest: [u8; 32],
+    system: bool,
+    workspace_id: u64,
+    local_offset: u64,
+    local_bytes: u64,
+    local_digest: [u8; 32],
+}
+
+impl M1LocalSourceIdentity {
+    pub const fn boot_attempt(self) -> u64 {
+        self.boot_attempt
+    }
+    pub const fn physical_slot_generation(self) -> u64 {
+        self.physical_slot_generation
+    }
+    pub const fn source_lease_epoch(self) -> u64 {
+        self.source_lease_epoch
+    }
+    pub const fn source_digest(self) -> [u8; 32] {
+        self.source_digest
+    }
+    pub const fn is_system(self) -> bool {
+        self.system
+    }
+    pub const fn workspace_id(self) -> u64 {
+        self.workspace_id
+    }
+    pub const fn local_offset(self) -> u64 {
+        self.local_offset
+    }
+    pub const fn local_bytes(self) -> u64 {
+        self.local_bytes
+    }
+    pub const fn local_digest(self) -> [u8; 32] {
+        self.local_digest
+    }
+}
+
 impl<'a> M1BootSourceView<'a> {
     pub fn parse(
         bytes: &'a [u8],
@@ -278,6 +323,46 @@ impl<'a> M1BootSourceView<'a> {
     pub const fn normal_bundle(self) -> BootBundleView<'a> {
         self.normal_bundle
     }
+
+    /// Project the canonical local bounds and digests without granting any authority to the
+    /// caller-supplied attempt/slot/lease facts. HiveBase supplies these from its committed seal.
+    pub fn local_identity(
+        self,
+        system: bool,
+        boot_attempt: u64,
+        physical_slot_generation: u64,
+        source_lease_epoch: u64,
+    ) -> Option<M1LocalSourceIdentity> {
+        if boot_attempt == 0 || physical_slot_generation == 0 || source_lease_epoch == 0 {
+            return None;
+        }
+        let (bundle, workspace_id, local_digest) = if system {
+            (
+                self.system_bundle,
+                self.system_workspace_id,
+                self.system_digest,
+            )
+        } else {
+            (
+                self.normal_bundle,
+                self.normal_workspace_id,
+                self.normal_digest,
+            )
+        };
+        let local_offset =
+            (bundle.bytes().as_ptr() as usize).checked_sub(self.bytes.as_ptr() as usize)? as u64;
+        Some(M1LocalSourceIdentity {
+            boot_attempt,
+            physical_slot_generation,
+            source_lease_epoch,
+            source_digest: self.source_digest,
+            system,
+            workspace_id,
+            local_offset,
+            local_bytes: bundle.bytes().len() as u64,
+            local_digest,
+        })
+    }
 }
 
 pub fn m1_boot_source_digest(bytes: &[u8]) -> [u8; 32] {
@@ -432,6 +517,59 @@ mod tests {
             system_workspace_id: 10,
             normal_workspace_id: 11,
             protected_slot_bytes: 64 * 1024,
+        }
+    }
+
+    #[test]
+    fn equal_local_bytes_cannot_substitute_vm_workspace_or_attempt_identity() {
+        let bytes = source();
+        let digest = m1_boot_source_digest(&bytes);
+        let view = M1BootSourceView::parse(&bytes, policy(), &digest).unwrap();
+        let system = view.local_identity(true, 13, 17, 19).unwrap();
+        let normal = view.local_identity(false, 13, 17, 19).unwrap();
+        // The fixture deliberately has byte-identical bundles. Both physical parent and
+        // local digest equality still fail to identify the VM, workspace or canonical bounds.
+        assert_eq!(view.system_bundle().bytes(), view.normal_bundle().bytes());
+        assert_eq!(system.local_digest(), normal.local_digest());
+        assert_eq!(system.local_bytes(), normal.local_bytes());
+        assert_ne!(system, normal);
+        for (identity, is_system, workspace, local) in [
+            (system, true, 10, view.system_bundle()),
+            (normal, false, 11, view.normal_bundle()),
+        ] {
+            assert_eq!(identity.boot_attempt(), 13);
+            assert_eq!(identity.physical_slot_generation(), 17);
+            assert_eq!(identity.source_lease_epoch(), 19);
+            assert_eq!(identity.source_digest(), digest);
+            assert_eq!(identity.is_system(), is_system);
+            assert_eq!(identity.workspace_id(), workspace);
+            let offset = identity.local_offset() as usize;
+            assert_eq!(
+                &bytes[offset..offset + identity.local_bytes() as usize],
+                local.bytes()
+            );
+            assert_eq!(identity.local_digest(), boot_bundle_digest(local.bytes()));
+        }
+        assert_eq!(
+            system.local_offset(),
+            M1_BOOT_SOURCE_HEADER_BLOCK_BYTES as u64
+        );
+        assert_eq!(
+            normal.local_offset() % M1_BOOT_SOURCE_HEADER_BLOCK_BYTES as u64,
+            0
+        );
+        assert_eq!(
+            normal.local_offset() + normal.local_bytes(),
+            bytes.len() as u64
+        );
+        for (attempt, slot, epoch) in [(14, 17, 19), (13, 18, 19), (13, 17, 20)] {
+            assert_ne!(
+                view.local_identity(true, attempt, slot, epoch).unwrap(),
+                system
+            );
+        }
+        for (attempt, slot, epoch) in [(0, 17, 19), (13, 0, 19), (13, 17, 0)] {
+            assert_eq!(view.local_identity(true, attempt, slot, epoch), None);
         }
     }
 

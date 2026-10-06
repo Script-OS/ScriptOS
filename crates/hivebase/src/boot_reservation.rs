@@ -12,7 +12,7 @@ use core::sync::atomic::{compiler_fence, Ordering};
 
 use shared::boot_bundle::MAX_BOOT_BUNDLE_BYTES;
 use shared::device_gateway::WorkspaceResourceIdentity;
-use shared::m1_boot_source::MAX_M1_BOOT_SOURCE_BYTES;
+use shared::m1_boot_source::{M1LocalSourceIdentity, MAX_M1_BOOT_SOURCE_BYTES};
 
 use crate::boot_store::AuthorizedBootSourceAllocation;
 use crate::frame_ledger::{
@@ -156,6 +156,7 @@ pub(crate) struct BootSourceApertureBacking {
     hpa_start: usize,
     window_bytes: usize,
     visible_bytes: usize,
+    m1_local_identity: Option<M1LocalSourceIdentity>,
 }
 
 impl BootSourceApertureBacking {
@@ -171,7 +172,27 @@ impl BootSourceApertureBacking {
             hpa_start,
             window_bytes,
             visible_bytes,
+            m1_local_identity: None,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn for_test_m1(
+        identity: M1LocalSourceIdentity,
+        hpa_start: usize,
+        window_bytes: usize,
+    ) -> Self {
+        Self {
+            reservation_epoch: identity.source_lease_epoch(),
+            hpa_start,
+            window_bytes,
+            visible_bytes: identity.local_bytes() as usize,
+            m1_local_identity: Some(identity),
+        }
+    }
+
+    pub(crate) const fn m1_local_identity(self) -> Option<M1LocalSourceIdentity> {
+        self.m1_local_identity
     }
 
     pub(crate) const fn source_window_id(self) -> u64 {
@@ -659,15 +680,19 @@ impl BootSourceReservation {
             hpa_start: self.backing.start,
             window_bytes,
             visible_bytes: self.visible_bytes,
+            m1_local_identity: None,
         })
     }
 
     /// Derive exactly the canonical SYSTEM and normal windows, in that order, from this
     /// immutable parent. These are placement facts, not local loans or closure authority.
-    /// No caller-chosen range can mint a source aperture capability.
+    /// The M1 seal supplies the committed attempt and physical slot generation. No caller-chosen
+    /// range can mint a source aperture capability; each fact retains the complete local identity.
     pub(crate) fn m1_local_aperture_backings(
         &self,
         view: shared::m1_boot_source::M1BootSourceView<'_>,
+        boot_attempt: u64,
+        physical_slot_generation: u64,
     ) -> Result<[BootSourceApertureBacking; 2], BootReservationError> {
         use shared::m1_boot_source::M1_BOOT_SOURCE_HEADER_BLOCK_BYTES as PAGE_BYTES;
 
@@ -682,6 +707,14 @@ impl BootSourceReservation {
             .into_iter()
             .enumerate()
         {
+            let identity = view
+                .local_identity(
+                    index == 0,
+                    boot_attempt,
+                    physical_slot_generation,
+                    self.epoch(),
+                )
+                .ok_or(BootReservationError::BackingAuthorityMismatch)?;
             let local = bundle.bytes();
             let offset = (local.as_ptr() as usize)
                 .checked_sub(bytes.as_ptr() as usize)
@@ -715,6 +748,7 @@ impl BootSourceReservation {
                 hpa_start,
                 window_bytes,
                 visible_bytes: local.len(),
+                m1_local_identity: Some(identity),
             };
         }
         Ok(backings)
@@ -1755,7 +1789,7 @@ mod source_tests {
         let prepared_view =
             M1BootSourceView::parse(source.prepared_bytes(), policy, &digest).unwrap();
         assert_eq!(
-            source.m1_local_aperture_backings(prepared_view),
+            source.m1_local_aperture_backings(prepared_view, 51, 61),
             Err(BootReservationError::BackingAuthorityMismatch)
         );
         source.seal().unwrap();
@@ -1763,19 +1797,42 @@ mod source_tests {
         let view = M1BootSourceView::parse(source.bytes(), policy, &digest).unwrap();
         let foreign_view = M1BootSourceView::parse(&bytes, policy, &digest).unwrap();
         assert_eq!(
-            source.m1_local_aperture_backings(foreign_view),
+            source.m1_local_aperture_backings(foreign_view, 51, 61),
             Err(BootReservationError::BackingAuthorityMismatch)
         );
+        for (attempt, slot) in [(0, 61), (51, 0)] {
+            assert_eq!(
+                source.m1_local_aperture_backings(view, attempt, slot),
+                Err(BootReservationError::BackingAuthorityMismatch)
+            );
+        }
         let before = source.bytes().to_vec();
-        let [system, normal] = source.m1_local_aperture_backings(view).unwrap();
+        let [system, normal] = source.m1_local_aperture_backings(view, 51, 61).unwrap();
         assert_eq!(
-            source.m1_local_aperture_backings(view).unwrap(),
+            source.m1_local_aperture_backings(view, 51, 61).unwrap(),
             [system, normal]
         );
         assert_eq!(
             (system.source_window_id(), normal.source_window_id()),
             (91, 91)
         );
+        let system_identity = system.m1_local_identity().unwrap();
+        let normal_identity = normal.m1_local_identity().unwrap();
+        assert_eq!(
+            system_identity,
+            view.local_identity(true, 51, 61, 91).unwrap()
+        );
+        assert_eq!(
+            normal_identity,
+            view.local_identity(false, 51, 61, 91).unwrap()
+        );
+        assert_ne!(system_identity, normal_identity);
+        assert_eq!(
+            system_identity.local_digest(),
+            normal_identity.local_digest()
+        );
+        assert_eq!(system_identity.local_bytes(), normal_identity.local_bytes());
+        assert_eq!(source.aperture_backing().unwrap().m1_local_identity(), None);
         assert_eq!(system.hpa_start(), range.start + PAGE_BYTES);
         assert_eq!(system.visible_bytes(), view.system_bundle().bytes().len());
         assert_eq!(normal.visible_bytes(), view.normal_bundle().bytes().len());
@@ -1809,7 +1866,7 @@ mod source_tests {
             (*AUTHORITY.0.get()).source.epoch += 1;
         }
         assert_eq!(
-            source.m1_local_aperture_backings(view),
+            source.m1_local_aperture_backings(view, 51, 61),
             Err(BootReservationError::BackingAuthorityMismatch)
         );
         assert_eq!(source.bytes(), before);
@@ -1818,7 +1875,7 @@ mod source_tests {
             (*AUTHORITY.0.get()).source.epoch -= 1;
         }
         assert_eq!(
-            source.m1_local_aperture_backings(view).unwrap(),
+            source.m1_local_aperture_backings(view, 51, 61).unwrap(),
             [system, normal]
         );
         drop(source);

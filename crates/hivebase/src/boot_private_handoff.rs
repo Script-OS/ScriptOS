@@ -232,23 +232,41 @@ pub(crate) struct BootPrivateApertureMap {
 
 #[must_use = "source closure preflight must be followed by the infallible local commit"]
 pub(crate) struct PreparedBootPrivateSourceClose {
-    source_window_id: u64,
-    source_leaf_count: usize,
+    source: BootSourceApertureBacking,
+    workspace: WorkspaceResourceIdentity,
+    hgatp_root: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Exact local mapping removal/fence fact. It grants no parent release and is not the M1
+/// success/rollback terminal: the original loan, inventory and kernel receipts must join it.
 pub(crate) struct BootPrivateSourceApertureClosed {
-    source_window_id: u64,
-    source_window_bytes: u64,
+    source: BootSourceApertureBacking,
+    workspace: WorkspaceResourceIdentity,
+    hgatp_root: usize,
 }
 
 impl BootPrivateSourceApertureClosed {
     pub(crate) const fn source_window_id(self) -> u64 {
-        self.source_window_id
+        self.source.source_window_id()
     }
 
     pub(crate) const fn source_window_bytes(self) -> u64 {
-        self.source_window_bytes
+        self.source.window_bytes() as u64
+    }
+
+    pub(crate) const fn m1_local_identity(
+        self,
+    ) -> Option<shared::m1_boot_source::M1LocalSourceIdentity> {
+        self.source.m1_local_identity()
+    }
+
+    pub(crate) const fn workspace(self) -> WorkspaceResourceIdentity {
+        self.workspace
+    }
+
+    pub(crate) const fn hgatp_root(self) -> usize {
+        self.hgatp_root
     }
 }
 
@@ -453,8 +471,9 @@ impl BootPrivateApertureMap {
         }
         validate_live_mapping(self)?;
         Ok(PreparedBootPrivateSourceClose {
-            source_window_id: self.source_window_id(),
-            source_leaf_count: self.source_leaf_count,
+            source: self.source,
+            workspace: self.workspace(),
+            hgatp_root: self.hgatp_root(),
         })
     }
 
@@ -463,8 +482,9 @@ impl BootPrivateApertureMap {
         prepared: PreparedBootPrivateSourceClose,
     ) -> BootPrivateSourceApertureClosed {
         assert_eq!(self.state, ApertureState::SourceLive);
-        assert_eq!(prepared.source_window_id, self.source_window_id());
-        assert_eq!(prepared.source_leaf_count, self.source_leaf_count);
+        assert_eq!(prepared.source, self.source);
+        assert_eq!(prepared.workspace, self.workspace());
+        assert_eq!(prepared.hgatp_root, self.hgatp_root());
         assert_eq!(validate_live_mapping(self), Ok(()));
         let mid = self.tables.private_mid.as_ptr();
         // SAFETY: preflight captured every exact leaf and the boot decision hart excludes an
@@ -482,8 +502,9 @@ impl BootPrivateApertureMap {
         }
         self.state = ApertureState::SourceClosed;
         BootPrivateSourceApertureClosed {
-            source_window_id: self.source_window_id(),
-            source_window_bytes: self.source_window_bytes(),
+            source: self.source,
+            workspace: self.workspace(),
+            hgatp_root: self.hgatp_root(),
         }
     }
 }
@@ -527,7 +548,8 @@ impl BootPrivatePresentation {
         inventory_transition_sequence: u64,
     ) -> Result<Self, BootPrivateHandoffOwnerError> {
         let lease = source.lease();
-        if lease.bundle_bytes() != aperture.visible_source_bytes()
+        if aperture.source.m1_local_identity().is_some()
+            || lease.bundle_bytes() != aperture.visible_source_bytes()
             || aperture.source_window_bytes() < aperture.visible_source_bytes()
             || inventory_digest == [0; 32]
             || resource_operation_floor == 0
@@ -2182,6 +2204,156 @@ mod tests {
             drop(map);
             assert_eq!(root.0[SOURCE_ROOT_INDEX], 0);
         }
+    }
+
+    #[test]
+    fn m1_identity_and_mapping_provenance_reject_foreign_close_without_effects() {
+        use shared::m1_boot_source::{m1_boot_source_digest, M1BootSourcePolicy, M1BootSourceView};
+        let policy = M1BootSourcePolicy {
+            generation_sequence: 42,
+            topology_policy_digest: [0x71; 32],
+            system_workspace_id: 11,
+            normal_workspace_id: 12,
+            protected_slot_bytes: 64 * 1024,
+        };
+        let bytes = crate::boot_store::m1::tests::source(policy);
+        let view = M1BootSourceView::parse(&bytes, policy, &m1_boot_source_digest(&bytes)).unwrap();
+        let system_identity = view.local_identity(true, 51, 61, 7).unwrap();
+        let normal_identity = view.local_identity(false, 51, 61, 7).unwrap();
+        assert_eq!(
+            system_identity.local_digest(),
+            normal_identity.local_digest()
+        );
+        assert_eq!(system_identity.local_bytes(), normal_identity.local_bytes());
+        // Test-only placement facts and synthetic HPAs; the production factory above the mapper
+        // derives these bounds from the original sealed parent and committed attempt.
+        let parent = 0x1_0000_0000;
+        let window = (system_identity.local_bytes() as usize).div_ceil(SOURCE_PAGE_BYTES)
+            * SOURCE_PAGE_BYTES;
+        let system = BootSourceApertureBacking::for_test_m1(
+            system_identity,
+            parent + system_identity.local_offset() as usize,
+            window,
+        );
+        let normal = BootSourceApertureBacking::for_test_m1(
+            normal_identity,
+            parent + normal_identity.local_offset() as usize,
+            window,
+        );
+        let mut root_a = Root([0; ROOT_ENTRIES]);
+        let mut mid_a = Mid([0; MID_ENTRIES], [0; SOURCE_PAGE_CEILING]);
+        let mut root_b = Root([0; ROOT_ENTRIES]);
+        let mut mid_b = Mid([0; MID_ENTRIES], [0; SOURCE_PAGE_CEILING]);
+        let peer_workspace = WorkspaceResourceIdentity::new(1, 1).unwrap();
+        let peer_tables = unsafe {
+            BootWorkspaceGStageTables::from_owned_tables(
+                peer_workspace,
+                NonNull::new(root_b.0.as_mut_ptr()).unwrap(),
+                NonNull::new(mid_b.0.as_mut_ptr()).unwrap(),
+                NonNull::new(mid_b.1.as_mut_ptr()).unwrap(),
+            )
+            .unwrap()
+        };
+        let peer_resident =
+            BootResidentArenaReservation::for_test(BootResidentArenaBacking::for_test(
+                peer_workspace,
+                19,
+                0x4_0000_0000,
+                BOOT_PRIVATE_RESIDENT_ARENA_BYTES as usize,
+            ));
+        let mut a = commit_aperture(
+            prepare_aperture(
+                tables(&mut root_a, &mut mid_a),
+                system,
+                control(),
+                resident(),
+            )
+            .unwrap(),
+        );
+        let mut b = commit_aperture(
+            prepare_aperture(
+                peer_tables,
+                normal,
+                BootHandoffControlBacking::for_test(18, 0x5_0000_0000, MEGAPAGE_BYTES),
+                peer_resident,
+            )
+            .unwrap(),
+        );
+        let before_a = (root_a.0.to_vec(), mid_a.0.to_vec(), mid_a.1.to_vec());
+        let before_b = (root_b.0.to_vec(), mid_b.0.to_vec(), mid_b.1.to_vec());
+        // A legitimate peer token is rejected, and retaining HPA/length/parent epoch/local digest
+        // while substituting only the complete semantic tag also fails before any PTE store.
+        for variant in 0..4 {
+            let mut prepared = if variant == 0 {
+                b.preflight_close_source().unwrap()
+            } else {
+                a.preflight_close_source().unwrap()
+            };
+            match variant {
+                0 => {}
+                1 => {
+                    prepared.source = BootSourceApertureBacking::for_test_m1(
+                        normal_identity,
+                        system.hpa_start(),
+                        system.window_bytes(),
+                    )
+                }
+                2 => prepared.workspace = peer_workspace,
+                3 => prepared.hgatp_root = b.hgatp_root(),
+                _ => unreachable!(),
+            }
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                a.commit_close_source(prepared);
+            }))
+            .is_err());
+            assert_eq!(
+                (&root_a.0[..], &mid_a.0[..], &mid_a.1[..]),
+                (&before_a.0[..], &before_a.1[..], &before_a.2[..])
+            );
+            assert_eq!(
+                (&root_b.0[..], &mid_b.0[..], &mid_b.1[..]),
+                (&before_b.0[..], &before_b.1[..], &before_b.2[..])
+            );
+            assert!(a.matches_live_backings(system, control()));
+            assert!(b.matches_trap_provenance(peer_workspace, b.hgatp_root()));
+        }
+        // The current v1 single-source handoff cannot publish a tagged M1 local mapping.
+        let lease = shared::boot_bundle::BootBundleSourceLeaseReceipt::new(
+            51,
+            61,
+            7,
+            system_identity.local_bytes(),
+            system_identity.local_digest(),
+        )
+        .unwrap();
+        let presentation =
+            BootSourcePresentation::from_test(lease, 42, 15, [0x22; 32], [0x23; 32]).unwrap();
+        assert_eq!(
+            BootPrivatePresentation::new(presentation, &a, [0x24; 32], 16, 1).err(),
+            Some(BootPrivateHandoffOwnerError::InvalidBacking)
+        );
+        let root = a.hgatp_root();
+        let prepared = a.preflight_close_source().unwrap();
+        let closed = a.commit_close_source(prepared);
+        assert_eq!(closed.m1_local_identity(), Some(system_identity));
+        assert_eq!(closed.workspace(), workspace());
+        assert_eq!(closed.hgatp_root(), root);
+        assert_eq!(closed.source_window_id(), 7);
+        assert_eq!(closed.source_window_bytes(), window as u64);
+        assert!(mid_a.1.iter().all(|pte| *pte == 0));
+        assert_eq!(mid_a.0[CONTROL_MID_INDEX], before_a.1[CONTROL_MID_INDEX]);
+        assert_eq!(mid_a.0[RESIDENT_MID_INDEX], before_a.1[RESIDENT_MID_INDEX]);
+        assert_eq!(
+            (&root_b.0[..], &mid_b.0[..], &mid_b.1[..]),
+            (&before_b.0[..], &before_b.1[..], &before_b.2[..])
+        );
+        let prepared = b.preflight_close_source().unwrap();
+        let peer_closed = b.commit_close_source(prepared);
+        assert_eq!(peer_closed.m1_local_identity(), Some(normal_identity));
+        assert_eq!(peer_closed.workspace(), peer_workspace);
+        assert_eq!(peer_closed.hgatp_root(), b.hgatp_root());
+        assert_ne!(closed, peer_closed);
+        assert!(mid_b.1.iter().all(|pte| *pte == 0));
     }
 
     #[test]

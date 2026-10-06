@@ -778,7 +778,14 @@ impl M1BootSourceBufferSeal {
             return Err(BootStoreError::InvalidSourceSeal);
         }
         self.source
-            .m1_local_aperture_backings(self.source_view()?)
+            .m1_local_aperture_backings(
+                self.source_view()?,
+                self.committed.selected.boot_attempt(),
+                self.committed
+                    .selected
+                    .identity()
+                    .physical_slot_generation(),
+            )
             .map_err(|_| BootStoreError::InvalidSourceSeal)
     }
 
