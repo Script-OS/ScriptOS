@@ -1228,16 +1228,29 @@ impl PreparedFormalOrdinaryInvokeStart {
 }
 
 #[cfg(any(test, target_arch = "riscv64"))]
-fn formal_active_driver_root_handles(root_index: u32) -> Option<(RawHandle, RawHandle)> {
-    Some(match root_index {
-        shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX => (
-            shared::system_boot::block_driver_process_self_handle(),
-            shared::system_boot::block_driver_device_handle(),
-        ),
-        shared::system_boot::C3_RNG_DRIVER_ROOT_INDEX => (
-            shared::system_boot::rng_driver_process_self_handle(),
-            shared::system_boot::rng_driver_device_handle(),
-        ),
+fn formal_active_driver_root_handles(
+    ledger: &BootGenerationLedger,
+    root_index: u32,
+) -> Option<(RawHandle, RawHandle)> {
+    Some(match ledger.runtime_root_role(root_index).ok()?.raw() {
+        role if role
+            == shared::system_boot::C3_ROOT_ROLE_IDS
+                [shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX as usize] =>
+        {
+            (
+                shared::system_boot::block_driver_process_self_handle(),
+                shared::system_boot::block_driver_device_handle(),
+            )
+        }
+        role if role
+            == shared::system_boot::C3_ROOT_ROLE_IDS
+                [shared::system_boot::C3_RNG_DRIVER_ROOT_INDEX as usize] =>
+        {
+            (
+                shared::system_boot::rng_driver_process_self_handle(),
+                shared::system_boot::rng_driver_device_handle(),
+            )
+        }
         _ => return None,
     })
 }
@@ -1532,11 +1545,12 @@ fn formal_ordinary_root_allows_memory_operation(
 
 #[cfg(any(test, target_arch = "riscv64"))]
 fn validate_formal_driver_device_request(
+    ledger: &BootGenerationLedger,
     root_index: u32,
     request: CapInvokeRequest,
 ) -> Result<RawHandle, KernelStatus> {
-    let (_, expected_device) =
-        formal_active_driver_root_handles(root_index).ok_or(KernelStatus::OperationDenied)?;
+    let (_, expected_device) = formal_active_driver_root_handles(ledger, root_index)
+        .ok_or(KernelStatus::OperationDenied)?;
     if request
         .target
         .decode()
@@ -1548,7 +1562,10 @@ fn validate_formal_driver_device_request(
     match request.control.operation() {
         DEVICE_OPERATION_MAP_MMIO | DEVICE_OPERATION_BIND_DMA => {}
         DEVICE_OPERATION_DESCRIBE_BLOCK_NAMESPACE => {
-            if root_index != shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX {
+            if ledger.runtime_root_role(root_index)?.raw()
+                != shared::system_boot::C3_ROOT_ROLE_IDS
+                    [shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX as usize]
+            {
                 return Err(KernelStatus::OperationDenied);
             }
         }
@@ -1826,21 +1843,35 @@ fn validate_formal_entropy_wait_many_specs(
 }
 
 #[cfg(any(test, target_arch = "riscv64"))]
-fn formal_ordinary_device_class(root_index: u32) -> Option<DeviceClass> {
-    match root_index {
-        shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX => Some(DeviceClass::Block),
-        shared::system_boot::C3_RNG_DRIVER_ROOT_INDEX => Some(DeviceClass::Entropy),
+fn formal_ordinary_device_class(
+    ledger: &BootGenerationLedger,
+    root_index: u32,
+) -> Option<DeviceClass> {
+    match ledger.runtime_root_role(root_index).ok()?.raw() {
+        role if role
+            == shared::system_boot::C3_ROOT_ROLE_IDS
+                [shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX as usize] =>
+        {
+            Some(DeviceClass::Block)
+        }
+        role if role
+            == shared::system_boot::C3_ROOT_ROLE_IDS
+                [shared::system_boot::C3_RNG_DRIVER_ROOT_INDEX as usize] =>
+        {
+            Some(DeviceClass::Entropy)
+        }
         _ => None,
     }
 }
 
 #[cfg(any(test, target_arch = "riscv64"))]
 fn validate_formal_ordinary_device_wait_request(
+    ledger: &BootGenerationLedger,
     root_index: u32,
     request: WaitControlRequest,
 ) -> Result<(RawHandle, u32), KernelStatus> {
-    let (_, expected_device) =
-        formal_active_driver_root_handles(root_index).ok_or(KernelStatus::OperationDenied)?;
+    let (_, expected_device) = formal_active_driver_root_handles(ledger, root_index)
+        .ok_or(KernelStatus::OperationDenied)?;
     let (target, interests) = match request.arguments {
         WaitArguments::One {
             target, interests, ..
@@ -1865,11 +1896,12 @@ fn validate_formal_ordinary_device_wait_request(
 
 #[cfg(any(test, target_arch = "riscv64"))]
 fn validate_formal_ordinary_device_binding(
+    ledger: &BootGenerationLedger,
     root_index: u32,
     caller_start: StartFact,
     binding: DeviceBinding,
 ) -> Result<(), KernelStatus> {
-    if formal_ordinary_device_class(root_index) != Some(binding.class)
+    if formal_ordinary_device_class(ledger, root_index) != Some(binding.class)
         || binding.driver != caller_start.process
         || binding.driver_lifecycle_epoch != caller_start.lifecycle_epoch
         || binding.workspace != caller_start.context.workspace.workspace
@@ -1916,6 +1948,7 @@ fn resolve_formal_ordinary_device_wait_authority<
     const DEVICES: usize,
     const DEVICE_ATTACHMENTS: usize,
 >(
+    ledger: &BootGenerationLedger,
     root_index: u32,
     caller_start: StartFact,
     table: &HandleTable<HANDLES>,
@@ -1924,8 +1957,8 @@ fn resolve_formal_ordinary_device_wait_authority<
     interests: u32,
     deadline: Deadline,
 ) -> Result<FormalOrdinaryDeviceWaitAuthority, KernelStatus> {
-    let (_, canonical_handle) =
-        formal_active_driver_root_handles(root_index).ok_or(KernelStatus::OperationDenied)?;
+    let (_, canonical_handle) = formal_active_driver_root_handles(ledger, root_index)
+        .ok_or(KernelStatus::OperationDenied)?;
     if waited_handle != canonical_handle {
         return Err(KernelStatus::OperationDenied);
     }
@@ -1940,7 +1973,7 @@ fn resolve_formal_ordinary_device_wait_authority<
         .permits(Rights::NONE, deadline, 0, revocation)
         .map_err(map_grant_use_error)?;
     let binding = objects.devices().binding(device)?;
-    validate_formal_ordinary_device_binding(root_index, caller_start, binding)?;
+    validate_formal_ordinary_device_binding(ledger, root_index, caller_start, binding)?;
     let source = objects.resolve_wait_source(device, capability.grant.bounds.rights, interests)?;
     Ok(FormalOrdinaryDeviceWaitAuthority {
         capability,
@@ -2963,7 +2996,7 @@ where
     }
 
     let caller_table = runtime.lifecycle.handles(caller_process)?;
-    let (_, canonical_device_handle) = formal_active_driver_root_handles(caller_root_index)
+    let (_, canonical_device_handle) = formal_active_driver_root_handles(ledger, caller_root_index)
         .ok_or(KernelStatus::OperationDenied)?;
     let device_capability = *caller_table.resolve(
         canonical_device_handle,
@@ -3211,34 +3244,41 @@ fn validate_formal_provider_received_request(
     caller_root_index: u32,
     envelope: ReceivedInvocationEnvelope,
 ) -> Result<(), KernelStatus> {
+    let provider_role = ledger.runtime_root_role(provider_root_index)?;
+    let caller_role = ledger.runtime_root_role(caller_root_index)?;
     #[cfg(feature = "c4-memory-import")]
-    if c4_services::is_provider(ledger.runtime_root_role(provider_root_index)?) {
-        return c4_services::validate_received(
-            ledger.runtime_root_role(caller_root_index)?,
-            ledger.runtime_root_role(provider_root_index)?,
-            envelope,
-        );
+    if c4_services::is_provider(provider_role) {
+        return c4_services::validate_received(caller_role, provider_role, envelope);
     }
-    match provider_root_index {
-        shared::system_boot::C3_MM_ROOT_INDEX => {
-            if ledger.runtime_root_role(provider_root_index)?.raw()
-                != shared::system_boot::C3_ROOT_ROLE_IDS
-                    [shared::system_boot::C3_MM_ROOT_INDEX as usize]
-            {
-                return Err(KernelStatus::StalePermit);
-            }
+    match provider_role.raw() {
+        role if role
+            == shared::system_boot::C3_ROOT_ROLE_IDS
+                [shared::system_boot::C3_MM_ROOT_INDEX as usize] =>
+        {
             validate_formal_ordinary_mm_received_request(ledger, caller_root_index, envelope)
         }
-        shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX => {
-            if caller_root_index != shared::system_boot::C3_RAW_STORE_ROOT_INDEX {
+        role if role
+            == shared::system_boot::C3_ROOT_ROLE_IDS
+                [shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX as usize] =>
+        {
+            if caller_role.raw()
+                != shared::system_boot::C3_ROOT_ROLE_IDS
+                    [shared::system_boot::C3_RAW_STORE_ROOT_INDEX as usize]
+            {
                 return Err(KernelStatus::OperationDenied);
             }
             shared::block_service::BlockEndpointRequest::decode(envelope)
                 .map(|_| ())
                 .map_err(|_| KernelStatus::InvalidDescriptor)
         }
-        shared::system_boot::C3_RNG_DRIVER_ROOT_INDEX => {
-            if caller_root_index != shared::system_boot::C3_ENTROPY_ROOT_INDEX {
+        role if role
+            == shared::system_boot::C3_ROOT_ROLE_IDS
+                [shared::system_boot::C3_RNG_DRIVER_ROOT_INDEX as usize] =>
+        {
+            if caller_role.raw()
+                != shared::system_boot::C3_ROOT_ROLE_IDS
+                    [shared::system_boot::C3_ENTROPY_ROOT_INDEX as usize]
+            {
                 return Err(KernelStatus::OperationDenied);
             }
             shared::entropy_source::EntropySourceRequest::decode(envelope)
@@ -7578,7 +7618,8 @@ where
                 Ok(binding) => binding,
                 Err(status) => return failure(status),
             };
-        if let Err(status) = validate_formal_driver_device_request(root_index, request) {
+        let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
+        if let Err(status) = validate_formal_driver_device_request(ledger, root_index, request) {
             return failure(status);
         }
         if request.control.operation() == DEVICE_OPERATION_ACKNOWLEDGE_INTERRUPT {
@@ -7608,7 +7649,8 @@ where
                 Ok(binding) => binding,
                 Err(status) => return failure(status),
             };
-            if validate_formal_ordinary_device_binding(root_index, start, binding).is_err() {
+            if validate_formal_ordinary_device_binding(ledger, root_index, start, binding).is_err()
+            {
                 return failure(KernelStatus::StalePermit);
             }
             let owner = match unsafe { &mut *core::ptr::addr_of_mut!((*target).device_generation) }
@@ -8042,7 +8084,8 @@ where
             return Err(KernelStatus::OperationDenied);
         }
         let (driver_process, expected_device) =
-            formal_active_driver_root_handles(root_index).ok_or(KernelStatus::OperationDenied)?;
+            formal_active_driver_root_handles(ledger, root_index)
+                .ok_or(KernelStatus::OperationDenied)?;
         if driver_process != expected_process {
             return Err(KernelStatus::StalePermit);
         }
@@ -10864,8 +10907,9 @@ where
         let deadline = validate_formal_object_wait_deadline(now, request)?;
         let (caller_start, caller_root_index, _expected_process, expected_device) =
             unsafe { Self::rebind_formal_current_driver_root(target, execution) }?;
+        let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
         let (waited_handle, interests) =
-            validate_formal_ordinary_device_wait_request(caller_root_index, request)?;
+            validate_formal_ordinary_device_wait_request(ledger, caller_root_index, request)?;
         if waited_handle != expected_device {
             return Err(KernelStatus::OperationDenied);
         }
@@ -10873,7 +10917,6 @@ where
         let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
         let current = lifecycle.current_formal_execution()?;
         let caller_identity = lifecycle.sealed_caller(current.process())?;
-        let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
         let generation = ledger.active_runtime_generation()?;
         let (caller_blueprint, caller_receipt) =
             ledger.active_started_root_runtime_facts(caller_start)?;
@@ -10896,6 +10939,7 @@ where
         let current_table_snapshot = table.snapshot_id();
         let objects = unsafe { &*core::ptr::addr_of!((*target).objects) };
         let authority = resolve_formal_ordinary_device_wait_authority(
+            ledger,
             caller_root_index,
             caller_start,
             table,
@@ -11027,7 +11071,7 @@ where
             return Err(KernelStatus::StalePermit);
         }
         let (live_handle, interests) =
-            validate_formal_ordinary_device_wait_request(caller_root_index, request)?;
+            validate_formal_ordinary_device_wait_request(ledger, caller_root_index, request)?;
         if live_handle != waited_handle {
             return Err(KernelStatus::StalePermit);
         }
@@ -11038,6 +11082,7 @@ where
         let objects = unsafe { &*core::ptr::addr_of!((*target).objects) };
         let deadline = Deadline::new(request.deadline.ticks, request.deadline.clock_epoch);
         let live_authority = resolve_formal_ordinary_device_wait_authority(
+            ledger,
             caller_root_index,
             caller_start,
             table,
@@ -14293,14 +14338,20 @@ mod tests {
     #[test]
     fn formal_active_driver_root_handles_only_block_and_rng() {
         assert_eq!(
-            formal_active_driver_root_handles(shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX),
+            formal_active_driver_root_handles(
+                &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
+                shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX
+            ),
             Some((
                 shared::system_boot::block_driver_process_self_handle(),
                 shared::system_boot::block_driver_device_handle(),
             ))
         );
         assert_eq!(
-            formal_active_driver_root_handles(shared::system_boot::C3_RNG_DRIVER_ROOT_INDEX),
+            formal_active_driver_root_handles(
+                &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
+                shared::system_boot::C3_RNG_DRIVER_ROOT_INDEX
+            ),
             Some((
                 shared::system_boot::rng_driver_process_self_handle(),
                 shared::system_boot::rng_driver_device_handle(),
@@ -14312,7 +14363,13 @@ mod tests {
             shared::system_boot::C3_RAW_STORE_ROOT_INDEX,
             shared::system_boot::C3_ENTROPY_ROOT_INDEX,
         ] {
-            assert_eq!(formal_active_driver_root_handles(root), None);
+            assert_eq!(
+                formal_active_driver_root_handles(
+                    &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
+                    root
+                ),
+                None
+            );
         }
     }
 
@@ -14430,6 +14487,7 @@ mod tests {
         };
         assert_eq!(
             validate_formal_driver_device_request(
+                &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                 shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
                 block_describe,
             ),
@@ -14437,6 +14495,7 @@ mod tests {
         );
         assert_eq!(
             validate_formal_driver_device_request(
+                &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                 shared::system_boot::C3_RNG_DRIVER_ROOT_INDEX,
                 CapInvokeRequest {
                     target: shared::system_boot::rng_driver_device_handle(),
@@ -14447,6 +14506,7 @@ mod tests {
         );
         assert_eq!(
             validate_formal_driver_device_request(
+                &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                 shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
                 CapInvokeRequest {
                     control: shared::kernel_abi::CapInvokeControl::new(
@@ -14463,6 +14523,7 @@ mod tests {
         );
         assert_eq!(
             validate_formal_driver_device_request(
+                &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                 shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
                 CapInvokeRequest {
                     control: shared::kernel_abi::CapInvokeControl::new(
@@ -14479,6 +14540,7 @@ mod tests {
         );
         assert_eq!(
             validate_formal_driver_device_request(
+                &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                 shared::system_boot::C3_RNG_DRIVER_ROOT_INDEX,
                 CapInvokeRequest {
                     target: shared::system_boot::rng_driver_device_handle(),
@@ -14496,6 +14558,7 @@ mod tests {
         );
         assert_eq!(
             validate_formal_driver_device_request(
+                &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                 shared::system_boot::C3_RNG_DRIVER_ROOT_INDEX,
                 CapInvokeRequest {
                     target: shared::system_boot::rng_driver_device_handle(),
@@ -14513,6 +14576,7 @@ mod tests {
         );
         assert_eq!(
             validate_formal_driver_device_request(
+                &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                 shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
                 CapInvokeRequest {
                     target: RawHandle::new(99, 1, HandleType::Device).unwrap(),
@@ -14523,6 +14587,7 @@ mod tests {
         );
         assert_eq!(
             validate_formal_driver_device_request(
+                &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                 shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
                 CapInvokeRequest {
                     target: shared::system_boot::block_driver_process_self_handle(),
@@ -14533,6 +14598,7 @@ mod tests {
         );
         assert_eq!(
             validate_formal_driver_device_request(
+                &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                 shared::system_boot::C3_RAW_STORE_ROOT_INDEX,
                 block_describe,
             ),
@@ -14540,6 +14606,7 @@ mod tests {
         );
         assert_eq!(
             validate_formal_driver_device_request(
+                &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                 shared::system_boot::C3_ENTROPY_ROOT_INDEX,
                 block_describe,
             ),
@@ -14547,6 +14614,7 @@ mod tests {
         );
         assert_eq!(
             validate_formal_driver_device_request(
+                &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                 shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
                 CapInvokeRequest {
                     control: shared::kernel_abi::CapInvokeControl::new(
@@ -14563,6 +14631,7 @@ mod tests {
         );
         assert_eq!(
             validate_formal_driver_device_request(
+                &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                 shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
                 CapInvokeRequest {
                     control: shared::kernel_abi::CapInvokeControl::new(
@@ -14581,6 +14650,7 @@ mod tests {
         );
         assert_eq!(
             validate_formal_driver_device_request(
+                &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                 shared::system_boot::C3_RNG_DRIVER_ROOT_INDEX,
                 CapInvokeRequest {
                     target: shared::system_boot::rng_driver_device_handle(),
@@ -14600,6 +14670,7 @@ mod tests {
         );
         assert_eq!(
             validate_formal_driver_device_request(
+                &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                 shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
                 CapInvokeRequest {
                     control: shared::kernel_abi::CapInvokeControl::new(
@@ -14616,6 +14687,7 @@ mod tests {
         );
         assert_eq!(
             validate_formal_driver_device_request(
+                &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                 shared::system_boot::C3_RNG_DRIVER_ROOT_INDEX,
                 CapInvokeRequest {
                     target: shared::system_boot::rng_driver_device_handle(),
@@ -15241,6 +15313,347 @@ mod tests {
         device_wait_fixture_with_grant_revocation(class, rights, RevocationStamp::new(0xD0, 1))
     }
 
+    #[cfg(feature = "formal-m1")]
+    fn driver_received_fixture_for_test(
+        rng: bool,
+        operation: shared::kernel_abi::OperationId,
+    ) -> ReceivedInvocationEnvelope {
+        let caller = if rng {
+            shared::system_boot::C3_ENTROPY_ROOT_INDEX
+        } else {
+            shared::system_boot::C3_RAW_STORE_ROOT_INDEX
+        };
+        let (_, _, identity) = sealed_boot_root_identity_fixture(
+            BootGenerationId::new(7).unwrap(),
+            RootRoleId::new(shared::system_boot::C3_ROOT_ROLE_IDS[caller as usize]).unwrap(),
+        );
+        let bulk = rng
+            || matches!(
+                operation,
+                shared::block_service::BLOCK_SERVICE_OPERATION_READ
+                    | shared::block_service::BLOCK_SERVICE_OPERATION_WRITE
+            );
+        let mut attachments =
+            [RawHandle::INVALID; shared::kernel_abi::MAX_HANDLE_ATTACHMENTS as usize];
+        if bulk {
+            attachments[0] = RawHandle::new(9, 1, HandleType::Buffer).unwrap();
+        }
+        ReceivedInvocationEnvelope {
+            expects_reply: true,
+            delegated: false,
+            interface_revision: if rng {
+                shared::entropy_source::ENTROPY_SOURCE_INTERFACE_REVISION
+            } else {
+                shared::block_service::BLOCK_SERVICE_INTERFACE_REVISION
+            },
+            operation,
+            inline_count: if bulk && !rng { 2 } else { 0 },
+            descriptor_word_count: u8::from(bulk),
+            attachment_count: u8::from(bulk),
+            delegation_depth: 0,
+            deadline: AbsoluteDeadline::new(100, 3),
+            call_slot: 1,
+            call_generation: 1,
+            audit_trace_epoch: 1,
+            audit_trace_sequence: 1,
+            endpoint_slot: 2,
+            endpoint_generation: 1,
+            endpoint_epoch: 1,
+            origin: identity,
+            current_sender: identity,
+            inline_words: if bulk && !rng { [0, 1] } else { [0, 0] },
+            descriptor_words: [0; shared::kernel_abi::MAX_DESCRIPTOR_WORDS as usize],
+            attachments,
+        }
+    }
+
+    #[cfg(feature = "formal-m1")]
+    #[test]
+    fn m1_system_device_selectors_and_wait_authority_use_actual_roles() {
+        let ledger = crate::boot_generation_ledger::runtime_role_fixture_for_test(Some(true));
+        for (root, class, process, device) in [
+            (
+                3,
+                DeviceClass::Block,
+                shared::system_boot::block_driver_process_self_handle(),
+                shared::system_boot::block_driver_device_handle(),
+            ),
+            (
+                4,
+                DeviceClass::Entropy,
+                shared::system_boot::rng_driver_process_self_handle(),
+                shared::system_boot::rng_driver_device_handle(),
+            ),
+        ] {
+            assert_eq!(
+                ledger.runtime_root_role(root).unwrap().raw(),
+                u64::from(root) + 1
+            );
+            assert_eq!(
+                formal_active_driver_root_handles(&ledger, root),
+                Some((process, device))
+            );
+            assert_eq!(formal_ordinary_device_class(&ledger, root), Some(class));
+            let request = CapInvokeRequest {
+                target: device,
+                control: shared::kernel_abi::CapInvokeControl::new(
+                    DEVICE_OPERATION_ACKNOWLEDGE_INTERRUPT,
+                    InvokeMode::Blocking,
+                    1,
+                    0,
+                )
+                .unwrap(),
+                deadline: AbsoluteDeadline::new(0, 0),
+                inline_words: [1, 0],
+                descriptor: RawHandle::INVALID,
+            };
+            assert_eq!(
+                validate_formal_driver_device_request(&ledger, root, request),
+                Ok(device)
+            );
+            assert_eq!(
+                validate_formal_driver_device_request(
+                    &ledger,
+                    root,
+                    CapInvokeRequest {
+                        inline_words: [0, 0],
+                        ..request
+                    }
+                ),
+                Err(KernelStatus::InvalidDescriptor)
+            );
+            let describe = CapInvokeRequest {
+                control: shared::kernel_abi::CapInvokeControl::new(
+                    DEVICE_OPERATION_DESCRIBE_BLOCK_NAMESPACE,
+                    InvokeMode::Blocking,
+                    0,
+                    0,
+                )
+                .unwrap(),
+                inline_words: [0, 0],
+                ..request
+            };
+            assert_eq!(
+                validate_formal_driver_device_request(&ledger, root, describe),
+                if class == DeviceClass::Block {
+                    Ok(device)
+                } else {
+                    Err(KernelStatus::OperationDenied)
+                }
+            );
+            let deadline = Deadline::new(100, 1);
+            let wait_request =
+                device_wait_one_request(device, DEVICE_READY_INTERRUPT_PENDING, 0, deadline);
+            assert_eq!(
+                validate_formal_ordinary_device_wait_request(&ledger, root, wait_request),
+                Ok((device, DEVICE_READY_INTERRUPT_PENDING))
+            );
+            // This is the original low-level User transport fixture; source/role selection does
+            // not authenticate its StartFact as a published M1 BootRoot.
+            let mut fixture = device_wait_fixture(class, DEVICE_CONTROL);
+            let binding = fixture.objects.devices().binding(fixture.device).unwrap();
+            assert_eq!(
+                validate_formal_ordinary_device_binding(&ledger, root, fixture.start, binding),
+                Ok(())
+            );
+            let authority = resolve_formal_ordinary_device_wait_authority(
+                &ledger,
+                root,
+                fixture.start,
+                &fixture.table,
+                &fixture.objects,
+                fixture.raw,
+                DEVICE_READY_INTERRUPT_PENDING,
+                deadline,
+            )
+            .unwrap();
+            assert_eq!(authority.device, fixture.device);
+            assert_eq!(authority.binding, binding);
+            assert_eq!(authority.source, fixture.source);
+            let wait = match commit_formal_object_wait(
+                &fixture.table,
+                &fixture.objects,
+                &mut fixture.waits,
+                fixture.thread,
+                wait_request,
+                Deadline::new(10, 1),
+                None,
+                None,
+            )
+            .unwrap()
+            {
+                FormalOrdinaryWaitCommit::Waiting { wait, .. } => wait,
+                FormalOrdinaryWaitCommit::Immediate(result) => {
+                    panic!("fixture must wait: {result:?}")
+                }
+            };
+            assert_eq!(
+                fixture
+                    .waits
+                    .publish_readiness(authority.source, DEVICE_READY_INTERRUPT_PENDING)
+                    .unwrap()
+                    .as_slice(),
+                &[wait]
+            );
+            assert_eq!(
+                fixture.waits.take_result(wait).unwrap().readiness,
+                DEVICE_READY_INTERRUPT_PENDING
+            );
+        }
+    }
+
+    #[cfg(feature = "formal-m1")]
+    #[test]
+    fn m1_normal_and_missing_sources_reject_device_index_collisions() {
+        let normal = crate::boot_generation_ledger::runtime_role_fixture_for_test(Some(false));
+        assert_eq!(normal.runtime_root_role(3).unwrap().raw(), 11);
+        let missing = BootGenerationLedger::new();
+        let fixture = device_wait_fixture(DeviceClass::Block, DEVICE_CONTROL);
+        let binding = fixture.objects.devices().binding(fixture.device).unwrap();
+        let deadline = Deadline::new(100, 1);
+        let request = CapInvokeRequest {
+            target: fixture.raw,
+            control: shared::kernel_abi::CapInvokeControl::new(
+                DEVICE_OPERATION_MAP_MMIO,
+                InvokeMode::Blocking,
+                0,
+                0,
+            )
+            .unwrap(),
+            deadline: AbsoluteDeadline::new(0, 0),
+            inline_words: [0, 0],
+            descriptor: RawHandle::INVALID,
+        };
+        for ledger in [&normal, &missing] {
+            for root in [3, 4] {
+                assert_eq!(formal_active_driver_root_handles(ledger, root), None);
+                assert_eq!(formal_ordinary_device_class(ledger, root), None);
+                assert_eq!(
+                    validate_formal_driver_device_request(ledger, root, request),
+                    Err(KernelStatus::OperationDenied)
+                );
+                assert_eq!(
+                    validate_formal_ordinary_device_wait_request(
+                        ledger,
+                        root,
+                        device_wait_one_request(
+                            fixture.raw,
+                            DEVICE_READY_INTERRUPT_PENDING,
+                            0,
+                            deadline
+                        )
+                    ),
+                    Err(KernelStatus::OperationDenied)
+                );
+                assert_eq!(
+                    validate_formal_ordinary_device_binding(ledger, root, fixture.start, binding),
+                    Err(KernelStatus::StalePermit)
+                );
+                assert_eq!(
+                    resolve_formal_ordinary_device_wait_authority(
+                        ledger,
+                        root,
+                        fixture.start,
+                        &fixture.table,
+                        &fixture.objects,
+                        fixture.raw,
+                        DEVICE_READY_INTERRUPT_PENDING,
+                        deadline
+                    ),
+                    Err(KernelStatus::OperationDenied)
+                );
+            }
+        }
+        assert_eq!(fixture.waits.registration_count(), 0);
+    }
+
+    #[cfg(feature = "formal-m1")]
+    #[test]
+    fn m1_system_driver_received_requests_use_actual_caller_provider_roles() {
+        let ledger = crate::boot_generation_ledger::runtime_role_fixture_for_test(Some(true));
+        for (provider, caller, rng, operations) in [
+            (
+                3,
+                5,
+                false,
+                &[
+                    shared::block_service::BLOCK_SERVICE_OPERATION_READ,
+                    shared::block_service::BLOCK_SERVICE_OPERATION_WRITE,
+                    shared::block_service::BLOCK_SERVICE_OPERATION_FLUSH,
+                    shared::block_service::BLOCK_SERVICE_OPERATION_DESCRIBE_NAMESPACE,
+                ][..],
+            ),
+            (
+                4,
+                6,
+                true,
+                &[shared::entropy_source::ENTROPY_SOURCE_OPERATION_FILL_BATCH][..],
+            ),
+        ] {
+            for &operation in operations {
+                let envelope = driver_received_fixture_for_test(rng, operation);
+                assert_eq!(
+                    validate_formal_provider_received_request(&ledger, provider, caller, envelope),
+                    Ok(())
+                );
+                assert_eq!(
+                    validate_formal_provider_received_request(&ledger, provider, 8, envelope),
+                    Err(KernelStatus::OperationDenied)
+                );
+                assert!(
+                    validate_formal_provider_received_request(&ledger, provider, 9, envelope)
+                        .is_err()
+                );
+                assert_eq!(
+                    validate_formal_provider_received_request(&ledger, 8, caller, envelope),
+                    Err(KernelStatus::OperationDenied)
+                );
+                assert_eq!(
+                    validate_formal_provider_received_request(
+                        &ledger,
+                        provider,
+                        caller,
+                        ReceivedInvocationEnvelope {
+                            delegated: true,
+                            ..envelope
+                        }
+                    ),
+                    Err(KernelStatus::InvalidDescriptor)
+                );
+            }
+        }
+    }
+
+    #[cfg(feature = "formal-m1")]
+    #[test]
+    fn m1_normal_received_requests_reject_absent_driver_and_raw_store_roles() {
+        let normal = crate::boot_generation_ledger::runtime_role_fixture_for_test(Some(false));
+        let missing = BootGenerationLedger::new();
+        let block = driver_received_fixture_for_test(
+            false,
+            shared::block_service::BLOCK_SERVICE_OPERATION_DESCRIBE_NAMESPACE,
+        );
+        let rng = driver_received_fixture_for_test(
+            true,
+            shared::entropy_source::ENTROPY_SOURCE_OPERATION_FILL_BATCH,
+        );
+        assert_eq!(
+            shared::block_service::BlockEndpointRequest::decode(block),
+            Ok(shared::block_service::BlockEndpointRequest::DescribeNamespace)
+        );
+        assert!(shared::entropy_source::EntropySourceRequest::decode(rng).is_ok());
+        for ledger in [&normal, &missing] {
+            // NORMAL3 is Assembler; local callers5/6 and provider4 are absent. A valid wire
+            // envelope does not supply those retained-source identities.
+            assert!(validate_formal_provider_received_request(ledger, 3, 5, block).is_err());
+            assert!(validate_formal_provider_received_request(ledger, 4, 6, rng).is_err());
+        }
+        assert_eq!(
+            validate_formal_provider_received_request(&normal, 3, 3, block),
+            Err(KernelStatus::OperationDenied)
+        );
+    }
+
     fn take_result_request(
         target: RawHandle,
         operation: shared::kernel_abi::OperationId,
@@ -15494,6 +15907,7 @@ mod tests {
         );
         assert_eq!(
             validate_formal_ordinary_device_wait_request(
+                &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                 shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
                 pending,
             ),
@@ -15505,6 +15919,7 @@ mod tests {
         ] {
             assert_eq!(
                 validate_formal_ordinary_device_wait_request(
+                    &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                     shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
                     device_wait_one_request(block, interests, 0, Deadline::new(100, 1)),
                 ),
@@ -15518,12 +15933,17 @@ mod tests {
             shared::system_boot::C3_ENTROPY_ROOT_INDEX,
         ] {
             assert_eq!(
-                validate_formal_ordinary_device_wait_request(root, pending),
+                validate_formal_ordinary_device_wait_request(
+                    &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
+                    root,
+                    pending
+                ),
                 Err(KernelStatus::OperationDenied)
             );
         }
         assert_eq!(
             validate_formal_ordinary_device_wait_request(
+                &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                 shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
                 device_wait_one_request(
                     RawHandle::new(4, 1, HandleType::Device).unwrap(),
@@ -15537,6 +15957,7 @@ mod tests {
         for interests in [0, DEVICE_READY_MASK << 1, DEVICE_READY_MASK | (1 << 31)] {
             assert_eq!(
                 validate_formal_ordinary_device_wait_request(
+                    &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                     shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
                     device_wait_one_request(block, interests, 0, Deadline::new(100, 1)),
                 ),
@@ -15549,6 +15970,7 @@ mod tests {
         };
         assert_eq!(
             validate_formal_ordinary_device_wait_request(
+                &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                 shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
                 malformed,
             ),
@@ -15556,6 +15978,7 @@ mod tests {
         );
         assert_eq!(
             validate_formal_ordinary_device_wait_request(
+                &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                 shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
                 WaitControlRequest {
                     deadline: AbsoluteDeadline {
@@ -15607,6 +16030,7 @@ mod tests {
         );
         assert_eq!(
             resolve_formal_ordinary_device_wait_authority(
+                &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                 block_root,
                 fixture.start,
                 &fixture.table,
@@ -15628,6 +16052,7 @@ mod tests {
         );
         assert_eq!(
             resolve_formal_ordinary_device_wait_authority(
+                &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                 shared::system_boot::C3_RNG_DRIVER_ROOT_INDEX,
                 fixture.start,
                 &fixture.table,
@@ -15671,7 +16096,12 @@ mod tests {
             },
         ] {
             assert_eq!(
-                validate_formal_ordinary_device_binding(block_root, fixture.start, drifted),
+                validate_formal_ordinary_device_binding(
+                    &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
+                    block_root,
+                    fixture.start,
+                    drifted
+                ),
                 Err(KernelStatus::StalePermit)
             );
         }
@@ -15683,6 +16113,7 @@ mod tests {
         );
         assert_eq!(
             resolve_formal_ordinary_device_wait_authority(
+                &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                 block_root,
                 stale_grant.start,
                 &stale_grant.table,
@@ -15706,6 +16137,7 @@ mod tests {
         assert_ne!(duplicate.table.snapshot_id(), before);
         assert_eq!(
             resolve_formal_ordinary_device_wait_authority(
+                &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                 block_root,
                 duplicate.start,
                 &duplicate.table,
@@ -15842,6 +16274,7 @@ mod tests {
             let denied = device_wait_fixture(DeviceClass::Block, rights);
             assert_eq!(
                 resolve_formal_ordinary_device_wait_authority(
+                    &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                     shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
                     denied.start,
                     &denied.table,
