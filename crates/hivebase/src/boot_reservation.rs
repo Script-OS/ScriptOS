@@ -12,6 +12,7 @@ use core::sync::atomic::{compiler_fence, Ordering};
 
 use shared::boot_bundle::MAX_BOOT_BUNDLE_BYTES;
 use shared::device_gateway::WorkspaceResourceIdentity;
+use shared::m1_boot_source::MAX_M1_BOOT_SOURCE_BYTES;
 
 use crate::boot_store::AuthorizedBootSourceAllocation;
 use crate::frame_ledger::{
@@ -561,6 +562,10 @@ pub(crate) struct BootSourceReservation {
 }
 
 impl BootSourceReservation {
+    pub(crate) fn is_prepared(&self) -> bool {
+        self.state == SourceTokenState::Prepared
+    }
+
     pub(crate) const fn epoch(&self) -> u64 {
         self.lease.epoch()
     }
@@ -779,7 +784,13 @@ pub(crate) fn prepare_source(
     authorization: AuthorizedBootSourceAllocation,
 ) -> Result<BootSourceReservation, BootReservationError> {
     let visible_bytes = authorization.visible_bytes();
-    if visible_bytes == 0 || visible_bytes > MAX_BOOT_BUNDLE_BYTES {
+    let maximum_bytes = authorization.maximum_bytes();
+    let m1_maximum_bytes =
+        usize::try_from(MAX_M1_BOOT_SOURCE_BYTES).map_err(|_| BootReservationError::InvalidSize)?;
+    if visible_bytes == 0
+        || (maximum_bytes != MAX_BOOT_BUNDLE_BYTES && maximum_bytes != m1_maximum_bytes)
+        || visible_bytes > maximum_bytes
+    {
         return Err(BootReservationError::InvalidSize);
     }
     let frame_count = visible_bytes
@@ -1518,4 +1529,178 @@ fn handoff_full_fence() {
     }
     #[cfg(not(target_arch = "riscv64"))]
     core::sync::atomic::compiler_fence(Ordering::SeqCst);
+}
+
+// Paste as `#[cfg(test)] mod source_tests` in boot_reservation.rs.
+// Run the HiveBase host test binary with `--test-threads=1`: AUTHORITY and frames::POOL are global.
+// These are host-owned aligned bytes behind the real FrameLedger / reservation authority. They do
+// not model a device, DMA, or guest mapping; they exercise ownership, byte visibility and scrubbing.
+#[cfg(test)]
+mod source_tests {
+    extern crate std;
+    use super::*;
+    use shared::{boot_bundle::MAX_BOOT_BUNDLE_BYTES, m1_boot_source::MAX_M1_BOOT_SOURCE_BYTES};
+    use std::{
+        alloc::{alloc, dealloc, Layout},
+        ptr::NonNull,
+    };
+
+    use crate::boot_store::AuthorizedBootSourceAllocation;
+
+    fn allocation(visible: usize, ceiling: usize) -> AuthorizedBootSourceAllocation {
+        AuthorizedBootSourceAllocation::for_test(visible, ceiling)
+    }
+
+    unsafe fn install(base: NonNull<u8>, layout: Layout, epoch: u64) -> Interval {
+        let range = Interval::from_start_bytes(base.as_ptr() as usize, layout.size()).unwrap();
+        crate::frames::install_test_ledger(&[range]);
+        *AUTHORITY.0.get() = BootReservationAuthority {
+            initialized: true,
+            profile: Some(BootPlatformMemoryProfile::QemuVirtHsBareCoherent),
+            next_epoch: epoch,
+            ..BootReservationAuthority::new()
+        };
+        base.as_ptr().write_bytes(0xa5, layout.size());
+        range
+    }
+
+    #[test]
+    fn m1_visible_source_uses_fixed_ceiling_and_real_rounded_owner_until_close() {
+        // A v1 allocation remains limited to one bundle; a source byte just above that ceiling
+        // cannot reach AUTHORITY or the ledger, even while the authority is uninitialized.
+        assert_eq!(
+            allocation(MAX_BOOT_BUNDLE_BYTES, MAX_BOOT_BUNDLE_BYTES).maximum_bytes(),
+            MAX_BOOT_BUNDLE_BYTES
+        );
+        let above_v1 = MAX_BOOT_BUNDLE_BYTES + 1;
+        assert!(MAX_M1_BOOT_SOURCE_BYTES as usize > MAX_BOOT_BUNDLE_BYTES);
+        unsafe {
+            crate::frames::install_test_ledger(&[]);
+            *AUTHORITY.0.get() = BootReservationAuthority::new();
+        }
+        for (visible, maximum) in [
+            (above_v1, MAX_BOOT_BUNDLE_BYTES),
+            (0, MAX_BOOT_BUNDLE_BYTES),
+            (1, MAX_BOOT_BUNDLE_BYTES + 1),
+            (
+                MAX_M1_BOOT_SOURCE_BYTES as usize + 1,
+                MAX_M1_BOOT_SOURCE_BYTES as usize,
+            ),
+        ] {
+            assert_eq!(
+                prepare_source(allocation(visible, maximum)).unwrap_err(),
+                BootReservationError::InvalidSize
+            );
+        }
+        assert_eq!(crate::frames::stats(), (0, 0, 0));
+        unsafe {
+            assert!(!(*AUTHORITY.0.get()).initialized);
+        }
+
+        // The same visible length is authorized by the fixed M1 source ceiling. Its owner rounds
+        // to exact whole frames while the public CPU slice remains exactly `above_v1` bytes.
+        let m1_ceiling = MAX_M1_BOOT_SOURCE_BYTES as usize;
+        let rounded = above_v1.checked_add(FRAME_BYTES - 1).unwrap() / FRAME_BYTES * FRAME_BYTES;
+        let layout = Layout::from_size_align(rounded, FRAME_BYTES).unwrap();
+        let base = NonNull::new(unsafe { alloc(layout) }).unwrap();
+        let range = unsafe { install(base, layout, 37) };
+        let zeroed = || unsafe {
+            core::slice::from_raw_parts(base.as_ptr(), layout.size())
+                .iter()
+                .all(|b| *b == 0)
+        };
+        let mut source = prepare_source(allocation(above_v1, m1_ceiling)).unwrap();
+        assert_eq!(source.visible_bytes(), above_v1);
+        assert_eq!(source.backing, range);
+        assert_eq!(source.backing.end - source.backing.start, rounded);
+        assert_eq!(source.lease.epoch(), 37);
+        assert_eq!(unsafe { (*AUTHORITY.0.get()).next_epoch }, 38);
+        assert_eq!(
+            unsafe { (*AUTHORITY.0.get()).source.state },
+            ReservationState::Prepared
+        );
+        assert_eq!(
+            crate::frames::stats(),
+            (rounded / FRAME_BYTES, rounded / FRAME_BYTES, 0)
+        );
+        assert!(zeroed(), "allocation scrubs the complete rounded backing");
+
+        source.bytes_mut()[..4].copy_from_slice(b"M1sr");
+        assert_eq!(&source.prepared_bytes()[..4], b"M1sr");
+        unsafe {
+            (*AUTHORITY.0.get()).source.epoch += 1;
+        }
+        assert_eq!(
+            source.seal(),
+            Err(BootReservationError::BackingAuthorityMismatch)
+        );
+        assert_eq!(source.state, SourceTokenState::Prepared);
+        assert_eq!(&source.prepared_bytes()[..4], b"M1sr");
+        unsafe {
+            (*AUTHORITY.0.get()).source.epoch -= 1;
+        }
+        source.seal().unwrap();
+        assert_eq!(source.state, SourceTokenState::Sealed);
+        assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = source.bytes_mut();
+        }))
+        .is_err());
+        assert_eq!(&source.bytes()[..4], b"M1sr");
+        assert_eq!(source.aperture_backing().unwrap().visible_bytes(), above_v1);
+
+        let close = source.preflight_close_sealed().unwrap();
+        // Preflight has no release side effect; only commit scrubs and releases the exact lease.
+        assert_eq!(
+            crate::frames::stats(),
+            (rounded / FRAME_BYTES, rounded / FRAME_BYTES, 0)
+        );
+        source.commit_close_sealed(close);
+        assert_eq!(source.state, SourceTokenState::Closed);
+        assert_eq!(
+            crate::frames::stats(),
+            (rounded / FRAME_BYTES, 0, rounded / FRAME_BYTES)
+        );
+        assert!(
+            zeroed(),
+            "closure scrubs the complete rounded backing before release"
+        );
+        drop(source);
+        unsafe {
+            crate::frames::install_test_ledger(&[]);
+            *AUTHORITY.0.get() = BootReservationAuthority::new();
+            dealloc(base.as_ptr(), layout);
+        }
+    }
+
+    #[test]
+    fn dropping_sealed_source_quarantines_without_scrub_or_early_free() {
+        let visible = FRAME_BYTES + 1;
+        let rounded = 2 * FRAME_BYTES;
+        let layout = Layout::from_size_align(rounded, FRAME_BYTES).unwrap();
+        let base = NonNull::new(unsafe { alloc(layout) }).unwrap();
+        let _range = unsafe { install(base, layout, 73) };
+        let mut source =
+            prepare_source(allocation(visible, MAX_M1_BOOT_SOURCE_BYTES as usize)).unwrap();
+        source.bytes_mut()[0] = 0x6d;
+        source.seal().unwrap();
+        let source_start = source.backing.start;
+        assert!(crate::frames::owns_boot_extent(&source.lease));
+        drop(source); // No external-borrow closure receipt: Drop quarantines the sealed owner.
+
+        assert_eq!(crate::frames::stats(), (2, 2, 0));
+        unsafe {
+            assert_eq!(
+                (*AUTHORITY.0.get()).source.state,
+                ReservationState::Quarantined
+            );
+        }
+        assert!(!crate::frames::free_frame(source_start));
+        assert_eq!(unsafe { base.as_ptr().read() }, 0x6d); // quarantine does not scrub/reuse.
+        unsafe {
+            // Test teardown occurs after all source owners are gone; this is not a runtime release.
+            crate::frames::install_test_ledger(&[]);
+            *AUTHORITY.0.get() = BootReservationAuthority::new();
+            dealloc(base.as_ptr(), layout);
+        }
+    }
 }

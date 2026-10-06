@@ -15,7 +15,7 @@ use shared::{
     m1_boot_slot::{
         authenticate_m1_boot_slot_header, verify_m1_boot_slot_payload, M1BootSlotHeader,
     },
-    m1_boot_source::M1BootSourceView,
+    m1_boot_source::{M1BootSourceView, MAX_M1_BOOT_SOURCE_BYTES},
 };
 
 const M1_BOOT_CONTROL_COMMIT_DIGEST_DOMAIN: &[u8] = b"SOS.m1-boot-control-commit.v1\0";
@@ -40,6 +40,10 @@ impl M1AuthenticatedBootSlot {
     pub(crate) const fn boot_attempt(self) -> u64 {
         self.boot_attempt
     }
+
+    pub(super) const fn source_offset(self) -> u64 {
+        self.header.source_offset
+    }
 }
 
 /// One prepared M1 inactive-page write. It exposes no source or commit authority.
@@ -55,6 +59,12 @@ pub(crate) struct M1PreparedBootAttempt {
 }
 
 impl M1PreparedBootAttempt {
+    pub(super) fn matches_admitted(&self, admitted: AdmittedBootMachinePolicy<'_>) -> bool {
+        self.selected.resource == admitted.resource()
+            && self.selected.machine_policy_digest == admitted.policy().policy_digest()
+            && self.selected.trust_policy_epoch == admitted.policy().machine_policy_epoch()
+    }
+
     pub(crate) const fn target_page(&self) -> u8 {
         self.target_page
     }
@@ -77,7 +87,12 @@ impl M1PreparedBootAttempt {
         {
             return Err(BootStoreError::InvalidSourceSeal);
         }
-        Ok(AuthorizedBootSourceAllocation { visible_bytes })
+        let maximum_bytes = usize::try_from(MAX_M1_BOOT_SOURCE_BYTES)
+            .map_err(|_| BootStoreError::InvalidSourceSeal)?;
+        Ok(AuthorizedBootSourceAllocation {
+            visible_bytes,
+            maximum_bytes,
+        })
     }
 
     fn control_commit_digest(
@@ -143,6 +158,7 @@ impl M1PreparedBootAttempt {
 pub(crate) struct M1CommittedBootAttempt {
     state: M1BootControlState,
     selected: M1AuthenticatedBootSlot,
+    queue_reservation_epoch: u64,
 }
 
 impl M1CommittedBootAttempt {
@@ -152,6 +168,10 @@ impl M1CommittedBootAttempt {
 
     pub(crate) const fn selected(self) -> M1AuthenticatedBootSlot {
         self.selected
+    }
+
+    pub(crate) const fn queue_reservation_epoch(self) -> u64 {
+        self.queue_reservation_epoch
     }
 }
 
@@ -405,6 +425,7 @@ impl<'keys> M1BootControlAuthority<'keys> {
                 && self.state == transaction.prepared.next_state
                 && committed.state == self.state
                 && committed.selected == transaction.prepared.selected
+                && committed.queue_reservation_epoch == receipt.queue_reservation_epoch
             {
                 return Ok(Some(committed));
             }
@@ -444,6 +465,7 @@ impl<'keys> M1BootControlAuthority<'keys> {
                 let committed = M1CommittedBootAttempt {
                     state: transaction.prepared.next_state,
                     selected: transaction.prepared.selected,
+                    queue_reservation_epoch: receipt.queue_reservation_epoch,
                 };
                 self.active_page = transaction.prepared.target_page;
                 self.state = transaction.prepared.next_state;
@@ -456,24 +478,91 @@ impl<'keys> M1BootControlAuthority<'keys> {
         }
     }
 
+    /// Reserve this prepared attempt's exact source envelope before InFlight publication.
+    pub(crate) fn reserve_selected_source(
+        &self,
+        prepared: &M1PreparedBootAttempt,
+        io: &PolicyBoundBootStoreIo<'keys>,
+    ) -> Result<super::BootSourceReservation, BootStoreError> {
+        if !self.matches_prepared(prepared) || !io.matches_admitted(self.admitted) {
+            return Err(BootStoreError::StaleTransition);
+        }
+        io.reserve_m1_selected_source(prepared)
+    }
+
+    pub(crate) fn begin_selected_payload_read(
+        &self,
+        committed: M1CommittedBootAttempt,
+        io: &mut PolicyBoundBootStoreIo<'keys>,
+        source: &super::BootSourceReservation,
+        source_offset: u64,
+    ) -> Result<super::BootReadTicket, BootStoreError> {
+        if !self.matches_committed(committed) || !io.matches_admitted(self.admitted) {
+            return Err(BootStoreError::StaleTransition);
+        }
+        io.begin_m1_selected_payload_read(committed, source, source_offset)
+    }
+
+    pub(crate) fn finish_selected_payload_read(
+        &self,
+        ticket: super::BootReadTicket,
+        committed: M1CommittedBootAttempt,
+        io: &mut PolicyBoundBootStoreIo<'keys>,
+        source: &mut super::BootSourceReservation,
+        scratch: &mut [u8; super::BOOT_CONTROL_RECORD_BYTES],
+    ) -> Result<u32, BootStoreError> {
+        if !self.matches_committed(committed) || !io.matches_admitted(self.admitted) {
+            return Err(BootStoreError::StaleTransition);
+        }
+        io.finish_m1_selected_payload_read(ticket, committed, source, scratch)
+    }
+
+    fn matches_prepared(&self, prepared: &M1PreparedBootAttempt) -> bool {
+        if self.active_page != prepared.base_page
+            || self.state.record_generation != prepared.base_record_generation
+            || prepared.control_commit_digest(self.admitted).is_err()
+        {
+            return false;
+        }
+        let Some(flight) = prepared.next_state.in_flight else {
+            return false;
+        };
+        let next_candidate_attempts = match flight.source {
+            M1InFlightSource::Candidate => self
+                .state
+                .candidate_attempts_started
+                .checked_add(1)
+                .filter(|count| *count <= self.admitted.policy().candidate_attempt_ceiling()),
+            M1InFlightSource::LastGood => Some(self.state.candidate_attempts_started),
+        };
+        let source_matches = match flight.source {
+            M1InFlightSource::Candidate => {
+                self.state.candidate_attempts_started
+                    < self.admitted.policy().candidate_attempt_ceiling()
+                    && self.state.candidate == Some(prepared.selected.identity)
+            }
+            M1InFlightSource::LastGood => self.state.last_good == Some(prepared.selected.identity),
+        };
+        source_matches
+            && Some(prepared.selected.boot_attempt) == self.next_boot_attempt().ok()
+            && Some(prepared.next_state.candidate_attempts_started) == next_candidate_attempts
+            && prepared.next_state.last_good == self.state.last_good
+            && prepared.next_state.candidate == self.state.candidate
+    }
+
+    fn matches_committed(&self, committed: M1CommittedBootAttempt) -> bool {
+        self.state == committed.state && committed_matches_policy(self.admitted, committed)
+    }
+
     /// Verify selected bytes against the authenticated slot and admitted M1 source policy.
-    /// This returns a view only; lease creation, sealing and freeze remain later owners.
+    /// This returns a view only; the physical parent seal additionally checks both kernel pairs.
     pub(crate) fn verify_committed_payload_bytes<'a>(
         &self,
         committed: M1CommittedBootAttempt,
         source: &'a [u8],
     ) -> Result<M1BootSourceView<'a>, BootStoreError> {
         let policy = self.admitted.policy();
-        if !policy.is_m1()
-            || self.state != committed.state
-            || self.state.in_flight.is_none_or(|flight| {
-                flight.boot_attempt != committed.selected.boot_attempt
-                    || flight.identity != committed.selected.identity
-            })
-            || committed.selected.resource != self.admitted.resource()
-            || committed.selected.machine_policy_digest != policy.policy_digest()
-            || committed.selected.trust_policy_epoch != policy.machine_policy_epoch()
-        {
+        if !self.matches_committed(committed) {
             return Err(BootStoreError::StaleTransition);
         }
         let source_policy = policy
@@ -482,6 +571,27 @@ impl<'keys> M1BootControlAuthority<'keys> {
         verify_m1_boot_slot_payload(committed.selected.header, source, source_policy)
             .map_err(|_| BootStoreError::SlotAuthenticationFailed)
     }
+}
+
+pub(super) fn committed_matches_policy(
+    admitted: AdmittedBootMachinePolicy<'_>,
+    committed: M1CommittedBootAttempt,
+) -> bool {
+    let policy = admitted.policy();
+    let selected = committed.selected;
+    let state = committed.state;
+    policy.is_m1()
+        && committed.queue_reservation_epoch != 0
+        && selected.resource == admitted.resource()
+        && selected.machine_policy_digest == policy.policy_digest()
+        && selected.trust_policy_epoch == policy.machine_policy_epoch()
+        && state.machine_policy_epoch == policy.machine_policy_epoch()
+        && state.machine_policy_digest == policy.policy_digest()
+        && state.last_boot_attempt == selected.boot_attempt
+        && state.in_flight.is_some_and(|flight| {
+            flight.boot_attempt == selected.boot_attempt && flight.identity == selected.identity
+        })
+        && identity_matches_header(selected.identity, selected.header)
 }
 
 fn resolve_m1_identity(
@@ -496,6 +606,202 @@ fn resolve_m1_identity(
 
 fn identity_matches_header(identity: M1SourceIdentity, header: M1BootSlotHeader) -> bool {
     identity.matches_slot_header(identity.physical_slot(), header)
+}
+
+/// Bounded kernel-pair approval projected from the same complete Manifest. No root-policy
+/// lifetime or caller-supplied replacement policy is retained by the protected store.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct M1KernelApproval {
+    revision: [u8; 32],
+    plan_index: u32,
+    image_index: u32,
+    plan_digest: [u8; 32],
+    image_digest: [u8; 32],
+}
+
+impl M1KernelApproval {
+    pub(super) fn from_workspace(
+        profile: shared::boot_policy::M1WorkspaceBootPolicyProfile<'_>,
+    ) -> Self {
+        Self {
+            revision: profile.kernel_revision_digest(),
+            plan_index: profile.kernel_plan_object_index(),
+            image_index: profile.kernel_image_object_index(),
+            plan_digest: profile.kernel_plan_digest(),
+            image_digest: profile.kernel_image_digest(),
+        }
+    }
+
+    fn verify(self, bundle: shared::boot_bundle::BootBundleView<'_>) -> Result<(), BootStoreError> {
+        use shared::boot_bundle::{boot_object_digest, BootObjectKind};
+        use shared::boot_kernel::KernelBootstrapPlanView;
+        let invalid = |_| BootStoreError::SlotAuthenticationFailed;
+        if bundle.header().root_count.checked_mul(4) != Some(self.plan_index)
+            || bundle.header().object_count != self.image_index + 1
+            || bundle
+                .kernel_bootstrap_plan_object_index()
+                .map_err(invalid)?
+                != self.plan_index as usize
+            || bundle.kernel_image_bytes_object_index().map_err(invalid)?
+                != self.image_index as usize
+        {
+            return Err(BootStoreError::SlotAuthenticationFailed);
+        }
+        let plan_object = bundle.object(self.plan_index as usize).map_err(invalid)?;
+        let image_object = bundle.object(self.image_index as usize).map_err(invalid)?;
+        let plan_bytes = bundle
+            .object_bytes(self.plan_index as usize)
+            .map_err(invalid)?;
+        let image_bytes = bundle
+            .object_bytes(self.image_index as usize)
+            .map_err(invalid)?;
+        if plan_object.digest != self.plan_digest
+            || image_object.digest != self.image_digest
+            || boot_object_digest(BootObjectKind::KernelBootstrapPlan, plan_bytes)
+                != self.plan_digest
+            || boot_object_digest(BootObjectKind::KernelImageBytes, image_bytes)
+                != self.image_digest
+        {
+            return Err(BootStoreError::SlotAuthenticationFailed);
+        }
+        let plan = KernelBootstrapPlanView::parse(plan_bytes)
+            .map_err(|_| BootStoreError::SlotAuthenticationFailed)?;
+        if plan.header().kernel_revision_digest != self.revision {
+            return Err(BootStoreError::SlotAuthenticationFailed);
+        }
+        plan.validate_image_object(self.image_index, image_object.bytes)
+            .map_err(|_| BootStoreError::SlotAuthenticationFailed)
+    }
+}
+
+impl M1BootControlAuthority<'_> {
+    /// The complete source gate used immediately before sealing the physical parent. The
+    /// signature and canonical envelope alone do not approve either actual kernel pair.
+    fn verify_committed_source_bytes<'a>(
+        &self,
+        committed: M1CommittedBootAttempt,
+        source: &'a [u8],
+    ) -> Result<M1BootSourceView<'a>, BootStoreError> {
+        let view = self.verify_committed_payload_bytes(committed, source)?;
+        let policy = self.admitted.policy();
+        policy
+            .m1_kernel_approval(true)
+            .ok_or(BootStoreError::InvalidPolicy)?
+            .verify(view.system_bundle())?;
+        policy
+            .m1_kernel_approval(false)
+            .ok_or(BootStoreError::InvalidPolicy)?
+            .verify(view.normal_bundle())?;
+        Ok(view)
+    }
+}
+
+/// Move-only immutable parent backing. This proof retains the original physical reservation
+/// and device quiesce receipt; parsing bytes or copying an identity cannot construct it.
+/// Local source loans and their terminal/fence protocol are a later state of this same owner.
+#[derive(Debug)]
+#[must_use = "the immutable M1 parent must remain owned until both local loans close"]
+pub(crate) struct M1BootSourceBufferSeal {
+    committed: M1CommittedBootAttempt,
+    source_policy: shared::m1_boot_source::M1BootSourcePolicy,
+    source_reservation_epoch: u64,
+    queue_reservation_epoch: u64,
+    source: crate::boot_reservation::BootSourceReservation,
+    quiesced: crate::device::BootstrapQuiescedReceipt,
+}
+
+impl M1BootSourceBufferSeal {
+    /// Verify current durable state and both actual pairs while mutable access is still private,
+    /// then permanently seal the consumed reservation. Every error returns both original owners.
+    pub(crate) fn from_quiesced_reader(
+        control: &M1BootControlAuthority<'_>,
+        committed: M1CommittedBootAttempt,
+        quiesced: crate::device::BootstrapQuiescedReceipt,
+        mut source: crate::boot_reservation::BootSourceReservation,
+    ) -> Result<
+        Self,
+        (
+            BootStoreError,
+            crate::device::BootstrapQuiescedReceipt,
+            crate::boot_reservation::BootSourceReservation,
+        ),
+    > {
+        let result = (|| {
+            if !source.is_prepared()
+                || quiesced.resource_digest() != control.admitted.resource().resource_digest()
+                || quiesced.queue_reservation_epoch() != committed.queue_reservation_epoch
+                || source.epoch() == 0
+                || source.visible_bytes() as u64 != committed.selected.identity.source_bytes()
+            {
+                return Err(BootStoreError::InvalidSourceSeal);
+            }
+            control.verify_committed_source_bytes(committed, source.prepared_bytes())?;
+            let policy = control
+                .admitted
+                .policy()
+                .m1_source_policy(committed.selected.identity.generation_sequence())
+                .ok_or(BootStoreError::InvalidPolicy)?;
+            source
+                .seal()
+                .map_err(|_| BootStoreError::SourceReclaimFailed)?;
+            Ok(policy)
+        })();
+        match result {
+            Ok(source_policy) => Ok(Self {
+                committed,
+                source_policy,
+                source_reservation_epoch: source.epoch(),
+                queue_reservation_epoch: quiesced.queue_reservation_epoch(),
+                source,
+                quiesced,
+            }),
+            Err(error) => Err((error, quiesced, source)),
+        }
+    }
+
+    pub(crate) fn source_view(&self) -> Result<M1BootSourceView<'_>, BootStoreError> {
+        M1BootSourceView::parse(
+            self.source.bytes(),
+            self.source_policy,
+            &self.committed.selected.identity.source_digest(),
+        )
+        .map_err(|_| BootStoreError::SlotAuthenticationFailed)
+    }
+
+    pub(crate) const fn committed(&self) -> M1CommittedBootAttempt {
+        self.committed
+    }
+    pub(crate) const fn source_reservation_epoch(&self) -> u64 {
+        self.source_reservation_epoch
+    }
+}
+
+impl super::BootSourceLeaseAuthority {
+    /// Move the verified immutable parent into the original source owner. This is not a v1 lease
+    /// or a local loan: v1 presentation/materialization/whole-parent closure APIs reject this state.
+    pub(crate) fn retain_m1_source(
+        &mut self,
+        source: M1BootSourceBufferSeal,
+    ) -> Result<(), (BootStoreError, M1BootSourceBufferSeal)> {
+        if !matches!(&self.state, super::BootSourceLeaseState::Available) {
+            return Err((BootStoreError::SourceBusy, source));
+        }
+        if self.resource_digest != source.committed.selected.resource.resource_digest()
+            || source.queue_reservation_epoch == 0
+            || source.source_reservation_epoch == 0
+        {
+            return Err((BootStoreError::InvalidSourceSeal, source));
+        }
+        self.state = super::BootSourceLeaseState::M1Sealed(source);
+        Ok(())
+    }
+
+    pub(crate) fn current_m1_source(&self) -> Option<&M1BootSourceBufferSeal> {
+        match &self.state {
+            super::BootSourceLeaseState::M1Sealed(source) => Some(source),
+            _ => None,
+        }
+    }
 }
 
 #[cfg(test)]
