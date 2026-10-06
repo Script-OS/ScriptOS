@@ -1821,10 +1821,14 @@ fn validate_formal_ordinary_invocation_wait_request(
 
 #[cfg(any(test, target_arch = "riscv64"))]
 fn validate_formal_entropy_wait_many_specs(
+    ledger: &BootGenerationLedger,
     root_index: u32,
     specs: [shared::kernel_abi::WaitSpec; 2],
 ) -> Result<RawHandle, KernelStatus> {
-    if root_index != shared::system_boot::C3_ENTROPY_ROOT_INDEX {
+    if ledger.runtime_root_role(root_index)?.raw()
+        != shared::system_boot::C3_ROOT_ROLE_IDS
+            [shared::system_boot::C3_ENTROPY_ROOT_INDEX as usize]
+    {
         return Err(KernelStatus::OperationDenied);
     }
     if !specs[0].is_well_formed()
@@ -10372,7 +10376,9 @@ where
             WaitArguments::Many {
                 spec_count: 2,
                 spec_buffer,
-            } if caller_root_index == shared::system_boot::C3_ENTROPY_ROOT_INDEX
+            } if ledger.runtime_root_role(caller_root_index)?.raw()
+                == shared::system_boot::C3_ROOT_ROLE_IDS
+                    [shared::system_boot::C3_ENTROPY_ROOT_INDEX as usize]
                 && request.control.operation() == WaitOperation::WaitMany
                 && request.control.spec_count() == 2
                 && spec_buffer != RawHandle::INVALID =>
@@ -10397,7 +10403,8 @@ where
                     shared::kernel_abi::WaitSpec::from_le_bytes(first),
                     shared::kernel_abi::WaitSpec::from_le_bytes(second),
                 ];
-                let invocation = validate_formal_entropy_wait_many_specs(caller_root_index, specs)?;
+                let invocation =
+                    validate_formal_entropy_wait_many_specs(ledger, caller_root_index, specs)?;
                 (
                     invocation,
                     Some((spec_buffer, capability, revocation, specs)),
@@ -10512,7 +10519,7 @@ where
                     EndpointAuthority::new(endpoints, waits).route(random_capability.object)?;
                 validate_formal_provider_endpoint_route(
                     ledger,
-                    shared::system_boot::C3_ENTROPY_ROOT_INDEX,
+                    caller_root_index,
                     random_handle,
                     random_route,
                     current.process(),
@@ -10706,7 +10713,9 @@ where
                 if request.control.operation() != WaitOperation::WaitMany
                     || request.control.spec_count() != 2
                     || spec_buffer != proof.spec_buffer
-                    || caller_root_index != shared::system_boot::C3_ENTROPY_ROOT_INDEX
+                    || ledger.runtime_root_role(caller_root_index)?.raw()
+                        != shared::system_boot::C3_ROOT_ROLE_IDS
+                            [shared::system_boot::C3_ENTROPY_ROOT_INDEX as usize]
                     || proof.specs[0].target != waited_handle
                 {
                     return Err(KernelStatus::StalePermit);
@@ -10867,7 +10876,7 @@ where
             }
             validate_formal_provider_endpoint_route(
                 ledger,
-                shared::system_boot::C3_ENTROPY_ROOT_INDEX,
+                caller_root_index,
                 proof.random_handle,
                 live_route,
                 current_process,
@@ -15836,6 +15845,208 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "formal-m1")]
+    fn entropy_wait_many_specs_for_test() -> [shared::kernel_abi::WaitSpec; 2] {
+        [
+            shared::kernel_abi::WaitSpec {
+                target: RawHandle::new(7, 1, HandleType::Invocation).unwrap(),
+                interests: INVOCATION_TERMINAL,
+                flags: 0,
+                expected: 9,
+                user_key: 0x51,
+            },
+            shared::kernel_abi::WaitSpec {
+                target: shared::system_boot::entropy_random_provider_handle(),
+                interests: ENDPOINT_REQUEST_AVAILABLE,
+                flags: 0,
+                expected: 12,
+                user_key: 0x52,
+            },
+        ]
+    }
+
+    #[cfg(feature = "formal-m1")]
+    #[test]
+    fn m1_system_entropy_wait_many_uses_actual_source_role() {
+        let ledger = crate::boot_generation_ledger::runtime_role_fixture_for_test(Some(true));
+        assert_eq!(ledger.runtime_root_role(6).unwrap().raw(), 7);
+        let specs = entropy_wait_many_specs_for_test();
+        assert_eq!(
+            validate_formal_entropy_wait_many_specs(&ledger, 6, specs),
+            Ok(specs[0].target)
+        );
+        assert_eq!(
+            validate_formal_entropy_wait_many_specs(&ledger, 8, specs),
+            Err(KernelStatus::OperationDenied)
+        );
+        for malformed in [
+            [specs[1], specs[0]],
+            [
+                shared::kernel_abi::WaitSpec {
+                    interests: 0,
+                    ..specs[0]
+                },
+                specs[1],
+            ],
+            [
+                specs[0],
+                shared::kernel_abi::WaitSpec {
+                    target: shared::system_boot::rng_driver_source_endpoint_handle(),
+                    ..specs[1]
+                },
+            ],
+        ] {
+            assert_eq!(
+                validate_formal_entropy_wait_many_specs(&ledger, 6, malformed),
+                Err(KernelStatus::InvalidDescriptor)
+            );
+        }
+    }
+
+    #[cfg(feature = "formal-m1")]
+    #[test]
+    fn m1_normal_and_missing_sources_reject_entropy_wait_many() {
+        let normal = crate::boot_generation_ledger::runtime_role_fixture_for_test(Some(false));
+        assert_eq!(normal.runtime_root_role(3).unwrap().raw(), 11);
+        let missing = BootGenerationLedger::new();
+        let specs = entropy_wait_many_specs_for_test();
+        assert_eq!(
+            validate_formal_entropy_wait_many_specs(&normal, 3, specs),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert!(validate_formal_entropy_wait_many_specs(&normal, 6, specs).is_err());
+        assert!(validate_formal_entropy_wait_many_specs(&missing, 6, specs).is_err());
+    }
+
+    #[cfg(feature = "formal-m1")]
+    #[test]
+    fn m1_source_service_codec_indices_follow_role_checked_routes() {
+        // Finite approved rosters: any non-C4 route admitted by the actual client selector
+        // has the original codec index. This is value/shape evidence, not live publication.
+        for local in [Some(true), Some(false), None] {
+            let ledger = crate::boot_generation_ledger::runtime_role_fixture_for_test(local);
+            for caller in 0..12 {
+                for provider in 0..12 {
+                    if formal_ordinary_invoke_client_handle(&ledger, caller, provider).is_none() {
+                        continue;
+                    }
+                    let caller_role = ledger.runtime_root_role(caller).unwrap();
+                    let provider_role = ledger.runtime_root_role(provider).unwrap();
+                    if c4_services::is_provider(provider_role) {
+                        continue;
+                    }
+                    match provider_role.raw() {
+                        2 => assert_eq!(provider, 1),
+                        4 => {
+                            assert_eq!((caller, provider), (5, 3));
+                            assert_eq!(caller_role.raw(), 6);
+                        }
+                        5 => {
+                            assert_eq!((caller, provider), (6, 4));
+                            assert_eq!(caller_role.raw(), 7);
+                        }
+                        role => panic!("unexpected non-C4 service role {role}"),
+                    }
+                }
+            }
+        }
+        let ledger = crate::boot_generation_ledger::runtime_role_fixture_for_test(Some(true));
+        let normal = crate::boot_generation_ledger::runtime_role_fixture_for_test(Some(false));
+        let missing = BootGenerationLedger::new();
+        for (provider, caller, rng, operations) in [
+            (
+                3,
+                5,
+                false,
+                &[
+                    shared::block_service::BLOCK_SERVICE_OPERATION_READ,
+                    shared::block_service::BLOCK_SERVICE_OPERATION_WRITE,
+                    shared::block_service::BLOCK_SERVICE_OPERATION_FLUSH,
+                    shared::block_service::BLOCK_SERVICE_OPERATION_DESCRIBE_NAMESPACE,
+                ][..],
+            ),
+            (
+                4,
+                6,
+                true,
+                &[shared::entropy_source::ENTROPY_SOURCE_OPERATION_FILL_BATCH][..],
+            ),
+        ] {
+            let client = formal_ordinary_invoke_client_handle(&ledger, caller, provider).unwrap();
+            for &operation in operations {
+                let envelope = driver_received_fixture_for_test(rng, operation);
+                let request = CapInvokeRequest {
+                    target: client,
+                    control: shared::kernel_abi::CapInvokeControl::new(
+                        operation,
+                        InvokeMode::Start,
+                        envelope.inline_count,
+                        envelope.attachment_count,
+                    )
+                    .unwrap(),
+                    deadline: envelope.deadline,
+                    inline_words: envelope.inline_words,
+                    descriptor: if envelope.attachment_count == 0 {
+                        RawHandle::INVALID
+                    } else {
+                        RawHandle::new(10, 1, HandleType::Buffer).unwrap()
+                    },
+                };
+                let invocation = InvocationRequest {
+                    expected_interface_revision: envelope.interface_revision,
+                    operation,
+                    inline_count: envelope.inline_count,
+                    inline: envelope.inline_words,
+                    descriptor_word_count: envelope.descriptor_word_count,
+                    descriptor_words: envelope.descriptor_words,
+                    attachment_count: envelope.attachment_count,
+                };
+                let bulk = if envelope.attachment_count == 0 {
+                    BulkTerminalDisposition::NoBulk
+                } else {
+                    BulkTerminalDisposition::ReturnOnAnyTerminal
+                };
+                assert_eq!(
+                    validate_formal_ordinary_invoke_start_request(&ledger, caller, request),
+                    Ok((client, provider))
+                );
+                assert_eq!(
+                    validate_formal_ordinary_invocation_request(
+                        &ledger, caller, provider, invocation, true, bulk
+                    ),
+                    Ok(())
+                );
+                assert_eq!(
+                    validate_formal_provider_received_request(&ledger, provider, caller, envelope),
+                    Ok(())
+                );
+                assert_eq!(
+                    validate_formal_ordinary_invocation_request(
+                        &ledger,
+                        caller,
+                        provider,
+                        InvocationRequest {
+                            expected_interface_revision: envelope.interface_revision + 1,
+                            ..invocation
+                        },
+                        true,
+                        bulk
+                    ),
+                    Err(KernelStatus::StalePermit)
+                );
+                for absent in [&normal, &missing] {
+                    assert!(
+                        validate_formal_ordinary_invoke_start_request(absent, 3, request).is_err()
+                    );
+                    assert!(validate_formal_ordinary_invocation_request(
+                        absent, 3, provider, invocation, true, bulk
+                    )
+                    .is_err());
+                }
+            }
+        }
+    }
+
     #[test]
     fn formal_entropy_wait_many_pair_is_exact_and_keeps_observations() {
         let invocation = RawHandle::new(7, 1, HandleType::Invocation).unwrap();
@@ -15857,6 +16068,7 @@ mod tests {
         ];
         assert_eq!(
             validate_formal_entropy_wait_many_specs(
+                &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                 shared::system_boot::C3_ENTROPY_ROOT_INDEX,
                 specs,
             ),
@@ -15864,6 +16076,7 @@ mod tests {
         );
         assert_eq!(
             validate_formal_entropy_wait_many_specs(
+                &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                 shared::system_boot::C3_RAW_STORE_ROOT_INDEX,
                 specs,
             ),
@@ -15888,6 +16101,7 @@ mod tests {
         ] {
             assert_eq!(
                 validate_formal_entropy_wait_many_specs(
+                    &crate::boot_generation_ledger::runtime_role_fixture_for_test(None),
                     shared::system_boot::C3_ENTROPY_ROOT_INDEX,
                     malformed,
                 ),
