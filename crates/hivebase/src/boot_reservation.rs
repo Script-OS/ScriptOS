@@ -662,6 +662,64 @@ impl BootSourceReservation {
         })
     }
 
+    /// Derive exactly the canonical SYSTEM and normal windows, in that order, from this
+    /// immutable parent. These are placement facts, not local loans or closure authority.
+    /// No caller-chosen range can mint a source aperture capability.
+    pub(crate) fn m1_local_aperture_backings(
+        &self,
+        view: shared::m1_boot_source::M1BootSourceView<'_>,
+    ) -> Result<[BootSourceApertureBacking; 2], BootReservationError> {
+        use shared::m1_boot_source::M1_BOOT_SOURCE_HEADER_BLOCK_BYTES as PAGE_BYTES;
+
+        let parent = self.aperture_backing()?;
+        let bytes = self.bytes();
+        if view.bytes().as_ptr() != bytes.as_ptr() || view.bytes().len() != bytes.len() {
+            return Err(BootReservationError::BackingAuthorityMismatch);
+        }
+        let mut backings = [parent; 2];
+        let mut expected_offset = PAGE_BYTES;
+        for (index, bundle) in [view.system_bundle(), view.normal_bundle()]
+            .into_iter()
+            .enumerate()
+        {
+            let local = bundle.bytes();
+            let offset = (local.as_ptr() as usize)
+                .checked_sub(bytes.as_ptr() as usize)
+                .ok_or(BootReservationError::BackingAuthorityMismatch)?;
+            let exact_end = offset
+                .checked_add(local.len())
+                .filter(|end| *end <= parent.visible_bytes)
+                .ok_or(BootReservationError::BackingAuthorityMismatch)?;
+            let window_bytes = local
+                .len()
+                .checked_add(PAGE_BYTES - 1)
+                .map(|bytes| bytes & !(PAGE_BYTES - 1))
+                .filter(|bytes| *bytes != 0 && *bytes <= MAX_BOOT_BUNDLE_BYTES)
+                .ok_or(BootReservationError::InvalidSize)?;
+            let mapped_end = offset
+                .checked_add(window_bytes)
+                .filter(|end| *end <= parent.window_bytes)
+                .ok_or(BootReservationError::BackingAuthorityMismatch)?;
+            if offset != expected_offset || (index == 1 && exact_end != parent.visible_bytes) {
+                return Err(BootReservationError::BackingAuthorityMismatch);
+            }
+            let hpa_start = parent
+                .hpa_start
+                .checked_add(offset)
+                .ok_or(BootReservationError::BackingAuthorityMismatch)?;
+            // SYSTEM's mapped end is the canonical normal start. NORMAL's final page may
+            // extend into the original scrubbed parent tail, which sealed state cannot mutate.
+            expected_offset = mapped_end;
+            backings[index] = BootSourceApertureBacking {
+                reservation_epoch: parent.reservation_epoch,
+                hpa_start,
+                window_bytes,
+                visible_bytes: local.len(),
+            };
+        }
+        Ok(backings)
+    }
+
     pub(crate) fn close_unleased(&mut self) -> Result<(), BootReservationError> {
         if self.state != SourceTokenState::Prepared {
             return Err(BootReservationError::BackingAuthorityMismatch);
@@ -1666,6 +1724,113 @@ mod source_tests {
         );
         drop(source);
         unsafe {
+            crate::frames::install_test_ledger(&[]);
+            *AUTHORITY.0.get() = BootReservationAuthority::new();
+            dealloc(base.as_ptr(), layout);
+        }
+    }
+
+    #[test]
+    fn canonical_m1_local_backings_use_exact_parent_slices_without_lending_or_releasing() {
+        use shared::m1_boot_source::{
+            m1_boot_source_digest, M1BootSourcePolicy, M1BootSourceView,
+            M1_BOOT_SOURCE_HEADER_BLOCK_BYTES as PAGE_BYTES,
+        };
+        let policy = M1BootSourcePolicy {
+            generation_sequence: 42,
+            topology_policy_digest: [0x71; 32],
+            system_workspace_id: 11,
+            normal_workspace_id: 12,
+            protected_slot_bytes: MAX_M1_BOOT_SOURCE_BYTES + PAGE_BYTES as u64,
+        };
+        // Canonical codec fixture, not approved kernel artifacts or a local loan.
+        let bytes = crate::boot_store::m1::tests::source(policy);
+        let digest = m1_boot_source_digest(&bytes);
+        let layout = Layout::from_size_align(FRAME_BYTES, FRAME_BYTES).unwrap();
+        let base = NonNull::new(unsafe { alloc(layout) }).unwrap();
+        let range = unsafe { install(base, layout, 91) };
+        let mut source =
+            prepare_source(allocation(bytes.len(), MAX_M1_BOOT_SOURCE_BYTES as usize)).unwrap();
+        source.bytes_mut().copy_from_slice(&bytes);
+        let prepared_view =
+            M1BootSourceView::parse(source.prepared_bytes(), policy, &digest).unwrap();
+        assert_eq!(
+            source.m1_local_aperture_backings(prepared_view),
+            Err(BootReservationError::BackingAuthorityMismatch)
+        );
+        source.seal().unwrap();
+
+        let view = M1BootSourceView::parse(source.bytes(), policy, &digest).unwrap();
+        let foreign_view = M1BootSourceView::parse(&bytes, policy, &digest).unwrap();
+        assert_eq!(
+            source.m1_local_aperture_backings(foreign_view),
+            Err(BootReservationError::BackingAuthorityMismatch)
+        );
+        let before = source.bytes().to_vec();
+        let [system, normal] = source.m1_local_aperture_backings(view).unwrap();
+        assert_eq!(
+            source.m1_local_aperture_backings(view).unwrap(),
+            [system, normal]
+        );
+        assert_eq!(
+            (system.source_window_id(), normal.source_window_id()),
+            (91, 91)
+        );
+        assert_eq!(system.hpa_start(), range.start + PAGE_BYTES);
+        assert_eq!(system.visible_bytes(), view.system_bundle().bytes().len());
+        assert_eq!(normal.visible_bytes(), view.normal_bundle().bytes().len());
+        assert_eq!(
+            system.hpa_start() + system.window_bytes(),
+            normal.hpa_start()
+        );
+        assert_eq!(
+            normal.hpa_start() + normal.visible_bytes(),
+            range.start + bytes.len()
+        );
+        assert!(normal.hpa_start() + normal.window_bytes() > range.start + bytes.len());
+        assert!(normal.hpa_start() + normal.window_bytes() <= range.end);
+        for (local, bundle) in [
+            (system, view.system_bundle()),
+            (normal, view.normal_bundle()),
+        ] {
+            assert_eq!(local.hpa_start() % PAGE_BYTES, 0);
+            assert_eq!(local.window_bytes() % PAGE_BYTES, 0);
+            assert!(local.window_bytes() <= MAX_BOOT_BUNDLE_BYTES);
+            assert_ne!(local.visible_bytes() % PAGE_BYTES, 0);
+            let mapped = unsafe {
+                core::slice::from_raw_parts(local.hpa_start() as *const u8, local.window_bytes())
+            };
+            assert_eq!(&mapped[..local.visible_bytes()], bundle.bytes());
+            assert!(mapped[local.visible_bytes()..].iter().all(|b| *b == 0));
+        }
+        assert_eq!(source.bytes(), before);
+        assert_eq!(crate::frames::stats(), (1, 1, 0));
+        unsafe {
+            (*AUTHORITY.0.get()).source.epoch += 1;
+        }
+        assert_eq!(
+            source.m1_local_aperture_backings(view),
+            Err(BootReservationError::BackingAuthorityMismatch)
+        );
+        assert_eq!(source.bytes(), before);
+        assert_eq!(crate::frames::stats(), (1, 1, 0));
+        unsafe {
+            (*AUTHORITY.0.get()).source.epoch -= 1;
+        }
+        assert_eq!(
+            source.m1_local_aperture_backings(view).unwrap(),
+            [system, normal]
+        );
+        drop(source);
+        assert_eq!(crate::frames::stats(), (1, 1, 0));
+        assert!(!crate::frames::free_frame(range.start));
+        assert_eq!(
+            unsafe { core::slice::from_raw_parts(base.as_ptr(), bytes.len()) },
+            bytes
+        );
+        unsafe {
+            // No local mapping/loan was published. Teardown of this isolated test machine after
+            // parent Drop is not a runtime parent-close permit or typed terminal receipt.
             crate::frames::install_test_ledger(&[]);
             *AUTHORITY.0.get() = BootReservationAuthority::new();
             dealloc(base.as_ptr(), layout);

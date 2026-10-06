@@ -768,6 +768,20 @@ impl M1BootSourceBufferSeal {
         .map_err(|_| BootStoreError::SlotAuthenticationFailed)
     }
 
+    /// Canonical SYSTEM/normal placement facts borrowed from this authenticated parent.
+    /// The original owner retains the parent and quiesce receipt; deriving these facts neither
+    /// borrows a VM loan nor permits a local terminal or parent release.
+    pub(crate) fn local_aperture_backings(
+        &self,
+    ) -> Result<[crate::boot_reservation::BootSourceApertureBacking; 2], BootStoreError> {
+        if self.source.epoch() != self.source_reservation_epoch {
+            return Err(BootStoreError::InvalidSourceSeal);
+        }
+        self.source
+            .m1_local_aperture_backings(self.source_view()?)
+            .map_err(|_| BootStoreError::InvalidSourceSeal)
+    }
+
     pub(crate) const fn committed(&self) -> M1CommittedBootAttempt {
         self.committed
     }
