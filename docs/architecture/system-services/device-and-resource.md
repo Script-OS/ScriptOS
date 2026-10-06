@@ -720,11 +720,13 @@ completion tombstone；回复丢失用同一六元组重试成功，不同tuple�
 tombstone存在时到达，但同一kernel generation owner没有结束旧completion journal以前不得读取或完成它。
 
 VSEIP在旧claim完成以前按level持续成立。VS的active restore与resumable idle不得因为route已安装就静态
-打开SEIE，而只能从Device authority的唯一pending fact不可失败地导出：无pending才打开SEIE，有pending就
-关闭SEIE；idle的STIE另由WaitCore deadline决定。普通formal trap entry在进入Rust以前必须显式写`sie=0`，
+打开SEIE，而应从原Device pending和唯一generation transport owner联合导出：pending存在、Live journal
+非Idle或gateway仍需reconciliation时关闭SEIE，原操作消费这些阻塞事实后才重新开启；idle的STIE与
+WaitCore deadline门保持原投影。普通formal trap entry在进入Rust以前必须显式写`sie=0`，
 Ack trap从function 23返回后也继续在VS interrupt关闭的同一gate内清Device pending、消费exact readiness并
-结束completion journal，最后才安装新的动态mask。若pending存在、没有Ready target且没有有限deadline，禁止
-进入STIE-only的永久WFI；无pending且无deadline时可以只等待下一次external progress。这只是现有事实的
+结束completion journal，最后才安装新的动态mask。Active resource pending先给Ready target和到期Wait调度
+机会，再重置原idle栈重试，不进入WFI。仅有Device pending、没有Ready target且没有有限deadline时，仍禁止
+进入STIE-only的永久WFI；没有任何ingress阻塞且无deadline时可以等待下一次external progress。这只是现有事实的
 machine投影，不形成新的scheduler状态或第二份pending真相。
 
 VS侧delivery不得继续沿用“Device先改WaitCore、随后再用可失败函数清transport journal”的顺序。读取

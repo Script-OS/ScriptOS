@@ -16,6 +16,10 @@
 
 完整 RV64 ingress/trap/idle/survivor、实际 production aggregate 与 guest 验收继续开放。
 
+## 合同后文同步
+
+独立 reviewer 在 `2e968ef9` 发现原 Device 文档后文仍声称“只从 Device pending 导出 SEIE”，与本片前文及代码的原 Slot/journal/reconciliation 联合投影冲突。先记录此 P2，再同步同一段 ingress 和 pending retry 规则；此为文档纠错，不改 Rust 或扩大验收。独立 review 已复跑 fixed red/green/final 的五个 exact：4 pass、1 expected RC101，前后 5482 个冻结文件身份不变；receipt SHA `95b0611cdce921f3847a4cfed502c244570eebced60fe84929a6986a82577edd`。它没有代签完整 idle/native 运行。
+
 ## 后来低 index 根失败的恢复选择
 
 第二个源码层 P1：`progress_generation_device_reclaim` 每轮按 ledger Term 升序重新取 Device selected/release，没有先消费原 Stop journal 的 identity。若较高 index 的 A 已 Stop pending，较低 index 的 B 后来产生合法 D90/IPC terminal，B 的新 Begin 可先触发本地 terminal/revoke effects，随后原 sole journal 因 foreign request 正确返回 ProviderDead。Release pending 也可能被另一 B 的 quiesce 分支抢先。
