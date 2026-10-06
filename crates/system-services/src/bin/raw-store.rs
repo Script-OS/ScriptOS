@@ -103,12 +103,14 @@ use shared::system_boot::{
     C4_RAW_STORE_BOOT_DOMAIN_BINDINGS as RUNTIME_DOMAIN_BINDINGS,
     C4_RAW_STORE_OBJECT_PUT_STAGING_PAGE_COUNT,
     C4_RAW_STORE_OBJECT_PUT_STAGING_SLOT_COUNT as RUNTIME_STAGING_SLOTS,
+    C4_RAW_STORE_PROVIDER_DOMAINS as RUNTIME_PROVIDER_DOMAINS,
 };
 #[cfg(all(target_os = "scriptos", not(feature = "c4-memory-import")))]
 use shared::system_boot::{
     raw_store_ready_contract_digest as runtime_ready_contract_digest,
     C3_RAW_STORE_BOOT_DOMAIN_BINDINGS as RUNTIME_DOMAIN_BINDINGS,
     C3_RAW_STORE_OBJECT_PUT_STAGING_SLOT_COUNT as RUNTIME_STAGING_SLOTS,
+    C3_RAW_STORE_PROVIDER_DOMAINS as RUNTIME_PROVIDER_DOMAINS,
 };
 
 #[cfg(target_os = "scriptos")]
@@ -248,7 +250,7 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
         let staging = RawStoreObjectPutStagingArena::<RUNTIME_STAGING_SLOTS>::new(staging_pages)?;
         let streams = RawStoreObjectPutStreamTable::<RUNTIME_STAGING_SLOTS>::new(
             mounted.physical_closure().store_id(),
-            &RUNTIME_DOMAIN_BINDINGS,
+            &RUNTIME_PROVIDER_DOMAINS,
         )?;
         let streams = stream_storage.write(streams);
         Ok(Self {

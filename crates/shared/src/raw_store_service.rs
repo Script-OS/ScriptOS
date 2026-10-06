@@ -66,7 +66,7 @@ pub const RAW_STORE_BUFFER_DESCRIPTOR_MAX_BYTES: usize = InvocationDescriptorHea
 const RAW_STORE_SESSION_OBSERVATION_MAGIC: [u8; 8] = *b"SOSRSES1";
 const RAW_STORE_REF_OBSERVATION_MAGIC: [u8; 8] = *b"SOSRREF1";
 const RAW_STORE_OBSERVATION_REVISION: u16 = 1;
-pub const RAW_STORE_BOOT_DOMAIN_MAX_BINDINGS: usize = 16;
+pub const RAW_STORE_PROVIDER_MAX_DOMAINS: usize = 16;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RawStoreEncodedBufferDescriptor {
@@ -158,7 +158,7 @@ pub const fn raw_store_boot_operation_mask(operations: &[OperationId]) -> Option
 pub const fn raw_store_boot_domain_bindings_are_canonical(
     bindings: &[RawStoreBootDomainBinding],
 ) -> bool {
-    if bindings.len() > RAW_STORE_BOOT_DOMAIN_MAX_BINDINGS {
+    if bindings.len() > RAW_STORE_PROVIDER_MAX_DOMAINS {
         return false;
     }
     let mut index = 0;
@@ -176,6 +176,23 @@ pub const fn raw_store_boot_domain_bindings_are_canonical(
                 return false;
             }
             prior += 1;
+        }
+        index += 1;
+    }
+    true
+}
+
+/// Validate the provider's fixed, numeric raw-domain slot order.
+pub const fn raw_store_provider_domains_are_canonical(domains: &[RawStoreDomainId]) -> bool {
+    if domains.len() > RAW_STORE_PROVIDER_MAX_DOMAINS {
+        return false;
+    }
+    let mut index = 0;
+    while index < domains.len() {
+        if domains[index].raw() == 0
+            || (index != 0 && domains[index - 1].raw() >= domains[index].raw())
+        {
+            return false;
         }
         index += 1;
     }
@@ -1084,7 +1101,7 @@ impl<'pages, const SLOTS: usize> RawStoreObjectPutStagingArena<'pages, SLOTS> {
         let expected_pages = SLOTS
             .checked_mul(RAW_STORE_OBJECT_PUT_STAGING_PAGES_PER_SLOT)
             .ok_or(RawStoreObjectPutStreamError::InvalidArena)?;
-        if SLOTS > RAW_STORE_BOOT_DOMAIN_MAX_BINDINGS || pages.len() != expected_pages {
+        if SLOTS > RAW_STORE_PROVIDER_MAX_DOMAINS || pages.len() != expected_pages {
             return Err(RawStoreObjectPutStreamError::InvalidArena);
         }
         pages.fill([0; RAW_STORE_PAGE_BYTES]);
@@ -1335,18 +1352,18 @@ pub struct RawStoreObjectPutStreamTable<const SLOTS: usize> {
 impl<const SLOTS: usize> RawStoreObjectPutStreamTable<SLOTS> {
     pub fn new(
         store_id: [u8; 32],
-        bindings: &[RawStoreBootDomainBinding],
+        provider_domains: &[RawStoreDomainId],
     ) -> Result<Self, RawStoreObjectPutStreamError> {
-        if SLOTS > RAW_STORE_BOOT_DOMAIN_MAX_BINDINGS
+        if SLOTS > RAW_STORE_PROVIDER_MAX_DOMAINS
             || store_id.iter().all(|byte| *byte == 0)
-            || bindings.len() > SLOTS
-            || !raw_store_boot_domain_bindings_are_canonical(bindings)
+            || provider_domains.len() != SLOTS
+            || !raw_store_provider_domains_are_canonical(provider_domains)
         {
             return Err(RawStoreObjectPutStreamError::InvalidPolicy);
         }
         let mut domains = [None; SLOTS];
-        for (slot, binding) in bindings.iter().enumerate() {
-            domains[slot] = Some(binding.domain);
+        for (slot, domain) in domains.iter_mut().enumerate() {
+            *domain = Some(provider_domains[slot]);
         }
         Ok(Self {
             store_id,
@@ -2724,29 +2741,170 @@ mod tests {
     }
 
     #[cfg(feature = "raw-store-format")]
-    fn stream_bindings() -> [RawStoreBootDomainBinding; 2] {
+    fn stream_domains() -> [RawStoreDomainId; 2] {
         [
-            RawStoreBootDomainBinding {
-                root_role_id: 6,
-                domain: RawStoreDomainId::new(7).unwrap(),
-                operation_mask: raw_store_boot_operation_mask(&RAW_STORE_SERVICE_OPERATIONS)
-                    .unwrap(),
-            },
-            RawStoreBootDomainBinding {
-                root_role_id: 7,
-                domain: RawStoreDomainId::new(8).unwrap(),
-                operation_mask: raw_store_boot_operation_mask(&RAW_STORE_SERVICE_OPERATIONS)
-                    .unwrap(),
-            },
+            RawStoreDomainId::new(7).unwrap(),
+            RawStoreDomainId::new(8).unwrap(),
         ]
+    }
+
+    #[cfg(feature = "raw-store-format")]
+    #[test]
+    fn stream_table_requires_exact_canonical_provider_domains() {
+        let domains = stream_domains();
+        assert!(RawStoreObjectPutStreamTable::<2>::new([1; 32], &domains).is_ok());
+        assert!(matches!(
+            RawStoreObjectPutStreamTable::<2>::new([1; 32], &domains[..1]),
+            Err(RawStoreObjectPutStreamError::InvalidPolicy)
+        ));
+        assert!(matches!(
+            RawStoreObjectPutStreamTable::<1>::new([1; 32], &domains),
+            Err(RawStoreObjectPutStreamError::InvalidPolicy)
+        ));
+        let duplicate = [domains[0], domains[0]];
+        assert!(matches!(
+            RawStoreObjectPutStreamTable::<2>::new([1; 32], &duplicate),
+            Err(RawStoreObjectPutStreamError::InvalidPolicy)
+        ));
+        let unsorted = [domains[1], domains[0]];
+        assert!(matches!(
+            RawStoreObjectPutStreamTable::<2>::new([1; 32], &unsorted),
+            Err(RawStoreObjectPutStreamError::InvalidPolicy)
+        ));
+        assert!(matches!(
+            RawStoreObjectPutStreamTable::<2>::new([0; 32], &domains),
+            Err(RawStoreObjectPutStreamError::InvalidPolicy)
+        ));
+        let too_many: [RawStoreDomainId; RAW_STORE_PROVIDER_MAX_DOMAINS + 1] =
+            core::array::from_fn(|index| RawStoreDomainId::new(index as u64 + 1).unwrap());
+        assert!(matches!(
+            RawStoreObjectPutStreamTable::<{ RAW_STORE_PROVIDER_MAX_DOMAINS + 1 }>::new(
+                [1; 32], &too_many,
+            ),
+            Err(RawStoreObjectPutStreamError::InvalidPolicy)
+        ));
+        assert!(RawStoreDomainId::new(0).is_none());
+    }
+
+    #[cfg(feature = "raw-store-format")]
+    #[test]
+    fn nine_domain_stream_table_isolated_fresh_chunk_abort_and_scrub() {
+        const SLOTS: usize = 9;
+        let raw_domains = [509, 731, 211, 907, 103, 613, 307, 809, 401];
+        let policy_bindings: [crate::boot_policy::M1RawStoreCallerBinding; SLOTS] =
+            core::array::from_fn(|index| crate::boot_policy::M1RawStoreCallerBinding {
+                caller: crate::boot_policy::M1_RAW_STORE_CALLERS[index],
+                domain: RawStoreDomainId::new(raw_domains[index]).unwrap(),
+                operation_mask: 1,
+            });
+        let policy = crate::boot_policy::M1RawStorePolicyProfile::new(&policy_bindings).unwrap();
+        let domains: [RawStoreDomainId; SLOTS] = policy.domains();
+        assert_eq!(
+            domains.map(RawStoreDomainId::raw),
+            [103, 211, 307, 401, 509, 613, 731, 809, 907]
+        );
+        let mut pages =
+            vec![[0xa5; RAW_STORE_PAGE_BYTES]; SLOTS * RAW_STORE_OBJECT_PUT_STAGING_PAGES_PER_SLOT];
+        let mut arena = RawStoreObjectPutStagingArena::<SLOTS>::new(&mut pages).unwrap();
+        let mut table = RawStoreObjectPutStreamTable::<SLOTS>::new([0x51; 32], &domains).unwrap();
+        let payloads: [[u8; 4]; SLOTS] =
+            core::array::from_fn(|index| [index as u8 + 1, 0x41, 0x52, 0x63]);
+        let intents: [RawStoreObjectPutIntent; SLOTS] = core::array::from_fn(|index| {
+            RawStoreObjectPutIntent::new(
+                [0x51; 32],
+                domains[index],
+                10 + index as u64,
+                object_id(&payloads[index]),
+                payloads[index].len() as u64,
+            )
+            .unwrap()
+        });
+
+        for index in 0..SLOTS {
+            table
+                .begin_fresh(
+                    RawStoreFreshObjectPutStream::for_test(intents[index], 20).unwrap(),
+                    &mut arena,
+                )
+                .unwrap();
+            table
+                .write_chunk(
+                    domains[index],
+                    10 + index as u64,
+                    0,
+                    &payloads[index][..2],
+                    &mut arena,
+                )
+                .unwrap();
+            table
+                .write_chunk(
+                    domains[index],
+                    10 + index as u64,
+                    2,
+                    &payloads[index][2..],
+                    &mut arena,
+                )
+                .unwrap();
+        }
+        assert_eq!(
+            table.begin_fresh(
+                RawStoreFreshObjectPutStream::for_test(
+                    RawStoreObjectPutIntent::new(
+                        [0x51; 32],
+                        RawStoreDomainId::new(999).unwrap(),
+                        20,
+                        [0x77; 32],
+                        1
+                    )
+                    .unwrap(),
+                    20,
+                )
+                .unwrap(),
+                &mut arena,
+            ),
+            Err(RawStoreObjectPutStreamError::DomainNotBound)
+        );
+        let conflict =
+            RawStoreObjectPutIntent::new([0x51; 32], domains[4], 15, [0x77; 32], 1).unwrap();
+        assert_eq!(
+            table.begin_fresh(
+                RawStoreFreshObjectPutStream::for_test(conflict, 20).unwrap(),
+                &mut arena
+            ),
+            Err(RawStoreObjectPutStreamError::Conflict)
+        );
+        for index in 0..SLOTS {
+            assert_eq!(arena.slot_page(index, 0).unwrap()[..4], payloads[index]);
+        }
+
+        assert_eq!(
+            table.abort(domains[4], 14, &mut arena),
+            Ok(RawStoreObjectPutAbortResult::VolatileAborted)
+        );
+        assert!(arena
+            .slot_pages(4, RAW_STORE_OBJECT_PUT_STAGING_PAGES_PER_SLOT)
+            .unwrap()
+            .iter()
+            .flatten()
+            .all(|byte| *byte == 0));
+        for index in (0..SLOTS).filter(|index| *index != 4) {
+            assert_eq!(arena.slot_page(index, 0).unwrap()[..4], payloads[index]);
+        }
+
+        table.scrub();
+        assert_eq!(
+            table.write_chunk(domains[0], 10, 0, &payloads[0], &mut arena),
+            Err(RawStoreObjectPutStreamError::DomainNotBound)
+        );
+        assert!(table.domains.iter().all(Option::is_none));
     }
 
     #[cfg(feature = "raw-store-format")]
     #[test]
     fn object_put_stream_retries_freeze_and_durable_scrub_are_exact() {
         const SLOTS: usize = 2;
-        let bindings = stream_bindings();
-        let domain = bindings[0].domain;
+        let bindings = stream_domains();
+        let domain = bindings[0];
         let mut pages =
             vec![[0xa5; RAW_STORE_PAGE_BYTES]; SLOTS * RAW_STORE_OBJECT_PUT_STAGING_PAGES_PER_SLOT];
         let mut arena = RawStoreObjectPutStagingArena::<SLOTS>::new(&mut pages).unwrap();
@@ -2901,8 +3059,8 @@ mod tests {
     #[test]
     fn object_put_stream_table_scrub_closes_domains_without_scrubbing_arena_payload() {
         const SLOTS: usize = 2;
-        let bindings = stream_bindings();
-        let domain = bindings[0].domain;
+        let bindings = stream_domains();
+        let domain = bindings[0];
         let mut pages =
             vec![[0xa5; RAW_STORE_PAGE_BYTES]; SLOTS * RAW_STORE_OBJECT_PUT_STAGING_PAGES_PER_SLOT];
         let mut arena = RawStoreObjectPutStagingArena::<SLOTS>::new(&mut pages).unwrap();
@@ -2977,28 +3135,23 @@ mod tests {
     #[test]
     fn object_put_streams_are_domain_local_and_invalid_payload_stays_abortable() {
         const SLOTS: usize = 2;
-        let bindings = stream_bindings();
+        let bindings = stream_domains();
         let mut pages =
             vec![[0x5a; RAW_STORE_PAGE_BYTES]; SLOTS * RAW_STORE_OBJECT_PUT_STAGING_PAGES_PER_SLOT];
         let mut arena = RawStoreObjectPutStagingArena::<SLOTS>::new(&mut pages).unwrap();
         let mut table = RawStoreObjectPutStreamTable::<SLOTS>::new([0x51; 32], &bindings).unwrap();
         let first =
-            RawStoreObjectPutIntent::new([0x51; 32], bindings[0].domain, 7, [0x71; 32], 4).unwrap();
+            RawStoreObjectPutIntent::new([0x51; 32], bindings[0], 7, [0x71; 32], 4).unwrap();
         let second_bytes = [9u8; 4];
-        let second = RawStoreObjectPutIntent::new(
-            [0x51; 32],
-            bindings[1].domain,
-            8,
-            object_id(&second_bytes),
-            4,
-        )
-        .unwrap();
+        let second =
+            RawStoreObjectPutIntent::new([0x51; 32], bindings[1], 8, object_id(&second_bytes), 4)
+                .unwrap();
         let first_admission = RawStoreFreshObjectPutStream::for_test(first, 10).unwrap();
         let second_admission = RawStoreFreshObjectPutStream::for_test(second, 10).unwrap();
         table.begin_fresh(first_admission, &mut arena).unwrap();
         table.begin_fresh(second_admission, &mut arena).unwrap();
         let other_store =
-            RawStoreObjectPutIntent::new([0x52; 32], bindings[0].domain, 9, [0x72; 32], 4).unwrap();
+            RawStoreObjectPutIntent::new([0x52; 32], bindings[0], 9, [0x72; 32], 4).unwrap();
         assert_eq!(
             table.begin_fresh(
                 RawStoreFreshObjectPutStream::for_test(other_store, 10).unwrap(),
@@ -3009,7 +3162,7 @@ mod tests {
         assert_eq!(
             table.begin_fresh(
                 RawStoreFreshObjectPutStream::for_test(
-                    RawStoreObjectPutIntent::new([0x51; 32], bindings[0].domain, 9, [0x72; 32], 4,)
+                    RawStoreObjectPutIntent::new([0x51; 32], bindings[0], 9, [0x72; 32], 4,)
                         .unwrap(),
                     10,
                 )
@@ -3019,7 +3172,7 @@ mod tests {
             Err(RawStoreObjectPutStreamError::Conflict)
         );
         table
-            .write_chunk(bindings[0].domain, 7, 0, &[1, 2, 3, 4], &mut arena)
+            .write_chunk(bindings[0], 7, 0, &[1, 2, 3, 4], &mut arena)
             .unwrap();
         assert!(matches!(
             table.prepare_commit(
@@ -3033,14 +3186,14 @@ mod tests {
             ))
         ));
         assert_eq!(
-            table.abort(bindings[0].domain, 7, &mut arena),
+            table.abort(bindings[0], 7, &mut arena),
             Ok(RawStoreObjectPutAbortResult::VolatileAborted)
         );
         table
-            .write_chunk(bindings[1].domain, 8, 0, &second_bytes, &mut arena)
+            .write_chunk(bindings[1], 8, 0, &second_bytes, &mut arena)
             .unwrap();
         assert_eq!(
-            table.abort(bindings[1].domain, 8, &mut arena),
+            table.abort(bindings[1], 8, &mut arena),
             Ok(RawStoreObjectPutAbortResult::VolatileAborted)
         );
         assert!(arena.pages.iter().flatten().all(|byte| *byte == 0));
@@ -3050,7 +3203,7 @@ mod tests {
     #[test]
     fn object_put_commit_readmission_replays_or_scrubs_stale_streams() {
         const SLOTS: usize = 2;
-        let bindings = stream_bindings();
+        let bindings = stream_domains();
         let mut pages =
             vec![[0xa5; RAW_STORE_PAGE_BYTES]; SLOTS * RAW_STORE_OBJECT_PUT_STAGING_PAGES_PER_SLOT];
         let mut arena = RawStoreObjectPutStagingArena::<SLOTS>::new(&mut pages).unwrap();
@@ -3058,7 +3211,7 @@ mod tests {
         let first_bytes = [1u8, 2, 3, 4];
         let first = RawStoreObjectPutIntent::new(
             [0x51; 32],
-            bindings[0].domain,
+            bindings[0],
             7,
             object_id(&first_bytes),
             first_bytes.len() as u64,
@@ -3067,7 +3220,7 @@ mod tests {
         let second_bytes = [5u8, 6, 7, 8];
         let second = RawStoreObjectPutIntent::new(
             [0x51; 32],
-            bindings[1].domain,
+            bindings[1],
             8,
             object_id(&second_bytes),
             second_bytes.len() as u64,
@@ -3080,7 +3233,7 @@ mod tests {
             )
             .unwrap();
         table
-            .write_chunk(bindings[0].domain, 7, 0, &first_bytes, &mut arena)
+            .write_chunk(bindings[0], 7, 0, &first_bytes, &mut arena)
             .unwrap();
         table
             .begin_fresh(
@@ -3089,9 +3242,9 @@ mod tests {
             )
             .unwrap();
         table
-            .write_chunk(bindings[1].domain, 8, 0, &second_bytes, &mut arena)
+            .write_chunk(bindings[1], 8, 0, &second_bytes, &mut arena)
             .unwrap();
-        assert_eq!(table.intent_for_commit(bindings[0].domain, 7), Ok(first));
+        assert_eq!(table.intent_for_commit(bindings[0], 7), Ok(first));
 
         let receipt = RawStoreWalkedReceiptEntry::for_test(
             first.mutation_intent(),
@@ -3169,7 +3322,7 @@ mod tests {
             RawStoreObjectPutCommitAdmission::Stale
         ));
         assert_eq!(
-            table.intent_for_commit(bindings[1].domain, 8),
+            table.intent_for_commit(bindings[1], 8),
             Err(RawStoreObjectPutStreamError::NotFound)
         );
         assert!(arena
@@ -3184,8 +3337,8 @@ mod tests {
     #[test]
     fn object_put_durable_replay_never_restores_staging_bytes() {
         const SLOTS: usize = 2;
-        let bindings = stream_bindings();
-        let domain = bindings[0].domain;
+        let bindings = stream_domains();
+        let domain = bindings[0];
         let mut pages =
             vec![[0xa5; RAW_STORE_PAGE_BYTES]; SLOTS * RAW_STORE_OBJECT_PUT_STAGING_PAGES_PER_SLOT];
         let mut arena = RawStoreObjectPutStagingArena::<SLOTS>::new(&mut pages).unwrap();
@@ -3934,7 +4087,8 @@ mod tests {
             received.current_sender = caller;
             received
         }
-        let empty = [];
+        let empty: [RawStoreBootDomainBinding; 0] = [];
+        let empty_domains: [RawStoreDomainId; 0] = [];
         assert!(raw_store_boot_domain_bindings_are_canonical(&empty));
         assert_eq!(
             authorize_raw_store_boot_request(received(caller()), 5, 1, &empty),
@@ -3944,7 +4098,7 @@ mod tests {
         {
             let mut no_pages: [[u8; RAW_STORE_PAGE_BYTES]; 0] = [];
             assert!(RawStoreObjectPutStagingArena::<0>::new(&mut no_pages).is_ok());
-            assert!(RawStoreObjectPutStreamTable::<0>::new([1; 32], &empty).is_ok());
+            assert!(RawStoreObjectPutStreamTable::<0>::new([1; 32], &empty_domains).is_ok());
         }
 
         let first = RawStoreDomainId::new(7).unwrap();

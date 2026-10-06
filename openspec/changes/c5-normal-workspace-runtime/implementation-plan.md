@@ -73,6 +73,8 @@ B1 的 [完整 root provenance 输入门](evidence/20261006-b1-source-provenance
 
 同一 B1 数据前置新增 [SYSTEM boot RawStore 三项投影](evidence/20261006-b1-system-boot-raw-bindings.md)：由 checked topology 将实际 SYSTEM role 与原九 caller policy 的 Audit/Package/Assembler domain/mask 配对并按真实 role 排序；非序数角色/独立策略值和 30 项 operation mask 行为已核对。合法 ordinary User、ordinary System（均在 SYSTEM workspace）及同 generation/同 role 的 normal-workspace BootRoot 均被 gate 拒绝。shared 默认配置 230 passed、`boot-handoff` 配置 273 passed，均 RC=0。该投影发生在 final kernel 批准之后，只是只读对账输入，不是无环 pre-ELF 编译值、grant 或 provider runtime table。仍需一个原 provisioning 闭环共同完成 pre-ELF 机器值到真实 RawStore ELF、初始 grant、Ready 与实测 staging 预算，再与 final topology 逐字段对账；ordinary/normal 的真实 grant 与 transport consumer 也未接线。不要由三行投影勾选 B1 2.2/2.3/2.5。
 
+原 B1 2.2/2.3 的 [RawStore consumer 迁移](evidence/20261006-b1-raw-provider-domains.md)已解除 stream constructor 对 boot role/mask 的依赖：同一 owner 的 stream table 仅消费严格数值升序、互异、长度恰等于 slot 数的业务 domain roster；原 boot bindings 继续由原 Receive 授权门消费。C3 保持零域/零页，C4 的四域从原四行 policy 的 domain 字段派生并排序，原 Ready、grant、operation mask 与 256 页保持同值。M1 从同一 checked 九 caller raw policy 提供 pre-ELF 域值投影；不从 final topology 或三项 SYSTEM boot subset 建立九域状态。实施范围限 shared policy/stream、原 RawStore owner 和现有完整 root artifact 验收。policy→九槽 host 接点、canonical/exact constructor 拒绝、原 stream 重试/提交/清理语料及实际 C3/C4 ELF 工件检查已通过；最终 shared 默认238、runtime feature351、packaging lib157/11 ignored及 actual1均RC=0；host 九槽不代表 M1 真实资源或授权已 freeze。真实 M1 ELF/Ready、唯一 provisioning 逐字段对账、ordinary/normal grants 和 transport 仍归原 2.2/2.3，seed failure 仍归 2.5。
+
 ### B2 — 一次性物化与分阶段启动
 
 | 项目 | 合同 |

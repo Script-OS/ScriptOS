@@ -111,6 +111,24 @@ impl M1RawStorePolicyProfile {
     pub const fn bindings(self) -> [M1RawStoreCallerBinding; 9] {
         self.bindings
     }
+
+    /// Numeric provider-domain projection of this checked nine-caller policy. This is a
+    /// pre-ELF business-value view only; it does not authorize runtime calls or select an image.
+    pub fn domains(self) -> [RawStoreDomainId; 9] {
+        let mut domains = self.bindings.map(|binding| binding.domain);
+        let mut index = 1;
+        while index < domains.len() {
+            let value = domains[index];
+            let mut insert = index;
+            while insert > 0 && domains[insert - 1].raw() > value.raw() {
+                domains[insert] = domains[insert - 1];
+                insert -= 1;
+            }
+            domains[insert] = value;
+            index += 1;
+        }
+        domains
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2294,5 +2312,28 @@ mod tests {
         let mut zero_mask = baseline.bindings();
         zero_mask[0].operation_mask = 0;
         assert!(M1RawStorePolicyProfile::new(&zero_mask).is_none());
+    }
+
+    #[test]
+    fn m1_provider_domain_projection_sorts_actual_values_without_losing_callers() {
+        let mut bindings = raw_store_policy().bindings();
+        let domains = [509, 731, 211, 907, 103, 613, 307, 809, 401];
+        for (index, (binding, domain)) in bindings.iter_mut().zip(domains).enumerate() {
+            binding.domain = RawStoreDomainId::new(domain).unwrap();
+            binding.operation_mask = 1 << index;
+        }
+        let profile = M1RawStorePolicyProfile::new(&bindings).unwrap();
+        assert_eq!(
+            profile.domains().map(RawStoreDomainId::raw),
+            [103, 211, 307, 401, 509, 613, 731, 809, 907]
+        );
+        assert_eq!(
+            profile.bindings().map(|binding| binding.caller),
+            M1_RAW_STORE_CALLERS
+        );
+        assert_eq!(
+            profile.bindings().map(|binding| binding.operation_mask),
+            [1, 2, 4, 8, 16, 32, 64, 128, 256]
+        );
     }
 }

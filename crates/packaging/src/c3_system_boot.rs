@@ -2290,7 +2290,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires the separately built formal Native raw-store ELF"]
+    #[ignore = "requires separately built C3/C4 raw-store ELFs via SCRIPTOS_{,C4_}RAW_STORE_ROOT_ELF"]
     fn formal_raw_store_elf_is_classified_and_revalidated() {
         let path = std::env::var("SCRIPTOS_RAW_STORE_ROOT_ELF")
             .expect("SCRIPTOS_RAW_STORE_ROOT_ELF must name the formal raw-store Native ELF");
@@ -2331,6 +2331,76 @@ mod tests {
             artifact.image().len(),
             artifact.package_revision_digest()
         );
+
+        let c4_path = std::env::var("SCRIPTOS_C4_RAW_STORE_ROOT_ELF")
+            .expect("SCRIPTOS_C4_RAW_STORE_ROOT_ELF must name the C4 raw-store Native ELF");
+        let c4_elf = std::fs::read(c4_path).expect("read SCRIPTOS_C4_RAW_STORE_ROOT_ELF");
+        let c4 = build_c4_raw_store_root_artifact(&c4_elf, policy, root_provenance(&signing_key))
+            .expect("build formal C4 raw-store root artifact with exact 256-page staging");
+        let c4_profile = c4.c4_raw_store_machine_boot_root_profile().unwrap();
+        assert_eq!(
+            profile.ready_contract_digest,
+            raw_store_ready_contract_digest()
+        );
+        assert_eq!(
+            c4_profile.ready_contract_digest,
+            c4_raw_store_ready_contract_digest()
+        );
+        assert_eq!(
+            c4_profile.grant_policy_revision,
+            profile.grant_policy_revision
+        );
+        assert_eq!(c4_profile.initial_handles.len(), 5);
+        assert_eq!(c4_profile.bulk_buffer_windows.len(), 2);
+        assert!(c4.machine_boot_root_profile().is_err());
+        assert!(artifact.c4_raw_store_machine_boot_root_profile().is_err());
+        assert!(
+            build_raw_store_root_artifact(&c4_elf, policy, root_provenance(&signing_key)).is_err()
+        );
+        assert!(
+            build_c4_raw_store_root_artifact(&elf, policy, root_provenance(&signing_key)).is_err()
+        );
+        let c4_plan = RootImagePlanView::parse(c4.plan()).unwrap();
+        assert_eq!(c4_plan.header().mapping_count, 8);
+        assert!(
+            shared::system_boot::raw_store_storage_security_classes_match(
+                c4_plan,
+                [
+                    c4_profile.bulk_buffer_windows[0].owner_mapping_index,
+                    c4_profile.bulk_buffer_windows[1].owner_mapping_index,
+                ],
+            )
+        );
+        let mapped_bytes = |view: RootImagePlanView<'_>| {
+            (0..view.header().mapping_count)
+                .map(|index| view.mapping(index as usize).unwrap().memory_bytes)
+                .sum::<u64>()
+        };
+        println!(
+            "formal C4 raw-store ELF={} plan={} image={} mapped_bytes={} C3_mapped_bytes={} staging_pages={} package_revision={:02x?}",
+            c4_elf.len(), c4.plan().len(), c4.image().len(), mapped_bytes(c4_plan),
+            mapped_bytes(plan), shared::system_boot::C4_RAW_STORE_OBJECT_PUT_STAGING_PAGE_COUNT,
+            c4.package_revision_digest()
+        );
+        if let Some(path) = std::env::var_os("SCRIPTOS_RAW_STORE_ARTIFACT_DIR") {
+            let directory = std::path::Path::new(&path);
+            std::fs::create_dir_all(directory).unwrap();
+            for (profile, artifact) in [("c3", &artifact), ("c4", &c4)] {
+                for (kind, bytes) in [
+                    ("plan", artifact.plan()),
+                    ("image", artifact.image()),
+                    ("context", artifact.execution_context()),
+                    ("handles", artifact.initial_handle_plan()),
+                    (
+                        "provenance",
+                        artifact.build_provenance_attestation().as_slice(),
+                    ),
+                ] {
+                    std::fs::write(directory.join(format!("{profile}-raw-store.{kind}")), bytes)
+                        .unwrap();
+                }
+            }
+        }
     }
 
     #[test]

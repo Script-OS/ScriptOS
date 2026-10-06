@@ -63,12 +63,12 @@ use crate::raw_store::{
 #[cfg(feature = "boot-handoff")]
 use crate::raw_store_service::{
     raw_store_boot_domain_bindings_are_canonical, raw_store_boot_operation_mask,
-    RawStoreBootDomainBinding, RAW_STORE_OBJECT_PUT_STAGING_PAGES_PER_SLOT,
-    RAW_STORE_REF_OBSERVATION_BYTES, RAW_STORE_SERVICE_INTERFACE_ID,
-    RAW_STORE_SERVICE_INTERFACE_REVISION, RAW_STORE_SERVICE_MAX_CHUNK_BYTES,
-    RAW_STORE_SERVICE_MAX_OBJECT_BYTES, RAW_STORE_SERVICE_OPERATIONS,
-    RAW_STORE_SERVICE_OPERATION_SET_ID, RAW_STORE_SERVICE_REPLY_SCHEMA_REVISION,
-    RAW_STORE_SESSION_OBSERVATION_BYTES,
+    raw_store_provider_domains_are_canonical, RawStoreBootDomainBinding,
+    RAW_STORE_OBJECT_PUT_STAGING_PAGES_PER_SLOT, RAW_STORE_REF_OBSERVATION_BYTES,
+    RAW_STORE_SERVICE_INTERFACE_ID, RAW_STORE_SERVICE_INTERFACE_REVISION,
+    RAW_STORE_SERVICE_MAX_CHUNK_BYTES, RAW_STORE_SERVICE_MAX_OBJECT_BYTES,
+    RAW_STORE_SERVICE_OPERATIONS, RAW_STORE_SERVICE_OPERATION_SET_ID,
+    RAW_STORE_SERVICE_REPLY_SCHEMA_REVISION, RAW_STORE_SESSION_OBSERVATION_BYTES,
 };
 #[cfg(feature = "boot-handoff")]
 use crate::{
@@ -614,6 +614,8 @@ pub const RAW_STORE_BOOT_DOMAIN_POLICY_REVISION: u32 = 2;
 /// C4 roots that consume them; predeclaring those domains here would bind nonexistent roles.
 #[cfg(feature = "boot-handoff")]
 pub const C3_RAW_STORE_BOOT_DOMAIN_BINDINGS: [RawStoreBootDomainBinding; 0] = [];
+#[cfg(feature = "boot-handoff")]
+pub const C3_RAW_STORE_PROVIDER_DOMAINS: [RawStoreDomainId; 0] = [];
 
 /// Exact provider-private ObjectPut staging shape for the C3 raw-store root package.
 /// C3 has no ObjectPut stream owner, so it also carries no provider-private staging pages.
@@ -653,6 +655,34 @@ pub const C4_RAW_STORE_BOOT_DOMAIN_BINDINGS: [RawStoreBootDomainBinding; 4] = [
     },
 ];
 #[cfg(feature = "boot-handoff")]
+pub const C4_RAW_STORE_PROVIDER_DOMAINS: [RawStoreDomainId;
+    C4_RAW_STORE_BOOT_DOMAIN_BINDINGS.len()] =
+    sort_c4_raw_store_provider_domains(C4_RAW_STORE_BOOT_DOMAIN_BINDINGS);
+
+#[cfg(feature = "boot-handoff")]
+const fn sort_c4_raw_store_provider_domains(
+    bindings: [RawStoreBootDomainBinding; C4_RAW_STORE_CLIENT_COUNT],
+) -> [RawStoreDomainId; C4_RAW_STORE_CLIENT_COUNT] {
+    let mut domains = [bindings[0].domain; C4_RAW_STORE_CLIENT_COUNT];
+    let mut index = 0;
+    while index < C4_RAW_STORE_CLIENT_COUNT {
+        domains[index] = bindings[index].domain;
+        index += 1;
+    }
+    index = 1;
+    while index < C4_RAW_STORE_CLIENT_COUNT {
+        let value = domains[index];
+        let mut insert = index;
+        while insert > 0 && domains[insert - 1].raw() > value.raw() {
+            domains[insert] = domains[insert - 1];
+            insert -= 1;
+        }
+        domains[insert] = value;
+        index += 1;
+    }
+    domains
+}
+#[cfg(feature = "boot-handoff")]
 pub const C4_RAW_STORE_OBJECT_PUT_STAGING_SLOT_COUNT: usize = C4_RAW_STORE_CLIENT_COUNT;
 #[cfg(feature = "boot-handoff")]
 pub const C4_RAW_STORE_OBJECT_PUT_STAGING_PAGE_COUNT: u32 =
@@ -662,15 +692,19 @@ pub const C4_RAW_STORE_OBJECT_PUT_STAGING_PAGE_COUNT: u32 =
 #[cfg(feature = "boot-handoff")]
 const _: () = assert!(
     C3_RAW_STORE_OBJECT_PUT_STAGING_SLOT_COUNT
-        <= crate::raw_store_service::RAW_STORE_BOOT_DOMAIN_MAX_BINDINGS
+        <= crate::raw_store_service::RAW_STORE_PROVIDER_MAX_DOMAINS
         && C3_RAW_STORE_BOOT_DOMAIN_BINDINGS.len() <= C3_RAW_STORE_OBJECT_PUT_STAGING_SLOT_COUNT
+        && C3_RAW_STORE_PROVIDER_DOMAINS.len() == C3_RAW_STORE_OBJECT_PUT_STAGING_SLOT_COUNT
+        && raw_store_provider_domains_are_canonical(&C3_RAW_STORE_PROVIDER_DOMAINS)
         && C3_RAW_STORE_OBJECT_PUT_STAGING_PAGE_COUNT as usize
             == C3_RAW_STORE_OBJECT_PUT_STAGING_SLOT_COUNT
                 * RAW_STORE_OBJECT_PUT_STAGING_PAGES_PER_SLOT
         && raw_store_boot_domain_bindings_are_canonical(&C4_RAW_STORE_BOOT_DOMAIN_BINDINGS)
         && C4_RAW_STORE_BOOT_DOMAIN_BINDINGS.len() == C4_RAW_STORE_OBJECT_PUT_STAGING_SLOT_COUNT
+        && C4_RAW_STORE_PROVIDER_DOMAINS.len() == C4_RAW_STORE_OBJECT_PUT_STAGING_SLOT_COUNT
+        && raw_store_provider_domains_are_canonical(&C4_RAW_STORE_PROVIDER_DOMAINS)
         && C4_RAW_STORE_OBJECT_PUT_STAGING_SLOT_COUNT
-            <= crate::raw_store_service::RAW_STORE_BOOT_DOMAIN_MAX_BINDINGS
+            <= crate::raw_store_service::RAW_STORE_PROVIDER_MAX_DOMAINS
         && C4_RAW_STORE_OBJECT_PUT_STAGING_PAGE_COUNT as usize
             == C4_RAW_STORE_OBJECT_PUT_STAGING_SLOT_COUNT
                 * RAW_STORE_OBJECT_PUT_STAGING_PAGES_PER_SLOT
@@ -3888,6 +3922,17 @@ mod tests {
                 ASSEMBLER_RAW_STORE_DOMAIN,
             ]
         );
+        #[cfg(feature = "boot-handoff")]
+        {
+            assert_eq!(C3_RAW_STORE_PROVIDER_DOMAINS, []);
+            let mut expected_domains =
+                C4_RAW_STORE_BOOT_DOMAIN_BINDINGS.map(|binding| binding.domain);
+            expected_domains.sort_unstable_by_key(|domain| domain.raw());
+            assert_eq!(C4_RAW_STORE_PROVIDER_DOMAINS, expected_domains);
+            assert!(raw_store_provider_domains_are_canonical(
+                &C4_RAW_STORE_PROVIDER_DOMAINS
+            ));
+        }
         assert_eq!(
             C4_RAW_STORE_CLIENT_COUNT,
             (C4_SYSTEM_ROOT_COUNT - C3_SYSTEM_ROOT_COUNT) as usize

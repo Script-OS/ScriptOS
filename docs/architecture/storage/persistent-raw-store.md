@@ -638,7 +638,7 @@ retry表，不能以裸全局BSS或提前写磁盘代替该边界。
 
 C4/M1 staging是长期service owner内部的显式arena，不是磁盘临时对象，也不能因为底层字节
 位于zero-file-byte private mapping就把BSS本身当authority。owner绑定exact mounted store id；
-当代Boot policy发布多少个互异base domain，service owner就为每个已发布domain固定一枚
+当代机器业务policy发布多少个互异base domain，service owner就为每个已发布domain固定一枚
 256 KiB slot。domain只能占用自己的slot，一个不结束的上传最多阻塞自身，不得耗尽其他
 domain的stream capacity。slot metadata与payload arena由同一不可复制owner联合管理；
 RawHandle、caller GVA、workspace id和Buffer attachment均不得存入跨调用状态。
@@ -648,7 +648,11 @@ C3 exact profile发布零个base domain，因而`RawStoreServiceOwner`的arena�
 或编译期future binding替代。C4的新raw-store PackageRevision则一次性发布四个boot-sealed
 base domain：Package、Identity、Credential与bootstrap assembler；新ReadyContract同时绑定
 每slot 64页、总计256页/1 MiB、exact staging mapping和canonical domain order。
-通用上限16不意味着C3或C4可预留未发布的slot。
+通用上限16不意味着C3或C4可预留未发布的slot。stream table消费严格数值升序的业务domain集合，
+其长度必须恰等于slot数；boot caller的role/domain/operation-mask表继续只由Receive授权门消费。
+M1业务域来自同一checked九caller raw policy，SYSTEM三个BootRoot授权行只是其中的subset，
+不能替代九域stream/staging roster。该业务值投影先于ELF构建，不包含最终kernel批准值；
+实际M1 ELF、Ready、grants与staging资源仍须由唯一机器provisioning共同批准并对账。
 
 root只在BootSession第二次Flush与generation promotion完成后，才一次性消费promoted
 generation owner，并把sealed boot context、live geometry、两枚exact block Buffer、受证明的唯一可变页
