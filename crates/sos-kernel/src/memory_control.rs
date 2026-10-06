@@ -1173,7 +1173,7 @@ impl MemoryControlAuthority {
             && owner_blueprint.root_index == C3_RAW_STORE_ROOT_INDEX
             && owner_blueprint.role.raw() == C3_ROOT_ROLE_IDS[C3_RAW_STORE_ROOT_INDEX as usize]
             && owner_blueprint.entry_contract == RAW_STORE_ENTRY_CONTRACT_ID
-            && owner_blueprint.dependency_mask == (1u16 << C3_BLOCK_DRIVER_ROOT_INDEX)
+            && owner_blueprint.dependency_mask & (1u16 << C3_BLOCK_DRIVER_ROOT_INDEX) != 0
             && owner_blueprint.bulk_buffer_window_count() == 2
             && owner_blueprint.bulk_buffer_window_policy_digest() == sealed.policy_set_digest()
             && [
@@ -1211,7 +1211,7 @@ impl MemoryControlAuthority {
             && sealed.owner_root_index() == C3_ENTROPY_ROOT_INDEX
             && owner_blueprint.root_index == C3_ENTROPY_ROOT_INDEX
             && owner_blueprint.role.raw() == C3_ROOT_ROLE_IDS[C3_ENTROPY_ROOT_INDEX as usize]
-            && owner_blueprint.dependency_mask == (1u16 << C3_RNG_DRIVER_ROOT_INDEX)
+            && owner_blueprint.dependency_mask & (1u16 << C3_RNG_DRIVER_ROOT_INDEX) != 0
             && sealed.profile().profile_key == ENTROPY_SOURCE_BULK_PROFILE_KEY
             && sealed.profile().endpoint_client_slot == ENTROPY_SOURCE_CLIENT_SLOT
             && sealed.profile().page_count == ENTROPY_SOURCE_BULK_PAGE_COUNT
@@ -3106,6 +3106,7 @@ fn digest_is_zero(digest: &[u8; 32]) -> bool {
 
 #[cfg(test)]
 mod tests {
+    extern crate std;
     use super::*;
     use crate::{
         capability::{HandleTable, ObjectAccess, MAX_HANDLES_PER_PROCESS},
@@ -4286,7 +4287,9 @@ mod tests {
                     3 => wrong.dependency_mask = 0,
                     4 => wrong.bulk_buffer_window_count = 1,
                     5 => wrong.bulk_buffer_window_policy_digest[0] ^= 1,
-                    _ => wrong.dependency_mask |= 1 << C3_RNG_DRIVER_ROOT_INDEX,
+                    // Full dependency equality is owned by Manifest admission. This leaf
+                    // must reject a nonempty graph that lacks its direct Block edge.
+                    _ => wrong.dependency_mask = 1 << C3_RNG_DRIVER_ROOT_INDEX,
                 }
                 assert_eq!(
                     derive(
@@ -4875,6 +4878,244 @@ mod tests {
                 PageShareMode::ReadBorrowed,
             ),
             Err(KernelStatus::OperationDenied)
+        );
+    }
+
+    // Host-only leaf integration: blueprint, activation binding and process publication are
+    // explicit fixtures. Plan/handle mapping shape and provider intent come from captured M1.
+    fn derive_actual_secret_bulk_case(
+        name: &str,
+        expected_object: u32,
+        owner_root: u32,
+        provider_root: u32,
+        owner_role: u64,
+        provider_role: u64,
+        entry: shared::startup_abi::EntryContractId,
+        provider_entry: shared::startup_abi::EntryContractId,
+        provider_interface: [u64; 2],
+        provider_revision: u32,
+        provider_operation_set: u64,
+        endpoint_slot: u32,
+        profiles: &[MachineBulkBufferWindowProfile],
+        dependencies: u16,
+    ) {
+        use shared::boot_root::{InitialHandlePlanView, RootImageMappingKind, RootImagePlanView};
+        let dir = std::path::PathBuf::from(
+            std::env::var_os("SCRIPTOS_B1_SYSTEM_ARTIFACT_DIR").expect("artifact input directory"),
+        );
+        let plan_bytes = std::fs::read(dir.join(std::format!("{name}.plan"))).unwrap();
+        let handles_bytes = std::fs::read(dir.join(std::format!("{name}.handles"))).unwrap();
+        let plan = RootImagePlanView::parse(&plan_bytes).unwrap();
+        let handles = InitialHandlePlanView::parse(&handles_bytes).unwrap();
+        assert_eq!(plan.header().root_image_bytes_object, expected_object);
+        let image_bytes = std::fs::read(dir.join(std::format!("{name}.image"))).unwrap();
+        plan.validate_image_bytes(expected_object, &image_bytes)
+            .unwrap();
+        let mut owner_mapping = crate::lifecycle::testutil::fixture_layout(
+            LaunchOperationId::new(70).unwrap(),
+            AssemblyRevision::new(71).unwrap(),
+        )
+        .mappings[2]
+            .unwrap();
+        for profile in profiles {
+            let actual = plan.mapping(profile.owner_mapping_index as usize).unwrap();
+            assert_eq!(actual.kind, RootImageMappingKind::ZeroedPrivate);
+            assert_eq!(actual.security_class, MemorySecurityClass::SystemSecret);
+            assert_eq!(actual.memory_bytes, crate::vm::PAGE_SIZE);
+            assert_eq!(actual.permissions.bits(), 0b11);
+            assert_eq!((actual.guard_low_bytes, actual.guard_high_bytes), (0, 0));
+            let intent = handles
+                .intent_at_slot(profile.endpoint_client_slot)
+                .unwrap();
+            assert_eq!(
+                intent.source_kind,
+                shared::boot_root::BootHandleSourceKind::EndpointClient
+            );
+            assert_eq!(intent.source_root_index, provider_root);
+            assert_eq!(intent.interface_id, provider_interface);
+            assert_eq!(intent.interface_revision, provider_revision);
+            assert_eq!(profile.endpoint_client_slot, endpoint_slot);
+        }
+        let actual = plan
+            .mapping(profiles[0].owner_mapping_index as usize)
+            .unwrap();
+        owner_mapping.binding.kind = crate::lifecycle::MappingObjectKind::Anonymous;
+        owner_mapping.binding.security_class = actual.security_class;
+        owner_mapping.binding.share = PageShareMode::Private;
+        owner_mapping.population = crate::lifecycle::MappingPopulation::FullyMapped;
+        owner_mapping.size = actual.memory_bytes;
+        owner_mapping.read = actual.permissions.read();
+        owner_mapping.write = actual.permissions.write();
+        owner_mapping.execute = actual.permissions.execute();
+        owner_mapping.content_sealed = false;
+        owner_mapping.guard_low_size = actual.guard_low_bytes;
+        owner_mapping.guard_high_size = actual.guard_high_bytes;
+
+        let digest = bulk_buffer_window_policy_projection_digest(
+            &profiles
+                .iter()
+                .copied()
+                .map(Some)
+                .collect::<std::vec::Vec<_>>(),
+            profiles.len(),
+        )
+        .unwrap();
+        let mut owner = blueprint(owner_root, owner_role, dependencies, digest);
+        owner.entry_contract = entry;
+        owner.bulk_buffer_window_count = profiles.len() as u32;
+        let mut provider = blueprint(provider_root, provider_role, 0, [0; 32]);
+        provider.entry_contract = provider_entry;
+
+        let mut lifecycle = Life::new(NoopPublication::new());
+        let mut objects = Objects::new();
+        let _owner_start = start_live_target(&mut lifecycle, &mut objects);
+        let provider_start = start_boot_live_target(
+            &mut lifecycle,
+            BootGenerationId::new(91).unwrap(),
+            RootRoleId::new(provider_role).unwrap(),
+            LaunchOperationId::new(502).unwrap(),
+        );
+        let provider_layout = crate::lifecycle::testutil::fixture_boot_layout(
+            LaunchOperationId::new(502).unwrap(),
+            AssemblyRevision::new(71).unwrap(),
+        );
+        let route = crate::endpoint::EndpointRoute {
+            provider: provider_start.process,
+            endpoint_epoch: 5,
+            publication: crate::endpoint::EndpointPublication {
+                package_instance_id: [provider_start.context.package_instance.raw(), 0],
+                workspace_id: [provider_start.context.workspace.workspace.raw(), 0],
+                interface_id: provider_interface,
+                interface_revision: provider_revision,
+                operation_set_id: provider_operation_set,
+                invocation_policy_id: 9,
+            },
+            policy_set_digest: crate::invocation::PolicySetDigest::from_authority([8; 32]),
+        };
+        let authority = MemoryControlAuthority::new();
+        for profile in profiles {
+            let sealed = MemoryControlBulkProfileBinding {
+                owner_root_index: owner_root,
+                profile: *profile,
+                policy_set_digest: digest,
+                endpoint: ObjectRef::new(HandleType::Endpoint, 2, 3).unwrap(),
+                published_request_id: None,
+            };
+            let derive = |owner, mapping, route, mode| {
+                authority.derive_bulk_provider_mapping_for_binding(
+                    &lifecycle,
+                    owner,
+                    mapping,
+                    sealed,
+                    provider,
+                    provider_start,
+                    route,
+                    VirtualLayoutReservationId::new(0, 1).unwrap(),
+                    provider_layout.seal.layout_window_start,
+                    mode,
+                )
+            };
+            let derived =
+                derive(owner, owner_mapping, route, PageShareMode::WriteTransferred).unwrap();
+            assert_eq!(derived.binding, owner_mapping.binding);
+            assert_eq!(
+                derived.binding.security_class,
+                MemorySecurityClass::SystemSecret
+            );
+            assert_eq!(derived.binding.share, PageShareMode::Private);
+            assert_eq!(
+                derived.population,
+                crate::lifecycle::MappingPopulation::CustodyLatent
+            );
+            assert_eq!(derived.base, provider_layout.seal.layout_window_start);
+            assert_eq!(derived.size, crate::vm::PAGE_SIZE);
+            assert!(derived.read && derived.write && !derived.execute);
+            let mut no_provider_edge = owner;
+            no_provider_edge.dependency_mask = 1 << shared::system_boot::C3_AUDIT_ROOT_INDEX;
+            assert!(derive(
+                no_provider_edge,
+                owner_mapping,
+                route,
+                PageShareMode::WriteTransferred
+            )
+            .is_err());
+            assert!(derive(owner, owner_mapping, route, PageShareMode::ReadBorrowed).is_err());
+            let mut ordinary = owner_mapping;
+            ordinary.binding.security_class = MemorySecurityClass::Ordinary;
+            if owner_root == shared::system_boot::C3_RAW_STORE_ROOT_INDEX {
+                assert_eq!(
+                    derive(owner, ordinary, route, PageShareMode::WriteTransferred),
+                    Err(KernelStatus::OperationDenied)
+                );
+            } else {
+                // The Secret leaf rejects this class; the existing generic branch admits
+                // Ordinary windows. Full admission has already frozen the actual plan class.
+                assert!(!MemoryControlAuthority::exact_entropy_secret_bulk_owner(
+                    owner, ordinary, sealed
+                ));
+                assert_eq!(
+                    derive(owner, ordinary, route, PageShareMode::WriteTransferred)
+                        .unwrap()
+                        .binding
+                        .security_class,
+                    MemorySecurityClass::Ordinary
+                );
+            }
+            let mut wrong_route = route;
+            wrong_route.publication.interface_id = [0x4242, 0];
+            assert!(derive(
+                owner,
+                owner_mapping,
+                wrong_route,
+                PageShareMode::WriteTransferred
+            )
+            .is_err());
+        }
+    }
+
+    #[test]
+    #[ignore = "requires captured M1 SYSTEM artifact parts in SCRIPTOS_B1_SYSTEM_ARTIFACT_DIR"]
+    fn actual_m1_raw_store_secret_bulk_runtime_leaf() {
+        use shared::{block_service::*, system_boot::*};
+        let profiles = packaging::qemu_virt_m1_c3::raw_store_bulk_buffer_profiles(3, 4).unwrap();
+        derive_actual_secret_bulk_case(
+            "raw-store",
+            23,
+            C3_RAW_STORE_ROOT_INDEX,
+            C3_BLOCK_DRIVER_ROOT_INDEX,
+            C3_ROOT_ROLE_IDS[C3_RAW_STORE_ROOT_INDEX as usize],
+            C3_ROOT_ROLE_IDS[C3_BLOCK_DRIVER_ROOT_INDEX as usize],
+            RAW_STORE_ENTRY_CONTRACT_ID,
+            BLOCK_DRIVER_ENTRY_CONTRACT_ID,
+            BLOCK_SERVICE_INTERFACE_ID,
+            BLOCK_SERVICE_INTERFACE_REVISION,
+            BLOCK_SERVICE_OPERATION_SET_ID,
+            RAW_STORE_BLOCK_ENDPOINT_SLOT,
+            &profiles,
+            (1 << C3_AUDIT_ROOT_INDEX) | (1 << C3_BLOCK_DRIVER_ROOT_INDEX),
+        );
+    }
+
+    #[test]
+    #[ignore = "requires captured M1 SYSTEM artifact parts in SCRIPTOS_B1_SYSTEM_ARTIFACT_DIR"]
+    fn actual_m1_entropy_secret_bulk_runtime_leaf() {
+        use shared::system_boot::*;
+        let profile = packaging::qemu_virt_m1_c3::entropy_source_bulk_profile(3).unwrap();
+        derive_actual_secret_bulk_case(
+            "entropy",
+            27,
+            C3_ENTROPY_ROOT_INDEX,
+            C3_RNG_DRIVER_ROOT_INDEX,
+            C3_ROOT_ROLE_IDS[C3_ENTROPY_ROOT_INDEX as usize],
+            C3_ROOT_ROLE_IDS[C3_RNG_DRIVER_ROOT_INDEX as usize],
+            ENTROPY_ENTRY_CONTRACT_ID,
+            RNG_DRIVER_ENTRY_CONTRACT_ID,
+            ENTROPY_SOURCE_INTERFACE_ID,
+            ENTROPY_SOURCE_INTERFACE_REVISION,
+            ENTROPY_SOURCE_OPERATION_SET_ID,
+            ENTROPY_SOURCE_CLIENT_SLOT,
+            &[profile],
+            (1 << C3_AUDIT_ROOT_INDEX) | (1 << C3_RNG_DRIVER_ROOT_INDEX),
         );
     }
 
