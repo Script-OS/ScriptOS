@@ -721,7 +721,7 @@ impl M1BootControlAuthority<'_> {
 #[must_use = "the immutable M1 parent must remain owned until both local loans close"]
 pub(crate) struct M1BootSourceBufferSeal {
     committed: M1CommittedBootAttempt,
-    source_policy: shared::m1_boot_source::M1BootSourcePolicy,
+    local_backings: [crate::boot_reservation::BootSourceApertureBacking; 2],
     source_reservation_epoch: u64,
     queue_reservation_epoch: u64,
     source: crate::boot_reservation::BootSourceReservation,
@@ -764,12 +764,28 @@ impl M1BootSourceBufferSeal {
             source
                 .seal()
                 .map_err(|_| BootStoreError::SourceReclaimFailed)?;
-            Ok(policy)
+            // Fix the original canonical placement facts once after mutable access is gone.
+            // Keeping values avoids a self-reference into the move-only parent; all later
+            // consumers still validate its live physical reservation before borrowing bytes.
+            let view = M1BootSourceView::parse(
+                source.bytes(),
+                policy,
+                &committed.selected.identity.source_digest(),
+            )
+            .map_err(|_| BootStoreError::SlotAuthenticationFailed)?;
+            let local_backings = source
+                .m1_local_aperture_backings(
+                    view,
+                    committed.selected.boot_attempt(),
+                    committed.selected.identity().physical_slot_generation(),
+                )
+                .map_err(|_| BootStoreError::InvalidSourceSeal)?;
+            Ok(local_backings)
         })();
         match result {
-            Ok(source_policy) => Ok(Self {
+            Ok(local_backings) => Ok(Self {
                 committed,
-                source_policy,
+                local_backings,
                 source_reservation_epoch: source.epoch(),
                 queue_reservation_epoch: quiesced.queue_reservation_epoch(),
                 source,
@@ -781,37 +797,22 @@ impl M1BootSourceBufferSeal {
         }
     }
 
-    pub(crate) fn source_view(&self) -> Result<M1BootSourceView<'_>, BootStoreError> {
-        if self.parent_release_digest.is_some() {
-            return Err(BootStoreError::ConflictingSourceClosure);
-        }
-        M1BootSourceView::parse(
-            self.source.bytes(),
-            self.source_policy,
-            &self.committed.selected.identity.source_digest(),
-        )
-        .map_err(|_| BootStoreError::SlotAuthenticationFailed)
-    }
-
-    /// Canonical SYSTEM/normal placement facts borrowed from this authenticated parent.
-    /// The original owner retains the parent and quiesce receipt; deriving these facts neither
-    /// borrows a VM loan nor permits a local terminal or parent release.
+    /// Canonical SYSTEM/normal placement facts fixed by the full gate and immutable seal.
+    /// Copying facts grants no loan or release. Reject a closed or stale reservation before
+    /// returning them; consumers borrow their exact slices only while this parent remains live.
     pub(crate) fn local_aperture_backings(
         &self,
     ) -> Result<[crate::boot_reservation::BootSourceApertureBacking; 2], BootStoreError> {
+        if self.parent_release_digest.is_some() {
+            return Err(BootStoreError::ConflictingSourceClosure);
+        }
         if self.source.epoch() != self.source_reservation_epoch {
             return Err(BootStoreError::InvalidSourceSeal);
         }
         self.source
-            .m1_local_aperture_backings(
-                self.source_view()?,
-                self.committed.selected.boot_attempt(),
-                self.committed
-                    .selected
-                    .identity()
-                    .physical_slot_generation(),
-            )
-            .map_err(|_| BootStoreError::InvalidSourceSeal)
+            .aperture_backing()
+            .map_err(|_| BootStoreError::InvalidSourceSeal)?;
+        Ok(self.local_backings)
     }
 
     pub(crate) const fn committed(&self) -> M1CommittedBootAttempt {
@@ -830,7 +831,7 @@ impl M1BootSourceBufferSeal {
                 .ok_or(BootStoreError::InvalidSourceSeal)?;
             Ok(super::BootSourcePresentation {
                 lease: shared::boot_bundle::BootBundleSourceLeaseReceipt::from_m1_local(identity),
-                generation_sequence: self.source_policy.generation_sequence,
+                generation_sequence: self.committed.selected.identity().generation_sequence(),
                 trust_policy_epoch: self.committed.selected.trust_policy_epoch,
                 machine_policy_digest: self.committed.selected.machine_policy_digest,
                 block_resource_digest: self.committed.selected.resource.resource_digest(),
@@ -1084,14 +1085,14 @@ impl super::BootSourceLeaseAuthority {
     ) -> Option<super::BootKernelMaterializationSource<'_>> {
         match &self.state {
             super::BootSourceLeaseState::M1Sealed(parent) => {
-                let index = M1BootSourceBufferSeal::local_index(workspace).ok()?;
                 let presentation = self.presentation_for(workspace)?;
-                let view = parent.source_view().ok()?;
-                let bytes = if index == 0 {
-                    view.system_bundle().bytes()
-                } else {
-                    view.normal_bundle().bytes()
-                };
+                // presentation_for checked this exact live reservation and local loan.
+                // The complete identity and canonical bounds came from the original seal.
+                let identity = presentation.lease().m1_local_source()?;
+                let offset = usize::try_from(identity.local_offset()).ok()?;
+                let length = usize::try_from(identity.local_bytes()).ok()?;
+                let end = offset.checked_add(length)?;
+                let bytes = parent.source.bytes().get(offset..end)?;
                 Some(super::BootKernelMaterializationSource {
                     presentation,
                     bytes,
