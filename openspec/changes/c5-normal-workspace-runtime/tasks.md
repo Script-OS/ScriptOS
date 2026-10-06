@@ -16,6 +16,8 @@
 
 2.2/2.3 的实现前置及验收补充见[无环构建审计](../poc-to-target-cutover/reviews/20261005-b1-kernel-build-graph-review.md)：局部编译输入先于 kernel ELF，完整 machine manifest 后于 exact ELF revision；topology v3 在同一画像批准实际 plan/image 的固定局部索引和两个 object digest。真实生成/整组工件对账、同 policy 双序号及私有 handoff 的局部批准/全代关联须共同闭合。未交付前保持两项开放，不以规格修订或 codec 测试勾选。
 
+- [x] 2.3.1 修正原 RawStore/Entropy secret-bulk 消费者与 machine-approved M1 依赖图的冲突：保留直接 Block/RNG provider 边，完整图仍由原 Manifest policy 逐根精确批准；实际 M1 artifact plan/handles 在 Raw12、Entropy20 下接受，缺 provider、错来源/接口/mode 拒绝，Secret leaf 拒绝错误安全类，原 Manifest 拒绝 graph/plan-digest 漂移。固定输入反例和边界见[消费冲突证据](evidence/20261006-b1-m1-secret-bulk-consumption.md)。此为原 2.2/2.3 的独立输入消费片，不代表完整 SYSTEM9/NORMAL4 source、两 kernel、运行预算或 guest 已闭合。
+
 shared 已将两侧固定索引与 pair 摘要纳入 v3 画像值层，正反测试及明确未覆盖范围见[局部证据](evidence/20261005-b1-kernel-pair-policy.md)。它尚未从真实 kernel ELF 派生批准值，也未在 manifest/HiveBase 对 actual pair 执行核对，2.2/2.3 保持开放。
 
 2.2 的无环编译前置另有[本地 typed 源码投影与后置对账](evidence/20261006-b1-local-kernel-source.md)：复用原 root/grant/内存序列化器和 M1 同一结构检查，输出本 VM 的 epoch、角色选择、placement 与 stack/page-table 参数；生成 API 不接收任何最终 kernel 或全机摘要。合成两侧输入的源码编译回读只证明 host 投影闭环。真实 root artifact/provenance、唯一机器 provisioning、两份 kernel 构建及完整 manifest producer 和私有 handoff 尚未接线，2.2/2.3 不勾选。

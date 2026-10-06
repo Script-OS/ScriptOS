@@ -2109,7 +2109,7 @@ fn entropy_secret_bulk_window_matches_root(
     };
     root_index == C3_ENTROPY_ROOT_INDEX
         && root_role_id == expected_entropy_role
-        && dependency_mask == (1u16 << C3_RNG_DRIVER_ROOT_INDEX)
+        && dependency_mask & (1u16 << C3_RNG_DRIVER_ROOT_INDEX) != 0
         && profile.profile_key == ENTROPY_SOURCE_BULK_PROFILE_KEY
         && profile.endpoint_client_slot == ENTROPY_SOURCE_CLIENT_SLOT
         && profile.page_count == ENTROPY_SOURCE_BULK_PAGE_COUNT
@@ -2158,7 +2158,7 @@ fn raw_store_secret_bulk_windows_match_root(
     if root_index != C3_RAW_STORE_ROOT_INDEX
         || root_role_id != expected_role
         || entry_contract != RAW_STORE_ENTRY_CONTRACT_ID
-        || dependency_mask != (1u16 << C3_BLOCK_DRIVER_ROOT_INDEX)
+        || dependency_mask & (1u16 << C3_BLOCK_DRIVER_ROOT_INDEX) == 0
         || !dma_profiles.is_empty()
         || profiles.len() != 2
     {
@@ -4833,6 +4833,24 @@ mod tests {
                 BootServiceSetPolicyProfile::new_with_runtime_memory(roots, &memory).unwrap()
             }
         };
+        let mut wrong_dependency_roots = roots;
+        wrong_dependency_roots[1].direct_dependency_mask = 0;
+        let wrong_dependency_policy =
+            ManifestBootRootPolicy::new(3, make_profile(&wrong_dependency_roots)).unwrap();
+        assert_eq!(
+            verify_boot_root_plans(authenticated, &wrong_dependency_policy).unwrap_err(),
+            BootGenerationVerificationError::RootSetPolicyDenied
+        );
+
+        let mut wrong_plan_roots = roots;
+        wrong_plan_roots[1].root_image_plan_digest[0] ^= 1;
+        let wrong_plan_policy =
+            ManifestBootRootPolicy::new(3, make_profile(&wrong_plan_roots)).unwrap();
+        assert_eq!(
+            verify_boot_root_plans(authenticated, &wrong_plan_policy).unwrap_err(),
+            BootGenerationVerificationError::RootSetPolicyDenied
+        );
+
         let mut wrong_roots = roots;
         wrong_roots[1].root_image_bytes_digest[0] ^= 1;
         let wrong = ManifestBootRootPolicy::new(3, make_profile(&wrong_roots)).unwrap();
@@ -5468,6 +5486,27 @@ mod tests {
             &[],
             &profiles,
         ));
+        assert!(bulk_buffer_windows_match_root(
+            C3_RAW_STORE_ROOT_INDEX,
+            role,
+            entry,
+            (1u16 << shared::system_boot::C3_AUDIT_ROOT_INDEX)
+                | (1u16 << C3_BLOCK_DRIVER_ROOT_INDEX),
+            image,
+            handles,
+            &[],
+            &profiles,
+        ));
+        assert!(!bulk_buffer_windows_match_root(
+            C3_RAW_STORE_ROOT_INDEX,
+            role,
+            entry,
+            1u16 << shared::system_boot::C3_AUDIT_ROOT_INDEX,
+            image,
+            handles,
+            &[],
+            &profiles,
+        ));
 
         for (mapping_index, class) in [(2usize, 0u16), (3, 0), (4, 0), (6, 0), (5, 1)] {
             let mut changed = image_bytes.clone();
@@ -5624,6 +5663,204 @@ mod tests {
                 bad_profiles,
             ));
         }
+    }
+
+    fn actual_m1_artifact_parts(name: &str, expected_object: u32) -> (Vec<u8>, Vec<u8>) {
+        let directory = std::env::var_os("SCRIPTOS_B1_SYSTEM_ARTIFACT_DIR")
+            .map(std::path::PathBuf::from)
+            .expect("set SCRIPTOS_B1_SYSTEM_ARTIFACT_DIR to extracted artifact parts");
+        let plan_bytes = std::fs::read(directory.join(std::format!("{name}.plan"))).unwrap();
+        let image_bytes = std::fs::read(directory.join(std::format!("{name}.image"))).unwrap();
+        let handle_bytes = std::fs::read(directory.join(std::format!("{name}.handles"))).unwrap();
+        let plan = RootImagePlanView::parse(&plan_bytes).unwrap();
+        assert_eq!(plan.header().root_image_bytes_object, expected_object);
+        plan.validate_image_bytes(expected_object, &image_bytes)
+            .unwrap();
+        (plan_bytes, handle_bytes)
+    }
+
+    /// Uses producer-emitted M1 RawStore plan/handles. The current exact-graph Manifest gate
+    /// owns full dependency equality; this leaf predicate only needs its provider edge.
+    #[test]
+    #[ignore = "requires captured M1 SYSTEM artifact parts in SCRIPTOS_B1_SYSTEM_ARTIFACT_DIR"]
+    fn actual_m1_raw_store_artifact_bulk_control() {
+        let (plan_bytes, handle_bytes) = actual_m1_artifact_parts("raw-store", 23);
+        let plan = RootImagePlanView::parse(&plan_bytes).unwrap();
+        let handles = InitialHandlePlanView::parse(&handle_bytes).unwrap();
+        // These are the producer's exact owner indices in the retained SYSTEM9 artifact.
+        let profiles = packaging::qemu_virt_m1_c3::raw_store_bulk_buffer_profiles(3, 4).unwrap();
+        let root = C3_RAW_STORE_ROOT_INDEX;
+        let role = C3_ROOT_ROLE_IDS[root as usize];
+        let dependencies = (1u16 << shared::system_boot::C3_AUDIT_ROOT_INDEX)
+            | (1u16 << C3_BLOCK_DRIVER_ROOT_INDEX);
+        assert!(bulk_buffer_windows_match_root(
+            root,
+            role,
+            RAW_STORE_ENTRY_CONTRACT_ID,
+            dependencies,
+            plan,
+            handles,
+            &[],
+            &profiles,
+        ));
+        assert!(!bulk_buffer_windows_match_root(
+            root,
+            role,
+            RAW_STORE_ENTRY_CONTRACT_ID,
+            1u16 << shared::system_boot::C3_AUDIT_ROOT_INDEX,
+            plan,
+            handles,
+            &[],
+            &profiles,
+        ));
+        let record_index = (0..handles.header().entry_count as usize)
+            .find(|index| {
+                handles.intent(*index).unwrap().target_slot == RAW_STORE_BLOCK_ENDPOINT_SLOT
+            })
+            .unwrap();
+        let record = INITIAL_HANDLE_PLAN_HEADER_BYTES + record_index * INITIAL_HANDLE_RECORD_BYTES;
+        let mut wrong_origin = handle_bytes.clone();
+        put_u32(&mut wrong_origin, record + 16, C3_RNG_DRIVER_ROOT_INDEX);
+        assert!(!bulk_buffer_windows_match_root(
+            root,
+            role,
+            RAW_STORE_ENTRY_CONTRACT_ID,
+            dependencies,
+            plan,
+            InitialHandlePlanView::parse(&wrong_origin).unwrap(),
+            &[],
+            &profiles,
+        ));
+        let mut wrong_interface = handle_bytes.clone();
+        put_u64(&mut wrong_interface, record + 48, 0);
+        assert!(!bulk_buffer_windows_match_root(
+            root,
+            role,
+            RAW_STORE_ENTRY_CONTRACT_ID,
+            dependencies,
+            plan,
+            InitialHandlePlanView::parse(&wrong_interface).unwrap(),
+            &[],
+            &profiles,
+        ));
+        let mut ordinary_window = plan_bytes.clone();
+        put_u16(
+            &mut ordinary_window,
+            ROOT_IMAGE_PLAN_HEADER_BYTES + 3 * ROOT_IMAGE_MAPPING_BYTES + 2,
+            0b11,
+        );
+        assert!(!bulk_buffer_windows_match_root(
+            root,
+            role,
+            RAW_STORE_ENTRY_CONTRACT_ID,
+            dependencies,
+            RootImagePlanView::parse(&ordinary_window).unwrap(),
+            handles,
+            &[],
+            &profiles,
+        ));
+        let mut wrong_profiles = profiles;
+        wrong_profiles[0].mode = shared::boot_policy::MachineBulkBufferMode::ReadBorrowed;
+        assert!(!bulk_buffer_windows_match_root(
+            root,
+            role,
+            RAW_STORE_ENTRY_CONTRACT_ID,
+            dependencies,
+            plan,
+            handles,
+            &[],
+            &wrong_profiles,
+        ));
+    }
+
+    /// Uses producer-emitted M1 Entropy plan/handles and its captured profile owner index.
+    #[test]
+    #[ignore = "requires captured M1 SYSTEM artifact parts in SCRIPTOS_B1_SYSTEM_ARTIFACT_DIR"]
+    fn actual_m1_entropy_artifact_bulk_control() {
+        let (plan_bytes, handle_bytes) = actual_m1_artifact_parts("entropy", 27);
+        let plan = RootImagePlanView::parse(&plan_bytes).unwrap();
+        let handles = InitialHandlePlanView::parse(&handle_bytes).unwrap();
+        let profile = packaging::qemu_virt_m1_c3::entropy_source_bulk_profile(3).unwrap();
+        let root = C3_ENTROPY_ROOT_INDEX;
+        let role = C3_ROOT_ROLE_IDS[root as usize];
+        let dependencies =
+            (1u16 << shared::system_boot::C3_AUDIT_ROOT_INDEX) | (1u16 << C3_RNG_DRIVER_ROOT_INDEX);
+        assert!(bulk_buffer_windows_match_root(
+            root,
+            role,
+            shared::system_boot::ENTROPY_ENTRY_CONTRACT_ID,
+            dependencies,
+            plan,
+            handles,
+            &[],
+            &[profile],
+        ));
+        assert!(!bulk_buffer_windows_match_root(
+            root,
+            role,
+            shared::system_boot::ENTROPY_ENTRY_CONTRACT_ID,
+            1u16 << shared::system_boot::C3_AUDIT_ROOT_INDEX,
+            plan,
+            handles,
+            &[],
+            &[profile],
+        ));
+        let record_index = (0..handles.header().entry_count as usize)
+            .find(|index| handles.intent(*index).unwrap().target_slot == ENTROPY_SOURCE_CLIENT_SLOT)
+            .unwrap();
+        let record = INITIAL_HANDLE_PLAN_HEADER_BYTES + record_index * INITIAL_HANDLE_RECORD_BYTES;
+        let mut wrong_origin = handle_bytes.clone();
+        put_u32(&mut wrong_origin, record + 16, C3_BLOCK_DRIVER_ROOT_INDEX);
+        assert!(!bulk_buffer_windows_match_root(
+            root,
+            role,
+            shared::system_boot::ENTROPY_ENTRY_CONTRACT_ID,
+            dependencies,
+            plan,
+            InitialHandlePlanView::parse(&wrong_origin).unwrap(),
+            &[],
+            &[profile],
+        ));
+        let mut wrong_interface = handle_bytes.clone();
+        put_u64(&mut wrong_interface, record + 48, 0);
+        assert!(!bulk_buffer_windows_match_root(
+            root,
+            role,
+            shared::system_boot::ENTROPY_ENTRY_CONTRACT_ID,
+            dependencies,
+            plan,
+            InitialHandlePlanView::parse(&wrong_interface).unwrap(),
+            &[],
+            &[profile],
+        ));
+        let mut ordinary_window = plan_bytes.clone();
+        put_u16(
+            &mut ordinary_window,
+            ROOT_IMAGE_PLAN_HEADER_BYTES + 3 * ROOT_IMAGE_MAPPING_BYTES + 2,
+            0b11,
+        );
+        // Full admission freezes the mapping class in the approved plan digest. The generic
+        // dispatcher also admits ordinary windows; only this leaf defines the Secret contract.
+        assert!(!entropy_secret_bulk_window_matches_root(
+            root,
+            role,
+            dependencies,
+            RootImagePlanView::parse(&ordinary_window).unwrap(),
+            handles,
+            profile,
+        ));
+        let mut wrong_profile = profile;
+        wrong_profile.mode = shared::boot_policy::MachineBulkBufferMode::ReadBorrowed;
+        assert!(!bulk_buffer_windows_match_root(
+            root,
+            role,
+            shared::system_boot::ENTROPY_ENTRY_CONTRACT_ID,
+            dependencies,
+            plan,
+            handles,
+            &[],
+            &[wrong_profile],
+        ));
     }
 
     #[test]
@@ -5910,7 +6147,7 @@ mod tests {
     }
 
     #[test]
-    fn entropy_secret_bulk_profile_requires_exact_root_dependency_handle_and_mapping() {
+    fn entropy_secret_bulk_profile_requires_provider_dependency_and_exact_handle_mapping() {
         let image_bytes = entropy_root_image_plan(11, [0xC7; 32]);
         let image = RootImagePlanView::parse(&image_bytes).unwrap();
         let handle_bytes = handle_plan(&[
@@ -5944,6 +6181,26 @@ mod tests {
             C3_ROOT_ROLE_IDS[C3_ENTROPY_ROOT_INDEX as usize],
             EntryContractId::new([0xAA; 16]).unwrap(),
             1u16 << C3_RNG_DRIVER_ROOT_INDEX,
+            image,
+            handles,
+            &[],
+            &profile
+        ));
+        assert!(bulk_buffer_windows_match_root(
+            C3_ENTROPY_ROOT_INDEX,
+            C3_ROOT_ROLE_IDS[C3_ENTROPY_ROOT_INDEX as usize],
+            EntryContractId::new([0xAA; 16]).unwrap(),
+            (1u16 << shared::system_boot::C3_AUDIT_ROOT_INDEX) | (1u16 << C3_RNG_DRIVER_ROOT_INDEX),
+            image,
+            handles,
+            &[],
+            &profile
+        ));
+        assert!(!bulk_buffer_windows_match_root(
+            C3_ENTROPY_ROOT_INDEX,
+            C3_ROOT_ROLE_IDS[C3_ENTROPY_ROOT_INDEX as usize],
+            EntryContractId::new([0xAA; 16]).unwrap(),
+            1u16 << shared::system_boot::C3_AUDIT_ROOT_INDEX,
             image,
             handles,
             &[],
