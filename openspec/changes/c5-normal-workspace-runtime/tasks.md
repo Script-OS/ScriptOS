@@ -81,6 +81,8 @@ shared 已将两侧固定索引与 pair 摘要纳入 v3 画像值层，正反测
 
 ### 2026-10-06：B1 原 kernel receipt 身份闭包前置
 
+- [x] 2.3-kernel-receipt-identity 修复原 HiveBase kernel receipt 未消费完整 M1 身份的确定遗漏：原 lease tuple 进入 receipt 字段及 v4 摘要，原 Bound matcher 全等比较 Some/None 与九元组，mapper finalizer 核同一 source capability 身份；现行 single-kernel prepare 显式拒绝 Some。保存 fixed 旧代码两侧反例并用原 receipt/predicate、mapper 与实际 ScriptOS Native 库控制验收。不新增 route factory、Borrowed 状态或 native 准入；本子项不勾整体 2.3-kernel-identity，正向 authenticated M1 planner/physical route/actual pair、loan/双本地 terminal/parent release 继续原 2.3。 [证据与范围](evidence/20261006-b1-kernel-receipt-identity.md)。
+
 - [ ] 2.3-kernel-identity 在原 HiveBase kernel preparation/execution-record 内补齐 M1 来源与本地批准路由的数据闭包：从同一已认证 parent/local view 及原 Manifest/native machine profile 区分 single/SYSTEM/normal，完整九元组沿原 presentation、planner、kernel receipt/digest、Bound matcher 与 mapper capability 保留并全等核对；拒绝 Some/None、VM/logical workspace/outer digest/bounds、physical workspace/root/VMID 或实际 kernel pair 串线。该片仅修复原只读 preparation/record 前置，不单独铸 Borrowed、不发布 local 映射、不提前关闭 parent，不放开 SoS NativeNotAdmitted；实际 local loan、原 composite typed terminal 与双 VM 路由发布仍在原 2.3 共同闭合。[固定代码缺口与 compiler 独立复验](../poc-to-target-cutover/reviews/20261006-b1-local-compiler-fixed-review.md)。
 
 ### 2026-10-06：B1 原资源 freeze 的启动期预算精化

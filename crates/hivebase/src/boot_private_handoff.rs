@@ -350,6 +350,13 @@ pub(crate) fn commit_aperture(prepared: PreparedBootPrivateAperture) -> BootPriv
 }
 
 impl BootPrivateApertureMap {
+    /// Copyable local identity of this exact mapped source capability; no loan or closure right.
+    pub(crate) const fn m1_local_identity(
+        &self,
+    ) -> Option<shared::boot_bundle::M1LocalSourceIdentity> {
+        self.source.m1_local_identity()
+    }
+
     pub(crate) const fn workspace(&self) -> WorkspaceResourceIdentity {
         self.tables.workspace()
     }
@@ -2202,6 +2209,7 @@ mod tests {
             assert_eq!(root.0[SOURCE_ROOT_INDEX], 0);
             assert!(mid.0.iter().chain(mid.1.iter()).all(|pte| *pte == 0));
             let mut map = commit_aperture(prepared);
+            assert_eq!(map.m1_local_identity(), None);
             let root_target = (root.0[SOURCE_ROOT_INDEX] & !0x3ff) << 2;
             assert_eq!(root_target, mid.0.as_ptr() as usize);
             let mut seen = 0;
@@ -2322,6 +2330,8 @@ mod tests {
             )
             .unwrap(),
         );
+        assert_eq!(a.m1_local_identity(), Some(system_identity));
+        assert_eq!(b.m1_local_identity(), Some(normal_identity));
         let before_a = (root_a.0.to_vec(), mid_a.0.to_vec(), mid_a.1.to_vec());
         let before_b = (root_b.0.to_vec(), mid_b.0.to_vec(), mid_b.1.to_vec());
         // A legitimate peer token is rejected, and retaining HPA/length/parent epoch/local digest
@@ -2378,6 +2388,7 @@ mod tests {
         let root = a.hgatp_root();
         let prepared = a.preflight_close_source().unwrap();
         let closed = a.commit_close_source(prepared);
+        assert_eq!(a.m1_local_identity(), Some(system_identity));
         assert_eq!(closed.m1_local_identity(), Some(system_identity));
         assert_eq!(closed.workspace(), workspace());
         assert_eq!(closed.hgatp_root(), root);
@@ -2392,6 +2403,7 @@ mod tests {
         );
         let prepared = b.preflight_close_source().unwrap();
         let peer_closed = b.commit_close_source(prepared);
+        assert_eq!(b.m1_local_identity(), Some(normal_identity));
         assert_eq!(peer_closed.m1_local_identity(), Some(normal_identity));
         assert_eq!(peer_closed.workspace(), peer_workspace);
         assert_eq!(peer_closed.hgatp_root(), b.hgatp_root());

@@ -13,6 +13,7 @@ use core::sync::atomic::{compiler_fence, Ordering};
 
 use shared::boot_bundle::{
     boot_bundle_digest, boot_object_digest, BootBundleError, BootBundleView, BootObjectKind,
+    M1LocalSourceIdentity,
 };
 use shared::boot_kernel::{
     boot_generation_materialized_digest, kernel_bootstrap_binding_digest,
@@ -79,7 +80,7 @@ const PTE_D: usize = 1 << 7;
 
 const PLACEMENT_DOMAIN: &[u8] = b"ScriptOS HiveBaseKernelPlacement v1\0";
 const MAPPING_CONTENT_DOMAIN: &[u8] = b"ScriptOS HiveBaseKernelMappingContent v1\0";
-const RECEIPT_DOMAIN: &[u8] = b"ScriptOS HiveBaseKernelBootstrapReceipt v3\0";
+const RECEIPT_DOMAIN: &[u8] = b"ScriptOS HiveBaseKernelBootstrapReceipt v4\0";
 
 const _: () = {
     assert!(PAGES_PER_EXTENT == 512);
@@ -234,7 +235,10 @@ pub(crate) fn prepare_kernel_bootstrap<'a>(
     let presentation = source.presentation();
     let lease = presentation.lease();
     let bytes = source.bytes();
-    if profile.machine_policy_digest != presentation.machine_policy_digest()
+    // The current production profile admits only the original single-kernel route.
+    // A complete M1 tuple is data; protected local route/loan admission is still pending.
+    if lease.m1_local_source().is_some()
+        || profile.machine_policy_digest != presentation.machine_policy_digest()
         || bytes.len() as u64 != lease.bundle_bytes()
         || boot_bundle_digest(bytes) != lease.bundle_digest()
     {
@@ -1422,6 +1426,7 @@ pub(crate) struct KernelBootstrapReceipt {
     physical_slot_generation: u64,
     source_lease_epoch: u64,
     bundle_digest: [u8; 32],
+    m1_local_source: Option<M1LocalSourceIdentity>,
     machine_policy_digest: [u8; 32],
     block_resource_digest: [u8; 32],
     inventory_digest: [u8; 32],
@@ -1447,6 +1452,24 @@ pub(crate) struct KernelBootstrapReceipt {
 }
 
 impl KernelBootstrapReceipt {
+    pub(crate) const fn m1_local_source(self) -> Option<M1LocalSourceIdentity> {
+        self.m1_local_source
+    }
+
+    pub(crate) fn matches_bound(&self, bound: crate::platform::InventoryBoundReceipt) -> bool {
+        bound.m1_local_source() == self.m1_local_source
+            && bound.boot_attempt() == self.boot_attempt
+            && bound.physical_slot_generation() == self.physical_slot_generation
+            && bound.source_lease_epoch() == self.source_lease_epoch
+            && bound.bundle_digest() == self.bundle_digest
+            && bound.machine_policy_digest() == self.machine_policy_digest
+            && bound.block_resource_digest() == self.block_resource_digest
+            && bound.discovered_inventory_digest() == self.inventory_digest
+            && bound.resource_operation_floor() == self.resource_operation_floor
+            && self.inventory_transition_sequence.checked_add(1)
+                == Some(bound.transition_sequence())
+    }
+
     pub(crate) const fn kernel_binding_digest(self) -> [u8; 32] {
         self.kernel_binding_digest
     }
@@ -1774,6 +1797,7 @@ impl PreparedKernelExecution {
         if !self.private_tables_moved
             || !self.device_tables_moved
             || current != self.presentation
+            || aperture.m1_local_identity() != current.lease().m1_local_source()
             || digest_is_zero(&inventory_digest)
             || resource_operation_floor == 0
             || inventory_transition_sequence == 0
@@ -1819,6 +1843,7 @@ impl PreparedKernelExecution {
             physical_slot_generation: lease.physical_slot_generation(),
             source_lease_epoch: lease.source_lease_epoch(),
             bundle_digest: lease.bundle_digest(),
+            m1_local_source: lease.m1_local_source(),
             machine_policy_digest: self.presentation.machine_policy_digest(),
             block_resource_digest: self.presentation.block_resource_digest(),
             inventory_digest,
@@ -1879,6 +1904,7 @@ impl PreparedKernelExecution {
         hasher.update(&lease.source_lease_epoch().to_le_bytes());
         hasher.update(&lease.bundle_bytes().to_le_bytes());
         hasher.update(&lease.bundle_digest());
+        update_kernel_source_identity(&mut hasher, lease.m1_local_source());
         hasher.update(&self.presentation.machine_policy_digest());
         hasher.update(&self.presentation.block_resource_digest());
         hasher.update(&inventory_digest);
@@ -1944,6 +1970,15 @@ impl PreparedKernelExecution {
     }
 }
 
+// Complete authority-free identity, in the original kernel receipt preimage. An M1 VM kind is
+// always nonzero, so the explicit zero extension cannot alias any canonical local tuple.
+fn update_kernel_source_identity(
+    hasher: &mut blake3::Hasher,
+    identity: Option<M1LocalSourceIdentity>,
+) {
+    hasher.update(&identity.map_or([0; 120], M1LocalSourceIdentity::canonical_bytes));
+}
+
 impl KernelBootstrapExecutionRecord {
     pub(crate) const fn receipt(&self) -> KernelBootstrapReceipt {
         self.receipt
@@ -1977,16 +2012,7 @@ impl KernelBootstrapExecutionRecord {
     }
 
     pub(crate) fn matches_bound(&self, bound: crate::platform::InventoryBoundReceipt) -> bool {
-        bound.boot_attempt() == self.receipt.boot_attempt
-            && bound.physical_slot_generation() == self.receipt.physical_slot_generation
-            && bound.source_lease_epoch() == self.receipt.source_lease_epoch
-            && bound.bundle_digest() == self.receipt.bundle_digest
-            && bound.machine_policy_digest() == self.receipt.machine_policy_digest
-            && bound.block_resource_digest() == self.receipt.block_resource_digest
-            && bound.discovered_inventory_digest() == self.receipt.inventory_digest
-            && bound.resource_operation_floor() == self.receipt.resource_operation_floor
-            && self.receipt.inventory_transition_sequence.checked_add(1)
-                == Some(bound.transition_sequence())
+        self.receipt.matches_bound(bound)
     }
 
     pub(crate) fn validate_materialized_operation(
@@ -2262,3 +2288,7 @@ extern "C" fn boot_kernel_trap_handle(
     crate::console::putstr(" — boot attempt failed closed\n");
     crate::console::halt()
 }
+
+#[cfg(test)]
+#[path = "boot_kernel_identity_tests.rs"]
+mod kernel_identity_tests;
