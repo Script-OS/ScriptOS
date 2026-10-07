@@ -867,6 +867,8 @@ struct BootPrivateLocalHandoff {
     dma_backings: DmaBackingPinAuthority<BOOT_DMA_BACKING_SLOTS, BOOT_DMA_WORKSPACE_SLOTS>,
     dma_bindings: DmaDeviceBindingAuthority<BOOT_DMA_BINDING_SLOTS>,
     kernel: KernelBootstrapExecutionRecord,
+    #[cfg(feature = "c4-memory-import")]
+    channel_exports: shared::local_workspace_channel::binding::EndpointAdvertisements,
 }
 
 #[cfg(target_arch = "riscv64")]
@@ -1059,6 +1061,7 @@ fn prepare_local_channel_pair(
         channel_generation: epoch.max(other_epoch),
         local: request.local,
         peer: other.local,
+        peer_exports: shared::local_workspace_channel::binding::NO_ADVERTISEMENTS,
     };
     binding
         .validate()
@@ -1069,6 +1072,30 @@ fn prepare_local_channel_pair(
 #[cfg(all(test, feature = "c4-memory-import"))]
 #[path = "local_workspace_binding_tests.rs"]
 mod local_workspace_binding_tests;
+
+/// Data validation inside the original protected stopped-kernel owner gate. Only its own exact
+/// admitted member may replace its observations; NORMAL has no Package/Raw provider in M1.
+#[cfg(feature = "c4-memory-import")]
+fn validate_local_channel_advertisement_request(
+    expected: shared::local_workspace_channel::binding::BindingRequest,
+    source: shared::boot_bundle::M1LocalSourceIdentity,
+    request: shared::local_workspace_channel::binding::BindingRequest,
+) -> Result<
+    shared::local_workspace_channel::binding::EndpointAdvertisements,
+    BootPrivateHandoffOwnerError,
+> {
+    use shared::local_workspace_channel::binding::NO_ADVERTISEMENTS;
+    let mut identity = request;
+    identity.local_exports = NO_ADVERTISEMENTS;
+    if request.validate().is_err()
+        || identity != expected
+        || source.workspace_id() != expected.local.workspace_id
+        || (!source.is_system() && request.local_exports.iter().any(Option::is_some))
+    {
+        return Err(BootPrivateHandoffOwnerError::InvalidRequest);
+    }
+    Ok(request.local_exports)
+}
 
 #[cfg(target_arch = "riscv64")]
 impl BootPrivateLocalHandoff {
@@ -1123,9 +1150,9 @@ impl BootPrivateLocalHandoff {
         let local = self.channel_member(source_owner)?;
         let mut page = [0; BOOT_PRIVATE_HANDOFF_PAGE_BYTES];
         self.page.read_page_into(&mut page);
-        if decode_request(&page).ok() != Some(local.0) {
-            return Err(BootPrivateHandoffOwnerError::InvalidRequest);
-        }
+        let request =
+            decode_request(&page).map_err(|_| BootPrivateHandoffOwnerError::InvalidRequest)?;
+        let exports = validate_local_channel_advertisement_request(local.0, local.1, request)?;
         let binding = match peer {
             Some(BootPrivateLocalState::Published(peer))
                 if matches!(
@@ -1134,13 +1161,21 @@ impl BootPrivateLocalHandoff {
                 ) =>
             {
                 let other = peer.channel_member(source_owner)?;
-                Some(prepare_local_channel_pair(local, other)?)
+                let mut binding = prepare_local_channel_pair(local, other)?;
+                binding.peer_exports = peer.channel_exports;
+                binding
+                    .validate()
+                    .map_err(|_| BootPrivateHandoffOwnerError::InvalidProvenance)?;
+                Some(binding)
             }
             // Delayed initial publication, failed boot or quarantine never produces a pair.
             _ => None,
         };
-        encode_reply(local.0, binding, &mut page)
+        encode_reply(request, binding, &mut page)
             .map_err(|_| BootPrivateHandoffOwnerError::InvalidRequest)?;
+        // The original protected kernel instance is the producer. Retain observations only;
+        // peer imports/RPC must revalidate current provider authority in that kernel.
+        self.channel_exports = exports;
         self.page.write_page_from(&page);
         Ok(())
     }
@@ -1241,6 +1276,8 @@ impl BootPrivateLocalHandoff {
             resident_ledger,
             dma_backings: DmaBackingPinAuthority::new(),
             dma_bindings: DmaDeviceBindingAuthority::new(),
+            #[cfg(feature = "c4-memory-import")]
+            channel_exports: shared::local_workspace_channel::binding::NO_ADVERTISEMENTS,
             kernel,
         })
     }

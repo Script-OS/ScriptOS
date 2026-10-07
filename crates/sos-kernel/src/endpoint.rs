@@ -1186,6 +1186,44 @@ impl<
         })
     }
 
+    /// Read the original published Endpoint and live local provider identity. The caller must
+    /// first join the same provider StartFact/Ready/source in the generation ledger. This
+    /// observation never grants an importer access and never retains a queue/object reference.
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn local_workspace_advertisement<I: CallerIdentityAccess>(
+        &self,
+        identities: &I,
+        endpoint: ObjectRef,
+        instance: shared::local_workspace_channel::KernelInstance,
+        index: usize,
+    ) -> Result<shared::local_workspace_channel::binding::EndpointAdvertisement, KernelStatus> {
+        let route = self.route(endpoint)?;
+        let provider = identities.sealed_caller(route.provider)?;
+        if !route.publication.matches_caller(provider) {
+            return Err(KernelStatus::StalePermit);
+        }
+        let observation = shared::local_workspace_channel::binding::EndpointAdvertisement {
+            export_id: index as u64 + 1,
+            export_generation: ((endpoint.generation as u64) << 32) | endpoint.slot as u64,
+            endpoint_epoch: route.endpoint_epoch,
+            interface_id: route.publication.interface_id,
+            interface_revision: route.publication.interface_revision,
+            operation_set_id: route.publication.operation_set_id,
+            invocation_policy_id: route.publication.invocation_policy_id,
+            policy_set_digest: route.policy_set_digest.bytes(),
+            provider: provider.received_identity()?,
+            operation_mask: match index {
+                0 => 3,
+                1 => 511,
+                _ => return Err(KernelStatus::OperationDenied),
+            },
+        };
+        observation
+            .validate(instance, index)
+            .map_err(|_| KernelStatus::StalePermit)?;
+        Ok(observation)
+    }
+
     pub fn preflight_invoke(&self, endpoint: ObjectRef) -> Result<EndpointRoute, KernelStatus> {
         let live = self.locate_published(endpoint)?;
         if live.queue_len == live.queue_capacity {
@@ -3188,6 +3226,153 @@ mod tests {
     }
 
     fn boot_draft(life: &mut Life) -> BootRootLaunchDraft {
+        boot_draft_with_count(life, 1)
+    }
+
+    /// Actual lifecycle + original boot publication permit, independent of the M1 ledger/source
+    /// fixture. This proves the Endpoint/identity half only, not a signed source or guest Ready.
+    #[cfg(feature = "c4-memory-import")]
+    #[test]
+    fn local_workspace_advertisement_uses_live_boot_publication_without_mutation() {
+        use shared::local_workspace_channel::KernelInstance;
+        let mut life = Life::new(crate::lifecycle::NoopPublication::new());
+        let draft = boot_draft_with_count(&mut life, 0);
+        let provider = draft.process();
+        let instance = KernelInstance {
+            workspace_id: 20,
+            workspace_generation: 1,
+            kernel_generation: 91,
+            kernel_revision: [0x31; 32],
+        };
+        let publication = EndpointPublication {
+            interface_id: shared::package_catalog_service::INTERFACE_ID,
+            interface_revision: shared::package_catalog_service::INTERFACE_REVISION,
+            operation_set_id: shared::package_catalog_service::OPERATION_SET_ID,
+            ..bound_publication(41)
+        };
+        let mut arena = Arena::new();
+        let mut waits = Core::new();
+        let mut authority = EndpointAuthority::new(&mut arena, &mut waits);
+        let endpoint = authority.create_unpublished(provider, 2).unwrap();
+        assert_eq!(
+            authority.local_workspace_advertisement(&life, endpoint, instance, 0),
+            Err(KernelStatus::OperationDenied)
+        );
+        let mut permits = Permits::new();
+        let issuer = PermitIssuer::BootServiceSet {
+            generation: draft.boot_generation(),
+        };
+        let (policies, seal) = policy_for(draft.boot_generation(), issuer, publication, 1);
+        let permit = permits
+            .seal_boot(
+                &draft,
+                &policies,
+                endpoint,
+                publication,
+                seal,
+                TrampolineId::new(1).unwrap(),
+            )
+            .unwrap();
+        let publication_plan = authority
+            .preflight_boot_publication(&permits, permit, endpoint, provider, draft.context())
+            .unwrap();
+        let table = life.handles(provider).unwrap().snapshot_id();
+        let start_plan = life
+            .preflight_boot_start_commit(
+                &draft,
+                None,
+                table,
+                &NullObjects,
+                security::Deadline::new(50, 3),
+            )
+            .unwrap();
+        life.commit_boot_start_with(
+            start_plan,
+            crate::lifecycle::BootStartPublicationEffects {
+                provides_ipc: true,
+                requires_device_reclaim: false,
+            },
+            |_, _| {
+                authority.commit_boot_publication(&mut permits, publication_plan);
+            },
+        );
+        let before = *authority.locate(endpoint).unwrap();
+        let start = life.start_fact(provider).unwrap();
+        let observation = authority
+            .local_workspace_advertisement(&life, endpoint, instance, 0)
+            .unwrap();
+        assert_eq!(
+            observation.provider,
+            life.sealed_caller(provider)
+                .unwrap()
+                .received_identity()
+                .unwrap()
+        );
+        assert_eq!(
+            start.context.subject,
+            ExecutionSubject::BootRoot {
+                generation: draft.boot_generation(),
+                role: draft.role()
+            }
+        );
+        assert_eq!(
+            observation.provider.subject_primary,
+            draft.boot_generation().raw()
+        );
+        assert_eq!(
+            observation.export_generation,
+            ((endpoint.generation as u64) << 32) | endpoint.slot as u64
+        );
+        assert_eq!(observation.policy_set_digest, seal.digest().bytes());
+        let after = authority.locate(endpoint).unwrap();
+        assert_eq!(
+            (
+                before.references,
+                before.queue_head,
+                before.queue_len,
+                before.wait_source,
+                before.endpoint_epoch
+            ),
+            (
+                after.references,
+                after.queue_head,
+                after.queue_len,
+                after.wait_source,
+                after.endpoint_epoch
+            )
+        );
+        assert_eq!(
+            authority
+                .waits
+                .source_snapshot(before.wait_source)
+                .unwrap()
+                .1,
+            0
+        );
+        for field in 0..3 {
+            let mut wrong = instance;
+            match field {
+                0 => wrong.workspace_id += 1,
+                1 => wrong.workspace_generation += 1,
+                _ => wrong.kernel_generation += 1,
+            };
+            assert_eq!(
+                authority.local_workspace_advertisement(&life, endpoint, wrong, 0),
+                Err(KernelStatus::StalePermit)
+            );
+        }
+        assert_eq!(
+            authority.local_workspace_advertisement(&life, endpoint, instance, 1),
+            Err(KernelStatus::StalePermit)
+        );
+        authority.provider_died(endpoint, provider).unwrap();
+        assert_eq!(
+            authority.local_workspace_advertisement(&life, endpoint, instance, 0),
+            Err(KernelStatus::ProviderDead)
+        );
+    }
+
+    fn boot_draft_with_count(life: &mut Life, initial_handle_count: u32) -> BootRootLaunchDraft {
         use crate::lifecycle::{
             testutil, BootGenerationId, BootRootLaunchSpec, BoundExecutionContext,
             ExecutionSubject, InitialPagerMode, MappingId, PackageInstanceId, RootRoleId,
@@ -3203,7 +3388,7 @@ mod tests {
         layout.seal.pager = InitialPagerMode::BootWired { generation, role };
         let space = life.address_space_begin().unwrap();
         let capacity = life
-            .reserve_boot_root_launch_capacity(space, generation, role, 1)
+            .reserve_boot_root_launch_capacity(space, generation, role, initial_handle_count)
             .unwrap();
         for record in layout.mappings.iter().flatten().copied() {
             life.address_space_map(space, record).unwrap();
@@ -3233,7 +3418,7 @@ mod tests {
                     initial_sp_offset: testutil::FIXTURE_SP_OFFSET,
                     tls: Some(MappingId::new(testutil::FIXTURE_TLS).unwrap()),
                     tls_offset: 0,
-                    initial_handle_count: 1,
+                    initial_handle_count,
                 },
             )
             .unwrap();

@@ -485,9 +485,25 @@ impl ProductionBootGenerationState {
     }
 
     #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn local_workspace_instance(
+        &self,
+        generation: BootGenerationId,
+    ) -> Result<Option<shared::local_workspace_channel::KernelInstance>, KernelStatus> {
+        if !self.initialized {
+            return Err(KernelStatus::WrongState);
+        }
+        let gateway = unsafe { self.resident_gateway.assume_init_ref() };
+        if gateway.generation != generation {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok(gateway.local_workspace_instance())
+    }
+
+    #[cfg(feature = "c4-memory-import")]
     pub(crate) fn refresh_local_workspace_binding(
         &mut self,
         generation: BootGenerationId,
+        exports: shared::local_workspace_channel::binding::EndpointAdvertisements,
     ) -> Result<Option<shared::local_workspace_channel::binding::ChannelBinding>, KernelStatus>
     {
         if !self.initialized {
@@ -497,7 +513,7 @@ impl ProductionBootGenerationState {
         if gateway.generation != generation {
             return Err(KernelStatus::StalePermit);
         }
-        gateway.refresh_local_workspace_binding()
+        gateway.refresh_local_workspace_binding(exports)
     }
 
     /// The runtime derives this request from the original detached resident journal while
@@ -870,7 +886,10 @@ impl ProductionBootGenerationState {
         #[cfg(all(target_arch = "riscv64", feature = "formal-m1"))]
         // SYSTEM may precede its peer. A failed observation carries no authority and will be
         // refreshed under the original idle gate; it cannot undo InventoryBound publication.
-        let _ = self.refresh_local_workspace_binding(transaction.generation());
+        let _ = self.refresh_local_workspace_binding(
+            transaction.generation(),
+            shared::local_workspace_channel::binding::NO_ADVERTISEMENTS,
+        );
         Ok(())
     }
 

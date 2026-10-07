@@ -5433,12 +5433,13 @@ where
                 return Err(KernelStatus::StalePermit);
             }
             if lifecycle.reclaim_requires_ipc(termination.process, termination.exit)?
-                && !lifecycle.exit_record_ipc_reclaim_complete(termination.process, termination.exit)?
+                && !lifecycle
+                    .exit_record_ipc_reclaim_complete(termination.process, termination.exit)?
             {
                 return Err(KernelStatus::WrongState);
             }
-            let (required, complete) =
-                lifecycle.exit_record_device_reclaim_state(termination.process, termination.exit)?;
+            let (required, complete) = lifecycle
+                .exit_record_device_reclaim_state(termination.process, termination.exit)?;
             if retained_stop.is_some() {
                 if let Some((device, quiesced)) = owner_slot.preflight_retained_stop(
                     objects.devices(),
@@ -5467,12 +5468,15 @@ where
                                 .is_some()
                             || objects
                                 .devices()
-                                .driver_device_needing_quiesce(termination.process, termination.exit)?
+                                .driver_device_needing_quiesce(
+                                    termination.process,
+                                    termination.exit,
+                                )?
                                 .is_some()
-                            || objects
-                                .devices()
-                                .driver_device_needing_release(termination.process, termination.exit)?
-                                != Some(device)
+                            || objects.devices().driver_device_needing_release(
+                                termination.process,
+                                termination.exit,
+                            )? != Some(device)
                         {
                             return Err(KernelStatus::WrongState);
                         }
@@ -5543,7 +5547,8 @@ where
         {
             return Ok(false);
         }
-        let owner = unsafe { &mut *core::ptr::addr_of_mut!((*target).device_generation) }.get_mut()?;
+        let owner =
+            unsafe { &mut *core::ptr::addr_of_mut!((*target).device_generation) }.get_mut()?;
         if owner.generation() != generation {
             return Err(KernelStatus::StalePermit);
         }
@@ -13007,7 +13012,8 @@ where
     }
 
     /// The original interrupt-disabled idle mutation gate owns this private observation.
-    /// No source bytes, provider publication, or caller authority is retained by the query.
+    /// Advertisement production rejoins the original Ready/lifecycle/Endpoint facts in this
+    /// gate. The protected mailbox retains observations, never remote caller or import rights.
     #[cfg(all(target_arch = "riscv64", feature = "formal-m1"))]
     pub(crate) unsafe fn refresh_formal_local_workspace_binding(
         target: *mut Self,
@@ -13018,9 +13024,55 @@ where
             return Err(KernelStatus::StalePermit);
         }
         let boot = unsafe { &mut *core::ptr::addr_of_mut!((*target).boot) };
+        let mut exports = shared::local_workspace_channel::binding::NO_ADVERTISEMENTS;
+        if let Some(instance) = boot.local_workspace_instance(generation)? {
+            let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
+            let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
+            let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
+            for (index, slot) in exports.iter_mut().enumerate() {
+                // Missing, pre-Ready, dying or stale providers withdraw their observation. The
+                // local source must be authenticated SYSTEM; NORMAL never advertises these two
+                // services even if a colliding local index/handle exists.
+                *slot = (|| {
+                    let root_index = if index == 0 {
+                        shared::system_boot::PACKAGE_ROOT_INDEX as u32
+                    } else {
+                        shared::system_boot::C3_RAW_STORE_ROOT_INDEX
+                    };
+                    let receipt = ledger
+                        .root_materialization_receipt(root_index as usize)
+                        .map_err(|_| KernelStatus::StalePermit)?;
+                    let start = lifecycle.start_fact(receipt.process())?;
+                    ledger.ready_local_workspace_provider(start, instance, index)?;
+                    let (handle, _, _, _) = formal_provider_endpoint_contract(ledger, root_index)
+                        .ok_or(KernelStatus::OperationDenied)?;
+                    let endpoint = lifecycle
+                        .process_handle_table(start.process)?
+                        .resolve(
+                            handle,
+                            HandleType::Endpoint,
+                            canonical_mm_provider_wait_rights(),
+                        )?
+                        .object;
+                    let authority = EndpointAuthority::new(endpoints, waits);
+                    let route = authority.route(endpoint)?;
+                    let identity = lifecycle.sealed_caller(start.process)?;
+                    validate_formal_provider_endpoint_route(
+                        ledger,
+                        root_index,
+                        handle,
+                        route,
+                        start.process,
+                        identity,
+                    )?;
+                    authority.local_workspace_advertisement(lifecycle, endpoint, instance, index)
+                })()
+                .ok();
+            }
+        }
         // Absence/failure only clears the private observation; existing resource progress
         // and scheduling retain their original admission and retry rules.
-        let _ = boot.refresh_local_workspace_binding(generation);
+        let _ = boot.refresh_local_workspace_binding(generation, exports);
         Ok(())
     }
 

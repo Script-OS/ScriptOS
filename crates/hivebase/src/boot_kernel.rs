@@ -1601,6 +1601,7 @@ impl KernelBootstrapReceipt {
                 kernel_revision: self.kernel_revision_digest,
             },
             inventory_binding: bound.binding_digest(),
+            local_exports: shared::local_workspace_channel::binding::NO_ADVERTISEMENTS,
         };
         request.validate().ok()?;
         Some(request)

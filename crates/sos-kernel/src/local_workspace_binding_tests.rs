@@ -8,6 +8,7 @@ use shared::local_workspace_channel::{
 enum Reply {
     None,
     Peer(KernelInstance),
+    Advertised(KernelInstance, binding::EndpointAdvertisements),
     Drift,
     Malformed,
     Uncertain,
@@ -73,6 +74,19 @@ impl BootResidentExchangeTransport for FixtureTransport {
                     channel_generation: 41,
                     local: request.local,
                     peer,
+                    peer_exports: binding::NO_ADVERTISEMENTS,
+                }),
+                page,
+            )
+            .map_err(|_| BootResidentTransportFailure::Fatal(KernelStatus::InvalidDescriptor)),
+            Reply::Advertised(peer, peer_exports) => binding::encode_reply(
+                request,
+                Some(ChannelBinding {
+                    machine_epoch: request.machine_epoch,
+                    channel_generation: 41,
+                    local: request.local,
+                    peer,
+                    peer_exports,
                 }),
                 page,
             )
@@ -113,6 +127,7 @@ fn request(local: KernelInstance) -> BindingRequest {
         machine_epoch: 17,
         local,
         inventory_binding: [0x5a; 32],
+        local_exports: shared::local_workspace_channel::binding::NO_ADVERTISEMENTS,
     }
 }
 
@@ -135,6 +150,7 @@ fn channel(local: KernelInstance, peer: KernelInstance) -> ChannelBinding {
         channel_generation: 41,
         local,
         peer,
+        peer_exports: binding::NO_ADVERTISEMENTS,
     }
 }
 
@@ -143,21 +159,27 @@ fn none_can_become_a_pair_in_each_direction_then_clear_again() {
     let system = instance(1, 10, 0x11);
     let normal = instance(2, 20, 0x22);
     let mut system_adapter = adapter(&[Reply::None, Reply::Peer(normal), Reply::None], system);
-    assert_eq!(system_adapter.refresh_local_workspace_binding(), Ok(None));
+    assert_eq!(
+        system_adapter.refresh_local_workspace_binding(binding::NO_ADVERTISEMENTS),
+        Ok(None)
+    );
     assert_eq!(system_adapter.channel_binding, None);
     assert_eq!(
-        system_adapter.refresh_local_workspace_binding(),
+        system_adapter.refresh_local_workspace_binding(binding::NO_ADVERTISEMENTS),
         Ok(Some(channel(system, normal)))
     );
 
     let mut normal_adapter = adapter(&[Reply::Peer(system)], normal);
     assert_eq!(
-        normal_adapter.refresh_local_workspace_binding(),
+        normal_adapter.refresh_local_workspace_binding(binding::NO_ADVERTISEMENTS),
         Ok(Some(channel(normal, system)))
     );
     assert_eq!(normal_adapter.transport.seen[0], Some(request(normal)));
 
-    assert_eq!(system_adapter.refresh_local_workspace_binding(), Ok(None));
+    assert_eq!(
+        system_adapter.refresh_local_workspace_binding(binding::NO_ADVERTISEMENTS),
+        Ok(None)
+    );
     assert_eq!(system_adapter.channel_binding, None);
     assert_eq!(system_adapter.transport.calls, 3);
     assert_eq!(normal_adapter.transport.calls, 1);
@@ -190,7 +212,10 @@ fn malformed_uncertain_and_fatal_refreshes_clear_only_the_observation() {
         let next_operation = adapter.next_operation;
         let hivebase_workspace = adapter.hivebase_workspace;
 
-        assert_eq!(adapter.refresh_local_workspace_binding(), Err(expected));
+        assert_eq!(
+            adapter.refresh_local_workspace_binding(binding::NO_ADVERTISEMENTS),
+            Err(expected)
+        );
         assert_eq!(adapter.channel_binding, None);
         assert_eq!(adapter.records, records);
         assert_eq!(adapter.request_slot, request_slot);
@@ -245,7 +270,7 @@ fn pending_uncertain_blocks_but_cached_rejection_survives_a_query() {
 
         if rejected {
             assert_eq!(
-                adapter.refresh_local_workspace_binding(),
+                adapter.refresh_local_workspace_binding(binding::NO_ADVERTISEMENTS),
                 Ok(Some(channel(local, peer)))
             );
             assert_eq!(adapter.request_slot, old_slot);
@@ -264,7 +289,7 @@ fn pending_uncertain_blocks_but_cached_rejection_survives_a_query() {
             assert_eq!(adapter.request_slot, old_slot);
         } else {
             assert_eq!(
-                adapter.refresh_local_workspace_binding(),
+                adapter.refresh_local_workspace_binding(binding::NO_ADVERTISEMENTS),
                 Err(KernelStatus::WouldBlock)
             );
             assert_eq!(adapter.request_slot, old_slot);
@@ -289,7 +314,10 @@ fn absent_non_m1_request_clears_observation_without_sending() {
     let old_records = adapter.records;
     let old_next_operation = adapter.next_operation;
 
-    assert_eq!(adapter.refresh_local_workspace_binding(), Ok(None));
+    assert_eq!(
+        adapter.refresh_local_workspace_binding(binding::NO_ADVERTISEMENTS),
+        Ok(None)
+    );
     assert_eq!(adapter.channel_binding, None);
     assert_eq!(adapter.transport.calls, 0);
     assert_eq!(adapter.work_page, old_page);
@@ -306,7 +334,7 @@ fn reply_with_exact_request_correlation_drift_is_rejected() {
     let next_operation = adapter.next_operation;
 
     assert_eq!(
-        adapter.refresh_local_workspace_binding(),
+        adapter.refresh_local_workspace_binding(binding::NO_ADVERTISEMENTS),
         Err(KernelStatus::InvalidDescriptor)
     );
     assert_eq!(adapter.channel_binding, None);
@@ -318,9 +346,7 @@ fn reply_with_exact_request_correlation_drift_is_rejected() {
 
 #[test]
 fn request_projection_uses_retained_revision_and_logical_profile_not_source_epoch() {
-    use crate::boot_generation::{
-        boot_generation_blueprint_for_test, BootGenerationRequirements,
-    };
+    use crate::boot_generation::{boot_generation_blueprint_for_test, BootGenerationRequirements};
     use shared::boot_bundle::{M1LocalSourceIdentity, MAX_BOOT_ROOTS};
     use shared::boot_private_handoff::BootInventoryBindingFacts;
     let mut blueprint = boot_generation_blueprint_for_test(
@@ -452,7 +478,10 @@ fn shared_mailbox_query_preserves_original_unknown_mm_promise_and_recovery() {
         if let Some((action, wire)) = event {
             adapter.exchange_workspace_memory(action, wire).map(Some)
         } else {
-            assert!(adapter.refresh_local_workspace_binding().unwrap().is_some());
+            assert!(adapter
+                .refresh_local_workspace_binding(binding::NO_ADVERTISEMENTS)
+                .unwrap()
+                .is_some());
             Ok(None)
         }
     });
@@ -461,4 +490,91 @@ fn shared_mailbox_query_preserves_original_unknown_mm_promise_and_recovery() {
     assert_eq!(adapter.request_slot, RequestSlot::Empty);
     assert_eq!(adapter.next_operation, 1);
     assert!(!adapter.quarantined);
+}
+
+// Synthetic peer metadata, not an imported handle or a provider authority.
+fn package_offer(instance: KernelInstance) -> binding::EndpointAdvertisement {
+    use shared::kernel_abi::{ReceivedCallerIdentity, ReceivedIssuerKind, ReceivedSubjectKind};
+    binding::EndpointAdvertisement {
+        export_id: 1,
+        export_generation: 1 << 32,
+        endpoint_epoch: 3,
+        interface_id: shared::package_catalog_service::INTERFACE_ID,
+        interface_revision: shared::package_catalog_service::INTERFACE_REVISION,
+        operation_set_id: shared::package_catalog_service::OPERATION_SET_ID,
+        invocation_policy_id: 13,
+        policy_set_digest: [0x91; 32],
+        operation_mask: 3,
+        provider: ReceivedCallerIdentity {
+            process_slot: 7,
+            process_generation: 1,
+            subject_kind: ReceivedSubjectKind::BootRoot,
+            issuer_kind: ReceivedIssuerKind::BootServiceSet,
+            workspace_generation: instance.workspace_generation,
+            subject_primary: instance.kernel_generation,
+            subject_role: 17,
+            workspace_id: instance.workspace_id,
+            package_instance_id: 27,
+            issuer_revision: instance.kernel_generation,
+        },
+    }
+}
+
+#[test]
+fn protected_query_carries_exact_local_offer_and_clears_peer_observations() {
+    let local = instance(1, 10, 0x11);
+    let peer = instance(2, 20, 0x22);
+    let peer_exports = [Some(package_offer(peer)), None];
+    let local_exports = [Some(package_offer(local)), None];
+    let mut adapter = adapter(
+        &[
+            Reply::Advertised(peer, peer_exports),
+            Reply::Peer(peer),
+            Reply::None,
+        ],
+        local,
+    );
+    let records = adapter.records;
+    let sequence = adapter.next_operation;
+    let mut expected = channel(local, peer);
+    expected.peer_exports = peer_exports;
+    assert_eq!(
+        adapter.refresh_local_workspace_binding(local_exports),
+        Ok(Some(expected))
+    );
+    let mut sent = request(local);
+    sent.local_exports = local_exports;
+    assert_eq!(adapter.transport.seen[0], Some(sent));
+    assert_eq!(
+        adapter.refresh_local_workspace_binding(binding::NO_ADVERTISEMENTS),
+        Ok(Some(channel(local, peer)))
+    );
+    assert_eq!(adapter.transport.seen[1], Some(request(local)));
+    assert_eq!(
+        adapter.refresh_local_workspace_binding(binding::NO_ADVERTISEMENTS),
+        Ok(None)
+    );
+    assert_eq!(adapter.channel_binding, None);
+    assert_eq!(adapter.channel_request, Some(request(local)));
+    assert_eq!(adapter.records, records);
+    assert_eq!(adapter.next_operation, sequence);
+}
+
+#[test]
+fn invalid_local_advertisement_fails_before_exchange_and_clears_peer_observation() {
+    let local = instance(1, 10, 0x11);
+    let peer = instance(2, 20, 0x22);
+    let mut adapter = adapter(&[Reply::Peer(peer)], local);
+    adapter.channel_binding = Some(channel(local, peer));
+    let old_page = adapter.work_page;
+    let mut offer = package_offer(local);
+    offer.provider.workspace_generation += 1;
+    assert_eq!(
+        adapter.refresh_local_workspace_binding([Some(offer), None]),
+        Err(KernelStatus::InvalidDescriptor)
+    );
+    assert_eq!(adapter.transport.calls, 0);
+    assert_eq!(adapter.channel_binding, None);
+    assert_eq!(adapter.work_page, old_page);
+    assert_eq!(adapter.channel_request, Some(request(local)));
 }

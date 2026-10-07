@@ -10,6 +10,7 @@ fn request() -> BindingRequest {
             kernel_revision: [0x31; 32],
         },
         inventory_binding: [0x42; 32],
+        local_exports: NO_ADVERTISEMENTS,
     }
 }
 
@@ -24,6 +25,7 @@ fn binding(request: BindingRequest) -> ChannelBinding {
             kernel_generation: 29,
             kernel_revision: [0x53; 32],
         },
+        peer_exports: NO_ADVERTISEMENTS,
     }
 }
 
@@ -165,7 +167,14 @@ fn every_reserved_byte_is_rejected_for_request_and_reply() {
     let some_page = encoded_reply(request, Some(binding(request)));
     let none_page = encoded_reply(request, None);
 
-    for range in [14..16, 36..40, 80..88, 140..144, 184..PAGE_BYTES] {
+    for range in [
+        14..16,
+        36..40,
+        80..88,
+        140..144,
+        184..192,
+        USED_BYTES..PAGE_BYTES,
+    ] {
         for offset in range {
             let mut changed_request = request_page;
             changed_request[offset] = 1;
@@ -220,4 +229,247 @@ fn none_reply_cannot_smuggle_generation_or_peer_and_failed_encode_is_atomic() {
         Err(Error::Binding)
     );
     assert!(output.iter().all(|byte| *byte == 0x5a));
+}
+
+// Proposed additions to crates/shared/src/local_workspace_channel/binding_tests.rs.
+// These fixtures are synthetic metadata for codec/shape validation only. They do not prove
+// HiveBase protected-page provenance, provider readiness, a Lifecycle StartFact, endpoint
+// authority, or guest execution. Advertisement values remain observations, never capabilities.
+
+fn advertisement(instance: KernelInstance, index: usize) -> EndpointAdvertisement {
+    use crate::kernel_abi::{ReceivedCallerIdentity, ReceivedIssuerKind, ReceivedSubjectKind};
+    use crate::system_boot::{
+        C3_RAW_STORE_ROOT_INDEX, PACKAGE_ROOT_INDEX, QEMU_VIRT_M1_ROOT_ROLE_IDS,
+    };
+
+    let (export_id, interface_id, interface_revision, operation_set_id, operation_mask, role) =
+        match index {
+            0 => (
+                1,
+                crate::package_catalog_service::INTERFACE_ID,
+                crate::package_catalog_service::INTERFACE_REVISION,
+                crate::package_catalog_service::OPERATION_SET_ID,
+                3,
+                QEMU_VIRT_M1_ROOT_ROLE_IDS[PACKAGE_ROOT_INDEX],
+            ),
+            1 => (
+                2,
+                crate::raw_store_service::RAW_STORE_SERVICE_INTERFACE_ID,
+                crate::raw_store_service::RAW_STORE_SERVICE_INTERFACE_REVISION,
+                crate::raw_store_service::RAW_STORE_SERVICE_OPERATION_SET_ID,
+                511,
+                QEMU_VIRT_M1_ROOT_ROLE_IDS[C3_RAW_STORE_ROOT_INDEX as usize],
+            ),
+            _ => panic!("only the fixed Package and Raw slots exist"),
+        };
+    EndpointAdvertisement {
+        export_id,
+        export_generation: 0x0000_0001_0000_0001 + index as u64,
+        endpoint_epoch: 7 + index as u64,
+        interface_id,
+        interface_revision,
+        operation_set_id,
+        invocation_policy_id: 41 + index as u64,
+        policy_set_digest: [0x61 + index as u8; 32],
+        provider: ReceivedCallerIdentity {
+            process_slot: 5 + index as u32,
+            process_generation: 3,
+            subject_kind: ReceivedSubjectKind::BootRoot,
+            issuer_kind: ReceivedIssuerKind::BootServiceSet,
+            workspace_generation: instance.workspace_generation,
+            subject_primary: instance.kernel_generation,
+            subject_role: role,
+            workspace_id: instance.workspace_id,
+            package_instance_id: 70 + index as u64,
+            issuer_revision: instance.kernel_generation,
+        },
+        operation_mask,
+    }
+}
+
+fn advertisements(instance: KernelInstance) -> EndpointAdvertisements {
+    [
+        Some(advertisement(instance, 0)),
+        Some(advertisement(instance, 1)),
+    ]
+}
+
+#[test]
+fn package_then_raw_source_and_peer_advertisements_roundtrip_in_fixed_slots() {
+    let mut request = request();
+    request.local_exports = advertisements(request.local);
+    let request_page = encoded_request(request);
+    assert_eq!(decode_request(&request_page), Ok(request));
+    assert_eq!(request.local_exports[0].unwrap().export_id, 1);
+    assert_eq!(request.local_exports[1].unwrap().export_id, 2);
+
+    let mut expected = binding(request);
+    expected.peer_exports = advertisements(expected.peer);
+    let reply_page = encoded_reply(request, Some(expected));
+    assert_eq!(decode_reply(&reply_page, request), Ok(Some(expected)));
+    assert_eq!(expected.peer_exports[0].unwrap().export_id, 1);
+    assert_eq!(expected.peer_exports[1].unwrap().export_id, 2);
+}
+
+#[test]
+fn reply_rejects_drift_in_the_echoed_local_offer() {
+    let mut request = request();
+    request.local_exports = advertisements(request.local);
+    let reply_page = encoded_reply(request, Some(binding(request)));
+    let mut drifted = reply_page;
+    // Keep the changed offer well-formed; the receiver must reject because it differs from the
+    // exact local offer in the pending request, not because the changed digest became malformed.
+    drifted[LOCAL_EXPORTS + 64] ^= 1;
+    assert_eq!(decode_reply(&drifted, request), Err(Error::Binding));
+}
+
+#[test]
+fn request_and_none_reply_cannot_carry_peer_offers() {
+    let request = request();
+    let mut request_page = encoded_request(request);
+    request_page[PEER_EXPORTS] = 1;
+    assert_eq!(decode_request(&request_page), Err(Error::Shape));
+
+    let mut none_page = encoded_reply(request, None);
+    none_page[PEER_EXPORTS] = 1;
+    assert_eq!(decode_reply(&none_page, request), Err(Error::Shape));
+}
+
+#[test]
+fn every_byte_of_an_absent_advertisement_slot_must_be_zero() {
+    let request = request();
+    let request_page = encoded_request(request);
+    let peer_page = encoded_reply(request, Some(binding(request)));
+
+    // Probe both fixed slots independently in both local and peer arrays. No payload in an absent
+    // 160-byte record may be hidden behind export_id == 0.
+    for slot in 0..2 {
+        for offset in 0..EXPORT_BYTES {
+            let mut local_drift = request_page;
+            local_drift[LOCAL_EXPORTS + slot * EXPORT_BYTES + offset] = 1;
+            assert!(
+                decode_request(&local_drift).is_err(),
+                "local absent slot {slot}, byte {offset}"
+            );
+
+            let mut peer_drift = peer_page;
+            peer_drift[PEER_EXPORTS + slot * EXPORT_BYTES + offset] = 1;
+            assert!(
+                decode_reply(&peer_drift, request).is_err(),
+                "peer absent slot {slot}, byte {offset}"
+            );
+        }
+    }
+}
+
+#[test]
+fn advertisements_reject_wrong_service_masks_identity_and_foreign_instance_observations() {
+    let mut request = request();
+    request.local_exports = advertisements(request.local);
+
+    // Fixed Package/Raw slot selectors and exact finite operation masks are shape, not policy input.
+    for field in 0..7 {
+        let mut invalid = request;
+        let mut package = invalid.local_exports[0].unwrap();
+        match field {
+            0 => package.export_id = 2,
+            1 => package.interface_id[0] ^= 1,
+            2 => package.interface_revision += 1,
+            3 => package.operation_set_id ^= 1,
+            4 => package.invocation_policy_id = 0,
+            5 => package.policy_set_digest = [0; 32],
+            _ => package.operation_mask = 7,
+        }
+        invalid.local_exports[0] = Some(package);
+        assert_eq!(invalid.validate(), Err(Error::Shape), "field {field}");
+    }
+    let mut invalid_raw = request;
+    invalid_raw.local_exports[1]
+        .as_mut()
+        .unwrap()
+        .operation_mask = 510;
+    assert_eq!(invalid_raw.validate(), Err(Error::Shape));
+
+    // Identity must be a well-formed BootRoot from the exact same workspace generation and
+    // kernel generation. A peer's otherwise-valid identity tuple is not local source provenance.
+    for field in 0..5 {
+        let mut invalid = request;
+        let mut package = invalid.local_exports[0].unwrap();
+        match field {
+            0 => package.provider.subject_kind = crate::kernel_abi::ReceivedSubjectKind::System,
+            1 => package.provider.workspace_id += 1,
+            2 => package.provider.workspace_generation += 1,
+            3 => package.provider.issuer_revision += 1,
+            _ => package.provider.process_generation = 0,
+        }
+        invalid.local_exports[0] = Some(package);
+        assert_eq!(
+            invalid.validate(),
+            Err(Error::Identity),
+            "identity field {field}"
+        );
+    }
+
+    let other = binding(request).peer;
+    let foreign = advertisement(other, 0);
+    assert_eq!(foreign.validate(request.local, 0), Err(Error::Identity));
+}
+
+#[test]
+fn advertisement_record_reserved_bytes_reject_and_failed_encode_is_atomic() {
+    let mut request = request();
+    request.local_exports = advertisements(request.local);
+    let request_page = encoded_request(request);
+    let mut binding = binding(request);
+    binding.peer_exports = advertisements(binding.peer);
+    let reply_page = encoded_reply(request, Some(binding));
+
+    // Record bytes 44..48 are reserved; provider identity bytes +10/+11 are reserved too.
+    for base in [LOCAL_EXPORTS, PEER_EXPORTS] {
+        for offset in 44..48 {
+            if base == LOCAL_EXPORTS {
+                let mut changed = request_page;
+                changed[base + offset] = 1;
+                assert_eq!(decode_request(&changed), Err(Error::Reserved));
+            } else {
+                let mut changed = reply_page;
+                changed[base + offset] = 1;
+                assert_eq!(decode_reply(&changed, request), Err(Error::Reserved));
+            }
+        }
+        for offset in [106, 107] {
+            if base == LOCAL_EXPORTS {
+                let mut changed = request_page;
+                changed[base + offset] = 1;
+                assert_eq!(decode_request(&changed), Err(Error::Identity));
+            } else {
+                let mut changed = reply_page;
+                changed[base + offset] = 1;
+                assert_eq!(decode_reply(&changed, request), Err(Error::Identity));
+            }
+        }
+    }
+
+    let mut output = [0xA5; PAGE_BYTES];
+    let mut invalid_request = request;
+    invalid_request.local_exports[0]
+        .as_mut()
+        .unwrap()
+        .operation_mask = 0;
+    assert_eq!(
+        encode_request(invalid_request, &mut output),
+        Err(Error::Shape)
+    );
+    assert!(output.iter().all(|byte| *byte == 0xA5));
+
+    let mut invalid_binding = binding;
+    invalid_binding.peer_exports[1]
+        .as_mut()
+        .unwrap()
+        .policy_set_digest = [0; 32];
+    assert_eq!(
+        encode_reply(request, Some(invalid_binding), &mut output),
+        Err(Error::Shape)
+    );
+    assert!(output.iter().all(|byte| *byte == 0xA5));
 }

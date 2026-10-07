@@ -16,6 +16,7 @@ fn member(system: bool) -> (BindingRequest, M1LocalSourceIdentity, u64) {
                 kernel_revision: [if system { 0x35 } else { 0x39 }; 32],
             },
             inventory_binding: [if system { 0x45 } else { 0x49 }; 32],
+            local_exports: shared::local_workspace_channel::binding::NO_ADVERTISEMENTS,
         },
         M1LocalSourceIdentity::new(
             3,
@@ -95,4 +96,82 @@ fn rejects_invalid_member_or_epoch_without_minting_channel_identity() {
             "coordinate {coordinate}"
         );
     }
+}
+
+fn package_advertisement(
+    instance: KernelInstance,
+) -> shared::local_workspace_channel::binding::EndpointAdvertisement {
+    use shared::kernel_abi::{ReceivedCallerIdentity, ReceivedIssuerKind, ReceivedSubjectKind};
+    shared::local_workspace_channel::binding::EndpointAdvertisement {
+        export_id: 1,
+        export_generation: 1 << 32,
+        endpoint_epoch: 1,
+        interface_id: shared::package_catalog_service::INTERFACE_ID,
+        interface_revision: shared::package_catalog_service::INTERFACE_REVISION,
+        operation_set_id: shared::package_catalog_service::OPERATION_SET_ID,
+        invocation_policy_id: 1,
+        policy_set_digest: [0x71; 32],
+        operation_mask: 3,
+        provider: ReceivedCallerIdentity {
+            process_slot: 3,
+            process_generation: 1,
+            subject_kind: ReceivedSubjectKind::BootRoot,
+            issuer_kind: ReceivedIssuerKind::BootServiceSet,
+            workspace_generation: instance.workspace_generation,
+            subject_primary: instance.kernel_generation,
+            subject_role: 17,
+            workspace_id: instance.workspace_id,
+            package_instance_id: 37,
+            issuer_revision: instance.kernel_generation,
+        },
+    }
+}
+
+#[test]
+fn advertisements_replace_only_exact_system_member_observations() {
+    let (expected, source, _) = member(true);
+    let mut request = expected;
+    request.local_exports[0] = Some(package_advertisement(request.local));
+    assert_eq!(
+        validate_local_channel_advertisement_request(expected, source, request),
+        Ok(request.local_exports)
+    );
+    assert_eq!(
+        validate_local_channel_advertisement_request(expected, source, expected),
+        Ok(expected.local_exports)
+    );
+    for field in 0..4 {
+        let mut bad = request;
+        match field {
+            0 => bad.inventory_binding[0] ^= 1,
+            1 => bad.machine_epoch += 1,
+            2 => bad.local.kernel_revision[0] ^= 1,
+            _ => bad.local_exports[0].as_mut().unwrap().provider.workspace_id += 1,
+        };
+        assert_eq!(
+            validate_local_channel_advertisement_request(expected, source, bad),
+            Err(BootPrivateHandoffOwnerError::InvalidRequest)
+        );
+    }
+}
+
+#[test]
+fn normal_member_cannot_advertise_system_services_or_select_another_owner() {
+    let (expected, source, _) = member(false);
+    let mut request = expected;
+    request.local_exports[0] = Some(package_advertisement(request.local));
+    assert!(request.validate().is_ok());
+    assert_eq!(
+        validate_local_channel_advertisement_request(expected, source, request),
+        Err(BootPrivateHandoffOwnerError::InvalidRequest)
+    );
+    assert_eq!(
+        validate_local_channel_advertisement_request(expected, source, expected),
+        Ok(expected.local_exports)
+    );
+    let system = member(true);
+    assert_eq!(
+        validate_local_channel_advertisement_request(expected, source, system.0),
+        Err(BootPrivateHandoffOwnerError::InvalidRequest)
+    );
 }

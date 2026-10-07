@@ -422,6 +422,7 @@ impl
                 kernel_revision: blueprint.kernel_revision_digest,
             },
             inventory_binding: bound.facts().binding_digest(),
+            local_exports: shared::local_workspace_channel::binding::NO_ADVERTISEMENTS,
         };
         request
             .validate()
@@ -459,13 +460,21 @@ impl<T: BootResidentExchangeTransport, const SLOTS: usize> BootResidentGatewayAd
     /// A missing peer is a normal boot observation. Any failed refresh clears the observation;
     /// callers must still obtain original Endpoint/provider/caller admission before an RPC.
     #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn local_workspace_instance(
+        &self,
+    ) -> Option<shared::local_workspace_channel::KernelInstance> {
+        self.channel_request.map(|request| request.local)
+    }
+
+    #[cfg(feature = "c4-memory-import")]
     pub(crate) fn refresh_local_workspace_binding(
         &mut self,
+        exports: shared::local_workspace_channel::binding::EndpointAdvertisements,
     ) -> Result<Option<shared::local_workspace_channel::binding::ChannelBinding>, KernelStatus>
     {
         use shared::local_workspace_channel::binding::{decode_reply, encode_request};
         self.channel_binding = None;
-        let Some(request) = self.channel_request else {
+        let Some(mut request) = self.channel_request else {
             return Ok(None);
         };
         if self.quarantined {
@@ -477,6 +486,7 @@ impl<T: BootResidentExchangeTransport, const SLOTS: usize> BootResidentGatewayAd
         if matches!(self.request_slot, RequestSlot::PendingUncertain(_)) {
             return Err(KernelStatus::WouldBlock);
         }
+        request.local_exports = exports;
         encode_request(request, &mut self.work_page)
             .map_err(|_| KernelStatus::InvalidDescriptor)?;
         self.transport

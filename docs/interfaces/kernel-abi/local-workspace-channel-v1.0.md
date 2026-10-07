@@ -1,6 +1,6 @@
 # Local Workspace Channel：OwnCall request v1.0
 
-状态：B3 request codec、原 Invocation 只读投影及受保护的两侧实例查询已接线。此版本尚无 Wired payload queue、export/import 准入、目的端 Invocation/Handle 重铸或双 kernel RPC。原 B3/B4 保持开放；后续完成 terminal/cancel/ack 与 Wired owner 后才可发布请求。
+状态：B3 request codec、原 Invocation 只读投影、受保护的两侧实例查询及实际 Ready/Published provider 观察已接线。此版本尚无 Wired payload queue、export/import 准入、目的端 Invocation/Handle 重铸或双 kernel RPC。原 B3/B4 保持开放；后续完成 terminal/cancel/ack 与 Wired owner 后才可发布请求。
 
 权威语义：[D139](../../decisions/D139-m1-runtime-composition.md)、[M1 本机调用](../../architecture/lifecycle/m1-runtime-composition.md#4-本机调用边界)。实现：`shared::local_workspace_channel`；source 消费者：原 `InvocationAuthority::local_workspace_request_snapshot`；typed 数据消费者：原 Package Catalog / RawStore decoder。
 
@@ -104,7 +104,7 @@ B3须继续在原 HiveBase、Endpoint/Invocation/Handle owners 中交付批准�
 
 当前验收只覆盖canonical/畸形request、typed业务decoder、原exact Pending Invocation只读事实与RV64库编译。两真实kernel RPC、NORMAL四根、实际source producer、resources/hart freeze及两侧guest均须另行验收。
 
-## 6. 受保护的实例查询 v1
+## 6. 受保护的实例与 publication 查询 v2
 
 原 `SBH1` private extension 的 function 3 为 `LocalWorkspaceChannelBinding`，只在 `c4-memory-import` 下解析；六个参数必须为零。它复用原 U=0、RW、NX control page 和 decision-hart runtime gate。SoS 写完整页、fence/ecall/fence、读到私有 `work_page` 后解析；HiveBase 从 stopped execution 的原 workspace/root/hart 选择 owner，页中字段不能选择其他 owner。
 
@@ -113,7 +113,7 @@ B3须继续在原 HiveBase、Endpoint/Invocation/Handle owners 中交付批准�
 | Offset | 宽度 | 字段 |
 |---:|---:|---|
 | 0 | 8 | magic `SOSLWB01` |
-| 8 | 2 | version = 1 |
+| 8 | 2 | version = 2 |
 | 10 | 2 | kind：1 request / 2 reply |
 | 12 | 2 | status：request 0 / reply 1 unavailable / reply 2 paired |
 | 14 | 2 | reserved |
@@ -122,7 +122,9 @@ B3须继续在原 HiveBase、Endpoint/Invocation/Handle owners 中交付批准�
 | 88 | 32 | exact original InventoryBound binding digest |
 | 120 | 8 | paired mailbox incarnation；request/unavailable 为0 |
 | 128 | 64 | peer KernelInstance；request/unavailable 全零 |
-| 192 | 3904 | reserved |
+| 192 | 320 | local publication observations：Package / Raw，两个160B可空记录；reply exact echo |
+| 512 | 320 | peer publication observations：同样两槽；request/unavailable 全零 |
+| 832 | 3264 | reserved |
 
 KernelInstance 在自身 offset 0/8/16/24 放 workspace_id(u64)、logical workspace_generation(u32)、kernel BootGenerationId(u64)、exact revision(32B)；12..16、56..64 reserved。所有 reserved 必须为零，reply 必须完整回显 request。paired 两侧非零且 workspace_id 不同。
 
@@ -130,4 +132,31 @@ HiveBase 只从原 Published local records 投影：原 Bound 或 Frozen session
 
 `channel_generation = max(两侧非零且不同的原 control reservation epochs)` 只标识同一 parent reservation authority 的固定 mailbox pair。此值不证明 payload queue 存在、独立通道重建或 peer death 撤销。不同 parent tuple、失败/隔离/未发布 peer 不产生 paired 回执；尚未 Bound 的 peer 返回 unavailable，不阻塞本地 boot。允许 Bound 时查询，避免 NORMAL 初始导入准备与它自身 Frozen 的循环前置。
 
-SoS 在原 InventoryBound 初始化后和 interrupt-disabled resumable idle gate 下查询。失败或 unavailable 清除实例观察；原 unresolved resident request 阻止查询，已完成的 authenticated rejection cache 保留且允许查询。查询不推进 resident operation sequence、不修改 MM journal或退款；MM 请求每次从原 journal 重新编码。观察不是 export permit、provider Ready、remote caller 或业务 domain 权限；后续 Endpoint/Invocation admission 必须分别取得原权威证明。
+SoS 在原 InventoryBound 初始化后和 interrupt-disabled resumable idle gate 下查询。失败或 unavailable 清除实例观察；原 unresolved resident request 阻止查询，已完成的 authenticated rejection cache 保留且允许查询。查询不推进 resident operation sequence、不修改 MM journal或退款；MM 请求每次从原 journal 重新编码。实例查询本身不授予 export permit、当前 provider Ready、remote caller 或业务 domain 权限；后续 Endpoint/Invocation admission 必须分别取得原权威证明。
+
+
+### 6.1 实际 source publication 观察
+
+每个160B记录采用以下 canonical LE 布局；export_id为0时整记录必须全零，表示没有观察。两个槽固定Package、Raw，不排序、不压缩。原v1查询页不再接受；OwnCall request仍是独立v1格式。
+
+| Record offset | 宽度 | 字段 |
+|---:|---:|---|
+| 0 | 8 | export_id：Package1 / Raw2，作用域为完整source KernelInstance |
+| 8 | 8 | export_generation：原Endpoint generation高32位、slot低32位的opaque incarnation观察 |
+| 16 | 8 | 原 Published endpoint_epoch，非零 |
+| 24 | 16 | interface_id |
+| 40 | 4 | interface_revision |
+| 44 | 4 | reserved，必须零 |
+| 48 | 8 | 原 publication operation_set_id |
+| 56 | 8 | 原 publication invocation_policy_id，非零 |
+| 64 | 32 | 原 registry-issued policy_set_digest，非零 |
+| 96 | 56 | 原 live provider 的 ReceivedCallerIdentity观察 |
+| 152 | 8 | 首个协议的 operation subset：Package3 / Raw511 |
+
+Subset只说明本协议支持的操作范围，不证明policy rule、caller grant或Raw domain准入。provider限BootRoot；workspace/generation和BootGenerationId必须与该record所属instance一致。codec不核Live/Ready、具体root/process slot，也不能从provider数字构造接收侧SealedCaller或ObjectRef。
+
+Source在原interrupt-disabled idle gate内，从原provider materialization receipt选择process，向Lifecycle读取真实StartFact；原ledger再核同 authenticated M1 SYSTEM source、local blueprint workspace/kernel generation/revision、Healthy Active、exact started receipt/StartFact、语义role及原Ready bit。Ready bit由原匹配ReadyContract的提交路径产生。随后从该provider真实HandleTable读取canonical Endpoint，核原local route/provider/interface/revision/op-set/package/workspace，再由原EndpointAuthority读取Published及Live SealedCaller。缺失、pre-Ready、死亡、Unhealthy或漂移产生空槽；初次Bound查询尚无runtime provider，发送两个空槽。
+
+HiveBase从原stopped-kernel owner取得expected member，校完整request身份与原InventoryBound digest；只允许SYSTEM提供这两类观察，NORMAL非空offer拒绝。成功exchange在同一BootPrivateLocalHandoff中替换两个source观察；peer只有原Published且Bound/Frozen、同parent/source tuple且已Entered/backing有效时才可查询。reply echo完整local records，peer records与其独立instance绑定。没有新的registry、grant、call sequence或in-flight owner。
+
+这些是可陈旧的protected observations。provider撤回后的下一次成功exchange会送出空槽；source整个owner失效则peer查询不可用。query失败/unavailable清除SoS私有peer观察。没有即时跨kernel撤销保证；任何后续RPC仍必须在原source Endpoint/Lifecycle/Ready与双方import/export/admission gate重验当前权威，不能以缓存观察签发能力、发送请求、恢复unknown或退款。PendingUncertain继续禁止覆盖原resident exchange，AuthenticatedRejected及MM unknown journal仍保持原合同。

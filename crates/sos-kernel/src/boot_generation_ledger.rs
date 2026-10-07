@@ -2028,6 +2028,45 @@ impl BootGenerationLedger {
         Ok(facts)
     }
 
+    /// The first M1 advertisement producers are actual Ready SYSTEM Package/RawStore roots.
+    /// A paired mailbox is only instance metadata. Rejoin the retained authenticated source,
+    /// exact local kernel revision, original lifecycle StartFact and current Ready bit here.
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn ready_local_workspace_provider(
+        &self,
+        start: StartFact,
+        instance: shared::local_workspace_channel::KernelInstance,
+        index: usize,
+    ) -> Result<BootRootMaterializationReceipt, KernelStatus> {
+        let source = self
+            .runtime_local_source_identity()?
+            .filter(|source| source.is_system())
+            .ok_or(KernelStatus::OperationDenied)?;
+        let generation = self.active_runtime_generation()?;
+        let blueprint = self.blueprint.as_ref().ok_or(KernelStatus::StalePermit)?;
+        if source.workspace_id() != instance.workspace_id
+            || blueprint.memory_policy.system_workspace_id != instance.workspace_id
+            || blueprint.memory_policy.workspace_generation != instance.workspace_generation
+            || generation.raw() != instance.kernel_generation
+            || blueprint.kernel_revision_digest != instance.kernel_revision
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let expected_index = match index {
+            0 => shared::system_boot::PACKAGE_ROOT_INDEX as u32,
+            1 => shared::system_boot::C3_RAW_STORE_ROOT_INDEX,
+            _ => return Err(KernelStatus::OperationDenied),
+        };
+        let (root, receipt) = self.active_started_root_runtime_facts(start)?;
+        if root.root_index != expected_index
+            || self.runtime_root_role(expected_index)? != root.role
+            || self.ready_mask & (1u16 << expected_index) == 0
+        {
+            return Err(KernelStatus::WrongState);
+        }
+        Ok(receipt)
+    }
+
     /// D130-G bootstrap deposit, authenticated by the original generation/root journal.
     /// Ready proves service admission, not random quality: the sealed Entropy implementation
     /// generates this purpose-specific output only from its approved CryptoReady DRBG.
@@ -9564,6 +9603,166 @@ pub(crate) mod runtime_gate_tests {
             Err(KernelStatus::AuditUnavailable)
         );
         failure.expect("the real capacity boundary mints the only accepted failure fact")
+    }
+
+    // Ledger-state controls only: source and receipts are explicit synthetic test inputs. The
+    // Endpoint test separately runs real boot StartCommit/publication; neither proves guest boot.
+    #[cfg(feature = "c4-memory-import")]
+    fn advertisement_ledger_fixture(
+        index: usize,
+    ) -> (
+        BootGenerationLedger,
+        StartFact,
+        shared::local_workspace_channel::KernelInstance,
+    ) {
+        let mut ledger = runtime_role_fixture(Some(true));
+        let root_index = if index == 0 {
+            shared::system_boot::PACKAGE_ROOT_INDEX
+        } else {
+            shared::system_boot::C3_RAW_STORE_ROOT_INDEX as usize
+        };
+        ledger
+            .blueprint
+            .as_mut()
+            .unwrap()
+            .memory_policy
+            .system_workspace_id = 12;
+        let root = ledger.blueprint.unwrap().root(root_index).unwrap();
+        let generation = ledger.generation.unwrap();
+        let object = |kind| ObjectRef::new(kind, 10 + root_index as u32, 1).unwrap();
+        let process = object(HandleType::Process);
+        let context = BoundExecutionContext {
+            subject: ExecutionSubject::BootRoot {
+                generation,
+                role: root.role,
+            },
+            workspace: WorkspaceGeneration {
+                workspace: WorkspaceId::new(12).unwrap(),
+                generation: 1,
+            },
+            package_instance: PackageInstanceId::new(50 + root_index as u64).unwrap(),
+            process,
+        };
+        ledger.roots[root_index] = Some(
+            BootRootMaterializationReceipt::from_materializer(
+                generation,
+                [0x32; 32],
+                4,
+                root_index as u32,
+                root.role,
+                boot_root_input_digest(root),
+                process,
+                object(HandleType::Thread),
+                AddressSpaceId::new(root_index as u32, 1).unwrap(),
+                object(HandleType::LaunchAuthority),
+                crate::lifecycle::LaunchOperationId::new(901 + root_index as u64).unwrap(),
+                object(HandleType::StartPermit),
+                context,
+                LifecycleEpoch::new(40 + root_index as u64).unwrap(),
+                [0xB0; 32],
+                HandleTable::<4>::new().snapshot_id(),
+                1,
+                1,
+                [0xC0; 32],
+            )
+            .unwrap(),
+        );
+        ledger.started_mask = 1 << root_index;
+        ledger.ready_mask = 1 << root_index;
+        ledger.start_sequences[root_index] = 40 + root_index as u64;
+        ledger.start_lifecycle_epochs[root_index] =
+            Some(ledger.roots[root_index].unwrap().prepared_lifecycle_epoch());
+        let start = fixture_started_root_fact(&ledger, root_index);
+        let instance = shared::local_workspace_channel::KernelInstance {
+            workspace_id: 12,
+            workspace_generation: 1,
+            kernel_generation: generation.raw(),
+            kernel_revision: [0x14; 32],
+        };
+        (ledger, start, instance)
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    #[test]
+    fn local_workspace_provider_requires_exact_ready_and_started_state() {
+        for index in 0..2 {
+            let (mut ledger, start, instance) = advertisement_ledger_fixture(index);
+            assert!(ledger
+                .ready_local_workspace_provider(start, instance, index)
+                .is_ok());
+            assert_eq!(
+                ledger.ready_local_workspace_provider(start, instance, 2),
+                Err(KernelStatus::OperationDenied)
+            );
+            ledger.ready_mask = 0;
+            assert!(ledger.active_started_root_runtime_facts(start).is_ok());
+            assert_eq!(
+                ledger.ready_local_workspace_provider(start, instance, index),
+                Err(KernelStatus::WrongState)
+            );
+            ledger.ready_mask = ledger.started_mask;
+            ledger.started_mask = 0;
+            assert_eq!(
+                ledger.ready_local_workspace_provider(start, instance, index),
+                Err(KernelStatus::StalePermit)
+            );
+        }
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    #[test]
+    fn local_workspace_provider_rejects_instance_and_start_fact_drift() {
+        let (ledger, start, instance) = advertisement_ledger_fixture(0);
+        for field in 0..4 {
+            let mut wrong = instance;
+            match field {
+                0 => wrong.workspace_id += 1,
+                1 => wrong.workspace_generation += 1,
+                2 => wrong.kernel_generation += 1,
+                _ => wrong.kernel_revision[0] ^= 1,
+            };
+            assert_eq!(
+                ledger.ready_local_workspace_provider(start, wrong, 0),
+                Err(KernelStatus::StalePermit)
+            );
+        }
+        for field in 0..4 {
+            let mut wrong = start;
+            match field {
+                0 => wrong.start_commit_sequence += 1,
+                1 => wrong.initial_layout_seal_digest[0] ^= 1,
+                2 => wrong.context.package_instance = PackageInstanceId::new(999).unwrap(),
+                _ => wrong.lifecycle_epoch = LifecycleEpoch::new(999).unwrap(),
+            };
+            assert_eq!(
+                ledger.ready_local_workspace_provider(wrong, instance, 0),
+                Err(KernelStatus::StalePermit)
+            );
+        }
+        assert_eq!(
+            ledger.ready_local_workspace_provider(start, instance, 1),
+            Err(KernelStatus::WrongState)
+        );
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    #[test]
+    fn local_workspace_provider_rejects_non_m1_normal_and_unhealthy_sources() {
+        let (_, start, instance) = advertisement_ledger_fixture(0);
+        for source in [None, Some(false)] {
+            let ledger = runtime_role_fixture(source);
+            assert_eq!(
+                ledger.ready_local_workspace_provider(start, instance, 0),
+                Err(KernelStatus::OperationDenied)
+            );
+        }
+        let (mut ledger, start, instance) = advertisement_ledger_fixture(0);
+        ledger.phase = BootGenerationPhase::Unhealthy;
+        assert!(ledger.runtime_local_source_identity().is_ok());
+        assert_eq!(
+            ledger.ready_local_workspace_provider(start, instance, 0),
+            Err(KernelStatus::UnsupportedOperation)
+        );
     }
 
     // Source/role projection only. This fixture is not a published lifecycle or a guest boot.
