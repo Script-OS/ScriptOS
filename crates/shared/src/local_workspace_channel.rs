@@ -9,6 +9,7 @@ use crate::kernel_abi::{AbsoluteDeadline, OperationId, ReceivedCallerIdentity};
 use crate::{package_catalog_service as catalog, raw_store_service as raw};
 
 pub mod binding;
+pub mod terminal;
 
 pub const MAGIC: [u8; 8] = *b"SOSLWR01";
 pub const VERSION: u16 = 1;
@@ -220,6 +221,20 @@ pub fn normalize_request_words(
 
 impl Request<'_> {
     pub fn validate(&self) -> Result<(), Error> {
+        self.validate_metadata()?;
+        let input_bytes = match self.copy {
+            BorrowCopy::Input { bytes } => bytes as usize,
+            BorrowCopy::None | BorrowCopy::Output { .. } => 0,
+        };
+        if self.input.len() != input_bytes {
+            return Err(Error::Copy);
+        }
+        Ok(())
+    }
+
+    // Terminal correlation needs the immutable metadata, without retaining request input bytes
+    // after their bounded copy. Request encoding/decoding still checks the complete input.
+    fn validate_metadata(&self) -> Result<(), Error> {
         if !self.binding.is_well_formed() {
             return Err(Error::Binding);
         }
@@ -258,13 +273,6 @@ impl Request<'_> {
             &mut words,
         )?;
         if offset != 0 || words != self.descriptor_words || copy != self.copy {
-            return Err(Error::Copy);
-        }
-        let input_bytes = match copy {
-            BorrowCopy::Input { bytes } => bytes as usize,
-            BorrowCopy::None | BorrowCopy::Output { .. } => 0,
-        };
-        if self.input.len() != input_bytes {
             return Err(Error::Copy);
         }
         Ok(())

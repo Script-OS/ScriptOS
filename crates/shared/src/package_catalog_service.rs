@@ -253,6 +253,19 @@ pub enum Status {
     Unavailable = 5,
 }
 
+impl Status {
+    pub const fn from_raw(value: u32) -> Option<Self> {
+        match value {
+            0 => Some(Self::Success),
+            1 => Some(Self::InvalidRequest),
+            2 => Some(Self::NotAuthorized),
+            4 => Some(Self::ResourceExhausted),
+            5 => Some(Self::Unavailable),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
     Shape,
@@ -303,14 +316,7 @@ impl Reply {
         if e.result_attachment_count != 0 || e.delivered_attachment_count != 0 {
             return Err(Error::Shape);
         }
-        let status = match e.provider_status {
-            0 => Status::Success,
-            1 => Status::InvalidRequest,
-            2 => Status::NotAuthorized,
-            4 => Status::ResourceExhausted,
-            5 => Status::Unavailable,
-            _ => return Err(Error::Shape),
-        };
+        let status = Status::from_raw(e.provider_status).ok_or(Error::Shape)?;
         Self::new(request, status, [e.inline_words[0], e.inline_words[1]])
     }
 }

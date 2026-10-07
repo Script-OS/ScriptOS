@@ -1,6 +1,6 @@
 # Local Workspace Channel：OwnCall request v1.0
 
-状态：B3 request codec、原 Invocation 只读投影、受保护的两侧实例查询、实际 Ready/Published provider 观察及 M1 初始 peer import 静态合约已接线。本地 copy 背板复用原 handoff control lease；此版本尚无 Wired payload queue、完整 export/import 准入、目的端 Invocation/Handle 重铸或双 kernel RPC。原 B3/B4 保持开放；后续完成 terminal/cancel/ack 与 Wired owner 后才可发布请求。
+状态：B3 request codec、原 Invocation 只读投影、受保护的两侧实例查询、实际 Ready/Published provider 观察及 M1 初始 peer import 静态合约已接线。本地 copy 背板复用原 handoff control lease；此版本尚无 Wired payload queue、完整 export/import 准入、目的端 Invocation/Handle 重铸或双 kernel RPC。原 B3/B4 保持开放；当前补齐 terminal 数据 codec；后续完成原终态提交、cancel/ack 与 Wired owner 后才可发布请求。
 
 权威语义：[D139](../../decisions/D139-m1-runtime-composition.md)、[M1 本机调用](../../architecture/lifecycle/m1-runtime-composition.md#4-本机调用边界)。实现：`shared::local_workspace_channel`；source 消费者：原 `InvocationAuthority::local_workspace_request_snapshot`；typed 数据消费者：原 Package Catalog / RawStore decoder。
 
@@ -92,7 +92,7 @@ codec先检查接口/操作形状、copy上限、规范长度和零尾部。busi
 
 ## 4. 提交、重复与错误
 
-本片没有 wire response/cancel/ack、队列或新的 in-flight registry。Snapshot/encode/decode/typed检查都是只读或写入调用方提供的输出slice；失败不改变原Invocation、引用数、budget reservation、audit occupancy或Buffer custody。encode在取得完整输出范围前验证全部字段，短输出拒绝后不写部分帧。
+当前已有 request 与 terminal 数据 codec；仍没有 cancel/ack、队列或新的 in-flight registry。Snapshot/encode/decode/typed检查都是只读或写入调用方提供的输出slice；失败不改变原Invocation、引用数、budget reservation、audit occupancy或Buffer custody。encode在取得完整输出范围前验证全部字段，短输出拒绝后不写部分帧。
 
 `Error` 是host/local codec分类，没有新增业务transport status。Native consumer沿原 KernelStatus 返回拒绝；未知业务提交结果不得由codec重新发送、退款、恢复Move权或终结Invocation。
 
@@ -196,3 +196,28 @@ SoS 原 Manifest policy 独立核 exact signed plan/index、M1 local roster 和 
 HS原reservation只从本地TX复制到调用方提供的有界storage、从有界storage写本地RX并清除完整unused tail/padding、在关闭传输phase后scrub本地两区。方法逐次验证原live lease/固定区域/长度，失败先于部分effects；volatile/fence避免借出guest slice，也不在栈上创建整帧数组。调用方仍须证明本次local kernel已停止且自己持有传输phase。source trap不证明peer已停止，不能据此直接改写peer RX。
 
 这些接口没有生产exchange调用者、queue发布或ACK语义。copy/scrub不消费序号、不签发origin、准入Invocation、不退款或释放physical lease；原Drop/quarantine继续保留完整extent。当前pair、原调用记录/独立预算Audit、控制预留、终态和映射关闭/fence/D90仍须沿原3.1交付，Native peer业务门保持关闭。
+
+
+## 9. 原请求关联的 terminal 数据 v1
+
+`shared::local_workspace_channel::terminal` 复用原 `InvocationResultEnvelope`，只表达 attachment-free 的终态观察与有界 output copy。编码/解析显式接受原保留的 `Request` metadata。不会消费 Invocation、归还 Buffer、退款、发布 Audit 或制造 ACK；真正的输出必须在原 receiver-local Invocation terminal 与 Borrow custody 闭合之后从原 Buffer 取得，不能以字节解析证明该时点。
+
+| Offset | 宽度 | 字段 |
+|---:|---:|---|
+| 0 | 8 | magic `SOSLWT01` |
+| 8 | 2 | version = 1 |
+| 10 | 2 | header_bytes = 264 |
+| 12 | 4 | exact total_bytes |
+| 16..216 | 200 | 沿 request 相同 offset，回显 machine/channel/sequence/export、source/destination instances、interface/revision/operation、source CallId 与 AuditTrace；原 reserved 全零 |
+| 216 | 48 | 原 canonical `InvocationResultEnvelope`：自身 version/header/total，transport、provider、delivery、counts、两 inline words |
+| 264 | 可变 | exact output bytes，无尾填充 |
+
+双端实例方向保持原 request 的 source→destination，不因回传颠倒。全部回显字段与 expected 原 request 必须逐项全等；AuditTrace 不替代目的端本地 AuditEventId。origin、grant、deadline、budget 与 request words 不在 terminal 重传，它们继续由原 immutable Invocation/request owner 保存。Input 内容不用于终态关联：原 request 编码/解析仍要求完整 input，而 terminal metadata 门不要求继续保留或重新获取已复制的 input。
+
+nested result 沿原48B codec，不复制Rust struct。result/delivered attachment counts 都必须0，全部 handle尾为INVALID，delivery必须Success；有附件或 TakeResult delivery failure 不属于本首批服务终态。WouldBlock/AlreadyCompleted 与未知 KernelStatus 拒绝。非Success transport 保留原状态（Cancelled、DeadlineExceeded、ClockEpochMismatch、ProviderDead等），原格式共同要求 provider0/inline0；不能改成 provider Cancelled。Raw provider Cancelled7 是另一项业务结果。provider状态由原Package/Raw枚举解释，未知状态或失败非零inline拒绝；未知设备 effect不能造作 provider Unknown，仍沿原 fail-stop/recovery。
+
+None/Input 不携带回传copy。transport失败或provider拒绝也没有copy。成功Output长度由原服务inline投影：Package Describe取word0，其他首批Output取word1，必须与真实output slice长度全等且不超过该原 request capacity。最大65800B（264+65536），适配原65952B frame背板，无额外lease/页。Raw ReadObjectRange到exact EOF可以成功返回0字节；Package range成功仍由原decoder要求至少1字节。
+
+wire shape与业务canonical是两个连续门。`Terminal::package_reply/raw_reply` 接受原本地 typed Request，沿原request encoder/words归一化唯一的Buffer offset，精确比较接口、operation、counts、inline/descriptor、Copy；再调用原typed reply decoder检查各业务scalar/范围关系。原Buffer handle不被替换或跨wire传递，source非零offset和receiver零offset均可组合；handle语法并不证明当前HandleTable/custody。观察payload内容仍由原Catalog/Raw observation或range消费者验证。低层`decode`通过不等于业务canonical或当前权威准入。
+
+失败在任何输出写入前检查完整shape/容量；短slice不会产生半帧。重复相同帧仍可解析，它不证明一次消费或可安全重试。原 one-winner、cancel、ACK、peer death、D90、Audit持久前缀ACK与双端计账/clock期限继续原3.1；不得由该数据codec恢复unknown或释放slot。原两侧实际terminal producer/consumer、Wired和真实RPC尚待后续接线。

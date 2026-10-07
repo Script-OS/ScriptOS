@@ -743,3 +743,541 @@ fn copy_tag_and_length_are_operation_facts() {
     release[188..192].copy_from_slice(&raw::RAW_STORE_OPERATION_RELEASE_OBJECT.0.to_le_bytes());
     assert_eq!(Request::decode(&release), Err(Error::UnsupportedOperation));
 }
+
+fn terminal_result(
+    transport: crate::kernel_abi::KernelStatus,
+    provider: u32,
+    words: [u64; 2],
+) -> crate::kernel_abi::InvocationResultEnvelope {
+    crate::kernel_abi::InvocationResultEnvelope {
+        transport_status: transport,
+        provider_status: provider,
+        delivery_status: crate::kernel_abi::KernelStatus::Success,
+        result_attachment_count: 0,
+        delivered_attachment_count: 0,
+        inline_words: words,
+        attachments: [RawHandle::INVALID; MAX_HANDLE_ATTACHMENTS as usize],
+    }
+}
+
+fn encode_terminal(
+    request: &Request<'_>,
+    result: crate::kernel_abi::InvocationResultEnvelope,
+    output: &[u8],
+) -> Vec<u8> {
+    let terminal = terminal::Terminal { result, output };
+    let mut bytes = vec![0xa5; terminal::HEADER_BYTES + output.len()];
+    let len = terminal.encode(request, &mut bytes).unwrap();
+    assert_eq!(len, bytes.len());
+    bytes
+}
+
+#[test]
+fn terminal_all_eleven_operations_use_original_typed_reply_decoders() {
+    use crate::kernel_abi::KernelStatus;
+    for (request, words, copy_bytes) in [
+        (package_describe().0, [200, 0], 200),
+        (package_read().0, [1024, 64], 64),
+    ] {
+        let output = vec![0x51; copy_bytes];
+        let result = terminal_result(KernelStatus::Success, 0, words);
+        let bytes = encode_terminal(&request, result, &output);
+        let decoded = terminal::Terminal::decode(&bytes, &request).unwrap();
+        assert_eq!(decoded.result, result);
+        assert_eq!(decoded.output, output);
+        let reply = decoded
+            .package_reply(
+                &request,
+                request.package_request(local_envelope(&request)).unwrap(),
+            )
+            .unwrap();
+        assert_eq!(reply.inline_words(), words);
+        assert_eq!(reply.status(), catalog::Status::Success);
+    }
+    for (operation, words, copy_bytes) in [
+        (raw::RAW_STORE_OPERATION_DESCRIBE_SESSION, [3, 256], 256),
+        (raw::RAW_STORE_OPERATION_READ_OBJECT_RANGE, [256, 64], 64),
+        (raw::RAW_STORE_OPERATION_READ_REF, [5, 56], 56),
+        (
+            raw::RAW_STORE_OPERATION_DESCRIBE_CAPACITY,
+            [crate::raw_store::RAW_STORE_MINIMUM_CAPACITY_BYTES, 0],
+            0,
+        ),
+        (raw::RAW_STORE_OPERATION_BEGIN_OBJECT_PUT, [0, 4096], 0),
+        (raw::RAW_STORE_OPERATION_WRITE_OBJECT_CHUNK, [132, 4096], 0),
+        (raw::RAW_STORE_OPERATION_COMMIT_OBJECT_PUT, [22, 1], 0),
+        (raw::RAW_STORE_OPERATION_ABORT_OBJECT_PUT, [0, 0], 0),
+        (raw::RAW_STORE_OPERATION_COMPARE_EXCHANGE_REF, [5, 5], 0),
+    ] {
+        let input = if operation == raw::RAW_STORE_OPERATION_WRITE_OBJECT_CHUNK {
+            &[0x5a; 4][..]
+        } else {
+            &[]
+        };
+        let request = raw_request_for(operation, input).0;
+        let output = vec![0x52; copy_bytes];
+        let result = terminal_result(KernelStatus::Success, 0, words);
+        let bytes = encode_terminal(&request, result, &output);
+        let decoded = terminal::Terminal::decode(&bytes, &request).unwrap();
+        let reply = decoded
+            .raw_reply(
+                &request,
+                request.raw_request(local_envelope(&request)).unwrap(),
+            )
+            .unwrap();
+        assert_eq!(reply.operation(), operation);
+        assert_eq!(reply.inline_words(), words);
+        assert_eq!(reply.status(), raw::RawStoreProviderStatus::Success);
+        assert_eq!(decoded.output, output);
+    }
+}
+
+#[test]
+fn terminal_correlates_complete_pair_export_interface_call_and_audit() {
+    use crate::kernel_abi::KernelStatus;
+    let request = package_read().0;
+    let bytes = encode_terminal(
+        &request,
+        terminal_result(KernelStatus::Success, 0, [1024, 64]),
+        &[1; 64],
+    );
+    for offset in [
+        16, 24, 32, 40, 48, 56, 64, 72, 80, 112, 120, 128, 136, 168, 176, 184, 188, 192, 196, 200,
+        208,
+    ] {
+        let mut changed = bytes.clone();
+        changed[offset] ^= 1;
+        assert_eq!(
+            terminal::Terminal::decode(&changed, &request),
+            Err(Error::Binding),
+            "offset {offset}"
+        );
+    }
+    // Observation bytes may repeat. This is not an ACK or one-shot consume gate.
+    assert_eq!(
+        terminal::Terminal::decode(&bytes, &request),
+        terminal::Terminal::decode(&bytes, &request)
+    );
+}
+
+#[test]
+fn terminal_transport_and_provider_failures_remain_distinct_and_copy_free() {
+    use crate::kernel_abi::KernelStatus;
+    let request = raw_request_for(raw::RAW_STORE_OPERATION_READ_OBJECT_RANGE, &[]).0;
+    for status in [
+        KernelStatus::Cancelled,
+        KernelStatus::DeadlineExceeded,
+        KernelStatus::ClockEpochMismatch,
+        KernelStatus::ProviderDead,
+        KernelStatus::OperationDenied,
+    ] {
+        let result = terminal_result(status, 0, [0, 0]);
+        let bytes = encode_terminal(&request, result, &[]);
+        let decoded = terminal::Terminal::decode(&bytes, &request).unwrap();
+        assert_eq!(decoded.result.transport_status, status);
+        assert_eq!(
+            decoded.raw_reply(
+                &request,
+                request.raw_request(local_envelope(&request)).unwrap()
+            ),
+            Err(raw::RawStoreServiceProtocolError::Transport(status))
+        );
+        assert_eq!(
+            terminal::Terminal {
+                result,
+                output: &[1]
+            }
+            .validate(&request),
+            Err(Error::Copy)
+        );
+    }
+    for status in 1..=8 {
+        let result = terminal_result(KernelStatus::Success, status, [0, 0]);
+        let bytes = encode_terminal(&request, result, &[]);
+        let decoded = terminal::Terminal::decode(&bytes, &request).unwrap();
+        assert_eq!(
+            decoded
+                .raw_reply(
+                    &request,
+                    request.raw_request(local_envelope(&request)).unwrap()
+                )
+                .unwrap()
+                .status() as u32,
+            status
+        );
+        assert_eq!(
+            terminal::Terminal {
+                result,
+                output: &[1]
+            }
+            .validate(&request),
+            Err(Error::Copy)
+        );
+    }
+    let package = package_read().0;
+    for status in [1, 2, 4, 5] {
+        let result = terminal_result(KernelStatus::Success, status, [0, 0]);
+        let bytes = encode_terminal(&package, result, &[]);
+        assert_eq!(
+            terminal::Terminal::decode(&bytes, &package)
+                .unwrap()
+                .package_reply(
+                    &package,
+                    package.package_request(local_envelope(&package)).unwrap()
+                )
+                .unwrap()
+                .status() as u32,
+            status
+        );
+    }
+}
+
+#[test]
+fn terminal_rejects_nonterminal_unknown_status_handles_and_delivery_failure() {
+    use crate::kernel_abi::KernelStatus;
+    let request = package_read().0;
+    let good = terminal_result(KernelStatus::Success, 0, [1024, 64]);
+    let mut bad = good;
+    bad.result_attachment_count = 1;
+    bad.delivered_attachment_count = 1;
+    bad.attachments[0] = receiver_buffer();
+    assert!(bad.is_well_formed());
+    let mut delivery_failure = bad;
+    delivery_failure.delivered_attachment_count = 0;
+    delivery_failure.attachments.fill(RawHandle::INVALID);
+    delivery_failure.delivery_status = KernelStatus::HandleTableFull;
+    assert!(delivery_failure.is_well_formed());
+    let mut invalid_handle_tail = good;
+    invalid_handle_tail.attachments[0] = receiver_buffer();
+    for result in [
+        bad,
+        delivery_failure,
+        invalid_handle_tail,
+        terminal_result(KernelStatus::WouldBlock, 0, [0, 0]),
+        terminal_result(KernelStatus::AlreadyCompleted, 0, [0, 0]),
+        terminal_result(KernelStatus::Cancelled, 7, [0, 0]),
+        terminal_result(KernelStatus::Cancelled, 0, [1, 0]),
+        terminal_result(KernelStatus::Success, 3, [0, 0]),
+        terminal_result(KernelStatus::Success, 4, [1, 0]),
+    ] {
+        assert_eq!(
+            terminal::Terminal {
+                result,
+                output: &[]
+            }
+            .validate(&request),
+            Err(Error::Shape)
+        );
+    }
+    let raw = raw_request_for(raw::RAW_STORE_OPERATION_DESCRIBE_CAPACITY, &[]).0;
+    assert_eq!(
+        terminal::Terminal {
+            result: terminal_result(KernelStatus::Success, 9, [0, 0]),
+            output: &[]
+        }
+        .validate(&raw),
+        Err(Error::Shape)
+    );
+}
+
+#[test]
+fn terminal_copy_matches_actual_length_and_input_never_returns_payload() {
+    use crate::kernel_abi::KernelStatus;
+    let request = package_read().0;
+    for (words, length) in [([1024, 64], 63), ([1024, 64], 65), ([1024, 65], 65)] {
+        let output = vec![1; length];
+        assert_eq!(
+            terminal::Terminal {
+                result: terminal_result(KernelStatus::Success, 0, words),
+                output: &output
+            }
+            .validate(&request),
+            Err(Error::Copy)
+        );
+    }
+    let request = raw_request_for(raw::RAW_STORE_OPERATION_WRITE_OBJECT_CHUNK, &[0x5a; 4]).0;
+    let result = terminal_result(KernelStatus::Success, 0, [132, 4096]);
+    assert_eq!(
+        terminal::Terminal {
+            result,
+            output: &[1]
+        }
+        .validate(&request),
+        Err(Error::Copy)
+    );
+    assert_eq!(
+        terminal::Terminal {
+            result,
+            output: &[]
+        }
+        .validate(&request),
+        Ok(())
+    );
+}
+
+#[test]
+fn terminal_maximum_and_raw_eof_zero_copy_use_original_range_contract() {
+    use crate::kernel_abi::KernelStatus;
+    let mut request = raw_request_for(raw::RAW_STORE_OPERATION_READ_OBJECT_RANGE, &[]).0;
+    request.descriptor_words[5] = 65536;
+    request.copy = BorrowCopy::Output { bytes: 65536 };
+    let output = vec![0x67; 65536];
+    let bytes = encode_terminal(
+        &request,
+        terminal_result(KernelStatus::Success, 0, [65544, 65536]),
+        &output,
+    );
+    assert_eq!(bytes.len(), terminal::MAX_TERMINAL_BYTES);
+    let decoded = terminal::Terminal::decode(&bytes, &request).unwrap();
+    assert!(decoded
+        .raw_reply(
+            &request,
+            request.raw_request(local_envelope(&request)).unwrap()
+        )
+        .is_ok());
+    let request = raw_request_for(raw::RAW_STORE_OPERATION_READ_OBJECT_RANGE, &[]).0;
+    let bytes = encode_terminal(
+        &request,
+        terminal_result(KernelStatus::Success, 0, [8, 0]),
+        &[],
+    );
+    let decoded = terminal::Terminal::decode(&bytes, &request).unwrap();
+    assert_eq!(decoded.output, &[]);
+    assert_eq!(
+        decoded
+            .raw_reply(
+                &request,
+                request.raw_request(local_envelope(&request)).unwrap()
+            )
+            .unwrap()
+            .status(),
+        raw::RawStoreProviderStatus::Success
+    );
+}
+
+#[test]
+fn terminal_typed_consumer_rejects_scalar_and_local_request_drift() {
+    use crate::kernel_abi::KernelStatus;
+    let request = raw_request_for(raw::RAW_STORE_OPERATION_READ_OBJECT_RANGE, &[]).0;
+    let bytes = encode_terminal(
+        &request,
+        terminal_result(KernelStatus::Success, 0, [256, 32]),
+        &[1; 32],
+    );
+    let decoded = terminal::Terminal::decode(&bytes, &request).unwrap();
+    assert_eq!(
+        decoded.raw_reply(
+            &request,
+            request.raw_request(local_envelope(&request)).unwrap()
+        ),
+        Err(raw::RawStoreServiceProtocolError::NonCanonicalReply)
+    );
+    let mut local = local_envelope(&request);
+    local.descriptor_words[4] = 9;
+    assert_eq!(
+        decoded.raw_reply(
+            &request,
+            raw::RawStoreEndpointRequest::decode(local).unwrap()
+        ),
+        Err(raw::RawStoreServiceProtocolError::InvalidShape)
+    );
+    let request = package_describe().0;
+    let bytes = encode_terminal(
+        &request,
+        terminal_result(KernelStatus::Success, 0, [208, 0]),
+        &[1; 208],
+    );
+    assert_eq!(
+        terminal::Terminal::decode(&bytes, &request)
+            .unwrap()
+            .package_reply(
+                &request,
+                request.package_request(local_envelope(&request)).unwrap()
+            ),
+        Err(catalog::Error::Shape)
+    );
+}
+
+#[test]
+fn terminal_rejects_malformed_headers_reserved_nested_result_and_lengths() {
+    use crate::kernel_abi::KernelStatus;
+    let request = package_read().0;
+    let bytes = encode_terminal(
+        &request,
+        terminal_result(KernelStatus::Success, 0, [1024, 64]),
+        &[1; 64],
+    );
+    for offset in [0, 8, 10] {
+        let mut bad = bytes.clone();
+        bad[offset] ^= 1;
+        assert_eq!(
+            terminal::Terminal::decode(&bad, &request),
+            Err(Error::Version)
+        );
+    }
+    for offset in [68, 124, 204] {
+        let mut bad = bytes.clone();
+        bad[offset] = 1;
+        assert_eq!(
+            terminal::Terminal::decode(&bad, &request),
+            Err(Error::Reserved)
+        );
+    }
+    for offset in [216, 222, 224, 242, 244] {
+        let mut bad = bytes.clone();
+        bad[offset] ^= 1;
+        assert_eq!(
+            terminal::Terminal::decode(&bad, &request),
+            Err(Error::Shape),
+            "nested offset {offset}"
+        );
+    }
+    let mut unknown_transport = bytes.clone();
+    put32(&mut unknown_transport, 228, 23);
+    assert_eq!(
+        terminal::Terminal::decode(&unknown_transport, &request),
+        Err(Error::Shape)
+    );
+    for bad in [
+        &bytes[..terminal::HEADER_BYTES - 1],
+        &bytes[..bytes.len() - 1],
+    ] {
+        assert_eq!(
+            terminal::Terminal::decode(bad, &request),
+            Err(Error::Length)
+        );
+    }
+    let mut extra = bytes.clone();
+    extra.push(0);
+    assert_eq!(
+        terminal::Terminal::decode(&extra, &request),
+        Err(Error::Length)
+    );
+    put32(&mut extra, 12, (bytes.len() + 1) as u32);
+    assert_eq!(
+        terminal::Terminal::decode(&extra, &request),
+        Err(Error::Copy)
+    );
+}
+
+#[test]
+fn terminal_encode_failure_preserves_complete_output_and_request() {
+    use crate::kernel_abi::KernelStatus;
+    let request = package_read().0;
+    let original = request;
+    let result = terminal_result(KernelStatus::Success, 0, [1024, 64]);
+    let mut short = vec![0xa5; terminal::HEADER_BYTES + 63];
+    assert_eq!(
+        terminal::Terminal {
+            result,
+            output: &[1; 64]
+        }
+        .encode(&request, &mut short),
+        Err(Error::Output)
+    );
+    assert!(short.iter().all(|byte| *byte == 0xa5));
+    let mut out = vec![0xa5; terminal::MAX_TERMINAL_BYTES];
+    assert_eq!(
+        terminal::Terminal {
+            result,
+            output: &[1; 65]
+        }
+        .encode(&request, &mut out),
+        Err(Error::Copy)
+    );
+    assert!(out.iter().all(|byte| *byte == 0xa5));
+    assert_eq!(request, original);
+}
+
+#[test]
+fn terminal_original_nonzero_buffer_offsets_are_normalized_without_fake_handles() {
+    use crate::kernel_abi::KernelStatus;
+    let request = package_read().0;
+    let bytes = encode_terminal(
+        &request,
+        terminal_result(KernelStatus::Success, 0, [1024, 64]),
+        &[1; 64],
+    );
+    let decoded = terminal::Terminal::decode(&bytes, &request).unwrap();
+    let local = catalog::Request::ReadCatalogRange {
+        catalog_offset: 128,
+        requested_bytes: 64,
+        buffer_offset: 0x5000,
+        buffer: source_handle_sentinel(),
+    };
+    assert!(decoded.package_reply(&request, local).is_ok());
+    let drift = catalog::Request::ReadCatalogRange {
+        catalog_offset: 129,
+        requested_bytes: 64,
+        buffer_offset: 0x5000,
+        buffer: source_handle_sentinel(),
+    };
+    assert_eq!(
+        decoded.package_reply(&request, drift),
+        Err(catalog::Error::Shape)
+    );
+    let overflow = catalog::Request::ReadCatalogRange {
+        catalog_offset: 128,
+        requested_bytes: 64,
+        buffer_offset: u64::MAX,
+        buffer: source_handle_sentinel(),
+    };
+    assert_eq!(
+        decoded.package_reply(&request, overflow),
+        Err(catalog::Error::Shape)
+    );
+    let request = raw_request_for(raw::RAW_STORE_OPERATION_READ_OBJECT_RANGE, &[]).0;
+    let bytes = encode_terminal(
+        &request,
+        terminal_result(KernelStatus::Success, 0, [256, 64]),
+        &[1; 64],
+    );
+    let decoded = terminal::Terminal::decode(&bytes, &request).unwrap();
+    let local = raw::RawStoreEndpointRequest::ReadObjectRange {
+        object_id: [1, 2, 3, 4],
+        object_offset: 8,
+        requested_bytes: 64,
+        buffer_offset: 0x7000,
+        buffer: source_handle_sentinel(),
+    };
+    assert!(decoded.raw_reply(&request, local).is_ok());
+    let drift = raw::RawStoreEndpointRequest::ReadObjectRange {
+        object_id: [1, 2, 3, 4],
+        object_offset: 9,
+        requested_bytes: 64,
+        buffer_offset: 0x7000,
+        buffer: source_handle_sentinel(),
+    };
+    assert_eq!(
+        decoded.raw_reply(&request, drift),
+        Err(raw::RawStoreServiceProtocolError::InvalidShape)
+    );
+    let overflow = raw::RawStoreEndpointRequest::ReadObjectRange {
+        object_id: [1, 2, 3, 4],
+        object_offset: 8,
+        requested_bytes: 64,
+        buffer_offset: u64::MAX,
+        buffer: source_handle_sentinel(),
+    };
+    assert_eq!(
+        decoded.raw_reply(&request, overflow),
+        Err(raw::RawStoreServiceProtocolError::InvalidShape)
+    );
+}
+
+#[test]
+fn terminal_input_correlation_does_not_retain_or_recapture_request_payload() {
+    use crate::kernel_abi::KernelStatus;
+    let mut request = raw_request_for(raw::RAW_STORE_OPERATION_WRITE_OBJECT_CHUNK, &[0x5a; 4]).0;
+    let local = request.raw_request(local_envelope(&request)).unwrap();
+    request.input = &[];
+    assert_eq!(request.validate(), Err(Error::Copy));
+    let bytes = encode_terminal(
+        &request,
+        terminal_result(KernelStatus::Success, 0, [132, 4096]),
+        &[],
+    );
+    let decoded = terminal::Terminal::decode(&bytes, &request).unwrap();
+    assert!(decoded.raw_reply(&request, local).is_ok());
+    assert!(decoded.output.is_empty());
+}
