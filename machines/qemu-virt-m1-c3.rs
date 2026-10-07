@@ -2302,6 +2302,76 @@ pub static SYSTEM_MEMORY_POLICY: shared::boot_policy::BootServiceSetMemoryPolicy
         roots: &ROOT_MEMORY_LIMITS,
     };
 
+// M1 offline deployment input, selected before any root or kernel ELF. These are policy
+// choices, not inferred sizes or physical admission. Keep the existing memory ceilings.
+pub const M1_SYSTEM_ROLES: [u64; 9] = [1, 2, 3, 4, 5, 6, 7, 8, 11];
+pub const M1_NORMAL_ROLES: [u64; 4] = [1, 2, 3, 11];
+pub const M1_SYSTEM_STACK_BYTES: [u64; 9] = [
+    64 << 10,
+    128 << 10,
+    64 << 10,
+    64 << 10,
+    64 << 10,
+    512 << 10,
+    64 << 10,
+    128 << 10,
+    256 << 10,
+];
+pub const M1_NORMAL_STACK_BYTES: [u64; 4] = [64 << 10, 128 << 10, 64 << 10, 256 << 10];
+pub const M1_WORKSPACE_IDS: [u64; 2] = [1, 2];
+pub const M1_WORKSPACE_GENERATION: u32 = 1;
+pub const M1_IDENTITY_POLICY_REVISION: u32 = 1;
+pub const M1_CHARGE_POLICY_REVISION: u32 = 1;
+pub const M1_KERNEL_STACK_BYTES: u64 = 64 << 10;
+pub const M1_KERNEL_PAGE_TABLE_BYTES: u64 = 256 << 10;
+
+/// Select each VM's root limits by semantic role from the original machine policy.
+pub fn m1_root_memory<const N: usize>(
+    roles: [u64; N],
+) -> [shared::boot_policy::MachineBootRootMemoryPolicy; N] {
+    roles.map(|role| {
+        *ROOT_MEMORY_LIMITS
+            .iter()
+            .find(|row| row.root_role_id == role)
+            .expect("M1 role must have an independent machine memory limit")
+    })
+}
+
+/// All nine exclusive provider domains are fixed before Native compilation. Package,
+/// Identity and Credential have their existing read subsets; both Assemblers have the
+/// preparation subset without ReleaseObject. Future Audit/VFS/Environment consumers only
+/// have DescribeSession here; their actual grants and transport require separate approval.
+pub fn m1_raw_store_root_profile() -> shared::boot_policy::M1RawStoreRootBuildProfile {
+    use shared::boot_policy::{
+        M1RawStoreCallerBinding, M1RawStorePolicyProfile, M1RawStoreRootBuildProfile,
+        M1_RAW_STORE_CALLERS,
+    };
+    use shared::raw_store::RawStoreDomainId;
+    use shared::raw_store_service::raw_store_boot_operation_mask;
+    use shared::system_boot::{
+        ASSEMBLER_RAW_OPERATIONS, CREDENTIAL_RAW_READ_OPERATIONS, IDENTITY_RAW_READ_OPERATIONS,
+        PACKAGE_RAW_READ_OPERATIONS,
+    };
+    let masks = [
+        raw_store_boot_operation_mask(&PACKAGE_RAW_READ_OPERATIONS).unwrap(),
+        raw_store_boot_operation_mask(&IDENTITY_RAW_READ_OPERATIONS).unwrap(),
+        raw_store_boot_operation_mask(&CREDENTIAL_RAW_READ_OPERATIONS).unwrap(),
+        raw_store_boot_operation_mask(&ASSEMBLER_RAW_OPERATIONS).unwrap(),
+        1,
+        raw_store_boot_operation_mask(&ASSEMBLER_RAW_OPERATIONS).unwrap(),
+        1,
+        1,
+        1,
+    ];
+    let rows = core::array::from_fn::<_, 9, _>(|index| M1RawStoreCallerBinding {
+        caller: M1_RAW_STORE_CALLERS[index],
+        domain: RawStoreDomainId::new(index as u64 + 1).unwrap(),
+        operation_mask: masks[index],
+    });
+    M1RawStoreRootBuildProfile::new(M1RawStorePolicyProfile::new(&rows).unwrap(), 6, 3, 8, 11)
+        .expect("checked QEMU M1 RawStore roles and domains")
+}
+
 /// Selected before root construction; never derived from observed Package StartupData or disk.
 /// The checked catalog contains the signed ordinary consumer/provider test closure for C4 stage.
 pub const fn bootstrap_catalog_binding() -> shared::bootstrap_catalog::CatalogBinding {

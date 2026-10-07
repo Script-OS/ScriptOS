@@ -1,0 +1,418 @@
+//! Offline QEMU M1 pre/post producer. Runtime publication and physical admission are separate.
+use ed25519_dalek::{pkcs8::DecodePrivateKey, SigningKey};
+use packaging::{
+    c3_profile::{emit_m1_assembler_root_source, emit_m1_raw_store_root_source},
+    c3_system_boot::C3SystemRootBuildPolicy,
+    kernel_elf::{build_kernel_elf_artifact, KernelElfBuildPolicy},
+    m1_machine_source::{assemble_approved_m1_boot_source, emit_m1_machine_local_kernel_sources},
+    m1_normal_boot::build_m1_normal_root_artifacts,
+    m1_system_boot::build_m1_system_root_artifacts,
+    qemu_virt_m1_c3 as machine,
+    system_root_package::{NativeBuildContract, SystemRootBuildProvenance},
+};
+use shared::{
+    boot_bundle::{boot_object_digest, BootObjectKind},
+    boot_kernel::KernelBootstrapPlanView,
+    boot_policy::{
+        BootServiceSetMemoryPolicyProfile, BootServiceSetPolicyProfile,
+        M1AssemblerRootBuildProfile, M1BootTopologyPolicyProfile, M1WorkspaceBootPolicyProfile,
+    },
+    m1_boot_source::{m1_boot_source_digest, M1BootSourcePolicy, M1BootSourceView},
+    machine_generation::MachineGenerationManifest,
+};
+use std::{
+    env, fs,
+    io::Write,
+    path::{Path, PathBuf},
+};
+
+const SYSTEM: [&str; 9] = [
+    "pm",
+    "mm",
+    "audit",
+    "block",
+    "rng",
+    "raw-store",
+    "entropy",
+    "package",
+    "assembler",
+];
+const NORMAL: [&str; 4] = ["pm", "mm", "audit", "assembler"];
+const CONTRACT: [&str; 5] = [
+    "compiler.txt",
+    "target.json",
+    "cargo.json",
+    "codegen.txt",
+    "linker.ld",
+];
+const USAGE: &str = "build-m1-machine root-profiles OUTPUT\n\
+build-m1-machine prepare-kernels INPUTS SIGNING_KEY OUTPUT\n\
+build-m1-machine assemble-source INPUTS PREPARED SIGNING_KEY SEQUENCE OUTPUT";
+
+fn main() {
+    if let Err(error) = run(env::args_os().skip(1).collect()) {
+        eprintln!("build-m1-machine: {error}\n{USAGE}");
+        std::process::exit(1);
+    }
+}
+
+fn read(path: &Path) -> Result<Vec<u8>, String> {
+    fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))
+}
+
+fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(|e| format!("cannot create {}: {e}", path.display()))?;
+    file.write_all(bytes)
+        .and_then(|_| file.sync_all())
+        .map_err(|e| format!("cannot retain {}: {e}", path.display()))
+}
+
+fn new_directory(path: &Path) -> Result<(), String> {
+    fs::create_dir(path)
+        .map_err(|e| format!("output must be a new directory {}: {e}", path.display()))
+}
+
+fn kernel_policies() -> [KernelElfBuildPolicy; 2] {
+    [37, 17].map(|kernel_image_bytes_object| KernelElfBuildPolicy {
+        kernel_image_bytes_object,
+        stack_bytes: machine::M1_KERNEL_STACK_BYTES,
+        page_table_bytes: machine::M1_KERNEL_PAGE_TABLE_BYTES,
+    })
+}
+
+fn root_policies<const N: usize>(stacks: [u64; N], workspace: u64) -> [C3SystemRootBuildPolicy; N] {
+    core::array::from_fn(|index| C3SystemRootBuildPolicy {
+        root_image_bytes_object: index as u32 * 4 + 3,
+        stack_bytes: stacks[index],
+        system_workspace_id: workspace,
+        workspace_generation: machine::M1_WORKSPACE_GENERATION,
+        identity_policy_revision: machine::M1_IDENTITY_POLICY_REVISION,
+        charge_policy_revision: machine::M1_CHARGE_POLICY_REVISION,
+    })
+}
+
+// Retained pre-ELF input record, not a new Manifest codec or an authority supplied by a caller.
+fn machine_input() -> String {
+    format!(
+        "QEMU M1 offline input\n{:#?}\n{:#?}\n{:#?}\n{:#?}\n{:#?}\n{:#?}\n{:#?}\n",
+        (
+            machine::MACHINE_POLICY_EPOCH,
+            machine::BOOT_BLOCK_RESOURCE,
+            machine::boot_block_resource_digest(),
+            machine::LOGICAL_BLOCK_BYTES,
+            machine::CONTROL_PAGES,
+            machine::BOOT_SLOTS,
+            machine::CANDIDATE_ATTEMPT_CEILING
+        ),
+        (
+            machine::KERNEL_BOOTSTRAP_PROFILE,
+            machine::KERNEL_DEVICE_APERTURE,
+            kernel_policies()
+        ),
+        (
+            machine::TRUSTED_KEYS,
+            machine::PROVENANCE_TRUST_POLICY_EPOCH,
+            machine::TRUSTED_PROVENANCE_KEYS
+        ),
+        (
+            machine::m1_raw_store_root_profile(),
+            machine::bootstrap_catalog_binding()
+        ),
+        (
+            root_policies(machine::M1_SYSTEM_STACK_BYTES, machine::M1_WORKSPACE_IDS[0]),
+            root_policies(machine::M1_NORMAL_STACK_BYTES, machine::M1_WORKSPACE_IDS[1])
+        ),
+        (
+            machine::SYSTEM_MEMORY_POLICY.workspace,
+            machine::SYSTEM_MEMORY_POLICY.reserves
+        ),
+        (
+            machine::m1_root_memory(machine::M1_SYSTEM_ROLES),
+            machine::m1_root_memory(machine::M1_NORMAL_ROLES)
+        )
+    )
+}
+
+fn run(args: Vec<std::ffi::OsString>) -> Result<(), String> {
+    let phase = args
+        .first()
+        .and_then(|s| s.to_str())
+        .ok_or("missing phase")?;
+    if phase == "root-profiles" && args.len() == 2 {
+        let output = PathBuf::from(&args[1]);
+        let raw = machine::m1_raw_store_root_profile();
+        let sources = [
+            ("raw-store.rs", emit_m1_raw_store_root_source(raw)),
+            (
+                "system-assembler.rs",
+                emit_m1_assembler_root_source(
+                    M1AssemblerRootBuildProfile::new(raw, true, 11).unwrap(),
+                ),
+            ),
+            (
+                "normal-assembler.rs",
+                emit_m1_assembler_root_source(
+                    M1AssemblerRootBuildProfile::new(raw, false, 11).unwrap(),
+                ),
+            ),
+        ];
+        let sources = sources
+            .into_iter()
+            .map(|(name, result)| result.map(|s| (name, s)))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("root profile rejected: {e:?}"))?;
+        new_directory(&output)?;
+        write(
+            &output.join("machine-input.txt"),
+            machine_input().as_bytes(),
+        )?;
+        for (name, source) in sources {
+            write(&output.join(name), source.as_bytes())?;
+        }
+        return Ok(());
+    }
+    let post = match (phase, args.len()) {
+        ("prepare-kernels", 4) => false,
+        ("assemble-source", 6) => true,
+        _ => return Err("invalid phase or argument count".into()),
+    };
+    let input = PathBuf::from(&args[1]);
+    let key_path = PathBuf::from(&args[if post { 3 } else { 2 }]);
+    let output = PathBuf::from(args.last().unwrap());
+    let sequence = if post {
+        args[4]
+            .to_str()
+            .and_then(|s| s.parse::<u64>().ok())
+            .filter(|n| *n != 0)
+            .ok_or("generation sequence must be nonzero u64")?
+    } else {
+        0
+    };
+    let prepared = post.then(|| PathBuf::from(&args[2]));
+    let signing = SigningKey::from_pkcs8_der(&read(&key_path)?)
+        .map_err(|_| "provenance key must be Ed25519 PKCS#8 DER")?;
+    if !machine::TRUSTED_PROVENANCE_KEYS
+        .iter()
+        .any(|key| key.public_key() == signing.verifying_key().to_bytes())
+    {
+        return Err("provenance key is not in the compiled machine roster".into());
+    }
+    let system_elfs = SYSTEM.map(|name| read(&input.join(format!("system/{name}.elf"))));
+    let normal_elfs = NORMAL.map(|name| read(&input.join(format!("normal/{name}.elf"))));
+    let system_elfs = collect_array(system_elfs)?;
+    let normal_elfs = collect_array(normal_elfs)?;
+    let names: Vec<_> = SYSTEM
+        .iter()
+        .map(|n| format!("system/{n}"))
+        .chain(NORMAL.iter().map(|n| format!("normal/{n}")))
+        .collect();
+    let contracts = names
+        .iter()
+        .map(|name| {
+            collect_array(CONTRACT.map(|file| read(&input.join("contracts").join(name).join(file))))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let identities = collect_array(
+        [
+            "source-revision",
+            "source-content",
+            "environment",
+            "builder",
+        ]
+        .map(|name| {
+            read(&input.join("identities").join(format!("{name}.bin")))?
+                .try_into()
+                .map_err(|_| format!("{name} identity must be exactly 32 bytes"))
+        }),
+    )?;
+    let provenance = |index: usize| SystemRootBuildProvenance {
+        source_revision_digest: identities[0],
+        source_content_digest: identities[1],
+        native_build: NativeBuildContract {
+            compiler: &contracts[index][0],
+            target_spec: &contracts[index][1],
+            cargo: &contracts[index][2],
+            codegen: &contracts[index][3],
+            linker_script: &contracts[index][4],
+        },
+        build_environment_digest: identities[2],
+        builder_identity: identities[3],
+        trust_policy_epoch: machine::PROVENANCE_TRUST_POLICY_EPOCH,
+        signing_key: &signing,
+    };
+    let raw = machine::m1_raw_store_root_profile();
+    let system_limits = machine::m1_root_memory(machine::M1_SYSTEM_ROLES);
+    let normal_limits = machine::m1_root_memory(machine::M1_NORMAL_ROLES);
+    let memory =
+        [&system_limits[..], &normal_limits[..]].map(|roots| BootServiceSetMemoryPolicyProfile {
+            roots,
+            ..machine::SYSTEM_MEMORY_POLICY
+        });
+    let system = build_m1_system_root_artifacts(
+        system_elfs.each_ref().map(Vec::as_slice),
+        root_policies(machine::M1_SYSTEM_STACK_BYTES, machine::M1_WORKSPACE_IDS[0]),
+        core::array::from_fn(provenance),
+        machine::bootstrap_catalog_binding(),
+        &machine::TRUSTED_PROVENANCE_KEYS,
+        raw,
+        &memory[0],
+    )
+    .map_err(|e| format!("SYSTEM roots rejected: {e:?}"))?;
+    let normal = build_m1_normal_root_artifacts(
+        normal_elfs.each_ref().map(Vec::as_slice),
+        root_policies(machine::M1_NORMAL_STACK_BYTES, machine::M1_WORKSPACE_IDS[1]),
+        core::array::from_fn(|i| provenance(i + 9)),
+        machine::bootstrap_catalog_binding(),
+        &machine::TRUSTED_PROVENANCE_KEYS,
+        M1AssemblerRootBuildProfile::new(raw, false, 11).unwrap(),
+        &memory[1],
+    )
+    .map_err(|e| format!("NORMAL roots rejected: {e:?}"))?;
+    let policies = kernel_policies();
+    let sources = emit_m1_machine_local_kernel_sources(
+        &system,
+        &normal,
+        [&memory[0], &memory[1]],
+        machine::MACHINE_POLICY_EPOCH,
+        [machine::KERNEL_BOOTSTRAP_PROFILE; 2],
+        policies,
+    )
+    .map_err(|e| format!("local sources rejected: {e:?}"))?;
+    let attestations: Vec<_> = system
+        .provenance_attestations()
+        .into_iter()
+        .chain(normal.provenance_attestations())
+        .collect();
+    if !post {
+        new_directory(&output)?;
+        write(
+            &output.join("machine-input.txt"),
+            machine_input().as_bytes(),
+        )?;
+        for (side, source) in ["system", "normal"].into_iter().zip(sources) {
+            write(&output.join(format!("{side}-kernel.rs")), source.as_bytes())?;
+        }
+        for (i, proof) in attestations.iter().enumerate() {
+            write(&output.join(format!("root-{i}.provenance")), *proof)?;
+        }
+        return Ok(());
+    }
+    let prepared = prepared.unwrap();
+    if read(&prepared.join("machine-input.txt"))? != machine_input().as_bytes() {
+        return Err("prepared machine policy differs from compiled input".into());
+    }
+    for (i, proof) in attestations.iter().enumerate() {
+        if read(&prepared.join(format!("root-{i}.provenance")))? != *proof {
+            return Err(format!(
+                "root {i} differs from prepared original provenance"
+            ));
+        }
+    }
+    let compiler_sources = collect_array(["system", "normal"].map(|side| {
+        String::from_utf8(read(&prepared.join(format!("{side}-kernel.rs")))?)
+            .map_err(|_| "local source is not UTF-8".to_owned())
+    }))?;
+    let kernels = collect_array(
+        ["system", "normal"].map(|side| read(&input.join(format!("{side}-kernel.elf")))),
+    )?;
+    let artifacts = collect_array(core::array::from_fn::<_, 2, _>(|side| {
+        build_kernel_elf_artifact(&kernels[side], policies[side])
+            .map_err(|e| format!("kernel rejected: {e:?}"))
+    }))?;
+    let system_roots = system
+        .root_profiles()
+        .map_err(|e| format!("SYSTEM profile: {e:?}"))?;
+    let normal_roots = normal
+        .root_profiles()
+        .map_err(|e| format!("NORMAL profile: {e:?}"))?;
+    let sets = [&system_roots[..], &normal_roots[..]]
+        .into_iter()
+        .zip(&memory)
+        .map(|(roots, memory)| {
+            BootServiceSetPolicyProfile::new_with_runtime_memory(roots, memory)
+                .ok_or_else(|| "invalid local root memory policy".to_owned())
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let approved = collect_array(core::array::from_fn::<_, 2, _>(|side| {
+        M1WorkspaceBootPolicyProfile::new(
+            side == 0,
+            sets[side],
+            KernelBootstrapPlanView::parse(artifacts[side].plan())
+                .unwrap()
+                .header()
+                .kernel_revision_digest,
+            boot_object_digest(BootObjectKind::KernelBootstrapPlan, artifacts[side].plan()),
+            boot_object_digest(BootObjectKind::KernelImageBytes, artifacts[side].image()),
+        )
+        .ok_or_else(|| "invalid approved local kernel".to_owned())
+    }))?;
+    let topology = M1BootTopologyPolicyProfile::new(approved[0], approved[1], raw.raw_store())
+        .ok_or("invalid M1 topology")?;
+    let manifest = MachineGenerationManifest::new_m1(
+        machine::MACHINE_POLICY_EPOCH,
+        machine::BOOT_BLOCK_RESOURCE,
+        machine::boot_block_resource_digest(),
+        machine::LOGICAL_BLOCK_BYTES,
+        machine::CONTROL_PAGES,
+        machine::BOOT_SLOTS,
+        [machine::KERNEL_BOOTSTRAP_PROFILE; 2],
+        machine::KERNEL_DEVICE_APERTURE,
+        machine::CANDIDATE_ATTEMPT_CEILING,
+        &machine::TRUSTED_KEYS,
+        machine::PROVENANCE_TRUST_POLICY_EPOCH,
+        &machine::TRUSTED_PROVENANCE_KEYS,
+        topology,
+        machine::bootstrap_catalog_binding(),
+    )
+    .ok_or("invalid complete M1 manifest")?;
+    let source = assemble_approved_m1_boot_source(
+        &system,
+        &normal,
+        kernels.each_ref().map(Vec::as_slice),
+        policies,
+        compiler_sources.each_ref().map(String::as_str),
+        manifest,
+        sequence,
+    )
+    .map_err(|e| format!("complete source rejected: {e:?}"))?;
+    M1BootSourceView::parse(
+        &source,
+        M1BootSourcePolicy::from_manifest(manifest, sequence).unwrap(),
+        &m1_boot_source_digest(&source),
+    )
+    .map_err(|e| format!("source readback rejected: {e:?}"))?;
+    new_directory(&output)?;
+    write(
+        &output.join("manifest.txt"),
+        format!("{manifest:#?}\n").as_bytes(),
+    )?;
+    write(
+        &output.join("machine-policy-digest.bin"),
+        &manifest.policy_digest(),
+    )?;
+    write(
+        &output.join("source-digest.bin"),
+        &m1_boot_source_digest(&source),
+    )?;
+    write(&output.join("source.bin"), &source)?;
+    for (side, artifact) in ["system", "normal"].into_iter().zip(&artifacts) {
+        write(&output.join(format!("{side}-kernel.plan")), artifact.plan())?;
+        write(
+            &output.join(format!("{side}-kernel.image")),
+            artifact.image(),
+        )?;
+    }
+    Ok(())
+}
+
+fn collect_array<T, const N: usize>(values: [Result<T, String>; N]) -> Result<[T; N], String> {
+    values
+        .into_iter()
+        .collect::<Result<Vec<_>, _>>()?
+        .try_into()
+        .map_err(|_| "internal array length mismatch".into())
+}
