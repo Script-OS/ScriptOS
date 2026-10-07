@@ -2363,6 +2363,18 @@ impl DeviceSlot {
     const fn fresh() -> Self {
         Self::Vacant { next_generation: 1 }
     }
+
+    // Boot and ordinary mint share this arena. Every reusable generation must also fit the
+    // boot reservation's RawHandle-derived revocation domain, including after ordinary D90.
+    const fn after_final_reclaim(generation: u32) -> Self {
+        if generation >= RawHandle::GENERATION_MASK as u32 {
+            Self::Retired
+        } else {
+            Self::Vacant {
+                next_generation: generation + 1,
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -5080,13 +5092,7 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
             ) {
                 return Err(KernelStatus::StalePermit);
             }
-            self.devices[slot] = if generation == u32::MAX {
-                DeviceSlot::Retired
-            } else {
-                DeviceSlot::Vacant {
-                    next_generation: generation + 1,
-                }
-            };
+            self.devices[slot] = DeviceSlot::after_final_reclaim(generation);
             return Ok(());
         }
         let (generation, references, revoked) = match &mut self.devices[slot] {
@@ -5122,13 +5128,7 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
             }
         };
         if references == 0 && revoked {
-            self.devices[slot] = if generation == u32::MAX {
-                DeviceSlot::Retired
-            } else {
-                DeviceSlot::Vacant {
-                    next_generation: generation + 1,
-                }
-            };
+            self.devices[slot] = DeviceSlot::after_final_reclaim(generation);
         }
         Ok(())
     }
@@ -5291,13 +5291,7 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceReclaimAccess
                 continue;
             }
             if references == 0 {
-                self.devices[slot] = if generation == u32::MAX {
-                    DeviceSlot::Retired
-                } else {
-                    DeviceSlot::Vacant {
-                        next_generation: generation + 1,
-                    }
-                };
+                self.devices[slot] = DeviceSlot::after_final_reclaim(generation);
             } else {
                 match &mut self.devices[slot] {
                     DeviceSlot::Revoked {
@@ -7534,5 +7528,175 @@ mod tests {
             devices.reference_count(device),
             Err(KernelStatus::StaleHandle)
         );
+    }
+
+    #[test]
+    fn device_generation_boot_reserved_max_return_retires_before_next_boot_reserve() {
+        let driver = process(2);
+        let spec = boot_device_spec(driver);
+        let mut devices = Devices::new();
+        devices.devices[0] = DeviceSlot::Vacant {
+            next_generation: RawHandle::GENERATION_MASK as u32,
+        };
+
+        let reserved = devices.reserve_boot_device(spec).unwrap();
+        let old = reserved.device();
+        assert_eq!(old.slot, 0);
+        assert_eq!(old.generation, RawHandle::GENERATION_MASK as u32);
+        assert!(RawHandle::new(old.slot, old.generation, old.kind).is_some());
+        let table = HandleTable::<1>::new().snapshot_id();
+        devices.bind_boot_initial_handle_table(old, table).unwrap();
+        assert_eq!(devices.preflight_unpublished_return(old), Ok(()));
+
+        // Bind an attempt, prove the typed return gate rejects it, then clear the exact aborted
+        // operation. Only after that does the original no-activation return/release path proceed.
+        let resolution = PhysicalDeviceResolution::new(
+            spec.platform_resource_digest,
+            PhysicalDeviceId::new(1, 3).unwrap(),
+            11,
+            spec.device_class,
+            spec.isolation,
+            spec.interface_revision,
+        )
+        .unwrap();
+        let mut operations = DeviceGatewayOperationAuthority::from_floor_for_test(1).unwrap();
+        let operation = operations.mint().unwrap();
+        devices
+            .bind_boot_activation_attempt(old, operation, resolution)
+            .unwrap();
+        assert_eq!(
+            devices.preflight_unpublished_return(old),
+            Err(KernelStatus::WrongState)
+        );
+        let before = match devices.devices[old.slot as usize] {
+            DeviceSlot::BootReserved { reservation, .. } => reservation,
+            _ => panic!("bound attempt must stay BootReserved"),
+        };
+        assert_eq!(
+            devices.release_reference(old),
+            Err(KernelStatus::StalePermit)
+        );
+        assert!(matches!(devices.devices[old.slot as usize],
+        DeviceSlot::BootReserved { generation, reservation }
+            if generation == old.generation && reservation == before));
+        assert_eq!(
+            devices.current_revocation(old),
+            Ok(reserved.grant().revocation)
+        );
+        devices
+            .clear_aborted_boot_activation_operation(old, operation)
+            .unwrap();
+        assert_eq!(devices.preflight_unpublished_return(old), Ok(()));
+        assert_eq!(devices.release_reference(old), Ok(()));
+        assert_eq!(
+            devices.current_revocation(old),
+            Err(KernelStatus::StaleHandle)
+        );
+
+        let next = devices.reserve_boot_device(spec).unwrap().device();
+        assert_eq!(next.slot, 1);
+        assert_eq!(next.generation, 1);
+        assert!(matches!(devices.devices[0], DeviceSlot::Retired));
+        devices.release(next);
+    }
+
+    #[test]
+    fn device_generation_revoked_final_handle_release_retires_max_before_boot_reserve() {
+        let driver = process(2);
+        let mut devices = Devices::new();
+        devices.devices[0] = DeviceSlot::Vacant {
+            next_generation: RawHandle::GENERATION_MASK as u32,
+        };
+        let device = devices
+            .mint(receipt(driver, DmaIsolation::NoIommuBounce, 2))
+            .unwrap();
+        assert_eq!(device.slot, 0);
+        assert_eq!(device.generation, RawHandle::GENERATION_MASK as u32);
+        assert!(RawHandle::new(device.slot, device.generation, device.kind).is_some());
+
+        let exit = ExitOperationId::new(0xD301).unwrap();
+        let mut operations = DeviceGatewayOperationAuthority::from_floor_for_test(100).unwrap();
+        let revoke = devices
+            .begin_device_revoke(device, driver, exit, &mut operations)
+            .unwrap();
+        let binding = devices.binding(device).unwrap();
+        devices
+            .record_device_released(device, released(binding, device, revoke.operation))
+            .unwrap();
+        let receipt = devices.finish_driver_revoke(driver, exit).unwrap();
+        devices.preflight_driver_reclaim(receipt).unwrap();
+        devices.commit_driver_reclaim(receipt);
+
+        // Reclaim has consumed the D90 receipt; releasing the last local handle is the Vacant writer.
+        devices.release(device);
+        assert_eq!(
+            devices.current_revocation(device),
+            Err(KernelStatus::StaleHandle)
+        );
+        let next = devices
+            .reserve_boot_device(boot_device_spec(driver))
+            .unwrap()
+            .device();
+        assert_eq!(next.slot, 1);
+        assert_eq!(next.generation, 1);
+        assert!(matches!(devices.devices[0], DeviceSlot::Retired));
+        devices.release(next);
+    }
+
+    #[test]
+    fn device_generation_revoked_zero_refs_before_reclaim_retires_max_at_d90_commit() {
+        let driver = process(2);
+        let mut devices = Devices::new();
+        devices.devices[0] = DeviceSlot::Vacant {
+            next_generation: RawHandle::GENERATION_MASK as u32,
+        };
+        let device = devices
+            .mint(receipt(driver, DmaIsolation::NoIommuBounce, 2))
+            .unwrap();
+        assert_eq!(device.slot, 0);
+        assert_eq!(device.generation, RawHandle::GENERATION_MASK as u32);
+        assert!(RawHandle::new(device.slot, device.generation, device.kind).is_some());
+
+        let exit = ExitOperationId::new(0xD302).unwrap();
+        let mut operations = DeviceGatewayOperationAuthority::from_floor_for_test(100).unwrap();
+        let revoke = devices
+            .begin_device_revoke(device, driver, exit, &mut operations)
+            .unwrap();
+        let binding = devices.binding(device).unwrap();
+        devices
+            .record_device_released(device, released(binding, device, revoke.operation))
+            .unwrap();
+
+        // The last reference can reach zero while the exact reclaim receipt is still pending. That
+        // state stays Revoked; D90 receipt commit is the second distinct Vacant writer.
+        devices.release_reference(device).unwrap();
+        let DeviceSlot::Revoked {
+            generation,
+            record,
+            receipt_consumed,
+            ..
+        } = devices.devices[0]
+        else {
+            panic!("release before D90 receipt must retain the Revoked journal")
+        };
+        assert_eq!(generation, RawHandle::GENERATION_MASK as u32);
+        assert_eq!(record.references, 0);
+        assert!(!receipt_consumed);
+
+        let receipt = devices.finish_driver_revoke(driver, exit).unwrap();
+        devices.preflight_driver_reclaim(receipt).unwrap();
+        devices.commit_driver_reclaim(receipt);
+        assert_eq!(
+            devices.current_revocation(device),
+            Err(KernelStatus::StaleHandle)
+        );
+        let next = devices
+            .reserve_boot_device(boot_device_spec(driver))
+            .unwrap()
+            .device();
+        assert_eq!(next.slot, 1);
+        assert_eq!(next.generation, 1);
+        assert!(matches!(devices.devices[0], DeviceSlot::Retired));
+        devices.release(next);
     }
 }
