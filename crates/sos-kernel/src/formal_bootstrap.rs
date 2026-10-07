@@ -4,7 +4,7 @@
 //! authority. HiveBase has already materialized every guest page coordinate and retains the backing owner. The SoS
 //! kernel independently validates the private source, canonical plan, entry state and machine
 //! windows, then uses only the plan-owned zeroed page-table arena to build the bootstrap root.
-//! Kernel/source mappings are identity-mapped; the three transport pages use supervisor aliases.
+//! Kernel/source mappings are identity-mapped; control transport uses supervisor aliases.
 //! Ordinary AddressSpace roots inherit only the sealed supervisor branch, never the source branch.
 
 use shared::boot_bundle::{BootBundleAuthenticityReceipt, BootBundleError};
@@ -17,10 +17,13 @@ use shared::boot_kernel::{
 use shared::boot_policy::BootServiceSetPolicyProfile;
 use shared::boot_private_handoff::{
     BootPrivateHandoffError, BootPrivateHandoffPage, HandoffOperation, HandoffOwner, HandoffStatus,
-    BOOT_PRIVATE_CONTROL_VIRTUAL_BASE, BOOT_PRIVATE_CONTROL_WINDOW_BASE,
-    BOOT_PRIVATE_DMA_CONTROL_BASE, BOOT_PRIVATE_DMA_CONTROL_BYTES, BOOT_PRIVATE_HANDOFF_PAGE_BYTES,
-    BOOT_PRIVATE_SOURCE_WINDOW_BASE, BOOT_PRIVATE_SOURCE_WINDOW_CEILING_BYTES,
+    BOOT_PRIVATE_CONTROL_MAPPED_BYTES, BOOT_PRIVATE_CONTROL_VIRTUAL_BASE,
+    BOOT_PRIVATE_CONTROL_WINDOW_BASE, BOOT_PRIVATE_CONTROL_WRITABLE_BYTES,
+    BOOT_PRIVATE_HANDOFF_PAGE_BYTES, BOOT_PRIVATE_SOURCE_WINDOW_BASE,
+    BOOT_PRIVATE_SOURCE_WINDOW_CEILING_BYTES,
 };
+#[cfg(test)]
+use shared::boot_private_handoff::{BOOT_PRIVATE_DMA_CONTROL_BASE, BOOT_PRIVATE_DMA_CONTROL_BYTES};
 use shared::boot_root::RootImagePlanView;
 
 use crate::boot_generation::{
@@ -28,7 +31,8 @@ use crate::boot_generation::{
     BootRootPolicy, ManifestBootRootPolicy,
 };
 
-const MAX_BOOTSTRAP_RANGES: usize = KERNEL_BOOTSTRAP_MAX_MAPPINGS as usize + 2;
+const MAX_BOOTSTRAP_RANGES: usize =
+    KERNEL_BOOTSTRAP_MAX_MAPPINGS as usize + 2 + cfg!(feature = "c4-memory-import") as usize;
 const MAX_BOOTSTRAP_PAGE_TABLE_PAGES: usize = 1024;
 const SV39_MODE: u64 = 8;
 const PTE_V: u64 = 1 << 0;
@@ -1196,7 +1200,8 @@ fn prepare_authenticated_formal_bootstrap<'source>(
         if group_bases[group] < window.start()
             || end > window.end()
             || group_bases[group] % group_alignments[group] != 0
-            || (window.start() < BOOT_PRIVATE_CONTROL_VIRTUAL_BASE + 3 * KERNEL_PAGE_BYTES
+            || (window.start()
+                < BOOT_PRIVATE_CONTROL_VIRTUAL_BASE + BOOT_PRIVATE_CONTROL_MAPPED_BYTES
                 && BOOT_PRIVATE_CONTROL_VIRTUAL_BASE < window.end())
         {
             return Err(FormalBootstrapError::PlacementOutsideMachinePolicy);
@@ -1279,9 +1284,19 @@ fn prepare_authenticated_formal_bootstrap<'source>(
         BootstrapMappingRange {
             start: BOOT_PRIVATE_CONTROL_VIRTUAL_BASE,
             gpa_start: BOOT_PRIVATE_CONTROL_WINDOW_BASE,
-            bytes: BOOT_PRIVATE_DMA_CONTROL_BASE + BOOT_PRIVATE_DMA_CONTROL_BYTES
-                - BOOT_PRIVATE_CONTROL_WINDOW_BASE,
+            bytes: BOOT_PRIVATE_CONTROL_WRITABLE_BYTES,
             pte_flags: PTE_V | PTE_R | PTE_W | PTE_A | PTE_D,
+        },
+    )?;
+    #[cfg(feature = "c4-memory-import")]
+    push_range(
+        &mut ranges,
+        &mut range_count,
+        BootstrapMappingRange {
+            start: shared::boot_private_handoff::BOOT_PRIVATE_CHANNEL_RX_VIRTUAL_BASE,
+            gpa_start: shared::boot_private_handoff::BOOT_PRIVATE_CHANNEL_RX_BASE,
+            bytes: shared::boot_private_handoff::BOOT_PRIVATE_CHANNEL_FRAME_BYTES,
+            pte_flags: PTE_V | PTE_R | PTE_A,
         },
     )?;
     validate_ranges(&ranges[..range_count])?;
@@ -1979,12 +1994,17 @@ mod tests {
             leaf(&arena, 0x7000_0000, BOOT_PRIVATE_SOURCE_WINDOW_BASE) & (PTE_R | PTE_W | PTE_U),
             PTE_R
         );
-        for page in 0..3 {
+        for page in 0..BOOT_PRIVATE_CONTROL_MAPPED_BYTES / KERNEL_PAGE_BYTES {
             let va = BOOT_PRIVATE_CONTROL_VIRTUAL_BASE + page * KERNEL_PAGE_BYTES;
             let pte = leaf(&arena, 0x7000_0000, va);
+            let expected_flags = if page * KERNEL_PAGE_BYTES < BOOT_PRIVATE_CONTROL_WRITABLE_BYTES {
+                PTE_V | PTE_R | PTE_W
+            } else {
+                PTE_V | PTE_R
+            };
             assert_eq!(
                 pte & (PTE_V | PTE_R | PTE_W | PTE_X | PTE_U),
-                PTE_V | PTE_R | PTE_W
+                expected_flags
             );
             assert_eq!(
                 (pte >> 10) << 12,
@@ -2011,7 +2031,7 @@ mod tests {
             leaf(
                 &arena,
                 0x7000_0000,
-                BOOT_PRIVATE_CONTROL_VIRTUAL_BASE + 3 * KERNEL_PAGE_BYTES
+                BOOT_PRIVATE_CONTROL_VIRTUAL_BASE + BOOT_PRIVATE_CONTROL_MAPPED_BYTES
             ),
             0
         );
@@ -2023,6 +2043,36 @@ mod tests {
             ),
             0
         );
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    #[test]
+    fn channel_only_placement_overlap_is_rejected_before_page_table_commit() {
+        use shared::boot_private_handoff::{
+            BOOT_PRIVATE_CHANNEL_RX_VIRTUAL_BASE, BOOT_PRIVATE_CHANNEL_TX_VIRTUAL_BASE,
+        };
+        let source = bundle();
+        let control = handoff(&source);
+        for base in [
+            BOOT_PRIVATE_CHANNEL_TX_VIRTUAL_BASE,
+            BOOT_PRIVATE_CHANNEL_RX_VIRTUAL_BASE,
+        ] {
+            let placement = KernelBootstrapPlacementProfile::new([
+                KernelBootstrapPlacementWindow::new(0x4000_0000, 0x6000_0000).unwrap(),
+                KernelBootstrapPlacementWindow::new(0x6000_0000, 0x7000_0000).unwrap(),
+                KernelBootstrapPlacementWindow::new(base, base + 64 * 1024).unwrap(),
+            ])
+            .unwrap();
+            let mut entry = state();
+            entry.registers =
+                KernelBootstrapEntryRegisters::new(1, 0x4000_0000, 0x6000_0000, base, 1, 0, 0, 0)
+                    .unwrap();
+            assert_eq!(
+                prepare_formal_bootstrap(&source, &control, entry, MACHINE_DIGEST, placement)
+                    .unwrap_err(),
+                FormalBootstrapError::PlacementOutsideMachinePolicy
+            );
+        }
     }
 
     #[test]

@@ -48,6 +48,43 @@ pub const BOOT_PRIVATE_SCRATCH_VIRTUAL_BASE: u64 =
     BOOT_PRIVATE_CONTROL_VIRTUAL_BASE + BOOT_PRIVATE_HANDOFF_PAGE_BYTES as u64;
 pub const BOOT_PRIVATE_DMA_CONTROL_VIRTUAL_BASE: u64 =
     BOOT_PRIVATE_SCRATCH_VIRTUAL_BASE + BOOT_PRIVATE_CONTROL_SCRATCH_BYTES;
+/// First B3 copy transport: local transmit and receive storage in the existing control lease.
+/// Each region fits the largest canonical request, including its 64KiB Input copy. These are
+/// placement facts, not a queue, a published frame, or authority to consume peer bytes.
+#[cfg(feature = "c4-memory-import")]
+pub const BOOT_PRIVATE_CHANNEL_FRAME_BYTES: u64 = crate::local_workspace_channel::MAX_REQUEST_BYTES
+    .div_ceil(BOOT_PRIVATE_HANDOFF_PAGE_BYTES)
+    as u64
+    * BOOT_PRIVATE_HANDOFF_PAGE_BYTES as u64;
+#[cfg(feature = "c4-memory-import")]
+pub const BOOT_PRIVATE_CHANNEL_TX_BASE: u64 =
+    BOOT_PRIVATE_DMA_CONTROL_BASE + BOOT_PRIVATE_DMA_CONTROL_BYTES;
+#[cfg(feature = "c4-memory-import")]
+pub const BOOT_PRIVATE_CHANNEL_RX_BASE: u64 =
+    BOOT_PRIVATE_CHANNEL_TX_BASE + BOOT_PRIVATE_CHANNEL_FRAME_BYTES;
+#[cfg(feature = "c4-memory-import")]
+pub const BOOT_PRIVATE_CHANNEL_TX_VIRTUAL_BASE: u64 = BOOT_PRIVATE_CONTROL_VIRTUAL_BASE
+    + BOOT_PRIVATE_CHANNEL_TX_BASE
+    - BOOT_PRIVATE_CONTROL_WINDOW_BASE;
+#[cfg(feature = "c4-memory-import")]
+pub const BOOT_PRIVATE_CHANNEL_RX_VIRTUAL_BASE: u64 = BOOT_PRIVATE_CONTROL_VIRTUAL_BASE
+    + BOOT_PRIVATE_CHANNEL_RX_BASE
+    - BOOT_PRIVATE_CONTROL_WINDOW_BASE;
+/// Exact supervisor alias prefix. Remaining control-extent bytes have no VS mapping.
+#[cfg(feature = "c4-memory-import")]
+pub const BOOT_PRIVATE_CONTROL_MAPPED_BYTES: u64 = BOOT_PRIVATE_CHANNEL_RX_BASE
+    + BOOT_PRIVATE_CHANNEL_FRAME_BYTES
+    - BOOT_PRIVATE_CONTROL_WINDOW_BASE;
+/// The receive region is read-only at VS stage; HiveBase writes its retained physical backing.
+#[cfg(feature = "c4-memory-import")]
+pub const BOOT_PRIVATE_CONTROL_WRITABLE_BYTES: u64 =
+    BOOT_PRIVATE_CHANNEL_RX_BASE - BOOT_PRIVATE_CONTROL_WINDOW_BASE;
+#[cfg(not(feature = "c4-memory-import"))]
+pub const BOOT_PRIVATE_CONTROL_MAPPED_BYTES: u64 = BOOT_PRIVATE_DMA_CONTROL_BASE
+    + BOOT_PRIVATE_DMA_CONTROL_BYTES
+    - BOOT_PRIVATE_CONTROL_WINDOW_BASE;
+#[cfg(not(feature = "c4-memory-import"))]
+pub const BOOT_PRIVATE_CONTROL_WRITABLE_BYTES: u64 = BOOT_PRIVATE_CONTROL_MAPPED_BYTES;
 /// QEMU M1 formal-kernel resident arena. These are machine-profile placement facts rather than
 /// Native ABI addresses; HiveBase retains every host-physical address and whole-extent lease
 /// behind this guest-physical view.
@@ -69,6 +106,10 @@ pub const BOOT_PRIVATE_HANDOFF_EXTENSION: u64 = 0x5342_4831; // "SBH1"
 const _: () = {
     assert!(BOOT_PRIVATE_CONTROL_VIRTUAL_BASE % BOOT_PRIVATE_CONTROL_BACKING_BYTES == 0);
     assert!(BOOT_PRIVATE_CONTROL_VIRTUAL_BASE >> 30 == 1);
+    assert!(BOOT_PRIVATE_CONTROL_MAPPED_BYTES <= BOOT_PRIVATE_CONTROL_BACKING_BYTES);
+    assert!(BOOT_PRIVATE_CONTROL_WRITABLE_BYTES <= BOOT_PRIVATE_CONTROL_MAPPED_BYTES);
+    assert!(BOOT_PRIVATE_CONTROL_MAPPED_BYTES % BOOT_PRIVATE_HANDOFF_PAGE_BYTES as u64 == 0);
+    assert!((BOOT_PRIVATE_CONTROL_VIRTUAL_BASE + BOOT_PRIVATE_CONTROL_MAPPED_BYTES - 1) >> 30 == 1);
     assert!((BOOT_PRIVATE_DMA_CONTROL_VIRTUAL_BASE + BOOT_PRIVATE_DMA_CONTROL_BYTES) >> 30 == 1);
     assert!(
         BOOT_PRIVATE_SOURCE_WINDOW_CEILING_BYTES
@@ -92,6 +133,17 @@ const _: () = {
     assert!(BOOT_PRIVATE_RESIDENT_ARENA_BASE % BOOT_PRIVATE_CONTROL_BACKING_BYTES == 0);
     assert!(BOOT_PRIVATE_RESIDENT_ARENA_BYTES % BOOT_PRIVATE_CONTROL_BACKING_BYTES == 0);
     assert!(BOOT_PRIVATE_RESIDENT_ARENA_BYTES != 0);
+};
+
+#[cfg(feature = "c4-memory-import")]
+const _: () = {
+    assert!(BOOT_PRIVATE_CHANNEL_FRAME_BYTES == 17 * BOOT_PRIVATE_HANDOFF_PAGE_BYTES as u64);
+    assert!(BOOT_PRIVATE_CHANNEL_TX_BASE % BOOT_PRIVATE_HANDOFF_PAGE_BYTES as u64 == 0);
+    assert!(BOOT_PRIVATE_CHANNEL_RX_BASE % BOOT_PRIVATE_HANDOFF_PAGE_BYTES as u64 == 0);
+    assert!(
+        BOOT_PRIVATE_CHANNEL_FRAME_BYTES
+            >= crate::local_workspace_channel::MAX_REQUEST_BYTES as u64
+    );
 };
 
 #[repr(u64)]

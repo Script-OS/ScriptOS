@@ -958,7 +958,8 @@ enum HandoffTokenState {
 }
 
 /// Move-only owner of the dedicated handoff mailbox backing. The full 2MiB extent stays typed and
-/// accounted for the boot session, while only the first canonical 4096 bytes carry protocol data.
+/// accounted for the boot session. Mailbox, resident scratch, DMA and B3 copy regions are fixed
+/// disjoint purposes inside that one extent; none of the copy regions is a queue or publication.
 #[must_use = "a live handoff page must remain owned or be quarantined"]
 pub(crate) struct BootHandoffPageReservation {
     lease: BootFrameLease,
@@ -1084,6 +1085,99 @@ impl BootHandoffPageReservation {
         }
         handoff_full_fence();
         Ok(())
+    }
+
+    /// Copy only the stopped local kernel's fixed transmit region. The caller must own the
+    /// transport phase; this byte snapshot neither authenticates a request nor publishes it.
+    /// No guest address, arbitrary extent offset or borrowed guest slice can enter this API.
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn read_channel_tx_into(
+        &self,
+        destination: &mut [u8],
+    ) -> Result<(), BootReservationError> {
+        use shared::boot_private_handoff::BOOT_PRIVATE_CHANNEL_TX_BASE;
+        let offset = self.channel_region_offset(BOOT_PRIVATE_CHANNEL_TX_BASE, destination.len())?;
+        handoff_full_fence();
+        for (index, byte) in destination.iter_mut().enumerate() {
+            // SAFETY: the original live local lease owns the complete fixed region. The stopped
+            // kernel is its sole writer and volatile accesses avoid aliased Rust references.
+            *byte = unsafe { self.cpu_base.as_ptr().add(offset + index).read_volatile() };
+        }
+        Ok(())
+    }
+
+    /// Prepare local receive bytes and clear every unused byte, including page-rounding padding.
+    /// All fallible checks precede stores. Publication/current-pair/admission belongs to the
+    /// caller's original transport phase; the peer's reservation is never touched here.
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn write_channel_rx_from(
+        &mut self,
+        source: &[u8],
+    ) -> Result<(), BootReservationError> {
+        use shared::boot_private_handoff::{
+            BOOT_PRIVATE_CHANNEL_FRAME_BYTES, BOOT_PRIVATE_CHANNEL_RX_BASE,
+        };
+        let offset = self.channel_region_offset(BOOT_PRIVATE_CHANNEL_RX_BASE, source.len())?;
+        for index in 0..BOOT_PRIVATE_CHANNEL_FRAME_BYTES as usize {
+            let byte = source.get(index).copied().unwrap_or(0);
+            // SAFETY: the checked original local lease covers the fixed receive region. HiveBase
+            // owns this phase; no reference to guest-visible backing escapes.
+            unsafe {
+                self.cpu_base
+                    .as_ptr()
+                    .add(offset + index)
+                    .write_volatile(byte)
+            };
+        }
+        handoff_full_fence();
+        Ok(())
+    }
+
+    /// Scrub both local copy regions after the caller closes its transport phase. This is not
+    /// an ACK, cancellation or proof that the control mapping/lease can be released.
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn scrub_channel_frames(&mut self) -> Result<(), BootReservationError> {
+        use shared::boot_private_handoff::{
+            BOOT_PRIVATE_CHANNEL_FRAME_BYTES, BOOT_PRIVATE_CHANNEL_RX_BASE,
+            BOOT_PRIVATE_CHANNEL_TX_BASE,
+        };
+        let tx = self.channel_region_offset(BOOT_PRIVATE_CHANNEL_TX_BASE, 0)?;
+        let rx = self.channel_region_offset(BOOT_PRIVATE_CHANNEL_RX_BASE, 0)?;
+        for offset in [tx, rx] {
+            for index in 0..BOOT_PRIVATE_CHANNEL_FRAME_BYTES as usize {
+                // SAFETY: both original-lease region checks completed before the first store.
+                unsafe { self.cpu_base.as_ptr().add(offset + index).write_volatile(0) };
+            }
+        }
+        handoff_full_fence();
+        Ok(())
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    fn channel_region_offset(
+        &self,
+        base: u64,
+        bytes: usize,
+    ) -> Result<usize, BootReservationError> {
+        use shared::boot_private_handoff::{
+            BOOT_PRIVATE_CHANNEL_FRAME_BYTES, BOOT_PRIVATE_CONTROL_WINDOW_BASE,
+        };
+        if bytes > shared::local_workspace_channel::MAX_REQUEST_BYTES {
+            return Err(BootReservationError::InvalidSize);
+        }
+        let backing = self.mapping_backing()?;
+        let offset = base
+            .checked_sub(BOOT_PRIVATE_CONTROL_WINDOW_BASE)
+            .and_then(|value| usize::try_from(value).ok())
+            .ok_or(BootReservationError::BackingAuthorityMismatch)?;
+        if offset
+            .checked_add(BOOT_PRIVATE_CHANNEL_FRAME_BYTES as usize)
+            .filter(|end| *end <= backing.backing_bytes())
+            .is_none()
+        {
+            return Err(BootReservationError::BackingAuthorityMismatch);
+        }
+        Ok(offset)
     }
 
     pub(crate) fn mapping_backing(
@@ -1599,6 +1693,8 @@ mod resident_tests {
         let mut peer_handoff = prepare_handoff_page(peer_workspace).unwrap();
         let handoff_backing = handoff.mapping_backing().unwrap();
         let peer_handoff_backing = peer_handoff.mapping_backing().unwrap();
+        assert_eq!(handoff_backing.backing_bytes(), FRAME_BYTES);
+        assert_eq!(peer_handoff_backing.backing_bytes(), FRAME_BYTES);
         assert_eq!(handoff.kernel_allocation_epoch(workspace), Ok(39));
         assert_eq!(peer_handoff.kernel_allocation_epoch(peer_workspace), Ok(40));
         assert_ne!(
@@ -1642,6 +1738,126 @@ mod resident_tests {
         peer_handoff.read_page_into(&mut observed_page);
         assert_eq!(observed_page, peer_handoff_page);
 
+        #[cfg(feature = "c4-memory-import")]
+        {
+            use shared::boot_private_handoff::{
+                BOOT_PRIVATE_CHANNEL_FRAME_BYTES, BOOT_PRIVATE_CHANNEL_RX_BASE,
+                BOOT_PRIVATE_CHANNEL_TX_BASE, BOOT_PRIVATE_CONTROL_WINDOW_BASE,
+            };
+            let maximum = shared::local_workspace_channel::MAX_REQUEST_BYTES;
+            let region_bytes = BOOT_PRIVATE_CHANNEL_FRAME_BYTES as usize;
+            let tx = (BOOT_PRIVATE_CHANNEL_TX_BASE - BOOT_PRIVATE_CONTROL_WINDOW_BASE) as usize;
+            let rx = (BOOT_PRIVATE_CHANNEL_RX_BASE - BOOT_PRIVATE_CONTROL_WINDOW_BASE) as usize;
+            let pattern: std::vec::Vec<u8> = (0..maximum).map(|i| (i % 251) as u8).collect();
+            // Host fixture models the stopped local kernel's TX publication only. No peer
+            // mapping or authenticated request is constructed by these byte-copy controls.
+            unsafe {
+                handoff
+                    .cpu_base
+                    .as_ptr()
+                    .add(tx)
+                    .copy_from_nonoverlapping(pattern.as_ptr(), maximum);
+                handoff
+                    .cpu_base
+                    .as_ptr()
+                    .add(rx)
+                    .write_bytes(0xa5, region_bytes);
+                peer_handoff
+                    .cpu_base
+                    .as_ptr()
+                    .add(tx)
+                    .write_bytes(0x72, region_bytes);
+                peer_handoff
+                    .cpu_base
+                    .as_ptr()
+                    .add(rx)
+                    .write_bytes(0x73, region_bytes);
+            }
+            let ledger_before_copy = crate::frames::stats();
+            let authority_before_copy = unsafe {
+                let owner = &*AUTHORITY.0.get();
+                (owner.handoff, owner.resident)
+            };
+            let mut observed = std::vec![0xff; maximum];
+            for bytes in [
+                0,
+                1,
+                BOOT_HANDOFF_PAGE_BYTES,
+                BOOT_HANDOFF_PAGE_BYTES + 1,
+                maximum,
+            ] {
+                handoff
+                    .read_channel_tx_into(&mut observed[..bytes])
+                    .unwrap();
+                assert_eq!(&observed[..bytes], &pattern[..bytes]);
+            }
+            handoff.write_channel_rx_from(&pattern).unwrap();
+            let received = unsafe {
+                core::slice::from_raw_parts(handoff.cpu_base.as_ptr().add(rx), region_bytes)
+            };
+            assert_eq!(&received[..maximum], &pattern);
+            assert!(received[maximum..].iter().all(|byte| *byte == 0));
+            handoff.write_channel_rx_from(&[0x29]).unwrap();
+            let received = unsafe {
+                core::slice::from_raw_parts(handoff.cpu_base.as_ptr().add(rx), region_bytes)
+            };
+            assert_eq!(received[0], 0x29);
+            assert!(received[1..].iter().all(|byte| *byte == 0));
+            let mut oversized = std::vec![0x44; maximum + 1];
+            assert_eq!(
+                handoff.read_channel_tx_into(&mut oversized),
+                Err(BootReservationError::InvalidSize)
+            );
+            assert!(oversized.iter().all(|byte| *byte == 0x44));
+            assert_eq!(
+                handoff.write_channel_rx_from(&oversized),
+                Err(BootReservationError::InvalidSize)
+            );
+            let received = unsafe {
+                core::slice::from_raw_parts(handoff.cpu_base.as_ptr().add(rx), region_bytes)
+            };
+            assert_eq!(received[0], 0x29);
+            assert!(received[1..].iter().all(|byte| *byte == 0));
+            handoff.scrub_channel_frames().unwrap();
+            for offset in [tx, rx] {
+                let local = unsafe {
+                    core::slice::from_raw_parts(handoff.cpu_base.as_ptr().add(offset), region_bytes)
+                };
+                assert!(local.iter().all(|byte| *byte == 0));
+                let peer = unsafe {
+                    core::slice::from_raw_parts(
+                        peer_handoff.cpu_base.as_ptr().add(offset),
+                        region_bytes,
+                    )
+                };
+                assert!(peer
+                    .iter()
+                    .all(|byte| *byte == if offset == tx { 0x72 } else { 0x73 }));
+            }
+            handoff.read_page_into(&mut observed_page);
+            assert_eq!(observed_page, handoff_page);
+            peer_handoff.read_page_into(&mut observed_page);
+            assert_eq!(observed_page, peer_handoff_page);
+            assert_eq!(crate::frames::stats(), ledger_before_copy);
+            unsafe {
+                let owner = &*AUTHORITY.0.get();
+                assert_eq!((owner.handoff, owner.resident), authority_before_copy);
+                for offset in [BOOT_HANDOFF_PAGE_BYTES, 2 * BOOT_HANDOFF_PAGE_BYTES] {
+                    assert!(core::slice::from_raw_parts(
+                        handoff.cpu_base.as_ptr().add(offset),
+                        BOOT_HANDOFF_PAGE_BYTES
+                    )
+                    .iter()
+                    .all(|byte| *byte == 0));
+                }
+            }
+        }
+
+        // Remove the host-only peer sentinels before the fixture's later whole-RAM zero check.
+        // Both locals are host-owned/stopped here; this is not a production source-trap scrub.
+        #[cfg(feature = "c4-memory-import")]
+        peer_handoff.scrub_channel_frames().unwrap();
+
         // Closing local 0 clears only its arena record and lease. Local 1's exact mapping remains
         // live and its bytes still belong to the original workspace lease.
         resident.close(ResidentArenaState::Prepared).unwrap();
@@ -1656,6 +1872,23 @@ mod resident_tests {
         // quarantined slot cannot be minted again, while local 1 still validates independently.
         handoff.write_page_from(&[0; BOOT_HANDOFF_PAGE_BYTES]);
         handoff.quarantine().unwrap();
+        #[cfg(feature = "c4-memory-import")]
+        {
+            let mut untouched = [0x55; 1];
+            assert_eq!(
+                handoff.read_channel_tx_into(&mut untouched),
+                Err(BootReservationError::BackingAuthorityMismatch)
+            );
+            assert_eq!(untouched, [0x55]);
+            assert_eq!(
+                handoff.write_channel_rx_from(&[0x55]),
+                Err(BootReservationError::BackingAuthorityMismatch)
+            );
+            assert_eq!(
+                handoff.scrub_channel_frames(),
+                Err(BootReservationError::BackingAuthorityMismatch)
+            );
+        }
         assert_eq!(peer_handoff.mapping_backing(), Ok(peer_handoff_backing));
         assert_eq!(peer_handoff.kernel_allocation_epoch(peer_workspace), Ok(40));
         peer_handoff.read_page_into(&mut observed_page);

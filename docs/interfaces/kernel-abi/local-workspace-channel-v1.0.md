@@ -1,6 +1,6 @@
 # Local Workspace Channel：OwnCall request v1.0
 
-状态：B3 request codec、原 Invocation 只读投影、受保护的两侧实例查询、实际 Ready/Published provider 观察及 M1 初始 peer import 静态合约已接线。此版本尚无 Wired payload queue、export/import 准入、目的端 Invocation/Handle 重铸或双 kernel RPC。原 B3/B4 保持开放；后续完成 terminal/cancel/ack 与 Wired owner 后才可发布请求。
+状态：B3 request codec、原 Invocation 只读投影、受保护的两侧实例查询、实际 Ready/Published provider 观察及 M1 初始 peer import 静态合约已接线。本地 copy 背板复用原 handoff control lease；此版本尚无 Wired payload queue、完整 export/import 准入、目的端 Invocation/Handle 重铸或双 kernel RPC。原 B3/B4 保持开放；后续完成 terminal/cancel/ack 与 Wired owner 后才可发布请求。
 
 权威语义：[D139](../../decisions/D139-m1-runtime-composition.md)、[M1 本机调用](../../architecture/lifecycle/m1-runtime-composition.md#4-本机调用边界)。实现：`shared::local_workspace_channel`；source 消费者：原 `InvocationAuthority::local_workspace_request_snapshot`；typed 数据消费者：原 Package Catalog / RawStore decoder。
 
@@ -186,3 +186,13 @@ SoS 原 Manifest policy 独立核 exact signed plan/index、M1 local roster 和 
 原 complete initial-handle cleanup 与 PM-start-failed child normalizer 先核 peer 的 exact generation/root/handle/owner/plan 与全部 journal references，再消费任何 table/permit。producer failure、staged abort、pending child abandon/PM loss 都沿原 typed handback 释放引用；最后引用将 slot 推到下一代或在实际 RawHandle 24-bit 最大代际退役。原 local provider 的最后引用归还也在同一 RawHandle 24-bit 最大代际退役，普通代际继续复用并回收原 WaitSource；两分支共享原 Arena 的可编码代际不变量。
 
 当前 peer 的 local route、publication、receive/Wait、queue/provider-death 入口继续返回 `OperationDenied`，stale identity 返回原 stale 错误。receiver-local initial reference 不证明 runtime export、foreign caller、目的端 policy/domain、RPC 或 Wire 发布准入；这些仍由原3.1后续闭合。
+
+## 8. 本地 copy 背板
+
+原 `BootHandoffPageReservation` 保留同一个2MiB BootFrameLease及exact本地workspace/epoch记录。前三个4KiB页继续分别承载mailbox、resident scratch、DMA；其后TX/RX各17页，每区69632字节，容纳最大65952字节请求及页尾padding。控制extent完整物理计账已在原prepare中完成，不从resident arena重复扣页，不把这些页当普通Buffer或免费的receiver Borrow。
+
+原SoS正式bootstrap在同一sealed supervisor branch中映射前37页：控制前缀及TX为RW，RX为RO，全部U=0、NX；其余extent bytes不建立VS alias。placement碰撞核完整37页，原页表容量/范围门保留。HiveBase沿原G-stage/physical backing写RX，VS只读不阻止这个原owner。没有foreign HPA/GVA、peer control映射或caller选择offset。
+
+HS原reservation只从本地TX复制到调用方提供的有界storage、从有界storage写本地RX并清除完整unused tail/padding、在关闭传输phase后scrub本地两区。方法逐次验证原live lease/固定区域/长度，失败先于部分effects；volatile/fence避免借出guest slice，也不在栈上创建整帧数组。调用方仍须证明本次local kernel已停止且自己持有传输phase。source trap不证明peer已停止，不能据此直接改写peer RX。
+
+这些接口没有生产exchange调用者、queue发布或ACK语义。copy/scrub不消费序号、不签发origin、准入Invocation、不退款或释放physical lease；原Drop/quarantine继续保留完整extent。当前pair、原调用记录/独立预算Audit、控制预留、终态和映射关闭/fence/D90仍须沿原3.1交付，Native peer业务门保持关闭。
