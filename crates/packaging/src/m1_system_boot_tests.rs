@@ -12,7 +12,7 @@ use shared::{
     boot_policy::{
         BootServiceSetMemoryPolicyProfile, BootServiceSetPolicyProfile, M1RawStoreCallerBinding,
         M1RawStorePolicyProfile, M1RawStoreRootBuildProfile, M1WorkspaceBootPolicyProfile,
-        MachineBootRootMemoryPolicy, MachineMemoryReserves,
+        MachineBootRootMemoryPolicy,
     },
     boot_root::RootImagePlanView,
     bootstrap_catalog::CatalogBinding,
@@ -111,6 +111,24 @@ fn catalog() -> CatalogBinding {
     CatalogBinding::new([1; 32], [2; 32], 146, [3; 32]).unwrap()
 }
 
+fn memory_roots() -> [MachineBootRootMemoryPolicy; 9] {
+    // Project the existing QEMU policy by actual role, without choosing a second budget.
+    ROLES.map(|role| {
+        *crate::qemu_virt_m1_c3::SYSTEM_MEMORY_POLICY
+            .roots
+            .iter()
+            .find(|root| root.root_role_id == role)
+            .unwrap()
+    })
+}
+
+fn memory(roots: &[MachineBootRootMemoryPolicy]) -> BootServiceSetMemoryPolicyProfile<'_> {
+    BootServiceSetMemoryPolicyProfile {
+        roots,
+        ..crate::qemu_virt_m1_c3::SYSTEM_MEMORY_POLICY
+    }
+}
+
 fn build(
     elfs: &[Vec<u8>; 9],
     policies: [C3SystemRootBuildPolicy; 9],
@@ -125,6 +143,7 @@ fn build(
         catalog(),
         &trusted,
         profile,
+        &memory(&memory_roots()),
     )
 }
 
@@ -166,6 +185,7 @@ fn m1_system_preflight_rejects_mixed_deployment_and_raw_profile_before_elf_parsi
                 catalog(),
                 &[TrustedProvenanceKey::from_public_key(key.verifying_key().to_bytes()).unwrap()],
                 raw,
+                &memory(&memory_roots()),
             ),
             Err(BootBundleAssemblyError::InvalidArtifact { root_index }) if root_index == index
         ));
@@ -220,6 +240,108 @@ fn m1_system_real_elfs_build_and_export_all_nine_local_artifacts() {
     let built =
         build(&elfs, policies(), raw, &key).expect("build complete local M1 SYSTEM artifacts");
     let roots = built.root_profiles().unwrap();
+    let root_memory = memory_roots();
+    let original_memory = memory(&root_memory);
+    let objects = built.root_objects();
+    let static_usage: [MemoryPageLimits; 9] = core::array::from_fn(|index| {
+        RootImagePlanView::parse(objects[index][0])
+            .unwrap()
+            .memory_page_usage()
+            .unwrap()
+    });
+    let mut minimum_roots = root_memory;
+    for index in 0..9 {
+        minimum_roots[index].limits = static_usage[index];
+    }
+    // Independent necessary Entry allocations: Package keeps a 2MiB virtual arena and at least
+    // five separately backed 64KiB pages; Assembler recovery needs three such pages.
+    minimum_roots[7].limits.virtual_pages += 512;
+    minimum_roots[7].limits.preserve_pages += 80;
+    minimum_roots[7].limits.resident_pages += 80;
+    minimum_roots[8].limits.virtual_pages += 48;
+    minimum_roots[8].limits.preserve_pages += 48;
+    minimum_roots[8].limits.resident_pages += 48;
+    let minimum = minimum_roots.iter().fold(
+        MemoryPageLimits {
+            virtual_pages: 0,
+            preserve_pages: 0,
+            resident_pages: 0,
+        },
+        |total, root| MemoryPageLimits {
+            virtual_pages: total.virtual_pages + root.limits.virtual_pages,
+            preserve_pages: total.preserve_pages + root.limits.preserve_pages,
+            resident_pages: total.resident_pages + root.limits.resident_pages,
+        },
+    );
+    assert_eq!(
+        built.check_minimum_startup_memory(&original_memory),
+        Ok(minimum)
+    );
+    let exact_memory = BootServiceSetMemoryPolicyProfile {
+        workspace: minimum,
+        roots: &minimum_roots,
+        ..original_memory
+    };
+    let trusted = [TrustedProvenanceKey::from_public_key(key.verifying_key().to_bytes()).unwrap()];
+    let rebuild = |binding, memory: &BootServiceSetMemoryPolicyProfile<'_>| {
+        build_m1_system_root_artifacts(
+            core::array::from_fn(|index| elfs[index].as_slice()),
+            policies(),
+            provenance_rows(&key),
+            binding,
+            &trusted,
+            raw,
+            memory,
+        )
+    };
+    assert!(rebuild(catalog(), &exact_memory).is_ok());
+    for root_index in [7, 8] {
+        let mut static_only = root_memory;
+        static_only[root_index].limits = static_usage[root_index];
+        assert_eq!(
+            rebuild(catalog(), &memory(&static_only)),
+            Err(BootBundleAssemblyError::InvalidArtifact { root_index })
+        );
+        for dimension in 0..3 {
+            let mut insufficient = minimum_roots;
+            let limits = &mut insufficient[root_index].limits;
+            match dimension {
+                0 => limits.virtual_pages -= 1,
+                1 => limits.preserve_pages -= 1,
+                _ => limits.resident_pages -= 1,
+            }
+            assert_eq!(
+                rebuild(catalog(), &memory(&insufficient)),
+                Err(BootBundleAssemblyError::InvalidArtifact { root_index })
+            );
+        }
+    }
+    for dimension in 0..3 {
+        let mut insufficient = exact_memory;
+        match dimension {
+            0 => insufficient.workspace.virtual_pages -= 1,
+            1 => insufficient.workspace.preserve_pages -= 1,
+            _ => insufficient.workspace.resident_pages -= 1,
+        }
+        assert_eq!(
+            rebuild(catalog(), &insufficient),
+            Err(BootBundleAssemblyError::InvalidArtifactProfile)
+        );
+    }
+    // The declared Catalog codec ceiling needs two extra allocator pages. Reject it against
+    // the existing QEMU workspace budget instead of raising that budget for the fixture.
+    let maximum_catalog = CatalogBinding::new(
+        [1; 32],
+        [2; 32],
+        shared::bootstrap_catalog::MAX_BYTES as u64,
+        [3; 32],
+    )
+    .unwrap();
+    assert!(minimum.resident_pages + 32 > original_memory.workspace.resident_pages);
+    assert_eq!(
+        rebuild(maximum_catalog, &original_memory),
+        Err(BootBundleAssemblyError::InvalidArtifactProfile)
+    );
     assert_eq!(roots.map(|root| root.root_role_id), ROLES);
     assert_eq!(roots.map(|root| root.direct_dependency_mask), DEPS);
     assert_eq!(roots[3].initial_handles.len(), 5);
@@ -335,6 +457,7 @@ fn m1_system_real_elfs_build_and_export_all_nine_local_artifacts() {
             catalog(),
             &trusted,
             raw,
+            &memory(&memory_roots()),
         ),
         Err(BootBundleAssemblyError::InvalidProvenance { root_index: 8, .. })
     ));
@@ -432,8 +555,8 @@ fn m1_system_real_elfs_build_and_export_all_nine_local_artifacts() {
                 .map(|mapping| mapping.memory_bytes)
                 .sum();
             let facts = format!(
-                "root_index={index}\nrole={}\ndeps={}\nobject={}\nstack_bytes={}\nmapped_bytes={mapped_bytes}\nsecret_bytes={secret_bytes}\npackage_revision={:02x?}\nready={:02x?}\ndma={:?}\nbulk={:?}\n",
-                profile.root_role_id, profile.direct_dependency_mask, OBJECTS[index], STACKS[index], profile.package_revision_digest, profile.ready_contract_digest,
+                "root_index={index}\nrole={}\ndeps={}\nobject={}\nstack_bytes={}\nmapped_bytes={mapped_bytes}\nsecret_bytes={secret_bytes}\nstatic_pages={:?}\nminimum_startup_pages={:?}\nworkspace_minimum_startup_pages={minimum:?}\nkernel_abi={}\npackage_revision={:02x?}\nready={:02x?}\ndma={:?}\nbulk={:?}\n",
+                profile.root_role_id, profile.direct_dependency_mask, OBJECTS[index], STACKS[index], static_usage[index], minimum_roots[index].limits, plan.header().kernel_abi_revision, profile.package_revision_digest, profile.ready_contract_digest,
                 profile.driver_dma_windows, profile.bulk_buffer_windows,
             );
             std::fs::write(dir.join(format!("{name}.facts")), facts).unwrap();
@@ -441,32 +564,11 @@ fn m1_system_real_elfs_build_and_export_all_nine_local_artifacts() {
     }
 
     if let Some(path) = std::env::var_os("SCRIPTOS_M1_SYSTEM_LOCAL_KERNEL_PROFILE_RS_OUTPUT") {
-        let limits = MemoryPageLimits {
-            virtual_pages: 1024,
-            preserve_pages: 512,
-            resident_pages: 256,
-        };
-        let workspace = MemoryPageLimits {
-            virtual_pages: 16384,
-            preserve_pages: 8192,
-            resident_pages: 4096,
-        };
-        let memory_roots: [MachineBootRootMemoryPolicy; 9] =
-            core::array::from_fn(|index| MachineBootRootMemoryPolicy {
-                root_role_id: roots[index].root_role_id,
-                limits,
-            });
-        let memory = BootServiceSetMemoryPolicyProfile {
-            workspace,
-            reserves: MachineMemoryReserves {
-                machine_pages: 128,
-                workspace_pages: 128,
-                pager_pages: 128,
-                reclaim_pages: 128,
-            },
-            roots: &memory_roots,
-        };
-        let set = BootServiceSetPolicyProfile::new_with_runtime_memory(&roots, &memory).unwrap();
+        built
+            .check_minimum_startup_memory(&original_memory)
+            .unwrap();
+        let set =
+            BootServiceSetPolicyProfile::new_with_runtime_memory(&roots, &original_memory).unwrap();
         M1WorkspaceBootPolicyProfile::check_local_roots(true, set).unwrap();
         let source = emit_m1_local_kernel_source(
             7,

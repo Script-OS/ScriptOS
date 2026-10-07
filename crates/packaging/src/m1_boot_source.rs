@@ -572,7 +572,7 @@ fn put_u64(bytes: &mut [u8], offset: usize, value: u64) {
 /// Necessary demand of the current SYSTEM preparation Entries, in the original ceiling units.
 /// This floor cannot certify the verifier's implicit allocations, MM import transport, physical
 /// arena, or later requests. NORMAL Assembler exports/Entry remain a separate producer task.
-fn minimum_startup_memory_usage(
+pub(crate) fn minimum_startup_memory_usage(
     system: bool,
     role: M1BootEntryRole,
     mut usage: MemoryPageLimits,

@@ -1,8 +1,9 @@
 //! QEMU M1 SYSTEM artifact production before either kernel ELF exists.
 //!
 //! Compose the original nine owners from one deployment, RawStore/Catalog input and provenance
-//! roster. This produces no manifest, generation, grants or runtime admission. The caller must
-//! join explicit memory policy, build both kernels and reconcile the complete approved source.
+//! roster and explicit memory policy. This checks necessary startup demand before a kernel build,
+//! and produces no manifest, generation, grants or runtime admission. The caller must still close
+//! complete resource demand, build both kernels and reconcile the complete approved source.
 
 use crate::{
     assembler_root::{
@@ -21,7 +22,8 @@ use crate::{
 };
 use shared::{
     boot_policy::{
-        BootServiceSetPolicyProfile, M1RawStoreCaller, M1RawStoreRootBuildProfile,
+        BootServiceSetMemoryPolicyProfile, BootServiceSetPolicyProfile, M1BootEntryRole,
+        M1RawStoreCaller, M1RawStoreRootBuildProfile, M1WorkspaceBootPolicyProfile,
         MachineBootRootProfile, M1_SYSTEM_ROOT_COUNT,
     },
     boot_root::{RootImagePlanView, ROOT_PAGE_BYTES},
@@ -29,6 +31,7 @@ use shared::{
     build_provenance::{
         verify_build_provenance_attestation, TrustedProvenanceKey, BUILD_PROVENANCE_BYTES,
     },
+    resource_policy::MemoryPageLimits,
     system_boot::{
         ASSEMBLER_RAW_OPERATIONS, PACKAGE_RAW_READ_OPERATIONS, QEMU_VIRT_M1_ROOT_ROLE_IDS,
     },
@@ -55,6 +58,7 @@ pub fn build_m1_system_root_artifacts(
     catalog: CatalogBinding,
     provenance_keys: &[TrustedProvenanceKey],
     raw_profile: M1RawStoreRootBuildProfile,
+    memory: &BootServiceSetMemoryPolicyProfile<'_>,
 ) -> Result<M1SystemRootArtifacts, BootBundleAssemblyError> {
     let epoch = provenance[0].trust_policy_epoch;
     for (root_index, policy) in policies.iter().enumerate() {
@@ -168,10 +172,66 @@ pub fn build_m1_system_root_artifacts(
     };
     group.root_profiles()?;
     group.verify_provenance(epoch, provenance_keys)?;
+    group.check_minimum_startup_memory(memory)?;
     Ok(group)
 }
 
 impl M1SystemRootArtifacts {
+    /// Reject insufficient caller-supplied memory before compiling either kernel.
+    ///
+    /// This uses the same necessary Entry demand as the final approved-source encoder. It does
+    /// not certify verifier peaks, MM import reclamation, physical reserves or ordinary headroom.
+    /// Nothing is cached: final Manifest/source admission repeats its own checks.
+    pub fn check_minimum_startup_memory(
+        &self,
+        memory: &BootServiceSetMemoryPolicyProfile<'_>,
+    ) -> Result<MemoryPageLimits, BootBundleAssemblyError> {
+        let roots = self.root_profiles()?;
+        let set = BootServiceSetPolicyProfile::new_with_runtime_memory(&roots, memory)
+            .and_then(|set| M1WorkspaceBootPolicyProfile::check_local_roots(true, set))
+            .ok_or(BootBundleAssemblyError::InvalidArtifactProfile)?;
+        let memory = set.runtime_memory().unwrap();
+        let mut total = MemoryPageLimits {
+            virtual_pages: 0,
+            preserve_pages: 0,
+            resident_pages: 0,
+        };
+        for (root_index, objects) in self.root_objects().into_iter().enumerate() {
+            let invalid = || BootBundleAssemblyError::InvalidArtifact { root_index };
+            let plan = RootImagePlanView::parse(objects[0]).map_err(|_| invalid())?;
+            let startup = plan
+                .validate_image_bytes(root_index as u32 * 4 + 3, objects[3])
+                .map_err(|_| invalid())?;
+            let mut usage = plan.memory_page_usage().map_err(|_| invalid())?;
+            // These are the two typed preparation artifacts in this owner's canonical order.
+            // The other seven Entries have no allocation floor in this bounded preflight.
+            let role = match root_index {
+                7 => Some(M1BootEntryRole::Package),
+                8 => Some(M1BootEntryRole::Assembler),
+                _ => None,
+            };
+            if let Some(role) = role {
+                usage =
+                    crate::m1_boot_source::minimum_startup_memory_usage(true, role, usage, startup)
+                        .map_err(|_| invalid())?;
+            }
+            if !usage.fits_within(memory.roots[root_index].limits) {
+                return Err(invalid());
+            }
+            let add = |left: u64, right: u64| {
+                left.checked_add(right)
+                    .ok_or(BootBundleAssemblyError::InvalidArtifactProfile)
+            };
+            total.virtual_pages = add(total.virtual_pages, usage.virtual_pages)?;
+            total.preserve_pages = add(total.preserve_pages, usage.preserve_pages)?;
+            total.resident_pages = add(total.resident_pages, usage.resident_pages)?;
+        }
+        if !total.fits_within(memory.workspace) {
+            return Err(BootBundleAssemblyError::InvalidArtifactProfile);
+        }
+        Ok(total)
+    }
+
     pub fn core_roots(&self) -> &[C3SystemRootArtifact; 6] {
         &self.core
     }
