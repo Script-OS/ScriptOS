@@ -3,8 +3,8 @@
 use crate::memory::{AnonymousMemory, Error as MemoryError, Progress};
 use crate::trap::{KernelCallError, KernelCallSuccess, TrapCall};
 use core::{alloc::Layout, ptr::NonNull};
-use mem::{BackingAction, BackingChange, Heap, Stats, MAX_PAGES};
-pub use mem::{Owner, Page, PAGE};
+use mem::{BackingAction, BackingChange, Heap, Stats};
+pub use mem::{Owner, Page, MAX_PAGES, PAGE};
 use shared::kernel_abi::VirtualLayoutReservationId;
 use shared::memory_service::{
     MmAnonymousPageRange, MmAnonymousReservationSpec, MmSystemMemoryReply as Reply,
@@ -147,6 +147,31 @@ impl<'a> NativeHeap<'a> {
             .active()?
             .prepare_decommit(first_page, page_count)
             .map_err(Error::Allocator)?;
+        self.begin_decommit(request, reservation, change)
+    }
+
+    /// Start explicit maintenance of one empty committed run. `false` means none remain;
+    /// `true` requires completing this exact MM request before further maintenance.
+    pub fn decommit_empty(&mut self) -> Result<bool, Error> {
+        let request = self.memory.next_request_id().map_err(Error::Memory)?;
+        let reservation = self.reservation.ok_or(Error::WrongPhase)?;
+        let Some(change) = self
+            .active()?
+            .prepare_empty_decommit()
+            .map_err(Error::Allocator)?
+        else {
+            return Ok(false);
+        };
+        self.begin_decommit(request, reservation, change)?;
+        Ok(true)
+    }
+
+    fn begin_decommit(
+        &mut self,
+        request: shared::memory_service::MmSystemMemoryRequestId,
+        reservation: VirtualLayoutReservationId,
+        change: BackingChange,
+    ) -> Result<(), Error> {
         if let Err(error) = self.memory.begin(Request::DecommitAnonymous {
             request,
             reservation,

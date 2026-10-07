@@ -341,6 +341,87 @@ fn helper_maps_unknown_provider_and_preserves_the_exact_pending_request() {
 }
 
 #[test]
+fn deallocation_maintenance_preserves_live_payload_and_recommits_returned_pages() {
+    with_heap(|heap, mm, _arena| {
+        let live = unsafe { allocate_zeroed_with(heap, 32, &mut |call| mm.execute(call)) }.unwrap();
+        let scratch =
+            unsafe { allocate_zeroed_with(heap, PAGE, &mut |call| mm.execute(call)) }.unwrap();
+        unsafe { live.as_ptr().write(0x37) };
+        unsafe { dealloc_and_decommit_reporting(heap, scratch, &mut |call| mm.execute(call)) }
+            .unwrap_or_else(|driven| panic!("{:?}", driven.error));
+        assert_eq!(heap.committed_bytes(), PAGE);
+        assert_eq!(unsafe { live.as_ptr().read() }, 0x37);
+        let scratch =
+            unsafe { allocate_zeroed_with(heap, PAGE, &mut |call| mm.execute(call)) }.unwrap();
+        assert_eq!(heap.committed_bytes(), 2 * PAGE);
+        unsafe { dealloc_and_decommit_reporting(heap, scratch, &mut |call| mm.execute(call)) }
+            .unwrap_or_else(|driven| panic!("{:?}", driven.error));
+        unsafe { dealloc_and_decommit_reporting(heap, live, &mut |call| mm.execute(call)) }
+            .unwrap_or_else(|driven| panic!("{:?}", driven.error));
+        assert_eq!(heap.committed_bytes(), 0);
+        assert!(!heap.is_released());
+        heap.release().unwrap();
+        unsafe { finish_pending_with(heap, &mut |call| mm.execute(call)) }.unwrap();
+        assert!(heap.is_released());
+    });
+}
+
+#[test]
+fn deallocation_maintenance_keeps_a_page_with_another_live_slot() {
+    with_heap(|heap, mm, _arena| {
+        let first =
+            unsafe { allocate_zeroed_with(heap, 32, &mut |call| mm.execute(call)) }.unwrap();
+        let second =
+            unsafe { allocate_zeroed_with(heap, 32, &mut |call| mm.execute(call)) }.unwrap();
+        unsafe { second.as_ptr().write(0x37) };
+        let starts = mm.starts.len();
+        unsafe { dealloc_and_decommit_reporting(heap, first, &mut |call| mm.execute(call)) }
+            .unwrap_or_else(|driven| panic!("{:?}", driven.error));
+        assert_eq!(mm.starts.len(), starts);
+        assert_eq!(heap.committed_bytes(), PAGE);
+        assert_eq!(unsafe { second.as_ptr().read() }, 0x37);
+        unsafe { dealloc_and_decommit_reporting(heap, second, &mut |call| mm.execute(call)) }
+            .unwrap_or_else(|driven| panic!("{:?}", driven.error));
+        assert_eq!(heap.committed_bytes(), 0);
+    });
+}
+
+#[test]
+fn deallocation_maintenance_keeps_unknown_or_rejected_backing_charged() {
+    for unknown in [false, true] {
+        with_heap(|heap, mm, _arena| {
+            let pointer =
+                unsafe { allocate_zeroed_with(heap, 32, &mut |call| mm.execute(call)) }.unwrap();
+            mm.unknown = unknown;
+            mm.fail_decommit = !unknown;
+            let error = unsafe {
+                dealloc_and_decommit_reporting(heap, pointer, &mut |call| mm.execute(call))
+            }
+            .unwrap_err();
+            assert_eq!(
+                error.error,
+                KernelCallError::Kernel(KernelStatus::ResourceExhausted)
+            );
+            assert_eq!(heap.stats().live_blocks, 0);
+            assert_eq!(heap.committed_bytes(), PAGE);
+            assert_eq!(heap.pending_request().is_some(), unknown);
+            assert_eq!(mm.starts, [4, 5, 6]);
+            assert!(!heap.is_released());
+            if unknown {
+                let request = heap.pending_request();
+                assert!(heap.decommit_empty().is_err());
+                assert_eq!(heap.pending_request(), request);
+                unsafe { finish_pending_with(heap, &mut |call| mm.execute(call)) }.unwrap();
+            } else {
+                assert!(heap.decommit_empty().unwrap());
+                unsafe { finish_pending_with(heap, &mut |call| mm.execute(call)) }.unwrap();
+            }
+            assert_eq!(heap.committed_bytes(), 0);
+        });
+    }
+}
+
+#[test]
 fn helper_rejects_zero_length_without_starting_a_new_heap_request() {
     with_heap(|heap, mm, _arena| {
         let starts_before = mm.starts.len();

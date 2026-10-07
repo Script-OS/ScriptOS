@@ -1,7 +1,7 @@
 //! Host test scope for the production NativeHeap allocation path. No boot authority.
 extern crate std;
 
-use crate::bootstrap_heap::allocate_layout_reporting;
+use crate::bootstrap_heap::{allocate_layout_reporting, dealloc_and_decommit_reporting};
 use crate::package_runtime::tests::{with_catalog_heap, CatalogHeapMm};
 use core::{alloc::Layout, cell::Cell, marker::PhantomData, ptr::NonNull};
 use runtime_native::heap::NativeHeap;
@@ -135,11 +135,18 @@ unsafe impl GlobalAlloc for Allocator {
             std::process::abort();
         }
         let _busy = Busy;
-        if (*state)
-            .heap
-            .dealloc(NonNull::new_unchecked(pointer))
-            .is_err()
-        {
+        let state = &mut *state;
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            dealloc_and_decommit_reporting(
+                state.heap,
+                NonNull::new_unchecked(pointer),
+                &mut |call| {
+                    let _pause = Pause::new();
+                    state.mm.execute(call)
+                },
+            )
+        }));
+        if !matches!(result, Ok(Ok(()))) {
             std::process::abort();
         }
     }
@@ -207,6 +214,15 @@ pub(crate) unsafe fn with_native(run: impl FnOnce() -> [Snapshot; 5]) -> [Snapsh
                 .iter()
                 .map(|(_, count)| *count as usize)
                 .sum::<usize>()
+                .checked_sub(
+                    state
+                        .mm
+                        .decommit_ranges
+                        .iter()
+                        .map(|(_, count)| *count as usize)
+                        .sum()
+                )
+                .unwrap()
                 * 4096,
             final_state.committed
         );
@@ -241,5 +257,5 @@ fn native_panic_payload_is_destroyed_before_context_reset() {
     };
     assert_eq!(second[0].allocations, 1);
     assert_eq!(second[0].live, 0);
-    assert_eq!(second[0].committed, runtime_native::heap::PAGE);
+    assert_eq!(second[0].committed, 0);
 }

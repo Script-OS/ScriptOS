@@ -659,6 +659,9 @@ pub(crate) struct CatalogHeapMm {
     calls: usize,
     pub(crate) reserve_pages: Vec<u32>,
     pub(crate) commit_ranges: Vec<(u64, u64)>,
+    pub(crate) decommit_ranges: Vec<(u64, u64)>,
+    last_range: Option<(u64, u64)>,
+    decommit: bool,
     takes: usize,
     fail_clock: usize,
     pending_reply: bool,
@@ -697,13 +700,22 @@ impl CatalogHeapMm {
             assert!(bytes.len() >= InvocationDescriptorHeader::BYTE_LEN + 16);
             let base = u64::from_le_bytes(bytes[32..40].try_into().unwrap());
             let count = u64::from_le_bytes(bytes[40..48].try_into().unwrap());
-            self.commit_ranges.push((base, count));
+            self.last_range = Some((base, count));
             return Ok(KernelCallSuccess {
                 words: [self.snapshot.raw(), cap.inline_words[1], 0],
             });
         }
         if cap.target == self.endpoint {
             self.starts.push(cap.inline_words[0]);
+            self.decommit = cap.control.operation()
+                == shared::memory_service::MM_SYSTEM_MEMORY_OPERATION_DECOMMIT_ANONYMOUS;
+            if self.decommit {
+                self.decommit_ranges.push(self.last_range.unwrap());
+            } else if cap.control.operation()
+                == shared::memory_service::MM_SYSTEM_MEMORY_OPERATION_COMMIT_ANONYMOUS
+            {
+                self.commit_ranges.push(self.last_range.unwrap());
+            }
             if cap.control.operation()
                 == shared::memory_service::MM_SYSTEM_MEMORY_OPERATION_RESERVE_ANONYMOUS
             {
@@ -776,6 +788,10 @@ impl CatalogHeapMm {
                         reservation: self.reservation,
                         gva: self.base,
                     }
+                } else if self.decommit {
+                    MmSystemMemoryReply::Decommitted {
+                        reservation: self.reservation,
+                    }
                 } else {
                     MmSystemMemoryReply::Committed {
                         reservation: self.reservation,
@@ -785,6 +801,10 @@ impl CatalogHeapMm {
                 MmSystemMemoryReply::Reserved {
                     reservation: self.reservation,
                     gva: self.base,
+                }
+            } else if self.decommit {
+                MmSystemMemoryReply::Decommitted {
+                    reservation: self.reservation,
                 }
             } else {
                 MmSystemMemoryReply::Committed {
@@ -872,6 +892,9 @@ pub(crate) fn with_catalog_heap<R>(
         calls: 0,
         reserve_pages: Vec::new(),
         commit_ranges: Vec::new(),
+        decommit_ranges: Vec::new(),
+        last_range: None,
+        decommit: false,
         takes: 0,
         fail_clock: 0,
         pending_reply: false,

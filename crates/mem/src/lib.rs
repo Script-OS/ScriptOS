@@ -246,6 +246,22 @@ impl<'a> Heap<'a> {
         Ok(change)
     }
 
+    /// Prepare one contiguous run of empty committed pages for explicit maintenance.
+    /// Live and remote-pending pages never enter `free_pages`; the exact range still
+    /// passes the same descriptor preflight and quarantine as `prepare_decommit`.
+    pub fn prepare_empty_decommit(&mut self) -> Result<Option<BackingChange>, Error> {
+        if self.pending.is_some() {
+            return Err(Error::BackingPending);
+        }
+        let empty = self.free_pages & self.committed_pages;
+        if empty == 0 {
+            return Ok(None);
+        }
+        let first = empty.trailing_zeros() as usize;
+        let count = (empty >> first).trailing_ones() as usize;
+        self.prepare_decommit(first, count).map(Some)
+    }
+
     /// # Safety
     /// The caller must have applied the exact external MM terminal result for
     /// this change and must pass the exact value returned by preparation.

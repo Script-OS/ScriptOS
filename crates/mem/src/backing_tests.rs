@@ -3,6 +3,41 @@ extern crate std;
 use super::*;
 use std::vec::Vec;
 
+#[test]
+fn empty_maintenance_selects_only_committed_local_empty_runs() {
+    with_reserved(5, |heap| {
+        let commit = heap.prepare_commit(0, 4).unwrap();
+        unsafe { heap.finish_backing_change(commit) }.unwrap();
+        let live = heap.alloc(PAGE).unwrap();
+        let remote = heap.alloc(32).unwrap();
+        unsafe {
+            heap.dealloc_from(
+                remote,
+                Owner {
+                    thread: 8,
+                    epoch: 12,
+                },
+            )
+        }
+        .unwrap();
+        let change = heap.prepare_empty_decommit().unwrap().unwrap();
+        assert_eq!(change.range(), (2, 2));
+        assert_eq!(heap.prepare_empty_decommit(), Err(Error::BackingPending));
+        unsafe { heap.finish_backing_change(change) }.unwrap();
+        assert_eq!(heap.prepare_empty_decommit(), Ok(None));
+        assert_eq!(heap.committed_bytes(), 2 * PAGE);
+        assert_eq!(heap.collect_remote(1), Ok(1));
+        let change = heap.prepare_empty_decommit().unwrap().unwrap();
+        assert_eq!(change.range(), (1, 1));
+        unsafe { heap.finish_backing_change(change) }.unwrap();
+        unsafe { heap.dealloc(live) }.unwrap();
+        let change = heap.prepare_empty_decommit().unwrap().unwrap();
+        assert_eq!(change.range(), (0, 1));
+        unsafe { heap.finish_backing_change(change) }.unwrap();
+        assert!(heap.can_release());
+    });
+}
+
 fn with_reserved(count: usize, run: impl FnOnce(&mut Heap<'_>)) {
     let mut storage = std::vec![0u8; (count + 1) * PAGE];
     let offset = (PAGE - storage.as_ptr() as usize % PAGE) % PAGE;

@@ -948,8 +948,9 @@ pub(crate) fn minimum_startup_memory_usage(
                 .map_err(|_| M1BootSourceEncodeError::ApprovalMismatch)?;
             let catalog = usize::try_from(provision.binding().byte_length())
                 .map_err(|_| M1BootSourceEncodeError::SizeOverflow)?;
-            // All three explicit allocations coexist. Dealloc of the scratches does not
-            // Decommit their backing, so it is still retained when Assembler starts.
+            // All three explicit allocations coexist during Package verification. The
+            // workspace preflight conservatively sums these per-root startup demands;
+            // it does not discount the later exact empty-page Decommit before Ready.
             let pages = catalog.div_ceil(mem::PAGE)
                 + shared::package_record::MAX_BYTES.div_ceil(mem::PAGE)
                 + shared::package_object_storage::MAX_READ_BYTES.div_ceil(mem::PAGE);

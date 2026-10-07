@@ -3165,6 +3165,8 @@ fn current_native_winner_records_use_the_real_native_heap() {
         })
     };
     let [explicit, historical, checked, retained, empty] = measured;
+    std::println!("PACKAGE_NATIVE_HEAP_PROBE explicit={:?} historical={:?} checked={:?} retained={:?} empty={:?}",
+        measured[0], measured[1], measured[2], measured[3], measured[4]);
     // Validate Copy measurements after leaving the allocator scope.
     assert_eq!(explicit.live, 3);
     assert_eq!(explicit.committed, 5 * 65536);
@@ -3176,17 +3178,16 @@ fn current_native_winner_records_use_the_real_native_heap() {
     assert_eq!(checked.allocations, 33);
     assert_eq!(checked.peak_requested, 244_385);
     assert_eq!(checked.peak_allocated, 289_600);
-    assert_eq!(checked.committed, 15 * 65536);
-    assert_eq!(checked.peak_committed, checked.committed);
+    assert_eq!(checked.committed, explicit.committed);
+    assert_eq!(checked.peak_committed, 15 * 65536);
     assert_eq!(retained.live, 1);
     assert_eq!(retained.requested, catalog.len());
-    assert_eq!(retained.committed, checked.committed);
+    assert_eq!(retained.committed, 65536);
     assert_eq!(retained.peak_committed, checked.peak_committed);
     assert_eq!(empty.live, 0);
     assert_eq!(empty.requested, 0);
     assert_eq!(empty.allocated, 0);
-    std::println!("PACKAGE_NATIVE_HEAP_PROBE explicit={:?} historical={:?} checked={:?} retained={:?} empty={:?}",
-        measured[0], measured[1], measured[2], measured[3], measured[4]);
+    assert_eq!(empty.committed, 0);
 }
 
 #[cfg(all(feature = "c4-memory-import", not(target_os = "scriptos")))]

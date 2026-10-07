@@ -400,14 +400,14 @@ fn current_machine_provisioned_catalog_uses_the_real_native_heap() {
     assert_eq!(checked.allocations, 53);
     assert_eq!(checked.peak_requested, 244_507);
     assert_eq!(checked.peak_allocated, 289_792);
-    assert_eq!(checked.committed, 15 * 65536);
-    assert_eq!(checked.peak_committed, checked.committed);
+    assert_eq!(checked.committed, explicit.committed);
+    assert_eq!(checked.peak_committed, 15 * 65536);
     assert_eq!(retained.live, 1);
     assert_eq!(retained.requested, catalog.len());
     assert_eq!(retained.allocated, 384);
-    assert_eq!(retained.committed, checked.committed);
+    assert_eq!(retained.committed, 65536);
     assert_eq!(empty.live, 0);
     assert_eq!(empty.requested, 0);
     assert_eq!(empty.allocated, 0);
-    assert_eq!(empty.committed, checked.committed);
+    assert_eq!(empty.committed, 0);
 }

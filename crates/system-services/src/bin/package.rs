@@ -139,6 +139,17 @@ mod native {
             })
             .unwrap_or_else(|driven| fail_heap(driven, self.ready.get()))
         }
+
+        unsafe fn dealloc(&self, pointer: NonNull<u8>) {
+            self.with_heap(|heap| unsafe {
+                bootstrap_heap::dealloc_and_decommit_reporting(heap, pointer, &mut |call| {
+                    // SAFETY: this sole owner keeps control wired and retains all live payload;
+                    // only exact empty-page Decommit completes through its existing MM stream.
+                    invoke(call)
+                })
+            })
+            .unwrap_or_else(|driven| fail_heap(driven, self.ready.get()));
+        }
     }
 
     // SAFETY: all allocations, including alloc::Vec in package-native-core, use the same MM-backed
@@ -158,8 +169,7 @@ mod native {
         }
 
         unsafe fn dealloc(&self, pointer: *mut u8, _layout: Layout) {
-            self.with_heap(|heap| unsafe { heap.dealloc(NonNull::new_unchecked(pointer)) })
-                .unwrap_or_else(|_| fail(Stage::Heap, KernelStatus::WrongState, self.ready.get()));
+            unsafe { self.dealloc(NonNull::new_unchecked(pointer)) };
         }
     }
 
@@ -346,13 +356,10 @@ mod native {
             fail(Stage::Catalog, status, false);
         }
         // SAFETY: the check ended both borrows; the catalog allocation stays live until D90.
-        ALLOCATOR.with_heap(|heap| {
-            if unsafe { heap.dealloc(mapping_pointer) }.is_err()
-                || unsafe { heap.dealloc(record_pointer) }.is_err()
-            {
-                fail(Stage::Catalog, KernelStatus::WrongState, false);
-            }
-        });
+        unsafe {
+            ALLOCATOR.dealloc(mapping_pointer);
+            ALLOCATOR.dealloc(record_pointer);
+        }
         let ready = TrapCall::boot_root_ready(runtime_ready_contract_digest())
             .unwrap_or_else(|status| fail(Stage::Ready, status, false));
         unsafe { invoke(ready) }

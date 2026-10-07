@@ -6,7 +6,7 @@
 
 use core::{alloc::Layout, ptr::NonNull};
 
-use runtime_native::heap::{Error as NativeHeapError, NativeHeap, PAGE};
+use runtime_native::heap::{Error as NativeHeapError, NativeHeap, MAX_PAGES, PAGE};
 use runtime_native::memory::{Error as NativeMemoryError, Progress};
 use runtime_native::trap::{KernelCallError, KernelCallSuccess, TrapCall};
 use shared::kernel_abi::KernelStatus;
@@ -168,6 +168,42 @@ pub unsafe fn allocate_zeroed_with(
     execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
 ) -> Result<NonNull<u8>, KernelCallError> {
     unsafe { allocate_zeroed_reporting(heap, length, execute) }.map_err(|driven| driven.error)
+}
+
+/// Free an allocation and return all completely empty backing runs through the existing MM
+/// stream. A live allocation's page stays committed. No reservation Release is performed.
+/// Unknown or failed Decommit stops maintenance; only an exact completed success removes backing.
+///
+/// # Safety
+/// Own `pointer` exclusively, as for `NativeHeap::dealloc`, and stop using it on entry. The
+/// heap and executor contracts of `allocate_layout_reporting` apply. Control remains wired;
+/// no payload borrow may survive deallocation or span a selected empty-page Decommit.
+pub unsafe fn dealloc_and_decommit_reporting(
+    heap: &mut NativeHeap<'_>,
+    pointer: NonNull<u8>,
+    execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
+) -> Result<(), DrivenHeapError> {
+    let failure = |error| DrivenHeapError {
+        error: map_heap_error(error),
+        exhaustion: 0,
+        step: 0,
+        phase: 0,
+    };
+    unsafe { heap.dealloc(pointer) }.map_err(failure)?;
+    // Every completed run removes at least one allocator page. The immutable arena has at
+    // most MAX_PAGES pages; no allocation or new Commit occurs inside this maintenance.
+    for _ in 0..MAX_PAGES {
+        if !heap.decommit_empty().map_err(failure)? {
+            return Ok(());
+        }
+        unsafe { finish_pending_reporting(heap, execute) }?;
+    }
+    // The last run can consume the final page: verify exhaustion without starting another run.
+    if heap.committed_bytes() == 0 {
+        Ok(())
+    } else {
+        Err(failure(NativeHeapError::WrongPhase))
+    }
 }
 
 /// Finish only the exact request already pending in `heap`, and report which
