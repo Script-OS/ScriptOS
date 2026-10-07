@@ -621,8 +621,25 @@ pub const ASSEMBLER_INITIAL_HANDLE_INTENTS: [InitialHandleIntent;
     },
 ];
 
+/// Same local slots and original provider contracts; NORMAL selects approved SYSTEM imports.
+pub const fn m1_assembler_initial_handle_intents(
+    system: bool,
+) -> [InitialHandleIntent; boot::ASSEMBLER_INITIAL_HANDLE_COUNT] {
+    let mut intents = ASSEMBLER_INITIAL_HANDLE_INTENTS;
+    if !system {
+        let mut slot = boot::ASSEMBLER_PACKAGE_CLIENT_SLOT as usize;
+        while slot <= boot::ASSEMBLER_RAW_CLIENT_SLOT as usize {
+            intents[slot].source_kind = BootHandleSourceKind::M1SystemEndpointClient;
+            intents[slot].source_root_index = NO_ROOT_INDEX;
+            slot += 1;
+        }
+    }
+    intents
+}
+
 pub fn assembler_initial_handle_policies(
     digest: [u8; 32],
+    system: bool,
 ) -> Option<[MachineInitialHandlePolicy; boot::ASSEMBLER_INITIAL_HANDLE_COUNT]> {
     if digest == [0; 32] {
         return None;
@@ -641,6 +658,14 @@ pub fn assembler_initial_handle_policies(
             operation_set_id: BOOT_MONOTONIC_CLOCK_OPERATION_SET_ID,
             facet_policy_id: BOOT_CLOCK_FACET_POLICY_ID,
         });
+    if !system {
+        handles[boot::ASSEMBLER_PACKAGE_CLIENT_SLOT as usize].publication =
+            MachineHandlePublicationProfile::PeerEndpoint { operation_mask: 3 };
+        handles[boot::ASSEMBLER_RAW_CLIENT_SLOT as usize].publication =
+            MachineHandlePublicationProfile::PeerEndpoint {
+                operation_mask: 511,
+            };
+    }
     Some(handles)
 }
 

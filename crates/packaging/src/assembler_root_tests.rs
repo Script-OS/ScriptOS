@@ -117,7 +117,8 @@ fn assembler_objects_bind_the_five_slot_consumer_and_two_ordinary_windows() {
     );
     assert_eq!(
         profile.initial_handles,
-        &machine::assembler_initial_handle_policies(profile.initial_handle_plan_digest).unwrap()
+        &machine::assembler_initial_handle_policies(profile.initial_handle_plan_digest, true)
+            .unwrap()
     );
     assert_eq!(artifact.mapping_indices(), [2, 3]);
     assert_eq!(
@@ -407,7 +408,7 @@ fn obsolete_identity_grants_are_rejected_after_rebinding_handle_digest() {
         InitialHandlePlanView::parse(&bad.initial_handle_plan).unwrap();
         let digest =
             boot_object_digest(BootObjectKind::InitialHandlePlan, &bad.initial_handle_plan);
-        bad.machine_handles = machine::assembler_initial_handle_policies(digest).unwrap();
+        bad.machine_handles = machine::assembler_initial_handle_policies(digest, true).unwrap();
         assert_eq!(
             bad.machine_boot_root_profile().unwrap_err(),
             AssemblerRootBuildError::InvalidHandlePlan,
@@ -504,8 +505,20 @@ fn m1_assembler_policy() -> AssemblerRootBuildPolicy {
     }
 }
 
-/// Add the already-owned RawStore profile metadata to the Assembler fixture's read-only LOAD.
+/// Add the exact Assembler compiler metadata to the read-only fixture LOAD.
 fn m1_assembler_fixture_elf(profile: shared::boot_policy::M1RawStoreRootBuildProfile) -> Vec<u8> {
+    let role = profile
+        .boot_binding(shared::boot_policy::M1RawStoreCaller::SystemAssembler)
+        .unwrap()
+        .root_role_id;
+    m1_workspace_assembler_fixture_elf(
+        shared::boot_policy::M1AssemblerRootBuildProfile::new(profile, true, role).unwrap(),
+    )
+}
+
+fn m1_workspace_assembler_fixture_elf(
+    profile: shared::boot_policy::M1AssemblerRootBuildProfile,
+) -> Vec<u8> {
     const SHOFF: usize = 0x5000;
     const SHDR_BYTES: usize = 64;
     const SYMTAB: usize = 0x4000;
@@ -525,7 +538,7 @@ fn m1_assembler_fixture_elf(profile: shared::boot_policy::M1RawStoreRootBuildPro
             ) as usize]
         .to_vec();
     let metadata_name_offset = strings.len() as u32;
-    strings.extend_from_slice(b"__scriptos_m1_raw_store_build_profile\0");
+    strings.extend_from_slice(b"__scriptos_m1_assembler_build_profile\0");
     let original_symtab_len = u64::from_le_bytes(elf[0x3060..0x3068].try_into().unwrap()) as usize;
     let mut symbols = elf[SYMTAB_OLD..SYMTAB_OLD + original_symtab_len].to_vec();
     let mut symbol = [0u8; 24];
@@ -534,12 +547,13 @@ fn m1_assembler_fixture_elf(profile: shared::boot_policy::M1RawStoreRootBuildPro
     symbol[6..8].copy_from_slice(&4u16.to_le_bytes());
     symbol[8..16].copy_from_slice(&METADATA_VADDR.to_le_bytes());
     symbol[16..24].copy_from_slice(
-        &(shared::boot_policy::M1RawStoreRootBuildProfile::ELF_METADATA_BYTES as u64).to_le_bytes(),
+        &(shared::boot_policy::M1AssemblerRootBuildProfile::ELF_METADATA_BYTES as u64)
+            .to_le_bytes(),
     );
     symbols.extend_from_slice(&symbol);
     elf[M1_ASSEMBLER_METADATA_OFFSET
         ..M1_ASSEMBLER_METADATA_OFFSET
-            + shared::boot_policy::M1RawStoreRootBuildProfile::ELF_METADATA_BYTES]
+            + shared::boot_policy::M1AssemblerRootBuildProfile::ELF_METADATA_BYTES]
         .copy_from_slice(&profile.elf_metadata());
     elf.resize(SHOFF + 5 * SHDR_BYTES, 0);
     elf[SYMTAB..SYMTAB + symbols.len()].copy_from_slice(&symbols);
@@ -591,7 +605,7 @@ fn m1_assembler_fixture_elf(profile: shared::boot_policy::M1RawStoreRootBuildPro
         4,
         1,
         M1_ASSEMBLER_METADATA_OFFSET as u64,
-        shared::boot_policy::M1RawStoreRootBuildProfile::ELF_METADATA_BYTES as u64,
+        shared::boot_policy::M1AssemblerRootBuildProfile::ELF_METADATA_BYTES as u64,
         0,
         0,
         8,
@@ -633,7 +647,10 @@ fn m1_system_assembler_artifact_binds_checked_profile_and_local_shape() {
     use shared::boot_root::{BootHandleSourceKind, NO_ROOT_INDEX};
     let profile = m1_assembler_profile();
     if let Some(path) = std::env::var_os("SCRIPTOS_M1_SYSTEM_ASSEMBLER_PROFILE_RS_OUTPUT") {
-        let source = crate::c3_profile::emit_m1_raw_store_root_source(profile).unwrap();
+        let source = crate::c3_profile::emit_m1_assembler_root_source(
+            shared::boot_policy::M1AssemblerRootBuildProfile::new(profile, true, 41).unwrap(),
+        )
+        .unwrap();
         std::fs::write(path, source).unwrap();
     }
     let elf = m1_assembler_fixture_elf(profile);
@@ -826,7 +843,9 @@ fn m1_system_assembler_rejects_input_and_artifact_drift() {
             .is_err());
     }
     let mut bad_input = artifact.clone();
-    bad_input.m1_build_profile = Some(changed_audit);
+    bad_input.m1_build_profile = Some(
+        shared::boot_policy::M1AssemblerRootBuildProfile::new(changed_audit, true, 41).unwrap(),
+    );
     assert!(bad_input
         .m1_system_machine_boot_root_profile(profile)
         .is_err());
@@ -856,7 +875,7 @@ fn m1_system_assembler_rejects_input_and_artifact_drift() {
         &bad_mm_revision.initial_handle_plan,
     );
     bad_mm_revision.machine_handles =
-        machine::assembler_initial_handle_policies(handle_plan_digest).unwrap();
+        machine::assembler_initial_handle_policies(handle_plan_digest, true).unwrap();
     assert!(bad_mm_revision
         .m1_system_machine_boot_root_profile(profile)
         .is_err());
@@ -931,7 +950,7 @@ fn formal_c4_and_m1_system_assembler_elfs_reach_the_complete_producer() {
     let file = object::File::parse(m1_elf.as_slice()).unwrap();
     let symbol = file
         .symbols()
-        .find(|s| s.name().ok() == Some("__scriptos_m1_raw_store_build_profile"))
+        .find(|s| s.name().ok() == Some("__scriptos_m1_assembler_build_profile"))
         .unwrap();
     let offset = file
         .segments()
@@ -989,9 +1008,12 @@ fn formal_c4_and_m1_system_assembler_elfs_reach_the_complete_producer() {
     let file = object::File::parse(m1_elf.as_slice()).unwrap();
     let symbol = file
         .symbols()
-        .find(|s| s.name().ok() == Some("__scriptos_m1_raw_store_build_profile"))
+        .find(|s| s.name().ok() == Some("__scriptos_m1_assembler_build_profile"))
         .unwrap();
-    assert_eq!(symbol.size(), 200);
+    assert_eq!(
+        symbol.size(),
+        shared::boot_policy::M1AssemblerRootBuildProfile::ELF_METADATA_BYTES as u64
+    );
     let section = file
         .section_by_index(symbol.section_index().unwrap())
         .unwrap();
@@ -999,13 +1021,24 @@ fn formal_c4_and_m1_system_assembler_elfs_reach_the_complete_producer() {
     assert!(matches!(section.flags(), SectionFlags::Elf { sh_flags } if sh_flags & 0b111 == 0b010));
     assert_eq!(
         section.data_range(symbol.address(), symbol.size()).unwrap(),
-        Some(profile.elf_metadata().as_slice())
+        Some(
+            shared::boot_policy::M1AssemblerRootBuildProfile::new(profile, true, 41)
+                .unwrap()
+                .elf_metadata()
+                .as_slice()
+        )
     );
     let mut readonly_loads = 0;
     for segment in file.segments() {
         if let Some(bytes) = segment.data_range(symbol.address(), symbol.size()).unwrap() {
             assert_eq!(segment.flags(), SegmentFlags::Elf { p_flags: 4 });
-            assert_eq!(bytes, profile.elf_metadata().as_slice());
+            assert_eq!(
+                bytes,
+                shared::boot_policy::M1AssemblerRootBuildProfile::new(profile, true, 41)
+                    .unwrap()
+                    .elf_metadata()
+                    .as_slice()
+            );
             readonly_loads += 1;
         }
     }
@@ -1047,6 +1080,390 @@ fn formal_c4_and_m1_system_assembler_elfs_reach_the_complete_producer() {
                 artifact.mapping_indices()[0], artifact.mapping_indices()[1],
             );
             std::fs::write(directory.join(format!("{name}.facts")), facts).unwrap();
+        }
+    }
+}
+
+fn normal_assembler_profile() -> shared::boot_policy::M1AssemblerRootBuildProfile {
+    let raw = m1_assembler_profile();
+    let mut rows = raw.raw_store().bindings();
+    rows[5].operation_mask = shared::raw_store_service::raw_store_boot_operation_mask(
+        &shared::system_boot::ASSEMBLER_RAW_OPERATIONS,
+    )
+    .unwrap();
+    let raw = m1_assembler_profile_with_rows(rows, 83);
+    shared::boot_policy::M1AssemblerRootBuildProfile::new(raw, false, 53).unwrap()
+}
+
+fn normal_assembler_policy() -> AssemblerRootBuildPolicy {
+    AssemblerRootBuildPolicy {
+        root_image_bytes_object: 15,
+        system_workspace_id: 23,
+        workspace_generation: 17,
+        identity_policy_revision: 19,
+        charge_policy_revision: 29,
+        ..policy()
+    }
+}
+
+#[test]
+fn m1_normal_assembler_binds_local_role_raw_domain_and_peer_windows() {
+    use shared::boot_policy::{
+        M1AssemblerRootBuildProfile, M1RawStoreCaller, MachineHandlePublicationProfile,
+    };
+    use shared::boot_root::{BootExecutionContextPlan, BootHandleSourceKind, NO_ROOT_INDEX};
+    let profile = normal_assembler_profile();
+    let raw = profile.raw_store_profile();
+    assert!(raw
+        .boot_binding(M1RawStoreCaller::NormalAssembler)
+        .is_none());
+    assert_eq!(profile.root_role_id(), 53);
+    assert_eq!(
+        profile.raw_binding().caller,
+        M1RawStoreCaller::NormalAssembler
+    );
+    assert_eq!(profile.raw_binding().domain.raw(), 30);
+    assert_eq!(profile.raw_binding().operation_mask, 511);
+    // A canonical but insufficient row cannot become this preparation input.
+    assert!(M1AssemblerRootBuildProfile::new(m1_assembler_profile(), false, 53).is_none());
+    assert!(M1AssemblerRootBuildProfile::new(raw, false, 0).is_none());
+    assert!(M1AssemblerRootBuildProfile::new(raw, true, 53).is_none());
+    // Roles are local to a VM: an equal numeric SYSTEM/NORMAL role is legal.
+    assert!(M1AssemblerRootBuildProfile::new(raw, false, 41).is_some());
+    let source = crate::c3_profile::emit_m1_assembler_root_source(profile).unwrap();
+    assert!(source.contains("raw_store::PROFILE, false, 53"));
+    if let Some(path) = std::env::var_os("SCRIPTOS_M1_NORMAL_ASSEMBLER_PROFILE_RS_OUTPUT") {
+        std::fs::write(path, &source).unwrap();
+    }
+    let system = M1AssemblerRootBuildProfile::new(raw, true, 41).unwrap();
+    if let Some(path) = std::env::var_os("SCRIPTOS_M1_PAIRED_SYSTEM_ASSEMBLER_PROFILE_RS_OUTPUT") {
+        std::fs::write(
+            path,
+            crate::c3_profile::emit_m1_assembler_root_source(system).unwrap(),
+        )
+        .unwrap();
+    }
+    assert_ne!(
+        source,
+        crate::c3_profile::emit_m1_assembler_root_source(system).unwrap()
+    );
+    assert_ne!(profile.elf_metadata(), system.elf_metadata());
+    let elf = m1_workspace_assembler_fixture_elf(profile);
+    let key = SigningKey::from_bytes(&[0x97; 32]);
+    let artifact = build_m1_assembler_root_artifact(
+        &elf,
+        normal_assembler_policy(),
+        provenance(&key),
+        catalog(),
+        profile,
+    )
+    .unwrap();
+    let machine = artifact.m1_machine_boot_root_profile(profile).unwrap();
+    assert_eq!(machine.root_role_id, 53);
+    assert_eq!(machine.direct_dependency_mask, 4);
+    assert_eq!(
+        machine.ready_contract_digest,
+        shared::system_boot::m1_assembler_ready_contract_digest(profile)
+    );
+    assert_ne!(
+        machine.ready_contract_digest,
+        shared::system_boot::m1_assembler_ready_contract_digest(system)
+    );
+    let context = BootExecutionContextPlan::parse(artifact.execution_context()).unwrap();
+    assert_eq!(
+        (context.system_workspace_id, context.workspace_generation),
+        (23, 17)
+    );
+    assert_eq!(
+        (
+            context.identity_policy_revision,
+            context.charge_policy_revision
+        ),
+        (19, 29)
+    );
+    let handles = InitialHandlePlanView::parse(artifact.initial_handle_plan()).unwrap();
+    for slot in [2, 3] {
+        let intent = handles.intent(slot).unwrap();
+        assert_eq!(
+            intent.source_kind,
+            BootHandleSourceKind::M1SystemEndpointClient
+        );
+        assert_eq!(intent.source_root_index, NO_ROOT_INDEX);
+        let mask = if slot == 2 { 3 } else { 511 };
+        assert_eq!(
+            machine.initial_handles[slot].publication,
+            MachineHandlePublicationProfile::PeerEndpoint {
+                operation_mask: mask
+            }
+        );
+        assert_eq!(
+            shared::boot_policy::m1_system_endpoint_import_operations(false, 3, intent, mask),
+            Some(mask)
+        );
+        assert!(
+            shared::boot_policy::m1_system_endpoint_import_operations(true, 8, intent, mask)
+                .is_none()
+        );
+    }
+    let mm = handles.intent(4).unwrap();
+    assert_eq!(mm.source_kind, BootHandleSourceKind::EndpointClient);
+    assert_eq!(mm.source_root_index, 1);
+    assert_eq!(
+        mm.interface_revision,
+        shared::memory_service::C4_MM_SYSTEM_MEMORY_INTERFACE_REVISION
+    );
+    let plan = RootImagePlanView::parse(artifact.plan()).unwrap();
+    assert_eq!(plan.header().root_image_bytes_object, 15);
+    for (bulk, slot, pages) in [
+        (machine.bulk_buffer_windows[0], 2, 2),
+        (machine.bulk_buffer_windows[1], 3, 1),
+    ] {
+        assert_eq!(bulk.endpoint_client_slot, slot);
+        assert_eq!(bulk.page_count, pages);
+        let mapping = plan.mapping(bulk.owner_mapping_index as usize).unwrap();
+        assert_eq!(mapping.memory_bytes, pages as u64 * ROOT_PAGE_BYTES);
+        assert_eq!(mapping.kind, RootImageMappingKind::ZeroedPrivate);
+        assert_eq!(mapping.security_class, MemorySecurityClass::Ordinary);
+    }
+    assert!(artifact.machine_boot_root_profile().is_err());
+    assert!(artifact.m1_system_machine_boot_root_profile(raw).is_err());
+    assert!(artifact.m1_machine_boot_root_profile(system).is_err());
+}
+
+#[test]
+fn m1_normal_assembler_rejects_cross_side_import_and_metadata_drift() {
+    use shared::boot_policy::{M1AssemblerRootBuildProfile, MachineHandlePublicationProfile};
+    use shared::boot_root::{BootHandleSourceKind, NO_ROOT_INDEX};
+    let profile = normal_assembler_profile();
+    let elf = m1_workspace_assembler_fixture_elf(profile);
+    let key = SigningKey::from_bytes(&[0x98; 32]);
+    let artifact = build_m1_assembler_root_artifact(
+        &elf,
+        normal_assembler_policy(),
+        provenance(&key),
+        catalog(),
+        profile,
+    )
+    .unwrap();
+    let system = M1AssemblerRootBuildProfile::new(profile.raw_store_profile(), true, 41).unwrap();
+    assert!(build_m1_assembler_root_artifact(
+        &elf,
+        m1_assembler_policy(),
+        provenance(&key),
+        catalog(),
+        profile
+    )
+    .is_err());
+    assert!(build_m1_assembler_root_artifact(
+        &elf,
+        normal_assembler_policy(),
+        provenance(&key),
+        catalog(),
+        system
+    )
+    .is_err());
+    let other_role =
+        M1AssemblerRootBuildProfile::new(profile.raw_store_profile(), false, 54).unwrap();
+    assert!(build_m1_assembler_root_artifact(
+        &elf,
+        normal_assembler_policy(),
+        provenance(&key),
+        catalog(),
+        other_role
+    )
+    .is_err());
+    let mut rows = profile.raw_store_profile().raw_store().bindings();
+    rows[5].domain = shared::raw_store::RawStoreDomainId::new(31).unwrap();
+    let other_domain =
+        M1AssemblerRootBuildProfile::new(m1_assembler_profile_with_rows(rows, 83), false, 53)
+            .unwrap();
+    assert_ne!(
+        shared::system_boot::m1_assembler_ready_contract_digest(profile),
+        shared::system_boot::m1_assembler_ready_contract_digest(other_domain)
+    );
+    assert!(build_m1_assembler_root_artifact(
+        &elf,
+        normal_assembler_policy(),
+        provenance(&key),
+        catalog(),
+        other_domain
+    )
+    .is_err());
+    for offset in [0, 8, 16, 24, 223] {
+        let mut changed = elf.clone();
+        changed[M1_ASSEMBLER_METADATA_OFFSET + offset] ^= 1;
+        assert!(build_m1_assembler_root_artifact(
+            &changed,
+            normal_assembler_policy(),
+            provenance(&key),
+            catalog(),
+            profile
+        )
+        .is_err());
+    }
+    let mut old_symbol = elf.clone();
+    let name = b"__scriptos_m1_assembler_build_profile";
+    let position = old_symbol
+        .windows(name.len())
+        .position(|bytes| bytes == name)
+        .unwrap();
+    old_symbol[position..position + name.len()]
+        .copy_from_slice(b"__scriptos_m1_raw_store_build_profile");
+    assert!(build_m1_assembler_root_artifact(
+        &old_symbol,
+        normal_assembler_policy(),
+        provenance(&key),
+        catalog(),
+        profile
+    )
+    .is_err());
+    assert!(
+        build_assembler_root_artifact(&old_symbol, policy(), provenance(&key), catalog()).is_err()
+    );
+    for slot in [2, 3] {
+        let mut intents = machine::m1_assembler_initial_handle_intents(false);
+        intents[slot].source_kind = BootHandleSourceKind::EndpointClient;
+        intents[slot].source_root_index = if slot == 2 { 3 } else { 2 };
+        let mut bad = artifact.clone();
+        bad.initial_handle_plan =
+            crate::boot_root::encode_initial_handle_plan(ASSEMBLER_GRANT_POLICY_REVISION, &intents)
+                .unwrap();
+        let digest =
+            boot_object_digest(BootObjectKind::InitialHandlePlan, &bad.initial_handle_plan);
+        bad.machine_handles = machine::assembler_initial_handle_policies(digest, false).unwrap();
+        assert!(bad.m1_machine_boot_root_profile(profile).is_err());
+        assert_ne!(intents[slot].source_root_index, NO_ROOT_INDEX);
+    }
+    let mut bad = artifact.clone();
+    bad.machine_handles[2].publication = MachineHandlePublicationProfile::PeerEndpoint {
+        operation_mask: 511,
+    };
+    assert!(bad.m1_machine_boot_root_profile(profile).is_err());
+    let mut bad = artifact.clone();
+    bad.bulk_profiles[0].endpoint_client_slot = 3;
+    assert!(bad.m1_machine_boot_root_profile(profile).is_err());
+    let mut bad = artifact;
+    bad.start_after_mask |= 1 << 3;
+    assert!(bad.m1_machine_boot_root_profile(profile).is_err());
+}
+
+#[test]
+#[ignore = "requires actual paired SYSTEM/NORMAL Assembler ELFs"]
+fn formal_m1_normal_assembler_elf_reaches_complete_local_artifact() {
+    use object::{Object, ObjectSection, ObjectSegment, ObjectSymbol, SegmentFlags};
+    let normal = normal_assembler_profile();
+    let system =
+        shared::boot_policy::M1AssemblerRootBuildProfile::new(normal.raw_store_profile(), true, 41)
+            .unwrap();
+    let normal_elf = std::fs::read(
+        std::env::var_os("SCRIPTOS_M1_NORMAL_ASSEMBLER_ROOT_ELF").expect("NORMAL ELF"),
+    )
+    .unwrap();
+    let system_elf = std::fs::read(
+        std::env::var_os("SCRIPTOS_M1_PAIRED_SYSTEM_ASSEMBLER_ROOT_ELF").expect("SYSTEM ELF"),
+    )
+    .unwrap();
+    let key = SigningKey::from_bytes(&[0x99; 32]);
+    let normal_artifact = build_m1_assembler_root_artifact(
+        &normal_elf,
+        normal_assembler_policy(),
+        provenance(&key),
+        catalog(),
+        normal,
+    )
+    .unwrap();
+    let system_artifact = build_m1_assembler_root_artifact(
+        &system_elf,
+        m1_assembler_policy(),
+        provenance(&key),
+        catalog(),
+        system,
+    )
+    .unwrap();
+    assert!(build_m1_assembler_root_artifact(
+        &system_elf,
+        normal_assembler_policy(),
+        provenance(&key),
+        catalog(),
+        normal
+    )
+    .is_err());
+    assert!(build_m1_assembler_root_artifact(
+        &normal_elf,
+        m1_assembler_policy(),
+        provenance(&key),
+        catalog(),
+        system
+    )
+    .is_err());
+    assert_ne!(
+        normal_artifact.package_revision_digest(),
+        system_artifact.package_revision_digest()
+    );
+    assert_ne!(
+        normal_artifact.ready_contract_digest(),
+        system_artifact.ready_contract_digest()
+    );
+    let output = std::env::var_os("SCRIPTOS_M1_NORMAL_ASSEMBLER_ARTIFACT_OUTPUT")
+        .map(std::path::PathBuf::from);
+    if let Some(output) = &output {
+        std::fs::create_dir_all(output).unwrap();
+    }
+    for (name, elf, artifact, profile) in [
+        ("normal", normal_elf.as_slice(), &normal_artifact, normal),
+        ("system", system_elf.as_slice(), &system_artifact, system),
+    ] {
+        let machine = artifact.m1_machine_boot_root_profile(profile).unwrap();
+        let plan = RootImagePlanView::parse(artifact.plan()).unwrap();
+        let file = object::File::parse(elf).unwrap();
+        let symbols: Vec<_> = file
+            .symbols()
+            .filter(|symbol| {
+                symbol.name_bytes().ok() == Some(b"__scriptos_m1_assembler_build_profile")
+            })
+            .collect();
+        assert_eq!(symbols.len(), 1);
+        let symbol = &symbols[0];
+        assert_eq!(
+            symbol.size(),
+            shared::boot_policy::M1AssemblerRootBuildProfile::ELF_METADATA_BYTES as u64
+        );
+        let section = file
+            .section_by_index(symbol.section_index().unwrap())
+            .unwrap();
+        assert_eq!(section.name_bytes().unwrap(), b".rodata");
+        assert_eq!(
+            section.data_range(symbol.address(), symbol.size()).unwrap(),
+            Some(profile.elf_metadata().as_slice())
+        );
+        let mut count = 0;
+        for segment in file.segments() {
+            if let Some(bytes) = segment.data_range(symbol.address(), symbol.size()).unwrap() {
+                assert_eq!(bytes, profile.elf_metadata().as_slice());
+                assert_eq!(segment.flags(), SegmentFlags::Elf { p_flags: 4 });
+                count += 1;
+            }
+        }
+        assert_eq!(count, 1);
+        let mapped = (0..plan.header().mapping_count as usize)
+            .map(|index| plan.mapping(index).unwrap().memory_bytes)
+            .sum::<u64>();
+        let facts = format!("name={name}\nrole={}\nworkspace={}\ngeneration={}\nidentity={}\ncharge={}\nobject={}\ndependencies={}\nelf_bytes={}\nplan_bytes={}\nimage_bytes={}\nmapped_bytes={mapped}\nready={:02x?}\npackage={:02x?}\nmetadata={:02x?}\n", machine.root_role_id, machine.system_workspace_id, machine.workspace_generation, machine.identity_policy_revision, machine.charge_policy_revision, plan.header().root_image_bytes_object, machine.direct_dependency_mask, elf.len(), artifact.plan().len(), artifact.image().len(), artifact.ready_contract_digest(), artifact.package_revision_digest(), profile.elf_metadata());
+        println!("{facts}");
+        if let Some(output) = &output {
+            for (part, bytes) in [
+                ("plan", artifact.plan()),
+                ("image", artifact.image()),
+                ("context", artifact.execution_context()),
+                ("handles", artifact.initial_handle_plan()),
+                (
+                    "provenance",
+                    artifact.build_provenance_attestation().as_slice(),
+                ),
+            ] {
+                std::fs::write(output.join(format!("{name}-{part}.bin")), bytes).unwrap();
+            }
+            std::fs::write(output.join(format!("{name}-facts.txt")), facts).unwrap();
         }
     }
 }

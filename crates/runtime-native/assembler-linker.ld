@@ -37,7 +37,7 @@ SECTIONS
     .dynstr : { *(.dynstr) } :rodata
     .rela.dyn : { *(.rela.dyn) } :rodata
     .rodata : {
-        KEEP(*(.scriptos.raw_store.profile))
+        KEEP(*(.scriptos.assembler.profile))
         *(.srodata .srodata.*)
         *(.rodata .rodata.*)
     } :rodata
@@ -75,7 +75,7 @@ SECTIONS
     } :raw_read
 
     ASSERT(SIZEOF(.scriptos.assembler.raw) == 4K,
-           "ScriptOS assembler requires one exact 4KiB domain-4 raw window")
+           "ScriptOS assembler requires one exact 4KiB workspace raw window")
 
     . = ALIGN(4K);
     __scriptos_native_image_end = .;

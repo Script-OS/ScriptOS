@@ -1612,6 +1612,34 @@ pub fn m1_system_assembler_ready_contract_digest(profile: M1RawStoreRootBuildPro
     *h.finalize().as_bytes()
 }
 
+/// Per-workspace preparation Ready, not a live import/admission or launch capability.
+#[cfg(feature = "boot-handoff")]
+pub fn m1_assembler_ready_contract_digest(
+    profile: crate::boot_policy::M1AssemblerRootBuildProfile,
+) -> [u8; 32] {
+    if profile.system() {
+        return m1_system_assembler_ready_contract_digest(profile.raw_store_profile());
+    }
+    let domain: &[u8] = b"ScriptOS M1 NORMAL Assembler Bootstrap ReadyContract v1\0";
+    let raw_profile = profile.raw_store_profile();
+    let binding = profile.raw_binding();
+    let package = raw_profile
+        .boot_binding(crate::boot_policy::M1RawStoreCaller::SystemPackage)
+        .unwrap();
+    let common = assembler_ready_contract_digest_with(
+        domain,
+        profile.root_role_id(),
+        package.root_role_id,
+        raw_profile.root_role_id(),
+    );
+    let mut h = blake3::Hasher::new();
+    h.update(domain);
+    h.update(&common);
+    h.update(&binding.domain.raw().to_le_bytes());
+    h.update(&binding.operation_mask.to_le_bytes());
+    *h.finalize().as_bytes()
+}
+
 #[cfg(feature = "boot-handoff")]
 fn assembler_ready_contract_digest_with(
     domain: &[u8],

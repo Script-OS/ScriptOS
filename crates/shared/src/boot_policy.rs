@@ -315,6 +315,87 @@ impl M1RawStoreRootBuildProfile {
     }
 }
 
+/// Authority-free, pre-ELF Assembler preparation input for one M1 workspace.
+/// The local role is explicit machine input. NORMAL is not a boot Receive caller.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct M1AssemblerRootBuildProfile {
+    raw_store: M1RawStoreRootBuildProfile,
+    system: bool,
+    root_role_id: u64,
+}
+
+impl M1AssemblerRootBuildProfile {
+    pub const ELF_METADATA_BYTES: usize = 24 + M1RawStoreRootBuildProfile::ELF_METADATA_BYTES;
+
+    pub const fn new(
+        raw_store: M1RawStoreRootBuildProfile,
+        system: bool,
+        root_role_id: u64,
+    ) -> Option<Self> {
+        let caller = if system {
+            M1RawStoreCaller::SystemAssembler
+        } else {
+            M1RawStoreCaller::NormalAssembler
+        };
+        let binding = raw_store.raw_store.binding(caller);
+        let required = match crate::raw_store_service::raw_store_boot_operation_mask(
+            &crate::system_boot::ASSEMBLER_RAW_OPERATIONS,
+        ) {
+            Some(mask) => mask,
+            None => return None,
+        };
+        if root_role_id == 0
+            || (system && root_role_id != raw_store.assembler_role_id)
+            || binding.operation_mask != required
+        {
+            return None;
+        }
+        Some(Self {
+            raw_store,
+            system,
+            root_role_id,
+        })
+    }
+
+    pub const fn system(self) -> bool {
+        self.system
+    }
+    pub const fn root_role_id(self) -> u64 {
+        self.root_role_id
+    }
+    pub const fn raw_store_profile(self) -> M1RawStoreRootBuildProfile {
+        self.raw_store
+    }
+    pub const fn raw_binding(self) -> M1RawStoreCallerBinding {
+        self.raw_store.raw_store.binding(if self.system {
+            M1RawStoreCaller::SystemAssembler
+        } else {
+            M1RawStoreCaller::NormalAssembler
+        })
+    }
+
+    /// Inspectable compiler facts, not a grant or runtime instance identity.
+    pub const fn elf_metadata(self) -> [u8; Self::ELF_METADATA_BYTES] {
+        let mut bytes = [0u8; Self::ELF_METADATA_BYTES];
+        let magic = *b"M1ASM001";
+        let role = self.root_role_id.to_le_bytes();
+        let raw = self.raw_store.elf_metadata();
+        let mut index = 0;
+        while index < 8 {
+            bytes[index] = magic[index];
+            bytes[16 + index] = role[index];
+            index += 1;
+        }
+        bytes[8] = if self.system { 1 } else { 2 };
+        index = 0;
+        while index < raw.len() {
+            bytes[24 + index] = raw[index];
+            index += 1;
+        }
+        bytes
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MachineEndpointPolicyProfile {
     pub operation_set_id: u64,

@@ -4,8 +4,8 @@
 use shared::{
     boot_bundle::{boot_object_digest, BootObjectKind},
     boot_policy::{
-        M1RawStoreCaller, M1RawStoreRootBuildProfile, MachineBootRootProfile,
-        MachineBulkBufferWindowProfile, MachineInitialHandlePolicy,
+        M1AssemblerRootBuildProfile, M1RawStoreCaller, M1RawStoreRootBuildProfile,
+        MachineBootRootProfile, MachineBulkBufferWindowProfile, MachineInitialHandlePolicy,
     },
     boot_root::{
         BootExecutionContextPlan, InitialHandlePlanView, RootImagePlanView,
@@ -16,10 +16,10 @@ use shared::{
     kernel_abi::{ExecutionClass, TrapAbiClass, KERNEL_ABI_REVISION},
     startup_abi::{EntryContractId, StartupEnvironment},
     system_boot::{
-        assembler_ready_contract_digest, m1_system_assembler_ready_contract_digest,
+        assembler_ready_contract_digest, m1_assembler_ready_contract_digest,
         ASSEMBLER_ENTRY_CONTRACT_ID, ASSEMBLER_GRANT_POLICY_REVISION,
-        ASSEMBLER_INITIAL_HANDLE_COUNT, ASSEMBLER_RAW_OPERATIONS, ASSEMBLER_ROOT_INDEX,
-        ASSEMBLER_START_AFTER_MASK, C3_AUDIT_ROOT_INDEX, QEMU_VIRT_M1_ROOT_ROLE_IDS,
+        ASSEMBLER_INITIAL_HANDLE_COUNT, ASSEMBLER_ROOT_INDEX, ASSEMBLER_START_AFTER_MASK,
+        C3_AUDIT_ROOT_INDEX, QEMU_VIRT_M1_ROOT_ROLE_IDS,
     },
 };
 
@@ -30,7 +30,7 @@ use crate::{
     },
     qemu_virt_m1_c3 as machine,
     root_elf::{
-        build_assembler_root_elf_artifact, check_m1_raw_store_elf_build_profile,
+        build_assembler_root_elf_artifact, check_m1_assembler_elf_build_profile,
         AssemblerRootElfBuildPolicy, RootElfBuildError,
     },
     system_root_package::{
@@ -54,7 +54,7 @@ pub struct AssemblerRootArtifact {
     package_revision_digest: [u8; 32],
     ready_contract_digest: [u8; 32],
     start_after_mask: u16,
-    m1_build_profile: Option<M1RawStoreRootBuildProfile>,
+    m1_build_profile: Option<M1AssemblerRootBuildProfile>,
     plan: Vec<u8>,
     image: Vec<u8>,
     execution_context: Vec<u8>,
@@ -115,14 +115,26 @@ pub fn build_m1_system_assembler_root_artifact(
     catalog: CatalogBinding,
     profile: M1RawStoreRootBuildProfile,
 ) -> Result<AssemblerRootArtifact, AssemblerRootBuildError> {
-    if policy.root_image_bytes_object != 8 * 4 + 3
-        || profile
-            .boot_binding(M1RawStoreCaller::SystemAssembler)
-            .unwrap()
-            .operation_mask
-            != shared::raw_store_service::raw_store_boot_operation_mask(&ASSEMBLER_RAW_OPERATIONS)
-                .unwrap()
-    {
+    let role = profile
+        .boot_binding(M1RawStoreCaller::SystemAssembler)
+        .unwrap()
+        .root_role_id;
+    let profile = M1AssemblerRootBuildProfile::new(profile, true, role)
+        .ok_or(AssemblerRootBuildError::InvalidPolicy)?;
+    build_m1_assembler_root_artifact(elf, policy, provenance, catalog, profile)
+}
+
+/// Produce one SYSTEM or NORMAL preparation seed from explicit pre-kernel machine input.
+/// NORMAL imports are values here; actual local handles/admission remain the kernel's authority.
+pub fn build_m1_assembler_root_artifact(
+    elf: &[u8],
+    policy: AssemblerRootBuildPolicy,
+    provenance: SystemRootBuildProvenance<'_>,
+    catalog: CatalogBinding,
+    profile: M1AssemblerRootBuildProfile,
+) -> Result<AssemblerRootArtifact, AssemblerRootBuildError> {
+    let index = if profile.system() { 8 } else { 3 };
+    if policy.root_image_bytes_object != index * 4 + 3 {
         return Err(AssemblerRootBuildError::InvalidPolicy);
     }
     build_assembler_root_objects(elf, policy, provenance, catalog, Some(profile))
@@ -133,7 +145,7 @@ fn build_assembler_root_objects(
     policy: AssemblerRootBuildPolicy,
     provenance: SystemRootBuildProvenance<'_>,
     catalog: CatalogBinding,
-    m1_profile: Option<M1RawStoreRootBuildProfile>,
+    m1_profile: Option<M1AssemblerRootBuildProfile>,
 ) -> Result<AssemblerRootArtifact, AssemblerRootBuildError> {
     if policy.stack_bytes < ROOT_PAGE_BYTES
         || policy.stack_bytes % ROOT_PAGE_BYTES != 0
@@ -144,15 +156,16 @@ fn build_assembler_root_objects(
     {
         return Err(AssemblerRootBuildError::InvalidPolicy);
     }
-    check_m1_raw_store_elf_build_profile(elf, m1_profile)?;
+    check_m1_assembler_elf_build_profile(elf, m1_profile)?;
     let (root_role_id, ready_contract_digest, start_after_mask) = match m1_profile {
         Some(profile) => (
-            profile
-                .boot_binding(M1RawStoreCaller::SystemAssembler)
-                .unwrap()
-                .root_role_id,
-            m1_system_assembler_ready_contract_digest(profile),
-            ASSEMBLER_START_AFTER_MASK | (1 << C3_AUDIT_ROOT_INDEX),
+            profile.root_role_id(),
+            m1_assembler_ready_contract_digest(profile),
+            if profile.system() {
+                ASSEMBLER_START_AFTER_MASK | (1 << C3_AUDIT_ROOT_INDEX)
+            } else {
+                1 << C3_AUDIT_ROOT_INDEX
+            },
         ),
         None => (
             QEMU_VIRT_M1_ROOT_ROLE_IDS[ASSEMBLER_ROOT_INDEX],
@@ -184,12 +197,14 @@ fn build_assembler_root_objects(
         .ok_or(AssemblerRootBuildError::InvalidMachineProfile)?;
     let initial_handle_plan = encode_initial_handle_plan(
         ASSEMBLER_GRANT_POLICY_REVISION,
-        &machine::ASSEMBLER_INITIAL_HANDLE_INTENTS,
+        &machine::m1_assembler_initial_handle_intents(
+            m1_profile.is_none_or(|profile| profile.system()),
+        ),
     )?;
-    let machine_handles = machine::assembler_initial_handle_policies(boot_object_digest(
-        BootObjectKind::InitialHandlePlan,
-        &initial_handle_plan,
-    ))
+    let machine_handles = machine::assembler_initial_handle_policies(
+        boot_object_digest(BootObjectKind::InitialHandlePlan, &initial_handle_plan),
+        m1_profile.is_none_or(|profile| profile.system()),
+    )
     .ok_or(AssemblerRootBuildError::InvalidMachineProfile)?;
     let execution_context = encode_execution_context(BootExecutionContextPlan {
         root_role_id,
@@ -219,7 +234,7 @@ fn build_assembler_root_objects(
     };
     match m1_profile {
         Some(profile) => {
-            artifact.m1_system_machine_boot_root_profile(profile)?;
+            artifact.m1_machine_boot_root_profile(profile)?;
         }
         None => {
             artifact.machine_boot_root_profile()?;
@@ -280,6 +295,7 @@ impl AssemblerRootArtifact {
             assembler_ready_contract_digest(),
             ASSEMBLER_START_AFTER_MASK,
             None,
+            true,
         )
     }
 
@@ -288,23 +304,32 @@ impl AssemblerRootArtifact {
         &self,
         profile: M1RawStoreRootBuildProfile,
     ) -> Result<MachineBootRootProfile<'_>, AssemblerRootBuildError> {
+        let role = profile
+            .boot_binding(M1RawStoreCaller::SystemAssembler)
+            .unwrap()
+            .root_role_id;
+        let profile = M1AssemblerRootBuildProfile::new(profile, true, role)
+            .ok_or(AssemblerRootBuildError::InvalidMachineProfile)?;
+        self.m1_machine_boot_root_profile(profile)
+    }
+
+    pub fn m1_machine_boot_root_profile(
+        &self,
+        profile: M1AssemblerRootBuildProfile,
+    ) -> Result<MachineBootRootProfile<'_>, AssemblerRootBuildError> {
         if self.m1_build_profile != Some(profile) {
             return Err(AssemblerRootBuildError::InvalidMachineProfile);
         }
-        let binding = profile
-            .boot_binding(M1RawStoreCaller::SystemAssembler)
-            .unwrap();
-        if binding.operation_mask
-            != shared::raw_store_service::raw_store_boot_operation_mask(&ASSEMBLER_RAW_OPERATIONS)
-                .unwrap()
-        {
-            return Err(AssemblerRootBuildError::InvalidMachineProfile);
-        }
         self.machine_boot_root_profile_for(
-            binding.root_role_id,
-            m1_system_assembler_ready_contract_digest(profile),
-            ASSEMBLER_START_AFTER_MASK | (1 << C3_AUDIT_ROOT_INDEX),
-            Some(8 * 4 + 3),
+            profile.root_role_id(),
+            m1_assembler_ready_contract_digest(profile),
+            if profile.system() {
+                ASSEMBLER_START_AFTER_MASK | (1 << C3_AUDIT_ROOT_INDEX)
+            } else {
+                1 << C3_AUDIT_ROOT_INDEX
+            },
+            Some(if profile.system() { 35 } else { 15 }),
+            profile.system(),
         )
     }
 
@@ -314,6 +339,7 @@ impl AssemblerRootArtifact {
         ready_contract_digest: [u8; 32],
         start_after_mask: u16,
         image_object: Option<u32>,
+        system: bool,
     ) -> Result<MachineBootRootProfile<'_>, AssemblerRootBuildError> {
         let plan = RootImagePlanView::parse(&self.plan)
             .map_err(|_| AssemblerRootBuildError::InvalidPlan)?;
@@ -368,7 +394,7 @@ impl AssemblerRootArtifact {
             || plan.header().startup_abi_revision != ROOT_STARTUP_ABI_REVISION
             || plan.header().loader_policy_revision != ROOT_LOADER_POLICY_REVISION
             || Some(self.machine_handles)
-                != machine::assembler_initial_handle_policies(initial_handle_plan_digest)
+                != machine::assembler_initial_handle_policies(initial_handle_plan_digest, system)
             || Some(self.bulk_profiles) != machine::assembler_bulk_profiles(catalog, raw)
         {
             return Err(AssemblerRootBuildError::InvalidMachineProfile);
@@ -378,7 +404,10 @@ impl AssemblerRootArtifact {
         {
             return Err(AssemblerRootBuildError::InvalidHandlePlan);
         }
-        for (index, expected) in machine::ASSEMBLER_INITIAL_HANDLE_INTENTS.iter().enumerate() {
+        for (index, expected) in machine::m1_assembler_initial_handle_intents(system)
+            .iter()
+            .enumerate()
+        {
             if handles
                 .intent(index)
                 .map_err(|_| AssemblerRootBuildError::InvalidHandlePlan)?

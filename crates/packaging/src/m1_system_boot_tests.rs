@@ -153,6 +153,14 @@ fn m1_system_preflight_rejects_mixed_deployment_and_raw_profile_before_elf_parsi
     if let Some(path) = std::env::var_os("SCRIPTOS_M1_SYSTEM_RAW_PROFILE_RS_OUTPUT") {
         std::fs::write(path, emit_m1_raw_store_root_source(raw).unwrap()).unwrap();
     }
+    if let Some(path) = std::env::var_os("SCRIPTOS_M1_SYSTEM_ASSEMBLER_PROFILE_RS_OUTPUT") {
+        let profile = shared::boot_policy::M1AssemblerRootBuildProfile::new(raw, true, 11).unwrap();
+        std::fs::write(
+            path,
+            crate::c3_profile::emit_m1_assembler_root_source(profile).unwrap(),
+        )
+        .unwrap();
+    }
     let key = SigningKey::from_bytes(&[0xA5; 32]);
     let empty = std::array::from_fn(|_| Vec::new());
     let good = policies();

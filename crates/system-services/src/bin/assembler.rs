@@ -1,4 +1,4 @@
-//! SYSTEM bootstrap assembler preparation seed.
+//! Per-workspace bootstrap assembler preparation seed.
 //!
 //! Entry reads the StartupData assembler selector, acquires two Ordinary MM windows, then
 //! prepares (Head recover, catalog receipt/range, persist) in NativeHeap storage.
@@ -29,47 +29,28 @@ mod native {
     use shared::{bootstrap_preparation::MAX_BYTES, kernel_abi::KernelStatus, system_boot::*};
 
     #[cfg(feature = "m1-boot")]
-    mod machine_raw_store {
-        include!(env!("SCRIPTOS_M1_RAW_STORE_PROFILE_RS"));
+    mod machine_assembler {
+        include!(env!("SCRIPTOS_M1_ASSEMBLER_PROFILE_RS"));
     }
     #[cfg(feature = "m1-boot")]
-    const ASSEMBLER_RAW_BINDING: shared::raw_store_service::RawStoreBootDomainBinding =
-        match machine_raw_store::PROFILE
-            .boot_binding(shared::boot_policy::M1RawStoreCaller::SystemAssembler)
-        {
-            Some(binding) => binding,
-            None => panic!("the checked profile contains the SYSTEM Assembler boot binding"),
-        };
-    #[cfg(feature = "m1-boot")]
-    const _: () = assert!(
-        ASSEMBLER_RAW_BINDING.operation_mask
-            == match shared::raw_store_service::raw_store_boot_operation_mask(
-                &ASSEMBLER_RAW_OPERATIONS
-            ) {
-                Some(mask) => mask,
-                None => panic!("the Assembler preparation operations are canonical"),
-            },
-        "the M1 SYSTEM Assembler seed requires exactly its nine RawStore preparation operations"
-    );
-    #[cfg(feature = "m1-boot")]
-    const RUNTIME_ASSEMBLER_ROLE: u64 = ASSEMBLER_RAW_BINDING.root_role_id;
+    const RUNTIME_ASSEMBLER_ROLE: u64 = machine_assembler::PROFILE.root_role_id();
     #[cfg(not(feature = "m1-boot"))]
     const RUNTIME_ASSEMBLER_ROLE: u64 = QEMU_VIRT_M1_ROOT_ROLE_IDS[ASSEMBLER_ROOT_INDEX];
     #[cfg(feature = "m1-boot")]
     fn runtime_ready_contract_digest() -> [u8; 32] {
-        m1_system_assembler_ready_contract_digest(machine_raw_store::PROFILE)
+        m1_assembler_ready_contract_digest(machine_assembler::PROFILE)
     }
     #[cfg(not(feature = "m1-boot"))]
     fn runtime_ready_contract_digest() -> [u8; 32] {
         assembler_ready_contract_digest()
     }
-    // Keep the same checked RawStore build input inspectable in Assembler's readonly LOAD.
+    // Bind side, actual local role and the full checked RawStore input in the readonly LOAD.
     #[cfg(feature = "m1-boot")]
     #[no_mangle]
-    #[link_section = ".scriptos.raw_store.profile"]
-    pub static __scriptos_m1_raw_store_build_profile: [u8;
-        shared::boot_policy::M1RawStoreRootBuildProfile::ELF_METADATA_BYTES] =
-        machine_raw_store::PROFILE.elf_metadata();
+    #[link_section = ".scriptos.assembler.profile"]
+    pub static __scriptos_m1_assembler_build_profile: [u8;
+        shared::boot_policy::M1AssemblerRootBuildProfile::ELF_METADATA_BYTES] =
+        machine_assembler::PROFILE.elf_metadata();
 
     #[repr(transparent)]
     struct Local<T>(UnsafeCell<T>);

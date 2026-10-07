@@ -264,6 +264,44 @@ pub fn check_m1_raw_store_root_source(
     Ok(())
 }
 
+/// Emit one Assembler compiler input before either final kernel ELF exists.
+pub fn emit_m1_assembler_root_source(
+    profile: shared::boot_policy::M1AssemblerRootBuildProfile,
+) -> Result<String, C3ProfileSourceError> {
+    let raw = emit_m1_raw_store_root_source(profile.raw_store_profile())?;
+    Ok(format!(
+        "// Generated M1 workspace Assembler preparation input; do not edit.\nmod raw_store {{\n{raw}\n}}\npub const PROFILE: shared::boot_policy::M1AssemblerRootBuildProfile = match shared::boot_policy::M1AssemblerRootBuildProfile::new(raw_store::PROFILE, {}, {}) {{ Some(profile) => profile, None => panic!(\"generated Assembler input must match its required operations and actual local role\"), }};\n",
+        profile.system(), profile.root_role_id()
+    ))
+}
+
+/// Post-ELF reconciliation with the same final topology; no authority is created.
+pub fn check_m1_assembler_root_source(
+    source: &str,
+    topology: M1BootTopologyPolicyProfile<'_>,
+    system: bool,
+) -> Result<(), C3ProfileSourceError> {
+    let local = if system {
+        topology.system()
+    } else {
+        topology.normal()
+    };
+    let root = local
+        .roots()
+        .root(if system { 8 } else { 3 })
+        .ok_or(C3ProfileSourceError::InvalidProfile)?;
+    let profile = shared::boot_policy::M1AssemblerRootBuildProfile::new(
+        topology.raw_store_root_build_profile(),
+        system,
+        root.root_role_id,
+    )
+    .ok_or(C3ProfileSourceError::InvalidProfile)?;
+    if source != emit_m1_assembler_root_source(profile)? {
+        return Err(C3ProfileSourceError::InvalidProfile);
+    }
+    Ok(())
+}
+
 fn m1_raw_store_caller_name(caller: M1RawStoreCaller) -> &'static str {
     match caller {
         M1RawStoreCaller::SystemPackage => "SystemPackage",
@@ -1352,6 +1390,54 @@ mod tests {
             check_m1_raw_store_root_source(&drifted_source, base),
             Err(C3ProfileSourceError::InvalidProfile)
         );
+    }
+
+    #[test]
+    fn m1_assembler_source_reconciles_both_local_roles_and_full_raw_input() {
+        use shared::boot_policy::M1AssemblerRootBuildProfile;
+        let mut rows = m1_raw_store_test_profile().raw_store().bindings();
+        rows[3].operation_mask = 511;
+        rows[5].operation_mask = 511;
+        let raw = M1RawStorePolicyProfile::new(&rows).unwrap();
+        let profile = M1RawStoreRootBuildProfile::new(raw, 77, 83, 19, 41).unwrap();
+        let topology = checked_m1_topology(raw, 77, 83);
+        for (system, role) in [(true, 41), (false, 104)] {
+            let input = M1AssemblerRootBuildProfile::new(profile, system, role).unwrap();
+            let source = emit_m1_assembler_root_source(input).unwrap();
+            assert_eq!(
+                check_m1_assembler_root_source(&source, topology, system),
+                Ok(())
+            );
+            assert!(check_m1_assembler_root_source(&source, topology, !system).is_err());
+            let changed = source.replace("new(60)", "new(61)");
+            assert_ne!(source, changed);
+            assert!(check_m1_assembler_root_source(&changed, topology, system).is_err());
+            assert!(check_m1_assembler_root_source(
+                &source,
+                checked_m1_topology(raw, 78, 83),
+                system
+            )
+            .is_err());
+            let changed = source.replace(
+                &format!("raw_store::PROFILE, {system}, {role}"),
+                &format!("raw_store::PROFILE, {system}, {}", role + 1),
+            );
+            assert_ne!(source, changed);
+            assert!(check_m1_assembler_root_source(&changed, topology, system).is_err());
+        }
+        let mut rows = rows;
+        rows[5].operation_mask = 1;
+        let restricted = M1RawStorePolicyProfile::new(&rows).unwrap();
+        let source = emit_m1_assembler_root_source(
+            M1AssemblerRootBuildProfile::new(profile, false, 104).unwrap(),
+        )
+        .unwrap();
+        assert!(check_m1_assembler_root_source(
+            &source,
+            checked_m1_topology(restricted, 77, 83),
+            false
+        )
+        .is_err());
     }
 
     fn temp_compile_dir() -> PathBuf {

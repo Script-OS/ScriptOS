@@ -112,6 +112,7 @@ pub enum RootElfBuildError {
     InvalidDriverDmaWindow,
     InvalidRawStoreBulkWindows,
     InvalidRawStoreBuildProfile,
+    InvalidAssemblerBuildProfile,
     InvalidEntropyWindow,
     InvalidAuditSpool,
     InvalidIdentityRawWindow,
@@ -128,12 +129,45 @@ pub(crate) fn check_m1_raw_store_elf_build_profile(
     elf: &[u8],
     profile: Option<shared::boot_policy::M1RawStoreRootBuildProfile>,
 ) -> Result<(), RootElfBuildError> {
+    let expected = profile.map(|profile| profile.elf_metadata());
+    check_readonly_build_profile(
+        elf,
+        b"__scriptos_m1_raw_store_build_profile",
+        expected.as_ref().map(|bytes| bytes.as_slice()),
+    )
+}
+
+pub(crate) fn check_m1_assembler_elf_build_profile(
+    elf: &[u8],
+    profile: Option<shared::boot_policy::M1AssemblerRootBuildProfile>,
+) -> Result<(), RootElfBuildError> {
+    // Hard cut: the old raw-only Assembler input does not identify its workspace/local role.
+    check_m1_raw_store_elf_build_profile(elf, None)?;
+    let expected = profile.map(|profile| profile.elf_metadata());
+    check_readonly_build_profile(
+        elf,
+        b"__scriptos_m1_assembler_build_profile",
+        expected.as_ref().map(|bytes| bytes.as_slice()),
+    )
+    .map_err(|error| match error {
+        RootElfBuildError::InvalidRawStoreBuildProfile => {
+            RootElfBuildError::InvalidAssemblerBuildProfile
+        }
+        other => other,
+    })
+}
+
+fn check_readonly_build_profile(
+    elf: &[u8],
+    symbol_name: &[u8],
+    expected: Option<&[u8]>,
+) -> Result<(), RootElfBuildError> {
     use object::{Object, ObjectSection, ObjectSegment, ObjectSymbol, SectionFlags, SegmentFlags};
     let file = object::File::parse(elf).map_err(|_| RootElfBuildError::MalformedElf)?;
-    let mut symbols = file.symbols().filter(|symbol| {
-        symbol.name_bytes().ok() == Some(b"__scriptos_m1_raw_store_build_profile")
-    });
-    let Some(profile) = profile else {
+    let mut symbols = file
+        .symbols()
+        .filter(|symbol| symbol.name_bytes().ok() == Some(symbol_name));
+    let Some(expected) = expected else {
         return if symbols.next().is_none() {
             Ok(())
         } else {
@@ -147,8 +181,7 @@ pub(crate) fn check_m1_raw_store_elf_build_profile(
         || symbol.is_undefined()
         || symbol.is_common()
         || symbol.section_index().is_none()
-        || symbol.size()
-            != shared::boot_policy::M1RawStoreRootBuildProfile::ELF_METADATA_BYTES as u64
+        || symbol.size() != expected.len() as u64
     {
         return Err(RootElfBuildError::InvalidRawStoreBuildProfile);
     }
@@ -160,7 +193,7 @@ pub(crate) fn check_m1_raw_store_elf_build_profile(
         || section
             .data_range(symbol.address(), symbol.size())
             .map_err(|_| RootElfBuildError::MalformedElf)?
-            != Some(profile.elf_metadata().as_slice())
+            != Some(expected)
     {
         return Err(RootElfBuildError::InvalidRawStoreBuildProfile);
     }
@@ -176,7 +209,7 @@ pub(crate) fn check_m1_raw_store_elf_build_profile(
             bytes = Some(data);
         }
     }
-    if bytes != Some(profile.elf_metadata().as_slice()) {
+    if bytes != Some(expected) {
         return Err(RootElfBuildError::InvalidRawStoreBuildProfile);
     }
     Ok(())
