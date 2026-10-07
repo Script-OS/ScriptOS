@@ -197,3 +197,7 @@ shared 已将两侧固定索引与 pair 摘要纳入 v3 画像值层，正反测
 ### 2026-10-07：NORMAL4 原 owner 组合
 
 - [x] 2.2-normal-four-artifacts 同一显式 ELF/deployment/Catalog/profile/trust/memory 输入组合原 PM/MM/Audit/Assembler，固定四根 roles1/2/3/11 与 objects3/7/11/15；同原 QEMU provider role/mask、无cached approval且getter/独立签名复验。四实际RV64 ELF、24parts、host181/0/18、actual1/0及仅SYSTEM-only分支单因素反例通过。Assembler/source必要启动下界两侧共用，Catalog无关+48页/三维/root及workspace少1拒绝；原Entry释放顺序未改，实际MM释放/退款仍在2.3.4。见[证据](evidence/20261007-b1-normal-four-artifacts.md)。只关闭pre-kernel四根构造；2.2/2.3/2.5、2.3.3/2.3.4/3.1.13、唯一provisioning/kernel pair/source/handoff/物理freeze/ordinary launch/guest/M1继续开放。
+
+### 2026-10-07：独立 Manifest provisioning 对账审计拆分
+
+- [ ] 2.3.5 原 final source reconciliation 必须把 actual SYSTEM Package、SYSTEM Assembler、NORMAL Assembler 的全部 CatalogBinding 与独立 Manifest全等核；Package StartupData的epoch/full canonical trust roster核同Manifest provenance policy，不能只验证detached signer。原公开146B selector/268B Manifest正控仍接受已确认，trust负控待行为确认；同输入/两generation正控、四Catalog组件独立改变、跨侧重新批准selector错配、valid epoch/unused extra key且detached签名仍合法的反例独立验收。沿原decoder/semantic role，不增加owner/预算/kernel编译循环；属原2.2/2.3输入一致性，不声称guest越权。见[拆分审计](evidence/20261007-b1-manifest-provisioning-follow-up.md)。
