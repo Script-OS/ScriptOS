@@ -2644,6 +2644,154 @@ fn validate_formal_provider_endpoint_route(
     Ok(())
 }
 
+/// Rejoin the original destination owners in the caller's current runtime gate. The returned
+/// advertisement is only data; neither it nor a previous mailbox observation grants ingress.
+#[cfg(all(feature = "c4-memory-import", any(test, target_arch = "riscv64")))]
+pub(crate) fn current_local_workspace_provider<
+    const P: usize,
+    const T: usize,
+    const L: usize,
+    const H: usize,
+    const A: usize,
+    const S: usize,
+    PUB: ProcessPublicationAccess + ProcessHandleTableAccess<H>,
+    const VM: usize,
+    const E: usize,
+    const Q: usize,
+    const WT: usize,
+    const WS: usize,
+    const WR: usize,
+>(
+    ledger: &BootGenerationLedger,
+    lifecycle: &StartCommitAuthority<P, T, L, H, A, S, PUB, VM>,
+    endpoints: &EndpointAuthority<'_, E, Q, WT, WS, WR>,
+    instance: shared::local_workspace_channel::KernelInstance,
+    index: usize,
+) -> Result<
+    (
+        ObjectRef,
+        shared::local_workspace_channel::binding::EndpointAdvertisement,
+    ),
+    KernelStatus,
+> {
+    let root_index = match index {
+        0 => shared::system_boot::PACKAGE_ROOT_INDEX as u32,
+        1 => shared::system_boot::C3_RAW_STORE_ROOT_INDEX,
+        _ => return Err(KernelStatus::OperationDenied),
+    };
+    let receipt = ledger
+        .root_materialization_receipt(root_index as usize)
+        .map_err(|_| KernelStatus::StalePermit)?;
+    let start = lifecycle.start_fact(receipt.process())?;
+    ledger.ready_local_workspace_provider(start, instance, index)?;
+    let (handle, _, _, _) = formal_provider_endpoint_contract(ledger, root_index)
+        .ok_or(KernelStatus::OperationDenied)?;
+    let capability = lifecycle.process_handle_table(start.process)?.resolve(
+        handle,
+        HandleType::Endpoint,
+        canonical_mm_provider_wait_rights(),
+    )?;
+    if capability.is_borrowed()
+        || capability.grant.revocation != endpoints.current_revocation(capability.object)?
+    {
+        return Err(KernelStatus::StalePermit);
+    }
+    let endpoint = capability.object;
+    let route = endpoints.route(endpoint)?;
+    let identity = lifecycle.sealed_caller(start.process)?;
+    validate_formal_provider_endpoint_route(
+        ledger,
+        root_index,
+        handle,
+        route,
+        start.process,
+        identity,
+    )?;
+    Ok((
+        endpoint,
+        endpoints.local_workspace_advertisement(lifecycle, endpoint, instance, index)?,
+    ))
+}
+
+/// Per-request target freshness and recorded policy shape only. The caller must obtain the
+/// protected current pair and authenticate remote origin, then independently admit local
+/// attachments, deadline, Audit, budget, Invocation and terminal capacity before publication.
+#[cfg(all(feature = "c4-memory-import", any(test, target_arch = "riscv64")))]
+pub(crate) fn preflight_local_workspace_peer_target<
+    const P: usize,
+    const T: usize,
+    const L: usize,
+    const H: usize,
+    const A: usize,
+    const S: usize,
+    PUB: ProcessPublicationAccess + ProcessHandleTableAccess<H>,
+    const VM: usize,
+    const E: usize,
+    const Q: usize,
+    const WT: usize,
+    const WS: usize,
+    const WR: usize,
+>(
+    ledger: &BootGenerationLedger,
+    lifecycle: &StartCommitAuthority<P, T, L, H, A, S, PUB, VM>,
+    endpoints: &EndpointAuthority<'_, E, Q, WT, WS, WR>,
+    instance: shared::local_workspace_channel::KernelInstance,
+    wire: shared::local_workspace_channel::Request<'_>,
+) -> Result<(ObjectRef, crate::invocation::InvocationPolicyAuthorization), KernelStatus> {
+    wire.validate().map_err(|error| match error {
+        shared::local_workspace_channel::Error::UnsupportedOperation => {
+            KernelStatus::UnsupportedOperation
+        }
+        _ => KernelStatus::InvalidDescriptor,
+    })?;
+    let index = match wire.binding.export_id {
+        1 => 0,
+        2 => 1,
+        _ => return Err(KernelStatus::OperationDenied),
+    };
+    let (endpoint, current) =
+        current_local_workspace_provider(ledger, lifecycle, endpoints, instance, index)?;
+    if wire.binding.destination != instance
+        || wire.binding.export_generation != current.export_generation
+        || wire.interface_id != current.interface_id
+        || wire.interface_revision != current.interface_revision
+    {
+        return Err(KernelStatus::StalePermit);
+    }
+    let operation_bit = wire
+        .operation
+        .0
+        .checked_sub(1)
+        .and_then(|shift| 1u64.checked_shl(shift))
+        .ok_or(KernelStatus::UnsupportedOperation)?;
+    if current.operation_mask & operation_bit == 0 {
+        return Err(KernelStatus::UnsupportedOperation);
+    }
+    let route = endpoints.route(endpoint)?;
+    let mut descriptor_words = [0; shared::kernel_abi::MAX_DESCRIPTOR_WORDS as usize];
+    descriptor_words[..shared::local_workspace_channel::MAX_DESCRIPTOR_WORDS]
+        .copy_from_slice(&wire.descriptor_words);
+    let request = InvocationRequest {
+        expected_interface_revision: wire.interface_revision,
+        operation: wire.operation,
+        inline_count: wire.inline_count,
+        inline: wire.inline_words,
+        descriptor_word_count: wire.descriptor_word_count,
+        descriptor_words,
+        attachment_count: u8::from(wire.copy != shared::local_workspace_channel::BorrowCopy::None),
+    };
+    let policy = ledger.authorize_recorded(
+        route.publication,
+        request,
+        InvokeMode::Start,
+        InvocationCallKind::Own,
+    )?;
+    if policy.policy_set_digest != route.policy_set_digest {
+        return Err(KernelStatus::StalePermit);
+    }
+    Ok((endpoint, policy))
+}
+
 #[cfg(any(test, target_arch = "riscv64"))]
 fn validate_formal_active_mm_endpoint_route(
     ledger: &BootGenerationLedger,
@@ -13052,41 +13200,12 @@ where
                 // Missing, pre-Ready, dying or stale providers withdraw their observation. The
                 // local source must be authenticated SYSTEM; NORMAL never advertises these two
                 // services even if a colliding local index/handle exists.
-                *slot = (|| {
-                    let root_index = if index == 0 {
-                        shared::system_boot::PACKAGE_ROOT_INDEX as u32
-                    } else {
-                        shared::system_boot::C3_RAW_STORE_ROOT_INDEX
-                    };
-                    let receipt = ledger
-                        .root_materialization_receipt(root_index as usize)
-                        .map_err(|_| KernelStatus::StalePermit)?;
-                    let start = lifecycle.start_fact(receipt.process())?;
-                    ledger.ready_local_workspace_provider(start, instance, index)?;
-                    let (handle, _, _, _) = formal_provider_endpoint_contract(ledger, root_index)
-                        .ok_or(KernelStatus::OperationDenied)?;
-                    let endpoint = lifecycle
-                        .process_handle_table(start.process)?
-                        .resolve(
-                            handle,
-                            HandleType::Endpoint,
-                            canonical_mm_provider_wait_rights(),
-                        )?
-                        .object;
-                    let authority = EndpointAuthority::new(endpoints, waits);
-                    let route = authority.route(endpoint)?;
-                    let identity = lifecycle.sealed_caller(start.process)?;
-                    validate_formal_provider_endpoint_route(
-                        ledger,
-                        root_index,
-                        handle,
-                        route,
-                        start.process,
-                        identity,
-                    )?;
-                    authority.local_workspace_advertisement(lifecycle, endpoint, instance, index)
-                })()
-                .ok();
+                let authority = EndpointAuthority::new(endpoints, waits);
+                *slot = current_local_workspace_provider(
+                    ledger, lifecycle, &authority, instance, index,
+                )
+                .ok()
+                .map(|(_, observation)| observation);
             }
         }
         // Absence/failure only clears the private observation; existing resource progress

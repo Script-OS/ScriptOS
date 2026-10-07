@@ -9865,6 +9865,483 @@ pub(crate) mod runtime_gate_tests {
         );
     }
 
+    #[cfg(feature = "c4-memory-import")]
+    type PeerProviderLife = StartCommitAuthority<2, 2, 2, 4, 2, 2, NoopPublication, 34>;
+
+    // Synthetic SYSTEM source/Ready ledger joined to an actual boot lifecycle, staged table,
+    // registry seal and publication commit. No actual nine-root producer, ingress or guest.
+    #[cfg(feature = "c4-memory-import")]
+    fn with_peer_provider(
+        index: usize,
+        test: impl FnOnce(
+            &mut BootGenerationLedger,
+            &mut PeerProviderLife,
+            &mut crate::endpoint::EndpointAuthority<'_, 2, 2, 2, 3, 0>,
+            shared::local_workspace_channel::KernelInstance,
+            ObjectRef,
+            InvocationRequest,
+        ),
+    ) {
+        use crate::capability::PreparedBootInitialHandle;
+        use crate::endpoint::{
+            EndpointArena, EndpointAuthority, PublicationPermitArena, TrampolineId,
+        };
+        use security::GrantCeiling;
+        let (mut ledger, _, instance) = advertisement_ledger_fixture(index);
+        let root_index = if index == 0 {
+            shared::system_boot::PACKAGE_ROOT_INDEX
+        } else {
+            shared::system_boot::C3_RAW_STORE_ROOT_INDEX as usize
+        };
+        let root = ledger.blueprint.unwrap().root(root_index).unwrap();
+        let generation = ledger.generation.unwrap();
+        let mut life = PeerProviderLife::new(NoopPublication::new());
+        let launch = lifecycle::LaunchOperationId::new(901).unwrap();
+        let mut layout = testutil::fixture_boot_layout(launch, boot_assembly());
+        layout.seal.pager = InitialPagerMode::BootWired {
+            generation,
+            role: root.role,
+        };
+        let space = life.address_space_begin().unwrap();
+        let capacity = life
+            .reserve_boot_root_launch_capacity(space, generation, root.role, 2)
+            .unwrap();
+        for record in layout.mappings.iter().flatten().copied() {
+            life.address_space_map(space, record).unwrap();
+        }
+        life.address_space_seal(space, layout.seal).unwrap();
+        let plan = life
+            .prepare_boot_root_launch_draft(
+                &capacity,
+                BootRootLaunchSpec {
+                    context: BoundExecutionContext {
+                        subject: ExecutionSubject::BootRoot {
+                            generation,
+                            role: root.role,
+                        },
+                        workspace: WorkspaceGeneration {
+                            workspace: WorkspaceId::new(12).unwrap(),
+                            generation: 1,
+                        },
+                        package_instance: PackageInstanceId::new(57).unwrap(),
+                        process: capacity.process(),
+                    },
+                    launch,
+                    assembly: boot_assembly(),
+                    abi_revision: KERNEL_ABI_REVISION,
+                    execution_class: ExecutionClass::NativeRv64Integer,
+                    deadline: AbsoluteDeadline::new(150, 3),
+                    entry: lifecycle::MappingId::new(testutil::FIXTURE_ENTRY).unwrap(),
+                    entry_offset: testutil::FIXTURE_ENTRY_OFFSET,
+                    stack: lifecycle::MappingId::new(testutil::FIXTURE_STACK).unwrap(),
+                    initial_sp_offset: testutil::FIXTURE_SP_OFFSET,
+                    tls: Some(lifecycle::MappingId::new(testutil::FIXTURE_TLS).unwrap()),
+                    tls_offset: 0,
+                    initial_handle_count: 2,
+                },
+            )
+            .unwrap();
+        let draft = life.commit_boot_root_launch_draft(capacity, plan);
+        let mut arena = EndpointArena::<2, 2>::new();
+        let mut waits = WaitCore::<2, 3, 0>::new();
+        let mut endpoints = EndpointAuthority::new(&mut arena, &mut waits);
+        let endpoint = endpoints.create_unpublished(draft.process(), 2).unwrap();
+        let stamp = endpoints.current_revocation(endpoint).unwrap();
+        let rights = Rights::from_bits(
+            crate::endpoint::ENDPOINT_RECEIVE.bits()
+                | crate::endpoint::ENDPOINT_WAIT_RECEIVE.bits(),
+        );
+        let grant = GrantCeiling::new(GrantBounds::new(rights, Deadline::new(150, 3), 8, 0), stamp);
+        let mut staged = [
+            Some(PreparedBootInitialHandle::from_typed_producer(0, endpoint, grant).unwrap()),
+            Some(PreparedBootInitialHandle::from_typed_producer(1, endpoint, grant).unwrap()),
+        ];
+        endpoints.retain(endpoint).unwrap();
+        let staging = life
+            .prepare_boot_root_handle_staging(&draft, &staged)
+            .unwrap();
+        let table = life.commit_boot_root_handle_staging(&draft, staging, &mut staged);
+        let (interface_id, interface_revision, operation_set_id) = if index == 0 {
+            (
+                shared::package_catalog_service::INTERFACE_ID,
+                shared::package_catalog_service::INTERFACE_REVISION,
+                shared::package_catalog_service::OPERATION_SET_ID,
+            )
+        } else {
+            (
+                shared::raw_store_service::RAW_STORE_SERVICE_INTERFACE_ID,
+                shared::raw_store_service::RAW_STORE_SERVICE_INTERFACE_REVISION,
+                shared::raw_store_service::RAW_STORE_SERVICE_OPERATION_SET_ID,
+            )
+        };
+        let publication = EndpointPublication {
+            package_instance_id: [57, 0],
+            workspace_id: [12, 0],
+            interface_id,
+            interface_revision,
+            operation_set_id,
+            invocation_policy_id: 8,
+        };
+        let mut request = InvocationRequest {
+            expected_interface_revision: interface_revision,
+            operation: if index == 0 {
+                shared::package_catalog_service::DESCRIBE_CATALOG
+            } else {
+                shared::raw_store_service::RAW_STORE_OPERATION_DESCRIBE_CAPACITY
+            },
+            inline_count: 0,
+            inline: [0; MAX_INLINE_WORDS as usize],
+            descriptor_word_count: 0,
+            descriptor_words: [0; MAX_DESCRIPTOR_WORDS as usize],
+            attachment_count: 0,
+        };
+        let issuer = PermitIssuer::BootServiceSet { generation };
+        let policies = ledger.invocation_policies_mut(generation).unwrap();
+        let seal = if index == 0 {
+            request.descriptor_word_count = 1;
+            request.attachment_count = 1;
+            policies
+                .install_profile_set(
+                    issuer,
+                    InvocationPolicySetKey::from_publication(publication),
+                    &shared::system_boot::PACKAGE_INVOCATION_RULES,
+                )
+                .unwrap()
+        } else {
+            // Current-policy mechanism control for Raw DescribeCapacity, without Buffer.
+            let rule = InvocationPolicyRule::new(
+                request.operation,
+                InvokeMode::Start,
+                InvocationCallKind::Own,
+                0,
+                0,
+                0,
+                0,
+                0,
+                InvocationPolicyRule::empty_attachments(),
+                InvocationPolicyDecision {
+                    operation_units: 1,
+                    maximum_call_ticks: 10,
+                    reservation: InvocationBudgetSet::new(1, 0, 0, 0),
+                    per_origin_outstanding_limit: 1,
+                    per_origin_budget_limit: InvocationBudgetSet::new(1, 0, 0, 0),
+                    maximum_delegation_depth: 0,
+                    bulk_terminal_disposition: BulkTerminalDisposition::NoBulk,
+                },
+            );
+            policies
+                .install_set(
+                    issuer,
+                    InvocationPolicySetKey::from_publication(publication),
+                    &[rule],
+                )
+                .unwrap()
+        };
+        let mut permits = PublicationPermitArena::<1>::new();
+        let permit = permits
+            .seal_boot(
+                &draft,
+                policies,
+                endpoint,
+                publication,
+                seal,
+                TrampolineId::new(1).unwrap(),
+            )
+            .unwrap();
+        let publication_plan = endpoints
+            .preflight_boot_publication(
+                &permits,
+                permit,
+                endpoint,
+                draft.process(),
+                draft.context(),
+            )
+            .unwrap();
+        let start_plan = life
+            .preflight_boot_start_commit(&draft, None, table, &endpoints, Deadline::new(50, 3))
+            .unwrap();
+        let start = life.commit_boot_start_with(
+            start_plan,
+            BootStartPublicationEffects {
+                provides_ipc: true,
+                requires_device_reclaim: false,
+            },
+            |_, _| {
+                endpoints.commit_boot_publication(&mut permits, publication_plan);
+            },
+        );
+        // Retained source/Ready are explicit fixture facts, not a signed SYSTEM producer.
+        ledger.roots[root_index] = Some(
+            BootRootMaterializationReceipt::from_materializer(
+                generation,
+                [0x32; 32],
+                4,
+                root_index as u32,
+                root.role,
+                boot_root_input_digest(root),
+                start.process,
+                start.thread,
+                start.address_space,
+                draft.authority(),
+                start.launch,
+                draft.permit(),
+                start.context,
+                start.lifecycle_epoch,
+                start.initial_layout_seal_digest,
+                table,
+                2,
+                1,
+                [0xC0; 32],
+            )
+            .unwrap(),
+        );
+        ledger.start_sequences[root_index] = start.start_commit_sequence;
+        ledger.start_lifecycle_epochs[root_index] = Some(start.lifecycle_epoch);
+        test(
+            &mut ledger,
+            &mut life,
+            &mut endpoints,
+            instance,
+            endpoint,
+            request,
+        );
+    }
+
+    // ReceivedCallerIdentity here is foreign wire data, never a local SealedCaller.
+    #[cfg(feature = "c4-memory-import")]
+    fn peer_target_wire(
+        instance: shared::local_workspace_channel::KernelInstance,
+        current: shared::local_workspace_channel::binding::EndpointAdvertisement,
+        request: InvocationRequest,
+    ) -> shared::local_workspace_channel::Request<'static> {
+        use shared::local_workspace_channel::{
+            BorrowCopy, KernelInstance, Request, RequestBinding,
+        };
+        Request {
+            binding: RequestBinding {
+                machine_epoch: 17,
+                channel_generation: 41,
+                sequence: 1,
+                export_id: current.export_id,
+                export_generation: current.export_generation,
+                source: KernelInstance {
+                    workspace_id: 2,
+                    workspace_generation: 2,
+                    kernel_generation: 19,
+                    kernel_revision: [0x29; 32],
+                },
+                destination: instance,
+            },
+            interface_id: current.interface_id,
+            interface_revision: request.expected_interface_revision,
+            operation: request.operation,
+            call_slot: 5,
+            call_generation: 1,
+            audit_trace_epoch: 7,
+            audit_trace_sequence: 8,
+            deadline: AbsoluteDeadline::new(500, 7),
+            origin: shared::kernel_abi::ReceivedCallerIdentity {
+                process_slot: 0,
+                process_generation: 1,
+                subject_kind: shared::kernel_abi::ReceivedSubjectKind::BootRoot,
+                issuer_kind: shared::kernel_abi::ReceivedIssuerKind::BootServiceSet,
+                workspace_id: 2,
+                workspace_generation: 2,
+                package_instance_id: 77,
+                subject_primary: 19,
+                subject_role: 11,
+                issuer_revision: 19,
+            },
+            invocation_grant: [0x66; 32],
+            budget: [1, 0, 8192, 1],
+            inline_count: request.inline_count,
+            inline_words: request.inline,
+            descriptor_word_count: request.descriptor_word_count,
+            descriptor_words: core::array::from_fn(|index| request.descriptor_words[index]),
+            copy: if current.export_id == 1 {
+                BorrowCopy::Output { bytes: 8192 }
+            } else {
+                BorrowCopy::None
+            },
+            input: &[],
+        }
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    #[test]
+    fn local_workspace_peer_target_rejoins_current_provider_and_exact_policy_without_effects() {
+        use crate::production_runtime::{
+            current_local_workspace_provider, preflight_local_workspace_peer_target,
+        };
+        for index in 0..2 {
+            with_peer_provider(
+                index,
+                |ledger, life, endpoints, instance, endpoint, request| {
+                    let (observed_endpoint, current) =
+                        current_local_workspace_provider(ledger, life, endpoints, instance, index)
+                            .unwrap();
+                    assert_eq!(observed_endpoint, endpoint);
+                    let wire = peer_target_wire(instance, current, request);
+                    let process = endpoints.route(endpoint).unwrap().provider;
+                    let table = life.handles(process).unwrap().snapshot_id();
+                    let health = ledger.health();
+                    let sequence = ledger.transition_sequence;
+                    let stamp = endpoints.current_revocation(endpoint).unwrap();
+                    let route = endpoints.route(endpoint).unwrap();
+                    let source = crate::wait::WaitObjectAccess::resolve_wait_source(
+                        endpoints,
+                        endpoint,
+                        Rights::from_bits(
+                            crate::endpoint::ENDPOINT_RECEIVE.bits()
+                                | crate::endpoint::ENDPOINT_WAIT_RECEIVE.bits(),
+                        ),
+                        shared::kernel_abi::ENDPOINT_REQUEST_AVAILABLE,
+                    )
+                    .unwrap();
+                    let readiness = endpoints.wait_core_mut().source_snapshot(source).unwrap();
+                    let (selected, policy) = preflight_local_workspace_peer_target(
+                        ledger, life, endpoints, instance, wire,
+                    )
+                    .unwrap();
+                    assert_eq!(selected, endpoint);
+                    assert_eq!(policy.policy_set_digest, route.policy_set_digest);
+                    for field in 0..5 {
+                        let mut stale = wire;
+                        match field {
+                            0 => stale.binding.export_generation ^= 1,
+                            1 => stale.binding.destination.workspace_id += 1,
+                            2 => stale.binding.destination.workspace_generation += 1,
+                            3 => stale.binding.destination.kernel_generation += 1,
+                            4 => stale.binding.destination.kernel_revision[0] ^= 1,
+                            _ => unreachable!(),
+                        }
+                        assert_eq!(
+                            preflight_local_workspace_peer_target(
+                                ledger, life, endpoints, instance, stale
+                            ),
+                            Err(KernelStatus::StalePermit),
+                            "field {field}"
+                        );
+                    }
+                    for operation in [0, 64, u32::MAX] {
+                        let wrong = shared::local_workspace_channel::Request {
+                            operation: OperationId(operation),
+                            ..wire
+                        };
+                        assert_eq!(
+                            preflight_local_workspace_peer_target(
+                                ledger, life, endpoints, instance, wrong
+                            ),
+                            Err(KernelStatus::UnsupportedOperation)
+                        );
+                    }
+                    let wrong = shared::local_workspace_channel::Request {
+                        descriptor_word_count: request.descriptor_word_count + 1,
+                        ..wire
+                    };
+                    assert_eq!(
+                        preflight_local_workspace_peer_target(
+                            ledger, life, endpoints, instance, wrong
+                        ),
+                        Err(KernelStatus::InvalidDescriptor)
+                    );
+                    assert_eq!(life.handles(process).unwrap().snapshot_id(), table);
+                    assert_eq!(ledger.health(), health);
+                    assert_eq!(ledger.transition_sequence, sequence);
+                    assert_eq!(endpoints.current_revocation(endpoint), Ok(stamp));
+                    assert_eq!(endpoints.route(endpoint), Ok(route));
+                    assert_eq!(
+                        endpoints.wait_core_mut().source_snapshot(source).unwrap(),
+                        readiness
+                    );
+                    assert_eq!(
+                        endpoints.preflight_receive(endpoint, process, route.endpoint_epoch),
+                        Err(KernelStatus::WouldBlock)
+                    );
+                },
+            );
+        }
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    #[test]
+    fn local_workspace_peer_target_cached_observation_cannot_rescue_withdrawn_owners() {
+        use crate::production_runtime::{
+            current_local_workspace_provider, preflight_local_workspace_peer_target,
+        };
+        for index in 0..2 {
+            for variant in 0..7 {
+                with_peer_provider(
+                    index,
+                    |ledger, life, endpoints, instance, endpoint, request| {
+                        let (_, cached) = current_local_workspace_provider(
+                            ledger, life, endpoints, instance, index,
+                        )
+                        .unwrap();
+                        let wire = peer_target_wire(instance, cached, request);
+                        let process = endpoints.route(endpoint).unwrap().provider;
+                        let root_index = if index == 0 {
+                            shared::system_boot::PACKAGE_ROOT_INDEX
+                        } else {
+                            shared::system_boot::C3_RAW_STORE_ROOT_INDEX as usize
+                        };
+                        match variant {
+                            0 => ledger.ready_mask = 0,
+                            1 => ledger.start_sequences[root_index] += 1,
+                            2 => ledger.source_lease = None,
+                            3 => ledger.phase = BootGenerationPhase::Unhealthy,
+                            4 => {
+                                life.live_handles(process)
+                                    .unwrap()
+                                    .restrict(
+                                        shared::kernel_abi::RawHandle::new(
+                                            1,
+                                            1,
+                                            HandleType::Endpoint,
+                                        )
+                                        .unwrap(),
+                                        GrantBounds::new(Rights::NONE, Deadline::new(150, 3), 8, 0),
+                                    )
+                                    .unwrap();
+                            }
+                            5 => {
+                                endpoints.provider_died(endpoint, process).unwrap();
+                            }
+                            6 => {
+                                life.live_handles(process)
+                                    .unwrap()
+                                    .close(
+                                        shared::kernel_abi::RawHandle::new(
+                                            1,
+                                            1,
+                                            HandleType::Endpoint,
+                                        )
+                                        .unwrap(),
+                                        endpoints,
+                                    )
+                                    .unwrap();
+                            }
+                            _ => unreachable!(),
+                        }
+                        let table = life.handles(process).unwrap().snapshot_id();
+                        let health = ledger.health();
+                        let sequence = ledger.transition_sequence;
+                        assert!(
+                            preflight_local_workspace_peer_target(
+                                ledger, life, endpoints, instance, wire
+                            )
+                            .is_err(),
+                            "variant {variant}"
+                        );
+                        assert_eq!(life.handles(process).unwrap().snapshot_id(), table);
+                        assert_eq!(ledger.health(), health);
+                        assert_eq!(ledger.transition_sequence, sequence);
+                    },
+                );
+            }
+        }
+    }
+
     // Source/role projection only. This fixture is not a published lifecycle or a guest boot.
     pub(super) fn runtime_role_fixture(local: Option<bool>) -> BootGenerationLedger {
         use shared::{
