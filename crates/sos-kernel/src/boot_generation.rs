@@ -2132,12 +2132,8 @@ pub(crate) fn driver_dma_windows_match_root(
             || profiles[..index]
                 .iter()
                 .any(|previous| previous.mapping_index == profile.mapping_index)
-            || !boot_resident_window_mapping_matches(
-                image_plan,
-                header,
-                profile.mapping_index,
-                profile.page_count,
-            )
+            || !image_plan
+                .boot_resident_window_mapping_matches(profile.mapping_index, profile.page_count)
         {
             return false;
         }
@@ -2151,7 +2147,6 @@ fn ordinary_bulk_buffer_window_matches_image(
     dma_profiles: &[MachineDriverDmaWindowProfile],
     profile: MachineBulkBufferWindowProfile,
 ) -> bool {
-    let header = image_plan.header();
     let Ok(mapping) = image_plan.mapping(profile.owner_mapping_index as usize) else {
         return false;
     };
@@ -2159,12 +2154,8 @@ fn ordinary_bulk_buffer_window_matches_image(
         && !dma_profiles
             .iter()
             .any(|dma| dma.mapping_index == profile.owner_mapping_index)
-        && boot_resident_window_mapping_matches(
-            image_plan,
-            header,
-            profile.owner_mapping_index,
-            profile.page_count,
-        )
+        && image_plan
+            .boot_resident_window_mapping_matches(profile.owner_mapping_index, profile.page_count)
 }
 
 fn ordinary_bulk_buffer_window_matches_handle(
@@ -2426,34 +2417,6 @@ fn bulk_buffer_windows_match_root(
         previous_key = profile.profile_key.raw();
     }
     true
-}
-
-fn boot_resident_window_mapping_matches(
-    image_plan: RootImagePlanView<'_>,
-    header: RootImagePlanHeader,
-    mapping_index: u32,
-    page_count: u32,
-) -> bool {
-    let Some(expected_bytes) = (page_count as u64).checked_mul(ROOT_PAGE_BYTES) else {
-        return false;
-    };
-    let Ok(mapping) = image_plan.mapping(mapping_index as usize) else {
-        return false;
-    };
-    mapping_index != header.entry_mapping_index
-        && mapping_index != header.stack_mapping_index
-        && mapping_index != header.tls_mapping_index
-        && mapping_index != header.startup_mapping_index
-        && mapping_index != header.env_mapping_index
-        && mapping.kind == RootImageMappingKind::ZeroedPrivate
-        && mapping.permissions.read()
-        && mapping.permissions.write()
-        && !mapping.permissions.execute()
-        && mapping.memory_bytes == expected_bytes
-        && mapping.source_offset == 0
-        && mapping.source_bytes == 0
-        && mapping.guard_low_bytes == 0
-        && mapping.guard_high_bytes == 0
 }
 
 /// Build the source proof in the caller's final transaction storage. Failed verification

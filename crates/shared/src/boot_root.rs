@@ -344,6 +344,32 @@ impl<'a> RootImagePlanView<'a> {
         })
     }
 
+    /// Exact resident window geometry shared by host construction and semantic verification.
+    /// This checks signed image facts only; it grants no Buffer, DMA or Endpoint authority.
+    pub fn boot_resident_window_mapping_matches(self, mapping_index: u32, page_count: u32) -> bool {
+        let Some(expected_bytes) = (page_count as u64).checked_mul(ROOT_PAGE_BYTES) else {
+            return false;
+        };
+        let Ok(mapping) = self.mapping(mapping_index as usize) else {
+            return false;
+        };
+        let header = self.header();
+        mapping_index != header.entry_mapping_index
+            && mapping_index != header.stack_mapping_index
+            && mapping_index != header.tls_mapping_index
+            && mapping_index != header.startup_mapping_index
+            && mapping_index != header.env_mapping_index
+            && mapping.kind == RootImageMappingKind::ZeroedPrivate
+            && mapping.permissions.read()
+            && mapping.permissions.write()
+            && !mapping.permissions.execute()
+            && mapping.memory_bytes == expected_bytes
+            && mapping.source_offset == 0
+            && mapping.source_bytes == 0
+            && mapping.guard_low_bytes == 0
+            && mapping.guard_high_bytes == 0
+    }
+
     pub fn validate_image_object(
         self,
         object_index: u32,

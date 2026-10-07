@@ -595,6 +595,9 @@ fn validate_approved_local_bundle(
                 return Err(M1BootSourceEncodeError::ApprovalMismatch);
             }
         }
+        if !approved_bulk_windows_match_inputs(index, approved, plan, handles) {
+            return Err(M1BootSourceEncodeError::ApprovalMismatch);
+        }
     }
     if dependency_index != header.dependency_count as usize {
         return Err(M1BootSourceEncodeError::ApprovalMismatch);
@@ -615,6 +618,148 @@ fn validate_approved_local_bundle(
         approved.kernel_image_digest(),
         Some(kernel.image()),
     )
+}
+
+/// Joint shape of the already approved profiles and actual local image/handle selectors.
+/// Peer imports pass the existing typed input contract here; runtime peer custody remains separate.
+fn approved_bulk_windows_match_inputs(
+    root_index: usize,
+    approved: M1WorkspaceBootPolicyProfile<'_>,
+    plan: RootImagePlanView<'_>,
+    handles: InitialHandlePlanView<'_>,
+) -> bool {
+    use shared::{
+        kernel_abi::ENDPOINT_RIGHT_INVOKE, memory_security::MemorySecurityClass, system_boot::*,
+    };
+    let root = approved.roots().roots()[root_index];
+    let profiles = root.bulk_buffer_windows;
+    if profiles.is_empty() {
+        return true;
+    }
+    let role = approved.roles()[root_index];
+    let local_client = |slot, provider_role, interface, revision, queue| {
+        let Some(provider) = approved
+            .roles()
+            .iter()
+            .position(|role| *role == provider_role)
+        else {
+            return false;
+        };
+        handles.intent_at_slot(slot).is_ok_and(|intent| {
+            root.direct_dependency_mask & (1 << provider) != 0
+                && intent.source_kind == BootHandleSourceKind::EndpointClient
+                && intent.source_root_index == provider as u32
+                && intent.interface_id == interface
+                && intent.interface_revision == revision
+                && intent.rights == ENDPOINT_RIGHT_INVOKE
+                && intent.delegation_depth == 0
+                && intent.resource_units == queue
+        })
+    };
+    match role {
+        M1BootEntryRole::RawStore => {
+            if !approved.is_system()
+                || root.entry_contract != RAW_STORE_ENTRY_CONTRACT_ID
+                || !root.driver_dma_windows.is_empty()
+                || profiles.len() != 2
+            {
+                return false;
+            }
+            let indices = [
+                profiles[0].owner_mapping_index,
+                profiles[1].owner_mapping_index,
+            ];
+            crate::qemu_virt_m1_c3::raw_store_bulk_buffer_profiles(indices[0], indices[1])
+                .is_some_and(|expected| profiles == expected)
+                && shared::system_boot::raw_store_storage_security_classes_match(plan, indices)
+                && local_client(
+                    RAW_STORE_BLOCK_ENDPOINT_SLOT,
+                    M1BootEntryRole::Block,
+                    shared::block_service::BLOCK_SERVICE_INTERFACE_ID,
+                    shared::block_service::BLOCK_SERVICE_INTERFACE_REVISION,
+                    BLOCK_DRIVER_SERVICE_ENDPOINT_QUEUE_UNITS,
+                )
+        }
+        M1BootEntryRole::Entropy => {
+            if !approved.is_system()
+                || root.entry_contract != ENTROPY_ENTRY_CONTRACT_ID
+                || !root.driver_dma_windows.is_empty()
+                || profiles.len() != 1
+            {
+                return false;
+            }
+            let profile = profiles[0];
+            crate::qemu_virt_m1_c3::entropy_source_bulk_profile(profile.owner_mapping_index)
+                == Some(profile)
+                && plan.boot_resident_window_mapping_matches(
+                    profile.owner_mapping_index,
+                    profile.page_count,
+                )
+                && plan
+                    .mapping(profile.owner_mapping_index as usize)
+                    .is_ok_and(|mapping| {
+                        mapping.security_class == MemorySecurityClass::SystemSecret
+                    })
+                && local_client(
+                    ENTROPY_SOURCE_CLIENT_SLOT,
+                    M1BootEntryRole::Rng,
+                    shared::entropy_source::ENTROPY_SOURCE_INTERFACE_ID,
+                    shared::entropy_source::ENTROPY_SOURCE_INTERFACE_REVISION,
+                    ENTROPY_SOURCE_QUEUE_UNITS,
+                )
+        }
+        _ => profiles.iter().all(|profile| {
+            if !plan.boot_resident_window_mapping_matches(
+                profile.owner_mapping_index,
+                profile.page_count,
+            ) || !plan
+                .mapping(profile.owner_mapping_index as usize)
+                .is_ok_and(|mapping| mapping.security_class == MemorySecurityClass::Ordinary)
+                || root
+                    .driver_dma_windows
+                    .iter()
+                    .any(|dma| dma.mapping_index == profile.owner_mapping_index)
+            {
+                return false;
+            }
+            let Ok(intent) = handles.intent_at_slot(profile.endpoint_client_slot) else {
+                return false;
+            };
+            match intent.source_kind {
+                BootHandleSourceKind::EndpointClient => {
+                    intent.source_root_index != root_index as u32
+                        && intent.interface_id
+                            != shared::memory_service::MM_SYSTEM_MEMORY_INTERFACE_ID
+                        && intent.rights == ENDPOINT_RIGHT_INVOKE
+                        && intent.delegation_depth == 0
+                }
+                BootHandleSourceKind::M1SystemEndpointClient => {
+                    // Policy rows use record indices; target slots may be sparse.
+                    let Some(index) = (0..handles.header().entry_count as usize).find(|index| {
+                        handles.intent(*index).is_ok_and(|candidate| {
+                            candidate.target_slot == profile.endpoint_client_slot
+                        })
+                    }) else {
+                        return false;
+                    };
+                    let handle = root.initial_handles[index];
+                    let MachineHandlePublicationProfile::PeerEndpoint { operation_mask } =
+                        handle.publication
+                    else {
+                        return false;
+                    };
+                    shared::boot_policy::m1_system_endpoint_import_operations(
+                        approved.is_system(),
+                        root_index,
+                        intent,
+                        operation_mask,
+                    )
+                    .is_some()
+                }
+                _ => false,
+            }
+        }),
+    }
 }
 
 /// Reconcile stable imports only after both complete local bundles match their machine inputs.
@@ -843,6 +988,7 @@ pub(crate) mod tests {
     include!("m1_local_endpoint_tests.rs");
     include!("m1_peer_endpoint_tests.rs");
     include!("m1_provisioning_tests.rs");
+    include!("m1_bulk_input_tests.rs");
 
     use super::*;
     use crate::boot_bundle::{

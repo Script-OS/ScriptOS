@@ -186,7 +186,7 @@ shared 已将两侧固定索引与 pair 摘要纳入 v3 画像值层，正反测
 
 ## 2026-10-07：NORMAL producer 审计拆分
 
-- [ ] 2.3.3 原 complete-source bulk shape 关联：在原 approved local bundle 输入门核 bulk slot 属于 actual HandlePlan、指向允许的 client，以及 owner mapping/page/mode/security 与实际 image 一致；通用 key 不擅自解释为 Package/Raw，role-specific 业务关联由原 producer 合同核。重新批准的完整 OOB/non-client/错误mapping/page/security 正反例分别验收；kernel 现有后门仍拒绝，未发现运行越权。不得仅放宽 peer kind。见[拆分审计](evidence/20261007-b1-normal-producer-follow-ups.md)。
+- [x] 2.3.3 原 complete-source bulk shape 关联：在原 approved local bundle 输入门核 bulk slot 属于 actual HandlePlan、指向允许的 client，以及 owner mapping/page/mode/security 与实际 image 一致；通用 key 不擅自解释为 Package/Raw，role-specific 业务关联由原 producer 合同核。重新批准的完整 OOB/non-client/错误mapping/page/security 正反例分别验收；kernel 现有后门仍拒绝，未发现运行越权。不得仅放宽 peer kind。见[拆分审计](evidence/20261007-b1-normal-producer-follow-ups.md)。 最终host189/0/20、60case/14正/46拒绝、当前两Native ELF/Secret source与kernel实际门，以及只删除新调用的因果反例通过，见[实际证据](evidence/20261007-b1-approved-bulk-input-shape.md)；只关闭构造输入关系，3.1.13/runtime/M1继续开放。
 - [ ] 2.3.4 原 NORMAL4 startup 资源预检消费真实 Assembler preparation：同 native Entry 在两侧均持有完整 Head 恢复缓冲区，原 `minimum_startup_memory_usage` 必须对两侧计必要下界；保留 allocator/MM 页单位及 Ready 前释放，不增加预算或冒称物理 freeze。四根原 owner 组合及两侧必要下界已验收，见[实际证据](evidence/20261007-b1-normal-four-artifacts.md)；真实 MM Decommit/Release/退款与 Ready 前释放仍待原资源/runtime slice，本项保持开放。
 - [ ] 3.1.13 原 NORMAL peer bulk 消费闭环：原 ordinary bulk gate/materializer 现要求 local EndpointClient、local provider/AddressSpace/layout。按原 B3 receiver-local Buffer/Invocation/custody/计账/terminal 与实际 peer imports 接通，不能仅把 type equality 放宽即认为物化成功；3.1.4/3.1.5 的静态 import/Endpoint 准备不代签此路径。见同一拆分审计。
 
