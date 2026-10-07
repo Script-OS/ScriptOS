@@ -95,9 +95,9 @@ fn assembler_startup_floor_is_shared_and_rejects_invalid_selectors() {
         resident_pages: 3,
     };
     let minimum = MemoryPageLimits {
-        virtual_pages: 51,
-        preserve_pages: 50,
-        resident_pages: 51,
+        virtual_pages: 43,
+        preserve_pages: 42,
+        resident_pages: 43,
     };
     for catalog_bytes in [
         shared::bootstrap_catalog::HEADER_BYTES as u64,

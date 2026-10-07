@@ -1798,7 +1798,7 @@ pub mod console {
 
 /// Legacy store/vfs 的固定容量 bootstrap allocator backend。
 ///
-/// H2 使用 `mem` 的 page-local core：64KiB 对齐 arena、独立控制存储，
+/// H2 使用 `mem` 的 page-local core：按 allocator 页对齐 arena、独立控制存储，
 /// `layout.align() > 16` 或容量耗尽返回 null。这里只提供串行 bootstrap
 /// 身份和固定 seed，不代表正式 Native Thread identity、熵或 D122 MM backing。
 /// 正式 Package consumer 仍须通过原 MM reserve/commit/decommit/release 门。

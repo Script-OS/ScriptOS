@@ -7,8 +7,10 @@ use std::alloc::Layout;
 use std::vec::Vec;
 
 fn with_heap(pages: usize, run: impl FnOnce(&mut NativeHeap<'_>, &mut FakeMm)) {
-    let mut bytes = std::vec![0u8; (pages + 1) * PAGE];
-    let offset = (PAGE - bytes.as_ptr() as usize % PAGE) % PAGE;
+    // NativeHeap keeps its original 64KiB MM reservation alignment independently of PAGE.
+    const ALIGNMENT: usize = 1 << 16;
+    let mut bytes = std::vec![0u8; pages * PAGE + ALIGNMENT - 1];
+    let offset = (ALIGNMENT - bytes.as_ptr() as usize % ALIGNMENT) % ALIGNMENT;
     let base = unsafe { bytes.as_mut_ptr().add(offset) };
     let mut control: Vec<_> = (0..pages).map(|_| Page::EMPTY).collect();
     let mut heap = unsafe {
@@ -77,11 +79,11 @@ fn real_frontend_reserves_commits_on_demand_decommits_and_releases() {
         );
         assert!(
             matches!(mm.starts[0], Request::ReserveAnonymous { spec, .. }
-            if spec.page_count() == 48 && spec.alignment_log2() == 16)
+            if spec.page_count() == (3 * PAGE / 4096) as u32 && spec.alignment_log2() == 16)
         );
         assert!(
             matches!(mm.starts[1], Request::CommitAnonymous { range, .. }
-            if range.base_page() == 0 && range.page_count() == 16)
+            if range.base_page() == 0 && range.page_count() == (PAGE / 4096) as u64)
         );
     });
 }

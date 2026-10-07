@@ -182,7 +182,8 @@ pub(crate) fn snapshot() -> Snapshot {
 /// All Native allocations must be destroyed in this scope; a panic payload is caught here.
 /// No allocation or pointer may escape through captured state, TLS, leaks, or another thread.
 pub(crate) unsafe fn with_native(run: impl FnOnce() -> [Snapshot; 5]) -> [Snapshot; 5] {
-    with_catalog_heap(32, |heap, mm| {
+    let pages = shared::system_boot::PACKAGE_HEAP_ARENA_BYTES / runtime_native::heap::PAGE;
+    with_catalog_heap(pages, |heap, mm| {
         let mut state = State {
             heap,
             mm,

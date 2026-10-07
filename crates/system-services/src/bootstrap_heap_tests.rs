@@ -22,8 +22,10 @@ fn handle(slot: u32, kind: HandleType) -> RawHandle {
     RawHandle::new(slot, 1, kind).unwrap()
 }
 
+const HEAP_PAGES: usize = shared::bootstrap_preparation::MAX_BYTES.div_ceil(PAGE);
+
 #[repr(align(65536))]
-struct Arena([u8; 3 * PAGE]);
+struct Arena([u8; HEAP_PAGES * PAGE]);
 
 struct FakeMm {
     base: u64,
@@ -219,7 +221,7 @@ impl FakeMm {
 }
 
 fn with_heap(run: impl FnOnce(&mut NativeHeap<'_>, &mut FakeMm, &mut Arena)) {
-    let mut arena = Arena([0xa5; 3 * PAGE]);
+    let mut arena = Arena([0xa5; HEAP_PAGES * PAGE]);
     let memory = AnonymousMemory::new(
         handle(1, HandleType::Process),
         handle(2, HandleType::Clock),
@@ -229,7 +231,7 @@ fn with_heap(run: impl FnOnce(&mut NativeHeap<'_>, &mut FakeMm, &mut Arena)) {
         10,
     )
     .unwrap();
-    let mut pages = [Page::EMPTY; 3];
+    let mut pages = [Page::EMPTY; HEAP_PAGES];
     let mut heap = unsafe {
         NativeHeap::new(
             memory,
@@ -261,7 +263,7 @@ fn helper_drives_native_heap_to_release_with_request_high_water_3_through_7() {
             .iter()
             .all(|&byte| byte == 0));
         unsafe { heap.dealloc(pointer) }.unwrap();
-        heap.decommit(0, 3).unwrap();
+        heap.decommit(0, HEAP_PAGES).unwrap();
         unsafe { finish_pending_with(heap, &mut |call| mm.execute(call)) }.unwrap();
         heap.release().unwrap();
         unsafe { finish_pending_with(heap, &mut |call| mm.execute(call)) }.unwrap();

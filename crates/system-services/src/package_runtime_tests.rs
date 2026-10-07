@@ -841,15 +841,15 @@ pub(crate) fn with_catalog_heap<R>(
     page_count: usize,
     run: impl FnOnce(&mut runtime_native::heap::NativeHeap<'_>, &mut CatalogHeapMm) -> R,
 ) -> R {
-    use runtime_native::heap::{NativeHeap, Page};
+    use runtime_native::heap::{NativeHeap, Page, PAGE};
     use runtime_native::memory::AnonymousMemory;
 
     // Cover the production Package arena; allocate it outside the test thread stack.
     // Successful fake Commit exposes exactly this writable, aligned test storage.
     #[repr(align(65536))]
-    struct Arena([u8; 32 * 65536]);
+    struct Arena([u8; shared::system_boot::PACKAGE_HEAP_ARENA_BYTES]);
 
-    assert!(page_count <= 32);
+    assert!(page_count <= shared::system_boot::PACKAGE_HEAP_ARENA_BYTES / PAGE);
     let mut arena = std::boxed::Box::<Arena>::new_uninit();
     unsafe {
         core::ptr::write_bytes(
@@ -927,8 +927,14 @@ fn catalog_allocation_maps_canonical_failures_without_a_new_request() {
             let result = unsafe { allocate_zeroed_with(heap, 146, &mut |call| mm.execute(call)) };
             assert_eq!(result, Err(KernelCallError::Kernel(expected)));
             assert_eq!(mm.starts, [2, 3]);
-            assert_eq!(mm.reserve_pages, [16]);
-            assert_eq!(mm.commit_ranges, [(0, 16)]);
+            assert_eq!(
+                mm.reserve_pages,
+                [(runtime_native::heap::PAGE / 4096) as u32]
+            );
+            assert_eq!(
+                mm.commit_ranges,
+                [(0, (runtime_native::heap::PAGE / 4096) as u64)]
+            );
             assert!(heap.pending_request().is_none());
         });
     }
@@ -943,8 +949,14 @@ fn catalog_allocation_replays_provider_pending_with_the_same_request_id() {
             unsafe { allocate_zeroed_with(heap, 146, &mut |call| mm.execute(call)) }.unwrap();
         assert_eq!(pointer.as_ptr() as usize % 16, 0);
         assert_eq!(mm.starts, [2, 2, 3]);
-        assert_eq!(mm.reserve_pages, [16, 16]);
-        assert_eq!(mm.commit_ranges, [(0, 16)]);
+        assert_eq!(
+            mm.reserve_pages,
+            [(runtime_native::heap::PAGE / 4096) as u32; 2]
+        );
+        assert_eq!(
+            mm.commit_ranges,
+            [(0, (runtime_native::heap::PAGE / 4096) as u64)]
+        );
     });
 }
 
@@ -957,8 +969,14 @@ fn catalog_allocation_replays_lost_terminal_transport_envelope() {
             unsafe { allocate_zeroed_with(heap, 146, &mut |call| mm.execute(call)) }.unwrap();
         assert_eq!(pointer.as_ptr() as usize % 16, 0);
         assert_eq!(mm.starts, [2, 2, 3]);
-        assert_eq!(mm.reserve_pages, [16, 16]);
-        assert_eq!(mm.commit_ranges, [(0, 16)]);
+        assert_eq!(
+            mm.reserve_pages,
+            [(runtime_native::heap::PAGE / 4096) as u32; 2]
+        );
+        assert_eq!(
+            mm.commit_ranges,
+            [(0, (runtime_native::heap::PAGE / 4096) as u64)]
+        );
     });
 }
 
@@ -1000,7 +1018,7 @@ fn catalog_allocation_unavailable_keeps_unknown_request_pending() {
 #[test]
 fn catalog_allocation_uses_146_page_boundary_and_maximum_lengths() {
     for length in [146, 65536, 154532] {
-        let page_count = (length as usize + 65535) / 65536;
+        let page_count = (length as usize).div_ceil(runtime_native::heap::PAGE);
         with_catalog_heap(page_count, |heap, mm| {
             let expected = binding_with_length(length);
             let pointer = unsafe {
@@ -1013,9 +1031,18 @@ fn catalog_allocation_uses_146_page_boundary_and_maximum_lengths() {
             assert_eq!(start % 16, 0);
             let bytes = unsafe { core::slice::from_raw_parts(pointer.as_ptr(), length as usize) };
             assert!(bytes.iter().all(|byte| *byte == 0));
-            assert_eq!(heap.committed_bytes(), page_count * 65536);
-            assert_eq!(mm.reserve_pages, [(page_count * 16) as u32]);
-            assert_eq!(mm.commit_ranges, [(0, (page_count * 16) as u64)]);
+            assert_eq!(
+                heap.committed_bytes(),
+                page_count * runtime_native::heap::PAGE
+            );
+            assert_eq!(
+                mm.reserve_pages,
+                [(page_count * runtime_native::heap::PAGE / 4096) as u32]
+            );
+            assert_eq!(
+                mm.commit_ranges,
+                [(0, (page_count * runtime_native::heap::PAGE / 4096) as u64)]
+            );
         });
     }
 }
@@ -1026,12 +1053,12 @@ fn package_arena_reserves_the_catalog_and_a_maximum_record_scratch() {
     use runtime_native::heap::PAGE;
     // Three allocations are live together during the current-trust check: the bound catalog, one
     // maximum-size winner record and one `MAX_READ_BYTES` mapping scratch. The D122 allocator
-    // charges whole 64KiB pages per allocation, so each is rounded up independently instead of
+    // charges whole allocator pages per allocation, so each is rounded up independently instead of
     // summing the byte lengths first.
     let pages = shared::bootstrap_catalog::MAX_BYTES.div_ceil(PAGE)
         + package_record::MAX_BYTES.div_ceil(PAGE)
         + shared::package_object_storage::MAX_READ_BYTES.div_ceil(PAGE);
-    assert_eq!(pages, 7);
+    assert_eq!(pages, 12);
     // The C4 machine catalog artifact fits one small allocator page, which is what leaves room
     // for a maximum record plus the mapping scratch in the same arena.
     let catalog_length = include_bytes!("../../../machines/qemu-virt-m1-catalog.bin").len();
@@ -1074,7 +1101,7 @@ fn package_arena_reserves_the_catalog_and_a_maximum_record_scratch() {
             )
         };
         assert!(mapping_bytes.iter().all(|byte| *byte == 0));
-        assert_eq!(mm.reserve_pages, [(pages * 16) as u32]);
+        assert_eq!(mm.reserve_pages, [(pages * PAGE / 4096) as u32]);
         // Releasing the mapping scratch and then the record returns their pages while the
         // catalog stays live until D90.
         unsafe { heap.dealloc(mapping) }.unwrap();

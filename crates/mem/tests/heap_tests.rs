@@ -79,14 +79,29 @@ fn layout_rejects_invalid_size_or_alignment_without_accounting_changes() {
 }
 
 #[test]
-fn page_alignment_forces_small_object_to_large_path() {
+fn page_alignment_uses_exact_page_capacity_and_frees_for_large_range() {
     with_heap(2, |heap, base| {
         let layout = Layout::from_size_align(16, PAGE).unwrap();
-        let pointer = heap.alloc_layout(layout).expect("page-aligned allocation");
-        assert_eq!((pointer.as_ptr() as usize - base as usize) % PAGE, 0);
-        assert_eq!(heap.stats().requested_bytes, 16);
-        assert_eq!(heap.stats().allocated_bytes, PAGE);
-        assert_eq!(unsafe { heap.dealloc(pointer) }, Ok(()));
+        let first = heap.alloc_layout(layout).expect("page-aligned allocation");
+        let second = heap
+            .alloc_layout(layout)
+            .expect("second page-aligned allocation");
+        assert_eq!((first.as_ptr() as usize - base as usize) % PAGE, 0);
+        assert_eq!((second.as_ptr() as usize - base as usize) % PAGE, 0);
+        assert_ne!(first, second);
+        assert_eq!(heap.stats().requested_bytes, 32);
+        assert_eq!(heap.stats().allocated_bytes, 2 * PAGE);
+        let before = heap.stats();
+        assert_eq!(heap.alloc_layout(layout), Err(Error::Exhausted));
+        assert_eq!(heap.stats(), before);
+        assert_eq!(unsafe { heap.dealloc(first) }, Ok(()));
+        assert_eq!(unsafe { heap.dealloc(second) }, Ok(()));
+        let large = heap
+            .alloc(PAGE + 1)
+            .expect("the two empty pages form a large range");
+        assert_eq!(heap.stats().allocated_bytes, 2 * PAGE);
+        assert_eq!(unsafe { heap.dealloc(large) }, Ok(()));
+        assert_eq!(heap.remaining(), 2 * PAGE);
     });
 }
 
@@ -95,7 +110,7 @@ fn class16_fills_page_then_moves_without_overlap() {
     with_heap(2, |heap, base| {
         let mut blocks = Vec::with_capacity(PAGE / 16 + 1);
         for _ in 0..PAGE / 16 {
-            let p = heap.alloc(16).expect("all 4096 slots must allocate");
+            let p = heap.alloc(16).expect("all page slots must allocate");
             unsafe { std::ptr::write_bytes(p.as_ptr(), 0xa5, 16) };
             blocks.push(p);
         }

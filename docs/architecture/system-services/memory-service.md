@@ -1549,14 +1549,14 @@ engine 也可以把普通 host-side bookkeeping 放入该 heap；WASM guest 可�
 |---|---|---|
 | first-class heap | 进程内的一个 runtime heap 实例 | 只是用户态 runtime 元数据，不是 kernel object |
 | arena/segment | 一个 anonymous `MemoryObject + MappingRecord` 的 reserved range | SYSTEM MM 决定 GVA、commitment 与回收策略 |
-| allocator page | `AllocationPage`，初始 profile 为 64KiB | 纯 allocator 管理单元，不是 ABI page size |
+| allocator page | `AllocationPage`，当前 profile 为 32KiB | 纯 allocator 管理单元，不是 ABI page size |
 | block | `AllocationPage` 内的 allocation slot | 只对所属进程可见，系统各层不跟踪单个 block |
 | commit/decommit | SYSTEM MM commitment/resident 事务 | runtime 只能请求，不能自行发布可写页或归还 backing |
 | purge | empty `AllocationPage` 的跨层 decommit | MM 决策；kernel、page authority、HiveBase 机械闭合 |
 | heap destroy | D90 中整段 heap 的 bulk closure | 不逐 block 析构，也不以泄漏元数据阻塞进程回收 |
 
-`AllocationPage` 的 64KiB 只是 M1 调优 profile：一页包含 16 个 4KiB VS page；一个默认
-2MiB HiveBase extent 包含 32 个 `AllocationPage`、共 512 个 VS page。该数值不得写进
+`AllocationPage` 的 32KiB 只是 M1 调优 profile：一页包含 8 个 4KiB VS page；一个默认
+2MiB HiveBase extent 包含 64 个 `AllocationPage`、共 512 个 VS page。该数值不得写进
 Native ABI、package manifest 或公共 IPC。后续只能依据 ScriptOS workload 的碎片率、
 working set、fault 与 purge 数据修改 profile，不能为了追随 mimalloc 的上游常量而改变。
 每个 `AllocationPage` 必须按自身大小对齐，且不能跨 `MemoryObject`/MappingRecord 边界；
@@ -1760,7 +1760,7 @@ last block free
 
 ##### 验收与调优边界
 
-size-class table、64KiB `AllocationPage`、retention 数量、purge delay 和 large-object threshold
+size-class table、`AllocationPage` 大小、retention 数量、purge delay 和 large-object threshold
 均是 profile，不是架构常量。替换现有原型前后必须使用相同 ScriptOS workload 对账：
 
 - requested/allocated/committed/resident/extent bytes，以及 internal/external fragmentation；

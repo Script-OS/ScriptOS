@@ -7,10 +7,11 @@
 
 ## H2 当前实现
 
-每个 64KiB `Page` 只服务一个 size class，按自身大小对齐。当前 profile 有 23 个
+每个 32KiB `Page` 只服务一个 size class，按自身大小对齐。当前 profile 有 23 个
 16..32768-byte class；更大请求占独立的连续、page-aligned range。large range 释放后，
 可以把其中不同页用于更小的 range 或 class page，原 unsplit first-fit 已删除。
-64KiB、class table 和每个 arena 最多64页都是内部 profile，不进入 ABI。
+32KiB、class table 和每个 arena 最多64页都是内部 profile，不进入 ABI。当前单个
+arena 最多2MiB；Package 原2MiB arena 使用64页，MAX_PAGES 与字节容量均未增加。
 
 `Heap::new` 接收已 commit 的 caller arena、独立的 `&mut [Page]` 控制存储、
 `Owner { thread, epoch }` 和 cookie seed。构造时检查尺寸、对齐及控制区不与 arena 重叠，
@@ -66,11 +67,11 @@ host `size_of` 只描述当前宿主布局，不代签 RV64 ELF 或完整 Native
 核对独立requested/capacity shadow、payload与不重叠，报告OOM和host alloc/free
 p50/p99/p999。时延不设机器相关阈值，也不代签Native调用深度或实际MM运行。
 
-同一32页命令序列下，旧1KiB large阈值有45次OOM、最大瞬时内部浪费比例95.86%；延伸class
+原64KiB profile 的同一32页命令序列下，旧1KiB large阈值有45次OOM、最大瞬时内部浪费比例95.86%；延伸class
 到32KiB后为0次OOM、27.08%。4页arena仍频繁耗尽，不能以调class表代替容量预算。
 H1历史基线与H2日志、实际构建口径见OpenSpec review §219–220。
 
-legacy `sos-services::bump` 保留原18页可用arena，另配独立静态metadata和显式对齐余量，
+legacy `sos-services::bump` 保留原1MiB+128KiB可用arena（当前36页），另配独立静态metadata和显式对齐余量，
 只用于原串行bootstrap身份与固定seed。受限 C4 Package 与 assembler 是实际 NativeHeap
 consumers；其单 Thread/runtime-local owner 与确定 seed 不代表 kernel Thread identity 或 H6
 安全随机种子。ramfs仍保留8KiB文件内容区，已改用原inode offset/length寻找空闲span，
@@ -93,7 +94,7 @@ remote publication 必须先由原最多32项 collection 排空；不隐式扫�
 Decommit 仍保留旧观察，均不能据此作系统退款。MM/kernel/HS 继续拥有原 quota/resident/extent
 账。`can_release` 要求没有 pending、commitment、live block、队列项及非空 descriptor。
 
-当前 host `size_of` 为 Page9304、Heap912、NativeHeap1136、AnonymousMemory176 bytes；Package
+原64KiB profile 的 host `size_of` 为 Page9304、Heap912、NativeHeap1136、AnonymousMemory176 bytes；Package
 与 assembler 的 Page 数组放在 wired/static control 中，不在 slow path 栈上生成。5872-byte
 RV64 heap 编译探针是历史编译证据，本轮未复验，不与 host 大小混用，也不代签当前完整
 consumer 调用深度。原 C4 Package grant/十一根 guard 的证据见[出口记录](../../openspec/changes/c4-runtime-acceptance-evidence/post-repair-acceptance.md)；NATIVE-STACK-1 与普通程序启动门仍按各自任务验收。

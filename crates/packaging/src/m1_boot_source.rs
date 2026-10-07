@@ -1544,7 +1544,7 @@ pub(crate) mod tests {
             .write_preimage_component(&mut trust)
             .unwrap();
         trust.truncate(len);
-        for (catalog_bytes, package_committed) in [(146, 80), (154_532, 112)] {
+        for (catalog_bytes, package_committed) in [(146, 64), (154_532, 96)] {
             let binding = CatalogBinding::new([1; 32], [2; 32], catalog_bytes, [3; 32]).unwrap();
             let source = BootBundleView::parse(&fixture.bytes).unwrap();
             let mut objects: Vec<_> = (0..source.header().object_count as usize)
@@ -1639,9 +1639,9 @@ pub(crate) mod tests {
             add_memory_usage(
                 &mut minimum[8],
                 MemoryPageLimits {
-                    virtual_pages: 48,
-                    preserve_pages: 48,
-                    resident_pages: 48,
+                    virtual_pages: 40,
+                    preserve_pages: 40,
+                    resident_pages: 40,
                 },
             );
             let mut total = MemoryPageLimits {
@@ -1732,17 +1732,17 @@ pub(crate) mod tests {
                     &mut usage[7],
                     MemoryPageLimits {
                         virtual_pages: 512,
-                        preserve_pages: 80,
-                        resident_pages: 80,
+                        preserve_pages: 64,
+                        resident_pages: 64,
                     },
                 );
             }
             add_memory_usage(
                 &mut usage[if approved.is_system() { 8 } else { 3 }],
                 MemoryPageLimits {
-                    virtual_pages: 48,
-                    preserve_pages: 48,
-                    resident_pages: 48,
+                    virtual_pages: 40,
+                    preserve_pages: 40,
+                    resident_pages: 40,
                 },
             );
             let mut total = MemoryPageLimits {

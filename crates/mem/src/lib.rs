@@ -9,7 +9,7 @@ pub use page::Page;
 use page::{LARGE, SMALL, TAIL, UNUSED};
 
 /// Tuning profile, not ABI. Every allocation page is aligned to this size.
-pub const PAGE: usize = 64 * 1024;
+pub const PAGE: usize = 32 * 1024;
 pub const MAX_PAGES: usize = 64;
 pub const SIZE_CLASSES: [u16; 23] = [
     16, 32, 48, 64, 80, 96, 128, 192, 256, 384, 512, 768, 1024, 1536, 2048, 3072, 4096, 6144, 8192,
@@ -780,10 +780,11 @@ mod tests {
     #[test]
     fn full_remote_empty_and_retyped_queues_preserve_owner_generation() {
         with_heap(1, |heap| {
-            let blocks: Vec<_> = (0..PAGE / 1024)
-                .map(|_| heap.alloc(1024).unwrap())
-                .collect();
-            let class = SIZE_CLASSES.iter().position(|&n| n == 1024).unwrap();
+            let blocks: Vec<_> = (0..64).map(|_| heap.alloc(PAGE / 64).unwrap()).collect();
+            let class = SIZE_CLASSES
+                .iter()
+                .position(|&n| n as usize == PAGE / 64)
+                .unwrap();
             let generation = heap.pages[0].generation;
             let cookie = heap.pages[0].cookie;
             assert_eq!(heap.full[class], 1);
