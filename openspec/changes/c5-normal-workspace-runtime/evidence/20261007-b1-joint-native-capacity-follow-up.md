@@ -14,3 +14,7 @@
 2. **原 runtime／物理准入**：即使 source 不携带零字节，实际两侧存储和 backing 仍必须计账并准入。沿原 2.3-resource-startup／完整资源 freeze 核 kernel/roots/MM/reserves；本次不缩 owner、扩大 quota 或代签 physical freeze。
 
 当前组合 API 使用显式测试 64 MiB slot 几何作有限正控，保留正式 32 MiB 拒绝。此测试没有实际 RawStore namespace、protected WRITE/FLUSH、publication、handoff 或 guest，不改变 QEMU 的 BOOT_SLOTS。完整 2.2、2.2-local-compile-producer、2.3、2.3.4、2.5 与 M1 保持开放。实际输入／回执、失败和静态 census 见[组合记录](20261007-b1-joint-native-source.md)。
+
+## 后续 source 修复
+
+独立 `2.2-joint-native-source-capacity` 已用正式 linker 的纯 BSS segment 复用原 ZeroedPrivate。两实际新 ELF 的全部 alloc section 地址／大小／权限／源字节与上述原输入完全相同；两 image 为1777664／1765376 B，真实组合 source6750400 B＋header4096 B，在原32MiB槽通过。具体输入、23项控制、库回归和有限边界见[容量修复记录](20261007-b1-bss-source-capacity.md)。本节保留上述历史失败，不把源字节减量当成 runtime backing 释放；第2项物理准入、完整nested stack和full resource freeze继续开放。

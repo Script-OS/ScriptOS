@@ -10,9 +10,10 @@ use crate::{
     system_root_package::{NativeBuildContract, SystemRootBuildProvenance},
 };
 use ed25519_dalek::SigningKey;
+use object::{Object, ObjectSection, ObjectSegment, ObjectSymbol, SegmentFlags};
 use shared::{
     boot_bundle::{boot_object_digest, BootObjectKind},
-    boot_kernel::KernelBootstrapPlanView,
+    boot_kernel::{KernelBootstrapMappingKind, KernelBootstrapPlanView},
     boot_policy::{
         M1AssemblerRootBuildProfile, M1BootTopologyPolicyProfile, M1RawStoreCallerBinding,
         M1RawStorePolicyProfile, M1RawStoreRootBuildProfile, M1WorkspaceBootPolicyProfile,
@@ -49,7 +50,7 @@ fn reject<T>(output: &Path, case: &str, result: Result<T, M1MachineSourceError>)
         Ok(_) => panic!("{case} unexpectedly accepted"),
     };
     let expected = match case {
-        "stock-slot-capacity" => {
+        "small-slot-capacity" => {
             M1MachineSourceError::Source(M1BootSourceEncodeError::SourceCapacityExceeded)
         }
         "zero-sequence" => M1MachineSourceError::Bundle(BootBundleEncodeError::InvalidInput(
@@ -284,6 +285,45 @@ fn actual_joint_machine_source() {
     let artifacts = core::array::from_fn::<_, 2, _>(|side| {
         build_kernel_elf_artifact(&kernels[side], kernel_policy[side]).unwrap()
     });
+    // The actual linker must retain every BSS page while the existing converter omits its
+    // source bytes. This gate uses both compiled kernels, not a synthetic ELF fixture.
+    for side in 0..2 {
+        let elf = object::File::parse(kernels[side].as_slice()).unwrap();
+        let bss = elf.section_by_name(".bss").unwrap();
+        let segments: Vec<_> = elf.segments().collect();
+        assert_eq!(segments.len(), 4);
+        let zero = &segments[3];
+        assert_eq!(zero.flags(), SegmentFlags::Elf { p_flags: 6 });
+        assert_eq!(zero.address(), bss.address());
+        assert_eq!(zero.size(), bss.size());
+        assert_eq!(zero.file_range().1, 0);
+        assert_eq!(zero.align(), 4096);
+        assert_eq!(zero.file_range().0 % 4096, bss.address() % 4096);
+        let storage = elf.symbol_by_name("FORMAL_RUNTIME_STORAGE").unwrap();
+        assert!(storage.address() >= bss.address());
+        assert!(storage.address() + storage.size() <= bss.address() + bss.size());
+        let end = elf.symbol_by_name("__formal_image_end").unwrap();
+        assert_eq!(end.address(), bss.address() + bss.size());
+        let plan = KernelBootstrapPlanView::parse(artifacts[side].plan()).unwrap();
+        assert_eq!(plan.header().mapping_count, 6);
+        let mapping = plan.mapping(3).unwrap();
+        assert_eq!(mapping.kind, KernelBootstrapMappingKind::ZeroedPrivate);
+        assert_eq!(mapping.relative_offset, bss.address());
+        assert_eq!(mapping.memory_bytes, bss.size());
+        assert_eq!(mapping.source_offset, 0);
+        assert_eq!(mapping.source_bytes, 0);
+        assert!(mapping.permissions.read() && mapping.permissions.write());
+        assert!(!mapping.permissions.execute());
+        let file_backed_pages: u64 = segments[..3]
+            .iter()
+            .map(|segment| {
+                assert_ne!(segment.file_range().1, 0);
+                (segment.address() + segment.size()).next_multiple_of(4096)
+                    - segment.address() / 4096 * 4096
+            })
+            .sum();
+        assert_eq!(artifacts[side].image().len() as u64, file_backed_pages);
+    }
     let system_roots = system.root_profiles().unwrap();
     let normal_roots = normal.root_profiles().unwrap();
     let sets = [
@@ -329,18 +369,17 @@ fn actual_joint_machine_source() {
         )
         .unwrap()
     };
-    // Actual current kernels expand their original static BSS into source bytes. Retain the
-    // original 32MiB machine rejection. Larger slots below are explicit host test geometry,
-    // never a change to the QEMU machine or physical/memory admission policy.
-    let stock = manifest_with_slots(EPOCH, topology, placements, catalog, machine::BOOT_SLOTS);
-    let test_slots = [
-        shared::machine_generation::MachineBootRange::new(2048, 131072).unwrap(),
-        shared::machine_generation::MachineBootRange::new(133120, 131072).unwrap(),
-    ];
+    // Positive generations use the original machine's 32MiB protected slots. A separate
+    // 8KiB test slot retains a fail-closed capacity control without changing machine policy.
     let manifest = |epoch, topology, placements, catalog| {
-        manifest_with_slots(epoch, topology, placements, catalog, test_slots)
+        manifest_with_slots(epoch, topology, placements, catalog, machine::BOOT_SLOTS)
     };
     let original = manifest(EPOCH, topology, placements, catalog);
+    let small_slots = [
+        shared::machine_generation::MachineBootRange::new(2048, 16).unwrap(),
+        shared::machine_generation::MachineBootRange::new(2064, 16).unwrap(),
+    ];
+    let small = manifest_with_slots(EPOCH, topology, placements, catalog, small_slots);
     let assemble = |elfs, policy, source, manifest, sequence| {
         assemble_approved_m1_boot_source(&system, &normal, elfs, policy, source, manifest, sequence)
     };
@@ -348,12 +387,12 @@ fn actual_joint_machine_source() {
     let source_refs = compiler_sources.each_ref().map(String::as_str);
     reject(
         &output,
-        "stock-slot-capacity",
-        assemble(elfs, kernel_policy, source_refs, stock, 21),
+        "small-slot-capacity",
+        assemble(elfs, kernel_policy, source_refs, small, 21),
     );
-    std::fs::write(output.join("stock-slot-policy.txt"), format!("{stock:?}\n")).unwrap();
+    std::fs::write(output.join("small-slot-policy.txt"), format!("{small:?}\n")).unwrap();
     std::fs::write(
-        output.join("test-slot-policy.txt"),
+        output.join("stock-slot-policy.txt"),
         format!("{original:?}\n"),
     )
     .unwrap();
@@ -682,5 +721,5 @@ fn actual_joint_machine_source() {
         boot_signing.verifying_key().to_bytes(),
     )
     .unwrap();
-    println!("joint actual9/4 two Native kernels: stock32MiB rejected, explicit host64MiB slot geometry two signed generations accepted; compile source, kernel, RawStore, Catalog, memory and workspace drift rejected");
+    println!("joint actual9/4 two Native kernels: pure BSS ZeroedPrivate and original stock32MiB two signed generations accepted, small slot rejected; compile source, kernel, RawStore, Catalog, memory and workspace drift rejected");
 }
