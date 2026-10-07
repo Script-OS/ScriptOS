@@ -457,7 +457,7 @@ fn seven_root_objects<'a>(
     ]
 }
 
-fn build_bundle_spec<const N: usize>(
+pub(crate) fn build_bundle_spec<const N: usize>(
     profiles: &[MachineBootRootProfile<'_>; N],
     objects: &[[&[u8]; 4]; N],
     kernel: &KernelElfArtifact,
