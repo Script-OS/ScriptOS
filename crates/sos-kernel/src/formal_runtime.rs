@@ -3482,6 +3482,8 @@ impl FormalProcessPublication {
             && thread.kind == HandleType::Thread
             && (process.slot as usize) < PRODUCTION_PROCESS_SLOTS
             && (thread.slot as usize) < PRODUCTION_THREAD_SLOTS
+            && shared::kernel_abi::RawHandle::new(process.slot, process.generation, process.kind)
+                .is_some()
     }
 
     unsafe fn reservation_ptr(&self) -> *mut [Option<LaunchReservation>; PRODUCTION_PROCESS_SLOTS] {
@@ -3958,7 +3960,7 @@ impl ProcessPublicationAccess for FormalProcessPublication {
             let process_generation = process_slot.generation;
             *process_slot = Process::vacant();
             process_slot.generation = process_generation;
-            if process_generation == u32::MAX {
+            if process_generation >= shared::kernel_abi::RawHandle::GENERATION_MASK as u32 {
                 process_slot.state = ProcessState::Retired;
             }
 
@@ -4290,7 +4292,7 @@ impl ProcessPublicationAccess for FormalProcessPublication {
             let generation = process_record.generation;
             *process_record = Process::vacant();
             process_record.generation = generation;
-            if generation == u32::MAX {
+            if generation >= shared::kernel_abi::RawHandle::GENERATION_MASK as u32 {
                 process_record.state = ProcessState::Retired;
             }
         }
@@ -17044,6 +17046,75 @@ mod tests {
             unsafe { (*publication.thread_ptr(0)).state },
             ThreadState::Waiting
         );
+    }
+
+    #[test]
+    fn process_generation_formal_abort_and_finalize_retire_last_encodable_identity() {
+        for abort in [true, false] {
+            let mut fixture = PublicationFixture::new();
+            let mut publication = fixture.token();
+            let generation = shared::kernel_abi::RawHandle::GENERATION_MASK as u32;
+            unsafe {
+                (*publication.process_ptr(0)).generation = generation - 1;
+            }
+            let process = object(HandleType::Process, 0, generation);
+            let thread = object(HandleType::Thread, 0, 1);
+            publication.reserve_launch_slots(process, thread).unwrap();
+            if abort {
+                publication
+                    .preflight_abort_reserved_launch_slots(process, thread)
+                    .unwrap();
+                publication.abort_reserved_launch_slots(process, thread);
+            } else {
+                publication.preflight_commit(process, thread).unwrap();
+                publication.commit_process_live(ProcessPublication {
+                    fact: start_fact(process, thread),
+                    address_space_satp: 0x8000_0000_0000_0123,
+                });
+                publication.commit_thread_ready(InitialThreadPublication {
+                    process,
+                    thread,
+                    execution_class: ExecutionClass::NativeRv64Integer,
+                    entry_va: 0x4000,
+                    initial_sp: 0x9000,
+                    tls_tp: Some(0xa000),
+                    startup_data_va: 0xb000,
+                    startup_data_bytes: 128,
+                    startup_abi_revision: 1,
+                });
+                let freeze = publication
+                    .preflight_freeze_process_threads_exact::<1>(
+                        process,
+                        &[ThreadKey::new(0, 1).unwrap()],
+                    )
+                    .unwrap();
+                publication.commit_freeze_process_threads_exact(freeze);
+                fixture
+                    .waits
+                    .unbind_thread(ThreadKey::new(0, 1).unwrap())
+                    .unwrap();
+                publication.finalize_process_slots(process);
+            }
+            assert_eq!(
+                publication.reserve_launch_slots(
+                    object(HandleType::Process, 0, generation + 1),
+                    object(HandleType::Thread, 0, 2),
+                ),
+                Err(KernelStatus::InvalidHandle)
+            );
+            unsafe {
+                assert_eq!((*publication.process_ptr(0)).state, ProcessState::Retired);
+                assert_eq!((*publication.process_ptr(0)).generation, generation);
+                assert_eq!((*publication.thread_ptr(0)).state, ThreadState::Vacant);
+                assert_eq!((*publication.thread_ptr(0)).generation, 1);
+            }
+            publication
+                .reserve_launch_slots(
+                    object(HandleType::Process, 1, 1),
+                    object(HandleType::Thread, 0, 2),
+                )
+                .unwrap();
+        }
     }
 
     #[test]

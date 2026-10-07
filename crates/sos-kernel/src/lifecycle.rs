@@ -1742,6 +1742,18 @@ impl ProcessSlot {
     const fn fresh() -> Self {
         Self::Vacant { next_generation: 1 }
     }
+
+    // Process revocation encodes this object's identity as RawHandle, independently of the
+    // caller's HandleTable generation. Boot and ordinary processes share this arena.
+    const fn after_final_reclaim(generation: u32) -> Self {
+        if generation >= RawHandle::GENERATION_MASK as u32 {
+            Self::Retired
+        } else {
+            Self::Vacant {
+                next_generation: generation + 1,
+            }
+        }
+    }
 }
 
 /// Whether this slot has advanced strictly beyond `generation` without relying on the
@@ -5323,13 +5335,7 @@ impl<
         } = prepared;
         self.publication
             .abort_reserved_launch_slots(process, thread);
-        self.processes[process_slot] = if process.generation == u32::MAX {
-            ProcessSlot::Retired
-        } else {
-            ProcessSlot::Vacant {
-                next_generation: process.generation + 1,
-            }
-        };
+        self.processes[process_slot] = ProcessSlot::after_final_reclaim(process.generation);
         self.threads[thread_slot] = if thread.generation == u32::MAX {
             ThreadSlot::Retired
         } else {
@@ -19580,13 +19586,7 @@ impl<
             acknowledged: false,
         };
         self.recycle_permits_of(process);
-        self.processes[slot] = if generation == u32::MAX {
-            ProcessSlot::Retired
-        } else {
-            ProcessSlot::Vacant {
-                next_generation: generation + 1,
-            }
-        };
+        self.processes[slot] = ProcessSlot::after_final_reclaim(generation);
         completion
     }
 
@@ -19673,13 +19673,7 @@ impl<
             acknowledged: false,
         };
         self.recycle_permits_of(process);
-        self.processes[slot] = if generation == u32::MAX {
-            ProcessSlot::Retired
-        } else {
-            ProcessSlot::Vacant {
-                next_generation: generation + 1,
-            }
-        };
+        self.processes[slot] = ProcessSlot::after_final_reclaim(generation);
         completion
     }
 
@@ -19739,13 +19733,7 @@ impl<
             acknowledged: false,
         };
         self.recycle_permits_of(process);
-        self.processes[slot] = if generation == u32::MAX {
-            ProcessSlot::Retired
-        } else {
-            ProcessSlot::Vacant {
-                next_generation: generation + 1,
-            }
-        };
+        self.processes[slot] = ProcessSlot::after_final_reclaim(generation);
         completion
     }
 
@@ -20468,7 +20456,9 @@ impl<
         }
 
         let slot_is_waiting_for_ack = match process.generation {
-            u32::MAX => matches!(self.processes[slot], ProcessSlot::Retired),
+            generation if generation >= RawHandle::GENERATION_MASK as u32 => {
+                matches!(self.processes[slot], ProcessSlot::Retired)
+            }
             generation => matches!(
                 self.processes[slot],
                 ProcessSlot::Vacant { next_generation }
@@ -20548,11 +20538,14 @@ impl<
         let Ok(slot_id) = u32::try_from(slot) else {
             return false;
         };
+        if RawHandle::new(slot_id, next_generation, HandleType::Process).is_none() {
+            return false;
+        }
         let tombstone = self.tombstones[slot];
         match (tombstone.completion, tombstone.acknowledged) {
             (None, false) => tombstone.generation == 0,
             (Some(completion), true) => {
-                tombstone.generation != u32::MAX
+                tombstone.generation < RawHandle::GENERATION_MASK as u32
                     && next_generation == tombstone.generation + 1
                     && completion.process == process_ref(slot_id, tombstone.generation)
             }
@@ -27076,6 +27069,160 @@ mod tests {
         assert_eq!(next.generation, process.generation + 1);
         assert_eq!(auth.completion_record(process), Ok(completion));
         assert_eq!(auth.acknowledge_completion(process, exit), Ok(()));
+    }
+
+    // The AddressSpace closure is the existing focused ACK fixture, not a physical D90
+    // teardown. Both starts below use ordinary Prepare/self Stage/nonempty Commit; the
+    // Process generation is observed through the actual caller table, never its RawHandle bits.
+    fn process_generation_ordinary_start(auth: &mut Auth) -> (ObjectRef, StartFact) {
+        let mut source = HandleTable::<4>::new();
+        let (_, process, permit) = prepared(auth, &mut source);
+        assert_eq!(
+            auth.start_stage_process_self(
+                &mut source,
+                coordinator(),
+                permit,
+                0,
+                GrantBounds::new(
+                    Rights::from_bits(shared::kernel_abi::PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER),
+                    Deadline::new(90, 3),
+                    4,
+                    0,
+                ),
+                Deadline::new(50, 3),
+            ),
+            Ok(1)
+        );
+        let start = commit(auth, &mut source, permit, &mut FakeObjects::new()).unwrap();
+        assert_eq!(start.process, process);
+        assert_eq!(auth.handles(process).unwrap().occupied(), 1);
+        assert!(auth.sealed_caller(process).is_ok());
+        (process, start)
+    }
+
+    #[test]
+    fn process_generation_completion_ack_selects_encodable_next_ordinary_start() {
+        for generation in [
+            RawHandle::GENERATION_MASK as u32 - 1,
+            RawHandle::GENERATION_MASK as u32,
+        ] {
+            for published in [false, true] {
+                let mut auth = Auth::new(NoopPublication::new());
+                auth.processes[0] = ProcessSlot::Vacant {
+                    next_generation: generation,
+                };
+                let (process, start) = process_generation_ordinary_start(&mut auth);
+                assert_eq!(process, process_ref(0, generation));
+                let exit = exit_id();
+                let closure =
+                    completion_for_ack_test(&auth, process, start, exit).address_space_closure;
+                auth.declare_exit(
+                    process,
+                    exit,
+                    TerminationCause::ExitDeclared,
+                    TerminationActor::ProcessSelf,
+                    0,
+                )
+                .unwrap();
+                auth.begin_reclaim(process, exit).unwrap();
+                auth.reclaim_address_space(start.address_space).unwrap();
+                let completion = if published {
+                    let mut handles = [None; 4];
+                    let (snapshot, count) = auth
+                        .handles(process)
+                        .unwrap()
+                        .prepare_final_close_plan(&mut handles)
+                        .unwrap();
+                    auth.commit_published_typed_completion_record(
+                        process,
+                        exit,
+                        snapshot,
+                        &handles,
+                        count,
+                        &mut FakeObjects::new(),
+                        closure,
+                    )
+                } else {
+                    auth.commit_typed_completion_record(
+                        process,
+                        exit,
+                        &mut FakeObjects::new(),
+                        closure,
+                    )
+                };
+                assert_eq!(completion.process, process);
+                assert_eq!(completion.finalized.handles_closed, 1);
+                assert_eq!(auth.completion_acknowledged(process, exit), Ok(false));
+                assert!(!auth.process_slot_is_allocatable(0, &auth.processes[0]));
+                assert_eq!(
+                    auth.acknowledge_completion(
+                        process,
+                        ExitOperationId::new(exit.raw() + 1).unwrap()
+                    ),
+                    Err(KernelStatus::StalePermit)
+                );
+                assert_eq!(
+                    auth.acknowledge_completion(process_ref(0, generation - 1), exit),
+                    Err(KernelStatus::StaleHandle)
+                );
+                assert_eq!(auth.acknowledge_completion(process, exit), Ok(()));
+                assert_eq!(auth.acknowledge_completion(process, exit), Ok(()));
+                // Observe the next real ordinary start before asserting the private state:
+                // the parent incorrectly chooses MASK+1 and self Stage returns exhausted.
+                let (next, next_start) = process_generation_ordinary_start(&mut auth);
+                if generation == RawHandle::GENERATION_MASK as u32 {
+                    assert_eq!(next, process_ref(1, 1));
+                    assert!(matches!(auth.processes[0], ProcessSlot::Retired));
+                } else {
+                    assert_eq!(next, process_ref(0, generation + 1));
+                }
+                assert_eq!(auth.completion_record(process), Ok(completion));
+                let table = auth.handles(next).unwrap().snapshot_id();
+                assert_eq!(auth.acknowledge_completion(process, exit), Ok(()));
+                assert_eq!(auth.start_fact(next), Ok(next_start));
+                assert_eq!(auth.handles(next).unwrap().snapshot_id(), table);
+            }
+        }
+    }
+
+    #[test]
+    fn process_generation_allocator_skips_unencodable_vacant_for_ordinary_start() {
+        let mut auth = Auth::new(NoopPublication::new());
+        auth.processes[0] = ProcessSlot::Vacant {
+            next_generation: RawHandle::GENERATION_MASK as u32 + 1,
+        };
+        let (process, _) = process_generation_ordinary_start(&mut auth);
+        assert_eq!(process, process_ref(1, 1));
+        assert!(
+            matches!(auth.processes[0], ProcessSlot::Vacant { next_generation } if next_generation == RawHandle::GENERATION_MASK as u32 + 1)
+        );
+    }
+
+    #[test]
+    fn process_generation_boot_capacity_abort_leaves_encodable_next_ordinary_start() {
+        let mut auth = Auth::new(NoopPublication::new());
+        auth.processes[0] = ProcessSlot::Vacant {
+            next_generation: RawHandle::GENERATION_MASK as u32,
+        };
+        let space = auth.address_space_begin().unwrap();
+        let capacity = auth
+            .reserve_boot_root_launch_capacity(
+                space,
+                BootGenerationId::new(1).unwrap(),
+                RootRoleId::new(7).unwrap(),
+                0,
+            )
+            .unwrap();
+        assert_eq!(
+            capacity.process,
+            process_ref(0, RawHandle::GENERATION_MASK as u32)
+        );
+        assert!(auth.abort_boot_root_launch_capacity(capacity).is_ok());
+        auth.abort_building_address_space(space, &mut TestResidentPageLifecycle)
+            .unwrap();
+        let (next, _) = process_generation_ordinary_start(&mut auth);
+        assert_eq!(next, process_ref(1, 1));
+        assert!(matches!(auth.processes[0], ProcessSlot::Retired));
     }
 
     #[test]
