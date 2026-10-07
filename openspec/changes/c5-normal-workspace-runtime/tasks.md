@@ -209,7 +209,7 @@ shared 已将两侧固定索引与 pair 摘要纳入 v3 画像值层，正反测
 
 ### 2026-10-08：B1 actual HiveBase Manifest 入口选择
 
-- [ ] 2.3-m1-native-manifest-entry-selection 修复原 actual source acquisition 与专用 M1 install 两处误用 strict SingleKernel constructor 的接线；由独立 typed Manifest 选择现有 M1/C3 构造，保留两种构造相互拒绝、完整 validate/resource/trust/epoch/c4 feature 与 protected I/O 次序，不增加 owner 或按 disk/root count/env 猜运行 profile。验收两处 actual caller 的 M1/C3/wrong-kind/漂移反例、单因素旧 selector 因果控制及正式 Native 编译。固定 `3ae678dd` 静态阻断和独立确认见[审计](evidence/20261008-b1-m1-native-manifest-entry-selection-review/root-finding-v1.md)；只独立登记该缺口，offline producer、资源 freeze、publication 与 guest/M1 继续沿原开放任务。
+- [x] 2.3-m1-native-manifest-entry-selection 修复原 actual source acquisition 与专用 M1 install 两处误用 strict SingleKernel constructor 的接线；由独立 typed Manifest 选择现有 M1/C3 构造，保留两种构造相互拒绝、完整 validate/resource/trust/epoch/c4 feature 与 protected I/O 次序，不增加 owner 或按 disk/root count/env 猜运行 profile。验收两处 actual caller 的 M1/C3/wrong-kind/漂移反例、单因素旧 selector 因果控制及正式 Native 编译。固定 `3ae678dd` 静态阻断和独立确认见[审计](evidence/20261008-b1-m1-native-manifest-entry-selection-review/root-finding-v1.md)；只独立登记该缺口，offline producer、资源 freeze、publication 与 guest/M1 继续沿原开放任务。 两处最小修复及actual源码副作用前缀c4/default各5/0、两处单因素旧selector各1expected red/1peer pass、原formal RV64库/HSbin编译见[修复验收](evidence/20261008-b1-m1-native-manifest-entry-selection.md)。prefix不代签完整caller硬件执行；同final M1 Manifest编译接入、完整资源/调用深度、publication及guest仍沿原开放任务。
 
 ### 2026-10-08：B1 原机器 provisioning 的离线 Native 入口
 

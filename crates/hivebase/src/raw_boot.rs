@@ -134,7 +134,11 @@ fn acquire_authenticated_source(
     started: u64,
 ) -> Result<BootSourceLeaseAuthority, RawBootError> {
     check_deadline(started)?;
-    let policy = BootMachinePolicy::from_manifest(manifest)?;
+    let policy = if manifest.m1_boot_topology().is_some() {
+        BootMachinePolicy::from_m1_manifest(manifest)?
+    } else {
+        BootMachinePolicy::from_manifest(manifest)?
+    };
     let adapter = crate::device::activate_protected_boot_block(policy.block_resource_digest())?;
     let admitted = policy.admit_device(adapter.resource_fact())?;
     let mut io = match PolicyBoundBootStoreIo::new(admitted, adapter) {

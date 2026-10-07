@@ -1895,7 +1895,7 @@ impl BootPrivateHandoffOwner {
         manifest: shared::machine_generation::MachineGenerationManifest<'_, '_>,
     ) -> Result<(), BootPrivateHandoffOwnerError> {
         Self::preflight_installation()?;
-        let policy = crate::boot_store::BootMachinePolicy::from_manifest(manifest)
+        let policy = crate::boot_store::BootMachinePolicy::from_m1_manifest(manifest)
             .map_err(|_| BootPrivateHandoffOwnerError::InvalidBacking)?;
         let topology = manifest
             .m1_boot_topology()
