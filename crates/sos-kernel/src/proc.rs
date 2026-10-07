@@ -2451,8 +2451,9 @@ pub fn watch(pid: usize, op: usize, watcher: usize) -> shared::Error {
 pub fn exit_process(pid: usize) {
     // 切回内核自身根（内核区恒等；root[1]=0，无用户区——内核上下文合法）。
     crate::csr::write_satp(crate::mmu::satp_value());
+    // Keep the compiler memory clobber so teardown cannot move before this root switch fence.
     unsafe {
-        core::arch::asm!("sfence.vma", options(nomem, nostack, preserves_flags));
+        core::arch::asm!("sfence.vma", options(nostack, preserves_flags));
     }
     // 迁移期仍由旧 exit 路径立刻 finalization；但提交顺序已经固定为：
     // freeze 所有 Thread → 撤销 Process 资源 → ThreadExited/finalize →

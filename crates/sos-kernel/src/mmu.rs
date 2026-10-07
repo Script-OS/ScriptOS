@@ -17,6 +17,7 @@
 //!
 //! 注意：这是 VS 级页表 —— U 位语义正常（U=0 内核、U=1 用户），
 //! 与 G 阶段叶 PTE 必须 U=1 的 QEMU 行为（B1 平台事实①）无关。
+//! SFENCE 保留编译器 memory clobber，使页表写入和随后访存/回收不能越过失效边界。
 
 use core::cell::UnsafeCell;
 
@@ -493,7 +494,7 @@ pub fn init() {
 
     crate::csr::write_satp(satp_value());
     unsafe {
-        core::arch::asm!("sfence.vma", options(nomem, nostack, preserves_flags));
+        core::arch::asm!("sfence.vma", options(nostack, preserves_flags));
     }
 }
 
@@ -527,7 +528,7 @@ pub fn teardown_proc_root(i: usize) {
     // 防御性刷新：若该根仍残留在某 TLB 中（不应发生——退出进程不再被调度），
     // 全量 sfence 清除。
     unsafe {
-        core::arch::asm!("sfence.vma", options(nomem, nostack, preserves_flags));
+        core::arch::asm!("sfence.vma", options(nostack, preserves_flags));
     }
 }
 
@@ -573,7 +574,7 @@ pub fn map_block(pid: usize, va: usize, gpa: usize, perm: usize) -> Error {
     }
     // 全量刷新：若 pid 是当前进程，新映射立即生效；其它进程不受影响。
     unsafe {
-        core::arch::asm!("sfence.vma", options(nomem, nostack, preserves_flags));
+        core::arch::asm!("sfence.vma", options(nostack, preserves_flags));
     }
     // Task K（NORMAL）：map_block 成功行 = 噪音类（服务启动的常规映射），
     // NORMAL 下源头抑制；错误行（上方 InvalidPid/InvalidArg）保持可见。
@@ -614,7 +615,7 @@ pub fn unmap_block(pid: usize, va: usize) -> Error {
         mid[(va >> 21) & (MID_ENTRIES - 1)] = 0;
     }
     unsafe {
-        core::arch::asm!("sfence.vma", options(nomem, nostack, preserves_flags));
+        core::arch::asm!("sfence.vma", options(nostack, preserves_flags));
     }
     // Task K（NORMAL）：unmap_block 成功行 = 噪音类（同 map_block 纪律）。
     if !mode_normal() {

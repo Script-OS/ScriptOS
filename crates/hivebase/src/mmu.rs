@@ -135,12 +135,14 @@ pub unsafe fn shrink_identity_map(_root: usize, mid: usize, region: usize, regio
 
 /// G 阶段 TLB 失效（grow 追加 PTE 后）。无参 = 刷全部 G-stage。
 pub unsafe fn hfence_gvma() {
+    // The compiler memory clobber keeps preceding PTE stores and subsequent accesses on
+    // their respective sides of the hardware translation fence.
     core::arch::asm!(
         ".option push",
         ".option arch,+h",
         "hfence.gvma",
         ".option pop",
-        options(nomem, nostack, preserves_flags)
+        options(nostack, preserves_flags)
     );
 }
 

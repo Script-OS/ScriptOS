@@ -2654,13 +2654,16 @@ const fn leaf_pte(hpa: usize, flags: usize) -> usize {
 
 #[inline]
 unsafe fn hfence_gvma() {
+    // Keep the compiler memory clobber: PTE publication must precede this invalidation, and
+    // subsequent table/backing cleanup must remain after it. The hardware fence alone does
+    // not constrain compiler motion of the surrounding memory accesses.
     #[cfg(target_arch = "riscv64")]
     core::arch::asm!(
         ".option push",
         ".option arch,+h",
         "hfence.gvma",
         ".option pop",
-        options(nomem, nostack, preserves_flags)
+        options(nostack, preserves_flags)
     );
 }
 
