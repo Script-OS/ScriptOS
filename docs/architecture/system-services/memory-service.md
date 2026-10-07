@@ -1880,7 +1880,7 @@ D130 reservation 和已接收记录仍可占 pending。捕获、接收及这些�
 和 bounded receive 保留其它 readiness 位，fault 位尚未发布，MM 双 interest/typed fault wire
 未接通且 KernelABIRevision 为7。这是该日期的历史 checkpoint。
 
-当前 Native ABI 为 v11.1（`KernelABIRevision=11`），明确继承 v9.1 §6.1/§6.2 的一次性
+当前 Native ABI 为 [v13.0](../../interfaces/kernel-abi/native-abi-v13.0.md)（exact `KernelABIRevision=13`），未改条款经 v12.0 继承 v11.1，保留 v9.1 §6.1/§6.2 的一次性
 FaultReply key；FaultReceive 使用 v11.1 的 envelope revision 2，并增加普通 SYSTEM exact owner。受限正式 boot-root 路径已有 SoS trap handler
 和 MM 双 interest、独立 FaultReceive/FaultReply consumer；`fault.rs` 仍持有唯一 FaultWait/view
 authority。当前源码接线与 host 证据见[FaultDispatch 逐项审计](../../../openspec/changes/poc-to-target-cutover/reviews/20261003-fault-dispatch.md)，

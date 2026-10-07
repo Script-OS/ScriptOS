@@ -317,10 +317,10 @@ builder 必须拒绝仍需运行期 text relocation、lazy binding 或依赖搜�
 Package Store/assembler 的完整 NativeLoadPlan。
 
 目标 closed-world root offline producer 固定输出
-`KernelABIRevision=11 + TrapAbiClass=ScriptOsNative + StartupAbiRevision=2 +
+`KernelABIRevision=13 + TrapAbiClass=ScriptOsNative + StartupAbiRevision=2 +
 RootLoaderPolicyRevision=1`。它与 kernel producer 共用同一 RV64 `ET_DYN`、zero-based、page-complete、
 无 import、W^X/page-alias 等结构校验器，但必须选择普通 root 的 `NoRelocations` admission policy；
-KernelABIRevision依据[kernel ABI v11.1](../kernel-abi/native-abi-v11.1.md)，与§2.5的formal kernel image ABI及bootstrap ABI revision分别独立；
+KernelABIRevision依据[kernel ABI v13.0](../kernel-abi/native-abi-v13.0.md)精确检查，与§2.5的formal kernel image ABI及bootstrap ABI revision分别独立；
 只有 formal kernel producer 可以选择上一节封闭定义的 kernel-only canonical self-relative policy。
 root 另外要求唯一 non-executable `PT_GNU_STACK`，并把
 stack 与双 guard 作为独立 placement group 加入 plan。loader policy v1 只接受 `PT_LOAD`、规范
