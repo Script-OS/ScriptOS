@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
+mem = { path = "../mem" }
 package-native-core = { path = "../package-native-core" }
 blake3 = "1.8"
 ed25519-dalek = { version = "3.0.0", features = ["pkcs8"] }

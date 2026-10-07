@@ -1248,6 +1248,8 @@ pub const PACKAGE_CLOCK_SLOT: u32 = 2;
 pub const PACKAGE_RAW_CLIENT_SLOT: u32 = 3;
 pub const PACKAGE_MEMORY_CLIENT_SLOT: u32 = 4;
 pub const PACKAGE_INITIAL_HANDLE_COUNT: usize = 5;
+/// Virtual arena reserved by the sole Package NativeHeap; Commit remains demand driven.
+pub const PACKAGE_HEAP_ARENA_BYTES: usize = 2 * 1024 * 1024;
 pub const PACKAGE_GRANT_POLICY_REVISION: u32 = 5;
 pub const PACKAGE_PROCESS_SELF_RIGHTS: u64 =
     PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER | PROCESS_RIGHT_DESCRIBE_BOOT_CONTEXT;

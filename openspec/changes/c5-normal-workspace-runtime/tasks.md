@@ -140,3 +140,9 @@ shared 已将两侧固定索引与 pair 摘要纳入 v3 画像值层，正反测
 原[sealed source 投影复用](evidence/20261006-b1-sealed-source-projection.md)在同一 immutable parent 固化两个 canonical backing scalar facts，保留 full gate、首次 seal 后原parser/factory与每次物理reservation/Closed guard。固定01f 两个热消费反例各24次direct整源parse；最终原九项隔离控制全部通过，两个热消费计数0，独立fixture parser核完整tuple/range/bytes，stale/quarantine拒绝保持零副作用。Native formal+C4/default与原canonicalHS通过（123584/131072，11合同控制）；仅关闭本子项，per-image校验、startup/producer/B4/2.5/guest仍Pending。
 
 原[sealed root-image校验复用](evidence/20261006-b1-sealed-root-image-validation.md)在原Bound ledger保留同一immutable source的受检scalar mappings/image record，首次实际plan/image digest与packing仍必需，Zero保留lazy image边界。相同四-mapping fixture的fixed31a hot页由(1,1,1)红转为(0,0,0)；Root最终原resident模块17pass/0fail，CopyPrivate、same-op Conflict/exact replay、真实semantic范围、source/binding/Frozen和实际imagehash后的wrong packing零页副作用通过。Native formal+C4/default、原canonicalHS123584/131072及11合同通过；仅关闭本子项，+20896B静态ledger归原startup物理freeze，NORMAL4/完整producer/B4/2.5/两guest仍Pending。
+
+### 2026-10-07：原启动资源 freeze 的必要需求下界
+
+- [x] 2.3-resource-startup-minimum 在原 approved M1 source encoder 的 actual plan/image/Entry/provisioning 核对之后，按原 M1 语义角色计算 SYSTEM Package 的三块同时存活分配与虚拟 arena、Assembler 的完整恢复缓冲区，按原 mem allocator/4KiB MM 粒度拒绝 root/workspace static-only 假接受。只关闭必需下界拒绝门；不提高上限或新增 resident owner，不将下界接受解释为 verifier 完整峰值、MM transport scrub/退款、实际9/4物理 freeze 或 NORMAL exports/guest 通过。原 `2.3-resource-startup`、2.2/2.3/2.5 保持开放。
+
+原[必要启动需求证据](evidence/20261007-b1-m1-startup-minimum.md)给出同最终单因子RC101/RC0、两Catalog与每维少1控制、完整packaging164pass/同基线4fail/16ignored以及新ABI13 C4/M1 Package ELF与原actual producer1pass。当前实际单根Package静态179/111/177页，必需启动下界691/191/257；不是完整SYSTEM9/物理freeze。原资源总项保持Pending，ABI13旧fixture/golden另归F1原owner重建。

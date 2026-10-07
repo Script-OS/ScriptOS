@@ -9,7 +9,7 @@ use shared::{
         boot_bundle_digest, boot_object_digest, BootBundleError, BootBundleView, BootObjectKind,
         MAX_BOOT_BUNDLE_BYTES,
     },
-    boot_policy::{M1WorkspaceBootPolicyProfile, MachineHandlePublicationProfile},
+    boot_policy::{M1BootEntryRole, M1WorkspaceBootPolicyProfile, MachineHandlePublicationProfile},
     boot_root::{
         BootExecutionContextPlan, BootHandleSourceKind, InitialHandlePlanView, RootImagePlanView,
     },
@@ -28,6 +28,7 @@ use shared::{
     },
     machine_generation::MachineGenerationManifest,
     resource_policy::MemoryPageLimits,
+    startup_abi::StartupDataView,
 };
 
 use crate::kernel_elf::{
@@ -410,18 +411,6 @@ fn validate_approved_local_bundle(
         let usage = plan
             .memory_page_usage()
             .map_err(|_| M1BootSourceEncodeError::ApprovalMismatch)?;
-        let add = |left: u64, right: u64| {
-            left.checked_add(right)
-                .ok_or(M1BootSourceEncodeError::SizeOverflow)
-        };
-        workspace_usage.virtual_pages = add(workspace_usage.virtual_pages, usage.virtual_pages)?;
-        workspace_usage.preserve_pages = add(workspace_usage.preserve_pages, usage.preserve_pages)?;
-        workspace_usage.resident_pages = add(workspace_usage.resident_pages, usage.resident_pages)?;
-        if !usage.fits_within(memory.roots[index].limits)
-            || !workspace_usage.fits_within(memory.workspace)
-        {
-            return Err(M1BootSourceEncodeError::ApprovalMismatch);
-        }
         let context = BootExecutionContextPlan::parse(bundle.object_bytes(index * 4 + 1)?)
             .map_err(|_| M1BootSourceEncodeError::ApprovalMismatch)?;
         let handles = InitialHandlePlanView::parse(bundle.object_bytes(index * 4 + 2)?)
@@ -446,6 +435,26 @@ fn validate_approved_local_bundle(
             || context.package_revision_digest != approved_root.package_revision_digest
             || handles.header().grant_policy_revision != approved_root.grant_policy_revision
             || handles.header().entry_count != approved_root.initial_handle_count
+        {
+            return Err(M1BootSourceEncodeError::ApprovalMismatch);
+        }
+        // Use the semantic role from this already checked local roster and the actual
+        // image selector. QEMU role IDs, caller ordinals and unvalidated payloads select none.
+        let usage = minimum_startup_memory_usage(
+            approved.is_system(),
+            approved.roles()[index],
+            usage,
+            startup,
+        )?;
+        let add = |left: u64, right: u64| {
+            left.checked_add(right)
+                .ok_or(M1BootSourceEncodeError::SizeOverflow)
+        };
+        workspace_usage.virtual_pages = add(workspace_usage.virtual_pages, usage.virtual_pages)?;
+        workspace_usage.preserve_pages = add(workspace_usage.preserve_pages, usage.preserve_pages)?;
+        workspace_usage.resident_pages = add(workspace_usage.resident_pages, usage.resident_pages)?;
+        if !usage.fits_within(memory.roots[index].limits)
+            || !workspace_usage.fits_within(memory.workspace)
         {
             return Err(M1BootSourceEncodeError::ApprovalMismatch);
         }
@@ -560,6 +569,72 @@ fn put_u64(bytes: &mut [u8], offset: usize, value: u64) {
     bytes[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
 }
 
+/// Necessary demand of the current SYSTEM preparation Entries, in the original ceiling units.
+/// This floor cannot certify the verifier's implicit allocations, MM import transport, physical
+/// arena, or later requests. NORMAL Assembler exports/Entry remain a separate producer task.
+fn minimum_startup_memory_usage(
+    system: bool,
+    role: M1BootEntryRole,
+    mut usage: MemoryPageLimits,
+    startup: StartupDataView<'_>,
+) -> Result<MemoryPageLimits, M1BootSourceEncodeError> {
+    use shared::{boot_root::ROOT_PAGE_BYTES, system_boot::*};
+    const _: () = {
+        assert!(mem::PAGE as u64 % ROOT_PAGE_BYTES == 0);
+        // These large spans cannot share the Catalog's small-object allocator page.
+        assert!(shared::package_record::MAX_BYTES > mem::MAX_CLASS);
+        assert!(shared::package_object_storage::MAX_READ_BYTES > mem::MAX_CLASS);
+        assert!(PACKAGE_HEAP_ARENA_BYTES % mem::PAGE == 0);
+    };
+    let (reserved_bytes, committed_bytes) = match (system, role) {
+        (true, M1BootEntryRole::Package) => {
+            if startup.header().entry_contract != PACKAGE_ENTRY_CONTRACT_ID
+                || startup.header().argv_count != 0
+                || startup.header().environment
+                    != shared::startup_abi::StartupEnvironment::NoEnvironment
+            {
+                return Err(M1BootSourceEncodeError::ApprovalMismatch);
+            }
+            let provision = startup
+                .package_boot_provisioning()
+                .map_err(|_| M1BootSourceEncodeError::ApprovalMismatch)?;
+            let catalog = usize::try_from(provision.binding().byte_length())
+                .map_err(|_| M1BootSourceEncodeError::SizeOverflow)?;
+            // All three explicit allocations coexist. Dealloc of the scratches does not
+            // Decommit their backing, so it is still retained when Assembler starts.
+            let pages = catalog.div_ceil(mem::PAGE)
+                + shared::package_record::MAX_BYTES.div_ceil(mem::PAGE)
+                + shared::package_object_storage::MAX_READ_BYTES.div_ceil(mem::PAGE);
+            (PACKAGE_HEAP_ARENA_BYTES, pages * mem::PAGE)
+        }
+        (true, M1BootEntryRole::Assembler) => {
+            if startup.header().entry_contract != ASSEMBLER_ENTRY_CONTRACT_ID
+                || startup.header().argv_count != 0
+                || startup.header().environment
+                    != shared::startup_abi::StartupEnvironment::NoEnvironment
+            {
+                return Err(M1BootSourceEncodeError::ApprovalMismatch);
+            }
+            startup
+                .assembler_boot_provisioning()
+                .map_err(|_| M1BootSourceEncodeError::ApprovalMismatch)?;
+            // Recovery reserves and allocates the complete previous-Head codec ceiling,
+            // independently of this Catalog's length; only exact Decommit/Release refunds it.
+            let bytes = shared::bootstrap_preparation::MAX_BYTES.div_ceil(mem::PAGE) * mem::PAGE;
+            (bytes, bytes)
+        }
+        _ => return Ok(usage),
+    };
+    let add = |left: u64, bytes: usize| {
+        left.checked_add(bytes as u64 / ROOT_PAGE_BYTES)
+            .ok_or(M1BootSourceEncodeError::SizeOverflow)
+    };
+    usage.virtual_pages = add(usage.virtual_pages, reserved_bytes)?;
+    usage.preserve_pages = add(usage.preserve_pages, committed_bytes)?;
+    usage.resident_pages = add(usage.resident_pages, committed_bytes)?;
+    Ok(usage)
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -610,17 +685,48 @@ pub(crate) mod tests {
         root_count: usize,
         device: bool,
     ) -> [Vec<u8>; 4] {
-        let revision = [50 + index as u8; 32];
         let entry = if index == 0 {
             shared::system_boot::PM_ENTRY_CONTRACT_ID
+        } else if root_count == 9 && index == 7 {
+            shared::system_boot::PACKAGE_ENTRY_CONTRACT_ID
+        } else if root_count == 9 && index == 8 {
+            shared::system_boot::ASSEMBLER_ENTRY_CONTRACT_ID
         } else {
             EntryContractId::new([index as u8 + 1; 16]).unwrap()
         };
+        let binding =
+            shared::bootstrap_catalog::CatalogBinding::new([1; 32], [2; 32], 146, [3; 32]).unwrap();
         let startup = if index == 0 {
             encode_m1_pm_startup_data(root_count == 9).unwrap()
+        } else if root_count == 9 && index == 7 {
+            let mut trust = vec![0; shared::package_record::POLICY_MAX_BYTES];
+            let len = crate::qemu_virt_m1_c3::manifest()
+                .provenance_policy()
+                .write_preimage_component(&mut trust)
+                .unwrap();
+            crate::boot_root::encode_package_boot_provisioning_startup_data(
+                entry,
+                binding,
+                &trust[..len],
+            )
+            .unwrap()
+        } else if root_count == 9 && index == 8 {
+            crate::boot_root::encode_assembler_boot_provisioning_startup_data(entry, binding)
+                .unwrap()
         } else {
             encode_no_environment_startup_data(entry).unwrap()
         };
+        test_root_objects_with_startup(index, workspace_id, root_count, device, startup)
+    }
+
+    fn test_root_objects_with_startup(
+        index: usize,
+        workspace_id: u64,
+        root_count: usize,
+        device: bool,
+        startup: Vec<u8>,
+    ) -> [Vec<u8>; 4] {
+        let revision = [50 + index as u8; 32];
         let mut image = vec![0u8; (3 * ROOT_PAGE_BYTES) as usize];
         image[(2 * ROOT_PAGE_BYTES) as usize..(2 * ROOT_PAGE_BYTES) as usize + startup.len()]
             .copy_from_slice(&startup);
@@ -983,6 +1089,14 @@ pub(crate) mod tests {
         if let Some((index, kind, bytes)) = mutation {
             objects[index] = BootBundleObject { kind, bytes };
         }
+        local_bundle_from_objects(roots, generation_sequence, objects)
+    }
+
+    fn local_bundle_from_objects(
+        roots: &[MachineBootRootProfile<'_>],
+        generation_sequence: u64,
+        objects: Vec<BootBundleObject>,
+    ) -> Vec<u8> {
         encode_boot_bundle(&BootBundleSpec {
             generation_sequence,
             roots: roots
@@ -1050,6 +1164,172 @@ pub(crate) mod tests {
         .unwrap()
     }
 
+    // This is a canonical finite SYSTEM source fixture, not the actual nine ELF producer.
+    // Only the two real StartupData selectors and explicit Entry allocation sizes are exercised.
+    #[test]
+    fn approved_local_bundle_rejects_static_only_startup_memory() {
+        use crate::boot_root::{
+            encode_assembler_boot_provisioning_startup_data,
+            encode_package_boot_provisioning_startup_data,
+        };
+        use shared::{bootstrap_catalog::CatalogBinding, system_boot::*};
+        let fixture = system_fixture();
+        let kernel = build_kernel_elf_artifact(
+            &crate::elf_page_template::tests::formal_fixture(),
+            KernelElfBuildPolicy {
+                kernel_image_bytes_object: 37,
+                stack_bytes: 64 * 1024,
+                page_table_bytes: 256 * 1024,
+            },
+        )
+        .unwrap();
+        let mut trust = vec![0; shared::package_record::POLICY_MAX_BYTES];
+        let len = crate::qemu_virt_m1_c3::manifest()
+            .provenance_policy()
+            .write_preimage_component(&mut trust)
+            .unwrap();
+        trust.truncate(len);
+        for (catalog_bytes, package_committed) in [(146, 80), (154_532, 112)] {
+            let binding = CatalogBinding::new([1; 32], [2; 32], catalog_bytes, [3; 32]).unwrap();
+            let source = BootBundleView::parse(&fixture.bytes).unwrap();
+            let mut objects: Vec<_> = (0..source.header().object_count as usize)
+                .map(|index| BootBundleObject {
+                    kind: source.object(index).unwrap().kind,
+                    bytes: source.object_bytes(index).unwrap().to_vec(),
+                })
+                .collect();
+            let mut roots = fixture.root_set.roots().to_vec();
+            for (index, entry, startup) in [
+                (
+                    7,
+                    PACKAGE_ENTRY_CONTRACT_ID,
+                    encode_package_boot_provisioning_startup_data(
+                        PACKAGE_ENTRY_CONTRACT_ID,
+                        binding,
+                        &trust,
+                    )
+                    .unwrap(),
+                ),
+                (
+                    8,
+                    ASSEMBLER_ENTRY_CONTRACT_ID,
+                    encode_assembler_boot_provisioning_startup_data(
+                        ASSEMBLER_ENTRY_CONTRACT_ID,
+                        binding,
+                    )
+                    .unwrap(),
+                ),
+            ] {
+                let bytes = test_root_objects_with_startup(index, 8, 9, false, startup);
+                roots[index].entry_contract = entry;
+                for (offset, bytes) in bytes.into_iter().enumerate() {
+                    objects[index * 4 + offset].bytes = bytes;
+                }
+                let digest = |offset: usize| {
+                    boot_object_digest(
+                        objects[index * 4 + offset].kind,
+                        &objects[index * 4 + offset].bytes,
+                    )
+                };
+                roots[index].root_image_plan_digest = digest(0);
+                roots[index].execution_context_digest = digest(1);
+                roots[index].initial_handle_plan_digest = digest(2);
+                roots[index].root_image_bytes_digest = digest(3);
+            }
+            let bytes = local_bundle_from_objects(&roots, 7, objects);
+            let roots = Box::leak(roots.into_boxed_slice());
+            let prior_memory = Box::leak(Box::new(*fixture.root_set.runtime_memory().unwrap()));
+            let roots_set =
+                BootServiceSetPolicyProfile::new_with_runtime_memory(roots, prior_memory).unwrap();
+            let approved = M1WorkspaceBootPolicyProfile::new(
+                true,
+                roots_set,
+                fixture.approved.kernel_revision_digest(),
+                fixture.approved.kernel_plan_digest(),
+                fixture.approved.kernel_image_digest(),
+            )
+            .unwrap();
+            let bundle = BootBundleView::parse(&bytes).unwrap();
+            let static_usage: Vec<_> = (0..9)
+                .map(|index| {
+                    RootImagePlanView::parse(bundle.object_bytes(index * 4).unwrap())
+                        .unwrap()
+                        .memory_page_usage()
+                        .unwrap()
+                })
+                .collect();
+            let mut static_total = MemoryPageLimits {
+                virtual_pages: 0,
+                preserve_pages: 0,
+                resident_pages: 0,
+            };
+            for usage in static_usage.iter().copied() {
+                add_memory_usage(&mut static_total, usage);
+            }
+            let static_only = approval_with_memory(approved, static_total, static_usage.clone());
+            assert_eq!(
+                validate_approved_local_bundle(&bytes, static_only, &kernel, 7),
+                Err(M1BootSourceEncodeError::ApprovalMismatch),
+                "static-only Catalog {catalog_bytes}"
+            );
+            let mut minimum = static_usage.clone();
+            add_memory_usage(
+                &mut minimum[7],
+                MemoryPageLimits {
+                    virtual_pages: 512,
+                    preserve_pages: package_committed,
+                    resident_pages: package_committed,
+                },
+            );
+            add_memory_usage(
+                &mut minimum[8],
+                MemoryPageLimits {
+                    virtual_pages: 48,
+                    preserve_pages: 48,
+                    resident_pages: 48,
+                },
+            );
+            let mut total = MemoryPageLimits {
+                virtual_pages: 0,
+                preserve_pages: 0,
+                resident_pages: 0,
+            };
+            for usage in minimum.iter().copied() {
+                add_memory_usage(&mut total, usage);
+            }
+            let check = |workspace, limits| {
+                validate_approved_local_bundle(
+                    &bytes,
+                    approval_with_memory(approved, workspace, limits),
+                    &kernel,
+                    7,
+                )
+            };
+            assert_eq!(check(total, minimum.clone()), Ok(()));
+            for index in [7, 8] {
+                for dimension in 0..3 {
+                    let mut limits = minimum.clone();
+                    lower_memory_dimension(&mut limits[index], dimension);
+                    assert_eq!(
+                        check(total, limits),
+                        Err(M1BootSourceEncodeError::ApprovalMismatch),
+                        "Catalog {catalog_bytes}, root {index}, dimension {dimension}"
+                    );
+                }
+            }
+            for dimension in 0..3 {
+                let mut workspace = total;
+                lower_memory_dimension(&mut workspace, dimension);
+                assert_eq!(
+                    check(workspace, minimum.clone()),
+                    Err(M1BootSourceEncodeError::ApprovalMismatch),
+                    "Catalog {catalog_bytes}, workspace dimension {dimension}"
+                );
+            }
+            assert_eq!(check(total, vec![total; 9]), Ok(()));
+        }
+    }
+
     fn add_memory_usage(total: &mut MemoryPageLimits, usage: MemoryPageLimits) {
         total.virtual_pages += usage.virtual_pages;
         total.preserve_pages += usage.preserve_pages;
@@ -1084,7 +1364,7 @@ pub(crate) mod tests {
                      bytes: &[u8],
                      kernel: &KernelElfArtifact| {
             let bundle = BootBundleView::parse(bytes).unwrap();
-            let usage: Vec<_> = (0..approved.roots().roots().len())
+            let mut usage: Vec<_> = (0..approved.roots().roots().len())
                 .map(|index| {
                     RootImagePlanView::parse(bundle.object_bytes(index * 4).unwrap())
                         .unwrap()
@@ -1092,6 +1372,24 @@ pub(crate) mod tests {
                         .unwrap()
                 })
                 .collect();
+            if approved.is_system() {
+                add_memory_usage(
+                    &mut usage[7],
+                    MemoryPageLimits {
+                        virtual_pages: 512,
+                        preserve_pages: 80,
+                        resident_pages: 80,
+                    },
+                );
+                add_memory_usage(
+                    &mut usage[8],
+                    MemoryPageLimits {
+                        virtual_pages: 48,
+                        preserve_pages: 48,
+                        resident_pages: 48,
+                    },
+                );
+            }
             let mut total = MemoryPageLimits {
                 virtual_pages: 0,
                 preserve_pages: 0,
@@ -1133,7 +1431,7 @@ pub(crate) mod tests {
                 );
             }
 
-            // Child ceilings may overlap; admission sums actual plan usage, not the ceilings.
+            // Child ceilings may overlap; admission sums plan plus necessary startup demand.
             let overlapping = vec![total; usage.len()];
             let approval = approval_with_memory(approved, total, overlapping);
             assert_eq!(
@@ -1437,10 +1735,11 @@ pub(crate) mod tests {
                 } else {
                     [0x60 + index as u8; 32]
                 },
-                entry_contract: if index == 0 {
-                    shared::system_boot::PM_ENTRY_CONTRACT_ID
-                } else {
-                    EntryContractId::new([index as u8 + 1; 16]).unwrap()
+                entry_contract: match index {
+                    0 => shared::system_boot::PM_ENTRY_CONTRACT_ID,
+                    7 => shared::system_boot::PACKAGE_ENTRY_CONTRACT_ID,
+                    8 => shared::system_boot::ASSEMBLER_ENTRY_CONTRACT_ID,
+                    _ => EntryContractId::new([index as u8 + 1; 16]).unwrap(),
                 },
                 execution_class: ExecutionClass::NativeRv64Integer,
                 kernel_abi_revision: KERNEL_ABI_REVISION,

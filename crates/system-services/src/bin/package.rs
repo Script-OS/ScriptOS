@@ -103,7 +103,7 @@ mod native {
     /// One bounded arena for the retained catalog, record/mapping scratch, complete objects and
     /// the shared verifier's temporary tables. MM accounts both this reservation and each Commit;
     /// a package that exceeds the available budget fails before Ready, never skips a check.
-    const HEAP_PAGES: usize = (2 * 1024 * 1024) / PAGE;
+    const HEAP_PAGES: usize = PACKAGE_HEAP_ARENA_BYTES / PAGE;
     static HEAP_PAGES_STORAGE: Local<[Page; HEAP_PAGES]> =
         Local(UnsafeCell::new([const { Page::EMPTY }; HEAP_PAGES]));
 
