@@ -3839,9 +3839,10 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                     self.endpoint_count += 1;
                 }
             }
-            if self.endpoint_count != self.blueprint.requirements.endpoint_objects as usize {
-                return Err(BootMaterializerError::WrongTransaction);
-            }
+            #[cfg(feature = "c4-memory-import")]
+            let mut prepared_peer_endpoints = 0usize;
+            #[cfg(not(feature = "c4-memory-import"))]
+            let prepared_peer_endpoints = 0usize;
 
             for root_index in 0..self.blueprint.root_count as usize {
                 let root = self
@@ -3953,10 +3954,38 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                             device_profile,
                             devices,
                         )?,
-                        // The signed/static approval is not a local endpoint producer. Actual
-                        // imports require the original paired channel/export owners; never feed
-                        // their symbolic key or absent local index to find_endpoint_for_intent.
                         BootHandleSourceKind::M1SystemEndpointClient => {
+                            #[cfg(feature = "c4-memory-import")]
+                            {
+                                let endpoint = endpoints
+                                    .prepare_boot_system_peer_import(
+                                        transaction,
+                                        self.root_launch_draft(root_index)?,
+                                        root_index,
+                                        handle_index,
+                                    )
+                                    .map_err(BootMaterializerError::AuthorityRejected)?;
+                                let prepared = match endpoints
+                                    .current_revocation(endpoint)
+                                    .and_then(|revocation| {
+                                        PreparedBootInitialHandle::from_typed_producer(
+                                            intent.target_slot,
+                                            endpoint,
+                                            GrantCeiling::new(bounds, revocation),
+                                        )
+                                    }) {
+                                    Ok(prepared) => prepared,
+                                    Err(status) => {
+                                        endpoints.release(endpoint);
+                                        return Err(BootMaterializerError::AuthorityRejected(
+                                            status,
+                                        ));
+                                    }
+                                };
+                                prepared_peer_endpoints += 1;
+                                prepared
+                            }
+                            #[cfg(not(feature = "c4-memory-import"))]
                             return Err(BootMaterializerError::AuthorityRejected(
                                 KernelStatus::OperationDenied,
                             ));
@@ -3976,6 +4005,11 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
             }
             if self.prepared_initial_handle_count
                 != self.blueprint.requirements.initial_handle_slots as usize
+            {
+                return Err(BootMaterializerError::WrongTransaction);
+            }
+            if self.endpoint_count + prepared_peer_endpoints
+                != self.blueprint.requirements.endpoint_objects as usize
             {
                 return Err(BootMaterializerError::WrongTransaction);
             }
@@ -4702,7 +4736,19 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                     HandleType::AuditStream => {
                         invocations.preflight_audit_unpublished_return(object)
                     }
-                    HandleType::Process | HandleType::StartPermit | HandleType::Endpoint => Ok(()),
+                    HandleType::Endpoint => self
+                        .preflight_initial_endpoint_return(
+                            endpoints,
+                            root_index,
+                            handle_index,
+                            object,
+                            Some(pm_root_index),
+                        )
+                        .map_err(|error| match error {
+                            BootMaterializerError::AuthorityRejected(status) => status,
+                            _ => KernelStatus::StalePermit,
+                        }),
+                    HandleType::Process | HandleType::StartPermit => Ok(()),
                     _ => Err(KernelStatus::WrongHandleType),
                 };
                 result.map_err(BootMaterializerError::AuthorityRejected)?;
@@ -4926,7 +4972,21 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
             || self.reserved_page_count != self.blueprint.requirements.resident_pages() as usize
             || self.prepared_initial_handle_count
                 != self.blueprint.requirements.initial_handle_slots as usize
-            || self.endpoint_count != self.blueprint.requirements.endpoint_objects as usize
+            // Local clients may alias their provider's Endpoint. Peer imports have their own
+            // receiver-local identity. Count unique actual objects in the original staged journal;
+            // endpoint_count remains solely the local publication/permit journal length.
+            || self
+                .initial_handle_objects
+                .iter()
+                .enumerate()
+                .filter(|(index, object)| {
+                    object.is_some_and(|object| {
+                        object.kind == HandleType::Endpoint
+                            && !self.initial_handle_objects[..*index].contains(&Some(object))
+                    })
+                })
+                .count()
+                != self.blueprint.requirements.endpoint_objects as usize
             || self
                 .initial_handle_objects
                 .iter()
@@ -7875,7 +7935,12 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                 .map_err(BootMaterializerError::AuthorityRejected)?;
         }
 
-        for object in self.initial_handle_objects.iter().flatten().copied() {
+        for (index, object) in self
+            .initial_handle_objects
+            .iter()
+            .enumerate()
+            .filter_map(|(index, object)| object.map(|object| (index, object)))
+        {
             let result = match object.kind {
                 HandleType::BootMemoryHandoff => handoff.preflight_unpublished_return(object),
                 HandleType::MemoryControl => memory_control.preflight_unpublished_return(object),
@@ -7883,12 +7948,71 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                     machine_facets.preflight_unpublished_return(object)
                 }
                 HandleType::Device => devices.preflight_unpublished_return(object),
-                HandleType::Process | HandleType::StartPermit | HandleType::Endpoint => continue,
+                HandleType::Endpoint => {
+                    self.preflight_initial_endpoint_return(
+                        endpoints,
+                        index / MAX_INITIAL_HANDLE_ENTRIES,
+                        index % MAX_INITIAL_HANDLE_ENTRIES,
+                        object,
+                        None,
+                    )?;
+                    continue;
+                }
+                HandleType::Process | HandleType::StartPermit => continue,
                 _ => endpoints.current_revocation(object).map(|_| ()),
             };
             result.map_err(BootMaterializerError::AuthorityRejected)?;
         }
         Ok(())
+    }
+
+    fn preflight_initial_endpoint_return<
+        const ENDPOINTS: usize,
+        const QUEUE: usize,
+        const THREADS: usize,
+        const SOURCES: usize,
+        const REGISTRATIONS: usize,
+    >(
+        &self,
+        endpoints: &EndpointAuthority<'_, ENDPOINTS, QUEUE, THREADS, SOURCES, REGISTRATIONS>,
+        root_index: usize,
+        handle_index: usize,
+        object: ObjectRef,
+        excluded_root: Option<usize>,
+    ) -> Result<(), BootMaterializerError> {
+        if self.endpoint_journal[..self.endpoint_count]
+            .iter()
+            .flatten()
+            .any(|record| record.endpoint == object)
+        {
+            // The preceding complete local-provider journal preflight fixed its exact refcount.
+            return Ok(());
+        }
+        let root = self
+            .blueprint
+            .root(root_index)
+            .ok_or(BootMaterializerError::WrongRoot)?;
+        let references = self
+            .initial_handle_objects
+            .iter()
+            .enumerate()
+            .filter(|(index, candidate)| {
+                excluded_root != Some(*index / MAX_INITIAL_HANDLE_ENTRIES)
+                    && candidate.is_some_and(|candidate| candidate == object)
+            })
+            .count();
+        let references =
+            u32::try_from(references).map_err(|_| BootMaterializerError::WrongPhase)?;
+        endpoints
+            .preflight_boot_peer_import_reference_set(
+                object,
+                self.root_launch_draft(root_index)?,
+                root.root_index,
+                handle_index as u32,
+                root.initial_handle_plan_digest,
+                references,
+            )
+            .map_err(BootMaterializerError::AuthorityRejected)
     }
 
     fn commit_endpoint_permit_abort<const PUBLICATION_PERMITS: usize>(

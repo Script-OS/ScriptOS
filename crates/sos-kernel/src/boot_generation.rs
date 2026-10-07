@@ -2653,7 +2653,11 @@ fn derive_boot_generation_blueprint(
                     error,
                 }
             })?;
-            if intent.source_kind == BootHandleSourceKind::EndpointProvider {
+            if matches!(
+                intent.source_kind,
+                BootHandleSourceKind::EndpointProvider
+                    | BootHandleSourceKind::M1SystemEndpointClient
+            ) {
                 endpoint_objects = endpoint_objects
                     .checked_add(1)
                     .ok_or(BootGenerationVerificationError::BlueprintCapacityExceeded)?;
@@ -6409,6 +6413,8 @@ pub(crate) mod tests {
             1,
             2,
         )
+        .unwrap()
+        .with_m1_local_source(source.m1_local_source())
         .unwrap();
         BootInventoryBoundReceipt::from_test(
             facts,
@@ -6440,7 +6446,18 @@ pub(crate) mod tests {
     fn exact_inventory_frozen(ledger: &BootGenerationLedger) -> BootInventoryFrozenReceipt {
         let resident = ledger.pending_source_release().unwrap();
         let bound = ledger.inventory_bound_receipt().unwrap();
-        BootInventoryFrozenReceipt::from_test(bound, source_release(resident)).unwrap()
+        let release = if let Some(local) = bound.facts().m1_local_source() {
+            BootBundleSourceReleaseReceipt::from_m1_local(
+                local,
+                resident.generation().raw(),
+                resident.materialized_operation_digest(),
+                resident.root_set_digest(),
+            )
+            .unwrap()
+        } else {
+            source_release(resident)
+        };
+        BootInventoryFrozenReceipt::from_test(bound, release).unwrap()
     }
 
     fn acknowledge_exact_source(
@@ -22063,5 +22080,865 @@ pub(crate) mod tests {
         assert_eq!(ledger.health().unwrap().ready_mask, 0b111);
         core::mem::forget(boot);
         core::mem::forget(resident);
+    }
+    // Suggested additions inside `boot_generation.rs`'s existing `#[cfg(test)]` module.
+    // Host-only shape; `normal_peer_endpoint_fixture` still uses an explicit synthetic M1-local
+    // receipt/lease and does not stand in for a real NORMAL4 source, Live provider, or guest VM.
+    // Requires the fixture extension described after these tests: signed root-2 local provider.
+
+    #[cfg(feature = "c4-memory-import")]
+    type FourRootMaterializerAuth =
+        StartCommitAuthority<4, 4, 4, 8, 4, 4, NoopPublication<4, 8>, 68>;
+    #[cfg(feature = "c4-memory-import")]
+    type FourRootMaterializerPages = ResidentPageAuthority<32, 1>;
+
+    #[cfg(feature = "c4-memory-import")]
+    fn heap_four_root_lifecycle() -> Box<FourRootMaterializerAuth> {
+        let mut boxed = Box::<FourRootMaterializerAuth>::new_uninit();
+        FourRootMaterializerAuth::init_into(&mut *boxed, NoopPublication::<4, 8>::new());
+        // SAFETY: init_into initializes every authority field.
+        unsafe { boxed.assume_init() }
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    fn advance_four_root_fixture_to_launch_drafts(
+        materializer: &mut BootRootMaterializer<12, 28, 4>,
+        transaction: &mut BootGenerationMaterialization<'_, '_>,
+        fault: &mut TestFaultAuthority<4, 4>,
+        lifecycle: &mut FourRootMaterializerAuth,
+        resident: &mut FourRootMaterializerPages,
+        gateway: &mut FixtureBootResidentGateway,
+    ) {
+        assert_eq!(transaction.blueprint().root_count, 4);
+        let mut layouts = [None; 4];
+        let mut spaces = [None; 4];
+
+        for root_index in 0..4 {
+            let space = lifecycle.address_space_begin().unwrap();
+            let address_space = AddressSpaceId::new(space.slot, space.generation).unwrap();
+            let layout = root_layout(transaction, root_index, address_space);
+            materializer
+                .reserve_root_lifecycle_capacity(transaction, root_index, space, lifecycle)
+                .unwrap();
+            spaces[root_index] = Some(space);
+            layouts[root_index] = Some(layout);
+        }
+        for root_index in 0..4 {
+            materializer
+                .reserve_root_capacity(
+                    transaction,
+                    root_index,
+                    layouts[root_index].as_ref().unwrap(),
+                    spaces[root_index].unwrap(),
+                    lifecycle,
+                    resident,
+                )
+                .unwrap();
+        }
+        for (root_index, layout) in layouts.iter().flatten().enumerate() {
+            let prepared = materializer
+                .prepare_root(transaction, root_index, layout)
+                .unwrap();
+            materializer.commit_root(prepared).unwrap();
+        }
+        materializer.complete_object_registry().unwrap();
+        materializer.prepare_mapping_records(lifecycle).unwrap();
+        materializer.prepare_initial_view_tokens(fault).unwrap();
+        while !materializer
+            .materialize_next_backing(transaction, gateway, resident)
+            .unwrap()
+        {}
+        while !materializer
+            .prepare_next_page_install(transaction, lifecycle, fault, gateway, resident)
+            .unwrap()
+        {}
+        materializer
+            .publish_prepared_pages(transaction, lifecycle, fault, resident)
+            .unwrap();
+        assert_eq!(
+            transaction.phase(),
+            BootGenerationPhase::RootViewsUnpublished
+        );
+        while !materializer
+            .materialize_next_import_window(transaction, lifecycle, gateway, resident)
+            .unwrap()
+        {}
+        materializer.seal_published_layouts(lifecycle).unwrap();
+        materializer
+            .seal_root_launch_drafts(
+                transaction,
+                &mut FixtureBootMonotonic {
+                    calls: 0,
+                    result: Ok(Deadline::new(1_000, 9)),
+                },
+                lifecycle,
+            )
+            .unwrap();
+    }
+
+    #[test]
+    #[cfg(feature = "c4-memory-import")]
+    fn four_root_peer_producers_stage_then_normalize_and_rollback_before_any_start() {
+        let mut audit_invocations = InvocationArena::<4>::new();
+        let (bytes, policy, receipt, lease) =
+            crate::formal_bootstrap::local_compiler_tests::normal_peer_endpoint_fixture();
+        let authenticated = verify_authenticated_boot_bundle(&bytes, receipt).unwrap();
+        let semantic = verify_boot_root_plans(authenticated, &policy).unwrap();
+        let source = prepare_boot_generation_materialization(semantic, lease).unwrap();
+        let mut ledger = BootGenerationLedger::new();
+        let mut transaction = ledger.begin(source).unwrap();
+        bind_test_inventory(&mut transaction);
+        assert_eq!(transaction.blueprint().requirements.mapping_records, 12);
+        assert_eq!(transaction.blueprint().requirements.resident_pages(), 28);
+        assert_eq!(transaction.blueprint().requirements.endpoint_objects, 2);
+
+        let mut materializer = boxed_materializer::<12, 28, 4>(&transaction).unwrap();
+        let mut lifecycle = heap_four_root_lifecycle();
+        let mut resident = FourRootMaterializerPages::new(ResidentCapabilityKey::for_test());
+        let mut gateway = FixtureBootResidentGateway::new();
+        let mut fault = TestFaultAuthority::<4, 4>::armed_for_test();
+        advance_four_root_fixture_to_launch_drafts(
+            &mut materializer,
+            &mut transaction,
+            &mut fault,
+            &mut lifecycle,
+            &mut resident,
+            &mut gateway,
+        );
+
+        let mut endpoint_arena = EndpointArena::<2, 4>::new();
+        let mut endpoint_waits = WaitCore::<4, 4, 0>::new();
+        let mut publication_permits = PublicationPermitArena::<1>::new();
+        let mut handoff = BootMemoryHandoffAuthority::new();
+        let mut memory_control = heap_memory_control();
+        let mut machine_facets = BootMachineFacetAuthority::new();
+        let mut endpoint_authority =
+            EndpointAuthority::new(&mut endpoint_arena, &mut endpoint_waits);
+
+        materializer
+            .prepare_initial_handle_producers(
+                &mut transaction,
+                &mut lifecycle,
+                &mut endpoint_authority,
+                &mut publication_permits,
+                &mut handoff,
+                &mut memory_control,
+                &mut machine_facets,
+                &mut DeviceAuthority::<0, 0>::new(),
+                &mut audit_invocations,
+            )
+            .unwrap();
+        let provider_key = transaction
+            .initial_handle_approval(2, 0)
+            .unwrap()
+            .intent()
+            .resource_key;
+        let peer = materializer.initial_handle_object(3, 0).unwrap();
+        let provider = materializer.initial_handle_object(2, 0).unwrap();
+        assert_eq!(materializer.initial_handle_object(3, 1), Some(provider));
+        assert_ne!(provider, peer);
+        let (provider_root, journal_provider, provider_permit) = materializer
+            .endpoint_publication_permit(provider_key)
+            .unwrap();
+        assert_eq!(journal_provider, provider);
+        let provider_process = materializer
+            .root_launch_draft_for_test(provider_root as usize)
+            .unwrap()
+            .process();
+        assert_eq!(
+            endpoint_authority.publication(provider),
+            Err(KernelStatus::OperationDenied)
+        );
+
+        materializer
+            .stage_prepared_initial_handles(
+                &mut lifecycle,
+                &mut endpoint_authority,
+                &mut publication_permits,
+                &mut handoff,
+                &mut memory_control,
+                &mut machine_facets,
+                &mut DeviceAuthority::<0, 0>::new(),
+                &mut audit_invocations,
+            )
+            .unwrap();
+        materializer
+            .commit_resident_receipts(&mut transaction)
+            .unwrap();
+        drop(transaction);
+        assert_eq!(ledger.phase(), BootGenerationPhase::SourceReleasePending);
+
+        // `abort_prepublication` rejects after page publication/staging. The existing typed path is
+        // normalize staged producer/table state first, then let D130 roll back published pages.
+        // A hidden import reference must reject the complete batch before any provider
+        // permit or staged table is consumed; restoring the exact original set permits handback.
+        let before_health = ledger.health();
+        let before_provider = endpoint_authority.current_revocation(provider);
+        let before_peer = endpoint_authority.current_revocation(peer);
+        endpoint_authority.retain(peer).unwrap();
+        assert_eq!(
+            materializer.normalize_unpublished_initial_handle_state(
+                &ledger,
+                &mut lifecycle,
+                &mut endpoint_authority,
+                &mut publication_permits,
+                &mut handoff,
+                &mut memory_control,
+                &mut machine_facets,
+                &mut DeviceAuthority::<0, 0>::new(),
+                &mut audit_invocations,
+            ),
+            Err(BootMaterializerError::AuthorityRejected(
+                KernelStatus::StalePermit
+            ))
+        );
+        assert_eq!(ledger.health(), before_health);
+        assert_eq!(
+            endpoint_authority.current_revocation(provider),
+            before_provider
+        );
+        assert_eq!(endpoint_authority.current_revocation(peer), before_peer);
+        assert_eq!(materializer.initial_handle_object(2, 0), Some(provider));
+        assert_eq!(materializer.initial_handle_object(3, 0), Some(peer));
+        assert_eq!(materializer.initial_handle_object(3, 1), Some(provider));
+        assert!(publication_permits
+            .preflight_abort_prepared(provider_permit, provider, provider_process)
+            .is_ok());
+        endpoint_authority.release(peer);
+
+        assert_eq!(
+            materializer.normalize_unpublished_initial_handle_state(
+                &ledger,
+                &mut lifecycle,
+                &mut endpoint_authority,
+                &mut publication_permits,
+                &mut handoff,
+                &mut memory_control,
+                &mut machine_facets,
+                &mut DeviceAuthority::<0, 0>::new(),
+                &mut audit_invocations,
+            ),
+            Ok(true)
+        );
+        assert_eq!(materializer.initial_handle_object(2, 0), None);
+        assert_eq!(materializer.initial_handle_object(3, 0), None);
+        assert_eq!(materializer.endpoint_publication_permit(provider_key), None);
+        assert_eq!(
+            endpoint_authority.current_revocation(peer),
+            Err(KernelStatus::StaleHandle)
+        );
+        assert_eq!(
+            endpoint_authority.current_revocation(provider),
+            Err(KernelStatus::StaleHandle)
+        );
+        assert_eq!(
+            publication_permits.preflight_abort_prepared(
+                provider_permit,
+                provider,
+                provider_process
+            ),
+            Err(KernelStatus::StaleHandle)
+        );
+
+        let rollback = materializer
+            .rollback_published_pages(
+                Some(&mut ledger),
+                &mut lifecycle,
+                &mut fault,
+                &mut gateway,
+                &mut ObjectAuthority::<0, 0>::new(),
+                endpoint_authority.wait_core_mut(),
+                &mut resident,
+            )
+            .unwrap()
+            .retired_receipt()
+            .unwrap();
+        assert_eq!(rollback.released_objects(), 12);
+        assert_eq!(rollback.released_pages(), 28);
+        assert_eq!(ledger.phase(), BootGenerationPhase::InventoryBound);
+        assert_eq!(
+            endpoint_authority.current_revocation(peer),
+            Err(KernelStatus::StaleHandle)
+        );
+        assert_eq!(
+            endpoint_authority.current_revocation(provider),
+            Err(KernelStatus::StaleHandle)
+        );
+    }
+
+    #[test]
+    #[cfg(feature = "c4-memory-import")]
+    fn four_root_peer_provider_and_import_are_reclaimed_after_pm_start_failure() {
+        let mut audit_invocations = InvocationArena::<4>::new();
+        let (bytes, policy, receipt, lease) =
+            crate::formal_bootstrap::local_compiler_tests::normal_peer_endpoint_fixture();
+        let authenticated = verify_authenticated_boot_bundle(&bytes, receipt).unwrap();
+        let semantic = verify_boot_root_plans(authenticated, &policy).unwrap();
+        let source = prepare_boot_generation_materialization(semantic, lease).unwrap();
+        let mut ledger = BootGenerationLedger::new();
+        let mut transaction = ledger.begin(source).unwrap();
+        bind_test_inventory(&mut transaction);
+        assert_eq!(transaction.blueprint().requirements.endpoint_objects, 2);
+
+        let mut materializer = boxed_materializer::<12, 28, 4>(&transaction).unwrap();
+        let mut lifecycle = heap_four_root_lifecycle();
+        let mut resident = FourRootMaterializerPages::new(ResidentCapabilityKey::for_test());
+        let mut gateway = FixtureBootResidentGateway::new();
+        let mut fault = TestFaultAuthority::<4, 4>::armed_for_test();
+        advance_four_root_fixture_to_launch_drafts(
+            &mut materializer,
+            &mut transaction,
+            &mut fault,
+            &mut lifecycle,
+            &mut resident,
+            &mut gateway,
+        );
+
+        let mut endpoint_arena = EndpointArena::<2, 4>::new();
+        let mut endpoint_waits = WaitCore::<4, 4, 0>::new();
+        let mut publication_permits = PublicationPermitArena::<1>::new();
+        let mut handoff = BootMemoryHandoffAuthority::new();
+        let mut memory_control = heap_memory_control();
+        let mut machine_facets = BootMachineFacetAuthority::new();
+        let mut endpoint_authority =
+            EndpointAuthority::new(&mut endpoint_arena, &mut endpoint_waits);
+
+        materializer
+            .prepare_initial_handle_producers(
+                &mut transaction,
+                &mut lifecycle,
+                &mut endpoint_authority,
+                &mut publication_permits,
+                &mut handoff,
+                &mut memory_control,
+                &mut machine_facets,
+                &mut DeviceAuthority::<0, 0>::new(),
+                &mut audit_invocations,
+            )
+            .unwrap();
+        let provider_key = transaction
+            .initial_handle_approval(2, 0)
+            .unwrap()
+            .intent()
+            .resource_key;
+        let peer = materializer.initial_handle_object(3, 0).unwrap();
+        let provider = materializer.initial_handle_object(2, 0).unwrap();
+        assert_eq!(materializer.initial_handle_object(3, 1), Some(provider));
+        assert_ne!(provider, peer);
+        let provider_process = materializer
+            .root_launch_draft_for_test(2)
+            .unwrap()
+            .process();
+        let pm_process = materializer.initial_handle_object(0, 0).unwrap();
+        let (_, journal_provider, provider_permit) = materializer
+            .endpoint_publication_permit(provider_key)
+            .unwrap();
+        assert_eq!(journal_provider, provider);
+        assert_eq!(
+            endpoint_authority.publication(provider),
+            Err(KernelStatus::OperationDenied)
+        );
+        let mm_permit = materializer.initial_handle_object(0, 1).unwrap();
+        let mm_process = materializer
+            .root_launch_draft_for_test(1)
+            .unwrap()
+            .process();
+
+        materializer
+            .stage_prepared_initial_handles(
+                &mut lifecycle,
+                &mut endpoint_authority,
+                &mut publication_permits,
+                &mut handoff,
+                &mut memory_control,
+                &mut machine_facets,
+                &mut DeviceAuthority::<0, 0>::new(),
+                &mut audit_invocations,
+            )
+            .unwrap();
+        materializer
+            .commit_resident_receipts(&mut transaction)
+            .unwrap();
+        drop(transaction);
+        acknowledge_exact_source(&mut ledger).unwrap();
+
+        assert_eq!(
+            materializer.start_pm(
+                &mut ledger,
+                &mut lifecycle,
+                &mut endpoint_authority,
+                &mut publication_permits,
+                &mut handoff,
+                &mut memory_control,
+                &mut machine_facets,
+                &mut DeviceAuthority::<0, 0>::new(),
+                &mut fault,
+                &mut resident,
+                Deadline::new(u64::MAX, 9),
+            ),
+            Err(BootMaterializerError::AuthorityRejected(
+                KernelStatus::DeadlineExceeded
+            ))
+        );
+        assert!(ledger.is_exact_pm_start_failed());
+        assert_eq!(ledger.health().unwrap().started_mask, 0);
+        assert_eq!(
+            lifecycle.process_lifecycle(pm_process),
+            Ok(ProcessLifecycle::ExitPending)
+        );
+
+        // A hidden import reference must reject the complete batch before any provider
+        // permit or staged table is consumed; restoring the exact original set permits handback.
+        let before_health = ledger.health();
+        let before_provider = endpoint_authority.current_revocation(provider);
+        let before_peer = endpoint_authority.current_revocation(peer);
+        endpoint_authority.retain(peer).unwrap();
+        assert_eq!(
+            materializer.normalize_pm_start_failed_children(
+                &mut ledger,
+                &mut lifecycle,
+                &mut endpoint_authority,
+                &mut publication_permits,
+                &mut handoff,
+                &mut memory_control,
+                &mut machine_facets,
+                &mut DeviceAuthority::<0, 0>::new(),
+                &mut audit_invocations,
+            ),
+            Err(BootMaterializerError::AuthorityRejected(
+                KernelStatus::StalePermit
+            ))
+        );
+        assert_eq!(ledger.health(), before_health);
+        assert_eq!(
+            endpoint_authority.current_revocation(provider),
+            before_provider
+        );
+        assert_eq!(endpoint_authority.current_revocation(peer), before_peer);
+        assert_eq!(materializer.initial_handle_object(2, 0), Some(provider));
+        assert_eq!(materializer.initial_handle_object(3, 0), Some(peer));
+        assert_eq!(materializer.initial_handle_object(3, 1), Some(provider));
+        assert!(publication_permits
+            .preflight_abort_prepared(provider_permit, provider, provider_process)
+            .is_ok());
+        endpoint_authority.release(peer);
+
+        assert_eq!(
+            materializer.normalize_pm_start_failed_children(
+                &mut ledger,
+                &mut lifecycle,
+                &mut endpoint_authority,
+                &mut publication_permits,
+                &mut handoff,
+                &mut memory_control,
+                &mut machine_facets,
+                &mut DeviceAuthority::<0, 0>::new(),
+                &mut audit_invocations,
+            ),
+            Ok(true)
+        );
+        assert_eq!(
+            ledger.resolve_start_permit_wait_source(mm_permit, START_PERMIT_READY_TERMINAL),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(materializer.endpoint_publication_permit(provider_key), None);
+        assert_eq!(
+            endpoint_authority.current_revocation(peer),
+            Err(KernelStatus::StaleHandle)
+        );
+        assert_eq!(
+            endpoint_authority.current_revocation(provider),
+            Err(KernelStatus::StaleHandle)
+        );
+        assert_eq!(
+            publication_permits.preflight_abort_prepared(
+                provider_permit,
+                provider,
+                provider_process,
+            ),
+            Err(KernelStatus::StaleHandle)
+        );
+
+        let rollback = materializer
+            .rollback_published_pages(
+                Some(&mut ledger),
+                &mut lifecycle,
+                &mut fault,
+                &mut gateway,
+                &mut ObjectAuthority::<0, 0>::new(),
+                endpoint_authority.wait_core_mut(),
+                &mut resident,
+            )
+            .unwrap()
+            .retired_receipt()
+            .unwrap();
+        assert_eq!(rollback.released_objects(), 12);
+        assert_eq!(rollback.released_pages(), 28);
+        assert_eq!(ledger.phase(), BootGenerationPhase::Unhealthy);
+        assert_eq!(
+            lifecycle.process_lifecycle(mm_process),
+            Ok(ProcessLifecycle::Completed)
+        );
+    }
+    // Suggested additions inside boot_generation.rs's existing #[cfg(test)] module.
+    // Host-only synthetic NORMAL-shaped fixture; this does not claim a real NORMAL4 producer,
+    // guest VM, or trusted source authority. Reuses FourRootMaterializerAuth/Pages,
+    // heap_four_root_lifecycle, advance_four_root_fixture_to_launch_drafts, and the existing
+    // FixtureBootResidentGateway from the preceding four-root fixture tests.
+
+    #[cfg(feature = "c4-memory-import")]
+    #[derive(Clone, Copy)]
+    enum FourRootConsumerAction {
+        StartAndCheckPeerRoute,
+        AbandonUnstartedConsumer,
+        PmTerminationWithConsumerPending,
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    fn four_root_peer_after_mm_ready(action: FourRootConsumerAction) {
+        let mut audit_invocations = InvocationArena::<4>::new();
+        let (bytes, policy, receipt, lease) =
+            crate::formal_bootstrap::local_compiler_tests::normal_peer_endpoint_fixture();
+        let authenticated = verify_authenticated_boot_bundle(&bytes, receipt).unwrap();
+        let semantic = verify_boot_root_plans(authenticated, &policy).unwrap();
+        let source = prepare_boot_generation_materialization(semantic, lease).unwrap();
+        let mut ledger = BootGenerationLedger::new();
+        let mut transaction = ledger.begin(source).unwrap();
+        bind_test_inventory(&mut transaction);
+        assert_eq!(transaction.blueprint().requirements.mapping_records, 12);
+        assert_eq!(transaction.blueprint().requirements.resident_pages(), 28);
+        assert_eq!(transaction.blueprint().requirements.endpoint_objects, 2);
+
+        // Match the existing live-root fixtures: a failed host assertion must not unwind a
+        // still-owned boot journal. On the successful path its original MM commit retires it.
+        let mut materializer =
+            ManuallyDrop::new(boxed_materializer::<12, 28, 4>(&transaction).unwrap());
+        let ready_contracts: [[u8; 32]; 4] = core::array::from_fn(|index| {
+            transaction
+                .blueprint_ref()
+                .root(index)
+                .unwrap()
+                .ready_contract_digest
+        });
+        let mut lifecycle = heap_four_root_lifecycle();
+        let mut resident = FourRootMaterializerPages::new(ResidentCapabilityKey::for_test());
+        let mut resident_gateway = FixtureBootResidentGateway::new();
+        let mut fault = TestFaultAuthority::<4, 4>::armed_for_test();
+        advance_four_root_fixture_to_launch_drafts(
+            &mut materializer,
+            &mut transaction,
+            &mut fault,
+            &mut lifecycle,
+            &mut resident,
+            &mut resident_gateway,
+        );
+
+        let mut endpoint_arena = EndpointArena::<2, 4>::new();
+        let mut endpoint_waits = WaitCore::<4, 4, 0>::new();
+        let mut publication_permits = PublicationPermitArena::<1>::new();
+        let mut handoff = BootMemoryHandoffAuthority::new();
+        let mut memory_control = heap_memory_control();
+        let mut machine_facets = BootMachineFacetAuthority::new();
+        let mut endpoint_authority =
+            EndpointAuthority::new(&mut endpoint_arena, &mut endpoint_waits);
+        materializer
+            .prepare_initial_handle_producers(
+                &mut transaction,
+                &mut lifecycle,
+                &mut endpoint_authority,
+                &mut publication_permits,
+                &mut handoff,
+                &mut memory_control,
+                &mut machine_facets,
+                &mut DeviceAuthority::<0, 0>::new(),
+                &mut audit_invocations,
+            )
+            .unwrap();
+
+        // PM slots: ProcessSelf, then permits for MM, Root2 provider, Root3 consumer.
+        let pm_process = materializer.initial_handle_object(0, 0).unwrap();
+        let mm_permit = materializer.initial_handle_object(0, 1).unwrap();
+        let provider_permit = materializer.initial_handle_object(0, 2).unwrap();
+        let consumer_permit = materializer.initial_handle_object(0, 3).unwrap();
+        let mm_process = materializer
+            .root_launch_draft_for_test(1)
+            .unwrap()
+            .process();
+        // MM handles are handoff/control; the process identity comes from its original launch draft.
+        let handoff_object = materializer.initial_handle_object(1, 0).unwrap();
+        let _memory_control_object = materializer.initial_handle_object(1, 1).unwrap();
+        let provider_process = materializer
+            .root_launch_draft_for_test(2)
+            .unwrap()
+            .process();
+        let consumer_process = materializer
+            .root_launch_draft_for_test(3)
+            .unwrap()
+            .process();
+        let provider = materializer.initial_handle_object(2, 0).unwrap();
+        let peer = materializer.initial_handle_object(3, 0).unwrap();
+        let local_alias = materializer.initial_handle_object(3, 1).unwrap();
+        assert_ne!(peer, provider);
+        assert_eq!(local_alias, provider);
+        assert_eq!(
+            endpoint_authority.publication(provider),
+            Err(KernelStatus::OperationDenied),
+            "the provider is prepared but not live/published before its actual start"
+        );
+
+        materializer
+            .stage_prepared_initial_handles(
+                &mut lifecycle,
+                &mut endpoint_authority,
+                &mut publication_permits,
+                &mut handoff,
+                &mut memory_control,
+                &mut machine_facets,
+                &mut DeviceAuthority::<0, 0>::new(),
+                &mut audit_invocations,
+            )
+            .unwrap();
+        materializer
+            .commit_resident_receipts(&mut transaction)
+            .unwrap();
+        drop(transaction);
+        acknowledge_exact_source(&mut ledger).unwrap();
+
+        materializer
+            .start_pm(
+                &mut ledger,
+                &mut lifecycle,
+                &mut endpoint_authority,
+                &mut publication_permits,
+                &mut handoff,
+                &mut memory_control,
+                &mut machine_facets,
+                &mut DeviceAuthority::<0, 0>::new(),
+                &mut fault,
+                &mut resident,
+                Deadline::new(1_001, 9),
+            )
+            .unwrap();
+        let pm_ready = ledger
+            .record_root_ready_from_lifecycle_with_wait(
+                lifecycle.preflight_boot_root_ready(pm_process).unwrap(),
+                ready_contracts[0],
+                endpoint_authority.wait_core_mut(),
+            )
+            .unwrap();
+        assert!(pm_ready.wakes().as_slice().is_empty());
+
+        let mm_started = materializer
+            .start_mm(
+                &mut ledger,
+                &mut lifecycle,
+                &mut endpoint_authority,
+                &mut publication_permits,
+                &mut handoff,
+                &mut memory_control,
+                &mut machine_facets,
+                &mut DeviceAuthority::<0, 0>::new(),
+                &mut fault,
+                &mut resident,
+                mm_permit,
+                Deadline::new(1_001, 9),
+                &mut new_boot_start_scratch::<1>(),
+            )
+            .unwrap();
+        assert!(mm_started.wakes().as_slice().is_empty());
+        let mut mm_ready_output = MaybeUninit::uninit();
+        assert_eq!(
+            materializer
+                .commit_boot_memory_handoff_and_mm_ready_outcome(
+                    &mut ledger,
+                    &mut handoff,
+                    &mut memory_control,
+                    &mut FixtureBootMemoryImportGateway::new(),
+                    lifecycle.preflight_boot_root_ready(mm_process).unwrap(),
+                    &mut lifecycle,
+                    &mut resident_gateway,
+                    &mut resident,
+                    endpoint_authority.wait_core_mut(),
+                    handoff_object,
+                    ready_contracts[1],
+                    &mut mm_ready_output,
+                )
+                .unwrap(),
+            BootMaterializerCommitOutcome::Committed
+        );
+        assert!(unsafe { mm_ready_output.assume_init_ref() }
+            .wakes()
+            .as_slice()
+            .is_empty());
+
+        // Start Root2's original local Package provider and record Ready before touching Root3.
+        let mut device_operations = ledger.issue_device_gateway_operations().unwrap();
+        let mut provider_gateway = DeviceGatewaySession::new(FixtureNoopDeviceGateway);
+        let (provider_started, provider_device_started) = start_post_mm_root(
+            &mut ledger,
+            &mut lifecycle,
+            &mut endpoint_authority,
+            &mut publication_permits,
+            &mut handoff,
+            &mut audit_invocations,
+            &mut machine_facets,
+            &mut DeviceAuthority::<0, 0>::new(),
+            &mut fault,
+            &mut resident,
+            &mut device_operations,
+            &mut provider_gateway,
+            pm_process,
+            provider_permit,
+            Deadline::new(1_001, 9),
+            &mut new_boot_start_scratch::<1>(),
+        )
+        .unwrap();
+        assert!(!provider_device_started);
+        assert_eq!(provider_started.value().process, provider_process);
+        assert!(endpoint_authority.publication(provider).is_ok());
+        let provider_ready = ledger
+            .record_root_ready_from_lifecycle_with_wait(
+                lifecycle
+                    .preflight_boot_root_ready(provider_process)
+                    .unwrap(),
+                ready_contracts[2],
+                endpoint_authority.wait_core_mut(),
+            )
+            .unwrap();
+        assert!(provider_ready.wakes().as_slice().is_empty());
+
+        match action {
+            FourRootConsumerAction::StartAndCheckPeerRoute => {
+                let (consumer_started, consumer_device_started) = start_post_mm_root(
+                    &mut ledger,
+                    &mut lifecycle,
+                    &mut endpoint_authority,
+                    &mut publication_permits,
+                    &mut handoff,
+                    &mut audit_invocations,
+                    &mut machine_facets,
+                    &mut DeviceAuthority::<0, 0>::new(),
+                    &mut fault,
+                    &mut resident,
+                    &mut device_operations,
+                    &mut provider_gateway,
+                    pm_process,
+                    consumer_permit,
+                    Deadline::new(1_001, 9),
+                    &mut new_boot_start_scratch::<1>(),
+                )
+                .unwrap();
+                assert!(!consumer_device_started);
+                assert_eq!(consumer_started.value().process, consumer_process);
+                let consumer_ready = ledger
+                    .record_root_ready_from_lifecycle_with_wait(
+                        lifecycle
+                            .preflight_boot_root_ready(consumer_process)
+                            .unwrap(),
+                        ready_contracts[3],
+                        endpoint_authority.wait_core_mut(),
+                    )
+                    .unwrap();
+                assert!(consumer_ready.wakes().as_slice().is_empty());
+                assert_eq!(ledger.health().unwrap().ready_mask, 0b1111);
+                assert!(lifecycle.sealed_caller(consumer_process).is_ok());
+                assert!(endpoint_authority.current_revocation(peer).is_ok());
+                assert_eq!(
+                    endpoint_authority.is_boot_provider(peer, consumer_process),
+                    Ok(false)
+                );
+                // The typed peer observation is not a locally published Endpoint or route.
+                assert_eq!(
+                    endpoint_authority.route(peer),
+                    Err(KernelStatus::OperationDenied)
+                );
+                assert!(endpoint_authority.publication(local_alias).is_ok());
+            }
+            FourRootConsumerAction::AbandonUnstartedConsumer => {
+                let abandoned = abandon_post_mm_root(
+                    &mut ledger,
+                    &mut lifecycle,
+                    &mut endpoint_authority,
+                    &mut publication_permits,
+                    &mut handoff,
+                    &mut audit_invocations,
+                    &mut machine_facets,
+                    &mut DeviceAuthority::<0, 0>::new(),
+                    &mut fault,
+                    &mut resident,
+                    pm_process,
+                    consumer_permit,
+                    &mut new_boot_start_scratch::<1>(),
+                )
+                .unwrap();
+                assert_eq!(abandoned.value().cause, TerminationCause::StartFailed);
+                assert_eq!(
+                    endpoint_authority.current_revocation(peer),
+                    Err(KernelStatus::StaleHandle)
+                );
+                assert!(endpoint_authority.publication(provider).is_ok());
+            }
+            FourRootConsumerAction::PmTerminationWithConsumerPending => {
+                let pm_thread = lifecycle.start_fact(pm_process).unwrap().thread;
+                endpoint_authority
+                    .wait_core_mut()
+                    .bind_thread(ThreadKey::new(pm_thread.slot, pm_thread.generation).unwrap())
+                    .unwrap();
+                let terminated = terminate_boot_pm(
+                    &mut ledger,
+                    &mut lifecycle,
+                    &mut endpoint_authority,
+                    &mut publication_permits,
+                    &mut handoff,
+                    &mut audit_invocations,
+                    &mut memory_control,
+                    &mut machine_facets,
+                    &mut DeviceAuthority::<0, 0>::new(),
+                    &mut fault,
+                    &mut resident,
+                    pm_process,
+                    ExitOperationId::new(0xB3).unwrap(),
+                    TerminationCause::ExitDeclared,
+                    TerminationActor::ProcessSelf,
+                    0xB3,
+                )
+                .unwrap();
+                assert_eq!(terminated.value().process, pm_process);
+                assert_eq!(
+                    endpoint_authority.current_revocation(peer),
+                    Err(KernelStatus::StaleHandle)
+                );
+                // PM loss sweeps pending children. The already Live provider remains owned by
+                // its original lifecycle/D90; this test must not assert a foreign provider close.
+                assert!(endpoint_authority.publication(provider).is_ok());
+                assert_eq!(
+                    lifecycle.process_lifecycle(provider_process),
+                    Ok(ProcessLifecycle::Live)
+                );
+                assert_eq!(
+                    lifecycle.process_lifecycle(consumer_process),
+                    Ok(ProcessLifecycle::ExitPending)
+                );
+            }
+        }
+        drop(ManuallyDrop::into_inner(materializer));
+    }
+
+    #[test]
+    #[cfg(feature = "c4-memory-import")]
+    fn four_root_peer_import_starts_after_original_provider_ready_but_remains_unroutable() {
+        four_root_peer_after_mm_ready(FourRootConsumerAction::StartAndCheckPeerRoute);
+    }
+
+    #[test]
+    #[cfg(feature = "c4-memory-import")]
+    fn four_root_unstarted_peer_import_can_be_abandoned_after_mm_ready() {
+        four_root_peer_after_mm_ready(FourRootConsumerAction::AbandonUnstartedConsumer);
+    }
+
+    #[test]
+    #[cfg(feature = "c4-memory-import")]
+    fn four_root_pending_peer_import_is_swept_by_pm_termination() {
+        four_root_peer_after_mm_ready(FourRootConsumerAction::PmTerminationWithConsumerPending);
     }
 }

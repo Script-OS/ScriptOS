@@ -505,7 +505,25 @@ struct LiveEndpoint<const QUEUE: usize> {
 enum EndpointSlot<const QUEUE: usize> {
     Vacant { next_generation: u32 },
     Live(LiveEndpoint<QUEUE>),
+    M1SystemImport(BootPeerEndpoint),
     Retired,
+}
+
+/// Receiver-local Endpoint identity prepared from the original borrowed boot approval. The
+/// original generation ledger owns source/VM identity; this record keeps only its local binding
+/// and the approved contract. It has no local provider, FIFO, WaitSource or publication permit.
+#[derive(Clone, Copy)]
+struct BootPeerEndpoint {
+    generation: u32,
+    revocation: RevocationStamp,
+    references: u32,
+    boot_generation: crate::lifecycle::BootGenerationId,
+    root_index: u32,
+    handle_index: u32,
+    owner: ObjectRef,
+    initial_handle_plan_digest: [u8; 32],
+    intent: shared::boot_root::InitialHandleIntent,
+    operation_mask: u16,
 }
 
 impl<const QUEUE: usize> EndpointSlot<QUEUE> {
@@ -547,7 +565,11 @@ impl<const N: usize, const QUEUE: usize> EndpointArena<N, QUEUE> {
             Some(EndpointSlot::Live(live)) if live.generation == endpoint.generation => {
                 Ok(live.revocation)
             }
-            Some(EndpointSlot::Live(_))
+            Some(EndpointSlot::M1SystemImport(peer)) if peer.generation == endpoint.generation => {
+                Ok(peer.revocation)
+            }
+            Some(EndpointSlot::M1SystemImport(_))
+            | Some(EndpointSlot::Live(_))
             | Some(EndpointSlot::Vacant { .. })
             | Some(EndpointSlot::Retired) => Err(KernelStatus::StaleHandle),
             None => Err(KernelStatus::InvalidHandle),
@@ -563,7 +585,11 @@ impl<const N: usize, const QUEUE: usize> EndpointArena<N, QUEUE> {
         validate_ref(endpoint, HandleType::Endpoint)?;
         let live = match self.slots.get(endpoint.slot as usize) {
             Some(EndpointSlot::Live(live)) if live.generation == endpoint.generation => live,
-            Some(EndpointSlot::Live(_))
+            Some(EndpointSlot::M1SystemImport(peer)) if peer.generation == endpoint.generation => {
+                return Err(KernelStatus::OperationDenied);
+            }
+            Some(EndpointSlot::M1SystemImport(_))
+            | Some(EndpointSlot::Live(_))
             | Some(EndpointSlot::Vacant { .. })
             | Some(EndpointSlot::Retired) => return Err(KernelStatus::StaleHandle),
             None => return Err(KernelStatus::InvalidHandle),
@@ -943,7 +969,9 @@ impl<
             .ok_or(KernelStatus::ResourceExhausted)?;
         let generation = match self.arena.slots[slot] {
             EndpointSlot::Vacant { next_generation } => next_generation,
-            EndpointSlot::Live(_) | EndpointSlot::Retired => unreachable!(),
+            EndpointSlot::Live(_) | EndpointSlot::M1SystemImport(_) | EndpointSlot::Retired => {
+                unreachable!()
+            }
         };
         let endpoint = ObjectRef::new(HandleType::Endpoint, slot as u32, generation)
             .ok_or(KernelStatus::ResourceExhausted)?;
@@ -967,6 +995,136 @@ impl<
             queue_len: 0,
         });
         Ok(endpoint)
+    }
+
+    /// Allocate the original arena's receiver-local identity before either root is Live/Ready.
+    /// This is a boot import preparation gate, not a live export or an RPC route. The materializer
+    /// supplies its actual draft and source-owning transaction; payload observations cannot mint.
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn prepare_boot_system_peer_import(
+        &mut self,
+        transaction: &crate::boot_generation_ledger::BootGenerationMaterialization<'_, '_>,
+        draft: &BootRootLaunchDraft,
+        root_index: usize,
+        handle_index: usize,
+    ) -> Result<ObjectRef, KernelStatus> {
+        let blueprint = transaction.blueprint_ref();
+        let root = blueprint
+            .root(root_index)
+            .ok_or(KernelStatus::StalePermit)?;
+        let approval = transaction
+            .initial_handle_approval(root_index, handle_index)
+            .map_err(|_| KernelStatus::StalePermit)?;
+        let lease = transaction
+            .source_lease()
+            .map_err(|_| KernelStatus::StalePermit)?;
+        let local = lease
+            .m1_local_source()
+            .ok_or(KernelStatus::OperationDenied)?;
+        let source = transaction
+            .root(root_index)
+            .map_err(|_| KernelStatus::StalePermit)?;
+        let context = draft.context();
+        if local.is_system()
+            || local.workspace_id() != context.workspace.workspace.raw()
+            || source.execution_context.system_workspace_id != context.workspace.workspace.raw()
+            || source.execution_context.workspace_generation != context.workspace.generation
+            || draft.boot_generation() != transaction.generation()
+            || draft.role() != root.role
+            || context.process != draft.process()
+            || context.subject
+                != (ExecutionSubject::BootRoot {
+                    generation: transaction.generation(),
+                    role: root.role,
+                })
+            || approval.bundle_digest() != blueprint.bundle_digest
+            || approval.trust_policy_epoch() != blueprint.trust_policy_epoch
+            || approval.root_index() != root.root_index
+            || approval.root_role() != root.role
+            || approval.initial_handle_plan_digest() != root.initial_handle_plan_digest
+            || approval.handle_index() != handle_index as u32
+            || approval.boot_attempt() != lease.boot_attempt()
+            || approval.physical_slot_generation() != lease.physical_slot_generation()
+            || approval.source_lease_epoch() != lease.source_lease_epoch()
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let intent = approval.intent();
+        let operation_mask = approval
+            .peer_endpoint_operation_mask()
+            .filter(|mask| {
+                shared::boot_policy::m1_system_endpoint_import_operations(
+                    false, root_index, intent, *mask,
+                )
+                .is_some()
+            })
+            .ok_or(KernelStatus::OperationDenied)?;
+        let slot = self
+            .arena
+            .slots
+            .iter()
+            .position(|slot| matches!(slot, EndpointSlot::Vacant { .. }))
+            .ok_or(KernelStatus::ResourceExhausted)?;
+        let EndpointSlot::Vacant {
+            next_generation: generation,
+        } = self.arena.slots[slot]
+        else {
+            unreachable!()
+        };
+        let endpoint = ObjectRef::new(HandleType::Endpoint, slot as u32, generation)
+            .ok_or(KernelStatus::ResourceExhausted)?;
+        let raw = RawHandle::new(endpoint.slot, endpoint.generation, endpoint.kind)
+            .ok_or(KernelStatus::ResourceExhausted)?;
+        // All fallible checks precede the sole arena write. No Wait resource is reserved.
+        self.arena.slots[slot] = EndpointSlot::M1SystemImport(BootPeerEndpoint {
+            generation,
+            revocation: RevocationStamp::new(raw.raw(), 1),
+            references: 1,
+            boot_generation: transaction.generation(),
+            root_index: root.root_index,
+            handle_index: handle_index as u32,
+            owner: draft.process(),
+            initial_handle_plan_digest: root.initial_handle_plan_digest,
+            intent,
+            operation_mask,
+        });
+        Ok(endpoint)
+    }
+
+    /// Exact handback half shared by unstaged/staged abort and PM-start-failed normalization.
+    /// The caller counts references from its original immutable initial-handle journal before
+    /// the first table/permit mutation. Local providers use their existing publication journal.
+    pub(crate) fn preflight_boot_peer_import_reference_set(
+        &self,
+        endpoint: ObjectRef,
+        draft: &BootRootLaunchDraft,
+        root_index: u32,
+        handle_index: u32,
+        initial_handle_plan_digest: [u8; 32],
+        expected_references: u32,
+    ) -> Result<(), KernelStatus> {
+        self.arena.current_revocation(endpoint)?;
+        let EndpointSlot::M1SystemImport(peer) = self.arena.slots[endpoint.slot as usize] else {
+            return Err(KernelStatus::OperationDenied);
+        };
+        if expected_references == 0
+            || peer.references != expected_references
+            || peer.boot_generation != draft.boot_generation()
+            || peer.owner != draft.process()
+            || peer.root_index != root_index
+            || peer.handle_index != handle_index
+            || peer.initial_handle_plan_digest != initial_handle_plan_digest
+            || shared::boot_policy::m1_system_endpoint_import_operations(
+                false,
+                root_index as usize,
+                peer.intent,
+                peer.operation_mask,
+            )
+            .is_none()
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok(())
     }
 
     /// Effect-free proof that a prepublication rollback owns every reference to one exact
@@ -1102,7 +1260,14 @@ impl<
         endpoint: ObjectRef,
         provider: ObjectRef,
     ) -> Result<bool, KernelStatus> {
-        Ok(self.locate(endpoint)?.provider == provider)
+        // Provider classification also runs during Start/abandon/PM-loss cleanup. An exact
+        // receiver-local import has no local provider; it still cannot enter a local route.
+        self.arena.current_revocation(endpoint)?;
+        match self.arena.slots[endpoint.slot as usize] {
+            EndpointSlot::Live(live) => Ok(live.provider == provider),
+            EndpointSlot::M1SystemImport(_) => Ok(false),
+            EndpointSlot::Vacant { .. } | EndpointSlot::Retired => unreachable!(),
+        }
     }
 
     /// [`Self::preflight_boot_publication`] 后的不可失败 half。调用方必须持有与 provider
@@ -1884,7 +2049,11 @@ impl<
         let slot = endpoint.slot as usize;
         match self.arena.slots.get(slot) {
             Some(EndpointSlot::Live(live)) if live.generation == endpoint.generation => Ok(live),
-            Some(EndpointSlot::Live(_))
+            Some(EndpointSlot::M1SystemImport(peer)) if peer.generation == endpoint.generation => {
+                Err(KernelStatus::OperationDenied)
+            }
+            Some(EndpointSlot::M1SystemImport(_))
+            | Some(EndpointSlot::Live(_))
             | Some(EndpointSlot::Vacant { .. })
             | Some(EndpointSlot::Retired) => Err(KernelStatus::StaleHandle),
             None => Err(KernelStatus::InvalidHandle),
@@ -2003,9 +2172,9 @@ impl<
     fn destroy_zero_ref(&mut self, slot: usize) -> Result<(), KernelStatus> {
         let live = match self.arena.slots[slot] {
             EndpointSlot::Live(live) => live,
-            EndpointSlot::Vacant { .. } | EndpointSlot::Retired => {
-                return Err(KernelStatus::StaleHandle)
-            }
+            EndpointSlot::Vacant { .. }
+            | EndpointSlot::M1SystemImport(_)
+            | EndpointSlot::Retired => return Err(KernelStatus::StaleHandle),
         };
         if live.references != 0 {
             return Err(KernelStatus::OperationDenied);
@@ -2034,7 +2203,7 @@ impl<
     > ObjectAccess for EndpointAuthority<'_, ENDPOINTS, QUEUE, THREADS, SOURCES, REGISTRATIONS>
 {
     fn current_revocation(&self, object: ObjectRef) -> Result<RevocationStamp, KernelStatus> {
-        Ok(self.locate(object)?.revocation)
+        self.arena.current_revocation(object)
     }
 
     fn buffer_len(&self, object: ObjectRef) -> Result<usize, KernelStatus> {
@@ -2048,6 +2217,15 @@ impl<
     }
 
     fn retain(&mut self, object: ObjectRef) -> Result<(), KernelStatus> {
+        self.arena.current_revocation(object)?;
+        if let EndpointSlot::M1SystemImport(mut peer) = self.arena.slots[object.slot as usize] {
+            peer.references = peer
+                .references
+                .checked_add(1)
+                .ok_or(KernelStatus::ResourceExhausted)?;
+            self.arena.slots[object.slot as usize] = EndpointSlot::M1SystemImport(peer);
+            return Ok(());
+        }
         let live = *self.locate(object)?;
         let mut retained = live;
         retained.references = retained
@@ -2059,6 +2237,26 @@ impl<
     }
 
     fn release(&mut self, object: ObjectRef) {
+        if self.arena.current_revocation(object).is_err() {
+            debug_assert!(false, "release requires exact live endpoint reference");
+            return;
+        }
+        if let EndpointSlot::M1SystemImport(mut peer) = self.arena.slots[object.slot as usize] {
+            peer.references = peer
+                .references
+                .checked_sub(1)
+                .expect("peer endpoint reference count cannot underflow");
+            self.arena.slots[object.slot as usize] = if peer.references != 0 {
+                EndpointSlot::M1SystemImport(peer)
+            } else if peer.generation == RawHandle::GENERATION_MASK as u32 {
+                EndpointSlot::Retired
+            } else {
+                EndpointSlot::Vacant {
+                    next_generation: peer.generation + 1,
+                }
+            };
+            return;
+        }
         let live = match self.locate(object) {
             Ok(live) => *live,
             Err(_) => {
@@ -2112,6 +2310,8 @@ fn validate_ref(object: ObjectRef, expected: HandleType) -> Result<(), KernelSta
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "c4-memory-import")]
+    extern crate std;
     use super::*;
     use crate::wait::{ThreadKey, WaitCommit, WaitSpec, WaitStart};
     use crate::{
@@ -3373,15 +3573,31 @@ mod tests {
     }
 
     fn boot_draft_with_count(life: &mut Life, initial_handle_count: u32) -> BootRootLaunchDraft {
+        boot_draft_with_context(
+            life,
+            initial_handle_count,
+            crate::lifecycle::BootGenerationId::new(91).unwrap(),
+            crate::lifecycle::RootRoleId::new(41).unwrap(),
+            crate::lifecycle::WorkspaceGeneration {
+                workspace: crate::lifecycle::WorkspaceId::new(20).unwrap(),
+                generation: 1,
+            },
+        )
+    }
+
+    fn boot_draft_with_context(
+        life: &mut Life,
+        initial_handle_count: u32,
+        generation: crate::lifecycle::BootGenerationId,
+        role: crate::lifecycle::RootRoleId,
+        workspace: crate::lifecycle::WorkspaceGeneration,
+    ) -> BootRootLaunchDraft {
         use crate::lifecycle::{
-            testutil, BootGenerationId, BootRootLaunchSpec, BoundExecutionContext,
-            ExecutionSubject, InitialPagerMode, MappingId, PackageInstanceId, RootRoleId,
-            WorkspaceId,
+            testutil, BootRootLaunchSpec, BoundExecutionContext, ExecutionSubject,
+            InitialPagerMode, MappingId, PackageInstanceId,
         };
         use shared::kernel_abi::{AbsoluteDeadline, ExecutionClass, KERNEL_ABI_REVISION};
 
-        let generation = BootGenerationId::new(91).unwrap();
-        let role = RootRoleId::new(41).unwrap();
         let launch = crate::lifecycle::LaunchOperationId::new(501).unwrap();
         let assembly = crate::lifecycle::AssemblyRevision::new(60).unwrap();
         let mut layout = testutil::fixture_boot_layout(launch, assembly);
@@ -3400,10 +3616,7 @@ mod tests {
                 BootRootLaunchSpec {
                     context: BoundExecutionContext {
                         subject: ExecutionSubject::BootRoot { generation, role },
-                        workspace: crate::lifecycle::WorkspaceGeneration {
-                            workspace: WorkspaceId::new(20).unwrap(),
-                            generation: 1,
-                        },
+                        workspace,
                         package_instance: PackageInstanceId::new(41).unwrap(),
                         process: capacity.process(),
                     },
@@ -3423,6 +3636,317 @@ mod tests {
             )
             .unwrap();
         life.commit_boot_root_launch_draft(capacity, plan)
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    fn with_peer_boot_transaction(
+        test: impl FnOnce(
+            &mut crate::boot_generation_ledger::BootGenerationMaterialization<'_, '_>,
+            &mut Life,
+            &BootRootLaunchDraft,
+        ),
+    ) {
+        use crate::boot_generation::{
+            prepare_verified_boot_generation_source_into, verify_authenticated_boot_bundle,
+        };
+        use crate::boot_generation_ledger::{BootGenerationLedger, BootGenerationMaterialization};
+        use std::boxed::Box;
+        let (bytes, policy, receipt, lease) =
+            crate::formal_bootstrap::local_compiler_tests::normal_peer_endpoint_fixture();
+        let authenticated = verify_authenticated_boot_bundle(&bytes, receipt).unwrap();
+        let mut ledger = Box::<BootGenerationLedger>::new_uninit();
+        BootGenerationLedger::init_into(&mut ledger);
+        let mut ledger = unsafe { ledger.assume_init() };
+        let mut transaction = Box::<BootGenerationMaterialization<'_, '_>>::new_uninit();
+        let source = unsafe { BootGenerationMaterialization::source_slot(&mut transaction) };
+        prepare_verified_boot_generation_source_into(authenticated, lease, &policy, source)
+            .unwrap();
+        unsafe { ledger.begin_in_place(&mut transaction) }.unwrap();
+        let mut transaction = unsafe { transaction.assume_init() };
+        assert_eq!(transaction.blueprint_ref().requirements.endpoint_objects, 2);
+        let mut life = Life::new(crate::lifecycle::NoopPublication::new());
+        let draft = boot_draft_with_context(
+            &mut life,
+            1,
+            transaction.generation(),
+            crate::lifecycle::RootRoleId::new(11).unwrap(),
+            crate::lifecycle::WorkspaceGeneration {
+                workspace: crate::lifecycle::WorkspaceId::new(2).unwrap(),
+                generation: 1,
+            },
+        );
+        assert!(life.sealed_caller(draft.process()).is_err());
+        test(&mut transaction, &mut life, &draft);
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    #[test]
+    fn boot_peer_import_stages_and_aborts_with_no_provider_or_wait_capacity() {
+        use crate::capability::PreparedBootInitialHandle;
+        use security::{Deadline, GrantBounds, GrantCeiling};
+        with_peer_boot_transaction(|transaction, life, draft| {
+            let mut arena = EndpointArena::<1, 2>::new();
+            let mut waits = WaitCore::<2, 0, 0>::new();
+            let mut authority = EndpointAuthority::new(&mut arena, &mut waits);
+            let endpoint = authority
+                .prepare_boot_system_peer_import(transaction, draft, 3, 0)
+                .unwrap();
+            let approval = transaction.initial_handle_approval(3, 0).unwrap();
+            let intent = approval.intent();
+            let stamp = authority.current_revocation(endpoint).unwrap();
+            assert_eq!(stamp, authority.arena.current_revocation(endpoint).unwrap());
+            assert_eq!(
+                authority.preflight_boot_peer_import_reference_set(
+                    endpoint,
+                    draft,
+                    3,
+                    0,
+                    approval.initial_handle_plan_digest(),
+                    1
+                ),
+                Ok(())
+            );
+            let mut handles = [Some(
+                PreparedBootInitialHandle::from_typed_producer(
+                    intent.target_slot,
+                    endpoint,
+                    GrantCeiling::new(
+                        GrantBounds::new(
+                            Rights::from_bits(intent.rights),
+                            Deadline::new(150, 3),
+                            intent.operation_budget,
+                            intent.delegation_depth,
+                        ),
+                        stamp,
+                    ),
+                )
+                .unwrap(),
+            )];
+            let staged = life
+                .prepare_boot_root_handle_staging(draft, &handles)
+                .unwrap();
+            let snapshot = life.commit_boot_root_handle_staging(draft, staged, &mut handles);
+            assert!(handles[0].is_none());
+            assert_eq!(life.boot_root_initial_handle_snapshot(draft), Ok(snapshot));
+            assert!(life.sealed_caller(draft.process()).is_err());
+            let abort = life.prepare_boot_root_handle_abort(draft).unwrap();
+            authority
+                .preflight_boot_peer_import_reference_set(
+                    endpoint,
+                    draft,
+                    3,
+                    0,
+                    approval.initial_handle_plan_digest(),
+                    1,
+                )
+                .unwrap();
+            assert_eq!(life.commit_boot_root_handle_abort(abort, &mut authority), 1);
+            assert_eq!(
+                authority.current_revocation(endpoint),
+                Err(KernelStatus::StaleHandle)
+            );
+            assert_eq!(
+                authority.wait_core_mut().create_source(),
+                Err(KernelStatus::ResourceExhausted)
+            );
+            let next = authority
+                .prepare_boot_system_peer_import(transaction, draft, 3, 0)
+                .unwrap();
+            assert_eq!(next.slot, endpoint.slot);
+            assert_eq!(next.generation, endpoint.generation + 1);
+            authority.release(next);
+        });
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    #[test]
+    fn boot_peer_import_cannot_enter_local_route_receive_publication_or_provider_death() {
+        with_peer_boot_transaction(|transaction, _life, draft| {
+            let mut arena = EndpointArena::<1, 2>::new();
+            let mut waits = WaitCore::<2, 0, 0>::new();
+            let mut authority = EndpointAuthority::new(&mut arena, &mut waits);
+            let endpoint = authority
+                .prepare_boot_system_peer_import(transaction, draft, 3, 0)
+                .unwrap();
+            assert_eq!(
+                authority.route(endpoint),
+                Err(KernelStatus::OperationDenied)
+            );
+            assert_eq!(
+                authority.publication(endpoint),
+                Err(KernelStatus::OperationDenied)
+            );
+            assert_eq!(
+                authority.queue_len(endpoint),
+                Err(KernelStatus::OperationDenied)
+            );
+            assert_eq!(
+                authority.provider_died(endpoint, draft.process()),
+                Err(KernelStatus::OperationDenied)
+            );
+            assert_eq!(
+                authority.resolve_wait_source(
+                    endpoint,
+                    Rights::from_bits(ENDPOINT_RECEIVE.bits() | ENDPOINT_WAIT_RECEIVE.bits()),
+                    ENDPOINT_REQUEST_AVAILABLE
+                ),
+                Err(KernelStatus::OperationDenied)
+            );
+            assert_eq!(authority.provider_endpoints(draft.process()).unwrap().1, 0);
+            assert_eq!(
+                authority.is_boot_provider(endpoint, draft.process()),
+                Ok(false)
+            );
+            assert_eq!(
+                authority.is_boot_provider(
+                    ObjectRef::new(HandleType::Endpoint, endpoint.slot, endpoint.generation + 1)
+                        .unwrap(),
+                    draft.process()
+                ),
+                Err(KernelStatus::StaleHandle)
+            );
+            assert_eq!(
+                authority.is_boot_provider(draft.process(), draft.process()),
+                Err(KernelStatus::WrongHandleType)
+            );
+            let EndpointSlot::M1SystemImport(peer) = authority.arena.slots[endpoint.slot as usize]
+            else {
+                panic!()
+            };
+            assert_eq!(
+                peer.intent,
+                transaction.initial_handle_approval(3, 0).unwrap().intent()
+            );
+            assert_eq!(peer.operation_mask, 3);
+            assert_eq!(peer.owner, draft.process());
+            authority.release(endpoint);
+        });
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    #[test]
+    fn boot_peer_import_rejects_foreign_draft_and_reference_drift_before_handback() {
+        with_peer_boot_transaction(|transaction, _life, draft| {
+            let mut wrong_life = Life::new(crate::lifecycle::NoopPublication::new());
+            let wrong = boot_draft(&mut wrong_life);
+            let mut arena = EndpointArena::<1, 2>::new();
+            let mut waits = WaitCore::<2, 0, 0>::new();
+            let mut authority = EndpointAuthority::new(&mut arena, &mut waits);
+            assert_eq!(
+                authority.prepare_boot_system_peer_import(transaction, &wrong, 3, 0),
+                Err(KernelStatus::StalePermit)
+            );
+            assert_eq!(
+                authority.prepare_boot_system_peer_import(transaction, draft, 2, 0),
+                Err(KernelStatus::StalePermit)
+            );
+            assert_eq!(
+                authority.prepare_boot_system_peer_import(transaction, draft, 3, 1),
+                Err(KernelStatus::OperationDenied)
+            );
+            assert!(matches!(
+                authority.arena.slots[0],
+                EndpointSlot::Vacant { next_generation: 1 }
+            ));
+            let endpoint = authority
+                .prepare_boot_system_peer_import(transaction, draft, 3, 0)
+                .unwrap();
+            let digest = transaction
+                .initial_handle_approval(3, 0)
+                .unwrap()
+                .initial_handle_plan_digest();
+            authority.retain(endpoint).unwrap();
+            assert_eq!(
+                authority
+                    .preflight_boot_peer_import_reference_set(endpoint, draft, 3, 0, digest, 1),
+                Err(KernelStatus::StalePermit)
+            );
+            assert_eq!(
+                authority
+                    .preflight_boot_peer_import_reference_set(endpoint, &wrong, 3, 0, digest, 2),
+                Err(KernelStatus::StalePermit)
+            );
+            assert_eq!(
+                authority
+                    .preflight_boot_peer_import_reference_set(endpoint, draft, 3, 1, digest, 2),
+                Err(KernelStatus::StalePermit)
+            );
+            assert_eq!(
+                authority
+                    .preflight_boot_peer_import_reference_set(endpoint, draft, 3, 0, [1; 32], 2),
+                Err(KernelStatus::StalePermit)
+            );
+            assert_eq!(
+                authority
+                    .preflight_boot_peer_import_reference_set(endpoint, draft, 3, 0, digest, 2),
+                Ok(())
+            );
+            let EndpointSlot::M1SystemImport(peer) = authority.arena.slots[0] else {
+                panic!()
+            };
+            assert_eq!(peer.references, 2);
+            authority.release(endpoint);
+            authority.release(endpoint);
+        });
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    #[test]
+    fn boot_peer_import_last_generation_retires_and_reference_overflow_is_effect_free() {
+        with_peer_boot_transaction(|transaction, _life, draft| {
+            let mut arena = EndpointArena::<1, 2>::new();
+            arena.slots[0] = EndpointSlot::Vacant {
+                next_generation: RawHandle::GENERATION_MASK as u32,
+            };
+            let mut waits = WaitCore::<2, 0, 0>::new();
+            let mut authority = EndpointAuthority::new(&mut arena, &mut waits);
+            // An unrepresentable slot generation cannot mint an ABI identity or consume Wait.
+            authority.arena.slots[0] = EndpointSlot::Vacant {
+                next_generation: RawHandle::GENERATION_MASK as u32 + 1,
+            };
+            assert_eq!(
+                authority.prepare_boot_system_peer_import(transaction, draft, 3, 0),
+                Err(KernelStatus::ResourceExhausted)
+            );
+            assert!(
+                matches!(authority.arena.slots[0], EndpointSlot::Vacant { next_generation } if next_generation == RawHandle::GENERATION_MASK as u32 + 1)
+            );
+            authority.arena.slots[0] = EndpointSlot::Vacant {
+                next_generation: RawHandle::GENERATION_MASK as u32,
+            };
+            let endpoint = authority
+                .prepare_boot_system_peer_import(transaction, draft, 3, 0)
+                .unwrap();
+            let EndpointSlot::M1SystemImport(mut peer) = authority.arena.slots[0] else {
+                panic!()
+            };
+            peer.references = u32::MAX;
+            authority.arena.slots[0] = EndpointSlot::M1SystemImport(peer);
+            assert_eq!(
+                authority.retain(endpoint),
+                Err(KernelStatus::ResourceExhausted)
+            );
+            let EndpointSlot::M1SystemImport(mut peer) = authority.arena.slots[0] else {
+                panic!()
+            };
+            assert_eq!(peer.references, u32::MAX);
+            peer.references = 1;
+            authority.arena.slots[0] = EndpointSlot::M1SystemImport(peer);
+            authority.release(endpoint);
+            assert!(matches!(authority.arena.slots[0], EndpointSlot::Retired));
+            assert_eq!(
+                authority.prepare_boot_system_peer_import(transaction, draft, 3, 0),
+                Err(KernelStatus::ResourceExhausted)
+            );
+            assert_eq!(
+                authority.current_revocation(endpoint),
+                Err(KernelStatus::StaleHandle)
+            );
+            assert_eq!(
+                authority.wait_core_mut().create_source(),
+                Err(KernelStatus::ResourceExhausted)
+            );
+        });
     }
 
     #[test]

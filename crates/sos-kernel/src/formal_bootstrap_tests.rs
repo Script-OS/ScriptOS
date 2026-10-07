@@ -319,6 +319,16 @@ fn fixture_with_peer(
     table_bytes: u64,
     peer: Option<(usize, InitialHandleIntent, MachineHandlePublicationProfile)>,
 ) -> Fixture {
+    fixture_with_peer_provider(system, stack_bytes, table_bytes, peer, false)
+}
+
+fn fixture_with_peer_provider(
+    system: bool,
+    stack_bytes: u64,
+    table_bytes: u64,
+    peer: Option<(usize, InitialHandleIntent, MachineHandlePublicationProfile)>,
+    local_provider: bool,
+) -> Fixture {
     let count = if system { 9 } else { 4 };
     let workspace = if system { 1 } else { 2 };
     let role_ids: &[u64] = if system {
@@ -377,6 +387,48 @@ fn fixture_with_peer(
                 handles = encode_initial_handle_plan(1, &[intent]).unwrap();
             }
         }
+        // This opt-in host control signs a local provider and a dependent local client alias
+        // alongside the peer import. Both are approved by the same original fixture policy.
+        if local_provider && index == 2 {
+            handles = encode_initial_handle_plan(
+                1,
+                &[InitialHandleIntent {
+                    target_slot: 0,
+                    source_kind: BootHandleSourceKind::EndpointProvider,
+                    resource_key: 0x808,
+                    source_root_index: 2,
+                    interface_revision: shared::package_catalog_service::INTERFACE_REVISION,
+                    rights: shared::kernel_abi::ENDPOINT_RIGHT_RECEIVE
+                        | shared::kernel_abi::ENDPOINT_RIGHT_WAIT_RECEIVE,
+                    operation_budget: 8,
+                    delegation_depth: 0,
+                    resource_units: shared::system_boot::PACKAGE_QUEUE_UNITS,
+                    interface_id: shared::package_catalog_service::INTERFACE_ID,
+                }],
+            )
+            .unwrap();
+        }
+        if local_provider && index == 3 {
+            handles = encode_initial_handle_plan(
+                1,
+                &[
+                    peer.unwrap().1,
+                    InitialHandleIntent {
+                        target_slot: 1,
+                        source_kind: BootHandleSourceKind::EndpointClient,
+                        resource_key: 0x808,
+                        source_root_index: 2,
+                        interface_revision: shared::package_catalog_service::INTERFACE_REVISION,
+                        rights: shared::kernel_abi::ENDPOINT_RIGHT_INVOKE,
+                        operation_budget: 8,
+                        delegation_depth: 0,
+                        resource_units: shared::system_boot::PACKAGE_QUEUE_UNITS,
+                        interface_id: shared::package_catalog_service::INTERFACE_ID,
+                    },
+                ],
+            )
+            .unwrap();
+        }
         let handle_digest = boot_object_digest(BootObjectKind::InitialHandlePlan, &handles);
         let publications: &'static [MachineInitialHandlePolicy] = if index == 0 {
             Box::leak(
@@ -422,7 +474,9 @@ fn fixture_with_peer(
                 }),
             }]))
         } else if peer.is_some()
-            && (index == 1 || peer.is_some_and(|(target, _, _)| index == target))
+            && (index == 1
+                || (local_provider && index == 2)
+                || peer.is_some_and(|(target, _, _)| index == target))
         {
             let plan = shared::boot_root::InitialHandlePlanView::parse(&handles).unwrap();
             Box::leak(
@@ -431,10 +485,18 @@ fn fixture_with_peer(
                         initial_handle_plan_digest: handle_digest,
                         handle_index,
                         deadline_window_ticks: 10,
-                        publication: peer.filter(|(target, _, _)| *target == index).map_or(
-                            MachineHandlePublicationProfile::None,
-                            |(_, _, publication)| publication,
-                        ),
+                        publication: if local_provider && index == 2 {
+                            MachineHandlePublicationProfile::Endpoint(
+                                &packaging::qemu_virt_m1_c3::PACKAGE_ENDPOINT_POLICY,
+                            )
+                        } else if handle_index == 0 {
+                            peer.filter(|(target, _, _)| *target == index).map_or(
+                                MachineHandlePublicationProfile::None,
+                                |(_, _, publication)| publication,
+                            )
+                        } else {
+                            MachineHandlePublicationProfile::None
+                        },
                     })
                     .collect::<Vec<_>>()
                     .into_boxed_slice(),
@@ -1202,4 +1264,31 @@ fn m1_peer_import_semantic_gate_rejects_wrong_machine_behavior_role_and_source_k
             }
         );
     }
+}
+
+/// Shared host input for original Endpoint/materializer consumers. Its source receipt is still
+/// an explicit fixture, not native HS provenance or an actual NORMAL4 artifact producer.
+pub(crate) fn normal_peer_endpoint_fixture() -> (
+    Vec<u8>,
+    crate::boot_generation::ManifestBootRootPolicy<'static>,
+    shared::boot_bundle::BootBundleAuthenticityReceipt,
+    shared::boot_bundle::BootBundleSourceLeaseReceipt,
+) {
+    let fixture = fixture_with_peer_provider(
+        false,
+        8192,
+        64 * 1024,
+        Some((
+            3,
+            peer_import_intent(),
+            MachineHandlePublicationProfile::PeerEndpoint { operation_mask: 3 },
+        )),
+        true,
+    );
+    let policy = input(&fixture).root_policy().unwrap();
+    let identity = peer_source_identity(&fixture, false);
+    let receipt =
+        shared::boot_bundle::BootBundleAuthenticityReceipt::from_m1_local(identity, 13, 9).unwrap();
+    let lease = shared::boot_bundle::BootBundleSourceLeaseReceipt::from_m1_local(identity);
+    (fixture.bytes, policy, receipt, lease)
 }

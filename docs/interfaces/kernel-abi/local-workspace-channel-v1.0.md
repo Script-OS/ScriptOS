@@ -175,4 +175,14 @@ pre-ELF local source emitter 保留该 mask，并与最终同一批准重新生�
 
 SoS 原 Manifest policy 独立核 exact signed plan/index、M1 local roster 和 subset；原 semantic verifier还要求 authenticated receipt 的 local source 是 M1 NORMAL、workspace 与已批准 execution context 全等，在原 source-lifetime proof 中冻结 mask，并由 `BootInitialHandleGrantApproval` 保留原 bundle/plan/root/handle/attempt/physical slot/source lease/deadline 关联。generic SingleKernel、SYSTEM source、None publication 或错误 subset 均拒绝。静态 proof 不要求本侧 Live/Frozen，也不证明目的 provider 已 Ready。
 
-目前原 materializer 对 kind11 明确返回 `OperationDenied`，沿原 prepared producer rollback；没有向 local `find_endpoint_for_intent` 传 foreign key/index，没有 runtime import mint。下一原 Endpoint producer须允许 machine-approved initial reference 在 provider pre-Ready 时准备，避免 NORMAL Foundation Audit 等待 SYSTEM WorkspaceSeed；实际 export 激活/OwnCall发布才共同复验目的 Live/Ready、当前 incarnation、保护通道及两侧 admission。原3.1的运行 import/export、Wired通道、终态与guest保持开放。
+原 C4/M1 materializer 已消费 kind11 的同源批准，按下节准备 receiver-local initial Endpoint。实际 export 激活/OwnCall 发布才共同复验目的 Live/Ready、当前 incarnation、保护通道及两侧 admission。原3.1的运行 import/export、Wired 通道、终态与 guest 保持开放。
+
+### 7.1 原 Endpoint owner 的 pre-Ready 准备与回收
+
+原 `EndpointArena` 的 `M1SystemImport` 分支持有 receiver-local generational ObjectRef、原 revocation stamp/refcount、local BootGeneration/root/handle/actual draft Process、signed intent/subset 与 plan digest。它复用原 Arena 和 ObjectAccess；不复制完整 parent source identity，不产生 foreign Process、PublicationPermit、local FIFO 或 WaitSource。创建前核原 source-owning transaction 的完整 bundle/trust/plan/root/handle/attempt/physical-slot/source-lease tuple，以及 NORMAL workspace、real draft context 与 BootGeneration。所有可失败检查先于唯一 Arena 写入。
+
+准备不要求本侧 Live/Frozen 或 SYSTEM provider Ready。原 materializer 把它交给同一 `PreparedBootInitialHandle`、本地 grant ceiling/deadline 与 BootStaged table；完整 resident receipt 按原 staged journal 的 distinct Endpoint identities 核对象总数，本地 provider/client aliases 只计一个对象。原 `endpoint_count` 仍仅属于 local provider publication journal。Start/abandon/PM-loss 的 effect-free provider 分类把 exact peer 识别为非本地 provider；正常 StartCommit 不发布 peer。
+
+原 complete initial-handle cleanup 与 PM-start-failed child normalizer 先核 peer 的 exact generation/root/handle/owner/plan 与全部 journal references，再消费任何 table/permit。producer failure、staged abort、pending child abandon/PM loss 都沿原 typed handback 释放引用；最后引用将 slot 推到下一代或在实际 RawHandle 24-bit 最大代际退役。旧 local provider 的代际退役边界债务按原3.1单独处理。
+
+当前 peer 的 local route、publication、receive/Wait、queue/provider-death 入口继续返回 `OperationDenied`，stale identity 返回原 stale 错误。receiver-local initial reference 不证明 runtime export、foreign caller、目的端 policy/domain、RPC 或 Wire 发布准入；这些仍由原3.1后续闭合。

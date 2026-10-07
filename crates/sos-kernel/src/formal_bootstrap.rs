@@ -1469,7 +1469,7 @@ impl BootstrapPageTableBuilder<'_> {
 
 #[cfg(all(test, feature = "c4-memory-import"))]
 #[path = "formal_bootstrap_tests.rs"]
-mod local_compiler_tests;
+pub(crate) mod local_compiler_tests;
 
 #[cfg(test)]
 mod tests {
