@@ -1,7 +1,9 @@
 //! Offline QEMU M1 pre/post producer. Runtime publication and physical admission are separate.
 use ed25519_dalek::{pkcs8::DecodePrivateKey, SigningKey};
 use packaging::{
-    c3_profile::{emit_m1_assembler_root_source, emit_m1_raw_store_root_source},
+    c3_profile::{
+        emit_m1_assembler_root_source, emit_m1_machine_manifest_source, emit_m1_raw_store_root_source,
+    },
     c3_system_boot::C3SystemRootBuildPolicy,
     kernel_elf::{build_kernel_elf_artifact, KernelElfBuildPolicy},
     m1_machine_source::{assemble_approved_m1_boot_source, emit_m1_machine_local_kernel_sources},
@@ -385,7 +387,10 @@ fn run(args: Vec<std::ffi::OsString>) -> Result<(), String> {
         &m1_boot_source_digest(&source),
     )
     .map_err(|e| format!("source readback rejected: {e:?}"))?;
+    let manifest_source = emit_m1_machine_manifest_source(manifest)
+        .map_err(|e| format!("final Manifest source rejected: {e:?}"))?;
     new_directory(&output)?;
+    write(&output.join("machine-manifest.rs"), manifest_source.as_bytes())?;
     write(
         &output.join("manifest.txt"),
         format!("{manifest:#?}\n").as_bytes(),

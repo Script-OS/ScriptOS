@@ -226,6 +226,19 @@ def run(args):
     write(logs / "post-elf-actual-build-bindings.json", encoded(bindings))
     invoke("assemble-source", [str(host), "assemble-source", str(inputs), str(prepared), key,
                               str(args.generation_sequence), str(output / "assembled")])
+    assembled = output / "assembled"
+    bindings.update({str(path): file_fact(path) for path in assembled.iterdir()})
+    # The complete post-ELF Manifest is an HS input; neither local kernel consumes it.
+    manifest_source = assembled / "machine-manifest.rs"
+    hs_flags = ("-Zunstable-options -C panic=abort -Z emit-stack-sizes "
+                "-C jump-tables=no -C llvm-args=--enable-machine-outliner=never "
+                "-C link-arg=-Tcrates/boot/linker.ld")
+    invoke("hivebase-m1", cargo_prefix + ["build", "--offline", "--locked", "-p", "boot",
+           "--bin", "boot-formal-m1", "--features", "formal-m1", "--target",
+           "riscv64gc-unknown-none-elf", "-Z", "build-std=core,compiler_builtins", "-Z",
+           "build-std-features=compiler-builtins-mem", "--release", "--message-format=json"],
+           {"RUSTFLAGS": hs_flags, "SCRIPTOS_M1_MACHINE_MANIFEST_RS": str(manifest_source)},
+           [manifest_source], "boot-formal-m1", assembled / "boot-formal-m1.elf")
     write(output / "completed.json", encoded({"calls": calls, "source_inputs": source,
           "source_inputs_unchanged": files() == source, "runtime_admission": False,
           "source_sha256": digest((output / "assembled/source.bin").read_bytes())}))

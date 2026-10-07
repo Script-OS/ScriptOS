@@ -7,6 +7,7 @@ description = "HiveBase-H 进入点（Task A）：rustsbi-qemu → HS 模式验�
 [features]
 default = []
 formal-c3 = ["dep:shared", "hivebase/formal-boot"]
+formal-m1 = ["dep:shared", "hivebase/formal-boot", "c4-memory-import"]
 c4-memory-import = ["shared/c4-memory-import", "hivebase/c4-memory-import"]
 
 [dependencies]
@@ -20,3 +21,8 @@ shared = { path = "../shared", features = ["machine-generation"], optional = tru
 name = "boot-formal-c3"
 path = "src/bin/formal-c3.rs"
 required-features = ["formal-c3"]
+
+[[bin]]
+name = "boot-formal-m1"
+path = "src/bin/formal-m1.rs"
+required-features = ["formal-m1"]

@@ -1,7 +1,7 @@
-//! Host-only producer for typed BootServiceSet profile source.
+//! Host-only producer for immutable, authority-free typed boot policy source.
 //!
-//! The emitted source is an immutable, authority-free Rust projection of already validated
-//! artifacts. It contains no bundle bytes, provenance, key material, parser or fallback root.
+//! Root and local-kernel projections preserve validated artifact profiles. Complete M1 source
+//! also carries the final kernel approvals and public machine trust roster.
 
 use std::fmt::Write;
 
@@ -197,6 +197,117 @@ pub fn emit_boot_service_set_profile_source(
             "    match shared::boot_policy::BootServiceSetPolicyProfile::new(&ROOTS) {\n        Some(profile) => profile,\n        None => panic!(\"generated root profile is structurally valid\"),\n    }\n}\n",
         );
     }
+    Ok(source)
+}
+
+/// Emit a self-contained projection of one validated, post-ELF M1 Manifest.
+///
+/// Approval remains with the original artifact/source producer. This serializer creates no
+/// runtime authority and accepts no independent machine configuration or kernel inputs.
+pub fn emit_m1_machine_manifest_source(
+    manifest: shared::machine_generation::MachineGenerationManifest<'_, '_>,
+) -> Result<String, C3ProfileSourceError> {
+    manifest
+        .validate()
+        .map_err(|_| C3ProfileSourceError::InvalidProfile)?;
+    let topology = manifest
+        .m1_boot_topology()
+        .ok_or(C3ProfileSourceError::InvalidProfile)?;
+    let placements = manifest
+        .m1_kernel_bootstrap_profiles()
+        .ok_or(C3ProfileSourceError::InvalidProfile)?;
+    let mut source =
+        String::from("// Generated from the validated post-ELF M1 Manifest; do not edit.\n");
+    for (name, roots) in [
+        ("system", topology.system().roots()),
+        ("normal", topology.normal().roots()),
+    ] {
+        writeln!(
+            source,
+            "mod {name} {{\n{}\n}}",
+            emit_boot_service_set_profile_source(roots)?
+        )
+        .unwrap();
+    }
+    writeln!(
+        source,
+        "mod raw_store {{\n{}\n}}",
+        emit_m1_raw_store_root_source(topology.raw_store_root_build_profile())?
+    )
+    .unwrap();
+    let resource = manifest.boot_resource();
+    let kind = match resource.kind() {
+        shared::platform_resource::PlatformResourceDigestKind::Uart => "Uart",
+        shared::platform_resource::PlatformResourceDigestKind::VirtioMmioTransport => {
+            "VirtioMmioTransport"
+        }
+    };
+    let interrupt = match resource.interrupt() {
+        Some(input) => format!(
+            "Some(match shared::platform_resource::PlatformInterruptDigestInput::new({}, {}, {}, {}, {}, {:?}) {{ Some(input) => input, None => panic!(\"generated interrupt is bounded\"), }})",
+            input.parent_compatible_hash(), input.parent_resource_base(), input.parent_resource_bytes(),
+            input.extended(), input.cell_count(), input.cells(),
+        ),
+        None => "None".to_owned(),
+    };
+    writeln!(source,
+        "const BOOT_RESOURCE: shared::platform_resource::PlatformResourceDigestInput = shared::platform_resource::PlatformResourceDigestInput::new(shared::platform_resource::PlatformResourceDigestKind::{kind}, {}, {}, {}, {interrupt});",
+        resource.compatible_hash(), resource.resource_base(), resource.resource_bytes(),
+    ).unwrap();
+    for (index, placement) in placements.into_iter().enumerate() {
+        writeln!(source, "const PLACEMENT_{index}: shared::boot_kernel::KernelBootstrapPlacementProfile = match shared::boot_kernel::KernelBootstrapPlacementProfile::new([").unwrap();
+        for window in placement.windows() {
+            writeln!(source, "match shared::boot_kernel::KernelBootstrapPlacementWindow::new({}, {}) {{ Some(window) => window, None => panic!(\"generated placement window is valid\"), }},", window.start(), window.end()).unwrap();
+        }
+        source.push_str(
+            "]) { Some(profile) => profile, None => panic!(\"generated placement is valid\"), };\n",
+        );
+    }
+    writeln!(
+        source,
+        "static TRUSTED_KEYS: [shared::boot_slot::TrustedBootKey; {}] = [",
+        manifest.trusted_keys().len()
+    )
+    .unwrap();
+    for key in manifest.trusted_keys() {
+        writeln!(source, "match shared::boot_slot::TrustedBootKey::new({}, {}) {{ Some(key) => key, None => panic!(\"generated boot key is nonzero\"), }},", bytes_literal(&key.key_id()), bytes_literal(&key.public_key())).unwrap();
+    }
+    source.push_str("];\n");
+    let provenance = manifest.provenance_policy();
+    writeln!(
+        source,
+        "static PROVENANCE_KEYS: [shared::build_provenance::TrustedProvenanceKey; {}] = [",
+        provenance.keys().len()
+    )
+    .unwrap();
+    for key in provenance.keys() {
+        writeln!(source, "match shared::build_provenance::TrustedProvenanceKey::from_public_key({}) {{ Some(key) => key, None => panic!(\"generated provenance key is nonzero\"), }},", bytes_literal(&key.public_key())).unwrap();
+    }
+    source.push_str("];\npub fn manifest() -> shared::machine_generation::MachineGenerationManifest<'static, 'static> {\n");
+    for (name, workspace) in [("system", topology.system()), ("normal", topology.normal())] {
+        writeln!(source, "let {name} = match shared::boot_policy::M1WorkspaceBootPolicyProfile::new({}, {name}::profile(), {}, {}, {}) {{ Some(profile) => profile, None => panic!(\"generated workspace approval is valid\"), }};",
+            workspace.is_system(), bytes_literal(&workspace.kernel_revision_digest()), bytes_literal(&workspace.kernel_plan_digest()), bytes_literal(&workspace.kernel_image_digest()),
+        ).unwrap();
+    }
+    source.push_str("let topology = match shared::boot_policy::M1BootTopologyPolicyProfile::new(system, normal, raw_store::PROFILE.raw_store()) { Some(topology) => topology, None => panic!(\"generated M1 topology is valid\"), };\n");
+    writeln!(source, "match shared::machine_generation::MachineGenerationManifest::new_m1({}, BOOT_RESOURCE, {}, {},",
+        manifest.machine_policy_epoch(), bytes_literal(&manifest.block_resource_digest()), manifest.logical_block_bytes(),
+    ).unwrap();
+    for ranges in [manifest.control_pages(), manifest.slots()] {
+        source.push('[');
+        for range in ranges {
+            writeln!(source, "match shared::machine_generation::MachineBootRange::new({}, {}) {{ Some(range) => range, None => panic!(\"generated protected range is valid\"), }},", range.start_lba(), range.block_count()).unwrap();
+        }
+        source.push_str("],\n");
+    }
+    let aperture = manifest.kernel_device_aperture();
+    writeln!(source, "[PLACEMENT_0, PLACEMENT_1], match shared::boot_kernel::KernelDeviceApertureProfile::new({}, {}) {{ Some(aperture) => aperture, None => panic!(\"generated aperture is valid\"), }}, {}, &TRUSTED_KEYS, {}, &PROVENANCE_KEYS, topology,",
+        aperture.start(), aperture.end(), manifest.candidate_attempt_ceiling(), provenance.epoch(),
+    ).unwrap();
+    let catalog = manifest.bootstrap_catalog_binding();
+    writeln!(source, "match shared::bootstrap_catalog::CatalogBinding::new({}, {}, {}, {}) {{ Ok(binding) => binding, Err(_) => panic!(\"generated Catalog binding is valid\"), }}) {{ Some(manifest) => manifest, None => panic!(\"generated M1 Manifest is structurally valid\"), }}\n}}",
+        bytes_literal(&catalog.store_id()), bytes_literal(&catalog.object_id()), catalog.byte_length(), bytes_literal(&catalog.commitment()),
+    ).unwrap();
     Ok(source)
 }
 
@@ -1438,6 +1549,248 @@ mod tests {
             false
         )
         .is_err());
+    }
+
+
+    fn final_m1_manifest_fixture(
+        case: u64,
+        corrupt_digest: bool,
+    ) -> shared::machine_generation::MachineGenerationManifest<'static, 'static> {
+        use shared::{
+            boot_kernel::{KernelBootstrapPlacementProfile, KernelBootstrapPlacementWindow},
+            bootstrap_catalog::CatalogBinding,
+            machine_generation::{MachineBootRange, MachineGenerationManifest},
+            platform_resource::{
+                canonical_platform_resource_digest, PlatformInterruptDigestInput,
+                PlatformResourceDigestInput, PlatformResourceDigestKind,
+            },
+        };
+        let base = crate::qemu_virt_m1_c3::manifest();
+        let mut cells = [0; shared::platform_resource::PLATFORM_INTERRUPT_CELL_LIMIT];
+        let count = if case == 2 { cells.len() } else { 2 };
+        for (i, cell) in cells[..count].iter_mut().enumerate() {
+            *cell = 31 + i as u32;
+        }
+        let interrupt = if case == 1 {
+            None
+        } else {
+            Some(
+                PlatformInterruptDigestInput::new(
+                    7 + case,
+                    0x0c00_0000 + case * 0x1000,
+                    0x1000 + case * 0x1000,
+                    case == 2,
+                    count as u8,
+                    cells,
+                )
+                .unwrap(),
+            )
+        };
+        let resource = PlatformResourceDigestInput::new(
+            PlatformResourceDigestKind::VirtioMmioTransport,
+            101 + case,
+            0x1000_8000 + case * 0x1000,
+            0x1000 + case * 0x1000,
+            interrupt,
+        );
+        let mut digest = canonical_platform_resource_digest(resource);
+        if corrupt_digest {
+            digest[0] ^= 1;
+        }
+        let raw = m1_raw_store_test_profile();
+        let topology = checked_m1_topology(
+            raw.raw_store(),
+            raw.root_role_id(),
+            raw.boot_binding(M1RawStoreCaller::SystemAudit)
+                .unwrap()
+                .root_role_id,
+        );
+        let logical = if case == 1 {
+            4096
+        } else {
+            u64::from(base.logical_block_bytes())
+        };
+        let ranges = |ranges: [MachineBootRange; 2]| {
+            ranges.map(|range| {
+                MachineBootRange::new(
+                    range.start_lba() * u64::from(base.logical_block_bytes()) / logical + case * 16,
+                    range.block_count() * u64::from(base.logical_block_bytes()) / logical,
+                )
+                .unwrap()
+            })
+        };
+        let system_placement = base.kernel_bootstrap_profile().unwrap();
+        let normal_placement =
+            KernelBootstrapPlacementProfile::new(system_placement.windows().map(|window| {
+                KernelBootstrapPlacementWindow::new(
+                    window.start() + case * (1 << 32),
+                    window.end() + case * (1 << 32),
+                )
+                .unwrap()
+            }))
+            .unwrap();
+        let trusted = if case == 0 {
+            base.trusted_keys()
+        } else {
+            Box::leak(Box::new([
+                base.trusted_keys()[0],
+                shared::boot_slot::TrustedBootKey::new(
+                    [0xa4; 32],
+                    SigningKey::from_bytes(&[0xa3; 32])
+                        .verifying_key()
+                        .to_bytes(),
+                )
+                .unwrap(),
+            ]))
+        };
+        let provenance = if case == 0 {
+            base.provenance_policy().keys()
+        } else {
+            Box::leak(Box::new([
+                base.provenance_policy().keys()[0],
+                shared::build_provenance::TrustedProvenanceKey::from_public_key(
+                    SigningKey::from_bytes(&[0xa5; 32])
+                        .verifying_key()
+                        .to_bytes(),
+                )
+                .unwrap(),
+            ]))
+        };
+        let catalog = CatalogBinding::new(
+            [0x21 + case as u8; 32],
+            [0x31 + case as u8; 32],
+            1000 + case,
+            [0x41 + case as u8; 32],
+        )
+        .unwrap();
+        MachineGenerationManifest::new_m1(
+            base.machine_policy_epoch() + case,
+            resource,
+            digest,
+            logical as u32,
+            ranges(base.control_pages()),
+            ranges(base.slots()),
+            [system_placement, normal_placement],
+            base.kernel_device_aperture(),
+            base.candidate_attempt_ceiling() + case as u32,
+            trusted,
+            base.provenance_policy().epoch() + case,
+            provenance,
+            topology,
+            catalog,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn final_m1_manifest_source_rejects_wrong_kind_and_invalid_digest() {
+        assert_eq!(
+            emit_m1_machine_manifest_source(crate::qemu_virt_m1_c3::manifest()),
+            Err(C3ProfileSourceError::InvalidProfile)
+        );
+        let malformed = final_m1_manifest_fixture(0, true);
+        assert_eq!(
+            malformed.validate(),
+            Err(shared::machine_generation::MachineGenerationManifestError::ResourceDigestMismatch)
+        );
+        assert_eq!(
+            emit_m1_machine_manifest_source(malformed),
+            Err(C3ProfileSourceError::InvalidProfile)
+        );
+    }
+
+    #[test]
+    fn final_m1_manifest_source_round_trips_full_approved_values() {
+        let package_dir = temp_compile_dir();
+        let source_dir = package_dir.join("src");
+        fs::create_dir_all(&source_dir).unwrap();
+        let shared_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../shared")
+            .canonicalize()
+            .unwrap();
+        fs::write(package_dir.join("Cargo.toml"), format!("[package]\nname = \"m1-final-manifest-roundtrip\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n[workspace]\n\n[dependencies]\nshared = {{ path = {:?}, features = [\"machine-generation\", \"raw-store-format\", \"package-format\"] }}\n", shared_path)).unwrap();
+        let mut main = String::new();
+        let mut expected = String::new();
+        for case in 0..3 {
+            let manifest = final_m1_manifest_fixture(case, false);
+            manifest.validate().unwrap();
+            let source = emit_m1_machine_manifest_source(manifest).unwrap();
+            fs::write(package_dir.join(format!("manifest-{case}.rs")), &source).unwrap();
+            writeln!(main, "#[path = \"../manifest-{case}.rs\"] mod case{case};").unwrap();
+            writeln!(
+                expected,
+                "CASE:{case}\n{manifest:#?}\n{:02x?}",
+                manifest.policy_digest()
+            )
+            .unwrap();
+        }
+        main.push_str("fn main() {\n");
+        for case in 0..3 {
+            writeln!(main, "let manifest = case{case}::manifest(); manifest.validate().unwrap(); println!(\"CASE:{case}\\n{{manifest:#?}}\\n{{:02x?}}\", manifest.policy_digest());").unwrap();
+        }
+        main.push_str("}\n");
+        fs::write(source_dir.join("main.rs"), &main).unwrap();
+        // Start from the original dependency identities; Cargo only normalizes this private
+        // workspace's package closure. The repository lock is an immutable input.
+        let original_lock = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.lock");
+        fs::copy(&original_lock, package_dir.join("Cargo.lock")).unwrap();
+        let retain =
+            std::env::var_os("SCRIPTOS_M1_MACHINE_MANIFEST_TEST_OUTPUT").map(PathBuf::from);
+        if let Some(path) = &retain {
+            fs::create_dir(path).unwrap();
+            fs::write(path.join("main.rs"), &main).unwrap();
+            fs::write(path.join("expected.txt"), &expected).unwrap();
+            fs::copy(package_dir.join("Cargo.toml"), path.join("Cargo.toml")).unwrap();
+            fs::copy(&original_lock, path.join("Cargo.lock.before")).unwrap();
+            for case in 0..3 {
+                fs::copy(
+                    package_dir.join(format!("manifest-{case}.rs")),
+                    path.join(format!("manifest-{case}.rs")),
+                )
+                .unwrap();
+            }
+        }
+        let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+        let output = Command::new(cargo)
+            .current_dir(&package_dir)
+            .env("CARGO_NET_OFFLINE", "true")
+            .arg("run")
+            .arg("--quiet")
+            .arg("--offline")
+            .output()
+            .unwrap();
+        if let Some(path) = retain {
+            fs::write(path.join("stdout.txt"), &output.stdout).unwrap();
+            fs::write(path.join("stderr.txt"), &output.stderr).unwrap();
+            fs::write(
+                path.join("returncode.txt"),
+                format!("{:?}\n", output.status.code()),
+            )
+            .unwrap();
+            fs::copy(package_dir.join("Cargo.lock"), path.join("Cargo.lock")).unwrap();
+            if output.status.success() {
+                if let Some(target) = std::env::var_os("CARGO_TARGET_DIR") {
+                    let binary = PathBuf::from(target).join("debug/m1-final-manifest-roundtrip");
+                    fs::copy(&binary, path.join("m1-final-manifest-roundtrip")).unwrap();
+                    fs::copy(
+                        binary.with_extension("d"),
+                        path.join("m1-final-manifest-roundtrip.d"),
+                    )
+                    .unwrap();
+                }
+            }
+        }
+        let _ = fs::remove_dir_all(&package_dir);
+        assert!(
+            output.status.success(),
+            "generated Manifest failed to compile/run: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap(),
+            expected,
+            "every compiled Manifest field must equal the original approved value"
+        );
     }
 
     fn temp_compile_dir() -> PathBuf {

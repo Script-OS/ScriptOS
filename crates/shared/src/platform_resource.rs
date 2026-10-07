@@ -50,6 +50,31 @@ impl PlatformInterruptDigestInput {
         }
     }
 
+    pub const fn parent_compatible_hash(self) -> u64 {
+        self.parent_compatible_hash
+    }
+
+    pub const fn parent_resource_base(self) -> u64 {
+        self.parent_resource_base
+    }
+
+    pub const fn parent_resource_bytes(self) -> u64 {
+        self.parent_resource_bytes
+    }
+
+    pub const fn extended(self) -> bool {
+        self.extended
+    }
+
+    pub const fn cell_count(self) -> u8 {
+        self.cell_count
+    }
+
+    /// Complete canonical cell storage, including the zero tail checked by `is_well_formed`.
+    pub const fn cells(self) -> [u32; PLATFORM_INTERRUPT_CELL_LIMIT] {
+        self.cells
+    }
+
     /// Whether this input has one canonical, bounded interpretation.
     pub const fn is_well_formed(self) -> bool {
         if self.parent_compatible_hash == 0
@@ -102,6 +127,22 @@ impl PlatformResourceDigestInput {
 
     pub const fn kind(self) -> PlatformResourceDigestKind {
         self.kind
+    }
+
+    pub const fn compatible_hash(self) -> u64 {
+        self.compatible_hash
+    }
+
+    pub const fn resource_base(self) -> u64 {
+        self.resource_base
+    }
+
+    pub const fn resource_bytes(self) -> u64 {
+        self.resource_bytes
+    }
+
+    pub const fn interrupt(self) -> Option<PlatformInterruptDigestInput> {
+        self.interrupt
     }
 
     /// Whether this descriptor is bounded and has one canonical digest representation.
