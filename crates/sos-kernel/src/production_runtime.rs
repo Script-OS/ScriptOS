@@ -8301,6 +8301,25 @@ where
             return Err(KernelStatus::StalePermit);
         }
         let caller_root_index = caller_receipt.root_index();
+        #[cfg(feature = "c4-memory-import")]
+        {
+            let boot = unsafe { &*core::ptr::addr_of!((*target).boot) };
+            let endpoints = unsafe { &*core::ptr::addr_of!((*target).endpoints) };
+            if ledger
+                .preflight_local_workspace_peer_source(
+                    lifecycle,
+                    endpoints,
+                    boot.local_workspace_instance(generation)?,
+                    current.process(),
+                    request,
+                )?
+                .is_some()
+            {
+                // Eligibility does not authorize publication. Keep the peer closed until the
+                // original Wired, receiver admission and terminal owners form a complete path.
+                return Err(KernelStatus::OperationDenied);
+            }
+        }
         let (expected_target, expected_provider_root_index) =
             validate_formal_ordinary_invoke_start_request(ledger, caller_root_index, request)?;
         let caller_identity = lifecycle.sealed_caller(current.process())?;

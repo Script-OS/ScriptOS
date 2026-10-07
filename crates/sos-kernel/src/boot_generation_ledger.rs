@@ -2067,6 +2067,106 @@ impl BootGenerationLedger {
         Ok(receipt)
     }
 
+    /// Effect-free source eligibility for an original NORMAL initial peer import. The actual
+    /// lifecycle owner supplies Live identity/StartFact and its current HandleTable. A source may
+    /// still be pre-Ready. This is not policy-cost, expiry-at-now, Wired or receiver admission.
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn preflight_local_workspace_peer_source<
+        const PROCESSES: usize,
+        const THREADS: usize,
+        const PERMITS: usize,
+        const HANDLES: usize,
+        const ADDRESS_SPACES: usize,
+        const AUTHORITIES: usize,
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+        const VM_POOL: usize,
+        const ENDPOINTS: usize,
+        const QUEUE: usize,
+    >(
+        &self,
+        lifecycle: &StartCommitAuthority<
+            PROCESSES,
+            THREADS,
+            PERMITS,
+            HANDLES,
+            ADDRESS_SPACES,
+            AUTHORITIES,
+            PUB,
+            VM_POOL,
+        >,
+        endpoints: &crate::endpoint::EndpointArena<ENDPOINTS, QUEUE>,
+        instance: Option<shared::local_workspace_channel::KernelInstance>,
+        process: ObjectRef,
+        request: shared::kernel_abi::CapInvokeRequest,
+    ) -> Result<Option<shared::boot_root::InitialHandleIntent>, KernelStatus> {
+        let caller = lifecycle.sealed_caller(process)?;
+        let start = lifecycle.start_fact(process)?;
+        let generation = self.active_runtime_generation()?;
+        let index = self.validate_started_root_runtime_facts_inner(&start, generation, false)?;
+        self.require_current_root_available(index)?;
+        let blueprint = self.blueprint.as_ref().ok_or(KernelStatus::StalePermit)?;
+        let root = blueprint.root(index).ok_or(KernelStatus::StalePermit)?;
+        let capability = lifecycle.process_handle_table(process)?.resolve(
+            request.target,
+            HandleType::Endpoint,
+            crate::endpoint::ENDPOINT_INVOKE,
+        )?;
+        let Some(intent) = endpoints.boot_peer_source_intent(
+            capability.object,
+            start,
+            root.root_index,
+            root.initial_handle_plan_digest,
+            request.control.operation(),
+        )?
+        else {
+            return Ok(None);
+        };
+        let source = self
+            .runtime_local_source_identity()?
+            .filter(|source| !source.is_system())
+            .ok_or(KernelStatus::OperationDenied)?;
+        let instance = instance.ok_or(KernelStatus::StalePermit)?;
+        if source.workspace_id() != instance.workspace_id
+            || blueprint.memory_policy.system_workspace_id != instance.workspace_id
+            || blueprint.memory_policy.workspace_generation != instance.workspace_generation
+            || generation.raw() != instance.kernel_generation
+            || blueprint.kernel_revision_digest != instance.kernel_revision
+            || caller.process != start.process
+            || caller.subject != start.context.subject
+            || caller.workspace != start.context.workspace
+            || caller.package_instance != start.context.package_instance
+            || caller.issuer != start.issuer
+            || caller.workspace.workspace.raw() != instance.workspace_id
+            || caller.workspace.generation != instance.workspace_generation
+            || self.runtime_root_role(root.root_index)? != root.role
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        if request.control.mode() != InvokeMode::Start {
+            return Err(KernelStatus::UnsupportedOperation);
+        }
+        let bounds = capability.grant.bounds;
+        if capability.is_borrowed()
+            || !bounds
+                .rights
+                .is_subset_of(security::Rights::from_bits(intent.rights))
+            || bounds.operation_budget_ceiling > intent.operation_budget
+            || bounds.delegation_depth > intent.delegation_depth
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        capability
+            .grant
+            .permits(
+                crate::endpoint::ENDPOINT_INVOKE,
+                Deadline::new(request.deadline.ticks, request.deadline.clock_epoch),
+                1,
+                endpoints.current_revocation(capability.object)?,
+            )
+            .map_err(crate::capability::map_grant_use_error)?;
+        Ok(Some(intent))
+    }
+
     /// D130-G bootstrap deposit, authenticated by the original generation/root journal.
     /// Ready proves service admission, not random quality: the sealed Entropy implementation
     /// generates this purpose-specific output only from its approved CryptoReady DRBG.

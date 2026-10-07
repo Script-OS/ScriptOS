@@ -22181,7 +22181,7 @@ pub(crate) mod tests {
     fn four_root_peer_producers_stage_then_normalize_and_rollback_before_any_start() {
         let mut audit_invocations = InvocationArena::<4>::new();
         let (bytes, policy, receipt, lease) =
-            crate::formal_bootstrap::local_compiler_tests::normal_peer_endpoint_fixture();
+            crate::formal_bootstrap::local_compiler_tests::normal_peer_endpoint_fixture(3);
         let authenticated = verify_authenticated_boot_bundle(&bytes, receipt).unwrap();
         let semantic = verify_boot_root_plans(authenticated, &policy).unwrap();
         let source = prepare_boot_generation_materialization(semantic, lease).unwrap();
@@ -22371,7 +22371,7 @@ pub(crate) mod tests {
     fn four_root_peer_provider_and_import_are_reclaimed_after_pm_start_failure() {
         let mut audit_invocations = InvocationArena::<4>::new();
         let (bytes, policy, receipt, lease) =
-            crate::formal_bootstrap::local_compiler_tests::normal_peer_endpoint_fixture();
+            crate::formal_bootstrap::local_compiler_tests::normal_peer_endpoint_fixture(3);
         let authenticated = verify_authenticated_boot_bundle(&bytes, receipt).unwrap();
         let semantic = verify_boot_root_plans(authenticated, &policy).unwrap();
         let source = prepare_boot_generation_materialization(semantic, lease).unwrap();
@@ -22590,15 +22590,22 @@ pub(crate) mod tests {
     #[derive(Clone, Copy)]
     enum FourRootConsumerAction {
         StartAndCheckPeerRoute,
+        CheckPeerSourceEligibility { operation_mask: u16 },
         AbandonUnstartedConsumer,
         PmTerminationWithConsumerPending,
     }
 
     #[cfg(feature = "c4-memory-import")]
     fn four_root_peer_after_mm_ready(action: FourRootConsumerAction) {
+        let operation_mask = match action {
+            FourRootConsumerAction::CheckPeerSourceEligibility { operation_mask } => operation_mask,
+            _ => 3,
+        };
         let mut audit_invocations = InvocationArena::<4>::new();
         let (bytes, policy, receipt, lease) =
-            crate::formal_bootstrap::local_compiler_tests::normal_peer_endpoint_fixture();
+            crate::formal_bootstrap::local_compiler_tests::normal_peer_endpoint_fixture(
+                operation_mask,
+            );
         let authenticated = verify_authenticated_boot_bundle(&bytes, receipt).unwrap();
         let semantic = verify_boot_root_plans(authenticated, &policy).unwrap();
         let source = prepare_boot_generation_materialization(semantic, lease).unwrap();
@@ -22620,6 +22627,23 @@ pub(crate) mod tests {
                 .unwrap()
                 .ready_contract_digest
         });
+        let instance = shared::local_workspace_channel::KernelInstance {
+            workspace_id: transaction
+                .blueprint_ref()
+                .memory_policy
+                .system_workspace_id,
+            workspace_generation: transaction
+                .blueprint_ref()
+                .memory_policy
+                .workspace_generation,
+            kernel_generation: transaction.generation().raw(),
+            kernel_revision: transaction.blueprint_ref().kernel_revision_digest,
+        };
+        let peer_plan_digest = transaction
+            .blueprint_ref()
+            .root(3)
+            .unwrap()
+            .initial_handle_plan_digest;
         let mut lifecycle = heap_four_root_lifecycle();
         let mut resident = FourRootMaterializerPages::new(ResidentCapabilityKey::for_test());
         let mut resident_gateway = FixtureBootResidentGateway::new();
@@ -22807,8 +22831,53 @@ pub(crate) mod tests {
             .unwrap();
         assert!(provider_ready.wakes().as_slice().is_empty());
 
+        let peer_handle = RawHandle::new(0, 1, HandleType::Endpoint).unwrap();
+        let mut request = shared::kernel_abi::CapInvokeRequest {
+            target: peer_handle,
+            control: shared::kernel_abi::CapInvokeControl::new(
+                shared::package_catalog_service::DESCRIBE_CATALOG,
+                shared::kernel_abi::InvokeMode::Start,
+                0,
+                1,
+            )
+            .unwrap(),
+            deadline: shared::kernel_abi::AbsoluteDeadline {
+                ticks: 1_001,
+                clock_epoch: 9,
+                reserved: 0,
+            },
+            inline_words: [0; 2],
+            descriptor: RawHandle::INVALID,
+        };
+        if matches!(
+            action,
+            FourRootConsumerAction::CheckPeerSourceEligibility { .. }
+        ) {
+            drop(endpoint_authority);
+            let table = lifecycle.handles(consumer_process).unwrap().snapshot_id();
+            let stamp = endpoint_arena.current_revocation(peer).unwrap();
+            assert_eq!(
+                ledger.preflight_local_workspace_peer_source(
+                    &*lifecycle,
+                    &endpoint_arena,
+                    Some(instance),
+                    consumer_process,
+                    request,
+                ),
+                Err(KernelStatus::OperationDenied),
+                "staged capability does not make its owner Live"
+            );
+            assert_eq!(
+                lifecycle.handles(consumer_process).unwrap().snapshot_id(),
+                table
+            );
+            assert_eq!(endpoint_arena.current_revocation(peer), Ok(stamp));
+            endpoint_authority = EndpointAuthority::new(&mut endpoint_arena, &mut endpoint_waits);
+        }
+
         match action {
-            FourRootConsumerAction::StartAndCheckPeerRoute => {
+            FourRootConsumerAction::StartAndCheckPeerRoute
+            | FourRootConsumerAction::CheckPeerSourceEligibility { .. } => {
                 let (consumer_started, consumer_device_started) = start_post_mm_root(
                     &mut ledger,
                     &mut lifecycle,
@@ -22830,6 +22899,341 @@ pub(crate) mod tests {
                 .unwrap();
                 assert!(!consumer_device_started);
                 assert_eq!(consumer_started.value().process, consumer_process);
+                if matches!(
+                    action,
+                    FourRootConsumerAction::CheckPeerSourceEligibility { .. }
+                ) {
+                    drop(endpoint_authority);
+                    let start = lifecycle.start_fact(consumer_process).unwrap();
+                    let table = lifecycle.handles(consumer_process).unwrap().snapshot_id();
+                    let capability = *lifecycle
+                        .handles(consumer_process)
+                        .unwrap()
+                        .resolve(
+                            peer_handle,
+                            HandleType::Endpoint,
+                            crate::endpoint::ENDPOINT_INVOKE,
+                        )
+                        .unwrap();
+                    request.deadline = shared::kernel_abi::AbsoluteDeadline {
+                        ticks: capability.grant.bounds.deadline.ticks,
+                        clock_epoch: capability.grant.bounds.deadline.clock_epoch,
+                        reserved: 0,
+                    };
+                    let stamp = endpoint_arena.current_revocation(peer).unwrap();
+                    let provider_wait = endpoint_arena
+                        .resolve_wait_source(
+                            provider,
+                            security::Rights::from_bits(
+                                shared::kernel_abi::ENDPOINT_RIGHT_RECEIVE
+                                    | shared::kernel_abi::ENDPOINT_RIGHT_WAIT_RECEIVE,
+                            ),
+                            crate::endpoint::ENDPOINT_REQUEST_AVAILABLE,
+                        )
+                        .unwrap();
+                    let wait_snapshot = endpoint_waits.source_snapshot(provider_wait).unwrap();
+                    let registrations = endpoint_waits.registration_count();
+                    let health = ledger.health().unwrap();
+                    assert_eq!(health.ready_mask, 0b0111);
+                    let intent = ledger
+                        .preflight_local_workspace_peer_source(
+                            &*lifecycle,
+                            &endpoint_arena,
+                            Some(instance),
+                            consumer_process,
+                            request,
+                        )
+                        .unwrap()
+                        .unwrap();
+                    assert_eq!(
+                        intent.interface_id,
+                        shared::package_catalog_service::INTERFACE_ID
+                    );
+                    assert_eq!(
+                        intent.source_kind,
+                        BootHandleSourceKind::M1SystemEndpointClient
+                    );
+                    for wrong in [
+                        shared::local_workspace_channel::KernelInstance {
+                            workspace_id: instance.workspace_id + 1,
+                            ..instance
+                        },
+                        shared::local_workspace_channel::KernelInstance {
+                            workspace_generation: instance.workspace_generation + 1,
+                            ..instance
+                        },
+                        shared::local_workspace_channel::KernelInstance {
+                            kernel_generation: instance.kernel_generation + 1,
+                            ..instance
+                        },
+                        shared::local_workspace_channel::KernelInstance {
+                            kernel_revision: [0xFE; 32],
+                            ..instance
+                        },
+                    ] {
+                        assert_eq!(
+                            ledger.preflight_local_workspace_peer_source(
+                                &*lifecycle,
+                                &endpoint_arena,
+                                Some(wrong),
+                                consumer_process,
+                                request,
+                            ),
+                            Err(KernelStatus::StalePermit)
+                        );
+                    }
+                    assert_eq!(
+                        ledger.preflight_local_workspace_peer_source(
+                            &*lifecycle,
+                            &endpoint_arena,
+                            None,
+                            consumer_process,
+                            request,
+                        ),
+                        Err(KernelStatus::StalePermit)
+                    );
+                    for operation in [0, 3, u32::MAX] {
+                        let wrong = shared::kernel_abi::CapInvokeRequest {
+                            control: shared::kernel_abi::CapInvokeControl::new(
+                                shared::kernel_abi::OperationId(operation),
+                                shared::kernel_abi::InvokeMode::Start,
+                                0,
+                                1,
+                            )
+                            .unwrap(),
+                            ..request
+                        };
+                        assert_eq!(
+                            ledger.preflight_local_workspace_peer_source(
+                                &*lifecycle,
+                                &endpoint_arena,
+                                Some(instance),
+                                consumer_process,
+                                wrong,
+                            ),
+                            Err(KernelStatus::UnsupportedOperation)
+                        );
+                    }
+                    let read = shared::kernel_abi::CapInvokeRequest {
+                        control: shared::kernel_abi::CapInvokeControl::new(
+                            shared::package_catalog_service::READ_CATALOG_RANGE,
+                            shared::kernel_abi::InvokeMode::Start,
+                            0,
+                            1,
+                        )
+                        .unwrap(),
+                        ..request
+                    };
+                    assert_eq!(
+                        ledger.preflight_local_workspace_peer_source(
+                            &*lifecycle,
+                            &endpoint_arena,
+                            Some(instance),
+                            consumer_process,
+                            read,
+                        ),
+                        if operation_mask & 2 != 0 {
+                            Ok(Some(intent))
+                        } else {
+                            Err(KernelStatus::UnsupportedOperation)
+                        }
+                    );
+                    let stale = shared::kernel_abi::CapInvokeRequest {
+                        target: RawHandle::new(0, 2, HandleType::Endpoint).unwrap(),
+                        ..request
+                    };
+                    assert_eq!(
+                        ledger.preflight_local_workspace_peer_source(
+                            &*lifecycle,
+                            &endpoint_arena,
+                            Some(instance),
+                            consumer_process,
+                            stale,
+                        ),
+                        Err(KernelStatus::StaleHandle)
+                    );
+                    for (deadline, expected) in [
+                        (
+                            shared::kernel_abi::AbsoluteDeadline {
+                                ticks: request.deadline.ticks + 1,
+                                ..request.deadline
+                            },
+                            KernelStatus::DeadlineExceeded,
+                        ),
+                        (
+                            shared::kernel_abi::AbsoluteDeadline {
+                                clock_epoch: request.deadline.clock_epoch + 1,
+                                ..request.deadline
+                            },
+                            KernelStatus::ClockEpochMismatch,
+                        ),
+                    ] {
+                        assert_eq!(
+                            ledger.preflight_local_workspace_peer_source(
+                                &*lifecycle,
+                                &endpoint_arena,
+                                Some(instance),
+                                consumer_process,
+                                shared::kernel_abi::CapInvokeRequest {
+                                    deadline,
+                                    ..request
+                                },
+                            ),
+                            Err(expected)
+                        );
+                    }
+                    let send = shared::kernel_abi::CapInvokeRequest {
+                        control: shared::kernel_abi::CapInvokeControl::new(
+                            shared::package_catalog_service::DESCRIBE_CATALOG,
+                            shared::kernel_abi::InvokeMode::Send,
+                            0,
+                            1,
+                        )
+                        .unwrap(),
+                        ..request
+                    };
+                    assert_eq!(
+                        ledger.preflight_local_workspace_peer_source(
+                            &*lifecycle,
+                            &endpoint_arena,
+                            Some(instance),
+                            consumer_process,
+                            send,
+                        ),
+                        Err(KernelStatus::UnsupportedOperation)
+                    );
+                    assert_eq!(
+                        endpoint_arena.boot_peer_source_intent(
+                            peer,
+                            start,
+                            2,
+                            peer_plan_digest,
+                            request.control.operation(),
+                        ),
+                        Err(KernelStatus::StalePermit)
+                    );
+                    assert_eq!(
+                        endpoint_arena.boot_peer_source_intent(
+                            peer,
+                            start,
+                            3,
+                            [0xFE; 32],
+                            request.control.operation(),
+                        ),
+                        Err(KernelStatus::StalePermit)
+                    );
+                    assert_eq!(
+                        endpoint_arena.boot_peer_source_intent(
+                            peer,
+                            lifecycle.start_fact(provider_process).unwrap(),
+                            3,
+                            peer_plan_digest,
+                            request.control.operation(),
+                        ),
+                        Err(KernelStatus::StalePermit)
+                    );
+                    // An actual local provider remains on its original route, even with no
+                    // peer instance metadata. No foreign provider identity is reconstructed.
+                    assert_eq!(
+                        ledger.preflight_local_workspace_peer_source(
+                            &*lifecycle,
+                            &endpoint_arena,
+                            None,
+                            consumer_process,
+                            shared::kernel_abi::CapInvokeRequest {
+                                target: RawHandle::new(1, 1, HandleType::Endpoint).unwrap(),
+                                ..request
+                            },
+                        ),
+                        Ok(None)
+                    );
+                    assert_eq!(
+                        lifecycle.handles(consumer_process).unwrap().snapshot_id(),
+                        table
+                    );
+                    assert_eq!(
+                        *lifecycle
+                            .handles(consumer_process)
+                            .unwrap()
+                            .resolve(
+                                peer_handle,
+                                HandleType::Endpoint,
+                                crate::endpoint::ENDPOINT_INVOKE,
+                            )
+                            .unwrap(),
+                        capability
+                    );
+                    assert_eq!(endpoint_arena.current_revocation(peer), Ok(stamp));
+                    assert_eq!(ledger.health(), Some(health));
+                    let mut bounds = capability.grant.bounds;
+                    bounds.operation_budget_ceiling = 1;
+                    lifecycle
+                        .live_handles(consumer_process)
+                        .unwrap()
+                        .restrict(peer_handle, bounds)
+                        .unwrap();
+                    assert_eq!(
+                        ledger.preflight_local_workspace_peer_source(
+                            &*lifecycle,
+                            &endpoint_arena,
+                            Some(instance),
+                            consumer_process,
+                            request,
+                        ),
+                        Ok(Some(intent))
+                    );
+                    bounds.operation_budget_ceiling = 0;
+                    lifecycle
+                        .live_handles(consumer_process)
+                        .unwrap()
+                        .restrict(peer_handle, bounds)
+                        .unwrap();
+                    let denied_table = lifecycle.handles(consumer_process).unwrap().snapshot_id();
+                    assert_eq!(
+                        ledger.preflight_local_workspace_peer_source(
+                            &*lifecycle,
+                            &endpoint_arena,
+                            Some(instance),
+                            consumer_process,
+                            request,
+                        ),
+                        Err(KernelStatus::OperationDenied)
+                    );
+                    assert_eq!(
+                        lifecycle.handles(consumer_process).unwrap().snapshot_id(),
+                        denied_table
+                    );
+                    assert_eq!(endpoint_arena.current_revocation(peer), Ok(stamp));
+                    assert_eq!(ledger.health(), Some(health));
+                    assert_eq!(
+                        endpoint_waits.source_snapshot(provider_wait),
+                        Ok(wait_snapshot)
+                    );
+                    assert_eq!(endpoint_waits.registration_count(), registrations);
+                    bounds.rights = security::Rights::NONE;
+                    lifecycle
+                        .live_handles(consumer_process)
+                        .unwrap()
+                        .restrict(peer_handle, bounds)
+                        .unwrap();
+                    let denied_table = lifecycle.handles(consumer_process).unwrap().snapshot_id();
+                    assert_eq!(
+                        ledger.preflight_local_workspace_peer_source(
+                            &*lifecycle,
+                            &endpoint_arena,
+                            Some(instance),
+                            consumer_process,
+                            request,
+                        ),
+                        Err(KernelStatus::OperationDenied)
+                    );
+                    assert_eq!(
+                        lifecycle.handles(consumer_process).unwrap().snapshot_id(),
+                        denied_table
+                    );
+                    endpoint_authority =
+                        EndpointAuthority::new(&mut endpoint_arena, &mut endpoint_waits);
+                }
                 let consumer_ready = ledger
                     .record_root_ready_from_lifecycle_with_wait(
                         lifecycle
@@ -22922,6 +23326,22 @@ pub(crate) mod tests {
             }
         }
         drop(ManuallyDrop::into_inner(materializer));
+    }
+
+    #[test]
+    #[cfg(feature = "c4-memory-import")]
+    fn four_root_peer_source_eligibility_joins_live_owner_before_source_ready_without_effects() {
+        four_root_peer_after_mm_ready(FourRootConsumerAction::CheckPeerSourceEligibility {
+            operation_mask: 3,
+        });
+    }
+
+    #[test]
+    #[cfg(feature = "c4-memory-import")]
+    fn four_root_peer_source_eligibility_honors_machine_approved_operation_subset() {
+        four_root_peer_after_mm_ready(FourRootConsumerAction::CheckPeerSourceEligibility {
+            operation_mask: 1,
+        });
     }
 
     #[test]

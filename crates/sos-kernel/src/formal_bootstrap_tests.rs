@@ -1268,7 +1268,9 @@ fn m1_peer_import_semantic_gate_rejects_wrong_machine_behavior_role_and_source_k
 
 /// Shared host input for original Endpoint/materializer consumers. Its source receipt is still
 /// an explicit fixture, not native HS provenance or an actual NORMAL4 artifact producer.
-pub(crate) fn normal_peer_endpoint_fixture() -> (
+pub(crate) fn normal_peer_endpoint_fixture(
+    operation_mask: u16,
+) -> (
     Vec<u8>,
     crate::boot_generation::ManifestBootRootPolicy<'static>,
     shared::boot_bundle::BootBundleAuthenticityReceipt,
@@ -1281,7 +1283,7 @@ pub(crate) fn normal_peer_endpoint_fixture() -> (
         Some((
             3,
             peer_import_intent(),
-            MachineHandlePublicationProfile::PeerEndpoint { operation_mask: 3 },
+            MachineHandlePublicationProfile::PeerEndpoint { operation_mask },
         )),
         true,
     );

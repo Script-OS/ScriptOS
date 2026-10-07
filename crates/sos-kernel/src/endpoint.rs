@@ -576,6 +576,50 @@ impl<const N: usize, const QUEUE: usize> EndpointArena<N, QUEUE> {
         }
     }
 
+    /// Rejoin the original import preparation to a current source root. This returns signed
+    /// intent data only; the ledger must obtain `start` from its jointly borrowed live owner.
+    /// Local Endpoints remain on their original route. No peer publication/Wait state is minted.
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn boot_peer_source_intent(
+        &self,
+        endpoint: ObjectRef,
+        start: crate::lifecycle::StartFact,
+        root_index: u32,
+        initial_handle_plan_digest: [u8; 32],
+        operation: shared::kernel_abi::OperationId,
+    ) -> Result<Option<shared::boot_root::InitialHandleIntent>, KernelStatus> {
+        self.current_revocation(endpoint)?;
+        let EndpointSlot::M1SystemImport(peer) = self.slots[endpoint.slot as usize] else {
+            return Ok(None);
+        };
+        let ExecutionSubject::BootRoot { generation, .. } = start.context.subject else {
+            return Err(KernelStatus::OperationDenied);
+        };
+        if peer.owner != start.process
+            || peer.boot_generation != generation
+            || peer.root_index != root_index
+            || peer.initial_handle_plan_digest != initial_handle_plan_digest
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let mask = shared::boot_policy::m1_system_endpoint_import_operations(
+            false,
+            root_index as usize,
+            peer.intent,
+            peer.operation_mask,
+        )
+        .ok_or(KernelStatus::OperationDenied)?;
+        let bit = operation
+            .0
+            .checked_sub(1)
+            .and_then(|shift| 1u16.checked_shl(shift))
+            .ok_or(KernelStatus::UnsupportedOperation)?;
+        if mask & bit == 0 {
+            return Err(KernelStatus::UnsupportedOperation);
+        }
+        Ok(Some(peer.intent))
+    }
+
     pub(crate) fn resolve_wait_source(
         &self,
         endpoint: ObjectRef,
@@ -3652,7 +3696,7 @@ mod tests {
         use crate::boot_generation_ledger::{BootGenerationLedger, BootGenerationMaterialization};
         use std::boxed::Box;
         let (bytes, policy, receipt, lease) =
-            crate::formal_bootstrap::local_compiler_tests::normal_peer_endpoint_fixture();
+            crate::formal_bootstrap::local_compiler_tests::normal_peer_endpoint_fixture(3);
         let authenticated = verify_authenticated_boot_bundle(&bytes, receipt).unwrap();
         let mut ledger = Box::<BootGenerationLedger>::new_uninit();
         BootGenerationLedger::init_into(&mut ledger);
