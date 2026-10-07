@@ -27,7 +27,7 @@
 
 上述值来自本次原实际 producer 对九份 ABI13 plan 的 `memory_page_usage()`，不是旧 ABI12 工件重标。各 ELF SHA、plan/context/handles/image/provenance 和 facts 保存在归档。修改前后两次 producer 的45个工件字节全部相同；本片只增加资源拒绝和事实记录。
 
-本测试 Catalog binding 为146B。Package 三块同时 live 的外置分配需要至少80个4KiB Preserve/Resident页，虚拟 arena 为512页；Assembler 完整恢复 buffer 为48页。因此九根必要下界为 **2468/1734/2018**，Package为691/191/257，Assembler为146/123/144。published2048 resident只剩30页下界余量。最大 Catalog codec154532B多需两个64KiB页，九根下界成为 **2500/1766/2050**，实际 producer 在原2048上限下拒绝。没有提高上限，没有把146B/268B接受称为最大已批准输入或 ordinary headroom 接受。
+本测试 Catalog binding 为146B。Package 三块同时 live 的外置分配需要至少80个4KiB Preserve/Resident页，虚拟 arena 为512页；Assembler 完整恢复 buffer 为48页。因此九根必要下界为 **2468/1734/2018**，Package为691/191/257，Assembler为146/123/144。published2048 resident只剩30页下界余量。最大 Catalog codec154532B多需两个64KiB已提交页，九根下界成为 **2468/1766/2050**；虚拟 arena 仍为固定512页，不能重复增加32个虚拟页。实际 producer 在原2048 resident上限下拒绝。没有提高上限，没有把146B/268B接受称为最大已批准输入或 ordinary headroom 接受。
 
 ## 实际控制
 
@@ -58,3 +58,5 @@ Package verifier 内部 Vec 仍会增加 backing，host verifier 和 NativeHeap 
 先验证before-cleanup归档（10120792B，SHA256 `1e459e31d88acb48624218f2235b4400e583d8c54cd98d93b46430a5e109d405`），再删除唯一owned target：2230文件、1127776956逻辑bytes，无任何证据inode与target共用。九个Native executable、三个实际host test executable、54工件/facts、三份冻结源码、generated输入和1464原Cargo metadata继续保留；foreign target/worktree未清理。清理后可用磁盘约24GiB。
 
 限定rustfmt、diff与原change OpenSpec strict均RC0。独立 review 沿既有NoCargo协议复验本有限接点；其结论另有独立收据，不将此交付描述为完整资源或M1验收。
+
+独立 review 实际复跑 final/causal exact SYSTEM9，分别RC0/RC101，1334份输入执行前后不变，final54输出与123277B本地编译输入逐字相同；独立收据 SHA256 `2f9b8c093d1cb52c100b75b30664bbd45e243b215e58966f13125e005bf34271`。验收限于本必要拒绝门。review指出初版文档将最大Catalog的虚拟下界错写成2500，本行已按原固定arena公式更正为2468；原产品、归档和2050 resident反例不变。
