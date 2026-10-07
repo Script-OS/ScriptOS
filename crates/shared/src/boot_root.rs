@@ -790,6 +790,203 @@ impl<'a> InitialHandlePlanView<'a> {
     }
 }
 
+/// Authority-free consistency error in one bundle's local Endpoint intents.
+/// Authentication, machine grant approval and typed publication remain caller-owned gates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BootEndpointGraphError {
+    Bundle(crate::boot_bundle::BootBundleError),
+    RootPlan {
+        root_index: u32,
+        error: BootRootPlanError,
+    },
+    DuplicateEndpointProvider {
+        resource_key: u64,
+    },
+    MissingEndpointProvider {
+        root_index: u32,
+        resource_key: u64,
+    },
+    EndpointContractMismatch {
+        root_index: u32,
+        resource_key: u64,
+    },
+    EndpointDependencyMissing {
+        root_index: u32,
+        provider_index: u32,
+    },
+}
+
+impl From<crate::boot_bundle::BootBundleError> for BootEndpointGraphError {
+    fn from(error: crate::boot_bundle::BootBundleError) -> Self {
+        Self::Bundle(error)
+    }
+}
+
+/// Check existing local provider ownership, unique keys, client contracts and StartAfter
+/// ancestry over a parsed bundle. EndpointClient always selects this same bundle; a matching
+/// provider in another VM cannot satisfy it. PM genesis retains its existing ancestry exception.
+/// This function does not approve cross-VM exports or mint a handle/publication/Ready fact.
+pub fn validate_boot_endpoint_graph(
+    view: crate::boot_bundle::BootBundleView<'_>,
+) -> Result<(), BootEndpointGraphError> {
+    let root_count = view.header().root_count as usize;
+    for root_index in 0..root_count {
+        let plan = endpoint_handle_plan(view, root_index)?;
+        for index in 0..plan.header().entry_count as usize {
+            let intent = plan
+                .intent(index)
+                .map_err(|error| BootEndpointGraphError::RootPlan {
+                    root_index: root_index as u32,
+                    error,
+                })?;
+            if (intent.source_kind == BootHandleSourceKind::EndpointProvider
+                && intent.source_root_index as usize != root_index)
+                || (intent.source_kind == BootHandleSourceKind::EndpointClient
+                    && (intent.source_root_index as usize >= root_count
+                        || intent.source_root_index as usize == root_index))
+            {
+                return Err(BootEndpointGraphError::MissingEndpointProvider {
+                    root_index: root_index as u32,
+                    resource_key: intent.resource_key,
+                });
+            }
+        }
+    }
+    for provider_root in 0..root_count {
+        let provider_plan = endpoint_handle_plan(view, provider_root)?;
+        for provider_index in 0..provider_plan.header().entry_count as usize {
+            let provider = provider_plan.intent(provider_index).map_err(|error| {
+                BootEndpointGraphError::RootPlan {
+                    root_index: provider_root as u32,
+                    error,
+                }
+            })?;
+            if provider.source_kind != BootHandleSourceKind::EndpointProvider {
+                continue;
+            }
+            let mut provider_count = 0usize;
+            for root in 0..root_count {
+                let plan = endpoint_handle_plan(view, root)?;
+                for index in 0..plan.header().entry_count as usize {
+                    let candidate =
+                        plan.intent(index)
+                            .map_err(|error| BootEndpointGraphError::RootPlan {
+                                root_index: root as u32,
+                                error,
+                            })?;
+                    if candidate.source_kind == BootHandleSourceKind::EndpointProvider
+                        && candidate.resource_key == provider.resource_key
+                    {
+                        provider_count += 1;
+                    }
+                }
+            }
+            if provider_count != 1 {
+                return Err(BootEndpointGraphError::DuplicateEndpointProvider {
+                    resource_key: provider.resource_key,
+                });
+            }
+        }
+    }
+
+    for client_root in 0..root_count {
+        let client_plan = endpoint_handle_plan(view, client_root)?;
+        for client_index in 0..client_plan.header().entry_count as usize {
+            let client = client_plan.intent(client_index).map_err(|error| {
+                BootEndpointGraphError::RootPlan {
+                    root_index: client_root as u32,
+                    error,
+                }
+            })?;
+            if client.source_kind != BootHandleSourceKind::EndpointClient {
+                continue;
+            }
+            let provider_root = client.source_root_index as usize;
+            let provider_plan = endpoint_handle_plan(view, provider_root)?;
+            let mut exact_provider = None;
+            for provider_index in 0..provider_plan.header().entry_count as usize {
+                let candidate = provider_plan.intent(provider_index).map_err(|error| {
+                    BootEndpointGraphError::RootPlan {
+                        root_index: provider_root as u32,
+                        error,
+                    }
+                })?;
+                if candidate.source_kind == BootHandleSourceKind::EndpointProvider
+                    && candidate.resource_key == client.resource_key
+                {
+                    exact_provider = Some(candidate);
+                    break;
+                }
+            }
+            let Some(provider) = exact_provider else {
+                return Err(BootEndpointGraphError::MissingEndpointProvider {
+                    root_index: client_root as u32,
+                    resource_key: client.resource_key,
+                });
+            };
+            if provider.interface_id != client.interface_id
+                || provider.interface_revision != client.interface_revision
+                || provider.resource_units != client.resource_units
+            {
+                return Err(BootEndpointGraphError::EndpointContractMismatch {
+                    root_index: client_root as u32,
+                    resource_key: client.resource_key,
+                });
+            }
+            if !view.root(client_root)?.is_pm_genesis()
+                && !root_depends_on(view, client_root, provider_root)?
+            {
+                return Err(BootEndpointGraphError::EndpointDependencyMissing {
+                    root_index: client_root as u32,
+                    provider_index: provider_root as u32,
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+fn root_depends_on(
+    view: crate::boot_bundle::BootBundleView<'_>,
+    root_index: usize,
+    target: usize,
+) -> Result<bool, BootEndpointGraphError> {
+    let mut pending = [0usize; crate::boot_bundle::MAX_BOOT_ROOTS];
+    let mut pending_count = 1usize;
+    let mut seen = [false; crate::boot_bundle::MAX_BOOT_ROOTS];
+    pending[0] = root_index;
+    seen[root_index] = true;
+    while pending_count != 0 {
+        pending_count -= 1;
+        let current = pending[pending_count];
+        let root = view.root(current)?;
+        for local in 0..root.dependency_count as usize {
+            let dependency = view.dependency(root.first_dependency as usize + local)? as usize;
+            if dependency == target {
+                return Ok(true);
+            }
+            if !seen[dependency] {
+                seen[dependency] = true;
+                pending[pending_count] = dependency;
+                pending_count += 1;
+            }
+        }
+    }
+    Ok(false)
+}
+
+fn endpoint_handle_plan<'a>(
+    view: crate::boot_bundle::BootBundleView<'a>,
+    root_index: usize,
+) -> Result<InitialHandlePlanView<'a>, BootEndpointGraphError> {
+    let root = view.root(root_index)?;
+    InitialHandlePlanView::parse(view.object_bytes(root.initial_handle_plan_object as usize)?)
+        .map_err(|error| BootEndpointGraphError::RootPlan {
+            root_index: root_index as u32,
+            error,
+        })
+}
+
 fn validate_handle_shape(intent: InitialHandleIntent) -> Result<(), BootRootPlanError> {
     let interface_zero = intent.interface_id == [0, 0];
     if intent.delegation_depth > MAX_BOOT_DELEGATION_DEPTH {

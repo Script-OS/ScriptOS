@@ -526,6 +526,8 @@ fn validate_approved_local_bundle(
     if dependency_index != header.dependency_count as usize {
         return Err(M1BootSourceEncodeError::ApprovalMismatch);
     }
+    shared::boot_root::validate_boot_endpoint_graph(bundle)
+        .map_err(|_| M1BootSourceEncodeError::ApprovalMismatch)?;
     validate_approved_object(
         bundle,
         approved.kernel_plan_object_index() as usize,
@@ -637,6 +639,8 @@ pub(crate) fn minimum_startup_memory_usage(
 
 #[cfg(test)]
 pub(crate) mod tests {
+    include!("m1_local_endpoint_tests.rs");
+
     use super::*;
     use crate::boot_bundle::{
         encode_boot_bundle, BootBundleObject, BootBundleRoot, BootBundleSpec,

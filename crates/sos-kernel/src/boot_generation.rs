@@ -2740,128 +2740,37 @@ fn parse_handle_plan<'a>(
 fn validate_endpoint_graph(
     view: BootBundleView<'_>,
 ) -> Result<(), BootGenerationVerificationError> {
-    let root_count = view.header().root_count as usize;
-    for provider_root in 0..root_count {
-        let provider_plan = parse_handle_plan(view, provider_root)?;
-        for provider_index in 0..provider_plan.header().entry_count as usize {
-            let provider = provider_plan.intent(provider_index).map_err(|error| {
-                BootGenerationVerificationError::RootPlan {
-                    root_index: provider_root as u32,
-                    error,
-                }
-            })?;
-            if provider.source_kind != BootHandleSourceKind::EndpointProvider {
-                continue;
-            }
-            let mut provider_count = 0usize;
-            for root in 0..root_count {
-                let plan = parse_handle_plan(view, root)?;
-                for index in 0..plan.header().entry_count as usize {
-                    let candidate = plan.intent(index).map_err(|error| {
-                        BootGenerationVerificationError::RootPlan {
-                            root_index: root as u32,
-                            error,
-                        }
-                    })?;
-                    if candidate.source_kind == BootHandleSourceKind::EndpointProvider
-                        && candidate.resource_key == provider.resource_key
-                    {
-                        provider_count += 1;
-                    }
-                }
-            }
-            if provider_count != 1 {
-                return Err(BootGenerationVerificationError::DuplicateEndpointProvider {
-                    resource_key: provider.resource_key,
-                });
-            }
+    use shared::boot_root::BootEndpointGraphError as Error;
+    shared::boot_root::validate_boot_endpoint_graph(view).map_err(|error| match error {
+        Error::Bundle(error) => error.into(),
+        Error::RootPlan { root_index, error } => {
+            BootGenerationVerificationError::RootPlan { root_index, error }
         }
-    }
-
-    for client_root in 0..root_count {
-        let client_plan = parse_handle_plan(view, client_root)?;
-        for client_index in 0..client_plan.header().entry_count as usize {
-            let client = client_plan.intent(client_index).map_err(|error| {
-                BootGenerationVerificationError::RootPlan {
-                    root_index: client_root as u32,
-                    error,
-                }
-            })?;
-            if client.source_kind != BootHandleSourceKind::EndpointClient {
-                continue;
-            }
-            let provider_root = client.source_root_index as usize;
-            let provider_plan = parse_handle_plan(view, provider_root)?;
-            let mut exact_provider = None;
-            for provider_index in 0..provider_plan.header().entry_count as usize {
-                let candidate = provider_plan.intent(provider_index).map_err(|error| {
-                    BootGenerationVerificationError::RootPlan {
-                        root_index: provider_root as u32,
-                        error,
-                    }
-                })?;
-                if candidate.source_kind == BootHandleSourceKind::EndpointProvider
-                    && candidate.resource_key == client.resource_key
-                {
-                    exact_provider = Some(candidate);
-                    break;
-                }
-            }
-            let Some(provider) = exact_provider else {
-                return Err(BootGenerationVerificationError::MissingEndpointProvider {
-                    root_index: client_root as u32,
-                    resource_key: client.resource_key,
-                });
-            };
-            if provider.interface_id != client.interface_id
-                || provider.interface_revision != client.interface_revision
-                || provider.resource_units != client.resource_units
-            {
-                return Err(BootGenerationVerificationError::EndpointContractMismatch {
-                    root_index: client_root as u32,
-                    resource_key: client.resource_key,
-                });
-            }
-            if !view.root(client_root)?.is_pm_genesis()
-                && !root_depends_on(view, client_root, provider_root)?
-            {
-                return Err(BootGenerationVerificationError::EndpointDependencyMissing {
-                    root_index: client_root as u32,
-                    provider_index: provider_root as u32,
-                });
-            }
+        Error::DuplicateEndpointProvider { resource_key } => {
+            BootGenerationVerificationError::DuplicateEndpointProvider { resource_key }
         }
-    }
-    Ok(())
-}
-
-fn root_depends_on(
-    view: BootBundleView<'_>,
-    root_index: usize,
-    target: usize,
-) -> Result<bool, BootGenerationVerificationError> {
-    let mut pending = [0usize; MAX_BOOT_ROOTS];
-    let mut pending_count = 1usize;
-    let mut seen = [false; MAX_BOOT_ROOTS];
-    pending[0] = root_index;
-    seen[root_index] = true;
-    while pending_count != 0 {
-        pending_count -= 1;
-        let current = pending[pending_count];
-        let root = view.root(current)?;
-        for local in 0..root.dependency_count as usize {
-            let dependency = view.dependency(root.first_dependency as usize + local)? as usize;
-            if dependency == target {
-                return Ok(true);
-            }
-            if !seen[dependency] {
-                seen[dependency] = true;
-                pending[pending_count] = dependency;
-                pending_count += 1;
-            }
-        }
-    }
-    Ok(false)
+        Error::MissingEndpointProvider {
+            root_index,
+            resource_key,
+        } => BootGenerationVerificationError::MissingEndpointProvider {
+            root_index,
+            resource_key,
+        },
+        Error::EndpointContractMismatch {
+            root_index,
+            resource_key,
+        } => BootGenerationVerificationError::EndpointContractMismatch {
+            root_index,
+            resource_key,
+        },
+        Error::EndpointDependencyMissing {
+            root_index,
+            provider_index,
+        } => BootGenerationVerificationError::EndpointDependencyMissing {
+            root_index,
+            provider_index,
+        },
+    })
 }
 
 pub fn bundle_digest(bytes: &[u8]) -> [u8; 32] {
