@@ -79,7 +79,7 @@ causal只在当前两winner验证外加Pause/drop，原producer/实际读回、�
 
 Luna仅做静态读审，未运行Cargo/程序或改repo。报告SHA-256 `50f06afd28a11fe0b95bdfd05b824ae519c36f3a1dde70e2cbdc9cef51bd91b8`，未发现producer、Catalog/record/Ref/mapping、session或allocator scope的身份错位。原RawStore bin的private session projection与测试逐字段镜像，当前一致；本片未新增production共享实体来消除这处测试耦合。
 
-独立review NoCargo实际重跑最终stable RC0、pinned-nightly RC0和same-final causal RC101，精确断言`3 != 53`；没有重跑整个269项suite。其三次source各659/659与原冻结树全等，保全1356文件前后0drift，实际binary hash不变，全部producer身份标记三次全等。Root再次独立读回该receipt与两source树；receipt19099B，SHA-256 `55c87695fcfaf0719491e5972880d4bc2d95345ba94a0683e850c8e48327c45f`，原始输出、retention manifest及single-factor diff归档。另保留review先前实际probe-v1 RC0控制。
+独立review NoCargo实际重跑最终stable RC0、pinned-nightly RC0和same-final causal RC101，精确断言`3 != 53`；没有重跑整个269项suite。其三次source各659/659与原冻结树全等；三次实际执行时各1355保全文件前后0drift，补入实际final-v2.py runner后1356项另独立读回0drift；实际binary hash不变，全部producer身份标记三次全等。Root再次独立读回该receipt与两source树；receipt19099B，SHA-256 `55c87695fcfaf0719491e5972880d4bc2d95345ba94a0683e850c8e48327c45f`，原始输出、retention manifest及single-factor diff归档。另保留review先前实际probe-v1 RC0控制。 归档receipt的计数字段为1356，包含后补runner；执行时1355与后续1356的区分见review的root-retained-readback-v2.json（474B，SHA-256 `c25de23115ff78482a893bc91bdc1d6c36c33f7b927f73e5e25e843ba5b77851`）。本勘误保留原归档字节。
 
 清理仅删除本片 `/tmp/scriptos-b1-package-machine-heap-target-20261007`：931文件、398333111逻辑字节（约380MiB）。删除前已逐项验证before-cleanup归档3879 payload，7397300B、SHA-256 `2b9a0d42b5cf0fde5419b5e08cdd2c2b65c63fdaf52807132f84366c5acf1f5c`；E/T inode无交集。删除后target不存在、原归档payload全未变。已有repo target、review证据及foreign文档WIP保留。最终归档进一步含独立review和清理receipt。
 
