@@ -30,7 +30,7 @@ use shared::device_gateway::WorkspaceResourceIdentity;
 
 use crate::boot_private_handoff::{
     commit_aperture, prepare_aperture, BootPrivateApertureError, BootPrivateApertureMap,
-    BootWorkspaceGStageTables, SOURCE_L0_TABLE_COUNT,
+    BootWorkspaceGStageTables, PRIVATE_L0_TABLE_COUNT,
 };
 use crate::boot_reservation::{
     map_kernel_extent, BootHandoffControlBacking, BootHandoffPageReservation,
@@ -596,7 +596,7 @@ fn derive_gstage_table_plan(
         .and_then(|pages| pages.checked_add(plan.l0_count))
         .and_then(|pages| pages.checked_add(DEVICE_APERTURE_TABLE_PAGES))
         .and_then(|pages| pages.checked_add(PRIVATE_APERTURE_L1_PAGES))
-        .and_then(|pages| pages.checked_add(SOURCE_L0_TABLE_COUNT))
+        .and_then(|pages| pages.checked_add(PRIVATE_L0_TABLE_COUNT))
         .ok_or(KernelBootstrapMaterializationError::PageTableCapacityExceeded)?;
     Ok(plan)
 }
@@ -936,7 +936,7 @@ pub(crate) struct PreparedKernelExecution {
     device_l1: NonNull<usize>,
     device_l0: NonNull<usize>,
     private_mid: NonNull<usize>,
-    source_l0: NonNull<usize>,
+    private_l0: NonNull<usize>,
     gstage_table_pages: usize,
     entry: u64,
     stack_pointer: u64,
@@ -1100,7 +1100,7 @@ pub(crate) fn materialize_kernel_bootstrap(
         });
     }
 
-    let (gstage_root, device_l1, device_l0, private_mid, source_l0) =
+    let (gstage_root, device_l1, device_l0, private_mid, private_l0) =
         build_gstage_tables(&backing, &prepared)?;
     verify_gstage_tables(
         &backing,
@@ -1109,7 +1109,7 @@ pub(crate) fn materialize_kernel_bootstrap(
         device_l1,
         device_l0,
         private_mid,
-        source_l0,
+        private_l0,
     )?;
     Ok(PreparedKernelExecution {
         presentation: prepared.presentation,
@@ -1128,7 +1128,7 @@ pub(crate) fn materialize_kernel_bootstrap(
         device_l1,
         device_l0,
         private_mid,
-        source_l0,
+        private_l0,
         gstage_table_pages: prepared.gstage.total_pages,
         entry: prepared.entry,
         stack_pointer: prepared.stack_pointer,
@@ -1262,15 +1262,15 @@ fn build_gstage_tables(
     let device_l1 = backing.gstage_page_ptr(device_l1_page)?.cast::<usize>();
     let device_l0 = backing.gstage_page_ptr(device_l0_page)?.cast::<usize>();
     let private_mid = backing.gstage_page_ptr(private_page)?.cast::<usize>();
-    let source_l0_page = private_page
+    let private_l0_page = private_page
         .checked_add(PRIVATE_APERTURE_L1_PAGES)
         .ok_or(KernelBootstrapMaterializationError::PageTableCapacityExceeded)?;
-    let source_l0 = backing.gstage_page_ptr(source_l0_page)?.cast::<usize>();
-    for page in 0..SOURCE_L0_TABLE_COUNT {
-        let expected = (source_l0.as_ptr() as usize)
+    let private_l0 = backing.gstage_page_ptr(private_l0_page)?.cast::<usize>();
+    for page in 0..PRIVATE_L0_TABLE_COUNT {
+        let expected = (private_l0.as_ptr() as usize)
             .checked_add(page * TABLE_BYTES)
             .ok_or(KernelBootstrapMaterializationError::AddressOverflow)?;
-        if backing.gstage_page_ptr(source_l0_page + page)?.as_ptr() as usize != expected {
+        if backing.gstage_page_ptr(private_l0_page + page)?.as_ptr() as usize != expected {
             return Err(KernelBootstrapMaterializationError::BackingAuthorityMismatch);
         }
     }
@@ -1349,7 +1349,7 @@ fn build_gstage_tables(
         }
     }
     mapping_release_fence();
-    Ok((root, device_l1, device_l0, private_mid, source_l0))
+    Ok((root, device_l1, device_l0, private_mid, private_l0))
 }
 
 fn verify_gstage_tables(
@@ -1359,7 +1359,7 @@ fn verify_gstage_tables(
     device_l1: NonNull<usize>,
     device_l0: NonNull<usize>,
     private_mid: NonNull<usize>,
-    source_l0: NonNull<usize>,
+    private_l0: NonNull<usize>,
 ) -> Result<(), KernelBootstrapMaterializationError> {
     let private_root_index = ((shared::boot_private_handoff::BOOT_PRIVATE_SOURCE_WINDOW_BASE >> 30)
         & (ROOT_ENTRIES as u64 - 1)) as usize;
@@ -1380,8 +1380,8 @@ fn verify_gstage_tables(
                 return Err(KernelBootstrapMaterializationError::PageTableConflict);
             }
         }
-        for index in 0..SOURCE_L0_TABLE_COUNT * TABLE_ENTRIES {
-            if source_l0.as_ptr().add(index).read() != 0 {
+        for index in 0..PRIVATE_L0_TABLE_COUNT * TABLE_ENTRIES {
+            if private_l0.as_ptr().add(index).read() != 0 {
                 return Err(KernelBootstrapMaterializationError::PageTableConflict);
             }
         }
@@ -1908,7 +1908,7 @@ impl PreparedKernelExecution {
                 self.profile.workspace,
                 self.gstage_root,
                 self.private_mid,
-                self.source_l0,
+                self.private_l0,
             )
         }
         .map_err(map_aperture_error)?;
@@ -2197,6 +2197,34 @@ fn formal_hgatp_value(root: usize, vmid: u16) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn private_control_lower_table_is_counted_in_original_gstage_extent() {
+        let device = KernelDeviceApertureProfile::new(0x7000_0000, 0x7020_0000).unwrap();
+        let plan = derive_gstage_table_plan(&[], device).unwrap();
+        assert_eq!(PRIVATE_L0_TABLE_COUNT, 33);
+        assert_eq!(plan.total_pages, 40);
+        assert_eq!(
+            plan.total_pages,
+            GSTAGE_ROOT_PAGES
+                + DEVICE_APERTURE_TABLE_PAGES
+                + PRIVATE_APERTURE_L1_PAGES
+                + PRIVATE_L0_TABLE_COUNT
+        );
+        assert_eq!(
+            enforce_extent_ceiling(plan.total_pages, MAX_GSTAGE_EXTENTS),
+            Ok(())
+        );
+        assert_eq!(
+            GSTAGE_ROOT_PAGES
+                + MAX_GSTAGE_L1_TABLES
+                + MAX_GSTAGE_L0_TABLES
+                + DEVICE_APERTURE_TABLE_PAGES
+                + PRIVATE_APERTURE_L1_PAGES
+                + PRIVATE_L0_TABLE_COUNT,
+            176
+        );
+    }
 
     fn frame() -> BootKernelTrapFrame {
         let mut frame = BootKernelTrapFrame::empty();

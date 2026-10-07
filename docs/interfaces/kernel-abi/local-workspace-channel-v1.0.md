@@ -191,7 +191,7 @@ SoS 原 Manifest policy 独立核 exact signed plan/index、M1 local roster 和 
 
 原 `BootHandoffPageReservation` 保留同一个2MiB BootFrameLease及exact本地workspace/epoch记录。前三个4KiB页继续分别承载mailbox、resident scratch、DMA；其后TX/RX各17页，每区69632字节，容纳最大65952字节请求及页尾padding。控制extent完整物理计账已在原prepare中完成，不从resident arena重复扣页，不把这些页当普通Buffer或免费的receiver Borrow。
 
-原SoS正式bootstrap在同一sealed supervisor branch中映射前37页：控制前缀及TX为RW，RX为RO，全部U=0、NX；其余extent bytes不建立VS alias。placement碰撞核完整37页，原页表容量/范围门保留。HiveBase沿原G-stage/physical backing写RX，VS只读不阻止这个原owner。没有foreign HPA/GVA、peer control映射或caller选择offset。
+原SoS正式bootstrap在同一sealed supervisor branch中映射前37页：控制前缀及TX为RW，RX为RO，全部U=0、NX；其余extent bytes不建立VS alias。placement碰撞核完整37页，原页表容量/范围门保留。HiveBase的原private G-stage branch也只映射这个明确prefix：c4配置20页RW、17页RO，其余475个control L0槽为零；非c4配置仅保留前三页RW。原表backing增加一张control L0，总private lower span为32张source表加1张control表；未增加extent/lease，完整物理control backing继续由原reservation持有。source关闭仅撤销其32张表内的source leaves，control映射保留；完整live/closed/runtime校验逐项核control512槽，Drop先撤root并fence，再清全private表span。HiveBase沿自己的physical backing写RX，guest G-stage与VS只读不阻止这个原owner。没有foreign HPA/GVA、peer control映射或caller选择offset。
 
 HS原reservation只从本地TX复制到调用方提供的有界storage、从有界storage写本地RX并清除完整unused tail/padding、在关闭传输phase后scrub本地两区。方法逐次验证原live lease/固定区域/长度，失败先于部分effects；volatile/fence避免借出guest slice，也不在栈上创建整帧数组。调用方仍须证明本次local kernel已停止且自己持有传输phase。source trap不证明peer已停止，不能据此直接改写peer RX。
 
