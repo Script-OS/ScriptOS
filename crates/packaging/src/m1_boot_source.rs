@@ -327,6 +327,9 @@ pub fn encode_approved_m1_boot_source(
                 })?;
         }
     }
+    for (bytes, approved) in [(system_bundle_bytes, system), (normal_bundle_bytes, normal)] {
+        validate_manifest_boot_provisioning(bytes, approved, manifest)?;
+    }
     encode_m1_boot_source(
         system_bundle_bytes,
         normal_bundle_bytes,
@@ -336,6 +339,59 @@ pub fn encode_approved_m1_boot_source(
         policy.normal_workspace_id,
         policy.protected_slot_bytes,
     )
+}
+
+/// Reconcile actual consumer selectors after local objects and detached signatures pass.
+/// The independently provisioned Manifest remains the only expected Catalog and trust policy.
+fn validate_manifest_boot_provisioning(
+    bytes: &[u8],
+    approved: M1WorkspaceBootPolicyProfile<'_>,
+    manifest: MachineGenerationManifest<'_, '_>,
+) -> Result<(), M1BootSourceEncodeError> {
+    use shared::{
+        build_provenance::MAX_TRUSTED_PROVENANCE_KEYS,
+        startup_abi::{STARTUP_PROVENANCE_TRUST_HEADER_BYTES, STARTUP_PROVENANCE_TRUST_KEY_BYTES},
+    };
+    let mismatch = || M1BootSourceEncodeError::ApprovalMismatch;
+    let bundle = BootBundleView::parse(bytes)?;
+    for (index, role) in approved.roles().iter().copied().enumerate() {
+        if !matches!(role, M1BootEntryRole::Package | M1BootEntryRole::Assembler) {
+            continue;
+        }
+        let plan =
+            RootImagePlanView::parse(bundle.object_bytes(index * 4)?).map_err(|_| mismatch())?;
+        let startup = plan
+            .validate_image_bytes((index * 4 + 3) as u32, bundle.object_bytes(index * 4 + 3)?)
+            .map_err(|_| mismatch())?;
+        let binding = match role {
+            M1BootEntryRole::Package => {
+                let input = startup
+                    .package_boot_provisioning()
+                    .map_err(|_| mismatch())?;
+                let policy = manifest.provenance_policy();
+                let mut expected = [0; STARTUP_PROVENANCE_TRUST_HEADER_BYTES
+                    + MAX_TRUSTED_PROVENANCE_KEYS * STARTUP_PROVENANCE_TRUST_KEY_BYTES];
+                let len = policy
+                    .write_preimage_component(&mut expected)
+                    .map_err(|_| mismatch())?;
+                if input.trust_policy_epoch() != policy.epoch()
+                    || input.trust_roster() != &expected[STARTUP_PROVENANCE_TRUST_HEADER_BYTES..len]
+                {
+                    return Err(mismatch());
+                }
+                input.binding()
+            }
+            M1BootEntryRole::Assembler => startup
+                .assembler_boot_provisioning()
+                .map_err(|_| mismatch())?
+                .binding(),
+            _ => unreachable!(),
+        };
+        if binding != manifest.bootstrap_catalog_binding() {
+            return Err(mismatch());
+        }
+    }
+    Ok(())
 }
 
 fn validate_approved_local_bundle(
@@ -786,6 +842,7 @@ pub(crate) fn minimum_startup_memory_usage(
 pub(crate) mod tests {
     include!("m1_local_endpoint_tests.rs");
     include!("m1_peer_endpoint_tests.rs");
+    include!("m1_provisioning_tests.rs");
 
     use super::*;
     use crate::boot_bundle::{
@@ -844,8 +901,7 @@ pub(crate) mod tests {
         } else {
             EntryContractId::new([index as u8 + 1; 16]).unwrap()
         };
-        let binding =
-            shared::bootstrap_catalog::CatalogBinding::new([1; 32], [2; 32], 146, [3; 32]).unwrap();
+        let binding = crate::qemu_virt_m1_c3::manifest().bootstrap_catalog_binding();
         let startup = if index == 0 {
             encode_m1_pm_startup_data(root_count == 9).unwrap()
         } else if root_count == 9 && index == 7 {
