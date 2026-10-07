@@ -1106,6 +1106,62 @@ impl BootHandoffPageReservation {
         Ok(())
     }
 
+    /// Inspect a stable copy in the guest-unmapped tail of this same control lease. No 64KiB
+    /// stack array or persistent copy owner is created; the callback cannot return a borrowed
+    /// view. Normal return, including a callback Result::Err, scrubs the complete private region.
+    ///
+    /// # Safety
+    /// The original actual trap/current ingress must have stopped this local kernel's sole
+    /// writer, checked the exact G-stage control prefix and zero tail, and retained that phase
+    /// throughout the callback. A cached peer receipt does not prove a stopped peer. The callback
+    /// must not resume the guest or change/release this backing or its G-stage mapping. This is
+    /// a byte primitive, not a safe current-owner or publication gate. Production panic aborts
+    /// and does not resume a guest; this method does not promise cleanup during host unwinding.
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) unsafe fn with_channel_tx_snapshot<R>(
+        &mut self,
+        bytes: usize,
+        inspect: impl for<'snapshot> FnOnce(&'snapshot [u8]) -> R,
+    ) -> Result<R, BootReservationError> {
+        use shared::boot_private_handoff::{
+            BOOT_PRIVATE_CHANNEL_FRAME_BYTES, BOOT_PRIVATE_CHANNEL_TX_BASE,
+            BOOT_PRIVATE_CONTROL_BACKING_BYTES, BOOT_PRIVATE_CONTROL_MAPPED_BYTES,
+        };
+        const OFFSET: usize = BOOT_PRIVATE_CONTROL_MAPPED_BYTES as usize;
+        const REGION_BYTES: usize = BOOT_PRIVATE_CHANNEL_FRAME_BYTES as usize;
+        const _: () = {
+            assert!(OFFSET % BOOT_HANDOFF_PAGE_BYTES == 0);
+            assert!(OFFSET + REGION_BYTES <= BOOT_PRIVATE_CONTROL_BACKING_BYTES as usize);
+        };
+        let tx = self.channel_region_offset(BOOT_PRIVATE_CHANNEL_TX_BASE, bytes)?;
+        if self.mapping_backing()?.backing_bytes() != BOOT_PRIVATE_CONTROL_BACKING_BYTES as usize {
+            return Err(BootReservationError::BackingAuthorityMismatch);
+        }
+        let base = self.cpu_base.as_ptr();
+        handoff_full_fence();
+        for index in 0..REGION_BYTES {
+            let byte = if index < bytes {
+                // SAFETY: exact live TX bounds above and the caller's stopped-writer proof.
+                unsafe { base.add(tx + index).read_volatile() }
+            } else {
+                0
+            };
+            // SAFETY: the exact original control lease covers this fixed private tail. The
+            // caller proved it unmapped by the guest; no Rust view exists during these stores.
+            unsafe { base.add(OFFSET + index).write_volatile(byte) };
+        }
+        handoff_full_fence();
+        // SAFETY: initialized, aligned u8 bytes exclusively retained in the private tail for the
+        // callback. The HRTB keeps every safe borrowed view inside this inspection lifetime.
+        let result = inspect(unsafe { core::slice::from_raw_parts(base.add(OFFSET), bytes) });
+        for index in 0..REGION_BYTES {
+            // SAFETY: callback returned and no safe borrowed view can escape; same exact range.
+            unsafe { base.add(OFFSET + index).write_volatile(0) };
+        }
+        handoff_full_fence();
+        Ok(result)
+    }
+
     /// Prepare local receive bytes and clear every unused byte, including page-rounding padding.
     /// All fallible checks precede stores. Publication/current-pair/admission belongs to the
     /// caller's original transport phase; the peer's reservation is never touched here.
@@ -1791,6 +1847,48 @@ mod resident_tests {
                     .unwrap();
                 assert_eq!(&observed[..bytes], &pattern[..bytes]);
             }
+            // Real reservation/ledger bytes, all host-owned and stopped. This models private
+            // copy stability and exact cleanup, not a production G-stage/current-trap proof.
+            let private = shared::boot_private_handoff::BOOT_PRIVATE_CONTROL_MAPPED_BYTES as usize;
+            let local_base = handoff.cpu_base.as_ptr();
+            let before_private = unsafe { local_base.add(private - 1).read() };
+            unsafe { local_base.add(private + region_bytes).write(0x7e) };
+            for bytes in [0, 1, BOOT_HANDOFF_PAGE_BYTES + 1, maximum] {
+                let result = unsafe {
+                    handoff.with_channel_tx_snapshot(bytes, |snapshot| {
+                        assert_eq!(snapshot, &pattern[..bytes]);
+                        assert_eq!(snapshot.as_ptr(), local_base.add(private));
+                        assert!(core::slice::from_raw_parts(local_base.add(private + bytes), region_bytes - bytes)
+                            .iter().all(|byte| *byte == 0));
+                        // A deliberate host TX change after copying cannot mutate the private
+                        // snapshot. This is not permission to run the source guest concurrently.
+                        local_base.add(tx).write_volatile(0xee);
+                        assert_eq!(snapshot, &pattern[..bytes]);
+                        Err::<(), _>(7u8)
+                    })
+                };
+                assert_eq!(result, Ok(Err(7)));
+                unsafe {
+                    assert!(core::slice::from_raw_parts(local_base.add(private), region_bytes)
+                        .iter().all(|byte| *byte == 0));
+                    assert_eq!(local_base.add(private - 1).read(), before_private);
+                    assert_eq!(local_base.add(private + region_bytes).read(), 0x7e);
+                    local_base.add(tx).write(pattern[0]);
+                }
+            }
+            let mut called = false;
+            let rejected = unsafe { handoff.with_channel_tx_snapshot(maximum + 1, |_| { called = true; }) };
+            assert_eq!(rejected, Err(BootReservationError::InvalidSize));
+            assert!(!called);
+            unsafe {
+                assert!(core::slice::from_raw_parts(local_base.add(private), region_bytes)
+                    .iter().all(|byte| *byte == 0));
+                assert!(core::slice::from_raw_parts(peer_handoff.cpu_base.as_ptr().add(private), region_bytes)
+                    .iter().all(|byte| *byte == 0));
+                local_base.add(private + region_bytes).write(0);
+            }
+            assert_eq!(crate::frames::stats(), ledger_before_copy);
+
             handoff.write_channel_rx_from(&pattern).unwrap();
             let received = unsafe {
                 core::slice::from_raw_parts(handoff.cpu_base.as_ptr().add(rx), region_bytes)
@@ -1874,6 +1972,10 @@ mod resident_tests {
         handoff.quarantine().unwrap();
         #[cfg(feature = "c4-memory-import")]
         {
+            let mut called = false;
+            let snapshot = unsafe { handoff.with_channel_tx_snapshot(1, |_| { called = true; }) };
+            assert_eq!(snapshot, Err(BootReservationError::BackingAuthorityMismatch));
+            assert!(!called);
             let mut untouched = [0x55; 1];
             assert_eq!(
                 handoff.read_channel_tx_into(&mut untouched),

@@ -221,3 +221,10 @@ None/Input 不携带回传copy。transport失败或provider拒绝也没有copy�
 wire shape与业务canonical是两个连续门。`Terminal::package_reply/raw_reply` 接受原本地 typed Request，沿原request encoder/words归一化唯一的Buffer offset，精确比较接口、operation、counts、inline/descriptor、Copy；再调用原typed reply decoder检查各业务scalar/范围关系。原Buffer handle不被替换或跨wire传递，source非零offset和receiver零offset均可组合；handle语法并不证明当前HandleTable/custody。观察payload内容仍由原Catalog/Raw observation或range消费者验证。低层`decode`通过不等于业务canonical或当前权威准入。
 
 失败在任何输出写入前检查完整shape/容量；短slice不会产生半帧。重复相同帧仍可解析，它不证明一次消费或可安全重试。原 one-winner、cancel、ACK、peer death、D90、Audit持久前缀ACK与双端计账/clock期限继续原3.1；不得由该数据codec恢复unknown或释放slot。原两侧实际terminal producer/consumer、Wired和真实RPC尚待后续接线。
+
+
+### 9.1 HS稳定帧 inspection 的字节前置
+
+原`BootHandoffPageReservation::with_channel_tx_snapshot` 为crate-private unsafe byte primitive。固定使用同一2MiB control lease已映射37页之后的17页`[151552,221184)`，guest G-stage/VS没有此tail映射。原TX仍沿原bounded volatile读取；私有span先完整初始化（unused padding零），callback以HRTB借用view，返回含业务错误后擦除整个span。未新增lease/页/queue/pending owner，也没有固定64KiB栈array。R类型或未来callback自身的栈需求仍须沿原实际HS栈门核验。
+
+unsafe前置必须由原真实trap/current ingress消费sole stopped local writer、exact G-stage prefix/zero tail与当前lease，阶段内不得resume或改变/release backing/G-stage。原`validate_trap_provenance`也用于缓存peer record核对，它不能单独证明peer Stopped；字节primitive未包成凭cached tuple即可调用的safe API。当前没有新增doorbell selector、生产snapshot调用或跨running-peer RX写入，不把host-owned字节测试称actual stop/guest proof。callback正常返回（含ResultErr）才承诺scrub；canonical生产panic abort不恢复guest，不以host unwinding声称完成清理。actual ingress/phase安全封装仍须在原3.1接通。
