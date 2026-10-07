@@ -146,6 +146,8 @@ impl Fake {
             .push_back((event, KernelCallError::Kernel(status)));
     }
     unsafe fn run(&mut self, call: TrapCall) -> Result<KernelCallSuccess, KernelCallError> {
+        #[cfg(all(feature = "c4-memory-import", not(target_os = "scriptos")))]
+        let _pause = crate::package_heap_tests::Pause::new();
         let decoded = decode_request(call.call() as u64, call.words()).unwrap();
         let event = match decoded {
             DecodedKernelRequest::WaitControl(wait) => {
@@ -3081,4 +3083,108 @@ fn winner_object_bytes_span_the_one_page_window() {
         read_object([0x5a; 32], &mut wrong, owner, &mut fake),
         Err(Error::Identity)
     );
+}
+
+#[cfg(all(feature = "c4-memory-import", not(target_os = "scriptos")))]
+#[test]
+fn current_native_winner_records_use_the_real_native_heap() {
+    use crate::package_heap_tests::{snapshot, with_native};
+    let policy = fixture_policy_preimage();
+    let (record, storage) = native_record(&policy, 1);
+    let parsed = PackageRecord::parse(&record).unwrap();
+    let revision = parsed.manifest().revision_digest();
+    let record_id = raw_id(&record);
+    let catalog = catalog_with_revision(revision);
+    assert_eq!(catalog.len(), 146);
+    let binding = CatalogBinding::for_catalog(STORE, &Catalog::parse(&catalog).unwrap()).unwrap();
+    let rows = history_records(
+        journal::Phase::Published,
+        record_id,
+        revision,
+        record.len() as u64,
+        [0; 32],
+        0,
+        100,
+    );
+    let mut later = vec![
+        catalog_chunk(binding, 0, &catalog),
+        ref_response(journal::revision_ref_key(revision), record_id, 100),
+    ];
+    // One historical closure, then the same winner checked against current trust.
+    for _ in 0..2 {
+        later.extend(object_chunks(record_id, &record));
+        later.extend(record_mapping_responses(&parsed, &storage));
+    }
+    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let owner = page.0.as_mut_ptr();
+    let mut fake = Fake::new(
+        owner,
+        history_script(&rows, 1000, Some((record_id, 100)), later),
+    );
+    let mut history = RecoveredJournal::new();
+    // SAFETY: only Copy measurements leave this scope; all Native-backed values drop inside it.
+    let measured = unsafe {
+        with_native(|| {
+            let mut catalog_destination = vec![0u8; catalog.len()];
+            assert_eq!(recover(&mut history, owner, &mut fake), Ok(session()));
+            let verified =
+                bind_catalog(binding, &mut catalog_destination, owner, &mut fake).unwrap();
+            let mut destination = vec![0u8; package_record::MAX_BYTES];
+            let mut scratch = vec![0u8; MAX_READ_BYTES];
+            let explicit = snapshot();
+            assert_eq!(
+                verify_history(
+                    &mut history,
+                    owner,
+                    &mut fake,
+                    &mut destination,
+                    &mut scratch,
+                ),
+                Ok(())
+            );
+            let historical = snapshot();
+            assert_eq!(
+                verify_records(
+                    &policy,
+                    &verified,
+                    &mut destination,
+                    &mut scratch,
+                    owner,
+                    &mut fake
+                ),
+                Ok(())
+            );
+            assert!(fake.responses.is_empty());
+            let checked = snapshot();
+            drop(scratch);
+            drop(destination);
+            let retained = snapshot();
+            drop(verified);
+            drop(catalog_destination);
+            [explicit, historical, checked, retained, snapshot()]
+        })
+    };
+    let [explicit, historical, checked, retained, empty] = measured;
+    // Validate Copy measurements after leaving the allocator scope.
+    assert_eq!(explicit.live, 3);
+    assert_eq!(explicit.committed, 5 * 65536);
+    assert_eq!(explicit.requested, 221_682);
+    assert_eq!(explicit.allocated, 262_336);
+    assert_eq!(checked.live, 3);
+    assert_eq!(historical.committed, explicit.committed);
+    assert_eq!(historical.allocations, explicit.allocations);
+    assert_eq!(checked.allocations, 33);
+    assert_eq!(checked.peak_requested, 244_385);
+    assert_eq!(checked.peak_allocated, 289_600);
+    assert_eq!(checked.committed, 15 * 65536);
+    assert_eq!(checked.peak_committed, checked.committed);
+    assert_eq!(retained.live, 1);
+    assert_eq!(retained.requested, catalog.len());
+    assert_eq!(retained.committed, checked.committed);
+    assert_eq!(retained.peak_committed, checked.peak_committed);
+    assert_eq!(empty.live, 0);
+    assert_eq!(empty.requested, 0);
+    assert_eq!(empty.allocated, 0);
+    std::println!("PACKAGE_NATIVE_HEAP_PROBE explicit={:?} historical={:?} checked={:?} retained={:?} empty={:?}",
+        measured[0], measured[1], measured[2], measured[3], measured[4]);
 }

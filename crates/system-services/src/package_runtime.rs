@@ -5,7 +5,7 @@
 
 #[cfg(test)]
 #[path = "package_runtime_tests.rs"]
-mod tests;
+pub(crate) mod tests;
 
 use crate::boot_invocation;
 use crate::package_catalog::{self, CallerPolicy, VerifiedCatalog};

@@ -647,8 +647,8 @@ fn selector_policy_preimage_is_the_sealed_epoch_count_and_roster() {
 }
 
 #[cfg(feature = "c4-memory-import")]
-struct CatalogHeapMm {
-    base: u64,
+pub(crate) struct CatalogHeapMm {
+    pub(crate) base: u64,
     reservation: VirtualLayoutReservationId,
     process: RawHandle,
     clock: RawHandle,
@@ -657,8 +657,8 @@ struct CatalogHeapMm {
     snapshot: RawHandle,
     starts: Vec<u64>,
     calls: usize,
-    reserve_pages: Vec<u32>,
-    commit_ranges: Vec<(u64, u64)>,
+    pub(crate) reserve_pages: Vec<u32>,
+    pub(crate) commit_ranges: Vec<(u64, u64)>,
     takes: usize,
     fail_clock: usize,
     pending_reply: bool,
@@ -668,7 +668,7 @@ struct CatalogHeapMm {
 
 #[cfg(feature = "c4-memory-import")]
 impl CatalogHeapMm {
-    fn execute(
+    pub(crate) fn execute(
         &mut self,
         call: runtime_native::trap::TrapCall,
     ) -> Result<KernelCallSuccess, KernelCallError> {
@@ -817,20 +817,28 @@ impl CatalogHeapMm {
 }
 
 #[cfg(feature = "c4-memory-import")]
-fn with_catalog_heap(
+pub(crate) fn with_catalog_heap<R>(
     page_count: usize,
-    run: impl FnOnce(&mut runtime_native::heap::NativeHeap<'_>, &mut CatalogHeapMm),
-) {
+    run: impl FnOnce(&mut runtime_native::heap::NativeHeap<'_>, &mut CatalogHeapMm) -> R,
+) -> R {
     use runtime_native::heap::{NativeHeap, Page};
     use runtime_native::memory::AnonymousMemory;
 
-    // The fake MM device memory must cover the largest reservation any test hands to
-    // `NativeHeap::new`, because `allocate_zeroed_with` writes every requested allocation: the
-    // package current-trust test reserves 7 allocator pages.
+    // Cover the production Package arena; allocate it outside the test thread stack.
+    // Successful fake Commit exposes exactly this writable, aligned test storage.
     #[repr(align(65536))]
-    struct Arena([u8; 7 * 65536]);
+    struct Arena([u8; 32 * 65536]);
 
-    let mut arena = Arena([0xa5; 7 * 65536]);
+    assert!(page_count <= 32);
+    let mut arena = std::boxed::Box::<Arena>::new_uninit();
+    unsafe {
+        core::ptr::write_bytes(
+            arena.as_mut_ptr().cast::<u8>(),
+            0xa5,
+            core::mem::size_of::<Arena>(),
+        );
+    }
+    let mut arena = unsafe { arena.assume_init() };
     let handle_of = |slot, kind| RawHandle::new(slot, 1, kind).unwrap();
     let process = handle_of(1, HandleType::Process);
     let clock = handle_of(2, HandleType::Clock);
@@ -870,7 +878,7 @@ fn with_catalog_heap(
         lost_transport_envelope: false,
         failure: None,
     };
-    run(&mut heap, &mut mm);
+    run(&mut heap, &mut mm)
 }
 
 #[cfg(feature = "c4-memory-import")]

@@ -366,3 +366,6 @@ mod tests {
         assert_eq!(validate_rng_completion(0, 0, 1), None);
     }
 }
+
+#[cfg(all(test, feature = "c4-memory-import", not(target_os = "scriptos")))]
+mod package_heap_tests;
