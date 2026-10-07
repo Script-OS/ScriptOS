@@ -420,6 +420,10 @@ pub(crate) struct InventoryBoundReceipt {
 }
 
 impl InventoryBoundReceipt {
+    pub(crate) const fn trust_policy_epoch(self) -> u64 {
+        self.trust_policy_epoch
+    }
+
     fn from_request(
         request: BootGenerationBindingRequest,
         transition_sequence: u64,

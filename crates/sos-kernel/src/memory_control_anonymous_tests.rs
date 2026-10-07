@@ -4452,3 +4452,59 @@ fn active_seed_anonymous_reclaim_preserves_live_mm_and_its_journal() {
     );
     assert!(!control.anonymous_exit_complete());
 }
+
+// The callback shares one original adapter between MM exchange and private binding query.
+// Test-only closure plumbing holds no additional journal or refund authority.
+pub(crate) fn assert_unknown_memory_survives_binding_query(
+    mut exchange: impl FnMut(
+        Option<(WorkspaceMemoryAction, MemoryOperationRequest)>,
+    )
+        -> Result<Option<MemoryOperationState>, WorkspaceMemoryExchangeFailure>,
+) {
+    let (mut control, mut life, start, request) = setup();
+    let mut fault = testutil::fault_for_live_layouts(&life);
+    let mut resident = resident();
+    for _ in 0..2 {
+        assert_eq!(
+            control.transact_anonymous(
+                &mut life,
+                &mut fault,
+                &mut resident,
+                generation(),
+                request,
+                workspace(),
+                |action, wire| { exchange(Some((action, wire))).map(|v| v.unwrap()) }
+            ),
+            Err(KernelStatus::WouldBlock)
+        );
+        let operations = control.anonymous_operations;
+        let import = control.anonymous_import;
+        let capacity = crate::lifecycle::anonymous_test_vm_capacity(&life);
+        let placement = life
+            .prepare_anonymous_layout(&mut fault, start, request)
+            .unwrap();
+        assert_eq!(exchange(None), Ok(None));
+        assert_eq!(control.anonymous_operations, operations);
+        assert_eq!(control.anonymous_import, import);
+        assert_eq!(
+            crate::lifecycle::anonymous_test_vm_capacity(&life),
+            capacity
+        );
+        assert_eq!(
+            life.prepare_anonymous_layout(&mut fault, start, request),
+            Ok(placement)
+        );
+    }
+    let result = control
+        .transact_anonymous(
+            &mut life,
+            &mut fault,
+            &mut resident,
+            generation(),
+            request,
+            workspace(),
+            |action, wire| exchange(Some((action, wire))).map(|v| v.unwrap()),
+        )
+        .unwrap();
+    assert_eq!(result.state, MemoryOperationState::Prepared);
+}

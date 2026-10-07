@@ -1520,6 +1520,8 @@ pub(crate) struct KernelBootstrapReceipt {
     block_resource_digest: [u8; 32],
     inventory_digest: [u8; 32],
     kernel_binding_digest: [u8; 32],
+    // Already in the original receipt preimage; retain the exact approved plan observation.
+    kernel_revision_digest: [u8; 32],
     receipt_digest: [u8; 32],
     workspace: WorkspaceResourceIdentity,
     hgatp_root: usize,
@@ -1561,6 +1563,47 @@ impl KernelBootstrapReceipt {
 
     pub(crate) const fn kernel_binding_digest(self) -> [u8; 32] {
         self.kernel_binding_digest
+    }
+
+    pub(crate) const fn kernel_revision_digest(self) -> [u8; 32] {
+        self.kernel_revision_digest
+    }
+
+    pub(crate) const fn control_reservation_epoch(self) -> u64 {
+        self.control_reservation_epoch
+    }
+
+    /// Projection from the original kernel receipt, InventoryBound and retained machine root
+    /// profile. Logical generation never comes from the physical HS slot or source lease epoch.
+    pub(crate) fn local_channel_request(
+        self,
+        bound: crate::platform::InventoryBoundReceipt,
+        admission: crate::workspace_memory::WorkspaceMemoryBinding,
+    ) -> Option<shared::local_workspace_channel::binding::BindingRequest> {
+        use shared::local_workspace_channel::{binding::BindingRequest, KernelInstance};
+        let local = self.m1_local_source?;
+        if !self.matches_bound(bound)
+            || admission.physical_workspace != self.workspace
+            || admission.logical_workspace_id != local.workspace_id()
+            || admission.machine_policy_epoch != bound.trust_policy_epoch()
+            || admission.boot_service_set_policy_digest == [0; 32]
+            || local.is_system() != (self.workspace.slot() == 0)
+            || self.control_reservation_epoch == 0
+        {
+            return None;
+        }
+        let request = BindingRequest {
+            machine_epoch: admission.machine_policy_epoch,
+            local: KernelInstance {
+                workspace_id: admission.logical_workspace_id,
+                workspace_generation: admission.logical_workspace_generation,
+                kernel_generation: bound.boot_generation(),
+                kernel_revision: self.kernel_revision_digest,
+            },
+            inventory_binding: bound.binding_digest(),
+        };
+        request.validate().ok()?;
+        Some(request)
     }
 
     pub(crate) const fn receipt_digest(self) -> [u8; 32] {
@@ -1941,6 +1984,7 @@ impl PreparedKernelExecution {
             block_resource_digest: self.presentation.block_resource_digest(),
             inventory_digest,
             kernel_binding_digest: self.kernel_binding_digest,
+            kernel_revision_digest: self.header.kernel_revision_digest,
             receipt_digest,
             workspace: self.profile.workspace,
             hgatp_root: self.gstage_root.as_ptr() as usize,

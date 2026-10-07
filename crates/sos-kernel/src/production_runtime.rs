@@ -13006,6 +13006,24 @@ where
         ledger.preflight_user_execution_admission()
     }
 
+    /// The original interrupt-disabled idle mutation gate owns this private observation.
+    /// No source bytes, provider publication, or caller authority is retained by the query.
+    #[cfg(all(target_arch = "riscv64", feature = "formal-m1"))]
+    pub(crate) unsafe fn refresh_formal_local_workspace_binding(
+        target: *mut Self,
+        generation: BootGenerationId,
+    ) -> Result<(), KernelStatus> {
+        let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
+        if ledger.preflight_user_execution_admission()? != generation {
+            return Err(KernelStatus::StalePermit);
+        }
+        let boot = unsafe { &mut *core::ptr::addr_of_mut!((*target).boot) };
+        // Absence/failure only clears the private observation; existing resource progress
+        // and scheduling retain their original admission and retry rules.
+        let _ = boot.refresh_local_workspace_binding(generation);
+        Ok(())
+    }
+
     /// Resume the exact waiter selected by the formal publication gate after the complete
     /// published topology was checked in the same interrupt-disabled, single-owner idle
     /// activation.  The saved publication identity may be the pre-Ready MM or any Active or

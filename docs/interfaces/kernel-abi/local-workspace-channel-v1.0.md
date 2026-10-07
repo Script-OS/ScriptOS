@@ -1,6 +1,6 @@
 # Local Workspace Channel：OwnCall request v1.0
 
-状态：B3 首个 request codec 与原 Invocation 只读投影。此版本尚无生产 HiveBase channel、export/import 准入、目的端 Invocation/Handle 重铸或双 kernel RPC。原 B3/B4 保持开放；后续完成 terminal/cancel/ack 与 Wired owner 后才可发布请求。
+状态：B3 request codec、原 Invocation 只读投影及受保护的两侧实例查询已接线。此版本尚无 Wired payload queue、export/import 准入、目的端 Invocation/Handle 重铸或双 kernel RPC。原 B3/B4 保持开放；后续完成 terminal/cancel/ack 与 Wired owner 后才可发布请求。
 
 权威语义：[D139](../../decisions/D139-m1-runtime-composition.md)、[M1 本机调用](../../architecture/lifecycle/m1-runtime-composition.md#4-本机调用边界)。实现：`shared::local_workspace_channel`；source 消费者：原 `InvocationAuthority::local_workspace_request_snapshot`；typed 数据消费者：原 Package Catalog / RawStore decoder。
 
@@ -103,3 +103,31 @@ sequence由原channel/Invocation owner分配，不能回绕或在同channel inca
 B3须继续在原 HiveBase、Endpoint/Invocation/Handle owners 中交付批准的Wired绑定、export/import封存、两侧admission/copy/local mint、独立Audit/预算、完成/取消预留、未知终态隔离及peer death撤销。不得为适配当前本地SealedCaller构造proxy Process或新增gateway daemon；目的端remote身份必须来自保护的channel并与本地对象权威区分。
 
 当前验收只覆盖canonical/畸形request、typed业务decoder、原exact Pending Invocation只读事实与RV64库编译。两真实kernel RPC、NORMAL四根、实际source producer、resources/hart freeze及两侧guest均须另行验收。
+
+## 6. 受保护的实例查询 v1
+
+原 `SBH1` private extension 的 function 3 为 `LocalWorkspaceChannelBinding`，只在 `c4-memory-import` 下解析；六个参数必须为零。它复用原 U=0、RW、NX control page 和 decision-hart runtime gate。SoS 写完整页、fence/ecall/fence、读到私有 `work_page` 后解析；HiveBase 从 stopped execution 的原 workspace/root/hart 选择 owner，页中字段不能选择其他 owner。
+
+页长固定4096，little-endian：
+
+| Offset | 宽度 | 字段 |
+|---:|---:|---|
+| 0 | 8 | magic `SOSLWB01` |
+| 8 | 2 | version = 1 |
+| 10 | 2 | kind：1 request / 2 reply |
+| 12 | 2 | status：request 0 / reply 1 unavailable / reply 2 paired |
+| 14 | 2 | reserved |
+| 16 | 8 | machine policy epoch |
+| 24 | 64 | local KernelInstance；尾部8字节reserved |
+| 88 | 32 | exact original InventoryBound binding digest |
+| 120 | 8 | paired mailbox incarnation；request/unavailable 为0 |
+| 128 | 64 | peer KernelInstance；request/unavailable 全零 |
+| 192 | 3904 | reserved |
+
+KernelInstance 在自身 offset 0/8/16/24 放 workspace_id(u64)、logical workspace_generation(u32)、kernel BootGenerationId(u64)、exact revision(32B)；12..16、56..64 reserved。所有 reserved 必须为零，reply 必须完整回显 request。paired 两侧非零且 workspace_id 不同。
+
+HiveBase 只从原 Published local records 投影：原 Bound 或 Frozen session、Entered kernel receipt、live control/resident/G-stage ownership、相同 parent attempt/physical slot generation/source epoch/source digest、相反 VM kind 和同 machine epoch。Frozen 核原 platform receipt；source 已关闭时复验 runtime backing，不重读 source bytes。逻辑 workspace generation 取原 machine root profile 保留的 memory admission；exact revision 取已进入原 kernel receipt hash 的 bootstrap header；kernel generation 取原 InventoryBound，不能使用 source epoch或HS物理slot generation。
+
+`channel_generation = max(两侧非零且不同的原 control reservation epochs)` 只标识同一 parent reservation authority 的固定 mailbox pair。此值不证明 payload queue 存在、独立通道重建或 peer death 撤销。不同 parent tuple、失败/隔离/未发布 peer 不产生 paired 回执；尚未 Bound 的 peer 返回 unavailable，不阻塞本地 boot。允许 Bound 时查询，避免 NORMAL 初始导入准备与它自身 Frozen 的循环前置。
+
+SoS 在原 InventoryBound 初始化后和 interrupt-disabled resumable idle gate 下查询。失败或 unavailable 清除实例观察；原 unresolved resident request 阻止查询，已完成的 authenticated rejection cache 保留且允许查询。查询不推进 resident operation sequence、不修改 MM journal或退款；MM 请求每次从原 journal 重新编码。观察不是 export permit、provider Ready、remote caller 或业务 domain 权限；后续 Endpoint/Invocation admission 必须分别取得原权威证明。

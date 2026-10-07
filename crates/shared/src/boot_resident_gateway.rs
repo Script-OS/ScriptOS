@@ -1213,6 +1213,14 @@ mod tests {
             BootPrivateHandoffFunction::from_raw(1),
             Some(BootPrivateHandoffFunction::ResidentExchange)
         );
-        assert_eq!(BootPrivateHandoffFunction::from_raw(3), None);
+        assert_eq!(
+            BootPrivateHandoffFunction::from_raw(3),
+            if cfg!(feature = "c4-memory-import") {
+                Some(BootPrivateHandoffFunction::LocalWorkspaceChannelBinding)
+            } else {
+                None
+            }
+        );
+        assert_eq!(BootPrivateHandoffFunction::from_raw(4), None);
     }
 }

@@ -65,6 +65,14 @@ pub(crate) trait BootResidentExchangeTransport {
     ) -> Result<(), BootResidentTransportFailure> {
         Err(BootResidentTransportFailure::Uncertain)
     }
+
+    #[cfg(feature = "c4-memory-import")]
+    fn exchange_local_workspace_binding_in_place(
+        &mut self,
+        _page: &mut [u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES],
+    ) -> Result<(), BootResidentTransportFailure> {
+        Err(BootResidentTransportFailure::Uncertain)
+    }
 }
 
 /// An authenticated rejection is not an Abort receipt. The original MemoryControl journal
@@ -142,9 +150,20 @@ impl BootResidentExchangeTransport for ProductionBootResidentExchangeTransport {
     ) -> Result<(), BootResidentTransportFailure> {
         exchange_control_page(page, BootPrivateHandoffFunction::WorkspaceMemoryExchange)
     }
+
+    #[cfg(feature = "c4-memory-import")]
+    fn exchange_local_workspace_binding_in_place(
+        &mut self,
+        page: &mut [u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES],
+    ) -> Result<(), BootResidentTransportFailure> {
+        exchange_control_page(
+            page,
+            BootPrivateHandoffFunction::LocalWorkspaceChannelBinding,
+        )
+    }
 }
 
-/// Both protocols alternate the same original U=0 mailbox under the unique runtime gate.
+/// All protocols alternate the same original U=0 mailbox under the unique runtime gate.
 /// Selecting the private function never selects backing, workspace or authority.
 #[cfg(target_arch = "riscv64")]
 fn exchange_control_page(
@@ -312,13 +331,17 @@ impl CorrelationRecord {
 /// `ResidentPageAuthority`.
 pub(crate) struct BootResidentGatewayAdapter<T, const SLOTS: usize> {
     transport: T,
-    generation: BootGenerationId,
+    pub(crate) generation: BootGenerationId,
     source_lease_epoch: u64,
     next_operation: u64,
     request_slot: RequestSlot,
     quarantined: bool,
     #[cfg(feature = "c4-memory-import")]
     pub(crate) hivebase_workspace: Option<WorkspaceResourceIdentity>,
+    #[cfg(feature = "c4-memory-import")]
+    channel_request: Option<shared::local_workspace_channel::binding::BindingRequest>,
+    #[cfg(feature = "c4-memory-import")]
+    channel_binding: Option<shared::local_workspace_channel::binding::ChannelBinding>,
     records: [CorrelationRecord; SLOTS],
     work_page: [u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES],
 }
@@ -337,6 +360,7 @@ impl
     pub(crate) fn init_in_place(
         out: &mut MaybeUninit<Self>,
         bound: BootInventoryBoundReceipt,
+        blueprint: &crate::boot_generation::BootGenerationBlueprint,
     ) -> Result<(), KernelStatus> {
         let facts = bound.facts();
         let generation = BootGenerationId::new(facts.boot_generation())
@@ -344,6 +368,10 @@ impl
         if facts.source_lease_epoch() == 0 {
             return Err(KernelStatus::InvalidDescriptor);
         }
+        #[cfg(feature = "c4-memory-import")]
+        let channel_request = Self::channel_request(bound, blueprint)?;
+        #[cfg(not(feature = "c4-memory-import"))]
+        let _ = blueprint;
         let this = out.as_mut_ptr();
         // SAFETY: caller supplies unpublished final storage. Every field and record is written
         // exactly once before the enclosing production marker is published.
@@ -357,6 +385,10 @@ impl
             core::ptr::addr_of_mut!((*this).quarantined).write(false);
             #[cfg(feature = "c4-memory-import")]
             core::ptr::addr_of_mut!((*this).hivebase_workspace).write(None);
+            #[cfg(feature = "c4-memory-import")]
+            core::ptr::addr_of_mut!((*this).channel_request).write(channel_request);
+            #[cfg(feature = "c4-memory-import")]
+            core::ptr::addr_of_mut!((*this).channel_binding).write(None);
             let records = core::ptr::addr_of_mut!((*this).records).cast::<CorrelationRecord>();
             for index in 0..BOOT_PRIVATE_RESIDENT_PAGE_SLOTS {
                 records.add(index).write(CorrelationRecord::EMPTY);
@@ -364,6 +396,37 @@ impl
             core::ptr::addr_of_mut!((*this).work_page).write([0; BOOT_RESIDENT_GATEWAY_PAGE_BYTES]);
         }
         Ok(())
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn channel_request(
+        bound: BootInventoryBoundReceipt,
+        blueprint: &crate::boot_generation::BootGenerationBlueprint,
+    ) -> Result<Option<shared::local_workspace_channel::binding::BindingRequest>, KernelStatus>
+    {
+        let Some(local) = bound.facts().m1_local_source() else {
+            return Ok(None);
+        };
+        let policy = blueprint.memory_policy;
+        if local.workspace_id() != policy.system_workspace_id
+            || bound.trust_policy_epoch() != policy.machine_policy_epoch
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let request = shared::local_workspace_channel::binding::BindingRequest {
+            machine_epoch: bound.trust_policy_epoch(),
+            local: shared::local_workspace_channel::KernelInstance {
+                workspace_id: policy.system_workspace_id,
+                workspace_generation: policy.workspace_generation,
+                kernel_generation: bound.facts().boot_generation(),
+                kernel_revision: blueprint.kernel_revision_digest,
+            },
+            inventory_binding: bound.facts().binding_digest(),
+        };
+        request
+            .validate()
+            .map_err(|_| KernelStatus::InvalidDescriptor)?;
+        Ok(Some(request))
     }
 }
 
@@ -383,9 +446,49 @@ impl<T: BootResidentExchangeTransport, const SLOTS: usize> BootResidentGatewayAd
             quarantined: false,
             #[cfg(feature = "c4-memory-import")]
             hivebase_workspace: None,
+            #[cfg(feature = "c4-memory-import")]
+            channel_request: None,
+            #[cfg(feature = "c4-memory-import")]
+            channel_binding: None,
             records: [CorrelationRecord::EMPTY; SLOTS],
             work_page: [0; BOOT_RESIDENT_GATEWAY_PAGE_BYTES],
         }
+    }
+
+    /// Reuse the original private mailbox without touching resident or MemoryControl journals.
+    /// A missing peer is a normal boot observation. Any failed refresh clears the observation;
+    /// callers must still obtain original Endpoint/provider/caller admission before an RPC.
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn refresh_local_workspace_binding(
+        &mut self,
+    ) -> Result<Option<shared::local_workspace_channel::binding::ChannelBinding>, KernelStatus>
+    {
+        use shared::local_workspace_channel::binding::{decode_reply, encode_request};
+        self.channel_binding = None;
+        let Some(request) = self.channel_request else {
+            return Ok(None);
+        };
+        if self.quarantined {
+            return Err(KernelStatus::ProviderDead);
+        }
+        // An authenticated rejection is a completed resident exchange. Keep its exact retry
+        // cache while allowing an independent read-only observation; only uncertainty owns
+        // an unresolved exchange. Neither path advances the resident operation sequence.
+        if matches!(self.request_slot, RequestSlot::PendingUncertain(_)) {
+            return Err(KernelStatus::WouldBlock);
+        }
+        encode_request(request, &mut self.work_page)
+            .map_err(|_| KernelStatus::InvalidDescriptor)?;
+        self.transport
+            .exchange_local_workspace_binding_in_place(&mut self.work_page)
+            .map_err(|failure| match failure {
+                BootResidentTransportFailure::Uncertain => KernelStatus::WouldBlock,
+                BootResidentTransportFailure::Fatal(status) => status,
+            })?;
+        let binding =
+            decode_reply(&self.work_page, request).map_err(|_| KernelStatus::InvalidDescriptor)?;
+        self.channel_binding = binding;
+        Ok(binding)
     }
 
     /// The Active MemoryControl composite supplies the original journal request. These actions
@@ -2433,3 +2536,7 @@ mod tests {
 #[cfg(all(test, feature = "c4-memory-import"))]
 #[path = "workspace_memory_gateway_tests.rs"]
 pub(crate) mod workspace_memory_tests;
+
+#[cfg(all(test, feature = "c4-memory-import"))]
+#[path = "local_workspace_binding_tests.rs"]
+mod local_workspace_binding_tests;

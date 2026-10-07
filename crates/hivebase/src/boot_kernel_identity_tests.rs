@@ -28,6 +28,7 @@ fn receipt(local: Option<M1LocalSourceIdentity>) -> KernelBootstrapReceipt {
         block_resource_digest: [0x64; 32],
         inventory_digest: [0x75; 32],
         kernel_binding_digest: [0x86; 32],
+        kernel_revision_digest: [0xa8; 32],
         receipt_digest: [0x97; 32],
         workspace: WorkspaceResourceIdentity::new(0, 1).unwrap(),
         hgatp_root: 0x4000,
@@ -216,5 +217,79 @@ fn single_kernel_preparation_rejects_m1_before_interpreting_payload() {
             prepare_kernel_bootstrap(&source, profile),
             Err(KernelBootstrapMaterializationError::SourceIdentityMismatch)
         ));
+    }
+}
+
+#[cfg(feature = "c4-memory-import")]
+#[test]
+fn channel_request_uses_original_bound_kernel_and_logical_machine_profile() {
+    let kernel = receipt(Some(local_identity(true)));
+    let request = crate::platform::BootGenerationBindingRequest::new(
+        5,
+        kernel.boot_attempt,
+        kernel.physical_slot_generation,
+        kernel.source_lease_epoch,
+        kernel.bundle_digest,
+        kernel.machine_policy_digest,
+        kernel.block_resource_digest,
+        kernel.inventory_digest,
+        kernel.resource_operation_floor,
+    )
+    .unwrap()
+    .with_source_presentation(16384, 2, 17)
+    .unwrap()
+    .with_m1_local_source(kernel.m1_local_source())
+    .unwrap();
+    let bound = crate::platform::InventoryBoundReceipt::from_test(request, 41).unwrap();
+    let admission = crate::workspace_memory::WorkspaceMemoryBinding {
+        machine_policy_epoch: 17,
+        boot_service_set_policy_digest: [0x81; 32],
+        boot_generation: 0,
+        logical_workspace_id: 29,
+        logical_workspace_generation: 7,
+        physical_workspace: kernel.workspace,
+        limits: shared::resource_policy::MemoryPageLimits { virtual_pages: 1, preserve_pages: 1, resident_pages: 1 },
+        reserves: shared::boot_policy::MachineMemoryReserves {
+            machine_pages: 0,
+            workspace_pages: 0,
+            pager_pages: 0,
+            reclaim_pages: 0,
+        },
+    };
+    let actual = kernel.local_channel_request(bound, admission).unwrap();
+    assert_eq!(actual.local.workspace_id, 29);
+    assert_eq!(actual.local.workspace_generation, 7);
+    assert_ne!(
+        actual.local.workspace_generation,
+        kernel.workspace.generation()
+    );
+    assert_eq!(actual.local.kernel_generation, 5);
+    assert_ne!(actual.local.kernel_generation, kernel.source_lease_epoch);
+    assert_eq!(
+        actual.local.kernel_revision,
+        kernel.kernel_revision_digest()
+    );
+    assert_eq!(actual.inventory_binding, bound.binding_digest());
+    for coordinate in 0..6 {
+        let mut changed = admission;
+        match coordinate {
+            0 => changed.logical_workspace_id += 1,
+            1 => changed.logical_workspace_generation = 0,
+            2 => changed.physical_workspace = WorkspaceResourceIdentity::new(1, 1).unwrap(),
+            3 => changed.machine_policy_epoch += 1,
+            4 => changed.boot_service_set_policy_digest = [0; 32],
+            _ => changed.logical_workspace_id = 0,
+        }
+        assert!(kernel.local_channel_request(bound, changed).is_none());
+    }
+    for coordinate in 0..4 {
+        let mut changed = kernel;
+        match coordinate {
+            0 => changed.kernel_revision_digest = [0; 32],
+            1 => changed.control_reservation_epoch = 0,
+            2 => changed.m1_local_source = None,
+            _ => changed.inventory_transition_sequence += 1,
+        }
+        assert!(changed.local_channel_request(bound, admission).is_none());
     }
 }

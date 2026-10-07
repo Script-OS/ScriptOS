@@ -5183,6 +5183,9 @@ pub extern "C" fn formal_resumable_idle_arm_rust() -> usize {
     let observed_generation =
         unsafe { FormalRuntime::preflight_formal_resumable_idle_generation(runtime) }
             .unwrap_or_else(|_| formal_runtime_stop());
+    #[cfg(feature = "formal-m1")]
+    unsafe { FormalRuntime::refresh_formal_local_workspace_binding(runtime, observed_generation) }
+        .unwrap_or_else(|_| formal_runtime_stop());
     if unsafe { progress_generation_root_d90(runtime, publication) }
         .unwrap_or_else(|_| formal_runtime_stop())
     {

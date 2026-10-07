@@ -8,6 +8,8 @@
 use crate::kernel_abi::{AbsoluteDeadline, OperationId, ReceivedCallerIdentity};
 use crate::{package_catalog_service as catalog, raw_store_service as raw};
 
+pub mod binding;
+
 pub const MAGIC: [u8; 8] = *b"SOSLWR01";
 pub const VERSION: u16 = 1;
 pub const HEADER_BYTES: usize = 384;

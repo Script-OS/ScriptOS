@@ -100,6 +100,7 @@ pub enum BootPrivateHandoffFunction {
     Exchange = 0,
     ResidentExchange = 1,
     WorkspaceMemoryExchange = 2,
+    LocalWorkspaceChannelBinding = 3,
 }
 
 impl BootPrivateHandoffFunction {
@@ -108,6 +109,7 @@ impl BootPrivateHandoffFunction {
             0 => Some(Self::Exchange),
             1 => Some(Self::ResidentExchange),
             2 if cfg!(feature = "c4-memory-import") => Some(Self::WorkspaceMemoryExchange),
+            3 if cfg!(feature = "c4-memory-import") => Some(Self::LocalWorkspaceChannelBinding),
             _ => None,
         }
     }
@@ -1080,7 +1082,15 @@ mod tests {
                 None
             }
         );
-        assert_eq!(BootPrivateHandoffFunction::from_raw(3), None);
+        assert_eq!(
+            BootPrivateHandoffFunction::from_raw(3),
+            if cfg!(feature = "c4-memory-import") {
+                Some(BootPrivateHandoffFunction::LocalWorkspaceChannelBinding)
+            } else {
+                None
+            }
+        );
+        assert_eq!(BootPrivateHandoffFunction::from_raw(4), None);
         assert_eq!(BootPrivateHandoffFunction::from_raw(u64::MAX), None);
     }
 

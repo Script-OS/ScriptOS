@@ -1637,6 +1637,14 @@ impl ProductionBootResidentLedgerLease {
         unsafe { self.storage.as_ref().ledger.assume_init_ref() }
     }
 
+    /// Same protected root-profile observation retained before source closure. It allocates
+    /// nothing and does not bind the runtime memory journal or grant any channel call.
+    pub(crate) fn memory_admission_binding(
+        &self,
+    ) -> Option<crate::workspace_memory::WorkspaceMemoryBinding> {
+        unsafe { self.storage.as_ref().memory_admission }.map(|(binding, _)| binding)
+    }
+
     /// The last fallible step before source-close/Frozen. C3 has no memory admission and keeps
     /// the journal unbound. Initial root usage is backed by the existing arena, not new leases.
     pub(crate) fn prepare_memory_frozen(

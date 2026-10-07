@@ -430,6 +430,8 @@ impl ProductionBootGenerationState {
             .source_lease()
             .map_err(|_| KernelStatus::StalePermit)?;
         let bound = inventory_bound.facts();
+        #[cfg(feature = "c4-memory-import")]
+        ProductionBootResidentGateway::channel_request(inventory_bound, &blueprint)?;
         if bound.boot_generation() != generation.raw()
             || bound.boot_attempt() != source.boot_attempt()
             || bound.physical_slot_generation() != source.physical_slot_generation()
@@ -467,8 +469,12 @@ impl ProductionBootGenerationState {
         // Key derivation and every fallible materializer check complete before either publication
         // marker changes. Resident initialization itself writes only vacant kernel-private slots.
         resident.initialize(generation, resident_key);
-        ProductionBootResidentGateway::init_in_place(&mut self.resident_gateway, inventory_bound)
-            .expect("validated InventoryBound facts initialize the resident adapter infallibly");
+        ProductionBootResidentGateway::init_in_place(
+            &mut self.resident_gateway,
+            inventory_bound,
+            &blueprint,
+        )
+        .expect("validated InventoryBound facts initialize the resident adapter infallibly");
         self.initialized = true;
         Ok(())
     }
@@ -476,6 +482,22 @@ impl ProductionBootGenerationState {
     /// Storage publication marker for the materializer/gateway pair. It is not authority.
     pub(crate) const fn is_published(&self) -> bool {
         self.initialized
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn refresh_local_workspace_binding(
+        &mut self,
+        generation: BootGenerationId,
+    ) -> Result<Option<shared::local_workspace_channel::binding::ChannelBinding>, KernelStatus>
+    {
+        if !self.initialized {
+            return Err(KernelStatus::WrongState);
+        }
+        let gateway = unsafe { self.resident_gateway.assume_init_mut() };
+        if gateway.generation != generation {
+            return Err(KernelStatus::StalePermit);
+        }
+        gateway.refresh_local_workspace_binding()
     }
 
     /// The runtime derives this request from the original detached resident journal while
@@ -845,6 +867,10 @@ impl ProductionBootGenerationState {
         let bound = bind_inventory_generation(presented, transaction.generation(), exchange)?;
         self.initialize_materializer(resident, transaction, bound)
             .expect("bind admission fixed all local publication transitions");
+        #[cfg(all(target_arch = "riscv64", feature = "formal-m1"))]
+        // SYSTEM may precede its peer. A failed observation carries no authority and will be
+        // refreshed under the original idle gate; it cannot undo InventoryBound publication.
+        let _ = self.refresh_local_workspace_binding(transaction.generation());
         Ok(())
     }
 

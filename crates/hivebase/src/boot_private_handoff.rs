@@ -1019,8 +1019,132 @@ impl BootResidentDataPlane for BootPrivateResidentDataPlane<'_> {
     }
 }
 
+/// Pure projection of two already admitted original owner records. Control reservation epochs
+/// are minted by the same parent reservation authority and identify its fixed mailbox pair.
+/// This projection neither publishes an Endpoint nor admits a remote caller.
+#[cfg(feature = "c4-memory-import")]
+fn prepare_local_channel_pair(
+    local: (
+        shared::local_workspace_channel::binding::BindingRequest,
+        shared::boot_bundle::M1LocalSourceIdentity,
+        u64,
+    ),
+    peer: (
+        shared::local_workspace_channel::binding::BindingRequest,
+        shared::boot_bundle::M1LocalSourceIdentity,
+        u64,
+    ),
+) -> Result<shared::local_workspace_channel::binding::ChannelBinding, BootPrivateHandoffOwnerError>
+{
+    let (request, source, epoch) = local;
+    let (other, other_source, other_epoch) = peer;
+    if request.validate().is_err()
+        || other.validate().is_err()
+        || request.machine_epoch != other.machine_epoch
+        || source.boot_attempt() != other_source.boot_attempt()
+        || source.physical_slot_generation() != other_source.physical_slot_generation()
+        || source.source_lease_epoch() != other_source.source_lease_epoch()
+        || source.source_digest() != other_source.source_digest()
+        || source.is_system() == other_source.is_system()
+        || source.workspace_id() != request.local.workspace_id
+        || other_source.workspace_id() != other.local.workspace_id
+        || epoch == 0
+        || other_epoch == 0
+        || epoch == other_epoch
+    {
+        return Err(BootPrivateHandoffOwnerError::InvalidProvenance);
+    }
+    let binding = shared::local_workspace_channel::binding::ChannelBinding {
+        machine_epoch: request.machine_epoch,
+        channel_generation: epoch.max(other_epoch),
+        local: request.local,
+        peer: other.local,
+    };
+    binding
+        .validate()
+        .map_err(|_| BootPrivateHandoffOwnerError::InvalidProvenance)?;
+    Ok(binding)
+}
+
+#[cfg(all(test, feature = "c4-memory-import"))]
+#[path = "local_workspace_binding_tests.rs"]
+mod local_workspace_binding_tests;
+
 #[cfg(target_arch = "riscv64")]
 impl BootPrivateLocalHandoff {
+    #[cfg(feature = "c4-memory-import")]
+    fn channel_member(
+        &self,
+        source_owner: &BootSourceLeaseAuthority,
+    ) -> Result<
+        (
+            shared::local_workspace_channel::binding::BindingRequest,
+            shared::boot_bundle::M1LocalSourceIdentity,
+            u64,
+        ),
+        BootPrivateHandoffOwnerError,
+    > {
+        let kernel = self.kernel.receipt();
+        // For a peer this proves the retained entered record and its owned backing, not a
+        // fictitious second trap. Sender ingress was already authenticated by parts_mut.
+        self.validate_trap_provenance(kernel.workspace(), kernel.hgatp_root(), source_owner)?;
+        let bound = match self.session.state {
+            BootPrivateSessionState::Bound { receipt, .. } => receipt,
+            BootPrivateSessionState::Frozen(receipt)
+                if crate::platform::frozen_receipt(kernel.workspace()) == Some(receipt) =>
+            {
+                receipt.bound()
+            }
+            _ => return Err(BootPrivateHandoffOwnerError::InventoryTransition),
+        };
+        let admission = self
+            .resident_ledger
+            .memory_admission_binding()
+            .ok_or(BootPrivateHandoffOwnerError::InvalidBacking)?;
+        let request = kernel
+            .local_channel_request(bound, admission)
+            .ok_or(BootPrivateHandoffOwnerError::InvalidProvenance)?;
+        Ok((
+            request,
+            bound
+                .m1_local_source()
+                .ok_or(BootPrivateHandoffOwnerError::InvalidProvenance)?,
+            kernel.control_reservation_epoch(),
+        ))
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    fn local_workspace_channel_binding(
+        &mut self,
+        source_owner: &BootSourceLeaseAuthority,
+        peer: &Option<BootPrivateLocalState>,
+    ) -> Result<(), BootPrivateHandoffOwnerError> {
+        use shared::local_workspace_channel::binding::{decode_request, encode_reply};
+        let local = self.channel_member(source_owner)?;
+        let mut page = [0; BOOT_PRIVATE_HANDOFF_PAGE_BYTES];
+        self.page.read_page_into(&mut page);
+        if decode_request(&page).ok() != Some(local.0) {
+            return Err(BootPrivateHandoffOwnerError::InvalidRequest);
+        }
+        let binding = match peer {
+            Some(BootPrivateLocalState::Published(peer))
+                if matches!(
+                    peer.session.state,
+                    BootPrivateSessionState::Bound { .. } | BootPrivateSessionState::Frozen(_)
+                ) =>
+            {
+                let other = peer.channel_member(source_owner)?;
+                Some(prepare_local_channel_pair(local, other)?)
+            }
+            // Delayed initial publication, failed boot or quarantine never produces a pair.
+            _ => None,
+        };
+        encode_reply(local.0, binding, &mut page)
+            .map_err(|_| BootPrivateHandoffOwnerError::InvalidRequest)?;
+        self.page.write_page_from(&page);
+        Ok(())
+    }
+
     fn validate_memory_frozen(
         &self,
         workspace: WorkspaceResourceIdentity,
@@ -1936,8 +2060,11 @@ fn validate_exchange_doorbell(
     let function = BootPrivateHandoffFunction::from_raw(function)
         .ok_or(BootPrivateHandoffOwnerError::InvalidRequest)?;
     if arguments != [0; 6]
-        || (function == BootPrivateHandoffFunction::WorkspaceMemoryExchange
-            && !cfg!(feature = "c4-memory-import"))
+        || (matches!(
+            function,
+            BootPrivateHandoffFunction::WorkspaceMemoryExchange
+                | BootPrivateHandoffFunction::LocalWorkspaceChannelBinding
+        ) && !cfg!(feature = "c4-memory-import"))
     {
         return Err(BootPrivateHandoffOwnerError::InvalidRequest);
     }
@@ -1969,6 +2096,12 @@ pub(crate) fn dispatch_exchange(
         BootPrivateHandoffFunction::WorkspaceMemoryExchange => {
             #[cfg(feature = "c4-memory-import")]
             local.workspace_memory_exchange(workspace, hgatp_root, source)?;
+            #[cfg(not(feature = "c4-memory-import"))]
+            return Err(BootPrivateHandoffOwnerError::InvalidRequest);
+        }
+        BootPrivateHandoffFunction::LocalWorkspaceChannelBinding => {
+            #[cfg(feature = "c4-memory-import")]
+            local.local_workspace_channel_binding(source, peer)?;
             #[cfg(not(feature = "c4-memory-import"))]
             return Err(BootPrivateHandoffOwnerError::InvalidRequest);
         }
@@ -3872,12 +4005,20 @@ mod tests {
         );
         assert_eq!(
             validate_exchange_doorbell(3, [0; 6]),
+            if cfg!(feature = "c4-memory-import") {
+                Ok(BootPrivateHandoffFunction::LocalWorkspaceChannelBinding)
+            } else {
+                Err(BootPrivateHandoffOwnerError::InvalidRequest)
+            }
+        );
+        assert_eq!(
+            validate_exchange_doorbell(4, [0; 6]),
             Err(BootPrivateHandoffOwnerError::InvalidRequest)
         );
         for index in 0..6 {
             let mut arguments = [0; 6];
             arguments[index] = 1;
-            for function in 0..=2 {
+            for function in 0..=3 {
                 assert_eq!(
                     validate_exchange_doorbell(function, arguments),
                     Err(BootPrivateHandoffOwnerError::InvalidRequest)
