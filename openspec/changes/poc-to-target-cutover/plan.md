@@ -4972,12 +4972,15 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
 - **Architecture**：`docs/architecture/system-services/memory-service.md` §2.19.4
   “Native runtime heap 与 mimalloc page-local sharding”；mimalloc 只作为 block allocator
   算法参考，不成为 SYSTEM MM、kernel page authority 或 HiveBase physical authority。
-- **Current evidence limit**：`crates/mem` H2已替换global-list/in-band原型：64KiB
-  class-exclusive page、allocation/local/atomic-remote三list、独立descriptor与bitmap、
-  OwnerEpoch/generation/cookie、有界class队列、独立large range。当前是单owner串行core，
-  remote publication/collection也是串行证据；没有并发frontend/owner退出、实际MM
-  backing/decommit、完整security profile或D90 bulk closure。constructor仍只用于
-  host/bootstrap committed arena，不得成为Package正式heap的替代。
+- **Current evidence limit**：`crates/mem` 当前H2 profile使用32KiB class-exclusive page、
+  23个class、allocation/local/atomic-remote三list、独立descriptor与bitmap、
+  OwnerEpoch/generation/cookie、有界class队列、独立large range。core和remote
+  publication/collection仍只有单owner串行证据；没有并发frontend或owner退出协议。
+  `runtime-native::heap::NativeHeap` 已经接入原MM Endpoint的串行Reserve/Commit/Decommit/Release
+  frontend；受限C4 Package root已将同一NativeHeap用作GlobalAlloc，assembler preparation也在Ready
+  前执行exact dealloc/Decommit/Release。这些接线和C4出口证据尚未验收完整H3/H4 security
+  profile、普通程序consumer、actual Installed/physical backing与回收或guest运行。`Heap::new`
+  caller-arena constructor仍仅用于host/bootstrap，不能替代正式Package heap的MM-backed frontend。
 - **H1 evidence（2026-09-12，临时§219）**：先做 checked arena range，再沿原 carved block
   边界定位，拒绝普通 interior/foreign、坏 header、未分配/回收地址；free-list 访问先核
   exact free block，coalesce/recycle 前核完整链且有循环上限。64KiB 游标改用 u32，
@@ -4987,8 +4990,8 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   metadata isolation、有界热路径或完整stale ABA保护；实测数值及命令见§219。
 - **H2 evidence（2026-09-12，临时§220）**：26项core/API/损坏/固定workload测试、
   18+32项现有消费者测试通过；RV64 no_std core最大单帧144 bytes，不代签完整调用链。
-  同一32页命令序列的large阈值从1KiB调为32KiB后，OOM45→0、内部浪费最大瞬时比例
-  95.86%→27.08%；4页arena仍频繁耗尽。每页control为9304 bytes、Heap control为832
+  原64KiB profile的同一32页命令序列large阈值从1KiB调为32KiB后，OOM45→0、内部浪费最大瞬时比例
+  95.86%→27.08%；4页arena仍频繁耗尽。该轮每页control为9304 bytes、Heap control为832
   bytes，须计入H3/5.6真实commitment与资源门。ramfs仍8KiB，用原inode区间管理内容；
   legacy service保持18页可用容量，独立CONTROL和alignment padding不代表Native MM。
 - **Depends on**：H1/H2 的纯 allocator core 可独立推进；H3 起依赖 MM-2/PAGER-2 的

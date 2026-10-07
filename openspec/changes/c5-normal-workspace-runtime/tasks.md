@@ -173,6 +173,8 @@ shared 已将两侧固定索引与 pair 摘要纳入 v3 画像值层，正反测
 
 - [ ] 2.3-heap-arena-capacity 沿原first-class heap/anonymous segment架构闭合普通应用容量与多个arena的管理。当前32KiB×64的单Heap上限2MiB；Package有限输入成功不证明普通应用需求。先绑定真实workload、原MM生命周期及唯一资源freeze，审计descriptor/bitmap/large-range限制，再决定最小实现；不将多arena owner或4/16KiB profile改造混入2.3-package-allocation-page-profile。
 
+- [x] 2.3-heap-evidence-wording 对齐原 cutover plan 的 MEM-HEAP-1 Current evidence limit：当前32KiB/23class、已有串行 NativeHeap/MM frontend 与受限C4 Package/Assembler接线，分别保留 caller-arena constructor 和实际 Installed/物理回收/guest 的未验收边界。旧H2的64KiB profile数值原样保留并标明历史；不关闭H3/H4、普通应用容量或原资源总项。见[原MEM-HEAP计划](../poc-to-target-cutover/plan.md#mem-heap-1-mimalloc-inspired-first-class-native-runtime-heap)。
+
 ### 2026-10-07：原 approved source 的本地 Endpoint 图核对
 
 - [x] 2.3-local-endpoint-source-graph 将原 kernel 的 effect-free local provider/unique key/contract/传递依赖校验复用到 shared，并让原 approved M1 source encoder 在已批准对象/PM/依赖/publication 核对之后消费；共同保留 provider-own、client本地bounds/self、PM genesis ancestry例外及原native错误/policy门。原公开encoder的重新批准NORMAL missing-provider反例实际假接受，旧源与同最终单因素去gate控制均RC101；两VM十类拒绝、direct/transitive正例与公开local-provider成功对照见[证据](evidence/20261007-b1-local-endpoint-source-graph.md)。仅关闭本地source一致性门，不产生peer imports或runtime authority；完整NORMAL4/B3、唯一producer、resource freeze、2.5与guest继续原2.2/2.3开放任务。
