@@ -396,6 +396,11 @@ pub enum MachineHandlePublicationProfile {
     Endpoint(&'static MachineEndpointPolicyProfile),
     MachineFacet(MachineFacetPolicyProfile),
     Device(MachineDevicePolicyProfile),
+    /// Exact-plan/index machine approval for an M1 SYSTEM peer import. This operation subset
+    /// is hashed with the original profile; it is neither a provider publication nor an export.
+    PeerEndpoint {
+        operation_mask: u16,
+    },
 }
 
 impl MachineHandlePublicationProfile {
@@ -405,6 +410,9 @@ impl MachineHandlePublicationProfile {
             Self::Endpoint(profile) => profile.is_well_formed(),
             Self::MachineFacet(profile) => profile.is_well_formed(),
             Self::Device(profile) => profile.is_well_formed(),
+            Self::PeerEndpoint { operation_mask } => {
+                operation_mask != 0 && operation_mask & !511 == 0
+            }
         }
     }
 }
@@ -846,6 +854,10 @@ impl<'profile> BootServiceSetPolicyProfile<'profile> {
                         hasher.update(&profile.operation_set_id.to_le_bytes());
                         hasher.update(&profile.facet_policy_id.to_le_bytes());
                     }
+                    MachineHandlePublicationProfile::PeerEndpoint { operation_mask } => {
+                        hasher.update(&[4]);
+                        hasher.update(&operation_mask.to_le_bytes());
+                    }
                     MachineHandlePublicationProfile::Device(profile) => {
                         hasher.update(&[3]);
                         hasher.update(&profile.platform_resource_digest);
@@ -919,6 +931,48 @@ impl M1BootEntryRole {
             Self::ProcessManager | Self::MemoryManager | Self::Audit
         )
     }
+}
+
+/// Validate the machine-owned subset for a parsed M1 peer intent in the checked local roster.
+/// Caller coordinates are local structural selectors, not live Process identities. The only
+/// target is the approved SYSTEM peer; runtime pairing/export/provider/Raw domain remain gates.
+pub fn m1_system_endpoint_import_operations(
+    system: bool,
+    root_index: usize,
+    intent: crate::boot_root::InitialHandleIntent,
+    operation_mask: u16,
+) -> Option<u16> {
+    use crate::boot_root::{BootHandleSourceKind, NO_ROOT_INDEX};
+    let role = if system {
+        M1_SYSTEM_BOOT_ROLES.get(root_index)
+    } else {
+        M1_NORMAL_BOOT_ROLES.get(root_index)
+    }?;
+    let allowed = if intent.interface_id == crate::package_catalog_service::INTERFACE_ID
+        && intent.interface_revision == crate::package_catalog_service::INTERFACE_REVISION
+        && *role == M1BootEntryRole::Assembler
+    {
+        3
+    } else if intent.interface_id == crate::raw_store_service::RAW_STORE_SERVICE_INTERFACE_ID
+        && intent.interface_revision
+            == crate::raw_store_service::RAW_STORE_SERVICE_INTERFACE_REVISION
+        && matches!(*role, M1BootEntryRole::Audit | M1BootEntryRole::Assembler)
+    {
+        511
+    } else {
+        return None;
+    };
+    (!system
+        && intent.source_kind == BootHandleSourceKind::M1SystemEndpointClient
+        && intent.source_root_index == NO_ROOT_INDEX
+        && intent.resource_key != 0
+        && intent.rights == crate::kernel_abi::ENDPOINT_RIGHT_INVOKE
+        && intent.operation_budget != 0
+        && intent.delegation_depth == 0
+        && (1..=crate::boot_root::MAX_BOOT_ENDPOINT_QUEUE_UNITS).contains(&intent.resource_units)
+        && operation_mask != 0
+        && operation_mask & !allowed == 0)
+        .then_some(operation_mask)
 }
 
 /// One local kernel's stable machine approval. The revision identifies the complete producer ELF;
@@ -1003,6 +1057,18 @@ impl<'profile> M1WorkspaceBootPolicyProfile<'profile> {
                 || root.memory_handoff_recipient != (index == 1)
                 || (index >= 3 && root.direct_dependency_mask & (1 << 2) == 0)
             {
+                return None;
+            }
+            if root.initial_handles.iter().any(|handle| {
+                matches!(
+                    handle.publication,
+                    MachineHandlePublicationProfile::PeerEndpoint { .. }
+                ) && (system
+                    || !matches!(
+                        expected[index],
+                        M1BootEntryRole::Audit | M1BootEntryRole::Assembler
+                    ))
+            }) {
                 return None;
             }
             let device_class = match (system, expected[index]) {
@@ -2619,5 +2685,95 @@ mod tests {
                 &binding.domain.raw().to_le_bytes()
             );
         }
+    }
+
+    // Metadata here is synthetic policy input, not an authenticated workspace pair or runtime grant.
+
+    #[test]
+    fn m1_peer_import_machine_subset_is_role_and_workspace_bounded() {
+        use crate::boot_root::{BootHandleSourceKind, InitialHandleIntent, NO_ROOT_INDEX};
+        let intent = |interface_id, interface_revision| InitialHandleIntent {
+            target_slot: 0,
+            source_kind: BootHandleSourceKind::M1SystemEndpointClient,
+            resource_key: 0xA55A,
+            source_root_index: NO_ROOT_INDEX,
+            interface_revision,
+            rights: crate::kernel_abi::ENDPOINT_RIGHT_INVOKE,
+            operation_budget: 8,
+            delegation_depth: 0,
+            resource_units: 1,
+            interface_id,
+        };
+        let package = intent(
+            crate::package_catalog_service::INTERFACE_ID,
+            crate::package_catalog_service::INTERFACE_REVISION,
+        );
+        let raw = intent(
+            crate::raw_store_service::RAW_STORE_SERVICE_INTERFACE_ID,
+            crate::raw_store_service::RAW_STORE_SERVICE_INTERFACE_REVISION,
+        );
+
+        assert_eq!(
+            m1_system_endpoint_import_operations(false, 3, package, 3),
+            Some(3)
+        );
+        assert_eq!(
+            m1_system_endpoint_import_operations(false, 2, raw, 511),
+            Some(511)
+        );
+        assert_eq!(
+            m1_system_endpoint_import_operations(false, 2, package, 3),
+            None
+        );
+        assert_eq!(
+            m1_system_endpoint_import_operations(false, 3, package, 4),
+            None
+        );
+        assert_eq!(
+            m1_system_endpoint_import_operations(false, 3, package, 0),
+            None
+        );
+        assert_eq!(
+            m1_system_endpoint_import_operations(true, 3, package, 3),
+            None
+        );
+
+        let mut old_local_kind = package;
+        old_local_kind.source_kind = BootHandleSourceKind::EndpointClient;
+        assert_eq!(
+            m1_system_endpoint_import_operations(false, 3, old_local_kind, 3),
+            None
+        );
+        let mut local_root_index = package;
+        local_root_index.source_root_index = 2;
+        assert_eq!(
+            m1_system_endpoint_import_operations(false, 3, local_root_index, 3),
+            None
+        );
+    }
+
+    #[cfg(feature = "boot-handoff")]
+    #[test]
+    fn peer_endpoint_policy_digest_binds_variant_and_exact_operation_subset() {
+        let digest_for = |publication| {
+            let handles: &'static [MachineInitialHandlePolicy] =
+                std::boxed::Box::leak(std::boxed::Box::new([MachineInitialHandlePolicy {
+                    publication,
+                    ..HANDLES[0]
+                }]));
+            let mut roots = [root(1, 0, true, false), root(2, 1, false, true)];
+            roots[1].initial_handles = handles;
+            BootServiceSetPolicyProfile::new(&roots)
+                .unwrap()
+                .policy_digest()
+        };
+
+        let none = digest_for(MachineHandlePublicationProfile::None);
+        let package_subset =
+            digest_for(MachineHandlePublicationProfile::PeerEndpoint { operation_mask: 3 });
+        let narrower_subset =
+            digest_for(MachineHandlePublicationProfile::PeerEndpoint { operation_mask: 1 });
+        assert_ne!(none, package_subset);
+        assert_ne!(package_subset, narrower_subset);
     }
 }

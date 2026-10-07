@@ -230,6 +230,9 @@ pub struct SemanticallyVerifiedBootBundle<'a> {
     initial_handle_deadline_windows: [[u64; MAX_INITIAL_HANDLE_ENTRIES]; MAX_BOOT_ROOTS],
     endpoint_profiles:
         [[Option<BootEndpointPolicyProfile>; MAX_INITIAL_HANDLE_ENTRIES]; MAX_BOOT_ROOTS],
+    /// Zero means no approved peer import. Retained in the same source-lifetime proof as the
+    /// signed intent; this subset cannot produce a local Endpoint or authenticate a live peer.
+    peer_endpoint_operation_masks: [[u16; MAX_INITIAL_HANDLE_ENTRIES]; MAX_BOOT_ROOTS],
     machine_facet_profiles:
         [[Option<BootMachineFacetPolicyProfile>; MAX_INITIAL_HANDLE_ENTRIES]; MAX_BOOT_ROOTS],
     /// Boot-critical device ownership is one exact driver root per physical resource. A root may
@@ -392,6 +395,8 @@ impl<'a> BootGenerationMaterializationSource<'a> {
             source_lease_epoch: self.source_lease.source_lease_epoch(),
             deadline_window_ticks,
             endpoint_profile: self.semantic.endpoint_profiles[root_index][handle_index],
+            peer_endpoint_operation_mask: self.semantic.peer_endpoint_operation_masks[root_index]
+                [handle_index],
             machine_facet_profile: self.semantic.machine_facet_profiles[root_index][handle_index],
             device_profile: self.semantic.device_profiles[root_index].and_then(
                 |(approved_index, profile)| {
@@ -523,6 +528,7 @@ pub(crate) struct BootInitialHandleGrantApproval<'source> {
     source_lease_epoch: u64,
     deadline_window_ticks: u64,
     endpoint_profile: Option<BootEndpointPolicyProfile>,
+    peer_endpoint_operation_mask: u16,
     machine_facet_profile: Option<BootMachineFacetPolicyProfile>,
     device_profile: Option<BootDevicePolicyProfile>,
     _source: PhantomData<&'source ()>,
@@ -579,6 +585,14 @@ impl BootInitialHandleGrantApproval<'_> {
 
     pub(crate) const fn endpoint_profile(&self) -> Option<BootEndpointPolicyProfile> {
         self.endpoint_profile
+    }
+
+    pub(crate) const fn peer_endpoint_operation_mask(&self) -> Option<u16> {
+        if self.peer_endpoint_operation_mask == 0 {
+            None
+        } else {
+            Some(self.peer_endpoint_operation_mask)
+        }
     }
 
     pub(crate) const fn machine_facet_profile(&self) -> Option<BootMachineFacetPolicyProfile> {
@@ -861,6 +875,12 @@ pub trait BootRootPolicy {
         request: BootInitialHandleGrantRequest,
     ) -> Option<BootEndpointPolicyProfile>;
 
+    /// Resolve the finite machine-owned subset for an exact signed M1 SYSTEM peer import.
+    /// No default policy may admit it. The result is frozen in the original borrowed proof.
+    fn peer_endpoint_operation_mask(&self, _request: BootInitialHandleGrantRequest) -> Option<u16> {
+        None
+    }
+
     /// Resolve the machine-local operation/policy profile for an exact HiveBaseGateway or
     /// BootMonotonicClock request. Signed resource/interface fields remain exact-or-reject; this
     /// output is frozen in the semantic proof and cannot be recomputed during materialization.
@@ -920,6 +940,8 @@ pub struct ManifestBootRootPolicy<'profile> {
     trust_policy_epoch: u64,
     profile: BootServiceSetPolicyProfile<'profile>,
     foundation_root_mask: u16,
+    /// Static checked roster selection, independent of runtime source identity/Live admission.
+    m1_system: Option<bool>,
 }
 
 impl<'profile> ManifestBootRootPolicy<'profile> {
@@ -939,6 +961,7 @@ impl<'profile> ManifestBootRootPolicy<'profile> {
                 trust_policy_epoch,
                 profile,
                 foundation_root_mask: u16::MAX >> (MAX_BOOT_ROOTS - profile.roots().len()),
+                m1_system: None,
             })
         }
     }
@@ -953,6 +976,7 @@ impl<'profile> ManifestBootRootPolicy<'profile> {
         M1WorkspaceBootPolicyProfile::check_local_roots(system, profile)?;
         let mut policy = Self::new(trust_policy_epoch, profile)?;
         policy.foundation_root_mask = (1u16 << M1_FOUNDATION_ROOT_COUNT) - 1;
+        policy.m1_system = Some(system);
         Some(policy)
     }
 
@@ -1159,6 +1183,7 @@ impl BootRootPolicy for ManifestBootRootPolicy<'_> {
                 BootHandleSourceKind::HiveBaseGateway
                 | BootHandleSourceKind::BootMonotonicClock => 2,
                 BootHandleSourceKind::Device => 3,
+                BootHandleSourceKind::M1SystemEndpointClient => 4,
                 _ => 0,
             };
             let actual_publication = match handle.publication {
@@ -1166,6 +1191,23 @@ impl BootRootPolicy for ManifestBootRootPolicy<'_> {
                 MachineHandlePublicationProfile::Endpoint(_) => 1,
                 MachineHandlePublicationProfile::MachineFacet(_) => 2,
                 MachineHandlePublicationProfile::Device(_) => 3,
+                MachineHandlePublicationProfile::PeerEndpoint { operation_mask } => {
+                    if self
+                        .m1_system
+                        .and_then(|system| {
+                            shared::boot_policy::m1_system_endpoint_import_operations(
+                                system,
+                                root_index as usize,
+                                intent,
+                                operation_mask,
+                            )
+                        })
+                        .is_none()
+                    {
+                        return false;
+                    }
+                    4
+                }
             };
             if expected_publication != actual_publication {
                 return false;
@@ -1190,6 +1232,20 @@ impl BootRootPolicy for ManifestBootRootPolicy<'_> {
             MachineHandlePublicationProfile::Endpoint(profile) => Some(profile),
             _ => None,
         }
+    }
+
+    fn peer_endpoint_operation_mask(&self, request: BootInitialHandleGrantRequest) -> Option<u16> {
+        let MachineHandlePublicationProfile::PeerEndpoint { operation_mask } =
+            self.handle_policy(request)?.publication
+        else {
+            return None;
+        };
+        shared::boot_policy::m1_system_endpoint_import_operations(
+            self.m1_system?,
+            request.root_index as usize,
+            request.intent,
+            operation_mask,
+        )
     }
 
     fn machine_facet_profile(
@@ -1400,6 +1456,12 @@ fn verify_boot_root_plans_into<'a, P: BootRootPolicy>(
                 .cast::<[u64; MAX_INITIAL_HANDLE_ENTRIES]>()
                 .add(row)
                 .write([0u64; MAX_INITIAL_HANDLE_ENTRIES]);
+        }
+        for row in 0..MAX_BOOT_ROOTS {
+            core::ptr::addr_of_mut!((*ptr).peer_endpoint_operation_masks)
+                .cast::<[u16; MAX_INITIAL_HANDLE_ENTRIES]>()
+                .add(row)
+                .write([0u16; MAX_INITIAL_HANDLE_ENTRIES]);
         }
         for row in 0..MAX_BOOT_ROOTS {
             core::ptr::addr_of_mut!((*ptr).endpoint_profiles)
@@ -1649,6 +1711,37 @@ fn verify_boot_root_plans_into<'a, P: BootRootPolicy>(
                                 },
                             )?,
                     );
+                }
+                BootHandleSourceKind::M1SystemEndpointClient => {
+                    if authenticated
+                        .receipt()
+                        .m1_local_source()
+                        .is_none_or(|source| {
+                            source.is_system()
+                                || source.workspace_id() != context.system_workspace_id
+                        })
+                    {
+                        return Err(
+                            BootGenerationVerificationError::InitialHandleGrantPolicyDenied {
+                                root_index: root_index as u32,
+                                handle_index: handle_index as u32,
+                            },
+                        );
+                    }
+                    result.peer_endpoint_operation_masks[root_index][handle_index] = policy
+                        .peer_endpoint_operation_mask(grant_request)
+                        .filter(|mask| {
+                            shared::boot_policy::m1_system_endpoint_import_operations(
+                                false, root_index, intent, *mask,
+                            )
+                            .is_some()
+                        })
+                        .ok_or(
+                            BootGenerationVerificationError::InitialHandleGrantPolicyDenied {
+                                root_index: root_index as u32,
+                                handle_index: handle_index as u32,
+                            },
+                        )?;
                 }
                 BootHandleSourceKind::EndpointClient => {
                     if intent.source_root_index as usize >= header.root_count as usize

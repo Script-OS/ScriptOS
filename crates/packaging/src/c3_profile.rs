@@ -423,6 +423,9 @@ fn endpoint_publication(
             "shared::boot_policy::MachineHandlePublicationProfile::MachineFacet(shared::boot_policy::MachineFacetPolicyProfile {{ operation_set_id: {}, facet_policy_id: {} }})",
             facet.operation_set_id, facet.facet_policy_id
         ),
+        MachineHandlePublicationProfile::PeerEndpoint { operation_mask } => format!(
+            "shared::boot_policy::MachineHandlePublicationProfile::PeerEndpoint {{ operation_mask: {operation_mask} }}"
+        ),
         MachineHandlePublicationProfile::Device(device) => {
             let class = device_class(device.device_class)?;
             let isolation = dma_isolation(device.isolation)?;

@@ -478,14 +478,13 @@ LaunchAuthority 的绝对 deadline；溢出、时钟 epoch 变化或缺少 polic
 
 ### 2.8 InitialHandlePlan object
 
-该对象描述 signed **grant intents**，不是 RawHandle/ObjectRef 表。当前子格式直接使用 v3；此前未形成
-production generation 的 `SOSIHPL1`/`SOSIHPL2` decoder 均已删除且不保留兼容分支。header 64 bytes，随后
+该对象描述 signed **grant intents**，不是 RawHandle/ObjectRef 表。当前子格式直接使用 v5；旧 `SOSIHPL1` 至 `SOSIHPL4` 均拒绝，不保留兼容分支。header 64 bytes，随后
 `entry_count` 个 64-byte records，object 长度 exact，无尾部：
 
-| offset | bytes | field | v3 rule |
+| offset | bytes | field | v5 rule |
 |---:|---:|---|---|
-| 0 | 8 | magic | ASCII `SOSIHPL3` |
-| 8 | 2 | version | `3` |
+| 0 | 8 | magic | ASCII `SOSIHPL5` |
+| 8 | 2 | version | `5` |
 | 10 | 2 | header_bytes | `64` |
 | 12 | 4 | flags | `0` |
 | 16 | 2 | record_bytes | `64` |
@@ -496,7 +495,7 @@ production generation 的 `SOSIHPL1`/`SOSIHPL2` decoder 均已删除且不保留
 
 record：
 
-| offset | bytes | field | v3 rule |
+| offset | bytes | field | v5 rule |
 |---:|---:|---|---|
 | 0 | 4 | target_slot | `<32`，records 严格递增 |
 | 4 | 2 | source_kind | 见下表 |
@@ -518,20 +517,24 @@ record：
 | 1 | ProcessSelf | 当前 Process observation；无 source root/resource key；interface 必须是 Native ABI `ProcessSelf v2.1` exact id/revision，rights 必须是 known-rights `0x3` 的非空 exact 子集，budget nonzero、delegation/units为0；machine policy逐root审批精确子集，当前raw-store为bit0|bit1，其余已定义root为bit0 |
 | 2 | RootStartPermit | 只允许 PM plan；source_root 指向一个 non-PM root，且每个 non-PM 恰有一条 |
 | 3 | EndpointProvider | source_root 必须是当前 root；resource key 全 bundle 唯一 provider |
-| 4 | EndpointClient | 指向 exact provider root/key；interface/revision/queue units 必须一致 |
+| 4 | EndpointClient | 指向同一 local bundle 内的 exact provider root/key；interface/revision/queue units 必须一致 |
 | 5 | HiveBaseGateway | 无 source root；nonzero resource key 只选择 machine gateway facet 需求，禁止 Delegate/Borrow/Duplicate，不能直接成为底层 authority |
 | 6 | BootMonotonicClock | 无 source root/resource key；只能声明 Clock v1 exact interface/revision 与 `ReadNow` bit0，generation-scoped ClockEpoch 由实际 boot snapshot 绑定而非磁盘提供 |
 | 7 | BootMemoryHandoff | 只允许 exact SYSTEM MM root；无 source root/resource/interface/rights/budget/delegation/units。bundle 全局恰有一条，kernel 从该 signed intent 铸造绑定本地 generation/process/start sequence/snapshot digest 的线性 permit |
 | 8 | Device | 只允许 machine policy 明确批准的 boot driver root；`resource_key` 是 generation-local symbolic request，不是 PhysicalDeviceId/MMIO/LBA；无 source root，interface 必须是 Device v1，rights 是 `MapMmio/BindDma/Control` 的非空 exact 子集，budget nonzero，delegation/units 为 0 |
 | 9 | MemoryControl | 只允许 exact SYSTEM MM root；无 source root/resource key，interface 必须是 MemoryControl v3，rights 必须是六项 v3 operation 的完整集合，budget nonzero，delegation/units 为 0。bundle 全局恰有一条，且必须与唯一 BootMemoryHandoff 位于同一 root；它只声明 Prepared runtime control object 的需求，不携带 registry/control epoch |
+| 10 | AuditStream | 原本地 generation-scoped AuditStream intent；无 source root/resource key，exact AuditStream interface/revision/known rights，budget nonzero、delegation/units0；不携带运行对象或 source 身份 |
+| 11 | M1SystemEndpointClient | 同一 machine-approved M1 parent 的 SYSTEM typed Package/Raw provider symbolic key；source_root_index 必须为 NO_ROOT_INDEX，Invoke-only、budget nonzero、delegation0、queue1..64；仅允许 NORMAL Audit→Raw、Assembler→Package/Raw |
+
+kind11 的机器 `PeerEndpoint { operation_mask:u16 }` 按原 exact plan digest/index 批准并进入原 service-set digest（tag4+LE mask）。pre-ELF 输入保留 mask；不包含最终 ELF revision、topology digest 或 runtime incarnation。approved source encoder 对两侧真实 bundles 的 canonical provider slot、role/key/interface/queue/rights 和原 OwnCall/Start rules逐项对账，Raw subset 另受原 topology caller mask 限制。SoS 在原 authenticated NORMAL source/workspace 与 source-lifetime proof 中冻结该 subset；当前 materializer 明确拒绝 runtime mint。实际 export/import、Ready/Live、保护通道与调用准入继续原 B3，详见[静态 import 合约](../kernel-abi/local-workspace-channel-v1.0.md#7-m1-初始-peer-import-的静态准入)。
 
 当前 kernel/machine `BootRootPolicy` 必须审批完整 root role/StartAfter 集与每个完整
 InitialHandlePlan，因而既核对 `grant_policy_revision, root, kind, interface, rights, budget,
 depth`，也能拒绝缺少必需 root 或必需 grant 的集合；同一 policy 还必须审批 RootImagePlan
 的 loader/startup/trap profile 以及 ExecutionContext 的 SYSTEM workspace、identity/charge
 policy revision。generic parser 不因 bundle 已签名就承认未知、不完整或多余的 loader、
-workspace、accounting profile、rights 或 gateway facet。Endpoint provider
-必须唯一，client 必须找到 exact provider；非 PM client 的 provider 必须位于其 StartAfter
+workspace、accounting profile、rights 或 gateway facet。local Endpoint provider
+必须唯一，kind4 client 必须找到 exact local provider；非 PM local client 的 provider 必须位于其 StartAfter
 祖先中，避免 consumer 在 provider 可用前被 PM 合法提交。PM 可以预持有尚未 Ready root
 的 client observation，但调用仍由 endpoint publication epoch fail closed。
 

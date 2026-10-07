@@ -42,8 +42,8 @@ pub const BOOT_EXECUTION_CONTEXT_VERSION: u16 = 1;
 pub const BOOT_EXECUTION_CONTEXT_BYTES: usize = 128;
 pub const BOOT_EXECUTION_CONTEXT_FLAG_SYSTEM_ROOT: u32 = 1;
 
-pub const INITIAL_HANDLE_PLAN_MAGIC: [u8; 8] = *b"SOSIHPL4";
-pub const INITIAL_HANDLE_PLAN_VERSION: u16 = 4;
+pub const INITIAL_HANDLE_PLAN_MAGIC: [u8; 8] = *b"SOSIHPL5";
+pub const INITIAL_HANDLE_PLAN_VERSION: u16 = 5;
 pub const INITIAL_HANDLE_PLAN_HEADER_BYTES: usize = 64;
 pub const INITIAL_HANDLE_RECORD_BYTES: usize = 64;
 pub const MAX_INITIAL_HANDLE_ENTRIES: usize = 32;
@@ -632,6 +632,10 @@ pub enum BootHandleSourceKind {
     /// Exact generation-scoped AuditStream requirement. The runtime object and source are
     /// kernel-minted; the signed plan carries only its fixed interface and grant ceiling.
     AuditStream = 10,
+    /// M1 import from the SYSTEM bundle of the same machine-approved parent source.
+    /// The resource key is that provider's symbolic key, never a runtime export/ObjectRef.
+    /// No local root index, kernel revision, channel incarnation or process ID is signed here.
+    M1SystemEndpointClient = 11,
 }
 
 impl BootHandleSourceKind {
@@ -647,6 +651,7 @@ impl BootHandleSourceKind {
             8 => Some(Self::Device),
             9 => Some(Self::MemoryControl),
             10 => Some(Self::AuditStream),
+            11 => Some(Self::M1SystemEndpointClient),
             _ => None,
         }
     }
@@ -1027,6 +1032,24 @@ fn validate_handle_shape(intent: InitialHandleIntent) -> Result<(), BootRootPlan
                 || interface_zero
                 || intent.rights == 0
                 || intent.operation_budget == 0
+                || !(1..=MAX_BOOT_ENDPOINT_QUEUE_UNITS).contains(&intent.resource_units)
+            {
+                return Err(BootRootPlanError::InvalidHandleEntry);
+            }
+        }
+        BootHandleSourceKind::M1SystemEndpointClient => {
+            let package = intent.interface_id == crate::package_catalog_service::INTERFACE_ID
+                && intent.interface_revision == crate::package_catalog_service::INTERFACE_REVISION;
+            let raw = intent.interface_id
+                == crate::raw_store_service::RAW_STORE_SERVICE_INTERFACE_ID
+                && intent.interface_revision
+                    == crate::raw_store_service::RAW_STORE_SERVICE_INTERFACE_REVISION;
+            if intent.resource_key == 0
+                || intent.source_root_index != NO_ROOT_INDEX
+                || (!package && !raw)
+                || intent.rights != crate::kernel_abi::ENDPOINT_RIGHT_INVOKE
+                || intent.operation_budget == 0
+                || intent.delegation_depth != 0
                 || !(1..=MAX_BOOT_ENDPOINT_QUEUE_UNITS).contains(&intent.resource_units)
             {
                 return Err(BootRootPlanError::InvalidHandleEntry);
@@ -1830,6 +1853,150 @@ mod tests {
         assert_eq!(
             InitialHandlePlanView::parse(&v3).unwrap_err(),
             BootRootPlanError::InvalidMagic
+        );
+    }
+    // These are authority-free bytes/shape controls; they do not prove peer pairing or mint an import.
+
+    fn valid_m1_peer_handle_plan() -> Vec<u8> {
+        let mut bytes = valid_handle_plan();
+        let record = INITIAL_HANDLE_PLAN_HEADER_BYTES;
+        put_u16(
+            &mut bytes,
+            record + 4,
+            BootHandleSourceKind::M1SystemEndpointClient as u16,
+        );
+        put_u64(&mut bytes, record + 8, 0xA55A);
+        put_u32(&mut bytes, record + 16, NO_ROOT_INDEX);
+        put_u32(
+            &mut bytes,
+            record + 20,
+            crate::package_catalog_service::INTERFACE_REVISION,
+        );
+        put_u64(
+            &mut bytes,
+            record + 24,
+            crate::kernel_abi::ENDPOINT_RIGHT_INVOKE,
+        );
+        put_u64(&mut bytes, record + 32, 1);
+        bytes[record + 40] = 0;
+        put_u32(&mut bytes, record + 44, 1);
+        put_u64(
+            &mut bytes,
+            record + 48,
+            crate::package_catalog_service::INTERFACE_ID[0],
+        );
+        put_u64(
+            &mut bytes,
+            record + 56,
+            crate::package_catalog_service::INTERFACE_ID[1],
+        );
+        bytes
+    }
+
+    #[test]
+    fn m1_system_peer_import_is_v5_typed_and_local_client_cannot_smuggle_no_root() {
+        let canonical = valid_m1_peer_handle_plan();
+        let intent = InitialHandlePlanView::parse(&canonical)
+            .unwrap()
+            .intent(0)
+            .unwrap();
+        assert_eq!(INITIAL_HANDLE_PLAN_MAGIC, *b"SOSIHPL5");
+        assert_eq!(INITIAL_HANDLE_PLAN_VERSION, 5);
+        assert_eq!(
+            intent.source_kind,
+            BootHandleSourceKind::M1SystemEndpointClient
+        );
+        assert_eq!(intent.source_root_index, NO_ROOT_INDEX);
+        assert_eq!(
+            intent.interface_id,
+            crate::package_catalog_service::INTERFACE_ID
+        );
+
+        let mut local_kind = canonical.clone();
+        put_u16(
+            &mut local_kind,
+            INITIAL_HANDLE_PLAN_HEADER_BYTES + 4,
+            BootHandleSourceKind::EndpointClient as u16,
+        );
+        assert_eq!(
+            InitialHandlePlanView::parse(&local_kind).unwrap_err(),
+            BootRootPlanError::InvalidHandleEntry
+        );
+
+        let mut v4 = canonical;
+        v4[0..8].copy_from_slice(b"SOSIHPL4");
+        put_u16(&mut v4, 8, 4);
+        assert_eq!(
+            InitialHandlePlanView::parse(&v4).unwrap_err(),
+            BootRootPlanError::InvalidMagic
+        );
+    }
+
+    #[test]
+    fn m1_system_peer_import_shape_rejects_unbounded_or_wrong_contract_fields() {
+        let canonical = valid_m1_peer_handle_plan();
+        let record = INITIAL_HANDLE_PLAN_HEADER_BYTES;
+        let mut raw = canonical.clone();
+        put_u32(
+            &mut raw,
+            record + 20,
+            crate::raw_store_service::RAW_STORE_SERVICE_INTERFACE_REVISION,
+        );
+        put_u64(
+            &mut raw,
+            record + 48,
+            crate::raw_store_service::RAW_STORE_SERVICE_INTERFACE_ID[0],
+        );
+        put_u64(
+            &mut raw,
+            record + 56,
+            crate::raw_store_service::RAW_STORE_SERVICE_INTERFACE_ID[1],
+        );
+        assert_eq!(
+            InitialHandlePlanView::parse(&raw)
+                .unwrap()
+                .intent(0)
+                .unwrap()
+                .interface_id,
+            crate::raw_store_service::RAW_STORE_SERVICE_INTERFACE_ID
+        );
+
+        let rejected_fields = [
+            (8, 0u64.to_le_bytes().to_vec()),
+            (16, 0u32.to_le_bytes().to_vec()),
+            (20, 99u32.to_le_bytes().to_vec()),
+            (
+                24,
+                (crate::kernel_abi::ENDPOINT_RIGHT_INVOKE
+                    | crate::kernel_abi::ENDPOINT_RIGHT_RECEIVE)
+                    .to_le_bytes()
+                    .to_vec(),
+            ),
+            (32, 0u64.to_le_bytes().to_vec()),
+            (40, [1u8].to_vec()),
+            (
+                44,
+                (crate::boot_root::MAX_BOOT_ENDPOINT_QUEUE_UNITS + 1)
+                    .to_le_bytes()
+                    .to_vec(),
+            ),
+        ];
+        for (offset, replacement) in rejected_fields {
+            let mut candidate = canonical.clone();
+            candidate[record + offset..record + offset + replacement.len()]
+                .copy_from_slice(&replacement);
+            assert_eq!(
+                InitialHandlePlanView::parse(&candidate).unwrap_err(),
+                BootRootPlanError::InvalidHandleEntry,
+                "field offset {offset}"
+            );
+        }
+
+        let mut unknown_interface = canonical;
+        put_u64(&mut unknown_interface, record + 48, 0xDEAD);
+        assert_eq!(
+            InitialHandlePlanView::parse(&unknown_interface).unwrap_err(),
+            BootRootPlanError::InvalidHandleEntry
         );
     }
 }

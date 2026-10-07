@@ -302,6 +302,11 @@ pub fn encode_approved_m1_boot_source(
         &normal_kernel,
         generation_sequence,
     )?;
+    validate_approved_peer_endpoint_imports(
+        BootBundleView::parse(system_bundle_bytes)?,
+        BootBundleView::parse(normal_bundle_bytes)?,
+        topology,
+    )?;
     for (approved, attestations) in [(system, system_provenance), (normal, normal_provenance)] {
         let roots = approved.roots().roots();
         if attestations.len() != roots.len() {
@@ -516,6 +521,18 @@ fn validate_approved_local_bundle(
                 BootHandleSourceKind::Device => {
                     matches!(publication, MachineHandlePublicationProfile::Device(_))
                 }
+                BootHandleSourceKind::M1SystemEndpointClient => match publication {
+                    MachineHandlePublicationProfile::PeerEndpoint { operation_mask } => {
+                        shared::boot_policy::m1_system_endpoint_import_operations(
+                            approved.is_system(),
+                            index,
+                            intent,
+                            operation_mask,
+                        )
+                        .is_some()
+                    }
+                    _ => false,
+                },
                 _ => matches!(publication, MachineHandlePublicationProfile::None),
             };
             if !matches_publication {
@@ -542,6 +559,134 @@ fn validate_approved_local_bundle(
         approved.kernel_image_digest(),
         Some(kernel.image()),
     )
+}
+
+/// Reconcile stable imports only after both complete local bundles match their machine inputs.
+/// No runtime generation or final peer ELF approval enters a pre-ELF initial plan. This check
+/// does not approve live export, foreign caller admission, Raw domain use or local handle mint.
+fn validate_approved_peer_endpoint_imports(
+    system: BootBundleView<'_>,
+    normal: BootBundleView<'_>,
+    topology: shared::boot_policy::M1BootTopologyPolicyProfile<'_>,
+) -> Result<(), M1BootSourceEncodeError> {
+    use shared::boot_policy::M1RawStoreCaller;
+    for root_index in 0..normal.header().root_count as usize {
+        let root = normal.root(root_index)?;
+        let handles = InitialHandlePlanView::parse(
+            normal.object_bytes(root.initial_handle_plan_object as usize)?,
+        )
+        .map_err(|_| M1BootSourceEncodeError::ApprovalMismatch)?;
+        for handle_index in 0..handles.header().entry_count as usize {
+            let intent = handles
+                .intent(handle_index)
+                .map_err(|_| M1BootSourceEncodeError::ApprovalMismatch)?;
+            if intent.source_kind != BootHandleSourceKind::M1SystemEndpointClient {
+                continue;
+            }
+            let MachineHandlePublicationProfile::PeerEndpoint { operation_mask } =
+                topology.normal().roots().roots()[root_index].initial_handles[handle_index]
+                    .publication
+            else {
+                return Err(M1BootSourceEncodeError::ApprovalMismatch);
+            };
+            let package = intent.interface_id == shared::package_catalog_service::INTERFACE_ID;
+            let role = if package {
+                M1BootEntryRole::Package
+            } else {
+                M1BootEntryRole::RawStore
+            };
+            let provider_index = topology
+                .system()
+                .roles()
+                .iter()
+                .position(|candidate| *candidate == role)
+                .ok_or(M1BootSourceEncodeError::ApprovalMismatch)?;
+            let provider = system.root(provider_index)?;
+            let providers = InitialHandlePlanView::parse(
+                system.object_bytes(provider.initial_handle_plan_object as usize)?,
+            )
+            .map_err(|_| M1BootSourceEncodeError::ApprovalMismatch)?;
+            let canonical_slot = if package {
+                shared::system_boot::PACKAGE_PROVIDER_SLOT
+            } else {
+                shared::system_boot::RAW_STORE_SERVICE_ENDPOINT_SLOT
+            };
+            let (provider_rights, provider_queue) = if package {
+                (
+                    shared::system_boot::PACKAGE_PROVIDER_RIGHTS,
+                    shared::system_boot::PACKAGE_QUEUE_UNITS,
+                )
+            } else {
+                (
+                    shared::system_boot::RAW_STORE_SERVICE_PROVIDER_RIGHTS,
+                    shared::system_boot::RAW_STORE_SERVICE_ENDPOINT_QUEUE_UNITS,
+                )
+            };
+            let expected_operations = if package {
+                shared::package_catalog_service::OPERATION_SET_ID
+            } else {
+                shared::raw_store_service::RAW_STORE_SERVICE_OPERATION_SET_ID
+            };
+            let mut matched = false;
+            for index in 0..providers.header().entry_count as usize {
+                let candidate = providers
+                    .intent(index)
+                    .map_err(|_| M1BootSourceEncodeError::ApprovalMismatch)?;
+                if candidate.source_kind == BootHandleSourceKind::EndpointProvider
+                    && candidate.resource_key == intent.resource_key
+                    && candidate.target_slot == canonical_slot
+                    && candidate.rights == provider_rights
+                    && candidate.delegation_depth == 0
+                    && candidate.resource_units == provider_queue
+                    && candidate.source_root_index as usize == provider_index
+                    && candidate.interface_id == intent.interface_id
+                    && candidate.interface_revision == intent.interface_revision
+                    && candidate.resource_units == intent.resource_units
+                {
+                    let MachineHandlePublicationProfile::Endpoint(policy) =
+                        topology.system().roots().roots()[provider_index].initial_handles[index]
+                            .publication
+                    else {
+                        return Err(M1BootSourceEncodeError::ApprovalMismatch);
+                    };
+                    if policy.operation_set_id != expected_operations
+                        || (1..=9u32).any(|operation| {
+                            operation_mask & (1 << (operation - 1)) != 0
+                                && !policy.rules.iter().any(|rule| {
+                                    rule.operation.0 == operation
+                                        && rule.mode == shared::kernel_abi::InvokeMode::Start
+                                        && rule.call_kind
+                                            == shared::invocation_policy::InvocationCallKind::Own
+                                })
+                        })
+                    {
+                        return Err(M1BootSourceEncodeError::ApprovalMismatch);
+                    }
+                    matched = true;
+                }
+            }
+            if !matched {
+                return Err(M1BootSourceEncodeError::ApprovalMismatch);
+            }
+            if !package {
+                let caller = match topology.normal().roles()[root_index] {
+                    M1BootEntryRole::Audit => M1RawStoreCaller::NormalAudit,
+                    M1BootEntryRole::Assembler => M1RawStoreCaller::NormalAssembler,
+                    _ => return Err(M1BootSourceEncodeError::ApprovalMismatch),
+                };
+                let raw_binding = topology
+                    .raw_store()
+                    .bindings()
+                    .into_iter()
+                    .find(|binding| binding.caller == caller)
+                    .ok_or(M1BootSourceEncodeError::ApprovalMismatch)?;
+                if operation_mask & !raw_binding.operation_mask != 0 {
+                    return Err(M1BootSourceEncodeError::ApprovalMismatch);
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn validate_approved_object(
@@ -640,6 +785,7 @@ pub(crate) fn minimum_startup_memory_usage(
 #[cfg(test)]
 pub(crate) mod tests {
     include!("m1_local_endpoint_tests.rs");
+    include!("m1_peer_endpoint_tests.rs");
 
     use super::*;
     use crate::boot_bundle::{

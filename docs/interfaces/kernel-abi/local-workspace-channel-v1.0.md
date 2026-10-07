@@ -1,6 +1,6 @@
 # Local Workspace Channel：OwnCall request v1.0
 
-状态：B3 request codec、原 Invocation 只读投影、受保护的两侧实例查询及实际 Ready/Published provider 观察已接线。此版本尚无 Wired payload queue、export/import 准入、目的端 Invocation/Handle 重铸或双 kernel RPC。原 B3/B4 保持开放；后续完成 terminal/cancel/ack 与 Wired owner 后才可发布请求。
+状态：B3 request codec、原 Invocation 只读投影、受保护的两侧实例查询、实际 Ready/Published provider 观察及 M1 初始 peer import 静态合约已接线。此版本尚无 Wired payload queue、export/import 准入、目的端 Invocation/Handle 重铸或双 kernel RPC。原 B3/B4 保持开放；后续完成 terminal/cancel/ack 与 Wired owner 后才可发布请求。
 
 权威语义：[D139](../../decisions/D139-m1-runtime-composition.md)、[M1 本机调用](../../architecture/lifecycle/m1-runtime-composition.md#4-本机调用边界)。实现：`shared::local_workspace_channel`；source 消费者：原 `InvocationAuthority::local_workspace_request_snapshot`；typed 数据消费者：原 Package Catalog / RawStore decoder。
 
@@ -160,3 +160,19 @@ Source在原interrupt-disabled idle gate内，从原provider materialization rec
 HiveBase从原stopped-kernel owner取得expected member，校完整request身份与原InventoryBound digest；只允许SYSTEM提供这两类观察，NORMAL非空offer拒绝。成功exchange在同一BootPrivateLocalHandoff中替换两个source观察；peer只有原Published且Bound/Frozen、同parent/source tuple且已Entered/backing有效时才可查询。reply echo完整local records，peer records与其独立instance绑定。没有新的registry、grant、call sequence或in-flight owner。
 
 这些是可陈旧的protected observations。provider撤回后的下一次成功exchange会送出空槽；source整个owner失效则peer查询不可用。query失败/unavailable清除SoS私有peer观察。没有即时跨kernel撤销保证；任何后续RPC仍必须在原source Endpoint/Lifecycle/Ready与双方import/export/admission gate重验当前权威，不能以缓存观察签发能力、发送请求、恢复unknown或退款。PendingUncertain继续禁止覆盖原resident exchange，AuthenticatedRejected及MM unknown journal仍保持原合同。
+
+## 7. M1 初始 peer import 的静态准入
+
+原 InitialHandlePlan 硬切 `SOSIHPL5`/version5，header64B、record64B 的既有 LE 布局不变；旧v4拒绝。新增 `BootHandleSourceKind::M1SystemEndpointClient = 11`，只表示同一 machine-approved M1 parent source 中 SYSTEM bundle 的 typed provider。原 `EndpointClient = 4` 仍只选择同一 local bundle，不能用 SYSTEM 的同 key/provider 满足 NORMAL 本地 client。
+
+kind11 必须 `source_root_index = NO_ROOT_INDEX`。`resource_key` 是 SYSTEM provider 的稳定 symbolic key，随原 signed InitialHandlePlan object digest 认证；它不是 query 的 `export_id`，也不是 source ObjectRef、PID、runtime generation 或局部 root index。只接受当前 Package/Raw interface 与 exact revision，rights 为 Invoke-only、delegation depth0、operation budget非零、queue1..64。root/context 身份、slot、grant revision、预算与 deadline 继续原签名及机器批准合同。
+
+原 `MachineInitialHandlePolicy` 的 exact plan digest/index 必须附 `PeerEndpoint { operation_mask:u16 }`。它是机器批准的非 disk 行为，原 service-set digest 编码 `tag:u8=4 || mask:u16-le`，再进入原完整 topology/source 批准。bit0 表示 op1；mask非零且不超过当前协议 Package3/Raw511。mask 不借用 `operation_budget`，不由 wire 自报。初始 import 仅允许 NORMAL Audit→Raw、NORMAL Assembler→Package/Raw；其他 VM/role/service/subset 拒绝。它不表示实际调用已获 provider policy 决策或 Raw domain authority。
+
+pre-ELF local source emitter 保留该 mask，并与最终同一批准重新生成逐字对账。签名 plan 与编译输入不包含自己/peer 的最终 ELF revision、完整 topology digest 或 runtime channel/kernel generation；这些后继事实由原 protected HiveBase parent/InventoryBound/peer instance 在运行阶段联结。
+
+原 approved source encoder 在两侧 local bundles 逐项匹配机器批准之后，共同核 peer key 指向实际 SYSTEM Package/Raw 的 canonical provider handle slot、正确 semantic role、provider-own index、interface/revision、原 queue 和 Receive/Wait rights，核该 handle 的原机器 Endpoint profile/op-set，逐个所选 operation 要有 OwnCall/Start rule。另一个同 interface、不同 key/slot 的 provider 不能满足它；Raw subset 还须包含于原 topology 的 NormalAudit/NormalAssembler caller mask。provider rule 的具体 Buffer bounds、decision、caller/charge/Raw domain 与 live grant 仍由实际调用准入核验。
+
+SoS 原 Manifest policy 独立核 exact signed plan/index、M1 local roster 和 subset；原 semantic verifier还要求 authenticated receipt 的 local source 是 M1 NORMAL、workspace 与已批准 execution context 全等，在原 source-lifetime proof 中冻结 mask，并由 `BootInitialHandleGrantApproval` 保留原 bundle/plan/root/handle/attempt/physical slot/source lease/deadline 关联。generic SingleKernel、SYSTEM source、None publication 或错误 subset 均拒绝。静态 proof 不要求本侧 Live/Frozen，也不证明目的 provider 已 Ready。
+
+目前原 materializer 对 kind11 明确返回 `OperationDenied`，沿原 prepared producer rollback；没有向 local `find_endpoint_for_intent` 传 foreign key/index，没有 runtime import mint。下一原 Endpoint producer须允许 machine-approved initial reference 在 provider pre-Ready 时准备，避免 NORMAL Foundation Audit 等待 SYSTEM WorkspaceSeed；实际 export 激活/OwnCall发布才共同复验目的 Live/Ready、当前 incarnation、保护通道及两侧 admission。原3.1的运行 import/export、Wired通道、终态与guest保持开放。

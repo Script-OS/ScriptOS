@@ -3953,6 +3953,14 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                             device_profile,
                             devices,
                         )?,
+                        // The signed/static approval is not a local endpoint producer. Actual
+                        // imports require the original paired channel/export owners; never feed
+                        // their symbolic key or absent local index to find_endpoint_for_intent.
+                        BootHandleSourceKind::M1SystemEndpointClient => {
+                            return Err(BootMaterializerError::AuthorityRejected(
+                                KernelStatus::OperationDenied,
+                            ));
+                        }
                         BootHandleSourceKind::AuditStream => self.prepare_audit_stream_handle(
                             root_index,
                             handle_index,

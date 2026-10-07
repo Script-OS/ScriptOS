@@ -310,6 +310,15 @@ fn fixture(system: bool) -> Fixture {
 }
 
 fn fixture_with_sizes(system: bool, stack_bytes: u64, table_bytes: u64) -> Fixture {
+    fixture_with_peer(system, stack_bytes, table_bytes, None)
+}
+
+fn fixture_with_peer(
+    system: bool,
+    stack_bytes: u64,
+    table_bytes: u64,
+    peer: Option<(usize, InitialHandleIntent, MachineHandlePublicationProfile)>,
+) -> Fixture {
     let count = if system { 9 } else { 4 };
     let workspace = if system { 1 } else { 2 };
     let role_ids: &[u64] = if system {
@@ -327,7 +336,47 @@ fn fixture_with_sizes(system: bool, stack_bytes: u64, table_bytes: u64) -> Fixtu
     let mut bundle_roots = Vec::with_capacity(count);
     for index in 0..count {
         let is_device = system && (index == 3 || index == 4);
-        let [plan, context, handles, image] = root_objects(index, count, workspace, is_device);
+        let [plan, context, mut handles, image] = root_objects(index, count, workspace, is_device);
+        // This opt-in fixture adds actual MM handoff/control signed intents so the original
+        // full semantic verifier can reach the peer rule. No Live provider or VM is fabricated.
+        if peer.is_some() && index == 1 {
+            handles = encode_initial_handle_plan(
+                1,
+                &[
+                    InitialHandleIntent {
+                        target_slot: 0,
+                        source_kind: BootHandleSourceKind::BootMemoryHandoff,
+                        resource_key: 0,
+                        source_root_index: NO_ROOT_INDEX,
+                        interface_revision: 0,
+                        rights: 0,
+                        operation_budget: 0,
+                        delegation_depth: 0,
+                        resource_units: 0,
+                        interface_id: [0, 0],
+                    },
+                    InitialHandleIntent {
+                        target_slot: 1,
+                        source_kind: BootHandleSourceKind::MemoryControl,
+                        resource_key: 0,
+                        source_root_index: NO_ROOT_INDEX,
+                        interface_revision:
+                            shared::kernel_abi::C4_MEMORY_CONTROL_INTERFACE_REVISION,
+                        rights: shared::kernel_abi::C4_MEMORY_CONTROL_KNOWN_RIGHTS,
+                        operation_budget: 10,
+                        delegation_depth: 0,
+                        resource_units: 0,
+                        interface_id: shared::kernel_abi::C4_MEMORY_CONTROL_INTERFACE_ID,
+                    },
+                ],
+            )
+            .unwrap();
+        }
+        if let Some((target, intent, _)) = peer {
+            if index == target {
+                handles = encode_initial_handle_plan(1, &[intent]).unwrap();
+            }
+        }
         let handle_digest = boot_object_digest(BootObjectKind::InitialHandlePlan, &handles);
         let publications: &'static [MachineInitialHandlePolicy] = if index == 0 {
             Box::leak(
@@ -372,6 +421,24 @@ fn fixture_with_sizes(system: bool, stack_bytes: u64, table_bytes: u64) -> Fixtu
                     logical_block_bytes: if index == 3 { 512 } else { 0 },
                 }),
             }]))
+        } else if peer.is_some()
+            && (index == 1 || peer.is_some_and(|(target, _, _)| index == target))
+        {
+            let plan = shared::boot_root::InitialHandlePlanView::parse(&handles).unwrap();
+            Box::leak(
+                (0..plan.header().entry_count)
+                    .map(|handle_index| MachineInitialHandlePolicy {
+                        initial_handle_plan_digest: handle_digest,
+                        handle_index,
+                        deadline_window_ticks: 10,
+                        publication: peer.filter(|(target, _, _)| *target == index).map_or(
+                            MachineHandlePublicationProfile::None,
+                            |(_, _, publication)| publication,
+                        ),
+                    })
+                    .collect::<Vec<_>>()
+                    .into_boxed_slice(),
+            )
         } else {
             &[]
         };
@@ -963,4 +1030,176 @@ fn single_kernel_input_keeps_full_policy_none_and_epoch_contract() {
             .unwrap_err(),
         FormalBootstrapError::MachinePolicyMismatch
     );
+}
+
+fn peer_import_intent() -> InitialHandleIntent {
+    InitialHandleIntent {
+        target_slot: 0,
+        source_kind: BootHandleSourceKind::M1SystemEndpointClient,
+        resource_key: 0x707,
+        source_root_index: NO_ROOT_INDEX,
+        interface_revision: shared::package_catalog_service::INTERFACE_REVISION,
+        rights: shared::kernel_abi::ENDPOINT_RIGHT_INVOKE,
+        operation_budget: 8,
+        delegation_depth: 0,
+        resource_units: shared::system_boot::PACKAGE_QUEUE_UNITS,
+        interface_id: shared::package_catalog_service::INTERFACE_ID,
+    }
+}
+
+// The original protected-source receipt constructors are explicit host fixtures here. This
+// reaches the original semantic/source-lifetime proof, not native HS provenance or a Live caller.
+fn peer_source_identity(fixture: &Fixture, system: bool) -> M1LocalSourceIdentity {
+    M1LocalSourceIdentity::new(
+        11,
+        12,
+        11,
+        OUTER_DIGEST,
+        system,
+        if fixture.system { 1 } else { 2 },
+        if system { 4096 } else { 8192 },
+        fixture.bytes.len() as u64,
+        boot_bundle_digest(&fixture.bytes),
+    )
+    .unwrap()
+}
+
+#[test]
+fn m1_peer_import_freezes_exact_subset_in_original_source_lifetime_approval() {
+    use crate::boot_generation::*;
+    let intent = peer_import_intent();
+    let fixture = fixture_with_peer(
+        false,
+        8192,
+        64 * 1024,
+        Some((
+            3,
+            intent,
+            MachineHandlePublicationProfile::PeerEndpoint { operation_mask: 3 },
+        )),
+    );
+    let policy = input(&fixture).root_policy().unwrap();
+    let source_identity = peer_source_identity(&fixture, false);
+    let receipt =
+        shared::boot_bundle::BootBundleAuthenticityReceipt::from_m1_local(source_identity, 13, 9)
+            .unwrap();
+    let lease = shared::boot_bundle::BootBundleSourceLeaseReceipt::from_m1_local(source_identity);
+    let authenticated = verify_authenticated_boot_bundle(&fixture.bytes, receipt).unwrap();
+    let mut out = core::mem::MaybeUninit::uninit();
+    prepare_verified_boot_generation_source_into(authenticated, lease, &policy, &mut out).unwrap();
+    let source = unsafe { out.assume_init() };
+    let approval = source.initial_handle_approval(3, 0).unwrap();
+    assert_eq!(approval.intent(), intent);
+    assert_eq!(approval.peer_endpoint_operation_mask(), Some(3));
+    assert_eq!(approval.endpoint_profile(), None);
+    assert_eq!(approval.boot_attempt(), 11);
+    assert_eq!(approval.physical_slot_generation(), 12);
+    assert_eq!(approval.source_lease_epoch(), 11);
+    assert_eq!(approval.trust_policy_epoch(), 13);
+    assert_eq!(approval.bundle_digest(), boot_bundle_digest(&fixture.bytes));
+    assert_eq!(
+        approval.initial_handle_plan_digest(),
+        fixture.roots.roots()[3].initial_handle_plan_digest
+    );
+    assert_eq!(approval.deadline_window_ticks(), 10);
+    assert_eq!(
+        source
+            .initial_handle_approval(1, 0)
+            .unwrap()
+            .peer_endpoint_operation_mask(),
+        None
+    );
+    let single = ManifestBootRootPolicy::new(13, fixture.roots).unwrap();
+    let plan = shared::boot_root::InitialHandlePlanView::parse(
+        authenticated.view().object_bytes(14).unwrap(),
+    )
+    .unwrap();
+    assert!(!single.allows_handle_plan(3, 11, plan));
+}
+
+#[test]
+fn m1_peer_import_semantic_gate_rejects_wrong_machine_behavior_role_and_source_kind() {
+    use crate::boot_generation::*;
+    for (root, publication) in [
+        (3, MachineHandlePublicationProfile::None),
+        (
+            3,
+            MachineHandlePublicationProfile::PeerEndpoint { operation_mask: 4 },
+        ),
+        (
+            2,
+            MachineHandlePublicationProfile::PeerEndpoint { operation_mask: 3 },
+        ),
+    ] {
+        let fixture = fixture_with_peer(
+            false,
+            8192,
+            64 * 1024,
+            Some((root, peer_import_intent(), publication)),
+        );
+        let policy = input(&fixture).root_policy().unwrap();
+        let identity = peer_source_identity(&fixture, false);
+        let receipt =
+            shared::boot_bundle::BootBundleAuthenticityReceipt::from_m1_local(identity, 13, 9)
+                .unwrap();
+        let authenticated = verify_authenticated_boot_bundle(&fixture.bytes, receipt).unwrap();
+        assert_eq!(
+            verify_boot_root_plans(authenticated, &policy).unwrap_err(),
+            BootGenerationVerificationError::HandlePlanPolicyDenied {
+                root_index: root as u32
+            }
+        );
+    }
+    let fixture = fixture_with_peer(
+        false,
+        8192,
+        64 * 1024,
+        Some((
+            3,
+            peer_import_intent(),
+            MachineHandlePublicationProfile::PeerEndpoint { operation_mask: 3 },
+        )),
+    );
+    let policy = input(&fixture).root_policy().unwrap();
+    let system_receipt = shared::boot_bundle::BootBundleAuthenticityReceipt::from_m1_local(
+        peer_source_identity(&fixture, true),
+        13,
+        9,
+    )
+    .unwrap();
+    let legacy_receipt = shared::boot_bundle::BootBundleAuthenticityReceipt::new(
+        11,
+        12,
+        13,
+        9,
+        fixture.bytes.len() as u64,
+        boot_bundle_digest(&fixture.bytes),
+    )
+    .unwrap();
+    let local = peer_source_identity(&fixture, false);
+    let foreign_workspace = M1LocalSourceIdentity::new(
+        local.boot_attempt(),
+        local.physical_slot_generation(),
+        local.source_lease_epoch(),
+        local.source_digest(),
+        false,
+        local.workspace_id() + 1,
+        local.local_offset(),
+        local.local_bytes(),
+        local.local_digest(),
+    )
+    .unwrap();
+    let foreign_receipt =
+        shared::boot_bundle::BootBundleAuthenticityReceipt::from_m1_local(foreign_workspace, 13, 9)
+            .unwrap();
+    for receipt in [system_receipt, legacy_receipt, foreign_receipt] {
+        let authenticated = verify_authenticated_boot_bundle(&fixture.bytes, receipt).unwrap();
+        assert_eq!(
+            verify_boot_root_plans(authenticated, &policy).unwrap_err(),
+            BootGenerationVerificationError::InitialHandleGrantPolicyDenied {
+                root_index: 3,
+                handle_index: 0
+            }
+        );
+    }
 }

@@ -28,6 +28,14 @@ fn client(root: usize) -> InitialHandleIntent {
 }
 
 fn fixture(system: bool, rows: &[(usize, Vec<InitialHandleIntent>)]) -> NormalFixture {
+    fixture_with_publications(system, rows, &[])
+}
+
+fn fixture_with_publications(
+    system: bool,
+    rows: &[(usize, Vec<InitialHandleIntent>)],
+    publications: &[(usize, u32, MachineHandlePublicationProfile)],
+) -> NormalFixture {
     let base = if system {
         system_fixture().approved
     } else {
@@ -67,7 +75,12 @@ fn fixture(system: bool, rows: &[(usize, Vec<InitialHandleIntent>)]) -> NormalFi
                     initial_handle_plan_digest: digest,
                     handle_index: handle_index as u32,
                     deadline_window_ticks: 10,
-                    publication: if intent.source_kind == BootHandleSourceKind::EndpointProvider {
+                    publication: if let Some((_, _, publication)) =
+                        publications.iter().find(|(root_index, handle, _)| {
+                            root_index == index && *handle == handle_index as u32
+                        }) {
+                        *publication
+                    } else if intent.source_kind == BootHandleSourceKind::EndpointProvider {
                         MachineHandlePublicationProfile::Endpoint(
                             &crate::qemu_virt_m1_c3::PACKAGE_ENDPOINT_POLICY,
                         )
