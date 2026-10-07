@@ -5928,7 +5928,7 @@ unsafe fn finish_formal_ordinary_terminal_after_d90(
                     runtime,
                     target.process,
                     target.thread,
-                    Some(root.root()),
+                    Some(root.root_ref()),
                     None,
                 )
             },
@@ -5949,7 +5949,7 @@ unsafe fn finish_formal_ordinary_terminal_after_d90(
                 runtime,
                 target.process,
                 target.thread,
-                Some(root.root()),
+                Some(root.root_ref()),
                 None,
             )
         })
@@ -5972,7 +5972,7 @@ unsafe fn finish_formal_ordinary_terminal_after_d90(
             runtime,
             &execution,
             publication_ref,
-            root.root(),
+            root.root_ref(),
             address_space,
         )
     }
@@ -11854,9 +11854,9 @@ mod tests {
             .preflight_formal_ready_target(starts[4].process, starts[4].thread)
             .unwrap();
         assert_eq!(admit(&dependent, None), Ok(true));
-        assert_eq!(admit(&dependent, Some(plans[2])), Ok(false));
-        assert_eq!(admit(&independent, Some(plans[2])), Ok(true));
-        assert_eq!(admit(&independent, Some(plans[1])), Ok(false));
+        assert_eq!(admit(&dependent, Some(&plans[2])), Ok(false));
+        assert_eq!(admit(&independent, Some(&plans[2])), Ok(true));
+        assert_eq!(admit(&independent, Some(&plans[1])), Ok(false));
         // Read-only ring scan starting after the failed seed's actual frame. No VM activation
         // or running trap is claimed, and this cursor is restored before any D90 effect.
         unsafe {
@@ -11868,7 +11868,7 @@ mod tests {
             publication.current_kernel_stack_top =
                 core::ptr::addr_of!(publication.kernel_stacks[2]) as usize + KERNEL_STACK_BYTES;
             let next = publication
-                .preflight_formal_next_ready_target(|target| admit(target, Some(plans[2])))
+                .preflight_formal_next_ready_target(|target| admit(target, Some(&plans[2])))
                 .unwrap();
             assert_eq!(
                 (next.process, next.thread),
@@ -11929,6 +11929,7 @@ mod tests {
             13,
         )
         .unwrap();
+        assert_eq!(prepared.root_ref(), &plans[2]);
         let mut future = unsafe { &*state }
             .preflight_formal_future_wake_batch(prepared.wait_event_batch())
             .unwrap();
@@ -11938,7 +11939,7 @@ mod tests {
         );
         let target = unsafe { &*state }
             .preflight_formal_readiness_preemption_target(&future, INVALID_SLOT, |target| {
-                admit(target, Some(plans[2]))
+                admit(target, Some(prepared.root_ref()))
             })
             .unwrap()
             .unwrap();
@@ -12005,7 +12006,7 @@ mod tests {
             Ok(true)
         );
         assert_eq!(
-            ledger.preflight_started_root_execution_availability(&starts[4], Some(plans[2])),
+            ledger.preflight_started_root_execution_availability(&starts[4], Some(&plans[2])),
             Err(KernelStatus::StalePermit)
         );
         let unavailable = ledger.next_unavailable_seed_root_d90().unwrap().unwrap();

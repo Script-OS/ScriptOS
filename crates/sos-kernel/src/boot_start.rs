@@ -1455,6 +1455,10 @@ impl<const THREADS: usize, const ENDPOINTS: usize, const WAIT_THREADS: usize>
         self.ledger.root()
     }
 
+    pub(crate) const fn root_ref(&self) -> &BootRootStartPlan {
+        self.ledger.root_ref()
+    }
+
     pub(crate) fn threads(&self) -> &[ThreadKey] {
         self.lifecycle.threads()
     }

@@ -7226,7 +7226,7 @@ where
         target: *mut Self,
         process: ObjectRef,
         thread: ObjectRef,
-        prospective_loss: Option<BootRootStartPlan>,
+        prospective_loss: Option<&BootRootStartPlan>,
         observed_generation: Option<BootGenerationId>,
     ) -> Result<bool, KernelStatus> {
         let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
@@ -7253,7 +7253,7 @@ where
         target: *mut Self,
         execution: &FormalFirstVuExecution,
         publication: &crate::formal_runtime::PreparedFormalTerminalPublication,
-        prospective_loss: BootRootStartPlan,
+        prospective_loss: &BootRootStartPlan,
         output: *mut crate::formal_runtime::PreparedFormalOrdinaryTerminalAddressSpace,
     ) -> Result<(), KernelStatus> {
         let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };

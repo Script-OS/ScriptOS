@@ -989,6 +989,11 @@ impl PreparedBootRootTermination {
         self.root
     }
 
+    /// Borrow the exact retained D90 identity for read-only prospective-loss checks.
+    pub(crate) const fn root_ref(&self) -> &BootRootStartPlan {
+        &self.root
+    }
+
     pub(crate) const fn transition_sequence(&self) -> u64 {
         self.transition_sequence
     }
@@ -2455,7 +2460,7 @@ impl BootGenerationLedger {
     pub(crate) fn preflight_started_root_execution_availability(
         &self,
         start: &StartFact,
-        prospective_loss: Option<BootRootStartPlan>,
+        prospective_loss: Option<&BootRootStartPlan>,
     ) -> Result<bool, KernelStatus> {
         let generation = self.preflight_user_execution_admission()?;
         self.started_root_execution_available_after_health_preflight(
@@ -2471,7 +2476,7 @@ impl BootGenerationLedger {
         &self,
         generation: BootGenerationId,
         start: &StartFact,
-        prospective_loss: Option<BootRootStartPlan>,
+        prospective_loss: Option<&BootRootStartPlan>,
     ) -> Result<bool, KernelStatus> {
         if !matches!(
             self.phase,
@@ -2489,7 +2494,11 @@ impl BootGenerationLedger {
         let index = self.validate_started_root_runtime_facts_inner(start, generation, false)?;
         let failed_index = if let Some(root) = prospective_loss {
             if root.generation() != generation
-                || self.preflight_root(generation, root.root_index()).ok() != Some(root)
+                || self
+                    .preflight_root(generation, root.root_index())
+                    .ok()
+                    .as_ref()
+                    != Some(root)
                 || self.started_mask & (1u16 << root.root_index()) == 0
                 || self.root_termination_facts[root.root_index() as usize].is_some()
             {
@@ -11141,23 +11150,34 @@ pub(crate) mod runtime_gate_tests {
             Ok(true)
         );
         assert_eq!(
-            ledger.preflight_started_root_execution_availability(&dependent, Some(source)),
+            ledger.preflight_started_root_execution_availability(&dependent, Some(&source)),
             Ok(false)
         );
         assert_eq!(
-            ledger.preflight_started_root_execution_availability(&independent, Some(source)),
+            ledger.preflight_started_root_execution_availability(&independent, Some(&source)),
             Ok(true)
         );
         assert_eq!(
-            ledger.preflight_started_root_execution_availability(&independent, Some(foundation)),
+            ledger.preflight_started_root_execution_availability(&independent, Some(&foundation)),
             Ok(false)
         );
         let mut wrong_source = source;
         wrong_source.expected_process = independent.process;
         assert_eq!(
-            ledger.preflight_started_root_execution_availability(&dependent, Some(wrong_source)),
+            ledger.preflight_started_root_execution_availability(&dependent, Some(&wrong_source)),
             Err(KernelStatus::StalePermit)
         );
+        let mut stale_source = source;
+        stale_source.transition_sequence += 1;
+        let mut foreign_generation = source;
+        foreign_generation.generation = BootGenerationId::new(92).unwrap();
+        assert_ne!(foreign_generation.generation(), generation);
+        for rejected in [&stale_source, &foreign_generation] {
+            assert_eq!(
+                ledger.preflight_started_root_execution_availability(&independent, Some(rejected)),
+                Err(KernelStatus::StalePermit)
+            );
+        }
         assert_eq!(
             (
                 ledger.transition_sequence,
