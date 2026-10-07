@@ -183,6 +183,6 @@ SoS 原 Manifest policy 独立核 exact signed plan/index、M1 local roster 和 
 
 准备不要求本侧 Live/Frozen 或 SYSTEM provider Ready。原 materializer 把它交给同一 `PreparedBootInitialHandle`、本地 grant ceiling/deadline 与 BootStaged table；完整 resident receipt 按原 staged journal 的 distinct Endpoint identities 核对象总数，本地 provider/client aliases 只计一个对象。原 `endpoint_count` 仍仅属于 local provider publication journal。Start/abandon/PM-loss 的 effect-free provider 分类把 exact peer 识别为非本地 provider；正常 StartCommit 不发布 peer。
 
-原 complete initial-handle cleanup 与 PM-start-failed child normalizer 先核 peer 的 exact generation/root/handle/owner/plan 与全部 journal references，再消费任何 table/permit。producer failure、staged abort、pending child abandon/PM loss 都沿原 typed handback 释放引用；最后引用将 slot 推到下一代或在实际 RawHandle 24-bit 最大代际退役。旧 local provider 的代际退役边界债务按原3.1单独处理。
+原 complete initial-handle cleanup 与 PM-start-failed child normalizer 先核 peer 的 exact generation/root/handle/owner/plan 与全部 journal references，再消费任何 table/permit。producer failure、staged abort、pending child abandon/PM loss 都沿原 typed handback 释放引用；最后引用将 slot 推到下一代或在实际 RawHandle 24-bit 最大代际退役。原 local provider 的最后引用归还也在同一 RawHandle 24-bit 最大代际退役，普通代际继续复用并回收原 WaitSource；两分支共享原 Arena 的可编码代际不变量。
 
 当前 peer 的 local route、publication、receive/Wait、queue/provider-death 入口继续返回 `OperationDenied`，stale identity 返回原 stale 错误。receiver-local initial reference 不证明 runtime export、foreign caller、目的端 policy/domain、RPC 或 Wire 发布准入；这些仍由原3.1后续闭合。

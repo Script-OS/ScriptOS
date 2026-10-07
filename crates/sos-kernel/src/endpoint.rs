@@ -2183,7 +2183,7 @@ impl<
             let wakes = self.waits.destroy_source(live.wait_source)?;
             debug_assert!(wakes.as_slice().is_empty());
         }
-        self.arena.slots[slot] = if live.generation == u32::MAX {
+        self.arena.slots[slot] = if live.generation == RawHandle::GENERATION_MASK as u32 {
             EndpointSlot::Retired
         } else {
             EndpointSlot::Vacant {
@@ -4292,5 +4292,107 @@ mod tests {
         );
         assert_eq!(authority.route(endpoint).unwrap().provider, provider);
         assert_eq!(authority.endpoint_epoch(endpoint), Ok(1));
+    }
+    // Suggested additions inside crates/sos-kernel/src/endpoint.rs's existing #[cfg(test)] module.
+    // Uses that module's Arena = EndpointArena<3, 2>, Core = WaitCore<3, 5, 5>, and object helper.
+
+    #[test]
+    fn local_endpoint_last_raw_generation_retires_releases_wait_source_and_skips_slot() {
+        let mut arena = Arena::new();
+        arena.slots[0] = EndpointSlot::Vacant {
+            next_generation: RawHandle::GENERATION_MASK as u32,
+        };
+        let mut waits = Core::new();
+        let mut authority = EndpointAuthority::new(&mut arena, &mut waits);
+        let provider = object(HandleType::Process, 1);
+
+        let endpoint = authority.create_unpublished(provider, 1).unwrap();
+        assert_eq!(endpoint.slot, 0);
+        assert_eq!(endpoint.generation, RawHandle::GENERATION_MASK as u32);
+        let source = match authority.arena.slots[endpoint.slot as usize] {
+            EndpointSlot::Live(live) => live.wait_source,
+            _ => panic!("local endpoint must own a live WaitSource"),
+        };
+        assert_eq!(authority.wait_core().source_snapshot(source), Ok((0, 0)));
+
+        // create_unpublished starts with the provider's sole local reference.
+        authority.release(endpoint);
+        assert_eq!(
+            authority.wait_core().source_snapshot(source),
+            Err(KernelStatus::StaleHandle)
+        );
+        assert_eq!(
+            authority.current_revocation(endpoint),
+            Err(KernelStatus::StaleHandle)
+        );
+
+        // Allocation must pass the retired slot and use the next ordinary Vacant slot.
+        let next = authority.create_unpublished(provider, 1).unwrap();
+        assert!(matches!(authority.arena.slots[0], EndpointSlot::Retired));
+        assert_eq!(next.slot, 1);
+        assert_eq!(next.generation, 1);
+        authority.release(next);
+    }
+
+    #[test]
+    fn local_endpoint_nonmax_generation_releases_and_reuses_slot_without_ref_overflow() {
+        let mut arena = Arena::new();
+        let mut waits = Core::new();
+        let mut authority = EndpointAuthority::new(&mut arena, &mut waits);
+        let provider = object(HandleType::Process, 1);
+
+        let endpoint = authority.create_unpublished(provider, 1).unwrap();
+        let source = match authority.arena.slots[endpoint.slot as usize] {
+            EndpointSlot::Live(live) => live.wait_source,
+            _ => panic!("local endpoint must own a live WaitSource"),
+        };
+
+        // Exercise checked_add at the actual reference ceiling, then restore the fixture's original
+        // sole-reference state so the ordinary final-release transition can run.
+        let EndpointSlot::Live(mut live) = authority.arena.slots[endpoint.slot as usize] else {
+            panic!()
+        };
+        live.references = u32::MAX;
+        authority.arena.slots[endpoint.slot as usize] = EndpointSlot::Live(live);
+        assert_eq!(
+            authority.retain(endpoint),
+            Err(KernelStatus::ResourceExhausted)
+        );
+        let EndpointSlot::Live(live) = authority.arena.slots[endpoint.slot as usize] else {
+            panic!()
+        };
+        assert_eq!(
+            live.references,
+            u32::MAX,
+            "overflow rejection must not mutate refs"
+        );
+
+        let EndpointSlot::Live(mut live) = authority.arena.slots[endpoint.slot as usize] else {
+            panic!()
+        };
+        live.references = 1;
+        authority.arena.slots[endpoint.slot as usize] = EndpointSlot::Live(live);
+        authority.release(endpoint);
+        assert!(matches!(
+            authority.arena.slots[endpoint.slot as usize],
+            EndpointSlot::Vacant { next_generation } if next_generation == endpoint.generation + 1
+        ));
+        assert_eq!(
+            authority.wait_core().source_snapshot(source),
+            Err(KernelStatus::StaleHandle)
+        );
+        assert_eq!(
+            authority.current_revocation(endpoint),
+            Err(KernelStatus::StaleHandle)
+        );
+
+        let replacement = authority.create_unpublished(provider, 1).unwrap();
+        assert_eq!(replacement.slot, endpoint.slot);
+        assert_eq!(replacement.generation, endpoint.generation + 1);
+        assert_eq!(
+            authority.current_revocation(endpoint),
+            Err(KernelStatus::StaleHandle)
+        );
+        authority.release(replacement);
     }
 }
