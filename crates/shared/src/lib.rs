@@ -49,6 +49,7 @@ pub mod interface_contract;
 pub mod interface_policy;
 pub mod invocation_policy;
 pub mod kernel_abi;
+pub mod local_workspace_channel;
 #[cfg(feature = "boot-handoff")]
 pub mod m1_boot_control;
 #[cfg(feature = "boot-handoff")]

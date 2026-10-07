@@ -161,3 +161,8 @@ shared 已将两侧固定索引与 pair 摘要纳入 v3 画像值层，正反测
 ### 2026-10-07：原 approved source 的本地 Endpoint 图核对
 
 - [x] 2.3-local-endpoint-source-graph 将原 kernel 的 effect-free local provider/unique key/contract/传递依赖校验复用到 shared，并让原 approved M1 source encoder 在已批准对象/PM/依赖/publication 核对之后消费；共同保留 provider-own、client本地bounds/self、PM genesis ancestry例外及原native错误/policy门。原公开encoder的重新批准NORMAL missing-provider反例实际假接受，旧源与同最终单因素去gate控制均RC101；两VM十类拒绝、direct/transitive正例与公开local-provider成功对照见[证据](evidence/20261007-b1-local-endpoint-source-graph.md)。仅关闭本地source一致性门，不产生peer imports或runtime authority；完整NORMAL4/B3、唯一producer、resource freeze、2.5与guest继续原2.2/2.3开放任务。
+
+## 3. B3 有界本机通道
+
+- [ ] 3.1 按原 B3 交付 HiveBase 绑定的 Wired channel、机器/装配批准的 export/import、两 kernel 原 Endpoint/Invocation/Handle admission、receiver-local handle 重铸与 bounded Buffer copy；原 owner 保留 in-flight、独立预算/Audit、完成/取消预留、unknown/peer-death/D90，完成真实两 kernel RPC 后再移交 B4。首个请求 codec 不代签运行批准。
+  - [x] 3.1.1 固定首批 Package2/Assembler Raw9 OwnCall request v1：384B header、完整 machine/channel/两 workspace/kernel revision/generation/seq/export tuple、source 原 Call/Audit/Origin/Grant/Budget/deadline观察；2 inline/13 descriptor words，实际op推导Ordinary RW Borrow方向/长度，source Buffer offset checked后只在wire归零，无RawHandle字段。原exact Pending Invocation只读投影与原typed业务decoder数据消费、13 codec/2 snapshot有限控制、最终shared258/0、M1 kernel1196/0/4 ignored、default1080/0/4、实际JSON RV64库及单因素Pending门RC101控制见[证据](evidence/20261007-b3-own-call-request-codec.md)。review独立15项exact通过；同项修正协议§3的UserId措辞，明确业务words不自报UserId，origin保留内核观察的身份投影且仍待认证。仅关闭请求字节/观察机制；没有生产Wired通道、export permit、peer-origin authority、目的端Invocation/Handle mint、终态/cancel/ack、Move/Secret或guest，3.1、B3/B4及2.2/2.3继续开放。

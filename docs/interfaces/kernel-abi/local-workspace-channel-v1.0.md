@@ -1,0 +1,105 @@
+# Local Workspace Channel：OwnCall request v1.0
+
+状态：B3 首个 request codec 与原 Invocation 只读投影。此版本尚无生产 HiveBase channel、export/import 准入、目的端 Invocation/Handle 重铸或双 kernel RPC。原 B3/B4 保持开放；后续完成 terminal/cancel/ack 与 Wired owner 后才可发布请求。
+
+权威语义：[D139](../../decisions/D139-m1-runtime-composition.md)、[M1 本机调用](../../architecture/lifecycle/m1-runtime-composition.md#4-本机调用边界)。实现：`shared::local_workspace_channel`；source 消费者：原 `InvocationAuthority::local_workspace_request_snapshot`；typed 数据消费者：原 Package Catalog / RawStore decoder。
+
+## 1. 权威与范围
+
+本格式只支持首跳 OwnCall、expects-reply，origin/current-sender/charge-owner 必须是原 Invocation 中同一个 sealed caller。source kernel 从原 exact Pending Invocation 投影身份、CallId、AuditTrace、grant digest、四维 budget 和 deadline。Send、DelegatedCall 与已 terminal 的 Invocation 拒绝此投影；终态原 request/context 的只读查询仍按原接口保留。
+
+`RequestBinding` 是数据。解析或 `require_binding` 全等不授予 export、scope、对象引用、预算或重放许可。HiveBase 必须先从原已批准的两个 kernel/workspace 实例绑定保护的 Wired 通道；双方 kernel 再消费各自已批准、未撤销的 export/import 和原调用 grant。目的端独立准入、扣账和审计，不把 source reservation 当成本地已付预算。
+
+首个操作集合是 Package Catalog 两项和 Assembler RawStore 的 op1..9。Raw ReleaseObject10、Identity、Terminal、stream 和其他对象尚未分配到本 request 版本。未知接口、revision、operation、copy tag 均拒绝，不解释为旧格式或通用对象导出。`SOSLWR01` 是新格式 magic，不新增 Native syscall、公共 handle type 或 Endpoint operation。
+
+两个现有 consumer 的单一 Buffer 附件按 Ordinary、RW Borrow 处理，寿命限于原调用。wire 不携带 RawHandle、rights、transfer-mode、GVA、ReplyHandle 或本地 Endpoint 对象编号。copy 的方向和长度由 typed operation 推导；Source/receiver kernel 仍须证明实际 Buffer class、rights、custody 和当前 live lease。此片不提供 Move、Secret 或 escrow 机制。
+
+## 2. Canonical bytes
+
+所有整数 little-endian，按下表写入固定宽度，禁止复制 Rust struct 内存。header 为384字节；帧有 exact total length，不含对齐尾填充。reserved 必须全零。
+
+| Offset | 宽度 | 字段 |
+|---:|---:|---|
+| 0 | 8 | magic `SOSLWR01` |
+| 8 | 2 | version = 1 |
+| 10 | 2 | header_bytes = 384 |
+| 12 | 4 | total_bytes |
+| 16 | 8 | machine_policy_epoch，非零 |
+| 24 | 8 | channel_generation，非零 |
+| 32 | 8 | request_sequence，非零 |
+| 40 | 8 | target_export_id，非零 |
+| 48 | 8 | target_export_generation，非零 |
+| 56 | 8 | source logical workspace_id，非零 |
+| 64 | 4 | source workspace_generation，非零 |
+| 68 | 4 | reserved |
+| 72 | 8 | source kernel_generation，非零 |
+| 80 | 32 | source exact kernel revision，非零 |
+| 112 | 8 | destination logical workspace_id，非零且与 source 不同 |
+| 120 | 4 | destination workspace_generation，非零 |
+| 124 | 4 | reserved |
+| 128 | 8 | destination kernel_generation，非零 |
+| 136 | 32 | destination exact kernel revision，非零 |
+| 168 | 16 | interface_id，两项u64 |
+| 184 | 4 | interface_revision |
+| 188 | 4 | operation |
+| 192 | 4 | source CallId.slot |
+| 196 | 4 | source CallId.generation，非零 |
+| 200 | 4 | source AuditTrace.clock_epoch，非零，与source deadline epoch相同 |
+| 204 | 4 | reserved |
+| 208 | 8 | source AuditTrace.sequence，非零 |
+| 216 | 4 | source deadline.clock_epoch，非零 |
+| 220 | 4 | reserved |
+| 224 | 8 | source deadline.ticks，按原 AbsoluteDeadline 合同 |
+| 232 | 56 | 原 ReceivedCallerIdentity canonical bytes |
+| 288 | 32 | source invocation_grant digest，非零 |
+| 320 | 32 | source budget：cpu_ticks/resident_pages/io_bytes/io_queue_entries，各u64；cpu_ticks非零 |
+| 352 | 1 | inline_count，最多2，须符合操作 |
+| 353 | 1 | descriptor_word_count，最多13，须符合操作 |
+| 354 | 1 | copy tag：0 None、1 Input、2 Output |
+| 355 | 5 | reserved |
+| 360 | 8 | copy bytes，须由操作推导且与tag对应 |
+| 368 | 16 | reserved |
+| 384 | 可变 | inline words → descriptor words → Input copy bytes |
+
+kernel_generation 表示原本地 BootGenerationId；workspace_generation 独立表示原 WorkspaceGeneration，channel_generation 由受信 owner 区分通道重建。origin 的 workspace_id/generation 必须等于 source instance。BootRoot 的 issuer_revision 必须等于 source kernel_generation；User/System 的 AssemblyRevision 沿原身份语义，不替代 kernel incarnation。以上是数据关系，当前 source live StartFact、channel provenance 和 export policy 的认证仍由原 owner 完成。
+
+CallId、AuditTrace 和 identity.process_slot/generation 都保留 source namespace，不是目的端 handle。目的端使用自己的 CallId、Endpoint、ReplyHandle 和 AuditEventId；不得将这些数字 cast 成 ObjectRef/RawHandle。
+
+Source deadline 也保留 source clock namespace。codec 不比较两端 clock epoch、不替目的端创建 deadline。实际通道准入须证明受批准的 clock 关系或在原目标 admission 中推导本地有限期限，不能直接以 foreign epoch 操作本地 timer。
+
+payload 长度为 `8*(inline_count+descriptor_word_count) + Input.bytes`。None/Output 不带请求 Buffer 内容，Input 只带该次 typed 范围。没有多余字节。最大帧65952字节来自实际 WriteObjectChunk：384 header + 16 inline + 16 descriptor + 65536 input。最大descriptor集合是13-word CompareExchangeRef，其帧496字节，不带copy。
+
+## 3. Typed 请求与 Buffer offset
+
+接口号、revision 和 business 字段沿原[Package Catalog](../service-protocols/package-catalog-v1.0.md)与[RawStore](../storage-formats/raw-store-v1.1.md)的 shared 合同。业务 request words 不额外携带域号、PID、caller 自报的 UserId 或设备物理offset。header 的 origin 仍保留源内核观察的 UserId/System/BootRoot 身份投影，须由 channel/admission 认证；它不构成 caller 自报的授权。Raw domain 仍由 provider 对认证 caller 和真实 grant 的原授权决定。
+
+| 接口/操作 | inline | descriptors | Buffer offset word | Copy |
+|---|---:|---:|---:|---|
+| Package DescribeCatalog1 | 0 | 1 | 0 | Output8192 |
+| Package ReadCatalogRange2 | 0 | 3 | 2 | Output `words[1]`，1..8192 |
+| Raw DescribeSession1 | 0 | 1 | 0 | Output256 |
+| Raw ReadObjectRange2 | 0 | 7 | 6 | Output `words[5]`，1..65536 |
+| Raw ReadRef3 | 0 | 5 | 4 | Output56 |
+| Raw DescribeCapacity4 | 0 | 0 | — | None |
+| Raw BeginObjectPut5 | 2 | 4 | — | None |
+| Raw WriteObjectChunk6 | 2 | 2 | 1 | Input `words[0]`，1..65536 |
+| Raw CommitObjectPut7 / AbortObjectPut8 | 1 | 0 | — | None |
+| Raw CompareExchangeRef9 | 1 | 13 | — | None |
+
+所有wire Buffer offset为0。`normalize_request_words` 先checked `source_offset+bytes`，再将对应word归零并返回原 source offset。原source Invocation request不修改。Source必须按原授权范围复制，目的端在自己的Ordinary Buffer内准备exact范围；该原offset不是共享映射或接收方分配尺寸。
+
+codec先检查接口/操作形状、copy上限、规范长度和零尾部。business ObjectId/RefKey/operation_id、目录offset等继续由原 typed decoder 检查：`package_request`/`raw_request` 要求受信kernel准备的receiver-local envelope的origin、调用模式、接口、操作及全部words/count与wire匹配，再消费原decoder。此结果仍是数据，不能省略 live Buffer observation/custody 的复验。测试中提供合法RawHandle编码不证明实际目的端mint。
+
+## 4. 提交、重复与错误
+
+本片没有 wire response/cancel/ack、队列或新的 in-flight registry。Snapshot/encode/decode/typed检查都是只读或写入调用方提供的输出slice；失败不改变原Invocation、引用数、budget reservation、audit occupancy或Buffer custody。encode在取得完整输出范围前验证全部字段，短输出拒绝后不写部分帧。
+
+`Error` 是host/local codec分类，没有新增业务transport status。Native consumer沿原 KernelStatus 返回拒绝；未知业务提交结果不得由codec重新发送、退款、恢复Move权或终结Invocation。
+
+sequence由原channel/Invocation owner分配，不能回绕或在同channel incarnation重用；u64最大值是最后一个可表示序号，耗尽时须退役通道。exact `require_binding` 只比较当前预期tuple，重复同tuple仍可能解析成功：消费一次、重复观察、terminal/ack和通道退役须由原状态机判定。此片测试不声称重放去重、terminal reserve、D90或peer death已实现。
+
+## 5. 后续接线与验收
+
+B3须继续在原 HiveBase、Endpoint/Invocation/Handle owners 中交付批准的Wired绑定、export/import封存、两侧admission/copy/local mint、独立Audit/预算、完成/取消预留、未知终态隔离及peer death撤销。不得为适配当前本地SealedCaller构造proxy Process或新增gateway daemon；目的端remote身份必须来自保护的channel并与本地对象权威区分。
+
+当前验收只覆盖canonical/畸形request、typed业务decoder、原exact Pending Invocation只读事实与RV64库编译。两真实kernel RPC、NORMAL四根、实际source producer、resources/hart freeze及两侧guest均须另行验收。

@@ -2536,6 +2536,82 @@ impl<
         Ok(self.locate(object)?.request)
     }
 
+    /// Read-only B3 request projection from the original exact Pending Invocation. This does not
+    /// publish a channel request, approve an export, copy a Buffer, or change its custody. The
+    /// enclosing channel commit must authenticate `binding`, preflight the actual Ordinary RW
+    /// Borrow and copy under the same object gate, and retain this Invocation until terminal.
+    /// In particular, the returned source offset never becomes a receiver-local Buffer offset.
+    pub fn local_workspace_request_snapshot<'copy>(
+        &self,
+        object: ObjectRef,
+        binding: shared::local_workspace_channel::RequestBinding,
+        input: &'copy [u8],
+    ) -> Result<(shared::local_workspace_channel::Request<'copy>, u64), KernelStatus> {
+        use shared::local_workspace_channel::{normalize_request_words, Request};
+        let live = self.locate(object)?;
+        if live.state != InvocationState::Pending
+            || !live.expects_reply
+            || live.context.delegation.depth != 0
+            || live.context.origin != live.context.current_sender
+            || live.context.origin != live.context.charge_owner
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        if !live.request.is_well_formed()
+            || live.request.descriptor_word_count as usize
+                > shared::local_workspace_channel::MAX_DESCRIPTOR_WORDS
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let mut descriptor_words = [0; shared::local_workspace_channel::MAX_DESCRIPTOR_WORDS];
+        descriptor_words.copy_from_slice(
+            &live.request.descriptor_words[..shared::local_workspace_channel::MAX_DESCRIPTOR_WORDS],
+        );
+        let (copy, source_offset) = normalize_request_words(
+            live.audit_binding.interface_id,
+            live.request.expected_interface_revision,
+            live.request.operation,
+            live.request.inline_count,
+            live.request.descriptor_word_count,
+            live.request.attachment_count,
+            &mut descriptor_words,
+        )
+        .map_err(|_| KernelStatus::InvalidDescriptor)?;
+        let context = live.context;
+        let request = Request {
+            binding,
+            interface_id: live.audit_binding.interface_id,
+            interface_revision: live.request.expected_interface_revision,
+            operation: live.request.operation,
+            call_slot: live.call.slot,
+            call_generation: live.call.generation,
+            audit_trace_epoch: context.audit_trace.clock_epoch,
+            audit_trace_sequence: context.audit_trace.sequence,
+            deadline: shared::kernel_abi::AbsoluteDeadline::new(
+                context.deadline.ticks,
+                context.deadline.clock_epoch,
+            ),
+            origin: context.origin.received_identity()?,
+            invocation_grant: context.invocation_grant.bytes(),
+            budget: [
+                context.budget.cpu_ticks,
+                context.budget.resident_pages,
+                context.budget.io_bytes,
+                context.budget.io_queue_entries,
+            ],
+            inline_count: live.request.inline_count,
+            descriptor_word_count: live.request.descriptor_word_count,
+            inline_words: live.request.inline,
+            descriptor_words,
+            copy,
+            input,
+        };
+        request
+            .validate()
+            .map_err(|_| KernelStatus::InvalidDescriptor)?;
+        Ok((request, source_offset))
+    }
+
     pub fn reply_binding(&self, object: ObjectRef) -> Result<InvocationReplyBinding, KernelStatus> {
         let live = self.locate(object)?;
         Ok(InvocationReplyBinding {
@@ -3752,6 +3828,172 @@ mod tests {
             endpoint,
             endpoint_epoch,
         }
+    }
+
+    fn local_workspace_binding() -> shared::local_workspace_channel::RequestBinding {
+        use shared::local_workspace_channel::{KernelInstance, RequestBinding};
+        RequestBinding {
+            machine_epoch: 7,
+            channel_generation: 8,
+            sequence: 9,
+            export_id: 10,
+            export_generation: 11,
+            source: KernelInstance {
+                workspace_id: 2,
+                workspace_generation: 1,
+                kernel_generation: 12,
+                kernel_revision: [13; 32],
+            },
+            destination: KernelInstance {
+                workspace_id: 14,
+                workspace_generation: 1,
+                kernel_generation: 15,
+                kernel_revision: [16; 32],
+            },
+        }
+    }
+
+    #[test]
+    fn local_workspace_snapshot_uses_exact_pending_invocation_facts() {
+        use shared::local_workspace_channel::{BorrowCopy, Request};
+        use shared::raw_store_service as raw;
+        let mut waits = Core::new();
+        let mut arena = Arena::with_audit_capacity_for_test(64, &mut waits);
+        let caller = object(HandleType::Process, 1);
+        let provider = object(HandleType::Process, 2);
+        let endpoint = object(HandleType::Endpoint, 3);
+        let mut admitted = binding(caller, provider, endpoint, 9, Deadline::new(100, 6));
+        admitted.audit.interface_id = raw::RAW_STORE_SERVICE_INTERFACE_ID;
+        admitted.request.operation = raw::RAW_STORE_OPERATION_DESCRIBE_CAPACITY;
+        admitted.request.inline_count = 0;
+        admitted.request.inline = [0; 2];
+        let mut authority = InvocationAuthority::new(&mut arena, &mut waits);
+        let invocation = authority.create(admitted, Deadline::new(1, 6)).unwrap();
+        let context = authority.call_context(invocation).unwrap();
+        let refs = authority.reference_count(invocation).unwrap();
+        let audit = authority.audit_occupancy();
+        let route = local_workspace_binding();
+        let (snapshot, offset) = authority
+            .local_workspace_request_snapshot(invocation, route, &[])
+            .unwrap();
+        assert_eq!(snapshot.origin, context.origin.received_identity().unwrap());
+        assert_eq!(snapshot.call_slot, context.call.slot);
+        assert_eq!(snapshot.call_generation, context.call.generation);
+        assert_eq!(snapshot.audit_trace_sequence, context.audit_trace.sequence);
+        assert_eq!(snapshot.invocation_grant, context.invocation_grant.bytes());
+        assert_eq!(snapshot.budget, [10, 1, 64, 1]);
+        assert_eq!((snapshot.copy, offset), (BorrowCopy::None, 0));
+        let mut encoded = [0u8; shared::local_workspace_channel::HEADER_BYTES];
+        assert_eq!(snapshot.encode(&mut encoded).unwrap(), encoded.len());
+        let decoded = Request::decode(&encoded)
+            .unwrap()
+            .require_binding(route)
+            .unwrap();
+        let local = crate::ipc_core::prepare_received_invocation_envelope(
+            true,
+            context.call,
+            caller,
+            endpoint,
+            9,
+            context,
+            authority.request(invocation).unwrap(),
+            0,
+            [RawHandle::INVALID; MAX_HANDLE_ATTACHMENTS as usize],
+        )
+        .unwrap();
+        assert_eq!(
+            decoded.raw_request(local).unwrap(),
+            raw::RawStoreEndpointRequest::DescribeCapacity
+        );
+        assert_eq!(authority.reference_count(invocation), Ok(refs));
+        assert_eq!(authority.audit_occupancy(), audit);
+        assert_eq!(authority.call_context(invocation), Ok(context));
+        let mut foreign = route;
+        foreign.source.workspace_generation += 1;
+        assert_eq!(
+            authority.local_workspace_request_snapshot(invocation, foreign, &[]),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        let stale = ObjectRef {
+            generation: invocation.generation + 1,
+            ..invocation
+        };
+        assert_eq!(
+            authority.local_workspace_request_snapshot(stale, route, &[]),
+            Err(KernelStatus::StaleHandle)
+        );
+        authority
+            .publish_dispatched(invocation, Deadline::new(2, 6))
+            .unwrap();
+        authority
+            .expire_if_due(invocation, Deadline::new(100, 6))
+            .unwrap();
+        assert_eq!(
+            authority.local_workspace_request_snapshot(invocation, route, &[]),
+            Err(KernelStatus::OperationDenied)
+        );
+        // Terminal immutable observations remain readable; they cannot be projected as a new request.
+        assert_eq!(authority.request(invocation).unwrap(), admitted.request);
+    }
+
+    #[test]
+    fn local_workspace_snapshot_normalizes_only_buffer_offset_and_rejects_other_modes() {
+        use shared::local_workspace_channel::BorrowCopy;
+        use shared::package_catalog_service as catalog;
+        let mut waits = Core::new();
+        let mut arena = Arena::with_audit_capacity_for_test(64, &mut waits);
+        let caller = object(HandleType::Process, 1);
+        let provider = object(HandleType::Process, 2);
+        let endpoint = object(HandleType::Endpoint, 3);
+        let mut admitted = binding(caller, provider, endpoint, 9, Deadline::new(100, 6));
+        admitted.audit.interface_id = catalog::INTERFACE_ID;
+        admitted.request.operation = catalog::READ_CATALOG_RANGE;
+        admitted.request.inline_count = 0;
+        admitted.request.inline = [0; 2];
+        admitted.request.descriptor_word_count = 3;
+        admitted.request.descriptor_words[..3].copy_from_slice(&[5, 123, 37]);
+        admitted.request.attachment_count = 1;
+        let mut authority = InvocationAuthority::new(&mut arena, &mut waits);
+        let invocation = authority.create(admitted, Deadline::new(1, 6)).unwrap();
+        let route = local_workspace_binding();
+        let (snapshot, offset) = authority
+            .local_workspace_request_snapshot(invocation, route, &[])
+            .unwrap();
+        assert_eq!(snapshot.copy, BorrowCopy::Output { bytes: 123 });
+        assert_eq!(offset, 37);
+        assert_eq!(&snapshot.descriptor_words[..3], &[5, 123, 0]);
+        assert_eq!(authority.request(invocation), Ok(admitted.request));
+        assert_eq!(
+            authority.local_workspace_request_snapshot(invocation, route, &[1]),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        authority
+            .publish_dispatched(invocation, Deadline::new(2, 6))
+            .unwrap();
+        authority
+            .mark_received(invocation, Deadline::new(3, 6))
+            .unwrap();
+        let mut child = binding(provider, caller, endpoint, 9, Deadline::new(80, 6));
+        child.policy.reservation = InvocationBudgetSet::new(5, 0, 1, 0);
+        child.audit.interface_id = shared::raw_store_service::RAW_STORE_SERVICE_INTERFACE_ID;
+        child.request.operation = shared::raw_store_service::RAW_STORE_OPERATION_DESCRIBE_CAPACITY;
+        child.request.inline_count = 0;
+        child.request.inline = [0; 2];
+        let delegated = authority
+            .create_delegated(child, invocation, Deadline::new(4, 6))
+            .unwrap();
+        assert_eq!(
+            authority.local_workspace_request_snapshot(delegated, route, &[]),
+            Err(KernelStatus::OperationDenied)
+        );
+        let mut send = child;
+        send.expects_reply = false;
+        send.audit.mode = InvokeMode::Send;
+        let send = authority.create(send, Deadline::new(5, 6)).unwrap();
+        assert_eq!(
+            authority.local_workspace_request_snapshot(send, route, &[]),
+            Err(KernelStatus::OperationDenied)
+        );
     }
 
     #[test]
