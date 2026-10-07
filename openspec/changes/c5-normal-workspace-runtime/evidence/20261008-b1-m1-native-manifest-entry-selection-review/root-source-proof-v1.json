@@ -1,0 +1,86 @@
+{
+  "head": "3ae678dd3d34ded985904559ac8020eab34b45ec",
+  "files": {
+    "crates/hivebase/src/lib.rs": {
+      "bytes": 42326,
+      "sha256": "7f4d524dedad4d34a3db045f213a921480c2b0e6e7eaefb9acbf619f45713bb8"
+    },
+    "crates/hivebase/src/formal_start.rs": {
+      "bytes": 1299,
+      "sha256": "467c6bb86965b83d8444d9c38198c11651e520123da30f14fe31b82577c2ca0f"
+    },
+    "crates/hivebase/src/raw_boot.rs": {
+      "bytes": 14078,
+      "sha256": "855c7dca3bf6a12bfa34f64ce70b6ab495ecd29b9743dd99ab55e3581749bf01"
+    },
+    "crates/hivebase/src/boot_store.rs": {
+      "bytes": 115356,
+      "sha256": "aadd8d9529fbb418049d80fd92b25af5bcd9179c26764c18345523782c6b96c5"
+    },
+    "crates/hivebase/src/boot_private_handoff.rs": {
+      "bytes": 173430,
+      "sha256": "9be98d7da0e6bdd71f2f39a15b6a95419f99f9686d682758f4202ac57db5df2b"
+    },
+    "crates/hivebase/src/boot_store/m1/tests.rs": {
+      "bytes": 46245,
+      "sha256": "20091d285667ad02ea9f7b1e385077fddf44a39bc1a551ec805727e2615eff4f"
+    },
+    "crates/hivebase/Cargo.toml": {
+      "bytes": 759,
+      "sha256": "d2b8feba269804a5b9a92015543a8f8aa2e42d943728effb60871dd61647840f"
+    },
+    "crates/shared/src/machine_generation.rs": {
+      "bytes": 48501,
+      "sha256": "5c213a88f3391d89de739121d2412f909ea5f55bcdef4e4189b0c3c2a11d68dd"
+    },
+    "crates/boot/Cargo.toml": {
+      "bytes": 773,
+      "sha256": "916d89185bfcfc6491b557778087488102e942d6fde5809fbc10b588a31c1c38"
+    },
+    "crates/boot/src/bin/formal-c3.rs": {
+      "bytes": 1680,
+      "sha256": "a221e12f6e1e269d00354e80d2f00f039516a5b4aab7255b08d1c0cb81b37161"
+    },
+    "crates/boot/verify-formal-abi.sh": {
+      "bytes": 138443,
+      "sha256": "7e4ae55359c19c14905475fd656cdb681dd6e29f4712130afcd26b104f48ee52"
+    }
+  },
+  "stable": true,
+  "proof_fragments": {
+    "c3_constructor_m1_reject": "if manifest.m1_boot_topology().is_some() {\n            return Err(BootStoreError::InvalidPolicy);",
+    "raw_unconditional_c3_policy": "let policy = BootMachinePolicy::from_manifest(manifest)?;",
+    "m1_install_c3_policy": "let policy = crate::boot_store::BootMachinePolicy::from_manifest(manifest)",
+    "raw_acquire_before_m1_dispatch": "let policy = BootMachinePolicy::from_manifest(manifest)?;",
+    "raw_existing_m1_dispatch": "return acquire_m1_authenticated_source(policy, admitted, &mut io, started);",
+    "raw_existing_m1_install": "BootPrivateHandoffOwner::prepare_m1_and_install(source, manifest)?;",
+    "existing_m1_constructor": "pub(crate) fn from_m1_manifest",
+    "existing_test_c3_reject": "BootMachinePolicy::from_manifest(m).unwrap_err()",
+    "existing_test_m1_accept": "let policy = BootMachinePolicy::from_m1_manifest(m).unwrap();"
+  },
+  "source_for_proof": {
+    "c3_constructor_m1_reject": "crates/hivebase/src/boot_store.rs",
+    "raw_unconditional_c3_policy": "crates/hivebase/src/raw_boot.rs",
+    "m1_install_c3_policy": "crates/hivebase/src/boot_private_handoff.rs",
+    "raw_acquire_before_m1_dispatch": "crates/hivebase/src/raw_boot.rs",
+    "raw_existing_m1_dispatch": "crates/hivebase/src/raw_boot.rs",
+    "raw_existing_m1_install": "crates/hivebase/src/raw_boot.rs",
+    "existing_m1_constructor": "crates/hivebase/src/boot_store.rs",
+    "existing_test_c3_reject": "crates/hivebase/src/boot_store/m1/tests.rs",
+    "existing_test_m1_accept": "crates/hivebase/src/boot_store/m1/tests.rs"
+  },
+  "finding": {
+    "priority": 1,
+    "confidence": "confirmed by direct source unconditional control flow and existing paired constructor test source",
+    "first_callsite": "crates/hivebase/src/raw_boot.rs:137",
+    "second_callsite": "crates/hivebase/src/boot_private_handoff.rs:1898",
+    "rejecting_contract": "crates/hivebase/src/boot_store.rs:225",
+    "scope": "Any complete M1 supplied to native formal startup currently receives InvalidPolicy before protected device activation; second dedicated installation also rejects it. Current checked boot config is SingleKernel; do not claim its C3 startup fails."
+  },
+  "limits": [
+    "No Cargo/rustc/product/test/driver/guest execution; test source demonstrates contract intent, not rerun evidence",
+    "Root made no repo/spec/task/Git/index mutation",
+    "No full guest proof or claim that changing two selections completes M1",
+    "Existing typed M1 control/materialization/publication mechanisms are present; constructor guards must remain strict"
+  ]
+}
