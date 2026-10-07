@@ -2,7 +2,7 @@
 
 use std::fmt;
 use std::fs::{self, File};
-use std::io::{self, Seek, SeekFrom, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
 use ed25519_dalek::pkcs8::DecodePrivateKey;
@@ -29,6 +29,9 @@ pub enum RawImageBuildError {
     InvalidManifest,
     MachinePolicyMismatch,
     InvalidBundle,
+    M1Source(crate::m1_boot_source::M1SignedSlotPrepareError),
+    PackageDomainMismatch,
+    ImageReadbackMismatch,
     BootstrapProvision(crate::bootstrap_provision::Error),
     BundleTooLarge,
     InvalidSigningKey,
@@ -55,6 +58,9 @@ impl fmt::Display for RawImageBuildError {
             }
             Self::BootstrapProvision(error) => write!(formatter, "bootstrap catalog provisioning rejected: {error:?}"),
             Self::InvalidBundle => formatter.write_str("boot bundle is not canonical"),
+            Self::M1Source(error) => write!(formatter, "M1 signed source rejected: {error:?}"),
+            Self::PackageDomainMismatch => formatter.write_str("M1 SystemPackage domain differs from the bootstrap provisioner"),
+            Self::ImageReadbackMismatch => formatter.write_str("staged M1 image differs from its exact source/control/geometry"),
             Self::BundleTooLarge => formatter.write_str("boot bundle exceeds the protected slot"),
             Self::InvalidSigningKey => {
                 formatter.write_str("external Ed25519 PKCS#8 DER is invalid")
@@ -127,6 +133,168 @@ pub fn write_machine_raw_image(
         image_bytes,
         Some((catalog, packages)),
     )
+}
+
+/// Publish a fresh M1 source and its exact initial control state in one new image.
+/// The caller supplies the same post-ELF approved Manifest/source and finite machine image size.
+/// This creates an offline image; it grants no runtime I/O or publication authority.
+#[allow(clippy::too_many_arguments)]
+pub fn write_m1_raw_image(
+    manifest: MachineGenerationManifest<'_, '_>,
+    source: &[u8],
+    generation_sequence: u64,
+    boot_signing_key_path: &Path,
+    output_path: &Path,
+    image_bytes: u64,
+    catalog: &[u8],
+    packages: &[crate::bootstrap_provision::Package<'_>],
+) -> Result<(), RawImageBuildError> {
+    use crate::m1_boot_source::{prepare_m1_signed_slot, M1SignedSlotPrepareError};
+    use shared::boot_policy::M1RawStoreCaller;
+    use shared::m1_boot_control::{select_for_policy, M1BootControlState};
+    use shared::m1_boot_slot::{
+        authenticate_m1_boot_slot_header, verify_m1_boot_slot_payload,
+        M1_BOOT_SLOT_HEADER_BLOCK_BYTES, M1_BOOT_SLOT_SOURCE_OFFSET,
+    };
+    use shared::m1_boot_source::M1BootSourcePolicy;
+
+    manifest
+        .validate()
+        .map_err(|_| RawImageBuildError::InvalidManifest)?;
+    let topology = manifest
+        .m1_boot_topology()
+        .ok_or(RawImageBuildError::InvalidManifest)?;
+    let package = topology
+        .raw_store()
+        .bindings()
+        .into_iter()
+        .find(|row| row.caller == M1RawStoreCaller::SystemPackage)
+        .ok_or(RawImageBuildError::InvalidManifest)?;
+    if package.domain != shared::system_boot::PACKAGE_RAW_STORE_DOMAIN {
+        return Err(RawImageBuildError::PackageDomainMismatch);
+    }
+    validate_image_geometry(manifest, image_bytes)?;
+    let policy = M1BootSourcePolicy::from_manifest(manifest, generation_sequence)
+        .ok_or(RawImageBuildError::InvalidManifest)?;
+    let signing_der = fs::read(boot_signing_key_path)?;
+    let signing = SigningKey::from_pkcs8_der(&signing_der)
+        .map_err(|_| RawImageBuildError::InvalidSigningKey)?;
+    let trusted_key = manifest
+        .trusted_keys()
+        .iter()
+        .find(|key| key.public_key() == signing.verifying_key().to_bytes())
+        .copied()
+        .ok_or(RawImageBuildError::SigningKeyNotTrusted)?;
+    let roster = TrustedBootRoster::new(manifest.machine_policy_epoch(), manifest.trusted_keys())
+        .map_err(|_| RawImageBuildError::InvalidManifest)?;
+    let prepared =
+        prepare_m1_signed_slot(source, policy, 1, 0, &signing, trusted_key.key_id(), roster)
+            .map_err(RawImageBuildError::M1Source)?;
+    // Explicit fresh M1 initialization: one untested candidate, no asserted LastGood or pending attempt.
+    // The second control page and slot remain zero in the newly allocated file.
+    let initial = M1BootControlState {
+        record_generation: 1,
+        machine_policy_epoch: manifest.machine_policy_epoch(),
+        machine_policy_digest: manifest.policy_digest(),
+        last_boot_attempt: 0,
+        candidate_attempts_started: 0,
+        last_good: None,
+        candidate: Some(prepared.identity),
+        in_flight: None,
+    };
+    let control = initial
+        .encode(policy.protected_slot_bytes)
+        .map_err(|_| RawImageBuildError::InvalidManifest)?;
+    let normal_start = manifest
+        .normal_block_namespace_start_lba()
+        .checked_mul(u64::from(manifest.logical_block_bytes()))
+        .ok_or(RawImageBuildError::AddressOverflow)?;
+    let normal_bytes = image_bytes
+        .checked_sub(normal_start)
+        .ok_or(RawImageBuildError::ImageTooSmall)?;
+    let mut normal_name = output_path.as_os_str().to_os_string();
+    normal_name.push(".normal");
+    let mut normal = crate::bootstrap_provision::prepare_image(
+        crate::raw_store_image::RawStoreImageBuildSpec {
+            output_path: Path::new(&normal_name),
+            capacity_blocks: normal_bytes / u64::from(manifest.logical_block_bytes()),
+            logical_block_bytes: manifest.logical_block_bytes(),
+            store_id: manifest.bootstrap_catalog_binding().store_id(),
+        },
+        catalog,
+        manifest.bootstrap_catalog_binding(),
+        packages,
+        manifest.provenance_policy(),
+    )
+    .map_err(RawImageBuildError::BootstrapProvision)?;
+    let mut output =
+        AtomicNewFile::create(output_path, image_bytes).map_err(map_atomic_file_error)?;
+    let block = manifest.logical_block_bytes();
+    write_range(
+        output.file_mut(),
+        manifest.control_pages()[0],
+        block,
+        &control,
+    )?;
+    write_range(
+        output.file_mut(),
+        manifest.slots()[0],
+        block,
+        &prepared.header,
+    )?;
+    let source_start = range_byte_offset(manifest.slots()[0], block)?
+        .checked_add(M1_BOOT_SLOT_SOURCE_OFFSET)
+        .ok_or(RawImageBuildError::AddressOverflow)?;
+    write_at(output.file_mut(), source_start, source)?;
+    let normal_file = normal.file_mut();
+    if normal_file.metadata()?.len() != normal_bytes {
+        return Err(RawImageBuildError::ImageReadbackMismatch);
+    }
+    normal_file.seek(SeekFrom::Start(0))?;
+    output.file_mut().seek(SeekFrom::Start(normal_start))?;
+    if io::copy(normal_file, output.file_mut())? != normal_bytes {
+        return Err(RawImageBuildError::ImageReadbackMismatch);
+    }
+    // Authenticate actual staged bytes before the existing durable publication boundary.
+    let mut header = [0; M1_BOOT_SLOT_HEADER_BLOCK_BYTES];
+    output.file_mut().seek(SeekFrom::Start(range_byte_offset(
+        manifest.slots()[0],
+        block,
+    )?))?;
+    output.file_mut().read_exact(&mut header)?;
+    let authenticated =
+        authenticate_m1_boot_slot_header(&header, policy.protected_slot_bytes, roster)
+            .map_err(|e| RawImageBuildError::M1Source(M1SignedSlotPrepareError::Slot(e)))?;
+    let mut stored_source = vec![0; source.len()];
+    output.file_mut().seek(SeekFrom::Start(source_start))?;
+    output.file_mut().read_exact(&mut stored_source)?;
+    verify_m1_boot_slot_payload(authenticated, &stored_source, policy)
+        .map_err(|e| RawImageBuildError::M1Source(M1SignedSlotPrepareError::Slot(e)))?;
+    let mut pages = [[0; shared::m1_boot_control::M1_BOOT_CONTROL_RECORD_BYTES]; 2];
+    for (range, page) in manifest.control_pages().into_iter().zip(&mut pages) {
+        output
+            .file_mut()
+            .seek(SeekFrom::Start(range_byte_offset(range, block)?))?;
+        output.file_mut().read_exact(page)?;
+    }
+    let selected = select_for_policy(
+        &pages[0],
+        &pages[1],
+        policy.protected_slot_bytes,
+        manifest.machine_policy_epoch(),
+        manifest.policy_digest(),
+        manifest.candidate_attempt_ceiling(),
+    )
+    .map_err(|_| RawImageBuildError::ImageReadbackMismatch)?;
+    if selected.state() != initial
+        || header != prepared.header
+        || stored_source != source
+        || pages[1].iter().any(|byte| *byte != 0)
+        || output.file_mut().metadata()?.len() != image_bytes
+    {
+        return Err(RawImageBuildError::ImageReadbackMismatch);
+    }
+    output.publish().map_err(map_publish_error)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -628,6 +796,65 @@ mod tests {
         assert_eq!(fs::read_dir(&directory.path).unwrap().count(), 0);
     }
 
+    #[test]
+    fn m1_writer_preflights_kind_geometry_and_semantic_package_domain_before_io() {
+        use shared::boot_policy::{M1BootTopologyPolicyProfile, M1RawStorePolicyProfile};
+        let directory = TestDirectory::new();
+        let output = directory.path.join("m1.raw");
+        let missing_key = directory.path.join("absent-key.der");
+        let call = |manifest, bytes| {
+            write_m1_raw_image(manifest, &[], 7, &missing_key, &output, bytes, &[], &[])
+        };
+        assert!(matches!(
+            call(crate::qemu_virt_m1_c3::manifest(), 1),
+            Err(RawImageBuildError::InvalidManifest)
+        ));
+        let manifest = crate::m1_boot_source::tests::approved_machine_fixture();
+        assert!(matches!(
+            call(manifest, 1),
+            Err(RawImageBuildError::ImageSizeMisaligned)
+        ));
+        assert!(matches!(
+            call(manifest, 4096),
+            Err(RawImageBuildError::ImageTooSmall)
+        ));
+        let topology = manifest.m1_boot_topology().unwrap();
+        let mut rows = topology.raw_store().bindings();
+        // Keep all nine semantic callers and unique domains valid, but give Package the
+        // Identity domain. This must fail at the explicit provisioner binding before I/O.
+        let package_domain = rows[0].domain;
+        rows[0].domain = rows[1].domain;
+        rows[1].domain = package_domain;
+        let changed = M1BootTopologyPolicyProfile::new(
+            topology.system(),
+            topology.normal(),
+            M1RawStorePolicyProfile::new(&rows).unwrap(),
+        )
+        .unwrap();
+        let wrong = MachineGenerationManifest::new_m1(
+            manifest.machine_policy_epoch(),
+            manifest.boot_resource(),
+            manifest.block_resource_digest(),
+            manifest.logical_block_bytes(),
+            manifest.control_pages(),
+            manifest.slots(),
+            manifest.m1_kernel_bootstrap_profiles().unwrap(),
+            manifest.kernel_device_aperture(),
+            manifest.candidate_attempt_ceiling(),
+            manifest.trusted_keys(),
+            manifest.provenance_policy().epoch(),
+            manifest.provenance_policy().keys(),
+            changed,
+            manifest.bootstrap_catalog_binding(),
+        )
+        .unwrap();
+        wrong.validate().unwrap();
+        assert!(matches!(
+            call(wrong, crate::qemu_virt_m1_c3::RAW_IMAGE_BYTES),
+            Err(RawImageBuildError::PackageDomainMismatch)
+        ));
+        assert_eq!(fs::read_dir(&directory.path).unwrap().count(), 0);
+    }
     #[test]
     fn fixture_preflight_and_key_failures_create_no_raw_file() {
         let directory = TestDirectory::new();

@@ -675,6 +675,39 @@ const fn root_image_object_index(root_index: u32) -> u32 {
     C3_OBJECTS_PER_ROOT * root_index + 3
 }
 
+// Exact ordinary test input selected by the checked QEMU machine catalog. These are complete
+// signed Native packages; the original provisioner rechecks their content and current policy.
+// They are host authoring inputs, never embedded in a SYSTEM executable or a fallback source.
+pub(crate) fn bootstrap_packages() -> [packaging::bootstrap_provision::Package<'static>; 2] {
+    macro_rules! content {
+        ($name:literal) => {
+            include_bytes!(concat!("../../../tests/fixtures/native-content/", $name)).as_slice()
+        };
+    }
+    macro_rules! proof {
+        ($name:literal) => {
+            include_bytes!(concat!("../../../tests/fixtures/native-provenance/", $name)).as_slice()
+        };
+    }
+    const PACKAGES: [packaging::bootstrap_provision::Package<'static>; 2] = [
+        packaging::bootstrap_provision::Package {
+            manifest: content!("consumer.manifest"),
+            objects: &[
+                content!("answer.contract"),
+                content!("consumer.elf"),
+                content!("consumer.entry-contract"),
+            ],
+            attestations: &[proof!("consumer.provenance")],
+        },
+        packaging::bootstrap_provision::Package {
+            manifest: content!("provider1.manifest"),
+            objects: &[content!("answer.contract"), content!("provider1.elf")],
+            attestations: &[proof!("provider1.provenance")],
+        },
+    ];
+    PACKAGES
+}
+
 #[cfg(test)]
 pub(crate) fn valid_test_arguments() -> Vec<OsString> {
     [

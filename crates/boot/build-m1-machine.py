@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Offline Native M1 artifact production; no disk publication or guest launch.
+"""Offline Native M1 artifacts and signed raw image; runtime admission and guest launch are separate.
 
 Run from any directory. Output and Cargo target directories must be new, outside the
-checkout, and disjoint. The external PKCS#8 key is never copied or logged.
+checkout, and disjoint. External PKCS#8 key bytes are never copied or logged.
 """
 import argparse
 import hashlib
@@ -77,8 +77,12 @@ def run(args):
     if any(contained(ROOT, p) for p in (output, target)) or contained(output, target) or contained(target, output):
         raise RuntimeError("output and target must be outside the checkout and disjoint")
     key_path = args.provenance_signing_key.resolve()
-    if any(contained(p, key_path) for p in (ROOT, output, target)):
-        raise RuntimeError("private signing input must stay outside checkout, output and target")
+    boot_key_path = args.boot_signing_key.resolve()
+    for role, path in (("provenance", key_path), ("boot", boot_key_path)):
+        if any(contained(p, path) for p in (ROOT, output, target)):
+            raise RuntimeError(f"private {role} signing input must stay outside checkout, output and target")
+        if not path.is_file():
+            raise RuntimeError(f"external {role} signing input is unavailable")
     output.mkdir()  # No overwrite or resume with stale artifacts.
     target.mkdir()
     rustup = shutil.which("rustup")
@@ -225,7 +229,7 @@ def run(args):
     check_build_inputs(bindings)
     write(logs / "post-elf-actual-build-bindings.json", encoded(bindings))
     invoke("assemble-source", [str(host), "assemble-source", str(inputs), str(prepared), key,
-                              str(args.generation_sequence), str(output / "assembled")])
+                              str(boot_key_path), str(args.generation_sequence), str(output / "assembled")])
     assembled = output / "assembled"
     bindings.update({str(path): file_fact(path) for path in assembled.iterdir()})
     # The complete post-ELF Manifest is an HS input; neither local kernel consumes it.
@@ -241,6 +245,7 @@ def run(args):
            [manifest_source], "boot-formal-m1", assembled / "boot-formal-m1.elf")
     write(output / "completed.json", encoded({"calls": calls, "source_inputs": source,
           "source_inputs_unchanged": files() == source, "runtime_admission": False,
+          "raw_image": {"path": str(assembled / "machine.raw"), **file_fact(assembled / "machine.raw")},
           "source_sha256": digest((output / "assembled/source.bin").read_bytes())}))
 
 
@@ -249,6 +254,7 @@ def main():
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--target-dir", required=True, type=Path)
     parser.add_argument("--provenance-signing-key", required=True, type=Path)
+    parser.add_argument("--boot-signing-key", required=True, type=Path)
     parser.add_argument("--generation-sequence", required=True, type=int)
     parser.add_argument("--toolchain", default="nightly-2026-07-20")
     args = parser.parse_args()

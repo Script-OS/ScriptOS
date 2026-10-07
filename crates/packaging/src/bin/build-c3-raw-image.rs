@@ -5,8 +5,8 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 
 use build_c3_common::{
-    build_machine_root_artifacts, collect_arguments, read_file, reject_unknown, take_nonzero_u64,
-    take_path, take_u64, MachineRootArguments, MACHINE_ROOT_USAGE,
+    bootstrap_packages, build_machine_root_artifacts, collect_arguments, read_file, reject_unknown,
+    take_nonzero_u64, take_path, take_u64, MachineRootArguments, MACHINE_ROOT_USAGE,
 };
 use packaging::c3_generation::assemble_c4_boot_bundle;
 use packaging::kernel_elf::{build_kernel_elf_artifact, KernelElfBuildPolicy};
@@ -80,39 +80,6 @@ fn run(arguments: Arguments) -> Result<(), String> {
         &bootstrap_packages(),
     )
     .map_err(|error| error.to_string())
-}
-
-// Exact ordinary test input selected by the checked QEMU machine catalog. These are complete
-// signed Native packages; the original provisioner rechecks their content and current policy.
-// They are host authoring inputs, never embedded in a SYSTEM executable or a fallback source.
-fn bootstrap_packages() -> [packaging::bootstrap_provision::Package<'static>; 2] {
-    macro_rules! content {
-        ($name:literal) => {
-            include_bytes!(concat!("../../tests/fixtures/native-content/", $name)).as_slice()
-        };
-    }
-    macro_rules! proof {
-        ($name:literal) => {
-            include_bytes!(concat!("../../tests/fixtures/native-provenance/", $name)).as_slice()
-        };
-    }
-    const PACKAGES: [packaging::bootstrap_provision::Package<'static>; 2] = [
-        packaging::bootstrap_provision::Package {
-            manifest: content!("consumer.manifest"),
-            objects: &[
-                content!("answer.contract"),
-                content!("consumer.elf"),
-                content!("consumer.entry-contract"),
-            ],
-            attestations: &[proof!("consumer.provenance")],
-        },
-        packaging::bootstrap_provision::Package {
-            manifest: content!("provider1.manifest"),
-            objects: &[content!("answer.contract"), content!("provider1.elf")],
-            attestations: &[proof!("provider1.provenance")],
-        },
-    ];
-    PACKAGES
 }
 
 fn parse_arguments(arguments: impl Iterator<Item = OsString>) -> Result<Arguments, String> {

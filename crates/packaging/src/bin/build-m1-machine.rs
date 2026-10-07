@@ -1,4 +1,6 @@
-//! Offline QEMU M1 pre/post producer. Runtime publication and physical admission are separate.
+//! Offline QEMU M1 artifact and signed raw-image producer. Runtime admission is separate.
+#[allow(dead_code)]
+mod build_c3_common;
 use ed25519_dalek::{pkcs8::DecodePrivateKey, SigningKey};
 use packaging::{
     c3_profile::{
@@ -11,6 +13,7 @@ use packaging::{
     m1_system_boot::build_m1_system_root_artifacts,
     qemu_virt_m1_c3 as machine,
     system_root_package::{NativeBuildContract, SystemRootBuildProvenance},
+    raw_image::write_m1_raw_image,
 };
 use shared::{
     boot_bundle::{boot_object_digest, BootObjectKind},
@@ -49,7 +52,7 @@ const CONTRACT: [&str; 5] = [
 ];
 const USAGE: &str = "build-m1-machine root-profiles OUTPUT\n\
 build-m1-machine prepare-kernels INPUTS SIGNING_KEY OUTPUT\n\
-build-m1-machine assemble-source INPUTS PREPARED SIGNING_KEY SEQUENCE OUTPUT";
+build-m1-machine assemble-source INPUTS PREPARED PROVENANCE_KEY BOOT_KEY SEQUENCE OUTPUT";
 
 fn main() {
     if let Err(error) = run(env::args_os().skip(1).collect()) {
@@ -179,14 +182,14 @@ fn run(args: Vec<std::ffi::OsString>) -> Result<(), String> {
     }
     let post = match (phase, args.len()) {
         ("prepare-kernels", 4) => false,
-        ("assemble-source", 6) => true,
+        ("assemble-source", 7) => true,
         _ => return Err("invalid phase or argument count".into()),
     };
     let input = PathBuf::from(&args[1]);
     let key_path = PathBuf::from(&args[if post { 3 } else { 2 }]);
     let output = PathBuf::from(args.last().unwrap());
     let sequence = if post {
-        args[4]
+        args[5]
             .to_str()
             .and_then(|s| s.parse::<u64>().ok())
             .filter(|n| *n != 0)
@@ -411,6 +414,17 @@ fn run(args: Vec<std::ffi::OsString>) -> Result<(), String> {
             artifact.image(),
         )?;
     }
+    write_m1_raw_image(
+        manifest,
+        &source,
+        sequence,
+        &PathBuf::from(&args[4]),
+        &output.join("machine.raw"),
+        machine::RAW_IMAGE_BYTES,
+        include_bytes!("../../../../machines/qemu-virt-m1-catalog.bin"),
+        &build_c3_common::bootstrap_packages(),
+    )
+    .map_err(|error| format!("M1 raw image rejected: {error}"))?;
     Ok(())
 }
 
