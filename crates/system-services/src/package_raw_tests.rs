@@ -3188,3 +3188,7 @@ fn current_native_winner_records_use_the_real_native_heap() {
     std::println!("PACKAGE_NATIVE_HEAP_PROBE explicit={:?} historical={:?} checked={:?} retained={:?} empty={:?}",
         measured[0], measured[1], measured[2], measured[3], measured[4]);
 }
+
+#[cfg(all(feature = "c4-memory-import", not(target_os = "scriptos")))]
+#[path = "package_provision_heap_tests.rs"]
+mod provision_heap_tests;
