@@ -132,7 +132,7 @@ pub(crate) struct KernelBootstrapMachineProfile {
     decision_vhart: u64,
     vmid: u16,
     windows: [KernelBootstrapPlacementWindow; KERNEL_BOOTSTRAP_PLACEMENT_GROUPS as usize],
-    device_aperture: KernelDeviceApertureProfile,
+    device_aperture: Option<KernelDeviceApertureProfile>,
     placement_quality: KernelPlacementQuality,
     m1_route: Option<(
         M1LocalSourceIdentity,
@@ -168,7 +168,7 @@ impl KernelBootstrapMachineProfile {
             decision_vhart: SYSTEM_BOOT_VHART,
             vmid: SYSTEM_BOOT_VMID,
             windows: placement.windows(),
-            device_aperture,
+            device_aperture: Some(device_aperture),
             placement_quality: KernelPlacementQuality::DegradedNoEntropy,
             m1_route: None,
         })
@@ -217,7 +217,7 @@ impl KernelBootstrapMachineProfile {
             decision_vhart: shared::boot_kernel::QEMU_VIRT_BOOT_DECISION_VHART,
             vmid: shared::boot_kernel::QEMU_VIRT_BOOT_VMIDS[index as usize],
             windows: placement.windows(),
-            device_aperture: policy.kernel_device_aperture(),
+            device_aperture: system.then_some(policy.kernel_device_aperture()),
             placement_quality: KernelPlacementQuality::DegradedNoEntropy,
             m1_route: Some((identity, approval)),
         })
@@ -528,7 +528,7 @@ fn enforce_extent_ceiling(
 
 fn derive_gstage_table_plan(
     mappings: &[Option<PreparedKernelMapping>],
-    device_aperture: KernelDeviceApertureProfile,
+    device_aperture: Option<KernelDeviceApertureProfile>,
 ) -> Result<GStageTablePlan, KernelBootstrapMaterializationError> {
     let mut plan = GStageTablePlan {
         l1: [None; MAX_GSTAGE_L1_TABLES],
@@ -583,10 +583,11 @@ fn derive_gstage_table_plan(
     }
     let private_root_index = ((shared::boot_private_handoff::BOOT_PRIVATE_SOURCE_WINDOW_BASE >> 30)
         & (ROOT_ENTRIES as u64 - 1)) as u16;
-    let device_root_index = ((device_aperture.start() >> 30) & (ROOT_ENTRIES as u64 - 1)) as u16;
-    if private_root_index == device_root_index
+    let device_root_index =
+        device_aperture.map(|profile| ((profile.start() >> 30) & (ROOT_ENTRIES as u64 - 1)) as u16);
+    if device_root_index == Some(private_root_index)
         || plan.l1[..plan.l1_count].iter().flatten().any(|entry| {
-            entry.root_index == private_root_index || entry.root_index == device_root_index
+            entry.root_index == private_root_index || Some(entry.root_index) == device_root_index
         })
     {
         return Err(KernelBootstrapMaterializationError::PageTableConflict);
@@ -594,7 +595,13 @@ fn derive_gstage_table_plan(
     plan.total_pages = GSTAGE_ROOT_PAGES
         .checked_add(plan.l1_count)
         .and_then(|pages| pages.checked_add(plan.l0_count))
-        .and_then(|pages| pages.checked_add(DEVICE_APERTURE_TABLE_PAGES))
+        .and_then(|pages| {
+            pages.checked_add(if device_aperture.is_some() {
+                DEVICE_APERTURE_TABLE_PAGES
+            } else {
+                0
+            })
+        })
         .and_then(|pages| pages.checked_add(PRIVATE_APERTURE_L1_PAGES))
         .and_then(|pages| pages.checked_add(PRIVATE_L0_TABLE_COUNT))
         .ok_or(KernelBootstrapMaterializationError::PageTableCapacityExceeded)?;
@@ -916,8 +923,8 @@ struct KernelMappingFact {
 }
 
 /// Fully copied kernel workspace which is still unpublished and therefore safely reclaimable.
-/// The private and Device G-stage branches must be moved into the composite handoff owner before
-/// finalization.
+/// The private branch and any SYSTEM Device branch must be moved into the composite handoff
+/// owner before finalization. NORMAL has no Device target.
 #[must_use = "an unpublished kernel workspace must be finalized or reclaimed"]
 pub(crate) struct PreparedKernelExecution {
     presentation: BootSourcePresentation,
@@ -933,8 +940,7 @@ pub(crate) struct PreparedKernelExecution {
     mapping_count: usize,
     backing: KernelBootstrapBacking,
     gstage_root: NonNull<usize>,
-    device_l1: NonNull<usize>,
-    device_l0: NonNull<usize>,
+    device_tables: Option<(NonNull<usize>, NonNull<usize>)>,
     private_mid: NonNull<usize>,
     private_l0: NonNull<usize>,
     gstage_table_pages: usize,
@@ -984,7 +990,7 @@ pub(crate) fn prepare_kernel_handoff(
     source_owner.commit_aperture_publication(loan);
     Ok(PreparedKernelHandoff {
         aperture: Some(aperture),
-        device_tables: Some(device_tables),
+        device_tables,
         kernel: Some(kernel),
     })
 }
@@ -996,10 +1002,8 @@ impl PreparedKernelHandoff {
             .expect("prepared handoff retains its private aperture")
     }
 
-    fn device_tables(&self) -> &DeviceGStageTableTarget {
-        self.device_tables
-            .as_ref()
-            .expect("prepared handoff retains its Device table target")
+    fn device_tables(&self) -> Option<&DeviceGStageTableTarget> {
+        self.device_tables.as_ref()
     }
 
     pub(crate) fn finalize(
@@ -1011,7 +1015,7 @@ impl PreparedKernelHandoff {
     ) -> Result<
         (
             BootPrivateApertureMap,
-            DeviceGStageTableTarget,
+            Option<DeviceGStageTableTarget>,
             KernelBootstrapExecutionRecord,
         ),
         KernelBootstrapMaterializationError,
@@ -1036,17 +1040,14 @@ impl PreparedKernelHandoff {
         receipt: KernelBootstrapReceipt,
     ) -> (
         BootPrivateApertureMap,
-        DeviceGStageTableTarget,
+        Option<DeviceGStageTableTarget>,
         KernelBootstrapExecutionRecord,
     ) {
         let aperture = self
             .aperture
             .take()
             .expect("preflight retained the aperture");
-        let device_tables = self
-            .device_tables
-            .take()
-            .expect("preflight retained the Device table target");
+        let device_tables = self.device_tables.take();
         let kernel = self
             .kernel
             .take()
@@ -1100,14 +1101,13 @@ pub(crate) fn materialize_kernel_bootstrap(
         });
     }
 
-    let (gstage_root, device_l1, device_l0, private_mid, private_l0) =
+    let (gstage_root, device_tables, private_mid, private_l0) =
         build_gstage_tables(&backing, &prepared)?;
     verify_gstage_tables(
         &backing,
         &prepared,
         gstage_root,
-        device_l1,
-        device_l0,
+        device_tables,
         private_mid,
         private_l0,
     )?;
@@ -1125,8 +1125,7 @@ pub(crate) fn materialize_kernel_bootstrap(
         mapping_count: prepared.mapping_count,
         backing,
         gstage_root,
-        device_l1,
-        device_l0,
+        device_tables,
         private_mid,
         private_l0,
         gstage_table_pages: prepared.gstage.total_pages,
@@ -1233,8 +1232,7 @@ fn build_gstage_tables(
 ) -> Result<
     (
         NonNull<usize>,
-        NonNull<usize>,
-        NonNull<usize>,
+        Option<(NonNull<usize>, NonNull<usize>)>,
         NonNull<usize>,
         NonNull<usize>,
     ),
@@ -1249,18 +1247,25 @@ fn build_gstage_tables(
             return Err(KernelBootstrapMaterializationError::BackingAuthorityMismatch);
         }
     }
-    let device_l1_page = GSTAGE_ROOT_PAGES
+    let branch_page = GSTAGE_ROOT_PAGES
         .checked_add(prepared.gstage.l1_count)
         .and_then(|page| page.checked_add(prepared.gstage.l0_count))
         .ok_or(KernelBootstrapMaterializationError::PageTableCapacityExceeded)?;
-    let device_l0_page = device_l1_page
-        .checked_add(1)
+    let device_tables = if prepared.profile.device_aperture.is_some() {
+        Some((
+            backing.gstage_page_ptr(branch_page)?.cast::<usize>(),
+            backing.gstage_page_ptr(branch_page + 1)?.cast::<usize>(),
+        ))
+    } else {
+        None
+    };
+    let private_page = branch_page
+        .checked_add(if device_tables.is_some() {
+            DEVICE_APERTURE_TABLE_PAGES
+        } else {
+            0
+        })
         .ok_or(KernelBootstrapMaterializationError::PageTableCapacityExceeded)?;
-    let private_page = device_l0_page
-        .checked_add(1)
-        .ok_or(KernelBootstrapMaterializationError::PageTableCapacityExceeded)?;
-    let device_l1 = backing.gstage_page_ptr(device_l1_page)?.cast::<usize>();
-    let device_l0 = backing.gstage_page_ptr(device_l0_page)?.cast::<usize>();
     let private_mid = backing.gstage_page_ptr(private_page)?.cast::<usize>();
     let private_l0_page = private_page
         .checked_add(PRIVATE_APERTURE_L1_PAGES)
@@ -1349,34 +1354,41 @@ fn build_gstage_tables(
         }
     }
     mapping_release_fence();
-    Ok((root, device_l1, device_l0, private_mid, private_l0))
+    Ok((root, device_tables, private_mid, private_l0))
 }
 
 fn verify_gstage_tables(
     backing: &KernelBootstrapBacking,
     prepared: &PreparedKernelBootstrap<'_>,
     root: NonNull<usize>,
-    device_l1: NonNull<usize>,
-    device_l0: NonNull<usize>,
+    device_tables: Option<(NonNull<usize>, NonNull<usize>)>,
     private_mid: NonNull<usize>,
     private_l0: NonNull<usize>,
 ) -> Result<(), KernelBootstrapMaterializationError> {
     let private_root_index = ((shared::boot_private_handoff::BOOT_PRIVATE_SOURCE_WINDOW_BASE >> 30)
         & (ROOT_ENTRIES as u64 - 1)) as usize;
-    let device_root_index =
-        ((prepared.profile.device_aperture.start() >> 30) & (ROOT_ENTRIES as u64 - 1)) as usize;
     // SAFETY: all pointers refer to exclusive, mapped G-stage table pages.
     unsafe {
-        if root.as_ptr().add(private_root_index).read() != 0
-            || root.as_ptr().add(device_root_index).read() != 0
-        {
+        match (prepared.profile.device_aperture, device_tables) {
+            (Some(profile), Some((l1, l0))) => {
+                let index = ((profile.start() >> 30) & (ROOT_ENTRIES as u64 - 1)) as usize;
+                if root.as_ptr().add(index).read() != 0 {
+                    return Err(KernelBootstrapMaterializationError::PageTableConflict);
+                }
+                for index in 0..TABLE_ENTRIES {
+                    if l1.as_ptr().add(index).read() != 0 || l0.as_ptr().add(index).read() != 0 {
+                        return Err(KernelBootstrapMaterializationError::PageTableConflict);
+                    }
+                }
+            }
+            (None, None) => {}
+            _ => return Err(KernelBootstrapMaterializationError::BackingAuthorityMismatch),
+        }
+        if root.as_ptr().add(private_root_index).read() != 0 {
             return Err(KernelBootstrapMaterializationError::PageTableConflict);
         }
         for index in 0..TABLE_ENTRIES {
-            if private_mid.as_ptr().add(index).read() != 0
-                || device_l1.as_ptr().add(index).read() != 0
-                || device_l0.as_ptr().add(index).read() != 0
-            {
+            if private_mid.as_ptr().add(index).read() != 0 {
                 return Err(KernelBootstrapMaterializationError::PageTableConflict);
             }
         }
@@ -1875,22 +1887,30 @@ impl PreparedKernelExecution {
     }
     fn take_device_gstage_tables(
         &mut self,
-    ) -> Result<DeviceGStageTableTarget, KernelBootstrapMaterializationError> {
+    ) -> Result<Option<DeviceGStageTableTarget>, KernelBootstrapMaterializationError> {
         if self.device_tables_moved {
             return Err(KernelBootstrapMaterializationError::ExecutionRecordConflict);
         }
-        // SAFETY: this unpublished transaction owns the complete G-stage extent and the build
-        // verifier proved the reserved root/L1/L0 branch empty and disjoint from every mapping.
-        let target = unsafe {
-            DeviceGStageTableTarget::from_owned_empty_tables(
-                self.profile.workspace,
-                self.profile.device_aperture,
-                self.gstage_root,
-                self.device_l1,
-                self.device_l0,
-            )
-        }
-        .map_err(|_| KernelBootstrapMaterializationError::ExecutionRecordConflict)?;
+        let target = match (self.profile.device_aperture, self.device_tables) {
+            (Some(profile), Some((l1, l0))) => {
+                // SAFETY: the unpublished transaction owns the exact tables and its verifier
+                // proved this SYSTEM-only branch empty and disjoint from every kernel mapping.
+                Some(
+                    unsafe {
+                        DeviceGStageTableTarget::from_owned_empty_tables(
+                            self.profile.workspace,
+                            profile,
+                            self.gstage_root,
+                            l1,
+                            l0,
+                        )
+                    }
+                    .map_err(|_| KernelBootstrapMaterializationError::ExecutionRecordConflict)?,
+                )
+            }
+            (None, None) => None,
+            _ => return Err(KernelBootstrapMaterializationError::ExecutionRecordConflict),
+        };
         self.device_tables_moved = true;
         Ok(target)
     }
@@ -1920,7 +1940,7 @@ impl PreparedKernelExecution {
     fn preflight_finalize(
         &self,
         aperture: &BootPrivateApertureMap,
-        device_tables: &DeviceGStageTableTarget,
+        device_tables: Option<&DeviceGStageTableTarget>,
         source: &BootSourceLeaseAuthority,
         inventory_digest: [u8; 32],
         resource_operation_floor: u64,
@@ -1930,6 +1950,22 @@ impl PreparedKernelExecution {
             .presentation_for(self.profile.workspace)
             .ok_or(KernelBootstrapMaterializationError::SourceIdentityMismatch)?;
         let resident = aperture.resident_backing().map_err(map_aperture_error)?;
+        let device_matches = match (
+            self.profile.device_aperture,
+            self.device_tables,
+            device_tables,
+        ) {
+            (Some(profile), Some((l1, l0)), Some(target)) => {
+                target.workspace() == self.profile.workspace
+                    && target.profile() == profile
+                    && target.hgatp_root() == self.gstage_root.as_ptr() as usize
+                    && target.l1_hpa() == l1.as_ptr() as usize
+                    && target.l0_hpa() == l0.as_ptr() as usize
+                    && target.topology_is_exact()
+            }
+            (None, None, None) => true,
+            _ => false,
+        };
         if !self.private_tables_moved
             || !self.device_tables_moved
             || current != self.presentation
@@ -1941,12 +1977,7 @@ impl PreparedKernelExecution {
             || !self.backing.all_owned()
             || aperture.workspace() != self.profile.workspace
             || aperture.hgatp_root() != self.gstage_root.as_ptr() as usize
-            || device_tables.workspace() != self.profile.workspace
-            || device_tables.profile() != self.profile.device_aperture
-            || device_tables.hgatp_root() != self.gstage_root.as_ptr() as usize
-            || device_tables.l1_hpa() != self.device_l1.as_ptr() as usize
-            || device_tables.l0_hpa() != self.device_l0.as_ptr() as usize
-            || !device_tables.topology_is_exact()
+            || !device_matches
             || aperture.visible_source_bytes() != self.presentation.lease().bundle_bytes()
             || !aperture
                 .matches_trap_provenance(self.profile.workspace, self.gstage_root.as_ptr() as usize)
@@ -2027,7 +2058,7 @@ impl PreparedKernelExecution {
     fn receipt_digest(
         &self,
         aperture: &BootPrivateApertureMap,
-        device_tables: &DeviceGStageTableTarget,
+        device_tables: Option<&DeviceGStageTableTarget>,
         gstage_table_digest: [u8; 32],
         inventory_digest: [u8; 32],
         resource_operation_floor: u64,
@@ -2090,10 +2121,15 @@ impl PreparedKernelExecution {
         hasher.update(&(self.gstage_root.as_ptr() as u64).to_le_bytes());
         hasher.update(&lease.source_lease_epoch().to_le_bytes());
         hasher.update(&gstage_table_digest);
-        hasher.update(&device_tables.profile().start().to_le_bytes());
-        hasher.update(&device_tables.profile().end().to_le_bytes());
-        hasher.update(&(device_tables.l1_hpa() as u64).to_le_bytes());
-        hasher.update(&(device_tables.l0_hpa() as u64).to_le_bytes());
+        if let Some(target) = device_tables {
+            hasher.update(&target.profile().start().to_le_bytes());
+            hasher.update(&target.profile().end().to_le_bytes());
+            hasher.update(&(target.l1_hpa() as u64).to_le_bytes());
+            hasher.update(&(target.l0_hpa() as u64).to_le_bytes());
+        } else {
+            // An absent device branch cannot alias the nonzero profile and owned table HPAs.
+            hasher.update(&[0; 32]);
+        }
         hasher.update(&aperture.source_window_id().to_le_bytes());
         hasher.update(&aperture.source_window_bytes().to_le_bytes());
         hasher.update(&aperture.control_reservation_epoch().to_le_bytes());
@@ -2201,7 +2237,7 @@ mod tests {
     #[test]
     fn private_control_lower_table_is_counted_in_original_gstage_extent() {
         let device = KernelDeviceApertureProfile::new(0x7000_0000, 0x7020_0000).unwrap();
-        let plan = derive_gstage_table_plan(&[], device).unwrap();
+        let plan = derive_gstage_table_plan(&[], Some(device)).unwrap();
         assert_eq!(PRIVATE_L0_TABLE_COUNT, 33);
         assert_eq!(plan.total_pages, 40);
         assert_eq!(

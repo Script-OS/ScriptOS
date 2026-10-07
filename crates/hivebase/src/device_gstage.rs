@@ -477,8 +477,14 @@ pub(crate) struct DeviceGStageBackend<S: GStageShootdownAuthority, const APERTUR
 }
 
 #[cfg(target_arch = "riscv64")]
-pub(crate) type BootWorkspaceGStageOwner =
-    DeviceGStageBackend<GenerationGStageShootdownAuthority, BOOT_DEVICE_APERTURE_SLOTS>;
+pub(crate) enum BootWorkspaceGStageOwner {
+    System {
+        apertures: crate::device::MmioApertureAuthority<BOOT_DEVICE_APERTURE_SLOTS>,
+        backend:
+            DeviceGStageBackend<GenerationGStageShootdownAuthority, BOOT_DEVICE_APERTURE_SLOTS>,
+    },
+    Private(GenerationGStageShootdownAuthority),
+}
 
 impl<S: GStageShootdownAuthority, const APERTURES: usize> DeviceGStageBackend<S, APERTURES> {
     pub(crate) fn new(
@@ -620,10 +626,17 @@ impl<S: GStageShootdownAuthority, const APERTURES: usize> DeviceGStageBackend<S,
 #[cfg(target_arch = "riscv64")]
 impl BootWorkspaceGStageOwner {
     pub(crate) fn from_boot_execution(
-        target: DeviceGStageTableTarget,
+        target: Option<DeviceGStageTableTarget>,
         receipt: KernelBootstrapReceipt,
-    ) -> Result<Self, (DeviceAuthorityError, DeviceGStageTableTarget)> {
-        if target.workspace() != receipt.workspace() || target.hgatp_root() != receipt.hgatp_root()
+    ) -> Result<Self, (DeviceAuthorityError, Option<DeviceGStageTableTarget>)> {
+        let system = receipt
+            .m1_local_source()
+            .map_or(true, |identity| identity.is_system());
+        if target.is_some() != system
+            || target.as_ref().is_some_and(|target| {
+                target.workspace() != receipt.workspace()
+                    || target.hgatp_root() != receipt.hgatp_root()
+            })
         {
             return Err((DeviceAuthorityError::InvalidSpec, target));
         }
@@ -631,7 +644,18 @@ impl BootWorkspaceGStageOwner {
             Ok(shootdown) => shootdown,
             Err(error) => return Err((error, target)),
         };
-        Self::new(target, shootdown).map_err(|(error, target, _)| (error, target))
+        match target {
+            Some(target) => {
+                let profile = target.profile();
+                let backend = DeviceGStageBackend::new(target, shootdown)
+                    .map_err(|(error, target, _)| (error, Some(target)))?;
+                Ok(Self::System {
+                    apertures: crate::device::MmioApertureAuthority::new(profile),
+                    backend,
+                })
+            }
+            None => Ok(Self::Private(shootdown)),
+        }
     }
 
     pub(crate) fn matches_trap_provenance(
@@ -639,29 +663,49 @@ impl BootWorkspaceGStageOwner {
         workspace: WorkspaceResourceIdentity,
         hgatp_root: usize,
     ) -> bool {
-        self.target.workspace() == workspace
-            && self.target.hgatp_root() == hgatp_root
-            && self.target.topology_is_exact()
-            && self.leaf_table_is_exact()
-            && self.shootdown.matches_provenance(workspace, hgatp_root)
+        match self {
+            Self::System { backend, .. } => {
+                backend.target.workspace() == workspace
+                    && backend.target.hgatp_root() == hgatp_root
+                    && backend.target.topology_is_exact()
+                    && backend.leaf_table_is_exact()
+                    && backend.shootdown.matches_provenance(workspace, hgatp_root)
+            }
+            Self::Private(shootdown) => shootdown.matches_provenance(workspace, hgatp_root),
+        }
     }
 
-    pub(crate) const fn profile(&self) -> KernelDeviceApertureProfile {
-        self.target.profile()
+    pub(crate) fn device_authorities_mut(
+        &mut self,
+    ) -> Option<(
+        &mut crate::device::MmioApertureAuthority<BOOT_DEVICE_APERTURE_SLOTS>,
+        &mut DeviceGStageBackend<GenerationGStageShootdownAuthority, BOOT_DEVICE_APERTURE_SLOTS>,
+    )> {
+        match self {
+            Self::System { apertures, backend } => Some((apertures, backend)),
+            Self::Private(_) => None,
+        }
+    }
+
+    fn shootdown_mut(&mut self) -> &mut GenerationGStageShootdownAuthority {
+        match self {
+            Self::System { backend, .. } => &mut backend.shootdown,
+            Self::Private(shootdown) => shootdown,
+        }
     }
 
     pub(crate) fn prepare_initial_activation(
         &mut self,
     ) -> Result<PreparedInitialGStageActivation, DeviceAuthorityError> {
-        self.shootdown.prepare_initial_activation()
+        self.shootdown_mut().prepare_initial_activation()
     }
 
     pub(crate) fn commit_initial_activation(&mut self, prepared: PreparedInitialGStageActivation) {
-        self.shootdown.commit_initial_activation(prepared);
+        self.shootdown_mut().commit_initial_activation(prepared);
     }
 
     pub(crate) fn abort_initial_activation(&mut self, prepared: PreparedInitialGStageActivation) {
-        self.shootdown.abort_initial_activation(prepared);
+        self.shootdown_mut().abort_initial_activation(prepared);
     }
 }
 

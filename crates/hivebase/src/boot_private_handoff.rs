@@ -47,11 +47,10 @@ use crate::boot_store::{BootSourceLeaseAuthority, BootSourcePresentation};
 #[cfg(target_arch = "riscv64")]
 use crate::device::{
     DeviceAuthorityError, DmaBackingPinAuthority, DmaControlPageBackend, DmaDeviceBindingAuthority,
-    DmaDeviceBindingBackend, MmioApertureAuthority, ResolvedDmaDeviceBacking,
-    ResolvedDmaDeviceLease,
+    DmaDeviceBindingBackend, ResolvedDmaDeviceBacking, ResolvedDmaDeviceLease,
 };
 #[cfg(target_arch = "riscv64")]
-use crate::device_gstage::{BootWorkspaceGStageOwner, BOOT_DEVICE_APERTURE_SLOTS};
+use crate::device_gstage::BootWorkspaceGStageOwner;
 use crate::platform::{
     BootGenerationBindingRequest, InventoryBoundReceipt, InventoryFailedReceipt,
     InventoryFrozenReceipt,
@@ -888,7 +887,6 @@ impl BootPrivateSession {
 struct BootPrivateLocalHandoff {
     page: BootHandoffPageReservation,
     aperture: BootPrivateApertureMap,
-    device_apertures: MmioApertureAuthority<BOOT_DEVICE_APERTURE_SLOTS>,
     gstage: BootWorkspaceGStageOwner,
     session: BootPrivateSession,
     resident_ledger: ProductionBootResidentLedgerLease,
@@ -1293,12 +1291,10 @@ impl BootPrivateLocalHandoff {
             .map_err(|_| BootPrivateHandoffOwnerError::KernelExecution)?;
         let gstage = BootWorkspaceGStageOwner::from_boot_execution(device_tables, kernel.receipt())
             .map_err(|_| BootPrivateHandoffOwnerError::KernelExecution)?;
-        let device_apertures = MmioApertureAuthority::new(gstage.profile());
         page.write_page_from(&response);
         Ok(Self {
             page,
             aperture,
-            device_apertures,
             gstage,
             session,
             resident_ledger,
@@ -1448,6 +1444,10 @@ impl BootPrivateLocalHandoff {
         source_owner: &BootSourceLeaseAuthority,
     ) -> Result<[u64; 8], BootPrivateHandoffOwnerError> {
         self.validate_trap_provenance(workspace, hgatp_root, source_owner)?;
+        let (device_apertures, gstage) = self
+            .gstage
+            .device_authorities_mut()
+            .ok_or(BootPrivateHandoffOwnerError::InvalidRequest)?;
         let gateway_function = DeviceGatewayFunction::from_raw(function);
         if matches!(
             gateway_function,
@@ -1487,8 +1487,8 @@ impl BootPrivateLocalHandoff {
             function,
             arguments,
             workspace,
-            &mut self.device_apertures,
-            &mut self.gstage,
+            device_apertures,
+            gstage,
         ))
     }
 
