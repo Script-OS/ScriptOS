@@ -77,34 +77,7 @@ pub fn build_m1_system_root_artifacts(
             return Err(BootBundleAssemblyError::InvalidArtifact { root_index });
         }
     }
-    // The existing M1 MM runtime table and driver clients select these actual QEMU roles.
-    // A valid standalone nonordinal RawStore profile is insufficient for this joint producer.
-    for (caller, legacy_role_index, operations) in [
-        (M1RawStoreCaller::SystemAudit, 2, None),
-        (
-            M1RawStoreCaller::SystemPackage,
-            7,
-            Some(PACKAGE_RAW_READ_OPERATIONS.as_slice()),
-        ),
-        (
-            M1RawStoreCaller::SystemAssembler,
-            10,
-            Some(ASSEMBLER_RAW_OPERATIONS.as_slice()),
-        ),
-    ] {
-        let binding = raw_profile.boot_binding(caller).unwrap();
-        if binding.root_role_id != QEMU_VIRT_M1_ROOT_ROLE_IDS[legacy_role_index]
-            || operations.is_some_and(|ops| {
-                Some(binding.operation_mask)
-                    != shared::raw_store_service::raw_store_boot_operation_mask(ops)
-            })
-        {
-            return Err(BootBundleAssemblyError::InvalidArtifactProfile);
-        }
-    }
-    if raw_profile.root_role_id() != QEMU_VIRT_M1_ROOT_ROLE_IDS[5] {
-        return Err(BootBundleAssemblyError::InvalidArtifactProfile);
-    }
+    check_qemu_m1_raw_profile(raw_profile)?;
     let invalid = |root_index| BootBundleAssemblyError::InvalidArtifact { root_index };
     let [pm, mm, audit, block, rng, raw, entropy, package, assembler] = provenance;
     let core = [
@@ -174,6 +147,40 @@ pub fn build_m1_system_root_artifacts(
     group.verify_provenance(epoch, provenance_keys)?;
     group.check_minimum_startup_memory(memory)?;
     Ok(group)
+}
+
+/// Both joint QEMU producers must use the same actual SYSTEM provider roles and preparation
+/// masks. A valid standalone nonordinal profile alone is insufficient for either composition.
+pub(crate) fn check_qemu_m1_raw_profile(
+    raw_profile: M1RawStoreRootBuildProfile,
+) -> Result<(), BootBundleAssemblyError> {
+    for (caller, legacy_role_index, operations) in [
+        (M1RawStoreCaller::SystemAudit, 2, None),
+        (
+            M1RawStoreCaller::SystemPackage,
+            7,
+            Some(PACKAGE_RAW_READ_OPERATIONS.as_slice()),
+        ),
+        (
+            M1RawStoreCaller::SystemAssembler,
+            10,
+            Some(ASSEMBLER_RAW_OPERATIONS.as_slice()),
+        ),
+    ] {
+        let binding = raw_profile.boot_binding(caller).unwrap();
+        if binding.root_role_id != QEMU_VIRT_M1_ROOT_ROLE_IDS[legacy_role_index]
+            || operations.is_some_and(|ops| {
+                Some(binding.operation_mask)
+                    != shared::raw_store_service::raw_store_boot_operation_mask(ops)
+            })
+        {
+            return Err(BootBundleAssemblyError::InvalidArtifactProfile);
+        }
+    }
+    if raw_profile.root_role_id() != QEMU_VIRT_M1_ROOT_ROLE_IDS[5] {
+        return Err(BootBundleAssemblyError::InvalidArtifactProfile);
+    }
+    Ok(())
 }
 
 impl M1SystemRootArtifacts {

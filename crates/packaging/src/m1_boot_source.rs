@@ -716,9 +716,9 @@ fn put_u64(bytes: &mut [u8], offset: usize, value: u64) {
     bytes[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
 }
 
-/// Necessary demand of the current SYSTEM preparation Entries, in the original ceiling units.
+/// Necessary demand of the current preparation Entries, in the original ceiling units.
 /// This floor cannot certify the verifier's implicit allocations, MM import transport, physical
-/// arena, or later requests. NORMAL Assembler exports/Entry remain a separate producer task.
+/// arena, or later requests. Assembler uses the same recovery allocation in both workspaces.
 pub(crate) fn minimum_startup_memory_usage(
     system: bool,
     role: M1BootEntryRole,
@@ -754,7 +754,7 @@ pub(crate) fn minimum_startup_memory_usage(
                 + shared::package_object_storage::MAX_READ_BYTES.div_ceil(mem::PAGE);
             (PACKAGE_HEAP_ARENA_BYTES, pages * mem::PAGE)
         }
-        (true, M1BootEntryRole::Assembler) => {
+        (_, M1BootEntryRole::Assembler) => {
             if startup.header().entry_contract != ASSEMBLER_ENTRY_CONTRACT_ID
                 || startup.header().argv_count != 0
                 || startup.header().environment
@@ -839,7 +839,7 @@ pub(crate) mod tests {
             shared::system_boot::PM_ENTRY_CONTRACT_ID
         } else if root_count == 9 && index == 7 {
             shared::system_boot::PACKAGE_ENTRY_CONTRACT_ID
-        } else if root_count == 9 && index == 8 {
+        } else if (root_count == 9 && index == 8) || (root_count == 4 && index == 3) {
             shared::system_boot::ASSEMBLER_ENTRY_CONTRACT_ID
         } else {
             EntryContractId::new([index as u8 + 1; 16]).unwrap()
@@ -860,7 +860,7 @@ pub(crate) mod tests {
                 &trust[..len],
             )
             .unwrap()
-        } else if root_count == 9 && index == 8 {
+        } else if (root_count == 9 && index == 8) || (root_count == 4 && index == 3) {
             crate::boot_root::encode_assembler_boot_provisioning_startup_data(entry, binding)
                 .unwrap()
         } else {
@@ -1105,6 +1105,8 @@ pub(crate) mod tests {
                 },
                 entry_contract: if index == 0 {
                     shared::system_boot::PM_ENTRY_CONTRACT_ID
+                } else if index == 3 {
+                    shared::system_boot::ASSEMBLER_ENTRY_CONTRACT_ID
                 } else {
                     EntryContractId::new([index as u8 + 1; 16]).unwrap()
                 },
@@ -1531,15 +1533,15 @@ pub(crate) mod tests {
                         resident_pages: 80,
                     },
                 );
-                add_memory_usage(
-                    &mut usage[8],
-                    MemoryPageLimits {
-                        virtual_pages: 48,
-                        preserve_pages: 48,
-                        resident_pages: 48,
-                    },
-                );
             }
+            add_memory_usage(
+                &mut usage[if approved.is_system() { 8 } else { 3 }],
+                MemoryPageLimits {
+                    virtual_pages: 48,
+                    preserve_pages: 48,
+                    resident_pages: 48,
+                },
+            );
             let mut total = MemoryPageLimits {
                 virtual_pages: 0,
                 preserve_pages: 0,

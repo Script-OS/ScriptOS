@@ -187,9 +187,13 @@ shared 已将两侧固定索引与 pair 摘要纳入 v3 画像值层，正反测
 ## 2026-10-07：NORMAL producer 审计拆分
 
 - [ ] 2.3.3 原 complete-source bulk shape 关联：在原 approved local bundle 输入门核 bulk slot 属于 actual HandlePlan、指向允许的 client，以及 owner mapping/page/mode/security 与实际 image 一致；通用 key 不擅自解释为 Package/Raw，role-specific 业务关联由原 producer 合同核。重新批准的完整 OOB/non-client/错误mapping/page/security 正反例分别验收；kernel 现有后门仍拒绝，未发现运行越权。不得仅放宽 peer kind。见[拆分审计](evidence/20261007-b1-normal-producer-follow-ups.md)。
-- [ ] 2.3.4 原 NORMAL4 startup 资源预检消费真实 Assembler preparation：同 native Entry 在两侧均持有完整 Head 恢复缓冲区，原 `minimum_startup_memory_usage` 必须对两侧计必要下界；保留 allocator/MM 页单位及 Ready 前释放，不增加预算或冒称物理 freeze。与完整 NORMAL4 producer/资源 slice 验收，见同一拆分审计。
+- [ ] 2.3.4 原 NORMAL4 startup 资源预检消费真实 Assembler preparation：同 native Entry 在两侧均持有完整 Head 恢复缓冲区，原 `minimum_startup_memory_usage` 必须对两侧计必要下界；保留 allocator/MM 页单位及 Ready 前释放，不增加预算或冒称物理 freeze。四根原 owner 组合及两侧必要下界已验收，见[实际证据](evidence/20261007-b1-normal-four-artifacts.md)；真实 MM Decommit/Release/退款与 Ready 前释放仍待原资源/runtime slice，本项保持开放。
 - [ ] 3.1.13 原 NORMAL peer bulk 消费闭环：原 ordinary bulk gate/materializer 现要求 local EndpointClient、local provider/AddressSpace/layout。按原 B3 receiver-local Buffer/Invocation/custody/计账/terminal 与实际 peer imports 接通，不能仅把 type equality 放宽即认为物化成功；3.1.4/3.1.5 的静态 import/Endpoint 准备不代签此路径。见同一拆分审计。
 
 ### 2026-10-07：NORMAL Assembler 局部制品前置
 
 - [x] 2.2-normal-assembler-artifact 以明确本地 role、side 和完整 checked RawStore policy 生成无环 pre-ELF 输入；复用原 Assembler owner/native preparation，固定 NORMAL object15/Audit依赖、五 handles 的两项 SYSTEM imports及原两 bulk 窗口，硬切224B readonly metadata，SYSTEM Ready保持原v8、NORMAL preparation独立v1域。最终 packaging179/0/17、shared无默认feature285/0及两侧真实RV64 ELF/paired actual1/0通过，跨侧和完整profile/metadata/intents/window漂移拒绝见[证据](evidence/20261007-b1-normal-assembler-artifact.md)。只关闭单制品编译/转换前置；完整NORMAL4、2.3.3/2.3.4/3.1.13、唯一provisioning/kernel pair/source/handoff、物理freeze/Head普通launch/guest继续开放，原2.2/2.3/2.5与M1不勾选。
+
+### 2026-10-07：NORMAL4 原 owner 组合
+
+- [x] 2.2-normal-four-artifacts 同一显式 ELF/deployment/Catalog/profile/trust/memory 输入组合原 PM/MM/Audit/Assembler，固定四根 roles1/2/3/11 与 objects3/7/11/15；同原 QEMU provider role/mask、无cached approval且getter/独立签名复验。四实际RV64 ELF、24parts、host181/0/18、actual1/0及仅SYSTEM-only分支单因素反例通过。Assembler/source必要启动下界两侧共用，Catalog无关+48页/三维/root及workspace少1拒绝；原Entry释放顺序未改，实际MM释放/退款仍在2.3.4。见[证据](evidence/20261007-b1-normal-four-artifacts.md)。只关闭pre-kernel四根构造；2.2/2.3/2.5、2.3.3/2.3.4/3.1.13、唯一provisioning/kernel pair/source/handoff/物理freeze/ordinary launch/guest/M1继续开放。
