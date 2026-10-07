@@ -2337,10 +2337,9 @@ mod tests {
         assert_eq!(
             topology.policy_digest(),
             [
-                // Each synthetic root now declares Native ABI 12; its policy digest must change.
-                0x37, 0x23, 0xe9, 0xce, 0xf0, 0x83, 0x21, 0x4d, 0xf9, 0xf9, 0xc6, 0xd7, 0x23, 0x2f,
-                0x0a, 0xf9, 0xfc, 0x1e, 0x12, 0xa4, 0x3a, 0xf9, 0xd9, 0x8f, 0x81, 0x10, 0x62, 0x89,
-                0xb7, 0xbb, 0x6b, 0x19,
+                // The canonical synthetic topology binds each root's exact Native ABI 13.
+                248, 3, 37, 127, 165, 201, 36, 227, 142, 227, 251, 224, 170, 3, 124, 195, 169, 249,
+                189, 212, 190, 146, 127, 170, 194, 242, 8, 129, 246, 145, 180, 10,
             ]
         );
         assert_eq!(

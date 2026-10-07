@@ -1,5 +1,5 @@
 ScriptOS corpus declared environment v1
 os=macos
 arch=aarch64
-output-directory="/private/tmp/scriptos-f1-self-fixture-20261006/content-b-final"
+output-directory="/private/tmp/scriptos-f1-abi13-corpus-evidence-20261007/generated/content-b-v2"
 input-set=output directory and tool observations; not a hermetic-host assertion

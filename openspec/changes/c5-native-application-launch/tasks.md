@@ -35,3 +35,7 @@ host 部分已按[局部修复证据](evidence/20261005-f5-native-placement.md)�
 
 - [x] 5.2 纠正 task 2.2 与 implementation-plan F1 的当前 Native ABI 描述：当前 exact major 为 13，保留 identity v11.1 与 ProcessSelf v12.0 的历史切片/回执；v13 的条款继承不允许旧 major executable/descriptor 运行。只修正文档，完整 F1/F5/M1 验收状态不变。
   验收：源码常量与当前规范均为 exact13，两处现行说明已区分历史版本，历史 identity/ProcessSelf 回执逐字未变；全部本地链接、限定 diff 和 OpenSpec strict 通过，见[文档校正证据](evidence/20261007-f1-current-native-abi-docs.md)。未构建或新增测试。
+
+- [x] 5.3 修复 current exact ABI13 与正向 Native corpus/provenance/Catalog consumer/golden 的代际漂移：先由原 `shared::native_profile` owner 将完整平台 requirement 正文和摘要域同步至 ABI13，再由原 content/closure/note producer 重建完整 ELF、manifest、EntryContract 和 detached provenance，以显式测试公钥验签并重导原 deterministic golden。保留旧 major 和错 requirement 的拒绝控制，不以手改 note/header/hash 或放宽 exact gate 更新签名输入。固定 95f87757 的四项 packaging lib 失败已独立确认为 ABI12 positive manifest 与旧 PackageRevision golden；记录及范围见[ABI13 corpus 修复证据](evidence/20261007-f1-abi13-corpus.md)。本项不交付正式机器 profile、9/4 启动、exact ordinary target 或 guest；2.1 与 3.1 继续开放。
+
+- [ ] 5.4 同步 current Native major 的独立文档漂移：native-notes、RootImage当前字段、memory-service现行说明及interfaces索引指向 exact13/v13.0，保留v11.1/v12历史规格与2026-08-30 checkpoint。固定95的独立review及四点只读census已确认；本项另片实施，不改变wire/schema/运行期或扩大5.3产品范围。

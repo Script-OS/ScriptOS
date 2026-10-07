@@ -8,11 +8,11 @@ pub const CLOSURE_CACHE: [u8; 32] = *b"SOS.Native.ClosureCache.v1\0\0\0\0\0\0";
 
 /// Platform ABI requirements only. Each content/interface contract still supplies
 /// its complete function/data/ownership/error/concurrency semantics separately.
-pub const ABI_REQUIREMENT: &[u8] = b"ScriptOS Native ABI Requirement v3\n\
+pub const ABI_REQUIREMENT: &[u8] = b"ScriptOS Native ABI Requirement v4\n\
 native-abi=SOS.RV64.ABI.v2\n\
 calling-convention=RISC-V LP64 integer; stack-alignment=16\n\
 data-layout=little-endian; int=32; long=64; pointer=64\n\
-kernel-abi=10; trap-class=1; startup-abi=2\n\
+kernel-abi=13; trap-class=1; startup-abi=2\n\
 entry=sealed StartupData in a0/a1/a2; PC-relative gp; no CRT stack arguments\n\
 cross-package=versioned C-compatible content contracts; no Rust ABI or unwinding\n\
 services=exact InterfaceId/revision/full-contract requirements; no ambient authority\n";
@@ -20,7 +20,7 @@ services=exact InterfaceId/revision/full-contract requirements; no ambient autho
 #[cfg(feature = "package-format")]
 pub fn abi_requirement_digest() -> [u8; 32] {
     let mut hash = blake3::Hasher::new();
-    hash.update(b"ScriptOS Native ABI Requirement v3\0");
+    hash.update(b"ScriptOS Native ABI Requirement v4\0");
     hash.update(&(ABI_REQUIREMENT.len() as u64).to_le_bytes());
     hash.update(ABI_REQUIREMENT);
     *hash.finalize().as_bytes()
@@ -68,10 +68,20 @@ pub fn check(note: &crate::native_notes::AbiNote) -> Result<(), Error> {
 
 #[cfg(all(test, feature = "package-format"))]
 mod tests {
+    extern crate std;
+
     use super::*;
     use crate::native_notes::AbiNote;
     #[test]
     fn support_is_exact_and_does_not_select_application_entry_contracts() {
+        let kernel_requirement = std::format!(
+            "kernel-abi={}; trap-class=1; startup-abi={}",
+            crate::kernel_abi::KERNEL_ABI_REVISION,
+            crate::startup_abi::STARTUP_ABI_REVISION
+        );
+        assert!(ABI_REQUIREMENT
+            .split(|byte| *byte == b'\n')
+            .any(|line| line == kernel_requirement.as_bytes()));
         let note = AbiNote {
             roles: 1,
             link_model: 1,
@@ -90,6 +100,14 @@ mod tests {
         };
         assert_eq!(check(&note), Ok(()));
         let mut old = note;
+        // Canonical Requirement v3/kernel-abi=10 digest from the previous corpus.
+        // A current outer ABI declaration cannot turn that old requirement into support.
+        old.abi_requirement = [
+            248, 248, 208, 199, 207, 144, 159, 110, 74, 102, 210, 225, 15, 242, 250, 253, 103, 18,
+            129, 121, 234, 245, 168, 181, 163, 213, 137, 62, 215, 165, 83, 132,
+        ];
+        assert_eq!(check(&old), Err(Error::AbiRequirement));
+        old = note;
         old.startup_abi = 1;
         assert_eq!(check(&old), Err(Error::Declaration));
         old = note;

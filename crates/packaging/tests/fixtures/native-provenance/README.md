@@ -1,7 +1,7 @@
 # Detached Native build observations
 
 These seven Ed25519 SOSPROV1 attestations are from a fresh pair of real LLVM/Rust
-builds performed with the package/source inputs frozen for ABI 12. Six attestations cover the
+builds performed with the package/source inputs frozen for ABI 13 / Requirement v4. Six attestations cover the
 first output's consumer/provider manifests; `second-consumer.provenance` covers the
 same consumer revision from the second output. The 14 self artifacts, archived
 `source-content.record`, and indexed `source-revision.record` were all compared
@@ -12,7 +12,7 @@ tests later found differing `source_content_digest` values between its consumer
 attestations. Workspace source changes overlapped those earlier builds, so that
 pair could not support a same-source claim. Its provenance has been superseded by
 the verified pair described in [`rebuild-20261005.md`](rebuild-20261005.md). The
-current pair uses LLVM 23.1.1, host Cargo 1.98.1 and consumer Rust
+current pair, recorded in [`rebuild-20261007.md`](rebuild-20261007.md), uses LLVM 23.1.1, host Cargo 1.98.1 and consumer Rust
 nightly-2026-07-20 (1.99.0-nightly, rustc 9f36de775). Exact commands, exits and
 validation results are recorded in the rebuild log.
 
@@ -57,7 +57,7 @@ They do not prove arbitrary build claims true, establish profile support or curr
 a provider closure, promote a package or grant execution. The adjacent corpus has
 a real Rust Startup implementation and a separate QEMU instruction test. Its QEMU
 11.0.3 results are historical evidence from the prior kernel ABI 10 fixtures; the
-2026-10-06 ABI 12 fixture rebuild did not rerun QEMU. Those runtime observations
+2026-10-06 ABI12 and current 2026-10-07 ABI13 fixture rebuilds did not rerun QEMU. Those runtime observations
 are not inferred from a signature.
 The fixture still belongs to host consistency/provenance tests, not a C4/C5
 runtime success claim. Negative signatures made with literal test seeds in the
@@ -65,25 +65,26 @@ Rust test are synthetic boundary probes, separate from these actual-build record
 
 | file | bytes | SHA256 |
 | --- | ---: | --- |
-| builder.pub | 32 | `2fbdc9536ffd57e032ea72d33d3cc107454bd668d9238caae0962c500acd7e3d` |
-| builder.record | 136 | `2007ba3bfa34a3b2a7aa7ba95a115d88d5dfaea1a385bc72a44294a4ef0f607d` |
-| cargo.record | 736 | `2161f438e270b7985e3d1448dc9ced8c5dc8304a931562f6a4ac11976cb90ec2` |
-| codegen.record | 4035 | `4c427eb8178df5cd636fa45006a41392ff91a322084e31e41321b48ace818cec` |
+| builder.pub | 32 | `ee4942ab2b39404e5648b4f4fa3aab71b4b313fa31d7495eef4b5a06b53f61e4` |
+| builder.record | 136 | `3a9e9d739d244121a1ae12b4d27424b5bf37527c36af911f79465b11c25cef1e` |
+| cargo.record | 752 | `8f962f515dd57ef1f2cc2536551d6a0d3894f387a9710a3bc06cf83204c3466e` |
+| codegen.record | 4243 | `8844a48b39556588ad5c5bfbef583df0fd37a3c46263c2d714b231cdacf6f780` |
 | compiler.record | 1331 | `98c55b27edc0133f98e387b64c2b5641a82d5cd337c7a6633925424e9109a4b2` |
-| consumer-no-sections.provenance | 512 | `c36ba0d5d5ad9693a955a36d3be5f30c5b83f5326ce738247de2c473e1b6ebb2` |
-| consumer.provenance | 512 | `87ab6f82b0cd47cb819a2685b4b8aad8f7a472dea8d1edbddda9361281aa6145` |
-| environment.record | 224 | `70d339dbfa11d5de75b16f9614f05b6c8d383ed8d24f92bfdd3f3a7ca006c7d9` |
+| consumer-no-sections.provenance | 512 | `0461adf8b66403d0f60a7f9bfb9e27ffd26e4fe96bceb3ce38fb064ea33f84ad` |
+| consumer.provenance | 512 | `92d83f1ee03707ce462a584cac1238f6c70fae0480a2f235a0b0872970df8598` |
+| environment.record | 240 | `a2f2d7c0230d74609a3f500f136a39cb684481cb7d9fdb62dcefc16edd5fcfe4` |
 | linker-script.record | 167 | `08fda1f5bd493b23df718400003f9ca6ba0f491eb938fc2eaa1a112399865893` |
-| provider1-no-sections.provenance | 512 | `b060d02e9d3166762edc32b65a4203cc6f19688edf952da8adf8665d944ecb50` |
-| provider1.provenance | 512 | `c5360f148db58a815146bc9d3c0b6cb06555302c77f2ec2b41cc1a36a112eb14` |
-| provider2-no-sections.provenance | 512 | `d9b40a0032946d8136c242d9ef9e2b80539dfe424f3353ca7556434a2486c570` |
-| provider2.provenance | 512 | `dd58b5278092e717736d69d064060e4ae74198f71f5623007171acb497e7033b` |
+| provider1-no-sections.provenance | 512 | `0b79a006cb9776ea1d76aa98fab314798d984dbd8e0b324153eaf56e10952fa1` |
+| provider1.provenance | 512 | `ec9d5cd6b98bc85f8f4da9125ab4d619b2b1c5f4b69f9324805f307d28e425fc` |
+| provider2-no-sections.provenance | 512 | `139b3779bbab6a08c2210dcf86750c50faa2e14b95d39367d5b009a3f0ec5177` |
+| provider2.provenance | 512 | `2614a05800c265cf40803dfafda07be3fd17ab903197636928c7b5b072d7004b` |
 | rebuild-20261005.md | 9248 | `7640c507d6f871fb5313a95f634c3ceae483d30a8b6a59c79bd015b0eb2d4c1f` |
 | rebuild-20261006.md | 3697 | `76eed22e23ad472a6181133bea3f74bb550144faaded45359cc3320d75b7034b` |
-| second-cargo.record | 736 | `f2732e22f9585940b85196dac9d0cd8a98b8162c65c0f809f0892d60659a441b` |
-| second-codegen.record | 4035 | `c9eb5b65b5cebe64601bfe0693846a65e6678699ae98a3e02401de7e8d8722c1` |
-| second-consumer.provenance | 512 | `6ee20819ca61a7a4bca7f6273108616e4724025fcb464434240b31cf2cd192c9` |
-| second-environment.record | 224 | `d845fb2049b5a7915d1e7e765ca14bb26413ce307663ca80b261029d3ea93dfd` |
-| source-content.record | 51072 | `260699e8583fc9a0043144847fb3be8e020aaf123cf8f2887d62e4f8901fbcd3` |
-| source-revision.record | 1722 | `d40646cf5702b949370791bcb4c153b2880f14509b28cded26133a2a3590cf09` |
+| rebuild-20261007.md | 3194 | `9c9a0514a94da5270bf8caa821ccd1a1eaa3c71ec45e163c08ad07b1bf03ff72` |
+| second-cargo.record | 752 | `88889b2af0d10179d2dbd2039453ec719c9526de3c6007e343cf27c1675dd6cc` |
+| second-codegen.record | 4243 | `278053031069162cd05c51b48ac8db9f5fac7a7b3ba8bdfb823de6b482f2704e` |
+| second-consumer.provenance | 512 | `88728ab836428d15297a7670b6dd6bf9c2f523167106a0a42a548191659a7687` |
+| second-environment.record | 240 | `fb8589cf106daa6a0eeab28d788da36b0dd2432895a3533b829ff7675d8584bd` |
+| source-content.record | 51498 | `57d8dce6eff20d6ac5da0130e694317f59b1ca40a8ce104f24a776f201294158` |
+| source-revision.record | 1722 | `1aa9efd697cae8fc1d34e185a4afbca0781b5aff0f603770052db1143dbdfc12` |
 | target-spec.record | 912 | `566dd3a2610bad81f67883fc3d8700ec634ccdff8a42e0d1260319c36fef14a3` |

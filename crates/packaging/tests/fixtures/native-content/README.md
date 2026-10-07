@@ -41,7 +41,7 @@ CARGO_TARGET_DIR=/tmp/scriptos-f1-fixture-target CARGO_INCREMENTAL=0 \
   target/native-content-rebuild /absolute/path/to/test-provenance-key.der
 ```
 
-The 2026-10-06 ABI 12 rebuild used LLVM clang/ld.lld/llvm-objcopy 23.1.1, host Cargo
+The current 2026-10-07 ABI 13 / Requirement v4 rebuild used LLVM clang/ld.lld/llvm-objcopy 23.1.1, host Cargo
 1.98.1, and consumer Rust nightly-2026-07-20 (1.99.0-nightly 9f36de775) with
 rust-src. clang and llvm-objcopy are from `/opt/homebrew/opt/llvm/bin`; `ld.lld`
 is `/opt/homebrew/bin/ld.lld`.
@@ -61,9 +61,9 @@ while the 14 self files below reproduce with the stated toolchain.
 
 The stripped variants remove all section headers. Each has its own manifest
 because raw ELF bytes/hash/PackageRevision change; ABI notes and requirements do
-not change. All 14 committed self files were independently rebuilt twice and compared byte for byte; `source-content.record` and `source-revision.record` also match exactly. Commands, return codes, tool versions, public key id, and the no-guest scope are in `../native-provenance/rebuild-20261006.md`.
-The 2026-10-06 rebuild declares `SOS.RV64.ABI.v2`, kernel ABI 12 and Startup ABI 2
-in the shared native requirement, notes and entry descriptors. Old StartupData v1
+not change. All 14 committed self files were independently rebuilt twice and compared byte for byte; `source-content.record` and `source-revision.record` also match exactly. Commands, return codes, tool versions, public key id, and the no-guest scope are in `../native-provenance/rebuild-20261007.md`.
+The current rebuild declares `SOS.RV64.ABI.v2`, kernel ABI 13 and Startup ABI 2
+with the shared Requirement v4 digest, notes and entry descriptors. Old StartupData v1
 is rejected. Complete ELF files are rebuilt, hashed and signed without byte patching.
 The tests use the same immutable object slices for every inspection layer, and
 exercise coordinated note/manifest/hash forgeries as well as ordinary corruption.
@@ -91,22 +91,22 @@ install ScriptOS page tables, enforce VS W^X/RO seals, inject StartCommit or exe
 D90. It demonstrates real linked instructions and startup/exit requests, not kernel
 acceptance, MM installation or ordinary C4/C5 admission. Frozen C3 artifacts and
 all kernel stack budgets remain unchanged. The QEMU 11.0.3 results above are from
-the earlier instruction-harness run; QEMU was not rerun during the 2026-10-06
-ABI 12 fixture rebuild.
+the earlier instruction-harness run; QEMU was not rerun during the 2026-10-07
+ABI 13 fixture rebuild.
 
 | file | bytes | SHA256 |
 | --- | ---: | --- |
 | answer.contract | 535 | `566f4200607385c97ac90e0c364d3db0cccfb0924af0d378eb7727cb5ce2966a` |
-| consumer-no-sections.elf | 10499 | `83e701dcefdb9ad5c112075254a9dff10495f4082e70ad25ae56bc369c974367` |
-| consumer-no-sections.manifest | 1656 | `3edf60e683a507e75c3ced17fabb06b98ebfedb32430939c4eee2ee3c0ac4f04` |
-| consumer.elf | 20720 | `82eeaebf7a005b44bd58021d6b8eff7da0955eeb27d17befc6f072e8c449cd9c` |
-| consumer.entry-contract | 192 | `1785ed646421eebf38505d3f309912115061d3cfa5389a332fde436edfb8f5d8` |
-| consumer.manifest | 1656 | `5aa7996a299984703f89eb4a69774c403ed96d4ea712afd0c3de562dcaadb70f` |
-| provider1-no-sections.elf | 1356 | `219af1d5886f105540780547e9d24d0121c4b5d827e78cf55b096102ea27b84d` |
-| provider1-no-sections.manifest | 1128 | `90ddfea35d2de4fcd6418a3f6dd41097b3f7b0107e3f4e38fb83dabebd5bd4c4` |
-| provider1.elf | 2872 | `53c66cd4839caa2219cc0835f662d0e5e69267ff39f7d6ceb45467b78e0ff6c4` |
-| provider1.manifest | 1128 | `5c2d1d65053bd5c3ee2e152056fcf2f6bf060f42b634de15aba02a12f31688c1` |
-| provider2-no-sections.elf | 1356 | `92a4119884a3bab9baad9ad09ca206e0ed171c05346a32f8ae41ed3e73d20cfe` |
-| provider2-no-sections.manifest | 1128 | `d0617e6bcda96f3143c1fc6530a67778b4c4ca3d4f59846f667ca9ad4ff66df9` |
-| provider2.elf | 2872 | `94e97ad40a72edb13f75548eb97730c2d3d46b5a5a3069496049160a3e062859` |
-| provider2.manifest | 1128 | `5f6b5c58f0a57bc43dbc3a1a9b1f2f0c29be2875c098b43ad3a4dd3e82e4c088` |
+| consumer-no-sections.elf | 10499 | `cca2d36a2af840364bb2133e8560ce8690b2f47162d05b653c64e859580d033e` |
+| consumer-no-sections.manifest | 1656 | `2891769636a158ca36eb9beb4c9091686882164fee07d918ca2b99fc8284e0d8` |
+| consumer.elf | 20288 | `b9a96354a88ff7a0631e4dc0eca1b3b10a4cf0ebf87eb2e5564bae16f97c664e` |
+| consumer.entry-contract | 192 | `a941bd9469417e854727f53fc544fe47bbad7df1f180abfde3cea963773f2e4e` |
+| consumer.manifest | 1656 | `f98f420a65d6a3f221b570014d900cdd6c05299486be8c3056033872e9c247d5` |
+| provider1-no-sections.elf | 1356 | `0ba3444881d02161df9855f97615c16d4008eb6bcd1a58892a525eacadbf336e` |
+| provider1-no-sections.manifest | 1128 | `f61ef5dcde0a03e8ac9e200d64b6b3c88f4d4eb9595c88f6b1817280e05fd63b` |
+| provider1.elf | 2872 | `a86c2ed31388dbac5a7b53b3e8465ee1999afa325f034834e8547ab8c9ea173b` |
+| provider1.manifest | 1128 | `6b6afe93bca7916dd78cc21c40a6f4a8e6560a0c2be50b7b64efc135df2a3d28` |
+| provider2-no-sections.elf | 1356 | `3eb1b1cf48b6ad82e98ac4e00bed9852cbcd3c821780793a17b15e5c1bc1b2a7` |
+| provider2-no-sections.manifest | 1128 | `b6e59aeb3adb67598f57168b987810192bff3aba554ee5ab398303c4cf66a0b0` |
+| provider2.elf | 2872 | `df75fc68309acf00f0c61a11adbbb3bf78ec3f54d095d41a49086099d6b64c80` |
+| provider2.manifest | 1128 | `461b3bcd49dc65c495d2f4e65e3dc502546f28b154809c7b240499950f97434c` |

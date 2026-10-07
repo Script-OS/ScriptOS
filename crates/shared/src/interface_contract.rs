@@ -548,9 +548,9 @@ mod tests {
     }
     #[test]
     fn independent_golden_has_exact_structure_protocol_and_prefix() {
-        assert_eq!(u32::from_le_bytes(GOLDEN[36..40].try_into().unwrap()), 12);
+        assert_eq!(u32::from_le_bytes(GOLDEN[36..40].try_into().unwrap()), 13);
         let mut old_revision = std::vec::Vec::from(GOLDEN);
-        old_revision[36..40].copy_from_slice(&11u32.to_le_bytes());
+        old_revision[36..40].copy_from_slice(&12u32.to_le_bytes());
         assert!(InterfaceContract::parse(&old_revision).is_err());
         let contract = InterfaceContract::parse(GOLDEN).unwrap();
         assert_eq!(contract.interface_id(), [0x0102_0304_0506_0708, 9]);
