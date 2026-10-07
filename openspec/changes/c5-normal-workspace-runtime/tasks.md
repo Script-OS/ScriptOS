@@ -182,3 +182,10 @@ shared 已将两侧固定索引与 pair 摘要纳入 v3 画像值层，正反测
   - [x] 3.1.11 首批 Package2/Raw9 原请求关联的 terminal 数据：原48B InvocationResultEnvelope、完整pair/export/seq/Call/Audit echo，无handles/failed delivery；沿原typed request/reply decoder核业务关系，只归一化原Buffer offset，Output actual长度精确且有界，Input/None/失败无copy。metadata不要求持有已复制Input；零EOF与transport/provider失败分别保留。此项仅codec/typed数据组合，原terminal producer/custody/one-winner/cancel/ACK/D90、独立预算Audit/clock及Wired/RPC继续3.1开放。11项新增控制/完整shared285通过、实际RV64库/仅sequence单因素反例、独立24项readback与保全/cleanup见[有限终态数据证据](evidence/20261007-b3-terminal-wire-codec.md)。
 
   - [x] 3.1.12 原 B3 稳定frame字节前置：同原已计账control lease的guest-unmapped尾部作HS-private TX snapshot，bounded volatile copy/清padding、HRTB scope借用、callback返回含错误后全span擦除；无64KiB固定栈array、新lease/queue/owner。不把retained peer tuple当Stopped，不新增safe wrapper/selector或Wired publication成功；底层明确unsafe前置仅原actual trap/current ingress在exact G-stage zero-tail/sole stopped writer/不resume或改backing阶段可调用。原caller当前实例认证、真实ingress安全封装/receiver准入、terminal/ACK/D90与Wired/RPC继续3.1开放。 原reservation/FrameLedger 1项host正控、仅擦除单因素反例、实际RV64库、有限review/archive/cleanup见[稳定帧字节证据](evidence/20261007-b3-stable-frame-snapshot.md)。
+
+
+## 2026-10-07：NORMAL producer 审计拆分
+
+- [ ] 2.3.3 原 complete-source bulk shape 关联：在原 approved local bundle 输入门核 bulk slot 属于 actual HandlePlan、指向允许的 client，以及 owner mapping/page/mode/security 与实际 image 一致；通用 key 不擅自解释为 Package/Raw，role-specific 业务关联由原 producer 合同核。重新批准的完整 OOB/non-client/错误mapping/page/security 正反例分别验收；kernel 现有后门仍拒绝，未发现运行越权。不得仅放宽 peer kind。见[拆分审计](evidence/20261007-b1-normal-producer-follow-ups.md)。
+- [ ] 2.3.4 原 NORMAL4 startup 资源预检消费真实 Assembler preparation：同 native Entry 在两侧均持有完整 Head 恢复缓冲区，原 `minimum_startup_memory_usage` 必须对两侧计必要下界；保留 allocator/MM 页单位及 Ready 前释放，不增加预算或冒称物理 freeze。与完整 NORMAL4 producer/资源 slice 验收，见同一拆分审计。
+- [ ] 3.1.13 原 NORMAL peer bulk 消费闭环：原 ordinary bulk gate/materializer 现要求 local EndpointClient、local provider/AddressSpace/layout。按原 B3 receiver-local Buffer/Invocation/custody/计账/terminal 与实际 peer imports 接通，不能仅把 type equality 放宽即认为物化成功；3.1.4/3.1.5 的静态 import/Endpoint 准备不代签此路径。见同一拆分审计。
