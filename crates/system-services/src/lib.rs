@@ -89,6 +89,7 @@ pub fn retry_raw_store_block(
     request: shared::block_service::BlockEndpointRequest,
     deadline: shared::kernel_abi::AbsoluteDeadline,
     prior_write_effect: bool,
+    remaining_storage_invocations: &mut u32,
     mut call_once: impl FnMut(
         shared::block_service::BlockEndpointRequest,
         shared::kernel_abi::AbsoluteDeadline,
@@ -105,32 +106,48 @@ pub fn retry_raw_store_block(
     if matches!(request, Request::DescribeNamespace) {
         return Err(Fatal);
     }
+    let exhausted = if effect_free {
+        Known(Provider::ResourceExhausted)
+    } else {
+        Fatal
+    };
+    if *remaining_storage_invocations == 0 {
+        return Err(exhausted);
+    }
     retry_root_request(
-        || match call_once(request, deadline) {
-            Ok(reply) => match reply.status() {
-                Status::Success => Ok(Some(())),
-                Status::QueueExhausted => Ok(None),
-                Status::Cancelled if effect_free => Err(Known(Provider::Cancelled)),
-                Status::Unavailable if effect_free => Err(Known(Provider::Unavailable)),
-                Status::DeviceError | Status::CompletionUnknown if read => {
-                    Err(Known(Provider::Unavailable))
+        || {
+            if *remaining_storage_invocations == 0 {
+                return Err(exhausted);
+            }
+            *remaining_storage_invocations -= 1;
+            match call_once(request, deadline) {
+                Ok(reply) => match reply.status() {
+                    Status::Success => Ok(Some(())),
+                    Status::QueueExhausted if *remaining_storage_invocations == 0 => Err(exhausted),
+                    Status::QueueExhausted => Ok(None),
+                    Status::Cancelled if effect_free => Err(Known(Provider::Cancelled)),
+                    Status::Unavailable if effect_free => Err(Known(Provider::Unavailable)),
+                    Status::DeviceError | Status::CompletionUnknown if read => {
+                        Err(Known(Provider::Unavailable))
+                    }
+                    _ => Err(Fatal),
+                },
+                Err(KernelCallError::Kernel(KernelStatus::WouldBlock))
+                    if read && *remaining_storage_invocations == 0 =>
+                {
+                    Err(exhausted)
                 }
-                _ => Err(Fatal),
-            },
-            Err(KernelCallError::Kernel(KernelStatus::WouldBlock)) if read => Ok(None),
-            Err(KernelCallError::Kernel(
-                KernelStatus::Cancelled
-                | KernelStatus::DeadlineExceeded
-                | KernelStatus::ClockEpochMismatch,
-            )) if read => Err(Known(Provider::Cancelled)),
-            Err(_) => Err(Fatal),
+                Err(KernelCallError::Kernel(KernelStatus::WouldBlock)) if read => Ok(None),
+                Err(KernelCallError::Kernel(
+                    KernelStatus::Cancelled
+                    | KernelStatus::DeadlineExceeded
+                    | KernelStatus::ClockEpochMismatch,
+                )) if read => Err(Known(Provider::Cancelled)),
+                Err(_) => Err(Fatal),
+            }
         },
         retry_yield,
-        if effect_free {
-            Known(Provider::ResourceExhausted)
-        } else {
-            Fatal
-        },
+        exhausted,
     )
 }
 
@@ -362,9 +379,10 @@ mod tests {
         assert_eq!(yields.get(), 0);
     }
 
-    fn raw_block_script(
+    fn raw_block_script_with_remaining(
         request: shared::block_service::BlockEndpointRequest,
         write_effect: bool,
+        remaining: &mut u32,
         script: alloc::vec::Vec<Result<shared::block_service::BlockServiceReply, KernelCallError>>,
     ) -> (Result<(), RawStoreRuntimeError>, usize, usize, usize) {
         let deadline = shared::kernel_abi::AbsoluteDeadline {
@@ -379,6 +397,7 @@ mod tests {
             request,
             deadline,
             write_effect,
+            remaining,
             |actual_request, actual_deadline| {
                 assert_eq!(actual_request, request);
                 assert_eq!(actual_deadline, deadline);
@@ -388,6 +407,15 @@ mod tests {
             || yields.set(yields.get() + 1),
         );
         (result, attempts.get(), yields.get(), replies.len())
+    }
+
+    fn raw_block_script(
+        request: shared::block_service::BlockEndpointRequest,
+        write_effect: bool,
+        script: alloc::vec::Vec<Result<shared::block_service::BlockServiceReply, KernelCallError>>,
+    ) -> (Result<(), RawStoreRuntimeError>, usize, usize, usize) {
+        let mut remaining = shared::system_boot::RAW_STORE_REQUEST_MAX_STORAGE_INVOCATIONS - 1;
+        raw_block_script_with_remaining(request, write_effect, &mut remaining, script)
     }
 
     fn raw_block_request(write: bool) -> shared::block_service::BlockEndpointRequest {
@@ -405,6 +433,186 @@ mod tests {
         status: shared::block_service::BlockServiceProviderStatus,
     ) -> Result<shared::block_service::BlockServiceReply, KernelCallError> {
         Ok(shared::block_service::BlockServiceReply::new(status))
+    }
+
+    #[test]
+    fn runtime_storage_budget_counts_each_start_and_preserves_the_original_deadline() {
+        use shared::block_service::BlockServiceProviderStatus::{QueueExhausted, Success};
+        let mut remaining = 3;
+        assert_eq!(
+            raw_block_script_with_remaining(
+                raw_block_request(false),
+                false,
+                &mut remaining,
+                alloc::vec![
+                    block_reply(QueueExhausted),
+                    Err(KernelCallError::Kernel(KernelStatus::WouldBlock)),
+                    block_reply(Success),
+                ],
+            ),
+            (Ok(()), 3, 2, 0)
+        );
+        assert_eq!(remaining, 0);
+    }
+
+    #[test]
+    fn runtime_storage_budget_zero_and_last_retryable_attempt_have_no_extra_yield() {
+        use shared::block_service::{
+            BlockEndpointRequest, BlockServiceProviderStatus::QueueExhausted,
+        };
+        use shared::raw_store_service::RawStoreProviderStatus;
+        let mut no_budget = 0;
+        assert_eq!(
+            raw_block_script_with_remaining(
+                raw_block_request(false),
+                false,
+                &mut no_budget,
+                alloc::vec![block_reply(QueueExhausted)]
+            ),
+            (
+                Err(RawStoreRuntimeError::Provider(
+                    RawStoreProviderStatus::ResourceExhausted
+                )),
+                0,
+                0,
+                1
+            )
+        );
+        let mut no_budget_write = 0;
+        assert_eq!(
+            raw_block_script_with_remaining(
+                raw_block_request(true),
+                false,
+                &mut no_budget_write,
+                alloc::vec![block_reply(QueueExhausted)],
+            ),
+            (
+                Err(RawStoreRuntimeError::Provider(
+                    RawStoreProviderStatus::ResourceExhausted
+                )),
+                0,
+                0,
+                1,
+            )
+        );
+        let mut last_read = 1;
+        assert_eq!(
+            raw_block_script_with_remaining(
+                raw_block_request(false),
+                false,
+                &mut last_read,
+                alloc::vec![block_reply(QueueExhausted)]
+            ),
+            (
+                Err(RawStoreRuntimeError::Provider(
+                    RawStoreProviderStatus::ResourceExhausted
+                )),
+                1,
+                0,
+                0
+            )
+        );
+        let mut last_read_would_block = 1;
+        assert_eq!(
+            raw_block_script_with_remaining(
+                raw_block_request(false),
+                false,
+                &mut last_read_would_block,
+                alloc::vec![Err(KernelCallError::Kernel(KernelStatus::WouldBlock))],
+            ),
+            (
+                Err(RawStoreRuntimeError::Provider(
+                    RawStoreProviderStatus::ResourceExhausted
+                )),
+                1,
+                0,
+                0,
+            )
+        );
+        assert_eq!(last_read_would_block, 0);
+        let mut last_write = 1;
+        assert_eq!(
+            raw_block_script_with_remaining(
+                raw_block_request(true),
+                true,
+                &mut last_write,
+                alloc::vec![block_reply(QueueExhausted)]
+            ),
+            (Err(RawStoreRuntimeError::Fatal), 1, 0, 0)
+        );
+        let mut flush_budget = 1;
+        assert_eq!(
+            raw_block_script_with_remaining(
+                BlockEndpointRequest::Flush,
+                false,
+                &mut flush_budget,
+                alloc::vec![block_reply(QueueExhausted)]
+            ),
+            (Err(RawStoreRuntimeError::Fatal), 1, 0, 0)
+        );
+        let mut no_budget_after_write = 0;
+        assert_eq!(
+            raw_block_script_with_remaining(
+                raw_block_request(true),
+                true,
+                &mut no_budget_after_write,
+                alloc::vec![block_reply(QueueExhausted)],
+            ),
+            (Err(RawStoreRuntimeError::Fatal), 0, 0, 1)
+        );
+        let mut no_budget_for_flush = 0;
+        assert_eq!(
+            raw_block_script_with_remaining(
+                BlockEndpointRequest::Flush,
+                false,
+                &mut no_budget_for_flush,
+                alloc::vec![block_reply(QueueExhausted)],
+            ),
+            (Err(RawStoreRuntimeError::Fatal), 0, 0, 1)
+        );
+    }
+
+    #[test]
+    fn runtime_storage_budget_accumulates_across_page_reads_without_reset() {
+        use shared::block_service::BlockServiceProviderStatus::{QueueExhausted, Success};
+        use shared::raw_store_service::RawStoreProviderStatus;
+        let mut remaining = 3;
+        assert_eq!(
+            raw_block_script_with_remaining(
+                raw_block_request(false),
+                false,
+                &mut remaining,
+                alloc::vec![block_reply(QueueExhausted), block_reply(Success)],
+            ),
+            (Ok(()), 2, 1, 0)
+        );
+        assert_eq!(remaining, 1);
+        assert_eq!(
+            raw_block_script_with_remaining(
+                raw_block_request(false),
+                false,
+                &mut remaining,
+                alloc::vec![block_reply(Success)],
+            ),
+            (Ok(()), 1, 0, 0)
+        );
+        assert_eq!(remaining, 0);
+        assert_eq!(
+            raw_block_script_with_remaining(
+                raw_block_request(false),
+                false,
+                &mut remaining,
+                alloc::vec![block_reply(Success)],
+            ),
+            (
+                Err(RawStoreRuntimeError::Provider(
+                    RawStoreProviderStatus::ResourceExhausted
+                )),
+                0,
+                0,
+                1
+            )
+        );
     }
 
     #[test]

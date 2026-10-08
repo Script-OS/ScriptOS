@@ -358,8 +358,14 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
         domain: RawStoreDomainId,
         ref_key: [u8; 32],
         deadline: AbsoluteDeadline,
+        remaining_storage_invocations: &mut u32,
     ) -> Result<RawStoreRefObservation, RawStoreProviderStatus> {
-        let reference = self.lookup_ref(domain.raw(), ref_key, deadline)?;
+        let reference = self.lookup_ref(
+            domain.raw(),
+            ref_key,
+            deadline,
+            remaining_storage_invocations,
+        )?;
         let verified = self
             .mounted()
             .ref_relation_closure()
@@ -376,6 +382,7 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
         tree_domain: u64,
         ref_key: [u8; 32],
         deadline: AbsoluteDeadline,
+        remaining_storage_invocations: &mut u32,
     ) -> Result<RawStoreWalkedRefEntry, RawStoreProviderStatus> {
         let Some(tree) = self.mounted().current_ref_tree_closure() else {
             return Err(RawStoreProviderStatus::NotFound);
@@ -397,7 +404,13 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
                 Ok(Some(request)) => request,
                 Ok(None) | Err(_) => fail_after_ready(),
             };
-            read_runtime_page(self.geometry, self.read_buffer, request.offset(), deadline)?;
+            read_runtime_page(
+                self.geometry,
+                self.read_buffer,
+                request.offset(),
+                deadline,
+                remaining_storage_invocations,
+            )?;
             // SAFETY: the terminal block result restored this sole thread's exact owner mapping;
             // the verifier consumes the page before another block invocation can overwrite it.
             match lookup.consume(unsafe { &*BLOCK_READ_BUFFER.0.get() }) {
@@ -418,6 +431,7 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
         &self,
         domain: RawStoreDomainId,
         deadline: AbsoluteDeadline,
+        remaining_storage_invocations: &mut u32,
     ) -> Result<u64, RawStoreProviderStatus> {
         match scan_domain_charge(
             self.mounted(),
@@ -425,6 +439,7 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
             self.read_buffer,
             domain,
             deadline,
+            remaining_storage_invocations,
         ) {
             Ok(charge) => Ok(charge.logical_charged_bytes()),
             Err(RawStoreRuntimeError::Provider(status)) => Err(status),
@@ -436,6 +451,7 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
         &self,
         object_id: [u8; 32],
         deadline: AbsoluteDeadline,
+        remaining_storage_invocations: &mut u32,
     ) -> Result<RawStoreWalkedObjectEntry, RawStoreProviderStatus> {
         let tree = self
             .mounted()
@@ -452,7 +468,13 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
                 Ok(Some(request)) => request,
                 Ok(None) | Err(_) => fail_after_ready(),
             };
-            read_runtime_page(self.geometry, self.read_buffer, request.offset(), deadline)?;
+            read_runtime_page(
+                self.geometry,
+                self.read_buffer,
+                request.offset(),
+                deadline,
+                remaining_storage_invocations,
+            )?;
             // SAFETY: this sole thread consumes the exact terminally returned owner page before
             // issuing the next request.
             match lookup.consume(unsafe { &*BLOCK_READ_BUFFER.0.get() }) {
@@ -468,6 +490,7 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
         request: RawStoreEndpointRequest,
         domain: RawStoreDomainId,
         deadline: AbsoluteDeadline,
+        remaining_storage_invocations: &mut u32,
     ) -> Result<RawStoreServiceReply, RawStoreProviderStatus> {
         match request {
             RawStoreEndpointRequest::DescribeSession { .. } => {
@@ -493,6 +516,7 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
                     requested_bytes,
                     bound,
                     deadline,
+                    remaining_storage_invocations,
                 )?;
                 Ok(
                     RawStoreServiceReply::read_object_range(total_object_bytes, copied_bytes)
@@ -501,13 +525,19 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
             }
             RawStoreEndpointRequest::ReadRef { ref_key, .. } => {
                 let bound = bind_request_buffer(request, deadline)?;
-                let observation = self.read_ref(domain, words_to_id(ref_key), deadline)?;
+                let observation = self.read_ref(
+                    domain,
+                    words_to_id(ref_key),
+                    deadline,
+                    remaining_storage_invocations,
+                )?;
                 publish_buffer_result(bound, &observation.to_le_bytes(), deadline)?;
                 Ok(RawStoreServiceReply::read_ref(observation.ref_sequence())
                     .unwrap_or_else(|| fail_after_ready()))
             }
             RawStoreEndpointRequest::DescribeCapacity => {
-                let charged = self.domain_charged_bytes(domain, deadline)?;
+                let charged =
+                    self.domain_charged_bytes(domain, deadline, remaining_storage_invocations)?;
                 Ok(RawStoreServiceReply::describe_capacity(
                     self.mounted().anchor().committed_capacity_bytes,
                     charged,
@@ -515,7 +545,7 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
                 .unwrap_or_else(|| fail_after_ready()))
             }
             RawStoreEndpointRequest::BeginObjectPut { .. } => {
-                self.begin_object_put(request, domain, deadline)
+                self.begin_object_put(request, domain, deadline, remaining_storage_invocations)
             }
             RawStoreEndpointRequest::WriteObjectChunk {
                 operation_id,
@@ -552,14 +582,17 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
                     .unwrap_or_else(|| fail_after_ready()),
                 })
             }
-            RawStoreEndpointRequest::CommitObjectPut { operation_id } => {
-                self.commit_object_put(domain, operation_id, deadline)
-            }
+            RawStoreEndpointRequest::CommitObjectPut { operation_id } => self.commit_object_put(
+                domain,
+                operation_id,
+                deadline,
+                remaining_storage_invocations,
+            ),
             RawStoreEndpointRequest::CompareExchangeRef { .. } => {
-                self.compare_exchange_ref(request, domain, deadline)
+                self.compare_exchange_ref(request, domain, deadline, remaining_storage_invocations)
             }
             RawStoreEndpointRequest::ReleaseObject { .. } => {
-                self.release_object(request, domain, deadline)
+                self.release_object(request, domain, deadline, remaining_storage_invocations)
             }
         }
     }
@@ -569,6 +602,7 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
         request: RawStoreEndpointRequest,
         domain: RawStoreDomainId,
         deadline: AbsoluteDeadline,
+        remaining_storage_invocations: &mut u32,
     ) -> Result<RawStoreServiceReply, RawStoreProviderStatus> {
         let (mounted_slot, mutation_scratch) = (&mut self.mounted, &mut *self.mutation_scratch);
         mutation_scratch.scrub();
@@ -590,6 +624,7 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
             intent.mutation_intent(),
             &mut mutation_scratch.receipt_path,
             deadline,
+            remaining_storage_invocations,
         ) {
             Ok(admission) => admission,
             Err(RawStoreRuntimeError::Provider(status)) => {
@@ -635,6 +670,7 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
                     intent,
                     &mut mutation_scratch.claim_path,
                     deadline,
+                    remaining_storage_invocations,
                 ) {
                     Ok(matched) => matched,
                     Err(RawStoreRuntimeError::Provider(status)) => {
@@ -659,6 +695,7 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
                             receipt_path,
                             terminal,
                             deadline,
+                            remaining_storage_invocations,
                             // SAFETY: this static scratch is private to the sole root thread.
                             unsafe { &mut *ALLOCATION_AUTHORING.0.get() },
                             &mut mutation_scratch.receipt_pages,
@@ -673,6 +710,7 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
                     domain,
                     intent.object_id(),
                     deadline,
+                    remaining_storage_invocations,
                 ) {
                     Ok(references) => references,
                     Err(RawStoreRuntimeError::Provider(status)) => {
@@ -698,6 +736,7 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
                         receipt_path,
                         terminal,
                         deadline,
+                        remaining_storage_invocations,
                         // SAFETY: this static scratch is private to the sole root thread.
                         unsafe { &mut *ALLOCATION_AUTHORING.0.get() },
                         &mut mutation_scratch.receipt_pages,
@@ -710,6 +749,7 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
                     read_buffer,
                     intent.object_id(),
                     deadline,
+                    remaining_storage_invocations,
                 ) {
                     Ok(Some(object)) => object,
                     Ok(None) => {
@@ -737,6 +777,7 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
                     read_buffer,
                     domain,
                     deadline,
+                    remaining_storage_invocations,
                 ) {
                     Ok(charge) => charge,
                     Err(RawStoreRuntimeError::Provider(status)) => {
@@ -782,6 +823,7 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
                         domain_charged_bytes: derived_domain_charged_bytes,
                     },
                     deadline,
+                    remaining_storage_invocations,
                     // SAFETY: this static scratch is private to the sole root thread.
                     unsafe { &mut *ALLOCATION_AUTHORING.0.get() },
                     &mut mutation_scratch.receipt_pages,
@@ -841,6 +883,7 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
         request: RawStoreEndpointRequest,
         domain: RawStoreDomainId,
         deadline: AbsoluteDeadline,
+        remaining_storage_invocations: &mut u32,
     ) -> Result<RawStoreServiceReply, RawStoreProviderStatus> {
         // These are disjoint owner fields: keeping both borrows local lets the authenticated
         // mounted view live while each path is filled in its dedicated mutation scratch.
@@ -863,6 +906,7 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
             intent.mutation_intent(),
             &mut mutation_scratch.receipt_path,
             deadline,
+            remaining_storage_invocations,
         ) {
             Ok(admission) => admission,
             Err(RawStoreRuntimeError::Provider(status)) => {
@@ -903,6 +947,7 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
                     intent,
                     &mut mutation_scratch.claim_path,
                     deadline,
+                    remaining_storage_invocations,
                 ) {
                     Ok(matched) => matched,
                     Err(RawStoreRuntimeError::Provider(status)) => {
@@ -926,6 +971,7 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
                             receipt_path,
                             terminal,
                             deadline,
+                            remaining_storage_invocations,
                             // SAFETY: this static scratch is private to the sole root thread.
                             unsafe { &mut *ALLOCATION_AUTHORING.0.get() },
                             &mut mutation_scratch.receipt_pages,
@@ -941,6 +987,7 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
                             receipt_path,
                             terminal,
                             deadline,
+                            remaining_storage_invocations,
                             // SAFETY: this static scratch is private to the sole root thread.
                             unsafe { &mut *ALLOCATION_AUTHORING.0.get() },
                             &mut mutation_scratch.receipt_pages,
@@ -966,6 +1013,7 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
                                 intent.domain().claim_tree_domain_raw(),
                                 desired,
                                 deadline,
+                                remaining_storage_invocations,
                             ) {
                                 Ok(claim) => claim,
                                 Err(RawStoreRuntimeError::Provider(status)) => {
@@ -991,6 +1039,7 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
                                     receipt_path,
                                     terminal,
                                     deadline,
+                                    remaining_storage_invocations,
                                     // SAFETY: this static scratch is private to the sole root
                                     // thread.
                                     unsafe { &mut *ALLOCATION_AUTHORING.0.get() },
@@ -1004,6 +1053,7 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
                                 read_buffer,
                                 desired,
                                 deadline,
+                                remaining_storage_invocations,
                             ) {
                                 Ok(object) => object,
                                 Err(RawStoreRuntimeError::Provider(status)) => {
@@ -1029,6 +1079,7 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
                                     receipt_path,
                                     terminal,
                                     deadline,
+                                    remaining_storage_invocations,
                                     // SAFETY: this static scratch is private to the sole root
                                     // thread.
                                     unsafe { &mut *ALLOCATION_AUTHORING.0.get() },
@@ -1062,6 +1113,7 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
                             RawStoreMutationTerminal::RefCompareExchange,
                             RawStoreMutationTerminal::RefCompareExchange,
                             deadline,
+                            remaining_storage_invocations,
                             // SAFETY: this static scratch is private to the sole root thread.
                             unsafe { &mut *ALLOCATION_AUTHORING.0.get() },
                             &mut mutation_scratch.receipt_pages,
@@ -1120,6 +1172,7 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
         domain: RawStoreDomainId,
         operation_id: u64,
         deadline: AbsoluteDeadline,
+        remaining_storage_invocations: &mut u32,
     ) -> Result<RawStoreServiceReply, RawStoreProviderStatus> {
         let intent = self
             .streams
@@ -1136,6 +1189,7 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
             intent.mutation_intent(),
             &mut self.mutation_scratch.receipt_path,
             deadline,
+            remaining_storage_invocations,
         ) {
             Ok(admission) => admission,
             Err(RawStoreRuntimeError::Provider(status)) => {
@@ -1193,6 +1247,7 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
                     intent,
                     &mut self.mutation_scratch.object_path,
                     deadline,
+                    remaining_storage_invocations,
                 ) {
                     Ok(matched) => matched,
                     Err(error) => {
@@ -1217,6 +1272,7 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
                     intent,
                     &mut self.mutation_scratch.claim_path,
                     deadline,
+                    remaining_storage_invocations,
                 ) {
                     Ok(matched) => matched,
                     Err(error) => {
@@ -1245,6 +1301,7 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
                         mounted.anchor().committed_capacity_bytes,
                         object,
                         deadline,
+                        remaining_storage_invocations,
                     ) {
                         Ok(record) => {
                             let authorized = match payload.authorize_existing_claim(
@@ -1268,6 +1325,7 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
                                 authorized,
                                 ticket,
                                 deadline,
+                                remaining_storage_invocations,
                                 // SAFETY: the static authoring scratch is private to this sole
                                 // root thread and is disjoint from all owner mappings.
                                 unsafe { &mut *ALLOCATION_AUTHORING.0.get() },
@@ -1289,6 +1347,7 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
                         mounted.anchor().committed_capacity_bytes,
                         object,
                         deadline,
+                        remaining_storage_invocations,
                     ) {
                         Ok(record) => {
                             let authorized =
@@ -1309,6 +1368,7 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
                                 ticket,
                                 read_buffer,
                                 deadline,
+                                remaining_storage_invocations,
                                 // SAFETY: the static authoring scratch is private to this sole
                                 // root thread and is disjoint from all owner mappings.
                                 unsafe { &mut *ALLOCATION_AUTHORING.0.get() },
@@ -1335,6 +1395,7 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
                                 authorized,
                                 ticket,
                                 deadline,
+                                remaining_storage_invocations,
                                 // SAFETY: the static authoring scratch is private to this sole
                                 // root thread and is disjoint from all owner mappings.
                                 unsafe { &mut *ALLOCATION_AUTHORING.0.get() },
@@ -1428,14 +1489,21 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
         requested_bytes: u64,
         bound: RawStoreBoundBufferWindow,
         deadline: AbsoluteDeadline,
+        remaining_storage_invocations: &mut u32,
     ) -> Result<(u64, u64), RawStoreProviderStatus> {
-        let claim = self.lookup_ref(domain.claim_tree_domain_raw(), object_id, deadline)?;
-        let object = self.lookup_object(object_id, deadline)?;
+        let claim = self.lookup_ref(
+            domain.claim_tree_domain_raw(),
+            object_id,
+            deadline,
+            remaining_storage_invocations,
+        )?;
+        let object = self.lookup_object(object_id, deadline, remaining_storage_invocations)?;
         read_runtime_page(
             self.geometry,
             self.read_buffer,
             object.header_offset(),
             deadline,
+            remaining_storage_invocations,
         )?;
         // SAFETY: no write-side invocation is live. The header must remain stable while payload
         // reads reuse BLOCK_READ_BUFFER, so copy the complete authenticated page first.
@@ -1464,7 +1532,13 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
             _ => fail_after_ready(),
         })?;
         while let Some(page) = verifier.next_request() {
-            read_runtime_page(geometry, read_buffer, page.offset(), deadline)?;
+            read_runtime_page(
+                geometry,
+                read_buffer,
+                page.offset(),
+                deadline,
+                remaining_storage_invocations,
+            )?;
             // SAFETY: the verifier consumes this exact terminally returned page before reuse.
             verifier
                 .consume(page.offset(), unsafe { &*BLOCK_READ_BUFFER.0.get() })
@@ -1486,6 +1560,7 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
         request: RawStoreEndpointRequest,
         domain: RawStoreDomainId,
         deadline: AbsoluteDeadline,
+        remaining_storage_invocations: &mut u32,
     ) -> Result<RawStoreServiceReply, RawStoreProviderStatus> {
         // Keep the authority and transfer scratch as disjoint field borrows.  The verifier
         // retains the admitted-generation borrow while the path is filled; cloning or copying
@@ -1519,7 +1594,13 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
             else {
                 break;
             };
-            if let Err(error) = read_runtime_page(geometry, read_buffer, page.offset(), deadline) {
+            if let Err(error) = read_runtime_page(
+                geometry,
+                read_buffer,
+                page.offset(),
+                deadline,
+                remaining_storage_invocations,
+            ) {
                 drop(verifier);
                 transfer_scratch[..path_bytes].fill(0);
                 return Err(error);
@@ -1572,6 +1653,7 @@ fn walk_mutation_admission<'path>(
     intent: RawStoreMutationIntent,
     path: &'path mut [[u8; RAW_STORE_PAGE_BYTES]],
     deadline: AbsoluteDeadline,
+    remaining_storage_invocations: &mut u32,
 ) -> Result<RawStoreMutationAdmission<'path>, RawStoreRuntimeError> {
     let mut verifier = mounted
         .begin_mutation_admission(intent, path)
@@ -1583,7 +1665,13 @@ fn walk_mutation_admission<'path>(
         else {
             break;
         };
-        read_runtime_page_core(geometry, read_buffer, page.offset(), deadline)?;
+        read_runtime_page_core(
+            geometry,
+            read_buffer,
+            page.offset(),
+            deadline,
+            remaining_storage_invocations,
+        )?;
         // SAFETY: the terminal block result restored this sole thread's exact owner mapping;
         // the verifier consumes the page before another block invocation can overwrite it.
         verifier
@@ -1626,6 +1714,7 @@ fn walk_ref_cas_match<'path>(
     intent: RawStoreRefCasIntent,
     path: &'path mut [[u8; RAW_STORE_PAGE_BYTES]],
     deadline: AbsoluteDeadline,
+    remaining_storage_invocations: &mut u32,
 ) -> Result<RawStoreRefCasMatch<'path>, RawStoreRuntimeError> {
     let mut verifier = mounted
         .begin_ref_cas_match(intent, path)
@@ -1637,7 +1726,13 @@ fn walk_ref_cas_match<'path>(
         else {
             break;
         };
-        read_runtime_page_core(geometry, read_buffer, page.offset(), deadline)?;
+        read_runtime_page_core(
+            geometry,
+            read_buffer,
+            page.offset(),
+            deadline,
+            remaining_storage_invocations,
+        )?;
         // SAFETY: the terminal block result restored this sole thread's exact owner mapping;
         // the verifier consumes the page before another block invocation can overwrite it.
         verifier
@@ -1655,6 +1750,7 @@ fn walk_object_release_claim<'path>(
     intent: RawStoreObjectReleaseIntent,
     path: &'path mut [[u8; RAW_STORE_PAGE_BYTES]],
     deadline: AbsoluteDeadline,
+    remaining_storage_invocations: &mut u32,
 ) -> Result<RawStoreObjectReleaseClaimMatch<'path>, RawStoreRuntimeError> {
     let mut verifier = mounted
         .begin_object_release_claim_match(intent, path)
@@ -1666,7 +1762,13 @@ fn walk_object_release_claim<'path>(
         else {
             break;
         };
-        read_runtime_page_core(geometry, read_buffer, request.offset(), deadline)?;
+        read_runtime_page_core(
+            geometry,
+            read_buffer,
+            request.offset(),
+            deadline,
+            remaining_storage_invocations,
+        )?;
         // SAFETY: the terminal block result restored this sole thread's exact owner mapping;
         // the verifier consumes the page before another block invocation can reuse it.
         verifier
@@ -1684,6 +1786,7 @@ fn scan_object_references(
     domain: RawStoreDomainId,
     object_id: [u8; 32],
     deadline: AbsoluteDeadline,
+    remaining_storage_invocations: &mut u32,
 ) -> Result<RawStoreObjectReferenceClosure, RawStoreRuntimeError> {
     let relation = mounted.ref_relation_closure();
     let mut verifier = RawStoreObjectReferenceVerifier::new(
@@ -1700,7 +1803,13 @@ fn scan_object_references(
         else {
             break;
         };
-        read_runtime_page_core(geometry, read_buffer, request.offset(), deadline)?;
+        read_runtime_page_core(
+            geometry,
+            read_buffer,
+            request.offset(),
+            deadline,
+            remaining_storage_invocations,
+        )?;
         // SAFETY: the terminal block result restored this sole thread's exact owner mapping;
         // the verifier consumes the page before another block invocation can reuse it.
         verifier
@@ -1717,6 +1826,7 @@ fn scan_domain_charge(
     read_buffer: RawHandle,
     domain: RawStoreDomainId,
     deadline: AbsoluteDeadline,
+    remaining_storage_invocations: &mut u32,
 ) -> Result<RawStoreDomainChargeClosure, RawStoreRuntimeError> {
     let relation = mounted.ref_relation_closure();
     let mut verifier =
@@ -1729,7 +1839,13 @@ fn scan_domain_charge(
         else {
             break;
         };
-        read_runtime_page_core(geometry, read_buffer, request.offset(), deadline)?;
+        read_runtime_page_core(
+            geometry,
+            read_buffer,
+            request.offset(),
+            deadline,
+            remaining_storage_invocations,
+        )?;
         // SAFETY: the owner has no live write-side invocation. Copy the complete authenticated
         // leaf before nested Object lookups reuse the read-buffer mapping.
         unsafe { (&mut *BLOCK_WRITE_BUFFER.0.get()).copy_from_slice(&*BLOCK_READ_BUFFER.0.get()) };
@@ -1748,6 +1864,7 @@ fn scan_domain_charge(
                 read_buffer,
                 claim.object_id(),
                 deadline,
+                remaining_storage_invocations,
             )?
             .ok_or(RawStoreRuntimeError::Fatal)?;
             verifier
@@ -1769,6 +1886,7 @@ fn lookup_current_ref_exact(
     tree_domain_id: u64,
     ref_key: [u8; 32],
     deadline: AbsoluteDeadline,
+    remaining_storage_invocations: &mut u32,
 ) -> Result<Option<RawStoreWalkedRefEntry>, RawStoreRuntimeError> {
     let relation = mounted.ref_relation_closure();
     let ref_root = relation.ref_root();
@@ -1801,7 +1919,13 @@ fn lookup_current_ref_exact(
             Ok(None) => return Err(RawStoreRuntimeError::Fatal),
             Err(_) => return Err(RawStoreRuntimeError::Fatal),
         };
-        read_runtime_page_core(geometry, read_buffer, request.offset(), deadline)?;
+        read_runtime_page_core(
+            geometry,
+            read_buffer,
+            request.offset(),
+            deadline,
+            remaining_storage_invocations,
+        )?;
         // SAFETY: the terminal block result restored this sole thread's exact owner mapping;
         // the lookup consumes the page before another invocation can overwrite it.
         match lookup.consume(unsafe { &*BLOCK_READ_BUFFER.0.get() }) {
@@ -1913,7 +2037,16 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
                 }
                 Err(_) => fail_after_ready(),
             };
-            let result = match self.dispatch(request, domain, envelope.deadline) {
+            let mut remaining_storage_invocations =
+                shared::system_boot::RAW_STORE_REQUEST_MAX_STORAGE_INVOCATIONS
+                    .checked_sub(1)
+                    .unwrap_or_else(|| fail_after_ready());
+            let result = match self.dispatch(
+                request,
+                domain,
+                envelope.deadline,
+                &mut remaining_storage_invocations,
+            ) {
                 Ok(result) => result,
                 Err(status) => RawStoreServiceReply::failure(request.operation(), status)
                     .unwrap_or_else(|| fail_after_ready()),
@@ -1932,6 +2065,7 @@ fn lookup_current_object_exact(
     read_buffer: RawHandle,
     object_id: [u8; 32],
     deadline: AbsoluteDeadline,
+    remaining_storage_invocations: &mut u32,
 ) -> Result<Option<RawStoreWalkedObjectEntry>, RawStoreRuntimeError> {
     let relation = mounted.ref_relation_closure();
     let object_root = relation.object_root();
@@ -1963,7 +2097,13 @@ fn lookup_current_object_exact(
             Ok(None) => return Err(RawStoreRuntimeError::Fatal),
             Err(_) => return Err(RawStoreRuntimeError::Fatal),
         };
-        read_runtime_page_core(geometry, read_buffer, request.offset(), deadline)?;
+        read_runtime_page_core(
+            geometry,
+            read_buffer,
+            request.offset(),
+            deadline,
+            remaining_storage_invocations,
+        )?;
         // SAFETY: the terminal block result restored this sole thread's exact owner mapping;
         // the lookup consumes the page before another invocation can overwrite it.
         match lookup.consume(unsafe { &*BLOCK_READ_BUFFER.0.get() }) {
@@ -1984,6 +2124,7 @@ fn walk_ref_left_boundary(
     geometry: RawStoreGeometry,
     read_buffer: RawHandle,
     deadline: AbsoluteDeadline,
+    remaining_storage_invocations: &mut u32,
 ) -> Result<Option<RawStoreRefLeftBoundaryFact>, RawStoreRuntimeError> {
     let Some(mut verifier) = shape
         .begin_left_boundary_verification()
@@ -1999,9 +2140,13 @@ fn walk_ref_left_boundary(
         else {
             break;
         };
-        if let Err(error) =
-            read_runtime_page_core(geometry, read_buffer, request.offset(), deadline)
-        {
+        if let Err(error) = read_runtime_page_core(
+            geometry,
+            read_buffer,
+            request.offset(),
+            deadline,
+            remaining_storage_invocations,
+        ) {
             drop(verifier);
             return Err(error);
         }
@@ -2032,6 +2177,7 @@ fn walk_object_put_object<'path>(
     intent: RawStoreObjectPutIntent,
     path: &'path mut [[u8; RAW_STORE_PAGE_BYTES]],
     deadline: AbsoluteDeadline,
+    remaining_storage_invocations: &mut u32,
 ) -> Result<RawStoreObjectPutObjectMatch<'path>, RawStoreRuntimeError> {
     let mut verifier = match mounted.begin_object_put_object_match(intent, path) {
         Ok(verifier) => verifier,
@@ -2048,9 +2194,13 @@ fn walk_object_put_object<'path>(
         let Some(request) = request else {
             break;
         };
-        if let Err(error) =
-            read_runtime_page_core(geometry, read_buffer, request.offset(), deadline)
-        {
+        if let Err(error) = read_runtime_page_core(
+            geometry,
+            read_buffer,
+            request.offset(),
+            deadline,
+            remaining_storage_invocations,
+        ) {
             drop(verifier);
             return Err(error);
         }
@@ -2079,6 +2229,7 @@ fn walk_object_put_claim<'path>(
     intent: RawStoreObjectPutIntent,
     path: &'path mut [[u8; RAW_STORE_PAGE_BYTES]],
     deadline: AbsoluteDeadline,
+    remaining_storage_invocations: &mut u32,
 ) -> Result<RawStoreObjectPutClaimMatch<'path>, RawStoreRuntimeError> {
     let mut verifier = match mounted.begin_object_put_claim_match(intent, path) {
         Ok(verifier) => verifier,
@@ -2095,9 +2246,13 @@ fn walk_object_put_claim<'path>(
         let Some(request) = request else {
             break;
         };
-        if let Err(error) =
-            read_runtime_page_core(geometry, read_buffer, request.offset(), deadline)
-        {
+        if let Err(error) = read_runtime_page_core(
+            geometry,
+            read_buffer,
+            request.offset(),
+            deadline,
+            remaining_storage_invocations,
+        ) {
             drop(verifier);
             return Err(error);
         }
@@ -2126,8 +2281,15 @@ fn verify_existing_object_record(
     committed_capacity: u64,
     object: RawStoreWalkedObjectEntry,
     deadline: AbsoluteDeadline,
+    remaining_storage_invocations: &mut u32,
 ) -> Result<RawStoreObjectClosure, RawStoreRuntimeError> {
-    read_runtime_page_core(geometry, read_buffer, object.header_offset(), deadline)?;
+    read_runtime_page_core(
+        geometry,
+        read_buffer,
+        object.header_offset(),
+        deadline,
+        remaining_storage_invocations,
+    )?;
     // SAFETY: no write-side block invocation is live.  The complete header must remain stable
     // while the following payload reads serially reuse the read-buffer mapping.
     unsafe { (&mut *BLOCK_WRITE_BUFFER.0.get()).copy_from_slice(&*BLOCK_READ_BUFFER.0.get()) };
@@ -2148,7 +2310,13 @@ fn verify_existing_object_record(
     }
     let mut verifier = RawStoreObjectRecordVerifier::new(header);
     while let Some(request) = verifier.next_request() {
-        read_runtime_page_core(geometry, read_buffer, request.offset(), deadline)?;
+        read_runtime_page_core(
+            geometry,
+            read_buffer,
+            request.offset(),
+            deadline,
+            remaining_storage_invocations,
+        )?;
         // SAFETY: the verifier consumes the exact terminally returned payload page before the
         // next request can overwrite the owner-local read mapping.
         verifier
@@ -2185,6 +2353,7 @@ fn commit_new_object_put<
     authorized: RawStoreAuthorizedObjectPutNew<'pages, 'object_path, 'claim_path>,
     ticket: RawStoreObjectPutCommitTicket,
     deadline: AbsoluteDeadline,
+    remaining_storage_invocations: &mut u32,
     allocation: &'receipt mut [RawStoreAllocationAuthoringPage],
     receipt_pages: &'receipt mut [RawStoreReceiptAuthoringPage],
     object_pages: &'object_pages mut [RawStoreObjectAuthoringPage],
@@ -2249,6 +2418,7 @@ fn commit_new_object_put<
         plan,
         (ticket, RawStoreCommitDisposition::New),
         deadline,
+        remaining_storage_invocations,
         mounted_slot,
         |plan| plan.recover_before_device_effect(),
         |plan, page| plan.promote_after_durable(page),
@@ -2366,6 +2536,7 @@ fn commit_existing_claim_fields<'ledger, 'pages, 'path, 'receipt>(
     authorized: RawStoreAuthorizedObjectPutDeduplicated<'pages>,
     ticket: RawStoreObjectPutCommitTicket,
     deadline: AbsoluteDeadline,
+    remaining_storage_invocations: &mut u32,
     allocation: &'receipt mut [RawStoreAllocationAuthoringPage],
     receipt_pages: &'receipt mut [RawStoreReceiptAuthoringPage],
 ) -> RawStoreCommitOutcome<(RawStoreObjectPutCommitTicket, RawStoreCommitDisposition)> {
@@ -2435,6 +2606,7 @@ fn commit_existing_claim_fields<'ledger, 'pages, 'path, 'receipt>(
         plan,
         (ticket, RawStoreCommitDisposition::Deduplicated),
         deadline,
+        remaining_storage_invocations,
         mounted_slot,
         |plan| plan.recover_before_device_effect(),
         |plan, page| plan.promote_after_durable(page),
@@ -2450,6 +2622,7 @@ fn commit_runtime_generation_plan<'ledger, P, C, R, M>(
     plan: P,
     context: C,
     deadline: AbsoluteDeadline,
+    remaining_storage_invocations: &mut u32,
     mounted_slot: &mut Option<RawStoreAdmittedGeneration<'ledger>>,
     recover: R,
     promote: M,
@@ -2466,7 +2639,10 @@ where
         geometry,
         write_buffer,
         &plan,
-        CommitGenerationMode::Runtime { deadline },
+        CommitGenerationMode::Runtime {
+            deadline,
+            remaining_storage_invocations,
+        },
     ) {
         Ok(()) => {}
         Err(RawStoreRuntimeError::Provider(status)) => {
@@ -2509,6 +2685,7 @@ fn commit_terminal_failure<'ledger, 'path, 'receipt, 'allocation>(
     receipt_path: RawStoreReceiptCowPath<'path>,
     terminal: RawStoreMutationTerminal,
     deadline: AbsoluteDeadline,
+    remaining_storage_invocations: &mut u32,
     allocation: &'allocation mut [RawStoreAllocationAuthoringPage],
     receipt_pages: &'receipt mut [RawStoreReceiptAuthoringPage],
 ) -> RawStoreCommitOutcome<RawStoreMutationTerminal> {
@@ -2572,6 +2749,7 @@ fn commit_terminal_failure<'ledger, 'path, 'receipt, 'allocation>(
         plan,
         terminal,
         deadline,
+        remaining_storage_invocations,
         mounted_slot,
         |plan| plan.recover_before_device_effect(),
         |plan, page| plan.promote_after_durable(page),
@@ -2591,6 +2769,7 @@ fn commit_ref_mutation<'ledger, 'path, 'receipt, 'ref_pages, C>(
     terminal: RawStoreMutationTerminal,
     context: C,
     deadline: AbsoluteDeadline,
+    remaining_storage_invocations: &mut u32,
     allocation: &'receipt mut [RawStoreAllocationAuthoringPage],
     receipt_pages: &'receipt mut [RawStoreReceiptAuthoringPage],
     ref_pages: &'ref_pages mut [RawStoreRefAuthoringPage],
@@ -2621,7 +2800,13 @@ fn commit_ref_mutation<'ledger, 'path, 'receipt, 'ref_pages, C>(
             return RawStoreCommitOutcome::Fatal;
         }
     };
-    let left_boundary = match walk_ref_left_boundary(&ref_shape, geometry, read_buffer, deadline) {
+    let left_boundary = match walk_ref_left_boundary(
+        &ref_shape,
+        geometry,
+        read_buffer,
+        deadline,
+        remaining_storage_invocations,
+    ) {
         Ok(fact) => fact,
         Err(RawStoreRuntimeError::Provider(status)) => {
             allocation.fill(RawStoreAllocationAuthoringPage::EMPTY);
@@ -2680,6 +2865,7 @@ fn commit_ref_mutation<'ledger, 'path, 'receipt, 'ref_pages, C>(
         plan,
         context,
         deadline,
+        remaining_storage_invocations,
         mounted_slot,
         |plan| plan.recover_before_device_effect(),
         |plan, page| plan.promote_after_durable(page),
@@ -2699,6 +2885,7 @@ fn commit_existing_claim_insert<'ledger, 'path, 'receipt, 'ref_pages>(
     ticket: RawStoreObjectPutCommitTicket,
     read_buffer: RawHandle,
     deadline: AbsoluteDeadline,
+    remaining_storage_invocations: &mut u32,
     allocation: &'receipt mut [RawStoreAllocationAuthoringPage],
     receipt_pages: &'receipt mut [RawStoreReceiptAuthoringPage],
     ref_pages: &'ref_pages mut [RawStoreRefAuthoringPage],
@@ -2719,6 +2906,7 @@ fn commit_existing_claim_insert<'ledger, 'path, 'receipt, 'ref_pages>(
         RawStoreMutationTerminal::ObjectPutDeduplicated,
         (ticket, RawStoreCommitDisposition::Deduplicated),
         deadline,
+        remaining_storage_invocations,
         allocation,
         receipt_pages,
         ref_pages,
@@ -3162,10 +3350,12 @@ fn describe_boot_context() -> shared::kernel_abi::ProcessBootContextObservation 
 }
 
 #[cfg(target_os = "scriptos")]
-#[derive(Clone, Copy)]
-enum CommitGenerationMode {
+enum CommitGenerationMode<'budget> {
     Bootstrap,
-    Runtime { deadline: AbsoluteDeadline },
+    Runtime {
+        deadline: AbsoluteDeadline,
+        remaining_storage_invocations: &'budget mut u32,
+    },
 }
 
 #[cfg(target_os = "scriptos")]
@@ -3188,8 +3378,36 @@ fn commit_generation_plan(
     geometry: RawStoreGeometry,
     write_buffer: RawHandle,
     plan: &impl RawStoreDurableGenerationPlan,
-    mode: CommitGenerationMode,
+    mut mode: CommitGenerationMode<'_>,
 ) -> Result<(), RawStoreRuntimeError> {
+    if let CommitGenerationMode::Runtime {
+        remaining_storage_invocations,
+        ..
+    } = &mut mode
+    {
+        let attempts_per_operation = usize::try_from(
+            shared::system_boot::C3_BOOTSTRAP_MAX_REQUEST_ATTEMPTS,
+        )
+        .map_err(|_| RawStoreRuntimeError::Provider(RawStoreProviderStatus::ResourceExhausted))?;
+        // The write set, transaction, inactive anchor, and two Flushes must fit
+        // at four attempts each before the first page is rendered or transferred.
+        let required_attempts = plan
+            .write_set_page_count()
+            .checked_add(4)
+            .and_then(|pages| pages.checked_mul(attempts_per_operation))
+            .ok_or(RawStoreRuntimeError::Provider(
+                RawStoreProviderStatus::ResourceExhausted,
+            ))?;
+        let available_attempts =
+            usize::try_from(**remaining_storage_invocations).map_err(|_| {
+                RawStoreRuntimeError::Provider(RawStoreProviderStatus::ResourceExhausted)
+            })?;
+        if available_attempts < required_attempts {
+            return Err(RawStoreRuntimeError::Provider(
+                RawStoreProviderStatus::ResourceExhausted,
+            ));
+        }
+    }
     let mut write_effect = false;
     for ordinal in 0..plan.write_set_page_count() {
         // SAFETY: this sole owner renders before Start transfers the page exclusively. No local
@@ -3197,7 +3415,7 @@ fn commit_generation_plan(
         let output = unsafe { &mut *BLOCK_WRITE_BUFFER.0.get() };
         let authored = match plan.render_write_set_page(ordinal, output) {
             Ok(authored) => authored,
-            Err(_) => match mode {
+            Err(_) => match &mut mode {
                 CommitGenerationMode::Bootstrap => fail_before_ready(
                     RawStoreBootstrapFailureStage::SessionPlan,
                     KernelStatus::InvalidDescriptor,
@@ -3205,20 +3423,24 @@ fn commit_generation_plan(
                 CommitGenerationMode::Runtime { .. } => return Err(RawStoreRuntimeError::Fatal),
             },
         };
-        match mode {
+        match &mut mode {
             CommitGenerationMode::Bootstrap => write_owner_buffer_page(
                 geometry,
                 write_buffer,
                 authored.offset(),
                 RawStoreBootstrapFailureStage::WriteSetWrite,
             ),
-            CommitGenerationMode::Runtime { deadline } => {
+            CommitGenerationMode::Runtime {
+                deadline,
+                remaining_storage_invocations,
+            } => {
                 write_effect = write_runtime_page(
                     geometry,
                     write_buffer,
                     authored.offset(),
-                    deadline,
+                    *deadline,
                     write_effect,
+                    *remaining_storage_invocations,
                 )?;
             }
         }
@@ -3230,7 +3452,7 @@ fn commit_generation_plan(
         .render_transaction_page(unsafe { &mut *BLOCK_WRITE_BUFFER.0.get() })
         .is_err()
     {
-        match mode {
+        match &mut mode {
             CommitGenerationMode::Bootstrap => fail_before_ready(
                 RawStoreBootstrapFailureStage::SessionPlan,
                 KernelStatus::InvalidDescriptor,
@@ -3238,26 +3460,33 @@ fn commit_generation_plan(
             CommitGenerationMode::Runtime { .. } => return Err(RawStoreRuntimeError::Fatal),
         }
     }
-    match mode {
+    match &mut mode {
         CommitGenerationMode::Bootstrap => write_owner_buffer_page(
             geometry,
             write_buffer,
             plan.transaction_offset(),
             RawStoreBootstrapFailureStage::TransactionWrite,
         ),
-        CommitGenerationMode::Runtime { deadline } => {
+        CommitGenerationMode::Runtime {
+            deadline,
+            remaining_storage_invocations,
+        } => {
             write_effect = write_runtime_page(
                 geometry,
                 write_buffer,
                 plan.transaction_offset(),
-                deadline,
+                *deadline,
                 write_effect,
+                *remaining_storage_invocations,
             )?;
         }
     }
-    match mode {
+    match &mut mode {
         CommitGenerationMode::Bootstrap => flush_block(RawStoreBootstrapFailureStage::DataFlush),
-        CommitGenerationMode::Runtime { deadline } => flush_runtime_block(deadline)?,
+        CommitGenerationMode::Runtime {
+            deadline,
+            remaining_storage_invocations,
+        } => flush_runtime_block(*deadline, *remaining_storage_invocations)?,
     }
 
     // SAFETY: the first Flush is terminal and successful. Only now may the sole root thread stage
@@ -3266,7 +3495,7 @@ fn commit_generation_plan(
         .render_inactive_anchor_page(unsafe { &mut *BLOCK_WRITE_BUFFER.0.get() })
         .is_err()
     {
-        match mode {
+        match &mut mode {
             CommitGenerationMode::Bootstrap => fail_before_ready(
                 RawStoreBootstrapFailureStage::SessionPlan,
                 KernelStatus::InvalidDescriptor,
@@ -3274,26 +3503,33 @@ fn commit_generation_plan(
             CommitGenerationMode::Runtime { .. } => return Err(RawStoreRuntimeError::Fatal),
         }
     }
-    match mode {
+    match &mut mode {
         CommitGenerationMode::Bootstrap => write_owner_buffer_page(
             geometry,
             write_buffer,
             plan.inactive_anchor_offset(),
             RawStoreBootstrapFailureStage::AnchorWrite,
         ),
-        CommitGenerationMode::Runtime { deadline } => {
+        CommitGenerationMode::Runtime {
+            deadline,
+            remaining_storage_invocations,
+        } => {
             let _ = write_runtime_page(
                 geometry,
                 write_buffer,
                 plan.inactive_anchor_offset(),
-                deadline,
+                *deadline,
                 write_effect,
+                *remaining_storage_invocations,
             )?;
         }
     }
-    match mode {
+    match &mut mode {
         CommitGenerationMode::Bootstrap => flush_block(RawStoreBootstrapFailureStage::AnchorFlush),
-        CommitGenerationMode::Runtime { deadline } => flush_runtime_block(deadline)?,
+        CommitGenerationMode::Runtime {
+            deadline,
+            remaining_storage_invocations,
+        } => flush_runtime_block(*deadline, *remaining_storage_invocations)?,
     }
     Ok(())
 }
@@ -3305,22 +3541,34 @@ fn write_runtime_page(
     absolute_offset: u64,
     deadline: AbsoluteDeadline,
     write_effect: bool,
+    remaining_storage_invocations: &mut u32,
 ) -> Result<bool, RawStoreRuntimeError> {
     let (lba, block_count) =
         page_block_range(geometry, absolute_offset).ok_or(RawStoreRuntimeError::Fatal)?;
     let request = BlockEndpointRequest::write(lba, block_count, 0, buffer)
         .ok_or(RawStoreRuntimeError::Fatal)?;
-    retry_raw_store_block(request, deadline, write_effect, call_block_once, yield_once)
-        .map(|()| true)
+    retry_raw_store_block(
+        request,
+        deadline,
+        write_effect,
+        remaining_storage_invocations,
+        call_block_once,
+        yield_once,
+    )
+    .map(|()| true)
 }
 
 #[cfg(target_os = "scriptos")]
-fn flush_runtime_block(deadline: AbsoluteDeadline) -> Result<(), RawStoreRuntimeError> {
+fn flush_runtime_block(
+    deadline: AbsoluteDeadline,
+    remaining_storage_invocations: &mut u32,
+) -> Result<(), RawStoreRuntimeError> {
     // A durability boundary follows writes; even queue exhaustion requires stop and recovery.
     retry_raw_store_block(
         BlockEndpointRequest::Flush,
         deadline,
         true,
+        remaining_storage_invocations,
         call_block_once,
         yield_once,
     )
@@ -4021,8 +4269,15 @@ fn read_runtime_page(
     buffer: RawHandle,
     absolute_offset: u64,
     deadline: AbsoluteDeadline,
+    remaining_storage_invocations: &mut u32,
 ) -> Result<(), RawStoreProviderStatus> {
-    match read_runtime_page_core(geometry, buffer, absolute_offset, deadline) {
+    match read_runtime_page_core(
+        geometry,
+        buffer,
+        absolute_offset,
+        deadline,
+        remaining_storage_invocations,
+    ) {
         Ok(()) => Ok(()),
         Err(RawStoreRuntimeError::Provider(status)) => Err(status),
         Err(RawStoreRuntimeError::Fatal) => fail_after_ready(),
@@ -4039,12 +4294,20 @@ fn read_runtime_page_core(
     buffer: RawHandle,
     absolute_offset: u64,
     deadline: AbsoluteDeadline,
+    remaining_storage_invocations: &mut u32,
 ) -> Result<(), RawStoreRuntimeError> {
     let (lba, block_count) =
         page_block_range(geometry, absolute_offset).ok_or(RawStoreRuntimeError::Fatal)?;
     let request = BlockEndpointRequest::read(lba, block_count, 0, buffer)
         .ok_or(RawStoreRuntimeError::Fatal)?;
-    retry_raw_store_block(request, deadline, false, call_block_once, yield_once)
+    retry_raw_store_block(
+        request,
+        deadline,
+        false,
+        remaining_storage_invocations,
+        call_block_once,
+        yield_once,
+    )
 }
 
 #[cfg(target_os = "scriptos")]

@@ -2108,6 +2108,8 @@ pub const RAW_STORE_MEMORY_CLIENT_RIGHTS: u64 = ENDPOINT_RIGHT_INVOKE;
 // §422 emulation widening x100000 (user-authorized 2026-10-02).
 pub const RAW_STORE_RECEIVE_WINDOW_TICKS: u64 = 100_000_000_000;
 pub const RAW_STORE_REQUEST_WINDOW_TICKS: u64 = 100_000_000_000;
+/// Maximum Raw Start plus nested Block Start invocations charged to one authorized runtime request.
+pub const RAW_STORE_REQUEST_MAX_STORAGE_INVOCATIONS: u32 = 2048;
 pub const RAW_STORE_BLOCK_BUFFER_PAGE_COUNT: u32 = 1;
 pub const RAW_STORE_BLOCK_BUFFER_MODE: MachineBulkBufferMode =
     MachineBulkBufferMode::WriteTransferred;
@@ -2236,13 +2238,13 @@ pub const RNG_DRIVER_READY_CONTRACT_DOMAIN: &[u8] =
     b"ScriptOS VirtIO RNG Driver ReadyContract v3\0";
 pub const RNG_DRIVER_FAILURE_DOMAIN: &[u8] = b"ScriptOS VirtIO RNG Driver Failure v1\0";
 pub const RAW_STORE_READY_CONTRACT_DOMAIN: &[u8] =
-    b"ScriptOS Persistent RawStore ReadyContract v4\0";
+    b"ScriptOS Persistent RawStore ReadyContract v7\0";
 /// Construction input only. Live raw Ready stays on [`RAW_STORE_READY_CONTRACT_DOMAIN`].
-/// Four domains and four staging slots are a Ready semantic change, so C4 revises the
-/// contract to v5. 5.6 generation replaces v4 atomically. This is not a runtime probe.
+/// Cumulative storage invocation accounting changes the Ready contract. C4 is v8;
+/// M1 is v9. The Persistent C3 domain keeps its same-length representation. Not a runtime probe.
 pub const C4_RAW_STORE_READY_CONTRACT_DOMAIN: &[u8] =
-    b"ScriptOS Persistent RawStore ReadyContract v5\0";
-pub const M1_RAW_STORE_READY_CONTRACT_DOMAIN: &[u8] = b"ScriptOS RawStore ReadyContract v6\0";
+    b"ScriptOS Persistent RawStore ReadyContract v8\0";
+pub const M1_RAW_STORE_READY_CONTRACT_DOMAIN: &[u8] = b"ScriptOS RawStore ReadyContract v9\0";
 const _: () =
     assert!(RAW_STORE_READY_CONTRACT_DOMAIN.len() == C4_RAW_STORE_READY_CONTRACT_DOMAIN.len());
 pub const RAW_STORE_FAILURE_DOMAIN: &[u8] = b"ScriptOS Persistent RawStore Failure v1\0";
@@ -3376,6 +3378,7 @@ fn raw_store_ready_contract_digest_with(
     hasher.update(&RAW_STORE_MEMORY_CLIENT_RIGHTS.to_le_bytes());
     hasher.update(&RAW_STORE_REQUEST_WINDOW_TICKS.to_le_bytes());
     hasher.update(&C3_BOOTSTRAP_MAX_REQUEST_ATTEMPTS.to_le_bytes());
+    hasher.update(&RAW_STORE_REQUEST_MAX_STORAGE_INVOCATIONS.to_le_bytes());
     hasher.update(&RAW_STORE_BLOCK_READ_PROFILE_KEY.raw().to_le_bytes());
     hasher.update(&RAW_STORE_BLOCK_WRITE_PROFILE_KEY.raw().to_le_bytes());
     hasher.update(&RAW_STORE_BLOCK_BUFFER_PAGE_COUNT.to_le_bytes());
@@ -3463,13 +3466,13 @@ mod tests {
         // Pin moved with the §410–§423 user-authorized emulation window widening: the ready
         // contract digests hash the finite window constants, so any scaling of that family
         // moves this aggregate.
-        // The 16-page Package Raw owner window and v8 Raw/Block work unit change this preimage.
+        // The Package v8 work unit and Raw v7/v8 whole-request storage ceiling change this preimage.
         assert_eq!(
             digest,
             [
-                0x92, 0x7e, 0x17, 0x55, 0x72, 0x71, 0xcf, 0x29, 0x36, 0xd1, 0x02, 0xd0, 0x9b, 0xac,
-                0x38, 0x44, 0x58, 0x89, 0x7b, 0x55, 0x97, 0xdb, 0x85, 0xae, 0xdb, 0xdd, 0x0b, 0x51,
-                0x43, 0x59, 0x4c, 0x33,
+                0x9d, 0x9a, 0x37, 0x89, 0xd3, 0x6c, 0x05, 0x3c, 0xcd, 0xe9, 0xbd, 0xb6, 0x99, 0x68,
+                0x7b, 0x65, 0x0e, 0x42, 0x3e, 0xad, 0xd1, 0xe4, 0xbb, 0x84, 0xfc, 0x5b, 0xac, 0x71,
+                0xec, 0xf8, 0x1e, 0x71,
             ]
         );
         std::println!("NAMED_READY_FACTS={digest:02x?}");
@@ -4290,7 +4293,7 @@ mod tests {
             assert_ne!(*live.finalize().as_bytes(), *next.finalize().as_bytes());
             assert_eq!(
                 C4_RAW_STORE_READY_CONTRACT_DOMAIN,
-                b"ScriptOS Persistent RawStore ReadyContract v5\0"
+                b"ScriptOS Persistent RawStore ReadyContract v8\0"
             );
             let c4 = c4_raw_store_ready_contract_digest();
             assert_ne!(c4, raw_store_ready_contract_digest());
@@ -4469,7 +4472,7 @@ mod tests {
         assert_ne!(original, [0; 32]);
         assert_eq!(
             M1_RAW_STORE_READY_CONTRACT_DOMAIN,
-            b"ScriptOS RawStore ReadyContract v6\0"
+            b"ScriptOS RawStore ReadyContract v9\0"
         );
         assert_eq!(M1RawStoreRootBuildProfile::STAGING_SLOT_COUNT, 9);
         assert_eq!(M1RawStoreRootBuildProfile::STAGING_PAGE_COUNT, 576);

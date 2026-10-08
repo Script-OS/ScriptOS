@@ -114,6 +114,16 @@ query 的本地 Raw-call 预检按实际单遍 mapping 加最终 Ref 计算；�
 
 2026-10-09 2.3d.3实际有限验收：四组host-v29合计2601通过/0失败/30 ignored，66 suites/64实际binary；633源before/after/frozen/current及producer14一致。新生产helper预算/custody测试与原完整query拒绝门均通过；原boot_invocation/runtime/bin逐字不变。producer20调用/17输出；新Package原栈126976/131072、kernel原51roots与HS123552/131072通过。实际窗口16页/startup713/639/711保持，native14冻结清理1597973337B，输出/FW不变。v28旧聚合Ready pin失败及原源码/binary保留，见[证据](evidence/20261009-a3-package-storage-budget.md)。strict SYSTEM9另验，2.3d及A3/M1继续OPEN。
 
+### A3 2.3d.4 — 单次 Raw 请求的完整存储工作
+
+本有限子片在原Raw owner通过授权及typed decode后初始化一个plain `u32`，shared上限 `RAW_STORE_REQUEST_MAX_STORAGE_INVOCATIONS = 2048`，初始余额2047，计入已创建的父Raw Start。原ReadRef、ReadObjectRange、DescribeCapacity的claim-range及逐条Object lookup、mutation admission、树重写和durable plan共用这一个借用计数器和原绝对deadline；不增加wire、owner字段、持久缓存、global static或maintenance豁免。每次实际Block Read/Write/Flush尝试在原call_once前扣一次，单逻辑请求仍沿原四次重试界；余额零不发新调用，effect-free耗尽返回Provider(ResourceExhausted)，已successful Write后或Flush耗尽为原Fatal。typed错误、cancel/custody及unknown效果保持原停止矩阵。
+
+已构造plan的write-set页数为W，原提交序列还包括一个transaction页、一个inactive anchor页和两次Flush，故首次render/Write前以checked arithmetic核 `4 × (W + 4) <= remaining`。这是整段plan的准入预检，不再次预扣、退款或重置counter；之后实际尝试逐次消费同账。原plan完成阶段没有新增Block读，mounted promotion仍从原plan和write buffer验证。预检不足必须沿原effect-free recover_before_device_effect、drop和scrub闭包返回Provider，禁止留下已取走的mounted或部分发布。pre-Ready bootstrap不伪造runtime counter。
+
+验收须包含多页累计/混合重试、零余额无新call或末yield、同deadline、首Write与已Write后/Flush错误边界；完整runtime调用闭包及原recover/drop/scrub由源码与新实际Raw ELF绑定核验，helper mock不得冒称整个Raw plan已执行。Raw Ready preimage须绑定新成本维度和数值。此2048仅是单Raw请求的有限上界，不能证明同时其他Pending存在时2048创建序窗口安全，也不限制MM或pre-Ready恢复；高低水位、维护/终止预留、正净额度及连续压力仍归2.3d整体，A3/M1保持OPEN。
+
+2026-10-09 2.3d.4实际有限验收：四组原host-v31共2604通过/0失败/30 ignored，66 suites/64实际binary；633源before/after/frozen/current与producer15相等。一个counter沿31函数共用原deadline，原七custody/六cleanup逐字不变；完整plan只作源码与新工件绑定，不冒称mock设备执行。原producer20调用/17输出，新Raw原栈65472/131072、kernel全部51roots、HS123552/131072及Assembler29744/131072有限门通过；原函数/AWK/guard/预算不变。冻结后清理native15 1598005614B，输出/FW不变。focused30旧Ready aggregate pin RC101及adoption v1工具symlink检查失败保留，最终host31/adoption v2 RC0，见[证据](evidence/20261009-a3-raw-whole-budget.md)。没有新guest、压力或全局窗口预约验收；2.3d/A3/M1继续OPEN。
+
 ### A3 2.3e — 原 Native sort 证明的源码闭包债务
 
 2.3c 新 producer-v11 的原 Package ELF/call-depth 门实际在 `formal-native-sort-bounds.py` 的 lib fingerprint 停止（RC1，尚未进入 depth 判定）；实际 ELF/source/输入前后稳定。七个原 repo fingerprint 只有 lib.rs 失配。此前提交 `f2b10e5a` 已将完整静态 composition checker 拆到共享 crate，并增加模块，原 guard 仍绑定旧 module list。失败收据必须保留，本片与2.3c业务实现分别提交。
