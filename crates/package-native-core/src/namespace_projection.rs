@@ -8,6 +8,7 @@ use crate::namespace_bindings::{
     NamespaceInput, OwnerAlias, TmpPolicy, MAX_ACTION_NAMES, MAX_ALIASES, MAX_BINDINGS,
 };
 use crate::state_bindings::StateBindings;
+use alloc::vec::Vec;
 use shared::assembly_data_grant::{self as dg, Owner};
 
 const MAX_CONTENT_MOUNTS: usize = 65;

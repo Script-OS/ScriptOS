@@ -15,32 +15,23 @@ pub mod c3_profile;
 pub mod c3_system_boot;
 pub mod c4_profile;
 pub mod credential_root;
-pub mod dependency_bindings;
 mod elf_page_template;
 pub mod entropy_root;
-pub mod external_views;
 pub mod identity_root;
-pub mod initial_capability_bindings;
 pub mod kernel_bootstrap;
 pub mod kernel_elf;
 pub mod m1_boot_source;
 pub mod m1_machine_source;
 pub mod m1_normal_boot;
 pub mod m1_system_boot;
-pub mod namespace_bindings;
-mod namespace_projection;
-pub mod native_capability_bindings;
-mod native_correspondence;
-pub mod native_deployment_bindings;
-pub mod native_load_plan;
-mod native_selection;
-mod native_selection_import;
-pub mod native_service_bindings;
 pub mod package_publication;
 pub mod package_root;
 // Artifact builders and Native consumers use the same complete byte-verification implementation.
 pub use package_native_core::{
-    native_dynamic, native_elf, native_load, native_profile, package_record,
+    dependency_bindings, external_views, initial_capability_bindings, namespace_bindings,
+    native_capability_bindings, native_deployment_bindings, native_dynamic, native_elf,
+    native_load, native_load_plan, native_profile, native_service_bindings, package_record,
+    state_bindings,
 };
 #[path = "../../../machines/qemu-virt-m1-c3.rs"]
 pub mod qemu_virt_m1_c3;
@@ -49,7 +40,6 @@ pub mod raw_store_image;
 pub mod raw_store_mount;
 mod raw_store_seed;
 pub mod root_elf;
-pub mod state_bindings;
 pub mod system_root_package;
 
 #[cfg(test)]

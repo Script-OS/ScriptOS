@@ -4,6 +4,7 @@ use crate::native_capability_bindings::{NativeCapabilityBindings, SlotRef};
 use crate::native_deployment_bindings::{
     Error, NativeDeploymentBindings, WorkspaceIsolation, WorkspacePolicy,
 };
+use alloc::{vec, vec::Vec};
 use shared::environment_policy::EnvironmentPolicy;
 use shared::interface_policy::OperationResourceLimits;
 use shared::invocation_policy::{

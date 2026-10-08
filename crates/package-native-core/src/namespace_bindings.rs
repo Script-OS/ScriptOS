@@ -4,6 +4,7 @@ use crate::dependency_bindings::{ContentMount, DependencyBindings};
 use crate::external_views::{self, ExternalViews, MountTarget};
 pub use crate::namespace_projection::{NamespaceProjection, MAX_PROJECTION_BYTES};
 use crate::state_bindings::{self, Access, BranchRef, StateBinding, StateBindings};
+use alloc::{format, vec::Vec};
 use shared::assembly_data_grant::{Owner, PrincipalRef};
 
 pub const ROOTS: [&str; 7] = ["/app", "/bin", "/data", "/deps", "/mnt", "/safe", "/tmp"];

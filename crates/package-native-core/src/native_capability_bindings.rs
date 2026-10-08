@@ -7,6 +7,7 @@ use crate::initial_capability_bindings::{
 };
 use crate::namespace_bindings::NamespaceBindings;
 use crate::native_service_bindings::{ServiceSlotPolicy, ServiceUseBinding};
+use alloc::vec::Vec;
 use shared::environment_policy::EnvironmentPolicy;
 use shared::interface_policy::{
     intersect_provider_policy, resolve_resources, OperationResourceLimits,

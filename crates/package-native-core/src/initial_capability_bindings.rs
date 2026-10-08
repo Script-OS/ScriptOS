@@ -3,6 +3,7 @@
 use crate::dependency_bindings::DependencyBindings;
 use crate::namespace_bindings::NamespaceBindings;
 use crate::native_service_bindings::{NativeServiceBindings, ServiceSlotPolicy, ServiceUseBinding};
+use alloc::vec::Vec;
 use shared::entry_contract::{Presence, Purpose, Slot};
 use shared::kernel_abi::{
     HandleType, InvokeMode, TransferMode, ENDPOINT_RIGHT_INVOKE, ENDPOINT_RIGHT_RECEIVE,

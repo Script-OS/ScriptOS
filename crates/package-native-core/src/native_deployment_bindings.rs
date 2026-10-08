@@ -5,13 +5,13 @@ use crate::native_capability_bindings::{NativeCapabilityBindings, SlotRef};
 pub use crate::native_selection_import::{
     ImportError, NativeSelectionInstance, NativeSelectionProjection, WorkspaceSelectionProjection,
 };
+use alloc::{collections::BTreeSet, vec, vec::Vec};
 use shared::interface_policy::{
     intersect_provider_policy, resolve_resources, OperationResourceLimits,
 };
 use shared::invocation_policy::InvocationPolicyRuleProfile;
 use shared::native_action::NativeActionReference;
 use shared::resource_policy::ResourceLimits;
-use std::collections::BTreeSet;
 
 /// Bounded host composition window, not the workspace's runtime action capacity.
 pub const MAX_ACTIONS: usize = 256;
@@ -351,7 +351,7 @@ impl<'a, 'bindings> NativeDeploymentBindings<'a, 'bindings> {
         check_action_source_capacity(&source)?;
         let action = self.find_action(owner.workspace, realm, name)?;
         Ok(NativeActionReference {
-            source_object_id: crate::raw_store_seed::object_id(&source),
+            source_object_id: shared::raw_store::raw_store_object_id(&source),
             realm,
             name: action.name,
         })
@@ -372,7 +372,7 @@ impl<'a, 'bindings> NativeDeploymentBindings<'a, 'bindings> {
             .encode_into(&mut [0; shared::native_action::BYTES])
             .map_err(Error::ActionReference)?;
         check_action_source_capacity(source)?;
-        if crate::raw_store_seed::object_id(source) != reference.source_object_id {
+        if shared::raw_store::raw_store_object_id(source) != reference.source_object_id {
             return Err(Error::ActionSource);
         }
         self.check_workspace_selection(owner, source)?;

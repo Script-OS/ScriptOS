@@ -650,6 +650,15 @@ const RAW_STORE_PROPOSED_ANCHOR_DIGEST_DOMAIN: &[u8] = b"ScriptOS RawStore Propo
 const RAW_STORE_WRITE_SET_DIGEST_DOMAIN: &[u8] = b"ScriptOS RawStore WriteSet v1\0";
 /// Content identity of an exact raw object payload, without a length prefix.
 pub const RAW_STORE_OBJECT_ID_DIGEST_DOMAIN: &[u8] = b"ScriptOS RawStore Object v1\0";
+/// Canonical content identity of exact payload bytes. This does not establish a claim,
+/// business Ref, valid object length, publication source, or permission to read the object.
+#[cfg(any(feature = "raw-store-format", feature = "package-format"))]
+pub fn raw_store_object_id(bytes: &[u8]) -> [u8; 32] {
+    let mut hash = blake3::Hasher::new();
+    hash.update(RAW_STORE_OBJECT_ID_DIGEST_DOMAIN);
+    hash.update(bytes);
+    *hash.finalize().as_bytes()
+}
 #[cfg(feature = "raw-store-format")]
 const RAW_STORE_DOMAIN_CLAIM_SET_DIGEST_DOMAIN: &[u8] = b"ScriptOS RawStore DomainClaimSet v1\0";
 #[cfg(feature = "raw-store-format")]

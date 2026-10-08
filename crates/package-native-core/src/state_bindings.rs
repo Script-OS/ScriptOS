@@ -1,5 +1,6 @@
 //! Checked ordinary StateBinding inputs. This is neither branch authentication
 //! nor lease acquisition; no running process or persistent store is modified.
+use alloc::vec::Vec;
 use shared::package_manifest::{PackageManifest, StateScope, ROLE_ENTRY};
 use shared::state_schema::StateSchema;
 

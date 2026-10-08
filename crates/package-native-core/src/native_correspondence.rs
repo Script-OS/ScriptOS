@@ -2,6 +2,7 @@
 //! This produces local index pairs, never a runtime reuse or admission permit.
 use crate::native_deployment_bindings::{NativeDeploymentBindings, NativeInstanceMatch};
 use crate::native_selection::{project, related_order};
+use alloc::vec::Vec;
 
 struct Candidate {
     previous: u16,
@@ -179,6 +180,7 @@ fn witnesses_conflict(left: &Candidate, right: &Candidate) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{prune_native, prune_package_conflicts, Candidate};
+    use alloc::vec::Vec;
 
     fn candidate(
         previous: u16,

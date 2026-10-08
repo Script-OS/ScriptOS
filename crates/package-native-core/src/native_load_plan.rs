@@ -4,6 +4,7 @@ use crate::initial_capability_bindings::{Deployment, DeploymentRealm};
 use crate::native_deployment_bindings::{NativeDeploymentBindings, WorkspacePolicy};
 use crate::native_elf::NativeElfDeclarations;
 use crate::native_load::NativeLoadRecipe;
+use alloc::{vec, vec::Vec};
 use shared::native_notes::{AbiNote, ABI_BYTES};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -310,7 +311,7 @@ impl<'a> NativeLoadPlan<'a> {
 /// Bases cannot change while this view is still used:
 ///
 /// ```compile_fail
-/// use packaging::native_load_plan::NativeLoadPlan;
+/// use package_native_core::native_load_plan::NativeLoadPlan;
 /// fn replace_base(plan: &NativeLoadPlan<'_>, mut bases: Vec<u64>) {
 ///     let placement = plan.place(&bases).unwrap();
 ///     bases[0] = 0;

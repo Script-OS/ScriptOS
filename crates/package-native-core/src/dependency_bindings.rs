@@ -3,6 +3,7 @@
 //! The rooted dependency projection is only one input to future instance/assembly
 //! identity. Realm, state, namespace, grants and resources are deliberately not
 //! replaced with dummy digests here. Equal package bytes do not intern nodes.
+use alloc::{format, string::String, vec, vec::Vec};
 use shared::build_provenance::TrustedProvenanceKey;
 use shared::native_notes::ROLE_RUNTIME;
 use shared::package_manifest::{Format, Object, PackageManifest, ROLE_ENTRY};
@@ -286,7 +287,7 @@ impl<'a> DependencyBindings<'a> {
         // All objects and references are already checked against the same immutable
         // slices. One EntryContract ID must describe one structure across this graph,
         // including entries not selected by the current action. This does not intern nodes.
-        let mut contracts = std::collections::BTreeMap::new();
+        let mut contracts = alloc::collections::BTreeMap::new();
         for manifest in &packages {
             for index in 0..manifest.counts()[2] {
                 let entry = manifest.entry(index).ok_or(Error::EntryContract)?;

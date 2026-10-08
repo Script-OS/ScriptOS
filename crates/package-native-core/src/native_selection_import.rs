@@ -14,6 +14,7 @@ use crate::native_deployment_bindings::{
     WorkspacePolicy, MAX_ACTIONS,
 };
 use crate::native_service_bindings::{ServiceSlotPolicy, ServiceUseBinding};
+use alloc::vec::Vec;
 use shared::dependency_forest::DependencyForest;
 use shared::environment_policy::EnvironmentPolicy;
 use shared::interface_policy::OperationResourceLimits;
@@ -652,6 +653,7 @@ impl<'a> Reader<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::vec;
 
     fn u16(bytes: &mut Vec<u8>, value: u16) {
         bytes.extend_from_slice(&value.to_le_bytes());

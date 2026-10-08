@@ -7,12 +7,7 @@ use shared::raw_store::*;
 use std::fs::File;
 use std::io::{Seek, SeekFrom, Write};
 
-pub(crate) fn object_id(bytes: &[u8]) -> [u8; 32] {
-    let mut hash = blake3::Hasher::new();
-    hash.update(RAW_STORE_OBJECT_ID_DIGEST_DOMAIN);
-    hash.update(bytes);
-    *hash.finalize().as_bytes()
-}
+pub(crate) use shared::raw_store::raw_store_object_id as object_id;
 
 pub(crate) fn populate_domains(
     file: &mut File,

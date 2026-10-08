@@ -3,6 +3,7 @@
 //! This component retains only the immutable input descriptors and their
 //! content revisions. It does not authenticate a provider or publish a view.
 
+use alloc::{vec, vec::Vec};
 use blake3::Hasher;
 use shared::assembly_data_grant as dg;
 

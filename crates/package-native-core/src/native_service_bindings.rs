@@ -1,6 +1,7 @@
 //! Selected Native service uses bound to declared client slots and complete IPC policies.
 //! These are assembly inputs, not source grants, installed policies or staged handles.
 use crate::dependency_bindings::{DependencyBindings, NativeCodeClosure};
+use alloc::{vec, vec::Vec};
 use shared::entry_contract::{EntryContract, Purpose, Slot};
 use shared::interface_policy::{resolve_resources, OperationResourceLimits};
 use shared::invocation_policy::InvocationPolicyRuleProfile;

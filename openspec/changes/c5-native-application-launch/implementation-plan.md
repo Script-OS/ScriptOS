@@ -50,6 +50,8 @@ BP1 的历史 DAG v1 只保存 PackageRevision/Entry ordinal，同一包入口�
 
 原 task 2.1.1 的 [boot source 输入闭环](evidence/20261008-f1-boot-source-input.md)已交付：独立机器输入先于 ELF 固定完整 source/Action/EntryContract/ResourceLimits；原 root image/final Manifest、496-byte readonly metadata 和 376-byte StartupData provisioning 同源批准；原 fresh RawStore 在 assembler domain 4 建立 source claim/business Ref，唯一 assembler 恢复链实际读取 exact source。首次/首次磁盘重启 SYSTEM9 与合法磁盘缺 Ref 的 Source-stage 拒绝通过。该 source 选择是无权威输入事实，普通 checked plan consumer、完整 Package 闭包保留、Assembly/exact target、BP2、machine grant/User admission、MM Prepared 和普通 Start 仍属于后续 2.1/F1/F2；既有 PreparationHead 未改作 AssemblyHead。
 
+完整静态 composition checker 已在[独立复用前置](../native-composition-shared-checker/evidence/20261008-native-composition-shared-checker.md)迁入既有 `package-native-core` 的 `no_std + alloc` 边界；host 直接重导同一实现。原 13 个模块的检查函数体、可见性、bounds、borrow 和 canonical bytes 保持，原 host 测试与实际 RV64 编译通过。此项只完成纯检查代码复用，下一步仍需原 Package 服务提供受认证的 immutable content 与独立完整 composition evidence；workspace source 不能自证，也不提供 ordinary launch authority 或 MM Prepared。
+
 见[普通目标边界审阅](evidence/20261006-ordinary-target-boundary-review.md)。本轮静态前置涵盖 deployment subject、namespace matching、resource parent、Action binding 与 load-plan reconstruction，格式代际切换和反例按下节记录。任务 2.1 与 BP1 2.1a 在来源可追溯性及真实 consumer 的同目标行为得到验证前仍保持开放。
 
 #### F1 2.1 静态部署域前置切片
