@@ -15,6 +15,9 @@
 - [ ] 2.3 A3：交付真实profile/栈/页/维护预留、持续压力暂停与恢复，验证normal/SYSTEM两侧净额度和满盘停止。
   - [x] 2.3a 修复实际M1 D130回收栈门：原只读扫描改为单个完整current-page observation，保留alias/PTE双向闭包及reservation门；真实D130-J同页双GVA/跨地址空间保留与scrub回归通过，新工件原51个runtime roots全部通过。见[20261009栈证据](evidence/20261009-a3-d130-stack.md)。此资源子片不关闭2.3的压力/两侧预算。
   - [x] 2.3b 修复Ack后再次满窗的原容量失败闭包：同一Arena事实捕获exact acknowledged cut，Arena重核与ledger三个门校验同一边界；零Ack及真实Drain/Seal/Ack/refill下的first-cause/wakes/后续RootLoss回归通过。见[20261009容量事实证据](evidence/20261009-a3-ack-capacity.md)。此子片不代签普通高低水位暂停/维护预留或正式guest复合失败路由。
+  - [ ] 2.3c 将同一次 Package query 的所选范围提取合并到原完整验证遍历，复用现存临时 Native payload，provenance 仅暂存范围交集；保留当前 trust、完整 Raw ObjectID/映射/native、尾 Ref、deadline 与未知效果停止，独立验证错误后缀和不发布失败结果。
+  - [ ] 2.3d 为早期 Pending 内的跨层工作建立有限成本上限，并交付普通高低水位、维护/终止预留及其真实压力闭环。须同时核 Raw 内 nested Block 工作和 DescribeCapacity claim 扫描，不能仅以 Raw 调用数或单批成功代签。
+  - [x] 2.3e 独立修复原 Native sort 资源证明的预存 module fingerprint 债务：重新核对共享 composition 拆分后的完整源码闭包，保持原四类排序数量/递归界与未知类型拒绝，恢复原 Package 128 KiB 栈门；见[实际证据](evidence/20261009-a3-native-sort-closure.md)，不代签Assembler/完整M1。
 - [ ] 2.4 A4：将异步checkpoint状态接入两侧启动/首次激活与关机业务cut；触发不得等待自己的Terminal，真实consumer与guest另验。
 
 - [ ] 2.5 A5：独立定义并交付 D90 `TerminationFact` 的无权限投影与异步持久交接。由真实 Audit 服务消费经 D90 联合门绑定的事实；A5 与 2.2 的 `InvocationTerminal` 批次/记录分开，A2 的 Head/ack 本身不作为 TerminationFact 的 durable 证明。D90 完成路径不得等待用户态 copyout、分配、IPC 或 durable sink；投影不得携带内部 attachment、`RawHandle`、capability/grant 或其他权限凭据。RAM ledger 仍是易失源，不能记作落盘。验收必须覆盖真实 consumer、持久提交及回读、以及新 Raw mount 恢复已提交投影；A2/A4 的证据不能替代 A5 验收。

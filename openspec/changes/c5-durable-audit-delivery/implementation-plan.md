@@ -74,6 +74,26 @@ A3原容量失败残留已由2.3b修复：Arena以 `next_sequence - acknowledged
 
 2026-10-09 A3资源子片2.3a已完成：原Resident authority按page slot遍历、同页attachment连续，lifecycle仅保留当前页完整observation；每个alias仍经过原site核验，candidate集合、PTE反向闭包、owner/reservation及全部摘要/计数不变。host-v19为2590通过/0失败/30 ignored，包含实际D130-J同目标双GVA、跨AS live保留页与私有scrub页回归；producer-v9原20调用成功并冻结17个工件。原kernel call-depth块与预算不变，51个runtime roots全部通过：D130 scan frame由488848降为38464，代退出路径由529280降为236720字节；bootstrap64272/65536、HS123552/131072，Audit ELF原准入门通过。见[实际证据](evidence/20261009-a3-d130-stack.md)。这只关闭2.3a；Ack基线容量事实由2.3b另验，持续压力/维护预留、两侧净额度以及A3整体/M1仍开放。
 
+### A3 2.3c — 同一次 Package query 的范围提取
+
+本片只处理 `package_raw::read_package_range_with` 的重复 selected-mapping 遍历。原首遍在当前独立 trust 下完整验证 record、每个 storage mapping、每次 Raw Range 的 whole ObjectID、全部 provenance 与 Native profile，并已保留完整 Native object payload。ContentRange 在这些原临时对象通过 profile 后提取范围；ProvenanceRange 在原 AttestationWalk 接受 chunk 后暂存交集，仍须等完整 mapping、所有后续对象/profile 成功。RecordRange 取原已验证 record。最终尾 Ref 与 outer deadline 保持，runtime 的 late Buffer Describe 与成功后 copyout 保持。临时数据只活在同一 query，不跨请求缓存，不增加 Raw 格式、持久信任或新权威。
+
+query 的本地 Raw-call 预检按实际单遍 mapping 加最终 Ref 计算；原 closure/provenance 字节上限与绝对截止保持。失败暂存字节不得作为成功返回，短读、错误 total、未请求后缀损坏、provenance 签名/顺序/当前 trust、Native profile、尾 Ref 或 deadline 失败均拒绝。真实测试应核首遍调用次数、Content/Provenance/Record 范围与这些拒绝，再对新服务工件执行原资源准入门；没有 guest 或持续压力时不能签署 2.3d。
+
+### A3 2.3d — 跨层工作与压力预留
+
+现有 Raw Range 每次读取 claim/object 路径、header 和整个 backing object，原成本为 `H_claim + H_object + 1 + max(1, ceil(object_bytes / 4096))` 次 Block 页读（不含重试）。Package 一页 owner window 将 256 KiB fragment 分成64次 Raw Range，payload 部分即4096次 Block 页读；这是声明尺寸下算术模型，尚未作为合法 Native fixture 或实际 guest 溢出证明。Package 的2048 Raw-call预算不会限制这些 nested Block 调用；同一个较早 Pending 未终结前，原闭合前缀 Ack 不能越过它。DescribeCapacity 的 claim 扫描也属同一问题。
+
+本片必须把调用链实际最坏工作、在途数量和审计窗口余量对齐，再确定普通暂停水位、净维护额度与终止预留；维护仍受原审计和授权门，不绕过早期 Pending，不盲增2048窗口，不删完整 ObjectID 或以认证 header 替代 full closure。未知效果沿原 operation 停止/恢复。验收包括有限边界前的效果自由拒绝、已准入调用终结、维护交付、Ack后的恢复、超过一完整窗口的连续运行、满盘停止与normal/SYSTEM分别对账；原工件栈/页门一并核算。具体实现数值应由原调用链/真实工件成本给出，本计划不声称已交付。
+
+### A3 2.3e — 原 Native sort 证明的源码闭包债务
+
+2.3c 新 producer-v11 的原 Package ELF/call-depth 门实际在 `formal-native-sort-bounds.py` 的 lib fingerprint 停止（RC1，尚未进入 depth 判定）；实际 ELF/source/输入前后稳定。七个原 repo fingerprint 只有 lib.rs 失配。此前提交 `f2b10e5a` 已将完整静态 composition checker 拆到共享 crate，并增加模块，原 guard 仍绑定旧 module list。失败收据必须保留，本片与2.3c业务实现分别提交。
+
+先核 Package 入口与实际 ELF 自递归 sort 的完整调用闭包、全部新增模块 sort callsite/元素类型/数量界，再固定经审计的完整 module closure。原 Import/Export/Relocation 4096、version tuple 16384及 Rust ipnsort/pivot 指纹和递归公式保持；未知类型、未知递归、模块变化仍失败。先以已提交旧 producer-v10 Package 工件运行原门验证本片，再对2.3c新工件执行原门；不提高128 KiB预算，不修改Package current trust或数据验证，不宣称新composition排序已获得通用准入。Assembler与完整M1资源门另验。
+
+2026-10-09 2.3e 实际有限验收：原 lib 与19模块完整闭包已核验，guard补13新增module指纹并保持原sort_bound函数字节不变。已提交producer-v10旧Package ELF的原VU/call-depth Gate2通过，`_start`127472/131072；新增module字节变化与未知sort类型负例实际拒绝。失败Gate1、旧/新guard与独立源码清单保留，见[证据](evidence/20261009-a3-native-sort-closure.md)。新producer-v11 Package门归2.3c另验，Assembler/完整M1仍开放。
+
 ### A4 — 启动与关机checkpoint consumer
 
 | 项目 | 合同 |
