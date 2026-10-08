@@ -4846,7 +4846,11 @@ impl BootGenerationLedger {
         if self.policy_generation != Some(generation)
             || fact.generation() != generation
             || fact.capacity() == 0
-            || fact.capacity().checked_add(1) != Some(fact.attempted_sequence())
+            || fact
+                .acknowledged_cut()
+                .checked_add(fact.capacity())
+                .and_then(|cut| cut.checked_add(1))
+                != Some(fact.attempted_sequence())
         {
             return Err(BootGenerationLedgerError::InvalidFailureFact);
         }
@@ -4909,7 +4913,12 @@ impl BootGenerationLedger {
             || plan.transition_sequence != self.transition_sequence
             || plan.fact.generation() != plan.generation
             || plan.fact.capacity() == 0
-            || plan.fact.capacity().checked_add(1) != Some(plan.fact.attempted_sequence())
+            || plan
+                .fact
+                .acknowledged_cut()
+                .checked_add(plan.fact.capacity())
+                .and_then(|cut| cut.checked_add(1))
+                != Some(plan.fact.attempted_sequence())
             || plan.terminal_readiness != self.preflight_terminal_unstarted_permits_state()?
         {
             return Err(BootGenerationLedgerError::WrongPhase);
@@ -7220,7 +7229,11 @@ impl BootGenerationLedger {
             BootGenerationFirstFailure::AuditCapacity(fact) => {
                 if fact.generation() != generation
                     || fact.capacity() == 0
-                    || fact.capacity().checked_add(1) != Some(fact.attempted_sequence())
+                    || fact
+                        .acknowledged_cut()
+                        .checked_add(fact.capacity())
+                        .and_then(|cut| cut.checked_add(1))
+                        != Some(fact.attempted_sequence())
                 {
                     return Err(BootGenerationLedgerError::InvalidFailureFact);
                 }
@@ -9675,9 +9688,11 @@ pub(crate) mod runtime_gate_tests {
         AssemblyRevision::new(61).unwrap()
     }
 
-    fn audit_capacity_failure(generation: BootGenerationId) -> AuditCapacityFailure {
+    fn audit_capacity_failure(
+        generation: BootGenerationId,
+        acknowledged_prefix: bool,
+    ) -> AuditCapacityFailure {
         let mut waits = WaitCore::<4, 8, 8>::new();
-        let mut invocations = InvocationArena::<1>::new();
         let caller = ObjectRef::new(HandleType::Process, 71, 1).unwrap();
         let provider = ObjectRef::new(HandleType::Process, 72, 1).unwrap();
         let endpoint = ObjectRef::new(HandleType::Endpoint, 73, 1).unwrap();
@@ -9739,17 +9754,103 @@ pub(crate) mod runtime_gate_tests {
             },
             expects_reply: true,
         };
+        if !acknowledged_prefix {
+            let mut invocations = InvocationArena::<1>::new();
+            let mut authority = InvocationAuthority::new(&mut invocations, &mut waits);
+            authority
+                .bind_generation_audit_admission(generation, 1)
+                .unwrap();
+            authority.create(binding, Deadline::new(1, 6)).unwrap();
+            let mut failure = None;
+            assert_eq!(
+                authority.create_with_audit_failure(
+                    binding,
+                    None,
+                    Deadline::new(2, 6),
+                    &mut failure,
+                ),
+                Err(KernelStatus::AuditUnavailable)
+            );
+            return failure.expect("the real zero-cut boundary mints the capacity fact");
+        }
+
+        let mut invocations = InvocationArena::<3>::new();
         let mut authority = InvocationAuthority::new(&mut invocations, &mut waits);
         authority
-            .bind_generation_audit_admission(generation, 1)
+            .bind_generation_audit_admission(generation, 3)
             .unwrap();
-        authority.create(binding, Deadline::new(1, 6)).unwrap();
+        let mut acknowledged_binding = binding;
+        acknowledged_binding.policy.per_origin_outstanding_limit = 3;
+        acknowledged_binding.policy.per_origin_budget_limit = InvocationBudgetSet::new(3, 3, 3, 3);
+
+        let first = authority
+            .create(acknowledged_binding, Deadline::new(1, 6))
+            .unwrap();
+        let withdrawn = authority
+            .create(acknowledged_binding, Deadline::new(2, 6))
+            .unwrap();
+        authority.abort_unpublished_create(withdrawn).unwrap();
+        let third = authority
+            .create(acknowledged_binding, Deadline::new(3, 6))
+            .unwrap();
+        authority
+            .publish_dispatched(third, Deadline::new(4, 6))
+            .unwrap();
+        authority.cancel(third, Deadline::new(5, 6)).unwrap();
+        assert_eq!(authority.take_terminal_audit().unwrap().event.sequence, 3);
+
+        authority
+            .publish_dispatched(first, Deadline::new(6, 6))
+            .unwrap();
+        authority.cancel(first, Deadline::new(7, 6)).unwrap();
+        assert_eq!(authority.take_terminal_audit().unwrap().event.sequence, 1);
+        let (progress, in_flight) = authority.read_audit_progress(generation).unwrap();
+        assert_eq!(
+            (progress.cut, progress.delivered, progress.withdrawn),
+            (3, 2, 1)
+        );
+        assert_eq!(in_flight, 0);
+
+        let sealed = authority.seal_audit_prefix(generation, 2).unwrap();
+        assert_eq!((sealed.cut, sealed.delivered, sealed.withdrawn), (2, 1, 1));
+        assert_eq!(
+            authority.acknowledge_audit_prefix(generation, 2),
+            Ok(sealed)
+        );
+        authority.release(first);
+        authority.release(third);
+
+        let fourth = authority
+            .create(acknowledged_binding, Deadline::new(8, 6))
+            .unwrap();
+        assert_eq!(
+            authority.call_context(fourth).unwrap().audit_trace.sequence,
+            4
+        );
+        let fifth = authority
+            .create(acknowledged_binding, Deadline::new(9, 6))
+            .unwrap();
+        assert_eq!(
+            authority.call_context(fifth).unwrap().audit_trace.sequence,
+            5
+        );
         let mut failure = None;
         assert_eq!(
-            authority.create_with_audit_failure(binding, None, Deadline::new(2, 6), &mut failure,),
+            authority.create_with_audit_failure(
+                acknowledged_binding,
+                None,
+                Deadline::new(10, 6),
+                &mut failure,
+            ),
             Err(KernelStatus::AuditUnavailable)
         );
-        failure.expect("the real capacity boundary mints the only accepted failure fact")
+        let fact = failure.expect("the real acknowledged boundary mints the capacity fact");
+        assert_eq!(fact.generation(), generation);
+        assert_eq!(fact.capacity(), 3);
+        assert_eq!(fact.acknowledged_cut(), 2);
+        assert_eq!(fact.attempted_sequence(), 6);
+        assert_eq!(authority.revalidate_audit_capacity_failure(&fact), Ok(()));
+        fact
     }
 
     // Ledger-state controls only: source and receipts are explicit synthetic test inputs. The
@@ -11652,7 +11753,7 @@ pub(crate) mod runtime_gate_tests {
             .preflight_root_loss_with_wait(process, &waits)
             .unwrap();
         let _ = ledger.commit_root_termination_with_wait(plan, termination, &mut waits);
-        let fact = audit_capacity_failure(generation);
+        let fact = audit_capacity_failure(generation, false);
         let mut plan = MaybeUninit::uninit();
         unsafe {
             ledger
@@ -11934,93 +12035,105 @@ pub(crate) mod runtime_gate_tests {
 
     #[test]
     fn audit_capacity_failure_is_first_cause_wakes_and_survives_later_root_loss() {
-        let (mut ledger, process, source, mut waits, termination) =
-            root_termination_fixture(BootGenerationPhase::Active);
-        let generation = ledger.generation.unwrap();
-        let fact = audit_capacity_failure(generation);
-        // The ledger gate also binds the installed policy generation, independently of formal routing.
-        let mut rejected = MaybeUninit::uninit();
-        ledger.policy_generation = None;
-        assert_eq!(
-            unsafe {
-                ledger.preflight_audit_capacity_failure_with_wait_into(
-                    fact,
-                    &waits,
-                    rejected.as_mut_ptr(),
+        for acknowledged_prefix in [false, true] {
+            let (mut ledger, process, source, mut waits, termination) =
+                root_termination_fixture(BootGenerationPhase::Active);
+            let generation = ledger.generation.unwrap();
+            let fact = audit_capacity_failure(generation, acknowledged_prefix);
+            assert_eq!(fact.capacity(), if acknowledged_prefix { 3 } else { 1 });
+            assert_eq!(
+                fact.acknowledged_cut(),
+                if acknowledged_prefix { 2 } else { 0 }
+            );
+            assert_eq!(
+                fact.attempted_sequence(),
+                if acknowledged_prefix { 6 } else { 2 }
+            );
+            // The ledger gate also binds the installed policy generation, independently of formal routing.
+            let mut rejected = MaybeUninit::uninit();
+            ledger.policy_generation = None;
+            assert_eq!(
+                unsafe {
+                    ledger.preflight_audit_capacity_failure_with_wait_into(
+                        fact,
+                        &waits,
+                        rejected.as_mut_ptr(),
+                    )
+                },
+                Err(BootGenerationLedgerError::InvalidFailureFact)
+            );
+            assert_eq!(ledger.unhealthy, None);
+            ledger.policy_generation = Some(generation);
+            let observer = ThreadKey::new(3, 1).unwrap();
+            waits.bind_thread(observer).unwrap();
+            let WaitStart::Prepared(wait) = waits
+                .prepare_wait(
+                    observer,
+                    &[WaitSpec {
+                        source,
+                        interests: START_PERMIT_READY_TERMINAL,
+                        observed_sequence: 0,
+                        user_key: 0xA131,
+                    }],
+                    Deadline::new(90, 3),
+                    Deadline::new(80, 3),
                 )
-            },
-            Err(BootGenerationLedgerError::InvalidFailureFact)
-        );
-        assert_eq!(ledger.unhealthy, None);
-        ledger.policy_generation = Some(generation);
-        let observer = ThreadKey::new(3, 1).unwrap();
-        waits.bind_thread(observer).unwrap();
-        let WaitStart::Prepared(wait) = waits
-            .prepare_wait(
-                observer,
-                &[WaitSpec {
-                    source,
-                    interests: START_PERMIT_READY_TERMINAL,
-                    observed_sequence: 0,
-                    user_key: 0xA131,
-                }],
-                Deadline::new(90, 3),
-                Deadline::new(80, 3),
-            )
-            .unwrap()
-        else {
-            panic!("the unstarted permit must still be pending");
-        };
-        assert_eq!(
-            waits.commit_wait(wait, Deadline::new(81, 3)),
-            Ok(WaitCommit::Waiting)
-        );
-        let transition_before = ledger.transition_sequence;
-        let mut prepared = MaybeUninit::uninit();
-        unsafe {
+                .unwrap()
+            else {
+                panic!("the unstarted permit must still be pending");
+            };
+            assert_eq!(
+                waits.commit_wait(wait, Deadline::new(81, 3)),
+                Ok(WaitCommit::Waiting)
+            );
+            let transition_before = ledger.transition_sequence;
+            let mut prepared = MaybeUninit::uninit();
+            unsafe {
+                ledger
+                    .preflight_audit_capacity_failure_with_wait_into(
+                        fact,
+                        &waits,
+                        prepared.as_mut_ptr(),
+                    )
+                    .unwrap();
+            }
+            let mut prepared = unsafe { prepared.assume_init() };
+            assert_eq!(prepared.wait_preview().wakes().as_slice(), &[wait]);
+            assert_eq!(ledger.transition_sequence, transition_before);
+            assert_eq!(ledger.unhealthy, None);
             ledger
-                .preflight_audit_capacity_failure_with_wait_into(
-                    fact,
-                    &waits,
-                    prepared.as_mut_ptr(),
-                )
+                .revalidate_audit_capacity_failure_commit(&prepared, &waits)
                 .unwrap();
-        }
-        let mut prepared = unsafe { prepared.assume_init() };
-        assert_eq!(prepared.wait_preview().wakes().as_slice(), &[wait]);
-        assert_eq!(ledger.transition_sequence, transition_before);
-        assert_eq!(ledger.unhealthy, None);
-        ledger
-            .revalidate_audit_capacity_failure_commit(&prepared, &waits)
-            .unwrap();
-        let committed = ledger.commit_audit_capacity_failure_in_place(&mut prepared, &mut waits);
-        assert_eq!(committed.wakes().as_slice(), &[wait]);
-        assert_eq!(
-            committed.value().unhealthy,
-            Some(BootGenerationFirstFailure::AuditCapacity(fact))
-        );
-        assert_eq!(ledger.transition_sequence, transition_before + 1);
+            let committed =
+                ledger.commit_audit_capacity_failure_in_place(&mut prepared, &mut waits);
+            assert_eq!(committed.wakes().as_slice(), &[wait]);
+            assert_eq!(
+                committed.value().unhealthy,
+                Some(BootGenerationFirstFailure::AuditCapacity(fact))
+            );
+            assert_eq!(ledger.transition_sequence, transition_before + 1);
 
-        let mut replay = MaybeUninit::uninit();
-        assert_eq!(
-            unsafe {
-                ledger.preflight_audit_capacity_failure_with_wait_into(
-                    fact,
-                    &waits,
-                    replay.as_mut_ptr(),
-                )
-            },
-            Err(BootGenerationLedgerError::WrongPhase)
-        );
-        let later = ledger
-            .preflight_root_loss_with_wait(process, &waits)
-            .unwrap();
-        let later = ledger.commit_root_termination_with_wait(later, termination, &mut waits);
-        assert_eq!(
-            later.value().unhealthy,
-            Some(BootGenerationFirstFailure::AuditCapacity(fact))
-        );
-        assert_eq!(ledger.root_termination_facts[1], Some(termination));
+            let mut replay = MaybeUninit::uninit();
+            assert_eq!(
+                unsafe {
+                    ledger.preflight_audit_capacity_failure_with_wait_into(
+                        fact,
+                        &waits,
+                        replay.as_mut_ptr(),
+                    )
+                },
+                Err(BootGenerationLedgerError::WrongPhase)
+            );
+            let later = ledger
+                .preflight_root_loss_with_wait(process, &waits)
+                .unwrap();
+            let later = ledger.commit_root_termination_with_wait(later, termination, &mut waits);
+            assert_eq!(
+                later.value().unhealthy,
+                Some(BootGenerationFirstFailure::AuditCapacity(fact))
+            );
+            assert_eq!(ledger.root_termination_facts[1], Some(termination));
+        }
     }
 
     #[test]
@@ -12028,7 +12141,7 @@ pub(crate) mod runtime_gate_tests {
         let (mut ledger, _process, source, mut waits, _termination) =
             root_termination_fixture(BootGenerationPhase::Active);
         ledger.policy_generation = ledger.generation;
-        let fact = audit_capacity_failure(ledger.generation.unwrap());
+        let fact = audit_capacity_failure(ledger.generation.unwrap(), false);
         let mut prepared = MaybeUninit::uninit();
         unsafe {
             ledger
@@ -12664,7 +12777,7 @@ pub(crate) mod runtime_gate_tests {
         unsafe {
             capacity_failed
                 .preflight_audit_capacity_failure_with_wait_into(
-                    audit_capacity_failure(generation),
+                    audit_capacity_failure(generation, false),
                     &capacity_waits,
                     capacity_plan.as_mut_ptr(),
                 )
@@ -12763,7 +12876,7 @@ pub(crate) mod runtime_gate_tests {
         unsafe {
             mm_generation
                 .preflight_audit_capacity_failure_with_wait_into(
-                    audit_capacity_failure(generation),
+                    audit_capacity_failure(generation, false),
                     &waits,
                     plan.as_mut_ptr(),
                 )
@@ -12803,7 +12916,7 @@ pub(crate) mod runtime_gate_tests {
         unsafe {
             capacity_failed
                 .preflight_audit_capacity_failure_with_wait_into(
-                    audit_capacity_failure(generation),
+                    audit_capacity_failure(generation, false),
                     &waits,
                     plan.as_mut_ptr(),
                 )

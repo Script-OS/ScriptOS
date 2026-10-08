@@ -921,11 +921,12 @@ pub(crate) struct PreparedAuditStreamActivation {
 }
 
 /// Exact generation-local fact emitted only when the next Invocation audit record would exceed
-/// the installed cumulative admission capacity.
+/// the current outstanding window capacity after the captured acknowledged prefix.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AuditCapacityFailure {
     generation: BootGenerationId,
     capacity: u64,
+    acknowledged_cut: u64,
     attempted_sequence: u64,
 }
 
@@ -936,6 +937,10 @@ impl AuditCapacityFailure {
 
     pub const fn capacity(self) -> u64 {
         self.capacity
+    }
+
+    pub const fn acknowledged_cut(self) -> u64 {
+        self.acknowledged_cut
     }
 
     pub const fn attempted_sequence(self) -> u64 {
@@ -1765,6 +1770,7 @@ impl<
                 *failure = Some(AuditCapacityFailure {
                     generation,
                     capacity,
+                    acknowledged_cut: self.arena.acknowledged_audit_cut,
                     attempted_sequence: sequence,
                 });
             }
@@ -1805,6 +1811,7 @@ impl<
             .and_then(|count| count.checked_sub(1));
         if generation != failure.generation
             || capacity != failure.capacity
+            || self.arena.acknowledged_audit_cut != failure.acknowledged_cut
             || outstanding != Some(capacity)
             || self.arena.next_audit_event_sequence != failure.attempted_sequence
             || readiness
@@ -4711,6 +4718,7 @@ mod tests {
         let stale = AuditCapacityFailure {
             generation: BootGenerationId::new(1).unwrap(),
             capacity: 1,
+            acknowledged_cut: 0,
             attempted_sequence: 2,
         };
 
@@ -4933,7 +4941,24 @@ mod tests {
             Err(KernelStatus::AuditUnavailable),
             "duplicate ack cannot refund the same positions twice"
         );
-        assert!(failure.is_some());
+        let capacity_failure = failure.expect("the exact acknowledged boundary must mint a fact");
+        assert_eq!(capacity_failure.generation(), generation);
+        assert_eq!(capacity_failure.capacity(), 3);
+        assert_eq!(capacity_failure.acknowledged_cut(), 2);
+        assert_eq!(capacity_failure.attempted_sequence(), 6);
+        assert_eq!(
+            authority.revalidate_audit_capacity_failure(&capacity_failure),
+            Ok(())
+        );
+        let wrong_baseline = AuditCapacityFailure {
+            acknowledged_cut: 1,
+            ..capacity_failure
+        };
+        assert_eq!(
+            authority.revalidate_audit_capacity_failure(&wrong_baseline),
+            Err(KernelStatus::StalePermit),
+            "the captured cut must match the actual Arena, even with the same attempt and capacity"
+        );
         assert_eq!(
             authority.acknowledge_audit_prefix(wrong_generation, 2),
             Err(KernelStatus::StaleHandle)
@@ -4941,6 +4966,11 @@ mod tests {
         let remaining = authority.seal_audit_prefix(generation, 3).unwrap();
         assert_eq!((remaining.delivered, remaining.withdrawn), (1, 0));
         authority.acknowledge_audit_prefix(generation, 3).unwrap();
+        assert_eq!(
+            authority.revalidate_audit_capacity_failure(&capacity_failure),
+            Err(KernelStatus::StalePermit),
+            "advancing the acknowledged cut invalidates the old capacity fact"
+        );
     }
 
     #[test]
