@@ -126,15 +126,29 @@ pub fn encode_package_boot_provisioning_startup_data(
     )
 }
 
-/// Assembler BootRoot selector: CatalogBinding only. expected_store is binding.store_id.
+/// Assembler provisioning hard cut: catalog binding plus an optional exact source selection.
 pub fn encode_assembler_boot_provisioning_startup_data(
     entry_contract: EntryContractId,
     binding: CatalogBinding,
 ) -> Result<Vec<u8>, BootRootEncodeError> {
+    encode_assembler_boot_provisioning_with_source(entry_contract, binding, None)
+}
+
+pub fn encode_assembler_boot_provisioning_with_source(
+    entry_contract: EntryContractId,
+    binding: CatalogBinding,
+    source: Option<shared::boot_native_source::BootNativeSourceSelection>,
+) -> Result<Vec<u8>, BootRootEncodeError> {
+    let mut payload = binding.to_bytes().to_vec();
+    payload.extend_from_slice(
+        &source
+            .map(|s| s.to_bytes())
+            .unwrap_or([0; shared::boot_native_source::BYTES]),
+    );
     encode_no_environment_startup_data_with_provisioning(
         entry_contract,
         STARTUP_PROVISIONING_KIND_ASSEMBLER,
-        &binding.to_bytes(),
+        &payload,
     )
 }
 

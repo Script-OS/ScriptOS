@@ -322,10 +322,12 @@ pub struct M1AssemblerRootBuildProfile {
     raw_store: M1RawStoreRootBuildProfile,
     system: bool,
     root_role_id: u64,
+    source: Option<crate::boot_native_source::BootNativeSourceSelection>,
 }
 
 impl M1AssemblerRootBuildProfile {
-    pub const ELF_METADATA_BYTES: usize = 24 + M1RawStoreRootBuildProfile::ELF_METADATA_BYTES;
+    pub const ELF_METADATA_BYTES: usize =
+        24 + M1RawStoreRootBuildProfile::ELF_METADATA_BYTES + crate::boot_native_source::BYTES;
 
     pub const fn new(
         raw_store: M1RawStoreRootBuildProfile,
@@ -354,6 +356,7 @@ impl M1AssemblerRootBuildProfile {
             raw_store,
             system,
             root_role_id,
+            source: None,
         })
     }
 
@@ -366,6 +369,21 @@ impl M1AssemblerRootBuildProfile {
     pub const fn raw_store_profile(self) -> M1RawStoreRootBuildProfile {
         self.raw_store
     }
+    pub const fn with_source(
+        mut self,
+        source: crate::boot_native_source::BootNativeSourceSelection,
+    ) -> Option<Self> {
+        if !self.system || source.domain().raw() != self.raw_binding().domain.raw() {
+            return None;
+        }
+        self.source = Some(source);
+        Some(self)
+    }
+    pub const fn source_selection(
+        self,
+    ) -> Option<crate::boot_native_source::BootNativeSourceSelection> {
+        self.source
+    }
     pub const fn raw_binding(self) -> M1RawStoreCallerBinding {
         self.raw_store.raw_store.binding(if self.system {
             M1RawStoreCaller::SystemAssembler
@@ -377,7 +395,7 @@ impl M1AssemblerRootBuildProfile {
     /// Inspectable compiler facts, not a grant or runtime instance identity.
     pub const fn elf_metadata(self) -> [u8; Self::ELF_METADATA_BYTES] {
         let mut bytes = [0u8; Self::ELF_METADATA_BYTES];
-        let magic = *b"M1ASM001";
+        let magic = *b"M1ASM002";
         let role = self.root_role_id.to_le_bytes();
         let raw = self.raw_store.elf_metadata();
         let mut index = 0;
@@ -391,6 +409,14 @@ impl M1AssemblerRootBuildProfile {
         while index < raw.len() {
             bytes[24 + index] = raw[index];
             index += 1;
+        }
+        if let Some(source) = self.source {
+            let selection = source.to_bytes();
+            index = 0;
+            while index < selection.len() {
+                bytes[24 + raw.len() + index] = selection[index];
+                index += 1;
+            }
         }
         bytes
     }

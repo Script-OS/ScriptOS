@@ -55,7 +55,40 @@ Close；Prepared permit 不在 Unhealthy 重新启动或 abandonment，剩余目
 completion 与双 ack。后续整代清理使用 exact retained ledger completion 跳过已完成根；
 MM control、registry 和 source 的全代退役仍须原终局条件。
 
-## 3. 实现证据
+## 3. Assembler BootRoot provisioning
+
+StartupData header revision 仍为 2。`kind=2` 的 assembler 尾区硬切为 376 bytes：
+前 104 bytes 是原 CatalogBinding，后 272 bytes 是 source selection；后段全零表示
+preparation-only，否则只接受 `SOSBSRC1`、version 1、size 272 的完整 canonical record。
+旧 104-byte assembler 尾区拒绝。Package provisioning 与普通 application StartupData 不变。
+
+| selection offset | bytes | 内容 |
+| --- | --- | --- |
+| 0 | 8 | SOSBSRC1 |
+| 8 / 10 | 2 / 2 | version=1 / size=272 |
+| 12 | 4 | reserved zero |
+| 16 / 24 | 8 / 4 | WorkspaceId / 静态 WorkspaceGeneration |
+| 28 | 4 | reserved zero |
+| 32 / 40 | 8 / 8 | assembler Raw business domain / exact source length |
+| 48 | 16 | 原 EntryContractId |
+| 64 | 112 | 原 NativeActionReference，首片仅 SYSTEM realm |
+| 176 | 88 | 原 ResourceLimits 的 11 个 u64，按其原字段顺序 |
+| 264 | 8 | reserved zero |
+
+source 长度为 8..=256 KiB，ObjectId 使用原 RawStore content digest。
+M1 assembler 编译 metadata 硬切为 M1ASM002 / 496 bytes，追加完整 selection；sealed
+StartupData、实际编译输入、root context 和批准的 root image bytes digest 必须一致。
+ProcessBootContext 的 boot_generation:u64 不等于静态 WorkspaceGeneration:u32。
+source-bearing Ready v9 绑定完整 selection；它只证明这个 bootstrap consumer 的有限职责，
+不代表 ordinary Assembly、LaunchAuthority、MM Prepared 或普通 application Ready。
+
+源 bytes 必须由原 checked Native deployment 和 Action/load-plan checker 导出，再与独立
+machine pre-ELF input 的 workspace/generation/domain/ObjectId/Action/EntryContract/resources
+比较。源对象在 assembler 实际 Raw domain 持有 claim 与 direct persistent Ref；ObjectId
+和该 Ref 不自动递归保留 Package closure，不改变 bootstrap PreparationHead 的含义。
+Raw 原 authenticated origin/domain 门不因物理 store 相同而放宽；NORMAL source 接入仍需 B3。
+
+## 4. 实现证据
 
 本 wire 合同不证明实际 SYSTEM9/NORMAL4 producer、原生 ELF、完整资源核算或双 VM guest
 已完成。OpenSpec B1 2.5 的联合实现与运行验收记录是独立证据；仅修改 decoder 或 PM mock

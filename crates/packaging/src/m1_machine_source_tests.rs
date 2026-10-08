@@ -235,7 +235,14 @@ fn actual_joint_machine_source() {
         core::array::from_fn(provenance),
         catalog,
         &trusted,
-        raw,
+        shared::boot_policy::M1AssemblerRootBuildProfile::new(
+            raw,
+            true,
+            raw.boot_binding(shared::boot_policy::M1RawStoreCaller::SystemAssembler)
+                .unwrap()
+                .root_role_id,
+        )
+        .unwrap(),
         &system_memory,
     )
     .unwrap();

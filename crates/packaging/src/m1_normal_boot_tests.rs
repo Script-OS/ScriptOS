@@ -135,12 +135,13 @@ fn assembler_startup_floor_is_shared_and_rejects_invalid_selectors() {
     with_argv[40..56].copy_from_slice(&ASSEMBLER_ENTRY_CONTRACT_ID.bytes());
     let offset = with_argv.len() as u16;
     with_argv.extend_from_slice(&catalog(146).to_bytes());
+    with_argv.resize(with_argv.len() + shared::boot_native_source::BYTES, 0);
     let total = with_argv.len() as u32;
     with_argv[16..20].copy_from_slice(&total.to_le_bytes());
     with_argv[120..124].copy_from_slice(&STARTUP_PROVISIONING_KIND_ASSEMBLER.to_le_bytes());
     with_argv[124..126].copy_from_slice(&offset.to_le_bytes());
     with_argv[126..128]
-        .copy_from_slice(&(shared::bootstrap_catalog::CATALOG_BINDING_BYTES as u16).to_le_bytes());
+        .copy_from_slice(&(shared::startup_abi::ASSEMBLER_PROVISIONING_BYTES as u16).to_le_bytes());
     let mut with_environment = valid.clone();
     with_environment[12..16].copy_from_slice(&STARTUP_DATA_FLAG_ENVIRONMENT_PRESENT.to_le_bytes());
     with_environment[56..64].copy_from_slice(&0x4000_0000u64.to_le_bytes());

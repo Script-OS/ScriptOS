@@ -254,10 +254,12 @@ fn startup(entry: shared::startup_abi::EntryContractId, kind: u32, payload: &[u8
 #[test]
 fn boot_selector_reads_assembler_kind_and_rejects_absent_or_cross_kind() {
     let binding = catalog_binding();
+    let mut assembler_payload = binding.to_bytes().to_vec();
+    assembler_payload.resize(shared::startup_abi::ASSEMBLER_PROVISIONING_BYTES, 0);
     let bytes = startup(
         ASSEMBLER_ENTRY_CONTRACT_ID,
         STARTUP_PROVISIONING_KIND_ASSEMBLER,
-        &binding.to_bytes(),
+        &assembler_payload,
     );
     let selector = boot_selector(StartupDataView::parse(&bytes).unwrap()).unwrap();
     assert_eq!(selector.binding(), binding);
@@ -282,7 +284,7 @@ fn boot_selector_reads_assembler_kind_and_rejects_absent_or_cross_kind() {
     let wrong_entry = startup(
         PACKAGE_ENTRY_CONTRACT_ID,
         STARTUP_PROVISIONING_KIND_ASSEMBLER,
-        &binding.to_bytes(),
+        &assembler_payload,
     );
     assert_eq!(
         boot_selector(StartupDataView::parse(&wrong_entry).unwrap()).unwrap_err(),

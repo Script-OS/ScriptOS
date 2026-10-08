@@ -381,10 +381,35 @@ fn validate_manifest_boot_provisioning(
                 }
                 input.binding()
             }
-            M1BootEntryRole::Assembler => startup
-                .assembler_boot_provisioning()
-                .map_err(|_| mismatch())?
-                .binding(),
+            M1BootEntryRole::Assembler => {
+                let input = startup
+                    .assembler_boot_provisioning()
+                    .map_err(|_| mismatch())?;
+                if let Some(source) = input.source_selection() {
+                    let root = approved.roots().root(index).ok_or_else(mismatch)?;
+                    if source.workspace() != root.system_workspace_id
+                        || source.workspace_generation() != root.workspace_generation
+                    {
+                        return Err(mismatch());
+                    }
+                    let profile = shared::boot_policy::M1AssemblerRootBuildProfile::new(
+                        manifest
+                            .m1_boot_topology()
+                            .ok_or_else(mismatch)?
+                            .raw_store_root_build_profile(),
+                        approved.is_system(),
+                        root.root_role_id,
+                    )
+                    .and_then(|profile| profile.with_source(source))
+                    .ok_or_else(mismatch)?;
+                    if shared::system_boot::m1_assembler_ready_contract_digest(profile)
+                        != root.ready_contract_digest
+                    {
+                        return Err(mismatch());
+                    }
+                }
+                input.binding()
+            }
             _ => unreachable!(),
         };
         if binding != manifest.bootstrap_catalog_binding() {
@@ -964,12 +989,16 @@ pub(crate) fn minimum_startup_memory_usage(
             {
                 return Err(M1BootSourceEncodeError::ApprovalMismatch);
             }
-            startup
+            let provision = startup
                 .assembler_boot_provisioning()
                 .map_err(|_| M1BootSourceEncodeError::ApprovalMismatch)?;
             // Recovery reserves and allocates the complete previous-Head codec ceiling,
             // independently of this Catalog's length; only exact Decommit/Release refunds it.
-            let bytes = shared::bootstrap_preparation::MAX_BYTES.div_ceil(mem::PAGE) * mem::PAGE;
+            let scratch = provision
+                .source_selection()
+                .map_or(0, |source| source.source_bytes() as usize)
+                .max(shared::bootstrap_preparation::MAX_BYTES);
+            let bytes = scratch.div_ceil(mem::PAGE) * mem::PAGE;
             (bytes, bytes)
         }
         _ => return Ok(usage),

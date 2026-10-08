@@ -1,7 +1,8 @@
 //! Per-workspace bootstrap assembler preparation seed.
 //!
 //! Entry reads the StartupData assembler selector, acquires two Ordinary MM windows, then
-//! prepares (Head recover, catalog receipt/range, persist) in NativeHeap storage.
+//! prepares (Head recover, catalog receipt/range, persist), then reads an optional machine-pinned
+//! source in the same NativeHeap scratch.
 //! The allocation, committed pages and Virtual reservation are released before Ready/idle.
 
 #![cfg_attr(target_os = "scriptos", no_std)]
@@ -33,31 +34,33 @@ mod native {
         include!(env!("SCRIPTOS_M1_ASSEMBLER_PROFILE_RS"));
     }
     #[cfg(feature = "m1-boot")]
-    const RUNTIME_ASSEMBLER_ROLE: u64 = machine_assembler::PROFILE.root_role_id();
+    const RUNTIME_ASSEMBLER_ROLE: u64 = machine_assembler::ROOT_ROLE;
     #[cfg(not(feature = "m1-boot"))]
     const RUNTIME_ASSEMBLER_ROLE: u64 = QEMU_VIRT_M1_ROOT_ROLE_IDS[ASSEMBLER_ROOT_INDEX];
     #[cfg(feature = "m1-boot")]
     fn runtime_ready_contract_digest() -> [u8; 32] {
-        m1_assembler_ready_contract_digest(machine_assembler::PROFILE)
+        m1_assembler_ready_contract_digest(machine_assembler::profile())
     }
     #[cfg(not(feature = "m1-boot"))]
     fn runtime_ready_contract_digest() -> [u8; 32] {
         assembler_ready_contract_digest()
     }
-    // Bind side, actual local role and the full checked RawStore input in the readonly LOAD.
+    // Bind side, actual local role, complete RawStore input and exact source selection in readonly LOAD.
     #[cfg(feature = "m1-boot")]
     #[no_mangle]
     #[link_section = ".scriptos.assembler.profile"]
     pub static __scriptos_m1_assembler_build_profile: [u8;
         shared::boot_policy::M1AssemblerRootBuildProfile::ELF_METADATA_BYTES] =
-        machine_assembler::PROFILE.elf_metadata();
+        machine_assembler::PROFILE_METADATA;
 
     #[repr(transparent)]
     struct Local<T>(UnsafeCell<T>);
     // Entry and the complete bootstrap run on the sole initial Thread.
     unsafe impl<T> Sync for Local<T> {}
 
-    const PREPARATION_HEAP_PAGES: usize = MAX_BYTES.div_ceil(PAGE);
+    const MAX_SCRATCH_BYTES: usize = shared::boot_native_source::MAX_SOURCE_BYTES;
+    const PREPARATION_HEAP_PAGES: usize = MAX_SCRATCH_BYTES.div_ceil(PAGE);
+    const _: () = assert!(MAX_SCRATCH_BYTES >= MAX_BYTES);
     static HEAP_PAGES: Local<[Page; PREPARATION_HEAP_PAGES]> = Local(UnsafeCell::new(
         [const { Page::EMPTY }; PREPARATION_HEAP_PAGES],
     ));
@@ -77,6 +80,7 @@ mod native {
         Ready = 9,
         Idle = 10,
         Heap = 11,
+        Source = 12,
     }
 
     extern "C" {
@@ -90,6 +94,19 @@ mod native {
         let selector = assembler_runtime::boot_selector(context.data())
             .unwrap_or_else(|status| fail(Stage::Entry, status, false));
         let expected = selector.binding();
+        let source = selector.source_selection();
+        #[cfg(feature = "m1-boot")]
+        if source != machine_assembler::profile().source_selection() {
+            fail(Stage::Entry, KernelStatus::OperationDenied, false);
+        }
+        #[cfg(not(feature = "m1-boot"))]
+        if source.is_some() {
+            fail(Stage::Entry, KernelStatus::OperationDenied, false);
+        }
+        let scratch_bytes = source
+            .map_or(0, |source| source.source_bytes() as usize)
+            .max(MAX_BYTES);
+        let heap_pages = scratch_bytes.div_ceil(PAGE);
 
         let handles = assembler_initial_handles();
         let current_now = now(handles[ASSEMBLER_CLOCK_SLOT as usize])
@@ -108,7 +125,9 @@ mod native {
         }
         .and_then(process_boot_context_from_call_success)
         .unwrap_or_else(|error| fail(Stage::Context, kernel_call_failure_status(error), false));
-        if own.root_role() != RUNTIME_ASSEMBLER_ROLE {
+        if own.root_role() != RUNTIME_ASSEMBLER_ROLE
+            || source.is_some_and(|source| source.workspace() != own.system_workspace())
+        {
             fail(Stage::Context, KernelStatus::OperationDenied, false);
         }
 
@@ -132,7 +151,7 @@ mod native {
         let heap = unsafe {
             let heap = NativeHeap::new(
                 client,
-                &mut *HEAP_PAGES.0.get(),
+                &mut (&mut *HEAP_PAGES.0.get())[..heap_pages],
                 Owner {
                     thread: 1,
                     epoch: own.boot_generation(),
@@ -145,7 +164,7 @@ mod native {
         // Recovery may read a previous Head larger than the current catalog. Keep the full
         // codec bound, including its header, rather than allocating only the new binding length.
         let pointer = unsafe {
-            bootstrap_heap::allocate_zeroed_with(heap, MAX_BYTES, &mut |call| {
+            bootstrap_heap::allocate_zeroed_with(heap, scratch_bytes, &mut |call| {
                 // SAFETY: the bootstrap heap owns the serialized MM request and wired control
                 // storage; no payload borrow exists before this Commit completes.
                 invoke(call)
@@ -157,9 +176,10 @@ mod native {
         let preparation = unsafe {
             prepare_inputs(
                 expected,
+                source,
                 buffers,
                 [catalog_page, raw_page],
-                core::slice::from_raw_parts_mut(pointer.as_ptr(), MAX_BYTES),
+                core::slice::from_raw_parts_mut(pointer.as_ptr(), scratch_bytes),
             )
         };
         if let Err(error) = preparation {
@@ -167,7 +187,7 @@ mod native {
         }
         unsafe { heap.dealloc(pointer) }
             .unwrap_or_else(|_| fail(Stage::Heap, KernelStatus::WrongState, false));
-        heap.decommit(0, PREPARATION_HEAP_PAGES)
+        heap.decommit(0, heap_pages)
             .unwrap_or_else(|_| fail(Stage::Heap, KernelStatus::WrongState, false));
         unsafe {
             bootstrap_heap::finish_pending_with(heap, &mut |call| {
@@ -219,11 +239,12 @@ mod native {
     #[inline(never)]
     fn prepare_inputs(
         expected: shared::bootstrap_catalog::CatalogBinding,
+        source: Option<shared::boot_native_source::BootNativeSourceSelection>,
         buffers: [shared::kernel_abi::RawHandle; 2],
         pages: [*mut u8; 2],
         destination: &mut [u8],
     ) -> Result<assembler_raw::PersistedPreparation, assembler_prepare::Error> {
-        unsafe {
+        let preparation = unsafe {
             assembler_prepare::prepare(
                 expected,
                 buffers[0],
@@ -232,7 +253,20 @@ mod native {
                 pages[1],
                 destination,
             )
+        }?;
+        if let Some(source) = source {
+            unsafe {
+                assembler_raw::read_boot_source(
+                    expected.store_id(),
+                    source,
+                    buffers[1],
+                    pages[1],
+                    destination,
+                )
+            }
+            .map_err(assembler_prepare::Error::BootSource)?;
         }
+        Ok(preparation)
     }
 
     fn now(clock: shared::kernel_abi::RawHandle) -> Result<BootMonotonicInstant, KernelCallError> {
@@ -280,6 +314,13 @@ mod native {
                 },
             ),
             assembler_prepare::Error::Persist(error) => (Stage::Persist, raw_status(error)),
+            assembler_prepare::Error::BootSource(error) => (
+                Stage::Source,
+                match error {
+                    ReadError::Kernel(error) => kernel_call_failure_status(error),
+                    _ => KernelStatus::WrongState,
+                },
+            ),
             assembler_prepare::Error::Input => (Stage::Entry, KernelStatus::WrongState),
         };
         fail(stage, status, false);

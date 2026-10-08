@@ -21,6 +21,7 @@ pub mod blueprint_selection;
 pub mod boot_bundle;
 pub mod boot_control;
 pub mod boot_kernel;
+pub mod boot_native_source;
 #[cfg(feature = "boot-handoff")]
 pub mod boot_memory_import;
 pub mod boot_policy;

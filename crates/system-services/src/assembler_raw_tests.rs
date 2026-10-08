@@ -9,6 +9,12 @@ use shared::raw_store::{
     RAW_STORE_MINIMUM_CAPACITY_BYTES, RAW_STORE_PAGE_BYTES, RAW_STORE_SEGMENT_BYTES,
 };
 use shared::raw_store_service::RawStoreCommitDisposition;
+use shared::{
+    boot_native_source::BootNativeSourceSelection,
+    native_action::{DeploymentRealm, NativeActionReference},
+    resource_policy::ResourceLimits,
+    startup_abi::EntryContractId,
+};
 use std::{collections::VecDeque, format, vec, vec::Vec};
 
 const STORE: [u8; 32] = [0x55; 32];
@@ -102,6 +108,89 @@ fn object_chunk(id: [u8; 32], offset: u64, requested: u64, total: u64, body: &[u
         [total, body.len() as u64],
         body.to_vec(),
     )
+}
+
+fn source_id(bytes: &[u8]) -> [u8; 32] {
+    let mut hash = blake3::Hasher::new();
+    hash.update(shared::raw_store::RAW_STORE_OBJECT_ID_DIGEST_DOMAIN);
+    hash.update(bytes);
+    *hash.finalize().as_bytes()
+}
+
+fn boot_source() -> (BootNativeSourceSelection, Vec<u8>) {
+    let mut bytes = vec![0x6d; RAW_STORE_PAGE_BYTES * 2 + 37];
+    bytes[..8].copy_from_slice(b"SOSWSEL2");
+    let selection = BootNativeSourceSelection::new(
+        1,
+        1,
+        shared::raw_store::RawStoreDomainId::new(4).unwrap(),
+        bytes.len() as u64,
+        NativeActionReference {
+            source_object_id: source_id(&bytes),
+            realm: DeploymentRealm::System,
+            name: "run",
+        },
+        EntryContractId::new([0x61; 16]).unwrap(),
+        ResourceLimits {
+            period_ns: 1_000,
+            cpu_time_ns: 1_000,
+            io_bytes: 0,
+            virtual_pages: 8,
+            preserve_pages: 8,
+            resident_pages: 8,
+            io_queue_entries: 0,
+            processes: 1,
+            threads: 1,
+            handle_entries: 2,
+            inbound_invocations: 0,
+        },
+    )
+    .unwrap();
+    (selection, bytes)
+}
+
+fn source_responses(
+    selection: BootNativeSourceSelection,
+    object: &[u8],
+    reported_total: u64,
+) -> Vec<Response> {
+    let object_id = selection.action().source_object_id;
+    let mut responses = vec![
+        session_response(),
+        ref_response(selection.retention_ref_key(), object_id, HEAD_SEQUENCE),
+    ];
+    let mut offset = 0usize;
+    while offset < object.len() {
+        let chunk = core::cmp::min(RAW_STORE_PAGE_BYTES, object.len() - offset);
+        responses.push(object_chunk(
+            object_id,
+            offset as u64,
+            chunk as u64,
+            reported_total,
+            &object[offset..offset + chunk],
+        ));
+        offset += chunk;
+    }
+    responses
+}
+
+unsafe fn read_source(
+    expected_store: [u8; 32],
+    selection: BootNativeSourceSelection,
+    destination: &mut [u8],
+    owner: *const u8,
+    fake: &mut Fake,
+) -> Result<(), ReadError> {
+    unsafe {
+        read_boot_source_with(
+            expected_store,
+            selection,
+            buffer(),
+            owner,
+            destination,
+            &mut |call| fake.run(call),
+        )
+    }
 }
 
 fn golden_catalog() -> Vec<u8> {
@@ -908,6 +997,198 @@ fn persist_rejects_head_changes_before_reuse_or_any_mutation() {
         assert!(fake.active.is_none());
         assert_eq!(fake.events.len(), 14);
     }
+}
+
+fn event_count(fake: &Fake, expected: Event) -> usize {
+    fake.events
+        .iter()
+        .filter(|&&event| event == expected)
+        .count()
+}
+
+#[test]
+fn boot_source_reads_exact_retained_object_in_owner_page_chunks() {
+    let (selection, source) = boot_source();
+    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let owner = page.0.as_mut_ptr();
+    let mut destination = vec![0xa5; source.len() + 11];
+    let mut fake = Fake::new(
+        owner,
+        source_responses(selection, &source, source.len() as u64),
+    );
+
+    unsafe { read_source(STORE, selection, &mut destination, owner, &mut fake) }.unwrap();
+
+    assert_eq!(&destination[..source.len()], source.as_slice());
+    assert!(destination[source.len()..].iter().all(|&byte| byte == 0xa5));
+    assert!(fake.responses.is_empty());
+    assert_eq!(
+        event_count(&fake, Start),
+        2 + source.len().div_ceil(RAW_STORE_PAGE_BYTES)
+    );
+    assert_eq!(event_count(&fake, Take), event_count(&fake, Start));
+}
+
+#[test]
+fn boot_source_rejects_wrong_store_and_invalid_retention_before_object_reads() {
+    let (selection, source) = boot_source();
+    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let owner = page.0.as_mut_ptr();
+    let mut destination = vec![0xa5; source.len()];
+    let mut wrong_store = Fake::new(
+        owner,
+        vec![
+            session_response(),
+            ref_response(
+                selection.retention_ref_key(),
+                selection.action().source_object_id,
+                HEAD_SEQUENCE,
+            ),
+        ],
+    );
+    assert_eq!(
+        unsafe {
+            read_source(
+                [0x66; 32],
+                selection,
+                &mut destination,
+                owner,
+                &mut wrong_store,
+            )
+        },
+        Err(ReadError::Body)
+    );
+    assert_eq!(wrong_store.responses.len(), 1);
+    assert_eq!(event_count(&wrong_store, Start), 1);
+    assert_eq!(destination, vec![0xa5; source.len()]);
+
+    let missing = response(
+        Request::ReadRef {
+            ref_key: words(selection.retention_ref_key()),
+            buffer_offset: 0,
+            buffer: buffer(),
+        },
+        Status::NotFound,
+        [0, 0],
+        vec![],
+    );
+    let mut missing_ref = Fake::new(owner, vec![session_response(), missing]);
+    assert_eq!(
+        unsafe { read_source(STORE, selection, &mut destination, owner, &mut missing_ref) },
+        Err(ReadError::Body)
+    );
+    assert!(missing_ref.responses.is_empty());
+    assert_eq!(event_count(&missing_ref, Start), 2);
+
+    let mut wrong_id = selection.action().source_object_id;
+    wrong_id[0] ^= 1;
+    let mut wrong_ref = Fake::new(
+        owner,
+        vec![
+            session_response(),
+            ref_response(selection.retention_ref_key(), wrong_id, HEAD_SEQUENCE),
+        ],
+    );
+    assert_eq!(
+        unsafe { read_source(STORE, selection, &mut destination, owner, &mut wrong_ref) },
+        Err(ReadError::Body)
+    );
+    assert!(wrong_ref.responses.is_empty());
+    assert_eq!(event_count(&wrong_ref, Start), 2);
+}
+
+#[test]
+fn boot_source_rejects_truncated_length_drift_and_replacement_bytes() {
+    let (selection, source) = boot_source();
+    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let owner = page.0.as_mut_ptr();
+    let mut destination = vec![0xa5; source.len()];
+
+    let truncated = &source[..source.len() - 1];
+    let mut fake = Fake::new(
+        owner,
+        source_responses(selection, truncated, truncated.len() as u64),
+    );
+    assert_eq!(
+        unsafe { read_source(STORE, selection, &mut destination, owner, &mut fake) },
+        Err(ReadError::Body)
+    );
+    assert!(fake.responses.is_empty());
+
+    let mut fake = Fake::new(
+        owner,
+        source_responses(selection, &source, source.len() as u64 + 1),
+    );
+    assert_eq!(
+        unsafe { read_source(STORE, selection, &mut destination, owner, &mut fake) },
+        Err(ReadError::Body)
+    );
+    assert_eq!(fake.responses.len(), 2); // The oversized first observation stops before later ranges.
+
+    let mut replacement = source.clone();
+    replacement[17] ^= 1;
+    let mut fake = Fake::new(
+        owner,
+        source_responses(selection, &replacement, replacement.len() as u64),
+    );
+    assert_eq!(
+        unsafe { read_source(STORE, selection, &mut destination, owner, &mut fake) },
+        Err(ReadError::Body)
+    );
+    assert!(fake.responses.is_empty());
+}
+
+#[test]
+fn boot_source_terminal_and_custody_failures_do_not_read_or_continue_from_owner_page() {
+    let (selection, source) = boot_source();
+    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let owner = page.0.as_mut_ptr();
+    let mut destination = vec![0xa5; source.len()];
+
+    let mut terminal = Fake::new(
+        owner,
+        vec![
+            session_response(),
+            ref_response(
+                selection.retention_ref_key(),
+                selection.action().source_object_id,
+                HEAD_SEQUENCE,
+            ),
+        ],
+    );
+    terminal.fail(Wait, KernelStatus::InvalidHandle);
+    assert!(matches!(
+        unsafe { read_source(STORE, selection, &mut destination, owner, &mut terminal) },
+        Err(ReadError::Kernel(KernelCallError::NonCanonicalSuccess))
+    ));
+    assert_eq!(event_count(&terminal, Start), 1);
+    assert_eq!(event_count(&terminal, Take), 0);
+    assert!(terminal.events.contains(&Close));
+    assert_eq!(terminal.responses.len(), 1);
+    assert!(page.0.iter().all(|&byte| byte == 0));
+    assert!(destination.iter().all(|&byte| byte == 0xa5));
+
+    let mut custody = Fake::new(
+        owner,
+        vec![
+            session_response(),
+            ref_response(
+                selection.retention_ref_key(),
+                selection.action().source_object_id,
+                HEAD_SEQUENCE,
+            ),
+        ],
+    );
+    custody.fail(SnapshotClose, KernelStatus::InvalidHandle);
+    assert!(matches!(
+        unsafe { read_source(STORE, selection, &mut destination, owner, &mut custody) },
+        Err(ReadError::Kernel(KernelCallError::NonCanonicalSuccess))
+    ));
+    assert_eq!(event_count(&custody, Start), 1);
+    assert_eq!(event_count(&custody, Take), 1);
+    assert_eq!(event_count(&custody, Close), 1);
+    assert_eq!(custody.responses.len(), 1);
+    assert!(destination.iter().all(|&byte| byte == 0xa5));
 }
 
 #[test]

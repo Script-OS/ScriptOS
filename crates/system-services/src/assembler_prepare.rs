@@ -18,6 +18,7 @@ pub enum Error {
     Recover(assembler_raw::Error<ReadError>),
     Catalog(assembler_catalog::Error),
     Persist(assembler_raw::Error<ReadError>),
+    BootSource(ReadError),
     Input,
 }
 

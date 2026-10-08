@@ -6,6 +6,7 @@
 pub mod assembler_root;
 mod atomic_file;
 pub mod boot_bundle;
+pub mod boot_native_source;
 pub mod boot_root;
 pub mod bootstrap_catalog;
 pub mod bootstrap_provision;

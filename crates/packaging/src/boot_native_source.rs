@@ -1,0 +1,345 @@
+//! Checked host production of the immutable source selected for an ordinary boot.
+//!
+//! This joins the original dependency, namespace, capability, deployment and load-plan checks.
+//! The returned source selection is machine input data; it does not authorize launch or make an
+//! MM address space Ready.
+
+use crate::dependency_bindings::{
+    ContentBinding, ContentProvider, DependencyBindings, PackageInput,
+};
+use crate::external_views::ExternalViews;
+use crate::initial_capability_bindings::{
+    Deployment, DeploymentRealm, GrantChoice, GrantLimits, SlotChoice, Source,
+};
+use crate::namespace_bindings::{
+    ActionView, ActionVisibility, NamespaceBindings, NamespaceInput, TmpPolicy,
+};
+use crate::native_capability_bindings::{InstanceInput, NativeCapabilityBindings};
+use crate::native_deployment_bindings::{
+    NativeAction, NativeDeploymentBindings, WorkspaceIsolation, WorkspacePolicy,
+};
+use crate::native_load_plan::NativeLoadPlan;
+use crate::native_service_bindings::{ServiceSlotPolicy, ServiceUseBinding};
+use crate::state_bindings::{self, StateBindings};
+use shared::build_provenance::{provenance_signing_key_id, TrustedProvenanceKey};
+use shared::environment_policy::EnvironmentPolicy;
+use shared::raw_store::RawStoreDomainId;
+use shared::resource_policy::ResourceLimits;
+use shared::startup_abi::EntryContractId;
+
+/// A source projection tied to the exact Action and deployment that passed the original checkers.
+pub struct CheckedBootNativeSource {
+    bytes: Vec<u8>,
+    selection: shared::boot_native_source::BootNativeSourceSelection,
+}
+
+impl CheckedBootNativeSource {
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+    pub const fn selection(&self) -> shared::boot_native_source::BootNativeSourceSelection {
+        self.selection
+    }
+}
+
+#[derive(Debug)]
+pub enum Error {
+    Deployment(crate::native_deployment_bindings::Error),
+    LoadPlan(crate::native_load_plan::Error),
+    Source(shared::boot_native_source::Error),
+    Action,
+    Environment,
+    Fixture,
+}
+
+/// Export one System deployment's already checked source for the machine input.
+///
+/// The action reference authenticates the source bytes against the checked owner projection;
+/// `NativeLoadPlan` then verifies that the reference selects this actual deployment member.
+/// The caller remains responsible for comparing the returned action, entry and resource fields
+/// with independently approved machine values.
+pub fn checked_system_source<'a>(
+    deployment: &NativeDeploymentBindings<'a, '_>,
+    owner: WorkspacePolicy<'a>,
+    workspace_generation: u32,
+    action_name: &str,
+    domain: RawStoreDomainId,
+) -> Result<CheckedBootNativeSource, Error> {
+    let reference = deployment
+        .action_reference(owner, DeploymentRealm::System, action_name)
+        .map_err(Error::Deployment)?;
+    let bytes = deployment
+        .workspace_selection_projection(owner)
+        .map_err(Error::Deployment)?;
+    let plan = NativeLoadPlan::check_action_reference(deployment, owner, &bytes, reference)
+        .map_err(Error::LoadPlan)?;
+    if plan.target().workspace != owner.workspace || plan.target().realm != DeploymentRealm::System
+    {
+        return Err(Error::Action);
+    }
+
+    let action = deployment
+        .actions()
+        .iter()
+        .find(|action| {
+            if action.name != action_name {
+                return false;
+            }
+            deployment
+                .capabilities()
+                .instances()
+                .get(usize::from(action.instance))
+                .is_some_and(|instance| {
+                    let target = instance.initial().deployment();
+                    target.workspace == owner.workspace && target.realm == DeploymentRealm::System
+                })
+        })
+        .ok_or(Error::Action)?;
+    let instance = deployment
+        .capabilities()
+        .instances()
+        .get(usize::from(action.instance))
+        .ok_or(Error::Action)?;
+    let initial = instance.initial();
+    let target = initial.deployment();
+    if target.workspace != owner.workspace
+        || target.realm != DeploymentRealm::System
+        || target.key.is_empty()
+        || instance.environment() != EnvironmentPolicy::NoEnvironment
+    {
+        return Err(Error::Action);
+    }
+    let entry = initial.services().contract();
+    if entry.environment() != shared::entry_contract::EnvironmentMode::NoEnvironment {
+        return Err(Error::Environment);
+    }
+    instance
+        .environment()
+        .check(entry)
+        .map_err(|_| Error::Environment)?;
+
+    let limits = *deployment
+        .instances()
+        .get(usize::from(action.instance))
+        .ok_or(Error::Action)?;
+    let selection = shared::boot_native_source::BootNativeSourceSelection::new(
+        owner.workspace,
+        workspace_generation,
+        domain,
+        bytes.len() as u64,
+        reference,
+        entry.id(),
+        limits,
+    )
+    .map_err(Error::Source)?;
+    selection.check_source(&bytes).map_err(Error::Source)?;
+    Ok(CheckedBootNativeSource { bytes, selection })
+}
+
+macro_rules! content {
+    ($name:literal) => {
+        include_bytes!(concat!("../tests/fixtures/native-content/", $name)).as_slice()
+    };
+}
+macro_rules! evidence {
+    ($name:literal) => {
+        include_bytes!(concat!("../tests/fixtures/native-provenance/", $name)).as_slice()
+    };
+}
+
+const CONTRACT: &[u8] = content!("answer.contract");
+const PACKAGES: [PackageInput<'static>; 3] = [
+    PackageInput {
+        manifest: content!("consumer.manifest"),
+        objects: &[
+            CONTRACT,
+            content!("consumer.elf"),
+            content!("consumer.entry-contract"),
+        ],
+        provenance: evidence!("consumer.provenance"),
+    },
+    PackageInput {
+        manifest: content!("provider1.manifest"),
+        objects: &[CONTRACT, content!("provider1.elf")],
+        provenance: evidence!("provider1.provenance"),
+    },
+    PackageInput {
+        manifest: content!("provider2.manifest"),
+        objects: &[CONTRACT, content!("provider2.elf")],
+        provenance: evidence!("provider2.provenance"),
+    },
+];
+
+/// Compose and check the existing signed native-content/provenance fixture as a System source.
+/// This is a deterministic offline fixture producer, not an approval table or runtime launcher.
+pub fn qemu_system_source_fixture() -> Result<CheckedBootNativeSource, Error> {
+    let trusted = trusted_key()?;
+    let edge = ContentBinding {
+        consumer: 0,
+        slot: 9,
+        provider: Some(ContentProvider {
+            node: 1,
+            export: 0,
+            executable: Some(0),
+        }),
+    };
+    let graph = DependencyBindings::check(&PACKAGES, &[edge], &[], 1, &[trusted])
+        .map_err(|_| Error::Fixture)?;
+    let state_inputs: Vec<_> = PACKAGES
+        .iter()
+        .map(|package| state_bindings::PackageInput {
+            manifest: package.manifest,
+            objects: package.objects,
+            workspace: 1,
+            user: None,
+        })
+        .collect();
+    let states = StateBindings::check(&state_inputs, &[]).map_err(|_| Error::Fixture)?;
+    let external = ExternalViews::check(&[]).map_err(|_| Error::Fixture)?;
+    let namespace_input = NamespaceInput {
+        node: 0,
+        workspace: 1,
+        user: None,
+        deployment: "app",
+        actions: ActionView {
+            assembler_deployment: "assembler",
+            visibility: ActionVisibility::AllAuthorized,
+        },
+        tmp: TmpPolicy {
+            max_bytes: 0,
+            max_entries: 0,
+        },
+        aliases: &[],
+        data: &[],
+        mounts: &[],
+    };
+    let namespace = NamespaceBindings::check(&graph, &states, &external, namespace_input)
+        .map_err(|_| Error::Fixture)?;
+    let choices = [
+        SlotChoice {
+            target_slot: 0,
+            grant: Some(GrantChoice {
+                source: Source::ProcessSelf,
+                limits: GrantLimits {
+                    rights: shared::kernel_abi::PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER,
+                    operation_budget: 1,
+                    max_lease_ticks: 1,
+                    delegation_depth: 0,
+                },
+            }),
+        },
+        SlotChoice {
+            target_slot: 1,
+            grant: Some(GrantChoice {
+                source: Source::Namespace,
+                limits: GrantLimits {
+                    rights: 0,
+                    operation_budget: 1,
+                    max_lease_ticks: 1,
+                    delegation_depth: 0,
+                },
+            }),
+        },
+    ];
+    let uses: [ServiceUseBinding; 0] = [];
+    let policies: [ServiceSlotPolicy<'_>; 0] = [];
+    let capabilities = NativeCapabilityBindings::check(
+        &graph,
+        &[InstanceInput {
+            root: 0,
+            entry: 0,
+            executable: 0,
+            deployment: Deployment {
+                workspace: 1,
+                realm: DeploymentRealm::System,
+                key: "app",
+            },
+            namespace: &namespace,
+            uses: &uses,
+            policies: &policies,
+            choices: &choices,
+            environment: EnvironmentPolicy::NoEnvironment,
+        }],
+        &[],
+    )
+    .map_err(|_| Error::Fixture)?;
+    let limits = fixture_limits();
+    let workspace = WorkspacePolicy {
+        workspace: 1,
+        isolation: WorkspaceIsolation::VirtualMachine,
+        assembler_deployment: "assembler",
+        limits,
+    };
+    let actions = [NativeAction {
+        name: "run",
+        instance: 0,
+    }];
+    let deployment =
+        NativeDeploymentBindings::check(&capabilities, &[workspace], &[], &[limits], &actions, &[])
+            .map_err(|_| Error::Fixture)?;
+    let domain = RawStoreDomainId::new(4).ok_or(Error::Fixture)?;
+    let source = checked_system_source(&deployment, workspace, 1, "run", domain)?;
+    if source.selection.workspace() != 1
+        || source.selection.workspace_generation() != 1
+        || source.selection.domain() != domain
+        || source.selection.entry_contract() != fixture_entry_contract(&capabilities)?
+        || source.selection.limits() != limits
+    {
+        return Err(Error::Fixture);
+    }
+    Ok(source)
+}
+
+fn fixture_entry_contract(
+    capabilities: &NativeCapabilityBindings<'_>,
+) -> Result<EntryContractId, Error> {
+    capabilities
+        .instances()
+        .first()
+        .map(|instance| instance.initial().services().contract().id())
+        .ok_or(Error::Fixture)
+}
+
+fn trusted_key() -> Result<TrustedProvenanceKey, Error> {
+    let public: [u8; 32] = evidence!("builder.pub")
+        .try_into()
+        .map_err(|_| Error::Fixture)?;
+    TrustedProvenanceKey::new(provenance_signing_key_id(public), public).ok_or(Error::Fixture)
+}
+
+const fn fixture_limits() -> ResourceLimits {
+    ResourceLimits {
+        period_ns: 1_000,
+        cpu_time_ns: 1_000,
+        io_bytes: 0,
+        virtual_pages: 8,
+        preserve_pages: 8,
+        resident_pages: 8,
+        io_queue_entries: 0,
+        processes: 1,
+        threads: 1,
+        handle_entries: 2,
+        inbound_invocations: 0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn qemu_system_fixture_is_checked_and_preserves_package_inputs() {
+        let fixture = qemu_system_source_fixture().unwrap();
+        let source = &fixture;
+        assert_eq!(&source.bytes[..8], b"SOSWSEL2");
+        assert_eq!(source.selection.workspace(), 1);
+        assert_eq!(source.selection.workspace_generation(), 1);
+        assert_eq!(source.selection.domain().raw(), 4);
+        assert_eq!(source.selection.action().realm, DeploymentRealm::System);
+        assert_eq!(source.selection.action().name, "run");
+        assert_eq!(source.selection.source_bytes(), source.bytes.len() as u64);
+        source.selection.check_source(&source.bytes).unwrap();
+
+        assert_eq!(PACKAGES.len(), 3);
+    }
+}

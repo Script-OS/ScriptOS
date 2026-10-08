@@ -30,6 +30,96 @@ pub struct PersistedPreparation {
     pub ref_sequence: u64,
 }
 
+/// Read the independently machine-selected source after preparation persistence. This is a
+/// direct immutable input fact, not an AssemblyHead, checked launch plan or grant.
+///
+/// # Safety
+/// Same original sealed Raw handle and owner-window custody contract as `recover`; the
+/// destination is exclusive scratch and no reference to the owner page spans IPC.
+#[cfg(target_os = "scriptos")]
+pub unsafe fn read_boot_source(
+    expected_store: [u8; 32],
+    selection: shared::boot_native_source::BootNativeSourceSelection,
+    buffer: RawHandle,
+    owner_page: *const u8,
+    destination: &mut [u8],
+) -> Result<(), ReadError> {
+    unsafe {
+        read_boot_source_with(
+            expected_store,
+            selection,
+            buffer,
+            owner_page,
+            destination,
+            &mut |call| runtime_native::trap::invoke(call),
+        )
+    }
+}
+
+pub(crate) unsafe fn read_boot_source_with(
+    expected_store: [u8; 32],
+    selection: shared::boot_native_source::BootNativeSourceSelection,
+    buffer: RawHandle,
+    owner_page: *const u8,
+    destination: &mut [u8],
+    execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
+) -> Result<(), ReadError> {
+    let source_bytes = usize::try_from(selection.source_bytes()).map_err(|_| ReadError::Body)?;
+    if expected_store == [0; 32]
+        || destination.len() < source_bytes
+        || owner_page.is_null()
+        || owner_page as usize % RAW_STORE_PAGE_BYTES != 0
+    {
+        return Err(ReadError::Body);
+    }
+    let handles = assembler_initial_handles();
+    let mut call = |request| {
+        boot_invocation::raw_call(
+            handles[ASSEMBLER_PROCESS_SELF_SLOT as usize],
+            handles[ASSEMBLER_CLOCK_SLOT as usize],
+            handles[ASSEMBLER_RAW_CLIENT_SLOT as usize],
+            ASSEMBLER_RAW_REQUEST_WINDOW_TICKS,
+            request,
+            execute,
+        )
+    };
+    let reply = call(Request::DescribeSession {
+        buffer_offset: 0,
+        buffer,
+    })?;
+    require_success(reply)?;
+    let session = {
+        let bytes =
+            unsafe { core::slice::from_raw_parts(owner_page, RAW_STORE_SESSION_OBSERVATION_BYTES) };
+        RawStoreSessionObservation::from_le_bytes(bytes.try_into().unwrap())
+            .filter(|session| reply.matches_session_observation(*session))
+            .ok_or(ReadError::Body)?
+    };
+    if session.store_id() != expected_store || session.anchor_generation() == 0 {
+        return Err(ReadError::Body);
+    }
+    let object_id = selection.action().source_object_id;
+    let retained =
+        unsafe { read_ref(selection.retention_ref_key(), buffer, owner_page, &mut call) }?
+            .ok_or(ReadError::Body)?;
+    if retained.0 != object_id || retained.1 == 0 || retained.1 == u64::MAX {
+        return Err(ReadError::Body);
+    }
+    let output = &mut destination[..source_bytes];
+    let (total, copied) = read_object(
+        object_id,
+        selection.source_bytes(),
+        buffer,
+        owner_page,
+        output,
+        &mut call,
+    )?;
+    if total != selection.source_bytes() || copied != source_bytes {
+        return Err(ReadError::Body);
+    }
+    selection.check_source(output).map_err(|_| ReadError::Body)
+}
+
 /// Observe the authenticated session and Head, then recover the named record through the owner
 /// window into `destination`. `Ok(None)` is verified Head absence. Isolated objects are not
 /// facts. Source, missing, incomplete and damaged records are not an empty domain.
@@ -116,7 +206,16 @@ pub(crate) unsafe fn recover_with<'a>(
         session.anchor_generation(),
         Ok(head),
         destination,
-        |id, output| read_object(id, buffer, owner_page, output, &mut *call.borrow_mut()),
+        |id, output| {
+            read_object(
+                id,
+                MAX_BYTES as u64,
+                buffer,
+                owner_page,
+                output,
+                &mut *call.borrow_mut(),
+            )
+        },
     )
 }
 
@@ -353,6 +452,7 @@ unsafe fn read_ref(
 
 fn read_object(
     object_id: [u8; 32],
+    maximum_bytes: u64,
     buffer: RawHandle,
     owner_page: *const u8,
     output: &mut [u8],
@@ -386,7 +486,7 @@ fn read_object(
         }
         match total {
             None => {
-                if observed_total == 0 || observed_total > MAX_BYTES as u64 {
+                if observed_total == 0 || observed_total > maximum_bytes {
                     return Ok((observed_total, 0));
                 }
                 total = Some(observed_total);

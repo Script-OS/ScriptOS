@@ -7,7 +7,7 @@
 
 use crate::{
     assembler_root::{
-        build_m1_system_assembler_root_artifact, AssemblerRootArtifact, AssemblerRootBuildPolicy,
+        build_m1_assembler_root_artifact, AssemblerRootArtifact, AssemblerRootBuildPolicy,
     },
     c3_generation::BootBundleAssemblyError,
     c3_system_boot::{
@@ -22,9 +22,9 @@ use crate::{
 };
 use shared::{
     boot_policy::{
-        BootServiceSetMemoryPolicyProfile, BootServiceSetPolicyProfile, M1BootEntryRole,
-        M1RawStoreCaller, M1RawStoreRootBuildProfile, M1WorkspaceBootPolicyProfile,
-        MachineBootRootProfile, M1_SYSTEM_ROOT_COUNT,
+        BootServiceSetMemoryPolicyProfile, BootServiceSetPolicyProfile,
+        M1AssemblerRootBuildProfile, M1BootEntryRole, M1RawStoreCaller, M1RawStoreRootBuildProfile,
+        M1WorkspaceBootPolicyProfile, MachineBootRootProfile, M1_SYSTEM_ROOT_COUNT,
     },
     boot_root::{RootImagePlanView, ROOT_PAGE_BYTES},
     bootstrap_catalog::CatalogBinding,
@@ -45,7 +45,7 @@ pub struct M1SystemRootArtifacts {
     entropy: EntropyRootArtifact,
     package: PackageRootArtifact,
     assembler: AssemblerRootArtifact,
-    raw_profile: M1RawStoreRootBuildProfile,
+    assembler_profile: M1AssemblerRootBuildProfile,
 }
 
 /// Produce all SYSTEM artifacts from the same pre-kernel provisioning inputs.
@@ -57,10 +57,14 @@ pub fn build_m1_system_root_artifacts(
     provenance: [SystemRootBuildProvenance<'_>; M1_SYSTEM_ROOT_COUNT as usize],
     catalog: CatalogBinding,
     provenance_keys: &[TrustedProvenanceKey],
-    raw_profile: M1RawStoreRootBuildProfile,
+    assembler_profile: M1AssemblerRootBuildProfile,
     memory: &BootServiceSetMemoryPolicyProfile<'_>,
 ) -> Result<M1SystemRootArtifacts, BootBundleAssemblyError> {
     let epoch = provenance[0].trust_policy_epoch;
+    let raw_profile = assembler_profile.raw_store_profile();
+    if !assembler_profile.system() {
+        return Err(BootBundleAssemblyError::InvalidArtifactProfile);
+    }
     for (root_index, policy) in policies.iter().enumerate() {
         if policy.root_image_bytes_object != root_index as u32 * 4 + 3
             || policy.stack_bytes < ROOT_PAGE_BYTES
@@ -121,7 +125,7 @@ pub fn build_m1_system_root_artifacts(
     )
     .map_err(|_| invalid(7))?;
     let p = policies[8];
-    let assembler = build_m1_system_assembler_root_artifact(
+    let assembler = build_m1_assembler_root_artifact(
         elfs[8],
         AssemblerRootBuildPolicy {
             root_image_bytes_object: p.root_image_bytes_object,
@@ -133,7 +137,7 @@ pub fn build_m1_system_root_artifacts(
         },
         assembler,
         catalog,
-        raw_profile,
+        assembler_profile,
     )
     .map_err(|_| invalid(8))?;
     let group = M1SystemRootArtifacts {
@@ -141,7 +145,7 @@ pub fn build_m1_system_root_artifacts(
         entropy,
         package,
         assembler,
-        raw_profile,
+        assembler_profile,
     };
     group.root_profiles()?;
     group.verify_provenance(epoch, provenance_keys)?;
@@ -252,7 +256,10 @@ impl M1SystemRootArtifacts {
         &self.assembler
     }
     pub fn raw_profile(&self) -> M1RawStoreRootBuildProfile {
-        self.raw_profile
+        self.assembler_profile.raw_store_profile()
+    }
+    pub fn assembler_profile(&self) -> M1AssemblerRootBuildProfile {
+        self.assembler_profile
     }
 
     /// Revalidate the exact nine local owners, placements, Catalog and shared deployment.
@@ -283,16 +290,16 @@ impl M1SystemRootArtifacts {
                 .c4_rng_driver_machine_boot_root_profile()
                 .map_err(|_| invalid(4))?,
             self.core[5]
-                .m1_raw_store_machine_boot_root_profile(self.raw_profile)
+                .m1_raw_store_machine_boot_root_profile(self.raw_profile())
                 .map_err(|_| invalid(5))?,
             self.entropy
                 .m1_machine_boot_root_profile()
                 .map_err(|_| invalid(6))?,
             self.package
-                .m1_machine_boot_root_profile(self.raw_profile)
+                .m1_machine_boot_root_profile(self.raw_profile())
                 .map_err(|_| invalid(7))?,
             self.assembler
-                .m1_system_machine_boot_root_profile(self.raw_profile)
+                .m1_machine_boot_root_profile(self.assembler_profile)
                 .map_err(|_| invalid(8))?,
         ];
         for (root_index, objects) in self.root_objects().into_iter().enumerate() {

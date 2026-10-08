@@ -1106,6 +1106,505 @@ fn normal_assembler_policy() -> AssemblerRootBuildPolicy {
     }
 }
 
+fn checked_source_for_raw_domain(
+    domain: u64,
+) -> (
+    Vec<u8>,
+    shared::boot_native_source::BootNativeSourceSelection,
+) {
+    use shared::{boot_native_source::BootNativeSourceSelection, raw_store::RawStoreDomainId};
+    let fixture = crate::boot_native_source::qemu_system_source_fixture().unwrap();
+    let checked = fixture;
+    let original = checked.selection();
+    let selection = BootNativeSourceSelection::new(
+        original.workspace(),
+        original.workspace_generation(),
+        RawStoreDomainId::new(domain).unwrap(),
+        original.source_bytes(),
+        original.action(),
+        original.entry_contract(),
+        original.limits(),
+    )
+    .unwrap();
+    selection.check_source(checked.bytes()).unwrap();
+    (checked.bytes().to_vec(), selection)
+}
+
+fn source_variant(
+    base: shared::boot_native_source::BootNativeSourceSelection,
+    domain: u64,
+    workspace: u64,
+    generation: u32,
+    source_bytes: u64,
+    action: shared::native_action::NativeActionReference<'_>,
+    entry: shared::startup_abi::EntryContractId,
+    limits: shared::resource_policy::ResourceLimits,
+) -> shared::boot_native_source::BootNativeSourceSelection {
+    shared::boot_native_source::BootNativeSourceSelection::new(
+        workspace,
+        generation,
+        shared::raw_store::RawStoreDomainId::new(domain).unwrap(),
+        source_bytes,
+        action,
+        entry,
+        limits,
+    )
+    .unwrap_or_else(|_| panic!("valid test source variant from {base:?}"))
+}
+
+fn profile_with_source(
+    profile: shared::boot_policy::M1AssemblerRootBuildProfile,
+    source: shared::boot_native_source::BootNativeSourceSelection,
+) -> shared::boot_policy::M1AssemblerRootBuildProfile {
+    profile.with_source(source).unwrap()
+}
+
+#[test]
+fn m1_system_assembler_source_is_checked_into_startup_elf_and_ready() {
+    use object::{Object, ObjectSegment, ObjectSymbol, SegmentFlags};
+    use shared::boot_policy::M1AssemblerRootBuildProfile;
+    use shared::startup_abi::StartupEnvironment;
+
+    let raw = m1_assembler_profile();
+    let base = M1AssemblerRootBuildProfile::new(raw, true, 41).unwrap();
+    let (source_bytes, source) = checked_source_for_raw_domain(base.raw_binding().domain.raw());
+    let profile = profile_with_source(base, source);
+    let elf = m1_workspace_assembler_fixture_elf(profile);
+    let key = SigningKey::from_bytes(&[0xa1; 32]);
+    let artifact = build_m1_assembler_root_artifact(
+        &elf,
+        m1_assembler_policy(),
+        provenance(&key),
+        catalog(),
+        profile,
+    )
+    .unwrap();
+    let context = BootExecutionContextPlan::parse(artifact.execution_context()).unwrap();
+    assert_eq!(
+        (context.system_workspace_id, context.workspace_generation),
+        (source.workspace(), source.workspace_generation())
+    );
+    let machine = artifact.m1_machine_boot_root_profile(profile).unwrap();
+    assert_eq!(
+        machine.ready_contract_digest,
+        shared::system_boot::m1_assembler_ready_contract_digest(profile)
+    );
+    assert_eq!(
+        M1AssemblerRootBuildProfile::ELF_METADATA_BYTES,
+        24 + shared::boot_policy::M1RawStoreRootBuildProfile::ELF_METADATA_BYTES
+            + shared::boot_native_source::BYTES
+    );
+    assert_eq!(M1AssemblerRootBuildProfile::ELF_METADATA_BYTES, 496);
+
+    let file = object::File::parse(elf.as_slice()).unwrap();
+    let symbol = file
+        .symbols()
+        .find(|symbol| symbol.name().ok() == Some("__scriptos_m1_assembler_build_profile"))
+        .unwrap();
+    assert_eq!(
+        symbol.size(),
+        M1AssemblerRootBuildProfile::ELF_METADATA_BYTES as u64
+    );
+    let expected_metadata = profile.elf_metadata();
+    let mut matches = 0;
+    for segment in file.segments() {
+        if let Some(bytes) = segment.data_range(symbol.address(), symbol.size()).unwrap() {
+            assert_eq!(bytes, expected_metadata.as_slice());
+            assert_eq!(segment.flags(), SegmentFlags::Elf { p_flags: 4 });
+            matches += 1;
+        }
+    }
+    assert_eq!(matches, 1);
+
+    let plan = RootImagePlanView::parse(artifact.plan()).unwrap();
+    let startup = plan.validate_image_bytes(35, artifact.image()).unwrap();
+    assert_eq!(startup.header().argv_count, 0);
+    assert_eq!(
+        startup.header().environment,
+        StartupEnvironment::NoEnvironment
+    );
+    let provision = startup.assembler_boot_provisioning().unwrap();
+    assert_eq!(provision.binding(), catalog());
+    assert_eq!(provision.source_selection(), Some(source));
+    assert_eq!(source.source_bytes(), source_bytes.len() as u64);
+    source.check_source(&source_bytes).unwrap();
+
+    // No source retains the existing source-less M1 Ready scope and StartupData shape.
+    assert_eq!(base.source_selection(), None);
+    assert_eq!(
+        shared::system_boot::m1_assembler_ready_contract_digest(base),
+        shared::system_boot::m1_system_assembler_ready_contract_digest(raw)
+    );
+    let no_source_startup = crate::boot_root::encode_assembler_boot_provisioning_with_source(
+        shared::system_boot::ASSEMBLER_ENTRY_CONTRACT_ID,
+        catalog(),
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        shared::startup_abi::StartupDataView::parse(&no_source_startup)
+            .unwrap()
+            .assembler_boot_provisioning()
+            .unwrap()
+            .source_selection(),
+        None
+    );
+}
+
+#[test]
+fn m1_system_assembler_source_profile_elf_and_machine_context_must_match() {
+    use shared::boot_policy::M1AssemblerRootBuildProfile;
+    use shared::raw_store::RawStoreDomainId;
+
+    let raw = m1_assembler_profile();
+    let base = M1AssemblerRootBuildProfile::new(raw, true, 41).unwrap();
+    let (source_bytes, source) = checked_source_for_raw_domain(base.raw_binding().domain.raw());
+    let profile = profile_with_source(base, source);
+    let elf = m1_workspace_assembler_fixture_elf(profile);
+    let key = SigningKey::from_bytes(&[0xa2; 32]);
+
+    let mut changed_target = source.action();
+    changed_target.source_object_id[0] ^= 1;
+    let variants = [
+        source_variant(
+            source,
+            source.domain().raw(),
+            source.workspace(),
+            source.workspace_generation(),
+            source.source_bytes(),
+            changed_target,
+            source.entry_contract(),
+            source.limits(),
+        ),
+        source_variant(
+            source,
+            source.domain().raw(),
+            source.workspace(),
+            source.workspace_generation(),
+            source.source_bytes() + 1,
+            source.action(),
+            source.entry_contract(),
+            source.limits(),
+        ),
+        source_variant(
+            source,
+            source.domain().raw(),
+            source.workspace(),
+            source.workspace_generation(),
+            source.source_bytes(),
+            shared::native_action::NativeActionReference {
+                name: "other-action",
+                ..source.action()
+            },
+            source.entry_contract(),
+            source.limits(),
+        ),
+        source_variant(
+            source,
+            source.domain().raw(),
+            source.workspace(),
+            source.workspace_generation(),
+            source.source_bytes(),
+            source.action(),
+            shared::startup_abi::EntryContractId::new([0x71; 16]).unwrap(),
+            source.limits(),
+        ),
+        source_variant(
+            source,
+            source.domain().raw(),
+            source.workspace(),
+            source.workspace_generation(),
+            source.source_bytes(),
+            source.action(),
+            source.entry_contract(),
+            shared::resource_policy::ResourceLimits {
+                handle_entries: source.limits().handle_entries + 1,
+                ..source.limits()
+            },
+        ),
+    ];
+    for variant in variants {
+        let changed_profile = profile_with_source(base, variant);
+        assert!(build_m1_assembler_root_artifact(
+            &elf,
+            m1_assembler_policy(),
+            provenance(&key),
+            catalog(),
+            changed_profile,
+        )
+        .is_err());
+    }
+
+    let changed_raw = m1_assembler_profile_with_rows(raw.raw_store().bindings(), 84);
+    let changed_profile = profile_with_source(
+        M1AssemblerRootBuildProfile::new(changed_raw, true, 41).unwrap(),
+        source,
+    );
+    assert!(build_m1_assembler_root_artifact(
+        &elf,
+        m1_assembler_policy(),
+        provenance(&key),
+        catalog(),
+        changed_profile,
+    )
+    .is_err());
+
+    for (workspace, generation) in [(2, 1), (1, 2)] {
+        let mismatch = source_variant(
+            source,
+            source.domain().raw(),
+            workspace,
+            generation,
+            source.source_bytes(),
+            source.action(),
+            source.entry_contract(),
+            source.limits(),
+        );
+        let mismatch_profile = profile_with_source(base, mismatch);
+        assert!(matches!(
+            build_m1_assembler_root_artifact(
+                &elf,
+                m1_assembler_policy(),
+                provenance(&key),
+                catalog(),
+                mismatch_profile,
+            ),
+            Err(AssemblerRootBuildError::InvalidPolicy)
+        ));
+    }
+
+    let wrong_domain = source_variant(
+        source,
+        4,
+        source.workspace(),
+        source.workspace_generation(),
+        source.source_bytes(),
+        source.action(),
+        source.entry_contract(),
+        source.limits(),
+    );
+    assert!(base.with_source(wrong_domain).is_none());
+    assert!(normal_assembler_profile()
+        .with_source(source_variant(
+            source,
+            normal_assembler_profile().raw_binding().domain.raw(),
+            source.workspace(),
+            source.workspace_generation(),
+            source.source_bytes(),
+            source.action(),
+            source.entry_contract(),
+            source.limits(),
+        ))
+        .is_none());
+    assert!(matches!(
+        shared::boot_native_source::BootNativeSourceSelection::new(
+            source.workspace(),
+            source.workspace_generation(),
+            RawStoreDomainId::new(source.domain().raw()).unwrap(),
+            source.source_bytes(),
+            shared::native_action::NativeActionReference {
+                realm: shared::native_action::DeploymentRealm::User(11),
+                ..source.action()
+            },
+            source.entry_contract(),
+            source.limits(),
+        ),
+        Err(shared::boot_native_source::Error::Action)
+    ));
+    assert!(source.check_source(&source_bytes).is_ok());
+}
+
+#[test]
+fn m1_system_source_fields_bind_ready_digest_and_preflight_full_source_ceiling() {
+    use shared::boot_policy::M1AssemblerRootBuildProfile;
+    use shared::raw_store::RawStoreDomainId;
+    use shared::resource_policy::MemoryPageLimits;
+    use shared::system_boot::ASSEMBLER_ENTRY_CONTRACT_ID;
+
+    let raw = m1_assembler_profile();
+    let base = M1AssemblerRootBuildProfile::new(raw, true, 41).unwrap();
+    let (_, source) = checked_source_for_raw_domain(base.raw_binding().domain.raw());
+    let profile = profile_with_source(base, source);
+    let ready = shared::system_boot::m1_assembler_ready_contract_digest(profile);
+    let mut action_target = source.action();
+    action_target.source_object_id[0] ^= 1;
+    let mut alternate_limits = [source.limits(); 11];
+    alternate_limits[0].period_ns += 1;
+    alternate_limits[1].cpu_time_ns += 1;
+    alternate_limits[2].io_bytes += 1;
+    alternate_limits[3].virtual_pages += 1;
+    alternate_limits[4].preserve_pages += 1;
+    alternate_limits[5].resident_pages += 1;
+    alternate_limits[6].io_queue_entries += 1;
+    alternate_limits[7].processes += 1;
+    alternate_limits[8].threads += 1;
+    alternate_limits[9].handle_entries += 1;
+    alternate_limits[10].inbound_invocations += 1;
+    let mut alternate_entry = source.entry_contract().bytes();
+    alternate_entry[0] ^= 1;
+    let mut alternate_action = source.action();
+    alternate_action.name = "different";
+    let mut workspace_rows = raw.raw_store().bindings();
+    workspace_rows[3].domain = RawStoreDomainId::new(21).unwrap();
+    let changed_domain_raw = m1_assembler_profile_with_rows(workspace_rows, 83);
+    let changed_domain_base =
+        M1AssemblerRootBuildProfile::new(changed_domain_raw, true, 41).unwrap();
+    let changed_domain_source = source_variant(
+        source,
+        21,
+        source.workspace(),
+        source.workspace_generation(),
+        source.source_bytes(),
+        source.action(),
+        source.entry_contract(),
+        source.limits(),
+    );
+    let changed_domain_profile = profile_with_source(changed_domain_base, changed_domain_source);
+
+    let mut variants = vec![
+        source_variant(
+            source,
+            source.domain().raw(),
+            2,
+            source.workspace_generation(),
+            source.source_bytes(),
+            source.action(),
+            source.entry_contract(),
+            source.limits(),
+        ),
+        source_variant(
+            source,
+            source.domain().raw(),
+            source.workspace(),
+            2,
+            source.source_bytes(),
+            source.action(),
+            source.entry_contract(),
+            source.limits(),
+        ),
+        source_variant(
+            source,
+            source.domain().raw(),
+            source.workspace(),
+            source.workspace_generation(),
+            source.source_bytes() + 1,
+            source.action(),
+            source.entry_contract(),
+            source.limits(),
+        ),
+        source_variant(
+            source,
+            source.domain().raw(),
+            source.workspace(),
+            source.workspace_generation(),
+            source.source_bytes(),
+            action_target,
+            source.entry_contract(),
+            source.limits(),
+        ),
+        source_variant(
+            source,
+            source.domain().raw(),
+            source.workspace(),
+            source.workspace_generation(),
+            source.source_bytes(),
+            alternate_action,
+            source.entry_contract(),
+            source.limits(),
+        ),
+        source_variant(
+            source,
+            source.domain().raw(),
+            source.workspace(),
+            source.workspace_generation(),
+            source.source_bytes(),
+            source.action(),
+            shared::startup_abi::EntryContractId::new(alternate_entry).unwrap(),
+            source.limits(),
+        ),
+    ];
+    for limits in alternate_limits {
+        variants.push(source_variant(
+            source,
+            source.domain().raw(),
+            source.workspace(),
+            source.workspace_generation(),
+            source.source_bytes(),
+            source.action(),
+            source.entry_contract(),
+            limits,
+        ));
+    }
+    for variant in variants {
+        assert_ne!(
+            shared::system_boot::m1_assembler_ready_contract_digest(profile_with_source(
+                base, variant
+            )),
+            ready
+        );
+    }
+    assert_ne!(
+        shared::system_boot::m1_assembler_ready_contract_digest(changed_domain_profile),
+        ready
+    );
+
+    // This synthetic maximum-size selector exercises the declared read ceiling for accounting;
+    // exact content identity is covered using the actual checked fixture above.
+    let full_source = source_variant(
+        source,
+        source.domain().raw(),
+        source.workspace(),
+        source.workspace_generation(),
+        shared::boot_native_source::MAX_SOURCE_BYTES as u64,
+        source.action(),
+        source.entry_contract(),
+        source.limits(),
+    );
+    let no_source_data = crate::boot_root::encode_assembler_boot_provisioning_with_source(
+        ASSEMBLER_ENTRY_CONTRACT_ID,
+        catalog(),
+        None,
+    )
+    .unwrap();
+    let full_source_data = crate::boot_root::encode_assembler_boot_provisioning_with_source(
+        ASSEMBLER_ENTRY_CONTRACT_ID,
+        catalog(),
+        Some(full_source),
+    )
+    .unwrap();
+    let zero = MemoryPageLimits {
+        virtual_pages: 0,
+        preserve_pages: 0,
+        resident_pages: 0,
+    };
+    let no_source = crate::m1_boot_source::minimum_startup_memory_usage(
+        true,
+        shared::boot_policy::M1BootEntryRole::Assembler,
+        zero,
+        shared::startup_abi::StartupDataView::parse(&no_source_data).unwrap(),
+    )
+    .unwrap();
+    let full = crate::m1_boot_source::minimum_startup_memory_usage(
+        true,
+        shared::boot_policy::M1BootEntryRole::Assembler,
+        zero,
+        shared::startup_abi::StartupDataView::parse(&full_source_data).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        (
+            no_source.virtual_pages,
+            no_source.preserve_pages,
+            no_source.resident_pages,
+        ),
+        (40, 40, 40)
+    );
+    assert_eq!(
+        (full.virtual_pages, full.preserve_pages, full.resident_pages),
+        (64, 64, 64)
+    );
+}
+
 #[test]
 fn m1_normal_assembler_binds_local_role_raw_domain_and_peer_windows() {
     use shared::boot_policy::{

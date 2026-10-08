@@ -1618,7 +1618,15 @@ pub fn m1_assembler_ready_contract_digest(
     profile: crate::boot_policy::M1AssemblerRootBuildProfile,
 ) -> [u8; 32] {
     if profile.system() {
-        return m1_system_assembler_ready_contract_digest(profile.raw_store_profile());
+        let original = m1_system_assembler_ready_contract_digest(profile.raw_store_profile());
+        if let Some(source) = profile.source_selection() {
+            let mut h = blake3::Hasher::new();
+            h.update(b"ScriptOS M1 SYSTEM Assembler Source ReadyContract v9\0");
+            h.update(&original);
+            h.update(&source.to_bytes());
+            return *h.finalize().as_bytes();
+        }
+        return original;
     }
     let domain: &[u8] = b"ScriptOS M1 NORMAL Assembler Bootstrap ReadyContract v1\0";
     let raw_profile = profile.raw_store_profile();

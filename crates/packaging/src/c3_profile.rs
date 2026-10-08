@@ -380,9 +380,17 @@ pub fn emit_m1_assembler_root_source(
     profile: shared::boot_policy::M1AssemblerRootBuildProfile,
 ) -> Result<String, C3ProfileSourceError> {
     let raw = emit_m1_raw_store_root_source(profile.raw_store_profile())?;
+    let source = match profile.source_selection() {
+        Some(selection) => format!(
+            "profile.with_source(shared::boot_native_source::BootNativeSourceSelection::parse(&{:?}).expect(\"checked source input\")).expect(\"checked source domain\")",
+            selection.to_bytes()
+        ),
+        None => "profile".to_owned(),
+    };
     Ok(format!(
-        "// Generated M1 workspace Assembler preparation input; do not edit.\nmod raw_store {{\n{raw}\n}}\npub const PROFILE: shared::boot_policy::M1AssemblerRootBuildProfile = match shared::boot_policy::M1AssemblerRootBuildProfile::new(raw_store::PROFILE, {}, {}) {{ Some(profile) => profile, None => panic!(\"generated Assembler input must match its required operations and actual local role\"), }};\n",
-        profile.system(), profile.root_role_id()
+        "// Generated M1 workspace Assembler preparation input; do not edit.\nmod raw_store {{\n{raw}\n}}\npub const ROOT_ROLE: u64 = {};\npub const PROFILE_METADATA: [u8; {}] = {:?};\npub fn profile() -> shared::boot_policy::M1AssemblerRootBuildProfile {{ let profile = shared::boot_policy::M1AssemblerRootBuildProfile::new(raw_store::PROFILE, {}, {}).expect(\"checked local role and Raw operations\"); {source} }}\n",
+        profile.root_role_id(), shared::boot_policy::M1AssemblerRootBuildProfile::ELF_METADATA_BYTES,
+        profile.elf_metadata(), profile.system(), profile.root_role_id()
     ))
 }
 
@@ -1550,7 +1558,6 @@ mod tests {
         )
         .is_err());
     }
-
 
     fn final_m1_manifest_fixture(
         case: u64,

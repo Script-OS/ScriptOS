@@ -148,6 +148,7 @@ pub fn write_m1_raw_image(
     image_bytes: u64,
     catalog: &[u8],
     packages: &[crate::bootstrap_provision::Package<'_>],
+    native_source: Option<&crate::boot_native_source::CheckedBootNativeSource>,
 ) -> Result<(), RawImageBuildError> {
     use crate::m1_boot_source::{prepare_m1_signed_slot, M1SignedSlotPrepareError};
     use shared::boot_policy::M1RawStoreCaller;
@@ -176,6 +177,66 @@ pub fn write_m1_raw_image(
     validate_image_geometry(manifest, image_bytes)?;
     let policy = M1BootSourcePolicy::from_manifest(manifest, generation_sequence)
         .ok_or(RawImageBuildError::InvalidManifest)?;
+    let view = shared::m1_boot_source::M1BootSourceView::parse(
+        source,
+        policy,
+        &shared::m1_boot_source::m1_boot_source_digest(source),
+    )
+    .map_err(|_| RawImageBuildError::InvalidManifest)?;
+    let bundle = view.system_bundle();
+    let image = bundle
+        .object_bytes(35)
+        .map_err(|_| RawImageBuildError::InvalidManifest)?;
+    let approved = topology
+        .system()
+        .roots()
+        .root(8)
+        .ok_or(RawImageBuildError::InvalidManifest)?;
+    if shared::boot_bundle::boot_object_digest(
+        shared::boot_bundle::BootObjectKind::RootImageBytes,
+        image,
+    ) != approved.root_image_bytes_digest
+    {
+        return Err(RawImageBuildError::InvalidManifest);
+    }
+    let plan = shared::boot_root::RootImagePlanView::parse(
+        bundle
+            .object_bytes(32)
+            .map_err(|_| RawImageBuildError::InvalidManifest)?,
+    )
+    .map_err(|_| RawImageBuildError::InvalidManifest)?;
+    let provision = plan
+        .validate_image_bytes(35, image)
+        .map_err(|_| RawImageBuildError::InvalidManifest)?
+        .assembler_boot_provisioning()
+        .map_err(|_| RawImageBuildError::InvalidManifest)?;
+    if provision.binding() != manifest.bootstrap_catalog_binding() {
+        return Err(RawImageBuildError::InvalidManifest);
+    }
+    let selected = provision.source_selection();
+    if selected != native_source.map(|source| source.selection()) {
+        return Err(RawImageBuildError::InvalidManifest);
+    }
+    if let Some(source) = native_source {
+        source
+            .selection()
+            .check_source(source.bytes())
+            .map_err(|_| RawImageBuildError::InvalidManifest)?;
+        let profile = shared::boot_policy::M1AssemblerRootBuildProfile::new(
+            topology.raw_store_root_build_profile(),
+            true,
+            approved.root_role_id,
+        )
+        .and_then(|profile| profile.with_source(source.selection()))
+        .ok_or(RawImageBuildError::InvalidManifest)?;
+        if source.selection().workspace() != approved.system_workspace_id
+            || source.selection().workspace_generation() != approved.workspace_generation
+            || shared::system_boot::m1_assembler_ready_contract_digest(profile)
+                != approved.ready_contract_digest
+        {
+            return Err(RawImageBuildError::InvalidManifest);
+        }
+    }
     let signing_der = fs::read(boot_signing_key_path)?;
     let signing = SigningKey::from_pkcs8_der(&signing_der)
         .map_err(|_| RawImageBuildError::InvalidSigningKey)?;
@@ -225,6 +286,7 @@ pub fn write_m1_raw_image(
         manifest.bootstrap_catalog_binding(),
         packages,
         manifest.provenance_policy(),
+        native_source,
     )
     .map_err(RawImageBuildError::BootstrapProvision)?;
     let mut output =
@@ -361,6 +423,7 @@ fn write_validated_bundle(
                 manifest.bootstrap_catalog_binding(),
                 packages,
                 manifest.provenance_policy(),
+                None,
             )
             .map_err(RawImageBuildError::BootstrapProvision)
         })
@@ -681,6 +744,7 @@ mod tests {
             manifest.bootstrap_catalog_binding(),
             &packages,
             manifest.provenance_policy(),
+            None,
         )
         .unwrap();
         write_validated_bundle(
@@ -803,7 +867,17 @@ mod tests {
         let output = directory.path.join("m1.raw");
         let missing_key = directory.path.join("absent-key.der");
         let call = |manifest, bytes| {
-            write_m1_raw_image(manifest, &[], 7, &missing_key, &output, bytes, &[], &[])
+            write_m1_raw_image(
+                manifest,
+                &[],
+                7,
+                &missing_key,
+                &output,
+                bytes,
+                &[],
+                &[],
+                None,
+            )
         };
         assert!(matches!(
             call(crate::qemu_virt_m1_c3::manifest(), 1),

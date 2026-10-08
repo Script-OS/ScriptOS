@@ -4,7 +4,8 @@ mod build_c3_common;
 use ed25519_dalek::{pkcs8::DecodePrivateKey, SigningKey};
 use packaging::{
     c3_profile::{
-        emit_m1_assembler_root_source, emit_m1_machine_manifest_source, emit_m1_raw_store_root_source,
+        emit_m1_assembler_root_source, emit_m1_machine_manifest_source,
+        emit_m1_raw_store_root_source,
     },
     c3_system_boot::C3SystemRootBuildPolicy,
     kernel_elf::{build_kernel_elf_artifact, KernelElfBuildPolicy},
@@ -12,8 +13,8 @@ use packaging::{
     m1_normal_boot::build_m1_normal_root_artifacts,
     m1_system_boot::build_m1_system_root_artifacts,
     qemu_virt_m1_c3 as machine,
-    system_root_package::{NativeBuildContract, SystemRootBuildProvenance},
     raw_image::write_m1_raw_image,
+    system_root_package::{NativeBuildContract, SystemRootBuildProvenance},
 };
 use shared::{
     boot_bundle::{boot_object_digest, BootObjectKind},
@@ -125,7 +126,8 @@ fn machine_input() -> String {
         ),
         (
             machine::m1_raw_store_root_profile(),
-            machine::bootstrap_catalog_binding()
+            machine::bootstrap_catalog_binding(),
+            machine::m1_system_native_source_selection()
         ),
         (
             root_policies(machine::M1_SYSTEM_STACK_BYTES, machine::M1_WORKSPACE_IDS[0]),
@@ -142,11 +144,27 @@ fn machine_input() -> String {
     )
 }
 
+fn checked_native_source() -> Result<packaging::boot_native_source::CheckedBootNativeSource, String>
+{
+    let fixture = packaging::boot_native_source::qemu_system_source_fixture()
+        .map_err(|e| format!("checked native source rejected: {e:?}"))?;
+    if fixture.selection() != machine::m1_system_native_source_selection() {
+        return Err("native source differs from independent pre-ELF machine selection".into());
+    }
+    Ok(fixture)
+}
+
 fn run(args: Vec<std::ffi::OsString>) -> Result<(), String> {
     let phase = args
         .first()
         .and_then(|s| s.to_str())
         .ok_or("missing phase")?;
+    let native_source = checked_native_source()?;
+    let assembler_profile =
+        M1AssemblerRootBuildProfile::new(machine::m1_raw_store_root_profile(), true, 11)
+            .unwrap()
+            .with_source(native_source.selection())
+            .ok_or("invalid machine source domain")?;
     if phase == "root-profiles" && args.len() == 2 {
         let output = PathBuf::from(&args[1]);
         let raw = machine::m1_raw_store_root_profile();
@@ -154,9 +172,7 @@ fn run(args: Vec<std::ffi::OsString>) -> Result<(), String> {
             ("raw-store.rs", emit_m1_raw_store_root_source(raw)),
             (
                 "system-assembler.rs",
-                emit_m1_assembler_root_source(
-                    M1AssemblerRootBuildProfile::new(raw, true, 11).unwrap(),
-                ),
+                emit_m1_assembler_root_source(assembler_profile),
             ),
             (
                 "normal-assembler.rs",
@@ -174,6 +190,11 @@ fn run(args: Vec<std::ffi::OsString>) -> Result<(), String> {
         write(
             &output.join("machine-input.txt"),
             machine_input().as_bytes(),
+        )?;
+        write(&output.join("ordinary-source.bin"), &native_source.bytes())?;
+        write(
+            &output.join("ordinary-selection.bin"),
+            &native_source.selection().to_bytes(),
         )?;
         for (name, source) in sources {
             write(&output.join(name), source.as_bytes())?;
@@ -263,7 +284,7 @@ fn run(args: Vec<std::ffi::OsString>) -> Result<(), String> {
         core::array::from_fn(provenance),
         machine::bootstrap_catalog_binding(),
         &machine::TRUSTED_PROVENANCE_KEYS,
-        raw,
+        assembler_profile,
         &memory[0],
     )
     .map_err(|e| format!("SYSTEM roots rejected: {e:?}"))?;
@@ -393,7 +414,10 @@ fn run(args: Vec<std::ffi::OsString>) -> Result<(), String> {
     let manifest_source = emit_m1_machine_manifest_source(manifest)
         .map_err(|e| format!("final Manifest source rejected: {e:?}"))?;
     new_directory(&output)?;
-    write(&output.join("machine-manifest.rs"), manifest_source.as_bytes())?;
+    write(
+        &output.join("machine-manifest.rs"),
+        manifest_source.as_bytes(),
+    )?;
     write(
         &output.join("manifest.txt"),
         format!("{manifest:#?}\n").as_bytes(),
@@ -423,6 +447,7 @@ fn run(args: Vec<std::ffi::OsString>) -> Result<(), String> {
         machine::RAW_IMAGE_BYTES,
         include_bytes!("../../../../machines/qemu-virt-m1-catalog.bin"),
         &build_c3_common::bootstrap_packages(),
+        Some(&native_source),
     )
     .map_err(|error| format!("M1 raw image rejected: {error}"))?;
     Ok(())

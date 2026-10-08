@@ -2436,3 +2436,39 @@ pub fn kernel_bootstrap_policy() -> ([u8; 32], KernelBootstrapPlacementProfile) 
             .expect("the canonical C3 machine manifest has a single-kernel placement"),
     )
 }
+
+/// Independent pre-ELF machine selection for the first SYSTEM immutable source input.
+/// This does not approve a runtime Assembly or grant launch authority.
+pub fn m1_system_native_source_selection() -> shared::boot_native_source::BootNativeSourceSelection
+{
+    shared::boot_native_source::BootNativeSourceSelection::new(
+        M1_WORKSPACE_IDS[0],
+        1,
+        shared::raw_store::RawStoreDomainId::new(4).unwrap(),
+        1004,
+        shared::native_action::NativeActionReference {
+            source_object_id: [
+                0xa2, 0xc2, 0xf8, 0x54, 0xcd, 0xdf, 0x55, 0xb8, 0xe3, 0xa7, 0x81, 0x89, 0xa9, 0x12,
+                0xb2, 0x26, 0x96, 0xcf, 0xeb, 0x54, 0xf0, 0xa5, 0xec, 0x5c, 0x3d, 0x7a, 0x0a, 0x20,
+                0x57, 0xc6, 0xdf, 0x19,
+            ],
+            realm: shared::native_action::DeploymentRealm::System,
+            name: "run",
+        },
+        shared::startup_abi::EntryContractId::new([0x77; 16]).unwrap(),
+        shared::resource_policy::ResourceLimits {
+            period_ns: 1000,
+            cpu_time_ns: 1000,
+            io_bytes: 0,
+            virtual_pages: 8,
+            preserve_pages: 8,
+            resident_pages: 8,
+            io_queue_entries: 0,
+            processes: 1,
+            threads: 1,
+            handle_entries: 2,
+            inbound_invocations: 0,
+        },
+    )
+    .expect("canonical independent machine source selection")
+}

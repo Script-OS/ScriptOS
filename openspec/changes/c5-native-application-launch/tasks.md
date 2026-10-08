@@ -1,6 +1,6 @@
 # Tasks: 普通SYSTEM与用户Native启动
 
-> 本 change 包含设计交接和一个范围受限的 F1 common kernel/wire 实施切片。勾选只表示对应切片及证据已完成，不代表 exact ordinary target producer、普通 MM Prepared、guest 或完整 F1/F5/M1 已交付。后续步骤见[implementation-plan.md](implementation-plan.md)；领取前投影当前切片并检查 umbrella phase，不得因本文件的局部完成项归档本 change。
+> 本 change 包含设计交接、范围受限的 F1 common kernel/wire 和 boot source 输入实施切片。勾选只表示对应切片及证据已完成；source 的真实 guest 验收不代表 exact ordinary target producer、普通 MM Prepared、普通应用 guest 或完整 F1/F5/M1 已交付。后续步骤见[implementation-plan.md](implementation-plan.md)；领取前投影当前切片并检查 umbrella phase，不得因本文件的局部完成项归档本 change。
 
 ## 1. Design handoff
 
@@ -10,11 +10,12 @@
 
 ## 2. F1 prerequisites and bounded common slice
 
+- [x] 2.1.1 沿原 typed machine/packaging、RawStore 自域与唯一 assembler 恢复链交付机器批准的 immutable source 实际读取和固定：exact Action/EntryContract/ResourceLimits 与 workspace/generation/domain/source bytes 同源；原 root image/final Manifest 全字段批准，真实 claim/Ref 保留，无 later Head/name fallback，原临时 heap/window 有界。范围与拒绝门见[实施设计](boot-source-input-design.md)；真实 20-call producer、首次/重启 SYSTEM9 各 21 events，以及只缺 business Ref 的合法 RawStore 上 8 Ready 后 Source stage 拒绝 19 events 见[实施证据](evidence/20261008-f1-boot-source-input.md)。负向只观察 ReadyFailed request，未观察 D90 completion。本项不产生 LaunchAuthority/MM Prepared，不把 BootstrapPreparationHead 冒称 AssemblyHead；完整 2.1/F1/F2/BP1/BP2/BP3 继续开放。
 - [ ] 2.1 与 BP1 共用一个可持久重建的 exact ordinary target 引用合同：从已批准的不可变 Assembly 和 checked deployment 导出，不把 PackageManifest Entry、host 组合 instance 序号或名称当作独立启动权；覆盖普通 SYSTEM 与 User 两类目标并分别认证其机器 scoped grant / admission 来源。更新 BP1 node 与 BP2 选择记录后，由实际 launch consumer 核对同一目标。共同 SYSTEM/User 静态部署域、Action 选择和 load-plan 的 v2 前置沿原 checker/import 实现；它们尚不能提供获批准的持久 exact target 或 machine scoped grant。普通 SYSTEM 的 kernel/wire identity slice 已在 2.2 完成。见[BP1 开放项](../c5-service-startup-blueprint/tasks.md)。局部交付、完整测试、失败迭代与清理见[静态部署域证据](evidence/20261006-f1-static-deployment-realms.md)；本项保持开放。
 - [x] 2.2 完成 bounded ordinary SYSTEM identity common kernel/wire slice：sealed `ExecutionSubject::System { assembly: AssemblyRevision, package_instance: PackageInstanceId }` 经与 User 共用的 Assembler StartPrepare/Stage/Commit 路径和 `ServicePager`；精确校验 scope/context/issuer/layout/charge owner 并执行 canonical 编解码；共同消费者覆盖 `SealedCaller`、Receive、Fault、Audit 与 ordinary exit，BootServiceSet 专用 gate 拒绝 System。该切片交付时 Native ABI revision 固定为 11（规范 v11.1）；4.1 的普通 ProcessSelf 切片交付时硬切至 12；当前 Native major 为 13（[规范 v13.0](../../../docs/interfaces/kernel-abi/native-abi-v13.0.md)），继承普通 ProcessSelf staging 条款并要求 executable/descriptor exact 13，拒绝旧 major。Receive revision 3、Fault revision 2、AuditRecord revision 2（规范 v2.1）；UserRecord/Membership schema 1 继续拒绝 System。相关真实 fixtures 已重建并签名，current golden/catalog inputs 已同步，见[F1 SYSTEM identity evidence](evidence/20261005-f1-system-identity.md)。此项仅完成 kernel/wire slice，不包括 immutable Assembly/exact target producer、machine grant/mint producer、普通 MM Prepared 或 guest 交付；因此 2.1 与完整 F1 保持开放。
 - [x] 2.3 修复 F1 引入的独立 `sos-kernel` binary 构建门：`proc::active_runtime_caller` 跨 Rust crate 调用 library 的 `ExecutionSubject::matches_issuer`，而固定 bc5c 实现为 `pub(crate)`，导致 none-elf 普通 kernel binary 的 E0624；此前 lib tests 与 `sos-kernel-formal-c3` build 未覆盖该入口。保留同一 exact subject/issuer/package predicate 和单一判定来源，仅提供有文档的必要跨 crate 可见性，不扩展 authority/mint 或复制判定。实际 binary cross build RC=0；原正式脚本复跑越过该门后在 checked profile 比较门 RC=1。发现见[独立复验](../poc-to-target-cutover/reviews/20261005-f1-system-identity-review.md)，完整命令、RC、实际 ELF 与失败/成功日志见[修复证据](evidence/20261005-f1-kernel-binary-visibility.md)。本勾选只关闭独立 binary 编译门，不代签整代 profile/guest。
 
-原 2.1 的 [host 持久引用切片](evidence/20261006-f1-pinned-action-reference.md)已共用共享 112-byte `{RawObjectId, realm, declaration name}`、完整 SOSWSEL2 导出/核对与原 LoadPlan 重建；BP1 DAG 已硬切 v2。源 payload 超过原 256 KiB 则明确拒绝；无 later Head 回退或 host ordinal 持久化。来源独立认证与实际读取、完整闭包强保留、BP2 选择、machine grant/User admission、整图准入及真实 launch 尚未接通，2.1 继续开放。
+原 2.1 的 [host 持久引用切片](evidence/20261006-f1-pinned-action-reference.md)已共用共享 112-byte `{RawObjectId, realm, declaration name}`、完整 SOSWSEL2 导出/核对与原 LoadPlan 重建；BP1 DAG 已硬切 v2。源 payload 超过原 256 KiB 则明确拒绝；无 later Head 回退或 host ordinal 持久化。机器批准的 SYSTEM source 实际读取与固定已由 2.1.1 交付；普通 exact target/Assembly 来源认证、User admission、完整闭包强保留、BP2 选择、machine scoped grant、整图准入及真实 ordinary launch 尚未接通，2.1 继续开放。
 
 ## 3. F5 implementation prerequisites
 

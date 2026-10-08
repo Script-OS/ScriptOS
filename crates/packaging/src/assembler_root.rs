@@ -25,7 +25,7 @@ use shared::{
 
 use crate::{
     boot_root::{
-        encode_assembler_boot_provisioning_startup_data, encode_execution_context,
+        encode_assembler_boot_provisioning_with_source, encode_execution_context,
         encode_initial_handle_plan, BootRootEncodeError,
     },
     qemu_virt_m1_c3 as machine,
@@ -156,6 +156,13 @@ fn build_assembler_root_objects(
     {
         return Err(AssemblerRootBuildError::InvalidPolicy);
     }
+    let source = m1_profile.and_then(|profile| profile.source_selection());
+    if source.is_some_and(|source| {
+        source.workspace() != policy.system_workspace_id
+            || source.workspace_generation() != policy.workspace_generation
+    }) {
+        return Err(AssemblerRootBuildError::InvalidPolicy);
+    }
     check_m1_assembler_elf_build_profile(elf, m1_profile)?;
     let (root_role_id, ready_contract_digest, start_after_mask) = match m1_profile {
         Some(profile) => (
@@ -173,8 +180,11 @@ fn build_assembler_root_objects(
             ASSEMBLER_START_AFTER_MASK,
         ),
     };
-    let startup_data =
-        encode_assembler_boot_provisioning_startup_data(ASSEMBLER_ENTRY_CONTRACT_ID, catalog)?;
+    let startup_data = encode_assembler_boot_provisioning_with_source(
+        ASSEMBLER_ENTRY_CONTRACT_ID,
+        catalog,
+        source,
+    )?;
     let package_revision_digest = system_root_package_revision_digest(
         elf,
         ASSEMBLER_ENTRY_CONTRACT_ID,
@@ -364,7 +374,14 @@ impl AssemblerRootArtifact {
         let provisioned = startup
             .assembler_boot_provisioning()
             .map_err(|_| AssemblerRootBuildError::InvalidPlan)?;
-        if provisioned.binding() != self.catalog_binding {
+        if provisioned.binding() != self.catalog_binding
+            || provisioned.source_selection()
+                != self.m1_build_profile.and_then(|p| p.source_selection())
+            || provisioned.source_selection().is_some_and(|source| {
+                source.workspace() != context.system_workspace_id
+                    || source.workspace_generation() != context.workspace_generation
+            })
+        {
             return Err(AssemblerRootBuildError::InvalidPlan);
         }
         let [catalog, raw] = shared::system_boot::assembler_storage_mapping_indices(

@@ -4,6 +4,7 @@
 //! and an optional typed BootRoot provisioning region. It never grants identity, handles,
 //! namespace access, or any other authority. Magic stays `SOSSTRT1`; the revision field is 2.
 
+use crate::boot_native_source::BootNativeSourceSelection;
 use crate::bootstrap_catalog::{CatalogBinding, CATALOG_BINDING_BYTES};
 use crate::build_provenance::MAX_TRUSTED_PROVENANCE_KEYS;
 
@@ -19,6 +20,8 @@ pub const STARTUP_MAPPING_ALIGNMENT: u64 = 4096;
 pub const STARTUP_PROVISIONING_KIND_ABSENT: u32 = 0;
 pub const STARTUP_PROVISIONING_KIND_PACKAGE: u32 = 1;
 pub const STARTUP_PROVISIONING_KIND_ASSEMBLER: u32 = 2;
+pub const ASSEMBLER_PROVISIONING_BYTES: usize =
+    CATALOG_BINDING_BYTES + crate::boot_native_source::BYTES;
 pub const STARTUP_PROVENANCE_TRUST_HEADER_BYTES: usize = 16;
 pub const STARTUP_PROVENANCE_TRUST_KEY_BYTES: usize = 64;
 
@@ -140,11 +143,15 @@ impl<'a> PackageBootProvisioning<'a> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AssemblerBootProvisioning {
     binding: CatalogBinding,
+    source: Option<BootNativeSourceSelection>,
 }
 
 impl AssemblerBootProvisioning {
     pub const fn binding(self) -> CatalogBinding {
         self.binding
+    }
+    pub const fn source_selection(self) -> Option<BootNativeSourceSelection> {
+        self.source
     }
 }
 
@@ -435,16 +442,26 @@ impl<'a> StartupDataView<'a> {
         if region.kind != STARTUP_PROVISIONING_KIND_ASSEMBLER {
             return Err(StartupDataError::InvalidProvisioning);
         }
+        let source_bytes = &region.bytes[CATALOG_BINDING_BYTES..];
+        let source = if source_bytes.iter().all(|byte| *byte == 0) {
+            None
+        } else {
+            Some(
+                BootNativeSourceSelection::parse(source_bytes)
+                    .map_err(|_| StartupDataError::InvalidProvisioning)?,
+            )
+        };
         Ok(AssemblerBootProvisioning {
-            binding: CatalogBinding::from_bytes(region.bytes)
+            binding: CatalogBinding::from_bytes(&region.bytes[..CATALOG_BINDING_BYTES])
                 .map_err(|_| StartupDataError::InvalidProvisioning)?,
+            source,
         })
     }
 }
 
 fn provisioning_len_is_canonical(kind: u32, len: usize) -> bool {
     match kind {
-        STARTUP_PROVISIONING_KIND_ASSEMBLER => len == CATALOG_BINDING_BYTES,
+        STARTUP_PROVISIONING_KIND_ASSEMBLER => len == ASSEMBLER_PROVISIONING_BYTES,
         STARTUP_PROVISIONING_KIND_PACKAGE => {
             if len < CATALOG_BINDING_BYTES + STARTUP_PROVENANCE_TRUST_HEADER_BYTES {
                 return false;
@@ -738,7 +755,17 @@ mod tests {
             StartupDataError::InvalidProvisioning
         );
 
-        let assembler = with_provisioning(STARTUP_PROVISIONING_KIND_ASSEMBLER, &binding.to_bytes());
+        let mut assembler_payload = binding.to_bytes().to_vec();
+        assembler_payload.resize(ASSEMBLER_PROVISIONING_BYTES, 0);
+        let assembler = with_provisioning(STARTUP_PROVISIONING_KIND_ASSEMBLER, &assembler_payload);
+        assert_eq!(
+            StartupDataView::parse(&with_provisioning(
+                STARTUP_PROVISIONING_KIND_ASSEMBLER,
+                &binding.to_bytes()
+            ))
+            .unwrap_err(),
+            StartupDataError::InvalidProvisioning
+        );
         let view = StartupDataView::parse(&assembler).unwrap();
         assert_eq!(
             view.assembler_boot_provisioning().unwrap().binding(),

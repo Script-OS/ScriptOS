@@ -142,7 +142,15 @@ fn build(
         provenance_rows(key),
         catalog(),
         &trusted,
-        profile,
+        shared::boot_policy::M1AssemblerRootBuildProfile::new(
+            profile,
+            true,
+            profile
+                .boot_binding(shared::boot_policy::M1RawStoreCaller::SystemAssembler)
+                .unwrap()
+                .root_role_id,
+        )
+        .ok_or(BootBundleAssemblyError::InvalidArtifactProfile)?,
         &memory(&memory_roots()),
     )
 }
@@ -192,7 +200,7 @@ fn m1_system_preflight_rejects_mixed_deployment_and_raw_profile_before_elf_parsi
                 attestations,
                 catalog(),
                 &[TrustedProvenanceKey::from_public_key(key.verifying_key().to_bytes()).unwrap()],
-                raw,
+                shared::boot_policy::M1AssemblerRootBuildProfile::new(raw, true, raw.boot_binding(shared::boot_policy::M1RawStoreCaller::SystemAssembler).unwrap().root_role_id).unwrap(),
                 &memory(&memory_roots()),
             ),
             Err(BootBundleAssemblyError::InvalidArtifact { root_index }) if root_index == index
@@ -298,7 +306,14 @@ fn m1_system_real_elfs_build_and_export_all_nine_local_artifacts() {
             provenance_rows(&key),
             binding,
             &trusted,
-            raw,
+            shared::boot_policy::M1AssemblerRootBuildProfile::new(
+                raw,
+                true,
+                raw.boot_binding(shared::boot_policy::M1RawStoreCaller::SystemAssembler)
+                    .unwrap()
+                    .root_role_id,
+            )
+            .unwrap(),
             memory,
         )
     };
@@ -464,7 +479,14 @@ fn m1_system_real_elfs_build_and_export_all_nine_local_artifacts() {
             wrong_signer,
             catalog(),
             &trusted,
-            raw,
+            shared::boot_policy::M1AssemblerRootBuildProfile::new(
+                raw,
+                true,
+                raw.boot_binding(shared::boot_policy::M1RawStoreCaller::SystemAssembler)
+                    .unwrap()
+                    .root_role_id
+            )
+            .unwrap(),
             &memory(&memory_roots()),
         ),
         Err(BootBundleAssemblyError::InvalidProvenance { root_index: 8, .. })
@@ -485,7 +507,8 @@ fn m1_system_real_elfs_build_and_export_all_nine_local_artifacts() {
         Err(BootBundleAssemblyError::InvalidArtifact { root_index: 4 })
     ));
     let mut wrong_stored_profile = built.clone();
-    wrong_stored_profile.raw_profile = changed_rows;
+    wrong_stored_profile.assembler_profile =
+        shared::boot_policy::M1AssemblerRootBuildProfile::new(changed_rows, true, 11).unwrap();
     assert!(matches!(
         wrong_stored_profile.root_profiles(),
         Err(BootBundleAssemblyError::InvalidArtifact { root_index: 5 })

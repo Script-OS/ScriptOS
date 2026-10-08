@@ -4,7 +4,7 @@
 use crate::atomic_file::AtomicNewFile;
 use crate::dependency_bindings::PackageInput;
 use crate::raw_store_image::{
-    prepare_seeded_raw_store_image, RawStoreImageBuildSpec, RawStoreSeedRef,
+    prepare_seeded_raw_store_image_domains, RawStoreImageBuildSpec, RawStoreSeedRef,
 };
 use shared::bootstrap_catalog::CatalogBinding;
 use shared::machine_generation::ProvenanceTrustPolicy;
@@ -40,7 +40,7 @@ pub fn build_image(
     packages: &[Package<'_>],
     policy: ProvenanceTrustPolicy<'_>,
 ) -> Result<(), Error> {
-    let output = prepare_image(spec, catalog, expected, packages, policy)?;
+    let output = prepare_image(spec, catalog, expected, packages, policy, None)?;
     output
         .publish()
         .map_err(crate::raw_store_image::map_publish_error)
@@ -53,7 +53,17 @@ pub(crate) fn prepare_image(
     expected: CatalogBinding,
     packages: &[Package<'_>],
     policy: ProvenanceTrustPolicy<'_>,
+    source: Option<&crate::boot_native_source::CheckedBootNativeSource>,
 ) -> Result<AtomicNewFile, Error> {
+    if let Some(source) = source {
+        source
+            .selection()
+            .check_source(source.bytes())
+            .map_err(|_| Error::Input)?;
+        if source.selection().domain() == shared::system_boot::PACKAGE_RAW_STORE_DOMAIN {
+            return Err(Error::Input);
+        }
+    }
     expected
         .check_catalog(spec.store_id, catalog)
         .map_err(|e| Error::Catalog(crate::bootstrap_catalog::Error::Wire(e)))?;
@@ -145,13 +155,22 @@ pub(crate) fn prepare_image(
         .map(|(key, object_id)| RawStoreSeedRef { key, object_id })
         .collect();
     // D125's C4 Package domain; this is an offline authoring selector, never a caller credential.
-    prepare_seeded_raw_store_image(
-        spec,
+    let mut seeds = vec![(
         shared::system_boot::PACKAGE_RAW_STORE_DOMAIN,
-        &payloads,
-        &references,
-    )
-    .map_err(Error::Raw)
+        payloads.as_slice(),
+        references.as_slice(),
+    )];
+    let source_objects;
+    let source_refs;
+    if let Some(source) = source {
+        source_objects = [source.bytes()];
+        source_refs = [RawStoreSeedRef {
+            key: source.selection().retention_ref_key(),
+            object_id: source.selection().action().source_object_id,
+        }];
+        seeds.push((source.selection().domain(), &source_objects, &source_refs));
+    }
+    prepare_seeded_raw_store_image_domains(spec, &seeds).map_err(Error::Raw)
 }
 
 fn insert(objects: &mut BTreeMap<[u8; 32], Vec<u8>>, bytes: &[u8]) -> Result<[u8; 32], Error> {
