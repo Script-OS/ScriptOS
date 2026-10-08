@@ -28,3 +28,7 @@
 新native target v10在17输出冻结后清理1597711201字节，输出和protected firmware哈希前后不变。任务文本初次采用ASCII冒号导致准备断言失败，产品/test已采用并格式完成；随后修正中文冒号，host20源码未变化，诊断保留于adoption收据。
 
 本轮没有执行新guest，未签署正式容量失败复合route或完整formal ABI；原源码route的前后二次Arena重核与future wake门保持。静态资源门不代签持续压力、maintenance reserve、NORMAL B3、完整A3或M1。
+
+## 归档 v2 修正
+
+v1 manifest 的 `external_references.native_target_cleanup` 误指 v9；归档 payload 内的 v10 清理收据正确。v2 将外部引用绑定实际 v10（清理1597711201字节，retained manifest SHA `e49f04f870ffbeaf35e4a88abe78460db7110618b7bd3fba21993f9481ea6dd3`），重新逐成员封存。原 manifest、part 与 runner 保留于外部 v1 evidence；原版本亦在提交 `5b405476` 中。产品源码未改，不重复运行测试或构建。

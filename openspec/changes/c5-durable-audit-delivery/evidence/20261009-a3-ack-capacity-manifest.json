@@ -1,33 +1,33 @@
 {
-  "actual_member_count": 926,
-  "actual_raw_member_bytes": 261149391,
+  "actual_member_count": 928,
+  "actual_raw_member_bytes": 261161798,
   "all_original_members_stable_after_archive": true,
   "all_parts_rejoined_and_all_members_sha256_verified": true,
-  "compressed_stream_bytes": 38974172,
-  "compressed_stream_sha256": "5fba565ff144a66365d623a7fdfda7b7fec886842ca8c6648e924348da9a8f23",
+  "compressed_stream_bytes": 38974459,
+  "compressed_stream_sha256": "7c166ed655dd270853fb7417ce108731829bcfd7c192cf544934f0750e2cee3b",
   "curation_draft_is_proposal_not_actual_receipt": true,
-  "elapsed_seconds": 2.9433600419979484,
+  "elapsed_seconds": 3.1141576659974817,
   "external_compiler_rlib_blobs_archived": false,
   "external_references": {
     "compiler_rlib_tool_blobs_archived": false,
     "gate_compiler_and_tool_identities": "exact bytes/hash/path in actual gate receipts; external tool blobs omitted",
     "native_target_cleanup": {
       "all_17_retained_outputs_unchanged_after": true,
-      "elapsed_seconds": 0.17991866699958337,
-      "free_after": 79683457024,
-      "free_before": 78098903040,
-      "owned_target": "/Users/lordcasser/workspace/scriptos-build-owned/audit-durable-native-20261008-v9",
+      "elapsed_seconds": 0.18879912500051432,
+      "free_after": 66027057152,
+      "free_before": 64440922112,
+      "owned_target": "/Users/lordcasser/workspace/scriptos-build-owned/audit-durable-native-20261008-v10",
       "protected_firmware": {
         "bytes": 249856,
         "path": "/Users/lordcasser/workspace/projects/ScriptOS/crates/boot/target/fw/rustsbi-prototyper.bin",
         "sha256": "e176b0bb6e38bf2d8a044737fb106d52bd9a8b3f84bf138e06eeed7426408d6b"
       },
       "protected_firmware_unchanged_after": true,
-      "removed_logical_file_bytes": 1597704419,
+      "removed_logical_file_bytes": 1597711201,
       "retained_manifest": {
-        "bytes": 116374,
-        "path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/producer-retained-v9.json",
-        "sha256": "4ce1c09fa208169796214709731bb8ab161cd43c44a2c8abb2b0a025d68749de"
+        "bytes": 116429,
+        "path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/producer-retained-v10.json",
+        "sha256": "e49f04f870ffbeaf35e4a88abe78460db7110618b7bd3fba21993f9481ea6dd3"
       },
       "target_removed": true
     },
@@ -91,9 +91,9 @@
       "manifest_sha256": "dd3901ffadfb968135ec803e65d89c56e4ee508878ccb8203256adf8d6cfaae5"
     }
   },
-  "inventory_sha256": "8693b395b26f6046699c1d2250473e3235e379c3614ce527ccd97550d54ed115",
+  "inventory_sha256": "4d7712cbe739a3b7a21aa21bd85127e60bc092e310eb5b453667d71cd5b24ae8",
   "maximum_part_bytes": 41943040,
-  "member_count": 925,
+  "member_count": 927,
   "members": [
     {
       "archive_path": "audit-durable-20261008-v1/a3-ack-acceptance-v1.json",
@@ -113,6 +113,16 @@
       "reason": "source snapshots, toolchain, completed summary, runner, and ack adoption record",
       "sha256": "12537044cfabb6d7703c7ffe6cfd6b6174d5bb380e514f81ad307da48db6ed73",
       "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-ack-adoption-v1.json"
+    },
+    {
+      "archive_path": "audit-durable-20261008-v1/a3-ack-archive-correction-v2.json",
+      "bytes": 1431,
+      "categories": [
+        "actual completed runner/receipt/source/history"
+      ],
+      "mode": 420,
+      "sha256": "c5a411d7b9d507b09790267eea7c626006ac00b178823ebb63dcade6ae4155db",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-ack-archive-correction-v2.json"
     },
     {
       "archive_path": "audit-durable-20261008-v1/completed-tests-v20.json",
@@ -2421,6 +2431,16 @@
       "mode": 420,
       "sha256": "1764e4c687485871d05aeb7fc5b379d57497bc70a57757b28eaa94aefb7a7688",
       "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/runners/a3-ack-archive-v1.py"
+    },
+    {
+      "archive_path": "audit-durable-20261008-v1/runners/a3-ack-archive-v2.py",
+      "bytes": 9630,
+      "categories": [
+        "actual completed runner/receipt/source/history"
+      ],
+      "mode": 420,
+      "sha256": "4e19d86e24103bc54ebb7d90adab4992807dac0f90967d2395f3f48566452a9f",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/runners/a3-ack-archive-v2.py"
     },
     {
       "archive_path": "audit-durable-20261008-v1/runners/host-v20.py",
@@ -8430,12 +8450,12 @@
     },
     {
       "archive_path": "closure-docs/openspec/changes/c5-durable-audit-delivery/evidence/20261009-a3-ack-capacity.md",
-      "bytes": 2895,
+      "bytes": 3371,
       "categories": [
         "bounded 2.3b acceptance documentation"
       ],
       "mode": 420,
-      "sha256": "3b6e13857fdc2ed230ba8b978ba308e391861318785627efe59d6c685e2a75bd",
+      "sha256": "db8198a47905d5f6b0c9394bf9879d0cdf34284ede71f1f8222c263b3e61e61c",
       "source_path": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/c5-durable-audit-delivery/evidence/20261009-a3-ack-capacity.md"
     },
     {
@@ -8688,13 +8708,13 @@
   ],
   "parts": [
     {
-      "bytes": 38974172,
+      "bytes": 38974459,
       "path": "openspec/changes/c5-durable-audit-delivery/evidence/20261009-a3-ack-capacity.tar.gz.part-001",
-      "sha256": "5fba565ff144a66365d623a7fdfda7b7fec886842ca8c6648e924348da9a8f23"
+      "sha256": "7c166ed655dd270853fb7417ce108731829bcfd7c192cf544934f0750e2cee3b"
     }
   ],
   "private_der_bytes_read_or_copied": false,
-  "raw_bytes": 260668388,
-  "schema": "ScriptOS A3 acknowledged-cut split evidence archive v1",
+  "raw_bytes": 260679925,
+  "schema": "ScriptOS A3 acknowledged-cut split evidence archive v2",
   "scope": "actual A3 2.3b acknowledged-cut capacity failure closure sub-slice only; no formal composite capacity-failure guest/high-low pressure/reserve/full ABI/full A3/NORMAL B3/M1 acceptance"
 }
