@@ -3275,7 +3275,7 @@ fn package_ranges_finish_whole_current_winner_before_returning_private_bytes() {
     let publication = query_publication(&record);
     let objects = native_content_objects(parsed.manifest(), None);
     let end = AbsoluteDeadline::new(100_000, 1);
-    for (request, selected, mapping) in [
+    for (request, selected) in [
         (
             P::ReadRecordRange {
                 revision: publication.revision,
@@ -3285,7 +3285,6 @@ fn package_ranges_finish_whole_current_winner_before_returning_private_bytes() {
                 buffer: BUFFER,
             },
             record.as_slice(),
-            None,
         ),
         (
             P::ReadContentRange {
@@ -3297,7 +3296,6 @@ fn package_ranges_finish_whole_current_winner_before_returning_private_bytes() {
                 buffer: BUFFER,
             },
             objects[1],
-            parsed.object_mapping(1),
         ),
         (
             P::ReadProvenanceRange {
@@ -3308,22 +3306,13 @@ fn package_ranges_finish_whole_current_winner_before_returning_private_bytes() {
                 buffer: BUFFER,
             },
             CONSUMER_PROVENANCE,
-            Some(parsed.provenance_mapping()),
         ),
     ] {
         let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
         let owner = page.0.as_mut_ptr();
+        // The existing record walk covers every content mapping and the complete provenance
+        // blob. The selected range must be sliced during that walk, with no second mapping pass.
         let mut script = query_script(&record, &storage);
-        if let Some(mapping) = mapping {
-            let (selected_walk, done) = mapping_responses(
-                mapping,
-                selected.len() as u64,
-                package_manifest::object_hash(selected),
-                &storage,
-            );
-            assert!(done);
-            script.extend(selected_walk);
-        }
         script.push(ref_response(
             revision_ref_key(publication.revision),
             publication.winner_record_id,
@@ -3394,41 +3383,141 @@ fn prefix_query_rejects_corrupt_unrequested_native_suffix() {
 }
 
 #[test]
-fn query_last_ref_must_still_be_the_approved_publication() {
+fn query_last_ref_must_still_be_the_approved_publication_for_every_range_kind() {
     use shared::package_catalog_service::Request as P;
     let policy = fixture_policy_preimage();
     let (record, storage) = native_record(&policy, 1);
     let publication = query_publication(&record);
-    let mut script = query_script(&record, &storage);
-    script.push(ref_response(
-        revision_ref_key(publication.revision),
-        publication.winner_record_id,
-        101,
-    ));
+    let parsed = PackageRecord::parse(&record).unwrap();
+    let cases = [
+        P::ReadRecordRange {
+            revision: publication.revision,
+            record_offset: 0,
+            requested_bytes: 1,
+            buffer_offset: 0,
+            buffer: BUFFER,
+        },
+        P::ReadContentRange {
+            revision: publication.revision,
+            object_index: 1,
+            content_offset: 0,
+            requested_bytes: 1,
+            buffer_offset: 0,
+            buffer: BUFFER,
+        },
+        P::ReadProvenanceRange {
+            revision: publication.revision,
+            provenance_offset: 0,
+            requested_bytes: 1,
+            buffer_offset: 0,
+            buffer: BUFFER,
+        },
+    ];
+    assert!(parsed.object_mapping(1).is_some());
+    for request in cases {
+        let mut script = query_script(&record, &storage);
+        script.push(ref_response(
+            revision_ref_key(publication.revision),
+            publication.winner_record_id,
+            101,
+        ));
+        let calls = script.len();
+        let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+        let owner = page.0.as_mut_ptr();
+        let mut fake = Fake::new(owner, script);
+        let mut output = [0xa5; 1];
+        assert_eq!(
+            query_range(
+                &record,
+                &policy,
+                request,
+                AbsoluteDeadline::new(100_000, 1),
+                owner,
+                &mut fake,
+                &mut output,
+            ),
+            Err(WinnerRecordError::Read(Error::Source(ReadError::Body)))
+        );
+        // Private staging may already contain the requested bytes when the final Ref drifts.
+        // The runtime's late Describe and success-only copyout gate protects the external Buffer.
+        assert!(fake.responses.is_empty());
+        assert_eq!(fake.events.iter().filter(|e| **e == Start).count(), calls);
+    }
+}
+
+#[test]
+fn range_query_authenticates_unrequested_provenance_suffix_and_order() {
+    use shared::package_catalog_service::Request as P;
+    let policy = fixture_policy_preimage();
+    let manifest = PackageManifest::parse(CONSUMER_MANIFEST).unwrap();
+    let objects = native_content_objects(&manifest, None);
+    let publication_revision = manifest.revision_digest();
+    let request = |revision| P::ReadProvenanceRange {
+        revision,
+        provenance_offset: 0,
+        requested_bytes: 1,
+        buffer_offset: 0,
+        buffer: BUFFER,
+    };
+
+    // Corrupt only the last signature byte, outside the requested first byte. The record and
+    // object mappings are rebuilt honestly around those exact bytes; full current admission must
+    // reject before the selected prefix can escape.
+    let mut forged = CONSUMER_PROVENANCE.to_vec();
+    forged[BUILD_PROVENANCE_SIGNATURE_OFFSET + 63] ^= 1;
+    let (record, storage) = native_record_with(&policy, CONSUMER_MANIFEST, &objects, &forged, 1);
+    let publication = query_publication(&record);
+    assert_eq!(publication.revision, publication_revision);
     let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
     let owner = page.0.as_mut_ptr();
-    let mut fake = Fake::new(owner, script);
+    let mut fake = Fake::new(owner, query_script(&record, &storage));
     let mut output = [0xa5; 1];
     assert_eq!(
         query_range(
             &record,
             &policy,
-            P::ReadRecordRange {
-                revision: publication.revision,
-                record_offset: 0,
-                requested_bytes: 1,
-                buffer_offset: 0,
-                buffer: BUFFER
-            },
+            request(publication.revision),
             AbsoluteDeadline::new(100_000, 1),
             owner,
             &mut fake,
-            &mut output
+            &mut output,
         ),
-        Err(WinnerRecordError::Read(Error::Source(ReadError::Body)))
+        Err(WinnerRecordError::Provenance(
+            BuildProvenanceError::SignatureMismatch
+        ))
     );
+    assert_eq!(output, [0xa5]);
     assert!(fake.responses.is_empty());
-    // This is private staging only. The runtime must not publish it after this failed check.
+
+    // Two valid attestations in descending lexical order are likewise rejected while serving
+    // only byte zero. This uses the existing signed fixtures and their honest raw mappings.
+    let second = second_attestation();
+    let (first, last) = if CONSUMER_PROVENANCE < second.as_slice() {
+        (CONSUMER_PROVENANCE, second.as_slice())
+    } else {
+        (second.as_slice(), CONSUMER_PROVENANCE)
+    };
+    let reversed: Vec<u8> = [last, first].concat();
+    let (record, storage) = native_record_with(&policy, CONSUMER_MANIFEST, &objects, &reversed, 2);
+    let publication = query_publication(&record);
+    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let owner = page.0.as_mut_ptr();
+    let mut fake = Fake::new(owner, query_script(&record, &storage));
+    let mut output = [0xa5; 1];
+    assert_eq!(
+        query_range(
+            &record,
+            &policy,
+            request(publication.revision),
+            AbsoluteDeadline::new(100_000, 1),
+            owner,
+            &mut fake,
+            &mut output,
+        ),
+        Err(WinnerRecordError::AttestationOrder)
+    );
+    // The first valid slot may already be privately staged before ordering of the full blob fails.
+    assert!(fake.responses.is_empty());
 }
 
 #[test]
@@ -3485,7 +3574,24 @@ fn independent_query_provenance_cap_precedes_all_mapping_reads() {
         budget.admit_record(&PackageRecord::parse(&record).unwrap()),
         Err(WinnerRecordError::Capacity)
     );
-    let (valid, _) = native_record(&policy, 1);
+    let (valid, storage) = native_record(&policy, 1);
+    let parsed = PackageRecord::parse(&valid).unwrap();
+    // The response script includes the original full mapping walk, without any selected replay.
+    // Its exact Raw-call count plus the final Ref is the remaining single-query allowance.
+    let remaining = u32::try_from(record_mapping_responses(&parsed, &storage).len()).unwrap() + 1;
+    let exact = ContentQueryBudget {
+        remaining,
+        ..budget
+    };
+    assert_eq!(exact.admit_record(&parsed), Ok(()));
+    assert_eq!(
+        ContentQueryBudget {
+            remaining: remaining - 1,
+            ..budget
+        }
+        .admit_record(&parsed),
+        Err(WinnerRecordError::Capacity)
+    );
     let no_work = ContentQueryBudget {
         remaining: 1,
         ..budget

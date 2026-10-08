@@ -509,12 +509,9 @@ impl ContentQueryBudget {
                 .checked_add(mapping_read_floor(length)?)
                 .ok_or(WinnerRecordError::Capacity)?;
         }
-        // The first full pass checks every object and provenance. A second selected component
-        // pass extracts the requested range; conservatively reserve another whole pass and Ref.
-        let needed = reads
-            .checked_mul(2)
-            .and_then(|n| n.checked_add(1))
-            .ok_or(WinnerRecordError::Capacity)?;
+        // All mappings are checked once. Range extraction reuses this query's private bytes;
+        // only the final Ref remains after the complete record walk.
+        let needed = reads.checked_add(1).ok_or(WinnerRecordError::Capacity)?;
         if total > PACKAGE_CONTENT_QUERY_MAX_CLOSURE_BYTES || needed > u64::from(self.remaining) {
             return Err(WinnerRecordError::Capacity);
         }
@@ -604,25 +601,22 @@ pub(crate) unsafe fn read_package_range_with(
     execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
 ) -> Result<(u64, usize), WinnerRecordError> {
     use shared::package_catalog_service::Request as PackageRequest;
-    let (revision, offset, requested) = match request {
+    let (revision, requested) = match request {
         PackageRequest::ReadRecordRange {
             revision,
-            record_offset,
             requested_bytes,
             ..
-        } => (revision, record_offset, requested_bytes),
+        } => (revision, requested_bytes),
         PackageRequest::ReadContentRange {
             revision,
-            content_offset,
             requested_bytes,
             ..
-        } => (revision, content_offset, requested_bytes),
+        } => (revision, requested_bytes),
         PackageRequest::ReadProvenanceRange {
             revision,
-            provenance_offset,
             requested_bytes,
             ..
-        } => (revision, provenance_offset, requested_bytes),
+        } => (revision, requested_bytes),
         _ => return Err(WinnerRecordError::InvalidRange),
     };
     if !request.is_canonical()
@@ -693,7 +687,7 @@ pub(crate) unsafe fn read_package_range_with(
     };
     check_ref(&mut budget, execute)?;
     // The original full Native/current-provenance checker is the sole byte-admission gate.
-    let length = unsafe {
+    let range = unsafe {
         verify_record_budgeted_with(
             publication.winner_record_id,
             revision,
@@ -708,90 +702,11 @@ pub(crate) unsafe fn read_package_range_with(
             destination,
             scratch,
             Some(&mut budget),
+            Some((request, output)),
             execute,
         )
     }?;
-    let record = PackageRecord::parse(&destination[..length]).map_err(WinnerRecordError::Record)?;
-    let selected = match request {
-        PackageRequest::ReadRecordRange { .. } => None,
-        PackageRequest::ReadContentRange { object_index, .. } => {
-            let index =
-                usize::try_from(object_index).map_err(|_| WinnerRecordError::InvalidRange)?;
-            let object = record
-                .manifest()
-                .object(index)
-                .ok_or(WinnerRecordError::InvalidRange)?;
-            let mapping = record
-                .object_mapping(index)
-                .ok_or(WinnerRecordError::InvalidRange)?;
-            Some((mapping, object.byte_length, object.hash))
-        }
-        PackageRequest::ReadProvenanceRange { .. } => {
-            let mapping = record.provenance_mapping();
-            Some((mapping, mapping.byte_length(), mapping.object_hash()))
-        }
-        _ => unreachable!(),
-    };
-    let total = selected
-        .as_ref()
-        .map_or(length as u64, |(_, bytes, _)| *bytes);
-    if offset >= total {
-        return Err(WinnerRecordError::InvalidRange);
-    }
-    let copied = core::cmp::min(requested, total - offset) as usize;
-    if let Some((mapping, bytes, hash)) = selected {
-        let requested_end = offset
-            .checked_add(copied as u64)
-            .ok_or(WinnerRecordError::InvalidRange)?;
-        let mut filled = 0usize;
-        // A callback stages only intersections. Even a range in the first fragment must wait
-        // for the whole mapping's final hash, including every unrequested suffix, before success.
-        unsafe {
-            check_mapping_with(
-                &mapping,
-                bytes,
-                hash,
-                scratch,
-                process_self,
-                clock,
-                raw_endpoint,
-                buffer,
-                owner_page,
-                request_ticks,
-                Some(&mut budget),
-                execute,
-                &mut |at, chunk| {
-                    let Some(at) = at else {
-                        return Ok(());
-                    };
-                    let chunk_end = at
-                        .checked_add(chunk.len() as u64)
-                        .ok_or(WinnerRecordError::Capacity)?;
-                    let start = core::cmp::max(offset, at);
-                    let stop = core::cmp::min(requested_end, chunk_end);
-                    if start < stop {
-                        let out_at = usize::try_from(start - offset)
-                            .map_err(|_| WinnerRecordError::Capacity)?;
-                        let in_at =
-                            usize::try_from(start - at).map_err(|_| WinnerRecordError::Capacity)?;
-                        let n = usize::try_from(stop - start)
-                            .map_err(|_| WinnerRecordError::Capacity)?;
-                        output[out_at..out_at + n].copy_from_slice(&chunk[in_at..in_at + n]);
-                        filled = filled.checked_add(n).ok_or(WinnerRecordError::Capacity)?;
-                    }
-                    Ok(())
-                },
-            )
-        }?;
-        if filled != copied {
-            return Err(WinnerRecordError::Storage(
-                package_object_storage::Error::Incomplete,
-            ));
-        }
-    } else {
-        let start = offset as usize;
-        output[..copied].copy_from_slice(&destination[start..start + copied]);
-    }
+    let (total, copied) = range.ok_or(WinnerRecordError::InvalidRange)?;
     check_ref(&mut budget, execute)?;
     // Verify the same outer end after all business reads. Runtime still performs its late
     // Buffer Describe against this deadline before any caller mapping dereference.
@@ -1055,6 +970,7 @@ unsafe fn verify_record_with(
             destination,
             scratch,
             None,
+            None,
             execute,
         )
     }
@@ -1076,8 +992,9 @@ unsafe fn verify_record_budgeted_with(
     destination: &mut [u8],
     scratch: &mut [u8],
     mut budget: Option<&mut ContentQueryBudget>,
+    mut query: Option<(shared::package_catalog_service::Request, &mut [u8])>,
     execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
-) -> Result<usize, WinnerRecordError> {
+) -> Result<Option<(u64, usize)>, WinnerRecordError> {
     // SAFETY: the caller supplies the same sealed handles, owner mapping and scratch.
     let length = unsafe {
         read_object_budgeted_with(
@@ -1104,6 +1021,56 @@ unsafe fn verify_record_budgeted_with(
     if let Some(budget) = budget.as_deref_mut() {
         budget.admit_record(&record)?;
     }
+    // A query borrows private staging only for this complete verification. No verified bytes or
+    // trust observation survive into a later query. Reject invalid geometry before its mappings.
+    let selected_range = if let Some((request, output)) = query.as_ref() {
+        use shared::package_catalog_service::Request as P;
+        if current_trust.is_none() {
+            return Err(WinnerRecordError::InvalidRange);
+        }
+        let (total, offset, requested) = match *request {
+            P::ReadRecordRange {
+                record_offset,
+                requested_bytes,
+                ..
+            } => (length as u64, record_offset, requested_bytes),
+            P::ReadContentRange {
+                object_index,
+                content_offset,
+                requested_bytes,
+                ..
+            } => {
+                let index =
+                    usize::try_from(object_index).map_err(|_| WinnerRecordError::InvalidRange)?;
+                let object = record
+                    .manifest()
+                    .object(index)
+                    .ok_or(WinnerRecordError::InvalidRange)?;
+                (object.byte_length, content_offset, requested_bytes)
+            }
+            P::ReadProvenanceRange {
+                provenance_offset,
+                requested_bytes,
+                ..
+            } => (
+                record.provenance_mapping().byte_length(),
+                provenance_offset,
+                requested_bytes,
+            ),
+            _ => return Err(WinnerRecordError::InvalidRange),
+        };
+        if offset >= total || requested == 0 {
+            return Err(WinnerRecordError::InvalidRange);
+        }
+        let copied = usize::try_from(core::cmp::min(requested, total - offset))
+            .map_err(|_| WinnerRecordError::InvalidRange)?;
+        if copied > output.len() {
+            return Err(WinnerRecordError::InvalidRange);
+        }
+        Some((total, offset, copied))
+    } else {
+        None
+    };
     // Only now walk this record's own storage mappings: revision Ref observation and the
     // selector preimage are independent of a record, but a canonical record may still name
     // missing or hash-mismatched index pages and fragments.
@@ -1180,6 +1147,7 @@ unsafe fn verify_record_budgeted_with(
         }
         None => AttestationWalk::historical(revision, record.attestation_count()),
     };
+    let mut staged_provenance_bytes = 0usize;
     unsafe {
         check_mapping_with(
             &provenance,
@@ -1194,7 +1162,37 @@ unsafe fn verify_record_budgeted_with(
             request_ticks,
             budget.as_deref_mut(),
             execute,
-            &mut |offset, bytes| walk.accept(offset, bytes),
+            &mut |at, bytes| {
+                walk.accept(at, bytes)?;
+                if let Some((
+                    shared::package_catalog_service::Request::ReadProvenanceRange { .. },
+                    output,
+                )) = query.as_mut()
+                {
+                    let Some(at) = at else {
+                        return Ok(());
+                    };
+                    let (_, offset, copied) = selected_range.unwrap();
+                    let chunk_end = at
+                        .checked_add(bytes.len() as u64)
+                        .ok_or(WinnerRecordError::Capacity)?;
+                    let start = core::cmp::max(offset, at);
+                    let stop = core::cmp::min(offset + copied as u64, chunk_end);
+                    if start < stop {
+                        let out_at = usize::try_from(start - offset)
+                            .map_err(|_| WinnerRecordError::Capacity)?;
+                        let in_at =
+                            usize::try_from(start - at).map_err(|_| WinnerRecordError::Capacity)?;
+                        let n = usize::try_from(stop - start)
+                            .map_err(|_| WinnerRecordError::Capacity)?;
+                        output[out_at..out_at + n].copy_from_slice(&bytes[in_at..in_at + n]);
+                        staged_provenance_bytes = staged_provenance_bytes
+                            .checked_add(n)
+                            .ok_or(WinnerRecordError::Capacity)?;
+                    }
+                }
+                Ok(())
+            },
         )
     }?;
     if !walk.is_complete() {
@@ -1209,7 +1207,41 @@ unsafe fn verify_record_budgeted_with(
         package_native_core::native_profile::check_package(manifest, &borrowed)
             .map_err(WinnerRecordError::Profile)?;
     }
-    Ok(length)
+    if let Some((request, output)) = query {
+        use shared::package_catalog_service::Request as P;
+        let (_, offset, copied) = selected_range.unwrap();
+        // All mappings, current provenance and the complete Native profile have passed. These
+        // are the same immutable private bytes supplied to that profile, not a new Raw read.
+        let source = match request {
+            P::ReadRecordRange { .. } => Some(&destination[..length]),
+            P::ReadContentRange { object_index, .. } => Some(
+                objects
+                    .get(
+                        usize::try_from(object_index)
+                            .map_err(|_| WinnerRecordError::InvalidRange)?,
+                    )
+                    .ok_or(WinnerRecordError::InvalidRange)?
+                    .as_slice(),
+            ),
+            P::ReadProvenanceRange { .. } => {
+                if staged_provenance_bytes != copied {
+                    return Err(WinnerRecordError::Storage(
+                        package_object_storage::Error::Incomplete,
+                    ));
+                }
+                None
+            }
+            _ => return Err(WinnerRecordError::InvalidRange),
+        };
+        if let Some(source) = source {
+            let start = usize::try_from(offset).map_err(|_| WinnerRecordError::InvalidRange)?;
+            let bytes = source
+                .get(start..start + copied)
+                .ok_or(WinnerRecordError::InvalidRange)?;
+            output[..copied].copy_from_slice(bytes);
+        }
+    }
+    Ok(selected_range.map(|(total, _, copied)| (total, copied)))
 }
 
 /// Verify one winner record's provenance blob against the independent current selector. Slots are

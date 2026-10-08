@@ -80,6 +80,8 @@ A3原容量失败残留已由2.3b修复：Arena以 `next_sequence - acknowledged
 
 query 的本地 Raw-call 预检按实际单遍 mapping 加最终 Ref 计算；原 closure/provenance 字节上限与绝对截止保持。失败暂存字节不得作为成功返回，短读、错误 total、未请求后缀损坏、provenance 签名/顺序/当前 trust、Native profile、尾 Ref 或 deadline 失败均拒绝。真实测试应核首遍调用次数、Content/Provenance/Record 范围与这些拒绝，再对新服务工件执行原资源准入门；没有 guest 或持续压力时不能签署 2.3d。
 
+2026-10-09 2.3c 实际有限验收：原服务lib完整host-v21 308通过/0失败/0 ignored，633源before/after/frozen与producer-v11全一致；v20→v21只改两个Package helper/测试文件。三类range精确首遍Start数、未请求Native后缀、诚实mapping坏签名/倒序、三类尾Ref漂移及单遍预算边界实际通过，runtime原失败私有staging不发布门也在本suite内。原producer20调用/17输出冻结，新Package VU/call-depth Gate3经独立2.3e修复的完整sort源码guard后通过：126976/131072；原函数/AWK/预算保持。清理native-v11 1597704934字节，输出/FW哈希不变。见[证据](evidence/20261009-a3-package-single-pass.md)。无新guest；2.3d及A3整体/M1仍开放。
+
 ### A3 2.3d — 跨层工作与压力预留
 
 现有 Raw Range 每次读取 claim/object 路径、header 和整个 backing object，原成本为 `H_claim + H_object + 1 + max(1, ceil(object_bytes / 4096))` 次 Block 页读（不含重试）。Package 一页 owner window 将 256 KiB fragment 分成64次 Raw Range，payload 部分即4096次 Block 页读；这是声明尺寸下算术模型，尚未作为合法 Native fixture 或实际 guest 溢出证明。Package 的2048 Raw-call预算不会限制这些 nested Block 调用；同一个较早 Pending 未终结前，原闭合前缀 Ack 不能越过它。DescribeCapacity 的 claim 扫描也属同一问题。
