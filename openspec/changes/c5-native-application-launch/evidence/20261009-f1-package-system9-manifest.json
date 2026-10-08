@@ -1,0 +1,500 @@
+{
+  "actual_member_count": 48,
+  "actual_raw_member_bytes": 103025414,
+  "actual_run": {
+    "event_summary": {
+      "event_count": 21,
+      "finish_last": true,
+      "post_nine_restore": true,
+      "ready_pairs": 9,
+      "ready_roles": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        11
+      ]
+    },
+    "inner_qemu_elapsed_seconds": 911.8207543750001,
+    "inner_result": "PASS",
+    "inner_verdict_error": null,
+    "inputs_before_after_equal": true,
+    "outer_elapsed_seconds": 912.7651692090003,
+    "outer_returncode": 0,
+    "run_raw": {
+      "byte_identical_to_initial_machine_raw": false,
+      "bytes": 100663296,
+      "curation": "include run.raw because it contains actual guest boot writes",
+      "different_bytes": 2102261,
+      "different_chunks": 10,
+      "path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/guest-system9-v14-original/run.raw",
+      "producer_machine_raw_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/producer-v14/assembled/machine.raw",
+      "producer_machine_raw_sha256": "84992b033e8e7dab6f831744c2db7673cdfa683e10d333bd71477553c9fb86e0",
+      "sha256": "02d5949a2f0054e7b0483f264accac4f40d940db5e0dd94aa7f972dbc3574f7e"
+    }
+  },
+  "all_original_members_stable_after_archive": true,
+  "all_parts_rejoined_and_all_members_sha256_verified": true,
+  "archive_runner_source": {
+    "bytes": 10792,
+    "mode": 420,
+    "path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/runners/system9-v14-archive-v2.py",
+    "sha256": "fc63c59c351b1952b1a447096aa0042ffa0276c04528c7d1a832e169315b0b70"
+  },
+  "compressed_stream_bytes": 5257202,
+  "compressed_stream_sha256": "04bc0db09d9d1870cf32797c1955ab403ed1b8f5157b763c5dc64bff6be2994d",
+  "decompressed_tar_stream_bytes": 103065600,
+  "elapsed_seconds": 0.5688440409976465,
+  "gzip_stream_read_to_eof_crc_checked": true,
+  "historical_source633_exact_against_frozen_host29": true,
+  "inventory_sha256": "ad014533d3e4b8cf984fa2a2df5a5a86fc2dc1bc52cab82ae0a67c659f10d9bd",
+  "later_live_source_drift": [
+    "crates/shared/src/system_boot.rs",
+    "crates/system-services/src/bin/raw-store.rs",
+    "crates/system-services/src/lib.rs"
+  ],
+  "limits": {
+    "c5_2_1_2_closed": false,
+    "d3_causality_claimed": false,
+    "earlier_eight_ready_timeout_cause_inferred": false,
+    "full_m1_acceptance": false,
+    "pressure_acceptance": false,
+    "private_key_bytes_read_or_copied": false,
+    "restart_acceptance": false
+  },
+  "maximum_part_bytes": 41943040,
+  "members": [
+    {
+      "archive_path": "archive-draft-history/README.md",
+      "bytes": 2128,
+      "category": "unexecuted external draft history",
+      "mode": 420,
+      "sha256": "f28a61194c9ceea5a31799268d8a9015aec3062b03e808c80306cb5d2912299c",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-system9-v14-archive-runner-draft-20261009-v1/README.md"
+    },
+    {
+      "archive_path": "archive-draft-history/SHA256SUMS.json",
+      "bytes": 592,
+      "category": "unexecuted external draft history",
+      "mode": 420,
+      "sha256": "15fa536a0d7d151b104335df120bb841ac67ead188b8916acc2a8aaa44113bda",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-system9-v14-archive-runner-draft-20261009-v1/SHA256SUMS.json"
+    },
+    {
+      "archive_path": "archive-draft-history/archive_system9_candidate.py",
+      "bytes": 9697,
+      "category": "unexecuted external draft history",
+      "mode": 420,
+      "sha256": "5693f4712891a6aea8c8c7f0d7fbf5ea2dd92e4378c75ee4bf9e648381b26202",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-system9-v14-archive-runner-draft-20261009-v1/archive_system9_candidate.py"
+    },
+    {
+      "archive_path": "archive-draft-history/system9-v14-evidence-note.md",
+      "bytes": 1821,
+      "category": "unexecuted external draft history",
+      "mode": 420,
+      "sha256": "a4189a5a9fb49265d00639f882528bab6437f013073ff2c2c1d1dffad9fff95b",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-system9-v14-archive-runner-draft-20261009-v1/system9-v14-evidence-note.md"
+    },
+    {
+      "archive_path": "archive-tools/seal_evidence_system9_v2.py",
+      "bytes": 4744,
+      "category": "Root sealer with explicit gzip EOF/CRC check",
+      "mode": 420,
+      "sha256": "b6371a23ed2517b112ba0a435d6e46a159b4dc44cc2878e630ed17d17b039dc4",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/runners/seal_evidence_system9_v2.py"
+    },
+    {
+      "archive_path": "archive-tools/system9-v14-archive-v2.py",
+      "bytes": 10792,
+      "category": "Root archive runner",
+      "mode": 420,
+      "sha256": "fc63c59c351b1952b1a447096aa0042ffa0276c04528c7d1a832e169315b0b70",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/runners/system9-v14-archive-v2.py"
+    },
+    {
+      "archive_path": "curation/README.md",
+      "bytes": 2538,
+      "category": "read-only curation record",
+      "mode": 420,
+      "sha256": "37b489e6d48da8df22ce0403d63e29098e7af0aef33e68c653aadcfbd220f1e1",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-system9-v14-curation-20261009-v1/README.md"
+    },
+    {
+      "archive_path": "curation/SHA256SUMS.json",
+      "bytes": 552,
+      "category": "read-only curation record",
+      "mode": 420,
+      "sha256": "3df462cec19673544ae2f12bd90982387dd412de66617fce71733ee13d682ba9",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-system9-v14-curation-20261009-v1/SHA256SUMS.json"
+    },
+    {
+      "archive_path": "curation/candidate-member-manifest.json",
+      "bytes": 9853,
+      "category": "read-only curation record",
+      "mode": 420,
+      "sha256": "a58db81c7ed64c1032a73cf473c182f290b4a945bac27491c0f70a91c5052b56",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-system9-v14-curation-20261009-v1/candidate-member-manifest.json"
+    },
+    {
+      "archive_path": "curation/curate_readonly.py",
+      "bytes": 14560,
+      "category": "read-only curation record",
+      "mode": 420,
+      "sha256": "0007f72a6e6ee339f192c57a1b3dc2e68a526af95f9a86f6603f7a5b3c41926d",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-system9-v14-curation-20261009-v1/curate_readonly.py"
+    },
+    {
+      "archive_path": "evidence-note/system9-v14-evidence-note.md",
+      "bytes": 1882,
+      "category": "Root finite Chinese evidence note",
+      "mode": 420,
+      "sha256": "b36df361c8a91c80ad3459b6795c6313752e545bc82ffde5f632a011ba23b304",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/system9-v14-root-evidence-note.md"
+    },
+    {
+      "archive_path": "guest-system9-v14-original/events.jsonl",
+      "bytes": 2786,
+      "category": "original SYSTEM9 run evidence",
+      "mode": 420,
+      "sha256": "752eaf4ef74345dd7f25a165fbadd19cf6b281532897a39d8b2cb15f886d0ebf",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/guest-system9-v14-original/events.jsonl"
+    },
+    {
+      "archive_path": "guest-system9-v14-original/gdb.log",
+      "bytes": 3473,
+      "category": "original SYSTEM9 run evidence",
+      "mode": 420,
+      "sha256": "c058a8c50e6064b74f51489a27cae60d30166d72180da26e8989d4d83b72ea92",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/guest-system9-v14-original/gdb.log"
+    },
+    {
+      "archive_path": "guest-system9-v14-original/inputs-after.json",
+      "bytes": 134935,
+      "category": "original SYSTEM9 run evidence",
+      "mode": 420,
+      "sha256": "ea75c2237ae5ea3e96d5b9a3deba4eb8654e547fb0eaadc1810e1de0fdefb278",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/guest-system9-v14-original/inputs-after.json"
+    },
+    {
+      "archive_path": "guest-system9-v14-original/inputs-before.json",
+      "bytes": 134935,
+      "category": "original SYSTEM9 run evidence",
+      "mode": 420,
+      "sha256": "ea75c2237ae5ea3e96d5b9a3deba4eb8654e547fb0eaadc1810e1de0fdefb278",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/guest-system9-v14-original/inputs-before.json"
+    },
+    {
+      "archive_path": "guest-system9-v14-original/observe.gdb",
+      "bytes": 466,
+      "category": "original SYSTEM9 run evidence",
+      "mode": 420,
+      "sha256": "47e3b074c72082067c9588f41c7e03861d1ae0c5e32c564c6600e6c97c148b99",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/guest-system9-v14-original/observe.gdb"
+    },
+    {
+      "archive_path": "guest-system9-v14-original/observer-config.json",
+      "bytes": 1119,
+      "category": "original SYSTEM9 run evidence",
+      "mode": 420,
+      "sha256": "f05b6e21e9a75e12db31ffa1db8d6fc1376f86f58f75102eff115f0abbecbb2e",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/guest-system9-v14-original/observer-config.json"
+    },
+    {
+      "archive_path": "guest-system9-v14-original/observer.py",
+      "bytes": 4836,
+      "category": "original SYSTEM9 run evidence",
+      "mode": 420,
+      "sha256": "f54ccff3e69bd56b4d4d92c2f7965d3cb8223d54f5fff0d6218f44ac59327433",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/guest-system9-v14-original/observer.py"
+    },
+    {
+      "archive_path": "guest-system9-v14-original/qemu.log",
+      "bytes": 4051,
+      "category": "original SYSTEM9 run evidence",
+      "mode": 420,
+      "sha256": "165422ebae575d65902059a3caae88b4e5bb240bfad68e92e69d763fd4763833",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/guest-system9-v14-original/qemu.log"
+    },
+    {
+      "archive_path": "guest-system9-v14-original/receipt.json",
+      "bytes": 19471,
+      "category": "original SYSTEM9 run evidence",
+      "mode": 420,
+      "sha256": "5053aab0ae224693f4c6abd5348b75b484ab3014e431176961c4b93c3671e9f6",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/guest-system9-v14-original/receipt.json"
+    },
+    {
+      "archive_path": "guest-system9-v14-original/request.json",
+      "bytes": 14981,
+      "category": "original SYSTEM9 run evidence",
+      "mode": 420,
+      "sha256": "ca1f5146cb8fb1490157f35fbc025303815e703b2dcd21d668e958084b3e753b",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/guest-system9-v14-original/request.json"
+    },
+    {
+      "archive_path": "guest-system9-v14-original/run.raw",
+      "bytes": 100663296,
+      "category": "original SYSTEM9 run evidence",
+      "mode": 420,
+      "sha256": "02d5949a2f0054e7b0483f264accac4f40d940db5e0dd94aa7f972dbc3574f7e",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/guest-system9-v14-original/run.raw"
+    },
+    {
+      "archive_path": "guest-system9-v14-original/verify-formal-m1-system-qemu.py",
+      "bytes": 28908,
+      "category": "original SYSTEM9 run evidence",
+      "mode": 420,
+      "sha256": "64fb1aca008d395576e82e40b22812e4ad97d589ad023721f17de058fcea368b",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/guest-system9-v14-original/verify-formal-m1-system-qemu.py"
+    },
+    {
+      "archive_path": "outer/guest-system9-v14-original-runner-receipt.json",
+      "bytes": 2160,
+      "category": "original SYSTEM9 run evidence",
+      "mode": 420,
+      "sha256": "28704d3c46a74841f8da7c15f1d71b132c0a27bf29c6bd12e7ce072d448e4bca",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/guest-system9-v14-original-runner-receipt.json"
+    },
+    {
+      "archive_path": "outer/guest-system9-v14-original-runner-request.json",
+      "bytes": 1372,
+      "category": "original SYSTEM9 run evidence",
+      "mode": 420,
+      "sha256": "98ad7a6d35aaf00dde8c23152cf682f906e28b6a72f275ad112a8440962a0954",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/guest-system9-v14-original-runner-request.json"
+    },
+    {
+      "archive_path": "outer/guest-system9-v14-original-runner-stderr.log",
+      "bytes": 0,
+      "category": "original SYSTEM9 run evidence",
+      "mode": 420,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/guest-system9-v14-original-runner-stderr.log"
+    },
+    {
+      "archive_path": "outer/guest-system9-v14-original-runner-stdout.log",
+      "bytes": 130,
+      "category": "original SYSTEM9 run evidence",
+      "mode": 420,
+      "sha256": "ec83cbb8d3de6a7eec806a67903d7686d27644fb3e9fbbc7c6670e1dcc779df4",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/guest-system9-v14-original-runner-stdout.log"
+    },
+    {
+      "archive_path": "root-adoption-history/system9-v14-root-adoption-v1-bytecode-cleanup.json",
+      "bytes": 886,
+      "category": "v1 generated-bytecode cleanup record",
+      "mode": 420,
+      "sha256": "8e832c5522041502818aa73a3cfec95a0d68d58b64013fc8edd1a36fb181f419",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/system9-v14-root-adoption-v1-bytecode-cleanup.json"
+    },
+    {
+      "archive_path": "root-adoption-runners/system9-v14-root-adoption-v1.py",
+      "bytes": 9893,
+      "category": "Root adoption v1 runner",
+      "mode": 420,
+      "sha256": "4cdd5b8e3bb0e40a72625bbb43b23894a1e77c13fcc91e29581ca131b97ebf15",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/runners/system9-v14-root-adoption-v1.py"
+    },
+    {
+      "archive_path": "root-adoption-runners/system9-v14-root-adoption-v2.py",
+      "bytes": 9935,
+      "category": "Root adoption v2 runner",
+      "mode": 420,
+      "sha256": "7bf795b92497e4c174aa058bf3d9ae13efa880b514ea2d436d68d02071fb9673",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/runners/system9-v14-root-adoption-v2.py"
+    },
+    {
+      "archive_path": "root-adoption-v1/boot-nm-receipt.json",
+      "bytes": 1296,
+      "category": "Root independent adoption v1 output",
+      "mode": 420,
+      "sha256": "ad754ad50f8480c45b4f9e4e622324532f998808b34f6a55de9a353e9e4afeee",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/system9-v14-root-adoption-v1/boot-nm-receipt.json"
+    },
+    {
+      "archive_path": "root-adoption-v1/boot-nm.stderr",
+      "bytes": 0,
+      "category": "Root independent adoption v1 output",
+      "mode": 420,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/system9-v14-root-adoption-v1/boot-nm.stderr"
+    },
+    {
+      "archive_path": "root-adoption-v1/boot-nm.stdout",
+      "bytes": 212861,
+      "category": "Root independent adoption v1 output",
+      "mode": 420,
+      "sha256": "4c51a1bb8152daa47ee55df9aad152c70aa96b1f4611e9d76dba3622995f3cb2",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/system9-v14-root-adoption-v1/boot-nm.stdout"
+    },
+    {
+      "archive_path": "root-adoption-v1/kernel-nm-receipt.json",
+      "bytes": 1291,
+      "category": "Root independent adoption v1 output",
+      "mode": 420,
+      "sha256": "018faaf3e193f824e8a03125c280938a52a055204e3b686ba7bde528a9f8f5c9",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/system9-v14-root-adoption-v1/kernel-nm-receipt.json"
+    },
+    {
+      "archive_path": "root-adoption-v1/kernel-nm.stderr",
+      "bytes": 0,
+      "category": "Root independent adoption v1 output",
+      "mode": 420,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/system9-v14-root-adoption-v1/kernel-nm.stderr"
+    },
+    {
+      "archive_path": "root-adoption-v1/kernel-nm.stdout",
+      "bytes": 425486,
+      "category": "Root independent adoption v1 output",
+      "mode": 420,
+      "sha256": "398d06252f1bd2ed3cb1121b71e6562221c6f2286754cbda71800132e498b4e7",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/system9-v14-root-adoption-v1/kernel-nm.stdout"
+    },
+    {
+      "archive_path": "root-adoption-v1/prior-d3-reference.json",
+      "bytes": 304587,
+      "category": "Root independent adoption v1 output",
+      "mode": 420,
+      "sha256": "08092440dd4c81ea3985dab22fe49c99781d050a6cdff5f0acae235da1b7bb17",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/system9-v14-root-adoption-v1/prior-d3-reference.json"
+    },
+    {
+      "archive_path": "root-adoption-v1/receipt.json",
+      "bytes": 6541,
+      "category": "Root independent adoption v1 output",
+      "mode": 420,
+      "sha256": "15204bed0948f436ca8b40134b1f395b522d418e7818b237fa519eb4f6cdd8dd",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/system9-v14-root-adoption-v1/receipt.json"
+    },
+    {
+      "archive_path": "root-adoption-v2/boot-nm-receipt.json",
+      "bytes": 1296,
+      "category": "Root independent adoption v2 output",
+      "mode": 420,
+      "sha256": "063cf734d021e3b136ed247d659162508199c2d4e2cefae52e4fb39db7257fab",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/system9-v14-root-adoption-v2/boot-nm-receipt.json"
+    },
+    {
+      "archive_path": "root-adoption-v2/boot-nm.stderr",
+      "bytes": 0,
+      "category": "Root independent adoption v2 output",
+      "mode": 420,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/system9-v14-root-adoption-v2/boot-nm.stderr"
+    },
+    {
+      "archive_path": "root-adoption-v2/boot-nm.stdout",
+      "bytes": 212861,
+      "category": "Root independent adoption v2 output",
+      "mode": 420,
+      "sha256": "4c51a1bb8152daa47ee55df9aad152c70aa96b1f4611e9d76dba3622995f3cb2",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/system9-v14-root-adoption-v2/boot-nm.stdout"
+    },
+    {
+      "archive_path": "root-adoption-v2/kernel-nm-receipt.json",
+      "bytes": 1292,
+      "category": "Root independent adoption v2 output",
+      "mode": 420,
+      "sha256": "731445b7a55122ef9c7b2dfb398f4b3d2ad8748f2fc72e3bad94cbe9775af364",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/system9-v14-root-adoption-v2/kernel-nm-receipt.json"
+    },
+    {
+      "archive_path": "root-adoption-v2/kernel-nm.stderr",
+      "bytes": 0,
+      "category": "Root independent adoption v2 output",
+      "mode": 420,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/system9-v14-root-adoption-v2/kernel-nm.stderr"
+    },
+    {
+      "archive_path": "root-adoption-v2/kernel-nm.stdout",
+      "bytes": 425486,
+      "category": "Root independent adoption v2 output",
+      "mode": 420,
+      "sha256": "398d06252f1bd2ed3cb1121b71e6562221c6f2286754cbda71800132e498b4e7",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/system9-v14-root-adoption-v2/kernel-nm.stdout"
+    },
+    {
+      "archive_path": "root-adoption-v2/prior-d3-reference.json",
+      "bytes": 304587,
+      "category": "Root independent adoption v2 output",
+      "mode": 420,
+      "sha256": "08092440dd4c81ea3985dab22fe49c99781d050a6cdff5f0acae235da1b7bb17",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/system9-v14-root-adoption-v2/prior-d3-reference.json"
+    },
+    {
+      "archive_path": "root-adoption-v2/receipt.json",
+      "bytes": 6541,
+      "category": "Root independent adoption v2 output",
+      "mode": 420,
+      "sha256": "d19957e45073f8563d16b6700c8b39e8d68bf9de8310ab7948bc84aebb27e4d9",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/system9-v14-root-adoption-v2/receipt.json"
+    },
+    {
+      "archive_path": "runners/a3-system9-guest-v14.py",
+      "bytes": 1638,
+      "category": "original SYSTEM9 run evidence",
+      "mode": 420,
+      "sha256": "1faca563ac0e23c29735cad79e6f6dfb3c72ef06678f25b0e0cf71097dba756c",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/runners/a3-system9-guest-v14.py"
+    }
+  ],
+  "parts": [
+    {
+      "bytes": 5257202,
+      "path": "openspec/changes/c5-native-application-launch/evidence/20261009-f1-package-system9.tar.gz.part-001",
+      "sha256": "04bc0db09d9d1870cf32797c1955ab403ed1b8f5157b763c5dc64bff6be2994d"
+    }
+  ],
+  "payload_member_count": 47,
+  "producer_reference_only": {
+    "duplicated_producer_blobs_or_source_tree": false,
+    "manifest_path": "openspec/changes/c5-durable-audit-delivery/evidence/20261009-a3-package-storage-budget-manifest.json",
+    "manifest_sha256": "468b3280aecd7ff1cd4d892568633ce5052fef45db630c9c09d544f23e94d42e",
+    "producer_bound_inputs_covered_by_d3": 67,
+    "retained_outputs": 17,
+    "source_inputs": 633
+  },
+  "root_adoption_history": {
+    "current_adoption_is_v2": true,
+    "v1_generated_bytecode_cleanup": {
+      "bytes": 886,
+      "mode": 420,
+      "path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/system9-v14-root-adoption-v1-bytecode-cleanup.json",
+      "sha256": "8e832c5522041502818aa73a3cfec95a0d68d58b64013fc8edd1a36fb181f419"
+    },
+    "v1_receipt": {
+      "bytes": 6541,
+      "mode": 420,
+      "path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/system9-v14-root-adoption-v1/receipt.json",
+      "sha256": "15204bed0948f436ca8b40134b1f395b522d418e7818b237fa519eb4f6cdd8dd"
+    },
+    "v2_receipt": {
+      "bytes": 6541,
+      "mode": 420,
+      "path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/system9-v14-root-adoption-v2/receipt.json",
+      "sha256": "d19957e45073f8563d16b6700c8b39e8d68bf9de8310ab7948bc84aebb27e4d9"
+    }
+  },
+  "root_adoption_v2_replayed_strict_validator_current_633_sources_67_bindings_12_groups_and_actual_nm_symbols": true,
+  "root_independent_adoption_receipt": {
+    "bytes": 6541,
+    "mode": 420,
+    "path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/system9-v14-root-adoption-v2/receipt.json",
+    "sha256": "d19957e45073f8563d16b6700c8b39e8d68bf9de8310ab7948bc84aebb27e4d9"
+  },
+  "scope": "Original producer-v14 strict SYSTEM9 Ready plus subsequent restore only",
+  "shared_sealer_source": {
+    "bytes": 4744,
+    "mode": 420,
+    "path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/runners/seal_evidence_system9_v2.py",
+    "sha256": "b6371a23ed2517b112ba0a435d6e46a159b4dc44cc2878e630ed17d17b039dc4"
+  },
+  "tar_policy": "40 MiB parts; deterministic gzip/tar; unique safe relative names; regular-file type, exact mode/size/SHA per member through EOF; rejoin hash and source-after checks"
+}
