@@ -61,6 +61,8 @@
 
 ## 2. 任务状态和证据等级
 
+**Bootstrap 首次进入合同校正（2026-10-08）**：[独立文档项](../kernel-bootstrap-entry-contract-reconciliation/design.md)核原 G-stage owner 的 VMID-scoped fence 在汇编 hgatp publication 之前完成，以及首次 HS `SIE=0, SPIE=1` 与 guest VS 初态的边界；仅修正 ABI v1.1 原段落，不改 fence/entry 产品代码、revision 或运行验收结论。验证与范围见[证据](../kernel-bootstrap-entry-contract-reconciliation/evidence/20261008-entry-contract.md)。完整 F1/F2、B3/B4 和 M1 保持开放。
+
 **F1 普通 ProcessSelf common 来源（2026-10-06）**：[原 4.1 实施证据](../c5-native-application-launch/evidence/20261006-f1-process-self.md)沿同一普通 Prepared Process/StartPermit 生成不可见 self grant，复用原 staging、Commit/Abort/Close/D90；User/System、五-word OwnCall、Snapshot 与 Live self final closure 已有宿主闭环。新增 operation 按原版本规则硬切 Native ABI 12，真实签名 fixtures、ordinary catalog/trust 和 C4 十一根 profile 已重建。正式门 14 组结果共 3686 次通过执行/10 ignored，越过 profile/cross/ELF/调用图/栈/rustfmt 后仍由 PID 808/800、裸地址 624/610 拒绝；未到 signed raw 或 guest。获批准 Assembly、machine scoped grant/User admission、Namespace、普通 MM Prepared 和正式普通 assembler consumer 仍开放，不以本片关闭 F1 2.1、4.2、B1 或 M1。
 
 **F1 共同静态部署域前置（2026-10-06）**：[原 change 的 SYSTEM/User v2 证据](../c5-native-application-launch/evidence/20261006-f1-static-deployment-realms.md)将普通部署、namespace 匹配、资源父行、Action 与 LoadPlan 共用原 checked factory/import，并同步硬切五个外层 magic 和四个摘要 domain。最终完整 packaging 调用 RC=0，374 passed/12 ignored；mixed signed ELF 夹具实际重建 canonical 图并核两域来源差异，仍不认证 Assembly 批准、machine grant 或 User admission。原 DataGrant User recipient 边界保留；F1 2.1、BP1 2.1a、F2 与 guest/登录/shell/app-deps 开放。自有 Cargo target 清理553408018逻辑字节。

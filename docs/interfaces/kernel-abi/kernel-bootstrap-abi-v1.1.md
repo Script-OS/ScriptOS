@@ -121,10 +121,12 @@ descriptor，并同时固定其 schema、owner、映射和 digest；当前版本
 通过这三个寄存器偷渡裸地址或可转移 authority。
 
 HiveBase 的 entry assembly 只能接收 execution record 内嵌的 `BootKernelTrapFrame` 指针，不能接收
-调用方提供的 pc、sp、VMID、virtual hart 或寄存器数组。它先保存 decision hart 的 HS continuation，
-安装本 ABI 专用 `stvec`，写入 exact `hgatp(MODE=Sv39x4, VMID, root)` 并执行 `hfence.gvma`，随后
-把 HS `sstatus` 收束为 `SPP=VS, SIE=SPIE=0`，把全部 VS CSR 和通用寄存器恢复为上表状态后执行
-一次 `sret`。execution record 在 `sret` 前已经从 Published 单向推进到 Entered；汇编错误、意外
+调用方提供的 pc、sp、VMID、virtual hart 或寄存器数组。首次进入前，generation 的 G-stage owner
+核验 exact root/VMID/decision hart，完成该 VMID 的本地 `hfence.gvma` 并记录 active/resident hart；
+随后汇编保存 decision hart 的 HS continuation、安装本 ABI 专用 `stvec`，才写入 exact
+`hgatp(MODE=Sv39x4, VMID, root)`。汇编把 HS `sstatus` 收束为 `SPP=VS, SIE=0, SPIE=1`，使
+`sret` 后可接收 HS STIP；全部 VS CSR 和通用寄存器仍恢复为上表状态。这不是 guest `vsstatus`
+的中断使能。execution record 在 `sret` 前已经从 Published 单向推进到 Entered；汇编错误、意外
 返回或部分 CSR 写入都不能重新进入，也不能回退到 legacy guest。
 
 上述首次进入的VS身份不能用于后续每一次trap恢复。物理中断可能打断VU代码；formal HS入口
