@@ -1,6 +1,6 @@
 //! Package's Native journal reader, using the original raw Endpoint and terminal custody path.
 //! Catalog objects, winner records and the record-owned storage-mapping streams reuse the same
-//! one-page owner window and caller-owned scratch. Revision Refs are observed independently of
+//! 64 KiB owner window and caller-owned scratch. Revision Refs are observed independently of
 //! journal terminals, and a winner record's length comes from the first ReadObjectRange reply,
 //! never from the catalog node.
 
@@ -31,6 +31,7 @@ use shared::raw_store_service::{
 use shared::startup_abi::{
     STARTUP_PROVENANCE_TRUST_HEADER_BYTES, STARTUP_PROVENANCE_TRUST_KEY_BYTES,
 };
+use shared::system_boot::PACKAGE_RAW_READ_WINDOW_BYTES;
 
 pub use crate::boot_invocation::RawCallError as ReadError;
 
@@ -40,7 +41,7 @@ pub use crate::boot_invocation::RawCallError as ReadError;
 /// # Safety
 /// The Package Entry must validate these actual initial ProcessSelf/Clock/raw Endpoint handles,
 /// current role/generation and exclusive Package domain binding before calling. owner_page must
-/// be the exact live page-aligned, one-page Ordinary RW MM owner mapping for buffer, under the
+/// be the exact live page-aligned, 64 KiB Ordinary RW MM owner mapping for buffer, under the
 /// sealed WriteTransferred/ReturnOnAnyTerminal contract. The sole caller owns it without aliases
 /// or outstanding invocations, and performs no Package-domain writes during this recovery.
 /// The calling stack is Ordinary so the public request descriptor can be snapshotted from it.
@@ -225,7 +226,7 @@ fn words(bytes: [u8; 32]) -> [u64; 4] {
     core::array::from_fn(|i| u64::from_le_bytes(bytes[i * 8..i * 8 + 8].try_into().unwrap()))
 }
 
-/// Copy the catalog object named by `expected` through the one-page owner window into `destination`.
+/// Copy the catalog object named by `expected` through the 64 KiB owner window into `destination`.
 /// `observed_store` is the authenticated session store. The reader does not parse catalog syntax
 /// or journal publication; `destination` is not a verified catalog on error.
 ///
@@ -287,7 +288,7 @@ pub(crate) unsafe fn read_catalog_with(
     let length = length as usize;
     let mut offset = 0usize;
     while offset < length {
-        let chunk = core::cmp::min(RAW_STORE_PAGE_BYTES, length - offset) as u64;
+        let chunk = core::cmp::min(PACKAGE_RAW_READ_WINDOW_BYTES, length - offset) as u64;
         let reply = boot_invocation::raw_call(
             process_self,
             clock,
@@ -337,7 +338,7 @@ pub enum CatalogBindError {
     Verify(package_catalog::Error),
 }
 
-/// Copy the winner record named `object_id` through the one-page owner window into `destination`.
+/// Copy the winner record named `object_id` through the 64 KiB owner window into `destination`.
 /// A catalog node carries the winner record ID but not its length, so the first reply's total is
 /// the complete object length: it must be nonzero and at most [`package_record::MAX_BYTES`], and
 /// `destination` must cover it. The copied bytes must then hash to `object_id` exactly as in
@@ -397,12 +398,12 @@ unsafe fn read_object_budgeted_with(
     let mut offset = 0usize;
     let mut total = 0u64;
     while offset == 0 || offset < total as usize {
-        // The complete length is unknown before the first reply, so the first request probes one
-        // page. Later requests are bounded by the discovered length, never by the scratch size.
+        // The complete length is unknown before the first reply, so the first request probes
+        // one owner window. Later requests are bounded by the discovered length.
         let chunk = if offset == 0 {
-            RAW_STORE_PAGE_BYTES
+            PACKAGE_RAW_READ_WINDOW_BYTES
         } else {
-            core::cmp::min(RAW_STORE_PAGE_BYTES, total as usize - offset)
+            core::cmp::min(PACKAGE_RAW_READ_WINDOW_BYTES, total as usize - offset)
         };
         let reply = raw_query_call(
             process_self,
@@ -520,7 +521,7 @@ impl ContentQueryBudget {
 }
 
 fn mapping_read_floor(bytes: u64) -> Result<u64, WinnerRecordError> {
-    let payload = bytes.div_ceil(RAW_STORE_PAGE_BYTES as u64);
+    let payload = bytes.div_ceil(PACKAGE_RAW_READ_WINDOW_BYTES as u64);
     let fragments = bytes.div_ceil(package_object_storage::FRAGMENT_BYTES);
     let indexes = fragments.div_ceil(package_object_storage::IDS_PER_INDEX as u64);
     payload
@@ -579,7 +580,7 @@ fn raw_query_call(
 /// The private output is not publishable until the full function succeeds.
 ///
 /// # Safety
-/// Same sealed Package handles, one-page exclusive Raw owner mapping and scratch contract as
+/// Same sealed Package handles, 64 KiB exclusive Raw owner mapping and scratch contract as
 /// `verify_winner_records_with`. Output must be separate private storage, not the caller Buffer
 /// or Raw owner window. No borrow of either transferred window survives an invocation.
 #[allow(clippy::too_many_arguments)]
@@ -842,7 +843,7 @@ pub(crate) unsafe fn verify_history_records_with(
 /// record and passed to the shared complete Native ABI/profile/ELF verifier before success.
 ///
 /// # Safety
-/// Same sealed handles and exclusive one-page owner mapping as [`read_object_with`]; `verified`
+/// Same sealed handles and exclusive 64 KiB owner mapping as [`read_object_with`]; `verified`
 /// must borrow catalog bytes that stay live and unmodified for the whole check. `destination`
 /// must cover [`package_record::MAX_BYTES`] and `scratch` at least [`MAX_READ_BYTES`]; neither
 /// may alias `verified`'s bytes or the owner page.
@@ -1392,8 +1393,8 @@ unsafe fn check_mapping_with(
     verifier.finish().map_err(WinnerRecordError::Storage)
 }
 
-/// Fill exactly `destination.len()` bytes of one raw object through the one-page owner window in
-/// 4KiB copies, starting at `base_offset` inside that object. The first reply's `total` is the
+/// Fill exactly `destination.len()` bytes of one raw object through the 64 KiB owner window in
+/// at most 64 KiB copies, starting at `base_offset` inside that object. The first reply's `total` is the
 /// object's complete length and must equal `object_bytes`; every window reply must deliver
 /// exactly the bytes it was asked for, so a fragment cannot silently grow, shrink or shift
 /// between windows. `NotFound`, a wrong total and any short or oversized copy are source
@@ -1419,7 +1420,8 @@ unsafe fn fill_object_range_with(
 ) -> Result<u64, Error<ReadError>> {
     let mut offset = 0usize;
     while offset == 0 || offset < destination.len() {
-        let chunk = core::cmp::min(RAW_STORE_PAGE_BYTES, destination.len() - offset) as u64;
+        let chunk =
+            core::cmp::min(PACKAGE_RAW_READ_WINDOW_BYTES, destination.len() - offset) as u64;
         let reply = raw_query_call(
             process_self,
             clock,

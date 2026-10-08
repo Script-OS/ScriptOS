@@ -238,6 +238,7 @@ impl Fake {
                 );
                 let n = response.envelope.encode(out).unwrap();
                 if !response.body.is_empty() && !self.owner.is_null() {
+                    assert!(response.body.len() <= PACKAGE_RAW_READ_WINDOW_BYTES);
                     core::ptr::copy_nonoverlapping(
                         response.body.as_ptr(),
                         self.owner,
@@ -251,7 +252,7 @@ impl Fake {
     }
 }
 #[repr(align(4096))]
-struct Page([u8; RAW_STORE_PAGE_BYTES]);
+struct Page([u8; PACKAGE_RAW_READ_WINDOW_BYTES]);
 
 fn records() -> (
     [u8; journal::BYTES],
@@ -345,7 +346,7 @@ fn recover(
 
 #[test]
 fn empty_head_is_recovered_without_a_synthetic_package_store() {
-    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let mut page = Page([0; PACKAGE_RAW_READ_WINDOW_BYTES]);
     let owner = page.0.as_mut_ptr();
     let mut fake = Fake::new(
         owner,
@@ -378,7 +379,7 @@ fn empty_head_is_recovered_without_a_synthetic_package_store() {
 
 #[test]
 fn recovers_original_chain_and_keeps_anchor_distinct_from_journal_ordinals() {
-    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let mut page = Page([0; PACKAGE_RAW_READ_WINDOW_BYTES]);
     let owner = page.0.as_mut_ptr();
     let mut fake = Fake::new(owner, valid_script());
     let mut history = RecoveredJournal::new();
@@ -399,7 +400,7 @@ fn recovers_original_chain_and_keeps_anchor_distinct_from_journal_ordinals() {
 
 #[test]
 fn pending_prepare_with_absent_index_remains_pending() {
-    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let mut page = Page([0; PACKAGE_RAW_READ_WINDOW_BYTES]);
     let owner = page.0.as_mut_ptr();
     let mut script = valid_script();
     let (_, _, prepare_id, _) = records();
@@ -456,7 +457,7 @@ fn invalid_owner_geometry_or_zero_budget_stops_before_any_call() {
 #[test]
 fn malformed_raw_bindings_revoke_previous_observation() {
     for which in 0..5 {
-        let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+        let mut page = Page([0; PACKAGE_RAW_READ_WINDOW_BYTES]);
         let owner = page.0.as_mut_ptr();
         let mut script = valid_script();
         match which {
@@ -509,7 +510,7 @@ fn malformed_raw_bindings_revoke_previous_observation() {
 
 #[test]
 fn only_not_found_is_absence_and_missing_objects_remain_failures() {
-    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let mut page = Page([0; PACKAGE_RAW_READ_WINDOW_BYTES]);
     let owner = page.0.as_mut_ptr();
     let mut unavailable = valid_script();
     unavailable[1] = response(
@@ -664,7 +665,7 @@ fn read_catalog(
 #[test]
 fn catalog_binding_mismatch_or_short_destination_stops_before_any_call() {
     let (expected, bytes) = catalog_object();
-    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let mut page = Page([0; PACKAGE_RAW_READ_WINDOW_BYTES]);
     let owner = page.0.as_mut_ptr();
     let mut dest = vec![0xa5; bytes.len()];
     let mut fake = Fake::new(owner, vec![catalog_chunk(expected, 0, &bytes)]);
@@ -691,9 +692,9 @@ fn catalog_binding_mismatch_or_short_destination_stops_before_any_call() {
 }
 
 #[test]
-fn catalog_object_is_copied_through_the_one_page_window_and_hashed() {
+fn catalog_object_is_copied_through_the_64k_owner_window_and_hashed() {
     let (expected, bytes) = catalog_object();
-    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let mut page = Page([0; PACKAGE_RAW_READ_WINDOW_BYTES]);
     let owner = page.0.as_mut_ptr();
     let mut dest = vec![0xa5; bytes.len() + 8];
     let mut fake = Fake::new(owner, vec![catalog_chunk(expected, 0, &bytes)]);
@@ -715,24 +716,24 @@ fn catalog_object_is_copied_through_the_one_page_window_and_hashed() {
 }
 
 #[test]
-fn catalog_object_spans_the_one_page_window() {
-    let mut payload = vec![0; RAW_STORE_PAGE_BYTES + 904];
+fn catalog_object_spans_the_64k_owner_window() {
+    let mut payload = vec![0; PACKAGE_RAW_READ_WINDOW_BYTES + 904];
     for (index, byte) in payload.iter_mut().enumerate() {
         *byte = index as u8;
     }
     let expected =
         CatalogBinding::new(STORE, raw_id(&payload), payload.len() as u64, [3; 32]).unwrap();
-    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let mut page = Page([0; PACKAGE_RAW_READ_WINDOW_BYTES]);
     let owner = page.0.as_mut_ptr();
     let mut dest = vec![0xa5; payload.len()];
     let mut fake = Fake::new(
         owner,
         vec![
-            catalog_chunk(expected, 0, &payload[..RAW_STORE_PAGE_BYTES]),
+            catalog_chunk(expected, 0, &payload[..PACKAGE_RAW_READ_WINDOW_BYTES]),
             catalog_chunk(
                 expected,
-                RAW_STORE_PAGE_BYTES as u64,
-                &payload[RAW_STORE_PAGE_BYTES..],
+                PACKAGE_RAW_READ_WINDOW_BYTES as u64,
+                &payload[PACKAGE_RAW_READ_WINDOW_BYTES..],
             ),
         ],
     );
@@ -747,7 +748,7 @@ fn catalog_object_spans_the_one_page_window() {
 #[test]
 fn catalog_length_hash_and_missing_object_never_become_absence() {
     let (expected, bytes) = catalog_object();
-    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let mut page = Page([0; PACKAGE_RAW_READ_WINDOW_BYTES]);
     let owner = page.0.as_mut_ptr();
     let mut dest = vec![0xa5; bytes.len()];
     let mut wrong_total = catalog_chunk(expected, 0, &bytes);
@@ -829,7 +830,7 @@ fn bind_catalog<'a>(
 #[test]
 fn empty_journal_catalog_binds_from_independent_revision_refs() {
     let (expected, bytes) = catalog_object();
-    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let mut page = Page([0; PACKAGE_RAW_READ_WINDOW_BYTES]);
     let owner = page.0.as_mut_ptr();
     let mut dest = vec![0xa5; bytes.len()];
     let mut fake = Fake::new(
@@ -848,7 +849,7 @@ fn empty_journal_catalog_binds_from_independent_revision_refs() {
 #[test]
 fn missing_revision_ref_is_unpublished_not_a_source_failure() {
     let (expected, bytes) = catalog_object();
-    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let mut page = Page([0; PACKAGE_RAW_READ_WINDOW_BYTES]);
     let owner = page.0.as_mut_ptr();
     let mut dest = vec![0xa5; bytes.len()];
     let mut fake = Fake::new(
@@ -878,7 +879,7 @@ fn missing_revision_ref_is_unpublished_not_a_source_failure() {
 #[test]
 fn revision_ref_source_failure_is_not_unpublished() {
     let (expected, bytes) = catalog_object();
-    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let mut page = Page([0; PACKAGE_RAW_READ_WINDOW_BYTES]);
     let owner = page.0.as_mut_ptr();
     let mut dest = vec![0xa5; bytes.len()];
     let mut fake = Fake::new(
@@ -1062,7 +1063,7 @@ fn check_native_record_with(
         provenance,
         attestation_count,
     );
-    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let mut page = Page([0; PACKAGE_RAW_READ_WINDOW_BYTES]);
     let owner = page.0.as_mut_ptr();
     let mut catalog_dest = vec![0xa5; 4096];
     let mut fake = Fake::new(owner, vec![]);
@@ -1123,9 +1124,8 @@ fn signed_alternate_attestation_for_revision(ordinal: u8, revision: [u8; 32]) ->
 }
 
 /// Script the exact raw replies one mapping walk needs, starting from `mapping`. The production
-/// fill loop copies 4KiB at a time into the caller's scratch, so every verifier request is
-/// assembled from `ceil(request.bytes / RAW_STORE_PAGE_BYTES)` ReadObjectRange replies, never
-/// one 64KiB trap; the Fake asserts each request exactly, so an oversized trap cannot pass.
+/// fill loop copies at most one 64 KiB owner window into the caller's scratch per Raw range.
+/// The Fake asserts each request exactly, including the separate 4 KiB index-page reads.
 /// `done` is false when the stored corpus cannot satisfy or advance the verifier, which is
 /// exactly where the production walk stops.
 fn mapping_responses(
@@ -1150,7 +1150,8 @@ fn mapping_responses(
                 Request::ReadObjectRange {
                     object_id: words(request.object_id),
                     object_offset: request.offset,
-                    requested_bytes: core::cmp::min(RAW_STORE_PAGE_BYTES, request.bytes) as u64,
+                    requested_bytes: core::cmp::min(PACKAGE_RAW_READ_WINDOW_BYTES, request.bytes)
+                        as u64,
                     buffer_offset: 0,
                     buffer: BUFFER,
                 },
@@ -1164,11 +1165,11 @@ fn mapping_responses(
         let bytes = object
             .get(start..start + request.bytes)
             .expect("stored object covers its mapping range");
-        for (window, chunk) in bytes.chunks(RAW_STORE_PAGE_BYTES).enumerate() {
+        for (window, chunk) in bytes.chunks(PACKAGE_RAW_READ_WINDOW_BYTES).enumerate() {
             responses.push(response(
                 Request::ReadObjectRange {
                     object_id: words(request.object_id),
-                    object_offset: request.offset + (window * RAW_STORE_PAGE_BYTES) as u64,
+                    object_offset: request.offset + (window * PACKAGE_RAW_READ_WINDOW_BYTES) as u64,
                     requested_bytes: chunk.len() as u64,
                     buffer_offset: 0,
                     buffer: BUFFER,
@@ -1451,9 +1452,9 @@ fn object_chunks(object_id: [u8; 32], object: &[u8]) -> Vec<Response> {
     let mut offset = 0;
     while offset < object.len() {
         let requested = if offset == 0 {
-            RAW_STORE_PAGE_BYTES
+            PACKAGE_RAW_READ_WINDOW_BYTES
         } else {
-            core::cmp::min(RAW_STORE_PAGE_BYTES, object.len() - offset)
+            core::cmp::min(PACKAGE_RAW_READ_WINDOW_BYTES, object.len() - offset)
         };
         let copied = core::cmp::min(requested, object.len() - offset);
         responses.push(response(
@@ -1733,7 +1734,7 @@ fn check_current_catalog(
     let catalog = catalog_with_revision(revision);
     let mut package_reads = object_chunks(record_id, record);
     package_reads.extend(record_mapping_responses(&parsed, storage));
-    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let mut page = Page([0; PACKAGE_RAW_READ_WINDOW_BYTES]);
     let owner = page.0.as_mut_ptr();
     let mut catalog_destination = vec![0xa5; 4096];
     let mut fake = Fake::new(owner, package_reads);
@@ -1786,7 +1787,7 @@ fn history_published_non_catalog_checks_its_own_complete_closure_and_invalidates
     assert!(storage.0.remove(&first_index).is_some());
     let mut later = object_chunks(candidate, &record);
     later.extend(record_mapping_responses(&parsed, &storage));
-    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let mut page = Page([0; PACKAGE_RAW_READ_WINDOW_BYTES]);
     let owner = page.0.as_mut_ptr();
     let mut fake = Fake::new(
         owner,
@@ -1832,7 +1833,7 @@ fn history_complete_record_ignores_current_trust_but_current_catalog_gate_rechec
         0,
         100,
     );
-    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let mut page = Page([0; PACKAGE_RAW_READ_WINDOW_BYTES]);
     let owner = page.0.as_mut_ptr();
     let mut fake = Fake::new(
         owner,
@@ -1900,7 +1901,7 @@ fn history_existing_reads_exact_candidate_then_observed_winner_and_checks_winner
     let mut later = object_chunks(candidate_id, &candidate_record);
     later.extend(object_chunks(winner_id, &winner));
     later.extend(record_mapping_responses(&parsed_winner, &storage));
-    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let mut page = Page([0; PACKAGE_RAW_READ_WINDOW_BYTES]);
     let owner = page.0.as_mut_ptr();
     let mut fake = Fake::new(
         owner,
@@ -1944,7 +1945,7 @@ fn history_current_prepare_observing_existing_checks_candidate_and_winner_closur
     let mut later = object_chunks(candidate_id, &candidate_record);
     later.extend(object_chunks(winner_id, &winner));
     later.extend(record_mapping_responses(&parsed_winner, &storage));
-    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let mut page = Page([0; PACKAGE_RAW_READ_WINDOW_BYTES]);
     let owner = page.0.as_mut_ptr();
     let mut fake = Fake::new(
         owner,
@@ -2019,7 +2020,7 @@ fn history_published_and_existing_reject_missing_roots_and_fragments() {
                 later.extend(object_chunks(winner_id, &winner));
             }
             later.extend(record_mapping_responses(&parsed_winner, &storage));
-            let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+            let mut page = Page([0; PACKAGE_RAW_READ_WINDOW_BYTES]);
             let owner = page.0.as_mut_ptr();
             let mut fake = Fake::new(
                 owner,
@@ -2061,7 +2062,7 @@ fn history_current_published_prepare_requires_closure_and_not_published_prepare_
     let rows = current_prepare(candidate, revision, record.len() as u64);
     let mut later = object_chunks(candidate, &record);
     later.extend(record_mapping_responses(&parsed, &storage));
-    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let mut page = Page([0; PACKAGE_RAW_READ_WINDOW_BYTES]);
     let owner = page.0.as_mut_ptr();
     // A revision Ref published after its current Prepare Head must be strictly newer.
     let mut fake = Fake::new(
@@ -2137,7 +2138,7 @@ fn history_rejects_wrong_candidate_length_revision_hash_and_explicit_source_fail
                 Request::ReadObjectRange {
                     object_id: words(candidate),
                     object_offset: 0,
-                    requested_bytes: RAW_STORE_PAGE_BYTES as u64,
+                    requested_bytes: PACKAGE_RAW_READ_WINDOW_BYTES as u64,
                     buffer_offset: 0,
                     buffer: BUFFER,
                 },
@@ -2159,7 +2160,7 @@ fn history_rejects_wrong_candidate_length_revision_hash_and_explicit_source_fail
             }
             replies
         };
-        let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+        let mut page = Page([0; PACKAGE_RAW_READ_WINDOW_BYTES]);
         let owner = page.0.as_mut_ptr();
         let mut fake = Fake::new(
             owner,
@@ -2220,23 +2221,23 @@ fn winner_records_match_the_bound_revision_policy_and_own_storage_mappings() {
             .package_revision_digest,
         parsed.manifest().revision_digest()
     );
-    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let mut page = Page([0; PACKAGE_RAW_READ_WINDOW_BYTES]);
     let owner = page.0.as_mut_ptr();
     let mut catalog_dest = vec![0xa5; 4096];
     let mut fake = Fake::new(owner, vec![]);
     // The real corpus objects are each smaller than FRAGMENT_BYTES, so the script is one
-    // INDEX_BYTES page per object and per provenance blob, plus ceil(bytes / 4KiB) window copies
-    // per fragment. Any one-shot 64KiB request would not match a scripted reply.
+    // INDEX_BYTES page per object and per provenance blob, plus ceil(bytes / 64KiB) owner-window
+    // copies per fragment. Raw requests remain bounded by the existing 64KiB transfer limit.
     let object_count = manifest.counts()[0];
     let expected_windows = object_count
         + 1
         + (0..object_count)
             .map(|index| {
                 (manifest.object(index).unwrap().byte_length as usize)
-                    .div_ceil(RAW_STORE_PAGE_BYTES)
+                    .div_ceil(PACKAGE_RAW_READ_WINDOW_BYTES)
             })
             .sum::<usize>()
-        + BUILD_PROVENANCE_BYTES.div_ceil(RAW_STORE_PAGE_BYTES);
+        + BUILD_PROVENANCE_BYTES.div_ceil(PACKAGE_RAW_READ_WINDOW_BYTES);
     assert_eq!(
         record_mapping_responses(&parsed, &storage).len(),
         expected_windows
@@ -2332,7 +2333,7 @@ fn a_missing_index_page_or_fragment_is_a_source_failure_never_absence() {
     ] {
         let mut damaged = storage.clone();
         assert!(damaged.0.remove(&missing).is_some());
-        let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+        let mut page = Page([0; PACKAGE_RAW_READ_WINDOW_BYTES]);
         let owner = page.0.as_mut_ptr();
         let mut catalog_dest = vec![0xa5; 4096];
         let mut fake = Fake::new(owner, vec![]);
@@ -2365,7 +2366,7 @@ fn stored_fragment_bytes_that_do_not_hash_to_their_raw_id_are_refused() {
     // The honest index page still names the ELF fragment, but the store now serves different
     // bytes under that exact raw ID.
     storage.0.get_mut(&raw_id(CONSUMER_ELF)).unwrap()[0] ^= 1;
-    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let mut page = Page([0; PACKAGE_RAW_READ_WINDOW_BYTES]);
     let owner = page.0.as_mut_ptr();
     let mut catalog_dest = vec![0xa5; 4096];
     let mut fake = Fake::new(owner, vec![]);
@@ -2400,7 +2401,7 @@ fn a_record_mapping_that_disagrees_with_its_manifest_is_refused_before_any_read(
         .unwrap()
         .revision_digest();
     let catalog = catalog_with_revision(revision);
-    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let mut page = Page([0; PACKAGE_RAW_READ_WINDOW_BYTES]);
     let owner = page.0.as_mut_ptr();
     let mut catalog_dest = vec![0xa5; 4096];
     // Only the record read is scripted: a mapping read would be an unscripted raw request.
@@ -2446,7 +2447,7 @@ fn a_provenance_mapping_that_does_not_match_the_attestation_count_is_refused() {
         .unwrap()
         .revision_digest();
     let catalog = catalog_with_revision(revision);
-    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let mut page = Page([0; PACKAGE_RAW_READ_WINDOW_BYTES]);
     let owner = page.0.as_mut_ptr();
     let mut catalog_dest = vec![0xa5; 4096];
     let mut fake = Fake::new(owner, object_chunks(damaged_id, &damaged));
@@ -2723,8 +2724,8 @@ fn window_replies_that_disagree_with_the_mapping_are_refused() {
             RAW_STORE_PAGE_BYTES as u64 - 1,
             WinnerRecordError::Read(Error::Source(ReadError::Body)),
         ),
-        // A short window copy is already non-canonical at the raw reply codec (the reply must
-        // carry exactly the bytes the request implies), so the walk never sees a partial window.
+        // This first reply is the verifier's physical 4KiB index-page read, independent of
+        // the larger owner mapping. Short index-page copies fail at the Raw reply codec.
         (
             RAW_STORE_PAGE_BYTES as u64,
             RAW_STORE_PAGE_BYTES as u64 - 1,
@@ -2736,7 +2737,7 @@ fn window_replies_that_disagree_with_the_mapping_are_refused() {
         let mut damaged = script();
         damaged[0].envelope.inline_words = [total, copied];
         damaged[0].body.truncate(copied as usize);
-        let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+        let mut page = Page([0; PACKAGE_RAW_READ_WINDOW_BYTES]);
         let owner = page.0.as_mut_ptr();
         let mut fake = Fake::new(owner, damaged);
         let mut scratch = vec![0xa5; MAX_READ_BYTES];
@@ -2762,7 +2763,7 @@ fn window_replies_that_disagree_with_the_mapping_are_refused() {
 }
 
 #[test]
-fn mapping_windows_assemble_a_multi_fragment_object_through_one_owner_page() {
+fn mapping_windows_assemble_a_multi_fragment_object_through_one_64k_owner_window() {
     let mut payload = vec![0; FRAGMENT_BYTES as usize + MAX_READ_BYTES + 37];
     for (index, byte) in payload.iter_mut().enumerate() {
         *byte = (index * 31) as u8;
@@ -2776,19 +2777,20 @@ fn mapping_windows_assemble_a_multi_fragment_object_through_one_owner_page() {
         &storage,
     );
     assert!(done);
-    // One index page for the two fragments, then 4KiB window copies: a full fragment (64
-    // windows), the 64KiB request boundary and the 37-byte remainder.
-    let windows = |bytes: usize| bytes.div_ceil(RAW_STORE_PAGE_BYTES);
+    // One index page for the two fragments, then 64KiB owner-window copies: four
+    // ranges for the 256KiB fragment, one 64KiB range, and the 37-byte remainder.
+    let windows = |bytes: usize| bytes.div_ceil(PACKAGE_RAW_READ_WINDOW_BYTES);
+    assert_eq!(windows(FRAGMENT_BYTES as usize), 4);
     assert_eq!(
         script.len(),
         1 + windows(FRAGMENT_BYTES as usize)
             + windows(MAX_READ_BYTES)
             + windows(payload.len() - FRAGMENT_BYTES as usize - MAX_READ_BYTES)
     );
-    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let mut page = Page([0; PACKAGE_RAW_READ_WINDOW_BYTES]);
     let owner = page.0.as_mut_ptr();
     let mut fake = Fake::new(owner, script);
-    let mut scratch = vec![0xa5; MAX_READ_BYTES];
+    let mut scratch = vec![0xa5; MAX_READ_BYTES + 17];
     let result = unsafe {
         check_mapping_with(
             &mapping,
@@ -2823,7 +2825,7 @@ fn a_record_for_a_different_revision_is_refused() {
     let revision = [0x77; 32];
     assert_ne!(revision, record_manifest_revision());
     let catalog = catalog_with_revision(revision);
-    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let mut page = Page([0; PACKAGE_RAW_READ_WINDOW_BYTES]);
     let owner = page.0.as_mut_ptr();
     let mut catalog_dest = vec![0xa5; catalog.len()];
     let mut fake = Fake::new(owner, object_chunks(record_id, &record));
@@ -2858,7 +2860,7 @@ fn a_missing_winner_record_is_a_source_failure_not_an_empty_catalog() {
     let record = record_bytes(&policy);
     let record_id = raw_id(&record);
     let catalog = catalog_with_revision(revision);
-    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let mut page = Page([0; PACKAGE_RAW_READ_WINDOW_BYTES]);
     let owner = page.0.as_mut_ptr();
     let mut catalog_dest = vec![0xa5; catalog.len()];
     let mut fake = Fake::new(
@@ -2867,7 +2869,7 @@ fn a_missing_winner_record_is_a_source_failure_not_an_empty_catalog() {
             Request::ReadObjectRange {
                 object_id: words(record_id),
                 object_offset: 0,
-                requested_bytes: RAW_STORE_PAGE_BYTES as u64,
+                requested_bytes: PACKAGE_RAW_READ_WINDOW_BYTES as u64,
                 buffer_offset: 0,
                 buffer: BUFFER,
             },
@@ -2911,7 +2913,7 @@ fn a_winner_object_that_does_not_hash_to_its_node_id_is_refused() {
     let other_id = [0x99; 32];
     assert_ne!(other_id, record_id);
     let catalog = catalog_with_revision(revision);
-    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let mut page = Page([0; PACKAGE_RAW_READ_WINDOW_BYTES]);
     let owner = page.0.as_mut_ptr();
     let mut catalog_dest = vec![0xa5; catalog.len()];
     let mut fake = Fake::new(owner, object_chunks(other_id, &record));
@@ -2946,7 +2948,7 @@ fn winner_record_length_bounds_and_scratch_are_checked_before_copying() {
     let record = record_bytes(&policy);
     let record_id = raw_id(&record);
     let catalog = catalog_with_revision(revision);
-    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let mut page = Page([0; PACKAGE_RAW_READ_WINDOW_BYTES]);
     let owner = page.0.as_mut_ptr();
     let mut catalog_dest = vec![0xa5; catalog.len()];
     let mut fake = Fake::new(owner, vec![]);
@@ -3006,12 +3008,12 @@ fn winner_record_length_bounds_and_scratch_are_checked_before_copying() {
         ),
         (
             package_record::MAX_BYTES as u64 + 1,
-            RAW_STORE_PAGE_BYTES as u64,
+            PACKAGE_RAW_READ_WINDOW_BYTES as u64,
             WinnerRecordError::Read(Error::Source(ReadError::Body)),
         ),
         (
             record.len() as u64,
-            RAW_STORE_PAGE_BYTES as u64 + 1,
+            PACKAGE_RAW_READ_WINDOW_BYTES as u64 + 1,
             WinnerRecordError::Read(Error::Source(ReadError::Protocol(
                 RawStoreServiceProtocolError::NonCanonicalReply,
             ))),
@@ -3058,13 +3060,13 @@ fn winner_record_length_bounds_and_scratch_are_checked_before_copying() {
 }
 
 #[test]
-fn winner_object_bytes_span_the_one_page_window() {
-    let mut payload = vec![0; RAW_STORE_PAGE_BYTES + 904];
+fn winner_object_bytes_span_the_64k_owner_window() {
+    let mut payload = vec![0; PACKAGE_RAW_READ_WINDOW_BYTES + 904];
     for (index, byte) in payload.iter_mut().enumerate() {
         *byte = index as u8;
     }
     let object_id = raw_id(&payload);
-    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let mut page = Page([0; PACKAGE_RAW_READ_WINDOW_BYTES]);
     let owner = page.0.as_mut_ptr();
     let mut destination = vec![0xa5; package_record::MAX_BYTES];
     let mut fake = Fake::new(owner, object_chunks(object_id, &payload));
@@ -3078,7 +3080,7 @@ fn winner_object_bytes_span_the_one_page_window() {
         .all(|byte| *byte == 0xa5));
     assert!(fake.responses.is_empty());
 
-    // Identity covers the whole object, not just the first page. The scratch keeps the copied
+    // Identity covers the whole object, not just the first window. The scratch keeps the copied
     // bytes, so only the Ok result may be treated as a verified record.
     let mut fake = Fake::new(owner, object_chunks([0x5a; 32], &payload));
     let mut wrong = vec![0xa5; package_record::MAX_BYTES];
@@ -3118,7 +3120,7 @@ fn current_native_winner_records_use_the_real_native_heap() {
         later.extend(object_chunks(record_id, &record));
         later.extend(record_mapping_responses(&parsed, &storage));
     }
-    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let mut page = Page([0; PACKAGE_RAW_READ_WINDOW_BYTES]);
     let owner = page.0.as_mut_ptr();
     let mut fake = Fake::new(
         owner,
@@ -3308,7 +3310,7 @@ fn package_ranges_finish_whole_current_winner_before_returning_private_bytes() {
             CONSUMER_PROVENANCE,
         ),
     ] {
-        let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+        let mut page = Page([0; PACKAGE_RAW_READ_WINDOW_BYTES]);
         let owner = page.0.as_mut_ptr();
         // The existing record walk covers every content mapping and the complete provenance
         // blob. The selected range must be sliced during that walk, with no second mapping pass.
@@ -3358,7 +3360,7 @@ fn prefix_query_rejects_corrupt_unrequested_native_suffix() {
     let payload = storage.0.get_mut(&fragment).unwrap();
     *payload.last_mut().unwrap() ^= 1;
     let publication = query_publication(&record);
-    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let mut page = Page([0; PACKAGE_RAW_READ_WINDOW_BYTES]);
     let owner = page.0.as_mut_ptr();
     let mut fake = Fake::new(owner, query_script(&record, &storage));
     let mut output = [0xa5; 1];
@@ -3422,7 +3424,7 @@ fn query_last_ref_must_still_be_the_approved_publication_for_every_range_kind() 
             101,
         ));
         let calls = script.len();
-        let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+        let mut page = Page([0; PACKAGE_RAW_READ_WINDOW_BYTES]);
         let owner = page.0.as_mut_ptr();
         let mut fake = Fake::new(owner, script);
         let mut output = [0xa5; 1];
@@ -3468,7 +3470,7 @@ fn range_query_authenticates_unrequested_provenance_suffix_and_order() {
     let (record, storage) = native_record_with(&policy, CONSUMER_MANIFEST, &objects, &forged, 1);
     let publication = query_publication(&record);
     assert_eq!(publication.revision, publication_revision);
-    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let mut page = Page([0; PACKAGE_RAW_READ_WINDOW_BYTES]);
     let owner = page.0.as_mut_ptr();
     let mut fake = Fake::new(owner, query_script(&record, &storage));
     let mut output = [0xa5; 1];
@@ -3500,7 +3502,7 @@ fn range_query_authenticates_unrequested_provenance_suffix_and_order() {
     let reversed: Vec<u8> = [last, first].concat();
     let (record, storage) = native_record_with(&policy, CONSUMER_MANIFEST, &objects, &reversed, 2);
     let publication = query_publication(&record);
-    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let mut page = Page([0; PACKAGE_RAW_READ_WINDOW_BYTES]);
     let owner = page.0.as_mut_ptr();
     let mut fake = Fake::new(owner, query_script(&record, &storage));
     let mut output = [0xa5; 1];
@@ -3604,7 +3606,7 @@ fn independent_query_provenance_cap_precedes_all_mapping_reads() {
 
 #[test]
 fn the_last_raw_query_allowance_is_consumed_once_without_resetting_outer_end() {
-    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let mut page = Page([0; PACKAGE_RAW_READ_WINDOW_BYTES]);
     let mut fake = Fake::new(
         page.0.as_mut_ptr(),
         vec![response(

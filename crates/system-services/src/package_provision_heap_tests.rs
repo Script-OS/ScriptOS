@@ -312,7 +312,7 @@ fn current_machine_provisioned_catalog_uses_the_real_native_heap() {
         ));
     }
     let image_digest = blake3::hash(&std::fs::read(&path).unwrap());
-    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let mut page = Page([0; PACKAGE_RAW_READ_WINDOW_BYTES]);
     let owner = page.0.as_mut_ptr();
     let mut fake = Fake::new(owner, script);
     let mut history = RecoveredJournal::new();

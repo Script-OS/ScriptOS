@@ -137,7 +137,7 @@ fn mm_pending_retries_same_request_and_deadline_but_close_failure_prevents_retry
     let window = MmSystemMemoryReply::BulkBufferWindow {
         buffer,
         gva: 0x10000,
-        length: 4096,
+        length: PACKAGE_RAW_READ_WINDOW_BYTES as u64,
     };
     let (result, events) = acquire(&[pending, window], false);
     assert_eq!(result, Ok(buffer));
@@ -169,12 +169,19 @@ fn mm_rejects_wrong_owner_window_and_provider_denial_after_closing_invocation() 
         MmSystemMemoryReply::BulkBufferWindow {
             buffer: handle(30, HandleType::Buffer),
             gva: 0x20000,
-            length: 4096,
+            length: PACKAGE_RAW_READ_WINDOW_BYTES as u64,
+        },
+        // The former one-page length must no longer satisfy the Package owner mapping.
+        MmSystemMemoryReply::BulkBufferWindow {
+            buffer: handle(30, HandleType::Buffer),
+            gva: 0x10000,
+            length: shared::raw_store::RAW_STORE_PAGE_BYTES as u64,
         },
         MmSystemMemoryReply::BulkBufferWindow {
             buffer: handle(30, HandleType::Buffer),
             gva: 0x10000,
-            length: 8192,
+            length: PACKAGE_RAW_READ_WINDOW_BYTES as u64
+                + shared::raw_store::RAW_STORE_PAGE_BYTES as u64,
         },
         MmSystemMemoryReply::Failed(MmSystemMemoryProviderStatus::NotAuthorized),
     ] {

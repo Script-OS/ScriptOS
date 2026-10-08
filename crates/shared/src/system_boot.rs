@@ -1370,7 +1370,15 @@ pub const PACKAGE_CPU_TICKS: u64 = 500_000;
 pub const PACKAGE_IDLE_SLEEP_TICKS: u64 = 1_000_000;
 // §422 emulation widening x100000 (user-authorized 2026-10-02).
 pub const PACKAGE_RAW_REQUEST_WINDOW_TICKS: u64 = 100_000_000_000;
-pub const PACKAGE_RAW_READ_PAGE_COUNT: u32 = 1;
+// One complete Raw transfer fits the resident owner window. Raw still verifies the entire
+// backing object for every range; splitting one 64 KiB verifier read into physical-page
+// requests would repeat that verification sixteen times.
+pub const PACKAGE_RAW_READ_PAGE_COUNT: u32 = 16;
+pub const PACKAGE_RAW_READ_WINDOW_BYTES: usize =
+    PACKAGE_RAW_READ_PAGE_COUNT as usize * crate::raw_store::RAW_STORE_PAGE_BYTES;
+const _: () = assert!(
+    PACKAGE_RAW_READ_WINDOW_BYTES == crate::raw_store::RAW_STORE_MAX_TRANSFER_BYTES as usize
+);
 pub const PACKAGE_RAW_READ_PROFILE_KEY: BulkBufferProfileKey = match BulkBufferProfileKey::new(1) {
     Some(value) => value,
     None => panic!("the Package raw-read profile key must be non-zero"),
@@ -3453,12 +3461,13 @@ mod tests {
         // Pin moved with the §410–§423 user-authorized emulation window widening: the ready
         // contract digests hash the finite window constants, so any scaling of that family
         // moves this aggregate.
+        // The 16-page Package Raw owner window also changes its sealed Ready preimage.
         assert_eq!(
             digest,
             [
-                0x10, 0x6f, 0xbd, 0x28, 0xef, 0x2e, 0xf8, 0x8f, 0x29, 0x45, 0x14, 0x81, 0x32, 0x73,
-                0x02, 0x01, 0x49, 0xd7, 0x53, 0x01, 0xc3, 0x4c, 0xe0, 0x80, 0xa7, 0x79, 0xdd, 0x27,
-                0xec, 0x79, 0xd8, 0x7d,
+                0x69, 0x6a, 0xb0, 0x41, 0x58, 0xab, 0x26, 0x07, 0x5c, 0xd5, 0x7f, 0x78, 0x48, 0x45,
+                0x7b, 0x7f, 0x97, 0xe2, 0x60, 0x4c, 0x9c, 0x2b, 0xb0, 0xb3, 0x4c, 0x32, 0x67, 0xec,
+                0xc0, 0xe0, 0xb6, 0x6c,
             ]
         );
         std::println!("NAMED_READY_FACTS={digest:02x?}");

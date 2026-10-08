@@ -372,7 +372,7 @@ impl PackageRootArtifact {
         if raw.kind != RootImageMappingKind::ZeroedPrivate
             || raw.source_offset != 0
             || raw.source_bytes != 0
-            || raw.memory_bytes != ROOT_PAGE_BYTES
+            || raw.memory_bytes != shared::system_boot::PACKAGE_RAW_READ_WINDOW_BYTES as u64
             || raw.permissions.bits() != 0b11
             || raw.alignment < ROOT_PAGE_BYTES
         {

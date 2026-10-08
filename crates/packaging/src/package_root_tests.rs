@@ -252,7 +252,10 @@ fn package_artifact_rechecks_four_object_digests_and_exact_machine_shape() {
     let plan = RootImagePlanView::parse(artifact.plan()).unwrap();
     let raw = plan.mapping(artifact.raw_mapping_index() as usize).unwrap();
     assert_eq!(raw.kind, RootImageMappingKind::ZeroedPrivate);
-    assert_eq!(raw.memory_bytes, ROOT_PAGE_BYTES);
+    assert_eq!(
+        raw.memory_bytes,
+        shared::system_boot::PACKAGE_RAW_READ_WINDOW_BYTES as u64
+    );
     assert_eq!(raw.source_bytes, 0);
     assert_eq!(raw.permissions.bits(), 0b11);
     for index in 0..plan.header().mapping_count {
@@ -434,7 +437,10 @@ fn formal_package_elf_is_checked_when_explicitly_supplied() {
     let plan = RootImagePlanView::parse(artifact.plan()).unwrap();
     let raw = plan.mapping(artifact.raw_mapping_index() as usize).unwrap();
     assert_eq!(raw.kind, RootImageMappingKind::ZeroedPrivate);
-    assert_eq!(raw.memory_bytes, ROOT_PAGE_BYTES);
+    assert_eq!(
+        raw.memory_bytes,
+        shared::system_boot::PACKAGE_RAW_READ_WINDOW_BYTES as u64
+    );
     assert_eq!(raw.source_bytes, 0);
     assert_eq!(raw.security_class, MemorySecurityClass::Ordinary);
     assert_eq!(
@@ -520,7 +526,7 @@ fn m1_package_artifact_binds_checked_profile_and_complete_local_shape() {
         bulk.endpoint_client_slot,
         shared::system_boot::PACKAGE_RAW_CLIENT_SLOT
     );
-    assert_eq!(bulk.page_count, 1);
+    assert_eq!(bulk.page_count, 16);
     assert_eq!(
         bulk.mode,
         shared::boot_policy::MachineBulkBufferMode::WriteTransferred
@@ -530,7 +536,10 @@ fn m1_package_artifact_binds_checked_profile_and_complete_local_shape() {
     let raw = plan.mapping(artifact.raw_mapping_index() as usize).unwrap();
     assert_eq!(artifact.raw_mapping_index(), 2);
     assert_eq!(raw.kind, RootImageMappingKind::ZeroedPrivate);
-    assert_eq!(raw.memory_bytes, ROOT_PAGE_BYTES);
+    assert_eq!(
+        raw.memory_bytes,
+        shared::system_boot::PACKAGE_RAW_READ_WINDOW_BYTES as u64
+    );
     assert_eq!(raw.source_bytes, 0);
     assert_eq!(raw.permissions.bits(), 0b11);
     for index in 0..plan.header().mapping_count {

@@ -98,7 +98,7 @@ fn acquire_with(
                 length,
             } if expected_gva != 0
                 && gva == expected_gva
-                && length == u64::from(PACKAGE_RAW_READ_PAGE_COUNT) * 4096 =>
+                && length == PACKAGE_RAW_READ_WINDOW_BYTES as u64 =>
             {
                 return Ok(buffer)
             }
@@ -125,7 +125,7 @@ fn acquire_with(
 
 /// # Safety
 /// Entry must have checked the four sealed initial handles, own role and exclusive Package
-/// domain. `owner_page` is the exact live one-page Ordinary MM owner mapping for `buffer`.
+/// domain. `owner_page` is the exact live 64 KiB Ordinary MM owner mapping for `buffer`.
 #[cfg(target_os = "scriptos")]
 pub unsafe fn recover(
     history: &mut RecoveredJournal,
@@ -170,7 +170,7 @@ pub(crate) unsafe fn recover_with(
 }
 
 /// # Safety
-/// Same sealed handles and exclusive one-page owner mapping as [`recover`]. `destination` is
+/// Same sealed handles and exclusive 64 KiB owner mapping as [`recover`]. `destination` is
 /// caller-owned; this does not allocate or retain a mapping across invocations.
 #[cfg(target_os = "scriptos")]
 pub unsafe fn read_catalog(
@@ -223,12 +223,12 @@ pub(crate) unsafe fn read_catalog_with(
     }
 }
 
-/// Copy the machine catalog through the one-page owner window, observe each forest revision Ref,
+/// Copy the machine catalog through the 64 KiB owner window, observe each forest revision Ref,
 /// and bind a `VerifiedCatalog`. Journal terminals are not a publication condition. A missing Ref
 /// is Unpublished; a raw source failure is not absence.
 ///
 /// # Safety
-/// Same sealed handles and exclusive one-page owner mapping as [`recover`]. `destination` is
+/// Same sealed handles and exclusive 64 KiB owner mapping as [`recover`]. `destination` is
 /// caller-owned BSS/scratch and must outlive the returned catalog.
 #[cfg(target_os = "scriptos")]
 pub unsafe fn bind_published_catalog<'a>(
@@ -319,7 +319,7 @@ pub unsafe fn verify_history_records(
 /// instead of passing an unverified catalog.
 ///
 /// # Safety
-/// Same sealed handles, exclusive one-page owner mapping and caller-owned scratch contract as
+/// Same sealed handles, exclusive 64 KiB owner mapping and caller-owned scratch contract as
 /// [`bind_published_catalog`]; `destination` must cover
 /// [`shared::package_record::MAX_BYTES`], `mapping_scratch` at least
 /// [`shared::package_object_storage::MAX_READ_BYTES`], and both must outlive the call only.
@@ -402,7 +402,7 @@ pub fn boot_selector(
 /// live path passes `Some`; `None` remains Unavailable for host scripts that have not bound.
 ///
 /// # Safety
-/// The Raw owner mapping is Package's live exclusive one-page window, and both scratch spans
+/// The Raw owner mapping is Package's live exclusive 64 KiB window, and both scratch spans
 /// are caller-owned private heap allocations retained throughout this call. They must not alias
 /// catalog or transferred caller storage; no owner-page Rust borrow spans an invocation.
 #[cfg(target_os = "scriptos")]

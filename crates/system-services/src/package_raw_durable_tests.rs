@@ -392,7 +392,7 @@ fn verify_catalog_b_from_image(
         index_b.object_id(),
         index_b.ref_sequence(),
     ));
-    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let mut page = Page([0; PACKAGE_RAW_READ_WINDOW_BYTES]);
     let owner = page.0.as_mut_ptr();
     let mut fake = Fake::new(owner, image_backed_responses(image, &mounted, scripted));
     let mut catalog_destination = vec![0; catalog_bytes.len()];
@@ -486,7 +486,7 @@ fn verify_history_from_image(
         later,
     );
     let responses = image_backed_responses(image, &mounted, planned);
-    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let mut page = Page([0; PACKAGE_RAW_READ_WINDOW_BYTES]);
     let owner = page.0.as_mut_ptr();
     let mut fake = Fake::new(owner, responses);
     let mut history = RecoveredJournal::new();
@@ -572,7 +572,7 @@ fn durable_history_midstream_timeout_custody_and_budget_failures_revoke_observat
     ] {
         // Recover first from the same remounted, authenticated durable corpus. Then use a fresh
         // exact history-read script so injected faults apply only after successful recovery.
-        let mut recovery_page = Page([0; RAW_STORE_PAGE_BYTES]);
+        let mut recovery_page = Page([0; PACKAGE_RAW_READ_WINDOW_BYTES]);
         let recovery_owner = recovery_page.0.as_mut_ptr();
         let mut recovery_fake = Fake::new(
             recovery_owner,
@@ -590,7 +590,7 @@ fn durable_history_midstream_timeout_custody_and_budget_failures_revoke_observat
         let mut history = RecoveredJournal::new();
         assert!(recover(&mut history, recovery_owner, &mut recovery_fake).is_ok());
 
-        let mut verify_page = Page([0; RAW_STORE_PAGE_BYTES]);
+        let mut verify_page = Page([0; PACKAGE_RAW_READ_WINDOW_BYTES]);
         let verify_owner = verify_page.0.as_mut_ptr();
         let later = durable_history_later_reads(
             &image,

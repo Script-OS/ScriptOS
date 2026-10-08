@@ -1,6 +1,6 @@
 /* ScriptOS Native RV64 Package Store root image.
  *
- * The package image owns one zero-file-byte RW+NX page for raw journal
+ * The package image owns one zero-file-byte 64KiB RW+NX window for raw journal
  * and catalog-object transfer. Ordinary wired .data/.bss hold RecoveredJournal
  * and allocator control metadata. Catalog payload is reserved/committed through
  * SYSTEM MM for its actual machine-bound byte length before Package Ready.
@@ -58,13 +58,13 @@ SECTIONS
     . = ALIGN(4K);
     .scriptos.package.read (NOLOAD) : ALIGN(4K) {
         __scriptos_package_read_buffer_start = ABSOLUTE(.);
-        . += 4K;
+        . += 64K;
         . = ALIGN(4K);
         __scriptos_package_read_buffer_end = ABSOLUTE(.);
     } :raw_read
 
-    ASSERT(SIZEOF(.scriptos.package.read) == 4K,
-           "ScriptOS package requires one exact 4KiB raw-read buffer")
+    ASSERT(SIZEOF(.scriptos.package.read) == 64K,
+           "ScriptOS package requires one exact 64KiB raw-read buffer")
 
     . = ALIGN(4K);
     __scriptos_native_image_end = .;

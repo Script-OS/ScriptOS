@@ -730,8 +730,12 @@ fn build_root_elf_artifact_from_startup(
     let package_raw_mapping_index = if matches!(mode, RootElfMode::Package) {
         let declared_start = template.required_absolute_symbols[0]
             .ok_or(RootElfBuildError::InvalidPackageRawWindow)?;
-        let index = zeroed_rw_mapping_at(&template.mappings, declared_start, ROOT_PAGE_BYTES)
-            .ok_or(RootElfBuildError::InvalidPackageRawWindow)?;
+        let index = zeroed_rw_mapping_at(
+            &template.mappings,
+            declared_start,
+            shared::system_boot::PACKAGE_RAW_READ_WINDOW_BYTES as u64,
+        )
+        .ok_or(RootElfBuildError::InvalidPackageRawWindow)?;
         if index == template.entry_mapping_index {
             return Err(RootElfBuildError::InvalidPackageRawWindow);
         }
@@ -2088,6 +2092,11 @@ pub(crate) mod tests {
 
     pub(crate) fn package_fixture_elf() -> Vec<u8> {
         let mut elf = identity_fixture_elf();
+        put_u64(
+            &mut elf,
+            ELF_HEADER_BYTES + 2 * PROGRAM_HEADER_BYTES + 40,
+            shared::system_boot::PACKAGE_RAW_READ_WINDOW_BYTES as u64,
+        );
         let old_name = b"\0__scriptos_identity_read_buffer_start\0";
         let new_name = b"\0__scriptos_package_read_buffer_start\0";
         elf[0x3130..0x3130 + old_name.len()].fill(0);
@@ -2106,7 +2115,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn package_requires_the_named_exact_raw_page() {
+    fn package_requires_the_named_exact_raw_window() {
         let mut wrong_entry = package_policy();
         wrong_entry.entry_contract = shared::system_boot::IDENTITY_ENTRY_CONTRACT_ID;
         assert_eq!(
@@ -2119,7 +2128,10 @@ pub(crate) mod tests {
         let mapping = plan.mapping(2).unwrap();
         assert_eq!(mapping.kind, RootImageMappingKind::ZeroedPrivate);
         assert_eq!(mapping.security_class, MemorySecurityClass::Ordinary);
-        assert_eq!(mapping.memory_bytes, ROOT_PAGE_BYTES);
+        assert_eq!(
+            mapping.memory_bytes,
+            shared::system_boot::PACKAGE_RAW_READ_WINDOW_BYTES as u64
+        );
         assert_eq!(
             plan.validate_image_bytes(package_policy().root_image_bytes_object, &artifact.image)
                 .unwrap()
@@ -2147,16 +2159,22 @@ pub(crate) mod tests {
             RootElfBuildError::InvalidPackageRawWindow
         );
 
-        let mut length = package_fixture_elf();
-        put_u64(
-            &mut length,
-            ELF_HEADER_BYTES + 2 * PROGRAM_HEADER_BYTES + 40,
+        for bytes in [
+            ROOT_PAGE_BYTES,
             2 * ROOT_PAGE_BYTES,
-        );
-        assert_eq!(
-            build_package(&length, package_policy()).unwrap_err(),
-            RootElfBuildError::InvalidPackageRawWindow
-        );
+            shared::system_boot::PACKAGE_RAW_READ_WINDOW_BYTES as u64 + ROOT_PAGE_BYTES,
+        ] {
+            let mut length = package_fixture_elf();
+            put_u64(
+                &mut length,
+                ELF_HEADER_BYTES + 2 * PROGRAM_HEADER_BYTES + 40,
+                bytes,
+            );
+            assert_eq!(
+                build_package(&length, package_policy()).unwrap_err(),
+                RootElfBuildError::InvalidPackageRawWindow
+            );
+        }
 
         let mut symbol = package_fixture_elf();
         put_u16(&mut symbol, 0x3118 + 6, 1);

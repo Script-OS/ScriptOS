@@ -88,6 +88,12 @@ query 的本地 Raw-call 预检按实际单遍 mapping 加最终 Ref 计算；�
 
 本片必须把调用链实际最坏工作、在途数量和审计窗口余量对齐，再确定普通暂停水位、净维护额度与终止预留；维护仍受原审计和授权门，不绕过早期 Pending，不盲增2048窗口，不删完整 ObjectID 或以认证 header 替代 full closure。未知效果沿原 operation 停止/恢复。验收包括有限边界前的效果自由拒绝、已准入调用终结、维护交付、Ack后的恢复、超过一完整窗口的连续运行、满盘停止与normal/SYSTEM分别对账；原工件栈/页门一并核算。具体实现数值应由原调用链/真实工件成本给出，本计划不声称已交付。
 
+### A3 2.3d.1 — Package 已认证读取窗口
+
+现存Raw单次请求上限与Package verifier私有scratch均为64 KiB；本前置以原 `page_count` 投影16页 owner window，未引入profile字段、wire或持久缓存。唯一shared页数与其派生字节界必须同ELF linker/RootELF exact zeroed RW窗口、machine profile、MM imported owner、runtime exact Acquire回复、sealed root与Ready digest一致；Raw物理页/Index仍4 KiB。catalog/record/mapping fill按窗口分块，每次Raw仍验证整个backing ObjectID，Package仍完整验证mapping、Native/current trust、provenance、尾Ref/deadline后才发布。256 KiB fragment的payload算术由64次Raw×64页降至4次Raw×64页，需真实fragment脚本与新工件证明；不把此算术代签合法Native闭包或guest结果。每个Package root增加15页 Ordinary resident成本，必须以真实生成root/profile/ELF及原栈/页门核算。该项不证明整个query的跨层成本上限、DescribeCapacity扫描、维护/终止预留或连续压力；2.3d整体保持OPEN。
+
+2026-10-09 2.3d.1实际有限验收：四组原host-v25合计2591通过/0失败/30 ignored，66 suites/64实际ARM64 binary；633源before/after/frozen/current与producer-v12一致。跨64 KiB catalog/record、256 KiB四Range及完整验证拒绝通过。原producer20调用/17输出、实际Package ROOT_7 mapping3/page_count16及不变1024/2560页startup必要界通过；新Package原栈126976/131072、kernel51 roots/HS原门通过。native-v12清理1597748422字节，输出/FW不变。三次host前置失败与原源码/binary保留，见[证据](evidence/20261009-a3-package-window.md)。未执行新guest；2.3d整体继续OPEN。
+
 ### A3 2.3e — 原 Native sort 证明的源码闭包债务
 
 2.3c 新 producer-v11 的原 Package ELF/call-depth 门实际在 `formal-native-sort-bounds.py` 的 lib fingerprint 停止（RC1，尚未进入 depth 判定）；实际 ELF/source/输入前后稳定。七个原 repo fingerprint 只有 lib.rs 失配。此前提交 `f2b10e5a` 已将完整静态 composition checker 拆到共享 crate，并增加模块，原 guard 仍绑定旧 module list。失败收据必须保留，本片与2.3c业务实现分别提交。
