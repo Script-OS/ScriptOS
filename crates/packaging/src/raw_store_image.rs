@@ -146,43 +146,76 @@ pub(crate) fn prepare_seeded_raw_store_image(
     objects: &[&[u8]],
     references: &[RawStoreSeedRef],
 ) -> Result<AtomicNewFile, RawStoreImageBuildError> {
+    prepare_seeded_raw_store_image_domains(spec, &[(domain, objects, references)])
+}
+
+/// Prepare one fresh image by opening one session and applying ObjectPut/RefCAS mutations in each
+/// explicit domain. Object identities are fresh globally, so one payload cannot gain claims in
+/// multiple domains through this authoring path.
+pub(crate) fn prepare_seeded_raw_store_image_domains(
+    spec: RawStoreImageBuildSpec<'_>,
+    seeds: &[(
+        shared::raw_store::RawStoreDomainId,
+        &[&[u8]],
+        &[RawStoreSeedRef],
+    )],
+) -> Result<AtomicNewFile, RawStoreImageBuildError> {
     let geometry = RawStoreGeometry::from_blocks(spec.capacity_blocks, spec.logical_block_bytes)?;
     if spec.store_id == [0; 32] {
         return Err(RawStoreImageBuildError::InvalidStoreId);
     }
-    if objects.is_empty()
-        || objects
-            .iter()
-            .any(|b| b.len() as u64 > shared::raw_store::RAW_STORE_OBJECT_MAX_PAYLOAD_BYTES)
-    {
-        return Err(RawStoreImageBuildError::InvalidSeed);
-    }
-    let ids: Vec<_> = objects
-        .iter()
-        .map(|bytes| crate::raw_store_seed::object_id(bytes))
-        .collect();
-    if ids.windows(2).any(|pair| pair[0] >= pair[1])
-        || references.windows(2).any(|pair| pair[0].key >= pair[1].key)
-        || references
-            .iter()
-            .any(|r| ids.binary_search(&r.object_id).is_err())
-    {
-        return Err(RawStoreImageBuildError::InvalidSeed);
-    }
+    validate_seed_domains(seeds)?;
     let layout = FormatterLayout::build(geometry, spec.store_id)?;
     let mut output = AtomicNewFile::create(spec.output_path, geometry.live_capacity_bytes())
         .map_err(map_atomic_file_error)?;
     layout.write(output.file_mut())?;
     verify_formatter_file(output.file_mut(), geometry, spec.store_id)?;
-    crate::raw_store_seed::populate(
-        output.file_mut(),
-        geometry,
-        spec.store_id,
-        domain,
-        objects,
-        references,
-    )?;
+    crate::raw_store_seed::populate_domains(output.file_mut(), geometry, spec.store_id, seeds)?;
     Ok(output)
+}
+
+fn validate_seed_domains(
+    seeds: &[(
+        shared::raw_store::RawStoreDomainId,
+        &[&[u8]],
+        &[RawStoreSeedRef],
+    )],
+) -> Result<(), RawStoreImageBuildError> {
+    if seeds.is_empty() {
+        return Err(RawStoreImageBuildError::InvalidSeed);
+    }
+    let mut domains = Vec::with_capacity(seeds.len());
+    let mut all_object_ids = Vec::new();
+    for (domain, objects, references) in seeds {
+        if domain.raw() == 0 || domains.contains(domain) || objects.is_empty() {
+            return Err(RawStoreImageBuildError::InvalidSeed);
+        }
+        domains.push(*domain);
+        if objects
+            .iter()
+            .any(|bytes| bytes.len() as u64 > shared::raw_store::RAW_STORE_OBJECT_MAX_PAYLOAD_BYTES)
+        {
+            return Err(RawStoreImageBuildError::InvalidSeed);
+        }
+        let ids: Vec<_> = objects
+            .iter()
+            .map(|bytes| crate::raw_store_seed::object_id(bytes))
+            .collect();
+        if ids.windows(2).any(|pair| pair[0] >= pair[1])
+            || references.windows(2).any(|pair| pair[0].key >= pair[1].key)
+            || references
+                .iter()
+                .any(|reference| ids.binary_search(&reference.object_id).is_err())
+        {
+            return Err(RawStoreImageBuildError::InvalidSeed);
+        }
+        all_object_ids.extend(ids);
+    }
+    all_object_ids.sort_unstable();
+    if all_object_ids.windows(2).any(|pair| pair[0] == pair[1]) {
+        return Err(RawStoreImageBuildError::InvalidSeed);
+    }
+    Ok(())
 }
 
 fn map_atomic_file_error(error: io::Error) -> RawStoreImageBuildError {
@@ -676,6 +709,42 @@ mod tests {
 
     static TEST_DIRECTORY_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
+    fn lookup_object(
+        file: &mut File,
+        tree: shared::raw_store::RawStoreTreeClosure,
+        object_id: [u8; 32],
+        capacity: u64,
+    ) -> shared::raw_store::RawStoreWalkedObjectEntry {
+        let mut lookup =
+            shared::raw_store::RawStoreObjectLookupVerifier::new(tree, object_id, capacity)
+                .unwrap();
+        loop {
+            let request = lookup.next_request().unwrap().unwrap();
+            let page = crate::raw_store_mount::read_page(file, request.offset()).unwrap();
+            if let Some(entry) = lookup.consume(&page).unwrap() {
+                return entry;
+            }
+        }
+    }
+
+    fn lookup_ref(
+        file: &mut File,
+        tree: shared::raw_store::RawStoreTreeClosure,
+        domain: u64,
+        key: [u8; 32],
+        capacity: u64,
+    ) -> shared::raw_store::RawStoreWalkedRefEntry {
+        let mut lookup =
+            shared::raw_store::RawStoreRefLookupVerifier::new(tree, domain, key, capacity).unwrap();
+        loop {
+            let request = lookup.next_request().unwrap().unwrap();
+            let page = crate::raw_store_mount::read_page(file, request.offset()).unwrap();
+            if let Some(entry) = lookup.consume(&page).unwrap() {
+                return entry;
+            }
+        }
+    }
+
     #[test]
     fn allocation_tree_fanout_boundaries_are_exact() {
         assert_eq!(allocation_level_counts(41).unwrap(), vec![1]);
@@ -799,6 +868,165 @@ mod tests {
                 RawStoreFormatError::NonZeroReserved
             ))
         ));
+    }
+
+    #[test]
+    fn multi_domain_seed_builds_distinct_claims_and_refs_in_one_open_image() {
+        use shared::raw_store::{
+            RawStoreDomainId, RawStoreSegmentPageLedger, RawStoreSessionState,
+            RAW_STORE_ARENA_OFFSET, RAW_STORE_OBJECT_MAX_PAYLOAD_BYTES, RAW_STORE_SEGMENT_BYTES,
+        };
+
+        let directory = TestDirectory::new();
+        let output_path = directory.path.join("store.raw");
+        let capacity = RAW_STORE_MINIMUM_CAPACITY_BYTES;
+        let geometry = RawStoreGeometry::from_blocks(capacity / 512, 512).unwrap();
+        let domain_a = RawStoreDomainId::new(11).unwrap();
+        let domain_b = RawStoreDomainId::new(22).unwrap();
+        let payload_a: &[u8] = b"SYSTEM source seed";
+        let payload_b: &[u8] = b"NORMAL source seed";
+        assert!((payload_a.len() as u64) <= RAW_STORE_OBJECT_MAX_PAYLOAD_BYTES);
+        assert!((payload_b.len() as u64) <= RAW_STORE_OBJECT_MAX_PAYLOAD_BYTES);
+        let object_a = crate::raw_store_seed::object_id(payload_a);
+        let object_b = crate::raw_store_seed::object_id(payload_b);
+        let objects_a = [payload_a];
+        let objects_b = [payload_b];
+        let references_a = [RawStoreSeedRef {
+            key: [0x31; 32],
+            object_id: object_a,
+        }];
+        let references_b = [RawStoreSeedRef {
+            key: [0x72; 32],
+            object_id: object_b,
+        }];
+        let seeds = [
+            (domain_a, &objects_a[..], &references_a[..]),
+            (domain_b, &objects_b[..], &references_b[..]),
+        ];
+        let image = prepare_seeded_raw_store_image_domains(
+            RawStoreImageBuildSpec {
+                output_path: &output_path,
+                capacity_blocks: capacity / 512,
+                logical_block_bytes: 512,
+                store_id: [0x62; 32],
+            },
+            &seeds,
+        )
+        .unwrap();
+        image.publish().unwrap();
+
+        let mut file = OpenOptions::new().read(true).open(&output_path).unwrap();
+        let segment_count = usize::try_from(
+            (geometry.maximum_committed_capacity_bytes() - RAW_STORE_ARENA_OFFSET)
+                / RAW_STORE_SEGMENT_BYTES,
+        )
+        .unwrap();
+        let mut ledger = vec![RawStoreSegmentPageLedger::EMPTY; segment_count];
+        let admitted = crate::raw_store_mount::mount(&mut file, geometry, &mut ledger).unwrap();
+        assert_eq!(admitted.anchor().session_state, RawStoreSessionState::Open);
+        let object_tree = admitted.current_object_tree_closure().unwrap();
+        let ref_tree = admitted.current_ref_tree_closure().unwrap();
+        let capacity = admitted.anchor().committed_capacity_bytes;
+
+        for (domain, object_id, ref_key) in [
+            (domain_a, object_a, references_a[0].key),
+            (domain_b, object_b, references_b[0].key),
+        ] {
+            assert_eq!(
+                lookup_object(&mut file, object_tree, object_id, capacity).object_id(),
+                object_id
+            );
+            let business = lookup_ref(&mut file, ref_tree, domain.raw(), ref_key, capacity);
+            assert_eq!(business.domain_id(), domain.raw());
+            assert_eq!(business.ref_key(), ref_key);
+            assert_eq!(business.object_id(), object_id);
+            let claim = lookup_ref(
+                &mut file,
+                ref_tree,
+                domain.claim_tree_domain_raw(),
+                object_id,
+                capacity,
+            );
+            assert_eq!(claim.domain_id(), domain.claim_tree_domain_raw());
+            assert_eq!(claim.ref_key(), object_id);
+            assert_eq!(claim.object_id(), object_id);
+        }
+
+        let mut wrong_domain_ref = shared::raw_store::RawStoreRefLookupVerifier::new(
+            ref_tree,
+            domain_b.raw(),
+            references_a[0].key,
+            capacity,
+        )
+        .unwrap();
+        loop {
+            let request = wrong_domain_ref.next_request().unwrap().unwrap();
+            let page = crate::raw_store_mount::read_page(&mut file, request.offset()).unwrap();
+            match wrong_domain_ref.consume(&page) {
+                Err(shared::raw_store::RawStoreFormatError::TreeLookupNotFound) => break,
+                Ok(None) => continue,
+                _ => panic!("wrong-domain Ref lookup was not rejected"),
+            }
+        }
+    }
+
+    #[test]
+    fn invalid_multi_domain_seed_is_rejected_before_output_creation() {
+        use shared::raw_store::RawStoreDomainId;
+
+        let directory = TestDirectory::new();
+        let output_path = directory.path.join("store.raw");
+        let domain_a = RawStoreDomainId::new(11).unwrap();
+        let domain_b = RawStoreDomainId::new(22).unwrap();
+        let duplicate_payload: &[u8] = b"same fresh object";
+        let objects_a = [duplicate_payload];
+        let objects_b = [duplicate_payload];
+        let seeds = [
+            (domain_a, &objects_a[..], &[][..]),
+            (domain_b, &objects_b[..], &[][..]),
+        ];
+        assert!(matches!(
+            prepare_seeded_raw_store_image_domains(
+                RawStoreImageBuildSpec {
+                    output_path: &output_path,
+                    capacity_blocks: RAW_STORE_MINIMUM_CAPACITY_BYTES / 512,
+                    logical_block_bytes: 512,
+                    store_id: [0x62; 32],
+                },
+                &seeds,
+            ),
+            Err(RawStoreImageBuildError::InvalidSeed)
+        ));
+        assert!(!output_path.exists());
+
+        let source_a: &[u8] = b"source a";
+        let source_b: &[u8] = b"source b";
+        let target_a = crate::raw_store_seed::object_id(source_a);
+        let target_b = crate::raw_store_seed::object_id(source_b);
+        let source_objects_a = [source_a];
+        let source_objects_b = [source_b];
+        let wrong_references = [RawStoreSeedRef {
+            key: [0x41; 32],
+            object_id: target_b,
+        }];
+        let wrong_domain_target = [
+            (domain_a, &source_objects_a[..], &wrong_references[..]),
+            (domain_b, &source_objects_b[..], &[][..]),
+        ];
+        assert!(matches!(
+            prepare_seeded_raw_store_image_domains(
+                RawStoreImageBuildSpec {
+                    output_path: &output_path,
+                    capacity_blocks: RAW_STORE_MINIMUM_CAPACITY_BYTES / 512,
+                    logical_block_bytes: 512,
+                    store_id: [0x62; 32],
+                },
+                &wrong_domain_target,
+            ),
+            Err(RawStoreImageBuildError::InvalidSeed)
+        ));
+        assert!(!output_path.exists());
+        assert_ne!(target_a, target_b);
     }
 
     #[test]

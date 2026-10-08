@@ -14,13 +14,11 @@ pub(crate) fn object_id(bytes: &[u8]) -> [u8; 32] {
     *hash.finalize().as_bytes()
 }
 
-pub(crate) fn populate(
+pub(crate) fn populate_domains(
     file: &mut File,
     geometry: RawStoreGeometry,
     store: [u8; 32],
-    domain: RawStoreDomainId,
-    objects: &[&[u8]],
-    references: &[RawStoreSeedRef],
+    seeds: &[(RawStoreDomainId, &[&[u8]], &[RawStoreSeedRef])],
 ) -> Result<(), Error> {
     let count = usize::try_from(
         (geometry.maximum_committed_capacity_bytes() - RAW_STORE_ARENA_OFFSET)
@@ -36,11 +34,13 @@ pub(crate) fn populate(
     let plan = admitted.plan_boot_session(&mut allocation)?;
     write_plan(file, &plan)?;
     drop(plan);
-    for bytes in objects {
-        put_new(file, geometry, &mut ledger, domain, bytes)?;
-    }
-    for reference in references {
-        insert_ref(file, geometry, &mut ledger, domain, *reference)?;
+    for &(domain, objects, references) in seeds {
+        for bytes in objects {
+            put_new(file, geometry, &mut ledger, domain, bytes)?;
+        }
+        for reference in references {
+            insert_ref(file, geometry, &mut ledger, domain, *reference)?;
+        }
     }
     let admitted = mount(file, geometry, &mut ledger)?;
     if admitted.anchor().store_id != store {
