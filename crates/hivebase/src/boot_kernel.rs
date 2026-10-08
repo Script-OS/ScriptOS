@@ -1674,6 +1674,11 @@ const FORMAL_STIP: usize = (1usize << (usize::BITS - 1)) | 5;
 const FORMAL_SEIP: usize = (1usize << (usize::BITS - 1)) | 9;
 const HVIP_VSTIP: usize = 1 << 6;
 const HVIP_VSEIP: usize = 1 << 10;
+const FORMAL_HVIP_BITS: usize = HVIP_VSTIP | HVIP_VSEIP;
+
+pub(crate) const fn restore_formal_pending(saved: usize, current: usize) -> usize {
+    (current & !FORMAL_HVIP_BITS) | (saved & FORMAL_HVIP_BITS)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum FormalTimerPlanError {
@@ -1683,7 +1688,7 @@ enum FormalTimerPlanError {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum FormalTimerPlan {
+pub(crate) enum FormalTimerPlan {
     Time {
         deadline: usize,
         continuation: usize,
@@ -1772,28 +1777,19 @@ fn commit_formal_rfence_frame(
     frame.sepc = continuation;
 }
 
-fn commit_formal_timer_plan(frame: &mut BootKernelTrapFrame, plan: FormalTimerPlan) {
-    match plan {
-        FormalTimerPlan::Time {
-            deadline,
-            continuation,
-        } => {
-            // The plan checked continuation overflow before this first CSR mutation.
-            crate::csr::write_hvip(clear_vstip(crate::csr::read_hvip()));
-            crate::csr::write_stimecmp(deadline);
-            commit_formal_timer_frame(
-                frame,
-                FormalTimerPlan::Time {
-                    deadline,
-                    continuation,
-                },
-            );
-        }
-        FormalTimerPlan::Stip => {
-            crate::csr::write_stimecmp(usize::MAX);
-            crate::csr::write_hvip(set_vstip(crate::csr::read_hvip()));
-        }
+fn commit_formal_transport_reply<const N: usize>(
+    frame: &mut BootKernelTrapFrame,
+    words: [u64; N],
+    continuation: usize,
+    pending: usize,
+) {
+    for (index, word) in words.into_iter().enumerate() {
+        frame.regs[10 + index] = word as usize;
     }
+    frame.sepc = continuation;
+    // Device ACK may clear VSEIP in the live CSR. Preserve that original owner effect
+    // when the assembly return restores this local's pending state.
+    frame.saved_hvip = pending;
 }
 
 /// Dedicated stopped-state frame for the formal boot kernel. It is embedded in the execution
@@ -1815,6 +1811,10 @@ pub(crate) struct BootKernelTrapFrame {
     host: [usize; 17],
     /// Hardware HS sstatus.SPP captured before restoring the host continuation; never guest VS SPP.
     guest_spp: usize,
+    /// Logical TIME deadline owned by this execution record, not the physical comparator.
+    timer_deadline: usize,
+    /// This local's pending virtual interrupts; saved by the actual stopped trap entry.
+    saved_hvip: usize,
 }
 
 impl BootKernelTrapFrame {
@@ -1834,6 +1834,8 @@ impl BootKernelTrapFrame {
             decision_hart: 0,
             host: [0; 17],
             guest_spp: 0,
+            timer_deadline: usize::MAX,
+            saved_hvip: 0,
         }
     }
 
@@ -1852,6 +1854,21 @@ impl BootKernelTrapFrame {
         self.hgatp_value = receipt.hgatp_value();
         self.decision_hart = receipt.decision_hart as usize;
     }
+
+    fn commit_time(&mut self, plan: FormalTimerPlan) {
+        if let FormalTimerPlan::Time { deadline, .. } = plan {
+            self.timer_deadline = deadline;
+            self.saved_hvip = clear_vstip(self.saved_hvip);
+            commit_formal_timer_frame(self, plan);
+        }
+    }
+
+    fn expire_timer(&mut self, now: usize) {
+        if self.timer_deadline != usize::MAX && self.timer_deadline <= now {
+            self.timer_deadline = usize::MAX;
+            self.saved_hvip = set_vstip(self.saved_hvip);
+        }
+    }
 }
 
 const _: () = {
@@ -1869,6 +1886,8 @@ const _: () = {
     assert!(core::mem::offset_of!(BootKernelTrapFrame, decision_hart) == 0x150);
     assert!(core::mem::offset_of!(BootKernelTrapFrame, host) == 0x158);
     assert!(core::mem::offset_of!(BootKernelTrapFrame, guest_spp) == 0x1e0);
+    assert!(core::mem::offset_of!(BootKernelTrapFrame, timer_deadline) == 0x1e8);
+    assert!(core::mem::offset_of!(BootKernelTrapFrame, saved_hvip) == 0x1f0);
     assert!(core::mem::size_of::<BootKernelTrapFrame>() == 512);
 };
 
@@ -2158,6 +2177,33 @@ impl KernelBootstrapExecutionRecord {
         self.receipt
     }
 
+    pub(crate) fn matches_trap_frame(&self, frame: NonNull<BootKernelTrapFrame>) -> bool {
+        self.state == KernelExecutionState::Entered
+            && core::ptr::eq(&self.trap_frame, frame.as_ptr())
+    }
+
+    pub(crate) fn commit_time(&mut self, plan: FormalTimerPlan) {
+        self.trap_frame.commit_time(plan);
+    }
+
+    pub(crate) fn expire_timer(&mut self, now: usize) {
+        if self.state == KernelExecutionState::Entered {
+            self.trap_frame.expire_timer(now);
+        }
+    }
+
+    pub(crate) fn timer_deadline(&self) -> usize {
+        if self.state == KernelExecutionState::Entered {
+            self.trap_frame.timer_deadline
+        } else {
+            usize::MAX
+        }
+    }
+
+    pub(crate) fn saved_hvip(&self) -> usize {
+        self.trap_frame.saved_hvip
+    }
+
     pub(crate) fn commit_formal_entry(
         &mut self,
     ) -> Result<NonNull<BootKernelTrapFrame>, KernelBootstrapMaterializationError> {
@@ -2423,6 +2469,86 @@ mod tests {
         assert_eq!(clear_vseip(pending) & HVIP_VSTIP, pending & HVIP_VSTIP);
         assert_eq!(set_vseip(pending) & HVIP_VSTIP, pending & HVIP_VSTIP);
     }
+
+    #[test]
+    fn formal_timer_expiry_targets_each_local_deadline_and_preserves_its_reply() {
+        let mut system = frame();
+        let mut normal = frame();
+        system.timer_deadline = 20;
+        system.saved_hvip = HVIP_VSEIP;
+        normal.timer_deadline = 10;
+        normal.saved_hvip = 2;
+        let system_regs = system.regs;
+        let normal_regs = normal.regs;
+        system.expire_timer(10);
+        normal.expire_timer(10);
+        assert_eq!(system.timer_deadline, 20);
+        assert_eq!(system.saved_hvip, HVIP_VSEIP);
+        assert_eq!(normal.timer_deadline, usize::MAX);
+        assert_eq!(normal.saved_hvip, 2 | HVIP_VSTIP);
+        assert_eq!(system.timer_deadline.min(normal.timer_deadline), 20);
+        assert_eq!(system.regs, system_regs);
+        assert_eq!(normal.regs, normal_regs);
+        assert_eq!((system.sepc, normal.sepc), (0x8000, 0x8000));
+        system.expire_timer(20);
+        assert_eq!(system.saved_hvip, HVIP_VSEIP | HVIP_VSTIP);
+        assert_eq!(system.timer_deadline, usize::MAX);
+    }
+
+    #[test]
+    fn formal_time_rearm_and_disable_clear_only_local_vstip() {
+        let mut frame = frame();
+        frame.saved_hvip = HVIP_VSTIP | HVIP_VSEIP | 2;
+        frame.commit_time(FormalTimerPlan::Time {
+            deadline: 7,
+            continuation: 0x8004,
+        });
+        assert_eq!(frame.timer_deadline, 7);
+        assert_eq!(frame.saved_hvip, HVIP_VSEIP | 2);
+        frame.expire_timer(6);
+        assert_eq!(frame.saved_hvip, HVIP_VSEIP | 2);
+        frame.expire_timer(7);
+        assert_eq!(frame.saved_hvip, HVIP_VSEIP | HVIP_VSTIP | 2);
+        frame.commit_time(FormalTimerPlan::Time {
+            deadline: usize::MAX,
+            continuation: 0x8008,
+        });
+        frame.expire_timer(usize::MAX);
+        assert_eq!(frame.timer_deadline, usize::MAX);
+        assert_eq!(frame.saved_hvip, HVIP_VSEIP | 2);
+        assert_eq!(frame.sepc, 0x8008);
+    }
+
+    #[test]
+    fn formal_pending_restore_preserves_unowned_live_bits_not_stale_saved_bits() {
+        for saved in [0, HVIP_VSTIP, HVIP_VSEIP, FORMAL_HVIP_BITS, usize::MAX] {
+            for current in [0, 2, HVIP_VSEIP | 2, usize::MAX] {
+                let restored = restore_formal_pending(saved, current);
+                assert_eq!(restored & FORMAL_HVIP_BITS, saved & FORMAL_HVIP_BITS);
+                assert_eq!(restored & !FORMAL_HVIP_BITS, current & !FORMAL_HVIP_BITS);
+            }
+        }
+    }
+
+    #[test]
+    fn formal_transport_reply_keeps_device_ack_clear_and_exact_register_extent() {
+        let mut frame = frame();
+        frame.regs = [99; 32];
+        frame.timer_deadline = 77;
+        frame.saved_hvip = HVIP_VSTIP | HVIP_VSEIP;
+        commit_formal_transport_reply(&mut frame, [0; 6], 0x8004, HVIP_VSTIP);
+        assert_eq!(&frame.regs[10..16], &[0; 6]);
+        assert_eq!(&frame.regs[16..], &[99; 16]);
+        assert_eq!(frame.saved_hvip, HVIP_VSTIP);
+        assert_eq!(frame.timer_deadline, 77);
+        commit_formal_transport_reply(&mut frame, [1; 8], 0x8008, 0);
+        assert_eq!(&frame.regs[10..18], &[1; 8]);
+        assert_eq!(&frame.regs[..10], &[99; 10]);
+        assert_eq!(&frame.regs[18..], &[99; 14]);
+        assert_eq!(frame.saved_hvip, 0);
+        assert_eq!(frame.sepc, 0x8008);
+        assert_eq!(frame.timer_deadline, 77);
+    }
 }
 
 /// Enter the formal kernel from the record-embedded frame. This function has no legacy return
@@ -2440,91 +2566,102 @@ extern "C" fn boot_kernel_trap_handle(
     stval: usize,
     htval: usize,
 ) -> usize {
-    let Some(frame) = NonNull::new(frame) else {
+    let Some(mut frame) = NonNull::new(frame) else {
         crate::console::halt();
     };
-    // SAFETY: only `_boot_kernel_trap_entry` passes the record-embedded frame from sscratch.
-    let frame = unsafe { &mut *frame.as_ptr() };
     let current_hart = crate::context::this_hart();
     let current_hgatp = crate::csr::read_hgatp();
-    let workspace = exact_formal_trap_provenance(frame, sepc, current_hart, current_hgatp)
-        .unwrap_or_else(|_| crate::console::halt());
-
-    if scause == FORMAL_STIP
-        || (scause == FORMAL_VS_ECALL && frame.regs[17] as u64 == FORMAL_TIME_EXTENSION)
-    {
-        let plan = prepare_formal_timer_plan(frame, scause, sepc, current_hart, current_hgatp)
+    // SAFETY: the actual assembly entry supplies the record-embedded stopped frame. End this
+    // borrow before a dispatch borrows the containing composite owner; retain only copied facts
+    // and the raw assembly pointer. Reply borrows start after that owner dispatch returns.
+    let (workspace, root, extension, function, arguments, timer_plan) = {
+        let stopped = unsafe { frame.as_ref() };
+        let workspace = exact_formal_trap_provenance(stopped, sepc, current_hart, current_hgatp)
             .unwrap_or_else(|_| crate::console::halt());
-        commit_formal_timer_plan(frame, plan);
+        let extension = stopped.regs[17] as u64;
+        let timer_plan = if scause == FORMAL_STIP
+            || (scause == FORMAL_VS_ECALL && extension == FORMAL_TIME_EXTENSION)
+        {
+            Some(
+                prepare_formal_timer_plan(stopped, scause, sepc, current_hart, current_hgatp)
+                    .unwrap_or_else(|_| crate::console::halt()),
+            )
+        } else {
+            None
+        };
+        (
+            workspace,
+            stopped.hgatp_root,
+            extension,
+            stopped.regs[16] as u64,
+            core::array::from_fn::<_, 6, _>(|index| stopped.regs[10 + index] as u64),
+            timer_plan,
+        )
+    };
+
+    if let Some(plan) = timer_plan {
+        crate::boot_private_handoff::dispatch_timer(workspace, root, frame, plan)
+            .unwrap_or_else(|_| crate::console::halt());
         return 0;
     }
 
     if scause == FORMAL_SEIP {
-        crate::boot_private_handoff::ingress_external_interrupt(workspace, frame.hgatp_root)
+        crate::boot_private_handoff::ingress_external_interrupt(workspace, root)
             .unwrap_or_else(|_| crate::console::halt());
-        crate::csr::write_hvip(set_vseip(crate::csr::read_hvip()));
+        let pending = set_vseip(crate::csr::read_hvip());
+        // SAFETY: dispatch returned; the original stopped frame still owns this pending state.
+        unsafe { frame.as_mut() }.saved_hvip = pending;
+        crate::csr::write_hvip(pending);
         return 0;
     }
 
     if scause == FORMAL_VS_ECALL {
-        let function = frame.regs[16] as u64;
-        let arguments = [
-            frame.regs[10] as u64,
-            frame.regs[11] as u64,
-            frame.regs[12] as u64,
-            frame.regs[13] as u64,
-            frame.regs[14] as u64,
-            frame.regs[15] as u64,
-        ];
-        if frame.regs[17] as u64 == FORMAL_RFENCE_EXTENSION {
+        // Check continuation before any private/device/fence effect, not after a successful call.
+        let continuation = sepc
+            .checked_add(4)
+            .unwrap_or_else(|| crate::console::halt());
+        if extension == FORMAL_RFENCE_EXTENSION {
             // Validate continuation before the first fence effect. Route/root facts come from
             // the entered execution record, never the guest mask or the legacy identity route.
-            let continuation = sepc
-                .checked_add(4)
-                .unwrap_or_else(|| crate::console::halt());
             let result = crate::boot_private_handoff::dispatch_rfence(
                 function as usize,
                 arguments.map(|word| word as usize),
                 workspace,
-                frame.hgatp_root,
+                root,
             )
             .unwrap_or_else(|_| crate::console::halt());
-            commit_formal_rfence_frame(frame, result, continuation);
+            // SAFETY: no owner/frame borrow crosses dispatch; only the exact reply is mutated.
+            commit_formal_rfence_frame(unsafe { frame.as_mut() }, result, continuation);
             return 0;
         }
-        let handled = match frame.regs[17] as u64 {
+        let handled = match extension {
             shared::boot_private_handoff::BOOT_PRIVATE_HANDOFF_EXTENSION => {
-                crate::boot_private_handoff::dispatch_exchange(
-                    function,
-                    arguments,
-                    workspace,
-                    frame.hgatp_root,
-                )
-                .map(|words| {
-                    for (index, word) in words.iter().enumerate() {
-                        frame.regs[10 + index] = *word as usize;
-                    }
-                })
+                crate::boot_private_handoff::dispatch_exchange(function, arguments, workspace, root)
+                    .map(|words| {
+                        // SAFETY: owner dispatch ended without releasing this stopped frame.
+                        commit_formal_transport_reply(
+                            unsafe { frame.as_mut() },
+                            words,
+                            continuation,
+                            crate::csr::read_hvip(),
+                        );
+                    })
             }
             shared::device_gateway::DEVICE_GATEWAY_EXTENSION => {
-                crate::boot_private_handoff::dispatch_device(
-                    function,
-                    arguments,
-                    workspace,
-                    frame.hgatp_root,
-                )
-                .map(|words| {
-                    for (index, word) in words.iter().enumerate() {
-                        frame.regs[10 + index] = *word as usize;
-                    }
-                })
+                crate::boot_private_handoff::dispatch_device(function, arguments, workspace, root)
+                    .map(|words| {
+                        // SAFETY: owner dispatch ended without releasing this stopped frame.
+                        commit_formal_transport_reply(
+                            unsafe { frame.as_mut() },
+                            words,
+                            continuation,
+                            crate::csr::read_hvip(),
+                        );
+                    })
             }
             _ => Err(crate::boot_private_handoff::BootPrivateHandoffOwnerError::InvalidRequest),
         };
         if handled.is_ok() {
-            frame.sepc = sepc
-                .checked_add(4)
-                .unwrap_or_else(|| crate::console::halt());
             return 0;
         }
     }

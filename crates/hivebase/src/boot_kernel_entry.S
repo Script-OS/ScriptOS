@@ -45,6 +45,7 @@ _enter_formal_boot_kernel:
     not     t2, t2
     and     t1, t1, t2
     csrw    hvip, t1
+    sd      t1, 0x1f0(t0)      # Initial SYSTEM pending state in its original execution frame.
     li      t1, (2 << 32) | 0x180  # VSXL=64, SPV=1, SPVP=1; never reserved VSXL=0.
     csrw    hstatus, t1
     li      t1, 0x120           # SPP=1, SIE=0, SPIE=1: sret re-enables HS STIP delivery.
@@ -123,6 +124,8 @@ _boot_kernel_trap_entry:
     sd      t1, 0x128(t0)
     csrr    t1, vsepc
     sd      t1, 0x130(t0)
+    csrr    t1, hvip
+    sd      t1, 0x1f0(t0)      # Pending state belongs to this actual interrupted local.
 
     # All guest GPRs are saved. Capture the hardware origin before loading host sstatus.
     # A physical IRQ can interrupt VU as well as VS; guest vsstatus.SPP is not this fact.
@@ -178,6 +181,14 @@ _formal_boot_kernel_fail:
     .globl _restore_formal_boot_kernel
     .type _restore_formal_boot_kernel, @function
 _restore_formal_boot_kernel:
+    ld      t1, 0x1f0(t0)
+    andi    t1, t1, 0x440      # Only this profile's VSTIP/VSEIP belong to the saved local.
+    csrr    t2, hvip
+    li      t3, 0x440
+    not     t3, t3
+    and     t2, t2, t3         # Preserve unrelated live virtual interrupt bits.
+    or      t1, t1, t2
+    csrw    hvip, t1
     ld      t2, 0x1e0(t0)       # Trusted hardware SPP, or first-entry VS from initialize().
     li      t1, (2 << 32) | 0x80 # VSXL=64, SPV=1; SPVP follows the saved guest privilege.
     or      t1, t1, t2

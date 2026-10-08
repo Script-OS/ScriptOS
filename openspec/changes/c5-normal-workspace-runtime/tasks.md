@@ -201,6 +201,13 @@ shared 已将两侧固定索引与 pair 摘要纳入 v3 画像值层，正反测
   - [x] 3.1.12 原 B3 稳定frame字节前置：同原已计账control lease的guest-unmapped尾部作HS-private TX snapshot，bounded volatile copy/清padding、HRTB scope借用、callback返回含错误后全span擦除；无64KiB固定栈array、新lease/queue/owner。不把retained peer tuple当Stopped，不新增safe wrapper/selector或Wired publication成功；底层明确unsafe前置仅原actual trap/current ingress在exact G-stage zero-tail/sole stopped writer/不resume或改backing阶段可调用。原caller当前实例认证、真实ingress安全封装/receiver准入、terminal/ACK/D90与Wired/RPC继续3.1开放。 原reservation/FrameLedger 1项host正控、仅擦除单因素反例、实际RV64库、有限review/archive/cleanup见[稳定帧字节证据](evidence/20261007-b3-stable-frame-snapshot.md)。
 
 
+## 4. B4 默认 NORMAL 执行容器
+
+- [ ] 4.1 沿原 B4 的 B2/B3、SYSTEM F2/BP3 前置，交付 machine 预配置 NORMAL 的实际 protected activation、真实 generation、本地 PM/MM/Audit/Assembler、只读初始输入与本地 Head 恢复、所选 loader 最小交接及两 VM 资源/hart 对账。NORMAL 启动属于 D139 默认上层图；SYSTEM 九根 Ready 不构成 activation 授权，容器存在不构成用户 admission。
+  - [x] 4.1.1 原 formal execution/local owner 的定时器状态与生产接线前置：在既有 512B frame 的尾部保存 local deadline/pending，不增加 owner 或常驻页；实际 trap 捕获、TIME/STIP owner dispatch、exact embedded frame 核对、Entered locals 最早 physical deadline 与 masked pending restore 接通。Device ACK 返回同步实际 pending，Rust frame 借用不跨含该 frame 的 owner dispatch。9 项 exact timer/frame host controls及4项 receipt 对照、最终20-call producer、实际 ELF/128KiB HS 栈门及 SYSTEM 九根启动观察见[有限证据](evidence/20261008-b4-formal-local-timers.md)。附加只读 timer observer 没有观到 TIME/STIP，严格覆盖门拒绝，不能作为 timer guest 成功；本项仅完成状态/接线前置，不勾选原 B3 或完整 B4。
+  - [ ] 4.1.2 随真实执行场景核两 local TIME/STIP：当前/peer deadline 到期、同刻到期、MAX disable/rearm、合法 spurious STIP、切换 pending 隔离、设备 ACK、停止/退役不遗留 physical deadline。观测需区分 handler 采样时刻和 restore 时刻，修正本次附加 observer 的 spurious 假拒绝；不能以空 trace 或旧 GuestContext/run_rotation 测试代签。
+  - [ ] 4.1.3 接通原 owner 的 NORMAL activation 与最小 Foundation 真实 entry，为 B3 两真实 kernel RPC 提供前置；一起核完整 per-local VS 状态、原 host continuation、VMID/G-stage active/resident、唯一 decision hart 和 resume 目标。物理 IRQ 按原 Device route/lease 选目标、保留 pending/ACK，不把被打断 VM 当设备归属，不放宽 workspace assertion 或授予 NORMAL 设备权。全 NORMAL Ready/Assembler preparation、peer bulk、D90/资源退款与 loader 交接继续按原相关任务闭合。
+
 ## 2026-10-07：NORMAL producer 审计拆分
 
 - [x] 2.3.3 原 complete-source bulk shape 关联：在原 approved local bundle 输入门核 bulk slot 属于 actual HandlePlan、指向允许的 client，以及 owner mapping/page/mode/security 与实际 image 一致；通用 key 不擅自解释为 Package/Raw，role-specific 业务关联由原 producer 合同核。重新批准的完整 OOB/non-client/错误mapping/page/security 正反例分别验收；kernel 现有后门仍拒绝，未发现运行越权。不得仅放宽 peer kind。见[拆分审计](evidence/20261007-b1-normal-producer-follow-ups.md)。 最终host189/0/20、60case/14正/46拒绝、当前两Native ELF/Secret source与kernel实际门，以及只删除新调用的因果反例通过，见[实际证据](evidence/20261007-b1-approved-bulk-input-shape.md)；只关闭构造输入关系，3.1.13/runtime/M1继续开放。

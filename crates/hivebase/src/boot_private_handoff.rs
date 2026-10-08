@@ -32,7 +32,7 @@ use shared::device_gateway::{
 };
 
 use crate::boot_kernel::{
-    BootKernelTrapFrame, KernelBootstrapExecutionRecord, PreparedKernelHandoff,
+    BootKernelTrapFrame, FormalTimerPlan, KernelBootstrapExecutionRecord, PreparedKernelHandoff,
 };
 use crate::boot_reservation::{
     BootHandoffControlBacking, BootHandoffPageReservation, BootResidentArenaBacking,
@@ -2053,6 +2053,43 @@ impl BootPrivateHandoffOwner {
         };
         local.commit_formal_kernel_entry()
     }
+
+    fn commit_timer(
+        &mut self,
+        workspace: WorkspaceResourceIdentity,
+        root: usize,
+        frame: NonNull<BootKernelTrapFrame>,
+        plan: FormalTimerPlan,
+        now: usize,
+    ) -> Result<(usize, usize), BootPrivateHandoffOwnerError> {
+        // Check the original aperture/source/execution owners and the exact embedded frame
+        // before mutating either local. A copied workspace/root tuple is not a stopped frame.
+        let (local, _, _) = self.parts_mut(workspace, root)?;
+        if !local.kernel.matches_trap_frame(frame) {
+            return Err(BootPrivateHandoffOwnerError::InvalidProvenance);
+        }
+        if matches!(plan, FormalTimerPlan::Time { .. }) {
+            local.kernel.commit_time(plan);
+        }
+
+        let mut next_deadline = usize::MAX;
+        for slot in &mut self.locals {
+            if let Some(BootPrivateLocalState::Published(local)) = slot {
+                if plan == FormalTimerPlan::Stip {
+                    // A physical STIP may belong to a stopped peer. Mark only local timers
+                    // actually due; never inject VSTIP merely into the interrupted VM.
+                    local.kernel.expire_timer(now);
+                }
+                next_deadline = next_deadline.min(local.kernel.timer_deadline());
+            }
+        }
+        let Some(BootPrivateLocalState::Published(local)) =
+            self.locals[workspace.slot() as usize].as_ref()
+        else {
+            unreachable!("validated local under decision-hart serialization");
+        };
+        Ok((next_deadline, local.kernel.saved_hvip()))
+    }
 }
 
 #[cfg(target_arch = "riscv64")]
@@ -2228,6 +2265,29 @@ pub(crate) fn ingress_external_interrupt(
     let owner = installed_owner_mut().ok_or(BootPrivateHandoffOwnerError::Conflict)?;
     let (local, source, _) = owner.parts_mut(workspace, hgatp_root)?;
     local.external_interrupt(workspace, hgatp_root, source)
+}
+
+/// The actual stopped trap calls this with no outstanding Rust borrow of its embedded frame.
+/// The original composite owner serializes both local timer records and the physical comparator.
+#[cfg(target_arch = "riscv64")]
+pub(crate) fn dispatch_timer(
+    workspace: WorkspaceResourceIdentity,
+    root: usize,
+    frame: NonNull<BootKernelTrapFrame>,
+    plan: FormalTimerPlan,
+) -> Result<(), BootPrivateHandoffOwnerError> {
+    if crate::context::this_hart() != crate::mp::init_hart_id() {
+        return Err(BootPrivateHandoffOwnerError::WrongHart);
+    }
+    let owner = installed_owner_mut().ok_or(BootPrivateHandoffOwnerError::Conflict)?;
+    let (deadline, pending) =
+        owner.commit_timer(workspace, root, frame, plan, crate::csr::read_time())?;
+    crate::csr::write_stimecmp(deadline);
+    crate::csr::write_hvip(crate::boot_kernel::restore_formal_pending(
+        pending,
+        crate::csr::read_hvip(),
+    ));
+    Ok(())
 }
 
 fn encode_handoff_page(
