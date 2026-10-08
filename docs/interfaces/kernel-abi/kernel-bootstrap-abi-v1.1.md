@@ -124,8 +124,9 @@ HiveBase 的 entry assembly 只能接收 execution record 内嵌的 `BootKernelT
 调用方提供的 pc、sp、VMID、virtual hart 或寄存器数组。首次进入前，generation 的 G-stage owner
 核验 exact root/VMID/decision hart，完成该 VMID 的本地 `hfence.gvma` 并记录 active/resident hart；
 随后汇编保存 decision hart 的 HS continuation、安装本 ABI 专用 `stvec`，才写入 exact
-`hgatp(MODE=Sv39x4, VMID, root)`。汇编把 HS `sstatus` 收束为 `SPP=VS, SIE=0, SPIE=1`，使
-`sret` 后可接收 HS STIP；全部 VS CSR 和通用寄存器仍恢复为上表状态。这不是 guest `vsstatus`
+`hgatp(MODE=Sv39x4, VMID, root)`。汇编把 HS `sstatus` 收束为 `SPP=1, SIE=0, SPIE=1`；既有
+`hstatus.SPV=1` 配合 `SPP=1` 使首次 `sret` 返回 VS，并允许此后接收 HS STIP。全部 VS CSR
+和通用寄存器仍恢复为上表状态。这不是 guest `vsstatus`
 的中断使能。execution record 在 `sret` 前已经从 Published 单向推进到 Entered；汇编错误、意外
 返回或部分 CSR 写入都不能重新进入，也不能回退到 legacy guest。
 

@@ -14,3 +14,9 @@
 本项只替换 ABI v1.1 的原首次进入段落；产品 Rust/assembly 字节保持 parent。限定 `git diff --check`、本项全部本地链接与 OpenSpec strict 验证通过。最初 strict 验证因缺少 `.openspec.yaml` 的 `skip_specs: true` 拒绝，补齐文档项配置后通过；未增加 spec 副本或放宽 validator。实际命令、返回码与固定输入摘要由本项只读交付记录保留。
 
 不运行 Cargo/QEMU、不新增镜像 unit tests；无新增编译残留。此项不声称真实 TIME/STIP、普通 SYSTEM launch、NORMAL 激活、登录、shell 或完整 M1 通过。
+
+## 独立复核补正
+
+第一份独立交付为 `217079b52ac1dfceae813f8afd78d34ffcfcf7ea`。review 随后确认原 fence 顺序及 HS/VS 边界，并要求两处 `SPP=VS` 写法精确为 `SPP=1`：SPP 自身只编码 S，既有 `hstatus.SPV=1` 配合它使首次返回 VS。SPVP 不作为 SRET 返回模式的条件。本项补正 ABI 和 design 的位表达，不修改代码或 revision；原交付收据保持封闭，补正使用独立记录。
+
+官方 [H extension §14.1.6.4 Trap Return](https://docs.riscv.org/reference/isa/v20260120/priv/hypervisor.html#_trap_return)明确 HS SRET 由 SPV/SPP 决定返回模式，再设置 SIE=SPIE；§14.1.2.1 的 SPVP 作用于虚拟访存指令。Root 已独立读取该 primary source，不采用 reviewer 曾提出、随后纠正的 SPVP 返回条件。
