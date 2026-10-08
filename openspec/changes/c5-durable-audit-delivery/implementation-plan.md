@@ -70,7 +70,9 @@ QueueExhausted 重试另计。同一 probe 尚 Pending 时，这些 nested Block
 
 已核到 A3 的另一个具体残留：Arena 以 `next_sequence - acknowledged_cut - 1` 核 outstanding，但 ledger 的容量失败 fact 校验仍要求 `attempted_sequence == capacity + 1`。成功 ack 后再次满窗时该等式不成立，原有效容量失败会被当作 StalePermit；暂停、维护预留和原容量失败闭包须在 A3 一起修正与验收。这不是当前 A2 首批未 ack 的 timeout 原因。
 
-2026-10-09实际producer-v8 SYSTEM kernel资源门另发现独立债务：沿原formal-abi callgraph/depth块及实际ELF预算，bootstrap为64272/65536字节，51个runtime roots中50通过；`formal_progress_generation_exit_rust`为529280字节，超过507904字节上限。主要frame为D130 `scan_d130_reclaim`的488848字节观察缓存（2560个resident slots）；Audit Invocation wait为27088、AuditStream为19104，均通过。A3须压缩原D130只读扫描缓存并保留exact observation、owner/reservation、PTE反向闭包及全部计数/摘要，补真实共享alias回归与新工件栈证明；不得提高预算或把该修复混入A2。失败收据保留在A2证据归档，完整M1资源门保持拒绝。
+2026-10-09实际producer-v8 SYSTEM kernel资源门另发现独立债务：沿原formal-abi callgraph/depth块及实际ELF预算，bootstrap为64272/65536字节，51个runtime roots中50通过；`formal_progress_generation_exit_rust`为529280字节，超过507904字节上限。主要frame为D130 `scan_d130_reclaim`的488848字节观察缓存（2560个resident slots）；Audit Invocation wait为27088、AuditStream为19104，均通过。A3须压缩原D130只读扫描缓存并保留exact observation、owner/reservation、PTE反向闭包及全部计数/摘要，补真实共享alias回归与新工件栈证明；不得提高预算或把该修复混入A2。失败收据保留在A2证据归档，当时完整M1资源门保持拒绝。
+
+2026-10-09 A3资源子片2.3a已完成：原Resident authority按page slot遍历、同页attachment连续，lifecycle仅保留当前页完整observation；每个alias仍经过原site核验，candidate集合、PTE反向闭包、owner/reservation及全部摘要/计数不变。host-v19为2590通过/0失败/30 ignored，包含实际D130-J同目标双GVA、跨AS live保留页与私有scrub页回归；producer-v9原20调用成功并冻结17个工件。原kernel call-depth块与预算不变，51个runtime roots全部通过：D130 scan frame由488848降为38464，代退出路径由529280降为236720字节；bootstrap64272/65536、HS123552/131072，Audit ELF原准入门通过。见[实际证据](evidence/20261009-a3-d130-stack.md)。这只关闭2.3a；Ack基线容量事实、持续压力/维护预留、两侧净额度以及A3整体/M1仍开放。
 
 ### A4 — 启动与关机checkpoint consumer
 

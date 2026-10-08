@@ -22258,7 +22258,11 @@ impl<
             ..target_owner
         });
         let mut candidate_pages = [None; RESIDENT_PAGES];
-        let mut page_observations = [None; RESIDENT_PAGES];
+        // Resident authority visits pages in slot order and each page's attachments contiguously.
+        // Every attachment still gets its own exact site inspection. Only the current page's
+        // complete observation is needed to prove equality across its aliases; the candidate set
+        // below remains available for the independent reverse PTE closure.
+        let mut current_page_observation = None;
         let mut unique_page_count = 0usize;
         let mut attachment_count = 0u32;
         let mut target_attachment_count = 0u32;
@@ -22302,21 +22306,17 @@ impl<
                         &mut |_| Ok(()),
                     )?,
                 };
-                let page_index = match candidate_pages[..unique_page_count]
+                match candidate_pages[..unique_page_count]
                     .iter()
                     .position(|candidate| *candidate == Some(attachment.page))
                 {
-                    Some(index) => index,
+                    Some(_) => {}
                     None => {
                         let Some(page_slot) = candidate_pages.get_mut(unique_page_count) else {
                             return Err(KernelStatus::ResourceExhausted);
                         };
-                        let Some(observation_slot) = page_observations.get_mut(unique_page_count)
-                        else {
-                            return Err(KernelStatus::ResourceExhausted);
-                        };
                         *page_slot = Some(attachment.page);
-                        *observation_slot = Some(observation);
+                        current_page_observation = Some(observation);
                         hash_reclaim_page(&mut page_hasher, observation);
                         disposition_hasher
                             .update(&attachment.page.slot_for_authority().to_le_bytes());
@@ -22343,10 +22343,9 @@ impl<
                             }
                         }
                         unique_page_count += 1;
-                        unique_page_count - 1
                     }
                 };
-                if page_observations[page_index] != Some(observation) {
+                if current_page_observation != Some(observation) {
                     return Err(KernelStatus::OperationDenied);
                 }
                 hash_d130_attachment_observation(
@@ -28714,13 +28713,48 @@ mod tests {
         resident: &mut D130Resident,
         launch: LaunchOperationId,
         shared_entry: Option<vm::ResolvedResidentPage>,
+        alias_entry_page: bool,
     ) -> (
         SealedLayout,
         ObjectRef,
         UnpublishedViewLease<MAX_LAYOUT_MAPPINGS>,
         vm::ResolvedResidentPage,
     ) {
+        const D130_ENTRY_ALIAS_MAPPING: u64 = 402;
         let mut layout = testutil::fixture_layout(launch, assembly());
+        if alias_entry_page {
+            let entry = layout.mappings[0].expect("fixture entry mapping");
+            let alias = (layout.seal.layout_window_start..layout.seal.layout_window_end)
+                .step_by(vm::PAGE_SIZE as usize)
+                .find_map(|base| {
+                    let candidate = MappingRecord {
+                        id: MappingId::new(D130_ENTRY_ALIAS_MAPPING).unwrap(),
+                        generation: layout.seal.layout_generation,
+                        binding: entry.binding,
+                        charge_owner: entry.charge_owner,
+                        read: entry.read,
+                        write: entry.write,
+                        execute: entry.execute,
+                        content_sealed: entry.content_sealed,
+                        base,
+                        size: vm::PAGE_SIZE,
+                        population: MappingPopulation::FullyMapped,
+                        alignment: 0,
+                        guard_low_size: 0,
+                        guard_high_size: 0,
+                    };
+                    validate_new_mapping_record(
+                        &candidate,
+                        layout.seal.layout_generation,
+                        layout.mappings.iter().flatten(),
+                    )
+                    .ok()
+                    .map(|_| candidate)
+                })
+                .expect("fixture window must contain one free alias page");
+            layout.mappings[5] = Some(alias);
+            layout.seal.mapping_set_digest = layout_mapping_digest(&layout.mappings);
+        }
         let space_object = auth.address_space_begin().unwrap();
         let space = AddressSpaceId::new(space_object.slot, space_object.generation).unwrap();
         layout.seal.pager.bind_fixture_address_space(space);
@@ -28749,7 +28783,10 @@ mod tests {
             {
                 let object_page_index =
                     record.binding.object_page_base + (gva - record.base) / vm::PAGE_SIZE;
-                let resolved = if record.id.raw() == testutil::FIXTURE_ENTRY && step == 0 {
+                let resolved = if record.id.raw() == D130_ENTRY_ALIAS_MAPPING {
+                    assert_eq!(step, 0, "the D130 entry alias is exactly one page");
+                    first_entry_page.expect("entry page must precede its alias")
+                } else if record.id.raw() == testutil::FIXTURE_ENTRY && step == 0 {
                     match shared_entry {
                         Some(shared) => shared,
                         None => {
@@ -28900,13 +28937,21 @@ mod tests {
         let target_launch = LaunchOperationId::new(50).unwrap();
         let remaining_launch = LaunchOperationId::new(51).unwrap();
         let (target_layout, target_space, target_lease, shared_entry) =
-            build_d130_unpublished_space(&mut auth, &mut fault, &mut resident, target_launch, None);
+            build_d130_unpublished_space(
+                &mut auth,
+                &mut fault,
+                &mut resident,
+                target_launch,
+                None,
+                false,
+            );
         let (remaining_layout, remaining_space, remaining_lease, _) = build_d130_unpublished_space(
             &mut auth,
             &mut fault,
             &mut resident,
             remaining_launch,
             Some(shared_entry),
+            false,
         );
         let target = start_d130_space(
             &mut auth,
@@ -31993,6 +32038,175 @@ mod tests {
     }
 
     #[test]
+    fn d130_j_same_target_double_gva_alias_counts_one_page_and_two_attachments() {
+        const ENTRY_ALIAS_MAPPING: u64 = 402;
+        let mut auth = D130Auth::new(NoopPublication::new());
+        let mut fault = D130Fault::armed_for_test();
+        let mut resident = D130Resident::new(ResidentCapabilityKey::for_test());
+        let (target_layout, target_space, target_lease, shared_entry) =
+            build_d130_unpublished_space(
+                &mut auth,
+                &mut fault,
+                &mut resident,
+                LaunchOperationId::new(50).unwrap(),
+                None,
+                true,
+            );
+        let (remaining_layout, remaining_space, remaining_lease, _) = build_d130_unpublished_space(
+            &mut auth,
+            &mut fault,
+            &mut resident,
+            LaunchOperationId::new(51).unwrap(),
+            Some(shared_entry),
+            false,
+        );
+        let target = start_d130_space(
+            &mut auth,
+            &mut fault,
+            target_layout,
+            target_space,
+            target_lease,
+        );
+        let remaining = start_d130_space(
+            &mut auth,
+            &mut fault,
+            remaining_layout,
+            remaining_space,
+            remaining_lease,
+        );
+        let target_root = match auth.address_spaces[target.address_space.slot as usize] {
+            AddressSpaceSlot::Live { root, .. } => root,
+            _ => unreachable!("target fixture must be live"),
+        };
+        let remaining_root = match auth.address_spaces[remaining.address_space.slot as usize] {
+            AddressSpaceSlot::Live { root, .. } => root,
+            _ => unreachable!("remaining fixture must be live"),
+        };
+        let entry = layout_record(&target_layout, testutil::FIXTURE_ENTRY).unwrap();
+        let alias = layout_record(&target_layout, ENTRY_ALIAS_MAPPING).unwrap();
+        assert_ne!(entry.base, alias.base);
+        let aliased_page = auth
+            .vm
+            .query_resident(target_root, entry.base)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            auth.vm.query_resident(target_root, alias.base),
+            Ok(Some(aliased_page)),
+            "two distinct target GVAs must resolve to one ResidentPage"
+        );
+        let remaining_entry = layout_record(&remaining_layout, testutil::FIXTURE_ENTRY).unwrap();
+        assert_eq!(
+            auth.vm.query_resident(remaining_root, remaining_entry.base),
+            Ok(Some(aliased_page)),
+            "the same page also has a legal live attachment in another AddressSpace"
+        );
+        let expected_target_leaf_count = target_layout
+            .mappings
+            .iter()
+            .flatten()
+            .map(|record| {
+                let (start, end) = initial_mapped_range(record).unwrap();
+                (end - start) / vm::PAGE_SIZE
+            })
+            .sum::<u64>();
+
+        auth.declare_exit(
+            target.process,
+            exit_id(),
+            TerminationCause::ExitDeclared,
+            TerminationActor::ProcessSelf,
+            0,
+        )
+        .unwrap();
+        fault.freeze_address_space(target.address_space).unwrap();
+        auth.begin_reclaim(target.process, exit_id()).unwrap();
+        let prepared = auth
+            .prepare_d130_address_space_reclaim(
+                target.process,
+                exit_id(),
+                &mut fault,
+                &mut resident,
+            )
+            .unwrap();
+        assert_eq!(
+            prepared.leaf_count,
+            u32::try_from(expected_target_leaf_count).unwrap()
+        );
+        assert_eq!(
+            prepared.unique_page_count + 1,
+            prepared.leaf_count,
+            "exactly one target-local GVA alias adds a leaf without adding a unique page"
+        );
+        assert_eq!(prepared.retained_page_count, 1);
+        assert_eq!(prepared.remaining_attachment_count, 1);
+        assert_eq!(
+            prepared.scrub_page_count + prepared.retained_page_count,
+            prepared.unique_page_count,
+            "each unique candidate page receives exactly one disposition"
+        );
+        assert!(
+            prepared.scrub_page_count > 0,
+            "the fixture also has non-shared pages"
+        );
+        let expected = (
+            prepared.scrub_page_count,
+            prepared.retained_page_count,
+            prepared.leaf_count,
+            prepared.remaining_attachment_count,
+        );
+        let summary = auth
+            .commit_d130_address_space_reclaim(prepared, &mut fault, &mut resident)
+            .unwrap();
+        assert_eq!(
+            (
+                summary.detached_page_count,
+                summary.retained_page_count,
+                summary.detached_attachment_count,
+                summary.remaining_attachment_count,
+            ),
+            expected,
+            "page/disposition counts are unique-page based; attachment count retains both GVAs"
+        );
+        assert_ne!(summary.detach_digest, [0; 32]);
+        assert_eq!(auth.vm.first_4k_leaf(target_root), Ok(None));
+        assert_eq!(
+            auth.vm.query_resident(remaining_root, remaining_entry.base),
+            Ok(Some(aliased_page)),
+            "the retained cross-AddressSpace PTE stays live"
+        );
+        let target_space_ref = ObjectRef::new(
+            HandleType::AddressSpace,
+            target.address_space.slot,
+            target.address_space.generation,
+        )
+        .unwrap();
+        assert_eq!(
+            auth.address_space_phase(target_space_ref),
+            Ok(AddressSpacePhase::DetachedAwaitingScrub)
+        );
+        assert_eq!(
+            auth.process_lifecycle(remaining.process),
+            Ok(ProcessLifecycle::Live)
+        );
+
+        while let Some(request) = auth
+            .next_resident_scrub_request(target.process, exit_id(), &resident)
+            .unwrap()
+        {
+            let receipt =
+                ScrubbedResidentReceipt::from_hivebase(request.page(), request.backing_operation())
+                    .unwrap();
+            auth.commit_resident_scrub(target.process, exit_id(), &mut resident, receipt)
+                .unwrap();
+        }
+        assert_eq!(
+            auth.preflight_reclaim_address_space(target.address_space, &resident),
+            Ok(())
+        );
+    }
+
+    #[test]
     fn d130_j_all_retained_closes_only_target_attachments_without_scrub() {
         let (mut auth, mut fault, mut resident, target, remaining) = d130_two_live_shared_fixture();
         let target_root = match auth.address_spaces[target.address_space.slot as usize] {
@@ -32602,6 +32816,7 @@ mod tests {
                 &mut resident,
                 LaunchOperationId::new(50).unwrap(),
                 None,
+                false,
             );
         let (draft_layout, draft_space, draft_lease, _) = build_d130_unpublished_space(
             &mut auth,
@@ -32609,6 +32824,7 @@ mod tests {
             &mut resident,
             LaunchOperationId::new(51).unwrap(),
             Some(shared_entry),
+            false,
         );
         let target = start_d130_space(
             &mut auth,
@@ -40851,6 +41067,7 @@ mod tests {
             &mut resident,
             LaunchOperationId::new(50).unwrap(),
             None,
+            false,
         );
         let mut source: HandleTable<4> = HandleTable::new();
         let authority = auth
@@ -41228,6 +41445,7 @@ mod tests {
                 &mut resident,
                 LaunchOperationId::new(53).unwrap(),
                 None,
+                false,
             );
             let mut holder_source: HandleTable<4> = HandleTable::new();
             let holder = testutil::prepare_launch(

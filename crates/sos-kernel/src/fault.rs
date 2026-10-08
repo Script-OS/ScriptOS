@@ -5293,6 +5293,9 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         Ok(())
     }
 
+    /// Visit candidate pages in resident slot order, with every page's canonical attachments
+    /// contiguous. The authority is read only throughout the visit; all attachments of a page
+    /// can therefore be compared against one complete current-page observation.
     pub(crate) fn for_each_d130_candidate_attachment(
         &self,
         seed: &PreparedAddressSpaceReclaimVmSeed,
@@ -5305,6 +5308,8 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         )
     }
 
+    /// The reserved scan preserves the same page order and contiguous attachment groups as the
+    /// unreserved scan, while validating the exact D130 mutation key and digest.
     pub(crate) fn for_each_reserved_d130_candidate_attachment(
         &self,
         seed: &PreparedAddressSpaceReclaimVmSeed,
