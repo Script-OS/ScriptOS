@@ -942,9 +942,9 @@ fn put_u64(bytes: &mut [u8], offset: usize, value: u64) {
     bytes[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
 }
 
-/// Necessary demand of the current preparation Entries, in the original ceiling units.
-/// This floor cannot certify the verifier's implicit allocations, MM import transport, physical
-/// arena, or later requests. Assembler uses the same recovery allocation in both workspaces.
+/// Independently approved startup allowance, in the original ceiling units.
+/// Package may commit its complete existing heap arena, including verifier temporaries.
+/// Physical backing and MM transport admission remain separate mandatory gates.
 pub(crate) fn minimum_startup_memory_usage(
     system: bool,
     role: M1BootEntryRole,
@@ -954,9 +954,6 @@ pub(crate) fn minimum_startup_memory_usage(
     use shared::{boot_root::ROOT_PAGE_BYTES, system_boot::*};
     const _: () = {
         assert!(mem::PAGE as u64 % ROOT_PAGE_BYTES == 0);
-        // These large spans cannot share the Catalog's small-object allocator page.
-        assert!(shared::package_record::MAX_BYTES > mem::MAX_CLASS);
-        assert!(shared::package_object_storage::MAX_READ_BYTES > mem::MAX_CLASS);
         assert!(PACKAGE_HEAP_ARENA_BYTES % mem::PAGE == 0);
     };
     let (reserved_bytes, committed_bytes) = match (system, role) {
@@ -968,18 +965,14 @@ pub(crate) fn minimum_startup_memory_usage(
             {
                 return Err(M1BootSourceEncodeError::ApprovalMismatch);
             }
-            let provision = startup
+            startup
                 .package_boot_provisioning()
                 .map_err(|_| M1BootSourceEncodeError::ApprovalMismatch)?;
-            let catalog = usize::try_from(provision.binding().byte_length())
-                .map_err(|_| M1BootSourceEncodeError::SizeOverflow)?;
-            // All three explicit allocations coexist during Package verification. The
-            // workspace preflight conservatively sums these per-root startup demands;
-            // it does not discount the later exact empty-page Decommit before Ready.
-            let pages = catalog.div_ceil(mem::PAGE)
-                + shared::package_record::MAX_BYTES.div_ceil(mem::PAGE)
-                + shared::package_object_storage::MAX_READ_BYTES.div_ceil(mem::PAGE);
-            (PACKAGE_HEAP_ARENA_BYTES, pages * mem::PAGE)
+            // Verifier Vecs and allocator size classes coexist with the retained catalog,
+            // record and mapping scratch. Approve the original finite arena rather than
+            // treating those three explicit buffers as the entire physical demand.
+            // Runtime commitment remains demand-driven through the original MM owner.
+            (PACKAGE_HEAP_ARENA_BYTES, PACKAGE_HEAP_ARENA_BYTES)
         }
         (_, M1BootEntryRole::Assembler) => {
             if startup.header().entry_contract != ASSEMBLER_ENTRY_CONTRACT_ID
@@ -997,7 +990,11 @@ pub(crate) fn minimum_startup_memory_usage(
             let scratch = provision
                 .source_selection()
                 .map_or(0, |source| source.source_bytes() as usize)
-                .max(shared::bootstrap_preparation::MAX_BYTES);
+                .max(if provision.source_selection().is_some() {
+                    shared::package_record::MAX_BYTES
+                } else {
+                    shared::bootstrap_preparation::MAX_BYTES
+                });
             let bytes = scratch.div_ceil(mem::PAGE) * mem::PAGE;
             (bytes, bytes)
         }
@@ -1549,7 +1546,7 @@ pub(crate) mod tests {
     }
 
     // This is a canonical finite SYSTEM source fixture, not the actual nine ELF producer.
-    // Only the two real StartupData selectors and explicit Entry allocation sizes are exercised.
+    // The real StartupData selectors and the original finite heap allowance are exercised.
     #[test]
     fn approved_local_bundle_rejects_static_only_startup_memory() {
         use crate::boot_root::{
@@ -1573,7 +1570,7 @@ pub(crate) mod tests {
             .write_preimage_component(&mut trust)
             .unwrap();
         trust.truncate(len);
-        for (catalog_bytes, package_committed) in [(146, 64), (154_532, 96)] {
+        for (catalog_bytes, explicit_scratch_pages) in [(146, 64), (154_532, 96)] {
             let binding = CatalogBinding::new([1; 32], [2; 32], catalog_bytes, [3; 32]).unwrap();
             let source = BootBundleView::parse(&fixture.bytes).unwrap();
             let mut objects: Vec<_> = (0..source.header().object_count as usize)
@@ -1661,8 +1658,8 @@ pub(crate) mod tests {
                 &mut minimum[7],
                 MemoryPageLimits {
                     virtual_pages: 512,
-                    preserve_pages: package_committed,
-                    resident_pages: package_committed,
+                    preserve_pages: 512,
+                    resident_pages: 512,
                 },
             );
             add_memory_usage(
@@ -1690,6 +1687,16 @@ pub(crate) mod tests {
                 )
             };
             assert_eq!(check(total, minimum.clone()), Ok(()));
+            let mut scratch_only = minimum.clone();
+            scratch_only[7].preserve_pages =
+                static_usage[7].preserve_pages + explicit_scratch_pages;
+            scratch_only[7].resident_pages =
+                static_usage[7].resident_pages + explicit_scratch_pages;
+            assert_eq!(
+                check(total, scratch_only),
+                Err(M1BootSourceEncodeError::ApprovalMismatch),
+                "explicit scratch only, Catalog {catalog_bytes}"
+            );
             for index in [7, 8] {
                 for dimension in 0..3 {
                     let mut limits = minimum.clone();
@@ -1761,8 +1768,8 @@ pub(crate) mod tests {
                     &mut usage[7],
                     MemoryPageLimits {
                         virtual_pages: 512,
-                        preserve_pages: 64,
-                        resident_pages: 64,
+                        preserve_pages: 512,
+                        resident_pages: 512,
                     },
                 );
             }
@@ -2157,8 +2164,8 @@ pub(crate) mod tests {
         let roots = Box::leak(Box::new(system_roots()));
         let limits = MemoryPageLimits {
             virtual_pages: 1024,
-            preserve_pages: 512,
-            resident_pages: 256,
+            preserve_pages: 1024,
+            resident_pages: 1024,
         };
         let root_memory: &'static mut [MachineBootRootMemoryPolicy; 9] =
             Box::leak(Box::new(core::array::from_fn(|index| {

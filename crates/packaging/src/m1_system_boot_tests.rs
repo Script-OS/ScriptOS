@@ -269,14 +269,14 @@ fn m1_system_real_elfs_build_and_export_all_nine_local_artifacts() {
     for index in 0..9 {
         minimum_roots[index].limits = static_usage[index];
     }
-    // Independent necessary Entry allocations: Package keeps a 2MiB virtual arena and at least
-    // five separately backed 64KiB pages; Assembler recovery needs three such pages.
+    // Independently approve the full original Package arena and the Assembler recovery
+    // scratch: 2MiB and five 32KiB allocator pages, in 4KiB policy units.
     minimum_roots[7].limits.virtual_pages += 512;
-    minimum_roots[7].limits.preserve_pages += 80;
-    minimum_roots[7].limits.resident_pages += 80;
-    minimum_roots[8].limits.virtual_pages += 48;
-    minimum_roots[8].limits.preserve_pages += 48;
-    minimum_roots[8].limits.resident_pages += 48;
+    minimum_roots[7].limits.preserve_pages += 512;
+    minimum_roots[7].limits.resident_pages += 512;
+    minimum_roots[8].limits.virtual_pages += 40;
+    minimum_roots[8].limits.preserve_pages += 40;
+    minimum_roots[8].limits.resident_pages += 40;
     let minimum = minimum_roots.iter().fold(
         MemoryPageLimits {
             virtual_pages: 0,
@@ -351,8 +351,8 @@ fn m1_system_real_elfs_build_and_export_all_nine_local_artifacts() {
             Err(BootBundleAssemblyError::InvalidArtifactProfile)
         );
     }
-    // The declared Catalog codec ceiling needs two extra allocator pages. Reject it against
-    // the existing QEMU workspace budget instead of raising that budget for the fixture.
+    // Catalog length does not change the independently approved complete Package arena.
+    // Acceptance here is only producer allowance, not runtime physical admission.
     let maximum_catalog = CatalogBinding::new(
         [1; 32],
         [2; 32],
@@ -360,10 +360,10 @@ fn m1_system_real_elfs_build_and_export_all_nine_local_artifacts() {
         [3; 32],
     )
     .unwrap();
-    assert!(minimum.resident_pages + 32 > original_memory.workspace.resident_pages);
+    let maximum_built = rebuild(maximum_catalog, &exact_memory).unwrap();
     assert_eq!(
-        rebuild(maximum_catalog, &original_memory),
-        Err(BootBundleAssemblyError::InvalidArtifactProfile)
+        maximum_built.check_minimum_startup_memory(&exact_memory),
+        Ok(minimum)
     );
     assert_eq!(roots.map(|root| root.root_role_id), ROLES);
     assert_eq!(roots.map(|root| root.direct_dependency_mask), DEPS);

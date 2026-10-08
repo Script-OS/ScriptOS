@@ -1059,7 +1059,7 @@ pub fn m1_system_endpoint_import_operations(
         && intent.interface_revision == crate::package_catalog_service::INTERFACE_REVISION
         && *role == M1BootEntryRole::Assembler
     {
-        3
+        31
     } else if intent.interface_id == crate::raw_store_service::RAW_STORE_SERVICE_INTERFACE_ID
         && intent.interface_revision
             == crate::raw_store_service::RAW_STORE_SERVICE_INTERFACE_REVISION
@@ -2825,6 +2825,14 @@ mod tests {
             Some(3)
         );
         assert_eq!(
+            m1_system_endpoint_import_operations(false, 3, package, 31),
+            Some(31)
+        );
+        assert_eq!(
+            m1_system_endpoint_import_operations(false, 3, package, 4),
+            Some(4)
+        );
+        assert_eq!(
             m1_system_endpoint_import_operations(false, 2, raw, 511),
             Some(511)
         );
@@ -2833,7 +2841,7 @@ mod tests {
             None
         );
         assert_eq!(
-            m1_system_endpoint_import_operations(false, 3, package, 4),
+            m1_system_endpoint_import_operations(false, 3, package, 32),
             None
         );
         assert_eq!(

@@ -2686,6 +2686,7 @@ fn a_mapping_that_disagrees_with_its_caller_is_refused_before_any_read() {
                 BUFFER,
                 core::ptr::null(),
                 12345,
+                None,
                 &mut call,
                 &mut |_, _| Ok(()),
             )
@@ -2751,6 +2752,7 @@ fn window_replies_that_disagree_with_the_mapping_are_refused() {
                 BUFFER,
                 owner,
                 12345,
+                None,
                 &mut |call| fake.run(call),
                 &mut |_, _| Ok(()),
             )
@@ -2799,6 +2801,7 @@ fn mapping_windows_assemble_a_multi_fragment_object_through_one_owner_page() {
             BUFFER,
             owner,
             12345,
+            None,
             &mut |call| fake.run(call),
             &mut |_, _| Ok(()),
         )
@@ -3193,3 +3196,351 @@ fn current_native_winner_records_use_the_real_native_heap() {
 #[cfg(all(feature = "c4-memory-import", not(target_os = "scriptos")))]
 #[path = "package_provision_heap_tests.rs"]
 mod provision_heap_tests;
+
+fn query_publication(record: &[u8]) -> shared::package_catalog_service::NodePublication {
+    shared::package_catalog_service::NodePublication {
+        revision: PackageRecord::parse(record)
+            .unwrap()
+            .manifest()
+            .revision_digest(),
+        winner_record_id: raw_id(record),
+        ref_sequence: 100,
+    }
+}
+
+fn query_script(record: &[u8], storage: &Storage) -> Vec<Response> {
+    let publication = query_publication(record);
+    let mut script = vec![
+        response(
+            Request::DescribeSession {
+                buffer_offset: 0,
+                buffer: BUFFER,
+            },
+            Status::Success,
+            [2000, RAW_STORE_SESSION_OBSERVATION_BYTES as u64],
+            session().to_le_bytes().to_vec(),
+        ),
+        ref_response(
+            revision_ref_key(publication.revision),
+            publication.winner_record_id,
+            100,
+        ),
+    ];
+    script.extend(object_chunks(publication.winner_record_id, record));
+    script.extend(record_mapping_responses(
+        &PackageRecord::parse(record).unwrap(),
+        storage,
+    ));
+    script
+}
+
+fn query_range(
+    record: &[u8],
+    policy: &[u8],
+    request: shared::package_catalog_service::Request,
+    end: AbsoluteDeadline,
+    owner: *const u8,
+    fake: &mut Fake,
+    output: &mut [u8],
+) -> Result<(u64, usize), WinnerRecordError> {
+    let mut destination = vec![0; package_record::MAX_BYTES];
+    let mut scratch = vec![0; MAX_READ_BYTES];
+    unsafe {
+        read_package_range_with(
+            STORE,
+            policy,
+            query_publication(record),
+            request,
+            end,
+            PROCESS,
+            CLOCK,
+            ENDPOINT,
+            BUFFER,
+            owner,
+            10_000,
+            &mut destination,
+            &mut scratch,
+            output,
+            &mut |call| fake.run(call),
+        )
+    }
+}
+
+#[test]
+fn package_ranges_finish_whole_current_winner_before_returning_private_bytes() {
+    use shared::package_catalog_service::Request as P;
+    let policy = fixture_policy_preimage();
+    let (record, storage) = native_record(&policy, 1);
+    let parsed = PackageRecord::parse(&record).unwrap();
+    let publication = query_publication(&record);
+    let objects = native_content_objects(parsed.manifest(), None);
+    let end = AbsoluteDeadline::new(100_000, 1);
+    for (request, selected, mapping) in [
+        (
+            P::ReadRecordRange {
+                revision: publication.revision,
+                record_offset: 3,
+                requested_bytes: 13,
+                buffer_offset: 0,
+                buffer: BUFFER,
+            },
+            record.as_slice(),
+            None,
+        ),
+        (
+            P::ReadContentRange {
+                revision: publication.revision,
+                object_index: 1,
+                content_offset: 3,
+                requested_bytes: 13,
+                buffer_offset: 0,
+                buffer: BUFFER,
+            },
+            objects[1],
+            parsed.object_mapping(1),
+        ),
+        (
+            P::ReadProvenanceRange {
+                revision: publication.revision,
+                provenance_offset: 3,
+                requested_bytes: 13,
+                buffer_offset: 0,
+                buffer: BUFFER,
+            },
+            CONSUMER_PROVENANCE,
+            Some(parsed.provenance_mapping()),
+        ),
+    ] {
+        let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+        let owner = page.0.as_mut_ptr();
+        let mut script = query_script(&record, &storage);
+        if let Some(mapping) = mapping {
+            let (selected_walk, done) = mapping_responses(
+                mapping,
+                selected.len() as u64,
+                package_manifest::object_hash(selected),
+                &storage,
+            );
+            assert!(done);
+            script.extend(selected_walk);
+        }
+        script.push(ref_response(
+            revision_ref_key(publication.revision),
+            publication.winner_record_id,
+            100,
+        ));
+        let count = script.len();
+        let mut fake = Fake::new(owner, script);
+        let mut output = [0xa5; 32];
+        assert_eq!(
+            query_range(
+                &record,
+                &policy,
+                request,
+                end,
+                owner,
+                &mut fake,
+                &mut output
+            ),
+            Ok((selected.len() as u64, 13))
+        );
+        assert_eq!(&output[..13], &selected[3..16]);
+        assert!(output[13..].iter().all(|b| *b == 0xa5));
+        assert!(fake.responses.is_empty());
+        assert_eq!(fake.events.iter().filter(|e| **e == Start).count(), count);
+        assert!(fake
+            .waits
+            .iter()
+            .all(|d| d.clock_epoch == end.clock_epoch && d.ticks <= end.ticks));
+    }
+}
+
+#[test]
+fn prefix_query_rejects_corrupt_unrequested_native_suffix() {
+    use shared::package_catalog_service::Request as P;
+    let policy = fixture_policy_preimage();
+    let (record, mut storage) = native_record(&policy, 1);
+    let parsed = PackageRecord::parse(&record).unwrap();
+    // Corrupt the last payload byte behind its original raw ID and full object hash. The
+    // request only asks for the first byte of this object; its suffix must still be checked.
+    let mapping = parsed.object_mapping(1).unwrap();
+    let index = storage.0.get(&mapping.first_index()).unwrap();
+    let fragment: [u8; 32] = index[64..96].try_into().unwrap();
+    let payload = storage.0.get_mut(&fragment).unwrap();
+    *payload.last_mut().unwrap() ^= 1;
+    let publication = query_publication(&record);
+    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let owner = page.0.as_mut_ptr();
+    let mut fake = Fake::new(owner, query_script(&record, &storage));
+    let mut output = [0xa5; 1];
+    assert!(query_range(
+        &record,
+        &policy,
+        P::ReadContentRange {
+            revision: publication.revision,
+            object_index: 1,
+            content_offset: 0,
+            requested_bytes: 1,
+            buffer_offset: 0,
+            buffer: BUFFER
+        },
+        AbsoluteDeadline::new(100_000, 1),
+        owner,
+        &mut fake,
+        &mut output
+    )
+    .is_err());
+    assert_eq!(output, [0xa5]);
+}
+
+#[test]
+fn query_last_ref_must_still_be_the_approved_publication() {
+    use shared::package_catalog_service::Request as P;
+    let policy = fixture_policy_preimage();
+    let (record, storage) = native_record(&policy, 1);
+    let publication = query_publication(&record);
+    let mut script = query_script(&record, &storage);
+    script.push(ref_response(
+        revision_ref_key(publication.revision),
+        publication.winner_record_id,
+        101,
+    ));
+    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let owner = page.0.as_mut_ptr();
+    let mut fake = Fake::new(owner, script);
+    let mut output = [0xa5; 1];
+    assert_eq!(
+        query_range(
+            &record,
+            &policy,
+            P::ReadRecordRange {
+                revision: publication.revision,
+                record_offset: 0,
+                requested_bytes: 1,
+                buffer_offset: 0,
+                buffer: BUFFER
+            },
+            AbsoluteDeadline::new(100_000, 1),
+            owner,
+            &mut fake,
+            &mut output
+        ),
+        Err(WinnerRecordError::Read(Error::Source(ReadError::Body)))
+    );
+    assert!(fake.responses.is_empty());
+    // This is private staging only. The runtime must not publish it after this failed check.
+}
+
+#[test]
+fn raw_query_count_epoch_and_expiry_stop_before_a_new_business_call() {
+    for (remaining, end, expected, clock_calls) in [
+        (0, AbsoluteDeadline::new(500, 1), ReadError::Capacity, 0),
+        (
+            1,
+            AbsoluteDeadline::new(100, 1),
+            ReadError::OuterDeadline(KernelStatus::DeadlineExceeded),
+            1,
+        ),
+        (
+            1,
+            AbsoluteDeadline::new(500, 2),
+            ReadError::OuterDeadline(KernelStatus::ClockEpochMismatch),
+            1,
+        ),
+    ] {
+        let mut fake = Fake::new(core::ptr::null_mut(), vec![]);
+        let mut budget = ContentQueryBudget { end, remaining };
+        assert_eq!(
+            raw_query_call(
+                PROCESS,
+                CLOCK,
+                ENDPOINT,
+                1000,
+                Request::DescribeSession {
+                    buffer_offset: 0,
+                    buffer: BUFFER
+                },
+                Some(&mut budget),
+                &mut |call| unsafe { fake.run(call) }
+            ),
+            Err(expected)
+        );
+        assert_eq!(fake.events, vec![Clock; clock_calls]);
+        assert_eq!(budget.remaining, remaining);
+    }
+}
+
+#[test]
+fn independent_query_provenance_cap_precedes_all_mapping_reads() {
+    let policy = fixture_policy_preimage();
+    let manifest = PackageManifest::parse(CONSUMER_MANIFEST).unwrap();
+    let objects = native_content_objects(&manifest, None);
+    let oversized = CONSUMER_PROVENANCE.repeat(129);
+    let (record, _) = native_record_with(&policy, CONSUMER_MANIFEST, &objects, &oversized, 129);
+    let budget = ContentQueryBudget {
+        end: AbsoluteDeadline::new(100_000, 1),
+        remaining: 2048,
+    };
+    assert_eq!(
+        budget.admit_record(&PackageRecord::parse(&record).unwrap()),
+        Err(WinnerRecordError::Capacity)
+    );
+    let (valid, _) = native_record(&policy, 1);
+    let no_work = ContentQueryBudget {
+        remaining: 1,
+        ..budget
+    };
+    assert_eq!(
+        no_work.admit_record(&PackageRecord::parse(&valid).unwrap()),
+        Err(WinnerRecordError::Capacity)
+    );
+}
+
+#[test]
+fn the_last_raw_query_allowance_is_consumed_once_without_resetting_outer_end() {
+    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let mut fake = Fake::new(
+        page.0.as_mut_ptr(),
+        vec![response(
+            Request::DescribeSession {
+                buffer_offset: 0,
+                buffer: BUFFER,
+            },
+            Status::Success,
+            [2000, RAW_STORE_SESSION_OBSERVATION_BYTES as u64],
+            session().to_le_bytes().to_vec(),
+        )],
+    );
+    let end = AbsoluteDeadline::new(500, 1);
+    let mut budget = ContentQueryBudget { end, remaining: 1 };
+    let request = Request::DescribeSession {
+        buffer_offset: 0,
+        buffer: BUFFER,
+    };
+    assert!(raw_query_call(
+        PROCESS,
+        CLOCK,
+        ENDPOINT,
+        1000,
+        request,
+        Some(&mut budget),
+        &mut |call| unsafe { fake.run(call) }
+    )
+    .is_ok());
+    assert_eq!(budget.remaining, 0);
+    assert_eq!(fake.waits, vec![end]);
+    let completed = fake.events.len();
+    assert_eq!(
+        raw_query_call(
+            PROCESS,
+            CLOCK,
+            ENDPOINT,
+            1000,
+            request,
+            Some(&mut budget),
+            &mut |call| unsafe { fake.run(call) }
+        ),
+        Err(ReadError::Capacity)
+    );
+    assert_eq!(fake.events.len(), completed);
+}

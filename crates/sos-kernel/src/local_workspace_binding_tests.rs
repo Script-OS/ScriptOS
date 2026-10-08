@@ -504,7 +504,7 @@ fn package_offer(instance: KernelInstance) -> binding::EndpointAdvertisement {
         operation_set_id: shared::package_catalog_service::OPERATION_SET_ID,
         invocation_policy_id: 13,
         policy_set_digest: [0x91; 32],
-        operation_mask: 3,
+        operation_mask: 31,
         provider: ReceivedCallerIdentity {
             process_slot: 7,
             process_generation: 1,

@@ -83,6 +83,10 @@ pub enum RawCallError {
     Protocol(RawStoreServiceProtocolError),
     Provider(Status),
     Body,
+    /// A caller's independent local work budget was exhausted before starting another call.
+    Capacity,
+    /// Checked outer clock expiry/epoch mismatch while no new invocation is outstanding.
+    OuterDeadline(KernelStatus),
 }
 
 /// Caller supplies its sealed initial handles and operation budget. Descriptor storage on this
@@ -98,6 +102,23 @@ pub(crate) fn raw_call(
     execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
 ) -> Result<RawStoreServiceReply, RawCallError> {
     let end = deadline(clock, ticks, execute).map_err(RawCallError::Kernel)?;
+    raw_call_with_deadline(process_self, clock, endpoint, end, ticks, request, execute)
+}
+
+/// Use one already checked absolute end for a nested request. `grace_ticks` is only for
+/// reaping the same cancelled Invocation after that end, never for another provider operation.
+pub(crate) fn raw_call_with_deadline(
+    process_self: RawHandle,
+    clock: RawHandle,
+    endpoint: RawHandle,
+    end: AbsoluteDeadline,
+    grace_ticks: u64,
+    request: Request,
+    execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
+) -> Result<RawStoreServiceReply, RawCallError> {
+    if !end.is_well_formed() || end.clock_epoch == 0 || grace_ticks == 0 {
+        return Err(RawCallError::Body);
+    }
     if request.descriptor_word_count() == 0 && request.attachment_count() == 0 {
         if !request.is_canonical() {
             return Err(RawCallError::Body);
@@ -108,7 +129,7 @@ pub(crate) fn raw_call(
                 .and_then(&mut *execute)
                 .and_then(|result| RawStoreInvocation::from_call_success(request, result))
                 .map_err(RawCallError::Kernel)?;
-        return finish_raw(start, Ok(()), end, clock, ticks, execute);
+        return finish_raw(start, Ok(()), end, clock, grace_ticks, execute);
     }
     let descriptor = request
         .encode_buffer_descriptor(end)
@@ -139,7 +160,7 @@ pub(crate) fn raw_call(
         (Err(error), Ok(())) => return Err(RawCallError::Kernel(error)),
         (Err(_), Err(_)) => return Err(RawCallError::Kernel(KernelCallError::NonCanonicalSuccess)),
     };
-    finish_raw(invocation, snapshot_close, end, clock, ticks, execute)
+    finish_raw(invocation, snapshot_close, end, clock, grace_ticks, execute)
 }
 
 fn finish_raw(

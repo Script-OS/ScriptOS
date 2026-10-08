@@ -13,7 +13,7 @@ use shared::startup_abi::{
     STARTUP_PROVENANCE_TRUST_HEADER_BYTES, STARTUP_PROVENANCE_TRUST_KEY_BYTES,
     STARTUP_PROVISIONING_KIND_ASSEMBLER, STARTUP_PROVISIONING_KIND_PACKAGE,
 };
-use std::vec::Vec;
+use std::{vec, vec::Vec};
 
 fn handle(slot: u32, kind: HandleType) -> RawHandle {
     RawHandle::new(slot, 1, kind).unwrap()
@@ -257,6 +257,35 @@ fn catalog_request() -> service::Request {
     }
 }
 
+fn package_range_request(operation: OperationId, revision: [u8; 32]) -> service::Request {
+    let buffer = handle(30, HandleType::Buffer);
+    match operation {
+        service::READ_RECORD_RANGE => service::Request::ReadRecordRange {
+            revision,
+            record_offset: 2,
+            requested_bytes: 4,
+            buffer_offset: 13,
+            buffer,
+        },
+        service::READ_CONTENT_RANGE => service::Request::ReadContentRange {
+            revision,
+            object_index: 0,
+            content_offset: 2,
+            requested_bytes: 4,
+            buffer_offset: 13,
+            buffer,
+        },
+        service::READ_PROVENANCE_RANGE => service::Request::ReadProvenanceRange {
+            revision,
+            provenance_offset: 2,
+            requested_bytes: 4,
+            buffer_offset: 13,
+            buffer,
+        },
+        _ => panic!("not a Package component range operation"),
+    }
+}
+
 fn received(request: service::Request, role: u64) -> ReceivedInvocationEnvelope {
     let caller = ReceivedCallerIdentity {
         process_slot: 4,
@@ -271,7 +300,9 @@ fn received(request: service::Request, role: u64) -> ReceivedInvocationEnvelope 
         issuer_revision: 7,
     };
     let mut words = [0; MAX_DESCRIPTOR_WORDS as usize];
-    words[..5].copy_from_slice(&request.descriptor_words());
+    let descriptors = request.descriptor_words();
+    let descriptor_count = request.descriptor_word_count() as usize;
+    words[..descriptor_count].copy_from_slice(&descriptors[..descriptor_count]);
     let mut attachments = [RawHandle::INVALID; MAX_HANDLE_ATTACHMENTS as usize];
     attachments[0] = request.buffer();
     ReceivedInvocationEnvelope {
@@ -312,11 +343,51 @@ fn serve(
     Vec<&'static str>,
     Option<(u32, [u64; 2])>,
 ) {
+    let (result, events, committed, _) =
+        serve_with_range_read(catalog, envelope, window, commit_error, None);
+    (result, events, committed)
+}
+
+enum RangeReadBehavior {
+    Bytes { total: u64, bytes: Vec<u8> },
+    SourceFailure,
+}
+
+fn serve_with_range_read(
+    catalog: Option<(CatalogBinding, &VerifiedCatalog<'_>)>,
+    envelope: ReceivedInvocationEnvelope,
+    window: Result<shared::kernel_abi::BufferLocalWindowObservation, KernelCallError>,
+    commit_error: Option<KernelCallError>,
+    read_behavior: Option<RangeReadBehavior>,
+) -> (
+    Result<(), KernelCallError>,
+    Vec<&'static str>,
+    Option<(u32, [u64; 2])>,
+    Vec<(service::NodePublication, service::Request, AbsoluteDeadline)>,
+) {
     let initial = package_initial_handles();
     let mut events = Vec::new();
     let mut committed = None;
+    let mut range_reads = Vec::new();
     let reply = handle(31, HandleType::Reply);
-    let result = receive_with(policy(), catalog, &mut |call| {
+    let mut read = |publication, request, end, output: &mut [u8], _execute: &mut _| {
+        range_reads.push((publication, request, end));
+        match &read_behavior {
+            Some(RangeReadBehavior::Bytes { total, bytes }) => {
+                if bytes.len() > output.len() {
+                    return Err(WinnerRecordError::Capacity);
+                }
+                output[..bytes.len()].copy_from_slice(bytes);
+                Ok((*total, bytes.len()))
+            }
+            Some(RangeReadBehavior::SourceFailure) => {
+                output[..4].fill(0xee);
+                Err(WinnerRecordError::Read(Error::Source(ReadError::Body)))
+            }
+            None => Err(WinnerRecordError::InvalidRange),
+        }
+    };
+    let result = receive_with(policy(), catalog, &mut read, &mut |call| {
         let DecodedKernelRequest::CapInvoke(cap) =
             decode_request(call.call() as u64, call.words()).unwrap()
         else {
@@ -360,7 +431,11 @@ fn serve(
             panic!("unexpected target {cap:?}");
         }
     });
-    (result, events, committed)
+    drop(read);
+    if !range_reads.is_empty() {
+        events.insert(2, "raw");
+    }
+    (result, events, committed, range_reads)
 }
 
 #[test]
@@ -470,6 +545,162 @@ fn provider_copies_bound_catalog_range_through_the_current_window() {
         .iter()
         .chain(page.0[13 + bytes.len()..].iter())
         .all(|b| *b == 0xa5));
+}
+
+#[test]
+fn provider_routes_all_component_ranges_through_bound_typed_reader() {
+    let bytes = package_catalog::tests::catalog_bytes();
+    let expected = CatalogBinding::for_catalog(
+        package_catalog::tests::STORE,
+        &Catalog::parse(&bytes).unwrap(),
+    )
+    .unwrap();
+    let verified = package_catalog::verify_published_catalog(
+        expected,
+        package_catalog::tests::STORE,
+        &bytes,
+        package_catalog::tests::observed_published_ref,
+    )
+    .unwrap();
+    let publication = verified.publications()[0];
+    let payload = vec![0x41, 0x52, 0x63, 0x74];
+
+    for operation in [
+        service::READ_RECORD_RANGE,
+        service::READ_CONTENT_RANGE,
+        service::READ_PROVENANCE_RANGE,
+    ] {
+        let mut page = Page([0xa5; 16384]);
+        let window = shared::kernel_abi::BufferLocalWindowObservation::new(
+            page.0.as_mut_ptr() as u64,
+            16384,
+            BUFFER_RIGHT_READ | BUFFER_RIGHT_WRITE,
+        )
+        .unwrap();
+        let request = package_range_request(operation, publication.revision);
+        let envelope = received(request, 11);
+        let deadline = envelope.deadline;
+        let (result, events, committed, reads) = serve_with_range_read(
+            Some((expected, &verified)),
+            envelope,
+            Ok(window),
+            None,
+            Some(RangeReadBehavior::Bytes {
+                total: 64,
+                bytes: payload.clone(),
+            }),
+        );
+        assert_eq!(result, Ok(()));
+        assert_eq!(events, ["clock", "receive", "raw", "describe", "commit"]);
+        assert_eq!(
+            committed,
+            Some((Status::Success as u32, [64, payload.len() as u64]))
+        );
+        assert_eq!(reads, [(publication, request, deadline)]);
+        assert_eq!(&page.0[13..17], payload.as_slice());
+        assert!(page.0[..13]
+            .iter()
+            .chain(page.0[17..].iter())
+            .all(|byte| *byte == 0xa5));
+    }
+}
+
+#[test]
+fn unknown_or_unbound_component_revision_is_rejected_before_raw_callback() {
+    let bytes = package_catalog::tests::catalog_bytes();
+    let expected = CatalogBinding::for_catalog(
+        package_catalog::tests::STORE,
+        &Catalog::parse(&bytes).unwrap(),
+    )
+    .unwrap();
+    let verified = package_catalog::verify_published_catalog(
+        expected,
+        package_catalog::tests::STORE,
+        &bytes,
+        package_catalog::tests::observed_published_ref,
+    )
+    .unwrap();
+    let mut page = Page([0xa5; 16384]);
+    let window = shared::kernel_abi::BufferLocalWindowObservation::new(
+        page.0.as_mut_ptr() as u64,
+        16384,
+        BUFFER_RIGHT_READ | BUFFER_RIGHT_WRITE,
+    )
+    .unwrap();
+
+    let unknown = package_range_request(service::READ_RECORD_RANGE, [0x99; 32]);
+    let (result, events, committed, reads) = serve_with_range_read(
+        Some((expected, &verified)),
+        received(unknown, 11),
+        Ok(window),
+        None,
+        Some(RangeReadBehavior::Bytes {
+            total: 64,
+            bytes: vec![0xee; 4],
+        }),
+    );
+    assert_eq!(result, Ok(()));
+    assert_eq!(events, ["clock", "receive", "commit"]);
+    assert_eq!(committed, Some((Status::NotAuthorized as u32, [0, 0])));
+    assert!(reads.is_empty());
+    assert_eq!(page.0, [0xa5; 16384]);
+
+    let known = package_range_request(service::READ_CONTENT_RANGE, [7; 32]);
+    let (result, events, committed, reads) = serve_with_range_read(
+        None,
+        received(known, 11),
+        Err(KernelCallError::NonCanonicalSuccess),
+        None,
+        Some(RangeReadBehavior::Bytes {
+            total: 64,
+            bytes: vec![0xee; 4],
+        }),
+    );
+    assert_eq!(result, Ok(()));
+    assert_eq!(events, ["clock", "receive", "commit"]);
+    assert_eq!(committed, Some((Status::Unavailable as u32, [0, 0])));
+    assert!(reads.is_empty());
+    assert_eq!(page.0, [0xa5; 16384]);
+}
+
+#[test]
+fn source_failure_after_private_copy_never_changes_the_caller_buffer() {
+    let bytes = package_catalog::tests::catalog_bytes();
+    let expected = CatalogBinding::for_catalog(
+        package_catalog::tests::STORE,
+        &Catalog::parse(&bytes).unwrap(),
+    )
+    .unwrap();
+    let verified = package_catalog::verify_published_catalog(
+        expected,
+        package_catalog::tests::STORE,
+        &bytes,
+        package_catalog::tests::observed_published_ref,
+    )
+    .unwrap();
+    let publication = verified.publications()[0];
+    let mut page = Page([0xa5; 16384]);
+    let window = shared::kernel_abi::BufferLocalWindowObservation::new(
+        page.0.as_mut_ptr() as u64,
+        16384,
+        BUFFER_RIGHT_READ | BUFFER_RIGHT_WRITE,
+    )
+    .unwrap();
+    let request = package_range_request(service::READ_PROVENANCE_RANGE, publication.revision);
+    let envelope = received(request, 11);
+    let deadline = envelope.deadline;
+    let (result, events, committed, reads) = serve_with_range_read(
+        Some((expected, &verified)),
+        envelope,
+        Ok(window),
+        None,
+        Some(RangeReadBehavior::SourceFailure),
+    );
+    assert_eq!(result, Ok(()));
+    assert_eq!(events, ["clock", "receive", "raw", "commit"]);
+    assert_eq!(committed, Some((Status::Unavailable as u32, [0, 0])));
+    assert_eq!(reads, [(publication, request, deadline)]);
+    assert_eq!(page.0, [0xa5; 16384]);
 }
 
 #[test]
@@ -590,10 +821,12 @@ fn boot_selector_reads_package_kind_and_rejects_absent_or_cross_kind() {
     assert_eq!(selector.trust_policy_epoch(), 7);
     assert_eq!(selector.key_count(), 1);
 
+    let mut assembler_payload = binding.to_bytes().to_vec();
+    assembler_payload.resize(shared::startup_abi::ASSEMBLER_PROVISIONING_BYTES, 0);
     let assembler = startup(
         PACKAGE_ENTRY_CONTRACT_ID,
         STARTUP_PROVISIONING_KIND_ASSEMBLER,
-        &binding.to_bytes(),
+        &assembler_payload,
     );
     assert_eq!(
         boot_selector(StartupDataView::parse(&assembler).unwrap()).unwrap_err(),

@@ -26,6 +26,7 @@ pub enum Error {
     Protocol(receipt::Error),
     Provider(receipt::Status),
     Body,
+    Capacity,
 }
 
 /// Copy one DescribeCatalog observation through the sealed owner window and rebind it to
@@ -210,6 +211,271 @@ pub(crate) unsafe fn read_catalog_range_with(
     Ok(length)
 }
 
+/// Check every immutable input of the independent machine catalog through the original
+/// Package owner. This proves transport/content identity only; it creates no checked Action,
+/// current trust input, composition evidence, Assembly or launch authority.
+///
+/// # Safety
+/// Same exclusive two-page owner-window contract as `describe_catalog`. `destination` is
+/// separate private scratch of at least PackageRecord::MAX_BYTES, never the transferred window.
+#[cfg(target_os = "scriptos")]
+pub unsafe fn check_package_inputs(
+    expected: CatalogBinding,
+    buffer: RawHandle,
+    owner_page: *mut u8,
+    destination: &mut [u8],
+) -> Result<(), Error> {
+    use shared::system_boot::*;
+    let handles = assembler_initial_handles();
+    unsafe {
+        check_package_inputs_with(
+            expected,
+            handles[ASSEMBLER_PROCESS_SELF_SLOT as usize],
+            handles[ASSEMBLER_CLOCK_SLOT as usize],
+            handles[ASSEMBLER_PACKAGE_CLIENT_SLOT as usize],
+            buffer,
+            owner_page,
+            ASSEMBLER_CALL_DEADLINE_TICKS,
+            destination,
+            &mut |call| runtime_native::trap::invoke(call),
+        )
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) unsafe fn check_package_inputs_with(
+    expected: CatalogBinding,
+    process_self: RawHandle,
+    clock: RawHandle,
+    package_endpoint: RawHandle,
+    buffer: RawHandle,
+    owner_page: *mut u8,
+    request_ticks: u64,
+    destination: &mut [u8],
+    execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
+) -> Result<(), Error> {
+    use shared::{package_record::PackageRecord, system_boot::*};
+    if destination.len() < shared::package_record::MAX_BYTES
+        || owner_page.is_null()
+        || owner_page as usize % PAGE_BYTES != 0
+        || request_ticks == 0
+    {
+        return Err(Error::Body);
+    }
+    // One end and one actual call counter cover Describe, catalog, records and all components.
+    // A short successful copy cannot obtain an unbounded sequence of fresh call windows.
+    let end = boot_invocation::deadline(clock, request_ticks, execute).map_err(Error::Kernel)?;
+    let mut remaining = ASSEMBLER_PACKAGE_INPUT_MAX_CALLS;
+    let mut query = |request: receipt::Request| {
+        if remaining == 0 {
+            return Err(Error::Capacity);
+        }
+        let now = execute(
+            TrapCall::clock_now(clock).map_err(|s| Error::Kernel(KernelCallError::Kernel(s)))?,
+        )
+        .and_then(runtime_native::trap::BootMonotonicInstant::from_call_success)
+        .map_err(Error::Kernel)?;
+        if now.clock_epoch() != end.clock_epoch {
+            return Err(Error::Kernel(KernelCallError::Kernel(
+                KernelStatus::ClockEpochMismatch,
+            )));
+        }
+        if now.ticks() >= end.ticks {
+            return Err(Error::Kernel(KernelCallError::Kernel(
+                KernelStatus::DeadlineExceeded,
+            )));
+        }
+        remaining -= 1;
+        let reply = unsafe {
+            invoke_with_deadline(
+                request,
+                process_self,
+                clock,
+                package_endpoint,
+                owner_page,
+                request_ticks,
+                end,
+                execute,
+            )
+        }?;
+        if reply.status() != receipt::Status::Success {
+            return Err(Error::Provider(reply.status()));
+        }
+        Ok(reply)
+    };
+    let describe = receipt::Request::DescribeCatalog {
+        buffer_offset: 0,
+        buffer,
+    };
+    let reply = query(describe)?;
+    let copied = describe.success_copy_bytes(reply) as usize;
+    // Only a terminal delivery restored this window; every owner borrow ends before query().
+    let observation = Observation::parse(expected, unsafe {
+        core::slice::from_raw_parts(owner_page, copied)
+    })
+    .map_err(Error::Protocol)?;
+    let length = expected.byte_length() as usize;
+    let mut offset = 0;
+    while offset < length {
+        let requested_bytes = core::cmp::min(WINDOW_BYTES, length - offset) as u64;
+        let reply = query(receipt::Request::ReadCatalogRange {
+            catalog_offset: offset as u64,
+            requested_bytes,
+            buffer_offset: 0,
+            buffer,
+        })?;
+        let copied = check_range_reply(reply, length as u64, offset as u64, requested_bytes)?;
+        destination[offset..offset + copied]
+            .copy_from_slice(unsafe { core::slice::from_raw_parts(owner_page, copied) });
+        offset += copied;
+    }
+    let catalog = expected
+        .check_catalog(expected.store_id(), &destination[..length])
+        .map_err(|_| Error::Protocol(receipt::Error::Binding))?;
+    if usize::from(observation.action_count) != catalog.action_count()
+        || usize::from(observation.node_count) != catalog.forest().node_count()
+        || (0..catalog.forest().node_count()).any(|i| {
+            catalog.forest().node(i).map(|n| n.revision()) != Some(observation.nodes[i].revision)
+        })
+    {
+        return Err(Error::Protocol(receipt::Error::Binding));
+    }
+    for publication in observation
+        .nodes
+        .iter()
+        .take(usize::from(observation.node_count))
+    {
+        let mut offset = 0;
+        let mut record_length = None;
+        loop {
+            let requested_bytes =
+                core::cmp::min(WINDOW_BYTES, shared::package_record::MAX_BYTES - offset) as u64;
+            let reply = query(receipt::Request::ReadRecordRange {
+                revision: publication.revision,
+                record_offset: offset as u64,
+                requested_bytes,
+                buffer_offset: 0,
+                buffer,
+            })?;
+            let total = reply.inline_words()[0];
+            if record_length.is_some_and(|length| length != total)
+                || total > shared::package_record::MAX_BYTES as u64
+            {
+                return Err(Error::Body);
+            }
+            record_length = Some(total);
+            let copied = check_range_reply(reply, total, offset as u64, requested_bytes)?;
+            destination[offset..offset + copied]
+                .copy_from_slice(unsafe { core::slice::from_raw_parts(owner_page, copied) });
+            offset += copied;
+            if offset as u64 == total {
+                break;
+            }
+        }
+        if shared::raw_store::raw_store_object_id(&destination[..offset])
+            != publication.winner_record_id
+        {
+            return Err(Error::Body);
+        }
+        let record = PackageRecord::parse(&destination[..offset]).map_err(|_| Error::Body)?;
+        if record.manifest().revision_digest() != publication.revision {
+            return Err(Error::Body);
+        }
+        let proof = record.provenance_mapping();
+        let mut aggregate = proof.byte_length();
+        if aggregate > PACKAGE_CONTENT_QUERY_MAX_PROVENANCE_BYTES {
+            return Err(Error::Capacity);
+        }
+        for index in 0..record.manifest().counts()[0] {
+            aggregate = aggregate
+                .checked_add(
+                    record
+                        .manifest()
+                        .object(index)
+                        .ok_or(Error::Body)?
+                        .byte_length,
+                )
+                .ok_or(Error::Capacity)?;
+        }
+        if aggregate > PACKAGE_CONTENT_QUERY_MAX_CLOSURE_BYTES {
+            return Err(Error::Capacity);
+        }
+        for index in 0..=record.manifest().counts()[0] {
+            let provenance = index == record.manifest().counts()[0];
+            let (total, expected_hash) = if provenance {
+                (proof.byte_length(), proof.object_hash())
+            } else {
+                let object = record.manifest().object(index).ok_or(Error::Body)?;
+                (object.byte_length, object.hash)
+            };
+            let mut hash = blake3::Hasher::new();
+            hash.update(shared::package_manifest::OBJECT_HASH_DOMAIN);
+            hash.update(&total.to_le_bytes());
+            let mut offset = 0;
+            while offset < total {
+                let requested_bytes = core::cmp::min(WINDOW_BYTES as u64, total - offset);
+                let request = if provenance {
+                    receipt::Request::ReadProvenanceRange {
+                        revision: publication.revision,
+                        provenance_offset: offset,
+                        requested_bytes,
+                        buffer_offset: 0,
+                        buffer,
+                    }
+                } else {
+                    receipt::Request::ReadContentRange {
+                        revision: publication.revision,
+                        object_index: index as u64,
+                        content_offset: offset,
+                        requested_bytes,
+                        buffer_offset: 0,
+                        buffer,
+                    }
+                };
+                let reply = query(request)?;
+                let copied = check_range_reply(reply, total, offset, requested_bytes)?;
+                hash.update(unsafe { core::slice::from_raw_parts(owner_page, copied) });
+                offset += copied as u64;
+            }
+            if hash.finalize().as_bytes() != &expected_hash {
+                return Err(Error::Body);
+            }
+        }
+    }
+    // Even the final successful terminal must fit the original outer budget.
+    let now =
+        execute(TrapCall::clock_now(clock).map_err(|s| Error::Kernel(KernelCallError::Kernel(s)))?)
+            .and_then(runtime_native::trap::BootMonotonicInstant::from_call_success)
+            .map_err(Error::Kernel)?;
+    if now.clock_epoch() != end.clock_epoch || now.ticks() >= end.ticks {
+        return Err(Error::Kernel(KernelCallError::Kernel(
+            if now.clock_epoch() != end.clock_epoch {
+                KernelStatus::ClockEpochMismatch
+            } else {
+                KernelStatus::DeadlineExceeded
+            },
+        )));
+    }
+    Ok(())
+}
+
+fn check_range_reply(
+    reply: receipt::Reply,
+    total: u64,
+    offset: u64,
+    requested: u64,
+) -> Result<usize, Error> {
+    let [observed, copied] = reply.inline_words();
+    if observed != total
+        || copied == 0
+        || copied > requested
+        || offset.checked_add(copied).is_none_or(|end| end > total)
+    {
+        return Err(Error::Body);
+    }
+    Ok(copied as usize)
+}
+
 unsafe fn invoke(
     request: receipt::Request,
     process_self: RawHandle,
@@ -219,10 +485,35 @@ unsafe fn invoke(
     request_ticks: u64,
     execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
 ) -> Result<receipt::Reply, Error> {
+    let end = boot_invocation::deadline(clock, request_ticks, execute).map_err(Error::Kernel)?;
+    unsafe {
+        invoke_with_deadline(
+            request,
+            process_self,
+            clock,
+            package_endpoint,
+            owner_page,
+            request_ticks,
+            end,
+            execute,
+        )
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn invoke_with_deadline(
+    request: receipt::Request,
+    process_self: RawHandle,
+    clock: RawHandle,
+    package_endpoint: RawHandle,
+    owner_page: *mut u8,
+    request_ticks: u64,
+    end: AbsoluteDeadline,
+    execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
+) -> Result<receipt::Reply, Error> {
     if !request.is_canonical() {
         return Err(Error::Protocol(receipt::Error::Shape));
     }
-    let end = boot_invocation::deadline(clock, request_ticks, execute).map_err(Error::Kernel)?;
     let mut descriptor = [0; receipt::MAX_DESCRIPTOR_BYTES];
     let length = request
         .encode_descriptor(end, &mut descriptor)

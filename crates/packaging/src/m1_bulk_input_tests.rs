@@ -675,17 +675,13 @@ fn actual_secret_system_fixture(directory: &std::path::Path) -> NormalFixture {
     }
     // Explicit host fixture ceilings use the original published SYSTEM dimensions.
     // They are not new production ceilings or a physical-resource admission proof.
-    let limits = MemoryPageLimits {
-        virtual_pages: 4096,
-        preserve_pages: 2048,
-        resident_pages: 2048,
-    };
+    let limits = crate::qemu_virt_m1_c3::SYSTEM_MEMORY_POLICY.workspace;
     let memory_rows = Box::leak(
         roots
             .iter()
             .map(|root| MachineBootRootMemoryPolicy {
                 root_role_id: root.root_role_id,
-                limits,
+                limits: crate::qemu_virt_m1_c3::ROOT_MEMORY_LIMITS[0].limits,
             })
             .collect::<Vec<_>>()
             .into_boxed_slice(),

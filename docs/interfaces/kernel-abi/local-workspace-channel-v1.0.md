@@ -10,7 +10,7 @@
 
 `RequestBinding` 是数据。解析或 `require_binding` 全等不授予 export、scope、对象引用、预算或重放许可。HiveBase 必须先从原已批准的两个 kernel/workspace 实例绑定保护的 Wired 通道；双方 kernel 再消费各自已批准、未撤销的 export/import 和原调用 grant。目的端独立准入、扣账和审计，不把 source reservation 当成本地已付预算。
 
-首个操作集合是 Package Catalog 两项和 Assembler RawStore 的 op1..9。Raw ReleaseObject10、Identity、Terminal、stream 和其他对象尚未分配到本 request 版本。未知接口、revision、operation、copy tag 均拒绝，不解释为旧格式或通用对象导出。`SOSLWR01` 是新格式 magic，不新增 Native syscall、公共 handle type 或 Endpoint operation。
+现行操作集合是 Package Catalog interface revision2 的五项和 Assembler RawStore 的 op1..9；拒绝旧 Package interface revision1。原 frame magic/layout/version1 保持，接口 revision 属其独立字段。Raw ReleaseObject10、Identity、Terminal、stream 和其他对象尚未分配到本 request 版本。未知接口、revision、operation、copy tag 均拒绝，不解释为旧格式或通用对象导出。`SOSLWR01` 是新格式 magic，不新增 Native syscall、公共 handle type 或 Endpoint operation。
 
 两个现有 consumer 的单一 Buffer 附件按 Ordinary、RW Borrow 处理，寿命限于原调用。wire 不携带 RawHandle、rights、transfer-mode、GVA、ReplyHandle 或本地 Endpoint 对象编号。copy 的方向和长度由 typed operation 推导；Source/receiver kernel 仍须证明实际 Buffer class、rights、custody 和当前 live lease。此片不提供 Move、Secret 或 escrow 机制。
 
@@ -71,12 +71,15 @@ payload 长度为 `8*(inline_count+descriptor_word_count) + Input.bytes`。None/
 
 ## 3. Typed 请求与 Buffer offset
 
-接口号、revision 和 business 字段沿原[Package Catalog](../service-protocols/package-catalog-v1.0.md)与[RawStore](../storage-formats/raw-store-v1.1.md)的 shared 合同。业务 request words 不额外携带域号、PID、caller 自报的 UserId 或设备物理offset。header 的 origin 仍保留源内核观察的 UserId/System/BootRoot 身份投影，须由 channel/admission 认证；它不构成 caller 自报的授权。Raw domain 仍由 provider 对认证 caller 和真实 grant 的原授权决定。
+接口号、revision 和 business 字段沿原[Package Catalog](../service-protocols/package-catalog-v2.0.md)与[RawStore](../storage-formats/raw-store-v1.1.md)的 shared 合同。业务 request words 不额外携带域号、PID、caller 自报的 UserId 或设备物理offset。header 的 origin 仍保留源内核观察的 UserId/System/BootRoot 身份投影，须由 channel/admission 认证；它不构成 caller 自报的授权。Raw domain 仍由 provider 对认证 caller 和真实 grant 的原授权决定。
 
 | 接口/操作 | inline | descriptors | Buffer offset word | Copy |
 |---|---:|---:|---:|---|
 | Package DescribeCatalog1 | 0 | 1 | 0 | Output8192 |
 | Package ReadCatalogRange2 | 0 | 3 | 2 | Output `words[1]`，1..8192 |
+| Package ReadRecordRange3 | 0 | 7 | 6 | Output `words[5]`，1..8192 |
+| Package ReadContentRange4 | 0 | 8 | 7 | Output `words[6]`，1..8192 |
+| Package ReadProvenanceRange5 | 0 | 7 | 6 | Output `words[5]`，1..8192 |
 | Raw DescribeSession1 | 0 | 1 | 0 | Output256 |
 | Raw ReadObjectRange2 | 0 | 7 | 6 | Output `words[5]`，1..65536 |
 | Raw ReadRef3 | 0 | 5 | 4 | Output56 |

@@ -1250,7 +1250,7 @@ pub const PACKAGE_MEMORY_CLIENT_SLOT: u32 = 4;
 pub const PACKAGE_INITIAL_HANDLE_COUNT: usize = 5;
 /// Virtual arena reserved by the sole Package NativeHeap; Commit remains demand driven.
 pub const PACKAGE_HEAP_ARENA_BYTES: usize = 2 * 1024 * 1024;
-pub const PACKAGE_GRANT_POLICY_REVISION: u32 = 5;
+pub const PACKAGE_GRANT_POLICY_REVISION: u32 = 6;
 pub const PACKAGE_PROCESS_SELF_RIGHTS: u64 =
     PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER | PROCESS_RIGHT_DESCRIBE_BOOT_CONTEXT;
 pub const PACKAGE_PROVIDER_RIGHTS: u64 = ENDPOINT_RIGHT_RECEIVE | ENDPOINT_RIGHT_WAIT_RECEIVE;
@@ -1276,8 +1276,13 @@ pub const PACKAGE_RAW_READ_OPERATIONS: [crate::kernel_abi::OperationId; 3] = [
     crate::raw_store_service::RAW_STORE_OPERATION_READ_OBJECT_RANGE,
     crate::raw_store_service::RAW_STORE_OPERATION_READ_REF,
 ];
-pub const PACKAGE_READY_CONTRACT_DOMAIN: &[u8] = b"ScriptOS Package Recovery ReadyContract v5\0";
-pub const M1_PACKAGE_READY_CONTRACT_DOMAIN: &[u8] = b"ScriptOS Package Recovery ReadyContract v6\0";
+/// Machine-approved per-query validation limits, independent of request and record bytes.
+/// The record maximum and output window do not bound mapped payload or validation work.
+pub const PACKAGE_CONTENT_QUERY_MAX_CLOSURE_BYTES: u64 = 1024 * 1024;
+pub const PACKAGE_CONTENT_QUERY_MAX_PROVENANCE_BYTES: u64 = 64 * 1024;
+pub const PACKAGE_CONTENT_QUERY_MAX_RAW_CALLS: u32 = 2048;
+pub const PACKAGE_READY_CONTRACT_DOMAIN: &[u8] = b"ScriptOS Package Recovery ReadyContract v6\0";
+pub const M1_PACKAGE_READY_CONTRACT_DOMAIN: &[u8] = b"ScriptOS Package Recovery ReadyContract v7\0";
 
 pub const fn package_initial_handles() -> [RawHandle; PACKAGE_INITIAL_HANDLE_COUNT] {
     let kinds = [
@@ -1302,7 +1307,7 @@ pub const fn package_initial_handles() -> [RawHandle; PACKAGE_INITIAL_HANDLE_COU
 
 /// The single machine projection must consume this complete rule set; it still owns policy and
 /// trampoline IDs, exact Endpoint references and cross-root grants.
-pub const PACKAGE_INVOCATION_RULES: [crate::invocation_policy::InvocationPolicyRuleProfile; 2] = [
+pub const PACKAGE_INVOCATION_RULES: [crate::invocation_policy::InvocationPolicyRuleProfile; 5] = [
     package_invocation_rule(
         crate::package_catalog_service::DESCRIBE_CATALOG,
         1,
@@ -1311,6 +1316,21 @@ pub const PACKAGE_INVOCATION_RULES: [crate::invocation_policy::InvocationPolicyR
     package_invocation_rule(
         crate::package_catalog_service::READ_CATALOG_RANGE,
         3,
+        crate::package_catalog_service::WINDOW_BYTES as u64,
+    ),
+    package_invocation_rule(
+        crate::package_catalog_service::READ_RECORD_RANGE,
+        7,
+        crate::package_catalog_service::WINDOW_BYTES as u64,
+    ),
+    package_invocation_rule(
+        crate::package_catalog_service::READ_CONTENT_RANGE,
+        8,
+        crate::package_catalog_service::WINDOW_BYTES as u64,
+    ),
+    package_invocation_rule(
+        crate::package_catalog_service::READ_PROVENANCE_RANGE,
+        7,
         crate::package_catalog_service::WINDOW_BYTES as u64,
     ),
 ];
@@ -1476,6 +1496,9 @@ fn package_ready_contract_digest_with(
     h.update(&PACKAGE_IDLE_SLEEP_TICKS.to_le_bytes());
     h.update(&C3_BOOTSTRAP_MAX_REQUEST_ATTEMPTS.to_le_bytes());
     h.update(&PACKAGE_MAX_HISTORY_RECORDS.to_le_bytes());
+    h.update(&PACKAGE_CONTENT_QUERY_MAX_CLOSURE_BYTES.to_le_bytes());
+    h.update(&PACKAGE_CONTENT_QUERY_MAX_PROVENANCE_BYTES.to_le_bytes());
+    h.update(&PACKAGE_CONTENT_QUERY_MAX_RAW_CALLS.to_le_bytes());
     h.update(&(catalog::OBSERVATION_HEADER_BYTES as u64).to_le_bytes());
     h.update(&(catalog::MAX_OBSERVATION_BYTES as u64).to_le_bytes());
     h.update(&(crate::bootstrap_catalog::MAX_BYTES as u64).to_le_bytes());
@@ -1512,11 +1535,13 @@ pub const ASSEMBLER_PACKAGE_CLIENT_SLOT: u32 = 2;
 pub const ASSEMBLER_RAW_CLIENT_SLOT: u32 = 3;
 pub const ASSEMBLER_MEMORY_CLIENT_SLOT: u32 = 4;
 pub const ASSEMBLER_INITIAL_HANDLE_COUNT: usize = 5;
-pub const ASSEMBLER_GRANT_POLICY_REVISION: u32 = 7;
+pub const ASSEMBLER_GRANT_POLICY_REVISION: u32 = 8;
 pub const ASSEMBLER_PROCESS_SELF_RIGHTS: u64 =
     PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER | PROCESS_RIGHT_DESCRIBE_BOOT_CONTEXT;
 pub const ASSEMBLER_CLOCK_RIGHTS: u64 = crate::kernel_abi::CLOCK_RIGHT_READ_NOW;
 pub const ASSEMBLER_CLIENT_RIGHTS: u64 = ENDPOINT_RIGHT_INVOKE;
+/// Actual Package calls across one complete machine-catalog input check.
+pub const ASSEMBLER_PACKAGE_INPUT_MAX_CALLS: u32 = 32768;
 // §422 emulation widening x100000 (user-authorized 2026-10-02).
 pub const ASSEMBLER_CALL_DEADLINE_TICKS: u64 = 100_000_000_000;
 pub const ASSEMBLER_IDLE_SLEEP_TICKS: u64 = 1_000_000;
@@ -1535,9 +1560,12 @@ pub const ASSEMBLER_RAW_PROFILE_KEY: BulkBufferProfileKey = match BulkBufferProf
     Some(value) => value,
     None => panic!("the Assembler raw-read profile key must be non-zero"),
 };
-pub const ASSEMBLER_PACKAGE_OPERATIONS: [crate::kernel_abi::OperationId; 2] = [
+pub const ASSEMBLER_PACKAGE_OPERATIONS: [crate::kernel_abi::OperationId; 5] = [
     crate::package_catalog_service::DESCRIBE_CATALOG,
     crate::package_catalog_service::READ_CATALOG_RANGE,
+    crate::package_catalog_service::READ_RECORD_RANGE,
+    crate::package_catalog_service::READ_CONTENT_RANGE,
+    crate::package_catalog_service::READ_PROVENANCE_RANGE,
 ];
 /// Decided domain-4 subset. ReleaseObject is excluded.
 pub const ASSEMBLER_RAW_OPERATIONS: [crate::kernel_abi::OperationId; 9] = [
@@ -1552,9 +1580,9 @@ pub const ASSEMBLER_RAW_OPERATIONS: [crate::kernel_abi::OperationId; 9] = [
     crate::raw_store_service::RAW_STORE_OPERATION_COMPARE_EXCHANGE_REF,
 ];
 pub const ASSEMBLER_READY_CONTRACT_DOMAIN: &[u8] =
-    b"ScriptOS Assembler Bootstrap ReadyContract v7\0";
+    b"ScriptOS Assembler Bootstrap ReadyContract v8\0";
 pub const M1_SYSTEM_ASSEMBLER_READY_CONTRACT_DOMAIN: &[u8] =
-    b"ScriptOS M1 SYSTEM Assembler Bootstrap ReadyContract v8\0";
+    b"ScriptOS M1 SYSTEM Assembler Bootstrap ReadyContract v9\0";
 
 pub const fn assembler_initial_handles() -> [RawHandle; ASSEMBLER_INITIAL_HANDLE_COUNT] {
     let kinds = [
@@ -1621,7 +1649,7 @@ pub fn m1_assembler_ready_contract_digest(
         let original = m1_system_assembler_ready_contract_digest(profile.raw_store_profile());
         if let Some(source) = profile.source_selection() {
             let mut h = blake3::Hasher::new();
-            h.update(b"ScriptOS M1 SYSTEM Assembler Source ReadyContract v9\0");
+            h.update(b"ScriptOS M1 SYSTEM Assembler Source ReadyContract v10\0");
             h.update(&original);
             h.update(&source.to_bytes());
             return *h.finalize().as_bytes();
@@ -1730,6 +1758,7 @@ fn assembler_ready_contract_digest_with(
     }
     h.update(&0u32.to_le_bytes());
     h.update(&ASSEMBLER_CALL_DEADLINE_TICKS.to_le_bytes());
+    h.update(&ASSEMBLER_PACKAGE_INPUT_MAX_CALLS.to_le_bytes());
     h.update(&ASSEMBLER_IDLE_SLEEP_TICKS.to_le_bytes());
     h.update(&ASSEMBLER_RAW_REQUEST_WINDOW_TICKS.to_le_bytes());
     h.update(&C3_BOOTSTRAP_MAX_REQUEST_ATTEMPTS.to_le_bytes());
@@ -3311,7 +3340,7 @@ mod tests {
             hasher.update(&digest);
         }
         let digest = *hasher.finalize().as_bytes();
-        // C4 MM roster and Package v5 / Assembler v7 bind both actual heap consumers.
+        // C4 MM roster and Package v6 / Assembler v8 bind both actual heap consumers.
         // Same canonical fixture under default C3 and c4-memory-import feature unification.
         // The C4 Package/Identity Borrow attachments carry one operation ceiling unit, so this
         // pin moves with those Endpoint policies (see `package_invocation_rule`).
@@ -3321,9 +3350,9 @@ mod tests {
         assert_eq!(
             digest,
             [
-                0x7c, 0x6f, 0xd5, 0xa4, 0xa6, 0xf5, 0xe1, 0xfe, 0x67, 0x71, 0x9d, 0x00, 0xca, 0xfa,
-                0xfb, 0x95, 0xcd, 0xad, 0x67, 0xae, 0x80, 0x97, 0x1e, 0x7f, 0x1e, 0x09, 0x09, 0x11,
-                0x8f, 0x5b, 0x80, 0x6e,
+                0x10, 0x6f, 0xbd, 0x28, 0xef, 0x2e, 0xf8, 0x8f, 0x29, 0x45, 0x14, 0x81, 0x32, 0x73,
+                0x02, 0x01, 0x49, 0xd7, 0x53, 0x01, 0xc3, 0x4c, 0xe0, 0x80, 0xa7, 0x79, 0xdd, 0x27,
+                0xec, 0x79, 0xd8, 0x7d,
             ]
         );
         std::println!("NAMED_READY_FACTS={digest:02x?}");
@@ -3565,7 +3594,7 @@ mod tests {
         #[cfg(feature = "c4-memory-import")]
         assert_eq!(
             (MM_BOOT_IMPORT_MAX_WORDS, MM_BOOT_IMPORT_MAX_BYTES),
-            (65_158, 521_264)
+            (78_982, 631_856)
         );
         assert_eq!(MM_RUNTIME_LAYOUT_MAX_RESERVATIONS, 32);
         assert_eq!(MM_LAYOUT_REGIONS_PER_ROOT, 40);

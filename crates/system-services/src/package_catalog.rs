@@ -220,6 +220,14 @@ pub fn reply_to_received_request(
             )
             .map_err(Error::Protocol)
         }
+        // Component bytes require the live Package Raw/current-trust path in package_runtime.
+        // The pure catalog receipt owner cannot manufacture that source.
+        receipt::Request::ReadRecordRange { .. }
+        | receipt::Request::ReadContentRange { .. }
+        | receipt::Request::ReadProvenanceRange { .. } => {
+            receipt::Reply::new(request, receipt::Status::Unavailable, [0, 0])
+                .map_err(Error::Protocol)
+        }
     }
 }
 

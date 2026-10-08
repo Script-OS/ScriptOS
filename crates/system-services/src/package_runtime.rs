@@ -400,23 +400,71 @@ pub fn boot_selector(
 
 /// Receive through Package's sealed provider. Native binds the catalog before Ready, so the
 /// live path passes `Some`; `None` remains Unavailable for host scripts that have not bound.
+///
+/// # Safety
+/// The Raw owner mapping is Package's live exclusive one-page window, and both scratch spans
+/// are caller-owned private heap allocations retained throughout this call. They must not alias
+/// catalog or transferred caller storage; no owner-page Rust borrow spans an invocation.
 #[cfg(target_os = "scriptos")]
-pub fn receive_and_serve(
+pub unsafe fn receive_and_serve(
     policy: CallerPolicy,
     catalog: Option<(CatalogBinding, &VerifiedCatalog<'_>)>,
+    selector: PackageBootProvisioning<'_>,
+    raw_buffer: RawHandle,
+    raw_page: *const u8,
+    record_scratch: &mut [u8],
+    mapping_scratch: &mut [u8],
 ) -> Result<(), KernelCallError> {
-    receive_with(policy, catalog, &mut |call| {
+    let mut preimage = [0; package_record::POLICY_MAX_BYTES];
+    let length = write_provenance_trust_preimage(selector, &mut preimage)
+        .ok_or(KernelCallError::NonCanonicalSuccess)?;
+    let handles = package_initial_handles();
+    let mut read = |publication, request, end, output: &mut [u8], execute: &mut _| {
+        let (expected, _) = catalog.ok_or(WinnerRecordError::InvalidRange)?;
+        // SAFETY: the Entry owns exactly these private scratch spans and Raw window.
+        unsafe {
+            package_raw::read_package_range_with(
+                expected.store_id(),
+                &preimage[..length],
+                publication,
+                request,
+                end,
+                handles[PACKAGE_PROCESS_SELF_SLOT as usize],
+                handles[PACKAGE_CLOCK_SLOT as usize],
+                handles[PACKAGE_RAW_CLIENT_SLOT as usize],
+                raw_buffer,
+                raw_page,
+                PACKAGE_RAW_REQUEST_WINDOW_TICKS,
+                record_scratch,
+                mapping_scratch,
+                output,
+                execute,
+            )
+        }
+    };
+    receive_with(policy, catalog, &mut read, &mut |call| {
         // SAFETY: the scoped helper owns its stack descriptors and receive storage;
         // owner-window calls use the Entry-bound exclusive pages.
         unsafe { runtime_native::trap::invoke(call) }
     })
 }
 
-fn receive_with(
+fn receive_with<Execute, Read>(
     policy: CallerPolicy,
     catalog: Option<(CatalogBinding, &VerifiedCatalog<'_>)>,
-    execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
-) -> Result<(), KernelCallError> {
+    read: &mut Read,
+    execute: &mut Execute,
+) -> Result<(), KernelCallError>
+where
+    Execute: FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
+    Read: FnMut(
+        service::NodePublication,
+        service::Request,
+        shared::kernel_abi::AbsoluteDeadline,
+        &mut [u8],
+        &mut Execute,
+    ) -> Result<(u64, usize), WinnerRecordError>,
+{
     let handles = package_initial_handles();
     let end = boot_invocation::deadline(
         handles[PACKAGE_CLOCK_SLOT as usize],
@@ -457,8 +505,56 @@ fn receive_with(
         Err(_) => return Err(KernelCallError::NonCanonicalSuccess),
     };
     let mut output = [0; service::WINDOW_BYTES];
-    let result = package_catalog::reply_to_received_request(policy, envelope, catalog, &mut output)
-        .map_err(|_| KernelCallError::NonCanonicalSuccess)?;
+    let revision = match request {
+        service::Request::ReadRecordRange { revision, .. }
+        | service::Request::ReadContentRange { revision, .. }
+        | service::Request::ReadProvenanceRange { revision, .. } => Some(revision),
+        _ => None,
+    };
+    let result = if let Some(revision) = revision {
+        let Some((_, verified)) = catalog else {
+            return commit(reply, Status::Unavailable, [0, 0], execute);
+        };
+        let Some(publication) = verified
+            .publications()
+            .iter()
+            .find(|node| node.revision == revision)
+        else {
+            // The request cannot expand the independently bound catalog's scope. No Raw lookup.
+            return commit(reply, Status::NotAuthorized, [0, 0], execute);
+        };
+        let (status, words) = match read(
+            *publication,
+            request,
+            envelope.deadline,
+            &mut output,
+            execute,
+        ) {
+            Ok((total, copied)) => (Status::Success, [total, copied as u64]),
+            Err(
+                WinnerRecordError::InvalidRange
+                | WinnerRecordError::Read(Error::Source(ReadError::OuterDeadline(_))),
+            ) => (Status::InvalidRequest, [0, 0]),
+            Err(
+                WinnerRecordError::Capacity
+                | WinnerRecordError::Read(Error::Source(ReadError::Capacity)),
+            ) => (Status::ResourceExhausted, [0, 0]),
+            // Unknown transport/custody is fatal for the provider's own Raw window. A source
+            // semantic failure may be reported, but never restores a lost owner mapping.
+            Err(WinnerRecordError::Read(Error::Source(ReadError::Kernel(error)))) => {
+                return Err(error)
+            }
+            Err(WinnerRecordError::Read(Error::Source(ReadError::Protocol(_)))) => {
+                return Err(KernelCallError::NonCanonicalSuccess)
+            }
+            Err(_) => (Status::Unavailable, [0, 0]),
+        };
+        service::Reply::new(request, status, words)
+            .map_err(|_| KernelCallError::NonCanonicalSuccess)?
+    } else {
+        package_catalog::reply_to_received_request(policy, envelope, catalog, &mut output)
+            .map_err(|_| KernelCallError::NonCanonicalSuccess)?
+    };
     if result.status() == Status::Success {
         let describe = TrapCall::buffer_describe_local_window(request.buffer(), envelope.deadline)
             .map_err(KernelCallError::Kernel)?;

@@ -15,10 +15,14 @@ fn assembler_boot_contract_has_exact_five_consumer_handles() {
     assert_eq!(ASSEMBLER_ENTRY_CONTRACT_ID.bytes(), *b"SOS.ASM.BOOT.v1!");
     assert_eq!(ASSEMBLER_ROOT_INDEX, 10);
     assert_eq!(QEMU_VIRT_M1_ROOT_ROLE_IDS[ASSEMBLER_ROOT_INDEX], 11);
-    assert_eq!(ASSEMBLER_GRANT_POLICY_REVISION, 7);
+    assert_eq!(ASSEMBLER_GRANT_POLICY_REVISION, 8);
     assert_eq!(
         ASSEMBLER_READY_CONTRACT_DOMAIN,
-        b"ScriptOS Assembler Bootstrap ReadyContract v7\0"
+        b"ScriptOS Assembler Bootstrap ReadyContract v8\0"
+    );
+    assert_eq!(
+        M1_SYSTEM_ASSEMBLER_READY_CONTRACT_DOMAIN,
+        b"ScriptOS M1 SYSTEM Assembler Bootstrap ReadyContract v9\0"
     );
     assert_eq!(
         [
@@ -56,8 +60,16 @@ fn assembler_boot_contract_has_exact_five_consumer_handles() {
         ASSEMBLER_PACKAGE_OPERATIONS,
         [
             shared::package_catalog_service::DESCRIBE_CATALOG,
-            shared::package_catalog_service::READ_CATALOG_RANGE
+            shared::package_catalog_service::READ_CATALOG_RANGE,
+            shared::package_catalog_service::READ_RECORD_RANGE,
+            shared::package_catalog_service::READ_CONTENT_RANGE,
+            shared::package_catalog_service::READ_PROVENANCE_RANGE,
         ]
+    );
+    assert_eq!(shared::package_catalog_service::INTERFACE_REVISION, 2);
+    assert_eq!(
+        shared::package_catalog_service::OPERATION_SET_ID,
+        0x534f_5350_4b47_0002
     );
     assert_eq!(
         ASSEMBLER_RAW_OPERATIONS,
@@ -159,18 +171,23 @@ fn assembler_ready_digest_matches_independent_canonical_preimage() {
     ] {
         u32le(&mut h, op.0);
     }
-    u32le(&mut h, 2);
-    u32le(&mut h, shared::package_catalog_service::DESCRIBE_CATALOG.0);
-    u32le(
-        &mut h,
-        shared::package_catalog_service::READ_CATALOG_RANGE.0,
-    );
+    u32le(&mut h, 5);
+    for op in [
+        shared::package_catalog_service::DESCRIBE_CATALOG,
+        shared::package_catalog_service::READ_CATALOG_RANGE,
+        shared::package_catalog_service::READ_RECORD_RANGE,
+        shared::package_catalog_service::READ_CONTENT_RANGE,
+        shared::package_catalog_service::READ_PROVENANCE_RANGE,
+    ] {
+        u32le(&mut h, op.0);
+    }
     u32le(&mut h, ASSEMBLER_RAW_OPERATIONS.len() as u32);
     for op in ASSEMBLER_RAW_OPERATIONS {
         u32le(&mut h, op.0);
     }
     u32le(&mut h, 0);
     u64le(&mut h, ASSEMBLER_CALL_DEADLINE_TICKS);
+    u32le(&mut h, ASSEMBLER_PACKAGE_INPUT_MAX_CALLS);
     u64le(&mut h, ASSEMBLER_IDLE_SLEEP_TICKS);
     u64le(&mut h, ASSEMBLER_RAW_REQUEST_WINDOW_TICKS);
     u32le(&mut h, C3_BOOTSTRAP_MAX_REQUEST_ATTEMPTS);

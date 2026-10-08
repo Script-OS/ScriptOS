@@ -37,10 +37,19 @@ fn package_boot_contract_has_five_dense_fresh_typed_handles_and_exact_rights() {
     assert_eq!(PACKAGE_ENTRY_CONTRACT_ID.bytes(), *b"SOS.PKG.BOOT.v1!");
     assert_eq!(PACKAGE_ROOT_INDEX, 7);
     assert_eq!(QEMU_VIRT_M1_ROOT_ROLE_IDS[PACKAGE_ROOT_INDEX], 8);
-    assert_eq!((PACKAGE_GRANT_POLICY_REVISION, PACKAGE_QUEUE_UNITS), (5, 1));
+    assert_eq!((PACKAGE_GRANT_POLICY_REVISION, PACKAGE_QUEUE_UNITS), (6, 1));
     assert_eq!(
         PACKAGE_READY_CONTRACT_DOMAIN,
-        b"ScriptOS Package Recovery ReadyContract v5\0"
+        b"ScriptOS Package Recovery ReadyContract v6\0"
+    );
+    assert_eq!(
+        M1_PACKAGE_READY_CONTRACT_DOMAIN,
+        b"ScriptOS Package Recovery ReadyContract v7\0"
+    );
+    assert_eq!(shared::package_catalog_service::INTERFACE_REVISION, 2);
+    assert_eq!(
+        shared::package_catalog_service::OPERATION_SET_ID,
+        0x534f_5350_4b47_0002
     );
     let kinds = [
         HandleType::Process,
@@ -92,8 +101,11 @@ fn package_invocation_rules_round_trip_the_exact_canonical_profile() {
     // §439: the deadline window follows the user-authorized emulation scaling family.
     assert_eq!(PACKAGE_CALL_DEADLINE_TICKS, 1_000_000 * 100_000);
     assert_eq!(PACKAGE_CPU_TICKS, 500_000);
-    use shared::package_catalog_service::{DESCRIBE_CATALOG, READ_CATALOG_RANGE, WINDOW_BYTES};
-    assert_eq!(PACKAGE_INVOCATION_RULES.len(), 2);
+    use shared::package_catalog_service::{
+        DESCRIBE_CATALOG, READ_CATALOG_RANGE, READ_CONTENT_RANGE, READ_PROVENANCE_RANGE,
+        READ_RECORD_RANGE, WINDOW_BYTES,
+    };
+    assert_eq!(PACKAGE_INVOCATION_RULES.len(), 5);
     let rule = PACKAGE_INVOCATION_RULES[0];
     assert_eq!(rule.operation, DESCRIBE_CATALOG);
     assert_eq!(rule.mode, InvokeMode::Start);
@@ -156,12 +168,55 @@ fn package_invocation_rules_round_trip_the_exact_canonical_profile() {
     let encoded = encode_invocation_policy_rule(rule).expect("canonical rule");
     assert_eq!(encoded.len(), INVOCATION_POLICY_RULE_CANONICAL_BYTES);
     assert_eq!(decode_invocation_policy_rule(&encoded), Some(rule));
+
+    for (rule, operation, descriptor_words) in [
+        (PACKAGE_INVOCATION_RULES[2], READ_RECORD_RANGE, 7),
+        (PACKAGE_INVOCATION_RULES[3], READ_CONTENT_RANGE, 8),
+        (PACKAGE_INVOCATION_RULES[4], READ_PROVENANCE_RANGE, 7),
+    ] {
+        assert_eq!(rule.operation, operation);
+        assert_eq!(rule.mode, InvokeMode::Start);
+        assert_eq!(rule.call_kind, InvocationCallKind::Own);
+        assert_eq!(
+            (rule.minimum_inline_words, rule.maximum_inline_words),
+            (0, 0)
+        );
+        assert_eq!(
+            (rule.minimum_descriptor_words, rule.maximum_descriptor_words),
+            (descriptor_words, descriptor_words)
+        );
+        assert_eq!(rule.attachment_count, 1);
+        assert_eq!(rule.attachments[0].kind, HandleType::Buffer);
+        assert_eq!(
+            rule.attachments[0].transfer_modes,
+            InvocationTransferModeSet::BORROW
+        );
+        assert_eq!(
+            rule.attachments[0].maximum_rights,
+            BUFFER_RIGHT_READ | BUFFER_RIGHT_WRITE
+        );
+        assert_eq!(rule.attachments[0].maximum_operation_budget, 1);
+        assert_eq!(rule.attachments[0].maximum_delegation_depth, 0);
+        assert_eq!(rule.decision.operation_units, 1);
+        assert_eq!(rule.decision.reservation.io_bytes, WINDOW_BYTES as u64);
+        assert_eq!(rule.decision.reservation.io_queue_entries, 1);
+        assert_eq!(
+            rule.decision.bulk_terminal_disposition,
+            BulkTerminalDisposition::ReturnOnAnyTerminal
+        );
+        let encoded = encode_invocation_policy_rule(rule).expect("canonical range rule");
+        assert_eq!(encoded.len(), INVOCATION_POLICY_RULE_CANONICAL_BYTES);
+        assert_eq!(decode_invocation_policy_rule(&encoded), Some(rule));
+    }
 }
 
 #[test]
 fn package_ready_digest_matches_independent_canonical_preimage() {
     use shared::package_catalog_service as catalog;
     use shared::raw_store_service as raw;
+    assert_eq!(PACKAGE_CONTENT_QUERY_MAX_CLOSURE_BYTES, 1024 * 1024);
+    assert_eq!(PACKAGE_CONTENT_QUERY_MAX_PROVENANCE_BYTES, 64 * 1024);
+    assert_eq!(PACKAGE_CONTENT_QUERY_MAX_RAW_CALLS, 2048);
     let mut h = blake3::Hasher::new();
     h.update(PACKAGE_READY_CONTRACT_DOMAIN);
     h.update(&PACKAGE_ENTRY_CONTRACT_ID.bytes());
@@ -240,6 +295,9 @@ fn package_ready_digest_matches_independent_canonical_preimage() {
     u64le(&mut h, PACKAGE_IDLE_SLEEP_TICKS);
     u32le(&mut h, C3_BOOTSTRAP_MAX_REQUEST_ATTEMPTS);
     u64le(&mut h, PACKAGE_MAX_HISTORY_RECORDS);
+    u64le(&mut h, PACKAGE_CONTENT_QUERY_MAX_CLOSURE_BYTES);
+    u64le(&mut h, PACKAGE_CONTENT_QUERY_MAX_PROVENANCE_BYTES);
+    u32le(&mut h, PACKAGE_CONTENT_QUERY_MAX_RAW_CALLS);
     u64le(&mut h, catalog::OBSERVATION_HEADER_BYTES as u64);
     u64le(&mut h, catalog::MAX_OBSERVATION_BYTES as u64);
     u64le(&mut h, shared::bootstrap_catalog::MAX_BYTES as u64);

@@ -101,6 +101,10 @@ pub(super) fn shape(
         }
         (C4_PACKAGE_ROLE, package::DESCRIBE_CATALOG) => Some((0, 1, Some(BUFFER_READ_WRITE))),
         (C4_PACKAGE_ROLE, package::READ_CATALOG_RANGE) => Some((0, 3, Some(BUFFER_READ_WRITE))),
+        (C4_PACKAGE_ROLE, package::READ_RECORD_RANGE | package::READ_PROVENANCE_RANGE) => {
+            Some((0, 7, Some(BUFFER_READ_WRITE)))
+        }
+        (C4_PACKAGE_ROLE, package::READ_CONTENT_RANGE) => Some((0, 8, Some(BUFFER_READ_WRITE))),
         (C4_IDENTITY_ROLE, identity::DESCRIBE_RECOVERY) => Some((0, 1, Some(BUFFER_READ_WRITE))),
         (C4_IDENTITY_ROLE, identity::RESOLVE_CREATION) => Some((0, 5, Some(BUFFER_READ_WRITE))),
         _ => None,

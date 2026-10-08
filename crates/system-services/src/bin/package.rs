@@ -246,8 +246,8 @@ mod native {
         // are wired Ordinary storage, disjoint from any newly reserved MM payload. ALLOCATOR owns
         // all subsequent Package MM requests and survives until kernel D90 bulk closure.
         unsafe {
-            // Reserve the whole arena: the catalog stays live for the service lifetime while the
-            // winner-record scratch is allocated and released inside the same heap.
+            // Reserve the whole arena. Catalog, winner-record and mapping scratch stay live
+            // for the service lifetime; verifier temporaries use the same finite heap.
             let pages = &mut *HEAP_PAGES_STORAGE.0.get();
             let heap = NativeHeap::new(
                 client,
@@ -307,11 +307,11 @@ mod native {
         // The winner record is copied into scratch sized for the largest possible record: the
         // catalog node carries only the winner ID, so the length is discovered from the first
         // reply. The catalog allocation is retained for the service lifetime; both scratches
-        // are released once the record check has streamed what it needs.
+        // remain private for the initial full check and each later content query.
         let record_pointer = ALLOCATOR.zeroed(RECORD_MAX_BYTES);
         let mapping_pointer = ALLOCATOR.zeroed(MAX_READ_BYTES);
         // SAFETY: the helper initialized exactly these ranges on the live heap and no other
-        // owner holds them; both borrows end before the deallocations below.
+        // owner holds them; Entry retains these allocations through the service loop.
         let (record_bytes, mapping_bytes) = unsafe {
             (
                 core::slice::from_raw_parts_mut(record_pointer.as_ptr(), RECORD_MAX_BYTES),
@@ -355,11 +355,8 @@ mod native {
             };
             fail(Stage::Catalog, status, false);
         }
-        // SAFETY: the check ended both borrows; the catalog allocation stays live until D90.
-        unsafe {
-            ALLOCATOR.dealloc(mapping_pointer);
-            ALLOCATOR.dealloc(record_pointer);
-        }
+        // Retain the original private record/mapping allocations for bounded content queries.
+        // Each query reuses them; no caller Buffer or returned Raw page becomes a cache.
         let ready = TrapCall::boot_root_ready(runtime_ready_contract_digest())
             .unwrap_or_else(|status| fail(Stage::Ready, status, false));
         unsafe { invoke(ready) }
@@ -390,9 +387,18 @@ mod native {
                 )) => continue,
                 Err(error) => fail(Stage::Receive, kernel_call_failure_status(error), true),
             }
-            package_runtime::receive_and_serve(policy, Some((expected, &verified))).unwrap_or_else(
-                |error| fail(Stage::Receive, kernel_call_failure_status(error), true),
-            );
+            unsafe {
+                package_runtime::receive_and_serve(
+                    policy,
+                    Some((expected, &verified)),
+                    selector,
+                    buffer,
+                    owner,
+                    record_bytes,
+                    mapping_bytes,
+                )
+            }
+            .unwrap_or_else(|error| fail(Stage::Receive, kernel_call_failure_status(error), true));
         }
     }
 

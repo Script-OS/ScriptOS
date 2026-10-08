@@ -134,6 +134,46 @@ fn package_read() -> (Request<'static>, u64) {
     )
 }
 
+fn package_range(operation: OperationId) -> (Request<'static>, u64) {
+    let mut words = [0; MAX_DESCRIPTOR_WORDS];
+    for (index, chunk) in [0x34; 32].chunks_exact(8).enumerate() {
+        words[index] = u64::from_le_bytes(chunk.try_into().unwrap());
+    }
+    let (descriptor_count, offset_index, source_offset) = match operation {
+        catalog::READ_RECORD_RANGE => {
+            words[5] = 1;
+            words[6] = 0x6000;
+            (7, 6, 0x6000)
+        }
+        catalog::READ_CONTENT_RANGE => {
+            words[4] = 0; // manifest object index
+            words[6] = 1;
+            words[7] = 0x7000;
+            (8, 7, 0x7000)
+        }
+        catalog::READ_PROVENANCE_RANGE => {
+            words[5] = 1;
+            words[6] = 0x8000;
+            (7, 6, 0x8000)
+        }
+        _ => panic!("not a Package range operation"),
+    };
+    let (request, observed_offset) = make_request(
+        catalog::INTERFACE_ID,
+        catalog::INTERFACE_REVISION,
+        operation,
+        0,
+        descriptor_count,
+        1,
+        [0; 2],
+        words,
+        &[],
+    );
+    assert_eq!(observed_offset, source_offset);
+    assert_eq!(request.descriptor_words[offset_index], 0);
+    (request, source_offset)
+}
+
 fn raw_request_for(operation: OperationId, input: &'static [u8]) -> (Request<'static>, u64) {
     let mut inline = [0; 2];
     let mut words = [0; MAX_DESCRIPTOR_WORDS];
@@ -289,6 +329,45 @@ fn package_catalog_two_operations_roundtrip_with_receiver_local_buffer() {
         assert_ne!(typed.buffer(), source_handle_sentinel());
         assert_eq!(typed.buffer_offset(), 0);
         assert_eq!(typed.operation(), request.operation);
+    }
+}
+
+#[test]
+fn package_record_content_and_provenance_ranges_keep_exact_source_offsets() {
+    for operation in [
+        catalog::READ_RECORD_RANGE,
+        catalog::READ_CONTENT_RANGE,
+        catalog::READ_PROVENANCE_RANGE,
+    ] {
+        let (request, expected_source_offset) = package_range(operation);
+        assert_eq!(request.validate(), Ok(()));
+        assert_eq!(request.inline_count, 0);
+        assert_eq!(
+            request.descriptor_word_count,
+            if operation == catalog::READ_CONTENT_RANGE {
+                8
+            } else {
+                7
+            }
+        );
+        assert_eq!(request.copy, BorrowCopy::Output { bytes: 1 });
+        let encoded = encode(&request);
+        let decoded = Request::decode(&encoded).unwrap();
+        assert_eq!(decoded, request);
+        let local = local_envelope(&decoded);
+        let typed = decoded.package_request(local).unwrap();
+        assert_eq!(typed.operation(), operation);
+        assert_eq!(typed.buffer(), receiver_buffer());
+        assert_eq!(typed.buffer_offset(), 0);
+        assert_eq!(
+            expected_source_offset,
+            match operation {
+                catalog::READ_RECORD_RANGE => 0x6000,
+                catalog::READ_CONTENT_RANGE => 0x7000,
+                catalog::READ_PROVENANCE_RANGE => 0x8000,
+                _ => unreachable!(),
+            }
+        );
     }
 }
 
@@ -452,6 +531,115 @@ fn output_copy_limits_and_source_offset_overflow_are_checked() {
         Err(Error::Copy)
     );
     assert_eq!(raw_words[6], u64::MAX - 7); // failed normalization preserves the source value
+}
+
+#[test]
+fn package_ranges_share_bounded_normalization_and_require_current_revision() {
+    for (operation, offset_index, length_index, descriptor_count) in [
+        (catalog::READ_RECORD_RANGE, 6, 5, 7),
+        (catalog::READ_CONTENT_RANGE, 7, 6, 8),
+        (catalog::READ_PROVENANCE_RANGE, 6, 5, 7),
+    ] {
+        let (request, _) = package_range(operation);
+        let mut words = request.descriptor_words;
+        words[offset_index] = 0x1234;
+        words[length_index] = catalog::WINDOW_BYTES as u64;
+        let (copy, offset) = normalize_request_words(
+            catalog::INTERFACE_ID,
+            catalog::INTERFACE_REVISION,
+            operation,
+            0,
+            descriptor_count,
+            1,
+            &mut words,
+        )
+        .unwrap();
+        assert_eq!(copy, BorrowCopy::Output { bytes: 8192 });
+        assert_eq!(offset, 0x1234);
+        assert_eq!(words[offset_index], 0);
+
+        words[length_index] = catalog::WINDOW_BYTES as u64 + 1;
+        assert_eq!(
+            normalize_request_words(
+                catalog::INTERFACE_ID,
+                catalog::INTERFACE_REVISION,
+                operation,
+                0,
+                descriptor_count,
+                1,
+                &mut words,
+            ),
+            Err(Error::Copy)
+        );
+
+        let mut overflow = request.descriptor_words;
+        overflow[offset_index] = u64::MAX;
+        assert_eq!(
+            normalize_request_words(
+                catalog::INTERFACE_ID,
+                catalog::INTERFACE_REVISION,
+                operation,
+                0,
+                descriptor_count,
+                1,
+                &mut overflow,
+            ),
+            Err(Error::Copy)
+        );
+
+        let mut old_revision = request.descriptor_words;
+        assert_eq!(
+            normalize_request_words(
+                catalog::INTERFACE_ID,
+                1,
+                operation,
+                0,
+                descriptor_count,
+                1,
+                &mut old_revision,
+            ),
+            Err(Error::UnsupportedOperation)
+        );
+
+        let mut malformed = request.descriptor_words;
+        assert_eq!(
+            normalize_request_words(
+                catalog::INTERFACE_ID,
+                catalog::INTERFACE_REVISION,
+                operation,
+                0,
+                descriptor_count - 1,
+                1,
+                &mut malformed,
+            ),
+            Err(Error::Shape)
+        );
+        assert_eq!(
+            normalize_request_words(
+                catalog::INTERFACE_ID,
+                catalog::INTERFACE_REVISION,
+                operation,
+                0,
+                descriptor_count,
+                0,
+                &mut malformed,
+            ),
+            Err(Error::Shape)
+        );
+        malformed[descriptor_count as usize] = 1;
+        assert_eq!(
+            normalize_request_words(
+                catalog::INTERFACE_ID,
+                catalog::INTERFACE_REVISION,
+                operation,
+                0,
+                descriptor_count,
+                1,
+                &mut malformed,
+            ),
+            Err(Error::Shape)
+        );
+    }
 }
 
 #[test]
@@ -773,11 +961,18 @@ fn encode_terminal(
 }
 
 #[test]
-fn terminal_all_eleven_operations_use_original_typed_reply_decoders() {
+fn terminal_all_fourteen_operations_use_original_typed_reply_decoders() {
     use crate::kernel_abi::KernelStatus;
     for (request, words, copy_bytes) in [
         (package_describe().0, [200, 0], 200),
         (package_read().0, [1024, 64], 64),
+        (
+            package_range(catalog::READ_RECORD_RANGE).0,
+            [crate::package_record::MAX_BYTES as u64, 1],
+            1,
+        ),
+        (package_range(catalog::READ_CONTENT_RANGE).0, [1, 1], 1),
+        (package_range(catalog::READ_PROVENANCE_RANGE).0, [1, 1], 1),
     ] {
         let output = vec![0x51; copy_bytes];
         let result = terminal_result(KernelStatus::Success, 0, words);

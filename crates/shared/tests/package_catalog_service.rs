@@ -7,8 +7,10 @@ use shared::kernel_abi::{
     MAX_INLINE_WORDS,
 };
 use shared::package_catalog_service::{
-    Error, Observation, Reply, Request, Status, DESCRIBE_CATALOG, INTERFACE_REVISION,
-    MAX_OBSERVATION_BYTES, NODE_BYTES, OBSERVATION_HEADER_BYTES, READ_CATALOG_RANGE, WINDOW_BYTES,
+    Error, Observation, Reply, Request, Status, DESCRIBE_CATALOG, INTERFACE_ID, INTERFACE_REVISION,
+    MAX_DESCRIPTOR_BYTES, MAX_OBSERVATION_BYTES, NODE_BYTES, OBSERVATION_HEADER_BYTES,
+    OPERATION_SET_ID, READ_CATALOG_RANGE, READ_CONTENT_RANGE, READ_PROVENANCE_RANGE,
+    READ_RECORD_RANGE, WINDOW_BYTES,
 };
 
 fn buffer() -> RawHandle {
@@ -128,10 +130,10 @@ fn request_requires_direct_describe_and_one_buffer() {
     no_reply.expects_reply = false;
     assert_eq!(Request::decode(no_reply), Err(Error::Shape));
     let mut revision = describe;
-    revision.interface_revision = 2;
+    revision.interface_revision = 1;
     assert_eq!(Request::decode(revision), Err(Error::Shape));
     let mut unknown = describe;
-    unknown.operation = OperationId(3);
+    unknown.operation = OperationId(6);
     assert_eq!(Request::decode(unknown), Err(Error::Operation));
     let mut extra_words = describe;
     extra_words.descriptor_word_count = 2;
@@ -431,5 +433,284 @@ fn range_reply_reports_total_and_copied_and_rejects_empty_success() {
     assert_eq!(
         Reply::decode(request, result_words(5, [146, 0])),
         Err(Error::Shape)
+    );
+}
+
+fn package_revision() -> [u8; 32] {
+    core::array::from_fn(|index| (index as u8) + 1)
+}
+
+fn package_revision_words(revision: [u8; 32]) -> [u64; 4] {
+    core::array::from_fn(|index| {
+        u64::from_le_bytes(revision[index * 8..index * 8 + 8].try_into().unwrap())
+    })
+}
+
+fn record_range_envelope(
+    operation: OperationId,
+    revision: [u8; 32],
+    offset: u64,
+    requested: u64,
+    buffer_offset: u64,
+) -> ReceivedInvocationEnvelope {
+    let mut e = envelope(operation, 7, 0);
+    e.descriptor_words[..4].copy_from_slice(&package_revision_words(revision));
+    e.descriptor_words[4] = offset;
+    e.descriptor_words[5] = requested;
+    e.descriptor_words[6] = buffer_offset;
+    e
+}
+
+fn content_range_envelope(
+    revision: [u8; 32],
+    object_index: u64,
+    offset: u64,
+    requested: u64,
+    buffer_offset: u64,
+) -> ReceivedInvocationEnvelope {
+    let mut e = envelope(READ_CONTENT_RANGE, 8, 0);
+    e.descriptor_words[..4].copy_from_slice(&package_revision_words(revision));
+    e.descriptor_words[4] = object_index;
+    e.descriptor_words[5] = offset;
+    e.descriptor_words[6] = requested;
+    e.descriptor_words[7] = buffer_offset;
+    e
+}
+
+#[test]
+fn exact_package_range_requests_roundtrip_fixed_revision_words_and_shapes() {
+    assert_eq!(INTERFACE_ID, [0x534f_5350_4b47_4354, 1]);
+    assert_eq!(INTERFACE_REVISION, 2);
+    assert_eq!(OPERATION_SET_ID, 0x534f_5350_4b47_0002);
+    assert_eq!(READ_RECORD_RANGE, OperationId(3));
+    assert_eq!(READ_CONTENT_RANGE, OperationId(4));
+    assert_eq!(READ_PROVENANCE_RANGE, OperationId(5));
+    assert_eq!(MAX_DESCRIPTOR_BYTES, 32 + 64 + HandleAttachment::BYTE_LEN);
+
+    let revision = package_revision();
+    let cases = [
+        (
+            record_range_envelope(READ_RECORD_RANGE, revision, 12, 128, 64),
+            Request::ReadRecordRange {
+                revision,
+                record_offset: 12,
+                requested_bytes: 128,
+                buffer_offset: 64,
+                buffer: buffer(),
+            },
+        ),
+        (
+            content_range_envelope(revision, 255, 16, WINDOW_BYTES as u64, 0),
+            Request::ReadContentRange {
+                revision,
+                object_index: 255,
+                content_offset: 16,
+                requested_bytes: WINDOW_BYTES as u64,
+                buffer_offset: 0,
+                buffer: buffer(),
+            },
+        ),
+        (
+            record_range_envelope(READ_PROVENANCE_RANGE, revision, 512, 512, 8),
+            Request::ReadProvenanceRange {
+                revision,
+                provenance_offset: 512,
+                requested_bytes: 512,
+                buffer_offset: 8,
+                buffer: buffer(),
+            },
+        ),
+    ];
+    let deadline = AbsoluteDeadline::new(123, 9);
+    for (wire, expected) in cases {
+        assert_eq!(Request::decode(wire), Ok(expected));
+        assert_eq!(expected.descriptor_word_count(), wire.descriptor_word_count);
+        let words = expected.descriptor_words();
+        match expected {
+            Request::ReadRecordRange { .. } | Request::ReadProvenanceRange { .. } => {
+                assert_eq!(&words[..4], &package_revision_words(revision));
+                assert_eq!(words[6], expected.buffer_offset());
+                assert_eq!(words[7], 0);
+            }
+            Request::ReadContentRange { .. } => {
+                assert_eq!(&words[..4], &package_revision_words(revision));
+                assert_eq!(words[4], 255);
+                assert_eq!(words[7], expected.buffer_offset());
+            }
+            _ => unreachable!(),
+        }
+        let mut output = [0xa5; MAX_DESCRIPTOR_BYTES];
+        let length = expected.encode_descriptor(deadline, &mut output).unwrap();
+        assert!(length <= MAX_DESCRIPTOR_BYTES);
+        let header = InvocationDescriptorHeader::from_le_bytes(output[..32].try_into().unwrap());
+        assert_eq!(header.word_count, expected.descriptor_word_count() as u16);
+        assert_eq!(
+            header.attachments_offset as usize,
+            32 + 8 * expected.descriptor_word_count() as usize
+        );
+        assert_eq!(header.total_bytes as usize, length);
+        for (index, word) in words
+            .iter()
+            .take(expected.descriptor_word_count() as usize)
+            .enumerate()
+        {
+            let start = 32 + index * 8;
+            assert_eq!(&output[start..start + 8], &word.to_le_bytes());
+        }
+        assert_eq!(
+            HandleAttachment::from_le_bytes(
+                output[header.attachments_offset as usize..length]
+                    .try_into()
+                    .unwrap()
+            )
+            .transfer_mode,
+            TransferMode::Borrow as u8
+        );
+        assert!(output[length..].iter().all(|byte| *byte == 0xa5));
+    }
+}
+
+#[test]
+fn exact_package_range_request_shapes_and_old_interface_fail_closed() {
+    let revision = package_revision();
+    let good_record = record_range_envelope(READ_RECORD_RANGE, revision, 0, 1, 0);
+    assert!(Request::decode(good_record).is_ok());
+    let mut old_revision = good_record;
+    old_revision.interface_revision = 1;
+    assert_eq!(Request::decode(old_revision), Err(Error::Shape));
+
+    let mut zero_revision = good_record;
+    zero_revision.descriptor_words[..4].fill(0);
+    assert_eq!(Request::decode(zero_revision), Err(Error::Shape));
+    let mut record_end = good_record;
+    record_end.descriptor_words[4] = shared::package_record::MAX_BYTES as u64;
+    assert_eq!(Request::decode(record_end), Err(Error::Shape));
+    let mut oversized = good_record;
+    oversized.descriptor_words[5] = WINDOW_BYTES as u64 + 1;
+    assert_eq!(Request::decode(oversized), Err(Error::Shape));
+    let mut no_bytes = good_record;
+    no_bytes.descriptor_words[5] = 0;
+    assert_eq!(Request::decode(no_bytes), Err(Error::Shape));
+    let mut offset_overflow = good_record;
+    offset_overflow.descriptor_words[4] = u64::MAX;
+    assert_eq!(Request::decode(offset_overflow), Err(Error::Shape));
+    let mut buffer_overflow = good_record;
+    buffer_overflow.descriptor_words[6] = u64::MAX;
+    assert_eq!(Request::decode(buffer_overflow), Err(Error::Shape));
+    let mut wrong_word_count = good_record;
+    wrong_word_count.descriptor_word_count = 8;
+    assert_eq!(Request::decode(wrong_word_count), Err(Error::Shape));
+
+    let good_content = content_range_envelope(revision, 0, 0, 1, 0);
+    let mut content_index = good_content;
+    content_index.descriptor_words[4] = shared::package_manifest::MAX_COUNTS[0] as u64;
+    assert_eq!(Request::decode(content_index), Err(Error::Shape));
+    let mut content_wrong_count = good_content;
+    content_wrong_count.descriptor_word_count = 7;
+    assert_eq!(Request::decode(content_wrong_count), Err(Error::Shape));
+    let mut provenance_overflow =
+        record_range_envelope(READ_PROVENANCE_RANGE, revision, u64::MAX, 1, 0);
+    assert_eq!(Request::decode(provenance_overflow), Err(Error::Shape));
+    provenance_overflow = record_range_envelope(READ_PROVENANCE_RANGE, revision, 0, 1, u64::MAX);
+    assert_eq!(Request::decode(provenance_overflow), Err(Error::Shape));
+
+    let mut delegated = good_record;
+    delegated.delegated = true;
+    delegated.delegation_depth = 1;
+    assert_eq!(Request::decode(delegated), Err(Error::Shape));
+    let mut sender_drift = good_record;
+    sender_drift.current_sender.workspace_generation += 1;
+    assert_eq!(Request::decode(sender_drift), Err(Error::Shape));
+    let mut wrong_buffer = good_record;
+    wrong_buffer.attachments[0] = RawHandle::new(9, 1, HandleType::File).unwrap();
+    assert_eq!(Request::decode(wrong_buffer), Err(Error::Shape));
+}
+
+#[test]
+fn exact_package_range_replies_bound_total_copy_remaining_and_failure_words() {
+    let revision = package_revision();
+    let record = Request::ReadRecordRange {
+        revision,
+        record_offset: 155_000,
+        requested_bytes: 8192,
+        buffer_offset: 0,
+        buffer: buffer(),
+    };
+    assert_eq!(
+        Reply::new(record, Status::Success, [156_000, 1000])
+            .unwrap()
+            .inline_words(),
+        [156_000, 1000]
+    );
+    assert_eq!(
+        Reply::decode(record, result_words(0, [156_000, 1000]))
+            .unwrap()
+            .inline_words(),
+        [156_000, 1000]
+    );
+    for words in [
+        [0, 1],
+        [155_000, 1],
+        [156_001, 1],
+        [156_000, 0],
+        [156_000, 8192],
+    ] {
+        assert_eq!(
+            Reply::new(record, Status::Success, words),
+            Err(Error::Shape)
+        );
+    }
+
+    let content = Request::ReadContentRange {
+        revision,
+        object_index: 0,
+        content_offset: u64::MAX - 8192,
+        requested_bytes: 8192,
+        buffer_offset: 0,
+        buffer: buffer(),
+    };
+    assert!(content.is_canonical());
+    assert_eq!(
+        Reply::new(content, Status::Success, [u64::MAX, 8192])
+            .unwrap()
+            .inline_words(),
+        [u64::MAX, 8192]
+    );
+    assert_eq!(
+        Reply::decode(content, result_words(0, [u64::MAX, 8192]))
+            .unwrap()
+            .inline_words(),
+        [u64::MAX, 8192]
+    );
+    let provenance = Request::ReadProvenanceRange {
+        revision,
+        provenance_offset: 0,
+        requested_bytes: 2,
+        buffer_offset: 0,
+        buffer: buffer(),
+    };
+    assert!(Reply::new(provenance, Status::Success, [u64::MAX, 2]).is_ok());
+    assert_eq!(
+        Reply::new(content, Status::Success, [u64::MAX, 8193]),
+        Err(Error::Shape)
+    );
+    assert_eq!(
+        Reply::new(content, Status::Success, [u64::MAX, 0]),
+        Err(Error::Shape)
+    );
+    assert!(Reply::new(content, Status::Success, [u64::MAX - 1, 2]).is_ok());
+    assert_eq!(
+        Reply::new(content, Status::Success, [u64::MAX - 8191, 2]),
+        Err(Error::Shape)
+    );
+    assert_eq!(
+        Reply::new(content, Status::NotAuthorized, [0, 1]),
+        Err(Error::Shape)
+    );
+    assert_eq!(
+        Reply::new(content, Status::NotAuthorized, [0, 0])
+            .unwrap()
+            .inline_words(),
+        [0, 0]
     );
 }

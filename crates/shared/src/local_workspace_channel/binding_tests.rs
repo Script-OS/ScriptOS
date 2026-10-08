@@ -249,7 +249,7 @@ fn advertisement(instance: KernelInstance, index: usize) -> EndpointAdvertisemen
                 crate::package_catalog_service::INTERFACE_ID,
                 crate::package_catalog_service::INTERFACE_REVISION,
                 crate::package_catalog_service::OPERATION_SET_ID,
-                3,
+                31,
                 QEMU_VIRT_M1_ROOT_ROLE_IDS[PACKAGE_ROOT_INDEX],
             ),
             1 => (
@@ -302,6 +302,7 @@ fn package_then_raw_source_and_peer_advertisements_roundtrip_in_fixed_slots() {
     assert_eq!(decode_request(&request_page), Ok(request));
     assert_eq!(request.local_exports[0].unwrap().export_id, 1);
     assert_eq!(request.local_exports[1].unwrap().export_id, 2);
+    assert_eq!(request.local_exports[0].unwrap().operation_mask, 31);
 
     let mut expected = binding(request);
     expected.peer_exports = advertisements(expected.peer);
@@ -309,6 +310,7 @@ fn package_then_raw_source_and_peer_advertisements_roundtrip_in_fixed_slots() {
     assert_eq!(decode_reply(&reply_page, request), Ok(Some(expected)));
     assert_eq!(expected.peer_exports[0].unwrap().export_id, 1);
     assert_eq!(expected.peer_exports[1].unwrap().export_id, 2);
+    assert_eq!(expected.peer_exports[0].unwrap().operation_mask, 31);
 }
 
 #[test]

@@ -1186,7 +1186,7 @@ fn m1_peer_import_semantic_gate_rejects_wrong_machine_behavior_role_and_source_k
         (3, MachineHandlePublicationProfile::None),
         (
             3,
-            MachineHandlePublicationProfile::PeerEndpoint { operation_mask: 4 },
+            MachineHandlePublicationProfile::PeerEndpoint { operation_mask: 32 },
         ),
         (
             2,

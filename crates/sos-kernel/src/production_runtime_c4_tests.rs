@@ -125,6 +125,28 @@ fn service_wire(provider: u32, operation: OperationId) -> WireShape {
                     buffer_offset: 0,
                     buffer: buffer(),
                 },
+                package::READ_RECORD_RANGE => package::Request::ReadRecordRange {
+                    revision: [0x34; 32],
+                    record_offset: 0,
+                    requested_bytes: 1,
+                    buffer_offset: 0,
+                    buffer: buffer(),
+                },
+                package::READ_CONTENT_RANGE => package::Request::ReadContentRange {
+                    revision: [0x34; 32],
+                    object_index: 0,
+                    content_offset: 0,
+                    requested_bytes: 1,
+                    buffer_offset: 0,
+                    buffer: buffer(),
+                },
+                package::READ_PROVENANCE_RANGE => package::Request::ReadProvenanceRange {
+                    revision: [0x34; 32],
+                    provenance_offset: 0,
+                    requested_bytes: 1,
+                    buffer_offset: 0,
+                    buffer: buffer(),
+                },
                 _ => panic!("not an admitted Package operation"),
             };
             (
@@ -147,12 +169,11 @@ fn service_wire(provider: u32, operation: OperationId) -> WireShape {
                 },
                 _ => panic!("not an admitted Identity operation"),
             };
-            (
-                0,
-                [0, 0],
-                request.descriptor_word_count(),
-                request.descriptor_words(),
-            )
+            (0, [0, 0], request.descriptor_word_count(), {
+                let mut words = [0; 8];
+                words[..5].copy_from_slice(&request.descriptor_words());
+                words
+            })
         };
     let mut words = [0; MAX_DESCRIPTOR_WORDS as usize];
     words[..descriptors.len()].copy_from_slice(&descriptors);
@@ -403,7 +424,7 @@ fn exercise_source_route(
 }
 
 #[test]
-fn c4_routes_have_exact_22_operations_and_canonical_start_receive_reply() {
+fn c4_routes_have_exact_25_operations_and_canonical_start_receive_reply() {
     let mut count = 0;
     count += exercise_route(
         system::PACKAGE_ROOT_INDEX as u32,
@@ -435,7 +456,7 @@ fn c4_routes_have_exact_22_operations_and_canonical_start_receive_reply() {
         system::IDENTITY_ROOT_INDEX as u32,
         &CREDENTIAL_IDENTITY_OPERATIONS,
     );
-    assert_eq!(count, 22);
+    assert_eq!(count, 25);
 }
 
 #[test]
@@ -510,6 +531,64 @@ fn c4_rejects_wrong_caller_revision_and_descriptor_padding() {
         c4_services::validate_received(role(caller), role(provider), malformed),
         Err(shared::kernel_abi::KernelStatus::InvalidDescriptor)
     );
+}
+
+#[test]
+fn package_range_wire_shapes_reject_wrong_revision_length_and_offset_overflow() {
+    let ledger = crate::boot_generation_ledger::runtime_role_fixture_for_test(None);
+    let caller = system::ASSEMBLER_ROOT_INDEX as u32;
+    let provider = system::PACKAGE_ROOT_INDEX as u32;
+    for (operation, expected_words, offset_index, length_index) in [
+        (package::READ_RECORD_RANGE, 7, 6, 5),
+        (package::READ_CONTENT_RANGE, 8, 7, 6),
+        (package::READ_PROVENANCE_RANGE, 7, 6, 5),
+    ] {
+        let wire = service_wire(provider, operation);
+        assert_eq!(wire.inline_count, 0);
+        assert_eq!(wire.descriptor_word_count, expected_words);
+        assert_eq!(wire.attachment_count, 1);
+        assert_eq!(
+            c4_services::shape(role(provider), operation),
+            Some((0, expected_words, Some(BUFFER_READ_WRITE)))
+        );
+        assert_eq!(
+            super::validate_formal_provider_received_request(
+                &ledger,
+                provider,
+                caller,
+                received(provider, &wire),
+            ),
+            Ok(())
+        );
+
+        let mut old_revision = received(provider, &wire);
+        old_revision.interface_revision = 1;
+        assert_eq!(
+            c4_services::validate_received(role(caller), role(provider), old_revision),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+
+        let mut wrong_shape = received(provider, &wire);
+        wrong_shape.descriptor_word_count -= 1;
+        assert_eq!(
+            c4_services::validate_received(role(caller), role(provider), wrong_shape),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+
+        let mut oversized = received(provider, &wire);
+        oversized.descriptor_words[length_index] = package::WINDOW_BYTES as u64 + 1;
+        assert_eq!(
+            c4_services::validate_received(role(caller), role(provider), oversized),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+
+        let mut overflowing = received(provider, &wire);
+        overflowing.descriptor_words[offset_index] = u64::MAX;
+        assert_eq!(
+            c4_services::validate_received(role(caller), role(provider), overflowing),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+    }
 }
 
 #[test]
@@ -698,6 +777,30 @@ fn c4_reply_validation_accepts_canonical_success_and_rejects_unknown_shape() {
             [200, 0],
         ),
         (
+            system::PACKAGE_ROOT_INDEX as u32,
+            service_wire(
+                system::PACKAGE_ROOT_INDEX as u32,
+                package::READ_RECORD_RANGE,
+            ),
+            [shared::package_record::MAX_BYTES as u64, 1],
+        ),
+        (
+            system::PACKAGE_ROOT_INDEX as u32,
+            service_wire(
+                system::PACKAGE_ROOT_INDEX as u32,
+                package::READ_CONTENT_RANGE,
+            ),
+            [1, 1],
+        ),
+        (
+            system::PACKAGE_ROOT_INDEX as u32,
+            service_wire(
+                system::PACKAGE_ROOT_INDEX as u32,
+                package::READ_PROVENANCE_RANGE,
+            ),
+            [1, 1],
+        ),
+        (
             system::IDENTITY_ROOT_INDEX as u32,
             service_wire(
                 system::IDENTITY_ROOT_INDEX as u32,
@@ -824,7 +927,7 @@ fn m1_system_assembler_raw_service_routes_use_actual_role() {
         super::validate_formal_ordinary_invoke_start_request(&ledger, 8, release),
         Err(KernelStatus::UnsupportedOperation)
     );
-    // Package has only the three reads, even when the target slot equals the Assembler slot.
+    // Package has only its admitted reads, even when the target slot equals the Assembler slot.
     let write = start_request(
         target,
         &raw_wire(raw::RAW_STORE_OPERATION_WRITE_OBJECT_CHUNK),
@@ -842,7 +945,7 @@ fn m1_system_assembler_package_service_routes_use_actual_role() {
     assert_eq!(ledger.runtime_root_role(7).unwrap().raw(), 8);
     assert_eq!(
         exercise_source_route(&ledger, 8, 7, &ASSEMBLER_PACKAGE_OPERATIONS),
-        2
+        5
     );
     assert_eq!(super::formal_provider_endpoint_contract(&ledger, 8), None);
     assert!(!super::formal_root_receives_service_calls(&ledger, 8));

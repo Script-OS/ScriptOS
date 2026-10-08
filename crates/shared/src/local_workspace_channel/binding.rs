@@ -42,7 +42,7 @@ impl EndpointAdvertisement {
                 crate::package_catalog_service::INTERFACE_ID,
                 crate::package_catalog_service::INTERFACE_REVISION,
                 crate::package_catalog_service::OPERATION_SET_ID,
-                3,
+                31,
             ),
             1 => (
                 crate::raw_store_service::RAW_STORE_SERVICE_INTERFACE_ID,

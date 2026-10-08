@@ -18,7 +18,7 @@ use shared::build_provenance::{
     TrustedProvenanceKey, BUILD_PROVENANCE_BYTES, MAX_TRUSTED_PROVENANCE_KEYS,
 };
 use shared::dependency_forest::MAX_NODES;
-use shared::kernel_abi::RawHandle;
+use shared::kernel_abi::{AbsoluteDeadline, KernelStatus, RawHandle};
 use shared::package_object_storage::{self, ObjectVerifier, RootDescriptor, MAX_READ_BYTES};
 use shared::package_publication::revision_ref_key;
 use shared::package_record::{self, PackageRecord};
@@ -358,6 +358,35 @@ pub(crate) unsafe fn read_object_with(
     destination: &mut [u8],
     execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
 ) -> Result<usize, Error<ReadError>> {
+    unsafe {
+        read_object_budgeted_with(
+            object_id,
+            process_self,
+            clock,
+            raw_endpoint,
+            buffer,
+            owner_page,
+            request_ticks,
+            destination,
+            None,
+            execute,
+        )
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn read_object_budgeted_with(
+    object_id: [u8; 32],
+    process_self: RawHandle,
+    clock: RawHandle,
+    raw_endpoint: RawHandle,
+    buffer: RawHandle,
+    owner_page: *const u8,
+    request_ticks: u64,
+    destination: &mut [u8],
+    mut budget: Option<&mut ContentQueryBudget>,
+    execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
+) -> Result<usize, Error<ReadError>> {
     if destination.len() < package_record::MAX_BYTES {
         return Err(Error::Input);
     }
@@ -375,7 +404,7 @@ pub(crate) unsafe fn read_object_with(
         } else {
             core::cmp::min(RAW_STORE_PAGE_BYTES, total as usize - offset)
         };
-        let reply = boot_invocation::raw_call(
+        let reply = raw_query_call(
             process_self,
             clock,
             raw_endpoint,
@@ -387,6 +416,7 @@ pub(crate) unsafe fn read_object_with(
                 buffer_offset: 0,
                 buffer,
             },
+            budget.as_deref_mut(),
             execute,
         )
         .map_err(Error::Source)?;
@@ -444,6 +474,343 @@ pub enum WinnerRecordError {
     Profile(package_native_core::native_profile::Error),
     /// The complete object buffers cannot fit the caller's allocator budget.
     Capacity,
+    /// A canonical service request names an absent component or an out-of-range offset.
+    InvalidRange,
+}
+
+/// One provider query's machine-selected work and absolute end. This is local accounting,
+/// not a domain grant; only the authenticated provider range entry constructs it.
+struct ContentQueryBudget {
+    end: AbsoluteDeadline,
+    remaining: u32,
+}
+
+impl ContentQueryBudget {
+    fn admit_record(&self, record: &PackageRecord<'_>) -> Result<(), WinnerRecordError> {
+        use shared::system_boot::{
+            PACKAGE_CONTENT_QUERY_MAX_CLOSURE_BYTES, PACKAGE_CONTENT_QUERY_MAX_PROVENANCE_BYTES,
+        };
+        let proof = record.provenance_mapping().byte_length();
+        if proof > PACKAGE_CONTENT_QUERY_MAX_PROVENANCE_BYTES {
+            return Err(WinnerRecordError::Capacity);
+        }
+        let mut total = proof;
+        let mut reads = mapping_read_floor(proof)?;
+        for index in 0..record.manifest().counts()[0] {
+            let length = record
+                .manifest()
+                .object(index)
+                .ok_or(WinnerRecordError::Record(package_record::Error::Mapping))?
+                .byte_length;
+            total = total
+                .checked_add(length)
+                .ok_or(WinnerRecordError::Capacity)?;
+            reads = reads
+                .checked_add(mapping_read_floor(length)?)
+                .ok_or(WinnerRecordError::Capacity)?;
+        }
+        // The first full pass checks every object and provenance. A second selected component
+        // pass extracts the requested range; conservatively reserve another whole pass and Ref.
+        let needed = reads
+            .checked_mul(2)
+            .and_then(|n| n.checked_add(1))
+            .ok_or(WinnerRecordError::Capacity)?;
+        if total > PACKAGE_CONTENT_QUERY_MAX_CLOSURE_BYTES || needed > u64::from(self.remaining) {
+            return Err(WinnerRecordError::Capacity);
+        }
+        Ok(())
+    }
+}
+
+fn mapping_read_floor(bytes: u64) -> Result<u64, WinnerRecordError> {
+    let payload = bytes.div_ceil(RAW_STORE_PAGE_BYTES as u64);
+    let fragments = bytes.div_ceil(package_object_storage::FRAGMENT_BYTES);
+    let indexes = fragments.div_ceil(package_object_storage::IDS_PER_INDEX as u64);
+    payload
+        .checked_add(indexes)
+        .ok_or(WinnerRecordError::Capacity)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn raw_query_call(
+    process_self: RawHandle,
+    clock: RawHandle,
+    endpoint: RawHandle,
+    ticks: u64,
+    request: Request,
+    budget: Option<&mut ContentQueryBudget>,
+    execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
+) -> Result<RawStoreServiceReply, ReadError> {
+    let Some(budget) = budget else {
+        return boot_invocation::raw_call(process_self, clock, endpoint, ticks, request, execute);
+    };
+    if budget.remaining == 0 {
+        return Err(ReadError::Capacity);
+    }
+    let now = execute(
+        TrapCall::clock_now(clock).map_err(|s| ReadError::Kernel(KernelCallError::Kernel(s)))?,
+    )
+    .and_then(runtime_native::trap::BootMonotonicInstant::from_call_success)
+    .map_err(ReadError::Kernel)?;
+    if now.clock_epoch() != budget.end.clock_epoch {
+        return Err(ReadError::OuterDeadline(KernelStatus::ClockEpochMismatch));
+    }
+    if now.ticks() >= budget.end.ticks {
+        return Err(ReadError::OuterDeadline(KernelStatus::DeadlineExceeded));
+    }
+    let mut end =
+        now.checked_add_ticks(ticks)
+            .ok_or(ReadError::Kernel(KernelCallError::Kernel(
+                KernelStatus::ResourceExhausted,
+            )))?;
+    end.ticks = core::cmp::min(end.ticks, budget.end.ticks);
+    budget.remaining -= 1;
+    boot_invocation::raw_call_with_deadline(
+        process_self,
+        clock,
+        endpoint,
+        end,
+        ticks,
+        request,
+        execute,
+    )
+}
+
+/// Read one bounded component of the exact approved catalog publication. Only the provider
+/// that authenticated Receive may call this. `policy_preimage` is the independent machine trust
+/// selector, and `expected_store` is its bound catalog store. Request bytes provide neither.
+/// The private output is not publishable until the full function succeeds.
+///
+/// # Safety
+/// Same sealed Package handles, one-page exclusive Raw owner mapping and scratch contract as
+/// `verify_winner_records_with`. Output must be separate private storage, not the caller Buffer
+/// or Raw owner window. No borrow of either transferred window survives an invocation.
+#[allow(clippy::too_many_arguments)]
+pub(crate) unsafe fn read_package_range_with(
+    expected_store: [u8; 32],
+    policy_preimage: &[u8],
+    publication: shared::package_catalog_service::NodePublication,
+    request: shared::package_catalog_service::Request,
+    end: AbsoluteDeadline,
+    process_self: RawHandle,
+    clock: RawHandle,
+    raw_endpoint: RawHandle,
+    buffer: RawHandle,
+    owner_page: *const u8,
+    request_ticks: u64,
+    destination: &mut [u8],
+    scratch: &mut [u8],
+    output: &mut [u8],
+    execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
+) -> Result<(u64, usize), WinnerRecordError> {
+    use shared::package_catalog_service::Request as PackageRequest;
+    let (revision, offset, requested) = match request {
+        PackageRequest::ReadRecordRange {
+            revision,
+            record_offset,
+            requested_bytes,
+            ..
+        } => (revision, record_offset, requested_bytes),
+        PackageRequest::ReadContentRange {
+            revision,
+            content_offset,
+            requested_bytes,
+            ..
+        } => (revision, content_offset, requested_bytes),
+        PackageRequest::ReadProvenanceRange {
+            revision,
+            provenance_offset,
+            requested_bytes,
+            ..
+        } => (revision, provenance_offset, requested_bytes),
+        _ => return Err(WinnerRecordError::InvalidRange),
+    };
+    if !request.is_canonical()
+        || revision != publication.revision
+        || publication.winner_record_id == [0; 32]
+        || publication.ref_sequence == 0
+        || publication.ref_sequence == u64::MAX
+        || expected_store == [0; 32]
+        || !end.is_well_formed()
+        || end.clock_epoch == 0
+        || output.len() < requested as usize
+        || scratch.len() < MAX_READ_BYTES
+        || destination.len() < package_record::MAX_BYTES
+        || owner_page.is_null()
+        || owner_page as usize % RAW_STORE_PAGE_BYTES != 0
+        || request_ticks == 0
+    {
+        return Err(WinnerRecordError::InvalidRange);
+    }
+    let (epoch, keys, count) = decode_current_trust(policy_preimage)?;
+    let mut budget = ContentQueryBudget {
+        end,
+        remaining: shared::system_boot::PACKAGE_CONTENT_QUERY_MAX_RAW_CALLS,
+    };
+    let session_request = Request::DescribeSession {
+        buffer_offset: 0,
+        buffer,
+    };
+    let reply = raw_query_call(
+        process_self,
+        clock,
+        raw_endpoint,
+        request_ticks,
+        session_request,
+        Some(&mut budget),
+        execute,
+    )
+    .map_err(|e| WinnerRecordError::Read(Error::Source(e)))?;
+    require_success(reply).map_err(|e| WinnerRecordError::Read(Error::Source(e)))?;
+    // SAFETY: exact successful terminal/custody return; this copy ends before the next call.
+    let _session = {
+        let bytes =
+            unsafe { core::slice::from_raw_parts(owner_page, RAW_STORE_SESSION_OBSERVATION_BYTES) };
+        RawStoreSessionObservation::from_le_bytes(bytes.try_into().unwrap())
+            .filter(|s| reply.matches_session_observation(*s) && s.store_id() == expected_store)
+            .ok_or(WinnerRecordError::Read(Error::Source(ReadError::Body)))?
+    };
+    let check_ref = |budget: &mut ContentQueryBudget, execute: &mut _| {
+        let mut call = |r| {
+            raw_query_call(
+                process_self,
+                clock,
+                raw_endpoint,
+                request_ticks,
+                r,
+                Some(&mut *budget),
+                execute,
+            )
+        };
+        // SAFETY: serialized calls on the same exclusive returned owner window.
+        let observed =
+            unsafe { read_ref(revision_ref_key(revision), buffer, owner_page, &mut call) }
+                .map_err(|e| WinnerRecordError::Read(Error::Source(e)))?;
+        if observed != Some((publication.winner_record_id, publication.ref_sequence)) {
+            return Err(WinnerRecordError::Read(Error::Source(ReadError::Body)));
+        }
+        Ok(())
+    };
+    check_ref(&mut budget, execute)?;
+    // The original full Native/current-provenance checker is the sole byte-admission gate.
+    let length = unsafe {
+        verify_record_budgeted_with(
+            publication.winner_record_id,
+            revision,
+            None,
+            Some((epoch, &keys[..count])),
+            process_self,
+            clock,
+            raw_endpoint,
+            buffer,
+            owner_page,
+            request_ticks,
+            destination,
+            scratch,
+            Some(&mut budget),
+            execute,
+        )
+    }?;
+    let record = PackageRecord::parse(&destination[..length]).map_err(WinnerRecordError::Record)?;
+    let selected = match request {
+        PackageRequest::ReadRecordRange { .. } => None,
+        PackageRequest::ReadContentRange { object_index, .. } => {
+            let index =
+                usize::try_from(object_index).map_err(|_| WinnerRecordError::InvalidRange)?;
+            let object = record
+                .manifest()
+                .object(index)
+                .ok_or(WinnerRecordError::InvalidRange)?;
+            let mapping = record
+                .object_mapping(index)
+                .ok_or(WinnerRecordError::InvalidRange)?;
+            Some((mapping, object.byte_length, object.hash))
+        }
+        PackageRequest::ReadProvenanceRange { .. } => {
+            let mapping = record.provenance_mapping();
+            Some((mapping, mapping.byte_length(), mapping.object_hash()))
+        }
+        _ => unreachable!(),
+    };
+    let total = selected
+        .as_ref()
+        .map_or(length as u64, |(_, bytes, _)| *bytes);
+    if offset >= total {
+        return Err(WinnerRecordError::InvalidRange);
+    }
+    let copied = core::cmp::min(requested, total - offset) as usize;
+    if let Some((mapping, bytes, hash)) = selected {
+        let requested_end = offset
+            .checked_add(copied as u64)
+            .ok_or(WinnerRecordError::InvalidRange)?;
+        let mut filled = 0usize;
+        // A callback stages only intersections. Even a range in the first fragment must wait
+        // for the whole mapping's final hash, including every unrequested suffix, before success.
+        unsafe {
+            check_mapping_with(
+                &mapping,
+                bytes,
+                hash,
+                scratch,
+                process_self,
+                clock,
+                raw_endpoint,
+                buffer,
+                owner_page,
+                request_ticks,
+                Some(&mut budget),
+                execute,
+                &mut |at, chunk| {
+                    let Some(at) = at else {
+                        return Ok(());
+                    };
+                    let chunk_end = at
+                        .checked_add(chunk.len() as u64)
+                        .ok_or(WinnerRecordError::Capacity)?;
+                    let start = core::cmp::max(offset, at);
+                    let stop = core::cmp::min(requested_end, chunk_end);
+                    if start < stop {
+                        let out_at = usize::try_from(start - offset)
+                            .map_err(|_| WinnerRecordError::Capacity)?;
+                        let in_at =
+                            usize::try_from(start - at).map_err(|_| WinnerRecordError::Capacity)?;
+                        let n = usize::try_from(stop - start)
+                            .map_err(|_| WinnerRecordError::Capacity)?;
+                        output[out_at..out_at + n].copy_from_slice(&chunk[in_at..in_at + n]);
+                        filled = filled.checked_add(n).ok_or(WinnerRecordError::Capacity)?;
+                    }
+                    Ok(())
+                },
+            )
+        }?;
+        if filled != copied {
+            return Err(WinnerRecordError::Storage(
+                package_object_storage::Error::Incomplete,
+            ));
+        }
+    } else {
+        let start = offset as usize;
+        output[..copied].copy_from_slice(&destination[start..start + copied]);
+    }
+    check_ref(&mut budget, execute)?;
+    // Verify the same outer end after all business reads. Runtime still performs its late
+    // Buffer Describe against this deadline before any caller mapping dereference.
+    let now = execute(TrapCall::clock_now(clock).map_err(|s| {
+        WinnerRecordError::Read(Error::Source(ReadError::Kernel(KernelCallError::Kernel(s))))
+    })?)
+    .and_then(runtime_native::trap::BootMonotonicInstant::from_call_success)
+    .map_err(|e| WinnerRecordError::Read(Error::Source(ReadError::Kernel(e))))?;
+    if now.clock_epoch() != end.clock_epoch || now.ticks() >= end.ticks {
+        let status = if now.clock_epoch() != end.clock_epoch {
+            KernelStatus::ClockEpochMismatch
+        } else {
+            KernelStatus::DeadlineExceeded
+        };
+        return Err(WinnerRecordError::Read(Error::Source(
+            ReadError::OuterDeadline(status),
+        )));
+    }
+    Ok((total, copied))
 }
 
 /// Complete the recovered journal's persistent-success checks, including revisions outside the
@@ -581,6 +948,40 @@ pub(crate) unsafe fn verify_winner_records_with(
     if publications.is_empty() || policy_preimage.is_empty() || scratch.len() < MAX_READ_BYTES {
         return Err(WinnerRecordError::Read(Error::Input));
     }
+    let (expected_epoch, trusted_keys, key_count) = decode_current_trust(policy_preimage)?;
+    let trusted_keys = &trusted_keys[..key_count];
+    for node in publications {
+        unsafe {
+            verify_record_with(
+                node.winner_record_id,
+                node.revision,
+                None,
+                Some((expected_epoch, trusted_keys)),
+                process_self,
+                clock,
+                raw_endpoint,
+                buffer,
+                owner_page,
+                request_ticks,
+                destination,
+                scratch,
+                execute,
+            )
+        }?;
+    }
+    Ok(())
+}
+
+fn decode_current_trust(
+    policy_preimage: &[u8],
+) -> Result<
+    (
+        u64,
+        [TrustedProvenanceKey; MAX_TRUSTED_PROVENANCE_KEYS],
+        usize,
+    ),
+    WinnerRecordError,
+> {
     // The selector preimage is the independent current-trust input; the epoch and complete roster
     // are read from it here and never from the record under check.
     let Some(epoch_bytes) = policy_preimage.get(..8) else {
@@ -618,27 +1019,7 @@ pub(crate) unsafe fn verify_winner_records_with(
     for (index, row) in rows.enumerate() {
         trusted_keys[index + 1] = decode_key(row)?;
     }
-    let trusted_keys = &trusted_keys[..key_count];
-    for node in publications {
-        unsafe {
-            verify_record_with(
-                node.winner_record_id,
-                node.revision,
-                None,
-                Some((expected_epoch, trusted_keys)),
-                process_self,
-                clock,
-                raw_endpoint,
-                buffer,
-                owner_page,
-                request_ticks,
-                destination,
-                scratch,
-                execute,
-            )
-        }?;
-    }
-    Ok(())
+    Ok((expected_epoch, trusted_keys, key_count))
 }
 
 /// Check immutable record/claim/closure integrity. Only an independent current trust input
@@ -659,9 +1040,47 @@ unsafe fn verify_record_with(
     scratch: &mut [u8],
     execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
 ) -> Result<(), WinnerRecordError> {
+    unsafe {
+        verify_record_budgeted_with(
+            object_id,
+            revision,
+            expected_length,
+            current_trust,
+            process_self,
+            clock,
+            raw_endpoint,
+            buffer,
+            owner_page,
+            request_ticks,
+            destination,
+            scratch,
+            None,
+            execute,
+        )
+    }
+    .map(|_| ())
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn verify_record_budgeted_with(
+    object_id: [u8; 32],
+    revision: [u8; 32],
+    expected_length: Option<u64>,
+    current_trust: Option<(u64, &[TrustedProvenanceKey])>,
+    process_self: RawHandle,
+    clock: RawHandle,
+    raw_endpoint: RawHandle,
+    buffer: RawHandle,
+    owner_page: *const u8,
+    request_ticks: u64,
+    destination: &mut [u8],
+    scratch: &mut [u8],
+    mut budget: Option<&mut ContentQueryBudget>,
+    execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
+) -> Result<usize, WinnerRecordError> {
     // SAFETY: the caller supplies the same sealed handles, owner mapping and scratch.
     let length = unsafe {
-        read_object_with(
+        read_object_budgeted_with(
             object_id,
             process_self,
             clock,
@@ -670,6 +1089,7 @@ unsafe fn verify_record_with(
             owner_page,
             request_ticks,
             destination,
+            budget.as_deref_mut(),
             execute,
         )
     }
@@ -680,6 +1100,9 @@ unsafe fn verify_record_with(
     let record = PackageRecord::parse(&destination[..length]).map_err(WinnerRecordError::Record)?;
     if record.manifest().revision_digest() != revision {
         return Err(WinnerRecordError::Revision);
+    }
+    if let Some(budget) = budget.as_deref_mut() {
+        budget.admit_record(&record)?;
     }
     // Only now walk this record's own storage mappings: revision Ref observation and the
     // selector preimage are independent of a record, but a canonical record may still name
@@ -720,6 +1143,7 @@ unsafe fn verify_record_with(
                 buffer,
                 owner_page,
                 request_ticks,
+                budget.as_deref_mut(),
                 execute,
                 &mut |offset, window| {
                     if let Some(offset) = offset.filter(|_| current_trust.is_some()) {
@@ -768,6 +1192,7 @@ unsafe fn verify_record_with(
             buffer,
             owner_page,
             request_ticks,
+            budget.as_deref_mut(),
             execute,
             &mut |offset, bytes| walk.accept(offset, bytes),
         )
@@ -784,7 +1209,7 @@ unsafe fn verify_record_with(
         package_native_core::native_profile::check_package(manifest, &borrowed)
             .map_err(WinnerRecordError::Profile)?;
     }
-    Ok(())
+    Ok(length)
 }
 
 /// Verify one winner record's provenance blob against the independent current selector. Slots are
@@ -895,6 +1320,7 @@ unsafe fn check_mapping_with(
     buffer: RawHandle,
     owner_page: *const u8,
     request_ticks: u64,
+    mut budget: Option<&mut ContentQueryBudget>,
     execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
     accept: &mut impl FnMut(Option<u64>, &[u8]) -> Result<(), WinnerRecordError>,
 ) -> Result<(), WinnerRecordError> {
@@ -918,6 +1344,7 @@ unsafe fn check_mapping_with(
                 buffer,
                 owner_page,
                 request_ticks,
+                budget.as_deref_mut(),
                 execute,
             )
         }
@@ -955,12 +1382,13 @@ unsafe fn fill_object_range_with(
     buffer: RawHandle,
     owner_page: *const u8,
     request_ticks: u64,
+    mut budget: Option<&mut ContentQueryBudget>,
     execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
 ) -> Result<u64, Error<ReadError>> {
     let mut offset = 0usize;
     while offset == 0 || offset < destination.len() {
         let chunk = core::cmp::min(RAW_STORE_PAGE_BYTES, destination.len() - offset) as u64;
-        let reply = boot_invocation::raw_call(
+        let reply = raw_query_call(
             process_self,
             clock,
             raw_endpoint,
@@ -972,6 +1400,7 @@ unsafe fn fill_object_range_with(
                 buffer_offset: 0,
                 buffer,
             },
+            budget.as_deref_mut(),
             execute,
         )
         .map_err(Error::Source)?;

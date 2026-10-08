@@ -133,6 +133,15 @@ pub fn recovery_failure(stage: u32, error: RecoveryError<ReadError>) -> (KernelS
             let status = crate::kernel_call_failure_status(error);
             (status, failure_digest(&[stage, status as u32]))
         }
+        // Local query budgets are never constructed by this unbudgeted recovery client.
+        // Keep their source status if a future adapter forwards one; they grant no recovery.
+        RecoveryError::Source(ReadError::Capacity) => (
+            KernelStatus::ResourceExhausted,
+            failure_digest(&[stage, KernelStatus::ResourceExhausted as u32]),
+        ),
+        RecoveryError::Source(ReadError::OuterDeadline(status)) => {
+            (status, failure_digest(&[stage, status as u32]))
+        }
         RecoveryError::Source(ReadError::Protocol(error)) => (
             KernelStatus::WrongState,
             protocol_failure_digest(stage, error),

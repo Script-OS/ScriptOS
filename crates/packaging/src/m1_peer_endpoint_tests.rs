@@ -267,7 +267,7 @@ fn approved_peer_source_rejects_provider_policy_and_raw_domain_subset_drift() {
 #[test]
 fn approved_peer_source_requires_exact_machine_import_behavior_and_subset() {
     let (system, _) = peer_pair(true, 3);
-    for mask in [None, Some(4)] {
+    for mask in [None, Some(32)] {
         let behavior = mask.map_or(MachineHandlePublicationProfile::None, |operation_mask| {
             MachineHandlePublicationProfile::PeerEndpoint { operation_mask }
         });

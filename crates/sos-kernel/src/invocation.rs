@@ -3947,6 +3947,8 @@ mod tests {
         let endpoint = object(HandleType::Endpoint, 3);
         let mut admitted = binding(caller, provider, endpoint, 9, Deadline::new(100, 6));
         admitted.audit.interface_id = catalog::INTERFACE_ID;
+        admitted.audit.interface_revision = catalog::INTERFACE_REVISION;
+        admitted.request.expected_interface_revision = catalog::INTERFACE_REVISION;
         admitted.request.operation = catalog::READ_CATALOG_RANGE;
         admitted.request.inline_count = 0;
         admitted.request.inline = [0; 2];

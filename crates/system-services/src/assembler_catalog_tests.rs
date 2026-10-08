@@ -528,3 +528,401 @@ fn short_destination_or_unaligned_owner_stops_before_any_trap() {
     assert!(events.is_empty());
     assert!(dest.iter().all(|&b| b == 0xa5));
 }
+
+const INPUT_STORE: [u8; 32] = [0x91; 32];
+const INPUT_POLICY: [u8; 80] = [0x6a; 80];
+const INPUT_FRAGMENT_BYTES: usize = 173;
+const INPUT_MANIFEST: &[u8] =
+    include_bytes!("../../packaging/tests/fixtures/native-content/consumer.manifest");
+const INPUT_CONTENT: [&[u8]; 3] = [
+    include_bytes!("../../packaging/tests/fixtures/native-content/answer.contract"),
+    include_bytes!("../../packaging/tests/fixtures/native-content/consumer.elf"),
+    include_bytes!("../../packaging/tests/fixtures/native-content/consumer.entry-contract"),
+];
+const INPUT_PROVENANCE: &[u8] =
+    include_bytes!("../../packaging/tests/fixtures/native-provenance/consumer.provenance");
+
+struct PackageInputFixture {
+    expected: CatalogBinding,
+    observation: Vec<u8>,
+    catalog: Vec<u8>,
+    record: Vec<u8>,
+    revision: [u8; 32],
+    record_id: [u8; 32],
+    content: Vec<Vec<u8>>,
+    provenance: Vec<u8>,
+}
+
+fn input_fixture() -> PackageInputFixture {
+    use shared::{
+        bootstrap_catalog::{self, Action, Catalog},
+        package_manifest::{self, PackageManifest},
+        package_object_storage::RootDescriptor,
+        package_record::{self, PackageRecord, RecordInput},
+        raw_store::RAW_STORE_OBJECT_ID_DIGEST_DOMAIN,
+    };
+
+    let manifest = PackageManifest::parse(INPUT_MANIFEST).unwrap();
+    let content: Vec<Vec<u8>> = INPUT_CONTENT
+        .iter()
+        .take(manifest.counts()[0])
+        .map(|bytes| bytes.to_vec())
+        .collect();
+    assert_eq!(content.len(), manifest.counts()[0]);
+    let roots: Vec<_> = content
+        .iter()
+        .enumerate()
+        .map(|(index, bytes)| {
+            let object = manifest.object(index).unwrap();
+            assert_eq!(bytes.len() as u64, object.byte_length);
+            assert_eq!(package_manifest::object_hash(bytes), object.hash);
+            RootDescriptor::new(object.byte_length, object.hash, [index as u8 + 1; 32]).unwrap()
+        })
+        .collect();
+    let provenance_root = RootDescriptor::new(
+        INPUT_PROVENANCE.len() as u64,
+        package_manifest::object_hash(INPUT_PROVENANCE),
+        [0x77; 32],
+    )
+    .unwrap();
+    let mut record = vec![0; package_record::MAX_BYTES];
+    let record_length = package_record::encode(
+        &RecordInput {
+            manifest: INPUT_MANIFEST,
+            objects: &roots,
+            policy_component: &INPUT_POLICY,
+            attestation_count: 1,
+            provenance: provenance_root,
+        },
+        &mut record,
+    )
+    .unwrap();
+    record.truncate(record_length);
+    let parsed_record = PackageRecord::parse(&record).unwrap();
+    let revision = parsed_record.manifest().revision_digest();
+
+    let mut forest = Vec::new();
+    forest.extend_from_slice(&1u16.to_le_bytes());
+    forest.extend_from_slice(&0u16.to_le_bytes());
+    forest.extend_from_slice(&1u16.to_le_bytes());
+    forest.extend_from_slice(&revision);
+    forest.extend_from_slice(&[0; 4]);
+    let mut catalog = vec![0; 256];
+    let catalog_length = bootstrap_catalog::encode(
+        &[Action {
+            name: "run",
+            entry: 0,
+            executable: 0,
+        }],
+        &forest,
+        &mut catalog,
+    )
+    .unwrap();
+    catalog.truncate(catalog_length);
+    let expected =
+        CatalogBinding::for_catalog(INPUT_STORE, &Catalog::parse(&catalog).unwrap()).unwrap();
+    let record_id = {
+        let mut hash = blake3::Hasher::new();
+        hash.update(RAW_STORE_OBJECT_ID_DIGEST_DOMAIN);
+        hash.update(&record);
+        *hash.finalize().as_bytes()
+    };
+    let mut observation = receipt::Observation {
+        store_id: INPUT_STORE,
+        object_id: expected.object_id(),
+        commitment: expected.commitment(),
+        byte_length: expected.byte_length(),
+        action_count: 1,
+        node_count: 1,
+        nodes: [receipt::NodePublication {
+            revision: [0; 32],
+            winner_record_id: [0; 32],
+            ref_sequence: 0,
+        }; shared::dependency_forest::MAX_NODES],
+    };
+    observation.nodes[0] = receipt::NodePublication {
+        revision,
+        winner_record_id: record_id,
+        ref_sequence: 19,
+    };
+    let mut observation_bytes = vec![0; receipt::MAX_OBSERVATION_BYTES];
+    let observation_length = observation.encode(&mut observation_bytes).unwrap();
+    observation_bytes.truncate(observation_length);
+    PackageInputFixture {
+        expected,
+        observation: observation_bytes,
+        catalog,
+        record,
+        revision,
+        record_id,
+        content,
+        provenance: INPUT_PROVENANCE.to_vec(),
+    }
+}
+
+fn input_range_response(request: receipt::Request, total: u64, body: Vec<u8>) -> Response {
+    let mut result = envelope(receipt::Status::Success, total);
+    result.inline_words = [total, body.len() as u64];
+    Response {
+        request,
+        envelope: result,
+        body,
+    }
+}
+
+fn package_input_responses(fixture: &PackageInputFixture) -> Vec<Response> {
+    let mut responses = vec![Response {
+        request: receipt::Request::DescribeCatalog {
+            buffer_offset: 0,
+            buffer: BUFFER,
+        },
+        envelope: envelope(receipt::Status::Success, fixture.observation.len() as u64),
+        body: fixture.observation.clone(),
+    }];
+    responses.push(input_range_response(
+        range_request(0, fixture.catalog.len() as u64),
+        fixture.catalog.len() as u64,
+        fixture.catalog.clone(),
+    ));
+    responses.push(input_range_response(
+        receipt::Request::ReadRecordRange {
+            revision: fixture.revision,
+            record_offset: 0,
+            requested_bytes: WINDOW_BYTES as u64,
+            buffer_offset: 0,
+            buffer: BUFFER,
+        },
+        fixture.record.len() as u64,
+        fixture.record.clone(),
+    ));
+    for (index, object) in fixture.content.iter().enumerate() {
+        let mut offset = 0;
+        while offset < object.len() {
+            let requested = core::cmp::min(WINDOW_BYTES, object.len() - offset);
+            let copied = core::cmp::min(INPUT_FRAGMENT_BYTES, requested);
+            responses.push(input_range_response(
+                receipt::Request::ReadContentRange {
+                    revision: fixture.revision,
+                    object_index: index as u64,
+                    content_offset: offset as u64,
+                    requested_bytes: requested as u64,
+                    buffer_offset: 0,
+                    buffer: BUFFER,
+                },
+                object.len() as u64,
+                object[offset..offset + copied].to_vec(),
+            ));
+            offset += copied;
+        }
+    }
+    let mut offset = 0;
+    while offset < fixture.provenance.len() {
+        let requested = core::cmp::min(WINDOW_BYTES, fixture.provenance.len() - offset);
+        let copied = core::cmp::min(INPUT_FRAGMENT_BYTES, requested);
+        responses.push(input_range_response(
+            receipt::Request::ReadProvenanceRange {
+                revision: fixture.revision,
+                provenance_offset: offset as u64,
+                requested_bytes: requested as u64,
+                buffer_offset: 0,
+                buffer: BUFFER,
+            },
+            fixture.provenance.len() as u64,
+            fixture.provenance[offset..offset + copied].to_vec(),
+        ));
+        offset += copied;
+    }
+    responses
+}
+
+fn check_inputs(
+    expected: CatalogBinding,
+    destination: &mut [u8],
+    owner: *mut u8,
+    fake: &mut Fake,
+) -> Result<(), Error> {
+    unsafe {
+        check_package_inputs_with(
+            expected,
+            PROCESS,
+            CLOCK,
+            ENDPOINT,
+            BUFFER,
+            owner,
+            1_000_000,
+            destination,
+            &mut |call| fake.run(call),
+        )
+    }
+}
+
+#[test]
+fn package_inputs_bind_publication_and_check_every_fragmented_content_and_proof_byte() {
+    let fixture = input_fixture();
+    let mut page = Page([0xa5; WINDOW_BYTES]);
+    let owner = page.0.as_mut_ptr();
+    let mut destination = vec![0x5a; shared::package_record::MAX_BYTES];
+    let mut fake = Fake::new(owner, package_input_responses(&fixture));
+
+    check_inputs(fixture.expected, &mut destination, owner, &mut fake).unwrap();
+
+    assert!(fake.responses.is_empty());
+    assert!(fake.active.is_none());
+    assert!(fake.events.iter().filter(|event| **event == Start).count() > 10);
+    let final_fragment = fixture.provenance.len() % INPUT_FRAGMENT_BYTES;
+    assert_eq!(
+        &page.0[..final_fragment],
+        &fixture.provenance[fixture.provenance.len() - final_fragment..]
+    );
+    assert!(page.0[final_fragment..].iter().all(|byte| *byte == 0));
+}
+
+#[test]
+fn package_input_content_and_provenance_hash_mismatches_are_rejected() {
+    for provenance in [false, true] {
+        let fixture = input_fixture();
+        let mut responses = package_input_responses(&fixture);
+        let target = responses
+            .iter_mut()
+            .find(|response| match response.request {
+                receipt::Request::ReadContentRange {
+                    object_index: 0,
+                    content_offset: 0,
+                    ..
+                } => !provenance,
+                receipt::Request::ReadProvenanceRange {
+                    provenance_offset: 0,
+                    ..
+                } => provenance,
+                _ => false,
+            })
+            .unwrap();
+        target.body[0] ^= 1;
+        let mut page = Page([0; WINDOW_BYTES]);
+        let owner = page.0.as_mut_ptr();
+        let mut destination = vec![0; shared::package_record::MAX_BYTES];
+        let mut fake = Fake::new(owner, responses);
+
+        assert_eq!(
+            check_inputs(fixture.expected, &mut destination, owner, &mut fake),
+            Err(Error::Body),
+            "mutated {} bytes must fail their manifest hash",
+            if provenance { "provenance" } else { "content" },
+        );
+    }
+}
+
+#[test]
+fn package_input_publication_record_id_must_match_the_original_record_encoding() {
+    let fixture = input_fixture();
+    let mut responses = package_input_responses(&fixture);
+    let observation = receipt::Observation::parse(fixture.expected, &fixture.observation).unwrap();
+    let mut tampered = observation;
+    tampered.nodes[0].winner_record_id[0] ^= 1;
+    let mut bytes = vec![0; receipt::MAX_OBSERVATION_BYTES];
+    let written = tampered.encode(&mut bytes).unwrap();
+    bytes.truncate(written);
+    responses[0].body = bytes;
+    responses[0].envelope = envelope(receipt::Status::Success, written as u64);
+    let mut page = Page([0; WINDOW_BYTES]);
+    let owner = page.0.as_mut_ptr();
+    let mut destination = vec![0; shared::package_record::MAX_BYTES];
+    let mut fake = Fake::new(owner, responses);
+
+    assert_eq!(
+        check_inputs(fixture.expected, &mut destination, owner, &mut fake),
+        Err(Error::Body)
+    );
+    assert_eq!(
+        fake.events.iter().filter(|event| **event == Start).count(),
+        3
+    );
+    assert_ne!(fixture.record_id, tampered.nodes[0].winner_record_id);
+}
+
+#[test]
+fn package_input_rejects_a_content_total_that_drifts_between_fragments() {
+    let fixture = input_fixture();
+    let mut responses = package_input_responses(&fixture);
+    let drift_index = responses
+        .iter()
+        .position(|response| {
+            matches!(
+                response.request,
+                receipt::Request::ReadContentRange {
+                    object_index: 1,
+                    content_offset,
+                    ..
+                } if content_offset == INPUT_FRAGMENT_BYTES as u64
+            )
+        })
+        .unwrap();
+    responses[drift_index].envelope.inline_words[0] += 1;
+    let mut page = Page([0; WINDOW_BYTES]);
+    let owner = page.0.as_mut_ptr();
+    let mut destination = vec![0; shared::package_record::MAX_BYTES];
+    let mut fake = Fake::new(owner, responses);
+
+    assert_eq!(
+        check_inputs(fixture.expected, &mut destination, owner, &mut fake),
+        Err(Error::Body)
+    );
+    assert_eq!(
+        fake.events.iter().filter(|event| **event == Start).count(),
+        drift_index + 1
+    );
+}
+
+#[test]
+fn package_input_epoch_change_or_deadline_expiry_stops_before_a_new_start() {
+    for (clock_script, expected_error) in [
+        (
+            vec![[100, 1, 0], [200, 1, 0], [400, 2, 0]],
+            Error::Kernel(KernelCallError::Kernel(KernelStatus::ClockEpochMismatch)),
+        ),
+        (
+            vec![[100, 1, 0], [200, 1, 0], [12445, 1, 0]],
+            Error::Kernel(KernelCallError::Kernel(KernelStatus::DeadlineExceeded)),
+        ),
+    ] {
+        let fixture = input_fixture();
+        let mut responses = package_input_responses(&fixture);
+        responses.truncate(1);
+        let mut page = Page([0; WINDOW_BYTES]);
+        let owner = page.0.as_mut_ptr();
+        let mut destination = vec![0; shared::package_record::MAX_BYTES];
+        let mut fake = Fake::new(owner, responses);
+        let mut clock_index = 0;
+        let result = unsafe {
+            check_package_inputs_with(
+                fixture.expected,
+                PROCESS,
+                CLOCK,
+                ENDPOINT,
+                BUFFER,
+                owner,
+                12345,
+                &mut destination,
+                &mut |call| {
+                    let decoded = decode_request(call.call() as u64, call.words()).unwrap();
+                    let result = fake.run(call)?;
+                    if matches!(decoded, DecodedKernelRequest::CapInvoke(cap)
+                        if cap.target == CLOCK && cap.control.operation() == CLOCK_OPERATION_NOW)
+                    {
+                        let words = clock_script[clock_index];
+                        clock_index += 1;
+                        Ok(KernelCallSuccess { words })
+                    } else {
+                        Ok(result)
+                    }
+                },
+            )
+        };
+        assert_eq!(result, Err(expected_error));
+        assert_eq!(
+            fake.events.iter().filter(|event| **event == Start).count(),
+            1
+        );
+        assert_eq!(fake.events.last(), Some(&Clock));
+    }
+}

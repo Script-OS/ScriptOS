@@ -577,10 +577,10 @@ fn empty_head_preparation_starts_with_raw_session_without_identity_grant() {
     assert_eq!(ASSEMBLER_PACKAGE_CLIENT_SLOT, 2);
     assert_eq!(ASSEMBLER_RAW_CLIENT_SLOT, 3);
     assert_eq!(ASSEMBLER_MEMORY_CLIENT_SLOT, 4);
-    assert_eq!(ASSEMBLER_GRANT_POLICY_REVISION, 7);
+    assert_eq!(ASSEMBLER_GRANT_POLICY_REVISION, 8);
     assert_eq!(
         ASSEMBLER_READY_CONTRACT_DOMAIN,
-        b"ScriptOS Assembler Bootstrap ReadyContract v7\0"
+        b"ScriptOS Assembler Bootstrap ReadyContract v8\0"
     );
 
     let mut catalog_page = CatalogPage([0; receipt::WINDOW_BYTES]);

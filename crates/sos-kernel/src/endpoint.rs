@@ -1422,7 +1422,7 @@ impl<
             policy_set_digest: route.policy_set_digest.bytes(),
             provider: provider.received_identity()?,
             operation_mask: match index {
-                0 => 3,
+                0 => 31,
                 1 => 511,
                 _ => return Err(KernelStatus::OperationDenied),
             },
@@ -3696,7 +3696,7 @@ mod tests {
         use crate::boot_generation_ledger::{BootGenerationLedger, BootGenerationMaterialization};
         use std::boxed::Box;
         let (bytes, policy, receipt, lease) =
-            crate::formal_bootstrap::local_compiler_tests::normal_peer_endpoint_fixture(3);
+            crate::formal_bootstrap::local_compiler_tests::normal_peer_endpoint_fixture(31);
         let authenticated = verify_authenticated_boot_bundle(&bytes, receipt).unwrap();
         let mut ledger = Box::<BootGenerationLedger>::new_uninit();
         BootGenerationLedger::init_into(&mut ledger);
@@ -3861,7 +3861,7 @@ mod tests {
                 peer.intent,
                 transaction.initial_handle_approval(3, 0).unwrap().intent()
             );
-            assert_eq!(peer.operation_mask, 3);
+            assert_eq!(peer.operation_mask, 31);
             assert_eq!(peer.owner, draft.process());
             authority.release(endpoint);
         });

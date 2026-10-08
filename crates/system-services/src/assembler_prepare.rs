@@ -19,6 +19,7 @@ pub enum Error {
     Catalog(assembler_catalog::Error),
     Persist(assembler_raw::Error<ReadError>),
     BootSource(ReadError),
+    PackageContent(assembler_catalog::Error),
     Input,
 }
 

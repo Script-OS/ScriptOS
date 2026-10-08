@@ -1,0 +1,44 @@
+# F1 2.1.2：原 Package owner 的不可变内容读取
+
+## 闭环与独立来源
+
+沿既有 Package endpoint、机器 `CatalogBinding`、`VerifiedCatalog` 和真实 revision Ref，向当前受权 SYSTEM assembler 提供 catalog 内 exact PackageRevision 的 winner record、manifest content object 和 provenance 的有界范围读取。请求只携带 revision 与原 manifest object index，不接受 Raw ObjectId、不向 assembler 增发 Package domain 1 的 Raw handle。源输入查询不构成 Assembly、Action grant、LaunchAuthority、Prepared 或 Start。
+
+原 Package 在 Ready 前已按独立 machine catalog、当前 selector trust roster、真实 Ref 与完整 record/mapping/Native/profile/provenance 链核全部 winners。新的读取仍沿同一 owner：先认证 live Receive 的直接 assembler，再从已绑定 catalog 选定节点，读取其固定 winner record，核真实 Ref、record identity/revision、当前独立 provenance trust、完整内容与 storage mappings；没有 later Head/name fallback。调用者请求一个 revision 不能扩大 catalog 范围或建立启动权。输出最多原两页窗口，只有整个所需验证完成才回复 Success。
+
+## 协议与资源
+
+原接口硬切 revision 2 / operation set `0x534f53504b470002`。保留 catalog 操作 1/2，增加 RecordRange 3、ContentRange 4、ProvenanceRange 5；成功回复 `[complete_component_length, copied]`，失败全零，状态编号保持。每个 range 为 1..8192 bytes，checked offset/length 加法；record 上限仍 156000，object index 沿原 manifest 上限。record 上限不是整包或 provenance 总量上限。
+
+机器 provider invocation rules、assembler bulk operation allowlist、本地 kernel wire shape 和跨 workspace 的 transport shape 同源更新；不会只改 user-space decoder 绕过生产 gate。旧 interface revision 拒绝；Observation 正文仍是原 SOSPCV01 bytes。
+
+Package 复用原 allocator、record scratch、64 KiB mapping scratch 和一页 Raw owner window，临时完整内容沿原 Native verifier 的 `try_reserve`/真实 heap commitment 门。原 Native Package GlobalAlloc 在 heap 错误时仍进入 fail_heap；host Capacity 不能证明 Native 可恢复的容量拒绝。query 触发的 MM backing deadline 也仍按原固定 attempt window，Raw 的 outer clamp 不约束 MM。二者已拆入独立 [package-query-memory-lifecycle](../package-query-memory-lifecycle/proposal.md)，本片保留明确 fatal-memory 边界，不关闭该债。assembler 使用原两页 Package owner window与 caller-owned scratch；每次 terminal/custody 成功后才 copy，任何 IPC 之前结束 owner-page 的 Rust 借用。record/provenance/object 的总长度、预期 hash 来自已认证的独立 publication/record，不从本次 range reply 自导。
+
+本片 query 的独立 machine policy 在原 `system_boot` owner 固定：一份 record 的所有 content 加 provenance 最多 1 MiB，provenance 最多 64 KiB，整次 query 最多 2048 次 Raw business invocation；单 object 同样受 aggregate 1 MiB 门限制。这三项进入原 Package Ready/机器批准摘要，不能由请求或 record 提供。读取并认证 record 后、任何 mapping/大对象分配之前，以 checked 加法、fragment/index/payload 页数核字节及保守两次完整 mapping walk 的 work floor；超界返回 ResourceExhausted。每次实际 Raw invocation 再消耗同一有限计数，包括 session、Ref、record、mapping 和末次 Ref 对账；短复制不能突破计数。1 MiB 是本机本片的 query 上限，不保证真实 heap commitment 足够，也不是全图准入证明。原历史/Ready 前整包工作预算债另拆处理。
+
+嵌套 Raw 查询必须受外层 Package request 的 absolute deadline 限制；每次沿原 Clock/epoch 检查，不能每个 fragment 重置外层预算。取消后的有限 grace 只 reap 同一 Invocation，不继续业务读取。assembler 的整次 immutable-input 检查共享一个 absolute end 与 32768 次 Package invocation 计数，二者进入原 assembler Ready 摘要；短回复不能无限重置窗口。Ready 前原启动恢复没有外层 request，继续原 machine window。
+
+range callback 仅写 private ≤8192-byte staging；完整 record/revision、Native/current provenance 与 `ObjectVerifier.finish` 全部成功后，才 Describe caller 的 live Buffer 并在没有后续 trap 的区间复制。请求的未覆盖后缀若腐坏，同样必须拒绝前缀请求且 caller Buffer 不变。非 catalog revision 在触及 Raw 前返回 NotAuthorized；不存在的 component/越界 offset 返回 InvalidRequest；真实来源损坏或不可用返回 Unavailable；kernel/terminal custody 不明确是 fail-stop，不以业务错误恢复。
+
+## 外部测试输入与证据保留
+
+此前临时验证目录与外部测试 provenance 私钥已不可用。本次从原 host fixture 的测试签名输入重建外部 PKCS#8，实际提取的公钥逐字匹配原机器 builder 输入，机器原 trust roster、普通 Native content 公钥与内容证明保持原值。私钥存放在 checkout/证据/编译 target 之外的持久测试 key 目录。新 host/producer/guest 保留新命令、源输入与产物；历史 reviewer 副本仅记录旧代际，缺失的临时原始产物不补写。
+
+## 原机器内存准入
+
+Package 继续按需 Commit 原有 2 MiB heap arena。启动 producer 的原 per-root/workspace 核对现在为完整 arena 计入 512 个 4 KiB virtual/preserve/resident 页，而非仅 catalog、record 与 mapping 三个显式 scratch；验证器的 Vec 和 allocator size class 同样使用该 arena。机器原 SYSTEM preserve/resident 批准额度从 2048 页调整为 2560 页，virtual 4096 页与 per-root 1024 页保持原值。批准输入先于 ELF 选择，producer 仍逐 root 加总独立 RootImagePlan 与启动 allowance，并拒绝不足的批准额度；真实 MM backing/metadata 准入继续强制执行。 原历史 `qemu-virt-m1-profile.rs` 的重复 memory 投影由原 typed emitter 两次实际生成并比较后更新；原 roots/ELF/Ready 摘要保持其历史值，不将其称作本次新十一根证据。
+
+此前实际 guest 在 Package Ready 前已提交 136 页，下一次原 Preserve 请求再提交 8 页；仅 1909 页启动映射加这 144 页就达 2053 页，超过旧 2048 页批准额度。原 64/96 页 scratch 准入不能覆盖验证器，现有负门明确拒绝它。完整 arena 准入是有限启动预算，不证明任意 1 MiB query 可恢复、MM deadline 已受 outer request 约束或完整 dependency graph 已获准。
+
+
+旧容量诊断该代 guest 的公开 MM descriptor 与真实 delivered ELF 分支进一步定位到 kernel resident 表：原 op28 的 Preserve `base=136,count=8` 在 page 139 扫描完 2048 个槽仍无 Vacant，随后局部回滚并返回同一 operation 的规范 Aborted / ResourceExhausted。1909 个启动 resident 页与 139 个 heap 页恰好占满原表；提高机器批准额度并未扩大原物理 arena 及其派生元数据。
+
+因此本片同时将原 `c4-memory-import` resident arena 从 8 MiB 调整到 10 MiB，使用同一原常量派生 2560 个 resident slot、boot/import/gateway 元数据与 HiveBase exact backing lease。每个 local 增加一个 2 MiB extent；原 runtime G-stage aperture 起点沿 arena end 移动，长度仍为原 64 extents。原 4096 个 VM leaf、DMA pin、frame ledger、kernel/HS stack 与 table ceilings 保持其独立准入。新的 import 最大正文为 78982 words / 631856 bytes / 155 页，不将这些 schema ceiling 当成额外 live 容量；原 semantic+transport 合计门及 Preserve 的逐页 resident/VM 预留、部分失败回滚继续执行。host 覆盖生产 slot 上的跨容量 Prepare 规范 Aborted、已有 owner 保持与 replay 不复活，实际 backing/启动结果另由新 producer/guest 验证。
+
+## 验证和开放项
+
+保留 wire/角色/来源/Ref/record/mapping/current-trust/长度漂移/窗口/terminal 正反门，运行真正的 provider/client 与 kernel grant/bulk 接点，再以实际机器 producer 和 SYSTEM guest 验证新读取。范围只关闭 Package immutable input 读取与完整性；完整独立 composition evidence、source→checked Action/LoadPlan、闭包强保留、整图预算、Assembly/exact target、machine grant、普通 MM Prepared/Start、NORMAL 及 M1 继续开放。SOSWSEL2 workspace finals 不作为自身独立 evidence。
+
+本次共用实现的实际 host、RV64 producer、静态 HS 栈门和失败 guest 见[实施检查点](evidence/20261008-f1-package-content-input.md)。新 producer 的 SYSTEM 启动映射为 1947 页，不能沿用旧容量诊断的 1909 页。首次启动的原严格门仍未通过，未运行同盘重启，完整 task 2.1.2 保持开放。
+
+实际公开请求/回复进一步定位了当前阻碍：Package 的 Raw `ReadObjectRange` Start 经原审计容量失败分支返回 `AuditUnavailable(20)`，随后 descriptor Close 和 Heap Clock 返回 `ProcessExiting(15)`，最后 Package 发出 Heap 阶段的退出声明。源码绑定的原调用路径将这一容量失败提交为 BootGeneration Unhealthy；本次没有观察退出完成或 D90。持久提交及 exact ack 后归还审计额度归已有 [c5-durable-audit-delivery A2/A3](../c5-durable-audit-delivery/tasks.md)，不通过扩大 spool、丢弃记录或未经持久提交的 ack 规避。其实际 consumer 闭合后，再重跑本片严格首次/同盘重启验收；Package query 的 fatal-memory 与 MM deadline 债继续由独立 memory-lifecycle change 持有。

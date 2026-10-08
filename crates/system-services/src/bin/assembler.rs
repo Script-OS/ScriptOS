@@ -81,6 +81,7 @@ mod native {
         Idle = 10,
         Heap = 11,
         Source = 12,
+        PackageContent = 13,
     }
 
     extern "C" {
@@ -105,7 +106,11 @@ mod native {
         }
         let scratch_bytes = source
             .map_or(0, |source| source.source_bytes() as usize)
-            .max(MAX_BYTES);
+            .max(if source.is_some() {
+                shared::package_record::MAX_BYTES
+            } else {
+                MAX_BYTES
+            });
         let heap_pages = scratch_bytes.div_ceil(PAGE);
 
         let handles = assembler_initial_handles();
@@ -265,6 +270,10 @@ mod native {
                 )
             }
             .map_err(assembler_prepare::Error::BootSource)?;
+            unsafe {
+                assembler_catalog::check_package_inputs(expected, buffers[0], pages[0], destination)
+            }
+            .map_err(assembler_prepare::Error::PackageContent)?;
         }
         Ok(preparation)
     }
@@ -318,6 +327,14 @@ mod native {
                 Stage::Source,
                 match error {
                     ReadError::Kernel(error) => kernel_call_failure_status(error),
+                    _ => KernelStatus::WrongState,
+                },
+            ),
+            assembler_prepare::Error::PackageContent(error) => (
+                Stage::PackageContent,
+                match error {
+                    assembler_catalog::Error::Kernel(error) => kernel_call_failure_status(error),
+                    assembler_catalog::Error::Capacity => KernelStatus::ResourceExhausted,
                     _ => KernelStatus::WrongState,
                 },
             ),

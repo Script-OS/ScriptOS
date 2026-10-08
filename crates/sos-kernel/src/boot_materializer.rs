@@ -11644,29 +11644,29 @@ mod resident_budget_tests {
         }
         #[cfg(feature = "c4-memory-import")]
         {
-            assert_eq!(crate::fault::PRODUCTION_RESIDENT_PAGES, 2048);
+            assert_eq!(crate::fault::PRODUCTION_RESIDENT_PAGES, 2560);
             assert!(vm::PRODUCTION_VM_LEAF_ATTACHMENTS > crate::fault::PRODUCTION_RESIDENT_PAGES);
             assert_eq!(
-                validate_production_resident_budget(16, 128, 1931, 0),
-                Ok(117)
+                validate_production_resident_budget(16, 128, 2417, 0),
+                Ok(142)
             );
             assert_eq!(
-                validate_production_resident_budget(16, 128, 1932, 0),
+                validate_production_resident_budget(16, 128, 2418, 0),
                 Err(BootMaterializerError::CapacityExceeded)
             );
             assert_eq!(
-                validate_production_resident_budget(16, 128, 1927, 128),
-                Ok(121)
+                validate_production_resident_budget(16, 128, 2413, 128),
+                Ok(147)
             );
             assert_eq!(
-                validate_production_resident_budget(16, 128, 1928, 128),
+                validate_production_resident_budget(16, 128, 2414, 128),
                 Err(BootMaterializerError::CapacityExceeded)
             );
 
             // The semantic page cap fits by itself, but the import transport must share it.
-            assert!(2048 <= crate::fault::PRODUCTION_RESIDENT_PAGES);
+            assert!(2560 <= crate::fault::PRODUCTION_RESIDENT_PAGES);
             assert_eq!(
-                validate_production_resident_budget(16, 128, 2048, 128),
+                validate_production_resident_budget(16, 128, 2560, 128),
                 Err(BootMaterializerError::CapacityExceeded)
             );
         }

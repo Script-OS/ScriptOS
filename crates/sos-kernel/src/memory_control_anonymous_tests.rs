@@ -1882,129 +1882,135 @@ fn preserve_unknown_and_frozen_target_hold_capacity_until_exact_terminal_abort()
 
 #[test]
 fn preserve_capacity_rejection_precedes_hs_and_committed_capacity_survives_replay() {
-    let (mut control, mut life, _start, request) = setup();
-    let mut fault = testutil::fault_for_live_layouts(&life);
-    let mut resident = resident();
-    commit_virtual(&mut control, &mut life, &mut fault, &mut resident, request);
-    let preserve = MemoryControlAnonymousRequest {
-        operation_id: 8,
-        method: MemoryControlAnonymousMethod::Preserve,
-        ..request
-    };
-    // Existing owners consume all but one slot; a two-page promise must never reach HS.
-    let mut existing = std::vec::Vec::new();
-    for index in 0..7 {
-        let identity = page_identity(
-            MemoryControlAnonymousRequest {
-                operation_id: 99,
-                ..preserve
-            },
-            index + 2,
+    fn check<const RP: usize>() {
+        let (mut control, mut life, _start, request) = setup();
+        let mut fault = testutil::fault_for_live_layouts(&life);
+        let mut resident =
+            ResidentPageAuthority::<RP, 2>::new(crate::fault::ResidentCapabilityKey::for_test());
+        commit_virtual(&mut control, &mut life, &mut fault, &mut resident, request);
+        let preserve = MemoryControlAnonymousRequest {
+            operation_id: 8,
+            method: MemoryControlAnonymousMethod::Preserve,
+            ..request
+        };
+        // Existing owners consume all but one slot; a two-page promise must never reach HS.
+        let mut existing = std::vec::Vec::new();
+        for index in 0..RP - 1 {
+            let identity = page_identity(
+                MemoryControlAnonymousRequest {
+                    operation_id: 99,
+                    ..preserve
+                },
+                u64::try_from(index).unwrap() + 2,
+            );
+            existing.push((identity, resident.reserve_anonymous_page(identity).unwrap()));
+        }
+        let rejected = control
+            .transact_anonymous(
+                &mut life,
+                &mut fault,
+                &mut resident,
+                generation(),
+                preserve,
+                workspace(),
+                |_, _| panic!("metadata failure reached HS"),
+            )
+            .unwrap();
+        assert_eq!(
+            (rejected.state, rejected.rejection),
+            (
+                MemoryOperationState::Aborted,
+                KernelStatus::ResourceExhausted
+            )
         );
-        existing.push((identity, resident.reserve_anonymous_page(identity).unwrap()));
-    }
-    let rejected = control
-        .transact_anonymous(
-            &mut life,
-            &mut fault,
-            &mut resident,
-            generation(),
-            preserve,
-            workspace(),
-            |_, _| panic!("metadata failure reached HS"),
-        )
-        .unwrap();
-    assert_eq!(
-        (rejected.state, rejected.rejection),
-        (
-            MemoryOperationState::Aborted,
-            KernelStatus::ResourceExhausted
-        )
-    );
-    for (identity, page) in existing {
-        assert_eq!(resident.anonymous_reserved_page(identity), Ok(page));
-        resident.release_reserved_anonymous_page(identity, page);
-    }
-    assert_eq!(
-        control.transact_anonymous(
-            &mut life,
-            &mut fault,
-            &mut resident,
-            generation(),
-            preserve,
-            workspace(),
-            |_, _| panic!("rejected operation revived")
-        ),
-        Ok(rejected)
-    );
-    let preserve = MemoryControlAnonymousRequest {
-        operation_id: 9,
-        ..preserve
-    };
-    transact(
-        &mut control,
-        &mut life,
-        &mut fault,
-        &mut resident,
-        preserve,
-        Ok(MemoryOperationState::Prepared),
-    )
-    .unwrap();
-    let committed = transact(
-        &mut control,
-        &mut life,
-        &mut fault,
-        &mut resident,
-        MemoryControlAnonymousRequest {
-            action: WorkspaceMemoryAction::Commit,
-            ..preserve
-        },
-        Ok(MemoryOperationState::Committed),
-    )
-    .unwrap();
-    for action in [
-        WorkspaceMemoryAction::Prepare,
-        WorkspaceMemoryAction::Observe,
-        WorkspaceMemoryAction::Abort,
-    ] {
+        for (identity, page) in existing {
+            assert_eq!(resident.anonymous_reserved_page(identity), Ok(page));
+            resident.release_reserved_anonymous_page(identity, page);
+        }
         assert_eq!(
             control.transact_anonymous(
                 &mut life,
                 &mut fault,
                 &mut resident,
                 generation(),
-                MemoryControlAnonymousRequest { action, ..preserve },
+                preserve,
                 workspace(),
-                |_, _| panic!("committed replay reissued")
+                |_, _| panic!("rejected operation revived")
             ),
-            Ok(committed)
+            Ok(rejected)
         );
-    }
-    for index in 0..2 {
-        assert!(resident
-            .anonymous_reserved_page(page_identity(preserve, index))
-            .is_ok());
-    }
-    let overlap = control
-        .transact_anonymous(
+        let preserve = MemoryControlAnonymousRequest {
+            operation_id: 9,
+            ..preserve
+        };
+        transact(
+            &mut control,
             &mut life,
             &mut fault,
             &mut resident,
-            generation(),
-            MemoryControlAnonymousRequest {
-                operation_id: 10,
-                ..preserve
-            },
-            workspace(),
-            |_, _| panic!("overlap reached HS"),
+            preserve,
+            Ok(MemoryOperationState::Prepared),
         )
         .unwrap();
-    assert_eq!(overlap.state, MemoryOperationState::Aborted);
-    for index in 0..2 {
-        assert!(resident
-            .anonymous_reserved_page(page_identity(preserve, index))
-            .is_ok());
+        let committed = transact(
+            &mut control,
+            &mut life,
+            &mut fault,
+            &mut resident,
+            MemoryControlAnonymousRequest {
+                action: WorkspaceMemoryAction::Commit,
+                ..preserve
+            },
+            Ok(MemoryOperationState::Committed),
+        )
+        .unwrap();
+        for action in [
+            WorkspaceMemoryAction::Prepare,
+            WorkspaceMemoryAction::Observe,
+            WorkspaceMemoryAction::Abort,
+        ] {
+            assert_eq!(
+                control.transact_anonymous(
+                    &mut life,
+                    &mut fault,
+                    &mut resident,
+                    generation(),
+                    MemoryControlAnonymousRequest { action, ..preserve },
+                    workspace(),
+                    |_, _| panic!("committed replay reissued")
+                ),
+                Ok(committed)
+            );
+        }
+        for index in 0..2 {
+            assert!(resident
+                .anonymous_reserved_page(page_identity(preserve, index))
+                .is_ok());
+        }
+        let overlap = control
+            .transact_anonymous(
+                &mut life,
+                &mut fault,
+                &mut resident,
+                generation(),
+                MemoryControlAnonymousRequest {
+                    operation_id: 10,
+                    ..preserve
+                },
+                workspace(),
+                |_, _| panic!("overlap reached HS"),
+            )
+            .unwrap();
+        assert_eq!(overlap.state, MemoryOperationState::Aborted);
+        for index in 0..2 {
+            assert!(resident
+                .anonymous_reserved_page(page_identity(preserve, index))
+                .is_ok());
+        }
     }
+    check::<8>();
+    #[cfg(feature = "c4-memory-import")]
+    check::<{ crate::fault::PRODUCTION_RESIDENT_PAGES }>();
 }
 
 #[test]

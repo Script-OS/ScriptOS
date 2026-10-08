@@ -183,7 +183,9 @@ fn envelope(request: receipt::Request, role: u64) -> ReceivedInvocationEnvelope 
         issuer_revision: 7,
     };
     let mut words = [0; MAX_DESCRIPTOR_WORDS as usize];
-    words[..5].copy_from_slice(&request.descriptor_words());
+    let descriptors = request.descriptor_words();
+    let descriptor_count = request.descriptor_word_count() as usize;
+    words[..descriptor_count].copy_from_slice(&descriptors[..descriptor_count]);
     let mut attachments = [RawHandle::INVALID; MAX_HANDLE_ATTACHMENTS as usize];
     attachments[0] = request.buffer();
     ReceivedInvocationEnvelope {
@@ -285,6 +287,35 @@ fn range_request(offset: u64, requested: u64) -> receipt::Request {
     }
 }
 
+fn component_request(operation: OperationId, revision: [u8; 32]) -> receipt::Request {
+    let buffer = RawHandle::new(1, 1, HandleType::Buffer).unwrap();
+    match operation {
+        receipt::READ_RECORD_RANGE => receipt::Request::ReadRecordRange {
+            revision,
+            record_offset: 2,
+            requested_bytes: 4,
+            buffer_offset: 13,
+            buffer,
+        },
+        receipt::READ_CONTENT_RANGE => receipt::Request::ReadContentRange {
+            revision,
+            object_index: 0,
+            content_offset: 2,
+            requested_bytes: 4,
+            buffer_offset: 13,
+            buffer,
+        },
+        receipt::READ_PROVENANCE_RANGE => receipt::Request::ReadProvenanceRange {
+            revision,
+            provenance_offset: 2,
+            requested_bytes: 4,
+            buffer_offset: 13,
+            buffer,
+        },
+        _ => panic!("not a Package component range operation"),
+    }
+}
+
 #[test]
 fn authorized_assembler_reads_only_the_bound_catalog_range() {
     let bytes = catalog_bytes();
@@ -343,6 +374,36 @@ fn catalog_range_without_a_bound_catalog_is_unavailable() {
     .unwrap();
     assert_eq!(reply.status(), receipt::Status::Unavailable);
     assert!(output.iter().all(|&b| b == 0xa5));
+}
+
+#[test]
+fn component_ranges_decode_but_the_catalog_only_reply_path_never_serves_them() {
+    let bytes = catalog_bytes();
+    let expected = CatalogBinding::for_catalog(STORE, &Catalog::parse(&bytes).unwrap()).unwrap();
+    let verified =
+        verify_published_catalog(expected, STORE, &bytes, observed_published_ref).unwrap();
+    for (operation, descriptor_words) in [
+        (receipt::READ_RECORD_RANGE, 7),
+        (receipt::READ_CONTENT_RANGE, 8),
+        (receipt::READ_PROVENANCE_RANGE, 7),
+    ] {
+        let request = component_request(operation, REVISION);
+        assert_eq!(request.operation(), operation);
+        assert_eq!(request.descriptor_word_count(), descriptor_words);
+        assert_eq!(policy().authorize(envelope(request, 11)), Ok(request));
+
+        let mut output = [0xa5; receipt::WINDOW_BYTES];
+        let reply = reply_to_received_request(
+            policy(),
+            envelope(request, 11),
+            Some((expected, &verified)),
+            &mut output,
+        )
+        .unwrap();
+        assert_eq!(reply.status(), receipt::Status::Unavailable);
+        assert_eq!(reply.inline_words(), [0, 0]);
+        assert!(output.iter().all(|&byte| byte == 0xa5));
+    }
 }
 
 #[test]

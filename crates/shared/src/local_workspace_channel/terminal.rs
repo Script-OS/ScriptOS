@@ -120,7 +120,8 @@ impl Terminal<'_> {
             return Err(catalog::Error::Shape);
         }
         let mut words = [0; super::MAX_DESCRIPTOR_WORDS];
-        words[..5].copy_from_slice(&local.descriptor_words());
+        let count = local.descriptor_word_count() as usize;
+        words[..count].copy_from_slice(&local.descriptor_words()[..count]);
         require_local_request_words(
             request,
             catalog::INTERFACE_ID,

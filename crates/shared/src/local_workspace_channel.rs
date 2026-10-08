@@ -153,6 +153,10 @@ pub fn normalize_request_words(
                 },
             ),
             catalog::READ_CATALOG_RANGE => (0, 3, Some(2), BorrowCopy::Output { bytes: words[1] }),
+            catalog::READ_RECORD_RANGE | catalog::READ_PROVENANCE_RANGE => {
+                (0, 7, Some(6), BorrowCopy::Output { bytes: words[5] })
+            }
+            catalog::READ_CONTENT_RANGE => (0, 8, Some(7), BorrowCopy::Output { bytes: words[6] }),
             _ => return Err(Error::UnsupportedOperation),
         }
     } else if interface_id == raw::RAW_STORE_SERVICE_INTERFACE_ID

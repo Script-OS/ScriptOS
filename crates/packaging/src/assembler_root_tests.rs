@@ -1688,7 +1688,7 @@ fn m1_normal_assembler_binds_local_role_raw_domain_and_peer_windows() {
             BootHandleSourceKind::M1SystemEndpointClient
         );
         assert_eq!(intent.source_root_index, NO_ROOT_INDEX);
-        let mask = if slot == 2 { 3 } else { 511 };
+        let mask = if slot == 2 { 31 } else { 511 };
         assert_eq!(
             machine.initial_handles[slot].publication,
             MachineHandlePublicationProfile::PeerEndpoint {

@@ -488,10 +488,12 @@ fn startup_check_matches_id_environment_and_rejects_boot_provisioning() {
                     .unwrap();
             let mut provisioned = startup.to_vec();
             provisioned.extend_from_slice(&binding.to_bytes());
-            provisioned[16..20].copy_from_slice(&232u32.to_le_bytes());
+            let provisioning_bytes = shared::startup_abi::ASSEMBLER_PROVISIONING_BYTES;
+            provisioned.resize(128 + provisioning_bytes, 0);
+            provisioned[16..20].copy_from_slice(&((128 + provisioning_bytes) as u32).to_le_bytes());
             provisioned[120..124].copy_from_slice(&2u32.to_le_bytes());
             provisioned[124..126].copy_from_slice(&128u16.to_le_bytes());
-            provisioned[126..128].copy_from_slice(&104u16.to_le_bytes());
+            provisioned[126..128].copy_from_slice(&(provisioning_bytes as u16).to_le_bytes());
             let header = StartupDataView::parse(&provisioned).unwrap().header();
             assert_eq!(
                 contract.check_startup_header(&header),
