@@ -40,11 +40,11 @@ fn package_boot_contract_has_five_dense_fresh_typed_handles_and_exact_rights() {
     assert_eq!((PACKAGE_GRANT_POLICY_REVISION, PACKAGE_QUEUE_UNITS), (6, 1));
     assert_eq!(
         PACKAGE_READY_CONTRACT_DOMAIN,
-        b"ScriptOS Package Recovery ReadyContract v6\0"
+        b"ScriptOS Package Recovery ReadyContract v8\0"
     );
     assert_eq!(
         M1_PACKAGE_READY_CONTRACT_DOMAIN,
-        b"ScriptOS Package Recovery ReadyContract v7\0"
+        b"ScriptOS Package Recovery ReadyContract v9\0"
     );
     assert_eq!(shared::package_catalog_service::INTERFACE_REVISION, 2);
     assert_eq!(
@@ -216,7 +216,7 @@ fn package_ready_digest_matches_independent_canonical_preimage() {
     use shared::raw_store_service as raw;
     assert_eq!(PACKAGE_CONTENT_QUERY_MAX_CLOSURE_BYTES, 1024 * 1024);
     assert_eq!(PACKAGE_CONTENT_QUERY_MAX_PROVENANCE_BYTES, 64 * 1024);
-    assert_eq!(PACKAGE_CONTENT_QUERY_MAX_RAW_CALLS, 2048);
+    assert_eq!(PACKAGE_CONTENT_QUERY_MAX_STORAGE_INVOCATIONS, 2048);
     let mut h = blake3::Hasher::new();
     h.update(PACKAGE_READY_CONTRACT_DOMAIN);
     h.update(&PACKAGE_ENTRY_CONTRACT_ID.bytes());
@@ -297,7 +297,7 @@ fn package_ready_digest_matches_independent_canonical_preimage() {
     u64le(&mut h, PACKAGE_MAX_HISTORY_RECORDS);
     u64le(&mut h, PACKAGE_CONTENT_QUERY_MAX_CLOSURE_BYTES);
     u64le(&mut h, PACKAGE_CONTENT_QUERY_MAX_PROVENANCE_BYTES);
-    u32le(&mut h, PACKAGE_CONTENT_QUERY_MAX_RAW_CALLS);
+    u32le(&mut h, PACKAGE_CONTENT_QUERY_MAX_STORAGE_INVOCATIONS);
     u64le(&mut h, catalog::OBSERVATION_HEADER_BYTES as u64);
     u64le(&mut h, catalog::MAX_OBSERVATION_BYTES as u64);
     u64le(&mut h, shared::bootstrap_catalog::MAX_BYTES as u64);

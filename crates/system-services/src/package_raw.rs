@@ -511,7 +511,8 @@ impl ContentQueryBudget {
                 .ok_or(WinnerRecordError::Capacity)?;
         }
         // All mappings are checked once. Range extraction reuses this query's private bytes;
-        // only the final Ref remains after the complete record walk.
+        // only the final Ref remains after the complete record walk. This Raw-call floor is a
+        // necessary condition; each actual call must also reserve its full nested Block bound.
         let needed = reads.checked_add(1).ok_or(WinnerRecordError::Capacity)?;
         if total > PACKAGE_CONTENT_QUERY_MAX_CLOSURE_BYTES || needed > u64::from(self.remaining) {
             return Err(WinnerRecordError::Capacity);
@@ -542,7 +543,11 @@ fn raw_query_call(
     let Some(budget) = budget else {
         return boot_invocation::raw_call(process_self, clock, endpoint, ticks, request, execute);
     };
-    if budget.remaining == 0 {
+    let reserved = raw_query_storage_work(
+        request,
+        shared::raw_store_service::RAW_STORE_SERVICE_MAX_OBJECT_BYTES,
+    )?;
+    if budget.remaining < reserved {
         return Err(ReadError::Capacity);
     }
     let now = execute(
@@ -562,8 +567,8 @@ fn raw_query_call(
                 KernelStatus::ResourceExhausted,
             )))?;
     end.ticks = core::cmp::min(end.ticks, budget.end.ticks);
-    budget.remaining -= 1;
-    boot_invocation::raw_call_with_deadline(
+    budget.remaining -= reserved;
+    let reply = boot_invocation::raw_call_with_deadline(
         process_self,
         clock,
         endpoint,
@@ -571,7 +576,36 @@ fn raw_query_call(
         ticks,
         request,
         execute,
-    )
+    )?;
+    // Only the exact typed successful terminal, after both custody closes, can settle a
+    // smaller bound. The trusted Raw provider verified the complete backing ObjectID and
+    // returns that object's total length, rather than the requested/copied range length.
+    // Failure, transport uncertainty and noncanonical results retain the full reservation.
+    if reply.status() == Status::Success && matches!(request, Request::ReadObjectRange { .. }) {
+        let completed = raw_query_storage_work(request, reply.inline_words()[0])?;
+        budget.remaining += reserved.checked_sub(completed).ok_or(ReadError::Body)?;
+    }
+    Ok(reply)
+}
+
+// One Raw Start plus the complete provider-side Block tree/object reads. Every logical
+// Block page can use all four attempts from the shared runtime retry contract. Direct
+// Buffer/control operations do not create ordinary IPC Invocations.
+fn raw_query_storage_work(request: Request, object_bytes: u64) -> Result<u32, ReadError> {
+    use shared::raw_store::RAW_STORE_TREE_PATH_MAX_PAGES;
+    use shared::raw_store_service::RAW_STORE_SERVICE_MAX_OBJECT_BYTES;
+    use shared::system_boot::C3_BOOTSTRAP_MAX_REQUEST_ATTEMPTS;
+    let path = RAW_STORE_TREE_PATH_MAX_PAGES as u64;
+    let reads = match request {
+        Request::DescribeSession { .. } => 0,
+        Request::ReadRef { .. } => path,
+        Request::ReadObjectRange { .. } if object_bytes <= RAW_STORE_SERVICE_MAX_OBJECT_BYTES => {
+            2 * path + 1 + object_bytes.div_ceil(RAW_STORE_PAGE_BYTES as u64).max(1)
+        }
+        _ => return Err(ReadError::Body),
+    };
+    u32::try_from(1 + reads * u64::from(C3_BOOTSTRAP_MAX_REQUEST_ATTEMPTS))
+        .map_err(|_| ReadError::Capacity)
 }
 
 /// Read one bounded component of the exact approved catalog publication. Only the provider
@@ -640,7 +674,7 @@ pub(crate) unsafe fn read_package_range_with(
     let (epoch, keys, count) = decode_current_trust(policy_preimage)?;
     let mut budget = ContentQueryBudget {
         end,
-        remaining: shared::system_boot::PACKAGE_CONTENT_QUERY_MAX_RAW_CALLS,
+        remaining: shared::system_boot::PACKAGE_CONTENT_QUERY_MAX_STORAGE_INVOCATIONS,
     };
     let session_request = Request::DescribeSession {
         buffer_offset: 0,

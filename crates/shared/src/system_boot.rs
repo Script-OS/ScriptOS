@@ -1394,9 +1394,11 @@ pub const PACKAGE_RAW_READ_OPERATIONS: [crate::kernel_abi::OperationId; 3] = [
 /// The record maximum and output window do not bound mapped payload or validation work.
 pub const PACKAGE_CONTENT_QUERY_MAX_CLOSURE_BYTES: u64 = 1024 * 1024;
 pub const PACKAGE_CONTENT_QUERY_MAX_PROVENANCE_BYTES: u64 = 64 * 1024;
-pub const PACKAGE_CONTENT_QUERY_MAX_RAW_CALLS: u32 = 2048;
-pub const PACKAGE_READY_CONTRACT_DOMAIN: &[u8] = b"ScriptOS Package Recovery ReadyContract v6\0";
-pub const M1_PACKAGE_READY_CONTRACT_DOMAIN: &[u8] = b"ScriptOS Package Recovery ReadyContract v7\0";
+/// Maximum cumulative Raw plus nested Block Starts for one content query.
+/// This is a local storage-work ceiling, not a global audit-window reservation.
+pub const PACKAGE_CONTENT_QUERY_MAX_STORAGE_INVOCATIONS: u32 = 2048;
+pub const PACKAGE_READY_CONTRACT_DOMAIN: &[u8] = b"ScriptOS Package Recovery ReadyContract v8\0";
+pub const M1_PACKAGE_READY_CONTRACT_DOMAIN: &[u8] = b"ScriptOS Package Recovery ReadyContract v9\0";
 
 pub const fn package_initial_handles() -> [RawHandle; PACKAGE_INITIAL_HANDLE_COUNT] {
     let kinds = [
@@ -1612,7 +1614,7 @@ fn package_ready_contract_digest_with(
     h.update(&PACKAGE_MAX_HISTORY_RECORDS.to_le_bytes());
     h.update(&PACKAGE_CONTENT_QUERY_MAX_CLOSURE_BYTES.to_le_bytes());
     h.update(&PACKAGE_CONTENT_QUERY_MAX_PROVENANCE_BYTES.to_le_bytes());
-    h.update(&PACKAGE_CONTENT_QUERY_MAX_RAW_CALLS.to_le_bytes());
+    h.update(&PACKAGE_CONTENT_QUERY_MAX_STORAGE_INVOCATIONS.to_le_bytes());
     h.update(&(catalog::OBSERVATION_HEADER_BYTES as u64).to_le_bytes());
     h.update(&(catalog::MAX_OBSERVATION_BYTES as u64).to_le_bytes());
     h.update(&(crate::bootstrap_catalog::MAX_BYTES as u64).to_le_bytes());
@@ -3454,20 +3456,20 @@ mod tests {
             hasher.update(&digest);
         }
         let digest = *hasher.finalize().as_bytes();
-        // C4 MM roster and Package v6 / Assembler v8 bind both actual heap consumers.
+        // C4 MM roster and Package v8 / Assembler v8 bind both actual heap consumers.
         // Same canonical fixture under default C3 and c4-memory-import feature unification.
         // The C4 Package/Identity Borrow attachments carry one operation ceiling unit, so this
         // pin moves with those Endpoint policies (see `package_invocation_rule`).
         // Pin moved with the §410–§423 user-authorized emulation window widening: the ready
         // contract digests hash the finite window constants, so any scaling of that family
         // moves this aggregate.
-        // The 16-page Package Raw owner window also changes its sealed Ready preimage.
+        // The 16-page Package Raw owner window and v8 Raw/Block work unit change this preimage.
         assert_eq!(
             digest,
             [
-                0x69, 0x6a, 0xb0, 0x41, 0x58, 0xab, 0x26, 0x07, 0x5c, 0xd5, 0x7f, 0x78, 0x48, 0x45,
-                0x7b, 0x7f, 0x97, 0xe2, 0x60, 0x4c, 0x9c, 0x2b, 0xb0, 0xb3, 0x4c, 0x32, 0x67, 0xec,
-                0xc0, 0xe0, 0xb6, 0x6c,
+                0x92, 0x7e, 0x17, 0x55, 0x72, 0x71, 0xcf, 0x29, 0x36, 0xd1, 0x02, 0xd0, 0x9b, 0xac,
+                0x38, 0x44, 0x58, 0x89, 0x7b, 0x55, 0x97, 0xdb, 0x85, 0xae, 0xdb, 0xdd, 0x0b, 0x51,
+                0x43, 0x59, 0x4c, 0x33,
             ]
         );
         std::println!("NAMED_READY_FACTS={digest:02x?}");

@@ -88,6 +88,8 @@ query 的本地 Raw-call 预检按实际单遍 mapping 加最终 Ref 计算；�
 
 本片必须把调用链实际最坏工作、在途数量和审计窗口余量对齐，再确定普通暂停水位、净维护额度与终止预留；维护仍受原审计和授权门，不绕过早期 Pending，不盲增2048窗口，不删完整 ObjectID 或以认证 header 替代 full closure。未知效果沿原 operation 停止/恢复。验收包括有限边界前的效果自由拒绝、已准入调用终结、维护交付、Ack后的恢复、超过一完整窗口的连续运行、满盘停止与normal/SYSTEM分别对账；原工件栈/页门一并核算。具体实现数值应由原调用链/真实工件成本给出，本计划不声称已交付。
 
+2026-10-09源码成本审读补充：当前99条、无Withdrawn的完整新批只退还99个创建序位置。一次成功的新Object/新claim Commit与Head CAS各重写完整Allocation树；在合法的1 GiB、1023个segment挂载下，每次为25个leaf加一个root。仅计原22个Raw请求、两次plan的最低48/30次Block Write及四次Flush，就新增至少104个Invocation，尚未计树读取或重试。因此该条件下维护不能净释放额度，高低水位或增大窗口本身不足以闭合持续交付；本片须交付支持profile的正净额度，或明确有限停止边界。此为源码条件算术，不表示当前96 MiB guest使用了这些树页，也不解释其Assembler未Ready。含Withdrawn时，退款必须按`cut - acknowledged_cut = delivered + withdrawn`核算，不能直接以批次记录数代替。整段Raw/Package预算、DescribeCapacity扫描和压力预留仍开放。
+
 ### A3 2.3d.1 — Package 已认证读取窗口
 
 现存Raw单次请求上限与Package verifier私有scratch均为64 KiB；本前置以原 `page_count` 投影16页 owner window，未引入profile字段、wire或持久缓存。唯一shared页数与其派生字节界必须同ELF linker/RootELF exact zeroed RW窗口、machine profile、MM imported owner、runtime exact Acquire回复、sealed root与Ready digest一致；Raw物理页/Index仍4 KiB。catalog/record/mapping fill按窗口分块，每次Raw仍验证整个backing ObjectID，Package仍完整验证mapping、Native/current trust、provenance、尾Ref/deadline后才发布。256 KiB fragment的payload算术由64次Raw×64页降至4次Raw×64页，需真实fragment脚本与新工件证明；不把此算术代签合法Native闭包或guest结果。每个Package root增加15页 Ordinary resident成本，必须以真实生成root/profile/ELF及原栈/页门核算。该项不证明整个query的跨层成本上限、DescribeCapacity扫描、维护/终止预留或连续压力；2.3d整体保持OPEN。
@@ -101,6 +103,16 @@ query 的本地 Raw-call 预检按实际单遍 mapping 加最终 Ref 计算；�
 须验证四次/三yield边界、第四次成功、typed错误原样立即停止及新实际Raw工件/原资源门。该子片仅把每页工作账的重试因子封为有限4，未决定整个Raw/Package query预算、高低水位、维护/终止余量、DescribeCapacity扫描或连续压力。2.3d整体保持OPEN。
 
 2026-10-09 2.3d.2实际有限验收：完整services-host-v27 313通过/0失败/0 ignored；633源冻结/before/after/current与producer-v13一致。真实生产handler测试覆盖混合Read背压共享四次、第四次成功、耗尽无末yield、原deadline、首Write/后续Write/两处共用Flush规则及cancel/custody/unknown立即停止。原七个custody函数逐字不变，commit_generation_plan仅错误类型名称改变；其余caller清理顺序经完整源码差分验证，没有伪称额外caller集成执行。producer20调用/17输出；新Raw原栈门65472/131072、Block12208/131072、kernel51 roots及HS123552/131072均通过。冻结后清理native-v13 1597965945字节，输出/FW不变。保留v26 fixture编译失败及外部reader历史，见[证据](evidence/20261009-a3-raw-block-retries.md)。没有新guest或跨层总工作/压力验收；2.3d及A3/M1仍开放。
+
+### A3 2.3d.3 — Package query 的 Raw/Block 累计工作
+
+本有限子片把既有 `ContentQueryBudget` 的2048额度改为一次query新增的Raw加nested Block Start上界；共用原counter与绝对deadline，不增加wire、缓存或parent。每次Raw Start前预扣：DescribeSession为1；ReadRef为 `1 + 4 × 8 = 33`；ReadObjectRange为 `1 + 4 × (8 + 8 + 1 + 64) = 325`。四次尝试、两条完整tree path、header及最大256 KiB backing object取自现有shared上限；所请求或所复制的短range不能减成本。余额不足在新Clock/Snapshot/Start前拒绝。原映射数量预检仍只是Raw-call必要下界，不能签作完整Block预算。
+
+只有原typed成功Terminal及两处custody close完成后，Range可按受信Raw provider完整ObjectID验证所得total结算 `1 + 4 × (8 + 8 + 1 + max(1, ceil(total/4096)))`，退还保守预扣的差额。失败、非canonical回复、未知transport或custody不退款；所有请求仍在原end内，末尾Ref也消费同账。Package Ready域更新以标识成本维度，原完整Native/current trust/provenance/mapping/尾Ref和late copyout门保持。
+
+须验证大backing object/小range、连续结算/末尾Ref、余额拒绝无新Start、失败/未知效果无退款和私有staging不发布，再对实际新ELF/profile、原栈/页门核验。本片只封Package已Ready只读query的Raw/Block工作，不限制Native MM工作或pre-Ready recovery，也不签DescribeCapacity扫描、Raw写plan整段预算、普通暂停/维护预留、全链早期Pending窗口安全或持续压力；1 MiB合法closure可能超过这个新的独立成本界，须明确支持范围；不得增加数值来迎合fixture。2.3d整体保持OPEN。
+
+2026-10-09 2.3d.3实际有限验收：四组host-v29合计2601通过/0失败/30 ignored，66 suites/64实际binary；633源before/after/frozen/current及producer14一致。新生产helper预算/custody测试与原完整query拒绝门均通过；原boot_invocation/runtime/bin逐字不变。producer20调用/17输出；新Package原栈126976/131072、kernel原51roots与HS123552/131072通过。实际窗口16页/startup713/639/711保持，native14冻结清理1597973337B，输出/FW不变。v28旧聚合Ready pin失败及原源码/binary保留，见[证据](evidence/20261009-a3-package-storage-budget.md)。strict SYSTEM9另验，2.3d及A3/M1继续OPEN。
 
 ### A3 2.3e — 原 Native sort 证明的源码闭包债务
 
