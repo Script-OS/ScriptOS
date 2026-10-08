@@ -3,6 +3,11 @@
 //! caller-owned destination; persist ObjectPuts that record and CAS-replaces Head. This does
 //! not call Package/Identity or publish Ready.
 
+use crate::boot_invocation::{
+    raw_next_operation as next_operation, raw_put_object as put_object,
+    raw_read_object as read_object, raw_read_ref as read_ref,
+    raw_require_success as require_success, raw_words as words,
+};
 use crate::{
     assembler_preparation::{self, RecoveredPreparation},
     boot_invocation,
@@ -13,9 +18,7 @@ use shared::bootstrap_preparation::{self as preparation, PreparationRecord, MAX_
 use shared::kernel_abi::RawHandle;
 use shared::raw_store::RAW_STORE_PAGE_BYTES;
 use shared::raw_store_service::{
-    RawStoreCommitDisposition, RawStoreEndpointRequest as Request,
-    RawStoreProviderStatus as Status, RawStoreRefObservation, RawStoreServiceReply,
-    RawStoreSessionObservation, RAW_STORE_REF_OBSERVATION_BYTES,
+    RawStoreEndpointRequest as Request, RawStoreSessionObservation,
     RAW_STORE_SESSION_OBSERVATION_BYTES,
 };
 use shared::system_boot::*;
@@ -106,14 +109,16 @@ pub(crate) unsafe fn read_boot_source_with(
         return Err(ReadError::Body);
     }
     let output = &mut destination[..source_bytes];
-    let (total, copied) = read_object(
-        object_id,
-        selection.source_bytes(),
-        buffer,
-        owner_page,
-        output,
-        &mut call,
-    )?;
+    let (total, copied) = unsafe {
+        read_object(
+            object_id,
+            selection.source_bytes(),
+            buffer,
+            owner_page,
+            output,
+            &mut call,
+        )
+    }?;
     if total != selection.source_bytes() || copied != source_bytes {
         return Err(ReadError::Body);
     }
@@ -206,7 +211,7 @@ pub(crate) unsafe fn recover_with<'a>(
         session.anchor_generation(),
         Ok(head),
         destination,
-        |id, output| {
+        |id, output| unsafe {
             read_object(
                 id,
                 MAX_BYTES as u64,
@@ -320,18 +325,21 @@ pub(crate) unsafe fn persist_with(
             });
         }
     }
-    let put_op = next_operation(session.anchor_generation())?;
-    let commit_anchor = put_object(
-        put_op,
-        object_id,
-        record,
-        buffer,
-        owner_page,
-        &mut *call.borrow_mut(),
-    )?;
+    let put_op = next_operation(session.anchor_generation()).map_err(Error::Source)?;
+    let commit_anchor = unsafe {
+        put_object(
+            put_op,
+            object_id,
+            record,
+            buffer,
+            owner_page,
+            &mut *call.borrow_mut(),
+        )
+    }
+    .map_err(Error::Source)?;
     let (expected_object_id, expected_ref_sequence) = expected_head.unwrap_or(([0; 32], 0));
     let reply = call.borrow_mut()(Request::CompareExchangeRef {
-        operation_id: next_operation(commit_anchor)?,
+        operation_id: next_operation(commit_anchor).map_err(Error::Source)?,
         ref_key: words(preparation::head_key()),
         expected_object_id: words(expected_object_id),
         expected_ref_sequence,
@@ -347,181 +355,6 @@ pub(crate) unsafe fn persist_with(
         object_id,
         ref_sequence: sequence,
     })
-}
-
-fn put_object(
-    operation_id: u64,
-    object_id: [u8; 32],
-    record: &[u8],
-    buffer: RawHandle,
-    owner_page: *mut u8,
-    call: &mut impl FnMut(Request) -> Result<RawStoreServiceReply, ReadError>,
-) -> Result<u64, Error<ReadError>> {
-    let total = record.len() as u64;
-    let reply = call(Request::BeginObjectPut {
-        operation_id,
-        expected_object_id: words(object_id),
-        total_bytes: total,
-    })
-    .map_err(Error::Source)?;
-    require_success(reply).map_err(Error::Source)?;
-    let [mut prefix, observed_total] = reply.inline_words();
-    if observed_total != total || prefix > total {
-        return Err(Error::Source(ReadError::Body));
-    }
-    while prefix < total {
-        let chunk = core::cmp::min(RAW_STORE_PAGE_BYTES as u64, total - prefix) as usize;
-        // SAFETY: the exclusive Ordinary owner mapping is live and no invocation is outstanding.
-        unsafe {
-            core::ptr::copy_nonoverlapping(
-                record.as_ptr().wrapping_add(prefix as usize),
-                owner_page,
-                chunk,
-            );
-        }
-        let reply = call(Request::WriteObjectChunk {
-            operation_id,
-            object_offset: prefix,
-            chunk_bytes: chunk as u64,
-            buffer_offset: 0,
-            buffer,
-        })
-        .map_err(Error::Source)?;
-        if let Err(error) = require_success(reply) {
-            // Only a canonical provider rejection after successful terminal/close permits Abort.
-            // A transport, custody or progress error has unknown effects: leave it to D90/recovery.
-            abort_put(operation_id, call).map_err(Error::Source)?;
-            return Err(Error::Source(error));
-        }
-        let [accepted, observed_total] = reply.inline_words();
-        if observed_total != total || accepted != prefix + chunk as u64 {
-            return Err(Error::Source(ReadError::Body));
-        }
-        prefix = accepted;
-    }
-    let reply = call(Request::CommitObjectPut { operation_id }).map_err(Error::Source)?;
-    require_success(reply).map_err(Error::Source)?;
-    let [anchor, disposition] = reply.inline_words();
-    match RawStoreCommitDisposition::from_raw(disposition) {
-        Some(RawStoreCommitDisposition::New | RawStoreCommitDisposition::Deduplicated)
-            if anchor != 0 && anchor != u64::MAX =>
-        {
-            Ok(anchor)
-        }
-        _ => Err(Error::Source(ReadError::Body)),
-    }
-}
-
-fn abort_put(
-    operation_id: u64,
-    call: &mut impl FnMut(Request) -> Result<RawStoreServiceReply, ReadError>,
-) -> Result<(), ReadError> {
-    require_success(call(Request::AbortObjectPut { operation_id })?)
-}
-
-fn next_operation(anchor: u64) -> Result<u64, Error<ReadError>> {
-    match anchor.checked_add(1) {
-        Some(id) if id != u64::MAX => Ok(id),
-        _ => Err(Error::Source(ReadError::Body)),
-    }
-}
-
-unsafe fn read_ref(
-    key: [u8; 32],
-    buffer: RawHandle,
-    owner_page: *const u8,
-    call: &mut impl FnMut(Request) -> Result<RawStoreServiceReply, ReadError>,
-) -> Result<Option<([u8; 32], u64)>, ReadError> {
-    let reply = call(Request::ReadRef {
-        ref_key: words(key),
-        buffer_offset: 0,
-        buffer,
-    })?;
-    if reply.status() == Status::NotFound {
-        return Ok(None);
-    }
-    require_success(reply)?;
-    // SAFETY: the caller guarantees the exact MM owner mapping; raw_call completed original
-    // TakeResult and both closes before success. Failed/noncanonical replies never read the page.
-    let bytes = unsafe { core::slice::from_raw_parts(owner_page, RAW_STORE_REF_OBSERVATION_BYTES) };
-    let reference = RawStoreRefObservation::from_le_bytes(bytes.try_into().unwrap())
-        .filter(|reference| reply.matches_ref_observation(*reference))
-        .ok_or(ReadError::Body)?;
-    Ok(Some((reference.object_id(), reference.ref_sequence())))
-}
-
-fn read_object(
-    object_id: [u8; 32],
-    maximum_bytes: u64,
-    buffer: RawHandle,
-    owner_page: *const u8,
-    output: &mut [u8],
-    call: &mut impl FnMut(Request) -> Result<RawStoreServiceReply, ReadError>,
-) -> Result<(u64, usize), ReadError> {
-    if output.is_empty() {
-        return Err(ReadError::Body);
-    }
-    let mut offset = 0usize;
-    let mut total = None;
-    loop {
-        let mut chunk = core::cmp::min(RAW_STORE_PAGE_BYTES, output.len() - offset);
-        if let Some(total) = total {
-            let remaining = (total as usize).saturating_sub(offset);
-            chunk = core::cmp::min(chunk, remaining);
-        }
-        if chunk == 0 {
-            return Ok((total.unwrap_or(offset as u64), offset));
-        }
-        let reply = call(Request::ReadObjectRange {
-            object_id: words(object_id),
-            object_offset: offset as u64,
-            requested_bytes: chunk as u64,
-            buffer_offset: 0,
-            buffer,
-        })?;
-        require_success(reply)?;
-        let [observed_total, copied] = reply.inline_words();
-        if copied == 0 || copied > chunk as u64 {
-            return Err(ReadError::Body);
-        }
-        match total {
-            None => {
-                if observed_total == 0 || observed_total > maximum_bytes {
-                    return Ok((observed_total, 0));
-                }
-                total = Some(observed_total);
-            }
-            Some(known) if known != observed_total => return Err(ReadError::Body),
-            Some(_) => {}
-        }
-        let copied = copied as usize;
-        let known = total.unwrap();
-        if (offset as u64)
-            .checked_add(copied as u64)
-            .is_none_or(|end| end > known)
-        {
-            return Err(ReadError::Body);
-        }
-        // SAFETY: successful original terminal delivery restored this owner mapping. The bounded
-        // copy ends before the next invocation; recover checks exact total/copy/raw ID.
-        let bytes = unsafe { core::slice::from_raw_parts(owner_page, copied) };
-        output[offset..offset + copied].copy_from_slice(bytes);
-        offset += copied;
-        if offset as u64 == known || offset == output.len() {
-            return Ok((known, offset));
-        }
-    }
-}
-
-fn require_success(reply: RawStoreServiceReply) -> Result<(), ReadError> {
-    match reply.status() {
-        Status::Success => Ok(()),
-        status => Err(ReadError::Provider(status)),
-    }
-}
-
-fn words(bytes: [u8; 32]) -> [u64; 4] {
-    core::array::from_fn(|i| u64::from_le_bytes(bytes[i * 8..i * 8 + 8].try_into().unwrap()))
 }
 
 #[cfg(test)]

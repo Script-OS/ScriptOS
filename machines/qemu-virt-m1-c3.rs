@@ -1070,6 +1070,72 @@ pub fn audit_initial_handle_policies(
     Some(handles)
 }
 
+/// The existing SYSTEM Audit row gains only its native durable consumer's two clients.
+pub const fn m1_audit_initial_handle_intents(
+) -> [InitialHandleIntent; boot::M1_AUDIT_INITIAL_HANDLE_COUNT] {
+    let mut intents = [AUDIT_INITIAL_HANDLE_INTENTS[0]; boot::M1_AUDIT_INITIAL_HANDLE_COUNT];
+    let mut index = 0;
+    while index < boot::AUDIT_INITIAL_HANDLE_COUNT {
+        intents[index] = AUDIT_INITIAL_HANDLE_INTENTS[index];
+        index += 1;
+    }
+    intents[0].rights = shared::kernel_abi::PROCESS_KNOWN_RIGHTS;
+    intents[boot::M1_AUDIT_RAW_CLIENT_SLOT as usize] = InitialHandleIntent {
+        target_slot: boot::M1_AUDIT_RAW_CLIENT_SLOT,
+        source_kind: BootHandleSourceKind::EndpointClient,
+        resource_key: RAW_STORE_SERVICE_RESOURCE_KEY,
+        source_root_index: C3_RAW_STORE_ROOT_INDEX,
+        interface_revision: shared::raw_store_service::RAW_STORE_SERVICE_INTERFACE_REVISION,
+        rights: shared::kernel_abi::ENDPOINT_RIGHT_INVOKE,
+        operation_budget: 1,
+        delegation_depth: 0,
+        resource_units: RAW_STORE_SERVICE_ENDPOINT_QUEUE_UNITS,
+        interface_id: shared::raw_store_service::RAW_STORE_SERVICE_INTERFACE_ID,
+    };
+    intents[boot::M1_AUDIT_MEMORY_CLIENT_SLOT as usize] = InitialHandleIntent {
+        target_slot: boot::M1_AUDIT_MEMORY_CLIENT_SLOT,
+        source_kind: BootHandleSourceKind::EndpointClient,
+        resource_key: MM_SYSTEM_MEMORY_RESOURCE_KEY,
+        source_root_index: C3_MM_ROOT_INDEX,
+        interface_revision: C4_MM_SYSTEM_MEMORY_INTERFACE_REVISION,
+        rights: shared::kernel_abi::ENDPOINT_RIGHT_INVOKE,
+        operation_budget: 1,
+        delegation_depth: 0,
+        resource_units: MM_SYSTEM_MEMORY_ENDPOINT_QUEUE_UNITS,
+        interface_id: MM_SYSTEM_MEMORY_INTERFACE_ID,
+    };
+    intents
+}
+
+pub fn m1_audit_initial_handle_policies(
+    digest: [u8; 32],
+) -> Option<[MachineInitialHandlePolicy; boot::M1_AUDIT_INITIAL_HANDLE_COUNT]> {
+    let collector = audit_initial_handle_policies(digest)?;
+    let mut handles = [collector[0]; boot::M1_AUDIT_INITIAL_HANDLE_COUNT];
+    handles[..collector.len()].copy_from_slice(&collector);
+    for (index, handle) in handles.iter_mut().enumerate() {
+        handle.handle_index = index as u32;
+    }
+    Some(handles)
+}
+
+pub const fn m1_audit_raw_bulk_profile(
+    owner_mapping_index: u32,
+) -> Option<MachineBulkBufferWindowProfile> {
+    if owner_mapping_index >= MAX_ROOT_IMAGE_MAPPINGS as u32 {
+        return None;
+    }
+    Some(MachineBulkBufferWindowProfile {
+        profile_key: boot::M1_AUDIT_RAW_PROFILE_KEY,
+        owner_mapping_index,
+        endpoint_client_slot: boot::M1_AUDIT_RAW_CLIENT_SLOT,
+        page_count: 1,
+        mode: MachineBulkBufferMode::WriteTransferred,
+        buffer_operation_budget: 1,
+        buffer_deadline_window_ticks: u64::MAX / 2,
+    })
+}
+
 pub fn entropy_initial_handle_policies(
     initial_handle_plan_digest: [u8; 32],
 ) -> Option<[MachineInitialHandlePolicy; ENTROPY_INITIAL_HANDLE_COUNT]> {
@@ -2340,8 +2406,8 @@ pub fn m1_root_memory<const N: usize>(
 
 /// All nine exclusive provider domains are fixed before Native compilation. Package,
 /// Identity and Credential have their existing read subsets; both Assemblers have the
-/// preparation subset without ReleaseObject. Future Audit/VFS/Environment consumers only
-/// have DescribeSession here; their actual grants and transport require separate approval.
+/// preparation subset without ReleaseObject. SYSTEM Audit has its durable-batch subset. NORMAL Audit/VFS/Environment retain
+/// DescribeSession-only reserved domains until their independent transports are installed.
 pub fn m1_raw_store_root_profile() -> shared::boot_policy::M1RawStoreRootBuildProfile {
     use shared::boot_policy::{
         M1RawStoreCallerBinding, M1RawStorePolicyProfile, M1RawStoreRootBuildProfile,
@@ -2351,14 +2417,14 @@ pub fn m1_raw_store_root_profile() -> shared::boot_policy::M1RawStoreRootBuildPr
     use shared::raw_store_service::raw_store_boot_operation_mask;
     use shared::system_boot::{
         ASSEMBLER_RAW_OPERATIONS, CREDENTIAL_RAW_READ_OPERATIONS, IDENTITY_RAW_READ_OPERATIONS,
-        PACKAGE_RAW_READ_OPERATIONS,
+        M1_AUDIT_RAW_OPERATIONS, PACKAGE_RAW_READ_OPERATIONS,
     };
     let masks = [
         raw_store_boot_operation_mask(&PACKAGE_RAW_READ_OPERATIONS).unwrap(),
         raw_store_boot_operation_mask(&IDENTITY_RAW_READ_OPERATIONS).unwrap(),
         raw_store_boot_operation_mask(&CREDENTIAL_RAW_READ_OPERATIONS).unwrap(),
         raw_store_boot_operation_mask(&ASSEMBLER_RAW_OPERATIONS).unwrap(),
-        1,
+        raw_store_boot_operation_mask(&M1_AUDIT_RAW_OPERATIONS).unwrap(),
         raw_store_boot_operation_mask(&ASSEMBLER_RAW_OPERATIONS).unwrap(),
         1,
         1,

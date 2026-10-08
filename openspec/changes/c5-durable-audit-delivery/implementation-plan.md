@@ -1,7 +1,7 @@
 # Implementation Plan: 有界异步审计
 
-> 状态：A1 local window / typed wire 有限实施已复审；A2–A4 runtime NOT IMPLEMENTED。本文件是umbrella plan的逐片展开，不是第二份进度账本。实际进展投影到当前tasks，并在plan回填证据；不能以本地窗口代签持续持久交付。
-> 权威：[M1运行组成](../../../docs/architecture/lifecycle/m1-runtime-composition.md)、[D139](../../../docs/decisions/D139-m1-runtime-composition.md)。共同的规格产出、资源和验收规则见[实施总交接](../poc-to-target-cutover/m1-implementation-handoff.md)。下列语义名不是已分配opcode；标为“计划”的文件尚不存在。
+> 状态：A1 local window / typed wire已复审；A2 SYSTEM native首批/完整Raw回读/两个原盘重启已验收；NORMAL B3与A3–A5仍开放，完整M1未完成。本文件展开逐片合同，实际进展投影到tasks；首批成功不代签持续交付或资源门。
+> 权威：[M1运行组成](../../../docs/architecture/lifecycle/m1-runtime-composition.md)、[D139](../../../docs/decisions/D139-m1-runtime-composition.md)。共同的规格产出、资源和验收规则见[实施总交接](../poc-to-target-cutover/m1-implementation-handoff.md)。下列语义名的实际wire以唯一shared codec与接口规格为准，有限实现与运行验收分别记录。
 
 ## Scope and files
 
@@ -10,11 +10,12 @@
 - `crates/shared/src/audit_record.rs`
 - `crates/shared/src/raw_store_service.rs`
 - `crates/sos-kernel/src/ipc.rs`
-- `docs/interfaces/kernel-abi/audit-record-v1.1.md`
+- `docs/interfaces/kernel-abi/audit-record-v2.1.md`
 
-计划新增（实现前按邻近模块组织确认，不复制legacy服务）：
+A2实施新增文件（当前SYSTEM有限运行验收见本节末尾）：
 
 - `crates/shared/src/audit_checkpoint.rs`
+- `crates/system-services/src/audit_persistence.rs`
 - `docs/interfaces/service-protocols/audit-checkpoint-v1.0.md`
 
 ## Ordered slices
@@ -41,7 +42,16 @@
 | 必须验收 | T1每个持久边界恢复/重复ack；T3 SYSTEM真实raw写入并回读，T6 Head前后强停重启；记录业务成功可早于durable。 |
 | 交接给 | A3/A4；BP4交互前置与I2业务cut |
 
-生产接线前置：当前 `audit.rs` 只把记录 Drain 到易失 spool，尚未消费 A1 的 ReadProgress/SealPrefix/AcknowledgePrefix；其启动合同只交付 AuditStream 与时钟。现有 C3 raw domain binding 为空，C4 四个 binding 仅属 Package/Identity/Credential/assembler。A2 须在同一 machine-approved 启动画像中给 SYSTEM Audit 唯一 raw domain、endpoint 与 ObjectPut/ReadRef/ReadObjectRange/RefCAS 所需最小 operation mask，再让 Audit 按原 operation ID/请求意图完成批次对象、Head CAS、exact ack 与恢复；不能借用别的 root 的 domain 或把无授权 codec 当作持久 sink。此授权/consumer 接线属于 A2 原任务，保持 2.2 未完成。
+生产接线前置：正式 M1 九 caller 的唯一 RawStore profile 已预留 `SystemAudit` domain 5，原 mask 仅 DescribeSession；C3 empty/C4 四 binding 是历史合同，不能代替当前 M1 授权源。A2 在这同一机器画像中扩展该行的最小 ObjectPut/ReadRef/ReadObjectRange/RefCAS 子集及无 Buffer 的 DescribeCapacity sink 探测，SYSTEM Audit 追加 Raw/MM client、一个 Ordinary owner 页和固定批次头页，保持2048记录 spool。Ready 仍表示 collecting，在 RawStore 后续启动前发布；原端点图仅为 exact Audit v2 Raw client 承认 post-Ready sink edge，MM bulk 仅为此 owner 承认 post-Ready 初始化。先 collecting Ready/Drain，原只读探测成功后再取得 MM window；只重试能够证明没有创建 Invocation 的探测 Start 拒绝，不重试未知调用。保留 provider Published/Live/Ready、sealed profile/slot/ObjectRef、resident/layout、grant/custody 联合门，旧 Audit/其他 client 不获得豁免。NORMAL collector 不继承 SYSTEM MM/Raw 权限，其持久通道由 B3 另验。批次必须整理为创建序，使用 A1 原子 cut 的子前缀 seal，不越过较早 Pending、不丢已 Drain suffix。接线前置阶段的写入codec/原始持久边界host验证仅为有限实现证据，当时尚未签署SYSTEM native运行/完整回读或新mount恢复；该阶段2.2保持OPEN。2026-10-09当前SYSTEM有限T3/T6验收见本节末尾，A3连续压力仍开放。
+
+
+实际 native v5 已通过 collecting Ready 至 role7；首次 ReadProgress 在同一 Audit frame 返回 `StalePermit(17)`，尚无 seal/Head/ack。原因是 runtime 误用 initial whole-table snapshot：MM window 与正常 IPC 分配、关闭槽位均会改变当前 table。A2 仅修正 AuditStream runtime 入口，保留 immutable activation binding 和 live capability 联合门；初始发布的整表校验及 Ready 原门不变。materializer 已按 exact v2 选择329页 spool，旧 collector 保持328页。上述 Ready 和失败观察均不是 T3/T6 成功证据，2.2 仍 OPEN。
+
+native v6 的实际诊断已观察到 ReadProgress/Seal99，但尚无 Head/ack。放行可恢复的缺页异常后，RawStore 的第19次 nested Block Start 返回 `AuditUnavailable(20)`，随后原 RawStore 声明退出；未观察到容量失败 handler，不能据此认定2048创建序窗口已满，也不声称 D90 已提交。只读完整 Raw mount 校验仍为 HeadAbsent。源码中有一个独立、确定的 consumer 缺口：Audit 同步等待 Raw/MM 时不 Drain，Invocation 关闭不释放待交付 Terminal capsule，只有原 Drain 释放该槽位。A2 正在修正为原 typed WaitMany 同时等待 Invocation Terminal 和 AuditStream readable，在固定 spool 未使用尾部继续 Drain；封存批次及已保留后缀不得修改。WaitMany 只给状态观察，真正完成仍重走原 WaitOne/TakeResult；沿用原 deadline、cancel、同 operation grace/reap、snapshot close 和未知效果停止。spool 满时显式停止，A3 的普通压力暂停、维护预留和净额度仍单独 OPEN。该修正须经新 host/native、实际持久回读和原磁盘重启验收；旧 v14 证据不能代签新实现。
+
+native v7 的实际首次 ack 尝试在约98秒主动声明 Audit 退出（stage7），仅观察到 Ready1–7，尚无 ReadProgress/Seal；只读完整 Raw mount 校验仍为 HeadAbsent。新 consumer 的 host mock 没有覆盖正式入口：生产 WaitMany 两源准入仅支持 Entropy 的 Invocation/Random Endpoint，Audit 的 Invocation/AuditStream 组合被拒绝。A2 须补齐 exact SYSTEM Audit v2 的联合 prepare/revalidate/commit，复用原 Invocation provenance/deadline/custody 门及 AuditStream immutable activation/live capability 门，使用同一个 WaitCore；不得放宽成任意两源等待。此接线缺口已由源码确认，但该次 stage7 不单独证明唯一原因。v15 host/v7 工件保留为前置诊断，修正后重新绑定 host/native/guest。
+
+2026-10-09 A2有限运行验收：完整host-v17为2589通过/0失败/30 ignored；实际producer-v8完成20次构建调用、保留17个工件，633项源输入一致。SYSTEM Audit v2的exact Invocation/AuditStream WaitMany复用原Invocation provenance/deadline/custody、Stream immutable activation/live capability和同一WaitCore。首次真实Head/ack99、Head前停点及其原盘重启、Head后未ack停点及其原盘重启均通过；所有已发布批次完整回读65136字节/16页/99条，新Raw session为3。Head前恢复的previous为空，Head后恢复的previous为原session2的Head对象及Ref sequence24；该旧批次从恢复盘另行完整回读，99条投影与原盘一致。见[证据与边界](evidence/20261009-a2-system-durable-restart.md)。上文v5–v7失败为保留的历史诊断；本轮只关闭2.2的SYSTEM有限合同，NORMAL B3、同stream连续批次、A3–A5、strict SYSTEM9/full M1仍开放。
 
 ### A3 — 有限资源及压力暂停闭环
 
@@ -53,6 +63,15 @@
 | 必须验收 | T1压力边界及恢复；T2真实栈/页；T3超过一个完整窗口的持续业务、high-water暂停仍可落盘/终结、低水位恢复；normal/SYSTEM分别对账；不以一批成功证明持续运行。 |
 | 交接给 | B4/BP4/D4；J资源矩阵 |
 
+已核源码的 startup/recovery 成本项：A2 的无 Buffer `DescribeCapacity` 仍扫描该 domain claim range，
+每个 claim 再经原 Object 索引查找；无重试调用数为 Raw=1、Block=`R_domain_range + Σ H_object_lookup(i)`。
+QueueExhausted 重试另计。同一 probe 尚 Pending 时，这些 nested Block 记录不能由 Ack 越过早期洞；
+必须纳入 A3 持续压力、满存储与重启预算。此处是源码成本账，尚无实际窗口溢出证据。
+
+已核到 A3 的另一个具体残留：Arena 以 `next_sequence - acknowledged_cut - 1` 核 outstanding，但 ledger 的容量失败 fact 校验仍要求 `attempted_sequence == capacity + 1`。成功 ack 后再次满窗时该等式不成立，原有效容量失败会被当作 StalePermit；暂停、维护预留和原容量失败闭包须在 A3 一起修正与验收。这不是当前 A2 首批未 ack 的 timeout 原因。
+
+2026-10-09实际producer-v8 SYSTEM kernel资源门另发现独立债务：沿原formal-abi callgraph/depth块及实际ELF预算，bootstrap为64272/65536字节，51个runtime roots中50通过；`formal_progress_generation_exit_rust`为529280字节，超过507904字节上限。主要frame为D130 `scan_d130_reclaim`的488848字节观察缓存（2560个resident slots）；Audit Invocation wait为27088、AuditStream为19104，均通过。A3须压缩原D130只读扫描缓存并保留exact observation、owner/reservation、PTE反向闭包及全部计数/摘要，补真实共享alias回归与新工件栈证明；不得提高预算或把该修复混入A2。失败收据保留在A2证据归档，完整M1资源门保持拒绝。
+
 ### A4 — 启动与关机checkpoint consumer
 
 | 项目 | 合同 |
@@ -62,6 +81,17 @@
 | 拒绝/失败/恢复 | 旧代/旧cut不能开交互门；Pending业务未终结不能伪seal；sink失效关闭依赖准入，原业务结果不撤销；不能同步等自己的Terminal。 |
 | 必须验收 | T3无用户启动门及真实登录前查询；T4缺一侧checkpoint拒绝、长期调用不误判；与I2联验raw Close前业务cut完成。 |
 | 交接给 | D4、I2、J1 |
+
+### A5 — D90 TerminationFact 无权限投影与持久交接
+
+| 项目 | 合同 |
+|---|---|
+| 前置 | D90 既有 BootGenerationLedger/`TerminationFact` 合同；A2 提供的 Raw operation transport、授权路径及其原始未知效果恢复合同。A5 是独立开放工作项；不得把 A5 的事实投影混入 A2 的 `InvocationTerminal` record。 |
+| 交付与提交点 | 定义一个有版本、字段 allowlist 的无权限 `TerminationFact` 投影，并接入生产 `crates/system-services/src/bin/audit.rs` consumer。Audit 在事实经 D90 提交后异步读取并持久提交该投影；A5 单独定义投影的持久表示、提交边界和恢复语义，可复用 A2 交付的原始 Raw operation 路径，但持久证据必须能在恢复时识别为精确 TerminationFact 投影，不能把 A2 的 Head/ack 本身视作其证明。投影不得复制内部 attachment、`RawHandle`、capability/grant 或权限凭据；也不得把单个 fact 解释为 cleanup completion。RAM ledger 的存在/Drain 不代表 durable。 |
+| 拒绝/失败/恢复 | D90 不调用或等待 Audit、用户态 copyout、分配、IPC、磁盘或持久确认。Audit 不可用/Raw 结果未知时，D90 仍按既有路径完成；Audit 不得凭 RAM 观察声称已持久、清除事实或跳过原 Raw 未知效果恢复规则。未确认的投影保持未提交状态；只在已定义的原始持久边界后报告 durable。 |
+| 必须验收 | 真实 D90→ledger→Audit service 路径（不得只验 harness）；在 Audit 不可用时验证 D90 完成不等待上述用户态/持久操作；Audit 恢复后读取 exact ledger fact，验证投影不含权限附件且不冒充 cleanup completion；真实 Raw 持久写入和完整回读；新 Raw mount/新 Audit 实例只从有效 durable Head 恢复已提交投影，孤立对象不得算恢复成功。至少覆盖 durable 前后重启边界，并证明 RAM ledger 本身未被当作落盘证据。A2/A4 与 A5 分别验收，A2/A4 证据不能代签 A5。 |
+| 交接给 | A4 首次用户激活/启动 checkpoint gate；后续关机与持久审计闭合。 |
+
 
 ## Exit and evidence
 

@@ -19,6 +19,8 @@ pub mod assembler_raw;
 #[cfg(any(target_os = "scriptos", test))]
 pub mod assembler_runtime;
 #[cfg(any(target_os = "scriptos", test))]
+pub mod audit_persistence;
+#[cfg(any(target_os = "scriptos", test))]
 mod boot_invocation;
 #[cfg(all(feature = "c4-memory-import", any(target_os = "scriptos", test)))]
 pub mod bootstrap_heap;

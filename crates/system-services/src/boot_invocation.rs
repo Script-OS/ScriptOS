@@ -1,17 +1,25 @@
 //! Shared invocation cleanup for Native boot clients. Each caller supplies
 //! its actual initial clock and bounded grace; this module performs no role or retry selection.
 use runtime_native::trap::{
-    BootMonotonicInstant, ControlBufferSnapshot, InvocationTakeResultDelivery, IpcWaitResult,
-    KernelCallError, KernelCallSuccess, RawStoreInvocation, TrapCall,
+    BootMonotonicInstant, ControlBufferSnapshot, InvocationStartResult,
+    InvocationTakeResultDelivery, IpcWaitResult, KernelCallError, KernelCallSuccess,
+    RawStoreInvocation, TrapCall,
 };
 use shared::kernel_abi::{
     AbsoluteDeadline, InvocationResultEnvelope, KernelStatus, RawHandle,
     INVOCATION_RESULT_ENVELOPE_MAX_BYTES,
 };
-use shared::raw_store_service::{
-    RawStoreEndpointRequest as Request, RawStoreProviderStatus as Status,
-    RawStoreServiceProtocolError, RawStoreServiceReply,
+use shared::memory_service::{
+    MmSystemMemoryProtocolError, MmSystemMemoryProviderStatus, MmSystemMemoryReply,
+    MmSystemMemoryRequest, MmSystemMemoryRequestId,
 };
+use shared::raw_store::RAW_STORE_PAGE_BYTES;
+use shared::raw_store_service::{
+    RawStoreCommitDisposition, RawStoreEndpointRequest as Request,
+    RawStoreProviderStatus as Status, RawStoreRefObservation, RawStoreServiceProtocolError,
+    RawStoreServiceReply, RAW_STORE_REF_OBSERVATION_BYTES,
+};
+use shared::system_boot::C3_BOOTSTRAP_MAX_REQUEST_ATTEMPTS;
 
 pub(crate) fn deadline(
     clock: RawHandle,
@@ -80,6 +88,9 @@ pub(crate) fn take_terminal(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RawCallError {
     Kernel(KernelCallError),
+    /// Canonical Start rejection before any Invocation exists, after descriptor close succeeds.
+    /// Never emitted for a terminal, transport uncertainty or noncanonical Start success.
+    StartRefused(KernelStatus),
     Protocol(RawStoreServiceProtocolError),
     Provider(Status),
     Body,
@@ -128,7 +139,7 @@ pub(crate) fn raw_call_with_deadline(
                 .map_err(KernelCallError::Kernel)
                 .and_then(&mut *execute)
                 .and_then(|result| RawStoreInvocation::from_call_success(request, result))
-                .map_err(RawCallError::Kernel)?;
+                .map_err(raw_start_error)?;
         return finish_raw(start, Ok(()), end, clock, grace_ticks, execute);
     }
     let descriptor = request
@@ -157,10 +168,17 @@ pub(crate) fn raw_call_with_deadline(
         .and_then(KernelCallSuccess::expect_empty);
     let invocation = match (start, snapshot_close) {
         (Ok(invocation), _) => invocation,
-        (Err(error), Ok(())) => return Err(RawCallError::Kernel(error)),
+        (Err(error), Ok(())) => return Err(raw_start_error(error)),
         (Err(_), Err(_)) => return Err(RawCallError::Kernel(KernelCallError::NonCanonicalSuccess)),
     };
     finish_raw(invocation, snapshot_close, end, clock, grace_ticks, execute)
+}
+
+fn raw_start_error(error: KernelCallError) -> RawCallError {
+    match error {
+        KernelCallError::Kernel(status) => RawCallError::StartRefused(status),
+        error => RawCallError::Kernel(error),
+    }
 }
 
 fn finish_raw(
@@ -184,4 +202,425 @@ fn finish_raw(
     invocation
         .decode_result(result.map_err(RawCallError::Kernel)?)
         .map_err(RawCallError::Protocol)
+}
+
+// Shared RawStore owner-window I/O. Callers supply their authenticated session/domain and
+// exact synchronous request driver; no reference to the transferred window spans a call.
+
+/// Stream one immutable payload through the original exclusive MM owner page.
+///
+/// # Safety
+/// `owner_page` must name a live, aligned, exclusive Ordinary RW page corresponding to `buffer`.
+/// `record` cannot overlap that page. `call` must finish the original synchronous invocation and
+/// return its custody before success or a canonical provider rejection; on transport/custody
+/// error no later access, abort, or replay is permitted. No owner-page reference may span IPC.
+pub(crate) unsafe fn raw_put_object(
+    operation_id: u64,
+    object_id: [u8; 32],
+    record: &[u8],
+    buffer: RawHandle,
+    owner_page: *mut u8,
+    call: &mut impl FnMut(Request) -> Result<RawStoreServiceReply, RawCallError>,
+) -> Result<u64, RawCallError> {
+    let total = record.len() as u64;
+    let reply = call(Request::BeginObjectPut {
+        operation_id,
+        expected_object_id: raw_words(object_id),
+        total_bytes: total,
+    })?;
+    raw_require_success(reply)?;
+    let [mut prefix, observed_total] = reply.inline_words();
+    if observed_total != total || prefix > total {
+        return Err(RawCallError::Body);
+    }
+    while prefix < total {
+        let chunk = core::cmp::min(RAW_STORE_PAGE_BYTES as u64, total - prefix) as usize;
+        // SAFETY: the exclusive Ordinary owner mapping is live and no invocation is outstanding.
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                record.as_ptr().wrapping_add(prefix as usize),
+                owner_page,
+                chunk,
+            );
+        }
+        let reply = call(Request::WriteObjectChunk {
+            operation_id,
+            object_offset: prefix,
+            chunk_bytes: chunk as u64,
+            buffer_offset: 0,
+            buffer,
+        })?;
+        if let Err(error) = raw_require_success(reply) {
+            // Only a canonical provider rejection after successful terminal/close permits Abort.
+            // A transport, custody or progress error has unknown effects: leave it to D90/recovery.
+            raw_abort_put(operation_id, call)?;
+            return Err(error);
+        }
+        let [accepted, observed_total] = reply.inline_words();
+        if observed_total != total || accepted != prefix + chunk as u64 {
+            return Err(RawCallError::Body);
+        }
+        prefix = accepted;
+    }
+    let reply = call(Request::CommitObjectPut { operation_id })?;
+    raw_require_success(reply)?;
+    let [anchor, disposition] = reply.inline_words();
+    match RawStoreCommitDisposition::from_raw(disposition) {
+        Some(RawStoreCommitDisposition::New | RawStoreCommitDisposition::Deduplicated)
+            if anchor != 0 && anchor != u64::MAX =>
+        {
+            Ok(anchor)
+        }
+        _ => Err(RawCallError::Body),
+    }
+}
+
+pub(crate) fn raw_abort_put(
+    operation_id: u64,
+    call: &mut impl FnMut(Request) -> Result<RawStoreServiceReply, RawCallError>,
+) -> Result<(), RawCallError> {
+    raw_require_success(call(Request::AbortObjectPut { operation_id })?)
+}
+
+pub(crate) fn raw_next_operation(anchor: u64) -> Result<u64, RawCallError> {
+    match anchor.checked_add(1) {
+        Some(id) if id != u64::MAX => Ok(id),
+        _ => Err(RawCallError::Body),
+    }
+}
+
+/// Observe the domain-local Ref through its original exclusive MM owner page.
+///
+/// # Safety
+/// `owner_page` is the live aligned Ordinary RW page for `buffer`, without aliases. `call`
+/// returns only after the original synchronous invocation restores custody; failed/noncanonical
+/// returns do not permit reading, scrubbing or retrying that page. No page reference spans IPC.
+pub(crate) unsafe fn raw_read_ref(
+    key: [u8; 32],
+    buffer: RawHandle,
+    owner_page: *const u8,
+    call: &mut impl FnMut(Request) -> Result<RawStoreServiceReply, RawCallError>,
+) -> Result<Option<([u8; 32], u64)>, RawCallError> {
+    let reply = call(Request::ReadRef {
+        ref_key: raw_words(key),
+        buffer_offset: 0,
+        buffer,
+    })?;
+    if reply.status() == Status::NotFound {
+        return Ok(None);
+    }
+    raw_require_success(reply)?;
+    // SAFETY: the caller guarantees the exact MM owner mapping; raw_call completed original
+    // TakeResult and both closes before success. Failed/noncanonical replies never read the page.
+    let bytes = unsafe { core::slice::from_raw_parts(owner_page, RAW_STORE_REF_OBSERVATION_BYTES) };
+    let reference = RawStoreRefObservation::from_le_bytes(bytes.try_into().unwrap())
+        .filter(|reference| reply.matches_ref_observation(*reference))
+        .ok_or(RawCallError::Body)?;
+    Ok(Some((reference.object_id(), reference.ref_sequence())))
+}
+
+/// Copy a bounded immutable object into caller-private memory after each original return.
+///
+/// # Safety
+/// Same exact page/Buffer/callback custody contract as `raw_read_ref`. `output` cannot overlap
+/// the owner page and remains private to this caller. An error permits no later window access.
+pub(crate) unsafe fn raw_read_object(
+    object_id: [u8; 32],
+    maximum_bytes: u64,
+    buffer: RawHandle,
+    owner_page: *const u8,
+    output: &mut [u8],
+    call: &mut impl FnMut(Request) -> Result<RawStoreServiceReply, RawCallError>,
+) -> Result<(u64, usize), RawCallError> {
+    if output.is_empty() {
+        return Err(RawCallError::Body);
+    }
+    let mut offset = 0usize;
+    let mut total = None;
+    loop {
+        let mut chunk = core::cmp::min(RAW_STORE_PAGE_BYTES, output.len() - offset);
+        if let Some(total) = total {
+            let remaining = (total as usize).saturating_sub(offset);
+            chunk = core::cmp::min(chunk, remaining);
+        }
+        if chunk == 0 {
+            return Ok((total.unwrap_or(offset as u64), offset));
+        }
+        let reply = call(Request::ReadObjectRange {
+            object_id: raw_words(object_id),
+            object_offset: offset as u64,
+            requested_bytes: chunk as u64,
+            buffer_offset: 0,
+            buffer,
+        })?;
+        raw_require_success(reply)?;
+        let [observed_total, copied] = reply.inline_words();
+        if copied == 0 || copied > chunk as u64 {
+            return Err(RawCallError::Body);
+        }
+        match total {
+            None => {
+                if observed_total == 0 || observed_total > maximum_bytes {
+                    return Ok((observed_total, 0));
+                }
+                total = Some(observed_total);
+            }
+            Some(known) if known != observed_total => return Err(RawCallError::Body),
+            Some(_) => {}
+        }
+        let copied = copied as usize;
+        let known = total.unwrap();
+        if (offset as u64)
+            .checked_add(copied as u64)
+            .is_none_or(|end| end > known)
+        {
+            return Err(RawCallError::Body);
+        }
+        // SAFETY: successful original terminal delivery restored this owner mapping. The bounded
+        // copy ends before the next invocation; recover checks exact total/copy/raw ID.
+        let bytes = unsafe { core::slice::from_raw_parts(owner_page, copied) };
+        output[offset..offset + copied].copy_from_slice(bytes);
+        offset += copied;
+        if offset as u64 == known || offset == output.len() {
+            return Ok((known, offset));
+        }
+    }
+}
+
+pub(crate) fn raw_require_success(reply: RawStoreServiceReply) -> Result<(), RawCallError> {
+    match reply.status() {
+        Status::Success => Ok(()),
+        status => Err(RawCallError::Provider(status)),
+    }
+}
+
+pub(crate) fn raw_words(bytes: [u8; 32]) -> [u64; 4] {
+    core::array::from_fn(|i| u64::from_le_bytes(bytes[i * 8..i * 8 + 8].try_into().unwrap()))
+}
+
+/// Acquire one original machine-approved MM bulk window. The caller supplies its initial
+/// clients and exact mapping; this helper performs no root/domain/profile selection.
+pub(crate) fn acquire_bulk_window(
+    clock: RawHandle,
+    endpoint: RawHandle,
+    ticks: u64,
+    id: u64,
+    key: shared::kernel_abi::BulkBufferProfileKey,
+    expected_gva: u64,
+    expected_length: u64,
+    execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
+) -> Result<RawHandle, KernelCallError> {
+    let end = deadline(clock, ticks, execute)?;
+    let request = MmSystemMemoryRequest::AcquireBulkBufferWindow {
+        request: MmSystemMemoryRequestId::new(id).ok_or(KernelCallError::NonCanonicalSuccess)?,
+        profile_key: key,
+    };
+    for attempt in 0..C3_BOOTSTRAP_MAX_REQUEST_ATTEMPTS {
+        let start =
+            TrapCall::mm_system_memory_invoke_start(endpoint, request, RawHandle::INVALID, end)
+                .map_err(KernelCallError::Kernel)?;
+        let invocation = execute(start)
+            .and_then(InvocationStartResult::from_call_success)?
+            .invocation();
+        let result = take_terminal(invocation, end, clock, ticks, execute);
+        let close = TrapCall::close_invocation(invocation)
+            .map_err(KernelCallError::Kernel)
+            .and_then(&mut *execute)
+            .and_then(KernelCallSuccess::expect_empty);
+        if close.is_err() {
+            return Err(KernelCallError::NonCanonicalSuccess);
+        }
+        let reply =
+            MmSystemMemoryReply::decode(request.operation(), result?).map_err(
+                |error| match error {
+                    MmSystemMemoryProtocolError::Transport(status)
+                    | MmSystemMemoryProtocolError::Delivery(status) => {
+                        KernelCallError::Kernel(status)
+                    }
+                    _ => KernelCallError::NonCanonicalSuccess,
+                },
+            )?;
+        match reply {
+            MmSystemMemoryReply::BulkBufferWindow {
+                buffer,
+                gva,
+                length,
+            } if gva == expected_gva && length == expected_length => return Ok(buffer),
+            MmSystemMemoryReply::Failed(MmSystemMemoryProviderStatus::Pending)
+                if attempt + 1 < C3_BOOTSTRAP_MAX_REQUEST_ATTEMPTS =>
+            {
+                execute(TrapCall::yield_now()).and_then(KernelCallSuccess::expect_empty)?;
+            }
+            MmSystemMemoryReply::Failed(status) => {
+                return Err(KernelCallError::Kernel(match status {
+                    MmSystemMemoryProviderStatus::NotAuthorized => KernelStatus::OperationDenied,
+                    MmSystemMemoryProviderStatus::Pending
+                    | MmSystemMemoryProviderStatus::CapacityExceeded => {
+                        KernelStatus::ResourceExhausted
+                    }
+                    _ => KernelStatus::WrongState,
+                }));
+            }
+            _ => return Err(KernelCallError::NonCanonicalSuccess),
+        }
+    }
+    Err(KernelCallError::Kernel(KernelStatus::ResourceExhausted))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use shared::kernel_abi::*;
+    extern crate std;
+    use std::vec::Vec;
+
+    #[test]
+    fn no_buffer_sink_probe_only_retries_canonical_refusal_before_invocation() {
+        let handle = |slot, kind| RawHandle::new(slot, 1, kind).unwrap();
+        let process = handle(0, HandleType::Process);
+        let clock = handle(1, HandleType::Clock);
+        let endpoint = handle(3, HandleType::Endpoint);
+        let invocation = handle(32, HandleType::Invocation);
+        for case in 0..4 {
+            let mut calls = Vec::new();
+            let result = raw_call(
+                process,
+                clock,
+                endpoint,
+                10,
+                Request::DescribeCapacity,
+                &mut |call| {
+                    let decoded = decode_request(call.call() as u64, call.words()).unwrap();
+                    match decoded {
+                        DecodedKernelRequest::CapInvoke(cap) if cap.target == clock => {
+                            calls.push("clock");
+                            Ok(KernelCallSuccess { words: [100, 1, 0] })
+                        }
+                        DecodedKernelRequest::CapInvoke(cap) if cap.target == endpoint => {
+                            calls.push("start");
+                            assert_eq!(cap.descriptor, RawHandle::INVALID);
+                            assert_eq!(cap.control.attachment_count(), 0);
+                            match case {
+                                0 => Err(KernelCallError::Kernel(KernelStatus::WrongState)),
+                                1 => Err(KernelCallError::Kernel(KernelStatus::OperationDenied)),
+                                2 => Ok(KernelCallSuccess { words: [0; 3] }),
+                                _ => Ok(KernelCallSuccess {
+                                    words: [invocation.raw(), 0, 0],
+                                }),
+                            }
+                        }
+                        DecodedKernelRequest::WaitControl(_) => {
+                            calls.push("wait");
+                            Err(KernelCallError::Kernel(KernelStatus::WrongState))
+                        }
+                        DecodedKernelRequest::CapInvoke(cap) if cap.target == invocation => {
+                            assert_eq!(cap.control.operation(), META_OPERATION_CLOSE);
+                            calls.push("invocation-close");
+                            Ok(KernelCallSuccess { words: [0; 3] })
+                        }
+                        _ => panic!("unexpected probe transport call: {decoded:?}"),
+                    }
+                },
+            );
+            assert_eq!(&calls[..2], ["clock", "start"]);
+            match case {
+                0 => assert_eq!(
+                    result,
+                    Err(RawCallError::StartRefused(KernelStatus::WrongState))
+                ),
+                1 => assert_eq!(
+                    result,
+                    Err(RawCallError::StartRefused(KernelStatus::OperationDenied))
+                ),
+                _ => assert_eq!(
+                    result,
+                    Err(RawCallError::Kernel(KernelCallError::NonCanonicalSuccess))
+                ),
+            }
+            if case == 3 {
+                assert_eq!(&calls[2..], ["wait", "invocation-close"]);
+            } else {
+                assert_eq!(calls.len(), 2);
+            }
+        }
+    }
+
+    #[test]
+    fn only_canonical_pre_start_rejection_with_successful_descriptor_close_is_retryable() {
+        let handle = |slot, kind| RawHandle::new(slot, 1, kind).unwrap();
+        let process = handle(0, HandleType::Process);
+        let clock = handle(1, HandleType::Clock);
+        let endpoint = handle(3, HandleType::Endpoint);
+        let snapshot = handle(31, HandleType::Buffer);
+        let invocation = handle(32, HandleType::Invocation);
+        let request = Request::DescribeSession {
+            buffer_offset: 0,
+            buffer: handle(30, HandleType::Buffer),
+        };
+        let descriptor_length = request
+            .encode_buffer_descriptor(AbsoluteDeadline::new(1, 110))
+            .unwrap()
+            .len() as u64;
+        for (start_ok, close_ok) in [(false, true), (false, false), (true, true)] {
+            let mut calls = Vec::new();
+            let result = raw_call(process, clock, endpoint, 10, request, &mut |call| {
+                let decoded = decode_request(call.call() as u64, call.words()).unwrap();
+                match decoded {
+                    DecodedKernelRequest::CapInvoke(cap) if cap.target == clock => {
+                        calls.push("clock");
+                        Ok(KernelCallSuccess { words: [100, 1, 0] })
+                    }
+                    DecodedKernelRequest::CapInvoke(cap) if cap.target == process => {
+                        calls.push("snapshot");
+                        Ok(KernelCallSuccess {
+                            words: [snapshot.raw(), descriptor_length, 0],
+                        })
+                    }
+                    DecodedKernelRequest::CapInvoke(cap) if cap.target == endpoint => {
+                        calls.push("start");
+                        if start_ok {
+                            Ok(KernelCallSuccess {
+                                words: [invocation.raw(), 0, 0],
+                            })
+                        } else {
+                            Err(KernelCallError::Kernel(KernelStatus::WrongState))
+                        }
+                    }
+                    DecodedKernelRequest::CapInvoke(cap) if cap.target == snapshot => {
+                        calls.push("snapshot-close");
+                        if close_ok {
+                            Ok(KernelCallSuccess { words: [0; 3] })
+                        } else {
+                            Err(KernelCallError::Kernel(KernelStatus::WrongState))
+                        }
+                    }
+                    DecodedKernelRequest::WaitControl(_) => {
+                        calls.push("wait");
+                        Err(KernelCallError::Kernel(KernelStatus::WrongState))
+                    }
+                    DecodedKernelRequest::CapInvoke(cap) if cap.target == invocation => {
+                        assert_eq!(cap.control.operation(), META_OPERATION_CLOSE);
+                        calls.push("invocation-close");
+                        Ok(KernelCallSuccess { words: [0; 3] })
+                    }
+                    _ => panic!("unexpected transport call: {decoded:?}"),
+                }
+            });
+            if !start_ok && close_ok {
+                assert_eq!(
+                    result,
+                    Err(RawCallError::StartRefused(KernelStatus::WrongState))
+                );
+                assert_eq!(calls, ["clock", "snapshot", "start", "snapshot-close"]);
+            } else {
+                assert_eq!(
+                    result,
+                    Err(RawCallError::Kernel(KernelCallError::NonCanonicalSuccess))
+                );
+                if start_ok {
+                    assert_eq!(&calls[4..], ["wait", "invocation-close"]);
+                }
+            }
+        }
+    }
 }

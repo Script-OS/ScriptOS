@@ -609,7 +609,7 @@ impl MemoryControlAuthority {
             | MemoryControlSlot::Active { .. }
             | MemoryControlSlot::Revoking { .. } => return Err(KernelStatus::WrongState),
             MemoryControlSlot::Vacant { .. } | MemoryControlSlot::Retired => {
-                return Err(KernelStatus::StaleHandle)
+                return Err(KernelStatus::StaleHandle);
             }
         };
         if self.dma_profile_count >= binding.dma_profile_count
@@ -651,7 +651,7 @@ impl MemoryControlAuthority {
             | MemoryControlSlot::Active { .. }
             | MemoryControlSlot::Revoking { .. } => return Err(KernelStatus::WrongState),
             MemoryControlSlot::Vacant { .. } | MemoryControlSlot::Retired => {
-                return Err(KernelStatus::StaleHandle)
+                return Err(KernelStatus::StaleHandle);
             }
         };
         if self.bulk_profile_count >= binding.bulk_profile_count
@@ -713,10 +713,10 @@ impl MemoryControlAuthority {
             } => (object_generation, binding, initial_handle_table),
             MemoryControlSlot::Minted { .. } => return Err(KernelStatus::StalePermit),
             MemoryControlSlot::Active { .. } | MemoryControlSlot::Revoking { .. } => {
-                return Err(KernelStatus::AlreadyCompleted)
+                return Err(KernelStatus::AlreadyCompleted);
             }
             MemoryControlSlot::Vacant { .. } | MemoryControlSlot::Retired => {
-                return Err(KernelStatus::StaleHandle)
+                return Err(KernelStatus::StaleHandle);
             }
         };
         let start = armed.start();
@@ -792,7 +792,7 @@ impl MemoryControlAuthority {
             MemoryControlSlot::Revoking { .. } => return Err(KernelStatus::ProviderDead),
             MemoryControlSlot::Minted { .. } => return Err(KernelStatus::StalePermit),
             MemoryControlSlot::Vacant { .. } | MemoryControlSlot::Retired => {
-                return Err(KernelStatus::StaleHandle)
+                return Err(KernelStatus::StaleHandle);
             }
         };
         if !matches_object(object, object_generation)
@@ -868,11 +868,11 @@ impl MemoryControlAuthority {
                 initial_handle_table,
             } => (object_generation, binding, initial_handle_table),
             MemoryControlSlot::Active { .. } | MemoryControlSlot::Revoking { .. } => {
-                return Err(KernelStatus::AlreadyCompleted)
+                return Err(KernelStatus::AlreadyCompleted);
             }
             MemoryControlSlot::Minted { .. } => return Err(KernelStatus::StalePermit),
             MemoryControlSlot::Vacant { .. } | MemoryControlSlot::Retired => {
-                return Err(KernelStatus::StaleHandle)
+                return Err(KernelStatus::StaleHandle);
             }
         };
         if !matches_object(object, object_generation)
@@ -1005,11 +1005,11 @@ impl MemoryControlAuthority {
                 ..
             } => (binding.generation, dma_profile_digest),
             MemoryControlSlot::Prepared { .. } | MemoryControlSlot::Minted { .. } => {
-                return Err(KernelStatus::WrongState)
+                return Err(KernelStatus::WrongState);
             }
             MemoryControlSlot::Revoking { .. } => return Err(KernelStatus::ProviderDead),
             MemoryControlSlot::Vacant { .. } | MemoryControlSlot::Retired => {
-                return Err(KernelStatus::StaleHandle)
+                return Err(KernelStatus::StaleHandle);
             }
         };
         if active.generation() != generation || active.dma_profile_digest() != digest {
@@ -1048,11 +1048,11 @@ impl MemoryControlAuthority {
                 ..
             } => (binding.generation, bulk_profile_digest),
             MemoryControlSlot::Prepared { .. } | MemoryControlSlot::Minted { .. } => {
-                return Err(KernelStatus::WrongState)
+                return Err(KernelStatus::WrongState);
             }
             MemoryControlSlot::Revoking { .. } => return Err(KernelStatus::ProviderDead),
             MemoryControlSlot::Vacant { .. } | MemoryControlSlot::Retired => {
-                return Err(KernelStatus::StaleHandle)
+                return Err(KernelStatus::StaleHandle);
             }
         };
         if active.generation() != generation || active.bulk_profile_digest() != digest {
@@ -1885,7 +1885,7 @@ impl MemoryControlAuthority {
             return Err(KernelStatus::OperationDenied);
         }
         let (owner_blueprint, owner_receipt) =
-            ledger.active_pre_ready_root_runtime_facts(owner_start)?;
+            ledger.active_bulk_window_owner_runtime_facts(owner_start)?;
         if owner_receipt.address_space() != owner_address_space {
             return Err(KernelStatus::StalePermit);
         }
@@ -1929,7 +1929,7 @@ impl MemoryControlAuthority {
         }
         let provider_start = lifecycle.start_fact(route.provider)?;
         let (provider_blueprint, provider_receipt) =
-            ledger.active_started_root_runtime_facts(provider_start)?;
+            ledger.active_ready_root_runtime_facts(provider_start)?;
         if provider_receipt.address_space() != provider_start.address_space {
             return Err(KernelStatus::StalePermit);
         }
@@ -2415,13 +2415,13 @@ impl MemoryControlAuthority {
             ),
             (MemoryControlSlot::Active { .. }, true) => return Err(KernelStatus::WrongState),
             (MemoryControlSlot::Revoking { .. }, false) => {
-                return Err(KernelStatus::AlreadyCompleted)
+                return Err(KernelStatus::AlreadyCompleted);
             }
             (MemoryControlSlot::Prepared { .. } | MemoryControlSlot::Minted { .. }, _) => {
-                return Err(KernelStatus::WrongState)
+                return Err(KernelStatus::WrongState);
             }
             (MemoryControlSlot::Vacant { .. } | MemoryControlSlot::Retired, _) => {
-                return Err(KernelStatus::StaleHandle)
+                return Err(KernelStatus::StaleHandle);
             }
         };
         let object = ObjectRef::new(

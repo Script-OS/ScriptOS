@@ -187,7 +187,7 @@ def run(args):
     bindings.update({str(path): file_fact(path) for path in profiles.iterdir()})
     for side, names in (("system", SYSTEM), ("normal", NORMAL)):
         for name in names:
-            linker = "crates/runtime-native/" + LINKERS.get(name, "linker.ld")
+            linker = "crates/runtime-native/" + ("audit-durable-linker.ld" if name == "audit" and side == "system" else LINKERS.get(name, "linker.ld"))
             flags = COMMON_FLAGS + " -C link-arg=-T" + linker
             package = name == "package"
             if package:
@@ -197,6 +197,9 @@ def run(args):
             if name in ("raw-store", "package"):
                 include = [profiles / "raw-store.rs"]
                 extra["SCRIPTOS_M1_RAW_STORE_PROFILE_RS"] = str(include[0])
+            elif name == "audit" and side == "system":
+                include = [profiles / "system-audit.rs"]
+                extra["SCRIPTOS_M1_AUDIT_PROFILE_RS"] = str(include[0])
             elif name == "assembler":
                 include = [profiles / f"{side}-assembler.rs"]
                 extra["SCRIPTOS_M1_ASSEMBLER_PROFILE_RS"] = str(include[0])
@@ -204,7 +207,7 @@ def run(args):
                 "--target", "targets/scriptos-rv64.json", "-Z", "json-target-spec", "-Z",
                 "build-std=core,alloc,compiler_builtins" if package else "build-std=core,compiler_builtins",
                 "-Z", "build-std-features=compiler-builtins-mem", "--release", "--message-format=json",
-                "--features", "c4-memory-import,m1-boot" + (",package-verification" if package else ""),
+                "--features", "c4-memory-import,m1-boot" + (",package-verification" if package else "") + (",m1-audit-durable" if name == "audit" and side == "system" else ""),
                 "--bin", f"scriptos-{name}"]
             invoke(f"{side}-{name}", argv, extra, include, f"scriptos-{name}",
                    inputs / side / f"{name}.elf", f"{side}/{name}", linker)

@@ -12,9 +12,13 @@ const C4_PACKAGE_ROLE: u64 = QEMU_VIRT_M1_ROOT_ROLE_IDS[PACKAGE_ROOT_INDEX];
 const C4_IDENTITY_ROLE: u64 = QEMU_VIRT_M1_ROOT_ROLE_IDS[IDENTITY_ROOT_INDEX];
 const C4_CREDENTIAL_ROLE: u64 = QEMU_VIRT_M1_ROOT_ROLE_IDS[CREDENTIAL_ROOT_INDEX];
 const C4_ASSEMBLER_ROLE: u64 = QEMU_VIRT_M1_ROOT_ROLE_IDS[ASSEMBLER_ROOT_INDEX];
+const M1_AUDIT_ROLE: u64 = QEMU_VIRT_M1_ROOT_ROLE_IDS[C3_AUDIT_ROOT_INDEX as usize];
 
 pub(super) fn client(caller: RootRoleId, provider: RootRoleId) -> Option<RawHandle> {
     match (caller.raw(), provider.raw()) {
+        (M1_AUDIT_ROLE, C4_RAW_STORE_ROLE) => {
+            Some(m1_audit_initial_handles()[M1_AUDIT_RAW_CLIENT_SLOT as usize])
+        }
         (C4_PACKAGE_ROLE, C4_RAW_STORE_ROLE) => {
             Some(package_initial_handles()[PACKAGE_RAW_CLIENT_SLOT as usize])
         }
@@ -53,6 +57,7 @@ pub(super) fn allows(
         return false;
     }
     let operations: &[shared::kernel_abi::OperationId] = match (caller.raw(), provider.raw()) {
+        (M1_AUDIT_ROLE, C4_RAW_STORE_ROLE) => &M1_AUDIT_RAW_OPERATIONS,
         (C4_PACKAGE_ROLE, p) if p == C4_RAW_STORE_ROLE => &PACKAGE_RAW_READ_OPERATIONS,
         (C4_IDENTITY_ROLE, p) if p == C4_RAW_STORE_ROLE => &IDENTITY_RAW_READ_OPERATIONS,
         (C4_CREDENTIAL_ROLE, p) if p == C4_RAW_STORE_ROLE => &CREDENTIAL_RAW_READ_OPERATIONS,

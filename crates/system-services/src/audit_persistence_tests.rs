@@ -1,0 +1,1302 @@
+//! Original Raw request/reply model for the Audit batch publication boundaries.
+//! This does not simulate device Flush or certify a Native custody/guest run.
+extern crate std;
+
+use super::*;
+use shared::audit_record::{InvocationAuditRecord, INVOCATION_AUDIT_RECORD_BYTES};
+use shared::kernel_abi::*;
+use shared::kernel_abi::{ReceivedCallerIdentity, ReceivedIssuerKind, ReceivedSubjectKind};
+use shared::raw_store::{
+    raw_store_object_id, RawStoreDomainId, RawStoreSessionState, RAW_STORE_MINIMUM_CAPACITY_BYTES,
+    RAW_STORE_PAGE_BYTES, RAW_STORE_SEGMENT_BYTES,
+};
+use shared::raw_store_service::{
+    RawStoreCommitDisposition, RawStoreProviderStatus as Status, RawStoreRefObservation,
+};
+use std::{vec, vec::Vec};
+
+const STORE: [u8; 32] = [0x53; 32];
+const DOMAIN: u64 = 5;
+const WORKSPACE: u64 = 7;
+const ROLE: u64 = 9;
+const BOOT: u64 = 11;
+const BASE_ANCHOR: u64 = 100;
+
+fn buffer() -> RawHandle {
+    RawHandle::new(30, 1, HandleType::Buffer).unwrap()
+}
+
+fn stream(session_sequence: u64) -> Stream {
+    Stream {
+        store_id: STORE,
+        domain: DOMAIN,
+        workspace: WORKSPACE,
+        audit_role: ROLE,
+        boot_generation: BOOT,
+        raw_session_sequence: session_sequence,
+    }
+}
+
+fn session(anchor: u64, session_sequence: u64) -> RawStoreSessionObservation {
+    RawStoreSessionObservation::new(
+        RawStoreSessionState::RecoveredOpen,
+        RAW_STORE_PAGE_BYTES as u32,
+        STORE,
+        RAW_STORE_MINIMUM_CAPACITY_BYTES + RAW_STORE_SEGMENT_BYTES,
+        RAW_STORE_MINIMUM_CAPACITY_BYTES,
+        RAW_STORE_PAGE_BYTES as u64,
+        anchor,
+        session_sequence,
+        1,
+        1,
+        [1; 32],
+        [2; 32],
+        [3; 32],
+        [4; 32],
+        1,
+        1,
+    )
+    .unwrap()
+}
+
+fn identity() -> ReceivedCallerIdentity {
+    ReceivedCallerIdentity {
+        process_slot: 1,
+        process_generation: 1,
+        subject_kind: ReceivedSubjectKind::BootRoot,
+        issuer_kind: ReceivedIssuerKind::BootServiceSet,
+        workspace_generation: 1,
+        subject_primary: 7,
+        subject_role: 3,
+        workspace_id: 1,
+        package_instance_id: 2,
+        issuer_revision: 7,
+    }
+}
+
+fn encoded_record(sequence: u64) -> [u8; INVOCATION_AUDIT_RECORD_BYTES] {
+    let caller = identity();
+    let event = InvocationAuditRecord {
+        event_clock_epoch: 1,
+        event_sequence: sequence,
+        call_slot: 1,
+        call_generation: 1,
+        origin: caller,
+        current_sender: caller,
+        caller_table_digest: [1; 32],
+        invocation_grant_digest: [2; 32],
+        delegation_depth: 0,
+        delegation_limit: 0,
+        parent_call: None,
+        delegation_chain_digest: [3; 32],
+        charge_owner: caller,
+        reservation_cpu_ticks: 1,
+        reservation_resident_pages: 0,
+        reservation_io_bytes: 0,
+        reservation_io_queue_entries: 0,
+        audit_trace_clock_epoch: 1,
+        audit_trace_sequence: sequence,
+        context_deadline: AbsoluteDeadline::new(1, 100),
+        revocation_authority: 0,
+        revocation_epoch: 0,
+        provider: caller,
+        endpoint_kind: HandleType::Endpoint,
+        endpoint_slot: 4,
+        endpoint_generation: 1,
+        endpoint_epoch: 1,
+        provider_package_instance_id: [2, 0],
+        provider_workspace_id: [1, 0],
+        interface_id: [1, 2],
+        interface_revision: 1,
+        operation_id: 2,
+        operation_set_id: 3,
+        invocation_policy_id: 4,
+        policy_set_digest: [4; 32],
+        operation_units: 1,
+        mode: InvokeMode::Start,
+        request_attachment_count: 0,
+        result_attachment_count: 0,
+        received_at: None,
+        dispatched_at: AbsoluteDeadline::new(1, 1),
+        terminal_at: AbsoluteDeadline::new(1, 2),
+        transport: KernelStatus::Success,
+        provider_status: 0,
+    };
+    let mut bytes = [0; INVOCATION_AUDIT_RECORD_BYTES];
+    event.encode_into(&mut bytes).unwrap();
+    bytes
+}
+
+fn batch(
+    stream: Stream,
+    previous: Option<([u8; 32], u64)>,
+    base_cut: u64,
+    delivered: u32,
+    withdrawn: u32,
+) -> Vec<u8> {
+    let records = (0..delivered)
+        .map(|index| encoded_record(base_cut + u64::from(index) + 1))
+        .collect::<Vec<_>>()
+        .concat();
+    let header = Header {
+        stream,
+        previous,
+        base_cut,
+        cut: base_cut + u64::from(delivered) + u64::from(withdrawn),
+        delivered,
+        withdrawn,
+    };
+    let mut bytes = vec![0; audit_checkpoint::HEADER_BYTES + records.len()];
+    let (header_bytes, payload) = bytes.split_at_mut(audit_checkpoint::HEADER_BYTES);
+    payload.copy_from_slice(&records);
+    header
+        .encode_into(header_bytes.try_into().unwrap(), payload)
+        .unwrap();
+    bytes
+}
+
+fn words(bytes: [u8; 32]) -> [u64; 4] {
+    core::array::from_fn(|i| u64::from_le_bytes(bytes[i * 8..i * 8 + 8].try_into().unwrap()))
+}
+
+fn words_ref(raw: [u64; 4]) -> [u8; 32] {
+    let mut id = [0; 32];
+    for (index, word) in raw.into_iter().enumerate() {
+        id[index * 8..index * 8 + 8].copy_from_slice(&word.to_le_bytes());
+    }
+    id
+}
+
+#[repr(align(4096))]
+struct Page([u8; RAW_STORE_PAGE_BYTES]);
+
+#[derive(Clone, Copy)]
+enum ReadReplyFault {
+    /// A self-consistent total for this individual request, used to inject cross-range drift.
+    Total(u64),
+    /// Raw inline words passed to the original request-bound decoder, for invalid short/long reads.
+    Words([u64; 2]),
+}
+
+fn decode_wire_reply(
+    request: Request,
+    status: Status,
+    inline_words: [u64; 2],
+) -> Result<RawStoreServiceReply, RawCallError> {
+    let envelope = InvocationResultEnvelope {
+        transport_status: KernelStatus::Success,
+        provider_status: status as u32,
+        delivery_status: KernelStatus::Success,
+        result_attachment_count: 0,
+        delivered_attachment_count: 0,
+        inline_words,
+        attachments: [RawHandle::INVALID; MAX_HANDLE_ATTACHMENTS as usize],
+    };
+    let mut encoded = [0; INVOCATION_RESULT_ENVELOPE_MAX_BYTES];
+    let n = envelope.encode(&mut encoded).unwrap();
+    let decoded = InvocationResultEnvelope::decode(&encoded[..n]).unwrap();
+    RawStoreServiceReply::decode(request, decoded).map_err(RawCallError::Protocol)
+}
+
+struct Fake {
+    owner: *mut u8,
+    observed_session: RawStoreSessionObservation,
+    /// A successful durable Ref value; mutation happens only after a successful CAS.
+    durable_ref: Option<([u8; 32], u64)>,
+    volatile_object: Option<(u64, [u8; 32], usize, Vec<u8>)>,
+    durable_objects: Vec<([u8; 32], Vec<u8>)>,
+    requests: Vec<Request>,
+    fail_at: Option<usize>,
+    cas_conflict: bool,
+    read_range_index: usize,
+    read_reply_fault: Option<(usize, ReadReplyFault)>,
+}
+
+impl Fake {
+    fn new(owner: *mut u8, session_sequence: u64) -> Self {
+        Self {
+            owner,
+            observed_session: session(BASE_ANCHOR, session_sequence),
+            durable_ref: None,
+            volatile_object: None,
+            durable_objects: Vec::new(),
+            requests: Vec::new(),
+            fail_at: None,
+            cas_conflict: false,
+            read_range_index: 0,
+            read_reply_fault: None,
+        }
+    }
+
+    fn with_head(mut self, id: [u8; 32], sequence: u64) -> Self {
+        self.durable_ref = Some((id, sequence));
+        self
+    }
+
+    fn call(&mut self, request: Request) -> Result<RawStoreServiceReply, RawCallError> {
+        let index = self.requests.len();
+        self.requests.push(request);
+        if self.fail_at == Some(index) {
+            return Err(RawCallError::Kernel(
+                runtime_native::trap::KernelCallError::NonCanonicalSuccess,
+            ));
+        }
+
+        let reply = match request {
+            Request::DescribeSession { .. } => {
+                unsafe {
+                    core::ptr::copy_nonoverlapping(
+                        self.observed_session.to_le_bytes().as_ptr(),
+                        self.owner,
+                        RAW_STORE_SESSION_OBSERVATION_BYTES,
+                    )
+                };
+                RawStoreServiceReply::describe_session(self.observed_session.anchor_generation())
+                    .unwrap()
+            }
+            Request::ReadRef { ref_key, .. } => {
+                assert_eq!(ref_key, words(audit_checkpoint::head_key()));
+                match self.durable_ref {
+                    Some((id, sequence)) => {
+                        let bytes = RawStoreRefObservation::new(id, sequence)
+                            .unwrap()
+                            .to_le_bytes();
+                        unsafe {
+                            core::ptr::copy_nonoverlapping(bytes.as_ptr(), self.owner, bytes.len())
+                        };
+                        RawStoreServiceReply::read_ref(sequence).unwrap()
+                    }
+                    None => RawStoreServiceReply::failure(request.operation(), Status::NotFound)
+                        .unwrap(),
+                }
+            }
+            Request::ReadObjectRange {
+                object_id,
+                object_offset,
+                requested_bytes,
+                ..
+            } => {
+                let range_index = self.read_range_index;
+                self.read_range_index += 1;
+                let id = words_ref(object_id);
+                let object = self
+                    .durable_objects
+                    .iter()
+                    .find(|(candidate, _)| *candidate == id)
+                    .unwrap();
+                let start = object_offset as usize;
+                let fault = self
+                    .read_reply_fault
+                    .filter(|(fault_range, _)| *fault_range == range_index)
+                    .map(|(_, fault)| fault);
+                let total = match fault {
+                    Some(ReadReplyFault::Total(total)) => total,
+                    _ => object.1.len() as u64,
+                };
+                let exact_copy = total.saturating_sub(object_offset).min(requested_bytes);
+                let inline_words = match fault {
+                    Some(ReadReplyFault::Words(words)) => words,
+                    _ => [total, exact_copy],
+                };
+                // Invalid overread replies are rejected before recover can read this page. Bound the
+                // fake's physical copy to bytes actually present in its object.
+                let copy_len = (inline_words[1] as usize)
+                    .min(object.1.len().saturating_sub(start))
+                    .min(RAW_STORE_PAGE_BYTES);
+                if copy_len != 0 {
+                    unsafe {
+                        core::ptr::copy_nonoverlapping(
+                            object.1[start..start + copy_len].as_ptr(),
+                            self.owner,
+                            copy_len,
+                        )
+                    };
+                }
+                match fault {
+                    Some(ReadReplyFault::Words(words)) => {
+                        return decode_wire_reply(request, Status::Success, words);
+                    }
+                    _ => RawStoreServiceReply::read_object_range(inline_words[0], inline_words[1])
+                        .unwrap(),
+                }
+            }
+
+            Request::BeginObjectPut {
+                operation_id,
+                expected_object_id,
+                total_bytes,
+            } => {
+                let id = words_ref(expected_object_id);
+                self.volatile_object = Some((operation_id, id, total_bytes as usize, Vec::new()));
+                RawStoreServiceReply::object_put_progress(request.operation(), 0, total_bytes)
+                    .unwrap()
+            }
+            Request::WriteObjectChunk {
+                operation_id,
+                object_offset,
+                chunk_bytes,
+                ..
+            } => {
+                let staging = self.volatile_object.as_mut().unwrap();
+                assert_eq!(staging.0, operation_id);
+                assert_eq!(staging.3.len() as u64, object_offset);
+                let chunk =
+                    unsafe { core::slice::from_raw_parts(self.owner, chunk_bytes as usize) };
+                staging.3.extend_from_slice(chunk);
+                RawStoreServiceReply::object_put_progress(
+                    request.operation(),
+                    staging.3.len() as u64,
+                    staging.2 as u64,
+                )
+                .unwrap()
+            }
+            Request::CommitObjectPut { operation_id } => {
+                let (staging_op, id, total, bytes) = self.volatile_object.take().unwrap();
+                assert_eq!(operation_id, staging_op);
+                assert_eq!(bytes.len(), total);
+                assert_eq!(raw_store_object_id(&bytes), id);
+                self.durable_objects.push((id, bytes));
+                let commit_anchor = operation_id + 1;
+                self.observed_session =
+                    session(commit_anchor, self.observed_session.session_sequence());
+                RawStoreServiceReply::object_put_committed(
+                    commit_anchor,
+                    RawStoreCommitDisposition::New,
+                )
+                .unwrap()
+            }
+            Request::AbortObjectPut { .. } => RawStoreServiceReply::object_put_aborted(),
+            Request::CompareExchangeRef {
+                expected_object_id,
+                expected_ref_sequence,
+                desired_object_id,
+                ..
+            } => {
+                let expected_id = words_ref(expected_object_id);
+                let desired_id = words_ref(desired_object_id);
+                let actual = self.durable_ref;
+                let expected =
+                    (expected_ref_sequence != 0).then_some((expected_id, expected_ref_sequence));
+                if self.cas_conflict || actual != expected {
+                    RawStoreServiceReply::failure(request.operation(), Status::Conflict).unwrap()
+                } else {
+                    let new_sequence = request.inline_words()[0] + 1;
+                    self.durable_ref = Some((desired_id, new_sequence));
+                    self.observed_session =
+                        session(new_sequence, self.observed_session.session_sequence());
+                    RawStoreServiceReply::ref_compared_exchange(new_sequence, new_sequence).unwrap()
+                }
+            }
+            _ => panic!("unexpected request in Audit persistence fake: {request:?}"),
+        };
+
+        decode_wire_reply(request, reply.status(), reply.inline_words())
+    }
+}
+
+unsafe fn persist_with(
+    stream: Stream,
+    previous: Option<Head>,
+    bytes: &[u8],
+    page: &mut Page,
+    fake: &mut Fake,
+) -> Result<Committed, Error> {
+    unsafe {
+        persist(
+            stream,
+            previous,
+            bytes,
+            buffer(),
+            page.0.as_mut_ptr(),
+            &mut |r| fake.call(r),
+        )
+    }
+}
+
+unsafe fn recover_with(page: &Page, fake: &mut Fake) -> Result<Recovered, Error> {
+    unsafe {
+        recover(
+            RawStoreDomainId::new(DOMAIN).unwrap(),
+            WORKSPACE,
+            ROLE,
+            BOOT + 1,
+            buffer(),
+            page.0.as_ptr(),
+            &mut |r| fake.call(r),
+        )
+    }
+}
+
+#[test]
+fn withdrawn_only_batch_uses_original_durable_commit_and_exact_head() {
+    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let mut fake = Fake::new(page.0.as_mut_ptr(), 1);
+    let bytes = batch(stream(1), None, 0, 0, 7);
+    let id = raw_store_object_id(&bytes);
+    let committed = unsafe { persist_with(stream(1), None, &bytes, &mut page, &mut fake) }.unwrap();
+    assert_eq!(committed.head().reference(), (id, BASE_ANCHOR + 4));
+    assert_eq!(committed.prefix().delivered, 0);
+    assert_eq!(committed.prefix().withdrawn, 7);
+    assert!(fake.volatile_object.is_none());
+    assert_eq!(fake.durable_objects, vec![(id, bytes.clone())]);
+    assert_eq!(fake.durable_ref, Some((id, BASE_ANCHOR + 4)));
+    assert_eq!(
+        fake.requests
+            .iter()
+            .filter(|r| matches!(r, Request::ReadObjectRange { .. }))
+            .count(),
+        0
+    );
+    let begin_ids: Vec<_> = fake
+        .requests
+        .iter()
+        .filter_map(|r| {
+            if let Request::BeginObjectPut { operation_id, .. } = r {
+                Some(*operation_id)
+            } else {
+                None
+            }
+        })
+        .collect();
+    let chunk_ids: Vec<_> = fake
+        .requests
+        .iter()
+        .filter_map(|r| {
+            if let Request::WriteObjectChunk { operation_id, .. } = r {
+                Some(*operation_id)
+            } else {
+                None
+            }
+        })
+        .collect();
+    let commit_ids: Vec<_> = fake
+        .requests
+        .iter()
+        .filter_map(|r| {
+            if let Request::CommitObjectPut { operation_id } = r {
+                Some(*operation_id)
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(begin_ids.len(), 1);
+    assert_eq!(chunk_ids, begin_ids);
+    assert_eq!(commit_ids, begin_ids);
+}
+
+#[test]
+fn every_unknown_effect_request_failure_stops_without_retry_abort_cas_or_ack_token() {
+    let bytes = batch(stream(1), None, 0, 1, 1);
+    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let mut baseline = Fake::new(page.0.as_mut_ptr(), 1);
+    unsafe { persist_with(stream(1), None, &bytes, &mut page, &mut baseline) }.unwrap();
+    let operation_count = baseline.requests.len();
+
+    for fail_at in 0..operation_count {
+        let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+        let mut fake = Fake::new(page.0.as_mut_ptr(), 1);
+        fake.fail_at = Some(fail_at);
+        assert!(unsafe { persist_with(stream(1), None, &bytes, &mut page, &mut fake) }.is_err());
+        assert_eq!(
+            fake.requests.len(),
+            fail_at + 1,
+            "failure at request {fail_at}"
+        );
+        assert!(
+            !fake
+                .requests
+                .iter()
+                .any(|r| matches!(r, Request::AbortObjectPut { .. })),
+            "failure at request {fail_at}"
+        );
+        assert!(
+            fake.requests
+                .iter()
+                .filter(|r| matches!(r, Request::CompareExchangeRef { .. }))
+                .count()
+                <= 1,
+            "failure at request {fail_at}"
+        );
+    }
+}
+
+#[test]
+fn cas_conflict_and_final_head_drift_leave_objects_unreferenced() {
+    let bytes = batch(stream(1), None, 0, 1, 0);
+    let id = raw_store_object_id(&bytes);
+    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let mut conflict = Fake::new(page.0.as_mut_ptr(), 1);
+    conflict.cas_conflict = true;
+    assert!(unsafe { persist_with(stream(1), None, &bytes, &mut page, &mut conflict) }.is_err());
+    assert_eq!(conflict.durable_objects, vec![(id, bytes.clone())]);
+    assert!(conflict.durable_ref.is_none());
+
+    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let mut drift = Fake::new(page.0.as_mut_ptr(), 1);
+    // The test driver below mutates the Ref just after the successful CAS acknowledgement is
+    // observed and before the persistence code's final Ref read. A caller wrapper models that.
+    let mut changed = false;
+    let result = unsafe {
+        persist(
+            stream(1),
+            None,
+            &bytes,
+            buffer(),
+            page.0.as_mut_ptr(),
+            &mut |request| {
+                if changed && matches!(request, Request::ReadRef { .. }) {
+                    drift.durable_ref = Some(([0x77; 32], BASE_ANCHOR + 5));
+                }
+                let reply = drift.call(request)?;
+                if matches!(request, Request::CompareExchangeRef { .. }) {
+                    changed = true;
+                }
+                Ok(reply)
+            },
+        )
+    };
+    assert!(matches!(result, Err(Error::HeadChanged)));
+    assert_eq!(drift.durable_objects, vec![(id, bytes)]);
+    assert_eq!(drift.durable_ref, Some(([0x77; 32], BASE_ANCHOR + 5)));
+}
+
+#[test]
+fn recovery_ignores_orphans_checks_exact_object_and_mount_scope_and_accepts_lost_ack() {
+    let prior_stream = stream(1);
+    let bytes = batch(prior_stream, None, 0, 1, 1);
+    let id = raw_store_object_id(&bytes);
+    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let mut orphan = Fake::new(page.0.as_mut_ptr(), 2);
+    orphan.durable_objects.push((id, bytes.clone()));
+    let fresh = unsafe { recover_with(&page, &mut orphan) }.unwrap();
+    assert!(fresh.head.is_none(), "durable orphan has no Head authority");
+
+    // Apply the durable CAS, then lose its response at the old caller boundary.
+    let mut fake = Fake::new(page.0.as_mut_ptr(), 1);
+    let lost_ack = unsafe {
+        persist(
+            stream(1),
+            None,
+            &bytes,
+            buffer(),
+            page.0.as_mut_ptr(),
+            &mut |request| {
+                let reply = fake.call(request)?;
+                if matches!(request, Request::CompareExchangeRef { .. }) {
+                    return Err(RawCallError::Kernel(
+                        runtime_native::trap::KernelCallError::NonCanonicalSuccess,
+                    ));
+                }
+                Ok(reply)
+            },
+        )
+    };
+    assert!(lost_ack.is_err());
+    assert_eq!(fake.durable_ref, Some((id, BASE_ANCHOR + 4)));
+    fake.observed_session = session(BASE_ANCHOR + 5, 2);
+    // The new Raw mount recovers the prior batch and carries only the exact validated Head.
+    let recovered = unsafe { recover_with(&page, &mut fake) }.unwrap();
+    let head = recovered.head.unwrap();
+    assert_eq!(head.reference(), (id, BASE_ANCHOR + 4));
+    assert_eq!(head.header(), Batch::parse(&bytes).unwrap().header());
+    assert_eq!(recovered.stream.raw_session_sequence, 2);
+    assert_eq!(recovered.stream.boot_generation, BOOT + 1);
+
+    for candidate in [
+        {
+            let mut b = bytes.clone();
+            b[48..56].copy_from_slice(&(DOMAIN + 1).to_le_bytes());
+            b
+        },
+        {
+            let mut b = bytes.clone();
+            b[56..64].copy_from_slice(&(WORKSPACE + 1).to_le_bytes());
+            b
+        },
+        {
+            let mut b = bytes.clone();
+            b[64..72].copy_from_slice(&(ROLE + 1).to_le_bytes());
+            b
+        },
+        {
+            let mut b = bytes.clone();
+            b[80..88].copy_from_slice(&2u64.to_le_bytes());
+            b
+        },
+        {
+            let mut b = bytes.clone();
+            b[80..88].copy_from_slice(&3u64.to_le_bytes());
+            b
+        },
+    ] {
+        // Scope/session edits produce a different raw object hash; store the exact changed bytes
+        // under their actual digest so the rejection exercises header scope and mount ordering.
+        let bad_id = raw_store_object_id(&candidate);
+        let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+        let mut bad = Fake::new(page.0.as_mut_ptr(), 2).with_head(bad_id, BASE_ANCHOR + 4);
+        bad.durable_objects.push((bad_id, candidate));
+        assert!(unsafe { recover_with(&page, &mut bad) }.is_err());
+    }
+
+    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let mut wrong_hash = Fake::new(page.0.as_mut_ptr(), 2).with_head(id, BASE_ANCHOR + 4);
+    let mut valid_but_different = bytes;
+    valid_but_different[72..80].copy_from_slice(&(BOOT + 1).to_le_bytes());
+    assert!(Batch::parse(&valid_but_different).is_ok());
+    wrong_hash.durable_objects.push((id, valid_but_different));
+    assert!(unsafe { recover_with(&page, &mut wrong_hash) }.is_err());
+}
+
+#[test]
+fn subsequent_batch_uses_previous_cut_and_new_stream_restarts_at_zero() {
+    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let mut fake = Fake::new(page.0.as_mut_ptr(), 1);
+    let first = batch(stream(1), None, 0, 2, 3);
+    let first_commit =
+        unsafe { persist_with(stream(1), None, &first, &mut page, &mut fake) }.unwrap();
+    let second = batch(
+        stream(1),
+        Some(first_commit.head().reference()),
+        first_commit.prefix().cut,
+        1,
+        0,
+    );
+    let second_commit = unsafe {
+        persist_with(
+            stream(1),
+            Some(first_commit.head()),
+            &second,
+            &mut page,
+            &mut fake,
+        )
+    }
+    .unwrap();
+    assert_eq!(second_commit.prefix().base_cut, 5);
+    assert_eq!(second_commit.prefix().cut, 6);
+
+    // New mount stream may publish after the exact old Head only with base cut zero.
+    let mut next_fake = Fake::new(page.0.as_mut_ptr(), 2).with_head(
+        second_commit.head().reference().0,
+        second_commit.head().reference().1,
+    );
+    next_fake.observed_session = session(second_commit.head().reference().1 + 1, 2);
+    let reset = batch(stream(2), Some(second_commit.head().reference()), 0, 0, 4);
+    let reset_commit = unsafe {
+        persist_with(
+            stream(2),
+            Some(second_commit.head()),
+            &reset,
+            &mut page,
+            &mut next_fake,
+        )
+    }
+    .unwrap();
+    assert_eq!(reset_commit.prefix().base_cut, 0);
+    assert_eq!(reset_commit.prefix().cut, 4);
+    let wrong = batch(stream(2), Some(reset_commit.head().reference()), 5, 0, 1);
+    assert_eq!(
+        unsafe {
+            persist_with(
+                stream(2),
+                Some(reset_commit.head()),
+                &wrong,
+                &mut page,
+                &mut next_fake,
+            )
+        }
+        .unwrap_err(),
+        Error::Input
+    );
+}
+
+#[test]
+fn multi_page_batch_uses_one_put_and_full_readback_on_new_mount() {
+    let bytes = batch(stream(1), None, 0, 9, 2);
+    assert!(bytes.len() > RAW_STORE_PAGE_BYTES);
+    let id = raw_store_object_id(&bytes);
+    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let mut fake = Fake::new(page.0.as_mut_ptr(), 1);
+    let committed = unsafe { persist_with(stream(1), None, &bytes, &mut page, &mut fake) }.unwrap();
+    assert_eq!(committed.head().reference().0, id);
+    assert_eq!(fake.durable_objects, vec![(id, bytes.clone())]);
+    assert_eq!(
+        fake.requests
+            .iter()
+            .filter(|r| matches!(r, Request::WriteObjectChunk { .. }))
+            .count(),
+        2
+    );
+    assert_eq!(
+        fake.requests
+            .iter()
+            .filter(|r| matches!(r, Request::ReadObjectRange { .. }))
+            .count(),
+        0
+    );
+    fake.observed_session = session(fake.observed_session.anchor_generation() + 1, 2);
+    let recovered = unsafe { recover_with(&page, &mut fake) }.unwrap();
+    assert_eq!(
+        recovered.head.unwrap().reference(),
+        committed.head().reference()
+    );
+    assert_eq!(
+        fake.requests
+            .iter()
+            .filter(|r| matches!(r, Request::ReadObjectRange { .. }))
+            .count(),
+        2
+    );
+    let begin_id = fake
+        .requests
+        .iter()
+        .find_map(|r| {
+            if let Request::BeginObjectPut { operation_id, .. } = r {
+                Some(*operation_id)
+            } else {
+                None
+            }
+        })
+        .unwrap();
+    assert!(fake
+        .requests
+        .iter()
+        .filter_map(
+            |r| if let Request::WriteObjectChunk { operation_id, .. } = r {
+                Some(*operation_id)
+            } else {
+                None
+            }
+        )
+        .all(|id| id == begin_id));
+    assert!(fake
+        .requests
+        .iter()
+        .any(|r| matches!(r, Request::CompareExchangeRef { .. })));
+}
+
+fn assert_recovery_rejected_without_write_or_followup(
+    result: Result<Recovered, Error>,
+    fake: &Fake,
+    expected_ranges: usize,
+) {
+    assert!(result.is_err());
+    assert_eq!(fake.read_range_index, expected_ranges);
+    assert_eq!(
+        fake.requests
+            .iter()
+            .filter(|request| matches!(request, Request::ReadObjectRange { .. }))
+            .count(),
+        expected_ranges
+    );
+    assert_eq!(
+        fake.requests
+            .iter()
+            .filter(|request| matches!(request, Request::ReadRef { .. }))
+            .count(),
+        1,
+        "failed batch validation must not issue the final Head-stability read"
+    );
+    assert!(!fake.requests.iter().any(|request| matches!(
+        request,
+        Request::BeginObjectPut { .. }
+            | Request::WriteObjectChunk { .. }
+            | Request::CommitObjectPut { .. }
+            | Request::AbortObjectPut { .. }
+            | Request::CompareExchangeRef { .. }
+    )));
+}
+
+#[test]
+fn recovery_rejects_canonical_header_and_cross_range_total_mismatches() {
+    let valid = batch(stream(1), None, 0, 9, 2);
+    let id = raw_store_object_id(&valid);
+
+    // Canonical range metadata and a full copied body, but the object header's declared total
+    // disagrees with the exact RawStore object length.
+    let mut malformed_header = valid.clone();
+    malformed_header[12..16].copy_from_slice(&((valid.len() as u32) + 1).to_le_bytes());
+    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let mut header_fake = Fake::new(page.0.as_mut_ptr(), 2).with_head(id, BASE_ANCHOR);
+    header_fake.durable_objects.push((id, malformed_header));
+    let result = unsafe { recover_with(&page, &mut header_fake) };
+    assert_recovery_rejected_without_write_or_followup(result, &header_fake, 1);
+
+    // Both range replies are individually canonical: range 2 reports the exact number of bytes
+    // implied by its own changed total. read_batch must reject drift against range 1 immediately.
+    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let mut total_fake = Fake::new(page.0.as_mut_ptr(), 2).with_head(id, BASE_ANCHOR);
+    total_fake.durable_objects.push((id, valid.clone()));
+    total_fake.read_reply_fault = Some((1, ReadReplyFault::Total(valid.len() as u64 - 100)));
+    let result = unsafe { recover_with(&page, &mut total_fake) };
+    assert_recovery_rejected_without_write_or_followup(result, &total_fake, 2);
+}
+
+#[test]
+fn recovery_short_and_overread_tail_replies_fail_the_original_protocol_decoder() {
+    let valid = batch(stream(1), None, 0, 9, 2);
+    let id = raw_store_object_id(&valid);
+    let tail_bytes = valid.len() - RAW_STORE_PAGE_BYTES;
+
+    for copied in [tail_bytes as u64 - 1, tail_bytes as u64 + 1] {
+        let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+        let mut fake = Fake::new(page.0.as_mut_ptr(), 2).with_head(id, BASE_ANCHOR);
+        fake.durable_objects.push((id, valid.clone()));
+        fake.read_reply_fault = Some((1, ReadReplyFault::Words([valid.len() as u64, copied])));
+        let result = unsafe { recover_with(&page, &mut fake) };
+        assert!(matches!(
+            result,
+            Err(Error::Source(RawCallError::Protocol(
+                shared::raw_store_service::RawStoreServiceProtocolError::NonCanonicalReply
+            )))
+        ));
+        // Short/overread counts are request-shape protocol errors. They never become a fake
+        // RawStoreServiceReply and recover cannot inspect the page or issue more operations.
+        assert_recovery_rejected_without_write_or_followup(result, &fake, 2);
+    }
+}
+
+#[test]
+fn delivered_completion_order_never_skips_an_earlier_pending_sequence() {
+    let mut records = [encoded_record(2), encoded_record(3)];
+    assert_eq!(select_prefix(&mut records, 0, 0), Ok(None));
+    let mut records = [encoded_record(2), encoded_record(3), encoded_record(1)];
+    assert_eq!(select_prefix(&mut records, 0, 1), Ok(Some((1, 1))));
+    assert_eq!(
+        records,
+        [encoded_record(1), encoded_record(2), encoded_record(3)]
+    );
+    assert_eq!(select_prefix(&mut records[1..], 1, 3), Ok(Some((3, 2))));
+}
+
+#[test]
+fn selection_caps_payload_without_discarding_delivered_suffix_or_withdrawn_holes() {
+    let mut records = (1..=100).rev().map(encoded_record).collect::<Vec<_>>();
+    assert_eq!(select_prefix(&mut records, 0, 100), Ok(Some((99, 99))));
+    assert_eq!(records[99], encoded_record(100));
+    let mut holes = [encoded_record(3), encoded_record(7)];
+    assert_eq!(select_prefix(&mut holes, 0, 5), Ok(Some((5, 1))));
+    assert_eq!(holes[1], encoded_record(7));
+    assert_eq!(select_prefix(&mut [], 0, 8), Ok(Some((8, 0))));
+    assert!(select_prefix(&mut [encoded_record(2), encoded_record(2)], 0, 2).is_err());
+    assert!(select_prefix(&mut [encoded_record(2)], 2, 3).is_err());
+    assert!(select_prefix(&mut [], 3, 2).is_err());
+}
+
+#[test]
+fn invoke_collecting_drains_three_batches_rearms_sequences_and_replays_exact_wait_one() {
+    use runtime_native::trap::{KernelCallError, KernelCallSuccess, TrapCall};
+    use shared::kernel_abi::{
+        decode_request, pack_wait_observation, DecodedKernelRequest, HandleType, InvokeMode,
+        WaitArguments, WaitSpec, AUDIT_STREAM_READABLE, INVOCATION_TERMINAL, META_OPERATION_CLOSE,
+        PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER,
+    };
+    use shared::system_boot::{audit_process_self_handle, audit_stream_handle};
+
+    let invocation = RawHandle::new(42, 3, HandleType::Invocation).unwrap();
+    let deadline = AbsoluteDeadline::new(900, 7);
+    let original = TrapCall::wait_invocation_terminal(invocation, 7, deadline).unwrap();
+    let sealed_prefix = encoded_record(900);
+    let sentinel = [0xa5; INVOCATION_AUDIT_RECORD_BYTES];
+    let mut spool = [sentinel; 5];
+    spool[0] = sealed_prefix;
+    let (prefix, tail) = spool.split_at_mut(1);
+    let mut drained = 0usize;
+    let mut audit_sequence = 50u64;
+    let batches = [
+        encoded_record(901),
+        encoded_record(902),
+        encoded_record(903),
+    ];
+    let wait_observations = [
+        (1u32, 100u64, AUDIT_STREAM_READABLE),
+        (1u32, 101u64, AUDIT_STREAM_READABLE),
+        (1u32, 102u64, 0), // legal spurious wake: source sequence advanced, level cleared
+        (1u32, 103u64, AUDIT_STREAM_READABLE),
+        (0u32, 17u64, INVOCATION_TERMINAL),
+    ];
+    let expected_audit_sequences = [50u64, 100, 101, 102, 103];
+    let mut active_batch: Option<usize> = None;
+    let mut batch_consumed = [false; 3];
+    let mut wait_many_index = 0usize;
+    let mut wait_one_calls = Vec::new();
+    let mut snapshot_bytes = Vec::<[u8; WaitSpec::BYTE_LEN * 2]>::new();
+    let mut snapshot_handles = Vec::new();
+    let mut closed_handles = Vec::new();
+    let mut live_snapshot: Option<(RawHandle, [u8; WaitSpec::BYTE_LEN * 2])> = None;
+
+    let result = super::invoke_collecting(
+        original,
+        tail,
+        &mut drained,
+        &mut audit_sequence,
+        &mut |call| {
+            let decoded = decode_request(call.call() as u64, call.words())
+                .expect("helper must issue only canonical public TrapCalls");
+            match decoded {
+                DecodedKernelRequest::CapInvoke(request)
+                    if request.target == audit_stream_handle()
+                        && request.control.operation()
+                            == shared::kernel_abi::AUDIT_STREAM_OPERATION_DRAIN =>
+                {
+                    let Some(batch_index) = active_batch else {
+                        return Err(KernelCallError::Kernel(KernelStatus::WouldBlock));
+                    };
+                    if batch_consumed[batch_index] {
+                        return Err(KernelCallError::Kernel(KernelStatus::WouldBlock));
+                    }
+                    let output = request.inline_words[0] as *mut u8;
+                    // SAFETY: the helper supplies a writable slot in the borrowed tail; this
+                    // closure models only the public synchronous Drain copy into that address.
+                    unsafe {
+                        core::ptr::copy_nonoverlapping(
+                            batches[batch_index].as_ptr(),
+                            output,
+                            INVOCATION_AUDIT_RECORD_BYTES,
+                        );
+                    }
+                    batch_consumed[batch_index] = true;
+                    Ok(KernelCallSuccess {
+                        words: [INVOCATION_AUDIT_RECORD_BYTES as u64, 0, 0],
+                    })
+                }
+                DecodedKernelRequest::CapInvoke(request)
+                    if request.target == audit_process_self_handle()
+                        && request.control.operation()
+                            == PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER =>
+                {
+                    assert_eq!(request.control.mode(), InvokeMode::Blocking);
+                    assert_eq!(request.control.inline_count(), 2);
+                    assert_eq!(request.control.attachment_count(), 0);
+                    assert_eq!(request.deadline, deadline);
+                    let byte_count = request.inline_words[1] as usize;
+                    assert_eq!(byte_count, WaitSpec::BYTE_LEN * 2);
+                    let source = request.inline_words[0] as *const u8;
+                    let mut copied = [0u8; WaitSpec::BYTE_LEN * 2];
+                    // SAFETY: SnapshotControlBuffer synchronously copies this live caller range;
+                    // this fake copies the public bytes before returning its Buffer handle.
+                    unsafe {
+                        core::ptr::copy_nonoverlapping(source, copied.as_mut_ptr(), copied.len());
+                    }
+                    let first =
+                        WaitSpec::from_le_bytes(copied[..WaitSpec::BYTE_LEN].try_into().unwrap());
+                    let second =
+                        WaitSpec::from_le_bytes(copied[WaitSpec::BYTE_LEN..].try_into().unwrap());
+                    assert_eq!(
+                        first,
+                        WaitSpec {
+                            target: invocation,
+                            interests: INVOCATION_TERMINAL,
+                            flags: 0,
+                            expected: 7,
+                            user_key: 0,
+                        }
+                    );
+                    assert_eq!(
+                        second,
+                        WaitSpec {
+                            target: audit_stream_handle(),
+                            interests: AUDIT_STREAM_READABLE,
+                            flags: 0,
+                            expected: expected_audit_sequences[snapshot_bytes.len()],
+                            user_key: 1,
+                        }
+                    );
+                    let handle =
+                        RawHandle::new(80 + snapshot_bytes.len() as u32, 1, HandleType::Buffer)
+                            .unwrap();
+                    snapshot_bytes.push(copied);
+                    snapshot_handles.push(handle);
+                    live_snapshot = Some((handle, copied));
+                    Ok(KernelCallSuccess {
+                        words: [handle.raw(), byte_count as u64, 0],
+                    })
+                }
+                DecodedKernelRequest::WaitControl(wait) => match wait.arguments {
+                    WaitArguments::Many {
+                        spec_count: 2,
+                        spec_buffer,
+                    } => {
+                        assert_eq!(wait.deadline, deadline);
+                        let (live_handle, copied) = live_snapshot.expect("snapshot must be live");
+                        assert_eq!(spec_buffer, live_handle);
+                        assert_eq!(snapshot_handles[wait_many_index], live_handle);
+                        // The WaitMany receives the kernel-created immutable snapshot handle.
+                        // The captured bytes above are the modeled synchronous input copy.
+                        let observed = wait_observations[wait_many_index];
+                        let result = KernelCallSuccess {
+                            words: [
+                                u64::from(observed.0),
+                                observed.1,
+                                pack_wait_observation(observed.0, observed.2),
+                            ],
+                        };
+                        if wait_many_index < 3 {
+                            active_batch = Some(wait_many_index);
+                        } else {
+                            active_batch = None;
+                        }
+                        let _ = copied;
+                        wait_many_index += 1;
+                        Ok(result)
+                    }
+                    WaitArguments::One {
+                        target,
+                        interests,
+                        expected,
+                    } => {
+                        assert_eq!(call, original, "original WaitOne bytes/deadline changed");
+                        assert_eq!(
+                            (target, interests, expected),
+                            (invocation, INVOCATION_TERMINAL, 7)
+                        );
+                        wait_one_calls.push(call);
+                        Ok(KernelCallSuccess {
+                            words: [0, 17, pack_wait_observation(0, INVOCATION_TERMINAL)],
+                        })
+                    }
+                    _ => panic!("unexpected WaitControl arguments"),
+                },
+                DecodedKernelRequest::CapInvoke(request)
+                    if request.control.operation() == META_OPERATION_CLOSE =>
+                {
+                    assert_eq!(request.deadline, AbsoluteDeadline::new(0, 0));
+                    let (handle, _) = live_snapshot.take().expect("snapshot must close once");
+                    assert_eq!(request.target, handle);
+                    closed_handles.push(handle);
+                    Ok(KernelCallSuccess { words: [0, 0, 0] })
+                }
+                other => {
+                    panic!("unexpected request; helper must not Start a new Invocation: {other:?}")
+                }
+            }
+        },
+    );
+
+    assert_eq!(
+        result,
+        Ok(KernelCallSuccess {
+            words: [0, 17, pack_wait_observation(0, INVOCATION_TERMINAL)]
+        })
+    );
+    assert_eq!(wait_many_index, 5);
+    assert_eq!(drained, 3);
+    assert_eq!(audit_sequence, 103);
+    assert_eq!(wait_one_calls, [original]);
+    assert_eq!(snapshot_bytes.len(), 5);
+    assert_eq!(closed_handles, snapshot_handles);
+    assert!(live_snapshot.is_none());
+    assert_eq!(prefix[0], sealed_prefix);
+    assert_eq!(tail[0], batches[0]);
+    assert_eq!(tail[1], batches[1]);
+    assert_eq!(tail[2], batches[2]);
+    assert_eq!(tail[3], sentinel);
+}
+
+#[test]
+fn invoke_collecting_full_tail_fails_before_overwriting_or_waiting() {
+    use runtime_native::trap::{KernelCallError, TrapCall};
+    use shared::kernel_abi::{decode_request, DecodedKernelRequest, HandleType};
+
+    let invocation = RawHandle::new(43, 2, HandleType::Invocation).unwrap();
+    let call =
+        TrapCall::wait_invocation_terminal(invocation, 4, AbsoluteDeadline::new(500, 2)).unwrap();
+    let sealed_prefix = encoded_record(900);
+    let sentinel = [0xa5; INVOCATION_AUDIT_RECORD_BYTES];
+    let mut spool = [sealed_prefix, sentinel];
+    let (prefix, tail) = spool.split_at_mut(1);
+    let mut drained = tail.len();
+    let mut audit_sequence = 4;
+    let mut calls = 0;
+    let error = super::invoke_collecting(
+        call,
+        tail,
+        &mut drained,
+        &mut audit_sequence,
+        &mut |request| {
+            calls += 1;
+            assert!(matches!(
+                decode_request(request.call() as u64, request.words()),
+                Ok(DecodedKernelRequest::CapInvoke(_))
+            ));
+            Err(KernelCallError::Kernel(KernelStatus::WouldBlock))
+        },
+    );
+    assert_eq!(
+        error,
+        Err(KernelCallError::Kernel(KernelStatus::ResourceExhausted))
+    );
+    assert_eq!(
+        calls, 0,
+        "no drain output slot exists, so no output write is possible"
+    );
+    assert_eq!(drained, 1);
+    assert_eq!(audit_sequence, 4);
+    assert_eq!(prefix[0], sealed_prefix);
+    assert_eq!(tail[0], sentinel);
+}
+
+#[test]
+fn invoke_collecting_wait_error_closes_snapshot_and_does_not_replay_wait_one() {
+    use runtime_native::trap::{KernelCallError, KernelCallSuccess, TrapCall};
+    use shared::kernel_abi::{
+        decode_request, DecodedKernelRequest, HandleType, WaitArguments, META_OPERATION_CLOSE,
+        PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER,
+    };
+    use shared::system_boot::{audit_process_self_handle, audit_stream_handle};
+
+    let invocation = RawHandle::new(44, 1, HandleType::Invocation).unwrap();
+    let deadline = AbsoluteDeadline::new(700, 3);
+    let original = TrapCall::wait_invocation_terminal(invocation, 8, deadline).unwrap();
+    let snapshot = RawHandle::new(90, 1, HandleType::Buffer).unwrap();
+    let mut tail = [[0x5a; INVOCATION_AUDIT_RECORD_BYTES]; 1];
+    let before = tail[0];
+    let mut drained = 0;
+    let mut audit_sequence = 1;
+    let mut snapshot_count = 0;
+    let mut close_count = 0;
+    let mut wait_one_count = 0;
+    let mut saw_timeout = false;
+    let error = super::invoke_collecting(
+        original,
+        &mut tail,
+        &mut drained,
+        &mut audit_sequence,
+        &mut |call| match decode_request(call.call() as u64, call.words()).unwrap() {
+            DecodedKernelRequest::CapInvoke(request)
+                if request.target == audit_stream_handle()
+                    && request.control.operation() == AUDIT_STREAM_OPERATION_DRAIN =>
+            {
+                Err(KernelCallError::Kernel(KernelStatus::WouldBlock))
+            }
+            DecodedKernelRequest::CapInvoke(request)
+                if request.target == audit_process_self_handle()
+                    && request.control.operation() == PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER =>
+            {
+                snapshot_count += 1;
+                Ok(KernelCallSuccess {
+                    words: [snapshot.raw(), (WaitSpec::BYTE_LEN * 2) as u64, 0],
+                })
+            }
+            DecodedKernelRequest::WaitControl(wait) => match wait.arguments {
+                WaitArguments::Many {
+                    spec_count: 2,
+                    spec_buffer,
+                } => {
+                    assert_eq!(spec_buffer, snapshot);
+                    assert_eq!(wait.deadline, deadline);
+                    saw_timeout = true;
+                    Err(KernelCallError::Kernel(KernelStatus::DeadlineExceeded))
+                }
+                WaitArguments::One { .. } => {
+                    wait_one_count += 1;
+                    Ok(KernelCallSuccess {
+                        words: [0, 8, pack_wait_observation(0, INVOCATION_TERMINAL)],
+                    })
+                }
+                _ => unreachable!(),
+            },
+            DecodedKernelRequest::CapInvoke(request)
+                if request.target == snapshot
+                    && request.control.operation() == META_OPERATION_CLOSE =>
+            {
+                close_count += 1;
+                Ok(KernelCallSuccess { words: [0, 0, 0] })
+            }
+            other => panic!("unexpected call in timeout case: {other:?}"),
+        },
+    );
+    assert_eq!(
+        error,
+        Err(KernelCallError::Kernel(KernelStatus::DeadlineExceeded))
+    );
+    assert!(saw_timeout);
+    assert_eq!(snapshot_count, 1);
+    assert_eq!(close_count, 1);
+    assert_eq!(
+        wait_one_count, 0,
+        "timeout must return to the existing invocation cleanup owner"
+    );
+    assert_eq!(tail[0], before);
+    assert_eq!(drained, 0);
+}
+
+#[test]
+fn invoke_collecting_close_failure_rejects_even_terminal_observation() {
+    use runtime_native::trap::{KernelCallError, KernelCallSuccess, TrapCall};
+    use shared::kernel_abi::{
+        decode_request, pack_wait_observation, DecodedKernelRequest, HandleType, WaitArguments,
+        INVOCATION_TERMINAL, META_OPERATION_CLOSE, PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER,
+    };
+    use shared::system_boot::{audit_process_self_handle, audit_stream_handle};
+
+    let invocation = RawHandle::new(45, 1, HandleType::Invocation).unwrap();
+    let deadline = AbsoluteDeadline::new(701, 3);
+    let original = TrapCall::wait_invocation_terminal(invocation, 9, deadline).unwrap();
+    let snapshot = RawHandle::new(91, 1, HandleType::Buffer).unwrap();
+    let mut tail = [[0x6b; INVOCATION_AUDIT_RECORD_BYTES]; 1];
+    let before = tail[0];
+    let mut drained = 0;
+    let mut audit_sequence = 1;
+    let mut close_count = 0;
+    let mut wait_one_count = 0;
+    let error = super::invoke_collecting(
+        original,
+        &mut tail,
+        &mut drained,
+        &mut audit_sequence,
+        &mut |call| match decode_request(call.call() as u64, call.words()).unwrap() {
+            DecodedKernelRequest::CapInvoke(request)
+                if request.target == audit_stream_handle()
+                    && request.control.operation()
+                        == shared::kernel_abi::AUDIT_STREAM_OPERATION_DRAIN =>
+            {
+                Err(KernelCallError::Kernel(KernelStatus::WouldBlock))
+            }
+            DecodedKernelRequest::CapInvoke(request)
+                if request.target == audit_process_self_handle()
+                    && request.control.operation() == PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER =>
+            {
+                Ok(KernelCallSuccess {
+                    words: [snapshot.raw(), (WaitSpec::BYTE_LEN * 2) as u64, 0],
+                })
+            }
+            DecodedKernelRequest::WaitControl(wait) => match wait.arguments {
+                WaitArguments::Many {
+                    spec_count: 2,
+                    spec_buffer,
+                } => {
+                    assert_eq!(spec_buffer, snapshot);
+                    assert_eq!(wait.deadline, deadline);
+                    Ok(KernelCallSuccess {
+                        words: [0, 22, pack_wait_observation(0, INVOCATION_TERMINAL)],
+                    })
+                }
+                WaitArguments::One { .. } => {
+                    wait_one_count += 1;
+                    Ok(KernelCallSuccess {
+                        words: [0, 22, pack_wait_observation(0, INVOCATION_TERMINAL)],
+                    })
+                }
+                _ => unreachable!(),
+            },
+            DecodedKernelRequest::CapInvoke(request)
+                if request.target == snapshot
+                    && request.control.operation() == META_OPERATION_CLOSE =>
+            {
+                close_count += 1;
+                // Canonical success is [0,0,0]. This models a malformed positive payload.
+                Ok(KernelCallSuccess { words: [1, 0, 0] })
+            }
+            other => panic!("unexpected call in close-failure case: {other:?}"),
+        },
+    );
+    assert_eq!(error, Err(KernelCallError::NonCanonicalSuccess));
+    assert_eq!(close_count, 1);
+    assert_eq!(
+        wait_one_count, 0,
+        "terminal observation is not accepted if Close fails"
+    );
+    assert_eq!(tail[0], before);
+    assert_eq!(drained, 0);
+}

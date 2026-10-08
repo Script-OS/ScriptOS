@@ -535,7 +535,11 @@ depth`，也能拒绝缺少必需 root 或必需 grant 的集合；同一 policy
 policy revision。generic parser 不因 bundle 已签名就承认未知、不完整或多余的 loader、
 workspace、accounting profile、rights 或 gateway facet。local Endpoint provider
 必须唯一，kind4 client 必须找到 exact local provider；非 PM local client 的 provider 必须位于其 StartAfter
-祖先中，避免 consumer 在 provider 可用前被 PM 合法提交。PM 可以预持有尚未 Ready root
+祖先中，避免 consumer 在 provider 可用前被 PM 合法提交。唯一后续 sink 例外是当前批准的 SYSTEM
+Audit v2：exact role/index/EntryContract、五项初始句柄中的 Raw slot 3、RawStore provider role/index、
+interface/revision/queue 与 Invoke-only、nondelegated grant 必须全等；此边不阻塞 collecting Ready。
+其 MM slot 4 仍必须满足普通 StartAfter 祖先条件，Raw 调用仍要求原 Published/Live provider。
+PM 可以预持有尚未 Ready root
 的 client observation，但调用仍由 endpoint publication epoch fail closed。
 
 MemoryControl 不新增 machine publication profile：它必须使用 `publication=None`，并复用 machine
@@ -601,7 +605,8 @@ page count、同root InitialHandlePlan中的exact Endpoint client target slot、
 `WriteTransferred` mode以及Buffer budget/deadline。owner mapping必须满足与DMA window相同的整页RW+NX、
 零source、非stack/TLS/startup/env条件，且不能与DMA或另一bulk profile复用；client必须是Invoke-only、
 nondelegated、非SystemMemory的EndpointClient，并通过通用Endpoint graph证明唯一provider和StartAfter
-ancestry。这里的target slot是进程sealed HandleTable中的本地身份，不是handle record ordinal；稀疏
+ancestry，或满足上文 exact SYSTEM Audit v2 的 post-Ready Raw sink edge。
+这里的target slot是进程sealed HandleTable中的本地身份，不是handle record ordinal；稀疏
 InitialHandlePlan仍必须按slot解析。PM与SYSTEM MM不能持有bulk profile；普通root无需Device。完整集合只
 来自受信machine policy，blueprint仅保存count与`ScriptOS BulkBufferWindowPolicy v1` digest；在source lease
 存活期，目标materialization transaction把该已验证投影封入当前唯一`SOSMMI5`，供SYSTEM MM closure后恢复target；

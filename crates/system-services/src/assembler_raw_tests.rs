@@ -8,7 +8,10 @@ use shared::kernel_abi::*;
 use shared::raw_store::{
     RAW_STORE_MINIMUM_CAPACITY_BYTES, RAW_STORE_PAGE_BYTES, RAW_STORE_SEGMENT_BYTES,
 };
-use shared::raw_store_service::RawStoreCommitDisposition;
+use shared::raw_store_service::{
+    RawStoreCommitDisposition, RawStoreProviderStatus as Status, RawStoreRefObservation,
+    RawStoreServiceReply, RAW_STORE_REF_OBSERVATION_BYTES,
+};
 use shared::{
     boot_native_source::BootNativeSourceSelection,
     native_action::{DeploymentRealm, NativeActionReference},

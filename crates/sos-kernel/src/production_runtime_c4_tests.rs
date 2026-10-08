@@ -901,6 +901,64 @@ fn c4_exposes_identity_credential_assembler_mm_process_and_clock_handles() {
 }
 
 #[test]
+fn m1_system_audit_raw_sink_routes_use_the_original_bounded_subset() {
+    let ledger = crate::boot_generation_ledger::runtime_role_fixture_for_test(Some(true));
+    assert_eq!(
+        exercise_source_route(
+            &ledger,
+            system::C3_AUDIT_ROOT_INDEX,
+            system::C3_RAW_STORE_ROOT_INDEX,
+            &system::M1_AUDIT_RAW_OPERATIONS,
+        ),
+        9
+    );
+    let target = system::m1_audit_initial_handles()[system::M1_AUDIT_RAW_CLIENT_SLOT as usize];
+    let release = CapInvokeRequest {
+        target,
+        control: CapInvokeControl::new(
+            raw::RAW_STORE_OPERATION_RELEASE_OBJECT,
+            InvokeMode::Start,
+            1,
+            0,
+        )
+        .unwrap(),
+        deadline: AbsoluteDeadline::new(100, 3),
+        inline_words: [1, 0],
+        descriptor: RawHandle::INVALID,
+    };
+    assert_eq!(
+        super::validate_formal_ordinary_invoke_start_request(
+            &ledger,
+            system::C3_AUDIT_ROOT_INDEX,
+            release
+        ),
+        Err(KernelStatus::UnsupportedOperation)
+    );
+    let legacy = crate::boot_generation_ledger::runtime_role_fixture_for_test(None);
+    assert_eq!(
+        super::formal_ordinary_invoke_client_handle(
+            &legacy,
+            system::C3_AUDIT_ROOT_INDEX,
+            system::C3_RAW_STORE_ROOT_INDEX
+        ),
+        None
+    );
+    let normal = crate::boot_generation_ledger::runtime_role_fixture_for_test(Some(false));
+    for provider in 0..shared::boot_policy::M1_NORMAL_ROOT_COUNT {
+        if provider != system::C3_MM_ROOT_INDEX {
+            assert_eq!(
+                super::formal_ordinary_invoke_client_handle(
+                    &normal,
+                    system::C3_AUDIT_ROOT_INDEX,
+                    provider
+                ),
+                None
+            );
+        }
+    }
+}
+
+#[test]
 fn m1_system_assembler_raw_service_routes_use_actual_role() {
     let ledger = crate::boot_generation_ledger::runtime_role_fixture_for_test(Some(true));
     assert_eq!(ledger.runtime_root_role(8).unwrap().raw(), 11);

@@ -14,7 +14,9 @@
 
 ## Current implementation evidence
 
-已核对的 `crates/system-services/src/bin/audit.rs::audit_main` 将成功 Drain 的定长记录追加到易失 spool；这只能证明收集。C3/C4 的累计不退款和耗尽即 Unhealthy 是有限 generation 的历史合同，不是 D136 的容量压力目标。当前代码尚不提供本 change 的批次持久化和额度循环。
+历史 C3/C4 collector 将成功 Drain 的定长记录追加到易失 spool；累计不退款和耗尽即 Unhealthy 属于有限 generation 的历史合同，不是 D136 的容量压力目标。
+
+SYSTEM Audit 复用原 SystemAudit domain、RawStore operation 和 MM owner window：先发布 collecting Ready，再恢复 domain-local Head；按 ReadProgress 的闭合创建前缀排序、取最多 99 条记录的 64 KiB 批次，原 durable ObjectPut、exact Head CAS 和最终 ReadRef 一致后才 exact ack 并保留未确认 suffix。2026-10-09 A2已完成首批真实提交/完整回读及Head前后两个原盘重启，见[有限运行证据](evidence/20261009-a2-system-durable-restart.md)。NORMAL仍使用collector，独立B3通道尚未交付；持续批次、净维护额度、压力暂停与完整资源门归A3，不能由首批或host通过代签。
 
 ## Minimal delivery design
 
@@ -58,4 +60,4 @@ RAM 额度循环不代表磁盘历史无限增长。没有获准删除/回收路
 
 ## Implementation handoff
 
-D139固定本change跨组件工程选择，详见[M1运行组成](../../../docs/architecture/lifecycle/m1-runtime-composition.md)。[逐片实施方案](implementation-plan.md)给出A1, A2, A3, A4的前置、模块、提交/失败和验收。Target语义已闭合；wire字节布局/实际profile数值在首个规格/工件切片产出，当前没有运行完成证据。
+D139固定本change跨组件工程选择，详见[M1运行组成](../../../docs/architecture/lifecycle/m1-runtime-composition.md)。[逐片实施方案](implementation-plan.md)给出A1–A5的前置、模块、提交/失败和验收。当前A1已复审，A2已完成SYSTEM有限T3/T6，证据见[tasks](tasks.md)；NORMAL B3、持续压力/资源、激活/关闭及TerminationFact仍开放，不能归档整个change或关闭M1。

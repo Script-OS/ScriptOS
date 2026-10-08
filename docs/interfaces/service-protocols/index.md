@@ -8,6 +8,8 @@
 
 ## 已定稿
 
+- [`Audit immutable batch/Head v1.0`](audit-checkpoint-v1.0.md)：SYSTEM Audit 192字节批次头、64KiB/99条记录上限、原Raw持久提交与exact ack/冷恢复；native/guest/持续预算仍按A2/A3验收，NORMAL通道归B3。
+
 - [`ByteSource / ByteSink I/O wire v1.0`](byte-stream-v1.0.md)：Native ABI v11 的
   nonblocking Read/Write 请求、typed 结果与 WaitCore sequence 传递；当前只固定
   shared codec，匿名通道的受权创建和 production/guest 消费仍在原 C1 项目中。

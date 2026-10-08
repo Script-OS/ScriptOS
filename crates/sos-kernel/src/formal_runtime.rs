@@ -9604,8 +9604,8 @@ unsafe fn formal_handle_wait(
                     && request.control.spec_count() == 2
                     && spec_buffer != shared::kernel_abi::RawHandle::INVALID
             ) {
-                // Production admission binds this pair to Entropy's source Invocation and its
-                // own Random Endpoint. Reuse the same atomic wait and scheduling continuation.
+                // Production admission proves the exact Entropy or SYSTEM Audit pair.
+                // Both use the same atomic wait and scheduling continuation.
                 return unsafe {
                     formal_handle_ordinary_invocation_wait(
                         runtime,

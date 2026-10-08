@@ -1,4 +1,5 @@
-//! C3 Audit root: drains the generation AuditStream into its fixed private spool.
+//! Local Audit owner. SYSTEM M1 seals and durably publishes bounded creation prefixes;
+//! NORMAL retains its collecting contract until the independent B3 transport is installed.
 
 #![cfg_attr(target_os = "scriptos", no_std)]
 #![cfg_attr(target_os = "scriptos", no_main)]
@@ -16,9 +17,14 @@ use shared::{
     kernel_abi::{AbsoluteDeadline, KernelStatus},
     startup_abi::StartupEnvironment,
     system_boot::{
-        audit_boot_clock_handle, audit_failure_digest, audit_ready_contract_digest,
-        audit_stream_handle, AUDIT_ENTRY_CONTRACT_ID, AUDIT_SPOOL_BYTES, AUDIT_SPOOL_RECORD_BYTES,
+        audit_boot_clock_handle, audit_failure_digest, audit_stream_handle,
+        AUDIT_SPOOL_RECORD_BYTES,
     },
+};
+
+#[cfg(all(target_os = "scriptos", not(feature = "m1-audit-durable")))]
+use shared::system_boot::{
+    audit_ready_contract_digest, AUDIT_ENTRY_CONTRACT_ID, AUDIT_SPOOL_BYTES,
 };
 
 #[cfg(target_os = "scriptos")]
@@ -31,6 +37,304 @@ runtime_native::scriptos_native_entry!(audit_main);
 
 #[cfg(target_os = "scriptos")]
 fn audit_main(context: StartupContext<'static>) -> ! {
+    #[cfg(feature = "m1-audit-durable")]
+    {
+        durable::run(context)
+    }
+    #[cfg(not(feature = "m1-audit-durable"))]
+    {
+        collector_main(context)
+    }
+}
+
+#[cfg(all(target_os = "scriptos", feature = "m1-audit-durable"))]
+mod durable {
+    use super::*;
+    use runtime_native::trap::{process_boot_context_from_call_success, AuditStreamPrefixSuccess};
+    use scriptos_system_services::audit_persistence::{self, RawCallError};
+    use shared::{
+        audit_checkpoint::{Header, HEADER_BYTES},
+        audit_record::INVOCATION_AUDIT_RECORD_BYTES,
+        boot_policy::M1RawStoreCaller,
+        system_boot::*,
+    };
+
+    mod machine {
+        include!(env!("SCRIPTOS_M1_AUDIT_PROFILE_RS"));
+    }
+    #[no_mangle]
+    #[link_section = ".scriptos.audit.profile"]
+    pub static __scriptos_m1_audit_build_profile: [u8;
+        shared::boot_policy::M1RawStoreRootBuildProfile::ELF_METADATA_BYTES] =
+        machine::PROFILE.elf_metadata();
+
+    unsafe extern "C" {
+        static __scriptos_m1_audit_raw_start: u8;
+    }
+
+    pub fn run(context: StartupContext<'static>) -> ! {
+        let data = context.data();
+        if data.header().entry_contract != M1_AUDIT_ENTRY_CONTRACT_ID
+            || data.header().argv_count != 0
+            || data.header().environment != StartupEnvironment::NoEnvironment
+            || data.require_absent_provisioning().is_err()
+        {
+            fail_before_ready(1, KernelStatus::AbiRevisionMismatch);
+        }
+        let binding = machine::PROFILE
+            .boot_binding(M1RawStoreCaller::SystemAudit)
+            .unwrap();
+        if Some(binding.operation_mask)
+            != shared::raw_store_service::raw_store_boot_operation_mask(&M1_AUDIT_RAW_OPERATIONS)
+        {
+            fail_before_ready(1, KernelStatus::OperationDenied);
+        }
+        let context_deadline = service_deadline(M1_AUDIT_CALL_DEADLINE_TICKS)
+            .unwrap_or_else(|error| fail_before_ready(1, failure_status(error)));
+        let own =
+            TrapCall::process_describe_boot_context(audit_process_self_handle(), context_deadline)
+                .map_err(KernelCallError::Kernel)
+                .and_then(|call| unsafe { invoke(call) })
+                .and_then(process_boot_context_from_call_success)
+                .unwrap_or_else(|error| fail_before_ready(1, failure_status(error)));
+        if own.root_role() != binding.root_role_id {
+            fail_before_ready(1, KernelStatus::OperationDenied);
+        }
+        let page = raw_page();
+        let mut buffer = None;
+        let ready = TrapCall::boot_root_ready(m1_audit_ready_contract_digest(machine::PROFILE))
+            .unwrap_or_else(|status| fail_before_ready(2, status));
+        unsafe { invoke(ready) }
+            .and_then(KernelCallSuccess::expect_empty)
+            .unwrap_or_else(|error| fail_before_ready(2, failure_status(error)));
+        // Collecting Ready precedes RawStore. The original no-Buffer read probe waits for
+        // actual publication; only its proven pre-Start refusal can be retried.
+        let mut recovered = None;
+        let mut count = 0usize;
+        let mut acknowledged = 0u64;
+        let mut readiness = 0u64;
+        loop {
+            while count < AUDIT_SPOOL_RECORD_CAPACITY as usize {
+                let address =
+                    spool_address() + HEADER_BYTES as u64 + count as u64 * AUDIT_SPOOL_RECORD_BYTES;
+                let call = TrapCall::audit_stream_drain(audit_stream_handle(), address)
+                    .unwrap_or_else(|_| fail_after_ready(4));
+                // SAFETY: the exact SYSTEM spool reserves the header and all 2048 record slots.
+                // No Rust reference aliases the synchronous kernel copyout destination.
+                match unsafe { invoke(call) }.and_then(AuditStreamDrainSuccess::from_call_success) {
+                    Ok(result) if result.copied_bytes() == AUDIT_SPOOL_RECORD_BYTES => count += 1,
+                    Err(KernelCallError::Kernel(KernelStatus::WouldBlock)) => break,
+                    _ => fail_after_ready(4),
+                }
+            }
+            if buffer.is_none() {
+                match raw_call(
+                    shared::raw_store_service::RawStoreEndpointRequest::DescribeCapacity,
+                    &mut count,
+                    &mut readiness,
+                ) {
+                    Ok(reply)
+                        if reply.status()
+                            == shared::raw_store_service::RawStoreProviderStatus::Success =>
+                    {
+                        buffer = Some(
+                            audit_persistence::acquire_window(page as u64, &mut |call| {
+                                execute_collecting(call, &mut count, &mut readiness)
+                            })
+                            .unwrap_or_else(|_| fail_after_ready(6)),
+                        );
+                    }
+                    Err(RawCallError::StartRefused(
+                        KernelStatus::OperationDenied | KernelStatus::WrongState,
+                    )) => {}
+                    _ => fail_after_ready(7),
+                }
+            }
+            if recovered.is_none() {
+                if let Some(buffer) = buffer {
+                    recovered = Some(
+                        unsafe {
+                            audit_persistence::recover(
+                                binding.domain,
+                                own.system_workspace(),
+                                own.root_role(),
+                                own.boot_generation(),
+                                buffer,
+                                page,
+                                &mut |request| raw_call(request, &mut count, &mut readiness),
+                            )
+                        }
+                        .unwrap_or_else(|_| fail_after_ready(7)),
+                    );
+                }
+            }
+            if let Some(state) = recovered.as_mut() {
+                let progress = prefix(TrapCall::audit_stream_read_progress(
+                    audit_stream_handle(),
+                    own.boot_generation(),
+                ));
+                if progress.in_flight_cut != 0
+                    || progress.cut.checked_sub(acknowledged)
+                        != Some(u64::from(progress.delivered) + u64::from(progress.withdrawn))
+                {
+                    fail_after_ready(8);
+                }
+                // SAFETY: private records are fully initialized by Drain; the range ends within
+                // the fixed spool and is never lent as RawStore's separate owner window.
+                let selection = unsafe {
+                    let records = core::slice::from_raw_parts_mut(
+                        (spool_address() + HEADER_BYTES as u64)
+                            as *mut [u8; INVOCATION_AUDIT_RECORD_BYTES],
+                        count,
+                    );
+                    audit_persistence::select_prefix(records, acknowledged, progress.cut)
+                }
+                .unwrap_or_else(|_| fail_after_ready(8));
+                if let Some((cut, delivered)) = selection {
+                    // Full batches during A2. A4's explicit business cut is a separate consumer;
+                    // a short idle maintenance suffix remains in the bounded window.
+                    if cut - acknowledged >= shared::audit_checkpoint::MAX_RECORDS as u64 {
+                        let sealed = prefix(TrapCall::audit_stream_seal_prefix(
+                            audit_stream_handle(),
+                            own.boot_generation(),
+                            cut,
+                        ));
+                        if sealed.cut != cut
+                            || sealed.in_flight_cut != cut
+                            || sealed.delivered as usize != delivered
+                            || u64::from(sealed.delivered) + u64::from(sealed.withdrawn)
+                                != cut - acknowledged
+                        {
+                            fail_after_ready(8);
+                        }
+                        let header = Header {
+                            stream: state.stream,
+                            previous: state.head.map(|head| head.reference()),
+                            base_cut: acknowledged,
+                            cut,
+                            delivered: sealed.delivered,
+                            withdrawn: sealed.withdrawn,
+                        };
+                        let committed = unsafe {
+                            let bytes = core::slice::from_raw_parts_mut(
+                                spool_address() as *mut u8,
+                                HEADER_BYTES + delivered * INVOCATION_AUDIT_RECORD_BYTES,
+                            );
+                            let (header_bytes, records) = bytes.split_at_mut(HEADER_BYTES);
+                            header
+                                .encode_into(header_bytes.try_into().unwrap(), records)
+                                .unwrap_or_else(|_| fail_after_ready(8));
+                            audit_persistence::persist(
+                                state.stream,
+                                state.head,
+                                bytes,
+                                buffer.unwrap(),
+                                page,
+                                &mut |request| raw_call(request, &mut count, &mut readiness),
+                            )
+                        }
+                        .unwrap_or_else(|_| fail_after_ready(9));
+                        if committed.prefix() != header {
+                            fail_after_ready(9);
+                        }
+                        let ack = prefix(TrapCall::audit_stream_acknowledge_prefix(
+                            audit_stream_handle(),
+                            own.boot_generation(),
+                            committed.prefix().cut,
+                        ));
+                        if ack.cut != cut
+                            || ack.in_flight_cut != 0
+                            || ack.delivered != sealed.delivered
+                            || ack.withdrawn != sealed.withdrawn
+                        {
+                            fail_after_ready(10);
+                        }
+                        // Only the exact durable acknowledgement lets this owner retire its bytes.
+                        // Later delivered records are sorted suffix and stay byte-identical.
+                        unsafe {
+                            let start = (spool_address() + HEADER_BYTES as u64) as *mut u8;
+                            core::ptr::copy(
+                                start.add(delivered * INVOCATION_AUDIT_RECORD_BYTES),
+                                start,
+                                (count - delivered) * INVOCATION_AUDIT_RECORD_BYTES,
+                            );
+                        }
+                        count -= delivered;
+                        acknowledged = cut;
+                        state.head = Some(committed.head());
+                        continue;
+                    }
+                }
+            }
+            let end = service_deadline(M1_AUDIT_IDLE_TICKS).unwrap_or_else(|_| fail_after_ready(5));
+            let wait = TrapCall::wait_audit_stream_readable(audit_stream_handle(), readiness, end)
+                .unwrap_or_else(|_| fail_after_ready(5));
+            match unsafe { invoke(wait) }.and_then(IpcWaitResult::from_audit_stream_call_success) {
+                Ok(observation) => readiness = observation.readiness_sequence(),
+                Err(KernelCallError::Kernel(
+                    KernelStatus::DeadlineExceeded | KernelStatus::ClockEpochMismatch,
+                )) => {}
+                Err(_) => fail_after_ready(5),
+            }
+        }
+    }
+    fn execute_collecting(
+        call: TrapCall,
+        count: &mut usize,
+        readiness: &mut u64,
+    ) -> Result<KernelCallSuccess, KernelCallError> {
+        let remaining = (AUDIT_SPOOL_RECORD_CAPACITY as usize)
+            .checked_sub(*count)
+            .ok_or(KernelCallError::Kernel(KernelStatus::ResourceExhausted))?;
+        // SAFETY: count includes every initialized record, including the sealed prefix. This
+        // tail starts after that prefix and all retained records; a pending Raw invocation owns
+        // only the separate raw page. The Raw transport never borrows this tail; synchronous
+        // Drain copyout is its sole writer while the collecting callback lends it exclusively.
+        let tail = unsafe {
+            core::slice::from_raw_parts_mut(
+                (spool_address() + HEADER_BYTES as u64 + *count as u64 * AUDIT_SPOOL_RECORD_BYTES)
+                    as *mut [u8; INVOCATION_AUDIT_RECORD_BYTES],
+                remaining,
+            )
+        };
+        let mut drained = 0;
+        let result = audit_persistence::invoke_collecting(
+            call,
+            tail,
+            &mut drained,
+            readiness,
+            &mut |call| unsafe { invoke(call) },
+        );
+        *count += drained;
+        result
+    }
+    fn raw_call(
+        request: shared::raw_store_service::RawStoreEndpointRequest,
+        count: &mut usize,
+        readiness: &mut u64,
+    ) -> Result<shared::raw_store_service::RawStoreServiceReply, RawCallError> {
+        audit_persistence::call_raw(request, &mut |call| {
+            execute_collecting(call, count, readiness)
+        })
+    }
+    fn prefix(call: Result<TrapCall, KernelStatus>) -> AuditStreamPrefixSuccess {
+        call.map_err(KernelCallError::Kernel)
+            .and_then(|call| unsafe { invoke(call) })
+            .and_then(AuditStreamPrefixSuccess::from_call_success)
+            .unwrap_or_else(|_| fail_after_ready(8))
+    }
+    fn raw_page() -> *mut u8 {
+        let address: u64;
+        unsafe {
+            core::arch::asm!("lla {address}, {symbol}", address = out(reg) address,
+            symbol = sym __scriptos_m1_audit_raw_start, options(nostack, nomem));
+        }
+        address as *mut u8
+    }
+}
+
+#[cfg(all(target_os = "scriptos", not(feature = "m1-audit-durable")))]
+fn collector_main(context: StartupContext<'static>) -> ! {
     let data = context.data();
     let header = data.header();
     if header.entry_contract != AUDIT_ENTRY_CONTRACT_ID

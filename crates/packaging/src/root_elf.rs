@@ -33,6 +33,7 @@ const RAW_STORE_WRITE_BUFFER_START_SYMBOL: &[u8] = b"__scriptos_raw_store_write_
 const RAW_STORE_SCRATCH_START_SYMBOL: &[u8] = b"__scriptos_raw_store_scratch_start";
 const RAW_STORE_STAGING_START_SYMBOL: &[u8] = b"__scriptos_raw_store_staging_start";
 const RAW_STORE_STAGING_END_SYMBOL: &[u8] = b"__scriptos_raw_store_staging_end";
+const AUDIT_RAW_START_SYMBOL: &[u8] = b"__scriptos_m1_audit_raw_start";
 const AUDIT_SPOOL_START_SYMBOL: &[u8] = b"__scriptos_audit_spool_start";
 const IDENTITY_RAW_READ_BUFFER_START_SYMBOL: &[u8] = b"__scriptos_identity_read_buffer_start";
 const PACKAGE_RAW_READ_BUFFER_START_SYMBOL: &[u8] = b"__scriptos_package_read_buffer_start";
@@ -68,6 +69,8 @@ pub struct RootElfArtifact {
     pub entropy_mapping_indices: Option<[u32; 3]>,
     /// Audit mode only: exact zero-file-byte RW+NX spool mapping.
     pub audit_spool_mapping_index: Option<u32>,
+    /// M1 SYSTEM Audit only: exclusive Ordinary RawStore owner window.
+    pub audit_raw_mapping_index: Option<u32>,
     /// Identity mode only: exact zero-file-byte RW+NX raw-read mapping.
     pub identity_raw_mapping_index: Option<u32>,
     /// Package mode only: exact zero-file-byte RW+NX raw-read mapping.
@@ -315,6 +318,7 @@ pub fn build_audit_root_elf_artifact(
     {
         return Err(RootElfBuildError::InvalidPolicy);
     }
+    check_m1_audit_elf_build_profile(elf, None)?;
     build_root_elf_artifact_with_absent_startup(
         elf,
         RootElfBuildPolicy {
@@ -326,7 +330,43 @@ pub fn build_audit_root_elf_artifact(
             raw_store_bulk_buffer_page_count: None,
             raw_store_staging_page_count: 0,
         },
-        RootElfMode::Audit,
+        RootElfMode::Audit { durable: false },
+    )
+}
+
+pub fn build_m1_audit_root_elf_artifact(
+    elf: &[u8],
+    policy: AuditRootElfBuildPolicy,
+    profile: shared::boot_policy::M1RawStoreRootBuildProfile,
+) -> Result<RootElfArtifact, RootElfBuildError> {
+    if policy.entry_contract != shared::system_boot::M1_AUDIT_ENTRY_CONTRACT_ID {
+        return Err(RootElfBuildError::InvalidPolicy);
+    }
+    check_m1_audit_elf_build_profile(elf, Some(profile))?;
+    build_root_elf_artifact_with_absent_startup(
+        elf,
+        RootElfBuildPolicy {
+            root_image_bytes_object: policy.root_image_bytes_object,
+            stack_bytes: policy.stack_bytes,
+            package_revision_digest: policy.package_revision_digest,
+            entry_contract: policy.entry_contract,
+            driver_dma_page_count: None,
+            raw_store_bulk_buffer_page_count: None,
+            raw_store_staging_page_count: 0,
+        },
+        RootElfMode::Audit { durable: true },
+    )
+}
+
+pub(crate) fn check_m1_audit_elf_build_profile(
+    elf: &[u8],
+    profile: Option<shared::boot_policy::M1RawStoreRootBuildProfile>,
+) -> Result<(), RootElfBuildError> {
+    let expected = profile.map(|profile| profile.elf_metadata());
+    check_readonly_build_profile(
+        elf,
+        b"__scriptos_m1_audit_build_profile",
+        expected.as_ref().map(|bytes| bytes.as_slice()),
     )
 }
 
@@ -452,7 +492,7 @@ enum RootElfMode {
     BlockDriver,
     RawStore,
     Entropy,
-    Audit,
+    Audit { durable: bool },
     Identity,
     Package,
     Credential,
@@ -498,7 +538,7 @@ fn build_root_elf_artifact_from_startup(
     }
     if matches!(
         mode,
-        RootElfMode::Entropy | RootElfMode::Audit | RootElfMode::Credential
+        RootElfMode::Entropy | RootElfMode::Audit { .. } | RootElfMode::Credential
     ) && (policy.driver_dma_page_count.is_some() || has_raw_store_bulk)
     {
         return Err(RootElfBuildError::InvalidPolicy);
@@ -528,7 +568,9 @@ fn build_root_elf_artifact_from_startup(
             b"__scriptos_entropy_source_scratch_start",
             b"__scriptos_entropy_control_start",
         ]
-    } else if matches!(mode, RootElfMode::Audit) {
+    } else if matches!(mode, RootElfMode::Audit { durable: true }) {
+        &[AUDIT_SPOOL_START_SYMBOL, AUDIT_RAW_START_SYMBOL]
+    } else if matches!(mode, RootElfMode::Audit { .. }) {
         &[AUDIT_SPOOL_START_SYMBOL]
     } else if matches!(mode, RootElfMode::Identity) {
         &[IDENTITY_RAW_READ_BUFFER_START_SYMBOL]
@@ -622,7 +664,19 @@ fn build_root_elf_artifact_from_startup(
     } else {
         None
     };
-    let audit_spool_mapping_index = if matches!(mode, RootElfMode::Audit) {
+    let audit_raw_mapping_index = if matches!(mode, RootElfMode::Audit { durable: true }) {
+        let start =
+            template.required_absolute_symbols[1].ok_or(RootElfBuildError::InvalidAuditSpool)?;
+        let index = zeroed_rw_mapping_at(&template.mappings, start, ROOT_PAGE_BYTES)
+            .ok_or(RootElfBuildError::InvalidAuditSpool)?;
+        if index == template.entry_mapping_index {
+            return Err(RootElfBuildError::InvalidAuditSpool);
+        }
+        Some(index as u32)
+    } else {
+        None
+    };
+    let audit_spool_mapping_index = if matches!(mode, RootElfMode::Audit { .. }) {
         let declared_start =
             template.required_absolute_symbols[0].ok_or(RootElfBuildError::InvalidAuditSpool)?;
         let mut exact = None;
@@ -633,7 +687,12 @@ fn build_root_elf_artifact_from_startup(
                 && mapping.read
                 && mapping.write
                 && !mapping.execute
-                && mapping.memory_bytes == shared::system_boot::AUDIT_SPOOL_BYTES
+                && mapping.memory_bytes
+                    == if matches!(mode, RootElfMode::Audit { durable: true }) {
+                        shared::system_boot::M1_AUDIT_SPOOL_BYTES
+                    } else {
+                        shared::system_boot::AUDIT_SPOOL_BYTES
+                    }
                 && mapping.alignment >= ROOT_PAGE_BYTES;
             if shape && exact.replace(index).is_some() {
                 return Err(RootElfBuildError::InvalidAuditSpool);
@@ -641,11 +700,14 @@ fn build_root_elf_artifact_from_startup(
         }
         let index = exact.ok_or(RootElfBuildError::InvalidAuditSpool)?;
         if index == template.entry_mapping_index
+            || audit_raw_mapping_index == Some(index as u32)
             || template
                 .mappings
                 .iter()
                 .enumerate()
-                .any(|(found, mapping)| mapping.write && found != index)
+                .any(|(found, mapping)| {
+                    mapping.write && found != index && audit_raw_mapping_index != Some(found as u32)
+                })
         {
             return Err(RootElfBuildError::InvalidAuditSpool);
         }
@@ -1015,6 +1077,7 @@ fn build_root_elf_artifact_from_startup(
         raw_store_bulk_mapping_indices,
         entropy_mapping_indices,
         audit_spool_mapping_index,
+        audit_raw_mapping_index,
         identity_raw_mapping_index,
         package_raw_mapping_index,
         credential_mapping_indices,

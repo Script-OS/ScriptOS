@@ -76,6 +76,7 @@ pub struct SystemRootPackageArtifact {
     pub driver_dma_mapping_index: Option<u32>,
     pub raw_store_bulk_mapping_indices: Option<[u32; 2]>,
     pub audit_spool_mapping_index: Option<u32>,
+    pub audit_raw_mapping_index: Option<u32>,
     pub build_provenance_attestation: [u8; BUILD_PROVENANCE_BYTES],
 }
 
@@ -154,6 +155,26 @@ pub fn build_m1_raw_store_root_package_artifact(
     build_system_root_package_artifact_inner(elf, policy, provenance, None, Some(profile))
 }
 
+/// SYSTEM Audit uses the original M1 RawStore input, with no provider staging authority.
+pub fn build_m1_audit_root_package_artifact(
+    elf: &[u8],
+    policy: SystemRootPackagePolicy,
+    provenance: SystemRootBuildProvenance<'_>,
+    profile: shared::boot_policy::M1RawStoreRootBuildProfile,
+) -> Result<SystemRootPackageArtifact, SystemRootPackageBuildError> {
+    if !policy.audit_spool
+        || policy.entry_contract != shared::system_boot::M1_AUDIT_ENTRY_CONTRACT_ID
+        || policy.driver_dma_page_count.is_some()
+        || policy.raw_store_bulk_buffer_page_count.is_some()
+        || policy.raw_store_staging_page_count != 0
+        || policy.ready_contract_digest
+            != shared::system_boot::m1_audit_ready_contract_digest(profile)
+    {
+        return Err(SystemRootPackageBuildError::InvalidReadyContract);
+    }
+    build_system_root_package_artifact_inner(elf, policy, provenance, None, Some(profile))
+}
+
 fn build_system_root_package_artifact_inner(
     elf: &[u8],
     policy: SystemRootPackagePolicy,
@@ -206,15 +227,18 @@ fn build_system_root_package_artifact_inner(
                 RootElfBuildError::InvalidPolicy,
             ));
         }
-        build_audit_root_elf_artifact(
-            elf,
-            AuditRootElfBuildPolicy {
-                root_image_bytes_object: policy.root_image_bytes_object,
-                stack_bytes: policy.stack_bytes,
-                package_revision_digest,
-                entry_contract: policy.entry_contract,
-            },
-        )?
+        let elf_policy = AuditRootElfBuildPolicy {
+            root_image_bytes_object: policy.root_image_bytes_object,
+            stack_bytes: policy.stack_bytes,
+            package_revision_digest,
+            entry_contract: policy.entry_contract,
+        };
+        match m1_raw_store {
+            Some(profile) => {
+                crate::root_elf::build_m1_audit_root_elf_artifact(elf, elf_policy, profile)?
+            }
+            None => build_audit_root_elf_artifact(elf, elf_policy)?,
+        }
     } else {
         let elf_policy = RootElfBuildPolicy {
             root_image_bytes_object: policy.root_image_bytes_object,
@@ -237,6 +261,7 @@ fn build_system_root_package_artifact_inner(
         raw_store_bulk_mapping_indices,
         entropy_mapping_indices: _,
         audit_spool_mapping_index,
+        audit_raw_mapping_index,
         identity_raw_mapping_index: _,
         package_raw_mapping_index: _,
         credential_mapping_indices: _,
@@ -251,6 +276,7 @@ fn build_system_root_package_artifact_inner(
         driver_dma_mapping_index,
         raw_store_bulk_mapping_indices,
         audit_spool_mapping_index,
+        audit_raw_mapping_index,
         build_provenance_attestation,
     })
 }

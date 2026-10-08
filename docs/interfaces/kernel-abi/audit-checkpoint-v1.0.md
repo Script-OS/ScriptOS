@@ -1,9 +1,11 @@
 # AuditStream closed-prefix checkpoint v1.0
 
-> D136/D139, C5 A1. This is the AuditStream interface revision 2 extension in Native ABI v11.1.
+> D136/D139, C5 A1. AuditStream interface revision 2 was introduced in Native ABI v11.1;
+> current [Native ABI v13.0](native-abi-v13.0.md) inherits this wire.
 > The [v9.1 AuditStream v1](native-abi-v9.1.md#auditstream-v1d131) remains a historical contract;
 > this revision is a hard cut for a newly built machine generation. The 656-byte
-> [Invocation audit record](audit-record-v1.1.md) is unchanged.
+> [Invocation audit record v2.1](audit-record-v2.1.md) uses record_revision=2 independently
+> of this checkpoint interface revision.
 
 The sole local Audit root retains the non-transferable `AuditStream` handle (tag 33), its exact
 StartFact, initial handle table, generation and `Drain | Wait` rights. InterfaceId remains
@@ -24,8 +26,10 @@ or descriptor. `a2` on success packs delivered count in bits 0..31 and withdrawn
 bits 32..63. Both are bounded by the installed window. All failures return the original
 `KernelStatus` in `a0` and zero in `a1..a3`; malformed shape returns `InvalidDescriptor`,
 unknown operation `UnsupportedOperation`. The kernel also checks the exact current Audit root,
-live grant, unique handle, Active generation, boot publication and current StartFact before it
-observes or changes the window. A generation mismatch returns `StaleHandle`.
+live grant, unique handle, Active generation, retained boot activation binding and current
+StartFact before it observes or changes the window. The original initial table snapshot remains
+part of that immutable binding; unrelated runtime handle changes do not rehash the whole table
+as an initial publication. A generation mismatch returns `StaleHandle`.
 
 The kernel assigns a monotonically increasing local sequence at Invocation creation. Each
 unacknowledged sequence occupies one position in the bounded window: `Pending`,

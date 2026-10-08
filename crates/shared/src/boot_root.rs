@@ -856,6 +856,7 @@ impl From<crate::boot_bundle::BootBundleError> for BootEndpointGraphError {
 /// Check existing local provider ownership, unique keys, client contracts and StartAfter
 /// ancestry over a parsed bundle. EndpointClient always selects this same bundle; a matching
 /// provider in another VM cannot satisfy it. PM genesis retains its existing ancestry exception.
+/// The exact SYSTEM Audit v2 Raw sink edge is used after collecting Ready, never to start Audit.
 /// This function does not approve cross-VM exports or mint a handle/publication/Ready fact.
 pub fn validate_boot_endpoint_graph(
     view: crate::boot_bundle::BootBundleView<'_>,
@@ -966,6 +967,7 @@ pub fn validate_boot_endpoint_graph(
             }
             if !view.root(client_root)?.is_pm_genesis()
                 && !root_depends_on(view, client_root, provider_root)?
+                && !audit_post_ready_sink_edge(view, client_root, client)?
             {
                 return Err(BootEndpointGraphError::EndpointDependencyMissing {
                     root_index: client_root as u32,
@@ -975,6 +977,52 @@ pub fn validate_boot_endpoint_graph(
         }
     }
     Ok(())
+}
+
+fn audit_post_ready_sink_edge(
+    view: crate::boot_bundle::BootBundleView<'_>,
+    root_index: usize,
+    client: InitialHandleIntent,
+) -> Result<bool, BootEndpointGraphError> {
+    use crate::{kernel_abi::ENDPOINT_RIGHT_INVOKE, raw_store_service as raw, system_boot::*};
+    if root_index != C3_AUDIT_ROOT_INDEX as usize
+        || client.target_slot != M1_AUDIT_RAW_CLIENT_SLOT
+        || client.source_root_index != C3_RAW_STORE_ROOT_INDEX
+        || client.interface_id != raw::RAW_STORE_SERVICE_INTERFACE_ID
+        || client.interface_revision != raw::RAW_STORE_SERVICE_INTERFACE_REVISION
+        || client.rights != ENDPOINT_RIGHT_INVOKE
+        || client.operation_budget != 1
+        || client.delegation_depth != 0
+        || client.resource_units != RAW_STORE_SERVICE_ENDPOINT_QUEUE_UNITS
+        || view.root(C3_RAW_STORE_ROOT_INDEX as usize)?.root_role_id
+            != QEMU_VIRT_M1_ROOT_ROLE_IDS[C3_RAW_STORE_ROOT_INDEX as usize]
+        || endpoint_handle_plan(view, root_index)?.header().entry_count as usize
+            != M1_AUDIT_INITIAL_HANDLE_COUNT
+    {
+        return Ok(false);
+    }
+    let root = view.root(root_index)?;
+    let plan = RootImagePlanView::parse(view.object_bytes(root.root_image_plan_object as usize)?)
+        .map_err(|error| BootEndpointGraphError::RootPlan {
+        root_index: root_index as u32,
+        error,
+    })?;
+    let startup = plan
+        .validate_image_bytes(
+            plan.header().root_image_bytes_object,
+            view.object_bytes(plan.header().root_image_bytes_object as usize)?,
+        )
+        .map_err(|error| BootEndpointGraphError::RootPlan {
+            root_index: root_index as u32,
+            error,
+        })?;
+    Ok(m1_audit_post_ready_sink_owner(
+        root_index as u32,
+        root.root_role_id,
+        startup.header().entry_contract,
+    ) && startup.header().argv_count == 0
+        && startup.header().environment == StartupEnvironment::NoEnvironment
+        && startup.require_absent_provisioning().is_ok())
 }
 
 fn root_depends_on(

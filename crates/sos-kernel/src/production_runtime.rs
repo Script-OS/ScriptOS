@@ -628,7 +628,7 @@ pub(crate) enum FormalEndpointWaitCommit {
 }
 
 /// Closed-world ordinary-root Invocation wait proof. It admits the existing exact WaitOne routes
-/// and Entropy's sole two-source RNG Invocation plus own Random Endpoint WaitMany. Every fallible
+/// and the exact Entropy and SYSTEM Audit two-source pairs. Every fallible
 /// provenance fact is copied out before WaitCore may publish Registering, then commit revalidates
 /// the same snapshot before using the common ordinary wait path.
 #[cfg(any(test, target_arch = "riscv64"))]
@@ -663,21 +663,33 @@ pub(crate) struct PreparedFormalOrdinaryInvocationWait {
     provider_table_snapshot: HandleTableSnapshotId,
     canonical_provider_endpoint: ObjectRef,
     route: EndpointRoute,
-    entropy_many: Option<PreparedFormalEntropyWaitMany>,
+    many: Option<PreparedFormalInvocationWaitMany>,
 }
 
 #[cfg(any(test, target_arch = "riscv64"))]
 #[derive(Clone, Copy)]
-struct PreparedFormalEntropyWaitMany {
+struct PreparedFormalInvocationWaitMany {
     spec_buffer: RawHandle,
     spec_buffer_capability: Capability,
     spec_buffer_revocation: RevocationStamp,
     specs: [shared::kernel_abi::WaitSpec; 2],
-    random_handle: RawHandle,
-    random_capability: Capability,
-    random_revocation: RevocationStamp,
-    random_source: WaitSourceId,
-    random_route: EndpointRoute,
+    additional: PreparedFormalInvocationWaitSource,
+}
+
+#[cfg(any(test, target_arch = "riscv64"))]
+#[derive(Clone, Copy)]
+enum PreparedFormalInvocationWaitSource {
+    Entropy {
+        handle: RawHandle,
+        capability: Capability,
+        revocation: RevocationStamp,
+        source: WaitSourceId,
+        route: EndpointRoute,
+    },
+    Audit {
+        capability: Capability,
+        source: WaitSourceId,
+    },
 }
 
 #[cfg(any(test, target_arch = "riscv64"))]
@@ -697,8 +709,8 @@ pub(crate) enum FormalOrdinaryWaitCommit {
     },
 }
 
-/// Audit has no provider Endpoint or Invocation observation. Its only wait identity is the
-/// exact generation-owned stream and the current root that received the initial capability.
+/// AuditStream WaitOne binds the generation-owned stream and the current root that received
+/// the initial capability. SYSTEM sink co-waits use the ordinary Invocation composite above.
 #[cfg(target_arch = "riscv64")]
 pub(crate) struct PreparedFormalAuditWait {
     current: FormalFirstVuExecution,
@@ -1284,6 +1296,17 @@ pub(crate) fn formal_ordinary_invoke_client_handle(
         return formal_ordinary_root_memory_endpoint_handle(ledger, caller_root_index);
     }
     #[cfg(feature = "c4-memory-import")]
+    if caller_role.raw()
+        == shared::system_boot::QEMU_VIRT_M1_ROOT_ROLE_IDS
+            [shared::system_boot::C3_AUDIT_ROOT_INDEX as usize]
+        && !ledger
+            .runtime_local_source_identity()
+            .ok()?
+            .is_some_and(|source| source.is_system())
+    {
+        return None;
+    }
+    #[cfg(feature = "c4-memory-import")]
     if let Some(handle) = c4_services::client(caller_role, provider_role) {
         return Some(handle);
     }
@@ -1848,6 +1871,126 @@ fn validate_formal_entropy_wait_many_specs(
         return Err(KernelStatus::InvalidDescriptor);
     }
     Ok(specs[0].target)
+}
+
+#[cfg(any(test, target_arch = "riscv64"))]
+fn validate_formal_audit_wait_many_specs(
+    ledger: &BootGenerationLedger,
+    root_index: u32,
+    specs: [shared::kernel_abi::WaitSpec; 2],
+) -> Result<RawHandle, KernelStatus> {
+    if root_index != shared::system_boot::C3_AUDIT_ROOT_INDEX
+        || ledger.runtime_root_role(root_index)?.raw()
+            != shared::system_boot::QEMU_VIRT_M1_ROOT_ROLE_IDS[root_index as usize]
+        || !ledger
+            .runtime_local_source_identity()?
+            .is_some_and(|source| source.is_system())
+    {
+        return Err(KernelStatus::OperationDenied);
+    }
+    if !specs[0].is_well_formed()
+        || specs[0].interests != INVOCATION_TERMINAL
+        || specs[0]
+            .target
+            .decode()
+            .is_none_or(|parts| parts.kind != HandleType::Invocation)
+        || !specs[1].is_well_formed()
+        || specs[1].target != shared::system_boot::audit_stream_handle()
+        || specs[1].interests != shared::kernel_abi::AUDIT_STREAM_READABLE
+    {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+    Ok(specs[0].target)
+}
+
+#[cfg(any(test, target_arch = "riscv64"))]
+fn resolve_formal_wait_many_spec_buffer<O: ObjectAccess, const HANDLES: usize>(
+    table: &HandleTable<HANDLES>,
+    objects: &O,
+    handle: RawHandle,
+    deadline: Deadline,
+) -> Result<
+    (
+        Capability,
+        RevocationStamp,
+        [shared::kernel_abi::WaitSpec; 2],
+    ),
+    KernelStatus,
+> {
+    let capability = *table.resolve(handle, HandleType::Buffer, BUFFER_READ)?;
+    let revocation = objects.current_revocation(capability.object)?;
+    capability
+        .grant
+        .permits(BUFFER_READ, deadline, 0, revocation)
+        .map_err(map_grant_use_error)?;
+    let mut bytes = [0u8; shared::kernel_abi::WaitSpec::BYTE_LEN * 2];
+    if objects.buffer_len(capability.object)? < bytes.len() {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+    objects.read_buffer_exact(capability.object, &mut bytes)?;
+    let specs = [
+        shared::kernel_abi::WaitSpec::from_le_bytes(
+            bytes[..shared::kernel_abi::WaitSpec::BYTE_LEN]
+                .try_into()
+                .unwrap(),
+        ),
+        shared::kernel_abi::WaitSpec::from_le_bytes(
+            bytes[shared::kernel_abi::WaitSpec::BYTE_LEN..]
+                .try_into()
+                .unwrap(),
+        ),
+    ];
+    Ok((capability, revocation, specs))
+}
+
+/// Resolve only the live sole Stream capability against its retained activation. Ordinary
+/// dynamic handles may change the current table; they cannot replace this immutable binding.
+#[cfg(any(test, target_arch = "riscv64"))]
+fn resolve_formal_audit_stream_authority<
+    const HANDLES: usize,
+    const INVOCATIONS: usize,
+    const THREADS: usize,
+    const SOURCES: usize,
+    const REGISTRATIONS: usize,
+>(
+    table: &HandleTable<HANDLES>,
+    authority: &InvocationAuthority<'_, INVOCATIONS, THREADS, SOURCES, REGISTRATIONS>,
+    start: StartFact,
+    generation: BootGenerationId,
+    root_index: u32,
+    role: crate::lifecycle::RootRoleId,
+    initial_table: HandleTableSnapshotId,
+    handle: RawHandle,
+    required: Rights,
+    deadline: Deadline,
+) -> Result<(Capability, WaitSourceId), KernelStatus> {
+    if root_index != shared::system_boot::C3_AUDIT_ROOT_INDEX
+        || handle != shared::system_boot::audit_stream_handle()
+    {
+        return Err(KernelStatus::OperationDenied);
+    }
+    let capability = *table.resolve(handle, HandleType::AuditStream, required)?;
+    if table.unique_occupied_handle_for_object(capability.object)? != Some((handle, capability)) {
+        return Err(KernelStatus::StalePermit);
+    }
+    let source = authority.authorize_audit_stream(
+        capability.object,
+        &start,
+        generation,
+        root_index,
+        role,
+        initial_table,
+    )?;
+    capability
+        .grant
+        .permits(
+            required,
+            deadline,
+            1,
+            authority.current_revocation(capability.object)?,
+        )
+        .map_err(map_grant_use_error)?;
+    Ok((capability, source))
 }
 
 #[cfg(any(test, target_arch = "riscv64"))]
@@ -2488,13 +2631,13 @@ fn validate_formal_received_boot_root_identity(
         crate::lifecycle::ExecutionSubject::BootRoot { generation, role } => (generation, role),
         crate::lifecycle::ExecutionSubject::User(_)
         | crate::lifecycle::ExecutionSubject::System { .. } => {
-            return Err(KernelStatus::OperationDenied)
+            return Err(KernelStatus::OperationDenied);
         }
     };
     let issuer_generation = match sealed.issuer {
         crate::lifecycle::PermitIssuer::BootServiceSet { generation } => generation,
         crate::lifecycle::PermitIssuer::Assembler { .. } => {
-            return Err(KernelStatus::OperationDenied)
+            return Err(KernelStatus::OperationDenied);
         }
     };
     if subject_generation != active_generation || issuer_generation != active_generation {
@@ -2851,7 +2994,7 @@ where
         _ => return Err(KernelStatus::UnsupportedOperation),
     };
     let (caller_blueprint, caller_receipt) =
-        ledger.active_pre_ready_root_runtime_facts(caller_start)?;
+        ledger.active_bulk_window_owner_runtime_facts(caller_start)?;
     if caller_receipt.generation() != generation
         || caller_receipt.root_index() != caller_root_index
         || caller_blueprint.root_index != caller_root_index
@@ -2921,7 +3064,7 @@ where
     }
     let provider_start = runtime.lifecycle.start_fact(downstream_route.provider)?;
     let (provider_blueprint, provider_receipt) =
-        ledger.active_started_root_runtime_facts(provider_start)?;
+        ledger.active_ready_root_runtime_facts(provider_start)?;
     if provider_receipt.address_space() != provider_start.address_space
         || provider_receipt.process() != provider_start.process
         || provider_receipt.thread() != provider_start.thread
@@ -3351,11 +3494,12 @@ where
     let start = lifecycle.start_fact(process)?;
     let operation = envelope.operation;
     let (blueprint, receipt) = if provider_root_index == shared::system_boot::C3_MM_ROOT_INDEX
-        && matches!(
-            operation,
-            MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW
-                | MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_PINNED_DMA_WINDOW
-        ) {
+        && operation == MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW
+    {
+        ledger.active_bulk_window_owner_runtime_facts(start)?
+    } else if provider_root_index == shared::system_boot::C3_MM_ROOT_INDEX
+        && operation == MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_PINNED_DMA_WINDOW
+    {
         ledger.active_pre_ready_root_runtime_facts(start)?
     } else {
         ledger.active_started_root_runtime_facts(start)?
@@ -3371,7 +3515,7 @@ where
         crate::lifecycle::ExecutionSubject::BootRoot { role, .. } => role,
         crate::lifecycle::ExecutionSubject::User(_)
         | crate::lifecycle::ExecutionSubject::System { .. } => {
-            return Err(KernelStatus::OperationDenied)
+            return Err(KernelStatus::OperationDenied);
         }
     };
     if role != blueprint.role {
@@ -3527,13 +3671,13 @@ where
         crate::lifecycle::ExecutionSubject::BootRoot { generation, role } => (generation, role),
         crate::lifecycle::ExecutionSubject::User(_)
         | crate::lifecycle::ExecutionSubject::System { .. } => {
-            return Err(KernelStatus::OperationDenied)
+            return Err(KernelStatus::OperationDenied);
         }
     };
     let issuer_generation = match identity.issuer {
         crate::lifecycle::PermitIssuer::BootServiceSet { generation } => generation,
         crate::lifecycle::PermitIssuer::Assembler { .. } => {
-            return Err(KernelStatus::OperationDenied)
+            return Err(KernelStatus::OperationDenied);
         }
     };
     if subject_generation != health.generation
@@ -4162,7 +4306,7 @@ where
                 Err(status) => {
                     return TrapResultWords {
                         words: [status as u64, 0, 0, 0],
-                    }
+                    };
                 }
             };
             let workspace = boot.workspace_memory_identity(ledger);
@@ -4613,7 +4757,7 @@ where
             let subject_generation = match context.subject {
                 ExecutionSubject::BootRoot { generation, .. } => generation,
                 ExecutionSubject::User(_) | ExecutionSubject::System { .. } => {
-                    return Err(KernelStatus::OperationDenied)
+                    return Err(KernelStatus::OperationDenied);
                 }
             };
             if context.process != process || Some(subject_generation) != generation {
@@ -7436,7 +7580,7 @@ where
             let subject_generation = match start.context.subject {
                 ExecutionSubject::BootRoot { generation, .. } => generation,
                 ExecutionSubject::User(_) | ExecutionSubject::System { .. } => {
-                    return Err(KernelStatus::StalePermit)
+                    return Err(KernelStatus::StalePermit);
                 }
             };
             if subject_generation != generation
@@ -7538,7 +7682,7 @@ where
             let subject_generation = match start.context.subject {
                 ExecutionSubject::BootRoot { generation, .. } => generation,
                 ExecutionSubject::User(_) | ExecutionSubject::System { .. } => {
-                    return Err(KernelStatus::StalePermit)
+                    return Err(KernelStatus::StalePermit);
                 }
             };
             if subject_generation != generation
@@ -10090,11 +10234,11 @@ where
         let caller_start = lifecycle.start_fact(caller_process)?;
         let (caller_blueprint, caller_receipt) = {
             if provider_root_index == shared::system_boot::C3_MM_ROOT_INDEX
-                && matches!(
-                    live_request.operation,
-                    MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW
-                        | MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_PINNED_DMA_WINDOW
-                )
+                && live_request.operation == MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW
+            {
+                ledger.active_bulk_window_owner_runtime_facts(caller_start)?
+            } else if provider_root_index == shared::system_boot::C3_MM_ROOT_INDEX
+                && live_request.operation == MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_PINNED_DMA_WINDOW
             {
                 ledger.active_pre_ready_root_runtime_facts(caller_start)?
             } else {
@@ -10109,13 +10253,13 @@ where
             crate::lifecycle::ExecutionSubject::BootRoot { generation, role } => (generation, role),
             crate::lifecycle::ExecutionSubject::User(_)
             | crate::lifecycle::ExecutionSubject::System { .. } => {
-                return Err(KernelStatus::OperationDenied)
+                return Err(KernelStatus::OperationDenied);
             }
         };
         let caller_issuer_generation = match caller_identity.issuer {
             crate::lifecycle::PermitIssuer::BootServiceSet { generation } => generation,
             crate::lifecycle::PermitIssuer::Assembler { .. } => {
-                return Err(KernelStatus::OperationDenied)
+                return Err(KernelStatus::OperationDenied);
             }
         };
         if caller_subject_generation != generation
@@ -10454,11 +10598,12 @@ where
         let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
         let (caller_blueprint, caller_receipt) = if provider_root_index
             == shared::system_boot::C3_MM_ROOT_INDEX
-            && matches!(
-                prepared.operation,
-                MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW
-                    | MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_PINNED_DMA_WINDOW
-            ) {
+            && prepared.operation == MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW
+        {
+            ledger.active_bulk_window_owner_runtime_facts(caller_start)?
+        } else if provider_root_index == shared::system_boot::C3_MM_ROOT_INDEX
+            && prepared.operation == MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_PINNED_DMA_WINDOW
+        {
             ledger.active_pre_ready_root_runtime_facts(caller_start)?
         } else {
             ledger.active_started_root_runtime_facts(caller_start)?
@@ -10693,7 +10838,7 @@ where
 
         let table = lifecycle.process_handle_table(current.process())?;
         let current_table_snapshot = table.snapshot_id();
-        let (raw, entropy_many_input) = match request.arguments {
+        let (raw, many_input) = match request.arguments {
             WaitArguments::One { .. } => (
                 validate_formal_ordinary_invocation_wait_request(
                     ledger,
@@ -10705,35 +10850,27 @@ where
             WaitArguments::Many {
                 spec_count: 2,
                 spec_buffer,
-            } if ledger.runtime_root_role(caller_root_index)?.raw()
-                == shared::system_boot::C3_ROOT_ROLE_IDS
-                    [shared::system_boot::C3_ENTROPY_ROOT_INDEX as usize]
-                && request.control.operation() == WaitOperation::WaitMany
+            } if request.control.operation() == WaitOperation::WaitMany
                 && request.control.spec_count() == 2
                 && spec_buffer != RawHandle::INVALID =>
             {
                 let objects = unsafe { &*core::ptr::addr_of!((*target).objects) };
-                let capability = *table.resolve(spec_buffer, HandleType::Buffer, BUFFER_READ)?;
-                let revocation = objects.current_revocation(capability.object)?;
-                capability
-                    .grant
-                    .permits(BUFFER_READ, deadline, 0, revocation)
-                    .map_err(map_grant_use_error)?;
-                let mut bytes = [0u8; shared::kernel_abi::WaitSpec::BYTE_LEN * 2];
-                if objects.buffer_len(capability.object)? < bytes.len() {
-                    return Err(KernelStatus::InvalidDescriptor);
-                }
-                objects.read_buffer_exact(capability.object, &mut bytes)?;
-                let mut first = [0u8; shared::kernel_abi::WaitSpec::BYTE_LEN];
-                first.copy_from_slice(&bytes[..shared::kernel_abi::WaitSpec::BYTE_LEN]);
-                let mut second = [0u8; shared::kernel_abi::WaitSpec::BYTE_LEN];
-                second.copy_from_slice(&bytes[shared::kernel_abi::WaitSpec::BYTE_LEN..]);
-                let specs = [
-                    shared::kernel_abi::WaitSpec::from_le_bytes(first),
-                    shared::kernel_abi::WaitSpec::from_le_bytes(second),
-                ];
-                let invocation =
-                    validate_formal_entropy_wait_many_specs(ledger, caller_root_index, specs)?;
+                let (capability, revocation, specs) =
+                    resolve_formal_wait_many_spec_buffer(table, objects, spec_buffer, deadline)?;
+                let invocation = if caller_root_index == shared::system_boot::C3_AUDIT_ROOT_INDEX {
+                    let (blueprint, _) =
+                        ledger.active_bulk_window_owner_runtime_facts(caller_start)?;
+                    if !shared::system_boot::m1_audit_post_ready_sink_owner(
+                        blueprint.root_index,
+                        blueprint.role.raw(),
+                        blueprint.entry_contract,
+                    ) {
+                        return Err(KernelStatus::OperationDenied);
+                    }
+                    validate_formal_audit_wait_many_specs(ledger, caller_root_index, specs)?
+                } else {
+                    validate_formal_entropy_wait_many_specs(ledger, caller_root_index, specs)?
+                };
                 (
                     invocation,
                     Some((spec_buffer, capability, revocation, specs)),
@@ -10828,7 +10965,30 @@ where
             immutable_request,
             bulk_terminal_disposition,
         )?;
-        let entropy_many = match entropy_many_input {
+        let many = match many_input {
+            Some((spec_buffer, spec_buffer_capability, spec_buffer_revocation, specs))
+                if caller_root_index == shared::system_boot::C3_AUDIT_ROOT_INDEX =>
+            {
+                let (stream_start, stream_generation, capability, source) = unsafe {
+                    Self::resolve_formal_audit_authority(
+                        target,
+                        execution,
+                        specs[1].target,
+                        Rights::from_bits(shared::kernel_abi::AUDIT_STREAM_RIGHT_WAIT),
+                        deadline,
+                    )
+                }?;
+                if stream_start != caller_start || stream_generation != generation {
+                    return Err(KernelStatus::StalePermit);
+                }
+                Some(PreparedFormalInvocationWaitMany {
+                    spec_buffer,
+                    spec_buffer_capability,
+                    spec_buffer_revocation,
+                    specs,
+                    additional: PreparedFormalInvocationWaitSource::Audit { capability, source },
+                })
+            }
             Some((spec_buffer, spec_buffer_capability, spec_buffer_revocation, specs)) => {
                 if provider_root_index != shared::system_boot::C3_RNG_DRIVER_ROOT_INDEX
                     || immutable_request.operation
@@ -10864,16 +11024,18 @@ where
                     .grant
                     .permits(Rights::NONE, deadline, 0, random_revocation)
                     .map_err(map_grant_use_error)?;
-                Some(PreparedFormalEntropyWaitMany {
+                Some(PreparedFormalInvocationWaitMany {
                     spec_buffer,
                     spec_buffer_capability,
                     spec_buffer_revocation,
                     specs,
-                    random_handle,
-                    random_capability,
-                    random_revocation,
-                    random_source,
-                    random_route,
+                    additional: PreparedFormalInvocationWaitSource::Entropy {
+                        handle: random_handle,
+                        capability: random_capability,
+                        revocation: random_revocation,
+                        source: random_source,
+                        route: random_route,
+                    },
                 })
             }
             None => None,
@@ -10941,7 +11103,7 @@ where
             provider_table_snapshot,
             canonical_provider_endpoint,
             route,
-            entropy_many,
+            many,
         })
     }
 
@@ -10981,7 +11143,7 @@ where
             provider_table_snapshot,
             canonical_provider_endpoint,
             route,
-            entropy_many,
+            many,
         } = prepared;
         let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
         let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
@@ -11020,7 +11182,7 @@ where
         if table.snapshot_id() != current_table_snapshot {
             return Err(KernelStatus::StalePermit);
         }
-        match entropy_many {
+        match many {
             None => {
                 if validate_formal_ordinary_invocation_wait_request(
                     ledger,
@@ -11042,11 +11204,36 @@ where
                 if request.control.operation() != WaitOperation::WaitMany
                     || request.control.spec_count() != 2
                     || spec_buffer != proof.spec_buffer
-                    || ledger.runtime_root_role(caller_root_index)?.raw()
-                        != shared::system_boot::C3_ROOT_ROLE_IDS
-                            [shared::system_boot::C3_ENTROPY_ROOT_INDEX as usize]
                     || proof.specs[0].target != waited_handle
                 {
+                    return Err(KernelStatus::StalePermit);
+                }
+                let live_handle = match proof.additional {
+                    PreparedFormalInvocationWaitSource::Entropy { .. } => {
+                        validate_formal_entropy_wait_many_specs(
+                            ledger,
+                            caller_root_index,
+                            proof.specs,
+                        )?
+                    }
+                    PreparedFormalInvocationWaitSource::Audit { .. } => {
+                        let (blueprint, _) =
+                            ledger.active_bulk_window_owner_runtime_facts(caller_start)?;
+                        if !shared::system_boot::m1_audit_post_ready_sink_owner(
+                            blueprint.root_index,
+                            blueprint.role.raw(),
+                            blueprint.entry_contract,
+                        ) {
+                            return Err(KernelStatus::StalePermit);
+                        }
+                        validate_formal_audit_wait_many_specs(
+                            ledger,
+                            caller_root_index,
+                            proof.specs,
+                        )?
+                    }
+                };
+                if live_handle != waited_handle {
                     return Err(KernelStatus::StalePermit);
                 }
             }
@@ -11157,60 +11344,89 @@ where
             immutable_request,
             bulk_terminal_disposition,
         )?;
-        if let Some(proof) = entropy_many {
-            if provider_root_index != shared::system_boot::C3_RNG_DRIVER_ROOT_INDEX
-                || immutable_request.operation
-                    != shared::entropy_source::ENTROPY_SOURCE_OPERATION_FILL_BATCH
-                || bulk_terminal_disposition != BulkTerminalDisposition::ReturnOnAnyTerminal
-            {
-                return Err(KernelStatus::StalePermit);
-            }
-            let live_buffer = *table.resolve(proof.spec_buffer, HandleType::Buffer, BUFFER_READ)?;
+        if let Some(proof) = many {
             let objects = unsafe { &*core::ptr::addr_of!((*target).objects) };
-            if live_buffer != proof.spec_buffer_capability
-                || objects.current_revocation(live_buffer.object)? != proof.spec_buffer_revocation
-            {
-                return Err(KernelStatus::StalePermit);
-            }
-            let mut bytes = [0u8; shared::kernel_abi::WaitSpec::BYTE_LEN * 2];
-            objects.read_buffer_exact(live_buffer.object, &mut bytes)?;
-            let mut first = [0u8; shared::kernel_abi::WaitSpec::BYTE_LEN];
-            first.copy_from_slice(&bytes[..shared::kernel_abi::WaitSpec::BYTE_LEN]);
-            let mut second = [0u8; shared::kernel_abi::WaitSpec::BYTE_LEN];
-            second.copy_from_slice(&bytes[shared::kernel_abi::WaitSpec::BYTE_LEN..]);
-            if [
-                shared::kernel_abi::WaitSpec::from_le_bytes(first),
-                shared::kernel_abi::WaitSpec::from_le_bytes(second),
-            ] != proof.specs
-            {
-                return Err(KernelStatus::StalePermit);
-            }
-            let rights = Rights::from_bits(ENDPOINT_RECEIVE.bits() | ENDPOINT_WAIT_RECEIVE.bits());
-            let live_random = *table.resolve(proof.random_handle, HandleType::Endpoint, rights)?;
-            if live_random != proof.random_capability {
-                return Err(KernelStatus::StalePermit);
-            }
-            let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
-            let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
-            let live_route = EndpointAuthority::new(endpoints, waits).route(live_random.object)?;
-            if live_route != proof.random_route
-                || endpoints.current_revocation(live_random.object)? != proof.random_revocation
-                || endpoints.resolve_wait_source(
-                    live_random.object,
-                    live_random.grant.bounds.rights,
-                    ENDPOINT_REQUEST_AVAILABLE,
-                )? != proof.random_source
-            {
-                return Err(KernelStatus::StalePermit);
-            }
-            validate_formal_provider_endpoint_route(
-                ledger,
-                caller_root_index,
-                proof.random_handle,
-                live_route,
-                current_process,
-                caller_identity,
+            let live_buffer = resolve_formal_wait_many_spec_buffer(
+                table,
+                objects,
+                proof.spec_buffer,
+                Deadline::new(request.deadline.ticks, request.deadline.clock_epoch),
             )?;
+            if live_buffer
+                != (
+                    proof.spec_buffer_capability,
+                    proof.spec_buffer_revocation,
+                    proof.specs,
+                )
+            {
+                return Err(KernelStatus::StalePermit);
+            }
+            match proof.additional {
+                PreparedFormalInvocationWaitSource::Entropy {
+                    handle,
+                    capability,
+                    revocation,
+                    source,
+                    route: source_route,
+                } => {
+                    if provider_root_index != shared::system_boot::C3_RNG_DRIVER_ROOT_INDEX
+                        || immutable_request.operation
+                            != shared::entropy_source::ENTROPY_SOURCE_OPERATION_FILL_BATCH
+                        || bulk_terminal_disposition != BulkTerminalDisposition::ReturnOnAnyTerminal
+                    {
+                        return Err(KernelStatus::StalePermit);
+                    }
+                    let rights =
+                        Rights::from_bits(ENDPOINT_RECEIVE.bits() | ENDPOINT_WAIT_RECEIVE.bits());
+                    let live_random = *table.resolve(handle, HandleType::Endpoint, rights)?;
+                    if live_random != capability {
+                        return Err(KernelStatus::StalePermit);
+                    }
+                    let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
+                    let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
+                    let live_route =
+                        EndpointAuthority::new(endpoints, waits).route(live_random.object)?;
+                    if live_route != source_route
+                        || endpoints.current_revocation(live_random.object)? != revocation
+                        || endpoints.resolve_wait_source(
+                            live_random.object,
+                            live_random.grant.bounds.rights,
+                            ENDPOINT_REQUEST_AVAILABLE,
+                        )? != source
+                    {
+                        return Err(KernelStatus::StalePermit);
+                    }
+                    validate_formal_provider_endpoint_route(
+                        ledger,
+                        caller_root_index,
+                        handle,
+                        live_route,
+                        current_process,
+                        caller_identity,
+                    )?;
+                }
+                PreparedFormalInvocationWaitSource::Audit { capability, source } => {
+                    let invocations =
+                        unsafe { &mut *core::ptr::addr_of_mut!((*target).invocations) };
+                    let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
+                    let authority = InvocationAuthority::new(invocations, waits);
+                    let live = resolve_formal_audit_stream_authority(
+                        table,
+                        &authority,
+                        caller_start,
+                        generation,
+                        caller_root_index,
+                        caller_receipt.role(),
+                        caller_receipt.initial_handle_table(),
+                        proof.specs[1].target,
+                        Rights::from_bits(shared::kernel_abi::AUDIT_STREAM_RIGHT_WAIT),
+                        Deadline::new(request.deadline.ticks, request.deadline.clock_epoch),
+                    )?;
+                    if live != (capability, source) {
+                        return Err(KernelStatus::StalePermit);
+                    }
+                }
+            }
         }
         let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
         let invocations = unsafe { &mut *core::ptr::addr_of_mut!((*target).invocations) };
@@ -11474,32 +11690,21 @@ where
         let generation = ledger.active_runtime_generation()?;
         let (_, receipt) = ledger.active_started_root_runtime_facts(start)?;
         let table = lifecycle.process_handle_table(start.process)?;
-        table.validate_boot_publication(receipt.start_permit(), receipt.initial_handle_table())?;
-        let capability = *table.resolve(handle, HandleType::AuditStream, required)?;
-        if table.unique_occupied_handle_for_object(capability.object)? != Some((handle, capability))
-        {
-            return Err(KernelStatus::StalePermit);
-        }
         let invocations = unsafe { &mut *core::ptr::addr_of_mut!((*target).invocations) };
         let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
         let authority = InvocationAuthority::new(invocations, waits);
-        let source = authority.authorize_audit_stream(
-            capability.object,
-            &start,
+        let (capability, source) = resolve_formal_audit_stream_authority(
+            table,
+            &authority,
+            start,
             generation,
             root_index,
             receipt.role(),
             receipt.initial_handle_table(),
+            handle,
+            required,
+            deadline,
         )?;
-        capability
-            .grant
-            .permits(
-                required,
-                deadline,
-                1,
-                authority.current_revocation(capability.object)?,
-            )
-            .map_err(map_grant_use_error)?;
         Ok((start, generation, capability, source))
     }
 
@@ -19630,6 +19835,782 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "formal-m1")]
+    #[test]
+    fn formal_audit_mixed_wait_rejoins_live_stream_and_wakes_each_source_once() {
+        use shared::kernel_abi::{WaitSpec, AUDIT_STREAM_READABLE, AUDIT_STREAM_RIGHT_WAIT};
+        use shared::system_boot::{audit_stream_handle, C3_AUDIT_ROOT_INDEX};
+        // Real arenas/table/Buffer/WaitCore. The retained StartFact below is an activation
+        // fixture; guest validation separately exercises current execution and ledger receipts.
+        for winner in 0..=2 {
+            let ledger = crate::boot_generation_ledger::runtime_role_fixture_for_test(Some(true));
+            let generation = BootGenerationId::new(7).unwrap();
+            let role = ledger.runtime_root_role(C3_AUDIT_ROOT_INDEX).unwrap();
+            let mut endpoints = SmallEndpoints::new();
+            let mut waits = SmallWaits::new();
+            let mut invocations = SmallInvocations::new();
+            let mut replies = SmallReplies::new();
+            let mut caller_table = SmallTable::new();
+            let mut provider_table = SmallTable::new();
+            let mut life = SmallLife::new(NoopPublication::new());
+            let caller = start_live_small(&mut life, 30);
+            let provider = start_live_small(&mut life, 31);
+            let mut start = life.start_fact(caller).unwrap();
+            start.context.subject = ExecutionSubject::BootRoot { generation, role };
+            start.issuer = PermitIssuer::BootServiceSet { generation };
+            let thread = ThreadKey::new(start.thread.slot, start.thread.generation).unwrap();
+            waits.bind_thread(thread).unwrap();
+            caller_table
+                .issue(
+                    caller,
+                    small_grant(
+                        Rights::NONE,
+                        Deadline::new(200, 1),
+                        RevocationStamp::new(1, 1),
+                    ),
+                )
+                .unwrap();
+            caller_table
+                .issue(
+                    object(HandleType::Clock, 1),
+                    small_grant(
+                        Rights::NONE,
+                        Deadline::new(200, 1),
+                        RevocationStamp::new(2, 1),
+                    ),
+                )
+                .unwrap();
+            let stream = invocations
+                .mint_audit_stream(
+                    generation,
+                    C3_AUDIT_ROOT_INDEX,
+                    role,
+                    caller,
+                    start.lifecycle_epoch,
+                    start.address_space,
+                    64,
+                )
+                .unwrap();
+            let stream_revocation = invocations.current_revocation(stream).unwrap();
+            let stream_rights = Rights::from_bits(AUDIT_STREAM_RIGHT_WAIT);
+            let stream_handle = caller_table
+                .issue(
+                    stream,
+                    small_grant(stream_rights, Deadline::new(200, 1), stream_revocation),
+                )
+                .unwrap();
+            assert_eq!(stream_handle, audit_stream_handle());
+            let initial_table = caller_table.snapshot_id();
+            invocations
+                .commit_audit_initial_table_binding(stream, initial_table)
+                .unwrap();
+            let mut authority = InvocationAuthority::new(&mut invocations, &mut waits);
+            let activation = authority
+                .preflight_audit_stream_activation(
+                    stream,
+                    generation,
+                    C3_AUDIT_ROOT_INDEX,
+                    role,
+                    caller,
+                    start.lifecycle_epoch,
+                    start.address_space,
+                    initial_table,
+                )
+                .unwrap();
+            authority.commit_audit_stream_activation(activation, start);
+            let original_stream = resolve_formal_audit_stream_authority(
+                &caller_table,
+                &authority,
+                start,
+                generation,
+                C3_AUDIT_ROOT_INDEX,
+                role,
+                initial_table,
+                stream_handle,
+                stream_rights,
+                Deadline::new(100, 1),
+            )
+            .unwrap();
+            drop(authority);
+            let (_, caller_endpoint, _) = setup_mm_endpoint(
+                &mut endpoints,
+                &mut waits,
+                &mut caller_table,
+                &mut provider_table,
+                provider,
+                &life,
+            );
+            let layout = MmDeviceLayoutSpec::new(2, 12, true).unwrap().to_word();
+            let first =
+                IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits)
+                    .invoke_start(
+                        &mut caller_table,
+                        &mut provider_table,
+                        &mut NoExternalObjects,
+                        &MmPolicy,
+                        &life,
+                        invoke_request(caller, caller_endpoint, 1, layout),
+                        Deadline::new(1, 1),
+                    )
+                    .unwrap();
+            let second =
+                IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits)
+                    .invoke_start(
+                        &mut caller_table,
+                        &mut provider_table,
+                        &mut NoExternalObjects,
+                        &MmPolicy,
+                        &life,
+                        invoke_request(caller, caller_endpoint, 2, layout),
+                        Deadline::new(1, 1),
+                    )
+                    .unwrap();
+            let first_object = caller_table
+                .resolve(first.invocation, HandleType::Invocation, INVOCATION_WAIT)
+                .unwrap()
+                .object;
+            let second_object = caller_table
+                .resolve(second.invocation, HandleType::Invocation, INVOCATION_WAIT)
+                .unwrap()
+                .object;
+            let specs = [
+                WaitSpec {
+                    target: first.invocation,
+                    interests: INVOCATION_TERMINAL,
+                    flags: 0,
+                    expected: 0,
+                    user_key: 0,
+                },
+                WaitSpec {
+                    target: stream_handle,
+                    interests: AUDIT_STREAM_READABLE,
+                    flags: 0,
+                    expected: 0,
+                    user_key: 1,
+                },
+            ];
+            let mut bytes = [0; WaitSpec::BYTE_LEN * 2];
+            bytes[..WaitSpec::BYTE_LEN].copy_from_slice(&specs[0].to_le_bytes());
+            bytes[WaitSpec::BYTE_LEN..].copy_from_slice(&specs[1].to_le_bytes());
+            let mut objects = ObjectAuthority::<2, 64>::new();
+            let buffer = objects.mint_buffer(&bytes).unwrap();
+            let buffer_revocation = objects.current_revocation(buffer).unwrap();
+            let spec_buffer = caller_table
+                .issue(
+                    buffer,
+                    small_grant(BUFFER_READ, Deadline::new(200, 1), buffer_revocation),
+                )
+                .unwrap();
+            let (_, _, parsed) = resolve_formal_wait_many_spec_buffer(
+                &caller_table,
+                &objects,
+                spec_buffer,
+                Deadline::new(100, 1),
+            )
+            .unwrap();
+            assert_eq!(parsed, specs);
+            assert_eq!(
+                validate_formal_audit_wait_many_specs(&ledger, C3_AUDIT_ROOT_INDEX, parsed),
+                Ok(first.invocation)
+            );
+            let prepared_table = caller_table.snapshot_id();
+            assert_ne!(prepared_table, initial_table);
+            let live_stream = resolve_formal_audit_stream_authority(
+                &caller_table,
+                &InvocationAuthority::new(&mut invocations, &mut waits),
+                start,
+                generation,
+                C3_AUDIT_ROOT_INDEX,
+                role,
+                initial_table,
+                stream_handle,
+                stream_rights,
+                Deadline::new(100, 1),
+            )
+            .unwrap();
+            assert_eq!(live_stream, original_stream);
+            // Exact buffer/stream proofs remain valid after unrelated dynamic allocations;
+            // the composite separately pins this *current* snapshot until commit.
+            assert_eq!(caller_table.snapshot_id(), prepared_table);
+            let request = WaitControlRequest {
+                control: WaitControlWord::new(WaitOperation::WaitMany, 2).unwrap(),
+                deadline: AbsoluteDeadline::new(100, 1),
+                arguments: WaitArguments::Many {
+                    spec_count: 2,
+                    spec_buffer,
+                },
+            };
+            if winner == 2 {
+                let mut authority = InvocationAuthority::new(&mut invocations, &mut waits);
+                let reply = authority.reply_binding(first_object).unwrap();
+                assert!(authority
+                    .reply(
+                        first_object,
+                        reply.authority,
+                        Deadline::new(2, 1),
+                        0,
+                        [0; 2],
+                        0
+                    )
+                    .unwrap()
+                    .as_slice()
+                    .is_empty());
+            }
+            let commit = commit_formal_ordinary_invocation_wait_with_ipc(
+                &caller_table,
+                &objects,
+                &mut IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits),
+                thread,
+                request,
+                Deadline::new(2, 1),
+                None,
+                None,
+            )
+            .unwrap();
+            if winner == 2 {
+                assert!(
+                    matches!(commit, FormalOrdinaryWaitCommit::Immediate(TrapResultWords {
+                    words: [status, 0, 1, readiness],
+                }) if status == KernelStatus::Success as u64 && readiness == pack_wait_observation(0, INVOCATION_TERMINAL))
+                );
+                continue;
+            }
+            let wait = match commit {
+                FormalOrdinaryWaitCommit::Waiting { wait, .. } => wait,
+                _ => panic!("both sources must initially be pending"),
+            };
+            let completed_object = if winner == 0 {
+                first_object
+            } else {
+                second_object
+            };
+            let mut authority = InvocationAuthority::new(&mut invocations, &mut waits);
+            let reply = authority.reply_binding(completed_object).unwrap();
+            let wakes = authority
+                .reply(
+                    completed_object,
+                    reply.authority,
+                    Deadline::new(3, 1),
+                    0,
+                    [0; 2],
+                    0,
+                )
+                .unwrap();
+            assert_eq!(wakes.as_slice(), &[wait]);
+            drop(authority);
+            let mut ipc =
+                IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+            let observation = ipc.take_wait_result(wait).unwrap();
+            assert_eq!(observation.spec_index, winner);
+            assert_eq!(observation.user_key, winner as u64);
+            assert_eq!(
+                observation.readiness,
+                if winner == 0 {
+                    INVOCATION_TERMINAL
+                } else {
+                    AUDIT_STREAM_READABLE
+                }
+            );
+            assert_eq!(ipc.take_wait_result(wait), Err(KernelStatus::StaleHandle));
+            if winner == 1 {
+                assert_eq!(
+                    ipc.invocation_result(&caller_table, first.invocation),
+                    Err(KernelStatus::WouldBlock)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn formal_audit_stream_resolver_rejects_drift_without_registering_a_wait() {
+        use shared::kernel_abi::AUDIT_STREAM_RIGHT_WAIT;
+        let generation = BootGenerationId::new(7).unwrap();
+        let role = RootRoleId::new(3).unwrap();
+        let mut life = SmallLife::new(NoopPublication::new());
+        let process = start_live_small(&mut life, 30);
+        let mut start = life.start_fact(process).unwrap();
+        start.context.subject = ExecutionSubject::BootRoot { generation, role };
+        start.issuer = PermitIssuer::BootServiceSet { generation };
+        let mut table = SmallTable::new();
+        table
+            .issue(
+                process,
+                small_grant(
+                    Rights::NONE,
+                    Deadline::new(200, 1),
+                    RevocationStamp::new(1, 1),
+                ),
+            )
+            .unwrap();
+        table
+            .issue(
+                object(HandleType::Clock, 1),
+                small_grant(
+                    Rights::NONE,
+                    Deadline::new(200, 1),
+                    RevocationStamp::new(2, 1),
+                ),
+            )
+            .unwrap();
+        let mut arena = SmallInvocations::new();
+        let mut waits = SmallWaits::new();
+        let stream = arena
+            .mint_audit_stream(
+                generation,
+                2,
+                role,
+                process,
+                start.lifecycle_epoch,
+                start.address_space,
+                64,
+            )
+            .unwrap();
+        let rights = Rights::from_bits(AUDIT_STREAM_RIGHT_WAIT);
+        let handle = table
+            .issue(
+                stream,
+                small_grant(
+                    rights,
+                    Deadline::new(200, 1),
+                    arena.current_revocation(stream).unwrap(),
+                ),
+            )
+            .unwrap();
+        let initial = table.snapshot_id();
+        arena
+            .commit_audit_initial_table_binding(stream, initial)
+            .unwrap();
+        let mut authority = InvocationAuthority::new(&mut arena, &mut waits);
+        let activation = authority
+            .preflight_audit_stream_activation(
+                stream,
+                generation,
+                2,
+                role,
+                process,
+                start.lifecycle_epoch,
+                start.address_space,
+                initial,
+            )
+            .unwrap();
+        authority.commit_audit_stream_activation(activation, start);
+        let resolve = |table: &SmallTable,
+                       authority: &InvocationAuthority<'_, 6, 2, 10, 8>,
+                       start,
+                       generation,
+                       role,
+                       initial,
+                       deadline| {
+            resolve_formal_audit_stream_authority(
+                table, authority, start, generation, 2, role, initial, handle, rights, deadline,
+            )
+        };
+        let expected = resolve(
+            &table,
+            &authority,
+            start,
+            generation,
+            role,
+            initial,
+            Deadline::new(100, 1),
+        )
+        .unwrap();
+        let mut wrong_start = start;
+        wrong_start.lifecycle_epoch = LifecycleEpoch::new(start.lifecycle_epoch.raw() + 1).unwrap();
+        assert_eq!(
+            resolve(
+                &table,
+                &authority,
+                wrong_start,
+                generation,
+                role,
+                initial,
+                Deadline::new(100, 1)
+            ),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(
+            resolve(
+                &table,
+                &authority,
+                start,
+                BootGenerationId::new(8).unwrap(),
+                role,
+                initial,
+                Deadline::new(100, 1)
+            ),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(
+            resolve(
+                &table,
+                &authority,
+                start,
+                generation,
+                RootRoleId::new(4).unwrap(),
+                initial,
+                Deadline::new(100, 1)
+            ),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert!(resolve(
+            &table,
+            &authority,
+            start,
+            generation,
+            role,
+            initial,
+            Deadline::new(201, 1)
+        )
+        .is_err());
+        let dummy = object(HandleType::File, 0);
+        let dynamic = table
+            .issue(
+                dummy,
+                small_grant(
+                    Rights::NONE,
+                    Deadline::new(200, 1),
+                    RevocationStamp::new(3, 1),
+                ),
+            )
+            .unwrap();
+        let dynamic_snapshot = table.snapshot_id();
+        assert_ne!(dynamic_snapshot, initial);
+        assert_eq!(
+            resolve(
+                &table,
+                &authority,
+                start,
+                generation,
+                role,
+                initial,
+                Deadline::new(100, 1)
+            ),
+            Ok(expected)
+        );
+        assert_eq!(
+            resolve(
+                &table,
+                &authority,
+                start,
+                generation,
+                role,
+                dynamic_snapshot,
+                Deadline::new(100, 1)
+            ),
+            Err(KernelStatus::OperationDenied)
+        );
+        // Manufacture an otherwise unreachable duplicate to test the resolver's sole-cap gate.
+        // This is a core rejection fixture, not a production prepare/commit table-drift test.
+        let alias = table.issue(stream, expected.0.grant).unwrap();
+        assert_eq!(
+            resolve(
+                &table,
+                &authority,
+                start,
+                generation,
+                role,
+                initial,
+                Deadline::new(100, 1)
+            ),
+            Err(KernelStatus::StalePermit)
+        );
+        assert_eq!(
+            table.close(alias, &mut authority),
+            Err(KernelStatus::OperationDenied)
+        );
+        table.consume_without_release(alias).unwrap();
+        assert_eq!(
+            resolve(
+                &table,
+                &authority,
+                start,
+                generation,
+                role,
+                initial,
+                Deadline::new(100, 1)
+            ),
+            Ok(expected)
+        );
+        authority.release(stream);
+        // Generation-owned teardown revokes the sole observation; stale activation cannot replay.
+        assert!(resolve(
+            &table,
+            &authority,
+            start,
+            generation,
+            role,
+            initial,
+            Deadline::new(100, 1)
+        )
+        .is_err());
+        let _ = dynamic;
+    }
+
+    #[cfg(feature = "formal-m1")]
+    fn audit_wait_many_specs_for_parser_test() -> [shared::kernel_abi::WaitSpec; 2] {
+        [
+            shared::kernel_abi::WaitSpec {
+                target: shared::kernel_abi::RawHandle::new(
+                    7,
+                    1,
+                    shared::kernel_abi::HandleType::Invocation,
+                )
+                .unwrap(),
+                interests: crate::invocation::INVOCATION_TERMINAL,
+                flags: 0,
+                expected: 0x1122_3344_5566_7788,
+                user_key: 0xA1,
+            },
+            shared::kernel_abi::WaitSpec {
+                target: shared::system_boot::audit_stream_handle(),
+                interests: shared::kernel_abi::AUDIT_STREAM_READABLE,
+                flags: 0,
+                expected: 0x8877_6655_4433_2211,
+                user_key: 0xA2,
+            },
+        ]
+    }
+
+    #[cfg(feature = "formal-m1")]
+    fn audit_wait_many_bytes_for_parser_test(
+        specs: [shared::kernel_abi::WaitSpec; 2],
+    ) -> [u8; shared::kernel_abi::WaitSpec::BYTE_LEN * 2] {
+        let mut bytes = [0u8; shared::kernel_abi::WaitSpec::BYTE_LEN * 2];
+        bytes[..shared::kernel_abi::WaitSpec::BYTE_LEN].copy_from_slice(&specs[0].to_le_bytes());
+        bytes[shared::kernel_abi::WaitSpec::BYTE_LEN..].copy_from_slice(&specs[1].to_le_bytes());
+        bytes
+    }
+
+    #[cfg(feature = "formal-m1")]
+    fn audit_wait_many_buffer_for_parser_test(
+        bytes: &[u8],
+        rights: security::Rights,
+        grant_deadline: security::Deadline,
+    ) -> (
+        crate::objects::ObjectAuthority<2, 64>,
+        crate::capability::HandleTable<2>,
+        shared::kernel_abi::RawHandle,
+        crate::capability::ObjectRef,
+    ) {
+        let mut objects = crate::objects::ObjectAuthority::<2, 64>::new();
+        let object = objects.mint_buffer(bytes).unwrap();
+        let revocation = objects.current_revocation(object).unwrap();
+        let mut table = crate::capability::HandleTable::<2>::new();
+        let handle = table
+            .issue(object, small_grant(rights, grant_deadline, revocation))
+            .unwrap();
+        (objects, table, handle, object)
+    }
+
+    #[cfg(feature = "formal-m1")]
+    #[test]
+    fn m1_audit_wait_many_validator_requires_exact_root_role_and_system_source() {
+        use shared::system_boot::C3_AUDIT_ROOT_INDEX;
+
+        let specs = audit_wait_many_specs_for_parser_test();
+        let system = crate::boot_generation_ledger::runtime_role_fixture_for_test(Some(true));
+        let normal = crate::boot_generation_ledger::runtime_role_fixture_for_test(Some(false));
+        let no_local_source = crate::boot_generation_ledger::runtime_role_fixture_for_test(None);
+
+        for ledger in [&system, &normal, &no_local_source] {
+            assert_eq!(
+                ledger.runtime_root_role(C3_AUDIT_ROOT_INDEX).unwrap().raw(),
+                3
+            );
+        }
+        assert!(system
+            .runtime_local_source_identity()
+            .unwrap()
+            .unwrap()
+            .is_system());
+        assert!(!normal
+            .runtime_local_source_identity()
+            .unwrap()
+            .unwrap()
+            .is_system());
+        assert!(no_local_source
+            .runtime_local_source_identity()
+            .unwrap()
+            .is_none());
+
+        assert_eq!(
+            validate_formal_audit_wait_many_specs(&system, C3_AUDIT_ROOT_INDEX, specs),
+            Ok(specs[0].target)
+        );
+        assert_eq!(
+            validate_formal_audit_wait_many_specs(&normal, C3_AUDIT_ROOT_INDEX, specs),
+            Err(shared::kernel_abi::KernelStatus::OperationDenied)
+        );
+        assert_eq!(
+            validate_formal_audit_wait_many_specs(&no_local_source, C3_AUDIT_ROOT_INDEX, specs),
+            Err(shared::kernel_abi::KernelStatus::OperationDenied)
+        );
+        assert_eq!(
+            validate_formal_audit_wait_many_specs(&system, C3_AUDIT_ROOT_INDEX + 1, specs),
+            Err(shared::kernel_abi::KernelStatus::OperationDenied)
+        );
+
+        // Source/role projection evidence only: this fixture does not run production preflight,
+        // lifecycle publication, the WaitCore, or an activated AuditStream.
+    }
+
+    #[cfg(feature = "formal-m1")]
+    #[test]
+    fn m1_audit_wait_many_validator_rejects_wrong_source_shape_and_encoding() {
+        use shared::kernel_abi::{HandleType, KernelStatus, RawHandle, WaitSpec};
+
+        let ledger = crate::boot_generation_ledger::runtime_role_fixture_for_test(Some(true));
+        let specs = audit_wait_many_specs_for_parser_test();
+        let root = shared::system_boot::C3_AUDIT_ROOT_INDEX;
+        let wrong_interest = [
+            WaitSpec {
+                interests: 0,
+                ..specs[0]
+            },
+            specs[1],
+        ];
+        let wrong_invocation_type = [
+            WaitSpec {
+                target: shared::system_boot::audit_stream_handle(),
+                ..specs[0]
+            },
+            specs[1],
+        ];
+        let entropy_pair = [
+            specs[0],
+            WaitSpec {
+                target: shared::system_boot::entropy_random_provider_handle(),
+                interests: shared::kernel_abi::ENDPOINT_REQUEST_AVAILABLE,
+                ..specs[1]
+            },
+        ];
+        let swapped_sources = [specs[1], specs[0]];
+        let wrong_stream_interest = [
+            specs[0],
+            WaitSpec {
+                interests: shared::kernel_abi::AUDIT_STREAM_READABLE | 2,
+                ..specs[1]
+            },
+        ];
+        let bad_flags = [
+            specs[0],
+            WaitSpec {
+                flags: 1,
+                ..specs[1]
+            },
+        ];
+        let stale_audit_parts = specs[1].target.decode().unwrap();
+        let stale_audit_handle = RawHandle::new(
+            stale_audit_parts.slot,
+            stale_audit_parts.generation + 1,
+            HandleType::AuditStream,
+        )
+        .unwrap();
+        let stale_stream = [
+            specs[0],
+            WaitSpec {
+                target: stale_audit_handle,
+                ..specs[1]
+            },
+        ];
+
+        for malformed in [
+            wrong_interest,
+            wrong_invocation_type,
+            entropy_pair,
+            swapped_sources,
+            bad_flags,
+            wrong_stream_interest,
+            stale_stream,
+        ] {
+            assert_eq!(
+                validate_formal_audit_wait_many_specs(&ledger, root, malformed),
+                Err(KernelStatus::InvalidDescriptor),
+                "malformed pair: {malformed:?}"
+            );
+        }
+    }
+
+    #[cfg(feature = "formal-m1")]
+    #[test]
+    fn m1_wait_many_spec_buffer_parser_preserves_both_public_records() {
+        let specs = audit_wait_many_specs_for_parser_test();
+        let bytes = audit_wait_many_bytes_for_parser_test(specs);
+        let (objects, table, handle, object) =
+            audit_wait_many_buffer_for_parser_test(&bytes, BUFFER_READ, Deadline::new(200, 1));
+        let (capability, revocation, parsed) =
+            resolve_formal_wait_many_spec_buffer(&table, &objects, handle, Deadline::new(100, 1))
+                .unwrap();
+
+        assert_eq!(capability.object, object);
+        assert_eq!(revocation, objects.current_revocation(object).unwrap());
+        assert_eq!(parsed, specs);
+        assert_eq!(parsed[0].expected, 0x1122_3344_5566_7788);
+        assert_eq!(parsed[0].user_key, 0xA1);
+        assert_eq!(parsed[1].expected, 0x8877_6655_4433_2211);
+        assert_eq!(parsed[1].user_key, 0xA2);
+    }
+
+    #[cfg(feature = "formal-m1")]
+    #[test]
+    fn m1_wait_many_spec_buffer_parser_rejects_missing_rights_short_stale_expired_and_closed() {
+        use shared::kernel_abi::{HandleType, KernelStatus, RawHandle};
+
+        let specs = audit_wait_many_specs_for_parser_test();
+        let bytes = audit_wait_many_bytes_for_parser_test(specs);
+
+        let (objects, table, handle, _) = audit_wait_many_buffer_for_parser_test(
+            &bytes,
+            security::Rights::NONE,
+            Deadline::new(200, 1),
+        );
+        assert_eq!(
+            resolve_formal_wait_many_spec_buffer(&table, &objects, handle, Deadline::new(100, 1))
+                .unwrap_err(),
+            KernelStatus::OperationDenied
+        );
+
+        let (objects, table, handle, _) = audit_wait_many_buffer_for_parser_test(
+            &bytes[..63],
+            BUFFER_READ,
+            Deadline::new(200, 1),
+        );
+        assert_eq!(
+            resolve_formal_wait_many_spec_buffer(&table, &objects, handle, Deadline::new(100, 1))
+                .unwrap_err(),
+            KernelStatus::InvalidDescriptor
+        );
+
+        let (objects, table, handle, _) =
+            audit_wait_many_buffer_for_parser_test(&bytes, BUFFER_READ, Deadline::new(200, 1));
+        let parts = handle.decode().unwrap();
+        let stale = RawHandle::new(parts.slot, parts.generation + 1, HandleType::Buffer).unwrap();
+        assert_eq!(
+            resolve_formal_wait_many_spec_buffer(&table, &objects, stale, Deadline::new(100, 1))
+                .unwrap_err(),
+            KernelStatus::StaleHandle
+        );
+
+        let (objects, table, handle, _) =
+            audit_wait_many_buffer_for_parser_test(&bytes, BUFFER_READ, Deadline::new(40, 1));
+        assert_eq!(
+            resolve_formal_wait_many_spec_buffer(&table, &objects, handle, Deadline::new(50, 1))
+                .unwrap_err(),
+            KernelStatus::DeadlineExceeded
+        );
+
+        let (mut objects, mut table, handle, _) =
+            audit_wait_many_buffer_for_parser_test(&bytes, BUFFER_READ, Deadline::new(200, 1));
+        table.close(handle, &mut objects).unwrap();
+        assert_eq!(table.occupied(), 0);
+        assert_eq!(
+            resolve_formal_wait_many_spec_buffer(&table, &objects, handle, Deadline::new(100, 1))
+                .unwrap_err(),
+            KernelStatus::StaleHandle
+        );
+    }
+
     type TestOwner = ProductionRuntimeAuthority<TestPublication>;
     #[test]
     fn in_place_owner_initialization_publishes_one_disjoint_graph() {
@@ -21569,7 +22550,7 @@ mod tests {
     }
 
     #[test]
-    fn formal_active_mm_reply_revalidate_uses_pre_ready_outer_facts_for_delegated_results() {
+    fn formal_active_mm_reply_revalidate_uses_operation_phase_for_delegated_results() {
         let source = include_str!("production_runtime.rs");
         let start = source
             .find("pub(crate) unsafe fn revalidate_formal_active_provider_reply")
@@ -21579,10 +22560,12 @@ mod tests {
             .map(|offset| start + offset)
             .unwrap();
         let route = &source[start..end];
-        assert!(route.contains("prepared.operation,"));
+        assert!(route.contains("prepared.operation =="));
+        assert!(route.contains("MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW"));
         assert!(route.contains("MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_PINNED_DMA_WINDOW"));
         assert!(route.contains("prepared.delegated_result"));
         assert!(route.contains("ledger.active_pre_ready_root_runtime_facts(caller_start)?"));
+        assert!(route.contains("ledger.active_bulk_window_owner_runtime_facts(caller_start)?"));
         assert!(route.contains("ledger.active_started_root_runtime_facts(caller_start)?"));
     }
 
@@ -21599,7 +22582,8 @@ mod tests {
         let proof = &source[start..end];
 
         assert!(proof.contains("formal_ordinary_root_allows_memory_operation("));
-        assert!(proof.contains("active_pre_ready_root_runtime_facts(caller_start)"));
+        assert!(proof.contains("active_bulk_window_owner_runtime_facts(caller_start)"));
+        assert!(proof.contains("active_ready_root_runtime_facts(provider_start)"));
         assert!(proof.contains(".bulk_profile_binding(active, caller_root_index, profile_key)"));
         assert!(proof.contains(".route(endpoint_capability.object)?"));
         assert!(proof.contains("let (provider_blueprint, provider_receipt) ="));

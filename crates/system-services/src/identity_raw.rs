@@ -129,6 +129,9 @@ const WRONG_STATE: u32 = KernelStatus::WrongState as u32;
 /// number, the same first digest word `fail()` encodes.
 pub fn recovery_failure(stage: u32, error: RecoveryError<ReadError>) -> (KernelStatus, [u8; 32]) {
     match error {
+        RecoveryError::Source(ReadError::StartRefused(status)) => {
+            (status, failure_digest(&[stage, status as u32]))
+        }
         RecoveryError::Source(ReadError::Kernel(error)) => {
             let status = crate::kernel_call_failure_status(error);
             (status, failure_digest(&[stage, status as u32]))

@@ -18,6 +18,10 @@ fn profile() -> M1AssemblerRootBuildProfile {
         operation_mask: match index {
             0 => 7,
             3 | 5 => 511,
+            4 => shared::raw_store_service::raw_store_boot_operation_mask(
+                &shared::system_boot::M1_AUDIT_RAW_OPERATIONS,
+            )
+            .unwrap(),
             _ => 1,
         },
     });

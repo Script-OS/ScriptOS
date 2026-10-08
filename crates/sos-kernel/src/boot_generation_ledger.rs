@@ -2033,6 +2033,44 @@ impl BootGenerationLedger {
         Ok(facts)
     }
 
+    /// A bulk sink must already have committed Ready in this Active generation. Publication
+    /// and the live lifecycle/Endpoint remain separate checks in the enclosing composite.
+    pub(crate) fn active_ready_root_runtime_facts(
+        &self,
+        start: StartFact,
+    ) -> Result<(BootRootBlueprint, BootRootMaterializationReceipt), KernelStatus> {
+        let facts = self.active_started_root_runtime_facts(start)?;
+        if self.ready_mask & (1u16 << facts.0.root_index) == 0 {
+            return Err(KernelStatus::OperationDenied);
+        }
+        Ok(facts)
+    }
+
+    /// Preserve pre-Ready bulk initialization for ordinary roots. The exact approved Audit
+    /// v2 owner collects first and acquires its later Raw sink window only after Ready.
+    /// This is provenance, not permission to publish a provider or bypass custody checks.
+    pub(crate) fn active_bulk_window_owner_runtime_facts(
+        &self,
+        start: StartFact,
+    ) -> Result<(BootRootBlueprint, BootRootMaterializationReceipt), KernelStatus> {
+        let facts = self.active_started_root_runtime_facts(start)?;
+        let ready = self.ready_mask & (1u16 << facts.0.root_index) != 0;
+        let post_ready = shared::system_boot::m1_audit_post_ready_sink_owner(
+            facts.0.root_index,
+            facts.0.role.raw(),
+            facts.0.entry_contract,
+        );
+        if ready != post_ready
+            || (post_ready
+                && !self
+                    .runtime_local_source_identity()?
+                    .is_some_and(|source| source.is_system()))
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        Ok(facts)
+    }
+
     /// The first M1 advertisement producers are actual Ready SYSTEM Package/RawStore roots.
     /// A paired mailbox is only instance metadata. Rejoin the retained authenticated source,
     /// exact local kernel revision, original lifecycle StartFact and current Ready bit here.
@@ -10429,6 +10467,256 @@ pub(crate) mod runtime_gate_tests {
         ledger.inventory_bound = Some(BootInventoryBoundReceipt::from_test(facts, 4096, 1, 1));
         ledger.phase = BootGenerationPhase::Active;
         ledger
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    fn audit_bulk_owner_fixture(
+        local: Option<bool>,
+        root_index: usize,
+        entry_contract: EntryContractId,
+        role_override: Option<RootRoleId>,
+        ready: bool,
+    ) -> (BootGenerationLedger, StartFact) {
+        let mut ledger = runtime_role_fixture(local);
+        let previous = ledger.blueprint.unwrap();
+        let mut roots = core::array::from_fn(|index| previous.root(index));
+        let mut root = roots[root_index].expect("machine-approved root exists");
+        root.entry_contract = entry_contract;
+        if let Some(role) = role_override {
+            root.role = role;
+        }
+        roots[root_index] = Some(root);
+        ledger.blueprint = Some(boot_generation_blueprint_for_test(
+            previous.bundle_digest,
+            previous.root_count,
+            previous.pm_root_index,
+            previous.mm_root_index,
+            previous.requirements,
+            roots,
+        ));
+
+        let generation = ledger.generation.unwrap();
+        let process = ObjectRef::new(HandleType::Process, 10 + root_index as u32, 1).unwrap();
+        let receipt = BootRootMaterializationReceipt::from_materializer(
+            generation,
+            previous.bundle_digest,
+            4,
+            root_index as u32,
+            root.role,
+            boot_root_input_digest(root),
+            process,
+            ObjectRef::new(HandleType::Thread, 10 + root_index as u32, 1).unwrap(),
+            AddressSpaceId::new(root_index as u32, 1).unwrap(),
+            ObjectRef::new(HandleType::LaunchAuthority, 10 + root_index as u32, 1).unwrap(),
+            crate::lifecycle::LaunchOperationId::new(901 + root_index as u64).unwrap(),
+            ObjectRef::new(HandleType::StartPermit, 10 + root_index as u32, 1).unwrap(),
+            BoundExecutionContext {
+                subject: ExecutionSubject::BootRoot {
+                    generation,
+                    role: root.role,
+                },
+                workspace: WorkspaceGeneration {
+                    workspace: WorkspaceId::new(12).unwrap(),
+                    generation: 1,
+                },
+                package_instance: PackageInstanceId::new(50 + root_index as u64).unwrap(),
+                process,
+            },
+            LifecycleEpoch::new(40 + root_index as u64).unwrap(),
+            [0xB0; 32],
+            HandleTable::<4>::new().snapshot_id(),
+            1,
+            1,
+            [0xC0; 32],
+        )
+        .unwrap();
+        ledger.roots[root_index] = Some(receipt);
+        ledger.started_mask = 1 << root_index;
+        ledger.start_sequences[root_index] = 40 + root_index as u64;
+        ledger.start_lifecycle_epochs[root_index] = Some(receipt.prepared_lifecycle_epoch());
+
+        let start = fixture_started_root_fact(&ledger, root_index);
+        if ready {
+            // This test-only ledger receipt helper also records the blueprint's Ready digest.
+            let ready_receipt = fixture_ready_receipt(&ledger, root_index);
+            ledger.record_root_ready(ready_receipt).unwrap();
+        }
+        (ledger, start)
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    #[test]
+    fn audit_bulk_window_owner_is_exactly_ready_m1_audit_v2() {
+        use shared::system_boot::{
+            C3_AUDIT_ROOT_INDEX, M1_AUDIT_ENTRY_CONTRACT_ID, QEMU_VIRT_M1_ROOT_ROLE_IDS,
+        };
+        let index = C3_AUDIT_ROOT_INDEX as usize;
+        let canonical_role = RootRoleId::new(QEMU_VIRT_M1_ROOT_ROLE_IDS[index]).unwrap();
+
+        let (pre_ready, start) =
+            audit_bulk_owner_fixture(Some(true), index, M1_AUDIT_ENTRY_CONTRACT_ID, None, false);
+        assert!(pre_ready.active_pre_ready_root_runtime_facts(start).is_ok());
+        assert_eq!(
+            pre_ready.active_ready_root_runtime_facts(start),
+            Err(KernelStatus::OperationDenied),
+        );
+        assert_eq!(
+            pre_ready.active_bulk_window_owner_runtime_facts(start),
+            Err(KernelStatus::OperationDenied),
+        );
+
+        let (ready, start) =
+            audit_bulk_owner_fixture(Some(true), index, M1_AUDIT_ENTRY_CONTRACT_ID, None, true);
+        let (blueprint, receipt) = ready.active_bulk_window_owner_runtime_facts(start).unwrap();
+        assert!(ready.active_ready_root_runtime_facts(start).is_ok());
+        assert_eq!(blueprint.root_index, index as u32);
+        assert_eq!(blueprint.role, canonical_role);
+        assert_eq!(blueprint.entry_contract, M1_AUDIT_ENTRY_CONTRACT_ID);
+        assert_eq!(receipt.process(), start.process);
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    #[test]
+    fn audit_bulk_window_owner_rejects_legacy_contract_wrong_role_and_wrong_index() {
+        use shared::system_boot::{
+            AUDIT_ENTRY_CONTRACT_ID, C3_AUDIT_ROOT_INDEX, C3_RAW_STORE_ROOT_INDEX,
+            M1_AUDIT_ENTRY_CONTRACT_ID, QEMU_VIRT_M1_ROOT_ROLE_IDS,
+        };
+        let audit_index = C3_AUDIT_ROOT_INDEX as usize;
+        let canonical_role = RootRoleId::new(QEMU_VIRT_M1_ROOT_ROLE_IDS[audit_index]).unwrap();
+        let wrong_role = RootRoleId::new(canonical_role.raw() + 100).unwrap();
+
+        let (legacy, legacy_start) =
+            audit_bulk_owner_fixture(Some(true), audit_index, AUDIT_ENTRY_CONTRACT_ID, None, true);
+        assert_eq!(
+            legacy.active_bulk_window_owner_runtime_facts(legacy_start),
+            Err(KernelStatus::OperationDenied),
+        );
+
+        // Internally receipt/blueprint/StartFact-consistent, but wrong machine role. This synthetic
+        // selector-edge case does not claim that the source producer could authorize this role.
+        let (wrong_role_ledger, wrong_role_start) = audit_bulk_owner_fixture(
+            Some(true),
+            audit_index,
+            M1_AUDIT_ENTRY_CONTRACT_ID,
+            Some(wrong_role),
+            true,
+        );
+        assert_eq!(
+            wrong_role_ledger.active_bulk_window_owner_runtime_facts(wrong_role_start),
+            Err(KernelStatus::OperationDenied),
+        );
+
+        // Another canonical M1 role carries the v2 contract but cannot own Audit's post-Ready sink.
+        let (wrong_index, wrong_index_start) = audit_bulk_owner_fixture(
+            Some(true),
+            C3_RAW_STORE_ROOT_INDEX as usize,
+            M1_AUDIT_ENTRY_CONTRACT_ID,
+            None,
+            true,
+        );
+        assert_eq!(
+            wrong_index.active_bulk_window_owner_runtime_facts(wrong_index_start),
+            Err(KernelStatus::OperationDenied),
+        );
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    #[test]
+    fn audit_bulk_window_owner_rejects_stale_start_and_terminated_root() {
+        use shared::system_boot::{C3_AUDIT_ROOT_INDEX, M1_AUDIT_ENTRY_CONTRACT_ID};
+        let index = C3_AUDIT_ROOT_INDEX as usize;
+        let (ready, canonical) =
+            audit_bulk_owner_fixture(Some(true), index, M1_AUDIT_ENTRY_CONTRACT_ID, None, true);
+
+        let mut stale = canonical;
+        stale.start_commit_sequence += 1;
+        assert_eq!(
+            ready.active_bulk_window_owner_runtime_facts(stale),
+            Err(KernelStatus::StalePermit),
+        );
+
+        // Active + terminated cannot be a valid published health state. This exact-shaped marker
+        // intentionally isolates the common validator's defensive termination rejection; it is not
+        // evidence of a committed Active termination transaction.
+        let mut terminated = ready;
+        let root = terminated.roots[index].unwrap();
+        terminated.root_termination_facts[index] = Some(TerminationFact {
+            process: root.process(),
+            exit: ExitOperationId::new(990).unwrap(),
+            cause: TerminationCause::Fault,
+            actor: TerminationActor::Kernel,
+            status: 9,
+            lifecycle_epoch: root.prepared_lifecycle_epoch(),
+            address_space: Some(root.address_space()),
+            context: Some(root.expected_context()),
+            attachment_count: 0,
+            attachments: [None; crate::capability::MAX_HANDLES_PER_PROCESS],
+        });
+        assert_eq!(
+            terminated.active_bulk_window_owner_runtime_facts(canonical),
+            Err(KernelStatus::StalePermit),
+        );
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    #[test]
+    fn audit_bulk_window_owner_rejects_a_valid_unhealthy_generation() {
+        let (mut ledger, _process, _source, _waits, _termination) =
+            root_termination_fixture(BootGenerationPhase::Unhealthy);
+        ledger.policy_generation = ledger.generation;
+        let start = fixture_started_root_fact(&ledger, 1);
+        assert_eq!(
+            ledger.active_bulk_window_owner_runtime_facts(start),
+            Err(KernelStatus::UnsupportedOperation),
+        );
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    #[test]
+    fn audit_bulk_window_owner_requires_retained_system_source() {
+        for local in [Some(false), None] {
+            let (ledger, start) = audit_bulk_owner_fixture(
+                local,
+                shared::system_boot::C3_AUDIT_ROOT_INDEX as usize,
+                shared::system_boot::M1_AUDIT_ENTRY_CONTRACT_ID,
+                None,
+                true,
+            );
+            assert!(ledger.active_started_root_runtime_facts(start).is_ok());
+            assert_eq!(
+                ledger.active_bulk_window_owner_runtime_facts(start),
+                Err(KernelStatus::OperationDenied)
+            );
+        }
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    #[test]
+    fn bulk_sink_provider_requires_ready_and_current_start() {
+        let (mut ledger, start, _) = advertisement_ledger_fixture(1);
+        let index = shared::system_boot::C3_RAW_STORE_ROOT_INDEX as usize;
+        ledger.ready_mask = 0;
+        ledger.ready_contract_digests[index] = [0; 32];
+        assert!(ledger.active_started_root_runtime_facts(start).is_ok());
+        assert_eq!(
+            ledger.active_ready_root_runtime_facts(start),
+            Err(KernelStatus::OperationDenied)
+        );
+        let ready = fixture_ready_receipt(&ledger, index);
+        ledger.record_root_ready(ready).unwrap();
+        assert!(ledger.active_ready_root_runtime_facts(start).is_ok());
+        let mut stale = start;
+        stale.start_commit_sequence += 1;
+        assert_eq!(
+            ledger.active_ready_root_runtime_facts(stale),
+            Err(KernelStatus::StalePermit)
+        );
+        ledger.phase = BootGenerationPhase::Unhealthy;
+        assert_eq!(
+            ledger.active_ready_root_runtime_facts(start),
+            Err(KernelStatus::UnsupportedOperation)
+        );
     }
 
     #[test]

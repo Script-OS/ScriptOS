@@ -170,6 +170,7 @@ fn run(args: Vec<std::ffi::OsString>) -> Result<(), String> {
         let raw = machine::m1_raw_store_root_profile();
         let sources = [
             ("raw-store.rs", emit_m1_raw_store_root_source(raw)),
+            ("system-audit.rs", emit_m1_raw_store_root_source(raw)),
             (
                 "system-assembler.rs",
                 emit_m1_assembler_root_source(assembler_profile),

@@ -1190,7 +1190,12 @@ binding digest并入Active MemoryControl/ledger；op6要求
 换成另一Endpoint generation或route事实不一致则返回stale，不能以新Endpoint继续旧profile。
 
 kernel在同一短生命事务中联合核对owner已驻留页、provider layout、InitialHandleTable中的exact Endpoint
-client、StartAfter ancestry、双方Live StartFact与profile digest；随后只建立latent provider MappingRecord
+client、双方Live StartFact、provider Published/Ready 与profile digest。普通 owner 在 Ready 前初始化，
+并满足 StartAfter ancestry；当前批准的 SYSTEM Audit v2 仅在 collecting Ready 后取得其 Raw sink
+window。此例外由 retained SYSTEM source 与 exact root role/index/EntryContract 判定，Raw slot 3
+必须是原已批准 post-Ready sink edge；其他 owner、旧 Audit 与 NORMAL 不继承该阶段例外。
+owner/provider stale、Unhealthy、termination 或尚未 Ready 的 provider 均拒绝。
+随后只建立latent provider MappingRecord
 reservation，并铸造绑定该Endpoint generation和`ReadBorrowed`或`WriteTransferred` mode的普通Buffer。
 provider record的population是`CustodyLatent`，明确表示range已经进入runtime layout ledger但当前没有PTE；
 它不能出现在InitialLayoutSeal。其MappingId固定为`VirtualLayoutReservationId.raw()`并位于`[2^32,u64::MAX]`，

@@ -5976,6 +5976,276 @@ mod tests {
     }
 
     #[test]
+    fn audit_stream_authority_survives_unrelated_live_table_mutation() {
+        let mut waits = Core::new();
+        let mut arena = Arena::new();
+        let generation = BootGenerationId::new(7).unwrap();
+        let role = RootRoleId::new(9).unwrap();
+        let process = object(HandleType::Process, 1);
+        let lifecycle_epoch = LifecycleEpoch::new(3).unwrap();
+        let address_space = AddressSpaceId::new(4, 1).unwrap();
+        let rights = Rights::from_bits(AUDIT_STREAM_RIGHT_WAIT);
+        let drain_right = Rights::from_bits(shared::kernel_abi::AUDIT_STREAM_RIGHT_DRAIN);
+        let mut table = crate::capability::HandleTable::<2>::new();
+
+        // This object is only a close hook for the unrelated dynamic File in this unit test.
+        // InvocationArena owns AuditStream, not File, so it cannot be the close provider here.
+        struct OrdinaryFileCloseHook {
+            releases: usize,
+        }
+
+        impl ObjectAccess for OrdinaryFileCloseHook {
+            fn current_revocation(
+                &self,
+                _object: ObjectRef,
+            ) -> Result<RevocationStamp, KernelStatus> {
+                Err(KernelStatus::ProviderDead)
+            }
+
+            fn buffer_len(&self, _object: ObjectRef) -> Result<usize, KernelStatus> {
+                Err(KernelStatus::WrongHandleType)
+            }
+
+            fn read_buffer_exact(
+                &self,
+                _object: ObjectRef,
+                _output: &mut [u8],
+            ) -> Result<(), KernelStatus> {
+                Err(KernelStatus::WrongHandleType)
+            }
+
+            fn retain(&mut self, _object: ObjectRef) -> Result<(), KernelStatus> {
+                Ok(())
+            }
+
+            fn release(&mut self, _object: ObjectRef) {
+                self.releases += 1;
+            }
+        }
+
+        // This is the exact sole minted Stream object, installed in the actual table API.
+        let stream = arena
+            .mint_audit_stream(
+                generation,
+                2,
+                role,
+                process,
+                lifecycle_epoch,
+                address_space,
+                64,
+            )
+            .unwrap();
+        let minted_revocation = arena.current_revocation(stream).unwrap();
+        let audit_grant = security::GrantCeiling::new(
+            security::GrantBounds::new(rights, Deadline::new(100, 3), 1, 0),
+            minted_revocation,
+        );
+        let stream_handle = table.issue(stream, audit_grant).unwrap();
+        let original_snapshot = table.snapshot_id();
+        arena
+            .commit_audit_initial_table_binding(stream, original_snapshot)
+            .unwrap();
+
+        let mut authority = InvocationAuthority::new(&mut arena, &mut waits);
+        let prepared = authority
+            .preflight_audit_stream_activation(
+                stream,
+                generation,
+                2,
+                role,
+                process,
+                lifecycle_epoch,
+                address_space,
+                original_snapshot,
+            )
+            .unwrap();
+        let start = audit_start_fact(process, generation, role, lifecycle_epoch, address_space);
+        assert_eq!(
+            authority.commit_audit_stream_activation(prepared, start),
+            stream
+        );
+        let source = authority
+            .authorize_audit_stream(stream, &start, generation, 2, role, original_snapshot)
+            .unwrap();
+        let original_revocation = authority.current_revocation(stream).unwrap();
+        let initial_stream_capability = *table
+            .resolve(stream_handle, HandleType::AuditStream, rights)
+            .unwrap();
+        let resolved_grant = table
+            .resolve(stream_handle, HandleType::AuditStream, rights)
+            .unwrap()
+            .grant;
+        assert_eq!(
+            resolved_grant.permits(
+                rights,
+                Deadline::new(1, 3),
+                1,
+                authority.current_revocation(stream).unwrap(),
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            table
+                .resolve(stream_handle, HandleType::AuditStream, drain_right)
+                .err(),
+            Some(KernelStatus::OperationDenied)
+        );
+        assert_eq!(
+            initial_stream_capability.grant.permits(
+                drain_right,
+                Deadline::new(1, 3),
+                1,
+                original_revocation
+            ),
+            Err(security::GrantUseError::RightsDenied)
+        );
+        assert_eq!(
+            initial_stream_capability.grant.permits(
+                rights,
+                Deadline::new(101, 3),
+                1,
+                original_revocation
+            ),
+            Err(security::GrantUseError::DeadlineExceeded)
+        );
+        let wrong_revocation =
+            RevocationStamp::new(original_revocation.authority, original_revocation.epoch + 1);
+        assert_eq!(
+            initial_stream_capability.grant.permits(
+                rights,
+                Deadline::new(1, 3),
+                1,
+                wrong_revocation
+            ),
+            Err(security::GrantUseError::Revoked)
+        );
+        assert_eq!(
+            authority.resolve_wait_source(stream, rights, AUDIT_STREAM_READABLE,),
+            Ok(source)
+        );
+        assert_eq!(
+            table
+                .resolve(stream_handle, HandleType::AuditStream, rights)
+                .unwrap()
+                .object,
+            stream
+        );
+        assert_eq!(
+            table.unique_occupied_handle_for_object(stream).unwrap(),
+            Some((stream_handle, initial_stream_capability))
+        );
+
+        // The actual final table API rejects a second table-level observation of this linear cap.
+        let mut table_objects = OrdinaryFileCloseHook { releases: 0 };
+        assert_eq!(
+            table.duplicate(
+                stream_handle,
+                security::GrantBounds::new(rights, Deadline::new(90, 3), 1, 0),
+                &mut table_objects,
+            ),
+            Err(KernelStatus::OperationDenied)
+        );
+
+        // Wrong Stream ObjectRef is rejected by the same authority used for runtime reads.
+        let wrong_stream =
+            ObjectRef::new(HandleType::AuditStream, 0, stream.generation + 1).unwrap();
+        assert_eq!(
+            authority.authorize_audit_stream(
+                wrong_stream,
+                &start,
+                generation,
+                2,
+                role,
+                original_snapshot,
+            ),
+            Err(KernelStatus::StaleHandle)
+        );
+
+        // Model an ordinary post-start live capability appearing and closing in this same table.
+        let dynamic_object = object(HandleType::File, 3);
+        let dynamic_grant = security::GrantCeiling::new(
+            security::GrantBounds::new(Rights::NONE, Deadline::new(100, 3), 1, 0),
+            RevocationStamp::new(0, 0),
+        );
+        let dynamic_handle = table.issue(dynamic_object, dynamic_grant).unwrap();
+        assert!(table
+            .resolve(dynamic_handle, HandleType::File, Rights::NONE)
+            .is_ok());
+        assert_ne!(table.snapshot_id(), original_snapshot);
+        table.close(dynamic_handle, &mut table_objects).unwrap();
+        assert_eq!(table_objects.releases, 1);
+        assert!(matches!(
+            table.resolve(dynamic_handle, HandleType::File, Rights::NONE),
+            Err(KernelStatus::StaleHandle)
+        ));
+        let post_close_snapshot = table.snapshot_id();
+        assert_ne!(post_close_snapshot, original_snapshot);
+
+        // Dynamic table changes do not replace/revoke the immutable activation snapshot.
+        let live_stream_capability = *table
+            .resolve(stream_handle, HandleType::AuditStream, rights)
+            .unwrap();
+        assert_eq!(live_stream_capability, initial_stream_capability);
+        assert_eq!(
+            table.unique_occupied_handle_for_object(stream).unwrap(),
+            Some((stream_handle, live_stream_capability))
+        );
+        assert_eq!(
+            live_stream_capability.grant.permits(
+                rights,
+                Deadline::new(1, 3),
+                1,
+                authority.current_revocation(stream).unwrap()
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            authority.authorize_audit_stream(
+                stream,
+                &start,
+                generation,
+                2,
+                role,
+                original_snapshot
+            ),
+            Ok(source)
+        );
+        assert_eq!(
+            authority.authorize_audit_stream(
+                stream,
+                &start,
+                generation,
+                2,
+                role,
+                post_close_snapshot
+            ),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(
+            authority.current_revocation(stream),
+            Ok(original_revocation)
+        );
+
+        // Revocation is a separate terminal case from the stale dynamic raw handle above.
+        authority.release(stream);
+        assert_eq!(
+            authority.current_revocation(stream),
+            Err(KernelStatus::StaleHandle)
+        );
+        assert_eq!(
+            authority.authorize_audit_stream(
+                stream,
+                &start,
+                generation,
+                2,
+                role,
+                original_snapshot
+            ),
+            Err(KernelStatus::StaleHandle)
+        );
+    }
+
+    #[test]
     fn audit_stream_unpublished_return_advances_observation_generation() {
         let mut arena = Arena::new();
         let process = object(HandleType::Process, 1);

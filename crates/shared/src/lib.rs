@@ -15,6 +15,8 @@
 #![no_std]
 
 pub mod assembly_data_grant;
+#[cfg(feature = "raw-store-format")]
+pub mod audit_checkpoint;
 pub mod audit_record;
 pub mod block_service;
 pub mod blueprint_selection;

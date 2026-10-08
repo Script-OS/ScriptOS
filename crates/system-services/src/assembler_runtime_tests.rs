@@ -2,6 +2,10 @@ extern crate std;
 use super::*;
 use shared::bootstrap_catalog::CatalogBinding;
 use shared::kernel_abi::*;
+use shared::memory_service::{
+    MmSystemMemoryProviderStatus, MmSystemMemoryReply, MmSystemMemoryRequest,
+    MmSystemMemoryRequestId,
+};
 use shared::startup_abi::{
     StartupDataView, STARTUP_ABI_REVISION, STARTUP_ARG_RECORD_BYTES,
     STARTUP_DATA_FLAG_NO_ENVIRONMENT, STARTUP_DATA_HEADER_BYTES, STARTUP_DATA_MAGIC,

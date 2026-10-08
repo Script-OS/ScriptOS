@@ -11,10 +11,10 @@ use crate::{
     },
     c3_generation::BootBundleAssemblyError,
     c3_system_boot::{
-        build_audit_root_artifact, build_c4_block_driver_root_artifact,
-        build_c4_rng_driver_root_artifact, build_m1_entropy_root_artifact,
-        build_m1_mm_root_artifact, build_m1_pm_root_artifact, build_m1_raw_store_root_artifact,
-        C3SystemRootArtifact, C3SystemRootBuildPolicy,
+        build_c4_block_driver_root_artifact, build_c4_rng_driver_root_artifact,
+        build_m1_audit_root_artifact, build_m1_entropy_root_artifact, build_m1_mm_root_artifact,
+        build_m1_pm_root_artifact, build_m1_raw_store_root_artifact, C3SystemRootArtifact,
+        C3SystemRootBuildPolicy,
     },
     entropy_root::{EntropyRootArtifact, EntropyRootBuildPolicy},
     package_root::{build_m1_package_root_artifact, PackageRootArtifact, PackageRootBuildPolicy},
@@ -87,7 +87,8 @@ pub fn build_m1_system_root_artifacts(
     let core = [
         build_m1_pm_root_artifact(elfs[0], policies[0], pm, true).map_err(|_| invalid(0))?,
         build_m1_mm_root_artifact(elfs[1], policies[1], mm, true).map_err(|_| invalid(1))?,
-        build_audit_root_artifact(elfs[2], policies[2], audit).map_err(|_| invalid(2))?,
+        build_m1_audit_root_artifact(elfs[2], policies[2], audit, raw_profile)
+            .map_err(|_| invalid(2))?,
         build_c4_block_driver_root_artifact(elfs[3], policies[3], block).map_err(|_| invalid(3))?,
         build_c4_rng_driver_root_artifact(elfs[4], policies[4], rng).map_err(|_| invalid(4))?,
         build_m1_raw_store_root_artifact(elfs[5], policies[5], raw, raw_profile)
@@ -159,7 +160,11 @@ pub(crate) fn check_qemu_m1_raw_profile(
     raw_profile: M1RawStoreRootBuildProfile,
 ) -> Result<(), BootBundleAssemblyError> {
     for (caller, legacy_role_index, operations) in [
-        (M1RawStoreCaller::SystemAudit, 2, None),
+        (
+            M1RawStoreCaller::SystemAudit,
+            2,
+            Some(shared::system_boot::M1_AUDIT_RAW_OPERATIONS.as_slice()),
+        ),
         (
             M1RawStoreCaller::SystemPackage,
             7,
@@ -281,7 +286,7 @@ impl M1SystemRootArtifacts {
                 .m1_mm_machine_boot_root_profile(true)
                 .map_err(|_| invalid(1))?,
             self.core[2]
-                .machine_boot_root_profile()
+                .m1_audit_machine_boot_root_profile(self.raw_profile())
                 .map_err(|_| invalid(2))?,
             self.core[3]
                 .c4_block_driver_machine_boot_root_profile()

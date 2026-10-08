@@ -3650,13 +3650,22 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         {
             return Err(BootMaterializerError::WrongTransaction);
         }
+        let spool_pages = if shared::system_boot::m1_audit_post_ready_sink_owner(
+            root.root_index,
+            root.role.raw(),
+            root.entry_contract,
+        ) {
+            shared::system_boot::M1_AUDIT_SPOOL_BYTES / ROOT_PAGE_BYTES
+        } else {
+            u64::from(AUDIT_SPOOL_PAGES)
+        };
         let mut spool_count = 0usize;
         for record in self.objects.iter().flatten().copied() {
             if record.root_index == root.root_index
                 && record.kind == MappingObjectKind::Anonymous
                 && record.source == BootMemoryObjectSource::ZeroFill
-                && record.page_count == u64::from(AUDIT_SPOOL_PAGES)
-                && record.size == u64::from(AUDIT_SPOOL_PAGES) * ROOT_PAGE_BYTES
+                && record.page_count == spool_pages
+                && record.size == spool_pages * ROOT_PAGE_BYTES
                 && record.read
                 && record.write
                 && !record.execute

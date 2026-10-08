@@ -3,12 +3,8 @@
 //! Preparation and Ready live in Entry; this module does not call them.
 
 use crate::boot_invocation;
-use runtime_native::trap::{InvocationStartResult, KernelCallError, KernelCallSuccess, TrapCall};
+use runtime_native::trap::{KernelCallError, KernelCallSuccess, TrapCall};
 use shared::kernel_abi::{KernelStatus, RawHandle};
-use shared::memory_service::{
-    MmSystemMemoryProtocolError, MmSystemMemoryProviderStatus, MmSystemMemoryReply,
-    MmSystemMemoryRequest, MmSystemMemoryRequestId,
-};
 use shared::startup_abi::{AssemblerBootProvisioning, StartupDataView, StartupEnvironment};
 use shared::system_boot::*;
 
@@ -83,72 +79,16 @@ fn acquire_one(
     execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
 ) -> Result<RawHandle, KernelCallError> {
     let handles = assembler_initial_handles();
-    let end = boot_invocation::deadline(
+    boot_invocation::acquire_bulk_window(
         handles[ASSEMBLER_CLOCK_SLOT as usize],
+        handles[ASSEMBLER_MEMORY_CLIENT_SLOT as usize],
         ASSEMBLER_CALL_DEADLINE_TICKS,
+        id,
+        key,
+        expected_gva,
+        expected_length,
         execute,
-    )?;
-    let request = MmSystemMemoryRequest::AcquireBulkBufferWindow {
-        request: MmSystemMemoryRequestId::new(id).ok_or(KernelCallError::NonCanonicalSuccess)?,
-        profile_key: key,
-    };
-    let endpoint = handles[ASSEMBLER_MEMORY_CLIENT_SLOT as usize];
-    for attempt in 0..C3_BOOTSTRAP_MAX_REQUEST_ATTEMPTS {
-        let start =
-            TrapCall::mm_system_memory_invoke_start(endpoint, request, RawHandle::INVALID, end)
-                .map_err(KernelCallError::Kernel)?;
-        let invocation = execute(start)
-            .and_then(InvocationStartResult::from_call_success)?
-            .invocation();
-        let result = boot_invocation::take_terminal(
-            invocation,
-            end,
-            handles[ASSEMBLER_CLOCK_SLOT as usize],
-            ASSEMBLER_CALL_DEADLINE_TICKS,
-            execute,
-        );
-        let close = TrapCall::close_invocation(invocation)
-            .map_err(KernelCallError::Kernel)
-            .and_then(&mut *execute)
-            .and_then(KernelCallSuccess::expect_empty);
-        if close.is_err() {
-            return Err(KernelCallError::NonCanonicalSuccess);
-        }
-        let reply =
-            MmSystemMemoryReply::decode(request.operation(), result?).map_err(
-                |error| match error {
-                    MmSystemMemoryProtocolError::Transport(status)
-                    | MmSystemMemoryProtocolError::Delivery(status) => {
-                        KernelCallError::Kernel(status)
-                    }
-                    _ => KernelCallError::NonCanonicalSuccess,
-                },
-            )?;
-        match reply {
-            MmSystemMemoryReply::BulkBufferWindow {
-                buffer,
-                gva,
-                length,
-            } if gva == expected_gva && length == expected_length => return Ok(buffer),
-            MmSystemMemoryReply::Failed(MmSystemMemoryProviderStatus::Pending)
-                if attempt + 1 < C3_BOOTSTRAP_MAX_REQUEST_ATTEMPTS =>
-            {
-                execute(TrapCall::yield_now()).and_then(KernelCallSuccess::expect_empty)?;
-            }
-            MmSystemMemoryReply::Failed(status) => {
-                return Err(KernelCallError::Kernel(match status {
-                    MmSystemMemoryProviderStatus::NotAuthorized => KernelStatus::OperationDenied,
-                    MmSystemMemoryProviderStatus::Pending
-                    | MmSystemMemoryProviderStatus::CapacityExceeded => {
-                        KernelStatus::ResourceExhausted
-                    }
-                    _ => KernelStatus::WrongState,
-                }))
-            }
-            _ => return Err(KernelCallError::NonCanonicalSuccess),
-        }
-    }
-    Err(KernelCallError::Kernel(KernelStatus::ResourceExhausted))
+    )
 }
 
 fn separate_windows(first: u64, first_len: u64, second: u64, second_len: u64) -> bool {

@@ -52,6 +52,10 @@ fn profile() -> M1RawStoreRootBuildProfile {
             operation_mask: match index {
                 0 => package_mask,
                 3 => assembler_mask,
+                4 => shared::raw_store_service::raw_store_boot_operation_mask(
+                    &shared::system_boot::M1_AUDIT_RAW_OPERATIONS,
+                )
+                .unwrap(),
                 _ => 1,
             },
         });

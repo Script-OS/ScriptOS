@@ -61,6 +61,8 @@
 
 ## 2. 任务状态和证据等级
 
+**A2 SYSTEM首批持久交付与恢复（2026-10-09）**：[原change的有限运行证据](../c5-durable-audit-delivery/evidence/20261009-a2-system-durable-restart.md)关闭2.2的exact SYSTEM Audit v2/domain5合同：完整host-v17为2589通过/0失败/30 ignored，producer-v8实际20调用/17工件与633项源一致；首批99条完整Raw回读及exact ack、Head前和Head后未ack两个原盘重启均通过，新session3分别previous为空/引用原Head24，旧session2批次从恢复盘另行完整回读。NORMAL B3、同stream连续压力、A3–A5、strict SYSTEM9及完整M1仍开放。实际原kernel栈门另有D130整代回收529280>507904字节的资源债务，单独归A3；没有提高预算或以A2有限成功代签该门。
+
 **Bootstrap 首次进入合同校正（2026-10-08）**：[独立文档项](../kernel-bootstrap-entry-contract-reconciliation/design.md)核原 G-stage owner 的 VMID-scoped fence 在汇编 hgatp publication 之前完成，以及首次 HS `SIE=0, SPIE=1` 与 guest VS 初态的边界；仅修正 ABI v1.1 原段落，不改 fence/entry 产品代码、revision 或运行验收结论。验证与范围见[证据](../kernel-bootstrap-entry-contract-reconciliation/evidence/20261008-entry-contract.md)。完整 F1/F2、B3/B4 和 M1 保持开放。
 
 **F1 普通 ProcessSelf common 来源（2026-10-06）**：[原 4.1 实施证据](../c5-native-application-launch/evidence/20261006-f1-process-self.md)沿同一普通 Prepared Process/StartPermit 生成不可见 self grant，复用原 staging、Commit/Abort/Close/D90；User/System、五-word OwnCall、Snapshot 与 Live self final closure 已有宿主闭环。新增 operation 按原版本规则硬切 Native ABI 12，真实签名 fixtures、ordinary catalog/trust 和 C4 十一根 profile 已重建。正式门 14 组结果共 3686 次通过执行/10 ignored，越过 profile/cross/ELF/调用图/栈/rustfmt 后仍由 PID 808/800、裸地址 624/610 拒绝；未到 signed raw 或 guest。获批准 Assembly、machine scoped grant/User admission、Namespace、普通 MM Prepared 和正式普通 assembler consumer 仍开放，不以本片关闭 F1 2.1、4.2、B1 或 M1。
@@ -279,7 +281,7 @@ D4/D5后续确认：[D137](../../../docs/decisions/D137-workspace-persistent-for
 
 当前唯一`ActiveBatch = C5-FIRST-USER-ACTIVATION`，设计交接已完成，有限实施沿原切片推进；C3、C4历史phase exit已达。C4审计修复与补验收的最终clean-checkout gate、signed input新盘/同盘重启、两个真实consumer及故障对账见[C4出口复核](../c4-runtime-acceptance-evidence/post-repair-acceptance.md)，完整日志已在Git归档。这些是其exact输入的历史出口，不是当前工作树正式全门或guest复验。
 
-C4 exit不代表长期task `VERIFIED`、C5、C7或M1完成。旧POC整体删除仍在C7/M1。当前C5架构与实施交接已完成：D132–D138业务范围及[D139运行组成](../../../docs/decisions/D139-m1-runtime-composition.md)已固定，Audit闭合前缀/额度、分阶段seed/单assembler、配置单writer、Terminal登录、CoW/fork选择和停止依赖不再待用户裁决。[M1总计划](m1-e2e-plan.md)及[46切片交接](m1-implementation-handoff.md)覆盖12个change。A1 local window/typed wire有限实施已由2c4ec4dc及独立复审确认；C1局部机制已获host复审，四源码与实施收据随后独立提交。A2–A4、C1生产接线、B1/B2与普通启动等继续按前置产出唯一wire、真实预算和consumer。D130首个普通长作用域ReadBorrowed的实际live-owner验收等审计门仍须在相应consumer前关闭；host/guest/C6/C7不因设计交付勾选，当前正式全门的真实余债拒绝结果保留。
+C4 exit不代表长期task `VERIFIED`、C5、C7或M1完成。旧POC整体删除仍在C7/M1。当前C5架构与实施交接已完成：D132–D138业务范围及[D139运行组成](../../../docs/decisions/D139-m1-runtime-composition.md)已固定，Audit闭合前缀/额度、分阶段seed/单assembler、配置单writer、Terminal登录、CoW/fork选择和停止依赖不再待用户裁决。[M1总计划](m1-e2e-plan.md)及[46切片交接](m1-implementation-handoff.md)覆盖12个change。A1 local window/typed wire有限实施已由2c4ec4dc及独立复审确认；A2 SYSTEM有限首批/重启合同已验收，NORMAL持久通道归B3；C1局部机制已获host复审，四源码与实施收据随后独立提交。A3–A5、C1生产接线、B1/B2与普通启动等继续按前置产出唯一wire、真实预算和consumer。D130首个普通长作用域ReadBorrowed的实际live-owner验收等审计门仍须在相应consumer前关闭；host/guest/C6/C7不因设计交付勾选，当前正式全门的真实余债拒绝结果保留。
 
 **默认loader参考取舍（2026-10-03，后续澄清）**：用户明确zinit不契合或需大规模改造时仅参考，不必直接使用。[固定源码评估](../c5-service-startup-blueprint/zinit-reuse.md)显示较多宿主接口耦合，当前以设计参考为主，取消BP1最小移植验证和BP3必须使用上游核心的前置；仅独立、少量适配且有净收益的代码可选复用。仍为46切片，D139合同不变，无vendor、目标编译或运行兼容结论。
 

@@ -40,9 +40,9 @@ use crate::{
     },
     qemu_virt_m1_c3,
     system_root_package::{
-        build_m1_pm_root_package_artifact, build_m1_raw_store_root_package_artifact,
-        build_system_root_package_artifact, SystemRootBuildProvenance, SystemRootPackageBuildError,
-        SystemRootPackagePolicy,
+        build_m1_audit_root_package_artifact, build_m1_pm_root_package_artifact,
+        build_m1_raw_store_root_package_artifact, build_system_root_package_artifact,
+        SystemRootBuildProvenance, SystemRootPackageBuildError, SystemRootPackagePolicy,
     },
 };
 
@@ -478,6 +478,26 @@ pub fn build_audit_root_artifact(
     build_c3_system_root_artifact(elf, policy, provenance, C3SystemRootKind::Audit)
 }
 
+/// SYSTEM Audit keeps collecting Ready independent of the later RawStore sink.
+pub fn build_m1_audit_root_artifact(
+    elf: &[u8],
+    policy: C3SystemRootBuildPolicy,
+    provenance: SystemRootBuildProvenance<'_>,
+    profile: M1RawStoreRootBuildProfile,
+) -> Result<C3SystemRootArtifact, C3SystemRootBuildError> {
+    let artifact = assemble_c3_system_root_artifact(
+        elf,
+        policy,
+        provenance,
+        C3SystemRootKind::Audit,
+        shared::system_boot::m1_audit_ready_contract_digest(profile),
+        true,
+        Some(profile),
+    )?;
+    artifact.m1_audit_machine_boot_root_profile(profile)?;
+    Ok(artifact)
+}
+
 /// Produce the two M1 Foundation groups in SYSTEM/normal order, each in PM/MM/Audit order.
 /// The three ELF inputs are shared across the VMs; deployment and detached build records remain
 /// explicit per artifact. Fixed local image indices and workspace consistency are checked before
@@ -667,13 +687,25 @@ fn assemble_c3_system_root_artifact(
                 | C3SystemRootKind::BlockDriver
                 | C3SystemRootKind::RngDriver
                 | C3SystemRootKind::RawStore
+                | C3SystemRootKind::Audit
         )
     {
         return Err(C3SystemRootBuildError::InvalidMachineProfile);
     }
-    if m1_raw_store.is_some() && (!c4 || !matches!(kind, C3SystemRootKind::RawStore)) {
+    if m1_raw_store.is_some()
+        && (!c4 || !matches!(kind, C3SystemRootKind::RawStore | C3SystemRootKind::Audit))
+    {
         return Err(C3SystemRootBuildError::InvalidMachineProfile);
     }
+    let m1_audit = matches!(kind, C3SystemRootKind::Audit) && m1_raw_store.is_some();
+    if c4 && matches!(kind, C3SystemRootKind::Audit) && !m1_audit {
+        return Err(C3SystemRootBuildError::InvalidMachineProfile);
+    }
+    let entry_contract = if m1_audit {
+        shared::system_boot::M1_AUDIT_ENTRY_CONTRACT_ID
+    } else {
+        kind.entry_contract()
+    };
     validate_c3_system_root_policy(policy)?;
     if ready_contract_digest == [0; 32] {
         return Err(C3SystemRootBuildError::InvalidMachineProfile);
@@ -681,11 +713,13 @@ fn assemble_c3_system_root_artifact(
     let package_policy = SystemRootPackagePolicy {
         root_image_bytes_object: policy.root_image_bytes_object,
         stack_bytes: policy.stack_bytes,
-        entry_contract: kind.entry_contract(),
+        entry_contract,
         ready_contract_digest,
         driver_dma_page_count: kind.driver_dma_page_count(),
         raw_store_bulk_buffer_page_count: kind.raw_store_bulk_page_count(),
-        raw_store_staging_page_count: if m1_raw_store.is_some() {
+        raw_store_staging_page_count: if matches!(kind, C3SystemRootKind::RawStore)
+            && m1_raw_store.is_some()
+        {
             M1RawStoreRootBuildProfile::STAGING_PAGE_COUNT
         } else if c4 && matches!(kind, C3SystemRootKind::RawStore) {
             shared::system_boot::C4_RAW_STORE_OBJECT_PUT_STAGING_PAGE_COUNT
@@ -695,13 +729,25 @@ fn assemble_c3_system_root_artifact(
         audit_spool: kind.audit_spool(),
     };
     let package = match m1_raw_store {
+        Some(profile) if m1_audit => {
+            build_m1_audit_root_package_artifact(elf, package_policy, provenance, profile)?
+        }
         Some(profile) => {
             build_m1_raw_store_root_package_artifact(elf, package_policy, provenance, profile)?
         }
         None => build_system_root_package_artifact(elf, package_policy, provenance)?,
     };
     let root_role_id = m1_raw_store
-        .map(|profile| profile.root_role_id())
+        .map(|profile| {
+            if m1_audit {
+                profile
+                    .boot_binding(shared::boot_policy::M1RawStoreCaller::SystemAudit)
+                    .unwrap()
+                    .root_role_id
+            } else {
+                profile.root_role_id()
+            }
+        })
         .unwrap_or(
             *C3_ROOT_ROLE_IDS
                 .get(kind.root_index() as usize)
@@ -749,14 +795,25 @@ fn assemble_c3_system_root_artifact(
             (bytes, handles.to_vec())
         }
         C3SystemRootKind::Audit => {
-            let bytes = encode_initial_handle_plan(
-                qemu_virt_m1_c3::AUDIT_GRANT_POLICY_REVISION,
-                &qemu_virt_m1_c3::AUDIT_INITIAL_HANDLE_INTENTS,
-            )?;
+            let bytes = if m1_audit {
+                encode_initial_handle_plan(
+                    shared::system_boot::M1_AUDIT_GRANT_POLICY_REVISION,
+                    &qemu_virt_m1_c3::m1_audit_initial_handle_intents(),
+                )?
+            } else {
+                encode_initial_handle_plan(
+                    qemu_virt_m1_c3::AUDIT_GRANT_POLICY_REVISION,
+                    &qemu_virt_m1_c3::AUDIT_INITIAL_HANDLE_INTENTS,
+                )?
+            };
             let digest = boot_object_digest(BootObjectKind::InitialHandlePlan, &bytes);
-            let handles = qemu_virt_m1_c3::audit_initial_handle_policies(digest)
-                .ok_or(C3SystemRootBuildError::InvalidMachineProfile)?;
-            (bytes, handles.to_vec())
+            let handles = if m1_audit {
+                qemu_virt_m1_c3::m1_audit_initial_handle_policies(digest).map(|h| h.to_vec())
+            } else {
+                qemu_virt_m1_c3::audit_initial_handle_policies(digest).map(|h| h.to_vec())
+            }
+            .ok_or(C3SystemRootBuildError::InvalidMachineProfile)?;
+            (bytes, handles)
         }
         C3SystemRootKind::BlockDriver => {
             let bytes = encode_initial_handle_plan(
@@ -829,6 +886,14 @@ fn assemble_c3_system_root_artifact(
             .ok_or(C3SystemRootBuildError::InvalidMachineProfile)?;
             (Vec::new(), profiles.to_vec())
         }
+        C3SystemRootKind::Audit if m1_audit => {
+            let index = package
+                .audit_raw_mapping_index
+                .ok_or(C3SystemRootBuildError::InvalidPlan)?;
+            let profile = qemu_virt_m1_c3::m1_audit_raw_bulk_profile(index)
+                .ok_or(C3SystemRootBuildError::InvalidMachineProfile)?;
+            (Vec::new(), vec![profile])
+        }
         C3SystemRootKind::Pm | C3SystemRootKind::Mm | C3SystemRootKind::Audit => {
             (Vec::new(), Vec::new())
         }
@@ -842,7 +907,7 @@ fn assemble_c3_system_root_artifact(
         build_provenance_attestation: package.build_provenance_attestation,
         root_role_id,
         direct_dependency_mask: kind.direct_dependency_mask()
-            | if m1_raw_store.is_some() {
+            | if m1_raw_store.is_some() && matches!(kind, C3SystemRootKind::RawStore) {
                 1 << C3_AUDIT_ROOT_INDEX
             } else {
                 0
@@ -851,7 +916,7 @@ fn assemble_c3_system_root_artifact(
         memory_handoff_recipient: kind.memory_handoff_recipient(),
         ready_contract_digest,
         launch_timeout_ticks: qemu_virt_m1_c3::SYSTEM_ROOT_LAUNCH_TIMEOUT_TICKS,
-        entry_contract: kind.entry_contract(),
+        entry_contract,
         machine_handles,
         driver_dma_windows,
         bulk_buffer_windows,
@@ -1035,6 +1100,28 @@ impl C3SystemRootArtifact {
         )
     }
 
+    pub fn m1_audit_machine_boot_root_profile(
+        &self,
+        profile: M1RawStoreRootBuildProfile,
+    ) -> Result<MachineBootRootProfile<'_>, C3SystemRootBuildError> {
+        let binding = profile
+            .boot_binding(shared::boot_policy::M1RawStoreCaller::SystemAudit)
+            .unwrap();
+        if Some(binding.operation_mask)
+            != shared::raw_store_service::raw_store_boot_operation_mask(
+                &shared::system_boot::M1_AUDIT_RAW_OPERATIONS,
+            )
+        {
+            return Err(C3SystemRootBuildError::InvalidMachineProfile);
+        }
+        self.machine_boot_root_profile_for(
+            C3SystemRootKind::Audit,
+            shared::system_boot::m1_audit_ready_contract_digest(profile),
+            true,
+            Some(profile),
+        )
+    }
+
     pub fn c4_block_driver_machine_boot_root_profile(
         &self,
     ) -> Result<MachineBootRootProfile<'_>, C3SystemRootBuildError> {
@@ -1071,18 +1158,39 @@ impl C3SystemRootArtifact {
                     | C3SystemRootKind::BlockDriver
                     | C3SystemRootKind::RngDriver
                     | C3SystemRootKind::RawStore
+                    | C3SystemRootKind::Audit
             )
         {
             return Err(C3SystemRootBuildError::InvalidMachineProfile);
         }
-        if m1_raw_store.is_some() && (!c4 || !matches!(kind, C3SystemRootKind::RawStore)) {
+        if m1_raw_store.is_some()
+            && (!c4 || !matches!(kind, C3SystemRootKind::RawStore | C3SystemRootKind::Audit))
+        {
             return Err(C3SystemRootBuildError::InvalidMachineProfile);
         }
+        let m1_audit = matches!(kind, C3SystemRootKind::Audit) && m1_raw_store.is_some();
+        if c4 && matches!(kind, C3SystemRootKind::Audit) && !m1_audit {
+            return Err(C3SystemRootBuildError::InvalidMachineProfile);
+        }
+        let expected_entry = if m1_audit {
+            shared::system_boot::M1_AUDIT_ENTRY_CONTRACT_ID
+        } else {
+            kind.entry_contract()
+        };
         let expected_role = m1_raw_store
-            .map(|profile| profile.root_role_id())
+            .map(|profile| {
+                if m1_audit {
+                    profile
+                        .boot_binding(shared::boot_policy::M1RawStoreCaller::SystemAudit)
+                        .unwrap()
+                        .root_role_id
+                } else {
+                    profile.root_role_id()
+                }
+            })
             .unwrap_or(C3_ROOT_ROLE_IDS[kind.root_index() as usize]);
         let expected_dependencies = kind.direct_dependency_mask()
-            | if m1_raw_store.is_some() {
+            | if m1_raw_store.is_some() && matches!(kind, C3SystemRootKind::RawStore) {
                 1 << C3_AUDIT_ROOT_INDEX
             } else {
                 0
@@ -1107,7 +1215,7 @@ impl C3SystemRootArtifact {
             || self.package_revision_digest == [0; 32]
             || self.ready_contract_digest == [0; 32]
             || self.root_role_id != expected_role
-            || self.entry_contract != kind.entry_contract()
+            || self.entry_contract != expected_entry
             || self.ready_contract_digest != expected_ready
             || self.direct_dependency_mask != expected_dependencies
             || self.pm_genesis != kind.pm_genesis()
@@ -1117,7 +1225,13 @@ impl C3SystemRootArtifact {
                 != match kind {
                     C3SystemRootKind::Pm => PM_BOOT_CLOCK_SLOT as usize + 1,
                     C3SystemRootKind::Mm => 5,
-                    C3SystemRootKind::Audit => shared::system_boot::AUDIT_INITIAL_HANDLE_COUNT,
+                    C3SystemRootKind::Audit => {
+                        if m1_audit {
+                            shared::system_boot::M1_AUDIT_INITIAL_HANDLE_COUNT
+                        } else {
+                            shared::system_boot::AUDIT_INITIAL_HANDLE_COUNT
+                        }
+                    }
                     C3SystemRootKind::BlockDriver => BLOCK_DRIVER_INITIAL_HANDLE_COUNT,
                     C3SystemRootKind::RngDriver => RNG_DRIVER_INITIAL_HANDLE_COUNT,
                     C3SystemRootKind::RawStore => RAW_STORE_INITIAL_HANDLE_COUNT,
@@ -1127,7 +1241,11 @@ impl C3SystemRootArtifact {
                 != if c4 && matches!(kind, C3SystemRootKind::Mm) {
                     qemu_virt_m1_c3::C4_MM_GRANT_POLICY_REVISION
                 } else {
-                    kind.grant_policy_revision()
+                    if m1_audit {
+                        shared::system_boot::M1_AUDIT_GRANT_POLICY_REVISION
+                    } else {
+                        kind.grant_policy_revision()
+                    }
                 }
             || plan.header().package_revision_digest != self.package_revision_digest
             || plan.header().kernel_abi_revision != KERNEL_ABI_REVISION
@@ -1149,6 +1267,7 @@ impl C3SystemRootArtifact {
         {
             return Err(C3SystemRootBuildError::InvalidPlan);
         }
+        let audit_intents = qemu_virt_m1_c3::m1_audit_initial_handle_intents();
         let expected_intents = match kind {
             C3SystemRootKind::Pm => &qemu_virt_m1_c3::PM_INITIAL_HANDLE_INTENTS[..],
             C3SystemRootKind::Mm => {
@@ -1158,7 +1277,13 @@ impl C3SystemRootArtifact {
                     &qemu_virt_m1_c3::MM_INITIAL_HANDLE_INTENTS[..]
                 }
             }
-            C3SystemRootKind::Audit => &qemu_virt_m1_c3::AUDIT_INITIAL_HANDLE_INTENTS[..],
+            C3SystemRootKind::Audit => {
+                if m1_audit {
+                    &audit_intents[..]
+                } else {
+                    &qemu_virt_m1_c3::AUDIT_INITIAL_HANDLE_INTENTS[..]
+                }
+            }
             C3SystemRootKind::BlockDriver => {
                 if c4 {
                     &qemu_virt_m1_c3::C4_BLOCK_DRIVER_INITIAL_HANDLE_INTENTS[..]
@@ -1197,8 +1322,13 @@ impl C3SystemRootArtifact {
                 }
             }
             C3SystemRootKind::Audit => {
-                qemu_virt_m1_c3::audit_initial_handle_policies(handle_digest)
-                    .map(|handles| handles.to_vec())
+                if m1_audit {
+                    qemu_virt_m1_c3::m1_audit_initial_handle_policies(handle_digest)
+                        .map(|h| h.to_vec())
+                } else {
+                    qemu_virt_m1_c3::audit_initial_handle_policies(handle_digest)
+                        .map(|h| h.to_vec())
+                }
             }
             C3SystemRootKind::BlockDriver => {
                 qemu_virt_m1_c3::block_driver_initial_handle_policies(handle_digest)
@@ -1351,6 +1481,45 @@ impl C3SystemRootArtifact {
                 )
                 .ok_or(C3SystemRootBuildError::InvalidMachineProfile)?;
                 if self.bulk_buffer_windows != expected {
+                    return Err(C3SystemRootBuildError::InvalidMachineProfile);
+                }
+            }
+            C3SystemRootKind::Audit if m1_audit => {
+                if !self.driver_dma_windows.is_empty() || self.bulk_buffer_windows.len() != 1 {
+                    return Err(C3SystemRootBuildError::InvalidMachineProfile);
+                }
+                let bulk = self.bulk_buffer_windows[0];
+                if Some(bulk)
+                    != qemu_virt_m1_c3::m1_audit_raw_bulk_profile(bulk.owner_mapping_index)
+                    || bulk.owner_mapping_index == plan.header().entry_mapping_index
+                    || bulk.owner_mapping_index == plan.header().stack_mapping_index
+                {
+                    return Err(C3SystemRootBuildError::InvalidMachineProfile);
+                }
+                let mapping = plan
+                    .mapping(bulk.owner_mapping_index as usize)
+                    .map_err(|_| C3SystemRootBuildError::InvalidPlan)?;
+                if !mapping_is_exact_zeroed_rw(
+                    mapping,
+                    1,
+                    shared::memory_security::MemorySecurityClass::Ordinary,
+                ) {
+                    return Err(C3SystemRootBuildError::InvalidMachineProfile);
+                }
+                let mut spool_count = 0;
+                for index in 0..plan.header().mapping_count {
+                    let mapping = plan
+                        .mapping(index as usize)
+                        .map_err(|_| C3SystemRootBuildError::InvalidPlan)?;
+                    if mapping_is_exact_zeroed_rw(
+                        mapping,
+                        shared::system_boot::M1_AUDIT_SPOOL_BYTES / ROOT_PAGE_BYTES,
+                        shared::memory_security::MemorySecurityClass::Ordinary,
+                    ) {
+                        spool_count += 1;
+                    }
+                }
+                if spool_count != 1 {
                     return Err(C3SystemRootBuildError::InvalidMachineProfile);
                 }
             }
@@ -3951,5 +4120,120 @@ mod tests {
         assert_ne!(c4.package_revision_digest(), live.package_revision_digest());
         assert!(!c4_profile.pm_genesis);
         assert!(!c4_profile.memory_handoff_recipient);
+    }
+    #[test]
+    #[ignore = "requires the actual SYSTEM M1 Audit ELF in SCRIPTOS_M1_SYSTEM_ELF_DIR"]
+    fn formal_m1_audit_elf_binds_profile_window_and_local_side() {
+        use crate::root_elf::RootElfBuildError;
+        use object::{Object, ObjectSegment, ObjectSymbol};
+        let directory = std::env::var("SCRIPTOS_M1_SYSTEM_ELF_DIR").unwrap();
+        let elf = std::fs::read(std::path::Path::new(&directory).join("audit.elf")).unwrap();
+        let compiled = qemu_virt_m1_c3::m1_raw_store_root_profile();
+        let signing = SigningKey::from_bytes(&[0x76; 32]);
+        let policy = C3SystemRootBuildPolicy {
+            root_image_bytes_object: 11,
+            ..root_policy()
+        };
+        let build = |bytes: &[u8]| {
+            build_m1_audit_root_artifact(bytes, policy, root_provenance(&signing), compiled)
+        };
+        let artifact = build(&elf).unwrap();
+        let profile = artifact
+            .m1_audit_machine_boot_root_profile(compiled)
+            .unwrap();
+        assert_eq!(
+            profile.root_role_id,
+            compiled
+                .boot_binding(shared::boot_policy::M1RawStoreCaller::SystemAudit)
+                .unwrap()
+                .root_role_id
+        );
+        assert_eq!(profile.direct_dependency_mask, 1 << C3_MM_ROOT_INDEX);
+        assert_eq!(
+            profile.initial_handles.len(),
+            shared::system_boot::M1_AUDIT_INITIAL_HANDLE_COUNT
+        );
+        assert_eq!(profile.bulk_buffer_windows.len(), 1);
+        let plan = RootImagePlanView::parse(artifact.plan()).unwrap();
+        let owner_index = profile.bulk_buffer_windows[0].owner_mapping_index;
+        let owner = plan.mapping(owner_index as usize).unwrap();
+        assert!(mapping_is_exact_zeroed_rw(
+            owner,
+            1,
+            shared::memory_security::MemorySecurityClass::Ordinary
+        ));
+        assert!(artifact.machine_boot_root_profile().is_err());
+        assert!(build_audit_root_artifact(&elf, policy, root_provenance(&signing)).is_err());
+        let mut changed = artifact.clone();
+        changed.direct_dependency_mask |= 1 << C3_AUDIT_ROOT_INDEX;
+        assert!(changed
+            .m1_audit_machine_boot_root_profile(compiled)
+            .is_err());
+        let mut changed = artifact.clone();
+        changed.bulk_buffer_windows[0].endpoint_client_slot =
+            shared::system_boot::M1_AUDIT_MEMORY_CLIENT_SLOT;
+        assert!(changed
+            .m1_audit_machine_boot_root_profile(compiled)
+            .is_err());
+
+        let file = object::File::parse(elf.as_slice()).unwrap();
+        let metadata = file
+            .symbols()
+            .find(|symbol| symbol.name().ok() == Some("__scriptos_m1_audit_build_profile"))
+            .unwrap();
+        let segment = file
+            .segments()
+            .find(|segment| {
+                segment
+                    .data_range(metadata.address(), metadata.size())
+                    .unwrap()
+                    .is_some()
+            })
+            .unwrap();
+        let offset = (segment.file_range().0 + metadata.address() - segment.address()) as usize;
+        let rejected = C3SystemRootBuildError::Package(SystemRootPackageBuildError::Root(
+            RootElfBuildError::InvalidRawStoreBuildProfile,
+        ));
+        for byte in 0..M1RawStoreRootBuildProfile::ELF_METADATA_BYTES {
+            let mut changed = elf.clone();
+            changed[offset + byte] ^= 1;
+            assert_eq!(
+                build(&changed).unwrap_err(),
+                rejected,
+                "profile byte {byte}"
+            );
+        }
+        let mut writable = elf.clone();
+        let shoff = u64::from_le_bytes(elf[40..48].try_into().unwrap()) as usize;
+        let section = shoff + metadata.section_index().unwrap().0 * 64;
+        let flags = u64::from_le_bytes(elf[section + 8..section + 16].try_into().unwrap());
+        writable[section + 8..section + 16].copy_from_slice(&(flags | 1).to_le_bytes());
+        assert_eq!(build(&writable).unwrap_err(), rejected);
+
+        let raw = file
+            .symbols()
+            .find(|symbol| symbol.name().ok() == Some("__scriptos_m1_audit_raw_start"))
+            .unwrap()
+            .address();
+        let phoff = u64::from_le_bytes(elf[32..40].try_into().unwrap()) as usize;
+        let phnum = u16::from_le_bytes(elf[56..58].try_into().unwrap()) as usize;
+        let header = (0..phnum)
+            .map(|index| phoff + index * 56)
+            .find(|offset| {
+                u32::from_le_bytes(elf[*offset..*offset + 4].try_into().unwrap()) == 1
+                    && u64::from_le_bytes(elf[*offset + 16..*offset + 24].try_into().unwrap())
+                        == raw
+            })
+            .unwrap();
+        // Actual compiled page: reject enlarged, executable, read-only or file-backed variants.
+        for (field, value, length) in [(40, 8192u64, 8usize), (4, 7, 4), (4, 4, 4), (32, 1, 8)] {
+            let mut changed = elf.clone();
+            changed[header + field..header + field + length]
+                .copy_from_slice(&value.to_le_bytes()[..length]);
+            assert!(
+                build(&changed).is_err(),
+                "Raw page field {field} value {value}"
+            );
+        }
     }
 }

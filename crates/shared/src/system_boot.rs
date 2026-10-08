@@ -129,6 +129,108 @@ pub const AUDIT_SPOOL_RECORD_BYTES: u64 = crate::audit_record::INVOCATION_AUDIT_
 pub const AUDIT_SPOOL_BYTES: u64 = AUDIT_SPOOL_RECORD_CAPACITY * AUDIT_SPOOL_RECORD_BYTES;
 pub const AUDIT_SPOOL_PAGES: u32 = 328;
 pub const AUDIT_READY_STATE_COLLECTING: u32 = 1;
+
+/// SYSTEM M1 retains all original record slots plus one page for its immutable batch header.
+/// NORMAL still uses the collector contract until its B3 transport is installed.
+pub const M1_AUDIT_SPOOL_BYTES: u64 = AUDIT_SPOOL_BYTES + 4096;
+pub const M1_AUDIT_RAW_CLIENT_SLOT: u32 = 3;
+pub const M1_AUDIT_MEMORY_CLIENT_SLOT: u32 = 4;
+pub const M1_AUDIT_INITIAL_HANDLE_COUNT: usize = 5;
+pub const M1_AUDIT_GRANT_POLICY_REVISION: u32 = 2;
+pub const M1_AUDIT_RAW_PROFILE_KEY: BulkBufferProfileKey = match BulkBufferProfileKey::new(1) {
+    Some(key) => key,
+    None => panic!("Audit's owner profile key is nonzero"),
+};
+pub const M1_AUDIT_CALL_DEADLINE_TICKS: u64 = 100_000_000_000;
+pub const M1_AUDIT_IDLE_TICKS: u64 = 1_000_000;
+pub const M1_AUDIT_RAW_OPERATIONS: [crate::kernel_abi::OperationId; 9] = [
+    crate::raw_store_service::RAW_STORE_OPERATION_DESCRIBE_SESSION,
+    crate::raw_store_service::RAW_STORE_OPERATION_READ_OBJECT_RANGE,
+    crate::raw_store_service::RAW_STORE_OPERATION_READ_REF,
+    crate::raw_store_service::RAW_STORE_OPERATION_DESCRIBE_CAPACITY,
+    crate::raw_store_service::RAW_STORE_OPERATION_BEGIN_OBJECT_PUT,
+    crate::raw_store_service::RAW_STORE_OPERATION_WRITE_OBJECT_CHUNK,
+    crate::raw_store_service::RAW_STORE_OPERATION_COMMIT_OBJECT_PUT,
+    crate::raw_store_service::RAW_STORE_OPERATION_ABORT_OBJECT_PUT,
+    crate::raw_store_service::RAW_STORE_OPERATION_COMPARE_EXCHANGE_REF,
+];
+pub const M1_AUDIT_ENTRY_CONTRACT_ID: EntryContractId =
+    match EntryContractId::new(*b"SOS.AUD.BOOT.v2!") {
+        Some(value) => value,
+        None => panic!("the SYSTEM Audit EntryContract is nonzero"),
+    };
+
+/// Only the approved SYSTEM Audit v2 owner initializes its sink after collecting Ready.
+/// This classification grants nothing; live lifecycle, endpoint and profile checks remain.
+pub fn m1_audit_post_ready_sink_owner(
+    root_index: u32,
+    root_role_id: u64,
+    entry_contract: EntryContractId,
+) -> bool {
+    root_index == C3_AUDIT_ROOT_INDEX
+        && root_role_id == QEMU_VIRT_M1_ROOT_ROLE_IDS[C3_AUDIT_ROOT_INDEX as usize]
+        && entry_contract == M1_AUDIT_ENTRY_CONTRACT_ID
+}
+
+pub const fn m1_audit_initial_handles() -> [RawHandle; M1_AUDIT_INITIAL_HANDLE_COUNT] {
+    [
+        audit_process_self_handle(),
+        audit_boot_clock_handle(),
+        audit_stream_handle(),
+        match RawHandle::new(
+            M1_AUDIT_RAW_CLIENT_SLOT,
+            BOOT_INITIAL_HANDLE_GENERATION,
+            HandleType::Endpoint,
+        ) {
+            Some(handle) => handle,
+            None => panic!("Audit Raw endpoint slot"),
+        },
+        match RawHandle::new(
+            M1_AUDIT_MEMORY_CLIENT_SLOT,
+            BOOT_INITIAL_HANDLE_GENERATION,
+            HandleType::Endpoint,
+        ) {
+            Some(handle) => handle,
+            None => panic!("Audit MM endpoint slot"),
+        },
+    ]
+}
+
+#[cfg(all(feature = "boot-handoff", feature = "raw-store-format"))]
+pub fn m1_audit_ready_contract_digest(
+    profile: crate::boot_policy::M1RawStoreRootBuildProfile,
+) -> [u8; 32] {
+    let mut hash = blake3::Hasher::new();
+    hash.update(b"ScriptOS M1 SYSTEM Audit collecting v2\0");
+    hash.update(&M1_AUDIT_ENTRY_CONTRACT_ID.bytes());
+    let binding = profile
+        .boot_binding(crate::boot_policy::M1RawStoreCaller::SystemAudit)
+        .unwrap();
+    hash.update(&profile.root_role_id().to_le_bytes());
+    hash.update(&binding.root_role_id.to_le_bytes());
+    hash.update(&binding.domain.raw().to_le_bytes());
+    hash.update(&binding.operation_mask.to_le_bytes());
+    for handle in m1_audit_initial_handles() {
+        hash.update(&handle.raw().to_le_bytes());
+    }
+    hash.update(&M1_AUDIT_GRANT_POLICY_REVISION.to_le_bytes());
+    hash.update(&crate::kernel_abi::PROCESS_KNOWN_RIGHTS.to_le_bytes());
+    hash.update(&AUDIT_STREAM_RIGHTS.to_le_bytes());
+    hash.update(&C4_MM_SYSTEM_MEMORY_INTERFACE_REVISION.to_le_bytes());
+    hash.update(
+        &MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW
+            .0
+            .to_le_bytes(),
+    );
+    hash.update(&4096u64.to_le_bytes());
+    hash.update(&[MachineBulkBufferMode::WriteTransferred as u8]);
+    hash.update(&M1_AUDIT_SPOOL_BYTES.to_le_bytes());
+    hash.update(&AUDIT_SPOOL_RECORD_CAPACITY.to_le_bytes());
+    hash.update(&(crate::audit_checkpoint::HEADER_BYTES as u64).to_le_bytes());
+    hash.update(&(crate::audit_checkpoint::MAX_BYTES as u64).to_le_bytes());
+    hash.update(&AUDIT_READY_STATE_COLLECTING.to_le_bytes());
+    *hash.finalize().as_bytes()
+}
 pub const AUDIT_READY_CONTRACT_DOMAIN: &[u8] = b"ScriptOS Audit Collector ReadyContract v1\0";
 pub const AUDIT_FAILURE_DOMAIN: &[u8] = b"ScriptOS Audit Collector Failure v1\0";
 const _: () = assert!(AUDIT_SPOOL_BYTES == AUDIT_SPOOL_PAGES as u64 * 4096);
@@ -287,8 +389,8 @@ pub const QEMU_M1_SYSTEM_MM_CLIENTS: [M1MmClientContract; M1_SYSTEM_ROOT_COUNT a
     },
     M1MmClientContract {
         root_role_id: QEMU_VIRT_M1_ROOT_ROLE_IDS[2],
-        operations: MmSystemMemoryOperations::EMPTY,
-        endpoint: None,
+        operations: M1_MM_BULK_OPERATIONS,
+        endpoint: Some(m1_audit_initial_handles()[M1_AUDIT_MEMORY_CLIENT_SLOT as usize]),
     },
     M1MmClientContract {
         root_role_id: QEMU_VIRT_M1_ROOT_ROLE_IDS[3],
@@ -325,7 +427,11 @@ pub const QEMU_M1_SYSTEM_MM_CLIENTS: [M1MmClientContract; M1_SYSTEM_ROOT_COUNT a
 pub const QEMU_M1_NORMAL_MM_CLIENTS: [M1MmClientContract; M1_NORMAL_ROOT_COUNT as usize] = [
     QEMU_M1_SYSTEM_MM_CLIENTS[0],
     QEMU_M1_SYSTEM_MM_CLIENTS[1],
-    QEMU_M1_SYSTEM_MM_CLIENTS[2],
+    M1MmClientContract {
+        root_role_id: QEMU_VIRT_M1_ROOT_ROLE_IDS[2],
+        operations: MmSystemMemoryOperations::EMPTY,
+        endpoint: None,
+    },
     QEMU_M1_SYSTEM_MM_CLIENTS[8],
 ];
 
@@ -3454,6 +3560,7 @@ mod tests {
                 assert_eq!(client.operations, m1_mm_client_operations(system)[index]);
                 assert_eq!(client.operations.is_empty(), client.endpoint.is_none());
                 let expected_operations: &[u32] = match client.root_role_id {
+                    3 if system => &[4],
                     1..=3 => &[],
                     4 | 5 => &[1, 3],
                     6 | 7 => &[4],
@@ -3469,6 +3576,7 @@ mod tests {
                     expected_operations
                 );
                 let expected_slot = match client.root_role_id {
+                    3 if system => Some(M1_AUDIT_MEMORY_CLIENT_SLOT),
                     1..=3 => None,
                     11 => Some(4),
                     _ => Some(4),
