@@ -94,6 +94,14 @@ query 的本地 Raw-call 预检按实际单遍 mapping 加最终 Ref 计算；�
 
 2026-10-09 2.3d.1实际有限验收：四组原host-v25合计2591通过/0失败/30 ignored，66 suites/64实际ARM64 binary；633源before/after/frozen/current与producer-v12一致。跨64 KiB catalog/record、256 KiB四Range及完整验证拒绝通过。原producer20调用/17输出、实际Package ROOT_7 mapping3/page_count16及不变1024/2560页startup必要界通过；新Package原栈126976/131072、kernel51 roots/HS原门通过。native-v12清理1597748422字节，输出/FW不变。三次host前置失败与原源码/binary保留，见[证据](evidence/20261009-a3-package-window.md)。未执行新guest；2.3d整体继续OPEN。
 
+### A3 2.3d.2 — Raw Block 尝试次数
+
+原Raw运行期Read/Write/Flush只以同一个absolute deadline约束QueueExhausted重试，Read还重试原kernel WouldBlock；deadline不能给出有限新增Invocation次数。本片复用已由Raw Ready preimage绑定的shared四次root-request界，将现存bootstrap retry helper泛化为保留调用者错误类型的同一有限循环，原pre-Ready caller行为保持。每个逻辑Block请求至多四次尝试，最后耗尽不yield，不改deadline，不重试unknown/custody错误。Read耗尽为原Provider(ResourceExhausted)；首Write前的effect-free QueueExhausted耗尽同样返回Provider，任何已successful Write后的耗尽以及Flush耗尽沿原Fatal停止/新mount恢复。原QueueExhausted必须是未提交设备请求且Invisible transfer已撤回的terminal事实；不从任意失败猜测无效果。
+
+须验证四次/三yield边界、第四次成功、typed错误原样立即停止及新实际Raw工件/原资源门。该子片仅把每页工作账的重试因子封为有限4，未决定整个Raw/Package query预算、高低水位、维护/终止余量、DescribeCapacity扫描或连续压力。2.3d整体保持OPEN。
+
+2026-10-09 2.3d.2实际有限验收：完整services-host-v27 313通过/0失败/0 ignored；633源冻结/before/after/current与producer-v13一致。真实生产handler测试覆盖混合Read背压共享四次、第四次成功、耗尽无末yield、原deadline、首Write/后续Write/两处共用Flush规则及cancel/custody/unknown立即停止。原七个custody函数逐字不变，commit_generation_plan仅错误类型名称改变；其余caller清理顺序经完整源码差分验证，没有伪称额外caller集成执行。producer20调用/17输出；新Raw原栈门65472/131072、Block12208/131072、kernel51 roots及HS123552/131072均通过。冻结后清理native-v13 1597965945字节，输出/FW不变。保留v26 fixture编译失败及外部reader历史，见[证据](evidence/20261009-a3-raw-block-retries.md)。没有新guest或跨层总工作/压力验收；2.3d及A3/M1仍开放。
+
 ### A3 2.3e — 原 Native sort 证明的源码闭包债务
 
 2.3c 新 producer-v11 的原 Package ELF/call-depth 门实际在 `formal-native-sort-bounds.py` 的 lib fingerprint 停止（RC1，尚未进入 depth 判定）；实际 ELF/source/输入前后稳定。七个原 repo fingerprint 只有 lib.rs 失配。此前提交 `f2b10e5a` 已将完整静态 composition checker 拆到共享 crate，并增加模块，原 guard 仍绑定旧 module list。失败收据必须保留，本片与2.3c业务实现分别提交。

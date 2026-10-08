@@ -49,7 +49,7 @@ use runtime_native::{
     StartupContext,
 };
 #[cfg(target_os = "scriptos")]
-use scriptos_system_services::{kernel_call_failure_status, retry_bootstrap_request};
+use scriptos_system_services::{kernel_call_failure_status, retry_root_request};
 #[cfg(target_os = "scriptos")]
 use shared::{
     entropy_source::{
@@ -1299,7 +1299,7 @@ fn wait_invocation_for_reap(
 
 #[cfg(target_os = "scriptos")]
 fn call_mm_until_terminal(request: MmSystemMemoryRequest) -> MmSystemMemoryReply {
-    retry_bootstrap_request(
+    retry_root_request(
         || {
             // The source window uses the source-request bound accepted by MM.
             let deadline =
@@ -1321,6 +1321,7 @@ fn call_mm_until_terminal(request: MmSystemMemoryRequest) -> MmSystemMemoryReply
             }
         },
         yield_once,
+        KernelStatus::ResourceExhausted,
     )
     .unwrap_or_else(|status| fail_before_ready(EntropyFailureStage::SourceWindow, status))
 }

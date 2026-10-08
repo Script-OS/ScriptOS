@@ -18,6 +18,7 @@
   - [x] 2.3c 将同一次 Package query 的所选范围提取合并到原完整验证遍历，复用现存临时 Native payload，provenance 仅暂存范围交集；保留当前 trust、完整 Raw ObjectID/映射/native、尾 Ref、deadline 与未知效果停止，完整服务host 308/0/0及新Package原栈门126976/131072通过，见[实际证据](evidence/20261009-a3-package-single-pass.md)；不代签2.3d。
   - [ ] 2.3d 为早期 Pending 内的跨层工作建立有限成本上限，并交付普通高低水位、维护/终止预留及其真实压力闭环。须同时核 Raw 内 nested Block 工作和 DescribeCapacity claim 扫描，不能仅以 Raw 调用数或单批成功代签。
     - [x] 2.3d.1 将 Package 已认证 owner window 与既有64 KiB Raw请求/scratch界对齐，按窗口完成catalog/record/mapping读取；核实原ELF/profile/MM/Ready几何、完整验证拒绝与原工件资源门。原四组host2591/0/30、新Package原栈门126976/131072及实际16页profile/原startup页门通过，见[证据](evidence/20261009-a3-package-window.md)。此有限前置不关闭跨层总工作/DescribeCapacity扫描/压力预留。
+    - [x] 2.3d.2 将Raw运行期每个Block Read/Write/Flush的队列重试限定为既有shared四次尝试界，保持同一绝对deadline、原Terminal/close custody与unknown-effect停止；读/首Write的effect-free队列耗尽返回ResourceExhausted，已Write后或Flush耗尽必须Fatal。完整服务host 313/0/0、新Raw/Block原栈门65472/12208（均限131072）及kernel/HS原门通过，见[证据](evidence/20261009-a3-raw-block-retries.md)。此计数前置不关闭整段跨层预算/水位/持续压力。
   - [x] 2.3e 独立修复原 Native sort 资源证明的预存 module fingerprint 债务：重新核对共享 composition 拆分后的完整源码闭包，保持原四类排序数量/递归界与未知类型拒绝，恢复原 Package 128 KiB 栈门；见[实际证据](evidence/20261009-a3-native-sort-closure.md)，不代签Assembler/完整M1。
 - [ ] 2.4 A4：将异步checkpoint状态接入两侧启动/首次激活与关机业务cut；触发不得等待自己的Terminal，真实consumer与guest另验。
 

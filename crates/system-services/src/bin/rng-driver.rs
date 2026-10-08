@@ -36,7 +36,7 @@ use runtime_native::{
 };
 #[cfg(target_os = "scriptos")]
 use scriptos_system_services::{
-    kernel_call_failure_status, retry_bootstrap_request, validate_rng_completion,
+    kernel_call_failure_status, retry_root_request, validate_rng_completion,
     RngBootstrapFailureStage,
 };
 #[cfg(all(target_os = "scriptos", feature = "c4-memory-import"))]
@@ -632,7 +632,7 @@ fn call_mm_until_terminal(
     request: MmSystemMemoryRequest,
     stage: RngBootstrapFailureStage,
 ) -> MmSystemMemoryReply {
-    retry_bootstrap_request(
+    retry_root_request(
         || {
             let deadline = service_deadline(RNG_DRIVER_REQUEST_WINDOW_TICKS).unwrap_or_else(|_| {
                 fail_before_ready(RngBootstrapFailureStage::Clock, KernelStatus::WrongState)
@@ -649,6 +649,7 @@ fn call_mm_until_terminal(
             }
         },
         yield_once,
+        KernelStatus::ResourceExhausted,
     )
     .unwrap_or_else(|status| fail_before_ready(stage, status))
 }

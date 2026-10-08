@@ -40,7 +40,7 @@ use scriptos_system_services::{
         BlockAdapterError, BlockCompletionOutcome, BlockEndpointAdapter, BlockQueue, BlockRequest,
         BlockTicket,
     },
-    kernel_call_failure_status, retry_bootstrap_request, BlockBootstrapFailureStage,
+    kernel_call_failure_status, retry_root_request, BlockBootstrapFailureStage,
 };
 #[cfg(all(target_os = "scriptos", not(feature = "c4-memory-import")))]
 use shared::system_boot::block_driver_ready_contract_digest;
@@ -762,7 +762,7 @@ fn call_mm_until_terminal(
     request: MmSystemMemoryRequest,
     stage: BlockBootstrapFailureStage,
 ) -> MmSystemMemoryReply {
-    retry_bootstrap_request(
+    retry_root_request(
         || {
             let deadline =
                 service_deadline(BLOCK_DRIVER_REQUEST_WINDOW_TICKS).unwrap_or_else(|_| {
@@ -780,6 +780,7 @@ fn call_mm_until_terminal(
             }
         },
         yield_once,
+        KernelStatus::ResourceExhausted,
     )
     .unwrap_or_else(|status| fail_before_ready(stage, status))
 }

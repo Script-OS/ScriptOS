@@ -39,7 +39,8 @@ use runtime_native::{
 };
 #[cfg(target_os = "scriptos")]
 use scriptos_system_services::{
-    kernel_call_failure_status, retry_bootstrap_request, RawStoreBootstrapFailureStage,
+    kernel_call_failure_status, retry_raw_store_block, retry_root_request,
+    RawStoreBootstrapFailureStage, RawStoreRuntimeError,
 };
 #[cfg(target_os = "scriptos")]
 use shared::{
@@ -205,15 +206,6 @@ struct RawStoreMutationScratch {
     receipt_pages: [RawStoreReceiptAuthoringPage; RAW_STORE_RECEIPT_COW_MAX_AUTHORED_PAGES],
     object_pages: [RawStoreObjectAuthoringPage; RAW_STORE_OBJECT_COW_MAX_AUTHORED_PAGES],
     ref_pages: [RawStoreRefAuthoringPage; RAW_STORE_REF_COW_MAX_AUTHORED_PAGES],
-}
-
-/// A pre-I/O validation outcome is either a recoverable terminal block-read result or evidence
-/// that the mounted durable closure has drifted.  The caller owns the cross-verifier cleanup, so
-/// helpers must return integrity failure instead of terminating while other path borrows live.
-#[cfg(target_os = "scriptos")]
-enum RawStorePreIoVerificationError {
-    Provider(RawStoreProviderStatus),
-    Integrity,
 }
 
 #[cfg(target_os = "scriptos")]
@@ -435,8 +427,8 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
             deadline,
         ) {
             Ok(charge) => Ok(charge.logical_charged_bytes()),
-            Err(RawStorePreIoVerificationError::Provider(status)) => Err(status),
-            Err(RawStorePreIoVerificationError::Integrity) => fail_after_ready(),
+            Err(RawStoreRuntimeError::Provider(status)) => Err(status),
+            Err(RawStoreRuntimeError::Fatal) => fail_after_ready(),
         }
     }
 
@@ -600,11 +592,11 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
             deadline,
         ) {
             Ok(admission) => admission,
-            Err(RawStorePreIoVerificationError::Provider(status)) => {
+            Err(RawStoreRuntimeError::Provider(status)) => {
                 mutation_scratch.scrub();
                 return Err(status);
             }
-            Err(RawStorePreIoVerificationError::Integrity) => {
+            Err(RawStoreRuntimeError::Fatal) => {
                 mutation_scratch.scrub();
                 fail_after_ready()
             }
@@ -645,12 +637,12 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
                     deadline,
                 ) {
                     Ok(matched) => matched,
-                    Err(RawStorePreIoVerificationError::Provider(status)) => {
+                    Err(RawStoreRuntimeError::Provider(status)) => {
                         drop(receipt_path);
                         mutation_scratch.scrub();
                         return Err(status);
                     }
-                    Err(RawStorePreIoVerificationError::Integrity) => {
+                    Err(RawStoreRuntimeError::Fatal) => {
                         drop(receipt_path);
                         mutation_scratch.scrub();
                         fail_after_ready()
@@ -683,13 +675,13 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
                     deadline,
                 ) {
                     Ok(references) => references,
-                    Err(RawStorePreIoVerificationError::Provider(status)) => {
+                    Err(RawStoreRuntimeError::Provider(status)) => {
                         drop(claim_path);
                         drop(receipt_path);
                         mutation_scratch.scrub();
                         return Err(status);
                     }
-                    Err(RawStorePreIoVerificationError::Integrity) => {
+                    Err(RawStoreRuntimeError::Fatal) => {
                         drop(claim_path);
                         drop(receipt_path);
                         mutation_scratch.scrub();
@@ -726,13 +718,13 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
                         mutation_scratch.scrub();
                         fail_after_ready()
                     }
-                    Err(RawStorePreIoVerificationError::Provider(status)) => {
+                    Err(RawStoreRuntimeError::Provider(status)) => {
                         drop(claim_path);
                         drop(receipt_path);
                         mutation_scratch.scrub();
                         return Err(status);
                     }
-                    Err(RawStorePreIoVerificationError::Integrity) => {
+                    Err(RawStoreRuntimeError::Fatal) => {
                         drop(claim_path);
                         drop(receipt_path);
                         mutation_scratch.scrub();
@@ -747,13 +739,13 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
                     deadline,
                 ) {
                     Ok(charge) => charge,
-                    Err(RawStorePreIoVerificationError::Provider(status)) => {
+                    Err(RawStoreRuntimeError::Provider(status)) => {
                         drop(claim_path);
                         drop(receipt_path);
                         mutation_scratch.scrub();
                         return Err(status);
                     }
-                    Err(RawStorePreIoVerificationError::Integrity) => {
+                    Err(RawStoreRuntimeError::Fatal) => {
                         drop(claim_path);
                         drop(receipt_path);
                         mutation_scratch.scrub();
@@ -873,11 +865,11 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
             deadline,
         ) {
             Ok(admission) => admission,
-            Err(RawStorePreIoVerificationError::Provider(status)) => {
+            Err(RawStoreRuntimeError::Provider(status)) => {
                 mutation_scratch.scrub();
                 return Err(status);
             }
-            Err(RawStorePreIoVerificationError::Integrity) => {
+            Err(RawStoreRuntimeError::Fatal) => {
                 mutation_scratch.scrub();
                 fail_after_ready()
             }
@@ -913,12 +905,12 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
                     deadline,
                 ) {
                     Ok(matched) => matched,
-                    Err(RawStorePreIoVerificationError::Provider(status)) => {
+                    Err(RawStoreRuntimeError::Provider(status)) => {
                         drop(receipt_path);
                         mutation_scratch.scrub();
                         return Err(status);
                     }
-                    Err(RawStorePreIoVerificationError::Integrity) => {
+                    Err(RawStoreRuntimeError::Fatal) => {
                         drop(receipt_path);
                         mutation_scratch.scrub();
                         fail_after_ready()
@@ -976,13 +968,13 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
                                 deadline,
                             ) {
                                 Ok(claim) => claim,
-                                Err(RawStorePreIoVerificationError::Provider(status)) => {
+                                Err(RawStoreRuntimeError::Provider(status)) => {
                                     drop(path);
                                     drop(receipt_path);
                                     mutation_scratch.scrub();
                                     return Err(status);
                                 }
-                                Err(RawStorePreIoVerificationError::Integrity) => {
+                                Err(RawStoreRuntimeError::Fatal) => {
                                     drop(path);
                                     drop(receipt_path);
                                     mutation_scratch.scrub();
@@ -1014,13 +1006,13 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
                                 deadline,
                             ) {
                                 Ok(object) => object,
-                                Err(RawStorePreIoVerificationError::Provider(status)) => {
+                                Err(RawStoreRuntimeError::Provider(status)) => {
                                     drop(path);
                                     drop(receipt_path);
                                     mutation_scratch.scrub();
                                     return Err(status);
                                 }
-                                Err(RawStorePreIoVerificationError::Integrity) => {
+                                Err(RawStoreRuntimeError::Fatal) => {
                                     drop(path);
                                     drop(receipt_path);
                                     mutation_scratch.scrub();
@@ -1146,11 +1138,11 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
             deadline,
         ) {
             Ok(admission) => admission,
-            Err(RawStorePreIoVerificationError::Provider(status)) => {
+            Err(RawStoreRuntimeError::Provider(status)) => {
                 self.mutation_scratch.scrub();
                 return Err(status);
             }
-            Err(RawStorePreIoVerificationError::Integrity) => {
+            Err(RawStoreRuntimeError::Fatal) => {
                 self.mutation_scratch.scrub();
                 fail_after_ready()
             }
@@ -1208,13 +1200,13 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
                         drop(receipt_path);
                         self.mutation_scratch.scrub();
                         match error {
-                            RawStorePreIoVerificationError::Provider(status) => {
+                            RawStoreRuntimeError::Provider(status) => {
                                 self.streams
                                     .resume_before_io(ticket)
                                     .unwrap_or_else(|_| fail_after_ready());
                                 return Err(status);
                             }
-                            RawStorePreIoVerificationError::Integrity => fail_after_ready(),
+                            RawStoreRuntimeError::Fatal => fail_after_ready(),
                         }
                     }
                 };
@@ -1233,13 +1225,13 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
                         drop(receipt_path);
                         self.mutation_scratch.scrub();
                         match error {
-                            RawStorePreIoVerificationError::Provider(status) => {
+                            RawStoreRuntimeError::Provider(status) => {
                                 self.streams
                                     .resume_before_io(ticket)
                                     .unwrap_or_else(|_| fail_after_ready());
                                 return Err(status);
                             }
-                            RawStorePreIoVerificationError::Integrity => fail_after_ready(),
+                            RawStoreRuntimeError::Fatal => fail_after_ready(),
                         }
                     }
                 };
@@ -1365,7 +1357,7 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
                         drop(object_path);
                         let _ = claim;
                         drop(payload);
-                        Err(RawStorePreIoVerificationError::Integrity)
+                        Err(RawStoreRuntimeError::Fatal)
                     }
                 };
                 drop(receipt_path);
@@ -1377,13 +1369,13 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
                             .unwrap_or_else(|_| fail_after_ready());
                         Err(RawStoreProviderStatus::Unavailable)
                     }
-                    Err(RawStorePreIoVerificationError::Provider(status)) => {
+                    Err(RawStoreRuntimeError::Provider(status)) => {
                         self.streams
                             .resume_before_io(ticket)
                             .unwrap_or_else(|_| fail_after_ready());
                         Err(status)
                     }
-                    Err(RawStorePreIoVerificationError::Integrity) => fail_after_ready(),
+                    Err(RawStoreRuntimeError::Fatal) => fail_after_ready(),
                 }
             }
         }
@@ -1580,14 +1572,14 @@ fn walk_mutation_admission<'path>(
     intent: RawStoreMutationIntent,
     path: &'path mut [[u8; RAW_STORE_PAGE_BYTES]],
     deadline: AbsoluteDeadline,
-) -> Result<RawStoreMutationAdmission<'path>, RawStorePreIoVerificationError> {
+) -> Result<RawStoreMutationAdmission<'path>, RawStoreRuntimeError> {
     let mut verifier = mounted
         .begin_mutation_admission(intent, path)
         .map_err(raw_store_mutation_admission_begin_error)?;
     loop {
         let Some(page) = verifier
             .next_request()
-            .map_err(|_| RawStorePreIoVerificationError::Integrity)?
+            .map_err(|_| RawStoreRuntimeError::Fatal)?
         else {
             break;
         };
@@ -1598,37 +1590,31 @@ fn walk_mutation_admission<'path>(
             .consume(unsafe { &*BLOCK_READ_BUFFER.0.get() })
             .map_err(raw_store_mutation_admission_progress_error)?;
     }
-    verifier
-        .finish()
-        .map_err(|_| RawStorePreIoVerificationError::Integrity)
+    verifier.finish().map_err(|_| RawStoreRuntimeError::Fatal)
 }
 
 #[cfg(target_os = "scriptos")]
-fn raw_store_mutation_admission_begin_error(
-    error: RawStoreFormatError,
-) -> RawStorePreIoVerificationError {
+fn raw_store_mutation_admission_begin_error(error: RawStoreFormatError) -> RawStoreRuntimeError {
     match error {
         RawStoreFormatError::InvalidGeneration => {
-            RawStorePreIoVerificationError::Provider(RawStoreProviderStatus::InvalidRequest)
+            RawStoreRuntimeError::Provider(RawStoreProviderStatus::InvalidRequest)
         }
         RawStoreFormatError::GenerationExhausted => {
-            RawStorePreIoVerificationError::Provider(RawStoreProviderStatus::ResourceExhausted)
+            RawStoreRuntimeError::Provider(RawStoreProviderStatus::ResourceExhausted)
         }
-        _ => RawStorePreIoVerificationError::Integrity,
+        _ => RawStoreRuntimeError::Fatal,
     }
 }
 
 #[cfg(target_os = "scriptos")]
-fn raw_store_mutation_admission_progress_error(
-    error: RawStoreFormatError,
-) -> RawStorePreIoVerificationError {
+fn raw_store_mutation_admission_progress_error(error: RawStoreFormatError) -> RawStoreRuntimeError {
     match error {
         RawStoreFormatError::GenerationExhausted => {
-            RawStorePreIoVerificationError::Provider(RawStoreProviderStatus::ResourceExhausted)
+            RawStoreRuntimeError::Provider(RawStoreProviderStatus::ResourceExhausted)
         }
         // InvalidGeneration after a root-authenticated page is observed is durable Receipt drift,
         // not a caller-window error. The mounted root must fail closed.
-        _ => RawStorePreIoVerificationError::Integrity,
+        _ => RawStoreRuntimeError::Fatal,
     }
 }
 
@@ -1640,14 +1626,14 @@ fn walk_ref_cas_match<'path>(
     intent: RawStoreRefCasIntent,
     path: &'path mut [[u8; RAW_STORE_PAGE_BYTES]],
     deadline: AbsoluteDeadline,
-) -> Result<RawStoreRefCasMatch<'path>, RawStorePreIoVerificationError> {
+) -> Result<RawStoreRefCasMatch<'path>, RawStoreRuntimeError> {
     let mut verifier = mounted
         .begin_ref_cas_match(intent, path)
-        .map_err(|_| RawStorePreIoVerificationError::Integrity)?;
+        .map_err(|_| RawStoreRuntimeError::Fatal)?;
     loop {
         let Some(page) = verifier
             .next_request()
-            .map_err(|_| RawStorePreIoVerificationError::Integrity)?
+            .map_err(|_| RawStoreRuntimeError::Fatal)?
         else {
             break;
         };
@@ -1656,11 +1642,9 @@ fn walk_ref_cas_match<'path>(
         // the verifier consumes the page before another block invocation can overwrite it.
         verifier
             .consume(unsafe { &*BLOCK_READ_BUFFER.0.get() })
-            .map_err(|_| RawStorePreIoVerificationError::Integrity)?;
+            .map_err(|_| RawStoreRuntimeError::Fatal)?;
     }
-    verifier
-        .finish()
-        .map_err(|_| RawStorePreIoVerificationError::Integrity)
+    verifier.finish().map_err(|_| RawStoreRuntimeError::Fatal)
 }
 
 #[cfg(target_os = "scriptos")]
@@ -1671,14 +1655,14 @@ fn walk_object_release_claim<'path>(
     intent: RawStoreObjectReleaseIntent,
     path: &'path mut [[u8; RAW_STORE_PAGE_BYTES]],
     deadline: AbsoluteDeadline,
-) -> Result<RawStoreObjectReleaseClaimMatch<'path>, RawStorePreIoVerificationError> {
+) -> Result<RawStoreObjectReleaseClaimMatch<'path>, RawStoreRuntimeError> {
     let mut verifier = mounted
         .begin_object_release_claim_match(intent, path)
-        .map_err(|_| RawStorePreIoVerificationError::Integrity)?;
+        .map_err(|_| RawStoreRuntimeError::Fatal)?;
     loop {
         let Some(request) = verifier
             .next_request()
-            .map_err(|_| RawStorePreIoVerificationError::Integrity)?
+            .map_err(|_| RawStoreRuntimeError::Fatal)?
         else {
             break;
         };
@@ -1687,11 +1671,9 @@ fn walk_object_release_claim<'path>(
         // the verifier consumes the page before another block invocation can reuse it.
         verifier
             .consume(unsafe { &*BLOCK_READ_BUFFER.0.get() })
-            .map_err(|_| RawStorePreIoVerificationError::Integrity)?;
+            .map_err(|_| RawStoreRuntimeError::Fatal)?;
     }
-    verifier
-        .finish()
-        .map_err(|_| RawStorePreIoVerificationError::Integrity)
+    verifier.finish().map_err(|_| RawStoreRuntimeError::Fatal)
 }
 
 #[cfg(target_os = "scriptos")]
@@ -1702,7 +1684,7 @@ fn scan_object_references(
     domain: RawStoreDomainId,
     object_id: [u8; 32],
     deadline: AbsoluteDeadline,
-) -> Result<RawStoreObjectReferenceClosure, RawStorePreIoVerificationError> {
+) -> Result<RawStoreObjectReferenceClosure, RawStoreRuntimeError> {
     let relation = mounted.ref_relation_closure();
     let mut verifier = RawStoreObjectReferenceVerifier::new(
         relation,
@@ -1710,11 +1692,11 @@ fn scan_object_references(
         object_id,
         mounted.current_ref_tree_closure(),
     )
-    .map_err(|_| RawStorePreIoVerificationError::Integrity)?;
+    .map_err(|_| RawStoreRuntimeError::Fatal)?;
     loop {
         let Some(request) = verifier
             .next_request()
-            .map_err(|_| RawStorePreIoVerificationError::Integrity)?
+            .map_err(|_| RawStoreRuntimeError::Fatal)?
         else {
             break;
         };
@@ -1723,11 +1705,9 @@ fn scan_object_references(
         // the verifier consumes the page before another block invocation can reuse it.
         verifier
             .consume(unsafe { &*BLOCK_READ_BUFFER.0.get() })
-            .map_err(|_| RawStorePreIoVerificationError::Integrity)?;
+            .map_err(|_| RawStoreRuntimeError::Fatal)?;
     }
-    verifier
-        .finish()
-        .map_err(|_| RawStorePreIoVerificationError::Integrity)
+    verifier.finish().map_err(|_| RawStoreRuntimeError::Fatal)
 }
 
 #[cfg(target_os = "scriptos")]
@@ -1737,15 +1717,15 @@ fn scan_domain_charge(
     read_buffer: RawHandle,
     domain: RawStoreDomainId,
     deadline: AbsoluteDeadline,
-) -> Result<RawStoreDomainChargeClosure, RawStorePreIoVerificationError> {
+) -> Result<RawStoreDomainChargeClosure, RawStoreRuntimeError> {
     let relation = mounted.ref_relation_closure();
     let mut verifier =
         RawStoreDomainChargeVerifier::new(relation, domain, mounted.current_ref_tree_closure())
-            .map_err(|_| RawStorePreIoVerificationError::Integrity)?;
+            .map_err(|_| RawStoreRuntimeError::Fatal)?;
     loop {
         let Some(request) = verifier
             .next_request()
-            .map_err(|_| RawStorePreIoVerificationError::Integrity)?
+            .map_err(|_| RawStoreRuntimeError::Fatal)?
         else {
             break;
         };
@@ -1756,14 +1736,12 @@ fn scan_domain_charge(
         // SAFETY: BLOCK_WRITE_BUFFER remains unchanged while every claim in this leaf is paired.
         let leaf = verifier
             .consume(unsafe { &*BLOCK_WRITE_BUFFER.0.get() })
-            .map_err(|_| RawStorePreIoVerificationError::Integrity)?;
+            .map_err(|_| RawStoreRuntimeError::Fatal)?;
         let Some(leaf) = leaf else {
             continue;
         };
         for index in 0..leaf.entry_count() {
-            let claim = leaf
-                .entry(index)
-                .ok_or(RawStorePreIoVerificationError::Integrity)?;
+            let claim = leaf.entry(index).ok_or(RawStoreRuntimeError::Fatal)?;
             let object = lookup_current_object_exact(
                 mounted,
                 geometry,
@@ -1771,15 +1749,13 @@ fn scan_domain_charge(
                 claim.object_id(),
                 deadline,
             )?
-            .ok_or(RawStorePreIoVerificationError::Integrity)?;
+            .ok_or(RawStoreRuntimeError::Fatal)?;
             verifier
                 .observe_claim_object(claim, object)
-                .map_err(|_| RawStorePreIoVerificationError::Integrity)?;
+                .map_err(|_| RawStoreRuntimeError::Fatal)?;
         }
     }
-    verifier
-        .finish()
-        .map_err(|_| RawStorePreIoVerificationError::Integrity)
+    verifier.finish().map_err(|_| RawStoreRuntimeError::Fatal)
 }
 
 /// Look up one exact current Ref entry without retaining a path.  A missing current tree or an
@@ -1793,7 +1769,7 @@ fn lookup_current_ref_exact(
     tree_domain_id: u64,
     ref_key: [u8; 32],
     deadline: AbsoluteDeadline,
-) -> Result<Option<RawStoreWalkedRefEntry>, RawStorePreIoVerificationError> {
+) -> Result<Option<RawStoreWalkedRefEntry>, RawStoreRuntimeError> {
     let relation = mounted.ref_relation_closure();
     let ref_root = relation.ref_root();
     let tree = match mounted.current_ref_tree_closure() {
@@ -1802,12 +1778,12 @@ fn lookup_current_ref_exact(
                 || tree.root_offset() != ref_root.offset()
                 || tree.root_digest() != ref_root.digest()
             {
-                return Err(RawStorePreIoVerificationError::Integrity);
+                return Err(RawStoreRuntimeError::Fatal);
             }
             tree
         }
         None if ref_root == RawStoreRootPair::EMPTY => return Ok(None),
-        None => return Err(RawStorePreIoVerificationError::Integrity),
+        None => return Err(RawStoreRuntimeError::Fatal),
     };
     let mut lookup = match RawStoreRefLookupVerifier::new(
         tree,
@@ -1817,13 +1793,13 @@ fn lookup_current_ref_exact(
     ) {
         Ok(lookup) => lookup,
         Err(RawStoreFormatError::TreeLookupNotFound) => return Ok(None),
-        Err(_) => return Err(RawStorePreIoVerificationError::Integrity),
+        Err(_) => return Err(RawStoreRuntimeError::Fatal),
     };
     loop {
         let request = match lookup.next_request() {
             Ok(Some(request)) => request,
-            Ok(None) => return Err(RawStorePreIoVerificationError::Integrity),
-            Err(_) => return Err(RawStorePreIoVerificationError::Integrity),
+            Ok(None) => return Err(RawStoreRuntimeError::Fatal),
+            Err(_) => return Err(RawStoreRuntimeError::Fatal),
         };
         read_runtime_page_core(geometry, read_buffer, request.offset(), deadline)?;
         // SAFETY: the terminal block result restored this sole thread's exact owner mapping;
@@ -1832,7 +1808,7 @@ fn lookup_current_ref_exact(
             Ok(Some(reference)) => return Ok(Some(reference)),
             Ok(None) => {}
             Err(RawStoreFormatError::TreeLookupNotFound) => return Ok(None),
-            Err(_) => return Err(RawStorePreIoVerificationError::Integrity),
+            Err(_) => return Err(RawStoreRuntimeError::Fatal),
         }
     }
 }
@@ -1956,7 +1932,7 @@ fn lookup_current_object_exact(
     read_buffer: RawHandle,
     object_id: [u8; 32],
     deadline: AbsoluteDeadline,
-) -> Result<Option<RawStoreWalkedObjectEntry>, RawStorePreIoVerificationError> {
+) -> Result<Option<RawStoreWalkedObjectEntry>, RawStoreRuntimeError> {
     let relation = mounted.ref_relation_closure();
     let object_root = relation.object_root();
     let tree = match mounted.current_object_tree_closure() {
@@ -1965,12 +1941,12 @@ fn lookup_current_object_exact(
                 || tree.root_offset() != object_root.offset()
                 || tree.root_digest() != object_root.digest()
             {
-                return Err(RawStorePreIoVerificationError::Integrity);
+                return Err(RawStoreRuntimeError::Fatal);
             }
             tree
         }
         None if object_root == RawStoreRootPair::EMPTY => return Ok(None),
-        None => return Err(RawStorePreIoVerificationError::Integrity),
+        None => return Err(RawStoreRuntimeError::Fatal),
     };
     let mut lookup = match RawStoreObjectLookupVerifier::new(
         tree,
@@ -1979,13 +1955,13 @@ fn lookup_current_object_exact(
     ) {
         Ok(lookup) => lookup,
         Err(RawStoreFormatError::TreeLookupNotFound) => return Ok(None),
-        Err(_) => return Err(RawStorePreIoVerificationError::Integrity),
+        Err(_) => return Err(RawStoreRuntimeError::Fatal),
     };
     loop {
         let request = match lookup.next_request() {
             Ok(Some(request)) => request,
-            Ok(None) => return Err(RawStorePreIoVerificationError::Integrity),
-            Err(_) => return Err(RawStorePreIoVerificationError::Integrity),
+            Ok(None) => return Err(RawStoreRuntimeError::Fatal),
+            Err(_) => return Err(RawStoreRuntimeError::Fatal),
         };
         read_runtime_page_core(geometry, read_buffer, request.offset(), deadline)?;
         // SAFETY: the terminal block result restored this sole thread's exact owner mapping;
@@ -1994,7 +1970,7 @@ fn lookup_current_object_exact(
             Ok(Some(object)) => return Ok(Some(object)),
             Ok(None) => {}
             Err(RawStoreFormatError::TreeLookupNotFound) => return Ok(None),
-            Err(_) => return Err(RawStorePreIoVerificationError::Integrity),
+            Err(_) => return Err(RawStoreRuntimeError::Fatal),
         }
     }
 }
@@ -2008,10 +1984,10 @@ fn walk_ref_left_boundary(
     geometry: RawStoreGeometry,
     read_buffer: RawHandle,
     deadline: AbsoluteDeadline,
-) -> Result<Option<RawStoreRefLeftBoundaryFact>, RawStorePreIoVerificationError> {
+) -> Result<Option<RawStoreRefLeftBoundaryFact>, RawStoreRuntimeError> {
     let Some(mut verifier) = shape
         .begin_left_boundary_verification()
-        .map_err(|_| RawStorePreIoVerificationError::Integrity)?
+        .map_err(|_| RawStoreRuntimeError::Fatal)?
     else {
         return Ok(None);
     };
@@ -2019,7 +1995,7 @@ fn walk_ref_left_boundary(
     loop {
         let Some(request) = verifier
             .next_request()
-            .map_err(|_| RawStorePreIoVerificationError::Integrity)?
+            .map_err(|_| RawStoreRuntimeError::Fatal)?
         else {
             break;
         };
@@ -2035,18 +2011,17 @@ fn walk_ref_left_boundary(
             Ok(Some(found)) => {
                 if fact.replace(found).is_some() {
                     drop(verifier);
-                    return Err(RawStorePreIoVerificationError::Integrity);
+                    return Err(RawStoreRuntimeError::Fatal);
                 }
             }
             Ok(None) => {}
             Err(_) => {
                 drop(verifier);
-                return Err(RawStorePreIoVerificationError::Integrity);
+                return Err(RawStoreRuntimeError::Fatal);
             }
         }
     }
-    fact.ok_or(RawStorePreIoVerificationError::Integrity)
-        .map(Some)
+    fact.ok_or(RawStoreRuntimeError::Fatal).map(Some)
 }
 
 #[cfg(target_os = "scriptos")]
@@ -2057,17 +2032,17 @@ fn walk_object_put_object<'path>(
     intent: RawStoreObjectPutIntent,
     path: &'path mut [[u8; RAW_STORE_PAGE_BYTES]],
     deadline: AbsoluteDeadline,
-) -> Result<RawStoreObjectPutObjectMatch<'path>, RawStorePreIoVerificationError> {
+) -> Result<RawStoreObjectPutObjectMatch<'path>, RawStoreRuntimeError> {
     let mut verifier = match mounted.begin_object_put_object_match(intent, path) {
         Ok(verifier) => verifier,
-        Err(_) => return Err(RawStorePreIoVerificationError::Integrity),
+        Err(_) => return Err(RawStoreRuntimeError::Fatal),
     };
     loop {
         let request = match verifier.next_request() {
             Ok(request) => request,
             Err(_) => {
                 drop(verifier);
-                return Err(RawStorePreIoVerificationError::Integrity);
+                return Err(RawStoreRuntimeError::Fatal);
             }
         };
         let Some(request) = request else {
@@ -2086,12 +2061,12 @@ fn walk_object_put_object<'path>(
             .is_err()
         {
             drop(verifier);
-            return Err(RawStorePreIoVerificationError::Integrity);
+            return Err(RawStoreRuntimeError::Fatal);
         }
     }
     match verifier.finish() {
         Ok(matched) => Ok(matched),
-        Err(_) => Err(RawStorePreIoVerificationError::Integrity),
+        Err(_) => Err(RawStoreRuntimeError::Fatal),
     }
 }
 
@@ -2104,17 +2079,17 @@ fn walk_object_put_claim<'path>(
     intent: RawStoreObjectPutIntent,
     path: &'path mut [[u8; RAW_STORE_PAGE_BYTES]],
     deadline: AbsoluteDeadline,
-) -> Result<RawStoreObjectPutClaimMatch<'path>, RawStorePreIoVerificationError> {
+) -> Result<RawStoreObjectPutClaimMatch<'path>, RawStoreRuntimeError> {
     let mut verifier = match mounted.begin_object_put_claim_match(intent, path) {
         Ok(verifier) => verifier,
-        Err(_) => return Err(RawStorePreIoVerificationError::Integrity),
+        Err(_) => return Err(RawStoreRuntimeError::Fatal),
     };
     loop {
         let request = match verifier.next_request() {
             Ok(request) => request,
             Err(_) => {
                 drop(verifier);
-                return Err(RawStorePreIoVerificationError::Integrity);
+                return Err(RawStoreRuntimeError::Fatal);
             }
         };
         let Some(request) = request else {
@@ -2133,12 +2108,12 @@ fn walk_object_put_claim<'path>(
             .is_err()
         {
             drop(verifier);
-            return Err(RawStorePreIoVerificationError::Integrity);
+            return Err(RawStoreRuntimeError::Fatal);
         }
     }
     match verifier.finish() {
         Ok(matched) => Ok(matched),
-        Err(_) => Err(RawStorePreIoVerificationError::Integrity),
+        Err(_) => Err(RawStoreRuntimeError::Fatal),
     }
 }
 
@@ -2151,7 +2126,7 @@ fn verify_existing_object_record(
     committed_capacity: u64,
     object: RawStoreWalkedObjectEntry,
     deadline: AbsoluteDeadline,
-) -> Result<RawStoreObjectClosure, RawStorePreIoVerificationError> {
+) -> Result<RawStoreObjectClosure, RawStoreRuntimeError> {
     read_runtime_page_core(geometry, read_buffer, object.header_offset(), deadline)?;
     // SAFETY: no write-side block invocation is live.  The complete header must remain stable
     // while the following payload reads serially reuse the read-buffer mapping.
@@ -2162,14 +2137,14 @@ fn verify_existing_object_record(
         unsafe { &*BLOCK_WRITE_BUFFER.0.get() },
         committed_capacity,
     )
-    .map_err(|_| RawStorePreIoVerificationError::Integrity)?;
+    .map_err(|_| RawStoreRuntimeError::Fatal)?;
     if header.self_offset() != object.header_offset()
         || header.page_digest() != object.header_digest()
         || header.object_id() != object.object_id()
         || header.payload_bytes() != object.payload_bytes()
         || header.record_pages() != object.record_pages()
     {
-        return Err(RawStorePreIoVerificationError::Integrity);
+        return Err(RawStoreRuntimeError::Fatal);
     }
     let mut verifier = RawStoreObjectRecordVerifier::new(header);
     while let Some(request) = verifier.next_request() {
@@ -2178,11 +2153,9 @@ fn verify_existing_object_record(
         // next request can overwrite the owner-local read mapping.
         verifier
             .consume(request.offset(), unsafe { &*BLOCK_READ_BUFFER.0.get() })
-            .map_err(|_| RawStorePreIoVerificationError::Integrity)?;
+            .map_err(|_| RawStoreRuntimeError::Fatal)?;
     }
-    verifier
-        .finish()
-        .map_err(|_| RawStorePreIoVerificationError::Integrity)
+    verifier.finish().map_err(|_| RawStoreRuntimeError::Fatal)
 }
 
 #[cfg(target_os = "scriptos")]
@@ -2231,14 +2204,14 @@ fn commit_new_object_put<
         ref_pages,
     ) {
         Ok(layouts) => layouts,
-        Err(RawStorePreIoVerificationError::Provider(status)) => {
+        Err(RawStoreRuntimeError::Provider(status)) => {
             allocation.fill(RawStoreAllocationAuthoringPage::EMPTY);
             return RawStoreCommitOutcome::Provider {
                 status,
                 context: (ticket, RawStoreCommitDisposition::New),
             };
         }
-        Err(RawStorePreIoVerificationError::Integrity) => {
+        Err(RawStoreRuntimeError::Fatal) => {
             allocation.fill(RawStoreAllocationAuthoringPage::EMPTY);
             return RawStoreCommitOutcome::Fatal;
         }
@@ -2313,72 +2286,72 @@ fn prepare_new_object_put_layouts<
             'ref_pages,
         >,
     ),
-    RawStorePreIoVerificationError,
+    RawStoreRuntimeError,
 > {
     let shape = match receipt_path.plan_terminal(RawStoreMutationTerminal::ObjectPutNew) {
         Ok(shape) => shape,
         Err(_) => {
             drop(authorized);
-            return Err(RawStorePreIoVerificationError::Integrity);
+            return Err(RawStoreRuntimeError::Fatal);
         }
     };
     let receipt = match mounted.layout_receipt_cow(shape, receipt_pages) {
         Ok(v) => v,
         Err(RawStoreFormatError::InvalidAllocationCursor) => {
             drop(authorized);
-            return Err(RawStorePreIoVerificationError::Provider(
+            return Err(RawStoreRuntimeError::Provider(
                 RawStoreProviderStatus::ResourceExhausted,
             ));
         }
         Err(_) => {
             drop(authorized);
-            return Err(RawStorePreIoVerificationError::Integrity);
+            return Err(RawStoreRuntimeError::Fatal);
         }
     };
     let record = match mounted.layout_object_put_new_record(&receipt, authorized) {
         Ok(v) => v,
         Err(RawStoreFormatError::InvalidAllocationCursor) => {
-            return Err(RawStorePreIoVerificationError::Provider(
+            return Err(RawStoreRuntimeError::Provider(
                 RawStoreProviderStatus::ResourceExhausted,
             ));
         }
         Err(_) => {
-            return Err(RawStorePreIoVerificationError::Integrity);
+            return Err(RawStoreRuntimeError::Fatal);
         }
     };
     let object_shape = match record.plan_object_cow_shape() {
         Ok(v) => v,
         Err(_) => {
-            return Err(RawStorePreIoVerificationError::Integrity);
+            return Err(RawStoreRuntimeError::Fatal);
         }
     };
     let object =
         match mounted.layout_object_put_new_object_cow(&receipt, object_shape, object_pages) {
             Ok(v) => v,
             Err(RawStoreFormatError::InvalidAllocationCursor) => {
-                return Err(RawStorePreIoVerificationError::Provider(
+                return Err(RawStoreRuntimeError::Provider(
                     RawStoreProviderStatus::ResourceExhausted,
                 ));
             }
             Err(_) => {
-                return Err(RawStorePreIoVerificationError::Integrity);
+                return Err(RawStoreRuntimeError::Fatal);
             }
         };
     let ref_shape = match object.plan_ref_cow_shape() {
         Ok(v) => v,
         Err(_) => {
-            return Err(RawStorePreIoVerificationError::Integrity);
+            return Err(RawStoreRuntimeError::Fatal);
         }
     };
     let reference = match mounted.layout_object_put_new_ref_cow(&receipt, ref_shape, ref_pages) {
         Ok(v) => v,
         Err(RawStoreFormatError::InvalidAllocationCursor) => {
-            return Err(RawStorePreIoVerificationError::Provider(
+            return Err(RawStoreRuntimeError::Provider(
                 RawStoreProviderStatus::ResourceExhausted,
             ));
         }
         Err(_) => {
-            return Err(RawStorePreIoVerificationError::Integrity);
+            return Err(RawStoreRuntimeError::Fatal);
         }
     };
     Ok((receipt, reference))
@@ -2496,7 +2469,7 @@ where
         CommitGenerationMode::Runtime { deadline },
     ) {
         Ok(()) => {}
-        Err(RawStoreGenerationError::Provider(status)) => {
+        Err(RawStoreRuntimeError::Provider(status)) => {
             let mounted = recover(plan);
             if mounted_slot.is_some() {
                 drop(mounted);
@@ -2505,7 +2478,7 @@ where
             *mounted_slot = Some(mounted);
             return RawStoreCommitOutcome::Provider { status, context };
         }
-        Err(RawStoreGenerationError::Fatal) => {
+        Err(RawStoreRuntimeError::Fatal) => {
             drop(plan);
             return RawStoreCommitOutcome::Fatal;
         }
@@ -2650,11 +2623,11 @@ fn commit_ref_mutation<'ledger, 'path, 'receipt, 'ref_pages, C>(
     };
     let left_boundary = match walk_ref_left_boundary(&ref_shape, geometry, read_buffer, deadline) {
         Ok(fact) => fact,
-        Err(RawStorePreIoVerificationError::Provider(status)) => {
+        Err(RawStoreRuntimeError::Provider(status)) => {
             allocation.fill(RawStoreAllocationAuthoringPage::EMPTY);
             return RawStoreCommitOutcome::Provider { status, context };
         }
-        Err(RawStorePreIoVerificationError::Integrity) => {
+        Err(RawStoreRuntimeError::Fatal) => {
             allocation.fill(RawStoreAllocationAuthoringPage::EMPTY);
             fail_after_ready()
         }
@@ -3196,12 +3169,6 @@ enum CommitGenerationMode {
 }
 
 #[cfg(target_os = "scriptos")]
-enum RawStoreGenerationError {
-    Provider(RawStoreProviderStatus),
-    Fatal,
-}
-
-#[cfg(target_os = "scriptos")]
 enum RawStoreCommitOutcome<C> {
     Durable {
         generation: u64,
@@ -3222,7 +3189,7 @@ fn commit_generation_plan(
     write_buffer: RawHandle,
     plan: &impl RawStoreDurableGenerationPlan,
     mode: CommitGenerationMode,
-) -> Result<(), RawStoreGenerationError> {
+) -> Result<(), RawStoreRuntimeError> {
     let mut write_effect = false;
     for ordinal in 0..plan.write_set_page_count() {
         // SAFETY: this sole owner renders before Start transfers the page exclusively. No local
@@ -3235,7 +3202,7 @@ fn commit_generation_plan(
                     RawStoreBootstrapFailureStage::SessionPlan,
                     KernelStatus::InvalidDescriptor,
                 ),
-                CommitGenerationMode::Runtime { .. } => return Err(RawStoreGenerationError::Fatal),
+                CommitGenerationMode::Runtime { .. } => return Err(RawStoreRuntimeError::Fatal),
             },
         };
         match mode {
@@ -3268,7 +3235,7 @@ fn commit_generation_plan(
                 RawStoreBootstrapFailureStage::SessionPlan,
                 KernelStatus::InvalidDescriptor,
             ),
-            CommitGenerationMode::Runtime { .. } => return Err(RawStoreGenerationError::Fatal),
+            CommitGenerationMode::Runtime { .. } => return Err(RawStoreRuntimeError::Fatal),
         }
     }
     match mode {
@@ -3304,7 +3271,7 @@ fn commit_generation_plan(
                 RawStoreBootstrapFailureStage::SessionPlan,
                 KernelStatus::InvalidDescriptor,
             ),
-            CommitGenerationMode::Runtime { .. } => return Err(RawStoreGenerationError::Fatal),
+            CommitGenerationMode::Runtime { .. } => return Err(RawStoreRuntimeError::Fatal),
         }
     }
     match mode {
@@ -3338,54 +3305,25 @@ fn write_runtime_page(
     absolute_offset: u64,
     deadline: AbsoluteDeadline,
     write_effect: bool,
-) -> Result<bool, RawStoreGenerationError> {
+) -> Result<bool, RawStoreRuntimeError> {
     let (lba, block_count) =
-        page_block_range(geometry, absolute_offset).ok_or(RawStoreGenerationError::Fatal)?;
+        page_block_range(geometry, absolute_offset).ok_or(RawStoreRuntimeError::Fatal)?;
     let request = BlockEndpointRequest::write(lba, block_count, 0, buffer)
-        .ok_or(RawStoreGenerationError::Fatal)?;
-    loop {
-        match call_block_once(request, deadline) {
-            Ok(reply) => match reply.status() {
-                BlockServiceProviderStatus::Success => return Ok(true),
-                BlockServiceProviderStatus::QueueExhausted => yield_once(),
-                BlockServiceProviderStatus::Cancelled | BlockServiceProviderStatus::Unavailable
-                    if !write_effect =>
-                {
-                    return Err(RawStoreGenerationError::Provider(match reply.status() {
-                        BlockServiceProviderStatus::Cancelled => RawStoreProviderStatus::Cancelled,
-                        BlockServiceProviderStatus::Unavailable => {
-                            RawStoreProviderStatus::Unavailable
-                        }
-                        _ => unreachable!(),
-                    }));
-                }
-                BlockServiceProviderStatus::Cancelled
-                | BlockServiceProviderStatus::Unavailable
-                | BlockServiceProviderStatus::DeviceError
-                | BlockServiceProviderStatus::CompletionUnknown
-                | BlockServiceProviderStatus::InvalidRequest
-                | BlockServiceProviderStatus::NotAuthorized => {
-                    return Err(RawStoreGenerationError::Fatal)
-                }
-            },
-            Err(_) => return Err(RawStoreGenerationError::Fatal),
-        }
-    }
+        .ok_or(RawStoreRuntimeError::Fatal)?;
+    retry_raw_store_block(request, deadline, write_effect, call_block_once, yield_once)
+        .map(|()| true)
 }
 
 #[cfg(target_os = "scriptos")]
-fn flush_runtime_block(deadline: AbsoluteDeadline) -> Result<(), RawStoreGenerationError> {
-    // QueueExhausted is transport backpressure and can retry with the exact same deadline. Any
-    // other non-success means the durability boundary is unknown and is therefore terminal.
-    loop {
-        match call_block_once(BlockEndpointRequest::Flush, deadline) {
-            Ok(reply) if reply.status() == BlockServiceProviderStatus::Success => return Ok(()),
-            Ok(reply) if reply.status() == BlockServiceProviderStatus::QueueExhausted => {
-                yield_once()
-            }
-            Ok(_) | Err(_) => return Err(RawStoreGenerationError::Fatal),
-        }
-    }
+fn flush_runtime_block(deadline: AbsoluteDeadline) -> Result<(), RawStoreRuntimeError> {
+    // A durability boundary follows writes; even queue exhaustion requires stop and recovery.
+    retry_raw_store_block(
+        BlockEndpointRequest::Flush,
+        deadline,
+        true,
+        call_block_once,
+        yield_once,
+    )
 }
 
 #[cfg(target_os = "scriptos")]
@@ -4036,7 +3974,7 @@ fn read_page_into_owner_buffer(
         .unwrap_or_else(|| fail_before_ready(stage, KernelStatus::InvalidDescriptor));
     let request = BlockEndpointRequest::read(lba, block_count, 0, buffer)
         .unwrap_or_else(|| fail_before_ready(stage, KernelStatus::AbiRevisionMismatch));
-    retry_bootstrap_request(
+    retry_root_request(
         || {
             let deadline =
                 service_deadline(RAW_STORE_REQUEST_WINDOW_TICKS).unwrap_or_else(|error| {
@@ -4066,6 +4004,7 @@ fn read_page_into_owner_buffer(
             }
         },
         yield_once,
+        KernelStatus::ResourceExhausted,
     )
     .unwrap_or_else(|status| fail_before_ready(stage, status));
 }
@@ -4073,7 +4012,7 @@ fn read_page_into_owner_buffer(
 /// Runtime read path for the promoted service owner.
 ///
 /// Unlike bootstrap reads this function never reports a new Ready failure. Side-effect-free queue
-/// pressure may retry only within the caller's original absolute deadline. Typed cancellation or
+/// pressure may retry at most four attempts within the caller's original absolute deadline. Typed cancellation or
 /// an unavailable block provider remains an ordinary request failure; malformed transport or an
 /// authenticated store invariant violation terminates the root.
 #[cfg(target_os = "scriptos")]
@@ -4085,13 +4024,13 @@ fn read_runtime_page(
 ) -> Result<(), RawStoreProviderStatus> {
     match read_runtime_page_core(geometry, buffer, absolute_offset, deadline) {
         Ok(()) => Ok(()),
-        Err(RawStorePreIoVerificationError::Provider(status)) => Err(status),
-        Err(RawStorePreIoVerificationError::Integrity) => fail_after_ready(),
+        Err(RawStoreRuntimeError::Provider(status)) => Err(status),
+        Err(RawStoreRuntimeError::Fatal) => fail_after_ready(),
     }
 }
 
 /// Runtime page read used while Commit still owns cross-verifier borrows.  It never enters the
-/// no-unwind exit path: transport/format errors are returned as Integrity so the caller can first
+/// no-unwind exit path: transport/format errors are returned as Fatal so the caller can first
 /// drop every borrowed fact and scrub mutation scratch.  Only provider-visible cancellation and
 /// unavailable outcomes remain ordinary request errors.
 #[cfg(target_os = "scriptos")]
@@ -4100,46 +4039,12 @@ fn read_runtime_page_core(
     buffer: RawHandle,
     absolute_offset: u64,
     deadline: AbsoluteDeadline,
-) -> Result<(), RawStorePreIoVerificationError> {
-    let (lba, block_count) = page_block_range(geometry, absolute_offset)
-        .ok_or(RawStorePreIoVerificationError::Integrity)?;
+) -> Result<(), RawStoreRuntimeError> {
+    let (lba, block_count) =
+        page_block_range(geometry, absolute_offset).ok_or(RawStoreRuntimeError::Fatal)?;
     let request = BlockEndpointRequest::read(lba, block_count, 0, buffer)
-        .ok_or(RawStorePreIoVerificationError::Integrity)?;
-    loop {
-        match call_block_once(request, deadline) {
-            Ok(reply) => match reply.status() {
-                BlockServiceProviderStatus::Success => return Ok(()),
-                BlockServiceProviderStatus::QueueExhausted => yield_once(),
-                BlockServiceProviderStatus::Cancelled => {
-                    return Err(RawStorePreIoVerificationError::Provider(
-                        RawStoreProviderStatus::Cancelled,
-                    ));
-                }
-                BlockServiceProviderStatus::DeviceError
-                | BlockServiceProviderStatus::CompletionUnknown
-                | BlockServiceProviderStatus::Unavailable => {
-                    return Err(RawStorePreIoVerificationError::Provider(
-                        RawStoreProviderStatus::Unavailable,
-                    ));
-                }
-                BlockServiceProviderStatus::InvalidRequest
-                | BlockServiceProviderStatus::NotAuthorized => {
-                    return Err(RawStorePreIoVerificationError::Integrity)
-                }
-            },
-            Err(KernelCallError::Kernel(
-                KernelStatus::Cancelled
-                | KernelStatus::DeadlineExceeded
-                | KernelStatus::ClockEpochMismatch,
-            )) => {
-                return Err(RawStorePreIoVerificationError::Provider(
-                    RawStoreProviderStatus::Cancelled,
-                ))
-            }
-            Err(KernelCallError::Kernel(KernelStatus::WouldBlock)) => yield_once(),
-            Err(_) => return Err(RawStorePreIoVerificationError::Integrity),
-        }
-    }
+        .ok_or(RawStoreRuntimeError::Fatal)?;
+    retry_raw_store_block(request, deadline, false, call_block_once, yield_once)
 }
 
 #[cfg(target_os = "scriptos")]
@@ -4320,7 +4225,7 @@ fn write_owner_buffer_page(
         .unwrap_or_else(|| fail_before_ready(stage, KernelStatus::InvalidDescriptor));
     let request = BlockEndpointRequest::write(lba, block_count, 0, buffer)
         .unwrap_or_else(|| fail_before_ready(stage, KernelStatus::AbiRevisionMismatch));
-    retry_bootstrap_request(
+    retry_root_request(
         || {
             let deadline =
                 service_deadline(RAW_STORE_REQUEST_WINDOW_TICKS).unwrap_or_else(|error| {
@@ -4345,13 +4250,14 @@ fn write_owner_buffer_page(
             }
         },
         yield_once,
+        KernelStatus::ResourceExhausted,
     )
     .unwrap_or_else(|status| fail_before_ready(stage, status));
 }
 
 #[cfg(target_os = "scriptos")]
 fn flush_block(stage: RawStoreBootstrapFailureStage) {
-    retry_bootstrap_request(
+    retry_root_request(
         || {
             let deadline =
                 service_deadline(RAW_STORE_REQUEST_WINDOW_TICKS).unwrap_or_else(|error| {
@@ -4376,6 +4282,7 @@ fn flush_block(stage: RawStoreBootstrapFailureStage) {
             }
         },
         yield_once,
+        KernelStatus::ResourceExhausted,
     )
     .unwrap_or_else(|status| fail_before_ready(stage, status));
 }
@@ -4422,7 +4329,7 @@ fn call_mm_until_terminal(
     request: MmSystemMemoryRequest,
     stage: RawStoreBootstrapFailureStage,
 ) -> MmSystemMemoryReply {
-    retry_bootstrap_request(
+    retry_root_request(
         || {
             let deadline = service_deadline(RAW_STORE_REQUEST_WINDOW_TICKS).unwrap_or_else(|_| {
                 fail_before_ready(
@@ -4442,6 +4349,7 @@ fn call_mm_until_terminal(
             }
         },
         yield_once,
+        KernelStatus::ResourceExhausted,
     )
     .unwrap_or_else(|status| fail_before_ready(stage, status))
 }
