@@ -64,9 +64,18 @@ fn acquire_with(
         let start =
             TrapCall::mm_system_memory_invoke_start(endpoint, request, RawHandle::INVALID, end)
                 .map_err(KernelCallError::Kernel)?;
-        let invocation = execute(start)
-            .and_then(InvocationStartResult::from_call_success)?
-            .invocation();
+        let invocation = match execute(start) {
+            // No Invocation or MM effect exists after this canonical Start refusal.
+            Err(KernelCallError::Kernel(KernelStatus::WouldBlock))
+                if attempt + 1 < C3_BOOTSTRAP_MAX_REQUEST_ATTEMPTS =>
+            {
+                execute(TrapCall::yield_now()).and_then(KernelCallSuccess::expect_empty)?;
+                continue;
+            }
+            result => result
+                .and_then(InvocationStartResult::from_call_success)?
+                .invocation(),
+        };
         let result = boot_invocation::take_terminal(
             invocation,
             end,

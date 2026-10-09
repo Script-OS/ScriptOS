@@ -23,6 +23,14 @@ fn acquire(
     replies: &[MmSystemMemoryReply],
     close_failure: bool,
 ) -> (Result<RawHandle, KernelCallError>, Vec<&'static str>) {
+    acquire_script(replies, close_failure, |_, _| None)
+}
+
+fn acquire_script(
+    replies: &[MmSystemMemoryReply],
+    close_failure: bool,
+    mut override_call: impl FnMut(&str, TrapCall) -> Option<Result<KernelCallSuccess, KernelCallError>>,
+) -> (Result<RawHandle, KernelCallError>, Vec<&'static str>) {
     let initial = package_initial_handles();
     let invocation = handle(32, HandleType::Invocation);
     let request = MmSystemMemoryRequest::AcquireBulkBufferWindow {
@@ -40,6 +48,9 @@ fn acquire(
     {
         DecodedKernelRequest::CurrentExecution(CurrentExecutionRequest::Yield) => {
             events.push("yield");
+            if let Some(result) = override_call("yield", call) {
+                return result;
+            }
             Ok(KernelCallSuccess { words: [0, 0, 0] })
         }
         DecodedKernelRequest::WaitControl(wait) => {
@@ -53,6 +64,9 @@ fn acquire(
                 }
             );
             events.push("wait");
+            if let Some(result) = override_call("wait", call) {
+                return result;
+            }
             Ok(KernelCallSuccess {
                 words: [0, 1, pack_wait_observation(0, INVOCATION_TERMINAL)],
             })
@@ -61,6 +75,9 @@ fn acquire(
             if cap.target == initial[PACKAGE_CLOCK_SLOT as usize] =>
         {
             events.push("clock");
+            if let Some(result) = override_call("clock", call) {
+                return result;
+            }
             Ok(KernelCallSuccess { words: [100, 1, 0] })
         }
         DecodedKernelRequest::CapInvoke(cap)
@@ -77,6 +94,9 @@ fn acquire(
                 .unwrap()
             );
             events.push("start");
+            if let Some(result) = override_call("start", call) {
+                return result;
+            }
             Ok(KernelCallSuccess {
                 words: [invocation.raw(), 0, 0],
             })
@@ -86,6 +106,9 @@ fn acquire(
                 && cap.control.operation() == INVOCATION_OPERATION_TAKE_RESULT =>
         {
             events.push("take");
+            if let Some(result) = override_call("take", call) {
+                return result;
+            }
             let reply = replies[completed];
             let mut attachments = [RawHandle::INVALID; MAX_HANDLE_ATTACHMENTS as usize];
             let n = if let Some(buffer) = reply.result_attachment() {
@@ -119,6 +142,9 @@ fn acquire(
             if cap.target == invocation && cap.control.operation() == META_OPERATION_CLOSE =>
         {
             events.push("close");
+            if let Some(result) = override_call("close", call) {
+                return result;
+            }
             if close_failure {
                 Err(KernelCallError::Kernel(KernelStatus::OperationDenied))
             } else {
@@ -128,6 +154,197 @@ fn acquire(
         other => panic!("unexpected {other:?}"),
     });
     (result, events)
+}
+
+#[test]
+fn mm_start_backpressure_reuses_the_original_request_and_shared_attempt_limit() {
+    let buffer = handle(30, HandleType::Buffer);
+    let window = MmSystemMemoryReply::BulkBufferWindow {
+        buffer,
+        gva: 0x10000,
+        length: PACKAGE_RAW_READ_WINDOW_BYTES as u64,
+    };
+    let blocked = Err(KernelCallError::Kernel(KernelStatus::WouldBlock));
+    for refusals in 1..C3_BOOTSTRAP_MAX_REQUEST_ATTEMPTS {
+        let mut starts = 0;
+        let (result, events) = acquire_script(&[window], false, |event, _| {
+            if event != "start" {
+                return None;
+            }
+            starts += 1;
+            (starts <= refusals).then_some(blocked)
+        });
+        assert_eq!(result, Ok(buffer));
+        let mut expected = vec!["clock"];
+        for _ in 0..refusals {
+            expected.extend(["start", "yield"]);
+        }
+        expected.extend(["start", "wait", "take", "close"]);
+        assert_eq!(events, expected);
+    }
+
+    let pending = MmSystemMemoryReply::Failed(MmSystemMemoryProviderStatus::Pending);
+    let mut starts = 0;
+    let (result, events) = acquire_script(&[pending, window], false, |event, _| {
+        if event != "start" {
+            return None;
+        }
+        starts += 1;
+        (starts == 1 || starts == 3).then_some(blocked)
+    });
+    assert_eq!(result, Ok(buffer));
+    assert_eq!(
+        events,
+        [
+            "clock", "start", "yield", "start", "wait", "take", "close", "yield", "start", "yield",
+            "start", "wait", "take", "close"
+        ]
+    );
+
+    for final_pending in [false, true] {
+        let mut starts = 0;
+        let (result, events) = acquire_script(&[pending], false, |event, _| {
+            if event != "start" {
+                return None;
+            }
+            starts += 1;
+            (!final_pending || starts < C3_BOOTSTRAP_MAX_REQUEST_ATTEMPTS).then_some(blocked)
+        });
+        assert_eq!(starts, C3_BOOTSTRAP_MAX_REQUEST_ATTEMPTS);
+        assert_eq!(
+            result,
+            Err(KernelCallError::Kernel(if final_pending {
+                KernelStatus::ResourceExhausted
+            } else {
+                KernelStatus::WouldBlock
+            }))
+        );
+        assert_eq!(events.iter().filter(|&&e| e == "yield").count(), 3);
+        assert_eq!(
+            events.last(),
+            Some(&if final_pending { "close" } else { "start" })
+        );
+        assert_eq!(
+            events.iter().filter(|&&e| e == "wait").count(),
+            usize::from(final_pending)
+        );
+    }
+    let mut starts = 0;
+    let (result, events) = acquire_script(&[pending; 3], false, |event, _| {
+        if event != "start" {
+            return None;
+        }
+        starts += 1;
+        (starts == C3_BOOTSTRAP_MAX_REQUEST_ATTEMPTS).then_some(blocked)
+    });
+    assert_eq!(result, blocked.map(|_| buffer));
+    assert_eq!(starts, C3_BOOTSTRAP_MAX_REQUEST_ATTEMPTS);
+    assert_eq!(events.last(), Some(&"start"));
+    assert_eq!(events.iter().filter(|&&e| e == "yield").count(), 3);
+}
+
+#[test]
+fn mm_only_retries_canonical_start_wouldblock() {
+    for failure in [
+        KernelCallError::Kernel(KernelStatus::AuditUnavailable),
+        KernelCallError::Kernel(KernelStatus::OperationDenied),
+        KernelCallError::Kernel(KernelStatus::DeadlineExceeded),
+        KernelCallError::Kernel(KernelStatus::ClockEpochMismatch),
+        KernelCallError::NonCanonicalSuccess,
+    ] {
+        let (result, events) = acquire_script(&[], false, |event, _| {
+            (event == "start").then_some(Err(failure))
+        });
+        assert_eq!(result, Err(failure));
+        assert_eq!(events, ["clock", "start"]);
+    }
+    let (result, events) = acquire_script(&[], false, |event, _| {
+        (event == "start").then_some(Ok(KernelCallSuccess { words: [0; 3] }))
+    });
+    assert_eq!(result, Err(KernelCallError::NonCanonicalSuccess));
+    assert_eq!(events, ["clock", "start"]);
+
+    let blocked = Err(KernelCallError::Kernel(KernelStatus::WouldBlock));
+    for failed_event in ["clock", "yield", "wait", "take", "close"] {
+        let (result, events) = acquire_script(
+            &[MmSystemMemoryReply::Failed(
+                MmSystemMemoryProviderStatus::Pending,
+            )],
+            false,
+            |event, _| {
+                (event == failed_event || failed_event == "yield" && event == "start")
+                    .then_some(blocked)
+            },
+        );
+        if matches!(failed_event, "clock" | "yield") {
+            assert_eq!(result, blocked.map(|_| RawHandle::INVALID));
+            assert_eq!(
+                events,
+                if failed_event == "clock" {
+                    vec!["clock"]
+                } else {
+                    vec!["clock", "start", "yield"]
+                }
+            );
+        } else {
+            assert_eq!(result, Err(KernelCallError::NonCanonicalSuccess));
+            assert_eq!(events.iter().filter(|&&e| e == "start").count(), 1);
+            assert_eq!(events.last(), Some(&"close"));
+            assert!(!events.contains(&"yield"));
+        }
+    }
+}
+
+#[test]
+fn mm_terminal_delivery_backpressure_and_invalid_transport_do_not_restart() {
+    for invalid_transport in [false, true] {
+        let (result, events) = acquire_script(&[], false, |event, call| {
+            if event != "take" {
+                return None;
+            }
+            let DecodedKernelRequest::CapInvoke(cap) =
+                decode_request(call.call() as u64, call.words()).unwrap()
+            else {
+                panic!("expected TakeResult")
+            };
+            let envelope = InvocationResultEnvelope {
+                transport_status: KernelStatus::Success,
+                provider_status: 0,
+                delivery_status: if invalid_transport {
+                    KernelStatus::Success
+                } else {
+                    KernelStatus::WouldBlock
+                },
+                result_attachment_count: u8::from(!invalid_transport),
+                delivered_attachment_count: 0,
+                inline_words: [0; 2],
+                attachments: [RawHandle::INVALID; MAX_HANDLE_ATTACHMENTS as usize],
+            };
+            let output = unsafe {
+                core::slice::from_raw_parts_mut(
+                    cap.inline_words[0] as *mut u8,
+                    cap.inline_words[1] as usize,
+                )
+            };
+            let n = envelope.encode(output).unwrap();
+            if invalid_transport {
+                // Terminal transport WouldBlock is forbidden by the canonical envelope.
+                output[12..16].copy_from_slice(&(KernelStatus::WouldBlock as u32).to_le_bytes());
+            }
+            Some(Ok(KernelCallSuccess {
+                words: [n as u64, 0, 0],
+            }))
+        });
+        assert_eq!(
+            result,
+            Err(if invalid_transport {
+                KernelCallError::NonCanonicalSuccess
+            } else {
+                KernelCallError::Kernel(KernelStatus::WouldBlock)
+            })
+        );
+        assert_eq!(events, ["clock", "start", "wait", "take", "close"]);
+    }
 }
 
 #[test]

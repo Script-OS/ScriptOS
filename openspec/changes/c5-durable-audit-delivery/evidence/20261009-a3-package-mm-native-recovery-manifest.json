@@ -1,0 +1,847 @@
+{
+  "Native_Wait_pair_observed": false,
+  "actual_attempts": 2,
+  "actual_member_count": 94,
+  "actual_owner_window_bytes": 65536,
+  "actual_raw_member_bytes": 207607916,
+  "actual_retry_yields": 1,
+  "actual_same_Invocation_Take_and_Close_Success": true,
+  "all_original_members_stable_after_archive": true,
+  "all_parts_rejoined_and_all_members_sha256_verified": true,
+  "archive_runner_source": {
+    "bytes": 6185,
+    "mode": 420,
+    "path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/runners/a3-package-mm-native-recovery-v19-archive-v1.py",
+    "sha256": "b63ce5f84159c647f688c440626d021b667b8ea4ad18f865c96ff1d9d190f4d6"
+  },
+  "compressed_stream_bytes": 11251533,
+  "compressed_stream_sha256": "a486a1f50a33fd453c24fec4eb1584c06dec41b2818838846cf32dde0cab8baa",
+  "decompressed_tar_stream_bytes": 207687680,
+  "elapsed_seconds": 1.237363667,
+  "exact_reused_dependencies": {
+    "F1": {
+      "manifest": {
+        "bytes": 607756,
+        "mode": 420,
+        "path": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/c5-native-application-launch/evidence/20261009-f1-system9-restart-manifest.json",
+        "sha256": "2cc07f5f83b3d792e73e8a16992724c20eac9536c10c486829e15cb95d0990e8"
+      },
+      "parts": [
+        {
+          "bytes": 41943040,
+          "mode": 420,
+          "path": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/c5-native-application-launch/evidence/20261009-f1-system9-restart.tar.gz.part-001",
+          "sha256": "ae9c73457dc558b2f9c8956545e700ffa1c07e56d9a7e034ff050b73b3f2adf9"
+        },
+        {
+          "bytes": 22579803,
+          "mode": 420,
+          "path": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/c5-native-application-launch/evidence/20261009-f1-system9-restart.tar.gz.part-002",
+          "sha256": "8219aea1c7e28927e51f02ba029c4686990d3b71d4e63c1268be858885047931"
+        }
+      ],
+      "scope": "producer19/source634/host38/native/resource gates and strict first/second v19 pair; 68 libs and firmware are inherited by exact manifest/parts, not duplicated"
+    },
+    "d6": {
+      "manifest": {
+        "bytes": 55482,
+        "mode": 420,
+        "path": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/c5-durable-audit-delivery/evidence/20261009-a3-capsule-native-recovery-manifest.json",
+        "sha256": "c1838684afab4af43e1691b03bf5db709c1ad983ed0f204f45f8a2c322fa7a11"
+      },
+      "parts": [
+        {
+          "bytes": 10931866,
+          "mode": 420,
+          "path": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/c5-durable-audit-delivery/evidence/20261009-a3-capsule-native-recovery.tar.gz.part-001",
+          "sha256": "b0810771a1c75d1a308090ca5ec501de2df6a6464be006ea4968e10a8e613a96"
+        }
+      ],
+      "reused_members": [
+        {
+          "archive_path": "root-readback/a3-raw-and-mm-v3-independent-physical-readback-v1.json",
+          "bytes": 734908,
+          "category": "Root full stopped readback; MM portion explicitly not admitted by d6",
+          "mode": 420,
+          "sha256": "ca22f19a4d60fb7187934b0e37ed1d2de4ff370998c8d9a8243dbfe8e2b6d793",
+          "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-raw-and-mm-v3-independent-physical-readback-v1.json"
+        }
+      ],
+      "scope": "Raw failed-observer history plus root raw-and-MM-v3 readback; inherited as one sealed dependency, with Raw evidence retaining its finite scope"
+    }
+  },
+  "gzip_stream_read_to_eof_crc_checked": true,
+  "independent_owner_report": {
+    "bytes": 331806,
+    "mode": 384,
+    "path": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261008/a3-package-mm-native-recovery-v19-independent-v2/report.json",
+    "sha256": "896781ad15a418f555ea8d8fbfee37a39b908cde63f3a18ffa4c126d54ff53b1"
+  },
+  "inventory_sha256": "f6bcca71df71746cc22c7da5208da36d22e61a7b74875df86658af14d5ea5d06",
+  "maximum_part_bytes": 41943040,
+  "members": [
+    {
+      "archive_path": "additions/a3-native-mm-wire-decoder-v2/README.md",
+      "bytes": 1680,
+      "category": "actual finite MM stopped evidence, official decoder or preserved preparation failure",
+      "mode": 420,
+      "sha256": "2908be44ba06cc49900e70c79d311a1b640706057992590ce8e7cc0fb6474693",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-native-mm-wire-decoder-v2/README.md"
+    },
+    {
+      "archive_path": "additions/a3-native-mm-wire-decoder-v2/compile-receipt.json",
+      "bytes": 1838,
+      "category": "actual finite MM stopped evidence, official decoder or preserved preparation failure",
+      "mode": 420,
+      "sha256": "85242509dfa5b2a2c3921cdbbf4ceab1bbace2a693f2647c16048166f376a116",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-native-mm-wire-decoder-v2/compile-receipt.json"
+    },
+    {
+      "archive_path": "additions/a3-native-mm-wire-decoder-v2/compile-request.json",
+      "bytes": 40880,
+      "category": "actual finite MM stopped evidence, official decoder or preserved preparation failure",
+      "mode": 420,
+      "sha256": "53c742edec22fa36a6be47089b7ae79e74339248a4035e88afc6b78b0df83567",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-native-mm-wire-decoder-v2/compile-request.json"
+    },
+    {
+      "archive_path": "additions/a3-native-mm-wire-decoder-v2/compile-stderr.log",
+      "bytes": 536,
+      "category": "actual finite MM stopped evidence, official decoder or preserved preparation failure",
+      "mode": 420,
+      "sha256": "d564045f4ceb21e73fc46f542c71aadad4d64ac99cf08ea2c8181ea63ee85e3e",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-native-mm-wire-decoder-v2/compile-stderr.log"
+    },
+    {
+      "archive_path": "additions/a3-native-mm-wire-decoder-v2/compile-stdout.log",
+      "bytes": 0,
+      "category": "actual finite MM stopped evidence, official decoder or preserved preparation failure",
+      "mode": 420,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-native-mm-wire-decoder-v2/compile-stdout.log"
+    },
+    {
+      "archive_path": "additions/a3-native-mm-wire-decoder-v2/decode.rs",
+      "bytes": 4575,
+      "category": "actual finite MM stopped evidence, official decoder or preserved preparation failure",
+      "mode": 420,
+      "sha256": "0cff5254a2939a305304d29e87cd37bfaca7d748aebd0d514bca01f0dd80ce83",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-native-mm-wire-decoder-v2/decode.rs"
+    },
+    {
+      "archive_path": "additions/a3-native-mm-wire-decoder-v3/README.md",
+      "bytes": 1799,
+      "category": "actual finite MM stopped evidence, official decoder or preserved preparation failure",
+      "mode": 420,
+      "sha256": "a14a0311dd592a3afcec5fb020e94b4fd03c2b35d95b330926348752488e09f9",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-native-mm-wire-decoder-v3/README.md"
+    },
+    {
+      "archive_path": "additions/a3-native-mm-wire-decoder-v3/actual-failure-receipt-v1.json",
+      "bytes": 931,
+      "category": "actual finite MM stopped evidence, official decoder or preserved preparation failure",
+      "mode": 420,
+      "sha256": "b1e519df50be72e70bb8d7b4778863893580d694028e006648bdd9e584ca9140",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-native-mm-wire-decoder-v3/actual-failure-receipt-v1.json"
+    },
+    {
+      "archive_path": "additions/a3-native-mm-wire-decoder-v3/actual-failure-request-v1.json",
+      "bytes": 4113,
+      "category": "actual finite MM stopped evidence, official decoder or preserved preparation failure",
+      "mode": 420,
+      "sha256": "74545a7dfd6e797f94b1a9afdd9e2207c52d59814ed681fe7e17e53a5fde30fc",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-native-mm-wire-decoder-v3/actual-failure-request-v1.json"
+    },
+    {
+      "archive_path": "additions/a3-native-mm-wire-decoder-v3/actual-failure-stderr-v1.log",
+      "bytes": 0,
+      "category": "actual finite MM stopped evidence, official decoder or preserved preparation failure",
+      "mode": 420,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-native-mm-wire-decoder-v3/actual-failure-stderr-v1.log"
+    },
+    {
+      "archive_path": "additions/a3-native-mm-wire-decoder-v3/actual-failure-stdout-v1.log",
+      "bytes": 72,
+      "category": "actual finite MM stopped evidence, official decoder or preserved preparation failure",
+      "mode": 420,
+      "sha256": "bce08732158c1582bc158004339e280c925d94a1572a110d1f7d72386d3ea11f",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-native-mm-wire-decoder-v3/actual-failure-stdout-v1.log"
+    },
+    {
+      "archive_path": "additions/a3-native-mm-wire-decoder-v3/actual-mm-receipt-v1.json",
+      "bytes": 915,
+      "category": "actual finite MM stopped evidence, official decoder or preserved preparation failure",
+      "mode": 420,
+      "sha256": "a34716dfce3ab99018a63c1e42ea7d8ebb08c9e1448403eb95647420db3fecdb",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-native-mm-wire-decoder-v3/actual-mm-receipt-v1.json"
+    },
+    {
+      "archive_path": "additions/a3-native-mm-wire-decoder-v3/actual-mm-request-v1.json",
+      "bytes": 2785,
+      "category": "actual finite MM stopped evidence, official decoder or preserved preparation failure",
+      "mode": 420,
+      "sha256": "c368d5878b329b4a6adb897e33f816b02581c0169ab8067f7040025c537536f2",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-native-mm-wire-decoder-v3/actual-mm-request-v1.json"
+    },
+    {
+      "archive_path": "additions/a3-native-mm-wire-decoder-v3/actual-mm-stderr-v1.log",
+      "bytes": 0,
+      "category": "actual finite MM stopped evidence, official decoder or preserved preparation failure",
+      "mode": 420,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-native-mm-wire-decoder-v3/actual-mm-stderr-v1.log"
+    },
+    {
+      "archive_path": "additions/a3-native-mm-wire-decoder-v3/actual-mm-stdout-v1.log",
+      "bytes": 82,
+      "category": "actual finite MM stopped evidence, official decoder or preserved preparation failure",
+      "mode": 420,
+      "sha256": "274c7259ade582b3f6f2d7f536f54d9f7f4dd4ebd20085f79b365d20c07981a7",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-native-mm-wire-decoder-v3/actual-mm-stdout-v1.log"
+    },
+    {
+      "archive_path": "additions/a3-native-mm-wire-decoder-v3/compile-receipt.json",
+      "bytes": 1248,
+      "category": "actual finite MM stopped evidence, official decoder or preserved preparation failure",
+      "mode": 420,
+      "sha256": "fc2a83f068b6b90071322f6ea5ef7e55e327817eed84214dc992e343e476a8e4",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-native-mm-wire-decoder-v3/compile-receipt.json"
+    },
+    {
+      "archive_path": "additions/a3-native-mm-wire-decoder-v3/compile-request.json",
+      "bytes": 40880,
+      "category": "actual finite MM stopped evidence, official decoder or preserved preparation failure",
+      "mode": 420,
+      "sha256": "0a24b9e14ec4d023ac43fe89df1f86d6abd528911d1c9b9103578d54e3f5db30",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-native-mm-wire-decoder-v3/compile-request.json"
+    },
+    {
+      "archive_path": "additions/a3-native-mm-wire-decoder-v3/compile-stderr.log",
+      "bytes": 0,
+      "category": "actual finite MM stopped evidence, official decoder or preserved preparation failure",
+      "mode": 420,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-native-mm-wire-decoder-v3/compile-stderr.log"
+    },
+    {
+      "archive_path": "additions/a3-native-mm-wire-decoder-v3/compile-stdout.log",
+      "bytes": 0,
+      "category": "actual finite MM stopped evidence, official decoder or preserved preparation failure",
+      "mode": 420,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-native-mm-wire-decoder-v3/compile-stdout.log"
+    },
+    {
+      "archive_path": "additions/a3-native-mm-wire-decoder-v3/decode",
+      "bytes": 774504,
+      "category": "actual finite MM stopped evidence, official decoder or preserved preparation failure",
+      "mode": 493,
+      "sha256": "373e0254e76a15c431a92761baadc8ebd3d257f758eac0070e22eda7a9620ddd",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-native-mm-wire-decoder-v3/decode"
+    },
+    {
+      "archive_path": "additions/a3-native-mm-wire-decoder-v3/decode.rs",
+      "bytes": 4589,
+      "category": "actual finite MM stopped evidence, official decoder or preserved preparation failure",
+      "mode": 420,
+      "sha256": "b816919cf31a29d995f3a84de4af3c0a82f1ece2df0ec8f3a4e99561943b1f0d",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-native-mm-wire-decoder-v3/decode.rs"
+    },
+    {
+      "archive_path": "additions/a3-package-mm-caller-anchor-root-adoption-v1.json",
+      "bytes": 10352,
+      "category": "actual finite MM stopped evidence, official decoder or preserved preparation failure",
+      "mode": 420,
+      "sha256": "00440a9bf7c03b1e2f365a3d5eda57359bef480618d2faed6cae5f0567f3303e",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-package-mm-caller-anchor-root-adoption-v1.json"
+    },
+    {
+      "archive_path": "additions/a3-package-mm-caller-anchor-root-adoption-v2.json",
+      "bytes": 10625,
+      "category": "actual finite MM stopped evidence, official decoder or preserved preparation failure",
+      "mode": 420,
+      "sha256": "3f2ec39d3dcce6a76e81d56ba49f183c436880f79ec1aab380645dab913253f9",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-package-mm-caller-anchor-root-adoption-v2.json"
+    },
+    {
+      "archive_path": "additions/a3-package-mm-caller-anchor-v19-unrun/README.md",
+      "bytes": 5818,
+      "category": "actual finite MM stopped evidence, official decoder or preserved preparation failure",
+      "mode": 420,
+      "sha256": "f1fcaf62510d56240000054c4180254a458e455a316032223ae30ed2f55f4554",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-package-mm-caller-anchor-v19-unrun/README.md"
+    },
+    {
+      "archive_path": "additions/a3-package-mm-caller-anchor-v19-unrun/SHA256SUMS",
+      "bytes": 233,
+      "category": "actual finite MM stopped evidence, official decoder or preserved preparation failure",
+      "mode": 420,
+      "sha256": "369a9096b474f0357a16677c40a30153b71bc381546e7423f44a83f20e5d3769",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-package-mm-caller-anchor-v19-unrun/SHA256SUMS"
+    },
+    {
+      "archive_path": "additions/a3-package-mm-caller-anchor-v19-unrun/inputs.json",
+      "bytes": 26326,
+      "category": "actual finite MM stopped evidence, official decoder or preserved preparation failure",
+      "mode": 420,
+      "sha256": "fbc280f89b284f07eea6341c6414d87cac87cf5a1cc01e38621ce1aadf8dbdc5",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-package-mm-caller-anchor-v19-unrun/inputs.json"
+    },
+    {
+      "archive_path": "additions/a3-package-mm-caller-anchor-v19-unrun/inventory.py",
+      "bytes": 10230,
+      "category": "actual finite MM stopped evidence, official decoder or preserved preparation failure",
+      "mode": 420,
+      "sha256": "8bd82121fe14561066d5024900bc834575d8f118d5084eb2887f0d642ed9a665",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-package-mm-caller-anchor-v19-unrun/inventory.py"
+    },
+    {
+      "archive_path": "additions/f1-v19-mm-recovery-diagnostic-mi-v3-analysis-v1/README.md",
+      "bytes": 2911,
+      "category": "actual finite MM stopped evidence, official decoder or preserved preparation failure",
+      "mode": 420,
+      "sha256": "e7374840cf60c0a259c7c9a055d8e2c7ff5c195f3c19aeb85ea0f64a0ab29bef",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-v19-mm-recovery-diagnostic-mi-v3-analysis-v1/README.md"
+    },
+    {
+      "archive_path": "additions/f1-v19-mm-recovery-diagnostic-mi-v3-analysis-v1/SHA256SUMS",
+      "bytes": 234,
+      "category": "actual finite MM stopped evidence, official decoder or preserved preparation failure",
+      "mode": 420,
+      "sha256": "966db5039f98f95b72393ade233da6abedcdd1b18150bbc426c4a635213c04b1",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-v19-mm-recovery-diagnostic-mi-v3-analysis-v1/SHA256SUMS"
+    },
+    {
+      "archive_path": "additions/f1-v19-mm-recovery-diagnostic-mi-v3-analysis-v1/analysis.json",
+      "bytes": 5742,
+      "category": "actual finite MM stopped evidence, official decoder or preserved preparation failure",
+      "mode": 420,
+      "sha256": "c71ce61466eea72458639771682f0d05fc8fe2f2dce09a0514ce3fb443a183f4",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-v19-mm-recovery-diagnostic-mi-v3-analysis-v1/analysis.json"
+    },
+    {
+      "archive_path": "additions/f1-v19-mm-recovery-diagnostic-mi-v3-analysis-v1/inputs.json",
+      "bytes": 6660,
+      "category": "actual finite MM stopped evidence, official decoder or preserved preparation failure",
+      "mode": 420,
+      "sha256": "1dece2d676cd180100b58b904fa345270b4e287c7584ec8d09d1deda296999bb",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-v19-mm-recovery-diagnostic-mi-v3-analysis-v1/inputs.json"
+    },
+    {
+      "archive_path": "additions/f1-v19-mm-recovery-diagnostic-mi-v3-analysis-v2/README.md",
+      "bytes": 2768,
+      "category": "actual finite MM stopped evidence, official decoder or preserved preparation failure",
+      "mode": 420,
+      "sha256": "260e905a75672b0aa0f28c06e11e9bfc3e07e8671a2322cf10cc0b0ca063013d",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-v19-mm-recovery-diagnostic-mi-v3-analysis-v2/README.md"
+    },
+    {
+      "archive_path": "additions/f1-v19-mm-recovery-diagnostic-mi-v3-analysis-v2/SHA256SUMS",
+      "bytes": 234,
+      "category": "actual finite MM stopped evidence, official decoder or preserved preparation failure",
+      "mode": 420,
+      "sha256": "41d1aeb908ee899e4144fc338fed3c3aec1f3e3768b44ed9c1de24ee874dd644",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-v19-mm-recovery-diagnostic-mi-v3-analysis-v2/SHA256SUMS"
+    },
+    {
+      "archive_path": "additions/f1-v19-mm-recovery-diagnostic-mi-v3-analysis-v2/analysis.json",
+      "bytes": 4756,
+      "category": "actual finite MM stopped evidence, official decoder or preserved preparation failure",
+      "mode": 420,
+      "sha256": "fe403a7f3b87ed3095ced96f6c506ceffb2bb73fe3479a7dece08bdc252108f1",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-v19-mm-recovery-diagnostic-mi-v3-analysis-v2/analysis.json"
+    },
+    {
+      "archive_path": "additions/f1-v19-mm-recovery-diagnostic-mi-v3-analysis-v2/inputs.json",
+      "bytes": 10918,
+      "category": "actual finite MM stopped evidence, official decoder or preserved preparation failure",
+      "mode": 420,
+      "sha256": "280a50e36de47aab2bbd29349e5eca3723ea4b7f3b3cbea1218506dcbd59324a",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-v19-mm-recovery-diagnostic-mi-v3-analysis-v2/inputs.json"
+    },
+    {
+      "archive_path": "additions/f1-v19-mm-recovery-diagnostic-mi-v3/capsule-edge-stderr.log",
+      "bytes": 0,
+      "category": "actual finite MM stopped evidence, official decoder or preserved preparation failure",
+      "mode": 420,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-v19-mm-recovery-diagnostic-mi-v3/capsule-edge-stderr.log"
+    },
+    {
+      "archive_path": "additions/f1-v19-mm-recovery-diagnostic-mi-v3/capsule-edge-stdout.log",
+      "bytes": 477,
+      "category": "actual finite MM stopped evidence, official decoder or preserved preparation failure",
+      "mode": 420,
+      "sha256": "357e25d603c59921d197cccc04d0e06f5cca62eae2645b7e30c198e11c9109f7",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-v19-mm-recovery-diagnostic-mi-v3/capsule-edge-stdout.log"
+    },
+    {
+      "archive_path": "additions/f1-v19-mm-recovery-diagnostic-mi-v3/diagnostic-events.jsonl",
+      "bytes": 11076,
+      "category": "actual finite MM stopped evidence, official decoder or preserved preparation failure",
+      "mode": 420,
+      "sha256": "1f99de90217ccfd84b7f49624948f125332b454beb2a507ef554bbd99ead4ffe",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-v19-mm-recovery-diagnostic-mi-v3/diagnostic-events.jsonl"
+    },
+    {
+      "archive_path": "additions/f1-v19-mm-recovery-diagnostic-mi-v3/diagnostic-hooks.py",
+      "bytes": 9950,
+      "category": "actual finite MM stopped evidence, official decoder or preserved preparation failure",
+      "mode": 420,
+      "sha256": "5d68aac7b5892a4c87eb5bb868f084d36dc36fa4e6b08d27ec9302a7c095c0ac",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-v19-mm-recovery-diagnostic-mi-v3/diagnostic-hooks.py"
+    },
+    {
+      "archive_path": "additions/f1-v19-mm-recovery-diagnostic-mi-v3/diagnostic-symbols.json",
+      "bytes": 2458,
+      "category": "actual finite MM stopped evidence, official decoder or preserved preparation failure",
+      "mode": 420,
+      "sha256": "6fa9d822dda55de045b5779cedbb16eb6eb997c3b6429d98ee3cb932d15d4b1f",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-v19-mm-recovery-diagnostic-mi-v3/diagnostic-symbols.json"
+    },
+    {
+      "archive_path": "additions/f1-v19-mm-recovery-diagnostic-mi-v3/events.jsonl",
+      "bytes": 2190,
+      "category": "actual finite MM stopped evidence, official decoder or preserved preparation failure",
+      "mode": 420,
+      "sha256": "7f5e4ebdba971620e4fe381c8f7ad9803155c4edd5722ee9fccce79775133c1b",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-v19-mm-recovery-diagnostic-mi-v3/events.jsonl"
+    },
+    {
+      "archive_path": "additions/f1-v19-mm-recovery-diagnostic-mi-v3/gdb-mi.log",
+      "bytes": 12309,
+      "category": "actual finite MM stopped evidence, official decoder or preserved preparation failure",
+      "mode": 420,
+      "sha256": "8893f04f17033cff0ef32257b876d21ce6f88f27938e2d95f974603b3d9586af",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-v19-mm-recovery-diagnostic-mi-v3/gdb-mi.log"
+    },
+    {
+      "archive_path": "additions/f1-v19-mm-recovery-diagnostic-mi-v3/kernel-symbols-stderr.log",
+      "bytes": 0,
+      "category": "actual finite MM stopped evidence, official decoder or preserved preparation failure",
+      "mode": 420,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-v19-mm-recovery-diagnostic-mi-v3/kernel-symbols-stderr.log"
+    },
+    {
+      "archive_path": "additions/f1-v19-mm-recovery-diagnostic-mi-v3/kernel-symbols-stdout.log",
+      "bytes": 1141012,
+      "category": "actual finite MM stopped evidence, official decoder or preserved preparation failure",
+      "mode": 420,
+      "sha256": "2ac85d8ad33059c10389373c6e1a650236fe149ff61576c18e8854684fd14a69",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-v19-mm-recovery-diagnostic-mi-v3/kernel-symbols-stdout.log"
+    },
+    {
+      "archive_path": "additions/f1-v19-mm-recovery-diagnostic-mi-v3/mi-commands.jsonl",
+      "bytes": 3279,
+      "category": "actual finite MM stopped evidence, official decoder or preserved preparation failure",
+      "mode": 420,
+      "sha256": "7957c573c615d2fdb3dc913a24c347b8b22844f290e18a26f5a73c05e03d0140",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-v19-mm-recovery-diagnostic-mi-v3/mi-commands.jsonl"
+    },
+    {
+      "archive_path": "additions/f1-v19-mm-recovery-diagnostic-mi-v3/observer-config.json",
+      "bytes": 1119,
+      "category": "actual finite MM stopped evidence, official decoder or preserved preparation failure",
+      "mode": 420,
+      "sha256": "438c21c5241105ad057d1a303fbf34ac5ebc5aeadf8d08eb11601d95e3b9a603",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-v19-mm-recovery-diagnostic-mi-v3/observer-config.json"
+    },
+    {
+      "archive_path": "additions/f1-v19-mm-recovery-diagnostic-mi-v3/observer.py",
+      "bytes": 4836,
+      "category": "actual finite MM stopped evidence, official decoder or preserved preparation failure",
+      "mode": 420,
+      "sha256": "f54ccff3e69bd56b4d4d92c2f7965d3cb8223d54f5fff0d6218f44ac59327433",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-v19-mm-recovery-diagnostic-mi-v3/observer.py"
+    },
+    {
+      "archive_path": "additions/f1-v19-mm-recovery-diagnostic-mi-v3/qemu.log",
+      "bytes": 4051,
+      "category": "actual finite MM stopped evidence, official decoder or preserved preparation failure",
+      "mode": 420,
+      "sha256": "8fffc3ce276d15351dc6f4c497e585e4a073231dabf5a0c29ac0b58825399bb5",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-v19-mm-recovery-diagnostic-mi-v3/qemu.log"
+    },
+    {
+      "archive_path": "additions/f1-v19-mm-recovery-diagnostic-mi-v3/receipt.json",
+      "bytes": 8002,
+      "category": "actual finite MM stopped evidence, official decoder or preserved preparation failure",
+      "mode": 420,
+      "sha256": "f03ab4dc86d4afac23189fd66da76bf54afa8bf3f2147f36f660c6062863de85",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-v19-mm-recovery-diagnostic-mi-v3/receipt.json"
+    },
+    {
+      "archive_path": "additions/f1-v19-mm-recovery-diagnostic-mi-v3/request.json",
+      "bytes": 260048,
+      "category": "actual finite MM stopped evidence, official decoder or preserved preparation failure",
+      "mode": 420,
+      "sha256": "fa213b0b4a07c1572a53106dcd0f37bb6ec304acb3b160bf40121995eb3e0a31",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-v19-mm-recovery-diagnostic-mi-v3/request.json"
+    },
+    {
+      "archive_path": "additions/f1-v19-mm-recovery-diagnostic-mi-v3/run.raw",
+      "bytes": 100663296,
+      "category": "actual finite MM stopped evidence, official decoder or preserved preparation failure",
+      "mode": 420,
+      "sha256": "e2cbe5f2060575415c0f2618aadb4a46e15f42db96b9a005cac87e5383369554",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-v19-mm-recovery-diagnostic-mi-v3/run.raw"
+    },
+    {
+      "archive_path": "additions/f1-v19-mm-recovery-diagnostic-mi-v4/capsule-edge-stderr.log",
+      "bytes": 0,
+      "category": "actual finite MM stopped evidence, official decoder or preserved preparation failure",
+      "mode": 420,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-v19-mm-recovery-diagnostic-mi-v4/capsule-edge-stderr.log"
+    },
+    {
+      "archive_path": "additions/f1-v19-mm-recovery-diagnostic-mi-v4/capsule-edge-stdout.log",
+      "bytes": 477,
+      "category": "actual finite MM stopped evidence, official decoder or preserved preparation failure",
+      "mode": 420,
+      "sha256": "357e25d603c59921d197cccc04d0e06f5cca62eae2645b7e30c198e11c9109f7",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-v19-mm-recovery-diagnostic-mi-v4/capsule-edge-stdout.log"
+    },
+    {
+      "archive_path": "additions/f1-v19-mm-recovery-diagnostic-mi-v4/diagnostic-events.jsonl",
+      "bytes": 18986,
+      "category": "actual finite MM stopped evidence, official decoder or preserved preparation failure",
+      "mode": 420,
+      "sha256": "f7c434b5d7446d5894642f87a1447b5fbb2f43ef60ea55a949bbf29cd749b656",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-v19-mm-recovery-diagnostic-mi-v4/diagnostic-events.jsonl"
+    },
+    {
+      "archive_path": "additions/f1-v19-mm-recovery-diagnostic-mi-v4/diagnostic-hooks.py",
+      "bytes": 14032,
+      "category": "actual finite MM stopped evidence, official decoder or preserved preparation failure",
+      "mode": 420,
+      "sha256": "3f3236a84a93228b447e2e654161538fdfeb23dc97836ef7476fd2710076f7c8",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-v19-mm-recovery-diagnostic-mi-v4/diagnostic-hooks.py"
+    },
+    {
+      "archive_path": "additions/f1-v19-mm-recovery-diagnostic-mi-v4/diagnostic-symbols.json",
+      "bytes": 566012,
+      "category": "actual finite MM stopped evidence, official decoder or preserved preparation failure",
+      "mode": 420,
+      "sha256": "69f9706b911b11a96c9f7c16e0a8fb5125132cc46eb5fc653e680f13318d5d4a",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-v19-mm-recovery-diagnostic-mi-v4/diagnostic-symbols.json"
+    },
+    {
+      "archive_path": "additions/f1-v19-mm-recovery-diagnostic-mi-v4/events.jsonl",
+      "bytes": 2190,
+      "category": "actual finite MM stopped evidence, official decoder or preserved preparation failure",
+      "mode": 420,
+      "sha256": "7f5e4ebdba971620e4fe381c8f7ad9803155c4edd5722ee9fccce79775133c1b",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-v19-mm-recovery-diagnostic-mi-v4/events.jsonl"
+    },
+    {
+      "archive_path": "additions/f1-v19-mm-recovery-diagnostic-mi-v4/gdb-mi.log",
+      "bytes": 13119,
+      "category": "actual finite MM stopped evidence, official decoder or preserved preparation failure",
+      "mode": 420,
+      "sha256": "5e0c6678c98c59f578912f04e06fd63abddc9632f7d5a4a356d836237b73787e",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-v19-mm-recovery-diagnostic-mi-v4/gdb-mi.log"
+    },
+    {
+      "archive_path": "additions/f1-v19-mm-recovery-diagnostic-mi-v4/kernel-symbols-stderr.log",
+      "bytes": 0,
+      "category": "actual finite MM stopped evidence, official decoder or preserved preparation failure",
+      "mode": 420,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-v19-mm-recovery-diagnostic-mi-v4/kernel-symbols-stderr.log"
+    },
+    {
+      "archive_path": "additions/f1-v19-mm-recovery-diagnostic-mi-v4/kernel-symbols-stdout.log",
+      "bytes": 1141012,
+      "category": "actual finite MM stopped evidence, official decoder or preserved preparation failure",
+      "mode": 420,
+      "sha256": "2ac85d8ad33059c10389373c6e1a650236fe149ff61576c18e8854684fd14a69",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-v19-mm-recovery-diagnostic-mi-v4/kernel-symbols-stdout.log"
+    },
+    {
+      "archive_path": "additions/f1-v19-mm-recovery-diagnostic-mi-v4/mi-commands.jsonl",
+      "bytes": 3272,
+      "category": "actual finite MM stopped evidence, official decoder or preserved preparation failure",
+      "mode": 420,
+      "sha256": "6bc21b3813739b092d7fa24982c7c24411275086dad3772cc3b66a3d89061874",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-v19-mm-recovery-diagnostic-mi-v4/mi-commands.jsonl"
+    },
+    {
+      "archive_path": "additions/f1-v19-mm-recovery-diagnostic-mi-v4/observer-config.json",
+      "bytes": 1119,
+      "category": "actual finite MM stopped evidence, official decoder or preserved preparation failure",
+      "mode": 420,
+      "sha256": "438c21c5241105ad057d1a303fbf34ac5ebc5aeadf8d08eb11601d95e3b9a603",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-v19-mm-recovery-diagnostic-mi-v4/observer-config.json"
+    },
+    {
+      "archive_path": "additions/f1-v19-mm-recovery-diagnostic-mi-v4/observer.py",
+      "bytes": 4836,
+      "category": "actual finite MM stopped evidence, official decoder or preserved preparation failure",
+      "mode": 420,
+      "sha256": "f54ccff3e69bd56b4d4d92c2f7965d3cb8223d54f5fff0d6218f44ac59327433",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-v19-mm-recovery-diagnostic-mi-v4/observer.py"
+    },
+    {
+      "archive_path": "additions/f1-v19-mm-recovery-diagnostic-mi-v4/qemu.log",
+      "bytes": 4051,
+      "category": "actual finite MM stopped evidence, official decoder or preserved preparation failure",
+      "mode": 420,
+      "sha256": "948580b118d84db36c91103cda203bf20eaac27b88719a6e487345d40cf71265",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-v19-mm-recovery-diagnostic-mi-v4/qemu.log"
+    },
+    {
+      "archive_path": "additions/f1-v19-mm-recovery-diagnostic-mi-v4/receipt.json",
+      "bytes": 8009,
+      "category": "actual finite MM stopped evidence, official decoder or preserved preparation failure",
+      "mode": 420,
+      "sha256": "42e3db87c87975e1404d85f26f982e67f7497491d1fa10fc8c17075b23501fbe",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-v19-mm-recovery-diagnostic-mi-v4/receipt.json"
+    },
+    {
+      "archive_path": "additions/f1-v19-mm-recovery-diagnostic-mi-v4/request.json",
+      "bytes": 260056,
+      "category": "actual finite MM stopped evidence, official decoder or preserved preparation failure",
+      "mode": 420,
+      "sha256": "1694ebd928a656709e05e40819367d7bb425aabe3cc8340251c2390f49158eb7",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-v19-mm-recovery-diagnostic-mi-v4/request.json"
+    },
+    {
+      "archive_path": "additions/f1-v19-mm-recovery-diagnostic-mi-v4/run.raw",
+      "bytes": 100663296,
+      "category": "actual finite MM stopped evidence, official decoder or preserved preparation failure",
+      "mode": 420,
+      "sha256": "c7cafdafe67cfc334b52b3955555275e25a7072c06f911f096e78d10f620e48a",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-v19-mm-recovery-diagnostic-mi-v4/run.raw"
+    },
+    {
+      "archive_path": "additions/f1-v19-package-mm-owner-window-adoption-v1.json",
+      "bytes": 9024,
+      "category": "actual finite MM stopped evidence, official decoder or preserved preparation failure",
+      "mode": 420,
+      "sha256": "6bb1f18581ddc64a8d92c165a6a543c6a366924b72c4965cd506324ac92fbe65",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-v19-package-mm-owner-window-adoption-v1.json"
+    },
+    {
+      "archive_path": "additions/f1-v19-package-mm-window-adopt-stderr-v1.log",
+      "bytes": 0,
+      "category": "actual finite MM stopped evidence, official decoder or preserved preparation failure",
+      "mode": 420,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-v19-package-mm-window-adopt-stderr-v1.log"
+    },
+    {
+      "archive_path": "additions/f1-v19-package-mm-window-adopt-stdout-v1.log",
+      "bytes": 2705,
+      "category": "actual finite MM stopped evidence, official decoder or preserved preparation failure",
+      "mode": 420,
+      "sha256": "493504ac131290e4251f2e6c10fcfdf35e0b0ac515da223d541cebf46526fbb2",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-v19-package-mm-window-adopt-stdout-v1.log"
+    },
+    {
+      "archive_path": "additions/runners/f1-v19-mm-recovery-diagnostic-hooks-v3.py",
+      "bytes": 9950,
+      "category": "actual finite MM stopped evidence, official decoder or preserved preparation failure",
+      "mode": 420,
+      "sha256": "5d68aac7b5892a4c87eb5bb868f084d36dc36fa4e6b08d27ec9302a7c095c0ac",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/runners/f1-v19-mm-recovery-diagnostic-hooks-v3.py"
+    },
+    {
+      "archive_path": "additions/runners/f1-v19-mm-recovery-diagnostic-hooks-v4.py",
+      "bytes": 14032,
+      "category": "actual finite MM stopped evidence, official decoder or preserved preparation failure",
+      "mode": 420,
+      "sha256": "3f3236a84a93228b447e2e654161538fdfeb23dc97836ef7476fd2710076f7c8",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/runners/f1-v19-mm-recovery-diagnostic-hooks-v4.py"
+    },
+    {
+      "archive_path": "additions/runners/f1-v19-mm-recovery-diagnostic-mi-v3.py",
+      "bytes": 13708,
+      "category": "actual finite MM stopped evidence, official decoder or preserved preparation failure",
+      "mode": 420,
+      "sha256": "8f3a4dae127cbd4b220f1df5d35f6ecaf681ca712b75f4a76213c4cb4574bcf1",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/runners/f1-v19-mm-recovery-diagnostic-mi-v3.py"
+    },
+    {
+      "archive_path": "additions/runners/f1-v19-mm-recovery-diagnostic-mi-v4.py",
+      "bytes": 14602,
+      "category": "actual finite MM stopped evidence, official decoder or preserved preparation failure",
+      "mode": 420,
+      "sha256": "56ae1dcc04603f0b61886771fb4aa333c4df5884c7dba6cc3b0b7c97d979ae57",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/runners/f1-v19-mm-recovery-diagnostic-mi-v4.py"
+    },
+    {
+      "archive_path": "additions/runners/f1-v19-package-mm-window-adopt-v1.py",
+      "bytes": 8804,
+      "category": "actual finite MM stopped evidence, official decoder or preserved preparation failure",
+      "mode": 420,
+      "sha256": "958c3fbd2a7302920157aec585e2d94245a834729567bee897f88ce6631c744d",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/runners/f1-v19-package-mm-window-adopt-v1.py"
+    },
+    {
+      "archive_path": "archive-tools/a3-package-mm-native-recovery-v19-archive-v1.py",
+      "bytes": 6185,
+      "category": "actual Root seal source",
+      "mode": 420,
+      "sha256": "b63ce5f84159c647f688c440626d021b667b8ea4ad18f865c96ff1d9d190f4d6",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/runners/a3-package-mm-native-recovery-v19-archive-v1.py"
+    },
+    {
+      "archive_path": "archive-tools/seal_evidence_system9_v2.py",
+      "bytes": 4744,
+      "category": "actual Root seal source",
+      "mode": 420,
+      "sha256": "b6371a23ed2517b112ba0a435d6e46a159b4dc44cc2878e630ed17d17b039dc4",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/runners/seal_evidence_system9_v2.py"
+    },
+    {
+      "archive_path": "committed-dependencies/F1/20261009-f1-system9-restart-manifest.json",
+      "bytes": 607756,
+      "category": "exact reused sealed dependency manifest; parts not duplicated",
+      "mode": 420,
+      "sha256": "2cc07f5f83b3d792e73e8a16992724c20eac9536c10c486829e15cb95d0990e8",
+      "source_path": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/c5-native-application-launch/evidence/20261009-f1-system9-restart-manifest.json"
+    },
+    {
+      "archive_path": "committed-dependencies/d6/20261009-a3-capsule-native-recovery-manifest.json",
+      "bytes": 55482,
+      "category": "exact reused sealed dependency manifest; parts not duplicated",
+      "mode": 420,
+      "sha256": "c1838684afab4af43e1691b03bf5db709c1ad983ed0f204f45f8a2c322fa7a11",
+      "source_path": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/c5-durable-audit-delivery/evidence/20261009-a3-capsule-native-recovery-manifest.json"
+    },
+    {
+      "archive_path": "curation-history/a3-package-mm-native-recovery-v19-closure-draft-v1/README.md",
+      "bytes": 2679,
+      "category": "UNRUN Luna inventory; Root completes exact d6 part and independent report binding",
+      "mode": 420,
+      "sha256": "861742a22cca60419fc25b12ac7a44b721c5faaf60f86435018391a6f3ac691e",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-package-mm-native-recovery-v19-closure-draft-v1/README.md"
+    },
+    {
+      "archive_path": "curation-history/a3-package-mm-native-recovery-v19-closure-draft-v1/SHA256SUMS",
+      "bytes": 165,
+      "category": "UNRUN Luna inventory; Root completes exact d6 part and independent report binding",
+      "mode": 420,
+      "sha256": "0a8d60ed5660c9349ad4a38ad13793897acef1cfb1bbda3f3c4f98db79f6dd2a",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-package-mm-native-recovery-v19-closure-draft-v1/SHA256SUMS"
+    },
+    {
+      "archive_path": "curation-history/a3-package-mm-native-recovery-v19-closure-draft-v1/candidate-members.json",
+      "bytes": 66778,
+      "category": "UNRUN Luna inventory; Root completes exact d6 part and independent report binding",
+      "mode": 420,
+      "sha256": "8ec6c2987a1329003cf72287773ec28dbb0bc4fa01fe8debd2aee139ecf52164",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-package-mm-native-recovery-v19-closure-draft-v1/candidate-members.json"
+    },
+    {
+      "archive_path": "dependency-independent/d6-archive/reader-attempt-1-result.json",
+      "bytes": 356,
+      "category": "independent exact d6 archive dependency gate and preserved preparations",
+      "mode": 384,
+      "sha256": "a346067e22937ab7d6ef13a9e1ac1c88c79aecb536a389c0cb99a93ceeba1489",
+      "source_path": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261008/a3-capsule-recovery-v19-archive-independent-v1/reader-attempt-1-result.json"
+    },
+    {
+      "archive_path": "dependency-independent/d6-archive/reader-attempt-1.py",
+      "bytes": 12849,
+      "category": "independent exact d6 archive dependency gate and preserved preparations",
+      "mode": 384,
+      "sha256": "2bce517bf68e5c4efc82fa58bf70b71144c544086be706e9188a8eed16e19f8b",
+      "source_path": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261008/a3-capsule-recovery-v19-archive-independent-v1/reader-attempt-1.py"
+    },
+    {
+      "archive_path": "dependency-independent/d6-archive/reader.py",
+      "bytes": 13086,
+      "category": "independent exact d6 archive dependency gate and preserved preparations",
+      "mode": 384,
+      "sha256": "20d45714fc54d831363c3ca3b0f2c7c3793ff3d70b467939b57f694980df5fd6",
+      "source_path": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261008/a3-capsule-recovery-v19-archive-independent-v1/reader.py"
+    },
+    {
+      "archive_path": "dependency-independent/d6-archive/report.json",
+      "bytes": 51869,
+      "category": "independent exact d6 archive dependency gate and preserved preparations",
+      "mode": 384,
+      "sha256": "acc92176b22044d18e018372d12c00692528709ff33b9aaeae1c4b9e210cf829",
+      "source_path": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261008/a3-capsule-recovery-v19-archive-independent-v1/report.json"
+    },
+    {
+      "archive_path": "evidence-note/20261009-a3-package-mm-native-recovery.md",
+      "bytes": 4174,
+      "category": "Root finite note before seal appendix",
+      "mode": 420,
+      "sha256": "79be30626a5dd3c02c33479ccec4abbfb14cc8a39a2efb63d8cd217062f04050",
+      "source_path": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/c5-durable-audit-delivery/evidence/20261009-a3-package-mm-native-recovery.md"
+    },
+    {
+      "archive_path": "independent/MM-owner-recovery-v4/reader.py",
+      "bytes": 21761,
+      "category": "independent finite v4 owner-window recovery admission",
+      "mode": 384,
+      "sha256": "5a3a1ba35b56b1d965a97402ae0ef6bdee2d85fe40a8b7daffab89cb4083c6bd",
+      "source_path": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261008/a3-package-mm-native-recovery-v19-independent-v2/reader.py"
+    },
+    {
+      "archive_path": "independent/MM-owner-recovery-v4/report.json",
+      "bytes": 331806,
+      "category": "independent finite v4 owner-window recovery admission",
+      "mode": 384,
+      "sha256": "896781ad15a418f555ea8d8fbfee37a39b908cde63f3a18ffa4c126d54ff53b1",
+      "source_path": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261008/a3-package-mm-native-recovery-v19-independent-v2/report.json"
+    },
+    {
+      "archive_path": "openspec-contract/implementation-plan.md",
+      "bytes": 46641,
+      "category": "d7 finite closure and separately open caller/pressure debts",
+      "mode": 420,
+      "sha256": "e4f04f230c63e2b50f7fea75b54fc2aa2e3d4346fb6c2f5f1fd438757c3d3467",
+      "source_path": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/c5-durable-audit-delivery/implementation-plan.md"
+    },
+    {
+      "archive_path": "openspec-contract/tasks.md",
+      "bytes": 11673,
+      "category": "d7 finite closure and separately open caller/pressure debts",
+      "mode": 420,
+      "sha256": "b2c7463ce05381df79831edce2a6bf82b7509790cda9d3c13282813b0df7199d",
+      "source_path": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/c5-durable-audit-delivery/tasks.md"
+    },
+    {
+      "archive_path": "root-readback/a3-capsule-archive-independent-physical-readback-v1.json",
+      "bytes": 60179,
+      "category": "Root full physical independent report readback",
+      "mode": 420,
+      "sha256": "ef52bb06d5aa463e165e3952033a98991a38869ea4b032b17fd691ab6b498187",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-capsule-archive-independent-physical-readback-v1.json"
+    },
+    {
+      "archive_path": "root-readback/a3-package-mm-v4-independent-physical-readback-v1.json",
+      "bytes": 385052,
+      "category": "Root full physical independent report readback",
+      "mode": 420,
+      "sha256": "81279f05b80a22d906da6345ebc1e0d1094d53b0e241f514c070302afe5278c7",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-package-mm-v4-independent-physical-readback-v1.json"
+    }
+  ],
+  "one_committed_Audit_Drain_sample": true,
+  "original_observer_later_Heap_poll_limit_failure_retained": true,
+  "parts": [
+    {
+      "bytes": 11251533,
+      "path": "openspec/changes/c5-durable-audit-delivery/evidence/20261009-a3-package-mm-native-recovery.tar.gz.part-001",
+      "sha256": "a486a1f50a33fd453c24fec4eb1584c06dec41b2818838846cf32dde0cab8baa"
+    }
+  ],
+  "payload_member_count": 93,
+  "root_MM_adoption": {
+    "bytes": 9024,
+    "mode": 420,
+    "path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-v19-package-mm-owner-window-adoption-v1.json",
+    "sha256": "6bb1f18581ddc64a8d92c165a6a543c6a366924b72c4965cd506324ac92fbe65"
+  },
+  "scope": "A3 2.3d.7 finite Package MM owner-window Start retry only",
+  "source634_current_producer19_exact": true,
+  "strict_diagnostic_PASS_Package_Ready_full_pressure_or_M1_accepted": false
+}
