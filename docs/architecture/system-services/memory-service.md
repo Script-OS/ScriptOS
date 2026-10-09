@@ -2333,3 +2333,27 @@ Cancel先终局则abort原未发布Invocation；Start先commit则按原MM journa
 整个request从未Start的退休、owned descriptor Close、exact本地cleanup及随后服务，
 由package-query-memory-lifecycle的1.2c另行处理；当前Invocation INVALID或单次拒Start
 均不能证明整个request没有effect。
+
+### Package query 未开始请求的退休（2026-10-10，D122 补充）
+
+1.2c 在原唯一 Pending 保留整个 request 的 sticky Start 历史：执行成功形状或歧义在
+handle解码前标记可能effect，并跨Invocation Close/重试保留。只有规范Kernel拒绝保留
+未开始；不能凭INVALID或一次拒绝退休旧unknown。原heap先核guarded query exact
+Commit/Decommit的request/reservation/range/action与sole BackingChange，再核未开始、
+Clock/Snapshot/Start、无Invocation/reply/poison。owned snapshot Close规范成功后consume
+原Pending并abort同一本地预备改动；Close失败保留原custody，不发Decommit/Release或
+构造MM reply。high_water不回退，MM原序列接受更高authenticated ID并拒绝旧ID。
+
+普通poll及清理时的snapshot Close失败保存DescriptorClose typed cause，query driver
+立即返回，不因其DeadlineExceeded status误作query准入失败、再试Close或退休；bootstrap
+None仍沿原bounded retry policy。malformed Close继续poison，不能猜测句柄已释放。
+
+仅实际退休后的AlreadyCompleted/DeadlineExceeded保持原typed cause，经Ready、query
+binding与MM/local quiescent点返回null；epoch、身份、协议及旧unknown仍fatal。allocation
+最多64普通poll及一次确定终局Invocation Close或未开始snapshot Close，两者互斥，总
+syscall上限65；finish-pending合同不扩大，历史64/65call证据不追认新清理路径。
+
+quiescent query Drop仅调用原allocator dealloc，保留committed backing、commitment与
+resident供后续query复用，不发新的Decommit。query外原empty-page维护继续。失败query
+不Describe/copy caller Buffer，原Reply.Commit的AlreadyCompleted/DeadlineExceeded是
+terminal而非provider死亡。实际Native同provider恢复及句柄收束仍由2.2/2.3验收。

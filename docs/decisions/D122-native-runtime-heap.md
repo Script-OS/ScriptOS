@@ -97,3 +97,21 @@ commit，不借用 delegation 的预算、origin 或 depth。规范见
 即使新 request 从未成功 Start，当前拒绝仍会使 Package走原fatal；这是明确的可用性
 缺口，不能宣称取消后服务复用。确定无effect退休/描述符关闭/本地清理与复用由同一
 OpenSpec的独立1.2c处理，完整1.2保持开放；容量恢复2.2独立验收。
+
+## 2026-10-10 补充：query 未开始请求的本地退休
+
+1.2c 复用原 Pending 的整个 request Start 历史，任何成功形状或歧义在 handle 解码前
+即锁定可能有 effect，跨 Close/重试保留。规范拒绝与前次 INVALID 均不能擦除此历史。
+仅 guarded query 的 exact Commit/Decommit、无任何可能 Start 且 owned snapshot Close
+成功，才可退休 request 并 abort 原 local prepared change；high_water 不回退，不伪造
+provider reply。原 MM 允许更高 ID 的空档。旧 unknown 与 Close 失败继续 quarantine/fatal。
+
+snapshot Close 的错误保存操作来源；即使返回 DeadlineExceeded 也不是 query 到期准入
+拒绝。query driver 立即返回且不再试 Close，bootstrap None 的原 bounded retry 不变。
+
+allocation 的64普通poll之外，至多一次已确定终局 Invocation Close或本次未开始请求
+的 snapshot Close；两种资格互斥，总上限仍65。仅实际退休后的 cancellation/expiry
+可由 Ready query 在 quiescent 点返回 null，epoch/身份/协议失败仍沿原出口。
+query Drop 使用原 allocator free，保留已 committed backing供后续 query复用，不发新
+Decommit；query外显式维护不变。这不表示 commitment/resident 已返还 MM，完整 Native
+Buffer/句柄与后续同 provider 服务仍由 OpenSpec 2.2/2.3 实际验收。

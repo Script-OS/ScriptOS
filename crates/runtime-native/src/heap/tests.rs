@@ -1,7 +1,7 @@
 extern crate std;
 use super::*;
 use crate::memory::tests::{client, FakeMm};
-use shared::kernel_abi::{AbsoluteDeadline, KernelStatus};
+use shared::kernel_abi::{decode_request, AbsoluteDeadline, DecodedKernelRequest, KernelStatus};
 use shared::memory_service::MmSystemMemoryProviderStatus as Status;
 use std::alloc::Layout;
 use std::vec::Vec;
@@ -428,5 +428,228 @@ fn expired_outer_end_preserves_prepared_commit_and_does_not_start_mm() {
             heap.set_outer_deadline(None),
             Err(Error::Memory(crate::memory::Error::Busy))
         );
+    });
+}
+
+#[test]
+fn exact_guarded_commit_retirement_preserves_change_until_snapshot_close() {
+    with_heap(1, |heap, mm| {
+        drive(heap, mm); // Reserve request 2.
+        let guard = crate::memory::tests::handle(shared::kernel_abi::HandleType::Reply);
+        heap.set_query_binding(Some((AbsoluteDeadline::new(2000, 1), guard)))
+            .unwrap();
+        mm.query_guard = Some(guard);
+        mm.query_cancelled = true;
+        assert_eq!(heap.alloc(PAGE), Err(Error::Pending));
+        let request = heap.pending_request().unwrap();
+        assert!(matches!(request, Request::CommitAnonymous { request: id, .. } if id.raw() == 3));
+        let stats = heap.stats();
+        let wrong = match request {
+            Request::CommitAnonymous {
+                request,
+                reservation,
+                ..
+            } => Request::CommitAnonymous {
+                request,
+                reservation,
+                range: shared::memory_service::MmAnonymousPageRange::new(0, 1).unwrap(),
+            },
+            _ => unreachable!(),
+        };
+        let calls_before_mismatch = mm.calls;
+        assert_eq!(
+            unsafe { heap.retire_unstarted_query_with(wrong, &mut |call| mm.execute(call)) },
+            Ok(false)
+        );
+        assert_eq!(mm.calls, calls_before_mismatch);
+        assert_eq!(heap.pending_request(), Some(request));
+        assert!(heap.active().unwrap().pending_change().is_some());
+
+        assert_eq!(
+            unsafe { heap.poll_with(&mut |call| mm.execute(call)) },
+            Ok(Progress::Pending)
+        ); // Clock.
+        assert_eq!(
+            unsafe { heap.poll_with(&mut |call| mm.execute(call)) },
+            Ok(Progress::Pending)
+        ); // Snapshot.
+        assert_eq!(
+            unsafe { heap.poll_with(&mut |call| mm.execute(call)) },
+            Err(Error::Memory(crate::memory::Error::Kernel(
+                KernelCallError::Kernel(KernelStatus::AlreadyCompleted)
+            )))
+        );
+        assert_eq!(mm.starts.last(), Some(&request));
+        assert_eq!(heap.pending_request(), Some(request));
+        assert!(heap.active().unwrap().pending_change().is_some());
+
+        mm.descriptor_close_failures = 1;
+        assert_eq!(
+            unsafe { heap.retire_unstarted_query_with(request, &mut |call| mm.execute(call)) },
+            Err(Error::Memory(crate::memory::Error::DescriptorClose(
+                KernelCallError::Kernel(KernelStatus::AuditUnavailable)
+            )))
+        );
+        assert_eq!(heap.pending_request(), Some(request));
+        assert!(heap.active().unwrap().pending_change().is_some());
+        assert_eq!(heap.stats(), stats);
+        assert_eq!(heap.committed_bytes(), 0);
+
+        assert_eq!(
+            unsafe { heap.retire_unstarted_query_with(request, &mut |call| mm.execute(call)) },
+            Ok(true)
+        );
+        assert_eq!(heap.pending_request(), None);
+        assert!(heap.active().unwrap().pending_change().is_none());
+        assert_eq!(heap.stats(), stats);
+        assert_eq!(heap.committed_bytes(), 0);
+    });
+}
+
+#[test]
+fn successful_start_history_survives_pending_reply_and_later_refused_start() {
+    with_heap(1, |heap, mm| {
+        drive(heap, mm);
+        let guard = crate::memory::tests::handle(shared::kernel_abi::HandleType::Reply);
+        heap.set_query_binding(Some((AbsoluteDeadline::new(2000, 1), guard)))
+            .unwrap();
+        mm.query_guard = Some(guard);
+        assert_eq!(heap.alloc(PAGE), Err(Error::Pending));
+        let request = heap.pending_request().unwrap();
+        mm.responses.push_back(Ok(Status::Pending));
+
+        let mut starts = 0usize;
+        let mut refused = false;
+        for _ in 0..64 {
+            let result = unsafe {
+                heap.poll_with(&mut |call| {
+                    if matches!(decode_request(call.call() as u64, call.words()).unwrap(),
+                        DecodedKernelRequest::CapInvoke(cap) if cap.target.decode().is_some_and(|parts|
+                            parts.kind == shared::kernel_abi::HandleType::Endpoint))
+                    {
+                        starts += 1;
+                        if starts == 2 { mm.start_failures = 1; }
+                    }
+                    mm.execute(call)
+                })
+            };
+            if result
+                == Err(Error::Memory(crate::memory::Error::Kernel(
+                    KernelCallError::Kernel(KernelStatus::DeadlineExceeded),
+                )))
+            {
+                refused = true;
+                break;
+            }
+        }
+        assert!(refused);
+        assert_eq!(starts, 2);
+        assert_eq!(mm.starts.get(1..), Some(&[request, request][..]));
+        let calls = mm.calls;
+        assert_eq!(
+            unsafe { heap.retire_unstarted_query_with(request, &mut |call| mm.execute(call)) },
+            Ok(false),
+            "an earlier successful Start stays sticky after Pending and Close"
+        );
+        assert_eq!(mm.calls, calls);
+        assert_eq!(heap.pending_request(), Some(request));
+        assert!(heap.active().unwrap().pending_change().is_some());
+        assert_eq!(heap.committed_bytes(), 0);
+
+        assert!(
+            matches!(drive(heap, mm), Progress::Completed { request: got, .. } if got == request)
+        );
+        assert_eq!(mm.starts.get(1..), Some(&[request, request, request][..]));
+        assert_eq!(heap.committed_bytes(), PAGE);
+    });
+}
+
+#[test]
+fn local_range_action_or_reservation_mismatch_preserves_both_owners_before_close() {
+    for mismatch in 0..3 {
+        with_heap(4, |heap, mm| {
+            drive(heap, mm);
+            assert_eq!(heap.alloc(PAGE), Err(Error::Pending));
+            drive(heap, mm); // One committed empty page, no live allocation.
+            let guard = crate::memory::tests::handle(shared::kernel_abi::HandleType::Reply);
+            heap.set_query_binding(Some((AbsoluteDeadline::new(2000, 1), guard)))
+                .unwrap();
+            mm.query_guard = Some(guard);
+            assert_eq!(heap.alloc(2 * PAGE), Err(Error::Pending));
+            let request = heap.pending_request().unwrap();
+            if mismatch == 2 {
+                heap.reservation = Some(VirtualLayoutReservationId::new(9, 9).unwrap());
+            } else {
+                let core = heap.active().unwrap();
+                let original = core.pending_change().unwrap();
+                // No Start has run; deliberately corrupt only the local selector invariant.
+                unsafe { core.abort_backing_change(original) }.unwrap();
+                if mismatch == 0 {
+                    core.prepare_commit(3, 1).unwrap();
+                } else {
+                    core.prepare_decommit(0, 1).unwrap();
+                }
+            }
+            let local = heap.active().unwrap().pending_change();
+            let stats = heap.stats();
+            let calls = mm.calls;
+            assert_eq!(
+                unsafe { heap.retire_unstarted_query_with(request, &mut |call| mm.execute(call)) },
+                Err(Error::WrongPhase)
+            );
+            assert_eq!(heap.pending_request(), Some(request));
+            assert_eq!(heap.active().unwrap().pending_change(), local);
+            assert_eq!(heap.stats(), stats);
+            assert_eq!(
+                mm.calls, calls,
+                "mismatch must not consume either owner or close a handle"
+            );
+        });
+    }
+}
+
+#[test]
+fn retired_query_decommit_keeps_committed_page_owned_and_reusable() {
+    with_heap(1, |heap, mm| {
+        drive(heap, mm);
+        let layout = Layout::from_size_align(PAGE, 1).unwrap();
+        assert_eq!(heap.alloc_layout(layout), Err(Error::Pending));
+        drive(heap, mm);
+        let pointer = heap.alloc_layout(layout).unwrap();
+        unsafe { heap.dealloc(pointer) }.unwrap();
+        let guard = crate::memory::tests::handle(shared::kernel_abi::HandleType::Reply);
+        heap.set_query_binding(Some((AbsoluteDeadline::new(2000, 1), guard)))
+            .unwrap();
+        mm.query_guard = Some(guard);
+        mm.query_cancelled = true;
+        heap.decommit(0, 1).unwrap();
+        let request = heap.pending_request().unwrap();
+        assert!(matches!(request, Request::DecommitAnonymous { .. }));
+        assert_eq!(
+            unsafe { heap.poll_with(&mut |call| mm.execute(call)) },
+            Ok(Progress::Pending)
+        );
+        assert_eq!(
+            unsafe { heap.poll_with(&mut |call| mm.execute(call)) },
+            Ok(Progress::Pending)
+        );
+        assert_eq!(
+            unsafe { heap.poll_with(&mut |call| mm.execute(call)) },
+            Err(Error::Memory(crate::memory::Error::Kernel(
+                KernelCallError::Kernel(KernelStatus::AlreadyCompleted)
+            )))
+        );
+        assert_eq!(
+            unsafe { heap.retire_unstarted_query_with(request, &mut |call| mm.execute(call)) },
+            Ok(true)
+        );
+        assert_eq!(heap.pending_request(), None);
+        assert!(heap.active().unwrap().pending_change().is_none());
+        assert_eq!(heap.committed_bytes(), PAGE, "no Decommit reached MM");
+        let calls = mm.calls;
+        let reused = heap.alloc_committed_layout(layout).unwrap().unwrap();
+        assert_eq!(heap.committed_bytes(), PAGE);
+        assert_eq!(mm.calls, calls);
+        unsafe { heap.dealloc(reused) }.unwrap();
     });
 }

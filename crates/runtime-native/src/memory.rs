@@ -1,8 +1,9 @@
 //! Serial Native anonymous-memory client. Storage is fixed and never uses the heap.
 //!
 //! The caller must serialize its entire MM request stream, including bootstrap requests.
-//! A timeout is an unknown MM outcome: reap/close the same Invocation, then replay the same
-//! request. A higher request may abandon terminal replay at MM and cannot resolve uncertainty.
+//! After a possible Start, timeout is an unknown MM outcome: reap/close the same Invocation,
+//! then replay the same request. A higher ID cannot resolve uncertainty. Only a whole request
+//! proven never started can be explicitly retired after closing its owned snapshot.
 use crate::trap::{
     BootMonotonicInstant, ControlBufferSnapshot, InvocationStartResult,
     InvocationTakeResultDelivery, IpcWaitResult, KernelCallError, KernelCallSuccess, TrapCall,
@@ -23,6 +24,8 @@ pub enum Error {
     InvalidRequest,
     RequestExhausted,
     Kernel(KernelCallError),
+    /// The owned snapshot Close failed. Its status is not a query admission refusal.
+    DescriptorClose(KernelCallError),
     Protocol(ProtocolError),
     /// No new request or allocator rollback is permitted after this observation.
     UncertainProvider(Status),
@@ -58,6 +61,8 @@ struct Pending {
     reaping: bool,
     reply: Option<Reply>,
     poison_after_close: bool,
+    // Whole-request history, including attempts whose Invocation has already been closed.
+    start_may_have_effect: bool,
 }
 
 /// One owner of the caller's MM request sequence and its outstanding Invocation/Buffer handles.
@@ -182,6 +187,41 @@ impl AnonymousMemory {
         self.outer_deadline
     }
 
+    pub(crate) fn has_query_guard(&self) -> bool {
+        self.outer_guard.is_some()
+    }
+
+    /// Retire only this exact request before any Start could have reached MM. Closing its
+    /// snapshot releases local custody; it is not an MM reply and does not rewind the sequence.
+    pub(crate) fn retire_never_started_with(
+        &mut self,
+        expected: Request,
+        execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
+    ) -> Result<bool, Error> {
+        let Some(p) = self.pending.as_mut() else {
+            return Ok(false);
+        };
+        if p.request != expected
+            || p.start_may_have_effect
+            || !matches!(p.phase, Phase::Clock | Phase::Snapshot | Phase::Start)
+            || p.invocation != RawHandle::INVALID
+            || p.reply.is_some()
+            || p.poison_after_close
+        {
+            return Ok(false);
+        }
+        if p.descriptor != RawHandle::INVALID {
+            execute(call(TrapCall::close_control_buffer(p.descriptor))?)
+                .and_then(KernelCallSuccess::expect_empty)
+                .map_err(|error| {
+                    record_error(p, error);
+                    Error::DescriptorClose(error)
+                })?;
+        }
+        self.pending = None;
+        Ok(true)
+    }
+
     /// The terminal step of the most recent [`Self::poll_with`] return: `1` = owned-descriptor
     /// close `Pending`, `2` = TakeResult `WouldBlock` `Pending`, `3` = end-of-phase `Pending`,
     /// `4` = `Kernel(DeadlineExceeded)`, `5` = `Kernel(ClockEpochMismatch)`, `6` =
@@ -224,6 +264,7 @@ impl AnonymousMemory {
             reaping: false,
             reply: None,
             poison_after_close: false,
+            start_may_have_effect: false,
         });
         Ok(())
     }
@@ -321,7 +362,10 @@ impl AnonymousMemory {
                 .and_then(KernelCallSuccess::expect_empty);
             match result {
                 Ok(()) => p.descriptor = RawHandle::INVALID,
-                Err(error) => return Err(record_error(p, error)),
+                Err(error) => {
+                    record_error(p, error);
+                    return Err(Error::DescriptorClose(error));
+                }
             }
             *step = 1;
             return Ok(Progress::Pending);
@@ -401,14 +445,17 @@ impl AnonymousMemory {
                 }
             }
             Phase::Start => {
-                let result = execute(call(TrapCall::mm_system_memory_invoke_start_with_guard(
+                let raw = execute(call(TrapCall::mm_system_memory_invoke_start_with_guard(
                     self.endpoint,
                     p.request,
                     p.descriptor,
                     p.deadline,
                     self.outer_guard,
-                ))?)
-                .and_then(InvocationStartResult::from_call_success);
+                ))?);
+                // A canonical kernel refusal precedes publication. Every other executed
+                // result may have created an Invocation, even if its handle cannot be decoded.
+                p.start_may_have_effect |= !matches!(raw, Err(KernelCallError::Kernel(_)));
+                let result = raw.and_then(InvocationStartResult::from_call_success);
                 match result {
                     Ok(start) => {
                         p.invocation = start.invocation();
@@ -575,9 +622,18 @@ fn record_error(p: &mut Pending, error: KernelCallError) -> Error {
 /// every other terminal return (including `Idle`, `Completed` and `Poisoned`) is 7.
 fn terminal_error_step(result: &Result<Progress, Error>) -> u32 {
     match result {
-        Err(Error::Kernel(KernelCallError::Kernel(KernelStatus::DeadlineExceeded))) => 4,
-        Err(Error::Kernel(KernelCallError::Kernel(KernelStatus::ClockEpochMismatch))) => 5,
-        Err(Error::Kernel(KernelCallError::Kernel(KernelStatus::AuditUnavailable)))
+        Err(
+            Error::Kernel(KernelCallError::Kernel(KernelStatus::DeadlineExceeded))
+            | Error::DescriptorClose(KernelCallError::Kernel(KernelStatus::DeadlineExceeded)),
+        ) => 4,
+        Err(
+            Error::Kernel(KernelCallError::Kernel(KernelStatus::ClockEpochMismatch))
+            | Error::DescriptorClose(KernelCallError::Kernel(KernelStatus::ClockEpochMismatch)),
+        ) => 5,
+        Err(
+            Error::Kernel(KernelCallError::Kernel(KernelStatus::AuditUnavailable))
+            | Error::DescriptorClose(KernelCallError::Kernel(KernelStatus::AuditUnavailable)),
+        )
         | Err(Error::Protocol(ProtocolError::Transport(
             KernelStatus::DeadlineExceeded
             | KernelStatus::ClockEpochMismatch

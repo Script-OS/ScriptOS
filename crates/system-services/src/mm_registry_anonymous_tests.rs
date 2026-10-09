@@ -62,6 +62,60 @@ fn committed_reservation(registry: &mut Registry, pages: u32) -> MmAnonymousOper
         .unwrap()
 }
 
+#[test]
+fn never_started_request_gap_allows_next_authenticated_request_and_rejects_retired_id() {
+    let mut registry = registry();
+    let reserved = committed_reservation(&mut registry, 4);
+    // Caller retired ID2 before its MM Start. The original provider sees only higher ID3.
+    let request = commit(3, reserved, 0, 1);
+    let mut actions = std::vec::Vec::new();
+    let reply = registry
+        .handle_anonymous_admission(driver_caller(), request, |wire| {
+            actions.push(wire.action);
+            raw_observation(
+                wire.operation_id,
+                11,
+                if wire.action == WorkspaceMemoryAction::Prepare {
+                    1
+                } else {
+                    2
+                },
+                KernelStatus::Success,
+            )
+        })
+        .unwrap();
+    assert_eq!(
+        reply,
+        MmSystemMemoryReply::Committed {
+            reservation: reserved.reservation()
+        }
+    );
+    assert_eq!(
+        actions,
+        [
+            WorkspaceMemoryAction::Prepare,
+            WorkspaceMemoryAction::Commit
+        ]
+    );
+    assert_eq!(registry.layout(0).unwrap().request_high_water, 3);
+    assert_eq!(
+        registry
+            .handle_anonymous_admission(driver_caller(), commit(2, reserved, 0, 1), |_| {
+                panic!("retired lower ID reached kernel")
+            })
+            .unwrap(),
+        MmSystemMemoryReply::Failed(MmSystemMemoryProviderStatus::StaleRequest)
+    );
+    assert_eq!(
+        registry
+            .handle_anonymous_admission(driver_caller(), request, |_| {
+                panic!("exact terminal replay reached kernel")
+            })
+            .unwrap(),
+        reply
+    );
+}
+
 fn assert_usage(registry: &Registry, virtual_pages: u64, preserve_pages: u64, resident_pages: u64) {
     assert_eq!(
         registry.memory_usage(0),

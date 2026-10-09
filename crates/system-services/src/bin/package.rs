@@ -146,7 +146,8 @@ mod native {
             self.with_heap(|heap| unsafe {
                 bootstrap_heap::dealloc_and_decommit_reporting(heap, pointer, &mut |call| {
                     // SAFETY: this sole owner keeps control wired and retains all live payload;
-                    // only exact empty-page Decommit completes through its existing MM stream.
+                    // query Drop retains committed backing; other empty-page maintenance uses
+                    // only its existing MM stream.
                     invoke(call)
                 })
             })
@@ -169,7 +170,9 @@ mod native {
                 };
                 match result {
                     Ok(pointer) => pointer.as_ptr(),
-                    Err(driven) if self.ready.get() && driven.recoverable_query_capacity(heap) => {
+                    Err(driven)
+                        if self.ready.get() && driven.recoverable_query_allocation(heap) =>
+                    {
                         core::ptr::null_mut()
                     }
                     Err(driven) => fail_heap(driven, self.ready.get()),

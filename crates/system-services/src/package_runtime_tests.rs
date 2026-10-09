@@ -575,6 +575,7 @@ fn serve(
 enum RangeReadBehavior {
     Bytes { total: u64, bytes: Vec<u8> },
     SourceFailure,
+    AllocationRefusal,
 }
 
 fn serve_with_range_read(
@@ -608,6 +609,10 @@ fn serve_with_range_read(
             Some(RangeReadBehavior::SourceFailure) => {
                 output[..4].fill(0xee);
                 Err(WinnerRecordError::Read(Error::Source(ReadError::Body)))
+            }
+            Some(RangeReadBehavior::AllocationRefusal) => {
+                output[..4].fill(0xee);
+                Err(WinnerRecordError::Capacity)
             }
             None => Err(WinnerRecordError::InvalidRange),
         }
@@ -926,6 +931,63 @@ fn source_failure_after_private_copy_never_changes_the_caller_buffer() {
     assert_eq!(committed, Some((Status::Unavailable as u32, [0, 0])));
     assert_eq!(reads, [(publication, request, deadline)]);
     assert_eq!(page.0, [0xa5; 16384]);
+}
+
+#[test]
+fn cancelled_allocation_refusal_leaves_buffer_unchanged_and_provider_can_serve_again() {
+    let bytes = package_catalog::tests::catalog_bytes();
+    let expected = CatalogBinding::for_catalog(
+        package_catalog::tests::STORE,
+        &Catalog::parse(&bytes).unwrap(),
+    )
+    .unwrap();
+    let verified = package_catalog::verify_published_catalog(
+        expected,
+        package_catalog::tests::STORE,
+        &bytes,
+        package_catalog::tests::observed_published_ref,
+    )
+    .unwrap();
+    let publication = verified.publications()[0];
+    let mut page = Page([0xa5; 16384]);
+    let window = shared::kernel_abi::BufferLocalWindowObservation::new(
+        page.0.as_mut_ptr() as u64,
+        16384,
+        BUFFER_RIGHT_READ | BUFFER_RIGHT_WRITE,
+    )
+    .unwrap();
+    let request = package_range_request(service::READ_PROVENANCE_RANGE, publication.revision);
+    for status in [
+        KernelStatus::AlreadyCompleted,
+        KernelStatus::DeadlineExceeded,
+    ] {
+        let (result, events, committed, reads) = serve_with_range_read(
+            Some((expected, &verified)),
+            received(request, 11),
+            Err(KernelCallError::NonCanonicalSuccess),
+            Some(KernelCallError::Kernel(status)),
+            Some(RangeReadBehavior::AllocationRefusal),
+        );
+        assert_eq!(result, Ok(()));
+        assert_eq!(events, ["clock", "receive", "raw", "commit"]);
+        assert_eq!(committed, Some((Status::ResourceExhausted as u32, [0, 0])));
+        assert_eq!(reads.len(), 1);
+        assert_eq!(page.0, [0xa5; 16384]);
+    }
+    let (result, events, committed, _) = serve_with_range_read(
+        Some((expected, &verified)),
+        received(request, 11),
+        Ok(window),
+        None,
+        Some(RangeReadBehavior::Bytes {
+            total: 64,
+            bytes: vec![0x73; 4],
+        }),
+    );
+    assert_eq!(result, Ok(()));
+    assert_eq!(events, ["clock", "receive", "raw", "describe", "commit"]);
+    assert_eq!(committed, Some((Status::Success as u32, [64, 4])));
+    assert_eq!(&page.0[request.buffer_offset() as usize..][..4], &[0x73; 4]);
 }
 
 #[test]

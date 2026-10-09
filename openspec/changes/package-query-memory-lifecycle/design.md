@@ -36,6 +36,35 @@ query 发起的业务 MM backing 调用必须接受同一外层 absolute end 并
 
 本片不将guard拒绝编码成容量或确定回退：原client保留pending/backing quarantine并沿原fatal。即使某个全新request从未成功Start，当前仍可能终止Package；这是另列1.2c的取消后可用性缺口。尤其原Invocation已Close但unknown的同request重试，其INVALID handle不证明整个request无effect，不能据此abort或开始更高ID。确定无effect退休与local cleanup必须先明确完整request history及descriptor Close，再独立实施；完整1.2继续开放。
 
+### 1.2c 确定未 Start 的退休与 query Drop
+
+原唯一 Pending 增加整个 request 的 sticky Start 历史：执行 Start 返回成功形状或歧义时，
+在解码 handle 前记录可能有 effect；仅规范 Kernel 拒绝保留未开始。历史跨 Pending、
+Invocation Close 和同 request 重试保留。INVALID handle、单次拒绝或诊断 phase 不作证明。
+
+原 heap 只对绑定 OWN_GUARD 的 exact Commit/Decommit 退休；先核 request、reservation、
+range、action 与 sole BackingChange，且整个请求未开始、phase 为 Clock/Snapshot/Start、
+没有 Invocation/reply/poison。owned snapshot Close 规范成功后才 consume 原 Pending，
+并 abort 同一 local prepared change。不伪造 MM reply，不发 Decommit/Release，high_water
+不回退；原 MM 接受更高 authenticated ID，拒绝旧 ID。Close 失败或先前 success/unknown
+保留 request 与 backing quarantine。
+
+snapshot Close 的实际失败保留 DescriptorClose typed cause，不能因为其 status 与 query
+expiry 相同就变成 QueryAdmission。query driver 立即返回该 Close 错误；bootstrap None
+仍保留原 bounded retry policy。清理 Close 和普通 poll 的 Close 均不得伪作准入拒绝。
+
+allocation driver 仅在 AlreadyCompleted 或 DeadlineExceeded 经上述实际退休后交出原
+typed QueryAdmission cause；仅 Ready、active query、MM/local 均 idle 时允许 null。
+epoch、身份、协议错误仍 fatal。原已确定容量拒绝继续相同入口，不把超时概括为 rollback。
+普通 poll 上限64，额外至多一次确定终局 Invocation Close 或本次未开始请求的 snapshot
+Close；两者互斥，总 syscall 上限65。finish-pending 的原合同不扩大。
+
+query 内 quiescent Drop 仅调用原 allocator dealloc，保留 committed backing 与 commitment，
+随后 query 从原 heap 复用；无需先探测 query liveness，也不新发 Decommit。query 外仍做
+原显式 empty-page maintenance。取消后的 Reply.Commit AlreadyCompleted/DeadlineExceeded
+沿原 terminal 返回 Ok，继续同 provider receive loop；失败结果不 Describe/copy caller Buffer。
+实际 Native query/句柄与同 provider 恢复由2.2验收，host 与静态门不替代 guest。
+
 ## 验收
 
 在实际 Native allocator/MM 组合上观察可恢复容量拒绝的 terminal/rollback、当前 query ResourceExhausted、caller Buffer 不变，以及随后同 Package provider 的成功调用。分别验证 pending/unknown 拒绝恢复、epoch/outer expiry 阻止新 backing 操作、有限 grace 只收束原 request。使用真实 producer/guest 时绑定源码、原 MM 请求身份、调用日志与结果；host Vec::try_reserve 或假的 Commit success 不能替代它。

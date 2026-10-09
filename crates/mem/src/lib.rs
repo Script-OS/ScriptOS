@@ -286,8 +286,8 @@ impl<'a> Heap<'a> {
     }
 
     /// # Safety
-    /// The caller must have observed the exact external MM terminal result for
-    /// this change and must pass the exact value returned by preparation.
+    /// The caller must have observed an exact external MM rejection or proved that the
+    /// entire request never started externally, and must pass the exact prepared value.
     pub unsafe fn abort_backing_change(&mut self, change: BackingChange) -> Result<(), Error> {
         self.exact_pending(change)?;
         let mask = self.range_mask(change.first_page, change.page_count)?;

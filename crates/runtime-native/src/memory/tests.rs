@@ -570,6 +570,14 @@ fn malformed_start_freezes_unknown_handle_identity_without_retry() {
     assert_eq!(c.poll_with(&mut |_| panic!("frozen")), Err(Error::Poisoned));
     assert_eq!(c.pending_request(), Some(commit()));
     assert_eq!(mm.starts.len(), 1);
+    assert!(c.pending.as_ref().unwrap().start_may_have_effect);
+    let calls_before_retire = mm.calls;
+    assert_eq!(
+        c.retire_never_started_with(commit(), &mut |call| mm.execute(call)),
+        Ok(false),
+        "malformed success is ambiguous even after the client poisons its handle state"
+    );
+    assert_eq!(mm.calls, calls_before_retire);
     assert_eq!(c.next_request_id(), Err(Error::Busy));
 }
 
@@ -1011,4 +1019,62 @@ fn closed_provider_pending_cannot_replay_after_fixed_outer_end() {
     assert_eq!(c.pending_request(), Some(request));
     assert_eq!(c.next_request_id(), Err(Error::Busy));
     assert_eq!(c.set_outer_deadline(None), Err(Error::Busy));
+}
+
+#[test]
+fn refused_start_requires_exact_request_and_successful_snapshot_close_to_retire() {
+    let guard = handle(HandleType::Reply);
+    let mut c = client();
+    c.set_query_binding(Some((AbsoluteDeadline::new(2000, 1), guard)))
+        .unwrap();
+    c.begin(commit()).unwrap();
+    let mut mm = FakeMm::new(0x10000);
+    mm.query_guard = Some(guard);
+    mm.start_failures = 1;
+
+    assert_eq!(
+        c.poll_with(&mut |call| mm.execute(call)),
+        Ok(Progress::Pending)
+    ); // Clock.
+    assert_eq!(
+        c.poll_with(&mut |call| mm.execute(call)),
+        Ok(Progress::Pending)
+    ); // Snapshot.
+    assert_eq!(
+        c.poll_with(&mut |call| mm.execute(call)),
+        Err(Error::Kernel(KernelCallError::Kernel(
+            KernelStatus::DeadlineExceeded
+        )))
+    );
+    assert_eq!(mm.starts, [commit()]);
+    assert_eq!(c.pending_request(), Some(commit()));
+
+    let calls_before_mismatch = mm.calls;
+    assert_eq!(
+        c.retire_never_started_with(reserve(), &mut |call| mm.execute(call)),
+        Ok(false),
+        "another typed request cannot retire this Commit"
+    );
+    assert_eq!(mm.calls, calls_before_mismatch);
+    assert_eq!(c.pending_request(), Some(commit()));
+
+    mm.descriptor_close_failures = 1;
+    assert_eq!(
+        c.retire_never_started_with(commit(), &mut |call| mm.execute(call)),
+        Err(Error::DescriptorClose(KernelCallError::Kernel(
+            KernelStatus::AuditUnavailable
+        )))
+    );
+    assert_eq!(c.pending_request(), Some(commit()));
+    assert_eq!(mm.descriptor_closes, 0);
+    assert_eq!(c.next_request_id(), Err(Error::Busy));
+
+    assert_eq!(
+        c.retire_never_started_with(commit(), &mut |call| mm.execute(call)),
+        Ok(true)
+    );
+    assert_eq!(mm.descriptor_closes, 1);
+    assert_eq!(c.pending_request(), None);
+    assert_eq!(c.next_request_id().unwrap().raw(), 3);
+    c.set_query_binding(None).unwrap();
 }

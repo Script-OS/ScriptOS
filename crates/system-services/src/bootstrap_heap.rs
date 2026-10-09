@@ -23,6 +23,9 @@ pub enum DrivenHeapError {
     Allocation(NativeHeapError),
     Heap(NativeHeapError),
     Kernel(KernelCallError),
+    /// Original cancellation/expiry after the exact never-started query request was retired
+    /// and its local backing change aborted. This is not a provider reply.
+    QueryAdmission(KernelCallError),
     Provider {
         request: MmSystemMemoryRequest,
         status: MmSystemMemoryProviderStatus,
@@ -40,7 +43,7 @@ impl DrivenHeapError {
                 KernelCallError::Kernel(KernelStatus::ResourceExhausted)
             }
             Self::Allocation(error) | Self::Heap(error) => map_heap_error(error),
-            Self::Kernel(error) => error,
+            Self::Kernel(error) | Self::QueryAdmission(error) => error,
             Self::Provider { status, .. } => {
                 KernelCallError::Kernel(provider_failure_status(status))
             }
@@ -79,13 +82,16 @@ impl DrivenHeapError {
     }
 
     /// A query may handle only a known allocation refusal after the same stream and backing
-    /// transition are idle. A provider refusal reaches here only after Close and exact abort.
+    /// transition are idle. Provider rejection requires Close and exact abort; cancellation or
+    /// expiry requires retirement of the whole never-started request and exact local abort.
     /// Ready remains the Package entry owner's separate condition.
-    pub fn recoverable_query_capacity(&self, heap: &NativeHeap<'_>) -> bool {
+    pub fn recoverable_query_allocation(&self, heap: &NativeHeap<'_>) -> bool {
         heap.query_is_quiescent()
             && matches!(
                 self,
-                Self::Allocation(NativeHeapError::Allocator(
+                Self::QueryAdmission(KernelCallError::Kernel(
+                    KernelStatus::AlreadyCompleted | KernelStatus::DeadlineExceeded
+                )) | Self::Allocation(NativeHeapError::Allocator(
                     AllocatorError::Exhausted | AllocatorError::BackingUnavailable
                 )) | Self::Provider {
                     request: MmSystemMemoryRequest::CommitAnonymous { .. },
@@ -96,14 +102,15 @@ impl DrivenHeapError {
 }
 
 /// Allocate a layout without initializing its payload, driving at most 64 normal polls and one
-/// already definitive terminal Close, and report which ResourceExhausted arm failed.
+/// already definitive terminal Close or never-started query snapshot Close, and report the
+/// original failure. Query cancellation/expiry can retire only a proven never-started request.
 ///
 /// # Safety
 /// `heap` must own wired control storage and the exact C4 MM request stream for this caller.
 /// `execute` must perform the real calls represented by each [`TrapCall`], including the mapping
 /// effects of a Commit success. The caller must initialize the returned allocation before reading
-/// it, and must obey the heap's existing ownership and lifetime contract; no cleanup or implicit
-/// Release is performed here.
+/// it, and must obey the heap's existing ownership and lifetime contract. Only the exact
+/// never-started query transition can be aborted here; no MM Release is performed.
 pub unsafe fn allocate_layout_reporting(
     heap: &mut NativeHeap<'_>,
     layout: Layout,
@@ -131,7 +138,20 @@ pub unsafe fn allocate_layout_reporting(
             }
             Ok(Progress::Pending | Progress::Idle) => {}
             Err(error) => {
-                if let Some(error) = poll_error(error) {
+                if let NativeHeapError::Memory(NativeMemoryError::Kernel(
+                    cause @ KernelCallError::Kernel(
+                        KernelStatus::AlreadyCompleted | KernelStatus::DeadlineExceeded,
+                    ),
+                )) = error
+                {
+                    let expected = heap.pending_request().ok_or(DrivenHeapError::Heap(error))?;
+                    if unsafe { heap.retire_unstarted_query_with(expected, execute) }
+                        .map_err(DrivenHeapError::Heap)?
+                    {
+                        return Err(DrivenHeapError::QueryAdmission(cause));
+                    }
+                }
+                if let Some(error) = poll_error(error, heap.query_is_active()) {
                     return Err(DrivenHeapError::Heap(error));
                 }
             }
@@ -165,8 +185,8 @@ pub unsafe fn allocate_layout_reporting(
 /// `heap` must own wired control storage and the exact C4 MM request stream for this caller.
 /// `execute` must perform the real calls represented by each [`TrapCall`], including the mapping
 /// effects of a Commit success. The caller must initialize the returned allocation before reading
-/// it, and must obey the heap's existing ownership and lifetime contract; no cleanup or implicit
-/// Release is performed here.
+/// it, and must obey the heap's existing ownership and lifetime contract. Only the exact
+/// never-started query transition can be aborted here; no MM Release is performed.
 pub unsafe fn allocate_layout_with(
     heap: &mut NativeHeap<'_>,
     layout: Layout,
@@ -180,8 +200,8 @@ pub unsafe fn allocate_layout_with(
 ///
 /// # Safety
 /// The same heap, executor, ownership, and lifetime contract as [`allocate_layout_reporting`]
-/// applies. The returned allocation is initialized only across the requested `length` bytes; no
-/// cleanup or implicit Release is performed here.
+/// applies. The returned allocation is initialized only across the requested `length` bytes;
+/// query retirement has the same narrow contract, and no MM Release is performed.
 pub unsafe fn allocate_zeroed_reporting(
     heap: &mut NativeHeap<'_>,
     length: usize,
@@ -201,8 +221,8 @@ pub unsafe fn allocate_zeroed_reporting(
 ///
 /// # Safety
 /// The same heap, executor, ownership, and lifetime contract as [`allocate_layout_reporting`]
-/// applies. The returned allocation is initialized only across the requested `length` bytes; no
-/// cleanup or implicit Release is performed here.
+/// applies. The returned allocation is initialized only across the requested `length` bytes;
+/// query retirement has the same narrow contract, and no MM Release is performed.
 pub unsafe fn allocate_zeroed_with(
     heap: &mut NativeHeap<'_>,
     length: usize,
@@ -211,8 +231,9 @@ pub unsafe fn allocate_zeroed_with(
     unsafe { allocate_zeroed_reporting(heap, length, execute) }.map_err(|driven| driven.error())
 }
 
-/// Free an allocation and return all completely empty backing runs through the existing MM
-/// stream. A live allocation's page stays committed. No reservation Release is performed.
+/// Free an allocation. During a quiescent query retain committed backing for subsequent reuse;
+/// query Drop never starts Decommit. Outside a query return completely empty runs through the
+/// existing MM stream. A live allocation's page stays committed. No Release is performed.
 /// Unknown or failed Decommit stops maintenance; only an exact completed success removes backing.
 ///
 /// # Safety
@@ -226,6 +247,9 @@ pub unsafe fn dealloc_and_decommit_reporting(
 ) -> Result<(), DrivenHeapError> {
     let failure = DrivenHeapError::Heap;
     unsafe { heap.dealloc(pointer) }.map_err(failure)?;
+    if heap.query_is_quiescent() {
+        return Ok(());
+    }
     // Every completed run removes at least one allocator page. The immutable arena has at
     // most MAX_PAGES pages; no allocation or new Commit occurs inside this maintenance.
     for _ in 0..MAX_PAGES {
@@ -275,7 +299,7 @@ pub unsafe fn finish_pending_reporting(
             }
             Ok(Progress::Pending) => {}
             Err(error) => {
-                if let Some(error) = poll_error(error) {
+                if let Some(error) = poll_error(error, heap.query_is_active()) {
                     return Err(DrivenHeapError::Heap(error));
                 }
             }
@@ -339,8 +363,15 @@ fn map_heap_error(error: NativeHeapError) -> KernelCallError {
     }
 }
 
-fn poll_error(error: NativeHeapError) -> Option<NativeHeapError> {
+fn poll_error(error: NativeHeapError, query_active: bool) -> Option<NativeHeapError> {
     match error {
+        // Bootstrap keeps its original bounded retry policy. Query Close failure retains
+        // custody and returns immediately; it cannot be reclassified as query expiry.
+        NativeHeapError::Memory(NativeMemoryError::DescriptorClose(KernelCallError::Kernel(
+            KernelStatus::DeadlineExceeded
+            | KernelStatus::ClockEpochMismatch
+            | KernelStatus::AuditUnavailable,
+        ))) if !query_active => None,
         NativeHeapError::Memory(
             NativeMemoryError::Kernel(KernelCallError::Kernel(
                 KernelStatus::DeadlineExceeded
@@ -374,7 +405,7 @@ fn provider_failure_status(status: MmSystemMemoryProviderStatus) -> KernelStatus
 
 fn memory_error_status(error: NativeMemoryError) -> KernelCallError {
     match error {
-        NativeMemoryError::Kernel(error) => error,
+        NativeMemoryError::Kernel(error) | NativeMemoryError::DescriptorClose(error) => error,
         NativeMemoryError::UncertainProvider(status) => {
             KernelCallError::Kernel(provider_failure_status(status))
         }

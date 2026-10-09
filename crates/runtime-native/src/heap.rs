@@ -228,9 +228,56 @@ impl<'a> NativeHeap<'a> {
     /// The authenticated query binding is active, and both the MM stream and local backing
     /// transition are idle. This observation alone does not classify an allocation failure.
     pub fn query_is_quiescent(&self) -> bool {
-        self.memory.outer_deadline().is_some()
+        self.query_is_active()
             && self.memory.pending_request().is_none()
             && matches!(&self.storage, Storage::Active(heap) if heap.pending_change().is_none())
+    }
+
+    pub fn query_is_active(&self) -> bool {
+        self.memory.outer_deadline().is_some()
+    }
+
+    /// Retire a guarded query's exact never-started backing request. Earlier success or
+    /// ambiguity, a mismatched change, or failed snapshot Close preserves both owners.
+    /// No MM Decommit/Release is issued, and the consumed request ID is never reused.
+    ///
+    /// # Safety
+    /// The same executor and payload lifetime contract as [`Self::poll_with`] applies.
+    pub unsafe fn retire_unstarted_query_with(
+        &mut self,
+        expected: Request,
+        execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
+    ) -> Result<bool, Error> {
+        if !self.memory.has_query_guard() || self.memory.pending_request() != Some(expected) {
+            return Ok(false);
+        }
+        let (reservation, requested, action) = match expected {
+            Request::CommitAnonymous {
+                reservation, range, ..
+            } => (reservation, range, BackingAction::Commit),
+            Request::DecommitAnonymous {
+                reservation, range, ..
+            } => (reservation, range, BackingAction::Decommit),
+            _ => return Ok(false),
+        };
+        let change = self.active()?.pending_change().ok_or(Error::WrongPhase)?;
+        if self.reservation != Some(reservation)
+            || range(change) != requested
+            || change.action() != action
+        {
+            return Err(Error::WrongPhase);
+        }
+        if !self
+            .memory
+            .retire_never_started_with(expected, execute)
+            .map_err(Error::Memory)?
+        {
+            return Ok(false);
+        }
+        // SAFETY: the entire exact request never reached MM, its owned snapshot is closed,
+        // and the sole allocator's unchanged pending token was checked before retirement.
+        unsafe { self.active()?.abort_backing_change(change) }.map_err(Error::Allocator)?;
+        Ok(true)
     }
     /// The most recent memory-client poll step; driven-heap exhaustion diagnostics only.
     pub fn last_step(&self) -> u32 {
