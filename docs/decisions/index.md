@@ -80,7 +80,7 @@
 | D113–D116 | StartCommit wire、启动授权、地址布局与 workspace env；补充MM初始化pending重试与RO+NX import window | [`D113-startcommit-wire.md`](D113-startcommit-wire.md) |
 | D117–D120 | Identity/Credential、workspace membership/create 与 group 路标 | [`D117-identity-and-credentials.md`](D117-identity-and-credentials.md) |
 | D121 | DTB 驱动的平台资源自适应与 M1 资源矩阵 | [`D121-dtb-resource-adaptation.md`](D121-dtb-resource-adaptation.md) |
-| D122 | mimalloc 借鉴边界与 Native runtime heap；2026-10-09补充取代历史helper总64poll上限为普通64poll加至多一次owned确定终局Close（总65syscall） | [`D122-native-runtime-heap.md`](D122-native-runtime-heap.md) |
+| D122 | mimalloc 借鉴边界与 Native runtime heap；补充连接既有32KiB profile与历史64KiB决议；2026-10-09补充取代历史helper总64poll上限为普通64poll加至多一次owned确定终局Close（总65syscall） | [`D122-native-runtime-heap.md`](D122-native-runtime-heap.md) |
 | D123 | BootMachinePolicy、双页 boot-control、HiveBase protected I/O/private handoff，以及raw-slot SoS kernel bootstrap唯一权威 | [`D123-boot-store-control-authority.md`](D123-boot-store-control-authority.md) |
 | D124 | Production boot block 只接受现代 VirtIO MMIO Version=2；mandatory flush、单 queue split ring、无 legacy fallback | [`D124-modern-virtio-boot-block.md`](D124-modern-virtio-boot-block.md) |
 | D125 | formal boot 工件只消费唯一编译期 `MachineGenerationManifest`；同一 manifest 同时驱动 typed policy 与 raw image provisioning，私钥外置；M1 production 默认单 normal workspace，A/B workspace 仅测试 | [`D125-machine-generation-manifest.md`](D125-machine-generation-manifest.md) |

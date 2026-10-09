@@ -245,4 +245,4 @@ d10有限验收已完成：host42 runtime41/services336、producer23原Native13/
 
 ### A3 2.3h — 当前allocator profile的文档版本
 
-review agent在1.1/d10只读核对中发现：当前mem::PAGE为32KiB，memory-service的当前profile段也给出8个VS页、2MiB含64个AllocationPage；同文另有16×4KiB与32个AllocationPage旧叙述，D122和架构索引仍保留64KiB历史profile而缺明确取代关系。本项只追溯既有实现/验收来源并统一文档算术与版本链，不新增profile或ABI，不改allocator/mapping/退款实现。它不阻塞d10，也不以文档差异推断运行期缺陷；独立有限核对与提交前保持OPEN。
+review agent在1.1/d10只读核对中发现：当前mem::PAGE为32KiB，memory-service的当前profile段也给出8个VS页、2MiB含64个AllocationPage；同文另有16×4KiB与32个AllocationPage旧叙述，D122和架构索引仍保留64KiB历史profile而缺明确取代关系。本项只追溯既有实现/验收来源并统一文档算术与版本链，不新增profile或ABI，不改allocator/mapping/退款实现。它不阻塞d10，也不以文档差异推断运行期缺陷。现已按既有58421b94/B1来源补充D122取代链，统一memory-service/架构索引/decision index及MEM-HEAP-1 H2/H4当前算术；独立13项与Root当前634同源读回通过，仅关闭文档项，见[证据](evidence/20261009-a3-allocator-profile.md)。

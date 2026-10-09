@@ -1672,7 +1672,7 @@ resident gateway 扩张自己的 heap；不得永久保留另一套 kernel boots
 
 ##### empty page purge 与跨层回收
 
-最后一个 block 被释放只证明 runtime 语义上的 `AllocationPage` empty，不自动证明 16 个
+最后一个 block 被释放只证明 runtime 语义上的 `AllocationPage` empty，不自动证明 8 个
 4KiB backing 可以安全归还。page 先进入 `EmptyRetained`；SYSTEM MM 根据压力、working-set
 和 typed monotonic purge policy 决定继续保留还是启动 decommit。不能让每个 runtime 用
 不受控 wall-clock timer 独立决定系统物理回收。
@@ -1748,9 +1748,9 @@ last block free
   -> AllocationPage EmptyRetained
   -> pressure/purge policy selects page
   -> MM DecommitPrepared
-  -> 16 x 4KiB PTE + TLB + resident + scrub closure
+  -> 8 x 4KiB PTE + TLB + resident + scrub closure
   -> AllocationPage ReservedUncommitted
-  -> all 32 AllocationPages in a 2MiB extent are uncommitted and unattached
+  -> all 64 AllocationPages in a 2MiB extent are uncommitted and unattached
   -> HiveBase returns/coalesces the extent
 ```
 

@@ -41,6 +41,18 @@ WASM engine 的普通 host-side bookkeeping 可以使用 Native runtime heap；�
 结果决定。mimalloc upstream 是参考，不是规范依赖；上游实现与 ScriptOS authority/事务
 冲突时，以本系统手册为准。
 
+## 2026-10-09 补充：既有32KiB profile与历史决议
+
+上文第2条及64KiB调优段保留2026-08-25的原始profile选择，当前实现值由提交
+`58421b942df05508dbcc9a06553dca54981bf930` 的32KiB调优取代。现行 `mem::PAGE` 为
+32KiB，一页对应8个4KiB VS页，一个2MiB extent对应64个AllocationPage；这是allocator
+内部profile，不改变4KiB MM操作或原Reserve alignment_log2=16，也不是ABI常量。
+既有实现与有限host、producer/资源验收见
+[B1证据](../../openspec/changes/c5-normal-workspace-runtime/evidence/20261008-b1-allocation-page-profile.md)，
+现行算术见[memory-service §2.19.4](../architecture/system-services/memory-service.md)。
+B1不代签实际Installed/physical backing、普通应用容量、guest、并发或完整H3–H6。
+历史64KiB测量按原profile保留；后续workload调优仍依本决议的分层和验收边界。
+
 ## 理由与取代关系
 
 page-local sharding 把常用分配限制在小工作集并为 remote free 提供有界并发路径；

@@ -5020,8 +5020,8 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
 - **H2 — page-local core**：在同一个 `mem` crate 内替换为 class-exclusive
   `AllocationPage`、allocation/local-deferred/atomic-remote 三 list、out-of-band descriptor、
   bitmap/generation/cookie 与 available/full/empty-retained 有界队列；caller-owned arena 只
-  保留为 host test 和 bootstrap backend，不再定义长期 OS backing 模型。64KiB、class table、
-  retention 与 large threshold 都是 profile，不进入 ABI。
+  保留为 host test 和 bootstrap backend，不再定义长期 OS backing 模型。AllocationPage大小、class table、
+  retention 与 large threshold 都是 profile，不进入 ABI；当前32KiB的既有实现/验收见D122补充与B1记录。
 - **H3 — MM slow path**：经已有 MM Endpoint capability，以 exact `MemoryObjectId +
   ObjectGeneration + MappingId + MappingEpoch` 接通 reserve、commit、decommit-empty、release；
   ID 只是由可信 caller context 重查的 locator，不新增 public `HeapHandle`/HandleType。
@@ -5105,8 +5105,8 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   预留 GVA 范围扫描。另项改为受实际 VM pool 约束的遍历并覆盖 guards/attachment，
   保持 Frozen/D130 证明；不得与当前 ACK/Release 混为已修复。live Release 已使用有界遍历。
 - **H4 — cross-layer reclaim**：实现 `EmptyRetained -> DecommitPrepared ->
-  ReservedUncommitted`，闭合 16 个 4KiB PTE、all-hart TLB、fault/install、resident attachment、
-  scrub receipt 与 commitment；32 个 AllocationPage 全部安全释放后，HiveBase 才归还/合并
+  ReservedUncommitted`，按当前32KiB profile闭合每页8个4KiB PTE、all-hart TLB、fault/install、resident attachment、
+  scrub receipt 与 commitment；64个AllocationPage全部安全释放后，HiveBase才归还/合并
   2MiB extent。失败保持原状态，不允许 partial decommit。
 - **H5 — thread/lifecycle**：per-Thread frontend + atomic remote free；owner 由
   `ThreadId + OwnerEpoch` 标识，支持跨 hart 调度、Thread exit takeover/drain；Process D90
