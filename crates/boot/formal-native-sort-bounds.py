@@ -112,7 +112,7 @@ def checked_bounds(graph, sysroot, repo):
         # Pin the whole name-binding closure, including imports, module/cfg selection
         # and Cargo crate identities. Function-only or declaration-only hashes are insufficient.
         audit_fingerprints = {
-            repo / 'crates/system-services/src/audit_persistence.rs': '9a47efb45a0c35115d846daa015d559c09e81ab35fb6c4d6f4fadcf782e8298e',
+            repo / 'crates/system-services/src/audit_persistence.rs': '8703ecc2a9529a79a2afd9323a49863352492ae20f6d5327e908b6172152865c',
             repo / 'crates/shared/src/system_boot.rs': 'be11fd9591ce08a66f326085f558f0ca0e68bf4a6442eee55291e8bf5ee543f7',
             repo / 'crates/shared/src/lib.rs': '14945da0ad769eb168caa66bb1f04f68dd71e74210782db941394ed1f8c813ef',
             repo / 'crates/system-services/src/lib.rs': 'd051d223729dbc2ea0ade5346e267bb509df766dd1dde1fbb5db3859d49be555',
@@ -121,7 +121,7 @@ def checked_bounds(graph, sysroot, repo):
             repo / 'Cargo.toml': 'f50a988843ddcbf2ef4fdbfbcf7defde1587c2ea6016569d2d28e79f7cd0e349',
             repo / 'crates/shared/src/audit_record.rs': 'cb7815bcdad3d92116a9597c73c40c982856c7e470dfbe3be351784902c4e6d3',
             repo / 'crates/shared/src/audit_checkpoint.rs': '728441894acfc39ee851deb4bae4857ba7ede6336b3401b9365bf6dec06a1211',
-            repo / 'crates/system-services/src/bin/audit.rs': '55bbf4c48851434ae270b28198f3bd243c17755b12fd5180abf66ca79e20adbf',
+            repo / 'crates/system-services/src/bin/audit.rs': 'e5379981c4c1883db85e3285d4fce316cb1fe57c9a98f3c25f20bce54c6d812e',
         }
         for path, expected in audit_fingerprints.items():
             if hashlib.sha256(path.read_bytes()).hexdigest() != expected:

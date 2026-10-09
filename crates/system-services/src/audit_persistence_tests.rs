@@ -953,6 +953,7 @@ fn invoke_collecting_drains_three_batches_rearms_sequences_and_replays_exact_wai
         tail,
         &mut drained,
         &mut audit_sequence,
+        &mut false,
         &mut |call| {
             let decoded = decode_request(call.call() as u64, call.words())
                 .expect("helper must issue only canonical public TrapCalls");
@@ -1136,6 +1137,7 @@ fn invoke_collecting_full_tail_fails_before_overwriting_or_waiting() {
         tail,
         &mut drained,
         &mut audit_sequence,
+        &mut false,
         &mut |request| {
             calls += 1;
             assert!(matches!(
@@ -1185,6 +1187,7 @@ fn invoke_collecting_wait_error_closes_snapshot_and_does_not_replay_wait_one() {
         &mut tail,
         &mut drained,
         &mut audit_sequence,
+        &mut false,
         &mut |call| match decode_request(call.call() as u64, call.words()).unwrap() {
             DecodedKernelRequest::CapInvoke(request)
                 if request.target == audit_stream_handle()
@@ -1268,6 +1271,7 @@ fn invoke_collecting_close_failure_rejects_even_terminal_observation() {
         &mut tail,
         &mut drained,
         &mut audit_sequence,
+        &mut false,
         &mut |call| match decode_request(call.call() as u64, call.words()).unwrap() {
             DecodedKernelRequest::CapInvoke(request)
                 if request.target == audit_stream_handle()
@@ -1322,4 +1326,605 @@ fn invoke_collecting_close_failure_rejects_even_terminal_observation() {
     );
     assert_eq!(tail[0], before);
     assert_eq!(drained, 0);
+}
+
+#[test]
+fn call_raw_four_read_object_range_start_wouldblocks_drain_only_before_first_three_yields() {
+    use runtime_native::trap::{KernelCallError, KernelCallSuccess, TrapCall};
+    use shared::kernel_abi::{
+        decode_request, AbsoluteDeadline, DecodedKernelRequest, HandleType, InvokeMode,
+        KernelStatus, RawHandle, AUDIT_STREAM_RECORD_BYTES, CLOCK_OPERATION_NOW,
+        META_OPERATION_CLOSE, PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER,
+    };
+    use shared::system_boot::{
+        audit_stream_handle, m1_audit_initial_handles, AUDIT_BOOT_CLOCK_SLOT,
+        AUDIT_PROCESS_SELF_SLOT, M1_AUDIT_CALL_DEADLINE_TICKS, M1_AUDIT_RAW_CLIENT_SLOT,
+    };
+
+    struct ReadRetryScript {
+        request: Request,
+        deadline: AbsoluteDeadline,
+        live_snapshot: Option<RawHandle>,
+        snapshots: usize,
+        closes: usize,
+        starts: usize,
+        yields: usize,
+        drains_this_yield: u8,
+        drain_records: usize,
+        drain_empty: usize,
+        clock_calls: usize,
+        close_error: bool,
+        events: Vec<&'static str>,
+    }
+    impl ReadRetryScript {
+        fn respond(&mut self, call: TrapCall) -> Result<KernelCallSuccess, KernelCallError> {
+            let decoded = decode_request(call.call() as u64, call.words())
+                .expect("all calls are canonical public TrapCalls");
+            match decoded {
+                DecodedKernelRequest::CapInvoke(request)
+                    if request.target
+                        == m1_audit_initial_handles()[AUDIT_BOOT_CLOCK_SLOT as usize]
+                        && request.control.operation() == CLOCK_OPERATION_NOW =>
+                {
+                    self.clock_calls += 1;
+                    self.events.push("clock");
+                    assert_eq!(call, TrapCall::clock_now(request.target).unwrap());
+                    Ok(KernelCallSuccess { words: [100, 1, 0] })
+                }
+                DecodedKernelRequest::CapInvoke(request)
+                    if request.target
+                        == m1_audit_initial_handles()[AUDIT_PROCESS_SELF_SLOT as usize]
+                        && request.control.operation()
+                            == PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER =>
+                {
+                    assert_eq!(request.deadline, self.deadline);
+                    let byte_count = request.inline_words[1];
+                    assert_eq!(
+                        byte_count, 128,
+                        "ReadObjectRange has the canonical 128-byte descriptor"
+                    );
+                    let encoded = self
+                        .request
+                        .encode_buffer_descriptor(self.deadline)
+                        .unwrap();
+                    assert_eq!(encoded.as_bytes().len(), 128);
+                    let mut copied = [0u8; 128];
+                    // SAFETY: SnapshotControlBuffer synchronously consumes this descriptor. The
+                    // test copies its public input bytes before returning the immutable Buffer.
+                    unsafe {
+                        core::ptr::copy_nonoverlapping(
+                            request.inline_words[0] as *const u8,
+                            copied.as_mut_ptr(),
+                            copied.len(),
+                        );
+                    }
+                    assert_eq!(copied.as_slice(), encoded.as_bytes());
+                    assert!(self.live_snapshot.is_none());
+                    let handle =
+                        RawHandle::new(100 + self.snapshots as u32, 1, HandleType::Buffer).unwrap();
+                    self.snapshots += 1;
+                    self.live_snapshot = Some(handle);
+                    self.events.push("snapshot128");
+                    Ok(KernelCallSuccess {
+                        words: [handle.raw(), byte_count, 0],
+                    })
+                }
+                DecodedKernelRequest::CapInvoke(request)
+                    if request.control.mode() == InvokeMode::Start
+                        && request.target
+                            == m1_audit_initial_handles()[M1_AUDIT_RAW_CLIENT_SLOT as usize] =>
+                {
+                    assert_eq!(request.control.operation(), self.request.operation());
+                    assert_eq!(request.control.inline_count(), self.request.inline_count());
+                    assert_eq!(
+                        request.control.attachment_count(),
+                        self.request.attachment_count()
+                    );
+                    assert_eq!(request.deadline, self.deadline);
+                    assert_eq!(request.inline_words, self.request.inline_words());
+                    assert_eq!(
+                        request.descriptor,
+                        self.live_snapshot.expect("snapshot precedes Start")
+                    );
+                    self.starts += 1;
+                    self.events.push("start-wouldblock");
+                    Err(KernelCallError::Kernel(KernelStatus::WouldBlock))
+                }
+                DecodedKernelRequest::CapInvoke(request)
+                    if request.control.operation() == META_OPERATION_CLOSE =>
+                {
+                    let live = self
+                        .live_snapshot
+                        .take()
+                        .expect("descriptor closes once after each Start");
+                    assert_eq!(request.target, live);
+                    self.closes += 1;
+                    self.events.push("descriptor-close");
+                    if self.close_error {
+                        return Err(KernelCallError::Kernel(KernelStatus::WouldBlock));
+                    }
+                    Ok(KernelCallSuccess { words: [0, 0, 0] })
+                }
+                DecodedKernelRequest::CapInvoke(request)
+                    if request.target == audit_stream_handle()
+                        && request.control.operation()
+                            == shared::kernel_abi::AUDIT_STREAM_OPERATION_DRAIN =>
+                {
+                    assert_eq!(request.inline_words[1], AUDIT_STREAM_RECORD_BYTES);
+                    if self.drains_this_yield == 0 {
+                        assert!(self.yields < 3, "the fourth Start refusal must not Drain");
+                        let record = encoded_record(1200 + self.yields as u64);
+                        // SAFETY: Drain receives the live, exclusive output slot lent by the
+                        // collector tail; this fake models its synchronous public copyout.
+                        unsafe {
+                            core::ptr::copy_nonoverlapping(
+                                record.as_ptr(),
+                                request.inline_words[0] as *mut u8,
+                                INVOCATION_AUDIT_RECORD_BYTES,
+                            );
+                        }
+                        self.drains_this_yield = 1;
+                        self.drain_records += 1;
+                        self.events.push("drain-record");
+                        Ok(KernelCallSuccess {
+                            words: [AUDIT_STREAM_RECORD_BYTES, 0, 0],
+                        })
+                    } else {
+                        self.drains_this_yield = 0;
+                        self.drain_empty += 1;
+                        self.events.push("drain-wouldblock");
+                        Err(KernelCallError::Kernel(KernelStatus::WouldBlock))
+                    }
+                }
+                DecodedKernelRequest::CurrentExecution(
+                    shared::kernel_abi::CurrentExecutionRequest::Yield,
+                ) => {
+                    assert!(
+                        self.live_snapshot.is_none(),
+                        "descriptor Close precedes retry Yield"
+                    );
+                    assert_eq!(self.drains_this_yield, 0);
+                    assert!(self.yields < 3, "no fifth Start and no trailing Yield");
+                    self.yields += 1;
+                    self.events.push("yield");
+                    Ok(KernelCallSuccess { words: [0, 0, 0] })
+                }
+                other => panic!("unexpected typed call: {other:?}"),
+            }
+        }
+    }
+
+    for close_error in [false, true] {
+        let request = Request::ReadObjectRange {
+            object_id: [0x31, 0x32, 0x33, 0x34],
+            object_offset: 0,
+            requested_bytes: 64,
+            buffer_offset: 0,
+            buffer: RawHandle::new(55, 1, HandleType::Buffer).unwrap(),
+        };
+        let deadline = AbsoluteDeadline::new(100 + M1_AUDIT_CALL_DEADLINE_TICKS, 1);
+        let mut script = ReadRetryScript {
+            request,
+            deadline,
+            live_snapshot: None,
+            snapshots: 0,
+            closes: 0,
+            starts: 0,
+            yields: 0,
+            drains_this_yield: 0,
+            drain_records: 0,
+            drain_empty: 0,
+            clock_calls: 0,
+            close_error,
+            events: Vec::new(),
+        };
+        let prefix = encoded_record(1199);
+        let mut spool = [[0xa5; INVOCATION_AUDIT_RECORD_BYTES]; 9];
+        spool[0] = prefix;
+        let mut used = 1usize;
+        let mut readiness = 17u64;
+        let mut start_refused = false;
+        let result = super::call_raw(request, &mut |call| {
+            let mut newly_drained = 0usize;
+            let output = super::invoke_collecting(
+                call,
+                &mut spool[used..],
+                &mut newly_drained,
+                &mut readiness,
+                &mut start_refused,
+                &mut |inner| script.respond(inner),
+            );
+            used += newly_drained;
+            output
+        });
+        if close_error {
+            assert_eq!(
+                result,
+                Err(RawCallError::Kernel(KernelCallError::NonCanonicalSuccess))
+            );
+            assert_eq!(
+                script.events,
+                [
+                    "clock",
+                    "snapshot128",
+                    "start-wouldblock",
+                    "descriptor-close"
+                ]
+            );
+            assert_eq!(
+                (
+                    script.clock_calls,
+                    script.snapshots,
+                    script.starts,
+                    script.closes
+                ),
+                (1, 1, 1, 1)
+            );
+            assert_eq!((script.yields, script.drain_records, used), (0, 0, 1));
+            assert_eq!(spool[0], prefix);
+            assert_eq!(&spool[1..], &[[0xa5; INVOCATION_AUDIT_RECORD_BYTES]; 8]);
+            continue;
+        }
+        assert_eq!(
+            result,
+            Err(RawCallError::StartRefused(KernelStatus::WouldBlock))
+        );
+        assert_eq!(
+            (
+                script.clock_calls,
+                script.snapshots,
+                script.starts,
+                script.closes
+            ),
+            (1, 4, 4, 4)
+        );
+        assert_eq!(
+            (script.yields, script.drain_records, script.drain_empty),
+            (3, 3, 3)
+        );
+        assert_eq!(used, 4);
+        assert_eq!(spool[0], prefix, "the sealed prefix remains untouched");
+        assert_eq!(
+            &spool[1..4],
+            &[
+                encoded_record(1200),
+                encoded_record(1201),
+                encoded_record(1202)
+            ]
+        );
+        assert_eq!(&spool[4..], &[[0xa5; INVOCATION_AUDIT_RECORD_BYTES]; 5]);
+        let mut expected = vec!["clock"];
+        for _ in 0..3 {
+            expected.extend([
+                "snapshot128",
+                "start-wouldblock",
+                "descriptor-close",
+                "drain-record",
+                "drain-wouldblock",
+                "yield",
+            ]);
+        }
+        expected.extend(["snapshot128", "start-wouldblock", "descriptor-close"]);
+        assert_eq!(script.events, expected);
+    }
+}
+
+#[test]
+fn start_refusal_latch_is_typed_endpoint_scoped_and_a_new_start_clears_it() {
+    use runtime_native::trap::{KernelCallError, KernelCallSuccess, TrapCall};
+    use shared::kernel_abi::{AbsoluteDeadline, HandleType, KernelStatus, RawHandle};
+    use shared::memory_service::{MmSystemMemoryRequest, MmSystemMemoryRequestId};
+    use shared::system_boot::{
+        m1_audit_initial_handles, M1_AUDIT_MEMORY_CLIENT_SLOT, M1_AUDIT_RAW_CLIENT_SLOT,
+        M1_AUDIT_RAW_PROFILE_KEY,
+    };
+
+    let handles = m1_audit_initial_handles();
+    let end = AbsoluteDeadline::new(900, 1);
+    let raw_request = Request::ReadObjectRange {
+        object_id: [1, 2, 3, 4],
+        object_offset: 0,
+        requested_bytes: 1,
+        buffer_offset: 0,
+        buffer: RawHandle::new(71, 1, HandleType::Buffer).unwrap(),
+    };
+    let raw_start = TrapCall::raw_store_service_invoke_start(
+        handles[M1_AUDIT_RAW_CLIENT_SLOT as usize],
+        raw_request,
+        RawHandle::new(71, 1, HandleType::Buffer).unwrap(),
+        end,
+    )
+    .unwrap();
+    let mm_start = TrapCall::mm_system_memory_invoke_start(
+        handles[M1_AUDIT_MEMORY_CLIENT_SLOT as usize],
+        MmSystemMemoryRequest::AcquireBulkBufferWindow {
+            request: MmSystemMemoryRequestId::new(1).unwrap(),
+            profile_key: M1_AUDIT_RAW_PROFILE_KEY,
+        },
+        RawHandle::INVALID,
+        end,
+    )
+    .unwrap();
+    let wrong_endpoint = TrapCall::raw_store_service_invoke_start(
+        RawHandle::new(900, 1, HandleType::Endpoint).unwrap(),
+        raw_request,
+        RawHandle::new(71, 1, HandleType::Buffer).unwrap(),
+        end,
+    )
+    .unwrap();
+
+    let mut tail = [[0x5a; INVOCATION_AUDIT_RECORD_BYTES]; 3];
+    let mut drained = 0usize;
+    let mut sequence = 4u64;
+    let mut refused = false;
+    let mut seen = Vec::new();
+    let mut run_start = |call, latch: &mut bool, answer| {
+        super::invoke_collecting(
+            call,
+            &mut tail,
+            &mut drained,
+            &mut sequence,
+            latch,
+            &mut |issued| {
+                seen.push(issued);
+                answer
+            },
+        )
+    };
+    assert_eq!(
+        run_start(
+            raw_start,
+            &mut refused,
+            Err(KernelCallError::Kernel(KernelStatus::WouldBlock))
+        ),
+        Err(KernelCallError::Kernel(KernelStatus::WouldBlock))
+    );
+    assert!(
+        refused,
+        "the exact sealed Raw initial endpoint may set the latch"
+    );
+    assert_eq!(
+        run_start(
+            mm_start,
+            &mut refused,
+            Err(KernelCallError::Kernel(KernelStatus::WouldBlock))
+        ),
+        Err(KernelCallError::Kernel(KernelStatus::WouldBlock))
+    );
+    assert!(
+        refused,
+        "the exact sealed MM initial endpoint may set the latch"
+    );
+
+    // A canonical successful next Start clears the previous refusal before the callback. The
+    // provider's Pending result is delivered later by its Invocation; the following Yield must
+    // not reuse the old refusal and must not add a Drain.
+    let invocation = RawHandle::new(72, 1, HandleType::Invocation).unwrap();
+    assert_eq!(
+        run_start(
+            raw_start,
+            &mut refused,
+            Ok(KernelCallSuccess {
+                words: [invocation.raw(), 0, 0]
+            })
+        ),
+        Ok(KernelCallSuccess {
+            words: [invocation.raw(), 0, 0]
+        })
+    );
+    assert!(!refused);
+    assert_eq!(
+        run_start(
+            TrapCall::yield_now(),
+            &mut refused,
+            Ok(KernelCallSuccess { words: [0, 0, 0] })
+        ),
+        Ok(KernelCallSuccess { words: [0, 0, 0] })
+    );
+
+    refused = true; // model stale state from a preceding logical call
+    assert_eq!(
+        run_start(
+            wrong_endpoint,
+            &mut refused,
+            Err(KernelCallError::Kernel(KernelStatus::WouldBlock))
+        ),
+        Err(KernelCallError::Kernel(KernelStatus::WouldBlock))
+    );
+    assert!(
+        !refused,
+        "same status from an unapproved endpoint is not an Audit Start refusal"
+    );
+    refused = true;
+    assert_eq!(
+        run_start(
+            raw_start,
+            &mut refused,
+            Err(KernelCallError::Kernel(KernelStatus::OperationDenied))
+        ),
+        Err(KernelCallError::Kernel(KernelStatus::OperationDenied))
+    );
+    assert!(
+        !refused,
+        "other Start errors clear and do not set the latch"
+    );
+    refused = true;
+    assert_eq!(
+        run_start(
+            raw_start,
+            &mut refused,
+            Ok(KernelCallSuccess { words: [0, 0, 0] })
+        ),
+        Ok(KernelCallSuccess { words: [0, 0, 0] })
+    );
+    assert!(
+        !refused,
+        "a noncanonical typed Start success is not a refusal"
+    );
+    assert_eq!(seen[3], TrapCall::yield_now());
+    assert_eq!(seen.len(), 7, "no stale Drain before the Yield");
+}
+
+#[test]
+fn refused_start_retry_yield_error_is_returned_once_without_retry() {
+    use runtime_native::trap::{KernelCallError, KernelCallSuccess, TrapCall};
+    use shared::kernel_abi::{AbsoluteDeadline, HandleType, KernelStatus, RawHandle};
+    use shared::system_boot::{m1_audit_initial_handles, M1_AUDIT_RAW_CLIENT_SLOT};
+
+    let request = Request::ReadObjectRange {
+        object_id: [1, 2, 3, 4],
+        object_offset: 0,
+        requested_bytes: 1,
+        buffer_offset: 0,
+        buffer: RawHandle::new(81, 1, HandleType::Buffer).unwrap(),
+    };
+    let start = TrapCall::raw_store_service_invoke_start(
+        m1_audit_initial_handles()[M1_AUDIT_RAW_CLIENT_SLOT as usize],
+        request,
+        RawHandle::new(81, 1, HandleType::Buffer).unwrap(),
+        AbsoluteDeadline::new(800, 1),
+    )
+    .unwrap();
+    let mut tail = [[0x7c; INVOCATION_AUDIT_RECORD_BYTES]; 2];
+    let mut drained = 0usize;
+    let mut sequence = 9u64;
+    let mut refused = false;
+    let mut events = Vec::new();
+    let _ = super::invoke_collecting(
+        start,
+        &mut tail,
+        &mut drained,
+        &mut sequence,
+        &mut refused,
+        &mut |call| {
+            events.push("start");
+            assert_eq!(call, start);
+            Err(KernelCallError::Kernel(KernelStatus::WouldBlock))
+        },
+    );
+    assert!(refused);
+    let error = super::invoke_collecting(
+        TrapCall::yield_now(),
+        &mut tail,
+        &mut drained,
+        &mut sequence,
+        &mut refused,
+        &mut |call| match shared::kernel_abi::decode_request(call.call() as u64, call.words())
+            .unwrap()
+        {
+            shared::kernel_abi::DecodedKernelRequest::CapInvoke(request)
+                if request.target == shared::system_boot::audit_stream_handle()
+                    && request.control.operation()
+                        == shared::kernel_abi::AUDIT_STREAM_OPERATION_DRAIN =>
+            {
+                events.push("drain");
+                Err(KernelCallError::Kernel(KernelStatus::WouldBlock))
+            }
+            shared::kernel_abi::DecodedKernelRequest::CurrentExecution(
+                shared::kernel_abi::CurrentExecutionRequest::Yield,
+            ) => {
+                events.push("yield");
+                Err(KernelCallError::Kernel(KernelStatus::DeadlineExceeded))
+            }
+            other => panic!("unexpected request {other:?}"),
+        },
+    );
+    assert_eq!(
+        error,
+        Err(KernelCallError::Kernel(KernelStatus::DeadlineExceeded))
+    );
+    assert_eq!(events, ["start", "drain", "yield"]);
+    assert!(
+        !refused,
+        "one retry Yield consumes the latch even when Yield fails"
+    );
+    assert_eq!(drained, 0);
+}
+
+#[test]
+fn full_tail_and_partial_drain_error_preserve_only_completed_records() {
+    use runtime_native::trap::{KernelCallError, KernelCallSuccess, TrapCall};
+    use shared::kernel_abi::{
+        decode_request, DecodedKernelRequest, KernelStatus, AUDIT_STREAM_RECORD_BYTES,
+    };
+    use shared::system_boot::audit_stream_handle;
+
+    let mut sequence = 2u64;
+    let mut refused = true;
+    let mut full = [[0x91; INVOCATION_AUDIT_RECORD_BYTES]; 1];
+    let mut count = 1usize;
+    let mut calls = 0;
+    let error = super::invoke_collecting(
+        TrapCall::yield_now(),
+        &mut full,
+        &mut count,
+        &mut sequence,
+        &mut refused,
+        &mut |_| {
+            calls += 1;
+            panic!("full tail must fail before DRAIN/Yield");
+        },
+    );
+    assert_eq!(
+        error,
+        Err(KernelCallError::Kernel(KernelStatus::ResourceExhausted))
+    );
+    assert_eq!(
+        (calls, count, full[0]),
+        (0, 1, [0x91; INVOCATION_AUDIT_RECORD_BYTES])
+    );
+
+    let record = encoded_record(903);
+    let mut tail = [[0x92; INVOCATION_AUDIT_RECORD_BYTES]; 2];
+    let mut count = 0usize;
+    refused = true;
+    let mut events = Vec::new();
+    let mut drain_calls = 0usize;
+    let error = super::invoke_collecting(
+        TrapCall::yield_now(),
+        &mut tail,
+        &mut count,
+        &mut sequence,
+        &mut refused,
+        &mut |call| {
+            match decode_request(call.call() as u64, call.words()).unwrap() {
+                DecodedKernelRequest::CapInvoke(request)
+                    if request.target == audit_stream_handle()
+                        && request.control.operation()
+                            == shared::kernel_abi::AUDIT_STREAM_OPERATION_DRAIN =>
+                {
+                    events.push("drain");
+                    if drain_calls == 0 {
+                        drain_calls += 1;
+                        // SAFETY: canonical synchronous Drain output into the borrowed first slot.
+                        unsafe {
+                            core::ptr::copy_nonoverlapping(
+                                record.as_ptr(),
+                                request.inline_words[0] as *mut u8,
+                                INVOCATION_AUDIT_RECORD_BYTES,
+                            );
+                        }
+                        Ok(KernelCallSuccess {
+                            words: [AUDIT_STREAM_RECORD_BYTES, 0, 0],
+                        })
+                    } else {
+                        drain_calls += 1;
+                        Err(KernelCallError::Kernel(KernelStatus::OperationDenied))
+                    }
+                }
+                other => {
+                    events.push("unexpected");
+                    panic!("no Yield after Drain error: {other:?}")
+                }
+            }
+        },
+    );
+    assert_eq!(
+        error,
+        Err(KernelCallError::Kernel(KernelStatus::OperationDenied))
+    );
+    assert_eq!(events, ["drain", "drain"]);
+    assert_eq!(count, 1);
+    assert_eq!(tail[0], record);
+    assert_eq!(tail[1], [0x92; INVOCATION_AUDIT_RECORD_BYTES]);
 }

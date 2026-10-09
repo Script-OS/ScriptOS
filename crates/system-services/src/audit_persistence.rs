@@ -117,7 +117,7 @@ pub fn select_prefix(
 
 /// Original synchronous native transport; authorization comes solely from the signed Audit
 /// initial table and RawStore's existing SystemAudit caller row.
-#[cfg(target_os = "scriptos")]
+#[cfg(any(target_os = "scriptos", test))]
 pub fn call_raw(
     request: Request,
     execute: &mut impl FnMut(
@@ -129,17 +129,40 @@ pub fn call_raw(
 ) -> Result<RawStoreServiceReply, RawCallError> {
     use shared::system_boot::*;
     let handles = m1_audit_initial_handles();
-    boot_invocation::raw_call(
-        handles[AUDIT_PROCESS_SELF_SLOT as usize],
+    let end = boot_invocation::deadline(
         handles[AUDIT_BOOT_CLOCK_SLOT as usize],
-        handles[M1_AUDIT_RAW_CLIENT_SLOT as usize],
         M1_AUDIT_CALL_DEADLINE_TICKS,
-        request,
         execute,
     )
+    .map_err(RawCallError::Kernel)?;
+    for attempt in 0..C3_BOOTSTRAP_MAX_REQUEST_ATTEMPTS {
+        let result = boot_invocation::raw_call_with_deadline(
+            handles[AUDIT_PROCESS_SELF_SLOT as usize],
+            handles[AUDIT_BOOT_CLOCK_SLOT as usize],
+            handles[M1_AUDIT_RAW_CLIENT_SLOT as usize],
+            end,
+            M1_AUDIT_CALL_DEADLINE_TICKS,
+            request,
+            execute,
+        );
+        match result {
+            // Descriptor close succeeded before this canonical, effect-free refusal.
+            Err(RawCallError::StartRefused(shared::kernel_abi::KernelStatus::WouldBlock))
+                if attempt + 1 < C3_BOOTSTRAP_MAX_REQUEST_ATTEMPTS =>
+            {
+                execute(runtime_native::trap::TrapCall::yield_now())
+                    .and_then(runtime_native::trap::KernelCallSuccess::expect_empty)
+                    .map_err(RawCallError::Kernel)?;
+            }
+            result => return result,
+        }
+    }
+    Err(RawCallError::StartRefused(
+        shared::kernel_abi::KernelStatus::WouldBlock,
+    ))
 }
 
-#[cfg(target_os = "scriptos")]
+#[cfg(any(target_os = "scriptos", test))]
 pub fn acquire_window(
     gva: u64,
     execute: &mut impl FnMut(
@@ -163,8 +186,9 @@ pub fn acquire_window(
     )
 }
 
-/// Keep collecting while the sink's original Invocation is pending. The caller lends only
-/// unused spool records, disjoint from the immutable sealed batch and retained suffix.
+/// Collect on a refused Start's retry Yield and while the original Invocation is pending.
+/// The refusal flag belongs to this logical request; Raw calls close descriptors before Yield.
+/// The caller lends only unused spool records, disjoint from the immutable sealed batch and retained suffix.
 /// WaitMany observations never stand in for an Invocation result: the original WaitOne is
 /// re-executed only after its terminal predicate is observed. Timeout/cancel/reap remain owned
 /// by the original invocation driver.
@@ -174,6 +198,7 @@ pub fn invoke_collecting(
     tail: &mut [[u8; shared::audit_record::INVOCATION_AUDIT_RECORD_BYTES]],
     drained: &mut usize,
     audit_sequence: &mut u64,
+    start_refused: &mut bool,
     execute: &mut impl FnMut(
         runtime_native::trap::TrapCall,
     ) -> Result<
@@ -182,17 +207,42 @@ pub fn invoke_collecting(
     >,
 ) -> Result<runtime_native::trap::KernelCallSuccess, runtime_native::trap::KernelCallError> {
     use runtime_native::trap::{
-        AuditStreamDrainSuccess, ControlBufferSnapshot, KernelCallError, KernelCallSuccess,
-        TrapCall, WaitManyResult,
+        ControlBufferSnapshot, KernelCallError, KernelCallSuccess, TrapCall, WaitManyResult,
     };
     use shared::kernel_abi::{
-        decode_request, DecodedKernelRequest, KernelStatus, WaitArguments, WaitSpec,
-        AUDIT_STREAM_READABLE, INVOCATION_TERMINAL,
+        decode_request, CurrentExecutionRequest, DecodedKernelRequest, InvokeMode, KernelStatus,
+        WaitArguments, WaitSpec, AUDIT_STREAM_READABLE, INVOCATION_TERMINAL,
     };
-    use shared::system_boot::{audit_process_self_handle, audit_stream_handle};
-    let Ok(DecodedKernelRequest::WaitControl(wait)) =
-        decode_request(call.call() as u64, call.words())
-    else {
+    use shared::system_boot::{
+        audit_process_self_handle, audit_stream_handle, m1_audit_initial_handles,
+        M1_AUDIT_MEMORY_CLIENT_SLOT, M1_AUDIT_RAW_CLIENT_SLOT,
+    };
+    let decoded = decode_request(call.call() as u64, call.words());
+    if let Ok(DecodedKernelRequest::CapInvoke(request)) = decoded {
+        if request.control.mode() == InvokeMode::Start {
+            *start_refused = false;
+            let result = execute(call);
+            let handles = m1_audit_initial_handles();
+            *start_refused = matches!(
+                result,
+                Err(KernelCallError::Kernel(KernelStatus::WouldBlock))
+            ) && (request.target == handles[M1_AUDIT_MEMORY_CLIENT_SLOT as usize]
+                || request.target == handles[M1_AUDIT_RAW_CLIENT_SLOT as usize]);
+            return result;
+        }
+    }
+    if matches!(
+        decoded,
+        Ok(DecodedKernelRequest::CurrentExecution(
+            CurrentExecutionRequest::Yield
+        ))
+    ) {
+        if core::mem::take(start_refused) {
+            drain_tail(tail, drained, execute)?;
+        }
+        return execute(call);
+    }
+    let Ok(DecodedKernelRequest::WaitControl(wait)) = decoded else {
         return execute(call);
     };
     let WaitArguments::One {
@@ -208,21 +258,7 @@ pub fn invoke_collecting(
     }
     let mut invocation_sequence = expected;
     loop {
-        loop {
-            let record = tail
-                .get_mut(*drained)
-                .ok_or(KernelCallError::Kernel(KernelStatus::ResourceExhausted))?;
-            match execute(
-                TrapCall::audit_stream_drain(audit_stream_handle(), record.as_mut_ptr() as u64)
-                    .map_err(KernelCallError::Kernel)?,
-            )
-            .and_then(AuditStreamDrainSuccess::from_call_success)
-            {
-                Ok(_) => *drained += 1,
-                Err(KernelCallError::Kernel(KernelStatus::WouldBlock)) => break,
-                Err(error) => return Err(error),
-            }
-        }
+        drain_tail(tail, drained, execute)?;
         let specs = [
             WaitSpec {
                 target,
@@ -277,6 +313,38 @@ pub fn invoke_collecting(
                 *audit_sequence = observation.readiness_sequence();
             }
             _ => return Err(KernelCallError::NonCanonicalSuccess),
+        }
+    }
+}
+
+// The unused tail is finite; every completed copyout remains committed even on later error.
+#[cfg(any(target_os = "scriptos", test))]
+fn drain_tail(
+    tail: &mut [[u8; shared::audit_record::INVOCATION_AUDIT_RECORD_BYTES]],
+    drained: &mut usize,
+    execute: &mut impl FnMut(
+        runtime_native::trap::TrapCall,
+    ) -> Result<
+        runtime_native::trap::KernelCallSuccess,
+        runtime_native::trap::KernelCallError,
+    >,
+) -> Result<(), runtime_native::trap::KernelCallError> {
+    use runtime_native::trap::{AuditStreamDrainSuccess, KernelCallError, TrapCall};
+    use shared::kernel_abi::KernelStatus;
+    use shared::system_boot::audit_stream_handle;
+    loop {
+        let record = tail
+            .get_mut(*drained)
+            .ok_or(KernelCallError::Kernel(KernelStatus::ResourceExhausted))?;
+        match execute(
+            TrapCall::audit_stream_drain(audit_stream_handle(), record.as_mut_ptr() as u64)
+                .map_err(KernelCallError::Kernel)?,
+        )
+        .and_then(AuditStreamDrainSuccess::from_call_success)
+        {
+            Ok(_) => *drained += 1,
+            Err(KernelCallError::Kernel(KernelStatus::WouldBlock)) => return Ok(()),
+            Err(error) => return Err(error),
         }
     }
 }

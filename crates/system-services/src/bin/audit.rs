@@ -137,9 +137,15 @@ mod durable {
                         if reply.status()
                             == shared::raw_store_service::RawStoreProviderStatus::Success =>
                     {
+                        let mut start_refused = false;
                         buffer = Some(
                             audit_persistence::acquire_window(page as u64, &mut |call| {
-                                execute_collecting(call, &mut count, &mut readiness)
+                                execute_collecting(
+                                    call,
+                                    &mut count,
+                                    &mut readiness,
+                                    &mut start_refused,
+                                )
                             })
                             .unwrap_or_else(|_| fail_after_ready(6)),
                         );
@@ -282,6 +288,7 @@ mod durable {
         call: TrapCall,
         count: &mut usize,
         readiness: &mut u64,
+        start_refused: &mut bool,
     ) -> Result<KernelCallSuccess, KernelCallError> {
         let remaining = (AUDIT_SPOOL_RECORD_CAPACITY as usize)
             .checked_sub(*count)
@@ -303,6 +310,7 @@ mod durable {
             tail,
             &mut drained,
             readiness,
+            start_refused,
             &mut |call| unsafe { invoke(call) },
         );
         *count += drained;
@@ -313,8 +321,9 @@ mod durable {
         count: &mut usize,
         readiness: &mut u64,
     ) -> Result<shared::raw_store_service::RawStoreServiceReply, RawCallError> {
+        let mut start_refused = false;
         audit_persistence::call_raw(request, &mut |call| {
-            execute_collecting(call, count, readiness)
+            execute_collecting(call, count, readiness, &mut start_refused)
         })
     }
     fn prefix(call: Result<TrapCall, KernelStatus>) -> AuditStreamPrefixSuccess {
