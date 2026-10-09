@@ -1,0 +1,27 @@
+# A3 2.3d.8：shared MM Start 有限背压
+
+shared acquire_bulk_window沿原AcquireBulkBufferWindow四次attempt处理canonical、零效果、无Invocation的Start WouldBlock：仅前三次Yield，复用一次计算的绝对deadline和同request/profile；provider Pending消耗同一四次界，第四次拒绝原样返回，不增加第五次或尾Yield。其它Start状态、非canonical成功和Clock/Yield错误停止，成功Start后的Wait/Take/Close及terminal Transport/Delivery沿原清理路径，不重放业务操作。
+
+## 实际 caller 与边界
+
+Assembler仍用原sealed initial Clock/MM handles、request1/catalog和request2/raw profile，验证两个互不重叠的原owner范围及不同Buffer。Audit仍用原initial Clock/MM slot4、request1/M1_AUDIT_RAW_PROFILE_KEY与精确64KiB owner范围。此次不增加role/domain/profile选择入口。
+
+Audit collecting callback当前仅在已创建Invocation的WaitOne内Drain；Start和Yield仍直通。因此有限Yield策略不证明Audit自行释放capsule，d9保持独立开放。全局MM预约、未来工作界与满spool进度不由本项验收。
+
+## Host 与原工件门
+
+host39完整affected services suite实际327 passed/0 failed/0 ignored。新增两组测试覆盖连续和混合WB/Pending、第四次成功或耗尽、固定request/deadline、Clock一次、没有第五次和尾Yield；其它Start状态和非canonical成功停止，Clock/Yield失败不重试，已启动的Wait/Take/Close错误与Delivery WouldBlock清理后停止。实际执行binary与Cargo artifact及retained bytes一致。独立1290固定输入三读稳定，当前和retained各634源码全读；相对host38仅boot_invocation.rs变化，整个非test生产前缀除Start match外逐字节相同。
+
+producer20原20调用/17产物实际RC0，耗时173.1348925秒。mandatory Native13根全部PASS，原kernel51、bootstrap、restore-prefix与HS门通过；只把restore-prefix SIZE0改为16的负例如预期拒绝。Audit21840/65264、SYSTEM Assembler29744/131072、NORMAL Assembler29760/131072、Package126976/130800；HS123552/131072、bootstrap64272/65536、kernel最大236720/507904、restore-prefix0。634源before/after完全匹配host39。
+
+Root完整核producer/dep-info/includes/实际ELF及资源门，68个实际public host依赖102154173字节与既有保留库完全相同并复用。随后仅删除本轮owned native-v20 target：1598109521字节/2713文件；FW、producer20、门输出、保留库和source634全部after稳定。源633个未变成员复用已提交F1的source-current-v38，唯一变化文件和host39源码metadata随本项封存。
+
+本项没有执行Native恢复观察或新strict guest；producer20静态门不等同于旧producer19严格运行。d7 owner-window恢复、d9 Audit自Drain、Heap生命周期、完整压力和M1各自保持原验收范围。
+
+独立Native20原工件门实际RC0：537固定输入三读稳定；mandatory188输入/139输出、13根及原资源门全核。report343196字节，SHA256 `054874e389d9bb0afa860d500045a224bca4c3d84a64eac98902892f9853e2bf`；reader15710字节，SHA256 `adc32982580625b8d1461811f696b3f94f386f5d7ee7ac2645f356399977ed22`。独立reader按文件名在metadata/open前过滤两项public libpkcs8，读取其余66项；Root先前核全部68项的真实字节，本项不混淆两者范围。Root完整读取独立Host和Native报告及reader，固定SHA/大小/metadata均稳定。
+
+## 封存结果
+
+Root archive-v3实际RC0：450个regular成员、压缩32924138字节，单片小于40MiB；[manifest](20261009-a3-shared-mm-start-manifest.json) SHA256 `63c44b0424a2cf07432656e5548c73c6e03cf31d46f35814e81b17bef3ea0a7a`。重拼SHA、全部member大小/mode/SHA、gzip EOF/CRC及源/确切依赖after稳定全部通过，临时完整tar已删除。v1/v2因复用metadata的嵌套字段形状错误在封存前停止，原runner及实际失败记录均保留，未改产品门或既有归档。归档中的本说明为封存前版本，此结果后附。
+
+独立归档门实际RC0：1801固定输入三读稳定，450 regular/449 payload全SHA/mode/size，压缩32924138/解压243384320及MEMBERS、重拼SHA、gzip EOF/CRC全部一致。F1/A3/A2确切整流及所选633源码、66 allowed public库、1 public FW核过，两项public libpkcs8在metadata/open前按名过滤；当前634源再次全读并与host39一致。report732499字节，SHA256 `2be4ba822bb2e90606738639ea95784607258c09bfcb89c260f8250de3314bea`；reader16683字节，SHA256 `6acf37b97c6abb5363810a9b77929200f4bc45d44db77068c1bb7950a3d7b251`。Root完整读取两者确认固定SHA与metadata稳定。此门后附，不重写sealed archive；不代签d9或Native20动态恢复。

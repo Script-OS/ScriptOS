@@ -425,9 +425,18 @@ pub(crate) fn acquire_bulk_window(
         let start =
             TrapCall::mm_system_memory_invoke_start(endpoint, request, RawHandle::INVALID, end)
                 .map_err(KernelCallError::Kernel)?;
-        let invocation = execute(start)
-            .and_then(InvocationStartResult::from_call_success)?
-            .invocation();
+        let invocation = match execute(start) {
+            // No Invocation or MM effect exists after this canonical Start refusal.
+            Err(KernelCallError::Kernel(KernelStatus::WouldBlock))
+                if attempt + 1 < C3_BOOTSTRAP_MAX_REQUEST_ATTEMPTS =>
+            {
+                execute(TrapCall::yield_now()).and_then(KernelCallSuccess::expect_empty)?;
+                continue;
+            }
+            result => result
+                .and_then(InvocationStartResult::from_call_success)?
+                .invocation(),
+        };
         let result = take_terminal(invocation, end, clock, ticks, execute);
         let close = TrapCall::close_invocation(invocation)
             .map_err(KernelCallError::Kernel)
@@ -478,7 +487,7 @@ mod tests {
     use super::*;
     use shared::kernel_abi::*;
     extern crate std;
-    use std::vec::Vec;
+    use std::{vec, vec::Vec};
 
     #[test]
     fn no_buffer_sink_probe_only_retries_canonical_refusal_before_invocation() {
@@ -628,5 +637,358 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[derive(Clone, Copy)]
+    enum BulkStep {
+        StartWouldBlock,
+        Reply(MmSystemMemoryReply),
+        MalformedStart([u64; 3]),
+    }
+
+    fn bulk_acquire_script(
+        steps: &[BulkStep],
+        failure_at: Option<(&'static str, KernelCallError)>,
+        delivery_would_block: bool,
+    ) -> (
+        Result<RawHandle, KernelCallError>,
+        Vec<&'static str>,
+        usize,
+        usize,
+    ) {
+        let h = |slot, kind| RawHandle::new(slot, 1, kind).unwrap();
+        let clock = h(1, HandleType::Clock);
+        let endpoint = h(4, HandleType::Endpoint);
+        let invocation = h(32, HandleType::Invocation);
+        let key = BulkBufferProfileKey::new(0x51).unwrap();
+        let request = MmSystemMemoryRequest::AcquireBulkBufferWindow {
+            request: MmSystemMemoryRequestId::new(0x35).unwrap(),
+            profile_key: key,
+        };
+        let gva = 0x12000;
+        let length = 0x4000;
+        let end = AbsoluteDeadline::new(110, 1);
+        let mut events = Vec::new();
+        let mut next_step = 0usize;
+        let mut starts = 0usize;
+        let mut clock_calls = 0usize;
+        let mut active_reply = None;
+        let result =
+            acquire_bulk_window(clock, endpoint, 10, 0x35, key, gva, length, &mut |call| {
+                let decoded = decode_request(call.call() as u64, call.words()).unwrap();
+                let event = match decoded {
+                    DecodedKernelRequest::CapInvoke(cap) if cap.target == clock => "clock",
+                    DecodedKernelRequest::CapInvoke(cap) if cap.target == endpoint => "start",
+                    DecodedKernelRequest::CurrentExecution(CurrentExecutionRequest::Yield) => {
+                        "yield"
+                    }
+                    DecodedKernelRequest::WaitControl(_) => "wait",
+                    DecodedKernelRequest::CapInvoke(cap)
+                        if cap.target == invocation
+                            && cap.control.operation() == INVOCATION_OPERATION_TAKE_RESULT =>
+                    {
+                        "take"
+                    }
+                    DecodedKernelRequest::CapInvoke(cap)
+                        if cap.target == invocation
+                            && cap.control.operation() == META_OPERATION_CLOSE =>
+                    {
+                        "close"
+                    }
+                    other => panic!("unexpected MM acquire transport call: {other:?}"),
+                };
+                events.push(event);
+                if event == "clock" {
+                    clock_calls += 1;
+                }
+                if event == "start" {
+                    starts += 1;
+                }
+                if let Some((at, error)) = failure_at {
+                    if at == event {
+                        return Err(error);
+                    }
+                }
+                match decoded {
+                    DecodedKernelRequest::CapInvoke(cap) if cap.target == clock => {
+                        assert_eq!(call, TrapCall::clock_now(clock).unwrap());
+                        Ok(KernelCallSuccess { words: [100, 1, 0] })
+                    }
+                    DecodedKernelRequest::CapInvoke(cap) if cap.target == endpoint => {
+                        assert_eq!(
+                            call,
+                            TrapCall::mm_system_memory_invoke_start(
+                                endpoint,
+                                request,
+                                RawHandle::INVALID,
+                                end,
+                            )
+                            .unwrap()
+                        );
+                        let step = steps[next_step];
+                        next_step += 1;
+                        match step {
+                            BulkStep::StartWouldBlock => {
+                                Err(KernelCallError::Kernel(KernelStatus::WouldBlock))
+                            }
+                            BulkStep::MalformedStart(words) => Ok(KernelCallSuccess { words }),
+                            BulkStep::Reply(reply) => {
+                                active_reply = Some(reply);
+                                Ok(KernelCallSuccess {
+                                    words: [invocation.raw(), 0, 0],
+                                })
+                            }
+                        }
+                    }
+                    DecodedKernelRequest::CurrentExecution(CurrentExecutionRequest::Yield) => {
+                        assert_eq!(call, TrapCall::yield_now());
+                        Ok(KernelCallSuccess { words: [0, 0, 0] })
+                    }
+                    DecodedKernelRequest::WaitControl(wait) => {
+                        assert_eq!(wait.deadline, end);
+                        assert_eq!(
+                            wait.arguments,
+                            WaitArguments::One {
+                                target: invocation,
+                                interests: INVOCATION_TERMINAL,
+                                expected: 0,
+                            }
+                        );
+                        Ok(KernelCallSuccess {
+                            words: [0, 1, pack_wait_observation(0, INVOCATION_TERMINAL)],
+                        })
+                    }
+                    DecodedKernelRequest::CapInvoke(cap)
+                        if cap.target == invocation
+                            && cap.control.operation() == INVOCATION_OPERATION_TAKE_RESULT =>
+                    {
+                        let reply = active_reply.take().unwrap();
+                        let mut attachments = [RawHandle::INVALID; MAX_HANDLE_ATTACHMENTS as usize];
+                        let count = if let Some(handle) = reply.result_attachment() {
+                            attachments[0] = handle;
+                            1
+                        } else {
+                            0
+                        };
+                        let envelope = InvocationResultEnvelope {
+                            transport_status: KernelStatus::Success,
+                            provider_status: reply.provider_status() as u32,
+                            delivery_status: if delivery_would_block {
+                                KernelStatus::WouldBlock
+                            } else {
+                                KernelStatus::Success
+                            },
+                            result_attachment_count: if delivery_would_block { 1 } else { count },
+                            delivered_attachment_count: if delivery_would_block {
+                                0
+                            } else {
+                                count
+                            },
+                            inline_words: if delivery_would_block {
+                                [0; MAX_INLINE_WORDS as usize]
+                            } else {
+                                reply.inline_words()
+                            },
+                            attachments: if delivery_would_block {
+                                [RawHandle::INVALID; MAX_HANDLE_ATTACHMENTS as usize]
+                            } else {
+                                attachments
+                            },
+                        };
+                        let out = unsafe {
+                            core::slice::from_raw_parts_mut(
+                                cap.inline_words[0] as *mut u8,
+                                cap.inline_words[1] as usize,
+                            )
+                        };
+                        let n = envelope.encode(out).unwrap();
+                        Ok(KernelCallSuccess {
+                            words: [n as u64, 0, 0],
+                        })
+                    }
+                    DecodedKernelRequest::CapInvoke(cap)
+                        if cap.target == invocation
+                            && cap.control.operation() == META_OPERATION_CLOSE =>
+                    {
+                        Ok(KernelCallSuccess { words: [0, 0, 0] })
+                    }
+                    _ => unreachable!(),
+                }
+            });
+        (result, events, starts, clock_calls)
+    }
+
+    fn successful_bulk_reply() -> MmSystemMemoryReply {
+        MmSystemMemoryReply::BulkBufferWindow {
+            buffer: RawHandle::new(30, 1, HandleType::Buffer).unwrap(),
+            gva: 0x12000,
+            length: 0x4000,
+        }
+    }
+
+    #[test]
+    fn shared_bulk_start_retries_are_bounded_and_share_one_request_deadline() {
+        let pending = MmSystemMemoryReply::Failed(MmSystemMemoryProviderStatus::Pending);
+        let success = successful_bulk_reply();
+        let cases = [
+            (
+                vec![
+                    BulkStep::StartWouldBlock,
+                    BulkStep::StartWouldBlock,
+                    BulkStep::StartWouldBlock,
+                    BulkStep::Reply(success),
+                ],
+                Ok(RawHandle::new(30, 1, HandleType::Buffer).unwrap()),
+            ),
+            (
+                vec![
+                    BulkStep::StartWouldBlock,
+                    BulkStep::Reply(pending),
+                    BulkStep::StartWouldBlock,
+                    BulkStep::Reply(success),
+                ],
+                Ok(RawHandle::new(30, 1, HandleType::Buffer).unwrap()),
+            ),
+            (
+                vec![BulkStep::StartWouldBlock; 4],
+                Err(KernelCallError::Kernel(KernelStatus::WouldBlock)),
+            ),
+            (
+                vec![
+                    BulkStep::StartWouldBlock,
+                    BulkStep::StartWouldBlock,
+                    BulkStep::StartWouldBlock,
+                    BulkStep::Reply(pending),
+                ],
+                Err(KernelCallError::Kernel(KernelStatus::ResourceExhausted)),
+            ),
+            (
+                vec![
+                    BulkStep::Reply(pending),
+                    BulkStep::Reply(pending),
+                    BulkStep::Reply(pending),
+                    BulkStep::StartWouldBlock,
+                ],
+                Err(KernelCallError::Kernel(KernelStatus::WouldBlock)),
+            ),
+        ];
+        for (steps, expected) in cases {
+            let (result, events, starts, clock_calls) = bulk_acquire_script(&steps, None, false);
+            assert_eq!(result, expected);
+            assert_eq!(starts, 4);
+            assert_eq!(clock_calls, 1);
+            assert_eq!(events.iter().filter(|&&e| e == "yield").count(), 3);
+            assert_eq!(events.iter().filter(|&&e| e == "start").count(), 4);
+            assert!(!events.ends_with(&["yield"]));
+            let pending_count = steps
+                .iter()
+                .filter(|step| {
+                    matches!(
+                        step,
+                        BulkStep::Reply(MmSystemMemoryReply::Failed(
+                            MmSystemMemoryProviderStatus::Pending
+                        ))
+                    )
+                })
+                .count();
+            assert_eq!(events.iter().filter(|&&e| e == "close").count(), pending_count +
+                usize::from(steps.iter().any(|step| matches!(step, BulkStep::Reply(r) if r.provider_status() == MmSystemMemoryProviderStatus::Success))));
+            assert_eq!(
+                events.iter().filter(|&&e| e == "wait").count(),
+                events.iter().filter(|&&e| e == "close").count()
+            );
+            assert_eq!(
+                events.iter().filter(|&&e| e == "take").count(),
+                events.iter().filter(|&&e| e == "close").count()
+            );
+        }
+    }
+
+    #[test]
+    fn shared_bulk_start_retries_only_pre_start_wouldblock_and_reaps_started_calls() {
+        let one_success = [BulkStep::Reply(successful_bulk_reply())];
+        for error in [
+            KernelCallError::Kernel(KernelStatus::OperationDenied),
+            KernelCallError::Kernel(KernelStatus::AuditUnavailable),
+            KernelCallError::Kernel(KernelStatus::DeadlineExceeded),
+            KernelCallError::Kernel(KernelStatus::ClockEpochMismatch),
+            KernelCallError::NonCanonicalSuccess,
+        ] {
+            let (result, events, starts, clocks) =
+                bulk_acquire_script(&one_success, Some(("start", error)), false);
+            assert_eq!(result, Err(error));
+            assert_eq!((starts, clocks), (1, 1));
+            assert_eq!(events, ["clock", "start"]);
+        }
+        let invocation = RawHandle::new(32, 1, HandleType::Invocation).unwrap();
+        let (result, events, starts, clocks) = bulk_acquire_script(
+            &[BulkStep::MalformedStart([invocation.raw(), 1, 0])],
+            None,
+            false,
+        );
+        assert_eq!(result, Err(KernelCallError::NonCanonicalSuccess));
+        assert_eq!((starts, clocks), (1, 1));
+        assert_eq!(events, ["clock", "start"]);
+
+        let failures = vec![
+            (
+                "clock",
+                vec![one_success[0]],
+                vec!["clock"],
+                KernelCallError::Kernel(KernelStatus::WouldBlock),
+                0,
+            ),
+            (
+                "yield",
+                vec![BulkStep::StartWouldBlock, one_success[0]],
+                vec!["clock", "start", "yield"],
+                KernelCallError::Kernel(KernelStatus::WouldBlock),
+                1,
+            ),
+            (
+                "wait",
+                vec![one_success[0]],
+                vec!["clock", "start", "wait", "close"],
+                KernelCallError::NonCanonicalSuccess,
+                1,
+            ),
+            (
+                "take",
+                vec![one_success[0]],
+                vec!["clock", "start", "wait", "take", "close"],
+                KernelCallError::NonCanonicalSuccess,
+                1,
+            ),
+            (
+                "close",
+                vec![one_success[0]],
+                vec!["clock", "start", "wait", "take", "close"],
+                KernelCallError::NonCanonicalSuccess,
+                1,
+            ),
+        ];
+        for (site, steps, expected_events, expected_error, expected_starts) in failures {
+            let (result, events, starts, clocks) = bulk_acquire_script(
+                &steps,
+                Some((site, KernelCallError::Kernel(KernelStatus::WouldBlock))),
+                false,
+            );
+            assert_eq!(result, Err(expected_error));
+            assert_eq!(events, expected_events);
+            assert_eq!(starts, expected_starts);
+            assert_eq!(clocks, 1);
+            assert_eq!(
+                events.iter().filter(|&&e| e == "close").count(),
+                usize::from(site == "wait" || site == "take" || site == "close")
+            );
+        }
+
+        let (result, events, starts, clocks) = bulk_acquire_script(&one_success, None, true);
+        assert_eq!(
+            result,
+            Err(KernelCallError::Kernel(KernelStatus::WouldBlock))
+        );
+        assert_eq!((starts, clocks), (1, 1));
+        assert_eq!(events, ["clock", "start", "wait", "take", "close"]);
     }
 }

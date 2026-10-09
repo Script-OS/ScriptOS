@@ -224,3 +224,7 @@ Package既有四次循环只处理provider Pending，Start拒绝直接退出。�
 ## Exit and evidence
 
 每片输出实际修改文件、唯一wire/codec版本、原operation与commit边界、测试命令/输入/exit及证据位置；未运行项目显式标记。先关闭对应consumer所需机制，再扩大场景。外部harness只观察/注入规定测试能力，不改变production安全状态机。各slice完成投影到umbrella plan；本计划无运行完成勾选。
+
+### A3 2.3d.8 — shared MM Start有限策略验收
+
+原四次attempt只为未建Invocation的canonical Start WouldBlock增加前三次Yield，provider Pending共用四次界，request/profile/一次计算的绝对deadline与owner验证保持。host39完整services327/0/0、634源和actual producer20的Native13/kernel51/bootstrap/restore-prefix/HS原门通过；独立host1290与Native537固定输入三读准入。实际Audit/Assembler caller来源和失败清理逐项核过，成功Start后不重放业务操作。封存633个未变source以确切F1 members复用、唯一boot_invocation.rs变化和本次工件；owned Native20 target清理1598109521字节。该有限策略不证明Audit能自行释放capsule，2.3d.9和全局预约/压力保持开放；[证据](evidence/20261009-a3-shared-mm-start.md)。
