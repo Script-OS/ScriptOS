@@ -12,7 +12,7 @@
 
 机器 provider invocation rules、assembler bulk operation allowlist、本地 kernel wire shape 和跨 workspace 的 transport shape 同源更新；不会只改 user-space decoder 绕过生产 gate。旧 interface revision 拒绝；Observation 正文仍是原 SOSPCV01 bytes。
 
-Package 复用原 allocator、record scratch、64 KiB mapping scratch 和一页 Raw owner window，临时完整内容沿原 Native verifier 的 `try_reserve`/真实 heap commitment 门。原 Native Package GlobalAlloc 在 heap 错误时仍进入 fail_heap；host Capacity 不能证明 Native 可恢复的容量拒绝。query 触发的 MM backing deadline 也仍按原固定 attempt window，Raw 的 outer clamp 不约束 MM。二者已拆入独立 [package-query-memory-lifecycle](../package-query-memory-lifecycle/proposal.md)，本片保留明确 fatal-memory 边界，不关闭该债。assembler 使用原两页 Package owner window与 caller-owned scratch；每次 terminal/custody 成功后才 copy，任何 IPC 之前结束 owner-page 的 Rust 借用。record/provenance/object 的总长度、预期 hash 来自已认证的独立 publication/record，不从本次 range reply 自导。
+Package 复用原 allocator、record scratch、64 KiB mapping scratch 和 Raw owner window，临时完整内容沿原 Native verifier 的 `try_reserve`/真实 heap commitment 门。当前 GlobalAlloc 仅在 Ready、active query binding 与 MM/local backing 均 quiescent 时，将已核准 typed allocation refusal 返回为 null；其余 heap 错误仍沿 fail_heap。原 Commit 容量拒绝须 Close/exact abort，取消或超期须整个 request 从未 Start 且 owned snapshot Close/exact abort 成功。MM backing 已绑定同 query outer absolute end/epoch 与 ABI14 OWN_GUARD，有限 grace 仅收束原 request；query Drop 保留 committed backing。实现及 host 边界由独立 [package-query-memory-lifecycle](../package-query-memory-lifecycle/tasks.md) 记录，真实 Native 容量拒绝、Buffer 与后续服务验收仍开放。assembler 使用原两页 Package owner window与 caller-owned scratch；每次 terminal/custody 成功后才 copy，任何 IPC 之前结束 owner-page 的 Rust 借用。record/provenance/object 的总长度、预期 hash 来自已认证的独立 publication/record，不从本次 range reply 自导。
 
 本片 query 的独立 machine policy 在原 `system_boot` owner 固定：一份 record 的所有 content 加 provenance 最多 1 MiB，provenance 最多 64 KiB，整次 query 最多 2048 次 Raw business invocation；单 object 同样受 aggregate 1 MiB 门限制。这三项进入原 Package Ready/机器批准摘要，不能由请求或 record 提供。读取并认证 record 后、任何 mapping/大对象分配之前，以 checked 加法、fragment/index/payload 页数核字节及保守两次完整 mapping walk 的 work floor；超界返回 ResourceExhausted。每次实际 Raw invocation 再消耗同一有限计数，包括 session、Ref、record、mapping 和末次 Ref 对账；短复制不能突破计数。1 MiB 是本机本片的 query 上限，不保证真实 heap commitment 足够，也不是全图准入证明。原历史/Ready 前整包工作预算债另拆处理。
 
@@ -41,7 +41,7 @@ Package 继续按需 Commit 原有 2 MiB heap arena。启动 producer 的原 per
 
 本次共用实现的实际 host、RV64 producer、静态 HS 栈门和失败 guest 见[实施检查点](evidence/20261008-f1-package-content-input.md)。新 producer 的 SYSTEM 启动映射为 1947 页，不能沿用旧容量诊断的 1909 页。该实施检查点当时尚未通过首次严格门，未运行同盘重启；当前窄门验收见下文2.1.2r，完整task 2.1.2仍保持开放。
 
-实际公开请求/回复进一步定位了当前阻碍：Package 的 Raw `ReadObjectRange` Start 经原审计容量失败分支返回 `AuditUnavailable(20)`，随后 descriptor Close 和 Heap Clock 返回 `ProcessExiting(15)`，最后 Package 发出 Heap 阶段的退出声明。源码绑定的原调用路径将这一容量失败提交为 BootGeneration Unhealthy；本次没有观察退出完成或 D90。持久提交及 exact ack 后归还审计额度归已有 [c5-durable-audit-delivery A2/A3](../c5-durable-audit-delivery/tasks.md)，不通过扩大 spool、丢弃记录或未经持久提交的 ack 规避。其实际 consumer 闭合后，再重跑本片严格首次/同盘重启验收；Package query 的 fatal-memory 与 MM deadline 债继续由独立 memory-lifecycle change 持有。
+该实施检查点的公开请求/回复定位了当时阻碍：Package 的 Raw `ReadObjectRange` Start 经原审计容量失败分支返回 `AuditUnavailable(20)`，随后 descriptor Close 和 Heap Clock 返回 `ProcessExiting(15)`，最后 Package 发出 Heap 阶段的退出声明。源码绑定的原调用路径将这一容量失败提交为 BootGeneration Unhealthy；该轮没有观察退出完成或 D90。持久提交及 exact ack 后归还审计额度归已有 [c5-durable-audit-delivery A2/A3](../c5-durable-audit-delivery/tasks.md)，不通过扩大 spool、丢弃记录或未经持久提交的 ack 规避。后续严格首次/同盘重启的有限验收见下文2.1.2r；Package query 的内存生命周期及真实 Native 恢复验收继续由独立 memory-lifecycle change 持有。
 
 ### 2.1.2r：原严格门的同盘重启输入
 

@@ -36,11 +36,13 @@ assembler 以独立 CatalogBinding 核完整 catalog 与 receipt 顺序，再对
 
 每次嵌套 Raw 调用核同一 outer absolute deadline/epoch，inner end 不晚于 outer end；有限 grace 只 reap 同一已取消 Invocation。assembler 一次完整 machine-catalog input 检查共享一个 absolute end 与 32768 次实际 Package invocation 计数，后者进入 assembler Ready 摘要。该计数不是 CPU work meter、整图配额或最大 workload 的 guest 时间验收。
 
-原 Native GlobalAlloc 的 heap 错误仍进入 fail_heap；host try_reserve 的 Capacity 不证明 Native 可恢复拒绝。query 引发的 MM backing 也仍使用原 attempt window，未由 Raw clamp 约束。两项在独立 [package-query-memory-lifecycle](../../../openspec/changes/package-query-memory-lifecycle/proposal.md) 保持开放。已确认无新 Invocation outstanding 的 outer clock 超期/epoch 错配可结束当前请求；未知 Kernel/Protocol/terminal custody 保持 fail-stop。
+当前 Native GlobalAlloc 仅在 Package 已 Ready、query binding 存在且原 MM stream/local backing 均 quiescent 时，允许已核准的 typed allocation refusal 返回 null，沿 fallible reserve 传递 Capacity。Commit 容量拒绝须已 Close 原 Invocation 并 exact abort；取消/超期须证明整个 request 从未 Start、owned snapshot Close 成功并 exact abort。其余 heap 错误仍进入 fail_heap，pending/unknown/Close 失败保留 custody。
+
+同一 query 的 MM backing 绑定 outer absolute end/epoch 与 ABI14 OWN_GUARD；业务调用不越过该 end，有限 grace 只收束原 request。query Drop 复用原 free-only dealloc，保留 committed backing 供下一 query 使用；Ready 前未绑定 query 的 bootstrap policy 保持。已确认无新 Invocation outstanding 的 Raw outer clock 超期/epoch 错配可结束当前请求；未知 Kernel/Protocol/terminal custody 保持 fail-stop。实现及 host 边界见 [package-query-memory-lifecycle](../../../openspec/changes/package-query-memory-lifecycle/tasks.md)，真实 Native 容量拒绝、caller Buffer 与随后同 provider 可服务仍由其 2.2/2.3 验收。
 
 ## Buffer 与回复
 
-附件沿原 Handle Borrow、RW rights、同 call deadline、operation_budget_ceiling=1、depth/reserved=0；bulk profile 为 Ordinary / WriteTransferred / ReturnOnAnyTerminal。DescribeLocalWindow 消耗该一次 operation。原 Raw 一页 owner 与 Package/assembler private heap scratch不作为 caller Buffer 的 cache。
+附件沿原 Handle Borrow、RW rights、同 call deadline、operation_budget_ceiling=1、depth/reserved=0；bulk profile 为 Ordinary / WriteTransferred / ReturnOnAnyTerminal。DescribeLocalWindow 消耗该一次 operation。原 Raw owner window 与 Package/assembler private heap scratch不作为 caller Buffer 的 cache。
 
 所有回复无附件。Describe Success 为 `[written_bytes, 0]`；所有 Range Success 为 `[complete_component_length, copied]`，copied≥1 且不超过 requested 或剩余长度。Record total≤156000，Catalog total≤154532；content/provenance 的 wire total 为 u64，机器 aggregate 准入属于 provider policy，不能从回复自导。
 
@@ -49,10 +51,10 @@ assembler 以独立 CatalogBinding 核完整 catalog 与 receipt 顺序，再对
 | 0 Success | 完整验证后 receipt 或组件范围 | 如上 |
 | 1 InvalidRequest | 请求/组件范围不合法，或已确认 quiescent 的 outer end失效 | [0,0] |
 | 2 NotAuthorized | caller 或 catalog revision 未受权 | [0,0] |
-| 4 ResourceExhausted | 独立有界字节/调用准入不足 | [0,0] |
+| 4 ResourceExhausted | 独立有界字节/调用准入不足，或上述已核准的 query allocation refusal | [0,0] |
 | 5 Unavailable | 尚未绑定，或真实来源损坏/不可用 | [0,0] |
 
-没有 NotFound，编号3未用。Native memory failure 未恢复为业务 ResourceExhausted，不由此状态表宣称可恢复。
+没有 NotFound，编号3未用。此表描述当前实现分支，host Capacity 不证明真实 Native 内存拒绝与服务恢复；其验收仍开放。
 
 ## 观察正文
 

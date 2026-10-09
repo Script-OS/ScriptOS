@@ -1,0 +1,518 @@
+{
+  "scope": "OpenSpec task 1.3 documentation only",
+  "source_commit": "fc2be39cc959f0ffa2db601088bfe51ac6360e54",
+  "docs_before": [
+    {
+      "path": "docs/interfaces/service-protocols/package-catalog-v2.0.md",
+      "bytes": 7357,
+      "sha256": "66ef23a16cd2e205b2bd56b5028f8dfd03bfd51e78527cb71027f04a03607061",
+      "utf8": "# Package catalog 与不可变输入接口 v2\n\n现行 wire：`shared::package_catalog_service`。原 Package owner 向本代受权 SYSTEM bootstrap assembler 提供 catalog receipt，以及该独立 catalog 内 exact PackageRevision 的不可变输入。原两页 Ordinary 窗口和原 Package domain 1 / assembler domain 4 保持各自 owner。机器 `CatalogBinding`、已核对 publication、当前 provenance trust 和真实 revision Ref 决定来源；请求不接受 Raw ObjectId，不授予 Assembly、Action grant、LaunchAuthority 或启动权限。\n\n实现范围见 [F1 2.1.2](../../../openspec/changes/c5-native-application-launch/package-content-input-design.md)。完整 composition、普通 MM Prepared/Start、NORMAL 跨 workspace transport 和完整 M1 仍开放。[v1](package-catalog-v1.0.md) 保留原 C4 固定验收的历史协议；现行 decoder 拒绝其 interface revision，不提供兼容解释。\n\n## 请求\n\nInterfaceId = `[0x534f53504b474354, 1]`；InterfaceRevision = **2**；OperationSetId = `0x534f53504b470002`。直接 Start、expects reply、无 delegation，`origin == current_sender`；所有操作 inline count 为 0，恰有一个 Buffer 附件。unused words/handles 必须零/INVALID。\n\n所有 descriptor words 为 little-endian u64。`revision[0..4]` 是完整 32-byte PackageRevision 的四个 LE word；这 32 bytes 整体不得全零，单个 word 可以为零。\n\n| OperationId | 操作 | descriptor words（依次） | count |\n| --- | --- | --- | --- |\n| 1 | DescribeCatalog | buffer_offset | 1 |\n| 2 | ReadCatalogRange | catalog_offset, requested_bytes, buffer_offset | 3 |\n| 3 | ReadRecordRange | revision[0..4], record_offset, requested_bytes, buffer_offset | 7 |\n| 4 | ReadContentRange | revision[0..4], object_index, content_offset, requested_bytes, buffer_offset | 8 |\n| 5 | ReadProvenanceRange | revision[0..4], provenance_offset, requested_bytes, buffer_offset | 7 |\n\nDescribe 预留 8192 bytes。所有 Range 的 requested_bytes 为 1..8192，offset+requested、buffer_offset+window 均 checked；Record offset 小于原 PackageRecord 上限 156000，object_index 小于原 manifest 最大对象数 256。具体组件必须存在、offset 必须小于其真实 total；超界为 InvalidRequest。空对象不发 Range，可由已认证 record 中的零长度和 object hash 核对。\n\nRecord/content/provenance 查询只允许已绑定 catalog 的 revision；非 catalog revision 在任何 Raw 查询前返回 NotAuthorized。内容 ordinal 指向该 winner record 原 manifest 的 object，不接受 caller 自报 mapping、hash、trust roster 或原始存储地址。\n\n## 授权、验证与复制\n\nReceive adapter 先核本代 sealed BootRoot/BootServiceSet、SYSTEM workspace ID、subject_primary 与 issuer_revision 所表达的 BootGeneration，以及独立机器选定 assembler role；此处没有额外的 workspace-generation 字段核对。provider receive 与 client invoke 权分开，原机器 policy 同源批准全部五操作。Package grant policy revision 为 6；assembler grant policy revision 为 8。NORMAL 的机器 import/transport shape 同步五操作，不代表当前 SYSTEM-only CallerPolicy 已授权真实 peer，也不关闭 B3。\n\nPackage 在 Ready 前核历史成功闭包及当前 winners。每个新的组件查询沿同一原 verifier 重做：真实 session/store、固定 revision Ref 与 publication sequence、完整 record Raw ID/revision、独立当前 provenance trust、全部 record-owned mapping 和 Native/profile gate；选定 content/provenance 再完整遍历到 ObjectVerifier.finish，最后复核同一 publication Ref。请求未覆盖的后缀腐坏也拒绝。先写 private ≤8192-byte staging，所有检查成功才 Describe caller 的 live Buffer，在没有后续 trap 的区间复制；失败不发布 staging。\n\nassembler 以独立 CatalogBinding 核完整 catalog 与 receipt 顺序，再对每个固定 publication 读完整 record、核 Raw ID/revision，并按 record 中的原 length/hash 读完所有 content/provenance。该完整性核对不构造独立当前 trust、namespace 或 composition evidence；这些是后续 full checker 的另外输入。\n\n## 有界工作与内存边界\n\n机器在原 system_boot owner 固定每 query：content+provenance aggregate ≤1 MiB、provenance ≤64 KiB、实际 Raw business invocation ≤2048。读取 record 后、任何 mapping/大对象分配前，以 checked 加法核 aggregate 与保守 work floor；每次真实 Raw 调用消耗同一计数，短复制不能无限重试。record 156000-byte ceiling 不代表整包 closure 上限。三项进入 Package Ready 摘要。\n\n每次嵌套 Raw 调用核同一 outer absolute deadline/epoch，inner end 不晚于 outer end；有限 grace 只 reap 同一已取消 Invocation。assembler 一次完整 machine-catalog input 检查共享一个 absolute end 与 32768 次实际 Package invocation 计数，后者进入 assembler Ready 摘要。该计数不是 CPU work meter、整图配额或最大 workload 的 guest 时间验收。\n\n原 Native GlobalAlloc 的 heap 错误仍进入 fail_heap；host try_reserve 的 Capacity 不证明 Native 可恢复拒绝。query 引发的 MM backing 也仍使用原 attempt window，未由 Raw clamp 约束。两项在独立 [package-query-memory-lifecycle](../../../openspec/changes/package-query-memory-lifecycle/proposal.md) 保持开放。已确认无新 Invocation outstanding 的 outer clock 超期/epoch 错配可结束当前请求；未知 Kernel/Protocol/terminal custody 保持 fail-stop。\n\n## Buffer 与回复\n\n附件沿原 Handle Borrow、RW rights、同 call deadline、operation_budget_ceiling=1、depth/reserved=0；bulk profile 为 Ordinary / WriteTransferred / ReturnOnAnyTerminal。DescribeLocalWindow 消耗该一次 operation。原 Raw 一页 owner 与 Package/assembler private heap scratch不作为 caller Buffer 的 cache。\n\n所有回复无附件。Describe Success 为 `[written_bytes, 0]`；所有 Range Success 为 `[complete_component_length, copied]`，copied≥1 且不超过 requested 或剩余长度。Record total≤156000，Catalog total≤154532；content/provenance 的 wire total 为 u64，机器 aggregate 准入属于 provider policy，不能从回复自导。\n\n| status | 含义 | inline |\n| --- | --- | --- |\n| 0 Success | 完整验证后 receipt 或组件范围 | 如上 |\n| 1 InvalidRequest | 请求/组件范围不合法，或已确认 quiescent 的 outer end失效 | [0,0] |\n| 2 NotAuthorized | caller 或 catalog revision 未受权 | [0,0] |\n| 4 ResourceExhausted | 独立有界字节/调用准入不足 | [0,0] |\n| 5 Unavailable | 尚未绑定，或真实来源损坏/不可用 | [0,0] |\n\n没有 NotFound，编号3未用。Native memory failure 未恢复为业务 ResourceExhausted，不由此状态表宣称可恢复。\n\n## 观察正文\n\nDescribe body 保持原 `SOSPCV01` / body revision1，独立于新的 interface revision2：128-byte header 后按 forest 顺序附 node_count 个72-byte行。header 字段、reserved、store/catalog ObjectId/commitment/byte_length 与 [v1正文表](package-catalog-v1.0.md#观察正文)相同。每行仍是 PackageRevision32、winner record ID32、Ref sequence u64；sequence非0且非u64::MAX。Describe body只表达已独立绑定的 catalog/publication 观察，不自证完整 composition 或执行权。\n"
+    },
+    {
+      "path": "openspec/changes/c5-native-application-launch/package-content-input-design.md",
+      "bytes": 13604,
+      "sha256": "6ba8360bd18542ded1b7af119571aa4c6a4a576bc1a22f524608bc6054d438bf",
+      "utf8": "# F1 2.1.2：原 Package owner 的不可变内容读取\n\n## 闭环与独立来源\n\n沿既有 Package endpoint、机器 `CatalogBinding`、`VerifiedCatalog` 和真实 revision Ref，向当前受权 SYSTEM assembler 提供 catalog 内 exact PackageRevision 的 winner record、manifest content object 和 provenance 的有界范围读取。请求只携带 revision 与原 manifest object index，不接受 Raw ObjectId、不向 assembler 增发 Package domain 1 的 Raw handle。源输入查询不构成 Assembly、Action grant、LaunchAuthority、Prepared 或 Start。\n\n原 Package 在 Ready 前已按独立 machine catalog、当前 selector trust roster、真实 Ref 与完整 record/mapping/Native/profile/provenance 链核全部 winners。新的读取仍沿同一 owner：先认证 live Receive 的直接 assembler，再从已绑定 catalog 选定节点，读取其固定 winner record，核真实 Ref、record identity/revision、当前独立 provenance trust、完整内容与 storage mappings；没有 later Head/name fallback。调用者请求一个 revision 不能扩大 catalog 范围或建立启动权。输出最多原两页窗口，只有整个所需验证完成才回复 Success。\n\n## 协议与资源\n\n原接口硬切 revision 2 / operation set `0x534f53504b470002`。保留 catalog 操作 1/2，增加 RecordRange 3、ContentRange 4、ProvenanceRange 5；成功回复 `[complete_component_length, copied]`，失败全零，状态编号保持。每个 range 为 1..8192 bytes，checked offset/length 加法；record 上限仍 156000，object index 沿原 manifest 上限。record 上限不是整包或 provenance 总量上限。\n\n机器 provider invocation rules、assembler bulk operation allowlist、本地 kernel wire shape 和跨 workspace 的 transport shape 同源更新；不会只改 user-space decoder 绕过生产 gate。旧 interface revision 拒绝；Observation 正文仍是原 SOSPCV01 bytes。\n\nPackage 复用原 allocator、record scratch、64 KiB mapping scratch 和一页 Raw owner window，临时完整内容沿原 Native verifier 的 `try_reserve`/真实 heap commitment 门。原 Native Package GlobalAlloc 在 heap 错误时仍进入 fail_heap；host Capacity 不能证明 Native 可恢复的容量拒绝。query 触发的 MM backing deadline 也仍按原固定 attempt window，Raw 的 outer clamp 不约束 MM。二者已拆入独立 [package-query-memory-lifecycle](../package-query-memory-lifecycle/proposal.md)，本片保留明确 fatal-memory 边界，不关闭该债。assembler 使用原两页 Package owner window与 caller-owned scratch；每次 terminal/custody 成功后才 copy，任何 IPC 之前结束 owner-page 的 Rust 借用。record/provenance/object 的总长度、预期 hash 来自已认证的独立 publication/record，不从本次 range reply 自导。\n\n本片 query 的独立 machine policy 在原 `system_boot` owner 固定：一份 record 的所有 content 加 provenance 最多 1 MiB，provenance 最多 64 KiB，整次 query 最多 2048 次 Raw business invocation；单 object 同样受 aggregate 1 MiB 门限制。这三项进入原 Package Ready/机器批准摘要，不能由请求或 record 提供。读取并认证 record 后、任何 mapping/大对象分配之前，以 checked 加法、fragment/index/payload 页数核字节及保守两次完整 mapping walk 的 work floor；超界返回 ResourceExhausted。每次实际 Raw invocation 再消耗同一有限计数，包括 session、Ref、record、mapping 和末次 Ref 对账；短复制不能突破计数。1 MiB 是本机本片的 query 上限，不保证真实 heap commitment 足够，也不是全图准入证明。原历史/Ready 前整包工作预算债另拆处理。\n\n嵌套 Raw 查询必须受外层 Package request 的 absolute deadline 限制；每次沿原 Clock/epoch 检查，不能每个 fragment 重置外层预算。取消后的有限 grace 只 reap 同一 Invocation，不继续业务读取。assembler 的整次 immutable-input 检查共享一个 absolute end 与 32768 次 Package invocation 计数，二者进入原 assembler Ready 摘要；短回复不能无限重置窗口。Ready 前原启动恢复没有外层 request，继续原 machine window。\n\nrange callback 仅写 private ≤8192-byte staging；完整 record/revision、Native/current provenance 与 `ObjectVerifier.finish` 全部成功后，才 Describe caller 的 live Buffer 并在没有后续 trap 的区间复制。请求的未覆盖后缀若腐坏，同样必须拒绝前缀请求且 caller Buffer 不变。非 catalog revision 在触及 Raw 前返回 NotAuthorized；不存在的 component/越界 offset 返回 InvalidRequest；真实来源损坏或不可用返回 Unavailable；kernel/terminal custody 不明确是 fail-stop，不以业务错误恢复。\n\n## 外部测试输入与证据保留\n\n此前临时验证目录与外部测试 provenance 私钥已不可用。本次从原 host fixture 的测试签名输入重建外部 PKCS#8，实际提取的公钥逐字匹配原机器 builder 输入，机器原 trust roster、普通 Native content 公钥与内容证明保持原值。私钥存放在 checkout/证据/编译 target 之外的持久测试 key 目录。新 host/producer/guest 保留新命令、源输入与产物；历史 reviewer 副本仅记录旧代际，缺失的临时原始产物不补写。\n\n## 原机器内存准入\n\nPackage 继续按需 Commit 原有 2 MiB heap arena。启动 producer 的原 per-root/workspace 核对现在为完整 arena 计入 512 个 4 KiB virtual/preserve/resident 页，而非仅 catalog、record 与 mapping 三个显式 scratch；验证器的 Vec 和 allocator size class 同样使用该 arena。机器原 SYSTEM preserve/resident 批准额度从 2048 页调整为 2560 页，virtual 4096 页与 per-root 1024 页保持原值。批准输入先于 ELF 选择，producer 仍逐 root 加总独立 RootImagePlan 与启动 allowance，并拒绝不足的批准额度；真实 MM backing/metadata 准入继续强制执行。 原历史 `qemu-virt-m1-profile.rs` 的重复 memory 投影由原 typed emitter 两次实际生成并比较后更新；原 roots/ELF/Ready 摘要保持其历史值，不将其称作本次新十一根证据。\n\n此前实际 guest 在 Package Ready 前已提交 136 页，下一次原 Preserve 请求再提交 8 页；仅 1909 页启动映射加这 144 页就达 2053 页，超过旧 2048 页批准额度。原 64/96 页 scratch 准入不能覆盖验证器，现有负门明确拒绝它。完整 arena 准入是有限启动预算，不证明任意 1 MiB query 可恢复、MM deadline 已受 outer request 约束或完整 dependency graph 已获准。\n\n\n旧容量诊断该代 guest 的公开 MM descriptor 与真实 delivered ELF 分支进一步定位到 kernel resident 表：原 op28 的 Preserve `base=136,count=8` 在 page 139 扫描完 2048 个槽仍无 Vacant，随后局部回滚并返回同一 operation 的规范 Aborted / ResourceExhausted。1909 个启动 resident 页与 139 个 heap 页恰好占满原表；提高机器批准额度并未扩大原物理 arena 及其派生元数据。\n\n因此本片同时将原 `c4-memory-import` resident arena 从 8 MiB 调整到 10 MiB，使用同一原常量派生 2560 个 resident slot、boot/import/gateway 元数据与 HiveBase exact backing lease。每个 local 增加一个 2 MiB extent；原 runtime G-stage aperture 起点沿 arena end 移动，长度仍为原 64 extents。原 4096 个 VM leaf、DMA pin、frame ledger、kernel/HS stack 与 table ceilings 保持其独立准入。新的 import 最大正文为 78982 words / 631856 bytes / 155 页，不将这些 schema ceiling 当成额外 live 容量；原 semantic+transport 合计门及 Preserve 的逐页 resident/VM 预留、部分失败回滚继续执行。host 覆盖生产 slot 上的跨容量 Prepare 规范 Aborted、已有 owner 保持与 replay 不复活，实际 backing/启动结果另由新 producer/guest 验证。\n\n## 验证和开放项\n\n保留 wire/角色/来源/Ref/record/mapping/current-trust/长度漂移/窗口/terminal 正反门，运行真正的 provider/client 与 kernel grant/bulk 接点，再以实际机器 producer 和 SYSTEM guest 验证新读取。范围只关闭 Package immutable input 读取与完整性；完整独立 composition evidence、source→checked Action/LoadPlan、闭包强保留、整图预算、Assembly/exact target、machine grant、普通 MM Prepared/Start、NORMAL 及 M1 继续开放。SOSWSEL2 workspace finals 不作为自身独立 evidence。\n\n本次共用实现的实际 host、RV64 producer、静态 HS 栈门和失败 guest 见[实施检查点](evidence/20261008-f1-package-content-input.md)。新 producer 的 SYSTEM 启动映射为 1947 页，不能沿用旧容量诊断的 1909 页。该实施检查点当时尚未通过首次严格门，未运行同盘重启；当前窄门验收见下文2.1.2r，完整task 2.1.2仍保持开放。\n\n实际公开请求/回复进一步定位了当前阻碍：Package 的 Raw `ReadObjectRange` Start 经原审计容量失败分支返回 `AuditUnavailable(20)`，随后 descriptor Close 和 Heap Clock 返回 `ProcessExiting(15)`，最后 Package 发出 Heap 阶段的退出声明。源码绑定的原调用路径将这一容量失败提交为 BootGeneration Unhealthy；本次没有观察退出完成或 D90。持久提交及 exact ack 后归还审计额度归已有 [c5-durable-audit-delivery A2/A3](../c5-durable-audit-delivery/tasks.md)，不通过扩大 spool、丢弃记录或未经持久提交的 ack 规避。其实际 consumer 闭合后，再重跑本片严格首次/同盘重启验收；Package query 的 fatal-memory 与 MM deadline 债继续由独立 memory-lifecycle change 持有。\n\n### 2.1.2r：原严格门的同盘重启输入\n\n2026-10-09 producer14 的原严格首次 SYSTEM9 已通过，历史失败与成功分别保留；见[首次门证据](evidence/20261009-f1-package-system9.md)。原 gate 每次从 producer 初始 raw 复制磁盘，不能据此声称同盘重启。本有限片只扩展这个既有 gate 的输入合同，原九 Ready command/reply、同一 saved frame/PC +4、额外 restore/finish、只读 GDB observer 与 strict reducer 保持。\n\n`--restart-from` 仅接受前次新外部 output，必须同时提供 `--restart-receipt-sha256`。前次 receipt 必须为真实完成的 PASS、gdb RC0、无 timeout/提前退出/输入漂移，request、receipt、完整 events.jsonl 与原 strict reducer一致，并有原 finish marker。核前次 before/after 与 canonical input hash，再与本轮同一 producer 的完整源码清单、全部实际编译/dep/include绑定、ELFs、Manifest、初始raw、firmware及工具事实逐字比对；前次冻结 verifier/observer/config/GDB命令及退出后的 run.raw 按实际 path/size/SHA/mode 核验。前次 verifier 与本轮当前 driver 相同，不接受另一个脚本自报成功。\n\n新 output 复制前次退出后的 run.raw 并记录复制后的初始事实，QEMU 只写新盘；前次盘、receipt、observer 输入和原 producer 不变。本轮结束必须再次核父证据完整文件集及所有字节/mode，父盘漂移即拒绝。错 pin、旧代、partial/FAIL、changed seed、事件 residue 或 frozen-code 漂移在新 QEMU 前停止。首次模式继续从原 producer 复制，不改或伪造 producer.completed/raw_image。\n\n复审确认首版 validator 有 validation/capture 竞争窗口：receipt 先校 SHA 再重读解析，seed 校验后又重采全部父事实；后一次读取会把改变后的文件提升为新基线。original unit-v1 的16例实际通过；修正临时路径别名后的 race-reproduction-v2 单独在首版执行两个 read/fact hook，两个拒绝断言实际失败，且都断言 hook 确实执行。race-v1 和 unit-v2 的未触发 hook 失败另保留为 fixture 历史，不能作为竞争反例。修复必须先冻结12项身份，用同一次 receipt bytes 完成 SHA 与 parse，末次完整 capture 仍与初始核对并返回已验证的初始事实；生产 copy 再核 seed 与这个已验证事实相等，不能重新信任后来的 seed_before。QEMU 前和结束后的父 capture 先核完整成员集合、regular/no-symlink，再核所有已固定字节/mode；校验后新增、删除或替换成员也须在新 QEMU 前拒绝。未完成的 first 和 first-v2 均主动停止并保留，最终版重新跑同一新版 first/second；不放宽 frozen verifier 相等规则。\n\n验收包括真实正反输入测试、current producer 首次九 Ready 和由其实际结束盘启动的第二次九 Ready；分别保存完整命令、工具、源、事件、前后盘事实和退出收据。同盘启动仅证明这个窄门，不代表完整 query 生命周期、持续压力或 full M1。2026-10-09 当前有限验收完成：同一producer19、634项源、67实际producer输入、原driver/observer/strict reducer及1800秒预算下，首次835.396秒、同盘重启1155.235秒均为PASS；各自21事件、九Ready成功及额外restore/finish。复制盘绑定首次停止盘SHA `4f2115fc25845e4648fc0976fff23cc8cd681599eeb186af5ddc0b0ed8a40eba`，首次receipt pin `5e873f26854446eb1b8906963e5b57838105217decaad1884e837f26c971e1e5`；父12文件结束后全不变。最终21个validator回归通过，独立first/second三读准入分别通过；second外层scope误写first18仅为历史文案，实际argv/seed/receipt始终first19，原件保留并另附更正。见[证据](evidence/20261009-f1-system9-restart.md)。仅关闭2.1.2r；query memory lifecycle、Native背压恢复、A3压力、普通launch/app/deps及完整2.1.2/M1各按原项继续。\n"
+    },
+    {
+      "path": "openspec/changes/package-query-memory-lifecycle/proposal.md",
+      "bytes": 1535,
+      "sha256": "a1410da57c0e5c21a1545cfa01645daf7417ec5b254bbb66152336d0116c059c",
+      "utf8": "# Package query 的可失败内存生命周期\n\nF1 2.1.2 在 Package Ready 后提供完整验证的 record/content/provenance range。该路径需要临时 record、mapping scratch 和完整 Native objects。当前 Package GlobalAlloc 遇到任何驱动 heap 错误会进入 fail_heap；Ready 后它声明进程退出。因此 Vec::try_reserve 的 host Capacity 分支不能证明真实 Native 容量不足可返回 ResourceExhausted，更不能证明 provider 随后仍可服务。\n\n原 NativeHeap 对已完成的 Failed Commit/Decommit 已有 abort_backing_change 回退点；已知容量拒绝与 pending/unknown custody 应分别处理。另一个同一内存生命周期内的接点是 AnonymousMemory 每次 Clock 都按固定 attempt_ticks 起新 deadline；新的 Raw query 外层 end 不会自动约束 query 引发的 MM backing 调用。\n\n本 change 沿原 Package allocator、NativeHeap/AnonymousMemory 与唯一 MM stream，闭合 Ready 后 query 的可恢复容量拒绝、同 query 的内存 deadline 与终局收束。没有明确 quiescent 回退证据的错误仍走原失效路径。它不新建 allocator 框架、cache、service、authority 或第二个 request journal，也不把当前 SYSTEM bootstrap 调用变成普通用户启动授权。\n\nF1 2.1.2 的内容身份/范围读取可以单独按其明确的 fatal-memory 边界验收，但本 change 保持开放，不能由 query 字节/read-count 门或 host allocator 通过替代。后续完整普通应用阶段需要实际 Native 拒绝与恢复证据。\n"
+    },
+    {
+      "path": "openspec/changes/package-query-memory-lifecycle/tasks.md",
+      "bytes": 4385,
+      "sha256": "ffa10b1e6a45f2491672a4ecd5439b9f11cf4a7d569e064123ed527d63f2d258",
+      "utf8": "# Tasks\n\n- [x] 1.1 核 Package query → GlobalAlloc → NativeHeap → AnonymousMemory 的实际失败/终局/rollback 和 request 身份，明确可恢复容量与 pending/unknown/phase/layout 错误；记录当前 fatal-memory 边界和本文 scope。已核16个当前producer22同源/F1确切源成员、共享verifier普通分配及Drop清理；实际Ready前v2摘要只证明Heap64poll落在Take末尾，不证明provider状态/Close/rollback。见[边界记录](evidence/20261009-current-memory-boundary.md)与[源码身份](evidence/20261009-current-memory-source-manifest.json)，其余实现/Native验收仍OPEN。\n- [ ] 1.2 沿原 Package/heap/唯一 MM stream 固定 query 内存的同一 absolute end、epoch 与有限 reap grace；保持 Ready 前的 machine bootstrap 边界。\n  - [x] 1.2a 在唯一 AnonymousMemory stream 绑定一次外层 absolute end；每次 Clock 核同 epoch，业务 Snapshot/Start/Wait 不超过该 end，已开始原 Invocation 的 reap 不超过该 end + 原固定 grace；idle 后清除绑定，pending/unknown 不得替换 end 或开始更高 request。沿原 Package 完整验证和临时对象 Drop 区间接线，Ready 前 None 保留原 bootstrap policy。实际host43两完整suite382/0/0、五新增边界、producer24原20-call/RV64及Native13/kernel/bootstrap/HS门通过；本片未执行guest query，取消/Native恢复仍OPEN。见[有限证据](evidence/20261009-fixed-query-mm-deadline.md)。\n  - [x] 1.2b ABI14 OWN_GUARD沿原Reply USE、sealed provider identity及原mutation lease核prepare/final Start；最终原machine-clock sample核同epoch且sample<child end<=query end，commit复核同sample。MM保持Own charge/预算/depth0，Reply不消费、无parent/ancestry；Package绑定Reply+end贯穿完整验证/Drop。实际host56全5组2527/0/30、producer30原20call/17产物及Native13/kernel51/bootstrap/restore-prefix/HS门通过，资源上限未提高；取消先提交abort unpublished，Start先提交不撤销MM效果。拒绝仍保留pending/quarantine/fatal，确定无effect清理/随后provider复用由1.2c独立验；完整1.2/2.2/2.3保持OPEN。见[有限证据](evidence/20261010-query-own-guard.md)。\n  - [x] 1.2c 有限实现/host清理闭环：唯一 Pending 保留整个request的sticky Start历史，success/歧义在handle decode前锁定、跨Close/retry保留；仅guarded query的exact Commit/Decommit经owned snapshot Close成功后退休并abort同一本地change，high_water不回退。DescriptorClose保留操作来源，query立即返回且不把同status当expiry；bootstrap None原重试保持。query Drop原free-only保留committed backing供下一query复用；已Start/unknown/Close失败保持custody，取消后无新Decommit。host59受影响完整3suite418/0/0含8组合Close失败、poll64/call65、精确owner、ID gap和原provider失败Buffer不变/随后serve；producer32原20call/17产物、Native13/kernel51/bootstrap/restore/HS原门通过，上限未提高。host57旧Drop期待3失败及host58/producer31缺Close来源的历史保留；本项未执行真实Native query，完整1.2/2.2/2.3仍OPEN。见[有限证据](evidence/20261010-query-cancel-cleanup.md)。\n- [x] 2.1 在已确认 quiescent 回退点交付当前 query 的可恢复容量拒绝：保留原 typed cause，仅 Ready + active query binding + MM/local backing 均 idle 时允许原 allocator Exhausted/BackingUnavailable 或已 Close/精确 abort 的 Commit CapacityExceeded 返回 null。共享 checker 全部13处 query 可达 Vec growth 使用 fallible reserve 并传递 Allocation；其余失败保持原出口，private staging/末次 Ref/late Describe 不变。实际 host46 394/0/0、6真实fixture共114次逐增长失败注入及 producer26/Native13/kernel51/bootstrap/HS通过，资源上限未提高；真实 Native query/Buffer/随后服务由2.2另验。见[有限证据](evidence/20261009-query-capacity-refusal.md)。\n- [ ] 2.2 真实 Native 复核：容量拒绝、caller Buffer 不变、terminal/rollback/句柄收束、随后同 provider 可服务；pending/unknown 保持失效，超期不再发起业务 MM。\n- [ ] 2.3 完成相关 host/实际 RV64 与原 MM/Package 门及真实 producer/guest 证据；固定源码、请求与产物身份，单独交付并清理本片独占产物。完整 F1/F2/M1、普通 MM Prepared/Start 和登录/shell/app/deps 不由此勾选。\n"
+    }
+  ],
+  "docs_final": [
+    {
+      "path": "docs/interfaces/service-protocols/package-catalog-v2.0.md",
+      "bytes": 8082,
+      "sha256": "b6866775c2c94504bb2227ee70811bb5df2cc1abd0559832bb3d94834a6c1289",
+      "mode": "0644"
+    },
+    {
+      "path": "openspec/changes/c5-native-application-launch/package-content-input-design.md",
+      "bytes": 13864,
+      "sha256": "777bc25d22f4936b93f0c2086fcd7fba0d7a2baed5e110f7e41a4095fcdb6bb2",
+      "mode": "0644"
+    },
+    {
+      "path": "openspec/changes/package-query-memory-lifecycle/proposal.md",
+      "bytes": 1722,
+      "sha256": "9af2d9cbe47e05d07a15b720a8d177104d0fcaa329cdafceae0c752de3670ad5",
+      "mode": "0644"
+    },
+    {
+      "path": "openspec/changes/package-query-memory-lifecycle/tasks.md",
+      "bytes": 4867,
+      "sha256": "4140a426ceae77a70329fc253c20f608007d8768db31061714979d1a1fc1e27a",
+      "mode": "0644"
+    }
+  ],
+  "note": {
+    "path": "openspec/changes/package-query-memory-lifecycle/evidence/20261010-query-memory-doc-boundary.md",
+    "bytes": 1354,
+    "sha256": "9b96456dfa6a4b1d46870278ef35226180e9b7b0f31a5aa1b4001ec0c94f4017"
+  },
+  "independent_report": {
+    "status": "PASS",
+    "input_fact_errors": [],
+    "checks": {
+      "global_alloc_requires_ready_and_typed_quiescent_refusal": true,
+      "typed_refusal_is_quiescent_and_limited": true,
+      "quiescence_requires_active_deadline_idle_stream_and_backing": true,
+      "production_query_binds_received_reply_deadline_before_read": true,
+      "production_query_clears_binding_after_read_even_on_result_error": true,
+      "outer_clock_checks_epoch_and_fixed_deadline": true,
+      "query_drop_is_free_only_when_quiescent": true,
+      "raw_owner_window_is_64k": true,
+      "design_window_wording_matches_current_source": true,
+      "wire_revision_and_operation_set_match_doc": true,
+      "status_numbers_match_doc": true,
+      "doc_wire_values_preserved": true,
+      "docs_keep_native_acceptance_open": true,
+      "docs_mark_old_lifecycle_claim_as_launch_background": true,
+      "open_spec_tasks_remain_open": true,
+      "completed_host_tasks_remain_checked": true
+    },
+    "docs_vs_saved_before": {
+      "docs/interfaces/service-protocols/package-catalog-v2.0.md": {
+        "same_bytes_as_saved_before": false,
+        "before_sha256": "66ef23a16cd2e205b2bd56b5028f8dfd03bfd51e78527cb71027f04a03607061",
+        "current_sha256": "b6866775c2c94504bb2227ee70811bb5df2cc1abd0559832bb3d94834a6c1289"
+      },
+      "openspec/changes/c5-native-application-launch/package-content-input-design.md": {
+        "same_bytes_as_saved_before": false,
+        "before_sha256": "6ba8360bd18542ded1b7af119571aa4c6a4a576bc1a22f524608bc6054d438bf",
+        "current_sha256": "165f63442e89ef67224f341ec44133ec8887ae9b21937064d3cf6d2affe829a0"
+      },
+      "openspec/changes/package-query-memory-lifecycle/proposal.md": {
+        "same_bytes_as_saved_before": false,
+        "before_sha256": "a1410da57c0e5c21a1545cfa01645daf7417ec5b254bbb66152336d0116c059c",
+        "current_sha256": "9af2d9cbe47e05d07a15b720a8d177104d0fcaa329cdafceae0c752de3670ad5"
+      },
+      "openspec/changes/package-query-memory-lifecycle/tasks.md": {
+        "same_bytes_as_saved_before": false,
+        "before_sha256": "ffa10b1e6a45f2491672a4ecd5439b9f11cf4a7d569e064123ed527d63f2d258",
+        "current_sha256": "2275a39a850de679b4b7c96bbd69df3a82350210af93d87abb6241ac820d5f56"
+      }
+    },
+    "findings": {
+      "stale_owner_window_wording": false,
+      "current_design_window_matches_source": true,
+      "old_audit_capacity_diagnostic_still_says_current_blocker": true
+    },
+    "scope": "read-only consistency; does not test Native recovery or guest behavior"
+  },
+  "independent_inputs": {
+    "status": "E-only readback; current docs and sources were captured twice; no checkout writes",
+    "repo_root": "/Users/lordcasser/workspace/projects/ScriptOS",
+    "current_inputs_before": [
+      {
+        "path": "/Users/lordcasser/workspace/projects/ScriptOS/docs/interfaces/service-protocols/package-catalog-v2.0.md",
+        "bytes": 8082,
+        "sha256": "b6866775c2c94504bb2227ee70811bb5df2cc1abd0559832bb3d94834a6c1289",
+        "mode": "0644"
+      },
+      {
+        "path": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/c5-native-application-launch/package-content-input-design.md",
+        "bytes": 13860,
+        "sha256": "165f63442e89ef67224f341ec44133ec8887ae9b21937064d3cf6d2affe829a0",
+        "mode": "0644"
+      },
+      {
+        "path": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/package-query-memory-lifecycle/proposal.md",
+        "bytes": 1722,
+        "sha256": "9af2d9cbe47e05d07a15b720a8d177104d0fcaa329cdafceae0c752de3670ad5",
+        "mode": "0644"
+      },
+      {
+        "path": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/package-query-memory-lifecycle/tasks.md",
+        "bytes": 4674,
+        "sha256": "2275a39a850de679b4b7c96bbd69df3a82350210af93d87abb6241ac820d5f56",
+        "mode": "0644"
+      },
+      {
+        "path": "/Users/lordcasser/workspace/projects/ScriptOS/crates/system-services/src/bin/package.rs",
+        "bytes": 22152,
+        "sha256": "5de0ace62e32cf7a7900a071aea6ca712d65b89b4366ba94bd290813d6c51f17",
+        "mode": "0644"
+      },
+      {
+        "path": "/Users/lordcasser/workspace/projects/ScriptOS/crates/system-services/src/bootstrap_heap.rs",
+        "bytes": 18729,
+        "sha256": "c9661cf0041c8b195649cf15328ba373ee35f412b6aa92a1272c80435bc12f5d",
+        "mode": "0644"
+      },
+      {
+        "path": "/Users/lordcasser/workspace/projects/ScriptOS/crates/runtime-native/src/memory.rs",
+        "bytes": 27849,
+        "sha256": "997b12bf76bd962854d22441d1831d0f4c5a0e5f07fdaf9546fe69dc105e6306",
+        "mode": "0644"
+      },
+      {
+        "path": "/Users/lordcasser/workspace/projects/ScriptOS/crates/runtime-native/src/heap.rs",
+        "bytes": 17060,
+        "sha256": "59469302b772744d91cee60dfa33d555e8ecfe03bc94f67e106b150c4b30ad31",
+        "mode": "0644"
+      },
+      {
+        "path": "/Users/lordcasser/workspace/projects/ScriptOS/crates/system-services/src/package_runtime.rs",
+        "bytes": 25948,
+        "sha256": "9034d62b24cf3b3ffa78231b3c8e7ebaf6afc5306886f01114bfd60cea25d121",
+        "mode": "0644"
+      },
+      {
+        "path": "/Users/lordcasser/workspace/projects/ScriptOS/crates/system-services/src/package_raw.rs",
+        "bytes": 62815,
+        "sha256": "5d6c075dd2ce0932bbfa169c00194288fdd9f92650bf91463d98cd52e787172a",
+        "mode": "0644"
+      },
+      {
+        "path": "/Users/lordcasser/workspace/projects/ScriptOS/crates/shared/src/package_catalog_service.rs",
+        "bytes": 24730,
+        "sha256": "099d6c7515a3e5d392c1e41e63a5bb068f3e55af7ea8604c948d265129cc6f3c",
+        "mode": "0644"
+      },
+      {
+        "path": "/Users/lordcasser/workspace/projects/ScriptOS/crates/shared/src/kernel_abi.rs",
+        "bytes": 205801,
+        "sha256": "1ac167eba0ca1c6fb4af2e20a74a06a64681cab158da47ee0a7ede50f0f6bf38",
+        "mode": "0644"
+      },
+      {
+        "path": "/Users/lordcasser/workspace/projects/ScriptOS/crates/shared/src/system_boot.rs",
+        "bytes": 199689,
+        "sha256": "be11fd9591ce08a66f326085f558f0ca0e68bf4a6442eee55291e8bf5ee543f7",
+        "mode": "0644"
+      }
+    ],
+    "current_inputs_after": [
+      {
+        "path": "/Users/lordcasser/workspace/projects/ScriptOS/docs/interfaces/service-protocols/package-catalog-v2.0.md",
+        "bytes": 8082,
+        "sha256": "b6866775c2c94504bb2227ee70811bb5df2cc1abd0559832bb3d94834a6c1289",
+        "mode": "0644"
+      },
+      {
+        "path": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/c5-native-application-launch/package-content-input-design.md",
+        "bytes": 13860,
+        "sha256": "165f63442e89ef67224f341ec44133ec8887ae9b21937064d3cf6d2affe829a0",
+        "mode": "0644"
+      },
+      {
+        "path": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/package-query-memory-lifecycle/proposal.md",
+        "bytes": 1722,
+        "sha256": "9af2d9cbe47e05d07a15b720a8d177104d0fcaa329cdafceae0c752de3670ad5",
+        "mode": "0644"
+      },
+      {
+        "path": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/package-query-memory-lifecycle/tasks.md",
+        "bytes": 4674,
+        "sha256": "2275a39a850de679b4b7c96bbd69df3a82350210af93d87abb6241ac820d5f56",
+        "mode": "0644"
+      },
+      {
+        "path": "/Users/lordcasser/workspace/projects/ScriptOS/crates/system-services/src/bin/package.rs",
+        "bytes": 22152,
+        "sha256": "5de0ace62e32cf7a7900a071aea6ca712d65b89b4366ba94bd290813d6c51f17",
+        "mode": "0644"
+      },
+      {
+        "path": "/Users/lordcasser/workspace/projects/ScriptOS/crates/system-services/src/bootstrap_heap.rs",
+        "bytes": 18729,
+        "sha256": "c9661cf0041c8b195649cf15328ba373ee35f412b6aa92a1272c80435bc12f5d",
+        "mode": "0644"
+      },
+      {
+        "path": "/Users/lordcasser/workspace/projects/ScriptOS/crates/runtime-native/src/memory.rs",
+        "bytes": 27849,
+        "sha256": "997b12bf76bd962854d22441d1831d0f4c5a0e5f07fdaf9546fe69dc105e6306",
+        "mode": "0644"
+      },
+      {
+        "path": "/Users/lordcasser/workspace/projects/ScriptOS/crates/runtime-native/src/heap.rs",
+        "bytes": 17060,
+        "sha256": "59469302b772744d91cee60dfa33d555e8ecfe03bc94f67e106b150c4b30ad31",
+        "mode": "0644"
+      },
+      {
+        "path": "/Users/lordcasser/workspace/projects/ScriptOS/crates/system-services/src/package_runtime.rs",
+        "bytes": 25948,
+        "sha256": "9034d62b24cf3b3ffa78231b3c8e7ebaf6afc5306886f01114bfd60cea25d121",
+        "mode": "0644"
+      },
+      {
+        "path": "/Users/lordcasser/workspace/projects/ScriptOS/crates/system-services/src/package_raw.rs",
+        "bytes": 62815,
+        "sha256": "5d6c075dd2ce0932bbfa169c00194288fdd9f92650bf91463d98cd52e787172a",
+        "mode": "0644"
+      },
+      {
+        "path": "/Users/lordcasser/workspace/projects/ScriptOS/crates/shared/src/package_catalog_service.rs",
+        "bytes": 24730,
+        "sha256": "099d6c7515a3e5d392c1e41e63a5bb068f3e55af7ea8604c948d265129cc6f3c",
+        "mode": "0644"
+      },
+      {
+        "path": "/Users/lordcasser/workspace/projects/ScriptOS/crates/shared/src/kernel_abi.rs",
+        "bytes": 205801,
+        "sha256": "1ac167eba0ca1c6fb4af2e20a74a06a64681cab158da47ee0a7ede50f0f6bf38",
+        "mode": "0644"
+      },
+      {
+        "path": "/Users/lordcasser/workspace/projects/ScriptOS/crates/shared/src/system_boot.rs",
+        "bytes": 199689,
+        "sha256": "be11fd9591ce08a66f326085f558f0ca0e68bf4a6442eee55291e8bf5ee543f7",
+        "mode": "0644"
+      }
+    ],
+    "current_inputs_stable": true,
+    "saved_before_doc_inputs": [
+      {
+        "path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/package-query-doc-boundary-sync-v1/before/docs/interfaces/service-protocols/package-catalog-v2.0.md",
+        "bytes": 7357,
+        "sha256": "66ef23a16cd2e205b2bd56b5028f8dfd03bfd51e78527cb71027f04a03607061",
+        "mode": "0644"
+      },
+      {
+        "path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/package-query-doc-boundary-sync-v1/before/openspec/changes/c5-native-application-launch/package-content-input-design.md",
+        "bytes": 13604,
+        "sha256": "6ba8360bd18542ded1b7af119571aa4c6a4a576bc1a22f524608bc6054d438bf",
+        "mode": "0644"
+      },
+      {
+        "path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/package-query-doc-boundary-sync-v1/before/openspec/changes/package-query-memory-lifecycle/proposal.md",
+        "bytes": 1535,
+        "sha256": "a1410da57c0e5c21a1545cfa01645daf7417ec5b254bbb66152336d0116c059c",
+        "mode": "0644"
+      },
+      {
+        "path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/package-query-doc-boundary-sync-v1/before/openspec/changes/package-query-memory-lifecycle/tasks.md",
+        "bytes": 4385,
+        "sha256": "ffa10b1e6a45f2491672a4ecd5439b9f11cf4a7d569e064123ed527d63f2d258",
+        "mode": "0644"
+      }
+    ],
+    "docs_vs_saved_before": {
+      "docs/interfaces/service-protocols/package-catalog-v2.0.md": {
+        "same_bytes_as_saved_before": false,
+        "before_sha256": "66ef23a16cd2e205b2bd56b5028f8dfd03bfd51e78527cb71027f04a03607061",
+        "current_sha256": "b6866775c2c94504bb2227ee70811bb5df2cc1abd0559832bb3d94834a6c1289"
+      },
+      "openspec/changes/c5-native-application-launch/package-content-input-design.md": {
+        "same_bytes_as_saved_before": false,
+        "before_sha256": "6ba8360bd18542ded1b7af119571aa4c6a4a576bc1a22f524608bc6054d438bf",
+        "current_sha256": "165f63442e89ef67224f341ec44133ec8887ae9b21937064d3cf6d2affe829a0"
+      },
+      "openspec/changes/package-query-memory-lifecycle/proposal.md": {
+        "same_bytes_as_saved_before": false,
+        "before_sha256": "a1410da57c0e5c21a1545cfa01645daf7417ec5b254bbb66152336d0116c059c",
+        "current_sha256": "9af2d9cbe47e05d07a15b720a8d177104d0fcaa329cdafceae0c752de3670ad5"
+      },
+      "openspec/changes/package-query-memory-lifecycle/tasks.md": {
+        "same_bytes_as_saved_before": false,
+        "before_sha256": "ffa10b1e6a45f2491672a4ecd5439b9f11cf4a7d569e064123ed527d63f2d258",
+        "current_sha256": "2275a39a850de679b4b7c96bbd69df3a82350210af93d87abb6241ac820d5f56"
+      }
+    },
+    "parent_context_not_independently_verified": {
+      "latest_read_only_fact": "Raw request 10 final ReadRef Start [10,0,0,0] led to parent Unavailable",
+      "source": "root task message",
+      "active guest/raw output read": false
+    }
+  },
+  "independent_reader_utf8": "#!/usr/bin/env python3\n\"\"\"stdlib-only source/document consistency check; never edits the checkout.\"\"\"\nimport hashlib, json, pathlib, stat, sys\n\nmanifest=pathlib.Path(__file__).with_name('inputs.json')\ndata=json.loads(manifest.read_text())\ndef fact(path):\n    p=pathlib.Path(path); b=p.read_bytes(); st=p.stat()\n    return {'path':str(p),'bytes':len(b),'sha256':hashlib.sha256(b).hexdigest(),'mode':format(stat.S_IMODE(st.st_mode),'04o')}\nerrors=[]\nif data.get('current_inputs_stable') is not True or data['current_inputs_before'] != data['current_inputs_after']:\n    errors.append({'check':'two_read_source_stability','actual':False})\nfor rec in data['current_inputs_after']:\n    got=fact(rec['path'])\n    if got != rec: errors.append({'path':rec['path'],'expected':rec,'actual':got})\nR=pathlib.Path('/Users/lordcasser/workspace/projects/ScriptOS')\nread=lambda p:(R/p).read_text()\nprotocol=read('docs/interfaces/service-protocols/package-catalog-v2.0.md')\ndesign=read('openspec/changes/c5-native-application-launch/package-content-input-design.md')\nproposal=read('openspec/changes/package-query-memory-lifecycle/proposal.md')\ntasks=read('openspec/changes/package-query-memory-lifecycle/tasks.md')\npackage=read('crates/system-services/src/bin/package.rs')\nbootstrap=read('crates/system-services/src/bootstrap_heap.rs')\nheap=read('crates/runtime-native/src/heap.rs')\nmemory=read('crates/runtime-native/src/memory.rs')\nruntime=read('crates/system-services/src/package_runtime.rs')\nraw=read('crates/system-services/src/package_raw.rs')\nshared=read('crates/shared/src/package_catalog_service.rs')\nchecks={\n 'global_alloc_requires_ready_and_typed_quiescent_refusal':'self.ready.get() && driven.recoverable_query_allocation(heap)' in package,\n 'typed_refusal_is_quiescent_and_limited':'heap.query_is_quiescent()' in bootstrap and 'AllocatorError::Exhausted | AllocatorError::BackingUnavailable' in bootstrap and 'status: MmSystemMemoryProviderStatus::CapacityExceeded' in bootstrap,\n 'quiescence_requires_active_deadline_idle_stream_and_backing':'self.query_is_active()' in heap and 'self.memory.pending_request().is_none()' in heap and 'heap.pending_change().is_none()' in heap,\n 'production_query_binds_received_reply_deadline_before_read':'query_memory(Some((end, reply)))' in runtime,\n 'production_query_clears_binding_after_read_even_on_result_error':'query_memory(None)' in runtime and runtime.index('query_memory(None)') > runtime.index('read_package_range_with('),\n 'outer_clock_checks_epoch_and_fixed_deadline':'now.clock_epoch() != end.clock_epoch' in memory and 'end.ticks.saturating_add(self.reap_ticks)' in memory and 'ticks = core::cmp::min(ticks, cap - now.ticks())' in memory,\n 'query_drop_is_free_only_when_quiescent':'if heap.query_is_quiescent() {\\n        return Ok(());\\n    }' in bootstrap,\n 'raw_owner_window_is_64k':'64 KiB owner window' in raw,\n 'design_window_wording_matches_current_source':'64 KiB mapping scratch' in design and 'Raw owner window' in design and '一页 Raw owner window' not in design,\n 'wire_revision_and_operation_set_match_doc':'INTERFACE_REVISION: u32 = 2' in shared and 'OPERATION_SET_ID: u64 = 0x534f_5350_4b47_0002' in shared,\n 'status_numbers_match_doc':all(x in shared for x in ['Success = 0','InvalidRequest = 1','NotAuthorized = 2','ResourceExhausted = 4','Unavailable = 5']),\n 'doc_wire_values_preserved':all(x in protocol for x in ['InterfaceRevision = **2**','| 1 | DescribeCatalog','| 2 | ReadCatalogRange','| 3 | ReadRecordRange','| 4 | ReadContentRange','| 5 | ReadProvenanceRange','| 4 ResourceExhausted']),\n 'docs_keep_native_acceptance_open':'真实 Native 容量拒绝、caller Buffer 与随后同 provider 可服务仍由其 2.2/2.3 验收' in protocol and '真实 Native 容量拒绝、Buffer 与后续服务验收仍开放' in design,\n 'docs_mark_old_lifecycle_claim_as_launch_background':'立项时 Package GlobalAlloc' in proposal and '当时 Raw query 外层 end' in proposal,\n 'open_spec_tasks_remain_open':'- [ ] 1.3 ' in tasks and '- [ ] 2.2 ' in tasks and '- [ ] 2.3 ' in tasks and '- [ ] 1.2 沿原 Package' in tasks,\n 'completed_host_tasks_remain_checked':'- [x] 1.2a ' in tasks and '- [x] 1.2b ' in tasks and '- [x] 1.2c ' in tasks and '- [x] 2.1 ' in tasks,\n}\nold_owner_phrase='一页 Raw owner window' in design\n# The stale evidence paragraph is kept as history; it predates the current Raw ReadRef observation.\nold_blocker_phrase='实际公开请求/回复进一步定位了当前阻碍：Package 的 Raw `ReadObjectRange` Start' in design\nfor name,ok in checks.items():\n    if not ok: errors.append({'check':name,'actual':False})\nresult={'status':'PASS' if not errors else 'FAIL','input_fact_errors':errors,'checks':checks,'docs_vs_saved_before':data['docs_vs_saved_before'],'findings':{'stale_owner_window_wording':old_owner_phrase,'current_design_window_matches_source':checks['design_window_wording_matches_current_source'],'old_audit_capacity_diagnostic_still_says_current_blocker':old_blocker_phrase},'scope':'read-only consistency; does not test Native recovery or guest behavior'}\npathlib.Path(__file__).with_name('report.json').write_text(json.dumps(result,indent=2,ensure_ascii=False)+'\\n')\nprint(json.dumps(result,indent=2,ensure_ascii=False))\nsys.exit(1 if errors else 0)\n",
+  "root_physical": {
+    "check": "fixed independent inputs physically read before final wording/task edit",
+    "status": "PASS",
+    "facts": [
+      {
+        "path": "/Users/lordcasser/workspace/projects/ScriptOS/docs/interfaces/service-protocols/package-catalog-v2.0.md",
+        "bytes": 8082,
+        "sha256": "b6866775c2c94504bb2227ee70811bb5df2cc1abd0559832bb3d94834a6c1289",
+        "mode": "0644"
+      },
+      {
+        "path": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/c5-native-application-launch/package-content-input-design.md",
+        "bytes": 13860,
+        "sha256": "165f63442e89ef67224f341ec44133ec8887ae9b21937064d3cf6d2affe829a0",
+        "mode": "0644"
+      },
+      {
+        "path": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/package-query-memory-lifecycle/proposal.md",
+        "bytes": 1722,
+        "sha256": "9af2d9cbe47e05d07a15b720a8d177104d0fcaa329cdafceae0c752de3670ad5",
+        "mode": "0644"
+      },
+      {
+        "path": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/package-query-memory-lifecycle/tasks.md",
+        "bytes": 4674,
+        "sha256": "2275a39a850de679b4b7c96bbd69df3a82350210af93d87abb6241ac820d5f56",
+        "mode": "0644"
+      },
+      {
+        "path": "/Users/lordcasser/workspace/projects/ScriptOS/crates/system-services/src/bin/package.rs",
+        "bytes": 22152,
+        "sha256": "5de0ace62e32cf7a7900a071aea6ca712d65b89b4366ba94bd290813d6c51f17",
+        "mode": "0644"
+      },
+      {
+        "path": "/Users/lordcasser/workspace/projects/ScriptOS/crates/system-services/src/bootstrap_heap.rs",
+        "bytes": 18729,
+        "sha256": "c9661cf0041c8b195649cf15328ba373ee35f412b6aa92a1272c80435bc12f5d",
+        "mode": "0644"
+      },
+      {
+        "path": "/Users/lordcasser/workspace/projects/ScriptOS/crates/runtime-native/src/memory.rs",
+        "bytes": 27849,
+        "sha256": "997b12bf76bd962854d22441d1831d0f4c5a0e5f07fdaf9546fe69dc105e6306",
+        "mode": "0644"
+      },
+      {
+        "path": "/Users/lordcasser/workspace/projects/ScriptOS/crates/runtime-native/src/heap.rs",
+        "bytes": 17060,
+        "sha256": "59469302b772744d91cee60dfa33d555e8ecfe03bc94f67e106b150c4b30ad31",
+        "mode": "0644"
+      },
+      {
+        "path": "/Users/lordcasser/workspace/projects/ScriptOS/crates/system-services/src/package_runtime.rs",
+        "bytes": 25948,
+        "sha256": "9034d62b24cf3b3ffa78231b3c8e7ebaf6afc5306886f01114bfd60cea25d121",
+        "mode": "0644"
+      },
+      {
+        "path": "/Users/lordcasser/workspace/projects/ScriptOS/crates/system-services/src/package_raw.rs",
+        "bytes": 62815,
+        "sha256": "5d6c075dd2ce0932bbfa169c00194288fdd9f92650bf91463d98cd52e787172a",
+        "mode": "0644"
+      },
+      {
+        "path": "/Users/lordcasser/workspace/projects/ScriptOS/crates/shared/src/package_catalog_service.rs",
+        "bytes": 24730,
+        "sha256": "099d6c7515a3e5d392c1e41e63a5bb068f3e55af7ea8604c948d265129cc6f3c",
+        "mode": "0644"
+      },
+      {
+        "path": "/Users/lordcasser/workspace/projects/ScriptOS/crates/shared/src/kernel_abi.rs",
+        "bytes": 205801,
+        "sha256": "1ac167eba0ca1c6fb4af2e20a74a06a64681cab158da47ee0a7ede50f0f6bf38",
+        "mode": "0644"
+      },
+      {
+        "path": "/Users/lordcasser/workspace/projects/ScriptOS/crates/shared/src/system_boot.rs",
+        "bytes": 199689,
+        "sha256": "be11fd9591ce08a66f326085f558f0ca0e68bf4a6442eee55291e8bf5ee543f7",
+        "mode": "0644"
+      },
+      {
+        "path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/package-query-doc-boundary-sync-v1/before/docs/interfaces/service-protocols/package-catalog-v2.0.md",
+        "bytes": 7357,
+        "sha256": "66ef23a16cd2e205b2bd56b5028f8dfd03bfd51e78527cb71027f04a03607061",
+        "mode": "0644"
+      },
+      {
+        "path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/package-query-doc-boundary-sync-v1/before/openspec/changes/c5-native-application-launch/package-content-input-design.md",
+        "bytes": 13604,
+        "sha256": "6ba8360bd18542ded1b7af119571aa4c6a4a576bc1a22f524608bc6054d438bf",
+        "mode": "0644"
+      },
+      {
+        "path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/package-query-doc-boundary-sync-v1/before/openspec/changes/package-query-memory-lifecycle/proposal.md",
+        "bytes": 1535,
+        "sha256": "a1410da57c0e5c21a1545cfa01645daf7417ec5b254bbb66152336d0116c059c",
+        "mode": "0644"
+      },
+      {
+        "path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/package-query-doc-boundary-sync-v1/before/openspec/changes/package-query-memory-lifecycle/tasks.md",
+        "bytes": 4385,
+        "sha256": "ffa10b1e6a45f2491672a4ecd5439b9f11cf4a7d569e064123ed527d63f2d258",
+        "mode": "0644"
+      },
+      {
+        "path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/package-query-doc-boundary-independent-v1/README.md",
+        "bytes": 2951,
+        "sha256": "f37ab4156fa6c62afe421d6faea38e27ebcb1560ee628d3a4033cb6ec3e6324e",
+        "mode": "0644"
+      },
+      {
+        "path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/package-query-doc-boundary-independent-v1/SHA256SUMS",
+        "bytes": 308,
+        "sha256": "ff90e2c366bc370f1cfb286699ac51c66302c5b19e70220b11a1bf1ef35ff199",
+        "mode": "0644"
+      },
+      {
+        "path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/package-query-doc-boundary-independent-v1/inputs.json",
+        "bytes": 9607,
+        "sha256": "3d14415042eabd1fa40a66a61fd440315264cc815188e3f05a75ad068b884a9e",
+        "mode": "0644"
+      },
+      {
+        "path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/package-query-doc-boundary-independent-v1/reader.py",
+        "bytes": 5259,
+        "sha256": "cb2bc69529d12af879a48b97e669253cd52b3bb396810aad5b836d80f693885c",
+        "mode": "0644"
+      },
+      {
+        "path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/package-query-doc-boundary-independent-v1/report.json",
+        "bytes": 2462,
+        "sha256": "6df5efd929029abc11182e8f3c8cf0c76af2e6edbda6b2121a1c13f372a90c6e",
+        "mode": "0644"
+      }
+    ]
+  },
+  "producer_source_unchanged": {
+    "source_count": 635,
+    "all_current_producer_inputs_equal_source59": true,
+    "source59_manifest_sha256": "2571fc441c1122c94cdbe67f01666034a30d76611b4591831d601cc584ce0d50",
+    "source59_commit": "fc2be39cc959f0ffa2db601088bfe51ac6360e54",
+    "scope": "Documentation-only item; no Rust/ABI/profile/tool/fixture change or new runtime verification"
+  },
+  "final_strict": [
+    {
+      "argv": [
+        "/Users/lordcasser/Library/npm-global/bin/openspec",
+        "validate",
+        "package-query-memory-lifecycle",
+        "--strict",
+        "--no-interactive"
+      ],
+      "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+      "actual_returncode": 0,
+      "stdout": "Change 'package-query-memory-lifecycle' is valid\n",
+      "stderr": ""
+    },
+    {
+      "argv": [
+        "/Users/lordcasser/Library/npm-global/bin/openspec",
+        "validate",
+        "c5-native-application-launch",
+        "--strict",
+        "--no-interactive"
+      ],
+      "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+      "actual_returncode": 0,
+      "stdout": "Change 'c5-native-application-launch' is valid\n",
+      "stderr": ""
+    }
+  ],
+  "diff_check": {
+    "actual_returncode": 0
+  },
+  "preparation_history": {
+    "actual_returncode": 1,
+    "terminal_chunk_id": "254d45",
+    "error": "AttributeError: PosixPath has no returncode; final strict completed before portable JSON assembly",
+    "effect": "no portable JSON written; final strict receipts preserved"
+  },
+  "limitations": [
+    "No Rust/ABI/policy/fixture changes",
+    "No new Cargo or Native run",
+    "Full tasks 1.2/2.2/2.3 remain open",
+    "Independent fixed-input check precedes historical wording and task completion edits"
+  ]
+}
