@@ -30,6 +30,12 @@ query 发起的业务 MM backing 调用必须接受同一外层 absolute end 并
 
 因此1.2拆成期限实施1.2a与原owner取消准入1.2b：先交付不改authority的固定end/epoch/grace；取消接线与其判定边界单独处理，完整1.2保持开放。保留当前fail-stop处理未知custody；不引入第二allocator/journal，不以新的delegation规则扩大本片。实际源码核对记录随1.2a证据固定。
 
+### 1.2b 原子准入与独立清理边界
+
+按[ABI v14](../../../docs/interfaces/kernel-abi/native-abi-v14.0.md)与[D122补充](../../../docs/decisions/D122-native-runtime-heap.md)，复用原 descriptor 的互斥 OWN_GUARD flag和Reply USE，在 prepare与最终commit核已Receive原query的Pending、完整provider identity、同epoch/end。新MM保持Own；无新authority、stream或父预算。Reserve/Release的空business descriptor仅携带guard，Commit/Decommit保持原两range words。取消与Start由原mutation lease排序，取消后Drop的Decommit也不能绕过准入。
+
+本片不将guard拒绝编码成容量或确定回退：原client保留pending/backing quarantine并沿原fatal。即使某个全新request从未成功Start，当前仍可能终止Package；这是另列1.2c的取消后可用性缺口。尤其原Invocation已Close但unknown的同request重试，其INVALID handle不证明整个request无effect，不能据此abort或开始更高ID。确定无effect退休与local cleanup必须先明确完整request history及descriptor Close，再独立实施；完整1.2继续开放。
+
 ## 验收
 
 在实际 Native allocator/MM 组合上观察可恢复容量拒绝的 terminal/rollback、当前 query ResourceExhausted、caller Buffer 不变，以及随后同 Package provider 的成功调用。分别验证 pending/unknown 拒绝恢复、epoch/outer expiry 阻止新 backing 操作、有限 grace 只收束原 request。使用真实 producer/guest 时绑定源码、原 MM 请求身份、调用日志与结果；host Vec::try_reserve 或假的 Commit success 不能替代它。

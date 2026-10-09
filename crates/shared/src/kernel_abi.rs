@@ -1,8 +1,8 @@
-//! ScriptOS Native kernel ABI revision 13 的线级契约。
+//! ScriptOS Native kernel ABI revision 14 的线级契约。
 //!
 //! 本模块只描述“位如何解释”，不放进程、调度、授权或 provider 策略。所有
 //! 来自非可信调用方的整数都必须先经过本模块定义的解码和保留位校验，不能
-//! 直接转成 Rust `enum`。完整寄存器语义见 `docs/interfaces/kernel-abi/native-abi-v13.0.md`。
+//! 直接转成 Rust `enum`。完整寄存器语义见 `docs/interfaces/kernel-abi/native-abi-v14.0.md`。
 
 use core::mem::{align_of, size_of};
 
@@ -11,7 +11,7 @@ use crate::byte_stream::{BYTE_SINK_OPERATION_WRITE, BYTE_SOURCE_OPERATION_READ};
 /// ScriptOS Native kernel ABI 的精确修订号。
 ///
 /// `StartCommit` 必须要求调用方和系统支持完全相同的值；不存在向后兼容范围。
-pub const KERNEL_ABI_REVISION: u32 = 13;
+pub const KERNEL_ABI_REVISION: u32 = 14;
 
 /// StartCommit success payload tag. Epoch and commit sequence are both nonzero.
 pub const START_COMMIT_OUTCOME_STARTED: u64 = 1;
@@ -1485,14 +1485,17 @@ impl AbsoluteDeadline {
 
 /// 每次调用允许直接放在 `a4..a5` 的小参数数量。
 pub const MAX_INLINE_WORDS: u8 = 2;
-/// revision 13 的每次调用 attachment 上限。
+/// 每次调用 attachment 上限。
 pub const MAX_HANDLE_ATTACHMENTS: u8 = 8;
-/// revision 13 invocation descriptor 中的额外 `u64` 参数上限。
+/// invocation descriptor 中的额外 `u64` 参数上限。
 pub const MAX_DESCRIPTOR_WORDS: u16 = 16;
 /// canonical header + 16 words + 8 attachments 的最大精确窗口。
 pub const MAX_INVOCATION_DESCRIPTOR_BYTES: u32 = 32 + 16 * 8 + 8 * 40;
 /// Invocation descriptor carries a local ReplyHandle as delegation context.
 pub const INVOCATION_DESCRIPTOR_DELEGATED: u16 = 1 << 0;
+/// Own InvokeStart is admitted only while the received query named by this local Reply is live.
+/// Mutually exclusive with DELEGATED; it does not inherit context or consume the Reply.
+pub const INVOCATION_DESCRIPTOR_OWN_GUARD: u16 = 1 << 1;
 /// Endpoint Receive is a transport operation rather than a provider operation. Operation zero is
 /// reserved for its one canonical request shape.
 pub const ENDPOINT_OPERATION_RECEIVE: OperationId = OperationId(0);
@@ -1948,14 +1951,14 @@ impl GrantRestriction {
 pub struct InvocationDescriptorHeader {
     pub abi_revision: u32,
     pub header_bytes: u16,
-    /// revision 13 只允许 [`INVOCATION_DESCRIPTOR_DELEGATED`]。
+    /// Zero, [`INVOCATION_DESCRIPTOR_DELEGATED`] or [`INVOCATION_DESCRIPTOR_OWN_GUARD`].
     pub flags: u16,
     pub word_count: u16,
     pub attachment_count: u16,
     pub words_offset: u32,
     pub attachments_offset: u32,
     pub total_bytes: u32,
-    /// flags=DELEGATED 时组成 little-endian local ReplyHandle；否则必须为 0。
+    /// Either context flag names a little-endian local ReplyHandle; zero flags requires zero.
     pub context_handle_low: u32,
     pub context_handle_high: u32,
 }
@@ -1967,7 +1970,9 @@ impl InvocationDescriptorHeader {
         let context = self.context_handle_raw();
         let context_is_valid = if self.flags == 0 {
             context == 0
-        } else if self.flags == INVOCATION_DESCRIPTOR_DELEGATED {
+        } else if self.flags == INVOCATION_DESCRIPTOR_DELEGATED
+            || self.flags == INVOCATION_DESCRIPTOR_OWN_GUARD
+        {
             match RawHandle::from_raw_unchecked(context).decode() {
                 Some(parts) => parts.kind as u16 == HandleType::Reply as u16,
                 None => false,
@@ -1986,6 +1991,14 @@ impl InvocationDescriptorHeader {
 
     pub const fn delegation_parent(self) -> Option<RawHandle> {
         if self.flags == INVOCATION_DESCRIPTOR_DELEGATED {
+            Some(RawHandle::from_raw_unchecked(self.context_handle_raw()))
+        } else {
+            None
+        }
+    }
+
+    pub const fn own_guard(self) -> Option<RawHandle> {
+        if self.flags == INVOCATION_DESCRIPTOR_OWN_GUARD {
             Some(RawHandle::from_raw_unchecked(self.context_handle_raw()))
         } else {
             None
@@ -4078,7 +4091,26 @@ mod tests {
         };
         assert!(delegated.has_valid_fixed_fields());
         assert_eq!(delegated.delegation_parent(), Some(parent));
-        assert!(!InvocationDescriptorHeader { flags: 2, ..header }.has_valid_fixed_fields());
+        assert!(!InvocationDescriptorHeader { flags: 4, ..header }.has_valid_fixed_fields());
+
+        let guard = RawHandle::new(8, 10, HandleType::Reply).unwrap();
+        let own_guard = InvocationDescriptorHeader {
+            flags: INVOCATION_DESCRIPTOR_OWN_GUARD,
+            context_handle_low: guard.raw() as u32,
+            context_handle_high: (guard.raw() >> 32) as u32,
+            ..header
+        };
+        assert!(own_guard.has_valid_fixed_fields());
+        assert_eq!(own_guard.own_guard(), Some(guard));
+        assert_eq!(own_guard.delegation_parent(), None);
+
+        let combined_guard_flags = InvocationDescriptorHeader {
+            flags: INVOCATION_DESCRIPTOR_DELEGATED | INVOCATION_DESCRIPTOR_OWN_GUARD,
+            ..own_guard
+        };
+        assert!(!combined_guard_flags.has_valid_fixed_fields());
+        assert_eq!(combined_guard_flags.own_guard(), None);
+        assert_eq!(combined_guard_flags.delegation_parent(), None);
         assert!(!InvocationDescriptorHeader {
             context_handle_low: 1,
             ..header
@@ -4090,6 +4122,18 @@ mod tests {
             context_handle_low: wrong_kind.raw() as u32,
             context_handle_high: (wrong_kind.raw() >> 32) as u32,
             ..header
+        }
+        .has_valid_fixed_fields());
+        assert!(!InvocationDescriptorHeader {
+            flags: INVOCATION_DESCRIPTOR_OWN_GUARD,
+            context_handle_low: wrong_kind.raw() as u32,
+            context_handle_high: (wrong_kind.raw() >> 32) as u32,
+            ..header
+        }
+        .has_valid_fixed_fields());
+        assert!(!InvocationDescriptorHeader {
+            abi_revision: 13,
+            ..own_guard
         }
         .has_valid_fixed_fields());
         let attachment = HandleAttachment {

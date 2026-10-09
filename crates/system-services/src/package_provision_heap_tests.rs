@@ -22,13 +22,16 @@ fn image_ref(
     domain: u64,
     key: [u8; 32],
 ) -> Option<RawStoreWalkedRefEntry> {
-    let mut lookup = RawStoreRefLookupVerifier::new(
+    let mut lookup = match RawStoreRefLookupVerifier::new(
         mounted.current_ref_tree_closure().unwrap(),
         domain,
         key,
         mounted.anchor().committed_capacity_bytes,
-    )
-    .unwrap();
+    ) {
+        Ok(lookup) => lookup,
+        Err(RawStoreFormatError::TreeLookupNotFound) => return None,
+        Err(error) => panic!("admitted Ref lookup failed: {error:?}"),
+    };
     while let Some(request) = lookup.next_request().unwrap() {
         match lookup.consume(&read_page(file, request.offset()).unwrap()) {
             Ok(Some(reference)) => return Some(reference),
@@ -398,7 +401,7 @@ fn current_machine_provisioned_catalog_uses_the_real_native_heap() {
     assert_eq!(historical.committed, explicit.committed);
     assert_eq!(checked.live, 3);
     assert_eq!(checked.allocations, 53);
-    assert_eq!(checked.peak_requested, 244_507);
+    assert_eq!(checked.peak_requested, 244_915);
     assert_eq!(checked.peak_allocated, 257_024);
     assert_eq!(checked.committed, explicit.committed);
     assert_eq!(checked.peak_committed, 18 * 32768);

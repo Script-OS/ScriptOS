@@ -1289,6 +1289,7 @@ impl TransferRequest {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ParsedInvocationDescriptor {
     delegation_parent: Option<RawHandle>,
+    own_guard: Option<RawHandle>,
     words: [u64; MAX_DESCRIPTOR_WORDS as usize],
     word_count: usize,
     attachments: [TransferRequest; MAX_HANDLE_ATTACHMENTS as usize],
@@ -1298,6 +1299,10 @@ pub struct ParsedInvocationDescriptor {
 impl ParsedInvocationDescriptor {
     pub fn delegation_parent(&self) -> Option<RawHandle> {
         self.delegation_parent
+    }
+
+    pub fn own_guard(&self) -> Option<RawHandle> {
+        self.own_guard
     }
 
     pub fn words(&self) -> &[u64] {
@@ -1411,6 +1416,7 @@ fn read_invocation_descriptor_inner<O: ObjectAccess, const N: usize>(
 
     let mut parsed = ParsedInvocationDescriptor {
         delegation_parent: header.delegation_parent(),
+        own_guard: header.own_guard(),
         words: [0; MAX_DESCRIPTOR_WORDS as usize],
         word_count: header.word_count as usize,
         attachments: [TransferRequest::EMPTY; MAX_HANDLE_ATTACHMENTS as usize],

@@ -8896,7 +8896,9 @@ unsafe fn formal_handle_ordinary_invoke_start(
         );
     }
     if let Err(status) = unsafe {
-        FormalRuntime::revalidate_formal_ordinary_invoke_start(runtime, unsafe { &*prepared_slot })
+        FormalRuntime::refresh_formal_ordinary_invoke_start_admission(runtime, unsafe {
+            &mut *prepared_slot
+        })
     } {
         unsafe {
             FormalRuntime::abort_formal_ordinary_invoke_start_in_place(runtime, prepared_slot)
@@ -16382,7 +16384,7 @@ mod tests {
             .find("validate_formal_current_execution")
             .expect("ordinary Start leaf must rebind the current execution before commit");
         let commit = leaf
-            .find("revalidate_formal_ordinary_invoke_start")
+            .find("refresh_formal_ordinary_invoke_start_admission")
             .expect("ordinary Start leaf must revalidate before the commit tail");
         let commit_in_place = leaf
             .find("commit_formal_ordinary_invoke_start_in_place")

@@ -1826,6 +1826,37 @@ impl<
         Ok(())
     }
 
+    /// The received call admits work by its exact provider while it remains Pending. This
+    /// check borrows no budget, adds no ancestry and does not consume its provider Reply.
+    pub(crate) fn preflight_own_guard(
+        &self,
+        query: ObjectRef,
+        caller: SealedCaller,
+        deadline: Deadline,
+    ) -> Result<(), KernelStatus> {
+        let live = self.locate(query)?;
+        if live.state != InvocationState::Pending || !live.expects_reply {
+            return Err(KernelStatus::AlreadyCompleted);
+        }
+        match self.arena.audit_slots[live.audit_slot] {
+            InvocationAuditSlot::Dispatched(audit)
+                if audit.draft.context.call == live.call
+                    && audit.received_at.is_some()
+                    && audit.draft.binding.provider_identity == caller => {}
+            _ => return Err(KernelStatus::OperationDenied),
+        }
+        if caller.process != live.provider {
+            return Err(KernelStatus::OperationDenied);
+        }
+        if deadline.clock_epoch != live.deadline.clock_epoch {
+            return Err(KernelStatus::ClockEpochMismatch);
+        }
+        if deadline.ticks > live.deadline.ticks {
+            return Err(KernelStatus::OperationDenied);
+        }
+        Ok(())
+    }
+
     fn preflight_delegation(
         &self,
         parent: ObjectRef,
@@ -1834,36 +1865,8 @@ impl<
         if !binding.expects_reply || binding.audit.mode != InvokeMode::Start {
             return Err(KernelStatus::InvalidDescriptor);
         }
+        self.preflight_own_guard(parent, binding.caller, binding.deadline)?;
         let parent_live = self.locate(parent)?;
-        if parent_live.state != InvocationState::Pending || !parent_live.expects_reply {
-            return Err(KernelStatus::AlreadyCompleted);
-        }
-        let parent_audit = match self.arena.audit_slots[parent_live.audit_slot] {
-            InvocationAuditSlot::Dispatched(audit)
-                if audit.draft.context.call == parent_live.call
-                    && audit.received_at.is_some()
-                    && audit.draft.binding.provider_identity == binding.caller =>
-            {
-                audit
-            }
-            InvocationAuditSlot::Vacant
-            | InvocationAuditSlot::Reserved(_)
-            | InvocationAuditSlot::Dispatched(_)
-            | InvocationAuditSlot::Terminal(_) => return Err(KernelStatus::OperationDenied),
-        };
-        debug_assert_eq!(
-            parent_audit.draft.binding.provider_identity.process,
-            parent_live.provider
-        );
-        if binding.caller.process != parent_live.provider {
-            return Err(KernelStatus::OperationDenied);
-        }
-        if binding.deadline.clock_epoch != parent_live.deadline.clock_epoch {
-            return Err(KernelStatus::ClockEpochMismatch);
-        }
-        if binding.deadline.ticks > parent_live.deadline.ticks {
-            return Err(KernelStatus::OperationDenied);
-        }
         let depth = parent_live
             .context
             .delegation
@@ -4731,7 +4734,12 @@ mod tests {
         assert_eq!(authority.waits.source_snapshot(source), Ok(readiness));
 
         assert_eq!(
-            authority.take_terminal_audit().unwrap().context.audit_trace.sequence,
+            authority
+                .take_terminal_audit()
+                .unwrap()
+                .context
+                .audit_trace
+                .sequence,
             1
         );
         let second = authority.create(expected, Deadline::new(5, 6)).unwrap();
@@ -4750,7 +4758,12 @@ mod tests {
         assert_eq!(full.acknowledged_cut(), 0);
         assert_eq!(full.attempted_sequence(), 3);
         assert_eq!(
-            authority.take_terminal_audit().unwrap().context.audit_trace.sequence,
+            authority
+                .take_terminal_audit()
+                .unwrap()
+                .context
+                .audit_trace
+                .sequence,
             2
         );
         assert_eq!(

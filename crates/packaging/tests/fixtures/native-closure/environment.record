@@ -1,5 +1,5 @@
 Local, non-hermetic corpus build.
 os=macos
 arch=aarch64
-output="/private/tmp/scriptos-f1-abi13-corpus-evidence-20261007/generated/closure-v1"
-generator="/tmp/scriptos-f1-abi13-corpus-target-20261007/debug/examples/build-native-closure-corpus"
+output="/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/package-query-own-guard-abi14-fixture-production-v1/closure"
+generator="/Users/lordcasser/workspace/scriptos-build-owned/audit-durable-host-20261008-v1/debug/examples/build-native-closure-corpus"

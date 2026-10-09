@@ -3451,6 +3451,7 @@ where
     let parsed = read_invocation_descriptor(table, objects, descriptor, 1, now)?;
     if !parsed.words().is_empty()
         || parsed.delegation_parent().is_some()
+        || parsed.own_guard().is_some()
         || parsed.attachments().len() != 1
     {
         return Err(KernelStatus::InvalidDescriptor);
@@ -8925,9 +8926,23 @@ where
     }
 
     #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn refresh_formal_ordinary_invoke_start_admission(
+        target: *mut Self,
+        prepared: &mut PreparedFormalOrdinaryInvokeStart,
+    ) -> Result<(), KernelStatus> {
+        let now = if prepared.prepared.caller_ref().has_own_guard() {
+            Some(unsafe { Self::formal_boot_now(target) }?)
+        } else {
+            None
+        };
+        unsafe { Self::revalidate_formal_ordinary_invoke_start(target, prepared, now) }
+    }
+
+    #[cfg(target_arch = "riscv64")]
     pub(crate) unsafe fn revalidate_formal_ordinary_invoke_start(
         target: *mut Self,
-        prepared: &PreparedFormalOrdinaryInvokeStart,
+        prepared: &mut PreparedFormalOrdinaryInvokeStart,
+        admission_now: Option<Deadline>,
     ) -> Result<(), KernelStatus> {
         let lifecycle = unsafe { &mut *core::ptr::addr_of_mut!((*target).lifecycle) };
         if lifecycle.start_fact(prepared.caller_start.process) != Ok(prepared.caller_start)
@@ -8951,18 +8966,22 @@ where
         let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
         let mut ipc = IpcAuthority::new(endpoints, invocations, replies, waits);
         let mut peer = InvocationPeerTable::Distinct(provider_table);
-        if prepared.prepared.caller_ref().bulk_terminal_disposition()
-            == BulkTerminalDisposition::NoBulk
-        {
-            if prepared.has_bulk {
-                return Err(KernelStatus::StalePermit);
-            }
-            ipc.revalidate_prepared_invoke_start(caller_table, &mut peer, &prepared.prepared)
-        } else {
-            if !prepared.has_bulk {
-                return Err(KernelStatus::StalePermit);
-            }
+        let has_bulk = prepared.prepared.caller_ref().bulk_terminal_disposition()
+            != BulkTerminalDisposition::NoBulk;
+        if prepared.has_bulk != has_bulk {
+            return Err(KernelStatus::StalePermit);
+        }
+        if let Some(now) = admission_now {
+            ipc.revalidate_prepared_query_admission_at(
+                caller_table,
+                &peer,
+                &mut prepared.prepared,
+                now,
+            )
+        } else if has_bulk {
             ipc.revalidate_prepared_bulk_invoke_start(caller_table, &mut peer, &prepared.prepared)
+        } else {
+            ipc.revalidate_prepared_invoke_start(caller_table, &mut peer, &prepared.prepared)
         }
     }
 
@@ -8972,7 +8991,7 @@ where
         prepared: *mut PreparedFormalOrdinaryInvokeStart,
         output: *mut InvokeStartResult<PRODUCTION_THREAD_SLOTS>,
     ) {
-        unsafe { Self::revalidate_formal_ordinary_invoke_start(target, &*prepared) }
+        unsafe { Self::revalidate_formal_ordinary_invoke_start(target, &mut *prepared, None) }
             .expect("formal Start must remain exact before bulk or IPC publication");
         let prepared_ref = unsafe { &mut *prepared };
         let lifecycle = unsafe { &mut *core::ptr::addr_of_mut!((*target).lifecycle) };

@@ -39,7 +39,7 @@ mod native {
         package_runtime::{self, CatalogBindError, WinnerRecordError},
     };
     use shared::{
-        kernel_abi::{AbsoluteDeadline, KernelStatus},
+        kernel_abi::{AbsoluteDeadline, KernelStatus, RawHandle},
         package_object_storage::MAX_READ_BYTES,
         package_record::MAX_BYTES as RECORD_MAX_BYTES,
         system_boot::*,
@@ -405,9 +405,9 @@ mod native {
                     owner,
                     record_bytes,
                     mapping_bytes,
-                    &mut |deadline: Option<AbsoluteDeadline>| {
+                    &mut |binding: Option<(AbsoluteDeadline, RawHandle)>| {
                         ALLOCATOR
-                            .with_heap(|heap| heap.set_outer_deadline(deadline))
+                            .with_heap(|heap| heap.set_query_binding(binding))
                             .unwrap_or_else(|_| fail(Stage::Heap, KernelStatus::WrongState, true));
                         Ok(())
                     },

@@ -594,7 +594,8 @@ fn serve_with_range_read(
     let mut committed = None;
     let mut range_reads = Vec::new();
     let reply = handle(31, HandleType::Reply);
-    let mut read = |publication, request, end, output: &mut [u8], _execute: &mut _| {
+    let mut read = |publication, request, end, query_reply, output: &mut [u8], _execute: &mut _| {
+        assert_eq!(query_reply, reply);
         range_reads.push((publication, request, end));
         match &read_behavior {
             Some(RangeReadBehavior::Bytes { total, bytes }) => {

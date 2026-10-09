@@ -83,3 +83,17 @@ allocation尾部只从已committed storage分配，不可再prepare/begin Commit
 finish-pending只完成进入时的exact request。原request high water、deadline、mapping、
 quota、D90与未知效果quarantine合同保持。本补充定义目标行为，历史64poll验收不追认
 为65call验收，也不代表Ready后query容量恢复、真实Native Heap恢复或全局压力已通过。
+
+## 2026-10-09 补充：Own query 的原子 MM 准入
+
+Ready 后 query 的 heap backing 操作沿原 Own 调用计账。原 Reply USE 只作为
+InvokeStart 的准入约束，复用 immutable descriptor context 与 IPC prepare/final
+commit，不借用 delegation 的预算、origin 或 depth。规范见
+[Native ABI v14](../interfaces/kernel-abi/native-abi-v14.0.md)。原 query 取消先提交则
+拒绝新 Start，包括临时对象 Drop 的 Decommit；Start先提交则只能有限收束原请求。
+
+有限1.2b保留既有 pending/quarantine/fatal 出口。拒绝本次 Start 不证明同 request
+较早的 unknown MM 效果不存在，不能据 Invocation INVALID 回退 backing 或推进更高ID。
+即使新 request 从未成功 Start，当前拒绝仍会使 Package走原fatal；这是明确的可用性
+缺口，不能宣称取消后服务复用。确定无effect退休/描述符关闭/本地清理与复用由同一
+OpenSpec的独立1.2c处理，完整1.2保持开放；容量恢复2.2独立验收。

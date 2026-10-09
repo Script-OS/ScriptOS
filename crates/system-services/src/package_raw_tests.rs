@@ -3181,7 +3181,7 @@ fn current_native_winner_records_use_the_real_native_heap() {
     assert_eq!(historical.committed, explicit.committed);
     assert_eq!(historical.allocations, explicit.allocations);
     assert_eq!(checked.allocations, 33);
-    assert_eq!(checked.peak_requested, 244_385);
+    assert_eq!(checked.peak_requested, 244_793);
     assert_eq!(checked.peak_allocated, 256_832);
     assert_eq!(checked.committed, explicit.committed);
     assert_eq!(checked.peak_committed, 18 * 32768);

@@ -70,6 +70,7 @@ pub struct AnonymousMemory {
     attempt_ticks: u64,
     reap_ticks: u64,
     outer_deadline: Option<AbsoluteDeadline>,
+    outer_guard: Option<RawHandle>,
     high_water: u64,
     pending: Option<Pending>,
     last_step: u32,
@@ -107,6 +108,7 @@ impl AnonymousMemory {
             attempt_ticks,
             reap_ticks,
             outer_deadline: None,
+            outer_guard: None,
             high_water: last_request,
             pending: None,
             last_step: 0,
@@ -144,10 +146,35 @@ impl AnonymousMemory {
     /// Clearing is allowed only after the request stream is idle; an active binding cannot be
     /// replaced with another deadline.
     pub fn set_outer_deadline(&mut self, deadline: Option<AbsoluteDeadline>) -> Result<(), Error> {
+        self.set_outer_binding(deadline, None)
+    }
+
+    /// Bind the received query Reply and its deadline as one idle-client update. The kernel
+    /// resolves the Reply at each Start; this local handle alone proves no liveness or rollback.
+    pub fn set_query_binding(
+        &mut self,
+        binding: Option<(AbsoluteDeadline, RawHandle)>,
+    ) -> Result<(), Error> {
+        if binding.is_some_and(|(_, reply)| {
+            reply
+                .decode()
+                .is_none_or(|parts| parts.kind != HandleType::Reply)
+        }) {
+            return Err(Error::InvalidConfiguration);
+        }
+        self.set_outer_binding(binding.map(|(end, _)| end), binding.map(|(_, reply)| reply))
+    }
+
+    fn set_outer_binding(
+        &mut self,
+        deadline: Option<AbsoluteDeadline>,
+        guard: Option<RawHandle>,
+    ) -> Result<(), Error> {
         if self.pending.is_some() || (self.outer_deadline.is_some() && deadline.is_some()) {
             return Err(Error::Busy);
         }
         self.outer_deadline = deadline;
+        self.outer_guard = guard;
         Ok(())
     }
 
@@ -340,24 +367,28 @@ impl AnonymousMemory {
                 })?;
                 p.phase = if p.invocation != RawHandle::INVALID {
                     Phase::Wait
-                } else if p.request.descriptor_word_count() != 0 {
+                } else if p.request.descriptor_word_count() != 0 || self.outer_guard.is_some() {
                     Phase::Snapshot
                 } else {
                     Phase::Start
                 };
             }
             Phase::Snapshot => {
-                let bytes = p
-                    .request
-                    .encode_buffer_descriptor()
-                    .ok_or(Error::InvalidRequest)?;
+                let (bytes, length) = if let Some(reply) = self.outer_guard {
+                    p.request.encode_guarded_buffer_descriptor(reply)
+                } else {
+                    p.request
+                        .encode_buffer_descriptor()
+                        .map(|bytes| (bytes, bytes.len()))
+                }
+                .ok_or(Error::InvalidRequest)?;
                 let result = execute(call(TrapCall::snapshot_control_buffer(
                     self.process_self,
                     bytes.as_ptr() as u64,
-                    bytes.len() as u64,
+                    length as u64,
                     p.deadline,
                 ))?)
-                .and_then(|raw| ControlBufferSnapshot::from_call_success(raw, bytes.len() as u64));
+                .and_then(|raw| ControlBufferSnapshot::from_call_success(raw, length as u64));
                 match result {
                     Ok(snapshot) => {
                         p.descriptor = snapshot.handle();
@@ -370,11 +401,12 @@ impl AnonymousMemory {
                 }
             }
             Phase::Start => {
-                let result = execute(call(TrapCall::mm_system_memory_invoke_start(
+                let result = execute(call(TrapCall::mm_system_memory_invoke_start_with_guard(
                     self.endpoint,
                     p.request,
                     p.descriptor,
                     p.deadline,
+                    self.outer_guard,
                 ))?)
                 .and_then(InvocationStartResult::from_call_success);
                 match result {

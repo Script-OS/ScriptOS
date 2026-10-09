@@ -37,7 +37,7 @@ use crate::invocation::{
     ReplyAuthority, INVOCATION_CANCEL, INVOCATION_TAKE_RESULT, INVOCATION_TERMINAL,
     INVOCATION_WAIT,
 };
-use crate::lifecycle::CallerIdentityAccess;
+use crate::lifecycle::{CallerIdentityAccess, SealedCaller};
 use crate::reply::{ReplyArena, REPLY_DELEGATE, REPLY_USE};
 use crate::wait::{
     CancelCause, PreparedReadinessBatch, ThreadKey, WaitCommit, WaitCore, WaitId, WaitObjectAccess,
@@ -96,7 +96,7 @@ fn invocation_grant_digest<const HANDLES: usize>(
     invocation_revocation: RevocationStamp,
     policy: InvocationPolicyDecision,
     policy_set_digest: PolicySetDigest,
-    delegation_proof: Option<Capability>,
+    context_proof: Option<Capability>,
 ) -> Result<InvocationGrantDigest, KernelStatus> {
     let mut hasher = blake3::Hasher::new();
     hasher.update(b"ScriptOS InvocationGrant v3\0");
@@ -146,7 +146,7 @@ fn invocation_grant_digest<const HANDLES: usize>(
         hasher.update(&[1]);
         hash_capability_grant(&mut hasher, capability);
     }
-    match delegation_proof {
+    match context_proof {
         Some(capability) => {
             hasher.update(&[1]);
             hash_capability_grant(&mut hasher, capability);
@@ -232,6 +232,7 @@ pub(crate) struct PreparedCallerInvocation {
     bulk_terminal_disposition: BulkTerminalDisposition,
     mode: InvokeMode,
     now: Deadline,
+    own_guard: Option<(RawHandle, ObjectRef)>,
     attachment_count: usize,
     attachments: [Option<(ObjectRef, shared::kernel_abi::TransferMode, Rights)>;
         MAX_HANDLE_ATTACHMENTS as usize],
@@ -282,6 +283,10 @@ impl PreparedCallerInvocation {
         self.now
     }
 
+    pub(crate) const fn has_own_guard(&self) -> bool {
+        self.own_guard.is_some()
+    }
+
     pub(crate) fn attachments(
         &self,
     ) -> impl Iterator<Item = (ObjectRef, shared::kernel_abi::TransferMode, Rights)> + '_ {
@@ -329,6 +334,7 @@ impl PreparedCallerInvocation {
             bulk_terminal_disposition,
             mode: InvokeMode::Start,
             now,
+            own_guard: None,
             attachment_count: facts.len(),
             attachments,
         }
@@ -1133,6 +1139,15 @@ impl<
             );
             return Err(status);
         }
+        if let Err(status) = self.revalidate_caller_own_guard(caller_table, &prepared) {
+            self.abort_caller_invocation(
+                caller_table,
+                &mut provider_table,
+                external_objects,
+                prepared,
+            );
+            return Err(status);
+        }
         Ok(self.commit_invoke_start(caller_table, &mut provider_table, prepared))
     }
 
@@ -1618,6 +1633,7 @@ impl<
             caller_table,
             provider_table,
             prepared,
+            prepared.caller.now,
         )
     }
 
@@ -1637,7 +1653,41 @@ impl<
             caller_table,
             provider_table,
             prepared,
+            prepared.caller.now,
         )
+    }
+
+    /// Commit the final admission sample into this same token only after every authority,
+    /// table, custody and guard check passes. A failed fresh sample leaves the token unchanged.
+    pub(crate) fn revalidate_prepared_query_admission_at<
+        const CALLER_HANDLES: usize,
+        const PROVIDER_HANDLES: usize,
+    >(
+        &mut self,
+        caller_table: &HandleTable<CALLER_HANDLES>,
+        provider_table: &InvocationPeerTable<'_, PROVIDER_HANDLES>,
+        prepared: &mut PreparedInvokeStart<THREADS>,
+        now: Deadline,
+    ) -> Result<(), KernelStatus> {
+        assert!(prepared.caller.has_own_guard());
+        if prepared.caller.bulk_terminal_disposition() == BulkTerminalDisposition::NoBulk {
+            self.revalidate_prepared_invoke_start_mode::<CALLER_HANDLES, PROVIDER_HANDLES, false>(
+                caller_table,
+                provider_table,
+                prepared,
+                now,
+            )?;
+        } else {
+            validate_bulk_start_prepared(&prepared.caller)?;
+            self.revalidate_prepared_invoke_start_mode::<CALLER_HANDLES, PROVIDER_HANDLES, true>(
+                caller_table,
+                provider_table,
+                prepared,
+                now,
+            )?;
+        }
+        prepared.caller.now = now;
+        Ok(())
     }
 
     fn revalidate_prepared_invoke_start_mode<
@@ -1649,6 +1699,7 @@ impl<
         caller_table: &HandleTable<CALLER_HANDLES>,
         provider_table: &InvocationPeerTable<'_, PROVIDER_HANDLES>,
         prepared: &PreparedInvokeStart<THREADS>,
+        admission_now: Deadline,
     ) -> Result<(), KernelStatus> {
         if caller_table.snapshot_id() != prepared.caller_table_snapshot {
             return Err(KernelStatus::StalePermit);
@@ -1747,6 +1798,7 @@ impl<
         authority
             .preflight_publish_dispatched(invocation)
             .map_err(|_| KernelStatus::StalePermit)?;
+        self.revalidate_caller_own_guard_at(caller_table, &prepared.caller, admission_now)?;
         Ok(())
     }
 
@@ -2569,6 +2621,7 @@ impl<
             if parsed.words().is_empty()
                 && parsed.attachments().is_empty()
                 && parsed.delegation_parent().is_none()
+                && parsed.own_guard().is_none()
             {
                 return Err(KernelStatus::InvalidDescriptor);
             }
@@ -2577,6 +2630,8 @@ impl<
         let descriptor_words = parsed.as_ref().map_or(&[][..], |value| value.words());
         let attachments = parsed.as_ref().map_or(&[][..], |value| value.attachments());
         let delegation_parent = parsed.as_ref().and_then(|value| value.delegation_parent());
+        let own_guard = parsed.as_ref().and_then(|value| value.own_guard());
+        let context_handle = delegation_parent.or(own_guard);
         if matches!(&*provider_table, InvocationPeerTable::SameProcess)
             && caller_table.available() < attachments.len() + usize::from(expects_reply)
         {
@@ -2593,14 +2648,14 @@ impl<
         {
             return Err(KernelStatus::InvalidDescriptor);
         }
-        if delegation_parent.is_some_and(|parent| {
+        if context_handle.is_some_and(|parent| {
             attachments
                 .iter()
                 .any(|attachment| attachment.source == parent)
         }) {
             return Err(KernelStatus::InvalidDescriptor);
         }
-        if delegation_parent.is_some() && (!expects_reply || mode != InvokeMode::Start) {
+        if context_handle.is_some() && (!expects_reply || mode != InvokeMode::Start) {
             return Err(KernelStatus::InvalidDescriptor);
         }
         let call_kind = if delegation_parent.is_some() {
@@ -2662,6 +2717,26 @@ impl<
         } else {
             None
         };
+        let guard = if let Some(handle) = own_guard {
+            let capability = *caller_table.resolve(handle, HandleType::Reply, REPLY_USE)?;
+            for attachment in attachments {
+                let parts = attachment
+                    .source
+                    .decode()
+                    .ok_or(KernelStatus::InvalidHandle)?;
+                if caller_table
+                    .resolve(attachment.source, parts.kind, Rights::NONE)?
+                    .object
+                    == capability.object
+                {
+                    return Err(KernelStatus::InvalidDescriptor);
+                }
+            }
+            self.preflight_own_guard(capability, caller_identity, request.deadline)?;
+            Some((handle, capability))
+        } else {
+            None
+        };
         // Fix the minted observation grant from the already-authorized source leases. This
         // does not extend the Invocation's execution deadline or refresh any grant at TakeResult.
         // Send has no observation handle and keeps the operation deadline as its canonical value.
@@ -2693,7 +2768,9 @@ impl<
             request.invocation_revocation,
             policy_decision,
             policy_authorization.policy_set_digest,
-            delegation.map(|(_, capability)| capability),
+            delegation
+                .map(|(_, capability)| capability)
+                .or(guard.map(|(_, capability)| capability)),
         )?;
         let mut attachment_facts = [None; MAX_HANDLE_ATTACHMENTS as usize];
         for (index, attachment) in attachments.iter().enumerate() {
@@ -2822,10 +2899,70 @@ impl<
             core::ptr::addr_of_mut!((*output).bulk_terminal_disposition).write(live_disposition);
             core::ptr::addr_of_mut!((*output).mode).write(mode);
             core::ptr::addr_of_mut!((*output).now).write(now);
+            core::ptr::addr_of_mut!((*output).own_guard)
+                .write(guard.map(|(handle, capability)| (handle, capability.object)));
             core::ptr::addr_of_mut!((*output).attachment_count).write(attachment_count);
             core::ptr::addr_of_mut!((*output).attachments).write(attachment_facts);
         }
         Ok(())
+    }
+
+    fn preflight_own_guard(
+        &mut self,
+        capability: Capability,
+        caller: SealedCaller,
+        deadline: Deadline,
+    ) -> Result<(), KernelStatus> {
+        let revocation = self.replies.current_revocation(capability.object)?;
+        capability
+            .grant
+            .permits(REPLY_USE, deadline, 1, revocation)
+            .map_err(map_grant_use_error)?;
+        let (query, binding) = self
+            .replies
+            .binding_for_use(capability.object, caller.process)?;
+        EndpointAuthority::new(self.endpoints, self.waits).validate_reply_authority(
+            binding.authority.endpoint,
+            caller.process,
+            binding.authority.endpoint_epoch,
+        )?;
+        InvocationAuthority::new(self.invocations, self.waits)
+            .preflight_own_guard(query, caller, deadline)
+    }
+
+    fn revalidate_caller_own_guard<const HANDLES: usize>(
+        &mut self,
+        table: &HandleTable<HANDLES>,
+        prepared: &PreparedCallerInvocation,
+    ) -> Result<(), KernelStatus> {
+        self.revalidate_caller_own_guard_at(table, prepared, prepared.now)
+    }
+
+    fn revalidate_caller_own_guard_at<const HANDLES: usize>(
+        &mut self,
+        table: &HandleTable<HANDLES>,
+        prepared: &PreparedCallerInvocation,
+        admission_now: Deadline,
+    ) -> Result<(), KernelStatus> {
+        let Some((handle, object)) = prepared.own_guard else {
+            return Ok(());
+        };
+        if admission_now.clock_epoch != prepared.deadline.clock_epoch {
+            return Err(KernelStatus::ClockEpochMismatch);
+        }
+        if admission_now.ticks >= prepared.deadline.ticks {
+            return Err(KernelStatus::DeadlineExceeded);
+        }
+        let capability = *table.resolve(handle, HandleType::Reply, REPLY_USE)?;
+        if capability.object != object {
+            return Err(KernelStatus::StalePermit);
+        }
+        let context = InvocationAuthority::new(self.invocations, self.waits)
+            .call_context(prepared.invocation)?;
+        if context.delegation.depth != 0 || context.delegation.parent_call.is_some() {
+            return Err(KernelStatus::StalePermit);
+        }
+        self.preflight_own_guard(capability, context.charge_owner, prepared.deadline)
     }
 
     /// Prepared Invoke/Send 的唯一 visibility tail。所有会失败的对象、table、FIFO、
@@ -4194,6 +4331,7 @@ impl<
             if !parsed.words().is_empty()
                 || parsed.attachments().is_empty()
                 || parsed.delegation_parent().is_some()
+                || parsed.own_guard().is_some()
                 || parsed
                     .attachments()
                     .iter()
@@ -6532,6 +6670,14 @@ mod tests {
 
         fn new_delegated(buffer: ObjectRef, parent: RawHandle) -> Self {
             Self::new_inner(buffer, &[], &[], Some(parent))
+        }
+
+        fn new_guarded(buffer: ObjectRef, reply: RawHandle) -> Self {
+            let mut object = Self::new_delegated(buffer, reply);
+            object.bytes[6..8].copy_from_slice(
+                &shared::kernel_abi::INVOCATION_DESCRIPTOR_OWN_GUARD.to_le_bytes(),
+            );
+            object
         }
 
         fn new_inner(
@@ -9610,6 +9756,505 @@ mod tests {
     fn reply_handle_seals_a_delegated_call_chain_across_two_providers() {
         delegated_observation_lease_case(200);
         delegated_observation_lease_case(95);
+    }
+
+    fn own_guard_case(boundary: u8) {
+        let mut endpoints = Endpoints::new();
+        let mut waits = Core::new();
+        let mut invocations = Invocations::with_audit_capacity_for_test(64, &mut waits);
+        let mut replies = Replies::new();
+        let mut origin_table = Table::new();
+        let mut provider_table = Table::new();
+        let mut life = Life::new(crate::lifecycle::NoopPublication::new());
+        let origin = start_live(&mut life, 30);
+        let provider = start_live(&mut life, 31);
+        let (_, query_endpoint, query_receive) = setup_endpoint(
+            &mut endpoints,
+            &mut waits,
+            &mut origin_table,
+            &mut provider_table,
+            provider,
+            &life,
+        );
+        let (mm_endpoint, mm_call, mm_receive) = setup_endpoint(
+            &mut endpoints,
+            &mut waits,
+            &mut provider_table,
+            &mut origin_table,
+            origin,
+            &life,
+        );
+        let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+        let query = ipc
+            .invoke_start(
+                &mut origin_table,
+                &mut provider_table,
+                &mut NoExternalObjects,
+                &Policy,
+                &life,
+                invoke_request(origin, query_endpoint, 1),
+                Deadline::new(1, 1),
+            )
+            .unwrap();
+        let ReceiveResult::Delivered {
+            reply: query_reply,
+            context: query_context,
+            ..
+        } = ipc
+            .receive(
+                &mut provider_table,
+                &mut NoExternalObjects,
+                query_receive,
+                provider,
+                Deadline::new(2, 1),
+                RevocationStamp::new(40, 1),
+            )
+            .unwrap()
+        else {
+            panic!("query must be received")
+        };
+        let guard = provider_table
+            .duplicate(
+                query_reply,
+                GrantBounds::new(REPLY_USE, Deadline::new(100, 1), 1, 0),
+                &mut ipc,
+            )
+            .unwrap();
+        assert_eq!(
+            provider_table.resolve(guard, HandleType::Reply, REPLY_DELEGATE),
+            Err(KernelStatus::OperationDenied)
+        );
+        let descriptor_object = object(HandleType::Buffer, 70);
+        let mut objects = AttachmentObjects::new_guarded(descriptor_object, guard);
+        let descriptor = provider_table
+            .issue(
+                descriptor_object,
+                grant(
+                    crate::capability::BUFFER_READ,
+                    Deadline::new(200, 1),
+                    objects.revocation,
+                ),
+            )
+            .unwrap();
+        let mut call = invoke_request(provider, mm_call, 2);
+        call.descriptor = descriptor;
+        call.deadline = Deadline::new(if boundary >= 14 { 100 } else { 90 }, 1);
+        let provider_before = provider_table.snapshot_id();
+        let origin_before = origin_table.snapshot_id();
+        let queue_before = EndpointAuthority::new(&mut *ipc.endpoints, &mut *ipc.waits)
+            .queue_len(mm_endpoint)
+            .unwrap();
+        let audit_before =
+            InvocationAuthority::new(&mut *ipc.invocations, &mut *ipc.waits).audit_occupancy();
+        if (5..=13).contains(&boundary) {
+            let provider_identity = life.sealed_caller(provider).unwrap();
+            let mut changed_identity = provider_identity;
+            changed_identity.package_instance =
+                life.sealed_caller(origin).unwrap().package_instance;
+            let changed =
+                SnapshotIdentities([life.sealed_caller(origin).unwrap(), changed_identity]);
+            let expected = match boundary {
+                5 => {
+                    ipc.reply(
+                        &mut provider_table,
+                        &mut origin_table,
+                        &mut objects,
+                        query_reply,
+                        ReplyRequest {
+                            provider,
+                            now: Deadline::new(3, 1),
+                            provider_status: 0,
+                            inline: [0; 2],
+                            descriptor: RawHandle::INVALID,
+                            attachment_count: 0,
+                        },
+                    )
+                    .unwrap();
+                    KernelStatus::AlreadyCompleted
+                }
+                6 => {
+                    let parts = guard.decode().unwrap();
+                    let stale = RawHandle::new(parts.slot, parts.generation + 1, HandleType::Reply)
+                        .unwrap();
+                    objects = AttachmentObjects::new_guarded(descriptor_object, stale);
+                    KernelStatus::StaleHandle
+                }
+                7 | 13 => KernelStatus::OperationDenied,
+                8 => {
+                    call.deadline = Deadline::new(90, 2);
+                    KernelStatus::ClockEpochMismatch
+                }
+                9 => {
+                    call.deadline = Deadline::new(101, 1);
+                    KernelStatus::DeadlineExceeded
+                }
+                10 => {
+                    objects.bytes[6..8].copy_from_slice(
+                        &(shared::kernel_abi::INVOCATION_DESCRIPTOR_OWN_GUARD
+                            | shared::kernel_abi::INVOCATION_DESCRIPTOR_DELEGATED)
+                            .to_le_bytes(),
+                    );
+                    KernelStatus::InvalidDescriptor
+                }
+                11 => {
+                    call.endpoint = issue_send_handle(
+                        &mut *ipc.endpoints,
+                        &mut *ipc.waits,
+                        &mut provider_table,
+                        mm_endpoint,
+                    );
+                    KernelStatus::InvalidDescriptor
+                }
+                12 => {
+                    // An alias of the same Reply object has a different local raw handle.
+                    objects = AttachmentObjects::new_inner(
+                        descriptor_object,
+                        &[0xBEEF],
+                        &[attachment(query_reply, TransferMode::Delegate)],
+                        Some(guard),
+                    );
+                    objects.bytes[6..8].copy_from_slice(
+                        &shared::kernel_abi::INVOCATION_DESCRIPTOR_OWN_GUARD.to_le_bytes(),
+                    );
+                    call = attached_invoke_request(provider, mm_call, 2, descriptor, 1);
+                    KernelStatus::InvalidDescriptor
+                }
+                _ => unreachable!(),
+            };
+            // Bind the baseline after the deliberate boundary setup, before Start.
+            let provider_before = provider_table.snapshot_id();
+            let origin_before = origin_table.snapshot_id();
+            let queue_before = EndpointAuthority::new(&mut *ipc.endpoints, &mut *ipc.waits)
+                .queue_len(mm_endpoint)
+                .unwrap();
+            let audit_before =
+                InvocationAuthority::new(&mut *ipc.invocations, &mut *ipc.waits).audit_occupancy();
+            let result = match boundary {
+                11 => ipc
+                    .send(
+                        &mut provider_table,
+                        &mut origin_table,
+                        &mut objects,
+                        &OwnOnlyPolicy,
+                        &life,
+                        call,
+                        Deadline::new(4, 1),
+                    )
+                    .map(|_| ()),
+                12 => ipc
+                    .invoke_start(
+                        &mut provider_table,
+                        &mut origin_table,
+                        &mut objects,
+                        &AttachmentPolicy,
+                        &life,
+                        call,
+                        Deadline::new(4, 1),
+                    )
+                    .map(|_| ()),
+                13 => ipc.preflight_own_guard(
+                    *provider_table
+                        .resolve(guard, HandleType::Reply, REPLY_USE)
+                        .unwrap(),
+                    life.sealed_caller(origin).unwrap(),
+                    call.deadline,
+                ),
+                _ => {
+                    if boundary == 7 {
+                        ipc.prepare_invoke_start(
+                            &mut provider_table,
+                            &mut InvocationPeerTable::Distinct(&mut origin_table),
+                            &mut objects,
+                            &OwnOnlyPolicy,
+                            &changed,
+                            call,
+                            Deadline::new(4, 1),
+                        )
+                        .map(|_| ())
+                    } else {
+                        ipc.prepare_invoke_start(
+                            &mut provider_table,
+                            &mut InvocationPeerTable::Distinct(&mut origin_table),
+                            &mut objects,
+                            &OwnOnlyPolicy,
+                            &life,
+                            call,
+                            Deadline::new(4, 1),
+                        )
+                        .map(|_| ())
+                    }
+                }
+            };
+            assert_eq!(result, Err(expected), "boundary {boundary}");
+            assert_eq!(provider_table.snapshot_id(), provider_before);
+            assert_eq!(origin_table.snapshot_id(), origin_before);
+            assert_eq!(
+                EndpointAuthority::new(&mut *ipc.endpoints, &mut *ipc.waits).queue_len(mm_endpoint),
+                Ok(queue_before)
+            );
+            assert_eq!(
+                InvocationAuthority::new(&mut *ipc.invocations, &mut *ipc.waits).audit_occupancy(),
+                audit_before
+            );
+            return;
+        }
+        if boundary == 0 {
+            ipc.cancel(
+                &origin_table,
+                &mut provider_table,
+                &mut objects,
+                query.invocation,
+                Deadline::new(3, 1),
+            )
+            .unwrap();
+            assert!(matches!(
+                ipc.prepare_invoke_start(
+                    &mut provider_table,
+                    &mut InvocationPeerTable::Distinct(&mut origin_table),
+                    &mut objects,
+                    &OwnOnlyPolicy,
+                    &life,
+                    call,
+                    Deadline::new(4, 1),
+                ),
+                Err(KernelStatus::AlreadyCompleted)
+            ));
+            assert_eq!(provider_table.snapshot_id(), provider_before);
+            assert_eq!(origin_table.snapshot_id(), origin_before);
+            assert_eq!(
+                InvocationAuthority::new(&mut *ipc.invocations, &mut *ipc.waits).audit_occupancy(),
+                audit_before
+            );
+            return;
+        }
+        let mut prepared = ipc
+            .prepare_invoke_start(
+                &mut provider_table,
+                &mut InvocationPeerTable::Distinct(&mut origin_table),
+                &mut objects,
+                &OwnOnlyPolicy,
+                &life,
+                call,
+                Deadline::new(3, 1),
+            )
+            .unwrap();
+        let child = prepared.invocation();
+        let context = prepared.context;
+        let provider_identity = life.sealed_caller(provider).unwrap();
+        assert_eq!(context.origin, provider_identity);
+        assert_eq!(context.current_sender, provider_identity);
+        assert_eq!(context.charge_owner, provider_identity);
+        assert_ne!(context.charge_owner, query_context.charge_owner);
+        assert_eq!(context.budget, policy_decision().reservation);
+        assert_eq!(context.delegation.depth, 0);
+        assert_eq!(context.delegation.parent_call, None);
+        assert_ne!(context.audit_trace, query_context.audit_trace);
+        assert_eq!(
+            ipc.replies
+                .binding_for_use(
+                    provider_table
+                        .resolve(guard, HandleType::Reply, REPLY_USE)
+                        .unwrap()
+                        .object,
+                    provider
+                )
+                .unwrap()
+                .1
+                .call,
+            query.call
+        );
+        let (expected, final_now) = match boundary {
+            1 => {
+                ipc.cancel(
+                    &origin_table,
+                    &mut provider_table,
+                    &mut objects,
+                    query.invocation,
+                    Deadline::new(4, 1),
+                )
+                .unwrap();
+                assert_eq!(provider_table.snapshot_id(), provider_before);
+                (KernelStatus::AlreadyCompleted, None)
+            }
+            2 | 15 => {
+                assert!(
+                    InvocationAuthority::new(&mut *ipc.invocations, &mut *ipc.waits)
+                        .is_pending(
+                            ipc.replies
+                                .binding_for_use(
+                                    provider_table
+                                        .resolve(guard, HandleType::Reply, REPLY_USE)
+                                        .unwrap()
+                                        .object,
+                                    provider
+                                )
+                                .unwrap()
+                                .0
+                        )
+                        .unwrap()
+                );
+                (KernelStatus::DeadlineExceeded, Some(Deadline::new(100, 1)))
+            }
+            3 => (KernelStatus::ClockEpochMismatch, Some(Deadline::new(4, 2))),
+            4 | 14 => {
+                let final_tick = if boundary == 14 { 99 } else { 4 };
+                ipc.revalidate_prepared_query_admission_at(
+                    &provider_table,
+                    &InvocationPeerTable::Distinct(&mut origin_table),
+                    &mut prepared,
+                    Deadline::new(final_tick, 1),
+                )
+                .unwrap();
+                let started = ipc.commit_prepared_invoke_start(
+                    &mut provider_table,
+                    &mut InvocationPeerTable::Distinct(&mut origin_table),
+                    prepared,
+                );
+                ipc.cancel(
+                    &origin_table,
+                    &mut provider_table,
+                    &mut objects,
+                    query.invocation,
+                    Deadline::new(final_tick, 1),
+                )
+                .unwrap();
+                assert!(
+                    InvocationAuthority::new(&mut *ipc.invocations, &mut *ipc.waits)
+                        .is_pending(child)
+                        .unwrap()
+                );
+                let ReceiveResult::Delivered {
+                    context: delivered, ..
+                } = ipc
+                    .receive(
+                        &mut origin_table,
+                        &mut objects,
+                        mm_receive,
+                        origin,
+                        Deadline::new(final_tick, 1),
+                        RevocationStamp::new(41, 1),
+                    )
+                    .unwrap()
+                else {
+                    panic!("already committed Own work remains deliverable")
+                };
+                assert_eq!(delivered, context);
+                assert!(provider_table
+                    .resolve(started.invocation, HandleType::Invocation, INVOCATION_WAIT)
+                    .is_ok());
+                return;
+            }
+            _ => unreachable!(),
+        };
+        let sample_before = prepared.caller.now;
+        let final_check = if let Some(now) = final_now {
+            ipc.revalidate_prepared_query_admission_at(
+                &provider_table,
+                &InvocationPeerTable::Distinct(&mut origin_table),
+                &mut prepared,
+                now,
+            )
+        } else {
+            ipc.revalidate_prepared_invoke_start(
+                &provider_table,
+                &InvocationPeerTable::Distinct(&mut origin_table),
+                &prepared,
+            )
+        };
+        assert_eq!(final_check, Err(expected));
+        assert_eq!(prepared.caller.now, sample_before);
+        ipc.abort_invoke_start(
+            &mut provider_table,
+            &mut InvocationPeerTable::Distinct(&mut origin_table),
+            &mut objects,
+            prepared,
+        );
+        assert_eq!(provider_table.snapshot_id(), provider_before);
+        assert_eq!(origin_table.snapshot_id(), origin_before);
+        assert_eq!(
+            EndpointAuthority::new(&mut *ipc.endpoints, &mut *ipc.waits).queue_len(mm_endpoint),
+            Ok(queue_before)
+        );
+        assert_eq!(
+            InvocationAuthority::new(&mut *ipc.invocations, &mut *ipc.waits).audit_occupancy(),
+            audit_before
+        );
+        assert_eq!(
+            InvocationAuthority::new(&mut *ipc.invocations, &mut *ipc.waits).is_pending(child),
+            Err(KernelStatus::StaleHandle)
+        );
+        if boundary == 2 || boundary == 3 || boundary == 15 {
+            // The exact one-call Own charge ceiling admits a subsequent request after abort.
+            let retry = ipc
+                .prepare_invoke_start(
+                    &mut provider_table,
+                    &mut InvocationPeerTable::Distinct(&mut origin_table),
+                    &mut objects,
+                    &OwnOnlyPolicy,
+                    &life,
+                    call,
+                    Deadline::new(5, 1),
+                )
+                .unwrap();
+            ipc.abort_invoke_start(
+                &mut provider_table,
+                &mut InvocationPeerTable::Distinct(&mut origin_table),
+                &mut objects,
+                retry,
+            );
+        }
+    }
+
+    struct OwnOnlyPolicy;
+    impl InterfacePolicyAccess for OwnOnlyPolicy {
+        fn authorize(
+            &self,
+            publication: EndpointPublication,
+            request: InvocationRequest,
+            attachments: &[TransferRequest],
+            mode: InvokeMode,
+            kind: InvocationCallKind,
+        ) -> Result<InvocationPolicyAuthorization, KernelStatus> {
+            if kind != InvocationCallKind::Own {
+                return Err(KernelStatus::OperationDenied);
+            }
+            let mut authorization =
+                Policy.authorize(publication, request, attachments, mode, kind)?;
+            authorization.decision.maximum_delegation_depth = 0;
+            authorization.decision.per_origin_outstanding_limit = 1;
+            authorization.decision.per_origin_budget_limit = authorization.decision.reservation;
+            Ok(authorization)
+        }
+    }
+
+    #[test]
+    fn own_guard_cancel_before_prepare_has_no_new_invocation() {
+        own_guard_case(0);
+    }
+
+    #[test]
+    fn own_guard_cancel_between_prepare_and_commit_aborts_without_table_drift() {
+        own_guard_case(1);
+    }
+
+    #[test]
+    fn own_guard_final_time_rejects_pending_query_expiry_and_epoch_change() {
+        own_guard_case(2);
+        own_guard_case(3);
+        own_guard_case(15);
+    }
+
+    #[test]
+    fn own_guard_preserves_own_charge_and_already_committed_work_after_cancel() {
+        own_guard_case(4);
+        own_guard_case(14);
+    }
+
+    #[test]
+    fn own_guard_rejects_consumed_stale_identity_deadline_flags_send_and_reply_alias() {
+        for boundary in 5..=13 {
+            own_guard_case(boundary);
+        }
     }
 
     fn delegated_observation_lease_case(endpoint_lease_ticks: u64) {

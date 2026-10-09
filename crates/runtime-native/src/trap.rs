@@ -432,7 +432,25 @@ impl TrapCall {
         descriptor: RawHandle,
         deadline: AbsoluteDeadline,
     ) -> Result<Self, KernelStatus> {
-        if (request.descriptor_word_count() != 0) != (descriptor != RawHandle::INVALID) {
+        Self::mm_system_memory_invoke_start_with_guard(
+            endpoint, request, descriptor, deadline, None,
+        )
+    }
+
+    pub fn mm_system_memory_invoke_start_with_guard(
+        endpoint: RawHandle,
+        request: MmSystemMemoryRequest,
+        descriptor: RawHandle,
+        deadline: AbsoluteDeadline,
+        guard: Option<RawHandle>,
+    ) -> Result<Self, KernelStatus> {
+        if guard.is_some_and(|reply| {
+            reply
+                .decode()
+                .is_none_or(|parts| parts.kind != shared::kernel_abi::HandleType::Reply)
+        }) || (request.descriptor_word_count() != 0 || guard.is_some())
+            != (descriptor != RawHandle::INVALID)
+        {
             return Err(KernelStatus::InvalidDescriptor);
         }
         Self::endpoint_invoke_start(

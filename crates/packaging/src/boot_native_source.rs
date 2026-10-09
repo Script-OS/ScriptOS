@@ -330,6 +330,10 @@ mod tests {
     #[test]
     fn qemu_system_fixture_is_checked_and_preserves_package_inputs() {
         let fixture = qemu_system_source_fixture().unwrap();
+        assert_eq!(
+            fixture.selection(),
+            crate::qemu_virt_m1_c3::m1_system_native_source_selection()
+        );
         let source = &fixture;
         assert_eq!(&source.bytes[..8], b"SOSWSEL2");
         assert_eq!(source.selection.workspace(), 1);

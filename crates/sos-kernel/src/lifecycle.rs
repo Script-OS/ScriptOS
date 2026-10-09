@@ -25723,7 +25723,7 @@ fn route_start_prepare<
     }
     validate_start_operation_request(request, now)?;
     let parsed = read_invocation_descriptor(table, objects, request.descriptor, 1, now)?;
-    if parsed.delegation_parent().is_some() {
+    if parsed.delegation_parent().is_some() || parsed.own_guard().is_some() {
         return Err(KernelStatus::InvalidDescriptor);
     }
     let attachment = parsed.attachments()[0];
@@ -25780,7 +25780,7 @@ fn route_start_stage_process_self<
     }
     validate_start_operation_request(request, now)?;
     let parsed = read_invocation_descriptor(table, objects, request.descriptor, 0, now)?;
-    if parsed.delegation_parent().is_some() {
+    if parsed.delegation_parent().is_some() || parsed.own_guard().is_some() {
         return Err(KernelStatus::InvalidDescriptor);
     }
     let words = parsed.words();
@@ -25844,7 +25844,7 @@ fn route_start_stage_handles<
     }
     validate_start_operation_request(request, now)?;
     let parsed = read_invocation_descriptor_variable(table, objects, request.descriptor, now)?;
-    if parsed.delegation_parent().is_some() {
+    if parsed.delegation_parent().is_some() || parsed.own_guard().is_some() {
         return Err(KernelStatus::InvalidDescriptor);
     }
     let count = parsed.attachments().len();

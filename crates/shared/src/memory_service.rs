@@ -16,7 +16,7 @@ use crate::{
     kernel_abi::{
         BulkBufferProfileKey, DmaWindowProfileKey, HandleType, InvocationDescriptorHeader,
         InvocationResultEnvelope, KernelStatus, OperationId, RawHandle, ReceivedInvocationEnvelope,
-        VirtualLayoutReservationId, KERNEL_ABI_REVISION,
+        VirtualLayoutReservationId, INVOCATION_DESCRIPTOR_OWN_GUARD, KERNEL_ABI_REVISION,
     },
 };
 
@@ -545,28 +545,68 @@ impl MmSystemMemoryRequest {
     pub fn encode_buffer_descriptor(
         self,
     ) -> Option<[u8; MM_SYSTEM_MEMORY_BUFFER_DESCRIPTOR_BYTES]> {
-        if self.descriptor_word_count() != 2 {
+        self.encode_descriptor(None).map(|(bytes, _)| bytes)
+    }
+
+    /// The same MM business words plus an Own query admission guard. Reserve/Release carry
+    /// only its 32-byte header; Commit/Decommit retain their exact two range words.
+    #[cfg(feature = "c4-memory-import")]
+    pub fn encode_guarded_buffer_descriptor(
+        self,
+        reply: RawHandle,
+    ) -> Option<([u8; MM_SYSTEM_MEMORY_BUFFER_DESCRIPTOR_BYTES], usize)> {
+        if !matches!(
+            self,
+            Self::ReserveAnonymous { .. }
+                | Self::CommitAnonymous { .. }
+                | Self::DecommitAnonymous { .. }
+                | Self::ReleaseAnonymous { .. }
+        ) || reply
+            .decode()
+            .is_none_or(|parts| parts.kind != HandleType::Reply)
+        {
             return None;
         }
+        self.encode_descriptor(Some(reply))
+    }
+
+    fn encode_descriptor(
+        self,
+        guard: Option<RawHandle>,
+    ) -> Option<([u8; MM_SYSTEM_MEMORY_BUFFER_DESCRIPTOR_BYTES], usize)> {
+        let words = self.descriptor_word_count();
+        if words != 2 && guard.is_none() {
+            return None;
+        }
+        let length = InvocationDescriptorHeader::BYTE_LEN + words * 8;
+        let context = guard.map_or(0, RawHandle::raw);
         let header = InvocationDescriptorHeader {
             abi_revision: KERNEL_ABI_REVISION,
             header_bytes: InvocationDescriptorHeader::BYTE_LEN as u16,
-            flags: 0,
-            word_count: 2,
+            flags: if guard.is_some() {
+                INVOCATION_DESCRIPTOR_OWN_GUARD
+            } else {
+                0
+            },
+            word_count: words as u16,
             attachment_count: 0,
-            words_offset: InvocationDescriptorHeader::BYTE_LEN as u32,
+            words_offset: if words == 0 {
+                0
+            } else {
+                InvocationDescriptorHeader::BYTE_LEN as u32
+            },
             attachments_offset: 0,
-            total_bytes: MM_SYSTEM_MEMORY_BUFFER_DESCRIPTOR_BYTES as u32,
-            context_handle_low: 0,
-            context_handle_high: 0,
+            total_bytes: length as u32,
+            context_handle_low: context as u32,
+            context_handle_high: (context >> 32) as u32,
         };
         let mut bytes = [0u8; MM_SYSTEM_MEMORY_BUFFER_DESCRIPTOR_BYTES];
         bytes[..InvocationDescriptorHeader::BYTE_LEN].copy_from_slice(&header.to_le_bytes());
-        for (index, word) in self.descriptor_words().into_iter().enumerate() {
+        for (index, word) in self.descriptor_words().into_iter().take(words).enumerate() {
             let start = InvocationDescriptorHeader::BYTE_LEN + index * 8;
             bytes[start..start + 8].copy_from_slice(&word.to_le_bytes());
         }
-        Some(bytes)
+        Some((bytes, length))
     }
 
     pub const fn operation(self) -> OperationId {
@@ -961,6 +1001,128 @@ mod tests {
             inline_words: words,
             attachments: [RawHandle::INVALID; MAX_HANDLE_ATTACHMENTS as usize],
         }
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    #[test]
+    fn c4_guarded_anonymous_descriptors_have_exact_wire_shapes() {
+        let request_id = MmSystemMemoryRequestId::new(9).unwrap();
+        let reservation = VirtualLayoutReservationId::new(2, 4).unwrap();
+        let spec = MmAnonymousReservationSpec::new(3, 12).unwrap();
+        let range = MmAnonymousPageRange::new(7, 3).unwrap();
+        let guard = RawHandle::new(8, 10, HandleType::Reply).unwrap();
+        let wrong_kind = RawHandle::new(8, 10, HandleType::Endpoint).unwrap();
+
+        let requests = [
+            (
+                MmSystemMemoryRequest::ReserveAnonymous {
+                    request: request_id,
+                    spec,
+                },
+                0usize,
+                [0u64; 2],
+                32usize,
+            ),
+            (
+                MmSystemMemoryRequest::CommitAnonymous {
+                    request: request_id,
+                    reservation,
+                    range,
+                },
+                2,
+                range.to_words(),
+                48,
+            ),
+            (
+                MmSystemMemoryRequest::DecommitAnonymous {
+                    request: request_id,
+                    reservation,
+                    range,
+                },
+                2,
+                range.to_words(),
+                48,
+            ),
+            (
+                MmSystemMemoryRequest::ReleaseAnonymous {
+                    request: request_id,
+                    reservation,
+                },
+                0,
+                [0u64; 2],
+                32,
+            ),
+        ];
+
+        for (request, word_count, words, descriptor_bytes) in requests {
+            let (bytes, actual_len) = request.encode_guarded_buffer_descriptor(guard).unwrap();
+            assert_eq!(actual_len, descriptor_bytes);
+            let mut header_bytes = [0u8; InvocationDescriptorHeader::BYTE_LEN];
+            header_bytes.copy_from_slice(&bytes[..InvocationDescriptorHeader::BYTE_LEN]);
+            let header = InvocationDescriptorHeader::from_le_bytes(header_bytes);
+            assert!(header.has_valid_fixed_fields());
+            assert_eq!(header.abi_revision, KERNEL_ABI_REVISION);
+            assert_eq!(
+                header.header_bytes as usize,
+                InvocationDescriptorHeader::BYTE_LEN
+            );
+            assert_eq!(header.flags, INVOCATION_DESCRIPTOR_OWN_GUARD);
+            assert_eq!(header.word_count as usize, word_count);
+            assert_eq!(header.attachment_count, 0);
+            assert_eq!(header.words_offset, if word_count == 0 { 0 } else { 32 });
+            assert_eq!(header.attachments_offset, 0);
+            assert_eq!(header.total_bytes as usize, descriptor_bytes);
+            assert_eq!(header.context_handle_low, guard.raw() as u32);
+            assert_eq!(header.context_handle_high, (guard.raw() >> 32) as u32);
+            assert_eq!(header.own_guard(), Some(guard));
+            assert_eq!(header.delegation_parent(), None);
+            if word_count == 2 {
+                assert_eq!(&bytes[32..40], &words[0].to_le_bytes());
+                assert_eq!(&bytes[40..48], &words[1].to_le_bytes());
+            } else {
+                assert_eq!(&bytes[32..], &[0; 16]);
+            }
+
+            // The pre-existing unguarded codec stays canonical: only Commit/Decommit have words.
+            match request {
+                MmSystemMemoryRequest::ReserveAnonymous { .. }
+                | MmSystemMemoryRequest::ReleaseAnonymous { .. } => {
+                    assert_eq!(request.encode_buffer_descriptor(), None);
+                }
+                MmSystemMemoryRequest::CommitAnonymous { .. }
+                | MmSystemMemoryRequest::DecommitAnonymous { .. } => {
+                    let unguarded = request.encode_buffer_descriptor().unwrap();
+                    let mut unguarded_header_bytes = [0u8; InvocationDescriptorHeader::BYTE_LEN];
+                    unguarded_header_bytes
+                        .copy_from_slice(&unguarded[..InvocationDescriptorHeader::BYTE_LEN]);
+                    let unguarded_header =
+                        InvocationDescriptorHeader::from_le_bytes(unguarded_header_bytes);
+                    assert!(unguarded_header.has_valid_fixed_fields());
+                    assert_eq!(unguarded_header.flags, 0);
+                    assert_eq!(unguarded_header.word_count, 2);
+                    assert_eq!(unguarded_header.words_offset, 32);
+                    assert_eq!(unguarded_header.total_bytes, 48);
+                    assert_eq!(&unguarded[32..40], &words[0].to_le_bytes());
+                    assert_eq!(&unguarded[40..48], &words[1].to_le_bytes());
+                }
+                _ => unreachable!(),
+            }
+        }
+
+        let reserve = requests[0].0;
+        assert!(reserve
+            .encode_guarded_buffer_descriptor(wrong_kind)
+            .is_none());
+        assert!(reserve
+            .encode_guarded_buffer_descriptor(RawHandle::INVALID)
+            .is_none());
+        let non_anonymous = MmSystemMemoryRequest::Reserve {
+            request: request_id,
+            spec: MmDeviceLayoutSpec::new(1, 12, false).unwrap(),
+        };
+        assert!(non_anonymous
+            .encode_guarded_buffer_descriptor(guard)
+            .is_none());
     }
 
     #[cfg(feature = "c4-memory-import")]

@@ -2,7 +2,7 @@ ScriptOS Native closure LLVM observations v1
 name=clang
 path="/opt/homebrew/opt/llvm/bin/clang"
 binary-blake3=afc8aa86c4040334078df9a6284fa9079cd05e09ed9f4b499ba96a2e40cdde63
-stdout="Homebrew clang version 23.1.1\nTarget: arm64-apple-darwin25.6.0\nThread model: posix\nInstalledDir: /opt/homebrew/Cellar/llvm/23.1.1_1/bin\nConfiguration file: /opt/homebrew/Cellar/llvm/23.1.1_1/etc/clang/arm64-apple-darwin25.cfg\n"
+stdout="Homebrew clang version 23.1.1\nTarget: arm64-apple-darwin27.0.0\nThread model: posix\nInstalledDir: /opt/homebrew/Cellar/llvm/23.1.1_1/bin\nConfiguration file: /opt/homebrew/Cellar/llvm/23.1.1_1/etc/clang/arm64-apple-darwin27.cfg\n"
 stderr=""
 name=ld.lld
 path="/opt/homebrew/bin/ld.lld"

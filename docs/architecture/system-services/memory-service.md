@@ -1880,7 +1880,7 @@ D130 reservation 和已接收记录仍可占 pending。捕获、接收及这些�
 和 bounded receive 保留其它 readiness 位，fault 位尚未发布，MM 双 interest/typed fault wire
 未接通且 KernelABIRevision 为7。这是该日期的历史 checkpoint。
 
-当前 Native ABI 为 [v13.0](../../interfaces/kernel-abi/native-abi-v13.0.md)（exact `KernelABIRevision=13`），未改条款经 v12.0 继承 v11.1，保留 v9.1 §6.1/§6.2 的一次性
+当前 Native ABI 为 [v14.0](../../interfaces/kernel-abi/native-abi-v14.0.md)（exact `KernelABIRevision=14`），未改条款经 v13.0、v12.0 继承 v11.1，保留 v9.1 §6.1/§6.2 的一次性
 FaultReply key；FaultReceive 使用 v11.1 的 envelope revision 2，并增加普通 SYSTEM exact owner。受限正式 boot-root 路径已有 SoS trap handler
 和 MM 双 interest、独立 FaultReceive/FaultReply consumer；`fault.rs` 仍持有唯一 FaultWait/view
 authority。当前源码接线与 host 证据见[FaultDispatch 逐项审计](../../../openspec/changes/poc-to-target-cutover/reviews/20261003-fault-dispatch.md)，
@@ -2315,3 +2315,21 @@ Native load/content/profile 错误链映射为 query Capacity，原格式/表长
 这些记录不表示实际 Native query GlobalAlloc/receive wrapper 已运行，也不完成 caller
 Buffer、真实 terminal/rollback/句柄和同 provider 后续服务的2.2验收；1.2b取消准入及2.3
 guest门继续开放，见[有限证据](../../../openspec/changes/package-query-memory-lifecycle/evidence/20261009-query-capacity-refusal.md)。
+
+
+Package query 内的新匿名 MM Start 使用 Native ABI v14.0 的 `OWN_GUARD`：同一
+absolute end 与该次 ReceivedInvocation 的本地 ReplyHandle 一并绑定到原唯一
+AnonymousMemory stream。Reserve/Release 也携带32-byte不可变 descriptor；Commit/Decommit
+保留48-byte range descriptor。MM业务 codec仍解释为 Own，charge owner、预算、depth0和
+独立 trace不变。guard不消费Reply、不增加授权，不建立delegated parent。
+
+内核在原 Start prepare 与最后可回退准入门复核 exact Reply generation、USE grant、
+Pending query、已 received 的完整 provider身份和期限；最后准入门只取一次当前clock样本，
+全部检查通过后存入原Prepared token，连续mutation gate内的commit复用它。
+Cancel先终局则abort原未发布Invocation；Start先commit则按原MM journal/reap完成，
+取消不撤销已提交effect。Query结束的Drop清理同样受guard约束，Bootstrap仍不绑定。
+
+此准入片不声明取消恢复可用：guard拒绝后仍保留原pending/quarantine/fatal行为。
+整个request从未Start的退休、owned descriptor Close、exact本地cleanup及随后服务，
+由package-query-memory-lifecycle的1.2c另行处理；当前Invocation INVALID或单次拒Start
+均不能证明整个request没有effect。

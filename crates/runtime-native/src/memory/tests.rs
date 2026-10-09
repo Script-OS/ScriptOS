@@ -56,6 +56,10 @@ pub(crate) struct FakeMm {
     pub descriptor_close_failures: usize,
     pub invocation_close_failures: usize,
     pub start_failures: usize,
+    pub query_guard: Option<RawHandle>,
+    pub query_cancelled: bool,
+    pub guard_start_rejections: usize,
+    pub snapshot_lengths: Vec<usize>,
     pub wrong_reservation: bool,
     pub malformed_start: bool,
     pub malformed_reply: bool,
@@ -91,6 +95,10 @@ impl FakeMm {
             descriptor_close_failures: 0,
             invocation_close_failures: 0,
             start_failures: 0,
+            query_guard: None,
+            query_cancelled: false,
+            guard_start_rejections: 0,
+            snapshot_lengths: Vec::new(),
             wrong_reservation: false,
             malformed_start: false,
             malformed_reply: false,
@@ -143,13 +151,23 @@ impl FakeMm {
                         assert_eq!(operation, PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER);
                         assert!(self.descriptor.is_none());
                         self.snapshot_deadlines.push(call.deadline);
-                        assert_eq!(call.inline_words[1], 48);
+                        let length = call.inline_words[1] as usize;
+                        assert!(matches!(length, 32 | 48));
                         let bytes = unsafe {
-                            core::slice::from_raw_parts(call.inline_words[0] as *const u8, 48)
+                            core::slice::from_raw_parts(call.inline_words[0] as *const u8, length)
                         };
-                        self.descriptor = Some(bytes.try_into().unwrap());
+                        let mut storage = [0; 48];
+                        storage[..length].copy_from_slice(bytes);
+                        let header = InvocationDescriptorHeader::from_le_bytes(
+                            storage[..32].try_into().unwrap(),
+                        );
+                        assert!(header.has_valid_fixed_fields());
+                        assert_eq!(header.total_bytes as usize, length);
+                        assert_eq!(header.own_guard(), self.query_guard);
+                        self.descriptor = Some(storage);
                         self.snapshot_count += 1;
-                        ok([handle(HandleType::Buffer).raw(), 48, 0])
+                        self.snapshot_lengths.push(length);
+                        ok([handle(HandleType::Buffer).raw(), length as u64, 0])
                     }
                     HandleType::Endpoint => {
                         assert!(
@@ -193,13 +211,22 @@ impl FakeMm {
                             },
                             _ => panic!("unexpected MM operation"),
                         };
-                        if let Some(bytes) = request.encode_buffer_descriptor() {
+                        if let Some(guard) = self.query_guard {
+                            let (bytes, _) =
+                                request.encode_guarded_buffer_descriptor(guard).unwrap();
+                            assert_eq!(call.descriptor, handle(HandleType::Buffer));
+                            assert_eq!(self.descriptor, Some(bytes));
+                        } else if let Some(bytes) = request.encode_buffer_descriptor() {
                             assert_eq!(self.descriptor, Some(bytes));
                         } else {
                             assert_eq!(call.descriptor, RawHandle::INVALID)
                         }
                         self.starts.push(request);
                         self.start_deadlines.push(call.deadline);
+                        if self.query_guard.is_some() && self.query_cancelled {
+                            self.guard_start_rejections += 1;
+                            return fail(KernelStatus::AlreadyCompleted);
+                        }
                         if self.start_failures != 0 {
                             self.start_failures -= 1;
                             return fail(KernelStatus::DeadlineExceeded);
@@ -315,6 +342,150 @@ fn drive(client: &mut AnonymousMemory, mm: &mut FakeMm) -> Progress {
         assert!(!matches!(progress, Err(Error::Poisoned)), "{progress:?}");
     }
     panic!("no bounded completion")
+}
+
+#[test]
+fn query_guard_is_bound_across_all_four_anonymous_operations_until_idle() {
+    let guard = handle(HandleType::Reply);
+    for request in [
+        reserve(),
+        commit(),
+        Request::DecommitAnonymous {
+            request: commit().request_id(),
+            reservation: reservation(),
+            range: MmAnonymousPageRange::new(16, 16).unwrap(),
+        },
+        Request::ReleaseAnonymous {
+            request: commit().request_id(),
+            reservation: reservation(),
+        },
+    ] {
+        let mut c = client();
+        c.set_query_binding(Some((AbsoluteDeadline::new(2000, 1), guard)))
+            .unwrap();
+        assert_eq!(
+            c.set_query_binding(Some((AbsoluteDeadline::new(2100, 1), guard))),
+            Err(Error::Busy)
+        );
+        c.begin(request).unwrap();
+        assert_eq!(c.set_query_binding(None), Err(Error::Busy));
+        let mut mm = FakeMm::new(0x10000);
+        mm.query_guard = Some(guard);
+        assert!(matches!(drive(&mut c, &mut mm), Progress::Completed { .. }));
+        assert_eq!(mm.starts, [request]);
+        assert_eq!(
+            mm.snapshot_lengths,
+            [32 + request.descriptor_word_count() * 8]
+        );
+        assert_eq!((mm.descriptor_closes, mm.invocation_closes), (1, 1));
+        assert_eq!(c.outer_deadline, Some(AbsoluteDeadline::new(2000, 1)));
+        assert_eq!(c.outer_guard, Some(guard));
+        c.set_query_binding(None).unwrap();
+        assert_eq!((c.outer_deadline, c.outer_guard), (None, None));
+    }
+    let mut c = client();
+    assert_eq!(
+        c.set_query_binding(Some((
+            AbsoluteDeadline::new(2000, 1),
+            handle(HandleType::Endpoint)
+        ))),
+        Err(Error::InvalidConfiguration)
+    );
+    assert_eq!((c.outer_deadline, c.outer_guard), (None, None));
+}
+
+#[test]
+fn query_guard_start_rejection_keeps_original_pending_and_owned_descriptor() {
+    let guard = handle(HandleType::Reply);
+    let mut c = client();
+    c.set_query_binding(Some((AbsoluteDeadline::new(2000, 1), guard)))
+        .unwrap();
+    c.begin(commit()).unwrap();
+    let mut mm = FakeMm::new(0x10000);
+    mm.query_guard = Some(guard);
+    mm.query_cancelled = true;
+    assert_eq!(
+        c.poll_with(&mut |call| mm.execute(call)),
+        Ok(Progress::Pending)
+    );
+    assert_eq!(
+        c.poll_with(&mut |call| mm.execute(call)),
+        Ok(Progress::Pending)
+    );
+    assert_eq!(
+        c.poll_with(&mut |call| mm.execute(call)),
+        Err(Error::Kernel(KernelCallError::Kernel(
+            KernelStatus::AlreadyCompleted
+        )))
+    );
+    assert_eq!(mm.guard_start_rejections, 1);
+    assert!(mm.live.is_none());
+    assert_eq!(mm.invocation_closes, 0);
+    assert_eq!(c.pending_request(), Some(commit()));
+    assert_ne!(c.pending.as_ref().unwrap().descriptor, RawHandle::INVALID);
+    assert_eq!(c.next_request_id(), Err(Error::Busy));
+    assert_eq!(c.set_query_binding(None), Err(Error::Busy));
+    assert_eq!(
+        c.poll_with(&mut |call| mm.execute(call)),
+        Ok(Progress::Pending)
+    );
+    assert_eq!(mm.descriptor_closes, 1);
+    assert_eq!(c.pending_request(), Some(commit()));
+}
+
+#[test]
+fn cancelled_query_reaps_committed_invocation_but_rejects_closed_unknown_retry() {
+    let guard = handle(HandleType::Reply);
+    for unknown in [false, true] {
+        let mut c = client();
+        c.set_query_binding(Some((AbsoluteDeadline::new(2000, 1), guard)))
+            .unwrap();
+        c.begin(commit()).unwrap();
+        let mut mm = FakeMm::new(0x10000);
+        mm.query_guard = Some(guard);
+        if unknown {
+            mm.responses.push_back(Err(KernelStatus::Cancelled));
+        }
+        for _ in 0..3 {
+            assert_eq!(
+                c.poll_with(&mut |call| mm.execute(call)),
+                Ok(Progress::Pending)
+            );
+        }
+        mm.query_cancelled = true;
+        if !unknown {
+            assert!(matches!(
+                drive(&mut c, &mut mm),
+                Progress::Completed {
+                    reply: Reply::Committed { .. },
+                    ..
+                }
+            ));
+            assert_eq!(mm.starts, [commit()]);
+            assert_eq!(mm.guard_start_rejections, 0);
+            c.set_query_binding(None).unwrap();
+        } else {
+            for _ in 0..20 {
+                let result = c.poll_with(&mut |call| mm.execute(call));
+                if mm.guard_start_rejections == 1 {
+                    assert_eq!(
+                        result,
+                        Err(Error::Kernel(KernelCallError::Kernel(
+                            KernelStatus::AlreadyCompleted
+                        )))
+                    );
+                    break;
+                }
+            }
+            assert_eq!(mm.invocation_closes, 1);
+            assert_eq!(mm.guard_start_rejections, 1);
+            assert_eq!(mm.starts, [commit(), commit()]);
+            assert_eq!(c.pending.as_ref().unwrap().invocation, RawHandle::INVALID);
+            assert_eq!(c.pending_request(), Some(commit()));
+            assert_eq!(c.next_request_id(), Err(Error::Busy));
+            assert_eq!(c.set_query_binding(None), Err(Error::Busy));
+        }
+    }
 }
 
 #[test]

@@ -12,7 +12,7 @@ pub const ABI_REQUIREMENT: &[u8] = b"ScriptOS Native ABI Requirement v4\n\
 native-abi=SOS.RV64.ABI.v2\n\
 calling-convention=RISC-V LP64 integer; stack-alignment=16\n\
 data-layout=little-endian; int=32; long=64; pointer=64\n\
-kernel-abi=13; trap-class=1; startup-abi=2\n\
+kernel-abi=14; trap-class=1; startup-abi=2\n\
 entry=sealed StartupData in a0/a1/a2; PC-relative gp; no CRT stack arguments\n\
 cross-package=versioned C-compatible content contracts; no Rust ABI or unwinding\n\
 services=exact InterfaceId/revision/full-contract requirements; no ambient authority\n";

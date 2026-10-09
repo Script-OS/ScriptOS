@@ -33,11 +33,11 @@ Native ABI使用LP64寄存器传参与返回规则，int为32 bit，long和point
 16-byte alignment。gp/tp遵循平台保留规则；首次entry按Startup ABI由入口自身建立gp，
 当前NoTls loader下tp为0。`a0/a1/a2`传sealed StartupData的VA/exact length/revision，
 其余初始寄存器按Native ABI §4.4置零；没有Linux initial stack/auxv、CRT fallback或探测分支。
-KernelABIRevision=13、TrapAbiClass=1、StartupAbiRevision=2按共享codec精确检查；Kernel ABI
-当前裁决见[kernel ABI v13.0](../kernel-abi/native-abi-v13.0.md)。ABI requirement v4正文也
-精确绑定`kernel-abi=13; trap-class=1; startup-abi=2`。StartupData v2改变入口语义，
+KernelABIRevision=14、TrapAbiClass=1、StartupAbiRevision=2按共享codec精确检查；Kernel ABI
+当前裁决见[kernel ABI v14.0](../kernel-abi/native-abi-v14.0.md)。ABI requirement v4正文也
+精确绑定`kernel-abi=14; trap-class=1; startup-abi=2`。StartupData v2改变入口语义，
 NativeAbiId及ABI requirement正文/摘要域曾随之同步升至v2；Kernel ABI revision更新后ABI
-requirement正文/摘要域曾为v3，绑定kernel-abi=10；当前exact13以新v4正文/摘要域替换它，
+requirement正文/摘要域曾为v3，绑定kernel-abi=10；v4曾精确绑定13；当前正文精确绑定14，摘要域仍为v4，
 拒绝旧requirement digest。NativeAbiId v2 的LP64/StartupData语义独立于KernelABIRevision，
 保持不变。
 RV64目标、EagerPic.NoTls装载规则和ClosureCache语义没有改变，继续使用各自v1标识。

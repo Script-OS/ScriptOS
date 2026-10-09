@@ -5,7 +5,7 @@ use crate::trap::{KernelCallError, KernelCallSuccess, TrapCall};
 use core::{alloc::Layout, ptr::NonNull};
 use mem::{BackingAction, BackingChange, Heap, Stats};
 pub use mem::{Error as AllocatorError, Owner, Page, MAX_PAGES, PAGE};
-use shared::kernel_abi::{AbsoluteDeadline, VirtualLayoutReservationId};
+use shared::kernel_abi::{AbsoluteDeadline, RawHandle, VirtualLayoutReservationId};
 use shared::memory_service::{
     MmAnonymousPageRange, MmAnonymousReservationSpec, MmSystemMemoryReply as Reply,
     MmSystemMemoryRequest as Request,
@@ -209,6 +209,15 @@ impl<'a> NativeHeap<'a> {
     pub fn set_outer_deadline(&mut self, deadline: Option<AbsoluteDeadline>) -> Result<(), Error> {
         self.memory
             .set_outer_deadline(deadline)
+            .map_err(Error::Memory)
+    }
+
+    pub fn set_query_binding(
+        &mut self,
+        binding: Option<(AbsoluteDeadline, RawHandle)>,
+    ) -> Result<(), Error> {
+        self.memory
+            .set_query_binding(binding)
             .map_err(Error::Memory)
     }
 

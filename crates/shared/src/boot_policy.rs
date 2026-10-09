@@ -2510,9 +2510,9 @@ mod tests {
         assert_eq!(
             topology.policy_digest(),
             [
-                // The canonical synthetic topology binds each root's exact Native ABI 13.
-                248, 3, 37, 127, 165, 201, 36, 227, 142, 227, 251, 224, 170, 3, 124, 195, 169, 249,
-                189, 212, 190, 146, 127, 170, 194, 242, 8, 129, 246, 145, 180, 10,
+                // The canonical synthetic topology binds each root's exact Native ABI 14.
+                208, 69, 194, 194, 253, 53, 37, 127, 174, 205, 212, 120, 74, 120, 45, 71, 113, 37,
+                228, 168, 222, 226, 86, 209, 232, 207, 152, 237, 17, 34, 122, 73,
             ]
         );
         assert_eq!(
