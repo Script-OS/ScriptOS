@@ -132,6 +132,16 @@ query 的本地 Raw-call 预检按实际单遍 mapping 加最终 Ref 计算；�
 
 2026-10-09 2.3e 实际有限验收：原 lib 与19模块完整闭包已核验，guard补13新增module指纹并保持原sort_bound函数字节不变。已提交producer-v10旧Package ELF的原VU/call-depth Gate2通过，`_start`127472/131072；新增module字节变化与未知sort类型负例实际拒绝。失败Gate1、旧/新guard与独立源码清单保留，见[证据](evidence/20261009-a3-native-sort-closure.md)。新producer-v11 Package门归2.3c另验，Assembler/完整M1仍开放。
 
+### A3 2.3e.1 — Audit 既存排序的资源证明
+
+2.3d.5的旧producer-v15和新producer-v16实际Audit原Native门均在`select_prefix`的`median3_rec`未知递归处RC1。该排序及Audit入口、record、checkpoint源码在v31/v33逐字一致，故单独处理预存证明债务。不得将诊断图手填递归界后的结果记成原门通过。
+
+原函数在排序前拒绝超过`MAX_CLOSED_EVENTS`的slice；该界沿原checkpoint指向2048条spool。生产调用只传已初始化record，pending collector仅追加剩余tail。仅为这个656字节record、u64 sequence key及exact closure补充已审计递归界：原Rust ipnsort的limit为`2*ilog2(len|1)`，连同最终heapsort frame共23层；pivot从`len/8`逐次除8，最多3层，三个分支顺序执行。固定Audit persistence/system_boot完整模块、shared/system-services lib、两crate及workspace Cargo、record/checkpoint/生产入口和原Rust排序指纹，包含imports及模块/cfg名字绑定，变化需重新审计，未知类型/算法仍拒绝。原Package `sort_bound`函数字节、指纹及BLAKE3/栈界保持。
+
+先在未改动的旧Audit ELF上实际运行原门，再核新工件，保存两次原失败与新证明收据；本片只修资源证明，不修改运行期排序或混入2.3d.5的窗口实现。
+
+实际旧/新工件原Native门均RC0，`_start`为24544/21840（限131072），两次原RC1完整保留。旧/新两套完整namespace各10项Python guard测试通过，含真实alias/module/cfg/Cargo与源码漂移拒绝；见[证据](evidence/20261009-a3-audit-sort-proof.md)。
+
 ### A4 — 启动与关机checkpoint consumer
 
 | 项目 | 合同 |

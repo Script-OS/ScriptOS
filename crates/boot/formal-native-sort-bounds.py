@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Add audited bounds for the Package verifier's four in-place sorts.
+"""Add audited bounds for Package and the exact Audit prefix sort.
 
 This supplements, rather than replaces, the ELF call graph. Unknown recursion and
 indirect edges still fail in formal-call-depth.awk. Source fingerprints deliberately
@@ -41,6 +41,27 @@ def sort_bound(symbol):
     raise ValueError("unaudited Native sort recursion: " + symbol)
 
 
+def audit_sort_bound(symbol):
+    owner = "24scriptos_system_services17audit_persistence13select_prefix"
+    if owner not in symbol or "4sort" not in symbol:
+        return None
+    # Rust v0: Ahj290_ is [u8; 0x290], and the key type y is u64. Only the
+    # source-pinned select_prefix closure may use this 2048-record bound.
+    if "20sort_unstable_by_keyyNCNv" not in symbol:
+        raise ValueError("unaudited Audit sort element/key type: " + symbol)
+    count = 2048
+    if "4sort8unstable9quicksort9quicksortAhj290_" in symbol:
+        return 2 * count.bit_length() - 1
+    if "4sort6shared5pivot11median3_recAhj290_" in symbol:
+        count //= 8
+        frames = 1
+        while count >= 8:
+            count //= 8
+            frames += 1
+        return frames
+    raise ValueError("unaudited Audit sort element type or recursion: " + symbol)
+
+
 def checked_bounds(graph, sysroot, repo):
     recursive = set()
     for line in graph.splitlines():
@@ -49,7 +70,8 @@ def checked_bounds(graph, sysroot, repo):
             caller, callee = (word.split(".llvm.")[0] for word in words[1:])
             if caller == callee:
                 recursive.add(caller)
-    bounds = [(symbol, sort_bound(symbol)) for symbol in sorted(recursive)]
+    bounds = [(symbol, sort_bound(symbol) or audit_sort_bound(symbol))
+              for symbol in sorted(recursive)]
     bounds = [(symbol, bound) for symbol, bound in bounds if bound is not None]
     if not bounds:
         return []
@@ -86,6 +108,24 @@ def checked_bounds(graph, sysroot, repo):
     for path, expected in fingerprints.items():
         if hashlib.sha256(path.read_bytes()).hexdigest() != expected:
             raise ValueError(f"Native sort proof input changed; re-audit bounds: {path}")
+    if any(audit_sort_bound(symbol) is not None for symbol, _ in bounds):
+        # Pin the whole name-binding closure, including imports, module/cfg selection
+        # and Cargo crate identities. Function-only or declaration-only hashes are insufficient.
+        audit_fingerprints = {
+            repo / 'crates/system-services/src/audit_persistence.rs': '6214ea0a7d339e0fa4b7ae98811ec7b6ca9e0b82f3bf9a2827c31772192441d9',
+            repo / 'crates/shared/src/system_boot.rs': 'ab506f5c107fd4786c76c78a7cfd0da2c891b87c9c23ba9c51fbda2c933d38f5',
+            repo / 'crates/shared/src/lib.rs': '14945da0ad769eb168caa66bb1f04f68dd71e74210782db941394ed1f8c813ef',
+            repo / 'crates/system-services/src/lib.rs': 'd051d223729dbc2ea0ade5346e267bb509df766dd1dde1fbb5db3859d49be555',
+            repo / 'crates/shared/Cargo.toml': '7fbbb73d8f9b555f9b33c559fce096dbb69bd7d52f9e7c61b7e9c96e575bab9d',
+            repo / 'crates/system-services/Cargo.toml': '19f4133cfec4880a37c30028dea498a26ed4fe82097565f7de795a5e94a57f03',
+            repo / 'Cargo.toml': 'f50a988843ddcbf2ef4fdbfbcf7defde1587c2ea6016569d2d28e79f7cd0e349',
+            repo / 'crates/shared/src/audit_record.rs': 'cb7815bcdad3d92116a9597c73c40c982856c7e470dfbe3be351784902c4e6d3',
+            repo / 'crates/shared/src/audit_checkpoint.rs': '728441894acfc39ee851deb4bae4857ba7ede6336b3401b9365bf6dec06a1211',
+            repo / 'crates/system-services/src/bin/audit.rs': '55bbf4c48851434ae270b28198f3bd243c17755b12fd5180abf66ca79e20adbf',
+        }
+        for path, expected in audit_fingerprints.items():
+            if hashlib.sha256(path.read_bytes()).hexdigest() != expected:
+                raise ValueError(f"Audit sort proof input changed; re-audit bounds: {path}")
     return [f"RECURSION_BOUND\t{symbol}\t{bound}" for symbol, bound in bounds]
 
 

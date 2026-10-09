@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import importlib.util
+import os
 from pathlib import Path
 import unittest
 from unittest.mock import patch
@@ -13,6 +14,11 @@ spec.loader.exec_module(bounds)
 
 def symbol(algorithm, element):
     return "core4sort" + algorithm + element + "19package_native_core"
+
+
+def audit_symbol(algorithm, element="Ahj290_", key="y"):
+    return ("core4sort" + algorithm + element + "20sort_unstable_by_key" + key
+            + "NCNv24scriptos_system_services17audit_persistence13select_prefix")
 
 
 class SortBoundsTests(unittest.TestCase):
@@ -42,6 +48,90 @@ class SortBoundsTests(unittest.TestCase):
         with patch.object(Path, "read_bytes", return_value=b"changed"):
             with self.assertRaisesRegex(ValueError, "proof input changed"):
                 bounds.checked_bounds(graph, Path("rust"), Path("repo"))
+
+    def test_audit_type_key_and_algorithm_are_specific(self):
+        for name in (
+            audit_symbol("8unstable9quicksort9quicksort", element="Ahj291_"),
+            audit_symbol("8unstable9quicksort9quicksort", element="UnknownAhj290_"),
+            audit_symbol("8unstable9quicksort9quicksort", key="m"),
+            audit_symbol("6stable9quicksort9quicksort"),
+        ):
+            with self.assertRaises(ValueError):
+                bounds.audit_sort_bound(name)
+        self.assertIsNone(bounds.audit_sort_bound("core4sort24scriptos_system_servicesOther"))
+
+    def test_audit_bounds_include_terminal_frames(self):
+        self.assertEqual(bounds.audit_sort_bound(audit_symbol("8unstable9quicksort9quicksort")), 23)
+        self.assertEqual(bounds.audit_sort_bound(audit_symbol("6shared5pivot11median3_rec")), 3)
+
+    def test_audit_source_length_guard_and_capacity_drift_refuse_bounds(self):
+        repo = Path(os.environ.get("FORMAL_SOURCE_ROOT", Path(__file__).resolve().parents[2]))
+        import subprocess
+        sysroot = Path(subprocess.check_output(
+            [os.environ.get("FORMAL_RUSTC_BIN", "rustc"), "--print", "sysroot"], text=True
+        ).strip())
+        name = audit_symbol("8unstable9quicksort9quicksort")
+        graph = f"CALL\t{name}\t{name}\n"
+        self.assertEqual(len(bounds.checked_bounds(graph, sysroot, repo)), 1)
+        read_bytes = Path.read_bytes
+        for filename, before, after in (
+            ("audit_persistence.rs", "records.len() >", "records.len() <"),
+            ("system_boot.rs", "AUDIT_SPOOL_RECORD_CAPACITY: u64 = 2048;",
+             "AUDIT_SPOOL_RECORD_CAPACITY: u64 = 4096;"),
+        ):
+            def changed(path, *args, **kwargs):
+                data = read_bytes(path, *args, **kwargs)
+                return data.replace(before.encode(), after.encode()) if path.name == filename else data
+            with patch.object(Path, "read_bytes", changed):
+                with self.assertRaisesRegex(ValueError, "Audit sort proof input changed"):
+                    bounds.checked_bounds(graph, sysroot, repo)
+
+    def test_audit_record_checkpoint_and_entry_drift_refuse_bounds(self):
+        repo = Path(os.environ.get("FORMAL_SOURCE_ROOT", Path(__file__).resolve().parents[2]))
+        import subprocess
+        sysroot = Path(subprocess.check_output(
+            [os.environ.get("FORMAL_RUSTC_BIN", "rustc"), "--print", "sysroot"], text=True
+        ).strip())
+        name = audit_symbol("6shared5pivot11median3_rec")
+        graph = f"CALL\t{name}\t{name}\n"
+        read_bytes = Path.read_bytes
+        for relative in ("crates/shared/src/audit_record.rs",
+                         "crates/shared/src/audit_checkpoint.rs",
+                         "crates/system-services/src/bin/audit.rs"):
+            def changed(path):
+                data = read_bytes(path)
+                return data + b"// drift\n" if path == repo / relative else data
+            with patch.object(Path, "read_bytes", changed):
+                with self.assertRaisesRegex(ValueError, "Audit sort proof input changed"):
+                    bounds.checked_bounds(graph, sysroot, repo)
+
+    def test_audit_alias_module_and_capacity_context_drift_refuse_bounds(self):
+        repo = Path(os.environ.get("FORMAL_SOURCE_ROOT", Path(__file__).resolve().parents[2]))
+        import subprocess
+        sysroot = Path(subprocess.check_output(
+            [os.environ.get("FORMAL_RUSTC_BIN", "rustc"), "--print", "sysroot"], text=True
+        ).strip())
+        name = audit_symbol("8unstable9quicksort9quicksort")
+        graph = f"CALL\t{name}\t{name}\n"
+        read_bytes = Path.read_bytes
+        for relative, before, after in (
+            ("crates/system-services/src/audit_persistence.rs",
+             b"use shared::audit_checkpoint::{self,", b"use wrapper::audit_checkpoint::{self,"),
+            ("crates/shared/src/lib.rs", b"pub mod audit_checkpoint;",
+             b'#[path = "other_checkpoint.rs"]\npub mod audit_checkpoint;'),
+            ("crates/shared/src/system_boot.rs", b"pub const AUDIT_SPOOL_RECORD_CAPACITY:",
+             b"#[cfg(feature = \"other\")]\npub const AUDIT_SPOOL_RECORD_CAPACITY:"),
+            ("crates/system-services/Cargo.toml", b"shared =", b"other_shared ="),
+        ):
+            def changed(path):
+                data = read_bytes(path)
+                if path == repo / relative:
+                    self.assertIn(before, data)
+                    return data.replace(before, after)
+                return data
+            with patch.object(Path, "read_bytes", changed):
+                with self.assertRaisesRegex(ValueError, "Audit sort proof input changed"):
+                    bounds.checked_bounds(graph, sysroot, repo)
 
 
 if __name__ == "__main__":
