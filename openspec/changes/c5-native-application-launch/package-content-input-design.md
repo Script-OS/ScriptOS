@@ -39,6 +39,18 @@ Package 继续按需 Commit 原有 2 MiB heap arena。启动 producer 的原 per
 
 保留 wire/角色/来源/Ref/record/mapping/current-trust/长度漂移/窗口/terminal 正反门，运行真正的 provider/client 与 kernel grant/bulk 接点，再以实际机器 producer 和 SYSTEM guest 验证新读取。范围只关闭 Package immutable input 读取与完整性；完整独立 composition evidence、source→checked Action/LoadPlan、闭包强保留、整图预算、Assembly/exact target、machine grant、普通 MM Prepared/Start、NORMAL 及 M1 继续开放。SOSWSEL2 workspace finals 不作为自身独立 evidence。
 
-本次共用实现的实际 host、RV64 producer、静态 HS 栈门和失败 guest 见[实施检查点](evidence/20261008-f1-package-content-input.md)。新 producer 的 SYSTEM 启动映射为 1947 页，不能沿用旧容量诊断的 1909 页。首次启动的原严格门仍未通过，未运行同盘重启，完整 task 2.1.2 保持开放。
+本次共用实现的实际 host、RV64 producer、静态 HS 栈门和失败 guest 见[实施检查点](evidence/20261008-f1-package-content-input.md)。新 producer 的 SYSTEM 启动映射为 1947 页，不能沿用旧容量诊断的 1909 页。该实施检查点当时尚未通过首次严格门，未运行同盘重启；当前窄门验收见下文2.1.2r，完整task 2.1.2仍保持开放。
 
 实际公开请求/回复进一步定位了当前阻碍：Package 的 Raw `ReadObjectRange` Start 经原审计容量失败分支返回 `AuditUnavailable(20)`，随后 descriptor Close 和 Heap Clock 返回 `ProcessExiting(15)`，最后 Package 发出 Heap 阶段的退出声明。源码绑定的原调用路径将这一容量失败提交为 BootGeneration Unhealthy；本次没有观察退出完成或 D90。持久提交及 exact ack 后归还审计额度归已有 [c5-durable-audit-delivery A2/A3](../c5-durable-audit-delivery/tasks.md)，不通过扩大 spool、丢弃记录或未经持久提交的 ack 规避。其实际 consumer 闭合后，再重跑本片严格首次/同盘重启验收；Package query 的 fatal-memory 与 MM deadline 债继续由独立 memory-lifecycle change 持有。
+
+### 2.1.2r：原严格门的同盘重启输入
+
+2026-10-09 producer14 的原严格首次 SYSTEM9 已通过，历史失败与成功分别保留；见[首次门证据](evidence/20261009-f1-package-system9.md)。原 gate 每次从 producer 初始 raw 复制磁盘，不能据此声称同盘重启。本有限片只扩展这个既有 gate 的输入合同，原九 Ready command/reply、同一 saved frame/PC +4、额外 restore/finish、只读 GDB observer 与 strict reducer 保持。
+
+`--restart-from` 仅接受前次新外部 output，必须同时提供 `--restart-receipt-sha256`。前次 receipt 必须为真实完成的 PASS、gdb RC0、无 timeout/提前退出/输入漂移，request、receipt、完整 events.jsonl 与原 strict reducer一致，并有原 finish marker。核前次 before/after 与 canonical input hash，再与本轮同一 producer 的完整源码清单、全部实际编译/dep/include绑定、ELFs、Manifest、初始raw、firmware及工具事实逐字比对；前次冻结 verifier/observer/config/GDB命令及退出后的 run.raw 按实际 path/size/SHA/mode 核验。前次 verifier 与本轮当前 driver 相同，不接受另一个脚本自报成功。
+
+新 output 复制前次退出后的 run.raw 并记录复制后的初始事实，QEMU 只写新盘；前次盘、receipt、observer 输入和原 producer 不变。本轮结束必须再次核父证据完整文件集及所有字节/mode，父盘漂移即拒绝。错 pin、旧代、partial/FAIL、changed seed、事件 residue 或 frozen-code 漂移在新 QEMU 前停止。首次模式继续从原 producer 复制，不改或伪造 producer.completed/raw_image。
+
+复审确认首版 validator 有 validation/capture 竞争窗口：receipt 先校 SHA 再重读解析，seed 校验后又重采全部父事实；后一次读取会把改变后的文件提升为新基线。original unit-v1 的16例实际通过；修正临时路径别名后的 race-reproduction-v2 单独在首版执行两个 read/fact hook，两个拒绝断言实际失败，且都断言 hook 确实执行。race-v1 和 unit-v2 的未触发 hook 失败另保留为 fixture 历史，不能作为竞争反例。修复必须先冻结12项身份，用同一次 receipt bytes 完成 SHA 与 parse，末次完整 capture 仍与初始核对并返回已验证的初始事实；生产 copy 再核 seed 与这个已验证事实相等，不能重新信任后来的 seed_before。QEMU 前和结束后的父 capture 先核完整成员集合、regular/no-symlink，再核所有已固定字节/mode；校验后新增、删除或替换成员也须在新 QEMU 前拒绝。未完成的 first 和 first-v2 均主动停止并保留，最终版重新跑同一新版 first/second；不放宽 frozen verifier 相等规则。
+
+验收包括真实正反输入测试、current producer 首次九 Ready 和由其实际结束盘启动的第二次九 Ready；分别保存完整命令、工具、源、事件、前后盘事实和退出收据。同盘启动仅证明这个窄门，不代表完整 query 生命周期、持续压力或 full M1。2026-10-09 当前有限验收完成：同一producer19、634项源、67实际producer输入、原driver/observer/strict reducer及1800秒预算下，首次835.396秒、同盘重启1155.235秒均为PASS；各自21事件、九Ready成功及额外restore/finish。复制盘绑定首次停止盘SHA `4f2115fc25845e4648fc0976fff23cc8cd681599eeb186af5ddc0b0ed8a40eba`，首次receipt pin `5e873f26854446eb1b8906963e5b57838105217decaad1884e837f26c971e1e5`；父12文件结束后全不变。最终21个validator回归通过，独立first/second三读准入分别通过；second外层scope误写first18仅为历史文案，实际argv/seed/receipt始终first19，原件保留并另附更正。见[证据](evidence/20261009-f1-system9-restart.md)。仅关闭2.1.2r；query memory lifecycle、Native背压恢复、A3压力、普通launch/app/deps及完整2.1.2/M1各按原项继续。

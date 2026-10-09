@@ -292,6 +292,100 @@ BP(cfg["symbols"]["boot_entry"],entry)
 '''
 
 
+def validate_restart_snapshot(previous, expected):
+    """Recheck the complete parent set against its already validated identity."""
+    paths = sorted(Path(previous).iterdir())
+    if (set(str(path) for path in paths) != set(expected)
+            or any(path.is_symlink() or not path.is_file() for path in paths)):
+        raise ValueError("restart parent membership changed after validation")
+    captured = {str(path): fact(path) for path in paths}
+    if captured != expected:
+        raise ValueError("restart parent changed after validation")
+    return captured
+
+
+def validate_restart(previous, receipt_sha256, current):
+    """Bind an actual prior PASS and its stopped disk to this exact producer."""
+    previous = Path(previous).resolve(strict=True)
+    names = {"observer.py", "inputs-before.json", "inputs-after.json", "request.json",
+             "receipt.json", "observe.gdb", "run.raw", "verify-formal-m1-system-qemu.py",
+             "events.jsonl", "observer-config.json", "qemu.log", "gdb.log"}
+    paths = {path.name: path for path in previous.iterdir()}
+    if set(paths) != names or any(path.is_symlink() or not path.is_file() for path in paths.values()):
+        raise ValueError("restart parent must be one complete regular-file observer output")
+    parent_inputs = {str(path): fact(path) for path in sorted(paths.values())}
+    receipt_bytes = paths["receipt.json"].read_bytes()
+    if (not re.fullmatch(r"[0-9a-f]{64}", receipt_sha256) or sha(receipt_bytes) != receipt_sha256
+            or parent_inputs[str(paths["receipt.json"])]["sha256"] != receipt_sha256):
+        raise ValueError("restart receipt differs from its mandatory SHA256")
+    receipt = json.loads(receipt_bytes)
+    request = json.loads(paths["request.json"].read_text())
+    request_fields = {"scope", "tool_versions", "producer_artifacts", "source_sha256",
+                      "system_root_count_from_include", "expected_roots", "producer_receipts",
+                      "qemu_argv", "gdb_argv", "timeout_seconds", "inputs_before_sha256",
+                      "startup_image", "restart_from", "restart_receipt_sha256", "run_raw_before"}
+    final_fields = {"qemu_pid", "gdb_returncode", "timed_out", "qemu_exited_before_cleanup",
+                    "qemu_returncode", "elapsed_seconds", "inputs_stable", "verdict_error",
+                    "events", "run_raw_after", "result"}
+    if set(request) != request_fields or set(receipt) != request_fields | final_fields:
+        raise ValueError("restart parent request/receipt field set is not exact")
+    if any(receipt.get(key) != value for key, value in request.items()):
+        raise ValueError("restart request and receipt differ")
+    pass_fields = {"result", "gdb_returncode", "timed_out", "inputs_stable",
+                   "qemu_exited_before_cleanup", "verdict_error"}
+    if (not pass_fields.issubset(receipt) or receipt.get("result") != "PASS"
+            or type(receipt.get("gdb_returncode")) is not int or receipt["gdb_returncode"] != 0
+            or receipt.get("timed_out") is not False or receipt.get("inputs_stable") is not True
+            or receipt.get("qemu_exited_before_cleanup") is not None or receipt.get("verdict_error") is not None):
+        raise ValueError("restart parent is not a completed stable strict PASS")
+    before = json.loads(paths["inputs-before.json"].read_text())
+    after = json.loads(paths["inputs-after.json"].read_text())
+    if before != after or receipt.get("inputs_before_sha256") != sha(json.dumps(before, sort_keys=True).encode()):
+        raise ValueError("restart parent input capture is not exact")
+    if any(before.get(key) != value for key, value in current.items()):
+        raise ValueError("restart parent differs from current producer/source/firmware/tools")
+    if (receipt.get("producer_artifacts") != current["producer_artifacts"]
+            or receipt.get("source_sha256") != current["artifacts_source_sha256"]):
+        raise ValueError("restart parent receipt has a different producer")
+    events = [json.loads(line) for line in paths["events.jsonl"].read_text().splitlines() if line]
+    if events != receipt.get("events"):
+        raise ValueError("restart parent event file differs from receipt")
+    config = json.loads(paths["observer-config.json"].read_text())
+    validate_events(events, {int(role): digest for role, digest in config["digests"].items()})
+    config_roots = [[int(role), digest] for role, digest in config["digests"].items()]
+    if receipt.get("expected_roots") != config_roots or config_roots != current["expected_roots"]:
+        raise ValueError("restart parent roots differ between config and receipt")
+    if "M1_SYSTEM_POST_COMMIT_PASS" not in paths["gdb.log"].read_text():
+        raise ValueError("restart parent lacks its original GDB finish marker")
+    frozen_names = {"verifier": "verify-formal-m1-system-qemu.py", "observer": "observer.py",
+                    "config": "observer-config.json", "gdb_commands": "observe.gdb"}
+    frozen = before.get("frozen_code", {})
+    if set(frozen) != set(frozen_names):
+        raise ValueError("restart parent frozen code set is incomplete")
+    for key, name in frozen_names.items():
+        if frozen[key] != fact(paths[name]):
+            raise ValueError("restart parent frozen code changed: " + name)
+    if (paths["verify-formal-m1-system-qemu.py"].read_bytes() != Path(__file__).read_bytes()
+            or paths["observer.py"].read_bytes() != OBSERVER.encode()):
+        raise ValueError("restart parent verifier/observer differs from current strict gate")
+    seed = paths["run.raw"]
+    if receipt.get("run_raw_after") != fact(seed) or receipt["run_raw_after"] != parent_inputs[str(seed)]:
+        raise ValueError("restart disk differs from the stopped parent disk fact")
+    validate_restart_snapshot(previous, parent_inputs)
+    return seed, parent_inputs
+
+
+def copy_run_disk(seed, run_raw, expected):
+    """Copy only the already validated seed; a later read cannot replace its identity."""
+    if fact(seed) != expected:
+        raise ValueError("disk seed changed after validation")
+    shutil.copyfile(seed, run_raw)
+    copied = fact(run_raw)
+    if any(copied[key] != expected[key] for key in ("bytes", "sha256", "mode")) or fact(seed) != expected:
+        raise ValueError("raw run copy or its validated seed changed")
+    return copied
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--artifacts", type=Path, required=True, help="one completed build-m1-machine output directory")
@@ -301,11 +395,20 @@ def main():
     parser.add_argument("--gdb", required=True)
     parser.add_argument("--nm", required=True)
     parser.add_argument("--timeout", type=int, default=300)
+    parser.add_argument("--restart-from", type=Path, help="prior strict PASS output whose stopped run.raw is the next seed")
+    parser.add_argument("--restart-receipt-sha256", help="mandatory SHA256 of the prior receipt for --restart-from")
     args = parser.parse_args()
     artifacts=args.artifacts.resolve(strict=True); output=args.output.resolve()
     if any(c in str(output) for c in "\n\r"):
         parser.error("--output path cannot contain a newline")
     if args.timeout<=0: parser.error("--timeout must be positive")
+    if bool(args.restart_from) != bool(args.restart_receipt_sha256):
+        parser.error("--restart-from and --restart-receipt-sha256 must be supplied together")
+    previous = args.restart_from.resolve(strict=True) if args.restart_from else None
+    if previous and (ROOT == previous or ROOT in previous.parents or artifacts == previous
+                     or artifacts in previous.parents or previous in artifacts.parents
+                     or output == previous or output in previous.parents or previous in output.parents):
+        parser.error("restart parent must be external and disjoint from output and artifacts")
     if output.exists() or ROOT==output or ROOT in output.parents or artifacts==output or artifacts in output.parents or output in artifacts.parents:
         parser.error("--output must be new, external to the checkout, and disjoint from --artifacts")
     completed=json.loads((artifacts/"completed.json").read_text())
@@ -388,12 +491,23 @@ def main():
           "storage":symbol(rows,"FORMAL_RUNTIME_STORAGE",True),
           "current_context_offset":symbol(rows,"FORMAL_CURRENT_CONTEXT_OFFSET_ANCHOR",True)}
     roots={str(role):digest for role,digest in root_rows}
+    bound_paths={str(Path(name).resolve()) for name in post}
+    bound_paths.update(str(p.resolve()) for p in [artifacts/"completed.json", artifacts/"inputs/identities/builder.json", artifacts/"logs/post-elf-actual-build-bindings.json", artifacts/"logs/assemble-source-receipt.json", kernel_include])
+    bound_paths.update(str((artifacts/"logs"/f"{label}-receipt.json").resolve()) for label in ["host-producer","system-kernel","hivebase-m1",*("system-"+name for name in SYSTEM_NAMES)])
+    bound_paths.update(str((artifacts/"logs"/f"{label}.d").resolve()) for label in ["host-producer","system-kernel","hivebase-m1",*("system-"+name for name in SYSTEM_NAMES)])
+    bound_before={name:fact(Path(name)) for name in sorted(bound_paths)}
+    tool_paths={name:Path(shutil.which(command) or command).resolve(strict=True)
+                for name,command in (("qemu",args.qemu),("gdb",args.gdb),("nm",args.nm))}
+    baseline={"artifacts_source_sha256":sha(source_blob.read_bytes()),"raw":fact(raw),"boot":fact(boot),"kernel":fact(kernel),"firmware":fact(firmware),"manifest":fact(manifest_include),"system_elves":{name:fact(artifacts/f"inputs/system/{name}.elf") for name in SYSTEM_NAMES},"current_scoped_sources":source_before,"bound_producer_inputs":bound_before,"tools":{name:fact(path) for name,path in tool_paths.items()},"producer_artifacts":str(artifacts),"expected_roots":[[role,digest] for role,digest in root_rows]}
+    seed=raw; parent_inputs=None
+    if previous:
+        seed,parent_inputs=validate_restart(previous,args.restart_receipt_sha256,baseline)
     output.mkdir(parents=True,exist_ok=False)
     # Freeze the verifier and observer code and retain the exact signed image bytes.
     shutil.copyfile(Path(__file__).resolve(),output/"verify-formal-m1-system-qemu.py")
     (output/"observer.py").write_text(OBSERVER)
-    run_raw=output/"run.raw"; shutil.copyfile(raw,run_raw)
-    if fact(run_raw)["sha256"]!=fact(raw)["sha256"]: raise ValueError("raw run copy changed")
+    run_raw=output/"run.raw"
+    run_raw_before=copy_run_disk(seed,run_raw,parent_inputs[str(seed)] if parent_inputs is not None else baseline["raw"])
     config={"digests":{int(k):v for k,v in roots.items()},"symbols":syms,"scope":{"roles":list(SYSTEM_ROLES),"producer_root_count":declared_count}}
     (output/"observer-config.json").write_text(json.dumps(config,indent=2)+"\n")
     source_fact=artifacts/"assembled/source.bin"
@@ -404,19 +518,14 @@ def main():
     gdb_script=output/"observe.gdb"
     gdb_script.write_text("\n".join(["set pagination off","set confirm off","set architecture riscv:rv64","set tcp auto-retry on","set tcp connect-timeout 5","file "+json.dumps(str(kernel)),"target remote 127.0.0.1:"+str(port),"source "+str(output/"observer.py"),"continue","python\nif not complete: gdb.execute('quit 1')\nend","scriptos-m1-system-finish","quit",""]))
     gcmd=[gdb,"-q","-batch","-x",str(gdb_script)]
-    bound_paths={str(Path(name).resolve()) for name in post}
-    bound_paths.update(str(p.resolve()) for p in [artifacts/"completed.json", artifacts/"inputs/identities/builder.json", artifacts/"logs/post-elf-actual-build-bindings.json", artifacts/"logs/assemble-source-receipt.json", kernel_include])
-    bound_paths.update(str((artifacts/"logs"/f"{label}-receipt.json").resolve()) for label in ["host-producer","system-kernel","hivebase-m1",*("system-"+name for name in SYSTEM_NAMES)])
-    bound_paths.update(str((artifacts/"logs"/f"{label}.d").resolve()) for label in ["host-producer","system-kernel","hivebase-m1",*("system-"+name for name in SYSTEM_NAMES)])
-    bound_before={name:fact(Path(name)) for name in sorted(bound_paths)}
     frozen_paths={"verifier":output/"verify-formal-m1-system-qemu.py", "observer":output/"observer.py",
                   "config":output/"observer-config.json", "gdb_commands":gdb_script}
-    tool_paths={name:Path(shutil.which(command) or command).resolve(strict=True)
-                for name,command in (("qemu",qemu),("gdb",gdb),("nm",args.nm))}
-    watched={"artifacts_source_sha256":sha(source_fact.read_bytes()),"raw":fact(raw),"boot":fact(boot),"kernel":fact(kernel),"firmware":fact(firmware),"manifest":fact(manifest_include),"system_elves":{name:fact(artifacts/f"inputs/system/{name}.elf") for name in SYSTEM_NAMES},"current_scoped_sources":source_before,"bound_producer_inputs":bound_before,"frozen_code":{name:fact(path) for name,path in frozen_paths.items()},"tools":{name:fact(path) for name,path in tool_paths.items()}}
+    watched={**baseline,"frozen_code":{name:fact(path) for name,path in frozen_paths.items()}}
+    if parent_inputs is not None:
+        watched["restart_parent"]=validate_restart_snapshot(previous,parent_inputs)
     (output/"inputs-before.json").write_text(json.dumps(watched,indent=2)+"\n")
     tools={name:subprocess.check_output([command,"--version"],text=True).splitlines()[0] for name,command in (("qemu",qemu),("gdb",gdb),("nm",args.nm))}
-    run_receipt={"scope":"M1 SYSTEM root Ready command/reply observation only","tool_versions":tools,"producer_artifacts":str(artifacts),"source_sha256":completed["source_sha256"],"system_root_count_from_include":declared_count,"expected_roots":root_rows,"producer_receipts":system_facts,"qemu_argv":qcmd,"gdb_argv":gcmd,"timeout_seconds":args.timeout,"inputs_before_sha256":sha(json.dumps(watched,sort_keys=True).encode())}
+    run_receipt={"scope":"M1 SYSTEM root Ready command/reply observation only","tool_versions":tools,"producer_artifacts":str(artifacts),"source_sha256":completed["source_sha256"],"system_root_count_from_include":declared_count,"expected_roots":root_rows,"producer_receipts":system_facts,"qemu_argv":qcmd,"gdb_argv":gcmd,"timeout_seconds":args.timeout,"inputs_before_sha256":sha(json.dumps(watched,sort_keys=True).encode()),"startup_image":"restart" if previous else "producer","restart_from":str(previous) if previous else None,"restart_receipt_sha256":args.restart_receipt_sha256,"run_raw_before":run_raw_before}
     (output/"request.json").write_text(json.dumps(run_receipt,indent=2)+"\n")
     (output/"qemu.log").open("x").close(); (output/"gdb.log").open("x").close()
     rc=1; gdb_rc=None; timed_out=False; qemu_early=None; qemu_rc=None; qemu_pid=None; started=time.monotonic()
@@ -447,6 +556,10 @@ def main():
         if "M1_SYSTEM_POST_COMMIT_PASS" not in (output/"gdb.log").read_text(): rc=1; verdict_error=verdict_error or "GDB finish marker missing"
     after_sources=files()
     after={"artifacts_source_sha256":sha(source_fact.read_bytes()),"raw":fact(raw),"boot":fact(boot),"kernel":fact(kernel),"firmware":fact(firmware),"manifest":fact(manifest_include),"system_elves":{name:fact(artifacts/f"inputs/system/{name}.elf") for name in SYSTEM_NAMES},"current_scoped_sources":after_sources,"bound_producer_inputs":{name:fact(Path(name)) for name in sorted(bound_paths)},"frozen_code":{name:fact(path) for name,path in frozen_paths.items()},"tools":{name:fact(path) for name,path in tool_paths.items()}}
+    after["producer_artifacts"]=str(artifacts)
+    after["expected_roots"]=[[role,digest] for role,digest in root_rows]
+    if parent_inputs is not None:
+        after["restart_parent"]=validate_restart_snapshot(previous,parent_inputs)
     stable=(watched==after)
     if qemu_early is not None: rc=1; verdict_error=verdict_error or "QEMU exited before observer cleanup"
     if not stable: rc=1; verdict_error=verdict_error or "source/artifact inputs changed during observer run"
