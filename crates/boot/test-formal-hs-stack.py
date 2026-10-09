@@ -94,6 +94,28 @@ class ElfContractTests(unittest.TestCase):
     def test_canonical_elf_matches_exact_contract(self):
         self.assertEqual(self.baseline, self.expected)
 
+    def test_guest_trap_metadata_is_saved_and_restored_per_frame(self):
+        for csr, host_csr, offset in (("vscause", "scause", 504), ("vstval", "stval", 512)):
+            for function, pair in (
+                ("_boot_kernel_trap_entry", (("csrrs", f"t1,{csr},zero"), ("sd", f"t1,{offset}(t0)"))),
+                ("_enter_formal_boot_kernel", (("ld", f"t1,{offset}(t0)"), ("csrrw", f"zero,{csr},t1"))),
+                ("_restore_formal_boot_kernel", (("ld", f"t1,{offset}(t0)"), ("csrrw", f"zero,{csr},t1"))),
+            ):
+                with self.subTest(csr=csr, function=function):
+                    pcs = self.function_pcs(function)
+                    matches = [
+                        index for index in range(len(pcs) - 1)
+                        if tuple(self.instructions[pc] for pc in pcs[index:index + 2]) == pair
+                    ]
+                    self.assertEqual(len(matches), 1, "missing exact guest CSR/frame round trip")
+                    for pc in pcs[matches[0]:matches[0] + 2]:
+                        instructions = dict(self.instructions)
+                        instructions[pc] = ("addi", "zero,zero,0")
+                        self.assert_mutation_rejected(instructions)
+                        op, operands = self.instructions[pc]
+                        instructions[pc] = (op, operands.replace(csr, host_csr).replace(f"{offset}(t0)", "496(t0)"))
+                        self.assert_mutation_rejected(instructions)
+
     def test_unconditional_jump_relaxation_preserves_exact_target_and_link_register(self):
         instructions = dict(self.instructions)
         pc = self.function_pcs("_formal_bootstrap_trap")[-1]

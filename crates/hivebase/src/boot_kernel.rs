@@ -1815,6 +1815,9 @@ pub(crate) struct BootKernelTrapFrame {
     timer_deadline: usize,
     /// This local's pending virtual interrupts; saved by the actual stopped trap entry.
     saved_hvip: usize,
+    /// Guest trap metadata, distinct from the HS trap's scause/stval.
+    vscause: usize,
+    vstval: usize,
 }
 
 impl BootKernelTrapFrame {
@@ -1836,6 +1839,8 @@ impl BootKernelTrapFrame {
             guest_spp: 0,
             timer_deadline: usize::MAX,
             saved_hvip: 0,
+            vscause: 0,
+            vstval: 0,
         }
     }
 
@@ -1888,7 +1893,9 @@ const _: () = {
     assert!(core::mem::offset_of!(BootKernelTrapFrame, guest_spp) == 0x1e0);
     assert!(core::mem::offset_of!(BootKernelTrapFrame, timer_deadline) == 0x1e8);
     assert!(core::mem::offset_of!(BootKernelTrapFrame, saved_hvip) == 0x1f0);
-    assert!(core::mem::size_of::<BootKernelTrapFrame>() == 512);
+    assert!(core::mem::offset_of!(BootKernelTrapFrame, vscause) == 0x1f8);
+    assert!(core::mem::offset_of!(BootKernelTrapFrame, vstval) == 0x200);
+    assert!(core::mem::size_of::<BootKernelTrapFrame>() == 576);
 };
 
 /// Sole live owner of the materialized SoS kernel workspace. Dropping it cannot release backing:

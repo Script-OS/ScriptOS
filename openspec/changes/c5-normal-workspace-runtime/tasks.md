@@ -209,6 +209,8 @@ shared 已将两侧固定索引与 pair 摘要纳入 v3 画像值层，正反测
   - [ ] 4.1.2 随真实执行场景核两 local TIME/STIP：当前/peer deadline 到期、同刻到期、MAX disable/rearm、合法 spurious STIP、切换 pending 隔离、设备 ACK、停止/退役不遗留 physical deadline。观测需区分 handler 采样时刻和 restore 时刻，修正本次附加 observer 的 spurious 假拒绝；不能以空 trace 或旧 GuestContext/run_rotation 测试代签。
   - [ ] 4.1.3 接通原 owner 的 NORMAL activation 与最小 Foundation 真实 entry，为 B3 两真实 kernel RPC 提供前置；一起核完整 per-local VS 状态、原 host continuation、VMID/G-stage active/resident、唯一 decision hart 和 resume 目标。物理 IRQ 按原 Device route/lease 选目标、保留 pending/ACK，不把被打断 VM 当设备归属，不放宽 workspace assertion 或授予 NORMAL 设备权。全 NORMAL Ready/Assembler preparation、peer bulk、D90/资源退款与 loader 交接继续按原相关任务闭合。
 
+  2026-10-10 状态保存实施检查点：原正式 record/entry/trap/restore 补齐独立的 `vscause/vstval`，保留 guest VS trap 原值而非当前 HS `scause/stval`；原字段偏移不变，HS-private 对齐帧从 512B 增为 576B，公开 bootstrap/Native/wire revision 不变。同一新增实际 ELF 合同检查对原 producer41 的六处缺口为 red，producer42 的 12 项检查与 24 个指令/CSR/偏移反例通过；原 20-call 构建、13 Native root 和 128KiB HS 栈门通过，峰值仍 123552B。见[有限证据](evidence/20261010-b4-vs-trap-metadata.md)。只关闭这两项 CSR 保存缺口；完整 per-local 状态、protected activation、resume/Device routing、NORMAL 真实 entry 与双侧运行仍沿本项验收，4.1.3、4.1、B3/M1 保持开放。
+
 ## 2026-10-07：NORMAL producer 审计拆分
 
 - [x] 2.3.3 原 complete-source bulk shape 关联：在原 approved local bundle 输入门核 bulk slot 属于 actual HandlePlan、指向允许的 client，以及 owner mapping/page/mode/security 与实际 image 一致；通用 key 不擅自解释为 Package/Raw，role-specific 业务关联由原 producer 合同核。重新批准的完整 OOB/non-client/错误mapping/page/security 正反例分别验收；kernel 现有后门仍拒绝，未发现运行越权。不得仅放宽 peer kind。见[拆分审计](evidence/20261007-b1-normal-producer-follow-ups.md)。 最终host189/0/20、60case/14正/46拒绝、当前两Native ELF/Secret source与kernel实际门，以及只删除新调用的因果反例通过，见[实际证据](evidence/20261007-b1-approved-bulk-input-shape.md)；只关闭构造输入关系，3.1.13/runtime/M1继续开放。

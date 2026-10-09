@@ -208,7 +208,7 @@ provenance 尚未闭合都不能发布。unexpected kernel return、错 hart tra
 
 正式 bootstrap trap frame 是 execution record 的 HS-private 内嵌状态，不是 `GuestContext`，不进入
 ready queue，也没有 rotation 返回码。专用 trap entry 保存全部通用寄存器与 `sepc/vsstatus/vsatp/
-vstvec/vsie/vsscratch/vsepc`，恢复 exact HS continuation 后只接受 `scause=10` 且 `a7=SBH1`；同时
+vstvec/vsie/vsscratch/vsepc/vscause/vstval`，恢复 exact HS continuation 后只接受 `scause=10` 且 `a7=SBH1`；同时
 核对 decision hart、当前 `hgatp`、record workspace/root 与 live FrameLedger owner。`SBH1`只允许
 两个零寄存器payload的独立function：source handoff `Exchange=0`与resident gateway
 `ResidentExchange=1`；后者的精确wire见
@@ -218,6 +218,11 @@ function、错 root/hart 或 gateway error 全部使本次启动失败，且SBH1
 `hs_trap_handle`、device gateway或`run_rotation`。独立Device extension仍按其自身私有gateway规格由同一
 formal trap provenance校验。HS handler 期间 `sscratch=0` 且中断
 关闭，handler 自身 fault 只能落入 fail-closed 路径，不能把 guest `t0` 误认成 frame pointer。
+
+`vscause/vstval`保留该local最近一次VS trap的原值，不能用当前HS trap的`scause/stval`替代。
+首次进入时二者为零，每次HS trap在恢复host continuation前保存，返回时从同一record恢复。
+这两个HS-private字段不进入bootstrap寄存器或wire，不改变公开ABI revision；NORMAL activation、
+resume目标和双VM状态隔离仍须沿原owner独立验收。
 
 ## 5. SoS 的独立复核与终态绑定
 

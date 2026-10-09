@@ -60,6 +60,10 @@ ld t1,296(t0)
 csrrw zero,vsscratch,t1
 ld t1,304(t0)
 csrrw zero,vsepc,t1
+ld t1,504(t0)
+csrrw zero,vscause,t1
+ld t1,512(t0)
+csrrw zero,vstval,t1
 csrrw zero,sscratch,t0
 jal zero,_restore_formal_boot_kernel
 [_boot_kernel_trap_entry]
@@ -111,6 +115,10 @@ csrrs t1,vsscratch,zero
 sd t1,296(t0)
 csrrs t1,vsepc,zero
 sd t1,304(t0)
+csrrs t1,vscause,zero
+sd t1,504(t0)
+csrrs t1,vstval,zero
+sd t1,512(t0)
 csrrs t1,hvip,zero
 sd t1,496(t0)
 csrrs t1,hstatus,zero
@@ -184,6 +192,10 @@ ld t1,296(t0)
 csrrw zero,vsscratch,t1
 ld t1,304(t0)
 csrrw zero,vsepc,t1
+ld t1,504(t0)
+csrrw zero,vscause,t1
+ld t1,512(t0)
+csrrw zero,vstval,t1
 csrrw zero,sscratch,t0
 ld ra,8(t0)
 ld sp,16(t0)

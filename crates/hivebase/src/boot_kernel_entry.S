@@ -64,6 +64,10 @@ _enter_formal_boot_kernel:
     csrw    vsscratch, t1
     ld      t1, 0x130(t0)
     csrw    vsepc, t1
+    ld      t1, 0x1f8(t0)
+    csrw    vscause, t1
+    ld      t1, 0x200(t0)
+    csrw    vstval, t1
     csrw    sscratch, t0
     # x10..x17 are the exact bootstrap ABI register image. In v1 they carry decision vHart,
     # image/stack/VS-table group bases, revision, zero features and zero extension reservation.
@@ -124,6 +128,11 @@ _boot_kernel_trap_entry:
     sd      t1, 0x128(t0)
     csrr    t1, vsepc
     sd      t1, 0x130(t0)
+    # The guest's last VS trap is independent of this HS trap's scause/stval.
+    csrr    t1, vscause
+    sd      t1, 0x1f8(t0)
+    csrr    t1, vstval
+    sd      t1, 0x200(t0)
     csrr    t1, hvip
     sd      t1, 0x1f0(t0)      # Pending state belongs to this actual interrupted local.
 
@@ -209,6 +218,10 @@ _restore_formal_boot_kernel:
     csrw    vsscratch, t1
     ld      t1, 0x130(t0)
     csrw    vsepc, t1
+    ld      t1, 0x1f8(t0)
+    csrw    vscause, t1
+    ld      t1, 0x200(t0)
+    csrw    vstval, t1
     csrw    sscratch, t0
     ld      x1, 0x008(t0)
     ld      x2, 0x010(t0)
