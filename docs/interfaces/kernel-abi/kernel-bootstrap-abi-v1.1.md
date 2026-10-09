@@ -224,6 +224,12 @@ formal trap provenance校验。HS handler 期间 `sscratch=0` 且中断
 这两个HS-private字段不进入bootstrap寄存器或wire，不改变公开ABI revision；NORMAL activation、
 resume目标和双VM状态隔离仍须沿原owner独立验收。
 
+`scounteren/senvcfg`没有独立VS副本。原formal frame分别保留guest值和同一HS continuation的
+值：首次entry保存HS值，共用restore以零值开始guest；HS trap先保存guest值，再恢复HS值，
+随后才调用Rust handler。返回从同一record恢复guest值。二者不继承先前local或HS的U-mode
+counter/environment设置；`hcounteren`的机器批准VS时间读取策略不变。字段仍为HS-private，
+原偏移和576B对齐帧大小不变。依据[RISC-V H的CSR替换规则](https://github.com/riscv/riscv-isa-manual/blob/main/src/priv/hypervisor.adoc)。
+
 ## 5. SoS 的独立复核与终态绑定
 
 进入后的 SoS 必须从 exact D123 source aperture 重新解析同一 v1 bundle，重算 kernel plan/image

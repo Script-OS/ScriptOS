@@ -211,6 +211,8 @@ shared 已将两侧固定索引与 pair 摘要纳入 v3 画像值层，正反测
 
   2026-10-10 状态保存实施检查点：原正式 record/entry/trap/restore 补齐独立的 `vscause/vstval`，保留 guest VS trap 原值而非当前 HS `scause/stval`；原字段偏移不变，HS-private 对齐帧从 512B 增为 576B，公开 bootstrap/Native/wire revision 不变。同一新增实际 ELF 合同检查对原 producer41 的六处缺口为 red，producer42 的 12 项检查与 24 个指令/CSR/偏移反例通过；原 20-call 构建、13 Native root 和 128KiB HS 栈门通过，峰值仍 123552B。见[有限证据](evidence/20261010-b4-vs-trap-metadata.md)。只关闭这两项 CSR 保存缺口；完整 per-local 状态、protected activation、resume/Device routing、NORMAL 真实 entry 与双侧运行仍沿本项验收，4.1.3、4.1、B3/M1 保持开放。
 
+  2026-10-10 shared supervisor CSR实施检查点：原frame分别保留`scounteren/senvcfg`的guest与HS continuation值；首次entry保存HS值，共用restore以零值开始guest，trap先存guest、在Rust handler前恢复HS，返回恢复同一record的guest值。四字段追加后原offset与576B对齐大小不变。最终同一检查器对producer42八处缺口为red，producer43的13tests、32个新反例及24个原metadata反例通过；原20-call/Native13/HS128KiB门通过，峰值123552B。本项清理1600283019B编译残留，失败检查器与重验均保留，见[有限证据](evidence/20261010-b4-shared-supervisor-state.md)。未运行guest，仅关闭这两项CSR保存缺口；4.1.3、4.1、B3/M1保持开放。
+
 ## 2026-10-07：NORMAL producer 审计拆分
 
 - [x] 2.3.3 原 complete-source bulk shape 关联：在原 approved local bundle 输入门核 bulk slot 属于 actual HandlePlan、指向允许的 client，以及 owner mapping/page/mode/security 与实际 image 一致；通用 key 不擅自解释为 Package/Raw，role-specific 业务关联由原 producer 合同核。重新批准的完整 OOB/non-client/错误mapping/page/security 正反例分别验收；kernel 现有后门仍拒绝，未发现运行越权。不得仅放宽 peer kind。见[拆分审计](evidence/20261007-b1-normal-producer-follow-ups.md)。 最终host189/0/20、60case/14正/46拒绝、当前两Native ELF/Secret source与kernel实际门，以及只删除新调用的因果反例通过，见[实际证据](evidence/20261007-b1-approved-bulk-input-shape.md)；只关闭构造输入关系，3.1.13/runtime/M1继续开放。

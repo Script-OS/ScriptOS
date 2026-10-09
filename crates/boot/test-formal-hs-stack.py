@@ -116,6 +116,45 @@ class ElfContractTests(unittest.TestCase):
                         instructions[pc] = (op, operands.replace(csr, host_csr).replace(f"{offset}(t0)", "496(t0)"))
                         self.assert_mutation_rejected(instructions)
 
+    def test_shared_supervisor_csrs_swap_guest_and_host_before_the_handler(self):
+        for csr, other_csr, guest_offset, host_offset in (
+            ("scounteren", "hcounteren", 520, 536),
+            ("senvcfg", "henvcfg", 528, 544),
+        ):
+            positions = {}
+            for label, function, pair in (
+                ("host-save", "_enter_formal_boot_kernel", (("csrrs", f"t1,{csr},zero"), ("sd", f"t1,{host_offset}(a0)"))),
+                ("guest-save", "_boot_kernel_trap_entry", (("csrrs", f"t1,{csr},zero"), ("sd", f"t1,{guest_offset}(t0)"))),
+                ("host-restore", "_boot_kernel_trap_entry", (("ld", f"t1,{host_offset}(t0)"), ("csrrw", f"zero,{csr},t1"))),
+                ("guest-restore", "_restore_formal_boot_kernel", (("ld", f"t1,{guest_offset}(t0)"), ("csrrw", f"zero,{csr},t1"))),
+            ):
+                with self.subTest(csr=csr, path=label):
+                    pcs = self.function_pcs(function)
+                    matches = [
+                        index for index in range(len(pcs) - 1)
+                        if tuple(self.instructions[pc] for pc in pcs[index:index + 2]) == pair
+                    ]
+                    self.assertEqual(len(matches), 1, "missing exact supervisor CSR/frame swap")
+                    positions[label] = pcs[matches[0]]
+                    for pc in pcs[matches[0]:matches[0] + 2]:
+                        instructions = dict(self.instructions)
+                        instructions[pc] = ("addi", "zero,zero,0")
+                        self.assert_mutation_rejected(instructions)
+                        op, operands = self.instructions[pc]
+                        instructions[pc] = (op, operands.replace(csr, other_csr).replace(f"{guest_offset}(t0)", f"{host_offset}(t0)").replace(f"{host_offset}(a0)", f"{guest_offset}(a0)").replace(f"{host_offset}(t0)", "496(t0)"))
+                        self.assert_mutation_rejected(instructions)
+            if len(positions) == 4:
+                trap_pcs = self.function_pcs("_boot_kernel_trap_entry")
+                self.assertLess(positions["guest-save"], positions["host-restore"])
+                # The original normalizer resolves AUIPC/JALR and relaxed JAL targets.
+                trap_contract = self.baseline.split("[_boot_kernel_trap_entry]\n")[1].split("\n[")[0]
+                handler_call = "jal ra,boot_kernel_trap_handle"
+                self.assertEqual(trap_contract.count(handler_call), 1)
+                self.assertLess(trap_contract.index(f"csrrw zero,{csr},t1"), trap_contract.index(handler_call))
+                restore_pcs = self.function_pcs("_restore_formal_boot_kernel")
+                self.assertLess(positions["guest-restore"], restore_pcs[-1])
+                self.assertEqual(self.instructions[restore_pcs[-1]], ("sret", ""))
+
     def test_unconditional_jump_relaxation_preserves_exact_target_and_link_register(self):
         instructions = dict(self.instructions)
         pc = self.function_pcs("_formal_bootstrap_trap")[-1]

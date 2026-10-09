@@ -1818,6 +1818,11 @@ pub(crate) struct BootKernelTrapFrame {
     /// Guest trap metadata, distinct from the HS trap's scause/stval.
     vscause: usize,
     vstval: usize,
+    /// These supervisor CSRs have no VS replicas; swap guest values with the HS continuation.
+    scounteren: usize,
+    senvcfg: usize,
+    host_scounteren: usize,
+    host_senvcfg: usize,
 }
 
 impl BootKernelTrapFrame {
@@ -1841,6 +1846,10 @@ impl BootKernelTrapFrame {
             saved_hvip: 0,
             vscause: 0,
             vstval: 0,
+            scounteren: 0,
+            senvcfg: 0,
+            host_scounteren: 0,
+            host_senvcfg: 0,
         }
     }
 
@@ -1895,6 +1904,10 @@ const _: () = {
     assert!(core::mem::offset_of!(BootKernelTrapFrame, saved_hvip) == 0x1f0);
     assert!(core::mem::offset_of!(BootKernelTrapFrame, vscause) == 0x1f8);
     assert!(core::mem::offset_of!(BootKernelTrapFrame, vstval) == 0x200);
+    assert!(core::mem::offset_of!(BootKernelTrapFrame, scounteren) == 0x208);
+    assert!(core::mem::offset_of!(BootKernelTrapFrame, senvcfg) == 0x210);
+    assert!(core::mem::offset_of!(BootKernelTrapFrame, host_scounteren) == 0x218);
+    assert!(core::mem::offset_of!(BootKernelTrapFrame, host_senvcfg) == 0x220);
     assert!(core::mem::size_of::<BootKernelTrapFrame>() == 576);
 };
 

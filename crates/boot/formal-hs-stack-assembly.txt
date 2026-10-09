@@ -29,6 +29,10 @@ sd s10,456(a0)
 sd s11,464(a0)
 csrrs t1,sstatus,zero
 sd t1,472(a0)
+csrrs t1,scounteren,zero
+sd t1,536(a0)
+csrrs t1,senvcfg,zero
+sd t1,544(a0)
 c.mv t0,a0
 address t1,_boot_kernel_trap_entry
 csrrw zero,stvec,t1
@@ -119,6 +123,10 @@ csrrs t1,vscause,zero
 sd t1,504(t0)
 csrrs t1,vstval,zero
 sd t1,512(t0)
+csrrs t1,scounteren,zero
+sd t1,520(t0)
+csrrs t1,senvcfg,zero
+sd t1,528(t0)
 csrrs t1,hvip,zero
 sd t1,496(t0)
 csrrs t1,hstatus,zero
@@ -127,6 +135,10 @@ beq t1,zero,_formal_boot_kernel_fail
 csrrs t1,sstatus,zero
 andi t1,t1,256
 sd t1,480(t0)
+ld t1,536(t0)
+csrrw zero,scounteren,t1
+ld t1,544(t0)
+csrrw zero,senvcfg,t1
 ld sp,344(t0)
 ld ra,352(t0)
 ld gp,360(t0)
@@ -196,6 +208,10 @@ ld t1,504(t0)
 csrrw zero,vscause,t1
 ld t1,512(t0)
 csrrw zero,vstval,t1
+ld t1,520(t0)
+csrrw zero,scounteren,t1
+ld t1,528(t0)
+csrrw zero,senvcfg,t1
 csrrw zero,sscratch,t0
 ld ra,8(t0)
 ld sp,16(t0)

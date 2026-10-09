@@ -31,6 +31,11 @@ _enter_formal_boot_kernel:
     sd      s11, 0x1d0(a0)
     csrr    t1, sstatus
     sd      t1, 0x1d8(a0)
+    # Unlike the replicated VS CSRs, these registers are shared with the HS continuation.
+    csrr    t1, scounteren
+    sd      t1, 0x218(a0)
+    csrr    t1, senvcfg
+    sd      t1, 0x220(a0)
 
     mv      t0, a0
     la      t1, _boot_kernel_trap_entry
@@ -133,6 +138,10 @@ _boot_kernel_trap_entry:
     sd      t1, 0x1f8(t0)
     csrr    t1, vstval
     sd      t1, 0x200(t0)
+    csrr    t1, scounteren
+    sd      t1, 0x208(t0)
+    csrr    t1, senvcfg
+    sd      t1, 0x210(t0)
     csrr    t1, hvip
     sd      t1, 0x1f0(t0)      # Pending state belongs to this actual interrupted local.
 
@@ -146,6 +155,10 @@ _boot_kernel_trap_entry:
     sd      t1, 0x1e0(t0)
 
     # Restore the exact HS continuation; no scheduler or legacy context is consulted.
+    ld      t1, 0x218(t0)
+    csrw    scounteren, t1
+    ld      t1, 0x220(t0)
+    csrw    senvcfg, t1
     ld      sp, 0x158(t0)
     ld      ra, 0x160(t0)
     ld      gp, 0x168(t0)
@@ -222,6 +235,11 @@ _restore_formal_boot_kernel:
     csrw    vscause, t1
     ld      t1, 0x200(t0)
     csrw    vstval, t1
+    # The common restore covers both first entry (zero) and this local's trap return.
+    ld      t1, 0x208(t0)
+    csrw    scounteren, t1
+    ld      t1, 0x210(t0)
+    csrw    senvcfg, t1
     csrw    sscratch, t0
     ld      x1, 0x008(t0)
     ld      x2, 0x010(t0)
