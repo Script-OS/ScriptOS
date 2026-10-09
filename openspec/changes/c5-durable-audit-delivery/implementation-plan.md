@@ -140,6 +140,24 @@ query 的本地 Raw-call 预检按实际单遍 mapping 加最终 Ref 计算；�
 
 现有回归源码允许parent先Reply、child继续完成。child没有持有parent引用；parent Terminal或Reply consumption可使parent回收换代，原delegated reservation退款也仅对exact-generation Pending parent执行。Audit Drain释放record槽，只有exact sealed Ack释放创建序位置。因此后续全局未来工作预约必须在已准入child仍存活时保留可信根及余额，未使用promise不能因parent Terminal或4D退款自动归还。该约束归既有2.3d；此处尚未选择新字段、wire或owner，也不把现有Own调用改成Delegated。
 
+### A3 2.3f — 原 Native 栈证明与实际映射
+
+2026-10-09 reviewer审计发现原`verify_native_call_depth`统一以`FORMAL_ROOT_STACK_BYTES=131072`构造LIMIT，而M1 producer16 RootImagePlan的Stack mapping由各root policy.stack_bytes生成：PM/Audit/Block/Rng/Entropy65536，MM/Package131072，Raw524288，Assembler262144。现有Native门未消费对应plan，因而原128 KiB门通过不能单独证明64 KiB映射安全。已测Audit21840与Assembler29744仍低于其实际mapping；没有运行期溢出或guest原因证据。
+
+启动布局实际按`(sample_below(max_padding / 16) + 1) * 16`扣除随机padding，materializer保存最终`layout.initial_sp_offset`；RootImagePlan的`initial_sp_top_offset`是启动SP上界，不能当作最终SP。producer16两份workspace批准最大padding均为256，因此64/128 KiB root的最坏可用下界是65264/130800。kernel bootstrap plan的SP属于另一条启动路径。
+
+在原Native资源证明路径消费同一批准实际RootImagePlan、ELF/image身份、Stack mapping与initial SP，用`min(131072, initial_sp_top_offset - max_stack_random_padding)`核逐根结果；不新增runtime owner/栈，不提高证明门或实际policy预算，不改变sort/BLAKE3边界与未知transfer/cycle拒绝。完整SYSTEM9/NORMAL4及实际缩短/错SP/错artifact负例必须绑定原函数/AWK和新工件；只有SOURCE/投影记录不足以关闭此项。F1的source/tool冻结期间只读登记，待原guest结束后独立实施及commit/push。
+
+2026-10-09 2.3f有限验收完成：正式producer17在completed前强制接入canonical批准plan/image/完整ELF/Entry/Ready绑定和逐根SP下界；原20调用/17产物及13原Native门通过，Package126976/130800。实际六项Rust回归、六个交付helper坏输入及原AWK短界负例均按预期；新HS实际123552/131072。当前634源只变producer Python并增Rust helper，其余632继承d5；新Python verifier独立绑定，不追认新四crate host cohort或guest压力。保留实际68库102154173字节后仅清理自有native17 1598063718字节；见[证据](evidence/20261009-a3-native-stack-plan.md)。2.3g/F1/全局动态资源/M1继续OPEN。
+
+### A3 2.3g — 原栈域 boundary 名称豁免
+
+2026-10-09 reviewer指出`formal-call-depth.awk::is_boundary`无条件将所有`_end`后缀当作独立栈域。Root随后实际运行未修改的原AWK：ordinary `work_end`的128字节frame、missing SIZE、UNKNOWN indirect和self-cycle四例均被跳过，仅计entry8；去掉后缀的同frame对照按136拒绝（LIMIT16）。外部实际收据保存在`a3-call-depth-suffix-boundary-repro-v1/receipt.json`。这是通用证明缺口；目前实际SYSTEM9/kernel/HS没有此类defined FUNC命中，也没有运行时溢出证据。
+
+此项独立处理边界识别与原termination/restore定义：只允许有明确stack-domain合同的边界，不用名称后缀代替合同，不提高任何预算。补实际原AWK反例、真实原图及Native/kernel/HS验收后独立封存提交；2.3f仍只处理批准映射/SP与原Native峰值的接线。
+
+同一合同的namespace碰撞也已实际确认：声明`BOUNDARY formal_restore_leaf`后，不相关namespace的长度编码同leaf符号（128字节frame）仍被`name_matches`跳过，仅算entry8；普通不同leaf对照按136拒绝，声明exact符号对照保留原独立栈域行为。三例原AWK实跑RC0/1/0，外部收据`a3-call-depth-boundary-name-collision-repro-v1/receipt.json`与独立readback一致。该反例归现有2.3g；边界应绑定已核实际完整符号，root名称的唯一解析另保留原用途，不新增authority或泛化matcher。
+
 ### A3 2.3e — 原 Native sort 证明的源码闭包债务
 
 2.3c 新 producer-v11 的原 Package ELF/call-depth 门实际在 `formal-native-sort-bounds.py` 的 lib fingerprint 停止（RC1，尚未进入 depth 判定）；实际 ELF/source/输入前后稳定。七个原 repo fingerprint 只有 lib.rs 失配。此前提交 `f2b10e5a` 已将完整静态 composition checker 拆到共享 crate，并增加模块，原 guard 仍绑定旧 module list。失败收据必须保留，本片与2.3c业务实现分别提交。

@@ -246,8 +246,29 @@ def run(args):
            "build-std-features=compiler-builtins-mem", "--release", "--message-format=json"],
            {"RUSTFLAGS": hs_flags, "SCRIPTOS_M1_MACHINE_MANIFEST_RS": str(manifest_source)},
            [manifest_source], "boot-formal-m1", assembled / "boot-formal-m1.elf")
+    # The static Native gate consumes this exact post-ELF Manifest and actual host libraries.
+    # Its per-root limit may only tighten the original ceiling using the lowest approved SP.
+    stack_output = output / "native-stack-proof"
+    stack_verifier = ROOT / "crates/boot/verify-formal-m1-native-stacks.py"
+    stack_request = {"argv": [sys.executable, "-B", str(stack_verifier), "--artifacts", str(output),
+        "--output", str(stack_output), "--host-cargo-log", str(logs / "host-producer-stdout.txt"),
+        "--rustc", str(tools["rustc"])], "cwd": str(ROOT), "environment": environment,
+        "verifier_before": file_fact(stack_verifier)}
+    write(logs / "native-stack-proof-request.json", encoded(stack_request))
+    started = time.monotonic()
+    with (logs / "native-stack-proof-stdout.txt").open("xb") as stdout, \
+            (logs / "native-stack-proof-stderr.txt").open("xb") as stderr:
+        proof = subprocess.run(stack_request["argv"], cwd=ROOT, env=environment, stdout=stdout, stderr=stderr)
+    stack_receipt = {**stack_request, "returncode": proof.returncode,
+        "elapsed_seconds": time.monotonic() - started, "verifier_after": file_fact(stack_verifier)}
+    write(logs / "native-stack-proof-receipt.json", encoded(stack_receipt))
+    if proof.returncode or stack_receipt["verifier_before"] != stack_receipt["verifier_after"] \
+            or files() != source:
+        raise RuntimeError("Native approved Stack/SP proof failed or its inputs changed")
+    stack_fact = file_fact(stack_output / "receipt.json")
     write(output / "completed.json", encoded({"calls": calls, "source_inputs": source,
           "source_inputs_unchanged": files() == source, "runtime_admission": False,
+          "native_stack_proof": {"path": str(stack_output / "receipt.json"), **stack_fact},
           "raw_image": {"path": str(assembled / "machine.raw"), **file_fact(assembled / "machine.raw")},
           "source_sha256": digest((output / "assembled/source.bin").read_bytes())}))
 
