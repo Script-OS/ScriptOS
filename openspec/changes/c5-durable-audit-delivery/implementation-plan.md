@@ -134,6 +134,26 @@ query 的本地 Raw-call 预检按实际单遍 mapping 加最终 Ref 计算；�
 
 2026-10-09 2.3d.5实际有限验收：四组host-v33共2605通过/0失败/30 ignored、66 suites/64实际binary；全部633源before/after/frozen/current与producer16相等。最大99条65136字节batch一次Chunk/Range，完整尾部/错ID/total/short-overread拒绝及原custody/Head/CAS/exact Ack门保留。原producer20调用/17输出；新Audit原栈21840/131072、kernel51 roots、HS123552/131072、Assembler29744/131072和实际16页profile门通过。完整九root初始映射加源定义startup allowance页2541/2212/2523，对原caps4096/2560/2560；resident余37页，不宣称动态峰值。冻结后清理native16 1598063718B，输出/FW不变；host32 alias E0061、shared cfg修正与Root readback包装器失败保留。见[证据](evidence/20261009-a3-audit-window.md)，F1/全局压力/MM/A3/M1继续OPEN。
 
+### A3 2.3d.6 — 未交付 capsule 的临时背压
+
+严格 producer16 同盘重启未通过；后续独立、只读 Native v6 诊断在同一首次通过盘的副本上命中实际 kernel `create_with_audit_failure` 的 capsule 扫描耗尽分支：累计窗口检查已通过，64 个槽位均非 Vacant，原 Raw Block Read Start 返回 AuditUnavailable。该有限诊断不代签此前1800秒超时的完整根因，也不将离线合法 Raw 扫描视为 Native custody 或审计恢复验收。
+
+本片仅将该零效果拒绝改为 WouldBlock；Invocation、charge、wait source、EventId、队列和附件尚未提交。复用既有 Raw Read 的四次尝试、至多三次 yield、共享累计工作 counter 和原绝对 deadline；Audit 原 WaitMany/Drain 可释放已交付 capsule，Drain 不归还创建序窗口。真正累计满窗仍返回 AuditUnavailable 并保留 exact capacity failure 和 generation 失败，失效准入状态、权限、64槽/2048窗、wire、Write/Flush 与 custody 规则不变。当前 ABI13 §5 明确此临时背压合同。
+
+验收覆盖无效果拒绝、真实 Drain 后重新准入、满窗优先及 Drain 不退款、原 IPC/失败/Raw Read/Write/Flush 矩阵，并核实际工件的原 Native/kernel/bootstrap/restore-prefix/HS 资源门。2026-10-09有限验收完成：host36 kernel1251通过/4忽略、services322通过；当前producer19原资源门通过，其kernel与producer18一致，仅将producer16 capsule耗尽返回指令由20改为10。Native Raw在原first19停止盘副本中，原BlockRead首次零效果拒绝后close旧snapshot、一次Yield、64次真实Audit Drain commit，再以同请求/绝对deadline/完整80字节descriptor第二次Start；新snapshot只改变handle generation，原Invocation Wait/Take48/close及官方BlockServiceReply Success完成。独立851固定输入三读准入与Root完整readback通过，见[证据](evidence/20261009-a3-capsule-native-recovery.md)。共用producer19的严格首次/同盘重启由F1 2.1.2r独立通过；该编译源同时含Package d7候选，不能据此归因d6独立完成所有启动恢复。
+
+补充诊断v2在成功Raw前缀之后发生观察器1024事件溢出，由Root SIGINT停止；其receipt遗漏此控制停止，原件及更正同时保留，不把整个诊断签为PASS。已准入Raw的四次重试耗尽仍为原Provider(ResourceExhausted)，Audit自身未创建父Invocation的StartRefused仍沿原失败路径；不能声称任意拥塞可恢复。仅关闭本子片；普通水位、未来工作预约、维护/终止预留、持续压力、NORMAL与A3整体仍各自OPEN。
+
+### A3 2.3d.7 — Package MM owner-window Start 的有限背压
+
+producer18 首次严格九root启动通过，同一停止盘重启在七个Ready后进入ReadyFailed，未超时。独立公开失败摘要对应Package Memory阶段的WouldBlock；后续只读Native v2在原首次停止盘的副本中捕获其MM AcquireBulkBufferWindow Start（request1/profile1/原deadline）：实际capsule耗尽指令和restore指令均匹配当前ELF，原同一公开frame收到WouldBlock、零payload且PC只前进4字节。该诊断只定位拒绝点，未证明重试、Drain恢复或严格重启通过。
+
+Package既有四次循环只处理provider Pending，Start拒绝直接退出。本子片仅把无Invocation的规范Start WouldBlock接入同一个attempt循环：前三次拒绝后yield，复用原request/profile和一次计算的绝对deadline；第四次拒绝仍返回WouldBlock，不另设重试计数或更新deadline。Pending同样消耗该四次界，成功Start后沿原Wait/Take/close处理，已启动调用的terminal Transport/Delivery WouldBlock不得重新发起业务操作；Clock、yield及其它Start错误保持立即退出。验收覆盖混合拒绝、第四次成功/耗尽、无额外Invocation/尾yield和原错误清理，并核实际新工件资源门及Native恢复。shared acquire_bulk_window的Audit/Assembler拒绝路径、Audit自己的父Start拒绝后Drain及全局MM预留仍属后续独立债务，不混入本片。
+
+### A3 2.3d.8 / 2.3d.9 — 其余 Start 消费者债务
+
+已核shared acquire_bulk_window的Audit/Assembler仍直接传播Start拒绝；Audit自己的invoke_collecting仅在已创建Invocation的WaitOne内Drain，Start/Yield直接交给原executor。Audit主循环虽然先Drain，MM/Raw Start拒绝后的失败分支不会回到该Drain点。因此仅把Package的yield分支推广到shared helper不足以证明Audit释放槽位。2.3d.8单独处理shared MM的有限caller策略，2.3d.9处理Audit无父Invocation时的有限Drain/重新准入，按原spool尾部、同deadline、snapshot close及工作界验收。两项仅重试零payload、无Invocation的canonical Start WouldBlock；其它Start状态、非canonical回复、Clock/yield及descriptor close错误停止，已启动调用沿原清理路径。源码缺口不等于当前guest故障已命中，二项保持OPEN；MM全局预留、未来工作预约、维护净额度与满尾进度仍在2.3d整体另验。
+
 ### A3 工作关系与生命周期约束
 
 当前Raw→Block使用普通Own Start，descriptor没有delegation parent；其trace/origin/charge分别由原first-hop authority产生。sealed policy的4D reservation、Raw/Package本地累计工作界和Audit创建序窗口是三个不同账，不能用时序嵌套替代delegation或拿4D退款证明Audit空位。现有provider-held Reply经capability与live Reply/Invocation binding可认证exact call，裸caller CallId仅为隐含arena的slot/generation，不能独自作为工作关系权限。

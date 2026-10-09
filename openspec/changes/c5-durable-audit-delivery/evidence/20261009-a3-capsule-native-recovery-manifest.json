@@ -1,0 +1,958 @@
+{
+  "actual_attempts": 2,
+  "actual_member_count": 93,
+  "actual_raw_member_bytes": 213639099,
+  "actual_successful_committed_drains_before_second_start": 64,
+  "actual_yields": 1,
+  "all_original_members_stable_after_archive": true,
+  "all_parts_rejoined_and_all_members_sha256_verified": true,
+  "archive_runner_source": {
+    "bytes": 6101,
+    "mode": 420,
+    "path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/runners/a3-capsule-native-recovery-v19-archive-v1.py",
+    "sha256": "63665ce90f08a96ed3c4922b9c7ddf54085f59ccd824205ddf6f47a221221765"
+  },
+  "combined_observer_v2_root_SIGINT_stopped_after_1024_event_limit": true,
+  "compressed_stream_bytes": 10931866,
+  "compressed_stream_sha256": "b0810771a1c75d1a308090ca5ec501de2df6a6464be006ea4968e10a8e613a96",
+  "current_compiler_source_includes_separate_d7_candidate": true,
+  "decompressed_tar_stream_bytes": 213719040,
+  "elapsed_seconds": 1.446618167,
+  "excluded_later_MM_only_Luna_candidates": [
+    "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-v19-mm-recovery-diagnostic-mi-v3-analysis-v2/README.md",
+    "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-v19-mm-recovery-diagnostic-mi-v3-analysis-v2/SHA256SUMS",
+    "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-v19-mm-recovery-diagnostic-mi-v3-analysis-v2/analysis.json",
+    "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-v19-mm-recovery-diagnostic-mi-v3-analysis-v2/inputs.json",
+    "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/runners/f1-v19-mm-recovery-diagnostic-hooks-v3.py",
+    "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/runners/f1-v19-mm-recovery-diagnostic-hooks-v4.py",
+    "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/runners/f1-v19-mm-recovery-diagnostic-mi-v3.py",
+    "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/runners/f1-v19-mm-recovery-diagnostic-mi-v4.py"
+  ],
+  "gzip_stream_read_to_eof_crc_checked": true,
+  "inventory_sha256": "054517e3154dab52fb904115839b9cc6fa3402d0a148eb55fdff1a9f56fcbe99",
+  "maximum_part_bytes": 41943040,
+  "members": [
+    {
+      "archive_path": "abi/native-abi-v13.0.md",
+      "bytes": 7086,
+      "category": "current capsule backpressure contract",
+      "mode": 420,
+      "sha256": "c152c7f0671662b4ea4ff2a331a9b386921cdef8326c5b4e38762adcf6acfa19",
+      "source_path": "/Users/lordcasser/workspace/projects/ScriptOS/docs/interfaces/kernel-abi/native-abi-v13.0.md"
+    },
+    {
+      "archive_path": "additions/a3-capsule-independent-physical-readback-v1.json",
+      "bytes": 2375,
+      "category": "actual stopped finite Raw recovery or preserved failed observer/readback history",
+      "mode": 420,
+      "sha256": "cc00f8def2004d2f6a686935f1b923b2ffae7ac638cd243e49b9dfd8e81165f4",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-capsule-independent-physical-readback-v1.json"
+    },
+    {
+      "archive_path": "additions/a3-capsule-native-independent-physical-readback-v1.json",
+      "bytes": 489,
+      "category": "actual stopped finite Raw recovery or preserved failed observer/readback history",
+      "mode": 420,
+      "sha256": "09bdbce3d9c2f64ce9611a667ca71be8d0af13a7f00648bc3292be07b6909642",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-capsule-native-independent-physical-readback-v1.json"
+    },
+    {
+      "archive_path": "additions/a3-native-recovery-wire-decoder-v1/README.md",
+      "bytes": 2226,
+      "category": "actual stopped finite Raw recovery or preserved failed observer/readback history",
+      "mode": 420,
+      "sha256": "f56f65e2c5d89619d73a6fbdd90b254986f5fde491dcb44b2fad4ef0112dbd68",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-native-recovery-wire-decoder-v1/README.md"
+    },
+    {
+      "archive_path": "additions/a3-native-recovery-wire-decoder-v1/actual-wire-receipt-v1.json",
+      "bytes": 5330,
+      "category": "actual stopped finite Raw recovery or preserved failed observer/readback history",
+      "mode": 420,
+      "sha256": "2f3e3925a2a8073d7ab8348d94c0389b48f2e1d43da163af35a3f69980d3be36",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-native-recovery-wire-decoder-v1/actual-wire-receipt-v1.json"
+    },
+    {
+      "archive_path": "additions/a3-native-recovery-wire-decoder-v1/actual-wire-request-v1.json",
+      "bytes": 2661,
+      "category": "actual stopped finite Raw recovery or preserved failed observer/readback history",
+      "mode": 420,
+      "sha256": "ca051f867c2d3223389c6963e2b8e4021fa77e7fde548bd97f572c7e8b8f20cf",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-native-recovery-wire-decoder-v1/actual-wire-request-v1.json"
+    },
+    {
+      "archive_path": "additions/a3-native-recovery-wire-decoder-v1/actual-wire-stderr-v1.log",
+      "bytes": 0,
+      "category": "actual stopped finite Raw recovery or preserved failed observer/readback history",
+      "mode": 420,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-native-recovery-wire-decoder-v1/actual-wire-stderr-v1.log"
+    },
+    {
+      "archive_path": "additions/a3-native-recovery-wire-decoder-v1/actual-wire-stdout-v1.log",
+      "bytes": 88,
+      "category": "actual stopped finite Raw recovery or preserved failed observer/readback history",
+      "mode": 420,
+      "sha256": "028a06322c5a52fd49b4ed70e62c801aaaea5f7901d070aad247050f40904111",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-native-recovery-wire-decoder-v1/actual-wire-stdout-v1.log"
+    },
+    {
+      "archive_path": "additions/a3-native-recovery-wire-decoder-v1/compile-receipt.json",
+      "bytes": 76155,
+      "category": "actual stopped finite Raw recovery or preserved failed observer/readback history",
+      "mode": 420,
+      "sha256": "af0de79beaac9f7a7506428dcb849a9c8c15be8ec32b52f5dc85cc292ea68b36",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-native-recovery-wire-decoder-v1/compile-receipt.json"
+    },
+    {
+      "archive_path": "additions/a3-native-recovery-wire-decoder-v1/compile-request.json",
+      "bytes": 39121,
+      "category": "actual stopped finite Raw recovery or preserved failed observer/readback history",
+      "mode": 420,
+      "sha256": "c73692edb63bd2e832bc3533388770cbe7fce18cf3ddd89a06c73b50387b3196",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-native-recovery-wire-decoder-v1/compile-request.json"
+    },
+    {
+      "archive_path": "additions/a3-native-recovery-wire-decoder-v1/compile-stderr.log",
+      "bytes": 0,
+      "category": "actual stopped finite Raw recovery or preserved failed observer/readback history",
+      "mode": 420,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-native-recovery-wire-decoder-v1/compile-stderr.log"
+    },
+    {
+      "archive_path": "additions/a3-native-recovery-wire-decoder-v1/compile-stdout.log",
+      "bytes": 0,
+      "category": "actual stopped finite Raw recovery or preserved failed observer/readback history",
+      "mode": 420,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-native-recovery-wire-decoder-v1/compile-stdout.log"
+    },
+    {
+      "archive_path": "additions/a3-native-recovery-wire-decoder-v1/decode",
+      "bytes": 605704,
+      "category": "actual stopped finite Raw recovery or preserved failed observer/readback history",
+      "mode": 493,
+      "sha256": "752b43a4806a4525bc4a5ba33125b517c1c35f9417b24adfdc18a99afbc73b44",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-native-recovery-wire-decoder-v1/decode"
+    },
+    {
+      "archive_path": "additions/a3-native-recovery-wire-decoder-v1/decode.rs",
+      "bytes": 5064,
+      "category": "actual stopped finite Raw recovery or preserved failed observer/readback history",
+      "mode": 420,
+      "sha256": "2b039f227d019e9e2c7668bda1bce322c521474e91f7893bea5ba1dfa91e59c9",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-native-recovery-wire-decoder-v1/decode.rs"
+    },
+    {
+      "archive_path": "additions/a3-package-mm-native-independent-physical-readback-v19-scope-correction-v2.json",
+      "bytes": 427,
+      "category": "actual stopped finite Raw recovery or preserved failed observer/readback history",
+      "mode": 420,
+      "sha256": "c355118941fcc36a8ed3b4758ab52570d706fb1a94f667990dccd64983ff3eb9",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-package-mm-native-independent-physical-readback-v19-scope-correction-v2.json"
+    },
+    {
+      "archive_path": "additions/a3-package-mm-native-independent-physical-readback-v19.json",
+      "bytes": 935,
+      "category": "actual stopped finite Raw recovery or preserved failed observer/readback history",
+      "mode": 420,
+      "sha256": "7d58bc9e16ee8c98baa29e830397ec51391a17f0f2780e2819d57de0a990c5bd",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-package-mm-native-independent-physical-readback-v19.json"
+    },
+    {
+      "archive_path": "additions/f1-v19-mm-raw-recovery-failed-observer-adoption-v1.json",
+      "bytes": 5756,
+      "category": "actual stopped finite Raw recovery or preserved failed observer/readback history",
+      "mode": 420,
+      "sha256": "8f402a6719da1d0d62b38684a76b1d0353d21c27c76c985ec8d784315e526dd7",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-v19-mm-raw-recovery-failed-observer-adoption-v1.json"
+    },
+    {
+      "archive_path": "additions/f1-v19-mm-recovery-diagnostic-mi-v1/capsule-edge-stderr.log",
+      "bytes": 0,
+      "category": "actual stopped finite Raw recovery or preserved failed observer/readback history",
+      "mode": 420,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-v19-mm-recovery-diagnostic-mi-v1/capsule-edge-stderr.log"
+    },
+    {
+      "archive_path": "additions/f1-v19-mm-recovery-diagnostic-mi-v1/capsule-edge-stdout.log",
+      "bytes": 477,
+      "category": "actual stopped finite Raw recovery or preserved failed observer/readback history",
+      "mode": 420,
+      "sha256": "357e25d603c59921d197cccc04d0e06f5cca62eae2645b7e30c198e11c9109f7",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-v19-mm-recovery-diagnostic-mi-v1/capsule-edge-stdout.log"
+    },
+    {
+      "archive_path": "additions/f1-v19-mm-recovery-diagnostic-mi-v1/diagnostic-events.jsonl",
+      "bytes": 142,
+      "category": "actual stopped finite Raw recovery or preserved failed observer/readback history",
+      "mode": 420,
+      "sha256": "12c223958307b964a503e77b73138626e34de3eee76c6a158e93941695cd3052",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-v19-mm-recovery-diagnostic-mi-v1/diagnostic-events.jsonl"
+    },
+    {
+      "archive_path": "additions/f1-v19-mm-recovery-diagnostic-mi-v1/diagnostic-hooks.py",
+      "bytes": 19464,
+      "category": "actual stopped finite Raw recovery or preserved failed observer/readback history",
+      "mode": 420,
+      "sha256": "bf83d1639f356f681cab94c795307ab4b4b716bba78cace2109a1d1b397479b6",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-v19-mm-recovery-diagnostic-mi-v1/diagnostic-hooks.py"
+    },
+    {
+      "archive_path": "additions/f1-v19-mm-recovery-diagnostic-mi-v1/diagnostic-symbols.json",
+      "bytes": 2458,
+      "category": "actual stopped finite Raw recovery or preserved failed observer/readback history",
+      "mode": 420,
+      "sha256": "6fa9d822dda55de045b5779cedbb16eb6eb997c3b6429d98ee3cb932d15d4b1f",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-v19-mm-recovery-diagnostic-mi-v1/diagnostic-symbols.json"
+    },
+    {
+      "archive_path": "additions/f1-v19-mm-recovery-diagnostic-mi-v1/events.jsonl",
+      "bytes": 1840,
+      "category": "actual stopped finite Raw recovery or preserved failed observer/readback history",
+      "mode": 420,
+      "sha256": "b9e0b865356e01e670a38a389bb9bc37ddc0083bab3182414493c859df4723f8",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-v19-mm-recovery-diagnostic-mi-v1/events.jsonl"
+    },
+    {
+      "archive_path": "additions/f1-v19-mm-recovery-diagnostic-mi-v1/gdb-mi.log",
+      "bytes": 6827,
+      "category": "actual stopped finite Raw recovery or preserved failed observer/readback history",
+      "mode": 420,
+      "sha256": "6a5b8545b1e09e64f4d763303d050d7c648c2ea3239cffdf353b0376b6ea72b0",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-v19-mm-recovery-diagnostic-mi-v1/gdb-mi.log"
+    },
+    {
+      "archive_path": "additions/f1-v19-mm-recovery-diagnostic-mi-v1/kernel-symbols-stderr.log",
+      "bytes": 0,
+      "category": "actual stopped finite Raw recovery or preserved failed observer/readback history",
+      "mode": 420,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-v19-mm-recovery-diagnostic-mi-v1/kernel-symbols-stderr.log"
+    },
+    {
+      "archive_path": "additions/f1-v19-mm-recovery-diagnostic-mi-v1/kernel-symbols-stdout.log",
+      "bytes": 1141012,
+      "category": "actual stopped finite Raw recovery or preserved failed observer/readback history",
+      "mode": 420,
+      "sha256": "2ac85d8ad33059c10389373c6e1a650236fe149ff61576c18e8854684fd14a69",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-v19-mm-recovery-diagnostic-mi-v1/kernel-symbols-stdout.log"
+    },
+    {
+      "archive_path": "additions/f1-v19-mm-recovery-diagnostic-mi-v1/mi-commands.jsonl",
+      "bytes": 2110,
+      "category": "actual stopped finite Raw recovery or preserved failed observer/readback history",
+      "mode": 420,
+      "sha256": "cc8522bf793e23e1c9a443f45e8b8063fc8d9eb5e07f42d669ad40f3299aee0b",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-v19-mm-recovery-diagnostic-mi-v1/mi-commands.jsonl"
+    },
+    {
+      "archive_path": "additions/f1-v19-mm-recovery-diagnostic-mi-v1/observer-config.json",
+      "bytes": 1119,
+      "category": "actual stopped finite Raw recovery or preserved failed observer/readback history",
+      "mode": 420,
+      "sha256": "438c21c5241105ad057d1a303fbf34ac5ebc5aeadf8d08eb11601d95e3b9a603",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-v19-mm-recovery-diagnostic-mi-v1/observer-config.json"
+    },
+    {
+      "archive_path": "additions/f1-v19-mm-recovery-diagnostic-mi-v1/observer.py",
+      "bytes": 4836,
+      "category": "actual stopped finite Raw recovery or preserved failed observer/readback history",
+      "mode": 420,
+      "sha256": "f54ccff3e69bd56b4d4d92c2f7965d3cb8223d54f5fff0d6218f44ac59327433",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-v19-mm-recovery-diagnostic-mi-v1/observer.py"
+    },
+    {
+      "archive_path": "additions/f1-v19-mm-recovery-diagnostic-mi-v1/qemu.log",
+      "bytes": 4051,
+      "category": "actual stopped finite Raw recovery or preserved failed observer/readback history",
+      "mode": 420,
+      "sha256": "b8bfbfaf6b350dac48e18032c68e61c517d303f963994e7ff3cf15ee7f242f29",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-v19-mm-recovery-diagnostic-mi-v1/qemu.log"
+    },
+    {
+      "archive_path": "additions/f1-v19-mm-recovery-diagnostic-mi-v1/receipt.json",
+      "bytes": 7712,
+      "category": "actual stopped finite Raw recovery or preserved failed observer/readback history",
+      "mode": 420,
+      "sha256": "537c10ee8a2f56461831fc6f2dad485f416672623e896742f23f6e4cfa8c19bc",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-v19-mm-recovery-diagnostic-mi-v1/receipt.json"
+    },
+    {
+      "archive_path": "additions/f1-v19-mm-recovery-diagnostic-mi-v1/request.json",
+      "bytes": 260354,
+      "category": "actual stopped finite Raw recovery or preserved failed observer/readback history",
+      "mode": 420,
+      "sha256": "2ade304b03ae40872b9804dd220a8b4671473744e4a9915314e075171dee2d90",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-v19-mm-recovery-diagnostic-mi-v1/request.json"
+    },
+    {
+      "archive_path": "additions/f1-v19-mm-recovery-diagnostic-mi-v1/run.raw",
+      "bytes": 100663296,
+      "category": "actual stopped finite Raw recovery or preserved failed observer/readback history",
+      "mode": 420,
+      "sha256": "70bd06c38ee1d9b738f19a05b9078a7df285457e74847c9d09dfbec9d007216a",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-v19-mm-recovery-diagnostic-mi-v1/run.raw"
+    },
+    {
+      "archive_path": "additions/f1-v19-mm-recovery-diagnostic-mi-v2/capsule-edge-stderr.log",
+      "bytes": 0,
+      "category": "actual stopped finite Raw recovery or preserved failed observer/readback history",
+      "mode": 420,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-v19-mm-recovery-diagnostic-mi-v2/capsule-edge-stderr.log"
+    },
+    {
+      "archive_path": "additions/f1-v19-mm-recovery-diagnostic-mi-v2/capsule-edge-stdout.log",
+      "bytes": 477,
+      "category": "actual stopped finite Raw recovery or preserved failed observer/readback history",
+      "mode": 420,
+      "sha256": "357e25d603c59921d197cccc04d0e06f5cca62eae2645b7e30c198e11c9109f7",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-v19-mm-recovery-diagnostic-mi-v2/capsule-edge-stdout.log"
+    },
+    {
+      "archive_path": "additions/f1-v19-mm-recovery-diagnostic-mi-v2/diagnostic-events.jsonl",
+      "bytes": 1197039,
+      "category": "actual stopped finite Raw recovery or preserved failed observer/readback history",
+      "mode": 420,
+      "sha256": "5a455d4327ff48a2a9f9eba69c01ab4c78a70dadc2d987b4e4a6ae333fb10bf8",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-v19-mm-recovery-diagnostic-mi-v2/diagnostic-events.jsonl"
+    },
+    {
+      "archive_path": "additions/f1-v19-mm-recovery-diagnostic-mi-v2/diagnostic-hooks.py",
+      "bytes": 19594,
+      "category": "actual stopped finite Raw recovery or preserved failed observer/readback history",
+      "mode": 420,
+      "sha256": "0841fac2a6457bf90a3d1a5fad5f7056c8236cc32460be7c014441aaec3b775e",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-v19-mm-recovery-diagnostic-mi-v2/diagnostic-hooks.py"
+    },
+    {
+      "archive_path": "additions/f1-v19-mm-recovery-diagnostic-mi-v2/diagnostic-symbols.json",
+      "bytes": 2458,
+      "category": "actual stopped finite Raw recovery or preserved failed observer/readback history",
+      "mode": 420,
+      "sha256": "6fa9d822dda55de045b5779cedbb16eb6eb997c3b6429d98ee3cb932d15d4b1f",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-v19-mm-recovery-diagnostic-mi-v2/diagnostic-symbols.json"
+    },
+    {
+      "archive_path": "additions/f1-v19-mm-recovery-diagnostic-mi-v2/events.jsonl",
+      "bytes": 2139,
+      "category": "actual stopped finite Raw recovery or preserved failed observer/readback history",
+      "mode": 420,
+      "sha256": "e1ca866406daa8e53c7d66ad47516dcb46b27fd829345c1278939a360c2b7a70",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-v19-mm-recovery-diagnostic-mi-v2/events.jsonl"
+    },
+    {
+      "archive_path": "additions/f1-v19-mm-recovery-diagnostic-mi-v2/gdb-mi.log",
+      "bytes": 2631242,
+      "category": "actual stopped finite Raw recovery or preserved failed observer/readback history",
+      "mode": 420,
+      "sha256": "361f8be33d813ded73e8516b8a1576389b8a0d097cbdf235e6bddece20572494",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-v19-mm-recovery-diagnostic-mi-v2/gdb-mi.log"
+    },
+    {
+      "archive_path": "additions/f1-v19-mm-recovery-diagnostic-mi-v2/kernel-symbols-stderr.log",
+      "bytes": 0,
+      "category": "actual stopped finite Raw recovery or preserved failed observer/readback history",
+      "mode": 420,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-v19-mm-recovery-diagnostic-mi-v2/kernel-symbols-stderr.log"
+    },
+    {
+      "archive_path": "additions/f1-v19-mm-recovery-diagnostic-mi-v2/kernel-symbols-stdout.log",
+      "bytes": 1141012,
+      "category": "actual stopped finite Raw recovery or preserved failed observer/readback history",
+      "mode": 420,
+      "sha256": "2ac85d8ad33059c10389373c6e1a650236fe149ff61576c18e8854684fd14a69",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-v19-mm-recovery-diagnostic-mi-v2/kernel-symbols-stdout.log"
+    },
+    {
+      "archive_path": "additions/f1-v19-mm-recovery-diagnostic-mi-v2/mi-commands.jsonl",
+      "bytes": 685807,
+      "category": "actual stopped finite Raw recovery or preserved failed observer/readback history",
+      "mode": 420,
+      "sha256": "eed1863f5e3efbecca621c7dc0be15de15d23de2b448fcfdb286d43cb946e7bb",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-v19-mm-recovery-diagnostic-mi-v2/mi-commands.jsonl"
+    },
+    {
+      "archive_path": "additions/f1-v19-mm-recovery-diagnostic-mi-v2/observer-config.json",
+      "bytes": 1119,
+      "category": "actual stopped finite Raw recovery or preserved failed observer/readback history",
+      "mode": 420,
+      "sha256": "438c21c5241105ad057d1a303fbf34ac5ebc5aeadf8d08eb11601d95e3b9a603",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-v19-mm-recovery-diagnostic-mi-v2/observer-config.json"
+    },
+    {
+      "archive_path": "additions/f1-v19-mm-recovery-diagnostic-mi-v2/observer.py",
+      "bytes": 4836,
+      "category": "actual stopped finite Raw recovery or preserved failed observer/readback history",
+      "mode": 420,
+      "sha256": "f54ccff3e69bd56b4d4d92c2f7965d3cb8223d54f5fff0d6218f44ac59327433",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-v19-mm-recovery-diagnostic-mi-v2/observer.py"
+    },
+    {
+      "archive_path": "additions/f1-v19-mm-recovery-diagnostic-mi-v2/qemu.log",
+      "bytes": 4051,
+      "category": "actual stopped finite Raw recovery or preserved failed observer/readback history",
+      "mode": 420,
+      "sha256": "ef36ee1cf531fb3c21dc2bf3cf93f5c313f879b7774d115738e2fffbcb3b3cb5",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-v19-mm-recovery-diagnostic-mi-v2/qemu.log"
+    },
+    {
+      "archive_path": "additions/f1-v19-mm-recovery-diagnostic-mi-v2/receipt.json",
+      "bytes": 7955,
+      "category": "actual stopped finite Raw recovery or preserved failed observer/readback history",
+      "mode": 420,
+      "sha256": "842dc9b3731502005b5888d029f2717ddfa1765a70ece6059173fb90327163e5",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-v19-mm-recovery-diagnostic-mi-v2/receipt.json"
+    },
+    {
+      "archive_path": "additions/f1-v19-mm-recovery-diagnostic-mi-v2/request.json",
+      "bytes": 260354,
+      "category": "actual stopped finite Raw recovery or preserved failed observer/readback history",
+      "mode": 420,
+      "sha256": "d1acb37fb38131f58d8f78b4d49b5a410006aef26cec891b1ad26c4554f05a6d",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-v19-mm-recovery-diagnostic-mi-v2/request.json"
+    },
+    {
+      "archive_path": "additions/f1-v19-mm-recovery-diagnostic-mi-v2/run.raw",
+      "bytes": 100663296,
+      "category": "actual stopped finite Raw recovery or preserved failed observer/readback history",
+      "mode": 420,
+      "sha256": "d0f78397e9936c9ce22f6b672ccc3da6bcc065a2a38284d6ab32f188496b8a5c",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-v19-mm-recovery-diagnostic-mi-v2/run.raw"
+    },
+    {
+      "archive_path": "additions/f1-v19-mm-recovery-diagnostic-v2-root-stop.json",
+      "bytes": 448,
+      "category": "actual stopped finite Raw recovery or preserved failed observer/readback history",
+      "mode": 420,
+      "sha256": "6d3d36d6238e0fca0911a032eb192e90fadba84639086049430ece7c711ee884",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-v19-mm-recovery-diagnostic-v2-root-stop.json"
+    },
+    {
+      "archive_path": "additions/f1-v19-raw-read-recovery-adoption-stderr-v1.log",
+      "bytes": 252,
+      "category": "actual stopped finite Raw recovery or preserved failed observer/readback history",
+      "mode": 420,
+      "sha256": "f16f636e69ce4b454a01a6fe5e80fdef4afa6b8649a2cd11da03edc4bc213404",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-v19-raw-read-recovery-adoption-stderr-v1.log"
+    },
+    {
+      "archive_path": "additions/f1-v19-raw-read-recovery-adoption-stderr-v2.log",
+      "bytes": 0,
+      "category": "actual stopped finite Raw recovery or preserved failed observer/readback history",
+      "mode": 420,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-v19-raw-read-recovery-adoption-stderr-v2.log"
+    },
+    {
+      "archive_path": "additions/f1-v19-raw-read-recovery-adoption-stdout-v1.log",
+      "bytes": 0,
+      "category": "actual stopped finite Raw recovery or preserved failed observer/readback history",
+      "mode": 420,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-v19-raw-read-recovery-adoption-stdout-v1.log"
+    },
+    {
+      "archive_path": "additions/f1-v19-raw-read-recovery-adoption-stdout-v2.log",
+      "bytes": 2233,
+      "category": "actual stopped finite Raw recovery or preserved failed observer/readback history",
+      "mode": 420,
+      "sha256": "2169ef7e161e19cbe2b06d512ef01d9ece5b658f14019b138e3c47ddae17f346",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-v19-raw-read-recovery-adoption-stdout-v2.log"
+    },
+    {
+      "archive_path": "additions/f1-v19-raw-read-recovery-adoption-v2.json",
+      "bytes": 9580,
+      "category": "actual stopped finite Raw recovery or preserved failed observer/readback history",
+      "mode": 420,
+      "sha256": "3fc485d46ef9c8d05990c628a7ea1bc93dcf1e7358b4ebffed844f0f4a7f2a21",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-v19-raw-read-recovery-adoption-v2.json"
+    },
+    {
+      "archive_path": "additions/repository-target/os-review-20261008/a3-raw-native-recovery-v19-independent-v1/reader-attempt-1-result.json",
+      "bytes": 404,
+      "category": "actual stopped finite Raw recovery or preserved failed observer/readback history",
+      "mode": 384,
+      "sha256": "41e476daab4253cc56cce82a7d6fc1ddf777d3abc4bccd278e2c783c2eb50275",
+      "source_path": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261008/a3-raw-native-recovery-v19-independent-v1/reader-attempt-1-result.json"
+    },
+    {
+      "archive_path": "additions/repository-target/os-review-20261008/a3-raw-native-recovery-v19-independent-v1/reader-attempt-1.py",
+      "bytes": 21121,
+      "category": "actual stopped finite Raw recovery or preserved failed observer/readback history",
+      "mode": 384,
+      "sha256": "d80596c4abf3e0657a5426b65621501882a5be55ca7964ce43f39ec9f222c0ef",
+      "source_path": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261008/a3-raw-native-recovery-v19-independent-v1/reader-attempt-1.py"
+    },
+    {
+      "archive_path": "additions/repository-target/os-review-20261008/a3-raw-native-recovery-v19-independent-v1/reader-attempt-2-result.json",
+      "bytes": 304,
+      "category": "actual stopped finite Raw recovery or preserved failed observer/readback history",
+      "mode": 384,
+      "sha256": "b96bd870e12b3dd461084edcd40ce22b696399665be059f98fafb1ff7cf40112",
+      "source_path": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261008/a3-raw-native-recovery-v19-independent-v1/reader-attempt-2-result.json"
+    },
+    {
+      "archive_path": "additions/repository-target/os-review-20261008/a3-raw-native-recovery-v19-independent-v1/reader-attempt-2.py",
+      "bytes": 21315,
+      "category": "actual stopped finite Raw recovery or preserved failed observer/readback history",
+      "mode": 384,
+      "sha256": "4912606f61c7a913d1c27c9d1bfb9df9bcaa7d9eaf2480d267bdb847eddb8a4e",
+      "source_path": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261008/a3-raw-native-recovery-v19-independent-v1/reader-attempt-2.py"
+    },
+    {
+      "archive_path": "additions/repository-target/os-review-20261008/a3-raw-native-recovery-v19-independent-v1/reader.py",
+      "bytes": 21483,
+      "category": "actual stopped finite Raw recovery or preserved failed observer/readback history",
+      "mode": 384,
+      "sha256": "a19e9f9dd4c26d180559792749ef7a26d1398cf0459084f417b7866804b45f07",
+      "source_path": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261008/a3-raw-native-recovery-v19-independent-v1/reader.py"
+    },
+    {
+      "archive_path": "additions/repository-target/os-review-20261008/a3-raw-native-recovery-v19-independent-v1/report.json",
+      "bytes": 335112,
+      "category": "actual stopped finite Raw recovery or preserved failed observer/readback history",
+      "mode": 384,
+      "sha256": "7776f8e83c4b5128cb062375372ed8c2ae1557490e93e3ed5c89f7fc0ec7c12e",
+      "source_path": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261008/a3-raw-native-recovery-v19-independent-v1/report.json"
+    },
+    {
+      "archive_path": "additions/repository-target/os-review-20261008/f1-v16-capsule-full-independent-v6-reader.py",
+      "bytes": 11535,
+      "category": "actual stopped finite Raw recovery or preserved failed observer/readback history",
+      "mode": 420,
+      "sha256": "178d173768742f5f782d7b8af554185c7d60059a2fd5665448297733a7ff97d8",
+      "source_path": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261008/f1-v16-capsule-full-independent-v6-reader.py"
+    },
+    {
+      "archive_path": "additions/repository-target/os-review-20261008/f1-v16-capsule-full-independent-v6-report.json",
+      "bytes": 28327,
+      "category": "actual stopped finite Raw recovery or preserved failed observer/readback history",
+      "mode": 384,
+      "sha256": "b0b9d3761c7c7cd04a35cf2c89630327ff681689c304ba27da9c9f2637a6f675",
+      "source_path": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261008/f1-v16-capsule-full-independent-v6-report.json"
+    },
+    {
+      "archive_path": "additions/runners/f1-v19-mm-recovery-diagnostic-hooks-v1.py",
+      "bytes": 9243,
+      "category": "actual stopped finite Raw recovery or preserved failed observer/readback history",
+      "mode": 420,
+      "sha256": "85ce592309ed3e95528048e978e2be5af2ee0bd6a7b69f9d7b33316ff99e7ba7",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/runners/f1-v19-mm-recovery-diagnostic-hooks-v1.py"
+    },
+    {
+      "archive_path": "additions/runners/f1-v19-mm-recovery-diagnostic-hooks-v2.py",
+      "bytes": 9427,
+      "category": "actual stopped finite Raw recovery or preserved failed observer/readback history",
+      "mode": 420,
+      "sha256": "bf179e32c85b70d142310fe3042b97c280b7382670b3274b14e0e5fd643524d9",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/runners/f1-v19-mm-recovery-diagnostic-hooks-v2.py"
+    },
+    {
+      "archive_path": "additions/runners/f1-v19-mm-recovery-diagnostic-mi-v1.py",
+      "bytes": 13821,
+      "category": "actual stopped finite Raw recovery or preserved failed observer/readback history",
+      "mode": 420,
+      "sha256": "778060ef9ccde2a6077a178fbe438b41353fd5715f3528e582cfc5c18f9d1131",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/runners/f1-v19-mm-recovery-diagnostic-mi-v1.py"
+    },
+    {
+      "archive_path": "additions/runners/f1-v19-mm-recovery-diagnostic-mi-v2.py",
+      "bytes": 13981,
+      "category": "actual stopped finite Raw recovery or preserved failed observer/readback history",
+      "mode": 420,
+      "sha256": "0b51f729d6f7f64fd9fb52c3f1e33b34aedd1a0c5707ebcfee83a18f69d43cb1",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/runners/f1-v19-mm-recovery-diagnostic-mi-v2.py"
+    },
+    {
+      "archive_path": "additions/runners/f1-v19-raw-read-recovery-diagnostic-hooks-v1.py",
+      "bytes": 10220,
+      "category": "actual stopped finite Raw recovery or preserved failed observer/readback history",
+      "mode": 420,
+      "sha256": "ef38834219ec744228af51d99ab6f59e6a9163c63056333c775f0b21ecff6f74",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/runners/f1-v19-raw-read-recovery-diagnostic-hooks-v1.py"
+    },
+    {
+      "archive_path": "additions/runners/f1-v19-raw-read-recovery-diagnostic-hooks-v2.py",
+      "bytes": 10166,
+      "category": "actual stopped finite Raw recovery or preserved failed observer/readback history",
+      "mode": 420,
+      "sha256": "6f623dac61024c3ea32173a3b2c08532cf21151fd1252454bc8c46de7a2403e5",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/runners/f1-v19-raw-read-recovery-diagnostic-hooks-v2.py"
+    },
+    {
+      "archive_path": "additions/runners/f1-v19-raw-recovery-adopt-v1.py",
+      "bytes": 9569,
+      "category": "actual stopped finite Raw recovery or preserved failed observer/readback history",
+      "mode": 420,
+      "sha256": "6a7c11509a04d35e54ae3ff8ba371a32bf1b758013423e2460f95d952cb6a90a",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/runners/f1-v19-raw-recovery-adopt-v1.py"
+    },
+    {
+      "archive_path": "additions/runners/f1-v19-raw-recovery-adopt-v2.py",
+      "bytes": 9685,
+      "category": "actual stopped finite Raw recovery or preserved failed observer/readback history",
+      "mode": 420,
+      "sha256": "1d5ab0098e644e2ebefa3b96b91389fa158e47d05834239f74e71aa017236571",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/runners/f1-v19-raw-recovery-adopt-v2.py"
+    },
+    {
+      "archive_path": "archive-tools/a3-capsule-native-recovery-v19-archive-v1.py",
+      "bytes": 6101,
+      "category": "actual Root archive source",
+      "mode": 420,
+      "sha256": "63665ce90f08a96ed3c4922b9c7ddf54085f59ccd824205ddf6f47a221221765",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/runners/a3-capsule-native-recovery-v19-archive-v1.py"
+    },
+    {
+      "archive_path": "archive-tools/seal_evidence_system9_v2.py",
+      "bytes": 4744,
+      "category": "actual Root archive source",
+      "mode": 420,
+      "sha256": "b6371a23ed2517b112ba0a435d6e46a159b4dc44cc2878e630ed17d17b039dc4",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/runners/seal_evidence_system9_v2.py"
+    },
+    {
+      "archive_path": "committed-dependency/20261009-f1-system9-restart-manifest.json",
+      "bytes": 607756,
+      "category": "exact F1 dependency manifest; payload parts reused",
+      "mode": 420,
+      "sha256": "2cc07f5f83b3d792e73e8a16992724c20eac9536c10c486829e15cb95d0990e8",
+      "source_path": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/c5-native-application-launch/evidence/20261009-f1-system9-restart-manifest.json"
+    },
+    {
+      "archive_path": "committed-dependency/root-f1-seal-receipt.json",
+      "bytes": 408,
+      "category": "actual Root F1 seal receipt",
+      "mode": 420,
+      "sha256": "02a98af538ce669cf3cd56127da07d0317c4e5b555209f4827d61bb275351cd1",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-system9-v19-restart-archive-work-v2/receipt.json"
+    },
+    {
+      "archive_path": "curation-history/a3-capsule-native-recovery-v19-closure-draft-v1/README.md",
+      "bytes": 3690,
+      "category": "UNRUN Luna inventory; Root excludes eight later MM-only draft additions",
+      "mode": 420,
+      "sha256": "7e001609717859543b23d07dd891509c7b0f8378c1ec69aacea081f172414189",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-capsule-native-recovery-v19-closure-draft-v1/README.md"
+    },
+    {
+      "archive_path": "curation-history/a3-capsule-native-recovery-v19-closure-draft-v1/SHA256SUMS",
+      "bytes": 165,
+      "category": "UNRUN Luna inventory; Root excludes eight later MM-only draft additions",
+      "mode": 420,
+      "sha256": "42a67566d9f2714f8140f15b6a06a66477d9d5a598088dc87345fcfefce6c402",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-capsule-native-recovery-v19-closure-draft-v1/SHA256SUMS"
+    },
+    {
+      "archive_path": "curation-history/a3-capsule-native-recovery-v19-closure-draft-v1/candidate-members.json",
+      "bytes": 74510,
+      "category": "UNRUN Luna inventory; Root excludes eight later MM-only draft additions",
+      "mode": 420,
+      "sha256": "ce3fc7b851e231d7cc275e1c2b704390b36bbcc39f65ea236a29876820438fca",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-capsule-native-recovery-v19-closure-draft-v1/candidate-members.json"
+    },
+    {
+      "archive_path": "dependency-independent/f1-v19-archive-independent-v1/reader-attempt-1-result.json",
+      "bytes": 934,
+      "category": "independent exact F1 archive dependency admission and preserved reader preparations",
+      "mode": 384,
+      "sha256": "932c9453bcce1a0e1304a9b55c02a459653607849e0ebf747fdc11386b2ffb7b",
+      "source_path": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261008/f1-v19-archive-independent-v1/reader-attempt-1-result.json"
+    },
+    {
+      "archive_path": "dependency-independent/f1-v19-archive-independent-v1/reader-attempt-1.py",
+      "bytes": 16175,
+      "category": "independent exact F1 archive dependency admission and preserved reader preparations",
+      "mode": 384,
+      "sha256": "442724ef2017d30dc610d08b5442eb3abba6ea4d4810e99b51025678989dbe67",
+      "source_path": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261008/f1-v19-archive-independent-v1/reader-attempt-1.py"
+    },
+    {
+      "archive_path": "dependency-independent/f1-v19-archive-independent-v1/reader-attempt-2-result.json",
+      "bytes": 342,
+      "category": "independent exact F1 archive dependency admission and preserved reader preparations",
+      "mode": 384,
+      "sha256": "0110eafb62c1ef9e141f3a49acadd937f96ffd2d6983a4c29934734b0bde2110",
+      "source_path": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261008/f1-v19-archive-independent-v1/reader-attempt-2-result.json"
+    },
+    {
+      "archive_path": "dependency-independent/f1-v19-archive-independent-v1/reader-attempt-2.py",
+      "bytes": 17079,
+      "category": "independent exact F1 archive dependency admission and preserved reader preparations",
+      "mode": 384,
+      "sha256": "de3f21614ef3bfa3ac43d4bfdd69d53528773f446d5ab8585c5b573e6d8bd814",
+      "source_path": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261008/f1-v19-archive-independent-v1/reader-attempt-2.py"
+    },
+    {
+      "archive_path": "dependency-independent/f1-v19-archive-independent-v1/reader.py",
+      "bytes": 17225,
+      "category": "independent exact F1 archive dependency admission and preserved reader preparations",
+      "mode": 384,
+      "sha256": "c3cc7e60c616511c40ae80afc678bb8dd8977c23faffa1795aae9d51d2048971",
+      "source_path": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261008/f1-v19-archive-independent-v1/reader.py"
+    },
+    {
+      "archive_path": "dependency-independent/f1-v19-archive-independent-v1/report.json",
+      "bytes": 753956,
+      "category": "independent exact F1 archive dependency admission and preserved reader preparations",
+      "mode": 384,
+      "sha256": "2779bc5a9a4fc870ff0913d2a544eb708850e896433878d1ccddcaf0450acb10",
+      "source_path": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261008/f1-v19-archive-independent-v1/report.json"
+    },
+    {
+      "archive_path": "evidence-note/20261009-a3-capsule-native-recovery.md",
+      "bytes": 3940,
+      "category": "Root finite d6 note before seal appendix",
+      "mode": 420,
+      "sha256": "c303a79b90164c3e39c79e479a5db97832bd75cbf24d06f986482f34e0f5599b",
+      "source_path": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/c5-durable-audit-delivery/evidence/20261009-a3-capsule-native-recovery.md"
+    },
+    {
+      "archive_path": "host-independent/a3-capsule-host-independent-v36-reader.py",
+      "bytes": 11092,
+      "category": "independent d6 host/source admission",
+      "mode": 420,
+      "sha256": "c66191db42b5b1626bf83a6c801ab3c727d28e49c6e0e329779c667d830f4f4a",
+      "source_path": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261008/a3-capsule-host-independent-v36-reader.py"
+    },
+    {
+      "archive_path": "host-independent/a3-capsule-host-independent-v36-report.json",
+      "bytes": 376446,
+      "category": "independent d6 host/source admission",
+      "mode": 384,
+      "sha256": "a55b25fcd204a04247ae4499e8ac0fa8340afccd9a4ec48f2e7c9846290e479b",
+      "source_path": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261008/a3-capsule-host-independent-v36-report.json"
+    },
+    {
+      "archive_path": "openspec-contract/implementation-plan.md",
+      "bytes": 45552,
+      "category": "d6 completed limited scope; d7/d8/d9 remain separate work",
+      "mode": 420,
+      "sha256": "696d2d29f43da7249dafa1ac66688e09163ca816a340caaa209ad33cd68e2d60",
+      "source_path": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/c5-durable-audit-delivery/implementation-plan.md"
+    },
+    {
+      "archive_path": "openspec-contract/tasks.md",
+      "bytes": 11318,
+      "category": "d6 completed limited scope; d7/d8/d9 remain separate work",
+      "mode": 420,
+      "sha256": "97112d196458acb38aac1de14fa929559b218c6e05cfc3ef3fda8e663fdbebdd",
+      "source_path": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/c5-durable-audit-delivery/tasks.md"
+    },
+    {
+      "archive_path": "root-readback/a3-raw-and-mm-v3-independent-physical-readback-v1.json",
+      "bytes": 734908,
+      "category": "Root full stopped readback; MM portion explicitly not admitted by d6",
+      "mode": 420,
+      "sha256": "ca22f19a4d60fb7187934b0e37ed1d2de4ff370998c8d9a8243dbfe8e2b6d793",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-raw-and-mm-v3-independent-physical-readback-v1.json"
+    },
+    {
+      "archive_path": "root-readback/f1-v19-archive-independent-physical-readback-v2.json",
+      "bytes": 867355,
+      "category": "Root full stopped readback; MM portion explicitly not admitted by d6",
+      "mode": 420,
+      "sha256": "c74b592d7539b3b48986ce14465c955ccdc32f214c0866d3451b9247dac3acad",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-v19-archive-independent-physical-readback-v2.json"
+    },
+    {
+      "archive_path": "root-readback/f1-v19-mm-raw-failed-observer-signed-satp-correction-v2.json",
+      "bytes": 2032,
+      "category": "Root full stopped readback; MM portion explicitly not admitted by d6",
+      "mode": 420,
+      "sha256": "2fcf0bf7c56e370dde894036bcc8e26a7461414596bed853d7a9e328be34e495",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-v19-mm-raw-failed-observer-signed-satp-correction-v2.json"
+    }
+  ],
+  "parts": [
+    {
+      "bytes": 10931866,
+      "path": "openspec/changes/c5-durable-audit-delivery/evidence/20261009-a3-capsule-native-recovery.tar.gz.part-001",
+      "sha256": "b0810771a1c75d1a308090ca5ec501de2df6a6464be006ea4968e10a8e613a96"
+    }
+  ],
+  "payload_member_count": 92,
+  "reused_exact_F1_dependency": {
+    "manifest": {
+      "bytes": 607756,
+      "mode": 420,
+      "mtime_ns": 1791528889489546985,
+      "sha256": "2cc07f5f83b3d792e73e8a16992724c20eac9536c10c486829e15cb95d0990e8",
+      "source_path": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/c5-native-application-launch/evidence/20261009-f1-system9-restart-manifest.json"
+    },
+    "manifest_status": {
+      "actual_member_count": 1148,
+      "all_parts_rejoined_and_all_members_sha256_verified": true,
+      "compressed_stream_bytes": 64522843,
+      "compressed_stream_sha256": "04d6b38d45835aa0bdba424f35dca333de90cea9ff3d34d4ee3f4b2fb08beff7",
+      "gzip_stream_read_to_eof_crc_checked": true,
+      "payload_member_count": 1147
+    },
+    "parts": [
+      {
+        "archive_path": "openspec/changes/c5-native-application-launch/evidence/20261009-f1-system9-restart.tar.gz.part-001",
+        "bytes": 41943040,
+        "manifest_sha256": "ae9c73457dc558b2f9c8956545e700ffa1c07e56d9a7e034ff050b73b3f2adf9",
+        "matches_manifest": true,
+        "mode": 420,
+        "sha256": "ae9c73457dc558b2f9c8956545e700ffa1c07e56d9a7e034ff050b73b3f2adf9",
+        "source_path": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/c5-native-application-launch/evidence/20261009-f1-system9-restart.tar.gz.part-001"
+      },
+      {
+        "archive_path": "openspec/changes/c5-native-application-launch/evidence/20261009-f1-system9-restart.tar.gz.part-002",
+        "bytes": 22579803,
+        "manifest_sha256": "8219aea1c7e28927e51f02ba029c4686990d3b71d4e63c1268be858885047931",
+        "matches_manifest": true,
+        "mode": 420,
+        "sha256": "8219aea1c7e28927e51f02ba029c4686990d3b71d4e63c1268be858885047931",
+        "source_path": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/c5-native-application-launch/evidence/20261009-f1-system9-restart.tar.gz.part-002"
+      }
+    ],
+    "receipt": {
+      "actual_member_count": 1148,
+      "compressed_stream_bytes": 64522843,
+      "manifest_path": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/c5-native-application-launch/evidence/20261009-f1-system9-restart-manifest.json",
+      "manifest_sha256": "2cc07f5f83b3d792e73e8a16992724c20eac9536c10c486829e15cb95d0990e8",
+      "temporary_full_archive_removed_after_verification": true,
+      "verified": true
+    },
+    "receipt_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-system9-v19-restart-archive-work-v2/receipt.json",
+    "reused_member_count": 17,
+    "reused_members": [
+      {
+        "archive_path": "f1-first-v19-independent-physical-readback-v1.json",
+        "bytes": 1445,
+        "mode": 420,
+        "sha256": "edf6e6fd58bf51d047fa7907c62009a8a5a754bec47f1396c404a7cf4f36fe78",
+        "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-first-v19-independent-physical-readback-v1.json"
+      },
+      {
+        "archive_path": "f1-second-v19-independent-physical-readback-v1.json",
+        "bytes": 302978,
+        "mode": 420,
+        "sha256": "22eb7eb1da778629ff52bbe67d978339de06e6dc3ca9f195a17590651eed8316",
+        "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-second-v19-independent-physical-readback-v1.json"
+      },
+      {
+        "archive_path": "f1-system9-v19-restart-chain-adoption-v1.json",
+        "bytes": 14181,
+        "mode": 420,
+        "sha256": "5039cbc6a6e6d4f4c4c59e5dbd96e73f30837296120e1b425faaf90d88ee1e6e",
+        "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-system9-v19-restart-chain-adoption-v1.json"
+      },
+      {
+        "archive_path": "repository/target/os-review-20261008/f1-first-v19-independent-admission-v1/report.json",
+        "bytes": 278431,
+        "mode": 384,
+        "sha256": "c08d1fcaefeb0bca3eb1333899959f844421abd0caf4aa05d64dcdadcff5d831",
+        "source_path": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261008/f1-first-v19-independent-admission-v1/report.json"
+      },
+      {
+        "archive_path": "repository/target/os-review-20261008/f1-second-v19-independent-admission-v1/report.json",
+        "bytes": 286039,
+        "mode": 384,
+        "sha256": "456344dbde787adb89ef2b784433ffb935360be3970a3ce285d11adf11f6c4e5",
+        "source_path": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261008/f1-second-v19-independent-admission-v1/report.json"
+      },
+      {
+        "archive_path": "runs/kernel-host-v36/actual-executed-binaries.json",
+        "bytes": 1628,
+        "mode": 420,
+        "sha256": "8fe5297aa40185c61d0f1c756936686cbe21351de5ccca59306cc0011a103f20",
+        "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/runs/kernel-host-v36/actual-executed-binaries.json"
+      },
+      {
+        "archive_path": "runs/kernel-host-v36/receipt.json",
+        "bytes": 2869,
+        "mode": 420,
+        "sha256": "22abff1c34edb2fd875ab9843e40477db756d7e5c10280fa81f9b4af82146e38",
+        "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/runs/kernel-host-v36/receipt.json"
+      },
+      {
+        "archive_path": "runs/kernel-host-v36/request.json",
+        "bytes": 2734,
+        "mode": 420,
+        "sha256": "cdf7c0ae16d7fc319caf753b5c4b4f88a00a79c4ae8fb0ce6a8890e132c59548",
+        "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/runs/kernel-host-v36/request.json"
+      },
+      {
+        "archive_path": "runs/kernel-host-v36/stderr.log",
+        "bytes": 326,
+        "mode": 420,
+        "sha256": "426b374bd75e430f8d2c0db757f055394b36f6476c5b32994eba2960a322d3f2",
+        "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/runs/kernel-host-v36/stderr.log"
+      },
+      {
+        "archive_path": "runs/kernel-host-v36/stdout.log",
+        "bytes": 495675,
+        "mode": 420,
+        "sha256": "411840d205459ecae3bfc10eda38b26cd869cf3be4b1abd10777438f2b44ad4d",
+        "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/runs/kernel-host-v36/stdout.log"
+      },
+      {
+        "archive_path": "runs/kernel-host-v36/test-binaries/sos_kernel-14dd7214168af4f6",
+        "bytes": 58558040,
+        "mode": 493,
+        "sha256": "1dc9d88f3dd7ad08d26037b791306295788ce7cf192e164bc22029747b0afdd8",
+        "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/runs/kernel-host-v36/test-binaries/sos_kernel-14dd7214168af4f6"
+      },
+      {
+        "archive_path": "runs/services-host-v36/actual-executed-binaries.json",
+        "bytes": 1750,
+        "mode": 420,
+        "sha256": "aa2ba7a7a3dbfdd3544a77c74ac20c34e173454c0cec4aa14df4584e22632c61",
+        "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/runs/services-host-v36/actual-executed-binaries.json"
+      },
+      {
+        "archive_path": "runs/services-host-v36/receipt.json",
+        "bytes": 2912,
+        "mode": 420,
+        "sha256": "894d6f0509974c8fb55a3e80e303f3c05ebc02bd5840e734c9534655743d88c7",
+        "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/runs/services-host-v36/receipt.json"
+      },
+      {
+        "archive_path": "runs/services-host-v36/request.json",
+        "bytes": 2776,
+        "mode": 420,
+        "sha256": "5f0b47259b31ba07b0e6f33e62ef3f4231cc790ba2c80bef797aa2923b3b49d2",
+        "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/runs/services-host-v36/request.json"
+      },
+      {
+        "archive_path": "runs/services-host-v36/stderr.log",
+        "bytes": 242,
+        "mode": 420,
+        "sha256": "2c3f2d89a0d0677f63883d95c20517347f3fea7416796fd7fc2c5903e6f6bc82",
+        "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/runs/services-host-v36/stderr.log"
+      },
+      {
+        "archive_path": "runs/services-host-v36/stdout.log",
+        "bytes": 95425,
+        "mode": 420,
+        "sha256": "518668ee7cf7807aa7b4f19937b0b3d67c31e3da183c3ba8cf6288d38c705b12",
+        "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/runs/services-host-v36/stdout.log"
+      },
+      {
+        "archive_path": "runs/services-host-v36/test-binaries/scriptos_system_services-b1a3f5f12e6076c5",
+        "bytes": 17333864,
+        "mode": 493,
+        "sha256": "71abaa9e0a56bffa587caa990672518d5d5dbe638cd91e1e370f02a3feb86f91",
+        "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/runs/services-host-v36/test-binaries/scriptos_system_services-b1a3f5f12e6076c5"
+      }
+    ]
+  },
+  "root_raw_readback": {
+    "bytes": 9580,
+    "mode": 420,
+    "path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-v19-raw-read-recovery-adoption-v2.json",
+    "sha256": "3fc485d46ef9c8d05990c628a7ea1bc93dcf1e7358b4ebffed844f0f4a7f2a21"
+  },
+  "scope": "A3 2.3d.6 finite capsule refusal and original Raw BlockRead recovery only",
+  "source634_current_producer19_exact": true,
+  "strict_first_second_reused_from_F1_not_attributed_only_to_d6": true,
+  "whole_diagnostic_MM_full_pressure_or_M1_accepted": false
+}

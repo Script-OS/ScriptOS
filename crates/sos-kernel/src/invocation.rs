@@ -2024,7 +2024,9 @@ impl<
             .audit_slots
             .iter()
             .position(|slot| matches!(slot, InvocationAuditSlot::Vacant))
-            .ok_or(KernelStatus::AuditUnavailable)?;
+            // Drain releases these capsules without acknowledging the cumulative window.
+            // No Invocation or reservation exists yet, so this is recoverable backpressure.
+            .ok_or(KernelStatus::WouldBlock)?;
         let charge_owner = delegation
             .map(|(_, (_, context, _))| context.charge_owner)
             .unwrap_or(binding.caller);
@@ -4686,6 +4688,79 @@ mod tests {
     }
 
     #[test]
+    fn undrained_audit_capsules_backpressure_without_refunding_the_window() {
+        let mut waits = Core::new();
+        let mut arena = InvocationArena::<1>::with_audit_capacity_for_test(2, &mut waits);
+        let source = arena.audit_admission.unwrap().2;
+        let expected = binding(
+            object(HandleType::Process, 1),
+            object(HandleType::Process, 2),
+            object(HandleType::Endpoint, 3),
+            9,
+            Deadline::new(100, 6),
+        );
+        let mut authority = InvocationAuthority::new(&mut arena, &mut waits);
+        let first = authority.create(expected, Deadline::new(1, 6)).unwrap();
+        authority
+            .publish_dispatched(first, Deadline::new(2, 6))
+            .unwrap();
+        authority.cancel(first, Deadline::new(3, 6)).unwrap();
+        authority.release(first);
+
+        let slots = authority.arena.slots;
+        let InvocationAuditSlot::Terminal(capsule) = authority.arena.audit_slots[0] else {
+            panic!("the completed invocation must retain its undrained record");
+        };
+        let window = authority.arena.audit_window;
+        let charges = authority.arena.charge_slots;
+        let readiness = authority.waits.source_snapshot(source).unwrap();
+        let mut failure = None;
+        assert_eq!(
+            authority.create_with_audit_failure(expected, None, Deadline::new(4, 6), &mut failure),
+            Err(KernelStatus::WouldBlock)
+        );
+        assert_eq!(failure, None);
+        assert!(authority.arena.slots == slots);
+        assert!(matches!(
+            authority.arena.audit_slots[0],
+            InvocationAuditSlot::Terminal(record) if record == capsule
+        ));
+        assert!(authority.arena.audit_window == window);
+        assert!(authority.arena.charge_slots == charges);
+        assert_eq!(authority.arena.next_audit_event_sequence, 2);
+        assert_eq!(authority.waits.source_snapshot(source), Ok(readiness));
+
+        assert_eq!(
+            authority.take_terminal_audit().unwrap().context.audit_trace.sequence,
+            1
+        );
+        let second = authority.create(expected, Deadline::new(5, 6)).unwrap();
+        authority
+            .publish_dispatched(second, Deadline::new(6, 6))
+            .unwrap();
+        authority.cancel(second, Deadline::new(7, 6)).unwrap();
+        authority.release(second);
+        // The full cumulative window takes precedence even when the capsule is also occupied.
+        assert_eq!(
+            authority.create_with_audit_failure(expected, None, Deadline::new(8, 6), &mut failure),
+            Err(KernelStatus::AuditUnavailable)
+        );
+        let full = failure.unwrap();
+        assert_eq!(full.capacity(), 2);
+        assert_eq!(full.acknowledged_cut(), 0);
+        assert_eq!(full.attempted_sequence(), 3);
+        assert_eq!(
+            authority.take_terminal_audit().unwrap().context.audit_trace.sequence,
+            2
+        );
+        assert_eq!(
+            authority.create_with_audit_failure(expected, None, Deadline::new(9, 6), &mut failure),
+            Err(KernelStatus::AuditUnavailable)
+        );
+        assert_eq!(failure, Some(full));
+    }
+
+    #[test]
     fn non_cumulative_create_rejection_does_not_emit_audit_capacity_failure() {
         let mut waits = Core::new();
         let mut arena = InvocationArena::<1>::with_audit_capacity_for_test(64, &mut waits);
@@ -4796,7 +4871,7 @@ mod tests {
         let mut failure = None;
         assert_eq!(
             authority.create_with_audit_failure(expected, None, Deadline::new(5, 6), &mut failure,),
-            Err(KernelStatus::AuditUnavailable)
+            Err(KernelStatus::WouldBlock)
         );
         assert_eq!(failure, None);
     }
@@ -5212,7 +5287,7 @@ mod tests {
         assert_eq!(authority.audit_occupancy(), 1);
         assert_eq!(
             authority.create(expected, Deadline::new(5, 6)),
-            Err(KernelStatus::AuditUnavailable)
+            Err(KernelStatus::WouldBlock)
         );
 
         let record = authority.take_terminal_audit().unwrap();

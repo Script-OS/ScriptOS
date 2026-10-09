@@ -12486,7 +12486,7 @@ mod tests {
                 invoke_request(caller, send_handle, 7),
                 Deadline::new(20, 1),
             ),
-            Err(KernelStatus::AuditUnavailable)
+            Err(KernelStatus::WouldBlock)
         );
         assert_eq!(caller_table.occupied(), occupied);
         drop(ipc);
@@ -12507,6 +12507,43 @@ mod tests {
             );
         }
         assert_eq!(audit.take_terminal_audit(), Err(KernelStatus::WouldBlock));
+        drop(audit);
+        let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+        ipc.send(
+            &mut caller_table,
+            &mut provider_table,
+            &mut objects,
+            &Policy,
+            &life,
+            invoke_request(caller, send_handle, 7),
+            Deadline::new(20, 1),
+        )
+        .unwrap();
+        assert!(matches!(
+            ipc.receive(
+                &mut provider_table,
+                &mut objects,
+                provider_endpoint,
+                provider,
+                Deadline::new(30, 1),
+                RevocationStamp::new(40, 7),
+            ),
+            Ok(ReceiveResult::Delivered {
+                reply: RawHandle::INVALID,
+                ..
+            })
+        ));
+        assert_eq!(caller_table.occupied(), occupied);
+        drop(ipc);
+        assert_eq!(
+            InvocationAuthority::new(&mut invocations, &mut waits)
+                .take_terminal_audit()
+                .unwrap()
+                .context
+                .audit_trace
+                .sequence,
+            7
+        );
     }
 
     #[test]

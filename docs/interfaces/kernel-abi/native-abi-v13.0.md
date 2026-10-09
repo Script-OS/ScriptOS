@@ -93,3 +93,15 @@ Raw 原 authenticated origin/domain 门不因物理 store 相同而放宽；NORM
 本 wire 合同不证明实际 SYSTEM9/NORMAL4 producer、原生 ELF、完整资源核算或双 VM guest
 已完成。OpenSpec B1 2.5 的联合实现与运行验收记录是独立证据；仅修改 decoder 或 PM mock
 不能关闭该任务。
+
+## 5. 未交付审计记录的临时背压
+
+InvokeStart/Send 的审计累计窗口检查通过，但有限的未交付 capsule 槽均已占用时，
+返回 `WouldBlock(10)`。该拒绝在 Invocation、charge reservation、wait source、队列和
+附件效果前发生，不分配 EventId、不改变累计窗口，也不发布 `AuditCapacityFailure`。
+调用方只能沿同一 deadline 和已有有限重试预算等待；Audit 成功 Drain 可释放 capsule
+槽位，Drain 不确认持久提交，也不退款累计窗口。
+
+累计窗口真正耗尽仍返回 `AuditUnavailable(20)`，保持精确容量失败事实及 generation
+失败处理；未绑定、失效或不一致的审计准入状态同样不变。普通 Invocation/Send 成功、
+Terminal、custody close、Seal/Ack 和 D90 合同不因临时背压改变。
