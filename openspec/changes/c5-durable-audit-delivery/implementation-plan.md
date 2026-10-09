@@ -232,3 +232,17 @@ Package既有四次循环只处理provider Pending，Start拒绝直接退出。�
 ### A3 2.3d.9 — 无父 Invocation 的实现检查点，Native恢复仍OPEN
 
 Audit request-local拒绝标记仅允许原MM/Raw canonical Start WouldBlock在descriptor Close成功后、原unused spool尾部Drain并Yield；复用原四次attempt及同absolute end，满尾/其它错误/未知效果停止，部分成功Drain在后续错误时仍累计。host41 services331/0/0、重新核完整source closure后的producer22原Native13/kernel51/bootstrap/restore-prefix/HS门通过；严格首次SYSTEM9的21事件及完整12成员父盘通过。当前fresh诊断v1超时OPEN，真实first22父盘诊断v2在Package Ready前失败，均没有目标Audit恢复样本；2.3d.9保持OPEN。先独立保存实现/原失败历史与证据，再沿原Package内存owner处理实际阻断点，不混入本片或签作strict current22 restart/持续压力/M1；见[证据](evidence/20261009-a3-audit-start-drain.md)。
+
+### A3 2.3d.10 — Heap业务预算与已确定终局收束
+
+producer22实际v2的Package Ready前摘要只绑定Heap/exhaustion5/step3/phase6：原第64poll的Take接受matching canonical reply，推进Close；Failed(Pending)同落点，不能推出definitive结果或Close成功。现有helper立即因业务poll界停止，已取确定reply也缺少随后Close的机会。这一终局边界作为原A3 MM/heap有限成本前置独立处理，Ready后query的可失败内存仍归package-query-memory-lifecycle。
+
+按权威[memory-service正文](../../../docs/architecture/system-services/memory-service.md#native-heap-helper-的终局收束上限2026-10-09d122-补充)及[D122补充](../../../docs/decisions/D122-native-runtime-heap.md#2026-10-09-补充有限-helper-的确定终局-close)，保持64次普通单syscall poll，只允许一次额外原终局Close，总上限65syscall。只由原AnonymousMemory自身的owned pending状态核准：当前Close、原有效Invocation、descriptor已闭、cached definitive reply且无poison。不得使用diagnostic 3/6作为生产授权；Pending/unknown/未Take完/poison无此收束资格。唯一Close成功后通过原NativeHeap::poll_with的Completed完成exact backing finish/abort，失败保留原request/句柄/quarantine，不刷新end或重放。finish_pending仍核entry expected request。allocation在末端仅从原committed storage纯分配；不得调用可prepare/begin新Commit的slow path，即使Reserve已完成而payload尚未committed也保持预算失败。原MM身份、映射、quota及bootstrap machine授权不变。
+
+验收按真实TrapCall/descriptor/result解码覆盖第64Take/第65唯一Close、Pending无额外call、Close失败无rollback、Capacity definitive终局的原abort、Reserve完成后不新Commit和committed storage纯分配；实际producer与原Native/栈门单独绑定。此有限修复不宣布旧v2因果已消除、实际Heap恢复、query容量拒绝后继续服务、d9恢复或持续压力通过。
+
+d10有限验收已完成：host42 runtime41/services336、producer23原Native13/kernel51/bootstrap/restore-prefix/HS门及独立源码/产物读回通过，628确切源成员复用、六Rust源码变化；原Package峰126976/130800，独占target清理1598517659字节。仅关闭d10实现/资源门，当前23严格first/restart、真实Heap65Close恢复和d9仍OPEN；见[证据](evidence/20261009-a3-heap-terminal-close.md)。
+
+### A3 2.3h — 当前allocator profile的文档版本
+
+review agent在1.1/d10只读核对中发现：当前mem::PAGE为32KiB，memory-service的当前profile段也给出8个VS页、2MiB含64个AllocationPage；同文另有16×4KiB与32个AllocationPage旧叙述，D122和架构索引仍保留64KiB历史profile而缺明确取代关系。本项只追溯既有实现/验收来源并统一文档算术与版本链，不新增profile或ABI，不改allocator/mapping/退款实现。它不阻塞d10，也不以文档差异推断运行期缺陷；独立有限核对与提交前保持OPEN。

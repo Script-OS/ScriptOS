@@ -96,6 +96,16 @@ impl<'a> NativeHeap<'a> {
         self.alloc_layout(layout)
     }
 
+    /// Allocate solely from existing committed backing. `None` needs additional backing;
+    /// this method cannot prepare a change or begin an MM request.
+    pub fn alloc_committed_layout(&mut self, layout: Layout) -> Result<Option<NonNull<u8>>, Error> {
+        match self.active()?.alloc_layout(layout) {
+            Ok(pointer) => Ok(Some(pointer)),
+            Err(mem::Error::Exhausted) => Ok(None),
+            Err(error) => Err(Error::Allocator(error)),
+        }
+    }
+
     /// The aligned allocation path uses the same exact Reserve/Commit request stream as `alloc`.
     /// An unsupported layout never starts a new backing transaction.
     pub fn alloc_layout(&mut self, layout: Layout) -> Result<NonNull<u8>, Error> {
@@ -234,6 +244,21 @@ impl<'a> NativeHeap<'a> {
                 crate::trap::invoke(call)
             })
         }
+    }
+
+    /// Finish one already decoded definitive terminal by closing its owned Invocation.
+    /// `None` performs no call; a failed Close retains the original request and backing state.
+    ///
+    /// # Safety
+    /// The same executor, mapping and payload lifetime contract as [`Self::poll_with`] applies.
+    pub unsafe fn finish_terminal_with(
+        &mut self,
+        execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
+    ) -> Option<Result<Progress, Error>> {
+        if !self.memory.terminal_reply_pending() {
+            return None;
+        }
+        Some(unsafe { self.poll_with(execute) })
     }
 
     /// # Safety

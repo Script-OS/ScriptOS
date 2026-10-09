@@ -52,3 +52,22 @@ first-class heap 与 ScriptOS Process/operation lifecycle 的 bulk closure 自�
 D122 不取代 D13 或 D93–D98 的三层内存权威，而是在其下补齐此前未定义的 Native block
 allocator 层。它取代 `crates/mem` 旧 README 中“只借三个思想并停止”、8-byte header 和
 single-hart/caller-arena 作为长期边界的描述；这些只可作为当前实现历史，不能约束目标。
+
+## 2026-10-09 补充：有限 helper 的确定终局 Close
+
+本补充将权威手册中历史Package helper的“最多64次单syscall poll”总上限取代为
+**64次普通poll，加至多一次已确定终局的原Invocation Close；syscall总上限65**。
+每次普通poll仍至多一条syscall。完整合同见
+[`memory-service.md` 的终局收束上限](../architecture/system-services/memory-service.md#native-heap-helper-的终局收束上限2026-10-09d122-补充)，
+实施与验收归[c5 A3 2.3d.10](../../openspec/changes/c5-durable-audit-delivery/implementation-plan.md#a3-23d10--heap业务预算与已确定终局收束)。
+
+理由是确定reply已经Take成功时，原client仍须Close其Invocation才可交付Completed，
+完成或撤销allocator的exact backing change。预算恰好落在Take末端不应阻止这一步有界
+收束。额外调用仅由原client持有的Close phase、有效Invocation、已闭descriptor、
+matching cached definitive reply与无poison状态准入；不使用diagnostic数字作生产授权。
+Pending或未知效果没有资格，Close失败保留原custody并立即返回，不能扩大重试预算。
+
+allocation尾部只从已committed storage分配，不可再prepare/begin Commit；
+finish-pending只完成进入时的exact request。原request high water、deadline、mapping、
+quota、D90与未知效果quarantine合同保持。本补充定义目标行为，历史64poll验收不追认
+为65call验收，也不代表Ready后query容量恢复、真实Native Heap恢复或全局压力已通过。

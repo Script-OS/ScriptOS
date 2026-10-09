@@ -42,6 +42,7 @@ struct FakeMm {
     fail_reserve: bool,
     unknown: bool,
     take_would_block: usize,
+    pending_replies: usize,
     calls: usize,
 }
 
@@ -62,6 +63,7 @@ impl FakeMm {
             fail_reserve: false,
             unknown: false,
             take_would_block: 0,
+            pending_replies: 0,
             calls: 0,
         }
     }
@@ -166,7 +168,10 @@ impl FakeMm {
                     self.take_would_block -= 1;
                     return Err(KernelCallError::Kernel(KernelStatus::WouldBlock));
                 }
-                let reply = if self.fail_reserve {
+                let reply = if self.pending_replies != 0 {
+                    self.pending_replies -= 1;
+                    Reply::Failed(Status::Pending)
+                } else if self.fail_reserve {
                     self.fail_reserve = false;
                     Reply::Failed(Status::CapacityExceeded)
                 } else if self.unknown {
@@ -565,5 +570,163 @@ fn reporting_helper_names_entered_phase_when_progress_limit_lands_on_step_3() {
         assert_eq!(driven.phase, 1);
         assert_eq!(calls, 64);
         assert_eq!(heap.pending_request(), pending);
+    });
+}
+
+#[test]
+fn allocate_reporting_closes_exact_terminal_reserve_but_does_not_begin_commit() {
+    with_heap(|heap, mm, _arena| {
+        // Reserve has no descriptor: 30 TakeResult-WouldBlock retries place its definitive
+        // Take at poll 64. The only allowed extra syscall is its owned Invocation Close.
+        mm.take_would_block = 30;
+        let layout = Layout::from_size_align(16, 1).unwrap();
+        let driven =
+            unsafe { allocate_layout_reporting(heap, layout, &mut |call| mm.execute(call)) }
+                .unwrap_err();
+        assert_eq!(
+            driven.error,
+            KernelCallError::Kernel(KernelStatus::ResourceExhausted)
+        );
+        assert_eq!(driven.exhaustion, 5);
+        assert_eq!(mm.calls, 65);
+        assert_eq!(mm.starts, [4]); // The new allocation may not start a Commit.
+        assert_eq!(heap.pending_request(), None); // Exact Reserve completed.
+        assert_eq!(heap.committed_bytes(), 0);
+        let after_terminal_close = mm.calls;
+        assert_eq!(heap.alloc_committed_layout(layout), Ok(None));
+        assert_eq!(
+            mm.calls, after_terminal_close,
+            "Ok(None) may not begin Commit"
+        );
+        assert_eq!(mm.starts, [4]);
+    });
+}
+
+#[test]
+fn allocate_reporting_uses_terminal_commit_close_then_returns_the_committed_pointer() {
+    with_heap(|heap, mm, _arena| {
+        unsafe { finish_pending_reporting(heap, &mut |call| mm.execute(call)) }
+            .unwrap_or_else(|driven| panic!("{:?}", driven.error)); // Initial Reserve.
+        let calls_before = mm.calls;
+        mm.take_would_block = 29; // Commit TakeResult succeeds on poll 64.
+        let layout = Layout::from_size_align(16, 1).unwrap();
+        let pointer =
+            unsafe { allocate_layout_reporting(heap, layout, &mut |call| mm.execute(call)) }
+                .unwrap_or_else(|driven| panic!("{:?}", driven.error));
+        assert_eq!(mm.calls, calls_before + 65);
+        assert_eq!(mm.starts, [4, 5]); // Reserve and the exact allocation Commit only.
+        assert_eq!(heap.committed_bytes(), PAGE);
+
+        let after_commit = mm.calls;
+        let another = heap
+            .alloc_committed_layout(Layout::from_size_align(16, 1).unwrap())
+            .expect("already committed backing lookup")
+            .expect("already committed backing supplies this allocation");
+        assert_eq!(mm.calls, after_commit);
+        unsafe { heap.dealloc(pointer) }.unwrap();
+        unsafe { heap.dealloc(another) }.unwrap();
+    });
+}
+
+#[test]
+fn pending_at_poll_64_cannot_consume_the_terminal_close_extension() {
+    with_heap(|heap, mm, _arena| {
+        // Reserve Takes occur at calls 4, 9, ..., 64. Each provider Pending is closed and
+        // replayed within the ordinary 64 polls; the final cached reply is still nondefinitive.
+        mm.pending_replies = 13;
+        let driven = unsafe {
+            allocate_layout_reporting(heap, Layout::from_size_align(16, 1).unwrap(), &mut |call| {
+                mm.execute(call)
+            })
+        }
+        .unwrap_err();
+        assert_eq!(
+            driven.error,
+            KernelCallError::Kernel(KernelStatus::ResourceExhausted)
+        );
+        assert_eq!(driven.exhaustion, 5);
+        assert_eq!(mm.calls, 64);
+        assert_eq!(mm.starts.len(), 13);
+        assert!(matches!(
+            heap.pending_request(),
+            Some(Request::ReserveAnonymous { .. })
+        ));
+        assert_eq!(heap.committed_bytes(), 0);
+    });
+}
+
+#[test]
+fn finish_pending_reporting_finishes_only_its_exact_terminal_request() {
+    with_heap(|heap, mm, _arena| {
+        unsafe { finish_pending_reporting(heap, &mut |call| mm.execute(call)) }
+            .unwrap_or_else(|driven| panic!("{:?}", driven.error)); // Complete Reserve.
+        assert_eq!(heap.alloc(16), Err(NativeHeapError::Pending));
+        let expected = heap.pending_request().unwrap();
+        let calls_before = mm.calls;
+        mm.take_would_block = 29;
+        unsafe { finish_pending_reporting(heap, &mut |call| mm.execute(call)) }
+            .unwrap_or_else(|driven| panic!("{:?}", driven.error));
+        assert_eq!(mm.calls, calls_before + 65);
+        assert_eq!(mm.starts, [4, 5]);
+        assert_eq!(heap.pending_request(), None);
+        assert_eq!(heap.committed_bytes(), PAGE);
+        assert_eq!(mm.started, Some(expected));
+        assert!(matches!(expected, Request::CommitAnonymous { .. }));
+
+        let after = mm.calls;
+        assert_eq!(
+            unsafe { finish_pending_reporting(heap, &mut |call| mm.execute(call)) }
+                .unwrap_err()
+                .error,
+            KernelCallError::NonCanonicalSuccess
+        );
+        assert_eq!(mm.calls, after, "idle finish must not create a request");
+    });
+}
+
+#[test]
+fn allocate_reporting_terminal_close_failure_keeps_exact_commit_pending() {
+    with_heap(|heap, mm, _arena| {
+        unsafe { finish_pending_reporting(heap, &mut |call| mm.execute(call)) }
+            .unwrap_or_else(|driven| panic!("{:?}", driven.error)); // Complete initial Reserve.
+        assert_eq!(heap.alloc(16), Err(NativeHeapError::Pending));
+        let expected = heap.pending_request().unwrap();
+        let stats_before = heap.stats();
+        let committed_before = heap.committed_bytes();
+        let calls_before = mm.calls;
+        mm.take_would_block = 29; // Definitive Commit Take lands on poll 64.
+        let mut injected_close_calls = 0;
+
+        let driven = unsafe {
+            allocate_layout_reporting(heap, Layout::from_size_align(16, 1).unwrap(), &mut |call| {
+                let decoded = decode_request(call.call() as u64, call.words()).unwrap();
+                let is_original_invocation_close = matches!(
+                    decoded,
+                    DecodedKernelRequest::CapInvoke(cap)
+                        if cap.target == mm.invocation
+                            && cap.control.operation().0 == META_OPERATION_CLOSE.0
+                );
+                if is_original_invocation_close {
+                    mm.calls += 1;
+                    injected_close_calls += 1;
+                    Err(KernelCallError::Kernel(KernelStatus::AuditUnavailable))
+                } else {
+                    mm.execute(call)
+                }
+            })
+        }
+        .unwrap_err();
+
+        assert_eq!(
+            driven.error,
+            KernelCallError::Kernel(KernelStatus::AuditUnavailable)
+        );
+        assert_eq!(driven.exhaustion, 0);
+        assert_eq!(injected_close_calls, 1);
+        assert_eq!(mm.calls, calls_before + 65);
+        assert_eq!(mm.starts, [4, 5]); // No 66th business Start.
+        assert_eq!(heap.pending_request(), Some(expected));
+        assert_eq!(heap.committed_bytes(), committed_before);
+        assert_eq!(heap.stats(), stats_before);
     });
 }

@@ -232,3 +232,129 @@ fn frontend_control_storage_is_bounded_and_no_page_array_lives_inside_it() {
     assert!(core::mem::size_of::<NativeHeap<'static>>() < 2048);
     assert!(core::mem::size_of::<AnonymousMemory>() < 512);
 }
+
+fn poll_heap_exactly(heap: &mut NativeHeap<'_>, mm: &mut FakeMm, count: usize) {
+    for _ in 0..count {
+        let before = mm.calls;
+        let _ = unsafe { heap.poll_with(&mut |call| mm.execute(call)) };
+        assert_eq!(
+            mm.calls,
+            before + 1,
+            "each heap poll must execute one TrapCall"
+        );
+    }
+}
+
+#[test]
+fn terminal_close_success_finishes_exact_commit_and_allows_only_committed_allocations() {
+    with_heap(1, |heap, mm| {
+        drive(heap, mm); // Complete the initial Reserve.
+        assert_eq!(heap.alloc(16), Err(Error::Pending));
+        let request = heap.pending_request().unwrap();
+        let calls_before = mm.calls;
+        mm.take_would_block = 29;
+        poll_heap_exactly(heap, mm, 64);
+        assert_eq!(mm.calls, calls_before + 64);
+
+        let completed = unsafe { heap.finish_terminal_with(&mut |call| mm.execute(call)) };
+        assert!(matches!(
+            completed,
+            Some(Ok(Progress::Completed {
+                request: got,
+                reply: Reply::Committed { .. },
+            })) if got == request
+        ));
+        assert_eq!(mm.calls, calls_before + 65);
+        assert_eq!(heap.pending_request(), None);
+        assert_eq!(heap.committed_bytes(), PAGE);
+
+        let after_close = mm.calls;
+        let second = heap
+            .alloc_committed_layout(Layout::from_size_align(16, 1).unwrap())
+            .expect("existing committed page lookup")
+            .expect("existing committed page supplies this allocation");
+        assert_eq!(
+            mm.calls, after_close,
+            "committed allocation starts no MM request"
+        );
+        assert_eq!(mm.starts.len(), 2); // Reserve plus this exact Commit.
+        unsafe { heap.dealloc(second) }.unwrap();
+    });
+}
+
+#[test]
+fn terminal_close_failure_keeps_exact_commit_and_does_not_finish_or_replay() {
+    with_heap(1, |heap, mm| {
+        drive(heap, mm);
+        assert_eq!(heap.alloc(16), Err(Error::Pending));
+        let request = heap.pending_request().unwrap();
+        let calls_before = mm.calls;
+        mm.take_would_block = 29;
+        poll_heap_exactly(heap, mm, 64);
+        mm.invocation_close_failures = 1;
+
+        let result = unsafe { heap.finish_terminal_with(&mut |call| mm.execute(call)) };
+        assert!(matches!(
+            result,
+            Some(Err(Error::Memory(crate::memory::Error::Kernel(
+                KernelCallError::Kernel(KernelStatus::AuditUnavailable)
+            ))))
+        ));
+        assert_eq!(mm.calls, calls_before + 65);
+        assert_eq!(heap.pending_request(), Some(request));
+        assert_eq!(heap.committed_bytes(), 0);
+        assert!(heap.active().unwrap().pending_change().is_some());
+        assert_eq!(mm.starts.len(), 2);
+    });
+}
+
+#[test]
+fn terminal_close_capacity_reply_aborts_the_real_pending_backing_change() {
+    with_heap(1, |heap, mm| {
+        drive(heap, mm);
+        assert_eq!(heap.alloc(16), Err(Error::Pending));
+        let request = heap.pending_request().unwrap();
+        mm.take_would_block = 29;
+        mm.responses.push_back(Ok(Status::CapacityExceeded));
+        poll_heap_exactly(heap, mm, 64);
+
+        let completed = unsafe { heap.finish_terminal_with(&mut |call| mm.execute(call)) };
+        assert!(matches!(
+            completed,
+            Some(Ok(Progress::Completed {
+                request: got,
+                reply: Reply::Failed(Status::CapacityExceeded),
+            })) if got == request
+        ));
+        assert_eq!(heap.pending_request(), None);
+        assert_eq!(heap.committed_bytes(), 0);
+        assert_eq!(heap.stats().requested_bytes, 0);
+        assert!(heap.active().unwrap().pending_change().is_none());
+        assert_eq!(mm.starts.len(), 2);
+    });
+}
+
+#[test]
+fn pending_terminal_reply_gets_no_sixty_fifth_close() {
+    with_heap(1, |heap, mm| {
+        drive(heap, mm);
+        assert_eq!(heap.alloc(16), Err(Error::Pending));
+        let request = heap.pending_request().unwrap();
+        let calls_before = mm.calls;
+        let closes_before = mm.invocation_closes;
+        mm.take_would_block = 29;
+        mm.responses.push_back(Ok(Status::Pending));
+        poll_heap_exactly(heap, mm, 64);
+        assert_eq!(heap.pending_request(), Some(request));
+        let at_limit = mm.calls;
+        assert_eq!(at_limit, calls_before + 64);
+        assert_eq!(
+            unsafe { heap.finish_terminal_with(&mut |call| mm.execute(call)) },
+            None
+        );
+        assert_eq!(mm.calls, at_limit);
+        assert_eq!(mm.invocation_closes, closes_before);
+        assert_eq!(mm.starts.len(), 2);
+        assert_eq!(heap.committed_bytes(), 0);
+    });
+}

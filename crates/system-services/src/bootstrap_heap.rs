@@ -33,8 +33,8 @@ pub struct DrivenHeapError {
     pub phase: u32,
 }
 
-/// Allocate a layout without initializing its payload, driving at most one NativeHeap poll per
-/// step, and report which ResourceExhausted arm failed.
+/// Allocate a layout without initializing its payload, driving at most 64 normal polls and one
+/// already definitive terminal Close, and report which ResourceExhausted arm failed.
 ///
 /// # Safety
 /// `heap` must own wired control storage and the exact C4 MM request stream for this caller.
@@ -60,30 +60,7 @@ pub unsafe fn allocate_layout_reporting(
             match heap.alloc_layout(layout) {
                 Ok(pointer) => return Ok(pointer),
                 Err(NativeHeapError::Pending) => {}
-                Err(NativeHeapError::Allocator(_)) => {
-                    return Err(DrivenHeapError {
-                        error: KernelCallError::Kernel(KernelStatus::ResourceExhausted),
-                        exhaustion: 1,
-                        step: 0,
-                        phase: 0,
-                    })
-                }
-                Err(NativeHeapError::Memory(error)) => {
-                    return Err(DrivenHeapError {
-                        error: memory_error_status(error),
-                        exhaustion: 0,
-                        step: 0,
-                        phase: 0,
-                    })
-                }
-                Err(NativeHeapError::WrongPhase) => {
-                    return Err(DrivenHeapError {
-                        error: KernelCallError::NonCanonicalSuccess,
-                        exhaustion: 0,
-                        step: 0,
-                        phase: 0,
-                    })
-                }
+                Err(error) => return Err(allocation_error(error)),
             }
         }
 
@@ -104,6 +81,21 @@ pub unsafe fn allocate_layout_reporting(
                     });
                 }
             }
+        }
+    }
+    if let Some(Progress::Completed { reply, .. }) =
+        unsafe { finish_terminal_reporting(heap, execute) }?
+    {
+        if let MmSystemMemoryReply::Failed(status) = reply {
+            return Err(provider_exhaustion_error(status));
+        }
+    }
+    if heap.pending_request().is_none() {
+        match heap.alloc_committed_layout(layout) {
+            Ok(Some(pointer)) => return Ok(pointer),
+            // The business budget is consumed. Do not prepare another Commit to fill the gap.
+            Ok(None) => {}
+            Err(error) => return Err(allocation_error(error)),
         }
     }
     let step = heap.last_step();
@@ -210,7 +202,8 @@ pub unsafe fn dealloc_and_decommit_reporting(
 /// ResourceExhausted arm failed.
 ///
 /// The result is successful only for an exact `Progress::Completed` carrying the request that
-/// was pending on entry.  An idle heap, a mismatched completion, or an exhausted transient
+/// was pending on entry. At most 64 normal polls and one already definitive terminal Close
+/// are allowed. An idle heap, a mismatched completion, or an exhausted transient
 /// budget is an error; no new request is started and an unknown request remains pending.
 ///
 /// # Safety
@@ -255,6 +248,17 @@ pub unsafe fn finish_pending_reporting(
             }
         }
     }
+    if let Some(Progress::Completed { request, reply }) =
+        unsafe { finish_terminal_reporting(heap, execute) }?
+    {
+        if request != expected {
+            return Err(allocation_error(NativeHeapError::WrongPhase));
+        }
+        if let MmSystemMemoryReply::Failed(status) = reply {
+            return Err(provider_exhaustion_error(status));
+        }
+        return Ok(());
+    }
     let step = heap.last_step();
     Err(DrivenHeapError {
         error: KernelCallError::Kernel(KernelStatus::ResourceExhausted),
@@ -267,7 +271,8 @@ pub unsafe fn finish_pending_reporting(
 /// Finish only the exact request already pending in `heap`; the exhaustion arm is not reported.
 ///
 /// The result is successful only for an exact `Progress::Completed` carrying the request that
-/// was pending on entry.  An idle heap, a mismatched completion, or an exhausted transient
+/// was pending on entry. At most 64 normal polls and one already definitive terminal Close
+/// are allowed. An idle heap, a mismatched completion, or an exhausted transient
 /// budget is an error; no new request is started and an unknown request remains pending.
 ///
 /// # Safety
@@ -278,6 +283,42 @@ pub unsafe fn finish_pending_with(
     execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
 ) -> Result<(), KernelCallError> {
     unsafe { finish_pending_reporting(heap, execute) }.map_err(|driven| driven.error)
+}
+
+// A separate one-call terminal tail cannot spend another business attempt or replay.
+unsafe fn finish_terminal_reporting(
+    heap: &mut NativeHeap<'_>,
+    execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
+) -> Result<Option<Progress>, DrivenHeapError> {
+    match unsafe { heap.finish_terminal_with(execute) } {
+        None => Ok(None),
+        Some(Ok(done @ Progress::Completed { .. })) => Ok(Some(done)),
+        Some(Ok(_)) => Err(allocation_error(NativeHeapError::WrongPhase)),
+        Some(Err(error)) => Err(DrivenHeapError {
+            error: map_heap_error(error),
+            exhaustion: 0,
+            step: 0,
+            phase: 0,
+        }),
+    }
+}
+
+fn allocation_error(error: NativeHeapError) -> DrivenHeapError {
+    let (error, exhaustion) = match error {
+        NativeHeapError::Allocator(_) => {
+            (KernelCallError::Kernel(KernelStatus::ResourceExhausted), 1)
+        }
+        NativeHeapError::Memory(error) => (memory_error_status(error), 0),
+        NativeHeapError::Pending | NativeHeapError::WrongPhase => {
+            (KernelCallError::NonCanonicalSuccess, 0)
+        }
+    };
+    DrivenHeapError {
+        error,
+        exhaustion,
+        step: 0,
+        phase: 0,
+    }
 }
 
 /// Classify a provider `Failed` reply: the three retryable ResourceExhausted statuses keep

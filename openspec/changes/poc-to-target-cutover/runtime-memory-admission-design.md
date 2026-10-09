@@ -641,7 +641,9 @@ GlobalAlloc/真实consumer分别继续；H3/H4/5.3/十一根整代仍不勾选�
 MM请求接续raw window已经完成的ID1。146-byte catalog需要virtual18页（含两guard）和
 commit16页，最大catalog为virtual50/commit48；这是代码推导，最终整代四账准入另验。
 VerifiedCatalog借用精确清零的allocation直到进程结束；失败/未知只终止交给D90，不提前
-复用或退款。helper最多64poll，单poll单syscall。
+复用或退款。当时helper最多64poll，单poll单syscall；当前上限由
+[D122的2026-10-09补充](../../../docs/decisions/D122-native-runtime-heap.md#2026-10-09-补充有限-helper-的确定终局-close)
+取代，历史验收不追认为新终局Close验收。
 
 C4 Package单独获得op4..8，Ready v5/grant5、MM client revision3及两word范围policy与
 kernel路由一致。其他新增root不获得匿名操作。control seed使用sole-runtime-instance的

@@ -112,6 +112,18 @@ impl AnonymousMemory {
         })
     }
 
+    // Only a decoded definitive reply may finish outside a caller's business poll budget.
+    // The existing Close arm owns this exact request/Invocation; no replay phase is eligible.
+    pub(crate) fn terminal_reply_pending(&self) -> bool {
+        self.pending.as_ref().is_some_and(|p| {
+            p.phase == Phase::Close
+                && p.descriptor == RawHandle::INVALID
+                && p.invocation != RawHandle::INVALID
+                && p.reply.is_some()
+                && !p.poison_after_close
+        })
+    }
+
     pub fn next_request_id(&self) -> Result<MmSystemMemoryRequestId, Error> {
         if self.pending.is_some() {
             return Err(Error::Busy);

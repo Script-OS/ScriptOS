@@ -520,3 +520,82 @@ fn deadline_overflow_is_terminal_local_failure_not_an_unbounded_clock_loop() {
     assert!(mm.starts.is_empty());
     assert_eq!(mm.calls, 1);
 }
+
+fn poll_exactly(client: &mut AnonymousMemory, mm: &mut FakeMm, count: usize) {
+    for _ in 0..count {
+        let before = mm.calls;
+        let _ = client.poll_with(&mut |call| mm.execute(call));
+        assert_eq!(
+            mm.calls,
+            before + 1,
+            "each poll must execute at most one TrapCall"
+        );
+    }
+}
+
+#[test]
+fn terminal_reply_gate_accepts_only_owned_close_with_cached_definitive_reply() {
+    // Commit's first Take is call 6. 29 TakeResult-WouldBlock observations each add
+    // one Wait/Take pair; therefore the definitive reply is decoded on call 64.
+    let mut client = client();
+    client.begin(commit()).unwrap();
+    let mut mm = FakeMm::new(0x10000);
+    mm.take_would_block = 29;
+    poll_exactly(&mut client, &mut mm, 64);
+
+    let pending = client
+        .pending
+        .as_ref()
+        .expect("request remains owned before Close");
+    assert_eq!(pending.phase, Phase::Close);
+    assert_eq!(pending.descriptor, RawHandle::INVALID);
+    assert_eq!(pending.invocation, handle(HandleType::Invocation));
+    assert_eq!(
+        pending.reply,
+        Some(Reply::Committed {
+            reservation: reservation()
+        })
+    );
+    assert!(!pending.poison_after_close);
+    assert!(client.terminal_reply_pending());
+    assert_eq!(mm.calls, 64);
+    assert_eq!(mm.starts, [commit()]);
+}
+
+#[test]
+fn terminal_reply_gate_rejects_pending_or_poisoned_close_state_without_more_calls() {
+    // A provider Pending at the exact last Take has no definitive cached reply. The tail
+    // close seam must not execute call 65 or start a replay.
+    let mut pending_client = client();
+    pending_client.begin(commit()).unwrap();
+    let mut pending_mm = FakeMm::new(0x10000);
+    pending_mm.take_would_block = 29;
+    pending_mm.responses.push_back(Ok(Status::Pending));
+    poll_exactly(&mut pending_client, &mut pending_mm, 64);
+    let pending = pending_client.pending.as_ref().unwrap();
+    assert_eq!(pending.phase, Phase::Close);
+    assert_eq!(pending.reply, None);
+    assert!(!pending_client.terminal_reply_pending());
+    let calls = pending_mm.calls;
+    assert!(!pending_client.terminal_reply_pending());
+    assert_eq!(pending_mm.calls, calls);
+    assert_eq!(pending_client.pending_request(), Some(commit()));
+
+    // Malformed result bytes enter the owned Close phase with poison set. Do not authorize
+    // a final close through the definitive-reply gate, even though descriptor and Invocation
+    // ownership are otherwise in the expected shape.
+    let mut poisoned_client = client();
+    poisoned_client.begin(commit()).unwrap();
+    let mut poisoned_mm = FakeMm::new(0x10000);
+    poisoned_mm.take_would_block = 29;
+    poll_exactly(&mut poisoned_client, &mut poisoned_mm, 63);
+    poisoned_mm.malformed_reply = true;
+    let _ = poisoned_client.poll_with(&mut |call| poisoned_mm.execute(call));
+    let poisoned = poisoned_client.pending.as_ref().unwrap();
+    assert_eq!(poisoned.phase, Phase::Close);
+    assert_eq!(poisoned.descriptor, RawHandle::INVALID);
+    assert_ne!(poisoned.invocation, RawHandle::INVALID);
+    assert!(poisoned.poison_after_close);
+    assert!(!poisoned_client.terminal_reply_pending());
+    assert_eq!(poisoned_mm.calls, 64);
+}

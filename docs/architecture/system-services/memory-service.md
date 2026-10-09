@@ -2249,8 +2249,9 @@ syscall，Snapshot/Invocation关闭前不交付terminal。Unavailable可能表�
 
 Package不再把最大154532-byte catalog放在静态BSS。初始Thread读取独立CatalogBinding，
 以其长度选择1..3个原allocator控制页；wired BSS仍持有控制区和NativeHeap，payload由
-MM Reserve/Commit提供。接续raw window的request1，未知操作保留原ID，最多64次单syscall
-poll；确定失败或预算耗尽走ReadyFailed/D90，不把超时当撤销。VerifiedCatalog一直借用
+MM Reserve/Commit提供。接续raw window的request1，未知操作保留原ID。当时helper最多64次
+单syscall poll；当前终局收束上限见下节（2026-10-09修订）。确定失败或预算耗尽走
+ReadyFailed/D90，不把超时当撤销。VerifiedCatalog一直借用
 精确分配的字节，服务终止前不decommit/free。
 
 C4 MM roster只给Package匿名四类操作，Ready v5/grant5与初始client revision3、机器
@@ -2258,3 +2259,22 @@ C4 MM roster只给Package匿名四类操作，Ready v5/grant5与初始client rev
 C4启动接线尚未完成。真实Package ELF调用深度43792/65536，LOAD按页从62降到35；
 六mapping与256KiB Thread栈不变。实际wired准入、跨层缺页/all-hart/scrub、GlobalAlloc与
 H5/H6继续验证，不能把offline producer测试视为已运行或已授权的Package。
+
+### Native heap helper 的终局收束上限（2026-10-09，D122 补充）
+
+本节取代上节历史实现的“最多64次单syscall poll”总上限。每次 allocation 或
+finish-pending helper 最多执行64次普通poll，每次poll至多一条syscall；预算用尽后，
+只允许额外执行一次原Invocation Close。因此每次helper的syscall总上限是65，
+不得把额外一次用于Clock、Snapshot、Start、Wait、Take或更高request ID。
+
+额外Close的资格由原AnonymousMemory的owned pending状态共同确定：原request及
+Invocation仍由本client持有，phase为Close，descriptor已经关闭，已缓存经规范解码和
+request匹配的确定reply，且没有poison。诊断step/phase、裸ID或外部观察不能授予资格。
+Pending、未知效果、未完成Take或poison均没有额外调用机会，沿原预算失败路径处理。
+
+Close成功后才经原NativeHeap Completed路径完成exact backing finish/abort；
+finish-pending必须匹配进入helper时的原request。Close失败立即返回原错误，保留
+原request、句柄及backing quarantine，不重试、刷新deadline、重放或凭超时撤销。
+allocation尾部只可从已committed storage分配，不得prepare或begin新的Commit；即使
+Reserve已经完成，尚需Commit也返回预算失败。Ready前后原失败出口、映射与quota权威
+均不由本修订改变；实际Native资源门及运行恢复分别验收。
