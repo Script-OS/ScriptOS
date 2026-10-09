@@ -1,0 +1,550 @@
+{
+  "schema": "f1-first23-checkpoint-seal-v1",
+  "state": "PASS_INTERNAL_SEAL_READBACK",
+  "scope": {
+    "first23": "strict PASS",
+    "current_original_strictrestart23": "FAIL",
+    "f1_v23_ready_failure_diagnostic": "FAIL public wire tuple",
+    "d9": "OPEN",
+    "recovery": "OPEN",
+    "currentrestart": "OPEN",
+    "M1": "OPEN",
+    "decoder_replay": "unchanged Package algorithm actual replay; no v22 MM source"
+  },
+  "single_gzip_tar_stream": true,
+  "gzip_crc_and_tar_members_verified": true,
+  "chunk_bytes": 41943040,
+  "compressed_stream_bytes": 15069919,
+  "compressed_stream_sha256": "8f19f2c97de861104b3dbd7f39885acdef787077806dc72e99ad47b09e0f7333",
+  "parts": [
+    {
+      "path": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/c5-native-application-launch/evidence/20261009-f1-current23-first-restart.tar.gz.part-001",
+      "bytes": 15069919,
+      "sha256": "8f19f2c97de861104b3dbd7f39885acdef787077806dc72e99ad47b09e0f7333",
+      "mode": 420
+    }
+  ],
+  "members": {
+    "first23-strict-pass/events.jsonl": {
+      "bytes": 2786,
+      "sha256": "f0568c1362488083e12d1d60eddaf465f1a0f70895dca9833848029c1c58bdd1",
+      "mode": 420
+    },
+    "first23-strict-pass/gdb.log": {
+      "bytes": 3473,
+      "sha256": "dae0305983002d148ccefe3707798d510d369b50e76b7db6b7629cba7212d338",
+      "mode": 420
+    },
+    "first23-strict-pass/inputs-after.json": {
+      "bytes": 136143,
+      "sha256": "8e089dc7c3139d7288bdb2e2f64767f6f0311839001ef96e08a85b5b5e08e545",
+      "mode": 420
+    },
+    "first23-strict-pass/inputs-before.json": {
+      "bytes": 136143,
+      "sha256": "42775bc1c4a644203074eb749127b61cbfee8f6420f5f05a4b757d2c5147f2b2",
+      "mode": 420
+    },
+    "first23-strict-pass/observe.gdb": {
+      "bytes": 479,
+      "sha256": "53a501f91d5919389307317f3da4c2a6548ead7c7923868be3ab686ff33103d8",
+      "mode": 420
+    },
+    "first23-strict-pass/observer-config.json": {
+      "bytes": 1119,
+      "sha256": "86c84952c1c5f7eb2526121650a5c3171fb5612b72e5945b414d09688e158bad",
+      "mode": 420
+    },
+    "first23-strict-pass/observer.py": {
+      "bytes": 4836,
+      "sha256": "f54ccff3e69bd56b4d4d92c2f7965d3cb8223d54f5fff0d6218f44ac59327433",
+      "mode": 420
+    },
+    "first23-strict-pass/qemu.log": {
+      "bytes": 4050,
+      "sha256": "67b5cb02114bacf85d27fa7a1e2cecbc2a299cf839f09207f9386c2b4f1568ef",
+      "mode": 420
+    },
+    "first23-strict-pass/receipt.json": {
+      "bytes": 19878,
+      "sha256": "0cb852a053ef31fee529583e49ea5af392f344abba1e02b1ec053a29484e1766",
+      "mode": 420
+    },
+    "first23-strict-pass/request.json": {
+      "bytes": 15380,
+      "sha256": "074061f0975320f20f6d2b13dd429152f8a172ed583b350f66860dee5c942022",
+      "mode": 420
+    },
+    "first23-strict-pass/run.raw": {
+      "bytes": 100663296,
+      "sha256": "13f31b5b21bcc6fda6baeee062cedff40db260db3e73cc8d26b9cf918b35040c",
+      "mode": 420
+    },
+    "first23-strict-pass/verify-formal-m1-system-qemu.py": {
+      "bytes": 36954,
+      "sha256": "87552d4edcbe63081a79da5d3ed785b59a96cdfa981110664baa0c497dda9426",
+      "mode": 420
+    },
+    "outer/guest-system9-v23-restart-gate-first-v1-root.log": {
+      "bytes": 2501,
+      "sha256": "767db6f442de76319e8982b5961de2bfcc86847ef0245487f3fb5549e772618d",
+      "mode": 420
+    },
+    "outer/guest-system9-v23-restart-gate-first-v1-runner-request.json": {
+      "bytes": 1636,
+      "sha256": "443e4af6dbb297cc597b5634b01365ad9264a73595c13e8f37067040cf190468",
+      "mode": 420
+    },
+    "outer/guest-system9-v23-restart-gate-first-v1-runner-receipt.json": {
+      "bytes": 2501,
+      "sha256": "767db6f442de76319e8982b5961de2bfcc86847ef0245487f3fb5549e772618d",
+      "mode": 420
+    },
+    "outer/guest-system9-v23-restart-gate-first-v1-runner-stdout.log": {
+      "bytes": 143,
+      "sha256": "db38cb1c26899cfb9908c0fa0f58e02f2fef808fcc57ddd95e72b2479506f84d",
+      "mode": 420
+    },
+    "outer/guest-system9-v23-restart-gate-first-v1-runner-stderr.log": {
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "mode": 420
+    },
+    "current-original-strictrestart23-fail/events.jsonl": {
+      "bytes": 2190,
+      "sha256": "ca8e2a9760122df5592878479d96b07fe4eb64185b95151788369c1a394a7683",
+      "mode": 420
+    },
+    "current-original-strictrestart23-fail/gdb.log": {
+      "bytes": 2850,
+      "sha256": "636e8fb1dea6a262ad594c61ab4bcfd199f92a0ad5019243396529e045d994f6",
+      "mode": 420
+    },
+    "current-original-strictrestart23-fail/inputs-after.json": {
+      "bytes": 141104,
+      "sha256": "400dab20a1589df67d41a07e1836166c6539b04e0bb155fab0a81968c3b94b69",
+      "mode": 420
+    },
+    "current-original-strictrestart23-fail/inputs-before.json": {
+      "bytes": 141104,
+      "sha256": "b4a01b542c952c2f04d43e233bca22b1aecd003eb04a5e9eff5c07eddaeb3d58",
+      "mode": 420
+    },
+    "current-original-strictrestart23-fail/observe.gdb": {
+      "bytes": 481,
+      "sha256": "cbd8349d3d8906c0009cdbac5505598feb096c1bc31b066dec2cf05751ded95c",
+      "mode": 420
+    },
+    "current-original-strictrestart23-fail/observer-config.json": {
+      "bytes": 1119,
+      "sha256": "86c84952c1c5f7eb2526121650a5c3171fb5612b72e5945b414d09688e158bad",
+      "mode": 420
+    },
+    "current-original-strictrestart23-fail/observer.py": {
+      "bytes": 4836,
+      "sha256": "f54ccff3e69bd56b4d4d92c2f7965d3cb8223d54f5fff0d6218f44ac59327433",
+      "mode": 420
+    },
+    "current-original-strictrestart23-fail/qemu.log": {
+      "bytes": 4051,
+      "sha256": "2a7b2d0a4db00b496d8502ca098dee4ae0db6418ee829e82b240aed8117da429",
+      "mode": 420
+    },
+    "current-original-strictrestart23-fail/receipt.json": {
+      "bytes": 19203,
+      "sha256": "97eb81ff778992fe7a2f4b807a0bbd3b010a4ebb60d37e26da37ce36b9babe66",
+      "mode": 420
+    },
+    "current-original-strictrestart23-fail/request.json": {
+      "bytes": 15556,
+      "sha256": "1e2f5b56df8329c42355f7707c4cb9bd761cb1ec86276554e51774f0e6ba875c",
+      "mode": 420
+    },
+    "current-original-strictrestart23-fail/run.raw": {
+      "bytes": 100663296,
+      "sha256": "de0a9b55fc7593f1449bcf6f625fd24cd34239b358ef7d9479ef5073de9801d3",
+      "mode": 420
+    },
+    "current-original-strictrestart23-fail/verify-formal-m1-system-qemu.py": {
+      "bytes": 36954,
+      "sha256": "87552d4edcbe63081a79da5d3ed785b59a96cdfa981110664baa0c497dda9426",
+      "mode": 420
+    },
+    "outer/guest-system9-v23-restart-gate-restart-v1-root.log": {
+      "bytes": 2809,
+      "sha256": "60e03fde84c057115b3882ca0c6e4cba925667ca6d91369cebcc9c488bcbcce9",
+      "mode": 420
+    },
+    "outer/guest-system9-v23-restart-gate-restart-v1-runner-request.json": {
+      "bytes": 1940,
+      "sha256": "7662da9f2f823b46c6ebfd7bebfc9b129108be74ffaf19ac2de0472a92be13e0",
+      "mode": 420
+    },
+    "outer/guest-system9-v23-restart-gate-restart-v1-runner-receipt.json": {
+      "bytes": 2809,
+      "sha256": "60e03fde84c057115b3882ca0c6e4cba925667ca6d91369cebcc9c488bcbcce9",
+      "mode": 420
+    },
+    "outer/guest-system9-v23-restart-gate-restart-v1-runner-stdout.log": {
+      "bytes": 145,
+      "sha256": "01e9f8466a70de84830659d0ac96e4e1e904f7de35f147f576a1145ace00890b",
+      "mode": 420
+    },
+    "outer/guest-system9-v23-restart-gate-restart-v1-runner-stderr.log": {
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "mode": 420
+    },
+    "f1-v23-public-wire-failure-diagnostic/events.jsonl": {
+      "bytes": 2372,
+      "sha256": "5504bebd2919b94280cc90a6f09b9a95eba4068fb059ac7c31d35a110f4f112a",
+      "mode": 420
+    },
+    "f1-v23-public-wire-failure-diagnostic/gdb.log": {
+      "bytes": 3047,
+      "sha256": "e7f6b46646df4005ad967266909bbdbfefbf91e1e80badacf8ec5817df416a4d",
+      "mode": 420
+    },
+    "f1-v23-public-wire-failure-diagnostic/inputs-after.json": {
+      "bytes": 141076,
+      "sha256": "627ef5c8dcdd61f81b6008c624b242c7d0b4220ff0dfb32b2fcb77d29add8b35",
+      "mode": 420
+    },
+    "f1-v23-public-wire-failure-diagnostic/inputs-before.json": {
+      "bytes": 141076,
+      "sha256": "ec437c787a7bd92402c1957edf03161b378569e0879f36f7ff2d767ce49af44e",
+      "mode": 420
+    },
+    "f1-v23-public-wire-failure-diagnostic/observe.gdb": {
+      "bytes": 474,
+      "sha256": "378e97b9e6efe5cff4ab964e5ebfb1dcc209884250236694c209cf6ee54a71c5",
+      "mode": 420
+    },
+    "f1-v23-public-wire-failure-diagnostic/observer-config.json": {
+      "bytes": 1119,
+      "sha256": "86c84952c1c5f7eb2526121650a5c3171fb5612b72e5945b414d09688e158bad",
+      "mode": 420
+    },
+    "f1-v23-public-wire-failure-diagnostic/observer.py": {
+      "bytes": 5101,
+      "sha256": "038175ce8fe7cf4a8693ea7008a150d550f143b1a8f298e39b54a5a8cee6a3c6",
+      "mode": 420
+    },
+    "f1-v23-public-wire-failure-diagnostic/qemu.log": {
+      "bytes": 4051,
+      "sha256": "a8a5782984a345daf7040d4d08ec8b39af5bdb4c376df64e010cbb8fbdcf7517",
+      "mode": 420
+    },
+    "f1-v23-public-wire-failure-diagnostic/receipt.json": {
+      "bytes": 19479,
+      "sha256": "66466eb59e5010c0c22d8cd74c3a28c7e14d438e6550d257cc73adde6f33801a",
+      "mode": 420
+    },
+    "f1-v23-public-wire-failure-diagnostic/request.json": {
+      "bytes": 15534,
+      "sha256": "1971c4a236e86ffbeca4090b3f99a00f7467e3063d7ffda98e5bd3494f10f7f1",
+      "mode": 420
+    },
+    "f1-v23-public-wire-failure-diagnostic/run.raw": {
+      "bytes": 100663296,
+      "sha256": "c0270eec78c04d272b5c5d2bc919204a7056a610711f2111dc9456b3d9c07ad4",
+      "mode": 420
+    },
+    "f1-v23-public-wire-failure-diagnostic/verify-formal-m1-system-qemu.py": {
+      "bytes": 36954,
+      "sha256": "87552d4edcbe63081a79da5d3ed785b59a96cdfa981110664baa0c497dda9426",
+      "mode": 420
+    },
+    "outer/f1-v23-ready-failure-diagnostic-v1-root.log": {
+      "bytes": 3161,
+      "sha256": "a2b0ec2ba5c42b704b64e5c5603a48958fb225a342818c1dbe84abbf7c5ef4ed",
+      "mode": 420
+    },
+    "outer/f1-v23-ready-failure-diagnostic-v1-runner-request.json": {
+      "bytes": 2420,
+      "sha256": "2286889a5f0e653bf8fd68efc75c9099aa4d3bb7db38d7819d809d6807e1af02",
+      "mode": 420
+    },
+    "outer/f1-v23-ready-failure-diagnostic-v1-runner-receipt.json": {
+      "bytes": 3023,
+      "sha256": "dfa4a514206ec87826b6dcebd13c909751d58c28be7612ee15f1a2ffa3a88a18",
+      "mode": 420
+    },
+    "runner-sources/f1-system9-guest-v23-first-v1.py": {
+      "bytes": 2209,
+      "sha256": "2f20e1994ed727339da020ef3ad2f30fc045665f1a0e3c812a8d6925e1350dad",
+      "mode": 420
+    },
+    "runner-sources/f1-system9-guest-v23-restart-v1.py": {
+      "bytes": 2591,
+      "sha256": "aa4a728e099748f09fdb564a520d18923d2164edc49781f4251db18e778cc8ed",
+      "mode": 420
+    },
+    "runner-sources/f1-v23-ready-failure-diagnostic-v1.py": {
+      "bytes": 3140,
+      "sha256": "4423531150e7d1a69fcfb11d006b901abe83c66347b38643067c961ffd28ea05",
+      "mode": 420
+    },
+    "parent-adapter/README.md": {
+      "bytes": 1776,
+      "sha256": "df3de0b9cdbb562998a84404aea7e87ca11d20b79971646ffa75db9df983eddf",
+      "mode": 420
+    },
+    "parent-adapter/inputs.json": {
+      "bytes": 9791,
+      "sha256": "6b58e9bfa72bec97dad381a4ba9e7a5dd1ee3a5bbc2ae089a8d402e289015fc9",
+      "mode": 420
+    },
+    "parent-adapter/parent-adoption.json": {
+      "bytes": 258863,
+      "sha256": "3ddc11bc9c6067b503560fcf9314032c2ca5f6812650081b56b66a056a3addfc",
+      "mode": 420
+    },
+    "parent-adapter/reader.py": {
+      "bytes": 10294,
+      "sha256": "fd5671da71fb3f3bf96822b43b39d1889b2063dd73d5e96ae20d872e876c262d",
+      "mode": 420
+    },
+    "decoder-replay/receipt.json": {
+      "bytes": 5476,
+      "sha256": "4d21d1d6bcb5549b0c9311314f21dbb91f11e4ef7980a16e4f77b10b666db93c",
+      "mode": 420
+    },
+    "decoder-replay/stderr.txt": {
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "mode": 420
+    },
+    "decoder-replay/stdout.txt": {
+      "bytes": 188,
+      "sha256": "7545e855e6f2d55f6ad00267ed01fb43eb8c9cfab468066b56b00a70454255b8",
+      "mode": 420
+    },
+    "v80/root-turn-progress-20261009-audit-runtime-v80-reader.py": {
+      "bytes": 24112,
+      "sha256": "dd45489d5e9ea970bd8959b8e4d6f30d9918e614c3d326a729de85f228f29ab5",
+      "mode": 384
+    },
+    "v80/root-turn-progress-20261009-audit-runtime-v80.json": {
+      "bytes": 386619,
+      "sha256": "16d2c71bdc7784aaf0bbca2966e90030981c82f228a19f564cda86b9c783230f",
+      "mode": 384
+    },
+    "v80/a3-profile-first23-review80-physical-readback-v1.json": {
+      "bytes": 243437,
+      "sha256": "61aa19dc97a291b21722e6b8673f8cbbc30930f9be6debc6f69456a5e965204d",
+      "mode": 420
+    },
+    "root-v2-preparation-failure/README.md": {
+      "bytes": 308,
+      "sha256": "ab9e0c515ca507a55543cff62e1b54371579a38b9338bb6ce5f2d502992060af",
+      "mode": 420
+    },
+    "root-v2-preparation-failure/execution-request.json": {
+      "bytes": 1513,
+      "sha256": "cd2950a1908ce264747813ee4e6932593aec32ed4be9a8f0f0242d5e4e22bb9a",
+      "mode": 420
+    },
+    "root-v2-preparation-failure/inventory.json": {
+      "bytes": 31821,
+      "sha256": "2efc73b58db5e7364211caada452083ca48a02768dbacecbade30192a2de83ec",
+      "mode": 420
+    },
+    "root-v2-preparation-failure/preflight.json": {
+      "bytes": 109748,
+      "sha256": "911a121125137436d5626e32b7855a8b086a82648008dba87cb1caad09e6fd26",
+      "mode": 420
+    },
+    "root-v2-preparation-failure/sealer.py": {
+      "bytes": 7865,
+      "sha256": "5fbddeedcb1aad817748b86ea02779604335df51568e56dd50ea607a53f87d61",
+      "mode": 420
+    },
+    "root-v2-preparation-failure/stderr.log": {
+      "bytes": 515,
+      "sha256": "a61c7c35f9a22e9a8ea75d8c36c9a0a503f5b5302e803d767f3a45956a2fb38b",
+      "mode": 420
+    },
+    "root-v2-preparation-failure/stdout.log": {
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "mode": 420
+    },
+    "root-preflight/preflight.json": {
+      "bytes": 109748,
+      "sha256": "911a121125137436d5626e32b7855a8b086a82648008dba87cb1caad09e6fd26",
+      "mode": 420
+    },
+    "root-preflight/runner.py": {
+      "bytes": 5620,
+      "sha256": "30b62a30c52522846345b11814b9f5a1bb49a476207d824c86df5dca1fd3a145",
+      "mode": 420
+    },
+    "root-additions/implementation-plan.md": {
+      "bytes": 18857,
+      "sha256": "7a1d3559db7a3d6db2b6c806663adb257593d9b18375a3d2870df17ece322079",
+      "mode": 420
+    },
+    "preparation/inventory.json": {
+      "bytes": 33194,
+      "sha256": "1a5c0f58b06ecca714dab6dcd9e0a5e1791db7d2e4d063f6178cfceb76433795",
+      "mode": 420
+    },
+    "preparation/sealer.py": {
+      "bytes": 7865,
+      "sha256": "5fbddeedcb1aad817748b86ea02779604335df51568e56dd50ea607a53f87d61",
+      "mode": 420
+    },
+    "preparation/README.md": {
+      "bytes": 308,
+      "sha256": "ab9e0c515ca507a55543cff62e1b54371579a38b9338bb6ce5f2d502992060af",
+      "mode": 420
+    },
+    "root-additions/note/20261009-f1-current23-first-restart.md": {
+      "bytes": 3328,
+      "sha256": "1cf86497fcf323edd0f1fa7f804271911242b4d768b7e1abe9be03267d1a48ee",
+      "mode": 420
+    },
+    "root-additions/tasks/tasks.md": {
+      "bytes": 13988,
+      "sha256": "28cc1cd090334033d5a5707a8b34e8704c8d17c387ec3882a0f4321b8ec74416",
+      "mode": 420
+    },
+    "MEMBERS.json": {
+      "bytes": 11656,
+      "sha256": "28b6dca225dd9fc97d4c103c7e6fb0b33bf50749be696c4ecba8103ee75c351d",
+      "mode": 420
+    }
+  },
+  "member_count": 78,
+  "fixed_inputs_before_after_equal": true,
+  "external_committed_references": [
+    {
+      "path": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/c5-durable-audit-delivery/evidence/20261009-a3-heap-terminal-close-manifest.json",
+      "bytes": 964808,
+      "sha256": "f91826314034813460eeafc641481e591b1e105670bb431f8c2ab0f6fce16fcc",
+      "mode": 420
+    },
+    {
+      "path": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/c5-durable-audit-delivery/evidence/20261009-a3-heap-terminal-close.tar.gz.part-001",
+      "bytes": 34256695,
+      "sha256": "618a38d518f11e1d25bd29063ff02c2bab66211da67a8797244622e35e5bd552",
+      "mode": 420
+    },
+    {
+      "path": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/c5-durable-audit-delivery/evidence/20261009-a3-audit-start-drain-manifest.json",
+      "bytes": 1354705,
+      "sha256": "abb4080700f5adaa078ca9fe8a4f0d21941610d439c9001b67f667526c359628",
+      "mode": 420
+    },
+    {
+      "path": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/c5-native-application-launch/evidence/20261009-f1-system9-restart-manifest.json",
+      "bytes": 607756,
+      "sha256": "2cc07f5f83b3d792e73e8a16992724c20eac9536c10c486829e15cb95d0990e8",
+      "mode": 420
+    },
+    {
+      "path": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/c5-durable-audit-delivery/evidence/20261009-a3-shared-mm-start-manifest.json",
+      "bytes": 547146,
+      "sha256": "63c44b0424a2cf07432656e5548c73c6e03cf31d46f35814e81b17bef3ea0a7a",
+      "mode": 420
+    },
+    {
+      "path": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/c5-durable-audit-delivery/evidence/20261009-a3-native-stack-plan-manifest.json",
+      "bytes": 299470,
+      "sha256": "1894aea63eb37518bef631e4d70e32b2f89411a5f97ce50c3dc5392dec48332b",
+      "mode": 420
+    },
+    {
+      "path": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/c5-durable-audit-delivery/evidence/20261009-a2-system-durable-restart-manifest.json",
+      "bytes": 989491,
+      "sha256": "dd3901ffadfb968135ec803e65d89c56e4ee508878ccb8203256adf8d6cfaae5",
+      "mode": 420
+    },
+    {
+      "path": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/c5-durable-audit-delivery/evidence/20261009-a3-audit-start-drain.tar.gz.part-001",
+      "bytes": 41943040,
+      "sha256": "77b029c291b2f091ef55c454c218bde75c057ceccec5194b8c55fc17f09166c1",
+      "mode": 420
+    },
+    {
+      "path": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/c5-durable-audit-delivery/evidence/20261009-a3-audit-start-drain.tar.gz.part-002",
+      "bytes": 28600430,
+      "sha256": "24c38ff9074aec7afdd25cb19e4bf588a2b83b23f56b44063f0182e9895f623e",
+      "mode": 420
+    },
+    {
+      "path": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/c5-native-application-launch/evidence/20261009-f1-system9-restart.tar.gz.part-001",
+      "bytes": 41943040,
+      "sha256": "ae9c73457dc558b2f9c8956545e700ffa1c07e56d9a7e034ff050b73b3f2adf9",
+      "mode": 420
+    },
+    {
+      "path": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/c5-native-application-launch/evidence/20261009-f1-system9-restart.tar.gz.part-002",
+      "bytes": 22579803,
+      "sha256": "8219aea1c7e28927e51f02ba029c4686990d3b71d4e63c1268be858885047931",
+      "mode": 420
+    },
+    {
+      "path": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/c5-durable-audit-delivery/evidence/20261009-a3-shared-mm-start.tar.gz.part-001",
+      "bytes": 32924138,
+      "sha256": "5e156e68cd1398d340a9168760483da5ac5fd22888eee4098c01fca21cde4336",
+      "mode": 420
+    },
+    {
+      "path": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/c5-durable-audit-delivery/evidence/20261009-a3-native-stack-plan.tar.gz.part-001",
+      "bytes": 41943040,
+      "sha256": "e46f3f1091fd220c446914c1232e36bfef2d7e24e736de8b4ce6be948ee6249a",
+      "mode": 420
+    },
+    {
+      "path": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/c5-durable-audit-delivery/evidence/20261009-a3-native-stack-plan.tar.gz.part-002",
+      "bytes": 40589679,
+      "sha256": "07f988e28dc64a164ecf91c1e1bdef3168d84eee4bdf61b7efaab648558f9c7d",
+      "mode": 420
+    },
+    {
+      "path": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/c5-durable-audit-delivery/evidence/20261009-a2-system-durable-restart.tar.gz.part-001",
+      "bytes": 41943040,
+      "sha256": "eaebbc3ecc88b09d56f7d80d4d4ab4636864142ae9f5b6371024a34661a74679",
+      "mode": 420
+    },
+    {
+      "path": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/c5-durable-audit-delivery/evidence/20261009-a2-system-durable-restart.tar.gz.part-002",
+      "bytes": 41943040,
+      "sha256": "83f2c57943d72ab4879863154eef1dafecfd834ceed8b92f2926607ab2e0d8de",
+      "mode": 420
+    },
+    {
+      "path": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/c5-durable-audit-delivery/evidence/20261009-a2-system-durable-restart.tar.gz.part-003",
+      "bytes": 41943040,
+      "sha256": "811d8e52e5143adc93ffe956f945c9404fcc7b42fcd6128c24f7710217a55156",
+      "mode": 420
+    },
+    {
+      "path": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/c5-durable-audit-delivery/evidence/20261009-a2-system-durable-restart.tar.gz.part-004",
+      "bytes": 11677175,
+      "sha256": "c5121868a396f46a6448e518a7c3c77a92e6caa00c45dcda7f95c181a1ca8e89",
+      "mode": 420
+    }
+  ],
+  "source_closure_binding": {
+    "source_closure": {
+      "current_source_count": 634,
+      "exact_reference_reuse_count": 628,
+      "new_source_payload_count": 6
+    },
+    "manifest_path": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/c5-durable-audit-delivery/evidence/20261009-a3-heap-terminal-close-manifest.json",
+    "manifest_sha256": "f91826314034813460eeafc641481e591b1e105670bb431f8c2ab0f6fce16fcc",
+    "d10_part_path": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/c5-durable-audit-delivery/evidence/20261009-a3-heap-terminal-close.tar.gz.part-001",
+    "d10_part_sha256": "618a38d518f11e1d25bd29063ff02c2bab66211da67a8797244622e35e5bd552",
+    "producer23_and_firmware": "referenced through committed d10 manifest/member facts only; no payload copied",
+    "host_libraries": "metadata references only; no library payload copied",
+    "historical_source_snapshot": "E/source-current-v42 is not included"
+  },
+  "optional_root_additions": [
+    "root-additions/note/20261009-f1-current23-first-restart.md",
+    "root-additions/tasks/tasks.md"
+  ],
+  "private_material_included": false
+}

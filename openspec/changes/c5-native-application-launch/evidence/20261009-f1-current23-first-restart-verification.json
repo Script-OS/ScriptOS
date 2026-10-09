@@ -1,0 +1,438 @@
+{
+  "scope": "finite current23 F1 checkpoint full archive readback only; no restart/recovery/M1 PASS",
+  "independent_reader": "#!/usr/bin/env python3\n\"\"\"Independent stdlib readback for the committed current23 F1 checkpoint.\"\"\"\nimport gzip, hashlib, json, os, pathlib, shutil, stat, tarfile, tempfile\n\nE=pathlib.Path('/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1')\nR=pathlib.Path('/Users/lordcasser/workspace/projects/ScriptOS')\nMANIFEST=R/'openspec/changes/c5-native-application-launch/evidence/20261009-f1-current23-first-restart-manifest.json'\nROOT=E/'a3-f1-first23-checkpoint-archive-root-v3'\nOUT=E/'f1-current23-checkpoint-independent-v1'\n\ndef hash_file(path):\n h=hashlib.sha256(); n=0\n with open(path,'rb') as f:\n  while True:\n   b=f.read(1024*1024)\n   if not b: break\n   n+=len(b); h.update(b)\n return n,h.hexdigest()\n\ndef fact(path):\n p=pathlib.Path(path); n,d=hash_file(p)\n return {'path':str(p),'bytes':n,'sha256':d,'mode':stat.S_IMODE(p.stat().st_mode)}\n\ndef check(path,want):\n got=fact(path)\n for k in ('bytes','sha256','mode'):\n  if got[k]!=want[k]: raise RuntimeError(f'{path}: {k} mismatch {got[k]} != {want[k]}')\n return got\n\ndef member_path_for_run(run_dir,name):\n prefix={'guest-system9-v23-restart-gate-first-v1':'first23-strict-pass',\n         'guest-system9-v23-restart-gate-restart-v1':'current-original-strictrestart23-fail',\n         'f1-v23-ready-failure-diagnostic-v1':'f1-v23-public-wire-failure-diagnostic'}[run_dir]\n return f'{prefix}/{name}'\n\ndef json_member(members,path): return json.loads(members[path].decode('utf-8'))\n\ndef main():\n m=json.loads(MANIFEST.read_text())\n if m['state']!='PASS_INTERNAL_SEAL_READBACK': raise RuntimeError('unexpected committed seal state')\n if len(m['parts'])!=1: raise RuntimeError('expected the current single-part stream')\n # Hash every archive part and retain pre/post facts for complete external-reference set.\n part_facts=[check(p['path'],p) for p in m['parts']]\n refs=m['external_committed_references']\n if len(refs)!=18: raise RuntimeError(f'expected 18 external committed refs, got {len(refs)}')\n refs_before=[check(x['path'],x) for x in refs]\n tempdir=pathlib.Path(tempfile.mkdtemp(prefix='f1-current23-independent-',dir=str(OUT)))\n tarpath=tempdir/'joined.tar.gz'\n retained={}\n try:\n  h=hashlib.sha256(); total=0\n  with open(tarpath,'wb') as dst:\n   for p in m['parts']:\n    with open(p['path'],'rb') as src:\n     while True:\n      b=src.read(1024*1024)\n      if not b: break\n      total+=len(b); h.update(b); dst.write(b)\n  if total!=m['compressed_stream_bytes'] or h.hexdigest()!=m['compressed_stream_sha256']:\n   raise RuntimeError('joined compressed stream mismatch')\n  expected=m['members']; seen={}; retain_names={\n   'first23-strict-pass/receipt.json','first23-strict-pass/events.jsonl',\n   'current-original-strictrestart23-fail/receipt.json','current-original-strictrestart23-fail/events.jsonl',\n   'f1-v23-public-wire-failure-diagnostic/receipt.json','f1-v23-public-wire-failure-diagnostic/events.jsonl',\n   'decoder-replay/receipt.json','decoder-replay/stdout.txt','decoder-replay/stderr.txt',\n   'parent-adapter/parent-adoption.json','parent-adapter/inputs.json'}\n  with tarfile.open(tarpath,'r:gz') as tf:\n   for ti in tf:\n    if not ti.isfile(): raise RuntimeError(f'nonregular member {ti.name}')\n    if ti.name not in expected: raise RuntimeError(f'unexpected member {ti.name}')\n    want=expected[ti.name]\n    if ti.size!=want['bytes'] or stat.S_IMODE(ti.mode)!=want['mode']:\n     raise RuntimeError(f'member metadata mismatch {ti.name}')\n    stream=tf.extractfile(ti); hh=hashlib.sha256(); n=0; kept=bytearray() if ti.name in retain_names or ti.name=='MEMBERS.json' else None\n    while True:\n     b=stream.read(1024*1024)\n     if not b: break\n     n+=len(b); hh.update(b)\n     if kept is not None: kept.extend(b)\n    if n!=want['bytes'] or hh.hexdigest()!=want['sha256']:\n     raise RuntimeError(f'member content mismatch {ti.name}')\n    seen[ti.name]={'bytes':n,'sha256':hh.hexdigest(),'mode':stat.S_IMODE(ti.mode)}\n    if kept is not None: retained[ti.name]=bytes(kept)\n  if set(seen)!=set(expected): raise RuntimeError(f'membership mismatch missing={sorted(set(expected)-set(seen))[:5]}')\n  # Drain a fresh gzip reader through EOF: this explicitly checks trailer CRC and rejects truncation.\n  expanded=0\n  with gzip.open(tarpath,'rb') as gz:\n   while True:\n    b=gz.read(1024*1024)\n    if not b: break\n    expanded+=len(b)\n  members_index=json.loads(retained['MEMBERS.json'])\n  index_members=members_index.get('members')\n  if not isinstance(index_members,dict): raise RuntimeError('MEMBERS.json lacks member dictionary')\n  if set(index_members)!=(set(expected)-{'MEMBERS.json'}):\n   raise RuntimeError('MEMBERS.json payload membership differs from archive manifest')\n  for name,meta in index_members.items():\n   if meta!=expected[name]: raise RuntimeError(f'MEMBERS.json metadata mismatch {name}')\n  # Three actual gate receipts and event sequences.\n  first=json_member(retained,'first23-strict-pass/receipt.json')\n  restart=json_member(retained,'current-original-strictrestart23-fail/receipt.json')\n  diagnostic=json_member(retained,'f1-v23-public-wire-failure-diagnostic/receipt.json')\n  dec=json_member(retained,'decoder-replay/receipt.json')\n  first_events=[json.loads(x) for x in retained['first23-strict-pass/events.jsonl'].splitlines() if x]\n  restart_events=[json.loads(x) for x in retained['current-original-strictrestart23-fail/events.jsonl'].splitlines() if x]\n  diag_events=[json.loads(x) for x in retained['f1-v23-public-wire-failure-diagnostic/events.jsonl'].splitlines() if x]\n  first_checks=(first.get('result')=='PASS' and first.get('startup_image')=='producer' and\n   first.get('inputs_stable') is True and first.get('timed_out') is False and\n   sum(x.get('type')=='ready_reply' and x.get('status')==0 for x in first_events)==9 and\n   any(x.get('type')=='post_nine_restore' for x in first_events) and any(x.get('type')=='finish' for x in first_events))\n  restart_checks=(restart.get('result')=='FAIL' and restart.get('startup_image')=='restart' and\n   restart.get('inputs_stable') is True and restart.get('timed_out') is False and\n   sum(x.get('type')=='ready_reply' and x.get('status')==0 for x in restart_events)==7 and\n   restart_events[-1].get('type')=='failure')\n  wire=[x for x in diag_events if x.get('type')=='ready_failed_wire']\n  wire_tuple=None\n  if wire:\n   w=wire[-1]\n   wire_tuple={'type':w['type'],'frame':w['frame'],'kernel_call':w['kernel_call'],'words':w['words'],'sepc':w['sepc']}\n  dec_ok=(dec.get('result')=='PASS_EXACT_FAILURE_SUMMARY_INPUT_IDENTIFICATION' and\n          dec.get('package_failure_algorithm_source_unchanged_from_decoder_binding') is True and\n          dec.get('no_recompile_or_guest_rerun') is True and dec.get('frame')==wire_tuple)\n  # Current Root v3 preflight: validate all 634 retained source snapshots and the stopped first-run parent files.\n  pre=json.loads((ROOT/'preflight.json').read_text())\n  source_map=pre['source634']; source_root=E/'source-current-v42'\n  if len(source_map)!=634: raise RuntimeError(f'preflight source count {len(source_map)}')\n  src_before=[]\n  for rel,want in source_map.items():\n   p=source_root/rel\n   n,d=hash_file(p)\n   if n!=want['bytes'] or d!=want['sha256']: raise RuntimeError(f'source634 mismatch {rel}')\n   src_before.append((p,n,d))\n  stopped=pre['stopped_parent']; stopped_rows=[]\n  for path,want in stopped.items():\n   check(path,want); stopped_rows.append(want)\n  seed=pathlib.Path(pre['parent_seed'])\n  if seed.name!='run.raw': raise RuntimeError('preflight seed is not the stopped parent run.raw')\n  if pre['strict_receipt_sha256']!=m['members']['first23-strict-pass/receipt.json']['sha256']:\n   raise RuntimeError('preflight strict parent receipt does not match archived first23 receipt')\n  # Check current Package source/ELF facts from decoder binding, without compiling or executing them.\n  fixed=dec['fixed_inputs']\n  package_path=R/'crates/system-services/src/bin/package.rs'\n  elf_path=E/'producer-v23/inputs/system/package.elf'\n  package_now=fact(package_path); elf_now=fact(elf_path)\n  pkg_expected=fixed[str(package_path)]; elf_expected=fixed[str(elf_path)]\n  package_matches=all(package_now[k]==pkg_expected[k] for k in ('bytes','sha256','mode'))\n  elf_matches=all(elf_now[k]==elf_expected[k] for k in ('bytes','sha256','mode'))\n  # Recheck all external references, source snapshots, parent files after readback.\n  refs_after=[check(x['path'],x) for x in refs]\n  for p,n,d in src_before:\n   n2,d2=hash_file(p)\n   if (n2,d2)!=(n,d): raise RuntimeError(f'source snapshot changed during readback: {p}')\n  for row in stopped_rows: check(row['path'],row)\n  if refs_before!=refs_after: raise RuntimeError('external reference facts changed across readback')\n  # Verify Root's execution receipt binds the same manifest.\n  root_receipt=json.loads((ROOT/'execution-receipt.json').read_text())\n  manifest_fact=fact(MANIFEST)\n  if root_receipt['manifest']['sha256']!=manifest_fact['sha256'] or root_receipt['manifest']['bytes']!=manifest_fact['bytes']:\n   raise RuntimeError('Root receipt and current manifest differ')\n  report={\n   'schema':'f1-current23-checkpoint-independent-readback-v1','result':'PASS_INDEPENDENT_FULL_READBACK',\n   'manifest':manifest_fact,'parts':part_facts,'compressed_stream':{'bytes':total,'sha256':h.hexdigest(),'single_stream':True,'gzip_eof_crc_checked':True,'expanded_tar_bytes':expanded},\n   'archive_members':{'count':len(seen),'regular_only':True,'all_size_sha_mode_verified':True,'members_index_self_entry_in_manifest':True,'members_index_lists_all_other_members':True},\n   'external_committed_references':{'count':len(refs),'fullfile_facts_verified_before_after':True,'facts':refs_after},\n   'three_round_semantics':{'first23_strict_pass':{'result':first['result'],'event_count':len(first_events),'successful_ready_replies':sum(x.get('type')=='ready_reply' and x.get('status')==0 for x in first_events),'post_nine_restore':any(x.get('type')=='post_nine_restore' for x in first_events),'finish':any(x.get('type')=='finish' for x in first_events),'checks_pass':first_checks},'current_original_strictrestart23':{'result':restart['result'],'event_count':len(restart_events),'successful_ready_replies':sum(x.get('type')=='ready_reply' and x.get('status')==0 for x in restart_events),'terminal_event':restart_events[-1],'checks_pass':restart_checks},'diagnostic':{'result':diagnostic['result'],'event_count':len(diag_events),'public_wire_tuple':wire_tuple,'decoder_replay':{'result':dec.get('result'),'tuple':dec.get('tuple'),'digest':dec.get('digest'),'matches_public_wire_frame':dec_ok,'package_algorithm_unchanged_claim':dec.get('package_failure_algorithm_source_unchanged_from_decoder_binding'),'no_recompile_or_guest_rerun':dec.get('no_recompile_or_guest_rerun')}}},\n   'current_bindings':{'root_v3_preflight':fact(ROOT/'preflight.json'),'root_execution_receipt':fact(ROOT/'execution-receipt.json'),'preflight_source634_count':len(source_map),'source634_snapshot_before_after_verified':True,'stopped_original_parent_file_count':len(stopped),'stopped_parent_receipt_sha256':pre['strict_receipt_sha256'],'producer23_source_sha256_in_gate':first['source_sha256'],'current_package_source':package_now,'package_source_matches_decoder_fixed_binding':package_matches,'producer23_package_elf':elf_now,'elf_matches_decoder_fixed_binding':elf_matches,'producer23_and_first_run_binding':'run receipts and decoder fixed-input receipt bound; no guest rerun'},\n   'v80_policy':'Only the archived v80 reader/report byte identities were verified as archive members; no historical identity was applied to current changed R files.',\n   'limitations':['No recompile, QEMU, GDB, guest execution, or Git.','No old dependency archive stream was rerun.','This readback does not close d9, recovery, currentrestart, or M1.','Decoder evidence is an exact public-wire replay; it does not establish MM provider response, Close success, Native recovery, or strict restart PASS.']}\n  if not (first_checks and restart_checks and len(wire)==1 and dec_ok and package_matches and elf_matches):\n   report['result']='FAIL_SEMANTIC_BINDING'; raise RuntimeError(json.dumps(report,ensure_ascii=False))\n  (OUT/'report.json').write_text(json.dumps(report,indent=2,ensure_ascii=False)+'\\n')\n  print(json.dumps({'result':report['result'],'members':len(seen),'external_refs':len(refs),'source634':len(source_map),'part_bytes':total,'report':str(OUT/'report.json')},ensure_ascii=False))\n finally:\n  shutil.rmtree(tempdir,ignore_errors=True)\n\nif __name__=='__main__': main()\n",
+  "independent_report": {
+    "schema": "f1-current23-checkpoint-independent-readback-v1",
+    "result": "PASS_INDEPENDENT_FULL_READBACK",
+    "manifest": {
+      "path": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/c5-native-application-launch/evidence/20261009-f1-current23-first-restart-manifest.json",
+      "bytes": 22127,
+      "sha256": "aa77d086fbf0ec9ff274ec4a86c2b389e7f33eb02a02ffb13cd51873473cf93d",
+      "mode": 420
+    },
+    "parts": [
+      {
+        "path": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/c5-native-application-launch/evidence/20261009-f1-current23-first-restart.tar.gz.part-001",
+        "bytes": 15069919,
+        "sha256": "8f19f2c97de861104b3dbd7f39885acdef787077806dc72e99ad47b09e0f7333",
+        "mode": 420
+      }
+    ],
+    "compressed_stream": {
+      "bytes": 15069919,
+      "sha256": "8f19f2c97de861104b3dbd7f39885acdef787077806dc72e99ad47b09e0f7333",
+      "single_stream": true,
+      "gzip_eof_crc_checked": true,
+      "expanded_tar_bytes": 304486400
+    },
+    "archive_members": {
+      "count": 78,
+      "regular_only": true,
+      "all_size_sha_mode_verified": true,
+      "members_index_self_entry_in_manifest": true,
+      "members_index_lists_all_other_members": true
+    },
+    "external_committed_references": {
+      "count": 18,
+      "fullfile_facts_verified_before_after": true,
+      "facts": [
+        {
+          "path": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/c5-durable-audit-delivery/evidence/20261009-a3-heap-terminal-close-manifest.json",
+          "bytes": 964808,
+          "sha256": "f91826314034813460eeafc641481e591b1e105670bb431f8c2ab0f6fce16fcc",
+          "mode": 420
+        },
+        {
+          "path": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/c5-durable-audit-delivery/evidence/20261009-a3-heap-terminal-close.tar.gz.part-001",
+          "bytes": 34256695,
+          "sha256": "618a38d518f11e1d25bd29063ff02c2bab66211da67a8797244622e35e5bd552",
+          "mode": 420
+        },
+        {
+          "path": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/c5-durable-audit-delivery/evidence/20261009-a3-audit-start-drain-manifest.json",
+          "bytes": 1354705,
+          "sha256": "abb4080700f5adaa078ca9fe8a4f0d21941610d439c9001b67f667526c359628",
+          "mode": 420
+        },
+        {
+          "path": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/c5-native-application-launch/evidence/20261009-f1-system9-restart-manifest.json",
+          "bytes": 607756,
+          "sha256": "2cc07f5f83b3d792e73e8a16992724c20eac9536c10c486829e15cb95d0990e8",
+          "mode": 420
+        },
+        {
+          "path": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/c5-durable-audit-delivery/evidence/20261009-a3-shared-mm-start-manifest.json",
+          "bytes": 547146,
+          "sha256": "63c44b0424a2cf07432656e5548c73c6e03cf31d46f35814e81b17bef3ea0a7a",
+          "mode": 420
+        },
+        {
+          "path": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/c5-durable-audit-delivery/evidence/20261009-a3-native-stack-plan-manifest.json",
+          "bytes": 299470,
+          "sha256": "1894aea63eb37518bef631e4d70e32b2f89411a5f97ce50c3dc5392dec48332b",
+          "mode": 420
+        },
+        {
+          "path": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/c5-durable-audit-delivery/evidence/20261009-a2-system-durable-restart-manifest.json",
+          "bytes": 989491,
+          "sha256": "dd3901ffadfb968135ec803e65d89c56e4ee508878ccb8203256adf8d6cfaae5",
+          "mode": 420
+        },
+        {
+          "path": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/c5-durable-audit-delivery/evidence/20261009-a3-audit-start-drain.tar.gz.part-001",
+          "bytes": 41943040,
+          "sha256": "77b029c291b2f091ef55c454c218bde75c057ceccec5194b8c55fc17f09166c1",
+          "mode": 420
+        },
+        {
+          "path": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/c5-durable-audit-delivery/evidence/20261009-a3-audit-start-drain.tar.gz.part-002",
+          "bytes": 28600430,
+          "sha256": "24c38ff9074aec7afdd25cb19e4bf588a2b83b23f56b44063f0182e9895f623e",
+          "mode": 420
+        },
+        {
+          "path": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/c5-native-application-launch/evidence/20261009-f1-system9-restart.tar.gz.part-001",
+          "bytes": 41943040,
+          "sha256": "ae9c73457dc558b2f9c8956545e700ffa1c07e56d9a7e034ff050b73b3f2adf9",
+          "mode": 420
+        },
+        {
+          "path": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/c5-native-application-launch/evidence/20261009-f1-system9-restart.tar.gz.part-002",
+          "bytes": 22579803,
+          "sha256": "8219aea1c7e28927e51f02ba029c4686990d3b71d4e63c1268be858885047931",
+          "mode": 420
+        },
+        {
+          "path": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/c5-durable-audit-delivery/evidence/20261009-a3-shared-mm-start.tar.gz.part-001",
+          "bytes": 32924138,
+          "sha256": "5e156e68cd1398d340a9168760483da5ac5fd22888eee4098c01fca21cde4336",
+          "mode": 420
+        },
+        {
+          "path": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/c5-durable-audit-delivery/evidence/20261009-a3-native-stack-plan.tar.gz.part-001",
+          "bytes": 41943040,
+          "sha256": "e46f3f1091fd220c446914c1232e36bfef2d7e24e736de8b4ce6be948ee6249a",
+          "mode": 420
+        },
+        {
+          "path": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/c5-durable-audit-delivery/evidence/20261009-a3-native-stack-plan.tar.gz.part-002",
+          "bytes": 40589679,
+          "sha256": "07f988e28dc64a164ecf91c1e1bdef3168d84eee4bdf61b7efaab648558f9c7d",
+          "mode": 420
+        },
+        {
+          "path": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/c5-durable-audit-delivery/evidence/20261009-a2-system-durable-restart.tar.gz.part-001",
+          "bytes": 41943040,
+          "sha256": "eaebbc3ecc88b09d56f7d80d4d4ab4636864142ae9f5b6371024a34661a74679",
+          "mode": 420
+        },
+        {
+          "path": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/c5-durable-audit-delivery/evidence/20261009-a2-system-durable-restart.tar.gz.part-002",
+          "bytes": 41943040,
+          "sha256": "83f2c57943d72ab4879863154eef1dafecfd834ceed8b92f2926607ab2e0d8de",
+          "mode": 420
+        },
+        {
+          "path": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/c5-durable-audit-delivery/evidence/20261009-a2-system-durable-restart.tar.gz.part-003",
+          "bytes": 41943040,
+          "sha256": "811d8e52e5143adc93ffe956f945c9404fcc7b42fcd6128c24f7710217a55156",
+          "mode": 420
+        },
+        {
+          "path": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/c5-durable-audit-delivery/evidence/20261009-a2-system-durable-restart.tar.gz.part-004",
+          "bytes": 11677175,
+          "sha256": "c5121868a396f46a6448e518a7c3c77a92e6caa00c45dcda7f95c181a1ca8e89",
+          "mode": 420
+        }
+      ]
+    },
+    "three_round_semantics": {
+      "first23_strict_pass": {
+        "result": "PASS",
+        "event_count": 21,
+        "successful_ready_replies": 9,
+        "post_nine_restore": true,
+        "finish": true,
+        "checks_pass": true
+      },
+      "current_original_strictrestart23": {
+        "result": "FAIL",
+        "event_count": 16,
+        "successful_ready_replies": 7,
+        "terminal_event": {
+          "type": "failure",
+          "reason": "entered ready_failed"
+        },
+        "checks_pass": true
+      },
+      "diagnostic": {
+        "result": "FAIL",
+        "event_count": 17,
+        "public_wire_tuple": {
+          "type": "ready_failed_wire",
+          "frame": 1258892904,
+          "kernel_call": 2,
+          "words": [
+            4,
+            14,
+            16273621518450246565,
+            6068700693649744965,
+            17482035162337536024,
+            17348533991978358492,
+            0
+          ],
+          "sepc": 2697235878
+        },
+        "decoder_replay": {
+          "result": "PASS_EXACT_FAILURE_SUMMARY_INPUT_IDENTIFICATION",
+          "tuple": {
+            "stage": 9,
+            "status": 14,
+            "exhaustion": 5,
+            "step": 3,
+            "phase": 6
+          },
+          "digest": "a54361b88c84d7e145e428a5205b38541868043a5baa9cf2dcd6a8cdbf5fc2f0",
+          "matches_public_wire_frame": true,
+          "package_algorithm_unchanged_claim": true,
+          "no_recompile_or_guest_rerun": true
+        }
+      }
+    },
+    "current_bindings": {
+      "root_v3_preflight": {
+        "path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-f1-first23-checkpoint-archive-root-v3/preflight.json",
+        "bytes": 109748,
+        "sha256": "911a121125137436d5626e32b7855a8b086a82648008dba87cb1caad09e6fd26",
+        "mode": 420
+      },
+      "root_execution_receipt": {
+        "path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-f1-first23-checkpoint-archive-root-v3/execution-receipt.json",
+        "bytes": 1251,
+        "sha256": "ddc239efd10bc1ec502ad80661d4cd5582c28eb72c7a8eae9d50940e5917620c",
+        "mode": 420
+      },
+      "preflight_source634_count": 634,
+      "source634_snapshot_before_after_verified": true,
+      "stopped_original_parent_file_count": 12,
+      "stopped_parent_receipt_sha256": "0cb852a053ef31fee529583e49ea5af392f344abba1e02b1ec053a29484e1766",
+      "producer23_source_sha256_in_gate": "8221a6e44fd5408038152470becfab9109acc59d6937847ea8227ee50ffa006c",
+      "current_package_source": {
+        "path": "/Users/lordcasser/workspace/projects/ScriptOS/crates/system-services/src/bin/package.rs",
+        "bytes": 21339,
+        "sha256": "25207d7796f540012068dc402f479f0c554f3de137147d20a8bb15b892aa08bd",
+        "mode": 420
+      },
+      "package_source_matches_decoder_fixed_binding": true,
+      "producer23_package_elf": {
+        "path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/producer-v23/inputs/system/package.elf",
+        "bytes": 380144,
+        "sha256": "24625978b1faac26525b579517e0a9d2ca5599ac193071a36b9264e230738fef",
+        "mode": 420
+      },
+      "elf_matches_decoder_fixed_binding": true,
+      "producer23_and_first_run_binding": "run receipts and decoder fixed-input receipt bound; no guest rerun"
+    },
+    "v80_policy": "Only the archived v80 reader/report byte identities were verified as archive members; no historical identity was applied to current changed R files.",
+    "limitations": [
+      "No recompile, QEMU, GDB, guest execution, or Git.",
+      "No old dependency archive stream was rerun.",
+      "This readback does not close d9, recovery, currentrestart, or M1.",
+      "Decoder evidence is an exact public-wire replay; it does not establish MM provider response, Close success, Native recovery, or strict restart PASS."
+    ]
+  },
+  "root_physical_readback": {
+    "result": "PASS_ROOT_FULL_REPORT_FACT_READBACK",
+    "fixed_report_reader": {
+      "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-current23-checkpoint-independent-v1/report.json": {
+        "path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-current23-checkpoint-independent-v1/report.json",
+        "bytes": 10657,
+        "sha256": "803d808dd2eb6bd964010313ff38b7b961edd2d4fa2fcb4af0824cfa3b4b3e98",
+        "mode": 420
+      },
+      "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-current23-checkpoint-independent-v1/reader.py": {
+        "path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-current23-checkpoint-independent-v1/reader.py",
+        "bytes": 12458,
+        "sha256": "057fc0bb9c6fc012bd32a03ffbeeb6d871492529d1cd8bfaa383edac68de5fb8",
+        "mode": 420
+      }
+    },
+    "all_report_facts": [
+      {
+        "path": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/c5-native-application-launch/evidence/20261009-f1-current23-first-restart-manifest.json",
+        "bytes": 22127,
+        "sha256": "aa77d086fbf0ec9ff274ec4a86c2b389e7f33eb02a02ffb13cd51873473cf93d",
+        "mode": 420
+      },
+      {
+        "path": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/c5-native-application-launch/evidence/20261009-f1-current23-first-restart.tar.gz.part-001",
+        "bytes": 15069919,
+        "sha256": "8f19f2c97de861104b3dbd7f39885acdef787077806dc72e99ad47b09e0f7333",
+        "mode": 420
+      },
+      {
+        "path": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/c5-durable-audit-delivery/evidence/20261009-a3-heap-terminal-close-manifest.json",
+        "bytes": 964808,
+        "sha256": "f91826314034813460eeafc641481e591b1e105670bb431f8c2ab0f6fce16fcc",
+        "mode": 420
+      },
+      {
+        "path": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/c5-durable-audit-delivery/evidence/20261009-a3-heap-terminal-close.tar.gz.part-001",
+        "bytes": 34256695,
+        "sha256": "618a38d518f11e1d25bd29063ff02c2bab66211da67a8797244622e35e5bd552",
+        "mode": 420
+      },
+      {
+        "path": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/c5-durable-audit-delivery/evidence/20261009-a3-audit-start-drain-manifest.json",
+        "bytes": 1354705,
+        "sha256": "abb4080700f5adaa078ca9fe8a4f0d21941610d439c9001b67f667526c359628",
+        "mode": 420
+      },
+      {
+        "path": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/c5-native-application-launch/evidence/20261009-f1-system9-restart-manifest.json",
+        "bytes": 607756,
+        "sha256": "2cc07f5f83b3d792e73e8a16992724c20eac9536c10c486829e15cb95d0990e8",
+        "mode": 420
+      },
+      {
+        "path": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/c5-durable-audit-delivery/evidence/20261009-a3-shared-mm-start-manifest.json",
+        "bytes": 547146,
+        "sha256": "63c44b0424a2cf07432656e5548c73c6e03cf31d46f35814e81b17bef3ea0a7a",
+        "mode": 420
+      },
+      {
+        "path": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/c5-durable-audit-delivery/evidence/20261009-a3-native-stack-plan-manifest.json",
+        "bytes": 299470,
+        "sha256": "1894aea63eb37518bef631e4d70e32b2f89411a5f97ce50c3dc5392dec48332b",
+        "mode": 420
+      },
+      {
+        "path": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/c5-durable-audit-delivery/evidence/20261009-a2-system-durable-restart-manifest.json",
+        "bytes": 989491,
+        "sha256": "dd3901ffadfb968135ec803e65d89c56e4ee508878ccb8203256adf8d6cfaae5",
+        "mode": 420
+      },
+      {
+        "path": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/c5-durable-audit-delivery/evidence/20261009-a3-audit-start-drain.tar.gz.part-001",
+        "bytes": 41943040,
+        "sha256": "77b029c291b2f091ef55c454c218bde75c057ceccec5194b8c55fc17f09166c1",
+        "mode": 420
+      },
+      {
+        "path": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/c5-durable-audit-delivery/evidence/20261009-a3-audit-start-drain.tar.gz.part-002",
+        "bytes": 28600430,
+        "sha256": "24c38ff9074aec7afdd25cb19e4bf588a2b83b23f56b44063f0182e9895f623e",
+        "mode": 420
+      },
+      {
+        "path": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/c5-native-application-launch/evidence/20261009-f1-system9-restart.tar.gz.part-001",
+        "bytes": 41943040,
+        "sha256": "ae9c73457dc558b2f9c8956545e700ffa1c07e56d9a7e034ff050b73b3f2adf9",
+        "mode": 420
+      },
+      {
+        "path": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/c5-native-application-launch/evidence/20261009-f1-system9-restart.tar.gz.part-002",
+        "bytes": 22579803,
+        "sha256": "8219aea1c7e28927e51f02ba029c4686990d3b71d4e63c1268be858885047931",
+        "mode": 420
+      },
+      {
+        "path": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/c5-durable-audit-delivery/evidence/20261009-a3-shared-mm-start.tar.gz.part-001",
+        "bytes": 32924138,
+        "sha256": "5e156e68cd1398d340a9168760483da5ac5fd22888eee4098c01fca21cde4336",
+        "mode": 420
+      },
+      {
+        "path": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/c5-durable-audit-delivery/evidence/20261009-a3-native-stack-plan.tar.gz.part-001",
+        "bytes": 41943040,
+        "sha256": "e46f3f1091fd220c446914c1232e36bfef2d7e24e736de8b4ce6be948ee6249a",
+        "mode": 420
+      },
+      {
+        "path": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/c5-durable-audit-delivery/evidence/20261009-a3-native-stack-plan.tar.gz.part-002",
+        "bytes": 40589679,
+        "sha256": "07f988e28dc64a164ecf91c1e1bdef3168d84eee4bdf61b7efaab648558f9c7d",
+        "mode": 420
+      },
+      {
+        "path": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/c5-durable-audit-delivery/evidence/20261009-a2-system-durable-restart.tar.gz.part-001",
+        "bytes": 41943040,
+        "sha256": "eaebbc3ecc88b09d56f7d80d4d4ab4636864142ae9f5b6371024a34661a74679",
+        "mode": 420
+      },
+      {
+        "path": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/c5-durable-audit-delivery/evidence/20261009-a2-system-durable-restart.tar.gz.part-002",
+        "bytes": 41943040,
+        "sha256": "83f2c57943d72ab4879863154eef1dafecfd834ceed8b92f2926607ab2e0d8de",
+        "mode": 420
+      },
+      {
+        "path": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/c5-durable-audit-delivery/evidence/20261009-a2-system-durable-restart.tar.gz.part-003",
+        "bytes": 41943040,
+        "sha256": "811d8e52e5143adc93ffe956f945c9404fcc7b42fcd6128c24f7710217a55156",
+        "mode": 420
+      },
+      {
+        "path": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/c5-durable-audit-delivery/evidence/20261009-a2-system-durable-restart.tar.gz.part-004",
+        "bytes": 11677175,
+        "sha256": "c5121868a396f46a6448e518a7c3c77a92e6caa00c45dcda7f95c181a1ca8e89",
+        "mode": 420
+      },
+      {
+        "path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-f1-first23-checkpoint-archive-root-v3/preflight.json",
+        "bytes": 109748,
+        "sha256": "911a121125137436d5626e32b7855a8b086a82648008dba87cb1caad09e6fd26",
+        "mode": 420
+      },
+      {
+        "path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-f1-first23-checkpoint-archive-root-v3/execution-receipt.json",
+        "bytes": 1251,
+        "sha256": "ddc239efd10bc1ec502ad80661d4cd5582c28eb72c7a8eae9d50940e5917620c",
+        "mode": 420
+      },
+      {
+        "path": "/Users/lordcasser/workspace/projects/ScriptOS/crates/system-services/src/bin/package.rs",
+        "bytes": 21339,
+        "sha256": "25207d7796f540012068dc402f479f0c554f3de137147d20a8bb15b892aa08bd",
+        "mode": 420
+      },
+      {
+        "path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/producer-v23/inputs/system/package.elf",
+        "bytes": 380144,
+        "sha256": "24625978b1faac26525b579517e0a9d2ca5599ac193071a36b9264e230738fef",
+        "mode": 420
+      }
+    ],
+    "reported_result": "PASS_INDEPENDENT_FULL_READBACK",
+    "scope": "finite F1 archive only; currentrestart/d9/recovery/M1 OPEN"
+  },
+  "root_execution_receipt": {
+    "returncode": 0,
+    "result": "PASS_INTERNAL_SEAL_AND_ORIGINAL_PARENT_PREFLIGHT",
+    "before_after_equal": true,
+    "preflight": {
+      "path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-f1-first23-checkpoint-archive-root-v3/preflight.json",
+      "bytes": 109748,
+      "sha256": "911a121125137436d5626e32b7855a8b086a82648008dba87cb1caad09e6fd26",
+      "mode": 420
+    },
+    "stdout": {
+      "path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-f1-first23-checkpoint-archive-root-v3/stdout.log",
+      "bytes": 277,
+      "sha256": "6c0b8c8dcf7b5ecee6424805f89f48203f129e62717c150d701ef3a5e25bfb40",
+      "mode": 420
+    },
+    "stderr": {
+      "path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-f1-first23-checkpoint-archive-root-v3/stderr.log",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "mode": 420
+    },
+    "manifest": {
+      "path": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/c5-native-application-launch/evidence/20261009-f1-current23-first-restart-manifest.json",
+      "bytes": 22127,
+      "sha256": "aa77d086fbf0ec9ff274ec4a86c2b389e7f33eb02a02ffb13cd51873473cf93d",
+      "mode": 420
+    }
+  }
+}

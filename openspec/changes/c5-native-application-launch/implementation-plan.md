@@ -66,6 +66,8 @@ Window/Related/Workspace/Action/LoadPlan 的 producer、importer 和摘要 domai
 
 [生产 assembler 接点审计](../poc-to-target-cutover/reviews/20261005-b1-v3-and-assembler-review.md)进一步固定 F1/F2 的实际前置：旧 assembler 初始六 handle 没有普通 LaunchAuthority/PM client，旧 Entry 在 Ready 前必调 Identity `DescribeRecovery`，Ready 后只有 sleep。D139 的 SYSTEM/normal 共用同一 assembler 主链，由本地批准 profile 与可信本机 exports 参数化；不能重排旧 C4 bytes 或复制常驻 bootstrap assembler。B1/F1 共同交付本地 scoped launch/PM/MM、Package、自域 raw、初始输入及 normal exports 的生产 grant；F2 在 Identity/Credential、用户 namespace/env 尚未运行时完成 assembler 恢复及首普通 loader 的最小交接，原用户 admission 之后仍核真实 Identity。删除 StartAfter 位、忽略 Identity 错误或只报告旧 Ready 均不满足此门。
 
+当前boot路径的有限检查点见[producer23首次/重启记录](evidence/20261009-f1-current23-first-restart.md)：原严格首次PASS；同盘重启在7 Ready后非超时FAIL。公开ReadyFailed摘要只解码固定元组，未证明MM reply/Close或恢复。历史producer19的2.1.2r门交付保持，当前重启及完整2.1.2/F1继续开放；后续query-memory-lifecycle实现由原独立change处理。
+
 ### F2 — 最早普通SYSTEM服务启动
 
 | 项目 | 合同 |
