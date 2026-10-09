@@ -34,7 +34,8 @@ FUNC	fixture_root	90	4
       70:      c.j 0x72
       72:      auipc ra, 0
       76:      jalr ra, 14(ra) <fixture_callback>
-0000000000000080 <fixture_callback>:
+# A same-address NOTYPE extent label must resolve to the actual FUNC above.
+0000000000000080 <fixture_root_end>:
       80:      jal ra, 0x80
       84:      jalr zero, 0(ra)
 0000000000000090 <fixture_root>:

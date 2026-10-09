@@ -9,7 +9,7 @@
 #   ICALL <caller> <callsite> <exact_callee>
 #   RECURSION_BOUND <self_recursive_symbol> <max_active_frames>
 #   ROOT <name>
-#   BOUNDARY <name>
+#   BOUNDARY <exact_symbol>
 #   LIMIT <bytes>
 BEGIN {
     FS = "\t"
@@ -88,12 +88,8 @@ function name_matches(sym, name) {
     if (match(sym, "[0-9]" name "[A-Z][0-9A-Za-z_]*$")) return 1
     return 0
 }
-function is_boundary(sym,    i) {
-    if (sym ~ /_end$/) return 1
-    for (i in boundary) {
-        if (name_matches(sym, i)) return 1
-    }
-    return 0
+function is_boundary(sym) {
+    return sym in boundary
 }
 function resolve_root(name,    s, hits, hit) {
     hits = 0

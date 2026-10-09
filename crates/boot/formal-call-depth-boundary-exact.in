@@ -1,0 +1,29 @@
+# Only exact declared boundary leaves stop at stack-domain edges.
+LIMIT	16
+BOUNDARY	formal_restore_leaf
+BOUNDARY	work_end
+BOUNDARY	_ZN4full10exact_leafE
+ROOT	formal_leaf_boundary_entry
+SIZE	formal_leaf_boundary_entry	8
+FUNC	formal_leaf_boundary_entry	0x210	4
+SIZE	formal_restore_leaf	128
+FUNC	formal_restore_leaf	0x220	4
+UNKNOWN	formal_restore_leaf	31
+CALL	formal_restore_leaf	formal_restore_leaf
+CALL	formal_leaf_boundary_entry	formal_restore_leaf
+ROOT	work_end_boundary_entry
+SIZE	work_end_boundary_entry	8
+FUNC	work_end_boundary_entry	0x230	4
+SIZE	work_end	128
+FUNC	work_end	0x240	4
+UNKNOWN	work_end	32
+CALL	work_end	work_end
+CALL	work_end_boundary_entry	work_end
+ROOT	full_mangled_boundary_entry
+SIZE	full_mangled_boundary_entry	8
+FUNC	full_mangled_boundary_entry	0x250	4
+SIZE	_ZN4full10exact_leafE	128
+FUNC	_ZN4full10exact_leafE	0x260	4
+UNKNOWN	_ZN4full10exact_leafE	33
+CALL	_ZN4full10exact_leafE	_ZN4full10exact_leafE
+CALL	full_mangled_boundary_entry	_ZN4full10exact_leafE

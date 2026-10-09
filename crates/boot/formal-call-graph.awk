@@ -10,6 +10,11 @@ $1 == "FUNC" {
     start = hex($3)
     end = start + $4
     if (end > function_end[start]) function_end[start] = end
+    if (!((start SUBSEP $2) in function_symbol)) {
+        function_symbol[start SUBSEP $2] = 1
+        function_count[start]++
+        function_name[start] = $2
+    }
     next
 }
 function hex(text,    i, digit, value) {
@@ -28,6 +33,10 @@ function hex(text,    i, digit, value) {
     if (s && e > s) {
         name = substr($0, s + 1, e - s - 1)
         address = hex($1)
+        # LLVM may print a same-address NOTYPE extent label as the header.
+        # Use the sole actual FUNC identity; never guess among FUNC aliases.
+        if (!((address SUBSEP name) in function_symbol) && function_count[address] == 1)
+            name = function_name[address]
         if (name !~ /^\.L/ && !(address > current_start && address < current_end)) {
             current = name
             current_start = address

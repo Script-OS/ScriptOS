@@ -1,0 +1,2162 @@
+{
+  "actual_kernel51_bootstrap_HS": true,
+  "actual_member_count": 265,
+  "actual_native13_origin": "v1 actual execution adopted unchanged by v3; not rerun after isolated kernel prefix addition",
+  "actual_nine_negative_three_exact_roots": true,
+  "actual_raw_member_bytes": 148654846,
+  "actual_same_prefix_only_SIZE16_negative": true,
+  "actual_seven_fixture_groups": true,
+  "all_original_members_stable_after_archive": true,
+  "all_parts_rejoined_and_all_members_sha256_verified": true,
+  "compiler_source_count": 634,
+  "compiler_source_delta": [],
+  "compressed_stream_bytes": 18668796,
+  "compressed_stream_sha256": "6f68c78205124f8ecc676214392ae5217d095c055e879d4680dd42c3947c69af",
+  "decompressed_tar_stream_bytes": 148869120,
+  "elapsed_seconds": 1.708311041998968,
+  "gzip_stream_read_to_eof_crc_checked": true,
+  "independent_review_sha256": "1a7c3ff259144e4f0183fa22f46be21e59d3e094ed57a1282bd8dcc0336bb8c8",
+  "inventory_sha256": "6249e3744b31682a3fb1525ec2be598f2b195de522ab585626d250a7c62fc1bd",
+  "mandatory_prefix_limit_zero": true,
+  "maximum_part_bytes": 41943040,
+  "members": [
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/fixtures-stderr.log",
+      "bytes": 0,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/fixtures-stderr.log"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/fixtures-stdout.log",
+      "bytes": 0,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/fixtures-stdout.log"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/formal-call-depth-boundary-exact.out",
+      "bytes": 94,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "013712c09c5d6e0bb26ff1540939bb82d0779994ed833633da4f3c25ece6f10a",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/formal-call-depth-boundary-exact.out"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/formal-call-depth-boundary-reject.out",
+      "bytes": 659,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "df86379c8ef0711813cfbd1df3f948bf3421cc00d56f7a5d2972cc6be43ab31b",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/formal-call-depth-boundary-reject.out"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/formal-call-depth-bounded.out",
+      "bytes": 20,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "688d03abe9908d8c56204f128f6f29e7a79b4b833bdef1a45a7a61ec236dbc71",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/formal-call-depth-bounded.out"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/formal-call-depth-cycles.out",
+      "bytes": 120,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "23a7ec68ef04220f036799ef1f0c49a240dfd266ef22265dc52ab379acbb96d1",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/formal-call-depth-cycles.out"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/formal-call-depth-long-v0.out",
+      "bytes": 37,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "53ffc2be8b4559799fb64d26046ae8400ac3812ea60420396de1e779a42eaff8",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/formal-call-depth-long-v0.out"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/formal-call-depth-mapped.out",
+      "bytes": 19,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "3a46d99c3c49d790ff2cf992603afba7d6d4e10cb32a806eb784d601b6a092ed",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/formal-call-depth-mapped.out"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/formal-call-depth-unknown.out",
+      "bytes": 57,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "45986269a43ce6698bba819e57320e634547b967f67916fe9061455e1c309fdd",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/formal-call-depth-unknown.out"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/kernel-exact-failstop-stderr.log",
+      "bytes": 0,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/kernel-exact-failstop-stderr.log"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/kernel-exact-failstop-stdout.log",
+      "bytes": 628,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "d0f86b6b94276649c04d867bbee892ffb6ba04f7d6d6afb1068285e8a75bf9d5",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/kernel-exact-failstop-stdout.log"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/kernel-stack-sizes-stderr.log",
+      "bytes": 0,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/kernel-stack-sizes-stderr.log"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/kernel-stack-sizes-stdout.log",
+      "bytes": 424444,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "7510d078d1117f7d679b5163fbbd53b7689e7812fd3480c7c9119e62f9f8ca7b",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/kernel-stack-sizes-stdout.log"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/kernel-symbols-stderr.log",
+      "bytes": 0,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/kernel-symbols-stderr.log"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/kernel-symbols-stdout.log",
+      "bytes": 1141015,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "6c1496bfd5231c9795291ac8d2f64b3fabb9bd4e845b72a736c5f05e1304c8a2",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/kernel-symbols-stdout.log"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/kernel/stack-sizes.txt",
+      "bytes": 424444,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "7510d078d1117f7d679b5163fbbd53b7689e7812fd3480c7c9119e62f9f8ca7b",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/kernel/stack-sizes.txt"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/kernel/symbols.txt",
+      "bytes": 1141015,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "6c1496bfd5231c9795291ac8d2f64b3fabb9bd4e845b72a736c5f05e1304c8a2",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/kernel/symbols.txt"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/normal-assembler-stderr.log",
+      "bytes": 0,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/normal-assembler-stderr.log"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/normal-assembler-stdout.log",
+      "bytes": 16,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "23356dacc133116a0f3e6de2dc316d27b1c277b99cfbf29fd54473a35c56a79f",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/normal-assembler-stdout.log"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/normal-assembler/native-normal-assembler-call-depth.in",
+      "bytes": 193347,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "1149b70f5addfaa2ddea8f9adf8e0eabc9feebc66cbe51d09e157282ec2acff9",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/normal-assembler/native-normal-assembler-call-depth.in"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/normal-assembler/native-normal-assembler-call-depth.out",
+      "bytes": 16,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "23356dacc133116a0f3e6de2dc316d27b1c277b99cfbf29fd54473a35c56a79f",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/normal-assembler/native-normal-assembler-call-depth.out"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/normal-assembler/native-normal-assembler-functions.in",
+      "bytes": 23234,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "4bdda7db4032c6dc01b2b4152e226832363b98ea3cbea764f8436a4a51170a7f",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/normal-assembler/native-normal-assembler-functions.in"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/normal-assembler/native-normal-assembler-stack-sizes.txt",
+      "bytes": 21251,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "97e9f704d8462f0c36531ea649528113faa9c5364eab82845221e48f619966d3",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/normal-assembler/native-normal-assembler-stack-sizes.txt"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/normal-assembler/native-normal-assembler-symbols.txt",
+      "bytes": 93853,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "b83c6b1feefa0743f4c35d9dc7739cdbcc743ce7cc3a9e7ec50ae34345ae5dc8",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/normal-assembler/native-normal-assembler-symbols.txt"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/normal-assembler/native-normal-assembler.objdump",
+      "bytes": 1505919,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "852dd102cc853b75bb4d8c55b2074f009a3d14f967d57e8fc915888007c70ba3",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/normal-assembler/native-normal-assembler.objdump"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/normal-assembler/run-original-native-gates.sh",
+      "bytes": 7766,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "6d1cc5171e76e8cd92cfc2200f8b2aa50834e6be7fa8567745402a231b45c596",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/normal-assembler/run-original-native-gates.sh"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/normal-audit-stderr.log",
+      "bytes": 0,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/normal-audit-stderr.log"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/normal-audit-stdout.log",
+      "bytes": 16,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "82c8960b1361abe5a88da7db1e76ea136cfc0f279b5877845cc971f13fa559c0",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/normal-audit-stdout.log"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/normal-audit/native-normal-audit-call-depth.in",
+      "bytes": 19983,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "8ba7205538a5d4d36c3794f53efe66e539fcb114dd898146654c162a4f31a7f5",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/normal-audit/native-normal-audit-call-depth.in"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/normal-audit/native-normal-audit-call-depth.out",
+      "bytes": 16,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "82c8960b1361abe5a88da7db1e76ea136cfc0f279b5877845cc971f13fa559c0",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/normal-audit/native-normal-audit-call-depth.out"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/normal-audit/native-normal-audit-functions.in",
+      "bytes": 2980,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "cd17b5cfe5bcf0dfc76a8e397be638afd5e68132270a881c170c560dd190e05f",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/normal-audit/native-normal-audit-functions.in"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/normal-audit/native-normal-audit-stack-sizes.txt",
+      "bytes": 2713,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "9950ae6862e59c1085ea4c22bb3a1317a14ef5ee4a1cbea2153cd3281585ae0a",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/normal-audit/native-normal-audit-stack-sizes.txt"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/normal-audit/native-normal-audit-symbols.txt",
+      "bytes": 22891,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "af6d201559d408aecfeefafe802a893e4589d4215a2609789515c6e758d974ef",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/normal-audit/native-normal-audit-symbols.txt"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/normal-audit/native-normal-audit.objdump",
+      "bytes": 263598,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "0d6c7e8b86a41e823f407caed4a01271426f197654fb6ede608644b30712c7fc",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/normal-audit/native-normal-audit.objdump"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/normal-audit/run-original-native-gates.sh",
+      "bytes": 7745,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "c540a12b4a3737b1183bb833587e1d239a7667c30c85e6b387636ce1a8f241e5",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/normal-audit/run-original-native-gates.sh"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/normal-mm-stderr.log",
+      "bytes": 0,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/normal-mm-stderr.log"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/normal-mm-stdout.log",
+      "bytes": 16,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "358d5a56864e2a930801bcea7676c1c57c1b5e8737264345491f635a8241d8ed",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/normal-mm-stdout.log"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/normal-mm/native-normal-mm-call-depth.in",
+      "bytes": 218500,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "8725e339d2f0e8e0f3fe9b7f3964263045c79feda298c4d6d477be3ab7f80cc6",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/normal-mm/native-normal-mm-call-depth.in"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/normal-mm/native-normal-mm-call-depth.out",
+      "bytes": 16,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "358d5a56864e2a930801bcea7676c1c57c1b5e8737264345491f635a8241d8ed",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/normal-mm/native-normal-mm-call-depth.out"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/normal-mm/native-normal-mm-functions.in",
+      "bytes": 22780,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "df00dec198bfcb63d405259ecdb1f5e4211746a070dbd8ed587cb884dba0a5b2",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/normal-mm/native-normal-mm-functions.in"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/normal-mm/native-normal-mm-stack-sizes.txt",
+      "bytes": 21522,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "955d16bc832bc06af3e8d83ad263b77d44912703b3f3de33fbc73fea593e076d",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/normal-mm/native-normal-mm-stack-sizes.txt"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/normal-mm/native-normal-mm-symbols.txt",
+      "bytes": 80390,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "18cb3715f72673a877f95649586a0a729334bc4ab8ccee1fb8778e816c0960bf",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/normal-mm/native-normal-mm-symbols.txt"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/normal-mm/native-normal-mm.objdump",
+      "bytes": 2113301,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "251a4bd4ada85138b0de3529556079aede02f060b8f8c5a4c34173bd8a68f572",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/normal-mm/native-normal-mm.objdump"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/normal-mm/run-original-native-gates.sh",
+      "bytes": 7731,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "88772d76bdc2ff143014176721e9fe65fc402c3ed6fa1dd45c4172a11e3e7490",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/normal-mm/run-original-native-gates.sh"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/normal-pm-stderr.log",
+      "bytes": 0,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/normal-pm-stderr.log"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/normal-pm-stdout.log",
+      "bytes": 16,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "3b678ba0e01b0c2330fb3318339f57fa99d70f755f5856990022caad1de4e627",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/normal-pm-stdout.log"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/normal-pm/native-normal-pm-call-depth.in",
+      "bytes": 23843,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "e5c81987e4a31b8bba7077ed67fff7cba05ba726b5bd6a30758320601165f914",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/normal-pm/native-normal-pm-call-depth.in"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/normal-pm/native-normal-pm-call-depth.out",
+      "bytes": 16,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "3b678ba0e01b0c2330fb3318339f57fa99d70f755f5856990022caad1de4e627",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/normal-pm/native-normal-pm-call-depth.out"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/normal-pm/native-normal-pm-functions.in",
+      "bytes": 3510,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "479a081618886bd2c1ab1aa9df4f6aaceff48c2f200bfceea537a2854502f216",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/normal-pm/native-normal-pm-functions.in"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/normal-pm/native-normal-pm-stack-sizes.txt",
+      "bytes": 3196,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "5cf029145a7d1e5344abc6dcd1dd4de3ef0187eae106e76a726816797780bd80",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/normal-pm/native-normal-pm-stack-sizes.txt"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/normal-pm/native-normal-pm-symbols.txt",
+      "bytes": 25305,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "1cee247e1d720de483cfa06d84c55d7ddaa21faed8e8bcbb718ae99371829f17",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/normal-pm/native-normal-pm-symbols.txt"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/normal-pm/native-normal-pm.objdump",
+      "bytes": 293897,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "c608ebff8c79ebd219409ccc540689573f1d454eddad017c6ecd05336b62d52c",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/normal-pm/native-normal-pm.objdump"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/normal-pm/run-original-native-gates.sh",
+      "bytes": 7730,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "4d7e5d884ad8bd40c555b5500d5ec649145f6a2bb392f1b75e4fde042ae6356c",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/normal-pm/run-original-native-gates.sh"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/request.json",
+      "bytes": 145751,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "8bc587a19b0c06cdf956b358a8fab43042a4f5fb5261473a8138b8fa7569d18a",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/request.json"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/run-existing-fixture-mechanism.sh",
+      "bytes": 1622,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "965b6e798f1874a84036d205b6418a56355168191a817b6a71eefcacd52148d1",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/run-existing-fixture-mechanism.sh"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/system-assembler-stderr.log",
+      "bytes": 0,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/system-assembler-stderr.log"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/system-assembler-stdout.log",
+      "bytes": 16,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "f0f8c87a5f9a48d206cfa376452b64620b643488144b0684d48bb31dba2e86c9",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/system-assembler-stdout.log"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/system-assembler/native-system-assembler-call-depth.in",
+      "bytes": 193948,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "0ab22f271bda5bb77bb1247d9360fbeea3608d2df2a76022fc2d92fc428dcdf0",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/system-assembler/native-system-assembler-call-depth.in"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/system-assembler/native-system-assembler-call-depth.out",
+      "bytes": 16,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "f0f8c87a5f9a48d206cfa376452b64620b643488144b0684d48bb31dba2e86c9",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/system-assembler/native-system-assembler-call-depth.out"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/system-assembler/native-system-assembler-functions.in",
+      "bytes": 23235,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "2ae5d8193a7bffed99a740c037e4c76c843a9efd51c3242000b4864c7955d9ad",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/system-assembler/native-system-assembler-functions.in"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/system-assembler/native-system-assembler-stack-sizes.txt",
+      "bytes": 21251,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "a96477c8f0bbd80f0cc9723587d3808faee251304953b2c8f63896f1eec6ba51",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/system-assembler/native-system-assembler-stack-sizes.txt"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/system-assembler/native-system-assembler-symbols.txt",
+      "bytes": 94164,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "d085c13050b1453889519bf410c9c8df0f5c1368946a1460e4fce7c97ab4017a",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/system-assembler/native-system-assembler-symbols.txt"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/system-assembler/native-system-assembler.objdump",
+      "bytes": 1510628,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "3deecd8aea3c12597213d3a4db06d52246aefeafd9860e11c76a4888848ae334",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/system-assembler/native-system-assembler.objdump"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/system-assembler/run-original-native-gates.sh",
+      "bytes": 7766,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "d81aa93cb985f28c0a9f9d5ef570b98c35819ae4ea66b03ad7b10486740d45a1",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/system-assembler/run-original-native-gates.sh"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/system-audit-stderr.log",
+      "bytes": 0,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/system-audit-stderr.log"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/system-audit-stdout.log",
+      "bytes": 16,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "6d0df8413787d62f3750e077668a66c6f6bec9f36ebfbb8234b0390bb695c3db",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/system-audit-stdout.log"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/system-audit/native-system-audit-call-depth.in",
+      "bytes": 86358,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "4ba13ab41b3a971ab75b01081e59f3544209819ecaffb55ca756854f90a15ad8",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/system-audit/native-system-audit-call-depth.in"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/system-audit/native-system-audit-call-depth.out",
+      "bytes": 16,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "6d0df8413787d62f3750e077668a66c6f6bec9f36ebfbb8234b0390bb695c3db",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/system-audit/native-system-audit-call-depth.out"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/system-audit/native-system-audit-functions.in",
+      "bytes": 10433,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "bda307db0941c77382abc215b5d691fae976142ad5d67905c119acf6e5e0ef9b",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/system-audit/native-system-audit-functions.in"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/system-audit/native-system-audit-stack-sizes.txt",
+      "bytes": 9671,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "ba99070cd35544362396bdcca8a83ac8317ef114dd6b8f42e931bc5731fb6064",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/system-audit/native-system-audit-stack-sizes.txt"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/system-audit/native-system-audit-symbols.txt",
+      "bytes": 49805,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "3548543ebca2eb24f678114bb2d18c40dcc7a7b7541463b02fe1e56c5a9d2158",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/system-audit/native-system-audit-symbols.txt"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/system-audit/native-system-audit.objdump",
+      "bytes": 837787,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "0cb57d7f404b9206205ab0c9dac692aaac50f23cb9af0fb17ea141a9ffd31b0f",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/system-audit/native-system-audit.objdump"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/system-audit/run-original-native-gates.sh",
+      "bytes": 7745,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "8d9a59e0f64f24f62417b7f1f4f21750605b492bc715fe60d3a4e2a6b00b4fc8",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/system-audit/run-original-native-gates.sh"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/system-block-stderr.log",
+      "bytes": 0,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/system-block-stderr.log"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/system-block-stdout.log",
+      "bytes": 16,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "70fec80bc4efb6de93af3528f6bb6563b5295cc96a7157becb16dcd376f33224",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/system-block-stdout.log"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/system-block/native-system-block-call-depth.in",
+      "bytes": 103089,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "a848b3bae35d2f0b6d90c9e3ec464e47a2fdfe54e544e687734c73e832041058",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/system-block/native-system-block-call-depth.in"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/system-block/native-system-block-call-depth.out",
+      "bytes": 16,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "70fec80bc4efb6de93af3528f6bb6563b5295cc96a7157becb16dcd376f33224",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/system-block/native-system-block-call-depth.out"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/system-block/native-system-block-functions.in",
+      "bytes": 10730,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "9917968a613a3e6379df77ccc6dab9b93633755cce82350f388b70b0d62c7396",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/system-block/native-system-block-functions.in"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/system-block/native-system-block-stack-sizes.txt",
+      "bytes": 9952,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "61fae63530ff85375de3488a8c1c0114fa524f63c879334b5d0ffe805e50f745",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/system-block/native-system-block-stack-sizes.txt"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/system-block/native-system-block-symbols.txt",
+      "bytes": 48339,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "0a0fd1c8fb9e1fd2d684d4fd4ca73f105562179206499e45821ce67e5e45465a",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/system-block/native-system-block-symbols.txt"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/system-block/native-system-block.objdump",
+      "bytes": 678630,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "bcb3fb786168fa07b908bbd07fce106cb194306f99e7f22b2e7233e84191dafc",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/system-block/native-system-block.objdump"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/system-block/run-original-native-gates.sh",
+      "bytes": 7745,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "5f9b9d330ac55c6a9764fb3ccb833269c7fdbc443d8d0d9e9a5e4ece6c189570",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/system-block/run-original-native-gates.sh"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/system-entropy-stderr.log",
+      "bytes": 0,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/system-entropy-stderr.log"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/system-entropy-stdout.log",
+      "bytes": 16,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "c17a1eb1ae7adfb74e884a02d67b89b269c29af352d7d87d46e5523d2f6c5ff9",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/system-entropy-stdout.log"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/system-entropy/native-system-entropy-call-depth.in",
+      "bytes": 101404,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "20401eb02ccc0241260bc2f7163482025308041d0c6e81da09e5ac7b3e11e243",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/system-entropy/native-system-entropy-call-depth.in"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/system-entropy/native-system-entropy-call-depth.out",
+      "bytes": 16,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "c17a1eb1ae7adfb74e884a02d67b89b269c29af352d7d87d46e5523d2f6c5ff9",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/system-entropy/native-system-entropy-call-depth.out"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/system-entropy/native-system-entropy-functions.in",
+      "bytes": 10782,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "9c4d21c9293eced48ef9f145d6817184732de9147e8cafeff845cd9c8e3df6ab",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/system-entropy/native-system-entropy-functions.in"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/system-entropy/native-system-entropy-stack-sizes.txt",
+      "bytes": 9972,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "277678f59a2945472fe1cedb61c09708da0ebe95bc4a96ec4f4e5dbbd43f1357",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/system-entropy/native-system-entropy-stack-sizes.txt"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/system-entropy/native-system-entropy-symbols.txt",
+      "bytes": 53374,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "319491cb032f70246bda30678ff47d6732ccb948ffd6ec0fc57806fc00334fa9",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/system-entropy/native-system-entropy-symbols.txt"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/system-entropy/native-system-entropy.objdump",
+      "bytes": 943244,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "645603b8841315b04aba10427112a8ecc695a3d3f8a0354be5dd8eb7ed2bdc18",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/system-entropy/native-system-entropy.objdump"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/system-entropy/run-original-native-gates.sh",
+      "bytes": 7755,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "05f070fa395b79d15df2eb96b26a281760876c4fb8796bb98f0114588568c64f",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/system-entropy/run-original-native-gates.sh"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/system-mm-stderr.log",
+      "bytes": 0,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/system-mm-stderr.log"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/system-mm-stdout.log",
+      "bytes": 16,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "358d5a56864e2a930801bcea7676c1c57c1b5e8737264345491f635a8241d8ed",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/system-mm-stdout.log"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/system-mm/native-system-mm-call-depth.in",
+      "bytes": 218500,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "8725e339d2f0e8e0f3fe9b7f3964263045c79feda298c4d6d477be3ab7f80cc6",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/system-mm/native-system-mm-call-depth.in"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/system-mm/native-system-mm-call-depth.out",
+      "bytes": 16,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "358d5a56864e2a930801bcea7676c1c57c1b5e8737264345491f635a8241d8ed",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/system-mm/native-system-mm-call-depth.out"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/system-mm/native-system-mm-functions.in",
+      "bytes": 22780,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "df00dec198bfcb63d405259ecdb1f5e4211746a070dbd8ed587cb884dba0a5b2",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/system-mm/native-system-mm-functions.in"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/system-mm/native-system-mm-stack-sizes.txt",
+      "bytes": 21522,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "955d16bc832bc06af3e8d83ad263b77d44912703b3f3de33fbc73fea593e076d",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/system-mm/native-system-mm-stack-sizes.txt"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/system-mm/native-system-mm-symbols.txt",
+      "bytes": 80390,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "18cb3715f72673a877f95649586a0a729334bc4ab8ccee1fb8778e816c0960bf",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/system-mm/native-system-mm-symbols.txt"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/system-mm/native-system-mm.objdump",
+      "bytes": 2113301,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "5fdc6ba5c69c2e3244cb1f73677735c9c382ea5572938a3bab1fb90d5b17d25f",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/system-mm/native-system-mm.objdump"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/system-mm/run-original-native-gates.sh",
+      "bytes": 7731,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "899caddd75e340d5a1b1c26a6987b7ee18b86904ff178fd519e006585954ec30",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/system-mm/run-original-native-gates.sh"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/system-package-stderr.log",
+      "bytes": 0,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/system-package-stderr.log"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/system-package-stdout.log",
+      "bytes": 17,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "165ff3438d32f70d2a08fc3a1998b7ed6019ecc579ed445cc14c2af459a11af3",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/system-package-stdout.log"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/system-package/native-system-package-call-depth.in",
+      "bytes": 404348,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "0aee831bd3e907a9f989ba61bf020518f36fe9d7d18b4ad5c1c8c38f2208d3ab",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/system-package/native-system-package-call-depth.in"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/system-package/native-system-package-call-depth.out",
+      "bytes": 17,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "165ff3438d32f70d2a08fc3a1998b7ed6019ecc579ed445cc14c2af459a11af3",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/system-package/native-system-package-call-depth.out"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/system-package/native-system-package-functions.in",
+      "bytes": 31774,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "49289e44199d9774565f200399a162aa140620bd2ffac237a3df05c22361c1b2",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/system-package/native-system-package-functions.in"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/system-package/native-system-package-stack-sizes.txt",
+      "bytes": 29755,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "1bd1a615e6a742c10e37cd321cafe7890228c1eba46bc54530ffa15c239a0545",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/system-package/native-system-package-stack-sizes.txt"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/system-package/native-system-package-symbols.txt",
+      "bytes": 129678,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "80a4b68ba2fe8ca3f5cea6e9e1e99934c1f004033a1563f6c997e74eb45ef219",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/system-package/native-system-package-symbols.txt"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/system-package/native-system-package.objdump",
+      "bytes": 3700328,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "c791c836c61bc2fb1b30216f4e870ae81084d76917a6940060637d07ccd95ed1",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/system-package/native-system-package.objdump"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/system-package/run-original-native-gates.sh",
+      "bytes": 7756,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "8cc31c63063af01c1266d327ac77cb15e77918dad158d439fabb997ab70e49e1",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/system-package/run-original-native-gates.sh"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/system-pm-stderr.log",
+      "bytes": 0,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/system-pm-stderr.log"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/system-pm-stdout.log",
+      "bytes": 16,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "3b678ba0e01b0c2330fb3318339f57fa99d70f755f5856990022caad1de4e627",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/system-pm-stdout.log"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/system-pm/native-system-pm-call-depth.in",
+      "bytes": 23843,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "e5c81987e4a31b8bba7077ed67fff7cba05ba726b5bd6a30758320601165f914",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/system-pm/native-system-pm-call-depth.in"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/system-pm/native-system-pm-call-depth.out",
+      "bytes": 16,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "3b678ba0e01b0c2330fb3318339f57fa99d70f755f5856990022caad1de4e627",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/system-pm/native-system-pm-call-depth.out"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/system-pm/native-system-pm-functions.in",
+      "bytes": 3510,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "479a081618886bd2c1ab1aa9df4f6aaceff48c2f200bfceea537a2854502f216",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/system-pm/native-system-pm-functions.in"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/system-pm/native-system-pm-stack-sizes.txt",
+      "bytes": 3196,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "5cf029145a7d1e5344abc6dcd1dd4de3ef0187eae106e76a726816797780bd80",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/system-pm/native-system-pm-stack-sizes.txt"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/system-pm/native-system-pm-symbols.txt",
+      "bytes": 25305,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "1cee247e1d720de483cfa06d84c55d7ddaa21faed8e8bcbb718ae99371829f17",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/system-pm/native-system-pm-symbols.txt"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/system-pm/native-system-pm.objdump",
+      "bytes": 293897,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "b97ba530182f32e213456dea36e3e8ca3bbb089f4393e7600adff1d3f6fac657",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/system-pm/native-system-pm.objdump"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/system-pm/run-original-native-gates.sh",
+      "bytes": 7730,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "282946de3eec10b751fbb9ceb19fea1e95f5e6955b98434e97d82244abe2dd96",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/system-pm/run-original-native-gates.sh"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/system-raw-store-stderr.log",
+      "bytes": 0,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/system-raw-store-stderr.log"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/system-raw-store-stdout.log",
+      "bytes": 16,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "48628340a48fb2af5802812630638b432d98f17b0d2dc226859068e050a20488",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/system-raw-store-stdout.log"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/system-raw-store/native-system-raw-store-call-depth.in",
+      "bytes": 601708,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "22b8d7f1d220888aa56db9ff0e614d39fcb6ed2f5f09cb992c5183e01c87e3af",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/system-raw-store/native-system-raw-store-call-depth.in"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/system-raw-store/native-system-raw-store-call-depth.out",
+      "bytes": 16,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "48628340a48fb2af5802812630638b432d98f17b0d2dc226859068e050a20488",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/system-raw-store/native-system-raw-store-call-depth.out"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/system-raw-store/native-system-raw-store-functions.in",
+      "bytes": 46152,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "8e81620b78238508d37ae5aa29f739d057ecdf3e2a6273cbf76f689836d2ef4d",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/system-raw-store/native-system-raw-store-functions.in"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/system-raw-store/native-system-raw-store-stack-sizes.txt",
+      "bytes": 42947,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "598f54056109890221dcb1fd905a661bb906c055b99a1996805960d4c826167a",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/system-raw-store/native-system-raw-store-stack-sizes.txt"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/system-raw-store/native-system-raw-store-symbols.txt",
+      "bytes": 177496,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "01e820c277aefdbd5cfeed73721ad8d1ac261579b7483c265a0dee218f6ca252",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/system-raw-store/native-system-raw-store-symbols.txt"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/system-raw-store/native-system-raw-store.objdump",
+      "bytes": 5107200,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "d6871d0bdbbfdd34d8fd8ce76781461e97e31c316b49db066a3de1813daae807",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/system-raw-store/native-system-raw-store.objdump"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/system-raw-store/run-original-native-gates.sh",
+      "bytes": 7766,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "3be4d83e69d2ab83ba70b891dbfabbac6b195576060d65895604ffd3598d33bd",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/system-raw-store/run-original-native-gates.sh"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/system-rng-stderr.log",
+      "bytes": 0,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/system-rng-stderr.log"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/system-rng-stdout.log",
+      "bytes": 16,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "72c8a35131f72a94262ffc87135848c02043aff5f09e88fa89e270b20e581e1c",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/system-rng-stdout.log"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/system-rng/native-system-rng-call-depth.in",
+      "bytes": 61244,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "b46413803029efdf97221707802a7e8c64fe2e95bbb204cf6455e2f211183bef",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/system-rng/native-system-rng-call-depth.in"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/system-rng/native-system-rng-call-depth.out",
+      "bytes": 16,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "72c8a35131f72a94262ffc87135848c02043aff5f09e88fa89e270b20e581e1c",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/system-rng/native-system-rng-call-depth.out"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/system-rng/native-system-rng-functions.in",
+      "bytes": 8054,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "9a841828ac98c08545e24072809f44db46d991ed791b61f1a2fea555506e02d1",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/system-rng/native-system-rng-functions.in"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/system-rng/native-system-rng-stack-sizes.txt",
+      "bytes": 7413,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "bbf7efdbcb48629880e4cd28bc3767cae5ef8ea6ed1d5d3619c03f743f223b90",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/system-rng/native-system-rng-stack-sizes.txt"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/system-rng/native-system-rng-symbols.txt",
+      "bytes": 40666,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "7692d1a3f3b2e43084f074ea9c289800dc5f8e27cc0b575b71cdcde947ef36ce",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/system-rng/native-system-rng-symbols.txt"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/system-rng/native-system-rng.objdump",
+      "bytes": 540670,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "052ffe4c6a36af443f68e379d91a689300d61fec1adc27c0639af1a0e3176229",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/system-rng/native-system-rng.objdump"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v1/system-rng/run-original-native-gates.sh",
+      "bytes": 7735,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "e8694bd40b47e4a16ed986063125891418939e0f7149af23ca9afbd69ab3fdce",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v1/system-rng/run-original-native-gates.sh"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v2/hs-gates-stderr.log",
+      "bytes": 0,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v2/hs-gates-stderr.log"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v2/hs-gates-stdout.log",
+      "bytes": 574,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "fa9282940000fd91a39296bc32f52b8a4600a4ed68eeeee25bc82c349774fd04",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v2/hs-gates-stdout.log"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v2/hs/_formal_bootstrap_trap.in",
+      "bytes": 904215,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "1ddb43f8471510c8a459f23f205cffeb8d64ec82d0d1cb0d68f9fb8e174215af",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v2/hs/_formal_bootstrap_trap.in"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v2/hs/_formal_bootstrap_trap.out",
+      "bytes": 58,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "c11675554c4aac04994d3865038e4c92b2cc6720764c3b8aa317d671e4e215be",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v2/hs/_formal_bootstrap_trap.out"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v2/hs/_start.in",
+      "bytes": 904213,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "b076a67d1767078ebbe235fadbfa6c25768d563c80cc2d422c9bebd598206d8a",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v2/hs/_start.in"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v2/hs/_start.out",
+      "bytes": 516,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "977f43c70b2174ee92b03f00db93cf473ad3306f531d3544ddfe7986c185dc17",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v2/hs/_start.out"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v2/hs/assembly.actual",
+      "bytes": 3746,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "0818eb7b8db8be44935ff8f2177d237b4892140e453cc4018971084f52388075",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v2/hs/assembly.actual"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v2/hs/boot.objdump",
+      "bytes": 6706771,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "d19e527002a07d20a619247d8d528563d394f1f994cfc74b3ca38947ed1f4761",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v2/hs/boot.objdump"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v2/hs/functions.in",
+      "bytes": 92465,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "825a0245b970f51cb12eeb92c3c1595c48ea3ae645160f2fb484747de53ad433",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v2/hs/functions.in"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v2/hs/stack-sizes.txt",
+      "bytes": 86297,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "88cb58aeda56b1b6f954f83d52d3c33bdbf856fb0cc4832fe909e7f86c8f9aba",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v2/hs/stack-sizes.txt"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v2/kernel-exact-failstop-stderr.log",
+      "bytes": 0,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v2/kernel-exact-failstop-stderr.log"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v2/kernel-exact-failstop-stdout.log",
+      "bytes": 628,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "d0f86b6b94276649c04d867bbee892ffb6ba04f7d6d6afb1068285e8a75bf9d5",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v2/kernel-exact-failstop-stdout.log"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v2/kernel-gates-stderr.log",
+      "bytes": 0,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v2/kernel-gates-stderr.log"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v2/kernel-gates-stdout.log",
+      "bytes": 5734,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "f646295e17ce38ce53b904448ff47fa8dfd5dfd8468ba99317ebe43e2ae33506",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v2/kernel-gates-stdout.log"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v2/kernel-stack-sizes-stderr.log",
+      "bytes": 0,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v2/kernel-stack-sizes-stderr.log"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v2/kernel-stack-sizes-stdout.log",
+      "bytes": 424444,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "7510d078d1117f7d679b5163fbbd53b7689e7812fd3480c7c9119e62f9f8ca7b",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v2/kernel-stack-sizes-stdout.log"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v2/kernel-symbols-stderr.log",
+      "bytes": 0,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v2/kernel-symbols-stderr.log"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v2/kernel-symbols-stdout.log",
+      "bytes": 1141015,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "6c1496bfd5231c9795291ac8d2f64b3fabb9bd4e845b72a736c5f05e1304c8a2",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v2/kernel-symbols-stdout.log"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v2/kernel/formal-bootstrap-entry.in",
+      "bytes": 4574900,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "b94c9f07028c1ed250b8d978ff0e9a1d1801a59744d739e2cf61aba85b3742ab",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v2/kernel/formal-bootstrap-entry.in"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v2/kernel/formal-bootstrap-entry.out",
+      "bytes": 3454,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "e211b71a8d169d784f99cd1bb9dc82dc035fc98c438cc5c283ecbe41889531f8",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v2/kernel/formal-bootstrap-entry.out"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v2/kernel/formal-call-depth.in",
+      "bytes": 4576950,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "35bfd1378b8ee0f8b18eed1436813641760f5917dae7c3cd3f263b45bb52a46a",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v2/kernel/formal-call-depth.in"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v2/kernel/formal-call-depth.out",
+      "bytes": 2280,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "a1e4d95f8ff3d00a9e2ffbb0cc50400c49505319b5ace446649926ce4921a3ad",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v2/kernel/formal-call-depth.out"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v2/kernel/formal-call-functions.in",
+      "bytes": 444926,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "2d181a5c2758089baa68ef89b5749c55a29fd9a9ef9ef59b1a5ef0b2c5ddd316",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v2/kernel/formal-call-functions.in"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v2/kernel/formal-kernel.objdump",
+      "bytes": 31773881,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "9b75ab6f8948432bf0b48c911434a134081b7f484545b4789bf76fe9e288982e",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v2/kernel/formal-kernel.objdump"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v2/kernel/restore-prefix.in",
+      "bytes": 4574917,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "e80349a0162039a4be8b29909293ac56aa9e37bfc1043f261ef4e6aa76b8972d",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v2/kernel/restore-prefix.in"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v2/kernel/run-original-kernel-gates.sh",
+      "bytes": 9291,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "16cb636920a56d88057d5bd94e9e47fc75885f4afff4f3a4204871d353a519c0",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v2/kernel/run-original-kernel-gates.sh"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v2/kernel/stack-sizes.txt",
+      "bytes": 424444,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "7510d078d1117f7d679b5163fbbd53b7689e7812fd3480c7c9119e62f9f8ca7b",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v2/kernel/stack-sizes.txt"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v2/kernel/symbols.txt",
+      "bytes": 1141015,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "6c1496bfd5231c9795291ac8d2f64b3fabb9bd4e845b72a736c5f05e1304c8a2",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v2/kernel/symbols.txt"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v2/receipt.json",
+      "bytes": 65715,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "c01ce803adfd4553591c3564f733cd5892861cffd366265c998a02a0766700f6",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v2/receipt.json"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v2/request.json",
+      "bytes": 145751,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "7b62d6226c735cf5027137420f9b6b09819338440736a984608b1bd253f2e0dc",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v2/request.json"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v2/restore-prefix-zero-frame-stderr.log",
+      "bytes": 0,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v2/restore-prefix-zero-frame-stderr.log"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v2/restore-prefix-zero-frame-stdout.log",
+      "bytes": 33,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "9373923cb3f4cc87d518e20404816df45a0aa5dac6d53215bc0e3386aa31661c",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v2/restore-prefix-zero-frame-stdout.log"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v2/run-existing-fixture-mechanism.sh",
+      "bytes": 1622,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "b37f69a1af1d0a9e868601d1a677aa46fa266f1d778f865ac04442e166003172",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v2/run-existing-fixture-mechanism.sh"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v3/hs-gates-stderr.log",
+      "bytes": 0,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v3/hs-gates-stderr.log"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v3/hs-gates-stdout.log",
+      "bytes": 574,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "fa9282940000fd91a39296bc32f52b8a4600a4ed68eeeee25bc82c349774fd04",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v3/hs-gates-stdout.log"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v3/hs/_formal_bootstrap_trap.in",
+      "bytes": 904215,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "1ddb43f8471510c8a459f23f205cffeb8d64ec82d0d1cb0d68f9fb8e174215af",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v3/hs/_formal_bootstrap_trap.in"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v3/hs/_formal_bootstrap_trap.out",
+      "bytes": 58,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "c11675554c4aac04994d3865038e4c92b2cc6720764c3b8aa317d671e4e215be",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v3/hs/_formal_bootstrap_trap.out"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v3/hs/_start.in",
+      "bytes": 904213,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "b076a67d1767078ebbe235fadbfa6c25768d563c80cc2d422c9bebd598206d8a",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v3/hs/_start.in"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v3/hs/_start.out",
+      "bytes": 516,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "977f43c70b2174ee92b03f00db93cf473ad3306f531d3544ddfe7986c185dc17",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v3/hs/_start.out"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v3/hs/assembly.actual",
+      "bytes": 3746,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "0818eb7b8db8be44935ff8f2177d237b4892140e453cc4018971084f52388075",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v3/hs/assembly.actual"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v3/hs/boot.objdump",
+      "bytes": 6706771,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "d19e527002a07d20a619247d8d528563d394f1f994cfc74b3ca38947ed1f4761",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v3/hs/boot.objdump"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v3/hs/functions.in",
+      "bytes": 92465,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "825a0245b970f51cb12eeb92c3c1595c48ea3ae645160f2fb484747de53ad433",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v3/hs/functions.in"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v3/hs/stack-sizes.txt",
+      "bytes": 86297,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "88cb58aeda56b1b6f954f83d52d3c33bdbf856fb0cc4832fe909e7f86c8f9aba",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v3/hs/stack-sizes.txt"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v3/kernel-exact-failstop-stderr.log",
+      "bytes": 0,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v3/kernel-exact-failstop-stderr.log"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v3/kernel-exact-failstop-stdout.log",
+      "bytes": 628,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "d0f86b6b94276649c04d867bbee892ffb6ba04f7d6d6afb1068285e8a75bf9d5",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v3/kernel-exact-failstop-stdout.log"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v3/kernel-gates-stderr.log",
+      "bytes": 0,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v3/kernel-gates-stderr.log"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v3/kernel-gates-stdout.log",
+      "bytes": 5767,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "f0d83151f210b3b7bf6f254d5f58f1f61cfb3794708ef2ed29e296e7fdd9e63d",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v3/kernel-gates-stdout.log"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v3/kernel-stack-sizes-stderr.log",
+      "bytes": 0,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v3/kernel-stack-sizes-stderr.log"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v3/kernel-stack-sizes-stdout.log",
+      "bytes": 424444,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "7510d078d1117f7d679b5163fbbd53b7689e7812fd3480c7c9119e62f9f8ca7b",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v3/kernel-stack-sizes-stdout.log"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v3/kernel-symbols-stderr.log",
+      "bytes": 0,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v3/kernel-symbols-stderr.log"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v3/kernel-symbols-stdout.log",
+      "bytes": 1141015,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "6c1496bfd5231c9795291ac8d2f64b3fabb9bd4e845b72a736c5f05e1304c8a2",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v3/kernel-symbols-stdout.log"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v3/kernel/formal-bootstrap-entry.in",
+      "bytes": 4574900,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "b94c9f07028c1ed250b8d978ff0e9a1d1801a59744d739e2cf61aba85b3742ab",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v3/kernel/formal-bootstrap-entry.in"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v3/kernel/formal-bootstrap-entry.out",
+      "bytes": 3454,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "e211b71a8d169d784f99cd1bb9dc82dc035fc98c438cc5c283ecbe41889531f8",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v3/kernel/formal-bootstrap-entry.out"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v3/kernel/formal-call-depth.in",
+      "bytes": 4576950,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "35bfd1378b8ee0f8b18eed1436813641760f5917dae7c3cd3f263b45bb52a46a",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v3/kernel/formal-call-depth.in"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v3/kernel/formal-call-depth.out",
+      "bytes": 2280,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "a1e4d95f8ff3d00a9e2ffbb0cc50400c49505319b5ace446649926ce4921a3ad",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v3/kernel/formal-call-depth.out"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v3/kernel/formal-call-functions.in",
+      "bytes": 444926,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "2d181a5c2758089baa68ef89b5749c55a29fd9a9ef9ef59b1a5ef0b2c5ddd316",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v3/kernel/formal-call-functions.in"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v3/kernel/formal-kernel.objdump",
+      "bytes": 31773881,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "9b75ab6f8948432bf0b48c911434a134081b7f484545b4789bf76fe9e288982e",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v3/kernel/formal-kernel.objdump"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v3/kernel/formal-restore-prefix-frame16.in",
+      "bytes": 4574918,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "3450934cb525c4bd8eb273cf4031083f331b0e4743e1e032b20182aeed3629d7",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v3/kernel/formal-restore-prefix-frame16.in"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v3/kernel/formal-restore-prefix.in",
+      "bytes": 4574917,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "e80349a0162039a4be8b29909293ac56aa9e37bfc1043f261ef4e6aa76b8972d",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v3/kernel/formal-restore-prefix.in"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v3/kernel/formal-restore-prefix.out",
+      "bytes": 33,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "9373923cb3f4cc87d518e20404816df45a0aa5dac6d53215bc0e3386aa31661c",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v3/kernel/formal-restore-prefix.out"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v3/kernel/run-original-kernel-gates.sh",
+      "bytes": 10119,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "0af3987b5813373b0b3028e2ec25593dbed9695dc3e3ba8232f02520b3692f2c",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v3/kernel/run-original-kernel-gates.sh"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v3/kernel/stack-sizes.txt",
+      "bytes": 424444,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "7510d078d1117f7d679b5163fbbd53b7689e7812fd3480c7c9119e62f9f8ca7b",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v3/kernel/stack-sizes.txt"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v3/kernel/symbols.txt",
+      "bytes": 1141015,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "6c1496bfd5231c9795291ac8d2f64b3fabb9bd4e845b72a736c5f05e1304c8a2",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v3/kernel/symbols.txt"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v3/receipt.json",
+      "bytes": 66913,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "d61d9a8a2e22f4379ceb3a0a6c7e97f94a7658cbb22daebdc9dd02a279341732",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v3/receipt.json"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v3/request.json",
+      "bytes": 145752,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "b6b8796935c3d5842fbebeefa8830348f0d427ff85cfb41b86496a99679a2423",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v3/request.json"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v3/restore-prefix-frame16-rejection-stderr.log",
+      "bytes": 0,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v3/restore-prefix-frame16-rejection-stderr.log"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v3/restore-prefix-frame16-rejection-stdout.log",
+      "bytes": 71,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "5a692ac454352078f9b562efc816b9ee93b369e690ab7fea3bf7f76b3e0a5c67",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v3/restore-prefix-frame16-rejection-stdout.log"
+    },
+    {
+      "archive_path": "actual/a3-call-depth-boundaries-v3/run-existing-fixture-mechanism.sh",
+      "bytes": 1622,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "13f73b52950ec2dfd6a74718a1dfed5e20f31ee9e222bb49e2468e4c12c69ee2",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundaries-v3/run-existing-fixture-mechanism.sh"
+    },
+    {
+      "archive_path": "actual/a3-stack-boundaries-adoption-v1/receipt.json",
+      "bytes": 159720,
+      "category": "actual-finite-execution-or-readback-with-stated-origin",
+      "mode": 420,
+      "sha256": "b1f1f369515fdec7dc17ccb39d967b4e2f20e4bf01804785318bc3362178a8c4",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-stack-boundaries-adoption-v1/receipt.json"
+    },
+    {
+      "archive_path": "before-fix/a3-call-depth-boundary-name-collision-repro-v1/different-leaf-control-stderr.log",
+      "bytes": 0,
+      "category": "actual-original-counterexample",
+      "mode": 420,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundary-name-collision-repro-v1/different-leaf-control-stderr.log"
+    },
+    {
+      "archive_path": "before-fix/a3-call-depth-boundary-name-collision-repro-v1/different-leaf-control-stdout.log",
+      "bytes": 40,
+      "category": "actual-original-counterexample",
+      "mode": 420,
+      "sha256": "7b89b7af0b488c4c3bf2088492953e1fe8f3be29f9d9279842d5bb11b51a5e20",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundary-name-collision-repro-v1/different-leaf-control-stdout.log"
+    },
+    {
+      "archive_path": "before-fix/a3-call-depth-boundary-name-collision-repro-v1/different-leaf-control.in",
+      "bytes": 139,
+      "category": "actual-original-counterexample",
+      "mode": 420,
+      "sha256": "61df41364cb3f674fea0d5804d87a26002bac9e309ee4deb8d9c50dbcef03794",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundary-name-collision-repro-v1/different-leaf-control.in"
+    },
+    {
+      "archive_path": "before-fix/a3-call-depth-boundary-name-collision-repro-v1/explicit-exact-boundary-control-stderr.log",
+      "bytes": 0,
+      "category": "actual-original-counterexample",
+      "mode": 420,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundary-name-collision-repro-v1/explicit-exact-boundary-control-stderr.log"
+    },
+    {
+      "archive_path": "before-fix/a3-call-depth-boundary-name-collision-repro-v1/explicit-exact-boundary-control-stdout.log",
+      "bytes": 11,
+      "category": "actual-original-counterexample",
+      "mode": 420,
+      "sha256": "0e43ce5ec449626bb064172d956a04156507dd03f40552fd00a2a8044773506e",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundary-name-collision-repro-v1/explicit-exact-boundary-control-stdout.log"
+    },
+    {
+      "archive_path": "before-fix/a3-call-depth-boundary-name-collision-repro-v1/explicit-exact-boundary-control.in",
+      "bytes": 172,
+      "category": "actual-original-counterexample",
+      "mode": 420,
+      "sha256": "b2efe0c0c06420c2837e1fa3a334d78e5b847a9a1131ad07ef87c48b99e37cdc",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundary-name-collision-repro-v1/explicit-exact-boundary-control.in"
+    },
+    {
+      "archive_path": "before-fix/a3-call-depth-boundary-name-collision-repro-v1/namespace-leaf-collision-stderr.log",
+      "bytes": 0,
+      "category": "actual-original-counterexample",
+      "mode": 420,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundary-name-collision-repro-v1/namespace-leaf-collision-stderr.log"
+    },
+    {
+      "archive_path": "before-fix/a3-call-depth-boundary-name-collision-repro-v1/namespace-leaf-collision-stdout.log",
+      "bytes": 11,
+      "category": "actual-original-counterexample",
+      "mode": 420,
+      "sha256": "0e43ce5ec449626bb064172d956a04156507dd03f40552fd00a2a8044773506e",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundary-name-collision-repro-v1/namespace-leaf-collision-stdout.log"
+    },
+    {
+      "archive_path": "before-fix/a3-call-depth-boundary-name-collision-repro-v1/namespace-leaf-collision.in",
+      "bytes": 256,
+      "category": "actual-original-counterexample",
+      "mode": 420,
+      "sha256": "5e677f422fb6b71eed88b7a6f836231bd89dbf7d2d8fb3df29b89f2dc433c882",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundary-name-collision-repro-v1/namespace-leaf-collision.in"
+    },
+    {
+      "archive_path": "before-fix/a3-call-depth-boundary-name-collision-repro-v1/receipt.json",
+      "bytes": 5410,
+      "category": "actual-original-counterexample",
+      "mode": 420,
+      "sha256": "d011721ae36b42cc106b030b13501e5e822b2df9da1cf0a9e47a100019ffbc08",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-boundary-name-collision-repro-v1/receipt.json"
+    },
+    {
+      "archive_path": "before-fix/a3-call-depth-suffix-boundary-repro-v1/cycle-stderr.log",
+      "bytes": 0,
+      "category": "actual-original-counterexample",
+      "mode": 420,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-suffix-boundary-repro-v1/cycle-stderr.log"
+    },
+    {
+      "archive_path": "before-fix/a3-call-depth-suffix-boundary-repro-v1/cycle-stdout.log",
+      "bytes": 11,
+      "category": "actual-original-counterexample",
+      "mode": 420,
+      "sha256": "0e43ce5ec449626bb064172d956a04156507dd03f40552fd00a2a8044773506e",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-suffix-boundary-repro-v1/cycle-stdout.log"
+    },
+    {
+      "archive_path": "before-fix/a3-call-depth-suffix-boundary-repro-v1/cycle.in",
+      "bytes": 131,
+      "category": "actual-original-counterexample",
+      "mode": 420,
+      "sha256": "66e981f6e51e8ff0114afa81bbd2e4ecf38fe04edf8b23a4ec0b639fcca9e7a6",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-suffix-boundary-repro-v1/cycle.in"
+    },
+    {
+      "archive_path": "before-fix/a3-call-depth-suffix-boundary-repro-v1/missing-size-stderr.log",
+      "bytes": 0,
+      "category": "actual-original-counterexample",
+      "mode": 420,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-suffix-boundary-repro-v1/missing-size-stderr.log"
+    },
+    {
+      "archive_path": "before-fix/a3-call-depth-suffix-boundary-repro-v1/missing-size-stdout.log",
+      "bytes": 11,
+      "category": "actual-original-counterexample",
+      "mode": 420,
+      "sha256": "0e43ce5ec449626bb064172d956a04156507dd03f40552fd00a2a8044773506e",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-suffix-boundary-repro-v1/missing-size-stdout.log"
+    },
+    {
+      "archive_path": "before-fix/a3-call-depth-suffix-boundary-repro-v1/missing-size.in",
+      "bytes": 92,
+      "category": "actual-original-counterexample",
+      "mode": 420,
+      "sha256": "c60d05e2b6e4dacdf8702d8970a65520cfb8026ff1f2bb10541f610fde3f5d77",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-suffix-boundary-repro-v1/missing-size.in"
+    },
+    {
+      "archive_path": "before-fix/a3-call-depth-suffix-boundary-repro-v1/ordinary-name-control-stderr.log",
+      "bytes": 0,
+      "category": "actual-original-counterexample",
+      "mode": 420,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-suffix-boundary-repro-v1/ordinary-name-control-stderr.log"
+    },
+    {
+      "archive_path": "before-fix/a3-call-depth-suffix-boundary-repro-v1/ordinary-name-control-stdout.log",
+      "bytes": 36,
+      "category": "actual-original-counterexample",
+      "mode": 420,
+      "sha256": "c7a032dde103aa78ed1ca913b6148b5309248d1de731458028a14ffb3a1d7e56",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-suffix-boundary-repro-v1/ordinary-name-control-stdout.log"
+    },
+    {
+      "archive_path": "before-fix/a3-call-depth-suffix-boundary-repro-v1/ordinary-name-control.in",
+      "bytes": 98,
+      "category": "actual-original-counterexample",
+      "mode": 420,
+      "sha256": "b056ad8ae5099e02fd208fef9d022b150b0ba5ad5c3599173308faf2df4cc31c",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-suffix-boundary-repro-v1/ordinary-name-control.in"
+    },
+    {
+      "archive_path": "before-fix/a3-call-depth-suffix-boundary-repro-v1/oversized-stderr.log",
+      "bytes": 0,
+      "category": "actual-original-counterexample",
+      "mode": 420,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-suffix-boundary-repro-v1/oversized-stderr.log"
+    },
+    {
+      "archive_path": "before-fix/a3-call-depth-suffix-boundary-repro-v1/oversized-stdout.log",
+      "bytes": 11,
+      "category": "actual-original-counterexample",
+      "mode": 420,
+      "sha256": "0e43ce5ec449626bb064172d956a04156507dd03f40552fd00a2a8044773506e",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-suffix-boundary-repro-v1/oversized-stdout.log"
+    },
+    {
+      "archive_path": "before-fix/a3-call-depth-suffix-boundary-repro-v1/oversized.in",
+      "bytes": 110,
+      "category": "actual-original-counterexample",
+      "mode": 420,
+      "sha256": "f3bacab9dbd86cbe979764dfd144f2cd3666504eb46fd50a1dde3a6cd632f4b7",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-suffix-boundary-repro-v1/oversized.in"
+    },
+    {
+      "archive_path": "before-fix/a3-call-depth-suffix-boundary-repro-v1/receipt.json",
+      "bytes": 7923,
+      "category": "actual-original-counterexample",
+      "mode": 420,
+      "sha256": "5ff4b57e7747109c7eeb3075ea3424df98249c290a76c57aee50910f5bfc23ca",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-suffix-boundary-repro-v1/receipt.json"
+    },
+    {
+      "archive_path": "before-fix/a3-call-depth-suffix-boundary-repro-v1/unknown-stderr.log",
+      "bytes": 0,
+      "category": "actual-original-counterexample",
+      "mode": 420,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-suffix-boundary-repro-v1/unknown-stderr.log"
+    },
+    {
+      "archive_path": "before-fix/a3-call-depth-suffix-boundary-repro-v1/unknown-stdout.log",
+      "bytes": 11,
+      "category": "actual-original-counterexample",
+      "mode": 420,
+      "sha256": "0e43ce5ec449626bb064172d956a04156507dd03f40552fd00a2a8044773506e",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-suffix-boundary-repro-v1/unknown-stdout.log"
+    },
+    {
+      "archive_path": "before-fix/a3-call-depth-suffix-boundary-repro-v1/unknown.in",
+      "bytes": 130,
+      "category": "actual-original-counterexample",
+      "mode": 420,
+      "sha256": "b856497a905baa529d847ac5c37833b653f7578a7953e22379dee84779339429",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-call-depth-suffix-boundary-repro-v1/unknown.in"
+    },
+    {
+      "archive_path": "drafts/boundary-fixtures/README.md",
+      "bytes": 2311,
+      "category": "UNRUN-draft-corrected-before-delivered-execution",
+      "mode": 420,
+      "sha256": "83f203ec01d5abcdc001b0403ec6e25e63721e761752b8aaf8ad39272830559c",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/a3-call-depth-boundary-fixtures-draft-20261009-v1/README.md"
+    },
+    {
+      "archive_path": "drafts/boundary-fixtures/boundary-exact.in",
+      "bytes": 1008,
+      "category": "UNRUN-draft-corrected-before-delivered-execution",
+      "mode": 420,
+      "sha256": "66e34c07fda288fc171c0d4553f594869a1faba058a9be2565e5e429c84fe78d",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/a3-call-depth-boundary-fixtures-draft-20261009-v1/boundary-exact.in"
+    },
+    {
+      "archive_path": "drafts/boundary-fixtures/boundary-exact.out",
+      "bytes": 94,
+      "category": "UNRUN-draft-corrected-before-delivered-execution",
+      "mode": 420,
+      "sha256": "013712c09c5d6e0bb26ff1540939bb82d0779994ed833633da4f3c25ece6f10a",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/a3-call-depth-boundary-fixtures-draft-20261009-v1/boundary-exact.out"
+    },
+    {
+      "archive_path": "drafts/boundary-fixtures/boundary-reject.in",
+      "bytes": 1592,
+      "category": "UNRUN-draft-corrected-before-delivered-execution",
+      "mode": 420,
+      "sha256": "890d95d8f5071eb7a5b510f02d8bfe9937cfe76156d2987c7b86aa29d70ccebb",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/a3-call-depth-boundary-fixtures-draft-20261009-v1/boundary-reject.in"
+    },
+    {
+      "archive_path": "drafts/boundary-fixtures/boundary-reject.out",
+      "bytes": 674,
+      "category": "UNRUN-draft-corrected-before-delivered-execution",
+      "mode": 420,
+      "sha256": "610f43c5f7c2b8f46215f03e049240d5d5dbf161e28be3cf631943be63316bdf",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/a3-call-depth-boundary-fixtures-draft-20261009-v1/boundary-reject.out"
+    },
+    {
+      "archive_path": "drafts/boundary-fixtures/inputs.json",
+      "bytes": 2473,
+      "category": "UNRUN-draft-corrected-before-delivered-execution",
+      "mode": 420,
+      "sha256": "e2ece2a56c415c8d61fc58e2c0ab74ea71be4a292ddedacc6fe46d85b47e7b32",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/a3-call-depth-boundary-fixtures-draft-20261009-v1/inputs.json"
+    },
+    {
+      "archive_path": "independent-before-fix/a3-boundary-namespace-collision-readback-v1/reader.py",
+      "bytes": 4530,
+      "category": "independent-original-counterexample-readback",
+      "mode": 420,
+      "sha256": "e5816733202e746e8503d191bca55f35e021e0bfebe41aa1cb42d21b16a17a5b",
+      "source_path": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261008/a3-boundary-namespace-collision-readback-v1/reader.py"
+    },
+    {
+      "archive_path": "independent-before-fix/a3-boundary-namespace-collision-readback-v1/report.json",
+      "bytes": 9448,
+      "category": "independent-original-counterexample-readback",
+      "mode": 420,
+      "sha256": "6d733853ec79a1d735609d49525742695a482a1b7518ad636e729dcbfe564ed2",
+      "source_path": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261008/a3-boundary-namespace-collision-readback-v1/report.json"
+    },
+    {
+      "archive_path": "independent-before-fix/a3-native-boundary-and-approval-readback-v1/reader.py",
+      "bytes": 10067,
+      "category": "independent-original-counterexample-readback",
+      "mode": 420,
+      "sha256": "1a3a963a9428cd99c7128b10a9feb9a21bb7888e4caad615a8e736903a041d68",
+      "source_path": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261008/a3-native-boundary-and-approval-readback-v1/reader.py"
+    },
+    {
+      "archive_path": "independent-before-fix/a3-native-boundary-and-approval-readback-v1/report.json",
+      "bytes": 31931,
+      "category": "independent-original-counterexample-readback",
+      "mode": 420,
+      "sha256": "d4a86df404d94e3bcace49bc8b055e451a0a9169e71105888ff449190e4fc62a",
+      "source_path": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261008/a3-native-boundary-and-approval-readback-v1/report.json"
+    },
+    {
+      "archive_path": "independent-review/a3-exact-boundary-finite-readback-v1-reader.py",
+      "bytes": 12313,
+      "category": "independent-finite-source-ELF-execution-reader",
+      "mode": 420,
+      "sha256": "de74dc1751b03106f18d59422accea7b3164d676606f6d0cc460062b85bfb809",
+      "source_path": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261008/a3-exact-boundary-finite-readback-v1-reader.py"
+    },
+    {
+      "archive_path": "independent-review/a3-exact-boundary-finite-readback-v1-report.json",
+      "bytes": 113127,
+      "category": "independent-finite-source-ELF-execution-reader",
+      "mode": 420,
+      "sha256": "1a7c3ff259144e4f0183fa22f46be21e59d3e094ed57a1282bd8dcc0336bb8c8",
+      "source_path": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261008/a3-exact-boundary-finite-readback-v1-report.json"
+    },
+    {
+      "archive_path": "openspec/evidence/20261009-a3-stack-boundaries.md",
+      "bytes": 4464,
+      "category": "finite-closure",
+      "mode": 420,
+      "sha256": "c1ad6dc4cc576d47ba340e2e239e74ad7319556eeb409e020623ed47ccf8e521",
+      "source_path": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/c5-durable-audit-delivery/evidence/20261009-a3-stack-boundaries.md"
+    },
+    {
+      "archive_path": "openspec/implementation-plan.md",
+      "bytes": 40500,
+      "category": "finite-closure",
+      "mode": 420,
+      "sha256": "7bef9d30d8d682ec79a8bae0f2ca3c6274b13740ca294cf48f90899472befd03",
+      "source_path": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/c5-durable-audit-delivery/implementation-plan.md"
+    },
+    {
+      "archive_path": "openspec/tasks.md",
+      "bytes": 8980,
+      "category": "finite-closure",
+      "mode": 420,
+      "sha256": "c6b2c0e56bc4be0bc44e2cd5845d0dcca80c758bc9d3bb5258d87bb67609bc42",
+      "source_path": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/c5-durable-audit-delivery/tasks.md"
+    },
+    {
+      "archive_path": "product/crates/boot/formal-call-depth-boundary-exact.in",
+      "bytes": 979,
+      "category": "current-product",
+      "mode": 420,
+      "sha256": "7d4759d6dfcf6a02aba90f1061704d8caca0077697bd5e95fbb616923b6ad431",
+      "source_path": "/Users/lordcasser/workspace/projects/ScriptOS/crates/boot/formal-call-depth-boundary-exact.in"
+    },
+    {
+      "archive_path": "product/crates/boot/formal-call-depth-boundary-exact.out",
+      "bytes": 94,
+      "category": "current-product",
+      "mode": 420,
+      "sha256": "013712c09c5d6e0bb26ff1540939bb82d0779994ed833633da4f3c25ece6f10a",
+      "source_path": "/Users/lordcasser/workspace/projects/ScriptOS/crates/boot/formal-call-depth-boundary-exact.out"
+    },
+    {
+      "archive_path": "product/crates/boot/formal-call-depth-boundary-reject.in",
+      "bytes": 1720,
+      "category": "current-product",
+      "mode": 420,
+      "sha256": "291018d1d831218422df539e22835f1425edc56b7da078daa70d9e2fb4f263d8",
+      "source_path": "/Users/lordcasser/workspace/projects/ScriptOS/crates/boot/formal-call-depth-boundary-reject.in"
+    },
+    {
+      "archive_path": "product/crates/boot/formal-call-depth-boundary-reject.out",
+      "bytes": 659,
+      "category": "current-product",
+      "mode": 420,
+      "sha256": "df86379c8ef0711813cfbd1df3f948bf3421cc00d56f7a5d2972cc6be43ab31b",
+      "source_path": "/Users/lordcasser/workspace/projects/ScriptOS/crates/boot/formal-call-depth-boundary-reject.out"
+    },
+    {
+      "archive_path": "product/crates/boot/formal-call-depth.awk",
+      "bytes": 6918,
+      "category": "current-product",
+      "mode": 420,
+      "sha256": "210c079e69aee30c6569ac4efcba438659535ddd70e3eec30b3d4a751a9056eb",
+      "source_path": "/Users/lordcasser/workspace/projects/ScriptOS/crates/boot/formal-call-depth.awk"
+    },
+    {
+      "archive_path": "product/crates/boot/formal-call-graph.awk",
+      "bytes": 4345,
+      "category": "current-product",
+      "mode": 420,
+      "sha256": "765a7c942bef6a5d3e39af8f7d9aa034d38d0273676f5ab2a42df2e1362855fd",
+      "source_path": "/Users/lordcasser/workspace/projects/ScriptOS/crates/boot/formal-call-graph.awk"
+    },
+    {
+      "archive_path": "product/crates/boot/formal-call-graph.in",
+      "bytes": 1482,
+      "category": "current-product",
+      "mode": 420,
+      "sha256": "2b06bdad7ee9eac0ee7fc730a0873cff5a0ef091d97e5c833cf56ea8103b6d60",
+      "source_path": "/Users/lordcasser/workspace/projects/ScriptOS/crates/boot/formal-call-graph.in"
+    },
+    {
+      "archive_path": "product/crates/boot/verify-formal-abi.sh",
+      "bytes": 139579,
+      "category": "current-product",
+      "mode": 493,
+      "sha256": "a6fccb7cfcfc59d770dfdbd28bb80c3cff7867a294b114ca737221deddec6a4c",
+      "source_path": "/Users/lordcasser/workspace/projects/ScriptOS/crates/boot/verify-formal-abi.sh"
+    },
+    {
+      "archive_path": "receipts/a3-stack-boundaries-openspec-validation-v1.log",
+      "bytes": 44,
+      "category": "actual-readback-or-validation",
+      "mode": 420,
+      "sha256": "4ed4bb9d00675cddb78977c7cdeeb6dbce2099310336c7e77d3e069b9f0db134",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-stack-boundaries-openspec-validation-v1.log"
+    },
+    {
+      "archive_path": "receipts/a3-stack-boundaries-review-adoption-v1.json",
+      "bytes": 2495,
+      "category": "actual-readback-or-validation",
+      "mode": 420,
+      "sha256": "c166d9613dc51d7cd50ef52edbd60d3c6faef1cfaeb74b2b67000ce178de39fe",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/a3-stack-boundaries-review-adoption-v1.json"
+    },
+    {
+      "archive_path": "references/20261009-a3-native-stack-plan-manifest.json",
+      "bytes": 299470,
+      "category": "admitted-artifact-and-source634-chain",
+      "mode": 420,
+      "sha256": "1894aea63eb37518bef631e4d70e32b2f89411a5f97ce50c3dc5392dec48332b",
+      "source_path": "/Users/lordcasser/workspace/projects/ScriptOS/openspec/changes/c5-durable-audit-delivery/evidence/20261009-a3-native-stack-plan-manifest.json"
+    },
+    {
+      "archive_path": "runners/a3-call-depth-boundaries-v1.py",
+      "bytes": 8998,
+      "category": "actual-root-runner-or-stated-readback-failure",
+      "mode": 420,
+      "sha256": "49d2410c3c4a8fc5cc089bb81715db622a8009238f8aa3b95e871d30a0ab5406",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/runners/a3-call-depth-boundaries-v1.py"
+    },
+    {
+      "archive_path": "runners/a3-call-depth-boundaries-v2.py",
+      "bytes": 9897,
+      "category": "actual-root-runner-or-stated-readback-failure",
+      "mode": 420,
+      "sha256": "5ecb510b0fabc4c3ce55d2cf223d9e824b767c37badba480ac6bfc214a5a8eef",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/runners/a3-call-depth-boundaries-v2.py"
+    },
+    {
+      "archive_path": "runners/a3-call-depth-boundaries-v3.py",
+      "bytes": 10670,
+      "category": "actual-root-runner-or-stated-readback-failure",
+      "mode": 420,
+      "sha256": "f963994fc7d01665949c6ef2604887d4afb0de276a5b4816fe52bd94dc93981f",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/runners/a3-call-depth-boundaries-v3.py"
+    },
+    {
+      "archive_path": "runners/a3-stack-boundaries-adopt-v1.py",
+      "bytes": 3702,
+      "category": "actual-root-runner-or-stated-readback-failure",
+      "mode": 420,
+      "sha256": "033b3b36143d5dac17d9e5a03548d6dd555315469db86c4452fb435a85685bda",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/runners/a3-stack-boundaries-adopt-v1.py"
+    },
+    {
+      "archive_path": "runners/formal-abi-before-prefix-v2.sh",
+      "bytes": 138751,
+      "category": "actual-root-runner-or-stated-readback-failure",
+      "mode": 493,
+      "sha256": "87dcf196481b558b1589e926296df9edc6494f3e253b07ebbf03182d6129ed30",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/runners/formal-abi-before-prefix-v2.sh"
+    },
+    {
+      "archive_path": "runners/seal-a3-stack-boundaries-v1.py",
+      "bytes": 4140,
+      "category": "actual-root-runner-or-stated-readback-failure",
+      "mode": 420,
+      "sha256": "b6e61184791b22006f5a16edb4c48e820ccfd583583eaa32087dfa34eb196aa5",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/runners/seal-a3-stack-boundaries-v1.py"
+    },
+    {
+      "archive_path": "runners/seal_evidence_system9_v2.py",
+      "bytes": 4744,
+      "category": "actual-root-runner-or-stated-readback-failure",
+      "mode": 420,
+      "sha256": "b6371a23ed2517b112ba0a435d6e46a159b4dc44cc2878e630ed17d17b039dc4",
+      "source_path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/runners/seal_evidence_system9_v2.py"
+    }
+  ],
+  "no_new_Cargo_target": true,
+  "parent_2_3f_manifest_sha256": "1894aea63eb37518bef631e4d70e32b2f89411a5f97ce50c3dc5392dec48332b",
+  "parent_2_3f_parts": [
+    {
+      "bytes": 41943040,
+      "path": "openspec/changes/c5-durable-audit-delivery/evidence/20261009-a3-native-stack-plan.tar.gz.part-001",
+      "sha256": "e46f3f1091fd220c446914c1232e36bfef2d7e24e736de8b4ce6be948ee6249a"
+    },
+    {
+      "bytes": 40589679,
+      "path": "openspec/changes/c5-durable-audit-delivery/evidence/20261009-a3-native-stack-plan.tar.gz.part-002",
+      "sha256": "07f988e28dc64a164ecf91c1e1bdef3168d84eee4bdf61b7efaab648558f9c7d"
+    }
+  ],
+  "parts": [
+    {
+      "bytes": 18668796,
+      "path": "openspec/changes/c5-durable-audit-delivery/evidence/20261009-a3-stack-boundaries.tar.gz.part-001",
+      "sha256": "6f68c78205124f8ecc676214392ae5217d095c055e879d4680dd42c3947c69af"
+    }
+  ],
+  "payload_member_count": 264,
+  "private_key_bytes_included": false,
+  "readback_failure_history": "v1 expected a 4-byte single instruction failstop; actual first self-jump was compressed 2-byte c.j followed by next FUNC. v2 corrected interpretation; v3 added required formal zero-prefix gate. Original results retained.",
+  "runtime_or_full_M1_acceptance": false,
+  "scope": "2.3g exact stack-domain boundary identity and same-ELF FUNC alias graph; mandatory zero-frame restore prefix; finite static proof only"
+}

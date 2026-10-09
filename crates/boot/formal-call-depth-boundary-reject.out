@@ -1,0 +1,12 @@
+FAIL ordinary_work_entry 136
+  path ordinary_work_entry -> work_end
+FAIL missing_entry missing-size missing_end via missing_entry
+FAIL unknown_entry unresolved-indirect unknown_end at 10
+FAIL cycle_entry recursive-cycle cycle_end -> cycle_end
+FAIL leaf_over_entry 136
+  path leaf_over_entry -> _ZN3one19formal_restore_leafE
+FAIL leaf_missing_entry missing-size _ZN3two19formal_restore_leafE via leaf_missing_entry
+FAIL leaf_unknown_entry unresolved-indirect _ZN3tri19formal_restore_leafE at 20
+FAIL leaf_cycle_entry recursive-cycle _ZN3for19formal_restore_leafE -> _ZN3for19formal_restore_leafE
+FAIL other_leaf_entry 136
+  path other_leaf_entry -> other_leaf

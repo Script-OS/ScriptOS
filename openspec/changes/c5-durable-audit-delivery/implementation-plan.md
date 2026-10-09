@@ -158,6 +158,8 @@ query 的本地 Raw-call 预检按实际单遍 mapping 加最终 Ref 计算；�
 
 同一合同的namespace碰撞也已实际确认：声明`BOUNDARY formal_restore_leaf`后，不相关namespace的长度编码同leaf符号（128字节frame）仍被`name_matches`跳过，仅算entry8；普通不同leaf对照按136拒绝，声明exact符号对照保留原独立栈域行为。三例原AWK实跑RC0/1/0，外部收据`a3-call-depth-boundary-name-collision-repro-v1/receipt.json`与独立readback一致。该反例归现有2.3g；边界应绑定已核实际完整符号，root名称的唯一解析另保留原用途，不新增authority或泛化matcher。
 
+2026-10-09 2.3g有限验收完成：boundary只按完整实际符号；graph按同ELF唯一FUNC地址恢复NOTYPE header身份，真实零栈failstop按原精确self-jump合同SIZE0计算，不恢复后缀豁免。既有七组fixture机制含九拒绝/三exact及原graph回归通过；实际13Native报告与2.3f逐字相同、kernel原51最大236720/507904与bootstrap64272/65536、HS123552/131072。restore在装入用户SP前调用Rust，故正式S强制该闭包LIMIT0；实际0，samegraph仅SIZE16拒绝。当前634 compiler源仍等producer17；Root v1 compressed failstop readback错误、v2续跑及v3仅kernel接线追加均保留，原13执行不重复替代历史。独立246固定输入三阶段有限读回通过，见[证据](evidence/20261009-a3-stack-boundaries.md)。动态压力/F1/普通Start/login/shell/app/deps/M1保持各自OPEN。
+
 ### A3 2.3e — 原 Native sort 证明的源码闭包债务
 
 2.3c 新 producer-v11 的原 Package ELF/call-depth 门实际在 `formal-native-sort-bounds.py` 的 lib fingerprint 停止（RC1，尚未进入 depth 判定）；实际 ELF/source/输入前后稳定。七个原 repo fingerprint 只有 lib.rs 失配。此前提交 `f2b10e5a` 已将完整静态 composition checker 拆到共享 crate，并增加模块，原 guard 仍绑定旧 module list。失败收据必须保留，本片与2.3c业务实现分别提交。

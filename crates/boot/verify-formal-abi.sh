@@ -1054,6 +1054,8 @@ verify_formal_call_depth_fixture cycles 1
 verify_formal_call_depth_fixture unknown 1
 verify_formal_call_depth_fixture mapped 0
 verify_formal_call_depth_fixture bounded 0
+verify_formal_call_depth_fixture boundary-reject 1
+verify_formal_call_depth_fixture boundary-exact 0
 if ! awk -f "$SCRIPT_DIR/formal-call-graph.awk" \
     "$SCRIPT_DIR/formal-call-graph.in" \
     | cmp -s - "$SCRIPT_DIR/formal-call-graph.out"
@@ -1136,6 +1138,9 @@ FORMAL_KERNEL_OBJDUMP="$FORMAL_ARTIFACT_DIR/formal-kernel.objdump"
     # The D126 entry prefix ELF check above fixes this assembly snapshot frame at 208 bytes.
     printf 'SIZE\t%s\t208\n' _start
     printf 'SIZE\t%s\t0\n' formal_entry_fail
+    # The exact fail-stop below is checked as one non-linking self jump.
+    # It has no frame; an arbitrary _end label receives no such allowance.
+    printf 'SIZE\t%s\t0\n' formal_resumable_idle_entry_end
     printf 'SIZE\t%s\t32\n' __scriptos_uaccess_copy
     printf 'SIZE\t%s\t0\n' __scriptos_uaccess_load_byte
     printf 'SIZE\t%s\t0\n' __scriptos_uaccess_store_byte
@@ -1248,6 +1253,22 @@ if [ "$FORMAL_ENFORCED_CALL_DEPTH_FAILED" -ne 0 ]; then
     echo "formal stack verification failed: an enforced root exceeds its budget or lacks a complete proof" >&2
     exit 1
 fi
+
+# Restore calls this Rust projection before loading the user SP. Its complete
+# pre-switch closure must remain zero-frame to justify the restore boundary.
+FORMAL_RESTORE_PREFIX_GRAPH="$FORMAL_ARTIFACT_DIR/formal-restore-prefix.in"
+FORMAL_RESTORE_PREFIX_REPORT="$FORMAL_ARTIFACT_DIR/formal-restore-prefix.out"
+awk 'BEGIN { FS = "\t" } $1 != "ROOT" && $1 != "LIMIT"' \
+    "$FORMAL_CALL_DEPTH_GRAPH" > "$FORMAL_RESTORE_PREFIX_GRAPH"
+printf 'LIMIT\t0\nROOT\tformal_active_sie_mask_rust\n' >> "$FORMAL_RESTORE_PREFIX_GRAPH"
+if ! awk -f "$SCRIPT_DIR/formal-call-depth.awk" "$FORMAL_RESTORE_PREFIX_GRAPH" \
+    > "$FORMAL_RESTORE_PREFIX_REPORT"
+then
+    echo "formal restore pre-switch projection is not a complete zero-frame closure" >&2
+    cat "$FORMAL_RESTORE_PREFIX_REPORT" >&2
+    exit 1
+fi
+cat "$FORMAL_RESTORE_PREFIX_REPORT"
 
 verify_formal_uaccess_symbol() {
     formal_uaccess_symbol=$1
