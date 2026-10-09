@@ -104,6 +104,7 @@ fn words(bytes: [u8; 32]) -> [u64; 4] {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Event {
     Clock,
+    Yield,
     Snapshot,
     Start,
     SnapshotClose,
@@ -150,6 +151,7 @@ impl Fake {
         let _pause = crate::package_heap_tests::Pause::new();
         let decoded = decode_request(call.call() as u64, call.words()).unwrap();
         let event = match decoded {
+            DecodedKernelRequest::CurrentExecution(CurrentExecutionRequest::Yield) => Yield,
             DecodedKernelRequest::WaitControl(wait) => {
                 assert_eq!(
                     wait.arguments,
@@ -220,7 +222,7 @@ impl Fake {
                 self.active = self.responses.pop_front();
                 [INVOCATION.raw(), 0, 0]
             }
-            SnapshotClose | Cancel | Close => {
+            SnapshotClose | Cancel | Close | Yield => {
                 if event == Close {
                     self.active = None;
                 }
@@ -3989,4 +3991,330 @@ fn package_storage_budget_never_refunds_provider_protocol_or_custody_failures() 
         1
     );
     assert!(close_failure.events.contains(&Close));
+}
+
+fn storage_budget_ref_request() -> Request {
+    Request::ReadRef {
+        ref_key: words(REVISION),
+        buffer_offset: 0,
+        buffer: BUFFER,
+    }
+}
+
+#[test]
+fn package_query_raw_start_refusal_keeps_one_start_cost_and_same_logical_end() {
+    let request = storage_budget_ref_request();
+    let mut page = Page([0x5a; PACKAGE_RAW_READ_WINDOW_BYTES]);
+    let mut fake = Fake::new(
+        page.0.as_mut_ptr(),
+        vec![ref_response(REVISION, CANDIDATE, 100)],
+    );
+    fake.fail(Start, KernelStatus::WouldBlock);
+    let outer = AbsoluteDeadline::new(100_000, 1);
+    // One refused Raw Start plus the complete successful Ref bound (1 + 8 * 4).
+    let mut budget = ContentQueryBudget {
+        end: outer,
+        remaining: 34,
+    };
+    assert_eq!(
+        raw_query_call(
+            PROCESS,
+            CLOCK,
+            ENDPOINT,
+            150,
+            request,
+            Some(&mut budget),
+            &mut |call| unsafe { fake.run(call) },
+        )
+        .unwrap()
+        .status(),
+        Status::Success
+    );
+    assert_eq!(budget.remaining, 0);
+    assert_eq!(budget.end, outer);
+    assert_eq!(fake.end, Some(AbsoluteDeadline::new(250, 1)));
+    assert_eq!(fake.waits, vec![AbsoluteDeadline::new(250, 1)]);
+    assert_eq!(
+        fake.events,
+        vec![
+            Clock,
+            Snapshot,
+            Start,
+            SnapshotClose,
+            Yield,
+            Clock,
+            Snapshot,
+            Start,
+            SnapshotClose,
+            Wait,
+            Take,
+            Close,
+        ]
+    );
+    assert!(fake.active.is_none() && fake.responses.is_empty());
+}
+
+#[test]
+fn package_query_raw_fourth_attempt_success_settles_only_its_full_backing() {
+    let request = storage_budget_range_request();
+    let mut page = Page([0x5a; PACKAGE_RAW_READ_WINDOW_BYTES]);
+    let mut fake = Fake::new(
+        page.0.as_mut_ptr(),
+        vec![response(request, Status::Success, [1, 1], vec![0x7a])],
+    );
+    for _ in 0..3 {
+        fake.fail(Start, KernelStatus::WouldBlock);
+    }
+    let mut budget = ContentQueryBudget {
+        end: AbsoluteDeadline::new(100_000, 1),
+        remaining: 328,
+    };
+    assert_eq!(
+        raw_query_call(
+            PROCESS,
+            CLOCK,
+            ENDPOINT,
+            1_000,
+            request,
+            Some(&mut budget),
+            &mut |call| unsafe { fake.run(call) },
+        )
+        .unwrap()
+        .inline_words(),
+        [1, 1]
+    );
+    assert_eq!(budget.remaining, 328 - 3 - 73);
+    assert_eq!(fake.end, Some(AbsoluteDeadline::new(1_100, 1)));
+    assert_eq!(fake.waits, vec![AbsoluteDeadline::new(1_100, 1)]);
+    for (event, count) in [
+        (Start, 4),
+        (SnapshotClose, 4),
+        (Yield, 3),
+        (Take, 1),
+        (Close, 1),
+    ] {
+        assert_eq!(fake.events.iter().filter(|e| **e == event).count(), count);
+    }
+    assert!(fake.active.is_none() && fake.responses.is_empty());
+}
+
+#[test]
+fn package_query_raw_four_refusals_have_no_invocation_or_tail_yield() {
+    let request = storage_budget_ref_request();
+    let mut page = Page([0x5a; PACKAGE_RAW_READ_WINDOW_BYTES]);
+    let mut fake = Fake::new(
+        page.0.as_mut_ptr(),
+        vec![ref_response(REVISION, CANDIDATE, 100)],
+    );
+    for _ in 0..4 {
+        fake.fail(Start, KernelStatus::WouldBlock);
+    }
+    let mut budget = ContentQueryBudget {
+        end: AbsoluteDeadline::new(100_000, 1),
+        remaining: 36,
+    };
+    assert_eq!(
+        raw_query_call(
+            PROCESS,
+            CLOCK,
+            ENDPOINT,
+            1_000,
+            request,
+            Some(&mut budget),
+            &mut |call| unsafe { fake.run(call) },
+        ),
+        Err(ReadError::StartRefused(KernelStatus::WouldBlock))
+    );
+    assert_eq!(budget.remaining, 32);
+    for (event, count) in [(Start, 4), (SnapshotClose, 4), (Yield, 3), (Clock, 4)] {
+        assert_eq!(fake.events.iter().filter(|e| **e == event).count(), count);
+    }
+    assert_eq!(fake.events.last(), Some(&SnapshotClose));
+    assert!(!fake
+        .events
+        .iter()
+        .any(|e| matches!(e, Wait | Take | Close | Cancel)));
+    assert!(fake.active.is_none());
+    assert_eq!(fake.responses.len(), 1);
+    assert!(page.0.iter().all(|b| *b == 0x5a));
+}
+
+#[test]
+fn package_query_raw_retry_capacity_stops_before_yield_clock_or_custody() {
+    let request = storage_budget_ref_request();
+    let mut fake = Fake::new(
+        core::ptr::null_mut(),
+        vec![ref_response(REVISION, CANDIDATE, 100)],
+    );
+    fake.fail(Start, KernelStatus::WouldBlock);
+    let mut budget = ContentQueryBudget {
+        end: AbsoluteDeadline::new(100_000, 1),
+        remaining: 33,
+    };
+    assert_eq!(
+        raw_query_call(
+            PROCESS,
+            CLOCK,
+            ENDPOINT,
+            1_000,
+            request,
+            Some(&mut budget),
+            &mut |call| unsafe { fake.run(call) },
+        ),
+        Err(ReadError::Capacity)
+    );
+    assert_eq!(budget.remaining, 32);
+    assert_eq!(fake.events, vec![Clock, Snapshot, Start, SnapshotClose]);
+    assert!(fake.active.is_none());
+}
+
+#[test]
+fn package_query_raw_retry_clock_does_not_reset_end_or_epoch() {
+    for (retry_clock, error) in [
+        ([250, 1, 0], KernelStatus::DeadlineExceeded),
+        ([200, 2, 0], KernelStatus::ClockEpochMismatch),
+    ] {
+        let request = storage_budget_ref_request();
+        let mut fake = Fake::new(
+            core::ptr::null_mut(),
+            vec![ref_response(REVISION, CANDIDATE, 100)],
+        );
+        fake.fail(Start, KernelStatus::WouldBlock);
+        let mut budget = ContentQueryBudget {
+            end: AbsoluteDeadline::new(100_000, 1),
+            remaining: 34,
+        };
+        assert_eq!(
+            raw_query_call(
+                PROCESS,
+                CLOCK,
+                ENDPOINT,
+                150,
+                request,
+                Some(&mut budget),
+                &mut |call| unsafe {
+                    let result = fake.run(call)?;
+                    Ok(
+                        if call == TrapCall::clock_now(CLOCK).unwrap() && fake.clocks == 2 {
+                            KernelCallSuccess { words: retry_clock }
+                        } else {
+                            result
+                        },
+                    )
+                },
+            ),
+            Err(ReadError::OuterDeadline(error))
+        );
+        assert_eq!(budget.remaining, 33);
+        assert_eq!(
+            fake.events,
+            vec![Clock, Snapshot, Start, SnapshotClose, Yield, Clock]
+        );
+        assert_eq!(fake.end, Some(AbsoluteDeadline::new(250, 1)));
+        assert!(fake.active.is_none());
+    }
+}
+
+#[test]
+fn package_query_raw_start_close_or_yield_uncertainty_stops_retry() {
+    for (event, noncanonical) in [
+        (SnapshotClose, false),
+        (Yield, false),
+        (Yield, true),
+        (Clock, false),
+    ] {
+        let request = storage_budget_ref_request();
+        let mut fake = Fake::new(
+            core::ptr::null_mut(),
+            vec![ref_response(REVISION, CANDIDATE, 100)],
+        );
+        fake.fail(Start, KernelStatus::WouldBlock);
+        if !noncanonical {
+            fake.fail(event, KernelStatus::ResourceExhausted);
+        }
+        let mut budget = ContentQueryBudget {
+            end: AbsoluteDeadline::new(100_000, 1),
+            remaining: 34,
+        };
+        let result = raw_query_call(
+            PROCESS,
+            CLOCK,
+            ENDPOINT,
+            1_000,
+            request,
+            Some(&mut budget),
+            &mut |call| unsafe {
+                let result = fake.run(call)?;
+                Ok(if noncanonical && call == TrapCall::yield_now() {
+                    KernelCallSuccess { words: [1, 0, 0] }
+                } else {
+                    result
+                })
+            },
+        );
+        assert_eq!(
+            result,
+            Err(ReadError::Kernel(
+                if event == SnapshotClose || noncanonical {
+                    KernelCallError::NonCanonicalSuccess
+                } else {
+                    KernelCallError::Kernel(KernelStatus::ResourceExhausted)
+                }
+            ))
+        );
+        assert_eq!(
+            budget.remaining,
+            if event == SnapshotClose { 1 } else { 33 }
+        );
+        assert_eq!(fake.events.iter().filter(|e| **e == Start).count(), 1);
+        assert_eq!(fake.events.last(), Some(&event));
+        assert!(fake.active.is_none());
+    }
+}
+
+#[test]
+fn package_query_raw_retries_neither_other_start_refusals_nor_terminal_wouldblock() {
+    for (event, status, expected) in [
+        (
+            Start,
+            KernelStatus::ResourceExhausted,
+            ReadError::StartRefused(KernelStatus::ResourceExhausted),
+        ),
+        (
+            Wait,
+            KernelStatus::WouldBlock,
+            ReadError::Kernel(KernelCallError::NonCanonicalSuccess),
+        ),
+        (
+            Close,
+            KernelStatus::WouldBlock,
+            ReadError::Kernel(KernelCallError::NonCanonicalSuccess),
+        ),
+    ] {
+        let request = storage_budget_ref_request();
+        let mut fake = Fake::new(
+            core::ptr::null_mut(),
+            vec![ref_response(REVISION, CANDIDATE, 100)],
+        );
+        fake.fail(event, status);
+        let mut budget = ContentQueryBudget {
+            end: AbsoluteDeadline::new(100_000, 1),
+            remaining: 34,
+        };
+        assert_eq!(
+            raw_query_call(
+                PROCESS,
+                CLOCK,
+                ENDPOINT,
+                1_000,
+                request,
+                Some(&mut budget),
+                &mut |call| unsafe { fake.run(call) },
+            ),
+            Err(expected)
+        );
+        assert_eq!(budget.remaining, 1);
+        assert_eq!(fake.events.iter().filter(|e| **e == Start).count(), 1);
+        assert!(!fake.events.contains(&Yield));
+    }
 }

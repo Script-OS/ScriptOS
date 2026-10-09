@@ -540,6 +540,8 @@ fn raw_query_call(
     budget: Option<&mut ContentQueryBudget>,
     execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
 ) -> Result<RawStoreServiceReply, ReadError> {
+    use shared::system_boot::C3_BOOTSTRAP_MAX_REQUEST_ATTEMPTS;
+
     let Some(budget) = budget else {
         return boot_invocation::raw_call(process_self, clock, endpoint, ticks, request, execute);
     };
@@ -567,28 +569,66 @@ fn raw_query_call(
                 KernelStatus::ResourceExhausted,
             )))?;
     end.ticks = core::cmp::min(end.ticks, budget.end.ticks);
-    budget.remaining -= reserved;
-    let reply = boot_invocation::raw_call_with_deadline(
-        process_self,
-        clock,
-        endpoint,
-        end,
-        ticks,
-        request,
-        execute,
-    )?;
-    // Only the exact typed successful terminal, after both custody closes, can settle a
-    // smaller bound. The trusted Raw provider verified the complete backing ObjectID and
-    // returns that object's total length, rather than the requested/copied range length.
-    // Failure, transport uncertainty and noncanonical results retain the full reservation.
-    if reply.status() == Status::Success && matches!(request, Request::ReadObjectRange { .. }) {
-        let completed = raw_query_storage_work(request, reply.inline_words()[0])?;
-        budget.remaining += reserved.checked_sub(completed).ok_or(ReadError::Body)?;
+    for attempt in 0..C3_BOOTSTRAP_MAX_REQUEST_ATTEMPTS {
+        // Reserve this attempt's Raw Start and complete nested Block bound before custody.
+        budget.remaining -= reserved;
+        let result = boot_invocation::raw_call_with_deadline(
+            process_self,
+            clock,
+            endpoint,
+            end,
+            ticks,
+            request,
+            execute,
+        );
+        match result {
+            // This typed refusal proves no Invocation and successful descriptor Close.
+            Err(error @ ReadError::StartRefused(KernelStatus::WouldBlock)) => {
+                // The provider never ran: retain this Raw Start attempt, release only the
+                // unexecuted Block reservation. Started/unknown/Close failures never settle.
+                budget.remaining += reserved - 1;
+                if attempt + 1 == C3_BOOTSTRAP_MAX_REQUEST_ATTEMPTS {
+                    return Err(error);
+                }
+                if budget.remaining < reserved {
+                    return Err(ReadError::Capacity);
+                }
+                execute(TrapCall::yield_now())
+                    .and_then(KernelCallSuccess::expect_empty)
+                    .map_err(ReadError::Kernel)?;
+                let now = execute(
+                    TrapCall::clock_now(clock)
+                        .map_err(|s| ReadError::Kernel(KernelCallError::Kernel(s)))?,
+                )
+                .and_then(runtime_native::trap::BootMonotonicInstant::from_call_success)
+                .map_err(ReadError::Kernel)?;
+                if now.clock_epoch() != end.clock_epoch {
+                    return Err(ReadError::OuterDeadline(KernelStatus::ClockEpochMismatch));
+                }
+                if now.ticks() >= end.ticks {
+                    return Err(ReadError::OuterDeadline(KernelStatus::DeadlineExceeded));
+                }
+            }
+            result => {
+                let reply = result?;
+                // Only this successful terminal, after both custody closes, can settle a
+                // smaller bound using the complete backing total, never the copied range.
+                if reply.status() == Status::Success
+                    && matches!(request, Request::ReadObjectRange { .. })
+                {
+                    let completed = raw_query_storage_work(request, reply.inline_words()[0])?;
+                    budget.remaining += reserved.checked_sub(completed).ok_or(ReadError::Body)?;
+                }
+                return Ok(reply);
+            }
+        }
     }
-    Ok(reply)
+    Err(ReadError::StartRefused(KernelStatus::WouldBlock))
 }
 
-// One Raw Start plus the complete provider-side Block tree/object reads. Every logical
+// Per-attempt reservation: one Raw Start plus complete provider-side Block tree/object reads.
+// Each Raw retry reserves this bound again; a proven zero-effect WouldBlock retains one Start.
+// Every logical
 // Block page can use all four attempts from the shared runtime retry contract. Direct
 // Buffer/control operations do not create ordinary IPC Invocations.
 fn raw_query_storage_work(request: Request, object_bytes: u64) -> Result<u32, ReadError> {

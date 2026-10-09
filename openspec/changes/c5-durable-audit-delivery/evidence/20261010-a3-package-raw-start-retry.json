@@ -1,0 +1,3668 @@
+{
+  "scope": "Finite Raw Start query retry implementation/source/host/static and original strict first Ready only",
+  "actual_tools": {
+    "host": {
+      "returncode": 0,
+      "session_id": 3723,
+      "terminal_chunk_id": "f3c548",
+      "passed": 355,
+      "failed": 0,
+      "ignored": 0
+    },
+    "producer": {
+      "returncode": 0,
+      "session_id": 98497,
+      "terminal_chunk_id": "942252",
+      "source_count": 635
+    },
+    "stack": {
+      "returncode": 0,
+      "session_id": 26813,
+      "terminal_chunk_id": "e499a6",
+      "negative_restore_only_size16_expected_returncode": 1
+    },
+    "adoption_cleanup": {
+      "returncode": 0,
+      "session_id": 9640,
+      "terminal_chunk_id": "23fe0a",
+      "cleanup": {
+        "all_protected_files_stable": true,
+        "free_disk_bytes_after": 32426786816,
+        "removed_bytes": 1600238709,
+        "removed_file_count": 2713,
+        "target_absent": true,
+        "target_path": "/Users/lordcasser/workspace/scriptos-build-owned/audit-durable-native-20261008-v33"
+      }
+    },
+    "strict_first": {
+      "returncode": 0,
+      "session_id": 77064,
+      "terminal_chunk_id": "ec3562",
+      "elapsed_seconds": 436.93270229200425,
+      "runner_receipt_sha256": "7a1cf8c21b1b166389af0f494ea6c27424d33b321c555c8969fcd1486ee25f58"
+    }
+  },
+  "source_delta": {
+    "current_count": 635,
+    "changed": [
+      "crates/system-services/src/package_raw.rs",
+      "crates/system-services/src/package_raw_tests.rs"
+    ],
+    "all_other_sources_exact": true
+  },
+  "host_summary": {
+    "hivebase_host_attempt": "not run on ARM host; real RV64 producer required",
+    "native_producer_and_guest": "pending",
+    "runs": [
+      {
+        "binaries": 1,
+        "failed": 0,
+        "ignored": 0,
+        "label": "system-services-host-v60",
+        "passed": 355,
+        "retained_binary_bytes": 19485496,
+        "returncode": 0,
+        "suites": 1
+      }
+    ],
+    "scope": "A3 d11 affected complete system-services host suite; unchanged ABI14 and original resource budgets; Native and guest acceptance separate",
+    "source_input_count": 635,
+    "source_inputs_unchanged": true,
+    "totals": {
+      "binaries": 1,
+      "failed": 0,
+      "ignored": 0,
+      "passed": 355,
+      "retained_binary_bytes": 19485496,
+      "suites": 1
+    }
+  },
+  "independent_source_review": {
+    "report": {
+      "status": "PASS",
+      "two_read_source_inputs_stable": true,
+      "final_recheck_errors": [],
+      "sources": 5,
+      "tests_reviewed": 7,
+      "test_execution": "not run",
+      "scope": "read-only current-source and test review"
+    },
+    "README_utf8": "# Package Raw Start retry: independent read-only review\n\nScope: review current `raw_query_call`, typed Start refusal handling, and the new query retry tests. This report supersedes no prior plan: v1 was an unexecuted suggestion to reserve four starts up front; current code instead charges each attempt separately and retains one unit for a canonical refused Start. No source was changed and no Cargo, Git, QEMU, or guest command was run.\n\n## Current behavior\n\n- `package_raw.rs:534-547`: only a call with `Some(ContentQueryBudget)` enters the retry path. `None` still delegates immediately to `boot_invocation::raw_call`.\n- `package_raw.rs:548-571`: it checks the per-attempt full work reservation before Clock, samples Clock once for the logical call, validates its epoch against the query outer end, and computes one clamped `end`.\n- `package_raw.rs:572-624`: each attempt debits the full bound before Raw custody. Only `StartRefused(WouldBlock)` takes the retry branch. That status is accepted only after `raw_call_with_deadline` has closed the descriptor and reported a canonical Start refusal (`boot_invocation.rs:145-182`). The branch refunds `reserved - 1`, preserving one Raw Start unit for the refused attempt. A full next-attempt reservation is checked before Yield; only after Yield does it sample Clock again and compare the sample's epoch and ticks against the same `end`. Each new loop iteration then debits a fresh per-attempt bound. The fourth refusal returns without a fifth Start or tail Yield.\n- Other errors take the default `result?` branch. Started Invocation terminal, protocol, provider, and custody errors therefore do not replay. Descriptor-close uncertainty is collapsed to `Kernel(NonCanonicalSuccess)` by `boot_invocation.rs:165-174`, so it does not match the retry arm. The work debit remains for those errors. A successful ReadObjectRange can settle the Block portion from the trusted full total at `package_raw.rs:612-621`; it does not refund the one unit charged for each refused Start.\n- The per-attempt `raw_query_storage_work` remains one Raw Start plus the existing four-attempt nested Block bound (`package_raw.rs:629-649`). The implementation therefore charges actual refused Starts individually without increasing the original nested-operation ceiling. `admit_record` remains a necessary logical Raw-call floor and separately documents that each actual call reserves its nested Block bound (`package_raw.rs:490-520`).\n- `audit_persistence::call_raw` has a similar exact-status/same-deadline/four-attempt loop (`audit_persistence.rs:121-163`), while current `raw_call_with_deadline` keeps terminal cleanup within one operation (`boot_invocation.rs:121-205`). The Package implementation is scoped more narrowly; it does not change the `budget=None` callers.\n\n## Adversarial test readback\n\nSeven new tests appear at `package_raw_tests.rs:4004-4320`:\n\n1. `package_query_raw_start_refusal_keeps_one_start_cost_and_same_logical_end`: one refusal then Ref success; budget 34 is exactly one refused Start plus one successful Ref bound (33), with one absolute end and the corresponding Clock/Snapshot/Start/Close/Yield sequence.\n2. `package_query_raw_fourth_attempt_success_settles_only_its_full_backing`: three refusals then a successful range on attempt four; expects four Starts and snapshot closes, three Yields, and settlement from the complete object total.\n3. `package_query_raw_four_refusals_have_no_invocation_or_tail_yield`: all four Starts refuse; checks four retry clocks, no Invocation lifecycle events, untouched owner sentinel, and no fifth Start/Yield.\n4. `package_query_raw_retry_capacity_stops_before_yield_clock_or_custody`: 33 units cannot pay one refused Start plus the next complete Ref attempt; returns Capacity before Yield, retry Clock, or new custody.\n5. `package_query_raw_retry_clock_does_not_reset_end_or_epoch`: expired and changed-epoch retry samples stop before another Snapshot/Start and retain the original Start debit.\n6. `package_query_raw_start_close_or_yield_uncertainty_stops_retry`: descriptor Close failure, Yield error/noncanonical Yield, and retry Clock failure stop without replay.\n7. `package_query_raw_retries_neither_other_start_refusals_nor_terminal_wouldblock`: other Start refusal plus Wait/Invocation-Close WouldBlock do not retry.\n\nThe existing accounting tests remain consistent with per-attempt charging: `package_storage_budget_charges_full_raw_total_not_the_one_byte_copy`, `package_storage_budget_small_object_uses_one_minimum_payload_page`, cumulative query accounting, insufficient pre-Start reservation, and no-refund provider/protocol/custody cases. `Fake::run` checks the encoded request descriptor against the front scripted request and checks Start against its captured deadline (`package_raw_tests.rs:121-247`); `fail` queues event-specific statuses so refusal prefixes can be scripted without inventing a provider reply.\n\n## Limits and remaining test gap\n\nThe static match is narrow and correctly leaves `budget=None` untouched. The added query tests directly cover fourth-attempt success/exhaustion, refusal cost, retry Clock deadline/epoch checks, Yield failures, snapshot Close failure, other Start status, and started Wait/Close WouldBlock. They do not directly script a malformed successful Start result or a Take WouldBlock through this query wrapper. In source, both flow to the default non-`StartRefused(WouldBlock)` branch; a direct regression case would be optional strengthening, not a demonstrated behavior defect. This review is source/test inspection only and does not claim the host tests ran or that a guest recovered.\n\n`inputs.json` contains full source bytes, SHA256, and mode in two matching reads; `report.json` records the final source recheck. The earlier v1 plan remains historical and is not treated as the current implementation contract.\n",
+    "physical": {
+      "status": "PASS",
+      "actual_source_review": true,
+      "test_execution_by_agent": false,
+      "facts": [
+        {
+          "path": "/Users/lordcasser/workspace/projects/ScriptOS/crates/system-services/src/package_raw.rs",
+          "bytes": 64754,
+          "sha256": "23bf71d1d9b7b16641787621923ace020b52d47cf435fb027a126ede453ab5dd",
+          "mode": "0644"
+        },
+        {
+          "path": "/Users/lordcasser/workspace/projects/ScriptOS/crates/system-services/src/boot_invocation.rs",
+          "bytes": 43062,
+          "sha256": "46b7d6b4923a06937367b0b9b7c7d408e43e8d0a033ed7a5d02469bfb0735d44",
+          "mode": "0644"
+        },
+        {
+          "path": "/Users/lordcasser/workspace/projects/ScriptOS/crates/system-services/src/package_raw_tests.rs",
+          "bytes": 151084,
+          "sha256": "bc85f07d5cde413b2f17061e026ec9e02182343bc77b6042d2b72baf4b92d0c0",
+          "mode": "0644"
+        },
+        {
+          "path": "/Users/lordcasser/workspace/projects/ScriptOS/crates/system-services/src/audit_persistence.rs",
+          "bytes": 22836,
+          "sha256": "8703ecc2a9529a79a2afd9323a49863352492ae20f6d5327e908b6172152865c",
+          "mode": "0644"
+        },
+        {
+          "path": "/Users/lordcasser/workspace/projects/ScriptOS/crates/runtime-native/src/trap.rs",
+          "bytes": 178368,
+          "sha256": "f83850a6173be29220af3291c562c245d1c094f67b0b0dc8b44eef4f9c7b65b0",
+          "mode": "0644"
+        },
+        {
+          "path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/package-raw-start-retry-independent-v1/README.md",
+          "bytes": 5862,
+          "sha256": "66b1f4dc5909069eac69297cd7fd95c799e8519559a243439e90e9fb694014b4",
+          "mode": "0644"
+        },
+        {
+          "path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/package-raw-start-retry-independent-v1/SHA256SUMS",
+          "bytes": 232,
+          "sha256": "80e750253a40e24bd9781d2b3ccdc9f5968cb4a95306a1dfadf840ff9c9cb46e",
+          "mode": "0644"
+        },
+        {
+          "path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/package-raw-start-retry-independent-v1/inputs.json",
+          "bytes": 2663,
+          "sha256": "fd4af2b9f94aa5551738e8ecc446d934e6f957372d4ec49d77fd7f6e4efa79dc",
+          "mode": "0644"
+        },
+        {
+          "path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/package-raw-start-retry-independent-v1/report.json",
+          "bytes": 219,
+          "sha256": "ba964bde746d12328a666dc164b0c44fc0be6f5be3247aef5bcb1b7ebd15ea66",
+          "mode": "0644"
+        }
+      ]
+    }
+  },
+  "strict_first_root": {
+    "status": "PASS",
+    "actual_returncode": 0,
+    "terminal_chunk": "ec3562",
+    "session_id": 77064,
+    "driver_receipt_sha256": "dd21d3432cd004bda250a108317b3ef88cdd68a66f8ef8d520fd4253a343538e",
+    "source_sha256": "71b47a847134cfb7db2626f66afece650c8fbf1a4dfdcdfda806064cfcbda6f1",
+    "same_frozen_and_current_driver": true,
+    "before_after_fact_objects_equal": true,
+    "before_after_JSON_bytes_equal": false,
+    "events": [
+      {
+        "type": "kernel_placement",
+        "base": 1095471104
+      },
+      {
+        "type": "ready_request",
+        "role": 1,
+        "digest": "05e1dadc76e95ac3ad777c3bafda44e572367843b1a0e5130f207b53431c2b54",
+        "canonical": true,
+        "frame": 1106703784,
+        "sepc_before": 2738966802
+      },
+      {
+        "type": "ready_reply",
+        "role": 1,
+        "status": 0,
+        "canonical": true,
+        "frame": 1106703784,
+        "sepc_before": 2738966802,
+        "sepc_after": 2738966806
+      },
+      {
+        "type": "ready_request",
+        "role": 2,
+        "digest": "4cc9f9d9dfe866a01955c1b239339e667eb415c54a6d1651f2f132e52a13b18b",
+        "canonical": true,
+        "frame": 1106704104,
+        "sepc_before": 2535746744
+      },
+      {
+        "type": "ready_reply",
+        "role": 2,
+        "status": 0,
+        "canonical": true,
+        "frame": 1106704104,
+        "sepc_before": 2535746744,
+        "sepc_after": 2535746748
+      },
+      {
+        "type": "ready_request",
+        "role": 3,
+        "digest": "844360da0dc5e1f6c8f4351139bb5908ffeec81a1c47f41cf170dce4c7fa679d",
+        "canonical": true,
+        "frame": 1106704424,
+        "sepc_before": 2933598404
+      },
+      {
+        "type": "ready_reply",
+        "role": 3,
+        "status": 0,
+        "canonical": true,
+        "frame": 1106704424,
+        "sepc_before": 2933598404,
+        "sepc_after": 2933598408
+      },
+      {
+        "type": "ready_request",
+        "role": 4,
+        "digest": "c1471b86bdd3dbf31c9d3150fd7093ea3020107722a64a4ca9ea68a6fac28c10",
+        "canonical": true,
+        "frame": 1106704744,
+        "sepc_before": 3191334806
+      },
+      {
+        "type": "ready_reply",
+        "role": 4,
+        "status": 0,
+        "canonical": true,
+        "frame": 1106704744,
+        "sepc_before": 3191334806,
+        "sepc_after": 3191334810
+      },
+      {
+        "type": "ready_request",
+        "role": 5,
+        "digest": "ca15950d640a43fa2b8aa5c64247fc989db380c3a8fe29c9692530dd7cb9766d",
+        "canonical": true,
+        "frame": 1106705064,
+        "sepc_before": 2789127826
+      },
+      {
+        "type": "ready_reply",
+        "role": 5,
+        "status": 0,
+        "canonical": true,
+        "frame": 1106705064,
+        "sepc_before": 2789127826,
+        "sepc_after": 2789127830
+      },
+      {
+        "type": "ready_request",
+        "role": 6,
+        "digest": "81fa004a1e528a68f6e71a2203ce865e2c5c949e9bda8bc314b57e4346d723ee",
+        "canonical": true,
+        "frame": 1106705384,
+        "sepc_before": 2763135622
+      },
+      {
+        "type": "ready_reply",
+        "role": 6,
+        "status": 0,
+        "canonical": true,
+        "frame": 1106705384,
+        "sepc_before": 2763135622,
+        "sepc_after": 2763135626
+      },
+      {
+        "type": "ready_request",
+        "role": 7,
+        "digest": "50ca7465749af4b857837e09a0f75010aa0ba9db8f1d37deeff5df871b19fa37",
+        "canonical": true,
+        "frame": 1106705704,
+        "sepc_before": 2845547106
+      },
+      {
+        "type": "ready_reply",
+        "role": 7,
+        "status": 0,
+        "canonical": true,
+        "frame": 1106705704,
+        "sepc_before": 2845547106,
+        "sepc_after": 2845547110
+      },
+      {
+        "type": "ready_request",
+        "role": 8,
+        "digest": "2108035d0e7a8b53dbc24c2343011205779df914dcdaa2cd1dd6755a7d831669",
+        "canonical": true,
+        "frame": 1106706024,
+        "sepc_before": 2254246236
+      },
+      {
+        "type": "ready_reply",
+        "role": 8,
+        "status": 0,
+        "canonical": true,
+        "frame": 1106706024,
+        "sepc_before": 2254246236,
+        "sepc_after": 2254246240
+      },
+      {
+        "type": "ready_request",
+        "role": 11,
+        "digest": "f9e4c6c5716362b3f3bf064416c223be3ddec2ed4972b2e130d125e3c098787b",
+        "canonical": true,
+        "frame": 1106706344,
+        "sepc_before": 2363268020
+      },
+      {
+        "type": "ready_reply",
+        "role": 11,
+        "status": 0,
+        "canonical": true,
+        "frame": 1106706344,
+        "sepc_before": 2363268020,
+        "sepc_after": 2363268024
+      },
+      {
+        "type": "post_nine_restore"
+      },
+      {
+        "type": "finish"
+      }
+    ],
+    "strict_reducer_reused": true,
+    "expected_from_same_actual_machine_manifest": true,
+    "run_raw_after_full_file_sha256_checked": "0a7655a7061c71feb3025cd5f1444c86db1883e851c47c366766807d81df835c",
+    "limits": [
+      "Ready only; not direct Raw WouldBlock recovery",
+      "No Native memory capacity/caller Buffer assertion",
+      "No same-disk restart"
+    ]
+  },
+  "strict_reader_preparation_errors": {
+    "failures": [
+      {
+        "actual_returncode": 1,
+        "chunk": "1ae627",
+        "error": "expected_roots is a JSON list; pure reducer requires dict"
+      },
+      {
+        "actual_returncode": 1,
+        "chunk": "fe157e",
+        "error": "before/after captures have equal parsed fact objects but JSON byte order differs"
+      }
+    ],
+    "original_guest_result": "PASS",
+    "original_verifier_changed": false
+  },
+  "portable_preparation_error": {
+    "actual_returncode": 1,
+    "chunk": "4d1bfc",
+    "error": "dict parts supplied twice; archive part copied and fully checked before manifest construction failed; archive unchanged"
+  },
+  "raw_failure_diagnosis": {
+    "result": "PASS_BOUNDED_PUBLIC_TRACE_PARSE",
+    "scope": "Finite trace events on the exact triggered parent request; diagnostics only.",
+    "trace": {
+      "path": "/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/f1-v32-package-raw-public-trace-guest-v1/package-public-events.jsonl",
+      "sha256": "9c283cd1da7eeb2ee813c4117d822e6d99e14973c6039b8ab92500b4f2502e85",
+      "bytes": 383250,
+      "event_count": 114,
+      "config_sha256": "e702f87c1a449133877a52cc6223c8052b944cd101e50fd730d96dc2a297e584",
+      "terminal_is_last": true
+    },
+    "trigger": {
+      "event_index": 60,
+      "parent_frame": 1359900584,
+      "descriptor_words": [
+        2912441696066896103,
+        12972290626934254611,
+        5187641588200824512,
+        12882852367879757306,
+        0,
+        0,
+        535,
+        0
+      ],
+      "terminal_parent_frame_matches": true
+    },
+    "raw_call_count": 10,
+    "raw_calls": [
+      {
+        "request": {
+          "frame": 1359900264,
+          "regs": [
+            0,
+            2628139004,
+            2998565808,
+            2628139008,
+            0,
+            2998565744,
+            281479271677952,
+            1,
+            281479271677953,
+            2998566536,
+            281474993487875,
+            281479271677953,
+            102905576530,
+            1,
+            0,
+            0,
+            1688851806421000,
+            0,
+            2251799830462466,
+            100000000000,
+            2998578599,
+            2998566768,
+            2998567816,
+            2998566840,
+            1688851806421000,
+            80,
+            2998578599,
+            3,
+            281479271677953,
+            18446744073535913042,
+            0,
+            0
+          ],
+          "sepc": 2628269472
+        },
+        "query": {
+          "snapshot": {
+            "body_hex": "0e00000020000000010001002000000028000000500000000000000000000000000000000000000006000001000006000300000000000000527ca6f51700000001000000000000000100000000000000",
+            "handle": 1688851806421000,
+            "owner_address": 2998566000,
+            "request": {
+              "frame": 1359900264,
+              "regs": [
+                0,
+                2628138782,
+                2998565872,
+                2628139008,
+                0,
+                18446744073709551615,
+                2199023255552,
+                1,
+                14,
+                1125899906842624,
+                1125899923619840,
+                2199023255553,
+                102905576530,
+                1,
+                2998566000,
+                80,
+                0,
+                0,
+                2251799830462466,
+                100000000000,
+                2998578599,
+                2998566768,
+                2998567816,
+                2998566840,
+                281474993487875,
+                80,
+                2998578599,
+                3,
+                2199023255553,
+                18446744073535913042,
+                0,
+                0
+              ],
+              "sepc": 2628138816
+            },
+            "result": [
+              0,
+              1688851806421000,
+              80,
+              0
+            ]
+          },
+          "start": {
+            "frame": 1359900264,
+            "regs": [
+              0,
+              2628139004,
+              2998565808,
+              2628139008,
+              0,
+              2998565744,
+              281479271677952,
+              1,
+              281479271677953,
+              2998566536,
+              281474993487875,
+              281479271677953,
+              102905576530,
+              1,
+              0,
+              0,
+              1688851806421000,
+              0,
+              2251799830462466,
+              100000000000,
+              2998578599,
+              2998566768,
+              2998567816,
+              2998566840,
+              1688851806421000,
+              80,
+              2998578599,
+              3,
+              281479271677953,
+              18446744073535913042,
+              0,
+              0
+            ],
+            "sepc": 2628269472
+          }
+        },
+        "identity": "{\"snapshot\":{\"body_hex\":\"0e00000020000000010001002000000028000000500000000000000000000000000000000000000006000001000006000300000000000000527ca6f51700000001000000000000000100000000000000\",\"handle\":1688851806421000,\"owner_address\":2998566000,\"request\":{\"frame\":1359900264,\"regs\":[0,2628138782,2998565872,2628139008,0,18446744073709551615,2199023255552,1,14,1125899906842624,1125899923619840,2199023255553,102905576530,1,2998566000,80,0,0,2251799830462466,100000000000,2998578599,2998566768,2998567816,2998566840,281474993487875,80,2998578599,3,2199023255553,18446744073535913042,0,0],\"sepc\":2628138816},\"result\":[0,1688851806421000,80,0]},\"start\":{\"frame\":1359900264,\"regs\":[0,2628139004,2998565808,2628139008,0,2998565744,281479271677952,1,281479271677953,2998566536,281474993487875,281479271677953,102905576530,1,0,0,1688851806421000,0,2251799830462466,100000000000,2998578599,2998566768,2998567816,2998566840,1688851806421000,80,2998578599,3,281479271677953,18446744073535913042,0,0],\"sepc\":2628269472}}",
+        "operation": 1,
+        "request_kind": "DescribeSession",
+        "control": {
+          "raw": 281479271677953,
+          "operation": 1,
+          "mode": 1,
+          "inline_count": 0,
+          "attachment_count": 1,
+          "flags": 0
+        },
+        "endpoint": {
+          "raw": 281474993487875,
+          "slot": 3,
+          "generation": 1,
+          "kind": 1
+        },
+        "deadline": {
+          "ticks": 102905576530,
+          "clock_epoch": 1
+        },
+        "descriptor_handle": {
+          "raw": 1688851806421000,
+          "slot": 8,
+          "generation": 116,
+          "kind": 6
+        },
+        "snapshot": {
+          "request_frame": 1359900264,
+          "request_sepc": 2628138816,
+          "target": {
+            "raw": 1125899923619840,
+            "slot": 0,
+            "generation": 1,
+            "kind": 4
+          },
+          "control": {
+            "raw": 2199023255553,
+            "operation": 1,
+            "mode": 0,
+            "inline_count": 2,
+            "attachment_count": 0,
+            "flags": 0
+          },
+          "owner_address": 2998566000,
+          "byte_count": 80,
+          "result": [
+            0,
+            1688851806421000,
+            80,
+            0
+          ],
+          "handle": {
+            "raw": 1688851806421000,
+            "slot": 8,
+            "generation": 116,
+            "kind": 6
+          },
+          "body_hex": "0e00000020000000010001002000000028000000500000000000000000000000000000000000000006000001000006000300000000000000527ca6f51700000001000000000000000100000000000000"
+        },
+        "descriptor": {
+          "operation": 1,
+          "request_kind": "DescribeSession",
+          "abi_revision": 14,
+          "words": [
+            "0x0000000000000000"
+          ],
+          "buffer_offset": 0,
+          "attachment": {
+            "handle": {
+              "raw": 1688849877041158,
+              "slot": 6,
+              "generation": 1,
+              "kind": 6
+            },
+            "rights": 3,
+            "deadline_ticks": 102905576530,
+            "operation_budget_ceiling": 1,
+            "deadline_epoch": 1,
+            "transfer_mode": 0,
+            "delegation_depth": 0,
+            "reserved": 0
+          },
+          "bytes": 80,
+          "hex": "0e00000020000000010001002000000028000000500000000000000000000000000000000000000006000001000006000300000000000000527ca6f51700000001000000000000000100000000000000"
+        },
+        "ordinal": 1,
+        "request_event_index": 62,
+        "start_reply_event_index": 63,
+        "take_kernel": {
+          "event_index": 64,
+          "result": [
+            0,
+            48,
+            0,
+            0
+          ],
+          "kernel": {
+            "status": 0,
+            "status_name": "Success",
+            "payload": [
+              48,
+              0,
+              0
+            ]
+          }
+        },
+        "take_user": {
+          "event_index": 65,
+          "result": [
+            0,
+            48,
+            0,
+            0
+          ],
+          "envelope": {
+            "transport_status": 0,
+            "transport_name": "Success",
+            "provider_status_raw": 0,
+            "delivery_status": 0,
+            "delivery_name": "Success",
+            "result_attachment_count": 0,
+            "delivered_attachment_count": 0,
+            "inline_words": [
+              64,
+              256
+            ],
+            "classification": "RawProvider:Success",
+            "bytes": 48
+          }
+        },
+        "close": {
+          "event_index": 66,
+          "result": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "kernel": {
+            "status": 0,
+            "status_name": "Success",
+            "payload": [
+              0,
+              0,
+              0
+            ]
+          }
+        },
+        "invocation_raw": 844426876289033,
+        "start_classification": "InvocationStarted",
+        "start_result": [
+          0,
+          844426876289033,
+          0,
+          0
+        ],
+        "invocation": {
+          "raw": 844426876289033,
+          "slot": 9,
+          "generation": 116,
+          "kind": 3
+        },
+        "invocation_created": true,
+        "terminal_classification": "RawProvider:Success",
+        "close_classification": "InvocationCloseSuccess"
+      },
+      {
+        "request": {
+          "frame": 1359900264,
+          "regs": [
+            0,
+            2628139004,
+            2998563600,
+            2628139008,
+            0,
+            2998563536,
+            281479271677952,
+            1,
+            281479271677955,
+            2998564328,
+            281474993487875,
+            281479271677955,
+            102905576530,
+            1,
+            0,
+            0,
+            1688851823198216,
+            0,
+            2251799830462466,
+            100000000000,
+            2998578599,
+            2998564560,
+            2998564880,
+            2998564632,
+            1688851823198216,
+            112,
+            2998578599,
+            3,
+            281479271677955,
+            18446744073535913042,
+            0,
+            0
+          ],
+          "sepc": 2628269472
+        },
+        "query": {
+          "snapshot": {
+            "body_hex": "0e00000020000000050001002000000048000000700000000000000000000000f728729da570730311fbb28205fbd85b3b4a9d20881c5cea41cde5e8902a0583000000000000000006000001000006000300000000000000527ca6f51700000001000000000000000100000000000000",
+            "handle": 1688851823198216,
+            "owner_address": 2998563792,
+            "request": {
+              "frame": 1359900264,
+              "regs": [
+                0,
+                2628138782,
+                2998563664,
+                2628139008,
+                0,
+                18446744073709551615,
+                2199023255552,
+                1,
+                14,
+                1125899906842624,
+                1125899923619840,
+                2199023255553,
+                102905576530,
+                1,
+                2998563792,
+                112,
+                0,
+                0,
+                2251799830462466,
+                100000000000,
+                2998578599,
+                2998564560,
+                2998564880,
+                2998564632,
+                281474993487875,
+                112,
+                2998578599,
+                3,
+                2199023255553,
+                18446744073535913042,
+                0,
+                0
+              ],
+              "sepc": 2628138816
+            },
+            "result": [
+              0,
+              1688851823198216,
+              112,
+              0
+            ]
+          },
+          "start": {
+            "frame": 1359900264,
+            "regs": [
+              0,
+              2628139004,
+              2998563600,
+              2628139008,
+              0,
+              2998563536,
+              281479271677952,
+              1,
+              281479271677955,
+              2998564328,
+              281474993487875,
+              281479271677955,
+              102905576530,
+              1,
+              0,
+              0,
+              1688851823198216,
+              0,
+              2251799830462466,
+              100000000000,
+              2998578599,
+              2998564560,
+              2998564880,
+              2998564632,
+              1688851823198216,
+              112,
+              2998578599,
+              3,
+              281479271677955,
+              18446744073535913042,
+              0,
+              0
+            ],
+            "sepc": 2628269472
+          }
+        },
+        "identity": "{\"snapshot\":{\"body_hex\":\"0e00000020000000050001002000000048000000700000000000000000000000f728729da570730311fbb28205fbd85b3b4a9d20881c5cea41cde5e8902a0583000000000000000006000001000006000300000000000000527ca6f51700000001000000000000000100000000000000\",\"handle\":1688851823198216,\"owner_address\":2998563792,\"request\":{\"frame\":1359900264,\"regs\":[0,2628138782,2998563664,2628139008,0,18446744073709551615,2199023255552,1,14,1125899906842624,1125899923619840,2199023255553,102905576530,1,2998563792,112,0,0,2251799830462466,100000000000,2998578599,2998564560,2998564880,2998564632,281474993487875,112,2998578599,3,2199023255553,18446744073535913042,0,0],\"sepc\":2628138816},\"result\":[0,1688851823198216,112,0]},\"start\":{\"frame\":1359900264,\"regs\":[0,2628139004,2998563600,2628139008,0,2998563536,281479271677952,1,281479271677955,2998564328,281474993487875,281479271677955,102905576530,1,0,0,1688851823198216,0,2251799830462466,100000000000,2998578599,2998564560,2998564880,2998564632,1688851823198216,112,2998578599,3,281479271677955,18446744073535913042,0,0],\"sepc\":2628269472}}",
+        "operation": 3,
+        "request_kind": "ReadRef",
+        "control": {
+          "raw": 281479271677955,
+          "operation": 3,
+          "mode": 1,
+          "inline_count": 0,
+          "attachment_count": 1,
+          "flags": 0
+        },
+        "endpoint": {
+          "raw": 281474993487875,
+          "slot": 3,
+          "generation": 1,
+          "kind": 1
+        },
+        "deadline": {
+          "ticks": 102905576530,
+          "clock_epoch": 1
+        },
+        "descriptor_handle": {
+          "raw": 1688851823198216,
+          "slot": 8,
+          "generation": 117,
+          "kind": 6
+        },
+        "snapshot": {
+          "request_frame": 1359900264,
+          "request_sepc": 2628138816,
+          "target": {
+            "raw": 1125899923619840,
+            "slot": 0,
+            "generation": 1,
+            "kind": 4
+          },
+          "control": {
+            "raw": 2199023255553,
+            "operation": 1,
+            "mode": 0,
+            "inline_count": 2,
+            "attachment_count": 0,
+            "flags": 0
+          },
+          "owner_address": 2998563792,
+          "byte_count": 112,
+          "result": [
+            0,
+            1688851823198216,
+            112,
+            0
+          ],
+          "handle": {
+            "raw": 1688851823198216,
+            "slot": 8,
+            "generation": 117,
+            "kind": 6
+          },
+          "body_hex": "0e00000020000000050001002000000048000000700000000000000000000000f728729da570730311fbb28205fbd85b3b4a9d20881c5cea41cde5e8902a0583000000000000000006000001000006000300000000000000527ca6f51700000001000000000000000100000000000000"
+        },
+        "descriptor": {
+          "operation": 3,
+          "request_kind": "ReadRef",
+          "abi_revision": 14,
+          "words": [
+            "0x037370a59d7228f7",
+            "0x5bd8fb0582b2fb11",
+            "0xea5c1c88209d4a3b",
+            "0x83052a90e8e5cd41",
+            "0x0000000000000000"
+          ],
+          "ref_key_words": [
+            "0x037370a59d7228f7",
+            "0x5bd8fb0582b2fb11",
+            "0xea5c1c88209d4a3b",
+            "0x83052a90e8e5cd41"
+          ],
+          "buffer_offset": 0,
+          "attachment": {
+            "handle": {
+              "raw": 1688849877041158,
+              "slot": 6,
+              "generation": 1,
+              "kind": 6
+            },
+            "rights": 3,
+            "deadline_ticks": 102905576530,
+            "operation_budget_ceiling": 1,
+            "deadline_epoch": 1,
+            "transfer_mode": 0,
+            "delegation_depth": 0,
+            "reserved": 0
+          },
+          "bytes": 112,
+          "hex": "0e00000020000000050001002000000048000000700000000000000000000000f728729da570730311fbb28205fbd85b3b4a9d20881c5cea41cde5e8902a0583000000000000000006000001000006000300000000000000527ca6f51700000001000000000000000100000000000000"
+        },
+        "ordinal": 2,
+        "request_event_index": 67,
+        "start_reply_event_index": 68,
+        "take_kernel": {
+          "event_index": 69,
+          "result": [
+            0,
+            48,
+            0,
+            0
+          ],
+          "kernel": {
+            "status": 0,
+            "status_name": "Success",
+            "payload": [
+              48,
+              0,
+              0
+            ]
+          }
+        },
+        "take_user": {
+          "event_index": 70,
+          "result": [
+            0,
+            48,
+            0,
+            0
+          ],
+          "envelope": {
+            "transport_status": 0,
+            "transport_name": "Success",
+            "provider_status_raw": 0,
+            "delivery_status": 0,
+            "delivery_name": "Success",
+            "result_attachment_count": 0,
+            "delivered_attachment_count": 0,
+            "inline_words": [
+              19,
+              56
+            ],
+            "classification": "RawProvider:Success",
+            "bytes": 48
+          }
+        },
+        "close": {
+          "event_index": 71,
+          "result": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "kernel": {
+            "status": 0,
+            "status_name": "Success",
+            "payload": [
+              0,
+              0,
+              0
+            ]
+          }
+        },
+        "invocation_raw": 844426893066249,
+        "start_classification": "InvocationStarted",
+        "start_result": [
+          0,
+          844426893066249,
+          0,
+          0
+        ],
+        "invocation": {
+          "raw": 844426893066249,
+          "slot": 9,
+          "generation": 117,
+          "kind": 3
+        },
+        "invocation_created": true,
+        "terminal_classification": "RawProvider:Success",
+        "close_classification": "InvocationCloseSuccess"
+      },
+      {
+        "request": {
+          "frame": 1359900264,
+          "regs": [
+            0,
+            2628139004,
+            2998548624,
+            2628139008,
+            0,
+            2998548560,
+            281479271677952,
+            1,
+            281479271677954,
+            2998549352,
+            281474993487875,
+            281479271677954,
+            102905576530,
+            1,
+            0,
+            0,
+            1688851839975432,
+            0,
+            2251799830462466,
+            100000000000,
+            2998578599,
+            2998549584,
+            2998558864,
+            2998549656,
+            1688851839975432,
+            128,
+            2998578599,
+            3,
+            281479271677954,
+            18446744073535913042,
+            0,
+            0
+          ],
+          "sepc": 2628269472
+        },
+        "query": {
+          "snapshot": {
+            "body_hex": "0e00000020000000070001002000000058000000800000000000000000000000556a8d8dfee139dc5ec0f8d4754133983bbc37420d22642faa7ad22a013cca9500000000000000000000010000000000000000000000000006000001000006000300000000000000527ca6f51700000001000000000000000100000000000000",
+            "handle": 1688851839975432,
+            "owner_address": 2998548816,
+            "request": {
+              "frame": 1359900264,
+              "regs": [
+                0,
+                2628138782,
+                2998548688,
+                2628139008,
+                0,
+                18446744073709551615,
+                2199023255552,
+                1,
+                14,
+                1125899906842624,
+                1125899923619840,
+                2199023255553,
+                102905576530,
+                1,
+                2998548816,
+                128,
+                0,
+                0,
+                2251799830462466,
+                100000000000,
+                2998578599,
+                2998549584,
+                2998558864,
+                2998549656,
+                281474993487875,
+                128,
+                2998578599,
+                3,
+                2199023255553,
+                18446744073535913042,
+                0,
+                0
+              ],
+              "sepc": 2628138816
+            },
+            "result": [
+              0,
+              1688851839975432,
+              128,
+              0
+            ]
+          },
+          "start": {
+            "frame": 1359900264,
+            "regs": [
+              0,
+              2628139004,
+              2998548624,
+              2628139008,
+              0,
+              2998548560,
+              281479271677952,
+              1,
+              281479271677954,
+              2998549352,
+              281474993487875,
+              281479271677954,
+              102905576530,
+              1,
+              0,
+              0,
+              1688851839975432,
+              0,
+              2251799830462466,
+              100000000000,
+              2998578599,
+              2998549584,
+              2998558864,
+              2998549656,
+              1688851839975432,
+              128,
+              2998578599,
+              3,
+              281479271677954,
+              18446744073535913042,
+              0,
+              0
+            ],
+            "sepc": 2628269472
+          }
+        },
+        "identity": "{\"snapshot\":{\"body_hex\":\"0e00000020000000070001002000000058000000800000000000000000000000556a8d8dfee139dc5ec0f8d4754133983bbc37420d22642faa7ad22a013cca9500000000000000000000010000000000000000000000000006000001000006000300000000000000527ca6f51700000001000000000000000100000000000000\",\"handle\":1688851839975432,\"owner_address\":2998548816,\"request\":{\"frame\":1359900264,\"regs\":[0,2628138782,2998548688,2628139008,0,18446744073709551615,2199023255552,1,14,1125899906842624,1125899923619840,2199023255553,102905576530,1,2998548816,128,0,0,2251799830462466,100000000000,2998578599,2998549584,2998558864,2998549656,281474993487875,128,2998578599,3,2199023255553,18446744073535913042,0,0],\"sepc\":2628138816},\"result\":[0,1688851839975432,128,0]},\"start\":{\"frame\":1359900264,\"regs\":[0,2628139004,2998548624,2628139008,0,2998548560,281479271677952,1,281479271677954,2998549352,281474993487875,281479271677954,102905576530,1,0,0,1688851839975432,0,2251799830462466,100000000000,2998578599,2998549584,2998558864,2998549656,1688851839975432,128,2998578599,3,281479271677954,18446744073535913042,0,0],\"sepc\":2628269472}}",
+        "operation": 2,
+        "request_kind": "ReadObjectRange",
+        "control": {
+          "raw": 281479271677954,
+          "operation": 2,
+          "mode": 1,
+          "inline_count": 0,
+          "attachment_count": 1,
+          "flags": 0
+        },
+        "endpoint": {
+          "raw": 281474993487875,
+          "slot": 3,
+          "generation": 1,
+          "kind": 1
+        },
+        "deadline": {
+          "ticks": 102905576530,
+          "clock_epoch": 1
+        },
+        "descriptor_handle": {
+          "raw": 1688851839975432,
+          "slot": 8,
+          "generation": 118,
+          "kind": 6
+        },
+        "snapshot": {
+          "request_frame": 1359900264,
+          "request_sepc": 2628138816,
+          "target": {
+            "raw": 1125899923619840,
+            "slot": 0,
+            "generation": 1,
+            "kind": 4
+          },
+          "control": {
+            "raw": 2199023255553,
+            "operation": 1,
+            "mode": 0,
+            "inline_count": 2,
+            "attachment_count": 0,
+            "flags": 0
+          },
+          "owner_address": 2998548816,
+          "byte_count": 128,
+          "result": [
+            0,
+            1688851839975432,
+            128,
+            0
+          ],
+          "handle": {
+            "raw": 1688851839975432,
+            "slot": 8,
+            "generation": 118,
+            "kind": 6
+          },
+          "body_hex": "0e00000020000000070001002000000058000000800000000000000000000000556a8d8dfee139dc5ec0f8d4754133983bbc37420d22642faa7ad22a013cca9500000000000000000000010000000000000000000000000006000001000006000300000000000000527ca6f51700000001000000000000000100000000000000"
+        },
+        "descriptor": {
+          "operation": 2,
+          "request_kind": "ReadObjectRange",
+          "abi_revision": 14,
+          "words": [
+            "0xdc39e1fe8d8d6a55",
+            "0x98334175d4f8c05e",
+            "0x2f64220d4237bc3b",
+            "0x95ca3c012ad27aaa",
+            "0x0000000000000000",
+            "0x0000000000010000",
+            "0x0000000000000000"
+          ],
+          "object_id_words": [
+            "0xdc39e1fe8d8d6a55",
+            "0x98334175d4f8c05e",
+            "0x2f64220d4237bc3b",
+            "0x95ca3c012ad27aaa"
+          ],
+          "object_offset": 0,
+          "requested_bytes": 65536,
+          "buffer_offset": 0,
+          "attachment": {
+            "handle": {
+              "raw": 1688849877041158,
+              "slot": 6,
+              "generation": 1,
+              "kind": 6
+            },
+            "rights": 3,
+            "deadline_ticks": 102905576530,
+            "operation_budget_ceiling": 1,
+            "deadline_epoch": 1,
+            "transfer_mode": 0,
+            "delegation_depth": 0,
+            "reserved": 0
+          },
+          "bytes": 128,
+          "hex": "0e00000020000000070001002000000058000000800000000000000000000000556a8d8dfee139dc5ec0f8d4754133983bbc37420d22642faa7ad22a013cca9500000000000000000000010000000000000000000000000006000001000006000300000000000000527ca6f51700000001000000000000000100000000000000"
+        },
+        "ordinal": 3,
+        "request_event_index": 72,
+        "start_reply_event_index": 73,
+        "take_kernel": {
+          "event_index": 74,
+          "result": [
+            0,
+            48,
+            0,
+            0
+          ],
+          "kernel": {
+            "status": 0,
+            "status_name": "Success",
+            "payload": [
+              48,
+              0,
+              0
+            ]
+          }
+        },
+        "take_user": {
+          "event_index": 75,
+          "result": [
+            0,
+            48,
+            0,
+            0
+          ],
+          "envelope": {
+            "transport_status": 0,
+            "transport_name": "Success",
+            "provider_status_raw": 0,
+            "delivery_status": 0,
+            "delivery_name": "Success",
+            "result_attachment_count": 0,
+            "delivered_attachment_count": 0,
+            "inline_words": [
+              1592,
+              1592
+            ],
+            "classification": "RawProvider:Success",
+            "bytes": 48
+          }
+        },
+        "close": {
+          "event_index": 76,
+          "result": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "kernel": {
+            "status": 0,
+            "status_name": "Success",
+            "payload": [
+              0,
+              0,
+              0
+            ]
+          }
+        },
+        "invocation_raw": 844426909843465,
+        "start_classification": "InvocationStarted",
+        "start_result": [
+          0,
+          844426909843465,
+          0,
+          0
+        ],
+        "invocation": {
+          "raw": 844426909843465,
+          "slot": 9,
+          "generation": 118,
+          "kind": 3
+        },
+        "invocation_created": true,
+        "terminal_classification": "RawProvider:Success",
+        "close_classification": "InvocationCloseSuccess"
+      },
+      {
+        "request": {
+          "frame": 1359900264,
+          "regs": [
+            0,
+            2628139004,
+            2998548624,
+            2628139008,
+            0,
+            2998548560,
+            281479271677952,
+            1,
+            281479271677954,
+            2998549352,
+            281474993487875,
+            281479271677954,
+            102905576530,
+            1,
+            0,
+            0,
+            1688851856752648,
+            0,
+            2251799830462466,
+            100000000000,
+            2998578599,
+            2998549584,
+            2998558864,
+            2998549656,
+            1688851856752648,
+            128,
+            2998578599,
+            3,
+            281479271677954,
+            18446744073535913042,
+            0,
+            0
+          ],
+          "sepc": 2628269472
+        },
+        "query": {
+          "snapshot": {
+            "body_hex": "0e00000020000000070001002000000058000000800000000000000000000000e4d98e0eb5b04df0cc0446b1673858ba05bad3270f983b002974418260f1d86b00000000000000000010000000000000000000000000000006000001000006000300000000000000527ca6f51700000001000000000000000100000000000000",
+            "handle": 1688851856752648,
+            "owner_address": 2998548816,
+            "request": {
+              "frame": 1359900264,
+              "regs": [
+                0,
+                2628138782,
+                2998548688,
+                2628139008,
+                0,
+                18446744073709551615,
+                2199023255552,
+                1,
+                14,
+                1125899906842624,
+                1125899923619840,
+                2199023255553,
+                102905576530,
+                1,
+                2998548816,
+                128,
+                0,
+                0,
+                2251799830462466,
+                100000000000,
+                2998578599,
+                2998549584,
+                2998558864,
+                2998549656,
+                281474993487875,
+                128,
+                2998578599,
+                3,
+                2199023255553,
+                18446744073535913042,
+                0,
+                0
+              ],
+              "sepc": 2628138816
+            },
+            "result": [
+              0,
+              1688851856752648,
+              128,
+              0
+            ]
+          },
+          "start": {
+            "frame": 1359900264,
+            "regs": [
+              0,
+              2628139004,
+              2998548624,
+              2628139008,
+              0,
+              2998548560,
+              281479271677952,
+              1,
+              281479271677954,
+              2998549352,
+              281474993487875,
+              281479271677954,
+              102905576530,
+              1,
+              0,
+              0,
+              1688851856752648,
+              0,
+              2251799830462466,
+              100000000000,
+              2998578599,
+              2998549584,
+              2998558864,
+              2998549656,
+              1688851856752648,
+              128,
+              2998578599,
+              3,
+              281479271677954,
+              18446744073535913042,
+              0,
+              0
+            ],
+            "sepc": 2628269472
+          }
+        },
+        "identity": "{\"snapshot\":{\"body_hex\":\"0e00000020000000070001002000000058000000800000000000000000000000e4d98e0eb5b04df0cc0446b1673858ba05bad3270f983b002974418260f1d86b00000000000000000010000000000000000000000000000006000001000006000300000000000000527ca6f51700000001000000000000000100000000000000\",\"handle\":1688851856752648,\"owner_address\":2998548816,\"request\":{\"frame\":1359900264,\"regs\":[0,2628138782,2998548688,2628139008,0,18446744073709551615,2199023255552,1,14,1125899906842624,1125899923619840,2199023255553,102905576530,1,2998548816,128,0,0,2251799830462466,100000000000,2998578599,2998549584,2998558864,2998549656,281474993487875,128,2998578599,3,2199023255553,18446744073535913042,0,0],\"sepc\":2628138816},\"result\":[0,1688851856752648,128,0]},\"start\":{\"frame\":1359900264,\"regs\":[0,2628139004,2998548624,2628139008,0,2998548560,281479271677952,1,281479271677954,2998549352,281474993487875,281479271677954,102905576530,1,0,0,1688851856752648,0,2251799830462466,100000000000,2998578599,2998549584,2998558864,2998549656,1688851856752648,128,2998578599,3,281479271677954,18446744073535913042,0,0],\"sepc\":2628269472}}",
+        "operation": 2,
+        "request_kind": "ReadObjectRange",
+        "control": {
+          "raw": 281479271677954,
+          "operation": 2,
+          "mode": 1,
+          "inline_count": 0,
+          "attachment_count": 1,
+          "flags": 0
+        },
+        "endpoint": {
+          "raw": 281474993487875,
+          "slot": 3,
+          "generation": 1,
+          "kind": 1
+        },
+        "deadline": {
+          "ticks": 102905576530,
+          "clock_epoch": 1
+        },
+        "descriptor_handle": {
+          "raw": 1688851856752648,
+          "slot": 8,
+          "generation": 119,
+          "kind": 6
+        },
+        "snapshot": {
+          "request_frame": 1359900264,
+          "request_sepc": 2628138816,
+          "target": {
+            "raw": 1125899923619840,
+            "slot": 0,
+            "generation": 1,
+            "kind": 4
+          },
+          "control": {
+            "raw": 2199023255553,
+            "operation": 1,
+            "mode": 0,
+            "inline_count": 2,
+            "attachment_count": 0,
+            "flags": 0
+          },
+          "owner_address": 2998548816,
+          "byte_count": 128,
+          "result": [
+            0,
+            1688851856752648,
+            128,
+            0
+          ],
+          "handle": {
+            "raw": 1688851856752648,
+            "slot": 8,
+            "generation": 119,
+            "kind": 6
+          },
+          "body_hex": "0e00000020000000070001002000000058000000800000000000000000000000e4d98e0eb5b04df0cc0446b1673858ba05bad3270f983b002974418260f1d86b00000000000000000010000000000000000000000000000006000001000006000300000000000000527ca6f51700000001000000000000000100000000000000"
+        },
+        "descriptor": {
+          "operation": 2,
+          "request_kind": "ReadObjectRange",
+          "abi_revision": 14,
+          "words": [
+            "0xf04db0b50e8ed9e4",
+            "0xba583867b14604cc",
+            "0x003b980f27d3ba05",
+            "0x6bd8f16082417429",
+            "0x0000000000000000",
+            "0x0000000000001000",
+            "0x0000000000000000"
+          ],
+          "object_id_words": [
+            "0xf04db0b50e8ed9e4",
+            "0xba583867b14604cc",
+            "0x003b980f27d3ba05",
+            "0x6bd8f16082417429"
+          ],
+          "object_offset": 0,
+          "requested_bytes": 4096,
+          "buffer_offset": 0,
+          "attachment": {
+            "handle": {
+              "raw": 1688849877041158,
+              "slot": 6,
+              "generation": 1,
+              "kind": 6
+            },
+            "rights": 3,
+            "deadline_ticks": 102905576530,
+            "operation_budget_ceiling": 1,
+            "deadline_epoch": 1,
+            "transfer_mode": 0,
+            "delegation_depth": 0,
+            "reserved": 0
+          },
+          "bytes": 128,
+          "hex": "0e00000020000000070001002000000058000000800000000000000000000000e4d98e0eb5b04df0cc0446b1673858ba05bad3270f983b002974418260f1d86b00000000000000000010000000000000000000000000000006000001000006000300000000000000527ca6f51700000001000000000000000100000000000000"
+        },
+        "ordinal": 4,
+        "request_event_index": 77,
+        "start_reply_event_index": 78,
+        "take_kernel": {
+          "event_index": 79,
+          "result": [
+            0,
+            48,
+            0,
+            0
+          ],
+          "kernel": {
+            "status": 0,
+            "status_name": "Success",
+            "payload": [
+              48,
+              0,
+              0
+            ]
+          }
+        },
+        "take_user": {
+          "event_index": 80,
+          "result": [
+            0,
+            48,
+            0,
+            0
+          ],
+          "envelope": {
+            "transport_status": 0,
+            "transport_name": "Success",
+            "provider_status_raw": 0,
+            "delivery_status": 0,
+            "delivery_name": "Success",
+            "result_attachment_count": 0,
+            "delivered_attachment_count": 0,
+            "inline_words": [
+              4096,
+              4096
+            ],
+            "classification": "RawProvider:Success",
+            "bytes": 48
+          }
+        },
+        "close": {
+          "event_index": 81,
+          "result": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "kernel": {
+            "status": 0,
+            "status_name": "Success",
+            "payload": [
+              0,
+              0,
+              0
+            ]
+          }
+        },
+        "invocation_raw": 844426926620681,
+        "start_classification": "InvocationStarted",
+        "start_result": [
+          0,
+          844426926620681,
+          0,
+          0
+        ],
+        "invocation": {
+          "raw": 844426926620681,
+          "slot": 9,
+          "generation": 119,
+          "kind": 3
+        },
+        "invocation_created": true,
+        "terminal_classification": "RawProvider:Success",
+        "close_classification": "InvocationCloseSuccess"
+      },
+      {
+        "request": {
+          "frame": 1359900264,
+          "regs": [
+            0,
+            2628139004,
+            2998548624,
+            2628139008,
+            0,
+            2998548560,
+            281479271677952,
+            1,
+            281479271677954,
+            2998549352,
+            281474993487875,
+            281479271677954,
+            102905576530,
+            1,
+            0,
+            0,
+            1688851873529864,
+            0,
+            2251799830462466,
+            100000000000,
+            2998578599,
+            2998549584,
+            2998558864,
+            2998549656,
+            1688851873529864,
+            128,
+            2998578599,
+            3,
+            281479271677954,
+            18446744073535913042,
+            0,
+            0
+          ],
+          "sepc": 2628269472
+        },
+        "query": {
+          "snapshot": {
+            "body_hex": "0e00000020000000070001002000000058000000800000000000000000000000fecfad73cf7e3d68e13c418a3d6c8235e5567ac95ba2e1348ab4af4539b4c23f00000000000000001702000000000000000000000000000006000001000006000300000000000000527ca6f51700000001000000000000000100000000000000",
+            "handle": 1688851873529864,
+            "owner_address": 2998548816,
+            "request": {
+              "frame": 1359900264,
+              "regs": [
+                0,
+                2628138782,
+                2998548688,
+                2628139008,
+                0,
+                18446744073709551615,
+                2199023255552,
+                1,
+                14,
+                1125899906842624,
+                1125899923619840,
+                2199023255553,
+                102905576530,
+                1,
+                2998548816,
+                128,
+                0,
+                0,
+                2251799830462466,
+                100000000000,
+                2998578599,
+                2998549584,
+                2998558864,
+                2998549656,
+                281474993487875,
+                128,
+                2998578599,
+                3,
+                2199023255553,
+                18446744073535913042,
+                0,
+                0
+              ],
+              "sepc": 2628138816
+            },
+            "result": [
+              0,
+              1688851873529864,
+              128,
+              0
+            ]
+          },
+          "start": {
+            "frame": 1359900264,
+            "regs": [
+              0,
+              2628139004,
+              2998548624,
+              2628139008,
+              0,
+              2998548560,
+              281479271677952,
+              1,
+              281479271677954,
+              2998549352,
+              281474993487875,
+              281479271677954,
+              102905576530,
+              1,
+              0,
+              0,
+              1688851873529864,
+              0,
+              2251799830462466,
+              100000000000,
+              2998578599,
+              2998549584,
+              2998558864,
+              2998549656,
+              1688851873529864,
+              128,
+              2998578599,
+              3,
+              281479271677954,
+              18446744073535913042,
+              0,
+              0
+            ],
+            "sepc": 2628269472
+          }
+        },
+        "identity": "{\"snapshot\":{\"body_hex\":\"0e00000020000000070001002000000058000000800000000000000000000000fecfad73cf7e3d68e13c418a3d6c8235e5567ac95ba2e1348ab4af4539b4c23f00000000000000001702000000000000000000000000000006000001000006000300000000000000527ca6f51700000001000000000000000100000000000000\",\"handle\":1688851873529864,\"owner_address\":2998548816,\"request\":{\"frame\":1359900264,\"regs\":[0,2628138782,2998548688,2628139008,0,18446744073709551615,2199023255552,1,14,1125899906842624,1125899923619840,2199023255553,102905576530,1,2998548816,128,0,0,2251799830462466,100000000000,2998578599,2998549584,2998558864,2998549656,281474993487875,128,2998578599,3,2199023255553,18446744073535913042,0,0],\"sepc\":2628138816},\"result\":[0,1688851873529864,128,0]},\"start\":{\"frame\":1359900264,\"regs\":[0,2628139004,2998548624,2628139008,0,2998548560,281479271677952,1,281479271677954,2998549352,281474993487875,281479271677954,102905576530,1,0,0,1688851873529864,0,2251799830462466,100000000000,2998578599,2998549584,2998558864,2998549656,1688851873529864,128,2998578599,3,281479271677954,18446744073535913042,0,0],\"sepc\":2628269472}}",
+        "operation": 2,
+        "request_kind": "ReadObjectRange",
+        "control": {
+          "raw": 281479271677954,
+          "operation": 2,
+          "mode": 1,
+          "inline_count": 0,
+          "attachment_count": 1,
+          "flags": 0
+        },
+        "endpoint": {
+          "raw": 281474993487875,
+          "slot": 3,
+          "generation": 1,
+          "kind": 1
+        },
+        "deadline": {
+          "ticks": 102905576530,
+          "clock_epoch": 1
+        },
+        "descriptor_handle": {
+          "raw": 1688851873529864,
+          "slot": 8,
+          "generation": 120,
+          "kind": 6
+        },
+        "snapshot": {
+          "request_frame": 1359900264,
+          "request_sepc": 2628138816,
+          "target": {
+            "raw": 1125899923619840,
+            "slot": 0,
+            "generation": 1,
+            "kind": 4
+          },
+          "control": {
+            "raw": 2199023255553,
+            "operation": 1,
+            "mode": 0,
+            "inline_count": 2,
+            "attachment_count": 0,
+            "flags": 0
+          },
+          "owner_address": 2998548816,
+          "byte_count": 128,
+          "result": [
+            0,
+            1688851873529864,
+            128,
+            0
+          ],
+          "handle": {
+            "raw": 1688851873529864,
+            "slot": 8,
+            "generation": 120,
+            "kind": 6
+          },
+          "body_hex": "0e00000020000000070001002000000058000000800000000000000000000000fecfad73cf7e3d68e13c418a3d6c8235e5567ac95ba2e1348ab4af4539b4c23f00000000000000001702000000000000000000000000000006000001000006000300000000000000527ca6f51700000001000000000000000100000000000000"
+        },
+        "descriptor": {
+          "operation": 2,
+          "request_kind": "ReadObjectRange",
+          "abi_revision": 14,
+          "words": [
+            "0x683d7ecf73adcffe",
+            "0x35826c3d8a413ce1",
+            "0x34e1a25bc97a56e5",
+            "0x3fc2b43945afb48a",
+            "0x0000000000000000",
+            "0x0000000000000217",
+            "0x0000000000000000"
+          ],
+          "object_id_words": [
+            "0x683d7ecf73adcffe",
+            "0x35826c3d8a413ce1",
+            "0x34e1a25bc97a56e5",
+            "0x3fc2b43945afb48a"
+          ],
+          "object_offset": 0,
+          "requested_bytes": 535,
+          "buffer_offset": 0,
+          "attachment": {
+            "handle": {
+              "raw": 1688849877041158,
+              "slot": 6,
+              "generation": 1,
+              "kind": 6
+            },
+            "rights": 3,
+            "deadline_ticks": 102905576530,
+            "operation_budget_ceiling": 1,
+            "deadline_epoch": 1,
+            "transfer_mode": 0,
+            "delegation_depth": 0,
+            "reserved": 0
+          },
+          "bytes": 128,
+          "hex": "0e00000020000000070001002000000058000000800000000000000000000000fecfad73cf7e3d68e13c418a3d6c8235e5567ac95ba2e1348ab4af4539b4c23f00000000000000001702000000000000000000000000000006000001000006000300000000000000527ca6f51700000001000000000000000100000000000000"
+        },
+        "ordinal": 5,
+        "request_event_index": 82,
+        "start_reply_event_index": 83,
+        "take_kernel": {
+          "event_index": 84,
+          "result": [
+            0,
+            48,
+            0,
+            0
+          ],
+          "kernel": {
+            "status": 0,
+            "status_name": "Success",
+            "payload": [
+              48,
+              0,
+              0
+            ]
+          }
+        },
+        "take_user": {
+          "event_index": 85,
+          "result": [
+            0,
+            48,
+            0,
+            0
+          ],
+          "envelope": {
+            "transport_status": 0,
+            "transport_name": "Success",
+            "provider_status_raw": 0,
+            "delivery_status": 0,
+            "delivery_name": "Success",
+            "result_attachment_count": 0,
+            "delivered_attachment_count": 0,
+            "inline_words": [
+              535,
+              535
+            ],
+            "classification": "RawProvider:Success",
+            "bytes": 48
+          }
+        },
+        "close": {
+          "event_index": 86,
+          "result": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "kernel": {
+            "status": 0,
+            "status_name": "Success",
+            "payload": [
+              0,
+              0,
+              0
+            ]
+          }
+        },
+        "invocation_raw": 844426943397897,
+        "start_classification": "InvocationStarted",
+        "start_result": [
+          0,
+          844426943397897,
+          0,
+          0
+        ],
+        "invocation": {
+          "raw": 844426943397897,
+          "slot": 9,
+          "generation": 120,
+          "kind": 3
+        },
+        "invocation_created": true,
+        "terminal_classification": "RawProvider:Success",
+        "close_classification": "InvocationCloseSuccess"
+      },
+      {
+        "request": {
+          "frame": 1359900264,
+          "regs": [
+            0,
+            2628139004,
+            2998548624,
+            2628139008,
+            0,
+            2998548560,
+            281479271677952,
+            1,
+            281479271677954,
+            2998549352,
+            281474993487875,
+            281479271677954,
+            102905576530,
+            1,
+            0,
+            0,
+            1688851890307080,
+            0,
+            2251799830462466,
+            100000000000,
+            2998578599,
+            2998549584,
+            2998558864,
+            2998549656,
+            1688851890307080,
+            128,
+            2998578599,
+            3,
+            281479271677954,
+            18446744073535913042,
+            0,
+            0
+          ],
+          "sepc": 2628269472
+        },
+        "query": {
+          "snapshot": {
+            "body_hex": "0e000000200000000700010020000000580000008000000000000000000000001a1e4e2f9f177f42e9be667db4b4998d47061067002faf1f978e630e11d3c89b00000000000000000010000000000000000000000000000006000001000006000300000000000000527ca6f51700000001000000000000000100000000000000",
+            "handle": 1688851890307080,
+            "owner_address": 2998548816,
+            "request": {
+              "frame": 1359900264,
+              "regs": [
+                0,
+                2628138782,
+                2998548688,
+                2628139008,
+                0,
+                18446744073709551615,
+                2199023255552,
+                1,
+                14,
+                1125899906842624,
+                1125899923619840,
+                2199023255553,
+                102905576530,
+                1,
+                2998548816,
+                128,
+                0,
+                0,
+                2251799830462466,
+                100000000000,
+                2998578599,
+                2998549584,
+                2998558864,
+                2998549656,
+                281474993487875,
+                128,
+                2998578599,
+                3,
+                2199023255553,
+                18446744073535913042,
+                0,
+                0
+              ],
+              "sepc": 2628138816
+            },
+            "result": [
+              0,
+              1688851890307080,
+              128,
+              0
+            ]
+          },
+          "start": {
+            "frame": 1359900264,
+            "regs": [
+              0,
+              2628139004,
+              2998548624,
+              2628139008,
+              0,
+              2998548560,
+              281479271677952,
+              1,
+              281479271677954,
+              2998549352,
+              281474993487875,
+              281479271677954,
+              102905576530,
+              1,
+              0,
+              0,
+              1688851890307080,
+              0,
+              2251799830462466,
+              100000000000,
+              2998578599,
+              2998549584,
+              2998558864,
+              2998549656,
+              1688851890307080,
+              128,
+              2998578599,
+              3,
+              281479271677954,
+              18446744073535913042,
+              0,
+              0
+            ],
+            "sepc": 2628269472
+          }
+        },
+        "identity": "{\"snapshot\":{\"body_hex\":\"0e000000200000000700010020000000580000008000000000000000000000001a1e4e2f9f177f42e9be667db4b4998d47061067002faf1f978e630e11d3c89b00000000000000000010000000000000000000000000000006000001000006000300000000000000527ca6f51700000001000000000000000100000000000000\",\"handle\":1688851890307080,\"owner_address\":2998548816,\"request\":{\"frame\":1359900264,\"regs\":[0,2628138782,2998548688,2628139008,0,18446744073709551615,2199023255552,1,14,1125899906842624,1125899923619840,2199023255553,102905576530,1,2998548816,128,0,0,2251799830462466,100000000000,2998578599,2998549584,2998558864,2998549656,281474993487875,128,2998578599,3,2199023255553,18446744073535913042,0,0],\"sepc\":2628138816},\"result\":[0,1688851890307080,128,0]},\"start\":{\"frame\":1359900264,\"regs\":[0,2628139004,2998548624,2628139008,0,2998548560,281479271677952,1,281479271677954,2998549352,281474993487875,281479271677954,102905576530,1,0,0,1688851890307080,0,2251799830462466,100000000000,2998578599,2998549584,2998558864,2998549656,1688851890307080,128,2998578599,3,281479271677954,18446744073535913042,0,0],\"sepc\":2628269472}}",
+        "operation": 2,
+        "request_kind": "ReadObjectRange",
+        "control": {
+          "raw": 281479271677954,
+          "operation": 2,
+          "mode": 1,
+          "inline_count": 0,
+          "attachment_count": 1,
+          "flags": 0
+        },
+        "endpoint": {
+          "raw": 281474993487875,
+          "slot": 3,
+          "generation": 1,
+          "kind": 1
+        },
+        "deadline": {
+          "ticks": 102905576530,
+          "clock_epoch": 1
+        },
+        "descriptor_handle": {
+          "raw": 1688851890307080,
+          "slot": 8,
+          "generation": 121,
+          "kind": 6
+        },
+        "snapshot": {
+          "request_frame": 1359900264,
+          "request_sepc": 2628138816,
+          "target": {
+            "raw": 1125899923619840,
+            "slot": 0,
+            "generation": 1,
+            "kind": 4
+          },
+          "control": {
+            "raw": 2199023255553,
+            "operation": 1,
+            "mode": 0,
+            "inline_count": 2,
+            "attachment_count": 0,
+            "flags": 0
+          },
+          "owner_address": 2998548816,
+          "byte_count": 128,
+          "result": [
+            0,
+            1688851890307080,
+            128,
+            0
+          ],
+          "handle": {
+            "raw": 1688851890307080,
+            "slot": 8,
+            "generation": 121,
+            "kind": 6
+          },
+          "body_hex": "0e000000200000000700010020000000580000008000000000000000000000001a1e4e2f9f177f42e9be667db4b4998d47061067002faf1f978e630e11d3c89b00000000000000000010000000000000000000000000000006000001000006000300000000000000527ca6f51700000001000000000000000100000000000000"
+        },
+        "descriptor": {
+          "operation": 2,
+          "request_kind": "ReadObjectRange",
+          "abi_revision": 14,
+          "words": [
+            "0x427f179f2f4e1e1a",
+            "0x8d99b4b47d66bee9",
+            "0x1faf2f0067100647",
+            "0x9bc8d3110e638e97",
+            "0x0000000000000000",
+            "0x0000000000001000",
+            "0x0000000000000000"
+          ],
+          "object_id_words": [
+            "0x427f179f2f4e1e1a",
+            "0x8d99b4b47d66bee9",
+            "0x1faf2f0067100647",
+            "0x9bc8d3110e638e97"
+          ],
+          "object_offset": 0,
+          "requested_bytes": 4096,
+          "buffer_offset": 0,
+          "attachment": {
+            "handle": {
+              "raw": 1688849877041158,
+              "slot": 6,
+              "generation": 1,
+              "kind": 6
+            },
+            "rights": 3,
+            "deadline_ticks": 102905576530,
+            "operation_budget_ceiling": 1,
+            "deadline_epoch": 1,
+            "transfer_mode": 0,
+            "delegation_depth": 0,
+            "reserved": 0
+          },
+          "bytes": 128,
+          "hex": "0e000000200000000700010020000000580000008000000000000000000000001a1e4e2f9f177f42e9be667db4b4998d47061067002faf1f978e630e11d3c89b00000000000000000010000000000000000000000000000006000001000006000300000000000000527ca6f51700000001000000000000000100000000000000"
+        },
+        "ordinal": 6,
+        "request_event_index": 87,
+        "start_reply_event_index": 88,
+        "take_kernel": {
+          "event_index": 89,
+          "result": [
+            0,
+            48,
+            0,
+            0
+          ],
+          "kernel": {
+            "status": 0,
+            "status_name": "Success",
+            "payload": [
+              48,
+              0,
+              0
+            ]
+          }
+        },
+        "take_user": {
+          "event_index": 90,
+          "result": [
+            0,
+            48,
+            0,
+            0
+          ],
+          "envelope": {
+            "transport_status": 0,
+            "transport_name": "Success",
+            "provider_status_raw": 0,
+            "delivery_status": 0,
+            "delivery_name": "Success",
+            "result_attachment_count": 0,
+            "delivered_attachment_count": 0,
+            "inline_words": [
+              4096,
+              4096
+            ],
+            "classification": "RawProvider:Success",
+            "bytes": 48
+          }
+        },
+        "close": {
+          "event_index": 91,
+          "result": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "kernel": {
+            "status": 0,
+            "status_name": "Success",
+            "payload": [
+              0,
+              0,
+              0
+            ]
+          }
+        },
+        "invocation_raw": 844426960175113,
+        "start_classification": "InvocationStarted",
+        "start_result": [
+          0,
+          844426960175113,
+          0,
+          0
+        ],
+        "invocation": {
+          "raw": 844426960175113,
+          "slot": 9,
+          "generation": 121,
+          "kind": 3
+        },
+        "invocation_created": true,
+        "terminal_classification": "RawProvider:Success",
+        "close_classification": "InvocationCloseSuccess"
+      },
+      {
+        "request": {
+          "frame": 1359900264,
+          "regs": [
+            0,
+            2628139004,
+            2998548624,
+            2628139008,
+            0,
+            2998548560,
+            281479271677952,
+            1,
+            281479271677954,
+            2998549352,
+            281474993487875,
+            281479271677954,
+            102905576530,
+            1,
+            0,
+            0,
+            1688851907084296,
+            0,
+            2251799830462466,
+            100000000000,
+            2998578599,
+            2998549584,
+            2998558864,
+            2998549656,
+            1688851907084296,
+            128,
+            2998578599,
+            3,
+            281479271677954,
+            18446744073535913042,
+            0,
+            0
+          ],
+          "sepc": 2628269472
+        },
+        "query": {
+          "snapshot": {
+            "body_hex": "0e0000002000000007000100200000005800000080000000000000000000000082ad348a6096010c25969e0b0aae258d4b2be75313eefb21f8cfecbccb83cc510000000000000000380b000000000000000000000000000006000001000006000300000000000000527ca6f51700000001000000000000000100000000000000",
+            "handle": 1688851907084296,
+            "owner_address": 2998548816,
+            "request": {
+              "frame": 1359900264,
+              "regs": [
+                0,
+                2628138782,
+                2998548688,
+                2628139008,
+                0,
+                18446744073709551615,
+                2199023255552,
+                1,
+                14,
+                1125899906842624,
+                1125899923619840,
+                2199023255553,
+                102905576530,
+                1,
+                2998548816,
+                128,
+                0,
+                0,
+                2251799830462466,
+                100000000000,
+                2998578599,
+                2998549584,
+                2998558864,
+                2998549656,
+                281474993487875,
+                128,
+                2998578599,
+                3,
+                2199023255553,
+                18446744073535913042,
+                0,
+                0
+              ],
+              "sepc": 2628138816
+            },
+            "result": [
+              0,
+              1688851907084296,
+              128,
+              0
+            ]
+          },
+          "start": {
+            "frame": 1359900264,
+            "regs": [
+              0,
+              2628139004,
+              2998548624,
+              2628139008,
+              0,
+              2998548560,
+              281479271677952,
+              1,
+              281479271677954,
+              2998549352,
+              281474993487875,
+              281479271677954,
+              102905576530,
+              1,
+              0,
+              0,
+              1688851907084296,
+              0,
+              2251799830462466,
+              100000000000,
+              2998578599,
+              2998549584,
+              2998558864,
+              2998549656,
+              1688851907084296,
+              128,
+              2998578599,
+              3,
+              281479271677954,
+              18446744073535913042,
+              0,
+              0
+            ],
+            "sepc": 2628269472
+          }
+        },
+        "identity": "{\"snapshot\":{\"body_hex\":\"0e0000002000000007000100200000005800000080000000000000000000000082ad348a6096010c25969e0b0aae258d4b2be75313eefb21f8cfecbccb83cc510000000000000000380b000000000000000000000000000006000001000006000300000000000000527ca6f51700000001000000000000000100000000000000\",\"handle\":1688851907084296,\"owner_address\":2998548816,\"request\":{\"frame\":1359900264,\"regs\":[0,2628138782,2998548688,2628139008,0,18446744073709551615,2199023255552,1,14,1125899906842624,1125899923619840,2199023255553,102905576530,1,2998548816,128,0,0,2251799830462466,100000000000,2998578599,2998549584,2998558864,2998549656,281474993487875,128,2998578599,3,2199023255553,18446744073535913042,0,0],\"sepc\":2628138816},\"result\":[0,1688851907084296,128,0]},\"start\":{\"frame\":1359900264,\"regs\":[0,2628139004,2998548624,2628139008,0,2998548560,281479271677952,1,281479271677954,2998549352,281474993487875,281479271677954,102905576530,1,0,0,1688851907084296,0,2251799830462466,100000000000,2998578599,2998549584,2998558864,2998549656,1688851907084296,128,2998578599,3,281479271677954,18446744073535913042,0,0],\"sepc\":2628269472}}",
+        "operation": 2,
+        "request_kind": "ReadObjectRange",
+        "control": {
+          "raw": 281479271677954,
+          "operation": 2,
+          "mode": 1,
+          "inline_count": 0,
+          "attachment_count": 1,
+          "flags": 0
+        },
+        "endpoint": {
+          "raw": 281474993487875,
+          "slot": 3,
+          "generation": 1,
+          "kind": 1
+        },
+        "deadline": {
+          "ticks": 102905576530,
+          "clock_epoch": 1
+        },
+        "descriptor_handle": {
+          "raw": 1688851907084296,
+          "slot": 8,
+          "generation": 122,
+          "kind": 6
+        },
+        "snapshot": {
+          "request_frame": 1359900264,
+          "request_sepc": 2628138816,
+          "target": {
+            "raw": 1125899923619840,
+            "slot": 0,
+            "generation": 1,
+            "kind": 4
+          },
+          "control": {
+            "raw": 2199023255553,
+            "operation": 1,
+            "mode": 0,
+            "inline_count": 2,
+            "attachment_count": 0,
+            "flags": 0
+          },
+          "owner_address": 2998548816,
+          "byte_count": 128,
+          "result": [
+            0,
+            1688851907084296,
+            128,
+            0
+          ],
+          "handle": {
+            "raw": 1688851907084296,
+            "slot": 8,
+            "generation": 122,
+            "kind": 6
+          },
+          "body_hex": "0e0000002000000007000100200000005800000080000000000000000000000082ad348a6096010c25969e0b0aae258d4b2be75313eefb21f8cfecbccb83cc510000000000000000380b000000000000000000000000000006000001000006000300000000000000527ca6f51700000001000000000000000100000000000000"
+        },
+        "descriptor": {
+          "operation": 2,
+          "request_kind": "ReadObjectRange",
+          "abi_revision": 14,
+          "words": [
+            "0x0c0196608a34ad82",
+            "0x8d25ae0a0b9e9625",
+            "0x21fbee1353e72b4b",
+            "0x51cc83cbbceccff8",
+            "0x0000000000000000",
+            "0x0000000000000b38",
+            "0x0000000000000000"
+          ],
+          "object_id_words": [
+            "0x0c0196608a34ad82",
+            "0x8d25ae0a0b9e9625",
+            "0x21fbee1353e72b4b",
+            "0x51cc83cbbceccff8"
+          ],
+          "object_offset": 0,
+          "requested_bytes": 2872,
+          "buffer_offset": 0,
+          "attachment": {
+            "handle": {
+              "raw": 1688849877041158,
+              "slot": 6,
+              "generation": 1,
+              "kind": 6
+            },
+            "rights": 3,
+            "deadline_ticks": 102905576530,
+            "operation_budget_ceiling": 1,
+            "deadline_epoch": 1,
+            "transfer_mode": 0,
+            "delegation_depth": 0,
+            "reserved": 0
+          },
+          "bytes": 128,
+          "hex": "0e0000002000000007000100200000005800000080000000000000000000000082ad348a6096010c25969e0b0aae258d4b2be75313eefb21f8cfecbccb83cc510000000000000000380b000000000000000000000000000006000001000006000300000000000000527ca6f51700000001000000000000000100000000000000"
+        },
+        "ordinal": 7,
+        "request_event_index": 92,
+        "start_reply_event_index": 93,
+        "take_kernel": {
+          "event_index": 94,
+          "result": [
+            0,
+            48,
+            0,
+            0
+          ],
+          "kernel": {
+            "status": 0,
+            "status_name": "Success",
+            "payload": [
+              48,
+              0,
+              0
+            ]
+          }
+        },
+        "take_user": {
+          "event_index": 95,
+          "result": [
+            0,
+            48,
+            0,
+            0
+          ],
+          "envelope": {
+            "transport_status": 0,
+            "transport_name": "Success",
+            "provider_status_raw": 0,
+            "delivery_status": 0,
+            "delivery_name": "Success",
+            "result_attachment_count": 0,
+            "delivered_attachment_count": 0,
+            "inline_words": [
+              2872,
+              2872
+            ],
+            "classification": "RawProvider:Success",
+            "bytes": 48
+          }
+        },
+        "close": {
+          "event_index": 96,
+          "result": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "kernel": {
+            "status": 0,
+            "status_name": "Success",
+            "payload": [
+              0,
+              0,
+              0
+            ]
+          }
+        },
+        "invocation_raw": 844426976952329,
+        "start_classification": "InvocationStarted",
+        "start_result": [
+          0,
+          844426976952329,
+          0,
+          0
+        ],
+        "invocation": {
+          "raw": 844426976952329,
+          "slot": 9,
+          "generation": 122,
+          "kind": 3
+        },
+        "invocation_created": true,
+        "terminal_classification": "RawProvider:Success",
+        "close_classification": "InvocationCloseSuccess"
+      },
+      {
+        "request": {
+          "frame": 1359900264,
+          "regs": [
+            0,
+            2628139004,
+            2998532192,
+            2628139008,
+            0,
+            2998532128,
+            281479271677952,
+            1,
+            281479271677954,
+            2998532920,
+            281474993487875,
+            281479271677954,
+            102905576530,
+            1,
+            0,
+            0,
+            1688851923861512,
+            0,
+            2251799830462466,
+            100000000000,
+            2998578599,
+            2998533152,
+            2998541672,
+            2998533224,
+            1688851923861512,
+            128,
+            2998578599,
+            3,
+            281479271677954,
+            18446744073535913042,
+            0,
+            0
+          ],
+          "sepc": 2628269472
+        },
+        "query": {
+          "snapshot": {
+            "body_hex": "0e00000020000000070001002000000058000000800000000000000000000000e2632e46c4a78999e3ab0a80a4a28e4a1155b6bca9822b4d8f8981590a4aebef00000000000000000010000000000000000000000000000006000001000006000300000000000000527ca6f51700000001000000000000000100000000000000",
+            "handle": 1688851923861512,
+            "owner_address": 2998532384,
+            "request": {
+              "frame": 1359900264,
+              "regs": [
+                0,
+                2628138782,
+                2998532256,
+                2628139008,
+                0,
+                18446744073709551615,
+                2199023255552,
+                1,
+                14,
+                1125899906842624,
+                1125899923619840,
+                2199023255553,
+                102905576530,
+                1,
+                2998532384,
+                128,
+                0,
+                0,
+                2251799830462466,
+                100000000000,
+                2998578599,
+                2998533152,
+                2998541672,
+                2998533224,
+                281474993487875,
+                128,
+                2998578599,
+                3,
+                2199023255553,
+                18446744073535913042,
+                0,
+                0
+              ],
+              "sepc": 2628138816
+            },
+            "result": [
+              0,
+              1688851923861512,
+              128,
+              0
+            ]
+          },
+          "start": {
+            "frame": 1359900264,
+            "regs": [
+              0,
+              2628139004,
+              2998532192,
+              2628139008,
+              0,
+              2998532128,
+              281479271677952,
+              1,
+              281479271677954,
+              2998532920,
+              281474993487875,
+              281479271677954,
+              102905576530,
+              1,
+              0,
+              0,
+              1688851923861512,
+              0,
+              2251799830462466,
+              100000000000,
+              2998578599,
+              2998533152,
+              2998541672,
+              2998533224,
+              1688851923861512,
+              128,
+              2998578599,
+              3,
+              281479271677954,
+              18446744073535913042,
+              0,
+              0
+            ],
+            "sepc": 2628269472
+          }
+        },
+        "identity": "{\"snapshot\":{\"body_hex\":\"0e00000020000000070001002000000058000000800000000000000000000000e2632e46c4a78999e3ab0a80a4a28e4a1155b6bca9822b4d8f8981590a4aebef00000000000000000010000000000000000000000000000006000001000006000300000000000000527ca6f51700000001000000000000000100000000000000\",\"handle\":1688851923861512,\"owner_address\":2998532384,\"request\":{\"frame\":1359900264,\"regs\":[0,2628138782,2998532256,2628139008,0,18446744073709551615,2199023255552,1,14,1125899906842624,1125899923619840,2199023255553,102905576530,1,2998532384,128,0,0,2251799830462466,100000000000,2998578599,2998533152,2998541672,2998533224,281474993487875,128,2998578599,3,2199023255553,18446744073535913042,0,0],\"sepc\":2628138816},\"result\":[0,1688851923861512,128,0]},\"start\":{\"frame\":1359900264,\"regs\":[0,2628139004,2998532192,2628139008,0,2998532128,281479271677952,1,281479271677954,2998532920,281474993487875,281479271677954,102905576530,1,0,0,1688851923861512,0,2251799830462466,100000000000,2998578599,2998533152,2998541672,2998533224,1688851923861512,128,2998578599,3,281479271677954,18446744073535913042,0,0],\"sepc\":2628269472}}",
+        "operation": 2,
+        "request_kind": "ReadObjectRange",
+        "control": {
+          "raw": 281479271677954,
+          "operation": 2,
+          "mode": 1,
+          "inline_count": 0,
+          "attachment_count": 1,
+          "flags": 0
+        },
+        "endpoint": {
+          "raw": 281474993487875,
+          "slot": 3,
+          "generation": 1,
+          "kind": 1
+        },
+        "deadline": {
+          "ticks": 102905576530,
+          "clock_epoch": 1
+        },
+        "descriptor_handle": {
+          "raw": 1688851923861512,
+          "slot": 8,
+          "generation": 123,
+          "kind": 6
+        },
+        "snapshot": {
+          "request_frame": 1359900264,
+          "request_sepc": 2628138816,
+          "target": {
+            "raw": 1125899923619840,
+            "slot": 0,
+            "generation": 1,
+            "kind": 4
+          },
+          "control": {
+            "raw": 2199023255553,
+            "operation": 1,
+            "mode": 0,
+            "inline_count": 2,
+            "attachment_count": 0,
+            "flags": 0
+          },
+          "owner_address": 2998532384,
+          "byte_count": 128,
+          "result": [
+            0,
+            1688851923861512,
+            128,
+            0
+          ],
+          "handle": {
+            "raw": 1688851923861512,
+            "slot": 8,
+            "generation": 123,
+            "kind": 6
+          },
+          "body_hex": "0e00000020000000070001002000000058000000800000000000000000000000e2632e46c4a78999e3ab0a80a4a28e4a1155b6bca9822b4d8f8981590a4aebef00000000000000000010000000000000000000000000000006000001000006000300000000000000527ca6f51700000001000000000000000100000000000000"
+        },
+        "descriptor": {
+          "operation": 2,
+          "request_kind": "ReadObjectRange",
+          "abi_revision": 14,
+          "words": [
+            "0x9989a7c4462e63e2",
+            "0x4a8ea2a4800aabe3",
+            "0x4d2b82a9bcb65511",
+            "0xefeb4a0a5981898f",
+            "0x0000000000000000",
+            "0x0000000000001000",
+            "0x0000000000000000"
+          ],
+          "object_id_words": [
+            "0x9989a7c4462e63e2",
+            "0x4a8ea2a4800aabe3",
+            "0x4d2b82a9bcb65511",
+            "0xefeb4a0a5981898f"
+          ],
+          "object_offset": 0,
+          "requested_bytes": 4096,
+          "buffer_offset": 0,
+          "attachment": {
+            "handle": {
+              "raw": 1688849877041158,
+              "slot": 6,
+              "generation": 1,
+              "kind": 6
+            },
+            "rights": 3,
+            "deadline_ticks": 102905576530,
+            "operation_budget_ceiling": 1,
+            "deadline_epoch": 1,
+            "transfer_mode": 0,
+            "delegation_depth": 0,
+            "reserved": 0
+          },
+          "bytes": 128,
+          "hex": "0e00000020000000070001002000000058000000800000000000000000000000e2632e46c4a78999e3ab0a80a4a28e4a1155b6bca9822b4d8f8981590a4aebef00000000000000000010000000000000000000000000000006000001000006000300000000000000527ca6f51700000001000000000000000100000000000000"
+        },
+        "ordinal": 8,
+        "request_event_index": 97,
+        "start_reply_event_index": 98,
+        "take_kernel": {
+          "event_index": 99,
+          "result": [
+            0,
+            48,
+            0,
+            0
+          ],
+          "kernel": {
+            "status": 0,
+            "status_name": "Success",
+            "payload": [
+              48,
+              0,
+              0
+            ]
+          }
+        },
+        "take_user": {
+          "event_index": 100,
+          "result": [
+            0,
+            48,
+            0,
+            0
+          ],
+          "envelope": {
+            "transport_status": 0,
+            "transport_name": "Success",
+            "provider_status_raw": 0,
+            "delivery_status": 0,
+            "delivery_name": "Success",
+            "result_attachment_count": 0,
+            "delivered_attachment_count": 0,
+            "inline_words": [
+              4096,
+              4096
+            ],
+            "classification": "RawProvider:Success",
+            "bytes": 48
+          }
+        },
+        "close": {
+          "event_index": 101,
+          "result": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "kernel": {
+            "status": 0,
+            "status_name": "Success",
+            "payload": [
+              0,
+              0,
+              0
+            ]
+          }
+        },
+        "invocation_raw": 844426993729545,
+        "start_classification": "InvocationStarted",
+        "start_result": [
+          0,
+          844426993729545,
+          0,
+          0
+        ],
+        "invocation": {
+          "raw": 844426993729545,
+          "slot": 9,
+          "generation": 123,
+          "kind": 3
+        },
+        "invocation_created": true,
+        "terminal_classification": "RawProvider:Success",
+        "close_classification": "InvocationCloseSuccess"
+      },
+      {
+        "request": {
+          "frame": 1359900264,
+          "regs": [
+            0,
+            2628139004,
+            2998532192,
+            2628139008,
+            0,
+            2998532128,
+            281479271677952,
+            1,
+            281479271677954,
+            2998532920,
+            281474993487875,
+            281479271677954,
+            102905576530,
+            1,
+            0,
+            0,
+            1688851940638728,
+            0,
+            2251799830462466,
+            100000000000,
+            2998578599,
+            2998533152,
+            2998541672,
+            2998533224,
+            1688851940638728,
+            128,
+            2998578599,
+            3,
+            281479271677954,
+            18446744073535913042,
+            0,
+            0
+          ],
+          "sepc": 2628269472
+        },
+        "query": {
+          "snapshot": {
+            "body_hex": "0e0000002000000007000100200000005800000080000000000000000000000007f7fc41c4aa31c93e510fc144f76871204e66cfdd3962c2896bf751f8e0bf6100000000000000000002000000000000000000000000000006000001000006000300000000000000527ca6f51700000001000000000000000100000000000000",
+            "handle": 1688851940638728,
+            "owner_address": 2998532384,
+            "request": {
+              "frame": 1359900264,
+              "regs": [
+                0,
+                2628138782,
+                2998532256,
+                2628139008,
+                0,
+                18446744073709551615,
+                2199023255552,
+                1,
+                14,
+                1125899906842624,
+                1125899923619840,
+                2199023255553,
+                102905576530,
+                1,
+                2998532384,
+                128,
+                0,
+                0,
+                2251799830462466,
+                100000000000,
+                2998578599,
+                2998533152,
+                2998541672,
+                2998533224,
+                281474993487875,
+                128,
+                2998578599,
+                3,
+                2199023255553,
+                18446744073535913042,
+                0,
+                0
+              ],
+              "sepc": 2628138816
+            },
+            "result": [
+              0,
+              1688851940638728,
+              128,
+              0
+            ]
+          },
+          "start": {
+            "frame": 1359900264,
+            "regs": [
+              0,
+              2628139004,
+              2998532192,
+              2628139008,
+              0,
+              2998532128,
+              281479271677952,
+              1,
+              281479271677954,
+              2998532920,
+              281474993487875,
+              281479271677954,
+              102905576530,
+              1,
+              0,
+              0,
+              1688851940638728,
+              0,
+              2251799830462466,
+              100000000000,
+              2998578599,
+              2998533152,
+              2998541672,
+              2998533224,
+              1688851940638728,
+              128,
+              2998578599,
+              3,
+              281479271677954,
+              18446744073535913042,
+              0,
+              0
+            ],
+            "sepc": 2628269472
+          }
+        },
+        "identity": "{\"snapshot\":{\"body_hex\":\"0e0000002000000007000100200000005800000080000000000000000000000007f7fc41c4aa31c93e510fc144f76871204e66cfdd3962c2896bf751f8e0bf6100000000000000000002000000000000000000000000000006000001000006000300000000000000527ca6f51700000001000000000000000100000000000000\",\"handle\":1688851940638728,\"owner_address\":2998532384,\"request\":{\"frame\":1359900264,\"regs\":[0,2628138782,2998532256,2628139008,0,18446744073709551615,2199023255552,1,14,1125899906842624,1125899923619840,2199023255553,102905576530,1,2998532384,128,0,0,2251799830462466,100000000000,2998578599,2998533152,2998541672,2998533224,281474993487875,128,2998578599,3,2199023255553,18446744073535913042,0,0],\"sepc\":2628138816},\"result\":[0,1688851940638728,128,0]},\"start\":{\"frame\":1359900264,\"regs\":[0,2628139004,2998532192,2628139008,0,2998532128,281479271677952,1,281479271677954,2998532920,281474993487875,281479271677954,102905576530,1,0,0,1688851940638728,0,2251799830462466,100000000000,2998578599,2998533152,2998541672,2998533224,1688851940638728,128,2998578599,3,281479271677954,18446744073535913042,0,0],\"sepc\":2628269472}}",
+        "operation": 2,
+        "request_kind": "ReadObjectRange",
+        "control": {
+          "raw": 281479271677954,
+          "operation": 2,
+          "mode": 1,
+          "inline_count": 0,
+          "attachment_count": 1,
+          "flags": 0
+        },
+        "endpoint": {
+          "raw": 281474993487875,
+          "slot": 3,
+          "generation": 1,
+          "kind": 1
+        },
+        "deadline": {
+          "ticks": 102905576530,
+          "clock_epoch": 1
+        },
+        "descriptor_handle": {
+          "raw": 1688851940638728,
+          "slot": 8,
+          "generation": 124,
+          "kind": 6
+        },
+        "snapshot": {
+          "request_frame": 1359900264,
+          "request_sepc": 2628138816,
+          "target": {
+            "raw": 1125899923619840,
+            "slot": 0,
+            "generation": 1,
+            "kind": 4
+          },
+          "control": {
+            "raw": 2199023255553,
+            "operation": 1,
+            "mode": 0,
+            "inline_count": 2,
+            "attachment_count": 0,
+            "flags": 0
+          },
+          "owner_address": 2998532384,
+          "byte_count": 128,
+          "result": [
+            0,
+            1688851940638728,
+            128,
+            0
+          ],
+          "handle": {
+            "raw": 1688851940638728,
+            "slot": 8,
+            "generation": 124,
+            "kind": 6
+          },
+          "body_hex": "0e0000002000000007000100200000005800000080000000000000000000000007f7fc41c4aa31c93e510fc144f76871204e66cfdd3962c2896bf751f8e0bf6100000000000000000002000000000000000000000000000006000001000006000300000000000000527ca6f51700000001000000000000000100000000000000"
+        },
+        "descriptor": {
+          "operation": 2,
+          "request_kind": "ReadObjectRange",
+          "abi_revision": 14,
+          "words": [
+            "0xc931aac441fcf707",
+            "0x7168f744c10f513e",
+            "0xc26239ddcf664e20",
+            "0x61bfe0f851f76b89",
+            "0x0000000000000000",
+            "0x0000000000000200",
+            "0x0000000000000000"
+          ],
+          "object_id_words": [
+            "0xc931aac441fcf707",
+            "0x7168f744c10f513e",
+            "0xc26239ddcf664e20",
+            "0x61bfe0f851f76b89"
+          ],
+          "object_offset": 0,
+          "requested_bytes": 512,
+          "buffer_offset": 0,
+          "attachment": {
+            "handle": {
+              "raw": 1688849877041158,
+              "slot": 6,
+              "generation": 1,
+              "kind": 6
+            },
+            "rights": 3,
+            "deadline_ticks": 102905576530,
+            "operation_budget_ceiling": 1,
+            "deadline_epoch": 1,
+            "transfer_mode": 0,
+            "delegation_depth": 0,
+            "reserved": 0
+          },
+          "bytes": 128,
+          "hex": "0e0000002000000007000100200000005800000080000000000000000000000007f7fc41c4aa31c93e510fc144f76871204e66cfdd3962c2896bf751f8e0bf6100000000000000000002000000000000000000000000000006000001000006000300000000000000527ca6f51700000001000000000000000100000000000000"
+        },
+        "ordinal": 9,
+        "request_event_index": 102,
+        "start_reply_event_index": 103,
+        "take_kernel": {
+          "event_index": 104,
+          "result": [
+            0,
+            48,
+            0,
+            0
+          ],
+          "kernel": {
+            "status": 0,
+            "status_name": "Success",
+            "payload": [
+              48,
+              0,
+              0
+            ]
+          }
+        },
+        "take_user": {
+          "event_index": 105,
+          "result": [
+            0,
+            48,
+            0,
+            0
+          ],
+          "envelope": {
+            "transport_status": 0,
+            "transport_name": "Success",
+            "provider_status_raw": 0,
+            "delivery_status": 0,
+            "delivery_name": "Success",
+            "result_attachment_count": 0,
+            "delivered_attachment_count": 0,
+            "inline_words": [
+              512,
+              512
+            ],
+            "classification": "RawProvider:Success",
+            "bytes": 48
+          }
+        },
+        "close": {
+          "event_index": 106,
+          "result": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "kernel": {
+            "status": 0,
+            "status_name": "Success",
+            "payload": [
+              0,
+              0,
+              0
+            ]
+          }
+        },
+        "invocation_raw": 844427010506761,
+        "start_classification": "InvocationStarted",
+        "start_result": [
+          0,
+          844427010506761,
+          0,
+          0
+        ],
+        "invocation": {
+          "raw": 844427010506761,
+          "slot": 9,
+          "generation": 124,
+          "kind": 3
+        },
+        "invocation_created": true,
+        "terminal_classification": "RawProvider:Success",
+        "close_classification": "InvocationCloseSuccess"
+      },
+      {
+        "request": {
+          "frame": 1359900264,
+          "regs": [
+            0,
+            2628139004,
+            2998563600,
+            2628139008,
+            0,
+            2998563536,
+            281479271677952,
+            1,
+            281479271677955,
+            2998564328,
+            281474993487875,
+            281479271677955,
+            102905576530,
+            1,
+            0,
+            0,
+            1688851957415944,
+            0,
+            2251799830462466,
+            100000000000,
+            2998578599,
+            2998564560,
+            2998564880,
+            2998564632,
+            1688851957415944,
+            112,
+            2998578599,
+            3,
+            281479271677955,
+            18446744073535913042,
+            0,
+            0
+          ],
+          "sepc": 2628269472
+        },
+        "query": {
+          "snapshot": {
+            "body_hex": "0e00000020000000050001002000000048000000700000000000000000000000f728729da570730311fbb28205fbd85b3b4a9d20881c5cea41cde5e8902a0583000000000000000006000001000006000300000000000000527ca6f51700000001000000000000000100000000000000",
+            "handle": 1688851957415944,
+            "owner_address": 2998563792,
+            "request": {
+              "frame": 1359900264,
+              "regs": [
+                0,
+                2628138782,
+                2998563664,
+                2628139008,
+                0,
+                18446744073709551615,
+                2199023255552,
+                1,
+                14,
+                1125899906842624,
+                1125899923619840,
+                2199023255553,
+                102905576530,
+                1,
+                2998563792,
+                112,
+                0,
+                0,
+                2251799830462466,
+                100000000000,
+                2998578599,
+                2998564560,
+                2998564880,
+                2998564632,
+                281474993487875,
+                112,
+                2998578599,
+                3,
+                2199023255553,
+                18446744073535913042,
+                0,
+                0
+              ],
+              "sepc": 2628138816
+            },
+            "result": [
+              0,
+              1688851957415944,
+              112,
+              0
+            ]
+          },
+          "start": {
+            "frame": 1359900264,
+            "regs": [
+              0,
+              2628139004,
+              2998563600,
+              2628139008,
+              0,
+              2998563536,
+              281479271677952,
+              1,
+              281479271677955,
+              2998564328,
+              281474993487875,
+              281479271677955,
+              102905576530,
+              1,
+              0,
+              0,
+              1688851957415944,
+              0,
+              2251799830462466,
+              100000000000,
+              2998578599,
+              2998564560,
+              2998564880,
+              2998564632,
+              1688851957415944,
+              112,
+              2998578599,
+              3,
+              281479271677955,
+              18446744073535913042,
+              0,
+              0
+            ],
+            "sepc": 2628269472
+          }
+        },
+        "identity": "{\"snapshot\":{\"body_hex\":\"0e00000020000000050001002000000048000000700000000000000000000000f728729da570730311fbb28205fbd85b3b4a9d20881c5cea41cde5e8902a0583000000000000000006000001000006000300000000000000527ca6f51700000001000000000000000100000000000000\",\"handle\":1688851957415944,\"owner_address\":2998563792,\"request\":{\"frame\":1359900264,\"regs\":[0,2628138782,2998563664,2628139008,0,18446744073709551615,2199023255552,1,14,1125899906842624,1125899923619840,2199023255553,102905576530,1,2998563792,112,0,0,2251799830462466,100000000000,2998578599,2998564560,2998564880,2998564632,281474993487875,112,2998578599,3,2199023255553,18446744073535913042,0,0],\"sepc\":2628138816},\"result\":[0,1688851957415944,112,0]},\"start\":{\"frame\":1359900264,\"regs\":[0,2628139004,2998563600,2628139008,0,2998563536,281479271677952,1,281479271677955,2998564328,281474993487875,281479271677955,102905576530,1,0,0,1688851957415944,0,2251799830462466,100000000000,2998578599,2998564560,2998564880,2998564632,1688851957415944,112,2998578599,3,281479271677955,18446744073535913042,0,0],\"sepc\":2628269472}}",
+        "operation": 3,
+        "request_kind": "ReadRef",
+        "control": {
+          "raw": 281479271677955,
+          "operation": 3,
+          "mode": 1,
+          "inline_count": 0,
+          "attachment_count": 1,
+          "flags": 0
+        },
+        "endpoint": {
+          "raw": 281474993487875,
+          "slot": 3,
+          "generation": 1,
+          "kind": 1
+        },
+        "deadline": {
+          "ticks": 102905576530,
+          "clock_epoch": 1
+        },
+        "descriptor_handle": {
+          "raw": 1688851957415944,
+          "slot": 8,
+          "generation": 125,
+          "kind": 6
+        },
+        "snapshot": {
+          "request_frame": 1359900264,
+          "request_sepc": 2628138816,
+          "target": {
+            "raw": 1125899923619840,
+            "slot": 0,
+            "generation": 1,
+            "kind": 4
+          },
+          "control": {
+            "raw": 2199023255553,
+            "operation": 1,
+            "mode": 0,
+            "inline_count": 2,
+            "attachment_count": 0,
+            "flags": 0
+          },
+          "owner_address": 2998563792,
+          "byte_count": 112,
+          "result": [
+            0,
+            1688851957415944,
+            112,
+            0
+          ],
+          "handle": {
+            "raw": 1688851957415944,
+            "slot": 8,
+            "generation": 125,
+            "kind": 6
+          },
+          "body_hex": "0e00000020000000050001002000000048000000700000000000000000000000f728729da570730311fbb28205fbd85b3b4a9d20881c5cea41cde5e8902a0583000000000000000006000001000006000300000000000000527ca6f51700000001000000000000000100000000000000"
+        },
+        "descriptor": {
+          "operation": 3,
+          "request_kind": "ReadRef",
+          "abi_revision": 14,
+          "words": [
+            "0x037370a59d7228f7",
+            "0x5bd8fb0582b2fb11",
+            "0xea5c1c88209d4a3b",
+            "0x83052a90e8e5cd41",
+            "0x0000000000000000"
+          ],
+          "ref_key_words": [
+            "0x037370a59d7228f7",
+            "0x5bd8fb0582b2fb11",
+            "0xea5c1c88209d4a3b",
+            "0x83052a90e8e5cd41"
+          ],
+          "buffer_offset": 0,
+          "attachment": {
+            "handle": {
+              "raw": 1688849877041158,
+              "slot": 6,
+              "generation": 1,
+              "kind": 6
+            },
+            "rights": 3,
+            "deadline_ticks": 102905576530,
+            "operation_budget_ceiling": 1,
+            "deadline_epoch": 1,
+            "transfer_mode": 0,
+            "delegation_depth": 0,
+            "reserved": 0
+          },
+          "bytes": 112,
+          "hex": "0e00000020000000050001002000000048000000700000000000000000000000f728729da570730311fbb28205fbd85b3b4a9d20881c5cea41cde5e8902a0583000000000000000006000001000006000300000000000000527ca6f51700000001000000000000000100000000000000"
+        },
+        "ordinal": 10,
+        "request_event_index": 107,
+        "start_reply_event_index": 108,
+        "take_kernel": null,
+        "take_user": null,
+        "close": null,
+        "invocation_raw": null,
+        "start_classification": "KernelStartRefused:WouldBlock",
+        "start_result": [
+          10,
+          0,
+          0,
+          0
+        ],
+        "start_kernel_status": 10,
+        "terminal_classification": "KernelStartRefused:WouldBlock",
+        "invocation_created": false
+      }
+    ],
+    "first_raw_non_success": {
+      "ordinal": 10,
+      "kind": "ReadRef",
+      "classification": "KernelStartRefused:WouldBlock",
+      "start_kernel_status": 10,
+      "take_kernel_status": null,
+      "provider_status_raw": null,
+      "close_classification": null
+    },
+    "full_success_and_close_prefix_count": 9,
+    "parent_package_envelopes_generic_only": [
+      {
+        "event_index": 3,
+        "generic_envelope": {
+          "transport_status": 0,
+          "transport_name": "Success",
+          "provider_status_raw": 0,
+          "delivery_status": 0,
+          "delivery_name": "Success",
+          "result_attachment_count": 0,
+          "delivered_attachment_count": 0,
+          "inline_words": [
+            272,
+            0
+          ],
+          "classification": "GenericProviderStatusField",
+          "bytes": 48
+        }
+      },
+      {
+        "event_index": 8,
+        "generic_envelope": {
+          "transport_status": 0,
+          "transport_name": "Success",
+          "provider_status_raw": 0,
+          "delivery_status": 0,
+          "delivery_name": "Success",
+          "result_attachment_count": 0,
+          "delivered_attachment_count": 0,
+          "inline_words": [
+            268,
+            268
+          ],
+          "classification": "GenericProviderStatusField",
+          "bytes": 48
+        }
+      },
+      {
+        "event_index": 13,
+        "generic_envelope": {
+          "transport_status": 0,
+          "transport_name": "Success",
+          "provider_status_raw": 0,
+          "delivery_status": 0,
+          "delivery_name": "Success",
+          "result_attachment_count": 0,
+          "delivered_attachment_count": 0,
+          "inline_words": [
+            272,
+            0
+          ],
+          "classification": "GenericProviderStatusField",
+          "bytes": 48
+        }
+      },
+      {
+        "event_index": 18,
+        "generic_envelope": {
+          "transport_status": 0,
+          "transport_name": "Success",
+          "provider_status_raw": 0,
+          "delivery_status": 0,
+          "delivery_name": "Success",
+          "result_attachment_count": 0,
+          "delivered_attachment_count": 0,
+          "inline_words": [
+            268,
+            268
+          ],
+          "classification": "GenericProviderStatusField",
+          "bytes": 48
+        }
+      },
+      {
+        "event_index": 23,
+        "generic_envelope": {
+          "transport_status": 0,
+          "transport_name": "Success",
+          "provider_status_raw": 0,
+          "delivery_status": 0,
+          "delivery_name": "Success",
+          "result_attachment_count": 0,
+          "delivered_attachment_count": 0,
+          "inline_words": [
+            2216,
+            2216
+          ],
+          "classification": "GenericProviderStatusField",
+          "bytes": 48
+        }
+      },
+      {
+        "event_index": 28,
+        "generic_envelope": {
+          "transport_status": 0,
+          "transport_name": "Success",
+          "provider_status_raw": 0,
+          "delivery_status": 0,
+          "delivery_name": "Success",
+          "result_attachment_count": 0,
+          "delivered_attachment_count": 0,
+          "inline_words": [
+            535,
+            535
+          ],
+          "classification": "GenericProviderStatusField",
+          "bytes": 48
+        }
+      },
+      {
+        "event_index": 33,
+        "generic_envelope": {
+          "transport_status": 0,
+          "transport_name": "Success",
+          "provider_status_raw": 0,
+          "delivery_status": 0,
+          "delivery_name": "Success",
+          "result_attachment_count": 0,
+          "delivered_attachment_count": 0,
+          "inline_words": [
+            20696,
+            8192
+          ],
+          "classification": "GenericProviderStatusField",
+          "bytes": 48
+        }
+      },
+      {
+        "event_index": 38,
+        "generic_envelope": {
+          "transport_status": 0,
+          "transport_name": "Success",
+          "provider_status_raw": 0,
+          "delivery_status": 0,
+          "delivery_name": "Success",
+          "result_attachment_count": 0,
+          "delivered_attachment_count": 0,
+          "inline_words": [
+            20696,
+            8192
+          ],
+          "classification": "GenericProviderStatusField",
+          "bytes": 48
+        }
+      },
+      {
+        "event_index": 43,
+        "generic_envelope": {
+          "transport_status": 0,
+          "transport_name": "Success",
+          "provider_status_raw": 0,
+          "delivery_status": 0,
+          "delivery_name": "Success",
+          "result_attachment_count": 0,
+          "delivered_attachment_count": 0,
+          "inline_words": [
+            20696,
+            4312
+          ],
+          "classification": "GenericProviderStatusField",
+          "bytes": 48
+        }
+      },
+      {
+        "event_index": 48,
+        "generic_envelope": {
+          "transport_status": 0,
+          "transport_name": "Success",
+          "provider_status_raw": 0,
+          "delivery_status": 0,
+          "delivery_name": "Success",
+          "result_attachment_count": 0,
+          "delivered_attachment_count": 0,
+          "inline_words": [
+            192,
+            192
+          ],
+          "classification": "GenericProviderStatusField",
+          "bytes": 48
+        }
+      },
+      {
+        "event_index": 53,
+        "generic_envelope": {
+          "transport_status": 0,
+          "transport_name": "Success",
+          "provider_status_raw": 0,
+          "delivery_status": 0,
+          "delivery_name": "Success",
+          "result_attachment_count": 0,
+          "delivered_attachment_count": 0,
+          "inline_words": [
+            512,
+            512
+          ],
+          "classification": "GenericProviderStatusField",
+          "bytes": 48
+        }
+      },
+      {
+        "event_index": 58,
+        "generic_envelope": {
+          "transport_status": 0,
+          "transport_name": "Success",
+          "provider_status_raw": 0,
+          "delivery_status": 0,
+          "delivery_name": "Success",
+          "result_attachment_count": 0,
+          "delivered_attachment_count": 0,
+          "inline_words": [
+            1592,
+            1592
+          ],
+          "classification": "GenericProviderStatusField",
+          "bytes": 48
+        }
+      },
+      {
+        "event_index": 111,
+        "generic_envelope": {
+          "transport_status": 0,
+          "transport_name": "Success",
+          "provider_status_raw": 5,
+          "delivery_status": 0,
+          "delivery_name": "Success",
+          "result_attachment_count": 0,
+          "delivered_attachment_count": 0,
+          "inline_words": [
+            0,
+            0
+          ],
+          "classification": "GenericProviderStatusField",
+          "bytes": 48
+        }
+      }
+    ],
+    "limits": [
+      "Raw ReadRef source operation is 3; source operation 8 is AbortObjectPut and is outside this captured ContentQuery call set.",
+      "Raw call count is observed, not assumed to be 13; the parent Package request ordinal is not a Raw invocation ordinal.",
+      "A non-success Start has no Invocation and is never labeled a provider status.",
+      "Invalid envelope or descriptor shapes abort as unresolved and are not provider statuses.",
+      "This does not establish Native 2.2 recovery, unique allocator, or Buffer acceptance."
+    ]
+  },
+  "source_git_readback": {
+    "returncode": 0,
+    "argv": [
+      "git",
+      "cat-file",
+      "--batch"
+    ],
+    "commit": "efd74a17ff53f7bc782e3c38cc941dab36c8955a",
+    "full_blob_count": 633,
+    "two_changed_source_payloads": true
+  },
+  "archive_manifest": {
+    "path": "openspec/changes/c5-durable-audit-delivery/evidence/20261010-a3-package-raw-start-retry-manifest.json",
+    "bytes": 729379,
+    "sha256": "bbe50210fc15b70d51060bd6d48cbc8e3bb6c4feeb88dca4049cd2c29f161021"
+  },
+  "limitations": [
+    "No direct dynamic WouldBlock recovery assertion in current strict run",
+    "No same-disk restart",
+    "No Native query capacity/caller Buffer/same-provider recovery acceptance",
+    "A3/F1/F2/M1/ordinary launch/login/shell/app/deps remain OPEN"
+  ]
+}

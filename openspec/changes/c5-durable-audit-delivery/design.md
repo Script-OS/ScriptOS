@@ -61,3 +61,9 @@ RAM 额度循环不代表磁盘历史无限增长。没有获准删除/回收路
 ## Implementation handoff
 
 D139固定本change跨组件工程选择，详见[M1运行组成](../../../docs/architecture/lifecycle/m1-runtime-composition.md)。[逐片实施方案](implementation-plan.md)给出A1–A5的前置、模块、提交/失败和验收。当前A1已复审，A2已完成SYSTEM有限T3/T6，证据见[tasks](tasks.md)；NORMAL B3、持续压力/资源、激活/关闭及TerminationFact仍开放，不能归档整个change或关闭M1。
+
+### A3 d11：Package query 的有限 Raw Start 重试
+
+producer32 的公开 trace在exact父content query中观察前九个Raw调用成功并Close，末次ReadRef的Start返回规范`[10,0,0,0]`，未创建Invocation，随后父Package返回Unavailable。它不定位内核WouldBlock的具体原因，public observer不直接记录descriptor Close；Close-success前置由固定的`boot_invocation::StartRefused`控制流保证。
+
+重试只放在原`raw_query_call`的query budget分支，Ready前bootstrap保持。首次Clock计算一个clamped logical end，重试核同epoch及sample<同end，不重新起relative window；只有typed StartRefused(WouldBlock)可在成功Close后Yield，最多原shared四次attempt。每次attempt在Clock/custody前核原累计余量，再预扣一个完整Raw Start与保守nested Block读界。仅已Close、无Invocation的规范WouldBlock保留一次Raw Start成本，释放从未执行的Block预留；成功Range只结算本次完整backing total，其它失败全额保留，原2048不增加。ReadRef界33、余量34时，一次拒绝加一次完整成功恰好消耗34；把两次都扣33会错误计入未执行的Block并拒绝该有界工作，因此不采用全额扣留的额外保守策略。拒绝达到第四次不再Yield或Start；Yield、Clock、descriptor/Invocation Close、terminal/unknown及其它状态保持原错误出口。host覆盖成功/耗尽、原end/epoch、累计不足和失败custody；原actual producer资源门与Native验收分别保留，不以此代签全局压力或Native容量拒绝。
