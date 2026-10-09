@@ -12463,6 +12463,49 @@ mod tests {
                 Ok(())
             );
             assert_eq!(life.validate_current_formal_execution(&execution), Ok(()));
+            if foundation == 0b011 {
+                // Exercise the same Active MM gate used by the next dispatcher/return. Keep
+                // the exact Running tuple, StartFact, ledger and committed handoff while a
+                // single-factor control-owner counterfactual loses its Active phase.
+                assert_eq!(
+                    unsafe { FormalRuntime::validate_formal_current_active_root_trap(runtime) }
+                        .map(|(_, is_mm)| is_mm),
+                    Ok(true)
+                );
+                let control = unsafe { &mut *FormalRuntime::memory_control_ptr(runtime) };
+                let original = core::mem::replace(
+                    control,
+                    crate::memory_control::MemoryControlAuthority::new(),
+                );
+                assert_eq!(
+                    unsafe { FormalRuntime::validate_formal_current_active_root_trap(runtime) }
+                        .map(|(_, is_mm)| is_mm),
+                    Err(KernelStatus::WrongState)
+                );
+                *control = original;
+                assert_eq!(
+                    unsafe { FormalRuntime::validate_formal_current_active_root_trap(runtime) }
+                        .map(|(_, is_mm)| is_mm),
+                    Ok(true)
+                );
+                assert!(matches!(
+                    unsafe { FormalRuntime::validate_formal_unhealthy_mm_trap(runtime) },
+                    Err(KernelStatus::WrongState)
+                ));
+            } else {
+                assert!(matches!(
+                    unsafe { FormalRuntime::validate_formal_current_active_root_trap(runtime) },
+                    Err(KernelStatus::UnsupportedOperation)
+                ));
+                let after = unsafe { FormalRuntime::validate_formal_unhealthy_mm_trap(runtime) }
+                    .unwrap();
+                assert_eq!(after.process(), execution.process());
+                assert_eq!(after.thread(), execution.thread());
+                assert_eq!(after.frame(), execution.frame());
+                assert_eq!(after.address_space_satp(), execution.address_space_satp());
+                assert_eq!(after.kernel_stack_top(), execution.kernel_stack_top());
+            }
+
             #[cfg(feature = "c4-memory-import")]
             {
                 let after = life.current_formal_execution().unwrap();

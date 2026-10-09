@@ -6841,7 +6841,7 @@ where
     /// Validate one exact current started BootRoot without applying the PM exclusion used by the
     /// generic active-root classifier. This is the common provenance gate for any Running started
     /// root that wants to reuse root-generic formal scheduler machinery.
-    #[cfg(target_arch = "riscv64")]
+    #[cfg(any(test, target_arch = "riscv64"))]
     unsafe fn validate_formal_current_started_root_trap(
         target: *mut Self,
     ) -> Result<(FormalFirstVuExecution, BootRootMaterializationReceipt), KernelStatus> {
@@ -6883,15 +6883,19 @@ where
     }
 
     /// Validate an active BootRoot current not admitted by the narrow PM/MM classifiers. The
-    /// returned bit identifies MM after its post-MM shape has acquired later-root mask bits; all
-    /// other roots are ordinary and only use this classifier to reach the Yield arm.
-    #[cfg(target_arch = "riscv64")]
+    /// returned bit identifies MM after its post-MM shape has acquired later-root mask bits.
+    /// MM retains its complete Ready/handoff/control and PM barrier proof after seed D90;
+    /// ordinary roots keep the generic started-root identity used by their runtime routes.
+    #[cfg(any(test, target_arch = "riscv64"))]
     pub(crate) unsafe fn validate_formal_current_active_root_trap(
         target: *mut Self,
     ) -> Result<(FormalFirstVuExecution, bool), KernelStatus> {
         let (execution, receipt) =
             unsafe { Self::validate_formal_current_started_root_trap(target) }?;
         let is_mm = Self::classify_formal_active_started_root(receipt)?;
+        if is_mm {
+            unsafe { Self::validate_formal_terminal_source(target, &execution, true) }?;
+        }
         Ok((execution, is_mm))
     }
 
