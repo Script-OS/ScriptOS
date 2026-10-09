@@ -40,6 +40,11 @@ fn commit() -> Request {
 pub(crate) struct FakeMm {
     pub gva: u64,
     pub starts: Vec<Request>,
+    pub start_deadlines: Vec<AbsoluteDeadline>,
+    pub snapshot_deadlines: Vec<AbsoluteDeadline>,
+    pub clock_ticks: u64,
+    pub clock_epoch: u32,
+    pub clock_calls: usize,
     pub snapshot_count: usize,
     pub invocation_closes: usize,
     pub descriptor_closes: usize,
@@ -70,6 +75,11 @@ impl FakeMm {
         Self {
             gva,
             starts: Vec::new(),
+            start_deadlines: Vec::new(),
+            snapshot_deadlines: Vec::new(),
+            clock_ticks: 1000,
+            clock_epoch: 1,
+            clock_calls: 0,
             snapshot_count: 0,
             invocation_closes: 0,
             descriptor_closes: 0,
@@ -126,11 +136,13 @@ impl FakeMm {
                 match call.target.decode().unwrap().kind {
                     HandleType::Clock => {
                         assert_eq!(operation, CLOCK_OPERATION_NOW);
-                        ok([1000, 1, 0])
+                        self.clock_calls += 1;
+                        ok([self.clock_ticks, u64::from(self.clock_epoch), 0])
                     }
                     HandleType::Process => {
                         assert_eq!(operation, PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER);
                         assert!(self.descriptor.is_none());
+                        self.snapshot_deadlines.push(call.deadline);
                         assert_eq!(call.inline_words[1], 48);
                         let bytes = unsafe {
                             core::slice::from_raw_parts(call.inline_words[0] as *const u8, 48)
@@ -187,6 +199,7 @@ impl FakeMm {
                             assert_eq!(call.descriptor, RawHandle::INVALID)
                         }
                         self.starts.push(request);
+                        self.start_deadlines.push(call.deadline);
                         if self.start_failures != 0 {
                             self.start_failures -= 1;
                             return fail(KernelStatus::DeadlineExceeded);
@@ -598,4 +611,233 @@ fn terminal_reply_gate_rejects_pending_or_poisoned_close_state_without_more_call
     assert!(poisoned.poison_after_close);
     assert!(!poisoned_client.terminal_reply_pending());
     assert_eq!(poisoned_mm.calls, 64);
+}
+
+#[test]
+fn bound_outer_deadline_is_reused_across_completed_mm_requests_until_idle_clear() {
+    let end = AbsoluteDeadline::new(1080, 1);
+    let mut c = client();
+    c.set_outer_deadline(Some(end)).unwrap();
+    let mut mm = FakeMm::new(0x10000);
+
+    let first = reserve();
+    c.begin(first).unwrap();
+    assert_eq!(c.set_outer_deadline(None), Err(Error::Busy));
+    assert_eq!(
+        c.set_outer_deadline(Some(AbsoluteDeadline::new(1090, 1))),
+        Err(Error::Busy)
+    );
+    assert!(
+        matches!(drive(&mut c, &mut mm), Progress::Completed { request, .. } if request == first)
+    );
+
+    // A completed operation leaves the stream idle, but the existing binding cannot be replaced.
+    assert_eq!(
+        c.set_outer_deadline(Some(AbsoluteDeadline::new(1090, 1))),
+        Err(Error::Busy)
+    );
+    let second = Request::CommitAnonymous {
+        request: MmSystemMemoryRequestId::new(3).unwrap(),
+        reservation: reservation(),
+        range: MmAnonymousPageRange::new(16, 16).unwrap(),
+    };
+    c.begin(second).unwrap();
+    assert!(
+        matches!(drive(&mut c, &mut mm), Progress::Completed { request, .. } if request == second)
+    );
+
+    assert_eq!(mm.starts, [first, second]);
+    assert_eq!(mm.start_deadlines, [end, end]);
+    assert_eq!(mm.snapshot_deadlines, [end]);
+    assert_eq!(
+        mm.waits
+            .iter()
+            .map(|(_, deadline)| *deadline)
+            .collect::<Vec<_>>(),
+        [end, end]
+    );
+    assert!(mm
+        .start_deadlines
+        .iter()
+        .all(|deadline| deadline.ticks <= end.ticks));
+    assert!(mm
+        .waits
+        .iter()
+        .all(|(_, deadline)| deadline.ticks <= end.ticks));
+    assert_eq!(c.pending_request(), None);
+    c.set_outer_deadline(None).unwrap();
+}
+
+#[test]
+fn expired_or_wrong_epoch_outer_bound_stops_at_first_clock_without_losing_request() {
+    for (ticks, epoch, expected) in [
+        (1100, 1, KernelStatus::DeadlineExceeded),
+        (1000, 2, KernelStatus::ClockEpochMismatch),
+    ] {
+        let request = commit();
+        let mut c = client();
+        c.set_outer_deadline(Some(AbsoluteDeadline::new(1100, 1)))
+            .unwrap();
+        c.begin(request).unwrap();
+        let mut mm = FakeMm::new(0x10000);
+        mm.clock_ticks = ticks;
+        mm.clock_epoch = epoch;
+
+        assert_eq!(
+            c.poll_with(&mut |call| mm.execute(call)),
+            Err(Error::Kernel(KernelCallError::Kernel(expected)))
+        );
+        assert_eq!(mm.clock_calls, 1);
+        assert_eq!(mm.snapshot_count, 0);
+        assert!(mm.starts.is_empty());
+        assert!(mm.waits.is_empty());
+        assert_eq!(c.pending_request(), Some(request));
+        assert_eq!(c.next_request_id(), Err(Error::Busy));
+        assert_eq!(c.set_outer_deadline(None), Err(Error::Busy));
+        assert_eq!(
+            c.set_outer_deadline(Some(AbsoluteDeadline::new(1200, 1))),
+            Err(Error::Busy)
+        );
+    }
+}
+
+#[test]
+fn fixed_outer_end_bounds_every_reap_clock_without_restarting_unknown_request() {
+    let request = commit();
+    let end = AbsoluteDeadline::new(1010, 1);
+    let mut c = client();
+    c.set_outer_deadline(Some(end)).unwrap();
+    c.begin(request).unwrap();
+    let mut mm = FakeMm::new(0x10000);
+    mm.timeouts = 1;
+    mm.reap_timeouts = 3;
+
+    // Commit has a control snapshot: Clock, Snapshot, Start, owned descriptor Close, then Wait.
+    assert_eq!(
+        c.poll_with(&mut |call| mm.execute(call)),
+        Ok(Progress::Pending)
+    );
+    assert_eq!(
+        c.poll_with(&mut |call| mm.execute(call)),
+        Ok(Progress::Pending)
+    );
+    assert_eq!(
+        c.poll_with(&mut |call| mm.execute(call)),
+        Ok(Progress::Pending)
+    );
+    assert_eq!(
+        c.poll_with(&mut |call| mm.execute(call)),
+        Ok(Progress::Pending)
+    ); // descriptor Close
+    mm.clock_ticks = 1010;
+    assert_eq!(
+        c.poll_with(&mut |call| mm.execute(call)),
+        Err(Error::Kernel(KernelCallError::Kernel(
+            KernelStatus::DeadlineExceeded
+        )))
+    );
+    assert_eq!(
+        c.poll_with(&mut |call| mm.execute(call)),
+        Ok(Progress::Pending)
+    ); // Cancel
+
+    // The same Invocation gets a bounded grace end of outer end + reap_ticks = 1020.
+    mm.clock_ticks = 1011;
+    assert_eq!(
+        c.poll_with(&mut |call| mm.execute(call)),
+        Ok(Progress::Pending)
+    ); // reap Clock
+    mm.clock_ticks = 1015;
+    assert_eq!(
+        c.poll_with(&mut |call| mm.execute(call)),
+        Err(Error::Kernel(KernelCallError::Kernel(
+            KernelStatus::ClockEpochMismatch
+        )))
+    );
+    mm.clock_ticks = 1016;
+    assert_eq!(
+        c.poll_with(&mut |call| mm.execute(call)),
+        Ok(Progress::Pending)
+    ); // reap Clock
+    mm.clock_ticks = 1017;
+    assert_eq!(
+        c.poll_with(&mut |call| mm.execute(call)),
+        Err(Error::Kernel(KernelCallError::Kernel(
+            KernelStatus::ClockEpochMismatch
+        )))
+    );
+    mm.clock_ticks = 1019;
+    assert_eq!(
+        c.poll_with(&mut |call| mm.execute(call)),
+        Ok(Progress::Pending)
+    ); // reap Clock
+    assert_eq!(
+        c.poll_with(&mut |call| mm.execute(call)),
+        Err(Error::Kernel(KernelCallError::Kernel(
+            KernelStatus::ClockEpochMismatch
+        )))
+    );
+    mm.clock_ticks = 1020;
+    let clocks_before_limit = mm.clock_calls;
+    assert_eq!(
+        c.poll_with(&mut |call| mm.execute(call)),
+        Err(Error::Kernel(KernelCallError::Kernel(
+            KernelStatus::DeadlineExceeded
+        )))
+    );
+
+    assert_eq!(mm.clock_calls, clocks_before_limit + 1);
+    assert_eq!(mm.starts, [request]);
+    assert_eq!(mm.start_deadlines, [end]);
+    assert_eq!(mm.snapshot_deadlines, [end]);
+    assert_eq!(
+        mm.waits
+            .iter()
+            .map(|(_, deadline)| *deadline)
+            .collect::<Vec<_>>(),
+        [
+            end,
+            AbsoluteDeadline::new(1020, 1),
+            AbsoluteDeadline::new(1020, 1),
+            AbsoluteDeadline::new(1020, 1)
+        ]
+    );
+    assert_eq!(mm.cancellations, 1);
+    assert_eq!(mm.invocation_closes, 0);
+    assert_eq!(c.pending_request(), Some(request));
+    assert_eq!(c.next_request_id(), Err(Error::Busy));
+    assert_eq!(c.set_outer_deadline(None), Err(Error::Busy));
+}
+
+#[test]
+fn closed_provider_pending_cannot_replay_after_fixed_outer_end() {
+    let request = reserve();
+    let end = AbsoluteDeadline::new(1010, 1);
+    let mut c = client();
+    c.set_outer_deadline(Some(end)).unwrap();
+    c.begin(request).unwrap();
+    let mut mm = FakeMm::new(0x10000);
+    mm.responses.push_back(Ok(Status::Pending));
+
+    // Clock, Start, Wait, Take(Pending), Close; the same request returns to Clock.
+    for _ in 0..5 {
+        assert_eq!(
+            c.poll_with(&mut |call| mm.execute(call)),
+            Ok(Progress::Pending)
+        );
+    }
+    assert_eq!(mm.invocation_closes, 1);
+    assert_eq!(mm.starts, [request]);
+    mm.clock_ticks = end.ticks;
+    assert_eq!(
+        c.poll_with(&mut |call| mm.execute(call)),
+        Err(Error::Kernel(KernelCallError::Kernel(
+            KernelStatus::DeadlineExceeded
+        )))
+    );
+    assert_eq!(mm.starts, [request]);
+    assert_eq!(mm.invocation_closes, 1);
+    assert_eq!(c.pending_request(), Some(request));
+    assert_eq!(c.next_request_id(), Err(Error::Busy));
+    assert_eq!(c.set_outer_deadline(None), Err(Error::Busy));
 }

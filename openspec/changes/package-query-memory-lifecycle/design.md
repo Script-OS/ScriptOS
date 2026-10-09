@@ -14,6 +14,14 @@ query 发起的业务 MM backing 调用必须接受同一外层 absolute end 并
 
 这不引入普通调用链的新的 charge owner 或 delegation 规则；完整 OriginExecutionContext/CPU 调度捐赠的独立工作不混入本片。
 
+### 当前取消接点缺口
+
+当前 Package immutable query policy 为 Own、maximum_delegation_depth=0；原 Receive 按该 policy 只授 Reply USE。MM请求codec明确拒绝delegated及origin/current_sender错配，正式BootRoot provider也核相同sender。通用delegated InvokeStart虽可原子核父Reply，但会继承父origin、charge owner与预算，不能通过放宽这些门把当前Package自身heap的Own调用改成父query计账。
+
+现有 `Invocation::Cancel` 只取消持有的原MM Invocation；deadline绑定不会观察外层query在end之前取消。late Describe继续保护结果发布，但不能代替每次MM业务Start的取消准入。额外的Reply/Buffer liveness观察再Start也有竞态，不能作为上述不变量的完成证据。
+
+因此1.2拆成期限实施1.2a与原owner取消准入1.2b：先交付不改authority的固定end/epoch/grace；取消接线与其判定边界单独处理，完整1.2保持开放。保留当前fail-stop处理未知custody；不引入第二allocator/journal，不以新的delegation规则扩大本片。实际源码核对记录随1.2a证据固定。
+
 ## 验收
 
 在实际 Native allocator/MM 组合上观察可恢复容量拒绝的 terminal/rollback、当前 query ResourceExhausted、caller Buffer 不变，以及随后同 Package provider 的成功调用。分别验证 pending/unknown 拒绝恢复、epoch/outer expiry 阻止新 backing 操作、有限 grace 只收束原 request。使用真实 producer/guest 时绑定源码、原 MM 请求身份、调用日志与结果；host Vec::try_reserve 或假的 Commit success 不能替代它。

@@ -39,8 +39,10 @@ mod native {
         package_runtime::{self, CatalogBindError, WinnerRecordError},
     };
     use shared::{
-        kernel_abi::KernelStatus, package_object_storage::MAX_READ_BYTES,
-        package_record::MAX_BYTES as RECORD_MAX_BYTES, system_boot::*,
+        kernel_abi::{AbsoluteDeadline, KernelStatus},
+        package_object_storage::MAX_READ_BYTES,
+        package_record::MAX_BYTES as RECORD_MAX_BYTES,
+        system_boot::*,
     };
 
     #[cfg(feature = "m1-boot")]
@@ -396,6 +398,12 @@ mod native {
                     owner,
                     record_bytes,
                     mapping_bytes,
+                    &mut |deadline: Option<AbsoluteDeadline>| {
+                        ALLOCATOR
+                            .with_heap(|heap| heap.set_outer_deadline(deadline))
+                            .unwrap_or_else(|_| fail(Stage::Heap, KernelStatus::WrongState, true));
+                        Ok(())
+                    },
                 )
             }
             .unwrap_or_else(|error| fail(Stage::Receive, kernel_call_failure_status(error), true));

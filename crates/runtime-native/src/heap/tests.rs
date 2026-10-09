@@ -1,7 +1,7 @@
 extern crate std;
 use super::*;
 use crate::memory::tests::{client, FakeMm};
-use shared::kernel_abi::KernelStatus;
+use shared::kernel_abi::{AbsoluteDeadline, KernelStatus};
 use shared::memory_service::MmSystemMemoryProviderStatus as Status;
 use std::alloc::Layout;
 use std::vec::Vec;
@@ -356,5 +356,45 @@ fn pending_terminal_reply_gets_no_sixty_fifth_close() {
         assert_eq!(mm.invocation_closes, closes_before);
         assert_eq!(mm.starts.len(), 2);
         assert_eq!(heap.committed_bytes(), 0);
+    });
+}
+
+#[test]
+fn expired_outer_end_preserves_prepared_commit_and_does_not_start_mm() {
+    with_heap(1, |heap, mm| {
+        drive(heap, mm); // Initial Reserve is definitively complete.
+        let end = AbsoluteDeadline::new(1000, 1);
+        heap.set_outer_deadline(Some(end)).unwrap();
+        let before = heap.stats();
+        assert_eq!(heap.alloc(16), Err(Error::Pending));
+        let request = heap.pending_request().unwrap();
+        assert!(heap.active().unwrap().pending_change().is_some());
+
+        mm.clock_ticks = end.ticks;
+        let calls_before = mm.calls;
+        assert_eq!(
+            unsafe { heap.poll_with(&mut |call| mm.execute(call)) },
+            Err(Error::Memory(crate::memory::Error::Kernel(
+                KernelCallError::Kernel(KernelStatus::DeadlineExceeded)
+            )))
+        );
+        assert_eq!(mm.calls, calls_before + 1);
+        assert_eq!(
+            mm.starts.len(),
+            1,
+            "only the original Reserve reached Start"
+        );
+        assert_eq!(
+            mm.snapshot_count, 0,
+            "expired Commit never snapshots a descriptor"
+        );
+        assert_eq!(heap.pending_request(), Some(request));
+        assert!(heap.active().unwrap().pending_change().is_some());
+        assert_eq!(heap.committed_bytes(), 0);
+        assert_eq!(heap.stats(), before);
+        assert_eq!(
+            heap.set_outer_deadline(None),
+            Err(Error::Memory(crate::memory::Error::Busy))
+        );
     });
 }

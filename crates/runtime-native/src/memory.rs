@@ -69,6 +69,7 @@ pub struct AnonymousMemory {
     endpoint: RawHandle,
     attempt_ticks: u64,
     reap_ticks: u64,
+    outer_deadline: Option<AbsoluteDeadline>,
     high_water: u64,
     pending: Option<Pending>,
     last_step: u32,
@@ -105,6 +106,7 @@ impl AnonymousMemory {
             endpoint,
             attempt_ticks,
             reap_ticks,
+            outer_deadline: None,
             high_water: last_request,
             pending: None,
             last_step: 0,
@@ -136,6 +138,17 @@ impl AnonymousMemory {
 
     pub fn pending_request(&self) -> Option<Request> {
         self.pending.as_ref().map(|p| p.request)
+    }
+
+    /// Bind one authenticated caller deadline while this client has no pending MM request.
+    /// Clearing is allowed only after the request stream is idle; an active binding cannot be
+    /// replaced with another deadline.
+    pub fn set_outer_deadline(&mut self, deadline: Option<AbsoluteDeadline>) -> Result<(), Error> {
+        if self.pending.is_some() || (self.outer_deadline.is_some() && deadline.is_some()) {
+            return Err(Error::Busy);
+        }
+        self.outer_deadline = deadline;
+        Ok(())
     }
 
     /// The terminal step of the most recent [`Self::poll_with`] return: `1` = owned-descriptor
@@ -292,16 +305,35 @@ impl AnonymousMemory {
                 let now = execute(call(TrapCall::clock_now(self.clock))?)
                     .and_then(BootMonotonicInstant::from_call_success)
                     .map_err(|e| record_error(p, e))?;
-                p.deadline = now
-                    .checked_add_ticks(if p.reaping {
-                        self.reap_ticks
+                let mut ticks = if p.reaping {
+                    self.reap_ticks
+                } else {
+                    self.attempt_ticks
+                };
+                if let Some(end) = self.outer_deadline {
+                    if now.clock_epoch() != end.clock_epoch {
+                        return Err(record_error(
+                            p,
+                            KernelCallError::Kernel(KernelStatus::ClockEpochMismatch),
+                        ));
+                    }
+                    let cap = if p.reaping {
+                        end.ticks.saturating_add(self.reap_ticks)
                     } else {
-                        self.attempt_ticks
-                    })
-                    .ok_or_else(|| {
-                        p.phase = Phase::Poisoned;
-                        Error::Kernel(KernelCallError::Kernel(KernelStatus::ResourceExhausted))
-                    })?;
+                        end.ticks
+                    };
+                    if now.ticks() >= cap {
+                        return Err(record_error(
+                            p,
+                            KernelCallError::Kernel(KernelStatus::DeadlineExceeded),
+                        ));
+                    }
+                    ticks = core::cmp::min(ticks, cap - now.ticks());
+                }
+                p.deadline = now.checked_add_ticks(ticks).ok_or_else(|| {
+                    p.phase = Phase::Poisoned;
+                    Error::Kernel(KernelCallError::Kernel(KernelStatus::ResourceExhausted))
+                })?;
                 p.phase = if p.invocation != RawHandle::INVALID {
                     Phase::Wait
                 } else if p.request.descriptor_word_count() != 0 {

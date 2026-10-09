@@ -18,8 +18,8 @@ use runtime_native::trap::{
 };
 use shared::bootstrap_catalog::CatalogBinding;
 use shared::kernel_abi::{
-    KernelStatus, RawHandle, ReceivedInvocationEnvelope, BUFFER_RIGHT_READ, BUFFER_RIGHT_WRITE,
-    RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES,
+    AbsoluteDeadline, KernelStatus, RawHandle, ReceivedInvocationEnvelope, BUFFER_RIGHT_READ,
+    BUFFER_RIGHT_WRITE, RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES,
 };
 use shared::memory_service::{
     MmSystemMemoryProtocolError, MmSystemMemoryProviderStatus, MmSystemMemoryReply,
@@ -423,6 +423,7 @@ pub unsafe fn receive_and_serve(
     raw_page: *const u8,
     record_scratch: &mut [u8],
     mapping_scratch: &mut [u8],
+    query_memory: &mut impl FnMut(Option<AbsoluteDeadline>) -> Result<(), KernelCallError>,
 ) -> Result<(), KernelCallError> {
     let mut preimage = [0; package_record::POLICY_MAX_BYTES];
     let length = write_provenance_trust_preimage(selector, &mut preimage)
@@ -430,8 +431,10 @@ pub unsafe fn receive_and_serve(
     let handles = package_initial_handles();
     let mut read = |publication, request, end, output: &mut [u8], execute: &mut _| {
         let (expected, _) = catalog.ok_or(WinnerRecordError::InvalidRange)?;
+        query_memory(Some(end))
+            .map_err(|error| WinnerRecordError::Read(Error::Source(ReadError::Kernel(error))))?;
         // SAFETY: the Entry owns exactly these private scratch spans and Raw window.
-        unsafe {
+        let result = unsafe {
             package_raw::read_package_range_with(
                 expected.store_id(),
                 &preimage[..length],
@@ -449,7 +452,10 @@ pub unsafe fn receive_and_serve(
                 output,
                 execute,
             )
-        }
+        };
+        query_memory(None)
+            .map_err(|error| WinnerRecordError::Read(Error::Source(ReadError::Kernel(error))))?;
+        result
     };
     receive_with(policy, catalog, &mut read, &mut |call| {
         // SAFETY: the scoped helper owns its stack descriptors and receive storage;

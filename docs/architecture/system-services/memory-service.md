@@ -2278,3 +2278,19 @@ finish-pending必须匹配进入helper时的原request。Close失败立即返回
 allocation尾部只可从已committed storage分配，不得prepare或begin新的Commit；即使
 Reserve已经完成，尚需Commit也返回预算失败。Ready前后原失败出口、映射与quota权威
 均不由本修订改变；实际Native资源门及运行恢复分别验收。
+
+### Package query 的固定 MM 期限（2026-10-09，有限客户端切片）
+
+Ready后的完整Package range验证与临时对象Drop共用原allocator；在进入该区间前，
+唯一AnonymousMemory stream于idle绑定收到的同一absolute end。每次Clock核相同epoch；
+业务Snapshot/Start/Wait的期限取原attempt上限与outer end的较小值，不能通过重试或下一
+Commit重获完整窗口。已开始原Invocation的Cancel/reap只沿原request收束，期限最多为
+固定outer end加原reap grace；后续Clock不滚动延长该上限。到期/错epoch仍保留原pending
+request、句柄和backing quarantine，不能据此确定回退或改用更高ID。完整read及其局部
+对象清理返回后，仅idle可清除绑定；Ready前无query的None仍沿原machine bootstrap policy。
+
+此切片仅固定期限。当前Package Reply USE-only、MM Own请求拒绝delegated，外层query
+在end前取消对新MM Start的约束尚未接通；不能把deadline绑定或late Describe当作该取消
+准入的完成证据。原charge owner、quota、wire和未知custody的fail-stop保持；取消接线及
+真实Native容量回退由[query-memory-lifecycle](../../../openspec/changes/package-query-memory-lifecycle/tasks.md)
+的开放项各自验收。
