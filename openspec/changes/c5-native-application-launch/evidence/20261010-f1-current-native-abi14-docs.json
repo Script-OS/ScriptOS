@@ -1,0 +1,88 @@
+{
+  "schema": "f1-abi14-doc-sync-v1",
+  "base_commit": "9043101f9d3407c025bcade398aa2aaa16d42c8c",
+  "scope": [
+    "tasks current2.2",
+    "implementation-plan currentF1",
+    "tasks5.2/5.4 history date",
+    "new task5.5"
+  ],
+  "inputs": {
+    "openspec/changes/c5-native-application-launch/tasks.md": {
+      "bytes": 13988,
+      "sha256": "28cc1cd090334033d5a5707a8b34e8704c8d17c387ec3882a0f4321b8ec74416",
+      "mode": 420
+    },
+    "openspec/changes/c5-native-application-launch/implementation-plan.md": {
+      "bytes": 18857,
+      "sha256": "7a1d3559db7a3d6db2b6c806663adb257593d9b18375a3d2870df17ece322079",
+      "mode": 420
+    },
+    "crates/shared/src/kernel_abi.rs": {
+      "bytes": 205801,
+      "sha256": "1ac167eba0ca1c6fb4af2e20a74a06a64681cab158da47ee0a7ede50f0f6bf38",
+      "mode": 420
+    },
+    "docs/interfaces/kernel-abi/native-abi-v14.0.md": {
+      "bytes": 4662,
+      "sha256": "6a3f386d5b70a9e0839b568c9697907d36f0d0d577777cd0faecf8ece104655c",
+      "mode": 420
+    }
+  },
+  "candidate_files": {
+    "tasks.md": {
+      "bytes": 14725,
+      "sha256": "10fe6e2d93c081a7a0e7a17b0c4945e2eaebc470460776d74926e034eb246501",
+      "mode": 420
+    },
+    "implementation-plan.md": {
+      "bytes": 18867,
+      "sha256": "f47e46f6e325bc25f1af44f6327ac1d23b696ed4241665b8e7bbed1ba06eddde",
+      "mode": 420
+    }
+  },
+  "validation": {
+    "source_exact_revision": 14,
+    "two_current_paragraphs_exact14": true,
+    "two_v14_local_links_resolved": true,
+    "task53_text_unchanged": true,
+    "all635_product_source_bytes_unchanged": true
+  },
+  "product_gate_rerun": false,
+  "full_f1_m1_acceptance": false,
+  "root_actual": {
+    "returncode": 0,
+    "terminal_chunk_id": "0baf26"
+  },
+  "gates": [
+    {
+      "argv": [
+        "openspec",
+        "validate",
+        "c5-native-application-launch",
+        "--strict",
+        "--no-interactive"
+      ],
+      "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+      "returncode": 0,
+      "stdout": "Change 'c5-native-application-launch' is valid\n",
+      "stderr": ""
+    },
+    {
+      "argv": [
+        "git",
+        "diff",
+        "--check",
+        "--",
+        "openspec/changes/c5-native-application-launch/tasks.md",
+        "openspec/changes/c5-native-application-launch/implementation-plan.md",
+        "openspec/changes/c5-native-application-launch/evidence/20261010-f1-current-native-abi14-docs.md",
+        "openspec/changes/c5-native-application-launch/evidence/20261010-f1-current-native-abi14-docs.json"
+      ],
+      "cwd": "/Users/lordcasser/workspace/projects/ScriptOS",
+      "returncode": 0,
+      "stdout": "",
+      "stderr": ""
+    }
+  ]
+}
