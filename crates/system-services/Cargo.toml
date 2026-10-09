@@ -73,3 +73,9 @@ path = "src/bin/package.rs"
 [[bin]]
 name = "scriptos-assembler"
 path = "src/bin/assembler.rs"
+
+# Dedicated Native test caller, built explicitly by the capacity scenario producer.
+[[bin]]
+name = "scriptos-package-query-capacity-probe"
+path = "tests/native/package-query-capacity.rs"
+required-features = ["c4-memory-import", "m1-boot"]
