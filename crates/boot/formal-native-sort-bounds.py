@@ -117,7 +117,7 @@ def checked_bounds(graph, sysroot, repo):
             repo / 'crates/shared/src/lib.rs': '14945da0ad769eb168caa66bb1f04f68dd71e74210782db941394ed1f8c813ef',
             repo / 'crates/system-services/src/lib.rs': 'd051d223729dbc2ea0ade5346e267bb509df766dd1dde1fbb5db3859d49be555',
             repo / 'crates/shared/Cargo.toml': '7fbbb73d8f9b555f9b33c559fce096dbb69bd7d52f9e7c61b7e9c96e575bab9d',
-            repo / 'crates/system-services/Cargo.toml': 'cd9abceb118a33190f7af7b851572e18f2f6047a6a2bb559e70b0fd1a75e8907',
+            repo / 'crates/system-services/Cargo.toml': 'd2bbc59d8dd3b0f5a611bb268a771cfe9da6f897fcd9fd05d3f07d4dd659b02a',
             repo / 'Cargo.toml': 'f50a988843ddcbf2ef4fdbfbcf7defde1587c2ea6016569d2d28e79f7cd0e349',
             repo / 'crates/shared/src/audit_record.rs': 'cb7815bcdad3d92116a9597c73c40c982856c7e470dfbe3be351784902c4e6d3',
             repo / 'crates/shared/src/audit_checkpoint.rs': '728441894acfc39ee851deb4bae4857ba7ede6336b3401b9365bf6dec06a1211',

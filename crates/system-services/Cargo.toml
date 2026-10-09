@@ -79,3 +79,9 @@ path = "src/bin/assembler.rs"
 name = "scriptos-package-query-capacity-probe"
 path = "tests/native/package-query-capacity.rs"
 required-features = ["c4-memory-import", "m1-boot"]
+
+# Dedicated Native Audit caller, built explicitly by the Start/Drain scenario producer.
+[[bin]]
+name = "scriptos-audit-mm-start-drain-probe"
+path = "tests/native/audit-mm-start-drain.rs"
+required-features = ["m1-audit-durable"]
