@@ -21,7 +21,12 @@ pub fn check_package(manifest: &PackageManifest<'_>, objects: &[&[u8]]) -> Resul
         super::native_attributes::check(raw).map_err(|_| Error::Attributes)?;
         let symbols = declarations
             .check_dynamic_symbols()
-            .map_err(|_| Error::Contents(super::native_elf::Error::DynamicMismatch))?;
+            .map_err(|error| match error {
+                super::native_dynamic::Error::Allocation => {
+                    Error::Contents(super::native_elf::Error::Allocation)
+                }
+                _ => Error::Contents(super::native_elf::Error::DynamicMismatch),
+            })?;
         // The loader rejects PT_TLS/relocations already. Also reject unused TLS
         // symbol declarations instead of implicitly admitting an unsupported ABI.
         if symbols

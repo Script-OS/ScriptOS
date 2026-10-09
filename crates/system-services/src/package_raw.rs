@@ -1239,8 +1239,14 @@ unsafe fn verify_record_budgeted_with(
             .try_reserve_exact(objects.len())
             .map_err(|_| WinnerRecordError::Capacity)?;
         borrowed.extend(objects.iter().map(Vec::as_slice));
-        package_native_core::native_profile::check_package(manifest, &borrowed)
-            .map_err(WinnerRecordError::Profile)?;
+        package_native_core::native_profile::check_package(manifest, &borrowed).map_err(
+            |error| match error {
+                package_native_core::native_profile::Error::Contents(
+                    package_native_core::native_elf::Error::Allocation,
+                ) => WinnerRecordError::Capacity,
+                other => WinnerRecordError::Profile(other),
+            },
+        )?;
     }
     if let Some((request, output)) = query {
         use shared::package_catalog_service::Request as P;

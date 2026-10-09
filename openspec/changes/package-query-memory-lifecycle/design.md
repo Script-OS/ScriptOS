@@ -8,6 +8,14 @@ Package 的 sole initial Thread 串行接收 query；已有 PackageAllocator 持
 
 具体实现必须在充分读完 NativeHeap 与 AnonymousMemory 后选最小接点。优先复用原 allocator 与 stream，避免复制完整 verifier 或通过新 cache 回避内存生命周期。query 的 private staging 和 caller Buffer publication 继续保持完整验证、末次 Ref 对账、late Describe 与无后续 trap 的 copy 区间；任何资源拒绝不得发布部分结果。
 
+### 2.1 当前实施
+
+原 DrivenHeapError 保存 Allocation/Heap/Kernel/Provider/ProgressLimit 的实际原因；原 ReadyFailed 数字摘要仍只作诊断投影。仅 Ready、已有 query deadline binding、原 MM stream 无 pending 且 active allocator 无 backing change 时，允许 allocation 的 Exhausted/BackingUnavailable 或已完成的 CommitAnonymous CapacityExceeded 返回 null。Provider 原 request/status 只在 AnonymousMemory 完成规范 reply、原 Invocation Close、NativeHeap exact range/action abort 后交出。Reserve、Decommit、Release、未完成 Close、unknown、phase/identity/layout 错误均不能套用容量恢复。
+
+共享 Native checker 的13个 query 可达 Vec push 均先 try_reserve，沿原 Error::Allocation 传递到 WinnerRecordError::Capacity；原表格式 Capacity 仍是无效内容。临时表仍按原 Drop 回收，不复制 verifier 或改变结果发布区间。第三方只核当前 query 可达低层 ELF borrowed slices、固定 hash/signature 路径及实际 NativePackage features/backend；这不代表所有第三方 API 的分配审计。
+
+host46 实际覆盖 quiescent 拒绝后重试、活跃 payload 不变、Reserve/Decommit 不可恢复、unknown 和 Close 失败保留 custody，以及错 range/action 的拒绝；6个真实内容 fixture 的114个实际 alloc/realloc 失败均传递 Allocation、临时表清空且随后原 checker 成功。生产 GlobalAlloc/receive wrapper 仅由当前 RV64 编译和静态门核，host 未执行。2.2 的真实 Native Buffer/句柄收束/同 provider 后续服务，以及1.2b取消准入仍开放。
+
 ## Deadline
 
 query 发起的业务 MM backing 调用必须接受同一外层 absolute end 并核 epoch。不能每次 Commit/重试重新获得完整 attempt window；query 已取消或到期后只允许收束同一已开始请求的有限 grace，不再开始下一业务 MM 操作。Ready 前无外层 query 的启动恢复仍沿原 machine policy，但不得用这条路径绕过 Ready 后 query 的边界。

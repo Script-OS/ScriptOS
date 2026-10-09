@@ -40,6 +40,7 @@ struct FakeMm {
     starts: Vec<u64>,
     fail_decommit: bool,
     fail_reserve: bool,
+    fail_commit: bool,
     unknown: bool,
     take_would_block: usize,
     pending_replies: usize,
@@ -61,6 +62,7 @@ impl FakeMm {
             starts: Vec::new(),
             fail_decommit: false,
             fail_reserve: false,
+            fail_commit: false,
             unknown: false,
             take_would_block: 0,
             pending_replies: 0,
@@ -181,6 +183,11 @@ impl FakeMm {
                     && matches!(self.started, Some(Request::DecommitAnonymous { .. }))
                 {
                     self.fail_decommit = false;
+                    Reply::Failed(Status::CapacityExceeded)
+                } else if self.fail_commit
+                    && matches!(self.started, Some(Request::CommitAnonymous { .. }))
+                {
+                    self.fail_commit = false;
                     Reply::Failed(Status::CapacityExceeded)
                 } else {
                     match self.started.unwrap() {
@@ -355,16 +362,16 @@ fn deallocation_maintenance_preserves_live_payload_and_recommits_returned_pages(
             unsafe { allocate_zeroed_with(heap, PAGE, &mut |call| mm.execute(call)) }.unwrap();
         unsafe { live.as_ptr().write(0x37) };
         unsafe { dealloc_and_decommit_reporting(heap, scratch, &mut |call| mm.execute(call)) }
-            .unwrap_or_else(|driven| panic!("{:?}", driven.error));
+            .unwrap_or_else(|driven| panic!("{:?}", driven.error()));
         assert_eq!(heap.committed_bytes(), PAGE);
         assert_eq!(unsafe { live.as_ptr().read() }, 0x37);
         let scratch =
             unsafe { allocate_zeroed_with(heap, PAGE, &mut |call| mm.execute(call)) }.unwrap();
         assert_eq!(heap.committed_bytes(), 2 * PAGE);
         unsafe { dealloc_and_decommit_reporting(heap, scratch, &mut |call| mm.execute(call)) }
-            .unwrap_or_else(|driven| panic!("{:?}", driven.error));
+            .unwrap_or_else(|driven| panic!("{:?}", driven.error()));
         unsafe { dealloc_and_decommit_reporting(heap, live, &mut |call| mm.execute(call)) }
-            .unwrap_or_else(|driven| panic!("{:?}", driven.error));
+            .unwrap_or_else(|driven| panic!("{:?}", driven.error()));
         assert_eq!(heap.committed_bytes(), 0);
         assert!(!heap.is_released());
         heap.release().unwrap();
@@ -383,12 +390,12 @@ fn deallocation_maintenance_keeps_a_page_with_another_live_slot() {
         unsafe { second.as_ptr().write(0x37) };
         let starts = mm.starts.len();
         unsafe { dealloc_and_decommit_reporting(heap, first, &mut |call| mm.execute(call)) }
-            .unwrap_or_else(|driven| panic!("{:?}", driven.error));
+            .unwrap_or_else(|driven| panic!("{:?}", driven.error()));
         assert_eq!(mm.starts.len(), starts);
         assert_eq!(heap.committed_bytes(), PAGE);
         assert_eq!(unsafe { second.as_ptr().read() }, 0x37);
         unsafe { dealloc_and_decommit_reporting(heap, second, &mut |call| mm.execute(call)) }
-            .unwrap_or_else(|driven| panic!("{:?}", driven.error));
+            .unwrap_or_else(|driven| panic!("{:?}", driven.error()));
         assert_eq!(heap.committed_bytes(), 0);
     });
 }
@@ -406,7 +413,7 @@ fn deallocation_maintenance_keeps_unknown_or_rejected_backing_charged() {
             }
             .unwrap_err();
             assert_eq!(
-                error.error,
+                error.error(),
                 KernelCallError::Kernel(KernelStatus::ResourceExhausted)
             );
             assert_eq!(heap.stats().live_blocks, 0);
@@ -476,10 +483,10 @@ fn reporting_helper_classifies_provider_capacity_failure_as_exhaustion_3() {
             .map(|_| ())
             .unwrap_err();
         assert_eq!(
-            driven.error,
+            driven.error(),
             KernelCallError::Kernel(KernelStatus::ResourceExhausted)
         );
-        assert_eq!(driven.exhaustion, 3);
+        assert_eq!(driven.exhaustion(), 3);
         assert_eq!(mm.starts.len(), 1);
     });
 }
@@ -497,12 +504,12 @@ fn reporting_helper_classifies_progress_limit_exhaustion_as_exhaustion_5() {
         }
         .unwrap_err();
         assert_eq!(
-            driven.error,
+            driven.error(),
             KernelCallError::Kernel(KernelStatus::ResourceExhausted)
         );
-        assert_eq!(driven.exhaustion, 5);
-        assert_eq!(driven.step, 6);
-        assert_eq!(driven.phase, 0);
+        assert_eq!(driven.exhaustion(), 5);
+        assert_eq!(driven.step(), 6);
+        assert_eq!(driven.phase(), 0);
         assert_eq!(calls, 64);
         assert_eq!(heap.pending_request(), pending);
     });
@@ -519,12 +526,12 @@ fn reporting_helper_reports_take_would_block_limit_as_exhaustion_5_step_2() {
             .map(|_| ())
             .unwrap_err();
         assert_eq!(
-            driven.error,
+            driven.error(),
             KernelCallError::Kernel(KernelStatus::ResourceExhausted)
         );
-        assert_eq!(driven.exhaustion, 5);
-        assert_eq!(driven.step, 2);
-        assert_eq!(driven.phase, 0);
+        assert_eq!(driven.exhaustion(), 5);
+        assert_eq!(driven.step(), 2);
+        assert_eq!(driven.phase(), 0);
         assert_eq!(mm.starts, [4]);
         assert_eq!(heap.pending_request(), pending);
     });
@@ -562,12 +569,12 @@ fn reporting_helper_names_entered_phase_when_progress_limit_lands_on_step_3() {
         .map(|_| ())
         .unwrap_err();
         assert_eq!(
-            driven.error,
+            driven.error(),
             KernelCallError::Kernel(KernelStatus::ResourceExhausted)
         );
-        assert_eq!(driven.exhaustion, 5);
-        assert_eq!(driven.step, 3);
-        assert_eq!(driven.phase, 1);
+        assert_eq!(driven.exhaustion(), 5);
+        assert_eq!(driven.step(), 3);
+        assert_eq!(driven.phase(), 1);
         assert_eq!(calls, 64);
         assert_eq!(heap.pending_request(), pending);
     });
@@ -584,10 +591,10 @@ fn allocate_reporting_closes_exact_terminal_reserve_but_does_not_begin_commit() 
             unsafe { allocate_layout_reporting(heap, layout, &mut |call| mm.execute(call)) }
                 .unwrap_err();
         assert_eq!(
-            driven.error,
+            driven.error(),
             KernelCallError::Kernel(KernelStatus::ResourceExhausted)
         );
-        assert_eq!(driven.exhaustion, 5);
+        assert_eq!(driven.exhaustion(), 5);
         assert_eq!(mm.calls, 65);
         assert_eq!(mm.starts, [4]); // The new allocation may not start a Commit.
         assert_eq!(heap.pending_request(), None); // Exact Reserve completed.
@@ -606,13 +613,13 @@ fn allocate_reporting_closes_exact_terminal_reserve_but_does_not_begin_commit() 
 fn allocate_reporting_uses_terminal_commit_close_then_returns_the_committed_pointer() {
     with_heap(|heap, mm, _arena| {
         unsafe { finish_pending_reporting(heap, &mut |call| mm.execute(call)) }
-            .unwrap_or_else(|driven| panic!("{:?}", driven.error)); // Initial Reserve.
+            .unwrap_or_else(|driven| panic!("{:?}", driven.error())); // Initial Reserve.
         let calls_before = mm.calls;
         mm.take_would_block = 29; // Commit TakeResult succeeds on poll 64.
         let layout = Layout::from_size_align(16, 1).unwrap();
         let pointer =
             unsafe { allocate_layout_reporting(heap, layout, &mut |call| mm.execute(call)) }
-                .unwrap_or_else(|driven| panic!("{:?}", driven.error));
+                .unwrap_or_else(|driven| panic!("{:?}", driven.error()));
         assert_eq!(mm.calls, calls_before + 65);
         assert_eq!(mm.starts, [4, 5]); // Reserve and the exact allocation Commit only.
         assert_eq!(heap.committed_bytes(), PAGE);
@@ -641,10 +648,10 @@ fn pending_at_poll_64_cannot_consume_the_terminal_close_extension() {
         }
         .unwrap_err();
         assert_eq!(
-            driven.error,
+            driven.error(),
             KernelCallError::Kernel(KernelStatus::ResourceExhausted)
         );
-        assert_eq!(driven.exhaustion, 5);
+        assert_eq!(driven.exhaustion(), 5);
         assert_eq!(mm.calls, 64);
         assert_eq!(mm.starts.len(), 13);
         assert!(matches!(
@@ -659,13 +666,13 @@ fn pending_at_poll_64_cannot_consume_the_terminal_close_extension() {
 fn finish_pending_reporting_finishes_only_its_exact_terminal_request() {
     with_heap(|heap, mm, _arena| {
         unsafe { finish_pending_reporting(heap, &mut |call| mm.execute(call)) }
-            .unwrap_or_else(|driven| panic!("{:?}", driven.error)); // Complete Reserve.
+            .unwrap_or_else(|driven| panic!("{:?}", driven.error())); // Complete Reserve.
         assert_eq!(heap.alloc(16), Err(NativeHeapError::Pending));
         let expected = heap.pending_request().unwrap();
         let calls_before = mm.calls;
         mm.take_would_block = 29;
         unsafe { finish_pending_reporting(heap, &mut |call| mm.execute(call)) }
-            .unwrap_or_else(|driven| panic!("{:?}", driven.error));
+            .unwrap_or_else(|driven| panic!("{:?}", driven.error()));
         assert_eq!(mm.calls, calls_before + 65);
         assert_eq!(mm.starts, [4, 5]);
         assert_eq!(heap.pending_request(), None);
@@ -677,7 +684,7 @@ fn finish_pending_reporting_finishes_only_its_exact_terminal_request() {
         assert_eq!(
             unsafe { finish_pending_reporting(heap, &mut |call| mm.execute(call)) }
                 .unwrap_err()
-                .error,
+                .error(),
             KernelCallError::NonCanonicalSuccess
         );
         assert_eq!(mm.calls, after, "idle finish must not create a request");
@@ -688,7 +695,7 @@ fn finish_pending_reporting_finishes_only_its_exact_terminal_request() {
 fn allocate_reporting_terminal_close_failure_keeps_exact_commit_pending() {
     with_heap(|heap, mm, _arena| {
         unsafe { finish_pending_reporting(heap, &mut |call| mm.execute(call)) }
-            .unwrap_or_else(|driven| panic!("{:?}", driven.error)); // Complete initial Reserve.
+            .unwrap_or_else(|driven| panic!("{:?}", driven.error())); // Complete initial Reserve.
         assert_eq!(heap.alloc(16), Err(NativeHeapError::Pending));
         let expected = heap.pending_request().unwrap();
         let stats_before = heap.stats();
@@ -718,15 +725,215 @@ fn allocate_reporting_terminal_close_failure_keeps_exact_commit_pending() {
         .unwrap_err();
 
         assert_eq!(
-            driven.error,
+            driven.error(),
             KernelCallError::Kernel(KernelStatus::AuditUnavailable)
         );
-        assert_eq!(driven.exhaustion, 0);
+        assert_eq!(driven.exhaustion(), 0);
         assert_eq!(injected_close_calls, 1);
         assert_eq!(mm.calls, calls_before + 65);
         assert_eq!(mm.starts, [4, 5]); // No 66th business Start.
         assert_eq!(heap.pending_request(), Some(expected));
         assert_eq!(heap.committed_bytes(), committed_before);
         assert_eq!(heap.stats(), stats_before);
+    });
+}
+
+#[test]
+fn query_capacity_commit_closes_aborts_then_accepts_a_later_allocation() {
+    with_heap(|heap, mm, _arena| {
+        unsafe { finish_pending_reporting(heap, &mut |call| mm.execute(call)) }.unwrap();
+        heap.set_outer_deadline(Some(shared::kernel_abi::AbsoluteDeadline::new(1000, 1)))
+            .unwrap();
+        mm.fail_commit = true;
+        let before = heap.stats();
+        let mut invocation_closes = 0;
+        let failure = unsafe {
+            allocate_layout_reporting(heap, Layout::from_size_align(16, 1).unwrap(), &mut |call| {
+                if matches!(decode_request(call.call() as u64, call.words()).unwrap(),
+                    DecodedKernelRequest::CapInvoke(cap) if cap.target == mm.invocation
+                        && cap.control.operation().0 == META_OPERATION_CLOSE.0)
+                {
+                    invocation_closes += 1;
+                }
+                mm.execute(call)
+            })
+        }
+        .unwrap_err();
+        assert!(matches!(failure, DrivenHeapError::Provider {
+            request: Request::CommitAnonymous { request, range, .. },
+            status: Status::CapacityExceeded,
+        } if request.raw() == 5 && range == MmAnonymousPageRange::new(0, (PAGE / 4096) as u64).unwrap()));
+        assert_eq!(invocation_closes, 1);
+        assert_eq!(heap.pending_request(), None);
+        assert_eq!(heap.stats(), before);
+        assert_eq!(heap.committed_bytes(), 0);
+        assert!(failure.recoverable_query_capacity(heap));
+        let pointer =
+            unsafe { allocate_zeroed_reporting(heap, 16, &mut |call| mm.execute(call)) }.unwrap();
+        assert_eq!(mm.starts, [4, 5, 6]);
+        assert_eq!(unsafe { pointer.as_ptr().read() }, 0);
+        unsafe { dealloc_and_decommit_reporting(heap, pointer, &mut |call| mm.execute(call)) }
+            .unwrap();
+        assert_eq!(heap.stats().live_blocks, 0);
+        assert_eq!(heap.committed_bytes(), 0);
+        heap.set_outer_deadline(None).unwrap();
+        assert!(!failure.recoverable_query_capacity(heap));
+    });
+}
+
+#[test]
+fn query_local_arena_refusal_is_idle_and_keeps_live_payload() {
+    with_heap(|heap, mm, _arena| {
+        unsafe { finish_pending_reporting(heap, &mut |call| mm.execute(call)) }.unwrap();
+        heap.set_outer_deadline(Some(shared::kernel_abi::AbsoluteDeadline::new(1000, 1)))
+            .unwrap();
+        let calls = mm.calls;
+        let oversized = unsafe {
+            allocate_layout_reporting(
+                heap,
+                Layout::from_size_align(HEAP_PAGES * PAGE + 1, 1).unwrap(),
+                &mut |call| mm.execute(call),
+            )
+        }
+        .unwrap_err();
+        assert_eq!(
+            oversized,
+            DrivenHeapError::Allocation(NativeHeapError::Allocator(AllocatorError::Exhausted))
+        );
+        assert!(oversized.recoverable_query_capacity(heap));
+        assert_eq!(mm.calls, calls);
+        let invalid = unsafe {
+            allocate_layout_reporting(
+                heap,
+                Layout::from_size_align(16, PAGE * 2).unwrap(),
+                &mut |call| mm.execute(call),
+            )
+        }
+        .unwrap_err();
+        assert!(!invalid.recoverable_query_capacity(heap));
+        assert_eq!(mm.calls, calls);
+        let live = unsafe {
+            allocate_layout_reporting(
+                heap,
+                Layout::from_size_align(HEAP_PAGES * PAGE, 1).unwrap(),
+                &mut |call| mm.execute(call),
+            )
+        }
+        .unwrap();
+        unsafe { live.as_ptr().write(0x37) };
+        let stats = heap.stats();
+        let calls = mm.calls;
+        let full = unsafe {
+            allocate_layout_reporting(heap, Layout::from_size_align(16, 1).unwrap(), &mut |call| {
+                mm.execute(call)
+            })
+        }
+        .unwrap_err();
+        assert_eq!(
+            full,
+            DrivenHeapError::Allocation(NativeHeapError::Allocator(
+                AllocatorError::BackingUnavailable
+            ))
+        );
+        assert!(full.recoverable_query_capacity(heap));
+        assert_eq!(mm.calls, calls);
+        assert_eq!(heap.stats(), stats);
+        assert_eq!(unsafe { live.as_ptr().read() }, 0x37);
+        unsafe { dealloc_and_decommit_reporting(heap, live, &mut |call| mm.execute(call)) }
+            .unwrap();
+        assert_eq!(heap.committed_bytes(), 0);
+        heap.set_outer_deadline(None).unwrap();
+    });
+}
+
+#[test]
+fn query_capacity_reserve_and_decommit_are_not_allocation_refusals() {
+    with_heap(|heap, mm, _arena| {
+        mm.fail_reserve = true;
+        let reserve =
+            unsafe { finish_pending_reporting(heap, &mut |call| mm.execute(call)) }.unwrap_err();
+        assert!(matches!(
+            reserve,
+            DrivenHeapError::Provider {
+                request: Request::ReserveAnonymous { .. },
+                status: Status::CapacityExceeded
+            }
+        ));
+        heap.set_outer_deadline(Some(shared::kernel_abi::AbsoluteDeadline::new(1000, 1)))
+            .unwrap();
+        assert!(!reserve.recoverable_query_capacity(heap));
+        heap.reserve().unwrap();
+        let live =
+            unsafe { allocate_zeroed_reporting(heap, 16, &mut |call| mm.execute(call)) }.unwrap();
+        mm.fail_decommit = true;
+        let decommit =
+            unsafe { dealloc_and_decommit_reporting(heap, live, &mut |call| mm.execute(call)) }
+                .unwrap_err();
+        assert!(matches!(
+            decommit,
+            DrivenHeapError::Provider {
+                request: Request::DecommitAnonymous { .. },
+                status: Status::CapacityExceeded
+            }
+        ));
+        assert!(heap.query_is_quiescent());
+        assert!(!decommit.recoverable_query_capacity(heap));
+        assert_eq!(heap.committed_bytes(), PAGE);
+    });
+}
+
+#[test]
+fn query_unknown_commit_retains_request_and_cannot_recover_or_clear_binding() {
+    with_heap(|heap, mm, _arena| {
+        unsafe { finish_pending_reporting(heap, &mut |call| mm.execute(call)) }.unwrap();
+        heap.set_outer_deadline(Some(shared::kernel_abi::AbsoluteDeadline::new(1000, 1)))
+            .unwrap();
+        mm.unknown = true;
+        let failure = unsafe { allocate_zeroed_reporting(heap, 16, &mut |call| mm.execute(call)) }
+            .unwrap_err();
+        assert!(!failure.recoverable_query_capacity(heap));
+        let pending = heap.pending_request().unwrap();
+        assert!(matches!(pending, Request::CommitAnonymous { .. }));
+        assert_eq!(heap.committed_bytes(), 0);
+        assert_eq!(heap.stats().live_blocks, 0);
+        assert!(heap.set_outer_deadline(None).is_err());
+        assert_eq!(heap.alloc(16), Err(NativeHeapError::Pending));
+        assert_eq!(heap.pending_request(), Some(pending));
+        assert_eq!(mm.starts, [4, 5]);
+    });
+}
+
+#[test]
+fn query_capacity_before_failed_close_retains_commit_custody() {
+    with_heap(|heap, mm, _arena| {
+        unsafe { finish_pending_reporting(heap, &mut |call| mm.execute(call)) }.unwrap();
+        heap.set_outer_deadline(Some(shared::kernel_abi::AbsoluteDeadline::new(1000, 1)))
+            .unwrap();
+        mm.fail_commit = true;
+        let failure = unsafe {
+            allocate_zeroed_reporting(heap, 16, &mut |call| {
+                if matches!(decode_request(call.call() as u64, call.words()).unwrap(),
+                DecodedKernelRequest::CapInvoke(cap) if cap.target == mm.invocation
+                    && cap.control.operation().0 == META_OPERATION_CLOSE.0)
+                {
+                    Err(KernelCallError::Kernel(KernelStatus::OperationDenied))
+                } else {
+                    mm.execute(call)
+                }
+            })
+        }
+        .unwrap_err();
+        assert_eq!(
+            failure.error(),
+            KernelCallError::Kernel(KernelStatus::OperationDenied)
+        );
+        assert!(!failure.recoverable_query_capacity(heap));
+        assert!(matches!(
+            heap.pending_request(),
+            Some(Request::CommitAnonymous { .. })
+        ));
+        assert_eq!(heap.committed_bytes(), 0);
+        assert!(heap.set_outer_deadline(None).is_err());
+        assert_eq!(mm.starts, [4, 5]);
     });
 }

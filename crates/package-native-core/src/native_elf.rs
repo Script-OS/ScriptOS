@@ -39,6 +39,7 @@ pub enum Error {
     InvalidLoadRecipe,
     ContentContractMismatch,
     ExecutableRoleMismatch,
+    Allocation,
 }
 
 /// Joint self-content inspection for a package whose executable variants are all
@@ -64,6 +65,7 @@ pub fn check_package_contents(
         if manifest.object(i).unwrap().kind == ObjectKind::AbiContract {
             let contract =
                 ContentAbiContract::parse(raw).map_err(|_| Error::ContentContractMismatch)?;
+            contracts.try_reserve(1).map_err(|_| Error::Allocation)?;
             contracts.push((contract.digest(), contract));
         }
     }
@@ -75,8 +77,11 @@ pub fn check_package_contents(
         let raw = objects[executable.object as usize];
         let declarations = NativeElfDeclarations::parse(raw)?;
         declarations.check_manifest(manifest, i)?;
-        let recipe = super::native_load::NativeLoadRecipe::parse(raw)
-            .map_err(|_| Error::InvalidLoadRecipe)?;
+        let recipe =
+            super::native_load::NativeLoadRecipe::parse(raw).map_err(|error| match error {
+                super::native_load::Error::Allocation => Error::Allocation,
+                _ => Error::InvalidLoadRecipe,
+            })?;
         if (executable.roles & ROLE_ENTRY != 0) != recipe.entry().is_some() {
             return Err(Error::ExecutableRoleMismatch);
         }

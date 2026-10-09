@@ -27,6 +27,7 @@ pub enum Error {
     Binding,
     Address,
     OutputTooSmall,
+    Allocation,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LoadSegment {
@@ -126,7 +127,10 @@ impl<'a> NativeLoadRecipe<'a> {
     pub fn parse(raw: &'a [u8]) -> Result<Self, Error> {
         let header = super::native_elf::rv64_header(raw).map_err(|_| Error::Elf)?;
         let phs = header.program_headers(LE, raw).map_err(|_| Error::Elf)?;
-        let symbols = DynamicSymbols::parse(raw).map_err(|_| Error::Dynamic)?;
+        let symbols = DynamicSymbols::parse(raw).map_err(|error| match error {
+            super::native_dynamic::Error::Allocation => Error::Allocation,
+            _ => Error::Dynamic,
+        })?;
         check_tags(&symbols)?;
         let pie = symbols.tag(elf::DT_FLAGS_1).unwrap_or(0) & elf::DF_1_PIE as u64 != 0;
         let mut segments: Vec<LoadSegment> = Vec::new();
@@ -169,6 +173,7 @@ impl<'a> NativeLoadRecipe<'a> {
                         return Err(Error::Overlap);
                     }
                     image_bytes = end;
+                    segments.try_reserve(1).map_err(|_| Error::Allocation)?;
                     segments.push(s);
                 }
                 elf::PT_GNU_RELRO => {
@@ -310,6 +315,10 @@ impl<'a> NativeLoadRecipe<'a> {
                 } else {
                     recipe.check_symbol(r)?;
                 }
+                recipe
+                    .relocations
+                    .try_reserve(1)
+                    .map_err(|_| Error::Allocation)?;
                 recipe.relocations.push(r);
             }
         }

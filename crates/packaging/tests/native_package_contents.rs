@@ -6,6 +6,91 @@ use shared::content_abi_contract::ContentAbiContract;
 use shared::native_notes::ImportsNote;
 use shared::package_manifest::{self as manifest, PackageManifest};
 
+mod allocation_failure {
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::cell::Cell;
+
+    // Only the checker closure on this test thread is armed. Other tests and the harness keep
+    // using System; fixture construction and assertions run outside the injection window.
+    thread_local! {
+        static STATE: Cell<Option<(usize, usize, isize)>> = const { Cell::new(None) };
+    }
+
+    fn deny() -> bool {
+        STATE
+            .try_with(|state| {
+                let Some((fail_at, count, live)) = state.get() else {
+                    return false;
+                };
+                state.set(Some((fail_at, count + 1, live)));
+                fail_at == count + 1
+            })
+            .unwrap_or(false)
+    }
+
+    fn live(delta: isize) {
+        let _ = STATE.try_with(|state| {
+            if let Some((fail_at, count, live)) = state.get() {
+                state.set(Some((fail_at, count, live + delta)));
+            }
+        });
+    }
+
+    struct Allocator;
+    unsafe impl GlobalAlloc for Allocator {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            if deny() {
+                return std::ptr::null_mut();
+            }
+            let pointer = unsafe { System.alloc(layout) };
+            if !pointer.is_null() {
+                live(1)
+            }
+            pointer
+        }
+        unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+            if deny() {
+                return std::ptr::null_mut();
+            }
+            let pointer = unsafe { System.alloc_zeroed(layout) };
+            if !pointer.is_null() {
+                live(1)
+            }
+            pointer
+        }
+        unsafe fn realloc(&self, pointer: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+            if deny() {
+                return std::ptr::null_mut();
+            }
+            unsafe { System.realloc(pointer, layout, size) }
+        }
+        unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
+            live(-1);
+            unsafe { System.dealloc(pointer, layout) }
+        }
+    }
+
+    #[global_allocator]
+    static ALLOCATOR: Allocator = Allocator;
+
+    pub fn run<T>(fail_at: usize, operation: impl FnOnce() -> T) -> (T, usize, isize) {
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                STATE.with(|state| state.set(None));
+            }
+        }
+        assert!(STATE
+            .with(|state| state.replace(Some((fail_at, 0, 0))))
+            .is_none());
+        let reset = Reset;
+        let result = operation();
+        let (_, count, live) = STATE.with(Cell::get).unwrap();
+        drop(reset);
+        (result, count, live)
+    }
+}
+
 const CONTRACT: &[u8] = include_bytes!("fixtures/native-content/answer.contract");
 const ENTRY: &[u8] = include_bytes!("fixtures/native-content/consumer.entry-contract");
 const CONSUMER: &[u8] = include_bytes!("fixtures/native-content/consumer.elf");
@@ -369,4 +454,44 @@ fn supported_profile_gate_requires_matching_supported_declarations_and_real_attr
         ),
         Err(ProfileError::Attributes)
     );
+}
+
+#[test]
+fn every_actual_checker_allocation_failure_propagates_and_drops_temporary_tables() {
+    use packaging::native_profile::{check_package, Error as ProfileError};
+    for (raw, m) in [(CONSUMER, CM), (P1, PM1), (P2, PM2)]
+        .into_iter()
+        .chain(STRIPPED)
+    {
+        let manifest = PackageManifest::parse(m).unwrap();
+        let objects = if manifest.counts()[2] == 0 {
+            vec![CONTRACT, raw]
+        } else {
+            vec![CONTRACT, raw, ENTRY]
+        };
+        let (result, count, live) =
+            allocation_failure::run(0, || check_package(&manifest, &objects));
+        assert_eq!(result, Ok(()));
+        assert!(count > 0);
+        assert_eq!(live, 0);
+        println!(
+            "complete checker allocation sweep: ELF={} bytes, {count} actual growth events",
+            raw.len()
+        );
+        for failed_at in 1..=count {
+            let (result, reached, live) =
+                allocation_failure::run(failed_at, || check_package(&manifest, &objects));
+            assert_eq!(
+                result,
+                Err(ProfileError::Contents(Error::Allocation)),
+                "allocation {failed_at}/{count}"
+            );
+            assert_eq!(reached, failed_at);
+            assert_eq!(
+                live, 0,
+                "allocation {failed_at}/{count} leaked a temporary table"
+            );
+            assert_eq!(check_package(&manifest, &objects), Ok(()));
+        }
+    }
 }

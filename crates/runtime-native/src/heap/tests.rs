@@ -200,6 +200,38 @@ fn commit_rejection_does_not_expose_pages_and_success_does_not_allocate_unrelate
 }
 
 #[test]
+fn rejected_commit_with_a_different_local_selector_keeps_backing_quarantined() {
+    with_heap(2, |heap, mm| {
+        drive(heap, mm);
+        heap.set_outer_deadline(Some(AbsoluteDeadline::new(2000, 1)))
+            .unwrap();
+        assert_eq!(heap.alloc(16), Err(Error::Pending));
+        let original = heap.pending_request().unwrap();
+        let core = heap.active().unwrap();
+        let old = core.pending_change().unwrap();
+        // The fake has not started MM yet. Deliberately violate the runtime's local selector
+        // invariant to verify that a decoded refusal cannot release a different quarantine.
+        unsafe { core.abort_backing_change(old) }.unwrap();
+        let different = core.prepare_commit(1, 1).unwrap();
+        mm.responses.push_back(Ok(Status::CapacityExceeded));
+        let mut rejected = false;
+        for _ in 0..10 {
+            if unsafe { heap.poll_with(&mut |call| mm.execute(call)) } == Err(Error::WrongPhase) {
+                rejected = true;
+                break;
+            }
+        }
+        assert!(rejected);
+        assert_eq!(mm.starts.last(), Some(&original));
+        assert_eq!(heap.pending_request(), None);
+        assert_eq!(heap.active().unwrap().pending_change(), Some(different));
+        assert!(!heap.query_is_quiescent());
+        assert_eq!(heap.committed_bytes(), 0);
+        assert_eq!(heap.stats().live_blocks, 0);
+    });
+}
+
+#[test]
 fn frontend_reuses_one_bounded_pending_record_beyond_mm_journal_capacity() {
     with_heap(1, |heap, mm| {
         drive(heap, mm);

@@ -19,6 +19,7 @@ pub enum Error {
     Address,
     Dynamic,
     Capacity,
+    Allocation,
     String,
     Hash,
     Version,
@@ -138,6 +139,7 @@ impl<'a> DynamicSymbols<'a> {
                 {
                     return Err(Error::Address);
                 }
+                image.loads.try_reserve(1).map_err(|_| Error::Allocation)?;
                 image.loads.push((va, size, offset));
             } else if ph.p_type(LE) == elf::PT_DYNAMIC {
                 if dynamic.is_some() {
@@ -175,12 +177,16 @@ impl<'a> DynamicSymbols<'a> {
                 if needed_offsets.len() == MAX_NEEDED {
                     return Err(Error::Capacity);
                 }
+                needed_offsets
+                    .try_reserve(1)
+                    .map_err(|_| Error::Allocation)?;
                 needed_offsets.push(value);
             } else {
                 // All non-NEEDED tags are singleton in this symbol profile.
                 if tags.iter().any(|&(t, _)| t == tag) {
                     return Err(Error::Dynamic);
                 }
+                tags.try_reserve(1).map_err(|_| Error::Allocation)?;
                 tags.push((tag, value));
             }
         }
@@ -207,6 +213,7 @@ impl<'a> DynamicSymbols<'a> {
             if needed.contains(&name) {
                 return Err(Error::Ambiguous);
             }
+            needed.try_reserve(1).map_err(|_| Error::Allocation)?;
             needed.push(name);
         }
         // DT_HASH nchain is the standard dynamic symbol-table count. GNU-only
@@ -305,6 +312,7 @@ impl<'a> DynamicSymbols<'a> {
                 }
                 let version = version.ok_or(Error::Version)?;
                 let ordinal = version.needed.ok_or(Error::Version)?;
+                imports.try_reserve(1).map_err(|_| Error::Allocation)?;
                 imports.push(ImportSymbol {
                     dynsym_index: index as u32,
                     needed_ordinal: ordinal,
@@ -324,6 +332,7 @@ impl<'a> DynamicSymbols<'a> {
                 {
                     return Err(Error::Symbol);
                 }
+                exports.try_reserve(1).map_err(|_| Error::Allocation)?;
                 exports.push(ExportSymbol {
                     dynsym_index: index as u32,
                     name,
@@ -512,6 +521,7 @@ fn read_versions<'a>(
     let mut aux_total = 0usize;
     for record_index in 0..count {
         let record = image.at(address, header_size)?;
+        ranges.try_reserve(1).map_err(|_| Error::Allocation)?;
         ranges.push((
             address,
             address
@@ -550,6 +560,7 @@ fn read_versions<'a>(
             if seen_files.contains(&index) {
                 return Err(Error::Ambiguous);
             }
+            seen_files.try_reserve(1).map_err(|_| Error::Allocation)?;
             seen_files.push(index);
             Some(index)
         };
@@ -557,6 +568,7 @@ fn read_versions<'a>(
             // vn_next/vd_next locate another header, not the end of this
             // header's auxiliary chain. lld may put all headers before auxes.
             let raw = image.at(aux, aux_size)?;
+            ranges.try_reserve(1).map_err(|_| Error::Allocation)?;
             ranges.push((aux, aux.checked_add(aux_size as u64).ok_or(Error::Address)?));
             let name = string(strings, u32_at(raw, if definitions { 0 } else { 8 }) as u64)?;
             if !definitions || i == 0 {
@@ -580,6 +592,7 @@ fn read_versions<'a>(
                 if output.iter().any(|v| v.index == index) {
                     return Err(Error::Ambiguous);
                 }
+                output.try_reserve(1).map_err(|_| Error::Allocation)?;
                 output.push(Version {
                     index,
                     name,

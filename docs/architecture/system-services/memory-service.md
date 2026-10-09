@@ -2294,3 +2294,24 @@ request、句柄和backing quarantine，不能据此确定回退或改用更高I
 准入的完成证据。原charge owner、quota、wire和未知custody的fail-stop保持；取消接线及
 真实Native容量回退由[query-memory-lifecycle](../../../openspec/changes/package-query-memory-lifecycle/tasks.md)
 的开放项各自验收。
+
+### Package query 的确定容量拒绝（2026-10-09，2.1 实施切片）
+
+原 driven heap helper 保留实际 allocation/heap/kernel 原因、Provider exact request/status
+及 progress limit；ReadyFailed 原数字摘要只作诊断。原 Package allocator 仅在 Ready、
+query deadline binding 已激活、唯一 MM stream 无 pending 且 active heap 无 backing
+change 时，将 allocation 的 Exhausted/BackingUnavailable 或已完成 CommitAnonymous 的
+CapacityExceeded 返回 null。后者必须先完成规范 reply、原 Invocation Close，并按同一
+range/action abort 原 backing change。Reserve/Decommit/Release、未知结果、未完成 Close、
+phase/identity/layout 错误继续走原失败出口，不能根据 ResourceExhausted 状态号恢复。
+
+共享 checker 的13处 query 可达 Vec growth 均先 fallible reserve；Allocation 沿原
+Native load/content/profile 错误链映射为 query Capacity，原格式/表长 Capacity 仍是内容
+拒绝。临时表继续原 Drop 清理，private staging、末次 Ref、late Describe 和最终 copy
+区间保持原语义。没有第二 allocator/verifier/MM stream 或新的 charge owner。
+
+实际 host46 共394项通过，6真实 fixture 逐实际增长的114次失败注入及后续 checker
+重用通过；当前 producer26、Native13/kernel51/bootstrap/HS 静态门通过且上限未提高。
+这些记录不表示实际 Native query GlobalAlloc/receive wrapper 已运行，也不完成 caller
+Buffer、真实 terminal/rollback/句柄和同 provider 后续服务的2.2验收；1.2b取消准入及2.3
+guest门继续开放，见[有限证据](../../../openspec/changes/package-query-memory-lifecycle/evidence/20261009-query-capacity-refusal.md)。

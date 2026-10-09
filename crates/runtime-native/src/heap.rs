@@ -4,7 +4,7 @@ use crate::memory::{AnonymousMemory, Error as MemoryError, Progress};
 use crate::trap::{KernelCallError, KernelCallSuccess, TrapCall};
 use core::{alloc::Layout, ptr::NonNull};
 use mem::{BackingAction, BackingChange, Heap, Stats};
-pub use mem::{Owner, Page, MAX_PAGES, PAGE};
+pub use mem::{Error as AllocatorError, Owner, Page, MAX_PAGES, PAGE};
 use shared::kernel_abi::{AbsoluteDeadline, VirtualLayoutReservationId};
 use shared::memory_service::{
     MmAnonymousPageRange, MmAnonymousReservationSpec, MmSystemMemoryReply as Reply,
@@ -215,6 +215,14 @@ impl<'a> NativeHeap<'a> {
     pub fn pending_request(&self) -> Option<Request> {
         self.memory.pending_request()
     }
+
+    /// The authenticated query binding is active, and both the MM stream and local backing
+    /// transition are idle. This observation alone does not classify an allocation failure.
+    pub fn query_is_quiescent(&self) -> bool {
+        self.memory.outer_deadline().is_some()
+            && self.memory.pending_request().is_none()
+            && matches!(&self.storage, Storage::Active(heap) if heap.pending_change().is_none())
+    }
     /// The most recent memory-client poll step; driven-heap exhaustion diagnostics only.
     pub fn last_step(&self) -> u32 {
         self.memory.last_step()
@@ -320,11 +328,22 @@ impl<'a> NativeHeap<'a> {
                     .map_err(Error::Allocator)?;
             }
             (
-                Request::CommitAnonymous { .. } | Request::DecommitAnonymous { .. },
+                Request::CommitAnonymous {
+                    range: requested, ..
+                }
+                | Request::DecommitAnonymous {
+                    range: requested, ..
+                },
                 Reply::Failed(_),
             ) => {
                 let heap = self.active()?;
                 let change = heap.pending_change().ok_or(Error::WrongPhase)?;
+                if range(change) != requested
+                    || (change.action() == BackingAction::Commit)
+                        != matches!(request, Request::CommitAnonymous { .. })
+                {
+                    return Err(Error::WrongPhase);
+                }
                 heap.abort_backing_change(change)
                     .map_err(Error::Allocator)?;
             }

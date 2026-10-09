@@ -80,14 +80,14 @@ def checked_bounds(graph, sysroot, repo):
         rust / "shared/pivot.rs": "09788115fcd10dac381446e2a68c228266ed2c78d4840fcdb3b77b7bd06bce6e",
         rust / "unstable/mod.rs": "23fa044fde8d3542f5f298654923ed2426930373259e6f71670c75b80501cf9a",
         rust / "unstable/quicksort.rs": "8fc55e114a3715dafb6b6d336b9450534ce7d45314d71faa9bd79a0c7d3e8a13",
-        repo / "crates/package-native-core/src/native_dynamic.rs": "d14f14a2994ab75b1a6c6750eda5fd83456e5314039f10113fe0fa96c793052b",
-        repo / "crates/package-native-core/src/native_load.rs": "a5f7cf629c3863901727ed9a309afd02373b4707baa57b1518b2cc0fbc02be57",
+        repo / "crates/package-native-core/src/native_dynamic.rs": "5d9b74223b3876c012e80d029346a3d005b229281d0d80334b80aeeee259b3f6",
+        repo / "crates/package-native-core/src/native_load.rs": "d813d40eccaf6891fe90e151598ec4bcdeb59dea4ef5fbf802c58f23d6ea3d01",
         # Also pin the remaining module/call closure: another tuple sort must not silently
         # inherit the version-range bound through reuse of its monomorphized symbol.
         repo / "crates/package-native-core/src/lib.rs": "c341c41f8bffe159494598e91ce078f645fe0e0023fc5a6083dc7b1b9720dcc4",
         repo / "crates/package-native-core/src/native_attributes.rs": "7a85fa9264ef3b937651ffe0a5e8c00ef020cc609a577bbe29ba27cac555aa0c",
-        repo / "crates/package-native-core/src/native_elf.rs": "16d449fd904bb673e7421df15d3960bb6a0d47da7b1a0b2e7b97a2cf5eae05e2",
-        repo / "crates/package-native-core/src/native_profile.rs": "a3683704489fda06cb7276312689879615863149ecf9dc2d38c0ce7baf50301b",
+        repo / "crates/package-native-core/src/native_elf.rs": "ef7cc6788fbdda9b848d2a152775722938abd5d43fd7a440b4e3d1e80a429c8b",
+        repo / "crates/package-native-core/src/native_profile.rs": "6a06a646703e8b730e12275557b3cdc066ad0fa445387f41d7865b34c59b48b6",
         repo / "crates/package-native-core/src/package_record.rs": "fd604fb2eea488e76fd1198425531f872774d87651b83cfe6a70773fab170fad",
         # Shared composition modules are outside Package's current profile entry, but their
         # call/type closure must not change unnoticed or reuse an audited tuple sort bound.

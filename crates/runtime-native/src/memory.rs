@@ -151,6 +151,10 @@ impl AnonymousMemory {
         Ok(())
     }
 
+    pub fn outer_deadline(&self) -> Option<AbsoluteDeadline> {
+        self.outer_deadline
+    }
+
     /// The terminal step of the most recent [`Self::poll_with`] return: `1` = owned-descriptor
     /// close `Pending`, `2` = TakeResult `WouldBlock` `Pending`, `3` = end-of-phase `Pending`,
     /// `4` = `Kernel(DeadlineExceeded)`, `5` = `Kernel(ClockEpochMismatch)`, `6` =

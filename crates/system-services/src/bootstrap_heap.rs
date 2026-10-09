@@ -6,31 +6,93 @@
 
 use core::{alloc::Layout, ptr::NonNull};
 
-use runtime_native::heap::{Error as NativeHeapError, NativeHeap, MAX_PAGES, PAGE};
+use runtime_native::heap::{AllocatorError, Error as NativeHeapError, NativeHeap, MAX_PAGES, PAGE};
 use runtime_native::memory::{Error as NativeMemoryError, Progress};
 use runtime_native::trap::{KernelCallError, KernelCallSuccess, TrapCall};
 use shared::kernel_abi::KernelStatus;
-use shared::memory_service::{MmSystemMemoryProviderStatus, MmSystemMemoryReply};
+use shared::memory_service::{
+    MmSystemMemoryProviderStatus, MmSystemMemoryReply, MmSystemMemoryRequest,
+};
 
 const HEAP_PROGRESS_LIMIT: usize = 64;
 
-/// One driven-heap failure plus which `KernelStatus::ResourceExhausted` arm produced it.
-///
-/// `error` is exactly the [`KernelCallError`] the `_with` helpers return today.  `exhaustion`
-/// classifies only the arms that surface as ResourceExhausted: `0` = none of them (layout,
-/// memory, poll, phase and other errors keep their existing statuses), `1` =
-/// `NativeHeapError::Allocator` from `alloc_layout`, `2` = provider `Pending`, `3` =
-/// provider `CapacityExceeded`, `4` = provider `Unavailable`, `5` = `HEAP_PROGRESS_LIMIT`
-/// polls consumed without a completion.  `step` supplements exhaustion `5` with the memory
-/// client's final [`AnonymousMemory::last_step`] poll step; every other arm reports `0`.
-/// `phase` further refines exhaustion `5` when that step is 3: the `Phase` the final poll
-/// entered ([`AnonymousMemory::last_phase`], 1 Clock through 7 Close); every other step
-/// reports `0`.
-pub struct DrivenHeapError {
-    pub error: KernelCallError,
-    pub exhaustion: u32,
-    pub step: u32,
-    pub phase: u32,
+/// Original heap failure. The numeric failure summary is a diagnostic projection only;
+/// it cannot establish a capacity refusal or release unknown request/backing custody.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DrivenHeapError {
+    Allocation(NativeHeapError),
+    Heap(NativeHeapError),
+    Kernel(KernelCallError),
+    Provider {
+        request: MmSystemMemoryRequest,
+        status: MmSystemMemoryProviderStatus,
+    },
+    ProgressLimit {
+        step: u32,
+        phase: u32,
+    },
+}
+
+impl DrivenHeapError {
+    pub fn error(&self) -> KernelCallError {
+        match *self {
+            Self::Allocation(NativeHeapError::Allocator(_)) => {
+                KernelCallError::Kernel(KernelStatus::ResourceExhausted)
+            }
+            Self::Allocation(error) | Self::Heap(error) => map_heap_error(error),
+            Self::Kernel(error) => error,
+            Self::Provider { status, .. } => {
+                KernelCallError::Kernel(provider_failure_status(status))
+            }
+            Self::ProgressLimit { .. } => KernelCallError::Kernel(KernelStatus::ResourceExhausted),
+        }
+    }
+
+    /// Preserve the original ReadyFailed hash inputs: allocator 1, provider Pending 2,
+    /// CapacityExceeded 3, Unavailable 4, progress limit 5, otherwise 0.
+    pub fn exhaustion(&self) -> u32 {
+        match self {
+            Self::Allocation(NativeHeapError::Allocator(_)) => 1,
+            Self::Provider { status, .. } => match status {
+                MmSystemMemoryProviderStatus::Pending => 2,
+                MmSystemMemoryProviderStatus::CapacityExceeded => 3,
+                MmSystemMemoryProviderStatus::Unavailable => 4,
+                _ => 0,
+            },
+            Self::ProgressLimit { .. } => 5,
+            _ => 0,
+        }
+    }
+
+    pub fn step(&self) -> u32 {
+        match *self {
+            Self::ProgressLimit { step, .. } => step,
+            _ => 0,
+        }
+    }
+
+    pub fn phase(&self) -> u32 {
+        match *self {
+            Self::ProgressLimit { step: 3, phase } => phase,
+            _ => 0,
+        }
+    }
+
+    /// A query may handle only a known allocation refusal after the same stream and backing
+    /// transition are idle. A provider refusal reaches here only after Close and exact abort.
+    /// Ready remains the Package entry owner's separate condition.
+    pub fn recoverable_query_capacity(&self, heap: &NativeHeap<'_>) -> bool {
+        heap.query_is_quiescent()
+            && matches!(
+                self,
+                Self::Allocation(NativeHeapError::Allocator(
+                    AllocatorError::Exhausted | AllocatorError::BackingUnavailable
+                )) | Self::Provider {
+                    request: MmSystemMemoryRequest::CommitAnonymous { .. },
+                    status: MmSystemMemoryProviderStatus::CapacityExceeded,
+                }
+            )
+    }
 }
 
 /// Allocate a layout without initializing its payload, driving at most 64 normal polls and one
@@ -48,46 +110,38 @@ pub unsafe fn allocate_layout_reporting(
     execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
 ) -> Result<NonNull<u8>, DrivenHeapError> {
     if layout.size() == 0 || layout.align() > PAGE {
-        return Err(DrivenHeapError {
-            error: KernelCallError::Kernel(KernelStatus::InvalidDescriptor),
-            exhaustion: 0,
-            step: 0,
-            phase: 0,
-        });
+        return Err(DrivenHeapError::Kernel(KernelCallError::Kernel(
+            KernelStatus::InvalidDescriptor,
+        )));
     }
     for _ in 0..HEAP_PROGRESS_LIMIT {
         if heap.pending_request().is_none() {
             match heap.alloc_layout(layout) {
                 Ok(pointer) => return Ok(pointer),
                 Err(NativeHeapError::Pending) => {}
-                Err(error) => return Err(allocation_error(error)),
+                Err(error) => return Err(DrivenHeapError::Allocation(error)),
             }
         }
 
         match unsafe { heap.poll_with(execute) } {
-            Ok(Progress::Completed { reply, .. }) => {
+            Ok(Progress::Completed { request, reply }) => {
                 if let MmSystemMemoryReply::Failed(status) = reply {
-                    return Err(provider_exhaustion_error(status));
+                    return Err(DrivenHeapError::Provider { request, status });
                 }
             }
             Ok(Progress::Pending | Progress::Idle) => {}
             Err(error) => {
                 if let Some(error) = poll_error(error) {
-                    return Err(DrivenHeapError {
-                        error,
-                        exhaustion: 0,
-                        step: 0,
-                        phase: 0,
-                    });
+                    return Err(DrivenHeapError::Heap(error));
                 }
             }
         }
     }
-    if let Some(Progress::Completed { reply, .. }) =
+    if let Some(Progress::Completed { request, reply }) =
         unsafe { finish_terminal_reporting(heap, execute) }?
     {
         if let MmSystemMemoryReply::Failed(status) = reply {
-            return Err(provider_exhaustion_error(status));
+            return Err(DrivenHeapError::Provider { request, status });
         }
     }
     if heap.pending_request().is_none() {
@@ -95,13 +149,11 @@ pub unsafe fn allocate_layout_reporting(
             Ok(Some(pointer)) => return Ok(pointer),
             // The business budget is consumed. Do not prepare another Commit to fill the gap.
             Ok(None) => {}
-            Err(error) => return Err(allocation_error(error)),
+            Err(error) => return Err(DrivenHeapError::Allocation(error)),
         }
     }
     let step = heap.last_step();
-    Err(DrivenHeapError {
-        error: KernelCallError::Kernel(KernelStatus::ResourceExhausted),
-        exhaustion: 5,
+    Err(DrivenHeapError::ProgressLimit {
         step,
         phase: if step == 3 { heap.last_phase() } else { 0 },
     })
@@ -120,7 +172,7 @@ pub unsafe fn allocate_layout_with(
     layout: Layout,
     execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
 ) -> Result<NonNull<u8>, KernelCallError> {
-    unsafe { allocate_layout_reporting(heap, layout, execute) }.map_err(|driven| driven.error)
+    unsafe { allocate_layout_reporting(heap, layout, execute) }.map_err(|driven| driven.error())
 }
 
 /// Allocate and zero exactly `length` bytes, driving at most one NativeHeap poll per step, and
@@ -135,11 +187,8 @@ pub unsafe fn allocate_zeroed_reporting(
     length: usize,
     execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
 ) -> Result<NonNull<u8>, DrivenHeapError> {
-    let layout = Layout::from_size_align(length, 1).map_err(|_| DrivenHeapError {
-        error: KernelCallError::Kernel(KernelStatus::InvalidDescriptor),
-        exhaustion: 0,
-        step: 0,
-        phase: 0,
+    let layout = Layout::from_size_align(length, 1).map_err(|_| {
+        DrivenHeapError::Kernel(KernelCallError::Kernel(KernelStatus::InvalidDescriptor))
     })?;
     let pointer = unsafe { allocate_layout_reporting(heap, layout, execute) }?;
     // SAFETY: the caller's MM contract proves this exact allocation is mapped and writable. Only
@@ -159,7 +208,7 @@ pub unsafe fn allocate_zeroed_with(
     length: usize,
     execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
 ) -> Result<NonNull<u8>, KernelCallError> {
-    unsafe { allocate_zeroed_reporting(heap, length, execute) }.map_err(|driven| driven.error)
+    unsafe { allocate_zeroed_reporting(heap, length, execute) }.map_err(|driven| driven.error())
 }
 
 /// Free an allocation and return all completely empty backing runs through the existing MM
@@ -175,12 +224,7 @@ pub unsafe fn dealloc_and_decommit_reporting(
     pointer: NonNull<u8>,
     execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
 ) -> Result<(), DrivenHeapError> {
-    let failure = |error| DrivenHeapError {
-        error: map_heap_error(error),
-        exhaustion: 0,
-        step: 0,
-        phase: 0,
-    };
+    let failure = DrivenHeapError::Heap;
     unsafe { heap.dealloc(pointer) }.map_err(failure)?;
     // Every completed run removes at least one allocator page. The immutable arena has at
     // most MAX_PAGES pages; no allocation or new Commit occurs inside this maintenance.
@@ -213,37 +257,26 @@ pub unsafe fn finish_pending_reporting(
     heap: &mut NativeHeap<'_>,
     execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
 ) -> Result<(), DrivenHeapError> {
-    let expected = heap.pending_request().ok_or(DrivenHeapError {
-        error: KernelCallError::NonCanonicalSuccess,
-        exhaustion: 0,
-        step: 0,
-        phase: 0,
-    })?;
+    let expected = heap.pending_request().ok_or(DrivenHeapError::Kernel(
+        KernelCallError::NonCanonicalSuccess,
+    ))?;
     for _ in 0..HEAP_PROGRESS_LIMIT {
         match unsafe { heap.poll_with(execute) } {
             Ok(Progress::Completed { request, reply }) if request == expected => {
                 if let MmSystemMemoryReply::Failed(status) = reply {
-                    return Err(provider_exhaustion_error(status));
+                    return Err(DrivenHeapError::Provider { request, status });
                 }
                 return Ok(());
             }
             Ok(Progress::Completed { .. }) | Ok(Progress::Idle) => {
-                return Err(DrivenHeapError {
-                    error: KernelCallError::NonCanonicalSuccess,
-                    exhaustion: 0,
-                    step: 0,
-                    phase: 0,
-                })
+                return Err(DrivenHeapError::Kernel(
+                    KernelCallError::NonCanonicalSuccess,
+                ))
             }
             Ok(Progress::Pending) => {}
             Err(error) => {
                 if let Some(error) = poll_error(error) {
-                    return Err(DrivenHeapError {
-                        error,
-                        exhaustion: 0,
-                        step: 0,
-                        phase: 0,
-                    });
+                    return Err(DrivenHeapError::Heap(error));
                 }
             }
         }
@@ -252,17 +285,15 @@ pub unsafe fn finish_pending_reporting(
         unsafe { finish_terminal_reporting(heap, execute) }?
     {
         if request != expected {
-            return Err(allocation_error(NativeHeapError::WrongPhase));
+            return Err(DrivenHeapError::Allocation(NativeHeapError::WrongPhase));
         }
         if let MmSystemMemoryReply::Failed(status) = reply {
-            return Err(provider_exhaustion_error(status));
+            return Err(DrivenHeapError::Provider { request, status });
         }
         return Ok(());
     }
     let step = heap.last_step();
-    Err(DrivenHeapError {
-        error: KernelCallError::Kernel(KernelStatus::ResourceExhausted),
-        exhaustion: 5,
+    Err(DrivenHeapError::ProgressLimit {
         step,
         phase: if step == 3 { heap.last_phase() } else { 0 },
     })
@@ -282,7 +313,7 @@ pub unsafe fn finish_pending_with(
     heap: &mut NativeHeap<'_>,
     execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
 ) -> Result<(), KernelCallError> {
-    unsafe { finish_pending_reporting(heap, execute) }.map_err(|driven| driven.error)
+    unsafe { finish_pending_reporting(heap, execute) }.map_err(|driven| driven.error())
 }
 
 // A separate one-call terminal tail cannot spend another business attempt or replay.
@@ -293,47 +324,8 @@ unsafe fn finish_terminal_reporting(
     match unsafe { heap.finish_terminal_with(execute) } {
         None => Ok(None),
         Some(Ok(done @ Progress::Completed { .. })) => Ok(Some(done)),
-        Some(Ok(_)) => Err(allocation_error(NativeHeapError::WrongPhase)),
-        Some(Err(error)) => Err(DrivenHeapError {
-            error: map_heap_error(error),
-            exhaustion: 0,
-            step: 0,
-            phase: 0,
-        }),
-    }
-}
-
-fn allocation_error(error: NativeHeapError) -> DrivenHeapError {
-    let (error, exhaustion) = match error {
-        NativeHeapError::Allocator(_) => {
-            (KernelCallError::Kernel(KernelStatus::ResourceExhausted), 1)
-        }
-        NativeHeapError::Memory(error) => (memory_error_status(error), 0),
-        NativeHeapError::Pending | NativeHeapError::WrongPhase => {
-            (KernelCallError::NonCanonicalSuccess, 0)
-        }
-    };
-    DrivenHeapError {
-        error,
-        exhaustion,
-        step: 0,
-        phase: 0,
-    }
-}
-
-/// Classify a provider `Failed` reply: the three retryable ResourceExhausted statuses keep
-/// distinguishable arms, every other status reports exhaustion `0`.
-fn provider_exhaustion_error(status: MmSystemMemoryProviderStatus) -> DrivenHeapError {
-    DrivenHeapError {
-        error: KernelCallError::Kernel(provider_failure_status(status)),
-        exhaustion: match status {
-            MmSystemMemoryProviderStatus::Pending => 2,
-            MmSystemMemoryProviderStatus::CapacityExceeded => 3,
-            MmSystemMemoryProviderStatus::Unavailable => 4,
-            _ => 0,
-        },
-        step: 0,
-        phase: 0,
+        Some(Ok(_)) => Err(DrivenHeapError::Allocation(NativeHeapError::WrongPhase)),
+        Some(Err(error)) => Err(DrivenHeapError::Heap(error)),
     }
 }
 
@@ -347,7 +339,7 @@ fn map_heap_error(error: NativeHeapError) -> KernelCallError {
     }
 }
 
-fn poll_error(error: NativeHeapError) -> Option<KernelCallError> {
+fn poll_error(error: NativeHeapError) -> Option<NativeHeapError> {
     match error {
         NativeHeapError::Memory(
             NativeMemoryError::Kernel(KernelCallError::Kernel(
@@ -363,7 +355,7 @@ fn poll_error(error: NativeHeapError) -> Option<KernelCallError> {
                 ),
             ),
         ) => None,
-        other => Some(map_heap_error(other)),
+        other => Some(other),
     }
 }
 

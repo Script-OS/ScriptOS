@@ -159,15 +159,22 @@ mod native {
     // pointers stay valid until dealloc or D90 closure; the control storage is wired image BSS.
     unsafe impl GlobalAlloc for PackageAllocator {
         unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-            self.with_heap(|heap| unsafe {
-                bootstrap_heap::allocate_layout_reporting(heap, layout, &mut |call| {
-                    // SAFETY: this allocator serializes the MM request and owns its wired
-                    // control and payload storage until the synchronous trap completes.
-                    invoke(call)
-                })
+            self.with_heap(|heap| {
+                let result = unsafe {
+                    bootstrap_heap::allocate_layout_reporting(heap, layout, &mut |call| {
+                        // SAFETY: this allocator serializes the MM request and owns its wired
+                        // control and payload storage until the synchronous trap completes.
+                        invoke(call)
+                    })
+                };
+                match result {
+                    Ok(pointer) => pointer.as_ptr(),
+                    Err(driven) if self.ready.get() && driven.recoverable_query_capacity(heap) => {
+                        core::ptr::null_mut()
+                    }
+                    Err(driven) => fail_heap(driven, self.ready.get()),
+                }
             })
-            .unwrap_or_else(|driven| fail_heap(driven, self.ready.get()))
-            .as_ptr()
         }
 
         unsafe fn dealloc(&self, pointer: *mut u8, _layout: Layout) {
@@ -442,9 +449,9 @@ mod native {
     /// step is the shared end-of-phase landing 3 it finally appends the entered phase
     /// (`DrivenHeapError::phase`), telling Clock/Snapshot/Start/Wait/Cancel/Take/Close apart.
     fn fail_heap(driven: DrivenHeapError, ready: bool) -> ! {
-        let status = kernel_call_failure_status(driven.error);
-        let exhaustion = if driven.exhaustion != 0 {
-            Some(driven.exhaustion)
+        let status = kernel_call_failure_status(driven.error());
+        let exhaustion = if driven.exhaustion() != 0 {
+            Some(driven.exhaustion())
         } else {
             None
         };
@@ -453,8 +460,8 @@ mod native {
             status,
             ready,
             exhaustion,
-            driven.step,
-            driven.phase,
+            driven.step(),
+            driven.phase(),
         )
     }
 
