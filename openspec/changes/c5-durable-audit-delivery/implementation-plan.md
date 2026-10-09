@@ -124,6 +124,22 @@ query 的本地 Raw-call 预检按实际单遍 mapping 加最终 Ref 计算；�
 
 2026-10-09 2.3d.4实际有限验收：四组原host-v31共2604通过/0失败/30 ignored，66 suites/64实际binary；633源before/after/frozen/current与producer15相等。一个counter沿31函数共用原deadline，原七custody/六cleanup逐字不变；完整plan只作源码与新工件绑定，不冒称mock设备执行。原producer20调用/17输出，新Raw原栈65472/131072、kernel全部51roots、HS123552/131072及Assembler29744/131072有限门通过；原函数/AWK/guard/预算不变。冻结后清理native15 1598005614B，输出/FW不变。focused30旧Ready aggregate pin RC101及adoption v1工具symlink检查失败保留，最终host31/adoption v2 RC0，见[证据](evidence/20261009-a3-raw-whole-budget.md)。没有新guest、压力或全局窗口预约验收；2.3d/A3/M1继续OPEN。
 
+### A3 2.3d.5 — SYSTEM Audit 的完整批次窗口
+
+当前原Audit owner映射只有一页，`raw_put_object`和`read_batch`均按4 KiB分块。合法最大批次为192字节header加99条656字节record，共65136字节；写入与恢复各需16次Raw请求。每次Raw Range都重新验证完整Object header及16页payload，故恢复重复读取272页次，尚未计树路径或重试。既有64 KiB Raw transfer可让同一批次一次完成，仍验证全部17页，源码算术减少255页次重复读取；这不解释任何特定guest停点，也不是净维护额度证明。
+
+本有限片沿现有SYSTEM Audit owner映射改为16页，shared页数/派生字节、machine bulk profile、linker精确zeroed RW+NX LOAD、RootELF/完整profile准入、原MM key-only Acquire的exact地址/长度与Ready preimage必须同源。spool的2048 record、99条batch、4 KiB Raw物理页、Block buffer及Raw请求2048工作上限保持。原writer接受已批准owner窗口界，不复制writer；Audit读整批仍走原Verifier与Raw ObjectID核验，保留相同operation、同步custody返回、canonical拒绝后的Abort、unknown停止、完整Head recovery/CAS/final Ref/exact Ack。
+
+须用真实对齐的16页host窗口覆盖99条完整批次一次Chunk/Range、完整尾部损坏/错ID/header/total/copy size拒绝及无后续写入，保留原unknown/Abort/Head漂移/新session恢复和collector的固定spool合同。对新实际Audit ELF/profile与完整SYSTEM startup页界、原kernel/HS/Audit栈门绑定核验，不能提高资源预算。实际source/工具/producer收据另封存；strict SYSTEM9首次/同盘重启按原F1门另验。本片不关闭2.3d/A3/M1，也不新增权限、delegation或审计豁免。
+
+2026-10-09 2.3d.5实际有限验收：四组host-v33共2605通过/0失败/30 ignored、66 suites/64实际binary；全部633源before/after/frozen/current与producer16相等。最大99条65136字节batch一次Chunk/Range，完整尾部/错ID/total/short-overread拒绝及原custody/Head/CAS/exact Ack门保留。原producer20调用/17输出；新Audit原栈21840/131072、kernel51 roots、HS123552/131072、Assembler29744/131072和实际16页profile门通过。完整九root初始映射加源定义startup allowance页2541/2212/2523，对原caps4096/2560/2560；resident余37页，不宣称动态峰值。冻结后清理native16 1598063718B，输出/FW不变；host32 alias E0061、shared cfg修正与Root readback包装器失败保留。见[证据](evidence/20261009-a3-audit-window.md)，F1/全局压力/MM/A3/M1继续OPEN。
+
+### A3 工作关系与生命周期约束
+
+当前Raw→Block使用普通Own Start，descriptor没有delegation parent；其trace/origin/charge分别由原first-hop authority产生。sealed policy的4D reservation、Raw/Package本地累计工作界和Audit创建序窗口是三个不同账，不能用时序嵌套替代delegation或拿4D退款证明Audit空位。现有provider-held Reply经capability与live Reply/Invocation binding可认证exact call，裸caller CallId仅为隐含arena的slot/generation，不能独自作为工作关系权限。
+
+现有回归源码允许parent先Reply、child继续完成。child没有持有parent引用；parent Terminal或Reply consumption可使parent回收换代，原delegated reservation退款也仅对exact-generation Pending parent执行。Audit Drain释放record槽，只有exact sealed Ack释放创建序位置。因此后续全局未来工作预约必须在已准入child仍存活时保留可信根及余额，未使用promise不能因parent Terminal或4D退款自动归还。该约束归既有2.3d；此处尚未选择新字段、wire或owner，也不把现有Own调用改成Delegated。
+
 ### A3 2.3e — 原 Native sort 证明的源码闭包债务
 
 2.3c 新 producer-v11 的原 Package ELF/call-depth 门实际在 `formal-native-sort-bounds.py` 的 lib fingerprint 停止（RC1，尚未进入 depth 判定）；实际 ELF/source/输入前后稳定。七个原 repo fingerprint 只有 lib.rs 失配。此前提交 `f2b10e5a` 已将完整静态 composition checker 拆到共享 crate，并增加模块，原 guard 仍绑定旧 module list。失败收据必须保留，本片与2.3c业务实现分别提交。

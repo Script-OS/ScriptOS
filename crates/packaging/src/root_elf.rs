@@ -667,8 +667,12 @@ fn build_root_elf_artifact_from_startup(
     let audit_raw_mapping_index = if matches!(mode, RootElfMode::Audit { durable: true }) {
         let start =
             template.required_absolute_symbols[1].ok_or(RootElfBuildError::InvalidAuditSpool)?;
-        let index = zeroed_rw_mapping_at(&template.mappings, start, ROOT_PAGE_BYTES)
-            .ok_or(RootElfBuildError::InvalidAuditSpool)?;
+        let index = zeroed_rw_mapping_at(
+            &template.mappings,
+            start,
+            shared::system_boot::M1_AUDIT_RAW_WINDOW_BYTES as u64,
+        )
+        .ok_or(RootElfBuildError::InvalidAuditSpool)?;
         if index == template.entry_mapping_index {
             return Err(RootElfBuildError::InvalidAuditSpool);
         }

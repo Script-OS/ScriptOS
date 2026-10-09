@@ -207,11 +207,12 @@ fn finish_raw(
 // Shared RawStore owner-window I/O. Callers supply their authenticated session/domain and
 // exact synchronous request driver; no reference to the transferred window spans a call.
 
-/// Stream one immutable payload through the original exclusive MM owner page.
+/// Stream one immutable payload through the original exclusive MM owner window.
 ///
 /// # Safety
-/// `owner_page` must name a live, aligned, exclusive Ordinary RW page corresponding to `buffer`.
-/// `record` cannot overlap that page. `call` must finish the original synchronous invocation and
+/// `owner_page` must name a live, aligned, exclusive Ordinary RW mapping of at least
+/// `window_bytes`, corresponding to `buffer`. `record` cannot overlap that mapping.
+/// `call` must finish the original synchronous invocation and
 /// return its custody before success or a canonical provider rejection; on transport/custody
 /// error no later access, abort, or replay is permitted. No owner-page reference may span IPC.
 pub(crate) unsafe fn raw_put_object(
@@ -220,8 +221,13 @@ pub(crate) unsafe fn raw_put_object(
     record: &[u8],
     buffer: RawHandle,
     owner_page: *mut u8,
+    window_bytes: usize,
     call: &mut impl FnMut(Request) -> Result<RawStoreServiceReply, RawCallError>,
 ) -> Result<u64, RawCallError> {
+    if window_bytes == 0 || window_bytes > shared::raw_store::RAW_STORE_MAX_TRANSFER_BYTES as usize
+    {
+        return Err(RawCallError::Body);
+    }
     let total = record.len() as u64;
     let reply = call(Request::BeginObjectPut {
         operation_id,
@@ -234,7 +240,7 @@ pub(crate) unsafe fn raw_put_object(
         return Err(RawCallError::Body);
     }
     while prefix < total {
-        let chunk = core::cmp::min(RAW_STORE_PAGE_BYTES as u64, total - prefix) as usize;
+        let chunk = core::cmp::min(window_bytes as u64, total - prefix) as usize;
         // SAFETY: the exclusive Ordinary owner mapping is live and no invocation is outstanding.
         unsafe {
             core::ptr::copy_nonoverlapping(

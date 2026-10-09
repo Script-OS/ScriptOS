@@ -112,8 +112,8 @@ def checked_bounds(graph, sysroot, repo):
         # Pin the whole name-binding closure, including imports, module/cfg selection
         # and Cargo crate identities. Function-only or declaration-only hashes are insufficient.
         audit_fingerprints = {
-            repo / 'crates/system-services/src/audit_persistence.rs': '6214ea0a7d339e0fa4b7ae98811ec7b6ca9e0b82f3bf9a2827c31772192441d9',
-            repo / 'crates/shared/src/system_boot.rs': 'ab506f5c107fd4786c76c78a7cfd0da2c891b87c9c23ba9c51fbda2c933d38f5',
+            repo / 'crates/system-services/src/audit_persistence.rs': '9a47efb45a0c35115d846daa015d559c09e81ab35fb6c4d6f4fadcf782e8298e',
+            repo / 'crates/shared/src/system_boot.rs': 'be11fd9591ce08a66f326085f558f0ca0e68bf4a6442eee55291e8bf5ee543f7',
             repo / 'crates/shared/src/lib.rs': '14945da0ad769eb168caa66bb1f04f68dd71e74210782db941394ed1f8c813ef',
             repo / 'crates/system-services/src/lib.rs': 'd051d223729dbc2ea0ade5346e267bb509df766dd1dde1fbb5db3859d49be555',
             repo / 'crates/shared/Cargo.toml': '7fbbb73d8f9b555f9b33c559fce096dbb69bd7d52f9e7c61b7e9c96e575bab9d',

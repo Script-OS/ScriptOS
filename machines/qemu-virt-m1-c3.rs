@@ -1129,7 +1129,7 @@ pub const fn m1_audit_raw_bulk_profile(
         profile_key: boot::M1_AUDIT_RAW_PROFILE_KEY,
         owner_mapping_index,
         endpoint_client_slot: boot::M1_AUDIT_RAW_CLIENT_SLOT,
-        page_count: 1,
+        page_count: boot::M1_AUDIT_RAW_PAGE_COUNT,
         mode: MachineBulkBufferMode::WriteTransferred,
         buffer_operation_budget: 1,
         buffer_deadline_window_ticks: u64::MAX / 2,

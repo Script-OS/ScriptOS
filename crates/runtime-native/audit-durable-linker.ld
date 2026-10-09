@@ -52,10 +52,10 @@ SECTIONS
     . = ALIGN(4K);
     .scriptos.audit.raw (NOLOAD) : ALIGN(4K) {
         __scriptos_m1_audit_raw_start = ABSOLUTE(.);
-        . += 4096;
+        . += 65536;
     } :audit_raw
-    ASSERT(SIZEOF(.scriptos.audit.raw) == 4096,
-           "SYSTEM Audit requires one exact RawStore owner page")
+    ASSERT(SIZEOF(.scriptos.audit.raw) == 65536,
+           "SYSTEM Audit requires one exact 16-page RawStore owner window")
 
     . = ALIGN(4K);
     __scriptos_native_image_end = .;

@@ -10,6 +10,7 @@ use shared::raw_store_service::{
     RawStoreEndpointRequest as Request, RawStoreServiceReply, RawStoreSessionObservation,
     RAW_STORE_SESSION_OBSERVATION_BYTES,
 };
+use shared::system_boot::M1_AUDIT_RAW_WINDOW_BYTES;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
@@ -157,7 +158,7 @@ pub fn acquire_window(
         1,
         M1_AUDIT_RAW_PROFILE_KEY,
         gva,
-        RAW_STORE_PAGE_BYTES as u64,
+        M1_AUDIT_RAW_WINDOW_BYTES as u64,
         execute,
     )
 }
@@ -285,7 +286,8 @@ pub fn invoke_collecting(
 ///
 /// # Safety
 /// The arguments identify this Audit root's machine-approved domain/workspace/Audit role and current
-/// BootGeneration. `owner_page` is its exact live aligned exclusive Ordinary MM page for `buffer`;
+/// BootGeneration. `owner_page` is the exact live, aligned, exclusive Ordinary MM mapping of
+/// `M1_AUDIT_RAW_WINDOW_BYTES` for `buffer`;
 /// `call` executes only the original synchronous Raw
 /// requests and restores custody on success; errors forbid subsequent page access or replay.
 pub unsafe fn recover(
@@ -351,8 +353,8 @@ pub unsafe fn recover(
 /// The lower writer aborts only a canonical Chunk rejection after original custody returns.
 ///
 /// # Safety
-/// Same authenticated domain, owner-page and callback contract as `recover`. `record` is private,
-/// immutable during every call, and cannot overlap the owner page. `previous` is the last Head
+/// Same authenticated domain, owner-window and callback contract as `recover`. `record` is private,
+/// immutable during every call, and cannot overlap the owner window. `previous` is the last Head
 /// recovered/published by this unique Audit owner. No owner-page reference may span IPC.
 pub unsafe fn persist(
     stream: Stream,
@@ -406,7 +408,15 @@ pub unsafe fn persist(
     }
     let operation = boot_invocation::raw_next_operation(session.anchor_generation())?;
     let commit_anchor = unsafe {
-        boot_invocation::raw_put_object(operation, object_id, record, buffer, owner_page, call)
+        boot_invocation::raw_put_object(
+            operation,
+            object_id,
+            record,
+            buffer,
+            owner_page,
+            M1_AUDIT_RAW_WINDOW_BYTES,
+            call,
+        )
     }?;
     let (expected_id, expected_sequence) = expected.unwrap_or(([0; 32], 0));
     let reply = call(Request::CompareExchangeRef {
@@ -466,8 +476,8 @@ unsafe fn read_batch(
     let mut total = None;
     let mut offset = 0usize;
     loop {
-        let chunk = total.map_or(RAW_STORE_PAGE_BYTES, |total: usize| {
-            core::cmp::min(RAW_STORE_PAGE_BYTES, total - offset)
+        let chunk = total.map_or(M1_AUDIT_RAW_WINDOW_BYTES, |total: usize| {
+            core::cmp::min(M1_AUDIT_RAW_WINDOW_BYTES, total - offset)
         });
         let reply = call(Request::ReadObjectRange {
             object_id: boot_invocation::raw_words(object_id),

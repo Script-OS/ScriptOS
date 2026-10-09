@@ -1501,7 +1501,7 @@ impl C3SystemRootArtifact {
                     .map_err(|_| C3SystemRootBuildError::InvalidPlan)?;
                 if !mapping_is_exact_zeroed_rw(
                     mapping,
-                    1,
+                    u64::from(shared::system_boot::M1_AUDIT_RAW_PAGE_COUNT),
                     shared::memory_security::MemorySecurityClass::Ordinary,
                 ) {
                     return Err(C3SystemRootBuildError::InvalidMachineProfile);
@@ -4159,7 +4159,7 @@ mod tests {
         let owner = plan.mapping(owner_index as usize).unwrap();
         assert!(mapping_is_exact_zeroed_rw(
             owner,
-            1,
+            u64::from(shared::system_boot::M1_AUDIT_RAW_PAGE_COUNT),
             shared::memory_security::MemorySecurityClass::Ordinary
         ));
         assert!(artifact.machine_boot_root_profile().is_err());
@@ -4225,8 +4225,19 @@ mod tests {
                         == raw
             })
             .unwrap();
-        // Actual compiled page: reject enlarged, executable, read-only or file-backed variants.
-        for (field, value, length) in [(40, 8192u64, 8usize), (4, 7, 4), (4, 4, 4), (32, 1, 8)] {
+        // Actual compiled window: reject shortened, enlarged, executable, read-only or
+        // file-backed variants before approving the exact owner mapping.
+        for (field, value, length) in [
+            (40, 4096u64, 8usize),
+            (
+                40,
+                shared::system_boot::M1_AUDIT_RAW_WINDOW_BYTES as u64 + 4096,
+                8,
+            ),
+            (4, 7, 4),
+            (4, 4, 4),
+            (32, 1, 8),
+        ] {
             let mut changed = elf.clone();
             changed[header + field..header + field + length]
                 .copy_from_slice(&value.to_le_bytes()[..length]);

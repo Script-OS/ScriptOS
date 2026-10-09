@@ -141,6 +141,15 @@ pub const M1_AUDIT_RAW_PROFILE_KEY: BulkBufferProfileKey = match BulkBufferProfi
     Some(key) => key,
     None => panic!("Audit's owner profile key is nonzero"),
 };
+/// One complete immutable batch fits the existing Raw maximum transfer. This owner mapping
+/// remains separate from the spool and Raw's physical page/block buffers.
+pub const M1_AUDIT_RAW_PAGE_COUNT: u32 = 16;
+pub const M1_AUDIT_RAW_WINDOW_BYTES: usize =
+    M1_AUDIT_RAW_PAGE_COUNT as usize * crate::raw_store::RAW_STORE_PAGE_BYTES;
+const _: () =
+    assert!(M1_AUDIT_RAW_WINDOW_BYTES == crate::raw_store::RAW_STORE_MAX_TRANSFER_BYTES as usize);
+#[cfg(feature = "raw-store-format")]
+const _: () = assert!(crate::audit_checkpoint::MAX_BYTES <= M1_AUDIT_RAW_WINDOW_BYTES);
 pub const M1_AUDIT_CALL_DEADLINE_TICKS: u64 = 100_000_000_000;
 pub const M1_AUDIT_IDLE_TICKS: u64 = 1_000_000;
 pub const M1_AUDIT_RAW_OPERATIONS: [crate::kernel_abi::OperationId; 9] = [
@@ -201,7 +210,7 @@ pub fn m1_audit_ready_contract_digest(
     profile: crate::boot_policy::M1RawStoreRootBuildProfile,
 ) -> [u8; 32] {
     let mut hash = blake3::Hasher::new();
-    hash.update(b"ScriptOS M1 SYSTEM Audit collecting v2\0");
+    hash.update(b"ScriptOS M1 SYSTEM Audit collecting v3\0");
     hash.update(&M1_AUDIT_ENTRY_CONTRACT_ID.bytes());
     let binding = profile
         .boot_binding(crate::boot_policy::M1RawStoreCaller::SystemAudit)
@@ -222,7 +231,7 @@ pub fn m1_audit_ready_contract_digest(
             .0
             .to_le_bytes(),
     );
-    hash.update(&4096u64.to_le_bytes());
+    hash.update(&(M1_AUDIT_RAW_WINDOW_BYTES as u64).to_le_bytes());
     hash.update(&[MachineBulkBufferMode::WriteTransferred as u8]);
     hash.update(&M1_AUDIT_SPOOL_BYTES.to_le_bytes());
     hash.update(&AUDIT_SPOOL_RECORD_CAPACITY.to_le_bytes());

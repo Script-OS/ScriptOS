@@ -168,11 +168,11 @@ fn words_ref(raw: [u64; 4]) -> [u8; 32] {
 }
 
 #[repr(align(4096))]
-struct Page([u8; RAW_STORE_PAGE_BYTES]);
+struct Window([u8; M1_AUDIT_RAW_WINDOW_BYTES]);
 
 #[derive(Clone, Copy)]
 enum ReadReplyFault {
-    /// A self-consistent total for this individual request, used to inject cross-range drift.
+    /// A self-consistent Raw total that may disagree with the immutable batch header.
     Total(u64),
     /// Raw inline words passed to the original request-bound decoder, for invalid short/long reads.
     Words([u64; 2]),
@@ -302,7 +302,7 @@ impl Fake {
                 // fake's physical copy to bytes actually present in its object.
                 let copy_len = (inline_words[1] as usize)
                     .min(object.1.len().saturating_sub(start))
-                    .min(RAW_STORE_PAGE_BYTES);
+                    .min(M1_AUDIT_RAW_WINDOW_BYTES);
                 if copy_len != 0 {
                     unsafe {
                         core::ptr::copy_nonoverlapping(
@@ -398,7 +398,7 @@ unsafe fn persist_with(
     stream: Stream,
     previous: Option<Head>,
     bytes: &[u8],
-    page: &mut Page,
+    page: &mut Window,
     fake: &mut Fake,
 ) -> Result<Committed, Error> {
     unsafe {
@@ -413,7 +413,7 @@ unsafe fn persist_with(
     }
 }
 
-unsafe fn recover_with(page: &Page, fake: &mut Fake) -> Result<Recovered, Error> {
+unsafe fn recover_with(page: &Window, fake: &mut Fake) -> Result<Recovered, Error> {
     unsafe {
         recover(
             RawStoreDomainId::new(DOMAIN).unwrap(),
@@ -429,7 +429,7 @@ unsafe fn recover_with(page: &Page, fake: &mut Fake) -> Result<Recovered, Error>
 
 #[test]
 fn withdrawn_only_batch_uses_original_durable_commit_and_exact_head() {
-    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let mut page = Window([0; M1_AUDIT_RAW_WINDOW_BYTES]);
     let mut fake = Fake::new(page.0.as_mut_ptr(), 1);
     let bytes = batch(stream(1), None, 0, 0, 7);
     let id = raw_store_object_id(&bytes);
@@ -488,13 +488,13 @@ fn withdrawn_only_batch_uses_original_durable_commit_and_exact_head() {
 #[test]
 fn every_unknown_effect_request_failure_stops_without_retry_abort_cas_or_ack_token() {
     let bytes = batch(stream(1), None, 0, 1, 1);
-    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let mut page = Window([0; M1_AUDIT_RAW_WINDOW_BYTES]);
     let mut baseline = Fake::new(page.0.as_mut_ptr(), 1);
     unsafe { persist_with(stream(1), None, &bytes, &mut page, &mut baseline) }.unwrap();
     let operation_count = baseline.requests.len();
 
     for fail_at in 0..operation_count {
-        let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+        let mut page = Window([0; M1_AUDIT_RAW_WINDOW_BYTES]);
         let mut fake = Fake::new(page.0.as_mut_ptr(), 1);
         fake.fail_at = Some(fail_at);
         assert!(unsafe { persist_with(stream(1), None, &bytes, &mut page, &mut fake) }.is_err());
@@ -525,14 +525,14 @@ fn every_unknown_effect_request_failure_stops_without_retry_abort_cas_or_ack_tok
 fn cas_conflict_and_final_head_drift_leave_objects_unreferenced() {
     let bytes = batch(stream(1), None, 0, 1, 0);
     let id = raw_store_object_id(&bytes);
-    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let mut page = Window([0; M1_AUDIT_RAW_WINDOW_BYTES]);
     let mut conflict = Fake::new(page.0.as_mut_ptr(), 1);
     conflict.cas_conflict = true;
     assert!(unsafe { persist_with(stream(1), None, &bytes, &mut page, &mut conflict) }.is_err());
     assert_eq!(conflict.durable_objects, vec![(id, bytes.clone())]);
     assert!(conflict.durable_ref.is_none());
 
-    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let mut page = Window([0; M1_AUDIT_RAW_WINDOW_BYTES]);
     let mut drift = Fake::new(page.0.as_mut_ptr(), 1);
     // The test driver below mutates the Ref just after the successful CAS acknowledgement is
     // observed and before the persistence code's final Ref read. A caller wrapper models that.
@@ -566,7 +566,7 @@ fn recovery_ignores_orphans_checks_exact_object_and_mount_scope_and_accepts_lost
     let prior_stream = stream(1);
     let bytes = batch(prior_stream, None, 0, 1, 1);
     let id = raw_store_object_id(&bytes);
-    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let mut page = Window([0; M1_AUDIT_RAW_WINDOW_BYTES]);
     let mut orphan = Fake::new(page.0.as_mut_ptr(), 2);
     orphan.durable_objects.push((id, bytes.clone()));
     let fresh = unsafe { recover_with(&page, &mut orphan) }.unwrap();
@@ -633,13 +633,13 @@ fn recovery_ignores_orphans_checks_exact_object_and_mount_scope_and_accepts_lost
         // Scope/session edits produce a different raw object hash; store the exact changed bytes
         // under their actual digest so the rejection exercises header scope and mount ordering.
         let bad_id = raw_store_object_id(&candidate);
-        let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+        let mut page = Window([0; M1_AUDIT_RAW_WINDOW_BYTES]);
         let mut bad = Fake::new(page.0.as_mut_ptr(), 2).with_head(bad_id, BASE_ANCHOR + 4);
         bad.durable_objects.push((bad_id, candidate));
         assert!(unsafe { recover_with(&page, &mut bad) }.is_err());
     }
 
-    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let mut page = Window([0; M1_AUDIT_RAW_WINDOW_BYTES]);
     let mut wrong_hash = Fake::new(page.0.as_mut_ptr(), 2).with_head(id, BASE_ANCHOR + 4);
     let mut valid_but_different = bytes;
     valid_but_different[72..80].copy_from_slice(&(BOOT + 1).to_le_bytes());
@@ -650,7 +650,7 @@ fn recovery_ignores_orphans_checks_exact_object_and_mount_scope_and_accepts_lost
 
 #[test]
 fn subsequent_batch_uses_previous_cut_and_new_stream_restarts_at_zero() {
-    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let mut page = Window([0; M1_AUDIT_RAW_WINDOW_BYTES]);
     let mut fake = Fake::new(page.0.as_mut_ptr(), 1);
     let first = batch(stream(1), None, 0, 2, 3);
     let first_commit =
@@ -711,11 +711,13 @@ fn subsequent_batch_uses_previous_cut_and_new_stream_restarts_at_zero() {
 }
 
 #[test]
-fn multi_page_batch_uses_one_put_and_full_readback_on_new_mount() {
-    let bytes = batch(stream(1), None, 0, 9, 2);
+fn maximum_batch_uses_one_window_chunk_and_complete_range_on_new_mount() {
+    let bytes = batch(stream(1), None, 0, audit_checkpoint::MAX_RECORDS as u32, 0);
+    assert_eq!(bytes.len(), 65_136);
+    assert!(bytes.len() <= M1_AUDIT_RAW_WINDOW_BYTES);
     assert!(bytes.len() > RAW_STORE_PAGE_BYTES);
     let id = raw_store_object_id(&bytes);
-    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let mut page = Window([0xa5; M1_AUDIT_RAW_WINDOW_BYTES]);
     let mut fake = Fake::new(page.0.as_mut_ptr(), 1);
     let committed = unsafe { persist_with(stream(1), None, &bytes, &mut page, &mut fake) }.unwrap();
     assert_eq!(committed.head().reference().0, id);
@@ -725,7 +727,7 @@ fn multi_page_batch_uses_one_put_and_full_readback_on_new_mount() {
             .iter()
             .filter(|r| matches!(r, Request::WriteObjectChunk { .. }))
             .count(),
-        2
+        1
     );
     assert_eq!(
         fake.requests
@@ -745,8 +747,9 @@ fn multi_page_batch_uses_one_put_and_full_readback_on_new_mount() {
             .iter()
             .filter(|r| matches!(r, Request::ReadObjectRange { .. }))
             .count(),
-        2
+        1
     );
+    assert!(page.0[bytes.len()..].iter().all(|byte| *byte == 0xa5));
     let begin_id = fake
         .requests
         .iter()
@@ -808,7 +811,7 @@ fn assert_recovery_rejected_without_write_or_followup(
 }
 
 #[test]
-fn recovery_rejects_canonical_header_and_cross_range_total_mismatches() {
+fn recovery_rejects_canonical_header_and_raw_total_mismatches() {
     let valid = batch(stream(1), None, 0, 9, 2);
     let id = raw_store_object_id(&valid);
 
@@ -816,33 +819,31 @@ fn recovery_rejects_canonical_header_and_cross_range_total_mismatches() {
     // disagrees with the exact RawStore object length.
     let mut malformed_header = valid.clone();
     malformed_header[12..16].copy_from_slice(&((valid.len() as u32) + 1).to_le_bytes());
-    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let mut page = Window([0; M1_AUDIT_RAW_WINDOW_BYTES]);
     let mut header_fake = Fake::new(page.0.as_mut_ptr(), 2).with_head(id, BASE_ANCHOR);
     header_fake.durable_objects.push((id, malformed_header));
     let result = unsafe { recover_with(&page, &mut header_fake) };
     assert_recovery_rejected_without_write_or_followup(result, &header_fake, 1);
 
-    // Both range replies are individually canonical: range 2 reports the exact number of bytes
-    // implied by its own changed total. read_batch must reject drift against range 1 immediately.
-    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    // The Raw reply is individually canonical for its reported total. The complete batch
+    // header must still agree with that total before any Head-stability read.
+    let mut page = Window([0; M1_AUDIT_RAW_WINDOW_BYTES]);
     let mut total_fake = Fake::new(page.0.as_mut_ptr(), 2).with_head(id, BASE_ANCHOR);
     total_fake.durable_objects.push((id, valid.clone()));
-    total_fake.read_reply_fault = Some((1, ReadReplyFault::Total(valid.len() as u64 - 100)));
+    total_fake.read_reply_fault = Some((0, ReadReplyFault::Total(valid.len() as u64 - 100)));
     let result = unsafe { recover_with(&page, &mut total_fake) };
-    assert_recovery_rejected_without_write_or_followup(result, &total_fake, 2);
+    assert_recovery_rejected_without_write_or_followup(result, &total_fake, 1);
 }
 
 #[test]
-fn recovery_short_and_overread_tail_replies_fail_the_original_protocol_decoder() {
+fn recovery_short_and_overread_window_replies_fail_the_original_protocol_decoder() {
     let valid = batch(stream(1), None, 0, 9, 2);
     let id = raw_store_object_id(&valid);
-    let tail_bytes = valid.len() - RAW_STORE_PAGE_BYTES;
-
-    for copied in [tail_bytes as u64 - 1, tail_bytes as u64 + 1] {
-        let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    for copied in [valid.len() as u64 - 1, valid.len() as u64 + 1] {
+        let mut page = Window([0; M1_AUDIT_RAW_WINDOW_BYTES]);
         let mut fake = Fake::new(page.0.as_mut_ptr(), 2).with_head(id, BASE_ANCHOR);
         fake.durable_objects.push((id, valid.clone()));
-        fake.read_reply_fault = Some((1, ReadReplyFault::Words([valid.len() as u64, copied])));
+        fake.read_reply_fault = Some((0, ReadReplyFault::Words([valid.len() as u64, copied])));
         let result = unsafe { recover_with(&page, &mut fake) };
         assert!(matches!(
             result,
@@ -852,8 +853,30 @@ fn recovery_short_and_overread_tail_replies_fail_the_original_protocol_decoder()
         ));
         // Short/overread counts are request-shape protocol errors. They never become a fake
         // RawStoreServiceReply and recover cannot inspect the page or issue more operations.
-        assert_recovery_rejected_without_write_or_followup(result, &fake, 2);
+        assert_recovery_rejected_without_write_or_followup(result, &fake, 1);
     }
+}
+
+#[test]
+fn recovery_checks_complete_window_tail_and_exact_object_id_before_final_ref() {
+    let valid = batch(stream(1), None, 0, audit_checkpoint::MAX_RECORDS as u32, 0);
+    let id = raw_store_object_id(&valid);
+    let mut corrupted = valid.clone();
+    *corrupted.last_mut().unwrap() ^= 1;
+    let mut window = Window([0; M1_AUDIT_RAW_WINDOW_BYTES]);
+    let mut fake = Fake::new(window.0.as_mut_ptr(), 2).with_head(id, BASE_ANCHOR);
+    fake.durable_objects.push((id, corrupted));
+    let result = unsafe { recover_with(&window, &mut fake) };
+    assert_recovery_rejected_without_write_or_followup(result, &fake, 1);
+
+    // A fully canonical batch does not authorize another claimed Raw ObjectID.
+    let wrong_id = [0x91; 32];
+    let mut window = Window([0; M1_AUDIT_RAW_WINDOW_BYTES]);
+    let mut fake = Fake::new(window.0.as_mut_ptr(), 2).with_head(wrong_id, BASE_ANCHOR);
+    fake.durable_objects.push((wrong_id, valid));
+    let result = unsafe { recover_with(&window, &mut fake) };
+    assert!(matches!(result, Err(Error::Source(RawCallError::Body))));
+    assert_recovery_rejected_without_write_or_followup(result, &fake, 1);
 }
 
 #[test]

@@ -333,6 +333,7 @@ pub(crate) unsafe fn persist_with(
             record,
             buffer,
             owner_page,
+            RAW_STORE_PAGE_BYTES,
             &mut *call.borrow_mut(),
         )
     }
