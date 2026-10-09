@@ -15754,10 +15754,6 @@ impl<
             address_space,
             abi_revision,
         ) = match self.permits[permit_slot] {
-            PermitSlot::Consumed {
-                target_finalized: true,
-                ..
-            } => return Err(KernelStatus::StalePermit),
             PermitSlot::Consumed { fact, .. } => {
                 return Ok(CommitPlan {
                     inner: CommitPlanInner::AlreadyCommitted(fact),
@@ -41322,14 +41318,72 @@ mod tests {
                 auth.preflight_terminal_start_permit_observation(permit),
                 Ok(())
             );
+            // The real typed D90 final release above finalized this target, but
+            // the caller still owns the exact open StartPermit observation.
+            // Replaying Commit through that observation must return the original
+            // fact without another publication or authority refund.
+            let process_slot = fact.process.slot as usize;
+            let thread_slot = fact.thread.slot as usize;
             assert!(matches!(
-                auth.start_commit_preflight(
+                auth.processes[process_slot],
+                ProcessSlot::Vacant { next_generation }
+                    if next_generation == fact.process.generation + 1
+            ));
+            assert!(matches!(
+                auth.threads[thread_slot],
+                ThreadSlot::Vacant { next_generation }
+                    if next_generation == fact.thread.generation + 1
+            ));
+            let snapshot_before_retry = source.snapshot_id();
+            let sequence_before_retry = auth.start_commit_sequence;
+            let usage_before_retry = auth.authority_usage(authority).unwrap();
+            let external_before_retry = (external.retains, external.releases);
+            let retry_plan = auth
+                .start_commit_preflight(
                     &mut source,
                     permit,
                     &mut external,
                     Deadline::new(50, 3),
+                )
+                .expect("the exact finalized observation remains a legal idempotent retry");
+            let retry_fact = auth.commit_start(&mut source, retry_plan);
+            assert_eq!(retry_fact, fact);
+            assert_eq!(
+                route_start_commit(
+                    &mut auth,
+                    &mut source,
+                    &mut external,
+                    cap_invoke_request(permit_raw, OP_START_COMMIT, RawHandle::INVALID),
+                    Deadline::new(50, 3),
                 ),
-                Err(KernelStatus::StalePermit)
+                Ok([
+                    shared::kernel_abi::START_COMMIT_OUTCOME_STARTED,
+                    fact.lifecycle_epoch.raw(),
+                    fact.start_commit_sequence,
+                ])
+            );
+            assert_eq!(auth.start_commit_sequence, sequence_before_retry);
+            assert_eq!(source.snapshot_id(), snapshot_before_retry);
+            assert_eq!(auth.authority_usage(authority), Ok(usage_before_retry));
+            assert_eq!((external.retains, external.releases), external_before_retry);
+            assert!(matches!(
+                auth.permits[permit.slot as usize],
+                PermitSlot::Consumed {
+                    fact: retained,
+                    observation_open: true,
+                    target_finalized: true,
+                    ..
+                } if retained == fact
+            ));
+            assert!(matches!(
+                auth.processes[process_slot],
+                ProcessSlot::Vacant { next_generation }
+                    if next_generation == fact.process.generation + 1
+            ));
+            assert!(matches!(
+                auth.threads[thread_slot],
+                ThreadSlot::Vacant { next_generation }
+                    if next_generation == fact.thread.generation + 1
             ));
             assert_eq!(
                 source
@@ -41365,6 +41419,25 @@ mod tests {
             assert_eq!(
                 route_close_start_permit(&mut auth, &mut source, &mut external, request),
                 Ok([0, 0, 0])
+            );
+            assert!(matches!(
+                auth.start_commit_preflight(
+                    &mut source,
+                    permit,
+                    &mut external,
+                    Deadline::new(50, 3),
+                ),
+                Err(KernelStatus::StalePermit)
+            ));
+            assert_eq!(
+                route_start_commit(
+                    &mut auth,
+                    &mut source,
+                    &mut external,
+                    cap_invoke_request(permit_raw, OP_START_COMMIT, RawHandle::INVALID),
+                    Deadline::new(50, 3),
+                ),
+                Err(KernelStatus::StaleHandle)
             );
         }
         assert_eq!(
