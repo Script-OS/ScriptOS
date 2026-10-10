@@ -35,4 +35,6 @@ Root terminal reader **49156 bytes / 54917af8078e4b7edfbcc3e682860e106b813ce2c4e
 
 不可变 metadata 归档位于 `/Users/lordcasser/workspace/scriptos-evidence/a3-raw-block-start-20261011-v1`：`metadata.tar.gz` **226953 bytes / f2f84728cfdb1d59062f161de67129f7a00530b6958e44f2da5bcb389f201359**；`manifest.json` **10511 bytes / 65a876e1d6f2e59753713f45824be66f9e8365f1218196466bca5e37a8d324a3**。28 members / 2182452 metadata bytes 逐项核原路径字节、SHA、mode、gzip CRC/EOF 与 tar 零尾。只归档原日志、request/receipt、public sidecars；host/Native 资源 metadata 引用已完整保全的 C5 base 归档。source/tool/raw/ELF 身体不镜像，原处保留完整事实。
 
+独立最终 terminal/SDK/归档 gate 完整复读同 786 输入、exact12 输出、五 sidecars、39 SDK 输入/32 retained 和 28 metadata members 通过；receipt **2770 bytes / 32ed5aac0509d03b3126eb3bd9e26ad5cc5ff78cae721de112361a203ea5a2a9**。Root 独立归档 reader receipt **730 bytes / 35164b037b2494e2f41bdc25f4c0e42da1e1a9dc1ab1fea78b9a6a67cf56aab3**；原 Guest/compiler/SDK/reader 均未重跑。
+
 只关闭 2.3d.12 的阶段分类与有限实际 Write 恢复。该 Native 窗口没有 Flush Start refusal，不声称两种 refusal 都被实际观测；没有读取 descriptor 私有内容、Invocation result 或证明完整 Block terminal custody。观察器为 C3 增补版本，未声称未修改的原 strict driver 验收。C5 writer、整局压力/预留、普通启动、F1/NORMAL/M1 另按原任务验收。
