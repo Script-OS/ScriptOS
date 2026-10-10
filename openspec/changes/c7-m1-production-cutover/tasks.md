@@ -1,6 +1,6 @@
 # Tasks: 正式runtime切换与M1复验
 
-> 当前窗口只完成设计交接；以下勾选不代表wire、代码、资源预算、guest或M1完成。未来实施步骤在[implementation-plan.md](implementation-plan.md)，领取前投影当前切片并检查umbrella phase。不得因本文件设计清单已完成就归档本change。
+> 本change包含设计交接及有限的原启动回滚修复；勾选仅代表对应项写明的范围与证据。完整正式runtime切换、Guest、C7与M1仍开放。后续实施步骤在[implementation-plan.md](implementation-plan.md)，领取前投影当前切片并检查umbrella phase。不得因设计清单或有限修复已完成就归档本change。
 
 ## 1. Design handoff
 

@@ -29,8 +29,8 @@ mint后后续producer失败、全部producer prepared abort、含stream的BootSt
 SHA-256 `5ef30f75d59ecf0c660caf1216691da9b2646c3799145c35ab04e4e925619415`。
 11个原文件均完整读取并配对核字节/摘要，receipt原样另存于外部
 `/Users/lordcasser/workspace/scriptos-evidence/c5-native-system-authority-20261011-v1/debt-review/owner-review-v212.json`。
-该审查未执行产品测试或VM；当前boot_generation的已读回滚fixture没有stream，不能
-代签这个分支。正常SYSTEM9成功门和既有历史证据保持，完整F1/F2/M1继续开放。
+该审查未执行产品测试或VM；登记时boot_generation的已读回滚fixture没有stream，故该
+历史回执不能代签新增stream测试。正常SYSTEM9成功门和既有历史证据保持，完整F1/F2/M1继续开放。
 
 ## 2026-10-11 独立修复
 
