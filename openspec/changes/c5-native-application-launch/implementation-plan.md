@@ -92,11 +92,11 @@ Window/Related/Workspace/Action/LoadPlan 的 producer、importer 和摘要 domai
 
 | 项目 | 合同 |
 |---|---|
-| 前置 | F2、D3、E2/E3、C4；D4组织首次登录 |
+| 前置 | F2、D3、E2/E3、C4；机制接口和admission出口具备后，与D4及G1最小原shell consumer同批实现，D4组织首次登录 |
 | 交付与提交点 | 同一launch路径消费真实admission、当前Assembly/Action、namespace、EnvView与stdio，启动普通shell及小应用。/bin仅ActionView；初始User/Workspace从密封context，startup display字段无权威。heap/stack沿ordinary MM commitments。 |
 | 拒绝/失败/恢复 | 用户不能请求SYSTEM grants或重放admission；wrong namespace/env/旧Action权限撤销拒绝；执行未知结果查询原LaunchOperation，不重复启动。 |
-| 必须验收 | T3实际认证用户single-member返回结果/Completion、heap合法fault与guard拒绝；T4用户崩溃仅原owner D90、无BootRoot依赖。 |
-| 交接给 | G1/G2、F4/F5；D4出口 |
+| 必须验收 | 与D4/G1使用同一真实shell联合验收：T3实际认证用户single-member返回结果/Completion、heap合法fault与guard拒绝；T4用户崩溃仅原owner D90、无BootRoot依赖。三者分别满足各自全部门后才关闭各自切片。 |
+| 交接给 | D4/G1联合验收出口、G2、F4/F5 |
 
 ### F4 — Promote、Assembly激活及版本投影
 

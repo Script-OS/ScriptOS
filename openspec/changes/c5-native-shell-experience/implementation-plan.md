@@ -19,11 +19,13 @@
 
 | 项目 | 合同 |
 |---|---|
-| 前置 | D4/F3、C4；语法可先host开发 |
+| 前置 | C4/F1/F2/E2/E3机制接口及D3 admission出口具备后，G1最小原shell consumer与D4/F3同批实现；语法可先host开发 |
 | 交付与提交点 | 按InteractiveShellEntryContract校验StartupData/slots、发ControllerReady。parser固定word/单双引号/转义/$NAME/pipe/三种重定向，记录quote对展开的影响（单引号literal，双引号允许env）。builtin仅help/cd/export/exit；空变量展开仍有界，不做glob/substitution/jobs。 |
 | 拒绝/失败/恢复 | 坏引用/空pipeline/不支持操作明确报错；parse不产生capability；exec前必须Action lookup；秘密不入history。 |
-| 必须验收 | T1语法/UTF-8或raw bytes既有字符串边界与限额；T3真实键盘命令、未Ready无输入、exit返回可信登录。 |
+| 必须验收 | 与D4/F3使用同一真实shell联合验收：T1语法/UTF-8或raw bytes既有字符串边界与限额；T3真实认证后键盘命令、未Ready无输入、exit/relogin返回可信登录。三者分别满足各自全部门后才关闭各自切片。 |
 | 交接给 | G2/G3 |
+
+上述领取顺序修正关闭原[G1交接环审计项](tasks.md#2-g1交接顺序)，不改变普通Start、admission、ControllerReady、namespace/env/stdio或失败清理合同，见[有限文档证据](evidence/20261010-g1-handoff-cycle.md)。没有第二shell、probe或新owner；G1/D4/F3的真实实现与联验仍未交付。
 
 ### G2 — 文件、环境与包命令consumer
 

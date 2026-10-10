@@ -53,11 +53,11 @@
 
 | 项目 | 合同 |
 |---|---|
-| 前置 | A4、B4、C4、D3、E2/E3、F2；F3复用同一路径作用户验收 |
+| 前置 | A4、B4、C4、D3、E2/E3、F2；机制接口和admission出口具备后，与F3及G1最小原shell consumer同批实现 |
 | 交付与提交点 | Terminal核两侧checkpoint/支持服务后开门；每attempt Verify→admission→normal assembler namespace/env/stdio准备→shell StartCommit→ControllerReady→attach。首shell用machine批准immutable包；不等用户Promote能力。逐阶段保存原operation并可查询结果。 |
 | 拒绝/失败/恢复 | pre-Start撤准备、post-Start走D90；登录/启动失败清秘密回可信入口；shell exit关闭session/overlay及BoundToLauncher子项后回登录，不关机或自动重启shell。 |
-| 必须验收 | T3首次真实用户登录/命令/exit/relogin；T4每交接处失败与reply-loss无双Start/旧输入；T6重启重新认证，缺任一门不得启动用户。 |
-| 交接给 | F3用户验收、G、J1 |
+| 必须验收 | 与F3/G1使用同一真实shell联合验收：T3首次真实用户登录/命令/exit/relogin；T4每交接处失败与reply-loss无双Start/旧输入；T6重启重新认证，缺任一门不得启动用户。三者分别满足各自全部门后才关闭各自切片。 |
+| 交接给 | F3/G1联合验收出口、G2/G3、J1 |
 
 ## Exit and evidence
 

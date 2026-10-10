@@ -32,8 +32,8 @@ H-R物理回收不计入上述M1切片；其独立proposal保留，不能借E/H�
 | 0：规格与纯机制 | A1、B1、C1；E1/F1/BP1/H1/I1的codec部分；D1秘密合同 | D139和对应已有审计债务的合同/修复；共享ABI注册由一名owner串行分配 | 无guest、无资源实测，不启动普通User |
 | 1：SYSTEM首个普通服务 | B2→F2→BP3的SYSTEM本地部分；BP2初始选择与A2 | B1/F1/BP1/BP2规格；SYSTEM seed真实Ready | 不等待normal、User、VFS或完整BP4；初始配置由受信host provisioning提供 |
 | 2：本机与无用户支持 | B3→B4；C2→C3；E2/E3；A2/A3；D1实际KDF与服务恢复 | SYSTEM F2/BP3可运行；normal支持在B4后接线；各codec先完成 | 服务Ready不等于有真实用户；只SYSTEM ready不能冒充交互门 |
-| 3：真实激活 | C4/A4，D2→D3；BP4全部必需目标；D4与F3共同验收 | normal支持Ready、两侧Audit cut、trusted seat、真实用户提交和admission | 第一shell可用初始包，不要求先完成用户包安装 |
-| 4：日常应用 | G1；F4→F5；G2→G3；E4 | 真实用户single-member闭包、VFS/env/stream | 不用普通shell完成来代签fork或关机 |
+| 3：真实激活与首shell | C4/A4，D2→D3；BP4全部必需目标；D4、F3与G1最小consumer同批实现和联合验收 | normal支持Ready、两侧Audit cut、trusted seat、真实用户提交和admission；C4/F1/F2/E2/E3机制接口及D3 admission出口具备 | 同一真实shell完成认证登录、命令、exit/relogin；首shell可用初始包，不要求先完成用户包安装 |
+| 4：日常应用 | F4→F5；G2→G3；E4 | G1/D4/F3同一真实shell联合验收、真实用户single-member闭包、VFS/env/stream | 不用普通shell完成来代签fork或关机 |
 | 5：持久管理与电源 | H2→H3→H4；I1/I2的机制可与H并行，I3需其管理operation能settle；BP5恢复 | E/F持久owner、用户命令入口、A4 checkpoint/关闭语义 | 物理GC、clone、新用户创建、多VM切换仍不在范围 |
 | 6：完整验收和切换 | J1→J2→J3→K1→K2→K3 | A–I/BP所有M1 consumer出口，审计债务门关闭 | M1不是umbrella FINAL-2完成 |
 
@@ -56,10 +56,10 @@ flowchart TD
     B4 --> A4
     C --> D[enroll与认证admission]
     B4 --> D
-    E --> U[真实User普通launch]
+    E --> U[D4/F3/G1同一真实User shell]
     A4 --> U
     D --> U
-    U --> G[shell与应用]
+    U --> G[G2/G3日常应用]
     G --> H[fork与干净rollback]
     G --> I[关闭与reset]
     H --> J[C6]
