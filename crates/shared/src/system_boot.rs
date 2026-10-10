@@ -3725,7 +3725,7 @@ mod tests {
         #[cfg(feature = "c4-memory-import")]
         assert_eq!(
             (MM_BOOT_IMPORT_MAX_WORDS, MM_BOOT_IMPORT_MAX_BYTES),
-            (78_982, 631_856)
+            (106_630, 853_040)
         );
         assert_eq!(MM_RUNTIME_LAYOUT_MAX_RESERVATIONS, 32);
         assert_eq!(MM_LAYOUT_REGIONS_PER_ROOT, 40);

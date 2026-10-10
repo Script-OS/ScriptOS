@@ -558,6 +558,14 @@ fn input_fixture() -> PackageInputFixture {
 }
 
 fn input_fixture_with_provenance(provenance: Vec<u8>) -> PackageInputFixture {
+    input_fixture_with_bytes(INPUT_MANIFEST, &INPUT_CONTENT, provenance)
+}
+
+fn input_fixture_with_bytes(
+    manifest_bytes: &[u8],
+    content_bytes: &[&[u8]],
+    provenance: Vec<u8>,
+) -> PackageInputFixture {
     use shared::{
         bootstrap_catalog::{self, Action, Catalog},
         package_manifest::{self, PackageManifest},
@@ -566,8 +574,8 @@ fn input_fixture_with_provenance(provenance: Vec<u8>) -> PackageInputFixture {
         raw_store::RAW_STORE_OBJECT_ID_DIGEST_DOMAIN,
     };
 
-    let manifest = PackageManifest::parse(INPUT_MANIFEST).unwrap();
-    let content: Vec<Vec<u8>> = INPUT_CONTENT
+    let manifest = PackageManifest::parse(manifest_bytes).unwrap();
+    let content: Vec<Vec<u8>> = content_bytes
         .iter()
         .take(manifest.counts()[0])
         .map(|bytes| bytes.to_vec())
@@ -592,7 +600,7 @@ fn input_fixture_with_provenance(provenance: Vec<u8>) -> PackageInputFixture {
     let mut record = vec![0; package_record::MAX_BYTES];
     let record_length = package_record::encode(
         &RecordInput {
-            manifest: INPUT_MANIFEST,
+            manifest: manifest_bytes,
             objects: &roots,
             policy_component: &INPUT_POLICY,
             attestation_count: (provenance.len() / shared::build_provenance::BUILD_PROVENANCE_BYTES)
@@ -817,6 +825,209 @@ fn package_inputs_bind_publication_and_check_every_fragmented_content_and_proof_
         &fixture.provenance[fixture.provenance.len() - final_fragment..]
     );
     assert!(page.0[final_fragment..].iter().all(|byte| *byte == 0));
+}
+
+#[test]
+fn package_graph_reconstructs_original_two_node_native_closure_under_one_end() {
+    use package_native_core::dependency_bindings::{
+        ContentBinding, ContentProvider, DependencyBindings, PackageInput,
+    };
+    const PROVIDER_MANIFEST: &[u8] =
+        include_bytes!("../../packaging/tests/fixtures/native-content/provider1.manifest");
+    const PROVIDER_OBJECTS: [&[u8]; 2] = [
+        INPUT_CONTENT[0],
+        include_bytes!("../../packaging/tests/fixtures/native-content/provider1.elf"),
+    ];
+    const PROVIDER_PROOF: &[u8] =
+        include_bytes!("../../packaging/tests/fixtures/native-provenance/provider1.provenance");
+    let original = [
+        PackageInput {
+            manifest: INPUT_MANIFEST,
+            objects: &INPUT_CONTENT,
+            provenance: INPUT_PROVENANCE,
+        },
+        PackageInput {
+            manifest: PROVIDER_MANIFEST,
+            objects: &PROVIDER_OBJECTS,
+            provenance: PROVIDER_PROOF,
+        },
+    ];
+    let graph = DependencyBindings::check(
+        &original,
+        &[ContentBinding {
+            consumer: 0,
+            slot: 9,
+            provider: Some(ContentProvider {
+                node: 1,
+                export: 0,
+                executable: Some(0),
+            }),
+        }],
+        &[],
+        1,
+        &[input_trusted_key()],
+    )
+    .unwrap();
+    let catalog = packaging::bootstrap_catalog::build(
+        &graph,
+        &[packaging::bootstrap_catalog::ActionSeed {
+            name: "run",
+            node: 0,
+            entry: 0,
+            executable: 0,
+        }],
+    )
+    .unwrap();
+    let expected = CatalogBinding::for_catalog(
+        INPUT_STORE,
+        &shared::bootstrap_catalog::Catalog::parse(&catalog).unwrap(),
+    )
+    .unwrap();
+    let fixtures = [
+        input_fixture(),
+        input_fixture_with_bytes(
+            PROVIDER_MANIFEST,
+            &PROVIDER_OBJECTS,
+            PROVIDER_PROOF.to_vec(),
+        ),
+    ];
+    let mut observation =
+        receipt::Observation::parse(fixtures[0].expected, &fixtures[0].observation).unwrap();
+    observation.object_id = expected.object_id();
+    observation.commitment = expected.commitment();
+    observation.byte_length = expected.byte_length();
+    observation.node_count = 2;
+    for (node, fixture) in observation.nodes.iter_mut().zip(&fixtures) {
+        *node = receipt::NodePublication {
+            revision: fixture.revision,
+            winner_record_id: fixture.record_id,
+            ref_sequence: 19,
+        };
+    }
+    let mut described = vec![0; receipt::MAX_OBSERVATION_BYTES];
+    let n = observation.encode(&mut described).unwrap();
+    described.truncate(n);
+    let mut responses = vec![
+        Response {
+            request: receipt::Request::DescribeCatalog {
+                buffer_offset: 0,
+                buffer: BUFFER,
+            },
+            envelope: envelope(receipt::Status::Success, described.len() as u64),
+            body: described,
+        },
+        input_range_response(
+            range_request(0, catalog.len() as u64),
+            catalog.len() as u64,
+            catalog,
+        ),
+    ];
+    for fixture in &fixtures {
+        responses.extend(package_input_responses(fixture).into_iter().skip(2));
+    }
+    let mut page = Page([0; WINDOW_BYTES]);
+    let owner = page.0.as_mut_ptr();
+    let mut fake = Fake::new(owner, responses);
+    let startup = input_startup(expected, 1, &[input_trusted_key()]);
+    let mut scratch = vec![0; shared::package_record::MAX_BYTES];
+    let mut bindings = vec![];
+    unsafe {
+        check_package_graph_with(
+            input_selector(&startup),
+            PROCESS,
+            CLOCK,
+            ENDPOINT,
+            BUFFER,
+            owner,
+            1_000_000,
+            &mut scratch,
+            &mut |end| {
+                bindings.push(end);
+                Ok(())
+            },
+            &mut |call| fake.run(call),
+        )
+    }
+    .unwrap();
+    assert!(fake.responses.is_empty());
+    assert!(fake.active.is_none());
+    assert_eq!(bindings.len(), 2);
+    assert!(bindings[0].is_some());
+    assert_eq!(bindings[1], None);
+    assert!(fake.waits.iter().all(|end| Some(*end) == bindings[0]));
+}
+
+#[test]
+fn package_graph_rejects_signature_valid_consumer_without_required_provider() {
+    // The original transport/signature-only check accepts these complete consistent bytes.
+    // The full graph must reject the missing required content edge after every range is read.
+    let fixture = input_fixture();
+    let mut page = Page([0; WINDOW_BYTES]);
+    let owner = page.0.as_mut_ptr();
+    let mut fake = Fake::new(owner, package_input_responses(&fixture));
+    let startup = input_startup(fixture.expected, 1, &[input_trusted_key()]);
+    let mut scratch = vec![0; shared::package_record::MAX_BYTES];
+    let mut bindings = vec![];
+    let result = unsafe {
+        check_package_graph_with(
+            input_selector(&startup),
+            PROCESS,
+            CLOCK,
+            ENDPOINT,
+            BUFFER,
+            owner,
+            1_000_000,
+            &mut scratch,
+            &mut |end| {
+                bindings.push(end);
+                Ok(())
+            },
+            &mut |call| fake.run(call),
+        )
+    };
+    assert_eq!(result, Err(Error::Body));
+    assert!(fake.responses.is_empty());
+    assert!(fake.active.is_none());
+    assert_eq!(bindings.len(), 2);
+    assert_eq!(bindings[1], None);
+}
+
+#[test]
+fn package_graph_cannot_replace_an_existing_allocator_outer_binding() {
+    let fixture = input_fixture();
+    let mut page = Page([0; WINDOW_BYTES]);
+    let owner = page.0.as_mut_ptr();
+    let mut fake = Fake::new(owner, package_input_responses(&fixture));
+    let startup = input_startup(fixture.expected, 1, &[input_trusted_key()]);
+    let mut scratch = vec![0xa5; shared::package_record::MAX_BYTES];
+    let mut bindings = vec![];
+    let result = unsafe {
+        check_package_graph_with(
+            input_selector(&startup),
+            PROCESS,
+            CLOCK,
+            ENDPOINT,
+            BUFFER,
+            owner,
+            1_000_000,
+            &mut scratch,
+            &mut |end| {
+                bindings.push(end);
+                Err(KernelCallError::Kernel(KernelStatus::WrongState))
+            },
+            &mut |call| fake.run(call),
+        )
+    };
+    assert_eq!(
+        result,
+        Err(Error::Kernel(KernelCallError::Kernel(
+            KernelStatus::WrongState
+        )))
+    );
+    assert_eq!(bindings.len(), 1);
+    assert!(bindings[0].is_some());
+    assert_eq!(fake.events, vec![Clock]);
+    assert!(scratch.iter().all(|b| *b == 0xa5));
 }
 
 #[test]

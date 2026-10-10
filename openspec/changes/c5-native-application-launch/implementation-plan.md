@@ -68,6 +68,8 @@ Window/Related/Workspace/Action/LoadPlan 的 producer、importer 和摘要 domai
 
 当前boot路径的有限检查点见[producer23首次/重启记录](evidence/20261009-f1-current23-first-restart.md)：原严格首次PASS；同盘重启在7 Ready后非超时FAIL。公开ReadyFailed摘要只解码固定元组，未证明MM reply/Close或恢复。历史producer19的2.1.2r门交付保持，当前重启及完整2.1.2/F1继续开放；后续query-memory-lifecycle实现由原独立change处理。
 
+当前原graph/Action consumer切片2.1.2g沿完整Package inputs和唯一NativeHeap实施，完整arena及机器backing同源批准；当前Host六组2784/0/30、Native51及两侧kernel/HS原门已通过，新原严格首次SYSTEM9通过（21events/9canonicalSuccessReady/postnine restore-finish，outer RC0/566.569秒），见[有限证据](evidence/20261010-f1-assembler-package-graph.md)。旧Native50严格首次实际FAIL（18events/8SuccessReady，632.882秒，非超时）；独立MM公开诊断将失败收敛到Decommit成功后同一Release的13次Pending，内部ACK原因仍未观察。共用cleanup每次1 Nativepage Decommit、原64 polls/外层64界保持，当前同源实际门已通过，旧失败的内部ACK因果不代签。见[读取设计](package-content-input-design.md)。该临时checked graph不代签source Action、Namespace、参与者覆盖或Assembly/exact target；完整2.1/F1保持开放。
+
 ### F2 — 最早普通SYSTEM服务启动
 
 | 项目 | 合同 |

@@ -20,21 +20,71 @@ fn empty_maintenance_selects_only_committed_local_empty_runs() {
             )
         }
         .unwrap();
-        let change = heap.prepare_empty_decommit().unwrap().unwrap();
+        let change = heap.prepare_empty_decommit(MAX_PAGES).unwrap().unwrap();
         assert_eq!(change.range(), (2, 2));
-        assert_eq!(heap.prepare_empty_decommit(), Err(Error::BackingPending));
+        assert_eq!(
+            heap.prepare_empty_decommit(MAX_PAGES),
+            Err(Error::BackingPending)
+        );
         unsafe { heap.finish_backing_change(change) }.unwrap();
-        assert_eq!(heap.prepare_empty_decommit(), Ok(None));
+        assert_eq!(heap.prepare_empty_decommit(MAX_PAGES), Ok(None));
         assert_eq!(heap.committed_bytes(), 2 * PAGE);
         assert_eq!(heap.collect_remote(1), Ok(1));
-        let change = heap.prepare_empty_decommit().unwrap().unwrap();
+        let change = heap.prepare_empty_decommit(MAX_PAGES).unwrap().unwrap();
         assert_eq!(change.range(), (1, 1));
         unsafe { heap.finish_backing_change(change) }.unwrap();
         unsafe { heap.dealloc(live) }.unwrap();
-        let change = heap.prepare_empty_decommit().unwrap().unwrap();
+        let change = heap.prepare_empty_decommit(MAX_PAGES).unwrap().unwrap();
         assert_eq!(change.range(), (0, 1));
         unsafe { heap.finish_backing_change(change) }.unwrap();
         assert!(heap.can_release());
+    });
+}
+
+#[test]
+fn bounded_empty_maintenance_preserves_live_and_quarantined_pages_atomically() {
+    with_reserved(4, |heap| {
+        let commit = heap.prepare_commit(0, 4).unwrap();
+        unsafe { heap.finish_backing_change(commit) }.unwrap();
+        let live = heap.alloc(PAGE).unwrap();
+        let remote = heap.alloc(32).unwrap();
+        unsafe {
+            heap.dealloc_from(
+                remote,
+                Owner {
+                    thread: 8,
+                    epoch: 12,
+                },
+            )
+        }
+        .unwrap();
+
+        let free = heap.free_pages;
+        let committed = heap.committed_pages;
+        assert_eq!(heap.prepare_empty_decommit(0), Err(Error::InvalidRange));
+        assert_eq!(
+            heap.prepare_empty_decommit(MAX_PAGES + 1),
+            Err(Error::InvalidRange)
+        );
+        assert_eq!(heap.committed_bytes(), 4 * PAGE);
+        assert_eq!(heap.free_pages, free);
+        assert_eq!(heap.committed_pages, committed);
+        assert!(heap.pending_change().is_none());
+
+        let change = heap.prepare_empty_decommit(1).unwrap().unwrap();
+        assert_eq!(change.range(), (2, 1));
+        assert_eq!(heap.prepare_empty_decommit(1), Err(Error::BackingPending));
+        assert_eq!(heap.collect_remote(2), Err(Error::BackingPending));
+        assert_eq!(heap.committed_bytes(), 4 * PAGE);
+        unsafe { heap.abort_backing_change(change) }.unwrap();
+
+        assert_eq!(heap.collect_remote(1), Ok(1));
+        let change = heap.prepare_empty_decommit(1).unwrap().unwrap();
+        assert_eq!(change.range(), (1, 1));
+        unsafe { heap.finish_backing_change(change) }.unwrap();
+        assert_eq!(heap.committed_bytes(), 3 * PAGE);
+        assert_eq!(heap.prepare_decommit(0, 1), Err(Error::NotEmpty));
+        unsafe { heap.dealloc(live) }.unwrap();
     });
 }
 

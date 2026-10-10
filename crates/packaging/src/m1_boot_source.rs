@@ -993,7 +993,15 @@ pub(crate) fn minimum_startup_memory_usage(
                 } else {
                     shared::bootstrap_preparation::MAX_BYTES
                 });
-            let bytes = scratch.div_ceil(mem::PAGE) * mem::PAGE;
+            let bytes = if provision.source_selection().is_some() {
+                // The allocating consumer uses the original NativeHeap capacity. A
+                // RawStore payload ceiling cannot account for retained inputs and each
+                // verifier size-class pool page. Approve the complete finite arena;
+                // actual Commit remains demand driven through the original MM owner.
+                mem::MAX_PAGES * mem::PAGE
+            } else {
+                scratch.div_ceil(mem::PAGE) * mem::PAGE
+            };
             (bytes, bytes)
         }
         _ => return Ok(usage),

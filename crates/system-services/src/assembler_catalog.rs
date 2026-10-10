@@ -256,6 +256,260 @@ pub(crate) unsafe fn check_package_inputs_with(
     destination: &mut [u8],
     execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
 ) -> Result<(), Error> {
+    unsafe {
+        check_package_inputs_into(
+            inputs,
+            process_self,
+            clock,
+            package_endpoint,
+            buffer,
+            owner_page,
+            request_ticks,
+            destination,
+            &mut VerifyOnly,
+            execute,
+        )
+    }
+}
+
+trait InputSink {
+    fn begin(&mut self, _end: AbsoluteDeadline) -> Result<(), Error> {
+        Ok(())
+    }
+    fn catalog(&mut self, _bytes: &[u8]) -> Result<(), Error> {
+        Ok(())
+    }
+    fn package(
+        &mut self,
+        _record: &shared::package_record::PackageRecord<'_>,
+    ) -> Result<(), Error> {
+        Ok(())
+    }
+    fn content(&mut self, _index: usize, _offset: usize, _bytes: &[u8]) -> Result<(), Error> {
+        Ok(())
+    }
+    fn provenance(&mut self, _bytes: &[u8]) -> Result<(), Error> {
+        Ok(())
+    }
+    fn finish(&mut self, _inputs: PackageBootProvisioning<'_>) -> Result<(), Error> {
+        Ok(())
+    }
+}
+struct VerifyOnly;
+impl InputSink for VerifyOnly {}
+
+/// Materialize exact original inputs in forest-node order and run the existing full Native
+/// graph and catalog Action checks. This establishes no namespace or launch authority.
+/// `bind_outer` binds/clears the sole allocator's MM deadline; its allocations must use that
+/// same end. No allocator borrow may span this call, and all temporary inputs are dropped
+/// before return. The owner-window and scratch safety contract is [`check_package_inputs`].
+#[cfg(all(target_os = "scriptos", feature = "package-verification"))]
+pub unsafe fn check_package_graph(
+    inputs: PackageBootProvisioning<'_>,
+    buffer: RawHandle,
+    owner_page: *mut u8,
+    destination: &mut [u8],
+    bind_outer: &mut impl FnMut(Option<AbsoluteDeadline>) -> Result<(), KernelCallError>,
+) -> Result<(), Error> {
+    use shared::system_boot::*;
+    let handles = assembler_initial_handles();
+    unsafe {
+        check_package_graph_with(
+            inputs,
+            handles[ASSEMBLER_PROCESS_SELF_SLOT as usize],
+            handles[ASSEMBLER_CLOCK_SLOT as usize],
+            handles[ASSEMBLER_PACKAGE_CLIENT_SLOT as usize],
+            buffer,
+            owner_page,
+            ASSEMBLER_CALL_DEADLINE_TICKS,
+            destination,
+            bind_outer,
+            &mut |call| runtime_native::trap::invoke(call),
+        )
+    }
+}
+
+#[cfg(any(feature = "package-verification", test))]
+#[allow(clippy::too_many_arguments)]
+pub(crate) unsafe fn check_package_graph_with(
+    inputs: PackageBootProvisioning<'_>,
+    process_self: RawHandle,
+    clock: RawHandle,
+    package_endpoint: RawHandle,
+    buffer: RawHandle,
+    owner_page: *mut u8,
+    request_ticks: u64,
+    destination: &mut [u8],
+    bind_outer: &mut impl FnMut(Option<AbsoluteDeadline>) -> Result<(), KernelCallError>,
+    execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
+) -> Result<(), Error> {
+    let mut sink = CollectedInputs {
+        bind_outer,
+        bound: false,
+        catalog: alloc::vec::Vec::new(),
+        packages: alloc::vec::Vec::new(),
+    };
+    let result = unsafe {
+        check_package_inputs_into(
+            inputs,
+            process_self,
+            clock,
+            package_endpoint,
+            buffer,
+            owner_page,
+            request_ticks,
+            destination,
+            &mut sink,
+            execute,
+        )
+    };
+    // The graph and all retained slices are gone. Clearing cannot retire an unknown MM
+    // request: the original client rejects this update while a request is pending.
+    let bound = sink.bound;
+    drop(sink);
+    if bound {
+        bind_outer(None).map_err(Error::Kernel)?;
+    }
+    result
+}
+
+#[cfg(any(feature = "package-verification", test))]
+struct OwnedPackage {
+    manifest: alloc::vec::Vec<u8>,
+    objects: alloc::vec::Vec<alloc::vec::Vec<u8>>,
+    provenance: alloc::vec::Vec<u8>,
+}
+
+#[cfg(any(feature = "package-verification", test))]
+struct CollectedInputs<'a, B> {
+    bind_outer: &'a mut B,
+    bound: bool,
+    catalog: alloc::vec::Vec<u8>,
+    packages: alloc::vec::Vec<OwnedPackage>,
+}
+
+#[cfg(any(feature = "package-verification", test))]
+fn copy_private(bytes: &[u8]) -> Result<alloc::vec::Vec<u8>, Error> {
+    let mut result = alloc::vec::Vec::new();
+    result
+        .try_reserve_exact(bytes.len())
+        .map_err(|_| Error::Capacity)?;
+    result.extend_from_slice(bytes);
+    Ok(result)
+}
+
+#[cfg(any(feature = "package-verification", test))]
+impl<B: FnMut(Option<AbsoluteDeadline>) -> Result<(), KernelCallError>> InputSink
+    for CollectedInputs<'_, B>
+{
+    fn begin(&mut self, end: AbsoluteDeadline) -> Result<(), Error> {
+        (self.bind_outer)(Some(end)).map_err(Error::Kernel)?;
+        self.bound = true;
+        Ok(())
+    }
+    fn catalog(&mut self, bytes: &[u8]) -> Result<(), Error> {
+        self.catalog = copy_private(bytes)?;
+        let count = shared::bootstrap_catalog::Catalog::parse(bytes)
+            .map_err(|_| Error::Body)?
+            .forest()
+            .node_count();
+        self.packages
+            .try_reserve_exact(count)
+            .map_err(|_| Error::Capacity)
+    }
+    fn package(&mut self, record: &shared::package_record::PackageRecord<'_>) -> Result<(), Error> {
+        let manifest = copy_private(record.manifest_bytes())?;
+        let mut objects = alloc::vec::Vec::new();
+        objects
+            .try_reserve_exact(record.manifest().counts()[0])
+            .map_err(|_| Error::Capacity)?;
+        for index in 0..record.manifest().counts()[0] {
+            let length = record
+                .manifest()
+                .object(index)
+                .ok_or(Error::Body)?
+                .byte_length as usize;
+            let mut bytes = alloc::vec::Vec::new();
+            bytes
+                .try_reserve_exact(length)
+                .map_err(|_| Error::Capacity)?;
+            bytes.resize(length, 0);
+            objects.push(bytes);
+        }
+        self.packages.push(OwnedPackage {
+            manifest,
+            objects,
+            provenance: alloc::vec::Vec::new(),
+        });
+        Ok(())
+    }
+    fn content(&mut self, index: usize, offset: usize, bytes: &[u8]) -> Result<(), Error> {
+        // All storage was allocated from private record metadata before the range query.
+        // Copying the transferred window performs no allocation or MM call.
+        let object = &mut self.packages.last_mut().ok_or(Error::Body)?.objects[index];
+        object[offset..offset + bytes.len()].copy_from_slice(bytes);
+        Ok(())
+    }
+    fn provenance(&mut self, bytes: &[u8]) -> Result<(), Error> {
+        self.packages.last_mut().ok_or(Error::Body)?.provenance = copy_private(bytes)?;
+        Ok(())
+    }
+    fn finish(&mut self, inputs: PackageBootProvisioning<'_>) -> Result<(), Error> {
+        use package_native_core::dependency_bindings::{DependencyBindings, PackageInput};
+        let objects: alloc::vec::Vec<alloc::vec::Vec<&[u8]>> = self
+            .packages
+            .iter()
+            .map(|p| p.objects.iter().map(|o| o.as_slice()).collect())
+            .collect();
+        let packages: alloc::vec::Vec<_> = self
+            .packages
+            .iter()
+            .zip(&objects)
+            .map(|(p, objects)| PackageInput {
+                manifest: &p.manifest,
+                objects,
+                provenance: &p.provenance,
+            })
+            .collect();
+        let catalog = inputs
+            .binding()
+            .check_catalog(inputs.binding().store_id(), &self.catalog)
+            .map_err(|_| Error::Body)?;
+        let keys = inputs.trusted_keys().map_err(|_| Error::Body)?;
+        let graph = DependencyBindings::check_forest(
+            catalog.forest(),
+            &packages,
+            inputs.trust_policy_epoch(),
+            &keys[..inputs.key_count()],
+        )
+        .map_err(|_| Error::Body)?;
+        for index in 0..catalog.action_count() {
+            let action = catalog.action(index).ok_or(Error::Body)?;
+            let node = catalog.forest().root(index).ok_or(Error::Body)?;
+            graph
+                .entry_contract(node, action.entry)
+                .map_err(|_| Error::Body)?;
+            graph
+                .native_code_closure(node, action.entry, action.executable)
+                .map_err(|_| Error::Body)?;
+        }
+        Ok(())
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn check_package_inputs_into(
+    inputs: PackageBootProvisioning<'_>,
+    process_self: RawHandle,
+    clock: RawHandle,
+    package_endpoint: RawHandle,
+    buffer: RawHandle,
+    owner_page: *mut u8,
+    request_ticks: u64,
+    destination: &mut [u8],
+    sink: &mut impl InputSink,
+    execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
+) -> Result<(), Error> {
     let expected = inputs.binding();
     let trusted_keys = inputs.trusted_keys().map_err(|_| Error::Body)?;
     let trusted_keys = &trusted_keys[..inputs.key_count()];
@@ -270,6 +524,7 @@ pub(crate) unsafe fn check_package_inputs_with(
     // One end and one actual call counter cover Describe, catalog, records and all components.
     // A short successful copy cannot obtain an unbounded sequence of fresh call windows.
     let end = boot_invocation::deadline(clock, request_ticks, execute).map_err(Error::Kernel)?;
+    sink.begin(end)?;
     let mut remaining = ASSEMBLER_PACKAGE_INPUT_MAX_CALLS;
     let mut query = |request: receipt::Request| {
         if remaining == 0 {
@@ -345,6 +600,7 @@ pub(crate) unsafe fn check_package_inputs_with(
     {
         return Err(Error::Protocol(receipt::Error::Binding));
     }
+    sink.catalog(&destination[..length])?;
     for publication in observation
         .nodes
         .iter()
@@ -406,6 +662,9 @@ pub(crate) unsafe fn check_package_inputs_with(
         if aggregate > PACKAGE_CONTENT_QUERY_MAX_CLOSURE_BYTES {
             return Err(Error::Capacity);
         }
+        // A retaining sink allocates all object destinations here, while only private
+        // record scratch is borrowed. The later transferred-window copy cannot allocate.
+        sink.package(&record)?;
         for index in 0..record.manifest().counts()[0] {
             let object = record.manifest().object(index).ok_or(Error::Body)?;
             unsafe {
@@ -422,7 +681,7 @@ pub(crate) unsafe fn check_package_inputs_with(
                         buffer,
                     },
                     &mut query,
-                    &mut |_, _| {},
+                    &mut |offset, bytes| sink.content(index, offset as usize, bytes),
                 )
             }?;
         }
@@ -445,6 +704,7 @@ pub(crate) unsafe fn check_package_inputs_with(
                 &mut |offset, bytes| {
                     destination[offset as usize..offset as usize + bytes.len()]
                         .copy_from_slice(bytes);
+                    Ok(())
                 },
             )
         }?;
@@ -467,7 +727,9 @@ pub(crate) unsafe fn check_package_inputs_with(
             .map_err(Error::Provenance)?;
             previous = Some(slot);
         }
+        sink.provenance(attestations)?;
     }
+    sink.finish(inputs)?;
     // Even the final successful terminal must fit the original outer budget.
     let now =
         execute(TrapCall::clock_now(clock).map_err(|s| Error::Kernel(KernelCallError::Kernel(s)))?)
@@ -493,7 +755,7 @@ unsafe fn read_component_with(
     owner_page: *const u8,
     request: &mut impl FnMut(u64, u64) -> receipt::Request,
     query: &mut impl FnMut(receipt::Request) -> Result<receipt::Reply, Error>,
-    accept: &mut impl FnMut(u64, &[u8]),
+    accept: &mut impl FnMut(u64, &[u8]) -> Result<(), Error>,
 ) -> Result<(), Error> {
     let mut hash = blake3::Hasher::new();
     hash.update(shared::package_manifest::OBJECT_HASH_DOMAIN);
@@ -505,7 +767,7 @@ unsafe fn read_component_with(
         let copied = check_range_reply(reply, total, offset, requested_bytes)?;
         let bytes = unsafe { core::slice::from_raw_parts(owner_page, copied) };
         hash.update(bytes);
-        accept(offset, bytes);
+        accept(offset, bytes)?;
         offset += copied as u64;
     }
     if hash.finalize().as_bytes() != &expected_hash {

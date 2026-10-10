@@ -1678,7 +1678,7 @@ fn m1_system_source_fields_bind_ready_digest_and_preflight_full_source_ceiling()
     );
     assert_eq!(
         (full.virtual_pages, full.preserve_pages, full.resident_pages),
-        (64, 64, 64)
+        (512, 512, 512)
     );
 }
 

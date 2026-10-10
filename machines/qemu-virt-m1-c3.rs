@@ -2356,8 +2356,8 @@ pub static SYSTEM_MEMORY_POLICY: shared::boot_policy::BootServiceSetMemoryPolicy
     shared::boot_policy::BootServiceSetMemoryPolicyProfile {
         workspace: shared::resource_policy::MemoryPageLimits {
             virtual_pages: 4096,
-            preserve_pages: 2560,
-            resident_pages: 2560,
+            preserve_pages: 3584,
+            resident_pages: 3584,
         },
         reserves: shared::boot_policy::MachineMemoryReserves {
             machine_pages: 512,
@@ -2370,7 +2370,7 @@ pub static SYSTEM_MEMORY_POLICY: shared::boot_policy::BootServiceSetMemoryPolicy
 
 // M1 offline deployment input, selected before any root or kernel ELF. These are policy
 // choices, not inferred sizes or physical admission. SYSTEM includes the original finite
-// Package heap arena; runtime backing and the per-root ceilings remain mandatory.
+// Package and Assembler heap arenas; runtime backing and per-root ceilings remain mandatory.
 pub const M1_SYSTEM_ROLES: [u64; 9] = [1, 2, 3, 4, 5, 6, 7, 8, 11];
 pub const M1_NORMAL_ROLES: [u64; 4] = [1, 2, 3, 11];
 pub const M1_SYSTEM_STACK_BYTES: [u64; 9] = [

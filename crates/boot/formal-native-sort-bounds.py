@@ -113,7 +113,7 @@ def checked_bounds(graph, sysroot, repo):
         # and Cargo crate identities. Function-only or declaration-only hashes are insufficient.
         audit_fingerprints = {
             repo / 'crates/system-services/src/audit_persistence.rs': '8703ecc2a9529a79a2afd9323a49863352492ae20f6d5327e908b6172152865c',
-            repo / 'crates/shared/src/system_boot.rs': 'be11fd9591ce08a66f326085f558f0ca0e68bf4a6442eee55291e8bf5ee543f7',
+            repo / 'crates/shared/src/system_boot.rs': '5c4b187f6d9fc8664e6b6d79b40c91bf6baba6a94ffd170eae1919867487fdf3',
             repo / 'crates/shared/src/lib.rs': '14945da0ad769eb168caa66bb1f04f68dd71e74210782db941394ed1f8c813ef',
             repo / 'crates/system-services/src/lib.rs': 'd051d223729dbc2ea0ade5346e267bb509df766dd1dde1fbb5db3859d49be555',
             repo / 'crates/shared/Cargo.toml': '7fbbb73d8f9b555f9b33c559fce096dbb69bd7d52f9e7c61b7e9c96e575bab9d',

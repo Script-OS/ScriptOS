@@ -253,7 +253,7 @@ pub unsafe fn dealloc_and_decommit_reporting(
     // Every completed run removes at least one allocator page. The immutable arena has at
     // most MAX_PAGES pages; no allocation or new Commit occurs inside this maintenance.
     for _ in 0..MAX_PAGES {
-        if !heap.decommit_empty().map_err(failure)? {
+        if !heap.decommit_empty(1).map_err(failure)? {
             return Ok(());
         }
         unsafe { finish_pending_reporting(heap, execute) }?;

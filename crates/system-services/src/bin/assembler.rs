@@ -11,11 +11,23 @@
 #[cfg(all(target_os = "scriptos", not(feature = "c4-memory-import")))]
 compile_error!("Assembler requires the C4 Native heap and MM interface");
 
+#[cfg(all(
+    target_os = "scriptos",
+    feature = "m1-boot",
+    not(feature = "package-verification")
+))]
+compile_error!("M1 Assembler requires the complete Native package graph verifier");
+
 #[cfg(all(target_os = "scriptos", feature = "c4-memory-import"))]
 mod native {
-    use core::{cell::UnsafeCell, mem::MaybeUninit};
+    #[cfg(feature = "package-verification")]
+    use core::alloc::{GlobalAlloc, Layout};
+    use core::{
+        cell::{RefCell, UnsafeCell},
+        ptr::NonNull,
+    };
     use runtime_native::{
-        heap::{NativeHeap, Owner, Page, PAGE},
+        heap::{NativeHeap, Owner, Page, MAX_PAGES, PAGE},
         memory::AnonymousMemory,
         trap::{
             invoke, process_boot_context_from_call_success, BootMonotonicInstant, KernelCallError,
@@ -59,13 +71,44 @@ mod native {
     unsafe impl<T> Sync for Local<T> {}
 
     const MAX_SCRATCH_BYTES: usize = shared::boot_native_source::MAX_SOURCE_BYTES;
-    const PREPARATION_HEAP_PAGES: usize = MAX_SCRATCH_BYTES.div_ceil(PAGE);
+    const GRAPH_HEAP_PAGES: usize = MAX_PAGES;
     const _: () = assert!(MAX_SCRATCH_BYTES >= MAX_BYTES);
-    static HEAP_PAGES: Local<[Page; PREPARATION_HEAP_PAGES]> = Local(UnsafeCell::new(
-        [const { Page::EMPTY }; PREPARATION_HEAP_PAGES],
-    ));
-    static HEAP: Local<MaybeUninit<NativeHeap<'static>>> =
-        Local(UnsafeCell::new(MaybeUninit::uninit()));
+    static HEAP_PAGES: Local<[Page; GRAPH_HEAP_PAGES]> =
+        Local(UnsafeCell::new([const { Page::EMPTY }; GRAPH_HEAP_PAGES]));
+    struct AssemblerAllocator(RefCell<Option<NativeHeap<'static>>>);
+    // The sealed root has one initial Thread; allocating checkers cannot retain a
+    // mutable heap borrow. RefCell rejects re-entry into this sole MM stream.
+    unsafe impl Sync for AssemblerAllocator {}
+    impl AssemblerAllocator {
+        fn with_heap<T>(&self, operation: impl FnOnce(&mut NativeHeap<'static>) -> T) -> T {
+            let mut heap = self
+                .0
+                .try_borrow_mut()
+                .unwrap_or_else(|_| fail(Stage::Heap, KernelStatus::WrongState, false));
+            operation(
+                heap.as_mut()
+                    .unwrap_or_else(|| fail(Stage::Heap, KernelStatus::WrongState, false)),
+            )
+        }
+    }
+    #[cfg(feature = "package-verification")]
+    unsafe impl GlobalAlloc for AssemblerAllocator {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            self.with_heap(|heap| unsafe {
+                bootstrap_heap::allocate_layout_with(heap, layout, &mut |call| invoke(call))
+            })
+            .unwrap_or_else(|error| fail(Stage::Heap, kernel_call_failure_status(error), false))
+            .as_ptr()
+        }
+        unsafe fn dealloc(&self, pointer: *mut u8, _layout: Layout) {
+            self.with_heap(|heap| unsafe { heap.dealloc(NonNull::new_unchecked(pointer)) })
+                .unwrap_or_else(|_| fail(Stage::Heap, KernelStatus::WrongState, false));
+            // Drop returns an allocation to this arena only. Decommit/Release happens
+            // after the complete preparation/checker scope and all private borrows end.
+        }
+    }
+    #[cfg_attr(feature = "package-verification", global_allocator)]
+    static HEAP: AssemblerAllocator = AssemblerAllocator(RefCell::new(None));
 
     #[derive(Clone, Copy)]
     #[repr(u32)]
@@ -111,7 +154,14 @@ mod native {
             } else {
                 MAX_BYTES
             });
-        let heap_pages = scratch_bytes.div_ceil(PAGE);
+        // Retained inputs and the original checker coexist with scratch. Use the original
+        // NativeHeap capacity; the RawStore source-byte ceiling is not a heap bound.
+        // The machine independently approves the complete arena before this root runs.
+        let heap_pages = if source.is_some() {
+            GRAPH_HEAP_PAGES
+        } else {
+            scratch_bytes.div_ceil(PAGE)
+        };
 
         let handles = assembler_initial_handles();
         let current_now = now(handles[ASSEMBLER_CLOCK_SLOT as usize])
@@ -153,7 +203,7 @@ mod native {
         // SAFETY: sole Entry owns wired controls outside the MM payload. The runtime-local
         // incarnation is not a kernel Thread ID or cryptographic seed (H5/H6 remain separate).
         // Retain the original client through every unknown result and ReadyFailed/D90 path.
-        let heap = unsafe {
+        unsafe {
             let heap = NativeHeap::new(
                 client,
                 &mut (&mut *HEAP_PAGES.0.get())[..heap_pages],
@@ -164,18 +214,19 @@ mod native {
                 own.boot_generation(),
             )
             .unwrap_or_else(|_| fail(Stage::Heap, KernelStatus::InvalidDescriptor, false));
-            (&mut *HEAP.0.get()).write(heap)
-        };
+            *HEAP.0.borrow_mut() = Some(heap);
+        }
         // Recovery may read a previous Head larger than the current catalog. Keep the full
         // codec bound, including its header, rather than allocating only the new binding length.
-        let pointer = unsafe {
-            bootstrap_heap::allocate_zeroed_with(heap, scratch_bytes, &mut |call| {
-                // SAFETY: the bootstrap heap owns the serialized MM request and wired control
-                // storage; no payload borrow exists before this Commit completes.
-                invoke(call)
+        let pointer = HEAP
+            .with_heap(|heap| unsafe {
+                bootstrap_heap::allocate_zeroed_with(heap, scratch_bytes, &mut |call| {
+                    // SAFETY: the bootstrap heap owns the serialized MM request and wired control
+                    // storage; no payload borrow exists before this Commit completes.
+                    invoke(call)
+                })
             })
-        }
-        .unwrap_or_else(|error| fail(Stage::Heap, kernel_call_failure_status(error), false));
+            .unwrap_or_else(|error| fail(Stage::Heap, kernel_call_failure_status(error), false));
         // SAFETY: exact Commit completed and the allocation is initialized and exclusively
         // owned. prepare_inputs returns only value facts; no payload borrow survives this call.
         let preparation = unsafe {
@@ -190,29 +241,34 @@ mod native {
         if let Err(error) = preparation {
             fail_prepare(error);
         }
-        unsafe { heap.dealloc(pointer) }
-            .unwrap_or_else(|_| fail(Stage::Heap, KernelStatus::WrongState, false));
-        heap.decommit(0, heap_pages)
-            .unwrap_or_else(|_| fail(Stage::Heap, KernelStatus::WrongState, false));
-        unsafe {
-            bootstrap_heap::finish_pending_with(heap, &mut |call| {
-                // SAFETY: the payload borrow ended before Decommit; heap control remains wired.
-                invoke(call)
-            })
-        }
-        .unwrap_or_else(|error| fail(Stage::Heap, kernel_call_failure_status(error), false));
-        heap.release()
-            .unwrap_or_else(|_| fail(Stage::Heap, KernelStatus::WrongState, false));
-        unsafe {
-            bootstrap_heap::finish_pending_with(heap, &mut |call| {
-                // SAFETY: Release follows Decommit and no payload reference remains live.
-                invoke(call)
-            })
-        }
-        .unwrap_or_else(|error| fail(Stage::Heap, kernel_call_failure_status(error), false));
-        if !heap.is_released() {
-            fail(Stage::Heap, KernelStatus::WrongState, false);
-        }
+        HEAP.with_heap(|heap| {
+            unsafe {
+                bootstrap_heap::dealloc_and_decommit_reporting(heap, pointer, &mut |call| {
+                    // SAFETY: all input/checker allocations and borrows have ended. Return
+                    // only actual empty committed runs; reserved pages may never have backed.
+                    invoke(call)
+                })
+            }
+            .unwrap_or_else(|error| {
+                fail(
+                    Stage::Heap,
+                    kernel_call_failure_status(error.error()),
+                    false,
+                )
+            });
+            heap.release()
+                .unwrap_or_else(|_| fail(Stage::Heap, KernelStatus::WrongState, false));
+            unsafe {
+                bootstrap_heap::finish_pending_with(heap, &mut |call| {
+                    // SAFETY: Release follows Decommit and no payload reference remains live.
+                    invoke(call)
+                })
+            }
+            .unwrap_or_else(|error| fail(Stage::Heap, kernel_call_failure_status(error), false));
+            if !heap.is_released() {
+                fail(Stage::Heap, KernelStatus::WrongState, false);
+            }
+        });
 
         let ready = TrapCall::boot_root_ready(runtime_ready_contract_digest())
             .unwrap_or_else(|status| fail(Stage::Ready, status, false));
@@ -271,10 +327,26 @@ mod native {
                 )
             }
             .map_err(assembler_prepare::Error::BootSource)?;
-            unsafe {
+            #[cfg(feature = "package-verification")]
+            let checked = unsafe {
+                assembler_catalog::check_package_graph(
+                    inputs,
+                    buffers[0],
+                    pages[0],
+                    destination,
+                    &mut |end| {
+                        HEAP.with_heap(|heap| {
+                            heap.set_outer_deadline(end)
+                                .map_err(|_| KernelCallError::Kernel(KernelStatus::WrongState))
+                        })
+                    },
+                )
+            };
+            #[cfg(not(feature = "package-verification"))]
+            let checked = unsafe {
                 assembler_catalog::check_package_inputs(inputs, buffers[0], pages[0], destination)
-            }
-            .map_err(assembler_prepare::Error::PackageContent)?;
+            };
+            checked.map_err(assembler_prepare::Error::PackageContent)?;
         }
         Ok(preparation)
     }

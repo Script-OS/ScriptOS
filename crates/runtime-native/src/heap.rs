@@ -160,14 +160,15 @@ impl<'a> NativeHeap<'a> {
         self.begin_decommit(request, reservation, change)
     }
 
-    /// Start explicit maintenance of one empty committed run. `false` means none remain;
-    /// `true` requires completing this exact MM request before further maintenance.
-    pub fn decommit_empty(&mut self) -> Result<bool, Error> {
+    /// Start explicit maintenance of at most `max_pages` consecutive empty Native pages.
+    /// `false` means none remain; `true` requires completing this exact MM request before
+    /// further maintenance.
+    pub fn decommit_empty(&mut self, max_pages: usize) -> Result<bool, Error> {
         let request = self.memory.next_request_id().map_err(Error::Memory)?;
         let reservation = self.reservation.ok_or(Error::WrongPhase)?;
         let Some(change) = self
             .active()?
-            .prepare_empty_decommit()
+            .prepare_empty_decommit(max_pages)
             .map_err(Error::Allocator)?
         else {
             return Ok(false);

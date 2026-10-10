@@ -246,10 +246,17 @@ impl<'a> Heap<'a> {
         Ok(change)
     }
 
-    /// Prepare one contiguous run of empty committed pages for explicit maintenance.
-    /// Live and remote-pending pages never enter `free_pages`; the exact range still
-    /// passes the same descriptor preflight and quarantine as `prepare_decommit`.
-    pub fn prepare_empty_decommit(&mut self) -> Result<Option<BackingChange>, Error> {
+    /// Prepare at most `max_pages` contiguous empty committed pages for explicit maintenance.
+    /// `max_pages` must be within the fixed arena bound. Live and remote-pending pages never
+    /// enter `free_pages`; the exact range still passes the same descriptor preflight and
+    /// quarantine as `prepare_decommit`.
+    pub fn prepare_empty_decommit(
+        &mut self,
+        max_pages: usize,
+    ) -> Result<Option<BackingChange>, Error> {
+        if max_pages == 0 || max_pages > MAX_PAGES {
+            return Err(Error::InvalidRange);
+        }
         if self.pending.is_some() {
             return Err(Error::BackingPending);
         }
@@ -258,7 +265,7 @@ impl<'a> Heap<'a> {
             return Ok(None);
         }
         let first = empty.trailing_zeros() as usize;
-        let count = (empty >> first).trailing_ones() as usize;
+        let count = core::cmp::min((empty >> first).trailing_ones() as usize, max_pages);
         self.prepare_decommit(first, count).map(Some)
     }
 

@@ -1027,7 +1027,7 @@ static MEMORY_ROOTS: [shared::boot_policy::MachineBootRootMemoryPolicy; 11] = [
     shared::boot_policy::MachineBootRootMemoryPolicy { root_role_id: 11, limits: shared::resource_policy::MemoryPageLimits { virtual_pages: 1024, preserve_pages: 1024, resident_pages: 1024 } },
 ];
 
-static MEMORY_POLICY: shared::boot_policy::BootServiceSetMemoryPolicyProfile<'static> = shared::boot_policy::BootServiceSetMemoryPolicyProfile { workspace: shared::resource_policy::MemoryPageLimits { virtual_pages: 4096, preserve_pages: 2560, resident_pages: 2560 }, reserves: shared::boot_policy::MachineMemoryReserves { machine_pages: 512, workspace_pages: 512, pager_pages: 512, reclaim_pages: 512 }, roots: &MEMORY_ROOTS };
+static MEMORY_POLICY: shared::boot_policy::BootServiceSetMemoryPolicyProfile<'static> = shared::boot_policy::BootServiceSetMemoryPolicyProfile { workspace: shared::resource_policy::MemoryPageLimits { virtual_pages: 4096, preserve_pages: 3584, resident_pages: 3584 }, reserves: shared::boot_policy::MachineMemoryReserves { machine_pages: 512, workspace_pages: 512, pager_pages: 512, reclaim_pages: 512 }, roots: &MEMORY_ROOTS };
 
 
 pub fn profile() -> shared::boot_policy::BootServiceSetPolicyProfile<'static> {

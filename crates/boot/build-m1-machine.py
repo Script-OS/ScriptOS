@@ -189,8 +189,8 @@ def run(args):
         for name in names:
             linker = "crates/runtime-native/" + ("audit-durable-linker.ld" if name == "audit" and side == "system" else LINKERS.get(name, "linker.ld"))
             flags = COMMON_FLAGS + " -C link-arg=-T" + linker
-            package = name == "package"
-            if package:
+            allocating = name in ("package", "assembler")
+            if allocating:
                 flags += " -C lto=fat -C embed-bitcode=yes"
             extra = {"RUSTFLAGS": flags}
             include = []
@@ -205,9 +205,9 @@ def run(args):
                 extra["SCRIPTOS_M1_ASSEMBLER_PROFILE_RS"] = str(include[0])
             argv = cargo_prefix + ["build", "--offline", "--locked", "-p", "scriptos-system-services",
                 "--target", "targets/scriptos-rv64.json", "-Z", "json-target-spec", "-Z",
-                "build-std=core,alloc,compiler_builtins" if package else "build-std=core,compiler_builtins",
+                "build-std=core,alloc,compiler_builtins" if allocating else "build-std=core,compiler_builtins",
                 "-Z", "build-std-features=compiler-builtins-mem", "--release", "--message-format=json",
-                "--features", "c4-memory-import,m1-boot" + (",package-verification" if package else "") + (",m1-audit-durable" if name == "audit" and side == "system" else ""),
+                "--features", "c4-memory-import,m1-boot" + (",package-verification" if allocating else "") + (",m1-audit-durable" if name == "audit" and side == "system" else ""),
                 "--bin", f"scriptos-{name}"]
             invoke(f"{side}-{name}", argv, extra, include, f"scriptos-{name}",
                    inputs / side / f"{name}.elf", f"{side}/{name}", linker)

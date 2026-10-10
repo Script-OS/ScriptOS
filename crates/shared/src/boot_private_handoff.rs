@@ -93,10 +93,10 @@ pub const BOOT_PRIVATE_RESIDENT_ARENA_BASE: u64 =
 #[cfg(not(feature = "c4-memory-import"))]
 pub const BOOT_PRIVATE_RESIDENT_ARENA_BYTES: u64 = 4 * 1024 * 1024;
 /// C4/M1's arena includes the MM registry, concurrent import transport and the approved
-/// Package heap. Its derived metadata slots cover the machine's 2560-page resident allowance.
+/// Package and Assembler heaps. Derived metadata covers the 3584-page machine allowance.
 /// This is the physical extent ceiling; the kernel still admits the exact combined live count.
 #[cfg(feature = "c4-memory-import")]
-pub const BOOT_PRIVATE_RESIDENT_ARENA_BYTES: u64 = 10 * 1024 * 1024;
+pub const BOOT_PRIVATE_RESIDENT_ARENA_BYTES: u64 = 14 * 1024 * 1024;
 pub const BOOT_PRIVATE_RESIDENT_PAGE_BYTES: u64 = 4096;
 pub const BOOT_PRIVATE_RESIDENT_PAGE_SLOTS: usize =
     (BOOT_PRIVATE_RESIDENT_ARENA_BYTES / BOOT_PRIVATE_RESIDENT_PAGE_BYTES) as usize;

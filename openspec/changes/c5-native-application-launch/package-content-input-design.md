@@ -80,3 +80,21 @@ producer32的末次Ref规范Start WouldBlock与有限恢复由[A3 d11](../c5-dur
 这只是声明一致性。SOSWSEL2 不携带外部 reverse clients；新增一个不进一步收紧 aggregate 的外部 client，owner bytes 仍可能相同。没有 remote 行不能证明完整参与者覆盖，也不能认证 source publication、当前 grant/branch/lease 或运行准入。实际普通启动仍须取得这些独立来源。
 
 原 `qemu_system_source_fixture` 已从完整、唯一的 SYSTEM Native 声明独立建立本地范围，先导出实际 source，再经此入口重建，最后沿原 Action reference/NativeLoadPlan 产出机器输入。其 source/action codec、ABI14、Package trust、Ref、预算和目标字段保持原合同。该 producer 接点不代表 Native assembler 已执行完整重建，也不产生 AssemblyHead、LaunchAuthority、MM Prepared 或 Start；完整 F1/F2/BP1/M1 继续开放。
+
+### F1 2.1.2g：真实 Assembler 的完整 graph/Action 检查
+
+原 range client 保留独立 CatalogBinding、publication、current trust、全部 slot、原调用数与单一 absolute end 的检查；私有 collector 按 catalog forest 顺序保存完整 manifest、所有 content objects 和 provenance。object 的目标 Vec 在 private record 借用区间先分配，owner window 借用区间只复制到已分配目标，没有分配或 MM trap。原签名验证成功后才保留 provenance。
+
+全部输入交给原 `DependencyBindings::check_forest`，逐 catalog Action 调用原 `entry_contract` 与 `native_code_closure`。原最后一次 Clock/epoch/end 检查覆盖完整检查器；所有临时 graph/input Vec drop 后才清 outer binding。begin 失败不会清除先前 binding，原 MM pending stream 拒绝绑定替换和 clear。该接点产生临时 graph/Action 事实，source 的 Action 与 checked deployment 关联、Namespace、参与者覆盖、Assembly/LA、MM Prepared 仍由后续原 owner 完成。
+
+实际 Assembler 使用原 NativeHeap 与唯一 GlobalAlloc。可分配检查器不持有可变 heap 借用；alloc 沿原 bootstrap_heap 与同一个 MM end，dealloc 只归还本地 allocation。全部临时值结束后，原 `dealloc_and_decommit_reporting` 只释放真实 empty committed runs，再完成原 Virtual Release，之后才 Ready。SourceSome 批准完整 64×32KiB=2MiB arena；SourceNone 保持原 preparation scratch 的 40 个4KiB页。不能用 RawStore source-byte 上限推导检查器 heap，也不能对 demand-commit reservation 做整段 Decommit。
+
+原两节点 Host 分配 trace 有214个事件、107 alloc/107 free，原 Heap replay 的最小成功容量为21页，8页在第3个事件拒绝。它是这份 Host 输入的实测，不证明全部64-node Catalog 的 RV64容量。
+
+完整 Package 和 Assembler arena 使旧独立机器额度不足。历史 Source77 的原 typed checker 实测 V3117/P2750/R3099，原4096/2560/2560 policy控制明确拒绝；该值不能用于新 artifact。当前原 C4 resident backing 为14MiB、派生3584个4KiB slots，与独立 SYSTEM preserve/resident policy3584一致；virtual4096、per-root1024、VM leaf4096、全部原 stack ceilings保持。原最大 MM import schema 为106630 words/853040 bytes/209页，semantic和transport仍共同计账。原 typed emitter 两次生成历史十一根 profile 的两项 policy投影，所有旧roots/ELF/Ready字段保持其历史事实。当前 Native51 的真实 roots、Manifest及两个内核另由原 producer 重新生成并通过准入。
+
+两处必要配置沿原生产合同处理：Assembler 与 Package 共用原 alloc/fat-LTO 构建，以满足原 NoRelocations gate；Audit sort 的 system_boot whole-file pin 只因 cfg(test)容量期望变化而更新，2048输入界限、sort逻辑及其余closure inputs逐字不变。全部失败版本与新门分开保留。
+
+Native50 的原严格首次在8个成功Ready后失败。另一次公开MM诊断观察到17次Commit成功、整段Decommit成功、同一Release的13次Pending及最后未Close的Invocation；它没有观察MM→kernel/HS内部ACK，不能据此签定旧严格门的内部根因。原kernel的Decommit ACK每次最多退休一个已Released且已上游确认的Preserve来源。当前共用cleanup限制每次回收1个Nativepage（8个4KiB页），仍走原empty preflight/quarantine和exact MM结果；原多页Preserve只有全部页被精确discard后才可Released。未知结果停止维护并保留原pending/quarantine，明确拒绝按原abort保留committed计费。Query Drop继续只free本地allocation并保留backing。MAX_PAGES=64外层及每请求64 normal polls/原终态Close allowance均不变。该consumer修复同时影响Package，原四组Host门另加mem/runtime-native C4门及多页分批回收测试；Native51的新原严格首次仍是实际接受门。
+
+该有限接点的实际验收已完成：Host六组2784/0/30、Native51原20calls/17artifacts/Native13、两侧kernel51/bootstrap/restore-prefix/HS原门，以及未修改原严格首次SYSTEM9的21events/9SuccessReady/postnine restore-finish全部通过，outer RC0/566.569秒。当前Host/Native/guest沿同一637份源。见[有限证据](evidence/20261010-f1-assembler-package-graph.md)；完整2.1.2/F1/M1及后续owner/Namespace/coverage/source Action/Assembly/LA/MM Prepared/ordinary Start继续开放。

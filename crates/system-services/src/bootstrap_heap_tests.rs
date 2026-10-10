@@ -1,7 +1,7 @@
 extern crate std;
 
 use super::*;
-use runtime_native::heap::{NativeHeap, Owner, Page, PAGE};
+use runtime_native::heap::{NativeHeap, Owner, Page, MAX_PAGES, PAGE};
 use runtime_native::memory::AnonymousMemory;
 use runtime_native::trap::{KernelCallError, KernelCallSuccess, TrapCall};
 use shared::kernel_abi::{
@@ -381,6 +381,47 @@ fn deallocation_maintenance_preserves_live_payload_and_recommits_returned_pages(
 }
 
 #[test]
+fn deallocation_maintenance_returns_a_multi_page_commit_one_native_page_at_a_time() {
+    with_heap(|heap, mm, _arena| {
+        let pointer = unsafe {
+            allocate_zeroed_with(
+                heap,
+                shared::bootstrap_preparation::MAX_BYTES,
+                &mut |call| mm.execute(call),
+            )
+        }
+        .unwrap();
+        let mut returned = 0;
+        unsafe {
+            dealloc_and_decommit_reporting(heap, pointer, &mut |call| {
+                if let DecodedKernelRequest::CapInvoke(cap) =
+                    decode_request(call.call() as u64, call.words()).unwrap()
+                {
+                    if cap.target == mm.endpoint
+                        && cap.control.operation().0
+                            == MM_SYSTEM_MEMORY_OPERATION_DECOMMIT_ANONYMOUS.0
+                    {
+                        assert_eq!(
+                            mm.last_range,
+                            Some(MmAnonymousPageRange::new(returned * 8, 8).unwrap())
+                        );
+                        returned += 1;
+                    }
+                }
+                mm.execute(call)
+            })
+        }
+        .unwrap_or_else(|driven| panic!("{:?}", driven.error()));
+        assert_eq!(returned as usize, HEAP_PAGES);
+        assert_eq!(heap.committed_bytes(), 0);
+        assert!(!heap.is_released());
+        heap.release().unwrap();
+        unsafe { finish_pending_with(heap, &mut |call| mm.execute(call)) }.unwrap();
+        assert!(heap.is_released());
+    });
+}
+
+#[test]
 fn deallocation_maintenance_keeps_a_page_with_another_live_slot() {
     with_heap(|heap, mm, _arena| {
         let first =
@@ -423,11 +464,11 @@ fn deallocation_maintenance_keeps_unknown_or_rejected_backing_charged() {
             assert!(!heap.is_released());
             if unknown {
                 let request = heap.pending_request();
-                assert!(heap.decommit_empty().is_err());
+                assert!(heap.decommit_empty(MAX_PAGES).is_err());
                 assert_eq!(heap.pending_request(), request);
                 unsafe { finish_pending_with(heap, &mut |call| mm.execute(call)) }.unwrap();
             } else {
-                assert!(heap.decommit_empty().unwrap());
+                assert!(heap.decommit_empty(MAX_PAGES).unwrap());
                 unsafe { finish_pending_with(heap, &mut |call| mm.execute(call)) }.unwrap();
             }
             assert_eq!(heap.committed_bytes(), 0);
@@ -872,7 +913,7 @@ fn query_capacity_reserve_and_decommit_are_not_allocation_refusals() {
         // Query Drop retains backing. An explicit Decommit still cannot be classified as
         // an allocation refusal, even after its exact provider rejection and local abort.
         unsafe { heap.dealloc(live) }.unwrap();
-        assert!(heap.decommit_empty().unwrap());
+        assert!(heap.decommit_empty(MAX_PAGES).unwrap());
         let decommit =
             unsafe { finish_pending_reporting(heap, &mut |call| mm.execute(call)) }.unwrap_err();
         assert!(matches!(
