@@ -20,6 +20,8 @@ pub mod assembler_raw;
 pub mod assembler_runtime;
 #[cfg(any(feature = "package-verification", test))]
 pub mod assembly_runtime;
+#[cfg(any(feature = "package-verification", test))]
+pub mod assembly_operations;
 #[cfg(any(target_os = "scriptos", test))]
 pub mod audit_persistence;
 #[cfg(any(target_os = "scriptos", test))]

@@ -26,3 +26,15 @@ publication 表由 source forest 的完整 revision 集和原 Package 实际观�
 ## 本窗口验收
 
 canonical 编解码与无修改输出的失败门；错误 scope/Ref、错 record/source ObjectId、短读、尾随及超限；完整 publication coverage、同 revision 换 winner/sequence、合法输入重排与重复 revision 节点；SYSTEM/User 原引用的 source 对应。恢复只返回 bytes/身份事实，不签 Head durable publication、参与者完整批准、grant、NamespaceHandle、MM Prepared、guest 或 M1。
+
+## 2.1j：原 business operation 的完整历史
+
+只为实际改变 Assembly 选择的操作保存一条 Prepare 和一条 Committed/Aborted；复用原 RawStore Object/Ref，每 workspace 仍一个 assembler writer。`Assembly Operation Head` 固定该业务链，实际 `AssemblyHead` 仍唯一公开选择线性点。journal 不替代 Head、不成为通用事务服务。完整链及原对象/claims 按 M1 保留；最新 raw receipt 只有本 domain 最后一个 raw mutation，不能重建这一多步业务决定。
+
+Prepare 固定非零 operation token、exact base ObjectId/Ref sequence 和 candidate record/长度；缺席 base 只能是实际认证缺席。genesis 从两个空 Head 开始，拒绝旧 Head 无 journal 的隐式导入。本格式只记录 candidate 不同于 base 的实际选择改变，不在 codec 中产生无变化操作的批准结果。token 是该 workspace 的业务标识，不是 raw operation ID、kernel AssemblyRevision 或调用权；外层 owner 必须独立认证 activation/query/cancel。
+
+完整历史恢复逐条核原 ObjectId、store/workspace、长度、sequence、previous、交替 phase 和相邻原参数；跨更早 Prepare 的 token 复用也拒绝。下一 Prepare 的 base 必须等于前 Committed 的 exact candidate/终局 sequence，或前 Aborted 的原 base。当前两个 Head 均来自同一认证 session，所有 Ref sequence 受原 anchor 约束。私有 scratch 的实际长度是独立预算；记录不足、读失败、短读或损坏不降为空历史。
+
+当前 Prepare 与实际 Head 的关系只允许两种事实：exact base 未改则仍 pending；实际 candidate 且 Head sequence 晚于 Prepare 的 journal Head 则已 commit、尚须补原终态。不能由 unchanged base 推断 abort。当前 Committed 必须逐字匹配 candidate/原终局 sequence，Aborted 必须匹配 exact base；其它漂移停在恢复失败。历史终态保持当时结果，不同今日 Head 重算。
+
+2.1j 不执行 write/CAS，不决定 cancellation。实际 adapter 后续须逐个取得/核 source、record、journal 的原 domain claim/business Ref 和原 Package 完整永久 published-closure，再将 Prepare durable；Head CAS 未知效果本代 fail-stop，下代读取完整原 journal、实际 Head 与完整闭包，继续同一 business operation。当前 generic core 的合成测试不能签这些实际接点。

@@ -67,6 +67,7 @@ pub mod memory_security;
 pub mod memory_service;
 pub mod native_action;
 pub mod native_assembly;
+pub mod native_assembly_operation;
 pub mod resource_policy;
 pub mod service_blueprint;
 pub mod workspace_memory_gateway;

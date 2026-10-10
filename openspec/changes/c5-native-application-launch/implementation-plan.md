@@ -76,6 +76,8 @@ Window/Related/Workspace/Action/LoadPlan 的 producer、importer 和摘要 domai
 
 原 F1 2.1 的 [2.1p Assembly 持久记录与恢复核心](assembly-persistence-design.md)已交付无权威codec、exact source/完整winner对应和有界恢复：Host1036/0/0、Source641和RV64 no_std库check通过，实际43二进制/1329编译文件完整保留，独立core-v169验收通过，见[有限证据](evidence/20261010-f1-native-assembly-core.md)。复用原SOSWSEL2/RawObjectId/112-byte ActionReference和Package publication winner，不改PreparationHead。完整闭包取得、operation journal/AssemblyHead CAS、真实同目标consumer、BP1/BP2及首ordinary NamespaceHandle分别由同一原owner接通，2.1/F1不因该核心交付而关闭。
 
+原 2.1j 已交付同一 assembler 的 business operation journal codec 和完整历史恢复事实：224-byte Prepare/Committed/Aborted 保持原 token、exact base/candidate 与原终局 sequence，拒绝跨历史 token 复用，当前 Prepare 的 unchanged base 保持 pending，历史终态不由今日 Head 重算。Host1048/0/0、Source644、RV64 no_std库check和独立core-v170通过，43实际二进制/1329编译文件完整保留后清理544060561字节owned target，见[有限证据](evidence/20261010-f1-assembly-operation-core.md)。实际闭包取得、同 owner journal writer/AssemblyHead CAS、取消决定和 Native consumer 继续沿原 2.1 接通；本核心不关闭2.1/F1/M1。
+
 ### F2 — 最早普通SYSTEM服务启动
 
 | 项目 | 合同 |
