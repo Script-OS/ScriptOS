@@ -1,5 +1,7 @@
 # Service blueprint DAG v2.0
 
+> Historical v2 format; the current default codec accepts only [DAG v3](service-blueprint-dag-v3.0.md). This byte table remains the original v2 contract.
+
 > BP1 default loader's authority-free configuration bytes. Parsing proves only canonical
 > structure and valid target-reference encoding. It does not authorize an action, prove source
 > approval, grant capabilities, reserve resources, or start a service. The target record is

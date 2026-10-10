@@ -110,11 +110,13 @@ def checked_bounds(graph, sysroot, repo):
         repo / "crates/shared/src/lib.rs": "6327e531e778a359e28574c3de2d8241a2cde1f04d7045d1c7b233d7ea6f50c1",
         # Native/headless Assembly byte codecs add no sort or recursion. Pin their full
         # bodies after the original module-closure re-audit; existing bounds stay unchanged.
-        repo / "crates/shared/src/native_assembly.rs": "e46e0a14fdd94429df255a371871bc892ace4f12989dd866f6ce1445c306fa16",
+        # Exact target wrappers reuse original Action/Raw ID/LoadPlan checks, adding no sort
+        # or recursion; boot source Action encoding and all existing sort limits remain fixed.
+        repo / "crates/shared/src/native_assembly.rs": "fe0d05ac59b1dabf4d566b067e2bae2f0c91632df78d296bf02274ad03d7d0c0",
         repo / "crates/shared/src/native_assembly_operation.rs": "5a97c3f3fb49480ef762547a69e021fff968a92d39366da3a5a54634b6b3d91e",
         repo / "crates/shared/src/workspace_policy.rs": "875b62bd153a6a975d8466d47f5981a53387ae8c69ca3d97ad3ef89dbde212f0",
         repo / "crates/shared/src/resource_policy.rs": "0af55227b6499bcbb931baa9d8065ae5797bbd3278d5f76edba0b5c61c5645b6",
-        repo / "crates/shared/src/native_action.rs": "167e4f06c0ca30e83e5d33d7c464a3718709a40d4fbe007cc408fcf23e0cf12d",
+        repo / "crates/shared/src/native_action.rs": "21fbac2aacd1032dd5569c92b464584005b529ff049a2fb1ff9a5e6858f34d05",
         repo / "crates/shared/src/assembly_data_grant.rs": "be229e883094e8d6d067afdd6f744ccc1b08edbfea7ab422a45d1bc4b0b0d43c",
         # Shared composition modules are outside Package's current profile entry, but their
         # call/type closure must not change unnoticed or reuse an audited tuple sort bound.
@@ -126,7 +128,7 @@ def checked_bounds(graph, sysroot, repo):
         repo / "crates/package-native-core/src/native_capability_bindings.rs": "8a13caac80161a197565ffbea0ac47cafaf3cc4e63e49ee2bede8b3a339486dd",
         repo / "crates/package-native-core/src/native_correspondence.rs": "8416a52640b9053df313a64b80d1dc4714ef643087cf40131a686e9365ebb188",
         repo / "crates/package-native-core/src/native_deployment_bindings.rs": "68f09341467e5e43c0ba697db0c4658ae8eca9750e711d1b3d3f50b1fa120f8d",
-        repo / "crates/package-native-core/src/native_load_plan.rs": "2b8ca780755b22af20865a659ddf58f57ee99f4e53e01675f00a304011147521",
+        repo / "crates/package-native-core/src/native_load_plan.rs": "e15394b7d4315efb95f86c3b47e71fa70e20439670e9b256ff51c74a9b8dbf3f",
         repo / "crates/package-native-core/src/native_selection.rs": "8577a9b8a74b261c9c68e6f5db8515ac2bfe1957004420fac1bbe8fc9d00ab7e",
         repo / "crates/package-native-core/src/native_selection_import.rs": "b026d0a75ccf6d0b6341eb1ce26c2e26356465974cce45525929709f93750bd3",
         repo / "crates/package-native-core/src/native_service_bindings.rs": "b9eea3e427745ae28aebedaf5f4cc3328f201197d00d62dff6874919c0efa1c0",

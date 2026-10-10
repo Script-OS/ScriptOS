@@ -1,5 +1,7 @@
 # Blueprint configuration and selection v1.0
 
+> Historical configuration v1 format; the current configuration codec accepts only [configuration v2](blueprint-selection-v2.0.md). The separate selection v1 record remains current and unchanged.
+
 BP2 uses two canonical byte records within the existing workspace assembler's metadata.
 They describe immutable configuration and the separate next-start/last-usable facts. They
 do not create another Head, publisher, configuration service, or transaction owner.

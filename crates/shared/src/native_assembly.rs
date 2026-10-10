@@ -135,6 +135,32 @@ impl<'a> NativeAssemblyRecord<'a> {
     pub fn raw_object_id(self) -> [u8; 32] {
         crate::raw_store::raw_store_object_id(self.bytes)
     }
+
+    /// Pin this record and its original Action source. This creates no committed
+    /// eligibility, grant or admission proof; those belong to the actual local owner.
+    #[cfg(feature = "package-format")]
+    pub fn target_reference<'target>(
+        self,
+        action: crate::native_action::NativeActionReference<'target>,
+    ) -> Result<crate::native_action::NativeTargetReference<'target>, Error> {
+        self.check_action_source(action)?;
+        Ok(crate::native_action::NativeTargetReference {
+            assembly_object_id: self.raw_object_id(),
+            action,
+        })
+    }
+
+    /// Check exact record/source correspondence, never a lookup against a later Head.
+    #[cfg(feature = "package-format")]
+    pub fn check_target_reference(
+        self,
+        target: crate::native_action::NativeTargetReference<'_>,
+    ) -> Result<(), Error> {
+        if target.assembly_object_id != self.raw_object_id() {
+            return Err(Error::Action);
+        }
+        self.check_action_source(target.action)
+    }
 }
 
 /// Validate all caller data and output capacity before the first output write.

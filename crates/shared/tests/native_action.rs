@@ -1,6 +1,6 @@
 use shared::native_action::{
-    valid_declaration_key, DeploymentRealm, Error, NativeActionReference, BYTES,
-    MAX_ACTION_NAME_BYTES,
+    valid_declaration_key, DeploymentRealm, Error, NativeActionReference, NativeTargetReference,
+    BYTES, MAX_ACTION_NAME_BYTES, TARGET_BYTES,
 };
 
 #[test]
@@ -28,6 +28,85 @@ fn native_action_reference_has_canonical_system_and_user_encodings() {
     assert_eq!(&bytes[32..40], &[2, 8, 0, 0, 0, 0, 0, 0]);
     assert_eq!(&bytes[40..48], &0x0807_0605_0403_0201u64.to_le_bytes());
     assert_eq!(NativeActionReference::parse(&bytes), Ok(user));
+}
+
+#[test]
+fn ordinary_target_pins_the_full_record_and_preserves_original_action_bytes() {
+    for realm in [DeploymentRealm::System, DeploymentRealm::User(u64::MAX)] {
+        let action = NativeActionReference {
+            source_object_id: [0x11; 32],
+            realm,
+            name: "launch",
+        };
+        let target = NativeTargetReference {
+            assembly_object_id: [0x22; 32],
+            action,
+        };
+        let mut bytes = [0xa5; TARGET_BYTES + 1];
+        assert_eq!(target.encode_into(&mut bytes), Ok(144));
+        assert_eq!(bytes[TARGET_BYTES], 0xa5);
+        assert_eq!(&bytes[..32], &[0x22; 32]);
+        let mut original = [0; BYTES];
+        action.encode_into(&mut original).unwrap();
+        assert_eq!(&bytes[32..TARGET_BYTES], &original);
+        assert_eq!(
+            NativeTargetReference::parse(&bytes[..TARGET_BYTES]),
+            Ok(target)
+        );
+        assert_eq!(NativeTargetReference::parse(&original), Err(Error::Length));
+        assert_eq!(
+            NativeActionReference::parse(&bytes[..TARGET_BYTES]),
+            Err(Error::Length)
+        );
+        assert_eq!(NativeTargetReference::parse(&bytes), Err(Error::Length));
+
+        let mut malformed = bytes;
+        malformed[..32].fill(0);
+        assert_eq!(
+            NativeTargetReference::parse(&malformed[..TARGET_BYTES]),
+            Err(Error::AssemblyObjectId)
+        );
+        malformed = bytes;
+        malformed[32..64].fill(0);
+        assert_eq!(
+            NativeTargetReference::parse(&malformed[..TARGET_BYTES]),
+            Err(Error::SourceObjectId)
+        );
+        malformed = bytes;
+        malformed[32 + 34] = 1;
+        assert_eq!(
+            NativeTargetReference::parse(&malformed[..TARGET_BYTES]),
+            Err(Error::Reserved)
+        );
+
+        for invalid in [
+            NativeTargetReference {
+                assembly_object_id: [0; 32],
+                ..target
+            },
+            NativeTargetReference {
+                action: NativeActionReference {
+                    realm: DeploymentRealm::User(0),
+                    ..action
+                },
+                ..target
+            },
+            NativeTargetReference {
+                action: NativeActionReference {
+                    name: "../launch",
+                    ..action
+                },
+                ..target
+            },
+        ] {
+            let mut untouched = [0xa5; TARGET_BYTES];
+            assert!(invalid.encode_into(&mut untouched).is_err());
+            assert_eq!(untouched, [0xa5; TARGET_BYTES]);
+        }
+        let mut short = [0xa5; TARGET_BYTES - 1];
+        assert_eq!(target.encode_into(&mut short), Err(Error::Length));
+        assert_eq!(short, [0xa5; TARGET_BYTES - 1]);
+    }
 }
 
 #[test]

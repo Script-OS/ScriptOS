@@ -15,6 +15,7 @@ pub enum Error {
     Dependency(crate::dependency_bindings::Error),
     Elf(crate::native_elf::Error),
     Recipe(crate::native_load::Error),
+    Assembly(shared::native_assembly::Error),
 }
 
 /// The complete eager write is bases[target_member] + value, as a LE u64.
@@ -59,6 +60,31 @@ pub struct NativeLoadPlan<'a> {
 }
 
 impl<'a> NativeLoadPlan<'a> {
+    /// Rebuild an ordinary target from the exact local Assembly and complete checked
+    /// composition. `expected_store` is independent local context. The caller must
+    /// authenticate committed eligibility, current publication/trust, retention and
+    /// SYSTEM grant/User admission; neither the record nor this plan supplies them.
+    pub fn check_target_reference(
+        deployment: &NativeDeploymentBindings<'a, '_>,
+        owner: WorkspacePolicy<'_>,
+        expected_store: [u8; 32],
+        assembly: shared::native_assembly::NativeAssemblyRecord<'_>,
+        source: &[u8],
+        reference: shared::native_action::NativeTargetReference<'_>,
+    ) -> Result<Self, Error> {
+        if expected_store == [0; 32]
+            || assembly.store_id() != expected_store
+            || assembly.workspace() != owner.workspace
+        {
+            return Err(Error::Reference);
+        }
+        assembly.check_source(source).map_err(Error::Assembly)?;
+        assembly
+            .check_target_reference(reference)
+            .map_err(Error::Assembly)?;
+        Self::check_action_reference(deployment, owner, source, reference.action)
+    }
+
     /// Resolve a pinned declaration against exact source bytes and independently
     /// checked inputs before using the original load-plan checker. Source policy,
     /// retained closure, real grants and whole-graph admission remain external.

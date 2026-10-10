@@ -1,5 +1,9 @@
 # Native Action Reference v1.0
 
+Boot source selection uses this original record before Assembly publication. Ordinary targets
+embed it inside [Native Target Reference v1.0](native-target-reference-v1.0.md), which also pins
+the complete immutable Assembly record.
+
 This fixed-width record identifies one declaration in an immutable, complete workspace
 selection. It names source bytes, a deployment realm, and an action declaration key. It is
 not an `ActionHandle`, a PackageRevision, an authorization token, or proof that the source was

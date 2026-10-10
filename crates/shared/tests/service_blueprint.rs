@@ -1,4 +1,4 @@
-use shared::native_action::{DeploymentRealm, NativeActionReference};
+use shared::native_action::{DeploymentRealm, NativeActionReference, NativeTargetReference};
 use shared::resource_policy::ResourceLimits;
 use shared::service_blueprint::{
     encode_into, AdmissionError, Dependency, DependencyKind, Error, Node, NodeRejection,
@@ -22,14 +22,18 @@ fn limits(cpu_time_ns: u64) -> ResourceLimits {
 }
 
 fn target(
+    assembly: u8,
     source: u8,
     realm: DeploymentRealm,
     name: &'static str,
-) -> NativeActionReference<'static> {
-    NativeActionReference {
-        source_object_id: [source; 32],
-        realm,
-        name,
+) -> NativeTargetReference<'static> {
+    NativeTargetReference {
+        assembly_object_id: [assembly; 32],
+        action: NativeActionReference {
+            source_object_id: [source; 32],
+            realm,
+            name,
+        },
     }
 }
 
@@ -37,19 +41,19 @@ fn nodes() -> [Node<'static>; 3] {
     [
         Node {
             id: 10,
-            target: target(1, DeploymentRealm::System, "loader"),
+            target: target(0xa1, 1, DeploymentRealm::System, "loader"),
             required_target: false,
             limits: limits(10),
         },
         Node {
             id: 20,
-            target: target(2, DeploymentRealm::User(7), "shell"),
+            target: target(0xb2, 2, DeploymentRealm::User(7), "shell"),
             required_target: false,
             limits: limits(10),
         },
         Node {
             id: 30,
-            target: target(1, DeploymentRealm::System, "loader"),
+            target: target(0xa1, 1, DeploymentRealm::System, "loader"),
             required_target: true,
             limits: limits(10),
         },
@@ -93,9 +97,9 @@ fn encoded() -> Vec<u8> {
 fn canonical_roundtrip_preserves_exact_action_targets_and_two_edge_kinds() {
     let bytes = encoded();
     assert_eq!(bytes.len(), HEADER_BYTES + 3 * NODE_BYTES + 3 * EDGE_BYTES);
-    assert_eq!(&bytes[..8], b"SOSDAG02");
-    assert_eq!(&bytes[8..12], &[2, 0, 32, 0]);
-    assert_eq!(u32::from_le_bytes(bytes[12..16].try_into().unwrap()), 692);
+    assert_eq!(&bytes[..8], b"SOSDAG03");
+    assert_eq!(&bytes[8..12], &[3, 0, 32, 0]);
+    assert_eq!(u32::from_le_bytes(bytes[12..16].try_into().unwrap()), 788);
     assert_eq!(&bytes[16..21], &[3, 0, 3, 0, 1]);
     let view = ServiceBlueprint::parse(&bytes).unwrap();
     assert_eq!(view.workspace(), WorkspaceKind::System);
@@ -107,30 +111,34 @@ fn canonical_roundtrip_preserves_exact_action_targets_and_two_edge_kinds() {
     assert_eq!(view.dependency(0).unwrap().kind, DependencyKind::StartAfter);
     assert_eq!(view.dependency(1).unwrap().kind, DependencyKind::Requires);
     assert_eq!(view.dependency(2).unwrap().kind, DependencyKind::StartAfter);
-    assert_eq!(MAX_BYTES, 37_536);
+    assert_eq!(MAX_BYTES, 39_584);
     let system_ref = HEADER_BYTES + 8;
-    assert_eq!(&bytes[system_ref..system_ref + 32], &[1; 32]);
-    assert_eq!(&bytes[system_ref + 32..system_ref + 34], &[1, 6]);
-    assert_eq!(&bytes[system_ref + 40..system_ref + 48], &[0; 8]);
+    assert_eq!(&bytes[system_ref..system_ref + 32], &[0xa1; 32]);
+    assert_eq!(&bytes[system_ref + 32..system_ref + 64], &[1; 32]);
+    assert_eq!(&bytes[system_ref + 64..system_ref + 66], &[1, 6]);
+    assert_eq!(&bytes[system_ref + 72..system_ref + 80], &[0; 8]);
     let user_ref = HEADER_BYTES + NODE_BYTES + 8;
-    assert_eq!(&bytes[user_ref..user_ref + 32], &[2; 32]);
-    assert_eq!(&bytes[user_ref + 32..user_ref + 34], &[2, 5]);
+    assert_eq!(&bytes[user_ref..user_ref + 32], &[0xb2; 32]);
+    assert_eq!(&bytes[user_ref + 32..user_ref + 64], &[2; 32]);
+    assert_eq!(&bytes[user_ref + 64..user_ref + 66], &[2, 5]);
     assert_eq!(
-        u64::from_le_bytes(bytes[user_ref + 40..user_ref + 48].try_into().unwrap()),
+        u64::from_le_bytes(bytes[user_ref + 72..user_ref + 80].try_into().unwrap()),
         7
     );
     let first_target = view.node(0).unwrap().target;
-    assert_eq!(first_target.source_object_id, [1; 32]);
-    assert_eq!(first_target.realm, DeploymentRealm::System);
-    assert_eq!(first_target.name, "loader");
+    assert_eq!(first_target.assembly_object_id, [0xa1; 32]);
+    assert_eq!(first_target.action.source_object_id, [1; 32]);
+    assert_eq!(first_target.action.realm, DeploymentRealm::System);
+    assert_eq!(first_target.action.name, "loader");
     let user_target = view.node(1).unwrap().target;
-    assert_eq!(user_target.source_object_id, [2; 32]);
-    assert_eq!(user_target.realm, DeploymentRealm::User(7));
-    assert_eq!(user_target.name, "shell");
+    assert_eq!(user_target.assembly_object_id, [0xb2; 32]);
+    assert_eq!(user_target.action.source_object_id, [2; 32]);
+    assert_eq!(user_target.action.realm, DeploymentRealm::User(7));
+    assert_eq!(user_target.action.name, "shell");
     // The declaration name is pinned inside the immutable source reference, not a separate
     // authority or permission in the DAG.
     assert_eq!(
-        &bytes[HEADER_BYTES + 8 + 48..HEADER_BYTES + 8 + 54],
+        &bytes[HEADER_BYTES + 8 + 80..HEADER_BYTES + 8 + 86],
         b"loader"
     );
 
@@ -151,6 +159,18 @@ fn canonical_roundtrip_preserves_exact_action_targets_and_two_edge_kinds() {
         Ok(bytes.len())
     );
     assert_eq!(second, bytes);
+
+    let mut assembly_drift = nodes();
+    assembly_drift[0].target.assembly_object_id = [0xa2; 32];
+    let mut drifted = vec![0; MAX_BYTES];
+    let drifted_len = encode_into(
+        WorkspaceKind::System,
+        &assembly_drift,
+        &dependencies(),
+        &mut drifted,
+    )
+    .unwrap();
+    assert_ne!(&drifted[..drifted_len], bytes);
 }
 
 #[test]
@@ -175,6 +195,12 @@ fn malformed_frames_references_and_cycles_are_rejected() {
     ));
     changed = baseline.clone();
     changed[..8].copy_from_slice(b"SOSDAG01");
+    assert!(matches!(
+        ServiceBlueprint::parse(&changed),
+        Err(Error::Magic)
+    ));
+    changed = baseline.clone();
+    changed[..8].copy_from_slice(b"SOSDAG02");
     assert!(matches!(
         ServiceBlueprint::parse(&changed),
         Err(Error::Magic)
@@ -233,53 +259,59 @@ fn malformed_frames_references_and_cycles_are_rejected() {
         ServiceBlueprint::parse(&changed),
         Err(Error::Node)
     ));
+    changed = baseline.clone();
+    changed[HEADER_BYTES + 8 + 32..HEADER_BYTES + 8 + 64].fill(0);
+    assert!(matches!(
+        ServiceBlueprint::parse(&changed),
+        Err(Error::Node)
+    ));
     // Invalid reference realm, zero User realm, malformed name and noncanonical reference
     // padding are rejected before the parser constructs a node view.
     changed = baseline.clone();
-    changed[HEADER_BYTES + 8 + 32] = 3;
+    changed[HEADER_BYTES + 8 + 64] = 3;
     assert!(matches!(
         ServiceBlueprint::parse(&changed),
         Err(Error::Node)
     ));
     changed = baseline.clone();
     let user_ref = HEADER_BYTES + NODE_BYTES + 8;
-    changed[user_ref + 40..user_ref + 48].fill(0);
+    changed[user_ref + 72..user_ref + 80].fill(0);
     assert!(matches!(
         ServiceBlueprint::parse(&changed),
         Err(Error::Node)
     ));
     changed = baseline.clone();
-    changed[HEADER_BYTES + 8 + 33] = 0;
+    changed[HEADER_BYTES + 8 + 65] = 0;
     assert!(matches!(
         ServiceBlueprint::parse(&changed),
         Err(Error::Node)
     ));
     changed = baseline.clone();
-    changed[HEADER_BYTES + 8 + 48] = b'/';
+    changed[HEADER_BYTES + 8 + 80] = b'/';
     assert!(matches!(
         ServiceBlueprint::parse(&changed),
         Err(Error::Node)
     ));
     changed = baseline.clone();
-    changed[HEADER_BYTES + 8 + 34] = 1;
+    changed[HEADER_BYTES + 8 + 66] = 1;
     assert!(matches!(
         ServiceBlueprint::parse(&changed),
         Err(Error::Node)
     ));
     changed = baseline.clone();
-    changed[HEADER_BYTES + 8 + 48 + 6] = 1;
+    changed[HEADER_BYTES + 8 + 80 + 6] = 1;
     assert!(matches!(
         ServiceBlueprint::parse(&changed),
         Err(Error::Node)
     ));
     changed = baseline.clone();
-    changed[HEADER_BYTES + 120..HEADER_BYTES + 128].fill(0);
+    changed[HEADER_BYTES + 152..HEADER_BYTES + 160].fill(0);
     assert!(matches!(
         ServiceBlueprint::parse(&changed),
         Err(Error::Node)
     ));
     changed = baseline.clone();
-    changed[HEADER_BYTES + 120 + 24..HEADER_BYTES + 120 + 32]
+    changed[HEADER_BYTES + 152 + 24..HEADER_BYTES + 152 + 32]
         .copy_from_slice(&u64::MAX.to_le_bytes());
     assert!(matches!(
         ServiceBlueprint::parse(&changed),
@@ -429,7 +461,7 @@ fn encoder_uses_the_parser_as_the_single_acceptance_rule() {
         Err(Error::Output)
     );
     invalid = nodes();
-    invalid[0].target.source_object_id = [0; 32];
+    invalid[0].target.action.source_object_id = [0; 32];
     assert_eq!(
         encode_into(
             WorkspaceKind::System,
@@ -440,7 +472,18 @@ fn encoder_uses_the_parser_as_the_single_acceptance_rule() {
         Err(Error::Node)
     );
     invalid = nodes();
-    invalid[0].target.realm = DeploymentRealm::User(0);
+    invalid[0].target.action.realm = DeploymentRealm::User(0);
+    assert_eq!(
+        encode_into(
+            WorkspaceKind::System,
+            &invalid,
+            &dependencies(),
+            &mut output,
+        ),
+        Err(Error::Node)
+    );
+    invalid = nodes();
+    invalid[0].target.assembly_object_id = [0; 32];
     assert_eq!(
         encode_into(
             WorkspaceKind::System,

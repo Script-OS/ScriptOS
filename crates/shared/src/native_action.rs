@@ -4,6 +4,7 @@
 //! are checked independently by the approved assembler and BP2 context.
 
 pub const BYTES: usize = 112;
+pub const TARGET_BYTES: usize = 32 + BYTES;
 pub const MAX_ACTION_NAME_BYTES: usize = crate::assembly_data_grant::MAX_KEY_BYTES;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -69,13 +70,53 @@ pub struct NativeActionReference<'a> {
     pub name: &'a str,
 }
 
+/// One ordinary declaration in an exact immutable Assembly record. These are identity
+/// facts only: the local owner must authenticate the committed record, source, current
+/// Package closure and grant/admission before launch. Boot source selection uses the
+/// original ActionReference because it precedes Assembly publication.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NativeTargetReference<'a> {
+    pub assembly_object_id: [u8; 32],
+    pub action: NativeActionReference<'a>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
     Length,
     Reserved,
     SourceObjectId,
+    AssemblyObjectId,
     Realm,
     Name,
+}
+
+impl<'a> NativeTargetReference<'a> {
+    pub fn parse(bytes: &'a [u8]) -> Result<Self, Error> {
+        if bytes.len() != TARGET_BYTES {
+            return Err(Error::Length);
+        }
+        let assembly_object_id = bytes[..32].try_into().unwrap();
+        if is_zero(&assembly_object_id) {
+            return Err(Error::AssemblyObjectId);
+        }
+        Ok(Self {
+            assembly_object_id,
+            action: NativeActionReference::parse(&bytes[32..])?,
+        })
+    }
+
+    /// Validate both references and capacity before changing the caller's output.
+    pub fn encode_into(self, output: &mut [u8]) -> Result<usize, Error> {
+        if is_zero(&self.assembly_object_id) {
+            return Err(Error::AssemblyObjectId);
+        }
+        let mut action = [0; BYTES];
+        self.action.encode_into(&mut action)?;
+        let bytes = output.get_mut(..TARGET_BYTES).ok_or(Error::Length)?;
+        bytes[..32].copy_from_slice(&self.assembly_object_id);
+        bytes[32..].copy_from_slice(&action);
+        Ok(TARGET_BYTES)
+    }
 }
 
 impl<'a> NativeActionReference<'a> {

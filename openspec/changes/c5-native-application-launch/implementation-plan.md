@@ -6,7 +6,8 @@
 ## Scope and files
 
 - `crates/sos-kernel/src/lifecycle.rs`（F1 的 subject/issuer、LaunchAuthority、pager 与普通 StartPrepare/Commit 消费者）
-- `crates/sos-kernel/src/production_runtime.rs`（正式 trap 的受权启动与可信调用上下文接线）
+- `crates/sos-kernel/src/production_runtime.rs`（受权启动与可信调用上下文共同机制）
+- `crates/sos-kernel/src/formal_entry.rs`、`crates/sos-kernel/src/formal_runtime.rs`（当前原producer的`formal-m1/sos-kernel-formal-m1`实际入口、dispatcher、动态publication和D90推进）
 - `crates/shared/src/kernel_abi.rs`（唯一 Receive 身份 wire 与版本注册）
 - `crates/shared/src/audit_record.rs`（origin/sender/charge/provider 身份的共同校验与编解码）
 - `crates/system-services/src/bin/package.rs`（既有语义/模块入口；不代表目标已实现）
@@ -44,9 +45,14 @@
 
 F1 尚未闭合。普通 SYSTEM 的 machine scoped grant 来源与 mint producer、从已批准不可变 Assembly 和 checked deployment 导出的持久 exact ordinary target、BP1/BP2 选择记录与真实 launch consumer 的同目标核对、普通 MM layout/Prepared consumer、raw domain selector 和跨 VM origin 仍须由原切片共同完成。只存在 sealed identity 和 codec 不构成普通服务的生产启动权；B1/BP1 目标 producer 仍按[tasks 2.1](tasks.md)开放，raw domain selector 由 B1/A2 协同、跨 VM 可信 origin 由 B3 消费。F1 的整体验收与 F2 启动交付不能由 2.2 代签。
 
+实际`formal-m1`接点沿原F1/F2闭合：当前current/dispatcher要求BootRoot收据，pager的`active_mm_pager_owner`也要求target处于blueprint roots且subject/issuer为BootRoot/BootServiceSet；ProcessExitDeclare与fatal prepare仍调用BootRoot terminal/D90路径，其中Ordinary selector只是非PM/MM的BootRoot。首个真正普通进程必须以原staged Process/Thread/subject和自身capability table接入current、pager及Exit/Fault，覆盖Prepare失败、Abort、已发布D90的typed reclaim与Completion owner；不得伪造BootRoot收据、角色或固定handle。既有动态publication的reserve/preflight/commit与WaitCore继续复用，已发布ordinary资源的原release机制继续消费。SYSTEM授权从machine-approved service policy经原可信typed mint owner交付LA到assembler初始表；Source/StartupData/Head和checked grant需求都是输入事实，不能自证权限。runtime u64名称由原owner分配，完整RawObjectId不截断为运行身份。这些尚未实现的消费者留在完整2.1/F1/F2范围，不由2.1t的纯合同验收代签。
+
 独立复验及随后完整 formal gate 发现另一入口遗漏，原[tasks 2.3](tasks.md)现按[独立 binary 修复证据](evidence/20261005-f1-kernel-binary-visibility.md)完成：普通 `sos-kernel` binary 的 `proc` 是 library 外的 Rust crate，不能调用 `pub(crate)` 的 `ExecutionSubject::matches_issuer`。保留这个纯 predicate 的 exact 语义和唯一来源，只补必要 public 可见性及其不认证事实/不铸造 authority 的文档，实际 cross build RC=0。原正式脚本复跑已越过该门，随后在 checked profile 比较门 RC=1。此前 host/lib 与 formal-c3 ELF 通过仍只表示原范围；后续 profile、架构债务和整机门各自验收，不混入此可见性修复。
 
-BP1 的历史 DAG v1 只保存 PackageRevision/Entry ordinal，同一包入口不能固定不同 provider/deployment 下的 Action/LoadPlan。当前[共同引用合同](../../../docs/interfaces/storage-formats/native-action-reference-v1.0.md)沿原 raw ObjectId 固定完整不可变 SOSWSEL2，再以 SYSTEM/User realm 与声明名定位原 checked Action；默认 DAG 硬切 v2。原 checker 提供完整来源导出、精确来源/完整独立 composition 核对及原 LoadPlan 重建，交付范围见[host 引用证据](evidence/20261006-f1-pinned-action-reference.md)。机器批准的 SYSTEM source 读取与固定由下述 2.1.1 交付；普通 exact target/Assembly 来源认证、完整闭包保留、BP2 选择记录、machine scoped grant/User admission 及实际 ordinary launch consumer 尚未接通，tasks 2.1 与 BP1 2.1a 继续开放。
+BP1 的当前[144-byte TargetReference](../../../docs/interfaces/storage-formats/native-target-reference-v1.0.md)固定完整不可变Assembly record的原RawObjectId和原112-byte Action，后者绑定完整SOSWSEL2、SYSTEM/User realm和声明名。默认[DAG v3](../../../docs/interfaces/storage-formats/service-blueprint-dag-v3.0.md)与[configuration v2](../../../docs/interfaces/storage-formats/blueprint-selection-v2.0.md)共用同一目标，Selection维持v1/128字节；boot source仍用112字节。原LoadPlan核record/source与独立Store/workspace和完整checked composition，纯codec/resolver不认证committed eligibility/current publications/trust、完整保留、machine grant或User admission。历史DAG v2/112-byte host切片保留[原证据](evidence/20261006-f1-pinned-action-reference.md)。机器批准的SYSTEM source读取与固定由下述2.1.1交付；actual owner的原commit/selection历史认证与launch consumer继续沿tasks 2.1/BP1 2.1a开放项完成。
+
+上述有限2.1t/BP1 2.1c合同已通过Host1492/0/26、本代Native65原20call及原静态门、独立v209验收；原产物保留、metadata归档与owned cache清理见[证据](evidence/20261011-f1-exact-assembly-target.md)。没有普通Guest运行结论。
+
 
 原 task 2.1.1 的 [boot source 输入闭环](evidence/20261008-f1-boot-source-input.md)已交付：独立机器输入先于 ELF 固定完整 source/Action/EntryContract/ResourceLimits；原 root image/final Manifest、496-byte readonly metadata 和 376-byte StartupData provisioning 同源批准；原 fresh RawStore 在 assembler domain 4 建立 source claim/business Ref，唯一 assembler 恢复链实际读取 exact source。首次/首次磁盘重启 SYSTEM9 与合法磁盘缺 Ref 的 Source-stage 拒绝通过。该 source 选择是无权威输入事实，普通 checked plan consumer、完整 Package 闭包保留、Assembly/exact target、BP2、machine grant/User admission、MM Prepared 和普通 Start 仍属于后续 2.1/F1/F2；既有 PreparationHead 未改作 AssemblyHead。
 

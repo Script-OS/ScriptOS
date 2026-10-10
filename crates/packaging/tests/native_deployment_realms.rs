@@ -20,7 +20,8 @@ use packaging::native_service_bindings::{ServiceSlotPolicy, ServiceUseBinding};
 use packaging::state_bindings::{self, StateBindings};
 use shared::build_provenance::{provenance_signing_key_id, TrustedProvenanceKey};
 use shared::environment_policy::EnvironmentPolicy;
-use shared::native_action::NativeActionReference;
+use shared::native_action::{NativeActionReference, NativeTargetReference};
+use shared::native_assembly::{self, NativeAssemblyRecord, RecordInput};
 use shared::resource_policy::ResourceLimits;
 
 macro_rules! content {
@@ -74,6 +75,43 @@ fn limits() -> ResourceLimits {
         handle_entries: 2,
         inbound_invocations: 0,
     }
+}
+
+// Structurally valid publication facts for this signed, independently checked corpus.
+// These bytes deliberately supply no committed Head, current publication or launch grant.
+fn assembly_bytes(source: &[u8], store: [u8; 32], workspace: u64, winner: u8) -> Vec<u8> {
+    let view = WorkspaceSelectionProjection::parse(source).unwrap();
+    let mut revisions: Vec<_> = (0..view.forest().node_count())
+        .map(|index| view.forest().node(index).unwrap().revision())
+        .collect();
+    revisions.sort_unstable();
+    revisions.dedup();
+    let publications: Vec<_> = revisions
+        .into_iter()
+        .map(|revision| {
+            let mut preimage = vec![winner];
+            preimage.extend_from_slice(&revision);
+            shared::package_catalog_service::NodePublication {
+                revision,
+                winner_record_id: shared::raw_store::raw_store_object_id(&preimage),
+                ref_sequence: 1,
+            }
+        })
+        .collect();
+    let mut bytes = vec![0; native_assembly::MAX_BYTES];
+    let len = native_assembly::encode(
+        RecordInput {
+            store_id: store,
+            workspace,
+            source_object_id: shared::raw_store::raw_store_object_id(source),
+            source_bytes: source.len() as u64,
+            publications: &publications,
+        },
+        &mut bytes,
+    )
+    .unwrap();
+    bytes.truncate(len);
+    bytes
 }
 fn build(realm: DeploymentRealm) -> (Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>) {
     let deployment_key = "app";
@@ -455,6 +493,118 @@ fn build(realm: DeploymentRealm) -> (Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>
         NativeLoadPlan::check_action_reference(&deployment, workspace, &workspace_bytes, persisted)
             .unwrap();
     assert_eq!(referenced_plan.projection(), plan.projection());
+    let store = [0x51; 32];
+    let assembly_bytes = assembly_bytes(&workspace_bytes, store, workspace.workspace, 1);
+    let assembly = NativeAssemblyRecord::parse(&assembly_bytes).unwrap();
+    let target = assembly.target_reference(persisted).unwrap();
+    let mut target_bytes = [0; shared::native_action::TARGET_BYTES];
+    target.encode_into(&mut target_bytes).unwrap();
+    let target = NativeTargetReference::parse(&target_bytes).unwrap();
+    assert_eq!(
+        NativeLoadPlan::check_target_reference(
+            &deployment,
+            workspace,
+            store,
+            assembly,
+            &workspace_bytes,
+            target,
+        )
+        .unwrap()
+        .projection(),
+        plan.projection()
+    );
+    for (owner, expected_store) in [
+        (workspace, [0; 32]),
+        (workspace, [0x52; 32]),
+        (
+            WorkspacePolicy {
+                workspace: 8,
+                ..workspace
+            },
+            store,
+        ),
+        (
+            WorkspacePolicy {
+                isolation: WorkspaceIsolation::TrustedSandbox,
+                ..workspace
+            },
+            store,
+        ),
+    ] {
+        assert!(NativeLoadPlan::check_target_reference(
+            &deployment,
+            owner,
+            expected_store,
+            assembly,
+            &workspace_bytes,
+            target,
+        )
+        .is_err());
+    }
+    for wrong in [
+        NativeTargetReference {
+            assembly_object_id: [0x53; 32],
+            ..target
+        },
+        NativeTargetReference {
+            action: NativeActionReference {
+                source_object_id: [0x54; 32],
+                ..persisted
+            },
+            ..target
+        },
+        NativeTargetReference {
+            action: NativeActionReference {
+                name: "missing",
+                ..persisted
+            },
+            ..target
+        },
+        NativeTargetReference {
+            action: NativeActionReference {
+                realm: match realm {
+                    DeploymentRealm::System => DeploymentRealm::User(11),
+                    _ => DeploymentRealm::System,
+                },
+                ..persisted
+            },
+            ..target
+        },
+    ] {
+        assert!(NativeLoadPlan::check_target_reference(
+            &deployment,
+            workspace,
+            store,
+            assembly,
+            &workspace_bytes,
+            wrong,
+        )
+        .is_err());
+    }
+    assert!(NativeLoadPlan::check_target_reference(
+        &deployment,
+        workspace,
+        store,
+        assembly,
+        &changed,
+        target,
+    )
+    .is_err());
+    // Another valid record for the same exact source is still a different target. A later
+    // publication winner cannot reinterpret an already persisted reference.
+    let later_bytes = self::assembly_bytes(&workspace_bytes, store, workspace.workspace, 2);
+    let later = NativeAssemblyRecord::parse(&later_bytes).unwrap();
+    assert_ne!(later.raw_object_id(), assembly.raw_object_id());
+    assert_eq!(later.source_object_id(), assembly.source_object_id());
+    assert!(NativeLoadPlan::check_target_reference(
+        &deployment,
+        workspace,
+        store,
+        later,
+        &workspace_bytes,
+        target,
+    )
+    .is_err());
     let plan_bytes = plan.projection();
     NativeLoadPlanProjection::parse(&plan_bytes)
         .unwrap()
@@ -626,6 +776,24 @@ fn build(realm: DeploymentRealm) -> (Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>
         persisted
     )
     .is_err());
+    assert!(NativeLoadPlan::check_target_reference(
+        &other_deployment,
+        workspace,
+        store,
+        assembly,
+        &workspace_bytes,
+        target,
+    )
+    .is_err());
+    assert!(NativeLoadPlan::check_target_reference(
+        &deployment,
+        workspace,
+        store,
+        assembly,
+        &other_source,
+        target,
+    )
+    .is_err());
     assert!(NativeLoadPlanProjection::parse(&plan.projection())
         .unwrap()
         .check(&other_plan)
@@ -639,7 +807,7 @@ fn build(realm: DeploymentRealm) -> (Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>
     )
 }
 
-fn mixed(reversed: bool) -> (Vec<u8>, [u8; 32], Vec<u8>, Vec<u8>, Vec<u8>) {
+fn mixed(reversed: bool) -> (Vec<u8>, [u8; 32], Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>) {
     let original = [0usize, 1, 0, 2];
     let order = if reversed {
         [3usize, 2, 1, 0]
@@ -874,9 +1042,17 @@ fn mixed(reversed: bool) -> (Vec<u8>, [u8; 32], Vec<u8>, Vec<u8>, Vec<u8>) {
         references[1].source_object_id
     );
     let mut reference_bytes = vec![0; shared::native_action::BYTES * 2];
+    let record_bytes = assembly_bytes(&source, [0x51; 32], workspace.workspace, 1);
+    let record = NativeAssemblyRecord::parse(&record_bytes).unwrap();
+    let mut target_bytes = vec![0; shared::native_action::TARGET_BYTES * 2];
     for (index, reference) in references.into_iter().enumerate() {
         reference
             .encode_into(&mut reference_bytes[index * shared::native_action::BYTES..])
+            .unwrap();
+        record
+            .target_reference(reference)
+            .unwrap()
+            .encode_into(&mut target_bytes[index * shared::native_action::TARGET_BYTES..])
             .unwrap();
     }
     let selection = deployment.selection_projection();
@@ -961,6 +1137,16 @@ fn mixed(reversed: bool) -> (Vec<u8>, [u8; 32], Vec<u8>, Vec<u8>, Vec<u8>) {
                     NativeLoadPlan::check_action_reference(checked, workspace, &source, persisted)
                         .unwrap();
                 assert_eq!(plan.projection(), expected.projection());
+                let offset = index * shared::native_action::TARGET_BYTES;
+                let pinned = NativeTargetReference::parse(
+                    &target_bytes[offset..offset + shared::native_action::TARGET_BYTES],
+                )
+                .unwrap();
+                let pinned_plan = NativeLoadPlan::check_target_reference(
+                    checked, workspace, [0x51; 32], record, &source, pinned,
+                )
+                .unwrap();
+                assert_eq!(pinned_plan.projection(), expected.projection());
             }
             assert_ne!(system_plan.projection(), user_plan.projection());
             assert!(NativeLoadPlanProjection::parse(&system_plan.projection())
@@ -1041,7 +1227,14 @@ fn mixed(reversed: bool) -> (Vec<u8>, [u8; 32], Vec<u8>, Vec<u8>, Vec<u8>) {
     let action = deployment
         .action_binding_projection(workspace, DeploymentRealm::System, "run")
         .unwrap();
-    (selection, digest, related, action, reference_bytes)
+    (
+        selection,
+        digest,
+        related,
+        action,
+        reference_bytes,
+        target_bytes,
+    )
 }
 
 #[test]

@@ -6,13 +6,13 @@
 //! with the owning assembler and existing RawStore authorities.
 
 use crate::native_action::{
-    DeploymentRealm, NativeActionReference, BYTES as NATIVE_ACTION_REFERENCE_BYTES,
+    DeploymentRealm, NativeTargetReference, TARGET_BYTES as NATIVE_TARGET_REFERENCE_BYTES,
 };
 use crate::raw_store::RAW_STORE_OBJECT_MAX_PAYLOAD_BYTES;
 
-pub const CONFIGURATION_MAGIC: [u8; 8] = *b"SOSBCF01";
-pub const CONFIGURATION_VERSION: u16 = 1;
-pub const CONFIGURATION_HEADER_BYTES: usize = 160;
+pub const CONFIGURATION_MAGIC: [u8; 8] = *b"SOSBCF02";
+pub const CONFIGURATION_VERSION: u16 = 2;
+pub const CONFIGURATION_HEADER_BYTES: usize = 192;
 pub const MAX_CONFIGURATION_BYTES: usize = RAW_STORE_OBJECT_MAX_PAYLOAD_BYTES as usize;
 
 pub const SELECTION_MAGIC: [u8; 8] = *b"SOSBSL01";
@@ -20,10 +20,10 @@ pub const SELECTION_VERSION: u16 = 1;
 pub const SELECTION_BYTES: usize = 128;
 
 const LOADER_REFERENCE_OFFSET: usize = 32;
-const LOADER_REFERENCE_END: usize = LOADER_REFERENCE_OFFSET + NATIVE_ACTION_REFERENCE_BYTES;
-const DEPENDENCY_COUNT_OFFSET: usize = 144;
-const PAYLOAD_LENGTH_OFFSET: usize = 148;
-const CONFIG_RESERVED_OFFSET: usize = 152;
+const LOADER_REFERENCE_END: usize = LOADER_REFERENCE_OFFSET + NATIVE_TARGET_REFERENCE_BYTES;
+const DEPENDENCY_COUNT_OFFSET: usize = 176;
+const PAYLOAD_LENGTH_OFFSET: usize = 180;
+const CONFIG_RESERVED_OFFSET: usize = 184;
 const SELECTION_STORE_OFFSET: usize = 16;
 const SELECTION_WORKSPACE_OFFSET: usize = 48;
 const SELECTION_RESERVED_OFFSET: usize = 56;
@@ -60,7 +60,7 @@ pub struct ConfigurationRecord<'a> {
     bytes: &'a [u8],
     workspace_id: u64,
     configuration_revision: u64,
-    loader: NativeActionReference<'a>,
+    loader: NativeTargetReference<'a>,
     dependency_count: usize,
     payload_start: usize,
     payload_end: usize,
@@ -92,9 +92,9 @@ impl<'a> ConfigurationRecord<'a> {
             return Err(Error::ConfigurationRevision);
         }
         let loader =
-            NativeActionReference::parse(&bytes[LOADER_REFERENCE_OFFSET..LOADER_REFERENCE_END])
+            NativeTargetReference::parse(&bytes[LOADER_REFERENCE_OFFSET..LOADER_REFERENCE_END])
                 .map_err(|_| Error::Loader)?;
-        if loader.realm != DeploymentRealm::System {
+        if loader.action.realm != DeploymentRealm::System {
             return Err(Error::Loader);
         }
         let dependency_count = read_u32(bytes, DEPENDENCY_COUNT_OFFSET) as usize;
@@ -119,6 +119,7 @@ impl<'a> ConfigurationRecord<'a> {
 
         let mut previous = [0; 32];
         let mut includes_loader_source = false;
+        let mut includes_loader_assembly = false;
         for index in 0..dependency_count {
             let start = CONFIGURATION_HEADER_BYTES + index * 32;
             let dependency: [u8; 32] = bytes[start..start + 32]
@@ -127,10 +128,11 @@ impl<'a> ConfigurationRecord<'a> {
             if is_zero(&dependency) || (index != 0 && previous >= dependency) {
                 return Err(Error::Dependencies);
             }
-            includes_loader_source |= dependency == loader.source_object_id;
+            includes_loader_source |= dependency == loader.action.source_object_id;
+            includes_loader_assembly |= dependency == loader.assembly_object_id;
             previous = dependency;
         }
-        if !includes_loader_source {
+        if !includes_loader_source || !includes_loader_assembly {
             return Err(Error::Dependencies);
         }
 
@@ -153,7 +155,7 @@ impl<'a> ConfigurationRecord<'a> {
         self.configuration_revision
     }
 
-    pub const fn loader(self) -> NativeActionReference<'a> {
+    pub const fn loader(self) -> NativeTargetReference<'a> {
         self.loader
     }
 
@@ -183,7 +185,7 @@ impl<'a> ConfigurationRecord<'a> {
 pub fn encode_configuration(
     workspace_id: u64,
     configuration_revision: u64,
-    loader: NativeActionReference<'_>,
+    loader: NativeTargetReference<'_>,
     dependencies: &[[u8; 32]],
     payload: &[u8],
     output: &mut [u8],
@@ -194,10 +196,10 @@ pub fn encode_configuration(
     if configuration_revision == 0 {
         return Err(Error::ConfigurationRevision);
     }
-    if loader.realm != DeploymentRealm::System {
+    if loader.action.realm != DeploymentRealm::System {
         return Err(Error::Loader);
     }
-    let mut loader_bytes = [0; NATIVE_ACTION_REFERENCE_BYTES];
+    let mut loader_bytes = [0; NATIVE_TARGET_REFERENCE_BYTES];
     loader
         .encode_into(&mut loader_bytes)
         .map_err(|_| Error::Loader)?;
@@ -206,14 +208,16 @@ pub fn encode_configuration(
     }
     let mut previous = [0; 32];
     let mut includes_loader_source = false;
+    let mut includes_loader_assembly = false;
     for (index, dependency) in dependencies.iter().copied().enumerate() {
         if is_zero(&dependency) || (index != 0 && previous >= dependency) {
             return Err(Error::Dependencies);
         }
-        includes_loader_source |= dependency == loader.source_object_id;
+        includes_loader_source |= dependency == loader.action.source_object_id;
+        includes_loader_assembly |= dependency == loader.assembly_object_id;
         previous = dependency;
     }
-    if !includes_loader_source {
+    if !includes_loader_source || !includes_loader_assembly {
         return Err(Error::Dependencies);
     }
 
@@ -370,17 +374,22 @@ mod tests {
     extern crate std;
 
     use super::*;
+    use crate::native_action::NativeActionReference;
     use std::vec;
     use std::vec::Vec;
 
+    const LOADER_ASSEMBLY: [u8; 32] = [0x21; 32];
     const LOADER_SOURCE: [u8; 32] = [0x31; 32];
     const OTHER_SOURCE: [u8; 32] = [0x62; 32];
 
-    fn loader(realm: DeploymentRealm, name: &str) -> NativeActionReference<'_> {
-        NativeActionReference {
-            source_object_id: LOADER_SOURCE,
-            realm,
-            name,
+    fn loader(realm: DeploymentRealm, name: &str) -> NativeTargetReference<'_> {
+        NativeTargetReference {
+            assembly_object_id: LOADER_ASSEMBLY,
+            action: NativeActionReference {
+                source_object_id: LOADER_SOURCE,
+                realm,
+                name,
+            },
         }
     }
 
@@ -410,54 +419,72 @@ mod tests {
             (DeploymentRealm::System, "system-loader", &b"opaque"[..]),
             (DeploymentRealm::System, "empty-loader", &b""[..]),
         ] {
-            let dependencies = [LOADER_SOURCE, OTHER_SOURCE];
+            let dependencies = [LOADER_ASSEMBLY, LOADER_SOURCE, OTHER_SOURCE];
             let bytes = configuration(realm, name, &dependencies, payload);
             let record = ConfigurationRecord::parse(&bytes).unwrap();
             assert_eq!(record.workspace_id(), 9);
             assert_eq!(record.configuration_revision(), 3);
             assert_eq!(record.loader(), loader(realm, name));
-            assert_eq!(record.dependency_count(), 2);
-            assert_eq!(record.object_at(0), Some(LOADER_SOURCE));
-            assert_eq!(record.object_at(1), Some(OTHER_SOURCE));
-            assert_eq!(record.object_at(2), None);
+            assert_eq!(record.dependency_count(), 3);
+            assert_eq!(record.object_at(0), Some(LOADER_ASSEMBLY));
+            assert_eq!(record.object_at(1), Some(LOADER_SOURCE));
+            assert_eq!(record.object_at(2), Some(OTHER_SOURCE));
+            assert_eq!(record.object_at(3), None);
             assert_eq!(record.payload(), payload);
             assert_eq!(record.as_bytes(), bytes);
         }
 
-        let dependencies = [LOADER_SOURCE];
+        let dependencies = [LOADER_ASSEMBLY, LOADER_SOURCE];
         let payload = b"DAG";
         let bytes = configuration(DeploymentRealm::System, "loader", &dependencies, payload);
-        let mut golden = vec![0; CONFIGURATION_HEADER_BYTES + 32 + payload.len()];
+        let mut golden = vec![0; CONFIGURATION_HEADER_BYTES + 64 + payload.len()];
         let golden_len = golden.len() as u32;
-        golden[..8].copy_from_slice(b"SOSBCF01");
-        golden[8..10].copy_from_slice(&1u16.to_le_bytes());
-        golden[10..12].copy_from_slice(&160u16.to_le_bytes());
+        golden[..8].copy_from_slice(b"SOSBCF02");
+        golden[8..10].copy_from_slice(&2u16.to_le_bytes());
+        golden[10..12].copy_from_slice(&192u16.to_le_bytes());
         golden[12..16].copy_from_slice(&golden_len.to_le_bytes());
         golden[16..24].copy_from_slice(&9u64.to_le_bytes());
         golden[24..32].copy_from_slice(&3u64.to_le_bytes());
-        golden[32..64].copy_from_slice(&LOADER_SOURCE);
-        golden[64] = 1;
-        golden[65] = 6;
-        golden[80..86].copy_from_slice(b"loader");
-        golden[144..148].copy_from_slice(&1u32.to_le_bytes());
-        golden[148..152].copy_from_slice(&(payload.len() as u32).to_le_bytes());
-        golden[160..192].copy_from_slice(&LOADER_SOURCE);
-        golden[192..].copy_from_slice(payload);
+        golden[32..64].copy_from_slice(&LOADER_ASSEMBLY);
+        golden[64..96].copy_from_slice(&LOADER_SOURCE);
+        golden[96] = 1;
+        golden[97] = 6;
+        golden[112..118].copy_from_slice(b"loader");
+        golden[176..180].copy_from_slice(&2u32.to_le_bytes());
+        golden[180..184].copy_from_slice(&(payload.len() as u32).to_le_bytes());
+        golden[192..224].copy_from_slice(&LOADER_ASSEMBLY);
+        golden[224..256].copy_from_slice(&LOADER_SOURCE);
+        golden[256..].copy_from_slice(payload);
         assert_eq!(bytes, golden);
     }
 
     #[test]
+    fn configuration_v1_wire_format_is_rejected() {
+        let dependencies = [LOADER_ASSEMBLY, LOADER_SOURCE];
+        let canonical = configuration(DeploymentRealm::System, "loader", &dependencies, b"x");
+        let mut old_magic = canonical.clone();
+        old_magic[..8].copy_from_slice(b"SOSBCF01");
+        assert_eq!(ConfigurationRecord::parse(&old_magic), Err(Error::Magic));
+        let mut old_version = canonical;
+        old_version[8..10].copy_from_slice(&1u16.to_le_bytes());
+        assert_eq!(
+            ConfigurationRecord::parse(&old_version),
+            Err(Error::Version)
+        );
+    }
+
+    #[test]
     fn configuration_rejects_noncanonical_fields_and_dependency_lists() {
-        let dependencies = [LOADER_SOURCE, OTHER_SOURCE];
+        let dependencies = [LOADER_ASSEMBLY, LOADER_SOURCE, OTHER_SOURCE];
         let canonical = configuration(DeploymentRealm::System, "loader", &dependencies, b"x");
         for (offset, value) in [
             (0, b'X'),
-            (8, 2),
+            (8, 3),
             (10, 0),
             (12, 0),
             (16, 0),
             (24, 0),
-            (152, 1),
+            (184, 1),
         ] {
             let mut bytes = canonical.clone();
             bytes[offset] = value;
@@ -467,51 +494,74 @@ mod tests {
             );
         }
         let mut bytes = canonical.clone();
-        bytes[160..192].fill(0);
+        bytes[192..224].fill(0);
+        assert_eq!(ConfigurationRecord::parse(&bytes), Err(Error::Dependencies));
+        let mut bytes = canonical.clone();
+        bytes[224..256].copy_from_slice(&LOADER_ASSEMBLY);
         assert_eq!(ConfigurationRecord::parse(&bytes), Err(Error::Dependencies));
         let mut bytes = canonical.clone();
         bytes[192..224].copy_from_slice(&LOADER_SOURCE);
+        bytes[224..256].copy_from_slice(&LOADER_ASSEMBLY);
         assert_eq!(ConfigurationRecord::parse(&bytes), Err(Error::Dependencies));
         let mut bytes = canonical.clone();
-        bytes[160..192].copy_from_slice(&OTHER_SOURCE);
-        bytes[192..224].copy_from_slice(&LOADER_SOURCE);
-        assert_eq!(ConfigurationRecord::parse(&bytes), Err(Error::Dependencies));
-        let mut bytes = canonical.clone();
-        bytes[32..144].fill(0);
+        bytes[32..176].fill(0);
         assert_eq!(ConfigurationRecord::parse(&bytes), Err(Error::Loader));
-        for offset in [64, 80, 86] {
+        for offset in [96, 112, 118] {
             let mut bytes = canonical.clone();
             bytes[offset] = 0xff;
             assert_eq!(ConfigurationRecord::parse(&bytes), Err(Error::Loader));
         }
         let mut bytes = canonical.clone();
-        bytes[148..152].copy_from_slice(&2u32.to_le_bytes());
+        bytes[180..184].copy_from_slice(&2u32.to_le_bytes());
         assert_eq!(ConfigurationRecord::parse(&bytes), Err(Error::Length));
         let mut trailing = canonical.clone();
         trailing.push(0);
         assert_eq!(ConfigurationRecord::parse(&trailing), Err(Error::Length));
+
+        for only in [LOADER_ASSEMBLY, LOADER_SOURCE] {
+            let mut one_dependency = canonical.clone();
+            let payload = one_dependency[288..].to_vec();
+            one_dependency[176..180].copy_from_slice(&1u32.to_le_bytes());
+            one_dependency[192..224].copy_from_slice(&only);
+            one_dependency[224..224 + payload.len()].copy_from_slice(&payload);
+            one_dependency.truncate(224 + payload.len());
+            let length = one_dependency.len() as u32;
+            one_dependency[12..16].copy_from_slice(&length.to_le_bytes());
+            assert_eq!(
+                ConfigurationRecord::parse(&one_dependency),
+                Err(Error::Dependencies)
+            );
+        }
     }
 
     #[test]
     fn configuration_rejects_well_formed_user_loader_before_output_mutation() {
-        let dependencies = [LOADER_SOURCE];
+        let dependencies = [LOADER_ASSEMBLY, LOADER_SOURCE];
         let mut bytes = configuration(DeploymentRealm::System, "loader", &dependencies, b"x");
-        let user_loader = loader(DeploymentRealm::User(42), "loader");
-        let mut reference_bytes = [0; NATIVE_ACTION_REFERENCE_BYTES];
+        let user_action = NativeActionReference {
+            source_object_id: LOADER_SOURCE,
+            realm: DeploymentRealm::User(42),
+            name: "loader",
+        };
+        let user_loader = NativeTargetReference {
+            assembly_object_id: LOADER_ASSEMBLY,
+            action: user_action,
+        };
+        let mut reference_bytes = [0; NATIVE_TARGET_REFERENCE_BYTES];
         user_loader.encode_into(&mut reference_bytes).unwrap();
         assert_eq!(
-            NativeActionReference::parse(&reference_bytes),
+            NativeTargetReference::parse(&reference_bytes),
             Ok(user_loader)
         );
         bytes[LOADER_REFERENCE_OFFSET..LOADER_REFERENCE_END].copy_from_slice(&reference_bytes);
         assert_eq!(ConfigurationRecord::parse(&bytes), Err(Error::Loader));
 
-        let mut output = [0xa5; CONFIGURATION_HEADER_BYTES + 32 + 1];
+        let mut output = [0xa5; CONFIGURATION_HEADER_BYTES + 64 + 1];
         assert_eq!(
             encode_configuration(9, 3, user_loader, &dependencies, b"x", &mut output),
             Err(Error::Loader)
         );
-        assert_eq!(output, [0xa5; CONFIGURATION_HEADER_BYTES + 32 + 1]);
+        assert_eq!(output, [0xa5; CONFIGURATION_HEADER_BYTES + 64 + 1]);
     }
 
     #[test]
@@ -525,20 +575,20 @@ mod tests {
         count_overflow[12..16].copy_from_slice(&(CONFIGURATION_HEADER_BYTES as u32).to_le_bytes());
         count_overflow[16..24].copy_from_slice(&1u64.to_le_bytes());
         count_overflow[24..32].copy_from_slice(&1u64.to_le_bytes());
-        let mut action_bytes = [0; NATIVE_ACTION_REFERENCE_BYTES];
+        let mut action_bytes = [0; NATIVE_TARGET_REFERENCE_BYTES];
         loader(DeploymentRealm::System, "loader")
             .encode_into(&mut action_bytes)
             .unwrap();
         count_overflow[LOADER_REFERENCE_OFFSET..LOADER_REFERENCE_END]
             .copy_from_slice(&action_bytes);
-        count_overflow[144..148].copy_from_slice(&u32::MAX.to_le_bytes());
+        count_overflow[176..180].copy_from_slice(&u32::MAX.to_le_bytes());
         assert_eq!(
             ConfigurationRecord::parse(&count_overflow),
             Err(Error::Length)
         );
 
-        let dependencies = [LOADER_SOURCE];
-        let maximum_payload_len = MAX_CONFIGURATION_BYTES - CONFIGURATION_HEADER_BYTES - 32;
+        let dependencies = [LOADER_ASSEMBLY, LOADER_SOURCE];
+        let maximum_payload_len = MAX_CONFIGURATION_BYTES - CONFIGURATION_HEADER_BYTES - 64;
         let payload = vec![0x5a; maximum_payload_len];
         let mut maximum = vec![0; MAX_CONFIGURATION_BYTES];
         let length = encode_configuration(
@@ -575,7 +625,7 @@ mod tests {
 
     #[test]
     fn configuration_encoder_checks_all_inputs_before_writing() {
-        let valid_dependencies = [LOADER_SOURCE];
+        let valid_dependencies = [LOADER_ASSEMBLY, LOADER_SOURCE];
         for (workspace, revision, action, dependencies) in [
             (
                 0,
@@ -620,6 +670,22 @@ mod tests {
             )
             .is_err());
             assert_eq!(output, [0xa5; CONFIGURATION_HEADER_BYTES]);
+        }
+        for invalid_dependencies in [&[LOADER_SOURCE][..], &[LOADER_ASSEMBLY][..]] {
+            let mut output = [0xa5; CONFIGURATION_HEADER_BYTES + 1];
+            let before = output;
+            assert_eq!(
+                encode_configuration(
+                    1,
+                    1,
+                    loader(DeploymentRealm::System, "loader"),
+                    invalid_dependencies,
+                    b"",
+                    &mut output,
+                ),
+                Err(Error::Dependencies)
+            );
+            assert_eq!(output, before);
         }
         let mut too_small = [0xa5; CONFIGURATION_HEADER_BYTES - 1];
         assert_eq!(

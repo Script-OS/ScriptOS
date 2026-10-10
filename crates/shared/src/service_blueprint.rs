@@ -3,13 +3,15 @@
 //! The selected assembler owns configuration and launch authority. Decoding a graph never
 //! grants a handle, authorizes an action, reserves resources, or starts a service.
 
-use crate::native_action::NativeActionReference;
+use crate::native_action::{NativeTargetReference, TARGET_BYTES};
 use crate::resource_policy::ResourceLimits;
 
-pub const MAGIC: [u8; 8] = *b"SOSDAG02";
-pub const VERSION: u16 = 2;
+pub const MAGIC: [u8; 8] = *b"SOSDAG03";
+pub const VERSION: u16 = 3;
 pub const HEADER_BYTES: usize = 32;
-pub const NODE_BYTES: usize = 208;
+pub const NODE_BYTES: usize = 240;
+const TARGET_OFFSET: usize = 8;
+const LIMITS_OFFSET: usize = TARGET_OFFSET + TARGET_BYTES;
 pub const EDGE_BYTES: usize = 12;
 pub const MAX_NODES: usize = 64;
 pub const MAX_EDGES: usize = MAX_NODES * (MAX_NODES - 1) / 2;
@@ -54,8 +56,8 @@ impl DependencyKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Node<'a> {
     pub id: u32,
-    /// Immutable source and realm-qualified action name are part of the DAG preimage.
-    pub target: NativeActionReference<'a>,
+    /// Exact Assembly record, source and realm-qualified declaration are part of the DAG preimage.
+    pub target: NativeTargetReference<'a>,
     pub required_target: bool,
     /// Claimed ceilings; only the owning assembler can approve and reserve them.
     pub limits: ResourceLimits,
@@ -152,7 +154,7 @@ impl<'a> ServiceBlueprint<'a> {
         let mut has_target = false;
         for index in 0..node_count {
             let offset = HEADER_BYTES + index * NODE_BYTES;
-            NativeActionReference::parse(&bytes[offset + 8..offset + 120])
+            NativeTargetReference::parse(&bytes[offset + TARGET_OFFSET..offset + LIMITS_OFFSET])
                 .map_err(|_| Error::Node)?;
             let node = view.node_at(index);
             if node.id <= last_id {
@@ -211,10 +213,12 @@ impl<'a> ServiceBlueprint<'a> {
         let offset = HEADER_BYTES + index * NODE_BYTES;
         Node {
             id: read_u32(self.bytes, offset),
-            target: NativeActionReference::parse(&self.bytes[offset + 8..offset + 120])
-                .expect("parsed ServiceBlueprint validates every NativeActionReference"),
+            target: NativeTargetReference::parse(
+                &self.bytes[offset + TARGET_OFFSET..offset + LIMITS_OFFSET],
+            )
+            .expect("parsed ServiceBlueprint validates every NativeTargetReference"),
             required_target: self.bytes[offset + 4] == 1,
-            limits: read_limits(self.bytes, offset + 120),
+            limits: read_limits(self.bytes, offset + LIMITS_OFFSET),
         }
     }
 
@@ -324,9 +328,9 @@ pub fn encode_into(
         bytes[offset..offset + 4].copy_from_slice(&node.id.to_le_bytes());
         bytes[offset + 4] = u8::from(node.required_target);
         node.target
-            .encode_into(&mut bytes[offset + 8..offset + 120])
+            .encode_into(&mut bytes[offset + TARGET_OFFSET..offset + LIMITS_OFFSET])
             .map_err(|_| Error::Node)?;
-        write_limits(bytes, offset + 120, node.limits);
+        write_limits(bytes, offset + LIMITS_OFFSET, node.limits);
     }
     for (index, edge) in edges.iter().enumerate() {
         let offset = HEADER_BYTES + nodes.len() * NODE_BYTES + index * EDGE_BYTES;
