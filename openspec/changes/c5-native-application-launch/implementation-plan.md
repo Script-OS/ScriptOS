@@ -74,6 +74,8 @@ Window/Related/Workspace/Action/LoadPlan 的 producer、importer 和摘要 domai
 
 当前完整composition/Namespace/source Action consumer切片2.1.2n沿原machine/Profile/RootImage/Manifest/StartupData批准完整SOSNSEL2 ObjectId和有限sole-local SYSTEM/同owner PackageInput user=None/完整State与External空集kind；按source canonical revision关联实际包，沿原State/External/Namespace/with_checked_local/NativeLoadPlan核同一Action、Entry与resources。selector硬切496、readonly720、provisioning prefix600；完整owner与selected limits仍分开，原SOSWSEL2 bytes不变。Host四组2703/0/30、Native55原20calls/Native13、两侧kernel51/bootstrap/restore-prefix与HS原13tests/56负门、新原strict首次21events/9canonicalSuccessReady/post-nine均通过，638源同源，outerRC0/615.804秒。Native53 relocation失败、Native54新sort拒绝与其actual stable多函数环分别保留；两path拼接和原BTreeSet逐项insert保持原语义，仅四exact unstable类型按原MAX补有限递归证明，所有预算/NoRelocations/unknown拒绝保持。见[有限证据](evidence/20261010-f1-assembler-composition.md)与[读取设计](package-content-input-design.md)。只关闭静态接点；不可变Assembly/持久exact target与闭包强引用、当前grant、LA、NamespaceHandle、MM Prepared、普通Start/NORMAL/F1/F2/M1继续开放，本轮同盘重启未执行。
 
+原 F1 2.1 的 [2.1p Assembly 持久记录与恢复核心](assembly-persistence-design.md)已交付无权威codec、exact source/完整winner对应和有界恢复：Host1036/0/0、Source641和RV64 no_std库check通过，实际43二进制/1329编译文件完整保留，独立core-v169验收通过，见[有限证据](evidence/20261010-f1-native-assembly-core.md)。复用原SOSWSEL2/RawObjectId/112-byte ActionReference和Package publication winner，不改PreparationHead。完整闭包取得、operation journal/AssemblyHead CAS、真实同目标consumer、BP1/BP2及首ordinary NamespaceHandle分别由同一原owner接通，2.1/F1不因该核心交付而关闭。
+
 ### F2 — 最早普通SYSTEM服务启动
 
 | 项目 | 合同 |
