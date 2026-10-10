@@ -126,6 +126,13 @@ Root新amendment reader核全部成员和原metadata、gzip/tar边界，receipt4
 --no-interactive`及owned `git diff --check`均RC0。Luna只读核指定13份文档的112个
 Markdown相对链接目标均存在，有限任务与完整开放项的范围一致。
 
+提交`dad85e3aec72ab3ea9500450b583b1c48426fc55`及origin/main已由独立reviewer核同一
+23-file范围。其v210另完整双读main847项、amendment7项、1005 retained和两cache
+目录消失，归档/清理验收PASS；receipt4695字节/
+`5f0a34a795987dcc9bb5e554b4366e17d6dd86e746d8d5bd4e3e2252744c59ba`，原件位于
+`target/evidence/root-native65-authority-archive-review-v210/receipt.json`，同一外部
+目录另保留字节相同的`independent-final-review-v210.json`。该后验不增加运行验收范围。
+
 ## 验收范围
 
 本项只验identity/codec/checked resolver与原Native静态预算；没有执行Guest或普通
