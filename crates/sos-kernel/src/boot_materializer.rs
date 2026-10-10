@@ -14,6 +14,10 @@
 //! journal before atomically moving the D114 ledger to SourceReleasePending. Ready facts remain a
 //! later phase of this same journal rather than a parallel boot mapper or lifecycle path.
 
+#[cfg(all(test, feature = "c4-memory-import"))]
+#[path = "boot_materializer_audit_tests.rs"]
+mod audit_rollback_tests;
+
 #[cfg(feature = "c4-memory-import")]
 use shared::{boot_memory_import::BootMemoryImportPolicy, resource_policy::MemoryPageLimits};
 
@@ -4240,6 +4244,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                 memory_control,
                 machine_facets,
                 devices,
+                invocations,
                 true,
             )?;
             return self.discard_prepared_initial_handle_producers(
@@ -4283,6 +4288,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
             memory_control,
             machine_facets,
             devices,
+            invocations,
             true,
         ) {
             for plan in plans.iter_mut().take(prepared_roots).rev() {
@@ -7801,6 +7807,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
             memory_control,
             machine_facets,
             devices,
+            invocations,
             false,
         )?;
         let permit_generations = self.preflight_endpoint_permit_abort(publication_permits)?;
@@ -7897,6 +7904,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
     fn preflight_complete_initial_handle_cleanup<
         const ENDPOINTS: usize,
         const QUEUE: usize,
+        const INVOCATIONS: usize,
         const WAIT_THREADS: usize,
         const WAIT_SOURCES: usize,
         const WAIT_REGISTRATIONS: usize,
@@ -7916,6 +7924,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         memory_control: &mut MemoryControlAuthority,
         machine_facets: &mut BootMachineFacetAuthority,
         devices: &mut DeviceAuthority<DEVICES, DEVICE_ATTACHMENTS>,
+        invocations: &InvocationArena<INVOCATIONS>,
         require_complete_provider_handles: bool,
     ) -> Result<(), BootMaterializerError> {
         for index in 0..self.endpoint_count {
@@ -7957,6 +7966,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                     machine_facets.preflight_unpublished_return(object)
                 }
                 HandleType::Device => devices.preflight_unpublished_return(object),
+                HandleType::AuditStream => invocations.preflight_audit_unpublished_return(object),
                 HandleType::Endpoint => {
                     self.preflight_initial_endpoint_return(
                         endpoints,

@@ -131,7 +131,7 @@ fn kernel_plan(image_object: u32, stack_bytes: u64, table_bytes: u64) -> Vec<u8>
     .unwrap()
 }
 
-fn root_objects(index: usize, root_count: usize, workspace: u64, device: bool) -> [Vec<u8>; 4] {
+fn root_objects(index: usize, root_count: usize, workspace: u64, device: bool, audit: bool) -> [Vec<u8>; 4] {
     let revision = [50 + index as u8; 32];
     let entry = if index == 0 {
         shared::system_boot::PM_ENTRY_CONTRACT_ID
@@ -175,6 +175,18 @@ fn root_objects(index: usize, root_count: usize, workspace: u64, device: bool) -
             },
         }
     };
+    let mut mappings = vec![
+        mapping(RootImageMappingKind::SealedImage, true, false, true, 0,
+            2 * ROOT_PAGE_BYTES, 0, 2 * ROOT_PAGE_BYTES),
+        mapping(RootImageMappingKind::SealedImage, true, false, false, 1,
+            ROOT_PAGE_BYTES, 2 * ROOT_PAGE_BYTES, ROOT_PAGE_BYTES),
+        mapping(RootImageMappingKind::Stack, true, true, false, 2,
+            4 * ROOT_PAGE_BYTES, 0, 0),
+    ];
+    if audit {
+        mappings.push(mapping(RootImageMappingKind::ZeroedPrivate, true, true, false, 3,
+            shared::system_boot::AUDIT_SPOOL_BYTES, 0, 0));
+    }
     let plan = encode_root_image_plan(&RootImagePlanSpec {
         kernel_abi_revision: KERNEL_ABI_REVISION,
         trap_abi_class: TrapAbiClass::ScriptOsNative,
@@ -192,38 +204,7 @@ fn root_objects(index: usize, root_count: usize, workspace: u64, device: bool) -
         startup_data_offset: 0,
         startup_data_bytes: startup.len() as u32,
         package_revision_digest: revision,
-        mappings: vec![
-            mapping(
-                RootImageMappingKind::SealedImage,
-                true,
-                false,
-                true,
-                0,
-                2 * ROOT_PAGE_BYTES,
-                0,
-                2 * ROOT_PAGE_BYTES,
-            ),
-            mapping(
-                RootImageMappingKind::SealedImage,
-                true,
-                false,
-                false,
-                1,
-                ROOT_PAGE_BYTES,
-                2 * ROOT_PAGE_BYTES,
-                ROOT_PAGE_BYTES,
-            ),
-            mapping(
-                RootImageMappingKind::Stack,
-                true,
-                true,
-                false,
-                2,
-                4 * ROOT_PAGE_BYTES,
-                0,
-                0,
-            ),
-        ],
+        mappings,
     })
     .unwrap();
     let context = encode_execution_context(BootExecutionContextPlan {
@@ -329,6 +310,17 @@ fn fixture_with_peer_provider(
     peer: Option<(usize, InitialHandleIntent, MachineHandlePublicationProfile)>,
     local_provider: bool,
 ) -> Fixture {
+    fixture_with_producers(system, stack_bytes, table_bytes, peer, local_provider, false)
+}
+
+fn fixture_with_producers(
+    system: bool,
+    stack_bytes: u64,
+    table_bytes: u64,
+    peer: Option<(usize, InitialHandleIntent, MachineHandlePublicationProfile)>,
+    local_provider: bool,
+    audit: bool,
+) -> Fixture {
     let count = if system { 9 } else { 4 };
     let workspace = if system { 1 } else { 2 };
     let role_ids: &[u64] = if system {
@@ -346,7 +338,8 @@ fn fixture_with_peer_provider(
     let mut bundle_roots = Vec::with_capacity(count);
     for index in 0..count {
         let is_device = system && (index == 3 || index == 4);
-        let [plan, context, mut handles, image] = root_objects(index, count, workspace, is_device);
+        let [plan, context, mut handles, image] = root_objects(index, count, workspace, is_device,
+            audit && index == shared::system_boot::C3_AUDIT_ROOT_INDEX as usize);
         // This opt-in fixture adds actual MM handoff/control signed intents so the original
         // full semantic verifier can reach the peer rule. No Live provider or VM is fabricated.
         if peer.is_some() && index == 1 {
@@ -386,6 +379,17 @@ fn fixture_with_peer_provider(
             if index == target {
                 handles = encode_initial_handle_plan(1, &[intent]).unwrap();
             }
+        }
+        if audit && index == shared::system_boot::C3_AUDIT_ROOT_INDEX as usize {
+            handles = encode_initial_handle_plan(1, &[InitialHandleIntent {
+                target_slot: shared::system_boot::AUDIT_STREAM_SLOT,
+                source_kind: BootHandleSourceKind::AuditStream,
+                resource_key: 0, source_root_index: NO_ROOT_INDEX,
+                interface_revision: shared::kernel_abi::AUDIT_STREAM_INTERFACE_REVISION,
+                rights: shared::kernel_abi::AUDIT_STREAM_KNOWN_RIGHTS,
+                operation_budget: 8, delegation_depth: 0, resource_units: 0,
+                interface_id: shared::kernel_abi::AUDIT_STREAM_INTERFACE_ID,
+            }]).unwrap();
         }
         // This opt-in host control signs a local provider and a dependent local client alias
         // alongside the peer import. Both are approved by the same original fixture policy.
@@ -475,6 +479,7 @@ fn fixture_with_peer_provider(
             }]))
         } else if peer.is_some()
             && (index == 1
+                || (audit && index == shared::system_boot::C3_AUDIT_ROOT_INDEX as usize)
                 || (local_provider && index == 2)
                 || peer.is_some_and(|(target, _, _)| index == target))
         {
@@ -610,7 +615,11 @@ fn fixture_with_peer_provider(
             .iter()
             .map(|root| MachineBootRootMemoryPolicy {
                 root_role_id: root.root_role_id,
-                limits: per_root,
+                // Opt-in Host fixture only: the original collector has 328 spool pages.
+                // Production profiles and budgets are unchanged.
+                limits: if audit && root.root_role_id == 3 {
+                    MemoryPageLimits { resident_pages: 512, ..per_root }
+                } else { per_root },
             })
             .collect::<Vec<_>>()
             .into_boxed_slice(),
@@ -1291,6 +1300,22 @@ pub(crate) fn normal_peer_endpoint_fixture(
     let identity = peer_source_identity(&fixture, false);
     let receipt =
         shared::boot_bundle::BootBundleAuthenticityReceipt::from_m1_local(identity, 13, 9).unwrap();
+    let lease = shared::boot_bundle::BootBundleSourceLeaseReceipt::from_m1_local(identity);
+    (fixture.bytes, policy, receipt, lease)
+}
+
+/// Authenticated Host consumer fixture for original AuditStream rollback, not a Guest source.
+pub(crate) fn audit_peer_rollback_fixture() -> (
+    Vec<u8>, crate::boot_generation::ManifestBootRootPolicy<'static>,
+    shared::boot_bundle::BootBundleAuthenticityReceipt,
+    shared::boot_bundle::BootBundleSourceLeaseReceipt,
+) {
+    let fixture = fixture_with_producers(false, 8192, 64 * 1024, Some((
+        3, peer_import_intent(), MachineHandlePublicationProfile::PeerEndpoint { operation_mask: 3 },
+    )), false, true);
+    let policy = input(&fixture).root_policy().unwrap();
+    let identity = peer_source_identity(&fixture, false);
+    let receipt = shared::boot_bundle::BootBundleAuthenticityReceipt::from_m1_local(identity, 13, 9).unwrap();
     let lease = shared::boot_bundle::BootBundleSourceLeaseReceipt::from_m1_local(identity);
     (fixture.bytes, policy, receipt, lease)
 }

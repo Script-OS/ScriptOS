@@ -6387,7 +6387,7 @@ pub(crate) mod tests {
         )
     }
 
-    fn bind_test_inventory(transaction: &mut BootGenerationMaterialization<'_, '_>) {
+    pub(crate) fn bind_test_inventory(transaction: &mut BootGenerationMaterialization<'_, '_>) {
         let receipt = test_inventory_receipt(transaction, [0x41; 32]);
         transaction.record_inventory_bound(receipt).unwrap();
     }
@@ -6830,7 +6830,7 @@ pub(crate) mod tests {
     /// Keep the unusually large boot journal out of the default libtest worker stack.  This is
     /// an allocation choice for these adversarial tests only; production initialization still
     /// uses the in-place materializer path above.
-    fn boxed_materializer<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>(
+    pub(crate) fn boxed_materializer<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>(
         transaction: &BootGenerationMaterialization<'_, '_>,
     ) -> Result<Box<BootRootMaterializer<OBJECTS, PAGES, IMPORT_PAGES>>, BootMaterializerError>
     {
@@ -7254,7 +7254,7 @@ pub(crate) mod tests {
         }
     }
 
-    struct FixtureBootResidentGateway {
+    pub(crate) struct FixtureBootResidentGateway {
         workspace: WorkspaceResourceIdentity,
         next_operation: u64,
         backing_calls: usize,
@@ -7270,7 +7270,7 @@ pub(crate) mod tests {
     }
 
     impl FixtureBootResidentGateway {
-        const fn new() -> Self {
+        pub(crate) const fn new() -> Self {
             Self {
                 workspace: WorkspaceResourceIdentity::new(1, 1).unwrap(),
                 next_operation: 1,
@@ -17387,7 +17387,7 @@ pub(crate) mod tests {
         unsafe { boxed.assume_init() }
     }
 
-    fn heap_memory_control() -> Box<MemoryControlAuthority> {
+    pub(crate) fn heap_memory_control() -> Box<MemoryControlAuthority> {
         let mut boxed = Box::<MemoryControlAuthority>::new_uninit();
         MemoryControlAuthority::init_into(&mut boxed);
         // SAFETY: init_into writes every authority field exactly once.
@@ -22056,7 +22056,7 @@ pub(crate) mod tests {
     type FourRootMaterializerPages = ResidentPageAuthority<32, 1>;
 
     #[cfg(feature = "c4-memory-import")]
-    fn heap_four_root_lifecycle() -> Box<FourRootMaterializerAuth> {
+    pub(crate) fn heap_four_root_lifecycle() -> Box<FourRootMaterializerAuth> {
         let mut boxed = Box::<FourRootMaterializerAuth>::new_uninit();
         FourRootMaterializerAuth::init_into(&mut *boxed, NoopPublication::<4, 8>::new());
         // SAFETY: init_into initializes every authority field.
@@ -22064,12 +22064,15 @@ pub(crate) mod tests {
     }
 
     #[cfg(feature = "c4-memory-import")]
-    fn advance_four_root_fixture_to_launch_drafts(
-        materializer: &mut BootRootMaterializer<12, 28, 4>,
+    pub(crate) fn advance_four_root_fixture_to_launch_drafts<
+        const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize,
+        const RESIDENT_PAGES: usize,
+    >(
+        materializer: &mut BootRootMaterializer<OBJECTS, PAGES, IMPORT_PAGES>,
         transaction: &mut BootGenerationMaterialization<'_, '_>,
         fault: &mut TestFaultAuthority<4, 4>,
         lifecycle: &mut FourRootMaterializerAuth,
-        resident: &mut FourRootMaterializerPages,
+        resident: &mut ResidentPageAuthority<RESIDENT_PAGES, 1>,
         gateway: &mut FixtureBootResidentGateway,
     ) {
         assert_eq!(transaction.blueprint().root_count, 4);
