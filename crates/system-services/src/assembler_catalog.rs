@@ -276,7 +276,11 @@ trait InputSink {
     fn begin(&mut self, _end: AbsoluteDeadline, _scratch: &[u8]) -> Result<(), Error> {
         Ok(())
     }
-    fn catalog(&mut self, _bytes: &[u8]) -> Result<(), Error> {
+    fn catalog(
+        &mut self,
+        _bytes: &[u8],
+        _publications: &[receipt::NodePublication],
+    ) -> Result<(), Error> {
         Ok(())
     }
     fn package(
@@ -313,7 +317,7 @@ pub unsafe fn check_package_graph(
     owner_page: *mut u8,
     destination: &mut [u8],
     bind_outer: &mut impl FnMut(Option<AbsoluteDeadline>) -> Result<(), KernelCallError>,
-) -> Result<(), Error> {
+) -> Result<Option<CollectedAssembly>, Error> {
     use shared::system_boot::*;
     let handles = assembler_initial_handles();
     unsafe {
@@ -347,7 +351,7 @@ pub(crate) unsafe fn check_package_graph_with(
     destination: &mut [u8],
     bind_outer: &mut impl FnMut(Option<AbsoluteDeadline>) -> Result<(), KernelCallError>,
     execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
-) -> Result<(), Error> {
+) -> Result<Option<CollectedAssembly>, Error> {
     let mut sink = CollectedInputs {
         bind_outer,
         bound: false,
@@ -355,6 +359,8 @@ pub(crate) unsafe fn check_package_graph_with(
         source: alloc::vec::Vec::new(),
         catalog: alloc::vec::Vec::new(),
         packages: alloc::vec::Vec::new(),
+        publications: alloc::vec::Vec::new(),
+        assembly: None,
     };
     let result = unsafe {
         check_package_inputs_into(
@@ -373,11 +379,42 @@ pub(crate) unsafe fn check_package_graph_with(
     // The graph and all retained slices are gone. Clearing cannot retire an unknown MM
     // request: the original client rejects this update while a request is pending.
     let bound = sink.bound;
+    // This is only private immutable bytes. The final Package clock check must succeed
+    // before they escape, and clearing the original MM binding must succeed as well.
+    let assembly = if result.is_ok() {
+        sink.assembly.take()
+    } else {
+        None
+    };
     drop(sink);
     if bound {
         bind_outer(None).map_err(Error::Kernel)?;
     }
-    result
+    result.map(|()| assembly)
+}
+
+/// Original source and canonical Assembly record after the complete Package/graph check.
+/// These private byte facts grant no publication, activation or launch authority.
+#[cfg(any(feature = "package-verification", test))]
+#[derive(Debug, PartialEq, Eq)]
+pub struct CollectedAssembly {
+    record: alloc::vec::Vec<u8>,
+    source: alloc::vec::Vec<u8>,
+}
+
+#[cfg(any(feature = "package-verification", test))]
+impl CollectedAssembly {
+    pub(crate) fn record(&self) -> &[u8] {
+        &self.record
+    }
+    pub(crate) fn source(&self) -> &[u8] {
+        &self.source
+    }
+
+    #[cfg(test)]
+    pub(crate) fn synthetic(record: alloc::vec::Vec<u8>, source: alloc::vec::Vec<u8>) -> Self {
+        Self { record, source }
+    }
 }
 
 #[cfg(any(feature = "package-verification", test))]
@@ -395,6 +432,8 @@ struct CollectedInputs<'a, B> {
     source: alloc::vec::Vec<u8>,
     catalog: alloc::vec::Vec<u8>,
     packages: alloc::vec::Vec<OwnedPackage>,
+    publications: alloc::vec::Vec<receipt::NodePublication>,
+    assembly: Option<CollectedAssembly>,
 }
 
 #[cfg(any(feature = "package-verification", test))]
@@ -425,8 +464,16 @@ impl<B: FnMut(Option<AbsoluteDeadline>) -> Result<(), KernelCallError>> InputSin
         }
         Ok(())
     }
-    fn catalog(&mut self, bytes: &[u8]) -> Result<(), Error> {
+    fn catalog(
+        &mut self,
+        bytes: &[u8],
+        publications: &[receipt::NodePublication],
+    ) -> Result<(), Error> {
         self.catalog = copy_private(bytes)?;
+        self.publications
+            .try_reserve_exact(publications.len())
+            .map_err(|_| Error::Capacity)?;
+        self.publications.extend_from_slice(publications);
         let count = shared::bootstrap_catalog::Catalog::parse(bytes)
             .map_err(|_| Error::Body)?
             .forest()
@@ -520,9 +567,82 @@ impl<B: FnMut(Option<AbsoluteDeadline>) -> Result<(), KernelCallError>> InputSin
                 inputs.trust_policy_epoch(),
                 &keys[..inputs.key_count()],
             )?;
+            let record = collect_assembly_record(
+                inputs.binding().store_id(),
+                selection,
+                &self.source,
+                &self.publications,
+            )?;
+            self.assembly = Some(CollectedAssembly {
+                record,
+                source: core::mem::take(&mut self.source),
+            });
         }
         Ok(())
     }
+}
+
+#[cfg(any(feature = "package-verification", test))]
+fn collect_assembly_record(
+    store: [u8; 32],
+    selection: shared::boot_native_source::BootNativeSourceSelection,
+    source: &[u8],
+    observed: &[receipt::NodePublication],
+) -> Result<alloc::vec::Vec<u8>, Error> {
+    use package_native_core::native_deployment_bindings::WorkspaceSelectionProjection;
+    use shared::native_assembly::{self, NativeAssemblyRecord, RecordInput};
+    let projection = WorkspaceSelectionProjection::parse(source).map_err(|_| Error::Body)?;
+    let mut rows: alloc::vec::Vec<receipt::NodePublication> = alloc::vec::Vec::new();
+    rows.try_reserve_exact(projection.forest().node_count())
+        .map_err(|_| Error::Capacity)?;
+    for index in 0..projection.forest().node_count() {
+        let revision = projection
+            .forest()
+            .node(index)
+            .ok_or(Error::Body)?
+            .revision();
+        let mut found = None;
+        for row in observed.iter().filter(|row| row.revision == revision) {
+            if found.is_some_and(|prior| prior != *row) {
+                return Err(Error::Body);
+            }
+            found = Some(*row);
+        }
+        let row = found.ok_or(Error::Body)?;
+        if rows.iter().any(|prior| prior.revision == revision) {
+            continue;
+        }
+        // At most the original 64 forest nodes. Insertion preserves canonical revision
+        // order without introducing another generic sort into the Native call graph.
+        let position = rows
+            .iter()
+            .position(|prior| prior.revision > revision)
+            .unwrap_or(rows.len());
+        rows.insert(position, row);
+    }
+    let mut bytes = alloc::vec::Vec::new();
+    let length = native_assembly::HEADER_BYTES + rows.len() * native_assembly::PUBLICATION_BYTES;
+    bytes
+        .try_reserve_exact(length)
+        .map_err(|_| Error::Capacity)?;
+    bytes.resize(length, 0);
+    native_assembly::encode(
+        RecordInput {
+            store_id: store,
+            workspace: selection.workspace(),
+            source_object_id: selection.action().source_object_id,
+            source_bytes: selection.source_bytes(),
+            publications: &rows,
+        },
+        &mut bytes,
+    )
+    .map_err(|_| Error::Body)?;
+    let record = NativeAssemblyRecord::parse(&bytes).map_err(|_| Error::Body)?;
+    record.check_source(source).map_err(|_| Error::Body)?;
+    record
+        .check_action_source(selection.action())
+        .map_err(|_| Error::Body)?;
+    Ok(bytes)
 }
 
 #[cfg(any(feature = "package-verification", test))]
@@ -737,7 +857,10 @@ unsafe fn check_package_inputs_into(
     {
         return Err(Error::Protocol(receipt::Error::Binding));
     }
-    sink.catalog(&destination[..length])?;
+    sink.catalog(
+        &destination[..length],
+        &observation.nodes[..usize::from(observation.node_count)],
+    )?;
     for publication in observation
         .nodes
         .iter()

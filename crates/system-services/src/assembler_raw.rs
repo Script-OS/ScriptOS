@@ -26,6 +26,11 @@ use shared::system_boot::*;
 pub use crate::boot_invocation::RawCallError as ReadError;
 pub use assembler_preparation::Error;
 
+// Same local domain-4 writer and original owner window, with its separate business Heads.
+#[cfg(any(feature = "package-verification", test))]
+#[path = "assembler_assembly.rs"]
+pub mod assembly;
+
 /// Head after a successful persist. Matching the current selector does not grant Ready.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PersistedPreparation {

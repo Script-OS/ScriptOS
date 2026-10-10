@@ -405,6 +405,7 @@ dependencies = [
  "ed25519-dalek",
  "entropy-core",
  "layout-core",
+ "mem",
  "package-native-core",
  "packaging",
  "runtime-native",

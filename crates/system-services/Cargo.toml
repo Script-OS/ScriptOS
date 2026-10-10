@@ -27,6 +27,7 @@ zeroize = { version = "1.9", default-features = false }
 
 [dev-dependencies]
 ed25519-dalek = { version = "3.0.0", default-features = false }
+mem = { path = "../mem" }
 package-native-core = { path = "../package-native-core" }
 packaging = { path = "../packaging" }
 

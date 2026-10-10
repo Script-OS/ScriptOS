@@ -20,6 +20,191 @@ use shared::{
 };
 use std::{collections::VecDeque, format, vec, vec::Vec};
 
+#[test]
+fn assembly_complete_publication_requires_mm_clear_and_final_clock() {
+    for failure in 0..5 {
+        let (selection, candidate, responses, published) = assembly::tests::publication_script();
+        let responses = responses
+            .into_iter()
+            .map(|(request, reply, body)| {
+                response(request, reply.status(), reply.inline_words(), body)
+            })
+            .collect();
+        let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+        let owner = page.0.as_mut_ptr();
+        let mut fake = Fake::new(owner, responses);
+        let mut scratch = vec![0; shared::package_record::MAX_BYTES];
+        let mut bindings = vec![];
+        let mut final_clocks = 0;
+        let end = AbsoluteDeadline {
+            ticks: 100 + ASSEMBLER_RAW_REQUEST_WINDOW_TICKS,
+            clock_epoch: 1,
+            reserved: 0,
+        };
+        let result = unsafe {
+            assembly::persist_with(
+                STORE,
+                selection,
+                &candidate,
+                buffer(),
+                owner,
+                &mut scratch,
+                32,
+                &mut |deadline| {
+                    bindings.push(deadline);
+                    if deadline.is_none() && failure == 1 {
+                        Err(KernelCallError::Kernel(KernelStatus::WrongState))
+                    } else {
+                        Ok(())
+                    }
+                },
+                &mut |call| {
+                    let decoded = decode_request(call.call() as u64, call.words()).unwrap();
+                    if let DecodedKernelRequest::CapInvoke(cap) = decoded {
+                        let handles = assembler_initial_handles();
+                        if cap.target == handles[ASSEMBLER_RAW_CLIENT_SLOT as usize] {
+                            assert_eq!(cap.deadline, end);
+                        }
+                        if cap.target == handles[ASSEMBLER_CLOCK_SLOT as usize]
+                            && cap.control.operation() == CLOCK_OPERATION_NOW
+                            && fake.responses.is_empty()
+                            && fake.active.is_none()
+                        {
+                            final_clocks += 1;
+                            if failure == 4 {
+                                return Err(KernelCallError::Kernel(KernelStatus::WrongState));
+                            }
+                            return Ok(KernelCallSuccess {
+                                words: [
+                                    if failure == 2 { end.ticks } else { 100 },
+                                    if failure == 3 { 2 } else { 1 },
+                                    0,
+                                ],
+                            });
+                        }
+                    }
+                    fake.run(call)
+                },
+            )
+        };
+        let expected = match failure {
+            0 => Ok(published),
+            1 => Err(assembly::Error::Memory(KernelCallError::Kernel(
+                KernelStatus::WrongState,
+            ))),
+            2 | 3 => Err(assembly::Error::Raw(ReadError::OuterDeadline(
+                if failure == 2 {
+                    KernelStatus::DeadlineExceeded
+                } else {
+                    KernelStatus::ClockEpochMismatch
+                },
+            ))),
+            4 => Err(assembly::Error::Raw(ReadError::Kernel(
+                KernelCallError::Kernel(KernelStatus::WrongState),
+            ))),
+            _ => unreachable!(),
+        };
+        assert_eq!(result, expected, "failure {failure}");
+        assert_eq!(bindings, [Some(end), None]);
+        assert!(fake.responses.is_empty() && fake.active.is_none());
+        assert_eq!(final_clocks, usize::from(failure != 1));
+    }
+}
+
+#[test]
+fn assembly_outer_expiry_starts_no_raw_call_and_clears_original_mm_binding() {
+    let (selection, candidate) = assembly::tests::candidate();
+    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let owner = page.0.as_mut_ptr();
+    let mut fake = Fake::new(owner, vec![session_response()]);
+    let mut scratch = vec![0; shared::package_record::MAX_BYTES];
+    let mut clocks = 0;
+    let mut bindings = vec![];
+    let result = unsafe {
+        assembly::persist_with(
+            STORE,
+            selection,
+            &candidate,
+            buffer(),
+            owner,
+            &mut scratch,
+            32,
+            &mut |end| {
+                bindings.push(end);
+                Ok(())
+            },
+            &mut |call| {
+                let decoded = decode_request(call.call() as u64, call.words()).unwrap();
+                if matches!(decoded, DecodedKernelRequest::CapInvoke(cap)
+                    if cap.target == assembler_initial_handles()[ASSEMBLER_CLOCK_SLOT as usize]
+                        && cap.control.operation() == CLOCK_OPERATION_NOW)
+                {
+                    clocks += 1;
+                    return Ok(KernelCallSuccess {
+                        words: [
+                            if clocks == 1 {
+                                100
+                            } else {
+                                100 + ASSEMBLER_RAW_REQUEST_WINDOW_TICKS
+                            },
+                            1,
+                            0,
+                        ],
+                    });
+                }
+                fake.run(call)
+            },
+        )
+    };
+    assert_eq!(
+        result,
+        Err(assembly::Error::Raw(ReadError::OuterDeadline(
+            KernelStatus::DeadlineExceeded
+        )))
+    );
+    assert!(fake.events.is_empty());
+    assert_eq!(fake.responses.len(), 1);
+    assert_eq!(bindings.len(), 2);
+    assert!(bindings[0].is_some());
+    assert_eq!(bindings[1], None);
+}
+
+#[test]
+fn assembly_unknown_close_stops_before_observing_session_or_any_head() {
+    let (selection, candidate) = assembly::tests::candidate();
+    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let owner = page.0.as_mut_ptr();
+    let mut fake = Fake::new(owner, vec![session_response()]);
+    fake.fail(Close, KernelStatus::WrongState);
+    let mut scratch = vec![0; shared::package_record::MAX_BYTES];
+    let mut bindings = vec![];
+    let result = unsafe {
+        assembly::persist_with(
+            STORE,
+            selection,
+            &candidate,
+            buffer(),
+            owner,
+            &mut scratch,
+            32,
+            &mut |end| {
+                bindings.push(end);
+                Ok(())
+            },
+            &mut |call| fake.run(call),
+        )
+    };
+    assert_eq!(
+        result,
+        Err(assembly::Error::Raw(ReadError::Kernel(
+            KernelCallError::NonCanonicalSuccess
+        )))
+    );
+    assert_eq!(fake.events.iter().filter(|&&e| e == Start).count(), 1);
+    assert_eq!(bindings.len(), 2);
+    assert_eq!(bindings[1], None);
+}
+
 const STORE: [u8; 32] = [0x55; 32];
 const HEAD_SEQUENCE: u64 = 1000;
 const ANCHOR: u64 = 2000;

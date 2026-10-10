@@ -1,6 +1,6 @@
 # F1 2.1：Assembly 持久来源前置
 
-> 实施窗口：原 task 2.1p。每个 workspace 的既有 assembler 是唯一 owner；不改变 BootstrapPreparationHead。当前窗口先交付无权威记录、恢复核心和 exact source/publication 对应检查。AssemblyHead 发布、闭包取得、operation 恢复和 ordinary launch 尚未交付。
+> 2.1p/2.1j 已交付无权威记录与完整 operation 恢复核心。当前 2.1h 沿同一 assembler 接通机器所选 Native/headless Assembly 的持久发布；验收仍见 tasks。每个 workspace 的既有 assembler 是唯一 owner，BootstrapPreparationHead 保留原职责。ordinary target/grant、Namespace、MM Prepared 与 launch 属于后续接点。
 
 ## 不变量
 
@@ -38,3 +38,19 @@ Prepare 固定非零 operation token、exact base ObjectId/Ref sequence 和 cand
 当前 Prepare 与实际 Head 的关系只允许两种事实：exact base 未改则仍 pending；实际 candidate 且 Head sequence 晚于 Prepare 的 journal Head 则已 commit、尚须补原终态。不能由 unchanged base 推断 abort。当前 Committed 必须逐字匹配 candidate/原终局 sequence，Aborted 必须匹配 exact base；其它漂移停在恢复失败。历史终态保持当时结果，不同今日 Head 重算。
 
 2.1j 不执行 write/CAS，不决定 cancellation。实际 adapter 后续须逐个取得/核 source、record、journal 的原 domain claim/business Ref 和原 Package 完整永久 published-closure，再将 Prepare durable；Head CAS 未知效果本代 fail-stop，下代读取完整原 journal、实际 Head 与完整闭包，继续同一 business operation。当前 generic core 的合成测试不能签这些实际接点。
+
+## 2.1h：原机器选择的同 owner writer
+
+2026-10-11 原最小`m1-boot,package-verification` lib-test因`history_limit`无条件导入受`c4-memory-import`门控的runtime heap而E0432，原失败保留。仅在ScriptOS target继续取runtime heap公开几何，host tests复用其已重导出的原mem常量；不增加常量副本、产品依赖feature或资源预算。当前Source646重新验收完整services391/0/0、最小配置七项7/0/0；Native64及实际首次/同盘恢复见[有限验收](evidence/20261011-f1-native-assembly-writer.md)，旧Native62/source绑定只作历史证据。
+
+原 Package consumer 核完整 publication、current trust、graph、独立 composition、Namespace 与 source Action 后，仅转移私有 source/record。candidate 不提供公开构造或启动权。原 final Clock 成功、全部 graph/Package 临时值 drop、最后 MM outer clear 成功后，才进入同一 assembler 的 domain-4 writer；PreparationHead 的原流程保持。
+
+本地 source、record、journal 分别以原 ObjectPut 取得 internal claim，再以 `BLAKE3("ScriptOS Assembly Retention v1\0" || kind || full ObjectId)` 建立永久 business Ref，kind 为 source `1`、record `2`、journal `3`。已存在 Ref 只允许同 ObjectId，并从原 claim 完整读取、逐字核 candidate；历史 Ref/claim 缺失或损坏只报失败，不隐式修复。每条历史记录须有 journal 自身 Ref，candidate record Ref 早于其 journal 自身 Ref，source Ref 早于 record Ref，所有 Package publication sequence 早于 record Ref；RawRef 不能代签递归闭包。
+
+新操作 token 固定为 `BLAKE3("ScriptOS Machine Assembly Operation v1\0" || StoreId || WorkspaceIdLE || previous journal Head ObjectId || candidate record ObjectId)`，genesis 的 previous 为完整全零 ObjectId。它只是原 workspace 的业务标识，不能作为 Raw mutation ID 或调用权。source/record、Prepare journal 对象及各自 business Ref 取得后，才 CAS operation journal Head 公开 Prepare；exact AssemblyHead CAS 是选择线性点，随后保留并公开同 token/base/candidate 的原 Committed。bootstrap writer 不作 cancellation；不同 pending candidate 拒绝，unchanged base pending 沿同一原操作继续。已观察 candidate 的 pending 只补原 terminal，不重作 AssemblyHead CAS。NoChange 也须核完整历史、所有本地闭包和当前独立 machine candidate。
+
+writer 复用原 sealed Raw/Clock/MM handles、owner window 和 invocation custody。所有请求共享一次计算的 absolute end，逐次核 epoch/ticks 与有限 request budget；嵌套调用不重置 end。raw unknown 效果立即返回，本代不读写未知窗口、不换 operation 猜重试。内层临时值 drop 后，MM clear 和 final Clock 都成功才可返回完成；即使磁盘已经 commit，这两个终态门失败也进入原 pre-Ready/D90 路径，下代从原 journal 恢复。
+
+history 预算来自独立 Native arena。按原 32 KiB allocator page 分别取整实际 caller scratch、最大 256 KiB 私有 source、最大 4720-byte record、完整 `n * 224` journal 数组与 `n * 8` Ref sequence 数组；只取能容纳的最大偶数 `n`。原 64-page arena、最大 scratch 时上限为 6582 条记录；下一 pair 需要第 65 页，拒绝。首次新操作在任何 source/record/Prepare mutation 前实际 reserve 完整 `old + 2` 容量，pending reserve `old + 1`，NoChange reserve 原历史，确保同一上限下可恢复所发布终态。达到预算不丢历史、不扩 arena、不增加 checkpoint 或 GC。
+
+有限验收包括原 typed Raw 状态模型的全部 durable mutation reply-loss、nonempty base/new selection、丢失 claim/Ref 和损坏 source 的零修复拒绝、满预算零新 mutation；原生产 invocation wrapper 的成功及终态失败门；原 allocator 同一 arena 的两次独立几何分配。最后一项仅证明分配几何，不证明磁盘恢复。实际 Native/linked Entry/静态预算与严格首次及同盘重启单独验收，不代签 ordinary authority 或完整 F1/M1。

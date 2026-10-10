@@ -20,6 +20,8 @@ pub enum Error {
     Persist(assembler_raw::Error<ReadError>),
     BootSource(ReadError),
     PackageContent(assembler_catalog::Error),
+    #[cfg(any(feature = "package-verification", test))]
+    Assembly(assembler_raw::assembly::Error),
     Input,
 }
 

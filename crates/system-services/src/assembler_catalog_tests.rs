@@ -827,8 +827,10 @@ fn package_inputs_bind_publication_and_check_every_fragmented_content_and_proof_
     assert!(page.0[final_fragment..].iter().all(|byte| *byte == 0));
 }
 
-#[test]
-fn package_graph_reconstructs_original_two_node_native_closure_under_one_end() {
+fn native_graph_candidate(
+    final_clock: Option<[u64; 3]>,
+    fail_clear: bool,
+) -> Result<Option<CollectedAssembly>, Error> {
     use package_native_core::dependency_bindings::{
         ContentBinding, ContentProvider, DependencyBindings, PackageInput,
     };
@@ -933,7 +935,7 @@ fn package_graph_reconstructs_original_two_node_native_closure_under_one_end() {
     let mut scratch = vec![0; shared::package_record::MAX_BYTES];
     scratch[..source.bytes().len()].copy_from_slice(source.bytes());
     let mut bindings = vec![];
-    unsafe {
+    let result = unsafe {
         check_package_graph_with(
             input_selector(&startup),
             Some(source.selection()),
@@ -946,18 +948,71 @@ fn package_graph_reconstructs_original_two_node_native_closure_under_one_end() {
             &mut scratch,
             &mut |end| {
                 bindings.push(end);
+                if end.is_none() && fail_clear {
+                    return Err(KernelCallError::Kernel(KernelStatus::WrongState));
+                }
                 Ok(())
             },
-            &mut |call| fake.run(call),
+            &mut |call| {
+                if let Some(words) = final_clock {
+                    if fake.responses.is_empty()
+                        && fake.active.is_none()
+                        && matches!(decode_request(call.call() as u64, call.words()).unwrap(),
+                            DecodedKernelRequest::CapInvoke(cap) if cap.target == CLOCK
+                                && cap.control.operation() == CLOCK_OPERATION_NOW)
+                    {
+                        return Ok(KernelCallSuccess { words });
+                    }
+                }
+                fake.run(call)
+            },
         )
-    }
-    .unwrap();
+    };
     assert!(fake.responses.is_empty());
     assert!(fake.active.is_none());
     assert_eq!(bindings.len(), 2);
     assert!(bindings[0].is_some());
     assert_eq!(bindings[1], None);
     assert!(fake.waits.iter().all(|end| Some(*end) == bindings[0]));
+    result
+}
+
+#[test]
+fn package_graph_reconstructs_original_two_node_native_closure_under_one_end() {
+    let candidate = native_graph_candidate(None, false).unwrap().unwrap();
+    let original = packaging::boot_native_source::qemu_system_source_fixture().unwrap();
+    assert_eq!(candidate.source(), original.bytes());
+    let record = shared::native_assembly::NativeAssemblyRecord::parse(candidate.record()).unwrap();
+    record.check_source(candidate.source()).unwrap();
+    record
+        .check_action_source(original.selection().action())
+        .unwrap();
+    assert_eq!(record.publication_count(), 2);
+    for index in 0..2 {
+        assert_eq!(record.publication(index).unwrap().ref_sequence, 19);
+    }
+}
+
+#[test]
+fn private_candidate_cannot_escape_final_clock_failure_or_failed_mm_outer_clear() {
+    assert_eq!(
+        native_graph_candidate(Some([1_000_100, 1, 0]), false),
+        Err(Error::Kernel(KernelCallError::Kernel(
+            KernelStatus::DeadlineExceeded
+        )))
+    );
+    assert_eq!(
+        native_graph_candidate(Some([100, 2, 0]), false),
+        Err(Error::Kernel(KernelCallError::Kernel(
+            KernelStatus::ClockEpochMismatch
+        )))
+    );
+    assert_eq!(
+        native_graph_candidate(None, true),
+        Err(Error::Kernel(KernelCallError::Kernel(
+            KernelStatus::WrongState
+        )))
+    );
 }
 
 #[test]

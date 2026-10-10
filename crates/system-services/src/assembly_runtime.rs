@@ -94,10 +94,26 @@ pub fn recover<'a, E>(
         return Err(Error::Length);
     }
     let source = &source_destination[..copied];
+    let selection = check_record_source(record, source)?;
+    Ok(Some(RecoveredAssembly {
+        object_id,
+        ref_sequence,
+        record,
+        source,
+        selection,
+    }))
+}
+
+/// Check original immutable record/source correspondence, without inventing a Head observation.
+/// The Native adapter also uses this after authenticating each historical business Ref/claim.
+pub(crate) fn check_record_source<'a, E>(
+    record: NativeAssemblyRecord<'_>,
+    source: &'a [u8],
+) -> Result<WorkspaceSelectionProjection<'a>, Error<E>> {
     record.check_source(source).map_err(Error::Record)?;
     let (owner, _) = shared::workspace_policy::WorkspacePolicy::parse_prefix(&source[8..])
         .map_err(|_| Error::Selection)?;
-    if owner.workspace != workspace {
+    if owner.workspace != record.workspace() {
         return Err(Error::Identity);
     }
     let selection = WorkspaceSelectionProjection::parse(source).map_err(|_| Error::Selection)?;
@@ -119,13 +135,7 @@ pub fn recover<'a, E>(
             return Err(Error::Publication);
         }
     }
-    Ok(Some(RecoveredAssembly {
-        object_id,
-        ref_sequence,
-        record,
-        source,
-        selection,
-    }))
+    Ok(selection)
 }
 
 /// Compare every source revision with the original local Package owner's current exact

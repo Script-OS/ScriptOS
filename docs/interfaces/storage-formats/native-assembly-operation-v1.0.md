@@ -67,3 +67,38 @@ the operation, verify the complete candidate/source and original Package publish
 all local record/source/journal claims and business references, and complete original invocation
 custody before a real write/CAS. This codec/recovery acceptance does not deliver those obligations,
 Head publication, ordinary launch, NamespaceHandle, grants, guest or M1 acceptance.
+
+## Original machine-selected Native writer
+
+The existing assembler's domain-4 adapter consumes only its opaque private candidate after
+the complete original Package/current-trust/graph/source Action consumer, final Clock, temporary
+value drop and successful MM outer-binding clear. This machine input supplies no ordinary
+launch or query authorization. PreparationHead keeps its independent responsibility.
+
+Each local retained object uses a permanent business Ref key: BLAKE3 of
+`ScriptOS Assembly Retention v1` plus one NUL byte, one kind byte (`1` source, `2` record,
+`3` journal), and the full 32-byte RawObjectId. An ObjectPut internal claim is also required;
+a Ref alone never authorizes an object read. Existing candidate references require full byte
+comparison. Missing or corrupt historical claims/references fail without repair. For each
+historical journal, its record Ref predates the journal's own retention Ref; its source Ref
+and all Package publication sequences predate the record Ref. Package M1 permanently retains
+every published winner, content/index/fragment/provenance and the entire publication history.
+
+A new token is BLAKE3 of `ScriptOS Machine Assembly Operation v1` plus one NUL byte, the
+32-byte StoreId, little-endian WorkspaceId, full previous journal Head ObjectId (zero at
+genesis), and full candidate record ObjectId. Historical token reuse is still rejected.
+Local source/record and the Prepare journal's claim/Ref precede Prepare's journal-Head
+publication. Each journal's claim/Ref precedes its own journal-Head publication. Exact
+AssemblyHead CAS remains the selection linearization point; the original Committed terminal
+is constructed and appended after that CAS. Pending candidate observation appends that same terminal without a
+second Head CAS; unchanged base resumes the original operation, and a different pending
+candidate fails. This bootstrap writer makes no cancellation decision.
+
+The original arena bounds complete history independently of stored ordinals. Page-rounded
+caller scratch, maximum source/record and both history/Ref-sequence arrays must fit together.
+Before any new mutation, actual reservation includes the next full pair, or the one original
+pending terminal. At the original 64 × 32768-byte arena and maximum 256 KiB scratch,
+6582 records fit; 6584 require another page and fail. NoChange still reads the complete
+history and all retained local closures. All Raw requests share one absolute Clock end and
+finite request budget. Unknown effects stop the current incarnation; MM clear and the final
+Clock must both succeed before the adapter returns success, including after a durable commit.

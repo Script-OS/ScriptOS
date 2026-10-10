@@ -1,0 +1,536 @@
+//! Synthetic authenticated RawStore facts; no Package retention or guest claim follows.
+extern crate std;
+use super::*;
+use shared::raw_store_service::{
+    RawStoreCommitDisposition, RawStoreProviderStatus as Status, RawStoreRefObservation,
+};
+use std::{collections::BTreeMap, vec, vec::Vec};
+
+const STORE: [u8; 32] = [0x55; 32];
+#[repr(align(4096))]
+struct Page([u8; RAW_STORE_PAGE_BYTES]);
+fn buffer() -> RawHandle {
+    RawHandle::new(30, 1, shared::kernel_abi::HandleType::Buffer).unwrap()
+}
+fn bytes(words: [u64; 4]) -> [u8; 32] {
+    let mut output = [0; 32];
+    for (to, word) in output.chunks_exact_mut(8).zip(words) {
+        to.copy_from_slice(&word.to_le_bytes());
+    }
+    output
+}
+pub(crate) fn candidate() -> (BootNativeSourceSelection, CollectedAssembly) {
+    use package_native_core::native_deployment_bindings::WorkspaceSelectionProjection;
+    let original = packaging::boot_native_source::qemu_system_source_fixture().unwrap();
+    let source = original.bytes().to_vec();
+    let projection = WorkspaceSelectionProjection::parse(&source).unwrap();
+    let mut rows: Vec<_> = (0..projection.forest().node_count())
+        .map(|i| {
+            let revision = projection.forest().node(i).unwrap().revision();
+            shared::package_catalog_service::NodePublication {
+                revision,
+                winner_record_id: revision,
+                ref_sequence: 19,
+            }
+        })
+        .collect();
+    rows.sort_by_key(|r| r.revision);
+    rows.dedup_by_key(|r| r.revision);
+    let mut record = vec![0; assembly::MAX_BYTES];
+    let n = assembly::encode(
+        assembly::RecordInput {
+            store_id: STORE,
+            workspace: original.selection().workspace(),
+            source_object_id: original.selection().action().source_object_id,
+            source_bytes: source.len() as u64,
+            publications: &rows,
+        },
+        &mut record,
+    )
+    .unwrap();
+    record.truncate(n);
+    (
+        original.selection(),
+        CollectedAssembly::synthetic(record, source),
+    )
+}
+
+struct Model {
+    anchor: u64,
+    refs: BTreeMap<[u8; 32], ([u8; 32], u64)>,
+    objects: BTreeMap<[u8; 32], Vec<u8>>,
+    put: Option<(u64, [u8; 32], usize, Vec<u8>)>,
+    mutations: usize,
+    lose_after: Option<usize>,
+    refuse_head: bool,
+    requests: Vec<Request>,
+}
+impl Model {
+    fn new() -> Self {
+        Self {
+            anchor: 2000,
+            refs: BTreeMap::new(),
+            objects: BTreeMap::new(),
+            put: None,
+            mutations: 0,
+            lose_after: None,
+            refuse_head: false,
+            requests: Vec::new(),
+        }
+    }
+    fn session(&self) -> RawStoreSessionObservation {
+        use shared::raw_store::*;
+        RawStoreSessionObservation::new(
+            RawStoreSessionState::RecoveredOpen,
+            4096,
+            STORE,
+            RAW_STORE_MINIMUM_CAPACITY_BYTES + RAW_STORE_SEGMENT_BYTES,
+            RAW_STORE_MINIMUM_CAPACITY_BYTES,
+            RAW_STORE_PAGE_BYTES as u64,
+            self.anchor,
+            2,
+            1,
+            1,
+            [1; 32],
+            [2; 32],
+            [3; 32],
+            [4; 32],
+            1,
+            1,
+        )
+        .unwrap()
+    }
+    fn journal(&self) -> RecordInput {
+        let id = self.refs[&journal::journal_head_key()].0;
+        JournalRecord::parse(&self.objects[&id]).unwrap().input()
+    }
+    unsafe fn call(
+        &mut self,
+        request: Request,
+        page: *mut u8,
+    ) -> Result<RawStoreServiceReply, ReadError> {
+        self.requests.push(request);
+        let mut changed = false;
+        let reply = match request {
+            Request::DescribeSession { .. } => {
+                let body = self.session().to_le_bytes();
+                unsafe {
+                    core::ptr::copy_nonoverlapping(body.as_ptr(), page, body.len());
+                }
+                RawStoreServiceReply::describe_session(self.anchor).unwrap()
+            }
+            Request::ReadRef { ref_key, .. } => {
+                if let Some(&(id, sequence)) = self.refs.get(&bytes(ref_key)) {
+                    let body = RawStoreRefObservation::new(id, sequence)
+                        .unwrap()
+                        .to_le_bytes();
+                    unsafe {
+                        core::ptr::copy_nonoverlapping(body.as_ptr(), page, body.len());
+                    }
+                    RawStoreServiceReply::read_ref(sequence).unwrap()
+                } else {
+                    RawStoreServiceReply::failure(request.operation(), Status::NotFound).unwrap()
+                }
+            }
+            Request::ReadObjectRange {
+                object_id,
+                object_offset,
+                requested_bytes,
+                ..
+            } => {
+                if let Some(body) = self.objects.get(&bytes(object_id)) {
+                    let offset = object_offset as usize;
+                    let count = core::cmp::min(requested_bytes as usize, body.len() - offset);
+                    unsafe {
+                        core::ptr::copy_nonoverlapping(body[offset..].as_ptr(), page, count);
+                    }
+                    RawStoreServiceReply::read_object_range(body.len() as u64, count as u64)
+                        .unwrap()
+                } else {
+                    RawStoreServiceReply::failure(request.operation(), Status::NotFound).unwrap()
+                }
+            }
+            Request::BeginObjectPut {
+                operation_id,
+                expected_object_id,
+                total_bytes,
+            } => {
+                assert_eq!(operation_id, self.anchor + 1);
+                assert!(self.put.is_none());
+                self.put = Some((
+                    operation_id,
+                    bytes(expected_object_id),
+                    total_bytes as usize,
+                    Vec::new(),
+                ));
+                RawStoreServiceReply::object_put_progress(request.operation(), 0, total_bytes)
+                    .unwrap()
+            }
+            Request::WriteObjectChunk {
+                operation_id,
+                object_offset,
+                chunk_bytes,
+                ..
+            } => {
+                let (op, _, length, body) = self.put.as_mut().unwrap();
+                assert_eq!(*op, operation_id);
+                assert_eq!(object_offset as usize, body.len());
+                body.extend_from_slice(unsafe {
+                    core::slice::from_raw_parts(page, chunk_bytes as usize)
+                });
+                RawStoreServiceReply::object_put_progress(
+                    request.operation(),
+                    body.len() as u64,
+                    *length as u64,
+                )
+                .unwrap()
+            }
+            Request::CommitObjectPut { operation_id } => {
+                let (op, id, length, body) = self.put.take().unwrap();
+                assert_eq!(op, operation_id);
+                assert_eq!(length, body.len());
+                assert_eq!(shared::raw_store::raw_store_object_id(&body), id);
+                let existed = self.objects.insert(id, body).is_some();
+                self.anchor += 1;
+                changed = true;
+                RawStoreServiceReply::object_put_committed(
+                    self.anchor,
+                    if existed {
+                        RawStoreCommitDisposition::Deduplicated
+                    } else {
+                        RawStoreCommitDisposition::New
+                    },
+                )
+                .unwrap()
+            }
+            Request::CompareExchangeRef {
+                operation_id,
+                ref_key,
+                expected_object_id,
+                expected_ref_sequence,
+                desired_object_id,
+            } => {
+                let key = bytes(ref_key);
+                let id = bytes(desired_object_id);
+                assert_eq!(operation_id, self.anchor + 1);
+                assert_eq!(
+                    self.refs.get(&key).copied().unwrap_or(([0; 32], 0)),
+                    (bytes(expected_object_id), expected_ref_sequence)
+                );
+                assert!(self.objects.contains_key(&id));
+                if key == assembly::head_key() && self.refuse_head {
+                    self.refuse_head = false;
+                    return Err(ReadError::Kernel(KernelCallError::NonCanonicalSuccess));
+                }
+                if key == journal::journal_head_key() {
+                    let op = JournalRecord::parse(&self.objects[&id]).unwrap().input();
+                    let candidate =
+                        NativeAssemblyRecord::parse(&self.objects[&op.candidate_record]).unwrap();
+                    let candidate_ref = self.refs[&retention_key(RECORD, op.candidate_record)];
+                    let source_ref =
+                        self.refs[&retention_key(SOURCE, candidate.source_object_id())];
+                    let journal_ref = self.refs[&retention_key(JOURNAL, id)];
+                    assert!(source_ref.1 < candidate_ref.1 && candidate_ref.1 < journal_ref.1);
+                    if op.phase == Phase::Prepare {
+                        assert_eq!(self.refs.get(&assembly::head_key()).copied(), op.base);
+                    } else {
+                        assert_eq!(
+                            self.refs[&assembly::head_key()],
+                            (op.candidate_record, op.committed_head_sequence)
+                        );
+                    }
+                }
+                self.anchor += 1;
+                self.refs.insert(key, (id, self.anchor));
+                changed = true;
+                RawStoreServiceReply::ref_compared_exchange(self.anchor, self.anchor).unwrap()
+            }
+            other => panic!("unexpected original request {other:?}"),
+        };
+        assert!(reply.is_valid_for(request));
+        if changed {
+            self.mutations += 1;
+            if self.lose_after == Some(self.mutations) {
+                self.lose_after = None;
+                return Err(ReadError::Kernel(KernelCallError::NonCanonicalSuccess));
+            }
+        }
+        Ok(reply)
+    }
+    fn run(
+        &mut self,
+        candidate: &CollectedAssembly,
+        limit: usize,
+    ) -> Result<PersistedAssembly, Error> {
+        let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+        let owner = page.0.as_mut_ptr();
+        let mut scratch = vec![0; shared::package_record::MAX_BYTES];
+        unsafe {
+            persist_inner(
+                STORE,
+                1,
+                candidate,
+                buffer(),
+                owner,
+                &mut scratch,
+                limit,
+                &mut |request| self.call(request, owner),
+            )
+        }
+    }
+}
+
+/// Replay the concrete original typed requests through the production invocation wrapper.
+pub(crate) fn publication_script() -> (
+    BootNativeSourceSelection,
+    CollectedAssembly,
+    Vec<(Request, RawStoreServiceReply, Vec<u8>)>,
+    PersistedAssembly,
+) {
+    let (selection, candidate) = candidate();
+    let mut store = Model::new();
+    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let owner = page.0.as_mut_ptr();
+    let mut scratch = vec![0; shared::package_record::MAX_BYTES];
+    let mut responses = Vec::new();
+    let published = unsafe {
+        persist_inner(
+            STORE,
+            selection.workspace(),
+            &candidate,
+            buffer(),
+            owner,
+            &mut scratch,
+            32,
+            &mut |request| {
+                let reply = store.call(request, owner)?;
+                let count = match request {
+                    Request::WriteObjectChunk { chunk_bytes, .. } => chunk_bytes as usize,
+                    Request::DescribeSession { .. }
+                    | Request::ReadRef { .. }
+                    | Request::ReadObjectRange { .. }
+                        if reply.status() == Status::Success =>
+                    {
+                        reply.inline_words()[1] as usize
+                    }
+                    _ => 0,
+                };
+                let body = core::slice::from_raw_parts(owner, count).to_vec();
+                responses.push((request, reply, body));
+                Ok(reply)
+            },
+        )
+        .unwrap()
+    };
+    assert_eq!(store.journal().phase, Phase::Committed);
+    (selection, candidate, responses, published)
+}
+
+#[test]
+fn publishes_retained_closure_before_prepare_and_exact_head_then_terminal() {
+    let (_, candidate) = candidate();
+    let mut store = Model::new();
+    let published = store.run(&candidate, 32).unwrap();
+    assert_eq!(
+        store.refs[&assembly::head_key()],
+        (published.object_id, published.ref_sequence)
+    );
+    let terminal = store.journal();
+    assert_eq!((terminal.phase, terminal.sequence), (Phase::Committed, 2));
+    assert_eq!(terminal.committed_head_sequence, published.ref_sequence);
+    assert!(published.ref_sequence < store.refs[&journal::journal_head_key()].1);
+    let before = store.mutations;
+    assert_eq!(store.run(&candidate, 32).unwrap(), published);
+    assert_eq!(store.mutations, before); // NoChange still re-reads every original claim/Ref/source.
+}
+
+#[test]
+fn every_durable_reply_loss_resumes_the_same_original_operation() {
+    let (_, candidate) = candidate();
+    for boundary in 1..=11 {
+        let mut store = Model::new();
+        store.lose_after = Some(boundary);
+        assert!(
+            matches!(
+                store.run(&candidate, 32),
+                Err(Error::Raw(ReadError::Kernel(_)))
+            ),
+            "boundary {boundary}"
+        );
+        let original = store
+            .refs
+            .get(&journal::journal_head_key())
+            .map(|_| store.journal());
+        let requests_after_failure = store.requests.len();
+        let published = store.run(&candidate, 32).unwrap();
+        let terminal = store.journal();
+        assert_eq!((terminal.phase, terminal.sequence), (Phase::Committed, 2));
+        if let Some(original) = original {
+            assert_eq!(terminal.operation_token, original.operation_token);
+            assert_eq!(terminal.base, original.base);
+            assert_eq!(terminal.candidate_record, original.candidate_record);
+        }
+        assert_eq!(terminal.committed_head_sequence, published.ref_sequence);
+        if boundary >= 8 {
+            assert!(!store.requests[requests_after_failure..].iter().any(|r| matches!(r,
+                Request::CompareExchangeRef { ref_key, .. } if bytes(*ref_key)==assembly::head_key())));
+        }
+    }
+}
+
+#[test]
+fn unchanged_base_pending_continues_and_different_candidate_does_not_cancel_it() {
+    let (_, candidate) = candidate();
+    let mut store = Model::new();
+    store.refuse_head = true;
+    assert!(store.run(&candidate, 32).is_err());
+    let pending = store.journal();
+    assert_eq!(pending.phase, Phase::Prepare);
+    assert!(!store.refs.contains_key(&assembly::head_key()));
+    let mut altered = candidate.record().to_vec();
+    altered[assembly::HEADER_BYTES + 32] ^= 1;
+    let other = CollectedAssembly::synthetic(altered, candidate.source().to_vec());
+    let before = store.mutations;
+    assert_eq!(store.run(&other, 32), Err(Error::HeadChanged));
+    assert_eq!(store.mutations, before);
+    store.run(&candidate, 32).unwrap();
+    assert_eq!(store.journal().operation_token, pending.operation_token);
+    assert_eq!(store.journal().phase, Phase::Committed);
+}
+
+#[test]
+fn missing_historical_refs_claims_or_corrupt_source_fail_without_repair_or_nochange() {
+    for damage in 0..6 {
+        let (_, candidate) = candidate();
+        let mut store = Model::new();
+        let head = store.run(&candidate, 32).unwrap();
+        let record = NativeAssemblyRecord::parse(candidate.record()).unwrap();
+        match damage {
+            0 => {
+                store.refs.remove(&journal::journal_head_key());
+            }
+            1 => {
+                let id = store.refs[&journal::journal_head_key()].0;
+                store.refs.remove(&retention_key(JOURNAL, id));
+            }
+            2 => {
+                store.refs.remove(&retention_key(RECORD, head.object_id));
+            }
+            3 => {
+                store
+                    .refs
+                    .remove(&retention_key(SOURCE, record.source_object_id()));
+            }
+            4 => {
+                store.objects.remove(&head.object_id);
+            }
+            5 => {
+                store.objects.get_mut(&record.source_object_id()).unwrap()[8] ^= 1;
+            }
+            _ => unreachable!(),
+        }
+        let before = store.mutations;
+        assert!(store.run(&candidate, 32).is_err(), "damage {damage}");
+        assert_eq!(store.mutations, before);
+    }
+}
+
+#[test]
+fn completed_history_allows_a_new_selection_with_exact_nonempty_base() {
+    let (_, candidate) = candidate();
+    let mut store = Model::new();
+    let original = store.run(&candidate, 32).unwrap();
+    let previous = store.refs[&journal::journal_head_key()];
+    let old = store.journal();
+    let mut changed = candidate.record().to_vec();
+    changed[assembly::HEADER_BYTES + 32] ^= 2;
+    let desired = CollectedAssembly::synthetic(changed, candidate.source().to_vec());
+    // A distinct synthetic package publication is already durable before this candidate.
+    let next = store.run(&desired, 32).unwrap();
+    assert_ne!(next.object_id, original.object_id);
+    let terminal = store.journal();
+    assert_eq!(terminal.sequence, 4);
+    assert_eq!(
+        terminal.base,
+        Some((original.object_id, original.ref_sequence))
+    );
+    assert_ne!(terminal.operation_token, old.operation_token);
+    let prepare = JournalRecord::parse(&store.objects[&terminal.previous])
+        .unwrap()
+        .input();
+    assert_eq!(prepare.previous, previous.0);
+    assert_eq!(prepare.base, terminal.base);
+    assert_eq!(terminal.committed_head_sequence, next.ref_sequence);
+}
+
+#[test]
+fn independent_history_budget_rejects_before_new_publication() {
+    let (_, candidate) = candidate();
+    let mut store = Model::new();
+    store.run(&candidate, 32).unwrap();
+    let before = store.mutations;
+    assert_eq!(store.run(&candidate, 1), Err(Error::Capacity));
+    assert_eq!(store.mutations, before);
+    let mut changed = candidate.record().to_vec();
+    changed[assembly::HEADER_BYTES + 32] ^= 2;
+    let other = CollectedAssembly::synthetic(changed, candidate.source().to_vec());
+    assert_eq!(store.run(&other, 3), Err(Error::Capacity));
+    assert_eq!(store.mutations, before);
+    store.run(&other, 4).unwrap();
+    let full = store.mutations;
+    assert!(store.run(&other, 4).is_ok());
+    assert_eq!(store.mutations, full);
+    assert_eq!(store.run(&candidate, 4), Err(Error::Capacity));
+    assert_eq!(store.mutations, full);
+}
+
+#[test]
+fn maximum_source_record_and_history_fit_original_allocator_in_two_incarnations() {
+    use core::ptr::NonNull;
+    use mem::{Heap, Owner, Page, MAX_PAGES, PAGE};
+    use std::alloc::{alloc_zeroed, dealloc, Layout};
+    let scratch = shared::boot_native_source::MAX_SOURCE_BYTES;
+    let count = history_limit(MAX_PAGES, scratch).unwrap();
+    assert_eq!(count, 6582); // original 64 * 32-KiB arena, both 256-KiB copies and record page
+    let layout = Layout::from_size_align(MAX_PAGES * PAGE, PAGE).unwrap();
+    let base = NonNull::new(unsafe { alloc_zeroed(layout) }).unwrap();
+    let mut controls: Vec<_> = (0..MAX_PAGES).map(|_| Page::EMPTY).collect();
+    for incarnation in 1..=2 {
+        let mut heap = unsafe {
+            Heap::new(
+                base.as_ptr(),
+                layout.size(),
+                &mut controls,
+                Owner {
+                    thread: 1,
+                    epoch: incarnation,
+                },
+                incarnation,
+            )
+        }
+        .unwrap();
+        let pointers = [
+            heap.alloc(scratch).unwrap(),
+            heap.alloc(scratch).unwrap(),
+            heap.alloc(assembly::MAX_BYTES).unwrap(),
+            heap.alloc_layout(Layout::from_size_align(count * journal::BYTES, 1).unwrap())
+                .unwrap(),
+            heap.alloc_layout(
+                Layout::from_size_align(count * core::mem::size_of::<u64>(), 8).unwrap(),
+            )
+            .unwrap(),
+        ];
+        assert!(heap.stats().allocated_bytes <= layout.size());
+        for pointer in pointers.into_iter().rev() {
+            unsafe { heap.dealloc(pointer) }.unwrap();
+        }
+        assert_eq!(heap.stats().live_blocks, 0);
+    }
+    // The next Prepare/terminal pair would consume another page: reject it before publishing.
+    assert!((count + 2) * journal::BYTES > 45 * PAGE);
+    assert!(history_limit(MAX_PAGES + 1, scratch).is_err());
+    assert!(history_limit(17, scratch).is_err());
+    unsafe {
+        dealloc(base.as_ptr(), layout);
+    }
+}

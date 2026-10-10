@@ -125,6 +125,7 @@ mod native {
         Heap = 11,
         Source = 12,
         PackageContent = 13,
+        Assembly = 14,
     }
 
     extern "C" {
@@ -347,6 +348,37 @@ mod native {
             let checked = unsafe {
                 assembler_catalog::check_package_inputs(inputs, buffers[0], pages[0], destination)
             };
+            #[cfg(feature = "package-verification")]
+            {
+                let candidate = checked
+                    .map_err(assembler_prepare::Error::PackageContent)?
+                    .ok_or(assembler_prepare::Error::Input)?;
+                // Derive an independent history budget from the original approved arena
+                // after reserving the existing scratch. Allocate only the actual bounded
+                // history inside the raw phase; neither Head controls this budget.
+                let history_limit =
+                    assembler_raw::assembly::history_limit(GRAPH_HEAP_PAGES, destination.len())
+                        .map_err(assembler_prepare::Error::Assembly)?;
+                unsafe {
+                    assembler_raw::assembly::persist(
+                        expected.store_id(),
+                        source,
+                        &candidate,
+                        buffers[1],
+                        pages[1],
+                        destination,
+                        history_limit,
+                        &mut |end| {
+                            HEAP.with_heap(|heap| {
+                                heap.set_outer_deadline(end)
+                                    .map_err(|_| KernelCallError::Kernel(KernelStatus::WrongState))
+                            })
+                        },
+                    )
+                }
+                .map_err(assembler_prepare::Error::Assembly)?;
+            }
+            #[cfg(not(feature = "package-verification"))]
             checked.map_err(assembler_prepare::Error::PackageContent)?;
         }
         Ok(preparation)
@@ -388,6 +420,22 @@ mod native {
     fn fail_prepare(error: assembler_prepare::Error) -> ! {
         use assembler_raw::ReadError;
         let (stage, status) = match error {
+            #[cfg(feature = "package-verification")]
+            assembler_prepare::Error::Assembly(error) => (
+                Stage::Assembly,
+                match error {
+                    assembler_raw::assembly::Error::Raw(ReadError::Kernel(error))
+                    | assembler_raw::assembly::Error::Memory(error) => {
+                        kernel_call_failure_status(error)
+                    }
+                    assembler_raw::assembly::Error::Capacity
+                    | assembler_raw::assembly::Error::Raw(ReadError::Capacity) => {
+                        KernelStatus::ResourceExhausted
+                    }
+                    assembler_raw::assembly::Error::Raw(ReadError::OuterDeadline(status)) => status,
+                    _ => KernelStatus::WrongState,
+                },
+            ),
             assembler_prepare::Error::Recover(error) => (Stage::Recover, raw_status(error)),
             assembler_prepare::Error::Catalog(error) => (
                 Stage::Catalog,
