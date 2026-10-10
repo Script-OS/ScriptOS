@@ -4536,6 +4536,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
             || plan.thread() != draft.thread()
             || plan.permit() != draft.permit()
             || plan.launch_authority() != draft.authority()
+            || plan.system_issuer() != draft.system_issuer()
             || plan.launch_operation() != draft.launch()
             || plan.role() != draft.role()
             || plan.address_space() != draft.address_space()
@@ -7637,6 +7638,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
             draft.thread(),
             draft.address_space(),
             draft.authority(),
+            draft.system_issuer(),
             draft.launch(),
             draft.permit(),
             draft.context(),
@@ -9529,6 +9531,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
             || plan.thread() != draft.thread()
             || plan.permit() != draft.permit()
             || plan.launch_authority() != draft.authority()
+            || plan.system_issuer() != draft.system_issuer()
             || plan.launch_operation() != draft.launch()
             || plan.address_space() != draft.address_space()
             || plan.lifecycle_epoch() != draft.lifecycle_epoch()
@@ -11239,6 +11242,9 @@ fn hash_boot_root_draft(hasher: &mut blake3::Hasher, draft: &BootRootLaunchDraft
     hash_object_ref(hasher, draft.process());
     hash_object_ref(hasher, draft.thread());
     hash_object_ref(hasher, draft.authority());
+    if let Some(issuer) = draft.system_issuer() {
+        hash_object_ref(hasher, issuer);
+    }
     hash_object_ref(hasher, draft.permit());
     hasher.update(&draft.address_space().slot.to_le_bytes());
     hasher.update(&draft.address_space().generation.to_le_bytes());
@@ -11414,6 +11420,9 @@ fn fold_rollback_root_launch(
     hash_object_ref(&mut hasher, prepared.thread());
     hash_object_ref(&mut hasher, prepared.permit());
     hash_object_ref(&mut hasher, prepared.authority());
+    if let Some(issuer) = prepared.system_issuer() {
+        hash_object_ref(&mut hasher, issuer);
+    }
     hasher.update(&prepared.address_space().slot.to_le_bytes());
     hasher.update(&prepared.address_space().generation.to_le_bytes());
     hasher.update(&prepared.lifecycle_epoch().raw().to_le_bytes());
@@ -11432,6 +11441,9 @@ fn fold_rollback_root_draft(state: &mut [u8; 32], root_index: u32, draft: &BootR
     hash_object_ref(&mut hasher, draft.thread());
     hash_object_ref(&mut hasher, draft.permit());
     hash_object_ref(&mut hasher, draft.authority());
+    if let Some(issuer) = draft.system_issuer() {
+        hash_object_ref(&mut hasher, issuer);
+    }
     hasher.update(&draft.address_space().slot.to_le_bytes());
     hasher.update(&draft.address_space().generation.to_le_bytes());
     hasher.update(&draft.lifecycle_epoch().raw().to_le_bytes());

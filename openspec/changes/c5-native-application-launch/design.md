@@ -25,7 +25,7 @@ F1/F2先交普通SYSTEM公用启动，不依赖User；F3以后才依赖A–E的�
 
 ## F1 machine SYSTEM authority 接点草案
 
-状态：内部状态机设计已通过对抗复核，尚未实现；machine source/ABI15实际交付仍待
+状态：内部有限记账机制已实现并验收（task 2.1u）；machine source/ABI15实际交付仍待
 联合实施和验收，完整2.1/F1/F2保持开放。本节落实既有machine policy →
 assembler scoped grant → exact System LA，不新增第二条Start事务。
 

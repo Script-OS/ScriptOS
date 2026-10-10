@@ -446,6 +446,9 @@ pub(crate) use system_launch::{SystemLaunchIssuerScope, SystemLaunchParent};
 #[cfg(test)]
 #[path = "lifecycle_system_launch_tests.rs"]
 mod system_launch_tests;
+#[cfg(test)]
+#[path = "lifecycle_boot_issuer_capacity_tests.rs"]
+mod boot_issuer_capacity_tests;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProcessLifecycle {
@@ -2942,6 +2945,7 @@ impl PreparedBootStartCommit {
 pub(crate) struct PreparedBootStartFailure {
     abort: AbortPlan,
     coordinator: Option<ObjectRef>,
+    system_issuer: Option<ObjectRef>,
 }
 
 /// Exact currently-Live BootRoot identity prepared for a service Ready declaration. The token is
@@ -3639,6 +3643,7 @@ pub(crate) struct PreparedBootLaunchCapacity {
     thread: ObjectRef,
     permit: ObjectRef,
     authority: ObjectRef,
+    system_issuer: Option<ObjectRef>,
     address_space: AddressSpaceId,
     boot_generation: BootGenerationId,
     role: RootRoleId,
@@ -3660,6 +3665,10 @@ impl PreparedBootLaunchCapacity {
 
     pub(crate) const fn authority(&self) -> ObjectRef {
         self.authority
+    }
+
+    pub(crate) const fn system_issuer(&self) -> Option<ObjectRef> {
+        self.system_issuer
     }
 
     pub(crate) const fn address_space(&self) -> AddressSpaceId {
@@ -3711,6 +3720,7 @@ pub(crate) struct PreparedBootRootLaunchPlan {
     thread: ObjectRef,
     permit: ObjectRef,
     authority: ObjectRef,
+    system_issuer: Option<ObjectRef>,
     address_space: AddressSpaceId,
     lifecycle_epoch: LifecycleEpoch,
     image: PreparedImage,
@@ -3729,6 +3739,7 @@ pub(crate) struct BootRootLaunchDraft {
     thread: ObjectRef,
     permit: ObjectRef,
     authority: ObjectRef,
+    system_issuer: Option<ObjectRef>,
     address_space: AddressSpaceId,
     boot_generation: BootGenerationId,
     role: RootRoleId,
@@ -3852,6 +3863,10 @@ impl BootRootLaunchDraft {
 
     pub(crate) const fn authority(&self) -> ObjectRef {
         self.authority
+    }
+
+    pub(crate) const fn system_issuer(&self) -> Option<ObjectRef> {
+        self.system_issuer
     }
 
     pub(crate) const fn launch(&self) -> LaunchOperationId {
@@ -4649,6 +4664,15 @@ enum LaunchAuthoritySlot {
         generation: u32,
         boot_generation: BootGenerationId,
         role: RootRoleId,
+        system_issuer: Option<ObjectRef>,
+    },
+    /// Capacity only: no scope, grant, caller handle or authority to sign exact children.
+    BootIssuerReserved {
+        generation: u32,
+        boot_generation: BootGenerationId,
+        role: RootRoleId,
+        owner: ObjectRef,
+        child_budget: u32,
     },
     Occupied {
         generation: u32,
@@ -4657,6 +4681,7 @@ enum LaunchAuthoritySlot {
         staged: u32,
         scope: LaunchAuthorityScope,
         system_parent: Option<SystemLaunchParent>,
+        boot_system_issuer: Option<ObjectRef>,
     },
     SystemIssuer {
         generation: u32,
@@ -5066,6 +5091,7 @@ impl<
             staged: 0,
             scope,
             system_parent: None,
+            boot_system_issuer: None,
         };
         ObjectRef::new(HandleType::LaunchAuthority, slot as u32, generation)
             .ok_or(KernelStatus::ResourceExhausted)
@@ -5079,6 +5105,11 @@ impl<
             return self.close_system_launch_issuer(authority);
         }
         let slot = self.locate_launch_authority(authority)?;
+        if matches!(self.authorities[slot], LaunchAuthoritySlot::Occupied {
+            boot_system_issuer: Some(_), ..
+        }) {
+            return Err(KernelStatus::OperationDenied);
+        }
         let system_parent = self.system_launch_parent(authority);
         let generation = match self.authorities[slot] {
             LaunchAuthoritySlot::Occupied { generation, .. } => generation,
@@ -5111,6 +5142,11 @@ impl<
             } => (generation, revocation_epoch),
             _ => unreachable!("located authority must be occupied"),
         };
+        if matches!(self.authorities[slot], LaunchAuthoritySlot::Occupied {
+            boot_system_issuer: Some(_), ..
+        }) {
+            return Err(KernelStatus::OperationDenied);
+        }
         if epoch <= current {
             // 倒退或相等：epoch 必须严格单调，旧值不得重新匹配旧 permit 快照。
             return Err(KernelStatus::OperationDenied);
@@ -5318,6 +5354,7 @@ impl<
             generation: authority_generation,
             boot_generation,
             role,
+            system_issuer: None,
         };
         self.next_lifecycle_epoch += 1;
         Ok(PreparedBootLaunchCapacity {
@@ -5329,6 +5366,7 @@ impl<
             thread,
             permit,
             authority,
+            system_issuer: None,
             address_space,
             boot_generation,
             role,
@@ -5355,8 +5393,12 @@ impl<
             thread,
             permit,
             authority,
+            system_issuer,
             ..
         } = prepared;
+        if let Some(issuer) = system_issuer {
+            self.recycle_launch_authority_slot(issuer.slot as usize, issuer.generation);
+        }
         self.publication
             .abort_reserved_launch_slots(process, thread);
         self.processes[process_slot] = ProcessSlot::after_final_reclaim(process.generation);
@@ -5391,6 +5433,7 @@ impl<
             thread,
             permit,
             authority,
+            system_issuer,
             address_space,
             boot_generation,
             role,
@@ -5444,14 +5487,19 @@ impl<
                     generation,
                     boot_generation: found_generation,
                     role: found_role,
+                    system_issuer: found_issuer,
                 } if generation == authority.generation
                     && found_generation == boot_generation
                     && found_role == role
+                    && found_issuer == system_issuer
             )
             || !self.publication.handles(process_slot).is_quiescent()
         {
             return Err(KernelStatus::StalePermit);
         }
+        self.preflight_boot_system_issuer_reservation(
+            system_issuer, process, boot_generation, role,
+        )?;
         self.publication
             .preflight_abort_reserved_launch_slots(process, thread)?;
         Ok(())
@@ -5473,6 +5521,7 @@ impl<
             thread,
             permit,
             authority,
+            system_issuer,
             address_space,
             boot_generation,
             role,
@@ -5548,12 +5597,17 @@ impl<
                 generation,
                 boot_generation: found_generation,
                 role: found_role,
+                system_issuer: found_issuer,
             } if generation == authority.generation
                 && found_generation == boot_generation
                 && found_role == role
+                && found_issuer == system_issuer
         ) {
             return Err(KernelStatus::StalePermit);
         }
+        self.preflight_boot_system_issuer_reservation(
+            system_issuer, process, boot_generation, role,
+        )?;
 
         let space_slot = self.locate_address_space(address_space)?;
         let (root, layout) = match &self.address_spaces[space_slot] {
@@ -5611,6 +5665,7 @@ impl<
             thread,
             permit,
             authority,
+            system_issuer,
             address_space,
             lifecycle_epoch,
             image: PreparedImage {
@@ -5643,6 +5698,7 @@ impl<
         assert_eq!(prepared.thread, plan.thread);
         assert_eq!(prepared.permit, plan.permit);
         assert_eq!(prepared.authority, plan.authority);
+        assert_eq!(prepared.system_issuer, plan.system_issuer);
         assert_eq!(prepared.address_space, plan.address_space);
         assert_eq!(prepared.lifecycle_epoch, plan.lifecycle_epoch);
 
@@ -5699,6 +5755,7 @@ impl<
             staged: 0,
             scope: plan.scope,
             system_parent: None,
+            boot_system_issuer: plan.system_issuer,
         };
         BootRootLaunchDraft {
             process_slot: plan.process_slot,
@@ -5707,6 +5764,7 @@ impl<
             thread: plan.thread,
             permit: plan.permit,
             authority: plan.authority,
+            system_issuer: plan.system_issuer,
             address_space: plan.address_space,
             boot_generation: prepared.boot_generation,
             role: prepared.role,
@@ -6040,6 +6098,7 @@ impl<
             self.authorities[draft.authority.slot as usize],
             LaunchAuthoritySlot::Occupied {
                 generation,
+                boot_system_issuer,
                 scope: LaunchAuthorityScope {
                     issuer: IssuerClass::BootServiceSet,
                     subject: ExecutionSubject::BootRoot { generation: boot, role },
@@ -6049,9 +6108,13 @@ impl<
             } if generation == draft.authority.generation
                 && boot == draft.boot_generation
                 && role == draft.role
+                && boot_system_issuer == draft.system_issuer
         ) {
             return Err(KernelStatus::StalePermit);
         }
+        self.preflight_boot_system_issuer_reservation(
+            draft.system_issuer, draft.process, draft.boot_generation, draft.role,
+        )?;
         Ok(())
     }
 
@@ -6151,6 +6214,7 @@ impl<
             thread,
             permit,
             authority,
+            system_issuer: root.system_issuer(),
             address_space: root.address_space(),
             boot_generation: root.generation(),
             role: root.role(),
@@ -6287,6 +6351,7 @@ impl<
                 drafts_remaining: 0,
                 staged: 0,
                 system_parent: None,
+                boot_system_issuer,
                 scope:
                     LaunchAuthorityScope {
                         issuer: IssuerClass::BootServiceSet,
@@ -6300,7 +6365,8 @@ impl<
                     },
             } if generation == draft.authority.generation
                 && boot == draft.boot_generation
-                && role == draft.role =>
+                && role == draft.role
+                && boot_system_issuer == draft.system_issuer =>
             {
                 resource_budget
             }
@@ -6408,6 +6474,9 @@ impl<
         &mut self,
         draft: &BootRootLaunchDraft,
     ) -> Result<PreparedBootRootHandleAbort, KernelStatus> {
+        self.preflight_boot_system_issuer_reservation(
+            draft.system_issuer, draft.process, draft.boot_generation, draft.role,
+        )?;
         let authority_slot = self.locate_launch_authority(draft.authority)?;
         let table_already_quiescent = self.publication.handles(draft.process_slot).is_quiescent();
         let expected_count = match self.authorities[authority_slot] {
@@ -6417,6 +6486,7 @@ impl<
                 drafts_remaining: 0,
                 staged,
                 system_parent: None,
+                boot_system_issuer,
                 scope:
                     LaunchAuthorityScope {
                         issuer: IssuerClass::BootServiceSet,
@@ -6431,6 +6501,7 @@ impl<
             } if generation == draft.authority.generation
                 && boot == draft.boot_generation
                 && role == draft.role
+                && boot_system_issuer == draft.system_issuer
                 && (staged == resource_budget || (staged == 0 && table_already_quiescent)) =>
             {
                 staged as usize
@@ -14466,6 +14537,11 @@ impl<
         now: Deadline,
     ) -> Result<PreparedBootStartCommit, KernelStatus> {
         self.validate_boot_launch_draft(draft)?;
+        // This finite internal slice cannot expose an unapproved/unproduced issuer. The later
+        // machine source/ABI15 joint gate must replace this guard with typed grant validation.
+        if draft.system_issuer.is_some() {
+            return Err(KernelStatus::OperationDenied);
+        }
         if expected_initial_table.bytes() == [0; 32]
             || self.publication.handles(draft.process_slot).snapshot_id() != expected_initial_table
         {
@@ -15057,6 +15133,7 @@ impl<
             staged_count,
         )?;
         Ok(PreparedBootStartFailure {
+            system_issuer: draft.system_issuer,
             abort: AbortPlan {
                 process_slot: draft.process_slot,
                 process: draft.process,
@@ -15739,6 +15816,9 @@ impl<
             self.authorities[plan.abort.authority.slot as usize],
             LaunchAuthoritySlot::Occupied { staged: 0, .. }
         ));
+        self.commit_boot_system_issuer_reservation_cancel(
+            plan.abort.authority, plan.system_issuer, plan.abort.process,
+        );
         if let Some(owner) = plan.coordinator {
             self.publication
                 .handles_mut(owner.slot as usize)
@@ -20287,6 +20367,7 @@ impl<
                 drafts_remaining: 0,
                 staged: 0,
                 system_parent: None,
+                boot_system_issuer: None,
                 scope: LaunchAuthorityScope {
                     issuer: IssuerClass::BootServiceSet,
                     subject: ExecutionSubject::BootRoot { generation: boot, role },
@@ -27493,6 +27574,7 @@ mod tests {
             role,
             draft.address_space(),
             draft.authority(),
+            None,
             draft.launch(),
             draft.context(),
             draft.lifecycle_epoch(),
@@ -27539,6 +27621,7 @@ mod tests {
                 target.role(),
                 target.address_space(),
                 target.authority(),
+                None,
                 target.launch(),
                 target.context(),
                 target.lifecycle_epoch(),
@@ -27918,6 +28001,7 @@ mod tests {
             child.role(),
             child.address_space(),
             child.authority(),
+            None,
             child.launch(),
             child.context(),
             child.lifecycle_epoch(),
@@ -39411,6 +39495,91 @@ mod tests {
                 .err(),
             Some(KernelStatus::OperationDenied)
         );
+    }
+
+    #[test]
+    fn boot_issuer_capacity_preflight_and_abort_preserve_the_original_token() {
+        type IssuerAuth = StartCommitAuthority<2, 2, 2, 4, 2, 3, FakePublication, 34>;
+        let mut auth = IssuerAuth::new(FakePublication::default());
+        let space = auth.address_space_begin().unwrap();
+        let mut root = auth.reserve_boot_root_launch_capacity(
+            space, BootGenerationId::new(70).unwrap(), RootRoleId::new(7).unwrap(), 1,
+        ).unwrap();
+        let before = auth.authorities;
+        let table = auth.publication.handles(root.process.slot as usize).snapshot_id();
+        let epoch = auth.next_lifecycle_epoch;
+        for (children, status) in [
+            (0, KernelStatus::InvalidDescriptor), (2, KernelStatus::ResourceExhausted),
+            (u32::MAX, KernelStatus::ResourceExhausted),
+        ] {
+            assert_eq!(auth.reserve_boot_system_launch_issuer_capacity(&mut root, children), Err(status));
+            assert_eq!(auth.authorities, before);
+            assert_eq!(root.system_issuer(), None);
+        }
+        auth.publication.preflight_reject = true;
+        assert_eq!(auth.reserve_boot_system_launch_issuer_capacity(&mut root, 1), Err(KernelStatus::StalePermit));
+        assert_eq!(auth.authorities, before);
+        auth.publication.preflight_reject = false;
+        root.process.generation += 1;
+        assert_eq!(auth.reserve_boot_system_launch_issuer_capacity(&mut root, 1), Err(KernelStatus::StalePermit));
+        root.process.generation -= 1;
+        assert_eq!(auth.authorities, before);
+        assert_eq!(auth.publication.handles(root.process.slot as usize).snapshot_id(), table);
+        assert_eq!(auth.next_lifecycle_epoch, epoch);
+        assert_eq!((auth.publication.reserve_calls, auth.publication.release_calls), (1, 0));
+
+        auth.reserve_boot_system_launch_issuer_capacity(&mut root, 1).unwrap();
+        let issuer = root.system_issuer().unwrap();
+        assert_ne!(issuer.slot, root.authority.slot);
+        let reserved = auth.authorities;
+        assert_eq!(auth.reserve_boot_system_launch_issuer_capacity(&mut root, 1), Err(KernelStatus::OperationDenied));
+        assert_eq!(auth.authorities, reserved);
+        auth.publication.preflight_reject = true;
+        let (status, root) = auth.abort_boot_root_launch_capacity(root).unwrap_err();
+        assert_eq!(status, KernelStatus::StalePermit);
+        assert_eq!(root.system_issuer(), Some(issuer));
+        assert_eq!(auth.authorities, reserved);
+        assert_eq!((auth.publication.reserve_calls, auth.publication.release_calls), (1, 0));
+        auth.publication.preflight_reject = false;
+        let old_root = root.authority;
+        assert!(auth.abort_boot_root_launch_capacity(root).is_ok());
+        for object in [old_root, issuer] {
+            assert!(matches!(auth.authorities[object.slot as usize],
+                LaunchAuthoritySlot::Vacant { next_generation } if next_generation == object.generation + 1));
+        }
+        assert_eq!((auth.publication.reserve_calls, auth.publication.release_calls), (1, 1));
+        assert_eq!(auth.address_space_phase(space), Ok(AddressSpacePhase::Building));
+        let mut retry = auth.reserve_boot_root_launch_capacity(
+            space, BootGenerationId::new(71).unwrap(), RootRoleId::new(7).unwrap(), 1,
+        ).unwrap();
+        auth.reserve_boot_system_launch_issuer_capacity(&mut retry, 1).unwrap();
+        assert_eq!(retry.system_issuer().unwrap().slot, issuer.slot);
+        assert_eq!(retry.system_issuer().unwrap().generation, issuer.generation + 1);
+        let before = auth.authorities;
+        assert_eq!(auth.preflight_boot_system_issuer_reservation(
+            Some(issuer), retry.process, retry.boot_generation, retry.role,
+        ), Err(KernelStatus::StalePermit));
+        assert_eq!(auth.authorities, before);
+        assert!(auth.abort_boot_root_launch_capacity(retry).is_ok());
+        auth.abort_building_address_space(space, &mut TestResidentPageLifecycle).unwrap();
+    }
+
+    #[test]
+    fn boot_issuer_capacity_max_generation_retires_without_a_scope() {
+        type IssuerAuth = StartCommitAuthority<2, 2, 2, 4, 2, 3, FakePublication, 34>;
+        let mut auth = IssuerAuth::new(FakePublication::default());
+        auth.authorities[1] = LaunchAuthoritySlot::Vacant { next_generation: u32::MAX };
+        let space = auth.address_space_begin().unwrap();
+        let mut root = auth.reserve_boot_root_launch_capacity(
+            space, BootGenerationId::new(70).unwrap(), RootRoleId::new(7).unwrap(), 1,
+        ).unwrap();
+        auth.reserve_boot_system_launch_issuer_capacity(&mut root, 1).unwrap();
+        let issuer = root.system_issuer().unwrap();
+        assert_eq!(issuer.generation, u32::MAX);
+        assert_eq!(auth.authority_usage(issuer), Err(KernelStatus::StaleHandle));
+        assert!(auth.abort_boot_root_launch_capacity(root).is_ok());
+        assert!(matches!(auth.authorities[issuer.slot as usize], LaunchAuthoritySlot::Retired));
+        auth.abort_building_address_space(space, &mut TestResidentPageLifecycle).unwrap();
     }
 
     #[test]

@@ -34,6 +34,126 @@ impl<
         const V: usize,
     > StartCommitAuthority<P, T, Q, H, AS, A, PUB, V>
 {
+    /// Attach capacity to the original move-only BootRoot reservation before any layout or
+    /// publication. This is not machine policy approval and cannot mint a Prepared issuer.
+    #[allow(dead_code)]
+    pub(crate) fn reserve_boot_system_launch_issuer_capacity(
+        &mut self,
+        root: &mut PreparedBootLaunchCapacity,
+        child_budget: u32,
+    ) -> Result<(), KernelStatus> {
+        if child_budget == 0 {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        self.preflight_boot_root_launch_capacity_abort(root)?;
+        if root.system_issuer.is_some() {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let available = self
+            .authorities
+            .iter()
+            .filter(|slot| matches!(slot, LaunchAuthoritySlot::Vacant { .. }))
+            .count();
+        // Reserve this issuer while retaining space for its independently bounded children.
+        // Full generation demand must still be approved by the later machine source joint gate.
+        let required = usize::try_from(child_budget)
+            .ok()
+            .and_then(|n| n.checked_add(1))
+            .ok_or(KernelStatus::ResourceExhausted)?;
+        if available < required {
+            return Err(KernelStatus::ResourceExhausted);
+        }
+        let slot = self
+            .authorities
+            .iter()
+            .position(|slot| matches!(slot, LaunchAuthoritySlot::Vacant { .. }))
+            .expect("issuer and child capacity was preflighted");
+        let LaunchAuthoritySlot::Vacant { next_generation } = self.authorities[slot] else {
+            unreachable!();
+        };
+        let issuer = ObjectRef::new(HandleType::LaunchAuthority, slot as u32, next_generation)
+            .ok_or(KernelStatus::ResourceExhausted)?;
+        self.authorities[slot] = LaunchAuthoritySlot::BootIssuerReserved {
+            generation: next_generation,
+            boot_generation: root.boot_generation,
+            role: root.role,
+            owner: root.process,
+            child_budget,
+        };
+        let LaunchAuthoritySlot::BootReserved { system_issuer, .. } =
+            &mut self.authorities[root.authority_slot]
+        else {
+            unreachable!();
+        };
+        *system_issuer = Some(issuer);
+        root.system_issuer = Some(issuer);
+        Ok(())
+    }
+
+    pub(super) fn preflight_boot_system_issuer_reservation(
+        &self,
+        issuer: Option<ObjectRef>,
+        owner: ObjectRef,
+        boot_generation: BootGenerationId,
+        role: RootRoleId,
+    ) -> Result<(), KernelStatus> {
+        let Some(issuer) = issuer else {
+            return Ok(());
+        };
+        locate_kind(issuer, HandleType::LaunchAuthority, A)
+            .map_err(|_| KernelStatus::StalePermit)?;
+        if matches!(self.authorities[issuer.slot as usize],
+            LaunchAuthoritySlot::BootIssuerReserved {
+                generation, boot_generation: found_boot, role: found_role,
+                owner: found_owner, child_budget,
+            } if generation == issuer.generation && found_boot == boot_generation
+                && found_role == role && found_owner == owner && child_budget != 0)
+        {
+            Ok(())
+        } else {
+            Err(KernelStatus::StalePermit)
+        }
+    }
+
+    /// The original whole-root StartFailed preflight has already fixed this reservation.
+    pub(super) fn commit_boot_system_issuer_reservation_cancel(
+        &mut self,
+        root_authority: ObjectRef,
+        issuer: Option<ObjectRef>,
+        owner: ObjectRef,
+    ) {
+        let Some(issuer) = issuer else {
+            return;
+        };
+        let (boot_generation, role) = match self.authorities[root_authority.slot as usize] {
+            LaunchAuthoritySlot::Occupied {
+                generation,
+                boot_system_issuer: Some(found),
+                scope:
+                    LaunchAuthorityScope {
+                        subject:
+                            ExecutionSubject::BootRoot {
+                                generation: boot,
+                                role,
+                            },
+                        ..
+                    },
+                ..
+            } if generation == root_authority.generation && found == issuer => (boot, role),
+            _ => unreachable!("same-gate root failure fixed the exact issuer reservation"),
+        };
+        self.preflight_boot_system_issuer_reservation(Some(issuer), owner, boot_generation, role)
+            .expect("same-gate failure preflight fixed the original owner and generation");
+        self.recycle_launch_authority_slot(issuer.slot as usize, issuer.generation);
+        let LaunchAuthoritySlot::Occupied {
+            boot_system_issuer, ..
+        } = &mut self.authorities[root_authority.slot as usize]
+        else {
+            unreachable!();
+        };
+        *boot_system_issuer = None;
+    }
+
     /// Trusted internal mint only. Machine reservation/delivery remains a separate joint gate.
     #[allow(dead_code)]
     pub(crate) fn mint_system_launch_issuer(
@@ -150,6 +270,7 @@ impl<
                 issuer,
                 revocation_epoch,
             }),
+            boot_system_issuer: None,
         };
         let LaunchAuthoritySlot::SystemIssuer { children, .. } = &mut self.authorities[parent_slot]
         else {

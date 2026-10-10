@@ -226,6 +226,7 @@ pub struct BootRootMaterializationReceipt {
     thread: ObjectRef,
     address_space: AddressSpaceId,
     launch_authority: ObjectRef,
+    system_issuer: Option<ObjectRef>,
     launch_operation: crate::lifecycle::LaunchOperationId,
     start_permit: ObjectRef,
     expected_context: BoundExecutionContext,
@@ -238,6 +239,15 @@ pub struct BootRootMaterializationReceipt {
 }
 
 impl BootRootMaterializationReceipt {
+    fn overlaps_launch_authority(self, other: Self) -> bool {
+        self.launch_authority.slot == other.launch_authority.slot
+            || self.system_issuer.is_some_and(|issuer| {
+                issuer.slot == other.launch_authority.slot
+                    || other.system_issuer.is_some_and(|other| issuer.slot == other.slot)
+            })
+            || other.system_issuer.is_some_and(|issuer| issuer.slot == self.launch_authority.slot)
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn from_materializer(
         generation: BootGenerationId,
@@ -250,6 +260,7 @@ impl BootRootMaterializationReceipt {
         thread: ObjectRef,
         address_space: AddressSpaceId,
         launch_authority: ObjectRef,
+        system_issuer: Option<ObjectRef>,
         launch_operation: crate::lifecycle::LaunchOperationId,
         start_permit: ObjectRef,
         expected_context: BoundExecutionContext,
@@ -268,6 +279,8 @@ impl BootRootMaterializationReceipt {
             || thread.generation == 0
             || launch_authority.kind != HandleType::LaunchAuthority
             || launch_authority.generation == 0
+            || system_issuer.is_some_and(|issuer| issuer.kind != HandleType::LaunchAuthority
+                || issuer.generation == 0 || issuer.slot == launch_authority.slot)
             || launch_operation.raw() == 0
             || start_permit.kind != HandleType::StartPermit
             || start_permit.generation == 0
@@ -293,6 +306,7 @@ impl BootRootMaterializationReceipt {
             thread,
             address_space,
             launch_authority,
+            system_issuer,
             launch_operation,
             start_permit,
             expected_context,
@@ -339,6 +353,10 @@ impl BootRootMaterializationReceipt {
 
     pub(crate) const fn launch_authority(self) -> ObjectRef {
         self.launch_authority
+    }
+
+    pub(crate) const fn system_issuer(self) -> Option<ObjectRef> {
+        self.system_issuer
     }
 
     pub(crate) const fn expected_context(self) -> BoundExecutionContext {
@@ -751,6 +769,7 @@ pub(crate) struct BootRootStartPlan {
     expected_role: RootRoleId,
     expected_address_space: AddressSpaceId,
     expected_launch_authority: ObjectRef,
+    expected_system_issuer: Option<ObjectRef>,
     expected_launch_operation: crate::lifecycle::LaunchOperationId,
     expected_context: BoundExecutionContext,
     expected_lifecycle_epoch: LifecycleEpoch,
@@ -1086,6 +1105,10 @@ impl BootRootStartPlan {
         self.expected_launch_authority
     }
 
+    pub(crate) const fn system_issuer(self) -> Option<ObjectRef> {
+        self.expected_system_issuer
+    }
+
     pub(crate) const fn launch_operation(self) -> crate::lifecycle::LaunchOperationId {
         self.expected_launch_operation
     }
@@ -1122,6 +1145,7 @@ pub(crate) fn boot_root_start_plan_for_test(
     role: RootRoleId,
     address_space: AddressSpaceId,
     launch_authority: ObjectRef,
+    system_issuer: Option<ObjectRef>,
     launch_operation: crate::lifecycle::LaunchOperationId,
     context: BoundExecutionContext,
     lifecycle_epoch: LifecycleEpoch,
@@ -1139,6 +1163,7 @@ pub(crate) fn boot_root_start_plan_for_test(
         expected_role: role,
         expected_address_space: address_space,
         expected_launch_authority: launch_authority,
+        expected_system_issuer: system_issuer,
         expected_launch_operation: launch_operation,
         expected_context: context,
         expected_lifecycle_epoch: lifecycle_epoch,
@@ -2941,7 +2966,7 @@ impl BootGenerationLedger {
             existing.process == receipt.process
                 || existing.thread == receipt.thread
                 || existing.address_space == receipt.address_space
-                || existing.launch_authority == receipt.launch_authority
+                || existing.overlaps_launch_authority(receipt)
                 || existing.start_permit == receipt.start_permit
         }) {
             return Err(BootGenerationLedgerError::InvalidRootReceipt);
@@ -3219,7 +3244,7 @@ impl BootGenerationLedger {
                     existing.process == receipt.process
                         || existing.thread == receipt.thread
                         || existing.address_space == receipt.address_space
-                        || existing.launch_authority == receipt.launch_authority
+                        || existing.overlaps_launch_authority(receipt)
                         || existing.start_permit == receipt.start_permit
                 })
             {
@@ -7975,6 +8000,7 @@ impl BootGenerationLedger {
             || root.role != plan.expected_role
             || root.address_space != plan.expected_address_space
             || root.launch_authority != plan.expected_launch_authority
+            || root.system_issuer != plan.expected_system_issuer
             || root.launch_operation != plan.expected_launch_operation
             || root.expected_context != plan.expected_context
             || root.prepared_lifecycle_epoch != plan.expected_lifecycle_epoch
@@ -8028,6 +8054,7 @@ impl BootGenerationLedger {
             || root.role != plan.expected_role
             || root.address_space != plan.expected_address_space
             || root.launch_authority != plan.expected_launch_authority
+            || root.system_issuer != plan.expected_system_issuer
             || root.launch_operation != plan.expected_launch_operation
             || root.expected_context != plan.expected_context
             || root.prepared_lifecycle_epoch != plan.expected_lifecycle_epoch
@@ -8439,6 +8466,7 @@ impl BootGenerationLedger {
             || expected.expected_role != plan.expected_role
             || expected.expected_address_space != plan.expected_address_space
             || expected.expected_launch_authority != plan.expected_launch_authority
+            || expected.expected_system_issuer != plan.expected_system_issuer
             || expected.expected_launch_operation != plan.expected_launch_operation
             || expected.expected_context != plan.expected_context
             || expected.expected_lifecycle_epoch != plan.expected_lifecycle_epoch
@@ -8805,6 +8833,7 @@ impl BootGenerationLedger {
             expected_role: root_blueprint.role,
             expected_address_space: root.address_space,
             expected_launch_authority: root.launch_authority,
+            expected_system_issuer: root.system_issuer,
             expected_launch_operation: root.launch_operation,
             expected_context: root.expected_context,
             expected_lifecycle_epoch: root.prepared_lifecycle_epoch,
@@ -9536,6 +9565,9 @@ fn hash_root_materialization_receipt(
     hasher.update(&root.address_space.slot.to_le_bytes());
     hasher.update(&root.address_space.generation.to_le_bytes());
     hash_object_ref(hasher, root.launch_authority);
+    if let Some(issuer) = root.system_issuer {
+        hash_object_ref(hasher, issuer);
+    }
     hasher.update(&root.launch_operation.raw().to_le_bytes());
     hash_object_ref(hasher, root.start_permit);
     hasher.update(&root.prepared_lifecycle_epoch.raw().to_le_bytes());
@@ -9903,6 +9935,7 @@ pub(crate) mod runtime_gate_tests {
                 object(HandleType::Thread),
                 AddressSpaceId::new(root_index as u32, 1).unwrap(),
                 object(HandleType::LaunchAuthority),
+                None,
                 crate::lifecycle::LaunchOperationId::new(901 + root_index as u64).unwrap(),
                 object(HandleType::StartPermit),
                 context,
@@ -10231,6 +10264,7 @@ pub(crate) mod runtime_gate_tests {
                 start.thread,
                 start.address_space,
                 draft.authority(),
+                None,
                 start.launch,
                 draft.permit(),
                 start.context,
@@ -10609,6 +10643,7 @@ pub(crate) mod runtime_gate_tests {
             ObjectRef::new(HandleType::Thread, 10 + root_index as u32, 1).unwrap(),
             AddressSpaceId::new(root_index as u32, 1).unwrap(),
             ObjectRef::new(HandleType::LaunchAuthority, 10 + root_index as u32, 1).unwrap(),
+            None,
             crate::lifecycle::LaunchOperationId::new(901 + root_index as u64).unwrap(),
             ObjectRef::new(HandleType::StartPermit, 10 + root_index as u32, 1).unwrap(),
             BoundExecutionContext {
@@ -11047,6 +11082,60 @@ pub(crate) mod runtime_gate_tests {
         root_termination_fixture_with_dependencies::<4>(phase, &[0, 0, 0], 0b111, 0b011)
     }
 
+    #[test]
+    fn issuer_capacity_receipt_retains_exact_ref_and_rejects_cross_root_aliases() {
+        // Synthetic ledger controls only; lifecycle tests separately exercise real reservations.
+        for first in [0, 1] {
+            let second_index = 1 - first;
+            let (mut ledger, _, _, _, _) = root_termination_fixture(BootGenerationPhase::Active);
+            let mut root = ledger.roots[first].unwrap();
+            let pages = ledger.blueprint.unwrap().root(first).unwrap().resident_pages();
+            root.resident_pages = pages;
+            root.resident_attachments = pages;
+            let issuer = ObjectRef::new(HandleType::LaunchAuthority, 8, 3).unwrap();
+            let digest = |receipt| {
+                let mut hasher = blake3::Hasher::new();
+                hash_root_materialization_receipt(&mut hasher, receipt);
+                *hasher.finalize().as_bytes()
+            };
+            let original = digest(root);
+            root.system_issuer = Some(issuer);
+            assert_ne!(digest(root), original);
+            let bound = digest(root);
+            root.system_issuer = Some(ObjectRef::new(HandleType::LaunchAuthority, 8, 4).unwrap());
+            assert_ne!(digest(root), bound);
+            root.system_issuer = Some(issuer);
+            ledger.roots[first] = None;
+            ledger.phase = BootGenerationPhase::CapacityReserved;
+            let mut alias = root;
+            alias.system_issuer = Some(ledger.roots[second_index].unwrap().launch_authority);
+            let before = (ledger.phase, ledger.transition_sequence, ledger.roots);
+            assert_eq!(ledger.record_root_materialized(alias), Err(BootGenerationLedgerError::InvalidRootReceipt));
+            assert_eq!((ledger.phase, ledger.transition_sequence, ledger.roots), before);
+            ledger.record_root_materialized(root).unwrap();
+            assert_eq!(ledger.root_materialization_receipt(first).unwrap().system_issuer(), Some(issuer));
+            assert_eq!(ledger.preflight_root(root.generation, first as u32).unwrap().system_issuer(), Some(issuer));
+            let mut second = ledger.roots[second_index].take().unwrap();
+            let pages = ledger.blueprint.unwrap().root(second_index).unwrap().resident_pages();
+            second.resident_pages = pages;
+            second.resident_attachments = pages;
+            ledger.phase = BootGenerationPhase::CapacityReserved;
+            for alias in [issuer, root.launch_authority,
+                ObjectRef::new(HandleType::LaunchAuthority, issuer.slot, issuer.generation + 1).unwrap()] {
+                let mut rejected = second;
+                rejected.system_issuer = Some(alias);
+                let before = (ledger.phase, ledger.transition_sequence, ledger.roots);
+                assert_eq!(ledger.record_root_materialized(rejected), Err(BootGenerationLedgerError::InvalidRootReceipt));
+                assert_eq!((ledger.phase, ledger.transition_sequence, ledger.roots), before);
+            }
+            let mut rejected = second;
+            rejected.launch_authority = issuer;
+            let before = (ledger.phase, ledger.transition_sequence, ledger.roots);
+            assert_eq!(ledger.record_root_materialized(rejected), Err(BootGenerationLedgerError::InvalidRootReceipt));
+            assert_eq!((ledger.phase, ledger.transition_sequence, ledger.roots), before);
+        }
+    }
+
     /// Finite ledger controls use the same receipt/adoption path with a larger test-only DAG.
     /// This does not mint Lifecycle objects or establish a native M1 bundle/producer proof.
     fn root_termination_fixture_with_dependencies<const SLOTS: usize>(
@@ -11102,6 +11191,7 @@ pub(crate) mod runtime_gate_tests {
                     thread,
                     AddressSpaceId::new(10 + index, 1).unwrap(),
                     authority,
+                    None,
                     launch,
                     permit,
                     context,
@@ -11819,6 +11909,7 @@ pub(crate) mod runtime_gate_tests {
             thread,
             address_space,
             authority,
+            None,
             launch,
             permit,
             context,
@@ -12187,6 +12278,7 @@ pub(crate) mod runtime_gate_tests {
             draft.thread(),
             draft.address_space(),
             draft.authority(),
+            draft.system_issuer(),
             draft.launch(),
             draft.permit(),
             draft.context(),

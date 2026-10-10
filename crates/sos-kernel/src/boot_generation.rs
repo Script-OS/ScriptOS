@@ -15244,6 +15244,7 @@ pub(crate) mod tests {
             thread,
             address_space,
             launch_authority,
+            None,
             LaunchOperationId::new(generation.raw()).unwrap(),
             start_permit,
             BoundExecutionContext {
