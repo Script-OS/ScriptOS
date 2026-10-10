@@ -48,6 +48,8 @@ enum Phase {
     Cancel,
     Take,
     Close,
+    ClosePending,
+    Yield,
     Poisoned,
 }
 
@@ -232,7 +234,8 @@ impl AnonymousMemory {
     }
 
     /// The phase that the most recent step-3 landing (end-of-phase `Pending`) entered: `1` =
-    /// Clock, `2` = Snapshot, `3` = Start, `4` = Wait, `5` = Cancel, `6` = Take, `7` = Close.
+    /// Clock, `2` = Snapshot, `3` = Start, `4` = Wait, `5` = Cancel, `6` = Take, `7` = Close
+    /// (including provider Pending), `8` = Yield.
     /// `Poisoned` never reaches that landing. `0` after any other return and before the first
     /// poll. Step 3 alone cannot tell these phases apart. Diagnostics only; not part of the MM
     /// contract.
@@ -547,7 +550,7 @@ impl AnonymousMemory {
                     return Err(Error::Protocol(ProtocolError::NonCanonicalReply));
                 }
                 match reply {
-                    Reply::Failed(Status::Pending) => {}
+                    Reply::Failed(Status::Pending) => p.phase = Phase::ClosePending,
                     // MM also uses Unavailable before its journal is active. It cannot prove
                     // rollback of an earlier unknown request; retain/replay the same identity.
                     Reply::Failed(Status::Unavailable) => {
@@ -565,7 +568,7 @@ impl AnonymousMemory {
                     _ => p.reply = Some(reply),
                 }
             }
-            Phase::Close => {
+            Phase::Close | Phase::ClosePending => {
                 execute(call(TrapCall::close_invocation(p.invocation))?)
                     .and_then(KernelCallSuccess::expect_empty)
                     .map_err(|e| record_error(p, e))?;
@@ -581,9 +584,21 @@ impl AnonymousMemory {
                 }
                 // Only a closed terminal Invocation allows a new transport attempt. It uses
                 // the same request/descriptor identity, never a higher MM request ID.
-                p.phase = Phase::Clock;
+                p.phase = if entered == Phase::ClosePending {
+                    Phase::Yield
+                } else {
+                    Phase::Clock
+                };
                 p.sequence = 0;
                 p.reaping = false;
+            }
+            Phase::Yield => {
+                // An explicit provider Pending needs peer progress. Release this exact
+                // Invocation first, then yield one poll before the original bounded replay.
+                execute(TrapCall::yield_now())
+                    .and_then(KernelCallSuccess::expect_empty)
+                    .map_err(|error| record_error(p, error))?;
+                p.phase = Phase::Clock;
             }
             Phase::Poisoned => return Err(Error::Poisoned),
         }
@@ -595,7 +610,8 @@ impl AnonymousMemory {
             Phase::Wait => 4,
             Phase::Cancel => 5,
             Phase::Take => 6,
-            Phase::Close => 7,
+            Phase::Close | Phase::ClosePending => 7,
+            Phase::Yield => 8,
             // Poisoned never falls here (handled above and in its own arm); not numbered.
             Phase::Poisoned => 0,
         };

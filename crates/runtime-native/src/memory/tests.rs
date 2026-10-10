@@ -45,6 +45,9 @@ pub(crate) struct FakeMm {
     pub clock_ticks: u64,
     pub clock_epoch: u32,
     pub clock_calls: usize,
+    pub yields: usize,
+    pub yield_failures: usize,
+    pub malformed_yield: bool,
     pub snapshot_count: usize,
     pub invocation_closes: usize,
     pub descriptor_closes: usize,
@@ -84,6 +87,9 @@ impl FakeMm {
             clock_ticks: 1000,
             clock_epoch: 1,
             clock_calls: 0,
+            yields: 0,
+            yield_failures: 0,
+            malformed_yield: false,
             snapshot_count: 0,
             invocation_closes: 0,
             descriptor_closes: 0,
@@ -118,6 +124,19 @@ impl FakeMm {
         let ok = |words| Ok(KernelCallSuccess { words });
         let fail = |status| Err(KernelCallError::Kernel(status));
         match decode_request(call.call() as u64, call.words()).unwrap() {
+            DecodedKernelRequest::CurrentExecution(CurrentExecutionRequest::Yield) => {
+                assert!(
+                    self.live.is_none(),
+                    "close the original Invocation before Yield"
+                );
+                assert!(self.descriptor.is_none());
+                self.yields += 1;
+                if self.yield_failures != 0 {
+                    self.yield_failures -= 1;
+                    return fail(KernelStatus::AuditUnavailable);
+                }
+                ok([u64::from(self.malformed_yield), 0, 0])
+            }
             DecodedKernelRequest::WaitControl(wait) => {
                 let WaitArguments::One {
                     target, expected, ..
@@ -556,6 +575,7 @@ fn provider_pending_unavailable_and_transport_error_do_not_advance_request() {
     let _ = drive(&mut c, &mut mm);
     assert_eq!(mm.starts, [reserve(); 4]);
     assert_eq!(mm.invocation_closes, 4);
+    assert_eq!(mm.yields, 1, "only explicit provider Pending yields");
 }
 
 #[test]
@@ -765,7 +785,7 @@ fn terminal_reply_gate_rejects_pending_or_poisoned_close_state_without_more_call
     pending_mm.responses.push_back(Ok(Status::Pending));
     poll_exactly(&mut pending_client, &mut pending_mm, 64);
     let pending = pending_client.pending.as_ref().unwrap();
-    assert_eq!(pending.phase, Phase::Close);
+    assert_eq!(pending.phase, Phase::ClosePending);
     assert_eq!(pending.reply, None);
     assert!(!pending_client.terminal_reply_pending());
     let calls = pending_mm.calls;
@@ -998,8 +1018,8 @@ fn closed_provider_pending_cannot_replay_after_fixed_outer_end() {
     let mut mm = FakeMm::new(0x10000);
     mm.responses.push_back(Ok(Status::Pending));
 
-    // Clock, Start, Wait, Take(Pending), Close; the same request returns to Clock.
-    for _ in 0..5 {
+    // Clock, Start, Wait, Take(Pending), Close, Yield; replay keeps the original end.
+    for _ in 0..6 {
         assert_eq!(
             c.poll_with(&mut |call| mm.execute(call)),
             Ok(Progress::Pending)
@@ -1019,6 +1039,114 @@ fn closed_provider_pending_cannot_replay_after_fixed_outer_end() {
     assert_eq!(c.pending_request(), Some(request));
     assert_eq!(c.next_request_id(), Err(Error::Busy));
     assert_eq!(c.set_outer_deadline(None), Err(Error::Busy));
+}
+
+#[test]
+fn provider_pending_closes_then_yields_before_replaying_exact_guarded_request() {
+    let mut c = client();
+    let request = commit();
+    let end = AbsoluteDeadline::new(1100, 1);
+    let guard = handle(HandleType::Reply);
+    c.set_query_binding(Some((end, guard))).unwrap();
+    c.begin(request).unwrap();
+    let mut mm = FakeMm::new(0x10000);
+    mm.query_guard = Some(guard);
+    mm.responses.push_back(Ok(Status::Pending));
+    poll_exactly(&mut c, &mut mm, 6);
+    assert_eq!(c.pending.as_ref().unwrap().phase, Phase::ClosePending);
+    assert!(!c.terminal_reply_pending());
+    mm.invocation_close_failures = 1;
+    assert_eq!(
+        c.poll_with(&mut |call| mm.execute(call)),
+        Err(Error::Kernel(KernelCallError::Kernel(
+            KernelStatus::AuditUnavailable
+        )))
+    );
+    assert_eq!(
+        c.pending.as_ref().unwrap().invocation,
+        handle(HandleType::Invocation)
+    );
+    assert_eq!(mm.yields, 0);
+    poll_exactly(&mut c, &mut mm, 1);
+    assert_eq!(c.pending.as_ref().unwrap().phase, Phase::Yield);
+    assert_eq!(c.last_phase(), 7);
+    assert!(!c.terminal_reply_pending());
+    let clocks = mm.clock_calls;
+    mm.yield_failures = 1;
+    assert_eq!(
+        c.poll_with(&mut |call| mm.execute(call)),
+        Err(Error::Kernel(KernelCallError::Kernel(
+            KernelStatus::AuditUnavailable
+        )))
+    );
+    assert_eq!(c.pending.as_ref().unwrap().phase, Phase::Yield);
+    assert_eq!(c.last_phase(), 0);
+    assert_eq!(mm.clock_calls, clocks);
+    assert_eq!(mm.starts, [request]);
+    assert_eq!(c.pending_request(), Some(request));
+    assert_eq!(c.next_request_id(), Err(Error::Busy));
+    assert_eq!(c.outer_deadline(), Some(end));
+    assert_eq!(c.pending.as_ref().unwrap().deadline, end);
+    poll_exactly(&mut c, &mut mm, 1);
+    assert_eq!(c.last_phase(), 8);
+    assert_eq!(c.pending.as_ref().unwrap().phase, Phase::Clock);
+    assert_eq!(mm.clock_calls, clocks);
+    assert_eq!(mm.starts, [request]);
+    let _ = drive(&mut c, &mut mm);
+    assert_eq!(mm.starts, [request; 2]);
+    assert_eq!(mm.start_deadlines, [end; 2]);
+    assert_eq!(mm.snapshot_deadlines, [end; 2]);
+    assert_eq!(mm.snapshot_lengths, [48; 2]);
+    assert_eq!(mm.invocation_closes, 2);
+    assert_eq!(c.next_request_id().unwrap().raw(), 3);
+}
+
+#[test]
+fn malformed_yield_freezes_request_without_clock_or_replay() {
+    let mut c = client();
+    c.begin(reserve()).unwrap();
+    let mut mm = FakeMm::new(0x10000);
+    mm.responses.push_back(Ok(Status::Pending));
+    poll_exactly(&mut c, &mut mm, 5);
+    let clocks = mm.clock_calls;
+    mm.malformed_yield = true;
+    assert!(matches!(
+        c.poll_with(&mut |call| mm.execute(call)),
+        Err(Error::Kernel(_))
+    ));
+    assert_eq!(c.pending.as_ref().unwrap().phase, Phase::Poisoned);
+    assert_eq!(
+        c.poll_with(&mut |call| mm.execute(call)),
+        Err(Error::Poisoned)
+    );
+    assert_eq!(mm.yields, 1);
+    assert_eq!(mm.clock_calls, clocks);
+    assert_eq!(mm.starts, [reserve()]);
+    assert_eq!(c.pending_request(), Some(reserve()));
+    assert_eq!(c.next_request_id(), Err(Error::Busy));
+}
+
+#[test]
+fn wrong_clock_epoch_after_pending_yield_keeps_request_and_outer_end() {
+    let mut c = client();
+    let end = AbsoluteDeadline::new(1100, 1);
+    c.set_outer_deadline(Some(end)).unwrap();
+    c.begin(reserve()).unwrap();
+    let mut mm = FakeMm::new(0x10000);
+    mm.responses.push_back(Ok(Status::Pending));
+    poll_exactly(&mut c, &mut mm, 6);
+    mm.clock_epoch = 2;
+    assert_eq!(
+        c.poll_with(&mut |call| mm.execute(call)),
+        Err(Error::Kernel(KernelCallError::Kernel(
+            KernelStatus::ClockEpochMismatch
+        )))
+    );
+    assert_eq!(mm.yields, 1);
+    assert_eq!(mm.starts, [reserve()]);
+    assert_eq!(c.outer_deadline(), Some(end));
+    assert_eq!(c.pending_request(), Some(reserve()));
+    assert_eq!(c.next_request_id(), Err(Error::Busy));
 }
 
 #[test]
