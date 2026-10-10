@@ -5,9 +5,9 @@ use runtime_native::heap::{NativeHeap, Owner, Page, MAX_PAGES, PAGE};
 use runtime_native::memory::AnonymousMemory;
 use runtime_native::trap::{KernelCallError, KernelCallSuccess, TrapCall};
 use shared::kernel_abi::{
-    decode_request, pack_wait_observation, DecodedKernelRequest, HandleType,
-    InvocationResultEnvelope, KernelStatus, RawHandle, INVOCATION_TERMINAL, MAX_HANDLE_ATTACHMENTS,
-    META_OPERATION_CLOSE,
+    decode_request, pack_wait_observation, CurrentExecutionRequest, DecodedKernelRequest,
+    HandleType, InvocationResultEnvelope, KernelStatus, RawHandle, INVOCATION_TERMINAL,
+    MAX_HANDLE_ATTACHMENTS, META_OPERATION_CLOSE,
 };
 use shared::memory_service::{
     MmAnonymousPageRange, MmAnonymousReservationSpec, MmSystemMemoryProviderStatus as Status,
@@ -44,6 +44,7 @@ struct FakeMm {
     unknown: bool,
     take_would_block: usize,
     pending_replies: usize,
+    yields: usize,
     calls: usize,
 }
 
@@ -66,6 +67,7 @@ impl FakeMm {
             unknown: false,
             take_would_block: 0,
             pending_replies: 0,
+            yields: 0,
             calls: 0,
         }
     }
@@ -74,6 +76,10 @@ impl FakeMm {
         self.calls += 1;
         let decoded = decode_request(call.call() as u64, call.words()).unwrap();
         match decoded {
+            DecodedKernelRequest::CurrentExecution(CurrentExecutionRequest::Yield) => {
+                self.yields += 1;
+                Ok(KernelCallSuccess { words: [0; 3] })
+            }
             DecodedKernelRequest::WaitControl(_) => Ok(KernelCallSuccess {
                 words: [0, 1, pack_wait_observation(0, INVOCATION_TERMINAL)],
             }),
@@ -679,9 +685,10 @@ fn allocate_reporting_uses_terminal_commit_close_then_returns_the_committed_poin
 #[test]
 fn pending_at_poll_64_cannot_consume_the_terminal_close_extension() {
     with_heap(|heap, mm, _arena| {
-        // Reserve Takes occur at calls 4, 9, ..., 64. Each provider Pending is closed and
-        // replayed within the ordinary 64 polls; the final cached reply is still nondefinitive.
-        mm.pending_replies = 13;
+        // Reserve Takes occur at calls 4, 10, ..., 64. Each provider Pending is closed,
+        // then yields before replay. Both steps consume the original ordinary poll budget.
+        // The final cached reply is still nondefinitive.
+        mm.pending_replies = 11;
         let driven = unsafe {
             allocate_layout_reporting(heap, Layout::from_size_align(16, 1).unwrap(), &mut |call| {
                 mm.execute(call)
@@ -694,7 +701,8 @@ fn pending_at_poll_64_cannot_consume_the_terminal_close_extension() {
         );
         assert_eq!(driven.exhaustion(), 5);
         assert_eq!(mm.calls, 64);
-        assert_eq!(mm.starts.len(), 13);
+        assert_eq!(mm.starts.len(), 11);
+        assert_eq!(mm.yields, 10);
         assert!(matches!(
             heap.pending_request(),
             Some(Request::ReserveAnonymous { .. })

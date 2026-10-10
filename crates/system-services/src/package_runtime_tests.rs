@@ -1186,6 +1186,7 @@ pub(crate) struct CatalogHeapMm {
     takes: usize,
     fail_clock: usize,
     pending_reply: bool,
+    yields: usize,
     lost_transport_envelope: bool,
     failure: Option<(usize, shared::memory_service::MmSystemMemoryProviderStatus)>,
 }
@@ -1198,6 +1199,10 @@ impl CatalogHeapMm {
     ) -> Result<KernelCallSuccess, KernelCallError> {
         self.calls += 1;
         let decoded = decode_request(call.call() as u64, call.words()).unwrap();
+        if decoded == DecodedKernelRequest::CurrentExecution(CurrentExecutionRequest::Yield) {
+            self.yields += 1;
+            return Ok(KernelCallSuccess { words: [0; 3] });
+        }
         let DecodedKernelRequest::CapInvoke(cap) = decoded else {
             assert!(matches!(decoded, DecodedKernelRequest::WaitControl(_)));
             return Ok(KernelCallSuccess {
@@ -1419,6 +1424,7 @@ pub(crate) fn with_catalog_heap<R>(
         takes: 0,
         fail_clock: 0,
         pending_reply: false,
+        yields: 0,
         lost_transport_envelope: false,
         failure: None,
     };
@@ -1470,6 +1476,7 @@ fn catalog_allocation_replays_provider_pending_with_the_same_request_id() {
             unsafe { allocate_zeroed_with(heap, 146, &mut |call| mm.execute(call)) }.unwrap();
         assert_eq!(pointer.as_ptr() as usize % 16, 0);
         assert_eq!(mm.starts, [2, 2, 3]);
+        assert_eq!(mm.yields, 1);
         assert_eq!(
             mm.reserve_pages,
             [(runtime_native::heap::PAGE / 4096) as u32; 2]

@@ -1498,8 +1498,9 @@ fn native_client_replays_lost_terminal_through_actual_mm_journal_and_ack() {
     use runtime_native::memory::{AnonymousMemory, Progress};
     use runtime_native::trap::{KernelCallSuccess, TrapCall};
     use shared::kernel_abi::{
-        decode_request, DecodedKernelRequest, HandleType, InvocationResultEnvelope, RawHandle,
-        INVOCATION_OPERATION_TAKE_RESULT, MAX_HANDLE_ATTACHMENTS, META_OPERATION_CLOSE,
+        decode_request, CurrentExecutionRequest, DecodedKernelRequest, HandleType,
+        InvocationResultEnvelope, RawHandle, INVOCATION_OPERATION_TAKE_RESULT,
+        MAX_HANDLE_ATTACHMENTS, META_OPERATION_CLOSE,
     };
     let h = |kind| RawHandle::new(kind as u32, 1, kind).unwrap();
     let mut native = AnonymousMemory::new(
@@ -1515,6 +1516,7 @@ fn native_client_replays_lost_terminal_through_actual_mm_journal_and_ack() {
     let reserved = committed_reservation(&mut registry, 4);
     let mut total_starts = 0;
     let mut total_closes = 0;
+    let mut total_yields = 0;
     for step in 0..260u64 {
         let id = native.next_request_id().unwrap().raw();
         let request = if step % 2 == 0 {
@@ -1548,6 +1550,11 @@ fn native_client_replays_lost_terminal_through_actual_mm_journal_and_ack() {
                 .unwrap();
             let progress = native.poll_with(&mut |call: TrapCall| {
                 let words = match decode_request(call.call() as u64, call.words()).unwrap() {
+                    DecodedKernelRequest::CurrentExecution(CurrentExecutionRequest::Yield) => {
+                        assert!(reply.is_none(), "Yield follows exact Invocation Close");
+                        total_yields += 1;
+                        [0; 3]
+                    }
                     DecodedKernelRequest::WaitControl(_) => [0, 1, 0],
                     DecodedKernelRequest::CapInvoke(call) => match call
                         .target
@@ -1672,6 +1679,7 @@ fn native_client_replays_lost_terminal_through_actual_mm_journal_and_ack() {
     }
     assert!(total_starts > 260);
     assert_eq!(total_starts, total_closes);
+    assert!(total_yields > 0);
     assert_eq!(registry.next_layout_operation, 262);
 }
 
