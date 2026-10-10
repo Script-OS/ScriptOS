@@ -439,6 +439,14 @@ impl LaunchAuthorityScope {
     }
 }
 
+// F1 internal mechanism only; production machine delivery and Native ABI15 routing remain open.
+#[path = "lifecycle_system_launch.rs"]
+mod system_launch;
+pub(crate) use system_launch::{SystemLaunchIssuerScope, SystemLaunchParent};
+#[cfg(test)]
+#[path = "lifecycle_system_launch_tests.rs"]
+mod system_launch_tests;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProcessLifecycle {
     Draft,
@@ -2967,6 +2975,7 @@ struct PendingCommit {
     launch: LaunchOperationId,
     epoch: LifecycleEpoch,
     authority: ObjectRef,
+    system_parent: Option<SystemLaunchParent>,
     revocation_epoch: u32,
     plan: InitialThreadPlan,
     address_space: AddressSpaceId,
@@ -3010,6 +3019,7 @@ struct AbortPlan {
     permit_slot: usize,
     launch: LaunchOperationId,
     authority: ObjectRef,
+    system_parent: Option<SystemLaunchParent>,
     revocation_epoch: u32,
     image: PreparedImage,
     staged_count: usize,
@@ -3350,6 +3360,7 @@ enum PermitSlot {
         process: ObjectRef,
         lifecycle_epoch: LifecycleEpoch,
         authority: ObjectRef,
+        system_parent: Option<SystemLaunchParent>,
         authority_generation: AuthorityGeneration,
         revocation_epoch: u32,
         /// 普通 StartPrepare 不使用 boot observation；boot root permit 在 PM table
@@ -3367,6 +3378,7 @@ enum PermitSlot {
         generation: u32,
         fact: StartFact,
         authority: ObjectRef,
+        system_parent: Option<SystemLaunchParent>,
         /// Observation keeps the epoch captured by Prepared after target/authority recycling.
         revocation_epoch: u32,
         observation_open: bool,
@@ -3377,6 +3389,7 @@ enum PermitSlot {
         process: ObjectRef,
         launch: LaunchOperationId,
         authority: ObjectRef,
+        system_parent: Option<SystemLaunchParent>,
         revocation_epoch: u32,
         observation_open: bool,
         target_finalized: bool,
@@ -4626,7 +4639,7 @@ pub(crate) struct PreparedAddressSpaceDeviceDetach {
 }
 
 /// LaunchAuthority 槽：scope（不可变）+ revocation epoch 与用量（可变）。
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[allow(dead_code)]
 enum LaunchAuthoritySlot {
     Vacant {
@@ -4643,6 +4656,16 @@ enum LaunchAuthoritySlot {
         drafts_remaining: u32,
         staged: u32,
         scope: LaunchAuthorityScope,
+        system_parent: Option<SystemLaunchParent>,
+    },
+    SystemIssuer {
+        generation: u32,
+        revocation_epoch: u32,
+        closing: bool,
+        children: u32,
+        drafts_remaining: u32,
+        staged: u32,
+        scope: SystemLaunchIssuerScope,
     },
     Retired,
 }
@@ -5042,6 +5065,7 @@ impl<
             drafts_remaining: scope.draft_budget,
             staged: 0,
             scope,
+            system_parent: None,
         };
         ObjectRef::new(HandleType::LaunchAuthority, slot as u32, generation)
             .ok_or(KernelStatus::ResourceExhausted)
@@ -5050,18 +5074,18 @@ impl<
     /// 撤销 authority：slot 世代推进，所有 outstanding permit 的世代快照失效
     /// （commit 时 terminal abort）。
     pub fn revoke_launch_authority(&mut self, authority: ObjectRef) -> Result<(), KernelStatus> {
+        if matches!(self.authorities.get(authority.slot as usize),
+            Some(LaunchAuthoritySlot::SystemIssuer { .. })) {
+            return self.close_system_launch_issuer(authority);
+        }
         let slot = self.locate_launch_authority(authority)?;
+        let system_parent = self.system_launch_parent(authority);
         let generation = match self.authorities[slot] {
             LaunchAuthoritySlot::Occupied { generation, .. } => generation,
             _ => unreachable!("located authority must be occupied"),
         };
-        self.authorities[slot] = if generation == u32::MAX {
-            LaunchAuthoritySlot::Retired
-        } else {
-            LaunchAuthoritySlot::Vacant {
-                next_generation: generation + 1,
-            }
-        };
+        self.recycle_launch_authority_slot(slot, generation);
+        self.release_system_launch_child(system_parent);
         Ok(())
     }
 
@@ -5074,6 +5098,10 @@ impl<
         authority: ObjectRef,
         epoch: u32,
     ) -> Result<(), KernelStatus> {
+        if matches!(self.authorities.get(authority.slot as usize),
+            Some(LaunchAuthoritySlot::SystemIssuer { .. })) {
+            return self.set_system_launch_issuer_epoch(authority, epoch);
+        }
         let slot = self.locate_launch_authority(authority)?;
         let (generation, current) = match self.authorities[slot] {
             LaunchAuthoritySlot::Occupied {
@@ -5089,13 +5117,9 @@ impl<
         }
         if epoch == u32::MAX {
             // 到达上限：epoch 空间耗尽，该 authority generation 退役，不回绕。
-            self.authorities[slot] = if generation == u32::MAX {
-                LaunchAuthoritySlot::Retired
-            } else {
-                LaunchAuthoritySlot::Vacant {
-                    next_generation: generation + 1,
-                }
-            };
+            let system_parent = self.system_launch_parent(authority);
+            self.recycle_launch_authority_slot(slot, generation);
+            self.release_system_launch_child(system_parent);
             return Ok(());
         }
         match &mut self.authorities[slot] {
@@ -5657,6 +5681,7 @@ impl<
             process: plan.process,
             lifecycle_epoch: plan.lifecycle_epoch,
             authority: plan.authority,
+            system_parent: None,
             authority_generation: AuthorityGeneration::new(plan.authority.generation as u64)
                 .expect("reserved authority generation is non-zero"),
             revocation_epoch: 0,
@@ -5673,6 +5698,7 @@ impl<
             drafts_remaining: 0,
             staged: 0,
             scope: plan.scope,
+            system_parent: None,
         };
         BootRootLaunchDraft {
             process_slot: plan.process_slot,
@@ -6260,6 +6286,7 @@ impl<
                 revocation_epoch: 0,
                 drafts_remaining: 0,
                 staged: 0,
+                system_parent: None,
                 scope:
                     LaunchAuthorityScope {
                         issuer: IssuerClass::BootServiceSet,
@@ -6389,6 +6416,7 @@ impl<
                 revocation_epoch: 0,
                 drafts_remaining: 0,
                 staged,
+                system_parent: None,
                 scope:
                     LaunchAuthorityScope {
                         issuer: IssuerClass::BootServiceSet,
@@ -13819,6 +13847,8 @@ impl<
         if now.ticks >= scope.deadline.ticks {
             return Err(KernelStatus::DeadlineExceeded);
         }
+        let system_parent = self.system_launch_parent(authority);
+        self.preflight_system_launch_charge(system_parent, 1, 0)?;
         if self.launch_operation_in_use(authority, descriptor.launch_operation) {
             return Err(KernelStatus::InvalidDescriptor);
         }
@@ -14015,6 +14045,7 @@ impl<
             process,
             lifecycle_epoch: epoch,
             authority,
+            system_parent,
             authority_generation: AuthorityGeneration::new(generation as u64)
                 .expect("authority generation must be non-zero"),
             revocation_epoch,
@@ -14036,6 +14067,7 @@ impl<
             } => *drafts_remaining -= 1,
             _ => unreachable!("located authority must remain occupied"),
         }
+        self.commit_system_launch_charge(system_parent, 1, 0);
         Ok(PreparedLaunch {
             process: process_raw,
             permit: permit_raw,
@@ -14158,6 +14190,8 @@ impl<
         {
             return Err(KernelStatus::ResourceExhausted);
         }
+        let system_parent = self.system_launch_parent(authority);
+        self.preflight_system_launch_charge(system_parent, 0, 1)?;
         let revocation = self.process_revocation(process, epoch)?;
         stage_process_self_initial_handle(
             self.publication.handles_mut(process_slot),
@@ -14177,6 +14211,7 @@ impl<
             LaunchAuthoritySlot::Occupied { staged: used, .. } => *used += 1,
             _ => unreachable!("scope recheck fixed the occupied authority"),
         }
+        self.commit_system_launch_charge(system_parent, 0, 1);
         Ok(self.publication.handles(process_slot).pending())
     }
 
@@ -14260,6 +14295,8 @@ impl<
         {
             return Err(KernelStatus::ResourceExhausted);
         }
+        let system_parent = self.system_launch_parent(authority);
+        self.preflight_system_launch_charge(system_parent, 0, required)?;
         prepare_initial_handles_at(
             source,
             self.publication.handles_mut(process_slot),
@@ -14284,6 +14321,7 @@ impl<
             LaunchAuthoritySlot::Occupied { staged: used, .. } => *used += required,
             _ => unreachable!("located authority must remain occupied"),
         }
+        self.commit_system_launch_charge(system_parent, 0, required);
         Ok(self.publication.handles(process_slot).pending())
     }
 
@@ -14655,6 +14693,7 @@ impl<
                 launch: draft.launch,
                 epoch: draft.lifecycle_epoch,
                 authority: draft.authority,
+                system_parent: None,
                 revocation_epoch,
                 plan: thread_plan,
                 address_space,
@@ -14749,6 +14788,7 @@ impl<
             launch,
             epoch,
             authority,
+            system_parent,
             revocation_epoch,
             plan: thread_plan,
             address_space,
@@ -14764,6 +14804,7 @@ impl<
             startup_abi_revision,
             address_space_satp,
         } = pending;
+        assert!(system_parent.is_none(), "BootRoot permit has no SYSTEM issuer parent");
         let mut child_permits = [None; HANDLES];
         let mut observed_initial_objects = 0usize;
         let child_permit_count =
@@ -14880,6 +14921,7 @@ impl<
             generation: permit.generation,
             fact,
             authority,
+            system_parent: None,
             revocation_epoch,
             observation_open,
             target_finalized: false,
@@ -15024,6 +15066,7 @@ impl<
                 permit_slot: draft.permit_slot,
                 launch: draft.launch,
                 authority: draft.authority,
+                system_parent: None,
                 revocation_epoch,
                 image,
                 // The typed BootStaged abort owns the real reference/budget cleanup. This token
@@ -15994,6 +16037,10 @@ impl<
             }
         };
 
+        let system_parent = match self.permits[permit_slot] {
+            PermitSlot::Prepared { system_parent, .. } => system_parent,
+            _ => unreachable!("commit preflight fixed the Prepared permit"),
+        };
         Ok(CommitPlan {
             inner: CommitPlanInner::Pending(PendingCommit {
                 permit,
@@ -16005,6 +16052,7 @@ impl<
                 launch,
                 epoch,
                 authority,
+                system_parent,
                 revocation_epoch,
                 plan: image.plan,
                 address_space: image.address_space,
@@ -16046,6 +16094,7 @@ impl<
             launch,
             epoch,
             authority,
+            system_parent,
             revocation_epoch,
             plan: thread_plan,
             address_space,
@@ -16132,11 +16181,13 @@ impl<
             generation: permit.generation,
             fact,
             authority,
+            system_parent,
             revocation_epoch,
             observation_open: true,
             target_finalized: false,
         };
         self.release_staged_budget(authority, staged_count as u32);
+        self.settle_system_launch_parent(system_parent, 0, staged_count as u32);
 
         // 4. 唯一真值发布：Process Live/satp 先完成，Thread Ready/ready-queue enqueue
         //    是最后一个外部可调度 mutation。
@@ -16278,6 +16329,10 @@ impl<
             permit_slot,
             launch,
             authority,
+            system_parent: match self.permits[permit_slot] {
+                PermitSlot::Prepared { system_parent, .. } => system_parent,
+                _ => unreachable!("abort preflight fixed the Prepared permit"),
+            },
             revocation_epoch,
             image,
             staged_count,
@@ -16332,6 +16387,7 @@ impl<
             thread: Some(plan.image.thread),
         };
         self.release_staged_budget(plan.authority, plan.staged_count as u32);
+        self.settle_system_launch_parent(plan.system_parent, 0, plan.staged_count as u32);
         let observation_open = matches!(
             self.permits[plan.permit_slot],
             PermitSlot::Prepared {
@@ -16346,6 +16402,7 @@ impl<
             process: plan.process,
             launch: plan.launch,
             authority: plan.authority,
+            system_parent: plan.system_parent,
             revocation_epoch: plan.revocation_epoch,
             observation_open,
             target_finalized: false,
@@ -17935,6 +17992,7 @@ impl<
             attachment_count: attachment_count.min(MAX_HANDLES_PER_PROCESS) as u8,
             attachments,
         };
+        self.close_system_launch_issuers_of(process);
         self.processes[slot] = ProcessSlot::ExitPending {
             generation,
             exit: ExitRecord {
@@ -18365,6 +18423,7 @@ impl<
             layout: prepared.address_space.layout,
             process: prepared.address_space.process,
         };
+        self.close_system_launch_issuers_of(prepared.start.process);
         self.processes[prepared.process_slot] = ProcessSlot::ExitPending {
             generation: prepared.process_generation,
             exit: ExitRecord {
@@ -20227,6 +20286,7 @@ impl<
                 revocation_epoch: 0,
                 drafts_remaining: 0,
                 staged: 0,
+                system_parent: None,
                 scope: LaunchAuthorityScope {
                     issuer: IssuerClass::BootServiceSet,
                     subject: ExecutionSubject::BootRoot { generation: boot, role },
@@ -20694,6 +20754,7 @@ impl<
                     generation,
                     fact,
                     authority,
+                    system_parent,
                     revocation_epoch,
                     observation_open,
                     target_finalized: false,
@@ -20703,11 +20764,13 @@ impl<
                     ProcessPublicationAccess::release_launch_slots(self, process, fact.thread);
                     self.publication.release_launch_slots(process, fact.thread);
                     self.restore_authority_draft(authority);
+                    self.settle_system_launch_parent(system_parent, 1, 0);
                     if observation_open {
                         self.permits[slot] = PermitSlot::Consumed {
                             generation,
                             fact,
                             authority,
+                            system_parent,
                             revocation_epoch,
                             observation_open,
                             target_finalized: true,
@@ -20721,6 +20784,7 @@ impl<
                     process: owner,
                     launch,
                     authority,
+                    system_parent,
                     revocation_epoch,
                     observation_open,
                     target_finalized: false,
@@ -20728,12 +20792,14 @@ impl<
                     // abort 已撤下 reservation token；production 槽由上面的 D90
                     // finalize_process_slots 回收。这里只归还预算与回收 permit。
                     self.restore_authority_draft(authority);
+                    self.settle_system_launch_parent(system_parent, 1, 0);
                     if observation_open {
                         self.permits[slot] = PermitSlot::Aborted {
                             generation,
                             process: owner,
                             launch,
                             authority,
+                            system_parent,
                             revocation_epoch,
                             observation_open,
                             target_finalized: true,
@@ -20821,6 +20887,7 @@ impl<
         let slot = self
             .locate_launch_authority(authority)
             .map_err(|_| KernelStatus::StalePermit)?;
+        self.preflight_system_launch_charge(self.system_launch_parent(authority), 0, 0)?;
         match self.authorities[slot] {
             LaunchAuthoritySlot::Occupied {
                 generation,
@@ -23528,6 +23595,8 @@ impl<
             {
                 Ok(slot)
             }
+            LaunchAuthoritySlot::SystemIssuer { generation, .. }
+                if generation == authority.generation => Err(KernelStatus::OperationDenied),
             _ => Err(KernelStatus::StaleHandle),
         }
     }
@@ -28716,8 +28785,29 @@ mod tests {
         UnpublishedViewLease<MAX_LAYOUT_MAPPINGS>,
         vm::ResolvedResidentPage,
     ) {
+        let space = auth.address_space_begin().unwrap();
+        build_launch_unpublished_space(
+            auth, fault, resident, testutil::fixture_layout(launch, assembly()),
+            space, shared_entry, alias_entry_page,
+        )
+    }
+
+    pub(super) fn build_launch_unpublished_space<
+        const P: usize, const T: usize, const Q: usize, const H: usize,
+        const AS: usize, const A: usize, const V: usize,
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<H>,
+        const RP: usize, const RA: usize,
+    >(
+        auth: &mut StartCommitAuthority<P, T, Q, H, AS, A, PUB, V>,
+        fault: &mut FaultDispatchAuthority<T, AS, MAX_LAYOUT_MAPPINGS>,
+        resident: &mut ResidentPageAuthority<RP, RA>,
+        mut layout: SealedLayout,
+        space_object: ObjectRef,
+        shared_entry: Option<vm::ResolvedResidentPage>,
+        alias_entry_page: bool,
+    ) -> (SealedLayout, ObjectRef, UnpublishedViewLease<MAX_LAYOUT_MAPPINGS>, vm::ResolvedResidentPage) {
         const D130_ENTRY_ALIAS_MAPPING: u64 = 402;
-        let mut layout = testutil::fixture_layout(launch, assembly());
+        let launch = layout.seal.launch_operation;
         if alias_entry_page {
             let entry = layout.mappings[0].expect("fixture entry mapping");
             let alias = (layout.seal.layout_window_start..layout.seal.layout_window_end)
@@ -28751,7 +28841,6 @@ mod tests {
             layout.mappings[5] = Some(alias);
             layout.seal.mapping_set_digest = layout_mapping_digest(&layout.mappings);
         }
-        let space_object = auth.address_space_begin().unwrap();
         let space = AddressSpaceId::new(space_object.slot, space_object.generation).unwrap();
         layout.seal.pager.bind_fixture_address_space(space);
         let first_record = layout.mappings[0].unwrap();
@@ -41199,6 +41288,7 @@ mod tests {
                 process: object(HandleType::Process, 1, 1),
                 launch: LaunchOperationId::new(52).unwrap(),
                 authority,
+                system_parent: None,
                 revocation_epoch: 0,
                 observation_open: true,
                 target_finalized: true,
@@ -41759,6 +41849,7 @@ mod tests {
                 process,
                 launch: launch(),
                 authority,
+                system_parent: None,
                 revocation_epoch: 0,
                 observation_open: true,
                 target_finalized: false,
