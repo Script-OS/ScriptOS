@@ -2505,7 +2505,9 @@ pub fn kernel_bootstrap_policy() -> ([u8; 32], KernelBootstrapPlacementProfile) 
 }
 
 /// Independent pre-ELF machine selection for the first SYSTEM immutable source input.
-/// This does not approve a runtime Assembly or grant launch authority.
+/// Approves the complete sole-local SYSTEM Native window, all canonical packages under this
+/// owner with user=None, and complete empty state/external inputs. The ObjectId is of the
+/// original complete SOSNSEL2 bytes; it does not approve a runtime Assembly or grant launch authority.
 pub fn m1_system_native_source_selection() -> shared::boot_native_source::BootNativeSourceSelection
 {
     shared::boot_native_source::BootNativeSourceSelection::new(
@@ -2553,6 +2555,11 @@ pub fn m1_system_native_source_selection() -> shared::boot_native_source::BootNa
             handle_entries: 2,
             inbound_invocations: 0,
         },
+        [
+            0x71, 0x84, 0x65, 0x8a, 0x07, 0x38, 0x4c, 0x9f, 0xd1, 0xac, 0x94, 0x42, 0x56, 0x97,
+            0xbd, 0xe0, 0x0d, 0x8d, 0xbc, 0x36, 0xd2, 0x42, 0x43, 0x81, 0x30, 0xd9, 0xc9, 0x73,
+            0xde, 0x74, 0xe0, 0x32,
+        ],
     )
     .expect("canonical independent machine source selection")
 }

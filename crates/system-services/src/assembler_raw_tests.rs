@@ -160,6 +160,7 @@ fn boot_source() -> (BootNativeSourceSelection, Vec<u8>) {
         },
         EntryContractId::new([0x61; 16]).unwrap(),
         limits,
+        [0x66; 32],
     )
     .unwrap();
     (selection, bytes)
@@ -1059,6 +1060,7 @@ fn boot_source_rejects_a_different_full_owner_after_an_exact_retained_object_rea
         base.action(),
         base.entry_contract(),
         base.limits(),
+        [0x66; 32],
     )
     .unwrap();
     // ObjectId, retention Ref and all range replies remain exact. Only the independent

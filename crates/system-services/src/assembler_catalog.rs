@@ -273,7 +273,7 @@ pub(crate) unsafe fn check_package_inputs_with(
 }
 
 trait InputSink {
-    fn begin(&mut self, _end: AbsoluteDeadline) -> Result<(), Error> {
+    fn begin(&mut self, _end: AbsoluteDeadline, _scratch: &[u8]) -> Result<(), Error> {
         Ok(())
     }
     fn catalog(&mut self, _bytes: &[u8]) -> Result<(), Error> {
@@ -299,13 +299,16 @@ struct VerifyOnly;
 impl InputSink for VerifyOnly {}
 
 /// Materialize exact original inputs in forest-node order and run the existing full Native
-/// graph and catalog Action checks. This establishes no namespace or launch authority.
+/// graph and catalog Action checks. A selected source also passes the original static
+/// Namespace/composition/Action checks against independent machine inputs; no runtime
+/// Namespace, Assembly or launch authority is published.
 /// `bind_outer` binds/clears the sole allocator's MM deadline; its allocations must use that
 /// same end. No allocator borrow may span this call, and all temporary inputs are dropped
 /// before return. The owner-window and scratch safety contract is [`check_package_inputs`].
 #[cfg(all(target_os = "scriptos", feature = "package-verification"))]
 pub unsafe fn check_package_graph(
     inputs: PackageBootProvisioning<'_>,
+    selection: Option<shared::boot_native_source::BootNativeSourceSelection>,
     buffer: RawHandle,
     owner_page: *mut u8,
     destination: &mut [u8],
@@ -316,6 +319,7 @@ pub unsafe fn check_package_graph(
     unsafe {
         check_package_graph_with(
             inputs,
+            selection,
             handles[ASSEMBLER_PROCESS_SELF_SLOT as usize],
             handles[ASSEMBLER_CLOCK_SLOT as usize],
             handles[ASSEMBLER_PACKAGE_CLIENT_SLOT as usize],
@@ -333,6 +337,7 @@ pub unsafe fn check_package_graph(
 #[allow(clippy::too_many_arguments)]
 pub(crate) unsafe fn check_package_graph_with(
     inputs: PackageBootProvisioning<'_>,
+    selection: Option<shared::boot_native_source::BootNativeSourceSelection>,
     process_self: RawHandle,
     clock: RawHandle,
     package_endpoint: RawHandle,
@@ -346,6 +351,8 @@ pub(crate) unsafe fn check_package_graph_with(
     let mut sink = CollectedInputs {
         bind_outer,
         bound: false,
+        selection,
+        source: alloc::vec::Vec::new(),
         catalog: alloc::vec::Vec::new(),
         packages: alloc::vec::Vec::new(),
     };
@@ -384,6 +391,8 @@ struct OwnedPackage {
 struct CollectedInputs<'a, B> {
     bind_outer: &'a mut B,
     bound: bool,
+    selection: Option<shared::boot_native_source::BootNativeSourceSelection>,
+    source: alloc::vec::Vec<u8>,
     catalog: alloc::vec::Vec<u8>,
     packages: alloc::vec::Vec<OwnedPackage>,
 }
@@ -402,9 +411,18 @@ fn copy_private(bytes: &[u8]) -> Result<alloc::vec::Vec<u8>, Error> {
 impl<B: FnMut(Option<AbsoluteDeadline>) -> Result<(), KernelCallError>> InputSink
     for CollectedInputs<'_, B>
 {
-    fn begin(&mut self, end: AbsoluteDeadline) -> Result<(), Error> {
+    fn begin(&mut self, end: AbsoluteDeadline, scratch: &[u8]) -> Result<(), Error> {
         (self.bind_outer)(Some(end)).map_err(Error::Kernel)?;
         self.bound = true;
+        if let Some(selection) = self.selection {
+            let bytes = scratch
+                .get(..selection.source_bytes() as usize)
+                .ok_or(Error::Body)?;
+            selection.check_source(bytes).map_err(|_| Error::Body)?;
+            // The original allocator is bound before copying private scratch. No borrow of
+            // an Ordinary owner page survives allocation or the next Package/MM call.
+            self.source = copy_private(bytes)?;
+        }
         Ok(())
     }
     fn catalog(&mut self, bytes: &[u8]) -> Result<(), Error> {
@@ -493,8 +511,127 @@ impl<B: FnMut(Option<AbsoluteDeadline>) -> Result<(), KernelCallError>> InputSin
                 .native_code_closure(node, action.entry, action.executable)
                 .map_err(|_| Error::Body)?;
         }
+        if let Some(selection) = self.selection {
+            check_selected_source(
+                selection,
+                &self.source,
+                catalog.forest(),
+                &packages,
+                inputs.trust_policy_epoch(),
+                &keys[..inputs.key_count()],
+            )?;
+        }
         Ok(())
     }
+}
+
+#[cfg(any(feature = "package-verification", test))]
+fn check_selected_source(
+    selection: shared::boot_native_source::BootNativeSourceSelection,
+    bytes: &[u8],
+    catalog: &shared::dependency_forest::DependencyForest<'_>,
+    packages: &[package_native_core::dependency_bindings::PackageInput<'_>],
+    epoch: u64,
+    keys: &[shared::build_provenance::TrustedProvenanceKey],
+) -> Result<(), Error> {
+    use package_native_core::{
+        dependency_bindings::{DependencyBindings, PackageInput},
+        external_views::ExternalViews,
+        initial_capability_bindings::DeploymentRealm,
+        namespace_bindings::NamespaceProjection,
+        native_deployment_bindings::WorkspaceSelectionProjection,
+        native_load_plan::NativeLoadPlan,
+        state_bindings::{self, StateBindings},
+    };
+    selection.check_source(bytes).map_err(|_| Error::Body)?;
+    let source = WorkspaceSelectionProjection::parse(bytes).map_err(|_| Error::Body)?;
+    let owner = selection.owner_policy();
+    // Canonical source ordinals are not catalog ordinals or host input references. Equal
+    // package bytes can occur at distinct graph nodes; the source forest retains those nodes.
+    let mut ordered = alloc::vec::Vec::new();
+    for index in 0..source.forest().node_count() {
+        let revision = source.forest().node(index).ok_or(Error::Body)?.revision();
+        let original = (0..catalog.node_count())
+            .find(|&i| catalog.node(i).is_some_and(|n| n.revision() == revision))
+            .ok_or(Error::Body)?;
+        let package = packages.get(original).ok_or(Error::Body)?;
+        ordered.push(PackageInput {
+            manifest: package.manifest,
+            objects: package.objects,
+            provenance: package.provenance,
+        });
+    }
+    let graph = DependencyBindings::check_forest(source.forest(), &ordered, epoch, keys)
+        .map_err(|_| Error::Body)?;
+    // The accepted machine kind independently scopes ALL canonical source PackageInputs to
+    // this SYSTEM owner, with complete empty state and external descriptor sets.
+    let scoped: alloc::vec::Vec<_> = ordered
+        .iter()
+        .map(|p| state_bindings::PackageInput {
+            manifest: p.manifest,
+            objects: p.objects,
+            workspace: owner.workspace,
+            user: None,
+        })
+        .collect();
+    let states = StateBindings::check(&scoped, &[]).map_err(|_| Error::Body)?;
+    let external = ExternalViews::check(&[]).map_err(|_| Error::Body)?;
+    let mut projections = alloc::vec::Vec::new();
+    for instance in source.local_instances() {
+        if instance.deployment.workspace != owner.workspace
+            || instance.deployment.realm != DeploymentRealm::System
+        {
+            return Err(Error::Body);
+        }
+        let projection =
+            NamespaceProjection::parse(instance.namespace, &external).map_err(|_| Error::Body)?;
+        if projection.has_external_bindings() {
+            return Err(Error::Body);
+        }
+        projections.push(projection);
+    }
+    let namespaces: alloc::vec::Vec<_> = source
+        .local_instances()
+        .iter()
+        .zip(&projections)
+        .map(|(instance, projection)| {
+            projection.check(
+                &graph,
+                &states,
+                &external,
+                instance.root,
+                instance.deployment,
+            )
+        })
+        .collect::<Result<_, _>>()
+        .map_err(|_| Error::Body)?;
+    let refs: alloc::vec::Vec<_> = namespaces.iter().collect();
+    source
+        .with_checked_local(owner, &graph, &refs, |deployment| {
+            selection
+                .check_complete_selection(&deployment.selection_projection())
+                .map_err(|_| Error::Body)?;
+            let plan = NativeLoadPlan::check_action_reference(
+                deployment,
+                owner,
+                bytes,
+                selection.action(),
+            )
+            .map_err(|_| Error::Body)?;
+            let action = deployment
+                .resolve_action_reference(owner, bytes, selection.action())
+                .map_err(|_| Error::Body)?;
+            let index = usize::from(action.instance);
+            let initial = deployment.capabilities().instances()[index].initial();
+            if plan.target() != initial.deployment()
+                || initial.services().contract().id() != selection.entry_contract()
+                || deployment.instances()[index] != selection.limits()
+            {
+                return Err(Error::Body);
+            }
+            Ok(())
+        })
+        .map_err(|_| Error::Body)?
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -524,7 +661,7 @@ unsafe fn check_package_inputs_into(
     // One end and one actual call counter cover Describe, catalog, records and all components.
     // A short successful copy cannot obtain an unbounded sequence of fresh call windows.
     let end = boot_invocation::deadline(clock, request_ticks, execute).map_err(Error::Kernel)?;
-    sink.begin(end)?;
+    sink.begin(end, destination)?;
     let mut remaining = ASSEMBLER_PACKAGE_INPUT_MAX_CALLS;
     let mut query = |request: receipt::Request| {
         if remaining == 0 {

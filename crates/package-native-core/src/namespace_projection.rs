@@ -146,6 +146,11 @@ impl<'a> NamespaceProjection<'a> {
         self.state
     }
 
+    /// Includes direct object grants as well as references to described external views.
+    pub fn has_external_bindings(&self) -> bool {
+        !self.data.is_empty() || !self.mounts.is_empty()
+    }
+
     /// Rebuild an ordinary Native namespace in the outer declaration's domain.
     /// `node` and `deployment` come from that declaration, not the namespace blob.
     /// The returned namespace borrows this parsed input. Current grant, view,

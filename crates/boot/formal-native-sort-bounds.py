@@ -20,6 +20,22 @@ def sort_bound(symbol):
     )):
         # MAX_SYMBOLS / MAX_RELOCATIONS. Equal keys are rejected after sorting.
         count = 4096
+    elif ("19dependency_bindings12ContentMount" in symbol
+          and "18DependencyBindings14content_mounts" in symbol):
+        # One /app mount plus this root's <=64 checked content requirements.
+        count = 1 + 64
+    elif (any(kind in symbol for kind in (
+            "26native_capability_bindings22ResolvedProviderPolicy",
+            "26native_capability_bindings7SlotRef",
+          )) and "16native_selection12project_mode" in symbol
+          and "20sort_unstable_by_keyTtmE" in symbol):
+        # <=64 instances, each with <=32 distinct checked EntryContract slots.
+        # Provider rows and each provider's clients are bounded by the same total.
+        count = 64 * 32
+    elif ("26native_capability_bindings17declaration_order" in symbol
+          and "20sort_unstable_by_keyTyReE" in symbol):
+        # u16 instance ordinals, one per checked Native instance.
+        count = 64
     elif "TyyE" in symbol:
         # Two version tables, each <=4096 headers + <=4096 auxiliary records.
         count = 4 * 4096
@@ -98,19 +114,27 @@ def checked_bounds(graph, sysroot, repo):
         repo / "crates/shared/src/assembly_data_grant.rs": "be229e883094e8d6d067afdd6f744ccc1b08edbfea7ab422a45d1bc4b0b0d43c",
         # Shared composition modules are outside Package's current profile entry, but their
         # call/type closure must not change unnoticed or reuse an audited tuple sort bound.
-        repo / "crates/package-native-core/src/dependency_bindings.rs": "b7fe47177417270a97952334aaa958fd41b86f26616a62a000c859e2c7265ba5",
+        repo / "crates/package-native-core/src/dependency_bindings.rs": "eab92f1beaa0ac46ed27ff69b89e29845be547311b51a2c81d2582dbf4054e95",
         repo / "crates/package-native-core/src/external_views.rs": "022764df5c2bc07b169cda0ee7f755446c27759f2124718705a9393b52f7a9ed",
         repo / "crates/package-native-core/src/initial_capability_bindings.rs": "9c58eef55af5aa29e3f2b81d43262d6bf15a94aa5ffd5badb08b4e338386d2dd",
-        repo / "crates/package-native-core/src/namespace_bindings.rs": "4d1398e4d3785ecf2ec19c799413005ec71477d76e1b2e52c3cec89e322c4949",
-        repo / "crates/package-native-core/src/namespace_projection.rs": "b19569e19fa1e7afcdadbd9a8b27e2720d96fb06d861bd43a39b362b4a220939",
+        repo / "crates/package-native-core/src/namespace_bindings.rs": "d32e9bcc6fd5333ad3efa82e14e3e344293a44327cad55cf96b474a7542e4fff",
+        repo / "crates/package-native-core/src/namespace_projection.rs": "4b1ed652f93cb0b651664ce4578fa757c6f40a28eb62aac4e62b589e9a401a21",
         repo / "crates/package-native-core/src/native_capability_bindings.rs": "8a13caac80161a197565ffbea0ac47cafaf3cc4e63e49ee2bede8b3a339486dd",
         repo / "crates/package-native-core/src/native_correspondence.rs": "8416a52640b9053df313a64b80d1dc4714ef643087cf40131a686e9365ebb188",
-        repo / "crates/package-native-core/src/native_deployment_bindings.rs": "f2f8b595c1e9c605b8c8edfbe7bb166f7044f6beb145b8ef41ac0c9c15b8580f",
+        repo / "crates/package-native-core/src/native_deployment_bindings.rs": "68f09341467e5e43c0ba697db0c4658ae8eca9750e711d1b3d3f50b1fa120f8d",
         repo / "crates/package-native-core/src/native_load_plan.rs": "2b8ca780755b22af20865a659ddf58f57ee99f4e53e01675f00a304011147521",
         repo / "crates/package-native-core/src/native_selection.rs": "8577a9b8a74b261c9c68e6f5db8515ac2bfe1957004420fac1bbe8fc9d00ab7e",
         repo / "crates/package-native-core/src/native_selection_import.rs": "b026d0a75ccf6d0b6341eb1ce26c2e26356465974cce45525929709f93750bd3",
         repo / "crates/package-native-core/src/native_service_bindings.rs": "b9eea3e427745ae28aebedaf5f4cc3328f201197d00d62dff6874919c0efa1c0",
         repo / "crates/package-native-core/src/state_bindings.rs": "27d07959bd5d088ac5cde49cc9a4594606816cbbaaaa38370e72d70bcce158d4",
+        repo / "crates/shared/src/dependency_forest.rs": "57c3ee470529ee017377fe2091a6394991f23e7ee0a08a07c673f4b919f27160",
+        repo / "crates/shared/src/package_manifest.rs": "813d2afd4298bf93d6e8211c50cc14155293a7e43d648d092625075a3dbcd1df",
+        repo / "crates/shared/src/package_requirements.rs": "a50f92df66e4febed7c0e8778f0ddaa04934677d2816acdb999d0969c5ef1bbb",
+        repo / "crates/shared/src/package_service_requirements.rs": "71f148254db46c93fd07c1a7d549e74f32bca582668ed9213575fbd425836177",
+        repo / "crates/shared/src/entry_contract.rs": "b3febeb2bcf9089d7c513ed2d8c834af7e56e5f383d0f927bb3c23be4de81238",
+        repo / "crates/package-native-core/Cargo.toml": "9b01b148f2dcf45ec94dc4c5d756d744b26125c68fe1430cd6ed6e0f150b86a5",
+        repo / "crates/shared/Cargo.toml": "7fbbb73d8f9b555f9b33c559fce096dbb69bd7d52f9e7c61b7e9c96e575bab9d",
+        repo / "Cargo.toml": "f50a988843ddcbf2ef4fdbfbcf7defde1587c2ea6016569d2d28e79f7cd0e349",
     }
     for path, expected in fingerprints.items():
         if hashlib.sha256(path.read_bytes()).hexdigest() != expected:

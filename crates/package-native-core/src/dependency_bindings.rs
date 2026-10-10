@@ -3,7 +3,7 @@
 //! The rooted dependency projection is only one input to future instance/assembly
 //! identity. Realm, state, namespace, grants and resources are deliberately not
 //! replaced with dummy digests here. Equal package bytes do not intern nodes.
-use alloc::{format, string::String, vec, vec::Vec};
+use alloc::{string::String, vec, vec::Vec};
 use shared::build_provenance::TrustedProvenanceKey;
 use shared::native_notes::ROLE_RUNTIME;
 use shared::package_manifest::{Format, Object, PackageManifest, ROLE_ENTRY};
@@ -624,11 +624,10 @@ impl<'a> DependencyBindings<'a> {
             let provider = &self.packages[choice.node as usize];
             let export = provider.export(choice.export as usize).unwrap();
             let alias = consumer.alias(ordinal).unwrap();
-            mounts.push(content_mount(
-                provider,
-                format!("/deps/{}", alias.name),
-                Some(export.objects),
-            ));
+            // Native boot roots are relocation-free; formatter vtables require relocation.
+            let mut path = String::from("/deps/");
+            path.push_str(alias.name);
+            mounts.push(content_mount(provider, path, Some(export.objects)));
         }
         // Requirements are ordered by slot; namespace entries by path bytes.
         mounts.sort_unstable_by(|a, b| a.path.cmp(&b.path));

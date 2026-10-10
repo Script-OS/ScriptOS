@@ -134,20 +134,17 @@ impl<'a, 'bindings> NativeDeploymentBindings<'a, 'bindings> {
             }
             previous_action = Some(key);
         }
-        let expected_workspaces: BTreeSet<_> = native
-            .iter()
-            .map(|instance| instance.initial().deployment().workspace)
-            .collect();
-        let expected_users: BTreeSet<_> = native
-            .iter()
-            .filter_map(|instance| {
-                let deployment = instance.initial().deployment();
-                deployment
-                    .realm
-                    .user()
-                    .map(|user| (deployment.workspace, user))
-            })
-            .collect();
+        // Insert into the same ordered sets directly: FromIterator first performs a
+        // stable sort, whose fallback adds another recursive Native call path.
+        let mut expected_workspaces = BTreeSet::new();
+        let mut expected_users = BTreeSet::new();
+        for instance in native {
+            let deployment = instance.initial().deployment();
+            expected_workspaces.insert(deployment.workspace);
+            if let Some(user) = deployment.realm.user() {
+                expected_users.insert((deployment.workspace, user));
+            }
+        }
         if workspaces.len() != expected_workspaces.len()
             || users.len() != expected_users.len()
             || instances.len() != native.len()

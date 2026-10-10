@@ -72,6 +72,8 @@ Window/Related/Workspace/Action/LoadPlan 的 producer、importer 和摘要 domai
 
 当前完整owner输入切片2.1.2o已沿原machine/Profile/RootImage/Manifest/StartupData批准workspace/isolation/assembler key/全部11项owner limits，唯一Shared无分配codec与原SOSWSEL2复用；selector硬切456、readonly profile680、provisioning prefix560，selected limits独立且受owner收窄。真实RawStore source reader在原ObjectId/Ref/终态范围门后核完整owner，SourceNone只认完整全零。Host四组2698/0/30、Native52/638源、原Native13及两侧kernel/HS、新原strict首次21events/9canonicalSuccessReady/post-nine全部通过，outerRC0/630.781秒。原Host五fixture失败、E验证工具错误及完整归档/清理见[有限证据](evidence/20261010-f1-assembler-owner-input.md)。此项只关闭完整owner交付与比较；独立participant coverage/State/External inputs、Namespace/source Action到原checked deployment/LoadPlan、Assembly/LA/MM Prepared/普通Start与完整F1/M1继续开放。本轮同盘重启未执行。
 
+当前完整composition/Namespace/source Action consumer切片2.1.2n沿原machine/Profile/RootImage/Manifest/StartupData批准完整SOSNSEL2 ObjectId和有限sole-local SYSTEM/同owner PackageInput user=None/完整State与External空集kind；按source canonical revision关联实际包，沿原State/External/Namespace/with_checked_local/NativeLoadPlan核同一Action、Entry与resources。selector硬切496、readonly720、provisioning prefix600；完整owner与selected limits仍分开，原SOSWSEL2 bytes不变。Host四组2703/0/30、Native55原20calls/Native13、两侧kernel51/bootstrap/restore-prefix与HS原13tests/56负门、新原strict首次21events/9canonicalSuccessReady/post-nine均通过，638源同源，outerRC0/615.804秒。Native53 relocation失败、Native54新sort拒绝与其actual stable多函数环分别保留；两path拼接和原BTreeSet逐项insert保持原语义，仅四exact unstable类型按原MAX补有限递归证明，所有预算/NoRelocations/unknown拒绝保持。见[有限证据](evidence/20261010-f1-assembler-composition.md)与[读取设计](package-content-input-design.md)。只关闭静态接点；不可变Assembly/持久exact target与闭包强引用、当前grant、LA、NamespaceHandle、MM Prepared、普通Start/NORMAL/F1/F2/M1继续开放，本轮同盘重启未执行。
+
 ### F2 — 最早普通SYSTEM服务启动
 
 | 项目 | 合同 |

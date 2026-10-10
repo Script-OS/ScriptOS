@@ -2306,6 +2306,175 @@ mod native_service_assembly {
             }
 
             #[test]
+            fn complete_selection_pin_rejects_added_external_reverse_client() {
+                use packaging::initial_capability_bindings::{Deployment, GrantRef};
+                use packaging::native_capability_bindings::NativeCapabilityBindings;
+                use packaging::native_capability_bindings::SlotRef;
+                use packaging::native_deployment_bindings::{
+                    BoundaryPolicy, NativeDeploymentBindings, UserLimits, WorkspaceIsolation,
+                    WorkspacePolicy,
+                };
+                use shared::boot_native_source::{BootNativeSourceSelection, Error as SourceError};
+                use shared::native_action::{DeploymentRealm, NativeActionReference};
+                use shared::raw_store::{raw_store_object_id, RawStoreDomainId};
+                use shared::startup_abi::EntryContractId;
+
+                let deployments = [
+                    Deployment {
+                        workspace: 7,
+                        realm: DeploymentRealm::User(11),
+                        key: "app",
+                    },
+                    Deployment {
+                        workspace: 7,
+                        realm: DeploymentRealm::User(11),
+                        key: "provider",
+                    },
+                    Deployment {
+                        workspace: 8,
+                        realm: DeploymentRealm::User(11),
+                        key: "other",
+                    },
+                ];
+                with_deployment_sources(
+                    None,
+                    deployments,
+                    ["assembler"; 3],
+                    |graph, inputs, provider_policies, _packages| {
+                        // Baseline: owner-local app and provider only.
+                        let baseline_capabilities =
+                            NativeCapabilityBindings::check(graph, &inputs[..2], provider_policies)
+                                .unwrap();
+
+                        // Add the existing external client. Reuse the owner's exact per-client
+                        // policy: intersecting the same checked bounds twice is idempotent.
+                        let mut with_external = inputs.to_vec();
+                        with_external[2].policies = inputs[0].policies;
+                        let added_capabilities = NativeCapabilityBindings::check(
+                            graph,
+                            &with_external,
+                            provider_policies,
+                        )
+                        .unwrap();
+
+                        let aggregate = |capabilities: &NativeCapabilityBindings<'_>| {
+                            capabilities
+                                .providers()
+                                .iter()
+                                .map(|provider| {
+                                    (
+                                        provider.slot,
+                                        provider.provided_interface,
+                                        provider.candidates.clone(),
+                                        provider.limits.clone(),
+                                        provider.effective.clone(),
+                                    )
+                                })
+                                .collect::<Vec<_>>()
+                        };
+                        assert_eq!(
+                            aggregate(&baseline_capabilities),
+                            aggregate(&added_capabilities)
+                        );
+                        let shared_provider = |capabilities: &NativeCapabilityBindings<'_>| {
+                            capabilities
+                                .providers()
+                                .iter()
+                                .find(|provider| {
+                                    provider
+                                        .clients
+                                        .iter()
+                                        .any(|client| client.target_slot == 2)
+                                })
+                                .unwrap()
+                                .clients
+                                .clone()
+                        };
+                        assert_eq!(shared_provider(&baseline_capabilities).len(), 1);
+                        assert!(shared_provider(&added_capabilities).contains(&SlotRef {
+                            instance: 2,
+                            target_slot: 2,
+                        }));
+
+                        let limits = resource_limits(1_000, 5);
+                        let owner = WorkspacePolicy {
+                            workspace: 7,
+                            isolation: WorkspaceIsolation::TrustedSandbox,
+                            assembler_deployment: "assembler",
+                            limits,
+                        };
+                        let baseline = NativeDeploymentBindings::check(
+                            &baseline_capabilities,
+                            &[owner],
+                            &[UserLimits {
+                                workspace: 7,
+                                user: 11,
+                                limits,
+                            }],
+                            &[limits; 2],
+                            &[],
+                            &[],
+                        )
+                        .unwrap();
+
+                        // This is the only new cross-workspace client slot (instance 2 ->
+                        // provider instance 1); deployment checking requires its boundary row.
+                        let external_slot = &added_capabilities.instances()[2]
+                            .initial()
+                            .services()
+                            .slots()[0];
+                        let external_boundary = BoundaryPolicy {
+                            client: SlotRef {
+                                instance: 2,
+                                target_slot: 2,
+                            },
+                            gateway: GrantRef {
+                                workspace: 8,
+                                deployment: "gateway-access",
+                                grant: 17,
+                            },
+                            candidates: &external_slot.candidates,
+                            limits: &external_slot.limits,
+                        };
+                        let added = check(&added_capabilities, &[external_boundary]).unwrap();
+
+                        let baseline_owner =
+                            baseline.workspace_selection_projection(owner).unwrap();
+                        let added_owner = added.workspace_selection_projection(owner).unwrap();
+                        assert_eq!(baseline_owner, added_owner);
+                        let baseline_complete = baseline.selection_projection();
+                        let added_complete = added.selection_projection();
+                        assert_ne!(baseline_complete, added_complete);
+
+                        // The test composition remains User(11). This selector is an
+                        // independently constructed SYSTEM pin fixture solely for exercising
+                        // complete-selection ObjectId mismatch behavior; it proves no F1
+                        // local-System, package-owner, or empty-set admission premise.
+                        let source = BootNativeSourceSelection::new(
+                            owner,
+                            1,
+                            RawStoreDomainId::new(4).unwrap(),
+                            baseline_owner.len() as u64,
+                            NativeActionReference {
+                                source_object_id: raw_store_object_id(&baseline_owner),
+                                realm: DeploymentRealm::System,
+                                name: "run",
+                            },
+                            EntryContractId::new([0x61; 16]).unwrap(),
+                            limits,
+                            raw_store_object_id(&baseline_complete),
+                        )
+                        .unwrap();
+                        assert_eq!(source.check_complete_selection(&baseline_complete), Ok(()));
+                        assert_eq!(
+                            source.check_complete_selection(&added_complete),
+                            Err(SourceError::Composition)
+                        );
+                    },
+                );
+            }
+
+            #[test]
             fn external_targets_deduplicate_multiple_cross_workspace_clients() {
                 with_deployments(
                     None,

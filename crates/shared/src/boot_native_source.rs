@@ -11,9 +11,14 @@ use crate::{
 
 const OWNER_LENGTH_OFFSET: usize = 272;
 const OWNER_OFFSET: usize = 280;
-pub const BYTES: usize = (OWNER_OFFSET + OWNER_MAX_BYTES + 7) / 8 * 8;
+const OWNER_END: usize = (OWNER_OFFSET + OWNER_MAX_BYTES + 7) / 8 * 8;
+const COMPOSITION_OFFSET: usize = OWNER_END;
+pub const BYTES: usize = COMPOSITION_OFFSET + 40;
 pub const MAX_SOURCE_BYTES: usize = RAW_STORE_OBJECT_MAX_PAYLOAD_BYTES as usize;
-const MAGIC: &[u8; 8] = b"SOSBSRC2";
+const MAGIC: &[u8; 8] = b"SOSBSRC3";
+// Independent approval of the complete local SYSTEM Native window, every canonical package
+// scoped to owner.workspace/user=None, and complete empty state/external declaration sets.
+const LOCAL_SYSTEM_EMPTY_STATE_EXTERNAL: u16 = 1;
 const ACTION_OFFSET: usize = 64;
 const LIMITS_OFFSET: usize = ACTION_OFFSET + ACTION_BYTES;
 
@@ -25,6 +30,7 @@ pub enum Error {
     EntryContract,
     Resources,
     OwnerPolicy,
+    Composition,
     Source,
 }
 
@@ -36,6 +42,9 @@ pub struct BootNativeSourceSelection {
 }
 
 impl BootNativeSourceSelection {
+    /// `complete_selection_id` is the original RawStore ObjectId of complete SOSNSEL2 bytes.
+    /// The independent machine approves their participant coverage and the scope/empty sets
+    /// above. Parsing and equal owner SOSWSEL2 bytes cannot establish those obligations.
     pub fn new(
         owner: WorkspacePolicy<'_>,
         workspace_generation: u32,
@@ -44,10 +53,11 @@ impl BootNativeSourceSelection {
         action: NativeActionReference<'_>,
         entry_contract: EntryContractId,
         limits: ResourceLimits,
+        complete_selection_id: [u8; 32],
     ) -> Result<Self, Error> {
         let mut bytes = [0; BYTES];
         bytes[..8].copy_from_slice(MAGIC);
-        bytes[8..10].copy_from_slice(&2u16.to_le_bytes());
+        bytes[8..10].copy_from_slice(&3u16.to_le_bytes());
         bytes[10..12].copy_from_slice(&(BYTES as u16).to_le_bytes());
         bytes[16..24].copy_from_slice(&owner.workspace.to_le_bytes());
         bytes[24..28].copy_from_slice(&workspace_generation.to_le_bytes());
@@ -75,22 +85,28 @@ impl BootNativeSourceSelection {
             bytes[start..start + 8].copy_from_slice(&word.to_le_bytes());
         }
         let owner_length = owner
-            .encode_into(&mut bytes[OWNER_OFFSET..])
+            .encode_into(&mut bytes[OWNER_OFFSET..OWNER_END])
             .map_err(|_| Error::OwnerPolicy)?;
         bytes[OWNER_LENGTH_OFFSET..OWNER_LENGTH_OFFSET + 2]
             .copy_from_slice(&(owner_length as u16).to_le_bytes());
+        bytes[COMPOSITION_OFFSET..COMPOSITION_OFFSET + 2]
+            .copy_from_slice(&LOCAL_SYSTEM_EMPTY_STATE_EXTERNAL.to_le_bytes());
+        bytes[COMPOSITION_OFFSET + 8..].copy_from_slice(&complete_selection_id);
         Self::parse(&bytes)
     }
 
     pub fn parse(bytes: &[u8]) -> Result<Self, Error> {
         if bytes.len() != BYTES
             || &bytes[..8] != MAGIC
-            || bytes[8..10] != 2u16.to_le_bytes()
+            || bytes[8..10] != 3u16.to_le_bytes()
             || bytes[10..12] != (BYTES as u16).to_le_bytes()
             || bytes[12..16].iter().any(|b| *b != 0)
             || bytes[28..32].iter().any(|b| *b != 0)
             || bytes[264..OWNER_LENGTH_OFFSET].iter().any(|b| *b != 0)
             || bytes[OWNER_LENGTH_OFFSET + 2..OWNER_OFFSET]
+                .iter()
+                .any(|b| *b != 0)
+            || bytes[COMPOSITION_OFFSET + 2..COMPOSITION_OFFSET + 8]
                 .iter()
                 .any(|b| *b != 0)
         {
@@ -102,9 +118,17 @@ impl BootNativeSourceSelection {
                 .unwrap(),
         ) as usize;
         if owner_length > OWNER_MAX_BYTES
-            || bytes[OWNER_OFFSET + owner_length..].iter().any(|b| *b != 0)
+            || bytes[OWNER_OFFSET + owner_length..OWNER_END]
+                .iter()
+                .any(|b| *b != 0)
         {
             return Err(Error::Format);
+        }
+        if bytes[COMPOSITION_OFFSET..COMPOSITION_OFFSET + 2]
+            != LOCAL_SYSTEM_EMPTY_STATE_EXTERNAL.to_le_bytes()
+            || bytes[COMPOSITION_OFFSET + 8..].iter().all(|b| *b == 0)
+        {
+            return Err(Error::Composition);
         }
         let domain = RawStoreDomainId::new(word(bytes, 32)).ok_or(Error::Scope)?;
         if word(bytes, 16) == 0
@@ -160,6 +184,21 @@ impl BootNativeSourceSelection {
     }
     pub fn source_bytes(self) -> u64 {
         word(&self.bytes, 40)
+    }
+    pub fn complete_selection_id(self) -> [u8; 32] {
+        self.bytes[COMPOSITION_OFFSET + 8..].try_into().unwrap()
+    }
+
+    /// Compare a complete window reconstructed by the original joint checkers. Coverage and
+    /// scoped empty-set approval come from the independent machine input, not this digest.
+    #[cfg(feature = "package-format")]
+    pub fn check_complete_selection(&self, bytes: &[u8]) -> Result<(), Error> {
+        if !bytes.starts_with(b"SOSNSEL2")
+            || crate::raw_store::raw_store_object_id(bytes) != self.complete_selection_id()
+        {
+            return Err(Error::Composition);
+        }
+        Ok(())
     }
     pub fn action(&self) -> NativeActionReference<'_> {
         NativeActionReference::parse(&self.bytes[ACTION_OFFSET..LIMITS_OFFSET])
@@ -288,6 +327,7 @@ mod tests {
             action([0x5a; 32]),
             EntryContractId::new([0x61; 16]).unwrap(),
             limits(),
+            [0x66; 32],
         )
         .unwrap()
     }
@@ -354,6 +394,7 @@ mod tests {
                 action([0x5a; 32]),
                 EntryContractId::new([0x61; 16]).unwrap(),
                 limits(),
+                [0x66; 32],
             ),
             Err(Error::Scope)
         );
@@ -431,6 +472,7 @@ mod tests {
             action(*hash.finalize().as_bytes()),
             EntryContractId::new([0x61; 16]).unwrap(),
             limits(),
+            [0x66; 32],
         )
         .unwrap();
         selection.check_source(&source).unwrap();
@@ -446,15 +488,24 @@ mod tests {
     #[test]
     fn complete_owner_roundtrips_separately_and_old_or_malformed_selector_is_rejected() {
         let selection = selection();
-        assert_eq!(BYTES, 456);
+        assert_eq!(BYTES, 496);
         assert_eq!(selection.owner_policy(), owner());
+        assert_eq!(selection.complete_selection_id(), [0x66; 32]);
         assert_ne!(selection.owner_policy().limits, selection.limits());
         let bytes = selection.to_bytes();
+        assert_eq!(
+            BootNativeSourceSelection::parse(&bytes[..OWNER_END]),
+            Err(Error::Format)
+        );
+        let mut old = bytes;
+        old[..8].copy_from_slice(b"SOSBSRC2");
+        old[8..10].copy_from_slice(&2u16.to_le_bytes());
+        assert_eq!(BootNativeSourceSelection::parse(&old), Err(Error::Format));
         assert_eq!(
             BootNativeSourceSelection::parse(&bytes[..272]),
             Err(Error::Format)
         );
-        for offset in [274, 279, BYTES - 1] {
+        for offset in [274, 279, OWNER_END - 1] {
             let mut invalid = bytes;
             invalid[offset] = 1;
             assert_eq!(
@@ -476,10 +527,69 @@ mod tests {
             Err(Error::Format)
         );
         let mut missing = bytes;
-        missing[OWNER_LENGTH_OFFSET..].fill(0);
+        missing[OWNER_LENGTH_OFFSET..OWNER_END].fill(0);
         assert_eq!(
             BootNativeSourceSelection::parse(&missing),
             Err(Error::OwnerPolicy)
+        );
+    }
+
+    #[test]
+    fn complete_composition_kind_pin_and_reserved_bytes_are_required() {
+        let bytes = selection().to_bytes();
+        for kind in [0u16, 2, u16::MAX] {
+            let mut invalid = bytes;
+            invalid[COMPOSITION_OFFSET..COMPOSITION_OFFSET + 2]
+                .copy_from_slice(&kind.to_le_bytes());
+            assert_eq!(
+                BootNativeSourceSelection::parse(&invalid),
+                Err(Error::Composition)
+            );
+        }
+        for offset in COMPOSITION_OFFSET + 2..COMPOSITION_OFFSET + 8 {
+            let mut invalid = bytes;
+            invalid[offset] = 1;
+            assert_eq!(
+                BootNativeSourceSelection::parse(&invalid),
+                Err(Error::Format)
+            );
+        }
+        let mut invalid = bytes;
+        invalid[COMPOSITION_OFFSET + 8..].fill(0);
+        assert_eq!(
+            BootNativeSourceSelection::parse(&invalid),
+            Err(Error::Composition)
+        );
+    }
+
+    #[cfg(feature = "package-format")]
+    #[test]
+    fn complete_window_pin_is_separate_from_owner_source_object_id() {
+        let window = b"SOSNSEL2complete checked window";
+        let base = selection();
+        let selected = BootNativeSourceSelection::new(
+            base.owner_policy(),
+            base.workspace_generation(),
+            base.domain(),
+            base.source_bytes(),
+            base.action(),
+            base.entry_contract(),
+            base.limits(),
+            crate::raw_store::raw_store_object_id(window),
+        )
+        .unwrap();
+        assert_eq!(selected.check_complete_selection(window), Ok(()));
+        assert_eq!(
+            selected.action().source_object_id,
+            base.action().source_object_id
+        );
+        assert_eq!(
+            selected.check_complete_selection(b"SOSWSEL2complete checked window"),
+            Err(Error::Composition)
+        );
+        assert_eq!(
+            selected.check_complete_selection(b"SOSNSEL2different complete window"),
+            Err(Error::Composition)
         );
     }
 
@@ -536,6 +646,7 @@ mod tests {
                 action(*hash.finalize().as_bytes()),
                 EntryContractId::new([0x61; 16]).unwrap(),
                 limits(),
+                [0x66; 32],
             )
             .unwrap();
             assert_eq!(
@@ -556,6 +667,7 @@ mod tests {
                     period_ns: actual.limits.period_ns,
                     ..selection.limits()
                 },
+                [0x66; 32],
             )
             .unwrap();
             matching.check_source(&source).unwrap();
@@ -578,6 +690,7 @@ mod tests {
                     source.action(),
                     source.entry_contract(),
                     source.limits(),
+                    [0x66; 32],
                 ),
                 Err(Error::OwnerPolicy)
             );
@@ -604,6 +717,7 @@ mod tests {
                     source.action(),
                     source.entry_contract(),
                     source.limits(),
+                    [0x66; 32],
                 ),
                 Err(Error::OwnerPolicy)
             );
@@ -627,6 +741,7 @@ mod tests {
                     source.action(),
                     source.entry_contract(),
                     limits,
+                    [0x66; 32],
                 ),
                 Err(Error::Resources)
             );

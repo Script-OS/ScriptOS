@@ -1183,6 +1183,7 @@ fn checked_source_for_raw_domain(
         original.action(),
         original.entry_contract(),
         original.limits(),
+        original.complete_selection_id(),
     )
     .unwrap();
     selection.check_source(checked.bytes()).unwrap();
@@ -1210,6 +1211,7 @@ fn source_variant(
         action,
         entry,
         limits,
+        base.complete_selection_id(),
     )
     .unwrap_or_else(|_| panic!("valid test source variant from {base:?}"))
 }
@@ -1257,7 +1259,7 @@ fn m1_system_assembler_source_is_checked_into_startup_elf_and_ready() {
         24 + shared::boot_policy::M1RawStoreRootBuildProfile::ELF_METADATA_BYTES
             + shared::boot_native_source::BYTES
     );
-    assert_eq!(M1AssemblerRootBuildProfile::ELF_METADATA_BYTES, 680);
+    assert_eq!(M1AssemblerRootBuildProfile::ELF_METADATA_BYTES, 720);
 
     let file = object::File::parse(elf.as_slice()).unwrap();
     let symbol = file
@@ -1432,6 +1434,7 @@ fn m1_system_assembler_source_profile_elf_and_machine_context_must_match() {
                 period_ns: owner.limits.period_ns,
                 ..source.limits()
             },
+            source.complete_selection_id(),
         )
         .unwrap();
         let changed_profile = profile_with_source(base, variant);
@@ -1548,6 +1551,7 @@ fn m1_system_assembler_source_profile_elf_and_machine_context_must_match() {
             },
             source.entry_contract(),
             source.limits(),
+            source.complete_selection_id(),
         ),
         Err(shared::boot_native_source::Error::Action)
     ));
@@ -1672,6 +1676,7 @@ fn m1_system_source_fields_bind_ready_digest_and_preflight_full_source_ceiling()
             source.action(),
             source.entry_contract(),
             limits,
+            source.complete_selection_id(),
         );
         if limits.fits_within(source.owner_policy().limits) {
             variants.push(variant.unwrap());

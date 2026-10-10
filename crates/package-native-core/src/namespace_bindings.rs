@@ -4,7 +4,7 @@ use crate::dependency_bindings::{ContentMount, DependencyBindings};
 use crate::external_views::{self, ExternalViews, MountTarget};
 pub use crate::namespace_projection::{NamespaceProjection, MAX_PROJECTION_BYTES};
 use crate::state_bindings::{self, Access, BranchRef, StateBinding, StateBindings};
-use alloc::{format, vec::Vec};
+use alloc::{string::String, vec::Vec};
 use shared::assembly_data_grant::{Owner, PrincipalRef};
 
 pub const ROOTS: [&str; 7] = ["/app", "/bin", "/data", "/deps", "/mnt", "/safe", "/tmp"];
@@ -169,11 +169,13 @@ impl<'a> NamespaceBindings<'a> {
                 }
                 _ => return Err(Error::Alias),
             };
-            let rendered = format!(
-                "/data/{alias}{}{}",
-                if binding.path.is_empty() { "" } else { "/" },
-                binding.path
-            );
+            // Keep the same displayed path without a formatter vtable in Native boot roots.
+            let mut rendered = String::from("/data/");
+            rendered.push_str(alias);
+            if !binding.path.is_empty() {
+                rendered.push('/');
+            }
+            rendered.push_str(binding.path);
             if rendered.len() > 1024 || rendered.split('/').skip(1).count() > 32 {
                 return Err(Error::Name);
             }

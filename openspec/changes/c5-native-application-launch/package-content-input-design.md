@@ -108,3 +108,19 @@ Native50 的原严格首次在8个成功Ready后失败。另一次公开MM诊断
 实际 RawStore reader 保持 store/domain、claim/business Ref、ObjectId、长度、终态/custody与范围边界。复制完整 source 并核原 ObjectId 后，使用同一 codec 解析 owner prefix，与独立 selector 的完整 owner 相等才接受。它只新增 owner 比较，不重建 composition，也不认证 named Action。SourceNone 只接受整个456-byte区域全零；旧272-byte framing或混合owner残留拒绝。
 
 Host首轮发现正向 ELF fixture 的 metadata 跨出原唯一 PF_R LOAD 168 bytes，生产只读门正确拒绝。fixture 改为从原 LOAD end 减实际 metadata size 派生 file offset/VA，LOAD及生产门不变。原失败与修复后真实 Host/Native/static/strict gate 分代保留：Host四组2698/0/30、Native52/638源及原Native13/两侧kernel/HS门通过，新原strict首次21events/9SuccessReady/post-nine通过，outerRC0/630.781秒，见[有限证据](evidence/20261010-f1-assembler-owner-input.md)。完整 Namespace、独立参与者覆盖、source Action 到 checked deployment、Assembly/LA/MM Prepared/普通Start及M1继续开放。
+
+### F1 2.1.2n：独立完整 composition 与 Namespace/source Action 消费
+
+机器批准完整原 `NativeDeploymentBindings::selection_projection()` 的 SOSNSEL2 RawStore ObjectId。它与 SOSWSEL2 source ObjectId 分开：owner projection 不含外部 reverse clients，不能以 owner bytes 相同或没有 remote 行证明参与者覆盖。当前唯一 kind 独立批准完整 sole-local SYSTEM Native window、所有 source canonical PackageInput 的 `workspace=owner.workspace, user=None` 以及完整 StateBinding、ExternalDescriptor 空集。该 kind 不表达通用 SYSTEM 数据授权。
+
+selector 硬切 SOSBSRC3/revision3/exact496 bytes：原完整 owner 区域截至 offset456，随后为 kind、六个零 reserved bytes 和完整 selection ObjectId。readonly Profile 为720 bytes，StartupData provisioning prefix 为600 bytes，继续由原大小常量派生。独立 machine literal pin 为 `7184658a07384c9fd1ac94425697bde00d8dbc36d242438130d9c973de74e032`；原 typed Profile/RootImage/final Manifest/StartupData 核全部字节。未知 kind、零 pin、旧 framing、reserved 残留拒绝，SourceNone 只接受整个496-byte区域全零。原 SOSWSEL2 fixture bytes 和其 ObjectId 保持。
+
+真实 collector 在成功绑定原 outer end 后、首次复用 private scratch 前核 source 并保存副本。按 source canonical revision 查找实际 catalog 包，而非复用 catalog ordinal；相同 revision 的 bytes 可复用，原 source forest 的节点与 sharing topology 保留。全部 catalog 输入仍先经过原 current-trust、完整 graph 与 catalog Action 检查，再将 source 顺序的 manifest/content/provenance 交给原 `check_forest`。
+
+原 `StateBindings::check` 使用上述完整 package scopes 和空 state rows；原 `ExternalViews::check` 使用空 descriptors。逐 local instance 核 owner workspace、SYSTEM realm，解析并完整重建 Namespace；明确拒绝 direct Object data/mount 和 View binding，不能把 ExternalViews 空集解释成没有 Object grant。原 `with_checked_local` 重建完整 checked deployment，重新生成完整 SOSNSEL2 核 machine pin；原 `NativeLoadPlan::check_action_reference` 与 `resolve_action_reference` 核同一 source Action，再核 exact target、selected EntryContract 和独立 selected limits。
+
+所有临时 source、graph、Namespace 与 deployment 值在原最后一次 Clock/end 核对覆盖范围内释放，collector drop 后才清 outer binding。原 begin 失败不清先前 binding；owner-window 借用不跨分配或 MM 调用。原64×32KiB arena、32768 calls、deadline、MM cleanup、C4 backing 与全部栈预算保持。
+
+真实 Native 消费需要两项等价改动：`/deps`、`/data` 路径用 `String::push_str` 保持相同字节，避免 `format!` 的两组 formatter vtable relocation；完整 deployment 的 expected workspace/user 两个原 `BTreeSet` 用逐项 `insert`，保留去重有序 Coverage 比较，避免 bulk stable sort 的 quicksort/drift 多函数递归。原 NoRelocations 与 self-recursion proof 门保持。只为实际新增的四种 unstable sort 绑定 exact type/caller 和原数量上限：ContentMount≤65、provider rows≤2048、每 provider clients≤2048、instance ordinals≤64；完整 MAX/module/Cargo 闭包逐文件 pin，未知类型或调用继续拒绝。原 dynamic/version/Audit bounds 不变。
+
+本片验当前静态 composition/Namespace/source Action consumer；临时 checked deployment 不成为持久 Assembly/exact target，也不产生当前 grant、LaunchAuthority、NamespaceHandle、MM Prepared 或普通 Start。完整2.1.2/F1/F2/NORMAL/M1继续开放。实际门与失败历史见[有限证据](evidence/20261010-f1-assembler-composition.md)。

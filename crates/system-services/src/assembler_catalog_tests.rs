@@ -929,11 +929,14 @@ fn package_graph_reconstructs_original_two_node_native_closure_under_one_end() {
     let owner = page.0.as_mut_ptr();
     let mut fake = Fake::new(owner, responses);
     let startup = input_startup(expected, 1, &[input_trusted_key()]);
+    let source = packaging::boot_native_source::qemu_system_source_fixture().unwrap();
     let mut scratch = vec![0; shared::package_record::MAX_BYTES];
+    scratch[..source.bytes().len()].copy_from_slice(source.bytes());
     let mut bindings = vec![];
     unsafe {
         check_package_graph_with(
             input_selector(&startup),
+            Some(source.selection()),
             PROCESS,
             CLOCK,
             ENDPOINT,
@@ -971,6 +974,7 @@ fn package_graph_rejects_signature_valid_consumer_without_required_provider() {
     let result = unsafe {
         check_package_graph_with(
             input_selector(&startup),
+            None,
             PROCESS,
             CLOCK,
             ENDPOINT,
@@ -1004,6 +1008,11 @@ fn package_graph_cannot_replace_an_existing_allocator_outer_binding() {
     let result = unsafe {
         check_package_graph_with(
             input_selector(&startup),
+            Some(
+                packaging::boot_native_source::qemu_system_source_fixture()
+                    .unwrap()
+                    .selection(),
+            ),
             PROCESS,
             CLOCK,
             ENDPOINT,
@@ -1028,6 +1037,308 @@ fn package_graph_cannot_replace_an_existing_allocator_outer_binding() {
     assert!(bindings[0].is_some());
     assert_eq!(fake.events, vec![Clock]);
     assert!(scratch.iter().all(|b| *b == 0xa5));
+}
+
+#[test]
+fn selected_source_copy_failure_clears_only_its_successful_outer_binding() {
+    let fixture = input_fixture();
+    let source = packaging::boot_native_source::qemu_system_source_fixture().unwrap();
+    let mut page = Page([0; WINDOW_BYTES]);
+    let owner = page.0.as_mut_ptr();
+    let mut fake = Fake::new(owner, package_input_responses(&fixture));
+    let startup = input_startup(fixture.expected, 1, &[input_trusted_key()]);
+    let mut scratch = vec![0xa5; shared::package_record::MAX_BYTES];
+    let mut bindings = vec![];
+    let result = unsafe {
+        check_package_graph_with(
+            input_selector(&startup),
+            Some(source.selection()),
+            PROCESS,
+            CLOCK,
+            ENDPOINT,
+            BUFFER,
+            owner,
+            1_000_000,
+            &mut scratch,
+            &mut |end| {
+                bindings.push(end);
+                Ok(())
+            },
+            &mut |call| fake.run(call),
+        )
+    };
+    assert_eq!(result, Err(Error::Body));
+    assert_eq!(bindings.len(), 2);
+    assert!(bindings[0].is_some());
+    assert_eq!(bindings[1], None);
+    assert_eq!(fake.events, vec![Clock]);
+    assert!(scratch.iter().all(|b| *b == 0xa5));
+}
+
+#[test]
+fn selected_source_uses_revision_association_and_checks_exact_action_entry_and_limits() {
+    use package_native_core::dependency_bindings::{
+        ContentBinding, ContentProvider, DependencyBindings, PackageInput,
+    };
+    use shared::boot_native_source::BootNativeSourceSelection;
+    const PROVIDER_OBJECTS: [&[u8]; 2] = [
+        INPUT_CONTENT[0],
+        include_bytes!("../../packaging/tests/fixtures/native-content/provider1.elf"),
+    ];
+    let mut packages = [
+        PackageInput {
+            manifest: INPUT_MANIFEST,
+            objects: &INPUT_CONTENT,
+            provenance: INPUT_PROVENANCE,
+        },
+        PackageInput {
+            manifest: include_bytes!(
+                "../../packaging/tests/fixtures/native-content/provider1.manifest"
+            ),
+            objects: &PROVIDER_OBJECTS,
+            provenance: include_bytes!(
+                "../../packaging/tests/fixtures/native-provenance/provider1.provenance"
+            ),
+        },
+    ];
+    let keys = [input_trusted_key()];
+    let graph = DependencyBindings::check(
+        &packages,
+        &[ContentBinding {
+            consumer: 0,
+            slot: 9,
+            provider: Some(ContentProvider {
+                node: 1,
+                export: 0,
+                executable: Some(0),
+            }),
+        }],
+        &[],
+        1,
+        &keys,
+    )
+    .unwrap();
+    // Catalog anchors the provider first, unlike the selected consumer-first source.
+    let catalog = graph.dependency_forest(&[1, 0]).unwrap();
+    let catalog = shared::dependency_forest::DependencyForest::parse(catalog.as_bytes()).unwrap();
+    packages.swap(0, 1);
+    let fixture = packaging::boot_native_source::qemu_system_source_fixture().unwrap();
+    let base = fixture.selection();
+    let source =
+        package_native_core::native_deployment_bindings::WorkspaceSelectionProjection::parse(
+            fixture.bytes(),
+        )
+        .unwrap();
+    assert_ne!(
+        catalog.node(0).unwrap().revision(),
+        source.forest().node(0).unwrap().revision()
+    );
+    let check = |selection, bytes: &[u8]| {
+        check_selected_source(selection, bytes, &catalog, &packages, 1, &keys)
+    };
+    assert_eq!(check(base, fixture.bytes()), Ok(()));
+    let variant = |bytes: &[u8], name, entry, limits| {
+        BootNativeSourceSelection::new(
+            base.owner_policy(),
+            base.workspace_generation(),
+            base.domain(),
+            bytes.len() as u64,
+            shared::native_action::NativeActionReference {
+                source_object_id: shared::raw_store::raw_store_object_id(bytes),
+                name,
+                ..base.action()
+            },
+            entry,
+            limits,
+            base.complete_selection_id(),
+        )
+        .unwrap()
+    };
+    assert_eq!(
+        check(
+            variant(
+                fixture.bytes(),
+                "missing",
+                base.entry_contract(),
+                base.limits()
+            ),
+            fixture.bytes()
+        ),
+        Err(Error::Body)
+    );
+    assert_eq!(
+        check(
+            variant(
+                fixture.bytes(),
+                "run",
+                shared::startup_abi::EntryContractId::new([0x61; 16]).unwrap(),
+                base.limits()
+            ),
+            fixture.bytes()
+        ),
+        Err(Error::Body)
+    );
+    let limits = shared::resource_policy::ResourceLimits {
+        virtual_pages: 7,
+        preserve_pages: 7,
+        resident_pages: 7,
+        ..base.limits()
+    };
+    assert_eq!(
+        check(
+            variant(fixture.bytes(), "run", base.entry_contract(), limits),
+            fixture.bytes()
+        ),
+        Err(Error::Body)
+    );
+
+    // Keep source ObjectId approval exact while supplying a wrong namespace owner or a
+    // claimed nonempty state selection. The original complete namespace gate must reject.
+    let namespace = source.local_instances()[0].namespace;
+    let at = namespace.as_ptr() as usize - fixture.bytes().as_ptr() as usize;
+    let empty_external = package_native_core::external_views::ExternalViews::check(&[]).unwrap();
+    let parsed = package_native_core::namespace_bindings::NamespaceProjection::parse(
+        namespace,
+        &empty_external,
+    )
+    .unwrap();
+    let state_at = parsed.state_projection().as_ptr() as usize - fixture.bytes().as_ptr() as usize;
+    for offset in [at + 3, state_at] {
+        let mut bytes = fixture.bytes().to_vec();
+        bytes[offset] = 2;
+        assert_eq!(
+            check(
+                variant(&bytes, "run", base.entry_contract(), base.limits()),
+                &bytes
+            ),
+            Err(Error::Body)
+        );
+    }
+    let self_revision = shared::package_manifest::PackageManifest::parse(INPUT_MANIFEST)
+        .unwrap()
+        .revision_digest();
+    let revision_at = namespace
+        .windows(32)
+        .position(|w| w == self_revision)
+        .unwrap();
+    let mut wrong_content = fixture.bytes().to_vec();
+    wrong_content[at + revision_at] ^= 1;
+    assert_eq!(
+        check(
+            variant(&wrong_content, "run", base.entry_contract(), base.limits()),
+            &wrong_content
+        ),
+        Err(Error::Body)
+    );
+
+    // A valid catalog can choose the other signed RuntimeCode provider. It cannot satisfy
+    // the independently selected source's missing provider1 revision by ordinal or alias.
+    const OTHER_OBJECTS: [&[u8]; 2] = [
+        INPUT_CONTENT[0],
+        include_bytes!("../../packaging/tests/fixtures/native-content/provider2.elf"),
+    ];
+    let other = [
+        PackageInput {
+            manifest: INPUT_MANIFEST,
+            objects: &INPUT_CONTENT,
+            provenance: INPUT_PROVENANCE,
+        },
+        PackageInput {
+            manifest: include_bytes!(
+                "../../packaging/tests/fixtures/native-content/provider2.manifest"
+            ),
+            objects: &OTHER_OBJECTS,
+            provenance: include_bytes!(
+                "../../packaging/tests/fixtures/native-provenance/provider2.provenance"
+            ),
+        },
+    ];
+    let other_graph = DependencyBindings::check(
+        &other,
+        &[ContentBinding {
+            consumer: 0,
+            slot: 9,
+            provider: Some(ContentProvider {
+                node: 1,
+                export: 0,
+                executable: Some(0),
+            }),
+        }],
+        &[],
+        1,
+        &keys,
+    )
+    .unwrap();
+    let other_forest = other_graph.dependency_forest(&[0]).unwrap();
+    let other_forest =
+        shared::dependency_forest::DependencyForest::parse(other_forest.as_bytes()).unwrap();
+    assert_eq!(
+        check_selected_source(base, fixture.bytes(), &other_forest, &other, 1, &keys),
+        Err(Error::Body)
+    );
+
+    // Direct object targets need no ExternalViews descriptor. They must still be rejected
+    // by the independently approved empty external set, for both data and named mounts.
+    use package_native_core::external_views::MountTarget;
+    use shared::assembly_data_grant as dg;
+    let target = MountTarget::Object {
+        grant: dg::DataGrantChoice {
+            source_workspace: 2,
+            source_deployment: "storage",
+            grant: 1,
+            owner: dg::Owner::Workspace { workspace: 1 },
+            subject: dg::PrincipalRef::User(11),
+            target_workspace: 1,
+            target_deployment: "app",
+            object: 1,
+            kind: dg::ObjectKind::File,
+            directory_rights: 0,
+            file_rights: dg::file::READ,
+            stream_rights: 0,
+            delegation_depth: 0,
+            lifetime: dg::Lifetime::Session,
+            max_lease_ticks: 1,
+        },
+        charge: dg::Owner::Workspace { workspace: 1 },
+    };
+    let encoded = empty_external.target_projection(&target).unwrap();
+    for data in [true, false] {
+        let mut changed = namespace.to_vec();
+        assert_eq!(&changed[changed.len() - 4..], &[0; 4]);
+        let length = changed.len();
+        if data {
+            changed.truncate(length - 4);
+            changed.extend_from_slice(&1u16.to_le_bytes());
+            changed.push(2); // Workspace owner, same original 17-byte owner codec.
+            changed.extend_from_slice(&1u64.to_le_bytes());
+            changed.extend_from_slice(&0u64.to_le_bytes());
+            changed.extend_from_slice(&0u16.to_le_bytes()); // Empty relative path.
+            changed.extend_from_slice(&encoded);
+            changed.extend_from_slice(&0u16.to_le_bytes()); // No named mounts.
+        } else {
+            changed.truncate(length - 2);
+            changed.extend_from_slice(&1u16.to_le_bytes());
+            changed.extend_from_slice(&6u16.to_le_bytes());
+            changed.extend_from_slice(b"object");
+            changed.extend_from_slice(&encoded);
+        }
+        let parsed = package_native_core::namespace_bindings::NamespaceProjection::parse(
+            &changed,
+            &empty_external,
+        )
+        .unwrap();
+        assert!(parsed.has_external_bindings());
+        let mut bytes = fixture.bytes().to_vec();
+        let replacement = [changed.len().to_le_bytes().as_slice(), changed.as_slice()].concat();
+        bytes.splice(at - 8..at + namespace.len(), replacement);
+        assert_eq!(
+            check(
+                variant(&bytes, "run", base.entry_contract(), base.limits()),
+                &bytes
+            ),
+            Err(Error::Body)
+        );
+    }
 }
 
 #[test]

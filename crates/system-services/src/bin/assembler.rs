@@ -331,6 +331,7 @@ mod native {
             let checked = unsafe {
                 assembler_catalog::check_package_graph(
                     inputs,
+                    Some(source),
                     buffers[0],
                     pages[0],
                     destination,
