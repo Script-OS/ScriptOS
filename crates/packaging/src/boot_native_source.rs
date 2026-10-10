@@ -17,6 +17,7 @@ use crate::namespace_bindings::{
 use crate::native_capability_bindings::{InstanceInput, NativeCapabilityBindings};
 use crate::native_deployment_bindings::{
     NativeAction, NativeDeploymentBindings, WorkspaceIsolation, WorkspacePolicy,
+    WorkspaceSelectionProjection,
 };
 use crate::native_load_plan::NativeLoadPlan;
 use crate::native_service_bindings::{ServiceSlotPolicy, ServiceUseBinding};
@@ -278,7 +279,20 @@ pub fn qemu_system_source_fixture() -> Result<CheckedBootNativeSource, Error> {
         NativeDeploymentBindings::check(&capabilities, &[workspace], &[], &[limits], &actions, &[])
             .map_err(|_| Error::Fixture)?;
     let domain = RawStoreDomainId::new(4).ok_or(Error::Fixture)?;
-    let source = checked_system_source(&deployment, workspace, 1, "run", domain)?;
+    // This producer's complete Native declaration set is independently local:
+    // the original composition above contains the sole System instance and no
+    // other workspace participants. Reconstruct the actual exported source
+    // before using it in the machine input; absence of remote rows alone would
+    // not establish that participant coverage.
+    let bytes = deployment
+        .workspace_selection_projection(workspace)
+        .map_err(Error::Deployment)?;
+    let source = WorkspaceSelectionProjection::parse(&bytes)
+        .map_err(|_| Error::Fixture)?
+        .with_checked_local(workspace, &graph, &[&namespace], |imported| {
+            checked_system_source(imported, workspace, 1, "run", domain)
+        })
+        .map_err(|_| Error::Fixture)??;
     if source.selection.workspace() != 1
         || source.selection.workspace_generation() != 1
         || source.selection.domain() != domain

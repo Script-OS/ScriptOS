@@ -58,3 +58,11 @@ Package 继续按需 Commit 原有 2 MiB heap arena。启动 producer 的原 per
 ### Raw Start 背压实现片
 
 producer32的末次Ref规范Start WouldBlock与有限恢复由[A3 d11](../c5-durable-audit-delivery/tasks.md)单独实现：仅无Invocation且原descriptor Close成功后重试，原四次界、同logical absolute end/epoch、每attempt累计Raw/Block成本与失败停止不变。该原因定位不证明内核拒绝来源、caller Buffer不变或真实Native容量恢复；严格首次/同盘重启与完整2.1.2仍按各自验收。
+
+### F1 2.1.2l：本地声明的共用重建入口
+
+`WorkspaceSelectionProjection::with_checked_local` 接收完整 expected owner、独立 checked graph 和按声明顺序排列的完整 namespace。它拒绝 remote related witnesses，复用 `NativeSelectionProjection::with_checked` 的同一 code/forest、capability、provider policy、state writer 和 deployment checker；owner 是原完整 workspace policy 的一部分。重新生成原 SOSWSEL2 并逐字比较成功后才调用 callback。空 owner 保留显式 policy，原 deployment coverage 仍要求空 Native/policy/action 表，不造虚拟部署或 Package 输入。
+
+这只是声明一致性。SOSWSEL2 不携带外部 reverse clients；新增一个不进一步收紧 aggregate 的外部 client，owner bytes 仍可能相同。没有 remote 行不能证明完整参与者覆盖，也不能认证 source publication、当前 grant/branch/lease 或运行准入。实际普通启动仍须取得这些独立来源。
+
+原 `qemu_system_source_fixture` 已从完整、唯一的 SYSTEM Native 声明独立建立本地范围，先导出实际 source，再经此入口重建，最后沿原 Action reference/NativeLoadPlan 产出机器输入。其 source/action codec、ABI14、Package trust、Ref、预算和目标字段保持原合同。该 producer 接点不代表 Native assembler 已执行完整重建，也不产生 AssemblyHead、LaunchAuthority、MM Prepared 或 Start；完整 F1/F2/BP1/M1 继续开放。

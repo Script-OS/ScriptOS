@@ -101,7 +101,7 @@ def checked_bounds(graph, sysroot, repo):
         repo / "crates/package-native-core/src/native_deployment_bindings.rs": "030caeba39a7529f5f30909558373683ce42b20d3240bed5afe95768acbfc76a",
         repo / "crates/package-native-core/src/native_load_plan.rs": "2b8ca780755b22af20865a659ddf58f57ee99f4e53e01675f00a304011147521",
         repo / "crates/package-native-core/src/native_selection.rs": "c8982997880cfe55f0444d03134089659626bd7769b1870c7d64d0c3dd45cbb9",
-        repo / "crates/package-native-core/src/native_selection_import.rs": "1a37a32ccd9d56a8e351dec957f83ca08c2589c5540f06e3d201bd3e2de2996b",
+        repo / "crates/package-native-core/src/native_selection_import.rs": "021570240860d6c2bf43e30ee9207abcc333f38e571526d318bfcbf143c61b4a",
         repo / "crates/package-native-core/src/native_service_bindings.rs": "b9eea3e427745ae28aebedaf5f4cc3328f201197d00d62dff6874919c0efa1c0",
         repo / "crates/package-native-core/src/state_bindings.rs": "27d07959bd5d088ac5cde49cc9a4594606816cbbaaaa38370e72d70bcce158d4",
     }

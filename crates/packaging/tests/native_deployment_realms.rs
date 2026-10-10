@@ -290,6 +290,72 @@ fn build(realm: DeploymentRealm) -> (Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>
     workspace_view.check(workspace, &deployment).unwrap();
     assert_eq!(workspace_view.local_instances().len(), 1);
     assert!(workspace_view.remote_instances().is_empty());
+    workspace_view
+        .with_checked_local(workspace, &graph, &[&namespace], |imported| {
+            assert_eq!(imported.selection_projection(), selection);
+            let reference = imported.action_reference(workspace, realm, "run").unwrap();
+            let plan = NativeLoadPlan::check_action_reference(
+                imported,
+                workspace,
+                &workspace_bytes,
+                reference,
+            )
+            .unwrap();
+            assert_eq!(plan.target().realm, realm);
+        })
+        .unwrap();
+    let mut changed_limits = workspace.limits;
+    changed_limits.resident_pages += 1;
+    for wrong_owner in [
+        WorkspacePolicy {
+            workspace: 8,
+            ..workspace
+        },
+        WorkspacePolicy {
+            isolation: WorkspaceIsolation::TrustedSandbox,
+            ..workspace
+        },
+        WorkspacePolicy {
+            assembler_deployment: "other",
+            ..workspace
+        },
+        WorkspacePolicy {
+            limits: changed_limits,
+            ..workspace
+        },
+    ] {
+        assert_eq!(
+            workspace_view.with_checked_local(wrong_owner, &graph, &[&namespace], |_| {
+                panic!("wrong owner reached callback")
+            }),
+            Err(packaging::native_deployment_bindings::ImportError::Mismatch)
+        );
+    }
+    assert_eq!(
+        workspace_view.with_checked_local(workspace, &graph, &[], |_| {
+            panic!("missing namespace reached callback")
+        }),
+        Err(packaging::native_deployment_bindings::ImportError::Mismatch)
+    );
+    let different_namespace = NamespaceBindings::check(
+        &graph,
+        &states,
+        &external,
+        NamespaceInput {
+            tmp: TmpPolicy {
+                max_bytes: 1,
+                max_entries: 1,
+            },
+            ..namespace_input
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        workspace_view.with_checked_local(workspace, &graph, &[&different_namespace], |_| {
+            panic!("different namespace reached callback")
+        }),
+        Err(packaging::native_deployment_bindings::ImportError::Mismatch)
+    );
     let reference = deployment
         .action_reference(workspace, realm, "run")
         .unwrap();

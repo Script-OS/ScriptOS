@@ -158,6 +158,46 @@ impl<'a> WorkspaceSelectionProjection<'a> {
             .check_workspace_selection(expected_owner, self.selection.bytes)
             .map_err(ImportError::Deployment)
     }
+
+    /// Reconstruct only this owner's local declarations through the original
+    /// joint checkers, using an independently checked graph and full namespaces
+    /// in parsed declaration order. Remote related witnesses are insufficient
+    /// inputs and are rejected before the callback.
+    ///
+    /// An absent remote row does not prove the absence of incoming clients from
+    /// other workspaces. The caller must independently establish participant
+    /// coverage before using this local result as an activation input; equal
+    /// aggregate policies cannot certify that coverage. Source publication,
+    /// current trust/admission and grant authority remain caller obligations,
+    /// as for `NativeSelectionProjection::with_checked`.
+    pub fn with_checked_local<'b, R>(
+        &'b self,
+        expected_owner: WorkspacePolicy<'_>,
+        graph: &'b DependencyBindings<'b>,
+        namespaces: &[&NamespaceBindings<'b>],
+        callback: impl FnOnce(&NativeDeploymentBindings<'b, '_>) -> R,
+    ) -> Result<R, ImportError> {
+        if self.owner != expected_owner
+            || self.local_count != self.selection.instances.len()
+            || !self.selection.workspaces.is_empty()
+        {
+            return Err(ImportError::Mismatch);
+        }
+        // Empty compositions retain an explicit owner in SOSWSEL2, but the
+        // deployment checker correctly requires no occupied workspace rows.
+        let workspaces = if self.local_count == 0 {
+            &[][..]
+        } else {
+            core::slice::from_ref(&self.owner)
+        };
+        self.selection.with_checked_projection(
+            graph,
+            namespaces,
+            workspaces,
+            Some(self.owner),
+            callback,
+        )
+    }
 }
 
 impl<'a> NativeSelectionProjection<'a> {
@@ -170,7 +210,7 @@ impl<'a> NativeSelectionProjection<'a> {
     }
 
     // Only the workspace wrapper may retain a body lacking reverse clients.
-    // It never exposes this value's full-window with_checked entry point.
+    // It exposes local reconstruction separately, never the full-window entry point.
     fn parse_body(
         bytes: &'a [u8],
         mut r: Reader<'a>,
@@ -360,6 +400,17 @@ impl<'a> NativeSelectionProjection<'a> {
         namespaces: &[&NamespaceBindings<'b>],
         callback: impl FnOnce(&NativeDeploymentBindings<'b, '_>) -> R,
     ) -> Result<R, ImportError> {
+        self.with_checked_projection(graph, namespaces, &self.workspaces, None, callback)
+    }
+
+    fn with_checked_projection<'b, R>(
+        &'b self,
+        graph: &'b DependencyBindings<'b>,
+        namespaces: &[&NamespaceBindings<'b>],
+        workspaces: &[WorkspacePolicy<'b>],
+        owner: Option<WorkspacePolicy<'b>>,
+        callback: impl FnOnce(&NativeDeploymentBindings<'b, '_>) -> R,
+    ) -> Result<R, ImportError> {
         if namespaces.len() != self.instances.len() {
             return Err(ImportError::Mismatch);
         }
@@ -461,14 +512,18 @@ impl<'a> NativeSelectionProjection<'a> {
             .collect();
         let checked = NativeDeploymentBindings::check(
             &capabilities,
-            &self.workspaces,
+            workspaces,
             &self.users,
             &resources,
             &self.actions,
             &boundaries,
         )
         .map_err(ImportError::Deployment)?;
-        if checked.selection_projection() != self.bytes {
+        if let Some(owner) = owner {
+            checked
+                .check_workspace_selection(owner, self.bytes)
+                .map_err(ImportError::Deployment)?;
+        } else if checked.selection_projection() != self.bytes {
             return Err(ImportError::Mismatch);
         }
         Ok(callback(&checked))

@@ -2114,6 +2114,32 @@ mod native_service_assembly {
                         .unwrap()
                         .check(owner, &evidence)
                         .unwrap();
+                    let remote_owner = selected.workspaces()[0];
+                    let remote_source = selected
+                        .workspace_selection_projection(remote_owner)
+                        .unwrap();
+                    let remote = WorkspaceSelectionProjection::parse(&remote_source).unwrap();
+                    assert!(!remote.remote_instances().is_empty());
+                    assert_eq!(
+                        remote.with_checked_local(remote_owner, graph, &[], |_| {
+                            panic!("remote witness reached local callback")
+                        }),
+                        Err(ImportError::Mismatch)
+                    );
+                    let empty_owner = WorkspacePolicy {
+                        workspace: 99,
+                        ..owner
+                    };
+                    let empty_source = selected
+                        .workspace_selection_projection(empty_owner)
+                        .unwrap();
+                    WorkspaceSelectionProjection::parse(&empty_source)
+                        .unwrap()
+                        .with_checked_local(empty_owner, graph, &[], |empty| {
+                            assert!(empty.capabilities().instances().is_empty());
+                            assert!(empty.actions().is_empty());
+                        })
+                        .unwrap();
                     assert_ne!(
                         selected.selection_projection(),
                         evidence.selection_projection()
@@ -3965,7 +3991,71 @@ mod native_service_assembly {
                 })
                 .collect::<Result<_, _>>()?;
             let namespaces: Vec<_> = namespaces.iter().collect();
-            parsed.with_checked(&graph, &namespaces, run)
+            parsed.with_checked(&graph, &namespaces, |checked| {
+                if let [owner] = checked.workspaces() {
+                    let bytes = checked.workspace_selection_projection(*owner).unwrap();
+                    packaging::native_deployment_bindings::WorkspaceSelectionProjection::parse(&bytes)
+                        .unwrap()
+                        .with_checked_local(*owner, &graph, &namespaces, |local| {
+                            assert_eq!(local.selection_projection(), checked.selection_projection());
+                            assert_eq!(local.capabilities().providers(), checked.capabilities().providers());
+                        })
+                        .unwrap();
+                    if let Some(provider) = checked.capabilities().providers().first() {
+                        let final_rule = shared::invocation_policy::encode_invocation_policy_rule(
+                            *provider.effective.last().unwrap(),
+                        ).unwrap();
+                        let at = bytes.windows(final_rule.len()).rposition(|part| part == final_rule).unwrap();
+                        let mut forged = bytes.clone();
+                        forged[at + 216] ^= 1;
+                        assert_eq!(
+                            packaging::native_deployment_bindings::WorkspaceSelectionProjection::parse(&forged)
+                                .unwrap()
+                                .with_checked_local(*owner, &graph, &namespaces, |_| {
+                                    panic!("forged local aggregate reached callback")
+                                }),
+                            Err(packaging::native_deployment_bindings::ImportError::Deployment(
+                                ResourceError::WorkspaceSelection
+                            ))
+                        );
+                    }
+                }
+                run(checked)
+            })
+        }
+
+        #[test]
+        fn local_workspace_import_reconstructs_provider_aggregate_and_reverse_clients() {
+            let deployments = ["app", "provider", "other"].map(|key| Deployment {
+                workspace: 7,
+                realm: DeploymentRealm::User(11),
+                key,
+            });
+            with_deployment_sources(
+                None,
+                deployments,
+                ["assembler"; 3],
+                |graph, inputs, policies, packages| {
+                    let capabilities =
+                        NativeCapabilityBindings::check(graph, inputs, policies).unwrap();
+                    let original = checked_deployment(&capabilities);
+                    let bytes = original.selection_projection();
+                    with_imported_selection(
+                        &bytes,
+                        packages,
+                        capabilities.dependency_forest(),
+                        |imported| {
+                            assert_eq!(imported.capabilities().instances().len(), 3);
+                            let providers = imported.capabilities().providers();
+                            assert_eq!(providers.len(), 2);
+                            assert_eq!(providers.iter().map(|p| p.clients.len()).sum::<usize>(), 2);
+                            assert!(providers.iter().any(|p| p.clients.len() == 2));
+                            assert!(providers.iter().any(|p| p.clients.is_empty()));
+                        },
+                    )
+                    .unwrap();
+                },
+            );
         }
 
         #[test]
