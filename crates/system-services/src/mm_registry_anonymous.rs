@@ -266,8 +266,8 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
             })
     }
 
-    /// A pending discard may still hold this root's old resident charge. A fault with no
-    /// current headroom must recover that original receipt before declaring capacity failure.
+    /// A pending discard retains this requester's source/PTE mutation until its original
+    /// receipt is recovered. Fault handling progresses that journal before trying an install.
     pub fn anonymous_fault_accounting_pending(&self, operation: MmAnonymousOperation) -> bool {
         self.anonymous_operations.iter().flatten().any(|pending| {
             pending.requester == operation.requester
@@ -279,27 +279,27 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
         })
     }
 
-    /// Preflight the one actual resident page charged by a successful Install outcome.
-    pub fn anonymous_fault_has_headroom(&self, operation: MmAnonymousOperation) -> bool {
-        let Some(root_index) = self.anonymous_operation_root(operation).ok() else {
-            return false;
-        };
-        let Some(layout) = self.layouts[root_index].as_ref() else {
-            return false;
-        };
-        layout
-            .memory_usage
-            .resident_pages
-            .checked_add(1)
-            .is_some_and(|resident| {
-                resident <= self.roots[root_index].unwrap().memory_limits.resident_pages
+    /// Admit a kernel-authenticated fault install for an already committed anonymous reservation.
+    /// Fault Installed is an installation result, not a second MM resident charge. A successful
+    /// explicit Preserve charges its complete range at terminal commit; a pending operation may
+    /// also leave a partial prefix which an authenticated fault can install before that terminal.
+    /// A prepared Decommit holds the shared page mutation lane until its receipt is resolved.
+    pub fn anonymous_fault_install_ready(&self, operation: MmAnonymousOperation) -> bool {
+        self.find_anonymous_operation(operation)
+            .is_ok_and(|(_, current)| {
+                current.state == MmAnonymousOperationState::Committed
+                    && matches!(current.request, MmSystemMemoryRequest::ReserveAnonymous { .. })
+                    // A prepared Decommit may still own this range's source/PTE mutation lane.
+                    // Let reply_fault progress that journal before trying an authenticated install.
+                    && !self.anonymous_fault_accounting_pending(current)
             })
     }
 
-    /// Account one kernel-confirmed Installed page in the original root usage. No page bitmap or
-    /// second dynamic ledger is introduced; the kernel's one-shot gate prevents duplicate calls.
-    pub fn commit_anonymous_fault_install(
-        &mut self,
+    /// Validate the exact Reserve identity for one kernel-confirmed Installed outcome. The
+    /// complete range is charged only by successful Preserve terminal closure, so this is a no-op
+    /// even when a partial prefix was installed while that Commit remained unknown.
+    pub fn validate_anonymous_fault_install(
+        &self,
         operation: MmAnonymousOperation,
     ) -> Result<(), MmRuntimeLayoutError> {
         let (_, current) = self.find_anonymous_operation(operation)?;
@@ -318,18 +318,8 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
         {
             return Err(MmRuntimeLayoutError::StaleRequest);
         }
-        let root_index = self.anonymous_operation_root(current)?;
-        // Build the candidate in a local value first. A failed ceiling check must leave the
-        // actual-resident observation unchanged for the caller's next authenticated attempt.
-        let mut usage = self.layouts[root_index].as_ref().unwrap().memory_usage;
-        usage.resident_pages = usage
-            .resident_pages
-            .checked_add(1)
-            .ok_or(MmRuntimeLayoutError::CapacityExceeded)?;
-        if !usage.fits_within(self.roots[root_index].unwrap().memory_limits) {
-            return Err(MmRuntimeLayoutError::CapacityExceeded);
-        }
-        self.layouts[root_index].as_mut().unwrap().memory_usage = usage;
+        // The original Preserve owns this page, including an installed prefix while its result
+        // is unknown. Its full-range terminal accounts the page; this outcome adds no charge.
         Ok(())
     }
 
@@ -909,34 +899,49 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
         // Placement must be revalidated before the first accounting effect.
         let slot = current.reservation.slot() as usize;
         let record = self.anonymous_pending_layout(current)?;
-        let decommit_range = match current.request {
-            MmSystemMemoryRequest::DecommitAnonymous { range, .. } => Some(range),
-            _ => None,
-        };
-        if decommit_range.is_none() && refunded_resident_pages != 0 {
-            return Err(MmRuntimeLayoutError::InvalidRequest);
-        }
-        if let Some(range) = decommit_range {
-            if u64::from(refunded_resident_pages) > range.page_count() {
-                return Err(MmRuntimeLayoutError::InvalidRequest);
+        match current.request {
+            MmSystemMemoryRequest::CommitAnonymous { range, .. } => {
+                if refunded_resident_pages != 0 {
+                    return Err(MmRuntimeLayoutError::InvalidRequest);
+                }
+                let mut usage = layout.memory_usage;
+                usage.resident_pages = usage
+                    .resident_pages
+                    .checked_add(range.page_count())
+                    .ok_or(MmRuntimeLayoutError::CapacityExceeded)?;
+                if !usage.fits_within(self.roots[root_index].unwrap().memory_limits) {
+                    return Err(MmRuntimeLayoutError::CapacityExceeded);
+                }
+                self.layouts[root_index].as_mut().unwrap().memory_usage = usage;
             }
-            let boot_preserve = self.boot_preserve_baseline(root_index)?;
-            let mut usage = layout.memory_usage;
-            usage.preserve_pages = usage
-                .preserve_pages
-                .checked_sub(range.page_count())
-                .ok_or(MmRuntimeLayoutError::StaleRequest)?;
-            if usage.preserve_pages < boot_preserve {
-                return Err(MmRuntimeLayoutError::StaleRequest);
+            MmSystemMemoryRequest::DecommitAnonymous { range, .. } => {
+                if u64::from(refunded_resident_pages) > range.page_count() {
+                    return Err(MmRuntimeLayoutError::InvalidRequest);
+                }
+                let boot_preserve = self.boot_preserve_baseline(root_index)?;
+                let mut usage = layout.memory_usage;
+                usage.preserve_pages = usage
+                    .preserve_pages
+                    .checked_sub(range.page_count())
+                    .ok_or(MmRuntimeLayoutError::StaleRequest)?;
+                if usage.preserve_pages < boot_preserve {
+                    return Err(MmRuntimeLayoutError::StaleRequest);
+                }
+                usage.resident_pages = usage
+                    .resident_pages
+                    .checked_sub(u64::from(refunded_resident_pages))
+                    .ok_or(MmRuntimeLayoutError::StaleRequest)?;
+                if usage.resident_pages < self.boot_resident_baseline(root_index) {
+                    return Err(MmRuntimeLayoutError::StaleRequest);
+                }
+                self.layouts[root_index].as_mut().unwrap().memory_usage = usage;
             }
-            usage.resident_pages = usage
-                .resident_pages
-                .checked_sub(u64::from(refunded_resident_pages))
-                .ok_or(MmRuntimeLayoutError::StaleRequest)?;
-            if usage.resident_pages < self.boot_resident_baseline(root_index) {
-                return Err(MmRuntimeLayoutError::StaleRequest);
+            MmSystemMemoryRequest::ReserveAnonymous { .. } => {
+                if refunded_resident_pages != 0 {
+                    return Err(MmRuntimeLayoutError::InvalidRequest);
+                }
             }
-            self.layouts[root_index].as_mut().unwrap().memory_usage = usage;
+            _ => unreachable!(),
         }
 
         let committed = MmAnonymousOperation {

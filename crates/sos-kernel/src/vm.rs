@@ -1509,6 +1509,24 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
         Ok(())
     }
 
+    /// Exact resident-map replay: both the unique leaf owner and the full user PTE must match.
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn validate_existing_anonymous_map(
+        &self,
+        root: TableRef,
+        va: u64,
+        page: ResolvedResidentPage,
+        perms: PagePerms,
+    ) -> Result<(), VmError> {
+        self.preflight_anonymous_leaf_release(root, va, page.id, true)?;
+        let path = self.locate_leaf_path(root, va)?;
+        let expected = ((page.gpa >> 12) << 10) | PTE_V | perms.pte_bits();
+        if self.pages[path.leaf_table][path.l0] != expected {
+            return Err(VmError::Corrupt);
+        }
+        Ok(())
+    }
+
     /// The caller has proved terminal abort/closure in the original operation journal.
     #[cfg(feature = "c4-memory-import")]
     pub(crate) fn release_retained_resident_leaf(

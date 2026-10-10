@@ -543,7 +543,7 @@ fn reply_fault(registry: &mut SystemMmBootRegistry, fault: ReceivedFaultEnvelope
         #[cfg(not(feature = "c4-memory-import"))]
         let target: Option<()> = None;
         #[cfg(feature = "c4-memory-import")]
-        let install = target.filter(|operation| registry.anonymous_fault_has_headroom(*operation));
+        let install = target.filter(|operation| registry.anonymous_fault_install_ready(*operation));
         #[cfg(not(feature = "c4-memory-import"))]
         let install: Option<()> = None;
         #[cfg(feature = "c4-memory-import")]
@@ -606,7 +606,7 @@ fn reply_fault(registry: &mut SystemMmBootRegistry, fault: ReceivedFaultEnvelope
                     let operation =
                         install.unwrap_or_else(|| runtime_native::entry_contract_failure());
                     registry
-                        .commit_anonymous_fault_install(operation)
+                        .validate_anonymous_fault_install(operation)
                         .unwrap_or_else(|_| runtime_native::entry_contract_failure());
                 }
                 #[cfg(not(feature = "c4-memory-import"))]

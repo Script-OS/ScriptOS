@@ -6,7 +6,7 @@
 
 独立审计 BootWired anonymous memory 与 FaultReply key 的关系，依据已有无熵降级目标，明确确定性本地内存准入、失败、publication及cleanup的最小实现。保留 owner/generation、ledger、layout、quota、RW/NX、原 transaction不变量。需要安全熵的服务和 secure fault operation 继续使用原 CryptoReady/key authority。
 
-当前仅记录架构债务与待办，没有实现或接受新的 keyless 路径。不得产生替代随机key、伪造CryptoReady或绕过权限，也不把Pending Yield作为永久无熵契约的解决方案。
+本 change 闭合非认证事务门与显式CommitResident的resident/PTE发布；实际接受范围由原测试与独立Guest证据确定。不得产生替代随机key、伪造CryptoReady或绕过权限，也不把Pending Yield作为永久无熵契约的解决方案。
 
 ## Capabilities
 

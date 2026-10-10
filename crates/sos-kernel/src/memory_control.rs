@@ -81,6 +81,7 @@ mod anonymous;
 #[cfg(all(test, feature = "c4-memory-import"))]
 pub(crate) use anonymous::tests::{
     assert_unknown_memory_survives_binding_query, committed_fault_fixture, committed_fixture,
+    committed_fixture_with_fault,
 };
 #[cfg(feature = "c4-memory-import")]
 pub(crate) use anonymous::CommittedAnonymousPage;

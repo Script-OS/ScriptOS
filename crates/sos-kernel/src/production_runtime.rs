@@ -4364,6 +4364,7 @@ where
                     // caller retries the same commitment, never a refund or a false success.
                     control.materialize_committed_preserve_range(
                         lifecycle,
+                        fault,
                         resident,
                         ledger.active_runtime_generation()?,
                         |active| ledger.validate_active_memory_control(active),

@@ -79,6 +79,9 @@ pub(crate) struct CommittedAnonymousPage {
 }
 
 impl CommittedAnonymousPage {
+    pub(crate) fn layout(&self) -> AnonymousVirtualLayoutReservation {
+        self.projection
+    }
     pub(crate) fn active(&self) -> ActiveMemoryControlFact {
         self.active
     }
@@ -418,11 +421,13 @@ impl MemoryControlAuthority {
         const VM: usize,
         const RP: usize,
         const RA: usize,
+        const FV: usize,
         V: Fn(ActiveMemoryControlFact) -> Result<(), KernelStatus>,
         M: FnMut(CommittedAnonymousPage) -> Result<AnonymousResidentBackingReceipt, KernelStatus>,
     >(
         &self,
-        lifecycle: &StartCommitAuthority<P, T, L, H, A, U, PUB, VM>,
+        lifecycle: &mut StartCommitAuthority<P, T, L, H, A, U, PUB, VM>,
+        fault: &FaultDispatchAuthority<T, A, FV>,
         resident: &mut ResidentPageAuthority<RP, RA>,
         generation: BootGenerationId,
         validate_active: V,
@@ -454,7 +459,18 @@ impl MemoryControlAuthority {
                 |active| validate_active(active),
             )?;
             let receipt = materialize(committed)?;
-            resident.bind_anonymous_backing(receipt)?;
+            let resolved = resident.bind_anonymous_backing(receipt)?;
+            // Binding consumes the short-lived projection. Re-observe the exact original
+            // journal/page under this same gate before publishing its resident attachment/PTE.
+            let committed = self.committed_anonymous_page(
+                lifecycle,
+                resident,
+                generation,
+                start_fact,
+                page_gva,
+                |active| validate_active(active),
+            )?;
+            lifecycle.install_committed_anonymous_page(fault, resident, &committed, resolved)?;
         }
         Ok(())
     }

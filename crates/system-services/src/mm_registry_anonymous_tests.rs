@@ -483,7 +483,7 @@ fn prepared_range_survives_unknown_outcomes_and_blocks_all_new_owner_layout_work
         ),
         Err(MmRuntimeLayoutError::WrongPhase)
     );
-    assert_usage(&registry, 7, 3, 1);
+    assert_usage(&registry, 7, 3, 3);
 }
 
 #[test]
@@ -502,14 +502,14 @@ fn exact_page_range_defers_overlap_to_kernel_and_rejects_bounds_without_charge()
         let pending = registry
             .prepare_anonymous_admission(driver_caller(), commit(id, reserved, base, count))
             .unwrap();
-        assert_usage(&registry, 7, 3 + count, 1);
+        assert_usage(&registry, 7, 3 + count, 3);
         registry
             .abort_anonymous_admission_after_kernel_abort(
                 pending,
                 MmSystemMemoryProviderStatus::Unavailable,
             )
             .unwrap();
-        assert_usage(&registry, 7, 3, 1);
+        assert_usage(&registry, 7, 3, 3);
     }
     for bad in [commit(6, reserved, 4, 1), commit(6, reserved, 3, 2)] {
         assert_eq!(
@@ -517,7 +517,7 @@ fn exact_page_range_defers_overlap_to_kernel_and_rejects_bounds_without_charge()
             Err(MmRuntimeLayoutError::InvalidRequest)
         );
     }
-    assert_usage(&registry, 7, 3, 1);
+    assert_usage(&registry, 7, 3, 3);
     let left = registry
         .prepare_anonymous_admission(driver_caller(), commit(6, reserved, 0, 1))
         .unwrap();
@@ -530,7 +530,7 @@ fn exact_page_range_defers_overlap_to_kernel_and_rejects_bounds_without_charge()
     registry
         .commit_anonymous_admission_after_kernel_commit(right, 11, 0)
         .unwrap();
-    assert_usage(&registry, 7, 5, 1);
+    assert_usage(&registry, 7, 5, 5);
 }
 
 #[test]
@@ -597,10 +597,11 @@ fn aborted_commit_refunds_only_its_exact_child_delta() {
     registry
         .commit_anonymous_admission_after_kernel_commit(first, 11, 0)
         .unwrap();
+    assert_usage(&registry, 7, 2, 2);
     let second = registry
         .prepare_anonymous_admission(driver_caller(), commit(3, reserved, 1, 3))
         .unwrap();
-    assert_usage(&registry, 7, 5, 1);
+    assert_usage(&registry, 7, 5, 2);
     let aborted = registry
         .abort_anonymous_admission_after_kernel_abort(
             second,
@@ -614,7 +615,7 @@ fn aborted_commit_refunds_only_its_exact_child_delta() {
         ),
         Ok(aborted)
     );
-    assert_usage(&registry, 7, 2, 1);
+    assert_usage(&registry, 7, 2, 2);
     assert_eq!(
         registry.prepare_anonymous_admission(driver_caller(), commit(3, reserved, 1, 3)),
         Ok(aborted)
@@ -625,7 +626,7 @@ fn aborted_commit_refunds_only_its_exact_child_delta() {
     registry
         .commit_anonymous_admission_after_kernel_commit(retry, 11, 0)
         .unwrap();
-    assert_usage(&registry, 7, 5, 1);
+    assert_usage(&registry, 7, 5, 5);
 }
 
 #[test]
@@ -932,7 +933,7 @@ fn anonymous_security_class_cannot_downgrade_a_secret_root_heap() {
 }
 
 #[test]
-fn resident_headroom_counts_unmaterialized_commit_demand_and_refunds_abort() {
+fn resident_quota_reserves_prepared_demand_and_charges_terminal_commit() {
     let mut registry = registry();
     registry.roots[0]
         .as_mut()
@@ -963,7 +964,7 @@ fn resident_headroom_counts_unmaterialized_commit_demand_and_refunds_abort() {
     registry
         .commit_anonymous_admission_after_kernel_commit(retry, 11, 0)
         .unwrap();
-    assert_eq!(registry.memory_usage(0).unwrap().resident_pages, 1);
+    assert_eq!(registry.memory_usage(0).unwrap().resident_pages, 2);
     assert_eq!(
         registry.prepare_anonymous_admission(driver_caller(), commit(4, reserved, 2, 1)),
         Err(MmRuntimeLayoutError::CapacityExceeded)
@@ -1458,7 +1459,18 @@ fn anonymous_terminal_ack_reuses_operation_slots_beyond_capacity() {
                     WorkspaceMemoryAction::Commit => 2,
                     _ => panic!("only Prepare and Commit are admission actions"),
                 };
-                raw_observation(wire.operation_id, 11, state, KernelStatus::Success)
+                raw_observation(
+                    wire.operation_id,
+                    11,
+                    if wire.action == WorkspaceMemoryAction::Commit
+                        && wire.method == MemoryControlAnonymousMethod::Decommit
+                    {
+                        state | (1 << 16)
+                    } else {
+                        state
+                    },
+                    KernelStatus::Success,
+                )
             })
             .unwrap();
         let expected = if step % 2 == 0 {
@@ -1477,7 +1489,12 @@ fn anonymous_terminal_ack_reuses_operation_slots_beyond_capacity() {
             Err(MmRuntimeLayoutError::StaleRequest)
         );
         assert!(registry.anonymous_operations.iter().flatten().count() <= 2);
-        assert_usage(&registry, 7, if step % 2 == 0 { 2 } else { 1 }, 1);
+        assert_usage(
+            &registry,
+            7,
+            if step % 2 == 0 { 2 } else { 1 },
+            if step % 2 == 0 { 2 } else { 1 },
+        );
         if step != 0 {
             let old = if step % 2 == 0 {
                 decommit(request_id - 1, reserved, 0, 1)
@@ -1542,7 +1559,13 @@ fn native_client_replays_lost_terminal_through_actual_mm_journal_and_ack() {
                         match wire.action {
                             WorkspaceMemoryAction::Prepare => 1,
                             WorkspaceMemoryAction::Acknowledge => 5,
-                            _ => 2,
+                            _ => {
+                                if wire.method == MemoryControlAnonymousMethod::Decommit {
+                                    2 | (1 << 16)
+                                } else {
+                                    2
+                                }
+                            }
                         },
                         KernelStatus::Success,
                     )
@@ -1590,10 +1613,16 @@ fn native_client_replays_lost_terminal_through_actual_mm_journal_and_ack() {
                                         raw_observation(
                                             wire.operation_id,
                                             11,
-                                            if wire.action == WorkspaceMemoryAction::Prepare {
-                                                1
-                                            } else {
-                                                2
+                                            match wire.action {
+                                                WorkspaceMemoryAction::Prepare => 1,
+                                                WorkspaceMemoryAction::Acknowledge => 5,
+                                                _ => {
+                                                    if wire.method == MemoryControlAnonymousMethod::Decommit {
+                                                        2 | (1 << 16)
+                                                    } else {
+                                                        2
+                                                    }
+                                                }
                                             },
                                             KernelStatus::Success,
                                         )
@@ -1675,7 +1704,12 @@ fn native_client_replays_lost_terminal_through_actual_mm_journal_and_ack() {
         }
         assert!(done);
         assert!(registry.anonymous_operations.iter().flatten().count() <= 2);
-        assert_usage(&registry, 7, if step % 2 == 0 { 2 } else { 1 }, 1);
+        assert_usage(
+            &registry,
+            7,
+            if step % 2 == 0 { 2 } else { 1 },
+            if step % 2 == 0 { 2 } else { 1 },
+        );
     }
     assert!(total_starts > 260);
     assert_eq!(total_starts, total_closes);
@@ -1718,7 +1752,7 @@ fn unknown_anonymous_ack_keeps_terminal_record_until_exact_ack() {
             })
             .unwrap();
         assert_eq!(registry.anonymous_operations, before);
-        assert_usage(&registry, 7, 2, 1);
+        assert_usage(&registry, 7, 2, 2);
     }
     for (epoch, state) in [(11, 2), (12, 5)] {
         assert!(matches!(
@@ -1728,7 +1762,7 @@ fn unknown_anonymous_ack_keeps_terminal_record_until_exact_ack() {
             Err(KernelCallError::NonCanonicalSuccess)
         ));
         assert_eq!(registry.anonymous_operations, before);
-        assert_usage(&registry, 7, 2, 1);
+        assert_usage(&registry, 7, 2, 2);
     }
     assert!(registry
         .anonymous_operations
@@ -2334,12 +2368,94 @@ fn exact_resident_boundary_replays_before_demand_calculation_and_abort_does_not_
         registry.prepare_anonymous_admission(driver_caller(), request),
         Ok(committed)
     );
-    assert_usage(&registry, 7, 3, 1);
+    assert_usage(&registry, 7, 3, 3);
     assert_eq!(
         registry.prepare_anonymous_admission(driver_caller(), commit(4, reserved, 2, 1)),
         Err(MmRuntimeLayoutError::CapacityExceeded)
     );
+    assert_usage(&registry, 7, 3, 3);
+}
+
+#[test]
+fn unknown_explicit_commit_charges_once_and_decommit_replay_refunds_once() {
+    use runtime_native::trap::KernelCallError;
+    let mut registry = registry();
+    registry.roots[0]
+        .as_mut()
+        .unwrap()
+        .memory_limits
+        .resident_pages = 3;
+    let reserved = committed_reservation(&mut registry, 4);
+    let request = commit(2, reserved, 0, 2);
+
+    assert_eq!(
+        registry.handle_anonymous_admission(driver_caller(), request, |wire| {
+            if wire.action == WorkspaceMemoryAction::Prepare {
+                raw_observation(wire.operation_id, 11, 1, KernelStatus::Success)
+            } else {
+                Err(KernelCallError::Kernel(KernelStatus::WouldBlock))
+            }
+        }),
+        Ok(pending_reply())
+    );
     assert_usage(&registry, 7, 3, 1);
+    let partial_fault = registry
+        .anonymous_fault_target(anonymous_fault(reserved, reserved.gva()))
+        .unwrap();
+    assert!(registry.anonymous_fault_install_ready(partial_fault));
+    registry
+        .validate_anonymous_fault_install(partial_fault)
+        .unwrap();
+    assert_usage(&registry, 7, 3, 1);
+
+    let committed = registry
+        .handle_anonymous_admission(driver_caller(), request, |wire| {
+            assert_eq!(wire.action, WorkspaceMemoryAction::Prepare);
+            // Prepare recovers the exact unknown Commit terminal.
+            raw_observation(wire.operation_id, 11, 2, KernelStatus::Success)
+        })
+        .unwrap();
+    assert_eq!(
+        committed,
+        MmSystemMemoryReply::Committed {
+            reservation: reserved.reservation(),
+        }
+    );
+    assert_usage(&registry, 7, 3, 3);
+    assert_eq!(
+        registry.handle_anonymous_admission(driver_caller(), request, |_| {
+            panic!("terminal replay must not charge or exchange again")
+        }),
+        Ok(committed)
+    );
+    let fault = registry.anonymous_fault_target(anonymous_fault(reserved, reserved.gva()));
+    assert!(fault.is_some());
+    assert!(registry.anonymous_fault_install_ready(fault.unwrap()));
+    registry
+        .validate_anonymous_fault_install(fault.unwrap())
+        .unwrap();
+    assert_usage(&registry, 7, 3, 3);
+    assert_eq!(
+        registry.prepare_anonymous_admission(driver_caller(), commit(3, reserved, 2, 1)),
+        Err(MmRuntimeLayoutError::CapacityExceeded)
+    );
+
+    let discard = decommit(3, reserved, 0, 2);
+    let prepared = registry
+        .prepare_anonymous_admission(driver_caller(), discard)
+        .unwrap();
+    assert_usage(&registry, 7, 3, 3);
+    let discarded = registry
+        .commit_anonymous_admission_after_kernel_commit(prepared, 11, 2)
+        .unwrap();
+    assert_usage(&registry, 7, 1, 1);
+    assert_eq!(
+        registry
+            .commit_anonymous_admission_after_kernel_commit(discarded, 11, 2)
+            .unwrap(),
+        discarded
+    );
+    assert_usage(&registry, 7, 1, 1);
 }
 
 #[test]
@@ -2360,7 +2476,7 @@ fn fault_target_requires_committed_identity_but_keeps_kernel_epoch_opaque() {
             ..reserved
         })
     );
-    assert!(registry.anonymous_fault_has_headroom(reserved));
+    assert!(registry.anonymous_fault_install_ready(reserved));
     let mut wrong = fault;
     wrong.lifecycle_epoch += 1;
     assert_eq!(registry.anonymous_fault_target(wrong), None);
@@ -2406,7 +2522,7 @@ fn fault_target_keeps_virtual_identity_across_preserve_states_and_rejects_bad_ac
 }
 
 #[test]
-fn installed_fault_updates_actual_resident_usage_after_headroom_preflight() {
+fn installed_fault_replay_does_not_charge_an_explicitly_committed_page() {
     let mut registry = registry();
     let reserved = committed_reservation(&mut registry, 4);
     let pending = registry
@@ -2415,24 +2531,22 @@ fn installed_fault_updates_actual_resident_usage_after_headroom_preflight() {
     let committed = registry
         .commit_anonymous_admission_after_kernel_commit(pending, 11, 0)
         .unwrap();
-    assert_eq!(registry.memory_usage(0).unwrap().resident_pages, 1);
-    assert!(registry.anonymous_fault_has_headroom(reserved));
-    registry.commit_anonymous_fault_install(reserved).unwrap();
     assert_eq!(registry.memory_usage(0).unwrap().resident_pages, 2);
+    assert!(registry.anonymous_fault_install_ready(reserved));
+    registry.validate_anonymous_fault_install(reserved).unwrap();
+    assert_eq!(registry.memory_usage(0).unwrap().resident_pages, 2);
+    // Authenticated pending-fault completion after Preserve does not charge its PTE twice.
     registry.roots[0]
         .as_mut()
         .unwrap()
         .memory_limits
         .resident_pages = 2;
-    assert!(!registry.anonymous_fault_has_headroom(committed));
-    let before = registry.memory_usage(0);
-    // MM does not invent a deduplication ledger; the kernel PTE/fault gate is the authority for
-    // rejecting a repeated Installed outcome. This call only verifies local capacity atomicity.
+    registry.validate_anonymous_fault_install(reserved).unwrap();
+    assert_eq!(registry.memory_usage(0).unwrap().resident_pages, 2);
     assert_eq!(
-        registry.commit_anonymous_fault_install(reserved),
-        Err(MmRuntimeLayoutError::CapacityExceeded)
+        registry.validate_anonymous_fault_install(committed),
+        Err(MmRuntimeLayoutError::StaleRequest)
     );
-    assert_eq!(registry.memory_usage(0), before);
 }
 
 #[test]
@@ -2450,9 +2564,9 @@ fn actual_resident_install_does_not_double_count_an_already_committed_range() {
     let first = registry
         .commit_anonymous_admission_after_kernel_commit(first, 11, 0)
         .unwrap();
-    registry.commit_anonymous_fault_install(reserved).unwrap();
-    // Demand is boot-page prefix (1) + committed promises (1) + this new page (1), even
-    // though actual resident usage has already advanced to 2 after the first install.
+    registry.validate_anonymous_fault_install(reserved).unwrap();
+    // Demand is boot-page prefix (1) + committed promises (1) + this new page (1). The first
+    // Preserve charged its page before this authenticated pending fault was completed.
     let second = registry
         .prepare_anonymous_admission(driver_caller(), commit(3, reserved, 1, 1))
         .unwrap();
@@ -2470,18 +2584,18 @@ fn decommit_is_exact_and_refunds_only_after_verified_commit() {
     let preserve = registry
         .commit_anonymous_admission_after_kernel_commit(preserve, 11, 0)
         .unwrap();
-    registry.commit_anonymous_fault_install(reserved).unwrap();
     assert_usage(&registry, 7, 2, 2);
 
     let request = decommit(3, reserved, 0, 1);
     let prepared = registry
         .prepare_anonymous_admission(driver_caller(), request)
         .unwrap();
-    assert_eq!(registry.memory_usage(0).unwrap().preserve_pages, 2);
+    assert_usage(&registry, 7, 2, 2);
     let committed = registry
         .commit_anonymous_admission_after_kernel_commit(prepared, 11, 1)
         .unwrap();
     assert_eq!(committed.refunded_resident_pages(), 1);
+    assert_usage(&registry, 7, 1, 1);
     assert_eq!(
         committed.terminal_reply().unwrap(),
         MmSystemMemoryReply::Decommitted {
@@ -2550,7 +2664,6 @@ fn decommit_bad_receipts_and_stale_placement_have_no_accounting_effect() {
     for (epoch, count, error) in [
         (12, 0, MmRuntimeLayoutError::StaleRequest),
         (11, 2, MmRuntimeLayoutError::InvalidRequest),
-        (11, 1, MmRuntimeLayoutError::StaleRequest),
     ] {
         assert_eq!(
             registry.commit_anonymous_admission_after_kernel_commit(pending, epoch, count),
@@ -2558,6 +2671,19 @@ fn decommit_bad_receipts_and_stale_placement_have_no_accounting_effect() {
         );
         assert_eq!(registry.memory_usage(0), before);
     }
+    // Even an in-range refund cannot consume the immutable boot resident prefix.
+    registry.layouts[0]
+        .as_mut()
+        .unwrap()
+        .memory_usage
+        .resident_pages = 1;
+    let undercounted = registry.memory_usage(0);
+    assert_eq!(
+        registry.commit_anonymous_admission_after_kernel_commit(pending, 11, 1),
+        Err(MmRuntimeLayoutError::StaleRequest)
+    );
+    assert_eq!(registry.memory_usage(0), undercounted);
+    registry.layouts[0].as_mut().unwrap().memory_usage = before.unwrap();
     let slot = reserved.reservation.slot() as usize;
     let placement = registry.runtime_layouts[slot];
     registry.runtime_layouts[slot] = MmRuntimeLayoutSlot::Retired;
@@ -2567,7 +2693,6 @@ fn decommit_bad_receipts_and_stale_placement_have_no_accounting_effect() {
     );
     assert_eq!(registry.memory_usage(0), before);
     registry.runtime_layouts[slot] = placement;
-    registry.commit_anonymous_fault_install(reserved).unwrap();
     let completed = registry
         .commit_anonymous_admission_after_kernel_commit(pending, 11, 1)
         .unwrap();
@@ -2599,7 +2724,7 @@ fn bridge_decommit_unknown_recovers_exact_receipt_before_recommit() {
     registry
         .commit_anonymous_admission_after_kernel_commit(preserve, 11, 0)
         .unwrap();
-    registry.commit_anonymous_fault_install(reserved).unwrap();
+    registry.validate_anonymous_fault_install(reserved).unwrap();
     let request = decommit(3, reserved, 0, 1);
     registry
         .prepare_anonymous_admission(driver_caller(), request)
@@ -2619,7 +2744,7 @@ fn bridge_decommit_unknown_recovers_exact_receipt_before_recommit() {
         Ok(pending_reply())
     );
     assert_usage(&registry, 7, 2, 2);
-    assert!(!registry.anonymous_fault_has_headroom(reserved));
+    assert!(!registry.anonymous_fault_install_ready(reserved));
     assert!(registry.anonymous_fault_accounting_pending(reserved));
     assert_eq!(
         registry
@@ -2649,8 +2774,8 @@ fn bridge_decommit_unknown_recovers_exact_receipt_before_recommit() {
             ..reserved
         })
     );
-    assert!(registry.anonymous_fault_has_headroom(reserved));
-    registry.commit_anonymous_fault_install(reserved).unwrap();
+    assert!(registry.anonymous_fault_install_ready(reserved));
+    registry.validate_anonymous_fault_install(reserved).unwrap();
     registry
         .handle_anonymous_admission(driver_caller(), request, |_| {
             panic!("terminal discard reissued after replacement")

@@ -15,42 +15,12 @@ type Fault = FaultDispatchAuthority<2, 2, { crate::lifecycle::MAX_LAYOUT_MAPPING
 const REGISTRY: [u8; 32] = [0x42; 32];
 
 #[test]
-fn unarmed_reserve_waits_without_spending_journal_or_view_then_replays_after_arm() {
+fn unarmed_reserve_publication_and_preserve_keep_original_identity_and_fault_gate() {
     let (mut control, mut life, start, request) = setup();
     let mut fault = testutil::publish_live_layouts_into_fault(&life, Fault::unarmed());
     let mut resident = resident();
-    let before = control.anonymous_import.unwrap();
     let vm = crate::lifecycle::anonymous_test_vm_capacity(&life);
     let mapping = crate::lifecycle::MappingId::new(u64::from(request.mapping_id)).unwrap();
-    // Exceed the journal capacity: waiting never creates even a terminal slot or consumes a
-    // view epoch. This models repeated original MM Prepare attempts, not distinct reservations.
-    for _ in 0..ANONYMOUS_OPERATION_CAPACITY + 1 {
-        assert_eq!(
-            control.transact_anonymous(
-                &mut life,
-                &mut fault,
-                &mut resident,
-                generation(),
-                request,
-                workspace(),
-                |_, _| panic!("unarmed reservation reached HS"),
-            ),
-            Err(KernelStatus::WouldBlock)
-        );
-        assert_eq!(control.anonymous_import.unwrap(), before);
-        assert!(control.anonymous_operations.iter().all(Option::is_none));
-        assert_eq!(crate::lifecycle::anonymous_test_vm_capacity(&life), vm);
-        assert_eq!(fault.preflight_boot_key_install(), Ok(()));
-        assert_eq!(
-            fault.published_view_observation(start.address_space, mapping),
-            Err(KernelStatus::InvalidHandle)
-        );
-    }
-    // The fixture deposits a test key through the real one-shot arm transition. It does not
-    // simulate production Entropy, whose Ready/secret-source authority is tested separately.
-    fault
-        .arm(crate::fault::FaultCapabilityKey::for_test())
-        .unwrap();
     let mut wire = None;
     let prepared = control
         .transact_anonymous(
@@ -110,6 +80,77 @@ fn unarmed_reserve_waits_without_spending_journal_or_view_then_replays_after_arm
         crate::fault::MappingViewState::Reserved
     );
     assert_eq!(crate::lifecycle::anonymous_test_vm_capacity(&life), vm);
+    assert_eq!(fault.preflight_boot_key_install(), Ok(()));
+    let thread = crate::wait::ThreadKey::new(start.thread.slot, start.thread.generation).unwrap();
+    assert_eq!(
+        fault.dispatch_fault(
+            thread,
+            request.gva,
+            0,
+            crate::fault::AccessKind::Write,
+            crate::fault::FaultKind::NotPresent,
+            false,
+        ),
+        crate::fault::DispatchDecision::Rejected(crate::fault::FaultRejectReason::ReplyKeyUnarmed)
+    );
+    assert_eq!(fault.address_space_pending(start.address_space), Ok(0));
+    assert_eq!(
+        fault.fault_state(thread),
+        Ok(crate::fault::FaultWaitPhase::Bound)
+    );
+    // Explicit Preserve installs its committed range through the production resident/VM gate.
+    // It does not authenticate, deliver or complete a fault.
+    let preserve = MemoryControlAnonymousRequest {
+        operation_id: request.operation_id + 1,
+        method: MemoryControlAnonymousMethod::Preserve,
+        ..request
+    };
+    for (action, state) in [
+        (
+            WorkspaceMemoryAction::Prepare,
+            MemoryOperationState::Prepared,
+        ),
+        (
+            WorkspaceMemoryAction::Commit,
+            MemoryOperationState::Committed,
+        ),
+    ] {
+        let result = transact(
+            &mut control,
+            &mut life,
+            &mut fault,
+            &mut resident,
+            MemoryControlAnonymousRequest { action, ..preserve },
+            Ok(state),
+        )
+        .unwrap();
+        assert_eq!(result.state, state);
+    }
+    for _ in 0..2 {
+        control
+            .materialize_committed_preserve_range(
+                &mut life,
+                &fault,
+                &mut resident,
+                generation(),
+                |_| Ok(()),
+                preserve.operation_id,
+                preserve_materialization_step,
+            )
+            .unwrap();
+    }
+    for gva in (preserve.gva..preserve.gva + preserve.length).step_by(crate::vm::PAGE_SIZE as usize)
+    {
+        let selected = control
+            .committed_anonymous_page(&life, &resident, generation(), start, gva, |_| Ok(()))
+            .unwrap();
+        assert_eq!(
+            resident.backing_operation(selected.page()),
+            Some(preserve.operation_id)
+        );
+    }
+    assert_eq!(fault.preflight_boot_key_install(), Ok(()));
+    assert_eq!(fault.address_space_pending(start.address_space), Ok(0));
 }
 
 #[test]
@@ -144,22 +185,10 @@ fn unarmed_invalid_layout_is_still_a_definitive_rejection() {
 }
 
 #[test]
-fn target_exit_while_waiting_for_key_cannot_be_revived_by_later_arm() {
+fn unarmed_target_exit_cannot_be_revived_by_later_arm() {
     let (mut control, mut life, start, request) = setup();
     let mut fault = testutil::publish_live_layouts_into_fault(&life, Fault::unarmed());
     let mut resident = resident();
-    assert_eq!(
-        control.transact_anonymous(
-            &mut life,
-            &mut fault,
-            &mut resident,
-            generation(),
-            request,
-            workspace(),
-            |_, _| panic!("unarmed reservation reached HS"),
-        ),
-        Err(KernelStatus::WouldBlock)
-    );
     freeze(&mut life, &mut fault, start);
     fault
         .arm(crate::fault::FaultCapabilityKey::for_test())
@@ -2450,8 +2479,21 @@ pub(crate) fn committed_fault_fixture() -> (
     MemoryControlAnonymousRequest,
     Fault,
 ) {
+    committed_fixture_with_fault(Fault::armed_for_test())
+}
+
+pub(crate) fn committed_fixture_with_fault(
+    fault: Fault,
+) -> (
+    MemoryControlAuthority,
+    Life,
+    StartFact,
+    Resident,
+    MemoryControlAnonymousRequest,
+    Fault,
+) {
     let (mut control, mut life, start, request) = setup();
-    let mut fault = testutil::fault_for_live_layouts(&life);
+    let mut fault = testutil::publish_live_layouts_into_fault(&life, fault);
     let mut resident = resident();
     commit_virtual(&mut control, &mut life, &mut fault, &mut resident, request);
     let preserve = MemoryControlAnonymousRequest {
@@ -2680,7 +2722,7 @@ fn preserve_materialization_step(
 
 #[test]
 fn committed_preserve_materializes_every_page_before_caller_success() {
-    let (control, life, start, mut resident, request) = committed_fixture();
+    let (control, mut life, start, mut resident, request, fault) = committed_fault_fixture();
     // The journal projection names the original caller StartFact, virtual base and
     // committed range.
     let (caller_start, base_gva, range) = control
@@ -2723,17 +2765,19 @@ fn committed_preserve_materializes_every_page_before_caller_success() {
         assert_eq!(selected.request().operation_id, request.operation_id);
         assert_eq!(resident.backing_operation(selected.page()), None);
     }
-    let materialize_range = |control: &MemoryControlAuthority, resident: &mut Resident| {
-        control.materialize_committed_preserve_range(
-            &life,
-            resident,
-            generation(),
-            |_| Ok(()),
-            request.operation_id,
-            preserve_materialization_step,
-        )
-    };
-    materialize_range(&control, &mut resident).unwrap();
+    let materialize_range =
+        |control: &MemoryControlAuthority, life: &mut Life, resident: &mut Resident| {
+            control.materialize_committed_preserve_range(
+                life,
+                &fault,
+                resident,
+                generation(),
+                |_| Ok(()),
+                request.operation_id,
+                preserve_materialization_step,
+            )
+        };
+    materialize_range(&control, &mut life, &mut resident).unwrap();
     // Every committed page now carries its exact bound resident backing.
     for page_index in range.base_page..range.base_page + range.page_count {
         let selected = control
@@ -2754,7 +2798,7 @@ fn committed_preserve_materializes_every_page_before_caller_success() {
         );
     }
     // A retried Committed observation replays the same idempotent sequence.
-    materialize_range(&control, &mut resident).unwrap();
+    materialize_range(&control, &mut life, &mut resident).unwrap();
     for page_index in range.base_page..range.base_page + range.page_count {
         let selected = control
             .committed_anonymous_page(
@@ -2779,7 +2823,7 @@ fn committed_preserve_materialization_targets_journal_caller_start_not_driver() 
     // progress_pending_anonymous, so the driving thread's StartFact (a stand-in MM
     // fact here) differs from the Reserve projection's original caller StartFact.
     // The materialization target must come from the journal, never from the driver.
-    let (control, life, start, mut resident, request) = committed_fixture();
+    let (control, mut life, start, mut resident, request, fault) = committed_fault_fixture();
     let (caller_start, base_gva, range) = control
         .committed_anonymous_preserve_to_materialize(request.operation_id)
         .unwrap()
@@ -2795,7 +2839,8 @@ fn committed_preserve_materialization_targets_journal_caller_start_not_driver() 
     // caller's liveness and binds backing under the journal's caller StartFact.
     control
         .materialize_committed_preserve_range(
-            &life,
+            &mut life,
+            &fault,
             &mut resident,
             generation(),
             |_| Ok(()),
@@ -2898,7 +2943,8 @@ fn committed_preserve_materializes_ranges_larger_than_sixteen_pages() {
     }
     control
         .materialize_committed_preserve_range(
-            &life,
+            &mut life,
+            &fault,
             &mut resident,
             generation(),
             |_| Ok(()),
@@ -2927,7 +2973,8 @@ fn committed_preserve_materializes_ranges_larger_than_sixteen_pages() {
     // A retried Committed observation replays the same idempotent sequence.
     control
         .materialize_committed_preserve_range(
-            &life,
+            &mut life,
+            &fault,
             &mut resident,
             generation(),
             |_| Ok(()),

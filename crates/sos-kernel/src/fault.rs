@@ -4122,11 +4122,43 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         view: KernelMappingView,
         gva: u64,
     ) -> Result<PreparedResidentInstall, KernelStatus> {
-        let request = self.initial_install_request(resolved, address_space, record, view, gva)?;
+        if view.state != MappingViewState::Active {
+            return Err(KernelStatus::StaleHandle);
+        }
+        let request = self.mapping_install_request(resolved, address_space, record, view, gva)?;
         self.prepare_resident_install(request)
     }
 
-    fn initial_install_request(
+    /// Explicit committed anonymous residency uses the same claims/attachment gate as initial
+    /// and fault installs. The lifecycle caller must validate the original committed projection.
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn prepare_anonymous_install(
+        &mut self,
+        resolved: vm::ResolvedResidentPage,
+        address_space: AddressSpaceId,
+        record: MappingRecord,
+        view: KernelMappingView,
+        gva: u64,
+    ) -> Result<PreparedResidentInstall, KernelStatus> {
+        if view.state != MappingViewState::Reserved
+            || record.population != crate::lifecycle::MappingPopulation::AnonymousReserved
+            || record.binding.kind != MappingObjectKind::Anonymous
+            || record.binding.share != PageShareMode::Private
+            || !record.read
+            || !record.write
+            || record.execute
+            || record.content_sealed
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let request = self.mapping_install_request(resolved, address_space, record, view, gva)?;
+        if request.materialization != PageMaterialization::ExistingResident {
+            return Err(KernelStatus::OperationDenied);
+        }
+        self.prepare_resident_install(request)
+    }
+
+    fn mapping_install_request(
         &self,
         resolved: vm::ResolvedResidentPage,
         address_space: AddressSpaceId,
@@ -4134,7 +4166,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         view: KernelMappingView,
         gva: u64,
     ) -> Result<ResidentInstallRequest, KernelStatus> {
-        if !view.matches_record(record) || view.state != MappingViewState::Active {
+        if !view.matches_record(record) || !view.state.is_published() {
             return Err(KernelStatus::StaleHandle);
         }
         if gva & (vm::PAGE_SIZE - 1) != 0 {
@@ -8668,6 +8700,7 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
     }
 
     /// Effect-free publish preflight. The lease remains available for rollback on every error.
+    /// Route/owner publication does not authenticate faults; capture still requires the reply key.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn preflight_publish_initial_views(
         &self,
@@ -8678,9 +8711,6 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
         origin: FaultOrigin,
     ) -> Result<PreparedInitialPublish<VIEWS>, KernelStatus> {
         let pager_mode = lease.pager_mode;
-        if matches!(pager_mode, InitialPagerMode::ServicePager(_)) && self.armed_key().is_none() {
-            return Err(KernelStatus::OperationDenied);
-        }
         if thread.generation == 0
             || process.kind != HandleType::Process
             || process.generation == 0
@@ -8877,9 +8907,6 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
         if !binding.is_well_formed() {
             return Err(KernelStatus::InvalidDescriptor);
         }
-        if self.armed_key().is_none() {
-            return Err(KernelStatus::OperationDenied);
-        }
         let space = binding.address_space;
         let slot = locate_registered(&self.address_spaces, space)?;
         if slot.phase != AddressSpaceFaultPhase::Published {
@@ -9048,19 +9075,12 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
         {
             return Err(KernelStatus::OperationDenied);
         }
-        let prepared = self.preflight_view_install::<true>(
+        self.preflight_view_install::<true>(
             start.address_space,
             start.process,
             record,
             MappingViewState::Prepared,
-        )?;
-        // Ready(Unseeded) Entropy may still be obtaining its source. No view or HS resource
-        // has been reserved yet: the original MM request can wait and retry after one-shot arm.
-        // Invalid ownership/layout still rejects above, and publication/fault gates stay closed.
-        if self.armed_key().is_none() {
-            return Err(KernelStatus::WouldBlock);
-        }
-        Ok(prepared)
+        )
     }
 
     /// Read only the original transaction's exact retained slot. Frozen owners retain this
@@ -9483,7 +9503,6 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
         if slot.phase != AddressSpaceFaultPhase::Published
             || binding.address_space != start.address_space
             || !binding.is_well_formed()
-            || self.armed_key().is_none()
         {
             return Err(KernelStatus::OperationDenied);
         }
@@ -9583,7 +9602,7 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
         }
         let pager_mode = slot.pager_mode.ok_or(KernelStatus::OperationDenied)?;
         let allowed_mode = match pager_mode {
-            InitialPagerMode::ServicePager(_) => self.armed_key().is_some(),
+            InitialPagerMode::ServicePager(_) => true,
             InitialPagerMode::BootWired { .. } => BOOT_WIRED,
         };
         if slot.phase != AddressSpaceFaultPhase::Published || !allowed_mode {
@@ -9635,8 +9654,6 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
         }
         if slot.phase != AddressSpaceFaultPhase::Published
             || slot.pager_mode != Some(prepared.pager_mode)
-            || (matches!(prepared.pager_mode, InitialPagerMode::ServicePager(_))
-                && self.armed_key().is_none())
             || slot
                 .owner_identity
                 .is_none_or(|(owner, _, _)| owner != prepared.identity.process())
@@ -9707,9 +9724,6 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
         record: MappingRecord,
         view: KernelMappingView,
     ) -> Result<PreparedDynamicViewRevoke, KernelStatus> {
-        if self.armed_key().is_none() {
-            return Err(KernelStatus::OperationDenied);
-        }
         let slot = locate_registered(&self.address_spaces, space)?;
         if slot.d130_reservation.is_some() {
             return Err(KernelStatus::WouldBlock);
@@ -9775,7 +9789,6 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
         }
         if slot.phase != AddressSpaceFaultPhase::Published
             || !matches!(slot.pager_mode, Some(InitialPagerMode::ServicePager(_)))
-            || self.armed_key().is_none()
             || slot
                 .owner_identity
                 .is_none_or(|(owner, _, _)| owner != prepared.identity.process())
@@ -9822,7 +9835,6 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
             slot.pager_mode,
             Some(InitialPagerMode::ServicePager(_))
         ));
-        assert!(self.armed_key().is_some());
         assert_eq!(slot.next_epoch, prepared.identity.next_epoch());
         assert_eq!(prepared.identity.mapping(), prepared.view.mapping);
         assert_eq!(
@@ -10436,7 +10448,7 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
         if space_slot.generation != address_space.generation {
             return Err(KernelStatus::StaleHandle);
         }
-        if space_slot.phase != AddressSpaceFaultPhase::Published || self.armed_key().is_none() {
+        if space_slot.phase != AddressSpaceFaultPhase::Published {
             return Err(KernelStatus::OperationDenied);
         }
         if !matches!(
@@ -12560,18 +12572,8 @@ mod tests {
     }
 
     #[test]
-    fn boot_pager_activation_preserves_initial_wired_views_and_enables_only_dynamic_faults() {
+    fn boot_pager_activation_before_arm_preserves_wired_views_and_authenticates_dynamic_faults() {
         let (mut authority, root_origin) = boot_pager_fixture();
-        assert!(matches!(
-            authority.preflight_boot_pager_activation(
-                binding(),
-                process_ref(),
-                epoch(),
-                root_origin,
-            ),
-            Err(KernelStatus::OperationDenied)
-        ));
-        authority.arm(FaultCapabilityKey::for_test()).unwrap();
         let initial = authority.address_spaces[0];
         let prepared = authority
             .preflight_boot_pager_activation(binding(), process_ref(), epoch(), root_origin)
@@ -12617,7 +12619,7 @@ mod tests {
                     FaultKind::NotPresent,
                     false
                 ),
-                DispatchDecision::BootstrapInvariant
+                DispatchDecision::Rejected(FaultRejectReason::ReplyKeyUnarmed)
             );
         }
         assert_eq!(authority.address_space_pending(space_id()), Ok(0));
@@ -12634,6 +12636,34 @@ mod tests {
         dynamic.state = MappingViewState::Reserved;
         let installed = dynamic_install(&mut authority, dynamic).unwrap();
         assert_eq!(installed.epoch, initial.next_epoch);
+        let bound = authority.threads[thread_key().slot as usize];
+        assert_eq!(
+            authority.dispatch_fault(
+                thread_key(),
+                installed.base,
+                CODE_BASE,
+                AccessKind::Write,
+                FaultKind::NotPresent,
+                false,
+            ),
+            DispatchDecision::Rejected(FaultRejectReason::ReplyKeyUnarmed)
+        );
+        assert!(authority.threads[thread_key().slot as usize] == bound);
+        assert_eq!(authority.address_space_pending(space_id()), Ok(0));
+        authority.arm(FaultCapabilityKey::for_test()).unwrap();
+        for address in [CODE_BASE, STACK_BASE] {
+            assert_eq!(
+                authority.dispatch_fault(
+                    thread_key(),
+                    address,
+                    CODE_BASE,
+                    AccessKind::Read,
+                    FaultKind::NotPresent,
+                    false,
+                ),
+                DispatchDecision::BootstrapInvariant
+            );
+        }
         let DispatchDecision::Captured(fault) = authority.dispatch_fault(
             thread_key(),
             installed.base,
@@ -12679,7 +12709,6 @@ mod tests {
     #[test]
     fn boot_pager_activation_rechecks_identity_initial_prefix_and_freeze_before_effects() {
         let (mut authority, root_origin) = boot_pager_fixture();
-        authority.arm(FaultCapabilityKey::for_test()).unwrap();
         let mut wrong_origin = root_origin;
         wrong_origin.package_instance = PackageInstanceId::new(31).unwrap();
         for (process, lifecycle, observed) in [
@@ -13008,7 +13037,7 @@ mod tests {
     }
 
     #[test]
-    fn bootwired_unarmed_publish_is_bootstrap_only_and_service_preflight_is_arm_gated() {
+    fn unarmed_view_publication_and_mutation_preserve_authenticated_fault_gate() {
         let mut authority = FaultAuthority::unarmed();
         assert_eq!(
             authority.arm(FaultCapabilityKey([0; 32])),
@@ -13030,10 +13059,48 @@ mod tests {
             )
             .unwrap();
         let lease = unarmed_service.commit_initial_views(token);
-        assert!(unarmed_service
+        let prepared = unarmed_service
             .preflight_publish_initial_views(&lease, thread_key(), process_ref(), epoch(), origin())
+            .unwrap();
+        unarmed_service.commit_publish_initial_views(lease, prepared);
+        let peer = ThreadKey::new(1, 1).unwrap();
+        let wrong_process = ObjectRef::new(HandleType::Process, 1, 1).unwrap();
+        assert_eq!(
+            unarmed_service.bind_thread(peer, wrong_process, epoch(), service_space, origin()),
+            Err(KernelStatus::OperationDenied)
+        );
+        unarmed_service
+            .bind_thread(peer, process_ref(), epoch(), service_space, origin())
+            .unwrap();
+        let mut dynamic = secret_bulk_view();
+        dynamic.state = MappingViewState::Reserved;
+        assert!(unarmed_service
+            .preflight_dynamic_view_install(
+                service_space,
+                wrong_process,
+                record_from_view(dynamic),
+                dynamic.state,
+            )
             .is_err());
-        unarmed_service.rollback_unpublished_views(lease);
+        let installed = dynamic_install(&mut unarmed_service, dynamic).unwrap();
+        let before = unarmed_service.threads;
+        for thread in [thread_key(), peer] {
+            assert_eq!(
+                unarmed_service.dispatch_fault(
+                    thread,
+                    installed.base,
+                    CODE_BASE,
+                    AccessKind::Write,
+                    FaultKind::NotPresent,
+                    false,
+                ),
+                DispatchDecision::Rejected(FaultRejectReason::ReplyKeyUnarmed)
+            );
+        }
+        assert!(unarmed_service.threads == before);
+        assert_eq!(unarmed_service.address_space_pending(service_space), Ok(0));
+        dynamic_revoke(&mut unarmed_service, installed).unwrap();
+        assert_eq!(unarmed_service.preflight_boot_key_install(), Ok(()));
 
         let mut boot = FaultAuthority::unarmed();
         let space = AddressSpaceId::new(0, 1).unwrap();

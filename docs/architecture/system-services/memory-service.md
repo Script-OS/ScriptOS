@@ -131,7 +131,7 @@ fault-domain release。禁止在提交边界留下“新attachment + 旧reclaim�
 状态。这个硬切不要求同时启用ServicePager dispatch；BootWired view不依赖reply key。
 
 这里锁定的是AddressSpace的首次route和首Thread owner，不是把进程永久限制成单线程。后续Thread创建
-可以走独立的短绑定门，但只允许`Published + ServicePager + Armed`，并且process、LifecycleEpoch、
+可以走独立的短绑定门，但只允许`Published + ServicePager`，并且process、LifecycleEpoch、
 FaultOrigin必须逐字段等于首次publish保存在AddressSpace中的owner identity；只有新的Thread identity可以
 变化。BootWired不开放这条入口。这样多线程不需要重做initial view事务，也不能借后续bind绕过首发布。
 
@@ -1728,10 +1728,13 @@ Released 观察不进入 Native op7。
 保留在原 FaultWait，Install 受范围锁阻挡。未知结果只恢复原 Commit，不解锁或提前退款。
 原 Preserve 的 discarded_pages 只记已完成释放，当前 source 页数加完成数必须等于原
 page_count；D90 先恢复 Decommit，再释放源剩余页，Virtual 最后关闭。
-MM 只对成功 Installed 计 resident；HS 已物化但尚未安装的页不能一并退款。kernel 原
-Decommit 记录关闭的 mapped attachment 数，exact HS Committed 后随 ABI10 完成观察返回，
-MM 在原记录中一次结算。fault 重试推进原 pending 事务并重查 Virtual；满额但仍有未确认
-Decommit 时在固定期限内恢复后再判容量。§253（2026-09-13）的“anonymous client grants
+显式CommitResident只在整段attachment/PTE闭合的canonical Committed后，向MM原子增加该range的
+resident页数；Prepare保留原Preserve/resident demand额度，未知或部分安装不宣称整段成功。
+原operation重放不二次计费，同一Preserve的authenticated Fault Installed（包括未知提交期间补齐单页）
+不再另加resident。kernel原Decommit记录关闭的mapped attachment数，exact HS Committed后随
+ABI10完成观察返回，MM在原记录中一次结算；HS已物化但尚未安装的页不能冒充该退款。
+新Decommit仍须等待原未知Commit闭合，fault重试推进原pending事务并重查Virtual；未确认Decommit
+在固定期限内恢复，不能以旧source安装或提前退款。§253（2026-09-13）的“anonymous client grants
 和 HS 十一根 guard 关闭”是当时 checkpoint，不是当前状态。当前 C4 roster 只向 Package
 与 assembler 授予匿名四类操作；kernel op7 从原 Active MemoryControl 重验 descriptor、grant
 及本代 BootRoot target，HS 私有 gateway 由 stopped workspace/Frozen owner 执行。C4 phase
@@ -1814,11 +1817,18 @@ PagerBinding
 
 `FaultDispatchAuthority`必须随唯一`ProductionRuntimeAuthority`原地构造，但其reply capability key初始
 为`Unarmed`。view/epoch registry不依赖秘密，因此BootWired roots可以先完成上述初始view与Thread owner登记；
-这种Thread状态不可派发，fault只形成bootstrap invariant failure。ServicePager route、可派发Thread状态、
-dispatch与reply全部要求key已经由approved boot entropy一次性
-装载。全零、退化布局seed、bundle可见字段、SYSTEM MM自报bytes、测试常量和第二次装载均拒绝。
-`Unarmed`不是允许无MAC运行的降级模式；在它持续期间，系统只能运行完整Wired闭包，不能启动依赖
-page-fault IPC的普通进程。
+这种BootWired Thread状态不可派发，fault只形成bootstrap invariant failure。ServicePager route、
+exact Thread绑定、view mutation与确定性匿名事务也不依赖key；`dispatchable`只表示已有合法route，
+实际fault捕获、FaultContext MAC和reply仍要求key已经由approved boot entropy一次性装载。
+全零、退化布局seed、bundle可见字段、SYSTEM MM自报bytes、测试常量和第二次装载均拒绝。
+
+`Unarmed`期间，已驻留或显式CommitResident范围可继续运行。显式CommitResident必须在原Ready MM、
+MemoryControl和Preserve Committed journal权限下，逐页完成initialized backing、exact resident
+attachment与RW/NX PTE发布及translation closure后才返回成功；未知结果保留原operation与容量，
+部分安装只在exact replay中补齐，不能代签退款。已有pending fault的安装重放仍需原MAC认证与一次性
+terminal提交，显式安装不消费FaultWait。未驻留页或reserved stack增长实际触发fault时，未arm捕获门
+拒绝且不创建Pending/FaultContext，随后走原formal terminal/D90/HS闭包；不排队等待Entropy。
+这里不承诺无熵下需求分页或任意普通应用可用。普通Start初始PTE/权限/SP校验及未来F3仍由原任务验收。
 
 启动时不能先依赖尚未运行的 MM。PM、MM、bootstrap assembler 和 pager-critical provider 先以 BootServiceSet 的 `WiredOnly` root 形态启动：其 `InitialLayoutSeal` 保存的是 typed `InitialPagerMode::BootWired(BootGenerationId, RootRoleId)`，不是指向虚构 MM/endpoint 的普通 PagerBinding。所有启动期可能触达的 code、rodata、private data、TLS、页表、kernel stack 与带双侧 guard 的完整初始用户 stack 都已经安装并计入 boot-reserved resident ledger；PagerReady 之前出现任何额外 VU fault 都是 generation/bootstrap 不变量破坏，必须使该 root/generation unhealthy，不能把 fault 排队等待尚不存在的 MM。
 

@@ -36,6 +36,7 @@ struct AnonymousFaultInstallCommit<
     view_root: vm::TableRef,
     expected_resident: ResidentPageHandle,
     resolved: vm::ResolvedResidentPage,
+    committed: &'vm CommittedAnonymousPage,
 }
 
 struct PreparedAnonymousFaultInstall {
@@ -51,7 +52,7 @@ impl<
     > FaultInstallCommit
     for AnonymousFaultInstallCommit<'_, '_, '_, F, VM_POOL, PAGES, ATTACHMENTS>
 {
-    type Prepared = PreparedAnonymousFaultInstall;
+    type Prepared = Option<PreparedAnonymousFaultInstall>;
 
     fn prepare_install(
         &mut self,
@@ -81,47 +82,21 @@ impl<
         {
             return Err(KernelStatus::StalePermit);
         }
-        let prepared_resident = self.resident.prepare_fault_install(&request)?;
-        if prepared_resident.requires_zero() || prepared_resident.resolved() != self.resolved {
-            self.resident.abort_fault_install(prepared_resident);
-            return Err(KernelStatus::OperationDenied);
-        }
-        let perms = vm::PagePerms {
-            read: true,
-            write: true,
-            execute: false,
-        };
-        let leaf = match self.vm.prepare_retained_resident_leaf(
+        prepare_anonymous_page_install(
+            self.vm,
+            self.resident,
             self.view_root,
+            self.committed,
+            self.view,
             self.fault_page_gva,
-            prepared_resident.resolved().resident_id(),
-            perms,
-        ) {
-            Ok(leaf) => leaf,
-            Err(error) => {
-                self.resident.abort_fault_install(prepared_resident);
-                return Err(vm_status(error));
-            }
-        };
-        let vm = match self.vm.bind_resolved_page(leaf, self.resolved) {
-            Ok(vm) => vm,
-            Err((error, leaf)) => {
-                self.vm.abort_leaf_reservation(leaf);
-                self.resident.abort_fault_install(prepared_resident);
-                return Err(vm_status(error));
-            }
-        };
-        Ok(PreparedAnonymousFaultInstall {
-            resident: prepared_resident,
-            vm,
-        })
+            self.resolved,
+        )
     }
 
     fn commit_install(&mut self, prepared: Self::Prepared) {
-        let expected = prepared.resident.resolved();
-        let resolved = self.resident.commit_fault_install(prepared.resident);
-        assert_eq!(resolved, expected);
-        self.vm.commit_prepared_map(prepared.vm);
+        if let Some(prepared) = prepared {
+            prepared.commit(self.vm, self.resident);
+        }
     }
 
     fn publish_terminal(&mut self, thread: ObjectRef, outcome: FaultReplyOutcome) {
@@ -129,6 +104,102 @@ impl<
         assert_eq!(outcome, FaultReplyOutcome::Installed);
         (self.terminal)(thread, outcome);
     }
+}
+
+impl PreparedAnonymousFaultInstall {
+    fn commit<const VM: usize, const RP: usize, const RA: usize>(
+        self,
+        vm: &mut vm::VmCore<VM>,
+        resident: &mut ResidentPageAuthority<RP, RA>,
+    ) {
+        let expected = self.resident.resolved();
+        let resolved = resident.commit_fault_install(self.resident);
+        assert_eq!(resolved, expected);
+        vm.commit_prepared_map(self.vm);
+    }
+}
+
+/// Shared mechanical install/replay under the original runtime gate. No FaultContext or reply
+/// capability is manufactured: explicit CommitResident and authenticated FaultReply supply
+/// their own authorization before reaching this retained resident/VM projection.
+fn prepare_anonymous_page_install<const VM: usize, const RP: usize, const RA: usize>(
+    vm: &mut vm::VmCore<VM>,
+    resident: &mut ResidentPageAuthority<RP, RA>,
+    root: vm::TableRef,
+    committed: &CommittedAnonymousPage,
+    view: KernelMappingView,
+    gva: u64,
+    resolved: vm::ResolvedResidentPage,
+) -> Result<Option<PreparedAnonymousFaultInstall>, KernelStatus> {
+    let mapping = committed.mapping();
+    let expected_gva = mapping
+        .base
+        .checked_add(
+            committed
+                .page_index()
+                .checked_mul(vm::PAGE_SIZE)
+                .ok_or(KernelStatus::InvalidDescriptor)?,
+        )
+        .ok_or(KernelStatus::InvalidDescriptor)?;
+    if gva != expected_gva
+        || resolved.resident_id() != committed.page()
+        || view.state != MappingViewState::Reserved
+        || !view.matches_record(mapping)
+    {
+        return Err(KernelStatus::StalePermit);
+    }
+    let (page, attachment) = resident.preflight_anonymous_page_release(
+        committed.identity(),
+        committed.request().workspace,
+        committed.start().address_space,
+        mapping,
+        view.epoch,
+    )?;
+    if page != committed.page() {
+        return Err(KernelStatus::StalePermit);
+    }
+    let perms = vm::PagePerms {
+        read: true,
+        write: true,
+        execute: false,
+    };
+    if attachment.is_some() {
+        vm.validate_existing_anonymous_map(root, gva, resolved, perms)
+            .map_err(vm_status)?;
+        return Ok(None);
+    }
+    vm.preflight_anonymous_leaf_release(root, gva, page, false)
+        .map_err(vm_status)?;
+    let prepared_resident = resident.prepare_anonymous_install(
+        resolved,
+        committed.start().address_space,
+        mapping,
+        view,
+        gva,
+    )?;
+    if prepared_resident.requires_zero() || prepared_resident.resolved() != resolved {
+        resident.abort_fault_install(prepared_resident);
+        return Err(KernelStatus::OperationDenied);
+    }
+    let leaf = match vm.prepare_retained_resident_leaf(root, gva, page, perms) {
+        Ok(leaf) => leaf,
+        Err(error) => {
+            resident.abort_fault_install(prepared_resident);
+            return Err(vm_status(error));
+        }
+    };
+    let prepared_vm = match vm.bind_resolved_page(leaf, resolved) {
+        Ok(prepared) => prepared,
+        Err((error, leaf)) => {
+            vm.abort_leaf_reservation(leaf);
+            resident.abort_fault_install(prepared_resident);
+            return Err(vm_status(error));
+        }
+    };
+    Ok(Some(PreparedAnonymousFaultInstall {
+        resident: prepared_resident,
+        vm: prepared_vm,
+    }))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1016,6 +1087,67 @@ impl<
         Ok(true)
     }
 
+    /// Publish one explicitly committed resident page under the original MM runtime gate.
+    /// This does not capture, deliver or complete a fault, and cannot publish for a frozen owner.
+    pub(crate) fn install_committed_anonymous_page<
+        const FV: usize,
+        const RP: usize,
+        const RA: usize,
+    >(
+        &mut self,
+        fault: &FaultDispatchAuthority<THREADS, ADDRESS_SPACES, FV>,
+        resident: &mut ResidentPageAuthority<RP, RA>,
+        committed: &CommittedAnonymousPage,
+        resolved: vm::ResolvedResidentPage,
+    ) -> Result<(), KernelStatus> {
+        let start = committed.start();
+        let mapping = committed.mapping();
+        if self.start_fact(start.process)? != start {
+            return Err(KernelStatus::StalePermit);
+        }
+        let retained = committed.layout();
+        if !matches!(self.runtime_mappings.get(retained.id.slot() as usize),
+            Some(RuntimeAddressMappingSlot::AnonymousReserved(found)) if *found == retained)
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let root = self.anonymous_retained_root(retained)?;
+        let space = self.locate_address_space(start.address_space)?;
+        if !matches!(self.address_spaces[space], AddressSpaceSlot::Live { process, .. } if process == start.process)
+            || !matches!(
+                self.address_space_mutations[space],
+                AddressSpaceMutationSlot::Idle
+            )
+        {
+            return Err(KernelStatus::WouldBlock);
+        }
+        let view = fault.retained_anonymous_view(start, mapping)?;
+        if fault.published_view_observation(start.address_space, mapping.id)? != view {
+            return Err(KernelStatus::StalePermit);
+        }
+        let gva = mapping
+            .base
+            .checked_add(
+                committed
+                    .page_index()
+                    .checked_mul(vm::PAGE_SIZE)
+                    .ok_or(KernelStatus::InvalidDescriptor)?,
+            )
+            .ok_or(KernelStatus::InvalidDescriptor)?;
+        if let Some(prepared) = prepare_anonymous_page_install(
+            &mut self.vm,
+            resident,
+            root,
+            committed,
+            view,
+            gva,
+            resolved,
+        )? {
+            prepared.commit(&mut self.vm, resident);
+        }
+        Ok(())
+    }
+
     /// Consume one authenticated MM Install reply for an already committed anonymous page.
     /// The caller supplies the pager identity and a terminal callback whose FaultBlocked/D90
     /// checks have already been performed. This bridge only admits ExistingResident RW/NX
@@ -1127,6 +1259,7 @@ impl<
             view_root: root,
             expected_resident: reply,
             resolved,
+            committed,
         };
         fault.reply_fault_authorized(
             caller,

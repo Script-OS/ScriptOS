@@ -1154,6 +1154,252 @@ fn anonymous_publication_rechecks_pte_holes_but_exact_published_replay_accepts_r
 }
 
 #[test]
+fn explicit_preserve_before_arm_retries_partial_install_and_rechecks_live_pte_owner() {
+    use crate::boot_resident_gateway::workspace_memory_tests::{exchange_materialization, Mode};
+    let (control, mut life, start, mut resident, request, mut fault) =
+        crate::memory_control::committed_fixture_with_fault(FaultDispatchAuthority::unarmed());
+    let generation = BootGenerationId::new(7).unwrap();
+    let table = root(&life, start);
+    let capacity = vm_capacity(&life);
+    let journal = control
+        .committed_anonymous_preserve_to_materialize(request.operation_id)
+        .unwrap();
+    let materialize = |committed: CommittedAnonymousPage| {
+        let offset = committed.page_index() * vm::PAGE_SIZE;
+        exchange_materialization(
+            committed,
+            Mode::Materialized(shared::workspace_memory_gateway::WorkspaceResidentPage {
+                guest_physical_address:
+                    shared::workspace_memory_gateway::WORKSPACE_MEMORY_RESIDENT_BASE + offset,
+                lease_epoch: 41,
+            }),
+        )
+        .0
+        .map_err(|failure| match failure {
+            crate::boot_resident_gateway::WorkspaceMemoryExchangeFailure::NotSent(status) => status,
+            _ => KernelStatus::WouldBlock,
+        })
+    };
+    assert_eq!(
+        control.materialize_committed_preserve_range(
+            &mut life,
+            &fault,
+            &mut resident,
+            generation,
+            |_| Ok(()),
+            request.operation_id,
+            |committed| if committed.page_index() == 1 {
+                Err(KernelStatus::DeadlineExceeded)
+            } else {
+                materialize(committed)
+            },
+        ),
+        Err(KernelStatus::DeadlineExceeded)
+    );
+    let rw = vm::PagePerms {
+        read: true,
+        write: true,
+        execute: false,
+    };
+    let first = life
+        .vm
+        .query_user_resident(table, request.gva)
+        .unwrap()
+        .unwrap();
+    assert_eq!(first.0, rw);
+    assert_eq!(
+        life.vm
+            .query_user_resident(table, request.gva + vm::PAGE_SIZE),
+        Ok(None)
+    );
+    assert_eq!(
+        control
+            .committed_anonymous_preserve_to_materialize(request.operation_id)
+            .unwrap(),
+        journal
+    );
+    assert_eq!(fault.address_space_pending(start.address_space), Ok(0));
+    for _ in 0..2 {
+        control
+            .materialize_committed_preserve_range(
+                &mut life,
+                &fault,
+                &mut resident,
+                generation,
+                |_| Ok(()),
+                request.operation_id,
+                materialize,
+            )
+            .unwrap();
+    }
+    assert_eq!(
+        life.vm.query_user_resident(table, request.gva),
+        Ok(Some(first))
+    );
+    for gva in [request.gva, request.gva + vm::PAGE_SIZE] {
+        let selected = control
+            .committed_anonymous_page(&life, &resident, generation, start, gva, |_| Ok(()))
+            .unwrap();
+        let view = fault
+            .retained_anonymous_view(start, selected.mapping())
+            .unwrap();
+        assert_eq!(
+            life.vm.query_user_resident(table, gva),
+            Ok(Some((rw, selected.page())))
+        );
+        assert!(resident.has_attachment(start.address_space, view.mapping, view.epoch));
+    }
+    for guard in [request.gva - vm::PAGE_SIZE, request.gva + request.length] {
+        assert_eq!(life.vm.query_user_resident(table, guard), Ok(None));
+    }
+    assert_eq!(vm_capacity(&life), capacity);
+    assert_eq!(fault.preflight_boot_key_install(), Ok(()));
+    // A matching page id alone cannot authorize replay over changed PTE permissions.
+    life.vm
+        .protect_4k(table, request.gva, vm::PagePerms { write: false, ..rw })
+        .unwrap();
+    assert!(control
+        .materialize_committed_preserve_range(
+            &mut life,
+            &fault,
+            &mut resident,
+            generation,
+            |_| Ok(()),
+            request.operation_id,
+            materialize,
+        )
+        .is_err());
+    assert_eq!(
+        life.vm
+            .query_user_resident(table, request.gva)
+            .unwrap()
+            .unwrap()
+            .0
+            .write,
+        false
+    );
+    life.vm.protect_4k(table, request.gva, rw).unwrap();
+    freeze(&mut life, &mut fault, start);
+    fault
+        .arm(crate::fault::FaultCapabilityKey::for_test())
+        .unwrap();
+    assert!(control
+        .materialize_committed_preserve_range(
+            &mut life,
+            &fault,
+            &mut resident,
+            generation,
+            |_| Ok(()),
+            request.operation_id,
+            |_| panic!("frozen caller reached HS"),
+        )
+        .is_err());
+    assert_eq!(vm_capacity(&life), capacity);
+    assert_eq!(
+        life.vm.query_user_resident(table, request.gva),
+        Ok(Some(first))
+    );
+}
+
+#[test]
+fn explicit_preserve_keeps_pending_fault_authenticated_and_completes_exact_installed_replay() {
+    use crate::boot_resident_gateway::workspace_memory_tests::{exchange_materialization, Mode};
+    use crate::fault::{AccessKind, DispatchDecision, FaultKind, FaultReplyOutcome};
+    let (control, mut life, start, mut resident, request, mut fault) =
+        crate::memory_control::committed_fault_fixture();
+    let generation = BootGenerationId::new(7).unwrap();
+    let thread = ThreadKey::new(start.thread.slot, start.thread.generation).unwrap();
+    assert!(matches!(
+        fault.dispatch_fault(
+            thread,
+            request.gva,
+            0x4008,
+            AccessKind::Write,
+            FaultKind::NotPresent,
+            false
+        ),
+        DispatchDecision::Captured(_)
+    ));
+    let route = pager_binding(start.address_space);
+    let delivery = fault
+        .preflight_next_fault_delivery(route.endpoint, route.pager, route.epoch)
+        .unwrap();
+    let context = fault.commit_fault_delivery(delivery);
+    let materialize = |committed: CommittedAnonymousPage| {
+        let offset = committed.page_index() * vm::PAGE_SIZE;
+        exchange_materialization(
+            committed,
+            Mode::Materialized(shared::workspace_memory_gateway::WorkspaceResidentPage {
+                guest_physical_address:
+                    shared::workspace_memory_gateway::WORKSPACE_MEMORY_RESIDENT_BASE + offset,
+                lease_epoch: 41,
+            }),
+        )
+        .0
+        .map_err(|failure| match failure {
+            crate::boot_resident_gateway::WorkspaceMemoryExchangeFailure::NotSent(status) => status,
+            _ => KernelStatus::WouldBlock,
+        })
+    };
+    let capacity = vm_capacity(&life);
+    control
+        .materialize_committed_preserve_range(
+            &mut life,
+            &fault,
+            &mut resident,
+            generation,
+            |_| Ok(()),
+            request.operation_id,
+            materialize,
+        )
+        .unwrap();
+    assert_eq!(fault.address_space_pending(start.address_space), Ok(1));
+    let selected = control
+        .committed_anonymous_page(&life, &resident, generation, start, request.gva, |_| Ok(()))
+        .unwrap();
+    let resolved = resident
+        .bind_anonymous_backing(materialize(selected).unwrap())
+        .unwrap();
+    let selected = control
+        .committed_anonymous_page(&life, &resident, generation, start, request.gva, |_| Ok(()))
+        .unwrap();
+    let mut terminal = 0;
+    assert_eq!(
+        life.reply_anonymous_fault_install(
+            &mut fault,
+            &mut resident,
+            route.pager,
+            start,
+            context,
+            &selected,
+            resolved,
+            |found, outcome| {
+                assert_eq!(found, start.thread);
+                assert_eq!(outcome, FaultReplyOutcome::Installed);
+                terminal += 1;
+            },
+        ),
+        Ok(FaultReplyOutcome::Installed)
+    );
+    assert_eq!(terminal, 1);
+    assert_eq!(fault.address_space_pending(start.address_space), Ok(0));
+    assert_eq!(vm_capacity(&life), capacity);
+    assert_eq!(
+        life.reply_anonymous_fault_install(
+            &mut fault,
+            &mut resident,
+            route.pager,
+            start,
+            context,
+            &selected,
+            resolved,
+            |_, _| panic!("duplicate fault replay published terminal twice"),
+        ),
+        Err(KernelStatus::AlreadyCompleted)
+    );
+}
+
+#[test]
 fn anonymous_fault_reply_installs_retained_leaf_and_keeps_backing_on_failed_attempt() {
     use crate::boot_resident_gateway::workspace_memory_tests::{exchange_materialization, Mode};
     use crate::fault::{
