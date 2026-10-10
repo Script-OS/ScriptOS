@@ -259,7 +259,8 @@ fn startup(entry: shared::startup_abi::EntryContractId, kind: u32, payload: &[u8
 fn boot_selector_reads_assembler_kind_and_rejects_absent_or_cross_kind() {
     let binding = catalog_binding();
     let mut assembler_payload = binding.to_bytes().to_vec();
-    assembler_payload.resize(shared::startup_abi::ASSEMBLER_PROVISIONING_BYTES, 0);
+    assembler_payload.resize(shared::startup_abi::ASSEMBLER_PROVISIONING_PREFIX_BYTES, 0);
+    assembler_payload.extend_from_slice(&provenance_preimage());
     let bytes = startup(
         ASSEMBLER_ENTRY_CONTRACT_ID,
         STARTUP_PROVISIONING_KIND_ASSEMBLER,

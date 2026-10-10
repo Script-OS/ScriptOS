@@ -18,7 +18,9 @@ const _: () = assert!(RAW_WINDOW_BYTES == PAGE_BYTES);
 
 /// Entry gate: BootRoot identity then the assembler typed selector. expected_store is
 /// `binding.store_id`; the wrong kind or an absent region fails closed.
-pub fn boot_selector(data: StartupDataView<'_>) -> Result<AssemblerBootProvisioning, KernelStatus> {
+pub fn boot_selector(
+    data: StartupDataView<'_>,
+) -> Result<AssemblerBootProvisioning<'_>, KernelStatus> {
     if data.header().entry_contract != ASSEMBLER_ENTRY_CONTRACT_ID
         || data.header().argv_count != 0
         || data.header().environment != StartupEnvironment::NoEnvironment

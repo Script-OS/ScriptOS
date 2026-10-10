@@ -16,6 +16,7 @@ use shared::kernel_abi::{
     PROCESS_CONTROL_BUFFER_MAX_BYTES,
 };
 use shared::package_catalog_service::{self as receipt, Observation};
+use shared::startup_abi::PackageBootProvisioning;
 
 const PAGE_BYTES: usize = 4096;
 const WINDOW_BYTES: usize = receipt::WINDOW_BYTES;
@@ -27,6 +28,7 @@ pub enum Error {
     Provider(receipt::Status),
     Body,
     Capacity,
+    Provenance(shared::build_provenance::BuildProvenanceError),
 }
 
 /// Copy one DescribeCatalog observation through the sealed owner window and rebind it to
@@ -212,15 +214,15 @@ pub(crate) unsafe fn read_catalog_range_with(
 }
 
 /// Check every immutable input of the independent machine catalog through the original
-/// Package owner. This proves transport/content identity only; it creates no checked Action,
-/// current trust input, composition evidence, Assembly or launch authority.
+/// Package owner and verify every provenance slot under the separately approved current
+/// policy. This produces byte/signature facts, not composition, Assembly or launch authority.
 ///
 /// # Safety
 /// Same exclusive two-page owner-window contract as `describe_catalog`. `destination` is
 /// separate private scratch of at least PackageRecord::MAX_BYTES, never the transferred window.
 #[cfg(target_os = "scriptos")]
 pub unsafe fn check_package_inputs(
-    expected: CatalogBinding,
+    inputs: PackageBootProvisioning<'_>,
     buffer: RawHandle,
     owner_page: *mut u8,
     destination: &mut [u8],
@@ -229,7 +231,7 @@ pub unsafe fn check_package_inputs(
     let handles = assembler_initial_handles();
     unsafe {
         check_package_inputs_with(
-            expected,
+            inputs,
             handles[ASSEMBLER_PROCESS_SELF_SLOT as usize],
             handles[ASSEMBLER_CLOCK_SLOT as usize],
             handles[ASSEMBLER_PACKAGE_CLIENT_SLOT as usize],
@@ -244,7 +246,7 @@ pub unsafe fn check_package_inputs(
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) unsafe fn check_package_inputs_with(
-    expected: CatalogBinding,
+    inputs: PackageBootProvisioning<'_>,
     process_self: RawHandle,
     clock: RawHandle,
     package_endpoint: RawHandle,
@@ -254,6 +256,9 @@ pub(crate) unsafe fn check_package_inputs_with(
     destination: &mut [u8],
     execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
 ) -> Result<(), Error> {
+    let expected = inputs.binding();
+    let trusted_keys = inputs.trusted_keys().map_err(|_| Error::Body)?;
+    let trusted_keys = &trusted_keys[..inputs.key_count()];
     use shared::{package_record::PackageRecord, system_boot::*};
     if destination.len() < shared::package_record::MAX_BYTES
         || owner_page.is_null()
@@ -382,6 +387,7 @@ pub(crate) unsafe fn check_package_inputs_with(
             return Err(Error::Body);
         }
         let proof = record.provenance_mapping();
+        let attestation_count = record.attestation_count() as usize;
         let mut aggregate = proof.byte_length();
         if aggregate > PACKAGE_CONTENT_QUERY_MAX_PROVENANCE_BYTES {
             return Err(Error::Capacity);
@@ -400,46 +406,66 @@ pub(crate) unsafe fn check_package_inputs_with(
         if aggregate > PACKAGE_CONTENT_QUERY_MAX_CLOSURE_BYTES {
             return Err(Error::Capacity);
         }
-        for index in 0..=record.manifest().counts()[0] {
-            let provenance = index == record.manifest().counts()[0];
-            let (total, expected_hash) = if provenance {
-                (proof.byte_length(), proof.object_hash())
-            } else {
-                let object = record.manifest().object(index).ok_or(Error::Body)?;
-                (object.byte_length, object.hash)
-            };
-            let mut hash = blake3::Hasher::new();
-            hash.update(shared::package_manifest::OBJECT_HASH_DOMAIN);
-            hash.update(&total.to_le_bytes());
-            let mut offset = 0;
-            while offset < total {
-                let requested_bytes = core::cmp::min(WINDOW_BYTES as u64, total - offset);
-                let request = if provenance {
-                    receipt::Request::ReadProvenanceRange {
-                        revision: publication.revision,
-                        provenance_offset: offset,
-                        requested_bytes,
-                        buffer_offset: 0,
-                        buffer,
-                    }
-                } else {
-                    receipt::Request::ReadContentRange {
+        for index in 0..record.manifest().counts()[0] {
+            let object = record.manifest().object(index).ok_or(Error::Body)?;
+            unsafe {
+                read_component_with(
+                    object.byte_length,
+                    object.hash,
+                    owner_page,
+                    &mut |offset, requested_bytes| receipt::Request::ReadContentRange {
                         revision: publication.revision,
                         object_index: index as u64,
                         content_offset: offset,
                         requested_bytes,
                         buffer_offset: 0,
                         buffer,
-                    }
-                };
-                let reply = query(request)?;
-                let copied = check_range_reply(reply, total, offset, requested_bytes)?;
-                hash.update(unsafe { core::slice::from_raw_parts(owner_page, copied) });
-                offset += copied as u64;
-            }
-            if hash.finalize().as_bytes() != &expected_hash {
+                    },
+                    &mut query,
+                    &mut |_, _| {},
+                )
+            }?;
+        }
+        // No record/manifest borrow survives this point. Reuse the original private scratch
+        // for the complete bounded provenance blob, including arbitrarily short range copies.
+        let length = proof.byte_length() as usize;
+        unsafe {
+            read_component_with(
+                proof.byte_length(),
+                proof.object_hash(),
+                owner_page,
+                &mut |offset, requested_bytes| receipt::Request::ReadProvenanceRange {
+                    revision: publication.revision,
+                    provenance_offset: offset,
+                    requested_bytes,
+                    buffer_offset: 0,
+                    buffer,
+                },
+                &mut query,
+                &mut |offset, bytes| {
+                    destination[offset as usize..offset as usize + bytes.len()]
+                        .copy_from_slice(bytes);
+                },
+            )
+        }?;
+        let attestations = &destination[..length];
+        let slot_bytes = shared::build_provenance::BUILD_PROVENANCE_BYTES;
+        if attestations.len() != attestation_count * slot_bytes {
+            return Err(Error::Body);
+        }
+        let mut previous: Option<&[u8]> = None;
+        for slot in attestations.chunks_exact(slot_bytes) {
+            if previous.is_some_and(|prior| prior >= slot) {
                 return Err(Error::Body);
             }
+            shared::build_provenance::verify_build_provenance_attestation(
+                slot,
+                publication.revision,
+                inputs.trust_policy_epoch(),
+                trusted_keys,
+            )
+            .map_err(Error::Provenance)?;
+            previous = Some(slot);
         }
     }
     // Even the final successful terminal must fit the original outer budget.
@@ -455,6 +481,35 @@ pub(crate) unsafe fn check_package_inputs_with(
                 KernelStatus::DeadlineExceeded
             },
         )));
+    }
+    Ok(())
+}
+
+// Query returns only after the original terminal/Close restored custody. A bounded borrow
+// of the window ends before the next request; copies never retain a window reference.
+unsafe fn read_component_with(
+    total: u64,
+    expected_hash: [u8; 32],
+    owner_page: *const u8,
+    request: &mut impl FnMut(u64, u64) -> receipt::Request,
+    query: &mut impl FnMut(receipt::Request) -> Result<receipt::Reply, Error>,
+    accept: &mut impl FnMut(u64, &[u8]),
+) -> Result<(), Error> {
+    let mut hash = blake3::Hasher::new();
+    hash.update(shared::package_manifest::OBJECT_HASH_DOMAIN);
+    hash.update(&total.to_le_bytes());
+    let mut offset = 0;
+    while offset < total {
+        let requested_bytes = core::cmp::min(WINDOW_BYTES as u64, total - offset);
+        let reply = query(request(offset, requested_bytes))?;
+        let copied = check_range_reply(reply, total, offset, requested_bytes)?;
+        let bytes = unsafe { core::slice::from_raw_parts(owner_page, copied) };
+        hash.update(bytes);
+        accept(offset, bytes);
+        offset += copied as u64;
+    }
+    if hash.finalize().as_bytes() != &expected_hash {
+        return Err(Error::Body);
     }
     Ok(())
 }

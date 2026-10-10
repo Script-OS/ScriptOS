@@ -261,6 +261,7 @@ fn approved_source_rejects_reapproved_consumer_catalog_drift() {
                 crate::boot_root::encode_assembler_boot_provisioning_startup_data(
                     shared::system_boot::ASSEMBLER_ENTRY_CONTRACT_ID,
                     binding,
+                    &trust,
                 )
                 .unwrap()
             };
@@ -315,6 +316,53 @@ fn approved_source_rejects_package_trust_drift_with_valid_detached_signatures() 
 }
 
 #[test]
+fn approved_source_rejects_assembler_trust_drift_after_full_image_reapproval() {
+    let system = fixture(true, &[]);
+    let normal = fixture(false, &[]);
+    let base = machine_for(make_topology(system.approved, normal.approved));
+    for (epoch, keys) in [
+        (
+            base.provenance_policy().epoch() + 1,
+            base.provenance_policy().keys(),
+        ),
+        (
+            base.provenance_policy().epoch(),
+            provisioning_extra_keys(base),
+        ),
+    ] {
+        let mut trust = vec![0; 16 + keys.len() * 64];
+        trust[..8].copy_from_slice(&epoch.to_le_bytes());
+        trust[8..12].copy_from_slice(&(keys.len() as u32).to_le_bytes());
+        for (key, row) in keys.iter().zip(trust[16..].chunks_exact_mut(64)) {
+            row[..32].copy_from_slice(&key.key_id());
+            row[32..].copy_from_slice(&key.public_key());
+        }
+        let startup = crate::boot_root::encode_assembler_boot_provisioning_startup_data(
+            shared::system_boot::ASSEMBLER_ENTRY_CONTRACT_ID,
+            base.bootstrap_catalog_binding(),
+            &trust,
+        )
+        .unwrap();
+        for system_side in [true, false] {
+            let changed = reapproved_startup(
+                system_side,
+                &[(if system_side { 8 } else { 3 }, startup.clone())],
+            );
+            let (system, normal) = if system_side {
+                (changed, fixture(false, &[]))
+            } else {
+                (fixture(true, &[]), changed)
+            };
+            let manifest = machine_for(make_topology(system.approved, normal.approved));
+            assert_eq!(
+                provisioning_source(&system, &normal, manifest, 7),
+                Err(M1BootSourceEncodeError::ApprovalMismatch)
+            );
+        }
+    }
+}
+
+#[test]
 fn approved_source_accepts_joint_reapproved_catalog_and_full_trust_roster() {
     let system = fixture(true, &[]);
     let normal = fixture(false, &[]);
@@ -338,6 +386,7 @@ fn approved_source_accepts_joint_reapproved_catalog_and_full_trust_roster() {
     let assembler = crate::boot_root::encode_assembler_boot_provisioning_startup_data(
         shared::system_boot::ASSEMBLER_ENTRY_CONTRACT_ID,
         binding,
+        &trust,
     )
     .unwrap();
     let system = reapproved_startup(true, &[(7, package), (8, assembler.clone())]);

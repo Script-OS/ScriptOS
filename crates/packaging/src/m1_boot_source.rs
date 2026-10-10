@@ -354,6 +354,12 @@ fn validate_manifest_boot_provisioning(
     };
     let mismatch = || M1BootSourceEncodeError::ApprovalMismatch;
     let bundle = BootBundleView::parse(bytes)?;
+    let policy = manifest.provenance_policy();
+    let mut expected = [0; STARTUP_PROVENANCE_TRUST_HEADER_BYTES
+        + MAX_TRUSTED_PROVENANCE_KEYS * STARTUP_PROVENANCE_TRUST_KEY_BYTES];
+    let len = policy
+        .write_preimage_component(&mut expected)
+        .map_err(|_| mismatch())?;
     for (index, role) in approved.roles().iter().copied().enumerate() {
         if !matches!(role, M1BootEntryRole::Package | M1BootEntryRole::Assembler) {
             continue;
@@ -363,23 +369,12 @@ fn validate_manifest_boot_provisioning(
         let startup = plan
             .validate_image_bytes((index * 4 + 3) as u32, bundle.object_bytes(index * 4 + 3)?)
             .map_err(|_| mismatch())?;
-        let binding = match role {
+        let input = match role {
             M1BootEntryRole::Package => {
                 let input = startup
                     .package_boot_provisioning()
                     .map_err(|_| mismatch())?;
-                let policy = manifest.provenance_policy();
-                let mut expected = [0; STARTUP_PROVENANCE_TRUST_HEADER_BYTES
-                    + MAX_TRUSTED_PROVENANCE_KEYS * STARTUP_PROVENANCE_TRUST_KEY_BYTES];
-                let len = policy
-                    .write_preimage_component(&mut expected)
-                    .map_err(|_| mismatch())?;
-                if input.trust_policy_epoch() != policy.epoch()
-                    || input.trust_roster() != &expected[STARTUP_PROVENANCE_TRUST_HEADER_BYTES..len]
-                {
-                    return Err(mismatch());
-                }
-                input.binding()
+                input
             }
             M1BootEntryRole::Assembler => {
                 let input = startup
@@ -408,11 +403,14 @@ fn validate_manifest_boot_provisioning(
                         return Err(mismatch());
                     }
                 }
-                input.binding()
+                input.package_inputs()
             }
             _ => unreachable!(),
         };
-        if binding != manifest.bootstrap_catalog_binding() {
+        if input.binding() != manifest.bootstrap_catalog_binding()
+            || input.trust_policy_epoch() != policy.epoch()
+            || input.trust_roster() != &expected[STARTUP_PROVENANCE_TRUST_HEADER_BYTES..len]
+        {
             return Err(mismatch());
         }
     }
@@ -1090,8 +1088,16 @@ pub(crate) mod tests {
             )
             .unwrap()
         } else if (root_count == 9 && index == 8) || (root_count == 4 && index == 3) {
-            crate::boot_root::encode_assembler_boot_provisioning_startup_data(entry, binding)
-                .unwrap()
+            crate::boot_root::encode_assembler_boot_provisioning_startup_data(
+                entry,
+                binding,
+                &crate::boot_root::encode_provenance_trust_preimage(
+                    crate::qemu_virt_m1_c3::PROVENANCE_TRUST_POLICY_EPOCH,
+                    &crate::qemu_virt_m1_c3::TRUSTED_PROVENANCE_KEYS,
+                )
+                .unwrap(),
+            )
+            .unwrap()
         } else {
             encode_no_environment_startup_data(entry).unwrap()
         };
@@ -1597,6 +1603,11 @@ pub(crate) mod tests {
                     encode_assembler_boot_provisioning_startup_data(
                         ASSEMBLER_ENTRY_CONTRACT_ID,
                         binding,
+                        &crate::boot_root::encode_provenance_trust_preimage(
+                            crate::qemu_virt_m1_c3::PROVENANCE_TRUST_POLICY_EPOCH,
+                            &crate::qemu_virt_m1_c3::TRUSTED_PROVENANCE_KEYS,
+                        )
+                        .unwrap(),
                     )
                     .unwrap(),
                 ),

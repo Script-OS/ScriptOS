@@ -37,6 +37,20 @@ Package 继续按需 Commit 原有 2 MiB heap arena。启动 producer 的原 per
 
 ## 验证和开放项
 
+Assembler 的当前 provenance 输入沿原机器批准的 RootImage/StartupData 交付，与
+Package 共用完整 CatalogBinding/epoch/key roster 视图和同一 canonical trust encoder。
+最终 Manifest 对两侧实际 StartupData 逐字核同一独立 policy；compiler profile 和
+Ready 摘要不复制另一份 trust owner。`kind=2` 的旧固定 376-byte 尾区硬切为
+catalog/source prefix 加完整 trust preimage，见 [ABI v14 §4](../../../docs/interfaces/kernel-abi/native-abi-v14.0.md)。
+
+生产 Assembler client 在原 outer end 和 32768-call 计数下先核全部 content bytes，
+结束 record/manifest 借用后复用同一 private scratch 保存完整、不超过 64 KiB 的
+provenance blob。任意短 range copy 仍按原 offset/total/hash 和 custody 门累计；再按
+record 的非零 attestation_count 检查每个 512-byte slot 的 current epoch、独立 roster、
+exact manifest revision、签名和原严格 slot 字节序。历史 record policy 不参与选择
+current trust。本接点只产生内容/签名事实；完整 graph 和 namespace 重建、参与者
+覆盖、Assembly/exact target 和实际普通启动仍沿原后续检查器推进。
+
 保留 wire/角色/来源/Ref/record/mapping/current-trust/长度漂移/窗口/terminal 正反门，运行真正的 provider/client 与 kernel grant/bulk 接点，再以实际机器 producer 和 SYSTEM guest 验证新读取。范围只关闭 Package immutable input 读取与完整性；完整独立 composition evidence、source→checked Action/LoadPlan、闭包强保留、整图预算、Assembly/exact target、machine grant、普通 MM Prepared/Start、NORMAL 及 M1 继续开放。SOSWSEL2 workspace finals 不作为自身独立 evidence。
 
 本次共用实现的实际 host、RV64 producer、静态 HS 栈门和失败 guest 见[实施检查点](evidence/20261008-f1-package-content-input.md)。新 producer 的 SYSTEM 启动映射为 1947 页，不能沿用旧容量诊断的 1909 页。该实施检查点当时尚未通过首次严格门，未运行同盘重启；当前窄门验收见下文2.1.2r，完整task 2.1.2仍保持开放。

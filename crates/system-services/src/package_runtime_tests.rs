@@ -1109,7 +1109,8 @@ fn boot_selector_reads_package_kind_and_rejects_absent_or_cross_kind() {
     assert_eq!(selector.key_count(), 1);
 
     let mut assembler_payload = binding.to_bytes().to_vec();
-    assembler_payload.resize(shared::startup_abi::ASSEMBLER_PROVISIONING_BYTES, 0);
+    assembler_payload.resize(shared::startup_abi::ASSEMBLER_PROVISIONING_PREFIX_BYTES, 0);
+    assembler_payload.extend_from_slice(&provenance_preimage());
     let assembler = startup(
         PACKAGE_ENTRY_CONTRACT_ID,
         STARTUP_PROVISIONING_KIND_ASSEMBLER,

@@ -553,6 +553,7 @@ fn m1_system_real_elfs_build_and_export_all_nine_local_artifacts() {
         },
         provenance(&key),
         CatalogBinding::new([4; 32], [5; 32], 146, [6; 32]).unwrap(),
+        &trusted,
         raw,
     )
     .unwrap();

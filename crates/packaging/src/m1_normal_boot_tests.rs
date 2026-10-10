@@ -110,6 +110,11 @@ fn assembler_startup_floor_is_shared_and_rejects_invalid_selectors() {
         let bytes = encode_assembler_boot_provisioning_startup_data(
             ASSEMBLER_ENTRY_CONTRACT_ID,
             catalog(catalog_bytes),
+            &crate::boot_root::encode_provenance_trust_preimage(
+                crate::qemu_virt_m1_c3::PROVENANCE_TRUST_POLICY_EPOCH,
+                &crate::qemu_virt_m1_c3::TRUSTED_PROVENANCE_KEYS,
+            )
+            .unwrap(),
         )
         .unwrap();
         for system in [true, false] {
@@ -124,12 +129,24 @@ fn assembler_startup_floor_is_shared_and_rejects_invalid_selectors() {
             );
         }
     }
-    let valid =
-        encode_assembler_boot_provisioning_startup_data(ASSEMBLER_ENTRY_CONTRACT_ID, catalog(146))
-            .unwrap();
+    let valid = encode_assembler_boot_provisioning_startup_data(
+        ASSEMBLER_ENTRY_CONTRACT_ID,
+        catalog(146),
+        &crate::boot_root::encode_provenance_trust_preimage(
+            crate::qemu_virt_m1_c3::PROVENANCE_TRUST_POLICY_EPOCH,
+            &crate::qemu_virt_m1_c3::TRUSTED_PROVENANCE_KEYS,
+        )
+        .unwrap(),
+    )
+    .unwrap();
     let wrong_entry = encode_assembler_boot_provisioning_startup_data(
         EntryContractId::new([0x79; 16]).unwrap(),
         catalog(146),
+        &crate::boot_root::encode_provenance_trust_preimage(
+            crate::qemu_virt_m1_c3::PROVENANCE_TRUST_POLICY_EPOCH,
+            &crate::qemu_virt_m1_c3::TRUSTED_PROVENANCE_KEYS,
+        )
+        .unwrap(),
     )
     .unwrap();
     let no_selector = encode_no_environment_startup_data(ASSEMBLER_ENTRY_CONTRACT_ID).unwrap();
@@ -140,12 +157,19 @@ fn assembler_startup_floor_is_shared_and_rejects_invalid_selectors() {
     let offset = with_argv.len() as u16;
     with_argv.extend_from_slice(&catalog(146).to_bytes());
     with_argv.resize(with_argv.len() + shared::boot_native_source::BYTES, 0);
+    with_argv.extend_from_slice(
+        &crate::boot_root::encode_provenance_trust_preimage(
+            crate::qemu_virt_m1_c3::PROVENANCE_TRUST_POLICY_EPOCH,
+            &crate::qemu_virt_m1_c3::TRUSTED_PROVENANCE_KEYS,
+        )
+        .unwrap(),
+    );
     let total = with_argv.len() as u32;
     with_argv[16..20].copy_from_slice(&total.to_le_bytes());
     with_argv[120..124].copy_from_slice(&STARTUP_PROVISIONING_KIND_ASSEMBLER.to_le_bytes());
     with_argv[124..126].copy_from_slice(&offset.to_le_bytes());
-    with_argv[126..128]
-        .copy_from_slice(&(shared::startup_abi::ASSEMBLER_PROVISIONING_BYTES as u16).to_le_bytes());
+    let payload_bytes = (with_argv.len() - offset as usize) as u16;
+    with_argv[126..128].copy_from_slice(&payload_bytes.to_le_bytes());
     let mut with_environment = valid.clone();
     with_environment[12..16].copy_from_slice(&STARTUP_DATA_FLAG_ENVIRONMENT_PRESENT.to_le_bytes());
     with_environment[56..64].copy_from_slice(&0x4000_0000u64.to_le_bytes());

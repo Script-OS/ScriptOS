@@ -554,6 +554,10 @@ struct PackageInputFixture {
 }
 
 fn input_fixture() -> PackageInputFixture {
+    input_fixture_with_provenance(INPUT_PROVENANCE.to_vec())
+}
+
+fn input_fixture_with_provenance(provenance: Vec<u8>) -> PackageInputFixture {
     use shared::{
         bootstrap_catalog::{self, Action, Catalog},
         package_manifest::{self, PackageManifest},
@@ -580,8 +584,8 @@ fn input_fixture() -> PackageInputFixture {
         })
         .collect();
     let provenance_root = RootDescriptor::new(
-        INPUT_PROVENANCE.len() as u64,
-        package_manifest::object_hash(INPUT_PROVENANCE),
+        provenance.len() as u64,
+        package_manifest::object_hash(&provenance),
         [0x77; 32],
     )
     .unwrap();
@@ -591,7 +595,8 @@ fn input_fixture() -> PackageInputFixture {
             manifest: INPUT_MANIFEST,
             objects: &roots,
             policy_component: &INPUT_POLICY,
-            attestation_count: 1,
+            attestation_count: (provenance.len() / shared::build_provenance::BUILD_PROVENANCE_BYTES)
+                as u32,
             provenance: provenance_root,
         },
         &mut record,
@@ -656,7 +661,7 @@ fn input_fixture() -> PackageInputFixture {
         revision,
         record_id,
         content,
-        provenance: INPUT_PROVENANCE.to_vec(),
+        provenance,
     }
 }
 
@@ -735,15 +740,52 @@ fn package_input_responses(fixture: &PackageInputFixture) -> Vec<Response> {
     responses
 }
 
+fn input_trusted_key() -> shared::build_provenance::TrustedProvenanceKey {
+    shared::build_provenance::TrustedProvenanceKey::from_public_key(*include_bytes!(
+        "../../packaging/tests/fixtures/native-provenance/builder.pub"
+    ))
+    .unwrap()
+}
+
+fn input_startup(
+    expected: CatalogBinding,
+    epoch: u64,
+    keys: &[shared::build_provenance::TrustedProvenanceKey],
+) -> Vec<u8> {
+    let mut trust = vec![0; 16 + keys.len() * 64];
+    trust[..8].copy_from_slice(&epoch.to_le_bytes());
+    trust[8..12].copy_from_slice(&(keys.len() as u32).to_le_bytes());
+    for (key, row) in keys.iter().zip(trust[16..].chunks_exact_mut(64)) {
+        row[..32].copy_from_slice(&key.key_id());
+        row[32..].copy_from_slice(&key.public_key());
+    }
+    packaging::boot_root::encode_assembler_boot_provisioning_with_source(
+        shared::system_boot::ASSEMBLER_ENTRY_CONTRACT_ID,
+        expected,
+        None,
+        &trust,
+    )
+    .unwrap()
+}
+
+fn input_selector(bytes: &[u8]) -> PackageBootProvisioning<'_> {
+    shared::startup_abi::StartupDataView::parse(bytes)
+        .unwrap()
+        .assembler_boot_provisioning()
+        .unwrap()
+        .package_inputs()
+}
+
 fn check_inputs(
     expected: CatalogBinding,
     destination: &mut [u8],
     owner: *mut u8,
     fake: &mut Fake,
 ) -> Result<(), Error> {
+    let startup = input_startup(expected, 1, &[input_trusted_key()]);
     unsafe {
         check_package_inputs_with(
-            expected,
+            input_selector(&startup),
             PROCESS,
             CLOCK,
             ENDPOINT,
@@ -775,6 +817,124 @@ fn package_inputs_bind_publication_and_check_every_fragmented_content_and_proof_
         &fixture.provenance[fixture.provenance.len() - final_fragment..]
     );
     assert!(page.0[final_fragment..].iter().all(|byte| *byte == 0));
+}
+
+#[test]
+fn package_inputs_verify_every_slot_under_independent_current_policy() {
+    use ed25519_dalek::{Signer, SigningKey};
+    use shared::build_provenance::*;
+    let extra = SigningKey::from_bytes(&[0x9a; 32]);
+    let extra_key =
+        TrustedProvenanceKey::from_public_key(extra.verifying_key().to_bytes()).unwrap();
+    let mut keys = [input_trusted_key(), extra_key];
+    keys.sort_by_key(|key| key.key_id());
+    let payload = BuildProvenanceView::parse(INPUT_PROVENANCE)
+        .unwrap()
+        .payload();
+    let signed = |payload| {
+        let prefix = encode_build_provenance_signed_prefix(payload, extra_key.key_id()).unwrap();
+        encode_build_provenance_attestation(prefix, extra.sign(&prefix).to_bytes()).unwrap()
+    };
+    let second = signed(payload);
+    let mut slots = [INPUT_PROVENANCE.to_vec(), second.to_vec()];
+    slots.sort();
+    let check = |slots: &[Vec<u8>], epoch, keys: &[TrustedProvenanceKey]| {
+        let fixture = input_fixture_with_provenance(slots.concat());
+        let mut page = Page([0; WINDOW_BYTES]);
+        let owner = page.0.as_mut_ptr();
+        let mut destination = vec![0; shared::package_record::MAX_BYTES];
+        let mut fake = Fake::new(owner, package_input_responses(&fixture));
+        let startup = input_startup(fixture.expected, epoch, keys);
+        let result = unsafe {
+            check_package_inputs_with(
+                input_selector(&startup),
+                PROCESS,
+                CLOCK,
+                ENDPOINT,
+                BUFFER,
+                owner,
+                1_000_000,
+                &mut destination,
+                &mut |call| fake.run(call),
+            )
+        };
+        // Publication/record/content/proof hashes are consistent even in negative controls.
+        assert!(fake.responses.is_empty());
+        assert!(fake.active.is_none());
+        result
+    };
+    check(&slots, 1, &keys).unwrap();
+    assert_eq!(
+        check(&slots, 2, &keys),
+        Err(Error::Provenance(
+            BuildProvenanceError::TrustPolicyEpochMismatch
+        ))
+    );
+    assert_eq!(
+        check(&slots, 1, &[input_trusted_key()]),
+        Err(Error::Provenance(BuildProvenanceError::UnknownSigningKey))
+    );
+    let mut wrong_epoch = payload;
+    wrong_epoch.trust_policy_epoch += 1;
+    let mut wrong_revision = payload;
+    wrong_revision.package_revision_digest[0] ^= 1;
+    for (bad, error) in [
+        (
+            signed(wrong_epoch),
+            BuildProvenanceError::TrustPolicyEpochMismatch,
+        ),
+        (
+            signed(wrong_revision),
+            BuildProvenanceError::PackageRevisionMismatch,
+        ),
+        (
+            {
+                let mut bad = second;
+                bad[BUILD_PROVENANCE_SIGNATURE_OFFSET] ^= 1;
+                bad
+            },
+            BuildProvenanceError::SignatureMismatch,
+        ),
+    ] {
+        let mut changed = [INPUT_PROVENANCE.to_vec(), bad.to_vec()];
+        changed.sort();
+        assert_eq!(check(&changed, 1, &keys), Err(Error::Provenance(error)));
+    }
+    assert_eq!(
+        check(&[slots[0].clone(), slots[0].clone()], 1, &keys),
+        Err(Error::Body)
+    );
+    slots.reverse();
+    assert_eq!(check(&slots, 1, &keys), Err(Error::Body));
+}
+
+#[test]
+fn package_input_noncanonical_policy_key_id_stops_before_any_kernel_call() {
+    let fixture = input_fixture();
+    let mut startup = input_startup(fixture.expected, 1, &[input_trusted_key()]);
+    startup[shared::startup_abi::STARTUP_DATA_HEADER_BYTES
+        + shared::startup_abi::ASSEMBLER_PROVISIONING_PREFIX_BYTES
+        + 16] ^= 1;
+    let mut page = Page([0; WINDOW_BYTES]);
+    let owner = page.0.as_mut_ptr();
+    let mut destination = vec![0xa5; shared::package_record::MAX_BYTES];
+    let mut fake = Fake::new(owner, Vec::new());
+    let result = unsafe {
+        check_package_inputs_with(
+            input_selector(&startup),
+            PROCESS,
+            CLOCK,
+            ENDPOINT,
+            BUFFER,
+            owner,
+            1_000_000,
+            &mut destination,
+            &mut |call| fake.run(call),
+        )
+    };
+    assert_eq!(result, Err(Error::Body));
+    assert!(fake.events.is_empty());
+    assert!(destination.iter().all(|byte| *byte == 0xa5));
 }
 
 #[test]
@@ -893,9 +1053,10 @@ fn package_input_epoch_change_or_deadline_expiry_stops_before_a_new_start() {
         let mut destination = vec![0; shared::package_record::MAX_BYTES];
         let mut fake = Fake::new(owner, responses);
         let mut clock_index = 0;
+        let startup = input_startup(fixture.expected, 1, &[input_trusted_key()]);
         let result = unsafe {
             check_package_inputs_with(
-                fixture.expected,
+                input_selector(&startup),
                 PROCESS,
                 CLOCK,
                 ENDPOINT,

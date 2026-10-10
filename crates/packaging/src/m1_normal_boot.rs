@@ -94,6 +94,7 @@ pub fn build_m1_normal_root_artifacts(
         },
         assembler,
         catalog,
+        provenance_keys,
         assembler_profile,
     )
     .map_err(|_| invalid(3))?;
@@ -192,9 +193,16 @@ impl M1NormalRootArtifacts {
         epoch: u64,
         keys: &[TrustedProvenanceKey],
     ) -> Result<(), BootBundleAssemblyError> {
-        if keys
-            .windows(2)
-            .any(|pair| pair[0].key_id() >= pair[1].key_id())
+        let roster = self.assembler.trust_roster();
+        if self.assembler.provenance_trust_epoch() != epoch
+            || roster.len() != keys.len() * 64
+            || keys
+                .iter()
+                .zip(roster.chunks_exact(64))
+                .any(|(key, row)| row[..32] != key.key_id() || row[32..] != key.public_key())
+            || keys
+                .windows(2)
+                .any(|pair| pair[0].key_id() >= pair[1].key_id())
         {
             return Err(BootBundleAssemblyError::InvalidArtifactProfile);
         }

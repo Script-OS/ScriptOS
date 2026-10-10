@@ -12,7 +12,7 @@ use shared::{
         ROOT_LOADER_POLICY_REVISION, ROOT_PAGE_BYTES, ROOT_STARTUP_ABI_REVISION,
     },
     bootstrap_catalog::CatalogBinding,
-    build_provenance::{BuildProvenanceView, BUILD_PROVENANCE_BYTES},
+    build_provenance::{BuildProvenanceView, TrustedProvenanceKey, BUILD_PROVENANCE_BYTES},
     kernel_abi::{ExecutionClass, TrapAbiClass, KERNEL_ABI_REVISION},
     startup_abi::{EntryContractId, StartupEnvironment},
     system_boot::{
@@ -26,7 +26,7 @@ use shared::{
 use crate::{
     boot_root::{
         encode_assembler_boot_provisioning_with_source, encode_execution_context,
-        encode_initial_handle_plan, BootRootEncodeError,
+        encode_initial_handle_plan, encode_provenance_trust_preimage, BootRootEncodeError,
     },
     qemu_virt_m1_c3 as machine,
     root_elf::{
@@ -64,6 +64,7 @@ pub struct AssemblerRootArtifact {
     bulk_profiles: [MachineBulkBufferWindowProfile; 2],
     mapping_indices: [u32; 2],
     catalog_binding: CatalogBinding,
+    provenance_trust_preimage: Vec<u8>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -102,8 +103,9 @@ pub fn build_assembler_root_artifact(
     policy: AssemblerRootBuildPolicy,
     provenance: SystemRootBuildProvenance<'_>,
     catalog: CatalogBinding,
+    provenance_keys: &[TrustedProvenanceKey],
 ) -> Result<AssemblerRootArtifact, AssemblerRootBuildError> {
-    build_assembler_root_objects(elf, policy, provenance, catalog, None)
+    build_assembler_root_objects(elf, policy, provenance, catalog, provenance_keys, None)
 }
 
 /// Build the SYSTEM preparation seed at local index 8/object 35 from the same checked
@@ -113,6 +115,7 @@ pub fn build_m1_system_assembler_root_artifact(
     policy: AssemblerRootBuildPolicy,
     provenance: SystemRootBuildProvenance<'_>,
     catalog: CatalogBinding,
+    provenance_keys: &[TrustedProvenanceKey],
     profile: M1RawStoreRootBuildProfile,
 ) -> Result<AssemblerRootArtifact, AssemblerRootBuildError> {
     let role = profile
@@ -121,7 +124,7 @@ pub fn build_m1_system_assembler_root_artifact(
         .root_role_id;
     let profile = M1AssemblerRootBuildProfile::new(profile, true, role)
         .ok_or(AssemblerRootBuildError::InvalidPolicy)?;
-    build_m1_assembler_root_artifact(elf, policy, provenance, catalog, profile)
+    build_m1_assembler_root_artifact(elf, policy, provenance, catalog, provenance_keys, profile)
 }
 
 /// Produce one SYSTEM or NORMAL preparation seed from explicit pre-kernel machine input.
@@ -131,13 +134,21 @@ pub fn build_m1_assembler_root_artifact(
     policy: AssemblerRootBuildPolicy,
     provenance: SystemRootBuildProvenance<'_>,
     catalog: CatalogBinding,
+    provenance_keys: &[TrustedProvenanceKey],
     profile: M1AssemblerRootBuildProfile,
 ) -> Result<AssemblerRootArtifact, AssemblerRootBuildError> {
     let index = if profile.system() { 8 } else { 3 };
     if policy.root_image_bytes_object != index * 4 + 3 {
         return Err(AssemblerRootBuildError::InvalidPolicy);
     }
-    build_assembler_root_objects(elf, policy, provenance, catalog, Some(profile))
+    build_assembler_root_objects(
+        elf,
+        policy,
+        provenance,
+        catalog,
+        provenance_keys,
+        Some(profile),
+    )
 }
 
 fn build_assembler_root_objects(
@@ -145,6 +156,7 @@ fn build_assembler_root_objects(
     policy: AssemblerRootBuildPolicy,
     provenance: SystemRootBuildProvenance<'_>,
     catalog: CatalogBinding,
+    provenance_keys: &[TrustedProvenanceKey],
     m1_profile: Option<M1AssemblerRootBuildProfile>,
 ) -> Result<AssemblerRootArtifact, AssemblerRootBuildError> {
     if policy.stack_bytes < ROOT_PAGE_BYTES
@@ -180,10 +192,14 @@ fn build_assembler_root_objects(
             ASSEMBLER_START_AFTER_MASK,
         ),
     };
+    let provenance_trust_preimage =
+        encode_provenance_trust_preimage(provenance.trust_policy_epoch, provenance_keys)
+            .map_err(|_| AssemblerRootBuildError::InvalidPolicy)?;
     let startup_data = encode_assembler_boot_provisioning_with_source(
         ASSEMBLER_ENTRY_CONTRACT_ID,
         catalog,
         source,
+        &provenance_trust_preimage,
     )?;
     let package_revision_digest = system_root_package_revision_digest(
         elf,
@@ -237,6 +253,7 @@ fn build_assembler_root_objects(
         bulk_profiles,
         mapping_indices,
         catalog_binding: catalog,
+        provenance_trust_preimage,
         build_provenance_attestation: build_provenance_attestation(
             package_revision_digest,
             provenance,
@@ -254,6 +271,12 @@ fn build_assembler_root_objects(
 }
 
 impl AssemblerRootArtifact {
+    pub fn provenance_trust_epoch(&self) -> u64 {
+        u64::from_le_bytes(self.provenance_trust_preimage[..8].try_into().unwrap())
+    }
+    pub fn trust_roster(&self) -> &[u8] {
+        &self.provenance_trust_preimage[16..]
+    }
     pub fn package_revision_digest(&self) -> [u8; 32] {
         self.package_revision_digest
     }
@@ -374,7 +397,10 @@ impl AssemblerRootArtifact {
         let provisioned = startup
             .assembler_boot_provisioning()
             .map_err(|_| AssemblerRootBuildError::InvalidPlan)?;
+        let package = provisioned.package_inputs();
         if provisioned.binding() != self.catalog_binding
+            || package.trust_policy_epoch().to_le_bytes() != self.provenance_trust_preimage[..8]
+            || package.trust_roster() != &self.provenance_trust_preimage[16..]
             || provisioned.source_selection()
                 != self.m1_build_profile.and_then(|p| p.source_selection())
             || provisioned.source_selection().is_some_and(|source| {

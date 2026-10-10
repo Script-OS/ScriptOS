@@ -163,7 +163,7 @@ mod native {
             )
             .unwrap_or_else(|_| fail(Stage::Source, KernelStatus::WrongState));
             let result = crate::assembler_catalog::check_package_inputs_with(
-                expected,
+                selector.package_inputs(),
                 process,
                 clock,
                 package,
@@ -229,7 +229,7 @@ mod native {
             let destination = core::slice::from_raw_parts_mut(gva as *mut u8, SCRATCH_BYTES);
             destination.fill(0);
             crate::assembler_catalog::check_package_inputs_with(
-                expected,
+                selector.package_inputs(),
                 process,
                 clock,
                 package,

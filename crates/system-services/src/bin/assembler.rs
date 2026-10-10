@@ -180,7 +180,7 @@ mod native {
         // owned. prepare_inputs returns only value facts; no payload borrow survives this call.
         let preparation = unsafe {
             prepare_inputs(
-                expected,
+                selector.package_inputs(),
                 source,
                 buffers,
                 [catalog_page, raw_page],
@@ -243,12 +243,13 @@ mod native {
     // End all temporary business borrows before the caller decommits the heap payload.
     #[inline(never)]
     fn prepare_inputs(
-        expected: shared::bootstrap_catalog::CatalogBinding,
+        inputs: shared::startup_abi::PackageBootProvisioning<'_>,
         source: Option<shared::boot_native_source::BootNativeSourceSelection>,
         buffers: [shared::kernel_abi::RawHandle; 2],
         pages: [*mut u8; 2],
         destination: &mut [u8],
     ) -> Result<assembler_raw::PersistedPreparation, assembler_prepare::Error> {
+        let expected = inputs.binding();
         let preparation = unsafe {
             assembler_prepare::prepare(
                 expected,
@@ -271,7 +272,7 @@ mod native {
             }
             .map_err(assembler_prepare::Error::BootSource)?;
             unsafe {
-                assembler_catalog::check_package_inputs(expected, buffers[0], pages[0], destination)
+                assembler_catalog::check_package_inputs(inputs, buffers[0], pages[0], destination)
             }
             .map_err(assembler_prepare::Error::PackageContent)?;
         }

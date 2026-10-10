@@ -488,8 +488,14 @@ fn startup_check_matches_id_environment_and_rejects_boot_provisioning() {
                     .unwrap();
             let mut provisioned = startup.to_vec();
             provisioned.extend_from_slice(&binding.to_bytes());
-            let provisioning_bytes = shared::startup_abi::ASSEMBLER_PROVISIONING_BYTES;
+            let provisioning_bytes = shared::startup_abi::ASSEMBLER_PROVISIONING_PREFIX_BYTES;
             provisioned.resize(128 + provisioning_bytes, 0);
+            let mut trust = [0u8; 80];
+            trust[..8].copy_from_slice(&7u64.to_le_bytes());
+            trust[8..12].copy_from_slice(&1u32.to_le_bytes());
+            trust[16..].fill(1);
+            provisioned.extend_from_slice(&trust);
+            let provisioning_bytes = provisioning_bytes + trust.len();
             provisioned[16..20].copy_from_slice(&((128 + provisioning_bytes) as u32).to_le_bytes());
             provisioned[120..124].copy_from_slice(&2u32.to_le_bytes());
             provisioned[124..126].copy_from_slice(&128u16.to_le_bytes());

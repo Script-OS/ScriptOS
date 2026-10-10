@@ -20,7 +20,7 @@ pub const STARTUP_MAPPING_ALIGNMENT: u64 = 4096;
 pub const STARTUP_PROVISIONING_KIND_ABSENT: u32 = 0;
 pub const STARTUP_PROVISIONING_KIND_PACKAGE: u32 = 1;
 pub const STARTUP_PROVISIONING_KIND_ASSEMBLER: u32 = 2;
-pub const ASSEMBLER_PROVISIONING_BYTES: usize =
+pub const ASSEMBLER_PROVISIONING_PREFIX_BYTES: usize =
     CATALOG_BINDING_BYTES + crate::boot_native_source::BYTES;
 pub const STARTUP_PROVENANCE_TRUST_HEADER_BYTES: usize = 16;
 pub const STARTUP_PROVENANCE_TRUST_KEY_BYTES: usize = 64;
@@ -33,7 +33,7 @@ const _: () = {
             <= STARTUP_DATA_MAX_BYTES
     );
     assert!(
-        CATALOG_BINDING_BYTES
+        ASSEMBLER_PROVISIONING_PREFIX_BYTES
             + STARTUP_PROVENANCE_TRUST_HEADER_BYTES
             + MAX_TRUSTED_PROVENANCE_KEYS * STARTUP_PROVENANCE_TRUST_KEY_BYTES
             + STARTUP_DATA_HEADER_BYTES
@@ -138,17 +138,48 @@ impl<'a> PackageBootProvisioning<'a> {
     pub const fn key_count(self) -> usize {
         self.trust_roster.len() / STARTUP_PROVENANCE_TRUST_KEY_BYTES
     }
+
+    /// Decode the complete approved roster into bounded caller storage. Only the
+    /// first `key_count()` entries are policy keys; remaining entries are padding.
+    #[cfg(feature = "boot-auth")]
+    pub fn trusted_keys(
+        self,
+    ) -> Result<
+        [crate::build_provenance::TrustedProvenanceKey; MAX_TRUSTED_PROVENANCE_KEYS],
+        StartupDataError,
+    > {
+        let decode = |row: &[u8]| {
+            crate::build_provenance::TrustedProvenanceKey::new(
+                row[..32].try_into().unwrap(),
+                row[32..].try_into().unwrap(),
+            )
+            .ok_or(StartupDataError::InvalidProvisioning)
+        };
+        let mut rows = self
+            .trust_roster
+            .chunks_exact(STARTUP_PROVENANCE_TRUST_KEY_BYTES);
+        let mut keys = [decode(rows.next().ok_or(StartupDataError::InvalidProvisioning)?)?;
+            MAX_TRUSTED_PROVENANCE_KEYS];
+        for (index, row) in rows.enumerate() {
+            keys[index + 1] = decode(row)?;
+        }
+        Ok(keys)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct AssemblerBootProvisioning {
-    binding: CatalogBinding,
+pub struct AssemblerBootProvisioning<'a> {
+    package: PackageBootProvisioning<'a>,
     source: Option<BootNativeSourceSelection>,
 }
 
-impl AssemblerBootProvisioning {
+impl<'a> AssemblerBootProvisioning<'a> {
     pub const fn binding(self) -> CatalogBinding {
-        self.binding
+        self.package.binding()
+    }
+    /// Machine-approved Package inputs. Stored records never select this policy.
+    pub const fn package_inputs(self) -> PackageBootProvisioning<'a> {
+        self.package
     }
     pub const fn source_selection(self) -> Option<BootNativeSourceSelection> {
         self.source
@@ -435,14 +466,15 @@ impl<'a> StartupDataView<'a> {
 
     pub fn assembler_boot_provisioning(
         self,
-    ) -> Result<AssemblerBootProvisioning, StartupDataError> {
+    ) -> Result<AssemblerBootProvisioning<'a>, StartupDataError> {
         let region = self
             .provisioning_region()?
             .ok_or(StartupDataError::InvalidProvisioning)?;
         if region.kind != STARTUP_PROVISIONING_KIND_ASSEMBLER {
             return Err(StartupDataError::InvalidProvisioning);
         }
-        let source_bytes = &region.bytes[CATALOG_BINDING_BYTES..];
+        let source_bytes =
+            &region.bytes[CATALOG_BINDING_BYTES..ASSEMBLER_PROVISIONING_PREFIX_BYTES];
         let source = if source_bytes.iter().all(|byte| *byte == 0) {
             None
         } else {
@@ -451,9 +483,15 @@ impl<'a> StartupDataView<'a> {
                     .map_err(|_| StartupDataError::InvalidProvisioning)?,
             )
         };
+        let (trust_policy_epoch, trust_roster) =
+            parse_provenance_trust_preimage(&region.bytes[ASSEMBLER_PROVISIONING_PREFIX_BYTES..])?;
         Ok(AssemblerBootProvisioning {
-            binding: CatalogBinding::from_bytes(&region.bytes[..CATALOG_BINDING_BYTES])
-                .map_err(|_| StartupDataError::InvalidProvisioning)?,
+            package: PackageBootProvisioning {
+                binding: CatalogBinding::from_bytes(&region.bytes[..CATALOG_BINDING_BYTES])
+                    .map_err(|_| StartupDataError::InvalidProvisioning)?,
+                trust_policy_epoch,
+                trust_roster,
+            },
             source,
         })
     }
@@ -461,12 +499,16 @@ impl<'a> StartupDataView<'a> {
 
 fn provisioning_len_is_canonical(kind: u32, len: usize) -> bool {
     match kind {
-        STARTUP_PROVISIONING_KIND_ASSEMBLER => len == ASSEMBLER_PROVISIONING_BYTES,
-        STARTUP_PROVISIONING_KIND_PACKAGE => {
-            if len < CATALOG_BINDING_BYTES + STARTUP_PROVENANCE_TRUST_HEADER_BYTES {
+        STARTUP_PROVISIONING_KIND_PACKAGE | STARTUP_PROVISIONING_KIND_ASSEMBLER => {
+            let prefix = if kind == STARTUP_PROVISIONING_KIND_PACKAGE {
+                CATALOG_BINDING_BYTES
+            } else {
+                ASSEMBLER_PROVISIONING_PREFIX_BYTES
+            };
+            if len < prefix + STARTUP_PROVENANCE_TRUST_HEADER_BYTES {
                 return false;
             }
-            let roster = len - CATALOG_BINDING_BYTES - STARTUP_PROVENANCE_TRUST_HEADER_BYTES;
+            let roster = len - prefix - STARTUP_PROVENANCE_TRUST_HEADER_BYTES;
             roster % STARTUP_PROVENANCE_TRUST_KEY_BYTES == 0 && {
                 let count = roster / STARTUP_PROVENANCE_TRUST_KEY_BYTES;
                 count >= 1 && count <= MAX_TRUSTED_PROVENANCE_KEYS
@@ -756,7 +798,16 @@ mod tests {
         );
 
         let mut assembler_payload = binding.to_bytes().to_vec();
-        assembler_payload.resize(ASSEMBLER_PROVISIONING_BYTES, 0);
+        assembler_payload.resize(ASSEMBLER_PROVISIONING_PREFIX_BYTES, 0);
+        assert_eq!(
+            StartupDataView::parse(&with_provisioning(
+                STARTUP_PROVISIONING_KIND_ASSEMBLER,
+                &assembler_payload,
+            ))
+            .unwrap_err(),
+            StartupDataError::InvalidProvisioning,
+        );
+        assembler_payload.extend_from_slice(&provenance_preimage());
         let assembler = with_provisioning(STARTUP_PROVISIONING_KIND_ASSEMBLER, &assembler_payload);
         assert_eq!(
             StartupDataView::parse(&with_provisioning(
@@ -771,6 +822,9 @@ mod tests {
             view.assembler_boot_provisioning().unwrap().binding(),
             binding
         );
+        let inputs = view.assembler_boot_provisioning().unwrap().package_inputs();
+        assert_eq!(inputs.trust_policy_epoch(), 7);
+        assert_eq!(inputs.trust_roster(), &provenance_preimage()[16..]);
         assert_eq!(
             view.package_boot_provisioning().unwrap_err(),
             StartupDataError::InvalidProvisioning

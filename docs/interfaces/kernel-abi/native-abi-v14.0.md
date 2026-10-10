@@ -62,3 +62,25 @@ CapacityExceeded，不据此 abort 本地 backing change，也不承诺取消后
 之间、Start后，以及错 owner/generation/consumed/terminal/epoch/deadline和组合flags。
 原 Own charge/预算、Reply不消费、无队列/附件/审计发布及 abort收束独立核验。
 源码、host和RV64静态门不代表真实 guest query或完整取消生命周期完成。
+
+## 4. Assembler BootRoot 的当前 provenance 输入
+
+本条改写 v13.0 §3 的 assembler provisioning 长度。StartupData header revision
+仍为 2，`kind=2` 尾区为 104-byte CatalogBinding、272-byte source selection、
+完整 provenance-trust preimage。source selection 的字段与全零表示 preparation-only
+的语义不变；两种 source 状态都必须携带当前信任输入。旧 376-byte 尾区拒绝。
+
+trust preimage 与 Package provisioning 共用原格式：LE epoch:u64、count:u32、
+reserved:u32=0，随后 count 个 64-byte key-id/public-key pair。epoch 非零，count
+为 1..8，完整 roster 按 key-id 严格递增；解码可信 key 时核同一 provenance domain
+派生的 key-id。尾区总长为 `376 + 16 + 64*count`，不得截断或隐含其余 policy keys。
+
+Package 和 Assembler 的实际 RootImage/StartupData 均须逐字绑定独立机器 Manifest
+的同一 epoch 与完整 roster。provider Observation、record 中的历史 policy、source
+或 attestation signer 不选择当前信任输入。Assembler 在原 Package 范围读取完成并
+核所有 content/provenance hash 后，以该独立 policy 验证全部 512-byte attestation
+slots、exact manifest revision 和原严格 slot 字节顺序。整个检查沿原 absolute end、
+epoch、调用总计数和窗口 custody；复用原 scratch，不另设读取预算或 allocator。
+
+StartupData 及签名事实不产生 composition、参与者覆盖、Assembly、LaunchAuthority
+或普通启动许可。这些来源继续由原批准和启动链认证。

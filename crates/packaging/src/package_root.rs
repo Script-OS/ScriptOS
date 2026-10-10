@@ -12,10 +12,7 @@ use shared::{
         ROOT_LOADER_POLICY_REVISION, ROOT_PAGE_BYTES, ROOT_STARTUP_ABI_REVISION,
     },
     bootstrap_catalog::CatalogBinding,
-    build_provenance::{
-        BuildProvenanceView, TrustedProvenanceKey, BUILD_PROVENANCE_BYTES,
-        MAX_TRUSTED_PROVENANCE_KEYS,
-    },
+    build_provenance::{BuildProvenanceView, TrustedProvenanceKey, BUILD_PROVENANCE_BYTES},
     kernel_abi::{ExecutionClass, TrapAbiClass, KERNEL_ABI_REVISION},
     memory_security::MemorySecurityClass,
     startup_abi::{EntryContractId, StartupEnvironment},
@@ -178,12 +175,14 @@ fn build_package_root_objects(
             PACKAGE_START_AFTER_MASK,
         ),
     };
-    let provenance_trust_roster = provenance_trust_roster_bytes(provenance_keys)?;
-    let startup_data = encode_package_boot_provisioning_startup_data(
-        PACKAGE_ENTRY_CONTRACT_ID,
-        catalog,
-        &provenance_trust_preimage(provenance.trust_policy_epoch, &provenance_trust_roster)?,
-    )?;
+    let trust = crate::boot_root::encode_provenance_trust_preimage(
+        provenance.trust_policy_epoch,
+        provenance_keys,
+    )
+    .map_err(|_| PackageRootBuildError::InvalidPolicy)?;
+    let provenance_trust_roster = trust[16..].to_vec();
+    let startup_data =
+        encode_package_boot_provisioning_startup_data(PACKAGE_ENTRY_CONTRACT_ID, catalog, &trust)?;
     let package_revision_digest =
         system_root_package_revision_digest(elf, PACKAGE_ENTRY_CONTRACT_ID, ready_contract_digest)?;
     let root = build_package_root_elf_artifact(
@@ -464,37 +463,6 @@ impl PackageRootArtifact {
             entry_contract: self.entry_contract(),
         })
     }
-}
-
-fn provenance_trust_roster_bytes(
-    keys: &[TrustedProvenanceKey],
-) -> Result<Vec<u8>, PackageRootBuildError> {
-    if keys.is_empty()
-        || keys.len() > MAX_TRUSTED_PROVENANCE_KEYS
-        || keys
-            .windows(2)
-            .any(|pair| pair[0].key_id() >= pair[1].key_id())
-    {
-        return Err(PackageRootBuildError::InvalidPolicy);
-    }
-    let mut roster = vec![0u8; keys.len() * 64];
-    for (key, row) in keys.iter().zip(roster.chunks_exact_mut(64)) {
-        row[..32].copy_from_slice(&key.key_id());
-        row[32..].copy_from_slice(&key.public_key());
-    }
-    Ok(roster)
-}
-
-fn provenance_trust_preimage(epoch: u64, roster: &[u8]) -> Result<Vec<u8>, PackageRootBuildError> {
-    if epoch == 0 || roster.is_empty() || roster.len() % 64 != 0 {
-        return Err(PackageRootBuildError::InvalidPolicy);
-    }
-    let count = roster.len() / 64;
-    let mut bytes = vec![0u8; 16 + roster.len()];
-    bytes[..8].copy_from_slice(&epoch.to_le_bytes());
-    bytes[8..12].copy_from_slice(&(count as u32).to_le_bytes());
-    bytes[16..].copy_from_slice(roster);
-    Ok(bytes)
 }
 
 #[cfg(test)]

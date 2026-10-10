@@ -126,18 +126,26 @@ pub fn encode_package_boot_provisioning_startup_data(
     )
 }
 
-/// Assembler provisioning hard cut: catalog binding plus an optional exact source selection.
+/// Assembler input: catalog binding, optional exact source, then the same complete
+/// current provenance policy supplied independently to Package.
 pub fn encode_assembler_boot_provisioning_startup_data(
     entry_contract: EntryContractId,
     binding: CatalogBinding,
+    provenance_trust_preimage: &[u8],
 ) -> Result<Vec<u8>, BootRootEncodeError> {
-    encode_assembler_boot_provisioning_with_source(entry_contract, binding, None)
+    encode_assembler_boot_provisioning_with_source(
+        entry_contract,
+        binding,
+        None,
+        provenance_trust_preimage,
+    )
 }
 
 pub fn encode_assembler_boot_provisioning_with_source(
     entry_contract: EntryContractId,
     binding: CatalogBinding,
     source: Option<shared::boot_native_source::BootNativeSourceSelection>,
+    provenance_trust_preimage: &[u8],
 ) -> Result<Vec<u8>, BootRootEncodeError> {
     let mut payload = binding.to_bytes().to_vec();
     payload.extend_from_slice(
@@ -145,11 +153,38 @@ pub fn encode_assembler_boot_provisioning_with_source(
             .map(|s| s.to_bytes())
             .unwrap_or([0; shared::boot_native_source::BYTES]),
     );
+    payload.extend_from_slice(provenance_trust_preimage);
     encode_no_environment_startup_data_with_provisioning(
         entry_contract,
         STARTUP_PROVISIONING_KIND_ASSEMBLER,
         &payload,
     )
+}
+
+/// Canonical public trust input shared by the Package and Assembler root builders.
+pub(crate) fn encode_provenance_trust_preimage(
+    epoch: u64,
+    keys: &[shared::build_provenance::TrustedProvenanceKey],
+) -> Result<Vec<u8>, BootRootEncodeError> {
+    if epoch == 0
+        || keys.is_empty()
+        || keys.len() > shared::build_provenance::MAX_TRUSTED_PROVENANCE_KEYS
+        || keys
+            .windows(2)
+            .any(|pair| pair[0].key_id() >= pair[1].key_id())
+    {
+        return Err(BootRootEncodeError::Decode(
+            BootRootPlanError::InvalidStartupData,
+        ));
+    }
+    let mut bytes = vec![0u8; 16 + keys.len() * 64];
+    bytes[..8].copy_from_slice(&epoch.to_le_bytes());
+    bytes[8..12].copy_from_slice(&(keys.len() as u32).to_le_bytes());
+    for (key, row) in keys.iter().zip(bytes[16..].chunks_exact_mut(64)) {
+        row[..32].copy_from_slice(&key.key_id());
+        row[32..].copy_from_slice(&key.public_key());
+    }
+    Ok(bytes)
 }
 
 fn encode_no_environment_startup_data_with_provisioning(
@@ -530,8 +565,12 @@ mod tests {
         assert_eq!(provisioned.binding(), binding);
         assert_eq!(provisioned.trust_policy_epoch(), 7);
 
-        let assembler =
-            encode_assembler_boot_provisioning_startup_data(test_entry(), binding).unwrap();
+        let assembler = encode_assembler_boot_provisioning_startup_data(
+            test_entry(),
+            binding,
+            &test_policy_preimage(),
+        )
+        .unwrap();
         assert_eq!(
             StartupDataView::parse(&assembler)
                 .unwrap()

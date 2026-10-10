@@ -250,10 +250,12 @@ pub(crate) fn validate_c4_generation_inputs(
     let len = policy
         .write_preimage_component(&mut expected)
         .map_err(|_| C4ProfileError::InvalidProvenancePolicy)?;
-    if package_input.trust_policy_epoch() != policy.epoch()
-        || package_input.trust_roster() != &expected[STARTUP_PROVENANCE_TRUST_HEADER_BYTES..len]
-    {
-        return Err(C4ProfileError::InvalidProvenancePolicy);
+    for input in [package_input, assembler_input.package_inputs()] {
+        if input.trust_policy_epoch() != policy.epoch()
+            || input.trust_roster() != &expected[STARTUP_PROVENANCE_TRUST_HEADER_BYTES..len]
+        {
+            return Err(C4ProfileError::InvalidProvenancePolicy);
+        }
     }
     let attestations = [
         pm.build_provenance_attestation(),
@@ -497,6 +499,7 @@ mod tests {
                 },
                 provenance(&signing_key),
                 catalog,
+                &keys(&signing_key),
             )
             .unwrap(),
         }
@@ -900,6 +903,7 @@ mod tests {
             },
             provenance(&unknown),
             catalog(),
+            &keys(&signing_key),
         )
         .unwrap();
         with_manifest(
@@ -1047,6 +1051,21 @@ mod tests {
         let full_roster = max_provenance_roster();
         let mut full = artifacts();
         full.package = package_with_roster(&signing_key, &full_roster, 3);
+        full.assembler = build_assembler_root_artifact(
+            &crate::root_elf::tests::assembler_fixture_elf(),
+            AssemblerRootBuildPolicy {
+                root_image_bytes_object: 43,
+                stack_bytes: 256 * 1024,
+                system_workspace_id: 9,
+                workspace_generation: 7,
+                identity_policy_revision: 2,
+                charge_policy_revision: 3,
+            },
+            provenance(&signing_key),
+            catalog(),
+            &full_roster,
+        )
+        .unwrap();
         with_manifest(
             &full,
             7,
@@ -1180,6 +1199,7 @@ mod tests {
             },
             provenance(&signing_key),
             catalog(),
+            &keys(&signing_key),
         )
         .unwrap();
         with_manifest(
@@ -1228,6 +1248,7 @@ mod tests {
             },
             provenance(&untrusted),
             catalog(),
+            &provenance_keys,
         )
         .unwrap();
         for root_index in [0, PACKAGE_ROOT_INDEX, ASSEMBLER_ROOT_INDEX] {

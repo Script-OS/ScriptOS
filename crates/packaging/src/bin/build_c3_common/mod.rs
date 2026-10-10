@@ -522,6 +522,7 @@ pub(crate) fn build_machine_root_artifacts(
             &assembler_linker_script,
         ),
         catalog,
+        &packaging::qemu_virt_m1_c3::TRUSTED_PROVENANCE_KEYS,
     )
     .map_err(|error| format!("assembler root artifact rejected: {error:?}"))?;
 

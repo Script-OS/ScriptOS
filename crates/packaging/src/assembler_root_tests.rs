@@ -29,13 +29,23 @@ fn provenance<'a>(key: &'a SigningKey) -> SystemRootBuildProvenance<'a> {
     }
 }
 
+fn keys(key: &SigningKey) -> [TrustedProvenanceKey; 1] {
+    [TrustedProvenanceKey::from_public_key(key.verifying_key().to_bytes()).unwrap()]
+}
+
 fn catalog() -> CatalogBinding {
     CatalogBinding::new([1; 32], [2; 32], 146, [3; 32]).unwrap()
 }
 
 fn build(policy: AssemblerRootBuildPolicy, key: &SigningKey) -> AssemblerRootArtifact {
-    build_assembler_root_artifact(&assembler_fixture_elf(), policy, provenance(key), catalog())
-        .unwrap()
+    build_assembler_root_artifact(
+        &assembler_fixture_elf(),
+        policy,
+        provenance(key),
+        catalog(),
+        &keys(key),
+    )
+    .unwrap()
 }
 
 fn policy() -> AssemblerRootBuildPolicy {
@@ -218,8 +228,14 @@ fn deployment_and_build_history_preserve_package_identity_but_bind_their_own_fac
     assert_ne!(a.execution_context(), b.execution_context());
     let mut history = provenance(&key);
     history.source_revision_digest = [0x91; 32];
-    let c = build_assembler_root_artifact(&assembler_fixture_elf(), policy(), history, catalog())
-        .unwrap();
+    let c = build_assembler_root_artifact(
+        &assembler_fixture_elf(),
+        policy(),
+        history,
+        catalog(),
+        &keys(&key),
+    )
+    .unwrap();
     assert_eq!(a.package_revision_digest(), c.package_revision_digest());
     assert_eq!(a.plan(), c.plan());
     assert_ne!(
@@ -259,9 +275,14 @@ fn catalog_selector_changes_image_not_package_revision_and_wrong_binding_is_reje
     let key = SigningKey::from_bytes(&[0x87; 32]);
     let a = build(policy(), &key);
     let other = CatalogBinding::new([4; 32], [5; 32], 146, [6; 32]).unwrap();
-    let b =
-        build_assembler_root_artifact(&assembler_fixture_elf(), policy(), provenance(&key), other)
-            .unwrap();
+    let b = build_assembler_root_artifact(
+        &assembler_fixture_elf(),
+        policy(),
+        provenance(&key),
+        other,
+        &keys(&key),
+    )
+    .unwrap();
     assert_eq!(a.package_revision_digest(), b.package_revision_digest());
     assert_ne!(a.image(), b.image());
     assert_eq!(a.catalog_binding(), catalog());
@@ -345,8 +366,14 @@ fn malformed_policy_and_inconsistent_artifact_facts_are_rejected() {
     let mut bad = policy();
     bad.stack_bytes = 255 * 1024;
     assert_eq!(
-        build_assembler_root_artifact(&assembler_fixture_elf(), bad, provenance(&key), catalog(),)
-            .unwrap_err(),
+        build_assembler_root_artifact(
+            &assembler_fixture_elf(),
+            bad,
+            provenance(&key),
+            catalog(),
+            &keys(&key),
+        )
+        .unwrap_err(),
         AssemblerRootBuildError::InvalidPolicy
     );
     let artifact = build(policy(), &key);
@@ -424,7 +451,8 @@ fn formal_assembler_elf_is_checked_when_explicitly_supplied() {
     let elf = std::fs::read(path).expect("formal assembler ELF must remain readable");
     let key = SigningKey::from_bytes(&[0x83; 32]);
     let artifact =
-        build_assembler_root_artifact(&elf, policy(), provenance(&key), catalog()).unwrap();
+        build_assembler_root_artifact(&elf, policy(), provenance(&key), catalog(), &keys(&key))
+            .unwrap();
     let profile = artifact.machine_boot_root_profile().unwrap();
     let plan = RootImagePlanView::parse(artifact.plan()).unwrap();
     let [catalog, raw] = artifact.mapping_indices();
@@ -660,6 +688,7 @@ fn m1_system_assembler_artifact_binds_checked_profile_and_local_shape() {
         m1_assembler_policy(),
         provenance(&key),
         catalog(),
+        &keys(&key),
         profile,
     )
     .unwrap();
@@ -715,7 +744,14 @@ fn m1_system_assembler_artifact_binds_checked_profile_and_local_shape() {
     );
     assert_eq!(M1RawStoreRootBuildProfile::ELF_METADATA_BYTES, 200);
     assert!(artifact.machine_boot_root_profile().is_err());
-    assert!(build_assembler_root_artifact(&elf, policy(), provenance(&key), catalog()).is_err());
+    assert!(build_assembler_root_artifact(
+        &elf,
+        policy(),
+        provenance(&key),
+        catalog(),
+        &keys(&key),
+    )
+    .is_err());
     assert!(matches!(
         build_m1_system_assembler_root_artifact(
             &[0],
@@ -725,7 +761,8 @@ fn m1_system_assembler_artifact_binds_checked_profile_and_local_shape() {
             },
             provenance(&key),
             catalog(),
-            profile
+            &keys(&key),
+            profile,
         ),
         Err(AssemblerRootBuildError::InvalidPolicy)
     ));
@@ -741,6 +778,7 @@ fn m1_system_assembler_rejects_input_and_artifact_drift() {
         m1_assembler_policy(),
         provenance(&key),
         catalog(),
+        &keys(&key),
         profile,
     )
     .unwrap();
@@ -757,7 +795,8 @@ fn m1_system_assembler_rejects_input_and_artifact_drift() {
             m1_assembler_policy(),
             provenance(&key),
             catalog(),
-            changed
+            &keys(&key),
+            changed,
         )
         .is_err());
     }
@@ -769,7 +808,8 @@ fn m1_system_assembler_rejects_input_and_artifact_drift() {
         m1_assembler_policy(),
         provenance(&key),
         catalog(),
-        extra
+        &keys(&key),
+        extra,
     )
     .is_err());
     let changed_audit = m1_assembler_profile_with_rows(profile.raw_store().bindings(), 84);
@@ -782,7 +822,8 @@ fn m1_system_assembler_rejects_input_and_artifact_drift() {
         m1_assembler_policy(),
         provenance(&key),
         catalog(),
-        changed_audit
+        &keys(&key),
+        changed_audit,
     )
     .is_err());
     for roles in [[78, 83, 19, 41], [77, 83, 20, 41], [77, 83, 19, 42]] {
@@ -796,7 +837,8 @@ fn m1_system_assembler_rejects_input_and_artifact_drift() {
             m1_assembler_policy(),
             provenance(&key),
             catalog(),
-            changed_roles
+            &keys(&key),
+            changed_roles,
         )
         .is_err());
         assert!(artifact
@@ -815,7 +857,8 @@ fn m1_system_assembler_rejects_input_and_artifact_drift() {
         m1_assembler_policy(),
         provenance(&key),
         catalog(),
-        changed_own_domain
+        &keys(&key),
+        changed_own_domain,
     )
     .is_err());
     assert!(artifact
@@ -834,7 +877,8 @@ fn m1_system_assembler_rejects_input_and_artifact_drift() {
         m1_assembler_policy(),
         provenance(&key),
         catalog(),
-        changed_normal
+        &keys(&key),
+        changed_normal,
     )
     .is_err());
     for changed in [changed_audit, changed_normal] {
@@ -856,7 +900,8 @@ fn m1_system_assembler_rejects_input_and_artifact_drift() {
         m1_assembler_policy(),
         provenance(&key),
         catalog(),
-        profile
+        &keys(&key),
+        profile,
     )
     .is_err());
     let mut deps = artifact.clone();
@@ -920,12 +965,14 @@ fn formal_c4_and_m1_system_assembler_elfs_reach_the_complete_producer() {
     let profile = m1_assembler_profile();
     let key = SigningKey::from_bytes(&[0x96; 32]);
     let c4_artifact =
-        build_assembler_root_artifact(&c4_elf, policy(), provenance(&key), catalog()).unwrap();
+        build_assembler_root_artifact(&c4_elf, policy(), provenance(&key), catalog(), &keys(&key))
+            .unwrap();
     let m1_artifact = build_m1_system_assembler_root_artifact(
         &m1_elf,
         m1_assembler_policy(),
         provenance(&key),
         catalog(),
+        &keys(&key),
         profile,
     )
     .unwrap();
@@ -937,13 +984,21 @@ fn formal_c4_and_m1_system_assembler_elfs_reach_the_complete_producer() {
         .m1_system_machine_boot_root_profile(profile)
         .is_err());
     assert!(m1_artifact.machine_boot_root_profile().is_err());
-    assert!(build_assembler_root_artifact(&m1_elf, policy(), provenance(&key), catalog()).is_err());
+    assert!(build_assembler_root_artifact(
+        &m1_elf,
+        policy(),
+        provenance(&key),
+        catalog(),
+        &keys(&key),
+    )
+    .is_err());
     assert!(build_m1_system_assembler_root_artifact(
         &c4_elf,
         m1_assembler_policy(),
         provenance(&key),
         catalog(),
-        profile
+        &keys(&key),
+        profile,
     )
     .is_err());
     let mut changed = m1_elf.clone();
@@ -967,7 +1022,8 @@ fn formal_c4_and_m1_system_assembler_elfs_reach_the_complete_producer() {
         m1_assembler_policy(),
         provenance(&key),
         catalog(),
-        profile
+        &keys(&key),
+        profile,
     )
     .is_err());
     let changed_audit = m1_assembler_profile_with_rows(profile.raw_store().bindings(), 84);
@@ -980,7 +1036,8 @@ fn formal_c4_and_m1_system_assembler_elfs_reach_the_complete_producer() {
         m1_assembler_policy(),
         provenance(&key),
         catalog(),
-        changed_audit
+        &keys(&key),
+        changed_audit,
     )
     .is_err());
     assert!(m1_artifact
@@ -999,7 +1056,8 @@ fn formal_c4_and_m1_system_assembler_elfs_reach_the_complete_producer() {
         m1_assembler_policy(),
         provenance(&key),
         catalog(),
-        changed_normal
+        &keys(&key),
+        changed_normal,
     )
     .is_err());
     assert!(m1_artifact
@@ -1176,6 +1234,7 @@ fn m1_system_assembler_source_is_checked_into_startup_elf_and_ready() {
         m1_assembler_policy(),
         provenance(&key),
         catalog(),
+        &keys(&key),
         profile,
     )
     .unwrap();
@@ -1239,6 +1298,11 @@ fn m1_system_assembler_source_is_checked_into_startup_elf_and_ready() {
         shared::system_boot::ASSEMBLER_ENTRY_CONTRACT_ID,
         catalog(),
         None,
+        &crate::boot_root::encode_provenance_trust_preimage(
+            crate::qemu_virt_m1_c3::PROVENANCE_TRUST_POLICY_EPOCH,
+            &crate::qemu_virt_m1_c3::TRUSTED_PROVENANCE_KEYS,
+        )
+        .unwrap(),
     )
     .unwrap();
     assert_eq!(
@@ -1330,6 +1394,7 @@ fn m1_system_assembler_source_profile_elf_and_machine_context_must_match() {
             m1_assembler_policy(),
             provenance(&key),
             catalog(),
+            &keys(&key),
             changed_profile,
         )
         .is_err());
@@ -1345,6 +1410,7 @@ fn m1_system_assembler_source_profile_elf_and_machine_context_must_match() {
         m1_assembler_policy(),
         provenance(&key),
         catalog(),
+        &keys(&key),
         changed_profile,
     )
     .is_err());
@@ -1367,6 +1433,7 @@ fn m1_system_assembler_source_profile_elf_and_machine_context_must_match() {
                 m1_assembler_policy(),
                 provenance(&key),
                 catalog(),
+                &keys(&key),
                 mismatch_profile,
             ),
             Err(AssemblerRootBuildError::InvalidPolicy)
@@ -1564,12 +1631,22 @@ fn m1_system_source_fields_bind_ready_digest_and_preflight_full_source_ceiling()
         ASSEMBLER_ENTRY_CONTRACT_ID,
         catalog(),
         None,
+        &crate::boot_root::encode_provenance_trust_preimage(
+            crate::qemu_virt_m1_c3::PROVENANCE_TRUST_POLICY_EPOCH,
+            &crate::qemu_virt_m1_c3::TRUSTED_PROVENANCE_KEYS,
+        )
+        .unwrap(),
     )
     .unwrap();
     let full_source_data = crate::boot_root::encode_assembler_boot_provisioning_with_source(
         ASSEMBLER_ENTRY_CONTRACT_ID,
         catalog(),
         Some(full_source),
+        &crate::boot_root::encode_provenance_trust_preimage(
+            crate::qemu_virt_m1_c3::PROVENANCE_TRUST_POLICY_EPOCH,
+            &crate::qemu_virt_m1_c3::TRUSTED_PROVENANCE_KEYS,
+        )
+        .unwrap(),
     )
     .unwrap();
     let zero = MemoryPageLimits {
@@ -1654,6 +1731,7 @@ fn m1_normal_assembler_binds_local_role_raw_domain_and_peer_windows() {
         normal_assembler_policy(),
         provenance(&key),
         catalog(),
+        &keys(&key),
         profile,
     )
     .unwrap();
@@ -1741,6 +1819,7 @@ fn m1_normal_assembler_rejects_cross_side_import_and_metadata_drift() {
         normal_assembler_policy(),
         provenance(&key),
         catalog(),
+        &keys(&key),
         profile,
     )
     .unwrap();
@@ -1750,7 +1829,8 @@ fn m1_normal_assembler_rejects_cross_side_import_and_metadata_drift() {
         m1_assembler_policy(),
         provenance(&key),
         catalog(),
-        profile
+        &keys(&key),
+        profile,
     )
     .is_err());
     assert!(build_m1_assembler_root_artifact(
@@ -1758,7 +1838,8 @@ fn m1_normal_assembler_rejects_cross_side_import_and_metadata_drift() {
         normal_assembler_policy(),
         provenance(&key),
         catalog(),
-        system
+        &keys(&key),
+        system,
     )
     .is_err());
     let other_role =
@@ -1768,7 +1849,8 @@ fn m1_normal_assembler_rejects_cross_side_import_and_metadata_drift() {
         normal_assembler_policy(),
         provenance(&key),
         catalog(),
-        other_role
+        &keys(&key),
+        other_role,
     )
     .is_err());
     let mut rows = profile.raw_store_profile().raw_store().bindings();
@@ -1785,7 +1867,8 @@ fn m1_normal_assembler_rejects_cross_side_import_and_metadata_drift() {
         normal_assembler_policy(),
         provenance(&key),
         catalog(),
-        other_domain
+        &keys(&key),
+        other_domain,
     )
     .is_err());
     for offset in [0, 8, 16, 24, 223] {
@@ -1796,7 +1879,8 @@ fn m1_normal_assembler_rejects_cross_side_import_and_metadata_drift() {
             normal_assembler_policy(),
             provenance(&key),
             catalog(),
-            profile
+            &keys(&key),
+            profile,
         )
         .is_err());
     }
@@ -1813,12 +1897,18 @@ fn m1_normal_assembler_rejects_cross_side_import_and_metadata_drift() {
         normal_assembler_policy(),
         provenance(&key),
         catalog(),
-        profile
+        &keys(&key),
+        profile,
     )
     .is_err());
-    assert!(
-        build_assembler_root_artifact(&old_symbol, policy(), provenance(&key), catalog()).is_err()
-    );
+    assert!(build_assembler_root_artifact(
+        &old_symbol,
+        policy(),
+        provenance(&key),
+        catalog(),
+        &keys(&key),
+    )
+    .is_err());
     for slot in [2, 3] {
         let mut intents = machine::m1_assembler_initial_handle_intents(false);
         intents[slot].source_kind = BootHandleSourceKind::EndpointClient;
@@ -1868,6 +1958,7 @@ fn formal_m1_normal_assembler_elf_reaches_complete_local_artifact() {
         normal_assembler_policy(),
         provenance(&key),
         catalog(),
+        &keys(&key),
         normal,
     )
     .unwrap();
@@ -1876,6 +1967,7 @@ fn formal_m1_normal_assembler_elf_reaches_complete_local_artifact() {
         m1_assembler_policy(),
         provenance(&key),
         catalog(),
+        &keys(&key),
         system,
     )
     .unwrap();
@@ -1884,7 +1976,8 @@ fn formal_m1_normal_assembler_elf_reaches_complete_local_artifact() {
         normal_assembler_policy(),
         provenance(&key),
         catalog(),
-        normal
+        &keys(&key),
+        normal,
     )
     .is_err());
     assert!(build_m1_assembler_root_artifact(
@@ -1892,7 +1985,8 @@ fn formal_m1_normal_assembler_elf_reaches_complete_local_artifact() {
         m1_assembler_policy(),
         provenance(&key),
         catalog(),
-        system
+        &keys(&key),
+        system,
     )
     .is_err());
     assert_ne!(

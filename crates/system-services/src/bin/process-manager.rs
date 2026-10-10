@@ -277,7 +277,6 @@ fn main() {}
 mod tests {
     use super::*;
     use runtime_native::trap::{KernelCallError, KernelCallSuccess};
-    use shared::bootstrap_catalog::CATALOG_BINDING_BYTES;
     use shared::kernel_abi::pack_wait_observation;
     use shared::startup_abi::{
         STARTUP_ABI_REVISION, STARTUP_ARG_RECORD_BYTES, STARTUP_DATA_FLAG_ENVIRONMENT_PRESENT,
@@ -550,7 +549,7 @@ mod tests {
     fn pm_entry_provisioning_reports_ready_failed_without_clock_or_ready() {
         // The assembler-kind region only has to be canonical in length; PM must reject its
         // presence without ever interpreting the payload bytes.
-        let payload = [0u8; CATALOG_BINDING_BYTES];
+        let payload = [0u8; shared::startup_abi::ASSEMBLER_PROVISIONING_PREFIX_BYTES + 80];
         assert_entry_failure(entry_startup_context(
             &[],
             StartupEnvironment::NoEnvironment,

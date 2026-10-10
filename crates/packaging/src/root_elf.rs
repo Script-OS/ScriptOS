@@ -1190,6 +1190,7 @@ pub(crate) mod tests {
         crate::boot_root::encode_assembler_boot_provisioning_startup_data(
             shared::system_boot::ASSEMBLER_ENTRY_CONTRACT_ID,
             test_catalog_binding(),
+            &package_trust_preimage(),
         )
         .unwrap()
     }

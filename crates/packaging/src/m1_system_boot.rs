@@ -138,6 +138,7 @@ pub fn build_m1_system_root_artifacts(
         },
         assembler,
         catalog,
+        provenance_keys,
         assembler_profile,
     )
     .map_err(|_| invalid(8))?;
@@ -387,6 +388,8 @@ impl M1SystemRootArtifacts {
             .map_err(|_| BootBundleAssemblyError::InvalidArtifact { root_index: 7 })?;
         let roster = package.trust_roster();
         if package.trust_policy_epoch() != epoch
+            || self.assembler.provenance_trust_epoch() != epoch
+            || self.assembler.trust_roster() != roster
             || roster.len() != keys.len() * 64
             || keys
                 .windows(2)
