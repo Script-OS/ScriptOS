@@ -6,7 +6,7 @@ RNG driver 完成设备批次后先推进 sequence，再提交 ReplyCommit。回
 
 ## What Changes
 
-明确首次 reply 未观察时的公开序列契约，沿原 provider/core 对齐最小状态转换。保留 source provenance、health screen、anti-replay、epoch 边界、两项连续新批次和 non-idempotent output；不回滚序号、不重放样本、不伪造 CryptoReady。
+未初始化source或更高epoch首次观察接受通过health/digest screen的任意非零sequence；大于1只建立gap provisional baseline，必须再取得同epoch确切下一批才能完成seed pair。ProviderLost先于零元数据检查拒绝后续观察，保持实例终态。保留source provenance、anti-replay、真正quarantine、epoch边界和non-idempotent output；不回滚序号、不重放样本、不伪造CryptoReady。
 
 ## Capabilities
 
@@ -14,4 +14,4 @@ RNG driver 完成设备批次后先推进 sequence，再提交 ReplyCommit。回
 
 ## Impact
 
-预计涉及原 RNG driver 的 sequence/ReplyCommit、entropy-core 的首次观察和 quarantine 规则、原协议正文与定向测试。与 Entropy bootstrap deadline、无熵驻留内存和 C5/M1 分别验收。当前仅立项。
+涉及entropy-core的首次观察与ProviderLost检查顺序、原协议正文及定向测试。driver原有sequence/ReplyCommit与transport reset规则无需改变。内核熵架构文档同步首见和gap规则。与Entropy bootstrap deadline、无熵驻留内存和C5/M1分别验收，验证结果见[evidence](evidence.md)。

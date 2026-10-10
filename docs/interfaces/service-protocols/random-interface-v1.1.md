@@ -342,20 +342,27 @@ SP 800-90B entropy assessment：
 1. Endpoint/Process generation 由sealed initial handle graph和kernel invocation binding固定；source业务
    reply不重复暴露provider ObjectRef，payload也不能自报provider；M1不做同generation live rebind，
    provider死亡使本代source永久不可用；
-2. 首次或更高nonzero `source_epoch`的第一项只接受`batch_sequence=1`；同一epoch只有exact
-   `last_sequence + 1`可作为正常连续项。大于该值的sequence不是healthy continuation，只允许按下段的
-   forward-gap恢复规则成为provisional baseline；小于或等于`last_sequence`、epoch regression、sequence
-   零值及所有算术回绕都拒绝；
+2. 在现有`ProviderLost`和quarantine gates允许观察、且该批通过本节全部source health与digest screen后，
+   尚未初始化的source或严格更高nonzero `source_epoch`的首项接受任意nonzero `batch_sequence`：sequence 1
+   建立正常baseline，sequence大于1标记为forward gap并建立provisional baseline；不回填或重放未观察批次。
+   已观察的同一epoch只有exact `last_sequence + 1`可作为正常连续项；更大的sequence只允许按下段forward-gap
+   恢复规则成为provisional baseline；小于或等于`last_sequence`、epoch regression、sequence零值及所有
+   算术回绕都拒绝；
 3. 每批至少出现 32 个不同 byte value；
 4. 按 little-endian 解析的 512 个 `u64` 中，不得出现连续 4 个相同 word；
 5. SHA-256 batch digest 不得等于当前 source epoch 内最近八项 accepted batch digest 中的任何一项；
    ring 未满前只比较已占用槽，满后按 sequence 替换最旧项。
 
-首次观察某 source epoch 或发现向前 sequence gap 时，该批只建立新的 provisional baseline；服务必须
-再取得下一项 exact consecutive batch 才能组成 seed pair。旧 sequence、重复 sequence、回绕、screen
-失败或 ring 内 digest 重复会 quarantine 当前 source epoch；只有更高 nonzero source epoch 才能恢复。
+首次观察尚未初始化的 source 或首次观察更高 source epoch 时，sequence 1 建立正常 baseline，sequence
+大于 1 建立带 gap 标记的 provisional baseline；更高 epoch 的首项通过 screen 并接受时仍清空旧 epoch 的
+digest ring，再记录该项。该项与后续 forward gap 一样只建立一个 provisional baseline；服务必须再取得同 epoch 的 exact
+`last_sequence + 1` 才能组成 seed pair，单项不得成为 CryptoReady。旧 sequence、重复 sequence、零值、算术
+回绕、screen 失败或 ring 内 digest 重复仍会 quarantine 当前 source epoch；quarantine 仍只能由更高 nonzero
+source epoch 恢复。
 provider death 不在本代 rebind。gap 可能来自 lost reply，因此不永久 quarantine endpoint，但旧 DRBG 已到 hard
 reseed 门时仍不得继续输出。
+`ProviderLost`是本代终态：后续零epoch/sequence等非法metadata也不能把它降为可恢复的quarantine，
+更高source epoch或健康双批不能重新启用这个provider。
 
 ## 8. 有界资源与 Ready 边界
 

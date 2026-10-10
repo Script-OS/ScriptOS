@@ -49,7 +49,7 @@ source业务wire不携带PhysicalDeviceId、DeviceLease、lease epoch或provider
 driver的Device/HiveBase权威链；Entropy Service的sealed initial client在本代固定exact provider，但VU不读取
 该对象身份，只接受driver回复的nonzero`source_epoch + batch_sequence`。M1不做同BootGeneration live
 rebind，provider死亡使本代source不可用；transport reset则在同一provider内推进source epoch，完整batch推进
-sequence。旧epoch、重复/跳跃sequence或不完整batch不能进入health/mixer。该分层避免把物理lease变成可序列化
+sequence。旧epoch、重复/回退或零sequence及不完整batch不能进入health/mixer；首见非零sequence或合法forward gap经health/digest screen后只建立provisional baseline，必须再取得同epoch exact successor才能完成seed pair。该分层避免把物理lease变成可序列化
 的VU bearer token，同时仍让服务对重放和driver失效fail closed。
 
 source health test只能发现已知的卡死、重复或接口故障，不能证明攻击者未知的熵位数。服务必须记录machine-

@@ -303,11 +303,11 @@ impl Health {
         seq: u64,
         batch: &[u8; SOURCE_BATCH_BYTES],
     ) -> Result<(Self, Screened), SourceError> {
-        if epoch == 0 || seq == 0 {
-            return Err(SourceError::InvalidEpochOrSequence);
-        }
         if self.facts.status == SourceStatus::ProviderLost {
             return Err(SourceError::ProviderLost);
+        }
+        if epoch == 0 || seq == 0 {
+            return Err(SourceError::InvalidEpochOrSequence);
         }
         if self.facts.status == SourceStatus::Quarantined && epoch <= self.facts.epoch {
             return Err(SourceError::Quarantined);
@@ -343,28 +343,22 @@ impl Health {
         let mut next = self.duplicate();
         let gap;
         if self.facts.status == SourceStatus::Uninitialized {
-            if seq != 1 {
-                return Err(SourceError::SequenceGap);
-            }
             next.facts = SourceHealth {
                 epoch,
                 last_sequence: seq,
                 status: SourceStatus::Baseline,
             };
-            gap = false;
+            gap = seq > 1;
         } else if epoch < self.facts.epoch {
             return Err(SourceError::EpochRegression);
         } else if epoch > self.facts.epoch {
-            if seq != 1 {
-                return Err(SourceError::SequenceGap);
-            }
             next.facts = SourceHealth {
                 epoch,
                 last_sequence: seq,
                 status: SourceStatus::Baseline,
             };
             next.ring = Ring::empty();
-            gap = false;
+            gap = seq > 1;
         } else {
             let expected = self
                 .facts
@@ -1365,6 +1359,159 @@ mod tests {
         assert_eq!(new_epoch_ready.state_sequence, new_epoch.state_sequence + 1);
         assert_eq!(new_epoch_ready.entropy_epoch, new_epoch.entropy_epoch + 1);
         assert_eq!(new_epoch_ready.output_sequence, new_epoch.output_sequence);
+    }
+
+    #[test]
+    fn first_observed_gap_sequence_requires_its_exact_successor() {
+        let mut e = ProductionEntropyCore::production(1, 2, 1).unwrap_or_else(|_| unreachable!());
+        let first = batch(80);
+        let successor = batch(81);
+        let receipt = e
+            .ingest_batch(ClockObservation { epoch: 1, ticks: 1 }, 7, 2, &first)
+            .unwrap_or_else(|_| unreachable!());
+        assert!(receipt.gap);
+        assert_eq!(e.snapshot().state, State::DegradedNoEntropy);
+        assert_eq!(e.snapshot().entropy_epoch, 0);
+        assert!(e.pending.is_some());
+        assert!(e
+            .ingest_batch(ClockObservation { epoch: 1, ticks: 2 }, 7, 3, &successor)
+            .is_ok());
+        assert_eq!(e.snapshot().state, State::CryptoReady);
+        assert_eq!(e.snapshot().entropy_epoch, 1);
+    }
+
+    #[test]
+    fn higher_epoch_first_observed_gap_requires_its_exact_successor() {
+        let mut e = ProductionEntropyCore::production(1, 2, 1).unwrap_or_else(|_| unreachable!());
+        let base_a = batch(82);
+        let base_b = batch(83);
+        let first = batch(84);
+        let successor = batch(85);
+        assert!(e
+            .ingest_batch(ClockObservation { epoch: 1, ticks: 1 }, 1, 1, &base_a)
+            .is_ok());
+        assert!(e
+            .ingest_batch(ClockObservation { epoch: 1, ticks: 2 }, 1, 2, &base_b)
+            .is_ok());
+        let prior_entropy_epoch = e.snapshot().entropy_epoch;
+        let receipt = e
+            .ingest_batch(ClockObservation { epoch: 1, ticks: 3 }, 2, 4, &first)
+            .unwrap_or_else(|_| unreachable!());
+        assert!(receipt.gap);
+        assert_eq!(e.snapshot().state, State::ReseedRequired);
+        assert_eq!(e.snapshot().entropy_epoch, prior_entropy_epoch);
+        assert!(e.pending.is_some());
+        assert!(e
+            .ingest_batch(ClockObservation { epoch: 1, ticks: 4 }, 2, 5, &successor)
+            .is_ok());
+        assert_eq!(e.snapshot().state, State::CryptoReady);
+        assert_eq!(e.snapshot().entropy_epoch, prior_entropy_epoch + 1);
+    }
+
+    #[test]
+    fn failed_first_observed_gap_health_screen_keeps_epoch_quarantined() {
+        let mut e = ProductionEntropyCore::production(1, 2, 1).unwrap_or_else(|_| unreachable!());
+        let bad = [0; SOURCE_BATCH_BYTES];
+        let valid = batch(86);
+        assert!(matches!(
+            e.ingest_batch(ClockObservation { epoch: 1, ticks: 1 }, 3, 2, &bad),
+            Err(CoreError::Source(SourceError::ScreenDistinctBytes))
+        ));
+        assert_eq!(e.source_health().status, SourceStatus::Quarantined);
+        assert!(matches!(
+            e.ingest_batch(ClockObservation { epoch: 1, ticks: 2 }, 3, 3, &valid),
+            Err(CoreError::Source(SourceError::Quarantined))
+        ));
+        assert_eq!(e.source_health().status, SourceStatus::Quarantined);
+        assert_eq!(e.snapshot().state, State::DegradedNoEntropy);
+        assert!(e.pending.is_none());
+    }
+
+    #[test]
+    fn first_observed_max_sequence_cannot_wrap_to_a_successor() {
+        let mut e = ProductionEntropyCore::production(1, 2, 1).unwrap_or_else(|_| unreachable!());
+        let first = batch(87);
+        let receipt = e
+            .ingest_batch(ClockObservation { epoch: 1, ticks: 1 }, 4, u64::MAX, &first)
+            .unwrap_or_else(|_| unreachable!());
+        assert!(receipt.gap);
+        assert_eq!(e.source_health().last_sequence, u64::MAX);
+        assert_eq!(e.snapshot().state, State::DegradedNoEntropy);
+        assert!(matches!(
+            e.ingest_batch(ClockObservation { epoch: 1, ticks: 2 }, 4, 1, &batch(88)),
+            Err(CoreError::Source(SourceError::InvalidEpochOrSequence))
+        ));
+        assert_eq!(e.source_health().status, SourceStatus::Quarantined);
+        assert!(e.pending.is_none());
+    }
+
+    #[test]
+    fn provider_lost_rejects_zero_metadata_and_remains_terminal() {
+        for (epoch, sequence, bad_seed, first_seed, next_seed) in
+            [(0, 1, 89, 90, 91), (2, 0, 92, 93, 94)]
+        {
+            let mut e =
+                ProductionEntropyCore::production(1, 2, 1).unwrap_or_else(|_| unreachable!());
+            assert!(e.mark_provider_lost().is_ok());
+            assert!(matches!(
+                e.ingest_batch(
+                    ClockObservation { epoch: 1, ticks: 1 },
+                    epoch,
+                    sequence,
+                    &batch(bad_seed),
+                ),
+                Err(CoreError::Source(SourceError::ProviderLost))
+            ));
+            assert_eq!(e.source_health().status, SourceStatus::ProviderLost);
+            assert!(matches!(
+                e.ingest_batch(
+                    ClockObservation { epoch: 1, ticks: 2 },
+                    9,
+                    1,
+                    &batch(first_seed)
+                ),
+                Err(CoreError::Source(SourceError::ProviderLost))
+            ));
+            assert!(matches!(
+                e.ingest_batch(
+                    ClockObservation { epoch: 1, ticks: 3 },
+                    9,
+                    2,
+                    &batch(next_seed)
+                ),
+                Err(CoreError::Source(SourceError::ProviderLost))
+            ));
+            assert_eq!(e.source_health().status, SourceStatus::ProviderLost);
+            assert_eq!(e.snapshot().state, State::DegradedNoEntropy);
+            assert_eq!(e.snapshot().entropy_epoch, 0);
+            assert!(e.pending.is_none());
+        }
+    }
+
+    #[test]
+    fn ordinary_zero_metadata_is_rejected_and_claimed_epoch_quarantined() {
+        for (epoch, sequence, expected_epoch, expected_last, expected_status, seed) in [
+            (0, 1, 0, 0, SourceStatus::Uninitialized, 95),
+            (1, 0, 1, 0, SourceStatus::Quarantined, 96),
+        ] {
+            let mut e =
+                ProductionEntropyCore::production(1, 2, 1).unwrap_or_else(|_| unreachable!());
+            assert!(matches!(
+                e.ingest_batch(
+                    ClockObservation { epoch: 1, ticks: 1 },
+                    epoch,
+                    sequence,
+                    &batch(seed),
+                ),
+                Err(CoreError::Source(SourceError::InvalidEpochOrSequence))
+            ));
+            let health = e.source_health();
+            assert_eq!(health.epoch, expected_epoch);
+            assert_eq!(health.last_sequence, expected_last);
+            assert_eq!(health.status, expected_status);
+            assert_eq!(e.snapshot().state, State::DegradedNoEntropy);
+            assert!(e.pending.is_none());
+        }
     }
 
     #[test]

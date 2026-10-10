@@ -1,17 +1,36 @@
-## 公开源码事实
+## 原owner与提交边界
 
-- `rng-driver.rs` 的 `serve` 在 `execute` 成功后推进 `batch_sequence`，再 `commit_reply`。后者容忍 `Cancelled/DeadlineExceeded/StaleHandle/AlreadyCompleted`，不把 delivery 事实返回序号 owner；这些状态不能全部推定为成功交付或未交付。
-- transport reset 才推进 source epoch 并将 sequence 清零。健康 driver 不因首项回复未被 consumer 观察而自动换 epoch。
-- `entropy-core` 的 `SourceScreen` 在 Uninitialized 或更高 epoch 首次观察要求 sequence 1。同 epoch 的已知 baseline 允许 forward gap，重新建立 provisional seed。
-- 首次非法序号将 epoch quarantine；同 epoch 后续批次不能解除真正 health failure 的 quarantine。
-- RandomInterface v1.1 的 Source screen 同时包含 first=1 和 lost-reply forward gap 恢复条款。
+`rng-driver::serve`在设备批次成功后推进batch_sequence，再提交ReplyCommit。
+ReplyCommit允许Success、Cancelled、DeadlineExceeded、StaleHandle和AlreadyCompleted收敛，
+没有consumer Take/ingest证明；这些终态不能分别代签已交付或未交付。transport reset才推进
+source epoch并清零sequence。driver不回滚、补发或重放已生成的批次。
 
-## 待固定的不变量
+原core只在未初始化source及更高epoch首次观察要求sequence 1，已知baseline却允许forward gap。
+首项未观察不意味着source health失败；健康首见sequence 2可以成为原双批seed证明的起点。
 
-要从目标和约束决定首个实际观察能否成为 provisional baseline；不能以 ReplyCommit 成功等同 consumer 已观察，也不能凭空代签丢失事件。核对两个连续、当前批准 source、相同 epoch、确切 next sequence 与健康筛选是否足以形成原 seed 证明，再决定最小转换。
+## 最小转换
 
-必须覆盖最初 epoch 与更高 epoch 首项丢失、已知 baseline gap、重复/回退/零/溢出、真正 health failure 后同 epoch 禁止恢复。任何合法 gap 都只能形成 provisional，不得单批 CryptoReady。不得仅为掩盖 consumer 不一致而重置设备或创建第二个随机源。
+两个首次观察分支沿原health/digest screen接受非零sequence：1为正常baseline，大于1标为gap，
+仅建立PendingSeed。只有同epoch的checked `last_sequence + 1`才能完成原seed pair。
+更高epoch仍清空旧digest ring；已seed后gap仍停止输出并原子重建，不放宽hard reseed门。
+旧epoch、duplicate/backwards、zero、overflow、digest replay和真正health failure仍拒绝，
+当前epoch quarantine不能由后续同epoch健康批次解除。
 
-## 证据边界
+ProviderLost是实例终态。原先零元数据先返回InvalidEpochOrSequence，可使source_failure把Lost
+改成Quarantined；把Lost检查移到零值检查前即可保留原ProviderLost错误路径，随后更高epoch双批
+也不能恢复。普通source的零值语义不变：零epoch不建立baseline，非零claimed epoch的零sequence
+quarantine该epoch。生产Entropy client在source_lost后停止ingest；这里修复core契约，不推定该
+缺口在Guest可达或已发生。
 
-reviewer v182 是完整公开源码复核，保留在 `f1-assembly-head-entropy-contract-review-v182-retention-v1`；receipt 31,543 bytes，SHA256 `c257eebaa63b720c3f62e0d7781175604a124b64c3a8781810321e873667cfe1`。这不证明某个实际 source batch、sample 或重启因果。实施与 Host/Native/Guest 证据仍开放。
+不新增source、service、wire字段、authority、ring或reset路径。唯一协议权威为RandomInterface
+v1.1 §7，内核架构正文同步其边界。
+
+## 验证边界
+
+六项新增对抗用例覆盖首次2→3、更高epoch4→5、首见gap健康筛选失败、首见MAX拒绝回绕、Lost后
+零元数据仍终态及普通零元数据拒绝。原测试继续覆盖已知gap、重复、回退、replay、epoch重建、
+输出门和counter耗尽；完整Host与production输入另行绑定。
+
+reviewer v182是公开源码审计：原retention receipt 31543字节，SHA-256
+`c257eebaa63b720c3f62e0d7781175604a124b64c3a8781810321e873667cfe1`。
+它以及Host状态机测试都不证明某次真实batch丢失。Guest尚无独立丢失事件绑定，不归因重启。
