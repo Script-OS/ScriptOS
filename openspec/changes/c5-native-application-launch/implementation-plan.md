@@ -70,6 +70,8 @@ Window/Related/Workspace/Action/LoadPlan 的 producer、importer 和摘要 domai
 
 当前原graph/Action consumer切片2.1.2g沿完整Package inputs和唯一NativeHeap实施，完整arena及机器backing同源批准；当前Host六组2784/0/30、Native51及两侧kernel/HS原门已通过，新原严格首次SYSTEM9通过（21events/9canonicalSuccessReady/postnine restore-finish，outer RC0/566.569秒），见[有限证据](evidence/20261010-f1-assembler-package-graph.md)。旧Native50严格首次实际FAIL（18events/8SuccessReady，632.882秒，非超时）；独立MM公开诊断将失败收敛到Decommit成功后同一Release的13次Pending，内部ACK原因仍未观察。共用cleanup每次1 Nativepage Decommit、原64 polls/外层64界保持，当前同源实际门已通过，旧失败的内部ACK因果不代签。见[读取设计](package-content-input-design.md)。该临时checked graph不代签source Action、Namespace、参与者覆盖或Assembly/exact target；完整2.1/F1保持开放。
 
+当前完整owner输入切片2.1.2o已沿原machine/Profile/RootImage/Manifest/StartupData批准workspace/isolation/assembler key/全部11项owner limits，唯一Shared无分配codec与原SOSWSEL2复用；selector硬切456、readonly profile680、provisioning prefix560，selected limits独立且受owner收窄。真实RawStore source reader在原ObjectId/Ref/终态范围门后核完整owner，SourceNone只认完整全零。Host四组2698/0/30、Native52/638源、原Native13及两侧kernel/HS、新原strict首次21events/9canonicalSuccessReady/post-nine全部通过，outerRC0/630.781秒。原Host五fixture失败、E验证工具错误及完整归档/清理见[有限证据](evidence/20261010-f1-assembler-owner-input.md)。此项只关闭完整owner交付与比较；独立participant coverage/State/External inputs、Namespace/source Action到原checked deployment/LoadPlan、Assembly/LA/MM Prepared/普通Start与完整F1/M1继续开放。本轮同盘重启未执行。
+
 ### F2 — 最早普通SYSTEM服务启动
 
 | 项目 | 合同 |

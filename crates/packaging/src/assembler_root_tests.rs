@@ -484,7 +484,8 @@ fn formal_assembler_elf_is_checked_when_explicitly_supplied() {
     );
 }
 
-const M1_ASSEMBLER_METADATA_OFFSET: usize = 0x2e00;
+const M1_ASSEMBLER_METADATA_OFFSET: usize =
+    0x3000 - shared::boot_policy::M1AssemblerRootBuildProfile::ELF_METADATA_BYTES;
 
 fn m1_assembler_profile_with_rows(
     rows: [shared::boot_policy::M1RawStoreCallerBinding; 9],
@@ -555,7 +556,7 @@ fn m1_workspace_assembler_fixture_elf(
     const SYMTAB_OLD: usize = 0x3100;
     const STRTAB_OLD: usize = 0x3160;
     const STRTAB_OLD_LEN_OFFSET: usize = 0x30a0;
-    const METADATA_VADDR: u64 = 0x1e00;
+    const METADATA_VADDR: u64 = M1_ASSEMBLER_METADATA_OFFSET as u64 - 0x1000;
     let mut elf = assembler_fixture_elf();
     let mut strings = elf[STRTAB_OLD
         ..STRTAB_OLD
@@ -1175,7 +1176,7 @@ fn checked_source_for_raw_domain(
     let checked = fixture;
     let original = checked.selection();
     let selection = BootNativeSourceSelection::new(
-        original.workspace(),
+        original.owner_policy(),
         original.workspace_generation(),
         RawStoreDomainId::new(domain).unwrap(),
         original.source_bytes(),
@@ -1199,7 +1200,10 @@ fn source_variant(
     limits: shared::resource_policy::ResourceLimits,
 ) -> shared::boot_native_source::BootNativeSourceSelection {
     shared::boot_native_source::BootNativeSourceSelection::new(
-        workspace,
+        shared::workspace_policy::WorkspacePolicy {
+            workspace,
+            ..base.owner_policy()
+        },
         generation,
         shared::raw_store::RawStoreDomainId::new(domain).unwrap(),
         source_bytes,
@@ -1253,7 +1257,7 @@ fn m1_system_assembler_source_is_checked_into_startup_elf_and_ready() {
         24 + shared::boot_policy::M1RawStoreRootBuildProfile::ELF_METADATA_BYTES
             + shared::boot_native_source::BYTES
     );
-    assert_eq!(M1AssemblerRootBuildProfile::ELF_METADATA_BYTES, 496);
+    assert_eq!(M1AssemblerRootBuildProfile::ELF_METADATA_BYTES, 680);
 
     let file = object::File::parse(elf.as_slice()).unwrap();
     let symbol = file
@@ -1329,7 +1333,7 @@ fn m1_system_assembler_source_profile_elf_and_machine_context_must_match() {
 
     let mut changed_target = source.action();
     changed_target.source_object_id[0] ^= 1;
-    let variants = [
+    let mut variants = vec![
         source_variant(
             source,
             source.domain().raw(),
@@ -1382,11 +1386,80 @@ fn m1_system_assembler_source_profile_elf_and_machine_context_must_match() {
             source.action(),
             source.entry_contract(),
             shared::resource_policy::ResourceLimits {
-                handle_entries: source.limits().handle_entries + 1,
+                handle_entries: source.limits().handle_entries - 1,
                 ..source.limits()
             },
         ),
     ];
+    let owner = source.owner_policy();
+    let mut owner_variants = vec![
+        shared::workspace_policy::WorkspacePolicy {
+            isolation: shared::workspace_policy::WorkspaceIsolation::TrustedSandbox,
+            ..owner
+        },
+        shared::workspace_policy::WorkspacePolicy {
+            assembler_deployment: "another-assembler",
+            ..owner
+        },
+    ];
+    for index in 0..11 {
+        let mut limits = owner.limits;
+        match index {
+            0 => limits.period_ns += 1,
+            1 => limits.cpu_time_ns += 1,
+            2 => limits.io_bytes += 1,
+            3 => limits.virtual_pages += 1,
+            4 => limits.preserve_pages += 1,
+            5 => limits.resident_pages += 1,
+            6 => limits.io_queue_entries += 1,
+            7 => limits.processes += 1,
+            8 => limits.threads += 1,
+            9 => limits.handle_entries += 1,
+            10 => limits.inbound_invocations += 1,
+            _ => unreachable!(),
+        }
+        owner_variants.push(shared::workspace_policy::WorkspacePolicy { limits, ..owner });
+    }
+    for owner in owner_variants {
+        let variant = shared::boot_native_source::BootNativeSourceSelection::new(
+            owner,
+            source.workspace_generation(),
+            source.domain(),
+            source.source_bytes(),
+            source.action(),
+            source.entry_contract(),
+            shared::resource_policy::ResourceLimits {
+                period_ns: owner.limits.period_ns,
+                ..source.limits()
+            },
+        )
+        .unwrap();
+        let changed_profile = profile_with_source(base, variant);
+        assert_ne!(
+            shared::system_boot::m1_assembler_ready_contract_digest(changed_profile),
+            shared::system_boot::m1_assembler_ready_contract_digest(profile)
+        );
+        let startup = crate::boot_root::encode_assembler_boot_provisioning_with_source(
+            shared::system_boot::ASSEMBLER_ENTRY_CONTRACT_ID,
+            catalog(),
+            Some(variant),
+            &crate::boot_root::encode_provenance_trust_preimage(
+                crate::qemu_virt_m1_c3::PROVENANCE_TRUST_POLICY_EPOCH,
+                &crate::qemu_virt_m1_c3::TRUSTED_PROVENANCE_KEYS,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            shared::startup_abi::StartupDataView::parse(&startup)
+                .unwrap()
+                .assembler_boot_provisioning()
+                .unwrap()
+                .source_selection(),
+            Some(variant)
+        );
+        variants.push(variant);
+    }
     for variant in variants {
         let changed_profile = profile_with_source(base, variant);
         assert!(build_m1_assembler_root_artifact(
@@ -1465,7 +1538,7 @@ fn m1_system_assembler_source_profile_elf_and_machine_context_must_match() {
         .is_none());
     assert!(matches!(
         shared::boot_native_source::BootNativeSourceSelection::new(
-            source.workspace(),
+            source.owner_policy(),
             source.workspace_generation(),
             RawStoreDomainId::new(source.domain().raw()).unwrap(),
             source.source_bytes(),
@@ -1591,16 +1664,20 @@ fn m1_system_source_fields_bind_ready_digest_and_preflight_full_source_ceiling()
         ),
     ];
     for limits in alternate_limits {
-        variants.push(source_variant(
-            source,
-            source.domain().raw(),
-            source.workspace(),
+        let variant = shared::boot_native_source::BootNativeSourceSelection::new(
+            source.owner_policy(),
             source.workspace_generation(),
+            source.domain(),
             source.source_bytes(),
             source.action(),
             source.entry_contract(),
             limits,
-        ));
+        );
+        if limits.fits_within(source.owner_policy().limits) {
+            variants.push(variant.unwrap());
+        } else {
+            assert_eq!(variant, Err(shared::boot_native_source::Error::Resources));
+        }
     }
     for variant in variants {
         assert_ne!(

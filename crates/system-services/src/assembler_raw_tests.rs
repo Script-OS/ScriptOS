@@ -121,10 +121,35 @@ fn source_id(bytes: &[u8]) -> [u8; 32] {
 }
 
 fn boot_source() -> (BootNativeSourceSelection, Vec<u8>) {
+    let limits = ResourceLimits {
+        period_ns: 1_000,
+        cpu_time_ns: 1_000,
+        io_bytes: 0,
+        virtual_pages: 8,
+        preserve_pages: 8,
+        resident_pages: 8,
+        io_queue_entries: 0,
+        processes: 1,
+        threads: 1,
+        handle_entries: 2,
+        inbound_invocations: 0,
+    };
+    let owner = shared::workspace_policy::WorkspacePolicy {
+        workspace: 1,
+        isolation: shared::workspace_policy::WorkspaceIsolation::VirtualMachine,
+        assembler_deployment: "assembler",
+        limits: ResourceLimits {
+            virtual_pages: 16,
+            preserve_pages: 16,
+            resident_pages: 16,
+            ..limits
+        },
+    };
     let mut bytes = vec![0x6d; RAW_STORE_PAGE_BYTES * 2 + 37];
     bytes[..8].copy_from_slice(b"SOSWSEL2");
+    owner.encode_into(&mut bytes[8..]).unwrap();
     let selection = BootNativeSourceSelection::new(
-        1,
+        owner,
         1,
         shared::raw_store::RawStoreDomainId::new(4).unwrap(),
         bytes.len() as u64,
@@ -134,19 +159,7 @@ fn boot_source() -> (BootNativeSourceSelection, Vec<u8>) {
             name: "run",
         },
         EntryContractId::new([0x61; 16]).unwrap(),
-        ResourceLimits {
-            period_ns: 1_000,
-            cpu_time_ns: 1_000,
-            io_bytes: 0,
-            virtual_pages: 8,
-            preserve_pages: 8,
-            resident_pages: 8,
-            io_queue_entries: 0,
-            processes: 1,
-            threads: 1,
-            handle_entries: 2,
-            inbound_invocations: 0,
-        },
+        limits,
     )
     .unwrap();
     (selection, bytes)
@@ -1024,6 +1037,43 @@ fn boot_source_reads_exact_retained_object_in_owner_page_chunks() {
 
     assert_eq!(&destination[..source.len()], source.as_slice());
     assert!(destination[source.len()..].iter().all(|&byte| byte == 0xa5));
+    assert!(fake.responses.is_empty());
+    assert_eq!(
+        event_count(&fake, Start),
+        2 + source.len().div_ceil(RAW_STORE_PAGE_BYTES)
+    );
+    assert_eq!(event_count(&fake, Take), event_count(&fake, Start));
+}
+
+#[test]
+fn boot_source_rejects_a_different_full_owner_after_an_exact_retained_object_read() {
+    let (base, source) = boot_source();
+    let selection = BootNativeSourceSelection::new(
+        shared::workspace_policy::WorkspacePolicy {
+            assembler_deployment: "another-assembler",
+            ..base.owner_policy()
+        },
+        base.workspace_generation(),
+        base.domain(),
+        base.source_bytes(),
+        base.action(),
+        base.entry_contract(),
+        base.limits(),
+    )
+    .unwrap();
+    // ObjectId, retention Ref and all range replies remain exact. Only the independent
+    // expected owner differs, so byte authentication cannot stand in for owner matching.
+    let mut page = Page([0; RAW_STORE_PAGE_BYTES]);
+    let owner = page.0.as_mut_ptr();
+    let mut destination = vec![0xa5; source.len()];
+    let mut fake = Fake::new(
+        owner,
+        source_responses(selection, &source, source.len() as u64),
+    );
+    assert_eq!(
+        unsafe { read_source(STORE, selection, &mut destination, owner, &mut fake) },
+        Err(ReadError::Body)
+    );
     assert!(fake.responses.is_empty());
     assert_eq!(
         event_count(&fake, Start),

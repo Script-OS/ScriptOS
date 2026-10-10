@@ -6,11 +6,14 @@ use crate::{
     raw_store::{RawStoreDomainId, RAW_STORE_OBJECT_MAX_PAYLOAD_BYTES},
     resource_policy::ResourceLimits,
     startup_abi::EntryContractId,
+    workspace_policy::{WorkspacePolicy, MAX_BYTES as OWNER_MAX_BYTES},
 };
 
-pub const BYTES: usize = 272;
+const OWNER_LENGTH_OFFSET: usize = 272;
+const OWNER_OFFSET: usize = 280;
+pub const BYTES: usize = (OWNER_OFFSET + OWNER_MAX_BYTES + 7) / 8 * 8;
 pub const MAX_SOURCE_BYTES: usize = RAW_STORE_OBJECT_MAX_PAYLOAD_BYTES as usize;
-const MAGIC: &[u8; 8] = b"SOSBSRC1";
+const MAGIC: &[u8; 8] = b"SOSBSRC2";
 const ACTION_OFFSET: usize = 64;
 const LIMITS_OFFSET: usize = ACTION_OFFSET + ACTION_BYTES;
 
@@ -21,6 +24,7 @@ pub enum Error {
     Action,
     EntryContract,
     Resources,
+    OwnerPolicy,
     Source,
 }
 
@@ -33,7 +37,7 @@ pub struct BootNativeSourceSelection {
 
 impl BootNativeSourceSelection {
     pub fn new(
-        workspace: u64,
+        owner: WorkspacePolicy<'_>,
         workspace_generation: u32,
         domain: RawStoreDomainId,
         source_bytes: u64,
@@ -43,9 +47,9 @@ impl BootNativeSourceSelection {
     ) -> Result<Self, Error> {
         let mut bytes = [0; BYTES];
         bytes[..8].copy_from_slice(MAGIC);
-        bytes[8..10].copy_from_slice(&1u16.to_le_bytes());
+        bytes[8..10].copy_from_slice(&2u16.to_le_bytes());
         bytes[10..12].copy_from_slice(&(BYTES as u16).to_le_bytes());
-        bytes[16..24].copy_from_slice(&workspace.to_le_bytes());
+        bytes[16..24].copy_from_slice(&owner.workspace.to_le_bytes());
         bytes[24..28].copy_from_slice(&workspace_generation.to_le_bytes());
         bytes[32..40].copy_from_slice(&domain.raw().to_le_bytes());
         bytes[40..48].copy_from_slice(&source_bytes.to_le_bytes());
@@ -70,17 +74,35 @@ impl BootNativeSourceSelection {
             let start = LIMITS_OFFSET + index * 8;
             bytes[start..start + 8].copy_from_slice(&word.to_le_bytes());
         }
+        let owner_length = owner
+            .encode_into(&mut bytes[OWNER_OFFSET..])
+            .map_err(|_| Error::OwnerPolicy)?;
+        bytes[OWNER_LENGTH_OFFSET..OWNER_LENGTH_OFFSET + 2]
+            .copy_from_slice(&(owner_length as u16).to_le_bytes());
         Self::parse(&bytes)
     }
 
     pub fn parse(bytes: &[u8]) -> Result<Self, Error> {
         if bytes.len() != BYTES
             || &bytes[..8] != MAGIC
-            || bytes[8..10] != 1u16.to_le_bytes()
+            || bytes[8..10] != 2u16.to_le_bytes()
             || bytes[10..12] != (BYTES as u16).to_le_bytes()
             || bytes[12..16].iter().any(|b| *b != 0)
             || bytes[28..32].iter().any(|b| *b != 0)
-            || bytes[264..].iter().any(|b| *b != 0)
+            || bytes[264..OWNER_LENGTH_OFFSET].iter().any(|b| *b != 0)
+            || bytes[OWNER_LENGTH_OFFSET + 2..OWNER_OFFSET]
+                .iter()
+                .any(|b| *b != 0)
+        {
+            return Err(Error::Format);
+        }
+        let owner_length = u16::from_le_bytes(
+            bytes[OWNER_LENGTH_OFFSET..OWNER_LENGTH_OFFSET + 2]
+                .try_into()
+                .unwrap(),
+        ) as usize;
+        if owner_length > OWNER_MAX_BYTES
+            || bytes[OWNER_OFFSET + owner_length..].iter().any(|b| *b != 0)
         {
             return Err(Error::Format);
         }
@@ -107,6 +129,18 @@ impl BootNativeSourceSelection {
             || limits.processes == 0
             || limits.threads == 0
         {
+            return Err(Error::Resources);
+        }
+        let owner = WorkspacePolicy::parse(&bytes[OWNER_OFFSET..OWNER_OFFSET + owner_length])
+            .map_err(|_| Error::OwnerPolicy)?;
+        if owner.workspace != result.workspace()
+            || !crate::native_action::valid_declaration_key(owner.assembler_deployment)
+            || !owner.limits.is_well_formed()
+            || !owner.limits.memory_page_limits().is_well_formed()
+        {
+            return Err(Error::OwnerPolicy);
+        }
+        if !limits.fits_within(owner.limits) {
             return Err(Error::Resources);
         }
         Ok(result)
@@ -152,8 +186,21 @@ impl BootNativeSourceSelection {
         }
     }
 
-    /// Compare actual bytes with the independent machine pin. This does not reconstruct an
-    /// Assembly, authenticate a Package closure, or authorize the named Action.
+    /// Complete workspace policy, separate from selected instance limits. Approval comes from
+    /// the caller's independent machine/Profile/RootImage binding, never from parsing alone.
+    pub fn owner_policy(&self) -> WorkspacePolicy<'_> {
+        let length = u16::from_le_bytes(
+            self.bytes[OWNER_LENGTH_OFFSET..OWNER_LENGTH_OFFSET + 2]
+                .try_into()
+                .unwrap(),
+        ) as usize;
+        WorkspacePolicy::parse(&self.bytes[OWNER_OFFSET..OWNER_OFFSET + length])
+            .expect("selection construction validated its original owner codec")
+    }
+
+    /// Compare actual bytes and their complete owner row with independent machine inputs.
+    /// The owner uses the same canonical codec as the original selection checker, without
+    /// allocating. This does not reconstruct the composition or authorize the named Action.
     #[cfg(feature = "package-format")]
     pub fn check_source(&self, source: &[u8]) -> Result<(), Error> {
         if source.len() as u64 != self.source_bytes() || !source.starts_with(b"SOSWSEL2") {
@@ -163,6 +210,10 @@ impl BootNativeSourceSelection {
         hash.update(crate::raw_store::RAW_STORE_OBJECT_ID_DIGEST_DOMAIN);
         hash.update(source);
         if hash.finalize().as_bytes() != &self.action().source_object_id {
+            return Err(Error::Source);
+        }
+        let (owner, _) = WorkspacePolicy::parse_prefix(&source[8..]).map_err(|_| Error::Source)?;
+        if owner != self.owner_policy() {
             return Err(Error::Source);
         }
         Ok(())
@@ -214,9 +265,23 @@ mod tests {
         }
     }
 
+    fn owner() -> WorkspacePolicy<'static> {
+        WorkspacePolicy {
+            workspace: 1,
+            isolation: crate::workspace_policy::WorkspaceIsolation::VirtualMachine,
+            assembler_deployment: "assembler",
+            limits: ResourceLimits {
+                virtual_pages: 16,
+                preserve_pages: 16,
+                resident_pages: 16,
+                ..limits()
+            },
+        }
+    }
+
     fn selection() -> BootNativeSourceSelection {
         BootNativeSourceSelection::new(
-            1,
+            owner(),
             1,
             RawStoreDomainId::new(4).unwrap(),
             8,
@@ -282,7 +347,7 @@ mod tests {
         );
         assert_eq!(
             BootNativeSourceSelection::new(
-                1,
+                owner(),
                 1,
                 RawStoreDomainId::new(4).unwrap(),
                 MAX_SOURCE_BYTES as u64 + 1,
@@ -351,12 +416,15 @@ mod tests {
     #[cfg(feature = "package-format")]
     #[test]
     fn source_check_requires_exact_length_magic_and_content_identity() {
-        let mut source = *b"SOSWSEL2";
+        let mut source = std::vec![0; 8 + OWNER_MAX_BYTES];
+        source[..8].copy_from_slice(b"SOSWSEL2");
+        let length = owner().encode_into(&mut source[8..]).unwrap();
+        source.truncate(8 + length);
         let mut hash = blake3::Hasher::new();
         hash.update(crate::raw_store::RAW_STORE_OBJECT_ID_DIGEST_DOMAIN);
         hash.update(&source);
         let selection = BootNativeSourceSelection::new(
-            1,
+            owner(),
             1,
             RawStoreDomainId::new(4).unwrap(),
             source.len() as u64,
@@ -373,5 +441,195 @@ mod tests {
         assert_eq!(selection.check_source(&source[..7]), Err(Error::Source));
         source[0] ^= 1;
         assert_eq!(selection.check_source(&source), Err(Error::Source));
+    }
+
+    #[test]
+    fn complete_owner_roundtrips_separately_and_old_or_malformed_selector_is_rejected() {
+        let selection = selection();
+        assert_eq!(BYTES, 456);
+        assert_eq!(selection.owner_policy(), owner());
+        assert_ne!(selection.owner_policy().limits, selection.limits());
+        let bytes = selection.to_bytes();
+        assert_eq!(
+            BootNativeSourceSelection::parse(&bytes[..272]),
+            Err(Error::Format)
+        );
+        for offset in [274, 279, BYTES - 1] {
+            let mut invalid = bytes;
+            invalid[offset] = 1;
+            assert_eq!(
+                BootNativeSourceSelection::parse(&invalid),
+                Err(Error::Format)
+            );
+        }
+        let mut wrong_workspace = bytes;
+        wrong_workspace[OWNER_OFFSET..OWNER_OFFSET + 8].copy_from_slice(&2u64.to_le_bytes());
+        assert_eq!(
+            BootNativeSourceSelection::parse(&wrong_workspace),
+            Err(Error::OwnerPolicy)
+        );
+        let mut excess = bytes;
+        excess[OWNER_LENGTH_OFFSET..OWNER_LENGTH_OFFSET + 2]
+            .copy_from_slice(&((OWNER_MAX_BYTES + 1) as u16).to_le_bytes());
+        assert_eq!(
+            BootNativeSourceSelection::parse(&excess),
+            Err(Error::Format)
+        );
+        let mut missing = bytes;
+        missing[OWNER_LENGTH_OFFSET..].fill(0);
+        assert_eq!(
+            BootNativeSourceSelection::parse(&missing),
+            Err(Error::OwnerPolicy)
+        );
+    }
+
+    #[cfg(feature = "package-format")]
+    #[test]
+    fn source_owner_mismatch_is_rejected_even_with_exact_machine_object_pin() {
+        use crate::workspace_policy::WorkspaceIsolation;
+        let expected = owner();
+        let mut variants = std::vec![
+            WorkspacePolicy {
+                workspace: 2,
+                ..expected
+            },
+            WorkspacePolicy {
+                isolation: WorkspaceIsolation::TrustedSandbox,
+                ..expected
+            },
+            WorkspacePolicy {
+                assembler_deployment: "other-assembler",
+                ..expected
+            },
+        ];
+        for index in 0..11 {
+            let mut limits = expected.limits;
+            match index {
+                0 => limits.period_ns += 1,
+                1 => limits.cpu_time_ns += 1,
+                2 => limits.io_bytes += 1,
+                3 => limits.virtual_pages += 1,
+                4 => limits.preserve_pages += 1,
+                5 => limits.resident_pages += 1,
+                6 => limits.io_queue_entries += 1,
+                7 => limits.processes += 1,
+                8 => limits.threads += 1,
+                9 => limits.handle_entries += 1,
+                10 => limits.inbound_invocations += 1,
+                _ => unreachable!(),
+            }
+            variants.push(WorkspacePolicy { limits, ..expected });
+        }
+        for actual in variants {
+            let mut source = std::vec![0; 8 + OWNER_MAX_BYTES];
+            source[..8].copy_from_slice(b"SOSWSEL2");
+            let length = actual.encode_into(&mut source[8..]).unwrap();
+            source.truncate(8 + length);
+            let mut hash = blake3::Hasher::new();
+            hash.update(crate::raw_store::RAW_STORE_OBJECT_ID_DIGEST_DOMAIN);
+            hash.update(&source);
+            let selection = BootNativeSourceSelection::new(
+                expected,
+                1,
+                RawStoreDomainId::new(4).unwrap(),
+                source.len() as u64,
+                action(*hash.finalize().as_bytes()),
+                EntryContractId::new([0x61; 16]).unwrap(),
+                limits(),
+            )
+            .unwrap();
+            assert_eq!(
+                selection.check_source(&source),
+                Err(Error::Source),
+                "{actual:?}"
+            );
+            // Matching the independent owner accepts the same bytes and pin; this remains
+            // only an owner-prefix check, not a complete composition check.
+            let matching = BootNativeSourceSelection::new(
+                actual,
+                1,
+                selection.domain(),
+                selection.source_bytes(),
+                selection.action(),
+                selection.entry_contract(),
+                ResourceLimits {
+                    period_ns: actual.limits.period_ns,
+                    ..selection.limits()
+                },
+            )
+            .unwrap();
+            matching.check_source(&source).unwrap();
+        }
+    }
+
+    #[test]
+    fn selector_rejects_invalid_owner_and_selected_resources_outside_owner() {
+        let source = selection();
+        for key in ["", ".", "..", "bad/key", "bad\\key"] {
+            assert_eq!(
+                BootNativeSourceSelection::new(
+                    WorkspacePolicy {
+                        assembler_deployment: key,
+                        ..owner()
+                    },
+                    1,
+                    source.domain(),
+                    source.source_bytes(),
+                    source.action(),
+                    source.entry_contract(),
+                    source.limits(),
+                ),
+                Err(Error::OwnerPolicy)
+            );
+        }
+        for owner_limits in [
+            ResourceLimits {
+                period_ns: 0,
+                ..owner().limits
+            },
+            ResourceLimits {
+                virtual_pages: u64::MAX,
+                ..owner().limits
+            },
+        ] {
+            assert_eq!(
+                BootNativeSourceSelection::new(
+                    WorkspacePolicy {
+                        limits: owner_limits,
+                        ..owner()
+                    },
+                    1,
+                    source.domain(),
+                    source.source_bytes(),
+                    source.action(),
+                    source.entry_contract(),
+                    source.limits(),
+                ),
+                Err(Error::OwnerPolicy)
+            );
+        }
+        for limits in [
+            ResourceLimits {
+                period_ns: 2,
+                ..source.limits()
+            },
+            ResourceLimits {
+                virtual_pages: 17,
+                ..source.limits()
+            },
+        ] {
+            assert_eq!(
+                BootNativeSourceSelection::new(
+                    owner(),
+                    1,
+                    source.domain(),
+                    source.source_bytes(),
+                    source.action(),
+                    source.entry_contract(),
+                    limits,
+                ),
+                Err(Error::Resources)
+            );
+        }
     }
 }

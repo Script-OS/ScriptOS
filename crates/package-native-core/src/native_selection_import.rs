@@ -10,8 +10,8 @@ use crate::native_capability_bindings::{
     InstanceInput, NativeCapabilityBindings, ProviderPolicy, SlotRef, MAX_INSTANCES,
 };
 use crate::native_deployment_bindings::{
-    BoundaryPolicy, NativeAction, NativeDeploymentBindings, UserLimits, WorkspaceIsolation,
-    WorkspacePolicy, MAX_ACTIONS,
+    BoundaryPolicy, NativeAction, NativeDeploymentBindings, UserLimits, WorkspacePolicy,
+    MAX_ACTIONS,
 };
 use crate::native_service_bindings::{ServiceSlotPolicy, ServiceUseBinding};
 use alloc::vec::Vec;
@@ -594,18 +594,10 @@ impl<'a> Reader<'a> {
         })
     }
     fn workspace(&mut self) -> Result<WorkspacePolicy<'a>, ImportError> {
-        let workspace = self.u64()?;
-        let isolation = match self.u8()? {
-            1 => WorkspaceIsolation::VirtualMachine,
-            2 => WorkspaceIsolation::TrustedSandbox,
-            _ => return Err(ImportError::Framing),
-        };
-        Ok(WorkspacePolicy {
-            workspace,
-            isolation,
-            assembler_deployment: self.key()?,
-            limits: self.resource()?,
-        })
+        let (policy, remaining) =
+            WorkspacePolicy::parse_prefix(self.remaining).map_err(|_| ImportError::Framing)?;
+        self.remaining = remaining;
+        Ok(policy)
     }
     fn grant_ref(&mut self) -> Result<GrantRef<'a>, ImportError> {
         Ok(GrantRef {

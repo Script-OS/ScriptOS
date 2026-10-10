@@ -12,6 +12,7 @@ use shared::interface_policy::{
 use shared::invocation_policy::InvocationPolicyRuleProfile;
 use shared::native_action::NativeActionReference;
 use shared::resource_policy::ResourceLimits;
+pub use shared::workspace_policy::{WorkspaceIsolation, WorkspacePolicy};
 
 /// Bounded host composition window, not the workspace's runtime action capacity.
 pub const MAX_ACTIONS: usize = 256;
@@ -24,24 +25,6 @@ pub struct NativeAction<'a> {
     pub name: &'a str,
     /// Reference within this composition; not a persistent PackageInstanceId.
     pub instance: u16,
-}
-
-/// A workspace property, never a library realm or proof of trusted admission.
-/// Activation must authenticate the selected isolation against HiveBase facts.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum WorkspaceIsolation {
-    VirtualMachine,
-    TrustedSandbox,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct WorkspacePolicy<'a> {
-    pub workspace: u64,
-    pub isolation: WorkspaceIsolation,
-    /// Stable assembler source key within this workspace, not source authority.
-    /// The source need not be a Native deployment in this host check window.
-    pub assembler_deployment: &'a str,
-    pub limits: ResourceLimits,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

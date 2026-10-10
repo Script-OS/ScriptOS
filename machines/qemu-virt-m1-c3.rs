@@ -2509,7 +2509,24 @@ pub fn kernel_bootstrap_policy() -> ([u8; 32], KernelBootstrapPlacementProfile) 
 pub fn m1_system_native_source_selection() -> shared::boot_native_source::BootNativeSourceSelection
 {
     shared::boot_native_source::BootNativeSourceSelection::new(
-        M1_WORKSPACE_IDS[0],
+        shared::workspace_policy::WorkspacePolicy {
+            workspace: M1_WORKSPACE_IDS[0],
+            isolation: shared::workspace_policy::WorkspaceIsolation::VirtualMachine,
+            assembler_deployment: "assembler",
+            limits: shared::resource_policy::ResourceLimits {
+                period_ns: 1000,
+                cpu_time_ns: 1000,
+                io_bytes: 0,
+                virtual_pages: 8,
+                preserve_pages: 8,
+                resident_pages: 8,
+                io_queue_entries: 0,
+                processes: 1,
+                threads: 1,
+                handle_entries: 2,
+                inbound_invocations: 0,
+            },
+        },
         1,
         shared::raw_store::RawStoreDomainId::new(4).unwrap(),
         1004,

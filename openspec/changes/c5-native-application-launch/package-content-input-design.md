@@ -98,3 +98,13 @@ producer32的末次Ref规范Start WouldBlock与有限恢复由[A3 d11](../c5-dur
 Native50 的原严格首次在8个成功Ready后失败。另一次公开MM诊断观察到17次Commit成功、整段Decommit成功、同一Release的13次Pending及最后未Close的Invocation；它没有观察MM→kernel/HS内部ACK，不能据此签定旧严格门的内部根因。原kernel的Decommit ACK每次最多退休一个已Released且已上游确认的Preserve来源。当前共用cleanup限制每次回收1个Nativepage（8个4KiB页），仍走原empty preflight/quarantine和exact MM结果；原多页Preserve只有全部页被精确discard后才可Released。未知结果停止维护并保留原pending/quarantine，明确拒绝按原abort保留committed计费。Query Drop继续只free本地allocation并保留backing。MAX_PAGES=64外层及每请求64 normal polls/原终态Close allowance均不变。该consumer修复同时影响Package，原四组Host门另加mem/runtime-native C4门及多页分批回收测试；Native51的新原严格首次仍是实际接受门。
 
 该有限接点的实际验收已完成：Host六组2784/0/30、Native51原20calls/17artifacts/Native13、两侧kernel51/bootstrap/restore-prefix/HS原门，以及未修改原严格首次SYSTEM9的21events/9SuccessReady/postnine restore-finish全部通过，outer RC0/566.569秒。当前Host/Native/guest沿同一637份源。见[有限证据](evidence/20261010-f1-assembler-package-graph.md)；完整2.1.2/F1/M1及后续owner/Namespace/coverage/source Action/Assembly/LA/MM Prepared/ordinary Start继续开放。
+
+### F1 2.1.2o：独立完整 owner 输入
+
+`WorkspacePolicy` 的原模型和 canonical codec 统一放在无分配的 Shared 边界，core 原路径重导同一类型。SOSWSEL2 writer/import reader 复用该 codec，字段顺序和原 source bytes 保持；codec 只核 framing，原 deployment checker 继续承担语义核对。
+
+独立 typed machine 在 ELF 之前批准完整 workspace、isolation、assembler deployment key 和11项 owner limits。BootNativeSourceSelection 硬切为 SOSBSRC2/revision2/exact456 bytes，保留独立 selected instance limits，并要求其 fits_within owner。owner codec 最长169 bytes，定长区剩余字节必须全零。原 readonly Profile 增至680 bytes，StartupData provisioning prefix 增至560 bytes，由现有大小常量派生；最终 Manifest/RootImage/Ready 摘要核全部字节。真实 Entry 先比较 compiled machine profile，再核 sealed ProcessSelf 的 root role/system workspace。assembler key 的批准来自这条原 root/profile 链；解析成功不构成批准。
+
+实际 RawStore reader 保持 store/domain、claim/business Ref、ObjectId、长度、终态/custody与范围边界。复制完整 source 并核原 ObjectId 后，使用同一 codec 解析 owner prefix，与独立 selector 的完整 owner 相等才接受。它只新增 owner 比较，不重建 composition，也不认证 named Action。SourceNone 只接受整个456-byte区域全零；旧272-byte framing或混合owner残留拒绝。
+
+Host首轮发现正向 ELF fixture 的 metadata 跨出原唯一 PF_R LOAD 168 bytes，生产只读门正确拒绝。fixture 改为从原 LOAD end 减实际 metadata size 派生 file offset/VA，LOAD及生产门不变。原失败与修复后真实 Host/Native/static/strict gate 分代保留：Host四组2698/0/30、Native52/638源及原Native13/两侧kernel/HS门通过，新原strict首次21events/9SuccessReady/post-nine通过，outerRC0/630.781秒，见[有限证据](evidence/20261010-f1-assembler-owner-input.md)。完整 Namespace、独立参与者覆盖、source Action 到 checked deployment、Assembly/LA/MM Prepared/普通Start及M1继续开放。

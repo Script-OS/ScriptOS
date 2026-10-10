@@ -1,9 +1,7 @@
 use crate::dependency_bindings::DependencyForest;
 use crate::initial_capability_bindings::{GrantChoice, GrantLimits, GrantRef, Source};
 use crate::native_capability_bindings::{NativeCapabilityBindings, SlotRef};
-use crate::native_deployment_bindings::{
-    Error, NativeDeploymentBindings, WorkspaceIsolation, WorkspacePolicy,
-};
+use crate::native_deployment_bindings::{Error, NativeDeploymentBindings, WorkspacePolicy};
 use alloc::{vec, vec::Vec};
 use shared::environment_policy::EnvironmentPolicy;
 use shared::interface_policy::OperationResourceLimits;
@@ -378,13 +376,11 @@ fn count(out: &mut Vec<u8>, value: usize) {
 }
 
 fn workspace_policy(out: &mut Vec<u8>, row: WorkspacePolicy<'_>) {
-    u64v(out, row.workspace);
-    out.push(match row.isolation {
-        WorkspaceIsolation::VirtualMachine => 1,
-        WorkspaceIsolation::TrustedSandbox => 2,
-    });
-    blob(out, row.assembler_deployment.as_bytes());
-    resource(out, row.limits);
+    let mut encoded = [0; shared::workspace_policy::MAX_BYTES];
+    let length = row
+        .encode_into(&mut encoded)
+        .expect("checked workspace policy fits canonical codec");
+    out.extend_from_slice(&encoded[..length]);
 }
 
 fn u64v(out: &mut Vec<u8>, value: u64) {

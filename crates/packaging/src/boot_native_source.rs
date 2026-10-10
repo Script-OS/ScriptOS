@@ -124,7 +124,7 @@ pub fn checked_system_source<'a>(
         .get(usize::from(action.instance))
         .ok_or(Error::Action)?;
     let selection = shared::boot_native_source::BootNativeSourceSelection::new(
-        owner.workspace,
+        owner,
         workspace_generation,
         domain,
         bytes.len() as u64,

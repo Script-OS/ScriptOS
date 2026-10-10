@@ -89,6 +89,13 @@ def checked_bounds(graph, sysroot, repo):
         repo / "crates/package-native-core/src/native_elf.rs": "ef7cc6788fbdda9b848d2a152775722938abd5d43fd7a440b4e3d1e80a429c8b",
         repo / "crates/package-native-core/src/native_profile.rs": "6a06a646703e8b730e12275557b3cdc066ad0fa445387f41d7865b34c59b48b6",
         repo / "crates/package-native-core/src/package_record.rs": "fd604fb2eea488e76fd1198425531f872774d87651b83cfe6a70773fab170fad",
+        # The original workspace-policy model/codec now crosses into Shared. Pin its
+        # complete module/type/key-bound closure; it introduces no sort or recursion.
+        repo / "crates/shared/src/lib.rs": "3e6fc4c6534f08178fdaee8a70f497ca5a93b1d1323fe49f1710885408e3fe04",
+        repo / "crates/shared/src/workspace_policy.rs": "875b62bd153a6a975d8466d47f5981a53387ae8c69ca3d97ad3ef89dbde212f0",
+        repo / "crates/shared/src/resource_policy.rs": "0af55227b6499bcbb931baa9d8065ae5797bbd3278d5f76edba0b5c61c5645b6",
+        repo / "crates/shared/src/native_action.rs": "167e4f06c0ca30e83e5d33d7c464a3718709a40d4fbe007cc408fcf23e0cf12d",
+        repo / "crates/shared/src/assembly_data_grant.rs": "be229e883094e8d6d067afdd6f744ccc1b08edbfea7ab422a45d1bc4b0b0d43c",
         # Shared composition modules are outside Package's current profile entry, but their
         # call/type closure must not change unnoticed or reuse an audited tuple sort bound.
         repo / "crates/package-native-core/src/dependency_bindings.rs": "b7fe47177417270a97952334aaa958fd41b86f26616a62a000c859e2c7265ba5",
@@ -98,10 +105,10 @@ def checked_bounds(graph, sysroot, repo):
         repo / "crates/package-native-core/src/namespace_projection.rs": "b19569e19fa1e7afcdadbd9a8b27e2720d96fb06d861bd43a39b362b4a220939",
         repo / "crates/package-native-core/src/native_capability_bindings.rs": "8a13caac80161a197565ffbea0ac47cafaf3cc4e63e49ee2bede8b3a339486dd",
         repo / "crates/package-native-core/src/native_correspondence.rs": "8416a52640b9053df313a64b80d1dc4714ef643087cf40131a686e9365ebb188",
-        repo / "crates/package-native-core/src/native_deployment_bindings.rs": "030caeba39a7529f5f30909558373683ce42b20d3240bed5afe95768acbfc76a",
+        repo / "crates/package-native-core/src/native_deployment_bindings.rs": "f2f8b595c1e9c605b8c8edfbe7bb166f7044f6beb145b8ef41ac0c9c15b8580f",
         repo / "crates/package-native-core/src/native_load_plan.rs": "2b8ca780755b22af20865a659ddf58f57ee99f4e53e01675f00a304011147521",
-        repo / "crates/package-native-core/src/native_selection.rs": "c8982997880cfe55f0444d03134089659626bd7769b1870c7d64d0c3dd45cbb9",
-        repo / "crates/package-native-core/src/native_selection_import.rs": "021570240860d6c2bf43e30ee9207abcc333f38e571526d318bfcbf143c61b4a",
+        repo / "crates/package-native-core/src/native_selection.rs": "8577a9b8a74b261c9c68e6f5db8515ac2bfe1957004420fac1bbe8fc9d00ab7e",
+        repo / "crates/package-native-core/src/native_selection_import.rs": "b026d0a75ccf6d0b6341eb1ce26c2e26356465974cce45525929709f93750bd3",
         repo / "crates/package-native-core/src/native_service_bindings.rs": "b9eea3e427745ae28aebedaf5f4cc3328f201197d00d62dff6874919c0efa1c0",
         repo / "crates/package-native-core/src/state_bindings.rs": "27d07959bd5d088ac5cde49cc9a4594606816cbbaaaa38370e72d70bcce158d4",
     }
@@ -114,7 +121,7 @@ def checked_bounds(graph, sysroot, repo):
         audit_fingerprints = {
             repo / 'crates/system-services/src/audit_persistence.rs': '8703ecc2a9529a79a2afd9323a49863352492ae20f6d5327e908b6172152865c',
             repo / 'crates/shared/src/system_boot.rs': '5c4b187f6d9fc8664e6b6d79b40c91bf6baba6a94ffd170eae1919867487fdf3',
-            repo / 'crates/shared/src/lib.rs': '14945da0ad769eb168caa66bb1f04f68dd71e74210782db941394ed1f8c813ef',
+            repo / 'crates/shared/src/lib.rs': '3e6fc4c6534f08178fdaee8a70f497ca5a93b1d1323fe49f1710885408e3fe04',
             repo / 'crates/system-services/src/lib.rs': 'd051d223729dbc2ea0ade5346e267bb509df766dd1dde1fbb5db3859d49be555',
             repo / 'crates/shared/Cargo.toml': '7fbbb73d8f9b555f9b33c559fce096dbb69bd7d52f9e7c61b7e9c96e575bab9d',
             repo / 'crates/system-services/Cargo.toml': 'd2bbc59d8dd3b0f5a611bb268a771cfe9da6f897fcd9fd05d3f07d4dd659b02a',

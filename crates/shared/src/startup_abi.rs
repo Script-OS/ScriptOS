@@ -809,6 +809,29 @@ mod tests {
         );
         assembler_payload.extend_from_slice(&provenance_preimage());
         let assembler = with_provisioning(STARTUP_PROVISIONING_KIND_ASSEMBLER, &assembler_payload);
+        let mut old_absent = binding.to_bytes().to_vec();
+        old_absent.resize(CATALOG_BINDING_BYTES + 272, 0);
+        old_absent.extend_from_slice(&provenance_preimage());
+        assert_eq!(
+            StartupDataView::parse(&with_provisioning(
+                STARTUP_PROVISIONING_KIND_ASSEMBLER,
+                &old_absent,
+            ))
+            .unwrap_err(),
+            StartupDataError::InvalidProvisioning
+        );
+        let mut residual_owner = assembler_payload.clone();
+        residual_owner[CATALOG_BINDING_BYTES + 280] = 1;
+        assert_eq!(
+            StartupDataView::parse(&with_provisioning(
+                STARTUP_PROVISIONING_KIND_ASSEMBLER,
+                &residual_owner,
+            ))
+            .unwrap()
+            .assembler_boot_provisioning()
+            .unwrap_err(),
+            StartupDataError::InvalidProvisioning
+        );
         assert_eq!(
             StartupDataView::parse(&with_provisioning(
                 STARTUP_PROVISIONING_KIND_ASSEMBLER,
