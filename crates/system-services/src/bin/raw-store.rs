@@ -39,7 +39,7 @@ use runtime_native::{
 };
 #[cfg(target_os = "scriptos")]
 use scriptos_system_services::{
-    kernel_call_failure_status, retry_raw_store_block, retry_root_request,
+    kernel_call_failure_status, retry_raw_store_block, retry_root_request, RawStoreBlockCallError,
     RawStoreBootstrapFailureStage, RawStoreRuntimeError,
 };
 #[cfg(target_os = "scriptos")]
@@ -4231,7 +4231,7 @@ fn read_page_into_owner_buffer(
                         kernel_call_failure_status(error),
                     )
                 });
-            match call_block_once(request, deadline) {
+            match call_block_once(request, deadline).map_err(RawStoreBlockCallError::kernel_error) {
                 Ok(reply) if reply.status() == BlockServiceProviderStatus::Success => Ok(Some(())),
                 Ok(reply)
                     if matches!(
@@ -4497,7 +4497,7 @@ fn write_owner_buffer_page(
                         kernel_call_failure_status(error),
                     )
                 });
-            match call_block_once(request, deadline) {
+            match call_block_once(request, deadline).map_err(RawStoreBlockCallError::kernel_error) {
                 Ok(reply) if reply.status() == BlockServiceProviderStatus::Success => Ok(Some(())),
                 Ok(reply)
                     if matches!(
@@ -4529,7 +4529,9 @@ fn flush_block(stage: RawStoreBootstrapFailureStage) {
                         kernel_call_failure_status(error),
                     )
                 });
-            match call_block_once(BlockEndpointRequest::Flush, deadline) {
+            match call_block_once(BlockEndpointRequest::Flush, deadline)
+                .map_err(RawStoreBlockCallError::kernel_error)
+            {
                 Ok(reply) if reply.status() == BlockServiceProviderStatus::Success => Ok(Some(())),
                 Ok(reply)
                     if matches!(
@@ -4656,6 +4658,7 @@ fn describe_namespace() -> BlockNamespaceReply {
     });
     let (invocation, snapshot_close_error) =
         start_block_invocation(BlockEndpointRequest::DescribeNamespace, deadline)
+            .map_err(RawStoreBlockCallError::kernel_error)
             .unwrap_or_else(|error| fail_before_ready(stage, kernel_call_failure_status(error)));
     let result = take_invocation_result(invocation, deadline).and_then(|envelope| {
         match BlockNamespaceReply::decode(envelope) {
@@ -4675,7 +4678,7 @@ fn describe_namespace() -> BlockNamespaceReply {
 fn call_block_once(
     request: BlockEndpointRequest,
     deadline: AbsoluteDeadline,
-) -> Result<BlockServiceReply, KernelCallError> {
+) -> Result<BlockServiceReply, RawStoreBlockCallError> {
     let (invocation, snapshot_close_error) = start_block_invocation(request, deadline)?;
     let result = take_invocation_result(invocation, deadline).and_then(|envelope| {
         match BlockServiceReply::decode(envelope) {
@@ -4688,17 +4691,24 @@ fn call_block_once(
         }
     });
     finish_block_invocation(invocation, snapshot_close_error, result)
+        .map_err(RawStoreBlockCallError::Kernel)
 }
 
 #[cfg(target_os = "scriptos")]
 fn start_block_invocation(
     request: BlockEndpointRequest,
     deadline: AbsoluteDeadline,
-) -> Result<(RawHandle, Option<KernelCallError>), KernelCallError> {
+) -> Result<(RawHandle, Option<KernelCallError>), RawStoreBlockCallError> {
     let snapshot = match request.encode_buffer_descriptor(deadline) {
-        Some(bytes) => Some(snapshot_control(&bytes, deadline)?),
+        Some(bytes) => {
+            Some(snapshot_control(&bytes, deadline).map_err(RawStoreBlockCallError::Kernel)?)
+        }
         None if request.attachment_count() == 0 => None,
-        None => return Err(KernelCallError::Kernel(KernelStatus::InvalidDescriptor)),
+        None => {
+            return Err(RawStoreBlockCallError::Kernel(KernelCallError::Kernel(
+                KernelStatus::InvalidDescriptor,
+            )))
+        }
     };
     let descriptor = snapshot
         .map(ControlBufferSnapshot::handle)
@@ -4713,8 +4723,17 @@ fn start_block_invocation(
     // SAFETY: the encoded descriptor is held by an immutable control Buffer snapshot while
     // this invocation acquires its Buffer borrow; no Rust slice spans the custody transfer.
     let result = start
-        .and_then(|call| unsafe { invoke(call) })
-        .and_then(InvocationStartResult::from_call_success)
+        .map_err(RawStoreBlockCallError::Kernel)
+        .and_then(|call| {
+            unsafe { invoke(call) }.map_err(|error| match error {
+                KernelCallError::Kernel(status) => RawStoreBlockCallError::StartRefused(status),
+                error => RawStoreBlockCallError::Kernel(error),
+            })
+        })
+        .and_then(|success| {
+            InvocationStartResult::from_call_success(success)
+                .map_err(RawStoreBlockCallError::Kernel)
+        })
         .map(InvocationStartResult::invocation);
     let close_result = match snapshot {
         Some(snapshot) => close_snapshot(snapshot),
@@ -4723,7 +4742,9 @@ fn start_block_invocation(
     match (result, close_result) {
         (Ok(invocation), close_result) => Ok((invocation, close_result.err())),
         (Err(error), Ok(())) => Err(error),
-        (Err(_), Err(_)) => Err(KernelCallError::NonCanonicalSuccess),
+        (Err(_), Err(_)) => Err(RawStoreBlockCallError::Kernel(
+            KernelCallError::NonCanonicalSuccess,
+        )),
     }
 }
 

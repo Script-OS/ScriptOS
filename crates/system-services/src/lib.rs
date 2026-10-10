@@ -19,9 +19,9 @@ pub mod assembler_raw;
 #[cfg(any(target_os = "scriptos", test))]
 pub mod assembler_runtime;
 #[cfg(any(feature = "package-verification", test))]
-pub mod assembly_runtime;
-#[cfg(any(feature = "package-verification", test))]
 pub mod assembly_operations;
+#[cfg(any(feature = "package-verification", test))]
+pub mod assembly_runtime;
 #[cfg(any(target_os = "scriptos", test))]
 pub mod audit_persistence;
 #[cfg(any(target_os = "scriptos", test))]
@@ -86,6 +86,23 @@ pub enum RawStoreRuntimeError {
     Fatal,
 }
 
+/// A refused Start has no Invocation or Block effect and its descriptor is already closed.
+/// Other failures retain their original custody and terminal semantics.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RawStoreBlockCallError {
+    Kernel(KernelCallError),
+    StartRefused(KernelStatus),
+}
+
+impl RawStoreBlockCallError {
+    pub fn kernel_error(self) -> KernelCallError {
+        match self {
+            Self::Kernel(error) => error,
+            Self::StartRefused(status) => KernelCallError::Kernel(status),
+        }
+    }
+}
+
 /// Execute one runtime Block I/O with its original deadline and finite queue retries.
 /// `call_once` must return only after the original invocation/snapshot custody closes;
 /// a late cancelled result must remain an error, never a retryable provider envelope.
@@ -97,7 +114,10 @@ pub fn retry_raw_store_block(
     mut call_once: impl FnMut(
         shared::block_service::BlockEndpointRequest,
         shared::kernel_abi::AbsoluteDeadline,
-    ) -> Result<shared::block_service::BlockServiceReply, KernelCallError>,
+    ) -> Result<
+        shared::block_service::BlockServiceReply,
+        RawStoreBlockCallError,
+    >,
     retry_yield: impl FnMut(),
 ) -> Result<(), RawStoreRuntimeError> {
     use shared::block_service::{
@@ -136,13 +156,24 @@ pub fn retry_raw_store_block(
                     }
                     _ => Err(Fatal),
                 },
-                Err(KernelCallError::Kernel(KernelStatus::WouldBlock))
-                    if read && *remaining_storage_invocations == 0 =>
+                Err(RawStoreBlockCallError::StartRefused(KernelStatus::WouldBlock))
+                    if *remaining_storage_invocations == 0 =>
                 {
                     Err(exhausted)
                 }
-                Err(KernelCallError::Kernel(KernelStatus::WouldBlock)) if read => Ok(None),
-                Err(KernelCallError::Kernel(
+                Err(RawStoreBlockCallError::StartRefused(KernelStatus::WouldBlock)) => Ok(None),
+                Err(RawStoreBlockCallError::Kernel(KernelCallError::Kernel(
+                    KernelStatus::WouldBlock,
+                ))) if read && *remaining_storage_invocations == 0 => Err(exhausted),
+                Err(RawStoreBlockCallError::Kernel(KernelCallError::Kernel(
+                    KernelStatus::WouldBlock,
+                ))) if read => Ok(None),
+                Err(RawStoreBlockCallError::Kernel(KernelCallError::Kernel(
+                    KernelStatus::Cancelled
+                    | KernelStatus::DeadlineExceeded
+                    | KernelStatus::ClockEpochMismatch,
+                )))
+                | Err(RawStoreBlockCallError::StartRefused(
                     KernelStatus::Cancelled
                     | KernelStatus::DeadlineExceeded
                     | KernelStatus::ClockEpochMismatch,
@@ -387,7 +418,9 @@ mod tests {
         request: shared::block_service::BlockEndpointRequest,
         write_effect: bool,
         remaining: &mut u32,
-        script: alloc::vec::Vec<Result<shared::block_service::BlockServiceReply, KernelCallError>>,
+        script: alloc::vec::Vec<
+            Result<shared::block_service::BlockServiceReply, RawStoreBlockCallError>,
+        >,
     ) -> (Result<(), RawStoreRuntimeError>, usize, usize, usize) {
         let deadline = shared::kernel_abi::AbsoluteDeadline {
             clock_epoch: 7,
@@ -416,7 +449,9 @@ mod tests {
     fn raw_block_script(
         request: shared::block_service::BlockEndpointRequest,
         write_effect: bool,
-        script: alloc::vec::Vec<Result<shared::block_service::BlockServiceReply, KernelCallError>>,
+        script: alloc::vec::Vec<
+            Result<shared::block_service::BlockServiceReply, RawStoreBlockCallError>,
+        >,
     ) -> (Result<(), RawStoreRuntimeError>, usize, usize, usize) {
         let mut remaining = shared::system_boot::RAW_STORE_REQUEST_MAX_STORAGE_INVOCATIONS - 1;
         raw_block_script_with_remaining(request, write_effect, &mut remaining, script)
@@ -435,7 +470,7 @@ mod tests {
 
     fn block_reply(
         status: shared::block_service::BlockServiceProviderStatus,
-    ) -> Result<shared::block_service::BlockServiceReply, KernelCallError> {
+    ) -> Result<shared::block_service::BlockServiceReply, RawStoreBlockCallError> {
         Ok(shared::block_service::BlockServiceReply::new(status))
     }
 
@@ -450,7 +485,9 @@ mod tests {
                 &mut remaining,
                 alloc::vec![
                     block_reply(QueueExhausted),
-                    Err(KernelCallError::Kernel(KernelStatus::WouldBlock)),
+                    Err(RawStoreBlockCallError::Kernel(KernelCallError::Kernel(
+                        KernelStatus::WouldBlock
+                    ))),
                     block_reply(Success),
                 ],
             ),
@@ -522,7 +559,9 @@ mod tests {
                 raw_block_request(false),
                 false,
                 &mut last_read_would_block,
-                alloc::vec![Err(KernelCallError::Kernel(KernelStatus::WouldBlock))],
+                alloc::vec![Err(RawStoreBlockCallError::Kernel(
+                    KernelCallError::Kernel(KernelStatus::WouldBlock)
+                ))],
             ),
             (
                 Err(RawStoreRuntimeError::Provider(
@@ -623,7 +662,11 @@ mod tests {
     fn runtime_read_mixed_backpressure_shares_four_attempts_and_original_deadline() {
         use shared::block_service::BlockServiceProviderStatus::{QueueExhausted, Success};
         use shared::raw_store_service::RawStoreProviderStatus;
-        let blocked = || Err(KernelCallError::Kernel(KernelStatus::WouldBlock));
+        let blocked = || {
+            Err(RawStoreBlockCallError::Kernel(KernelCallError::Kernel(
+                KernelStatus::WouldBlock,
+            )))
+        };
         assert_eq!(
             raw_block_script(
                 raw_block_request(false),
@@ -725,7 +768,9 @@ mod tests {
                     raw_block_request(false),
                     false,
                     alloc::vec![
-                        Err(KernelCallError::Kernel(status)),
+                        Err(RawStoreBlockCallError::Kernel(KernelCallError::Kernel(
+                            status
+                        ))),
                         block_reply(QueueExhausted),
                     ]
                 ),
@@ -749,20 +794,24 @@ mod tests {
                     request,
                     false,
                     alloc::vec![
-                        Err(KernelCallError::NonCanonicalSuccess),
+                        Err(RawStoreBlockCallError::Kernel(
+                            KernelCallError::NonCanonicalSuccess
+                        )),
                         block_reply(QueueExhausted),
                     ]
                 ),
                 (Err(RawStoreRuntimeError::Fatal), 1, 0, 1)
             );
         }
-        // Write never gains the Read-only WouldBlock retry rule.
+        // A post-Start Write error never gains the Read-only WouldBlock retry rule.
         assert_eq!(
             raw_block_script(
                 raw_block_request(true),
                 false,
                 alloc::vec![
-                    Err(KernelCallError::Kernel(KernelStatus::WouldBlock)),
+                    Err(RawStoreBlockCallError::Kernel(KernelCallError::Kernel(
+                        KernelStatus::WouldBlock
+                    ))),
                     block_reply(QueueExhausted),
                 ]
             ),
@@ -830,6 +879,139 @@ mod tests {
             ),
             (Err(RawStoreRuntimeError::Fatal), 0, 0, 0)
         );
+    }
+
+    #[test]
+    fn runtime_block_start_refusal_and_provider_queue_share_four_attempts() {
+        use shared::block_service::{BlockEndpointRequest, BlockServiceProviderStatus as Status};
+        for (request, prior_write) in [
+            (raw_block_request(false), false),
+            (raw_block_request(true), false),
+            (raw_block_request(true), true),
+            (BlockEndpointRequest::Flush, true),
+        ] {
+            let mut remaining = 4;
+            assert_eq!(
+                raw_block_script_with_remaining(
+                    request,
+                    prior_write,
+                    &mut remaining,
+                    alloc::vec![
+                        Err(RawStoreBlockCallError::StartRefused(
+                            KernelStatus::WouldBlock
+                        )),
+                        block_reply(Status::QueueExhausted),
+                        Err(RawStoreBlockCallError::StartRefused(
+                            KernelStatus::WouldBlock
+                        )),
+                        block_reply(Status::Success),
+                    ],
+                ),
+                (Ok(()), 4, 3, 0),
+            );
+            assert_eq!(remaining, 0);
+        }
+    }
+
+    #[test]
+    fn runtime_block_start_refusal_exhaustion_retains_effect_and_work_boundaries() {
+        use shared::block_service::BlockEndpointRequest;
+        use shared::raw_store_service::RawStoreProviderStatus;
+        let exhausted = RawStoreRuntimeError::Provider(RawStoreProviderStatus::ResourceExhausted);
+        for (request, prior_write, expected) in [
+            (raw_block_request(false), false, exhausted),
+            (raw_block_request(true), false, exhausted),
+            (raw_block_request(true), true, RawStoreRuntimeError::Fatal),
+            (
+                BlockEndpointRequest::Flush,
+                false,
+                RawStoreRuntimeError::Fatal,
+            ),
+        ] {
+            for (budget, attempts, yields) in [(0, 0, 0), (1, 1, 0), (3, 3, 2), (8, 4, 3)] {
+                let mut remaining = budget;
+                assert_eq!(
+                    raw_block_script_with_remaining(
+                        request,
+                        prior_write,
+                        &mut remaining,
+                        alloc::vec![
+                            Err(RawStoreBlockCallError::StartRefused(KernelStatus::WouldBlock)); 5
+                        ],
+                    ),
+                    (Err(expected), attempts, yields, 5 - attempts),
+                );
+                assert_eq!(remaining, budget - attempts as u32);
+            }
+        }
+    }
+
+    #[test]
+    fn runtime_write_and_flush_never_retry_post_start_or_cleanup_errors() {
+        use shared::block_service::{BlockEndpointRequest, BlockServiceProviderStatus as Status};
+        for request in [raw_block_request(true), BlockEndpointRequest::Flush] {
+            for prior_write in [false, true] {
+                for error in [
+                    KernelCallError::Kernel(KernelStatus::WouldBlock),
+                    KernelCallError::NonCanonicalSuccess,
+                    KernelCallError::UnknownKernelStatus(99),
+                ] {
+                    assert_eq!(
+                        raw_block_script(
+                            request,
+                            prior_write,
+                            alloc::vec![
+                                Err(RawStoreBlockCallError::Kernel(error)),
+                                block_reply(Status::Success),
+                            ],
+                        ),
+                        (Err(RawStoreRuntimeError::Fatal), 1, 0, 1),
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn runtime_block_other_start_refusals_remain_terminal() {
+        use shared::block_service::{BlockEndpointRequest, BlockServiceProviderStatus as Status};
+        use shared::raw_store_service::RawStoreProviderStatus;
+        for status in [
+            KernelStatus::ResourceExhausted,
+            KernelStatus::AuditUnavailable,
+            KernelStatus::Cancelled,
+            KernelStatus::DeadlineExceeded,
+            KernelStatus::ClockEpochMismatch,
+        ] {
+            for request in [
+                raw_block_request(false),
+                raw_block_request(true),
+                BlockEndpointRequest::Flush,
+            ] {
+                let expected = if matches!(request, BlockEndpointRequest::Read { .. })
+                    && matches!(
+                        status,
+                        KernelStatus::Cancelled
+                            | KernelStatus::DeadlineExceeded
+                            | KernelStatus::ClockEpochMismatch
+                    ) {
+                    RawStoreRuntimeError::Provider(RawStoreProviderStatus::Cancelled)
+                } else {
+                    RawStoreRuntimeError::Fatal
+                };
+                assert_eq!(
+                    raw_block_script(
+                        request,
+                        false,
+                        alloc::vec![
+                            Err(RawStoreBlockCallError::StartRefused(status)),
+                            block_reply(Status::Success),
+                        ],
+                    ),
+                    (Err(expected), 1, 0, 1),
+                );
+            }
+        }
     }
 
     #[test]

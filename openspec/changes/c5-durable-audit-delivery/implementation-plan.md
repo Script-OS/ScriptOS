@@ -144,6 +144,16 @@ query 的本地 Raw-call 预检按实际单遍 mapping 加最终 Ref 计算；�
 
 补充诊断v2在成功Raw前缀之后发生观察器1024事件溢出，由Root SIGINT停止；其receipt遗漏此控制停止，原件及更正同时保留，不把整个诊断签为PASS。已准入Raw的四次重试耗尽仍为原Provider(ResourceExhausted)，Audit自身未创建父Invocation的StartRefused仍沿原失败路径；不能声称任意拥塞可恢复。仅关闭本子片；普通水位、未来工作预约、维护/终止预留、持续压力、NORMAL与A3整体仍各自OPEN。
 
+### A3 2.3d.12 — Raw Block Start 的阶段事实
+
+2026-10-11 current Native62 C3公开失败样本保留原RC1：RawStore source retention Ref CAS的最后Block Write Start返回canonical WouldBlock（10），随后descriptor Buffer Close Success；该拒绝没有Invocation。双方完整读取原12成员、4个补充公开sidecar与646源绑定；只定位实际拒绝/清理/terminal fail，不推断内核拒绝原因或已提交provider intent的client delivery。旧runtime helper合并Start和TakeResult/Transport/Delivery的KernelCallError，仅Read可重试，因而此Write零效果拒绝进入Fatal。
+
+本有限前置保留实际Start阶段，只有规范零payload拒绝且descriptor Close成功才标为StartRefused；snapshot/构造失败、非canonical Start成功、Wait/Take/transport/delivery、Invocation或descriptor Close失败仍沿原不确定错误分类。Read/Write/Flush的StartRefused(WouldBlock)与provider QueueExhausted共用原四次attempt、至多三次Yield、同绝对deadline/epoch和原2048累计work，不重发整个Raw CAS。最终耗尽保留原Read/首Write可知ResourceExhausted及已Write/Flush Fatal，pre-Ready策略不扩展。验收核失败清理、混合背压、没有第五次/尾Yield、累计预算及当前原工件资源门，实际Native恢复独立核；不混入C5 writer或关闭全局压力/F1/M1。
+
+当前Host完整services391/0/0与最小feature的C5七项7/0/0通过，原646源相对Native62恰好三个Rust文件变化。Native63编译20调用/17真实工件完成，但原Audit排序闭包的整lib指纹拒绝新源，producer RC1保留，无completed/Native13/Guest通过结论。重新核Audit模块/cfg、原retry_root_request/kernel_call_failure_status、2048输入、656-byte元素/u64 key与原Rust quicksort23/pivot3界，双方确认仅Raw Block阶段策略/测试及等义模块导出排序变化后更新原指纹。原guard测试对shared lib漂移的拒绝已由更早Package闭包给出Native诊断，其只接受Audit诊断的旧断言9/1失败保留；仅允许两种原拒绝诊断后10/0通过。Native64另用fresh producer验证，资源上限不扩。
+
+2026-10-11有限验收：fresh Native64原20calls/17ELF、Native13与kernel/bootstrap/restore-prefix/HS资源门通过；同Source646的新C3增补cold RC0/822.857秒，原9canonical Ready/21events。公开有限窗口实际Write op2 Start canonical WouldBlock后旧descriptor Close成功，同a0..a5/deadline/epoch的新descriptor Start获官方Invocation，随后新descriptor Close与同deadline/epoch Flush Start成功，最终Role11 Ready；SDK与Root/独立review完整绑定通过。Native Flush refusal未观测，host四次共用预算/清理边界覆盖；不读取私有descriptor/result或代签完整terminal custody。原失败工具、派生和metadata保全，见[有限证据](evidence/20261011-a3-raw-block-start-recovery.md)。只关闭d12；C5 writer、持续压力/预留、普通启动和M1另验。
+
 ### A3 2.3d.7 — Package MM owner-window Start 的有限背压
 
 producer18 首次严格九root启动通过，同一停止盘重启在七个Ready后进入ReadyFailed，未超时。独立公开失败摘要对应Package Memory阶段的WouldBlock；后续只读Native v2在原首次停止盘的副本中捕获其MM AcquireBulkBufferWindow Start（request1/profile1/原deadline）：实际capsule耗尽指令和restore指令均匹配当前ELF，原同一公开frame收到WouldBlock、零payload且PC只前进4字节。该诊断只定位拒绝点，未证明重试、Drain恢复或严格重启通过。

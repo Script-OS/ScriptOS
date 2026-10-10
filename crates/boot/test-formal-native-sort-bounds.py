@@ -130,7 +130,7 @@ class SortBoundsTests(unittest.TestCase):
                     return data.replace(before, after)
                 return data
             with patch.object(Path, "read_bytes", changed):
-                with self.assertRaisesRegex(ValueError, "Audit sort proof input changed"):
+                with self.assertRaisesRegex(ValueError, "(?:Native|Audit) sort proof input changed"):
                     bounds.checked_bounds(graph, sysroot, repo)
 
 
