@@ -10,7 +10,7 @@
 
 实际33项唯一测试通过、无失败或ignored：原core attributes 5、三个原packaging集成文件5/5/4，shared显式启用machine-generation/raw-store-format/package-format后的过滤测试6/1/2/3/1/1。最小workspace的manifest shim直接编译原core/shared lib，packaging测试通过原样core reexports执行；38个非harness依赖tuple与根锁完全一致，不是完整production feature graph或cross验收。
 
-共77条真实命令，14条早期失败均保全。offline metadata缺可选curve-derive、临时path/模块隐私配置错误与无feature零匹配属于harness配置/选择；没有改生产可见性或feature声明，没有联网下载。早期5项notes通过与重复执行去重，0-match/0-test不计入33项。完整argv/环境允许列表/时间/RC/原stdout-stderr/锁与修正见[证据目录](evidence/native-provenance-20261003/README.md)。
+共77条真实命令，14条早期失败均保全。offline metadata缺可选curve-derive、临时path/模块隐私配置错误与无feature零匹配属于harness配置/选择；没有改生产可见性或feature声明，没有联网下载。早期5项notes通过与重复执行去重，0-match/0-test不计入33项。完整argv/环境允许列表/时间/RC/原stdout-stderr/锁与修正见[证据目录](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/native-provenance-20261003/README.md)。
 
 ## Task / spec 对账
 

@@ -8,7 +8,7 @@ NET-1仍TODO，目标是typed endpoint/Buffer、authenticated gateway、deadline
 
 本轮完整阅读`crates/net` Rust树、旧`service_net.rs`、`net_test.rs`、`netstat.rs`与host echo helper；核对旧PM创建/GO/切换消费者、run.sh判定及formal bin目录。没有宣称完整阅读大型旧PM/run.sh或全仓所有网络候选；局部Atlas空结果不构成全仓不存在消费者。Atlas `rx_reap`缓存坐标442与当前物理443不同，报告以实际源文件/SHA为准。
 
-最终既有host测试17项唯一通过。最终隔离观察14条：13条执行未修改net rlib的方法，1条为旧服务初始化的source-derived reduced sequence。前一次primitive观察与编译器不匹配记录独立保留，重复不增加覆盖数。原stdout/stderr、argv、UTC/RC、toolchain、source/rlib SHA、冻结规范上下文、清理与只读复核器见[证据目录](evidence/network-channel-20261003/README.md)。没有guest、真实NIC、socket流量、签名链或普通应用运行。
+最终既有host测试17项唯一通过。最终隔离观察14条：13条执行未修改net rlib的方法，1条为旧服务初始化的source-derived reduced sequence。前一次primitive观察与编译器不匹配记录独立保留，重复不增加覆盖数。原stdout/stderr、argv、UTC/RC、toolchain、source/rlib SHA、冻结规范上下文、清理与只读复核器见[证据目录](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/network-channel-20261003/README.md)。没有guest、真实NIC、socket流量、签名链或普通应用运行。
 
 ## Clause review
 

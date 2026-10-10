@@ -31,6 +31,6 @@
 
 ## 可回读归档
 
-[固定输入与原始日志](20261006-b1-m1-source-aperture.tar.xz)：1021424B，SHA-256 `1be7bb4e770e5d15e6c3412d53ff7c4cd868391f801e4807c4d921d84408af5c`。
+[固定输入与原始日志](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-normal-workspace-runtime/evidence/20261006-b1-m1-source-aperture.tar.xz)：1021424B，SHA-256 `1be7bb4e770e5d15e6c3412d53ff7c4cd868391f801e4807c4d921d84408af5c`。
 269 members / 268 payload files / 7113292B payload；成员字节与本地逐项全等，manifest逐文件hash全等。
 132 repository inputs / 90 raw depfiles / 251 external hash-only / 3 retained generated / missing0。standalone src/lib.rs的cwd以及/private/tmp路径由显式depfile join解析。132 repository输入需与最终product Git blobs逐项join。归档保留两份baseline源码、final源码/输入、authority/progress、临时Cargo package、全部control/logs及hash-only binary facts，不保留Cargo target或完整外部registry。

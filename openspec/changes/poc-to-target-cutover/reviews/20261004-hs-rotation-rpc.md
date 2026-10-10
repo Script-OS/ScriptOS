@@ -55,7 +55,7 @@ mock workspace包含三个有效guest：A为foreground/current，B为Ready，C�
 
 ## 交付与磁盘
 
-[manifest](evidence/hs-rotation-rpc-20261004/manifest.json)保存冻结59输入、完整observer源码/dep-info/binary、11条原命令及stdout/stderr、22项scope、Atlas和Luna机械清单。2条OpenSpec strict通过只证明文档结构。本轮未修改原tasks、权威正文、产品Rust/Cargo/lock或启动工件；提交只含报告、提案、证据和两处精确导航插入。
+[manifest](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/hs-rotation-rpc-20261004/manifest.json)保存冻结59输入、完整observer源码/dep-info/binary、11条原命令及stdout/stderr、22项scope、Atlas和Luna机械清单。2条OpenSpec strict通过只证明文档结构。本轮未修改原tasks、权威正文、产品Rust/Cargo/lock或启动工件；提交只含报告、提案、证据和两处精确导航插入。
 
 没有创建Cargo cache。standalone observer binary及dep-info先归档/核SHA，再清理本轮重复编译产物，其他agent目录不动。只读定位D126文件时先查真实文件名再修正freeze列表，未执行缺路径freeze；没有将定位名字差异当作OS失败。
 

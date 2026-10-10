@@ -22,6 +22,6 @@ shim 在独立临时目录创建和删除，没有进入仓库扫描范围。
 工作树真实命令在修复后各运行一次：
 
 - `sh crates/boot/check-architecture-debt.sh`：RC 1，stdout 1302 bytes，SHA-256 `920b8642d531842fd96ecb83a858aa2c93bd81105979cdf31d2f22cbc1499270`；仍报告 PID/Message `847/819` 与 raw HPA/GPA `626/610` 两类 `REGRESSION`。
-- `sh crates/boot/check-architecture-debt.sh --details`：RC 1，stdout 234663 bytes，SHA-256 `fe2ff964ba9f24c771a05715d6902bc9833255bc34646f9e174a25323a2de4c5`；完整真实stdout/stderr分别保存在[default输出](real-default.stdout.txt)/[details输出](real-details.stdout.txt)及对应stderr文件；当前逐条命中输出仍保留，超限分类不变。
+- `sh crates/boot/check-architecture-debt.sh --details`：RC 1，stdout 234663 bytes，SHA-256 `fe2ff964ba9f24c771a05715d6902bc9833255bc34646f9e174a25323a2de4c5`；完整真实stdout/stderr分别保存在[default输出](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/architecture-debt-scan-error-propagation/evidence/real-default.stdout.txt)/[details输出](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/architecture-debt-scan-error-propagation/evidence/real-details.stdout.txt)及对应stderr文件；当前逐条命中输出仍保留，超限分类不变。
 
 本项没有运行全量 formal verifier、签名、QEMU 或 Cargo；未改 baseline/pattern/scope/runtime，也没有为通过扫描改动真实债务源。

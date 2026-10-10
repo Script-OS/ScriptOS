@@ -17,7 +17,7 @@
 
 ## 固定输入与独立执行
 
-从固定 Git 提取前次声明布局并纳入 peer 全部 168 项仓库输入，合计仍为 **644** 路径；逐项记录 Git blob/mode/bytes/SHA，两个已删除 helper 的 tombstone 保持不存在。peer 的 168 项实际 depfile 仓库输入/build metadata 与固定 Git 全等；其记录中的 baseline Git object 是捕获时参考，Root 另取最终 blob，不把 WIP 的 baseline blob 当最终内容。三份实际 ELF 从已提交[实施归档](../../c5-normal-workspace-runtime/evidence/20261006-b1-foundation-artifacts.tar.xz)取得并核 hash：
+从固定 Git 提取前次声明布局并纳入 peer 全部 168 项仓库输入，合计仍为 **644** 路径；逐项记录 Git blob/mode/bytes/SHA，两个已删除 helper 的 tombstone 保持不存在。peer 的 168 项实际 depfile 仓库输入/build metadata 与固定 Git 全等；其记录中的 baseline Git object 是捕获时参考，Root 另取最终 blob，不把 WIP 的 baseline blob 当最终内容。三份实际 ELF 从已提交[实施归档](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-normal-workspace-runtime/evidence/20261006-b1-foundation-artifacts.tar.xz)取得并核 hash：
 
 | 工件 | bytes | SHA-256 |
 |---|---:|---|
@@ -40,6 +40,6 @@ peer 的[完整收据](../../c5-normal-workspace-runtime/evidence/20261006-b1-fo
 
 peer 817204-byte 归档 SHA-256 为 `fb24bc9f1d6ec60cee0bea1454665046ecfd8cc2ffd5ce168834378bb555161c`；372 成员/371 payload 全部安全路径、bytes/hash 核对通过。三份实际 ELF 的保存名没有 `.elf` 后缀；另外两份 `.elf` 是固定 Git 测试输入。其 884 条外部输入仅保留 hash，三条已过期 child-test source 未保全，明确不作为本片实际输入闭包；Root 不宣称验证了这些外部 bytes 或完整 hermetic compiler/toolchain 闭包。清单没有 mode 字段，peer QA 不把归档 mode 分布当成声明 mode 比较。
 
-Root 完整命令、原 stdout/stderr、toolchain、固定源码、三 ELF、30 输出、盘点/QA 和清理收据保存在[校验清单](evidence/b1-foundation-fixed-20261006-manifest.json)及[归档](evidence/b1-foundation-fixed-20261006.tar.gz)。先逐文件保全、归档读回，再清理本轮独占 Cargo/temp；不触碰 peer 或共享缓存。没有访问受保护启动私钥、新 Root RV64 构建、raw 发布、formal 全门或 QEMU。
+Root 完整命令、原 stdout/stderr、toolchain、固定源码、三 ELF、30 输出、盘点/QA 和清理收据保存在[校验清单](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/b1-foundation-fixed-20261006-manifest.json)及[归档](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/b1-foundation-fixed-20261006.tar.gz)。先逐文件保全、归档读回，再清理本轮独占 Cargo/temp；不触碰 peer 或共享缓存。没有访问受保护启动私钥、新 Root RV64 构建、raw 发布、formal 全门或 QEMU。
 
 后续继续原 B1：SYSTEM 六 seed 与 normal assembler、完整唯一机器输入、两 kernel/Manifest/source 对账、九 raw caller、父 source lease、本地 handoff、Foundation/seed failure 与资源/guest。旧 C4 assembler 的 index10/image43 和本地 Package/raw grants 不能只重排为 M1 SYSTEM8/normal3；normal 的本机 exports 沿原 B3，普通 SYSTEM scoped grant 与 User admission 沿 F1。BP1/F1 exact Action 原开放项继续先认证/保留 immutable Assembly，再在固定来源内定位原声明，不采用尚未闭合消费合同的四摘要草案。登录、shell 与 `/app`、`/deps` 运行未交付，不新增平行项目或提前勾选整项。

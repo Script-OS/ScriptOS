@@ -1,8 +1,0 @@
-
-running 3 tests
-test lifecycle::tests::permit_commit_after_deadline_is_terminal_abort ... ok
-test lifecycle::tests::permit_commit_after_revocation_epoch_bump_is_terminal_abort ... ok
-test lifecycle::tests::permit_commit_after_authority_revoke_is_terminal_abort ... ok
-
-test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 1088 filtered out; finished in 0.00s
-

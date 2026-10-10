@@ -45,7 +45,7 @@ v5与v4只有两项差别：HS `cfg(test)` fixture改为真实`MemoryPageLimits`
 
 ## 保全与磁盘
 
-[复验工件](20261007-b3-protected-instance-binding.tar.xz)：43,705,636B，SHA-256 `fff3e34f5f7eade4b4524179c9064463f685eb779235006d6ded118bd0dda9c4`。内含3613个payload成员，2732个指向已核内容的内部hardlink；实际逐个member bytes/hash/mode复验。manifest SHA-256 `e77d55107161261df44d2fafa7ed2cb7941bf8e2a50723fc764fed684b02a84e`。
+[复验工件](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-normal-workspace-runtime/evidence/20261007-b3-protected-instance-binding.tar.xz)：43,705,636B，SHA-256 `fff3e34f5f7eade4b4524179c9064463f685eb779235006d6ded118bd0dda9c4`。内含3613个payload成员，2732个指向已核内容的内部hardlink；实际逐个member bytes/hash/mode复验。manifest SHA-256 `e77d55107161261df44d2fafa7ed2cb7941bf8e2a50723fc764fed684b02a84e`。
 
 保全目录 `/tmp/scriptos-b3-binding-evidence-20261007`。archive验证后删除本片 `/tmp/scriptos-b3-binding-target-20261007` 的1045个文件、902,119,479B（约860.3MiB）编译产物；与保全inode无交叉，清理后所有payload bytes/hash仍相同。实际cleanup receipt `/tmp/scriptos-b3-binding-cleanup-20261007.json`；本次清理时剩余磁盘约41.4GiB。原review目录、foreign WIP及先前保全不动。
 

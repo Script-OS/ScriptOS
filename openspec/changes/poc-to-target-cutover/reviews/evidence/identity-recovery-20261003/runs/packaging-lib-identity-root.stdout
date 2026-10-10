@@ -1,9 +1,0 @@
-
-running 4 tests
-test identity_root::tests::formal_identity_elf_is_checked_when_explicitly_supplied ... ignored, requires the formal producer ELF supplied through SCRIPTOS_FORMAL_IDENTITY_ELF
-test identity_root::tests::malformed_policy_and_inconsistent_artifact_facts_are_rejected ... ok
-test identity_root::tests::identity_artifact_rechecks_four_object_digests_and_exact_machine_shape ... ok
-test identity_root::tests::deployment_metadata_changes_do_not_change_package_identity ... ok
-
-test result: ok. 3 passed; 0 failed; 1 ignored; 0 measured; 129 filtered out; finished in 0.00s
-

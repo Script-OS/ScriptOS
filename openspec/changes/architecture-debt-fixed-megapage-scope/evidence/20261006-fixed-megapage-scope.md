@@ -38,6 +38,6 @@ Luna 执行 `python3 /tmp/scriptos-fixed-megapage-evidence-20261006/host_cases.p
 
 本项及 umbrella OpenSpec strict、sh语法、限定diff、Markdown文件引用检查均RC0。只完成本项四个任务；PID/raw真实旧消费者沿原 C5/C6/C7 退役项目处理。
 
-[证据归档](20261006-fixed-megapage-scope.tar.xz)包含初始/当前全部 eligible 输入、两代规则、原始及应用baseline、职责依据、宿主真反例及失败控制、完整运行收据与逐成员manifest。归档2706696字节，SHA256 `baa754ad0f761d54ade2ef8f6b66b1f73734ef754113b58c8aacbf88b310fea6`；802个文件成员、801项清单，全部长度/SHA逐项实际读回一致。
+[证据归档](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/architecture-debt-fixed-megapage-scope/evidence/20261006-fixed-megapage-scope.tar.xz)包含初始/当前全部 eligible 输入、两代规则、原始及应用baseline、职责依据、宿主真反例及失败控制、完整运行收据与逐成员manifest。归档2706696字节，SHA256 `baa754ad0f761d54ade2ef8f6b66b1f73734ef754113b58c8aacbf88b310fea6`；802个文件成员、801项清单，全部长度/SHA逐项实际读回一致。
 
 本轮未运行 Cargo。临时完整导出及 host 语料在推送、固定Git/归档逐字核验后清理；保留仓库证据包和小型最终收据，不触及共享 target。

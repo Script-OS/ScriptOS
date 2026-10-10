@@ -6,7 +6,7 @@ D122保留2026-08-25历史64KiB决议，以2026-10-09补充显式连接实际提
 
 Luna独立reader实际完成13项检查，报告10269字节/SHA `c487ff188e8dad5a6ea0029a312dd1da0d6e58cce6f4c7f8c0e97d3473f285f6`；Root逐输入全字节读回及实际git show原profile/D122提交通过，收据6575字节/SHA `4be187dfc116ef9b6eead4fd7b6cf0774c0625d0ecbea6c6ceae0def5e586712`。当前634项源码与实际producer23完全相同，没有为文档项重复运行Rust、构建或guest。
 
-[固定清单](20261009-a3-allocator-profile-manifest.json)保存原补丁、独立报告/reader和Root收据全文及最终文档事实。architecture/index的工作树另有其他agent的内核阅读段，本项只暂存profile一行；清单分别标明工作树与暂存blob，工作树报告不能代签foreign段进入提交。有限文档范围已由review agent初核，无新阻塞；最终读回作为包外补充记录。
+[固定清单](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-durable-audit-delivery/evidence/20261009-a3-allocator-profile-manifest.json)保存原补丁、独立报告/reader和Root收据全文及最终文档事实。architecture/index的工作树另有其他agent的内核阅读段，本项只暂存profile一行；清单分别标明工作树与暂存blob，工作树报告不能代签foreign段进入提交。有限文档范围已由review agent初核，无新阻塞；最终读回作为包外补充记录。
 
 本项不新增实际Installed/物理回收、普通应用容量、Native恢复、d9或完整M1验收，也不追认历史64KiB结果为32KiB结果。
 

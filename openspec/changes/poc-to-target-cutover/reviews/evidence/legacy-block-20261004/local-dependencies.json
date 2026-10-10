@@ -1,7 +1,0 @@
-{
-  "actual_compiled_local_dependency_paths": [
-    "crates/virtio-blk/src/lib.rs"
-  ],
-  "all_frozen_before_execution": true,
-  "external_registry_stdlib_toolchain_bytes_not_fully_frozen": true
-}

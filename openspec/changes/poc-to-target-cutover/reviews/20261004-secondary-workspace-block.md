@@ -13,4 +13,4 @@
 | SB07 | 当前交付 | 11份定位后冻结输入、8条复核、2条strict、4unchecked；0tests/build/guest。证据只支持来源和静态分支，不支持设备失败已修复。 |
 | SB08 | 最小下一步 | 恢复同次A→B工件/日志，核传参、device-visible地址、请求完成与status后收敛最小修复；保持A控制，B shell及完整生命周期单独验收，H和普通/app/deps不混。 |
 
-证据见[manifest](evidence/secondary-workspace-block-20261004/manifest.json)。原报告的LB17及f571914b收据均作为冻结历史输入；验证器只读字节。source静态读取与日志映射足以拆出独立阻塞，不足以决定修哪一条driver指令。
+证据见[manifest](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/secondary-workspace-block-20261004/manifest.json)。原报告的LB17及f571914b收据均作为冻结历史输入；验证器只读字节。source静态读取与日志映射足以拆出独立阻塞，不足以决定修哪一条driver指令。

@@ -56,7 +56,7 @@ H-R raw物理回收在总交接中明确后置，不计这13片，也不借满�
 
 umbrella、H/I/J/K四个change和新P2项目共6条原OpenSpec strict命令RC0；每条执行前后162输入SHA无漂移。两项宿主mock观察符合预期，**0次编译、0项原Rust测试、0次QEMU、0次真实signal、0份新签名盘**。这不是13项runtime PASS。上轮 [当前启动链复验](20261004-current-boot-revalidation.md) 的P1 checked-profile不一致仍由原项目修复；本轮未重跑该门，也不把旧C4链计为当前freshness或登录/app/deps验收。
 
-[证据manifest](evidence/m1-persistence-cutover-20261004/manifest.json)保存冻结inputs.zip/索引、13项scope、完整命令stdout/stderr、mock原复制脚本/输入/参数、Atlas与两份Luna清单。未创建Cargo缓存；只新增本轮小型审计工件，不清理其他任务缓存。提交限报告、提案、证据和两处精确导航插入，产品源码及原task/spec未改。
+[证据manifest](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/m1-persistence-cutover-20261004/manifest.json)保存冻结inputs.zip/索引、13项scope、完整命令stdout/stderr、mock原复制脚本/输入/参数、Atlas与两份Luna清单。未创建Cargo缓存；只新增本轮小型审计工件，不清理其他任务缓存。提交限报告、提案、证据和两处精确导航插入，产品源码及原task/spec未改。
 
 ```sh
 python3 openspec/changes/poc-to-target-cutover/reviews/evidence/m1-persistence-cutover-20261004/verify.py

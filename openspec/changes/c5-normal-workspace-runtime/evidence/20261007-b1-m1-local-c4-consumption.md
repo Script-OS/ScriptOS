@@ -24,7 +24,7 @@ provider Receive 补一个原 aggregate 只读借用；bulk Receive、Reply、En
 
 656 repo 输入冻结且 foreign code 精确 parent；final114 raw depfiles/1046项 target-state union（187repo/859外部hash-only），red91/531（187repo/344外部hash-only），missing均0。它包含初始 recipe 的缓存 dependency 产物，按最终 target 状态回读，不是进程 file-read trace。最终 runtime 892174B/SHA256 `c6ba8b499bbd73ae37bb2d385784734cfab5fcfc0af7daefdd78ed67cbbbf9d0`、C4 wire10018B/`1d984e90d32adc3bb389a3a1db8e6dd6bd179c6ff5018b71bdeff42ab230a757`、C4 tests32946B/`edc84d7203d29a1923774925c1b54d73ba820ce7fa50abe85c95207d130d043a`。实际 M1 exe49724968B/`f4898216c46ea08535793d7c88fd4ded8a6159b22e8aa10bd813d86703b94a23`，default41033656B/`0aff087d10093854a9687cdcf9f9c30fd5a75c95d6c807650f2d730e58a532e4`，RV64lib23010848B/`4d34a8e26b14770cc4cf39c3f90c382069588bbded0da5c2c325c6809b158afd`。
 
-[完整输入、实际 binary、日志及逐成员 manifest](20261007-b1-m1-local-c4-consumption.tar.xz)保全固定/最终源、原 helper counterfactual、raw deps、工具版本、各实际控制、scope audit及 parent 独立验收。只关闭原2.3.2.3；完整 ordinary Device/source、九/四根 producer、唯一 provisioning/resource、原2.5和两个 guest 继续原子项。
+[完整输入、实际 binary、日志及逐成员 manifest](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-normal-workspace-runtime/evidence/20261007-b1-m1-local-c4-consumption.tar.xz)保全固定/最终源、原 helper counterfactual、raw deps、工具版本、各实际控制、scope audit及 parent 独立验收。只关闭原2.3.2.3；完整 ordinary Device/source、九/四根 producer、唯一 provisioning/resource、原2.5和两个 guest 继续原子项。
 
 两项 OpenSpec strict 校验通过。制品/hash/depfiles 回读后已删除自己的 Cargo target：976文件、784270938 logical B/805224448 allocated B（约768MiB）；未删除 reviewer 或其他 agent 的目录。
 

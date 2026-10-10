@@ -1,8 +1,0 @@
-
-running 1 test
-activate_before_install=false; population=CustodyLatent; no bulk invocation/publication; decision=Captured(FaultId { slot: 0, generation: 1 }); mapping=MappingId(210); pending=1; delivered=true
-activate_before_install=true; population=CustodyLatent; no bulk invocation/publication; decision=Captured(FaultId { slot: 0, generation: 1 }); mapping=MappingId(210); pending=1; delivered=true
-test fault::tests::review_custody_latent_fault_is_captured_after_boot_pager_activation ... ok
-
-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1091 filtered out; finished in 0.00s
-

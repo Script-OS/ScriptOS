@@ -8,7 +8,7 @@
 
 实际检查范围为`crates/fs`完整Rust树、旧`service_vfs.rs`、shared EnvironmentPolicy/EntryContract/StartupData边界及formal服务bin目录。先前[namespace/装配身份审计](20261003-namespace-identity.md)已检查静态`/app`/`/deps`来源，本轮不重复其82项测试；本轮只复核运行消费者与backend接口，不以局部Atlas空caller结果证明全仓不存在消费者。
 
-原命令、源码SHA、测试名、首轮10项及分页补充5项隔离观察、源码切片、冻结设计上下文及清理事实见[证据清单](evidence/vfs-environment-20261003/manifest.json)。D139及M1运行组成当前属于并行未提交设计；其原文/SHA已冻结为审计输入，工作树链接不表示本审计commit单独交付完整M1规范。隔离观察真实链接未修改的fs/fatfs rlib，FAT卷仅在host内存中创建；没有真实磁盘、guest、formal FileHandle、登录或普通应用执行。
+原命令、源码SHA、测试名、首轮10项及分页补充5项隔离观察、源码切片、冻结设计上下文及清理事实见[证据清单](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/vfs-environment-20261003/manifest.json)。D139及M1运行组成当前属于并行未提交设计；其原文/SHA已冻结为审计输入，工作树链接不表示本审计commit单独交付完整M1规范。隔离观察真实链接未修改的fs/fatfs rlib，FAT卷仅在host内存中创建；没有真实磁盘、guest、formal FileHandle、登录或普通应用执行。
 
 ## Clause review
 

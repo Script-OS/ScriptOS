@@ -1,7 +1,0 @@
-
-running 2 tests
-test vm::tests::review_observes_cross_root_local_branch_detach_alters_active_peer_without_its_fence ... ok
-test vm::tests::review_observes_aliased_l0_detach_panics_after_pte_effect_before_shootdown ... ok
-
-test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 1091 filtered out; finished in 0.00s
-

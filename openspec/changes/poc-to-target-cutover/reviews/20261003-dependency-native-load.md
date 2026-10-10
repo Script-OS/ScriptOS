@@ -23,7 +23,7 @@
 | N17 | host/preparation consumer 不代签 ordinary runtime | 限定 `packaging/src`、`shared/src`、`system-services/src` 的调用者盘点可见 bootstrap catalog、Native selection import 和 namespace description；system-services 中没有本轮查询符号的物理命中。C4 preparation 证据保留原范围。发布来源、MM layout/seal、普通 StartCommit、运行期 VFS/Env 仍分别由已有 C5 Native launch/VFS 任务关闭，不推断全仓绝无实现。 |
 | N18 | 执行数由原命令与 test binary 确定 | 两条 `--locked --offline` 命令 RC=0，实际五个 binary 分别 15/75/7/1/4 项，共 102 passed，0 failed/ignored/filtered，无零选。27 个声明的 inventory 是较窄只读盘点，不计为执行。runner 初版从 stdout 找 Cargo Running 行导致派生 metadata 缺 binary；原 stdout/stderr 不变，初版、修正及原因均保全。 |
 
-[证据目录](evidence/dependency-native-load-20261003/README.md)保存两条实际命令、完整原日志、逐 binary/test 名称、Git 输入与 fixture SHA、工作树任务快照及只读核验器。源码、五个实际测试文件和 Cargo.lock 没有本轮修改；没有新增测试补丁、签名/raw 镜像或 QEMU 运行。
+[证据目录](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/dependency-native-load-20261003/README.md)保存两条实际命令、完整原日志、逐 binary/test 名称、Git 输入与 fixture SHA、工作树任务快照及只读核验器。源码、五个实际测试文件和 Cargo.lock 没有本轮修改；没有新增测试补丁、签名/raw 镜像或 QEMU 运行。
 
 Native version header/aux 的规范冲突以及当前 ABI/4.2 状态描述的旧副本，继续归已有 [version-chain 提案](../../native-version-chain-contract/proposal.md)与 [interface-state 提案](../../native-interface-state-reconciliation/proposal.md)，均不在本轮直接修改。普通用户、shell、真实 `/app`/`/deps` 的支持缺口沿现有 C5 项目推进；本轮没有新增修正提案或打开 apply。
 

@@ -74,7 +74,7 @@ Atlas scoped search/calls用于定位入口；outgoing 查询报告64/41个未�
 
 9条严格OpenSpec验证命令（umbrella及A/B/BP/C/D/E/F/G）全部RC0；126个输入在每条执行前后SHA均无漂移。它们只验证文档结构，**0次编译、0项原Rust测试、0次QEMU、0份新签名盘**。执行期间其他聊天推进了不在24个源码输入中的boot ELF修复，本轮不将其算作自己的修改或启动复验。
 
-[证据清单](evidence/m1-login-app-chain-20261004/manifest.json)包含冻结inputs.zip及逐文件索引、33项范围表、命令/原stdout/stderr、Atlas定位输出、Luna清单和只读verifier。准备脚本首次误猜cmd模块路径导致freeze RC1，修正为实际inline模块文件并加完整路径preflight后成功；只归因于observer准备，原记录见preparation-notes，不是OS失败。未创建Cargo编译缓存；只保存本轮小型审计工件，不清理其他任务的缓存。
+[证据清单](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/m1-login-app-chain-20261004/manifest.json)包含冻结inputs.zip及逐文件索引、33项范围表、命令/原stdout/stderr、Atlas定位输出、Luna清单和只读verifier。准备脚本首次误猜cmd模块路径导致freeze RC1，修正为实际inline模块文件并加完整路径preflight后成功；只归因于observer准备，原记录见preparation-notes，不是OS失败。未创建Cargo编译缓存；只保存本轮小型审计工件，不清理其他任务的缓存。
 
 ```sh
 python3 openspec/changes/poc-to-target-cutover/reviews/evidence/m1-login-app-chain-20261004/verify.py

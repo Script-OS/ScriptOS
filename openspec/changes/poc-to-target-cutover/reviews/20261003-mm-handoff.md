@@ -2,7 +2,7 @@
 
 基线 `1d2d4685bdfa3e247ba9655633e3e24a280a23a6`。承接 [resident 物化审计](20261003-boot-resident.md)，本轮按 task/spec 核对 MM 的临时窗口、私有 Candidate、唯一 registry 移交、失败重试和 Ready 提交点，共24项。确认两处 **[P2] 契约漂移**，分别立 [构建 profile 格式同步](../../boot-memory-import-profile-contract/proposal.md)和 [关闭/回收提交点对账](../../mm-import-window-retirement-contract/proposal.md)，均 PROPOSED、未实施。transport building tail 的内容前清理同因缺口归 [已有 P1](../../boot-precontent-backing-cleanup/proposal.md)，没有另建修复项。
 
-[证据目录](evidence/mm-handoff-20261003/README.md)保存原始 host 日志、命令/配置、物理声明、Git 输入 SHA、条款切片和自有缓存清理。Atlas 先 open 后 scoped 查询，partial/旧索引不作调用图完整性或当前行号证明；物理源码优先。本轮没有改主线 Rust 或 authority 正文，未新增测试、raw/ELF、签名、cross/QEMU 或硬件证据，不重做原 C4 出口，也不打开 C5 apply。
+[证据目录](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/mm-handoff-20261003/README.md)保存原始 host 日志、命令/配置、物理声明、Git 输入 SHA、条款切片和自有缓存清理。Atlas 先 open 后 scoped 查询，partial/旧索引不作调用图完整性或当前行号证明；物理源码优先。本轮没有改主线 Rust 或 authority 正文，未新增测试、raw/ELF、签名、cross/QEMU 或硬件证据，不重做原 C4 出口，也不打开 C5 apply。
 
 ## Task / spec 对账
 

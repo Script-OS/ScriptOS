@@ -68,7 +68,7 @@ stable. The final official run passed exact source comparison and stopped at the
 neither baseline was raised. No signed raw, new QEMU run, persistent Head, or restart recovery
 is claimed.
 
-The [raw evidence archive](20261005-a1-closed-prefix.zip) is 1,118,775 bytes, SHA-256
+The [raw evidence archive](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-durable-audit-delivery/evidence/20261005-a1-closed-prefix.zip) is 1,118,775 bytes, SHA-256
 `048dd8a301bdabf028c3c871401d74d0ad4c762ad4ad3f70dca8dda013e73406`; ZIP CRC
 and every member's SHA-256 were checked after writing. It contains no boot signing key or
 private provenance bytes. A2 must explicitly trigger checkpoint progress when a prefix closes

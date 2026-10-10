@@ -32,6 +32,6 @@
 | A24 | 容量Unhealthy与D90独立预留共同闭合 | `formal_handle_audit_capacity_failure:8526`先重验当前/arena/ledger/future-wake批次，复用StartScratch提交AuditCapacity首因和未启动permit Terminal/wakes，随后失败回复AuditUnavailable。ledger4项host测试通过，later Root不覆盖首因。D90预留root槽不从ordinary capsule或spool借容量；当前record只编码InvocationTerminal，root事实durable导出仍待C5。 |
 | A25 | 原C4证据、C5设计和本轮验证分层 | 原C4验收有五轮真实故障的issued=drained⊎retained与十一根D90/D130闭包；本轮仅引用原记录，没有重跑或重新校验冻结ELF/盘。C5 apply未开，正常工作区本地Audit设计不是当前SYSTEM stream已经多实例化，更不证明登录、shell、普通 `/app`/`/deps`运行。 |
 
-本轮[证据目录](evidence/audit-collection-20261003/README.md)保留48项声明、42项实际选择与类别、32条argv/RC/原始输出、pre/post输入SHA、专属cache清理记录、编号源码切片和只读复核器。测试输入保持基线；共享README/plan仅追加本轮入口，提交以HEAD加本轮操作生成候选，保留并行M1设计。
+本轮[证据目录](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/audit-collection-20261003/README.md)保留48项声明、42项实际选择与类别、32条argv/RC/原始输出、pre/post输入SHA、专属cache清理记录、编号源码切片和只读复核器。测试输入保持基线；共享README/plan仅追加本轮入口，提交以HEAD加本轮操作生成候选，保留并行M1设计。
 
 [原C4出口](../../c4-runtime-acceptance-evidence/post-repair-acceptance.md)按其原任务口径组合host满载/预留/无覆盖与真实故障conservation，不要求全部host负例与每个guest故障作笛卡尔积。本轮不新增这种门，也不把历史故障/partial-copy或当前host结果扩张为硬件掉电、持久sink或普通应用完成。D131与boot-audit-design中明确标日期的六根/codec阶段历史保持原样。

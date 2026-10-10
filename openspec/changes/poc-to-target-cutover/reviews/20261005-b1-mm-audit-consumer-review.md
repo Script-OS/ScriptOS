@@ -23,6 +23,6 @@
 
 ## 输入与验收范围
 
-证据含固定 Git blob/mode/SHA 的限定源码和 task/spec、Luna 只读清单及 Root 对实际分支的复读，见[归档](evidence/b1-mm-audit-consumer-20261005.tar.gz)和[清单](evidence/b1-mm-audit-consumer-20261005-manifest.json)。Atlas 的限定查询返回空结构结果并提示已有 full index 跳过提取；它与实际定义不一致，本轮不以其空结果推断消费者不存在。
+证据含固定 Git blob/mode/SHA 的限定源码和 task/spec、Luna 只读清单及 Root 对实际分支的复读，见[归档](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/b1-mm-audit-consumer-20261005.tar.gz)和[清单](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/b1-mm-audit-consumer-20261005-manifest.json)。Atlas 的限定查询返回空结构结果并提示已有 full index 跳过提取；它与实际定义不一致，本轮不以其空结果推断消费者不存在。
 
 本轮未运行 Cargo/RV64/实际 import、签名或 QEMU，也没有新增测试函数。上述四/九根拒绝是固定源码前置推论，普通 launch 的未交付由实际 caller 身份门和原任务共同限定；不声明 guest 失败或成功。B1 2.2/2.3、F1/F5、A2/A3 保持原开放状态，不把确定性只读核对冒充运行验收。

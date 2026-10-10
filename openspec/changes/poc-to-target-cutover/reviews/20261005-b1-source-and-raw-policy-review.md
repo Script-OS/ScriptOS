@@ -22,6 +22,6 @@
 | BS16 | 真实债务/正式门 | Root 实际 c4 default/details 两次仍 RC1，PID/Message 808/800、raw HPA/GPA 624/610。457 份 eligible 输入执行前后相同且逐字匹配 c4 Git；baseline 没有提高。完整 formal host/cross/ELF、签名 raw、QEMU、同盘重启均未由本轮执行，不能从局部 host pass 推导整机通过。 |
 | BS17 | B1 task 逐项结论 | 2.1 只完成 authority-free 分类/画像合同。2.2 只有 source carrier、host encoder、raw policy 值层，真实 normal kernel/root/seed、签名 machine preimage、slot/control v2 producer 尚缺；2.3 仍缺实际两份 local loan、kernel 分类消费、grant/Ready/失败/资源闭包与完整 T1。B2/B4/F1 及后续登录、shell、普通应用、`/app`/`/deps` 继续按原依赖交付，不因本报告勾选完成。 |
 
-独立输入、Git patch、spec/task 快照、argv/RC/stdout/stderr、feature/dependency tree 与真实门记录见[便携收据](evidence/b1-source-and-raw-policy-20261005/README.md)。standalone harness 初次 locked RC101、派生锁版本漂移及两次缺外层 machines 输入的 packaging RC101 均保留；修正只发生在测试 scratch，未改变产品锁或源码。实现代理既有日志单独标注归属。
+独立输入、Git patch、spec/task 快照、argv/RC/stdout/stderr、feature/dependency tree 与真实门记录见[便携收据](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/b1-source-and-raw-policy-20261005/README.md)。standalone harness 初次 locked RC101、派生锁版本漂移及两次缺外层 machines 输入的 packaging RC101 均保留；修正只发生在测试 scratch，未改变产品锁或源码。实现代理既有日志单独标注归属。
 
 整体 OS 审计继续；本轮 Root 未修改产品实现。之后另行发布的 slot/control shared codec `6dad682f` 不在以上固定 checkpoint 内，将继续单独审查；本轮没有代签新格式启动或用户会话验收。

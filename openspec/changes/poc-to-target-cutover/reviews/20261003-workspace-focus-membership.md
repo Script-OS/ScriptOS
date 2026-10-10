@@ -8,7 +8,7 @@ FOCUS-1/IDENTITY-2 明确 M1 后置。M1 是单 normal workspace 的 provider-lo
 
 完整核对 workspace.rs 的分发/表/前台/动态生命周期和 alloc.rs 区域分配路径；阅读 lifecycle/context、kernel syscall、HS trap/RPC、rotation/secondary parking、ws app/shell 的相关边界。核对 membership/DataGrant codec、创建日志的初始 membership 校验和 namespace recipient 检查。未重复先前 MM gateway/all-hart、D90 和 Identity recovery 全量审计，也不以局部 Atlas 空结果证明全仓不存在任何其它实现。
 
-新执行 16 项既有 shared host tests 均通过；8 条隔离观察执行嵌入的**原 workspace.rs 与 alloc.rs 全文**，外部 lifecycle、frame accounting、MMU/hfence、console 为模型。它们没有执行 guest binary、真实页表写入或 TLB。首轮链接因观察器漏带 PAGE_TABLE_POOL_START 依赖失败，修正 harness 后链接及八个子进程均 RC0；失败原件保留，不计观察数。原 argv/UTC/RC/SHA、原始输出、输入快照与只读 verifier 见[证据目录](evidence/workspace-focus-membership-20261003/README.md)。
+新执行 16 项既有 shared host tests 均通过；8 条隔离观察执行嵌入的**原 workspace.rs 与 alloc.rs 全文**，外部 lifecycle、frame accounting、MMU/hfence、console 为模型。它们没有执行 guest binary、真实页表写入或 TLB。首轮链接因观察器漏带 PAGE_TABLE_POOL_START 依赖失败，修正 harness 后链接及八个子进程均 RC0；失败原件保留，不计观察数。原 argv/UTC/RC/SHA、原始输出、输入快照与只读 verifier 见[证据目录](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/workspace-focus-membership-20261003/README.md)。
 
 ## Clause review
 

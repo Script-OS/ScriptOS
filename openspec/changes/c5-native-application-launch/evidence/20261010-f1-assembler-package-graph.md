@@ -46,11 +46,11 @@ Native峰值：SYSTEM Package128080/130800、Assembler108752/131072；NORMAL Ass
 
 本轮精确owned Host target移除1314972855B/1982files，Native51移除1640081082B/2748files，共2955053937B。实际测试binaries、编译/proof依赖、metadata、全部protected inputs已先保留并全字节核验。更早Host/trace/Native47/48/49/diagnostic清理也有各自记录。
 
-[归档manifest](20261010-f1-assembler-package-graph-manifest.json)固定13个不超过40MiB的parts、完整payload与原9份归档的逐字引用。新增3974个members、14918个logical payloads；prior references10307。完整member集合、size/SHA/mode、gzip CRC/EOF与tar zero tail均验证。compressed524383032B，concatenated SHA `ee487bdc87fd7bbdfa0670619ef49be80b3d77da431494cdd1a637072296a6f1`。临时完整tar已删除。factory raw和实际停止盘仅归档facts，原盘留外部E；本次实际签名私钥未归档。
+[归档manifest](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-native-application-launch/evidence/20261010-f1-assembler-package-graph-manifest.json)固定13个不超过40MiB的parts、完整payload与原9份归档的逐字引用。新增3974个members、14918个logical payloads；prior references10307。完整member集合、size/SHA/mode、gzip CRC/EOF与tar zero tail均验证。compressed524383032B，concatenated SHA `ee487bdc87fd7bbdfa0670619ef49be80b3d77da431494cdd1a637072296a6f1`。临时完整tar已删除。factory raw和实际停止盘仅归档facts，原盘留外部E；本次实际签名私钥未归档。
 
 terminal actual20567B，SHA `554a8ad5616c09b5c501b3cb12cc72f42a4b92b034fbdf968e3ed4fe503734fe`；guest receipt19872B，SHA `9a5fe0bf4952dea485e10e74e3cce3400231cb3838ea9e9089e62f7ec37e964a`。独立review145–154是其各自source/Host/static范围，不被提升为guest因果证明。
 
-独立当前Native51静态核对v155-v2与原strict51首次验收v156随后完成；原reader、seals及reader自身失败历史按完整bytes/SHA/mode另作[补充归档](20261010-f1-assembler-package-graph-review-manifest.json)，基础归档保持不变。两份review只接受本有限接点，不代签旧失败内部ACK因果或完整F1/M1。
+独立当前Native51静态核对v155-v2与原strict51首次验收v156随后完成；原reader、seals及reader自身失败历史按完整bytes/SHA/mode另作[补充归档](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-native-application-launch/evidence/20261010-f1-assembler-package-graph-review-manifest.json)，基础归档保持不变。两份review只接受本有限接点，不代签旧失败内部ACK因果或完整F1/M1。
 
 ## 继续开放
 

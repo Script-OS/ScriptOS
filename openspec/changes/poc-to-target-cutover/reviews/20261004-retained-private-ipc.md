@@ -52,7 +52,7 @@ Luna仅做13个 bin 的行号/缓冲清单，Root核真实函数体与调用。�
 
 新项目只让原请求在 handler 前成为 owned 值/局部快照，保留当前 PM gate、sender/recver/payload、which/revision、错误回复及启动顺序。原 Message 已 Copy，不需要新池、registry、transport、状态服务或 formal bridge。必要消费回归与真实配置 RV64 service-assembler build由实施项交付；合法 guest retained launch可运行时再验。旧 [boot HPA 重叠](../../legacy-boot-image-hpa-overlap/proposal.md)仍独立保留，不能绕过它后用guest失败补本finding，也不能用本项关闭C5/app-deps。
 
-[manifest](evidence/retained-private-ipc-20261004/manifest.json)索引冻结原输入、提案、物理行见证、纠正后的Luna清单、Atlas定位限制、六条strict日志、前后guard与只读verifier。source/task/design保持原字节；只有本聊天新增项目、报告和精确导航进入提交，其他聊天的dirty正文/任务保留。无Cargo构建缓存新增或清理。
+[manifest](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/retained-private-ipc-20261004/manifest.json)索引冻结原输入、提案、物理行见证、纠正后的Luna清单、Atlas定位限制、六条strict日志、前后guard与只读verifier。source/task/design保持原字节；只有本聊天新增项目、报告和精确导航进入提交，其他聊天的dirty正文/任务保留。无Cargo构建缓存新增或清理。
 
 ```sh
 python3 openspec/changes/poc-to-target-cutover/reviews/evidence/retained-private-ipc-20261004/verify.py

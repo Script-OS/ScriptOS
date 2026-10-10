@@ -45,7 +45,7 @@ Device Stop 的 unknown status 或 malformed success 只在已准入 transport�
 
 归档保存所选可重放实际 artifact、所有开发 logs/source snapshots、两个 metadata union、runner/binder 与 manifest；相同字节采用标准 tar hardlink，逐 member 回读核 hash。其他开发 log 不承诺其中引用的 mutable target executable 仍存在。解包到新的临时目录后，可按 `binaries/{label}.json` 对照其相对路径和 SHA 执行 host exact test；重建配方是 `logs/{label}.json` 的 argv/controlled_env，依赖 recipe 的原绝对 source 路径需要对应 workspace。archive manifest 是归档内容的完整清单。
 
-[冻结归档](20261007-b1-m1-seed-failure-checkpoint.tar.xz)：85,703,408 B，SHA `f6483231a620ba0310cbfe5545dfd519e4f3b2bcdc3780e7264a8b419e519b34`。manifest SHA `51082ae8455924360e0190055921fb59594fa5d2f2d3d1ee881934c82986ff18`，16,639 payload files、14,095 content hardlinks。最终核验顺序读取每个 regular member，再按已核对的 bytes/SHA/mode 验所有向前已存在的 hardlink 目标；没有未验证目标或环。初版随机 seek 验证反复解压同一 xz，已在写入完成后停止该验证，改用等价的顺序核验；归档字节保持原样。
+[冻结归档](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-normal-workspace-runtime/evidence/20261007-b1-m1-seed-failure-checkpoint.tar.xz)：85,703,408 B，SHA `f6483231a620ba0310cbfe5545dfd519e4f3b2bcdc3780e7264a8b419e519b34`。manifest SHA `51082ae8455924360e0190055921fb59594fa5d2f2d3d1ee881934c82986ff18`，16,639 payload files、14,095 content hardlinks。最终核验顺序读取每个 regular member，再按已核对的 bytes/SHA/mode 验所有向前已存在的 hardlink 目标；没有未验证目标或环。初版随机 seek 验证反复解压同一 xz，已在写入完成后停止该验证，改用等价的顺序核验；归档字节保持原样。
 
 ## 协调与磁盘
 

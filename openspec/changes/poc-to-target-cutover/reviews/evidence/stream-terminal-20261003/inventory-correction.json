@@ -1,6 +1,0 @@
-{
-  "initial": "inventory-initial.json",
-  "final": "inventory.json",
-  "correction": "Attribute lines from initial metadata changed to physical fn declaration lines; integration targets separated from binary qualified names; source references rechecked against physical bytes",
-  "scope": "derived inventory metadata only; no source/log/test mutation"
-}

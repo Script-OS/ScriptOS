@@ -19,6 +19,6 @@
 | D13 | 普通 PM 先 journal 再 Native ACK | 限定搜索 `crates/sos-kernel/src` 与 `crates/system-services/src` 返回 114 行/5 文件；未出现 system-services 命中。ordinary producer/PM DeathJournal/ACK 接线属于现有 C5 Native launch tasks 1.2/1.6 和 shell 1.5，不为已知支持缺口重复立项，不据此宣称全仓不存在实现。 |
 | D14 | 实际测试数与范围 | 01–09 各 exact 选中并通过 1 项，共 9 项既有 host tests；10 新观察编译失败、未启动测试；11 修正仅测试类型/引用后选中 1 项观察，通过的是错误现状断言。它不是第 10 项正确性验收。18 个声明的只读 inventory 不计为执行结果。 |
 
-[证据目录](evidence/d90-completion-20261003/README.md)保全 11 条实际命令、原 stdout/stderr、两版 cfg(test) 补丁、声明与源码 SHA。观察复用已保护工作树：HEAD 是 `277731d4...`，与本轮基线之间仅审计提交；旧 bulk 测试改动保留，11 只选本轮观察。原编译失败的两处错误是测试 enum 名与可变引用，均保留；不改生产状态机来使观察通过。
+[证据目录](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/d90-completion-20261003/README.md)保全 11 条实际命令、原 stdout/stderr、两版 cfg(test) 补丁、声明与源码 SHA。观察复用已保护工作树：HEAD 是 `277731d4...`，与本轮基线之间仅审计提交；旧 bulk 测试改动保留，11 只选本轮观察。原编译失败的两处错误是测试 enum 名与可变引用，均保留；不改生产状态机来使观察通过。
 
 本轮只提交审计、提案、证据及限定索引，未修改主工作树 Rust/manifest/lock、权威正文或 task 勾选。并行 M1 文档与提案保留并排除提交。本轮两个 owned Cargo target 按确切路径清理，结果见证据；已受 pinned 保护的复用工作树保留。C4 phase exit、C5 apply 与登录/shell/普通应用可用性均不由这组 host 证据改变。

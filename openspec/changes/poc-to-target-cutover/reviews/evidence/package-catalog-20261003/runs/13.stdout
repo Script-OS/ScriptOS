@@ -1,7 +1,0 @@
-
-running 2 tests
-test valid_signature_does_not_override_current_policy_or_expected_self ... ok
-test actual_native_attestations_consume_the_checked_policy_epoch_and_roster ... ok
-
-test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
-

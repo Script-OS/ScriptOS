@@ -20,7 +20,7 @@
     --features c4-memory-import --bin scriptos-block
   ```
 
-- 实际 `scriptos-block` ELF SHA-256：`38e42baa867db12eb60f8dd7df78bfe4eb19a0ee0d9e980fb449af97a50e0beb`。原始反汇编摘录及精确命令见 [rv64-disassembly.txt](evidence/rv64-disassembly.txt)。`0x23a8` entry store → `0x23ac fence rw,w` → `0x23b4 avail.idx` store → `0x23b8 fence iorw,o` → `0x23c0 QueueNotify` store。completion 的 InterruptStatus load/ACK store/再次 load 分别由 `fence io,i`、`fence i,rw`、`fence iorw,o` 包围；`0x2580 used.idx` load 后 `0x2598 fence r,rw`，再读 used element/status。reset helper `0x3022` 起先调用带 I/O fence 的 status store，再轮询带 I/O fence 的 status load、QueueReady load；`clear_dma` 的 release 位于 reactivation 前。实际编译器内联与非内联调用点均按 adapter 展开，不以 source-string 或简化 fixture 代替目标证据。
+- 实际 `scriptos-block` ELF SHA-256：`38e42baa867db12eb60f8dd7df78bfe4eb19a0ee0d9e980fb449af97a50e0beb`。原始反汇编摘录及精确命令见 [rv64-disassembly.txt](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/block-dma-mmio-ordering-integrity/evidence/rv64-disassembly.txt)。`0x23a8` entry store → `0x23ac fence rw,w` → `0x23b4 avail.idx` store → `0x23b8 fence iorw,o` → `0x23c0 QueueNotify` store。completion 的 InterruptStatus load/ACK store/再次 load 分别由 `fence io,i`、`fence i,rw`、`fence iorw,o` 包围；`0x2580 used.idx` load 后 `0x2598 fence r,rw`，再读 used element/status。reset helper `0x3022` 起先调用带 I/O fence 的 status store，再轮询带 I/O fence 的 status load、QueueReady load；`clear_dma` 的 release 位于 reactivation 前。实际编译器内联与非内联调用点均按 adapter 展开，不以 source-string 或简化 fixture 代替目标证据。
 
 ## Host 与真实 guest
 
@@ -40,7 +40,7 @@
     -trace events=/tmp/scriptos-block-ordering-trace.events,file=/tmp/scriptos-block-ordering-trace.log
   ```
 
-  Trace 开启 `virtio_blk_req_complete`、`virtio_blk_rw_complete`、`virtio_blk_handle_write/read`、`virtio_queue_notify`、`virtio_mmio_write_offset`、`virtio_mmio_queue_write`。完整 31,115 行 trace SHA-256 `6e124d019a346604ce1f72935d881638605b83b3eacd75dbbc56ed17c7050798`，原始关键行见 [guest-device-trace.txt](evidence/guest-device-trace.txt)。最后一次 block Status=0 reset 后，再设置 QueueReady=1、Status=0xf；该段设备处理 **451 Read、16 Write、473 status=0 completion、475 ACK**，没有非零 completion status。六个 `QueueNotify`→`req_complete status=0` 区间内无 Read/Write handler 事件；因本 VU 只提交 Read/Write/Flush，**推断**它们是 Flush，而 trace 本身没有打印 request type。私有 raw 副本 SHA 从输入值变为 `f408e89fed99022a6b30240225e9e7c6839de8437f8de4ce03cf9f27822703ce`，证明实际设备写入发生。console 到 HiveBase 交接 anchor，未有十一根 Ready/正常关机证据。
+  Trace 开启 `virtio_blk_req_complete`、`virtio_blk_rw_complete`、`virtio_blk_handle_write/read`、`virtio_queue_notify`、`virtio_mmio_write_offset`、`virtio_mmio_queue_write`。完整 31,115 行 trace SHA-256 `6e124d019a346604ce1f72935d881638605b83b3eacd75dbbc56ed17c7050798`，原始关键行见 [guest-device-trace.txt](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/block-dma-mmio-ordering-integrity/evidence/guest-device-trace.txt)。最后一次 block Status=0 reset 后，再设置 QueueReady=1、Status=0xf；该段设备处理 **451 Read、16 Write、473 status=0 completion、475 ACK**，没有非零 completion status。六个 `QueueNotify`→`req_complete status=0` 区间内无 Read/Write handler 事件；因本 VU 只提交 Read/Write/Flush，**推断**它们是 Flush，而 trace 本身没有打印 request type。私有 raw 副本 SHA 从输入值变为 `f408e89fed99022a6b30240225e9e7c6839de8437f8de4ce03cf9f27822703ce`，证明实际设备写入发生。console 到 HiveBase 交接 anchor，未有十一根 Ready/正常关机证据。
 
 QEMU 的顺序执行不能替代弱序 RV64 硬件验证；本项的硬件顺序依据是实际 ELF 中正确的 `fence` predecessor/successor 集合。B workspace block2144 的迟到完成、错误 offset 与旧 transport 生命周期另属既有审计，不由此项完成。未修改原 cutover task、DEV-1、C5 登录/shell/普通 `/app` 或 `/deps` 状态。
 

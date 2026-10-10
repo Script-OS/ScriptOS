@@ -44,4 +44,4 @@ Package 静态余量 3824 字节。15 个 Native/kernel ELF 与已接受 produce
 
 ## 封存结果
 
-实际 archive-v1 RC0，688 tar members / 687 payload，gzip 82532719 字节，两个不超过 40 MiB 的分片。重拼 SHA、所有 regular member 大小/mode/SHA、输入 after 稳定和 gzip EOF/CRC 通过；临时完整 tar 已删除。见[manifest](20261009-a3-native-stack-plan-manifest.json)，SHA256 `1894aea63eb37518bef631e4d70e32b2f89411a5f97ce50c3dc5392dec48332b`。归档 note 为此段追加前快照；Luna note 按 UNRUN 草稿保留。OpenSpec strict 两次实际 RC0。
+实际 archive-v1 RC0，688 tar members / 687 payload，gzip 82532719 字节，两个不超过 40 MiB 的分片。重拼 SHA、所有 regular member 大小/mode/SHA、输入 after 稳定和 gzip EOF/CRC 通过；临时完整 tar 已删除。见[manifest](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-durable-audit-delivery/evidence/20261009-a3-native-stack-plan-manifest.json)，SHA256 `1894aea63eb37518bef631e4d70e32b2f89411a5f97ce50c3dc5392dec48332b`。归档 note 为此段追加前快照；Luna note 按 UNRUN 草稿保留。OpenSpec strict 两次实际 RC0。

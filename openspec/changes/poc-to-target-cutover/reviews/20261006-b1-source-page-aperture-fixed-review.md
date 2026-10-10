@@ -64,6 +64,6 @@ peer初期host package重命名后locked检查RC101、临时lock修正过程和�
 
 ## 归档与磁盘清理
 
-[固定证据](../evidence/b1-source-page-aperture-fixed-20261006.tar.gz)：4,188,288B，SHA256 `fe6d1cde8901b875cc2fca8621281dfb2ab6d203eeb8a7867c7dbe2aaa9627f3`；668个普通成员，667个indexed payload，共20,536,446B。逐成员长度/hash回读通过；pre-cleanup和加入cleanup receipt后的final archive分别保留identity。
+[固定证据](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/evidence/b1-source-page-aperture-fixed-20261006.tar.gz)：4,188,288B，SHA256 `fe6d1cde8901b875cc2fca8621281dfb2ab6d203eeb8a7867c7dbe2aaa9627f3`；668个普通成员，667个indexed payload，共20,536,446B。逐成员长度/hash回读通过；pre-cleanup和加入cleanup receipt后的final archive分别保留identity。
 
 独立QA及durable archive通过后，仅删除Root独占 `/tmp/scriptos-root-b1-source-page-aperture-review-20261006-d46cee7cc979`（canonical `/private/tmp/...`）。删除前逐inode复核1044份文件，logical 218,685,754B、allocated 221,597,696B，其中Cargo logical 210,434,303B。保留scratch的源码/日志/收据，不清理foreign target、不读取私钥。final report/QA/publication是固定tar之外的后续控制元数据。

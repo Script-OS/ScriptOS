@@ -25,6 +25,6 @@
 
 最终108份输入共2,579,253 bytes，strict前后及四个C1源码与一份实施方收据均保持一致。97个Markdown来源的925条相对链接在候选Git中全部可达，heading检查没有异常；十二个M1 change、umbrella及H-R的14条strict全部RC0。这是工作树候选校验；随后提交仍须核exact文件列表和Git字节，不提前宣称remote已发布。
 
-[证据清单](evidence/m1-design-publication-20261005/manifest.json)保存初始/最终各108份输入、34份HEAD原字节、21份限定差异、历史哈希对账、原机械检查及完整strict日志。归档379成员、3,075,351 bytes，SHA256为`1fbcef68d405285b1b47d1c2c9eba41671b02e6b052d77f1ffd113f3819633b2`；[只读verifier](evidence/m1-design-publication-20261005/verify.py)已回读全归档及当前113个输入/排除路径，RC0、无漂移。报告新增证据链接另作提交前增量核对，不追记成原925条。
+[证据清单](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/m1-design-publication-20261005/manifest.json)保存初始/最终各108份输入、34份HEAD原字节、21份限定差异、历史哈希对账、原机械检查及完整strict日志。归档379成员、3,075,351 bytes，SHA256为`1fbcef68d405285b1b47d1c2c9eba41671b02e6b052d77f1ffd113f3819633b2`；[只读verifier](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/m1-design-publication-20261005/verify.py)已回读全归档及当前113个输入/排除路径，RC0、无漂移。报告新增证据链接另作提交前增量核对，不追记成原925条。
 
 初始两条缺失候选Git链接与编辑期间的分时快照均保留；初次打包因观察器预期`inventory.json`而实际收据名为`qa.json`在创建归档前返回1，保存原JSON与派生映射后完成打包，没有重跑strict或将准备失败当作OS失败。文档结构通过不代表ABI实现、ELF资源门或guest执行通过；本轮0次Cargo/编译/签名盘/QEMU，不创建Cargo缓存，不清理他人的产物。

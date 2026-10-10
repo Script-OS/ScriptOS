@@ -93,7 +93,7 @@ This closes only finite atomic admission/wiring1.2b. Full1.2, cleanup1.2c,
 actual Native query Buffer/terminal/rollback/provider reuse2.2, guest2.3 and full
 F1/F2/M1/login/shell/ordinary application/dependency acceptance remain OPEN.
 
-[Archive manifest](20261010-query-own-guard-manifest.json)
+[Archive manifest](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/package-query-memory-lifecycle/evidence/20261010-query-own-guard-manifest.json)
 
 ## Seal and independent readback
 

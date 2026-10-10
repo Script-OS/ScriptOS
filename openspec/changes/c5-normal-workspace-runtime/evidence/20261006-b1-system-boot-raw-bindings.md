@@ -31,7 +31,7 @@ Identity、Credential 和 normal 的四名 caller 没有 SYSTEM BootRoot 授权�
 
 归档保全 90 个 compiler depfile/fixture/Cargo 仓库输入（2887304 bytes）、11 份 depfile、最终及 preliminary 源码、完整测试日志、命令/toolchain、三份进度文档和 Git diff。39 个 external compiler/registry 输入只保留 hash；没有 missing 或未保全的 generated depfile 输入，test binaries 只留 size/hash，不保留 Cargo target。归档的大小、SHA、全成员 size/hash 读回结果由本文件下方固定收据给出。
 
-[归档](20261006-b1-system-boot-raw-bindings.tar.xz) 为802688 bytes，SHA-256 `48f79612d164d3d0f1f5da16b205e66a4b43bdead949cccf2881f7df39095622`；127 个文件成员，含126 个 indexed payloads（5012391 bytes）及一份成员索引。全部成员大小/hash 读回全等。归档不包含本外层收据，避免自引用；产品输入与三份进度文档快照逐字节核对当前 checkout。
+[归档](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-normal-workspace-runtime/evidence/20261006-b1-system-boot-raw-bindings.tar.xz) 为802688 bytes，SHA-256 `48f79612d164d3d0f1f5da16b205e66a4b43bdead949cccf2881f7df39095622`；127 个文件成员，含126 个 indexed payloads（5012391 bytes）及一份成员索引。全部成员大小/hash 读回全等。归档不包含本外层收据，避免自引用；产品输入与三份进度文档快照逐字节核对当前 checkout。
 
 独立 Luna archive QA 为0项发现，另核全部90个仓库输入、三份进度快照、最终 source hash、两阶段命令/日志和清理数字。提交前 HEAD/index CAS 与全部仓库输入再次保持全等。
 

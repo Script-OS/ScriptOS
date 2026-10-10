@@ -37,7 +37,7 @@ D125 已要求在编译 formal target 前拒绝 artifact/profile 漂移；本次
 
 ## 证据与资源
 
-[证据目录](evidence/current-boot-revalidation-20261004/)包含 631 份输入原文与 SHA、原命令/日志/RC、双次候选和完整 diff、Luna 独立比较、历史 comparator 元数据、13 组 host census，以及 29 个保留工件。正式前缀 496 份实际 depfiles 列出 308 条本地路径，全部属于冻结输入；observer builder 自行清理其 depfiles，不能据此宣称其完整 dep closure，也不宣称 compiler/registry/sysroot 的完整冻结。
+[证据目录](https://github.com/Script-OS/ScriptOS/tree/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/current-boot-revalidation-20261004)包含 631 份输入原文与 SHA、原命令/日志/RC、双次候选和完整 diff、Luna 独立比较、历史 comparator 元数据、13 组 host census，以及 29 个保留工件。正式前缀 496 份实际 depfiles 列出 308 条本地路径，全部属于冻结输入；observer builder 自行清理其 depfiles，不能据此宣称其完整 dep closure，也不宣称 compiler/registry/sysroot 的完整冻结。
 
 保留工件包括十一根、contract probe、13 个 host test binary、原 profile 生成器 binary、两份 observer kernel 与既有固件。它们是本轮构建/观察辅助证据，**不构成已签名启动链**。归档逐项解读、核对长度和 SHA 后，清理本轮 Cargo 文件 1793003996 bytes；未删除其他 agent 缓存。固件仅校验既有文件并保留。本轮未读私钥、未签名、未改实现。
 

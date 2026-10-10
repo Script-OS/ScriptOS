@@ -1,1 +1,0 @@
-cargo test -p sos-kernel --lib --features c4-memory-import fault::tests::boot_pager_activation_invalidates_competing_latent_view_prepares -- --exact --nocapture

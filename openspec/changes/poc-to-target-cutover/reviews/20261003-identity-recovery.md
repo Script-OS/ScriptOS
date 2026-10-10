@@ -6,7 +6,7 @@
 
 权威来自 [D117–D120](../../../../docs/decisions/D117-identity-and-credentials.md)、[身份服务 §2.25](../../../../docs/architecture/system-services/identity-and-credentials.md)、[只读恢复接口](../../../../docs/interfaces/service-protocols/identity-recovery-v1.0.md)、[UserRecord](../../../../docs/interfaces/storage-formats/identity-user-record-v1.0.md)、[创建日志](../../../../docs/interfaces/storage-formats/identity-creation-journal-v1.0.md)和[初始 membership](../../../../docs/interfaces/storage-formats/identity-membership-v1.0.md)。本轮只审已存在的 C4 recovery/control-plane，不扩大到 Credential/KDF、首用户创建、当前账户修改、认证会话或 admission 的实现审计。
 
-源码、声明行与 SHA 索引见[库存](evidence/identity-recovery-20261003/identity-recovery-evidence-inventory.md)。Atlas 本轮命中旧结构缓存（例如 recovery 内部函数仍显示旧行16），故行号逐项以当前文件核对；没有用其局部空结果证明全仓无消费者。测试声明、源码接线、本轮 host 执行和原 C4 guest 证据分别保留。
+源码、声明行与 SHA 索引见[库存](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/identity-recovery-evidence-inventory.md)。Atlas 本轮命中旧结构缓存（例如 recovery 内部函数仍显示旧行16），故行号逐项以当前文件核对；没有用其局部空结果证明全仓无消费者。测试声明、源码接线、本轮 host 执行和原 C4 guest 证据分别保留。
 
 ## Clause review
 
@@ -43,8 +43,8 @@
 
 ## Validation and preservation
 
-[实际测试清单](evidence/identity-recovery-20261003/test-summary.json)共12命令、76个唯一既有host tests全部通过：shared6个完整targets共42；system-services两项integration共17、两个lib互斥filter共13；packaging durable1及artifact3。formal ELF case明确为1 ignored，不计passed或本轮硬件证据。durable目标采用PID+纳秒唯一temporary path并读取后移除；对应Head CAS原stderr报告16个快照，没有将其它Credential64快照混入。
+[实际测试清单](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/test-summary.json)共12命令、76个唯一既有host tests全部通过：shared6个完整targets共42；system-services两项integration共17、两个lib互斥filter共13；packaging durable1及artifact3。formal ELF case明确为1 ignored，不计passed或本轮硬件证据。durable目标采用PID+纳秒唯一temporary path并读取后移除；对应Head CAS原stderr报告16个快照，没有将其它Credential64快照混入。
 
-原stdout/stderr、准确argv/env/UTC/RC、测试声明与读取范围、输入Git HEAD/SHA及清理记录见[证据清单](evidence/identity-recovery-20261003/manifest.json)和[验证脚本](evidence/identity-recovery-20261003/verify-evidence.py)。ignored行含Cargo原因后缀，原runner的行尾regex漏匹配；元数据更正记录保留原误说明和SHA，最终计数/名称从原stdout及source属性独立核对，无重跑或改写日志。既有unused/dead-code warnings保留，未见panic或构建失败。
+原stdout/stderr、准确argv/env/UTC/RC、测试声明与读取范围、输入Git HEAD/SHA及清理记录见[证据清单](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/manifest.json)和[验证脚本](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/verify-evidence.py)。ignored行含Cargo原因后缀，原runner的行尾regex漏匹配；元数据更正记录保留原误说明和SHA，最终计数/名称从原stdout及source属性独立核对，无重跑或改写日志。既有unused/dead-code warnings保留，未见panic或构建失败。
 
 专属target初始不存在，清理前660876KiB，已删除并核验不存在。没有新测试、Rust/权威正文/fixture/签名密钥/镜像/QEMU/cross/worktree改动；原C4 fixture worktree保留。C5仍为唯一设计门、apply未开，本轮不推进任务状态。

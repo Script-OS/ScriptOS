@@ -1,6 +1,0 @@
-
-running 1 test
-test lifecycle::tests::d90_typed_exit_freeze_rejects_missing_wait_and_fail_stops_on_live_frozen_split ... ok
-
-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 995 filtered out; finished in 0.00s
-

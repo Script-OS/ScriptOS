@@ -39,9 +39,9 @@ Host63、producer36 与终态 driver 均绑定当前 636 源码。旧 Host33 元
 
 ## 证据与磁盘
 
-[manifest](20261010-query-native-capacity-manifest.json) 将每个当前逻辑 payload 绑定到本片归档或已提交历史归档的 exact size/SHA/mode 成员；两份 archive 均逐成员全读、核 exact member set、gzip CRC/EOF 与零 tar tail。实际 68 个 Native proof host dependencies 的原路径与 retained bytes 关系也包含在 manifest。
+[manifest](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/package-query-memory-lifecycle/evidence/20261010-query-native-capacity-manifest.json) 将每个当前逻辑 payload 绑定到本片归档或已提交历史归档的 exact size/SHA/mode 成员；两份 archive 均逐成员全读、核 exact member set、gzip CRC/EOF 与零 tar tail。实际 68 个 Native proof host dependencies 的原路径与 retained bytes 关系也包含在 manifest。
 
-本片归档包含 1949 个新成员，3627 个逻辑 payload 中 1534 项复用历史 exact 成员。完整 gzip 为 68,545,416 字节；初次单片超过原 40 MiB 上限的 RC1 保留，随后按原上限拆成两片，连接后的完整 SHA 与原 gzip 一致。实际拆片 reader RC0/session17101/chunk60dbd0，见[reader](20261010-query-native-capacity-archive-reader.py)。独立只读 review v116 亦确认有限 2.2a 链，未发现新的本片问题；其允许输入范围不代替 Root 对全部 proof bindings 的验收。
+本片归档包含 1949 个新成员，3627 个逻辑 payload 中 1534 项复用历史 exact 成员。完整 gzip 为 68,545,416 字节；初次单片超过原 40 MiB 上限的 RC1 保留，随后按原上限拆成两片，连接后的完整 SHA 与原 gzip 一致。实际拆片 reader RC0/session17101/chunk60dbd0，见[reader](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/package-query-memory-lifecycle/evidence/20261010-query-native-capacity-archive-reader.py)。独立只读 review v116 亦确认有限 2.2a 链，未发现新的本片问题；其允许输入范围不代替 Root 对全部 proof bindings 的验收。
 
 三个本片独占 Native target34/35/36 均在保留实际产物、compiler receipts、proof inputs/outputs 与 fingerprint metadata 后清理，共回收 4,801,805,091 字节。stopped raw disks 留在 E，归档仅保留其完整 facts；没有加入 100 MiB disk payload。其他任务目录和 reviewer 产物未清理。
 

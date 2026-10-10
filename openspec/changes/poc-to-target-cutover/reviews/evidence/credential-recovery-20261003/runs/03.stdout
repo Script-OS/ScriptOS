@@ -1,7 +1,0 @@
-
-running 2 tests
-test exact_store_candidate_operation_and_created_tuple_are_all_required ... ok
-test creation_phases_constrain_credential_association_without_activating_it ... ok
-
-test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
-

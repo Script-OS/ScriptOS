@@ -1,1 +1,0 @@
-CARGO_TARGET_DIR=/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/native-version-cargo RUST_MIN_STACK=33554432 /opt/homebrew/bin/cargo test --locked -p packaging --test native_dynamic

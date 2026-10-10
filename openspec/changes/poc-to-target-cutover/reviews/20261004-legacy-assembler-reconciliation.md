@@ -43,7 +43,7 @@ store/HPA/固定VA/IPC/Message/reply/console是受控fixture。store保存合法
 
 ## 发布与保全
 
-[manifest](evidence/legacy-assembler-reconciliation-20261004/manifest.json)包含完整33 core/8 supplemental、20份摘录出处、fixture/source/binary/dep-info、11命令原输出、Luna当前机械清单及Atlas定位输出。Atlas的旧行号和同名函数跨crate误连只作定位，物理行号按冻结原源码；空search不能证明函数不存在。
+[manifest](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/legacy-assembler-reconciliation-20261004/manifest.json)包含完整33 core/8 supplemental、20份摘录出处、fixture/source/binary/dep-info、11命令原输出、Luna当前机械清单及Atlas定位输出。Atlas的旧行号和同名函数跨crate误连只作定位，物理行号按冻结原源码；空search不能证明函数不存在。
 
 本轮没有Cargo cache。二进制及dep-info先写ZIP并回读核SHA，再只清scratch重复编译产物，源码/日志保留，其他agent目录不动。提交仅报告、两个提案、证据与两处精确导航；原实现、task/spec/架构正文及其它工作字节保持。
 

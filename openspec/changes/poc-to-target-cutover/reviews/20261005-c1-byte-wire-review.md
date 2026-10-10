@@ -32,7 +32,7 @@ W07–W09 与 W12 均在已有 C1 项目中处理，没有另建重复项目或�
 
 独立冻结 `crates/shared` 的 86 个 tracked 输入：84 项取基线 Git blob，以上两项使用稳定的 worktree overlay。冻结包含真实 include_bytes fixtures；未复制整个工作树，也未引入其它并行 WIP。直接以 rustc 1.98.1、edition 2021、default features 编译原 shared library test target，运行现有 ByteStream 2 项和 kernel_abi 40 项，42/42 通过。221 是列出的全部测试数量，只有上述 42 项被执行。
 
-黑盒 probe 链接同一冻结 shared rlib，调用真实 decode_request，检查两种 target 各三个 operation。两轮输出相同，共12次观察、6个唯一案例；结果包装两次因缺失 manifest 字段失败，子进程精确数值 RC 没有落盘，因此不把 probe 列为已签收的 RC0 测试。它只提供 decoder 分层的直接输出，不持有 handle table、没有 I/O effect，也没有执行正式 trap。另一次最初盘点脚本解包错误发生在编译前。全部原始输出、错误和派生清单保留在[独立证据](evidence/c1-byte-wire-review-20261005/README.md)，不算成产品失败或新增测试覆盖。
+黑盒 probe 链接同一冻结 shared rlib，调用真实 decode_request，检查两种 target 各三个 operation。两轮输出相同，共12次观察、6个唯一案例；结果包装两次因缺失 manifest 字段失败，子进程精确数值 RC 没有落盘，因此不把 probe 列为已签收的 RC0 测试。它只提供 decoder 分层的直接输出，不持有 handle table、没有 I/O effect，也没有执行正式 trap。另一次最初盘点脚本解包错误发生在编译前。全部原始输出、错误和派生清单保留在[独立证据](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/c1-byte-wire-review-20261005/README.md)，不算成产品失败或新增测试覆盖。
 
 本轮没有运行 Cargo、RV64 ELF、工件/栈/profile gate、签名、QEMU、实际 user copy、创建/Close/D90、Wait publication 或普通包。既有核心测试的历史证据见[C1 核心复审](20261005-c1-byte-channel-review.md)；本轮没有重跑或扩大其结论。当前 OS 能否完整登录、进入 shell、运行普通应用及 `/app`、`/deps`，仍须由各原任务的真实工件和端到端运行关闭。
 

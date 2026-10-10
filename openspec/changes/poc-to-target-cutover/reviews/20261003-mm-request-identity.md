@@ -17,6 +17,6 @@
 | I11 | 实际执行与错误现状分开 | 01 module12、02 kernel exact1，共13项唯一既有host tests通过；03新观察编译失败未选测试；04实际执行1项观察、包含3个case。派生marker更正和全部原日志保留；不计为16项或14项正确性测试。 |
 | I12 | 本轮界限与下一段审计 | scoped Atlas首个function过滤未命中method，后续exact search确认方法，物理源码优先；结果不证明全仓absence。普通D90 completion/reuse、动态DMA、完整MM-2/DEV-1及C5登录/shell/`/app`/`/deps`继续独立审查。 |
 
-[证据目录](evidence/mm-request-identity-20261003/README.md)保存4条命令的argv/cwd/UTC/env/RC和原stdout/stderr、两版test-only补丁及物理声明。新观察复用上一轮保留工作树：其production source与本轮Git基线一致，旧bulk观察仍编译但全部过滤，只有namespace目标被执行。初版缺类型限定的编译失败不算测试；04摘要marker解析更正不改raw字节。
+[证据目录](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/mm-request-identity-20261003/README.md)保存4条命令的argv/cwd/UTC/env/RC和原stdout/stderr、两版test-only补丁及物理声明。新观察复用上一轮保留工作树：其production source与本轮Git基线一致，旧bulk观察仍编译但全部过滤，只有namespace目标被执行。初版缺类型限定的编译失败不算测试；04摘要marker解析更正不改raw字节。
 
 本轮只新增审计/提案/证据及两处索引；不改Rust、manifest/lock、预算或权威正文。并行M1架构文档保留并排除提交。两个本轮专属Cargo target按预检确定的确切路径清理，结果以cleanup为准；工作树延续原pinned保护继续保留。C4出口及C5 apply状态不由本轮改变。

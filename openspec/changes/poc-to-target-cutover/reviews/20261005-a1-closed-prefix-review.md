@@ -2,7 +2,7 @@
 
 按 `c5-durable-audit-delivery` 的 A1、D136/D139 和 checkpoint wire 核对后，当前五个 Rust 文件的窗口机制没有剩余确认的阻断问题。初冻三组 host 1192 个唯一测试全部通过；随后仅针对 typed decoder 修正，独立副本中的 runtime C4 35 项再次通过，合计 1227 次执行、1192 个唯一身份。
 
-两项实施细节已在原 A1 范围修正：成功解码须拒绝 `cut=0` 却有非零计数，最终增加 `delivered + withdrawn <= cut`；函数改名后，原正式栈门也须检查 `formal_handle_audit_stream`。没有新增重叠 change，本轮未修改生产或原 checkbox。实现提交为 `2c4ec4dc878404dadf79ea9736557f3f63719058`；[原实施收据](../../c5-durable-audit-delivery/evidence/20261005-a1-closed-prefix.md)与本轮[完整证据](evidence/a1-closed-prefix-review-20261005/manifest.json)分开保存。
+两项实施细节已在原 A1 范围修正：成功解码须拒绝 `cut=0` 却有非零计数，最终增加 `delivered + withdrawn <= cut`；函数改名后，原正式栈门也须检查 `formal_handle_audit_stream`。没有新增重叠 change，本轮未修改生产或原 checkbox。实现提交为 `2c4ec4dc878404dadf79ea9736557f3f63719058`；[原实施收据](../../c5-durable-audit-delivery/evidence/20261005-a1-closed-prefix.md)与本轮[完整证据](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/a1-closed-prefix-review-20261005/manifest.json)分开保存。
 
 ## task/spec 逐项核对
 

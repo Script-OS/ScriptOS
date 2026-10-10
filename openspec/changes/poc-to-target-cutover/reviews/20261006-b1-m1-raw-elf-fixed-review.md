@@ -69,8 +69,8 @@ Root 也记录自己的工具预检错误：最初沿用旧归档的 `archive-ma
 
 ## 证据与清理
 
-实现方 [固定归档](../../c5-normal-workspace-runtime/evidence/20261006-b1-m1-raw-store-profile.tar.xz) **1,454,772 bytes**，SHA `a1ca6458a181faf3d391e2732c29c714ad6ad80a5dea4ef16a3df33e8cc83781`；401 个普通成员 / 400 个 indexed payload，共14,572,401 bytes。Root 逐项检查成员、长度/哈希、无重复/路径穿越，并与固定 Git 输入对账。实现方已清理自有993文件、425,091,126 logical bytes / 437,825,536 allocated bytes 的编译残留。
+实现方 [固定归档](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-normal-workspace-runtime/evidence/20261006-b1-m1-raw-store-profile.tar.xz) **1,454,772 bytes**，SHA `a1ca6458a181faf3d391e2732c29c714ad6ad80a5dea4ef16a3df33e8cc83781`；401 个普通成员 / 400 个 indexed payload，共14,572,401 bytes。Root 逐项检查成员、长度/哈希、无重复/路径穿越，并与固定 Git 输入对账。实现方已清理自有993文件、425,091,126 logical bytes / 437,825,536 allocated bytes 的编译残留。
 
-Root [审计归档](../evidence/b1-m1-raw-elf-fixed-20261006.tar.gz) **5,071,737 bytes**，SHA `a8756352e0887ec0f0090d42c04e828ac0fa1ea55020ec70d99de363c87f3eca`；817 个成员 / 816 个 payload，共21,030,132 bytes。payload 清单不列入自身；外层报告和 manifest 不入归档，避免自引用。含固定源码、执行 argv/env/原日志、生成输入/实际 compiler argv、三 ELF、15 工件、depfile、固定合同读回、初次工具错误和清理收据，全部 payload 读回相等。
+Root [审计归档](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/evidence/b1-m1-raw-elf-fixed-20261006.tar.gz) **5,071,737 bytes**，SHA `a8756352e0887ec0f0090d42c04e828ac0fa1ea55020ec70d99de363c87f3eca`；817 个成员 / 816 个 payload，共21,030,132 bytes。payload 清单不列入自身；外层报告和 manifest 不入归档，避免自引用。含固定源码、执行 argv/env/原日志、生成输入/实际 compiler argv、三 ELF、15 工件、depfile、固定合同读回、初次工具错误和清理收据，全部 payload 读回相等。
 
 保全后仅删除 Root 独占 `/tmp/scriptos-root-b1-m1-raw-elf-review-20261006-e7b7589a2990`：1413 文件 / 1413 唯一 inode，414,572,831 logical bytes / 418,316,288 allocated bytes，其中 Cargo logical bytes401,361,138。清理前后身份与长度核对，受保护 key 访问0、foreign target 删除0。Root 产品编辑0、formal/QEMU命令0。全 OS 审计保持推进；后续仍按原 B1 与 F1/F2/BP3/Terminal/G1–G3/F3–F5 的未完成消费者链处理，不将本片签收扩张为登录、shell 或应用运行的结论。

@@ -2,7 +2,7 @@
 
 本轮按原 tasks 5.2/5.8、Device §6.1、RawStore §6，以及 `block-unavailable-effect-contract-reconciliation` 原 1.1–1.3，追查 B20：设备 Write 已完成后，Buffer 复核失败能否在仍有效的 Invocation 中交付 `Unavailable`，进而让 RawStore 恢复旧 owner。核对20项，排除了若干具体候选路径，但**未证明该错误恢复在正式运行中可达，也未证明所有可能路径不可达**。B20继续待证，不新增实现修复项目、不修改生产代码或原任务勾选。
 
-审计与8项既有宿主测试绑定提交 `a1976e330f2a5b1512a3d3765263c3b0bfb46d65`。并行实现先后修改了若干源码；初始冻结、后续 workspace 冻结与漂移重采样分别保存。测试副本的552个文本路径全部与基线 Git blob比较，仅在副本内恢复3处并行 WIP，另从同一提交补2个 machine profile 源。未把尚未提交的 bulk-profile 修复混入结果。详见[证据索引](evidence/block-reply-reachability-20261005/index.md)。
+审计与8项既有宿主测试绑定提交 `a1976e330f2a5b1512a3d3765263c3b0bfb46d65`。并行实现先后修改了若干源码；初始冻结、后续 workspace 冻结与漂移重采样分别保存。测试副本的552个文本路径全部与基线 Git blob比较，仅在副本内恢复3处并行 WIP，另从同一提交补2个 machine profile 源。未把尚未提交的 bulk-profile 修复混入结果。详见[证据索引](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/block-reply-reachability-20261005/index.md)。
 
 | ID | task / spec 接点 | 源码结论与证据边界 |
 |---|---|---|

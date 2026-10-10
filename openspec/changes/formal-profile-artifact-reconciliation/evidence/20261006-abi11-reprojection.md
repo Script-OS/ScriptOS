@@ -60,4 +60,4 @@ ABI11 重同步共经历三轮官方完整命令 `sh -x crates/boot/verify-forma
 
 ## 归档
 
-[完整证据包](20261006-abi11-reprojection.tar.xz)为 3671820 字节，SHA-256 `6a3465a2d52864e884bb4a287ee3dfce55aac12459fd8fd073c021e48bd0cfd6`。共 67 个文件成员；`manifest.json` 列出的其余 66 个成员已逐一读回核对长度与 SHA-256。包内保存三轮官方日志、原完整命令/RC、两个代际的根 ELF、最终 boot/kernel/probe ELF、双次 profile、逐字段前后值、642 项构建输入与清理收据；不含私钥。
+[完整证据包](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/formal-profile-artifact-reconciliation/evidence/20261006-abi11-reprojection.tar.xz)为 3671820 字节，SHA-256 `6a3465a2d52864e884bb4a287ee3dfce55aac12459fd8fd073c021e48bd0cfd6`。共 67 个文件成员；`manifest.json` 列出的其余 66 个成员已逐一读回核对长度与 SHA-256。包内保存三轮官方日志、原完整命令/RC、两个代际的根 ELF、最终 boot/kernel/probe ELF、双次 profile、逐字段前后值、642 项构建输入与清理收据；不含私钥。

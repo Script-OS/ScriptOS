@@ -2,7 +2,7 @@
 
 `45b0d3fd9ce3ef74d4dfe4c76618546141e1c3ee` 闭合了原 VM topology change 的 root/ASID binding 漏项。本轮按原八项 task、R1–R4 和 design/architecture 合同核对 20 个检查点：151 次既有 host 测试、正式 C4 kernel ELF 栈门和打包资源门独立通过，没有确认新的实现缺陷，不另建重叠 change，不改生产代码或原 checkbox。
 
-命令、源码、原输出、完整 ELF/plan/image 和 SHA-256 清单见[证据目录](evidence/root-binding-recheck-20261005/manifest.json)。本轮结论限定在这个机制及其静态 owner 路径，不完成全 OS 审计、十一根 C4 guest、登录、shell 或普通 `/app`、`/deps` 验收。
+命令、源码、原输出、完整 ELF/plan/image 和 SHA-256 清单见[证据目录](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/root-binding-recheck-20261005/manifest.json)。本轮结论限定在这个机制及其静态 owner 路径，不完成全 OS 审计、十一根 C4 guest、登录、shell 或普通 `/app`、`/deps` 验收。
 
 ## 同源输入与结果
 

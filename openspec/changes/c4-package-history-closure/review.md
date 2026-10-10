@@ -15,7 +15,7 @@
 
 ## 组合复现
 
-临时测试复用 `package_raw_tests.rs` 的现有 Fake、record/mapping fixtures 和实际 adapter 函数。只在隔离副本追加 [proof_test.rs](evidence/proof_test.rs)，未更改仓库源码/测试。
+临时测试复用 `package_raw_tests.rs` 的现有 Fake、record/mapping fixtures 和实际 adapter 函数。只在隔离副本追加 [proof_test.rs](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c4-package-history-closure/evidence/proof_test.rs)，未更改仓库源码/测试。
 
 1. A 用原 `record_bytes` 编码 canonical PackageRecord，取真实全文 raw ID、manifest revision、exact length；children 的 index/provenance IDs 没有提供可读 bytes。
 2. 构造合法 Prepare→Published A journal、受认证 Head/anchor 和 exact A revision Ref；调用实际 `recover_with` 成功。
@@ -23,7 +23,7 @@
 4. 调用实际 `verify_winner_records_with` 成功；A 的历史 publication 仍可查询。
 5. transport 每个 endpoint 请求与下一项脚本逐字相等。之后的所有响应只含 B 的 catalog/record/closure，任何 A root 或 child 查询都会失败。因此该测试通过也证明没有查询 A 闭包。
 
-初次命令使用无附加 feature 的 host crate，结果 RC=0，`1 passed; 0 failed; 192 filtered out`。按实际 C4 features 复跑同一个测试，结果仍为 RC=0，`1 passed; 0 failed; 256 filtered out`；原输出保存在 [proof.log](evidence/proof.log)。命令如下，临时 workspace 与专属 target 均已清理：
+初次命令使用无附加 feature 的 host crate，结果 RC=0，`1 passed; 0 failed; 192 filtered out`。按实际 C4 features 复跑同一个测试，结果仍为 RC=0，`1 passed; 0 failed; 256 filtered out`；原输出保存在 [proof.log](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c4-package-history-closure/evidence/proof.log)。命令如下，临时 workspace 与专属 target 均已清理：
 
 ```sh
 CARGO_TARGET_DIR=/tmp/scriptos-package-entry-proof-build \

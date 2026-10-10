@@ -6,7 +6,7 @@
 
 ## 1. Task/spec逐项核对
 
-`trap.rs`指`crates/runtime-native/src/trap.rs`；`kernel_abi.rs`指原shared唯一wire定义。完整物理输入、声明和编号源码在[证据目录](evidence/native-client-20261003/README.md)。
+`trap.rs`指`crates/runtime-native/src/trap.rs`；`kernel_abi.rs`指原shared唯一wire定义。完整物理输入、声明和编号源码在[证据目录](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/native-client-20261003/README.md)。
 
 | ID | task/spec要求 | 当前实现、判定与证据边界 |
 |---|---|---|
@@ -57,6 +57,6 @@ Rust安全代码与unsafe实现组合必须维持对象有效性和别名约束�
 
 observer首次用rustup stable rustc链接Cargo生成的shared rlib，因Homebrew compiler metadata差异报E0514；原stderr保全，没有执行observer。随后用同一Homebrew rustc编译原runtime-native lib，再编译observer metadata，两条RC0。这三条是编译观察，均不计入54项tests。Root最初把相对stdout_path当根目录路径的读取错误也记录，修正读取目录后独立核验，没有重跑tests或覆盖原日志。
 
-原始命令、时间、返回码、完整stdout/stderr、物理声明、编号source slices、冻结输入和核验器在[Git证据manifest](evidence/native-client-20261003/manifest.json)。只有本轮新导航插入归本次提交，原34份并行文档字节保留；实施与任务状态没有调整。
+原始命令、时间、返回码、完整stdout/stderr、物理声明、编号source slices、冻结输入和核验器在[Git证据manifest](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/native-client-20261003/manifest.json)。只有本轮新导航插入归本次提交，原34份并行文档字节保留；实施与任务状态没有调整。
 
-专属Cargo target与observer临时编译产物由本轮精确清理，读数见[cleanup](evidence/native-client-20261003/cleanup.json)。没有新增启动签名、私钥读写、QEMU、RV64目标构建或hardware memory effect。54项host检查不能关闭原kernel register/fault、普通多线程/SMP、C5登录/shell、普通应用及 `/app`/`/deps`运行门；全OS持续审计仍在进行。
+专属Cargo target与observer临时编译产物由本轮精确清理，读数见[cleanup](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/native-client-20261003/cleanup.json)。没有新增启动签名、私钥读写、QEMU、RV64目标构建或hardware memory effect。54项host检查不能关闭原kernel register/fault、普通多线程/SMP、C5登录/shell、普通应用及 `/app`/`/deps`运行门；全OS持续审计仍在进行。

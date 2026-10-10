@@ -32,4 +32,4 @@ Root adoption 实际 RC0，receipt SHA256 `b1f1f369515fdec7dc17ccb39d967b4e2f20e
 
 ## 最终封存
 
-实际 archive-v1 RC0，265 tar members / 264 payload，gzip 18668796 字节，单个不超过 40 MiB 的分片。重拼 SHA、所有 regular member 大小/mode/SHA、输入 after 稳定和 gzip EOF/CRC 通过，临时完整 tar 删除；本项未创建 Cargo target。见[manifest](20261009-a3-stack-boundaries-manifest.json)，SHA256 `f4099b85bb8fd506bc79fdcba9b6b4a3f9938a302ac19a0801c5bc0805c17b49`。归档 note 是本段追加前快照；OpenSpec strict 实际 RC0。
+实际 archive-v1 RC0，265 tar members / 264 payload，gzip 18668796 字节，单个不超过 40 MiB 的分片。重拼 SHA、所有 regular member 大小/mode/SHA、输入 after 稳定和 gzip EOF/CRC 通过，临时完整 tar 删除；本项未创建 Cargo target。见[manifest](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-durable-audit-delivery/evidence/20261009-a3-stack-boundaries-manifest.json)，SHA256 `f4099b85bb8fd506bc79fdcba9b6b4a3f9938a302ac19a0801c5bc0805c17b49`。归档 note 是本段追加前快照；OpenSpec strict 实际 RC0。

@@ -31,6 +31,6 @@
 
 16 份权威文档和相关实现按固定 f2a1a40b 的 Git blob/mode/bytes/SHA 冻结，6 份开放项文档另固定于 5d718f6e。定向 provider 测试使用 f2a 的完整 638 项 Cargo/源码/机器输入，执行 `cargo test -p packaging --locked --offline --test dependency_bindings actual_provider_choices_bind_imported_assembly_action_and_load_cache -- --exact --nocapture`，退出0：1 passed、0 failed、14 filtered。FULL/STRIPPED 是同一 test 的 fixture，不能计为两个测试。源码、mode 和 Cargo.lock 前后相同。
 
-首次冻结遗漏机器输入，635 项与补入 c3 后的 636 项两次编译均退出101，实际执行0 test；补齐该提交整个三文件机器目录后，同一 exact 命令通过。前两次原日志完整保留，属于审计输入编排错误，不记为 OS 缺陷。该定向结果不计入编码审计的 4+3 测试，也不代替真正 loader/Package/Assembly consumer。执行结果与输入范围见[校验清单](evidence/bp1-persistent-action-target-20261005-manifest.json)及[归档](evidence/bp1-persistent-action-target-20261005.tar.gz)。
+首次冻结遗漏机器输入，635 项与补入 c3 后的 636 项两次编译均退出101，实际执行0 test；补齐该提交整个三文件机器目录后，同一 exact 命令通过。前两次原日志完整保留，属于审计输入编排错误，不记为 OS 缺陷。该定向结果不计入编码审计的 4+3 测试，也不代替真正 loader/Package/Assembly consumer。执行结果与输入范围见[校验清单](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/bp1-persistent-action-target-20261005-manifest.json)及[归档](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/bp1-persistent-action-target-20261005.tar.gz)。
 
 本报告不更改产品实现，不提前分配 wire/tag；Action 修复、F1、BP2/BP3 和 guest 验收保持开放。当前 host 结果不能证明启动后登录、shell 或 `/app`、`/deps` 已在 guest 成功运行。

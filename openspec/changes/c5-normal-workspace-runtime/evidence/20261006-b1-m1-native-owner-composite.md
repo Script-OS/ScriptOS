@@ -54,6 +54,6 @@ host stable1.98.1、Native nightly-2026-07-20，locked/offline、自有target、
 
 ## Archive 与清理回读
 
-[证据归档](20261006-b1-m1-native-owner-composite.tar.xz)：**27769192 bytes / SHA-256 `8a2baac49d096902a592cd302ee0f1e91a9644a2002c39cc650fac46c3aa6e36`**。2568普通成员，2567 payload files，共221049644B；所有成员与逐文件 manifest 均已回读相等。归档内 report 是 archive 固化前的 draft，外部本文件记录归档自己的 hash，避免循环自引用。
+[证据归档](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-normal-workspace-runtime/evidence/20261006-b1-m1-native-owner-composite.tar.xz)：**27769192 bytes / SHA-256 `8a2baac49d096902a592cd302ee0f1e91a9644a2002c39cc650fac46c3aa6e36`**。2568普通成员，2567 payload files，共221049644B；所有成员与逐文件 manifest 均已回读相等。归档内 report 是 archive 固化前的 draft，外部本文件记录归档自己的 hash，避免循环自引用。
 
 保留所有最终 ELF/rlib、raw `.d` 和 input hash 后，删除本轮三个自有 Cargo target：588/1432/666个 regular files，清理前共 **1742159872 allocated bytes（约1.62GiB）**。这是删除前 allocated 统计，不保证 APFS snapshot/shared block 的实际回收量；没有清理其他 agent 的 target。

@@ -47,7 +47,7 @@
 
 根身份项目已在 d18 提交；恢复/rollback 项已在 c27 提交并取得本轮限定复验。导航同时更正本聊天早期登记的 network RX、MMIO owner、节点全集与两个 lore 项状态，依据各自提交收据，不重新跑其验证，不勾选 C5 apply 或改另一聊天的设计/实现。历史审计报告保留原日期状态。
 
-[manifest](evidence/lore-branch-root-20261004/manifest.json)记录实际证据字节。执行以下只读核验可检查归档，`--current`另列当前漂移，不重新编译或跑 guest：
+[manifest](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/lore-branch-root-20261004/manifest.json)记录实际证据字节。执行以下只读核验可检查归档，`--current`另列当前漂移，不重新编译或跑 guest：
 
 ```sh
 python3 openspec/changes/poc-to-target-cutover/reviews/evidence/lore-branch-root-20261004/verify.py

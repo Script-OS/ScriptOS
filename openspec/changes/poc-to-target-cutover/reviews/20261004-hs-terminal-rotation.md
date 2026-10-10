@@ -46,7 +46,7 @@ resets: 0, stops: 0, timers: []
 
 只读verifier初次还在一条未使用的辅助表达式中误把compiler的`--emit`参数当路径，出现IndexError；删去该表达式后，实际dep-info仍按原fixture路径核对。原verifier和观察记录另归档，测试/编译工件没有改变，也未重跑测试。
 
-完整[证据manifest](evidence/hs-terminal-rotation-20261004/manifest.json)保存原输入、5段摘录、fixture、dep-info/observer字节、原命令/输出、准备失败记录、Luna定位和四项状态收据。[只读核验](evidence/hs-terminal-rotation-20261004/verify.py)只读归档字节，不执行ZIP中的程序。没有Cargo target；独占observer与dep-info在归档SHA回读后删除，其他worker缓存保留。
+完整[证据manifest](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/hs-terminal-rotation-20261004/manifest.json)保存原输入、5段摘录、fixture、dep-info/observer字节、原命令/输出、准备失败记录、Luna定位和四项状态收据。[只读核验](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/hs-terminal-rotation-20261004/verify.py)只读归档字节，不执行ZIP中的程序。没有Cargo target；独占observer与dep-info在归档SHA回读后删除，其他worker缓存保留。
 
 OpenSpec strict只核文档结构，不代表修复实施。Atlas有scoped symbol定位，但incoming closure空不等于没有caller；四个实际rotate caller以冻结lib原字节核对。本轮仅新增报告、限定提案/证据和两处导航，保留其他聊天的架构及产品修改，总体OS审计继续。
 

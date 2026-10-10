@@ -28,4 +28,4 @@
 | 独立 `native-assembly-core-v169.json` | 1339217 | `94e181e84bb6b17a0a386e78e4d716882a074a8eda4c09bdaeaf23012d24b8fc` |
 | 独立审查保留 receipt | 3155 | `c44cbbffd1e01f5fd112143426da306d4236f96042b1ba9a61963c1685320822` |
 
-完整可移植证据见 [manifest](20261010-f1-native-assembly-manifest.json)：2792645 字节，SHA256 `047bd82c04b5cdbe791aeab1cc9fada14800422adf6338512285e8d6d42c3a22`。四个分片合计 128282821 字节；730 个新 member、2717 个逻辑 payload，其中 1904 项按完整字节/SHA/mode 复用原归档。十二份前置归档逐 member body、SHA/mode、gzip CRC/EOF 与 tar 零尾重新核验；新归档同样核验。私钥和 raw 磁盘 payload 未读取或打包。
+完整可移植证据见 [manifest](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-native-application-launch/evidence/20261010-f1-native-assembly-manifest.json)：2792645 字节，SHA256 `047bd82c04b5cdbe791aeab1cc9fada14800422adf6338512285e8d6d42c3a22`。四个分片合计 128282821 字节；730 个新 member、2717 个逻辑 payload，其中 1904 项按完整字节/SHA/mode 复用原归档。十二份前置归档逐 member body、SHA/mode、gzip CRC/EOF 与 tar 零尾重新核验；新归档同样核验。私钥和 raw 磁盘 payload 未读取或打包。

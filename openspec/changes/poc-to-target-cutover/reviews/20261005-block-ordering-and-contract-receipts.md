@@ -2,7 +2,7 @@
 
 本轮逐项复核四个已提交的合同修复，共16项原任务；源码、限定diff与证据分层相符，未确认新的修复缺陷。同时审查现有[block ordering 项目](../../block-dma-mmio-ordering-integrity/tasks.md)：冻结草稿随后以相同源码SHA提交为2ecd60b6，原5/5任务已勾。实际RV64汇编摘录确认DMA发布/寄存器顺序，设备trace摘录确认读写与reset；Flush、整链终态与完整原工件保留的限制单独列出，不把本项修复或旧C4出口当成本轮正式启动通过。
 
-最初输入冻结于c4779601，发布前已收取2ecd60b6。四个合同修复与block修复按各自提交字节复核，架构文档的并行M1改动不混入；原block草稿与后来提交的字节匹配，两个任务状态时点分别记录。冻结、原提交diff、引用清单与只读验证见[证据索引](evidence/block-ordering-contract-receipts-20261005/index.md)。
+最初输入冻结于c4779601，发布前已收取2ecd60b6。四个合同修复与block修复按各自提交字节复核，架构文档的并行M1改动不混入；原block草稿与后来提交的字节匹配，两个任务状态时点分别记录。冻结、原提交diff、引用清单与只读验证见[证据索引](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/block-ordering-contract-receipts-20261005/index.md)。
 
 | ID | 原task/spec | 独立复核结论与限制 |
 |---|---|---|
@@ -33,7 +33,7 @@
 | M09 | Block 2.3/2.4；验收边界 | 原5/5已勾；216项host、签名raw语义1项与真实guest均属实施收据，Root未重跑。101行trace摘录保留设备Read/Write、ACK、Status=0和queue重新激活；451 Read/16 Write/473成功completion/475 ACK为原完整trace统计，Root不能从摘录重算。六个无Read/Write handler的completion结合VU仅三种请求推断Flush，未直接打印request type；reset观察不是timeout故障注入。完整门因既有847/819、626/610债务RC1，guest于150秒外部TERM，RC0不等于自然完成；无十一根Ready/SRST。本项限定顺序修复接受，不代签整链，也不能解释旧B2144根因。 |
 | U01 | 旧H runner；输出接线 | run.sh的H metric与H OK使用完整固定字符串grep；PM putstr逐字节发SYSCALL_PRINT，kernel逐字节转SBI。被检查的字符串输出路径没有包围整串的锁；HiveBase只有自身单helper调用的锁/SIE屏蔽，不能保护PM跨ecall的整条行。此结论只限冻结路径，不宣称全仓库没有锁。 |
 | U02 | 82821d3d原guest收据 | 原assembler收据保存`os-services] service-pm: H metric assert: virtio throughput_bps 40513 > simulated 3305`和runner RC1，缺固定前缀；F1/H/F2收口属于其原guest观察，完整runner通过仍不成立。本轮冻结旧文字收据与当前checker/writer，未恢复完整原串口日志或重跑guest；不能据此归因某次特定timer中断。 |
-| U03 | C6 J3/C7 K1；旧断言迁移 | 并行M1设计草稿的C6 J3要求逐条保留/迁移/替代/删除旧断言并保存替代证据，C5 terminal C2/C3已规划普通UART driver与可信Terminal；相关未提交设计字节单独冻结在[本轮证据](evidence/block-ordering-contract-receipts-20261005/index.md)，不冒充运行完成。精确marker/非原子输出接点交回该清单，不重复立legacy console升级项目，不用宽松grep或旧H成功行代签正式终端。 |
+| U03 | C6 J3/C7 K1；旧断言迁移 | 并行M1设计草稿的C6 J3要求逐条保留/迁移/替代/删除旧断言并保存替代证据，C5 terminal C2/C3已规划普通UART driver与可信Terminal；相关未提交设计字节单独冻结在[本轮证据](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/block-ordering-contract-receipts-20261005/index.md)，不冒充运行完成。精确marker/非原子输出接点交回该清单，不重复立legacy console升级项目，不用宽松grep或旧H成功行代签正式终端。 |
 
 寄存器顺序依据[RISC-V RVWMO §37.1.4.2](https://docs.riscv.org/reference/isa/v20260120/unpriv/mm-eplan.html)：RAM与I/O分别参与fence集合，W→O需要对应约束；不同寄存器读取是否天然有序还取决于强序I/O区域等条件。[Ordering PMAs](https://docs.riscv.org/reference/isa/v20240411/priv/machine.html)区分relaxed与strongly ordered channel，本轮检查的D121/D124/QEMU条款没有给出可替代这里显式I→I的PMA保证。coherent DMA本身不足以证明该条件。[VirtIO 1.2 §2.5.1](https://docs.oasis-open.org/virtio/virtio/v1.2/virtio-v1.2.html)的generation-before/after检查因此也需要实际访问顺序成立。这里核对适用条件，不声称QEMU已经发生MMIO乱序。
 

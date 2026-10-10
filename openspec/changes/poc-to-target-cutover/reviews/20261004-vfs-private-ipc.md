@@ -6,7 +6,7 @@
 
 冻结35项输入：4份完整物理源码（VFS、PM、sos-services lib、shared lib）均与HEAD相同，31份合同/历史报告中18份为其他聊天的未跟踪设计文件。它们是选定静态接缝的输入，不是全仓调用、编译或OpenSpec解析器依赖闭包。Luna清单逐点核对原接收/关机调用及对应合同，Root以物理源码作结论；Atlas旧索引行号与物理文件有差异，focus incoming只作定位。
 
-本轮没有新增Rust fixture，没有编译、原Rust tests、Miri、无效引用执行或QEMU。七条成功OpenSpec strict校验的真实命令/RC和所选输入前后SHA见[证据清单](evidence/vfs-private-ipc-20261004/manifest.json)；strict只证明当前提案格式，不能证明修复或运行正确。前轮/实施方的20项kernel与23项fs tests、RV64 check均不累计到本轮。
+本轮没有新增Rust fixture，没有编译、原Rust tests、Miri、无效引用执行或QEMU。七条成功OpenSpec strict校验的真实命令/RC和所选输入前后SHA见[证据清单](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/vfs-private-ipc-20261004/manifest.json)；strict只证明当前提案格式，不能证明修复或运行正确。前轮/实施方的20项kernel与23项fs tests、RV64 check均不累计到本轮。
 
 ## 最短因果链
 
@@ -52,7 +52,7 @@
 
 ## 证据与交付
 
-[manifest](evidence/vfs-private-ipc-20261004/manifest.json)索引35项冻结输入、物理行见证、Luna清单、七条strict原日志、guard与只读verifier。首次宽输出被截断后进行了有界重读；两次猜测独立syscall/vfs_protocol文件不存在，随后定位同一sos-services lib的真实模块。prepare中git show对18项未跟踪设计报缺路径属预期分类。新提案首次strict因缺`.openspec.yaml`中的skip_specs元数据退出1，已保留原stderr及最初3份文档；新增正确元数据后仅复验该项退出0，合计8次尝试/7次成功。初轮守护35份原输入+3份提案，重验守护原输入+4份提案/元数据，期间均无漂移。未重新执行已通过的六条命令。原数据未改写。
+[manifest](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/vfs-private-ipc-20261004/manifest.json)索引35项冻结输入、物理行见证、Luna清单、七条strict原日志、guard与只读verifier。首次宽输出被截断后进行了有界重读；两次猜测独立syscall/vfs_protocol文件不存在，随后定位同一sos-services lib的真实模块。prepare中git show对18项未跟踪设计报缺路径属预期分类。新提案首次strict因缺`.openspec.yaml`中的skip_specs元数据退出1，已保留原stderr及最初3份文档；新增正确元数据后仅复验该项退出0，合计8次尝试/7次成功。初轮守护35份原输入+3份提案，重验守护原输入+4份提案/元数据，期间均无漂移。未重新执行已通过的六条命令。原数据未改写。
 
 本轮只提交新提案/设计/四项未实施任务、审计报告/证据和本聊天导航。文件系统实例行按5942的原实施收据更新；其他聊天的IPC/架构草稿、原C5/C6/C7任务与实现源码不归本提交。本轮无Cargo编译缓存新增或清理。
 

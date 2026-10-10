@@ -24,4 +24,4 @@ Native `scriptos-rv64.json` 的 formal+C4 库 build 和 default lib check 均 ex
 
 本片只关闭 `2.3-sealed-source-projection`。每页 RootImagePlan/Image digest/packing、资源 startup、actual producer、B4 NORMAL activation、2.5 seed-failure 和实际两 guest 验收继续独立 Pending。证据冻结后仅清理本项自有 Cargo targets，887 regular files，删除前 395603968 allocated bytes（约377MiB），具体两目录沿 cleanup receipt；不保证 APFS shared/snapshot 物理回收量。
 
-[证据归档](20261006-b1-sealed-source-projection.tar.xz)：7799460B / SHA-256 `ad9550e7586a5bc60175694dbb38a8c3c7153c27b2acb776ea611d7e82c37ba7`；851普通成员/850 payload/52459813B，全部member及manifest严格回读相等。归档内report为封存前draft，本文件记录归档hash。
+[证据归档](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-normal-workspace-runtime/evidence/20261006-b1-sealed-source-projection.tar.xz)：7799460B / SHA-256 `ad9550e7586a5bc60175694dbb38a8c3c7153c27b2acb776ea611d7e82c37ba7`；851普通成员/850 payload/52459813B，全部member及manifest严格回读相等。归档内report为封存前draft，本文件记录归档hash。

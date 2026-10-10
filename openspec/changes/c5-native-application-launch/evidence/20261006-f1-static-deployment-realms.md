@@ -53,7 +53,7 @@ LoadPlan 从同一 checked selection 和实际 ELF 派生，host placement 物�
 
 ## Archive and cleanup
 
-[完整证据包](20261006-f1-static-deployment-realms.tar.gz)：1512751字节，SHA-256 `a4306503599fb0982871bb5457ee3fe38155edabf2035e69e0e3443df916d6d9`，110个 member、109个 manifest payload；已逐成员回读核对字节数和 SHA-256，并核13份最终源码与工作树全等。
+[完整证据包](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-native-application-launch/evidence/20261006-f1-static-deployment-realms.tar.gz)：1512751字节，SHA-256 `a4306503599fb0982871bb5457ee3fe38155edabf2035e69e0e3443df916d6d9`，110个 member、109个 manifest payload；已逐成员回读核对字节数和 SHA-256，并核13份最终源码与工作树全等。
 
 专属 Cargo target 清理前1270个文件、逻辑553408018字节、实际分配576368 KiB，已删除。没有清理共享 target 或其它 agent 的目录；清理后磁盘可用约51 GiB。临时证据副本在提交与 archive 回读后清理，仓库保留唯一归档。
 

@@ -1,1 +1,0 @@
-cargo test -p sos-kernel --lib --features c4-memory-import fault::tests::boot_pager_activation_preserves_initial_wired_views_and_enables_only_dynamic_faults -- --exact --nocapture

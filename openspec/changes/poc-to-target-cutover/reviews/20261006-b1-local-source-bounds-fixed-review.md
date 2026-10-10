@@ -55,6 +55,6 @@ retained-parent device cutover事实、M1 native kernel/private handoff/raw_boot
 
 ## 归档与磁盘清理
 
-[固定证据](../evidence/b1-local-source-bounds-fixed-20261006.tar.gz)：3,420,254B，SHA256 `936134402febe75c1346ad9b7236e0f68f56ccce9d010238f2f3133c09fd3b3a`；665个普通成员，664个indexed payload，共16,180,129B。每项长度/hash与scratch逐字节回读通过；pre-cleanup和加入cleanup receipt后的final archive分别保留identity。
+[固定证据](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/evidence/b1-local-source-bounds-fixed-20261006.tar.gz)：3,420,254B，SHA256 `936134402febe75c1346ad9b7236e0f68f56ccce9d010238f2f3133c09fd3b3a`；665个普通成员，664个indexed payload，共16,180,129B。每项长度/hash与scratch逐字节回读通过；pre-cleanup和加入cleanup receipt后的final archive分别保留identity。
 
 独立QA和durable archive通过后，只删除Root独占 `/tmp/scriptos-root-b1-local-source-bounds-review-20261006-71b5f02e51bd`（canonical `/private/tmp/...`）。删除前逐inode核1044份文件，logical 219,444,282B、allocated 222,347,264B，其中Cargo logical 211,178,233B；保留scratch源码/日志/收据，不清理foreign target、不读取私钥。final report/QA/publication作为固定tar之外的后续控制元数据保留。

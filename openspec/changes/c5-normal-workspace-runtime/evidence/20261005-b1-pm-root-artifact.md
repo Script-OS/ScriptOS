@@ -41,8 +41,8 @@ revision、launch window、argv、Entry/Ready、provenance 和原有 context/pla
 ## 验证
 
 输入基线为 `d6c0702992ffb36f0cb77b4de3ce2aef97ca8383` 加本片 worktree；精确产品
-文件 hash、ELF hash 和构建输出见 [receipt](20261005-b1-pm-root-artifact-receipt.json)
-及 [日志归档](20261005-b1-pm-root-artifact-logs.tar.gz)。
+文件 hash、ELF hash 和构建输出见 [receipt](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-normal-workspace-runtime/evidence/20261005-b1-pm-root-artifact-receipt.json)
+及 [日志归档](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-normal-workspace-runtime/evidence/20261005-b1-pm-root-artifact-logs.tar.gz)。
 
 - `cargo test -p packaging --lib --locked --offline`：147 passed，9 ignored，0 failed。
   新测试包含两侧 exact slot window 与 clock facet、非零 digest/index 边界；artifact

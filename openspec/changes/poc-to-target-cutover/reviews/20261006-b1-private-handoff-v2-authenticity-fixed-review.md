@@ -80,6 +80,6 @@ metadata QA 的首次四项不一致来自 checker 的路径、should-panic 名�
 
 ## 审计归档与清理
 
-归档：[b1-private-handoff-v2-authenticity-fixed-20261006.tar.gz](../evidence/b1-private-handoff-v2-authenticity-fixed-20261006.tar.gz)，10823794 bytes，SHA-256 `f4934d9ea0314872909f1994e57a20889434f132227a7cd1d6aad782f68c4495`。2129 ordinary members / 2128 payload / 56248465 payload bytes；manifest、member 集合及逐项 bytes/hash 回读相等。
+归档：[b1-private-handoff-v2-authenticity-fixed-20261006.tar.gz](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/evidence/b1-private-handoff-v2-authenticity-fixed-20261006.tar.gz)，10823794 bytes，SHA-256 `f4934d9ea0314872909f1994e57a20889434f132227a7cd1d6aad782f68c4495`。2129 ordinary members / 2128 payload / 56248465 payload bytes；manifest、member 集合及逐项 bytes/hash 回读相等。
 
 归档保留固定来源、peer raw evidence、Root 原日志/命令/env、should-panic 名字索引、每控制 depfiles 与即时 executable hash、混合输入负对照及恢复证明、source citations、两份 Luna QA、scripts 与清理收据。Root 自有 temp 的 1799 unique file inodes、944644096 allocated bytes（约 900.9 MiB）已清理，未删除其他 agent 的 target。publication 收据单独保存；当前固定报告不依赖后续 live WIP。

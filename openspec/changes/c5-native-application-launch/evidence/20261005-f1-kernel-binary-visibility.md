@@ -37,7 +37,7 @@ env CARGO_TARGET_DIR=/tmp/scriptos-abi11-profile-target CARGO_INCREMENTAL=0 \
 
 ## 证据与剩余门
 
-[归档](20261005-f1-kernel-binary-visibility.tar.gz)包含完整失败/成功日志、命令/RC
+[归档](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-native-application-launch/evidence/20261005-f1-kernel-binary-visibility.tar.gz)包含完整失败/成功日志、命令/RC
 收据、原输入 hashes、最小 diff、修后源码及实际 ELF：1,167,853 bytes，SHA-256
 `69d30d8752b104e0653d7bb42fed8ea51e18dd065a8576060169c7d026c40d8b`。
 失败轮用一个仅复制待比较候选并 `exec /usr/bin/cmp` 的临时 shim 保留原判定结果；

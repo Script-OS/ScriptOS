@@ -35,4 +35,4 @@
 
 新执行组为system-services device_data 10、block bin payload helper 1、shared block codec 5、block core/mock 8、MMIO core/mock 3、runtime-native typed-call helper 1、kernel descriptor-policy helper 1、kernel formal_block过滤器5。后者含4个production_runtime fixture和1个formal_runtime continuation fixture，共27主范围+7辅助=34，无failed/ignored。辅助第7项不在最初18个runner输入SHA中；其source在运行后与baseline Git核对一致，不能冒称已具有运行前hash。先前Device审计的测试即使与本轮重叠也不累计为新的独立覆盖。
 
-完整[证据目录](evidence/block-data-plane-20261003/README.md)包含原始inventory、8组argv/env/UTC/RC/stdout/stderr/test name、pre/post SHA、清理记录、简化fixture与汇编、baseline/supplemental输入、编号source slices及只读复核器。共享README/plan仅加入本轮index行和证据段，Git提交使用HEAD加本轮操作生成的候选，保留并行M1改动。新项目全部task保持未勾选。
+完整[证据目录](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/block-data-plane-20261003/README.md)包含原始inventory、8组argv/env/UTC/RC/stdout/stderr/test name、pre/post SHA、清理记录、简化fixture与汇编、baseline/supplemental输入、编号source slices及只读复核器。共享README/plan仅加入本轮index行和证据段，Git提交使用HEAD加本轮操作生成的候选，保留并行M1改动。新项目全部task保持未勾选。

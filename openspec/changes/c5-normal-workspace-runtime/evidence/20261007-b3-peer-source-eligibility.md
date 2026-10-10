@@ -28,7 +28,7 @@ Native 原 ordinary Invoke preflight 在当前 trap/execution/root receipt 核�
 
 ## 证据与资源范围
 
-[冻结归档](20261007-b3-peer-source-eligibility.tar.xz)保留四组668-file输入、五owned Rust的parent/final核对、actual argv/env/RC/stdout/stderr、执行二进制、RV64产物与独立review。来源检查见归档 logs/final-source-checks.json。
+[冻结归档](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-normal-workspace-runtime/evidence/20261007-b3-peer-source-eligibility.tar.xz)保留四组668-file输入、五owned Rust的parent/final核对、actual argv/env/RC/stdout/stderr、执行二进制、RV64产物与独立review。来源检查见归档 logs/final-source-checks.json。
 
 最终M1 binary 56766792 bytes，SHA-256 `2c7ab543958d802b83294d4021c3ba7c6faf88ed281c3530d50561cc7bef0e3e`；实际Native rlib 23337780 bytes，SHA-256 `3944cd5c6f2cf294c8afc01c7b1edd3982683ee4849eaf7649d1614990e57ba8`。最终source与当前五Rust字节相等。归档完整解包bytes/hash/mode及hardlink核对后，只清本agent专属Cargo target；其它WIP与target保留。
 

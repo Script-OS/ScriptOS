@@ -2,7 +2,7 @@
 
 结论：固定提交 `33428fe40c8115096c89c70212367491dc2b23b3` 的 MM 局部交付通过本轮独立复验，未确认需要另立项的产品缺陷。它闭合本地角色/操作/Endpoint 值层、MM import 选择和 complete root artifact 的局部合同；原 B1 2.2/2.3/2.5 继续开放。旧 kernel 尚未消费批准后的 M1 局部输入，不能由这些 host 结果推出两个 VM 已启动或登录、shell、`/app`、`/deps` 已运行。
 
-固定依据为 [source §3.1](../../../../docs/interfaces/storage-formats/m1-boot-source-v2.0.md#31-qemu-本地-mm-合同)、[B1 tasks](../../c5-normal-workspace-runtime/tasks.md)、[implementation plan](../../c5-normal-workspace-runtime/implementation-plan.md) 和实现方的 [MM 交付证据](../../c5-normal-workspace-runtime/evidence/20261005-b1-mm-local-contract.md)。[清单](evidence/b1-mm-local-contract-20261005-manifest.json)与[归档](evidence/b1-mm-local-contract-20261005.tar.gz)保留固定源码、三个 scratch 测试、原始执行日志、实际 MM ELF、逐行观察和实现方证据核验。
+固定依据为 [source §3.1](../../../../docs/interfaces/storage-formats/m1-boot-source-v2.0.md#31-qemu-本地-mm-合同)、[B1 tasks](../../c5-normal-workspace-runtime/tasks.md)、[implementation plan](../../c5-normal-workspace-runtime/implementation-plan.md) 和实现方的 [MM 交付证据](../../c5-normal-workspace-runtime/evidence/20261005-b1-mm-local-contract.md)。[清单](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/b1-mm-local-contract-20261005-manifest.json)与[归档](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/b1-mm-local-contract-20261005.tar.gz)保留固定源码、三个 scratch 测试、原始执行日志、实际 MM ELF、逐行观察和实现方证据核验。
 
 ## 逐项核对
 

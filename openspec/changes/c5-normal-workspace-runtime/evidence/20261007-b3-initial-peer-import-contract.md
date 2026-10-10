@@ -60,6 +60,6 @@ rlib 未独立发出 generic `verify_boot_root_plans_into` 的 stack-size 符号
 
 ## 归档与磁盘
 
-仓库归档：[20261007-b3-initial-peer-import-contract.tar.xz](20261007-b3-initial-peer-import-contract.tar.xz)，74686924B，SHA256 `689a2a7421504b99f7730d5f8fe705b6ab803bee216f8368f66539051c7ab91a`。payload 5036 files，内部去重 hardlinks 4098；manifest SHA `066dfc2c55278637af7e8df6dac46ea64f4d1c7272e478cd04c60e64335e8b2e`。全部实际member验证通过后，删除 own target 994281154B（约948.2MiB）；evidence inode无交叉、payload清理前后字节不变。清理后实际可用约43.8GiB；仅归因本轮 target的回收，不将其他外部磁盘变化记为root清理。
+仓库归档：[20261007-b3-initial-peer-import-contract.tar.xz](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-normal-workspace-runtime/evidence/20261007-b3-initial-peer-import-contract.tar.xz)，74686924B，SHA256 `689a2a7421504b99f7730d5f8fe705b6ab803bee216f8368f66539051c7ab91a`。payload 5036 files，内部去重 hardlinks 4098；manifest SHA `066dfc2c55278637af7e8df6dac46ea64f4d1c7272e478cd04c60e64335e8b2e`。全部实际member验证通过后，删除 own target 994281154B（约948.2MiB）；evidence inode无交叉、payload清理前后字节不变。清理后实际可用约43.8GiB；仅归因本轮 target的回收，不将其他外部磁盘变化记为root清理。
 
 归档保存阶段源码、声明输入 maps、Cargo原日志/失败、实际 binaries/native dependencies、LLVM facts、独立 review 输入/输出、root验核和最终规范文档；不包含 Cargo target。冻结后逐 member核 bytes/hash/mode与内部hardlink引用；own target与evidence inode无交叉，再删除本轮 target并确认 payload未变。其他 agent target、工作树和 index保持原 ownership；Git只提交本片 owned路径，每片完成独立 commit/push，外部push/remote回执不写回已冻结archive。

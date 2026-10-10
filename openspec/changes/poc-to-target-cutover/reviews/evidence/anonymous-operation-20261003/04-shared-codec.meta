@@ -1,4 +1,0 @@
-CARGO_TARGET_DIR=/Users/lordcasser/workspace/projects/ScriptOS/target/anonymous-operation-audit-owned-cargo RUST_MIN_STACK=67108864 cargo test -p shared --lib --features c4-memory-import,machine-generation -- --nocapture workspace_memory_gateway::tests:: memory_control_anonymous::tests::
-start_utc=2026-10-02T21:47:01Z
-end_utc=2026-10-02T21:47:04Z
-rc=0

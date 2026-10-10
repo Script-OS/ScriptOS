@@ -13,7 +13,7 @@
 
 ## 原 NORMAL consumer 复验
 
-早期 `./run.sh interactive-debug` 因缺 boot ELF 停在前置检查，未进入 guest；该失败仍为历史收据。[kernel ELF 与固定 HPA 重叠](../legacy-boot-image-hpa-overlap/evidence.md)随后已独立修复。本轮在 `9b0cbb9c` 源码上，以 stable Rust、`--locked --offline --release` 构建原 boot、kernel、全部 legacy service 和 app，以及宿主 `fatimg`；使用隔离 Cargo target 和原 `crates/boot` 脚本字节副本，独立目录中的固件与 54 份构建工件按原路径装配。镜像逐件字节数和 SHA-256 在[完整收据](evidence/20261005-normal-guest.zip)的 `build-manifest.json`；原 `run.sh`/`normal_retry.sh` 的 SHA-256 分别为 `e51d7cae…`/`1024c6a2…`，与归档副本完全相同。
+早期 `./run.sh interactive-debug` 因缺 boot ELF 停在前置检查，未进入 guest；该失败仍为历史收据。[kernel ELF 与固定 HPA 重叠](../legacy-boot-image-hpa-overlap/evidence.md)随后已独立修复。本轮在 `9b0cbb9c` 源码上，以 stable Rust、`--locked --offline --release` 构建原 boot、kernel、全部 legacy service 和 app，以及宿主 `fatimg`；使用隔离 Cargo target 和原 `crates/boot` 脚本字节副本，独立目录中的固件与 54 份构建工件按原路径装配。镜像逐件字节数和 SHA-256 在[完整收据](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/legacy-normal-harness-process-ownership/evidence/20261005-normal-guest.zip)的 `build-manifest.json`；原 `run.sh`/`normal_retry.sh` 的 SHA-256 分别为 `e51d7cae…`/`1024c6a2…`，与归档副本完全相同。
 
 运行 `sh normal_retry.sh`；每轮调用原 `./run.sh interactive-debug`，没有删减断言。归档保存 `ps` 捕获的完整 QEMU argv（`qemu-argv.txt`）、原驱动 102 个 literal `printf` 片段构成的 1420 字节输入流（`normal-input.bin`，包含历史上箭头 ESC）、原驱动和 runner 脚本、两轮完整 runner/guest 输出、wrapper 摘要与宿主测试结果。输入文件按驱动源码确定性还原，不声称为 UART 接收端直接抓包。归档 99761 字节，SHA-256 `565264fd42aa6f7f46ce9864e6475139d48f2ef9538c3601d07d0281d3402963`；内嵌 manifest 的 11 个文件逐件读回和哈希核对通过。
 

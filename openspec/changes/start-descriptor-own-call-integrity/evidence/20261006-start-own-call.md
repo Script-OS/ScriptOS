@@ -31,4 +31,4 @@ Prepare 拒绝保留源表 snapshot、AS sealed generation/seal digest、空 Pro
 
 实际 ELF 保全后，只删除本任务专属 Cargo target：703 个文件、633712192 逻辑字节；收据确认路径消失，共享 target 未动，磁盘约 55 GiB 可用。
 
-[完整证据包](20261006-start-own-call.tar.xz)为 1259120 字节，SHA-256 `1ea9023a5d1bbc96703d3068f7a86723d7a55a310d049688928111823db0d90f`；63 个文件成员的 manifest 已逐项读回核对长度和 SHA。13 份最终 source/contract/document 副本与工作树相同，实际 ELF 和完整失败/成功日志均在包内。
+[完整证据包](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/start-descriptor-own-call-integrity/evidence/20261006-start-own-call.tar.xz)为 1259120 字节，SHA-256 `1ea9023a5d1bbc96703d3068f7a86723d7a55a310d049688928111823db0d90f`；63 个文件成员的 manifest 已逐项读回核对长度和 SHA。13 份最终 source/contract/document 副本与工作树相同，实际 ELF 和完整失败/成功日志均在包内。

@@ -10,7 +10,7 @@
 
 60 项既有 VM host tests 与三项独立当前行为观察均通过。host RFENCE 返回 true，counter 只观察调用/target；没有执行真实 RISC-V fence、HS ACK、SMP 竞争或新 QEMU。观察 tests 通过表示坏行为被复现，不表示修复或拓扑验收通过。
 
-权威：[页表与物理内存所有权 §2.10.0–§2.10.3](../../../../docs/architecture/kernel/address-space-and-memory.md)、[D130](../../../../docs/decisions/D130-address-space-reclaim.md)、[M1 归属](../../../../docs/roadmap/milestones/m1.md)及 plan 的 MM-1。声明/消费者索引见[只读 inventory](evidence/vm-mapping-20261003/vm-mapping-evidence-inventory.md)。Atlas scoped search/calls 返回的既存 structural cache 行号过期，incoming 仅当前 closure；关键结论均按物理源码核对，未把空/局部查询当全仓 absence。
+权威：[页表与物理内存所有权 §2.10.0–§2.10.3](../../../../docs/architecture/kernel/address-space-and-memory.md)、[D130](../../../../docs/decisions/D130-address-space-reclaim.md)、[M1 归属](../../../../docs/roadmap/milestones/m1.md)及 plan 的 MM-1。声明/消费者索引见[只读 inventory](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/vm-mapping-20261003/vm-mapping-evidence-inventory.md)。Atlas scoped search/calls 返回的既存 structural cache 行号过期，incoming 仅当前 closure；关键结论均按物理源码核对，未把空/局部查询当全仓 absence。
 
 ## 2. task/spec 与实现逐项核对
 
@@ -63,7 +63,7 @@ Device immediate unmap中的辅助Result检查出现在清PTE后，但其leaf_ow
 
 baseline stderr包含一个由supervisor drift fixture主动catch_unwind的panic；首个detach观察也主动捕获retired count panic。两条日志均逐字保留，不作为未捕获测试回归，也不把catch后继续查询的host行为解释为production继续运行。
 
-完整命令、UTC、源码身份、两版63/87行的纯test patch和无损原日志见[Git证据manifest](evidence/vm-mapping-20261003/manifest.json)，由[证据核验器](evidence/vm-mapping-20261003/verify-evidence.py)核对。所有独占Cargo target均已清理；清理前读数分别770800、755544、755828KiB，非峰值。隔离worktree按managed archive保留可恢复快照，原C4 fixture保持。OpenSpec strict/本地链接/范围检查另见[交付记录](evidence/vm-mapping-20261003/delivery-checks.json)。
+完整命令、UTC、源码身份、两版63/87行的纯test patch和无损原日志见[Git证据manifest](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/vm-mapping-20261003/manifest.json)，由[证据核验器](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/vm-mapping-20261003/verify-evidence.py)核对。所有独占Cargo target均已清理；清理前读数分别770800、755544、755828KiB，非峰值。隔离worktree按managed archive保留可恢复快照，原C4 fixture保持。OpenSpec strict/本地链接/范围检查另见[交付记录](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/vm-mapping-20261003/delivery-checks.json)。
 
 原stdout的EOF空行、unified patch的空行context marker及原MM-1摘录的末尾空行保持原始字节；diff格式检查仅精确排除这七个raw evidence文件，其余提案/报告/JSON/Python仍检查。没有strip观察patch或借全目录排除隐藏普通变更。
 

@@ -1,8 +1,0 @@
-
-running 1 test
-test device_gateway::tests::review_observe_dma_binding_key_reuse_at_device_admission ... review key=55 admitted distinct attachment=DeviceAttachmentId { slot: 1, generation: 1, kind: Dma }
-review key=54 admitted distinct attachment=DeviceAttachmentId { slot: 1, generation: 2, kind: Dma }
-ok
-
-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 997 filtered out; finished in 0.00s
-

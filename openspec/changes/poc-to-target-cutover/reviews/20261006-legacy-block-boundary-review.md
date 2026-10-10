@@ -15,7 +15,7 @@
 
 ## 固定源码与消费者
 
-以下行号来自固定 Git bytes；[源码清单](evidence/legacy-block-boundary-20261006-source-manifest.json)记录 blob、mode、bytes/SHA及读取时工作树逐字对照，不使用并行 profile/格式化 WIP。Atlas scoped closure此前只解析局部 `transfer→try_one/recycle_queue`、`try_one→enqueue/kick/reap`；缺失符号或 unresolved builtin 不作为全仓不存在证明。关键结论以物理源码为准。
+以下行号来自固定 Git bytes；[源码清单](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/legacy-block-boundary-20261006-source-manifest.json)记录 blob、mode、bytes/SHA及读取时工作树逐字对照，不使用并行 profile/格式化 WIP。Atlas scoped closure此前只解析局部 `transfer→try_one/recycle_queue`、`try_one→enqueue/kick/reap`；缺失符号或 unresolved builtin 不作为全仓不存在证明。关键结论以物理源码为准。
 
 | 接点 | 已确认事实 | 诊断含义与界限 |
 |---|---|---|
@@ -39,7 +39,7 @@
 
 ## 归档核对与实际执行范围
 
-[只读证据盘点](evidence/legacy-block-boundary-20261006-inventory.json)核对既有字节与记录，未执行旧`verify.py`、构建、Rust测试、QEMU或签名，也未复制磁盘。因果外层manifest的7项与bundle内99项全部bytes/SHA吻合；bundle为1461420 bytes，SHA-256 `030f22869ffd1b64301af861b987d6c5ba9357c47c1ae3fe6e4b674e6804c459`。40轮zip有89成员，内部manifest列88项（不含自身），全部核对；528455 bytes，SHA-256 `3afc723ab66e70ae27dbd2d77035045cd27bd69896b597eb6b0e4dcee6188011`。
+[只读证据盘点](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/legacy-block-boundary-20261006-inventory.json)核对既有字节与记录，未执行旧`verify.py`、构建、Rust测试、QEMU或签名，也未复制磁盘。因果外层manifest的7项与bundle内99项全部bytes/SHA吻合；bundle为1461420 bytes，SHA-256 `030f22869ffd1b64301af861b987d6c5ba9357c47c1ae3fe6e4b674e6804c459`。40轮zip有89成员，内部manifest列88项（不含自身），全部核对；528455 bytes，SHA-256 `3afc723ab66e70ae27dbd2d77035045cd27bd69896b597eb6b0e4dcee6188011`。
 
 原三次诊断runner均由控制器在错误后主动SIGTERM，RC143。40次nonrepro中controller各RC0、runner各143，观察范围是首次B shell后主动停止；不含往返、自然退出或完整生命周期。上述是旧执行记录的复核，不能记为本轮43次guest新运行。
 

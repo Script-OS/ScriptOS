@@ -1,6 +1,6 @@
 # F1 ordinary SYSTEM 的共同 kernel/wire 身份
 
-范围为 [tasks 2.2](../tasks.md) 的共同机制。基线为 `c36602de69411bf2f622e2e62c4bdcb9271a8d3d`；具体源码、fixture、实际 ELF、命令、退出码与 SHA 见 [receipt](20261005-f1-system-identity-receipt.json) 和 [日志及工件归档](20261005-f1-system-identity-logs.tar.gz)。2.1、完整 F1/B1、普通 MM Prepared 与 guest 仍开放。
+范围为 [tasks 2.2](../tasks.md) 的共同机制。基线为 `c36602de69411bf2f622e2e62c4bdcb9271a8d3d`；具体源码、fixture、实际 ELF、命令、退出码与 SHA 见 [receipt](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-native-application-launch/evidence/20261005-f1-system-identity-receipt.json) 和 [日志及工件归档](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-native-application-launch/evidence/20261005-f1-system-identity-logs.tar.gz)。2.1、完整 F1/B1、普通 MM Prepared 与 guest 仍开放。
 
 ## 提交边界
 

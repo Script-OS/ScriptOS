@@ -41,7 +41,7 @@ shared配置有重叠，不合计唯一用例数。源码roundtrip实际编译�
 
 ## 归档与磁盘
 
-[固定归档](20261006-b1-m1-raw-store-profile.tar.xz)：1454772 bytes，SHA-256 `a1ca6458a181faf3d391e2732c29c714ad6ad80a5dea4ef16a3df33e8cc83781`；401个文件成员，含400个indexed payloads（14572401 bytes）及成员索引，全部size/hash读回全等。外层收据不入归档，避免自引用。187份仓库compiler/Cargo/target/linker输入共5650751 bytes、110份depfile、884 external hash-only输入、四份实际生成source输入，missing=0。原nested Cargo测试会删除临时crate；以独占TMPDIR/观察器在原cleanup前保全main/lib、Cargo与lock。相对src depfile以nested owner和最近的先前目录创建时间解析，原cwd、时间与snapshot/hash均记录；macOS tmp别名按canonical路径处理。编译输入与八份产品源码、四份spec/plan快照逐字节核对。
+[固定归档](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-normal-workspace-runtime/evidence/20261006-b1-m1-raw-store-profile.tar.xz)：1454772 bytes，SHA-256 `a1ca6458a181faf3d391e2732c29c714ad6ad80a5dea4ef16a3df33e8cc83781`；401个文件成员，含400个indexed payloads（14572401 bytes）及成员索引，全部size/hash读回全等。外层收据不入归档，避免自引用。187份仓库compiler/Cargo/target/linker输入共5650751 bytes、110份depfile、884 external hash-only输入、四份实际生成source输入，missing=0。原nested Cargo测试会删除临时crate；以独占TMPDIR/观察器在原cleanup前保全main/lib、Cargo与lock。相对src depfile以nested owner和最近的先前目录创建时间解析，原cwd、时间与snapshot/hash均记录；macOS tmp别名按canonical路径处理。编译输入与八份产品源码、四份spec/plan快照逐字节核对。
 
 Luna最终只读QA确认新profile/Ready/artifact边界、readonly权限门、原Native ABI与linker注释修正，无剩余发现；未运行Cargo或修改代码。自有host/cross Cargo target已删除，993 files、425091126 logical bytes、437825536 allocated bytes（unique inode，约418MiB）。其他agent目录未触碰；清理时磁盘约32GiB可用。
 

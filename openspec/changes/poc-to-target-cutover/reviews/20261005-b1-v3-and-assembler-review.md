@@ -2,7 +2,7 @@
 
 独立审查 `a04064ac83bbd133b63e5ffa8da4f65131da306f`，确认新 golden assertion 使默认 shared test target 编译失败：`policy_digest()` 仅在 `boot-handoff` 下存在，调用却放在该 feature gate 外。原 B1 已追加未勾选的 2.4，修复范围限于这条 hash assertion 的 gate 和双 feature 验证；生产 v3 preimage、固定索引及 B1 2.2/2.3 不因此修改或完成。
 
-v3 的实际源码字段/hash 顺序符合上一轮规格；构造器只校验无权威值，尚未证明真实 ELF→pair→manifest→HB 批准。另按 B1/F1/BP3 核对旧十一根 producer 和正式 assembler Entry：旧 grants/object 引用不能直接重排成 9/4，旧 pre-Ready Identity 调用不能用于 assembler→loader→Identity 顺序，旧 Ready 后只有 sleep。它们是 D139 已确定的迁移工作，不是本轮新发现的 C4 runtime bug。输入、编译对照和未运行范围见[证据](evidence/b1-v3-and-assembler-20261005/README.md)。
+v3 的实际源码字段/hash 顺序符合上一轮规格；构造器只校验无权威值，尚未证明真实 ELF→pair→manifest→HB 批准。另按 B1/F1/BP3 核对旧十一根 producer 和正式 assembler Entry：旧 grants/object 引用不能直接重排成 9/4，旧 pre-Ready Identity 调用不能用于 assembler→loader→Identity 顺序，旧 Ready 后只有 sleep。它们是 D139 已确定的迁移工作，不是本轮新发现的 C4 runtime bug。输入、编译对照和未运行范围见[证据](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/b1-v3-and-assembler-20261005/README.md)。
 
 ## 逐项对账
 

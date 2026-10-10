@@ -6,7 +6,7 @@
 
 三组新增边界测试覆盖连续和混合WouldBlock/Pending、第四次成功与耗尽、固定request/deadline、无额外调用及尾Yield；成功Start后的Wait/Take/close、terminal Delivery/伪transport、非canonical回复、Clock/Yield等失败按原路径清理停止。最终格式化后host38完整affected services suite实际325 passed/0 failed/0 ignored；独立host/source准入通过，634源逐项匹配producer19。
 
-producer19仍是原20调用/17产物、mandatory Native13根/kernel51/bootstrap/restore-prefix/HS门。Package实际126976/130800字节；HS123552/131072、bootstrap64272/65536、kernel最大236720/507904、restore-prefix0。当前完整源码、实际ELF/dep-info/include、资源门、工具及严格first19/second19复用已提交[F1确切归档](../../c5-native-application-launch/evidence/20261009-f1-system9-restart-manifest.json)。两严格运行各21事件/九Ready及额外restore/finish，结果各PASS；该验收不替代下面的有限恢复观察。
+producer19仍是原20调用/17产物、mandatory Native13根/kernel51/bootstrap/restore-prefix/HS门。Package实际126976/130800字节；HS123552/131072、bootstrap64272/65536、kernel最大236720/507904、restore-prefix0。当前完整源码、实际ELF/dep-info/include、资源门、工具及严格first19/second19复用已提交[F1确切归档](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-native-application-launch/evidence/20261009-f1-system9-restart-manifest.json)。两严格运行各21事件/九Ready及额外restore/finish，结果各PASS；该验收不替代下面的有限恢复观察。
 
 ## 实际有限 Native 恢复
 
@@ -26,7 +26,7 @@ v3/v4随后原observer均进入ReadyFailed，状态14。真实32字节failure di
 
 ## 封存结果
 
-Root archive-v1实际RC0：94个regular成员、压缩11251533字节，单片小于40MiB；[manifest](20261009-a3-package-mm-native-recovery-manifest.json) SHA256 `999dd615dfcf5746ee333d301ebcb639734a6e02cc2d19c5285e3674954f0093`。重拼SHA、全部member大小/mode/SHA、gzip EOF/CRC及原输入after稳定均通过，临时完整tar删除。依赖F1 `d112dfff`与d6 `5dc2ddb9`的确切manifest/parts复用，producer/source/libs/FW不重复。归档内本说明保留封存前版本，此结果为后附记录。
+Root archive-v1实际RC0：94个regular成员、压缩11251533字节，单片小于40MiB；[manifest](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-durable-audit-delivery/evidence/20261009-a3-package-mm-native-recovery-manifest.json) SHA256 `999dd615dfcf5746ee333d301ebcb639734a6e02cc2d19c5285e3674954f0093`。重拼SHA、全部member大小/mode/SHA、gzip EOF/CRC及原输入after稳定均通过，临时完整tar删除。依赖F1 `d112dfff`与d6 `5dc2ddb9`的确切manifest/parts复用，producer/source/libs/FW不重复。归档内本说明保留封存前版本，此结果为后附记录。
 
 封存后独立审查更正一个说明字段：原归档文案和Root adoption-v1把WaitControl target误写为a1；实际shared/runtime wire的words[0]是control、words[1]/[2]是deadline、words[3]是target，即a3/saved regs[13]。当前文案已更正；原归档字节保留。v4过滤a0的机械缺口及未观测Wait配对结论、真实Take/Close证据均不变。
 

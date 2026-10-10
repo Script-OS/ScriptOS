@@ -43,7 +43,7 @@ peer 归档802688 bytes，SHA-256 `48f79612d164d3d0f1f5da16b205e66a4b43bdead949c
 
 Root 另外保留前一固定提交的九路径消费者盘点，并将其中六个 runtime/product 源与本次固定 Git 再次核对全等；两份原 B1 进度文档的变化单独记录。盘点只说明这些具体入口，不能推断全仓消费者缺失或完整调用图。
 
-原日志、输入、逐项核对、历史 oracle、消费者接点及清理收据见[清单](evidence/b1-system-boot-raw-bindings-fixed-20261006-manifest.json)与[证据包](evidence/b1-system-boot-raw-bindings-fixed-20261006.tar.gz)。先归档回读再删除本轮 Root 独占 temp/Cargo，未清理 peer 或共享缓存；peer 自己的130文件、46015353 logical bytes 清理按原收据核对。
+原日志、输入、逐项核对、历史 oracle、消费者接点及清理收据见[清单](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/b1-system-boot-raw-bindings-fixed-20261006-manifest.json)与[证据包](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/b1-system-boot-raw-bindings-fixed-20261006.tar.gz)。先归档回读再删除本轮 Root 独占 temp/Cargo，未清理 peer 或共享缓存；peer 自己的130文件、46015353 logical bytes 清理按原收据核对。
 
 ## 继续原 B1
 

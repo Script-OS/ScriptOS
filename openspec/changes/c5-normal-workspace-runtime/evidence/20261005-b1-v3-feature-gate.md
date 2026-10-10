@@ -21,4 +21,4 @@
 
 Root 在冻结输入上以 `--locked --offline` 独立运行同一真实 shared library test case `boot_policy::tests::m1_boot_topology_validates_stages_and_kernel_revisions`：default 为 RC0、1 passed/222 filtered；`boot-handoff` 为 RC0、1 passed/264 filtered。源文件及 Cargo.lock 的摘要和执行位在运行后均保持原值。上面的 223/265 全套结果属于实施方，Root 本次只复跑这个因果用例。
 
-完整 argv、环境、stdout/stderr、修复输入清单及可重建 delta 见[独立复验归档](../../poc-to-target-cutover/reviews/evidence/b1-v3-and-assembler-20261005/repair-verification.tar.gz)与[成员校验清单](../../poc-to-target-cutover/reviews/evidence/b1-v3-and-assembler-20261005/repair-manifest.json)。归档保留原失败证据的引用，不重复打包 baseline 源码或编译缓存。本次没有 guest、签名或登录/app-deps 验收结果；B1 2.2/2.3 保持开放。
+完整 argv、环境、stdout/stderr、修复输入清单及可重建 delta 见[独立复验归档](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/b1-v3-and-assembler-20261005/repair-verification.tar.gz)与[成员校验清单](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/b1-v3-and-assembler-20261005/repair-manifest.json)。归档保留原失败证据的引用，不重复打包 baseline 源码或编译缓存。本次没有 guest、签名或登录/app-deps 验收结果；B1 2.2/2.3 保持开放。

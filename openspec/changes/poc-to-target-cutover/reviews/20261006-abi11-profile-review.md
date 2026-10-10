@@ -25,12 +25,12 @@ Root的独立field parser核得：ABI10→ABI11每根恰好变`kernel_abi_revisi
 
 Root另读回两代各11个实际ELF，按每个PT_LOAD的VA/memsz/flags/align及file payload逐项比较：十一根均相同，完整ELF仅raw-store/Identity/Credential/assembler四根变化。它与十一根RootImageBytes摘要不变的观察一致；没有推断完整ELF变化的单一编译器原因，也没有重新运行package semantic verifier或生产materializer。
 
-最终另四份实际ELF为ordinary kernel1426040 bytes、formal HiveBase814696 bytes、formal kernel2443608 bytes、Native probe20880 bytes，全部ELF64 little-endian RISC-V，SHA及type见[独立清单](evidence/abi11-profile-20261006-manifest.json)。ordinary kernel与bc06a948独立构建的旧ELF身份不同，旧[可见性复验](20261006-f1-kernel-binary-visibility-review.md)仍限定原输入，不被这份新工件覆盖。
+最终另四份实际ELF为ordinary kernel1426040 bytes、formal HiveBase814696 bytes、formal kernel2443608 bytes、Native probe20880 bytes，全部ELF64 little-endian RISC-V，SHA及type见[独立清单](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/abi11-profile-20261006-manifest.json)。ordinary kernel与bc06a948独立构建的旧ELF身份不同，旧[可见性复验](20261006-f1-kernel-binary-visibility-review.md)仍限定原输入，不被这份新工件覆盖。
 
 ## 实际复核与证据
 
-[固定实现归档](../../formal-profile-artifact-reconciliation/evidence/20261006-abi11-reprojection.tar.xz)为3671820 bytes，SHA-256 `6a3465a2d52864e884bb4a287ee3dfce55aac12459fd8fd073c021e48bd0cfd6`；67 regular members中manifest列出的66项均逐bytes/SHA回读。旧日志/ELF全部复用该归档，不重复保存约150MB日志或编译产物。642输入通过固定Git重建，外部registry/sysroot全字节未冻结，不声称hermetic构建。
+[固定实现归档](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/formal-profile-artifact-reconciliation/evidence/20261006-abi11-reprojection.tar.xz)为3671820 bytes，SHA-256 `6a3465a2d52864e884bb4a287ee3dfce55aac12459fd8fd073c021e48bd0cfd6`；67 regular members中manifest列出的66项均逐bytes/SHA回读。旧日志/ELF全部复用该归档，不重复保存约150MB日志或编译产物。642输入通过固定Git重建，外部registry/sysroot全字节未冻结，不声称hermetic构建。
 
-[Root复核归档](evidence/abi11-profile-20261006.tar.gz)只保存独立库存、机械排版命令/结果、field比较、PT_LOAD比较、源码引用和验证脚本。Root本轮执行5条rustfmt，不重跑Cargo、cross、producer、正式脚本、签名或guest；实现方3666通过执行不记为Root新测试。两个早期只读scratch脚本错误分别是parser误排除生成代码的quoted panic字符串及缩进语法错误，均未修改产品、未接受结果；原错误记录保留，修正后的字节检查另存。
+[Root复核归档](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/abi11-profile-20261006.tar.gz)只保存独立库存、机械排版命令/结果、field比较、PT_LOAD比较、源码引用和验证脚本。Root本轮执行5条rustfmt，不重跑Cargo、cross、producer、正式脚本、签名或guest；实现方3666通过执行不记为Root新测试。两个早期只读scratch脚本错误分别是parser误排除生成代码的quoted panic字符串及缩进语法错误，均未修改产品、未接受结果；原错误记录保留，修正后的字节检查另存。
 
 实现方只清理自有target，file bytes合计2011063589、分配1978356KiB；Root本轮没有Rust编译缓存或镜像副本。任务1.3、2.1、2.2不变，C7真实余债按原替代/删除闭环处理。当前C5仍没有真实登录、普通shell、Native应用及 `/app`、`/deps` 运行验收。

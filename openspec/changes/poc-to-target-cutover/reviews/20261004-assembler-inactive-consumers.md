@@ -41,4 +41,4 @@
 
 最初证据收集预检误用了不存在的 crate-local Cargo.lock，RC1发生在运行测试前；随后按文件清单改为仓库根 Cargo.lock 并完成上述执行。该工具准备错误单独记录，不计入产品失败或成功测试。原测试 helper 的描述字符串仍称无替换场景，实际摘录只有源码、场景来自调用它的 host/cases；本报告以实际运行日志为准。
 
-25个输入、19段精确摘录、原 adapter、新观察源码/输出、命令记录、归档回读与清理记录见[证据 manifest](evidence/assembler-inactive-consumers-20261004/manifest.json)。未调用测试签名私钥，未修改生产源码、原任务或架构正文。本轮没有真实 IPC/process stop、RV64 guest、完整 NORMAL runner、普通 `/app` `/deps` 或正式多版本绑定验收。
+25个输入、19段精确摘录、原 adapter、新观察源码/输出、命令记录、归档回读与清理记录见[证据 manifest](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/assembler-inactive-consumers-20261004/manifest.json)。未调用测试签名私钥，未修改生产源码、原任务或架构正文。本轮没有真实 IPC/process stop、RV64 guest、完整 NORMAL runner、普通 `/app` `/deps` 或正式多版本绑定验收。

@@ -39,7 +39,7 @@
 
 最终 host 树使用 570 个已声明构建输入的 Git50944 版本，加四个工作树 overlay，其中两条是新增路径，共 572 条；不是整份当前工作树的复制。初次捕获遇到实施方更新 `byte_channel.rs`，稳定性断言拒绝；这一旧捕获只作为精确哈希的旧核心反例输入，不能冒充最终候选。重新捕获的四源与实施方声明一致且采集前后稳定。
 
-独立验证在 macOS arm64 / stable rustc 1.98.1、cargo 1.98.1 执行，offline，32MiB host thread stack。原始命令、输出、exit 和输入前后哈希保留在[证据目录](evidence/c1-byte-channel-review-20261005/README.md)。
+独立验证在 macOS arm64 / stable rustc 1.98.1、cargo 1.98.1 执行，offline，32MiB host thread stack。原始命令、输出、exit 和输入前后哈希保留在[证据目录](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/c1-byte-channel-review-20261005/README.md)。
 
 - 旧捕获的实际 kernel 库加独立 harness：四项测试通过，包含重复 Immediate 的反例、同 sequence 真正 Waiting、credit 2→3→4 在 level 不变时逐次唤醒与再次等待，以及最后 reader 关闭/关闭后以新 sequence 等待。旧捕获实际有八个测试声明，本轮没有执行那八项模块测试，也不沿用先前“七项”的描述。
 - 第一版 close fixture 在 release 后才 preflight，顺序不符合目标合同；保留原 fixture 和通过日志，修正为先 preflight 再 release，仅重跑该用例并通过。这是审计 fixture 修正，不是生产代码修改。

@@ -18,7 +18,7 @@ root index / role / 原 EntryContract、来源、slot、interface/revision、rig
 
 ## 最终输入与因果控制
 
-产品只改两个依赖判断。实际新增控制使用已提交的 [SYSTEM 九根工件归档](20261006-b1-m1-system-nine-artifacts.tar.xz)，1858248B / SHA256 `80e0d04b9dcbb0706b42d7c94854751069892bd7f0ba0fc2738c4a60fcf4a7b5`。提取 RawStore/Entropy 的 plan、image、handles、facts 共八项，逐项与该归档的 artifact-facts 对账；实际执行读取其中六项二进制 parts，facts 固定 RawStore owner[3,4]、Entropy owner3。原 machine factory 生成相同窗口合同，原 parser 与 plan/image cross-validation 后调用原 kernel bulk dispatcher。
+产品只改两个依赖判断。实际新增控制使用已提交的 [SYSTEM 九根工件归档](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-normal-workspace-runtime/evidence/20261006-b1-m1-system-nine-artifacts.tar.xz)，1858248B / SHA256 `80e0d04b9dcbb0706b42d7c94854751069892bd7f0ba0fc2738c4a60fcf4a7b5`。提取 RawStore/Entropy 的 plan、image、handles、facts 共八项，逐项与该归档的 artifact-facts 对账；实际执行读取其中六项二进制 parts，facts 固定 RawStore owner[3,4]、Entropy owner3。原 machine factory 生成相同窗口合同，原 parser 与 plan/image cross-validation 后调用原 kernel bulk dispatcher。
 
 最终新增的两项 actual 控制与最终 fixture 完全相同，只把两个产品判断恢复为 fixed295 的 exact8/16。测试模块之前的生产源码前缀与 Git295 逐字节相等；这是固定生产代码加最终测试增强，并非整个文件就是 Git295。实际 red 为0 passed、2 failed、0 ignored、RC101，两项均在 mask12/20 的 dispatcher 正例断言失败，非编译错误、缺文件或 parser 错误。实际 red binary 为49503704B / SHA256 `3c34d6ba0919713efb15179b0eaf377b7e39971b8aefc791ca33ce8102fe08a2`。
 
@@ -49,6 +49,6 @@ root index / role / 原 EntryContract、来源、slot、interface/revision、rig
 
 ## 归档与清理
 
-[归档](20261006-b1-m1-secret-bulk-consumption.tar.xz)为49741580B / SHA256 `d28e3f39235296e3c74aaa48bd52ff38f2cd6a2d3e8e2749864a05fb0b0646cf`；1007个 ordinary members、1006个 indexed payloads、341842232 payload bytes。逐成员 bytes/SHA256 和 archive-manifest 精确回读一致；该 manifest 排除自身、外部本说明及 tar。
+[归档](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-normal-workspace-runtime/evidence/20261006-b1-m1-secret-bulk-consumption.tar.xz)为49741580B / SHA256 `d28e3f39235296e3c74aaa48bd52ff38f2cd6a2d3e8e2749864a05fb0b0646cf`；1007个 ordinary members、1006个 indexed payloads、341842232 payload bytes。逐成员 bytes/SHA256 和 archive-manifest 精确回读一致；该 manifest 排除自身、外部本说明及 tar。
 
 清理前保留上述实际 binary/library、完整日志、源码、dependency inputs 和八项 actual fixture，仅删除本轮 `/tmp/scriptos-b1-m1-secret-bulk-target-20261006`：723 files、748139546 logical / 784146432 allocated bytes（约748MiB），清理后磁盘可用61GiB。APFS snapshots/shared allocation的物理回收量不保证等于allocated统计。未删除foreign target、review目录或用户文件；host fixture部署/trust不代签机器批准。

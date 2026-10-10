@@ -38,7 +38,7 @@ RC=0; 1 passed; 0 failed; 0 ignored; 1037 filtered out
 
 观察的绿色结果证明修复前的不期望行为，不是修复验收。NoopPublication/FakeObjects、fixture authority/layout 和 host-issued `ScrubbedResidentReceipt` 只验证真实 lifecycle/fault/residency/table 机制组合；没有实际 VU、PM runtime、QEMU、Native ProcessSelf、HiveBase scrub 或完整用户启动证据。独立 Luna 只读源码 QA 通过六项检查，没有另跑 Cargo。
 
-收据、固定源码、overlay、完整 stdout/stderr、工具版本、QA 与专属清理记录见[证据包](evidence/d90-process-observation-20261006.tar.gz)和[manifest](evidence/d90-process-observation-20261006-manifest.json)。只清理本次 Root 专属 `/tmp/scriptos-root-d90-process-observer-audit-20261006-d99e55c13daf`；不清理共享 target、其他 agent 缓存或签名钥匙，不调整原预算与债务基线。
+收据、固定源码、overlay、完整 stdout/stderr、工具版本、QA 与专属清理记录见[证据包](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/d90-process-observation-20261006.tar.gz)和[manifest](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/d90-process-observation-20261006-manifest.json)。只清理本次 Root 专属 `/tmp/scriptos-root-d90-process-observer-audit-20261006-d99e55c13daf`；不清理共享 target、其他 agent 缓存或签名钥匙，不调整原预算与债务基线。
 
 ## 实施回填：原 Process observation 门修复（2026-10-06）
 

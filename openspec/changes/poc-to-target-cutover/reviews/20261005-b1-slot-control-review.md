@@ -21,7 +21,7 @@
 | SC15 | 独立测试与语料范围 | 固定 636 份 Git 输入、原锁不变，`--locked --offline` 的 shared boot-handoff `m1_boot` 实际 10/10（255 filtered），boot-auth 实际 11/11（262 filtered），packaging `m1_boot_source` 实际 4/4（136 filtered）。前两组各多匹配一个既有 topology 测试，不能写静态预估的 9/10；list、assert 数及不同 feature 的重复函数不算新的唯一测试。fixture 只证明 canonical 载体和拒绝机制，完整 T1、真实 ELF/资源及 guest 尚待原任务。 |
 | SC16 | 真实债务与 task 逐项结论 | 固定 459 份 eligible Git 输入的 architecture default/details 实际均 RC1，PID/Message 808/800、raw HPA/GPA 624/610；执行前后源码、checker、baseline 未变。2.1 仅接受 authority-free 画像；2.2 新增 slot/control codec 和 host header 准备，machine 授权与真实双 VM producer 仍未交付；2.3 缺 durable consumer、双 local lease、kernel grants/Ready/失败/资源闭包。实施代理的完整 crate pass 单独标为转引，本轮 Root 未执行完整 formal/cross/签名 raw/QEMU/重启或登录、shell、`/app`、`/deps`。 |
 
-独立源码、两份 Git patch、固定 spec/task 与实现代理证据快照、命令/RC/输出和 feature tree 见[便携收据](evidence/b1-slot-control-20261005/README.md)。三条 feature tree 初始摘要的字符数/字节数标签已按原输出更正，保留原摘要与更正记录，命令/RC/测试结果未变。本轮按已发布 `2e3bea17` 冻结，排除之后的设计记录、control/header identity 对照切片及其他工作树改动，不混入测试结果。
+独立源码、两份 Git patch、固定 spec/task 与实现代理证据快照、命令/RC/输出和 feature tree 见[便携收据](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/b1-slot-control-20261005/README.md)。三条 feature tree 初始摘要的字符数/字节数标签已按原输出更正，保留原摘要与更正记录，命令/RC/测试结果未变。本轮按已发布 `2e3bea17` 冻结，排除之后的设计记录、control/header identity 对照切片及其他工作树改动，不混入测试结果。
 
 没有新增已确认缺陷，故未创建重复修复项目，也未修改产品实现。整体 OS 审计继续，接下来核对原 B1 的 machine 策略和 production consumer，再按依赖推进启动、登录、shell、普通应用与 `/app`、`/deps` 的真实闭包。
 
@@ -37,4 +37,4 @@
 | SC20 | 固定同源与实际执行 | 复用上一包的 636 项冻结源码，仅叠加两份实际变化的 Git 文件；其余 634 项、原锁及所有运行前后输入逐项一致。shared boot-handoff `m1_boot_control` 实际 6/6、259 filtered；packaging `m1_boot_source` 实际 4/4、136 filtered，均 `--locked --offline`。这些是本节的重跑结果，不加算为原 10/11/4 的新唯一覆盖；未跑完整 suite 或 fresh architecture gate。 |
 | SC21 | 实际接线与范围 | 全 `.rs` 搜索核对新函数只在 shared 定义/测试和 packaging 测试出现；固定 HiveBase/kernel 源仍用旧 v1 authority。Atlas incoming 结果只限 focus closure，其空值未用作全仓无调用证明。新 helper 没有完成 B1 machine preimage、durable attempt、双 VM lease 或普通 SYSTEM 身份；B1 2.2/2.3 继续开放。本节未确认新的实现缺陷，未修改产品代码或 C1 工作。 |
 
-小型[补审证据](evidence/b1-slot-control-20261005/policy-identity/README.md)引用原已提交 source 包，保存两文件 delta、完整输入对账和实际命令输出，不重复归档整个 workspace。原包与补包分别有独立 SHA/QA；没有新签名 raw、QEMU、重启或用户/app-deps 验收。
+小型[补审证据](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/b1-slot-control-20261005/policy-identity/README.md)引用原已提交 source 包，保存两文件 delta、完整输入对账和实际命令输出，不重复归档整个 workspace。原包与补包分别有独立 SHA/QA；没有新签名 raw、QEMU、重启或用户/app-deps 验收。

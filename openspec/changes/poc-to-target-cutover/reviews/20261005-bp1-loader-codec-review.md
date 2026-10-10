@@ -23,4 +23,4 @@ Root 在修正中的 worktree 冻结了 91 个实际 shared 构建/测试输入�
 
 Root 用真实完整 `shared/src/lib.rs` 的 default 配置直接运行 rustc，构建 library 并编译、执行原 `shared/tests/service_blueprint.rs`，4/4 通过；独立 scratch oracle 另为 3/3。这里没有 Cargo/build-script、全 shared suite 或 boot-handoff 复跑。实现方的 default lib 223/223、boot-handoff lib 265/265 与其它 targets 只按其原收据归属，不加进 Root 次数。
 
-[归档](evidence/bp1-loader-codec-20261005.tar.gz)保存实际源码、最终文档、原命令/stdout/stderr、oracle 与输入清单；[校验清单](evidence/bp1-loader-codec-20261005-manifest.json)区分固定 Git、执行范围和中间快照。没有改产品代码、新增产品测试或读取私钥；没有签名/raw、QEMU、Ready/Stop、登录、shell 或 `/app`、`/deps` 的 guest 结果。
+[归档](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/bp1-loader-codec-20261005.tar.gz)保存实际源码、最终文档、原命令/stdout/stderr、oracle 与输入清单；[校验清单](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/bp1-loader-codec-20261005-manifest.json)区分固定 Git、执行范围和中间快照。没有改产品代码、新增产品测试或读取私钥；没有签名/raw、QEMU、Ready/Stop、登录、shell 或 `/app`、`/deps` 的 guest 结果。

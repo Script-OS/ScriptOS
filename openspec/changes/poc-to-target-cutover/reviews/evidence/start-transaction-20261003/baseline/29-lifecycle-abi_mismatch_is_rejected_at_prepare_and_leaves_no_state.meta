@@ -1,6 +1,0 @@
-argv=['cargo', 'test', '-p', 'sos-kernel', '--lib', '--features', 'c4-memory-import', 'abi_mismatch_is_rejected_at_prepare_and_leaves_no_state', '--', '--nocapture']
-CARGO_TARGET_DIR=/Users/lordcasser/workspace/projects/ScriptOS/target/start-transaction-audit-owned-cargo
-RUST_MIN_STACK=67108864
-start_utc=2026-10-02T22:24:07+00:00
-end_utc=2026-10-02T22:24:07+00:00
-rc=0

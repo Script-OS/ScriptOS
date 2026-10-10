@@ -20,3 +20,15 @@ __pycache__/
 
 # 历史归档文档（不发布到 GitHub，仅本地保留）
 docs/archive/
+
+# 本地安装的 UI/UX skill 副本（保留本地使用，不随项目发布）
+/.*/skills/ui-ux-pro-max/
+/.github/prompts/ui-ux-pro-max/
+/.kiro/steering/ui-ux-pro-max/
+
+# OpenSpec 只保存验收摘要；原始运行产物临时放 target/evidence/ 或 /tmp
+/openspec/changes/**/evidence/**
+!/openspec/changes/**/evidence/**/
+!/openspec/changes/**/evidence/**/*.md
+/openspec/changes/**/reviews/evidence/
+/openspec/changes/**/evidence.tar.*

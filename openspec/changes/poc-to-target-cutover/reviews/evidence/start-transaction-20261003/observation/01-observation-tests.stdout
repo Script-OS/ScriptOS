@@ -1,7 +1,0 @@
-
-running 2 tests
-test lifecycle::tests::audit_start_commit_accepts_anonymous_tls_record_as_stack_selector ... ok
-test lifecycle::tests::audit_start_commit_accepts_fully_mapped_service_pager_stack_record ... ok
-
-test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 1091 filtered out; finished in 0.01s
-

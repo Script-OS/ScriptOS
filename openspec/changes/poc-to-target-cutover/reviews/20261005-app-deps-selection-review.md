@@ -1,6 +1,6 @@
 # /app、/deps 精确选择与导入核对
 
-固定输入：`b807ba5e3aa01fbba80fb8a84826e9096629bfbc`。本轮没有确认新的 host checker 缺陷。独立复验为 1 个现有、2 个临时 integration test，共 3 个通过的 test functions；未运行完整 packaging suite。证据见[归档](evidence/app-deps-selection-20261005.tar.gz)和[清单](evidence/app-deps-selection-20261005-manifest.json)。
+固定输入：`b807ba5e3aa01fbba80fb8a84826e9096629bfbc`。本轮没有确认新的 host checker 缺陷。独立复验为 1 个现有、2 个临时 integration test，共 3 个通过的 test functions；未运行完整 packaging suite。证据见[归档](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/app-deps-selection-20261005.tar.gz)和[清单](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/app-deps-selection-20261005-manifest.json)。
 
 ## 按 task/spec 核对
 
@@ -23,6 +23,6 @@
 
 最初准备副本时，`git archive` 输出带 group-write 的 mode，Root 的 Git mode 断言停止于测试前，0 tests 执行。仅将副本权限恢复为 Git tree mode 后继续；638 个 blob 均与固定 Git 输入一致。此工具准备错误不是 OS 回归，原 mode 记录保留。
 
-完整不变源码沿[上一轮固定源归档](evidence/b1-elf-bundle-reconciliation-20261005.tar.gz)保全；本归档保存本轮直接审查源码、相对旧归档唯一变更的 `m1_boot_source.rs`、全部输入清单、临时测试、命令与原始输出。归档复读完成后清理本轮专属源码与 Cargo target，保留可复验输入和记录。
+完整不变源码沿[上一轮固定源归档](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/b1-elf-bundle-reconciliation-20261005.tar.gz)保全；本归档保存本轮直接审查源码、相对旧归档唯一变更的 `m1_boot_source.rs`、全部输入清单、临时测试、命令与原始输出。归档复读完成后清理本轮专属源码与 Cargo target，保留可复验输入和记录。
 
 本轮没有 guest/QEMU、登录、shell、真实 `/app`/`/deps` lookup、普通应用执行或权限/资源回收验收。后续按原 F1–F5 与 E2/E3 闭合真实 consumer；host projection 通过不改变这些 task 的状态。

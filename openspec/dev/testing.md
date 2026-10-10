@@ -62,3 +62,25 @@ AssemblyRevision 装配。生产二进制不能读取 VERIFY/NORMAL 模式字节
 任务验收记录至少包含：执行命令、工具链/目标、测试层级、尝试次数、通过项、预期负向项、
 失败注入、退出码和保留的 artifact 位置。若证据仍依赖 POC 日志，应同时登记将它迁到公开
 状态或 typed receipt 的任务；没有可复现证据的“已实现”不能升级为 `VERIFIED`。
+
+## 6. 证据存放与清理
+
+Git 保存规范、设计、待办、有效审查结论和必要回归测试。验收摘要留在原 change，记录 §5
+要求的命令、输入提交、工具链、结果与适用边界，明确哪些门仍未通过。原始 stdout/stderr、
+JSON 收据、磁盘/ELF、压缩归档、源码快照和一次性取证脚本临时放 `target/evidence/<run-id>/`
+或 `/tmp`；不在 OpenSpec 中复制构建树、输入树或完整执行包。只允许在本项目和 `/tmp`
+下创建目录，不在其他路径新建 evidence、构建树或输入副本；这一约束同样适用于 subagent。
+
+当前运行及未闭合问题的原始材料由执行者保留。清理共享目录前先确认运行资源和使用者，
+不得删除 live QEMU 输入、其他 agent 的 target、有效规范或待办。每轮结束后及时删除
+不再使用或不再提供参考的 evidence，不为清理缓存另造完整证据副本。仍在使用的材料只
+保留必要范围，结论收敛后清理可重建产物。历史证据不能代替当前输入的验收，清理也
+不改变原任务完成状态。
+
+2026-10-10 清理移除了旧执行包、重复输入快照及其清单，保留原 change 和 review 的有效
+摘要。指向这些过程件的链接改为 Git 历史链接；原始文件可从清理前提交
+`b7dc0d97b4d1fdac2d70646296994a931d2711e6` 取回，例如：
+
+```sh
+git show b7dc0d97b4d1fdac2d70646296994a931d2711e6:openspec/changes/translation-fence-compiler-memory-contract/evidence.tar.xz > /tmp/scriptos-fence-evidence.tar.xz
+```

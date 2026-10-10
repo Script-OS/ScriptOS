@@ -35,4 +35,4 @@ ordinary catalog 由原 DependencyBindings/check 与 bootstrap_catalog/build 实
 
 ## 归档
 
-[完整证据包](20261006-f1-process-self.tar.xz) 3363608 字节，SHA-256 `2cc9eb2008d65f4853e16f4d2fc2148949274861cd3e9f284ef116d657f18b32`，326 个文件成员。manifest 的每个成员已读回核对长度与 SHA-256；97 份最终源码/工件副本与工作树字节相同。包内包括完整原始命令与失败/成功日志、实际签名 fixture、catalog generator/import proof、三份相等 profile、55 字段审阅、558 项冻结输入、15 份实际 ELF 与清理收据。
+[完整证据包](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-native-application-launch/evidence/20261006-f1-process-self.tar.xz) 3363608 字节，SHA-256 `2cc9eb2008d65f4853e16f4d2fc2148949274861cd3e9f284ef116d657f18b32`，326 个文件成员。manifest 的每个成员已读回核对长度与 SHA-256；97 份最终源码/工件副本与工作树字节相同。包内包括完整原始命令与失败/成功日志、实际签名 fixture、catalog generator/import proof、三份相等 profile、55 字段审阅、558 项冻结输入、15 份实际 ELF 与清理收据。

@@ -1,4 +1,0 @@
-{
-  "crates/packaging/src/bin/build-system-root-artifact.rs": "e66cd2a73d02f9bba0d7cd7b08076b7a75fbbce4d471678c4e7a697fc9ae1f74",
-  "crates/packaging/src/atomic_file.rs": "29aca3450cabe8cb03e065a6d06058b4d42d3102732f4baa68a31ee95e6d24be"
-}

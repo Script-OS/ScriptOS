@@ -8,7 +8,7 @@
 
 权威为 [D122](../../../../docs/decisions/D122-native-runtime-heap.md)、[Memory Service §2.19.4](../../../../docs/architecture/system-services/memory-service.md)、[Native ABI10](../../../../docs/interfaces/kernel-abi/native-abi-v10.0.md)。按 [MEM-HEAP-1 的 H2–H6](../plan.md)与 [M1 单 Thread 边界](../../../../docs/roadmap/milestones/m1.md)审计；H5并发、H6完整安全/压力策略及真实回收矩阵仍沿原门推进。
 
-[物理证据索引](evidence/native-heap-20261003/native-heap-evidence-inventory.md)保存声明、消费者与输入SHA，不作为测试执行证明。Atlas先project open后scoped查询：`crates` NativeHeap搜索为partial closure；mem的prepare搜索为空、caller为unresolved，memory poll_with缓存返回161而当前物理行是187。关键判断均重查当前源码，不由空查询推出无实现或无caller。
+[物理证据索引](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/native-heap-20261003/native-heap-evidence-inventory.md)保存声明、消费者与输入SHA，不作为测试执行证明。Atlas先project open后scoped查询：`crates` NativeHeap搜索为partial closure；mem的prepare搜索为空、caller为unresolved，memory poll_with缓存返回161而当前物理行是187。关键判断均重查当前源码，不由空查询推出无实现或无caller。
 
 ## 2. 任务与规范逐项核对
 
@@ -43,10 +43,10 @@ Package保留已空小页供复用，尚未具完整MM pressure/purge策略；H5
 
 ## 4. 执行与证据保全
 
-三命令RC均0，共69项既有tests：mem release14unit、heap_baseline3、heap_corruption7、heap_tests15，共39；doc-tests0不计。runtime-native精确选择memory11+heap8，共19/15filtered；SYSTEM bootstrap11/254filtered。物理test声明集合与实际执行名另由[只读核验](evidence/native-heap-20261003/verify-evidence.py)独立比对，无新tests、source-string assertions或隔离实现补丁。
+三命令RC均0，共69项既有tests：mem release14unit、heap_baseline3、heap_corruption7、heap_tests15，共39；doc-tests0不计。runtime-native精确选择memory11+heap8，共19/15filtered；SYSTEM bootstrap11/254filtered。物理test声明集合与实际执行名另由[只读核验](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/native-heap-20261003/verify-evidence.py)独立比对，无新tests、source-string assertions或隔离实现补丁。
 
 mem baseline的两组固定2000-step shadow/payload/non-overlap通过；32页arena本轮OOM0/最大瞬时内部比例0.2708，4页OOM269。时间输出只为host观测，不设阈值，不证明guest性能或系统resident/extent下降。无stderr panic，完整原stdout/stderr保留，不trim末尾空行。
 
 统一`RUST_MIN_STACK=67108864`只影响host测试，不改guest预算。测试前后输入SHA和tracked/index均一致；专属target初始不存在，清理前495504KiB、删除RC0并确认absent，其他缓存与原C4fixture保留。
 
-[manifest](evidence/native-heap-20261003/manifest.json)保存原日志SHA、执行名、规范/实现输入与baseline任务片段。[交付检查](evidence/native-heap-20261003/delivery-checks.json)记录OpenSpec strict、链接和精确原始stdout空白排除。本轮没有QEMU、RV64构建、真实trap/copy/PTE/all-hart/scrub运行；原[C4出口](../../c4-runtime-acceptance-evidence/post-repair-acceptance.md)是独立既有证据，不代签完整H3/H4、C5、登录、shell或普通`/app`/`/deps`。
+[manifest](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/native-heap-20261003/manifest.json)保存原日志SHA、执行名、规范/实现输入与baseline任务片段。[交付检查](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/native-heap-20261003/delivery-checks.json)记录OpenSpec strict、链接和精确原始stdout空白排除。本轮没有QEMU、RV64构建、真实trap/copy/PTE/all-hart/scrub运行；原[C4出口](../../c4-runtime-acceptance-evidence/post-repair-acceptance.md)是独立既有证据，不代签完整H3/H4、C5、登录、shell或普通`/app`/`/deps`。

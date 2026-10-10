@@ -43,6 +43,6 @@ current38 使用尚未修正的 alias 比较夹具。Root 在源码对抗检查�
 
 current40 在新的 Invocation 用户返回处结束，原严格九根 reducer因只有7对Ready而FAIL/driver1；有限恢复 wrapper为PASS/RC0。这不是 entered ready_failed，也不接受严格SYSTEM9/F1/M1。新 Invocation 的 Wait/Take/Close、后续 provider terminal、当前 Raw descriptor清理、sealed prefix遥测、持续压力、维护净额度和全局窗口预约仍须各自验收。Raw descriptor Close前置与停止边界继续由原实现、host控制和[前序证据](20261009-a3-audit-start-drain.md)证明；本次Native样本是无descriptor的MM路径。
 
-[manifest](20261010-a3-audit-mm-start-drain-manifest.json)固定559个新成员、3805个逻辑payload、3203个历史exact成员引用；两片分别41943040和20624676字节，均不超过原40MiB上限。新归档及三个引用归档逐成员核size/SHA/mode、exact member set、gzip CRC/EOF与零tar尾，原payload前后稳定（archive RC0/session81838/chunkd71231）。stopped raw只保存外部完整facts，未打入100MiB磁盘payload。源码、实际runners、host binaries、producer/proof inputs/outputs、419 records、Root读回及37/38的OPEN与控制记录均按manifest定位。
+[manifest](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-durable-audit-delivery/evidence/20261010-a3-audit-mm-start-drain-manifest.json)固定559个新成员、3805个逻辑payload、3203个历史exact成员引用；两片分别41943040和20624676字节，均不超过原40MiB上限。新归档及三个引用归档逐成员核size/SHA/mode、exact member set、gzip CRC/EOF与零tar尾，原payload前后稳定（archive RC0/session81838/chunkd71231）。stopped raw只保存外部完整facts，未打入100MiB磁盘payload。源码、实际runners、host binaries、producer/proof inputs/outputs、419 records、Root读回及37/38的OPEN与控制记录均按manifest定位。
 
 原2.3d总项、A2/A3整体、普通F1/Assembly/MMPrepared和完整M1继续开放。

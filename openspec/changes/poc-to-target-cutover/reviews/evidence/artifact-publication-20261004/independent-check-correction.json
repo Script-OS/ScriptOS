@@ -1,7 +1,0 @@
-{
-  "initial_returncode": 1,
-  "location": "independent_check.py:30",
-  "error": "AssertionError comparing nested input snapshot records directly to SHA string map",
-  "correction": "Read exists/bytes/sha256/expected_sha256 fields from each original snapshot record. Original test execution and logs remain unchanged.",
-  "OS_test_failure": false
-}

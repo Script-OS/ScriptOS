@@ -1,6 +1,6 @@
 # B1 ELF 与双 bundle 对账入口独立审计
 
-固定提交：`46f5ec8e13a00227cc0bafe58fbb3993a69157cf`。本次核对原 B1 2.2 的两个 host 切片，未确认新的实现缺陷；B1 2.2/2.3 保持开放。完整执行记录、固定输入与临时测试见[证据归档](evidence/b1-elf-bundle-reconciliation-20261005.tar.gz)和[清单](evidence/b1-elf-bundle-reconciliation-20261005-manifest.json)。
+固定提交：`46f5ec8e13a00227cc0bafe58fbb3993a69157cf`。本次核对原 B1 2.2 的两个 host 切片，未确认新的实现缺陷；B1 2.2/2.3 保持开放。完整执行记录、固定输入与临时测试见[证据归档](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/b1-elf-bundle-reconciliation-20261005.tar.gz)和[清单](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/b1-elf-bundle-reconciliation-20261005-manifest.json)。
 
 ## 按合同逐项核对
 

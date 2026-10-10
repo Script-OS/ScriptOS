@@ -37,7 +37,7 @@ SoS原alias testcase检查全部37页exact GPA、权限和上下邻页无映射�
 
 ## 保全与剩余范围
 
-[证据归档](20261007-b3-wired-frame-backing.tar.xz)保存各668-input source groups、harness版本/切片、实际argv/env/RC/stdout/stderr与retained binary、两侧RV64 rlib/rmeta。`logs/final2-source-checks.json`核当前/最终三个Rust、其它665输入、完整反例tests和harness执行前后未变。最终SoS rlib23350818B，SHA-256 `a1222b120037041973db5d2bd5d65481b6dca6c6e6ece2aabcc5ab4281c74488`；HS rlib3957670B，SHA-256 `19a0a7a1c5ce6a5540f5147097b7538698be9b3afa65df55865e046df16f3fdb`。
+[证据归档](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-normal-workspace-runtime/evidence/20261007-b3-wired-frame-backing.tar.xz)保存各668-input source groups、harness版本/切片、实际argv/env/RC/stdout/stderr与retained binary、两侧RV64 rlib/rmeta。`logs/final2-source-checks.json`核当前/最终三个Rust、其它665输入、完整反例tests和harness执行前后未变。最终SoS rlib23350818B，SHA-256 `a1222b120037041973db5d2bd5d65481b6dca6c6e6ece2aabcc5ab4281c74488`；HS rlib3957670B，SHA-256 `19a0a7a1c5ce6a5540f5147097b7538698be9b3afa65df55865e046df16f3fdb`。
 
 独立review实际执行两个SoS exact正控、原HS resident exact正控及同一HS清尾反例：3 distinct green/1 expected red，另85 binding/result checks与28 source/build checks均为0失败，不计入产品test数。冻结review为65files/4102829logicalB，报告12308B，SHA-256 `04afa7eee93fd36bf5030b400db5cbf166aec16d9ea5eb6bcd64bf72bc1d8f94`；root保全副本前后逐项核mode/bytes/SHA相同。首轮leaf QA的schema/phrase观察错误及更正均保留，不算产品red。归档实际61994932B，SHA-256 `5897abba6231233098b74ef8b2cfdf535864bc48a830b1f4eba897a4c3d0cb2d`；逐项核4200 payload及3408 hardlinks，manifest SHA-256 `a9dbb873bdf90b097d47ed7e15d15d37c42574cb314190cbbcc18390a6d99df7`。核验后仅删除本次target的1165files/978265275logicalB，evidence无inode共用且清理前后全等；有限3.1.9已闭合。commit/push/exact remote实际回执在冻结归档之外。
 

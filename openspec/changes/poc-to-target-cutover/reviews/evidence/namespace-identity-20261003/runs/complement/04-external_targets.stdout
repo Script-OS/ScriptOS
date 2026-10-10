@@ -1,9 +1,0 @@
-
-running 4 tests
-test native_service_assembly::joint_provider::service_boundaries::external_targets_deduplicate_multiple_cross_workspace_clients ... ok
-test native_service_assembly::joint_provider::service_boundaries::external_targets_recheck_aggregate_inputs_and_exact_declarations ... ok
-test native_service_assembly::joint_provider::service_boundaries::external_targets_are_bounded_per_provider_root ... ok
-test native_service_assembly::joint_provider::service_boundaries::external_targets_preserve_package_and_native_relabelling ... ok
-
-test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 71 filtered out; finished in 0.55s
-

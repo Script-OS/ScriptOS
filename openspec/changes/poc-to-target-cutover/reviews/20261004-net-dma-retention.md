@@ -41,7 +41,7 @@
 
 ## 交付及限制
 
-[manifest](evidence/net-dma-retention-20261004/manifest.json)包含冻结输入、Luna字面清单、原命令日志、工件、scope、cleanup与publication。定位中不存在的Makefile和/tmp候选记录为只读定位结果；未尝试修复主线boot或修改网络场景。原owner曾在Cargo integration test路径遇到裸机bin宿主构建错误，本轮没有重做该失败尝试，使用原同源test直接rustc路径，真实命令/边界清晰保留。
+[manifest](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/net-dma-retention-20261004/manifest.json)包含冻结输入、Luna字面清单、原命令日志、工件、scope、cleanup与publication。定位中不存在的Makefile和/tmp候选记录为只读定位结果；未尝试修复主线boot或修改网络场景。原owner曾在Cargo integration test路径遇到裸机bin宿主构建错误，本轮没有重做该失败尝试，使用原同源test直接rustc路径，真实命令/边界清晰保留。
 
 本轮无新confirmed finding，不新增OpenSpec实体或产品改动。当前可以支持的是未提交修正的局部合同与可复现host/target构建；guest gate尚缺，不能替代整机、NET-1、M1或普通应用运行验收。
 

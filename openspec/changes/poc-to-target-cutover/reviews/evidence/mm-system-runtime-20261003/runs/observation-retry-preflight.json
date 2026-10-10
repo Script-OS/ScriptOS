@@ -1,7 +1,0 @@
-{
-  "utc": "2026-10-03T03:27:32.159541+00:00",
-  "owned_target": "/Users/lordcasser/workspace/projects/ScriptOS/target/mm-runtime-audit-observation-owned-cargo",
-  "initially_absent": true,
-  "reason": "Commands 05 and 06 selected zero tests despite matching fixture declarations. Recompile observation checkout in its own fresh target, preserve all original captures.",
-  "source_changed": false
-}

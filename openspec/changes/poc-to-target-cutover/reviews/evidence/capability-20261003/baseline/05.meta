@@ -1,4 +1,0 @@
-command: CARGO_TARGET_DIR=/Users/lordcasser/workspace/projects/ScriptOS/target/capability-audit-owned-cargo RUST_MIN_STACK=67108864 cargo test -p sos-kernel --lib --features c4-memory-import ipc_core::tests::same_process_move_attachment_uses_one_table_and_publishes_only_at_receive -- --exact --nocapture
-start_utc=2026-10-02T20:03:54Z
-end_utc=2026-10-02T20:03:54Z
-rc=0

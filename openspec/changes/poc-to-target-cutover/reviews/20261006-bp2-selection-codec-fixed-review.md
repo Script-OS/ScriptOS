@@ -47,7 +47,7 @@ peer归档861112 bytes，SHA-256 `83467c7bd277366452602ce1449bf44cc6302e51910845
 
 限定8文件消费者盘点来自父提交，已与fixedGit逐项核mode/bytes/hash全等；加原DAG文件共9条限定路径。原RawStore claim路径核exact domain-local object key，不能从嵌套配置解析完整closure。现有assembler恢复/写入Head仍是PreparationRecord，具体入口没有消费blueprint_selection。只对这几个文件成立，不推断全仓无consumer或完整call graph。Atlas scoped locator的prepare_inputs仍为旧line202/3窗口signature；当前Git为line196/2窗口，只用其定位，不用陈旧结构结果代替当前source事实。
 
-输入、原日志/argv、12行核对、历史P2、消费者盘点和清理收据见[清单](evidence/bp2-selection-codec-fixed-20261006-manifest.json)与[证据包](evidence/bp2-selection-codec-fixed-20261006.tar.gz)。先归档回读，再仅删除Root本次独占temp/Cargo；不碰peer或共享缓存。peer自己161files/70460373logicalB清理按其原收据核对。
+输入、原日志/argv、12行核对、历史P2、消费者盘点和清理收据见[清单](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/bp2-selection-codec-fixed-20261006-manifest.json)与[证据包](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/bp2-selection-codec-fixed-20261006.tar.gz)。先归档回读，再仅删除Root本次独占temp/Cargo；不碰peer或共享缓存。peer自己161files/70460373logicalB清理按其原收据核对。
 
 ## 继续原BP2与启动闭环
 

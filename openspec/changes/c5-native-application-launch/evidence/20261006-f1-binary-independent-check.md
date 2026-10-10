@@ -17,7 +17,7 @@ env CARGO_TARGET_DIR="$PWD/target/f1-binary-check-20261006/cargo" \
 
 产物是 1,426,048 字节的 RISC-V ELF64 可执行文件，入口 `0x85000000`，含五个 program header。SHA-256 为 `cca6bb7bf84567b77b0318c3f83c7baf718ef7309b3db8d9dd63e0e2521f7f5a`，与同一 `bc06a948` 输入下[先前的修复证据包](20261005-f1-kernel-binary-visibility.md) ELF 完全一致。
 
-[本次独立复验证据包](20261006-f1-binary-independent-check.tar.gz)含七个文件，大小 58,369 字节，SHA-256 为 `2c7745dd60cf28a4a7b9bacdb4ada190d2a9ca3d3c7ecc0976ab088667aa986b`。包内保存命令与环境、构建日志、返回码、耗时、五项输入哈希、ELF 元数据及归档/源码比对结果。另一个先前归档中收据列出的十项内容均已核对；重复 ELF 未放入本包，因为先前归档已保留相同字节。首次读取 ELF 元数据时使用了机器上不存在的 `/usr/bin/llvm-readelf`；随后用已安装的 `/opt/homebrew/bin/riscv64-unknown-elf-readelf` 读取并保存 ELF header，没有重建。
+[本次独立复验证据包](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-native-application-launch/evidence/20261006-f1-binary-independent-check.tar.gz)含七个文件，大小 58,369 字节，SHA-256 为 `2c7745dd60cf28a4a7b9bacdb4ada190d2a9ca3d3c7ecc0976ab088667aa986b`。包内保存命令与环境、构建日志、返回码、耗时、五项输入哈希、ELF 元数据及归档/源码比对结果。另一个先前归档中收据列出的十项内容均已核对；重复 ELF 未放入本包，因为先前归档已保留相同字节。首次读取 ELF 元数据时使用了机器上不存在的 `/usr/bin/llvm-readelf`；随后用已安装的 `/opt/homebrew/bin/riscv64-unknown-elf-readelf` 读取并保存 ELF header，没有重建。
 
 本复验严格停留在 `bc06a948`。它早于 `0216e4b1` 的机械格式整理，因此这里的 1,426,048 字节 ELF 和摘要不代表后续格式整理后的最终 ELF（1,426,040 字节，SHA-256 前缀 `bad3`）。不得用这份历史 ELF 替代后续最终构建证据。
 

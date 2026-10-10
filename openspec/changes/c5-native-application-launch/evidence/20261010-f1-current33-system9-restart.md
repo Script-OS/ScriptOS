@@ -10,9 +10,9 @@ mandatory首轮receipt pin为 `dd21d3432cd004bda250a108317b3ef88cdd68a66f8ef8d52
 
 ## 可携证据
 
-[JSON](20261010-f1-current33-system9-restart.json)保留实际事件、命令收据身份、父12文件精确引用及当前停止盘事实。[单片归档](20261010-f1-current33-system9-restart.tar.gz.part-001)为103741B，SHA `30e1163787d93d9b851075fc3fe674e8c9a8a6ae0e31bf416b3bca2a5ec3da84`；19成员、展开401402B，含本轮全部11非raw文件、外层4文件及Root runner/reader/validation/archive-builder。Root逐成员完整bytes/SHA/mode、exactset、gzip CRC/EOF与零尾核验通过，actual RC0/chunk `22e90e`。两个100MiB磁盘仅按完整身份保留在外部证据目录，未复制进仓库。
+[JSON](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-native-application-launch/evidence/20261010-f1-current33-system9-restart.json)保留实际事件、命令收据身份、父12文件精确引用及当前停止盘事实。[单片归档](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-native-application-launch/evidence/20261010-f1-current33-system9-restart.tar.gz.part-001)为103741B，SHA `30e1163787d93d9b851075fc3fe674e8c9a8a6ae0e31bf416b3bca2a5ec3da84`；19成员、展开401402B，含本轮全部11非raw文件、外层4文件及Root runner/reader/validation/archive-builder。Root逐成员完整bytes/SHA/mode、exactset、gzip CRC/EOF与零尾核验通过，actual RC0/chunk `22e90e`。两个100MiB磁盘仅按完整身份保留在外部证据目录，未复制进仓库。
 
-首轮11个非raw父成员与Host60/producer33/source/static输入复用原[A3 d11 manifest](../../c5-durable-audit-delivery/evidence/20261010-a3-package-raw-start-retry-manifest.json)的精确成员引用；其中四个历史Host33元数据按[显式代际更正](../../c5-durable-audit-delivery/evidence/20261010-a3-package-raw-start-retry-host-generation-correction.md)只作历史事实，不能代替当前Host60绑定。
+首轮11个非raw父成员与Host60/producer33/source/static输入复用原[A3 d11 manifest](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-durable-audit-delivery/evidence/20261010-a3-package-raw-start-retry-manifest.json)的精确成员引用；其中四个历史Host33元数据按[显式代际更正](../../c5-durable-audit-delivery/evidence/20261010-a3-package-raw-start-retry-host-generation-correction.md)只作历史事实，不能代替当前Host60绑定。
 
 ## 验收范围
 

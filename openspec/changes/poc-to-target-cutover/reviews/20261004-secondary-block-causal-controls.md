@@ -23,6 +23,6 @@
 | CB17 | wait取消控制 | Luna只执行冻结函数的三项宿主对照，macOS /bin/sh Bash3.2中，ps确认T状态的自有child仍在jobs -pr和jobs -p；三个helper均识别并回收目标，独立控制child保持存活至显式清理。该疑点未成立，不立项。两次早期harness采集错误和未确认T状态尝试如实保留并排除；无PID复用模拟、完整脚本或QEMU复验。 |
 | CB18 | C5/M1 正式闭环 | 旧B cmp/HELLO、F1/H/F2与文字同步不等于真实登录、typed Action/StartCommit、ordinary Native、正式/app/deps或D124 modern-only通过。本轮只有审计、对照和导航；产品源码、架构正文、原任务和C5 apply不变。 |
 
-三轮原日志、注入事件/UTC/实际终态、两组差异源码与二进制、私有runner与helper、两次构建、三项修复的提交字节及宿主取消对照见[证据manifest](evidence/secondary-block-causal-controls-20261004/manifest.json)。原源、55工件和相同磁盘通过上一轮已提交归档的SHA引用，避免重复保留三份64MiB镜像。归档验证器只读字节及记录，不重跑测试、构建或guest。
+三轮原日志、注入事件/UTC/实际终态、两组差异源码与二进制、私有runner与helper、两次构建、三项修复的提交字节及宿主取消对照见[证据manifest](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/secondary-block-causal-controls-20261004/manifest.json)。原源、55工件和相同磁盘通过上一轮已提交归档的SHA引用，避免重复保留三份64MiB镜像。归档验证器只读字节及记录，不重跑测试、构建或guest。
 
 这是已有B回归项目的证据补充。当前确认的错误偏移与reset假设属于已有退役债务；剩余机制选择应在原项目明确，不能把诊断等待移入产品来当作修复。并行package-catalog、uaccess及M1正文改动不纳入这三项实施收据的复核。

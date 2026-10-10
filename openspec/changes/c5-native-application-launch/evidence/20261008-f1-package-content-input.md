@@ -54,4 +54,4 @@ v10 的完整公开 Native 请求/回复补齐了错误链（本次 end `1016005
 
 实际执行的64个 host binary、17个当前 native/host producer artifact、628份 source、原 raw/firmware 身份、全部命令/回执、失败代际和独立 reader/报告保留。私钥保持在 checkout、证据和 Cargo target 外；原公开测试公钥逐字匹配，没有改机器 trust roster，缺失的旧临时原始回执不重造。
 
-本次独占 host-v3、native-v2/v4/v5 Cargo target 在制品保留、SHA/字节读回后清理；每次清理有前后 receipt。其他人的 target、reviewer leaves、固件和9个已有修改文件均不清理、不纳入本次提交。完整证据由 [归档索引](20261008-f1-package-content-input-archive.json) 与有界分片保留，归档逐项名称、字节数和 SHA-256 读回一致；原外部路径也保留。重复证据仅在字节哈希一致后原子替换为硬链接，不改变任何原路径或内容。完整 F1/F2/BP1–3/B3/B4、ordinary MM/login/shell/apps/deps 和 M1 继续开放。
+本次独占 host-v3、native-v2/v4/v5 Cargo target 在制品保留、SHA/字节读回后清理；每次清理有前后 receipt。其他人的 target、reviewer leaves、固件和9个已有修改文件均不清理、不纳入本次提交。完整证据由 [归档索引](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-native-application-launch/evidence/20261008-f1-package-content-input-archive.json) 与有界分片保留，归档逐项名称、字节数和 SHA-256 读回一致；原外部路径也保留。重复证据仅在字节哈希一致后原子替换为硬链接，不改变任何原路径或内容。完整 F1/F2/BP1–3/B3/B4、ordinary MM/login/shell/apps/deps 和 M1 继续开放。

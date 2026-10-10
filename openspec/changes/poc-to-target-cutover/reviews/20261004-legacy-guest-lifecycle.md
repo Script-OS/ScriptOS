@@ -47,7 +47,7 @@ memory观察取得本轮独占2MiB宿主region，原create复制64字节旧镜�
 
 ## 发布、保全与复核
 
-[manifest](evidence/legacy-guest-lifecycle-20261004/manifest.json)保存26 core、10 supplemental、原源码/adapter、两binary/dep-info、14命令与原输出、18条scope、Atlas和Luna清单。Atlas restart缓存行514与物理535不同，行号以冻结源码为准；不将缓存输出作为caller缺失证明。Luna当前机械清单的五份源码及九份change文档按SHA保全，任务状态仅表示各原项目当前声明，不替代新guest执行。
+[manifest](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/legacy-guest-lifecycle-20261004/manifest.json)保存26 core、10 supplemental、原源码/adapter、两binary/dep-info、14命令与原输出、18条scope、Atlas和Luna清单。Atlas restart缓存行514与物理535不同，行号以冻结源码为准；不将缓存输出作为caller缺失证明。Luna当前机械清单的五份源码及九份change文档按SHA保全，任务状态仅表示各原项目当前声明，不替代新guest执行。
 
 本轮没有Cargo缓存，四份standalone编译产物（二进制及dep-info）先归档/核SHA再清理scratch重复原件；源码和日志保留，其他agent目录不动。提交仅报告、两个提案、证据及两处精确导航。产品Rust/Cargo/lock、原task/spec、loader和其它工作正文保持。
 

@@ -34,7 +34,7 @@ v2 保留实际 public frame、原寄存器、当前 ELF/内核 anchors、MI com
 
 ## 封存检查点
 
-archive-v2实际RC0：[manifest](20261009-a3-audit-start-drain-manifest.json) 1354705字节，SHA256 `abb4080700f5adaa078ca9fe8a4f0d21941610d439c9001b67f667526c359628`；842 regular/841 payload，压缩70543470字节分两片（41943040与28600430），解压tar711884800字节。重拼SHA、每成员size/mode/SHA、gzip EOF/CRC及原inputs/确切依赖after稳定通过，临时完整tar已删除。v1因parent metadata字段名不符在封存前停止，原runner/实际失败保留；产品验证器未修改。归档中的本说明是封存前版本，此结果后附。
+archive-v2实际RC0：[manifest](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-durable-audit-delivery/evidence/20261009-a3-audit-start-drain-manifest.json) 1354705字节，SHA256 `abb4080700f5adaa078ca9fe8a4f0d21941610d439c9001b67f667526c359628`；842 regular/841 payload，压缩70543470字节分两片（41943040与28600430），解压tar711884800字节。重拼SHA、每成员size/mode/SHA、gzip EOF/CRC及原inputs/确切依赖after稳定通过，临时完整tar已删除。v1因parent metadata字段名不符在封存前停止，原runner/实际失败保留；产品验证器未修改。归档中的本说明是封存前版本，此结果后附。
 
 Root完整physical读回独立v72的749与v73的742固定输入，均完整SHA/大小/mode且before/after稳定；分别确认严格first22/完整parent、最终v1 OPEN和实际v2 terminal/零恢复样本。报告235331字节/SHA256 `c3d2d917ec236b3672ebc32f78f37a038ba5e0597afba209de1bdc1158417c0b` 与233032字节/SHA256 `dd6aad2300b4f86108256de942f0b462878c0516798cb6764932ec6d8f2337fb`。v73为封存后报告，保持原档不重写。
 

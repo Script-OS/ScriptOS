@@ -6,7 +6,7 @@
 
 host36实际kernel1251 passed/0 failed/4 ignored、services322/0/0，覆盖拒绝前后全部关键状态、真实Drain后下一次准入、满窗优先和Drain不退款，以及原IPC/失败/Raw Read/Write/Flush/custody矩阵。独立host36报告376446字节，SHA256 `a55b25fcd204a04247ae4499e8ac0fa8340afccd9a4ec48f2e7c9846290e479b`；Root完整读取通过。
 
-当前producer19的kernel与producer18相同，`create_with_audit_failure`位于0x163c74、3830字节；相对producer16该函数仅capsule耗尽指令0x164408的立即数20变为10，64槽扫描与累计窗口未改。原Native13根/kernel51/bootstrap/restore-prefix/HS门通过；HS123552/131072、bootstrap64272/65536、kernel最大236720/507904、restore-prefix0。共用producer/source634/host38/资源和严格两轮证据复用[F1确切归档](../../c5-native-application-launch/evidence/20261009-f1-system9-restart-manifest.json)，不重复producer、源码、68个host库或固件payload。host36源与该634源仅两个Package文件不同，kernel源逐项一致。
+当前producer19的kernel与producer18相同，`create_with_audit_failure`位于0x163c74、3830字节；相对producer16该函数仅capsule耗尽指令0x164408的立即数20变为10，64槽扫描与累计窗口未改。原Native13根/kernel51/bootstrap/restore-prefix/HS门通过；HS123552/131072、bootstrap64272/65536、kernel最大236720/507904、restore-prefix0。共用producer/source634/host38/资源和严格两轮证据复用[F1确切归档](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-native-application-launch/evidence/20261009-f1-system9-restart-manifest.json)，不重复producer、源码、68个host库或固件payload。host36源与该634源仅两个Package文件不同，kernel源逐项一致。
 
 ## 实际 Native Raw 恢复
 
@@ -26,6 +26,6 @@ Root完整readback实际RC0，adoption9580字节，SHA256 `3fc485d46ef9c8d05990c
 
 ## 封存结果
 
-Root实际archive-v1 RC0：93个regular成员、压缩10931866字节、单片小于40MiB；[manifest](20261009-a3-capsule-native-recovery-manifest.json) SHA256 `c1838684afab4af43e1691b03bf5db709c1ad983ed0f204f45f8a2c322fa7a11`。重拼、全部member大小/mode/SHA、gzip EOF/CRC、原输入after全部通过，临时完整tar删除。依赖F1归档已随commit `d112dfff`推送；只复制依赖manifest与独立准入记录，不重复其payload。Luna未运行候选map保留，Root排除误加入的8个后续MM-only候选；它们不参加本片验收。归档内本说明保留封存前文本，此结果为后附记录。
+Root实际archive-v1 RC0：93个regular成员、压缩10931866字节、单片小于40MiB；[manifest](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-durable-audit-delivery/evidence/20261009-a3-capsule-native-recovery-manifest.json) SHA256 `c1838684afab4af43e1691b03bf5db709c1ad983ed0f204f45f8a2c322fa7a11`。重拼、全部member大小/mode/SHA、gzip EOF/CRC、原输入after全部通过，临时完整tar删除。依赖F1归档已随commit `d112dfff`推送；只复制依赖manifest与独立准入记录，不重复其payload。Luna未运行候选map保留，Root排除误加入的8个后续MM-only候选；它们不参加本片验收。归档内本说明保留封存前文本，此结果为后附记录。
 
 独立归档门通过：114固定输入三读稳定，92个payload加MEMBERS.json、完整流SHA/EOF/CRC、17个复用F1成员全部核对。报告51869字节，SHA256 `acc92176b22044d18e018372d12c00692528709ff33b9aaeae1c4b9e210cf829`；Root完整读取通过。归档中的OpenSpec文本按封存历史版本核验，后附结果和随后d7更新不冒充原payload字节。

@@ -28,4 +28,4 @@
 | 独立 `assembly-operation-core-v170.json` | 1363993 | `dfb2ee0a73b5b6df32c7d15092a8a2fb9d51b805a0df2af0ddafd412ed294bbb` |
 | 独立审查保留 receipt | 3149 | `afdb7857ee7cd1ee1644590c6ff4604cf66fc949c0ba87126e7f4bbd2a653552` |
 
-完整可移植证据见 [manifest](20261010-f1-assembly-operation-manifest.json)：2676581 字节，SHA256 `cbbffe1b3b419ab401902f80957eae6ef1ccbb100aa3c94ec1266a322c53a589`。两个分片合计 **77113884 字节**；350 个新 member、2727 个逻辑 payload，其中 2312 项按完整字节/SHA/mode 复用原归档。十三份前置归档逐 member body、SHA/mode、gzip CRC/EOF 和 tar 零尾重新核验；新归档同样核验。私钥和 raw 磁盘 payload 未读取或打包。
+完整可移植证据见 [manifest](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-native-application-launch/evidence/20261010-f1-assembly-operation-manifest.json)：2676581 字节，SHA256 `cbbffe1b3b419ab401902f80957eae6ef1ccbb100aa3c94ec1266a322c53a589`。两个分片合计 **77113884 字节**；350 个新 member、2727 个逻辑 payload，其中 2312 项按完整字节/SHA/mode 复用原归档。十三份前置归档逐 member body、SHA/mode、gzip CRC/EOF 和 tar 零尾重新核验；新归档同样核验。私钥和 raw 磁盘 payload 未读取或打包。

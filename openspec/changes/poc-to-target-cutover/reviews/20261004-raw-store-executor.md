@@ -59,4 +59,4 @@
 
 6个原packaging tests被筛掉，shared/runtime-native crate的单元tests未作为此harness依赖运行，不能计为本轮原测试通过。最终与前期各25份case JSON分别保全；每个owned host image在解析和记录后删除，无共用fixture路径。成功Write实际写owned文件，成功Flush调用host `sync_all`；失败callback执行零文件I/O，不能模拟硬件partial Write或效果未知。原函数里的unsafe访问只指向审计拥有的4096-byte数组，未映射或解引用guest物理地址。
 
-输入和原始命令/输出、harness/lock、9段摘录、25场景两次trace、实际test binary与dep-info、只读Luna定位/状态清单见[证据manifest](evidence/raw-store-executor-20261004/manifest.json)。状态清单和补充收据在测试之外收集，另记时序，不宣称全部受harness命令的输入保护。[核验脚本](evidence/raw-store-executor-20261004/verify.py)只读归档字节，不执行其中程序。独占Cargo target在保全并校验相关artifact后清理，不删除其他worker缓存。
+输入和原始命令/输出、harness/lock、9段摘录、25场景两次trace、实际test binary与dep-info、只读Luna定位/状态清单见[证据manifest](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/raw-store-executor-20261004/manifest.json)。状态清单和补充收据在测试之外收集，另记时序，不宣称全部受harness命令的输入保护。[核验脚本](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/raw-store-executor-20261004/verify.py)只读归档字节，不执行其中程序。独占Cargo target在保全并校验相关artifact后清理，不删除其他worker缓存。

@@ -1,6 +1,6 @@
 # F5 host Native placement 批次核对
 
-范围为 [tasks 3.1](../tasks.md) 的 host 成本和失败边界。产品基线 `33428fe40c8115096c89c70212367491dc2b23b3`，实际执行源码、fixture、命令、输出与 SHA 见[receipt](20261005-f5-native-placement-receipt.json)和[日志归档](20261005-f5-native-placement-logs.tar.gz)。未运行 ordinary MM Prepared、guest/QEMU、真实应用或运行资源/截止时间故障验收，3.1/F5 保持开放。
+范围为 [tasks 3.1](../tasks.md) 的 host 成本和失败边界。产品基线 `33428fe40c8115096c89c70212367491dc2b23b3`，实际执行源码、fixture、命令、输出与 SHA 见[receipt](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-native-application-launch/evidence/20261005-f5-native-placement-receipt.json)和[日志归档](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-native-application-launch/evidence/20261005-f5-native-placement-logs.tar.gz)。未运行 ordinary MM Prepared、guest/QEMU、真实应用或运行资源/截止时间故障验收，3.1/F5 保持开放。
 
 ## 产品改动与边界
 

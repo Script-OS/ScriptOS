@@ -36,8 +36,8 @@ Ready preimage 见 [source §3.1](../../../../docs/interfaces/storage-formats/m1
 ## 验证与 exact 工件
 
 固定基线为 `7764e08743d0fcb5392ae495579586d74b810b6a` 加本片 worktree。
-[receipt](20261005-b1-mm-local-contract-receipt.json) 保留四产品文件 SHA、实际
-ELF SHA、各日志 SHA/结果；[归档](20261005-b1-mm-local-contract-logs.tar.gz)
+[receipt](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-normal-workspace-runtime/evidence/20261005-b1-mm-local-contract-receipt.json) 保留四产品文件 SHA、实际
+ELF SHA、各日志 SHA/结果；[归档](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-normal-workspace-runtime/evidence/20261005-b1-mm-local-contract-logs.tar.gz)
 只收小日志与 receipt，不收 target、私钥或整库副本。
 
 | 命令 | 结果 |

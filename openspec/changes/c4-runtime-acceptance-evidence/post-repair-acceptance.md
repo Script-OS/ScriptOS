@@ -58,6 +58,6 @@ Read/Flush fixture 只在独立 checkout 的 Block execute 成功后、原 Reply
 
 ## Evidence delivery and next boundary
 
-[Git 日志归档](evidence/20261003-post-repair.tar.gz)包含 1179 个成员，其中 1178 个证据成员有独立 SHA-256/长度清单；归档 SHA-256 为 `3fe33d5d0cfd6fa2d8f74e940c9f0c74478090532a709e102158cd0e4d07f7dc`。从实际 fresh unpack 的副本核对全部成员集合、长度和 SHA，通过。raw/ELF 仍在本地冻结工件目录，以 SHA 绑定，不放入 Git 日志归档；私钥在仓库外且不归档。所有已知失败/诊断轮与源码 diff 原样保存。两个本任务独占 Cargo cache 已删除，回收 4548708 KiB；保留冻结的签名盘、ELF、类型与原日志，不清理其他任务缓存或用户配置。
+[Git 日志归档](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c4-runtime-acceptance-evidence/evidence/20261003-post-repair.tar.gz)包含 1179 个成员，其中 1178 个证据成员有独立 SHA-256/长度清单；归档 SHA-256 为 `3fe33d5d0cfd6fa2d8f74e940c9f0c74478090532a709e102158cd0e4d07f7dc`。从实际 fresh unpack 的副本核对全部成员集合、长度和 SHA，通过。raw/ELF 仍在本地冻结工件目录，以 SHA 绑定，不放入 Git 日志归档；私钥在仓库外且不归档。所有已知失败/诊断轮与源码 diff 原样保存。两个本任务独占 Cargo cache 已删除，回收 4548708 KiB；保留冻结的签名盘、ELF、类型与原日志，不清理其他任务缓存或用户配置。
 
 C5 durable Audit checkpoint/self-accounting 尚无已批准递归交付协议。[候选草案](../c5-durable-audit-delivery/design.md) 不成为 implementation authority。下一步先落定此门；首次用户登录、shell、普通 Native 装配与 `/app`/`/deps` namespace 仍未实现，D130 首个普通长作用域 ReadBorrowed consumer 的 owner 核验必须先闭合。不得用 C4 preparation 输入或旧 PID/UART 路径代替用户激活。

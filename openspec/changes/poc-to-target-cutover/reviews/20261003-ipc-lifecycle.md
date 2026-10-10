@@ -35,6 +35,6 @@
 | I27 | 声明清单与实际运行严格分开 | inventory共72项唯一声明，执行53项唯一测试，其余19项为重叠、source assertion或helper声明，未运行。每条exact命令的binary、选择数、pass行、RC与原始stdout/stderr SHA保存；host fixture没有运行HS/VU、QEMU、signer或普通应用。所有被锁定的源码/Cargo输入运行前后SHA与HEAD稳定。 |
 | I28 | 当前证据同步不重写目标架构 | IPC工作正文459–472行仍无日期地写composite arena、当前代immutable policy、provider-death receipt和正式typed接入缺失。真实受限路由已存在；完整delegation/provenance仍未由此证明。扩展[Capability当前证据同步](../../capability-current-evidence-reconciliation/proposal.md)的拟修正段落，proposal/design/tasks保持PROPOSED，3项实施task仍未勾选。 |
 
-[证据目录](evidence/ipc-lifecycle-20261003/README.md)包含输入SHA、物理源码切片、72项声明清单、53项exact选择/命令/运行记录，以及106份字节保真的原始stdout/stderr压缩归档。静态条款与测试覆盖逐项分层；scoped Atlas未完成/过期的查询没有被用作“整仓不存在”的证据。
+[证据目录](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/ipc-lifecycle-20261003/README.md)包含输入SHA、物理源码切片、72项声明清单、53项exact选择/命令/运行记录，以及106份字节保真的原始stdout/stderr压缩归档。静态条款与测试覆盖逐项分层；scoped Atlas未完成/过期的查询没有被用作“整仓不存在”的证据。
 
 本轮未添加测试或修改Rust、ABI、锁文件、预算、权威正文及原task勾选。专属Cargo缓存实测755,004KiB，清理RC0并确认路径不存在；只清理本轮拥有的缓存。OpenSpec strict及本地链接检查只验证审计与提案。普通登录、shell、应用以及`/app`/`/deps`的运行闭包仍沿既有C5项目继续。

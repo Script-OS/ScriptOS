@@ -26,7 +26,7 @@
 
 ## 证据与排除控制
 
-[Archive](20261006-b1-kernel-receipt-identity.tar.xz)：**1611748 bytes / SHA-256 `431dc53197534731626fa1ff1f6fdf109ee51ce1cb4ae082e7c6848a6183761b`**；345 普通成员 / 344 payload files，12020481B；逐文件 manifest 与 archive bytes 全部回读相等。保留窄 Pending、固定旧五个源码、设计/QA、最终三份源码、CLI argv/env/exit/log、两份 harness/lock、9 项 exact extraction 核对、原 Native rlib、98 raw `.d`、110 repo inputs（107 未改精确 join 父提交、3 owned source 随最终 commit 逐项回读）、739 外部 hash-only facts、missing0。私有 harness 相对 source 以 Cargo artifact/package basename 与精确 manifest path 关联；其他多个有效 cwd candidate 必须 bytes 相等，不声称唯一 cwd。
+[Archive](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-normal-workspace-runtime/evidence/20261006-b1-kernel-receipt-identity.tar.xz)：**1611748 bytes / SHA-256 `431dc53197534731626fa1ff1f6fdf109ee51ce1cb4ae082e7c6848a6183761b`**；345 普通成员 / 344 payload files，12020481B；逐文件 manifest 与 archive bytes 全部回读相等。保留窄 Pending、固定旧五个源码、设计/QA、最终三份源码、CLI argv/env/exit/log、两份 harness/lock、9 项 exact extraction 核对、原 Native rlib、98 raw `.d`、110 repo inputs（107 未改精确 join 父提交、3 owned source 随最终 commit 逐项回读）、739 外部 hash-only facts、missing0。私有 harness 相对 source 以 Cargo artifact/package basename 与精确 manifest path 关联；其他多个有效 cwd candidate 必须 bytes 相等，不声称唯一 cwd。
 
 开发期控制均保留且排除最终计数：初次私有 generate-lockfile 选择8个较新缓存版本，之后恢复仓库锁并重跑；metadata offline 缺已锁定 derive dependency，随后 metadata 下载；一次错误 baseline filter 跑0项；一次全量重跑遗漏既有 serial 参数，三个原 reservation 测试因共享物理 globals 的地址/counter/Busy 竞争失败，恢复原 serial recipe 后148项全过。两次 capture 脚本问题分别为 baseline/final 相对路径歧义和 nocapture expected-panic test name 统计。上述不称产品 red，不靠产品修改掩盖；原日志和锁保留在 `excluded-before-root-lock` 与 `development-metadata-errors.md`。真正 red 是精确旧 matcher 的两侧 Some/None 遗漏。
 

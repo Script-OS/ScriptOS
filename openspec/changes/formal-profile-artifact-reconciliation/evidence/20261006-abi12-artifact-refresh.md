@@ -8,7 +8,7 @@ D90 验证使用原 `verify-formal-abi.sh`，十一根重新构建后在 checked
 
 从 packaging 与 SYSTEM roots 的 Cargo normal/build dependency 闭包归纳 10 个 workspace crates，保全 381 项 producer inputs，逐项 length/SHA 核对固定 `9363f2e14423c1257b0a5a9af11f2c1190943684` Git 字节。此闭包不依赖 sos-kernel；D90 的 lifecycle WIP 未纳入本提交。原 formal 645 项输入库存另外明确标记该未提交 overlay，不冒充固定 Git snapshot。
 
-早期 watcher 只保全了原临时 profile 写入前的 0 字节快照，明确不作为候选；完整候选来自随后两次官方 producer 重放。实际十一根 ELF、两份完整候选、失败日志、argv/RC、381 源码、字段 diff 与读取核对在[证据包](20261006-abi12-artifact-refresh.tar.xz)。包内 413 个 manifest 成员逐项读回核对；证据包字节与 SHA 见下方收据。
+早期 watcher 只保全了原临时 profile 写入前的 0 字节快照，明确不作为候选；完整候选来自随后两次官方 producer 重放。实际十一根 ELF、两份完整候选、失败日志、argv/RC、381 源码、字段 diff 与读取核对在[证据包](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/formal-profile-artifact-reconciliation/evidence/20261006-abi12-artifact-refresh.tar.xz)。包内 413 个 manifest 成员逐项读回核对；证据包字节与 SHA 见下方收据。
 
 证据包 1644732 字节，SHA-256 `be4be15776af80a2a7d63ea52b447b655ac5b5d34dc5a22b6d6f636ccdde1f46`。
 

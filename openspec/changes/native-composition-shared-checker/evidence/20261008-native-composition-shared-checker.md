@@ -29,7 +29,7 @@ Root 逐文件还原上述适配后，全部 13 个文件与迁移前 bytes 相�
 
 ## 证据与边界
 
-[证据归档](20261008-native-composition-shared-checker.tar.xz)保存迁移前后源文件、最小闭包调查、机械差异核对、真实测试/编译收据、borrow 正反例与所用实际 core rlib、最终 ScriptOS rlib/dep-info，以及外部只读 review。长度、SHA 和逐成员回读见[归档回执](20261008-native-composition-shared-checker-archive.json)。仅保留本片选定编译产物，不宣称保全整个 Cargo cache、registry、工具链或完整可重执行的 compiler dependency closure。
+[证据归档](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/native-composition-shared-checker/evidence/20261008-native-composition-shared-checker.tar.xz)保存迁移前后源文件、最小闭包调查、机械差异核对、真实测试/编译收据、borrow 正反例与所用实际 core rlib、最终 ScriptOS rlib/dep-info，以及外部只读 review。长度、SHA 和逐成员回读见[归档回执](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/native-composition-shared-checker/evidence/20261008-native-composition-shared-checker-archive.json)。仅保留本片选定编译产物，不宣称保全整个 Cargo cache、registry、工具链或完整可重执行的 compiler dependency closure。
 
 在归档完整回读和独立 commit/push 后，清理本片独占 Cargo target。其他 agent 的目录、共享 target、firmware 和原有工作区修改保留。
 

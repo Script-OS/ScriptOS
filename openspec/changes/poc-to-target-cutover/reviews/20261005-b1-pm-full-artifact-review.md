@@ -24,8 +24,8 @@ workspace、generation 和整组摘要仍须由 machine manifest/source admissio
 
 ## 独立执行证据
 
-[manifest](evidence/b1-pm-full-artifact-20261005-manifest.json) 与
-[归档](evidence/b1-pm-full-artifact-20261005.tar.gz) 保存固定源码、scratch-only
+[manifest](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/b1-pm-full-artifact-20261005-manifest.json) 与
+[归档](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/b1-pm-full-artifact-20261005.tar.gz) 保存固定源码、scratch-only
 测试插入、精确命令、原始 stdout/stderr、观测行、派生工件和实现方证据快照。
 
 - Root 从固定 Git 提交提取并核对 639 个输入文件的字节和 mode，实际产品文件未改。
@@ -44,7 +44,7 @@ workspace、generation 和整组摘要仍须由 machine manifest/source admissio
   provenance 使用公开确定性 fixture key/字段，未读取测试启动私钥，也未验收生产
   签名链、完整 slot/source、页/槽/栈总预算或 guest。
 - 实现方 [报告](../../c5-normal-workspace-runtime/evidence/20261005-b1-pm-root-artifact.md)、
-  [receipt](../../c5-normal-workspace-runtime/evidence/20261005-b1-pm-root-artifact-receipt.json)
+  [receipt](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-normal-workspace-runtime/evidence/20261005-b1-pm-root-artifact-receipt.json)
   和归档经只读 QA：主测试 147 passed/9 ignored、实际 ELF 测试 1 passed/155 filtered
   均有输出支持；交叉编译日志有 release 完成标记，exit 0 来自 receipt 记录。
   Root 新增 scratch 函数后 filtered 数多 1，两者不是证据冲突。

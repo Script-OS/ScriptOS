@@ -28,7 +28,7 @@
 
 ## 证据与资源边界
 
-[冻结归档](20261007-b3-peer-target-eligibility.tar.xz)保存各组668-file source、实际 argv/env/RC/stdout/stderr、host binary、RV64 rlib/rmeta及独立 review。`logs/final-source-checks.json` 核 parent/current/final、其余666输入、preflight5/final全等和单因素源码；ledger生产部分与parent全等，product修改位于原 ProductionRuntime aggregate。RV64 rlib23350622 bytes，SHA-256 `f2c25756385925d5bd0f34cf7d5f85b93b9cb83901b7595a344030f477471c8c`。
+[冻结归档](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-normal-workspace-runtime/evidence/20261007-b3-peer-target-eligibility.tar.xz)保存各组668-file source、实际 argv/env/RC/stdout/stderr、host binary、RV64 rlib/rmeta及独立 review。`logs/final-source-checks.json` 核 parent/current/final、其余666输入、preflight5/final全等和单因素源码；ledger生产部分与parent全等，product修改位于原 ProductionRuntime aggregate。RV64 rlib23350622 bytes，SHA-256 `f2c25756385925d5bd0f34cf7d5f85b93b9cb83901b7595a344030f477471c8c`。
 
 独立 review 直接执行最终 binary 的两个新控制及原 advertisement/Ready 两项控制，4项各自 RC0/1 passed；同一 rejoin 测试在单因素 binary 上 RC101/1 failed。24项输入/binary 绑定核对通过，不计为产品测试。冻结 review 原39文件/3180371 bytes，复制前后与保全副本逐项 mode/bytes/SHA全等；报告7498 bytes，SHA-256 `856982f96ce447b4087707b11dc5491728e318e2e0cf0459bfdee54b82c224ef`。review无确认 blocker，保留 synthetic source、Raw单项机制及未接 Wired consumer 的范围。
 

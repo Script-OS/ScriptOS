@@ -19,7 +19,7 @@
 | BL11 | 修复汇合 | 静态复核1d14d071的wait修复和c3810d8a的32-byte H codec，原任务各4/4。wait的3定向/8原host测试、H的28host/RV64及两轮guest是实施收据，Root未重跑。H收据中的一次J IPC pool exhausted、另一次D1 checker缺增长行，以及peer随后报告的H metric assert前缀交织仍是三个独立待定位观察，未并入H/assembler或本次B根因；消息出处已单独保全。 |
 | BL12 | 正式用户闭环 | D124正式modern-only、原C5/M1登录→shell→普通应用与/app/deps承接不变。B旧cmp/hello成功不是typed Action/StartCommit、正式namespace或登录验收。原B项目4项仍待完成。 |
 
-源和原工件、两种driver字节、所有五轮日志/实际退出/注入事件、被排除案例、构建失败与修正均见[证据manifest](evidence/secondary-workspace-block-live-20261004/manifest.json)。两诊断运行一轮旧harness未在A错误时提前停止而到150s观察deadline；另一轮修正错误观察条件后收口，均为外部终止。各轮harness完整版本没有在运行前逐版冻结；保全最终可复用脚本和变动记录，不声称其历史字节逐版精确。
+源和原工件、两种driver字节、所有五轮日志/实际退出/注入事件、被排除案例、构建失败与修正均见[证据manifest](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/secondary-workspace-block-live-20261004/manifest.json)。两诊断运行一轮旧harness未在A错误时提前停止而到150s观察deadline；另一轮修正错误观察条件后收口，均为外部终止。各轮harness完整版本没有在运行前逐版冻结；保全最终可复用脚本和变动记录，不声称其历史字节逐版精确。
 
 QEMU的legacy PFN0调用设备soft reset，status读直接返回device status；reset清status。这一静态合同由同版本官方[virtio-mmio.c](https://raw.githubusercontent.com/qemu/qemu/v11.1.1/hw/virtio/virtio-mmio.c)和[virtio.c](https://raw.githubusercontent.com/qemu/qemu/v11.1.1/hw/virtio/virtio.c)核实。官方tag与运行版本号相同，不证明Homebrew二进制的构建字节完全相同，也不能据此把实际超时单因归于reset。
 

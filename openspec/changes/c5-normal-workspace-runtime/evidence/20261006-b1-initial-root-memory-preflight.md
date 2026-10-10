@@ -18,7 +18,7 @@ kernel 原 `derive_boot_generation_blueprint` 保留 immutable/private/zeroed �
 
 ## 固定实际九 plan
 
-输入固定为 `e50a43a8d4ce8ed4d88aedc379c2bfdecc708fe1` 的 [SYSTEM 九根制品归档](20261006-b1-m1-system-nine-artifacts.tar.xz)，SHA256 `80e0d04b9dcbb0706b42d7c94854751069892bd7f0ba0fc2738c4a60fcf4a7b5`。只取九份已生产的 plan；本片没有新 RV64 ELF 或 guest 执行。独立 Python 按固定 LE record 计算期望值，standalone Rust proof 用最终共享 API 回读并比对。
+输入固定为 `e50a43a8d4ce8ed4d88aedc379c2bfdecc708fe1` 的 [SYSTEM 九根制品归档](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-normal-workspace-runtime/evidence/20261006-b1-m1-system-nine-artifacts.tar.xz)，SHA256 `80e0d04b9dcbb0706b42d7c94854751069892bd7f0ba0fc2738c4a60fcf4a7b5`。只取九份已生产的 plan；本片没有新 RV64 ELF 或 guest 执行。独立 Python 按固定 LE record 计算期望值，standalone Rust proof 用最终共享 API 回读并比对。
 
 | root | virtual 页 | preserve 页 | resident 页 | 原每根 1024/512/256 fixture |
 | --- | ---: | ---: | ---: | --- |
@@ -51,7 +51,7 @@ kernel 原 `derive_boot_generation_blueprint` 保留 immutable/private/zeroed �
 
 ## 证据与磁盘
 
-[本片归档](20261006-b1-initial-root-memory-preflight.tar.xz)：2181384B，SHA256 `e6a32ce4a8ee4e061293153337bd10bcc99f1ef89ac12d5ae0f8ec73df52757a`；385 ordinary file members / 384 indexed payloads，20206034 payload bytes。member-index 排除自身、外部本说明及 tar。
+[本片归档](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-normal-workspace-runtime/evidence/20261006-b1-initial-root-memory-preflight.tar.xz)：2181384B，SHA256 `e6a32ce4a8ee4e061293153337bd10bcc99f1ef89ac12d5ae0f8ec73df52757a`；385 ordinary file members / 384 indexed payloads，20206034 payload bytes。member-index 排除自身、外部本说明及 tar。
 
 保留三份原/最终源码、三 progress、223 repository inputs（15204485B）、76 depfiles、368 external hash-only、4 generated inputs、nested-test watcher 快照、九 plan 及其原归档成员摘要、实际算术/proof、执行控制和只读 review。external 只有摘要，不宣称环境 hermetic。
 

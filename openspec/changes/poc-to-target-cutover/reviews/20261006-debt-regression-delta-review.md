@@ -35,6 +35,6 @@ PID 净+8可精确归为 store+3、VFS+3、net regression+2；其余文件净0�
 
 原日志、工件及原证据包保持历史字节；本轮仅追加勘误和固定来源收据，不将旧报告回写成新的完整门通过。当前没有签名raw、guest、登录/shell/app-deps结果。Root没有改产品、checker、baseline或profile，也没有运行Cargo、producer或QEMU。
 
-固定原/当前源码指纹、完整两次details/RC、三类逐行delta、十二类计数、历史F1日志身份和Root源码/日志读回见[证据包](evidence/debt-regression-delta-20261006.tar.gz)与[manifest](evidence/debt-regression-delta-20261006-manifest.json)。原两棵临时导出已由库存执行者清理；本轮不触及共享target或他人缓存。
+固定原/当前源码指纹、完整两次details/RC、三类逐行delta、十二类计数、历史F1日志身份和Root源码/日志读回见[证据包](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/debt-regression-delta-20261006.tar.gz)与[manifest](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/debt-regression-delta-20261006-manifest.json)。原两棵临时导出已由库存执行者清理；本轮不触及共享target或他人缓存。
 
 并行实现方已开始原checker分类WIP；它不属于本轮固定输入或文档提交，Root未运行或签收这份WIP。项目四项任务保持待验收，其新default/details/expect-zero和固定提交须独立复核。本报告中“原规则未改”限定上述固定Git及实际原命令/归档，不描述该后续未提交工作树。

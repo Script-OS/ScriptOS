@@ -1,5 +1,0 @@
-{
-  "status": "failed",
-  "predicate_issue": "Checker searched report for literal “C5 apply未开” and proposal for “不改变唯一 ActiveBatch/C5 apply”; neither exact phrase exists. Report R01 says “不打开 C5 apply”; proposal says “C5 apply 均未改变”; task 1.4 says “C5 apply 不由本项打开”. The underlying boundary is consistent.",
-  "other_check_results": "OpenSpec, links, rows, 10+3 command summary, copy hashes, scope, cleanup and whitespace all passed."
-}

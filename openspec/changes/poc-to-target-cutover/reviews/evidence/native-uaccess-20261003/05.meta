@@ -1,4 +1,0 @@
-command: CARGO_TARGET_DIR=/Users/lordcasser/workspace/projects/ScriptOS/target/native-uaccess-audit-owned-cargo RUST_MIN_STACK=67108864 cargo test -p sos-kernel --lib --features c4-memory-import ipc_core::tests::receive_sink_failure_preserves_pending_head_and_revision_publish_is_last -- --exact --nocapture
-start_utc=2026-10-02T20:31:27Z
-end_utc=2026-10-02T20:31:27Z
-rc=0

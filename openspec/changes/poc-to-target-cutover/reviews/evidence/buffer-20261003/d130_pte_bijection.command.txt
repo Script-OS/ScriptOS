@@ -1,1 +1,0 @@
-cargo test -p sos-kernel --lib --features c4-memory-import lifecycle::tests::d130_j_pte_attachment_bijection_failures_are_effect_free -- --exact --nocapture

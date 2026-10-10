@@ -1,9 +1,0 @@
-{
-  "utc": "2026-10-04T07:31:11.053122+00:00",
-  "path": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261004/assembler-prepare/cargo-owned",
-  "removed_bytes": 123603089,
-  "removed_regular_files": 406,
-  "test_binary_verified_in_archive_before_delete": true,
-  "removed_only_phase_owned_cargo_cache": true,
-  "cache_exists_after": false
-}

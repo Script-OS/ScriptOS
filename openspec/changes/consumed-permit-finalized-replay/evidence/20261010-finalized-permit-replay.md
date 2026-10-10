@@ -29,6 +29,6 @@
 
 前序 [terminal-observation-lifetime design](../../start-permit-terminal-observation-lifetime/design.md) 对观察保留与双事件回收的设计继续适用。本片对齐其当前“仅 Move/Close”表述：历史 fact 重放是当前 ABI 合同的一部分。原 `20261005-terminal-observation-fix.md` 及其中当时 StalePermit 的实际结果未改写。
 
-[manifest](20261010-finalized-permit-replay-manifest.json) 固定231个新成员、2216个逻辑payload及1973个历史exact成员引用。两片均不超过原40MiB上限；新归档及两份引用归档均核完整成员集合、payload size/SHA/mode、gzip CRC/EOF和零tar尾。stopped raw disk只记录外部完整facts，没有加入100MiB payload。候选、实际 runner、源码、测试binary、Cargo receipts、RV64/proof inputs/outputs和cleanup回执均可按manifest定位。
+[manifest](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/consumed-permit-finalized-replay/evidence/20261010-finalized-permit-replay-manifest.json) 固定231个新成员、2216个逻辑payload及1973个历史exact成员引用。两片均不超过原40MiB上限；新归档及两份引用归档均核完整成员集合、payload size/SHA/mode、gzip CRC/EOF和零tar尾。stopped raw disk只记录外部完整facts，没有加入100MiB payload。候选、实际 runner、源码、测试binary、Cargo receipts、RV64/proof inputs/outputs和cleanup回执均可按manifest定位。
 
 该 change 完成现有合同的修复与适用 host/RV64/static 验收。普通 Native Assembly/Prepared/Start、F1–F5、登录/shell、`/app`、`/deps` 和完整 M1 继续沿原开放项目处理。

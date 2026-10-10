@@ -1,2 +1,0 @@
-{"case":"preserve_split_sum","expected":"Err(OverCommitted)","observed":"panic","source_state_unchanged":true,"ledger_unchanged":true,"allocated_backing_bytes":0}
-{"case":"resident_split_sum","expected":"Err(OverCommitted)","observed":"panic","source_state_unchanged":true,"ledger_unchanged":true,"allocated_backing_bytes":0}

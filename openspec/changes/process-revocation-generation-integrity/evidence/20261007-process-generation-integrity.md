@@ -33,7 +33,7 @@ completion 使用既有 focused AddressSpace closure fixture 和原 typed primit
 
 ## 保存与资源
 
-[冻结执行归档](20261007-process-generation-integrity.tar.xz)保存四组668-file source、actual argv/env/RC/stdout/stderr、host binary、实际 RV64 rlib/rmeta、修正后的 Luna 身份域 addendum、独立 review 的50个冻结文件及其 mode/size/hash manifest。归档 `logs/final-source-checks.json` 核对 parent/红绿生产与测试/最终源码/实际门；`logs/native-artifacts.json` 绑定 Cargo JSON 与保留产物。
+[冻结执行归档](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/process-revocation-generation-integrity/evidence/20261007-process-generation-integrity.tar.xz)保存四组668-file source、actual argv/env/RC/stdout/stderr、host binary、实际 RV64 rlib/rmeta、修正后的 Luna 身份域 addendum、独立 review 的50个冻结文件及其 mode/size/hash manifest。归档 `logs/final-source-checks.json` 核对 parent/红绿生产与测试/最终源码/实际门；`logs/native-artifacts.json` 绑定 Cargo JSON 与保留产物。
 
 RV64 rlib 23339282 bytes，SHA-256 `0d209bff3c5c32e34626c1a408ea1340b260336762efd2dc66e6b40a993463d1`。独立 review 报告6679 bytes，SHA-256 `0933a511a56048f87a89aafefe0d7844fd2f9b54c949f12bd6b2da5aeccea9ea`；其冻结 manifest SHA-256 `58e647e3d4902ce0d12a9814292f099deaecf64f6eafa650284391f88e1acdd3`。完整归档实际成员 bytes/hash/mode 与 hardlink 核对后，仅清理本 agent 专属 Cargo target。
 

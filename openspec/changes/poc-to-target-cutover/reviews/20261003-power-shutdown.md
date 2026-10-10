@@ -31,6 +31,6 @@
 | P23 | M1 最小范围与后置任务分开 | 本轮使用 D138 已接受的单 normal workspace + SYSTEM 最小依赖、正常 poweroff/reboot、必要保存失败/超时/receipt 缺失及 Closed 前后断电解释。原长期多 workspace、完整自愈和全部故障组合不新增为 M1 前置；必要 deadline/forced/no-early-reuse/授权保证仍保留。 |
 | P24 | 声明、静态核对与实际执行分开 | scoped inventory 找到5项相邻 CSR/trap classifier/ABI decoder 声明，直接 machine-power 机制测试声明为0；本轮均未运行。原 C4 证据仅引用，不重新签名/QEMU，不据字符串匹配宣称整仓无 reset 或动态授权已验证。实现输入 SHA 保持基线，新增材料只记录本轮审计。 |
 
-[证据目录](evidence/power-shutdown-20261003/README.md)保存初始输入摘要、物理源码切片、inventory、最新工作决策/既有 C5 项目的字节快照及各次捕获 SHA。D136/D138 与 C5 原文件当时未提交，报告引用这些快照作为本轮设计上下文；快照不另立权威，不代替原项目，也不把并行文档变化计为本轮实现。
+[证据目录](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/power-shutdown-20261003/README.md)保存初始输入摘要、物理源码切片、inventory、最新工作决策/既有 C5 项目的字节快照及各次捕获 SHA。D136/D138 与 C5 原文件当时未提交，报告引用这些快照作为本轮设计上下文；快照不另立权威，不代替原项目，也不把并行文档变化计为本轮实现。
 
 本轮未运行 Cargo、signer、guest 或 QEMU，没有生成 Cargo 缓存；未改 Rust、ABI、预算、锁文件、权威正文或原 task 勾选。OpenSpec strict 与本地链接检查仅验证审计文档。下一步仍沿既有 C5 设计门收敛启动后登录、shell、普通应用及 `/app`/`/deps` 的实际运行闭包。

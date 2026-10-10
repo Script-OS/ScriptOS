@@ -12,7 +12,7 @@
 
 ## 实际门
 
-归档：[20261008-b4-formal-local-timers.tar.xz](20261008-b4-formal-local-timers.tar.xz)。
+归档：[20261008-b4-formal-local-timers.tar.xz](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-normal-workspace-runtime/evidence/20261008-b4-formal-local-timers.tar.xz)。
 
 外部证据根：`/tmp/scriptos-b4-formal-timer-evidence-20261008`。归档保留最终 source626、额外 final-owned4、父提交四文件、实际制品/输入/dep-info、命令/收据、宿主二进制、GDB脚本与事件、失败尝试及独立 review。
 

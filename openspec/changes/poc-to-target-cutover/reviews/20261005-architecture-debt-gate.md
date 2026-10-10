@@ -29,7 +29,7 @@
 | E02 | Block effect 1.2；恢复合同 | Device §6.1与RawStore §6明确：零效果需要未发布且撤回的Write/provider保证，Unavailable数值或未见Success不能自证；已Dispatched Write沿效果未知/failstop，Read caller copy独立，Flush非Success不授恢复。consumer首笔无已知Success时的分类仍未改，此文档同步不是运行分支修复。 |
 | E03 | Block effect 1.3；证据边界 | 18f27e7c五路径仅合同及本change文档，27个本地链接在该提交解析。原RE05七项fixture首笔零I/O Unavailable注入只证明consumer分类，未运行真实custody/IPC/device；Root无新增运行测试、不新增可达缺陷结论。 |
 
-七次shim执行、一次真实rg权限错误、两次Root真实worktree门、四次冻结源码门与两个修复提交字节见[证据索引](evidence/architecture-debt-gate-20261005/index.md)。两次早期错误对照没有把诊断写入trace，之后两次只补诊断保全；原日志全部保留，不把复跑计成新条件。两个修复各保持PROPOSED、4项未勾；两项文档原6/6仅按其限定范围接受。
+七次shim执行、一次真实rg权限错误、两次Root真实worktree门、四次冻结源码门与两个修复提交字节见[证据索引](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/architecture-debt-gate-20261005/index.md)。两次早期错误对照没有把诊断写入trace，之后两次只补诊断保全；原日志全部保留，不把复跑计成新条件。两个修复各保持PROPOSED、4项未勾；两项文档原6/6仅按其限定范围接受。
 
 本轮没有产品实现、baseline/pattern/scope修改、Cargo/QEMU/签名运行或原cutover任务勾选。两个P2独立立项，实际legacy来源与长期退役不混入限定观测修复。整体OS审计继续。
 

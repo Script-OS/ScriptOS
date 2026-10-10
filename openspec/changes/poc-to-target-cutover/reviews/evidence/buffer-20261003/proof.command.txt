@@ -1,1 +1,0 @@
-cargo test -p sos-kernel --lib --features c4-memory-import fault::tests::review_custody_latent_fault_is_captured_after_boot_pager_activation -- --exact --nocapture

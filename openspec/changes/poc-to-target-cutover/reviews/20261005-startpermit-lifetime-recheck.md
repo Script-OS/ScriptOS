@@ -2,7 +2,7 @@
 
 `3320ef0a002b17249e7c372775e03c32365f9784` 修正了 target finalization 提前回收 permit、使 holder 尚存的 exact observation 无法 Close 的问题。本轮按原四项 task、design、typed Close 与 D90 合同核对 20 个检查点，没有确认新的实现缺陷。在原 change 声明的生命周期、BootRoot host 组合及目标 ELF 静态范围接受实现；原 task checkbox 保留，不新建重叠项目。
 
-[完整证据](evidence/startpermit-recheck-20261005/manifest.json)保留同源 Git 输入、命令、原始输出、统计修正、实际 ELF、调用图、栈门与打包产物。此次复审没有执行普通 PM、真实 trap、硬件 scrub/RFENCE、DeathJournal 或用户登录、shell、`/app`、`/deps`。
+[完整证据](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/startpermit-recheck-20261005/manifest.json)保留同源 Git 输入、命令、原始输出、统计修正、实际 ELF、调用图、栈门与打包产物。此次复审没有执行普通 PM、真实 trap、硬件 scrub/RFENCE、DeathJournal 或用户登录、shell、`/app`、`/deps`。
 
 ## 输入与独立执行
 

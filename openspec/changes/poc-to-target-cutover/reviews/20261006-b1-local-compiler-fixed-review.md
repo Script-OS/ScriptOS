@@ -61,4 +61,4 @@ shared wire和原InventoryBound已经保留Some完整M1身份，因此沿旧kern
 
 ## 可回读证据
 
-peer固定归档逐成员核对通过：702普通成员 / 701 payload，306,574,413 payload字节，无duplicate/unsafe/nonregular/extra/missing；peer228仓库输入（含审计参考文档）对fixed13027回读另列收据；不在655个编译workspace快照中的参考文档另从固定Git读取并保全，不作为compiler inputs。Root独立replay、完整ABI宏比对、实际ELF/后置pair byte equality及最终QA随本报告的[manifest](../evidence/b1-local-compiler-fixed-20261006-manifest.json)和[证据包](../evidence/b1-local-compiler-fixed-20261006.tar.xz)保全。后续发布和自有Cargo清理收据位于固定归档之外，不能反向改写本次证据。
+peer固定归档逐成员核对通过：702普通成员 / 701 payload，306,574,413 payload字节，无duplicate/unsafe/nonregular/extra/missing；peer228仓库输入（含审计参考文档）对fixed13027回读另列收据；不在655个编译workspace快照中的参考文档另从固定Git读取并保全，不作为compiler inputs。Root独立replay、完整ABI宏比对、实际ELF/后置pair byte equality及最终QA随本报告的[manifest](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/evidence/b1-local-compiler-fixed-20261006-manifest.json)和[证据包](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/evidence/b1-local-compiler-fixed-20261006.tar.xz)保全。后续发布和自有Cargo清理收据位于固定归档之外，不能反向改写本次证据。

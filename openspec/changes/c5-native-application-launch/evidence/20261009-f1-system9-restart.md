@@ -21,7 +21,7 @@ Root双运行完整readback实际RC0，独立first/second准入三次读取分�
 
 随档完整634源码使用真实host38快照；producer19原20调用/17产物与mandatory13根Native栈门、kernel51/bootstrap/restore-prefix/HS门均保留。host36的kernel1251/0/4、services322/0/0与host38的services325/0/0分别绑定自己的实际源：仅两个Package文件不同，不能混为一次host执行。当前HS静态123552/131072、bootstrap64272/65536、kernel最大236720/507904、restore-prefix0；Package126976/130800、Raw65472/131072、Audit21840/65264、Assembler29744/131072。
 
-原68个producer host dependency库共102154173字节逐字相同，复用已提交A3 Native stack-plan归档的确切成员；固件249856字节复用已提交A2归档成员，依赖manifest及分片身份固定。封存采用不超过40MiB分片，重拼SHA、每个regular member大小/mode/SHA、输入after稳定及gzip EOF/CRC全部核对，临时完整tar在验证后删除。归档manifest见[记录](20261009-f1-system9-restart-manifest.json)。
+原68个producer host dependency库共102154173字节逐字相同，复用已提交A3 Native stack-plan归档的确切成员；固件249856字节复用已提交A2归档成员，依赖manifest及分片身份固定。封存采用不超过40MiB分片，重拼SHA、每个regular member大小/mode/SHA、输入after稳定及gzip EOF/CRC全部核对，临时完整tar在验证后删除。归档manifest见[记录](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-native-application-launch/evidence/20261009-f1-system9-restart-manifest.json)。
 
 Luna草稿v1/v2作为UNRUN历史保留。Root封存前修正错误cohort、HS输入及旧host19源码快照；v2快照有29项当前源码差异/缺项，最终改用host38的634项逐一匹配源，并补入最终driver/test源。该准备错误未改变产品或严格运行。当前编译源包含独立d6/d7的候选修复，其有限背压恢复按原各项另验；本项验收不替这些工作签字。
 

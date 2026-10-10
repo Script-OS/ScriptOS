@@ -1,1 +1,0 @@
-python3 /Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/inspect-native-fixtures.py

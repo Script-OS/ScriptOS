@@ -16,7 +16,7 @@
 
 ## 验证与实际工件
 
-命令、原始日志、输入指纹、差异和实际 ELF 见[同名归档](20261006-b1-complete-machine-input.tar.xz)。
+命令、原始日志、输入指纹、差异和实际 ELF 见[同名归档](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-normal-workspace-runtime/evidence/20261006-b1-complete-machine-input.tar.xz)。
 
 | 门 | 实际结果 |
 |---|---|
@@ -48,4 +48,4 @@
 
 ## 归档元数据更正（2026-10-06 独立审阅）
 
-原归档 `build-inputs-final-before.json` 中 checked profile 的 `equal_baseline=true` 错误：记录的新 SHA-256 为 `890b2b09…358b5d`，baseline 为 `507c2877…85f9`，正确值是 `false`。两次 final 输入冻结相等与最终 Git 回读结论不受影响。原归档保留不改；[更正收据](20261006-b1-complete-machine-input-correction.json) 固定原归档/member 哈希、原字段及独立比较结果。
+原归档 `build-inputs-final-before.json` 中 checked profile 的 `equal_baseline=true` 错误：记录的新 SHA-256 为 `890b2b09…358b5d`，baseline 为 `507c2877…85f9`，正确值是 `false`。两次 final 输入冻结相等与最终 Git 回读结论不受影响。原归档保留不改；[更正收据](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-normal-workspace-runtime/evidence/20261006-b1-complete-machine-input-correction.json) 固定原归档/member 哈希、原字段及独立比较结果。

@@ -1,7 +1,0 @@
-
-running 2 tests
-test random_service::tests::describe_and_fill_reply_facts_are_strict ... ok
-test random_service::tests::request_shape_is_closed_and_identity_bound ... ok
-
-test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 215 filtered out; finished in 0.00s
-

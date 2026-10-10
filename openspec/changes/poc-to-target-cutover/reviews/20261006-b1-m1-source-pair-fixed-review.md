@@ -59,7 +59,7 @@ local source 的 offset 只承诺 4096B alignment，原 source aperture 的 2MiB
 
 ## 回读与磁盘清理
 
-[Root 固定证据](../evidence/b1-m1-source-pair-fixed-20261006.tar.gz)：3,487,891B，SHA256 `5f479dff02ff5237a11ac3c59bb65918eaf4da78e58d1e8109671ca3fa8d6209`；687 个普通文件成员，686 个 indexed payload，总 payload 16,599,533B。`payload-manifest.json` 的长度/SHA256 已逐成员回读。pre-cleanup durable archive 与加入 cleanup receipt 后的 final archive 是两个不同 identity，收据分别保留。
+[Root 固定证据](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/evidence/b1-m1-source-pair-fixed-20261006.tar.gz)：3,487,891B，SHA256 `5f479dff02ff5237a11ac3c59bb65918eaf4da78e58d1e8109671ca3fa8d6209`；687 个普通文件成员，686 个 indexed payload，总 payload 16,599,533B。`payload-manifest.json` 的长度/SHA256 已逐成员回读。pre-cleanup durable archive 与加入 cleanup receipt 后的 final archive 是两个不同 identity，收据分别保留。
 
 归档与独立 QA 通过后，只删除 Root 独占 `/tmp/scriptos-root-b1-m1-source-pair-review-20261006-6f8102dfedf0`（canonical `/private/tmp/...`）。删除前逐 inode 复核 1043 个唯一文件，logical 215,106,575B、allocated 217,985,024B，其中 Cargo logical 206,870,420B。保留 repository scratch snapshots/logs 与提交证据；没有删除 peer/foreign target 或读取私钥。final archive/report QA 与 publication readback 在固定 tar 之外，属于后续控制元数据。
 

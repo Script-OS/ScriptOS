@@ -1,8 +1,0 @@
-{
-  "reason": "Initial checker compared textual diff hunks. Unix diff and difflib anchor an identical closing brace differently. Corrected checker applies retained unified hunks in memory and compares exact reconstructed source bytes; retained original patch/source unchanged.",
-  "test_failure": false,
-  "source_modified": false,
-  "raw_logs_modified": false,
-  "initial_record": "verification/initial-run.json",
-  "initial_checker": "verification/initial-verifier.txt"
-}

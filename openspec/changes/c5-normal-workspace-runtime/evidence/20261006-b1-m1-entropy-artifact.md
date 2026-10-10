@@ -45,7 +45,7 @@ C4/M1 服务 Ready 同为 `50ca7465749af4b857837e09a0f75010aa0ba9db8f1d37deeff5d
 
 ## 归档与清理
 
-[执行与输入归档](20261006-b1-m1-entropy-artifact.tar.xz)：1,237,516 bytes，SHA-256 `f2cdbf8ab761defb2621956057a99119bbc6c2000a580957211059089d875f96`。382 个普通文件成员，381 个 indexed payload，共9,682,408 bytes；长度/哈希全部读回相等，无重复或路径穿越。外层本文不入归档，member index 不列入自身。
+[执行与输入归档](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-normal-workspace-runtime/evidence/20261006-b1-m1-entropy-artifact.tar.xz)：1,237,516 bytes，SHA-256 `f2cdbf8ab761defb2621956057a99119bbc6c2000a580957211059089d875f96`。382 个普通文件成员，381 个 indexed payload，共9,682,408 bytes；长度/哈希全部读回相等，无重复或路径穿越。外层本文不入归档，member index 不列入自身。
 
 保全 183 个仓库输入（5,538,112 bytes）、115 份 depfile、3 个实际生成 Rust 依赖、3 ELF、15 complete artifact 部件及各自 facts。嵌套 Cargo 的生成输入在原测试 cleanup 前保全；884 个 external 路径只存 hash，unresolved0，不声称全外部 hermetic 快照。工具版本/哈希、运行和 capture 脚本、原基线、最终源码和三份进度投影保留。
 

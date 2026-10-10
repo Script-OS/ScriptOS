@@ -38,7 +38,7 @@ Reviewer 在执行前发现 DAG name oracle 偏移 56 错写为真实 offset 48 
 
 ## 保全与清理
 
-[证据包](20261006-f1-pinned-action-reference.tar.xz)：1,178,840 bytes，SHA-256 `6fdd4b0caa988c06a41a42811abdc5aa48114c943907948db53e5c50e2e361db`，499 members / 498 manifest payload；逐成员回读验证长度与 hash。包含 21 个最终产品/合同/计划快照、diff、日志、失败文件、工具/命令 metadata、144 depfiles 与去重后的 304 个 repository compiler/fixture/Cargo inputs，共 6,586,728 bytes；428 个外部输入只保存 hash，不包含全部外部源码。
+[证据包](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-native-application-launch/evidence/20261006-f1-pinned-action-reference.tar.xz)：1,178,840 bytes，SHA-256 `6fdd4b0caa988c06a41a42811abdc5aa48114c943907948db53e5c50e2e361db`，499 members / 498 manifest payload；逐成员回读验证长度与 hash。包含 21 个最终产品/合同/计划快照、diff、日志、失败文件、工具/命令 metadata、144 depfiles 与去重后的 304 个 repository compiler/fixture/Cargo inputs，共 6,586,728 bytes；428 个外部输入只保存 hash，不包含全部外部源码。
 
 原子测试自清理了 4 个生成源；另外 5 条 relative dependency 的 child cwd 不可恢复，均明确列为 not-retained，未误归为 repository 输入，也未伪称全部编译输入闭包已保全。主测试 binary 只保留 hash。304 个 retained repository inputs 在清理前与当前源码逐项核对。
 

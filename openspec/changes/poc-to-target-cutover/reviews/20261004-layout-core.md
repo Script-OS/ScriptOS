@@ -39,7 +39,7 @@ Sv39 的 bits 63–39 必须等于 bit 38 的符号扩展；本轮核对窗口�
 
 ## 交付与边界
 
-[证据目录](evidence/layout-core-20261004/manifest.json)保存716项冻结输入、9项物理行census、全部原stdout/stderr、observer源码与23条观察、dep-info记录、静态source slices、严格OpenSpec验证和独占缓存清理记录。首次runner准备时错误地假设可选 `rust-toolchain.toml` 存在，因FileNotFoundError在启动任何compiler/test前中止；原runner和说明保留，纠正后原测试仅执行一次。这是审计脚本准备错误，没有记作OS测试失败。失败的部分归档只保留尺寸/hash记录，未冒充完整快照。
+[证据目录](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/layout-core-20261004/manifest.json)保存716项冻结输入、9项物理行census、全部原stdout/stderr、observer源码与23条观察、dep-info记录、静态source slices、严格OpenSpec验证和独占缓存清理记录。首次runner准备时错误地假设可选 `rust-toolchain.toml` 存在，因FileNotFoundError在启动任何compiler/test前中止；原runner和说明保留，纠正后原测试仅执行一次。这是审计脚本准备错误，没有记作OS测试失败。失败的部分归档只保留尺寸/hash记录，未冒充完整快照。
 
 ```sh
 python3 openspec/changes/poc-to-target-cutover/reviews/evidence/layout-core-20261004/verify.py

@@ -34,4 +34,4 @@ Native `scriptos-rv64.json` formal+C4 release lib build、default lib check均ex
 
 编译证据封存后，仅清理本项两目录 Cargo targets：1180 regular files /484179968 allocated bytes（约462MiB）；actual host test executables和所有编译 inputs、artifacts、raw `.d`已先保留，APFS共享/snapshot的物理回收量不作保证。清理后全盘剩余约43GiB。
 
-[证据归档](20261006-b1-sealed-root-image-validation.tar.xz)：10787224B / SHA-256 `c7d75cb1158326bcda0bf16ca6922f41e3bedf332af8a76493654b6c3dabeccb`；998普通成员/997 payload/70190994B，全部member及manifest严格回读相等。归档内report为封存前draft，本文件记录归档hash。
+[证据归档](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-normal-workspace-runtime/evidence/20261006-b1-sealed-root-image-validation.tar.xz)：10787224B / SHA-256 `c7d75cb1158326bcda0bf16ca6922f41e3bedf332af8a76493654b6c3dabeccb`；998普通成员/997 payload/70190994B，全部member及manifest严格回读相等。归档内report为封存前draft，本文件记录归档hash。

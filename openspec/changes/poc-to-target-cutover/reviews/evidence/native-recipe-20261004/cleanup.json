@@ -1,9 +1,0 @@
-{
-  "utc": "2026-10-04T07:13:55.524798+00:00",
-  "path": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261004/native-recipe/cargo-owned",
-  "removed_bytes": 114359812,
-  "removed_regular_files": 399,
-  "test_binary_verified_in_archive_before_delete": true,
-  "removed_only_phase_owned_cargo_cache": true,
-  "cache_exists_after": false
-}

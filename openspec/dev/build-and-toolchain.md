@@ -95,7 +95,7 @@ plan/image 的工具链闭环；它不能被 machine manifest 当作 PM/MM 等 S
   key-id必须角色分离。相对输出必须同步当前目录；hard-link已建立后若发布与回滚
   都无法确认持久化，builder返回`PublishIndeterminate`，调用方必须隔离并核验exact输出路径，
   不得盲目重试。2026-09-30 的一个 formal prefix 执行曾因该环境变量未设置而停在签名 raw 门
-  [历史记录](../changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/plan-state-input.md)；
+  [历史记录](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/plan-state-input.md)；
   这只描述该次窗口。当前 signed raw、十一根 Ready、CryptoReady、同盘重启及故障资源闭包的原始验收
   见[C4 出口复核](../changes/c4-runtime-acceptance-evidence/post-repair-acceptance.md)，不由该历史观察否定。
   本指南不表示因此前置证据重跑或扩大C4。用户登录、shell与普通应用启动仍由C5及后续phase验收。

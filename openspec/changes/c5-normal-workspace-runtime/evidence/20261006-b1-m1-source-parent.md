@@ -38,6 +38,6 @@ kernel plan/image是有效但合成的映射字节；其余根对象是model byt
 
 ## 可回读归档
 
-[全部固定输入与日志](20261006-b1-m1-source-parent.tar.xz)：1029740B，SHA-256 `8fab9905ee29dcafeffd03981edf82ba29d4c5a574ebeb4f369bd22420547957`。
+[全部固定输入与日志](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-normal-workspace-runtime/evidence/20261006-b1-m1-source-parent.tar.xz)：1029740B，SHA-256 `8fab9905ee29dcafeffd03981edf82ba29d4c5a574ebeb4f369bd22420547957`。
 292 members / 291 payload files / 7340724B payload；每成员与本地字节全等，manifest逐文件hash全等。
 `input-index.json`记录132个repository输入、91个raw depfile、251个external hash-only输入、3个保留generated输入，missing=0；132个repository输入必须与最终product Git blobs逐项join。外部registry/toolchain文件仅hash，无完整vendoring。`depfile-source-resolution.json`明确standalone src/lib.rs cwd与/private/tmp解析。归档不包含Cargo target；其hash-only binary facts与final cargo日志可核。

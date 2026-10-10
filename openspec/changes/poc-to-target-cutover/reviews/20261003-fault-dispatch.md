@@ -8,7 +8,7 @@
 
 权威是 [Memory Service §2.19.6–7/10](../../../../docs/architecture/system-services/memory-service.md)、[Native ABI v10.0](../../../../docs/interfaces/kernel-abi/native-abi-v10.0.md) 明确继承的 [v9.1 §6.1–2](../../../../docs/interfaces/kernel-abi/native-abi-v9.1.md)、[Native trap 职责](../../../../docs/architecture/kernel/faults-and-interrupts.md) 和 [D130](../../../../docs/decisions/D130-address-space-reclaim.md)。[M1 范围](../../../../docs/roadmap/milestones/m1.md)仍要求 PAGER-1 全量；普通进程、replacement/deep concurrency 的证据不能由 C4 boot-root 支持集代替。
 
-物理源码和测试声明见[证据索引](evidence/fault-dispatch-20261003/fault-dispatch-evidence-inventory.md)。Atlas 先 project open 后 scoped queries；局部 graph pending、空结果或缓存旧行号不作为 absence 证据，核心调用和当前声明均由物理源码复核。代码只证明实现事实，不能反向改写规范。
+物理源码和测试声明见[证据索引](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/fault-dispatch-20261003/fault-dispatch-evidence-inventory.md)。Atlas 先 project open 后 scoped queries；局部 graph pending、空结果或缓存旧行号不作为 absence 证据，核心调用和当前声明均由物理源码复核。代码只证明实现事实，不能反向改写规范。
 
 ## 2. 任务与规范逐项核对
 
@@ -55,10 +55,10 @@ M1当前独立PagerEpoch固定为本代1，MM死亡进入原整代D90；这与�
 
 选测问题逐项保留：首条命令提交46个filter，实际只执行44项；两个BootKey测试实际位于`boot_generation_ledger::runtime_gate_tests`，而原清单写为`::tests`。补跑正确exact名字后两项通过。随后交付复核发现脚本以属性行筛选，漏掉函数声明17454、属性17453的`fault_pull_retains_trap_until_receive_commit_and_delivers_once`；独立补跑一项通过。原脚本、两版46项清单、完整47项清单、三条命令及说明均保留，不能把首轮RC=0直接记成46项已执行。
 
-首轮stderr有一处`panicked at`：既有terminal fixture用`catch_unwind`验证freeze前commit的断言失败、pending不变，随后完成exact D90 freeze并commit成功。它是主动捕获的invariant observation，不是未捕获测试失败、普通可重试status或修复证明。完整原stdout和无损gzip stderr见[Git证据manifest](evidence/fault-dispatch-20261003/manifest.json)。
+首轮stderr有一处`panicked at`：既有terminal fixture用`catch_unwind`验证freeze前commit的断言失败、pending不变，随后完成exact D90 freeze并commit成功。它是主动捕获的invariant observation，不是未捕获测试失败、普通可重试status或修复证明。完整原stdout和无损gzip stderr见[Git证据manifest](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/fault-dispatch-20261003/manifest.json)。
 
 统一`RUST_MIN_STACK=67108864`只是host测试线程配置，不修改guest栈预算。专属Cargo target两次清理前读数分别754288KiB和755192KiB，均有absence确认；这是独立清理时读数，不是峰值或同时占用量。既有target、配置目录与原C4 fixture保留，本轮未创建worktree。
 
-36个源码/规范/构建与phase输入与审计HEAD逐字一致；PAGER-1原task excerpt以baseline完整plan SHA和精确行区间保全，当前plan仅追加本轮审计状态。[只读核验脚本](evidence/fault-dispatch-20261003/verify-evidence.py)核对完整文件集、gzip原字节、输入SHA、真实跑名、两次选测修正、caught panic和target清理。核验时另发现after记录多一行tracked-input diff RC；按HEAD/hash记录比较并独立验证该RC，未改原日志字节。
+36个源码/规范/构建与phase输入与审计HEAD逐字一致；PAGER-1原task excerpt以baseline完整plan SHA和精确行区间保全，当前plan仅追加本轮审计状态。[只读核验脚本](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/fault-dispatch-20261003/verify-evidence.py)核对完整文件集、gzip原字节、输入SHA、真实跑名、两次选测修正、caught panic和target清理。核验时另发现after记录多一行tracked-input diff RC；按HEAD/hash记录比较并独立验证该RC，未改原日志字节。
 
-[交付检查](evidence/fault-dispatch-20261003/delivery-checks.json)保存OpenSpec strict、链接与diff范围结果。原test stdout的EOF空行保留并明确排除，不清洗原证据。新提案仍PROPOSED，主线与权威正文未修改；本报告不宣布全OS审计或用户启动完成。
+[交付检查](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/fault-dispatch-20261003/delivery-checks.json)保存OpenSpec strict、链接与diff范围结果。原test stdout的EOF空行保留并明确排除，不清洗原证据。新提案仍PROPOSED，主线与权威正文未修改；本报告不宣布全OS审计或用户启动完成。

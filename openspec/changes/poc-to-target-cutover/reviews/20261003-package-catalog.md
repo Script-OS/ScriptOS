@@ -6,7 +6,7 @@
 
 权威为 [D92](../../../../docs/decisions/D066-ipc-and-original-design.md)、[D125](../../../../docs/decisions/D125-machine-generation-manifest.md)、[包存储架构](../../../../docs/architecture/storage/immutable-package-store.md)、[record](../../../../docs/interfaces/storage-formats/package-record-v1.0.md)、[object storage](../../../../docs/interfaces/storage-formats/package-object-storage-v1.0.md)、[publication journal](../../../../docs/interfaces/storage-formats/package-publication-journal-v1.0.md)、[bootstrap catalog](../../../../docs/interfaces/storage-formats/bootstrap-package-catalog-v1.0.md)与[catalog 服务](../../../../docs/interfaces/service-protocols/package-catalog-v1.0.md)。[C4 历史闭包修复](../../c4-package-history-closure/tasks.md)和[最终出口](../../c4-runtime-acceptance-evidence/post-repair-acceptance.md)已完成，本轮复核当前实现及既有 host corpus，不重跑 guest。task4.2的完整 ordinary identity/namespace另见前轮审计；本轮不把 package catalog 当作完整用户装配验证。
 
-当前源码与既有声明见[库存](evidence/package-catalog-20261003/package-catalog-evidence-inventory.md)。Atlas scoped查询后逐项核对物理文件；空或旧缓存结果不用于不存在证明。baseline Git blob、原文片段和原测试日志由[输入索引](evidence/package-catalog-20261003/input-index.json)绑定。
+当前源码与既有声明见[库存](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/package-catalog-20261003/package-catalog-evidence-inventory.md)。Atlas scoped查询后逐项核对物理文件；空或旧缓存结果不用于不存在证明。baseline Git blob、原文片段和原测试日志由[输入索引](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/package-catalog-20261003/input-index.json)绑定。
 
 ## Clause review
 
@@ -41,8 +41,8 @@
 
 ## Validation and preservation
 
-[测试摘要](evidence/package-catalog-20261003/test-summary.json)：14条命令、142个唯一既有host tests通过，0失败，1个formal Package ELF case ignored（requires SCRIPTOS_FORMAL_PACKAGE_ELF），不计passed。shared14、system-services89、packaging39通过；package_raw的48项含2个durable remount组合。publication durable两项中的原stderr明确记录606次raw Write/Flush快照与RecoverOpen；它们不等于606次服务重试或guest运行。
+[测试摘要](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/package-catalog-20261003/test-summary.json)：14条命令、142个唯一既有host tests通过，0失败，1个formal Package ELF case ignored（requires SCRIPTOS_FORMAL_PACKAGE_ELF），不计passed。shared14、system-services89、packaging39通过；package_raw的48项含2个durable remount组合。publication durable两项中的原stderr明确记录606次raw Write/Flush快照与RecoverOpen；它们不等于606次服务重试或guest运行。
 
-原runner、argv/allowlist环境、UTC/RC/stdout/stderr、actual test names/declared位置、baseline SHA与清理记录由[manifest](evidence/package-catalog-20261003/manifest.json)与[只读验证器](evidence/package-catalog-20261003/verify-evidence.py)保全。没有新增测试或对主线实现作错误现状proof。专属target初始不存在，清理前702280KiB，已删除；C4 fixture、密钥和其他缓存未动。
+原runner、argv/allowlist环境、UTC/RC/stdout/stderr、actual test names/declared位置、baseline SHA与清理记录由[manifest](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/package-catalog-20261003/manifest.json)与[只读验证器](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/package-catalog-20261003/verify-evidence.py)保全。没有新增测试或对主线实现作错误现状proof。专属target初始不存在，清理前702280KiB，已删除；C4 fixture、密钥和其他缓存未动。
 
 本轮没有Rust/权威正文/签名链/ELF/QEMU/cross/worktree修改。原C4 guest出口证明无用户启动/同盘准备，不代签本轮非空Promote历史的guest或普通应用执行。整个OS审计仍继续，PKG-1仍ACTIVE，C5 apply未开。

@@ -1,7 +1,0 @@
-
-running 2 tests
-test boot_resident_gateway::tests::observes_current_scrub_backing_rejects_backing_live_after_acquire ... ok
-test boot_resident_gateway::tests::observes_current_scrub_backing_rejects_backing_live_after_authenticated_initialize_rejection ... ok
-
-test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 1092 filtered out; finished in 0.00s
-

@@ -39,7 +39,7 @@ host hfence 为 no-op；设备与 quiesce 是 scripted facts，kernel record 是
 
 ## 可回读归档
 
-[固定源码、输入与原始日志](20261006-b1-m1-source-identity.tar.xz)：1030340B，SHA-256 `cdd12602e0badb9af6f30a3085ec57dcb81b9b39d7b1360b48919a4db4942536`。
+[固定源码、输入与原始日志](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-normal-workspace-runtime/evidence/20261006-b1-m1-source-identity.tar.xz)：1030340B，SHA-256 `cdd12602e0badb9af6f30a3085ec57dcb81b9b39d7b1360b48919a4db4942536`。
 295 members / 294 payload files / 7337941B payload；全部成员与保留本地 bytes 全等，逐文件 manifest hash 全等。
 136 repository inputs / 4813597B、107 raw depfiles、302 external hash-only、3 retained generated、missing0；4个 standalone src/lib.rs cwd joins 显式解析。最终 product Git blobs 必须逐项 join 全部136个 repository inputs。
 

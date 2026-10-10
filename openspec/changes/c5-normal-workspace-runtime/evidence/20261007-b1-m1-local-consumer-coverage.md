@@ -34,4 +34,4 @@ review agent 对 fixed2574 的已接受 Entropy 归档/控制审核为2400机械
 
 ## 归档与磁盘
 
-本次仅保存固定源码、完整函数、修正后的 census/历史 invalid 报告、Root 路径矩阵、独立审核和质量控制，不复制已归档 executable 或重新生成 Cargo target。归档 [20261007-b1-m1-local-consumer-coverage.tar.xz](20261007-b1-m1-local-consumer-coverage.tar.xz) 为764720B，SHA256 `35d7b6a47b60a1d1ed916a1ce91233e6c465918091911719cb2b61c8b203dab9`；341 regular members / 340 payload files / 18704713 payload bytes。所有成员逐字节回读并核manifest；两项strict OpenSpec及owned diff-check均RC0。未生成新Cargo target，可用磁盘约64GiB。旧 Entropy tar保持原hash；119错误标签由当前文档和v3新证据明确更正，不改写历史归档。
+本次仅保存固定源码、完整函数、修正后的 census/历史 invalid 报告、Root 路径矩阵、独立审核和质量控制，不复制已归档 executable 或重新生成 Cargo target。归档 [20261007-b1-m1-local-consumer-coverage.tar.xz](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-normal-workspace-runtime/evidence/20261007-b1-m1-local-consumer-coverage.tar.xz) 为764720B，SHA256 `35d7b6a47b60a1d1ed916a1ce91233e6c465918091911719cb2b61c8b203dab9`；341 regular members / 340 payload files / 18704713 payload bytes。所有成员逐字节回读并核manifest；两项strict OpenSpec及owned diff-check均RC0。未生成新Cargo target，可用磁盘约64GiB。旧 Entropy tar保持原hash；119错误标签由当前文档和v3新证据明确更正，不改写历史归档。

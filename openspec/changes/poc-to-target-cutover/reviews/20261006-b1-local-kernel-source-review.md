@@ -24,11 +24,11 @@
 
 ## 固定输入、实际执行与边界
 
-Root 从该提交导出全部 643 项 Cargo/product/machine/target 文件，逐项核 Git blob、mode、bytes 与 SHA-256；测试前后再次核对，无 overlay。唯一新 Cargo 命令为 `cargo test -p packaging --test m1_local_kernel_source --locked --offline -- --nocapture`，RC0，5 passed、0 failed/ignored/filtered；日志、工具版本和输入清单见[Root 清单](evidence/b1-local-kernel-source-20261006-manifest.json)与[归档](evidence/b1-local-kernel-source-20261006.tar.gz)。外部 registry/sysroot 没有逐字冻结。
+Root 从该提交导出全部 643 项 Cargo/product/machine/target 文件，逐项核 Git blob、mode、bytes 与 SHA-256；测试前后再次核对，无 overlay。唯一新 Cargo 命令为 `cargo test -p packaging --test m1_local_kernel_source --locked --offline -- --nocapture`，RC0，5 passed、0 failed/ignored/filtered；日志、工具版本和输入清单见[Root 清单](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/b1-local-kernel-source-20261006-manifest.json)与[归档](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/b1-local-kernel-source-20261006.tar.gz)。外部 registry/sysroot 没有逐字冻结。
 
 SYSTEM 源码 32528 bytes，BLAKE3 文件指纹 `487ade6d1df57fa5c948c4e789cd8a1192b836e676d4707e1078ee7933ce9972`；normal 15230 bytes，指纹 `51a3b6ead58eecad48808521a115f721a610f01b6069b8741260b9fb58b6bb2f`，与实现方回读记录相同。这些是合成测试源码的文件指纹，不是新 runtime 摘要域或批准值。
 
-[实现方固定证据](../../c5-normal-workspace-runtime/evidence/20261006-b1-local-kernel-source.md)及[原归档](../../c5-normal-workspace-runtime/evidence/20261006-b1-local-kernel-source.tar.gz)保留原失败、修正前后执行与自有缓存清理。其 shared、packaging library 和 RV64 check 结果不记为 Root 本轮新增测试；RV64 check 也不等于两个实际 kernel ELF 已构建。
+[实现方固定证据](../../c5-normal-workspace-runtime/evidence/20261006-b1-local-kernel-source.md)及[原归档](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-normal-workspace-runtime/evidence/20261006-b1-local-kernel-source.tar.gz)保留原失败、修正前后执行与自有缓存清理。其 shared、packaging library 和 RV64 check 结果不记为 Root 本轮新增测试；RV64 check 也不等于两个实际 kernel ELF 已构建。
 
 Root 在归档并逐成员读回后只删除本轮独占冻结源码和 Cargo target：281258722 file bytes，其中 Cargo target 259614079 bytes，分配 278036 KiB；未清理共享或实现方 target。没有运行完整正式门、签名、资源物化、QEMU 或重启。
 

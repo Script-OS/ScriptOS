@@ -40,7 +40,7 @@ peer formal 的645条 final input rows 前后完全一致，其中643条 live �
 
 七个有效命令累计24次 passed、0 failed；artifact 组默认忽略的实际 ELF 测试随后以 `--ignored --exact` 单独执行通过。Root 初次 route 命令漏开已有 `c4-memory-import` feature，RC=0但实际0 tests，被 runner 的非零测试断言拒绝；记录保留，修正后仅补跑未验证范围，前五组没有重复执行。此为 Root 验证命令错误，不是产品回归。
 
-工具版本、argv、环境、每项 test 名称、stdout/stderr、原始失败读取记录、固定来源和实际 ELF 在[Root 证据归档](evidence/assembler-seed-fixed-20261006.tar.gz)中，索引为[清单](evidence/assembler-seed-fixed-20261006-manifest.json)。Root 使用独占 Cargo 目录，保存实际15份 ELF并执行严格 Assembler artifact 检查；没有新 RV64 构建、生产签名 raw 或新 QEMU 运行，也没有读取受保护 boot 私钥。
+工具版本、argv、环境、每项 test 名称、stdout/stderr、原始失败读取记录、固定来源和实际 ELF 在[Root 证据归档](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/assembler-seed-fixed-20261006.tar.gz)中，索引为[清单](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/assembler-seed-fixed-20261006-manifest.json)。Root 使用独占 Cargo 目录，保存实际15份 ELF并执行严格 Assembler artifact 检查；没有新 RV64 构建、生产签名 raw 或新 QEMU 运行，也没有读取受保护 boot 私钥。
 
 ## 实际工件、guest 与总门
 
@@ -52,6 +52,6 @@ guest `--observe-preparation` RC=0，11 roots Ready、mask=2047，preparation �
 
 实现方最终原 formal 的14组 Rust 结果累计3681次 passed、10 ignored、0 failed，实际 RV64/ELF/profile和原 stack proofs 保留。HS为123568/131072B，SoS bootstrap为63632/65536B，51 runtime roots最大424784/507904B；native roots最大115552/131072B，Assembler为28736/131072B。**完整 formal 仍 RC=1**：PID808/800、raw HPA/GPA626/610，fixed megapage235/236。前两项仍超限；本轮没有重设 baseline、放宽 classifier 或以局部测试宣称总门通过。初轮 host golden/slot/fixture 失败与最终修正后的结果分别保留。
 
-实现方[原归档](../../c5-normal-workspace-runtime/evidence/20261006-b1-assembler-seed-dependencies.tar.xz)为18278516B、SHA `752561ef50b35abfd71b7852badebb175d8abf555bb434d594f9831d6adcdf40`；842文件成员含清单和841 payload，逐成员长度/SHA通过，643份 fixed inputs与固定 Git bytes/SHA/mode、两个 tombstones、15 ELF、profile、formal 和 guest 均核对。Luna 初次以 source baseline c1ee核 tombstones 而报两处不符，改用实际固定提交 c096后通过；原读取错误保留，未改写历史归档，也不是产品问题。
+实现方[原归档](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-normal-workspace-runtime/evidence/20261006-b1-assembler-seed-dependencies.tar.xz)为18278516B、SHA `752561ef50b35abfd71b7852badebb175d8abf555bb434d594f9831d6adcdf40`；842文件成员含清单和841 payload，逐成员长度/SHA通过，643份 fixed inputs与固定 Git bytes/SHA/mode、两个 tombstones、15 ELF、profile、formal 和 guest 均核对。Luna 初次以 source baseline c1ee核 tombstones 而报两处不符，改用实际固定提交 c096后通过；原读取错误保留，未改写历史归档，也不是产品问题。
 
 本轮签收只关闭原迁移任务中的 preparation 依赖局部闭包。下一片继续审计原 B1 actual producer：优先核现有 Audit artifact 在两个本地 root 输入中的 exact role/context/grants/provenance，复用既有 owner；完整 M1 启动及 F1/F2/BP3 的真实消费者继续逐项取得运行证据。

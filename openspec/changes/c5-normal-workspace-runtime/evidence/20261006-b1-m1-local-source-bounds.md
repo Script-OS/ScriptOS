@@ -34,6 +34,6 @@ host harness直接编译原模块；设备completion/read/quiesce为scripted ada
 
 ## 可回读归档
 
-[固定输入与原始日志](20261006-b1-m1-local-source-bounds.tar.xz)：1020380B，SHA-256 `e5ec6d2ab35601730cc75e8a8878ddf00cdc9f1f04d9aa564dbca2226e4c7965`。
+[固定输入与原始日志](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-normal-workspace-runtime/evidence/20261006-b1-m1-local-source-bounds.tar.xz)：1020380B，SHA-256 `e5ec6d2ab35601730cc75e8a8878ddf00cdc9f1f04d9aa564dbca2226e4c7965`。
 266 members / 265 payload files / 6871327B payload；成员与本地逐字节全等，manifest逐文件hash全等。
 132 repository inputs / 90 raw depfiles / 251 external hash-only / 3 retained generated / missing0；repository inputs共4794365B，必须与最终product Git blobs逐项join。standalone src/lib.rs cwd和/private/tmp由显式depfile join解析。归档含baseline/final source、authority/progress、临时Cargo package、全部logs/control、input-index与hash-only binary facts，未保留Cargo target或完整外部registry。

@@ -4,7 +4,7 @@
 
 五组 host suites 共 302 次执行、287 个唯一测试身份全部通过；原 54 项身份全部覆盖。独立 ScriptOS RV64 编译准确拒绝 safe raw invoke，却接受 `forbid(unsafe_code)` 的 AnonymousMemory 执行 fixture。原合同构建十二个真实 ELF（十一 SYSTEM roots 与 probe）通过。这些通过结果验证签名迁移与合法构建，不消除公开 API 的寿命缺口。
 
-完整输入、命令、原始输出、编译 fixture 和 ELF 见[证据 manifest](evidence/native-trap-safety-recheck-20261005/manifest.json)。本轮没有执行这些 compile-only fixture，也没有运行签名链、QEMU、硬件或登录/shell/普通 `/app`、`/deps` 的用户闭环。
+完整输入、命令、原始输出、编译 fixture 和 ELF 见[证据 manifest](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/native-trap-safety-recheck-20261005/manifest.json)。本轮没有执行这些 compile-only fixture，也没有运行签名链、QEMU、硬件或登录/shell/普通 `/app`、`/deps` 的用户闭环。
 
 ## 同源输入与观察范围
 

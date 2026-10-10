@@ -2,7 +2,7 @@
 
 基线 `2706a0d70cdd232656a2a61047bf7146b5dcbdc8`。按 BOOT-1、D123/D125/D131、boot-slot/bundle 合同核对外层认证、control selection、source lease、HS kernel pair 与 SoS 实际消费/本地 generation begin。本轮未确认新的认证绕过或实现修正；确认 slot owner 的专项负例覆盖需要补齐，另立[语料补全](../../boot-slot-negative-corpus-completion/proposal.md)，状态 PROPOSED。
 
-authority 原文切片、Git 基线来源与 host 日志保存在[证据目录](evidence/boot-trust-20261003/README.md)。[源码库存](evidence/boot-trust-20261003/inventory.md)及[限定语料对账](evidence/boot-trust-20261003/corpus/current.txt)是声明/静态检查；执行证明以 13 份实际 stdout 为准。Atlas 旧 full index 的空结果不证明符号不存在，行号按当前物理源码核验。这里没有宣称完成整份 BOOT-1、Kernel ELF relocation、resident capacity/DMA/全部回收或普通用户启动的重新审计。
+authority 原文切片、Git 基线来源与 host 日志保存在[证据目录](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/boot-trust-20261003/README.md)。[源码库存](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/boot-trust-20261003/inventory.md)及[限定语料对账](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/boot-trust-20261003/corpus/current.txt)是声明/静态检查；执行证明以 13 份实际 stdout 为准。Atlas 旧 full index 的空结果不证明符号不存在，行号按当前物理源码核验。这里没有宣称完成整份 BOOT-1、Kernel ELF relocation、resident capacity/DMA/全部回收或普通用户启动的重新审计。
 
 ## Task / spec 对账
 
@@ -35,7 +35,7 @@ authority 原文切片、Git 基线来源与 host 日志保存在[证据目录](
 
 ## Verification and limits
 
-[测试摘要](evidence/boot-trust-20261003/test-summary.json)：13 条命令、41 个唯一 `(package,name)` 既有 host tests，通过41、失败0、ignored0；shared30、packaging4、kernel7。54 份原始文件逐字节保全，含 runner、argv、允许列表环境、UTC/RC、stdout/stderr、实际 test/declaration 与 cleanup。没有新增测试补丁。shared crypto fixtures在内存用既有测试seed生成签名；本轮没有外部PKCS#8密钥读取或新签名raw构建。原runner元数据笼统的“no signing operation”保留并在evidence-boundaries.json澄清。
+[测试摘要](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/boot-trust-20261003/test-summary.json)：13 条命令、41 个唯一 `(package,name)` 既有 host tests，通过41、失败0、ignored0；shared30、packaging4、kernel7。54 份原始文件逐字节保全，含 runner、argv、允许列表环境、UTC/RC、stdout/stderr、实际 test/declaration 与 cleanup。没有新增测试补丁。shared crypto fixtures在内存用既有测试seed生成签名；本轮没有外部PKCS#8密钥读取或新签名raw构建。原runner元数据笼统的“no signing operation”保留并在evidence-boundaries.json澄清。
 
 HiveBase boot-store/kernel/private-handoff 的26项声明没有本轮执行。arm64 host 上无条件 RV64 `global_asm` 是源码层面的不适用判断；没有尝试 Cargo，也没有实测 assembler failure。slot/control 共享 tests 不代签 HS queue/DMA/flush 硬件闭包。
 

@@ -43,7 +43,7 @@ Atlas返回 `build_mmio_map` 存在，但缓存行号210不同于物理源码231
 
 最小修正应让不同root窗口使用原页表组内各自的mid，并同步初始化/回收/派生地址；同一RAM窗口的kernel/cache/ramdisk继续共享。原32KiB组已有12KiB padding是可评估的空间，不因此立新分配器或shadow目录。待实施任务覆盖64组容量、A/B映射/权限、别名消失、RAM map/unmap及表复用，保留其它原项目范围。
 
-[证据manifest](evidence/legacy-gstage-topology-20261004/manifest.json)保存29输入、完整observer/dep-info/binary、8条命令及原输出、16条scope、Atlas/Luna清单与架构来源说明。源码无漂移；产品Rust/Cargo/lock、原tasks/spec和其他聊天正文不改。出版仅含本报告、新提案、证据和两处精确导航插入。
+[证据manifest](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/legacy-gstage-topology-20261004/manifest.json)保存29输入、完整observer/dep-info/binary、8条命令及原输出、16条scope、Atlas/Luna清单与架构来源说明。源码无漂移；产品Rust/Cargo/lock、原tasks/spec和其他聊天正文不改。出版仅含本报告、新提案、证据和两处精确导航插入。
 
 本轮没有Cargo缓存。standalone binary及dep-info先归档并核SHA，再删除本轮scratch重复编译产物；其他agent目录不动。
 

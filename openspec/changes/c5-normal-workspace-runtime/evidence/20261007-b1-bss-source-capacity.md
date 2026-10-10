@@ -50,6 +50,6 @@ Root第一次手工plan读回误把offset24的bootstrap ABI当作mapping_count�
 
 审查原11files／6169255 B及2465 B outside freeze独立核原／复制mode/bytes/SHA（含目录）相等并保全；主MD5977 B SHA `5b61281eca3102205034c19f1da3b5bc8be7e7f35205563321006b2844afd441`，主JSON2056851 B SHA `be863119ca1ef565e513b43abf25bd7bb96a2d351634cc390681d5060901504b`，outside SHA `5fca1ec3dbb0f5fe2e4f575013416040f3c7e803e7fad1ae7c97cebfe8579926`。保留审查器最初SOSSLOT1误用及按原M1 SOSSLOT2合同更正，未当成产品失败。
 
-最终[归档](20261007-b1-bss-source-capacity.tar.xz) **13619424 B** SHA `a8e422eaf05a18e2de52a9c98860d642e2eb6011d8d682cab624f393ad4c38a3`。3922 payload＋1manifest，2931hardlinks只指先前核验成员；流式核每个实际regular／link成员mode/bytes/SHA、合法prior target与完整集合，全通过。manifest SHA `d153b9c9cabd2f5b41c08fec1f262740d28f55ee3a837a1e867f32a0696d1c53`。
+最终[归档](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-normal-workspace-runtime/evidence/20261007-b1-bss-source-capacity.tar.xz) **13619424 B** SHA `a8e422eaf05a18e2de52a9c98860d642e2eb6011d8d682cab624f393ad4c38a3`。3922 payload＋1manifest，2931hardlinks只指先前核验成员；流式核每个实际regular／link成员mode/bytes/SHA、合法prior target与完整集合，全通过。manifest SHA `d153b9c9cabd2f5b41c08fec1f262740d28f55ee3a837a1e867f32a0696d1c53`。
 
 归档回读后仅删除 `/tmp/scriptos-b1-bss-segment-target-20261007` 的802files／436540512逻辑B，无evidence inode交叠，全部冻结payload清理后仍逐项相符，自有target不存在。候选公文副本仍是审查时原字节，本交付事实没有倒改3906原payload，亦未修改旧E18证据／归档。

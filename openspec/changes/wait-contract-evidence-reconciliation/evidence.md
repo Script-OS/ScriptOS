@@ -5,7 +5,7 @@
 - 权威正文：[调度、Thread 与统一等待 §2.21.2–2.21.4](../../../docs/architecture/kernel/process-thread-and-scheduling.md)
 - IPC future-readiness 与 whole-batch publication：[IPC §2.16](../../../docs/architecture/kernel/ipc.md)
 - Native ABI wait wire：[Native ABI v9.1 §5 wait_control](../../../docs/interfaces/kernel-abi/native-abi-v9.1.md)；当前 v10.0 明确继承该 wait 线级条款。
-- 历史逐项审计：[WaitCore / Invocation / D90 review](../poc-to-target-cutover/reviews/20261003-wait-core.md)，源码和测试名索引：[wait evidence inventory](../poc-to-target-cutover/reviews/evidence/wait-20261003/wait-evidence-inventory.md)。审计输入为 `6d8a5a0b3a86361657c042026039acc4a05a670c`。
+- 历史逐项审计：[WaitCore / Invocation / D90 review](../poc-to-target-cutover/reviews/20261003-wait-core.md)，源码和测试名索引：[wait evidence inventory](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/wait-20261003/wait-evidence-inventory.md)。审计输入为 `6d8a5a0b3a86361657c042026039acc4a05a670c`。
 - 有界 BootRoot 运行期退出证据：[C4 post-repair acceptance](../c4-runtime-acceptance-evidence/post-repair-acceptance.md)。该验收证明其列出的 C4 fixture，不代签普通 WaitMany、Waiting 状态下的通用 D90、SMP 或普通用户闭包。
 
 ## 事实与语义

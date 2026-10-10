@@ -2,7 +2,7 @@
 
 `deefa672fb33f30a25721a93c43c3814dac56bc8` 闭合了[上轮复审](20261005-native-trap-safety-recheck.md)确认的公开安全执行缺口。本轮按[原 follow-up R1–R4](../../native-trap-rust-safety-boundary/followups/20261005-anonymous-memory-execution-contract.md)核对 12 项：safe raw invoke 和 safe AnonymousMemory poll 均得到准确调用位置的 E0133；纯状态操作、合法 unsafe 执行及安全 heap 外观可编译；五组原 host suites 302 次执行、287 个唯一身份全部通过，原 54 项全部覆盖。
 
-两个实际 RV64 consumer ELF 也已独立构建。没有确认新的实现缺陷，不另建重叠 change；本轮不改生产或原 task checkbox。源码、命令、原输出、编译 fixture、原 owner ZIP 和完整 ELF 见[证据 manifest](evidence/anonymous-memory-contract-recheck-20261005/manifest.json)。限定接受的是这个 client 的 Rust 执行契约；整代 profile、完整 formal、签名/guest 和登录/shell/普通 `/app`、`/deps` 仍须各自的实际证据。
+两个实际 RV64 consumer ELF 也已独立构建。没有确认新的实现缺陷，不另建重叠 change；本轮不改生产或原 task checkbox。源码、命令、原输出、编译 fixture、原 owner ZIP 和完整 ELF 见[证据 manifest](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/anonymous-memory-contract-recheck-20261005/manifest.json)。限定接受的是这个 client 的 Rust 执行契约；整代 profile、完整 formal、签名/guest 和登录/shell/普通 `/app`、`/deps` 仍须各自的实际证据。
 
 ## 固定来源与历史收据
 

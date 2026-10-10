@@ -2,7 +2,7 @@
 
 `4f2a15ae` 的限定分类与 baseline 投影在独立宿主复放中成立；`2844b1bb` 的 MM admission 与 kernel op6 单次发布在同源回归中成立。本轮按两个原 change 各四项 task 和相关 spec 核 24 个检查点，没有确认新的实现缺陷。修正分类器收据一处 stdout 说明，不新增重叠 change，不改生产源码或原 checkbox。
 
-完整输入、命令、原输出、准备失败与归档验证器见[证据目录](evidence/classifier-and-bulk-20261005/manifest.json)。这些结果不完成全 OS 审计、十一根 C4 guest、C5 登录、shell 或普通 `/app`、`/deps`。
+完整输入、命令、原输出、准备失败与归档验证器见[证据目录](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/classifier-and-bulk-20261005/manifest.json)。这些结果不完成全 OS 审计、十一根 C4 guest、C5 登录、shell 或普通 `/app`、`/deps`。
 
 ## 输入与执行范围
 

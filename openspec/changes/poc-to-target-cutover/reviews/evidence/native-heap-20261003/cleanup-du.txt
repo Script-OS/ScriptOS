@@ -1,3 +1,0 @@
-du_start_utc=2026-10-02T22:03:49Z
-495504	/Users/lordcasser/workspace/projects/ScriptOS/target/native-heap-audit-owned-cargo
-du_rc=0

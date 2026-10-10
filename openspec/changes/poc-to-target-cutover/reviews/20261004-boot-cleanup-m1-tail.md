@@ -65,7 +65,7 @@ H2不以整个G完成为核心前置；H3的普通命令consumer才需D4/G2。I1
 
 ## 证据与交付
 
-[manifest](evidence/boot-cleanup-m1-tail-20261004/manifest.json)包含输入、源码SHA、完整原stdout/stderr、实际test census、Atlas定位、Luna清单、只读verifier和发布记录。首次宽范围rg输出截断后重新读了有界生产切片；有一次误猜resident文件路径，随后定位真实fault.rs。它们只是定位记录，不是OS测试失败。
+[manifest](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/boot-cleanup-m1-tail-20261004/manifest.json)包含输入、源码SHA、完整原stdout/stderr、实际test census、Atlas定位、Luna清单、只读verifier和发布记录。首次宽范围rg输出截断后重新读了有界生产切片；有一次误猜resident文件路径，随后定位真实fault.rs。它们只是定位记录，不是OS测试失败。
 
 本轮仅交付报告、证据及本聊天导航：Boot cleanup改为已实施/host复验，network virtqueue按4d已提交实施收据更新（没有重跑其29项host/RV64/fence门），新增25项审计入口。原架构草稿、原任务勾选及实现文件均不归本轮提交。磁盘检查时被提醒的旧/tmp目录已不存在、无活跃该目录命令，空闲约34GiB；本聊天未清理它，只清理本轮独占Cargo target。
 

@@ -2,7 +2,7 @@
 
 ## 原严格门
 
-当前634项生产源与实际 producer23 同源，source.bin SHA256 为 `8221a6e44fd5408038152470becfab9109acc59d6937847ea8227ee50ffa006c`。d10 的6项新源及628项确切复用源、实际20-call producer/17产物、原13根Native栈门和kernel/bootstrap/restore-prefix/HS门由[已提交d10记录](../../c5-durable-audit-delivery/evidence/20261009-a3-heap-terminal-close-manifest.json)固定。本检查点复用该闭包，不复制旧源码或host库。
+当前634项生产源与实际 producer23 同源，source.bin SHA256 为 `8221a6e44fd5408038152470becfab9109acc59d6937847ea8227ee50ffa006c`。d10 的6项新源及628项确切复用源、实际20-call producer/17产物、原13根Native栈门和kernel/bootstrap/restore-prefix/HS门由[已提交d10记录](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-durable-audit-delivery/evidence/20261009-a3-heap-terminal-close-manifest.json)固定。本检查点复用该闭包，不复制旧源码或host库。
 
 | 原严格 SYSTEM9 门 | 首次 | 同盘重启 |
 |---|---:|---:|
@@ -33,4 +33,4 @@ producer19的历史首次/重启PASS及2.1.2r门实现仍按原记录保存；�
 
 Root v3实际RC0；78个regular成员、单gzip流15069919字节，part SHA256 `8f19f2c97de861104b3dbd7f39885acdef787077806dc72e99ad47b09e0f7333`，manifest SHA256 `aa77d086fbf0ec9ff274ec4a86c2b389e7f33eb02a02ffb13cd51873473cf93d`。前后原父准入与634源核对稳定，临时完整tar/gzip已删除。v2因候选清单三条相同outer path重复而在创建archive前拒绝；其原件随v3保存，未改生产或guest。
 
-独立全stream/CRC/78成员与18引用读回PASS；report10657字节、SHA256 `803d808dd2eb6bd964010313ff38b7b961edd2d4fa2fcb4af0824cfa3b4b3e98`。Root完整report事实物理读回PASS；完整reader/report/执行收据保存在[验收记录](20261009-f1-current23-first-restart-verification.json)。archive中的本说明为封存前3328字节版本；本段为后附结果，不改旧封存身份。v80在包内按历史固定bytes读取，不把其旧文档事实套到改后的当前R。
+独立全stream/CRC/78成员与18引用读回PASS；report10657字节、SHA256 `803d808dd2eb6bd964010313ff38b7b961edd2d4fa2fcb4af0824cfa3b4b3e98`。Root完整report事实物理读回PASS；完整reader/report/执行收据保存在[验收记录](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-native-application-launch/evidence/20261009-f1-current23-first-restart-verification.json)。archive中的本说明为封存前3328字节版本；本段为后附结果，不改旧封存身份。v80在包内按历史固定bytes读取，不把其旧文档事实套到改后的当前R。

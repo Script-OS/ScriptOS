@@ -1,1 +1,0 @@
-755060	/Users/lordcasser/.codex/worktrees/capability-scope-review/ScriptOS/target/capability-scope-owned-cargo

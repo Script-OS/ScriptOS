@@ -1,6 +1,0 @@
-
-running 1 test
-test native_service_assembly::joint_provider::service_boundaries::native_content_and_related_digests_survive_relabelling_but_track_runtime_split ... ok
-
-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 74 filtered out; finished in 0.17s
-

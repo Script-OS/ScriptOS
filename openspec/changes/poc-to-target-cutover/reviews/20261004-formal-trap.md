@@ -43,7 +43,7 @@ RISC-V trap会记录SPP、将SIE复制到SPIE并清SIE；SRET根据SPP返回并�
 
 ## 交付与复验
 
-[证据目录](evidence/formal-trap-20261004/manifest.json)保存原19项输入、fixture generator及原command/output、parameter substitutions、fixture源码/链接脚本、对象和测试ELF、disassembly、Luna机械核验、scope drift、严格OpenSpec验证与独占工件清理记录。原Rust `formal_runtime.rs` SHA与scheduler审计的已归档输入相同，便于定位已有测试；不据此声称完整当前feature graph已经重新编译。
+[证据目录](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/formal-trap-20261004/manifest.json)保存原19项输入、fixture generator及原command/output、parameter substitutions、fixture源码/链接脚本、对象和测试ELF、disassembly、Luna机械核验、scope drift、严格OpenSpec验证与独占工件清理记录。原Rust `formal_runtime.rs` SHA与scheduler审计的已归档输入相同，便于定位已有测试；不据此声称完整当前feature graph已经重新编译。
 
 Luna机械检查器首次错误地要求generator包含字面串 `PMP/Bare`，而真实配置由PMP CSR写入、satp=0及metadata表达。修正条件后检查通过；首版JSON被覆盖且没有单独首轮stdout，已如实记录这个证据保全不足。没有修改fixture输入或重跑QEMU，不能把检查器误报记为产品失败。
 

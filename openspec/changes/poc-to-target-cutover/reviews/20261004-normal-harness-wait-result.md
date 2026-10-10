@@ -45,7 +45,7 @@
 
 ## 保全与复核
 
-[manifest](evidence/normal-harness-wait-result-20261004/manifest.json)保全13输入、原测试日志、三个摘录、observer脚本/controller、六观察、Luna有界清单及导航前字节。临时child/FIFO已回收，无编译二进制/Cargo cache；不清理其他worker目录。
+[manifest](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/normal-harness-wait-result-20261004/manifest.json)保全13输入、原测试日志、三个摘录、observer脚本/controller、六观察、Luna有界清单及导航前字节。临时child/FIFO已回收，无编译二进制/Cargo cache；不清理其他worker目录。
 
 ```sh
 python3 openspec/changes/poc-to-target-cutover/reviews/evidence/normal-harness-wait-result-20261004/verify.py

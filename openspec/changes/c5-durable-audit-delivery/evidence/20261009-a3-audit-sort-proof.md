@@ -23,6 +23,6 @@ e.1提交绑定已提交的旧模块完整指纹；旧门逐字复制v31证明�
 
 两原失败、诊断手填界图、早期局部guard的有限通过、review P2及后续完整namespace修正分开保存。早期通过不作为最终证明。初版unit误向直接rustc传 `+toolchain`，保留7 passed/1 error及原字节；外部current-v2 runner错误假设guard属于编译清单，在开门前KeyError，原稿保留。历史4186字节test watcher由已留存5197字节后继删去后来第9test后重建，SHA精确匹配原收据，明确为reconstruction而非当时copy。
 
-[归档分片及全部member校验清单](20261009-a3-audit-sort-proof-manifest.json)含原/新工具、实际门、失败历史、完整namespace、Root与独立回读报告。40MiB分片重组核全部member SHA-256及gzip EOF/CRC，临时完整压缩文件删除。原Package函数SHA-256为 `23be2a6b2836d29e738b4f897a89d747e1f0b737055f1e455bf5cdae94be1541`。
+[归档分片及全部member校验清单](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-durable-audit-delivery/evidence/20261009-a3-audit-sort-proof-manifest.json)含原/新工具、实际门、失败历史、完整namespace、Root与独立回读报告。40MiB分片重组核全部member SHA-256及gzip EOF/CRC，临时完整压缩文件删除。原Package函数SHA-256为 `23be2a6b2836d29e738b4f897a89d747e1f0b737055f1e455bf5cdae94be1541`。
 
 本片未修改运行期排序、spool或batch；窗口实现、MM生命周期、未来工作预约、维护净额度、压力暂停/恢复、SYSTEM9同盘重启及M1仍另验。

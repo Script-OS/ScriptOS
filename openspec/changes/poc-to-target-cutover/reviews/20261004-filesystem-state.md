@@ -41,7 +41,7 @@ Luna扫描407个已跟踪 Rust 文件，记录全部直接入口与生产调用�
 
 ## 交付与复验
 
-[证据目录](evidence/filesystem-state-20261004/manifest.json)保存冻结输入、原执行日志、15项census、源行切片、编译接受/拒绝以及发布与清理记录。只读验证命令：
+[证据目录](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/filesystem-state-20261004/manifest.json)保存冻结输入、原执行日志、15项census、源行切片、编译接受/拒绝以及发布与清理记录。只读验证命令：
 
 ```sh
 python3 openspec/changes/poc-to-target-cutover/reviews/evidence/filesystem-state-20261004/verify.py

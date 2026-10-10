@@ -41,4 +41,4 @@ RV64 `scriptos-rv64.json` 原 `sos-kernel --lib --features formal-m1` release bu
 
 仅关闭分类投影前置 `2.5.1`。原 **2.5** 的 typed StartCommit terminal、kernel health/dependency readiness、PM 观察、合法 Wait/Close、Active 局部 D90及其后 slot reuse→Foundation 整代收口仍 Pending；ABI硬切、实际双 kernel/完整9/4 producer、资源freeze与guest也没有由本片交付。
 
-[证据归档](20261006-b1-foundation-classification.tar.xz)：22320120B / SHA-256 `d2a4344dff7453ca0ec2a6354f8a9da04928786152aade1eb122f1427bc37992`；350普通成员 /349 payload /133236008B，全部 member bytes 与 manifest 严格回读相等。
+[证据归档](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-normal-workspace-runtime/evidence/20261006-b1-foundation-classification.tar.xz)：22320120B / SHA-256 `d2a4344dff7453ca0ec2a6354f8a9da04928786152aade1eb122f1427bc37992`；350普通成员 /349 payload /133236008B，全部 member bytes 与 manifest 严格回读相等。

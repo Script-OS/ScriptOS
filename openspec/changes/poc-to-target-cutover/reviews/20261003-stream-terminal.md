@@ -25,6 +25,6 @@
 | I19 | presentation/输入有界，detach不跨域重标 | §2.22.7–8与 C5 stream design覆盖 input/escape/output/scrollback/CPU限额、InputSequence、截断marker、OutputSequence与危险escape独立授权。未发现 formal TerminalSession producer/consumer或新运行证据；D59 raw console仅诊断，不能成为用户stdout或 secret采集。单 session的背压/scrub/trusted来源仍须验收，不能因 Focus后置而省略。 |
 | I20 | AuditStream 与标准 Byte stream 的证据分开 | `runtime-native/src/trap.rs:117` 与 IPC router 的 AuditStream 是generation-scoped terminal capsule Drain/Wait，不是字节流的 reader/writer、stdin或 pipeline。新执行16项均为host codec fixture；另外8项复用上一轮 packaging检查并核源码/fixture未变，不计作本轮重新执行。两类都不证明Byte运行闭环。 |
 
-[证据目录](evidence/stream-terminal-20261003/README.md)记录两条实际命令、16个实际测试名与声明、原stdout/stderr、前后源码SHA、8项明确标注复用的旧测试证据、35份Git输入及当前任务快照。本轮专属Cargo target清理前76856KiB，已按确切路径删除。未新增测试、修改Rust/ABI/预算/fixture/启动产物、权威正文或任务完成状态；并行M1设计改动保留并排除提交。
+[证据目录](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/stream-terminal-20261003/README.md)记录两条实际命令、16个实际测试名与声明、原stdout/stderr、前后源码SHA、8项明确标注复用的旧测试证据、35份Git输入及当前任务快照。本轮专属Cargo target清理前76856KiB，已按确切路径删除。未新增测试、修改Rust/ABI/预算/fixture/启动产物、权威正文或任务完成状态；并行M1设计改动保留并排除提交。
 
 本轮确认的下一步仍是原C5门：先固定stream/terminal wire、slots/rights/result、credit/atomic write与artifact预算，再实现对象/Wait/D90闭环、真实UART与trusted session，最后由普通shell消费正式Action launch和并发pipeline。现有静态检查是这些步骤的输入，不能缩小M1“登录后运行普通应用”的要求。

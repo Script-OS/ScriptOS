@@ -17,7 +17,7 @@
 
 ## Validation
 
-测试命令、返回码、原始日志及最终源码指纹见[同名归档](20261006-b1-local-kernel-source.tar.gz)。本轮使用明确合成的九根 SYSTEM/四根 normal 画像，未把重排旧十一根当作 M1 工件。
+测试命令、返回码、原始日志及最终源码指纹见[同名归档](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-normal-workspace-runtime/evidence/20261006-b1-local-kernel-source.tar.gz)。本轮使用明确合成的九根 SYSTEM/四根 normal 画像，未把重排旧十一根当作 M1 工件。
 
 | 门 | 结果 |
 |---|---|

@@ -1,2 +1,0 @@
-RUST_MIN_STACK=67108864
-CARGO_TARGET_DIR=/Users/lordcasser/.codex/worktrees/wait-boundary-review/ScriptOS/target/wait-audit-cargo

@@ -4,14 +4,14 @@
 
 ## 精确更正
 
-原 [manifest](20261010-a3-package-raw-start-retry-manifest.json) 中以下四个 `category` 对当前证据无效，均应解释为 `historical-host33-a3-d5-only`：
+原 [manifest](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-durable-audit-delivery/evidence/20261010-a3-package-raw-start-retry-manifest.json) 中以下四个 `category` 对当前证据无效，均应解释为 `historical-host33-a3-d5-only`：
 
 - `completed-tests-v33.json`
 - `source-inputs-before-tests-v33.json`
 - `source-inputs-after-tests-v33.json`
 - `toolchain-v33.json`
 
-它们真实属于 A3 2.3d.5：633 份源文件、services/shared/kernel/packaging 四套历史 host 运行。原字节、摘要与归档中的事实均保留；它们不参与当前 producer33 的 Host60/635 源绑定。各成员原 bytes/SHA/mode 及更正分类见 [JSON](20261010-a3-package-raw-start-retry-host-generation-correction.json)。
+它们真实属于 A3 2.3d.5：633 份源文件、services/shared/kernel/packaging 四套历史 host 运行。原字节、摘要与归档中的事实均保留；它们不参与当前 producer33 的 Host60/635 源绑定。各成员原 bytes/SHA/mode 及更正分类见 [JSON](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-durable-audit-delivery/evidence/20261010-a3-package-raw-start-retry-host-generation-correction.json)。
 
 ## 当前绑定
 

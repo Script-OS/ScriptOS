@@ -13,11 +13,11 @@
 
 基线 HEAD：`e7c67970b24755fbf7c9c9a45a8db3a25d250f76`。Atlas 已 project(open)→scoped search；缓存覆盖仅2个文件，部分符号位置过期，以物理源码 SHA/行号为准。Luna 只做声明/consumer 盘点及一次既有测试执行，结论由本审计核对。
 
-- [盘点](evidence/lore-store-20261003/inventory.json)：11项 crate Rust/Cargo 文件，3个 integration targets，16个精确属性/fn位置；src 内部测试0项。
-- [执行记录](evidence/lore-store-20261003/test-execution.json)：stable 1.98.1，绝对 cargo/RUSTC/RUSTDOC，显式 `aarch64-apple-darwin` host target，offline、incremental=0、独占 Cargo target。一次执行 RC0，disk=2、E1=6、FS=8；unit/doc各0项，不计为额外测试。27项执行输入前后 SHA 一致。
-- [最终观察](evidence/lore-store-20261003/observations.json)：14个独立 case，真实 unchanged workspace rlib。SectorIo 是4-sector host fixture；rollback 错误经 FsStore 注入，Repo/FsBackend 真实执行。无需注入错误的合法文件/容量路径也触发根误识别。没有 guest、legacy IPC、真实设备、掉电、Flush、页表或授权复验。
-- 初次观察启动被输入断言中止（RC1、0 link/0观察）：并行工作仅更新 plan 的 zinit 参考取舍。保全初始27输入、真实工具返回和 diff，刷新这一个文档后继续；同时修正 runner 对测试 RC 字段的引用，该错误未曾进入执行。首轮13观察 RC0；新增根身份 case 后最终14观察 RC0，重复13项不累加。归档首轮因两个文档行段末尾越界而中止（RC1、未清缓存），修正行段后完成，记录保全。原始日志及两版 observer 源码见[执行归档](evidence/lore-store-20261003/raw-execution.zip)。
-- [最终快照](evidence/lore-store-20261003/raw-inputs.zip)共30输入：27项执行范围，其中 plan 的并行更新已单独记录；另3项正式 VFS/D133/D137上下文在观察之后只读冻结。没有把30项都称为测试时输入。源码/Cargo/consumer字节一致；[编号源码](evidence/lore-store-20261003/source-slices.json)、manifest 与只读 verifier 保全对账。
+- [盘点](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/lore-store-20261003/inventory.json)：11项 crate Rust/Cargo 文件，3个 integration targets，16个精确属性/fn位置；src 内部测试0项。
+- [执行记录](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/lore-store-20261003/test-execution.json)：stable 1.98.1，绝对 cargo/RUSTC/RUSTDOC，显式 `aarch64-apple-darwin` host target，offline、incremental=0、独占 Cargo target。一次执行 RC0，disk=2、E1=6、FS=8；unit/doc各0项，不计为额外测试。27项执行输入前后 SHA 一致。
+- [最终观察](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/lore-store-20261003/observations.json)：14个独立 case，真实 unchanged workspace rlib。SectorIo 是4-sector host fixture；rollback 错误经 FsStore 注入，Repo/FsBackend 真实执行。无需注入错误的合法文件/容量路径也触发根误识别。没有 guest、legacy IPC、真实设备、掉电、Flush、页表或授权复验。
+- 初次观察启动被输入断言中止（RC1、0 link/0观察）：并行工作仅更新 plan 的 zinit 参考取舍。保全初始27输入、真实工具返回和 diff，刷新这一个文档后继续；同时修正 runner 对测试 RC 字段的引用，该错误未曾进入执行。首轮13观察 RC0；新增根身份 case 后最终14观察 RC0，重复13项不累加。归档首轮因两个文档行段末尾越界而中止（RC1、未清缓存），修正行段后完成，记录保全。原始日志及两版 observer 源码见[执行归档](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/lore-store-20261003/raw-execution.zip)。
+- [最终快照](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/lore-store-20261003/raw-inputs.zip)共30输入：27项执行范围，其中 plan 的并行更新已单独记录；另3项正式 VFS/D133/D137上下文在观察之后只读冻结。没有把30项都称为测试时输入。源码/Cargo/consumer字节一致；[编号源码](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/lore-store-20261003/source-slices.json)、manifest 与只读 verifier 保全对账。
 
 本轮没有重复 Power/shutdown 已完成的24项审计；其源码未变。也不重复计入原 Persistent RawStore 101项或 VFS 27项测试。
 

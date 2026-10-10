@@ -8,7 +8,7 @@
 
 Atlas 已先 open 后 scoped search；缓存行号落后，物理源码/SHA 是本轮行号权威，空搜索不证明无 consumer。实际执行原 platform.rs 的18项内建 host tests及原 shared 平台 digest 的3项，均通过；harness 按 path 编译未修改的 parser/state machine，无 runtime stub。额外实际链接同一 harness rlib，进行20个 raw DTB fixtures、一个相邻 RAM 纯 ledger 对照和一个 QEMU export 对照，共22条观察。FrameLedger 按 path 编译原源文件；消费者 projection 是从 frames.rs/alloc/context 逐值抄取的初始化输入，不是执行 frames::init 或发布 runtime POOL。
 
-测试冻结79输入；observer 前另冻 context.rs，80输入全程稳定；最后为解释 trap 错误终局另冻只读 boot_kernel.rs，最终81输入。实际 argv、输出、全部 DTB、源切片及版本记录见[证据清单](evidence/platform-inventory-20261003/manifest.json)。独立 Cargo.lock 的相关第三方/shared 版本与根 lock 一致，blake3=1.8.6；stable host/offline/cache 显式绑定。20项修复 tasks 全未勾选。
+测试冻结79输入；observer 前另冻 context.rs，80输入全程稳定；最后为解释 trap 错误终局另冻只读 boot_kernel.rs，最终81输入。实际 argv、输出、全部 DTB、源切片及版本记录见[证据清单](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/platform-inventory-20261003/manifest.json)。独立 Cargo.lock 的相关第三方/shared 版本与根 lock 一致，blake3=1.8.6；stable host/offline/cache 显式绑定。20项修复 tasks 全未勾选。
 
 ## Task / spec 对账
 

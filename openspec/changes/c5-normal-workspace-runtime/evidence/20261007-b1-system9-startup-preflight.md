@@ -53,7 +53,7 @@ Package verifier 内部 Vec 仍会增加 backing，host verifier 和 NativeHeap 
 
 ## 交付
 
-同目录 [归档](20261007-b1-system9-startup-preflight.tar.xz) 为10120496B，SHA256 `d9f27d651dd3d3a261fd5782eedf0ee3309ca89d9d73fcf58d88db2c02800749`。3628个 payload 全部重读核验，1723个regular成员（含索引）、1906个内部hardlinks；payload index SHA256 `45c7fba9f269a78965e996e33fd8df6fe28fa2dcb7f80ccd53ab544e42d36504`。
+同目录 [归档](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-normal-workspace-runtime/evidence/20261007-b1-system9-startup-preflight.tar.xz) 为10120496B，SHA256 `d9f27d651dd3d3a261fd5782eedf0ee3309ca89d9d73fcf58d88db2c02800749`。3628个 payload 全部重读核验，1723个regular成员（含索引）、1906个内部hardlinks；payload index SHA256 `45c7fba9f269a78965e996e33fd8df6fe28fa2dcb7f80ccd53ab544e42d36504`。
 
 先验证before-cleanup归档（10120792B，SHA256 `1e459e31d88acb48624218f2235b4400e583d8c54cd98d93b46430a5e109d405`），再删除唯一owned target：2230文件、1127776956逻辑bytes，无任何证据inode与target共用。九个Native executable、三个实际host test executable、54工件/facts、三份冻结源码、generated输入和1464原Cargo metadata继续保留；foreign target/worktree未清理。清理后可用磁盘约24GiB。
 

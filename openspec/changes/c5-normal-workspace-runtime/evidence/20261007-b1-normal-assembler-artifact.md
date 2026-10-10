@@ -46,7 +46,7 @@
 
 独立 NoCargo review 接受本有限制品前置。最终 source/gate 绑定35项、actual ELF/产出字节65项均通过（这些是只读检查数，不是新产品测试数）；不独立重算 Ready/BLAKE3 或验签。冻结leaf37个文件/1011188 logical B，两轮54个path/kind/mode/bytes/SHA条目全等；Root复制前后与本项副本全等。freeze SHA-256 `7c22c9e49b138d829f6c5991daf7c0cd33cf37e4c30d34f8e15b276c8d425783`，actual-byte readback SHA `0b4c2ec890efb108f15a2eea2a52d713c5406881c53efc4feb8eaa83ee0c799d`。冻结review保留原字节；准确ignored范围以本记录为准：常规suite的17项包含新paired用例，该用例随后单独执行，其余16项本轮未执行。
 
-[归档](20261007-b1-normal-assembler-artifact.tar.xz) 为8970648B，SHA-256 `61c26e08103dbe3716aa776a7a9f656b061354ef74e2c36cc64584c1c0b62876`；4020个payload、2889个内容+mode内部hardlinks逐实际member核验，manifest SHA `aab7fa2ccbde03549f122b6a1db05fee2959e1fa8dcfd9799e6d343beca244fb`。输入五快照、实际binaries/ELFs/parts、执行前drivers/SHA/argv/env、原stdout/stderr与独立review均保留。
+[归档](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-normal-workspace-runtime/evidence/20261007-b1-normal-assembler-artifact.tar.xz) 为8970648B，SHA-256 `61c26e08103dbe3716aa776a7a9f656b061354ef74e2c36cc64584c1c0b62876`；4020个payload、2889个内容+mode内部hardlinks逐实际member核验，manifest SHA `aab7fa2ccbde03549f122b6a1db05fee2959e1fa8dcfd9799e6d343beca244fb`。输入五快照、实际binaries/ELFs/parts、执行前drivers/SHA/argv/env、原stdout/stderr与独立review均保留。
 
 553份Cargo dep-info/fingerprint是清理前own target的联合快照，不是逐process include追踪；external registry/sysroot不宣称hermetic。原host smoke tests自行删除的临时编译源码未额外保留；本项generated paired inputs与实际Native artifacts明确保全。归档验证后仅删除own target984文件/431910069 logical B，没有evidence inode重合，payload前后全等；冻结payload不再修改，cleanup/提交回执在仓库外。此前已提交E9/E10/E11/E12 evidence副本经原manifest和committed archive精确核对后清理，外围回执保留。
 

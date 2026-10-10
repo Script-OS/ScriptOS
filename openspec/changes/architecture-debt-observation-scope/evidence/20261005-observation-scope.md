@@ -13,7 +13,7 @@ PID exclusions are token-level. On `crates/boot/run.sh` only `ECHO_PID`, `TAIL_P
 
 The two raw exclusions are exact explanatory comment lines: `crates/hivebase/src/boot_block.rs` describes a coherent HPA-backed mapping without request-engine authority, and `crates/sos-kernel/src/boot_materializer.rs` says a GPA in `BootResidentPageFact` is a verified historical fact rather than backing authority. Neighboring code and all other matching lines remain observed. The two category baselines are not raised; PID is set to the projected original input (800), and raw stays at its prior 610. The current projection therefore remains over baseline by 8 and 14 lines respectively.
 
-The complete excluded source-line text and its physical-line multiplicity for each frozen input are listed in [`exclusions.tsv`](exclusions.tsv). The zip census retains the full historical/current eligible source trees and original-rule details output; replaying the checker with this rule subtracts only the listed source lines.
+The complete excluded source-line text and its physical-line multiplicity for each frozen input are listed in [`exclusions.tsv`](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/architecture-debt-observation-scope/evidence/exclusions.tsv). The zip census retains the full historical/current eligible source trees and original-rule details output; replaying the checker with this rule subtracts only the listed source lines.
 
 ## Positive and negative shim
 

@@ -1,1 +1,0 @@
-RUST_MIN_STACK=67108864 CARGO_TARGET_DIR=/Users/lordcasser/.codex/worktrees/buffer-custody-review/ScriptOS/target/buffer-d130-formal-stack-audit-cargo cargo test -p sos-kernel --lib --features c4-memory-import lifecycle::tests::d130_j_pte_attachment_bijection_failures_are_effect_free -- --exact --nocapture

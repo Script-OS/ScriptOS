@@ -1,7 +1,0 @@
-
-running 2 tests
-test boot_generation_ledger::runtime_gate_tests::install_boot_fault_reply_key_rejects_bad_reads_without_poisoning_retry ... ok
-test boot_generation_ledger::runtime_gate_tests::install_boot_fault_reply_key_is_one_shot_and_requires_canonical_entropy_root ... ok
-
-test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 1089 filtered out; finished in 0.01s
-

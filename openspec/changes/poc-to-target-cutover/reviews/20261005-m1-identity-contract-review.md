@@ -2,7 +2,7 @@
 
 本轮沿 `c5-normal-workspace-runtime` 的 B1、`c5-native-application-launch` 的 F1，核对 D139、启动格式和实际身份消费者。确认两处 B1 草稿合同需要调整：normal 的物理设备授予限制，以及稳定 machine policy 与逐代启动来源承诺的分层。均交回原 B1 项目处理；Root 没有修改生产源码。普通 SYSTEM 启动、九个 raw domain 和两 VM 消费者仍是未交付的原任务，不能用新画像结构或旧 C4 证据代签。
 
-固定基线为 `7f0d6d1a7cddf5609c92f8c448c0dd691c1b83fc`。实现方并行修改 `crates/shared/src/boot_policy.rs`；本报告区分 Git 基线、草稿快照和最终候选，不把不同时间的 worktree 拼成一次测试输入。冻结文件及验证边界见[独立证据](evidence/m1-identity-contract-review-20261005/README.md)。
+固定基线为 `7f0d6d1a7cddf5609c92f8c448c0dd691c1b83fc`。实现方并行修改 `crates/shared/src/boot_policy.rs`；本报告区分 Git 基线、草稿快照和最终候选，不把不同时间的 worktree 拼成一次测试输入。冻结文件及验证边界见[独立证据](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/m1-identity-contract-review-20261005/README.md)。
 
 ## 按 task 和 spec 对账
 

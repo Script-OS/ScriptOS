@@ -42,7 +42,7 @@ RV64 `--lib` check通过。为了检查修改进入正式 kernel artifact，后�
 
 ## 交付及限制
 
-[manifest](evidence/start-stack-binding-20261004/manifest.json)记录全部输入/实际命令、独立字面清单、scope、publication和清理收据。Luna原inventory的assertion formatter曾把字符用空格连接，已按冻结Rust物理slice修正55条，源SHA不变；它只承担清单，不执行tests或替代审计判断。定位过程中不存在文件/路径猜测与截断读取另记在notes，它们不是OS测试失败。
+[manifest](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/start-stack-binding-20261004/manifest.json)记录全部输入/实际命令、独立字面清单、scope、publication和清理收据。Luna原inventory的assertion formatter曾把字符用空格连接，已按冻结Rust物理slice修正55条，源SHA不变；它只承担清单，不执行tests或替代审计判断。定位过程中不存在文件/路径猜测与截断读取另记在notes，它们不是OS测试失败。
 
 本轮没有新确认finding或新OpenSpec实体，没有产品源码改动。可以确认的是这组冻结修正的限定静态合同与host回归；原owner提交、原任务回填和所需完整正式门完成后，才能更新change关闭状态。运行后是否可登录、进入shell、执行含`/app`和`/deps`的普通应用，仍需M1原实施链在同一正式guest中验收。
 

@@ -1,2 +1,0 @@
-panic_records=1
-Observed panic: fault::fault_ipc_tests::prepared_terminal_requires_frozen_domain_and_consumes_exact_pending_record, crates/sos-kernel/src/fault.rs:11028. Semantics: catch_unwind asserts a terminal commit before D90 freeze panics on AddressSpaceFaultPhase::Frozen; pending fault remains, then exact D90 thread set is frozen and a held prepared terminal is committed once.

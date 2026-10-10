@@ -1,6 +1,0 @@
-CARGO_TARGET_DIR=/Users/lordcasser/workspace/projects/ScriptOS/target/fault-dispatch-audit-owned-cargo RUST_MIN_STACK=67108864 cargo test -p sos-kernel --lib --features c4-memory-import fault::tests::fault_pull_retains_trap_until_receive_commit_and_delivers_once -- --exact --nocapture
-start_utc=2026-10-02T21:26:43Z
-end_utc=2026-10-02T21:27:00Z
-rc=0
-actual_test_name=fault::tests::fault_pull_retains_trap_until_receive_commit_and_delivers_once
-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1090 filtered out; finished in 0.00s

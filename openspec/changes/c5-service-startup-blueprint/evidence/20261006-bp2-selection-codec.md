@@ -41,7 +41,7 @@ selection 使用 `SOSBSL01`/version1/128 bytes，绑定非零 StoreId、stable W
 
 归档保存92个实际 compiler depfile/fixture/Cargo 仓库输入（2919891 bytes）、13份 depfile、三份最终及初版源码、初版规范、完整日志/命令/toolchain、四份新规格/进度快照、六份权威来源、tracked diff 和完整新增源码。39个 external compiler/registry 输入只保留 hash；0 missing/generated，test binaries 仅保留 size/hash。固定归档收据列于下方；本外层收据不纳入归档，避免自引用。
 
-[归档](20261006-bp2-selection-codec.tar.xz) 为861112 bytes，SHA-256 `83467c7bd277366452602ce1449bf44cc6302e519108455fde33ae1619ed052a`；143个文件成员，含142个 indexed payloads（5152606 bytes）及一份成员索引。全成员 size/hash 读回通过，92个 compiler 仓库输入与四份进度/规格快照逐字节核对当前 checkout。
+[归档](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-service-startup-blueprint/evidence/20261006-bp2-selection-codec.tar.xz) 为861112 bytes，SHA-256 `83467c7bd277366452602ce1449bf44cc6302e519108455fde33ae1619ed052a`；143个文件成员，含142个 indexed payloads（5152606 bytes）及一份成员索引。全成员 size/hash 读回通过，92个 compiler 仓库输入与四份进度/规格快照逐字节核对当前 checkout。
 
 最终独立 Luna archive QA 为0项发现，核全部成员、92个仓库输入、三份最终源码、四份快照、六份权威来源、各命令日志、SYSTEM-only 修正及清理 receipt；初版236结果没有计入最终验收。提交前 HEAD/index CAS 与全部 compiler 仓库输入仍全等。
 

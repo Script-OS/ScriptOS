@@ -1,7 +1,0 @@
-
-running 2 tests
-test seed_validation_and_publication_are_atomic ... ok
-test seeded_images_remount_and_verify_objects_refs_and_open_session ... ok
-
-test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 17.27s
-

@@ -43,7 +43,7 @@ Root 从固定 Git commit 提取 Cargo、crates、machines、targets 共 644 份
 
 实施方的[收据](../../c5-native-application-launch/evidence/20261006-f1-static-deployment-realms.md)另记录完整 packaging 34 组、374 次 passed、12 ignored；这些是转引结果，不与 Root 111 项相加。原失败编译、canonical ordinal、golden prefix 和 rustdoc E0514 日志保留。640 项测试快照与 Root 644 项 Git 冻结范围不同；完整测试后只同步三行旧 User-only doc comment，实际差异及测试/最终 SHA 单独保全，不能声称所有最终 bytes 均参加了实施方那次完整测试。
 
-Root 的[证据清单](evidence/f1-static-realm-20261006-manifest.json)和[归档](evidence/f1-static-realm-20261006.tar.gz)保存执行、644 项源指纹、23 个审阅接点、原 owner 字节对照、fixture 实际 EntryContract 字节检查、实施证据逐成员复核及 cleanup。归档逐成员回读通过后，仅删除本轮独占 frozen checkout/Cargo target，未动共享或其他 agent 目录。报告本身在 Git 中，不在 archive 内；其文字修订不会改变 archive。
+Root 的[证据清单](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/f1-static-realm-20261006-manifest.json)和[归档](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/f1-static-realm-20261006.tar.gz)保存执行、644 项源指纹、23 个审阅接点、原 owner 字节对照、fixture 实际 EntryContract 字节检查、实施证据逐成员复核及 cleanup。归档逐成员回读通过后，仅删除本轮独占 frozen checkout/Cargo target，未动共享或其他 agent 目录。报告本身在 Git 中，不在 archive 内；其文字修订不会改变 archive。
 
 ## 未关闭的原任务
 

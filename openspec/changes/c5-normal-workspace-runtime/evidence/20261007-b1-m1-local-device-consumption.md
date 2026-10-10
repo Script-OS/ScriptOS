@@ -24,7 +24,7 @@
 
 656 repo输入冻结，除本runtime外compiler相关repo字节精确fixed01f。final72 raw depfiles/1036项target-state union（177repo/859外部hash-only），red49/521（177repo/344外部hash-only），missing均0；包括初始no-run的缓存依赖状态，不是进程读文件trace。最终runtime910153B/SHA256 `94e1ae187b331a0508364d75561971093d7ec6210374cd382e67f355ed6bf1dc`。M1实际exe49800216B/`57b041e72378cb927eaa37a2892d6d5a26b428ba991b4a1f25a5ac21982b18c4`，默认41083720B/`70be8eedaf3ac589c73bfb14495acc7ca66c46f9c0bbc424eabebf3ecaf02417`，RV64lib23011718B/`b2bebd4a999298263a13fc12bd4babfa1b69d423ef9bb1b80da8b8e75803e83c`。
 
-[完整输入、实际binary、日志及逐成员manifest](20261007-b1-m1-local-device-consumption.tar.xz)保存fixed/final/red源码、raw deps、版本、23 green/2 expected-red执行、scope核对和fixed01f独立parent验收。只关闭2.3.2.4；whole2.3.2剩余Start/Invocation Block/RNG shape、Receive RNG descriptor重核、Reply decode、Entropy WaitMany的同源合同完整清点仍待交付，再决定关闭条件。完整source/producer/resource/2.5与两个guest继续分别验收。
+[完整输入、实际binary、日志及逐成员manifest](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-normal-workspace-runtime/evidence/20261007-b1-m1-local-device-consumption.tar.xz)保存fixed/final/red源码、raw deps、版本、23 green/2 expected-red执行、scope核对和fixed01f独立parent验收。只关闭2.3.2.4；whole2.3.2剩余Start/Invocation Block/RNG shape、Receive RNG descriptor重核、Reply decode、Entropy WaitMany的同源合同完整清点仍待交付，再决定关闭条件。完整source/producer/resource/2.5与两个guest继续分别验收。
 
 两项OpenSpec strict校验RC0。保全制品、hash、日志、输入和raw deps后，仅清理本项Cargo target：723文件、749998242 logical B/770195456 allocated B（约735MiB）；未清理reviewer或其他agent目录。
 

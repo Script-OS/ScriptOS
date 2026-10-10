@@ -1,7 +1,0 @@
-
-running 2 tests
-test credential_boot_contract_has_exact_five_handles_and_profiles ... ok
-test credential_ready_digest_matches_independent_canonical_preimage ... ok
-
-test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
-

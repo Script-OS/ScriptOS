@@ -14,6 +14,9 @@ context: |
   只能推进当前 ActiveBatch，先核对切片前置门，不能按 P0–P8 目录顺序重做历史任务或提前开后置任务。
   切片勾选必须同时回填 plan 的当前状态与证据，不能把 host checkpoint 当 QEMU 或完整任务 VERIFIED。
   当前窗口清单完成后先核对 phase exit 并更新下一窗口，不代表 umbrella 已完成或可以归档。
+  只允许在本项目目录或 /tmp 下创建目录；原始执行产物放 target/evidence/<run-id>/ 或 /tmp，不提交到 OpenSpec。
+  禁止在其他路径新建 evidence、构建树或输入副本；及时清理不再使用或不再提供参考的过程件。
+  仓库只保存简洁验收摘要、可复现命令和必要回归测试；保留范围与清理规则见 openspec/dev/testing.md §6。
 
 operations:
   apply:

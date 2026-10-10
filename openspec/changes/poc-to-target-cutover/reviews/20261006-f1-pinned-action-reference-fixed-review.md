@@ -49,7 +49,7 @@ peer 归档 **1178840 bytes**，SHA-256 `6fdd4b0caa988c06a41a42811abdc5aa48114c9
 
 peer 的 11 个实施 Rust 文件 scoped formatter RC=0；`lib.rs` 整文件与固定父提交 formatter 同 RC=1，均为既有模块排序差异。本片仅新增模块注册，未改无关排序；该证据不等于全仓 formatting 通过。F1/BP1/umbrella strict 与 tracked diff 门按 peer 收据保存。
 
-Root 命令、原 stdout/stderr、工具版本、固定输入、逐项盘点、runtime 接点、归档 QA 与清理收据见 [清单](evidence/f1-pinned-action-reference-fixed-20261006-manifest.json) 和 [证据包](evidence/f1-pinned-action-reference-fixed-20261006.tar.gz)。先逐文件保全和归档回读，再清理本轮独占 Cargo/temp；不清理共享或 peer 缓存，受保护启动私钥访问为 0。
+Root 命令、原 stdout/stderr、工具版本、固定输入、逐项盘点、runtime 接点、归档 QA 与清理收据见 [清单](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/f1-pinned-action-reference-fixed-20261006-manifest.json) 和 [证据包](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/f1-pinned-action-reference-fixed-20261006.tar.gz)。先逐文件保全和归档回读，再清理本轮独占 Cargo/temp；不清理共享或 peer 缓存，受保护启动私钥访问为 0。
 
 ## 继续原项目
 

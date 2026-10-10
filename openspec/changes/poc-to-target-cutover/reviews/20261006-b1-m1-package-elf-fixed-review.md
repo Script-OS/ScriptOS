@@ -52,6 +52,6 @@ Root 初次准备脚本的模块、feature、摘要/目录/host配置等七项�
 
 删除前逐member验证的是中间归档：6087566B、SHA256 `88935603425de2ba9faf39c58195b1df41b2550943ced991c90e4da0d8254ff0`，1061 members/1060 indexed payloads。清理后追加 `owned-cleanup-receipt.json`，再重打包为下列最终归档并全员读回；不宣称最终tar已在删除前存在。清理严格匹配Root自有 `/tmp/scriptos-root-b1-m1-package-elf-review-20261006-b421e28cd191` 的1572个唯一file inode。移除 625280309 logicalB / 629444608 allocatedB（约600MiB），其中Cargo 613356789 logicalB；foreign target删除0、私钥访问0、产品改动0、formal/QEMU命令0。没有留运行中的Root Cargo session。
 
-[固定证据归档](../evidence/b1-m1-package-elf-fixed-20261006.tar.gz)：6087995B，SHA256 `5cff60293e263b1a9606619aa9b9ba28df649169b98124eee458e7594468470d`，1062 members/1061 indexed payloads，25011577 payloadB，全员逐字节读回相等。[机器索引](../evidence/b1-m1-package-elf-fixed-20261006-manifest.json)关联本报告、固定输入、命令与清理事实。报告/索引、归档后的最终QA及发布/goal进度收据不嵌入此tar，避免自引用；原Cargo/ELF/输入/工具错误与清理收据均已保存。
+[固定证据归档](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/evidence/b1-m1-package-elf-fixed-20261006.tar.gz)：6087995B，SHA256 `5cff60293e263b1a9606619aa9b9ba28df649169b98124eee458e7594468470d`，1062 members/1061 indexed payloads，25011577 payloadB，全员逐字节读回相等。[机器索引](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/evidence/b1-m1-package-elf-fixed-20261006-manifest.json)关联本报告、固定输入、命令与清理事实。报告/索引、归档后的最终QA及发布/goal进度收据不嵌入此tar，避免自引用；原Cargo/ELF/输入/工具错误与清理收据均已保存。
 
 本次是持续OS审计的一个完成片，不是整OS目标完成，也不以局部测试清单代替实际登录、shell和 `/app`、`/deps` 验收。

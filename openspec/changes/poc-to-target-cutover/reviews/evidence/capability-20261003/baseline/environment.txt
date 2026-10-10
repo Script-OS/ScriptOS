@@ -1,5 +1,0 @@
-HEAD=d12b3a52d53afb1f59f99b198c56a77f148952c5
-rustc=rustc 1.98.1 (48a229cea 2026-09-01) (Homebrew)
-cargo=cargo 1.98.1 (797e8a9bc 2026-08-05) (Homebrew)
-CARGO_TARGET_DIR=/Users/lordcasser/workspace/projects/ScriptOS/target/capability-audit-owned-cargo
-RUST_MIN_STACK=67108864

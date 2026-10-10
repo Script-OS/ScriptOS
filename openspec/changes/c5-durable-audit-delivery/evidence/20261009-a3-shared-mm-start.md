@@ -22,6 +22,6 @@ Root完整核producer/dep-info/includes/实际ELF及资源门，68个实际publi
 
 ## 封存结果
 
-Root archive-v3实际RC0：450个regular成员、压缩32924138字节，单片小于40MiB；[manifest](20261009-a3-shared-mm-start-manifest.json) SHA256 `63c44b0424a2cf07432656e5548c73c6e03cf31d46f35814e81b17bef3ea0a7a`。重拼SHA、全部member大小/mode/SHA、gzip EOF/CRC及源/确切依赖after稳定全部通过，临时完整tar已删除。v1/v2因复用metadata的嵌套字段形状错误在封存前停止，原runner及实际失败记录均保留，未改产品门或既有归档。归档中的本说明为封存前版本，此结果后附。
+Root archive-v3实际RC0：450个regular成员、压缩32924138字节，单片小于40MiB；[manifest](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-durable-audit-delivery/evidence/20261009-a3-shared-mm-start-manifest.json) SHA256 `63c44b0424a2cf07432656e5548c73c6e03cf31d46f35814e81b17bef3ea0a7a`。重拼SHA、全部member大小/mode/SHA、gzip EOF/CRC及源/确切依赖after稳定全部通过，临时完整tar已删除。v1/v2因复用metadata的嵌套字段形状错误在封存前停止，原runner及实际失败记录均保留，未改产品门或既有归档。归档中的本说明为封存前版本，此结果后附。
 
 独立归档门实际RC0：1801固定输入三读稳定，450 regular/449 payload全SHA/mode/size，压缩32924138/解压243384320及MEMBERS、重拼SHA、gzip EOF/CRC全部一致。F1/A3/A2确切整流及所选633源码、66 allowed public库、1 public FW核过，两项public libpkcs8在metadata/open前按名过滤；当前634源再次全读并与host39一致。report732499字节，SHA256 `2be4ba822bb2e90606738639ea95784607258c09bfcb89c260f8250de3314bea`；reader16683字节，SHA256 `6acf37b97c6abb5363810a9b77929200f4bc45d44db77068c1bb7950a3d7b251`。Root完整读取两者确认固定SHA与metadata稳定。此门后附，不重写sealed archive；不代签d9或Native20动态恢复。

@@ -1,6 +1,0 @@
-CARGO_TARGET_DIR=/Users/lordcasser/workspace/projects/ScriptOS/target/vm-audit-owned-cargo RUST_MIN_STACK=67108864 cargo test -p sos-kernel --lib --features c4-memory-import vm::tests:: -- --nocapture
-CARGO_TARGET_DIR=/Users/lordcasser/workspace/projects/ScriptOS/target/vm-audit-owned-cargo
-RUST_MIN_STACK=67108864
-start_utc=2026-10-02T20:48:19Z
-end_utc=2026-10-02T20:48:38Z
-rc=0

@@ -27,7 +27,7 @@ Git 基线为 `110e996afde31eeb5aef4fdb4823fdbba296f8ec`。五个最终 Rust 文
 
 ## 保全与磁盘
 
-[固定归档](20261006-b1-raw-provider-domains.tar.xz)：1526256 bytes，SHA-256 `2a95347aa88e9ff0593f8da092b6b915603f50d8c86d339221335ac4e801f5a6`，383个文件成员，含382个indexed payloads（12733295 bytes）及成员索引；全部size/hash读回全等。归档不含本外层收据，避免自引用。
+[固定归档](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-normal-workspace-runtime/evidence/20261006-b1-raw-provider-domains.tar.xz)：1526256 bytes，SHA-256 `2a95347aa88e9ff0593f8da092b6b915603f50d8c86d339221335ac4e801f5a6`，383个文件成员，含382个indexed payloads（12733295 bytes）及成员索引；全部size/hash读回全等。归档不含本外层收据，避免自引用。
 
 保全187个仓库输入5599928 bytes、105份depfile、884个external hash-only输入和两份实际生成的profile源码，最终missing=0。原packaging测试会删除临时crate；为完整保全编译输入，以独占TMPDIR重跑同一完整lib，并在原cleanup前保存两份源码与Cargo文件，结果157/0/11不变；depfile的相对src路径按原嵌套crate cwd解读，macOS /tmp→/private/tmp正规化，映射单独记录。其余Cargo binaries只留size/hash，实际两个ELF和十个完整工件部件保留。
 

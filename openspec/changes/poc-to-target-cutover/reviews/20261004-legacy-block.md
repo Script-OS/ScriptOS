@@ -56,7 +56,7 @@
 
 ## 交付与复验
 
-[证据目录](evidence/legacy-block-20261004/manifest.json)保存冻结输入、原命令stdout/stderr、4项census、10条观察、两份metadata consumer、原库RV64汇编、首次preflight中止说明、候选退役映射、严格验证及独占缓存清理记录。只读验证：
+[证据目录](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/legacy-block-20261004/manifest.json)保存冻结输入、原命令stdout/stderr、4项census、10条观察、两份metadata consumer、原库RV64汇编、首次preflight中止说明、候选退役映射、严格验证及独占缓存清理记录。只读验证：
 
 ```sh
 python3 openspec/changes/poc-to-target-cutover/reviews/evidence/legacy-block-20261004/verify.py

@@ -16,7 +16,7 @@ Source59 / producer32 的114个公开事件绑定 exact 父 ContentRange query�
 - 原strict SYSTEM9首次：实际RC0，436.932702292秒，21事件、roles1..8/11九个canonical Ready Success和额外restore/finish；GDB0、非timeout、输入事实前后相等。Root用同一真实machine manifest及原strict reducer复核，原driver字节未改。JSON输入前后序列化顺序不同，解析后的完整fact对象相等，未称文件字节相等。
 - 全68个实际host依赖完整核字节/模式，复用原保留文件；保护产物稳定后移除本轮独占target，2713文件 / 1,600,238,709字节。外部100MiB Raw盘保留为完整hash引用，不复制进归档。
 
-命令、真实工具RC/会话/终结chunk、固定源码、实际工件、原失败trace与当前首次门见[可移植验证记录](20261010-a3-package-raw-start-retry.json)及其manifest/archive。UNRUN归档候选选错旧HS19/旧review的行由Root在独立版本删除并绑定当前stack-v1；原候选保留。Root strict读回准备的list/dict及JSON顺序断言错误保留，原guest不受影响且未重跑。
+命令、真实工具RC/会话/终结chunk、固定源码、实际工件、原失败trace与当前首次门见[可移植验证记录](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-durable-audit-delivery/evidence/20261010-a3-package-raw-start-retry.json)及其manifest/archive。UNRUN归档候选选错旧HS19/旧review的行由Root在独立版本删除并绑定当前stack-v1；原候选保留。Root strict读回准备的list/dict及JSON顺序断言错误保留，原guest不受影响且未重跑。
 
 ## 验收范围
 

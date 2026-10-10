@@ -1,8 +1,0 @@
-
-running 3 tests
-test tests::bootstrap_retry_can_succeed_on_the_fourth_attempt ... ok
-test tests::bootstrap_retry_propagates_fatal_error_immediately ... ok
-test tests::bootstrap_retry_exhaustion_has_no_fifth_attempt_or_final_yield ... ok
-
-test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 198 filtered out; finished in 0.00s
-

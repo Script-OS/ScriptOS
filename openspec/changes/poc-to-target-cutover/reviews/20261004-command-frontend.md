@@ -58,4 +58,4 @@ Atlas遵循 project(open)与限定文件查询；RawVaMem和PM writer的缓存�
 
 F1语言判断依照 [read_volatile](https://doc.rust-lang.org/stable/core/ptr/fn.read_volatile.html) 与 [from_raw_parts](https://doc.rust-lang.org/stable/core/slice/fn.from_raw_parts.html) 的公开安全契约；外部I/O的volatile例外也要求有效且不trap，借用必须满足实际存储条件。本轮没有执行错误地址、已释放存储、别名违规、真实guest或QEMU。
 
-完整冻结源码、测试实名、原执行失败/成功日志、两份编译见证、safe补全和PM模拟观察、独立对账、严格校验与专属缓存清理记录见[证据manifest](evidence/command-frontend-20261004/manifest.json)。[verify.py](evidence/command-frontend-20261004/verify.py)只核历史证据；追加 `--current` 可核当前源码/foreign与本轮文档。三项目10项修复任务全部未勾选；其他设计改动保留，不重签启动后登录、shell、普通应用及 `/app`/`/deps` 成功运行。
+完整冻结源码、测试实名、原执行失败/成功日志、两份编译见证、safe补全和PM模拟观察、独立对账、严格校验与专属缓存清理记录见[证据manifest](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/command-frontend-20261004/manifest.json)。[verify.py](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/command-frontend-20261004/verify.py)只核历史证据；追加 `--current` 可核当前源码/foreign与本轮文档。三项目10项修复任务全部未勾选；其他设计改动保留，不重签启动后登录、shell、普通应用及 `/app`/`/deps` 成功运行。

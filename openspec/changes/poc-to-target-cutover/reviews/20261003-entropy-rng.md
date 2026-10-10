@@ -27,6 +27,6 @@
 | E21 | CryptoReady不替代enrollment/login或普通consumer | tasks5.4/5.7只有Credential恢复控制面、十一根与CryptoReady；C5trusted activation要真实secure entropy enrollment/rotation，已存verifier登录不误加CryptoReady前置。ordinary Native/WASI的零长度本地成功、non-idempotent wrapper、dedicated window与 `/app`/`/deps`执行仍由后续tasks闭合。本轮没有签名、QEMU、登录或app运行。 |
 | E22 | 实际执行与清单分开 | 六条实际命令选中并通过40项：24 core（含1deterministic/3KAT）、5 codec、6Entropy helper、1include_str source assertion、4transport helpers；0failed/ignored/零选。清单40条是声明，初始shared模块限定名元数据已修正并保留原件。没有新生产测试、ABI、manifest/lock、权威正文或完成勾选。 |
 
-[证据目录](evidence/entropy-rng-20261003/README.md)保存完整argv/env/UTC/RC、实际名称、原stdout/stderr、40个声明的物理fn行、Git输入/工作任务快照、两项事实摘录、独立strict校验和readonly verifier。专属 Cargo target 清理前451272KiB，日志归档后已删除；并行M1设计改动保留并排除提交。
+[证据目录](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/entropy-rng-20261003/README.md)保存完整argv/env/UTC/RC、实际名称、原stdout/stderr、40个声明的物理fn行、Git输入/工作任务快照、两项事实摘录、独立strict校验和readonly verifier。专属 Cargo target 清理前451272KiB，日志归档后已删除；并行M1设计改动保留并排除提交。
 
 本轮没有发现并确认新的 DRBG 输出错误。上述一处拒绝分类与一处文档问题保持独立，未混入C5消费者或改动完整架构。旧启动根服务证明与新host结果均不替代“启动后登录、进入shell、运行普通应用”的验收。

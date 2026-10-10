@@ -46,7 +46,7 @@
 
 早期误用 Homebrew rustfmt edition2024，递归触及两个相邻 anonymous 模块。错误命令、diff 和恢复记录保全；只撤销经归属核对的两个纯格式 diff。最终使用 stable edition2021、skip_children=true；相邻模块产品字节未修改。
 
-[完整证据包](20261006-process-observation.tar.xz)为 11978528 字节，SHA-256 `bfde1723a2435fa631dc29bbe65eccb3fb2d9640e11bf0bb370defd7db590417`。905 个文件成员，904 个 manifest 项逐项读取验证 length/SHA；645 份最终 build-tree source 与 3 份变更文档副本和工作树相同。动态保全的 derived 快照另标注边界，完整门以原脚本日志和实际 ELF 为依据。
+[完整证据包](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/process-observation-final-close-integrity/evidence/20261006-process-observation.tar.xz)为 11978528 字节，SHA-256 `bfde1723a2435fa631dc29bbe65eccb3fb2d9640e11bf0bb370defd7db590417`。905 个文件成员，904 个 manifest 项逐项读取验证 length/SHA；645 份最终 build-tree source 与 3 份变更文档副本和工作树相同。动态保全的 derived 快照另标注边界，完整门以原脚本日志和实际 ELF 为依据。
 
 已清理本任务专属 Cargo target：4522 个文件、2572262696 逻辑字节，路径确认消失；共享 target 未动，清理后约 41 GiB 可用。早期误格式化后的本片未提交 lifecycle 草稿曾重建，已提交的 OwnCall guard 保留；最后所有验证使用同一冻结生命周期源码。
 

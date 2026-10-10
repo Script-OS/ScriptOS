@@ -1,3 +1,0 @@
-   Compiling virtio-mmio-core v0.1.0 (/Users/lordcasser/workspace/projects/ScriptOS/crates/virtio-mmio-core)
-    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.11s
-     Running unittests src/lib.rs (target/device-irq-dma-root-owned-cargo/debug/deps/virtio_mmio_core-ed6f71796dbbb430)

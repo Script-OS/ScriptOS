@@ -43,4 +43,4 @@ runtime 为 919271B，SHA256 `10817e56c541143ba735a172db429c5a713965d1f9ce07eda1
 
 保全后只删除本片 `/tmp/scriptos-b1-m1-entropy-wait-target-20261007`：723 文件、750195085 logical bytes、770523136 allocated bytes（约735MiB）。foreign/reviewer target 保留；APFS snapshot/shared allocation 不保证等量物理回收，清理后盘余约29GiB。
 
-归档 [20261007-b1-m1-entropy-wait-and-index-coverage.tar.xz](20261007-b1-m1-entropy-wait-and-index-coverage.tar.xz)：31363572B，SHA256 `c1e2e45a71b7f1630f56f60df2dcd6a8613e57389c3c9c68774eb173eb4e256e`；542 regular members / 541 payload files / 204590044 payload bytes。所有成员逐字节回读并核 manifest。两项 strict OpenSpec 与 owned diff-check RC0。
+归档 [20261007-b1-m1-entropy-wait-and-index-coverage.tar.xz](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-normal-workspace-runtime/evidence/20261007-b1-m1-entropy-wait-and-index-coverage.tar.xz)：31363572B，SHA256 `c1e2e45a71b7f1630f56f60df2dcd6a8613e57389c3c9c68774eb173eb4e256e`；542 regular members / 541 payload files / 204590044 payload bytes。所有成员逐字节回读并核 manifest。两项 strict OpenSpec 与 owned diff-check RC0。

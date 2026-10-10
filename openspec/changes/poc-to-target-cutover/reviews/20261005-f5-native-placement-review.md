@@ -2,7 +2,7 @@
 
 固定产品提交：`3f6dfe8b5f7f8511f755d74fd2ae6d4593fa8739`。本轮通过局部 API/失败边界/实际 checked ELF corpus 复验，未确认新增产品缺陷。[原立方扫描发现](20261005-native-closure-geometry-review.md)的 host API 部分已修复；[F5 tasks 3.1](../../c5-native-application-launch/tasks.md)仍开放，实际 ordinary loader、MM Prepared、guest 和资源/截止时间合同尚未验收。
 
-本轮仅新增 review、[清单](evidence/f5-native-placement-20261005-manifest.json)与[归档](evidence/f5-native-placement-20261005.tar.gz)。固定规格与实现方证据为 [recipe 合同](../../../../docs/interfaces/storage-formats/native-load-recipe-v1.0.md)、[implementation plan](../../c5-native-application-launch/implementation-plan.md)、[共同 assembly/launch 设计](../assembly-identity-design.md)和[局部交付](../../c5-native-application-launch/evidence/20261005-f5-native-placement.md)。不改产品、不引入新 owner/cache/quota，也不勾选 runtime 任务。
+本轮仅新增 review、[清单](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/f5-native-placement-20261005-manifest.json)与[归档](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/f5-native-placement-20261005.tar.gz)。固定规格与实现方证据为 [recipe 合同](../../../../docs/interfaces/storage-formats/native-load-recipe-v1.0.md)、[implementation plan](../../c5-native-application-launch/implementation-plan.md)、[共同 assembly/launch 设计](../assembly-identity-design.md)和[局部交付](../../c5-native-application-launch/evidence/20261005-f5-native-placement.md)。不改产品、不引入新 owner/cache/quota，也不勾选 runtime 任务。
 
 ## 逐项核对
 
@@ -56,7 +56,7 @@ Root 语料以现有 E/P/P 签名 ELF fixtures 经过实际 checker 构建三成
 
 实现方 79988-byte 归档 SHA-256 `70170c84ac949c4cd727456d990eea6d185767286022c0fcc10c9d477018dee5` 的 18 个成员、54 个固定 Git 输入、执行日志与 receipt 已独立核验。其完整 packaging 32 targets/367 passed/12 ignored、doc 1、scale debug/release 各 1 属实现方执行。它保留了一次缺少参数分隔的命令失败（0 tests），并未归为产品问题；本轮三命令均首次通过。已有 warnings 原样保留。
 
-为避免再次复制相同依赖源码，归档复用已发布 [MM 固定源码归档](evidence/b1-mm-local-contract-20261005.tar.gz) 中的 637 个不变文件，只另存本提交两个 Rust delta 和本轮固定 spec/证据。manifest 固定父归档 SHA 和逐文件来源，并对重建后的全部 639 文件与本提交 Git bytes/mode 对账；保留 scratch overlay、原始 stdout/stderr、逐行观察、时序及验证脚本。
+为避免再次复制相同依赖源码，归档复用已发布 [MM 固定源码归档](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/b1-mm-local-contract-20261005.tar.gz) 中的 637 个不变文件，只另存本提交两个 Rust delta 和本轮固定 spec/证据。manifest 固定父归档 SHA 和逐文件来源，并对重建后的全部 639 文件与本提交 Git bytes/mode 对账；保留 scratch overlay、原始 stdout/stderr、逐行观察、时序及验证脚本。
 
 原 F5 3.1 的实际 consumer 必须从同一 immutable closure 和 MM Prepared layout 生成这批 bases，在成员物化、安装/seal、StartCommit、失败回收和预算门共同核对；本次视图不是其 runtime authority。F1/F2 的 ordinary SYSTEM 主体、assembler 主链、B1 完整 machine/kernel/handoff、登录/shell/`/app`/`/deps` guest 验收都仍按各自原任务推进。本轮无新增确认缺陷，不拆出重复项目。
 

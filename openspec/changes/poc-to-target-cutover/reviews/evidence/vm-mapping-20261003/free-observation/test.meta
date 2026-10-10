@@ -1,6 +1,0 @@
-CARGO_TARGET_DIR=/Users/lordcasser/workspace/projects/ScriptOS/target/vm-free-observation-owned-cargo RUST_MIN_STACK=67108864 cargo test -p sos-kernel --lib --features c4-memory-import vm::tests::review_observes_cross_root_empty_subtree_free_recycles_active_peer_tables -- --exact --nocapture
-CARGO_TARGET_DIR=/Users/lordcasser/workspace/projects/ScriptOS/target/vm-free-observation-owned-cargo
-RUST_MIN_STACK=67108864
-start_utc=2026-10-02T20:54:10Z
-end_utc=2026-10-02T20:54:27Z
-rc=0

@@ -49,4 +49,4 @@ E根：`/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1`
 
 当前Host v4保留79执行binary、118依赖、391metadata后精确清理target；Native55保留原全部产物及68个实际Host proof依赖后清理target。连同pin probe、Host v1–v3与Native53/54，共移除自有编译残留9,688,636,622 bytes。留存及清理后protected facts稳定，其他actor目录不清理。
 
-完整payload与既有11份归档逐body/hash/mode/CRC/EOF核验后去重，分片≤40MiB，路径/成员/ref见[有限归档manifest](20261010-f1-assembler-composition-manifest.json)。`.raw`只记事实，临时整包在分片验收后移除；旧FAIL、旧receipt和先前owner/graph归档保持原样。
+完整payload与既有11份归档逐body/hash/mode/CRC/EOF核验后去重，分片≤40MiB，路径/成员/ref见[有限归档manifest](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-native-application-launch/evidence/20261010-f1-assembler-composition-manifest.json)。`.raw`只记事实，临时整包在分片验收后移除；旧FAIL、旧receipt和先前owner/graph归档保持原样。

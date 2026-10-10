@@ -23,7 +23,7 @@
 | S17 | 当前 runtime budget 必须区分 C3/C4 与 guest/host | `formal_runtime.rs:78` 非 C4=256KiB，C4=512KiB，reserve=16KiB，C4 token ceiling=496KiB；正文当前 formal/dispatcher 段仍无条件256/240KiB，同因补入既有同步项。本轮 `RUST_MIN_STACK=67108864` 只是 host test 环境，不是 guest 栈预算，也不证明完整 release call-depth。 |
 | S18 | 运行与结构断言按实际命令分别记数 | 28 条 exact 命令使用 `formal-c3,c4-memory-import`，每条实际选择/通过1项，无零选/失败/ignored。21项host状态fixture、2项纯helper、5项源码/汇编字符串断言；后三类不能统写为28项状态机或guest测试。17个 inventory 声明仅为初始盘点。没有新增测试或观察补丁。 |
 
-[证据目录](evidence/scheduler-time-20261003/README.md)保全全部 argv/env/UTC/RC、原 stdout/stderr、源码 SHA、物理声明与分类、既有选择历史及工作树任务快照。五份核对源码、Cargo manifest 与 Cargo.lock 本轮未改；独占 Cargo target 实测772160KiB后已按确切路径清理，原日志保留。
+[证据目录](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/scheduler-time-20261003/README.md)保全全部 argv/env/UTC/RC、原 stdout/stderr、源码 SHA、物理声明与分类、既有选择历史及工作树任务快照。五份核对源码、Cargo manifest 与 Cargo.lock 本轮未改；独占 Cargo target 实测772160KiB后已按确切路径清理，原日志保留。
 
 CPU按认证timebase计量、persistent quota、donation/fairness、普通多Thread与所有 enabled hart 的调度/remote wake仍是长期目标和原C5普通runtime门。本轮没有替它们立虚假的完成结论；新增提案只同步既有规则，原任务勾选、权威正文、启动工件和C5 apply不变。并行M1设计文档保留并排除提交。
 

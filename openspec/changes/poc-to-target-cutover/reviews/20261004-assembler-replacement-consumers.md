@@ -6,7 +6,7 @@
 
 ## 当前源码与执行边界
 
-冻结 HEAD `2ac652cf8379a906ed987198c7384685db7617c9`。23 项输入含六项 source/Cargo、三项既有 fixture helper，其余是合同与原修复文档；当前 D40 索引含并行文档工作字节，其余冻结输入是否等于 HEAD 逐项记在 [input-index](evidence/assembler-replacement-consumers-20261004/input-index.json)。全部执行命令前后守卫这 23 项，没有 SHA 漂移。后补 Luna 合同清单和导航收据只供出版/状态对账，不追记成首次编译输入。
+冻结 HEAD `2ac652cf8379a906ed987198c7384685db7617c9`。23 项输入含六项 source/Cargo、三项既有 fixture helper，其余是合同与原修复文档；当前 D40 索引含并行文档工作字节，其余冻结输入是否等于 HEAD 逐项记在 [input-index](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/assembler-replacement-consumers-20261004/input-index.json)。全部执行命令前后守卫这 23 项，没有 SHA 漂移。后补 Luna 合同清单和导航收据只供出版/状态对账，不追记成首次编译输入。
 
 执行既有 `make_fixture.py`，生成当前 assembler 六个原函数、IPC-REG 两个原 handler，加原表声明、完整 asm_protocol 和必要常量，共 **18 个精确摘录、八个原函数体**。既有 `host.rs` 字节原样作为前缀，审计观察只追加独立模块；原源码与既有测试文件未改。独立 Apple host rustc 编译一次，dep-info 仅含四个生成的 fixture Rust 文件，完整源码出处由源 SHA、摘录行号和字节比对证明。这不是完整模块或 sos-services crate 构建。
 
@@ -43,7 +43,7 @@ adapter 用独占 168-byte 宿主 backing 代替固定 VA/HPA，用受控 store 
 
 ## 证据与复核
 
-[manifest](evidence/assembler-replacement-consumers-20261004/manifest.json)保存 23 项冻结输入、18 摘录、既有 host 前缀、六观察、完整命令/输出、binary/dep-info、Luna清单、补采合同及导航改动前字节。只删除本轮编译产物的重复副本；其他 agent 的源码、设计和索引内容保持。
+[manifest](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/assembler-replacement-consumers-20261004/manifest.json)保存 23 项冻结输入、18 摘录、既有 host 前缀、六观察、完整命令/输出、binary/dep-info、Luna清单、补采合同及导航改动前字节。只删除本轮编译产物的重复副本；其他 agent 的源码、设计和索引内容保持。
 
 ```sh
 python3 openspec/changes/poc-to-target-cutover/reviews/evidence/assembler-replacement-consumers-20261004/verify.py

@@ -1,9 +1,0 @@
-[package]
-name = "mm-core-audit-harness"
-version = "0.1.0"
-edition = "2021"
-
-[workspace]
-
-[dependencies]
-layout-core = { path = "/Users/lordcasser/workspace/projects/ScriptOS/crates/layout-core" }

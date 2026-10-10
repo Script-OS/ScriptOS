@@ -66,6 +66,6 @@ review agent 在 WIP 阶段指出 Ready 等值不能替代完整输入核对；�
 
 `member-index.json` 使用 `{payloads: {...}}`，逐member记录 bytes/SHA256，不把索引自身列入payload，也不包含本说明或tar本身。清理收据中的 `verified_before_delete_archive` 指加入收据之前验证过的中间归档，最终重新打包后的摘要另列下方。
 
-最终归档 [20261006-b1-m1-package-artifact.tar.xz](20261006-b1-m1-package-artifact.tar.xz)：1905476B，SHA256 `a6f8fdf9780bc04129f24832161ee818ddc73cb21922b1acadfe3bb7942ce1a0`，509 ordinary file members / 508 indexed payloads，14789244 payload bytes。清理两个本项 Cargo targets 共1591个唯一file inode、810711961 logical bytes / 825204736 allocated bytes（约787MiB），清理后磁盘可用30GiB；未删除其他任务目录。
+最终归档 [20261006-b1-m1-package-artifact.tar.xz](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-normal-workspace-runtime/evidence/20261006-b1-m1-package-artifact.tar.xz)：1905476B，SHA256 `a6f8fdf9780bc04129f24832161ee818ddc73cb21922b1acadfe3bb7942ce1a0`，509 ordinary file members / 508 indexed payloads，14789244 payload bytes。清理两个本项 Cargo targets 共1591个唯一file inode、810711961 logical bytes / 825204736 allocated bytes（约787MiB），清理后磁盘可用30GiB；未删除其他任务目录。
 
 input-index 的210份 repository快照与8份最终源码对应最终成功验证输入；早期 unused-mut 测试文本的差异与原诊断已记录，不将此前日志冒称为最终源码的执行。最早 core-only 与 no-LTO ELF/recipe失败也分别保留，不以最后RC0覆盖。

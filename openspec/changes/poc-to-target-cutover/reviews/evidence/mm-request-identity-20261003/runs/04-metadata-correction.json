@@ -1,9 +1,0 @@
-{
-  "utc": "2026-10-03T04:05:12.238654+00:00",
-  "reason": "Initial derived diagnostic parser used the wrong marker; raw stdout shows the actual MM_REQUEST_NAMESPACE_DIAGNOSTIC marker three times. Raw output unchanged.",
-  "initial_run_metadata": "04.json.initial.json",
-  "initial_summary": "04-summary.json.initial.json",
-  "run_metadata_previous_sha256": "19470bf0045e4fb1840d737b820438a44ca899ace1780c07c0c6f69acfb31cde",
-  "run_metadata_corrected_sha256": "f57f5a83c7eccdf102adfaac3f21b57499dce8f66ece605affe85728ce198a4e",
-  "actual_diagnostic_count": 3
-}

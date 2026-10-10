@@ -1,8 +1,0 @@
-
-running 3 tests
-test native_service_assembly::joint_provider::related_projection_follows_providers_without_absorbing_other_clients ... ok
-test native_service_assembly::joint_provider::related_projection_ignores_declaration_keys_and_action_table ... ok
-test native_service_assembly::joint_provider::related_projection_preserves_a_bidirectional_native_service_cycle ... ok
-
-test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 72 filtered out; finished in 0.08s
-

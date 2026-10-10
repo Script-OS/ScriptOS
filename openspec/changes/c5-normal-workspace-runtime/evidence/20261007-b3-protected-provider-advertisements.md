@@ -46,7 +46,7 @@ review agent 在 NoCargo/NoRustc 下独立执行全部14项 exact，每项实际
 
 ## 保全与磁盘
 
-[复验工件](20261007-b3-protected-provider-advertisements.tar.xz)：39,796,664B，SHA-256 `7781b62ec0eb7f66fbf3ffa90be1955bd8ec452b197656695efef8d55d36903f`。2275个 payload 成员、1352个内部 hardlink；逐个 actual member bytes/hash/mode 与前向已核 link target 验证。manifest SHA-256 `25bddc0e85e7f76eb9b1d448e891d0318fb2f4b20fd8a358b4c78b0e54d5440a`。
+[复验工件](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-normal-workspace-runtime/evidence/20261007-b3-protected-provider-advertisements.tar.xz)：39,796,664B，SHA-256 `7781b62ec0eb7f66fbf3ffa90be1955bd8ec452b197656695efef8d55d36903f`。2275个 payload 成员、1352个内部 hardlink；逐个 actual member bytes/hash/mode 与前向已核 link target 验证。manifest SHA-256 `25bddc0e85e7f76eb9b1d448e891d0318fb2f4b20fd8a358b4c78b0e54d5440a`。
 
 archive 完整验证后删除本片 `/tmp/scriptos-b3-advertisement-target-20261007`：1010个文件、876,266,847B（约835.7MiB）；与保全 inode 无交叉，删除后所有 payload bytes/hash 仍相同。保全目录 `/tmp/scriptos-b3-advertisement-evidence-20261007`；实际 cleanup receipt `/tmp/scriptos-b3-advertisement-cleanup-20261007.json`，清理后可用18,624,544,768B（约17.3GiB）。其他 target/review 目录与 foreign WIP 未清理。
 

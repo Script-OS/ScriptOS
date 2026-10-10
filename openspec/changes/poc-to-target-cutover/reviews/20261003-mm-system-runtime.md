@@ -27,7 +27,7 @@
 
 ## 证据与实现范围
 
-[证据目录](evidence/mm-system-runtime-20261003/README.md)保存11条实际命令、所有原stdout/stderr、三版test-only补丁、source/lock SHA、物理test声明、严格OpenSpec及范围检查。生成摘要中错误的exact-selection/`passed`字段保留初版和更正；root从原stdout独立核定，不以RC0替代测试执行。
+[证据目录](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/mm-system-runtime-20261003/README.md)保存11条实际命令、所有原stdout/stderr、三版test-only补丁、source/lock SHA、物理test声明、严格OpenSpec及范围检查。生成摘要中错误的exact-selection/`passed`字段保留初版和更正；root从原stdout独立核定，不以RC0替代测试执行。
 
 MM观察首次publication的Buffer raw handle是本地合成值，证明MM admission而非真实Buffer grant；kernel观察使用现有三根production-shape host图及测试resident/device gateway，证明当前op6事务可发布第二对象。两者没有串成真实十一根C4、guest MM Receive/Reply、PTE/HS或硬件运行，更不宣称普通用户路径。原规范的每profile单次约束与等值恢复仍是目标，不为当前实现放宽。
 

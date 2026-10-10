@@ -1,9 +1,0 @@
-diff --git a/openspec/changes/README.md b/openspec/changes/README.md
-index 3ce9a832..9f384cef 100644
---- a/openspec/changes/README.md
-+++ b/openspec/changes/README.md
-@@ -27,0 +28 @@ OpenSpec 工作流：`proposal.md`（why/what）→ `design.md`（how）→ `tas
-+| [`identity-recovery-contract-reconciliation/`](identity-recovery-contract-reconciliation/proposal.md) | Identity recovery descriptor、Ready/窗口与当前控制面证据同步 | PROPOSED；限定两份文档，恢复实现与C5登录门不变。 |
-@@ -42,0 +44,2 @@ OpenSpec 工作流：`proposal.md`（why/what）→ `design.md`（how）→ `tas
-+[Identity创建历史/只读恢复逐项审计](poc-to-target-cutover/reviews/20261003-identity-recovery.md)核对24项单Head/烧号/token与名字、初始membership、完整有界恢复、来源授权、owner/copy收尾及实际Entry/consumer边界，未确认新的实现缺陷。12命令76个唯一既有host tests通过，需formal ELF的1项明确ignored；对应durable test检查16个CAS快照。恢复协议的ceiling/Ready/窗口冲突及过期当前接线说明另立限定文档项，PROPOSED未实施；专属Cargo缓存已清理，没有用户登录、认证/admission或C5 apply验收。
-+

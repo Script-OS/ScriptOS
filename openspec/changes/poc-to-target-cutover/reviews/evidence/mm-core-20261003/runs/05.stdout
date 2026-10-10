@@ -1,6 +1,0 @@
-
-running 1 test
-test fault::tests::mm_stack_growth_plan_and_kernel_zero_install_form_one_host_closed_loop ... ok
-
-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1091 filtered out; finished in 0.00s
-

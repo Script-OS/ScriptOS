@@ -36,7 +36,7 @@
 
 ## 独立执行和实际工件证据
 
-Root 从固定 Git 提取原 producer/formal 的 660 个输入，逐项核 Git blob、长度、SHA 与 mode；所有执行前后字节和 mode 相同，无 source overlay。host 工具版本、argv、环境、返回值和每项 test 名称保存在[证据归档](evidence/b1-machine-input-fixed-20261006.tar.gz)，索引为[证据清单](evidence/b1-machine-input-fixed-20261006-manifest.json)。
+Root 从固定 Git 提取原 producer/formal 的 660 个输入，逐项核 Git blob、长度、SHA 与 mode；所有执行前后字节和 mode 相同，无 source overlay。host 工具版本、argv、环境、返回值和每项 test 名称保存在[证据归档](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/b1-machine-input-fixed-20261006.tar.gz)，索引为[证据清单](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/b1-machine-input-fixed-20261006-manifest.json)。
 
 | Root 执行 | 实际结果 | 范围 |
 |---|---|---|
@@ -58,8 +58,8 @@ profile 的旧 SHA 为 `507c287766eefdc8e89b444589de46f27230a2201d26ea9c5f5f641e
 
 macOS 直接运行 hivebase host target 的 RC=101 和43项 RISC-V register 错误也保留；这是目标不适用的尝试，不计入通过结果。SoS/HS 的 Root 局部复验不把 peer 的整条执行变成 Root 新构建。
 
-实现方[原归档](../../c5-normal-workspace-runtime/evidence/20261006-b1-complete-machine-input.tar.xz)为9691248 bytes、SHA `02e5410a219e8251ac3b0e9719fab348ff4a710dabc9ef54ab10f1e4305cec54`；254文件成员中含清单及253 payload，逐成员长度/SHA全部通过。19份 baseline source 对父提交、25份 final patch 对固定提交、15份 ELF记录、两侧660输入与固定 Git均核对。初轮审计 oracle 的 scope/重复 blob 等误报与修正说明保留。
+实现方[原归档](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-normal-workspace-runtime/evidence/20261006-b1-complete-machine-input.tar.xz)为9691248 bytes、SHA `02e5410a219e8251ac3b0e9719fab348ff4a710dabc9ef54ab10f1e4305cec54`；254文件成员中含清单及253 payload，逐成员长度/SHA全部通过。19份 baseline source 对父提交、25份 final patch 对固定提交、15份 ELF记录、两侧660输入与固定 Git均核对。初轮审计 oracle 的 scope/重复 blob 等误报与修正说明保留。
 
-归档存在一个真实元数据错误：`build-inputs-final-before.json` 把 `machines/qemu-virt-m1-profile.rs` 标为 `equal_baseline=true`，但该项 SHA 是新值890b…358b5d，`baseline_sha256` 是旧值507c…85f9，应为 **false**。错误布尔值不能用于证明 profile 未变；两侧660输入相同、final-after匹配固定 Git以及上述完整字节证明独立成立。Root 保留原记录并单独推导正确结果；实现方以 `c1eeab98cc3a85d32e70d0b3f6db7f000bbe600b` 在原 B1 evidence 添加[correction](../../c5-normal-workspace-runtime/evidence/20261006-b1-complete-machine-input-correction.json)，Root 对其 member SHA、原值、新值及两侧 SHA 回读，原归档历史不改写。此问题只修证据，不另立产品 change。
+归档存在一个真实元数据错误：`build-inputs-final-before.json` 把 `machines/qemu-virt-m1-profile.rs` 标为 `equal_baseline=true`，但该项 SHA 是新值890b…358b5d，`baseline_sha256` 是旧值507c…85f9，应为 **false**。错误布尔值不能用于证明 profile 未变；两侧660输入相同、final-after匹配固定 Git以及上述完整字节证明独立成立。Root 保留原记录并单独推导正确结果；实现方以 `c1eeab98cc3a85d32e70d0b3f6db7f000bbe600b` 在原 B1 evidence 添加[correction](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-normal-workspace-runtime/evidence/20261006-b1-complete-machine-input-correction.json)，Root 对其 member SHA、原值、新值及两侧 SHA 回读，原归档历史不改写。此问题只修证据，不另立产品 change。
 
 本轮结论限于固定提交的数据前置和旧消费者拒绝门。后续继续审计原 B1 actual producer/handoff、Assembler 的现有启动依赖迁移和 F1/F2 的真实消费者，按原任务逐项取得运行证据。

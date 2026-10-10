@@ -1,6 +1,0 @@
-03.json
-03.stderr
-03.stdout
-parsed-results.json
-post-run.json
-pre-run.json

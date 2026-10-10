@@ -10,7 +10,7 @@
 
 ## 反例与边界
 
-既有同源观察 `restart-lower-hole` 先创建 ws 2/3，再 destroy ws 2，最后 restart ws 3。结果为成功、返回 ws id 2，HPA 从 `0x8e400000` 变为 `0x8e200000`，`same_hpa=false`。结构化结果见[审计 observations](../poc-to-target-cutover/reviews/evidence/workspace-focus-membership-20261003/observations.json)；验证器明确要求此低空洞反例返回 id 2 且 HPA 不同，见[观察验证器](../poc-to-target-cutover/reviews/evidence/workspace-focus-membership-20261003/verify.py)。该观察嵌入原 workspace/allocator 控制流，但 lifecycle、MMU、frame accounting 等接缝为 host 模型，不能作为真实 guest/MMU 重启证明。
+既有同源观察 `restart-lower-hole` 先创建 ws 2/3，再 destroy ws 2，最后 restart ws 3。结果为成功、返回 ws id 2，HPA 从 `0x8e400000` 变为 `0x8e200000`，`same_hpa=false`。结构化结果见[审计 observations](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/workspace-focus-membership-20261003/observations.json)；验证器明确要求此低空洞反例返回 id 2 且 HPA 不同，见[观察验证器](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/workspace-focus-membership-20261003/verify.py)。该观察嵌入原 workspace/allocator 控制流，但 lifecycle、MMU、frame accounting 等接缝为 host 模型，不能作为真实 guest/MMU 重启证明。
 
 ## 验证
 

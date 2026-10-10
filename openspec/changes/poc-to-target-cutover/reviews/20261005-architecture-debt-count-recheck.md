@@ -19,4 +19,4 @@
 | RR13 | formal verifier | checker调用边与set-e保持，可正确拒绝计数不完整；真实超限仍阻止正式门。没有重跑完整host/cross/ELF、签名raw或QEMU，不能声称full formal/新盘重启完成。 |
 | RR14 | OS/M1待交付 | formal profile原3项、legacy block原4项与B1签名producer/双VM consumer仍open。后续继续实际task/spec审计和实现交接；本项不代签C5登录、shell、普通应用及app/deps闭环。 |
 
-36实际调用=12个条件×3模式；另4次真实门。一个首次静态预检的字面命令断言错误在执行任何checker前终止，修正后实际结果逐案保全，不能把它说成OS测试失败。完整原输入、argv/RC/stdout/stderr、同源哈希、真实details与发布patch见[便携收据](evidence/debt-count-result-recheck-20261005/README.md)。本轮Root未改产品实现、baseline/profile、签名输入或任何其他任务checkbox，未执行Cargo/QEMU，整体OS审计继续。
+36实际调用=12个条件×3模式；另4次真实门。一个首次静态预检的字面命令断言错误在执行任何checker前终止，修正后实际结果逐案保全，不能把它说成OS测试失败。完整原输入、argv/RC/stdout/stderr、同源哈希、真实details与发布patch见[便携收据](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/debt-count-result-recheck-20261005/README.md)。本轮Root未改产品实现、baseline/profile、签名输入或任何其他任务checkbox，未执行Cargo/QEMU，整体OS审计继续。

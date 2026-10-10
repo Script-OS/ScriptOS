@@ -1,4 +1,0 @@
-command: CARGO_TARGET_DIR=/Users/lordcasser/workspace/projects/ScriptOS/target/capability-audit-owned-cargo RUST_MIN_STACK=67108864 cargo test -p security --lib -- --nocapture
-start_utc=2026-10-02T20:03:33Z
-end_utc=2026-10-02T20:03:34Z
-rc=0

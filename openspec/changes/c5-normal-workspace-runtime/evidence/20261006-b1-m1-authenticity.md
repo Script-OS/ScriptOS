@@ -21,7 +21,7 @@
 
 ## 固定证据
 
-归档：[20261006-b1-m1-authenticity.tar.xz](20261006-b1-m1-authenticity.tar.xz)
+归档：[20261006-b1-m1-authenticity.tar.xz](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-normal-workspace-runtime/evidence/20261006-b1-m1-authenticity.tar.xz)
 
 - `2168084` bytes；SHA-256 `76f2a490b191f611977c880e98cdfe424c134cd9d39a14b4bf71502e88295682`。
 - 382 regular members / 381 manifest payload files / 23360383 payload bytes；逐 member bytes/hash 回读相等，无 absolute/.. 或重复路径。

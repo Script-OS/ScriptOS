@@ -28,6 +28,6 @@
 
 656 项 repo 输入冻结且 foreign code精确 fixed287；最终81份raw depfile/1036项target-state union、red65/1036，分别177 repo项且 missing0；包含初始 check的缓存 dependency产物，按最终target状态回读归一化，外部仅 hash，非进程文件读取 trace。最终 runtime 887462 B / SHA256 `2a9417cd9c25308432bfab0db0d8bf82f1d04ca97abb6e8ed5792ffc5537b13a`，C4 tests 27169 B / `2bcdb4156f9477c5f9b410f492070582b0c6e486867f5807cc24c8ace481128d`。实际 M1 exe 49698024 B / `8cc81bf5d6749d6adebe17b8425d15a786ecad775368a35f6d2d891c09513928`；default 41016344 B / `d97126bc55680bee04bc038c81662b4e655f1cf81dbe395fd47ad2ef57fda5bc`；RV64 lib23006436 B / `96e79f7b86debb52501b2e1e0b2c9370e56de6a14c61d74a6bfbf447caa1591c`。
 
-[完整输入、实际 binary 与逐成员 manifest](20261007-b1-m1-local-mm-consumption.tar.xz)保全上述固定/最终源码、raw deps/inputs、日志、工具版本、因果 red 和回读。自己的 Cargo target已删除：775文件、754200055 logical B/774742016 allocated B（约739 MiB），删除前保全所有必要制品。已验收的旧两个 Root 展开E另经提交内归档逐字节核对后删除，归档留存；没有清理其他 agent目录。
+[完整输入、实际 binary 与逐成员 manifest](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-normal-workspace-runtime/evidence/20261007-b1-m1-local-mm-consumption.tar.xz)保全上述固定/最终源码、raw deps/inputs、日志、工具版本、因果 red 和回读。自己的 Cargo target已删除：775文件、754200055 logical B/774742016 allocated B（约739 MiB），删除前保全所有必要制品。已验收的旧两个 Root 展开E另经提交内归档逐字节核对后删除，归档留存；没有清理其他 agent目录。
 
 仅关闭原2.3.2.2；原2.3.2的 SYSTEM Assembler→Package/Raw actual role路由、NORMAL缺provider、其他Device门继续单列；完整9/4 producer、运行预算、原2.5与guest仍开放。

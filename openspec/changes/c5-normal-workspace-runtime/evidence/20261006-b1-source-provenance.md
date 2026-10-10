@@ -20,7 +20,7 @@ scoped rustfmt check、两 change 的 OpenSpec strict、`git diff --check` 均 R
 
 ## 持久证据与磁盘
 
-[归档](20261006-b1-source-provenance.tar.xz) 为 627380 bytes，SHA-256 `8ae2f78abb16135207635ffe027ab08caabca8128c32df9f9c791ff67c20921c`。221 个成员，其中 220 个 payload 逐项 size/hash 读回通过；159 个实际 host depfile 仓库输入及 build metadata 的 5076011 bytes 与归档逐项一致。保留完整 argv/env/toolchain/RC、原日志、depfiles、输入 manifest 与测试结果；363 个外部编译输入只保留 hash，版本由 Cargo.lock/toolchain 记录固定。测试 binary 只保留 hash/size，未归档 Cargo target、raw 或私钥。
+[归档](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-normal-workspace-runtime/evidence/20261006-b1-source-provenance.tar.xz) 为 627380 bytes，SHA-256 `8ae2f78abb16135207635ffe027ab08caabca8128c32df9f9c791ff67c20921c`。221 个成员，其中 220 个 payload 逐项 size/hash 读回通过；159 个实际 host depfile 仓库输入及 build metadata 的 5076011 bytes 与归档逐项一致。保留完整 argv/env/toolchain/RC、原日志、depfiles、输入 manifest 与测试结果；363 个外部编译输入只保留 hash，版本由 Cargo.lock/toolchain 记录固定。测试 binary 只保留 hash/size，未归档 Cargo target、raw 或私钥。
 
 完成归档及源码核对后已清理本轮独占 Cargo target：543 文件、177708823 逻辑 bytes、179249152 分配 bytes；未触碰 reviewer/shared target。临时证据重复副本在固定 Git 读回后清理。
 

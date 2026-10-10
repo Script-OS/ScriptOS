@@ -32,7 +32,7 @@
 
 执行 `cargo test -p sos-kernel --lib --locked --offline lifecycle::tests::audit_start_routes_accept_unresolved_delegated_context -- --exact --nocapture`，RC=0，1 passed、0 failed、0 ignored、1037 filtered out。此通过表示预期的错误现状观察成功，不能当修复通过或全套测试。host 使用 NoopPublication/FormalObjects 和 64 MiB 测试线程 stack，未运行 RV64/QEMU/真实 VU。测试仍验证原 Prepare、Stage、Commit 和 Live 状态断言；Reply raw 只有 canonical 编码，没有实际本地 grant。
 
-打包证据、校验与专属临时树清理信息见 [manifest](evidence/f1-process-self-precommit-20261006-manifest.json)及[归档](evidence/f1-process-self-precommit-20261006.tar.gz)。当前 ABI 12 WIP 不是归档执行输入。原实现方仍在执行，Root 的提交只包含本报告、独立 OpenSpec 与证据，不改其暂存或工作区。
+打包证据、校验与专属临时树清理信息见 [manifest](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/f1-process-self-precommit-20261006-manifest.json)及[归档](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/f1-process-self-precommit-20261006.tar.gz)。当前 ABI 12 WIP 不是归档执行输入。原实现方仍在执行，Root 的提交只包含本报告、独立 OpenSpec 与证据，不改其暂存或工作区。
 
 ## 实施回填（2026-10-06，主实现方）
 

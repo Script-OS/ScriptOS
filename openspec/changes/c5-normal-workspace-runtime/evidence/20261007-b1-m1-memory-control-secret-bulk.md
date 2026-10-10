@@ -20,4 +20,4 @@
 
 固定旧独立审计收据 50819 B / `62e653c556802f90eb7611a9d3039f249c7b688ff6c9d95bdbadb2c20383580a` 与八份 actual producer parts 均保全。自己的 `/tmp/scriptos-b1-m1-memory-control-secret-bulk-target-20261007` 已删除，723 文件、748890499 logical B / 769208320 allocated B（约 734 MiB），删除前保全源、日志、actual exe/lib/depfile。没有删除其他 agent 的目录。
 
-[逐成员 manifest 与完整二进制证据](20261007-b1-m1-memory-control-secret-bulk.tar.xz)只验收这个 runtime leaf 子片。完整 published MemoryControl/root/custody、实际两 kernel/guest、NORMAL4 producer、资源 freeze 与失败闭环继续沿原任务；2.3.2.2 本次只记录待办范围，MM 产品代码没有改动，2.2/2.3/2.5 总项保持开放。
+[逐成员 manifest 与完整二进制证据](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-normal-workspace-runtime/evidence/20261007-b1-m1-memory-control-secret-bulk.tar.xz)只验收这个 runtime leaf 子片。完整 published MemoryControl/root/custody、实际两 kernel/guest、NORMAL4 producer、资源 freeze 与失败闭环继续沿原任务；2.3.2.2 本次只记录待办范围，MM 产品代码没有改动，2.2/2.3/2.5 总项保持开放。

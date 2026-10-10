@@ -1,7 +1,0 @@
-{
-  "kind": "functions exec_command/write_stdin reported output; not a Cargo/test result",
-  "exit_code": 1,
-  "output": "Traceback (most recent call last):\n  File \"/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/prepare-mm-handoff-evidence.py\", line 151, in <module>\n    assert int(du.split()[0]) == 967564\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nAssertionError\n",
-  "cause": "A previous agent du measurement was incorrectly required to equal a later root measurement; no deletion was reached.",
-  "correction": "Resume reads current du as an observation; it verifies exact ownership/path, initial absence, source identity and preserved paths before deletion."
-}

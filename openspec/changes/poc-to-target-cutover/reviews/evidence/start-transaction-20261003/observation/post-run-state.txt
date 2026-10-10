@@ -1,9 +1,0 @@
-utc=2026-10-02T22:31:55Z
-26aa067de78622aa2dd4a8bd7a39d118f4b781ba
- M crates/sos-kernel/src/lifecycle.rs
-unstaged_diff_rc=1
-index_diff_rc=0
-diff_check_rc=0
- crates/sos-kernel/src/lifecycle.rs | 102 +++++++++++++++++++++++++++++++++++++
- 1 file changed, 102 insertions(+)
-102	0	crates/sos-kernel/src/lifecycle.rs

@@ -59,4 +59,4 @@ ELF元数据由实际 readelf/nm 输出与独立只读 ELF64 parser 对照。关
 
 原只读 ELF parser第一次把 `_start` 当substring匹配，误碰 `_bss_start`而断言失败；已改为exact优先，原失败脚本、实际观察的RC/traceback和修正后的完整输出均保留。失败发生在审计adapter，kernel构建及ELF未改变，没有重新构建来掩盖它。该失败的时间戳当时未采集，恢复记录明确为后收集；不编造时间或自动输入保护的尾部记录。
 
-完整[证据目录](evidence/legacy-boot-placement-20261004/manifest.json)保全ELF/flat、program headers/nm、实际command argv/RC、初次parser失败、原始输入、dep-info、只读Luna清单与状态收据。[只读核验](evidence/legacy-boot-placement-20261004/verify.py)只解析归档字节，不执行其中脚本或二进制。独占Cargo target与平铺输出在保全、SHA回读后清理，其他worker缓存和未提交源码保留。
+完整[证据目录](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/legacy-boot-placement-20261004/manifest.json)保全ELF/flat、program headers/nm、实际command argv/RC、初次parser失败、原始输入、dep-info、只读Luna清单与状态收据。[只读核验](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/legacy-boot-placement-20261004/verify.py)只解析归档字节，不执行其中脚本或二进制。独占Cargo target与平铺输出在保全、SHA回读后清理，其他worker缓存和未提交源码保留。

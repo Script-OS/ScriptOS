@@ -85,4 +85,4 @@ Luna仅做静态读审，未运行Cargo/程序或改repo。报告SHA-256 `50f06a
 
 原 `2.3-resource-startup`、2.2/2.3/2.5继续开放：获批准最大输入/object与parser边界、实际MM close/fence/scrub/recycle退款、Assembler Ready前Decommit/Release、原9/4制品及workspace/physical/arena联合预算、ordinary余量、唯一provisioning/actual kernel pair/full source和双guest均未由本host片替代。host `File::sync_all`与Package fake不证明生产Block IPC或guest权限路径。
 
-最终[归档](20261007-b1-package-provisioned-heap-probe.tar.xz)7421096B，SHA-256 `414f4d551e871ca4898094f7da84378bb8e32659ffb26e43181a9b5495c60adb`；3894 payload，1264 regular、2630内部hardlink，全部逐项核bytes/hash且无外部链接。index SHA-256 `a3142a02bc4e8ddc3c735ef4fd67b8c677f9fe2fa9fcd00ecc199510f28e0935`。原Rust rustfmt、OpenSpec strict与限定diff check均RC0。
+最终[归档](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-normal-workspace-runtime/evidence/20261007-b1-package-provisioned-heap-probe.tar.xz)7421096B，SHA-256 `414f4d551e871ca4898094f7da84378bb8e32659ffb26e43181a9b5495c60adb`；3894 payload，1264 regular、2630内部hardlink，全部逐项核bytes/hash且无外部链接。index SHA-256 `a3142a02bc4e8ddc3c735ef4fd67b8c677f9fe2fa9fcd00ecc199510f28e0935`。原Rust rustfmt、OpenSpec strict与限定diff check均RC0。

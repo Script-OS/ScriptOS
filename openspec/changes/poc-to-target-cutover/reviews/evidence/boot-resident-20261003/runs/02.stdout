@@ -1,7 +1,0 @@
-
-running 2 tests
-test boot_materializer::resident_budget_tests::production_budget_counts_semantic_and_transport_pages_together ... ok
-test boot_materializer::resident_budget_tests::production_budget_uses_actual_schema_size ... ok
-
-test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 1090 filtered out; finished in 0.00s
-

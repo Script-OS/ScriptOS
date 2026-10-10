@@ -8,7 +8,7 @@
 
 确认一项限定文档/注释修正：generic 480B 与 AuditDrain 固定 656B 范围需要明确区分，完整 copy helper 的 production 不可达/Receive-TakeResult 消费者注释已过期。已立[Native uaccess 范围同步](../../native-uaccess-contract-reconciliation/proposal.md)，状态 PROPOSED，修正任务未实施。它不调整现有上限、权限或提交语义。
 
-权威：[Native ABI v10.0](../../../../docs/interfaces/kernel-abi/native-abi-v10.0.md)及明确继承的 [v9.1](../../../../docs/interfaces/kernel-abi/native-abi-v9.1.md)（§2 trap/uaccess、§4.2.2 Receive、§4.2.3 TakeResult、AuditStream v1 与 §6.2 FaultReceive），[IPC](../../../../docs/architecture/kernel/ipc.md) 的 CurrentUserRangePermit、result publication、Audit 与 control snapshot 条款。物理实现/测试声明见[12 项索引](evidence/native-uaccess-20261003/native-uaccess-evidence-inventory.md)。Atlas scoped 查询用于定位，已有 structural cache 的空 methods/局部 incoming caller 不能作为全仓 absence；dir query 的 refinement snapshot 最后明确 expired，未用其 pending/partial result 作结论，关键证据均核对当前物理源码。
+权威：[Native ABI v10.0](../../../../docs/interfaces/kernel-abi/native-abi-v10.0.md)及明确继承的 [v9.1](../../../../docs/interfaces/kernel-abi/native-abi-v9.1.md)（§2 trap/uaccess、§4.2.2 Receive、§4.2.3 TakeResult、AuditStream v1 与 §6.2 FaultReceive），[IPC](../../../../docs/architecture/kernel/ipc.md) 的 CurrentUserRangePermit、result publication、Audit 与 control snapshot 条款。物理实现/测试声明见[12 项索引](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/native-uaccess-20261003/native-uaccess-evidence-inventory.md)。Atlas scoped 查询用于定位，已有 structural cache 的空 methods/局部 incoming caller 不能作为全仓 absence；dir query 的 refinement snapshot 最后明确 expired，未用其 pending/partial result 作结论，关键证据均核对当前物理源码。
 
 ## 2. 任务与规范逐项核对
 
@@ -47,10 +47,10 @@ TakeResult stderr 包含四段 `panicked at`：源码测试明确用 `catch_unwi
 
 ## 5. 实测与证据保全
 
-八条完整命令均RC=0，真实stdout counts为3、1、1、5、1、1、1、1，共14个不同tests；无新增测试或实现补丁。命令、UTC、前后HEAD/输入SHA、原stdout及无损gzip stderr见[Git证据](evidence/native-uaccess-20261003/manifest.json)。gzip解压原文的大小/SHA独立校验，包含全部compiler warnings和上述caught panic。
+八条完整命令均RC=0，真实stdout counts为3、1、1、5、1、1、1、1，共14个不同tests；无新增测试或实现补丁。命令、UTC、前后HEAD/输入SHA、原stdout及无损gzip stderr见[Git证据](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/native-uaccess-20261003/manifest.json)。gzip解压原文的大小/SHA独立校验，包含全部compiler warnings和上述caught panic。
 
 统一设置`RUST_MIN_STACK=67108864`与独占Cargo target。这是host测试线程栈，不是guest 512KiB kernel预算。本轮没有跑完整release formal gate、ELF反汇编重验或QEMU，也没有生成新启动签名链。
 
-专属target清理前754552KiB，现确认不存在；这是清理前读数，不是峰值。本轮无需创建worktree，原C4 fixture保持。主线Rust、规范、ABI和phase输入SHA与审计HEAD一致。[只读证据核验](evidence/native-uaccess-20261003/verify-evidence.py)核对完整文件集、原日志、当前/历史输入及真实测试数；[交付检查](evidence/native-uaccess-20261003/delivery-checks.json)保存OpenSpec strict、链接和staged范围结果，原stdout的EOF空行保持原始字节并明确排除。
+专属target清理前754552KiB，现确认不存在；这是清理前读数，不是峰值。本轮无需创建worktree，原C4 fixture保持。主线Rust、规范、ABI和phase输入SHA与审计HEAD一致。[只读证据核验](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/native-uaccess-20261003/verify-evidence.py)核对完整文件集、原日志、当前/历史输入及真实测试数；[交付检查](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/native-uaccess-20261003/delivery-checks.json)保存OpenSpec strict、链接和staged范围结果，原stdout的EOF空行保持原始字节并明确排除。
 
 该文档/注释项仅PROPOSED。Wait两项已确认机制缺陷仍待修复；C5 durable Audit、真实认证/admission、普通MM/env/namespace、terminal/shell及`/app`/`/deps`激活继续沿原门推进。本文不宣布全OS审计或普通用户启动完成。

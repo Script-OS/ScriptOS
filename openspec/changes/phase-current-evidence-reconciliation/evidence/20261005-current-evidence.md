@@ -14,7 +14,7 @@
 - `crates/shared/src/system_boot.rs` 定义 C3 root count 为 7、C4 为 11、C4 每 root 4 个 object；`C4_KERNEL_PLAN_OBJECT_INDEX` / `C4_KERNEL_IMAGE_OBJECT_INDEX` 分别为 44/45。当前 C4 bundle 有 12 个依赖、46 个对象，见 `crates/packaging/src/c4_profile.rs` 与 `crates/packaging/src/c3_generation.rs` 的现有断言/校验路径。
 - [`build-system-root-artifact.rs`](../../../../crates/packaging/src/bin/build-system-root-artifact.rs) 的通用 contract parser 接受五个 selector：`pm-v1.1`、`mm-v4.1`、`block-v1.1`、`rng-v1.1`、`raw-store-v1.1`。Entropy 使用专用 producer；其它 C4 roots 也不因通用 selector 存在而获得运行时 authority。
 - [宿主产物逐项审计 AP21–AP26](../../poc-to-target-cutover/reviews/20261004-artifact-publication.md)确认上述当前 CLI 输入、profile/bundle 路径、object indices 和 C3/C4 phase 边界。审计保存的是既有 host 测试与 CLI 观察，不构成本轮新执行。
-- 2026-09-30 的一次 formal prefix 记录了当时环境未设置 `SCRIPTOS_C3_BOOT_SIGNING_KEY`，因此停在签名 raw 门；这是有日期的单次执行观察。[原审计记录](../../poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/plan-state-input.md)不能代表当前环境或覆盖其后独立保全的 C4 签名/QEMU 出口。
+- 2026-09-30 的一次 formal prefix 记录了当时环境未设置 `SCRIPTOS_C3_BOOT_SIGNING_KEY`，因此停在签名 raw 门；这是有日期的单次执行观察。[原审计记录](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/namespace-identity-20261003/plan-state-input.md)不能代表当前环境或覆盖其后独立保全的 C4 签名/QEMU 出口。
 
 ## Preparation 状态与证据边界
 

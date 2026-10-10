@@ -1,9 +1,0 @@
-
-running 4 tests
-test boot_bundle::tests::caller_object_order_is_preserved_when_references_remain_typed ... ok
-test boot_bundle::tests::encoding_is_deterministic ... ok
-test boot_bundle::tests::legal_two_root_bundle_roundtrips_and_digests ... ok
-test boot_bundle::tests::wrong_root_plan_reference_is_rejected_without_output ... ok
-
-test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 129 filtered out; finished in 0.00s
-

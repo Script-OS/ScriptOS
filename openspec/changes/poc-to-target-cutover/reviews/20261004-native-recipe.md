@@ -29,6 +29,6 @@ baseline `ca929033ba2227697dc01afaa6907bcc78d86260`；10个Cargo path crates，3
 
 显式rustup stable RUSTC/RUSTDOC 1.98.1、aarch64-apple-darwin、locked/offline；关闭incremental/debug并清除继承Rust flags，不依赖Host默认tool混用。版本2条、Cargo no-run构建1条、六条original exact测试、两条OpenSpec strict，共11条commands全部RC0；所有318输入每条前后无漂移。Cargo还为integration test编译了五个host producer辅助bin，它们没有执行或生成image；本轮归档实际测试binary及完整compiler JSON，不把编译辅助程序算作root/guest运行。
 
-[证据目录](evidence/native-recipe-20261004/)保存完整输入、commands/原始stdout/stderr、six-test census、五份真实fixture的字段/原bytes身份、physical witness、Luna inventory与hash对齐、实际depfiles、测试binary、cleanup/publication/manifest及只读verifier。测试binary归档验证后只清本轮专属Cargo缓存，不清其它agent目录。`--current` 严格区分冻结输入漂移与plan精确导航插入。
+[证据目录](https://github.com/Script-OS/ScriptOS/tree/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/native-recipe-20261004)保存完整输入、commands/原始stdout/stderr、six-test census、五份真实fixture的字段/原bytes身份、physical witness、Luna inventory与hash对齐、实际depfiles、测试binary、cleanup/publication/manifest及只读verifier。测试binary归档验证后只清本轮专属Cargo缓存，不清其它agent目录。`--current` 严格区分冻结输入漂移与plan精确导航插入。
 
 本轮无产品/原task/架构修改、无新增修复提案、无QEMU/RV64/签名/普通launch运行。既有kernel stack文字修正保留原两个未实施任务；F2/F5仍需要MM实际映射与封页、SDK/actual deps调用、Start/InitialHandles、退出回收及真实用户/namespace/stdIO消费者。整体OS审计继续。

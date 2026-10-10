@@ -56,10 +56,10 @@ Atlas用于结构定位，已有full index的部分行号过时、跨文件calle
 
 ## 固定基线材料与可回读附件
 
-固定 Git 基线为 `4a538ad6fd9363de1664acd89c1eeb422cf3dbd9`；本包纳入19个固定路径、共2,802,807字节，路径、Git blob、大小与SHA清单见[外层manifest](../evidence/b1-local-terminal-consumer-baseline-20261006-manifest.json)。
+固定 Git 基线为 `4a538ad6fd9363de1664acd89c1eeb422cf3dbd9`；本包纳入19个固定路径、共2,802,807字节，路径、Git blob、大小与SHA清单见[外层manifest](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/evidence/b1-local-terminal-consumer-baseline-20261006-manifest.json)。
 
 Root metadata QA 有 10 项检查，`success=true`、`failure_count=0`；16输入 consumer inventory 有 12 项通过检查。首轮 QA checker 误报保留为独立记录，原因与前后QA SHA列于manifest。
 
-Rootless tar.gz 有 31 个普通成员（含payload-manifest），有效payload 30 个、2893425字节；归档大小 452709 字节，SHA-256 `4dbd4c08458d624bbe97ac9e55dc555dad131cf4deae41c555a3066ba0cdc178`。文件位于[baseline bundle](../evidence/b1-local-terminal-consumer-baseline-20261006.tar.gz)。
+Rootless tar.gz 有 31 个普通成员（含payload-manifest），有效payload 30 个、2893425字节；归档大小 452709 字节，SHA-256 `4dbd4c08458d624bbe97ac9e55dc555dad131cf4deae41c555a3066ba0cdc178`。文件位于[baseline bundle](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/evidence/b1-local-terminal-consumer-baseline-20261006.tar.gz)。
 
 本包记录固定输入与审计文档的可回读性；不认证生产runtime。没有本轮Cargo运行。peer后续WIP与本固定基线分开。

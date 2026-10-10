@@ -35,7 +35,7 @@ producer44 的 15 个 Native input ELF 与 producer43 完整逐字节相等。pr
 
 ## 可复核入口
 
-- [完整清单和原执行信息](20261010-f1-workspace-local-checker-manifest.json)：每项完整 size/SHA/mode、实际命令/RC、固定输入到 retained payload 的绑定、历史失败和清理事实。
+- [完整清单和原执行信息](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-native-application-launch/evidence/20261010-f1-workspace-local-checker-manifest.json)：每项完整 size/SHA/mode、实际命令/RC、固定输入到 retained payload 的绑定、历史失败和清理事实。
 - 同名 `.tar.gz.part-*` 是新增公开证据，按序拼接；清单同时引用已完整核验的 7 份既有归档。所有 member payload、mode、精确 member set、gzip CRC/EOF、tar 尾部均核验。
 - factory raw 仅记录事实，不收入 payload；本轮没有运行 guest，不把生成盘称为停止盘。
 - 源码参考：[local checker](../../../../crates/package-native-core/src/native_selection_import.rs)、[原 fixture consumer](../../../../crates/packaging/src/boot_native_source.rs)、[排序证明 owner](../../../../crates/boot/formal-native-sort-bounds.py)。

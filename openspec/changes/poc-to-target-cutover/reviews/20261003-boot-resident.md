@@ -2,7 +2,7 @@
 
 基线 `2905e7d0ccf6cfc042fdf8ad04ce417e8e52c6b0`。本轮承接 [slot/source trust 审计](20261003-boot-trust.md)，检查 resident 的容量、内容提交、PTE 发布、联合回执与回滚 owner。确认一处 **[P1] 内容提交前 backing 清理入口断点**，已立[独立修复项](../../boot-precontent-backing-cleanup/proposal.md)，状态 PROPOSED，未实施。正常 C4 出口证据仍有效；本断点属于失败闭包，不证明所有正常启动失败。
 
-[证据目录](evidence/boot-resident-20261003/README.md)保留基线输入、原始运行日志、隔离补丁和实际配置。Atlas 先 open 后 scoped 搜索；旧结构索引不保证当前行号，物理源码确认优先，空结果不证明不存在。本轮不覆盖完整 PM/MM StartCommit、DMA、所有 D90/D130/终止语义或 Boot ELF relocation；涉及这些主题只核原入口与 owner 分工，不代签完整长期任务。
+[证据目录](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/boot-resident-20261003/README.md)保留基线输入、原始运行日志、隔离补丁和实际配置。Atlas 先 open 后 scoped 搜索；旧结构索引不保证当前行号，物理源码确认优先，空结果不证明不存在。本轮不覆盖完整 PM/MM StartCommit、DMA、所有 D90/D130/终止语义或 Boot ELF relocation；涉及这些主题只核原入口与 owner 分工，不代签完整长期任务。
 
 ## Task / spec 对账
 
@@ -41,4 +41,4 @@ Acquire 成功后，adapter record 为 BackingLive，receipt 被 resident author
 
 既有 host 验证：10 条命令、25 项唯一 tests，通过25、失败0、ignored0；15 项 gateway、2 项预算及8项 lifecycle/resident/VM。精确名称/声明、argv、UTC/RC、stdout/stderr 与 source SHA 保存在证据目录，不把零匹配计通过。三次隔离实验中，默认配置观察通过2项；正式features首次因overlay缺machine源码include在编译阶段RC=101、零test执行，补原源码链接后相同命令通过2项（正式features与既有验证一致）。原日志均保留，不同配置重跑同名两项不增加唯一 test 数。
 
-本轮没有修改主线 Rust、authority 正文、wire、roster/信任根、签名链，没有读取外部密钥或构建新 raw/ELF，没有 QEMU、cross 或硬件验收。原 C4 fixture 与其它缓存保留；仅清理确认本轮拥有的专属 Cargo target 和隔离源码副本。原始失败/首次配置日志保持字节原样，最终数量、配置纠正和清理见[证据摘要](evidence/boot-resident-20261003/README.md)。这里只交付逐项审计与修复提案，整个 OS 审计继续。
+本轮没有修改主线 Rust、authority 正文、wire、roster/信任根、签名链，没有读取外部密钥或构建新 raw/ELF，没有 QEMU、cross 或硬件验收。原 C4 fixture 与其它缓存保留；仅清理确认本轮拥有的专属 Cargo target 和隔离源码副本。原始失败/首次配置日志保持字节原样，最终数量、配置纠正和清理见[证据摘要](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/boot-resident-20261003/README.md)。这里只交付逐项审计与修复提案，整个 OS 审计继续。

@@ -28,12 +28,12 @@ Producer41 执行原 `crates/boot/build-m1-machine.py`，采用原生产 Audit�
 
 ## 归档与可回读绑定
 
-[manifest](20261010-b1-active-mm-pager-gate-manifest.json) 绑定 **239 新成员 / 2250 logical payloads / 1990 prior references**；完整 gzip **64698040B**，两 part 均不超过 40MiB。Root 归档 reader 实际 session `19123` / chunk `9fbcf9` RC0，逐成员核大小、SHA-256、mode、完整成员集合、gzip CRC/EOF 和 tar 零尾，并完整复验四份前置归档。Source69 的红、Source70 的修复、三实际 Host 二进制、原 producer、双 kernel 门、实际依赖/cleanup 与候选读源记录均保留。原失败输入和已执行 runner 不重写。
+[manifest](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-normal-workspace-runtime/evidence/20261010-b1-active-mm-pager-gate-manifest.json) 绑定 **239 新成员 / 2250 logical payloads / 1990 prior references**；完整 gzip **64698040B**，两 part 均不超过 40MiB。Root 归档 reader 实际 session `19123` / chunk `9fbcf9` RC0，逐成员核大小、SHA-256、mode、完整成员集合、gzip CRC/EOF 和 tar 零尾，并完整复验四份前置归档。Source69 的红、Source70 的修复、三实际 Host 二进制、原 producer、双 kernel 门、实际依赖/cleanup 与候选读源记录均保留。原失败输入和已执行 runner 不重写。
 
 | 文件 | 字节 | SHA-256 |
 | --- | ---: | --- |
 | manifest | 1782193 | `8d1f532a536234c7644051f5789213ebfee9637bdeec36a85a1c9ab4bba07541` |
-| [part-001](20261010-b1-active-mm-pager-gate.tar.gz.part-001) | 41943040 | `d9569793fee51ce9eaf2e50705add3af7503b52f9b497e6c78f649480fdc325d` |
-| [part-002](20261010-b1-active-mm-pager-gate.tar.gz.part-002) | 22755000 | `aaa6a87e0cbbbbbe1d82a1d6be8661834bcba7a9750c720ca9c02b71bd6ae44b` |
+| [part-001](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-normal-workspace-runtime/evidence/20261010-b1-active-mm-pager-gate.tar.gz.part-001) | 41943040 | `d9569793fee51ce9eaf2e50705add3af7503b52f9b497e6c78f649480fdc325d` |
+| [part-002](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-normal-workspace-runtime/evidence/20261010-b1-active-mm-pager-gate.tar.gz.part-002) | 22755000 | `aaa6a87e0cbbbbbe1d82a1d6be8661834bcba7a9750c720ca9c02b71bd6ae44b` |
 
 验收范围：实现与有限联合 owner 控制、实际 RV64/static checkpoint。真实双側 seed/Foundation 故障、native 下一次 MM trap 与回复、完整 seed failure consumer 和 M1 继续开放。

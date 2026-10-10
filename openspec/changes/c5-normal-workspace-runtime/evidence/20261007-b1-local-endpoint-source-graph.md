@@ -51,7 +51,7 @@ Native 编译沿原 `targets/scriptos-rv64.json`、build-std core/compiler_built
 
 ## 证据与磁盘
 
-[冻结归档](20261007-b1-local-endpoint-source-graph.tar.xz)保存五阶段 source、原 graph、脚本、测试 binaries、Native rlib/rmeta、Cargo dependency/fingerprint metadata、原输出与逐文件 index。归档 payload 全部按实际 bytes/hash 验证；hardlinks 仅指向归档内部。
+[冻结归档](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-normal-workspace-runtime/evidence/20261007-b1-local-endpoint-source-graph.tar.xz)保存五阶段 source、原 graph、脚本、测试 binaries、Native rlib/rmeta、Cargo dependency/fingerprint metadata、原输出与逐文件 index。归档 payload 全部按实际 bytes/hash 验证；hardlinks 仅指向归档内部。
 
 最终归档 34725268B，SHA-256 `841ee0eca91d4ea19276346b232995c6346053c21154ba0446fb8ff08a4f04c4`。共 3849 个 payload：1219 regular + 2630 internal hardlinks；每个 payload 的 bytes/SHA 已核对。index SHA-256 `2f2159ba35ffa03be6290fd051403ffdc897f26682117b07b5174ac7100b1b84`。
 

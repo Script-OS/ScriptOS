@@ -7,7 +7,7 @@
 - 原Host：`cargo test --offline --locked -p runtime-native --lib --features c4-memory-import --message-format=json`，58 passed / 0 failed / 0 ignored，1个实际Running测试二进制3,464,208 B；全程Source646稳定。
 - RV64：原nightly-2026-07-20、`targets/scriptos-rv64.json`、no_std build-std、原COMMON_FLAGS，runtime-native lib/C4-memory check RC0，8.0602195秒，Source646稳定。此项是编译检查，没有linked Entry或Guest运行声明。
 - 完整保留独占target的257文件172,108,161 B，逐文件bytes/SHA/mode复核后仅清理该target。原Host实际二进制与Cargo artifact对应。
-- 归档927个原成员，完整流读取逐成员SHA/mode/bytes和gzip CRC/EOF校验；两部分共57,864,081 B。具体原命令、stdout/stderr、source646、实际测试二进制与全compiler payload见[manifest](manifest.json)。manifest SHA256：`3251bbbec1d54355988004275947f2e7d560672b8366e5667afee536caac27e8`。
+- 归档927个原成员，完整流读取逐成员SHA/mode/bytes和gzip CRC/EOF校验；两部分共57,864,081 B。具体原命令、stdout/stderr、source646、实际测试二进制与全compiler payload见[manifest](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/native-memory-pending-yield/evidence/manifest.json)。manifest SHA256：`3251bbbec1d54355988004275947f2e7d560672b8366e5667afee536caac27e8`。
 
 新控制覆盖精确Close失败保留handle、Yield拒绝不重发、同请求/guard/48B descriptor/固定deadline、malformed Yield冻结、Yield后Clock epoch变更；原outer end到界、Unavailable/transport与64次终态预算控制继续通过。
 

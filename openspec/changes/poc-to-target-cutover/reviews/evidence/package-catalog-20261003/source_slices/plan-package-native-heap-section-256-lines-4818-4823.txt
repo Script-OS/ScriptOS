@@ -1,6 +1,0 @@
-  C4只给Package匿名操作，Ready v5/grant5、机器range规则及kernel标量路径接通；修复其
-  client revision和Clock/ProcessSelf路由。真实Package43792/65536、MM20544/65536，
-  LOAD减少27页；原bootstrap阶段固定inline边界后C4/C3为61024/60800，预算不变。
-  四项行为mutation与真实ELF producer检查通过；完整十一根、wired准入及跨层运行继续。
-- **C4普通服务endpoint闭包（2026-09-13，临时§257）**：七条服务关系的23项操作接入
-  原Start/Receive/Reply/Wait及bulk事务，WriteObjectChunk保持READ，标量descriptor仍NoBulk。

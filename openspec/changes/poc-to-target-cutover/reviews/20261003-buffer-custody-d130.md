@@ -14,7 +14,7 @@
 
 ## 2. IPC 与 Buffer 规范核对
 
-权威依据：[IPC Buffer custody/terminal disposition](../../../../docs/architecture/kernel/ipc.md)、[MM provider runtime projection](../../../../docs/architecture/system-services/memory-service.md)、[D130](../../../../docs/decisions/D130-address-space-reclaim.md)。函数和测试定位另见[代码清单](evidence/buffer-20261003/buffer-d130-evidence-inventory.md)；清单仅用于定位。
+权威依据：[IPC Buffer custody/terminal disposition](../../../../docs/architecture/kernel/ipc.md)、[MM provider runtime projection](../../../../docs/architecture/system-services/memory-service.md)、[D130](../../../../docs/decisions/D130-address-space-reclaim.md)。函数和测试定位另见[代码清单](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/buffer-20261003/buffer-d130-evidence-inventory.md)；清单仅用于定位。
 
 | 规范/任务条款 | 当前实现与审计判定 |
 | --- | --- |
@@ -32,7 +32,7 @@
 
 ## 3. Latent fault 的隔离反例与后续 gate
 
-独立 managed worktree 起点与主 HEAD 相同；只在既有 `fault.rs` tests 模块加入 48 行审计测试，生产代码逐字节保持起点。原[补丁](evidence/buffer-20261003/audit-test.patch)断言观察到的当前行为，不是拟采用的回归修复，也没有写入主工作区测试。
+独立 managed worktree 起点与主 HEAD 相同；只在既有 `fault.rs` tests 模块加入 48 行审计测试，生产代码逐字节保持起点。原[补丁](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/buffer-20261003/audit-test.patch)断言观察到的当前行为，不是拟采用的回归修复，也没有写入主工作区测试。
 
 | 操作顺序 | 实际输出 |
 | --- | --- |
@@ -40,7 +40,7 @@
 | 安装 CustodyLatent → 激活 pager → 同一 Write fault | `Captured(FaultId { slot: 0, generation: 1 })`，mapping=210，pending=1，delivery 成功。 |
 | 激活 pager → 安装 CustodyLatent → Write fault | 同样 Captured/pending=1/delivery 成功。 |
 
-原[命令](evidence/buffer-20261003/proof.command.txt)、[stdout](evidence/buffer-20261003/proof.stdout.log)、[stderr](evidence/buffer-20261003/proof.stderr.log)与 RC 均保全。两种顺序在同一个测试内执行，不能按两项独立 test 计数。fixture 使用 SystemSecret view 只是沿用既有 helper；没有 actual bulk invocation、resident page、VM PTE 或真实 MM loop，所以它不能证明完整 op6/IPC 或 guest 越权路径。
+原[命令](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/buffer-20261003/proof.command.txt)、[stdout](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/buffer-20261003/proof.stdout.log)、[stderr](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/buffer-20261003/proof.stderr.log)与 RC 均保全。两种顺序在同一个测试内执行，不能按两项独立 test 计数。fixture 使用 SystemSecret view 只是沿用既有 helper；没有 actual bulk invocation、resident page、VM PTE 或真实 MM loop，所以它不能证明完整 op6/IPC 或 guest 越权路径。
 
 静态路径：`preflight_custody_latent_view_install` 检查 population 后将 record 投影为 Active view；`KernelMappingView` 不保存 population。`preflight_fault_capture` 排除 BootWired 初始前缀，但动态 view 按范围/最大权限定位，随后普通 FaultWait capture/delivery。首次 pager 激活的既有测试也允许在已有 latent view 的情况下提交激活。
 
@@ -66,7 +66,7 @@
 
 ## 5. 验证与保全
 
-本轮覆盖一个新增隔离复现与六个既有精确 host tests，共执行十条命令：复现与三个 fault/bulk 基线首次 RC=0；三个 D130 首次未显式设置 host thread stack，均在到达断言前 stack overflow/SIGABRT、RC=101；随后按既有 `verify-formal-abi.sh:207/212` 的 `RUST_MIN_STACK=67108864` 精确复跑，三项均 RC=0。最终七个不同测试各运行恰好一个 test 并通过，三个失败尝试没有删除或记成通过。全部命令、stdout/stderr/RC 与输入在[证据清单](evidence/buffer-20261003/manifest.json)。
+本轮覆盖一个新增隔离复现与六个既有精确 host tests，共执行十条命令：复现与三个 fault/bulk 基线首次 RC=0；三个 D130 首次未显式设置 host thread stack，均在到达断言前 stack overflow/SIGABRT、RC=101；随后按既有 `verify-formal-abi.sh:207/212` 的 `RUST_MIN_STACK=67108864` 精确复跑，三项均 RC=0。最终七个不同测试各运行恰好一个 test 并通过，三个失败尝试没有删除或记成通过。全部命令、stdout/stderr/RC 与输入在[证据清单](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/buffer-20261003/manifest.json)。
 
 这次复验只复用正式门规定的 host 测试线程栈环境；命令仍是 `--lib --features c4-memory-import` 的定向 debug host tests，没有宣称执行了完整 `--release` formal gate。64MiB 是 host test-thread 配置，不能与 guest kernel 512KiB预算或运行深度混为一谈。没有重复全正式构建、重签 generation 或运行 QEMU；C4 的最新实测范围继续以[出口复核](../../c4-runtime-acceptance-evidence/post-repair-acceptance.md)为准。
 

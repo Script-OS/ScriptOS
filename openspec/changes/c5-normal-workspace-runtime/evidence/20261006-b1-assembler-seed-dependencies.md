@@ -16,7 +16,7 @@
 
 ## 验证
 
-原命令、失败日志、输入字节、实际 ELF、生成器 stdout、逐字段差异、调用图和 guest 输出见[同名归档](20261006-b1-assembler-seed-dependencies.tar.xz)。
+原命令、失败日志、输入字节、实际 ELF、生成器 stdout、逐字段差异、调用图和 guest 输出见[同名归档](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-normal-workspace-runtime/evidence/20261006-b1-assembler-seed-dependencies.tar.xz)。
 
 | 门 | 实际结果 |
 |---|---|

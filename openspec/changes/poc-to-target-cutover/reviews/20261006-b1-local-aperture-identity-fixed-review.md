@@ -60,6 +60,6 @@ WIP盘点和固定Git验收各自保留。四源码WIP reviewed bytes已全部jo
 
 ## 归档与清理
 
-[固定证据](../evidence/b1-local-aperture-identity-fixed-20261006.tar.gz)：3,632,415B，SHA256 `0d25d22830ebebb5048c2179991c24757746b29058cdda8bea7f38abf5332737`；725个普通成员、724项payload、17,478,477B。所有成员与scratch长度/hash逐项回读；先durable archive再清理，随后final archive纳入cleanup receipt。
+[固定证据](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/evidence/b1-local-aperture-identity-fixed-20261006.tar.gz)：3,632,415B，SHA256 `0d25d22830ebebb5048c2179991c24757746b29058cdda8bea7f38abf5332737`；725个普通成员、724项payload、17,478,477B。所有成员与scratch长度/hash逐项回读；先durable archive再清理，随后final archive纳入cleanup receipt。
 
 只删除Root独占 `/tmp/scriptos-root-b1-local-aperture-identity-review-20261006-24e148e85de5`，删除前核1215个unique file inode；logical 273,344,430B、allocated 276,754,432B，其中Cargo logical 265,057,016B。保留冻结源码、日志、清单与收据，不清理其他线程target，不读取私钥。final report/QA/publication控制元数据位于本固定tar之外。

@@ -4,7 +4,7 @@
 
 ## Scope and evidence
 
-权威为 [D117–D120](../../../../docs/decisions/D117-identity-and-credentials.md)、[D128](../../../../docs/decisions/D128-interactive-activation.md)、[架构 §2.25](../../../../docs/architecture/system-services/identity-and-credentials.md)、[CredentialRecord](../../../../docs/interfaces/storage-formats/credential-record-v1.0.md)、[enrollment journal](../../../../docs/interfaces/storage-formats/credential-enrollment-journal-v1.0.md)和[security profile](../../../../docs/interfaces/service-protocols/credential-security-v1.0.md)。本轮不审尚未运行的 trusted secret input、KDF、attempt/rotation、verify/session/admission 实施。逐文件当前源码、声明和SHA见[库存](evidence/credential-recovery-20261003/credential-recovery-evidence-inventory.md)；Atlas scoped结果以物理文件复核，不以空结果证明不存在调用。
+权威为 [D117–D120](../../../../docs/decisions/D117-identity-and-credentials.md)、[D128](../../../../docs/decisions/D128-interactive-activation.md)、[架构 §2.25](../../../../docs/architecture/system-services/identity-and-credentials.md)、[CredentialRecord](../../../../docs/interfaces/storage-formats/credential-record-v1.0.md)、[enrollment journal](../../../../docs/interfaces/storage-formats/credential-enrollment-journal-v1.0.md)和[security profile](../../../../docs/interfaces/service-protocols/credential-security-v1.0.md)。本轮不审尚未运行的 trusted secret input、KDF、attempt/rotation、verify/session/admission 实施。逐文件当前源码、声明和SHA见[库存](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/credential-recovery-20261003/credential-recovery-evidence-inventory.md)；Atlas scoped结果以物理文件复核，不以空结果证明不存在调用。
 
 ## Clause review
 
@@ -37,8 +37,8 @@
 
 ## Validation and preservation
 
-[测试摘要](evidence/credential-recovery-20261003/test-summary.json)为8条命令、34个唯一既有host tests通过：shared18、system-services11、packaging durable1/artifact4；另1 formal ELF case ignored，不计passed。原stderr的64快照仅属本轮Credential durable1项。host corpus覆盖非空合成verifier与失败擦除；原[C4出口](../../c4-runtime-acceptance-evidence/post-repair-acceptance.md)证明有限空库启动/重启/根死亡，本轮没有重演。
+[测试摘要](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/credential-recovery-20261003/test-summary.json)为8条命令、34个唯一既有host tests通过：shared18、system-services11、packaging durable1/artifact4；另1 formal ELF case ignored，不计passed。原stderr的64快照仅属本轮Credential durable1项。host corpus覆盖非空合成verifier与失败擦除；原[C4出口](../../c4-runtime-acceptance-evidence/post-repair-acceptance.md)证明有限空库启动/重启/根死亡，本轮没有重演。
 
-原runner/log/UTC/RC/allowlist环境、baseline Git输入、声明与清理记录见[manifest](evidence/credential-recovery-20261003/manifest.json)及[只读验证器](evidence/credential-recovery-20261003/verify-evidence.py)。runner源码输入清单误列不存在的shared/src/credential_boot.rs，原None记录保留并更正解释；实际常量在system_boot.rs，由根代理独立核baseline SHA及测试声明，不把缺席项算哈希证明，不重跑Cargo。
+原runner/log/UTC/RC/allowlist环境、baseline Git输入、声明与清理记录见[manifest](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/credential-recovery-20261003/manifest.json)及[只读验证器](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/credential-recovery-20261003/verify-evidence.py)。runner源码输入清单误列不存在的shared/src/credential_boot.rs，原None记录保留并更正解释；实际常量在system_boot.rs，由根代理独立核baseline SHA及测试声明，不把缺席项算哈希证明，不重跑Cargo。
 
 专属target初始不存在，清理前625872KiB，已删除。无新增测试、Rust/权威正文/fixture/签名链/ELF/QEMU/cross/worktree修改；原C4 fixture保留。全任务仍ACTIVE、C5 apply未开。

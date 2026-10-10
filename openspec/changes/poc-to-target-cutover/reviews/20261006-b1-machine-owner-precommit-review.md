@@ -34,7 +34,7 @@
 
 ## 输入与证据边界
 
-[证据清单](evidence/b1-machine-owner-precommit-20261006-manifest.json)与[逐成员读回归档](evidence/b1-machine-owner-precommit-20261006.tar.gz)保存 32 份固定 Git 文件、21 份 WIP、patch、原调用库存、修正 overlay 和源码顺序记录。固定基线中，在 crates/machines 的 420 个 tracked Rust 路径里，22 个文件进入词法库存；最终关联候选为 19 个生产、44 个测试。19 比早期的 15 多四个多行 `boot_service_set_policy` getter：boot_store 91、c3_generation 247、c4_profile 205/212。它们不是新增运行调用或完整 compiler 图的计数。
+[证据清单](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/b1-machine-owner-precommit-20261006-manifest.json)与[逐成员读回归档](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/b1-machine-owner-precommit-20261006.tar.gz)保存 32 份固定 Git 文件、21 份 WIP、patch、原调用库存、修正 overlay 和源码顺序记录。固定基线中，在 crates/machines 的 420 个 tracked Rust 路径里，22 个文件进入词法库存；最终关联候选为 19 个生产、44 个测试。19 比早期的 15 多四个多行 `boot_service_set_policy` getter：boot_store 91、c3_generation 247、c4_profile 205/212。它们不是新增运行调用或完整 compiler 图的计数。
 
 22 个源文件长度/SHA、193 个 excerpt raw、394 个库存 raw 和 63 个候选 test scope 已对固定 Git 回读。原 `nearby_source` 的 8 个上下文有 40 个行号标签偏移，重复到库存为另 105 个标签；原始记录保留，更正 overlay 的 145 行由 Root 再逐项核对。先前宽松检查产生的无效零失败 QA 也以 `superseded_invalid` 保留。源码事实没有因此改变，报告使用固定 Git 和重新生成的正确上下文。Atlas 的旧 structural 行号仅用于定位，没有被当作当前字节或完整调用事实。
 

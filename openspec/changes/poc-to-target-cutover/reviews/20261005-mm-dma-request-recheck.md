@@ -2,7 +2,7 @@
 
 `38ef6ab395ac395d05b168128d62708debd23ad2` 将 pinned DMA 受理纳入原 MM Process/request 序列。本轮按原四项 task、design 和 SystemMemory 合同核对 20 个检查点，没有确认新的实现缺陷。原声明在 MM admission、kernel 原 publication 回归及 Native MM 静态门的限定范围接受；不改生产代码或原 checkbox，不另建重叠 change。
 
-[完整证据](evidence/dma-request-recheck-20261005/manifest.json)保存 Git 源码、合同、命令、原输出、实际 MM ELF 和栈深工件。MM 本地测试与 kernel 原夹具分别执行，没有声称已经运行完整 Endpoint → MM binary → op5 guest 或普通登录/shell/app-deps。
+[完整证据](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/dma-request-recheck-20261005/manifest.json)保存 Git 源码、合同、命令、原输出、实际 MM ELF 和栈深工件。MM 本地测试与 kernel 原夹具分别执行，没有声称已经运行完整 Endpoint → MM binary → op5 guest 或普通登录/shell/app-deps。
 
 ## 输入和独立执行
 

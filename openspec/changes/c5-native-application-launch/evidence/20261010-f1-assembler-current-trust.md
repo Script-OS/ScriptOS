@@ -33,7 +33,7 @@ review agent 分别独立核对冻结源码/Host（v140）以及 Native46/两侧
 
 ## 可复核入口与开放项
 
-- [完整清单与实际执行信息](20261010-f1-assembler-current-trust-manifest.json)：所有 payload 的完整 size/SHA/mode、固定 nominal 输入到 retained bytes 的绑定、失败历史、原执行命令/RC、源码快照和清理事实。
+- [完整清单与实际执行信息](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-native-application-launch/evidence/20261010-f1-assembler-current-trust-manifest.json)：所有 payload 的完整 size/SHA/mode、固定 nominal 输入到 retained bytes 的绑定、失败历史、原执行命令/RC、源码快照和清理事实。
 - 同名 `.tar.gz.part-*` 按序拼接；清单引用已完整核验的既有归档。核精确 member set、完整 payload/mode、gzip CRC/EOF 和 tar zero tail；验证分片后移除临时合并包。
 - producer 初始 raw 与当前实际停止盘在外部 E 保留，归档只记录完整事实。当前同盘重启未执行。
 - 源码：[StartupData](../../../../crates/shared/src/startup_abi.rs)、[最终 Manifest parity](../../../../crates/packaging/src/m1_boot_source.rs)、[真实 Package client](../../../../crates/system-services/src/assembler_catalog.rs)、[生产入口](../../../../crates/system-services/src/bin/assembler.rs)。

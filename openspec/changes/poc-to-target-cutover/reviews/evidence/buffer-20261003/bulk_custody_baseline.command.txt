@@ -1,1 +1,0 @@
-cargo test -p sos-kernel --lib --features c4-memory-import fault::tests::bulk_resident_custody_rejects_aliases_and_forged_provider_projection -- --exact --nocapture

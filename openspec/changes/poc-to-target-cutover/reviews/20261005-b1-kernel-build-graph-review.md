@@ -2,7 +2,7 @@
 
 确认两处原 B1 规格缺口：完整 machine policy 纳入 exact kernel revision 后，不能继续编入该 kernel ELF；原 ELF revision 也不能单独证明运行时归一化 plan/image 的批准关系。已在原 B1、[D125](../../../../docs/decisions/D125-machine-generation-manifest.md#m1-两-kernel-的无环构建边界2026-10-05)及 [M1 source §1.1](../../../../docs/interfaces/storage-formats/m1-boot-source-v2.0.md#11-无环构建与局部批准输入)固定无环分层和 topology v3 批准要求。没有新建平行项目，没有修改生产实现；B1 2.2/2.3 继续开放。
 
-本轮固定 Git `53e1c6263efa6d2fc8f37c0f91cf34f02e95946c`，证据含 24 份该 tree 的输入和只读路径清单，见[输入与校验](evidence/b1-kernel-build-graph-20261005/README.md)。这是静态架构与构建脚本审计，未编译、未运行产品测试。当前 C4 machine preimage 不含 kernel ELF revision，实际构建无环；下面的循环是把新 M1 批准直接接到旧完整 manifest 编译方式上的条件推论，不是已复现的 C4 故障。
+本轮固定 Git `53e1c6263efa6d2fc8f37c0f91cf34f02e95946c`，证据含 24 份该 tree 的输入和只读路径清单，见[输入与校验](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/b1-kernel-build-graph-20261005/README.md)。这是静态架构与构建脚本审计，未编译、未运行产品测试。当前 C4 machine preimage 不含 kernel ELF revision，实际构建无环；下面的循环是把新 M1 批准直接接到旧完整 manifest 编译方式上的条件推论，不是已复现的 C4 故障。
 
 ## 按原 task 和 spec 核对
 

@@ -1,8 +1,0 @@
-{
-  "recorded_utc": "2026-10-02T23:37:00.645395+00:00",
-  "command": "python3 openspec/changes/poc-to-target-cutover/reviews/evidence/identity-recovery-20261003/verify-evidence.py",
-  "rc": 1,
-  "failing_assertion": "command['ignored_test_names'] == [command['id'] + '::' + n for n in ignored]",
-  "reason": "The corrected command metadata records the raw ignored name without id prefix; the verifier assumed an id-qualified name. Changed only that metadata-format assertion. Original stdout confirms the same ignored name/reason, and Rust was not rerun.",
-  "original_rust_result_changed": false
-}

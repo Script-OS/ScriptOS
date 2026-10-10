@@ -15,8 +15,8 @@ QEMU 11.1.1 使用 `-machine virt,dumpdtb=<临时路径> -nographic -bios none` 
 
 | 参数 | DTB bytes / SHA-256 | DTC / parser nodes | topology | ranges / harts / IRQ | orphan parent | digest |
 | --- | --- | ---: | ---: | ---: | ---: | --- |
-| `-m 256M -smp 1` | [5044 bytes](evidence/qemu-virt-256m-1.dtb) / `271e84c1e115a400258c78afe581d32106f1176cd3422395725859a648217aba` | 31 / 31 | 12 | 18 / 1 / 12 | 0 | `011efd8090da3490f032013d09199aa11055f5771311155ff83d30e0597aceca` |
-| `-m 1G -smp 4` | [8140 bytes](evidence/qemu-virt-1g-4.dtb) / `952f4b4dfc4892b9e7b20be74f26611690fa5d20baf1d5e6280a3ad54b40c7c1` | 40 / 40 | 15 | 18 / 4 / 12 | 0 | `0f116e36654ac60839d3e2f4e016e47ad134641b3aeeddf202b23f8af943ecc3` |
+| `-m 256M -smp 1` | [5044 bytes](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/platform-inventory-node-retention/evidence/qemu-virt-256m-1.dtb) / `271e84c1e115a400258c78afe581d32106f1176cd3422395725859a648217aba` | 31 / 31 | 12 | 18 / 1 / 12 | 0 | `011efd8090da3490f032013d09199aa11055f5771311155ff83d30e0597aceca` |
+| `-m 1G -smp 4` | [8140 bytes](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/platform-inventory-node-retention/evidence/qemu-virt-1g-4.dtb) / `952f4b4dfc4892b9e7b20be74f26611690fa5d20baf1d5e6280a3ad54b40c7c1` | 40 / 40 | 15 | 18 / 4 / 12 | 0 | `0f116e36654ac60839d3e2f4e016e47ad134641b3aeeddf202b23f8af943ecc3` |
 
 两种配置各有 1 RAM range（256MiB / 1GiB）、8 virtio-mmio transport、1 UART、1 TimerIpi、5 个 `MmioOther`；interrupt controller 分别 2 / 5。上述仅证明导出 DTB 的 parser 对账，不是 guest boot、virtio config/self-description、driver 消费、硬件分配一致性或 all-hart schedulability 证明。
 

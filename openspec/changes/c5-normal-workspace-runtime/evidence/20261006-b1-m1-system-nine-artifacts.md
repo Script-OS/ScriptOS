@@ -64,7 +64,7 @@ RawStore 的实际 Wired mapped 已有950个4KiB页，超过此形状 fixture �
 
 ## 证据与清理
 
-[归档](20261006-b1-m1-system-nine-artifacts.tar.xz)1858248B，SHA256 `80e0d04b9dcbb0706b42d7c94854751069892bd7f0ba0fc2738c4a60fcf4a7b5`，711 ordinary file members / 710 indexed payloads，17320495 payload bytes。`member-index.json`逐项记录bytes/SHA256，排除自身、外部本说明及tar。
+[归档](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-normal-workspace-runtime/evidence/20261006-b1-m1-system-nine-artifacts.tar.xz)1858248B，SHA256 `80e0d04b9dcbb0706b42d7c94854751069892bd7f0ba0fc2738c4a60fcf4a7b5`，711 ordinary file members / 710 indexed payloads，17320495 payload bytes。`member-index.json`逐项记录bytes/SHA256，排除自身、外部本说明及tar。
 
 保留5源码、3progress、201 repository input快照（6138742B）、337 depfiles、958 external hash-only、41 generated输入、good profile、本地source/typed-roundtrip、18Cargo控制/日志、9ELF、45 binary parts及9facts、资源事实和只读代码QA。missing为空；nested test临时源码在删除前由watcher保存并按原depfile/token/时间解引用。external内容仅摘要，不宣称环境hermetic。
 

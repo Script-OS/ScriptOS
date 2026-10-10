@@ -43,6 +43,6 @@ Root source inventory 实际 RC0；Root execution adoption v2 实际 RC0，recei
 
 ## 最终封存
 
-Root archive 实际 RC0：**457 tar members / 456 payload**，gzip **103,020,123 字节**，三个不超过 40 MiB 的分片，完整 tar stream **487,127,040 字节**。重拼 hash、全部 regular member 大小/mode/SHA、源 after 稳定与显式 gzip EOF/CRC 均通过；临时完整 tar 已删除。见[manifest](20261009-a3-raw-whole-budget-manifest.json)，SHA256 `1412c80db8e068d4e816118213e3eb5981609283703d99ffe5581f5e95d9327d`。归档内有限 note 为封存前的同文快照，以上最终统计在封存后追加。
+Root archive 实际 RC0：**457 tar members / 456 payload**，gzip **103,020,123 字节**，三个不超过 40 MiB 的分片，完整 tar stream **487,127,040 字节**。重拼 hash、全部 regular member 大小/mode/SHA、源 after 稳定与显式 gzip EOF/CRC 均通过；临时完整 tar 已删除。见[manifest](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-durable-audit-delivery/evidence/20261009-a3-raw-whole-budget-manifest.json)，SHA256 `1412c80db8e068d4e816118213e3eb5981609283703d99ffe5581f5e95d9327d`。归档内有限 note 为封存前的同文快照，以上最终统计在封存后追加。
 
 独立 reviewer v50 随后接受 producer15：20 calls/17 artifact、原 stdout/receipt/保留字节一致，39 post-ELF、7 includes 和 633 源的 frozen/current 绑定，1575 输入三个阶段稳定。其 journal SHA256 `3eaae1fc83106a647d44ef40e84667b286996dc25c0c2da812e1a72f540c5aae`；四门和最终归档仍由 reviewer 继续独立审阅，Root 原实际验收已完成。

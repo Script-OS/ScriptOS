@@ -42,7 +42,7 @@
 
 ## 归档与 Git 对账
 
-归档：[20261006-b1-m1-private-handoff.tar.xz](20261006-b1-m1-private-handoff.tar.xz)
+归档：[20261006-b1-m1-private-handoff.tar.xz](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-normal-workspace-runtime/evidence/20261006-b1-m1-private-handoff.tar.xz)
 
 - bytes：`2609208`；SHA-256：`c848dee70b61b6625cc8e612e1a15016e35627b7e463eeead21d0b19c221fb6f`。
 - 480 regular members / 479 manifest payload files / 23500325 payload bytes；逐 member bytes 和 manifest hash 已回读相等，路径无 absolute/.. 或重复。

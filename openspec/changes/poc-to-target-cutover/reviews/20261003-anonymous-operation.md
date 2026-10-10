@@ -8,7 +8,7 @@
 
 权威是 [Memory Service](../../../../docs/architecture/system-services/memory-service.md) §2.19.4、[D127](../../../../docs/decisions/D127-memory-control-authority.md)、[Native ABI10 op7](../../../../docs/interfaces/kernel-abi/native-abi-v10.0.md) 和 [HS gateway v5](../../../../docs/interfaces/kernel-abi/workspace-memory-gateway-v5.0.md)。任务按原 [MM-2、MEM-HEAP-1/H3–H4、PAGER-2](../plan.md) 与 [M1 范围](../../../../docs/roadmap/milestones/m1.md) 分层；本轮不覆盖 CoW、sealed/file page-in、pager replacement 或普通进程完整启动。
 
-物理声明和测试索引见[证据索引](evidence/anonymous-operation-20261003/anonymous-operation-evidence-inventory.md)。Atlas 先 project open 后 scoped 查询；kernel journal 的两条局部 caller 边只证明本文件范围，dispatch 的空 caller 结果不是无生产消费点。HS/lifecycle 缓存遗漏新方法或返回旧行号，均用当前物理源码复核，不用缓存定义缺失。
+物理声明和测试索引见[证据索引](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/anonymous-operation-20261003/anonymous-operation-evidence-inventory.md)。Atlas 先 project open 后 scoped 查询；kernel journal 的两条局部 caller 边只证明本文件范围，dispatch 的空 caller 结果不是无生产消费点。HS/lifecycle 缓存遗漏新方法或返回旧行号，均用当前物理源码复核，不用缓存定义缺失。
 
 ## 2. 任务与规范逐项核对
 
@@ -55,4 +55,4 @@ HS临时Cargo package以绝对 `#[path]` 引入当前 `frame_ledger.rs`/`workspa
 
 初始三组清理前专属Cargo target为988248KiB；追加共享codec重建后为130952KiB，两次均确认删除。这是两次独立清理读数，不是峰值或同时占用；既有缓存、原C4 fixture和助手配置目录保留。
 
-原前三组129项汇总和追加13项的142项汇总分别保留，不改旧日志。证据[manifest](evidence/anonymous-operation-20261003/manifest.json)与[只读核验脚本](evidence/anonymous-operation-20261003/verify-evidence.py)核对完整文件集、原stderr gzip字节、baseline/current输入、真实执行名、筛选范围和两次target清理。原MM-2/H3–H4/PAGER-2任务片段另按baseline完整plan SHA与精确行号保存；当前plan只追加本轮审计状态。OpenSpec/链接/diff检查见[交付记录](evidence/anonymous-operation-20261003/delivery-checks.json)。
+原前三组129项汇总和追加13项的142项汇总分别保留，不改旧日志。证据[manifest](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/anonymous-operation-20261003/manifest.json)与[只读核验脚本](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/anonymous-operation-20261003/verify-evidence.py)核对完整文件集、原stderr gzip字节、baseline/current输入、真实执行名、筛选范围和两次target清理。原MM-2/H3–H4/PAGER-2任务片段另按baseline完整plan SHA与精确行号保存；当前plan只追加本轮审计状态。OpenSpec/链接/diff检查见[交付记录](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/anonymous-operation-20261003/delivery-checks.json)。

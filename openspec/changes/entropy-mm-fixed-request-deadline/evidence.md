@@ -26,9 +26,9 @@ fresh v2 使用已接受的库测试工件验证未改 retry 控制，仅构建�
 
 ## 归档
 
-[归档](evidence/20261010-fixed-deadline-v1.tar.gz)包含 698 件完整源码、实际工件/日志、原 Native verifier、reviewer 材料、失败与成功 compiler copy maps；9,435,583 bytes，SHA256 `78d803362caf95867b89a2a033cfab36cdcb667f079709567782e3ef070f7513`。
+[归档](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/entropy-mm-fixed-request-deadline/evidence/20261010-fixed-deadline-v1.tar.gz)包含 698 件完整源码、实际工件/日志、原 Native verifier、reviewer 材料、失败与成功 compiler copy maps；9,435,583 bytes，SHA256 `78d803362caf95867b89a2a033cfab36cdcb667f079709567782e3ef070f7513`。
 
-[清单](evidence/20261010-fixed-deadline-v1-manifest.json)为 288,978 bytes，SHA256 `5a0b047e5c9b7b6e0ad841b1615999a077cd1d6f5cfef415d82457a2162f70a0`。逐成员 SHA/size/mode、gzip CRC/EOF 与源文件前后稳定检查均通过。完整成功/失败 compiler payload 留在 `/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/entropy-mm-fixed-deadline-{adoption-v2,failure-retention-v1}/compiler-files`，由归档内完整 copy maps 绑定；没有在仓库重复存储这 255,186,901 bytes。
+[清单](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/entropy-mm-fixed-request-deadline/evidence/20261010-fixed-deadline-v1-manifest.json)为 288,978 bytes，SHA256 `5a0b047e5c9b7b6e0ad841b1615999a077cd1d6f5cfef415d82457a2162f70a0`。逐成员 SHA/size/mode、gzip CRC/EOF 与源文件前后稳定检查均通过。完整成功/失败 compiler payload 留在 `/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/entropy-mm-fixed-deadline-{adoption-v2,failure-retention-v1}/compiler-files`，由归档内完整 copy maps 绑定；没有在仓库重复存储这 255,186,901 bytes。
 
 E-only `entropy-retry-contract-inventory-v1` 捕获的是修复后源码，但 deadline 摘要误沿用旧逻辑；该摘要不作为当前源码缺陷证明。正式依据使用上面的独立旧源码与 reviewer 完整差分，原候选保持不变。
 

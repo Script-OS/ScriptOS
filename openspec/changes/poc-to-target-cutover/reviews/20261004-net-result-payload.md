@@ -29,4 +29,4 @@
 
 原RTT修复的帧身份关联目标仍成立，问题出在结果集成。新项目不改原五项勾选/证据，也不以旧23项host和RV64 check覆盖结果运行。Atlas的PM缓存签名仍为旧三项返回型，实际源为五项；本轮按冻结文件与SHA判定，没有使用旧坐标作证。
 
-证据见[manifest](evidence/net-result-payload-20261004/manifest.json)：原20输入、peer日志、10份exact摘录（7编译/3 PM静态）、完整observer/源码/输出、5命令与前置失败记录、清理收据。验证器只读归档字节，不导入或运行其中代码。publication另外冻结导航和最新HPA收据，标作后采而非原观察依赖；保持并行M1文档及实施源码。
+证据见[manifest](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/net-result-payload-20261004/manifest.json)：原20输入、peer日志、10份exact摘录（7编译/3 PM静态）、完整observer/源码/输出、5命令与前置失败记录、清理收据。验证器只读归档字节，不导入或运行其中代码。publication另外冻结导航和最新HPA收据，标作后采而非原观察依赖；保持并行M1文档及实施源码。

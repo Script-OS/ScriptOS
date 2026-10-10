@@ -38,7 +38,7 @@ actual test 的部署 workspace=9/10、generation=7、stack=64 KiB、identity/ch
 
 ## 保全与磁盘
 
-[归档](20261006-b1-foundation-artifacts.tar.xz) 的大小和 SHA：817204 bytes，SHA-256 `fb24bc9f1d6ec60cee0bea1454665046ecfd8cc2ffd5ce168834378bb555161c`，372 members/371 payloads。
+[归档](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-normal-workspace-runtime/evidence/20261006-b1-foundation-artifacts.tar.xz) 的大小和 SHA：817204 bytes，SHA-256 `fb24bc9f1d6ec60cee0bea1454665046ecfd8cc2ffd5ce168834378bb555161c`，372 members/371 payloads。
 
 保全三 ELF、六组共 30 个对象（1409600 bytes）、各对象/facts/hash、168 个实际 depfile 仓库输入及 build metadata（5425943 bytes）、131 份 depfile、测试 binary hash 和全部命令记录。884 个 external compiler/registry inputs 只保留 hash；已有 C3/C4 profile 子测试自行删除的三条临时源码引用在 manifest 单列为 expired，不声称已保全或哈希；本片实际六工件、新 ELF 和编译仓库源码均逐字节保全。没有 Cargo target、raw 或生产私钥。
 

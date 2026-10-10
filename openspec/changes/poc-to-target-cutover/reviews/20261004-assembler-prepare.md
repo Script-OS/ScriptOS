@@ -30,6 +30,6 @@ baseline `abd377aea7d2d3c304c11f6f3b6fc61b56a2ca84`；317份完整输入=300份�
 
 版本2、构建2、原test groups4、OpenSpec strict2，共10条真实命令。前八条所有317输入均无漂移；最后两条strict消费已记录的本轮phase项目三文件扩展，原源码/其它spec/task仍无漂移。初始审计driver因为durable test多行println漏识别一个成功名称而RC1；八个product commands全部RC0、durable原summary3passed。随后只重新解析原日志，补全39项census，没有重跑产品测试，错误/修正保留。
 
-[证据目录](evidence/assembler-prepare-20261004/)含完整冻结输入、原命令/日志、testcensus/两binary、actualdepfiles、物理witness、Luna只读盘点/hash对齐、proposal扩展前后hash、专属缓存清理及publication/manifest/verifier。`--current`区分原源码/spec漂移、Root本轮proposal三文件和两处精确导航，禁止把其他agent WIP并入审计提交。
+[证据目录](https://github.com/Script-OS/ScriptOS/tree/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/assembler-prepare-20261004)含完整冻结输入、原命令/日志、testcensus/两binary、actualdepfiles、物理witness、Luna只读盘点/hash对齐、proposal扩展前后hash、专属缓存清理及publication/manifest/verifier。`--current`区分原源码/spec漂移、Root本轮proposal三文件和两处精确导航，禁止把其他agent WIP并入审计提交。
 
 本轮仅审计与扩展既有OpenSpec提案；不直接修正格式文档、不改产品或原task/设计/架构。未执行签名、生成密钥或启动镜像，也未执行QEMU/RV64/登录/shell/用户assembly/actualdeps运行。长期OS审计继续，确认的文档修正保持原项目未实施状态。

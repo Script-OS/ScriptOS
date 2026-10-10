@@ -1,9 +1,0 @@
-{
-  "cause": "missing_machine_readable_skip_specs_configuration",
-  "initial_validation_rc": 1,
-  "configuration_added": "openspec/changes/filesystem-instance-state-ownership/.openspec.yaml",
-  "initial_logs_and_script_retained": true,
-  "rust_tests_or_compile_witnesses_rerun": false,
-  "os_implementation_changed": false,
-  "utc": "2026-10-04T01:34:28.338473+00:00"
-}

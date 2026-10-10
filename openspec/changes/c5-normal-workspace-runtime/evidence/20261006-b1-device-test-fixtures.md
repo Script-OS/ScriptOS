@@ -10,4 +10,4 @@ scratch device 与最终 product 除一个非-RV64 host `Err` 推断类型注解
 
 本片只关闭 `2.3-device-test-fixtures`。原 M1 sealed-source 投影、actual producer、启动资源 freeze、B4 NORMAL activation 和 guest 控制继续 Pending。保全 source/depfiles 后删除自有 scratch Cargo target：627 regular files，删除前 **230039552 allocated bytes（约219MiB）**；不保证 APFS shared/snapshot 物理回收量，未清理其他 agent 的目录。
 
-[证据归档](20261006-b1-device-test-fixtures.tar.xz)：715088B / SHA-256 `56844abbc4f46ffb30dadf6e5a9e331ae5604dab3db6bfe12b2920ed50ff20f9`；183普通成员/182 payload/6268719B，所有member及manifest严格回读相等。归档内report为固化前draft，本文件记录其归档hash。
+[证据归档](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-normal-workspace-runtime/evidence/20261006-b1-device-test-fixtures.tar.xz)：715088B / SHA-256 `56844abbc4f46ffb30dadf6e5a9e331ae5604dab3db6bfe12b2920ed50ff20f9`；183普通成员/182 payload/6268719B，所有member及manifest严格回读相等。归档内report为固化前draft，本文件记录其归档hash。

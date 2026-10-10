@@ -68,6 +68,6 @@ raw_image原测试会从源码固定seed生成PKCS#8测试fixture，并在独占
 
 F1在参数解析期崩溃，没有生成镜像、读取外部私钥或运行guest；正常ASCII构建路径未被该观察否定。F2只扩展已有当前状态同步提案，构建指南与历史D125正文原字节保持不变。新旧项目共7项修复任务均未勾选。
 
-完整输入、原runner/stdout/stderr、物理测试库存、15项观察器源码/日志、独立核对、严格校验、出版记录和缓存清理见[证据manifest](evidence/artifact-publication-20261004/manifest.json)。只读[verify.py](evidence/artifact-publication-20261004/verify.py)可验证冻结证据；`--current`另核当前owned文档、无变更源码/foreign及已清理的专属缓存。未注入file/directory sync、unlink失败或真实掉电；没有重新执行formal gate、cross ELF、QEMU、登录、shell和普通应用。
+完整输入、原runner/stdout/stderr、物理测试库存、15项观察器源码/日志、独立核对、严格校验、出版记录和缓存清理见[证据manifest](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/artifact-publication-20261004/manifest.json)。只读[verify.py](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/artifact-publication-20261004/verify.py)可验证冻结证据；`--current`另核当前owned文档、无变更源码/foreign及已清理的专属缓存。未注入file/directory sync、unlink失败或真实掉电；没有重新执行formal gate、cross ELF、QEMU、登录、shell和普通应用。
 
 出版准备另有两次工具脚本错误（不存在的README锚点、复用严格结果时的局部变量名），均在导航改写/暂存前中止；初版与修正记录保全，修正只选实际锚点和读取已保存RC，没有重跑测试或严格命令，不属于OS失败。

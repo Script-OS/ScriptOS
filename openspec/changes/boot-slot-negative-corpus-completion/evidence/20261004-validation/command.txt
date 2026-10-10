@@ -1,3 +1,0 @@
-# cwd: repository root
-env -i PATH=/opt/homebrew/bin:/usr/bin:/bin CARGO_HOME=/Users/lordcasser/.cargo CARGO_TARGET_DIR=/tmp/scriptos-boot-slot-negative-target CARGO_INCREMENTAL=0 RUSTC=/opt/homebrew/bin/rustc TMPDIR=/tmp cargo test --locked --offline -p shared --lib --features machine-generation > openspec/changes/boot-slot-negative-corpus-completion/evidence/20261004-validation/stdout.log 2> openspec/changes/boot-slot-negative-corpus-completion/evidence/20261004-validation/stderr.log
-# The shell saved `$?` in exit-code.txt; value: 0.

@@ -48,4 +48,4 @@ Luna 对固定最终两文件核完整 body：五个既有函数体改变（四�
 
 保全后仅删除本片 `/tmp/scriptos-b1-m1-completed-root-reclaim-target-20261007`：723文件、751089199 logical bytes、770359296 allocated bytes（约735MiB）。保留reviewer/foreign targets；APFS snapshot/shared allocation不保证等量物理回收，清理时盘余42GiB。
 
-归档 [20261007-b1-m1-completed-root-reclaim.tar.xz](20261007-b1-m1-completed-root-reclaim.tar.xz)：40949580B，SHA256 `e3a19c2c6475f75cc87829c998d0ba577119aaa19e21644bebace6415f84190f`；1115 regular members / 1114 payload files / 287271179 payload bytes，成员字节与 manifest 全部逐项回读一致。两项 strict OpenSpec 与 owned diff-check RC0。
+归档 [20261007-b1-m1-completed-root-reclaim.tar.xz](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-normal-workspace-runtime/evidence/20261007-b1-m1-completed-root-reclaim.tar.xz)：40949580B，SHA256 `e3a19c2c6475f75cc87829c998d0ba577119aaa19e21644bebace6415f84190f`；1115 regular members / 1114 payload files / 287271179 payload bytes，成员字节与 manifest 全部逐项回读一致。两项 strict OpenSpec 与 owned diff-check RC0。

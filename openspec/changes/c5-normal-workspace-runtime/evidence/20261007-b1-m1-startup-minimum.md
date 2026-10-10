@@ -41,6 +41,6 @@ packaging最终 **164 passed / 4 failed / 16 ignored**；还原本片五个产�
 
 本片OpenSpec strict、限定rustfmt/diff与archive检查结果在最终收据中。
 
-最终[证据归档](20261007-b1-m1-startup-minimum.tar.xz)：12962208B，SHA-256 `49fe38a428d34d73ff8e32c3e69c54fc4cdaa036c1f54038417ae37d8ac25140`；5691 indexed payloads、4205 standard content hardlinks，所有member逐字节hash相等。payload index SHA `8e47e8c5afe0dbf8558e439f028f755382e25be86bdc1afd7d43492da65479c2`。前置archive已验证后清理本片964个Cargo files、419767218 logical B，最终archive包含cleanup receipt。首次cleanup guard因macOS `/tmp`→`/private/tmp`别名在任何删除前拒绝；显式核原父目录和独占子路径后才删除。
+最终[证据归档](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-normal-workspace-runtime/evidence/20261007-b1-m1-startup-minimum.tar.xz)：12962208B，SHA-256 `49fe38a428d34d73ff8e32c3e69c54fc4cdaa036c1f54038417ae37d8ac25140`；5691 indexed payloads、4205 standard content hardlinks，所有member逐字节hash相等。payload index SHA `8e47e8c5afe0dbf8558e439f028f755382e25be86bdc1afd7d43492da65479c2`。前置archive已验证后清理本片964个Cargo files、419767218 logical B，最终archive包含cleanup receipt。首次cleanup guard因macOS `/tmp`→`/private/tmp`别名在任何删除前拒绝；显式核原父目录和独占子路径后才删除。
 
 限定rustfmt、diff及OpenSpec strict均RC0。独立review实际执行2green+1final-red、4baseline/同4final既有失败，再用两actual ELF执行原Package producer1pass且12 outputs逐字一致；接受本必要下界checkpoint，完整资源任务不关。独立收据SHA `c3a115168d8ef280ba65cf36a095c6efc374dd437727977b3312b4e6cf5bd9d7` / `518da45c8842d11082ed76e6a721bf164d99fa37011df7ddeb18885c71f175a4`。

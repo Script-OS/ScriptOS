@@ -1,9 +1,0 @@
-HEAD cfd15922aae84050444c614339d50321fb791a4d
-Rust rustc 1.98.1 (48a229cea 2026-09-01) (Homebrew) | binary: rustc | commit-hash: 48a229ceaefd4985c50990b14116b6d856af0985 | commit-date: 2026-09-01 | host: aarch64-apple-darwin | release: 1.98.1 | LLVM version: 22.1.8
-Cargo cargo 1.98.1 (797e8a9bc 2026-08-05) (Homebrew)
-CARGO_TARGET_DIR /Users/lordcasser/.codex/worktrees/buffer-custody-review/ScriptOS/target/buffer-d130-audit-cargo
-Scope: D130 targeted baselines only; no guest-consumer completion claim.
-SHA256 crates/sos-kernel/src/fault.rs 16b7f4b67ebf3838635ec413de78a1c8786082119c01df4967bcdaba9c66e119
-SHA256 crates/sos-kernel/src/lifecycle.rs 6ed0760758eb861d07e60d391e2477b568b91b7ed231aaf893a330d82aacdc92
-SHA256 Cargo.toml f50a988843ddcbf2ef4fdbfbcf7defde1587c2ea6016569d2d28e79f7cd0e349
-SHA256 Cargo.lock 68234d494905208f67b8c8f71956c02d8651cda2f8d115f70ba720108f734bfe

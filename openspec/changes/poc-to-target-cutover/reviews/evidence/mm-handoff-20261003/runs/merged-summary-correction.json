@@ -1,8 +1,0 @@
-{
-  "utc": "2026-10-03T01:51:07Z",
-  "reason": "Corrected derived count: extension ran eight shared tests, two repeat earlier tests, and six shared names are new; one kernel exact test is also new.",
-  "initial_copy": "merged-summary.initial.json",
-  "initial_sha256": "cc261d5b1932931364e5a0c2dbe6240b21c4778eacdb41b6378efb241f737486",
-  "corrected_sha256": "7a9489d2f06e952dacbf6a3065203872f6fad6944c49f89540112a1a090707fa",
-  "raw_logs_or_base_summary_modified": false
-}

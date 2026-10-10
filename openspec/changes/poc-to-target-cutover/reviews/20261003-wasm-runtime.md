@@ -29,6 +29,6 @@
 | W21 | 真实命令、失败与声明分别计数 | 5项声明最终各实际通过。Cargo共3次尝试：MVP RC0通过4项，首次metadata因缺少Cargo/libtest分隔符RC1且0项执行，正确argv补跑RC0通过1项。原失败输出保留；首轮runner在错误后修正过，实际argv以journal/stderr为准，不能将空列表的all_passed=true计为成功。源码/HEAD在各运行期稳定。 |
 | W22 | 修正最小范围与历史删除门分开 | 只为两个signed division分支的同因机制错误立项。旧注释仍写62条/128字节而真实fixture为74条/131字节，这是历史说明差异，记录为迁移上下文，不为两个旧注释另造change。其余formal gap已有WASM-1，不据本轮host观察扩展为启动/登录/shell或`/app`/`/deps`已运行。 |
 
-[证据目录](evidence/wasm-runtime-20261003/README.md)保存输入SHA、5项声明、物理源码切片、三次Cargo尝试及原始日志、8个有效module字节/生成规则、未修改源码observer与独立engine执行结果。Atlas只作scoped结构导航，缓存line存在偏移（如native closure）；报告按当前物理源码定位，不以local incoming调用列表证明整仓无consumer。
+[证据目录](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/wasm-runtime-20261003/README.md)保存输入SHA、5项声明、物理源码切片、三次Cargo尝试及原始日志、8个有效module字节/生成规则、未修改源码observer与独立engine执行结果。Atlas只作scoped结构导航，缓存line存在偏移（如native closure）；报告按当前物理源码定位，不以local incoming调用列表证明整仓无consumer。
 
 未改OS的Rust实现、ABI、锁文件、权威正文或原task勾选，没有签名/guest/QEMU、真实Rust Core target或Component运行。两份本轮专属Cargo缓存分别113,096/72,444KiB，清理成功且路径不存在；observer的551,240-byte自有binary亦删除。OpenSpec严格校验和链接/范围检查只验证审计与PROPOSED计划，普通Native登录、shell、应用和`/app`/`/deps`仍由既有C5项目推进。

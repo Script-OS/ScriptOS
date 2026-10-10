@@ -32,7 +32,7 @@ harness-v2使用exact source-final的private aperture、reservation、FrameLedge
 
 ## 保全与剩余范围
 
-[证据归档](20261007-b3-control-gstage-isolation.tar.xz)保留四组668输入、helper版本/变换、实际argv/env/RC/stdout/stderr、retained binaries及两组RV64 rlib/rmeta。`logs/final-source-build-checks.json`核当前两Rust与final全等、其余666 baseline输入不变、两个单因素完整tests相同及实际gate结果。canonical HS按原verify-formal-abi flags重建951240B完整ELF，SHA-256 `3259bac4c3a3774f26b435c6c3aea79bc4ff85fc0c0d6fb29cba2d7bb67ad130`；原stack metadata/assembly/callgraph门及11合同控制通过，仅证明这份固定HS代码的128KiB栈闭包。归档已逐项核验并清理本项专属target，有限3.1.10关闭。
+[证据归档](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-normal-workspace-runtime/evidence/20261007-b3-control-gstage-isolation.tar.xz)保留四组668输入、helper版本/变换、实际argv/env/RC/stdout/stderr、retained binaries及两组RV64 rlib/rmeta。`logs/final-source-build-checks.json`核当前两Rust与final全等、其余666 baseline输入不变、两个单因素完整tests相同及实际gate结果。canonical HS按原verify-formal-abi flags重建951240B完整ELF，SHA-256 `3259bac4c3a3774f26b435c6c3aea79bc4ff85fc0c0d6fb29cba2d7bb67ad130`；原stack metadata/assembly/callgraph门及11合同控制通过，仅证明这份固定HS代码的128KiB栈闭包。归档已逐项核验并清理本项专属target，有限3.1.10关闭。
 
 真实protected current pair、stopped local transport phase、HS-only snapshot生产者、authenticated origin/sequence、原双方Invocation/Buffer Borrow/Reply/独立deadline/Audit/budget、queue/control reserve、cancel/ACK/unknown/death/D90、完整SYSTEM9/NORMAL4 producer、Native M1 admission、joint resource freeze和guest继续原3.1/M1；Native peer业务门保持关闭。
 

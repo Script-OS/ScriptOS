@@ -18,4 +18,4 @@
 
 ## Impact
 
-修改 kernel 中实际解释有限请求期限的 gate 与定向回归，范围以[本轮索引](../poc-to-target-cutover/reviews/evidence/start-transaction-20261003/start-transaction-evidence-inventory.md)的逐入口分类为起点。grant ceiling 在截止 tick 可用的既有语义、零 deadline 的 meta operation，以及把 deadline 字段用于 typed status 的 schema 均不在替换范围。证据和运行限制见[逐项审计](../poc-to-target-cutover/reviews/20261003-start-transaction.md)。
+修改 kernel 中实际解释有限请求期限的 gate 与定向回归，范围以[本轮索引](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/start-transaction-20261003/start-transaction-evidence-inventory.md)的逐入口分类为起点。grant ceiling 在截止 tick 可用的既有语义、零 deadline 的 meta operation，以及把 deadline 字段用于 typed status 的 schema 均不在替换范围。证据和运行限制见[逐项审计](../poc-to-target-cutover/reviews/20261003-start-transaction.md)。

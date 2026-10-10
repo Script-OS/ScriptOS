@@ -10,7 +10,7 @@ VM 使用 `214a998b309db9a31ce74d59102784d153a40338` 的 554 个 tracked text �
 
 扫描器冻结 13 个输入及 `a1976e33` diff/commit blobs；checker 与 baseline 在冻结时与该提交一致。后续共享工作树漂移另存，不作为已运行输入。实施方随后通报 `4f2a15ae` 分类器修复，该提交不在本轮测试基线中。
 
-完整文本、原命令/日志、两个失败夹具准备过程、四项观察 patch、hash 清单和验证器保存在[证据目录](evidence/vm-topology-and-scan-20261005/manifest.json)。归档保留可重构的源文本；没有保留本轮 host 可执行文件，也没有新构建目标 ELF。
+完整文本、原命令/日志、两个失败夹具准备过程、四项观察 patch、hash 清单和验证器保存在[证据目录](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/vm-topology-and-scan-20261005/manifest.json)。归档保留可重构的源文本；没有保留本轮 host 可执行文件，也没有新构建目标 ELF。
 
 ## VM：原 task 与 16 项机制核验
 

@@ -47,6 +47,6 @@ Workspace 的物理 epoch 与 boot reservation epoch 是不同 identity。Worksp
 
 原两个模块通过绝对 `#[path]` 编译，原文件没有替换、摘录或补丁；shared 使用当前本地实际 crate，启用 machine-generation/c4-memory-import。harness 不是 HiveBase 全 crate，也不是实际 SoS/HS 启动。`RUST_MIN_STACK=67108864` 仅设置宿主测试线程栈，不改变 guest/HS 预算。审计观察只使用 ledger 数字地址，不操作这些地址处的内存。第四项同址 stale-lease 观察是原回归的独立调用复核，不扩大其测试能力。
 
-工具版本、全部命令/输出、输入时间边界、harness/lock、实际 dep-info 与测试程序、Luna 的只读条款/状态清单均保全于 [证据目录](evidence/frame-ledger-20261004/manifest.json)。Luna 另读的三份既有修复 tasks 在测试之后收集，属于状态盘点证据，不宣称它们受前两组测试的输入保护。只读 [核验脚本](evidence/frame-ledger-20261004/verify.py)检查归档字节，不能执行 ZIP 中的程序。
+工具版本、全部命令/输出、输入时间边界、harness/lock、实际 dep-info 与测试程序、Luna 的只读条款/状态清单均保全于 [证据目录](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/frame-ledger-20261004/manifest.json)。Luna 另读的三份既有修复 tasks 在测试之后收集，属于状态盘点证据，不宣称它们受前两组测试的输入保护。只读 [核验脚本](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/frame-ledger-20261004/verify.py)检查归档字节，不能执行 ZIP 中的程序。
 
 本轮没有修改修复项目状态，也没有把旧报告中带日期的 PROPOSED 历史记录改写成当前事实。仅追加本报告与两处导航；独占 Cargo target 在相关程序和 dep-info 归档并逐文件校验后清理，保留其他 worker 的缓存与所有未提交实现。

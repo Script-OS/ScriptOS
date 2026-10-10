@@ -46,4 +46,4 @@ Causal red使用完全相同的两个最终Assembler测试定义与fixture，仅
 
 实际M1/default测试binary从Cargo的Running unittests路径取出并精确重跑；原native rlib另存。证据保全后删除本片专用`/tmp/scriptos-b1-m1-ordinary-handles-target-20261006`，723files、748441072logicalB、768782336allocatedB，约733MiB；记录当时free55GiB。没有清理共享/其他agent target。
 
-[完整证据归档](20261006-b1-m1-ordinary-control-selectors.tar.xz)含final/red源码、冻结输入、raw.d、actual executables/rlib、命令/输出、scope与cleanup收据及逐成员manifest；归档byte readback及commit/remote精确核对在交付时记录。本片不代表MM/IPC全链、完整9/4semantic source、两kernel、运行资源或guest已闭合。
+[完整证据归档](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-normal-workspace-runtime/evidence/20261006-b1-m1-ordinary-control-selectors.tar.xz)含final/red源码、冻结输入、raw.d、actual executables/rlib、命令/输出、scope与cleanup收据及逐成员manifest；归档byte readback及commit/remote精确核对在交付时记录。本片不代表MM/IPC全链、完整9/4semantic source、两kernel、运行资源或guest已闭合。

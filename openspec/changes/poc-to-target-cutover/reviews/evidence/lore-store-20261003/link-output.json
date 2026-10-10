@@ -1,8 +1,0 @@
-{
-  "binary_path": "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261003/lore-root/observer",
-  "binary_sha256": "cd048db865ffdb113359457ea6c07eaf254ed139c2b11efd210b39c4505a8415",
-  "binary_bytes": 1172088,
-  "rlib_sha256": "2d9ba3a391cc4e8c3bac5a2be9bdc428467478844681918b8d913871b0d66a4e",
-  "observer_source_sha256": "a00c96ecd8e85862759e1c442191da3d0c96fdd7ffe5451e595773dc965b4258",
-  "no_binary_kept_after_owned_cleanup": true
-}

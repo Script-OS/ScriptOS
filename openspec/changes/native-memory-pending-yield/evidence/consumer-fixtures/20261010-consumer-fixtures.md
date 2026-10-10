@@ -8,6 +8,6 @@
 
 测试原64次预算保持：Reserve Pending Take在4+6n，最后一次Take仍为64，11 Starts/10 Yields，没有terminal额外Close。真实MM journal的260次Commit/Decommit与lost terminal控制继续通过，Yield必须在Reply custody关闭后；Package replay保持原request ID，并观察恰好一次Yield。
 
-原输入、命令、Cargo JSON、完整stdout/stderr、原Running binaries、fresh完整compiler及failed完整compiler复制映射见[manifest](manifest.json)。2142归档成员经全成员SHA/bytes/mode及gzip CRC/EOF读回，共6部分221,565,238 B，manifest SHA256 `f4acf741130accfd7562f64eb6f7243c83dcbf06ea047cece8ec33cac5f583a6`。failed compiler payload完整保留在manifest标识的E路径；该payload本次没有重复归档。
+原输入、命令、Cargo JSON、完整stdout/stderr、原Running binaries、fresh完整compiler及failed完整compiler复制映射见[manifest](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/native-memory-pending-yield/evidence/consumer-fixtures/manifest.json)。2142归档成员经全成员SHA/bytes/mode及gzip CRC/EOF读回，共6部分221,565,238 B，manifest SHA256 `f4acf741130accfd7562f64eb6f7243c83dcbf06ea047cece8ec33cac5f583a6`。failed compiler payload完整保留在manifest标识的E路径；该payload本次没有重复归档。
 
 Source646含未提交C5 2.1h上下文；补充commit只接受这三个测试模型，不能代签实际首次启动/同盘重启、NoChange或M1。新Native58仍需实际构建与原Guest验收。

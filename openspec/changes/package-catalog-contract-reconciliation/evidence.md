@@ -8,7 +8,7 @@
 ## C4 出口与本轮证据层级
 
 - 原 C4 最终出口见[post-repair acceptance](../c4-runtime-acceptance-evidence/post-repair-acceptance.md)：记录十一根最终 generation、真实 Package/assembler consumer、同链新盘与同盘重启、故障闭包和实际原 mount。该既有 guest/target 出口并非本轮新跑。
-- 本轮逐项复核和日志索引见[2026-10-03 package catalog audit](../poc-to-target-cutover/reviews/20261003-package-catalog.md)及其[证据库存](../poc-to-target-cutover/reviews/evidence/package-catalog-20261003/package-catalog-evidence-inventory.md)。本轮执行类别为 host Cargo tests：14命令、142项唯一通过、0失败、1项 formal Package ELF ignored。606个 raw Write/Flush 快照加 RecoverOpen remount 是 host durable raw COW model，不是 guest/QEMU或物理掉电证明。
+- 本轮逐项复核和日志索引见[2026-10-03 package catalog audit](../poc-to-target-cutover/reviews/20261003-package-catalog.md)及其[证据库存](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/package-catalog-20261003/package-catalog-evidence-inventory.md)。本轮执行类别为 host Cargo tests：14命令、142项唯一通过、0失败、1项 formal Package ELF ignored。606个 raw Write/Flush 快照加 RecoverOpen remount 是 host durable raw COW model，不是 guest/QEMU或物理掉电证明。
 - 静态接线由当前源码及上述库存定位：Package Entry 在 Ready 前恢复 journal、校验全部历史闭包、绑定 catalog 并重验 current winners；assembler 同代读取 receipt/catalog全文、核 exact revisions 后持久 preparation。静态代码说明不独自构成运行证明。
 - 最终出口为无用户 C4 准备，不表示运行期用户 staging/Promote、Assembly 激活、首用户登录/shell、普通 `/app`/`/deps` 或长期 PKG-1 VERIFIED 已完成；C5 apply 未开启。
 

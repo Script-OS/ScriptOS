@@ -1,7 +1,0 @@
-{
-  "actual_compiled_local_dependency_paths": [
-    "crates/layout-core/src/lib.rs"
-  ],
-  "all_frozen_before_execution": true,
-  "registry_stdlib_and_toolchain_bytes_not_fully_frozen": true
-}

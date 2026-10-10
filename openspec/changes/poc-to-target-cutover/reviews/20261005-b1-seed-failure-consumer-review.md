@@ -28,4 +28,4 @@
 
 这个输入不证明只凭 ResourceExhausted 值就能识别目标失败。修复必须从原 kernel/StartPermit consumer 取得足够的已认证终态事实，区分协调器错误、未完成/未知结果与目标失败；不能一律吞掉 seed 错误、猜测 abort、重发启动、close 或提前退款。
 
-证据见[归档](evidence/b1-seed-failure-consumer-20261005.tar.gz)和[清单](evidence/b1-seed-failure-consumer-20261005-manifest.json)。本轮没有真实 machine grant/root producer、M1 kernel seed 分类、RV64 重编或 guest/QEMU；未勾选 B1 2.2/2.3，也未声称整体启动/登录完成。实现方的[PM 片段 receipt](../../c5-normal-workspace-runtime/evidence/20261005-b1-pm-startup-selection.md)与原任务继续保留这个交接边界。
+证据见[归档](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/b1-seed-failure-consumer-20261005.tar.gz)和[清单](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/b1-seed-failure-consumer-20261005-manifest.json)。本轮没有真实 machine grant/root producer、M1 kernel seed 分类、RV64 重编或 guest/QEMU；未勾选 B1 2.2/2.3，也未声称整体启动/登录完成。实现方的[PM 片段 receipt](../../c5-normal-workspace-runtime/evidence/20261005-b1-pm-startup-selection.md)与原任务继续保留这个交接边界。

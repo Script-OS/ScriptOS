@@ -1,6 +1,0 @@
-Ignored Identity ELF metadata correction:
-- Raw `packaging-lib-identity-root.stdout` prints: `test identity_root::tests::formal_identity_elf_is_checked_when_explicitly_supplied ... ignored, requires the formal producer ELF supplied through SCRIPTOS_FORMAL_IDENTITY_ELF`.
-- The exact name/reason is also corroborated by `#[ignore = "requires the formal producer ELF supplied through SCRIPTOS_FORMAL_IDENTITY_ELF"]` in `crates/packaging/src/identity_root_tests.rs`.
-- Correct count remains 3 passed, 1 ignored. This ELF test was not executed, and no ELF was supplied.
-- The durable test stderr prints `Identity creation Head CAS snapshots checked: 16`; this refers only to the single durable Identity creation test in this run.
-- No Cargo test was rerun; raw stdout/stderr bytes were not modified.

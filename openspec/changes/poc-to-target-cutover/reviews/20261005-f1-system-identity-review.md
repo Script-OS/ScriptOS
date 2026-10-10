@@ -2,7 +2,7 @@
 
 固定产品提交：`bc5c2f035c5c898486d3db595d186e5e6fdc18b0`。本轮接受 [Native launch tasks 2.2](../../c5-native-application-launch/tasks.md) 的局部 kernel/wire 交付；随后完整 formal gate 确认一个独立 binary 构建缺陷，已按原 change 的 task 2.3 立项。2.1、2.3、完整 F1/B1、普通 MM Prepared 与 guest 在此固定审计中仍开放，不能由本轮通过宣布 OS 已完成启动、登录、shell 或 `/app`、`/deps` 执行。
 
-本轮只新增 review、[清单](evidence/f1-system-identity-20261005-manifest.json)和[归档](evidence/f1-system-identity-20261005.tar.gz)，产品实现未改。权威输入为 [Native ABI v11.1](../../../../docs/interfaces/kernel-abi/native-abi-v11.1.md)、[AuditRecord v2.1](../../../../docs/interfaces/kernel-abi/audit-record-v2.1.md)、[F1 implementation plan](../../c5-native-application-launch/implementation-plan.md)、[共同 assembly/launch 设计](../assembly-identity-design.md)及[实现方证据](../../c5-native-application-launch/evidence/20261005-f1-system-identity.md)。历史 User-only 审计是修复前输入，不再描述当前 kernel/wire。
+本轮只新增 review、[清单](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/f1-system-identity-20261005-manifest.json)和[归档](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/f1-system-identity-20261005.tar.gz)，产品实现未改。权威输入为 [Native ABI v11.1](../../../../docs/interfaces/kernel-abi/native-abi-v11.1.md)、[AuditRecord v2.1](../../../../docs/interfaces/kernel-abi/audit-record-v2.1.md)、[F1 implementation plan](../../c5-native-application-launch/implementation-plan.md)、[共同 assembly/launch 设计](../assembly-identity-design.md)及[实现方证据](../../c5-native-application-launch/evidence/20261005-f1-system-identity.md)。历史 User-only 审计是修复前输入，不再描述当前 kernel/wire。
 
 ## 按 task/spec 核对
 
@@ -60,7 +60,7 @@ InitialGrantDigest 的来源注释已在原 F1 中更正为“当前 v11.1 继�
 
 ## 实现方工件与证据对账
 
-[实现 receipt](../../c5-native-application-launch/evidence/20261005-f1-system-identity-receipt.json) SHA-256 为 `03f39de8afb8a073e3e1fc5353f023efa21650c82518026558c599b52f55f809`；[实现归档](../../c5-native-application-launch/evidence/20261005-f1-system-identity-logs.tar.gz) 为 5377564 bytes、549 regular members，SHA-256 `f8f93abb9eecdc5041120f34eb67895daf5e4a5c6163bdaf9e8b3598238a800a`。125 个产品输入、481 个实际构建输入、28 条命令日志与六项工具输出逐字节核验。480 个构建输入等于固定 Git；唯一差异是 `lifecycle.rs` 的一条 cfg(test) InitialGrantDigest 注释，与声明的 exact diff 一致。不能声称全部 481 个 build inputs 与最终 Git 一模一样。
+[实现 receipt](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-native-application-launch/evidence/20261005-f1-system-identity-receipt.json) SHA-256 为 `03f39de8afb8a073e3e1fc5353f023efa21650c82518026558c599b52f55f809`；[实现归档](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-native-application-launch/evidence/20261005-f1-system-identity-logs.tar.gz) 为 5377564 bytes、549 regular members，SHA-256 `f8f93abb9eecdc5041120f34eb67895daf5e4a5c6163bdaf9e8b3598238a800a`。125 个产品输入、481 个实际构建输入、28 条命令日志与六项工具输出逐字节核验。480 个构建输入等于固定 Git；唯一差异是 `lifecycle.rs` 的一条 cfg(test) InitialGrantDigest 注释，与声明的 exact diff 一致。不能声称全部 481 个 build inputs 与最终 Git 一模一样。
 
 | 已归档 actual ELF | bytes | SHA-256 |
 |---|---:|---|
@@ -76,7 +76,7 @@ ELF64/RISC-V headers 与 archive members 对账后，Root 提取 PM/MM 到自有
 
 ## 重建与剩余验收
 
-本轮归档复用已发布 [MM 固定源码归档](evidence/b1-mm-local-contract-20261005.tar.gz) 的 535 个不变文件，另存 107 个 delta/new files；清单固定父归档 SHA 与逐文件来源，全部 642 文件对照本提交 Git bytes/mode。实际 PM/MM ELF 从固定实现归档的指定 member 重建，避免重复存整份 5.3 MB 工件归档。保留 Root overlays、命令、原始输出、观察、验证与打包脚本；准备期 inventory/draft-QA 单独标为历史资料，不当作 bc5c 固定实现结论。
+本轮归档复用已发布 [MM 固定源码归档](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/b1-mm-local-contract-20261005.tar.gz) 的 535 个不变文件，另存 107 个 delta/new files；清单固定父归档 SHA 与逐文件来源，全部 642 文件对照本提交 Git bytes/mode。实际 PM/MM ELF 从固定实现归档的指定 member 重建，避免重复存整份 5.3 MB 工件归档。保留 Root overlays、命令、原始输出、观察、验证与打包脚本；准备期 inventory/draft-QA 单独标为历史资料，不当作 bc5c 固定实现结论。
 
 先关闭 F1 2.3 的 ordinary binary 构建缺陷，再由原 formal-profile-artifact-reconciliation 重建同代十一 root 的 C4 回归输入。M1 双 VM 是另一交付边界：原 B1 producer 仍须闭合 SYSTEM/normal 的 9/4 roster、kernel、machine/profile/image/Ready、grants/lease 与 seed 失败回收，不能用旧 C4 十一 roots 代签。沿 F1 2.1/BP1/BP2 固定已批准 immutable Assembly 与 exact target/授权来源，再由 F2 普通 SYSTEM loader/MM Prepared 消费；之后才可按 D4/F3/G1 与 namespace 任务验收真实登录、普通 shell、应用和 `/app`、`/deps`。历史 ABI 10 QEMU 成功不代签本代 ABI 11。
 

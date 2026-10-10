@@ -44,6 +44,6 @@ host 日志没有保存原始 argv；归档只保全实际终态日志与结果�
 
 ## 保全与剩余工作
 
-[证据归档](20261008-f1-boot-source-input.tar.xz)包含原完整 producer、五份 raw、三个 guest 收据/事件、原 HS 栈输出、host 日志、外部 harness/observer 及全部 628 个固定 repository source 输入。长度、SHA-256、逐成员回读及外部 freeze 见[归档回执](20261008-f1-boot-source-input-archive.json)。在 commit/push 与逐成员回读后仅清理本片两个独占 Cargo targets 和五份已归档 raw 缓存；不清理其他 agent 的目录或共享 target。
+[证据归档](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-native-application-launch/evidence/20261008-f1-boot-source-input.tar.xz)包含原完整 producer、五份 raw、三个 guest 收据/事件、原 HS 栈输出、host 日志、外部 harness/observer 及全部 628 个固定 repository source 输入。长度、SHA-256、逐成员回读及外部 freeze 见[归档回执](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-native-application-launch/evidence/20261008-f1-boot-source-input-archive.json)。在 commit/push 与逐成员回读后仅清理本片两个独占 Cargo targets 和五份已归档 raw 缓存；不清理其他 agent 的目录或共享 target。
 
 source 成功读取不认证运行 Assembly、不提供普通 LaunchAuthority、完整闭包保留、guest checked plan、MM Prepared 或普通 SYSTEM Ready。下一片沿原 source/Package checker 和原 MM/lifecycle/Start owner 接通生产路径，不使用 test-only mapping/LA helper，不将 Building 或只读事实称为 Prepared。

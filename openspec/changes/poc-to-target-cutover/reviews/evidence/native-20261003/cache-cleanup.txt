@@ -1,1 +1,0 @@
-removed via Python shutil.rmtree (task-exclusive target)

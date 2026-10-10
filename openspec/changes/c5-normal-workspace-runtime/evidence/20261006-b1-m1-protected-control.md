@@ -29,7 +29,7 @@ control-host 用绝对 path 编译仓库原 boot-store、M1 子模块/测试和 
 
 ## 固定证据
 
-[归档](20261006-b1-m1-protected-control.tar.xz)：1,015,976B，SHA-256 `00adb20a14f2ab2833869e53a405754735dee41dc058491413cea34476e94145`；342个成员，341个 manifest payload files，7,350,320B payload，所有成员逐字节与归档前 E 对账，所有 manifest hashes 一致。含最终 source/progress、原始日志/control、失败记录/源码、panic-only/最终 harness、完整 standalone Cargo manifest/lock、capture/run/archive 脚本。
+[归档](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/c5-normal-workspace-runtime/evidence/20261006-b1-m1-protected-control.tar.xz)：1,015,976B，SHA-256 `00adb20a14f2ab2833869e53a405754735dee41dc058491413cea34476e94145`；342个成员，341个 manifest payload files，7,350,320B payload，所有成员逐字节与归档前 E 对账，所有 manifest hashes 一致。含最终 source/progress、原始日志/control、失败记录/源码、panic-only/最终 harness、完整 standalone Cargo manifest/lock、capture/run/archive 脚本。
 
 编译输入最终闭包为130个 repository inputs、133个 raw depfiles、301个外部文件 hash-only、3个生成 harness inputs、missing0；相对 `src/lib.rs` 以显式 standalone manifest/cwd归属，`/tmp` 规范化到 `/private/tmp`。input-index 是最终固定源码闭包，早期失败诊断另有历史快照；不将早期可变源码冒充最终执行。库/测试 binary 只保存 hash，构建目录将在归档与 Git blob 对账后清理。Luna 只读产品 QA 为0具体缺陷。
 

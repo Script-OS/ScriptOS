@@ -1,5 +1,0 @@
-Traceback (most recent call last):
-  File "/Users/lordcasser/workspace/projects/ScriptOS/target/os-review-20261005/anonymous-memory-contract-recheck/publication/qa/qa.py", line 57, in <module>
-    observed += [(run['package'],run['target'],n) for n,s in parsed]
-                  ~~~^^^^^^^^^^^
-KeyError: 'package'

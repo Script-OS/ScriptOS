@@ -37,4 +37,4 @@
 
 ## 证据
 
-实际三次编译结果为RC0/RC1/RC0；中间错误仅为预期safe调用拒绝。原宏、完整编译前源、三份观察源码/输出、compiler身份、两份metadata、后采31份清单、两次strict及回读清理记录见[manifest](evidence/native-entry-bridge-20261004/manifest.json)。验证器只读取字节，绝不导入或执行归档代码。69份旧报告的路径盘点只用于定位，不将没有直接路径字符串当作未审计，也不将旧54tests算作本轮执行。
+实际三次编译结果为RC0/RC1/RC0；中间错误仅为预期safe调用拒绝。原宏、完整编译前源、三份观察源码/输出、compiler身份、两份metadata、后采31份清单、两次strict及回读清理记录见[manifest](https://github.com/Script-OS/ScriptOS/blob/b7dc0d97b4d1fdac2d70646296994a931d2711e6/openspec/changes/poc-to-target-cutover/reviews/evidence/native-entry-bridge-20261004/manifest.json)。验证器只读取字节，绝不导入或执行归档代码。69份旧报告的路径盘点只用于定位，不将没有直接路径字符串当作未审计，也不将旧54tests算作本轮执行。
