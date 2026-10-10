@@ -1299,26 +1299,23 @@ fn wait_invocation_for_reap(
 
 #[cfg(target_os = "scriptos")]
 fn call_mm_until_terminal(request: MmSystemMemoryRequest) -> MmSystemMemoryReply {
+    // All attempts belong to the same MM request and retain its original clock/end.
+    let deadline = service_deadline(ENTROPY_SOURCE_BATCH_DEADLINE_TICKS).unwrap_or_else(|error| {
+        fail_before_ready(
+            EntropyFailureStage::Clock,
+            kernel_call_failure_status(error),
+        )
+    });
     retry_root_request(
-        || {
-            // The source window uses the source-request bound accepted by MM.
-            let deadline =
-                service_deadline(ENTROPY_SOURCE_BATCH_DEADLINE_TICKS).unwrap_or_else(|error| {
-                    fail_before_ready(
-                        EntropyFailureStage::Clock,
-                        kernel_call_failure_status(error),
-                    )
-                });
-            match call_mm_once(request, deadline) {
-                Ok(MmSystemMemoryReply::Failed(MmSystemMemoryProviderStatus::Pending))
-                | Err(KernelCallError::Kernel(
-                    KernelStatus::Cancelled
-                    | KernelStatus::DeadlineExceeded
-                    | KernelStatus::ClockEpochMismatch,
-                )) => Ok(None),
-                Ok(reply) => Ok(Some(reply)),
-                Err(error) => Err(kernel_call_failure_status(error)),
-            }
+        || match call_mm_once(request, deadline) {
+            Ok(MmSystemMemoryReply::Failed(MmSystemMemoryProviderStatus::Pending))
+            | Err(KernelCallError::Kernel(
+                KernelStatus::Cancelled
+                | KernelStatus::DeadlineExceeded
+                | KernelStatus::ClockEpochMismatch,
+            )) => Ok(None),
+            Ok(reply) => Ok(Some(reply)),
+            Err(error) => Err(kernel_call_failure_status(error)),
         },
         yield_once,
         KernelStatus::ResourceExhausted,
