@@ -1718,6 +1718,33 @@ enum ResidentPageSlot<const ATTACHMENTS: usize> {
         identity: AnonymousResidentPageIdentity,
         closing: bool,
     },
+    /// Original cache operation owns a local slot before any HS attempt. No AS attachment or
+    /// public source/install authorization exists, including after an uncertain exchange.
+    #[cfg(feature = "c4-memory-import")]
+    CacheReserved {
+        generation: u32,
+        request: shared::workspace_memory_gateway::MemoryOperationRequest,
+        page_index: u64,
+    },
+    /// Mechanical cache backing retained by this arena. HS Sealed is a permission fact only;
+    /// content verification and the actual Package keeper are supplied by the source producer.
+    #[cfg(feature = "c4-memory-import")]
+    CacheBacked {
+        generation: u32,
+        request: shared::workspace_memory_gateway::MemoryOperationRequest,
+        page_index: u64,
+        resolved: vm::ResolvedResidentPage,
+        lease_epoch: u64,
+        state: shared::workspace_memory_gateway::MemoryOperationState,
+    },
+    /// HS has released/aborted this operation. Its original local page identities remain
+    /// terminal until authenticated ACK; a late materialization cannot reopen the slots.
+    #[cfg(feature = "c4-memory-import")]
+    CacheClosed {
+        generation: u32,
+        request: shared::workspace_memory_gateway::MemoryOperationRequest,
+        page_index: u64,
+    },
     /// BootGeneration joint capacity 已占住 exact identity；尚未接收 guest-physical backing。
     Reserved {
         generation: u32,
@@ -1808,6 +1835,12 @@ impl<const ATTACHMENTS: usize> ResidentPageSlot<ATTACHMENTS> {
         Self::Vacant { next_generation: 1 }
     }
 }
+
+#[cfg(feature = "c4-memory-import")]
+#[path = "fault_cache.rs"]
+mod cache;
+#[cfg(feature = "c4-memory-import")]
+pub(crate) use cache::{ReservedCacheOperation, ReservedCachePage};
 
 /// Internal key into the sole MemoryControl transaction. The generation and object prevent
 /// a later MM generation or object reuse from inheriting a dormant page's capacity.
@@ -2230,22 +2263,8 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             }
             _ => return Err(KernelStatus::StaleHandle),
         }
-        // Reclaim custody still owns its backing until a scrub receipt completes release.
-        if self.pages.iter().any(|slot| {
-            let old = match slot {
-                ResidentPageSlot::Materializing { resolved, .. }
-                | ResidentPageSlot::Live { resolved, .. }
-                | ResidentPageSlot::TransportMaterializing { resolved, .. }
-                | ResidentPageSlot::TransportLive { resolved, .. } => Some(*resolved),
-                ResidentPageSlot::Detached { fact } => Some(fact.resolved()),
-                ResidentPageSlot::BulkRevoked { fact } => Some(fact.resolved()),
-                // This old boot-only custody stores no resolved guest-physical address. Until it closes, do not
-                // admit runtime backing whose local uniqueness cannot be established.
-                ResidentPageSlot::TransportDetached { .. } => return true,
-                _ => None,
-            };
-            old.is_some_and(|old| old.gpa_for_authority() == backing.guest_physical_address)
-        }) {
+        // Reclaim and cache custody own backing until their exact original closure.
+        if self.backing_address_is_owned(backing.guest_physical_address) {
             return Err(KernelStatus::OperationDenied);
         }
         self.pages[index] = ResidentPageSlot::Live {
@@ -2968,6 +2987,27 @@ pub type ProductionResidentPageAuthority =
     ResidentPageAuthority<PRODUCTION_RESIDENT_PAGES, PRODUCTION_RESIDENT_ATTACHMENTS_PER_PAGE>;
 
 impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, ATTACHMENTS> {
+    /// Every local backing lane participates in physical uniqueness, including release custody
+    /// and private cache pages which do not yet have any AS attachment or install handle.
+    fn backing_address_is_owned(&self, gpa: u64) -> bool {
+        self.pages.iter().any(|slot| {
+            let resolved = match slot {
+                ResidentPageSlot::Materializing { resolved, .. }
+                | ResidentPageSlot::Live { resolved, .. }
+                | ResidentPageSlot::TransportMaterializing { resolved, .. }
+                | ResidentPageSlot::TransportLive { resolved, .. } => Some(*resolved),
+                #[cfg(feature = "c4-memory-import")]
+                ResidentPageSlot::CacheBacked { resolved, .. } => Some(*resolved),
+                ResidentPageSlot::Detached { fact } => Some(fact.resolved()),
+                ResidentPageSlot::BulkRevoked { fact } => Some(fact.resolved()),
+                // This original boot lane retains no address; wait for its exact closure.
+                ResidentPageSlot::TransportDetached { .. } => return true,
+                _ => None,
+            };
+            resolved.is_some_and(|resolved| resolved.gpa_for_authority() == gpa)
+        })
+    }
+
     pub const fn new(key: ResidentCapabilityKey) -> Self {
         Self {
             key,
@@ -3079,16 +3119,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         {
             return Err(KernelStatus::InvalidDescriptor);
         }
-        if self.pages.iter().any(|slot| {
-            matches!(
-                slot,
-                ResidentPageSlot::Materializing { resolved, .. }
-                    | ResidentPageSlot::Live { resolved, .. }
-                    | ResidentPageSlot::TransportMaterializing { resolved, .. }
-                    | ResidentPageSlot::TransportLive { resolved, .. }
-                    if resolved.gpa_for_authority() == receipt.gpa
-            )
-        }) {
+        if self.backing_address_is_owned(receipt.gpa) {
             return Err(KernelStatus::OperationDenied);
         }
         Ok(())
@@ -3576,16 +3607,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         {
             return Err(KernelStatus::InvalidDescriptor);
         }
-        if self.pages.iter().any(|slot| {
-            matches!(
-                slot,
-                ResidentPageSlot::Materializing { resolved, .. }
-                    | ResidentPageSlot::Live { resolved, .. }
-                    | ResidentPageSlot::TransportMaterializing { resolved, .. }
-                    | ResidentPageSlot::TransportLive { resolved, .. }
-                    if resolved.gpa_for_authority() == receipt.gpa
-            )
-        }) {
+        if self.backing_address_is_owned(receipt.gpa) {
             return Err(KernelStatus::OperationDenied);
         }
         Ok(())
@@ -3874,16 +3896,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         {
             return Err(KernelStatus::OperationDenied);
         }
-        if self.pages.iter().any(|slot| {
-            matches!(
-                slot,
-                ResidentPageSlot::Materializing { resolved, .. }
-                    | ResidentPageSlot::Live { resolved, .. }
-                    | ResidentPageSlot::TransportMaterializing { resolved, .. }
-                    | ResidentPageSlot::TransportLive { resolved, .. }
-                    if resolved.gpa_for_authority() == receipt.gpa
-            )
-        }) {
+        if self.backing_address_is_owned(receipt.gpa) {
             return Err(KernelStatus::OperationDenied);
         }
         let Some(page_slot) = self

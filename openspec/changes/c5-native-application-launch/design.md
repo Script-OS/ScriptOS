@@ -118,6 +118,13 @@ Sealed。重放不降态，Release 在原引用关闭后 scrub/归还 exact leas
 resident。这一机械底座不产生 SealedObject/Package source 引用，也不替代下面的
 producer、MM、实际请求和 Guest 门；当前普通运行时接线继续开放。
 
+kernel 接续在原 resident arena 保存 CacheReserved/CacheBacked/CacheClosed，占位和页
+generation 不从 wire 重建。原 adapter 的页/operation 回执绑定该 arena 的 exact 页
+集合；Release/Abort 后保留 Closed 到 HS ACK，防止迟到回执影响新槽。这里仍无
+Package keeper、content approval、AS attachment 或 public source，真实 source custody
+与 current-MM/sealed-request 接线继续归原 `.3a`；证据见
+[kernel 物理占位](evidence/20261011-f1-source-cache-kernel-owner.md)。
+
 
 ### 当前实际接点
 

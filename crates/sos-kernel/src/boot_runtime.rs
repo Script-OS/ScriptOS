@@ -371,6 +371,62 @@ impl ProductionBootGenerationState {
         unsafe { self.resident_gateway.assume_init_mut() }.materialize_anonymous_page(committed)
     }
 
+    /// The current source operation supplies this full request after reserving its exact local
+    /// cache page. This facade validates the original Active MMReady and mailbox generation;
+    /// no public source, content approval or mapping is produced by this mechanical exchange.
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn materialize_cache_page(
+        &mut self,
+        ledger: &BootGenerationLedger,
+        active: crate::memory_control::ActiveMemoryControlFact,
+        reserved: crate::fault::ReservedCachePage,
+    ) -> Result<
+        crate::boot_resident_gateway::CacheResidentBackingReceipt,
+        crate::boot_resident_gateway::WorkspaceMemoryExchangeFailure,
+    > {
+        use crate::boot_resident_gateway::WorkspaceMemoryExchangeFailure::NotSent;
+        let generation = ledger.active_runtime_generation().map_err(NotSent)?;
+        ledger
+            .validate_active_memory_control(active)
+            .map_err(NotSent)?;
+        if !self.initialized {
+            return Err(NotSent(KernelStatus::WrongState));
+        }
+        if reserved.request().boot_generation != generation.raw() {
+            return Err(NotSent(KernelStatus::StalePermit));
+        }
+        // SAFETY: the original initialized adapter remains exclusively borrowed by the caller's
+        // runtime gate from the source operation/page preflight until local backing publication.
+        unsafe { self.resident_gateway.assume_init_mut() }.materialize_cache_page(reserved)
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn exchange_cache_operation(
+        &mut self,
+        ledger: &BootGenerationLedger,
+        active: crate::memory_control::ActiveMemoryControlFact,
+        action: shared::workspace_memory_gateway::WorkspaceMemoryAction,
+        reserved: crate::fault::ReservedCacheOperation,
+    ) -> Result<
+        crate::boot_resident_gateway::CacheResidentOperationReceipt,
+        crate::boot_resident_gateway::WorkspaceMemoryExchangeFailure,
+    > {
+        use crate::boot_resident_gateway::WorkspaceMemoryExchangeFailure::NotSent;
+        let generation = ledger.active_runtime_generation().map_err(NotSent)?;
+        ledger
+            .validate_active_memory_control(active)
+            .map_err(NotSent)?;
+        if !self.initialized {
+            return Err(NotSent(KernelStatus::WrongState));
+        }
+        if reserved.request().boot_generation != generation.raw() {
+            return Err(NotSent(KernelStatus::StalePermit));
+        }
+        // SAFETY: the original initialized mailbox is exclusively borrowed under the runtime gate.
+        unsafe { self.resident_gateway.assume_init_mut() }
+            .exchange_cache_operation(action, reserved)
+    }
+
     pub const fn new() -> Self {
         Self {
             materializer: MaybeUninit::uninit(),

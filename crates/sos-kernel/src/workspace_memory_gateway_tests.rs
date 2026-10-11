@@ -8,9 +8,17 @@ use shared::workspace_memory_gateway::{
 #[derive(Clone, Copy)]
 pub(crate) enum Mode {
     Materialized(shared::workspace_memory_gateway::WorkspaceResidentPage),
+    SealedMaterialized(shared::workspace_memory_gateway::WorkspaceResidentPage),
+    ZeroLeaseEpoch,
+    MissingResident,
+    InvalidMaterializedState,
+    DriftExecute,
     DriftPageIndex,
     Prepared,
     Committed,
+    Sealed,
+    Released,
+    Acknowledged,
     Aborted,
     Reject,
     Uncertain,
@@ -47,15 +55,40 @@ impl BootResidentExchangeTransport for Fixture {
         self.calls += 1;
         let sent = WorkspaceMemoryPage::parse_digest_verified(page).unwrap();
         match self.mode {
-            Mode::Materialized(backing) => {
+            Mode::Materialized(backing) | Mode::SealedMaterialized(backing) => {
                 *page = WorkspaceMemoryPage::materialized_response(
                     sent,
                     backing,
-                    MemoryOperationState::Committed,
+                    match self.mode {
+                        Mode::SealedMaterialized(_) => MemoryOperationState::Sealed,
+                        _ => MemoryOperationState::Committed,
+                    },
                 )
                 .unwrap()
                 .encode()
                 .unwrap();
+                Ok(())
+            }
+            Mode::ZeroLeaseEpoch
+            | Mode::MissingResident
+            | Mode::InvalidMaterializedState
+            | Mode::DriftExecute => {
+                *page = success_response(sent);
+                match self.mode {
+                    Mode::ZeroLeaseEpoch => page[256..264].fill(0),
+                    Mode::MissingResident => page[248..264].fill(0),
+                    Mode::InvalidMaterializedState => {
+                        page[22..24].copy_from_slice(&1u16.to_le_bytes())
+                    }
+                    Mode::DriftExecute => page[216] ^= 1,
+                    _ => unreachable!(),
+                }
+                if matches!(self.mode, Mode::DriftExecute) {
+                    resign(page);
+                } else {
+                    // Recompute the wire digest without the fixture's canonical-success assertion.
+                    digest_reply(page);
+                }
                 Ok(())
             }
             Mode::DriftPageIndex => {
@@ -94,7 +127,16 @@ impl BootResidentExchangeTransport for Fixture {
                 *page = success_response(sent);
                 let offset = match self.mode {
                     Mode::DriftOperation => 128,
-                    Mode::DriftRange => 128 + 72,
+                    Mode::DriftRange => {
+                        if matches!(
+                            sent.request_parts().method,
+                            MemoryMethod::CacheResident { .. }
+                        ) {
+                            128 + 80 // Cache base_page is MBZ; vary the still-canonical length.
+                        } else {
+                            128 + 72
+                        }
+                    }
                     _ => 128 + 40,
                 };
                 page[offset] ^= 1;
@@ -108,10 +150,18 @@ impl BootResidentExchangeTransport for Fixture {
                     .unwrap();
                 Ok(())
             }
-            Mode::Prepared | Mode::Committed | Mode::Aborted => {
+            Mode::Prepared
+            | Mode::Committed
+            | Mode::Sealed
+            | Mode::Released
+            | Mode::Acknowledged
+            | Mode::Aborted => {
                 let state = match self.mode {
                     Mode::Prepared => MemoryOperationState::Prepared,
                     Mode::Committed => MemoryOperationState::Committed,
+                    Mode::Sealed => MemoryOperationState::Sealed,
+                    Mode::Released => MemoryOperationState::Released,
+                    Mode::Acknowledged => MemoryOperationState::Acknowledged,
                     _ => MemoryOperationState::Aborted,
                 };
                 *page = WorkspaceMemoryPage::response(
@@ -129,13 +179,7 @@ impl BootResidentExchangeTransport for Fixture {
 }
 
 fn resign(page: &mut [u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES]) {
-    page[64..96].fill(0);
-    let mut h = blake3::Hasher::new();
-    h.update(shared::workspace_memory_gateway::WORKSPACE_MEMORY_GATEWAY_DIGEST_DOMAIN);
-    h.update(&page[..64]);
-    h.update(&[0; 32]);
-    h.update(&page[96..]);
-    page[64..96].copy_from_slice(h.finalize().as_bytes());
+    digest_reply(page);
     // These are structurally valid HS responses. The adapter must reject exact tuple drift,
     // not merely fail the codec's owner/phase/digest validation.
     let response = WorkspaceMemoryPage::parse_digest_verified(page).unwrap();
@@ -145,6 +189,15 @@ fn resign(page: &mut [u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES]) {
         response.state(),
         Some(MemoryOperationState::Prepared | MemoryOperationState::Committed)
     ));
+}
+fn digest_reply(page: &mut [u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES]) {
+    page[64..96].fill(0);
+    let mut h = blake3::Hasher::new();
+    h.update(shared::workspace_memory_gateway::WORKSPACE_MEMORY_GATEWAY_DIGEST_DOMAIN);
+    h.update(&page[..64]);
+    h.update(&[0; 32]);
+    h.update(&page[96..]);
+    page[64..96].copy_from_slice(h.finalize().as_bytes());
 }
 fn request() -> MemoryOperationRequest {
     MemoryOperationRequest {
@@ -427,4 +480,135 @@ fn materialization_checks_authenticated_page_identity_and_never_refunds() {
         assert_eq!(calls, 1);
         assert_eq!(resident.anonymous_reserved_page(identity), Ok(page));
     }
+}
+
+fn cache_request(execute: bool) -> MemoryOperationRequest {
+    MemoryOperationRequest {
+        method: MemoryMethod::CacheResident { execute },
+        range: PageRange {
+            base_page: 0,
+            page_count: 2,
+        },
+        ..request()
+    }
+}
+
+pub(crate) fn exchange_cache_materialization(
+    reserved: crate::fault::ReservedCachePage,
+    mode: Mode,
+) -> Result<CacheResidentBackingReceipt, WorkspaceMemoryExchangeFailure> {
+    adapter(mode).materialize_cache_page(reserved)
+}
+
+pub(crate) fn exchange_cache_operation(
+    reserved: crate::fault::ReservedCacheOperation,
+    action: WorkspaceMemoryAction,
+    mode: Mode,
+) -> Result<CacheResidentOperationReceipt, WorkspaceMemoryExchangeFailure> {
+    adapter(mode).exchange_cache_operation(action, reserved)
+}
+
+#[test]
+fn cache_materialization_preserves_full_operation_page_lease_and_sealed_replay() {
+    let backing = shared::workspace_memory_gateway::WorkspaceResidentPage {
+        guest_physical_address: shared::workspace_memory_gateway::WORKSPACE_MEMORY_RESIDENT_BASE
+            + 4096,
+        lease_epoch: 109,
+    };
+    for execute in [false, true] {
+        for (mode, state) in [
+            (Mode::Materialized(backing), MemoryOperationState::Committed),
+            (
+                Mode::SealedMaterialized(backing),
+                MemoryOperationState::Sealed,
+            ),
+        ] {
+            let mut a = adapter(mode);
+            let request = cache_request(execute);
+            let receipt = a
+                .materialize_cache_page(crate::fault::ReservedCachePage::for_test(request, 1))
+                .unwrap_or_else(|_| panic!("cache reply"));
+            assert_eq!(receipt.request(), request);
+            assert_eq!(receipt.page_index(), 1);
+            assert_eq!(receipt.backing(), backing);
+            assert_eq!(receipt.state(), state);
+            assert_eq!(a.transport.calls, 1);
+            assert_eq!(a.next_operation, 1);
+            assert_eq!(a.request_slot, RequestSlot::Empty);
+        }
+    }
+}
+
+#[test]
+fn cache_materialization_rejects_local_invalid_requests_without_sending() {
+    for (request, index) in [
+        (request(), 1000),
+        (cache_request(false), 2),
+        (
+            MemoryOperationRequest {
+                range: PageRange {
+                    base_page: 1,
+                    page_count: 2,
+                },
+                ..cache_request(false)
+            },
+            1,
+        ),
+        (
+            MemoryOperationRequest {
+                boot_generation: 4,
+                ..cache_request(false)
+            },
+            0,
+        ),
+    ] {
+        let mut a = adapter(Mode::Uncertain);
+        assert!(matches!(
+            a.materialize_cache_page(crate::fault::ReservedCachePage::for_test(request, index)),
+            Err(WorkspaceMemoryExchangeFailure::NotSent(_))
+        ));
+        assert_eq!(a.transport.calls, 0);
+    }
+}
+
+#[test]
+fn cache_materialization_rejects_uncorrelated_or_noncanonical_success() {
+    for mode in [
+        Mode::DriftPageIndex,
+        Mode::WrongCorrelation,
+        Mode::WrongAction,
+        Mode::DriftOperation,
+        Mode::DriftRange,
+        Mode::DriftIdentity,
+        Mode::DriftExecute,
+        Mode::ZeroLeaseEpoch,
+        Mode::MissingResident,
+        Mode::InvalidMaterializedState,
+        Mode::BadDigest,
+        Mode::EchoRequest,
+        Mode::Uncertain,
+        Mode::Fatal,
+    ] {
+        let mut a = adapter(mode);
+        assert!(matches!(
+            a.materialize_cache_page(crate::fault::ReservedCachePage::for_test(
+                cache_request(false),
+                0
+            )),
+            Err(WorkspaceMemoryExchangeFailure::Uncertain)
+        ));
+        assert_eq!(a.transport.calls, 1);
+        assert_eq!(a.next_operation, 1);
+        assert_eq!(a.request_slot, RequestSlot::Empty);
+    }
+    let mut a = adapter(Mode::Reject);
+    assert!(matches!(
+        a.materialize_cache_page(crate::fault::ReservedCachePage::for_test(
+            cache_request(false),
+            0
+        )),
+        Err(WorkspaceMemoryExchangeFailure::Rejected(
+            WorkspaceMemoryStatus::Conflict
+        ))
+    ));
 }

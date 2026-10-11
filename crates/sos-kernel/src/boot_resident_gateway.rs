@@ -105,6 +105,60 @@ impl AnonymousResidentBackingReceipt {
     }
 }
 
+/// An authenticated cache page in the original HS operation. This is a mechanical backing
+/// fact, not a content seal or a source capability. The source owner must retain the original
+/// operation and validate its current custody before using this move-only receipt.
+#[cfg(feature = "c4-memory-import")]
+pub(crate) struct CacheResidentBackingReceipt {
+    reserved: crate::fault::ReservedCachePage,
+    backing: shared::workspace_memory_gateway::WorkspaceResidentPage,
+    state: shared::workspace_memory_gateway::MemoryOperationState,
+}
+
+#[cfg(feature = "c4-memory-import")]
+impl CacheResidentBackingReceipt {
+    pub(crate) fn request(&self) -> shared::workspace_memory_gateway::MemoryOperationRequest {
+        self.reserved.request()
+    }
+    pub(crate) fn page_index(&self) -> u64 {
+        self.reserved.page_index()
+    }
+    pub(crate) fn page(&self) -> vm::ResidentPageId {
+        self.reserved.page()
+    }
+    pub(crate) fn backing(&self) -> shared::workspace_memory_gateway::WorkspaceResidentPage {
+        self.backing
+    }
+    pub(crate) fn state(&self) -> shared::workspace_memory_gateway::MemoryOperationState {
+        self.state
+    }
+}
+
+/// Mechanical operation closure/seal from the same digest-verified HS journal. It carries no
+/// Package content approval or resource refund; the original local owner consumes the state.
+#[cfg(feature = "c4-memory-import")]
+pub(crate) struct CacheResidentOperationReceipt {
+    action: shared::workspace_memory_gateway::WorkspaceMemoryAction,
+    reserved: crate::fault::ReservedCacheOperation,
+    state: shared::workspace_memory_gateway::MemoryOperationState,
+}
+
+#[cfg(feature = "c4-memory-import")]
+impl CacheResidentOperationReceipt {
+    pub(crate) fn action(&self) -> shared::workspace_memory_gateway::WorkspaceMemoryAction {
+        self.action
+    }
+    pub(crate) fn request(&self) -> shared::workspace_memory_gateway::MemoryOperationRequest {
+        self.reserved.request()
+    }
+    pub(crate) fn reservation_digest(&self) -> [u8; 32] {
+        self.reserved.reservation_digest()
+    }
+    pub(crate) fn state(&self) -> shared::workspace_memory_gateway::MemoryOperationState {
+        self.state
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BootResidentTransportFailure {
     Uncertain,
@@ -501,8 +555,8 @@ impl<T: BootResidentExchangeTransport, const SLOTS: usize> BootResidentGatewayAd
         Ok(binding)
     }
 
-    /// The Active MemoryControl composite supplies the original journal request. These actions
-    /// observe commitment only; Materialize uses the separate committed-page projection below.
+    /// The Active MemoryControl composite supplies the original journal request. Materialize
+    /// uses an exact-page exchange below; other actions return the authenticated operation state.
     #[cfg(feature = "c4-memory-import")]
     pub(crate) fn exchange_workspace_memory(
         &mut self,
@@ -541,6 +595,61 @@ impl<T: BootResidentExchangeTransport, const SLOTS: usize> BootResidentGatewayAd
             .resident()
             .ok_or(WorkspaceMemoryExchangeFailure::Uncertain)?;
         Ok(AnonymousResidentBackingReceipt { committed, backing })
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn materialize_cache_page(
+        &mut self,
+        reserved: crate::fault::ReservedCachePage,
+    ) -> Result<CacheResidentBackingReceipt, WorkspaceMemoryExchangeFailure> {
+        use shared::workspace_memory_gateway::{MemoryMethod, WorkspaceMemoryPage};
+        let request = reserved.request();
+        let page_index = reserved.page_index();
+        if !matches!(request.method, MemoryMethod::CacheResident { .. }) {
+            return Err(WorkspaceMemoryExchangeFailure::NotSent(
+                KernelStatus::InvalidDescriptor,
+            ));
+        }
+        self.validate_workspace_memory_exchange(request)?;
+        let sent =
+            WorkspaceMemoryPage::materialization_request(request, page_index).map_err(|_| {
+                WorkspaceMemoryExchangeFailure::NotSent(KernelStatus::InvalidDescriptor)
+            })?;
+        let response = self.exchange_workspace_memory_page(sent)?;
+        let backing = response
+            .resident()
+            .ok_or(WorkspaceMemoryExchangeFailure::Uncertain)?;
+        let state = response
+            .state()
+            .ok_or(WorkspaceMemoryExchangeFailure::Uncertain)?;
+        Ok(CacheResidentBackingReceipt {
+            reserved,
+            backing,
+            state,
+        })
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn exchange_cache_operation(
+        &mut self,
+        action: shared::workspace_memory_gateway::WorkspaceMemoryAction,
+        reserved: crate::fault::ReservedCacheOperation,
+    ) -> Result<CacheResidentOperationReceipt, WorkspaceMemoryExchangeFailure> {
+        use shared::workspace_memory_gateway::{MemoryMethod, WorkspaceMemoryAction};
+        let request = reserved.request();
+        if !matches!(request.method, MemoryMethod::CacheResident { .. })
+            || action == WorkspaceMemoryAction::Materialize
+        {
+            return Err(WorkspaceMemoryExchangeFailure::NotSent(
+                KernelStatus::InvalidDescriptor,
+            ));
+        }
+        let state = self.exchange_workspace_memory(action, request)?;
+        Ok(CacheResidentOperationReceipt {
+            action,
+            reserved,
+            state,
+        })
     }
 
     #[cfg(feature = "c4-memory-import")]
