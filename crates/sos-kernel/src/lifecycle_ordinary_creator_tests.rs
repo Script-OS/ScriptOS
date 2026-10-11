@@ -481,3 +481,720 @@ fn ordinary_creator_seal_rejects_foreign_charge_before_mutation() {
         Ok(())
     );
 }
+
+use crate::fault::InitialViewsCustody;
+
+fn cancel(
+    world: &mut World,
+    lease: &OrdinaryCreatorLease,
+    custody: InitialViewsCustody<MAX_LAYOUT_MAPPINGS>,
+) -> ResidentD130DetachSummary {
+    let key = world.authority.ordinary_creator_cancel_key(lease).unwrap();
+    let prepared = world
+        .authority
+        .prepare_ordinary_creator_cancel(
+            lease,
+            key,
+            &custody,
+            &mut world.fault,
+            &mut world.resident,
+        )
+        .unwrap();
+    world
+        .authority
+        .commit_ordinary_creator_cancel(
+            lease,
+            prepared,
+            custody,
+            &mut world.fault,
+            &mut world.resident,
+        )
+        .unwrap_or_else(|(status, _)| panic!("{status:?}"))
+}
+
+#[test]
+fn ordinary_creator_saved_key_cannot_cancel_after_actual_move() {
+    let (mut world, control, active, child) = fixture();
+    let lease = begin(&mut world, &control, active, child, 501);
+    let (_, views, _) = seal(&mut world, &lease, 501);
+    let key = world.authority.ordinary_creator_cancel_key(&lease).unwrap();
+    let custody = InitialViewsCustody::Unpublished(views);
+    let owner = world.owner();
+    let space = install_kernel_handle(
+        world.authority.publication.handles_mut(owner.slot as usize),
+        lease.address_space_object(),
+    )
+    .unwrap();
+    let words = testutil::fixture_words(
+        LaunchOperationId::new(501).unwrap(),
+        AssemblyRevision::new(201).unwrap(),
+        301,
+    );
+    world
+        .authority
+        .start_prepare_ordinary_creator(owner, child, &words, space, Deadline::new(50, 3))
+        .unwrap();
+    let pool = world.authority.address_space_free_pool_pages();
+    let table = world.authority.handles(owner).unwrap().snapshot_id();
+    let before = world
+        .fault
+        .preflight_initial_views_rollback(lease.address_space(), &custody, None)
+        .unwrap();
+    assert_eq!(
+        world
+            .authority
+            .prepare_ordinary_creator_cancel(
+                &lease,
+                key,
+                &custody,
+                &mut world.fault,
+                &mut world.resident
+            )
+            .err(),
+        Some(KernelStatus::OperationDenied)
+    );
+    assert_eq!(
+        world
+            .fault
+            .preflight_initial_views_rollback(lease.address_space(), &custody, None),
+        Ok(before)
+    );
+    assert_eq!(
+        world
+            .authority
+            .address_space_phase(lease.address_space_object()),
+        Ok(AddressSpacePhase::DraftBound)
+    );
+    assert_eq!(world.authority.address_space_free_pool_pages(), pool);
+    assert_eq!(world.authority.handles(owner).unwrap().snapshot_id(), table);
+}
+
+#[test]
+fn ordinary_creator_cancel_reservation_blocks_move_and_abort_retains_original_views() {
+    let (mut world, control, active, child) = fixture();
+    let lease = begin(&mut world, &control, active, child, 501);
+    let (_, views, _) = seal(&mut world, &lease, 501);
+    let custody = InitialViewsCustody::Unpublished(views);
+    let key = world.authority.ordinary_creator_cancel_key(&lease).unwrap();
+    let before = world
+        .fault
+        .preflight_initial_views_rollback(lease.address_space(), &custody, None)
+        .unwrap();
+    let prepared = world
+        .authority
+        .prepare_ordinary_creator_cancel(
+            &lease,
+            key,
+            &custody,
+            &mut world.fault,
+            &mut world.resident,
+        )
+        .unwrap();
+    let owner = world.owner();
+    let space = install_kernel_handle(
+        world.authority.publication.handles_mut(owner.slot as usize),
+        lease.address_space_object(),
+    )
+    .unwrap();
+    let snapshot = world.authority.handles(owner).unwrap().snapshot_id();
+    let words = testutil::fixture_words(
+        LaunchOperationId::new(501).unwrap(),
+        AssemblyRevision::new(201).unwrap(),
+        301,
+    );
+    assert_eq!(
+        world.authority.start_prepare_ordinary_creator(
+            owner,
+            child,
+            &words,
+            space,
+            Deadline::new(50, 3)
+        ),
+        Err(KernelStatus::WouldBlock)
+    );
+    assert_eq!(
+        world.authority.handles(owner).unwrap().snapshot_id(),
+        snapshot
+    );
+    world
+        .authority
+        .abort_ordinary_creator_cancel(prepared, &mut world.fault, &mut world.resident);
+    assert_eq!(
+        world
+            .fault
+            .preflight_initial_views_rollback(lease.address_space(), &custody, None),
+        Ok(before)
+    );
+    assert_eq!(
+        world.authority.validate_ordinary_creator_custody(&lease),
+        Ok(())
+    );
+    let prepared = world
+        .authority
+        .prepare_ordinary_creator_cancel(
+            &lease,
+            key,
+            &custody,
+            &mut world.fault,
+            &mut world.resident,
+        )
+        .unwrap();
+    let other = begin(&mut world, &control, active, child, 502);
+    let (status, custody) = world
+        .authority
+        .commit_ordinary_creator_cancel(
+            &other,
+            prepared,
+            custody,
+            &mut world.fault,
+            &mut world.resident,
+        )
+        .err()
+        .unwrap();
+    assert_eq!(status, KernelStatus::StalePermit);
+    assert_eq!(
+        world
+            .fault
+            .preflight_initial_views_rollback(lease.address_space(), &custody, None),
+        Ok(before)
+    );
+    cancel(&mut world, &lease, custody);
+}
+
+#[test]
+fn ordinary_creator_physical_terminal_survives_death_wrong_receipt_and_generation_reuse() {
+    let (mut world, mut control, active, child) = fixture();
+    let pool = world.authority.address_space_free_pool_pages();
+    let mut lease = begin(&mut world, &control, active, child, 501);
+    let (_, views, _) = seal(&mut world, &lease, 501);
+    let custody = InitialViewsCustody::Unpublished(views);
+    let revoke = control
+        .prepare_d90_revocation(active, false)
+        .unwrap()
+        .unwrap();
+    control.commit_begin_revocation(revoke);
+    world.freeze(active.start());
+    let summary = cancel(&mut world, &lease, custody);
+    assert!(summary.detached_page_count > 0);
+    assert_eq!(
+        world
+            .authority
+            .address_space_phase(lease.address_space_object()),
+        Ok(AddressSpacePhase::DetachedAwaitingScrub)
+    );
+    assert!(world
+        .authority
+        .close_ordinary_creator_physical(&mut lease, &world.fault, &mut world.resident)
+        .is_err());
+    while let Some(request) = world
+        .authority
+        .next_ordinary_creator_scrub(&lease, &world.resident)
+        .unwrap()
+    {
+        let before = world.authority.ordinary_creator_progress(&lease).unwrap();
+        let wrong =
+            ScrubbedResidentReceipt::from_hivebase(request.page(), request.backing_operation() + 1)
+                .unwrap();
+        let (status, returned) = world
+            .authority
+            .commit_ordinary_creator_scrub(&lease, &mut world.resident, wrong)
+            .unwrap_err();
+        assert_eq!(status, KernelStatus::OperationDenied);
+        assert_eq!(
+            returned.backing_operation(),
+            request.backing_operation() + 1
+        );
+        assert_eq!(
+            world.authority.ordinary_creator_progress(&lease),
+            Ok(before)
+        );
+        let exact =
+            ScrubbedResidentReceipt::from_hivebase(request.page(), request.backing_operation())
+                .unwrap();
+        world
+            .authority
+            .commit_ordinary_creator_scrub(&lease, &mut world.resident, exact)
+            .unwrap();
+        let after = world.authority.ordinary_creator_progress(&lease).unwrap();
+        let replay =
+            ScrubbedResidentReceipt::from_hivebase(request.page(), request.backing_operation())
+                .unwrap();
+        assert!(world
+            .authority
+            .commit_ordinary_creator_scrub(&lease, &mut world.resident, replay)
+            .is_err());
+        assert_eq!(world.authority.ordinary_creator_progress(&lease), Ok(after));
+    }
+    let fact = world
+        .authority
+        .close_ordinary_creator_physical(&mut lease, &world.fault, &mut world.resident)
+        .unwrap();
+    assert_eq!(world.authority.address_space_free_pool_pages(), pool);
+    assert_eq!(
+        world.authority.ordinary_creator_progress(&lease),
+        Ok(OrdinaryCreatorProgress::PhysicalClosed(fact))
+    );
+    let next = world.authority.address_space_begin().unwrap();
+    assert_eq!(next.slot, lease.address_space().slot);
+    assert_eq!(next.generation, lease.address_space().generation + 1);
+    let pool = world.authority.address_space_free_pool_pages();
+    assert_eq!(
+        world.authority.close_ordinary_creator_physical(
+            &mut lease,
+            &world.fault,
+            &mut world.resident
+        ),
+        Ok(fact)
+    );
+    assert_eq!(
+        world.authority.ordinary_creator_progress(&lease),
+        Ok(OrdinaryCreatorProgress::PhysicalClosed(fact))
+    );
+    assert!(world
+        .authority
+        .next_ordinary_creator_scrub(&lease, &world.resident)
+        .is_err());
+    assert_eq!(world.authority.address_space_free_pool_pages(), pool);
+    assert_eq!(
+        world.authority.address_space_phase(next),
+        Ok(AddressSpacePhase::Building)
+    );
+}
+
+#[test]
+fn ordinary_creator_detached_duplicate_is_rejected_before_new_allocation() {
+    let (mut world, control, active, child) = fixture();
+    let lease = begin(&mut world, &control, active, child, 501);
+    let (_, views, _) = seal(&mut world, &lease, 501);
+    cancel(&mut world, &lease, InitialViewsCustody::Unpublished(views));
+    let pool = world.authority.address_space_free_pool_pages();
+    let owner = world.owner();
+    assert_eq!(
+        control
+            .begin_ordinary_launch_address_space(
+                &mut world.authority,
+                active,
+                owner,
+                child,
+                LaunchOperationId::new(501).unwrap(),
+                Deadline::new(50, 3)
+            )
+            .unwrap_err(),
+        KernelStatus::AlreadyCompleted
+    );
+    assert_eq!(world.authority.address_space_free_pool_pages(), pool);
+}
+
+#[test]
+fn ordinary_creator_building_vacant_reservation_blocks_real_mutations_and_pending_tokens() {
+    let (mut world, control, active, child) = fixture();
+    let mut lease = begin(&mut world, &control, active, child, 501);
+    let key = world.authority.ordinary_creator_cancel_key(&lease).unwrap();
+    let custody = InitialViewsCustody::Vacant;
+    let token = world
+        .authority
+        .reserve_initial_mapping_slot(lease.address_space_object(), 0)
+        .unwrap();
+    assert_eq!(
+        world
+            .authority
+            .prepare_ordinary_creator_cancel(
+                &lease,
+                key,
+                &custody,
+                &mut world.fault,
+                &mut world.resident
+            )
+            .err(),
+        Some(KernelStatus::WouldBlock)
+    );
+    world.authority.abort_initial_mapping_slot(token);
+    let prepared = world
+        .authority
+        .prepare_ordinary_creator_cancel(
+            &lease,
+            key,
+            &custody,
+            &mut world.fault,
+            &mut world.resident,
+        )
+        .unwrap();
+    let pool = world.authority.address_space_free_pool_pages();
+    let mapping = MappingId::new(testutil::FIXTURE_ENTRY).unwrap();
+    assert_eq!(
+        world.authority.address_space_unmap_resident(
+            lease.address_space_object(),
+            mapping,
+            &mut world.resident
+        ),
+        Err(KernelStatus::WouldBlock)
+    );
+    assert_eq!(
+        world.authority.address_space_protect(
+            lease.address_space_object(),
+            mapping,
+            true,
+            false,
+            true
+        ),
+        Err(KernelStatus::WouldBlock)
+    );
+    assert_eq!(
+        world
+            .authority
+            .reserve_initial_mapping_slot(lease.address_space_object(), 0)
+            .err(),
+        Some(KernelStatus::WouldBlock)
+    );
+    let page = world
+        .authority
+        .vm
+        .first_4k_leaf(
+            match world.authority.address_spaces[world.roots[1].address_space.slot as usize] {
+                AddressSpaceSlot::Live { root, .. } => root,
+                _ => panic!(),
+            },
+        )
+        .unwrap()
+        .unwrap()
+        .1;
+    assert_eq!(
+        world
+            .authority
+            .reserve_boot_import_window_leaf(
+                lease.address_space_object(),
+                0x4000,
+                vm::PAGE_SIZE,
+                0,
+                page
+            )
+            .err(),
+        Some(KernelStatus::WouldBlock)
+    );
+    assert_eq!(world.authority.address_space_free_pool_pages(), pool);
+    world
+        .authority
+        .commit_ordinary_creator_cancel(
+            &lease,
+            prepared,
+            custody,
+            &mut world.fault,
+            &mut world.resident,
+        )
+        .unwrap_or_else(|(status, _)| panic!("{status:?}"));
+    assert_eq!(
+        world
+            .authority
+            .next_ordinary_creator_scrub(&lease, &world.resident),
+        Ok(None)
+    );
+    world
+        .authority
+        .close_ordinary_creator_physical(&mut lease, &world.fault, &mut world.resident)
+        .unwrap();
+}
+
+#[test]
+fn ordinary_creator_building_staged_original_token_is_consumed_and_fault_floor_stays_terminal() {
+    let (mut world, control, active, child) = fixture();
+    let mut lease = begin(&mut world, &control, active, child, 501);
+    let mut layout = testutil::fixture_layout(
+        LaunchOperationId::new(501).unwrap(),
+        AssemblyRevision::new(201).unwrap(),
+    );
+    layout
+        .seal
+        .pager
+        .bind_fixture_address_space(lease.address_space());
+    let InitialPagerMode::ServicePager(ref mut pager) = layout.seal.pager else {
+        panic!()
+    };
+    pager.pager = active.start().process;
+    let record = layout.mappings.iter().flatten().next().copied().unwrap();
+    let views = [KernelMappingView::from_initial_record(
+        record,
+        MappingViewState::Active,
+    )];
+    let token = world
+        .fault
+        .prepare_initial_views(lease.address_space(), layout.seal.pager, &views)
+        .unwrap();
+    let custody = InitialViewsCustody::Staged(token);
+    let key = world.authority.ordinary_creator_cancel_key(&lease).unwrap();
+    let prepared = world
+        .authority
+        .prepare_ordinary_creator_cancel(
+            &lease,
+            key,
+            &custody,
+            &mut world.fault,
+            &mut world.resident,
+        )
+        .unwrap();
+    let InitialViewsCustody::Staged(ref token) = custody else {
+        panic!()
+    };
+    assert!(world.fault.preflight_commit_initial_views(token).is_err());
+    world
+        .authority
+        .commit_ordinary_creator_cancel(
+            &lease,
+            prepared,
+            custody,
+            &mut world.fault,
+            &mut world.resident,
+        )
+        .unwrap_or_else(|(status, _)| panic!("{status:?}"));
+    assert_eq!(
+        world
+            .fault
+            .validate_initial_views_terminal(lease.address_space()),
+        Ok(())
+    );
+    assert_eq!(
+        world
+            .fault
+            .prepare_initial_views(lease.address_space(), layout.seal.pager, &views)
+            .err(),
+        Some(KernelStatus::StaleHandle)
+    );
+    world
+        .authority
+        .close_ordinary_creator_physical(&mut lease, &world.fault, &mut world.resident)
+        .unwrap();
+}
+
+#[test]
+fn ordinary_creator_cancel_shared_page_reserves_actual_remaining_owner_and_rejects_pte_drift() {
+    let (mut world, control, active, child) = fixture();
+    let original = begin(&mut world, &control, active, child, 501);
+    let (_, _original_views, shared) = seal(&mut world, &original, 501);
+    let owner = world.owner();
+    let handle = install_kernel_handle(
+        world.authority.publication.handles_mut(owner.slot as usize),
+        original.address_space_object(),
+    )
+    .unwrap();
+    let words = testutil::fixture_words(
+        LaunchOperationId::new(501).unwrap(),
+        AssemblyRevision::new(201).unwrap(),
+        301,
+    );
+    world
+        .authority
+        .start_prepare_ordinary_creator(owner, child, &words, handle, Deadline::new(50, 3))
+        .unwrap();
+    let lease = begin(&mut world, &control, active, child, 502);
+    let scope = world.scope(1);
+    let mut layout = testutil::mutate_layout(
+        &testutil::fixture_layout(
+            LaunchOperationId::new(502).unwrap(),
+            AssemblyRevision::new(201).unwrap(),
+        ),
+        |mappings| {
+            for record in mappings.iter_mut().flatten() {
+                record.charge_owner.subject = scope.subject;
+                record.charge_owner.package_instance = PackageInstanceId::new(301).unwrap();
+            }
+        },
+    );
+    let InitialPagerMode::ServicePager(ref mut pager) = layout.seal.pager else {
+        panic!()
+    };
+    pager.pager = active.start().process;
+    let (layout, _, views, _) = build_launch_unpublished_space(
+        &mut world.authority,
+        &mut world.fault,
+        &mut world.resident,
+        layout,
+        lease.address_space_object(),
+        Some(shared),
+        true,
+    );
+    let custody = InitialViewsCustody::Unpublished(views);
+    let key = world.authority.ordinary_creator_cancel_key(&lease).unwrap();
+    let AddressSpaceSlot::InitialLayoutSealed { root, .. } =
+        world.authority.address_spaces[lease.address_space().slot as usize]
+    else {
+        panic!()
+    };
+    let entry = layout.mappings[0].unwrap();
+    world
+        .authority
+        .vm
+        .protect_4k(
+            root,
+            entry.base,
+            vm::PagePerms {
+                read: true,
+                write: false,
+                execute: false,
+            },
+        )
+        .unwrap();
+    let pool = world.authority.address_space_free_pool_pages();
+    assert!(world
+        .authority
+        .prepare_ordinary_creator_cancel(
+            &lease,
+            key,
+            &custody,
+            &mut world.fault,
+            &mut world.resident
+        )
+        .is_err());
+    assert_eq!(world.authority.address_space_free_pool_pages(), pool);
+    assert!(world
+        .fault
+        .preflight_initial_views_rollback(lease.address_space(), &custody, None)
+        .is_ok());
+    world
+        .authority
+        .vm
+        .protect_4k(root, entry.base, mapping_page_perms(&entry))
+        .unwrap();
+    let prepared = world
+        .authority
+        .prepare_ordinary_creator_cancel(
+            &lease,
+            key,
+            &custody,
+            &mut world.fault,
+            &mut world.resident,
+        )
+        .unwrap();
+    let remaining = original.address_space().slot as usize;
+    assert!(matches!(
+        world.authority.address_space_mutations[remaining],
+        AddressSpaceMutationSlot::D130 { .. }
+    ));
+    let summary = world
+        .authority
+        .commit_ordinary_creator_cancel(
+            &lease,
+            prepared,
+            custody,
+            &mut world.fault,
+            &mut world.resident,
+        )
+        .unwrap_or_else(|(status, _)| panic!("{status:?}"));
+    assert_eq!(summary.retained_page_count, 1);
+    assert!(summary.remaining_attachment_count > 0);
+    assert!(matches!(
+        world.authority.address_space_mutations[remaining],
+        AddressSpaceMutationSlot::Idle
+    ));
+    let AddressSpaceSlot::DraftBound { root, .. } = world.authority.address_spaces[remaining]
+    else {
+        panic!()
+    };
+    assert!(world
+        .authority
+        .vm
+        .query_resident(root, entry.base)
+        .unwrap()
+        .is_some());
+}
+
+#[test]
+fn ordinary_creator_completed_building_records_require_full_initial_coverage_before_cancel() {
+    let (mut world, control, active, child) = fixture();
+    let lease = begin(&mut world, &control, active, child, 501);
+    let scope = world.scope(1);
+    let mut layout = testutil::mutate_layout(
+        &testutil::fixture_layout(
+            LaunchOperationId::new(501).unwrap(),
+            AssemblyRevision::new(201).unwrap(),
+        ),
+        |mappings| {
+            for record in mappings.iter_mut().flatten() {
+                record.charge_owner.subject = scope.subject;
+                record.charge_owner.package_instance = PackageInstanceId::new(301).unwrap();
+            }
+        },
+    );
+    let InitialPagerMode::ServicePager(ref mut pager) = layout.seal.pager else {
+        panic!()
+    };
+    pager.pager = active.start().process;
+    let (layout, _, views, _) = super::super::tests::build_launch_initial_space(
+        &mut world.authority,
+        &mut world.fault,
+        &mut world.resident,
+        layout,
+        lease.address_space_object(),
+        None,
+        false,
+        false,
+    );
+    let custody = InitialViewsCustody::Unpublished(views);
+    assert_eq!(
+        world
+            .authority
+            .address_space_phase(lease.address_space_object()),
+        Ok(AddressSpacePhase::Building)
+    );
+    let key = world.authority.ordinary_creator_cancel_key(&lease).unwrap();
+    let prepared = world
+        .authority
+        .prepare_ordinary_creator_cancel(
+            &lease,
+            key,
+            &custody,
+            &mut world.fault,
+            &mut world.resident,
+        )
+        .unwrap();
+    world
+        .authority
+        .abort_ordinary_creator_cancel(prepared, &mut world.fault, &mut world.resident);
+    let AddressSpaceSlot::Building { root, .. } =
+        world.authority.address_spaces[lease.address_space().slot as usize]
+    else {
+        panic!()
+    };
+    let record = layout.mappings[0].unwrap();
+    for gva in record_pages(&record) {
+        let page = world.authority.vm.unmap_4k(root, gva).unwrap();
+        ResidentPageLifecycle::commit_release(
+            &mut world.resident,
+            ResidentReleaseSite {
+                page,
+                address_space: lease.address_space(),
+                gva,
+            },
+        );
+    }
+    // Both directions now omit those pages, but the original completed record still exists.
+    let pool = world.authority.address_space_free_pool_pages();
+    let views = world
+        .fault
+        .preflight_initial_views_rollback(lease.address_space(), &custody, None)
+        .unwrap();
+    assert_eq!(
+        world
+            .authority
+            .prepare_ordinary_creator_cancel(
+                &lease,
+                key,
+                &custody,
+                &mut world.fault,
+                &mut world.resident
+            )
+            .err(),
+        Some(KernelStatus::OperationDenied)
+    );
+    assert_eq!(world.authority.address_space_free_pool_pages(), pool);
+    assert_eq!(
+        world
+            .fault
+            .preflight_initial_views_rollback(lease.address_space(), &custody, None),
+        Ok(views)
+    );
+    assert_eq!(
+        world
+            .authority
+            .address_space_phase(lease.address_space_object()),
+        Ok(AddressSpacePhase::Building)
+    );
+}

@@ -698,11 +698,11 @@ fn hash_resident_teardown_key(hasher: &mut blake3::Hasher, key: ResidentTeardown
         }
         ResidentTeardownOwner::OrdinaryCreator {
             identity_digest,
-            seal_digest,
+            layout_binding_digest,
         } => {
             hasher.update(b"ScriptOS Ordinary Creator Teardown v1\0");
             hasher.update(&identity_digest);
-            hasher.update(&seal_digest);
+            hasher.update(&layout_binding_digest);
         }
     }
     hasher.update(&key.address_space().slot.to_le_bytes());
@@ -1505,7 +1505,7 @@ enum ResidentTeardownOwner {
         // Full creator truth remains in the original AS custody. This opaque lineage stamp
         // cannot authorize an outer cancellation or survive its custody recheck by itself.
         identity_digest: [u8; 32],
-        seal_digest: [u8; 32],
+        layout_binding_digest: [u8; 32],
     },
 }
 
@@ -1542,14 +1542,14 @@ impl ResidentTeardownKey {
     pub(crate) fn ordinary_creator(
         identity: crate::lifecycle::OrdinaryCreatorIdentity,
         address_space: AddressSpaceId,
-        seal_digest: [u8; 32],
+        layout_binding_digest: [u8; 32],
     ) -> Self {
         assert_ne!(address_space.generation, 0);
-        assert_ne!(seal_digest, [0; 32]);
+        assert_ne!(layout_binding_digest, [0; 32]);
         Self {
             owner: ResidentTeardownOwner::OrdinaryCreator {
                 identity_digest: identity.digest(),
-                seal_digest,
+                layout_binding_digest,
             },
             address_space,
         }
@@ -5122,11 +5122,45 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         ) -> Result<(), KernelStatus>,
     ) -> Result<ResidentReclaimPageObservation, KernelStatus> {
         self.inspect_reclaim_site_with_mutation(
-            seed,
+            reclaim_teardown_key_from_seed(seed)?,
             site,
             ResidentLocalMutation::Idle,
             visit_remaining,
         )
+    }
+
+    /// Common physical inspection for a closed terminal-owner key. The outer AS coordinator
+    /// must revalidate its actual held custody; this observation cannot authorize cancellation.
+    pub(crate) fn inspect_reclaim_site_for_key(
+        &self,
+        key: ResidentTeardownKey,
+        reservation: Option<&PreparedResidentD130Reservation>,
+        site: ResidentReclaimSite,
+        visit_remaining: &mut impl FnMut(
+            ResidentReclaimAttachmentObservation,
+        ) -> Result<(), KernelStatus>,
+    ) -> Result<ResidentReclaimPageObservation, KernelStatus> {
+        let mutation = self.reclaim_observation_mutation(key, reservation)?;
+        self.inspect_reclaim_site_with_mutation(key, site, mutation, visit_remaining)
+    }
+
+    fn reclaim_observation_mutation(
+        &self,
+        key: ResidentTeardownKey,
+        reservation: Option<&PreparedResidentD130Reservation>,
+    ) -> Result<ResidentLocalMutation, KernelStatus> {
+        match reservation {
+            None => Ok(ResidentLocalMutation::Idle),
+            Some(reservation)
+                if reservation.teardown_key == key && reservation.reservation_digest != [0; 32] =>
+            {
+                Ok(ResidentLocalMutation::D130 {
+                    teardown_key: key,
+                    reservation_digest: reservation.reservation_digest,
+                })
+            }
+            Some(_) => Err(KernelStatus::StalePermit),
+        }
     }
 
     pub(crate) fn inspect_reserved_d130_reclaim_site(
@@ -5144,7 +5178,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             return Err(KernelStatus::StalePermit);
         }
         self.inspect_reclaim_site_with_mutation(
-            seed,
+            reclaim_teardown_key_from_seed(seed)?,
             site,
             ResidentLocalMutation::D130 {
                 teardown_key: reservation.teardown_key,
@@ -5156,14 +5190,13 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
 
     fn inspect_reclaim_site_with_mutation(
         &self,
-        seed: &PreparedAddressSpaceReclaimVmSeed,
+        teardown_key: ResidentTeardownKey,
         site: ResidentReclaimSite,
         expected_mutation: ResidentLocalMutation,
         visit_remaining: &mut impl FnMut(
             ResidentReclaimAttachmentObservation,
         ) -> Result<(), KernelStatus>,
     ) -> Result<ResidentReclaimPageObservation, KernelStatus> {
-        let teardown_key = reclaim_teardown_key_from_seed(seed)?;
         if site.gva & (vm::PAGE_SIZE - 1) != 0 {
             return Err(KernelStatus::InvalidDescriptor);
         }
@@ -5262,13 +5295,12 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
 
     fn reclaim_attachment_at_with_mutation(
         &self,
-        seed: &PreparedAddressSpaceReclaimVmSeed,
+        teardown_key: ResidentTeardownKey,
         page: vm::ResidentPageId,
         address_space: AddressSpaceId,
         gva: u64,
         expected_mutation: ResidentLocalMutation,
     ) -> Result<ResidentReclaimAttachmentObservation, KernelStatus> {
-        let teardown_key = reclaim_teardown_key_from_seed(seed)?;
         let (_, fact) =
             self.prepare_address_space_detach_with_mutation(page, teardown_key, expected_mutation)?;
         let mut matches = fact
@@ -5302,12 +5334,24 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         gva: u64,
     ) -> Result<ResidentReclaimAttachmentObservation, KernelStatus> {
         self.reclaim_attachment_at_with_mutation(
-            seed,
+            reclaim_teardown_key_from_seed(seed)?,
             page,
             address_space,
             gva,
             ResidentLocalMutation::Idle,
         )
+    }
+
+    pub(crate) fn reclaim_attachment_for_key(
+        &self,
+        key: ResidentTeardownKey,
+        reservation: Option<&PreparedResidentD130Reservation>,
+        page: vm::ResidentPageId,
+        space: AddressSpaceId,
+        gva: u64,
+    ) -> Result<ResidentReclaimAttachmentObservation, KernelStatus> {
+        let mutation = self.reclaim_observation_mutation(key, reservation)?;
+        self.reclaim_attachment_at_with_mutation(key, page, space, gva, mutation)
     }
 
     pub(crate) fn reserved_d130_reclaim_attachment_at(
@@ -5319,7 +5363,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         gva: u64,
     ) -> Result<ResidentReclaimAttachmentObservation, KernelStatus> {
         self.reclaim_attachment_at_with_mutation(
-            seed,
+            reclaim_teardown_key_from_seed(seed)?,
             page,
             address_space,
             gva,
@@ -5332,11 +5376,10 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
 
     fn for_each_d130_candidate_attachment_with_mutation(
         &self,
-        seed: &PreparedAddressSpaceReclaimVmSeed,
+        teardown_key: ResidentTeardownKey,
         expected_mutation: ResidentLocalMutation,
         visit: &mut impl FnMut(ResidentReclaimAttachmentObservation) -> Result<(), KernelStatus>,
     ) -> Result<(), KernelStatus> {
-        let teardown_key = reclaim_teardown_key_from_seed(seed)?;
         for (page_slot, slot) in self.pages.iter().enumerate() {
             let ResidentPageSlot::Live {
                 generation,
@@ -5383,10 +5426,20 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         visit: &mut impl FnMut(ResidentReclaimAttachmentObservation) -> Result<(), KernelStatus>,
     ) -> Result<(), KernelStatus> {
         self.for_each_d130_candidate_attachment_with_mutation(
-            seed,
+            reclaim_teardown_key_from_seed(seed)?,
             ResidentLocalMutation::Idle,
             visit,
         )
+    }
+
+    pub(crate) fn for_each_reclaim_candidate_for_key(
+        &self,
+        key: ResidentTeardownKey,
+        reservation: Option<&PreparedResidentD130Reservation>,
+        visit: &mut impl FnMut(ResidentReclaimAttachmentObservation) -> Result<(), KernelStatus>,
+    ) -> Result<(), KernelStatus> {
+        let mutation = self.reclaim_observation_mutation(key, reservation)?;
+        self.for_each_d130_candidate_attachment_with_mutation(key, mutation, visit)
     }
 
     /// The reserved scan preserves the same page order and contiguous attachment groups as the
@@ -5398,7 +5451,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         visit: &mut impl FnMut(ResidentReclaimAttachmentObservation) -> Result<(), KernelStatus>,
     ) -> Result<(), KernelStatus> {
         self.for_each_d130_candidate_attachment_with_mutation(
-            seed,
+            reclaim_teardown_key_from_seed(seed)?,
             ResidentLocalMutation::D130 {
                 teardown_key: reservation.teardown_key,
                 reservation_digest: reservation.reservation_digest,
@@ -7295,8 +7348,7 @@ pub(crate) struct D130FaultViewObservation {
 struct FaultD130ReservationMarker {
     teardown_key: ResidentTeardownKey,
     reservation_digest: [u8; 32],
-    process: ObjectRef,
-    lifecycle_epoch: LifecycleEpoch,
+    owner: Option<(ObjectRef, LifecycleEpoch)>,
     phase: AddressSpaceFaultPhase,
 }
 
@@ -7818,6 +7870,29 @@ pub(crate) struct UnpublishedViewLease<const VIEWS: usize> {
     epochs: [u32; VIEWS],
 }
 
+/// The original runtime operation retains its actual initial token/lease until publish or
+/// rollback. Vacant is rechecked against every original fault-slot field; it is not a token
+/// reconstructed from a digest. No target Process or thread exists in this custody.
+pub(crate) enum InitialViewsCustody<const VIEWS: usize> {
+    Vacant,
+    Staged(InitialViewToken<VIEWS>),
+    Unpublished(UnpublishedViewLease<VIEWS>),
+}
+
+/// Effect-free closure observation tied to the actual original custody. Only consuming that
+/// custody in the same outer mutation gate can turn it into a completed fault rollback.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct InitialViewsRollbackFact {
+    pub(crate) address_space: AddressSpaceId,
+    pub(crate) generation_floor: u32,
+    pub(crate) phase: AddressSpaceFaultPhase,
+    pub(crate) pager_mode: Option<InitialPagerMode>,
+    pub(crate) count: u32,
+    pub(crate) digest: [u8; 32],
+    pub(crate) next_epoch: u32,
+    pub(crate) closure_digest: [u8; 32],
+}
+
 pub(crate) struct PreparedInitialPublish<const VIEWS: usize> {
     slot: u32,
     generation: u32,
@@ -7884,6 +7959,226 @@ impl<const VIEWS: usize> UnpublishedViewLease<VIEWS> {
 impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
     FaultDispatchAuthority<THREADS, ADDRESS_SPACES, VIEWS>
 {
+    pub(crate) fn preflight_initial_views_rollback(
+        &self,
+        space: AddressSpaceId,
+        custody: &InitialViewsCustody<VIEWS>,
+        reservation: Option<&PreparedFaultD130Reservation>,
+    ) -> Result<InitialViewsRollbackFact, KernelStatus> {
+        let slot = self
+            .address_spaces
+            .get(space.slot as usize)
+            .ok_or(KernelStatus::InvalidHandle)?;
+        let phase = match custody {
+            InitialViewsCustody::Vacant => {
+                if space.generation == 0
+                    || slot.generation >= space.generation
+                    || slot.phase != AddressSpaceFaultPhase::Vacant
+                    || slot.pager_mode.is_some()
+                    || slot.initial_view_digest != [0; 32]
+                    || slot.initial_view_count != 0
+                    || slot.views.iter().any(Option::is_some)
+                {
+                    return Err(KernelStatus::StaleHandle);
+                }
+                AddressSpaceFaultPhase::Vacant
+            }
+            InitialViewsCustody::Staged(token) => {
+                if token.address_space() != space {
+                    return Err(KernelStatus::StaleHandle);
+                }
+                self.initial_slot(
+                    token.slot,
+                    token.generation,
+                    token.pager_mode,
+                    token.digest,
+                    token.count,
+                )?;
+                if slot.phase != AddressSpaceFaultPhase::Staged
+                    || installed_epochs(&slot.views) != token.epochs
+                {
+                    return Err(KernelStatus::StaleHandle);
+                }
+                AddressSpaceFaultPhase::Staged
+            }
+            InitialViewsCustody::Unpublished(lease) => {
+                if lease.address_space() != space {
+                    return Err(KernelStatus::StaleHandle);
+                }
+                self.initial_slot(
+                    lease.slot,
+                    lease.generation,
+                    lease.pager_mode,
+                    lease.digest,
+                    lease.count,
+                )?;
+                if slot.phase != AddressSpaceFaultPhase::Unpublished
+                    || installed_epochs(&slot.views) != lease.epochs
+                {
+                    return Err(KernelStatus::StaleHandle);
+                }
+                AddressSpaceFaultPhase::Unpublished
+            }
+        };
+        let expected_marker = reservation.map(|reservation| FaultD130ReservationMarker {
+            teardown_key: reservation.teardown_key,
+            reservation_digest: reservation.reservation_digest,
+            owner: None,
+            phase,
+        });
+        if expected_marker.is_some_and(|marker| {
+            marker.teardown_key.address_space() != space
+                || marker.teardown_key.lifecycle_identity().is_some()
+                || marker.reservation_digest == [0; 32]
+        }) || slot.d130_reservation != expected_marker
+        {
+            return Err(KernelStatus::WouldBlock);
+        }
+        if slot.pending != 0
+            || slot.owner.is_some()
+            || slot.owner_identity.is_some()
+            || self.threads.iter().any(|thread| match thread {
+                FaultWaitSlot::Bound { binding, .. } => binding.address_space == space,
+                FaultWaitSlot::Pending { record, .. } | FaultWaitSlot::Terminal { record, .. } => {
+                    record.binding.address_space == space
+                }
+                FaultWaitSlot::Idle { .. } | FaultWaitSlot::Retired { .. } => false,
+            })
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        if phase != AddressSpaceFaultPhase::Vacant {
+            let (count, digest) = current_view_set_identity(space, slot);
+            if count != slot.initial_view_count || digest != slot.initial_view_digest {
+                return Err(KernelStatus::OperationDenied);
+            }
+        }
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(b"ScriptOS Initial Views Rollback v1\0");
+        hasher.update(&space.slot.to_le_bytes());
+        hasher.update(&space.generation.to_le_bytes());
+        hasher.update(&slot.generation.to_le_bytes());
+        hasher.update(&[match phase {
+            AddressSpaceFaultPhase::Vacant => 0,
+            AddressSpaceFaultPhase::Staged => 1,
+            AddressSpaceFaultPhase::Unpublished => 2,
+            _ => unreachable!("pre-Process custody has only initial view phases"),
+        }]);
+        hasher.update(&slot.initial_view_digest);
+        hasher.update(&slot.initial_view_count.to_le_bytes());
+        hasher.update(&slot.next_epoch.to_le_bytes());
+        for epoch in installed_epochs(&slot.views) {
+            hasher.update(&epoch.to_le_bytes());
+        }
+        let closure_digest = *hasher.finalize().as_bytes();
+        if closure_digest == [0; 32] {
+            return Err(KernelStatus::OperationDenied);
+        }
+        Ok(InitialViewsRollbackFact {
+            address_space: space,
+            generation_floor: slot.generation,
+            phase,
+            pager_mode: slot.pager_mode,
+            count: slot.initial_view_count,
+            digest: slot.initial_view_digest,
+            next_epoch: slot.next_epoch,
+            closure_digest,
+        })
+    }
+
+    pub(crate) fn initial_views_custody_view(
+        &self,
+        custody: &InitialViewsCustody<VIEWS>,
+        mapping: MappingId,
+    ) -> Result<KernelMappingView, KernelStatus> {
+        match custody {
+            InitialViewsCustody::Vacant => Err(KernelStatus::InvalidHandle),
+            InitialViewsCustody::Staged(token) => self.initial_view(token, mapping),
+            InitialViewsCustody::Unpublished(lease) => {
+                self.unpublished_view_observation(lease, mapping)
+            }
+        }
+    }
+
+    pub(crate) fn commit_initial_views_reservation(
+        &mut self,
+        space: AddressSpaceId,
+        custody: &InitialViewsCustody<VIEWS>,
+        key: ResidentTeardownKey,
+        digest: [u8; 32],
+    ) {
+        assert_eq!(key.address_space(), space);
+        assert!(key.lifecycle_identity().is_none());
+        assert_ne!(digest, [0; 32]);
+        let fact = self
+            .preflight_initial_views_rollback(space, custody, None)
+            .expect("creator fault reservation follows original custody preflight");
+        self.address_spaces[space.slot as usize].d130_reservation =
+            Some(FaultD130ReservationMarker {
+                teardown_key: key,
+                reservation_digest: digest,
+                owner: None,
+                phase: fact.phase,
+            });
+    }
+
+    /// Consume the actual original token/lease only after same-gate revalidation and exact
+    /// marker release. The generation floor seals this terminal AS out of future registration
+    /// while its original resident scrub cursor still runs; the epoch allocator is preserved.
+    pub(crate) fn commit_initial_views_rollback(
+        &mut self,
+        custody: InitialViewsCustody<VIEWS>,
+        expected: InitialViewsRollbackFact,
+    ) -> InitialViewsRollbackFact {
+        let space = expected.address_space;
+        assert_eq!(
+            self.preflight_initial_views_rollback(space, &custody, None),
+            Ok(expected)
+        );
+        match custody {
+            InitialViewsCustody::Vacant => {}
+            InitialViewsCustody::Staged(token) => self.abort_initial_views(token),
+            InitialViewsCustody::Unpublished(lease) => self.rollback_unpublished_views(lease),
+        }
+        let slot = &mut self.address_spaces[space.slot as usize];
+        assert_eq!(slot.phase, AddressSpaceFaultPhase::Vacant);
+        assert!(slot.generation < space.generation);
+        assert_eq!(slot.next_epoch, expected.next_epoch);
+        slot.generation = space.generation;
+        expected
+    }
+
+    pub(crate) fn validate_initial_views_terminal(
+        &self,
+        space: AddressSpaceId,
+    ) -> Result<(), KernelStatus> {
+        let slot = self
+            .address_spaces
+            .get(space.slot as usize)
+            .ok_or(KernelStatus::InvalidHandle)?;
+        if slot.generation != space.generation
+            || slot.phase != AddressSpaceFaultPhase::Vacant
+            || slot.pager_mode.is_some()
+            || slot.initial_view_digest != [0; 32]
+            || slot.initial_view_count != 0
+            || slot.pending != 0
+            || slot.owner.is_some()
+            || slot.owner_identity.is_some()
+            || slot.d130_reservation.is_some()
+            || slot.views.iter().any(Option::is_some)
+            || self.threads.iter().any(|thread| match thread {
+                FaultWaitSlot::Bound { binding, .. } => binding.address_space == space,
+                FaultWaitSlot::Pending { record, .. } | FaultWaitSlot::Terminal { record, .. } => {
+                    record.binding.address_space == space
+                }
+                FaultWaitSlot::Idle { .. } | FaultWaitSlot::Retired { .. } => false,
+            })
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok(())
+    }
+
     pub(crate) fn preflight_commit_initial_views(
         &self,
         token: &InitialViewToken<VIEWS>,
@@ -7896,6 +8191,7 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
             token.count,
         )?;
         if slot.phase != AddressSpaceFaultPhase::Staged
+            || slot.d130_reservation.is_some()
             || slot.pending != 0
             || slot.owner.is_some()
             || slot.owner_identity.is_some()
@@ -8057,7 +8353,7 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
         if space.generation == 0 || space.generation <= slot.generation {
             return Err(KernelStatus::StaleHandle);
         }
-        if slot.pending != 0 {
+        if slot.pending != 0 || slot.d130_reservation.is_some() {
             return Err(KernelStatus::OperationDenied);
         }
         let mut installed = [None; VIEWS];
@@ -8115,6 +8411,7 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
                 token.count,
             )
             .expect("commit initial views requires exact token identity");
+        assert!(slot.d130_reservation.is_none());
         assert_eq!(slot.phase, AddressSpaceFaultPhase::Staged);
         assert_eq!(slot.pending, 0);
         assert!(slot.owner.is_none());
@@ -8280,8 +8577,7 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
                     != Some(FaultD130ReservationMarker {
                         teardown_key: reservation.teardown_key,
                         reservation_digest: reservation.reservation_digest,
-                        process,
-                        lifecycle_epoch,
+                        owner: Some((process, lifecycle_epoch)),
                         phase: slot.phase,
                     })
                 {
@@ -8490,8 +8786,7 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
                 != Some(FaultD130ReservationMarker {
                     teardown_key: reservation.teardown_key,
                     reservation_digest: reservation.reservation_digest,
-                    process,
-                    lifecycle_epoch,
+                    owner: Some((process, lifecycle_epoch)),
                     phase: AddressSpaceFaultPhase::Frozen,
                 })
             || slot
@@ -8543,8 +8838,7 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
         slot.d130_reservation = Some(FaultD130ReservationMarker {
             teardown_key,
             reservation_digest,
-            process,
-            lifecycle_epoch,
+            owner: Some((process, lifecycle_epoch)),
             phase,
         });
     }
@@ -12505,6 +12799,128 @@ mod tests {
         view.size = PAGE;
         view.security_class = MemorySecurityClass::SystemSecret;
         view
+    }
+
+    #[test]
+    fn initial_views_rollback_rejects_original_slot_drift_and_hidden_thread_without_effects() {
+        for unpublished in [false, true] {
+            let mut authority = FaultAuthority::armed_for_test();
+            let token = authority
+                .prepare_initial_views(
+                    space_id(),
+                    InitialPagerMode::ServicePager(binding()),
+                    &[code_view(), stack_view()],
+                )
+                .unwrap();
+            let custody = if unpublished {
+                InitialViewsCustody::Unpublished(authority.commit_initial_views(token))
+            } else {
+                InitialViewsCustody::Staged(token)
+            };
+            let before = authority
+                .preflight_initial_views_rollback(space_id(), &custody, None)
+                .unwrap();
+            let original = authority.address_spaces[0];
+            for change in 0..10 {
+                authority.address_spaces[0] = original;
+                let slot = &mut authority.address_spaces[0];
+                match change {
+                    0 => slot.pending = 1,
+                    1 => slot.owner = Some(thread_key()),
+                    2 => slot.owner_identity = Some((process_ref(), epoch(), origin())),
+                    3 => slot.views[0] = None,
+                    4 => slot.views[0].as_mut().unwrap().epoch += 1,
+                    5 => slot.initial_view_count += 1,
+                    6 => slot.initial_view_digest[0] ^= 1,
+                    7 => slot.generation += 1,
+                    8 => slot.pager_mode = None,
+                    9 => slot.phase = AddressSpaceFaultPhase::Frozen,
+                    _ => unreachable!(),
+                }
+                assert!(authority
+                    .preflight_initial_views_rollback(space_id(), &custody, None)
+                    .is_err());
+            }
+            authority.address_spaces[0] = original;
+            let thread = thread_key();
+            let idle = authority.threads[thread.slot as usize];
+            authority.threads[thread.slot as usize] = FaultWaitSlot::Bound {
+                binding: FaultThreadBinding {
+                    thread,
+                    process: process_ref(),
+                    lifecycle_epoch: epoch(),
+                    address_space: space_id(),
+                    origin: origin(),
+                    dispatchable: true,
+                },
+                next_fault_generation: 1,
+            };
+            assert_eq!(
+                authority.preflight_initial_views_rollback(space_id(), &custody, None),
+                Err(KernelStatus::OperationDenied)
+            );
+            authority.threads[thread.slot as usize] = idle;
+            assert_eq!(
+                authority.preflight_initial_views_rollback(space_id(), &custody, None),
+                Ok(before)
+            );
+            assert_eq!(
+                authority.commit_initial_views_rollback(custody, before),
+                before
+            );
+            assert_eq!(authority.address_spaces[0].next_epoch, original.next_epoch);
+            assert_eq!(
+                authority.validate_initial_views_terminal(space_id()),
+                Ok(())
+            );
+        }
+    }
+
+    #[test]
+    fn initial_views_vacant_rollback_requires_whole_vacant_slot_and_seals_generation_floor() {
+        let mut authority = FaultAuthority::armed_for_test();
+        let custody = InitialViewsCustody::Vacant;
+        let original = authority.address_spaces[0];
+        let before = authority
+            .preflight_initial_views_rollback(space_id(), &custody, None)
+            .unwrap();
+        for change in 0..7 {
+            authority.address_spaces[0] = original;
+            let slot = &mut authority.address_spaces[0];
+            match change {
+                0 => slot.generation = space_id().generation,
+                1 => slot.pager_mode = Some(InitialPagerMode::ServicePager(binding())),
+                2 => slot.initial_view_count = 1,
+                3 => slot.initial_view_digest = [1; 32],
+                4 => slot.views[0] = Some(code_view()),
+                5 => slot.pending = 1,
+                6 => {
+                    slot.d130_reservation = Some(FaultD130ReservationMarker {
+                        teardown_key: teardown_key(space_id()),
+                        reservation_digest: [1; 32],
+                        owner: Some((process_ref(), epoch())),
+                        phase: AddressSpaceFaultPhase::Vacant,
+                    })
+                }
+                _ => unreachable!(),
+            }
+            assert!(authority
+                .preflight_initial_views_rollback(space_id(), &custody, None)
+                .is_err());
+        }
+        authority.address_spaces[0] = original;
+        authority.commit_initial_views_rollback(custody, before);
+        assert_eq!(
+            authority
+                .prepare_initial_views(
+                    space_id(),
+                    InitialPagerMode::ServicePager(binding()),
+                    &[code_view()]
+                )
+                .err(),
+            Some(KernelStatus::StaleHandle)
+        );
+        assert_eq!(authority.address_spaces[0].next_epoch, original.next_epoch);
     }
 
     fn registered() -> FaultAuthority {

@@ -452,8 +452,9 @@ mod system_launch_tests;
 mod boot_issuer_capacity_tests;
 #[path = "lifecycle_ordinary_creator.rs"]
 mod ordinary_creator;
+#[cfg(test)]
+use ordinary_creator::OrdinaryCreatorProgress;
 pub(crate) use ordinary_creator::{OrdinaryCreatorIdentity, OrdinaryCreatorLease};
-
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProcessLifecycle {
@@ -748,6 +749,10 @@ impl AddressSpaceClosureFact {
         outcome: AddressSpaceClosureOutcome,
         details: PublishedAddressSpaceClosureDetails,
     ) -> Self {
+        let (process, exit, lifecycle_epoch) = closure
+            .reclaim
+            .lifecycle_identity()
+            .expect("D90 closure requires an actual Process/Exit owner");
         let kind = AddressSpaceClosureKind::PublishedD90;
         let closure_digest = address_space_closure_digest(
             kind,
@@ -759,9 +764,9 @@ impl AddressSpaceClosureFact {
         Self {
             kind,
             closure_digest,
-            process: closure.reclaim.process,
-            exit: closure.reclaim.exit,
-            lifecycle_epoch: closure.reclaim.lifecycle_epoch,
+            process,
+            exit,
+            lifecycle_epoch,
             address_space: closure.reclaim.address_space,
             previous_generation: closure.reclaim.address_space.generation,
             outcome,
@@ -769,7 +774,7 @@ impl AddressSpaceClosureFact {
             root: closure.reclaim.root,
             root_gpa: closure.reclaim.root_gpa,
             target_harts: closure.target_harts,
-            initial_layout_seal_digest: closure.reclaim.initial_layout_seal_digest,
+            initial_layout_seal_digest: closure.reclaim.layout_binding_digest,
             page_set_digest: closure.reclaim.page_set_digest,
             disposition_digest: closure.reclaim.disposition_digest,
             vm_leaf_digest: closure.vm_leaf_digest,
@@ -790,6 +795,10 @@ impl AddressSpaceClosureFact {
         outcome: AddressSpaceClosureOutcome,
         details: UnpublishedRollbackAddressSpaceClosureDetails,
     ) -> Self {
+        let (process, exit, lifecycle_epoch) = closure
+            .reclaim
+            .lifecycle_identity()
+            .expect("D90 closure requires an actual Process/Exit owner");
         let kind = AddressSpaceClosureKind::UnpublishedRollback;
         let closure_digest = address_space_closure_digest(
             kind,
@@ -801,9 +810,9 @@ impl AddressSpaceClosureFact {
         Self {
             kind,
             closure_digest,
-            process: closure.reclaim.process,
-            exit: closure.reclaim.exit,
-            lifecycle_epoch: closure.reclaim.lifecycle_epoch,
+            process,
+            exit,
+            lifecycle_epoch,
             address_space: closure.reclaim.address_space,
             previous_generation: closure.reclaim.address_space.generation,
             outcome,
@@ -811,7 +820,7 @@ impl AddressSpaceClosureFact {
             root: closure.reclaim.root,
             root_gpa: closure.reclaim.root_gpa,
             target_harts: closure.target_harts,
-            initial_layout_seal_digest: closure.reclaim.initial_layout_seal_digest,
+            initial_layout_seal_digest: closure.reclaim.layout_binding_digest,
             page_set_digest: closure.reclaim.page_set_digest,
             disposition_digest: closure.reclaim.disposition_digest,
             vm_leaf_digest: closure.vm_leaf_digest,
@@ -1633,6 +1642,18 @@ struct UnpublishedResidentPageCommit {
     vm_detached: vm::ResidentRootDetachFact,
 }
 
+/// The original AS detach/scrub journal retains the actual terminal owner. A pre-Process
+/// creator never acquires a Process/Exit identity merely to use the resident machinery.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AddressSpaceReclaimOwner {
+    Lifecycle {
+        process: ObjectRef,
+        exit: ExitOperationId,
+        lifecycle_epoch: LifecycleEpoch,
+    },
+    OrdinaryCreator(OrdinaryCreatorIdentity),
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct AddressSpaceReclaimIdentity {
     teardown_key: crate::fault::ResidentTeardownKey,
@@ -1640,10 +1661,8 @@ struct AddressSpaceReclaimIdentity {
     asid: u16,
     root: vm::TableRef,
     root_gpa: u64,
-    process: ObjectRef,
-    exit: ExitOperationId,
-    lifecycle_epoch: LifecycleEpoch,
-    initial_layout_seal_digest: [u8; 32],
+    owner: AddressSpaceReclaimOwner,
+    layout_binding_digest: [u8; 32],
     page_set_digest: [u8; 32],
     owner_set_digest: [u8; 32],
     disposition_digest: [u8; 32],
@@ -1657,19 +1676,28 @@ struct AddressSpaceReclaimIdentity {
 }
 
 impl AddressSpaceReclaimIdentity {
+    fn lifecycle_identity(self) -> Option<(ObjectRef, ExitOperationId, LifecycleEpoch)> {
+        match self.owner {
+            AddressSpaceReclaimOwner::Lifecycle {
+                process,
+                exit,
+                lifecycle_epoch,
+            } => Some((process, exit, lifecycle_epoch)),
+            AddressSpaceReclaimOwner::OrdinaryCreator(_) => None,
+        }
+    }
+
     fn matches_termination(
         self,
         process: ObjectRef,
         exit: ExitOperationId,
         termination: TerminationFact,
     ) -> bool {
-        self.process == process
-            && self.exit == exit
-            && self.lifecycle_epoch == termination.lifecycle_epoch
+        self.lifecycle_identity() == Some((process, exit, termination.lifecycle_epoch))
             && termination.process == process
             && termination.exit == exit
             && termination.address_space == Some(self.address_space)
-            && self.teardown_key.lifecycle_identity() == Some((process, exit, self.lifecycle_epoch))
+            && self.teardown_key.lifecycle_identity() == self.lifecycle_identity()
             && self.teardown_key.address_space() == self.address_space
     }
 }
@@ -4111,6 +4139,11 @@ enum AddressSpaceMutationSlot {
         process: ObjectRef,
         lifecycle_epoch: LifecycleEpoch,
         phase: AddressSpacePhase,
+        teardown_key: ResidentTeardownKey,
+        reservation_digest: [u8; 32],
+    },
+    OrdinaryCreator {
+        generation: u32,
         teardown_key: ResidentTeardownKey,
         reservation_digest: [u8; 32],
     },
@@ -6670,6 +6703,12 @@ impl<
         canonical_slot: usize,
     ) -> Result<PreparedMappingSlot, KernelStatus> {
         let slot = self.locate_address_space_object(space)?;
+        if !matches!(
+            self.address_space_mutations[slot],
+            AddressSpaceMutationSlot::Idle
+        ) {
+            return Err(KernelStatus::WouldBlock);
+        }
         let (generation, root, layout_generation, mappings, reservations) =
             match &mut self.address_spaces[slot] {
                 AddressSpaceSlot::Building {
@@ -6811,6 +6850,12 @@ impl<
         resident: vm::ResidentPageId,
     ) -> Result<vm::PreparedLeafReservation, KernelStatus> {
         let slot = self.locate_address_space_object(space)?;
+        if !matches!(
+            self.address_space_mutations[slot],
+            AddressSpaceMutationSlot::Idle
+        ) {
+            return Err(KernelStatus::WouldBlock);
+        }
         let (root, mappings, reservations) = match self.address_spaces[slot] {
             AddressSpaceSlot::Building {
                 root,
@@ -7915,6 +7960,12 @@ impl<
         resident_lifecycle: &mut R,
     ) -> Result<(), KernelStatus> {
         let slot = self.locate_address_space_object(space)?;
+        if !matches!(
+            self.address_space_mutations[slot],
+            AddressSpaceMutationSlot::Idle
+        ) {
+            return Err(KernelStatus::WouldBlock);
+        }
         let (root, mappings, initial_reservations) = match self.address_spaces[slot] {
             AddressSpaceSlot::Building {
                 root,
@@ -7983,6 +8034,12 @@ impl<
             return Err(KernelStatus::InvalidDescriptor);
         }
         let slot = self.locate_address_space_object(space)?;
+        if !matches!(
+            self.address_space_mutations[slot],
+            AddressSpaceMutationSlot::Idle
+        ) {
+            return Err(KernelStatus::WouldBlock);
+        }
         let (root, mappings, initial_reservations) = match self.address_spaces[slot] {
             AddressSpaceSlot::Building {
                 root,
@@ -8093,6 +8150,12 @@ impl<
         seal: InitialLayoutSeal,
     ) -> Result<PreparedInitialLayoutSeal, KernelStatus> {
         let slot = self.locate_address_space_object(space)?;
+        if !matches!(
+            self.address_space_mutations[slot],
+            AddressSpaceMutationSlot::Idle
+        ) {
+            return Err(KernelStatus::WouldBlock);
+        }
         if let AddressSpaceSlot::Building {
             creator: Some(creator),
             ..
@@ -9252,9 +9315,8 @@ impl<
         let slot = self.locate_address_space(space)?;
         match self.address_spaces[slot] {
             AddressSpaceSlot::DetachedAwaitingScrub { reclaim, .. }
-                if reclaim.process == process
-                    && reclaim.exit == exit
-                    && reclaim.lifecycle_epoch == expected.lifecycle_epoch
+                if reclaim.lifecycle_identity()
+                    == Some((process, exit, expected.lifecycle_epoch))
                     && reclaim.address_space == space =>
             {
                 Ok(())
@@ -9303,8 +9365,8 @@ impl<
                 detached_page_count,
                 detached_attachment_count,
                 ..
-            } if reclaim.process == process
-                && reclaim.exit == exit
+            } if reclaim.lifecycle_identity()
+                == Some((process, exit, expected.lifecycle_epoch))
                 && reclaim.address_space == termination =>
             {
                 Ok((
@@ -9338,6 +9400,23 @@ impl<
         };
         let space = termination.address_space.ok_or(KernelStatus::StalePermit)?;
         let slot = self.locate_address_space(space)?;
+        let AddressSpaceSlot::DetachedAwaitingScrub { reclaim, .. } = self.address_spaces[slot]
+        else {
+            return Err(KernelStatus::StaleHandle);
+        };
+        if !reclaim.matches_termination(process, exit, termination) {
+            return Err(KernelStatus::StalePermit);
+        }
+        self.next_resident_scrub_for_space(space, reclaim.teardown_key, resident)
+    }
+
+    fn next_resident_scrub_for_space<const RP: usize, const RA: usize>(
+        &self,
+        space: AddressSpaceId,
+        key: ResidentTeardownKey,
+        resident: &ResidentPageAuthority<RP, RA>,
+    ) -> Result<Option<ResidentScrubRequest>, KernelStatus> {
+        let slot = self.locate_address_space(space)?;
         let AddressSpaceSlot::DetachedAwaitingScrub {
             reclaim,
             next_scrub_page_slot,
@@ -9354,7 +9433,7 @@ impl<
         else {
             return Err(KernelStatus::StaleHandle);
         };
-        if !reclaim.matches_termination(process, exit, termination) {
+        if reclaim.teardown_key != key {
             return Err(KernelStatus::StalePermit);
         }
         if reclaim.address_space != space
@@ -9416,6 +9495,32 @@ impl<
             Ok(slot) => slot,
             Err(status) => reject!(status),
         };
+        let AddressSpaceSlot::DetachedAwaitingScrub { reclaim, .. } = self.address_spaces[slot]
+        else {
+            reject!(KernelStatus::StaleHandle);
+        };
+        if !reclaim.matches_termination(process, exit, termination) {
+            reject!(KernelStatus::StalePermit);
+        }
+        self.commit_resident_scrub_for_space(space, reclaim.teardown_key, resident, receipt)
+    }
+
+    fn commit_resident_scrub_for_space<const RP: usize, const RA: usize>(
+        &mut self,
+        space: AddressSpaceId,
+        key: ResidentTeardownKey,
+        resident: &mut ResidentPageAuthority<RP, RA>,
+        receipt: ScrubbedResidentReceipt,
+    ) -> Result<(), (KernelStatus, ScrubbedResidentReceipt)> {
+        macro_rules! reject {
+            ($status:expr) => {
+                return Err(($status, receipt))
+            };
+        }
+        let slot = match self.locate_address_space(space) {
+            Ok(slot) => slot,
+            Err(status) => reject!(status),
+        };
         let AddressSpaceSlot::DetachedAwaitingScrub {
             reclaim,
             next_scrub_page_slot,
@@ -9432,7 +9537,7 @@ impl<
         else {
             reject!(KernelStatus::StaleHandle);
         };
-        if !reclaim.matches_termination(process, exit, termination) {
+        if reclaim.teardown_key != key {
             reject!(KernelStatus::StalePermit);
         }
         if reclaim.address_space != space
@@ -14026,6 +14131,12 @@ impl<
         // AddressSpace 必须 sealed-unbound，且 seal 固定同一 launch/assembly
         // 布局；entry/stack/TLS 引用必须属于当前 mapping generation。
         let space_slot = self.locate_address_space(space)?;
+        if !matches!(
+            self.address_space_mutations[space_slot],
+            AddressSpaceMutationSlot::Idle
+        ) {
+            return Err(KernelStatus::WouldBlock);
+        }
         let layout = match self.address_spaces[space_slot] {
             AddressSpaceSlot::InitialLayoutSealed {
                 creator, layout, ..
@@ -18115,9 +18226,7 @@ impl<
                 .expect("BootRoot StartFailed AddressSpace must remain allocated");
             match self.address_spaces[space_slot] {
                 AddressSpaceSlot::DetachedAwaitingScrub { reclaim, .. }
-                    if reclaim.process == process
-                        && reclaim.exit == exit
-                        && reclaim.lifecycle_epoch == epoch
+                    if reclaim.lifecycle_identity() == Some((process, exit, epoch))
                         && reclaim.address_space == space => {}
                 _ => {
                     return Err(KernelStatus::OperationDenied);
@@ -18172,9 +18281,7 @@ impl<
                 }
                 AddressSpaceSlot::DraftBound { .. } => {}
                 AddressSpaceSlot::DetachedAwaitingScrub { reclaim, .. }
-                    if reclaim.process == process
-                        && reclaim.exit == exit
-                        && reclaim.lifecycle_epoch == epoch
+                    if reclaim.lifecycle_identity() == Some((process, exit, epoch))
                         && reclaim.address_space == space => {}
                 _ => unreachable!("address space must be Live or DraftBound at freeze"),
             }
@@ -19701,7 +19808,7 @@ impl<
             || reclaim.leaf_count != detached_attachment_count
             || scrubbed_page_count != detached_page_count
             || remaining_scrub_page_count != 0
-            || reclaim.initial_layout_seal_digest == [0; 32]
+            || reclaim.layout_binding_digest == [0; 32]
             || reclaim.page_set_digest == [0; 32]
             || reclaim.disposition_digest == [0; 32]
             || reclaim.prepare_digest == [0; 32]
@@ -20110,7 +20217,7 @@ impl<
                 .termination
                 .address_space
                 .ok_or(KernelStatus::StalePermit)?,
-            expected_initial_layout_seal_digest: reclaim.initial_layout_seal_digest,
+            expected_initial_layout_seal_digest: reclaim.layout_binding_digest,
             details,
             fault_release,
             handle_snapshot,
@@ -20287,7 +20394,7 @@ impl<
             return Err(KernelStatus::StalePermit);
         }
         let reclaim = self.preflight_detached_address_space_closure(prepared.address_space)?;
-        if reclaim.initial_layout_seal_digest != prepared.expected_initial_layout_seal_digest {
+        if reclaim.layout_binding_digest != prepared.expected_initial_layout_seal_digest {
             return Err(KernelStatus::StalePermit);
         }
         self.preflight_unbind_waiters(prepared.process, ipc.wait_core())?;
@@ -20479,7 +20586,7 @@ impl<
             return Err(KernelStatus::StalePermit);
         }
         let reclaim = self.preflight_detached_address_space_closure(prepared.address_space)?;
-        if reclaim.initial_layout_seal_digest != prepared.expected_seal_digest {
+        if reclaim.layout_binding_digest != prepared.expected_seal_digest {
             return Err(KernelStatus::StalePermit);
         }
         let authority_slot = self.locate_launch_authority(prepared.authority)?;
@@ -21786,10 +21893,12 @@ impl<
             asid: prepared.asid,
             root: prepared.root,
             root_gpa: prepared.root_gpa,
-            process: prepared.process,
-            exit: prepared.exit,
-            lifecycle_epoch: prepared.lifecycle_epoch,
-            initial_layout_seal_digest: prepared.layout_seal_digest,
+            owner: AddressSpaceReclaimOwner::Lifecycle {
+                process: prepared.process,
+                exit: prepared.exit,
+                lifecycle_epoch: prepared.lifecycle_epoch,
+            },
+            layout_binding_digest: prepared.layout_seal_digest,
             page_set_digest: prepared.page_set_digest,
             owner_set_digest: prepared.page_set_digest,
             disposition_digest: prepared.prepare_digest,
@@ -22525,7 +22634,50 @@ impl<
             fault_phase: AddressSpaceFaultPhase::Frozen,
             ..target_owner
         });
-        let mut candidate_pages = [None; RESIDENT_PAGES];
+        self.scan_reclaim_attachments(
+            reclaim_teardown_key_from_seed(seed)?,
+            seed.address_space,
+            seed.resident_vm_leaf_count,
+            owners,
+            resident,
+            resident_reservation,
+            |hasher| hash_reclaim_seed_identity(hasher, seed),
+            |attachment| {
+                self.d130_observe_attachment(
+                    fault,
+                    attachment,
+                    fault_reservation,
+                    expected_reservation,
+                )
+                .map(|(owner, view, perms)| (Some(owner), view, perms))
+            },
+        )
+    }
+
+    /// One physical forward/reverse closure for lifecycle and pre-Process creator targets.
+    /// The caller supplies only its original target owner/view observation; retained owners
+    /// remain the actual D130 Process/fault pairs in the original arenas.
+    fn scan_reclaim_attachments<const RP: usize, const RA: usize>(
+        &self,
+        teardown_key: ResidentTeardownKey,
+        target_space: AddressSpaceId,
+        target_leaf_count: u32,
+        mut owners: [Option<D130OwnerObservation>; ADDRESS_SPACES],
+        resident: &ResidentPageAuthority<RP, RA>,
+        resident_reservation: Option<&PreparedResidentD130Reservation>,
+        hash_identity: impl Fn(&mut blake3::Hasher),
+        observe_attachment: impl Fn(
+            ResidentReclaimAttachmentObservation,
+        ) -> Result<
+            (
+                Option<D130OwnerObservation>,
+                D130FaultViewObservation,
+                vm::PagePerms,
+            ),
+            KernelStatus,
+        >,
+    ) -> Result<D130ReclaimScan<ADDRESS_SPACES>, KernelStatus> {
+        let mut candidate_pages = [None; RP];
         // Resident authority visits pages in slot order and each page's attachments contiguously.
         // Every attachment still gets its own exact site inspection. Only the current page's
         // complete observation is needed to prove equality across its aliases; the candidate set
@@ -22539,24 +22691,21 @@ impl<
         let mut retained_page_count = 0u32;
         let mut page_hasher = blake3::Hasher::new();
         page_hasher.update(b"ScriptOS D130 Current Page Set v1\0");
-        hash_reclaim_seed_identity(&mut page_hasher, seed);
+        hash_identity(&mut page_hasher);
         let mut disposition_hasher = blake3::Hasher::new();
         disposition_hasher.update(b"ScriptOS D130 Disposition Set v1\0");
-        hash_reclaim_seed_identity(&mut disposition_hasher, seed);
+        hash_identity(&mut disposition_hasher);
 
         let mut visit_attachment =
             |attachment: ResidentReclaimAttachmentObservation| -> Result<(), KernelStatus> {
-                let (owner, fault_view, perms) = self.d130_observe_attachment(
-                    fault,
-                    attachment,
-                    fault_reservation,
-                    expected_reservation,
-                )?;
-                let owner_slot = owner.address_space.slot as usize;
-                match owners[owner_slot] {
-                    None => owners[owner_slot] = Some(owner),
-                    Some(found) if found == owner => {}
-                    Some(_) => return Err(KernelStatus::OperationDenied),
+                let (owner, fault_view, perms) = observe_attachment(attachment)?;
+                if let Some(owner) = owner {
+                    let owner_slot = owner.address_space.slot as usize;
+                    match owners[owner_slot] {
+                        None => owners[owner_slot] = Some(owner),
+                        Some(found) if found == owner => {}
+                        Some(_) => return Err(KernelStatus::OperationDenied),
+                    }
                 }
                 let site = ResidentReclaimSite {
                     page: attachment.page,
@@ -22565,15 +22714,12 @@ impl<
                     gva: attachment.gva,
                     perms,
                 };
-                let observation = match resident_reservation {
-                    None => resident.inspect_reclaim_site(seed, site, &mut |_| Ok(()))?,
-                    Some(reservation) => resident.inspect_reserved_d130_reclaim_site(
-                        seed,
-                        reservation,
-                        site,
-                        &mut |_| Ok(()),
-                    )?,
-                };
+                let observation = resident.inspect_reclaim_site_for_key(
+                    teardown_key,
+                    resident_reservation,
+                    site,
+                    &mut |_| Ok(()),
+                )?;
                 match candidate_pages[..unique_page_count]
                     .iter()
                     .position(|candidate| *candidate == Some(attachment.page))
@@ -22616,17 +22762,30 @@ impl<
                 if current_page_observation != Some(observation) {
                     return Err(KernelStatus::OperationDenied);
                 }
-                hash_d130_attachment_observation(
-                    &mut page_hasher,
-                    attachment,
-                    owner,
-                    fault_view,
-                    perms,
-                );
+                match owner {
+                    Some(owner) => hash_d130_attachment_observation(
+                        &mut page_hasher,
+                        attachment,
+                        owner,
+                        fault_view,
+                        perms,
+                    ),
+                    None => {
+                        page_hasher.update(b"ordinary creator attachment\0");
+                        hash_reclaim_attachment(&mut page_hasher, attachment);
+                        hash_identity(&mut page_hasher);
+                        hash_d130_view(&mut page_hasher, fault_view.view);
+                        page_hasher.update(&[
+                            perms.read as u8,
+                            perms.write as u8,
+                            perms.execute as u8,
+                        ]);
+                    }
+                }
                 attachment_count = attachment_count
                     .checked_add(1)
                     .ok_or(KernelStatus::ResourceExhausted)?;
-                if attachment.address_space == seed.address_space {
+                if attachment.address_space == target_space {
                     target_attachment_count = target_attachment_count
                         .checked_add(1)
                         .ok_or(KernelStatus::ResourceExhausted)?;
@@ -22637,18 +22796,15 @@ impl<
                 }
                 Ok(())
             };
-        match resident_reservation {
-            None => resident.for_each_d130_candidate_attachment(seed, &mut visit_attachment)?,
-            Some(reservation) => resident.for_each_reserved_d130_candidate_attachment(
-                seed,
-                reservation,
-                &mut visit_attachment,
-            )?,
-        }
+        resident.for_each_reclaim_candidate_for_key(
+            teardown_key,
+            resident_reservation,
+            &mut visit_attachment,
+        )?;
 
         let unique_page_count_u32 =
             u32::try_from(unique_page_count).map_err(|_| KernelStatus::ResourceExhausted)?;
-        if target_attachment_count != seed.resident_vm_leaf_count
+        if target_attachment_count != target_leaf_count
             || scrub_page_count
                 .checked_add(retained_page_count)
                 .ok_or(KernelStatus::ResourceExhausted)?
@@ -22702,22 +22858,14 @@ impl<
                         return Ok(());
                     }
                     let checked = (|| {
-                        let attachment = match resident_reservation {
-                            None => resident.reclaim_attachment_at(seed, page, space, gva)?,
-                            Some(reservation) => resident.reserved_d130_reclaim_attachment_at(
-                                seed,
-                                reservation,
-                                page,
-                                space,
-                                gva,
-                            )?,
-                        };
-                        let _ = self.d130_observe_attachment(
-                            fault,
-                            attachment,
-                            fault_reservation,
-                            expected_reservation,
+                        let attachment = resident.reclaim_attachment_for_key(
+                            teardown_key,
+                            resident_reservation,
+                            page,
+                            space,
+                            gva,
                         )?;
+                        let _ = observe_attachment(attachment)?;
                         reverse_pte_count = reverse_pte_count
                             .checked_add(1)
                             .ok_or(KernelStatus::ResourceExhausted)?;
@@ -22739,7 +22887,7 @@ impl<
 
         let mut owner_hasher = blake3::Hasher::new();
         owner_hasher.update(b"ScriptOS D130 Owner Set v1\0");
-        hash_reclaim_seed_identity(&mut owner_hasher, seed);
+        hash_identity(&mut owner_hasher);
         let mut owner_count = 0u32;
         for owner in owners.iter().flatten().copied() {
             hash_d130_owner_observation(&mut owner_hasher, owner);
@@ -22748,7 +22896,7 @@ impl<
                 .ok_or(KernelStatus::ResourceExhausted)?;
         }
         let remaining_owner_count = owner_count
-            .checked_sub(1)
+            .checked_sub(u32::from(owners[target_space.slot as usize].is_some()))
             .ok_or(KernelStatus::OperationDenied)?;
         let page_set_digest = *page_hasher.finalize().as_bytes();
         let owner_set_digest = *owner_hasher.finalize().as_bytes();
@@ -23102,10 +23250,12 @@ impl<
             asid: prepared.seed.asid,
             root: prepared.seed.root,
             root_gpa,
-            process: prepared.seed.process,
-            exit: prepared.seed.exit,
-            lifecycle_epoch: prepared.seed.lifecycle_epoch,
-            initial_layout_seal_digest: prepared.seed.initial_layout_seal_digest,
+            owner: AddressSpaceReclaimOwner::Lifecycle {
+                process: prepared.seed.process,
+                exit: prepared.seed.exit,
+                lifecycle_epoch: prepared.seed.lifecycle_epoch,
+            },
+            layout_binding_digest: prepared.seed.initial_layout_seal_digest,
             page_set_digest: prepared.page_set_digest,
             owner_set_digest: prepared.owner_set_digest,
             disposition_digest: prepared.disposition_digest,
@@ -23129,7 +23279,7 @@ impl<
             } if generation == reclaim.address_space.generation
                 && asid == reclaim.asid
                 && root == reclaim.root
-                && process == reclaim.process
+                && reclaim.lifecycle_identity() == Some((process, prepared.seed.exit, prepared.seed.lifecycle_epoch))
         ));
         let target_harts = prepared.vm_detach.target_harts();
         let vm_leaf_digest = prepared.vm_detach.leaf_digest();
@@ -23436,10 +23586,12 @@ impl<
             root: prepared.seed.root(),
             root_gpa: u64::try_from(self.vm.root_gpa(prepared.seed.root()).map_err(vm_status)?)
                 .map_err(|_| KernelStatus::OperationDenied)?,
-            process,
-            exit,
-            lifecycle_epoch: prepared.seed.lifecycle_epoch(),
-            initial_layout_seal_digest: prepared.seed.initial_layout_seal_digest(),
+            owner: AddressSpaceReclaimOwner::Lifecycle {
+                process: process,
+                exit: exit,
+                lifecycle_epoch: prepared.seed.lifecycle_epoch(),
+            },
+            layout_binding_digest: prepared.seed.initial_layout_seal_digest(),
             page_set_digest: prepared.page_set_digest,
             owner_set_digest: prepared.page_set_digest,
             disposition_digest: prepared.prepare_digest,
@@ -23662,7 +23814,7 @@ impl<
                 || reclaim.leaf_count != detached_attachment_count
                 || scrubbed_page_count != detached_page_count
                 || remaining_scrub_page_count != 0
-                || reclaim.initial_layout_seal_digest == [0; 32]
+                || reclaim.layout_binding_digest == [0; 32]
                 || reclaim.page_set_digest == [0; 32]
                 || reclaim.prepare_digest == [0; 32]
                 || vm_leaf_digest == [0; 32]
@@ -24910,7 +25062,7 @@ fn d130_prepare_digest<const ADDRESS_SPACES: usize>(
 fn hash_reclaim_identity(hasher: &mut blake3::Hasher, reclaim: &AddressSpaceReclaimIdentity) {
     assert_eq!(
         reclaim.teardown_key.lifecycle_identity(),
-        Some((reclaim.process, reclaim.exit, reclaim.lifecycle_epoch))
+        reclaim.lifecycle_identity()
     );
     assert_eq!(reclaim.teardown_key.address_space(), reclaim.address_space);
     hasher.update(&reclaim.address_space.slot.to_le_bytes());
@@ -24919,12 +25071,33 @@ fn hash_reclaim_identity(hasher: &mut blake3::Hasher, reclaim: &AddressSpaceRecl
     hasher.update(&reclaim.root.slot_for_authority().to_le_bytes());
     hasher.update(&reclaim.root.generation_for_authority().to_le_bytes());
     hasher.update(&reclaim.root_gpa.to_le_bytes());
-    hasher.update(&(reclaim.process.kind as u16).to_le_bytes());
-    hasher.update(&reclaim.process.slot.to_le_bytes());
-    hasher.update(&reclaim.process.generation.to_le_bytes());
-    hasher.update(&reclaim.exit.raw().to_le_bytes());
-    hasher.update(&reclaim.lifecycle_epoch.raw().to_le_bytes());
-    hasher.update(&reclaim.initial_layout_seal_digest);
+    match reclaim.owner {
+        AddressSpaceReclaimOwner::Lifecycle {
+            process,
+            exit,
+            lifecycle_epoch,
+        } => {
+            // The existing published and BootRoot digest bytes remain identical.
+            hasher.update(&(process.kind as u16).to_le_bytes());
+            hasher.update(&process.slot.to_le_bytes());
+            hasher.update(&process.generation.to_le_bytes());
+            hasher.update(&exit.raw().to_le_bytes());
+            hasher.update(&lifecycle_epoch.raw().to_le_bytes());
+        }
+        AddressSpaceReclaimOwner::OrdinaryCreator(identity) => {
+            assert_eq!(
+                reclaim.teardown_key,
+                ResidentTeardownKey::ordinary_creator(
+                    identity,
+                    reclaim.address_space,
+                    reclaim.layout_binding_digest,
+                )
+            );
+            hasher.update(b"ScriptOS Ordinary Creator Reclaim v1\0");
+            hasher.update(&identity.digest());
+        }
+    }
+    hasher.update(&reclaim.layout_binding_digest);
     hasher.update(&reclaim.page_set_digest);
     hasher.update(&reclaim.owner_set_digest);
     hasher.update(&reclaim.disposition_digest);
@@ -24982,11 +25155,14 @@ fn address_space_closure_digest(
         AddressSpaceClosureKind::UnpublishedRollback => 1,
     }]);
     let reclaim = closure.reclaim;
-    hasher.update(&(reclaim.process.kind as u16).to_le_bytes());
-    hasher.update(&reclaim.process.slot.to_le_bytes());
-    hasher.update(&reclaim.process.generation.to_le_bytes());
-    hasher.update(&reclaim.exit.raw().to_le_bytes());
-    hasher.update(&reclaim.lifecycle_epoch.raw().to_le_bytes());
+    let (process, exit, lifecycle_epoch) = reclaim
+        .lifecycle_identity()
+        .expect("published/BootRoot closure cannot represent an ordinary creator");
+    hasher.update(&(process.kind as u16).to_le_bytes());
+    hasher.update(&process.slot.to_le_bytes());
+    hasher.update(&process.generation.to_le_bytes());
+    hasher.update(&exit.raw().to_le_bytes());
+    hasher.update(&lifecycle_epoch.raw().to_le_bytes());
     hasher.update(&reclaim.address_space.slot.to_le_bytes());
     hasher.update(&reclaim.address_space.generation.to_le_bytes());
     hasher.update(&[match outcome {
@@ -24999,7 +25175,7 @@ fn address_space_closure_digest(
     hasher.update(&reclaim.root.generation_for_authority().to_le_bytes());
     hasher.update(&reclaim.root_gpa.to_le_bytes());
     hasher.update(&closure.target_harts.to_le_bytes());
-    hasher.update(&reclaim.initial_layout_seal_digest);
+    hasher.update(&reclaim.layout_binding_digest);
     hasher.update(&reclaim.page_set_digest);
     hasher.update(&reclaim.disposition_digest);
     hasher.update(&closure.vm_leaf_digest);
@@ -25041,9 +25217,8 @@ fn hash_detached_resident_fact<const ATTACHMENTS: usize>(
 ) {
     let teardown = fact.teardown_key();
     assert_eq!(
-        teardown.lifecycle_identity(),
-        Some((reclaim.process, reclaim.exit, reclaim.lifecycle_epoch)),
-        "D130 detached resident fact must retain the exact lifecycle identity"
+        teardown, reclaim.teardown_key,
+        "detached resident fact must retain the exact terminal owner key"
     );
     assert_eq!(
         teardown.address_space(),
@@ -26734,10 +26909,12 @@ pub(crate) fn test_ledger_completion_fixture(
         asid: 1,
         root,
         root_gpa: 0x4000,
-        process,
-        exit,
-        lifecycle_epoch,
-        initial_layout_seal_digest,
+        owner: AddressSpaceReclaimOwner::Lifecycle {
+            process: process,
+            exit: exit,
+            lifecycle_epoch: lifecycle_epoch,
+        },
+        layout_binding_digest: initial_layout_seal_digest,
         page_set_digest: [1; 32],
         owner_set_digest: [2; 32],
         disposition_digest: [3; 32],
@@ -27005,10 +27182,12 @@ mod tests {
             asid,
             root,
             root_gpa: 0x4_000,
-            process,
-            exit,
-            lifecycle_epoch: start.lifecycle_epoch,
-            initial_layout_seal_digest: start.initial_layout_seal_digest,
+            owner: AddressSpaceReclaimOwner::Lifecycle {
+                process: process,
+                exit: exit,
+                lifecycle_epoch: start.lifecycle_epoch,
+            },
+            layout_binding_digest: start.initial_layout_seal_digest,
             page_set_digest: [1; 32],
             owner_set_digest: [2; 32],
             disposition_digest: [3; 32],
@@ -29005,6 +29184,25 @@ mod tests {
         shared_entry: Option<vm::ResolvedResidentPage>,
         alias_entry_page: bool,
     ) -> (SealedLayout, ObjectRef, UnpublishedViewLease<MAX_LAYOUT_MAPPINGS>, vm::ResolvedResidentPage) {
+        build_launch_initial_space(auth, fault, resident, layout, space_object, shared_entry,
+            alias_entry_page, true)
+    }
+
+    pub(super) fn build_launch_initial_space<
+        const P: usize, const T: usize, const Q: usize, const H: usize,
+        const AS: usize, const A: usize, const V: usize,
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<H>,
+        const RP: usize, const RA: usize,
+    >(
+        auth: &mut StartCommitAuthority<P, T, Q, H, AS, A, PUB, V>,
+        fault: &mut FaultDispatchAuthority<T, AS, MAX_LAYOUT_MAPPINGS>,
+        resident: &mut ResidentPageAuthority<RP, RA>,
+        mut layout: SealedLayout,
+        space_object: ObjectRef,
+        shared_entry: Option<vm::ResolvedResidentPage>,
+        alias_entry_page: bool,
+        seal_layout: bool,
+    ) -> (SealedLayout, ObjectRef, UnpublishedViewLease<MAX_LAYOUT_MAPPINGS>, vm::ResolvedResidentPage) {
         const D130_ENTRY_ALIAS_MAPPING: u64 = 402;
         let launch = layout.seal.launch_operation;
         if alias_entry_page {
@@ -29147,7 +29345,7 @@ mod tests {
                 resident.commit_fault_install(install);
             }
         }
-        auth.address_space_seal(space_object, layout.seal).unwrap();
+        if seal_layout { auth.address_space_seal(space_object, layout.seal).unwrap(); }
         let lease = fault.commit_initial_views(token);
         (layout, space_object, lease, first_entry_page.unwrap())
     }
@@ -29977,10 +30175,12 @@ mod tests {
             asid,
             root,
             root_gpa: 0x4_000,
-            process,
-            exit: exit_id(),
-            lifecycle_epoch: start.lifecycle_epoch,
-            initial_layout_seal_digest: start.initial_layout_seal_digest,
+            owner: AddressSpaceReclaimOwner::Lifecycle {
+                process: process,
+                exit: exit_id(),
+                lifecycle_epoch: start.lifecycle_epoch,
+            },
+            layout_binding_digest: start.initial_layout_seal_digest,
             page_set_digest: [0x11; 32],
             owner_set_digest: [0x12; 32],
             disposition_digest: [0x13; 32],

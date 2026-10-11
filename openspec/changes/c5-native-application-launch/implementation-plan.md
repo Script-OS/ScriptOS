@@ -94,6 +94,8 @@ Window/Related/Workspace/Action/LoadPlan 的 producer、importer 和摘要 domai
 
 原2.1y.1已沿原AS arena交付[内部custody与resident lineage](evidence/20261011-f1-ordinary-creator-custody.md)：Active MM与实际assembler child先核才分配，seal固定同一MM pager/target charge，原caller table共用StartPrepare core唯一Move；resident key为封闭来源，完整identity留原AS。Host两配置2411/0/8、同654源Native76原20calls、原Native/kernel/HS预算与63完整compiler blocks通过，独立v241/v242接受有限机制；AS5440不变、storage增加143360，预算未放宽。2.1y.2须在同gate用实际held lease/AS证明旧key afterMove零取消effect，联合fault views/真实backing/scrub/root-ASID和单次账；2.1y.3接实际current MM capability与assembler sealed IPC/source/operation。完整2.1y及普通MM Prepared、Start/VU/Ready/exit仍按原F1/F2门验收。
 
+原2.1y.2a已接[内部物理取消](evidence/20261011-f1-ordinary-creator-physical-cancel.md)：held lease/AS同gate拒绝成功Move后的旧key，Building token/完整coverage先核，共用原D130正反PTE/attachment/actual remaining owner预约与scrub cursor，实际detach后释放预约并消费原views/推进fault floor；原empty root/ASID关闭后move-only lease保留physical fact，新一代旧mutation拒绝。Host default1133/0/4、formal1298/0/4及同654源Native77 producer/66完整compiler blocks通过；它未创建实际Native/IPC入口或ordinary MM operation/source/backing/resource账，physical fact不是refund。2.1y.2的真实borrow lifetime/单次settlement、2.1y.3接线与完整M1保持开放。
+
 | 项目 | 合同 |
 |---|---|
 | 前置 | F1、B2的SYSTEM assembler/Package/raw；normal消费另需B3/B4 |
