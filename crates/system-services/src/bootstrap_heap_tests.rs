@@ -387,6 +387,52 @@ fn deallocation_maintenance_preserves_live_payload_and_recommits_returned_pages(
 }
 
 #[test]
+fn checked_owner_pages_survive_maintenance_and_bound_the_actual_history_allocations() {
+    with_heap(|heap, mm, _arena| {
+        let live = unsafe { allocate_zeroed_with(heap, 32, &mut |call| mm.execute(call)) }.unwrap();
+        let temporary =
+            unsafe { allocate_zeroed_with(heap, PAGE, &mut |call| mm.execute(call)) }.unwrap();
+        unsafe {
+            live.as_ptr().write(0x6d);
+            heap.dealloc(temporary).unwrap();
+        }
+        unsafe { decommit_empty_reporting(heap, &mut |call| mm.execute(call)) }.unwrap();
+        assert_eq!(heap.committed_bytes(), PAGE);
+        assert_eq!(heap.stats().live_blocks, 1);
+        assert!(!heap.is_released());
+        let count = crate::assembler_raw::assembly::history_limit_after_inputs(
+            HEAP_PAGES,
+            heap.committed_bytes() / PAGE,
+        )
+        .unwrap();
+        let history = unsafe {
+            allocate_zeroed_with(
+                heap,
+                count * shared::native_assembly_operation::BYTES,
+                &mut |call| mm.execute(call),
+            )
+        }
+        .unwrap();
+        let sequences = unsafe {
+            allocate_zeroed_with(heap, count * core::mem::size_of::<u64>(), &mut |call| {
+                mm.execute(call)
+            })
+        }
+        .unwrap();
+        assert_eq!(unsafe { live.as_ptr().read() }, 0x6d);
+        assert!(heap.committed_bytes() <= HEAP_PAGES * PAGE);
+        for pointer in [sequences, history, live] {
+            unsafe { dealloc_and_decommit_reporting(heap, pointer, &mut |call| mm.execute(call)) }
+                .unwrap();
+        }
+        assert_eq!(heap.committed_bytes(), 0);
+        heap.release().unwrap();
+        unsafe { finish_pending_with(heap, &mut |call| mm.execute(call)) }.unwrap();
+        assert!(heap.is_released());
+    });
+}
+
+#[test]
 fn deallocation_maintenance_returns_a_multi_page_commit_one_native_page_at_a_time() {
     with_heap(|heap, mm, _arena| {
         let pointer = unsafe {

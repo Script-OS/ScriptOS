@@ -2,6 +2,7 @@
 //! Selections only: no workspace admission, address spaces or runtime authority.
 use crate::initial_capability_bindings::{DeploymentRealm, GrantRef};
 use crate::native_capability_bindings::{NativeCapabilityBindings, SlotRef};
+pub use crate::native_correspondence::NativeCorrespondenceProjection;
 pub use crate::native_selection_import::{
     ImportError, NativeSelectionInstance, NativeSelectionProjection, WorkspaceSelectionProjection,
 };
@@ -478,6 +479,13 @@ impl<'a, 'bindings> NativeDeploymentBindings<'a, 'bindings> {
         previous: &NativeDeploymentBindings<'_, '_>,
     ) -> Vec<NativeInstanceMatch> {
         crate::native_correspondence::correspondence(previous, self)
+    }
+
+    /// Own the original full correspondence facts after these checker borrows end.
+    /// The assembler must still authenticate its committed source, current authority,
+    /// runtime generation and actual object/lease state before reusing local names.
+    pub fn correspondence_projection(&self) -> NativeCorrespondenceProjection {
+        NativeCorrespondenceProjection::from_checked(self)
     }
 
     /// Match this workspace's selected external providers against a second

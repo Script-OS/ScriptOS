@@ -21,12 +21,112 @@ use shared::package_service_requirements::{
     self as services, PackageServiceRequirements, ServiceRequirement,
 };
 
+mod allocation_count {
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::cell::Cell;
+    thread_local! {
+        static COUNT: Cell<Option<usize>> = const { Cell::new(None) };
+    }
+    fn record() {
+        let _ = COUNT.try_with(|count| {
+            if let Some(value) = count.get() {
+                count.set(Some(value + 1));
+            }
+        });
+    }
+    struct Allocator;
+    unsafe impl GlobalAlloc for Allocator {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            record();
+            unsafe { System.alloc(layout) }
+        }
+        unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+            record();
+            unsafe { System.alloc_zeroed(layout) }
+        }
+        unsafe fn realloc(&self, pointer: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+            record();
+            unsafe { System.realloc(pointer, layout, size) }
+        }
+        unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
+            unsafe { System.dealloc(pointer, layout) }
+        }
+    }
+    #[global_allocator]
+    static ALLOCATOR: Allocator = Allocator;
+    pub fn measure<T>(f: impl FnOnce() -> T) -> (T, usize) {
+        COUNT.with(|count| assert!(count.replace(Some(0)).is_none()));
+        let value = f();
+        let count = COUNT.with(|count| count.replace(None).unwrap());
+        (value, count)
+    }
+}
+
 const CM: &[u8] = include_bytes!("fixtures/native-content/consumer.manifest");
 const ENTRY: &[u8] = include_bytes!("fixtures/native-content/consumer.entry-contract");
 const ELF: &[u8] = include_bytes!("fixtures/native-content/consumer.elf");
 const ANSWER: &[u8] = include_bytes!("fixtures/native-content/answer.contract");
 const V1: PackageVersion = PackageVersion::new(1, 0, 0);
 const RESOURCE_ID: [u8; 32] = [20; 32];
+
+#[test]
+fn dense_workspace_use_framing_does_not_allocate_recovery_tables() {
+    use packaging::native_deployment_bindings::WorkspaceSelectionProjection;
+    let fixture = packaging::boot_native_source::qemu_system_source_fixture().unwrap();
+    let owner = WorkspaceSelectionProjection::parse(fixture.bytes())
+        .unwrap()
+        .owner();
+    let mut policy = [0; shared::workspace_policy::MAX_BYTES];
+    let length = owner.encode_into(&mut policy).unwrap();
+    let mut bytes = b"SOSWSEL2".to_vec();
+    bytes.extend_from_slice(&policy[..length]);
+    bytes.extend_from_slice(&1u32.to_le_bytes()); // One local row.
+    let mut forest = vec![1, 0, 0, 0, 1, 0]; // One root, node zero, one node.
+    forest.extend_from_slice(&[1; 32]);
+    forest.extend_from_slice(&[0; 4]); // No dependency edges.
+    bytes.extend_from_slice(&(forest.len() as u64).to_le_bytes());
+    bytes.extend_from_slice(&forest);
+    bytes.extend_from_slice(&[0; 8]); // Workspace and user table counts.
+    bytes.extend_from_slice(&1u32.to_le_bytes());
+    bytes.extend_from_slice(&owner.workspace.to_le_bytes());
+    bytes.push(1); // SYSTEM realm.
+    bytes.extend_from_slice(&0u64.to_le_bytes()); // Empty declaration key.
+    bytes.extend_from_slice(&[0; 88]); // Resource fields; framing only.
+    bytes.extend_from_slice(&0u16.to_le_bytes()); // Root.
+    bytes.extend_from_slice(&0u64.to_le_bytes()); // Empty code projection.
+    bytes.extend_from_slice(&1u32.to_le_bytes());
+    bytes.extend_from_slice(&0u16.to_le_bytes()); // One member, node zero.
+    bytes.extend_from_slice(&3u64.to_le_bytes());
+    bytes.extend_from_slice(&[1, 0, 1]); // Local namespace display.
+    bytes.push(0); // No environment.
+    bytes.extend_from_slice(&0u32.to_le_bytes()); // No choices.
+    let uses_at = bytes.len();
+    bytes.extend_from_slice(&10_000u32.to_le_bytes());
+    for _ in 0..10_000 {
+        bytes.extend_from_slice(&0u16.to_le_bytes());
+        bytes.extend_from_slice(&1u64.to_le_bytes());
+        bytes.extend_from_slice(&2u64.to_le_bytes());
+        bytes.extend_from_slice(&2u32.to_le_bytes());
+    }
+    bytes.extend_from_slice(&[0; 12]); // Clients, providers, actions.
+    assert!(bytes.len() < shared::boot_native_source::MAX_SOURCE_BYTES);
+    // This tests complete wire framing, not checked capabilities or publication authority.
+    let (retained, allocations) =
+        allocation_count::measure(|| WorkspaceSelectionProjection::parse(&bytes).is_ok());
+    assert!(retained && allocations > 0);
+    for corrupt in [false, true] {
+        if corrupt {
+            bytes[uses_at + 4..uses_at + 6].copy_from_slice(&1u16.to_le_bytes());
+        }
+        let expected = WorkspaceSelectionProjection::parse(&bytes).err();
+        let (actual, allocations) = allocation_count::measure(|| {
+            WorkspaceSelectionProjection::validate_forest(&bytes).err()
+        });
+        assert_eq!(actual, expected);
+        assert_eq!(allocations, 0);
+        assert_eq!(actual.is_some(), corrupt);
+    }
+}
 
 struct Fixture {
     manifest: Vec<u8>,
@@ -2726,6 +2826,43 @@ mod native_service_assembly {
             }
 
             #[test]
+            fn workspace_forest_validation_matches_complete_parser_without_allocating() {
+                use packaging::native_deployment_bindings::WorkspaceSelectionProjection;
+                with_mixed_clients(|capabilities| {
+                    let checked = check(capabilities, &[boundary(capabilities)]).unwrap();
+                    let empty = WorkspacePolicy {
+                        workspace: 99,
+                        ..checked.workspaces()[0]
+                    };
+                    for owner in checked.workspaces().iter().copied().chain([empty]) {
+                        let bytes = checked.workspace_selection_projection(owner).unwrap();
+                        let compare = |input: &[u8]| {
+                            let expected = WorkspaceSelectionProjection::parse(input)
+                                .map(|parsed| (parsed.owner(), parsed.forest().as_bytes()));
+                            let (actual, allocations) = crate::allocation_count::measure(|| {
+                                WorkspaceSelectionProjection::validate_forest(input)
+                                    .map(|(owner, forest)| (owner, forest.as_bytes()))
+                            });
+                            assert_eq!(actual, expected);
+                            assert_eq!(allocations, 0);
+                        };
+                        compare(&bytes);
+                        for length in 0..bytes.len() {
+                            compare(&bytes[..length]);
+                        }
+                        let mut changed = bytes.clone();
+                        for index in 0..bytes.len() {
+                            changed[index] ^= 0xff;
+                            compare(&changed);
+                            changed[index] ^= 0xff;
+                        }
+                        changed.push(0);
+                        compare(&changed);
+                    }
+                });
+            }
+
+            #[test]
             fn workspace_selection_projection_is_owner_scoped_and_canonical() {
                 use packaging::native_deployment_bindings::{
                     ImportError, NativeSelectionProjection, WorkspaceSelectionProjection,
@@ -4579,6 +4716,12 @@ mod native_service_assembly {
                                             );
                                         }
                                         let matches = current.correspondence(previous);
+                                        assert_eq!(
+                                            current.correspondence_projection().correspondence(
+                                                &previous.correspondence_projection()
+                                            ),
+                                            matches
+                                        );
                                         let old_workspace = previous
                                             .workspace_selection_projection(
                                                 previous.workspaces()[0],
@@ -5051,10 +5194,40 @@ mod native_service_assembly {
                         }
                         // There is no implicit rename operation. Although every
                         // rooted choice matches, both consumers need this provider.
-                        assert!(checked_deployment(&current)
-                            .correspondence(&checked_deployment(&previous))
+                        let previous = checked_deployment(&previous);
+                        let current = checked_deployment(&current);
+                        assert!(current.correspondence(&previous).is_empty());
+                        assert!(current
+                            .correspondence_projection()
+                            .correspondence(&previous.correspondence_projection())
                             .is_empty());
                     },
+                );
+            });
+        }
+
+        #[test]
+        fn owned_correspondence_propagates_actual_provider_reuse_veto_to_both_consumers() {
+            with_inputs(|graph, inputs, policies| {
+                let capabilities =
+                    NativeCapabilityBindings::check(graph, inputs, policies).unwrap();
+                let checked = checked_deployment(&capabilities);
+                let previous = checked.correspondence_projection();
+                let current = checked.correspondence_projection();
+                assert_eq!(
+                    current.correspondence(&previous),
+                    checked.correspondence(&checked)
+                );
+                assert!(current
+                    .correspondence_with(&previous, |pair| pair.previous != 1)
+                    .is_empty());
+                let matches = current.correspondence_with(&previous, |pair| pair.previous != 2);
+                assert_eq!(
+                    matches
+                        .iter()
+                        .map(|m| (m.previous, m.current))
+                        .collect::<Vec<_>>(),
+                    vec![(0, 0), (1, 1)]
                 );
             });
         }
@@ -5121,6 +5294,12 @@ mod native_service_assembly {
                                 previous: index,
                                 current: index
                             })
+                        );
+                        assert_eq!(
+                            named
+                                .correspondence_projection()
+                                .correspondence(&base.correspondence_projection()),
+                            named.correspondence(&base)
                         );
                         assert_eq!(base.related_projection(3), Err(ResourceError::Reference));
                         assert_eq!(

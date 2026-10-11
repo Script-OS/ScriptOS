@@ -118,6 +118,9 @@ def checked_bounds(graph, sysroot, repo):
         repo / "crates/shared/src/resource_policy.rs": "0af55227b6499bcbb931baa9d8065ae5797bbd3278d5f76edba0b5c61c5645b6",
         repo / "crates/shared/src/native_action.rs": "21fbac2aacd1032dd5569c92b464584005b529ff049a2fb1ff9a5e6858f34d05",
         repo / "crates/shared/src/assembly_data_grant.rs": "be229e883094e8d6d067afdd6f744ccc1b08edbfea7ab422a45d1bc4b0b0d43c",
+        # The owned correspondence snapshot retains the original <=64 declarations/roots/nodes
+        # and delegates project/declaration_order to the unchanged original bounds. The shared
+        # recovery framing walker adds no sort/recursion; all Reader count limits stay fixed.
         # Shared composition modules are outside Package's current profile entry, but their
         # call/type closure must not change unnoticed or reuse an audited tuple sort bound.
         repo / "crates/package-native-core/src/dependency_bindings.rs": "eab92f1beaa0ac46ed27ff69b89e29845be547311b51a2c81d2582dbf4054e95",
@@ -126,11 +129,11 @@ def checked_bounds(graph, sysroot, repo):
         repo / "crates/package-native-core/src/namespace_bindings.rs": "d32e9bcc6fd5333ad3efa82e14e3e344293a44327cad55cf96b474a7542e4fff",
         repo / "crates/package-native-core/src/namespace_projection.rs": "4b1ed652f93cb0b651664ce4578fa757c6f40a28eb62aac4e62b589e9a401a21",
         repo / "crates/package-native-core/src/native_capability_bindings.rs": "8a13caac80161a197565ffbea0ac47cafaf3cc4e63e49ee2bede8b3a339486dd",
-        repo / "crates/package-native-core/src/native_correspondence.rs": "8416a52640b9053df313a64b80d1dc4714ef643087cf40131a686e9365ebb188",
-        repo / "crates/package-native-core/src/native_deployment_bindings.rs": "68f09341467e5e43c0ba697db0c4658ae8eca9750e711d1b3d3f50b1fa120f8d",
+        repo / "crates/package-native-core/src/native_correspondence.rs": "99a8148597fce1020ff9f308667a06cb9a555527112b0f5dafd87d4b77a8e81e",
+        repo / "crates/package-native-core/src/native_deployment_bindings.rs": "a12c8254499b577d7768c69fba891396ea97cbc3f54fc5fa8cbabdc9d67dedc6",
         repo / "crates/package-native-core/src/native_load_plan.rs": "e15394b7d4315efb95f86c3b47e71fa70e20439670e9b256ff51c74a9b8dbf3f",
         repo / "crates/package-native-core/src/native_selection.rs": "8577a9b8a74b261c9c68e6f5db8515ac2bfe1957004420fac1bbe8fc9d00ab7e",
-        repo / "crates/package-native-core/src/native_selection_import.rs": "b026d0a75ccf6d0b6341eb1ce26c2e26356465974cce45525929709f93750bd3",
+        repo / "crates/package-native-core/src/native_selection_import.rs": "31f13cd1ca1b1a278cc353e9063b872e6c3d0a8afb84cd3d09344d4f634e3e3d",
         repo / "crates/package-native-core/src/native_service_bindings.rs": "b9eea3e427745ae28aebedaf5f4cc3328f201197d00d62dff6874919c0efa1c0",
         repo / "crates/package-native-core/src/state_bindings.rs": "27d07959bd5d088ac5cde49cc9a4594606816cbbaaaa38370e72d70bcce158d4",
         repo / "crates/shared/src/dependency_forest.rs": "57c3ee470529ee017377fe2091a6394991f23e7ee0a08a07c673f4b919f27160",

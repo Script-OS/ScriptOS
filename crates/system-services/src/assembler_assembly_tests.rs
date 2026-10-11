@@ -534,3 +534,35 @@ fn maximum_source_record_and_history_fit_original_allocator_in_two_incarnations(
         dealloc(base.as_ptr(), layout);
     }
 }
+
+#[test]
+fn actual_retained_pages_leave_only_complete_admissible_history_pairs() {
+    use mem::{MAX_PAGES, PAGE};
+    for retained in 1..MAX_PAGES {
+        match history_limit_after_inputs(MAX_PAGES, retained) {
+            Ok(count) => {
+                assert_eq!(count % 2, 0);
+                let pages = |n: usize| {
+                    (n * journal::BYTES).div_ceil(PAGE)
+                        + (n * core::mem::size_of::<u64>()).div_ceil(PAGE)
+                };
+                assert!(pages(count) <= MAX_PAGES - retained);
+                assert!(pages(count + 2) > MAX_PAGES - retained);
+            }
+            Err(Error::Capacity) => assert!(MAX_PAGES - retained < 2),
+            other => panic!("unexpected capacity result: {other:?}"),
+        }
+    }
+    for (arena, retained) in [
+        (0, 1),
+        (MAX_PAGES + 1, 1),
+        (MAX_PAGES, 0),
+        (MAX_PAGES, MAX_PAGES),
+        (MAX_PAGES, MAX_PAGES + 1),
+    ] {
+        assert_eq!(
+            history_limit_after_inputs(arena, retained),
+            Err(Error::Capacity)
+        );
+    }
+}

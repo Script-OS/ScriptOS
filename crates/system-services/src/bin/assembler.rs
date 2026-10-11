@@ -3,7 +3,8 @@
 //! Entry reads the StartupData assembler selector, acquires two Ordinary MM windows, then
 //! prepares (Head recover, catalog receipt/range, persist), then reads an optional machine-pinned
 //! source in the same NativeHeap scratch.
-//! The allocation, committed pages and Virtual reservation are released before Ready/idle.
+//! Temporary input/checker pages are returned before Ready. A checked committed ordinary
+//! target retains its original owner state and arena until whole-generation termination.
 
 #![cfg_attr(target_os = "scriptos", no_std)]
 #![cfg_attr(target_os = "scriptos", no_main)]
@@ -35,6 +36,8 @@ mod native {
         },
         StartupContext,
     };
+    #[cfg(feature = "package-verification")]
+    use scriptos_system_services::assembly_runtime::RuntimeAssemblyOwner;
     use scriptos_system_services::{
         assembler_catalog, assembler_prepare, assembler_raw, assembler_runtime, bootstrap_heap,
         kernel_call_failure_status,
@@ -109,6 +112,9 @@ mod native {
     }
     #[cfg_attr(feature = "package-verification", global_allocator)]
     static HEAP: AssemblerAllocator = AssemblerAllocator(RefCell::new(None));
+    #[cfg(feature = "package-verification")]
+    static ASSEMBLY_OWNER: Local<RefCell<Option<RuntimeAssemblyOwner>>> =
+        Local(UnsafeCell::new(RefCell::new(None)));
 
     #[derive(Clone, Copy)]
     #[repr(u32)]
@@ -126,6 +132,7 @@ mod native {
         Source = 12,
         PackageContent = 13,
         Assembly = 14,
+        LaunchAuthority = 15,
     }
 
     extern "C" {
@@ -228,8 +235,13 @@ mod native {
                 })
             })
             .unwrap_or_else(|error| fail(Stage::Heap, kernel_call_failure_status(error), false));
-        // SAFETY: exact Commit completed and the allocation is initialized and exclusively
-        // owned. prepare_inputs returns only value facts; no payload borrow survives this call.
+        #[cfg(feature = "package-verification")]
+        let mut runtime_owner = source.map(|selection| {
+            RuntimeAssemblyOwner::new(expected.store_id(), own, selection.workspace_generation())
+                .unwrap_or_else(|_| fail(Stage::Assembly, KernelStatus::WrongState, false))
+        });
+        // SAFETY: exact Commit completed and scratch is exclusively owned. Returned business
+        // state owns separate private allocations; no scratch/checker borrow survives this call.
         let preparation = unsafe {
             prepare_inputs(
                 selector.package_inputs(),
@@ -237,6 +249,8 @@ mod native {
                 buffers,
                 [catalog_page, raw_page],
                 core::slice::from_raw_parts_mut(pointer.as_ptr(), scratch_bytes),
+                #[cfg(feature = "package-verification")]
+                &mut runtime_owner,
             )
         };
         if let Err(error) = preparation {
@@ -257,6 +271,11 @@ mod native {
                     false,
                 )
             });
+            // A real ordinary target keeps its original private associations backed. Empty
+            // input/checker pages have already been returned, without touching live owner pages.
+            if source.is_some() {
+                return;
+            }
             heap.release()
                 .unwrap_or_else(|_| fail(Stage::Heap, KernelStatus::WrongState, false));
             unsafe {
@@ -270,12 +289,67 @@ mod native {
                 fail(Stage::Heap, KernelStatus::WrongState, false);
             }
         });
+        #[cfg(feature = "package-verification")]
+        unsafe {
+            *(&*ASSEMBLY_OWNER.0.get()).borrow_mut() = runtime_owner;
+        }
 
         let ready = TrapCall::boot_root_ready(runtime_ready_contract_digest())
             .unwrap_or_else(|status| fail(Stage::Ready, status, false));
         unsafe { invoke(ready) }
             .and_then(KernelCallSuccess::expect_empty)
             .unwrap_or_else(|error| fail(Stage::Ready, kernel_call_failure_status(error), false));
+
+        // The machine issuer is Live-only. Names are fixed by the actual committed owner
+        // association before this first exposure to the original LA transaction.
+        #[cfg(feature = "package-verification")]
+        if let Some(selection) = source {
+            let mut owner = unsafe { &*ASSEMBLY_OWNER.0.get() }.borrow_mut();
+            let owner = owner
+                .as_mut()
+                .unwrap_or_else(|| fail(Stage::LaunchAuthority, KernelStatus::WrongState, true));
+            let reference = owner
+                .selected_target(selection)
+                .unwrap_or_else(|_| fail(Stage::LaunchAuthority, KernelStatus::WrongState, true));
+            let authority = unsafe {
+                scriptos_system_services::assembly_runtime::narrow_system_target(
+                    reference,
+                    handles[ASSEMBLER_PROCESS_SELF_SLOT as usize],
+                    handles[ASSEMBLER_CLOCK_SLOT as usize],
+                    m1_system_assembler_launch_issuer_handle(),
+                    ASSEMBLER_CALL_DEADLINE_TICKS,
+                    1,
+                    u32::try_from(selection.limits().handle_entries).unwrap_or_else(|_| {
+                        fail(
+                            Stage::LaunchAuthority,
+                            KernelStatus::ResourceExhausted,
+                            true,
+                        )
+                    }),
+                    &mut |call| invoke(call),
+                )
+            }
+            .unwrap_or_else(|error| {
+                fail(
+                    Stage::LaunchAuthority,
+                    kernel_call_failure_status(error),
+                    true,
+                )
+            });
+            // The original exact child remains in this caller's table for ordinary Prepare.
+            // No BootRoot Process/Start receipt is used as an ordinary target.
+            let action = selection.action();
+            let assembly_object_id = reference.reference.assembly_object_id;
+            owner
+                .bind_authority(
+                    shared::native_action::NativeTargetReference {
+                        assembly_object_id,
+                        action,
+                    },
+                    authority,
+                )
+                .unwrap_or_else(|_| fail(Stage::LaunchAuthority, KernelStatus::WrongState, true));
+        }
 
         loop {
             let deadline = now(handles[ASSEMBLER_CLOCK_SLOT as usize])
@@ -305,6 +379,7 @@ mod native {
         buffers: [shared::kernel_abi::RawHandle; 2],
         pages: [*mut u8; 2],
         destination: &mut [u8],
+        #[cfg(feature = "package-verification")] runtime_owner: &mut Option<RuntimeAssemblyOwner>,
     ) -> Result<assembler_raw::PersistedPreparation, assembler_prepare::Error> {
         let expected = inputs.binding();
         let preparation = unsafe {
@@ -353,17 +428,34 @@ mod native {
                 let candidate = checked
                     .map_err(assembler_prepare::Error::PackageContent)?
                     .ok_or(assembler_prepare::Error::Input)?;
-                // Derive an independent history budget from the original approved arena
-                // after reserving the existing scratch. Allocate only the actual bounded
-                // history inside the raw phase; neither Head controls this budget.
-                let history_limit =
-                    assembler_raw::assembly::history_limit(GRAPH_HEAP_PAGES, destination.len())
-                        .map_err(assembler_prepare::Error::Assembly)?;
-                unsafe {
+                let pending = runtime_owner
+                    .as_mut()
+                    .ok_or(assembler_prepare::Error::Input)?
+                    .prepare(source, candidate, None, |_, _| false)
+                    .map_err(assembler_prepare::Error::Runtime)?;
+                // Charge every actual retained page, including the pending owned association.
+                // Only empty checker backing is returned. No live scratch/owner page is selected.
+                let retained_pages = HEAP.with_heap(|heap| {
+                    unsafe {
+                        bootstrap_heap::decommit_empty_reporting(heap, &mut |call| invoke(call))
+                    }
+                    .map_err(|error| {
+                        assembler_prepare::Error::Assembly(assembler_raw::assembly::Error::Memory(
+                            error.error(),
+                        ))
+                    })?;
+                    Ok::<_, assembler_prepare::Error>(heap.committed_bytes() / PAGE)
+                })?;
+                let history_limit = assembler_raw::assembly::history_limit_after_inputs(
+                    GRAPH_HEAP_PAGES,
+                    retained_pages,
+                )
+                .map_err(assembler_prepare::Error::Assembly)?;
+                let committed = unsafe {
                     assembler_raw::assembly::persist(
                         expected.store_id(),
                         source,
-                        &candidate,
+                        pending.candidate(),
                         buffers[1],
                         pages[1],
                         destination,
@@ -377,6 +469,9 @@ mod native {
                     )
                 }
                 .map_err(assembler_prepare::Error::Assembly)?;
+                pending
+                    .commit(committed)
+                    .map_err(assembler_prepare::Error::Runtime)?;
             }
             #[cfg(not(feature = "package-verification"))]
             checked.map_err(assembler_prepare::Error::PackageContent)?;
@@ -420,6 +515,17 @@ mod native {
     fn fail_prepare(error: assembler_prepare::Error) -> ! {
         use assembler_raw::ReadError;
         let (stage, status) = match error {
+            #[cfg(feature = "package-verification")]
+            assembler_prepare::Error::Runtime(error) => (
+                Stage::Assembly,
+                match error {
+                    scriptos_system_services::assembly_runtime::RuntimeError::Capacity
+                    | scriptos_system_services::assembly_runtime::RuntimeError::Exhausted => {
+                        KernelStatus::ResourceExhausted
+                    }
+                    _ => KernelStatus::WrongState,
+                },
+            ),
             #[cfg(feature = "package-verification")]
             assembler_prepare::Error::Assembly(error) => (
                 Stage::Assembly,

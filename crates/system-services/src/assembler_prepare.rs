@@ -22,6 +22,8 @@ pub enum Error {
     PackageContent(assembler_catalog::Error),
     #[cfg(any(feature = "package-verification", test))]
     Assembly(assembler_raw::assembly::Error),
+    #[cfg(any(feature = "package-verification", test))]
+    Runtime(crate::assembly_runtime::RuntimeError),
     Input,
 }
 

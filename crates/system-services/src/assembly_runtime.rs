@@ -1,15 +1,687 @@
-//! AssemblyHead record/source recovery facts for the existing local assembler.
+//! AssemblyHead recovery and the existing assembler's runtime target associations.
 //!
 //! The reader must use its authenticated RawStore domain and finish each original invocation
 //! before copying into private destinations. This core performs no IPC, mutation or grant
 //! production. A recovered record is not an approved Assembly or a checked launch plan.
+//! Runtime names are assigned only after the original checked candidate's actual persistence
+//! succeeds. This owner dies with its BootRoot generation; it cannot import names from disk.
 
 use core::convert::Infallible;
 use package_native_core::native_deployment_bindings::WorkspaceSelectionProjection;
 use shared::{
+    dependency_forest::DependencyForest,
     native_assembly::{self, NativeAssemblyRecord},
     package_catalog_service::NodePublication,
 };
+
+#[cfg(any(target_os = "scriptos", test))]
+pub use target_owner::*;
+
+#[cfg(any(target_os = "scriptos", test))]
+mod target_owner {
+    use super::*;
+    use crate::{assembler_catalog::CollectedAssembly, assembler_raw::assembly::PersistedAssembly};
+    use alloc::vec::Vec;
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum RuntimeError {
+        Input,
+        Capacity,
+        Exhausted,
+        CommittedIdentity,
+        Target,
+    }
+
+    /// Original owner-local names for a complete immutable target, never values from RawStore.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct RuntimeTarget<'a> {
+        pub reference: shared::native_action::NativeTargetReference<'a>,
+        pub assembly_revision: u64,
+        pub package_instance: u64,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    struct InstanceBinding {
+        index: u16,
+        name: u64,
+        authority: Option<shared::kernel_abi::RawHandle>,
+    }
+
+    struct RuntimeAssembly {
+        candidate: CollectedAssembly,
+        revision: u64,
+        instances: Vec<InstanceBinding>,
+    }
+
+    /// The sole local assembler's retained business state. Full records, source, checked related
+    /// projections and their names stay together; a new Head never overwrites an old association.
+    /// Grants, Process objects and leases remain in their original owners. In particular static
+    /// correspondence does not establish that any old runtime object can be reused.
+    pub struct RuntimeAssemblyOwner {
+        store: [u8; 32],
+        context: shared::kernel_abi::ProcessBootContextObservation,
+        workspace_generation: u32,
+        next_revision: u64,
+        next_instance: u64,
+        assemblies: Vec<RuntimeAssembly>,
+        current: Option<usize>,
+    }
+
+    /// One original-owner preflight, held across the real RawStore transaction. It reserves private
+    /// storage before CAS, exposes no names, and exclusively borrows the owner until commit/drop.
+    pub struct PreparedRuntimeAssembly<'a> {
+        owner: &'a mut RuntimeAssemblyOwner,
+        assembly: RuntimeAssembly,
+        existing: Option<usize>,
+        next_revision: u64,
+        next_instance: u64,
+    }
+
+    impl RuntimeAssemblyOwner {
+        /// Context comes from the actual sealed BootRoot observation and approved machine source.
+        /// Construct once at Entry; there is no same-generation recovery/import of this state.
+        pub fn new(
+            store: [u8; 32],
+            context: shared::kernel_abi::ProcessBootContextObservation,
+            workspace_generation: u32,
+        ) -> Result<Self, RuntimeError> {
+            if store == [0; 32] || workspace_generation == 0 {
+                return Err(RuntimeError::Input);
+            }
+            Ok(Self {
+                store,
+                context,
+                workspace_generation,
+                next_revision: 1,
+                next_instance: 1,
+                assemblies: Vec::new(),
+                current: None,
+            })
+        }
+
+        /// Caller has just completed current Package/trust/selection checks, the final Clock gate
+        /// and MM outer clear. `reusable` must additionally prove the original associated object's
+        /// current authority and lease/reclaim state in this owner generation. Its veto is applied
+        /// before the original Native and cross-root sharing fixed point, so dependents lose reuse.
+        /// Production Entry has no old runtime objects and supplies no reuse permission.
+        pub fn prepare(
+            &mut self,
+            selection: shared::boot_native_source::BootNativeSourceSelection,
+            candidate: CollectedAssembly,
+            previous_record: Option<[u8; 32]>,
+            mut reusable: impl FnMut(
+                u64,
+                package_native_core::native_deployment_bindings::NativeInstanceMatch,
+            ) -> bool,
+        ) -> Result<PreparedRuntimeAssembly<'_>, RuntimeError> {
+            use package_native_core::initial_capability_bindings::DeploymentRealm;
+            let record =
+                NativeAssemblyRecord::parse(candidate.record()).map_err(|_| RuntimeError::Input)?;
+            let projection = candidate.correspondence().ok_or(RuntimeError::Input)?;
+            if record.store_id() != self.store
+                || record.workspace() != self.context.system_workspace()
+                || selection.workspace() != self.context.system_workspace()
+                || selection.workspace_generation() != self.workspace_generation
+                || selection.check_source(candidate.source()).is_err()
+                || record.check_source(candidate.source()).is_err()
+            {
+                return Err(RuntimeError::Input);
+            }
+            let existing = self.assemblies.iter().position(|a| {
+                NativeAssemblyRecord::parse(a.candidate.record())
+                    .unwrap()
+                    .raw_object_id()
+                    == record.raw_object_id()
+            });
+            // Reuse follows the original runtime object's association, which can be an older
+            // retained record. The latest persisted Head does not choose that association.
+            let previous = match previous_record {
+                Some(id) => Some(
+                    self.assemblies
+                        .iter()
+                        .find(|a| {
+                            NativeAssemblyRecord::parse(a.candidate.record())
+                                .unwrap()
+                                .raw_object_id()
+                                == id
+                        })
+                        .ok_or(RuntimeError::Input)?,
+                ),
+                None => None,
+            };
+            let mut instances = Vec::new();
+            instances
+                .try_reserve_exact(projection.indices().count())
+                .map_err(|_| RuntimeError::Capacity)?;
+            let (revision, next_revision, next_instance) = if let Some(index) = existing {
+                let old = &self.assemblies[index];
+                if old.candidate != candidate {
+                    return Err(RuntimeError::CommittedIdentity);
+                }
+                instances.extend_from_slice(&old.instances);
+                (old.revision, self.next_revision, self.next_instance)
+            } else {
+                let next_revision = self
+                    .next_revision
+                    .checked_add(1)
+                    .ok_or(RuntimeError::Exhausted)?;
+                let matches = previous
+                    .map(|old| {
+                        projection.correspondence_with(
+                            old.candidate.correspondence().unwrap(),
+                            |pair| {
+                                old.instances
+                                    .iter()
+                                    .find(|binding| binding.index == pair.previous)
+                                    .is_some_and(|binding| reusable(binding.name, pair))
+                            },
+                        )
+                    })
+                    .unwrap_or_default();
+                let mut next_instance = self.next_instance;
+                for index in projection.indices() {
+                    let deployment = projection.deployment(index).ok_or(RuntimeError::Input)?;
+                    if deployment.workspace != self.context.system_workspace() {
+                        continue;
+                    }
+                    if deployment.realm != DeploymentRealm::System {
+                        return Err(RuntimeError::Input);
+                    }
+                    let name = matches
+                        .iter()
+                        .find(|pair| pair.current == index)
+                        .map(|pair| {
+                            previous
+                                .unwrap()
+                                .instances
+                                .iter()
+                                .find(|binding| binding.index == pair.previous)
+                                .unwrap()
+                                .name
+                        });
+                    let name = match name {
+                        Some(name) => name,
+                        None => {
+                            let name = next_instance;
+                            next_instance = next_instance
+                                .checked_add(1)
+                                .ok_or(RuntimeError::Exhausted)?;
+                            name
+                        }
+                    };
+                    instances.push(InstanceBinding {
+                        index,
+                        name,
+                        authority: None,
+                    });
+                }
+                self.assemblies
+                    .try_reserve(1)
+                    .map_err(|_| RuntimeError::Capacity)?;
+                (self.next_revision, next_revision, next_instance)
+            };
+            if instances.is_empty()
+                || candidate.actions().iter().any(|action| {
+                    !instances
+                        .iter()
+                        .any(|binding| binding.index == action.instance)
+                })
+            {
+                return Err(RuntimeError::Input);
+            }
+            // No counter or business association changes until actual committed identity is known.
+            Ok(PreparedRuntimeAssembly {
+                owner: self,
+                assembly: RuntimeAssembly {
+                    candidate,
+                    revision,
+                    instances,
+                },
+                existing,
+                next_revision,
+                next_instance,
+            })
+        }
+
+        /// Resolve against a retained exact record, never the latest Head or a host ordinal.
+        /// This returns business names only. MM/LA/Start must still consume their actual authority.
+        pub fn target(
+            &self,
+            reference: shared::native_action::NativeTargetReference<'_>,
+        ) -> Result<RuntimeTarget<'_>, RuntimeError> {
+            for assembly in &self.assemblies {
+                let record = NativeAssemblyRecord::parse(assembly.candidate.record()).unwrap();
+                if record.raw_object_id() != reference.assembly_object_id {
+                    continue;
+                }
+                record
+                    .check_target_reference(reference)
+                    .map_err(|_| RuntimeError::Target)?;
+                let action = assembly
+                    .candidate
+                    .actions()
+                    .iter()
+                    .find(|action| {
+                        action.realm == reference.action.realm
+                            && action.name == reference.action.name
+                    })
+                    .ok_or(RuntimeError::Target)?;
+                let binding = assembly
+                    .instances
+                    .iter()
+                    .find(|binding| binding.index == action.instance)
+                    .ok_or(RuntimeError::Target)?;
+                return Ok(RuntimeTarget {
+                    reference: shared::native_action::NativeTargetReference {
+                        assembly_object_id: reference.assembly_object_id,
+                        action: shared::native_action::NativeActionReference {
+                            source_object_id: record.source_object_id(),
+                            realm: action.realm,
+                            name: &action.name,
+                        },
+                    },
+                    assembly_revision: assembly.revision,
+                    package_instance: binding.name,
+                });
+            }
+            Err(RuntimeError::Target)
+        }
+
+        pub fn selected_target(
+            &self,
+            selection: shared::boot_native_source::BootNativeSourceSelection,
+        ) -> Result<RuntimeTarget<'_>, RuntimeError> {
+            let assembly = &self.assemblies[self.current.ok_or(RuntimeError::Target)?];
+            if selection.workspace_generation() != self.workspace_generation
+                || selection.workspace() != self.context.system_workspace()
+                || selection.check_source(assembly.candidate.source()).is_err()
+            {
+                return Err(RuntimeError::Target);
+            }
+            let record = NativeAssemblyRecord::parse(assembly.candidate.record()).unwrap();
+            self.target(shared::native_action::NativeTargetReference {
+                assembly_object_id: record.raw_object_id(),
+                action: selection.action(),
+            })
+        }
+
+        /// Retain the real exact child in its existing record/instance association. Retry must use
+        /// this caller-local entry; a second child cannot replace it or remap the business names.
+        pub fn bind_authority(
+            &mut self,
+            reference: shared::native_action::NativeTargetReference<'_>,
+            authority: shared::kernel_abi::RawHandle,
+        ) -> Result<(), RuntimeError> {
+            if !authority
+                .decode()
+                .is_some_and(|parts| parts.kind == shared::kernel_abi::HandleType::LaunchAuthority)
+            {
+                return Err(RuntimeError::Target);
+            }
+            let target = self.target(reference)?;
+            let (revision, name) = (target.assembly_revision, target.package_instance);
+            let assembly = self
+                .assemblies
+                .iter_mut()
+                .find(|a| a.revision == revision)
+                .unwrap();
+            let binding = assembly
+                .instances
+                .iter_mut()
+                .find(|i| i.name == name)
+                .unwrap();
+            if binding.authority.is_some() {
+                return Err(RuntimeError::Target);
+            }
+            binding.authority = Some(authority);
+            Ok(())
+        }
+    }
+
+    /// Snapshot the canonical descriptor, use the actual machine issuer, then close only the owned
+    /// temporary Buffer. Unknown results propagate to whole-generation failure; no second mint.
+    ///
+    /// # Safety
+    /// `execute` must perform the actual current ProcessSelf/Clock/issuer calls. The target comes
+    /// from this original owner's committed association; all handles are exact caller-local grants.
+    #[allow(clippy::too_many_arguments)]
+    pub unsafe fn narrow_system_target(
+        target: RuntimeTarget<'_>,
+        process_self: shared::kernel_abi::RawHandle,
+        clock: shared::kernel_abi::RawHandle,
+        issuer: shared::kernel_abi::RawHandle,
+        request_ticks: u64,
+        draft_ceiling: u32,
+        staged_ceiling: u32,
+        execute: &mut impl FnMut(
+            runtime_native::trap::TrapCall,
+        ) -> Result<
+            runtime_native::trap::KernelCallSuccess,
+            runtime_native::trap::KernelCallError,
+        >,
+    ) -> Result<shared::kernel_abi::RawHandle, runtime_native::trap::KernelCallError> {
+        use runtime_native::trap::{
+            ControlBufferSnapshot, KernelCallError, SystemLaunchNarrowResult, TrapCall,
+        };
+        let end = crate::boot_invocation::deadline(clock, request_ticks, execute)?;
+        let bytes = shared::kernel_abi::SystemLaunchNarrowDescriptor {
+            assembly_revision: target.assembly_revision,
+            package_instance: target.package_instance,
+            deadline: end,
+            draft_ceiling,
+            staged_ceiling,
+        }
+        .encode_buffer_descriptor()
+        .map_err(KernelCallError::Kernel)?;
+        let snapshot = execute(
+            TrapCall::snapshot_control_buffer(
+                process_self,
+                bytes.as_ptr() as u64,
+                bytes.len() as u64,
+                end,
+            )
+            .map_err(KernelCallError::Kernel)?,
+        )
+        .and_then(|result| ControlBufferSnapshot::from_call_success(result, bytes.len() as u64))?;
+        let result = execute(
+            TrapCall::narrow_system_launch_authority(issuer, snapshot.handle())
+                .map_err(KernelCallError::Kernel)?,
+        )
+        .and_then(SystemLaunchNarrowResult::from_call_success);
+        execute(
+            TrapCall::close_control_buffer(snapshot.handle()).map_err(KernelCallError::Kernel)?,
+        )?
+        .expect_empty()?;
+        Ok(result?.authority())
+    }
+
+    impl PreparedRuntimeAssembly<'_> {
+        pub fn candidate(&self) -> &CollectedAssembly {
+            &self.assembly.candidate
+        }
+
+        /// Only the original persist consumer may provide this actual committed Head fact.
+        /// Failure changes neither names nor associations. Success performs no allocation/MM call.
+        pub fn commit(self, persisted: PersistedAssembly) -> Result<(), RuntimeError> {
+            let record = NativeAssemblyRecord::parse(self.assembly.candidate.record()).unwrap();
+            if persisted.object_id != record.raw_object_id()
+                || persisted.ref_sequence == 0
+                || (0..record.publication_count())
+                    .any(|i| record.publication(i).unwrap().ref_sequence > persisted.ref_sequence)
+            {
+                return Err(RuntimeError::CommittedIdentity);
+            }
+            if self.existing.is_none() {
+                self.owner.next_revision = self.next_revision;
+                self.owner.next_instance = self.next_instance;
+                self.owner.assemblies.push(self.assembly);
+            }
+            self.owner.current = Some(self.existing.unwrap_or(self.owner.assemblies.len() - 1));
+            Ok(())
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use runtime_native::trap::{KernelCallError, KernelCallSuccess, TrapCall};
+        use shared::{boot_native_source::BootNativeSourceSelection, kernel_abi::*};
+
+        fn selection() -> BootNativeSourceSelection {
+            packaging::boot_native_source::qemu_system_source_fixture()
+                .unwrap()
+                .selection()
+        }
+        fn candidate(sequence: u64) -> CollectedAssembly {
+            crate::assembler_catalog::tests::native_graph_candidate_with_sequence(
+                None, false, sequence,
+            )
+            .unwrap()
+            .unwrap()
+        }
+        fn owner() -> RuntimeAssemblyOwner {
+            let c = candidate(19);
+            let r = NativeAssemblyRecord::parse(c.record()).unwrap();
+            RuntimeAssemblyOwner::new(
+                r.store_id(),
+                ProcessBootContextObservation::new(7, 11, r.workspace()).unwrap(),
+                selection().workspace_generation(),
+            )
+            .unwrap()
+        }
+        fn reference(
+            c: &CollectedAssembly,
+        ) -> shared::native_action::NativeTargetReference<'static> {
+            shared::native_action::NativeTargetReference {
+                assembly_object_id: NativeAssemblyRecord::parse(c.record())
+                    .unwrap()
+                    .raw_object_id(),
+                action: shared::native_action::NativeActionReference {
+                    name: "run",
+                    source_object_id: selection().action().source_object_id,
+                    realm:
+                        package_native_core::initial_capability_bindings::DeploymentRealm::System,
+                },
+            }
+        }
+        fn publish(
+            owner: &mut RuntimeAssemblyOwner,
+            c: CollectedAssembly,
+            previous: Option<[u8; 32]>,
+            reuse: bool,
+        ) -> shared::native_action::NativeTargetReference<'static> {
+            let r = reference(&c);
+            owner
+                .prepare(selection(), c, previous, |_, _| reuse)
+                .unwrap()
+                .commit(PersistedAssembly {
+                    object_id: r.assembly_object_id,
+                    ref_sequence: 1000,
+                })
+                .unwrap();
+            r
+        }
+        fn names(
+            owner: &RuntimeAssemblyOwner,
+            r: shared::native_action::NativeTargetReference<'_>,
+        ) -> (u64, u64) {
+            let t = owner.target(r).unwrap();
+            (t.assembly_revision, t.package_instance)
+        }
+
+        #[test]
+        fn committed_identity_is_required_and_repeated_targets_keep_original_names() {
+            let mut o = owner();
+            let c = candidate(19);
+            let r = reference(&c);
+            assert_eq!(o.target(r), Err(RuntimeError::Target));
+            assert_eq!(
+                o.prepare(selection(), c, None, |_, _| false)
+                    .unwrap()
+                    .commit(PersistedAssembly {
+                        object_id: [8; 32],
+                        ref_sequence: 1000
+                    }),
+                Err(RuntimeError::CommittedIdentity)
+            );
+            assert!(o.assemblies.is_empty());
+            assert_eq!((o.next_revision, o.next_instance), (1, 1));
+            publish(&mut o, candidate(19), None, false);
+            assert_eq!(names(&o, r), (1, 1));
+            publish(&mut o, candidate(19), None, false);
+            assert_eq!(names(&o, r), (1, 1));
+            assert_eq!(o.assemblies.len(), 1);
+            let mut wrong = r;
+            wrong.action.source_object_id = [3; 32];
+            assert_eq!(o.target(wrong), Err(RuntimeError::Target));
+            wrong = r;
+            wrong.action.name = "missing";
+            assert_eq!(o.target(wrong), Err(RuntimeError::Target));
+        }
+
+        #[test]
+        fn current_commit_can_return_to_an_old_record_without_reassigning_it() {
+            let mut o = owner();
+            let a = publish(&mut o, candidate(19), None, false);
+            let b = publish(&mut o, candidate(20), Some(a.assembly_object_id), false);
+            assert_eq!(names(&o, a), (1, 1));
+            assert_eq!(names(&o, b), (2, 2));
+            publish(&mut o, candidate(19), None, false);
+            let t = o.selected_target(selection()).unwrap();
+            assert_eq!(t.reference, a);
+            assert_eq!((t.assembly_revision, t.package_instance), (1, 1));
+            assert_eq!(names(&o, b), (2, 2));
+            assert_eq!((o.next_revision, o.next_instance), (3, 3));
+        }
+
+        #[test]
+        fn new_record_reuses_only_the_authorized_original_runtime_association() {
+            let mut o = owner();
+            let a = publish(&mut o, candidate(19), None, false);
+            let b = publish(&mut o, candidate(20), Some(a.assembly_object_id), false);
+            let c = publish(&mut o, candidate(21), Some(a.assembly_object_id), true);
+            assert_eq!(names(&o, a), (1, 1));
+            assert_eq!(names(&o, b), (2, 2));
+            assert_eq!(names(&o, c), (3, 1));
+            assert_eq!(o.assemblies.len(), 3);
+            assert_eq!(o.next_instance, 3);
+            assert!(o
+                .prepare(selection(), candidate(22), Some([9; 32]), |_, _| true)
+                .is_err());
+            assert_eq!(o.assemblies.len(), 3);
+            assert_eq!(o.next_revision, 4);
+        }
+
+        #[test]
+        fn names_do_not_wrap_and_wrong_scope_or_unchecked_bytes_cannot_join_owner() {
+            let mut o = owner();
+            o.next_revision = u64::MAX;
+            assert!(matches!(
+                o.prepare(selection(), candidate(19), None, |_, _| false),
+                Err(RuntimeError::Exhausted)
+            ));
+            assert!(o.assemblies.is_empty());
+            assert_eq!(o.next_instance, 1);
+            o.next_revision = 1;
+            o.next_instance = u64::MAX;
+            assert!(matches!(
+                o.prepare(selection(), candidate(19), None, |_, _| false),
+                Err(RuntimeError::Exhausted)
+            ));
+            assert_eq!(o.next_revision, 1);
+            assert!(o.assemblies.is_empty());
+            o.next_instance = 1;
+            o.workspace_generation += 1;
+            assert!(matches!(
+                o.prepare(selection(), candidate(19), None, |_, _| false),
+                Err(RuntimeError::Input)
+            ));
+            o.workspace_generation -= 1;
+            let c = candidate(19);
+            let unchecked = CollectedAssembly::synthetic(c.record().to_vec(), c.source().to_vec());
+            assert!(matches!(
+                o.prepare(selection(), unchecked, None, |_, _| false),
+                Err(RuntimeError::Input)
+            ));
+        }
+
+        #[test]
+        fn owned_child_is_retained_once_and_retry_does_not_replace_it() {
+            let mut o = owner();
+            let r = publish(&mut o, candidate(19), None, false);
+            let child = RawHandle::new(6, 1, HandleType::LaunchAuthority).unwrap();
+            assert_eq!(
+                o.bind_authority(r, RawHandle::new(6, 1, HandleType::Process).unwrap()),
+                Err(RuntimeError::Target)
+            );
+            o.bind_authority(r, child).unwrap();
+            assert_eq!(o.bind_authority(r, child), Err(RuntimeError::Target));
+            publish(&mut o, candidate(19), None, false);
+            assert_eq!(o.assemblies[0].instances[0].authority, Some(child));
+        }
+
+        #[test]
+        fn actual_narrow_adapter_uses_canonical_snapshot_and_closes_it_on_success_or_failure() {
+            let mut o = owner();
+            let r = publish(&mut o, candidate(19), None, false);
+            let t = o.target(r).unwrap();
+            let process = RawHandle::new(0, 1, HandleType::Process).unwrap();
+            let clock = RawHandle::new(1, 1, HandleType::Clock).unwrap();
+            let issuer = RawHandle::new(5, 1, HandleType::LaunchAuthority).unwrap();
+            let snapshot = RawHandle::new(6, 1, HandleType::Buffer).unwrap();
+            let child = RawHandle::new(7, 1, HandleType::LaunchAuthority).unwrap();
+            for fail_at in [None, Some(0), Some(1), Some(2), Some(3)] {
+                let mut calls = 0;
+                let result = unsafe {
+                    narrow_system_target(t, process, clock, issuer, 900, 1, 2, &mut |call| {
+                        let index = calls;
+                        calls += 1;
+                        match index {
+                            0 => assert_eq!(call, TrapCall::clock_now(clock).unwrap()),
+                            1 => {
+                                let DecodedKernelRequest::CapInvoke(cap) =
+                                    decode_request(call.call() as u64, call.words()).unwrap()
+                                else {
+                                    panic!()
+                                };
+                                let bytes = core::slice::from_raw_parts(
+                                    cap.inline_words[0] as *const u8,
+                                    cap.inline_words[1] as usize,
+                                );
+                                assert_eq!(
+                                    bytes,
+                                    SystemLaunchNarrowDescriptor {
+                                        assembly_revision: 1,
+                                        package_instance: 1,
+                                        deadline: AbsoluteDeadline::new(1000, 1),
+                                        draft_ceiling: 1,
+                                        staged_ceiling: 2
+                                    }
+                                    .encode_buffer_descriptor()
+                                    .unwrap()
+                                );
+                                assert_eq!(cap.target, process);
+                                assert_eq!(cap.deadline, AbsoluteDeadline::new(1000, 1));
+                            }
+                            2 => assert_eq!(
+                                call,
+                                TrapCall::narrow_system_launch_authority(issuer, snapshot).unwrap()
+                            ),
+                            3 => {
+                                assert_eq!(call, TrapCall::close_control_buffer(snapshot).unwrap())
+                            }
+                            _ => panic!("unexpected retry"),
+                        }
+                        if fail_at == Some(index) {
+                            return Err(KernelCallError::Kernel(KernelStatus::OperationDenied));
+                        }
+                        Ok(KernelCallSuccess {
+                            words: match index {
+                                0 => [100, 1, 0],
+                                1 => [snapshot.raw(), 80, 0],
+                                2 => [child.raw(), 0, 0],
+                                3 => [0, 0, 0],
+                                _ => unreachable!(),
+                            },
+                        })
+                    })
+                };
+                if fail_at.is_none() {
+                    assert_eq!(result, Ok(child));
+                } else {
+                    assert!(result.is_err());
+                }
+                assert_eq!(
+                    calls,
+                    match fail_at {
+                        Some(0) => 1,
+                        Some(1) => 2,
+                        _ => 4,
+                    }
+                );
+            }
+        }
+    }
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error<E = Infallible> {
@@ -94,7 +766,8 @@ pub fn recover<'a, E>(
         return Err(Error::Length);
     }
     let source = &source_destination[..copied];
-    let selection = check_record_source(record, source)?;
+    check_record_source(record, source)?;
+    let selection = WorkspaceSelectionProjection::parse(source).map_err(|_| Error::Selection)?;
     Ok(Some(RecoveredAssembly {
         object_id,
         ref_sequence,
@@ -109,33 +782,32 @@ pub fn recover<'a, E>(
 pub(crate) fn check_record_source<'a, E>(
     record: NativeAssemblyRecord<'_>,
     source: &'a [u8],
-) -> Result<WorkspaceSelectionProjection<'a>, Error<E>> {
+) -> Result<DependencyForest<'a>, Error<E>> {
     record.check_source(source).map_err(Error::Record)?;
     let (owner, _) = shared::workspace_policy::WorkspacePolicy::parse_prefix(&source[8..])
         .map_err(|_| Error::Selection)?;
     if owner.workspace != record.workspace() {
         return Err(Error::Identity);
     }
-    let selection = WorkspaceSelectionProjection::parse(source).map_err(|_| Error::Selection)?;
+    let (_, forest) =
+        WorkspaceSelectionProjection::validate_forest(source).map_err(|_| Error::Selection)?;
     // This checks the complete distinct revision set, preserving duplicate forest nodes.
     // It does not authenticate the publication rows or reconstruct checked deployments.
     for index in 0..record.publication_count() {
         let revision = record.publication(index).unwrap().revision;
-        if !(0..selection.forest().node_count())
-            .any(|i| selection.forest().node(i).unwrap().revision() == revision)
-        {
+        if !(0..forest.node_count()).any(|i| forest.node(i).unwrap().revision() == revision) {
             return Err(Error::Publication);
         }
     }
-    for index in 0..selection.forest().node_count() {
-        let revision = selection.forest().node(index).unwrap().revision();
+    for index in 0..forest.node_count() {
+        let revision = forest.node(index).unwrap().revision();
         if !(0..record.publication_count())
             .any(|i| record.publication(i).unwrap().revision == revision)
         {
             return Err(Error::Publication);
         }
     }
-    Ok(selection)
+    Ok(forest)
 }
 
 /// Compare every source revision with the original local Package owner's current exact

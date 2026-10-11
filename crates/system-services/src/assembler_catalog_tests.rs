@@ -831,6 +831,14 @@ fn native_graph_candidate(
     final_clock: Option<[u64; 3]>,
     fail_clear: bool,
 ) -> Result<Option<CollectedAssembly>, Error> {
+    native_graph_candidate_with_sequence(final_clock, fail_clear, 19)
+}
+
+pub(crate) fn native_graph_candidate_with_sequence(
+    final_clock: Option<[u64; 3]>,
+    fail_clear: bool,
+    publication_sequence: u64,
+) -> Result<Option<CollectedAssembly>, Error> {
     use package_native_core::dependency_bindings::{
         ContentBinding, ContentProvider, DependencyBindings, PackageInput,
     };
@@ -903,7 +911,7 @@ fn native_graph_candidate(
         *node = receipt::NodePublication {
             revision: fixture.revision,
             winner_record_id: fixture.record_id,
-            ref_sequence: 19,
+            ref_sequence: publication_sequence,
         };
     }
     let mut described = vec![0; receipt::MAX_OBSERVATION_BYTES];
@@ -1189,7 +1197,28 @@ fn selected_source_uses_revision_association_and_checks_exact_action_entry_and_l
         source.forest().node(0).unwrap().revision()
     );
     let check = |selection, bytes: &[u8]| {
-        check_selected_source(selection, bytes, &catalog, &packages, 1, &keys)
+        let rows: Vec<_> = (0..catalog.node_count())
+            .map(|i| {
+                let revision = catalog.node(i).unwrap().revision();
+                receipt::NodePublication {
+                    revision,
+                    winner_record_id: revision,
+                    ref_sequence: 19,
+                }
+            })
+            .collect();
+        let record = collect_assembly_record(INPUT_STORE, selection, bytes, &rows)?;
+        check_selected_source(
+            selection,
+            INPUT_STORE,
+            bytes,
+            &record,
+            &catalog,
+            &packages,
+            1,
+            &keys,
+        )
+        .map(|_| ())
     };
     assert_eq!(check(base, fixture.bytes()), Ok(()));
     let variant = |bytes: &[u8], name, entry, limits| {
@@ -1328,7 +1357,32 @@ fn selected_source_uses_revision_association_and_checks_exact_action_entry_and_l
     let other_forest =
         shared::dependency_forest::DependencyForest::parse(other_forest.as_bytes()).unwrap();
     assert_eq!(
-        check_selected_source(base, fixture.bytes(), &other_forest, &other, 1, &keys),
+        check_selected_source(
+            base,
+            INPUT_STORE,
+            fixture.bytes(),
+            &collect_assembly_record(
+                INPUT_STORE,
+                base,
+                fixture.bytes(),
+                &(0..source.forest().node_count())
+                    .map(|i| {
+                        let revision = source.forest().node(i).unwrap().revision();
+                        receipt::NodePublication {
+                            revision,
+                            winner_record_id: revision,
+                            ref_sequence: 19,
+                        }
+                    })
+                    .collect::<Vec<_>>()
+            )
+            .unwrap(),
+            &other_forest,
+            &other,
+            1,
+            &keys
+        )
+        .map(|_| ()),
         Err(Error::Body)
     );
 

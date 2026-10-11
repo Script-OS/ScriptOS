@@ -58,7 +58,26 @@ pub fn history_limit(arena_pages: usize, scratch_bytes: usize) -> Result<usize, 
         .checked_add(shared::boot_native_source::MAX_SOURCE_BYTES.div_ceil(PAGE))
         .and_then(|n| n.checked_add(assembly::MAX_BYTES.div_ceil(PAGE)))
         .ok_or(Error::Capacity)?;
-    let available = arena_pages.checked_sub(fixed).ok_or(Error::Capacity)?;
+    history_limit_after_inputs(arena_pages, fixed)
+}
+
+/// Original arena admission after checker temporaries have been returned. `retained_pages`
+/// comes from the actual NativeHeap after empty-run maintenance, including scratch and every
+/// owned runtime association. Neither the persistent Head nor journal sets this budget.
+pub fn history_limit_after_inputs(
+    arena_pages: usize,
+    retained_pages: usize,
+) -> Result<usize, Error> {
+    #[cfg(not(target_os = "scriptos"))]
+    use mem::{MAX_PAGES, PAGE};
+    #[cfg(target_os = "scriptos")]
+    use runtime_native::heap::{MAX_PAGES, PAGE};
+    if arena_pages == 0 || arena_pages > MAX_PAGES || retained_pages == 0 {
+        return Err(Error::Capacity);
+    }
+    let available = arena_pages
+        .checked_sub(retained_pages)
+        .ok_or(Error::Capacity)?;
     let mut low = 0;
     let mut high = available * PAGE / (journal::BYTES + core::mem::size_of::<u64>());
     while low < high {

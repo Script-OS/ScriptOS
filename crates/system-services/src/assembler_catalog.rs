@@ -400,6 +400,17 @@ pub(crate) unsafe fn check_package_graph_with(
 pub struct CollectedAssembly {
     record: alloc::vec::Vec<u8>,
     source: alloc::vec::Vec<u8>,
+    correspondence:
+        Option<package_native_core::native_deployment_bindings::NativeCorrespondenceProjection>,
+    actions: alloc::vec::Vec<CollectedAction>,
+}
+
+#[cfg(any(feature = "package-verification", test))]
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct CollectedAction {
+    pub name: alloc::string::String,
+    pub realm: package_native_core::initial_capability_bindings::DeploymentRealm,
+    pub instance: u16,
 }
 
 #[cfg(any(feature = "package-verification", test))]
@@ -411,9 +422,25 @@ impl CollectedAssembly {
         &self.source
     }
 
+    pub(crate) fn correspondence(
+        &self,
+    ) -> Option<&package_native_core::native_deployment_bindings::NativeCorrespondenceProjection>
+    {
+        self.correspondence.as_ref()
+    }
+
+    pub(crate) fn actions(&self) -> &[CollectedAction] {
+        &self.actions
+    }
+
     #[cfg(test)]
     pub(crate) fn synthetic(record: alloc::vec::Vec<u8>, source: alloc::vec::Vec<u8>) -> Self {
-        Self { record, source }
+        Self {
+            record,
+            source,
+            correspondence: None,
+            actions: alloc::vec::Vec::new(),
+        }
     }
 }
 
@@ -559,23 +586,27 @@ impl<B: FnMut(Option<AbsoluteDeadline>) -> Result<(), KernelCallError>> InputSin
                 .map_err(|_| Error::Body)?;
         }
         if let Some(selection) = self.selection {
-            check_selected_source(
-                selection,
-                &self.source,
-                catalog.forest(),
-                &packages,
-                inputs.trust_policy_epoch(),
-                &keys[..inputs.key_count()],
-            )?;
             let record = collect_assembly_record(
                 inputs.binding().store_id(),
                 selection,
                 &self.source,
                 &self.publications,
             )?;
+            let (correspondence, actions) = check_selected_source(
+                selection,
+                inputs.binding().store_id(),
+                &self.source,
+                &record,
+                catalog.forest(),
+                &packages,
+                inputs.trust_policy_epoch(),
+                &keys[..inputs.key_count()],
+            )?;
             self.assembly = Some(CollectedAssembly {
                 record,
                 source: core::mem::take(&mut self.source),
+                correspondence: Some(correspondence),
+                actions,
             });
         }
         Ok(())
@@ -648,12 +679,20 @@ fn collect_assembly_record(
 #[cfg(any(feature = "package-verification", test))]
 fn check_selected_source(
     selection: shared::boot_native_source::BootNativeSourceSelection,
+    expected_store: [u8; 32],
     bytes: &[u8],
+    record_bytes: &[u8],
     catalog: &shared::dependency_forest::DependencyForest<'_>,
     packages: &[package_native_core::dependency_bindings::PackageInput<'_>],
     epoch: u64,
     keys: &[shared::build_provenance::TrustedProvenanceKey],
-) -> Result<(), Error> {
+) -> Result<
+    (
+        package_native_core::native_deployment_bindings::NativeCorrespondenceProjection,
+        alloc::vec::Vec<CollectedAction>,
+    ),
+    Error,
+> {
     use package_native_core::{
         dependency_bindings::{DependencyBindings, PackageInput},
         external_views::ExternalViews,
@@ -666,6 +705,12 @@ fn check_selected_source(
     selection.check_source(bytes).map_err(|_| Error::Body)?;
     let source = WorkspaceSelectionProjection::parse(bytes).map_err(|_| Error::Body)?;
     let owner = selection.owner_policy();
+    let record = shared::native_assembly::NativeAssemblyRecord::parse(record_bytes)
+        .map_err(|_| Error::Body)?;
+    let target = shared::native_action::NativeTargetReference {
+        assembly_object_id: record.raw_object_id(),
+        action: selection.action(),
+    };
     // Canonical source ordinals are not catalog ordinals or host input references. Equal
     // package bytes can occur at distinct graph nodes; the source forest retains those nodes.
     let mut ordered = alloc::vec::Vec::new();
@@ -731,11 +776,13 @@ fn check_selected_source(
             selection
                 .check_complete_selection(&deployment.selection_projection())
                 .map_err(|_| Error::Body)?;
-            let plan = NativeLoadPlan::check_action_reference(
+            let plan = NativeLoadPlan::check_target_reference(
                 deployment,
                 owner,
+                expected_store,
+                record,
                 bytes,
-                selection.action(),
+                target,
             )
             .map_err(|_| Error::Body)?;
             let action = deployment
@@ -749,7 +796,26 @@ fn check_selected_source(
             {
                 return Err(Error::Body);
             }
-            Ok(())
+            let actions = deployment
+                .actions()
+                .iter()
+                .filter(|action| {
+                    deployment.capabilities().instances()[usize::from(action.instance)]
+                        .initial()
+                        .deployment()
+                        .workspace
+                        == owner.workspace
+                })
+                .map(|action| CollectedAction {
+                    name: alloc::string::String::from(action.name),
+                    realm: deployment.capabilities().instances()[usize::from(action.instance)]
+                        .initial()
+                        .deployment()
+                        .realm,
+                    instance: action.instance,
+                })
+                .collect();
+            Ok((deployment.correspondence_projection(), actions))
         })
         .map_err(|_| Error::Body)?
 }
@@ -1185,4 +1251,4 @@ fn finish(
 
 #[cfg(test)]
 #[path = "assembler_catalog_tests.rs"]
-mod tests;
+pub(crate) mod tests;

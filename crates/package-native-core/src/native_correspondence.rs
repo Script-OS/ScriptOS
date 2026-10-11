@@ -2,7 +2,111 @@
 //! This produces local index pairs, never a runtime reuse or admission permit.
 use crate::native_deployment_bindings::{NativeDeploymentBindings, NativeInstanceMatch};
 use crate::native_selection::{project, related_order};
-use alloc::vec::Vec;
+use alloc::{string::String, vec::Vec};
+
+/// Owned, complete static correspondence facts from checked declarations. This lets the
+/// original assembler retain its choices after checker borrows end. It is not a runtime
+/// instance, admission or reuse permit, and has no unchecked-byte importer.
+#[derive(Debug, PartialEq, Eq)]
+pub struct NativeCorrespondenceProjection {
+    instances: Vec<InstanceProjection>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct InstanceProjection {
+    index: u16,
+    workspace: u64,
+    realm: crate::initial_capability_bindings::DeploymentRealm,
+    key: String,
+    related: Vec<u8>,
+    order: Vec<u16>,
+    nodes: Vec<u16>,
+}
+
+impl NativeCorrespondenceProjection {
+    pub(crate) fn from_checked(bindings: &NativeDeploymentBindings<'_, '_>) -> Self {
+        let capabilities = bindings.capabilities();
+        let instances = capabilities
+            .declaration_order()
+            .into_iter()
+            .map(|index| {
+                let deployment = capabilities.instances()[usize::from(index)]
+                    .initial()
+                    .deployment();
+                let order = related_order(capabilities, index)
+                    .expect("checked Native root has a related order");
+                let forest = capabilities.dependency_forest_for(&order);
+                InstanceProjection {
+                    index,
+                    workspace: deployment.workspace,
+                    realm: deployment.realm,
+                    key: String::from(deployment.key),
+                    related: project(bindings, &order, &forest, true),
+                    nodes: forest.original_nodes().to_vec(),
+                    order,
+                }
+            })
+            .collect();
+        Self { instances }
+    }
+
+    pub fn indices(&self) -> impl Iterator<Item = u16> + '_ {
+        self.instances.iter().map(|instance| instance.index)
+    }
+
+    pub fn deployment(
+        &self,
+        index: u16,
+    ) -> Option<crate::initial_capability_bindings::Deployment<'_>> {
+        self.instances
+            .iter()
+            .find(|instance| instance.index == index)
+            .map(|instance| crate::initial_capability_bindings::Deployment {
+                workspace: instance.workspace,
+                realm: instance.realm,
+                key: &instance.key,
+            })
+    }
+
+    /// Original complete related and sharing checks. This alone does not authorize reuse.
+    pub fn correspondence(&self, previous: &Self) -> Vec<NativeInstanceMatch> {
+        self.correspondence_with(previous, |_| true)
+    }
+
+    /// Apply the original owner's current authorization/object/lease check before the
+    /// original graph-wide pruning. Losing a provider also loses dependent matches.
+    pub fn correspondence_with(
+        &self,
+        previous: &Self,
+        mut reusable: impl FnMut(NativeInstanceMatch) -> bool,
+    ) -> Vec<NativeInstanceMatch> {
+        let mut candidates = Vec::new();
+        for current in &self.instances {
+            let Some(previous) = previous.instances.iter().find(|instance| {
+                (instance.workspace, instance.key.as_str())
+                    == (current.workspace, current.key.as_str())
+            }) else {
+                continue;
+            };
+            if current.related != previous.related {
+                continue;
+            }
+            candidates.push(Candidate {
+                previous: previous.index,
+                current: current.index,
+                previous_order: previous.order.clone(),
+                current_order: current.order.clone(),
+                previous_nodes: previous.nodes.clone(),
+                current_nodes: current.nodes.clone(),
+                eligible: reusable(NativeInstanceMatch {
+                    previous: previous.index,
+                    current: current.index,
+                }),
+            });
+        }
+        settle(candidates)
+    }
+}
 
 struct Candidate {
     previous: u16,
@@ -93,6 +197,10 @@ fn correspondence_for_indices(
         });
     }
 
+    settle(candidates)
+}
+
+fn settle(mut candidates: Vec<Candidate>) -> Vec<NativeInstanceMatch> {
     // First exclude unmatched Native dependencies. Only that settled set may
     // participate in cross-root sharing conflicts; then propagate lost matches.
     prune_native(&mut candidates);

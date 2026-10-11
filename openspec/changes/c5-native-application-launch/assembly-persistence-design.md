@@ -56,3 +56,13 @@ writer 复用原 sealed Raw/Clock/MM handles、owner window 和 invocation custo
 history 预算来自独立 Native arena。按原 32 KiB allocator page 分别取整实际 caller scratch、最大 256 KiB 私有 source、最大 4720-byte record、完整 `n * 224` journal 数组与 `n * 8` Ref sequence 数组；只取能容纳的最大偶数 `n`。原 64-page arena、最大 scratch 时上限为 6582 条记录；下一 pair 需要第 65 页，拒绝。首次新操作在任何 source/record/Prepare mutation 前实际 reserve 完整 `old + 2` 容量，pending reserve `old + 1`，NoChange reserve 原历史，确保同一上限下可恢复所发布终态。达到预算不丢历史、不扩 arena、不增加 checkpoint 或 GC。
 
 有限验收包括原 typed Raw 状态模型的全部 durable mutation reply-loss、nonempty base/new selection、丢失 claim/Ref 和损坏 source 的零修复拒绝、满预算零新 mutation；原生产 invocation wrapper 的成功及终态失败门；原 allocator 同一 arena 的两次独立几何分配。最后一项仅证明分配几何，不证明磁盘恢复。实际 Native/linked Entry/静态预算与严格首次及同盘重启单独验收，不代签 ordinary authority 或完整 F1/M1。
+
+## 2.1x：本代 runtime target owner
+
+同一 assembler 在完整 Package/graph/Namespace/Action/LoadPlan checker callback 内取得原 correspondence 的 owned facts 与所有 owner-local Action 到 checked instance 的关联。它只从 checked declarations 构造，没有 bytes importer。原 borrowed/scoped correspondence 不为无关实例分配 owned 快照；两条路径复用同一 Native→package sharing→Native fixed point。复用许可在 prune 前交给原对象/lease owner，provider 被 veto 时 dependent 一起失去匹配；静态相等不授予复用权限。
+
+本代 owner 保存独立 StoreId、实际 BootContext、批准 workspace generation、已提交完整 record/source、原 checked facts 和 private counters。candidate 在 persist 前预留 associations，原 writer 成功返回 exact record/Head sequence 后才提交名字，提交本身无分配。重复同 record 保留原名字和已取得 child；A→B→A 的 current cursor 指向此次实际 committed record。新 record 只按显式旧 full record association 选择 correspondence，不能从最新 Head 或 Vec 插入位置推测旧对象；新 record 有新 AssemblyRevision，可复用 PackageInstanceId，但不继承旧 record 的 exact child。重启不从持久 bytes 导入本代名字或 handles。
+
+SourceSome 的唯一 NativeHeap 保留实际 runtime associations，empty committed runs 仍沿原每次一页 Decommit；live pages 不 Release。history 两数组预算改由清理后实际 retained committed pages 与原 arena 上限共同计算，继续按各数组整页取最大偶数并在 durable mutation 前预留完整 pair。旧仅 source/record/scratch 的 6582 上限只适用于相应 fixed pages；当前 retained checked facts 也占原 arena。完整 historical source framing 复用原 parser 同一字段、count/index/realm/policy/末端 wrapper guards 的无分配路径，返回 untrusted owner/原 borrowed forest，避免两数组占满余页后再分配声明表。公共 recovered metadata 仍保留原完整 parse。
+
+生产 Entry 在原 Ready 成功后，从 owner current full record 和原 Action 查出名字，再沿原 Clock finite end、canonical80B ProcessSelf Snapshot、LA op2、temporary Buffer Close 取得 child，存入同一 association。Ready 后失败沿原 ProcessExitDeclare 交给 generation D90，不 mint 猜重试；未完成真实 ordinary Namespace/Prepared/Start 前继续保持原 idle consumer。本片实际动态观察 child canonical 返回、原 table/exact System scope/parent association 与 Close 成功后下一次原 assembler Clock；后者结合实际代码顺序证明 bind 成功后可达，不把它写成私有 owner 内存的直接读取。

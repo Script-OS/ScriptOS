@@ -1,6 +1,6 @@
 # Implementation Plan: 普通SYSTEM与用户Native启动
 
-> 状态：DESIGN HANDOFF READY / bounded F1 common kernel/wire identity slice implemented。该切片只覆盖普通 SYSTEM 身份及共同 kernel/wire consumers；immutable Assembly/exact target 与 machine-grant producer、普通 MM Prepared 和 guest delivery 仍未实现，完整 F1/F5 仍开放。本文件是umbrella plan的逐片展开，不是第二份进度账本；实施时从这里领取一个前置已满足的切片，投影到当前tasks并在plan回填证据。
+> 状态：DESIGN HANDOFF READY / bounded F1 common kernel/wire identity 与机器批准 Boot SYSTEM issuer 已交付。已提交 Assembly 的本代 runtime target 与生产 op2 consumer 已按有限 2.1x 交付；普通 NamespaceHandle、MM Prepared 和 ordinary guest launch 仍未实现，完整 F1/F5 仍开放。本文件是umbrella plan的逐片展开，不是第二份进度账本；实施时从这里领取一个前置已满足的切片，投影到当前tasks并在plan回填证据。
 > 权威：[M1运行组成](../../../docs/architecture/lifecycle/m1-runtime-composition.md)、[D139](../../../docs/decisions/D139-m1-runtime-composition.md)。共同的规格产出、资源和验收规则见[实施总交接](../poc-to-target-cutover/m1-implementation-handoff.md)。下列语义名不是已分配opcode；标为“计划”的文件尚不存在。
 
 ## Scope and files
@@ -85,6 +85,8 @@ Window/Related/Workspace/Action/LoadPlan 的 producer、importer 和摘要 domai
 原 2.1j 已交付同一 assembler 的 business operation journal codec 和完整历史恢复事实：224-byte Prepare/Committed/Aborted 保持原 token、exact base/candidate 与原终局 sequence，拒绝跨历史 token 复用，当前 Prepare 的 unchanged base 保持 pending，历史终态不由今日 Head 重算。Host1048/0/0、Source644、RV64 no_std库check和独立core-v170通过，43实际二进制/1329编译文件完整保留后清理544060561字节owned target，见[有限证据](evidence/20261010-f1-assembly-operation-core.md)。实际闭包取得、同 owner journal writer/AssemblyHead CAS、取消决定和 Native consumer 继续沿原 2.1 接通；本核心不关闭2.1/F1/M1。
 
 原 2.1w 的[机器批准 Boot SYSTEM issuer 联合交付](evidence/20261011-f1-approved-boot-system-issuer.md)已完成：exact plan 独立批准完整 scope，整代 root/issuer/同时 child 保持原 11 槽容量；同源硬切 ABI15/SYSTEM6/NORMAL5、typed delivery/Close/Duplicate 与原 owner D90，actual formal LA op2 从 current/local grant/Clock 取身份。Host4302/0/34、Native73/原预算门与 SYSTEM9 首次及同盘重启各 21 events/9 canonical SuccessReady/三份 stable current factory 观察通过，独立 v225/v226 接纳有限范围。Guest 未注入 ordinary op2，不实读 Clock counter；immutable Assembly 与本代 runtime 名字的关联、持久 exact target 的实际 launch consumer、普通 MM Prepared/VU/current/pager/Exit/Fault 继续沿原 F1/F2 开放项实施。本片不关闭完整 F1/F2/M1。
+
+原 2.1x 的[本代 runtime target owner](evidence/20261011-f1-runtime-target-owner.md)沿同一 assembler 保留完整 checked correspondence、原 Action association 与 full record/source；pending 在原 persist 前预留，成功后才提交私有非零名字。显式旧 record、A→B→A、provider veto 与新 record 不继承旧 exact child 已通过 Host；唯一 NativeHeap 保留 live pages，history 按实际 retained pages 计算完整 pair，原 source parser 无分配校验复用全部 guards。同652源 Host4313/0/34、Native75/原预算及55完整layouts通过。生产 Entry 在 Ready 后实际执行 Clock、canonical80B Snapshot、LA op2、temporary Close，再绑定 exact child。首次 v4 与 mandatory parent SHA 绑定的同盘 restart-v4 均通过原strict21events/9canonical Ready/三份stable factory及全部10阶段，outer RC0/inputs_stable=true；独立v237接纳有限联合运行期范围，398 metadata成员已归档，2.1x完成。最后观察点是原Clock请求，不能声称回复或读取private owner；普通Namespace、MM Prepared、Start及实际动态lease/复用仍归原F1/F2。
 
 ### F2 — 最早普通SYSTEM服务启动
 

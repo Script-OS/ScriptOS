@@ -250,6 +250,22 @@ pub unsafe fn dealloc_and_decommit_reporting(
     if heap.query_is_quiescent() {
         return Ok(());
     }
+    unsafe { decommit_empty_reporting(heap, execute) }
+}
+
+/// Return all currently empty backing through the original bounded maintenance stream. Live
+/// allocations remain backed; the caller can then charge the actual remaining arena pages.
+///
+/// # Safety
+/// The heap/executor contracts above apply. No borrow may refer to a selected empty page.
+pub unsafe fn decommit_empty_reporting(
+    heap: &mut NativeHeap<'_>,
+    execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
+) -> Result<(), DrivenHeapError> {
+    let failure = DrivenHeapError::Heap;
+    if heap.query_is_active() {
+        return Err(failure(NativeHeapError::WrongPhase));
+    }
     // Every completed run removes at least one allocator page. The immutable arena has at
     // most MAX_PAGES pages; no allocation or new Commit occurs inside this maintenance.
     for _ in 0..MAX_PAGES {
