@@ -21,6 +21,14 @@ const PAGES_PER_EXTENT: u64 = FRAME_BYTES as u64 / PAGE_BYTES;
 const MAX_PAGES: u64 = u64::MAX / PAGE_BYTES;
 const _: () = assert!(PAGES_PER_EXTENT == 512);
 
+/// The caller owns this exact mutable page and a disjoint immutable scratch snapshot. Kept
+/// outside the aperture adapter so the same copy/tail initialization runs in the Host oracle.
+pub(crate) fn write_cache_page_contents(destination: &mut [u8; 4096], bytes: &[u8]) {
+    assert!(!bytes.is_empty() && bytes.len() <= destination.len());
+    destination[..bytes.len()].copy_from_slice(bytes);
+    destination[bytes.len()..].fill(0);
+}
+
 /// Project the same protected BootServiceSet and authenticated source used by materialization.
 /// The generation is filled from InventoryBound immediately before the owner's Frozen commit.
 /// This is a boot projection, not an API accepting ordinary callers' ceilings or usage counters.
@@ -238,6 +246,16 @@ pub(crate) trait WorkspaceMemoryDataPlane {
         mapped: bool,
     );
 
+    /// The stopped-workspace owner has verified the payload digest and exact materialized
+    /// lease. Copy this private snapshot and zero the rest of that page before returning.
+    fn commit_cache_write(
+        &mut self,
+        slot: usize,
+        lease: &WorkspaceFrameLease,
+        page_in_extent: usize,
+        bytes: &[u8],
+    );
+
     fn preflight_sealed(
         &self,
         slot: usize,
@@ -406,6 +424,16 @@ impl<const OPS: usize, const EXTENTS: usize> WorkspaceMemoryJournal<OPS, EXTENTS
         page: &mut [u8; shared::workspace_memory_gateway::WORKSPACE_MEMORY_GATEWAY_PAGE_BYTES],
         data: &mut D,
     ) -> Result<(), shared::workspace_memory_gateway::WorkspaceMemoryGatewayError> {
+        self.exchange_page_with_scratch(ledger, page, &[], data)
+    }
+
+    pub(crate) fn exchange_page_with_scratch<D: WorkspaceMemoryDataPlane>(
+        &mut self,
+        ledger: &mut FrameLedger,
+        page: &mut [u8; shared::workspace_memory_gateway::WORKSPACE_MEMORY_GATEWAY_PAGE_BYTES],
+        scratch: &[u8],
+        data: &mut D,
+    ) -> Result<(), shared::workspace_memory_gateway::WorkspaceMemoryGatewayError> {
         use shared::boot_resident_gateway::ResidentGatewayOwner;
         use shared::workspace_memory_gateway::{
             WorkspaceMemoryAction, WorkspaceMemoryGatewayError, WorkspaceMemoryPage,
@@ -429,6 +457,7 @@ impl<const OPS: usize, const EXTENTS: usize> WorkspaceMemoryJournal<OPS, EXTENTS
             WorkspaceMemoryAction::Observe => self.observe(parts),
             WorkspaceMemoryAction::Release => self.release(ledger, parts, data),
             WorkspaceMemoryAction::Seal => self.seal(ledger, parts, data),
+            WorkspaceMemoryAction::Write => self.write_cache_page(ledger, request, scratch, data),
             WorkspaceMemoryAction::Acknowledge => {
                 self.acknowledge(ledger, parts)
                     .map(|state| MemoryOperationReceipt {
@@ -1177,6 +1206,62 @@ impl<const OPS: usize, const EXTENTS: usize> WorkspaceMemoryJournal<OPS, EXTENTS
         self.extents[slot].as_mut().unwrap().resident[page / 64] |= bit;
         self.usage.resident_pages = next;
         Ok(result)
+    }
+
+    /// Write only an exact live mutable cache page. This consumes no quota and allocates no
+    /// frame; the original operation/extent owners keep all backing and closure obligations.
+    fn write_cache_page<D: WorkspaceMemoryDataPlane>(
+        &mut self,
+        ledger: &FrameLedger,
+        page: shared::workspace_memory_gateway::WorkspaceMemoryPage,
+        scratch: &[u8],
+        data: &mut D,
+    ) -> Result<MemoryOperationReceipt, WorkspaceMemoryError> {
+        use shared::workspace_memory_gateway::{
+            cache_page_write_digest, WorkspaceMemoryAction, WorkspaceResidentPage,
+            WORKSPACE_MEMORY_RESIDENT_BASE,
+        };
+        let request = page.request_parts();
+        self.validate_request(request)?;
+        let op = self.find_op(request)?;
+        let index = page.page_index();
+        if page.action() != WorkspaceMemoryAction::Write
+            || !matches!(request.method, MemoryMethod::CacheResident { .. })
+            || self.ops[op].unwrap().state != MemoryOperationState::Committed
+            || index >= request.range.page_count
+        {
+            return Err(WorkspaceMemoryError::WrongState);
+        }
+        let bytes = scratch
+            .get(..page.write_bytes() as usize)
+            .filter(|bytes| !bytes.is_empty() && bytes.len() <= PAGE_BYTES as usize)
+            .ok_or(WorkspaceMemoryError::InvalidRequest)?;
+        if cache_page_write_digest(bytes) != page.write_digest() {
+            return Err(WorkspaceMemoryError::InvalidRequest);
+        }
+        let slot = self
+            .extent_slot(request.object, index / PAGES_PER_EXTENT)
+            .ok_or(WorkspaceMemoryError::LedgerInvariant)?;
+        let extent = self.extents[slot].as_ref().unwrap();
+        let within = (index % PAGES_PER_EXTENT) as usize;
+        let actual = WorkspaceResidentPage {
+            guest_physical_address: WORKSPACE_MEMORY_RESIDENT_BASE
+                + slot as u64 * FRAME_BYTES as u64
+                + within as u64 * PAGE_BYTES,
+            lease_epoch: extent.lease.epoch(),
+        };
+        if extent.owners[within] != (op + 1) as u8
+            || extent.resident[within / 64] & (1 << (within % 64)) == 0
+            || page.resident() != Some(actual)
+        {
+            return Err(WorkspaceMemoryError::Stale);
+        }
+        if !ledger.owns_workspace_extent(&extent.lease) {
+            return Err(WorkspaceMemoryError::LedgerInvariant);
+        }
+        data.preflight(slot, &extent.lease, true)?;
+        data.commit_cache_write(slot, &extent.lease, within, bytes);
+        Ok(self.ops[op].unwrap())
     }
 
     /// Read-only projection used by the original G-stage owner to authenticate every tail leaf.

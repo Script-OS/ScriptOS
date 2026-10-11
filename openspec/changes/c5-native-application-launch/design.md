@@ -110,8 +110,9 @@ ordinary VU/typed Ready/exit 和 `/app`、`/deps` consumer 继续在原 F1/F2/E2
 MM operation、Native request 和资源结算仍未实现。以下接口和字段是下一联合片的
 合同，不是当前可调用的 wire，也不构成普通 Guest 运行证据。
 
-原 `.3a.1` 先实现 HS 私有 cache backend，唯一 wire source 切换到
-[WorkspaceMemoryGateway v6.0](../../../docs/interfaces/kernel-abi/workspace-memory-gateway-v6.0.md)。
+原 `.3a.1` 先实现 HS 私有 cache backend，最初交付的 wire 为
+[WorkspaceMemoryGateway v6.0](../../../docs/interfaces/kernel-abi/workspace-memory-gateway-v6.0.md)，
+当前私有写入接续联合切换到 [v7.0](../../../docs/interfaces/kernel-abi/workspace-memory-gateway-v7.0.md)。
 CacheResident 复用原 journal/FrameLedger，扣实际 resident，不计 Preserve；整对象
 独占、全页物化和全部 current leaf 预检后，Seal 才撤销 G-stage 写权、fence 并发布
 Sealed。重放不降态，Release 在原引用关闭后 scrub/归还 exact lease，再结算实际
@@ -141,6 +142,16 @@ Package keeper、content approval、AS attachment 或 public source，真实 sou
 `crates/sos-kernel/src/invocation.rs`、`reply.rs`、`production_runtime.rs`、
 `lifecycle_ordinary_creator.rs`。下一片修改这些原 owner；AssemblyHead 的 publication
 journal 继续只记录 Assembly 发布事务。
+
+原 Package current full-winner checker 现在移交通过同一次完整 mapping/provenance/Native
+校验的实际选中 Vec，并在 final Ref/deadline 后绑定 publication；真实 provider 保持它到
+late Buffer/Reply 结束。该 allocation 在原 quiescent heap query 内 Drop，随后才清 query
+binding，避免 implicit Decommit。它是 private producer input，不是 sealed cache keeper。
+私有 v7 Write 把 digest-bound scratch prefix 复制到原 HS journal 的 exact 已物化 cache
+page，清零 tail；原 resident 槽在 effect 前保持唯一 Writing，完整回执后才进入 Written。
+unknown 只重试同 body，Sealed/Release/ACK 或页复用后拒绝迟到写入。公开 source
+factory/keeper、typed Close/transfer/result 与 actual current-MM request 仍沿原 `.3a`
+联合交付；不得从这些 private bytes 或 HS Sealed 直接补铸 source handle。
 
 ### source 的实际持有与释放
 

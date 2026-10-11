@@ -1,11 +1,83 @@
 use super::*;
 use crate::boot_resident_gateway::workspace_memory_tests::{
-    exchange_cache_materialization, exchange_cache_operation, Mode,
+    exchange_cache_materialization, exchange_cache_operation, exchange_cache_write, Mode,
 };
 use shared::workspace_memory_gateway::{
     MappingIdentity, MemoryObjectIdentity, PageRange, WorkspaceResidentPage,
     WORKSPACE_MEMORY_RESIDENT_BASE,
 };
+
+#[test]
+fn cache_copy_intent_survives_unknown_and_rejects_body_change_and_delayed_generation() {
+    let mut arena = pages::<2>();
+    let request = request();
+    arena.reserve_cache_pages(request).unwrap();
+    let backing = WorkspaceResidentPage {
+        guest_physical_address: WORKSPACE_MEMORY_RESIDENT_BASE,
+        lease_epoch: 41,
+    };
+    let materialized = exchange_cache_materialization(
+        arena.reserved_cache_page(request, 0).unwrap(),
+        Mode::Materialized(backing),
+    )
+    .unwrap();
+    arena.bind_cache_backing(materialized).unwrap();
+    let body = [0x7a];
+    let write = arena.prepare_cache_write_page(request, 0, &body).unwrap();
+    assert!(matches!(
+        exchange_cache_write(write, &body, Mode::Uncertain),
+        Err(crate::boot_resident_gateway::WorkspaceMemoryExchangeFailure::Uncertain)
+    ));
+    assert!(matches!(
+        arena.prepare_cache_write_page(request, 0, &[0x7b]),
+        Err(KernelStatus::OperationDenied)
+    ));
+    assert!(matches!(
+        arena.prepare_cache_write_page(request, 0, &[0x7a, 0]),
+        Err(KernelStatus::OperationDenied)
+    ));
+    let write = arena.prepare_cache_write_page(request, 0, &body).unwrap();
+    let receipt = exchange_cache_write(write, &body, Mode::Committed).unwrap();
+    arena.consume_cache_write(receipt).unwrap();
+    let delayed = exchange_cache_write(
+        arena.prepare_cache_write_page(request, 0, &body).unwrap(),
+        &body,
+        Mode::Committed,
+    )
+    .unwrap();
+    let release = exchange_cache_operation(
+        arena.reserved_cache_operation(request).unwrap(),
+        WorkspaceMemoryAction::Release,
+        Mode::Released,
+    )
+    .unwrap();
+    arena.consume_cache_closure(release).unwrap();
+    let ack = exchange_cache_operation(
+        arena.reserved_cache_operation(request).unwrap(),
+        WorkspaceMemoryAction::Acknowledge,
+        Mode::Acknowledged,
+    )
+    .unwrap();
+    arena.consume_cache_closure(ack).unwrap();
+    arena.reserve_cache_pages(request).unwrap();
+    let reused = exchange_cache_materialization(
+        arena.reserved_cache_page(request, 0).unwrap(),
+        Mode::Materialized(backing),
+    )
+    .unwrap();
+    arena.bind_cache_backing(reused).unwrap();
+    assert_eq!(
+        arena.consume_cache_write(delayed),
+        Err(KernelStatus::StaleHandle)
+    );
+    assert!(matches!(
+        arena.pages[0],
+        ResidentPageSlot::CacheBacked {
+            content: CachePageContent::Empty,
+            ..
+        }
+    ));
+}
 
 fn request() -> MemoryOperationRequest {
     MemoryOperationRequest {

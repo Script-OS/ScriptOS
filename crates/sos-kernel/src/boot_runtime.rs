@@ -427,6 +427,33 @@ impl ProductionBootGenerationState {
             .exchange_cache_operation(action, reserved)
     }
 
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn write_cache_page(
+        &mut self,
+        ledger: &BootGenerationLedger,
+        active: crate::memory_control::ActiveMemoryControlFact,
+        write: crate::fault::PreparedCacheWritePage,
+        bytes: &[u8],
+    ) -> Result<
+        crate::boot_resident_gateway::CachePageWriteReceipt,
+        crate::boot_resident_gateway::WorkspaceMemoryExchangeFailure,
+    > {
+        use crate::boot_resident_gateway::WorkspaceMemoryExchangeFailure::NotSent;
+        let generation = ledger.active_runtime_generation().map_err(NotSent)?;
+        ledger
+            .validate_active_memory_control(active)
+            .map_err(NotSent)?;
+        if !self.initialized {
+            return Err(NotSent(KernelStatus::WrongState));
+        }
+        if write.reserved().request().boot_generation != generation.raw() {
+            return Err(NotSent(KernelStatus::StalePermit));
+        }
+        // SAFETY: the original runtime gate holds the initialized mailbox, source write intent
+        // and immutable byte snapshot until the exact page-copy receipt has been consumed.
+        unsafe { self.resident_gateway.assume_init_mut() }.write_cache_page(write, bytes)
+    }
+
     pub const fn new() -> Self {
         Self {
             materializer: MaybeUninit::uninit(),

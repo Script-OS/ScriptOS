@@ -25,6 +25,7 @@ pub(crate) struct Snapshot {
     pub live: usize,
     pub allocations: usize,
     pub failures: usize,
+    pub decommits: usize,
 }
 
 struct State<'heap, 'storage> {
@@ -173,7 +174,22 @@ pub(crate) fn snapshot() -> Snapshot {
         live: stats.live_blocks,
         allocations: state.allocations,
         failures: state.failures,
+        decommits: state.mm.decommit_ranges.len(),
     }
+}
+
+pub(crate) fn set_query_binding(
+    binding: Option<(
+        shared::kernel_abi::AbsoluteDeadline,
+        shared::kernel_abi::RawHandle,
+    )>,
+) -> Result<(), runtime_native::heap::Error> {
+    assert!(!BUSY.with(Cell::get));
+    let state = CONTEXT.with(Cell::get).0;
+    assert!(!state.is_null());
+    // Same single-threaded exclusive TLS owner used by GlobalAlloc, without an allocation
+    // or a callback while the NativeHeap borrow is live.
+    unsafe { (&mut *state).heap.set_query_binding(binding) }
 }
 
 /// Run the finite Entry-order probe with this thread's original NativeHeap frontend.

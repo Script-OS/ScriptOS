@@ -144,6 +144,18 @@ pub(crate) struct CacheResidentOperationReceipt {
 }
 
 #[cfg(feature = "c4-memory-import")]
+pub(crate) struct CachePageWriteReceipt {
+    write: crate::fault::PreparedCacheWritePage,
+}
+
+#[cfg(feature = "c4-memory-import")]
+impl CachePageWriteReceipt {
+    pub(crate) fn write(&self) -> &crate::fault::PreparedCacheWritePage {
+        &self.write
+    }
+}
+
+#[cfg(feature = "c4-memory-import")]
 impl CacheResidentOperationReceipt {
     pub(crate) fn action(&self) -> shared::workspace_memory_gateway::WorkspaceMemoryAction {
         self.action
@@ -638,7 +650,10 @@ impl<T: BootResidentExchangeTransport, const SLOTS: usize> BootResidentGatewayAd
         use shared::workspace_memory_gateway::{MemoryMethod, WorkspaceMemoryAction};
         let request = reserved.request();
         if !matches!(request.method, MemoryMethod::CacheResident { .. })
-            || action == WorkspaceMemoryAction::Materialize
+            || matches!(
+                action,
+                WorkspaceMemoryAction::Materialize | WorkspaceMemoryAction::Write
+            )
         {
             return Err(WorkspaceMemoryExchangeFailure::NotSent(
                 KernelStatus::InvalidDescriptor,
@@ -650,6 +665,35 @@ impl<T: BootResidentExchangeTransport, const SLOTS: usize> BootResidentGatewayAd
             reserved,
             state,
         })
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn write_cache_page(
+        &mut self,
+        write: crate::fault::PreparedCacheWritePage,
+        bytes: &[u8],
+    ) -> Result<CachePageWriteReceipt, WorkspaceMemoryExchangeFailure> {
+        use shared::workspace_memory_gateway::{cache_page_write_digest, WorkspaceMemoryPage};
+        use WorkspaceMemoryExchangeFailure::NotSent;
+        if bytes.len() as u64 != write.bytes() || cache_page_write_digest(bytes) != write.digest() {
+            return Err(NotSent(KernelStatus::InvalidDescriptor));
+        }
+        let reserved = write.reserved();
+        self.validate_workspace_memory_exchange(reserved.request())?;
+        let sent = WorkspaceMemoryPage::cache_write_request(
+            reserved.request(),
+            reserved.page_index(),
+            write.backing(),
+            bytes,
+        )
+        .map_err(|_| NotSent(KernelStatus::InvalidDescriptor))?;
+        self.work_page.fill(0);
+        self.work_page[..bytes.len()].copy_from_slice(bytes);
+        self.transport
+            .publish_scratch(&self.work_page)
+            .map_err(NotSent)?;
+        self.exchange_workspace_memory_page(sent)?;
+        Ok(CachePageWriteReceipt { write })
     }
 
     #[cfg(feature = "c4-memory-import")]
@@ -697,6 +741,10 @@ impl<T: BootResidentExchangeTransport, const SLOTS: usize> BootResidentGatewayAd
             || response.request_parts() != sent.request_parts()
             || response.page_index() != sent.page_index()
             || response.correlation_digest() != sent.message_digest()
+            || sent.action() == shared::workspace_memory_gateway::WorkspaceMemoryAction::Write
+                && (response.resident() != sent.resident()
+                    || response.write_bytes() != sent.write_bytes()
+                    || response.write_digest() != sent.write_digest())
         {
             return Err(Uncertain);
         }

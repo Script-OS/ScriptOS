@@ -43,7 +43,9 @@ impl MemoryControlAnonymousRequest {
     pub fn validate(self) -> Result<(), KernelStatus> {
         if matches!(
             self.action,
-            WorkspaceMemoryAction::Materialize | WorkspaceMemoryAction::Seal
+            WorkspaceMemoryAction::Materialize
+                | WorkspaceMemoryAction::Seal
+                | WorkspaceMemoryAction::Write
         ) || (self.action == WorkspaceMemoryAction::Release
             && self.method != MemoryControlAnonymousMethod::Reserve)
         {

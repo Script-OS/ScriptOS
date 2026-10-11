@@ -38,9 +38,11 @@ struct Fixture {
 impl BootResidentExchangeTransport for Fixture {
     fn publish_scratch(
         &mut self,
-        _: &[u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES],
+        page: &[u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES],
     ) -> Result<(), KernelStatus> {
-        panic!("old resident protocol must not be used")
+        assert_eq!(page[0], 0x7a);
+        assert!(page[1..].iter().all(|byte| *byte == 0));
+        Ok(())
     }
     fn exchange_in_place(
         &mut self,
@@ -401,7 +403,16 @@ fn workspace_identity_is_required_and_caller_cannot_establish_it() {
 }
 
 fn success_response(sent: WorkspaceMemoryPage) -> [u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES] {
-    if sent.action() == WorkspaceMemoryAction::Materialize {
+    if sent.action() == WorkspaceMemoryAction::Write {
+        WorkspaceMemoryPage::response(
+            sent,
+            WorkspaceMemoryStatus::Success,
+            Some(MemoryOperationState::Committed),
+        )
+        .unwrap()
+        .encode()
+        .unwrap()
+    } else if sent.action() == WorkspaceMemoryAction::Materialize {
         WorkspaceMemoryPage::materialized_response(
             sent,
             shared::workspace_memory_gateway::WorkspaceResidentPage {
@@ -506,6 +517,14 @@ pub(crate) fn exchange_cache_operation(
     mode: Mode,
 ) -> Result<CacheResidentOperationReceipt, WorkspaceMemoryExchangeFailure> {
     adapter(mode).exchange_cache_operation(action, reserved)
+}
+
+pub(crate) fn exchange_cache_write(
+    write: crate::fault::PreparedCacheWritePage,
+    bytes: &[u8],
+    mode: Mode,
+) -> Result<CachePageWriteReceipt, WorkspaceMemoryExchangeFailure> {
+    adapter(mode).write_cache_page(write, bytes)
 }
 
 #[test]

@@ -3247,6 +3247,19 @@ fn query_range(
     fake: &mut Fake,
     output: &mut [u8],
 ) -> Result<(u64, usize), WinnerRecordError> {
+    query_verified_range(record, policy, request, end, owner, fake, output)
+        .map(|checked| (checked.total, checked.copied))
+}
+
+fn query_verified_range(
+    record: &[u8],
+    policy: &[u8],
+    request: shared::package_catalog_service::Request,
+    end: AbsoluteDeadline,
+    owner: *const u8,
+    fake: &mut Fake,
+    output: &mut [u8],
+) -> Result<VerifiedPackageRead, WinnerRecordError> {
     let mut destination = vec![0; package_record::MAX_BYTES];
     let mut scratch = vec![0; MAX_READ_BYTES];
     unsafe {
@@ -3268,6 +3281,147 @@ fn query_range(
             &mut |call| fake.run(call),
         )
     }
+}
+
+#[test]
+#[cfg(all(feature = "c4-memory-import", not(target_os = "scriptos")))]
+fn checked_source_entry_drop_stays_inside_the_original_native_heap_query() {
+    use crate::package_heap_tests::{set_query_binding, snapshot, with_native};
+    use shared::package_catalog_service::Request as P;
+    let policy = fixture_policy_preimage();
+    let (record, storage) = native_record(&policy, 1);
+    let publication = query_publication(&record);
+    let mut page = Page([0; PACKAGE_RAW_READ_WINDOW_BYTES]);
+    let owner = page.0.as_mut_ptr();
+    let mut script = query_script(&record, &storage);
+    script.push(ref_response(
+        revision_ref_key(publication.revision),
+        publication.winner_record_id,
+        publication.ref_sequence,
+    ));
+    let mut fake = Fake::new(owner, script);
+    // Only copied measurements leave the real Native allocator scope. The selected complete
+    // object is destroyed by the exact helper called by the production Package Entry.
+    let measured = unsafe {
+        with_native(|| {
+            // The real Entry has a completed heap reservation and long-lived scratch before Ready.
+            let warm = vec![0_u8; 16];
+            set_query_binding(Some((
+                AbsoluteDeadline::new(100_000, 1),
+                RawHandle::new(6, 1, HandleType::Reply).unwrap(),
+            )))
+            .unwrap();
+            let mut output = [0; 16];
+            let checked = query_verified_range(
+                &record,
+                &policy,
+                P::ReadContentRange {
+                    revision: publication.revision,
+                    object_index: 1,
+                    content_offset: 3,
+                    requested_bytes: 13,
+                    buffer_offset: 0,
+                    buffer: BUFFER,
+                },
+                AbsoluteDeadline::new(100_000, 1),
+                owner,
+                &mut fake,
+                &mut output,
+            )
+            .unwrap();
+            let held = snapshot();
+            assert_eq!(held.live, 2);
+            assert!(checked.object.as_ref().unwrap().bytes().len() > checked.copied);
+            // Late Buffer and Reply do not allocate or alter the held checked content.
+            let after_terminal = snapshot();
+            crate::package_runtime::finish_query_custody(
+                checked.object,
+                true,
+                &mut |binding| {
+                    assert!(binding.is_none());
+                    let dropped = snapshot();
+                    assert_eq!(dropped.live, 1);
+                    assert_eq!(dropped.committed, held.committed);
+                    assert_eq!(dropped.decommits, held.decommits);
+                    set_query_binding(binding).map_err(|_| KernelCallError::NonCanonicalSuccess)
+                },
+                Err(KernelCallError::Kernel(KernelStatus::Cancelled)),
+            )
+            .unwrap_err();
+            let cleared = snapshot();
+            assert_eq!(cleared.live, 1);
+            assert_eq!(cleared.committed, held.committed);
+            assert_eq!(cleared.decommits, held.decommits);
+            drop(warm);
+            [held, after_terminal, cleared, cleared, snapshot()]
+        })
+    };
+    assert_eq!(measured[0].live, 2);
+    assert_eq!(measured[4].live, 0);
+    assert!(fake.responses.is_empty());
+}
+
+#[test]
+fn verified_content_keeps_the_complete_checked_allocation_after_raw_reads_end() {
+    use shared::package_catalog_service::Request as P;
+    let policy = fixture_policy_preimage();
+    let (record, storage) = native_record(&policy, 1);
+    let parsed = PackageRecord::parse(&record).unwrap();
+    let publication = query_publication(&record);
+    let object = parsed.manifest().object(1).unwrap();
+    let expected = native_content_objects(parsed.manifest(), None)[1];
+    let mut page = Page([0; PACKAGE_RAW_READ_WINDOW_BYTES]);
+    let owner = page.0.as_mut_ptr();
+    let mut script = query_script(&record, &storage);
+    script.push(ref_response(
+        revision_ref_key(publication.revision),
+        publication.winner_record_id,
+        publication.ref_sequence,
+    ));
+    let reads = script.len();
+    let mut fake = Fake::new(owner, script);
+    let mut output = [0xa5; 16];
+    let checked = query_verified_range(
+        &record,
+        &policy,
+        P::ReadContentRange {
+            revision: publication.revision,
+            object_index: 1,
+            content_offset: 3,
+            requested_bytes: 13,
+            buffer_offset: 0,
+            buffer: BUFFER,
+        },
+        AbsoluteDeadline::new(100_000, 1),
+        owner,
+        &mut fake,
+        &mut output,
+    )
+    .unwrap();
+    assert_eq!((checked.total, checked.copied), (object.byte_length, 13));
+    let source = checked.object.unwrap();
+    assert_eq!(source.publication(), publication);
+    assert_eq!(source.trust_epoch(), 1);
+    assert_eq!(source.object_index(), 1);
+    assert_eq!(source.kind(), object.kind);
+    assert_eq!(source.hash(), object.hash);
+    assert_eq!(source.bytes(), expected);
+    assert_eq!(&output[..13], &expected[3..16]);
+    assert!(fake.responses.is_empty());
+    assert_eq!(
+        fake.events.iter().filter(|event| **event == Start).count(),
+        reads
+    );
+    drop(fake);
+    // Both transferred/read staging windows can change without changing the owned object.
+    page.0.fill(0x33);
+    output.fill(0x55);
+    assert_eq!(source.bytes(), expected);
+    let mut hash = blake3::Hasher::new();
+    hash.update(shared::package_manifest::OBJECT_HASH_DOMAIN);
+    hash.update(&object.byte_length.to_le_bytes());
+    hash.update(source.bytes());
+    assert_eq!(*hash.finalize().as_bytes(), source.hash());
 }
 
 #[test]

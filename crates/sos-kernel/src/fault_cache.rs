@@ -25,6 +25,37 @@ pub(crate) struct ReservedCacheOperation {
     reservation_digest: [u8; 32],
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum CachePageContent {
+    Empty,
+    Writing { bytes: u64, digest: [u8; 32] },
+    Written { bytes: u64, digest: [u8; 32] },
+}
+
+/// The original page records its immutable write intent before any transport effect. An
+/// uncertain copy can retry only the same bytes; this projection cannot authorize a new body.
+pub(crate) struct PreparedCacheWritePage {
+    reserved: ReservedCachePage,
+    backing: shared::workspace_memory_gateway::WorkspaceResidentPage,
+    bytes: u64,
+    digest: [u8; 32],
+}
+
+impl PreparedCacheWritePage {
+    pub(crate) fn reserved(&self) -> &ReservedCachePage {
+        &self.reserved
+    }
+    pub(crate) fn backing(&self) -> shared::workspace_memory_gateway::WorkspaceResidentPage {
+        self.backing
+    }
+    pub(crate) fn bytes(&self) -> u64 {
+        self.bytes
+    }
+    pub(crate) fn digest(&self) -> [u8; 32] {
+        self.digest
+    }
+}
+
 impl ReservedCacheOperation {
     pub(crate) fn request(&self) -> MemoryOperationRequest {
         self.request
@@ -205,13 +236,16 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         let index = page.slot_for_authority() as usize;
         let resolved = vm::ResolvedResidentPage::new(page, backing.guest_physical_address)
             .ok_or(KernelStatus::InvalidDescriptor)?;
+        let mut content = CachePageContent::Empty;
         if let ResidentPageSlot::CacheBacked {
             resolved: old,
             lease_epoch,
             state: previous,
+            content: previous_content,
             ..
         } = self.pages[index]
         {
+            content = previous_content;
             if old != resolved
                 || lease_epoch != backing.lease_epoch
                 || previous == MemoryOperationState::Sealed && state != MemoryOperationState::Sealed
@@ -230,8 +264,103 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             resolved,
             lease_epoch: backing.lease_epoch,
             state,
+            content,
         };
         Ok(resolved)
+    }
+
+    pub(crate) fn prepare_cache_write_page(
+        &mut self,
+        request: MemoryOperationRequest,
+        page_index: u64,
+        bytes: &[u8],
+    ) -> Result<PreparedCacheWritePage, KernelStatus> {
+        use shared::workspace_memory_gateway::{cache_page_write_digest, WorkspaceResidentPage};
+        if bytes.is_empty() || bytes.len() > 4096 {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let reserved = self.reserved_cache_page(request, page_index)?;
+        let ResidentPageSlot::CacheBacked {
+            resolved,
+            lease_epoch,
+            state,
+            content,
+            ..
+        } = &mut self.pages[reserved.page.slot_for_authority() as usize]
+        else {
+            return Err(KernelStatus::WouldBlock);
+        };
+        if *state != MemoryOperationState::Committed {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let count = bytes.len() as u64;
+        let digest = cache_page_write_digest(bytes);
+        match *content {
+            CachePageContent::Empty => {
+                *content = CachePageContent::Writing {
+                    bytes: count,
+                    digest,
+                }
+            }
+            CachePageContent::Writing {
+                bytes,
+                digest: held,
+            }
+            | CachePageContent::Written {
+                bytes,
+                digest: held,
+            } if bytes == count && held == digest => {}
+            _ => return Err(KernelStatus::OperationDenied),
+        }
+        Ok(PreparedCacheWritePage {
+            reserved,
+            backing: WorkspaceResidentPage {
+                guest_physical_address: resolved.gpa_for_authority(),
+                lease_epoch: *lease_epoch,
+            },
+            bytes: count,
+            digest,
+        })
+    }
+
+    pub(crate) fn consume_cache_write(
+        &mut self,
+        receipt: crate::boot_resident_gateway::CachePageWriteReceipt,
+    ) -> Result<(), KernelStatus> {
+        let write = receipt.write();
+        let reserved = write.reserved();
+        let page = self.cache_page(reserved.request(), reserved.page_index())?;
+        if page != reserved.page() {
+            return Err(KernelStatus::StaleHandle);
+        }
+        let ResidentPageSlot::CacheBacked {
+            resolved,
+            lease_epoch,
+            state,
+            content,
+            ..
+        } = &mut self.pages[page.slot_for_authority() as usize]
+        else {
+            return Err(KernelStatus::StaleHandle);
+        };
+        if resolved.gpa_for_authority() != write.backing().guest_physical_address
+            || *lease_epoch != write.backing().lease_epoch
+            || *state != MemoryOperationState::Committed
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let written = CachePageContent::Written {
+            bytes: write.bytes(),
+            digest: write.digest(),
+        };
+        if !matches!(*content,
+            CachePageContent::Writing { bytes, digest } | CachePageContent::Written { bytes, digest }
+            if bytes == write.bytes() && digest == write.digest())
+        {
+            return Err(KernelStatus::StaleHandle);
+        }
+        *content = written;
+        Ok(())
     }
 
     /// Whole-object permission state is published locally only after the original HS Seal

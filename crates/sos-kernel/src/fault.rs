@@ -1736,6 +1736,7 @@ enum ResidentPageSlot<const ATTACHMENTS: usize> {
         resolved: vm::ResolvedResidentPage,
         lease_epoch: u64,
         state: shared::workspace_memory_gateway::MemoryOperationState,
+        content: cache::CachePageContent,
     },
     /// HS has released/aborted this operation. Its original local page identities remain
     /// terminal until authenticated ACK; a late materialization cannot reopen the slots.
@@ -1840,7 +1841,7 @@ impl<const ATTACHMENTS: usize> ResidentPageSlot<ATTACHMENTS> {
 #[path = "fault_cache.rs"]
 mod cache;
 #[cfg(feature = "c4-memory-import")]
-pub(crate) use cache::{ReservedCacheOperation, ReservedCachePage};
+pub(crate) use cache::{PreparedCacheWritePage, ReservedCacheOperation, ReservedCachePage};
 
 /// Internal key into the sole MemoryControl transaction. The generation and object prevent
 /// a later MM generation or object reuse from inheriting a dormant page's capacity.

@@ -429,10 +429,15 @@ pub unsafe fn receive_and_serve(
     let length = write_provenance_trust_preimage(selector, &mut preimage)
         .ok_or(KernelCallError::NonCanonicalSuccess)?;
     let handles = package_initial_handles();
+    // Keep the actual checked object allocation through late Buffer validation, copying and
+    // Reply terminal handling. It is private producer custody, not a sealed cache capability.
+    let mut verified_source = None;
+    let mut query_bound = false;
     let mut read = |publication, request, end, reply, output: &mut [u8], execute: &mut _| {
         let (expected, _) = catalog.ok_or(WinnerRecordError::InvalidRange)?;
         query_memory(Some((end, reply)))
             .map_err(|error| WinnerRecordError::Read(Error::Source(ReadError::Kernel(error))))?;
+        query_bound = true;
         // SAFETY: the Entry owns exactly these private scratch spans and Raw window.
         let result = unsafe {
             package_raw::read_package_range_with(
@@ -453,15 +458,32 @@ pub unsafe fn receive_and_serve(
                 execute,
             )
         };
-        query_memory(None)
-            .map_err(|error| WinnerRecordError::Read(Error::Source(ReadError::Kernel(error))))?;
-        result
+        let checked = result?;
+        let range = (checked.total, checked.copied);
+        verified_source = checked.object;
+        Ok(range)
     };
-    receive_with(policy, catalog, &mut read, &mut |call| {
+    let result = receive_with(policy, catalog, &mut read, &mut |call| {
         // SAFETY: the scoped helper owns its stack descriptors and receive storage;
         // owner-window calls use the Entry-bound exclusive pages.
         unsafe { runtime_native::trap::invoke(call) }
-    })
+    });
+    finish_query_custody(verified_source, query_bound, query_memory, result)
+}
+
+pub(super) fn finish_query_custody(
+    source: Option<package_raw::VerifiedPackageObject>,
+    query_bound: bool,
+    query_memory: &mut impl FnMut(Option<(AbsoluteDeadline, RawHandle)>) -> Result<(), KernelCallError>,
+    result: Result<(), KernelCallError>,
+) -> Result<(), KernelCallError> {
+    // The real Native GlobalAlloc must see this Drop inside the original quiescent query:
+    // freeing the selected allocation must not start MM maintenance after clearing its guard.
+    drop(source);
+    if query_bound {
+        query_memory(None)?;
+    }
+    result
 }
 
 fn receive_with<Execute, Read>(

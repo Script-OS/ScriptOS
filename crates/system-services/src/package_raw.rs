@@ -35,6 +35,60 @@ use shared::system_boot::PACKAGE_RAW_READ_WINDOW_BYTES;
 
 pub use crate::boot_invocation::RawCallError as ReadError;
 
+/// Actual private object bytes admitted by one complete current winner check. This is a
+/// move-only Package producer input, not a sealed cache handle or a reusable trust approval.
+/// It owns the selected allocation; no Raw window or caller mapping is borrowed here.
+pub(crate) struct VerifiedPackageObject {
+    publication: shared::package_catalog_service::NodePublication,
+    trust_epoch: u64,
+    content: CheckedContent,
+}
+
+impl VerifiedPackageObject {
+    pub(crate) fn publication(&self) -> shared::package_catalog_service::NodePublication {
+        self.publication
+    }
+
+    pub(crate) fn trust_epoch(&self) -> u64 {
+        self.trust_epoch
+    }
+
+    pub(crate) fn object_index(&self) -> u64 {
+        self.content.index
+    }
+
+    pub(crate) fn kind(&self) -> shared::package_manifest::ObjectKind {
+        self.content.kind
+    }
+
+    pub(crate) fn hash(&self) -> [u8; 32] {
+        self.content.hash
+    }
+
+    pub(crate) fn bytes(&self) -> &[u8] {
+        &self.content.bytes
+    }
+}
+
+struct CheckedContent {
+    index: u64,
+    kind: shared::package_manifest::ObjectKind,
+    hash: [u8; 32],
+    bytes: Vec<u8>,
+}
+
+pub(crate) struct VerifiedPackageRead {
+    pub(crate) total: u64,
+    pub(crate) copied: usize,
+    pub(crate) object: Option<VerifiedPackageObject>,
+}
+
+struct CheckedRecordRange {
+    total: u64,
+    copied: usize,
+    content: Option<CheckedContent>,
+}
+
 /// Read the authenticated session, Head, complete history and its original publication indices.
 /// The returned session is the original observation, not a reservation or a fresh mutation ID.
 ///
@@ -674,7 +728,7 @@ pub(crate) unsafe fn read_package_range_with(
     scratch: &mut [u8],
     output: &mut [u8],
     execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
-) -> Result<(u64, usize), WinnerRecordError> {
+) -> Result<VerifiedPackageRead, WinnerRecordError> {
     use shared::package_catalog_service::Request as PackageRequest;
     let (revision, requested) = match request {
         PackageRequest::ReadRecordRange {
@@ -781,7 +835,7 @@ pub(crate) unsafe fn read_package_range_with(
             execute,
         )
     }?;
-    let (total, copied) = range.ok_or(WinnerRecordError::InvalidRange)?;
+    let checked = range.ok_or(WinnerRecordError::InvalidRange)?;
     check_ref(&mut budget, execute)?;
     // Verify the same outer end after all business reads. Runtime still performs its late
     // Buffer Describe against this deadline before any caller mapping dereference.
@@ -800,7 +854,17 @@ pub(crate) unsafe fn read_package_range_with(
             ReadError::OuterDeadline(status),
         )));
     }
-    Ok((total, copied))
+    // Publish the owned bytes only after the same winner Ref and outer deadline are checked
+    // again. The selected Vec was moved from the full Native check, never read a second time.
+    Ok(VerifiedPackageRead {
+        total: checked.total,
+        copied: checked.copied,
+        object: checked.content.map(|content| VerifiedPackageObject {
+            publication,
+            trust_epoch: epoch,
+            content,
+        }),
+    })
 }
 
 /// Complete the recovered journal's persistent-success checks, including revisions outside the
@@ -1069,7 +1133,7 @@ unsafe fn verify_record_budgeted_with(
     mut budget: Option<&mut ContentQueryBudget>,
     mut query: Option<(shared::package_catalog_service::Request, &mut [u8])>,
     execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
-) -> Result<Option<(u64, usize)>, WinnerRecordError> {
+) -> Result<Option<CheckedRecordRange>, WinnerRecordError> {
     // SAFETY: the caller supplies the same sealed handles, owner mapping and scratch.
     let length = unsafe {
         read_object_budgeted_with(
@@ -1096,8 +1160,8 @@ unsafe fn verify_record_budgeted_with(
     if let Some(budget) = budget.as_deref_mut() {
         budget.admit_record(&record)?;
     }
-    // A query borrows private staging only for this complete verification. No verified bytes or
-    // trust observation survive into a later query. Reject invalid geometry before its mappings.
+    // Every query rechecks the entire current winner. Reject invalid geometry before walking
+    // its mappings; a retained private object never authorizes a later query.
     let selected_range = if let Some((request, output)) = query.as_ref() {
         use shared::package_catalog_service::Request as P;
         if current_trust.is_none() {
@@ -1288,6 +1352,7 @@ unsafe fn verify_record_budgeted_with(
             },
         )?;
     }
+    let mut content = None;
     if let Some((request, output)) = query {
         use shared::package_catalog_service::Request as P;
         let (_, offset, copied) = selected_range.unwrap();
@@ -1321,8 +1386,27 @@ unsafe fn verify_record_budgeted_with(
                 .ok_or(WinnerRecordError::InvalidRange)?;
             output[..copied].copy_from_slice(bytes);
         }
+        if let P::ReadContentRange { object_index, .. } = request {
+            let index =
+                usize::try_from(object_index).map_err(|_| WinnerRecordError::InvalidRange)?;
+            let object = manifest
+                .object(index)
+                .ok_or(WinnerRecordError::InvalidRange)?;
+            content = Some(CheckedContent {
+                index: object_index,
+                kind: object.kind,
+                hash: object.hash,
+                // Preserve order for the remaining full-package inputs until they are dropped.
+                // Taking this Vec neither copies the object nor creates another heap allocation.
+                bytes: core::mem::take(&mut objects[index]),
+            });
+        }
     }
-    Ok(selected_range.map(|(total, _, copied)| (total, copied)))
+    Ok(selected_range.map(|(total, _, copied)| CheckedRecordRange {
+        total,
+        copied,
+        content,
+    }))
 }
 
 /// Verify one winner record's provenance blob against the independent current selector. Slots are

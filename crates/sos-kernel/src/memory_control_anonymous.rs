@@ -1196,7 +1196,8 @@ impl MemoryControlAuthority {
                 WorkspaceMemoryAction::Acknowledge => return Err(KernelStatus::WrongState),
                 WorkspaceMemoryAction::Materialize
                 | WorkspaceMemoryAction::Release
-                | WorkspaceMemoryAction::Seal => return Err(KernelStatus::InvalidDescriptor),
+                | WorkspaceMemoryAction::Seal
+                | WorkspaceMemoryAction::Write => return Err(KernelStatus::InvalidDescriptor),
                 WorkspaceMemoryAction::Observe | WorkspaceMemoryAction::Prepare => {
                     return op.observation()
                 }
