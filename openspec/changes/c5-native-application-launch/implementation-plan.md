@@ -90,11 +90,13 @@ Window/Related/Workspace/Action/LoadPlan 的 producer、importer 和摘要 domai
 
 ### F2 — 最早普通SYSTEM服务启动
 
+普通 MM creator 接线前，先按[四阶段取消合同](design.md#f1f2-普通-creator-的取消与回收)完成原2.1y：当前Seal后StartPrepare拒绝会正确保留AS handle，但Building abort、BootRoot rollback和Process D90的现有adapter都不能终结这个尚无Process/permit的ServicePager对象。原MM creator负责真实source/backing/resource lease，assembler保持同一LaunchOperation和exact target；成功Move才转交原permit/目标生命周期。未知效果和owner死亡在原custody facts中推进，不能先退款或猜一个新操作。这里是生产creator接入前置，未由2.1x完成。
+
 | 项目 | 合同 |
 |---|---|
 | 前置 | F1、B2的SYSTEM assembler/Package/raw；normal消费另需B3/B4 |
 | 交付与提交点 | assembler恢复自身Head后按exact Action读sealed包，MM为普通进程准备layout/stack/TLS/StartupData/grants，PM消费permit。ordinary SYSTEM的初始代码/栈先由MM完整驻留，单Thread服务不依赖未交付的demand heap；仍是普通MM对象而非boot seed。先运行NoEnvironment最小SYSTEM测试服务，再用同机制启动真实loader/Identity/Terminal等；本片不等D真实用户或E完整namespace。 |
-| 拒绝/失败/恢复 | pre-Start释放自己的prepared资源，post-Start仅D90；loader故障由生命周期观察停止受影响服务，不重开materializer。首ordinary ReadBorrowed消费者核D130实际source/live attachment。 |
+| 拒绝/失败/恢复 | Building/SealedUnbound由原creator终结真实source/backing/attachment/scrub/root/ASID；StartPrepare成功Move后只能原permit Abort→StartFailed/目标D90，Commit后原published D90。unknown、lost reply及creator死亡保留同一operation与charges查询/收尾，实际终态后单次结算；loader故障由生命周期观察停止受影响服务。首ordinary ReadBorrowed消费者核D130实际Package source/backing lease、attachment和外部owner lifetime。 |
 | 必须验收 | T2 ET_DYN/栈/W^X/guard/fence.i与Start初始栈；T3真实SYSTEM普通VU entry→typed Ready→exit；T4grant越权/异常退出与无提前退款。 |
 | 交接给 | BP3；C2/C3、D2、E2/E3；B4 normal同机制 |
 

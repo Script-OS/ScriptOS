@@ -23,6 +23,87 @@ F1/F2先交普通SYSTEM公用启动，不依赖User；F3以后才依赖A–E的�
 ## Interface Gate
 补完整Assembly/Head格式、用户Promote服务操作、Action lookup/launch接口、权限来源、EntryContract固定slots、ordinary MM loader/receipt边界。复用当前正式Native ABI与StartupData，任何变化按版本策略hard cut。
 
+## F1/F2 普通 creator 的取消与回收
+
+`Seal` 成功之后，`StartPrepare` 仍可能因为 scope、期限、descriptor、Process/Thread/
+permit 容量或 caller table 容量而拒绝。原实现会保留 exact AddressSpace handle，
+此时还没有目标 Process 或 StartPermit。这个 sealed-unbound 窗口必须有原 creator 的
+终结路径。现有 `abort_building_address_space` 只接受 `Building`，BootWired rollback
+只接受 BootRoot；两者都不能完成这里的 ordinary ServicePager 回收。
+
+### 四个阶段
+
+| 阶段 | 资源 custody | 失败与取消 |
+| --- | --- | --- |
+| `Building` | 原 MM creator 持有 layout、真实 source/backing 和 initial mapping tokens；assembler 固定原 LaunchOperation 与 exact target | 先终结未完成的 install/mapping tokens，再沿原 VM/resident 机制撤实际 attachment；private last-reference backing 完成 scrub 后才能退资源 |
+| `InitialLayoutSealed`，尚未绑定 | 同一 MM operation 保留资源 lease；交给 assembler 的唯一 Move handle 仍指向 exact AS generation | StartPrepare 明确拒绝保留该 handle 和原资源账。取消仅从这个原 operation 进入 unpublished terminal，不能恢复可写/可执行的构建状态 |
+| `DraftBound` / Prepared | StartPrepare 在同一 gate 消费唯一 AS handle，并把 custody 交给原 permit/目标生命周期 | 原 StartPermit Abort/Close 恢复 escrow，目标走 StartFailed 的原终结路径；creator cancel 拒绝，不能另退 draft 或 backing |
+| `Live` / Committed | 原 target Process/AddressSpace、fault/resident 和 D90 owner | 只由原 published D90 闭合实际资源和 Completion；launch caller 查询同一 operation |
+
+### 原 owner 与身份
+
+assembler 固定 committed full record、Action、AssemblyRevision/PackageInstanceId、workspace/
+generation 和本代 `LaunchOperationId`，持有业务 operation 与 Package 闭包。普通 SYSTEM
+使用原 exact child LA，User 使用原 admission；这些身份经原 StartPrepare 重验。
+
+SYSTEM MM 是 layout/source/backing 的 resource creator。真实 MM provider、当前 Active
+MemoryControl 与 generational Process/LifecycleEpoch 是创建和取消的 kernel 授权来源；
+业务请求仍沿原 IPC 的 sealed caller 认证 assembler。kernel 在原 AddressSpace custody
+事实中绑定该 creator incarnation、原 launch operation、workspace/target、AS generation
+及 seal。输入数字或一个裸 AS id 不能产生取消权。MM provider 可以是实际 BootRoot MM，
+目标仍使用 ordinary ServicePager；provider identity 与 target identity 分别核对。
+
+MM 的同一 operation 保留 source lease、backing operations 和资源账；kernel 的 AS/
+resident facts 保留实际页表、attachment、detach/scrub 进度。它们分别是业务和机械真值，
+不增加另一个 launch journal、全局名字表或回收 owner。成功 StartPrepare 是 custody
+转交的唯一线性点：creator terminal 与 Move 不能同时成功。取消不依赖已失效的启动
+deadline 或 LA 继续授权执行，但必须重验原 resource custody 尚未被转交。
+
+### sealed-unbound terminal
+
+terminal 只接受原 operation 的未绑定、未发布 ServicePager AS。先完整核对 seal、root/
+ASID、mapping↔PTE↔resident attachment 的双向集合、所有 alias、实际 source/backing
+lease，以及没有 install/DMA/bulk 等中间 custody；拒绝在首个 effect 前保持零修改。
+fault registry 必须与 lifecycle 共同核对：已注册 `Unpublished` views 由原 creator/runtime
+持有并消费 exact `UnpublishedViewLease`，核 AS/pager/view-set/count/epochs、无 route、
+无 bound Thread/owner、pending=0、无 reservation。`Staged` 使用原 `InitialViewToken`
+abort；尚未注册则证明 `Vacant` 且无残留 token。裸 view digest 不能重建 lease。
+
+首个 detach 前在同一本地 mutation gate 重验并保留实际预约，creator terminal 与
+StartPrepare Move 互斥；提交 terminal/detached 真值后禁止再 StartPrepare。随后沿原
+VM/resident detach 和 exact-hart fence 撤本 AS 的全部 leaf/attachment。本地 detach
+之后释放共享 owner/page 预约；外部 scrub 或 unknown 等待只保留原 AS/resident 进度，
+prepared token 和全 owner 预约不能跨 scrub 持有。
+
+private/SystemSecret last-reference backing 留在原 resident 的 detached scrub 真值中，
+逐页核 exact page/generation、backing operation 与实际 scrub receipt，再 recycle。
+immutable Package `ReadBorrowed` 核真实 Package/object-page/source lease 与外部 owner
+lifetime，只撤本地 attachment/borrow。已发布 Package 的永久存储闭包不等于 resident
+attachment；另一个 Process attachment 也不能代替 Package backing lease。共享页的实际
+剩余 owner 按原 D130 规则重查，禁止把 unknown owner 降为已释放。
+
+所有 leaf、borrow 和 scrub 闭合后，才释放 empty root、ASID 并推进 AS generation。
+终态绑定原 creator/LaunchOperation/AS 与实际 counts、seal/page/disposition/scrub/closure
+facts；没有目标 Process 的阶段不构造 Process/ExitOperation/CompletionRecord，也不
+产生 PublishedD90 receipt。复用 [D130](../../../docs/decisions/D130-address-space-reclaim.md)
+已有普通 launch local linear lease 的 unpublished 合同和底层机械事务，具体 typed
+creator custody 与原 adapter 在下一机制片交付。
+
+### unknown、死亡与验收
+
+明确拒绝允许同一 operation 继续；lost reply/unknown 保留同一 custody 和全部 charges，
+按 exact operation/AS 查询或继续 cleanup，不能重建新 operation 猜重试。cancel 重复与
+终态 query 使用原 retained fact；旧 AS generation 不得清理复用后的槽。creator 或
+assembler 死亡由原 runtime owner 根据已持有的 custody 事实接管；先确认是否已 Move，
+再推进对应 unpublished terminal 或目标 D90。未证明终态之前不退款。
+
+必须覆盖每类 StartPrepare 拒绝、seal 后取消、creator 死亡、lost reply、重复终态、
+wrong owner/launch/seal/generation、已 Move 后取消、mapping/alias 漂移、真实 private
+last-reference 和 immutable borrow、scrub pending/wrong backing receipt，以及 root/
+ASID 与 charges 的最终单次结算。实际普通 provider/source/wire、MM Prepared、首个
+ordinary VU/typed Ready/exit 和 `/app`、`/deps` consumer 继续在原 F1/F2/E2 验收。
+本节只补失败合同；2.1x 的 boot Guest 证据不构成这个窗口的已观察泄漏或完成证明。
+
 ## F1 machine SYSTEM authority 接点草案
 
 状态：内部有限记账机制已实现并验收（task 2.1u）；machine source/ABI15实际交付仍待
