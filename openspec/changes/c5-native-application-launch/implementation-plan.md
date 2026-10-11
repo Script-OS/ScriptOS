@@ -92,6 +92,8 @@ Window/Related/Workspace/Action/LoadPlan 的 producer、importer 和摘要 domai
 
 普通 MM creator 接线前，先按[四阶段取消合同](design.md#f1f2-普通-creator-的取消与回收)完成原2.1y：当前Seal后StartPrepare拒绝会正确保留AS handle，但Building abort、BootRoot rollback和Process D90的现有adapter都不能终结这个尚无Process/permit的ServicePager对象。原MM creator负责真实source/backing/resource lease，assembler保持同一LaunchOperation和exact target；成功Move才转交原permit/目标生命周期。未知效果和owner死亡在原custody facts中推进，不能先退款或猜一个新操作。这里是生产creator接入前置，未由2.1x完成。
 
+原2.1y.1已沿原AS arena交付[内部custody与resident lineage](evidence/20261011-f1-ordinary-creator-custody.md)：Active MM与实际assembler child先核才分配，seal固定同一MM pager/target charge，原caller table共用StartPrepare core唯一Move；resident key为封闭来源，完整identity留原AS。Host两配置2411/0/8、同654源Native76原20calls、原Native/kernel/HS预算与63完整compiler blocks通过，独立v241/v242接受有限机制；AS5440不变、storage增加143360，预算未放宽。2.1y.2须在同gate用实际held lease/AS证明旧key afterMove零取消effect，联合fault views/真实backing/scrub/root-ASID和单次账；2.1y.3接实际current MM capability与assembler sealed IPC/source/operation。完整2.1y及普通MM Prepared、Start/VU/Ready/exit仍按原F1/F2门验收。
+
 | 项目 | 合同 |
 |---|---|
 | 前置 | F1、B2的SYSTEM assembler/Package/raw；normal消费另需B3/B4 |

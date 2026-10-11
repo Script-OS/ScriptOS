@@ -14,6 +14,9 @@ type Authority = StartCommitAuthority<14, 32, 16, 4, 14, 11, NoopPublication<14,
 type Fault = FaultDispatchAuthority<32, 14, MAX_LAYOUT_MAPPINGS>;
 type Resident = ResidentPageAuthority<256, 256>;
 
+#[path = "lifecycle_ordinary_creator_tests.rs"]
+mod ordinary_creator_tests;
+
 struct Objects;
 impl ObjectAccess for Objects {
     fn current_revocation(&self, _: ObjectRef) -> Result<RevocationStamp, KernelStatus> {

@@ -23,6 +23,12 @@ pub(crate) struct SystemLaunchParent {
     revocation_epoch: u32,
 }
 
+impl SystemLaunchParent {
+    pub(super) const fn issuer(self) -> ObjectRef {
+        self.issuer
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct BootSystemIssuerReservation {
     boot_generation: BootGenerationId,

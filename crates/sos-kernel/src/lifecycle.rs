@@ -450,6 +450,10 @@ mod system_launch_tests;
 #[cfg(test)]
 #[path = "lifecycle_boot_issuer_capacity_tests.rs"]
 mod boot_issuer_capacity_tests;
+#[path = "lifecycle_ordinary_creator.rs"]
+mod ordinary_creator;
+pub(crate) use ordinary_creator::{OrdinaryCreatorIdentity, OrdinaryCreatorLease};
+
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProcessLifecycle {
@@ -1665,9 +1669,7 @@ impl AddressSpaceReclaimIdentity {
             && termination.process == process
             && termination.exit == exit
             && termination.address_space == Some(self.address_space)
-            && self.teardown_key.process() == process
-            && self.teardown_key.exit_operation() == exit
-            && self.teardown_key.lifecycle_epoch() == self.lifecycle_epoch
+            && self.teardown_key.lifecycle_identity() == Some((process, exit, self.lifecycle_epoch))
             && self.teardown_key.address_space() == self.address_space
     }
 }
@@ -3957,6 +3959,7 @@ enum AddressSpaceSlot {
     },
     /// 布局构建期：按 MappingRecord 逐 4KiB map/unmap/protect。
     Building {
+        creator: Option<OrdinaryCreatorIdentity>,
         generation: u32,
         asid: u16,
         root: vm::TableRef,
@@ -3967,6 +3970,7 @@ enum AddressSpaceSlot {
     /// InitialLayoutSealed / unbound：初始 mapping 集 + PTE 已冻结，任何
     /// mapping mutation 结构化拒绝。
     InitialLayoutSealed {
+        creator: Option<OrdinaryCreatorIdentity>,
         generation: u32,
         asid: u16,
         root: vm::TableRef,
@@ -5231,6 +5235,7 @@ impl<
             }
         };
         self.address_spaces[slot] = AddressSpaceSlot::Building {
+            creator: None,
             generation,
             asid,
             root,
@@ -5257,7 +5262,7 @@ impl<
         let space_slot = self.locate_address_space(address_space)?;
         if !matches!(
             self.address_spaces[space_slot],
-            AddressSpaceSlot::Building { .. }
+            AddressSpaceSlot::Building { creator: None, .. }
         ) {
             return Err(KernelStatus::OperationDenied);
         }
@@ -5707,6 +5712,7 @@ impl<
         let space_slot = prepared.address_space.slot as usize;
         let (generation, asid, root, layout) = match self.address_spaces[space_slot] {
             AddressSpaceSlot::InitialLayoutSealed {
+                creator: None,
                 generation,
                 asid,
                 root,
@@ -8087,6 +8093,15 @@ impl<
         seal: InitialLayoutSeal,
     ) -> Result<PreparedInitialLayoutSeal, KernelStatus> {
         let slot = self.locate_address_space_object(space)?;
+        if let AddressSpaceSlot::Building {
+            creator: Some(creator),
+            ..
+        } = self.address_spaces[slot]
+        {
+            if !creator.matches_seal(seal) {
+                return Err(KernelStatus::OperationDenied);
+            }
+        }
         let (root, layout_generation, mappings, initial_reservations) =
             match self.address_spaces[slot] {
                 AddressSpaceSlot::Building {
@@ -8114,6 +8129,19 @@ impl<
             .any(|item| !matches!(item, InitialMappingReservation::Vacant))
         {
             return Err(KernelStatus::OperationDenied);
+        }
+        if let AddressSpaceSlot::Building {
+            creator: Some(creator),
+            ..
+        } = self.address_spaces[slot]
+        {
+            if mappings
+                .iter()
+                .flatten()
+                .any(|record| !creator.matches_charge(record.charge_owner))
+            {
+                return Err(KernelStatus::OperationDenied);
+            }
         }
         if seal.layout_generation != layout_generation
             || vm::validate_page_range(
@@ -8171,6 +8199,7 @@ impl<
     ) -> ObjectRef {
         let slot = prepared.address_space.slot as usize;
         let AddressSpaceSlot::Building {
+            creator,
             generation,
             asid,
             root,
@@ -8190,6 +8219,7 @@ impl<
             )
             .is_ok());
         self.address_spaces[slot] = AddressSpaceSlot::InitialLayoutSealed {
+            creator,
             generation,
             asid,
             root,
@@ -8245,6 +8275,7 @@ impl<
     pub(crate) fn commit_boot_layout_rollback(&mut self, prepared: PreparedBootLayoutRollback) {
         let slot = prepared.address_space.slot as usize;
         let AddressSpaceSlot::InitialLayoutSealed {
+            creator: None,
             generation,
             asid,
             root,
@@ -8260,6 +8291,7 @@ impl<
             prepared.seal_digest
         );
         self.address_spaces[slot] = AddressSpaceSlot::Building {
+            creator: None,
             generation,
             asid,
             root,
@@ -13755,6 +13787,16 @@ impl<
         resident_lifecycle: &mut R,
     ) -> Result<(), KernelStatus> {
         let slot = self.locate_address_space_object(space)?;
+        if matches!(
+            self.address_spaces[slot],
+            AddressSpaceSlot::Building {
+                creator: Some(_),
+                ..
+            }
+        ) {
+            // Attachment release alone is not creator backing/scrub/resource closure.
+            return Err(KernelStatus::OperationDenied);
+        }
         match self.address_spaces[slot] {
             AddressSpaceSlot::Building {
                 generation,
@@ -13884,6 +13926,30 @@ impl<
         mode: TransferMode,
         now: Deadline,
     ) -> Result<PreparedLaunch, KernelStatus> {
+        self.start_prepare_core(
+            Some(source),
+            None,
+            authority,
+            words,
+            address_space,
+            mode,
+            now,
+        )
+    }
+
+    fn start_prepare_core<const SOURCE: usize>(
+        &mut self,
+        mut source: Option<&mut HandleTable<SOURCE>>,
+        caller: Option<ObjectRef>,
+        authority: ObjectRef,
+        words: &[u64],
+        address_space: RawHandle,
+        mode: TransferMode,
+        now: Deadline,
+    ) -> Result<PreparedLaunch, KernelStatus> {
+        let caller_slot = caller
+            .map(|caller| self.locate_process(caller))
+            .transpose()?;
         let descriptor = parse_start_prepare_words(words)?;
 
         // authority scope：身份/ABI/class/预算全部由此派生。
@@ -13944,7 +14010,13 @@ impl<
         if mode != TransferMode::Move {
             return Err(KernelStatus::InvalidDescriptor);
         }
-        let capability = *source.resolve(address_space, HandleType::AddressSpace, Rights::NONE)?;
+        let capability = *match source.as_deref() {
+            Some(table) => table.resolve(address_space, HandleType::AddressSpace, Rights::NONE)?,
+            None => self
+                .publication
+                .handles(caller_slot.expect("owned caller table"))
+                .resolve(address_space, HandleType::AddressSpace, Rights::NONE)?,
+        };
         if capability.is_borrowed() {
             return Err(KernelStatus::OperationDenied);
         }
@@ -13955,7 +14027,20 @@ impl<
         // 布局；entry/stack/TLS 引用必须属于当前 mapping generation。
         let space_slot = self.locate_address_space(space)?;
         let layout = match self.address_spaces[space_slot] {
-            AddressSpaceSlot::InitialLayoutSealed { layout, .. } => layout,
+            AddressSpaceSlot::InitialLayoutSealed {
+                creator, layout, ..
+            } => {
+                if source.is_none() && creator.is_none() {
+                    return Err(KernelStatus::OperationDenied);
+                }
+                if creator.is_some_and(|creator| {
+                    !creator.matches_prepare(authority, revocation_epoch, scope, descriptor)
+                        || !creator.matches_caller(caller, self)
+                }) {
+                    return Err(KernelStatus::OperationDenied);
+                }
+                layout
+            }
             AddressSpaceSlot::DraftBound { .. }
             | AddressSpaceSlot::Live { .. }
             | AddressSpaceSlot::Frozen { .. }
@@ -14033,7 +14118,15 @@ impl<
             _ => unreachable!("selected permit slot must be vacant"),
         };
         // AS 消费释放 1 槽后仍需容纳 ProcessHandle + StartPermit 两个安装。
-        if source.available() < 1 {
+        let available = source.as_deref().map_or_else(
+            || {
+                self.publication
+                    .handles(caller_slot.expect("owned caller table"))
+                    .available()
+            },
+            |table| table.available(),
+        );
+        if available < 1 {
             return Err(KernelStatus::HandleTableFull);
         }
 
@@ -14090,9 +14183,14 @@ impl<
 
         // mutations（不可失败）：AS Move（不 release，所有权转入 DraftBound）、
         // Process/Thread/Permit 发布、caller table 安装 a1/a2、预算扣减。
-        source
-            .consume_without_release(address_space)
-            .expect("StartPrepare preflight fixed the exact movable AddressSpace handle");
+        match source.as_deref_mut() {
+            Some(table) => table.consume_without_release(address_space),
+            None => self
+                .publication
+                .handles_mut(caller_slot.expect("owned caller table"))
+                .consume_without_release(address_space),
+        }
+        .expect("StartPrepare preflight fixed the exact movable AddressSpace handle");
         let (asid, root) = match self.address_spaces[space_slot] {
             AddressSpaceSlot::InitialLayoutSealed { asid, root, .. } => (asid, root),
             _ => unreachable!("sealed slot must remain sealed until this gate"),
@@ -14137,10 +14235,23 @@ impl<
             context,
             abi_revision: descriptor.abi_revision,
         };
-        let process_raw = install_kernel_handle(source, process)
-            .expect("StartPrepare capacity preflight reserved the ProcessHandle result slot");
-        let permit_raw = install_kernel_handle(source, permit)
-            .expect("consuming AddressSpace reserved the StartPermit result slot");
+        let (process_raw, permit_raw) = match source {
+            Some(table) => (
+                install_kernel_handle(table, process),
+                install_kernel_handle(table, permit),
+            ),
+            None => {
+                let table = self
+                    .publication
+                    .handles_mut(caller_slot.expect("owned caller table"));
+                (
+                    install_kernel_handle(table, process),
+                    install_kernel_handle(table, permit),
+                )
+            }
+        };
+        let process_raw = process_raw.expect("StartPrepare reserved the ProcessHandle result slot");
+        let permit_raw = permit_raw.expect("AS Move reserved the StartPermit result slot");
         self.next_lifecycle_epoch += 1;
         match &mut self.authorities[authority_slot] {
             LaunchAuthoritySlot::Occupied {
@@ -20037,7 +20148,9 @@ impl<
                 HandleType::StartPermit => {
                     self.preflight_terminal_start_permit_observation(plan.object())?
                 }
-                HandleType::LaunchAuthority => self.preflight_system_launch_final_release(plan.object())?,
+                HandleType::LaunchAuthority => {
+                    self.preflight_system_launch_final_release(plan.object())?
+                }
                 HandleType::Endpoint
                 | HandleType::Invocation
                 | HandleType::Reply
@@ -23688,7 +23801,10 @@ impl<
                 Ok(slot)
             }
             LaunchAuthoritySlot::SystemIssuer { generation, .. }
-                if generation == authority.generation => Err(KernelStatus::OperationDenied),
+                if generation == authority.generation =>
+            {
+                Err(KernelStatus::OperationDenied)
+            }
             _ => Err(KernelStatus::StaleHandle),
         }
     }
@@ -24792,11 +24908,9 @@ fn d130_prepare_digest<const ADDRESS_SPACES: usize>(
 }
 
 fn hash_reclaim_identity(hasher: &mut blake3::Hasher, reclaim: &AddressSpaceReclaimIdentity) {
-    assert_eq!(reclaim.teardown_key.process(), reclaim.process);
-    assert_eq!(reclaim.teardown_key.exit_operation(), reclaim.exit);
     assert_eq!(
-        reclaim.teardown_key.lifecycle_epoch(),
-        reclaim.lifecycle_epoch
+        reclaim.teardown_key.lifecycle_identity(),
+        Some((reclaim.process, reclaim.exit, reclaim.lifecycle_epoch))
     );
     assert_eq!(reclaim.teardown_key.address_space(), reclaim.address_space);
     hasher.update(&reclaim.address_space.slot.to_le_bytes());
@@ -24927,19 +25041,9 @@ fn hash_detached_resident_fact<const ATTACHMENTS: usize>(
 ) {
     let teardown = fact.teardown_key();
     assert_eq!(
-        teardown.process(),
-        reclaim.process,
-        "D130 detached resident fact must retain the exact Process"
-    );
-    assert_eq!(
-        teardown.exit_operation(),
-        reclaim.exit,
-        "D130 detached resident fact must retain the exact ExitOperation"
-    );
-    assert_eq!(
-        teardown.lifecycle_epoch(),
-        reclaim.lifecycle_epoch,
-        "D130 detached resident fact must retain the exact lifecycle epoch"
+        teardown.lifecycle_identity(),
+        Some((reclaim.process, reclaim.exit, reclaim.lifecycle_epoch)),
+        "D130 detached resident fact must retain the exact lifecycle identity"
     );
     assert_eq!(
         teardown.address_space(),

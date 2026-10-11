@@ -683,11 +683,28 @@ fn resident_page_integrity_tag(
 }
 
 fn hash_resident_teardown_key(hasher: &mut blake3::Hasher, key: ResidentTeardownKey) {
-    hasher.update(&(key.process().kind as u16).to_le_bytes());
-    hasher.update(&key.process().slot.to_le_bytes());
-    hasher.update(&key.process().generation.to_le_bytes());
-    hasher.update(&key.exit_operation().raw().to_le_bytes());
-    hasher.update(&key.lifecycle_epoch().raw().to_le_bytes());
+    match key.owner {
+        ResidentTeardownOwner::Lifecycle {
+            process,
+            exit_operation,
+            lifecycle_epoch,
+        } => {
+            // Preserve the original published/BootRoot journal digest encoding.
+            hasher.update(&(process.kind as u16).to_le_bytes());
+            hasher.update(&process.slot.to_le_bytes());
+            hasher.update(&process.generation.to_le_bytes());
+            hasher.update(&exit_operation.raw().to_le_bytes());
+            hasher.update(&lifecycle_epoch.raw().to_le_bytes());
+        }
+        ResidentTeardownOwner::OrdinaryCreator {
+            identity_digest,
+            seal_digest,
+        } => {
+            hasher.update(b"ScriptOS Ordinary Creator Teardown v1\0");
+            hasher.update(&identity_digest);
+            hasher.update(&seal_digest);
+        }
+    }
     hasher.update(&key.address_space().slot.to_le_bytes());
     hasher.update(&key.address_space().generation.to_le_bytes());
 }
@@ -1478,10 +1495,23 @@ enum ResidentLocalMutation {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ResidentTeardownOwner {
+    Lifecycle {
+        process: ObjectRef,
+        exit_operation: ExitOperationId,
+        lifecycle_epoch: LifecycleEpoch,
+    },
+    OrdinaryCreator {
+        // Full creator truth remains in the original AS custody. This opaque lineage stamp
+        // cannot authorize an outer cancellation or survive its custody recheck by itself.
+        identity_digest: [u8; 32],
+        seal_digest: [u8; 32],
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ResidentTeardownKey {
-    process: ObjectRef,
-    exit_operation: ExitOperationId,
-    lifecycle_epoch: LifecycleEpoch,
+    owner: ResidentTeardownOwner,
     address_space: AddressSpaceId,
 }
 
@@ -1492,31 +1522,50 @@ impl ResidentTeardownKey {
         lifecycle_epoch: LifecycleEpoch,
         address_space: AddressSpaceId,
     ) -> Option<Self> {
-        if process.kind as u16 != HandleType::Process as u16
+        if process.kind != HandleType::Process
             || process.generation == 0
             || address_space.generation == 0
         {
             None
         } else {
             Some(Self {
-                process,
-                exit_operation,
-                lifecycle_epoch,
+                owner: ResidentTeardownOwner::Lifecycle {
+                    process,
+                    exit_operation,
+                    lifecycle_epoch,
+                },
                 address_space,
             })
         }
     }
 
-    pub(crate) const fn process(self) -> ObjectRef {
-        self.process
+    pub(crate) fn ordinary_creator(
+        identity: crate::lifecycle::OrdinaryCreatorIdentity,
+        address_space: AddressSpaceId,
+        seal_digest: [u8; 32],
+    ) -> Self {
+        assert_ne!(address_space.generation, 0);
+        assert_ne!(seal_digest, [0; 32]);
+        Self {
+            owner: ResidentTeardownOwner::OrdinaryCreator {
+                identity_digest: identity.digest(),
+                seal_digest,
+            },
+            address_space,
+        }
     }
 
-    pub(crate) const fn exit_operation(self) -> ExitOperationId {
-        self.exit_operation
-    }
-
-    pub(crate) const fn lifecycle_epoch(self) -> LifecycleEpoch {
-        self.lifecycle_epoch
+    pub(crate) const fn lifecycle_identity(
+        self,
+    ) -> Option<(ObjectRef, ExitOperationId, LifecycleEpoch)> {
+        match self.owner {
+            ResidentTeardownOwner::Lifecycle {
+                process,
+                exit_operation,
+                lifecycle_epoch,
+            } => Some((process, exit_operation, lifecycle_epoch)),
+            ResidentTeardownOwner::OrdinaryCreator { .. } => None,
+        }
     }
 
     pub(crate) const fn address_space(self) -> AddressSpaceId {
@@ -15949,9 +15998,10 @@ mod tests {
         let (prepared, fact) = pages.prepare_address_space_detach(page, key).unwrap();
         let attachments = fact.detached_attachments();
         assert_eq!(fact.teardown_key(), key);
-        assert_eq!(fact.teardown_key().process(), process_ref());
-        assert_eq!(fact.teardown_key().exit_operation(), exit_id());
-        assert_eq!(fact.teardown_key().lifecycle_epoch(), epoch());
+        assert_eq!(
+            fact.teardown_key().lifecycle_identity(),
+            Some((process_ref(), exit_id(), epoch()))
+        );
         assert_eq!(fact.resolved(), resolved);
         assert_eq!(fact.backing_operation(), 81);
         assert_eq!(
