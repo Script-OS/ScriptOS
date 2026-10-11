@@ -231,6 +231,18 @@ impl BulkBufferBinding {
         self.mode
     }
 
+    pub(crate) const fn endpoint(self) -> ObjectRef {
+        self.endpoint
+    }
+
+    pub(crate) const fn endpoint_epoch(self) -> u64 {
+        self.endpoint_epoch
+    }
+
+    pub(crate) const fn publication(self) -> EndpointPublication {
+        self.publication
+    }
+
     const fn owner_restored_access(self) -> BulkBufferMappingAccess {
         if self.owner_mapping.write {
             BulkBufferMappingAccess::ReadWrite
@@ -1093,6 +1105,43 @@ impl<const N: usize, const BYTES: usize> BufferArena<N, BYTES> {
             }
         }
         Ok(found)
+    }
+
+    /// The same original custody selection also supplies its immutable MM-created binding.
+    pub(crate) fn bulk_binding_for_invocation(
+        &self,
+        invocation: ObjectRef,
+    ) -> Result<Option<(ObjectRef, BulkBufferBinding)>, KernelStatus> {
+        let Some(object) = self.bulk_buffer_for_invocation(invocation)? else { return Ok(None); };
+        let slot = self.locate(object)?;
+        let BufferSlot::Live { contents: BufferContents::Bulk { binding, .. }, .. } = self.slots[slot] else {
+            return Err(KernelStatus::StalePermit);
+        };
+        Ok(Some((object, binding)))
+    }
+
+    /// Immediate Source reads require the original live Published custody, not the terminal
+    /// selection used by cleanup. The sequence joins the lifecycle's exact published mapping.
+    pub(crate) fn published_bulk_read_binding(
+        &self,
+        invocation: ObjectRef,
+    ) -> Result<(ObjectRef, BulkBufferBinding, u64), KernelStatus> {
+        let object = self.bulk_buffer_for_invocation(invocation)?
+            .ok_or(KernelStatus::StalePermit)?;
+        let slot = self.locate(object)?;
+        match self.slots[slot] {
+            BufferSlot::Live {
+                contents: BufferContents::Bulk {
+                    binding,
+                    custody: BulkCustodyState::Published(operation),
+                },
+                terminal_revoked: false,
+                ..
+            } if operation.invocation == invocation
+                && operation.mode == PageShareMode::ReadBorrowed
+                && binding.mode() == operation.mode => Ok((object, binding, operation.sequence)),
+            _ => Err(KernelStatus::StalePermit),
+        }
     }
 
     /// Recover the sole published object for one SYSTEM MM request identity. Profile, endpoint,

@@ -1568,6 +1568,7 @@ fn prepare_started_boot_root_d90_core<
     cause: TerminationCause,
     actor: TerminationActor,
     status: u64,
+    #[cfg(feature = "c4-memory-import")] source_coverage: Option<crate::objects::SourceD90Coverage>,
 ) -> Result<PreparedBootRootD90<THREADS, ENDPOINTS, WAIT_THREADS>, BootRootExitError> {
     let lifecycle_plan = lifecycle
         .prepare_boot_root_d90_exit_freeze_without_child_abort(
@@ -1578,6 +1579,8 @@ fn prepare_started_boot_root_d90_core<
             status,
             fault,
             endpoints.wait_core(),
+            #[cfg(feature = "c4-memory-import")]
+            source_coverage,
         )
         .map_err(BootRootExitError::AuthorityRejected)?;
 
@@ -1844,6 +1847,8 @@ pub(crate) fn prepare_ordinary_boot_root_exit_d90<
         cause,
         actor,
         status,
+        #[cfg(feature = "c4-memory-import")]
+        None,
     )
 }
 
@@ -1917,6 +1922,8 @@ pub(crate) fn prepare_ordinary_boot_root_ready_failed_d90<
         TerminationCause::InitializationFailed,
         TerminationActor::ProcessSelf,
         u64::from(status),
+        #[cfg(feature = "c4-memory-import")]
+        None,
     )
 }
 
@@ -2445,6 +2452,10 @@ fn mm_d90_attachment(
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 #[inline(never)]
 pub(crate) fn prepare_boot_mm_exit_d90<
+    const B: usize,
+    const BYTES: usize,
+    const D: usize,
+    const DA: usize,
     const PROCESSES: usize,
     const THREADS: usize,
     const PERMITS: usize,
@@ -2471,6 +2482,7 @@ pub(crate) fn prepare_boot_mm_exit_d90<
         VM_POOL,
     >,
     memory_control: &MemoryControlAuthority,
+    objects: &crate::objects::ObjectAuthority<B, BYTES, D, DA>,
     handoff: &BootMemoryHandoffAuthority,
     endpoints: &EndpointAuthority<
         '_,
@@ -2501,6 +2513,23 @@ pub(crate) fn prepare_boot_mm_exit_d90<
     let control_fact = ledger
         .retained_mm_memory_control_fact()
         .map_err(BootRootExitError::LedgerRejected)?;
+    #[cfg(feature = "c4-memory-import")]
+    let source_coverage = if actor == TerminationActor::Kernel
+        && matches!(cause, TerminationCause::Fault | TerminationCause::Killed)
+    {
+        memory_control
+            .prepare_source_mm_death(
+                objects,
+                control_fact,
+                ledger_plan.replay_termination().is_some(),
+                lifecycle
+                    .process_handle_table(process)
+                    .map_err(BootRootExitError::AuthorityRejected)?,
+            )
+            .map_err(BootRootExitError::AuthorityRejected)?
+    } else {
+        None
+    };
     let root = prepare_started_boot_root_d90_core(
         ledger,
         lifecycle,
@@ -2511,6 +2540,8 @@ pub(crate) fn prepare_boot_mm_exit_d90<
         cause,
         actor,
         status,
+        #[cfg(feature = "c4-memory-import")]
+        source_coverage,
     )?;
     if control_fact.start().process != root.root().process()
         || control_fact.start().address_space != root.root().address_space()
@@ -2616,6 +2647,8 @@ pub(crate) fn prepare_pre_ready_boot_mm_exit_d90<
         cause,
         actor,
         status,
+        #[cfg(feature = "c4-memory-import")]
+        None,
     )?;
     let armed = handoff
         .armed_fact(
@@ -2646,6 +2679,10 @@ pub(crate) fn prepare_pre_ready_boot_mm_exit_d90<
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 #[inline(never)]
 pub(crate) fn revalidate_boot_mm_d90<
+    const B: usize,
+    const BYTES: usize,
+    const D: usize,
+    const DA: usize,
     const PROCESSES: usize,
     const THREADS: usize,
     const PERMITS: usize,
@@ -2672,6 +2709,7 @@ pub(crate) fn revalidate_boot_mm_d90<
         VM_POOL,
     >,
     memory_control: &MemoryControlAuthority,
+    objects: &crate::objects::ObjectAuthority<B, BYTES, D, DA>,
     handoff: &BootMemoryHandoffAuthority,
     endpoints: &EndpointAuthority<
         '_,
@@ -2687,6 +2725,24 @@ pub(crate) fn revalidate_boot_mm_d90<
     revalidate_ordinary_boot_root_d90(ledger, lifecycle, endpoints, fault, &prepared.root)?;
     match &prepared.control {
         PreparedMmControlD90::Ready { fact, .. } => {
+            #[cfg(feature = "c4-memory-import")]
+            if let Some(expected) = prepared.root.lifecycle.source_coverage() {
+                let actual = memory_control
+                    .prepare_source_mm_death(
+                        objects,
+                        *fact,
+                        prepared.root.is_replay(),
+                        lifecycle
+                            .process_handle_table(fact.start().process)
+                            .map_err(BootRootExitError::AuthorityRejected)?,
+                    )
+                    .map_err(BootRootExitError::AuthorityRejected)?;
+                if actual.as_ref() != Some(expected) {
+                    return Err(BootRootExitError::AuthorityRejected(
+                        KernelStatus::StalePermit,
+                    ));
+                }
+            }
             if ledger
                 .retained_mm_memory_control_fact()
                 .map_err(BootRootExitError::LedgerRejected)?
@@ -2736,6 +2792,10 @@ pub(crate) fn revalidate_boot_mm_d90<
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 #[inline(never)]
 pub(crate) fn commit_prevalidated_boot_mm_d90<
+    const B: usize,
+    const BYTES: usize,
+    const D: usize,
+    const DA: usize,
     const PROCESSES: usize,
     const THREADS: usize,
     const PERMITS: usize,
@@ -2762,6 +2822,7 @@ pub(crate) fn commit_prevalidated_boot_mm_d90<
         VM_POOL,
     >,
     memory_control: &mut MemoryControlAuthority,
+    objects: &mut crate::objects::ObjectAuthority<B, BYTES, D, DA>,
     endpoints: &mut EndpointAuthority<
         '_,
         ENDPOINTS,
@@ -2773,6 +2834,10 @@ pub(crate) fn commit_prevalidated_boot_mm_d90<
     fault: &mut FaultDispatchAuthority<THREADS, ADDRESS_SPACES, MAX_LAYOUT_MAPPINGS>,
     prepared: PreparedBootMmD90<THREADS, ENDPOINTS, WAIT_THREADS>,
 ) -> BootGenerationWaitCommit<TerminationFact, WAIT_THREADS> {
+    #[cfg(feature = "c4-memory-import")]
+    if let Some(coverage) = prepared.root.lifecycle.source_coverage() {
+        objects.commit_source_mm_death(coverage);
+    }
     let PreparedBootMmD90 { root, control } = prepared;
     // Prepared control already rejects runtime operations. Its exact binding and the Armed
     // handoff remain retained for typed reclaim; Ready control alone crosses into Revoking.
@@ -2782,7 +2847,10 @@ pub(crate) fn commit_prevalidated_boot_mm_d90<
     {
         memory_control.commit_begin_revocation(plan);
     }
-    commit_prevalidated_ordinary_boot_root_d90(ledger, lifecycle, endpoints, fault, root)
+    let commit = commit_prevalidated_ordinary_boot_root_d90(ledger, lifecycle, endpoints, fault, root);
+    #[cfg(feature = "c4-memory-import")]
+    objects.source_business_owner_terminated(commit.value());
+    commit
 }
 
 /// In-place counterpart for the formal MM terminal continuation. The caller must have
@@ -2791,6 +2859,10 @@ pub(crate) fn commit_prevalidated_boot_mm_d90<
 /// aggregate through the continuation stack.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(crate) unsafe fn commit_prevalidated_boot_mm_d90_in_place<
+    const B: usize,
+    const BYTES: usize,
+    const D: usize,
+    const DA: usize,
     const PROCESSES: usize,
     const THREADS: usize,
     const PERMITS: usize,
@@ -2817,6 +2889,7 @@ pub(crate) unsafe fn commit_prevalidated_boot_mm_d90_in_place<
         VM_POOL,
     >,
     memory_control: &mut MemoryControlAuthority,
+    objects: &mut crate::objects::ObjectAuthority<B, BYTES, D, DA>,
     endpoints: &mut EndpointAuthority<
         '_,
         ENDPOINTS,
@@ -2828,6 +2901,12 @@ pub(crate) unsafe fn commit_prevalidated_boot_mm_d90_in_place<
     fault: &mut FaultDispatchAuthority<THREADS, ADDRESS_SPACES, MAX_LAYOUT_MAPPINGS>,
     prepared: *mut PreparedBootMmD90<THREADS, ENDPOINTS, WAIT_THREADS>,
 ) {
+    #[cfg(feature = "c4-memory-import")]
+    let business_owner_fact = unsafe { &*prepared }.root.expected_fact();
+    #[cfg(feature = "c4-memory-import")]
+    if let Some(coverage) = unsafe { &*prepared }.root.lifecycle.source_coverage() {
+        objects.commit_source_mm_death(coverage);
+    }
     let control = unsafe { &*core::ptr::addr_of!((*prepared).control) };
     if let PreparedMmControlD90::Ready {
         plan: Some(plan), ..
@@ -2844,12 +2923,18 @@ pub(crate) unsafe fn commit_prevalidated_boot_mm_d90_in_place<
             core::ptr::addr_of_mut!((*prepared).root),
         );
     }
+    #[cfg(feature = "c4-memory-import")]
+    objects.source_business_owner_terminated(&business_owner_fact);
 }
 
 /// Revalidate and commit MM D90 under one mutation gate.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 #[inline(never)]
 pub(crate) fn commit_boot_mm_d90<
+    const B: usize,
+    const BYTES: usize,
+    const D: usize,
+    const DA: usize,
     const PROCESSES: usize,
     const THREADS: usize,
     const PERMITS: usize,
@@ -2876,6 +2961,7 @@ pub(crate) fn commit_boot_mm_d90<
         VM_POOL,
     >,
     memory_control: &mut MemoryControlAuthority,
+    objects: &mut crate::objects::ObjectAuthority<B, BYTES, D, DA>,
     handoff: &BootMemoryHandoffAuthority,
     endpoints: &mut EndpointAuthority<
         '_,
@@ -2892,6 +2978,7 @@ pub(crate) fn commit_boot_mm_d90<
         ledger,
         lifecycle,
         memory_control,
+        objects,
         handoff,
         endpoints,
         fault,
@@ -2901,6 +2988,7 @@ pub(crate) fn commit_boot_mm_d90<
         ledger,
         lifecycle,
         memory_control,
+        objects,
         endpoints,
         fault,
         prepared,
@@ -2910,6 +2998,10 @@ pub(crate) fn commit_boot_mm_d90<
 /// MM termination entry used by the production lifecycle dispatcher.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(crate) fn terminate_boot_mm<
+    const B: usize,
+    const BYTES: usize,
+    const D: usize,
+    const DA: usize,
     const PROCESSES: usize,
     const THREADS: usize,
     const PERMITS: usize,
@@ -2936,6 +3028,7 @@ pub(crate) fn terminate_boot_mm<
         VM_POOL,
     >,
     memory_control: &mut MemoryControlAuthority,
+    objects: &mut crate::objects::ObjectAuthority<B, BYTES, D, DA>,
     handoff: &BootMemoryHandoffAuthority,
     endpoints: &mut EndpointAuthority<
         '_,
@@ -2970,6 +3063,7 @@ pub(crate) fn terminate_boot_mm<
             ledger,
             lifecycle,
             memory_control,
+            objects,
             handoff,
             endpoints,
             fault,
@@ -2989,6 +3083,7 @@ pub(crate) fn terminate_boot_mm<
         ledger,
         lifecycle,
         memory_control,
+        objects,
         handoff,
         endpoints,
         fault,

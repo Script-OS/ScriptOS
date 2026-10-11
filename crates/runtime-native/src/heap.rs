@@ -5,10 +5,12 @@ use crate::trap::{KernelCallError, KernelCallSuccess, TrapCall};
 use core::{alloc::Layout, ptr::NonNull};
 use mem::{BackingAction, BackingChange, Heap, Stats};
 pub use mem::{Error as AllocatorError, Owner, Page, MAX_PAGES, PAGE};
-use shared::kernel_abi::{AbsoluteDeadline, RawHandle, VirtualLayoutReservationId};
+use shared::kernel_abi::{
+    AbsoluteDeadline, BulkBufferProfileKey, RawHandle, VirtualLayoutReservationId,
+};
 use shared::memory_service::{
-    MmAnonymousPageRange, MmAnonymousReservationSpec, MmSystemMemoryReply as Reply,
-    MmSystemMemoryRequest as Request,
+    MmAnonymousPageRange, MmAnonymousReservationSpec, MmSourceFactoryRequest,
+    MmSystemMemoryReply as Reply, MmSystemMemoryRequest as Request, MmSystemMemoryRequestId,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -226,6 +228,38 @@ impl<'a> NativeHeap<'a> {
         self.memory.pending_request()
     }
 
+    /// Acquire one machine-approved window through this same process MM stream. The heap
+    /// reservation and any live allocations remain unchanged. The caller owns the returned
+    /// Buffer after Completed and must validate its actual approved profile before use.
+    pub fn acquire_bulk_window(&mut self, profile_key: BulkBufferProfileKey) -> Result<(), Error> {
+        if !matches!(&self.storage, Storage::Active(heap) if heap.pending_change().is_none()) {
+            return Err(Error::WrongPhase);
+        }
+        let request = self.memory.next_request_id().map_err(Error::Memory)?;
+        self.memory
+            .begin(Request::AcquireBulkBufferWindow {
+                request,
+                profile_key,
+            })
+            .map_err(Error::Memory)
+    }
+
+    /// Start Source construction on this process's original MM stream. The producer must
+    /// retain its query Reply, checked allocation and Buffer until the same request completes.
+    /// Source operations do not prepare an anonymous backing change or alter the allocator.
+    pub fn begin_source_factory(
+        &mut self,
+        request: impl FnOnce(MmSystemMemoryRequestId) -> MmSourceFactoryRequest,
+    ) -> Result<(), Error> {
+        if !matches!(&self.storage, Storage::Active(heap) if heap.pending_change().is_none()) {
+            return Err(Error::WrongPhase);
+        }
+        let id = self.memory.next_request_id().map_err(Error::Memory)?;
+        self.memory
+            .begin(Request::SourceFactory(request(id)))
+            .map_err(Error::Memory)
+    }
+
     /// The authenticated query binding is active, and both the MM stream and local backing
     /// transition are idle. This observation alone does not classify an allocation failure.
     pub fn query_is_quiescent(&self) -> bool {
@@ -344,6 +378,18 @@ impl<'a> NativeHeap<'a> {
             return Ok(progress);
         };
         match (request, reply) {
+            (Request::SourceFactory(_), Reply::SourceFactory { .. }) => {
+                if !matches!(&self.storage, Storage::Active(heap) if heap.pending_change().is_none())
+                {
+                    return Err(Error::WrongPhase);
+                }
+            }
+            (Request::AcquireBulkBufferWindow { .. }, Reply::BulkBufferWindow { .. }) => {
+                if !matches!(&self.storage, Storage::Active(heap) if heap.pending_change().is_none())
+                {
+                    return Err(Error::WrongPhase);
+                }
+            }
             (Request::ReserveAnonymous { .. }, Reply::Reserved { reservation, gva }) => {
                 let Storage::Unreserved(pages) =
                     core::mem::replace(&mut self.storage, Storage::Invalid)

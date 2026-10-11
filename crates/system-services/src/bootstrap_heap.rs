@@ -296,7 +296,7 @@ pub unsafe fn decommit_empty_reporting(
 pub unsafe fn finish_pending_reporting(
     heap: &mut NativeHeap<'_>,
     execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
-) -> Result<(), DrivenHeapError> {
+) -> Result<MmSystemMemoryReply, DrivenHeapError> {
     let expected = heap.pending_request().ok_or(DrivenHeapError::Kernel(
         KernelCallError::NonCanonicalSuccess,
     ))?;
@@ -306,7 +306,7 @@ pub unsafe fn finish_pending_reporting(
                 if let MmSystemMemoryReply::Failed(status) = reply {
                     return Err(DrivenHeapError::Provider { request, status });
                 }
-                return Ok(());
+                return Ok(reply);
             }
             Ok(Progress::Completed { .. }) | Ok(Progress::Idle) => {
                 return Err(DrivenHeapError::Kernel(
@@ -330,7 +330,7 @@ pub unsafe fn finish_pending_reporting(
         if let MmSystemMemoryReply::Failed(status) = reply {
             return Err(DrivenHeapError::Provider { request, status });
         }
-        return Ok(());
+        return Ok(reply);
     }
     let step = heap.last_step();
     Err(DrivenHeapError::ProgressLimit {
@@ -353,7 +353,9 @@ pub unsafe fn finish_pending_with(
     heap: &mut NativeHeap<'_>,
     execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
 ) -> Result<(), KernelCallError> {
-    unsafe { finish_pending_reporting(heap, execute) }.map_err(|driven| driven.error())
+    unsafe { finish_pending_reporting(heap, execute) }
+        .map(|_| ())
+        .map_err(|driven| driven.error())
 }
 
 // A separate one-call terminal tail cannot spend another business attempt or replay.

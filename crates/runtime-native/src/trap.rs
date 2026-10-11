@@ -448,7 +448,7 @@ impl TrapCall {
             reply
                 .decode()
                 .is_none_or(|parts| parts.kind != shared::kernel_abi::HandleType::Reply)
-        }) || (request.descriptor_word_count() != 0 || guard.is_some())
+        }) || (request.descriptor_word_count() != 0 || request.attachment_count() != 0 || guard.is_some())
             != (descriptor != RawHandle::INVALID)
         {
             return Err(KernelStatus::InvalidDescriptor);
@@ -459,7 +459,7 @@ impl TrapCall {
             2,
             request.inline_words(),
             descriptor,
-            0,
+            request.attachment_count(),
             deadline,
         )
     }
@@ -901,6 +901,18 @@ impl TrapCall {
         })
     }
 
+    pub fn close_source(target: RawHandle) -> Result<Self, KernelStatus> {
+        require_handle_type(target, shared::kernel_abi::HandleType::Source)?;
+        Self::cap_invoke(CapInvokeRequest {
+            target,
+            control: CapInvokeControl::new(META_OPERATION_CLOSE, InvokeMode::Blocking, 0, 0)
+                .expect("Close(Source) fixed control is canonical"),
+            deadline: AbsoluteDeadline::new(0, 0),
+            inline_words: [0, 0],
+            descriptor: RawHandle::INVALID,
+        })
+    }
+
     pub fn narrow_system_launch_authority(
         issuer: RawHandle,
         descriptor: RawHandle,
@@ -991,6 +1003,18 @@ impl TrapCall {
             descriptor,
             deadline,
         )
+    }
+
+    pub fn memory_control_source_factory(
+        target: RawHandle,
+        descriptor: RawHandle,
+        deadline: AbsoluteDeadline,
+    ) -> Result<Self, KernelStatus> {
+        let operation = shared::kernel_abi::MEMORY_CONTROL_OPERATION_SOURCE_FACTORY;
+        if !is_memory_control_operation(operation) {
+            return Err(KernelStatus::UnsupportedOperation);
+        }
+        Self::memory_control_invoke(target, operation, descriptor, deadline)
     }
 
     /// Project one MM-selected device virtual range. `descriptor` must contain the exact

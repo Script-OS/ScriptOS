@@ -52,6 +52,17 @@ mod target_owner {
         instances: Vec<InstanceBinding>,
     }
 
+    /// One original business operation. Exact Source table entries stay here until the original
+    /// MM operation accepts their Move or the assembler's real D90 closes its table.
+    struct RuntimeLaunch {
+        operation: u64,
+        revision: u64,
+        instance: u64,
+        authority: shared::kernel_abi::RawHandle,
+        end: shared::kernel_abi::AbsoluteDeadline,
+        sources: Vec<Option<shared::kernel_abi::RawHandle>>,
+    }
+
     /// The sole local assembler's retained business state. Full records, source, checked related
     /// projections and their names stay together; a new Head never overwrites an old association.
     /// Grants, Process objects and leases remain in their original owners. In particular static
@@ -64,6 +75,8 @@ mod target_owner {
         next_instance: u64,
         assemblies: Vec<RuntimeAssembly>,
         current: Option<usize>,
+        next_launch: u64,
+        launches: Vec<RuntimeLaunch>,
     }
 
     /// One original-owner preflight, held across the real RawStore transaction. It reserves private
@@ -95,6 +108,8 @@ mod target_owner {
                 next_instance: 1,
                 assemblies: Vec::new(),
                 current: None,
+                next_launch: 1,
+                launches: Vec::new(),
             })
         }
 
@@ -335,6 +350,146 @@ mod target_owner {
             binding.authority = Some(authority);
             Ok(())
         }
+
+        /// Reserve all local custody before the first acquisition. A repeat cannot allocate a
+        /// new launch id or replace an operation that still holds its Source/MM custody.
+        pub fn begin_launch(
+            &mut self,
+            reference: shared::native_action::NativeTargetReference<'_>,
+            end: shared::kernel_abi::AbsoluteDeadline,
+        ) -> Result<u64, RuntimeError> {
+            if !end.is_well_formed() || end.clock_epoch == 0 {
+                return Err(RuntimeError::Target);
+            }
+            let target = self.target(reference)?;
+            let (revision, instance) = (target.assembly_revision, target.package_instance);
+            if self
+                .launches
+                .iter()
+                .any(|launch| launch.instance == instance)
+            {
+                return Err(RuntimeError::Target);
+            }
+            let assembly = self
+                .assemblies
+                .iter()
+                .find(|a| a.revision == revision)
+                .unwrap();
+            let binding = assembly
+                .instances
+                .iter()
+                .find(|i| i.name == instance)
+                .unwrap();
+            let selected = assembly.candidate.launch().ok_or(RuntimeError::Target)?;
+            if selected.instance != binding.index
+                || selected.sources.is_empty()
+                || selected.projection.is_empty()
+            {
+                return Err(RuntimeError::Target);
+            }
+            let authority = binding.authority.ok_or(RuntimeError::Target)?;
+            let next = self
+                .next_launch
+                .checked_add(1)
+                .ok_or(RuntimeError::Exhausted)?;
+            let mut sources = Vec::new();
+            sources
+                .try_reserve_exact(selected.sources.len())
+                .map_err(|_| RuntimeError::Capacity)?;
+            sources.resize(selected.sources.len(), None);
+            self.launches
+                .try_reserve(1)
+                .map_err(|_| RuntimeError::Capacity)?;
+            let operation = self.next_launch;
+            self.launches.push(RuntimeLaunch {
+                operation,
+                revision,
+                instance,
+                authority,
+                end,
+                sources,
+            });
+            self.next_launch = next;
+            Ok(operation)
+        }
+
+        pub fn launch_deadline(
+            &self,
+            operation: u64,
+        ) -> Result<shared::kernel_abi::AbsoluteDeadline, RuntimeError> {
+            self.launches
+                .iter()
+                .find(|l| l.operation == operation)
+                .map(|l| l.end)
+                .ok_or(RuntimeError::Target)
+        }
+
+        pub fn launch_source(
+            &self,
+            operation: u64,
+            index: usize,
+        ) -> Result<Option<shared::sealed_object::ContentBinding>, RuntimeError> {
+            let launch = self
+                .launches
+                .iter()
+                .find(|l| l.operation == operation)
+                .ok_or(RuntimeError::Target)?;
+            let assembly = self
+                .assemblies
+                .iter()
+                .find(|a| a.revision == launch.revision)
+                .unwrap();
+            let binding = assembly
+                .instances
+                .iter()
+                .find(|i| i.name == launch.instance)
+                .unwrap();
+            if binding.authority != Some(launch.authority) {
+                return Err(RuntimeError::Target);
+            }
+            let selected = assembly.candidate.launch().ok_or(RuntimeError::Target)?;
+            if index == selected.sources.len() {
+                return Ok(None);
+            }
+            if launch
+                .sources
+                .get(index)
+                .ok_or(RuntimeError::Target)?
+                .is_some()
+            {
+                return Err(RuntimeError::Target);
+            }
+            Ok(Some(
+                *selected.sources.get(index).ok_or(RuntimeError::Target)?,
+            ))
+        }
+
+        pub fn retain_source(
+            &mut self,
+            operation: u64,
+            index: usize,
+            source: shared::kernel_abi::RawHandle,
+        ) -> Result<(), RuntimeError> {
+            self.launch_source(operation, index)?
+                .ok_or(RuntimeError::Target)?;
+            if !source
+                .decode()
+                .is_some_and(|p| p.kind == shared::kernel_abi::HandleType::Source)
+                || self
+                    .launches
+                    .iter()
+                    .any(|l| l.sources.iter().any(|s| *s == Some(source)))
+            {
+                return Err(RuntimeError::Target);
+            }
+            let launch = self
+                .launches
+                .iter_mut()
+                .find(|l| l.operation == operation)
+                .unwrap();
+            launch.sources[index] = Some(source);
+            Ok(())
+        }
     }
 
     /// Snapshot the canonical descriptor, use the actual machine issuer, then close only the owned
@@ -358,7 +513,13 @@ mod target_owner {
             runtime_native::trap::KernelCallSuccess,
             runtime_native::trap::KernelCallError,
         >,
-    ) -> Result<shared::kernel_abi::RawHandle, runtime_native::trap::KernelCallError> {
+    ) -> Result<
+        (
+            shared::kernel_abi::RawHandle,
+            shared::kernel_abi::AbsoluteDeadline,
+        ),
+        runtime_native::trap::KernelCallError,
+    > {
         use runtime_native::trap::{
             ControlBufferSnapshot, KernelCallError, SystemLaunchNarrowResult, TrapCall,
         };
@@ -391,7 +552,7 @@ mod target_owner {
             TrapCall::close_control_buffer(snapshot.handle()).map_err(KernelCallError::Kernel)?,
         )?
         .expect_empty()?;
-        Ok(result?.authority())
+        Ok((result?.authority(), end))
     }
 
     impl PreparedRuntimeAssembly<'_> {
@@ -516,6 +677,63 @@ mod target_owner {
             wrong = r;
             wrong.action.name = "missing";
             assert_eq!(o.target(wrong), Err(RuntimeError::Target));
+        }
+
+        #[test]
+        fn original_launch_retains_checked_sources_and_cannot_be_replaced_or_duplicated() {
+            let mut o = owner();
+            let c = candidate(19);
+            let expected = c.launch().unwrap().sources.clone();
+            assert!(c.launch().unwrap().projection.starts_with(b"SOSNLDP2"));
+            assert!(!expected.is_empty());
+            let r = publish(&mut o, c, None, false);
+            assert_eq!(
+                o.begin_launch(r, AbsoluteDeadline::new(1000, 1)),
+                Err(RuntimeError::Target)
+            );
+            assert_eq!(o.next_launch, 1);
+            let authority = RawHandle::new(77, 1, HandleType::LaunchAuthority).unwrap();
+            o.bind_authority(r, authority).unwrap();
+            let operation = o.begin_launch(r, AbsoluteDeadline::new(1000, 1)).unwrap();
+            assert_eq!(operation, 1);
+            assert_eq!(
+                o.launch_deadline(operation),
+                Ok(AbsoluteDeadline::new(1000, 1))
+            );
+            assert_eq!(
+                o.begin_launch(r, AbsoluteDeadline::new(1000, 1)),
+                Err(RuntimeError::Target)
+            );
+            assert_eq!(o.next_launch, 2);
+            for (index, content) in expected.iter().enumerate() {
+                assert_eq!(o.launch_source(operation, index), Ok(Some(*content)));
+                let wrong = RawHandle::new(100 + index as u32, 1, HandleType::Buffer).unwrap();
+                assert_eq!(
+                    o.retain_source(operation, index, wrong),
+                    Err(RuntimeError::Target)
+                );
+                let source = RawHandle::new(100 + index as u32, 1, HandleType::Source).unwrap();
+                o.retain_source(operation, index, source).unwrap();
+                assert_eq!(o.launch_source(operation, index), Err(RuntimeError::Target));
+                assert_eq!(
+                    o.retain_source(operation, index, source),
+                    Err(RuntimeError::Target)
+                );
+            }
+            assert_eq!(o.launch_source(operation, expected.len()), Ok(None));
+            assert_eq!(
+                o.launch_source(operation, expected.len() + 1),
+                Err(RuntimeError::Target)
+            );
+            assert_eq!(o.launch_source(operation + 1, 0), Err(RuntimeError::Target));
+            let held = o.launches[0].sources.clone(); // Values only; no actual test capability owner.
+            publish(&mut o, candidate(19), None, false);
+            assert_eq!(o.launches.len(), 1);
+            assert_eq!(o.launches[0].sources, held);
+            assert_eq!(
+                o.begin_launch(r, AbsoluteDeadline::new(1000, 1)),
+                Err(RuntimeError::Target)
+            );
         }
 
         #[test]
@@ -666,7 +884,7 @@ mod target_owner {
                     })
                 };
                 if fail_at.is_none() {
-                    assert_eq!(result, Ok(child));
+                    assert_eq!(result, Ok((child, AbsoluteDeadline::new(1000, 1))));
                 } else {
                     assert!(result.is_err());
                 }

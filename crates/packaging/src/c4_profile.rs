@@ -1437,13 +1437,13 @@ mod tests {
     }
 
     #[test]
-    fn c4_mm_policy_carries_only_canonical_anonymous_range_descriptors() {
+    fn c4_mm_policy_keeps_anonymous_control_and_source_window_shapes_exact() {
         use shared::invocation_policy::BulkTerminalDisposition;
         use shared::kernel_abi::{InvokeMode, OperationId};
         let c3 = qemu_virt_m1_c3::MM_SYSTEM_MEMORY_ENDPOINT_POLICY.rules;
         let c4 = qemu_virt_m1_c3::C4_MM_SYSTEM_MEMORY_ENDPOINT_POLICY.rules;
         assert_eq!(c3.len(), 4);
-        assert_eq!(c4.len(), 8);
+        assert_eq!(c4.len(), 13);
         for (index, rule) in c4.iter().enumerate() {
             assert_eq!(rule.operation, OperationId(index as u32 + 1));
             assert_eq!(rule.mode, InvokeMode::Start);
@@ -1451,7 +1451,7 @@ mod tests {
                 (rule.minimum_inline_words, rule.maximum_inline_words),
                 (2, 2)
             );
-            let descriptor_words = if matches!(rule.operation.0, 6 | 7) {
+            let descriptor_words = if matches!(rule.operation.0, 6 | 7 | 10) {
                 2
             } else {
                 0
@@ -1460,10 +1460,18 @@ mod tests {
                 (rule.minimum_descriptor_words, rule.maximum_descriptor_words),
                 (descriptor_words, descriptor_words)
             );
-            assert_eq!(rule.attachment_count, 0);
+            assert_eq!(rule.attachment_count, u8::from(matches!(rule.operation.0, 9 | 10)));
+            if rule.attachment_count == 1 {
+                assert_eq!(rule.attachments[0].kind, shared::kernel_abi::HandleType::Buffer);
+                assert_eq!(rule.attachments[0].transfer_modes, shared::invocation_policy::InvocationTransferModeSet::BORROW);
+                assert_eq!(rule.attachments[0].maximum_rights, shared::kernel_abi::BUFFER_RIGHT_READ);
+                assert_eq!(rule.attachments[0].maximum_operation_budget, u64::from(rule.operation.0 == 10));
+                assert_eq!(rule.attachments[0].maximum_delegation_depth, 0);
+            }
             assert_eq!(
                 rule.decision.bulk_terminal_disposition,
-                BulkTerminalDisposition::NoBulk
+                if rule.operation.0 == 10 { BulkTerminalDisposition::ReturnOnAnyTerminal }
+                else { BulkTerminalDisposition::NoBulk }
             );
             assert_eq!(rule.decision.per_origin_outstanding_limit, 1);
         }

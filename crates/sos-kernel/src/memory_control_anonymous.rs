@@ -22,6 +22,41 @@ use shared::{
 
 pub(super) const ANONYMOUS_OPERATION_CAPACITY: usize = 128;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SourceNoOwner {
+    producer: crate::capability::SourceProducerKey,
+    virtual_operation: u64,
+    object: MemoryObjectIdentity,
+    mapping_id: u64,
+}
+
+impl SourceNoOwner {
+    fn key(active: ActiveMemoryControlFact, request: shared::memory_control_source::MemoryControlSourceRequest) -> Self {
+        Self {
+            producer: crate::capability::SourceProducerKey {
+                boot_generation: active.generation().raw(), control: active.object(),
+                control_epoch: active.control_epoch(), process: active.start().process,
+                lifecycle_epoch: active.start().lifecycle_epoch.raw(), operation_id: request.residency_operation,
+            },
+            virtual_operation: request.virtual_operation, object: request.object, mapping_id: request.mapping_id,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SourcePending {
+    Preparing(crate::objects::SourceId),
+    // One exact consumed negative outcome in the original namespace. This has no backing,
+    // Source or fee owner; an absent lookup or a consumed prefix cannot construct it.
+    NoOwner(SourceNoOwner),
+}
+
+impl SourcePending {
+    fn source_id(self) -> Option<crate::objects::SourceId> {
+        match self { Self::Preparing(id) => Some(id), Self::NoOwner(_) => None }
+    }
+}
+
 /// Sealed namespace and its consumed identifier bounds. Parent/child limits remain in HS/MM.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct AnonymousImportBinding {
@@ -33,6 +68,8 @@ pub(super) struct AnonymousImportBinding {
     object_generation: u32,
     next_mapping_id: u64,
     last_operation_id: u64,
+    // Original namespace outcome: a preparing Source pointer or exact consumed absence.
+    pending_source: Option<SourcePending>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -475,6 +512,11 @@ impl MemoryControlAuthority {
         Ok(())
     }
 
+    pub(super) fn source_prepare_pending(&self) -> bool {
+        self.anonymous_import
+            .is_some_and(|binding| binding.pending_source.and_then(SourcePending::source_id).is_some())
+    }
+
     pub(super) fn anonymous_exit_complete(&self) -> bool {
         self.anonymous_operations.iter().all(Option::is_none)
     }
@@ -723,6 +765,7 @@ impl MemoryControlAuthority {
             object_generation,
             next_mapping_id: first_mapping_id,
             last_operation_id: 0,
+            pending_source: None,
         };
         match self.anonymous_import {
             Some(old) if old != binding => Err(KernelStatus::StalePermit),
@@ -731,6 +774,573 @@ impl MemoryControlAuthority {
                 Ok(())
             }
         }
+    }
+
+    /// Reserve the original namespace and real MM table before the Source owner reaches HS.
+    /// Private physical-owner fixture seam. It has no Native business journal and cannot
+    /// dispatch the public factory; production birth uses the fully preflighted ACK fence.
+    #[cfg(test)]
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn reserve_source_producer<
+        const B: usize,
+        const BYTES: usize,
+        const D: usize,
+        const DA: usize,
+        const P: usize,
+        const T: usize,
+        const L: usize,
+        const H: usize,
+        const A: usize,
+        const U: usize,
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<H>,
+        const VM: usize,
+    >(
+        &mut self,
+        active: ActiveMemoryControlFact,
+        lifecycle: &mut StartCommitAuthority<P, T, L, H, A, U, PUB, VM>,
+        objects: &mut crate::objects::ObjectAuthority<B, BYTES, D, DA>,
+        creation: crate::objects::SourceCreation,
+        workspace: WorkspaceResourceIdentity,
+        validate_active: impl FnOnce(ActiveMemoryControlFact) -> Result<(), KernelStatus>,
+    ) -> Result<crate::objects::SourceId, KernelStatus> {
+        if self.active_fact(active.object(), active.start())? != active
+            || lifecycle.start_fact(active.start().process)? != active.start()
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        validate_active(active)?;
+        creation.validate()?;
+        let expected = crate::capability::SourceProducerKey {
+            boot_generation: active.generation().raw(),
+            control: active.object(),
+            control_epoch: active.control_epoch(),
+            process: active.start().process,
+            lifecycle_epoch: active.start().lifecycle_epoch.raw(),
+            operation_id: creation.residency.operation_id,
+        };
+        if creation.producer != expected {
+            return Err(KernelStatus::StalePermit);
+        }
+        // Exact replay uses the first owner's token; it neither consumes bounds nor reserves
+        // another table slot. A drifted/closed original record cannot restart provisioning.
+        if let Some(id) = objects.find_source_creation(creation)? {
+            return Ok(id);
+        }
+        let binding = self.anonymous_import.ok_or(KernelStatus::WrongState)?;
+        let virtual_request = creation.virtual_reservation;
+        if virtual_request.workspace != workspace
+            || virtual_request.machine_policy_epoch != binding.machine_policy_epoch
+            || virtual_request.logical_workspace_id != binding.workspace_id
+            || virtual_request.logical_workspace_generation != binding.workspace_generation
+            || virtual_request.operation_id <= binding.last_operation_id
+            || virtual_request.operation_id.checked_add(1) != Some(creation.residency.operation_id)
+            || u64::from(virtual_request.object.slot) < binding.next_object_slot
+            || virtual_request.object.generation != binding.object_generation
+            || virtual_request.mapping.id < binding.next_mapping_id
+            || virtual_request.mapping.id >= 1 << 32
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        if binding.pending_source.and_then(SourcePending::source_id).is_some()
+            || self
+                .anonymous_operations
+                .iter()
+                .flatten()
+                .any(|op| matches!(op.phase, AnonymousPhase::PreparePending { .. }))
+        {
+            return Err(KernelStatus::WouldBlock);
+        }
+        // Resolve the sole real Process table through its lifecycle/publication owner. A caller
+        // cannot supply an isomorphic scratch table and route the original producer token to it.
+        let table = lifecycle.live_handles(expected.process)?;
+        let reservation = table.reserve_source_handle(expected)?;
+        let id = match objects.begin_source(creation, reservation) {
+            Ok(id) => id,
+            Err((status, reservation)) => {
+                table.cancel_source_handle_reservation(reservation);
+                return Err(status);
+            }
+        };
+        // These are the same imported consumed bounds used by anonymous admission. Capacity
+        // and all validations precede this infallible metadata commit; no physical effect yet.
+        let bounds = self.anonymous_import.as_mut().unwrap();
+        bounds.last_operation_id = creation.residency.operation_id;
+        bounds.next_object_slot = u64::from(virtual_request.object.slot) + 1;
+        bounds.next_mapping_id = virtual_request.mapping.id + 1;
+        bounds.pending_source = Some(SourcePending::Preparing(id));
+        Ok(id)
+    }
+
+    /// The production caller authenticates the live grant, execution and original Package
+    /// Invocation under this same gate; an Active fact or caller-supplied key alone is no grant.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn reserve_source_factory_producer<
+        const B: usize,
+        const BYTES: usize,
+        const D: usize,
+        const DA: usize,
+        const P: usize,
+        const T: usize,
+        const L: usize,
+        const H: usize,
+        const A: usize,
+        const U: usize,
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<H>,
+        const VM: usize,
+    >(
+        &mut self,
+        active: ActiveMemoryControlFact,
+        lifecycle: &mut StartCommitAuthority<P, T, L, H, A, U, PUB, VM>,
+        objects: &mut crate::objects::ObjectAuthority<B, BYTES, D, DA>,
+        creation: crate::objects::SourceCreation,
+        workspace: WorkspaceResourceIdentity,
+        validate_active: impl FnOnce(ActiveMemoryControlFact) -> Result<(), KernelStatus>,
+    ) -> Result<crate::objects::SourceId, KernelStatus> {
+        if self.active_fact(active.object(), active.start())? != active
+            || lifecycle.start_fact(active.start().process)? != active.start()
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        validate_active(active)?;
+        creation.validate()?;
+        let expected = crate::capability::SourceProducerKey {
+            boot_generation: active.generation().raw(),
+            control: active.object(),
+            control_epoch: active.control_epoch(),
+            process: active.start().process,
+            lifecycle_epoch: active.start().lifecycle_epoch.raw(),
+            operation_id: creation.residency.operation_id,
+        };
+        if creation.producer != expected {
+            return Err(KernelStatus::StalePermit);
+        }
+        // Exact replay uses the first owner's token; it neither consumes bounds nor reserves
+        // another table slot. A drifted/closed original record cannot restart provisioning.
+        if let Some(id) = objects.find_source_creation(creation)? {
+            return Ok(id);
+        }
+        let binding = self.anonymous_import.ok_or(KernelStatus::WrongState)?;
+        let virtual_request = creation.virtual_reservation;
+        if virtual_request.workspace != workspace
+            || virtual_request.machine_policy_epoch != binding.machine_policy_epoch
+            || virtual_request.logical_workspace_id != binding.workspace_id
+            || virtual_request.logical_workspace_generation != binding.workspace_generation
+            || virtual_request.operation_id <= binding.last_operation_id
+            || virtual_request.operation_id.checked_add(1) != Some(creation.residency.operation_id)
+            || u64::from(virtual_request.object.slot) < binding.next_object_slot
+            || virtual_request.object.generation != binding.object_generation
+            || virtual_request.mapping.id < binding.next_mapping_id
+            || virtual_request.mapping.id >= 1 << 32
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        if binding.pending_source.and_then(SourcePending::source_id).is_some()
+            || self
+                .anonymous_operations
+                .iter()
+                .flatten()
+                .any(|op| matches!(op.phase, AnonymousPhase::PreparePending { .. }))
+        {
+            return Err(KernelStatus::WouldBlock);
+        }
+        // Resolve the sole real Process table through its lifecycle/publication owner. A caller
+        // cannot supply an isomorphic scratch table and route the original producer token to it.
+        let table = lifecycle.live_handles(expected.process)?;
+        let prepared = objects.prepare_source_factory_birth(creation, table)?;
+        objects.revalidate_source_factory_birth(table, &prepared)?;
+        let id = objects.commit_source_factory_birth(table, prepared);
+        // These are the same imported consumed bounds used by anonymous admission. Capacity
+        // and all validations precede this infallible metadata commit; no physical effect yet.
+        let bounds = self.anonymous_import.as_mut().unwrap();
+        bounds.last_operation_id = creation.residency.operation_id;
+        bounds.next_object_slot = u64::from(virtual_request.object.slot) + 1;
+        bounds.next_mapping_id = virtual_request.mapping.id + 1;
+        bounds.pending_source = Some(SourcePending::Preparing(id));
+        Ok(id)
+    }
+
+    /// Recovery resolves the original producer and namespace tuple, including Closed. None
+    /// here is only a lookup result: it is never an Unallocated receipt or a fee refund.
+    pub(crate) fn lookup_source_factory<const B: usize, const BYTES: usize, const D: usize, const DA: usize>(
+        &self,
+        active: ActiveMemoryControlFact,
+        objects: &crate::objects::ObjectAuthority<B, BYTES, D, DA>,
+        request: shared::memory_control_source::MemoryControlSourceRequest,
+    ) -> Result<Option<crate::objects::SourceId>, KernelStatus> {
+        request.validate()?;
+        if self.active_fact(active.object(), active.start())? != active {
+            return Err(KernelStatus::StalePermit);
+        }
+        let expected = crate::capability::SourceProducerKey {
+            boot_generation: active.generation().raw(),
+            control: active.object(),
+            control_epoch: active.control_epoch(),
+            process: active.start().process,
+            lifecycle_epoch: active.start().lifecycle_epoch.raw(),
+            operation_id: request.residency_operation,
+        };
+        let id = if request.source_identity != 0 {
+            Some(crate::objects::SourceId::from_identity(request.source_identity)?)
+        } else {
+            objects.find_source_factory_producer(expected)?
+        };
+        let Some(id) = id else { return Ok(None); };
+        let creation = objects.source_creation(id)?;
+        if creation.producer != expected
+            || creation.virtual_reservation.operation_id != request.virtual_operation
+            || creation.residency.object != request.object
+            || creation.residency.mapping.id != request.mapping_id
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        self.validate_source_producer_admission(objects, id)?;
+        Ok(Some(id))
+    }
+
+    /// A missing owner does not sign a negative result. Only this namespace's exact committed
+    /// Cancel outcome does; it remains replayable through unrelated namespace admissions.
+    pub(crate) fn source_no_owner_receipt<const B: usize, const BYTES: usize, const D: usize, const DA: usize>(
+        &self,
+        active: ActiveMemoryControlFact,
+        objects: &crate::objects::ObjectAuthority<B, BYTES, D, DA>,
+        request: shared::memory_control_source::MemoryControlSourceRequest,
+    ) -> Result<bool, KernelStatus> {
+        if self.lookup_source_factory(active, objects, request)?.is_some() {
+            return Ok(false);
+        }
+        let binding = self.anonymous_import.ok_or(KernelStatus::WrongState)?;
+        Ok(binding.pending_source == Some(SourcePending::NoOwner(SourceNoOwner::key(active, request))))
+    }
+
+    /// The actual dispatcher first authenticates the current MM grant/execution and its
+    /// cancellation admission under the same mutation gate. Cancel consumes an absent tuple;
+    /// Query never does. No Source, handle reservation, backing or fee owner is allocated.
+    pub(crate) fn consume_source_absence<const B: usize, const BYTES: usize, const D: usize, const DA: usize>(
+        &mut self,
+        active: ActiveMemoryControlFact,
+        objects: &crate::objects::ObjectAuthority<B, BYTES, D, DA>,
+        request: shared::memory_control_source::MemoryControlSourceRequest,
+        validate_admission: impl FnOnce(ActiveMemoryControlFact) -> Result<(), KernelStatus>,
+    ) -> Result<(), KernelStatus> {
+        request.validate()?;
+        if request.action != shared::memory_control_source::MemoryControlSourceAction::Cancel
+            || request.source_identity != 0
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        validate_admission(active)?;
+        if self.source_no_owner_receipt(active, objects, request)? {
+            return Ok(());
+        }
+        if self.lookup_source_factory(active, objects, request)?.is_some() {
+            return Err(KernelStatus::WrongState);
+        }
+        let binding = self.anonymous_import.ok_or(KernelStatus::WrongState)?;
+        if request.virtual_operation <= binding.last_operation_id
+            || u64::from(request.object.slot) < binding.next_object_slot
+            || request.object.generation != binding.object_generation
+            || request.mapping_id < binding.next_mapping_id
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        if binding.pending_source.and_then(SourcePending::source_id).is_some()
+            || self.anonymous_operations.iter().flatten()
+                .any(|op| matches!(op.phase, AnonymousPhase::PreparePending { .. }))
+        {
+            return Err(KernelStatus::WouldBlock);
+        }
+        let key = SourceNoOwner::key(active, request);
+        objects.validate_source_factory_admission_order(key.producer)?;
+        // All checks precede the original consumed-bounds commit. A subsequent admitted
+        // positive or negative tuple can replace this tag; rejected requests preserve it.
+        let bounds = self.anonymous_import.as_mut().unwrap();
+        bounds.last_operation_id = request.residency_operation;
+        bounds.next_object_slot = u64::from(request.object.slot) + 1;
+        bounds.next_mapping_id = request.mapping_id + 1;
+        bounds.pending_source = Some(SourcePending::NoOwner(key));
+        Ok(())
+    }
+
+    /// Called after every original Source drive, including unknown/NotSent/absence outcomes.
+    /// Only the real custody state can remove the pointer; elapsed time or a reply cannot.
+    pub(crate) fn settle_source_prepare_barrier<
+        const B: usize,
+        const BYTES: usize,
+        const D: usize,
+        const DA: usize,
+    >(
+        &mut self,
+        objects: &crate::objects::ObjectAuthority<B, BYTES, D, DA>,
+        id: crate::objects::SourceId,
+    ) -> Result<(), KernelStatus> {
+        let binding = self
+            .anonymous_import
+            .as_mut()
+            .ok_or(KernelStatus::WrongState)?;
+        if binding.pending_source == Some(SourcePending::Preparing(id))
+            && !objects.source_prepare_may_be_absent(id)?
+        {
+            binding.pending_source = None;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn validate_source_producer_admission<
+        const B: usize,
+        const BYTES: usize,
+        const D: usize,
+        const DA: usize,
+    >(
+        &self,
+        objects: &crate::objects::ObjectAuthority<B, BYTES, D, DA>,
+        id: crate::objects::SourceId,
+    ) -> Result<(), KernelStatus> {
+        let binding = self.anonymous_import.ok_or(KernelStatus::WrongState)?;
+        let creation = objects.source_creation(id)?;
+        let request = creation.residency;
+        if request.machine_policy_epoch != binding.machine_policy_epoch
+            || request.logical_workspace_id != binding.workspace_id
+            || request.logical_workspace_generation != binding.workspace_generation
+            || request.operation_id > binding.last_operation_id
+            || u64::from(request.object.slot) >= binding.next_object_slot
+            || request.object.generation != binding.object_generation
+            || request.mapping.id >= binding.next_mapping_id
+            || (objects.source_prepare_may_be_absent(id)?
+                && binding.pending_source != Some(SourcePending::Preparing(id)))
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok(())
+    }
+
+    /// Construct HS requests from the sealed import and the authenticated Package content.
+    /// Selectors do not replace policy/workspace/epoch facts from the original namespace.
+    pub(crate) fn source_factory_creation(
+        &self,
+        active: ActiveMemoryControlFact,
+        request: shared::memory_control_source::MemoryControlSourceRequest,
+        keeper: crate::objects::PackageKeeper,
+        workspace: WorkspaceResourceIdentity,
+        content: shared::sealed_object::ContentBinding,
+    ) -> Result<crate::objects::SourceCreation, KernelStatus> {
+        request.validate()?;
+        if request.action != shared::memory_control_source::MemoryControlSourceAction::Begin
+            || self.active_fact(active.object(), active.start())? != active
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let binding = self.anonymous_import.ok_or(KernelStatus::WrongState)?;
+        let virtual_reservation = MemoryOperationRequest {
+            operation_id: request.virtual_operation,
+            machine_policy_epoch: binding.machine_policy_epoch,
+            boot_generation: active.generation().raw(),
+            logical_workspace_id: binding.workspace_id,
+            logical_workspace_generation: binding.workspace_generation,
+            workspace, object: request.object,
+            mapping: MappingIdentity { id: request.mapping_id, epoch: 1 },
+            range: PageRange { base_page: 0, page_count: content.page_count() },
+            method: MemoryMethod::VirtualReserve { guard_low_pages: 0, guard_high_pages: 0 },
+        };
+        let creation = crate::objects::SourceCreation {
+            producer: SourceNoOwner::key(active, request).producer,
+            keeper, content, virtual_reservation,
+            residency: MemoryOperationRequest {
+                operation_id: request.residency_operation,
+                method: MemoryMethod::CacheResident {
+                    execute: content.maximum_permissions & shared::sealed_object::PERMISSION_EXECUTE != 0,
+                },
+                ..virtual_reservation
+            },
+        };
+        creation.validate()?;
+        Ok(creation)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn source_creation_for_test(
+        &self,
+        active: ActiveMemoryControlFact,
+        keeper: crate::objects::PackageKeeper,
+        workspace: WorkspaceResourceIdentity,
+        content: shared::sealed_object::ContentBinding,
+    ) -> crate::objects::SourceCreation {
+        let binding = self.anonymous_import.unwrap();
+        let virtual_reservation = MemoryOperationRequest {
+            operation_id: binding.last_operation_id + 1,
+            machine_policy_epoch: binding.machine_policy_epoch,
+            boot_generation: active.generation().raw(),
+            logical_workspace_id: binding.workspace_id,
+            logical_workspace_generation: binding.workspace_generation,
+            workspace,
+            object: MemoryObjectIdentity {
+                slot: binding.next_object_slot as u32,
+                generation: binding.object_generation,
+            },
+            mapping: MappingIdentity {
+                id: binding.next_mapping_id,
+                epoch: 1,
+            },
+            range: PageRange {
+                base_page: 0,
+                page_count: content.page_count(),
+            },
+            method: MemoryMethod::VirtualReserve {
+                guard_low_pages: 0,
+                guard_high_pages: 0,
+            },
+        };
+        let residency = MemoryOperationRequest {
+            operation_id: virtual_reservation.operation_id + 1,
+            method: MemoryMethod::CacheResident { execute: false },
+            ..virtual_reservation
+        };
+        crate::objects::SourceCreation {
+            producer: crate::capability::SourceProducerKey {
+                boot_generation: active.generation().raw(),
+                control: active.object(),
+                control_epoch: active.control_epoch(),
+                process: active.start().process,
+                lifecycle_epoch: active.start().lifecycle_epoch.raw(),
+                operation_id: residency.operation_id,
+            },
+            keeper,
+            content,
+            virtual_reservation,
+            residency,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pending_source_for_test(&self) -> Option<crate::objects::SourceId> {
+        self.anonymous_import
+            .and_then(|binding| binding.pending_source.and_then(SourcePending::source_id))
+    }
+
+    /// Ready-MM death retains original Source ownership instead of interpreting an unknown
+    /// operation as released. The caller supplies the actual canonical lifecycle table.
+    pub(crate) fn prepare_source_mm_death<
+        const B: usize,
+        const BYTES: usize,
+        const D: usize,
+        const DA: usize,
+        const H: usize,
+    >(
+        &self,
+        objects: &crate::objects::ObjectAuthority<B, BYTES, D, DA>,
+        active: ActiveMemoryControlFact,
+        replay: bool,
+        table: &crate::capability::HandleTable<H>,
+    ) -> Result<Option<crate::objects::SourceD90Coverage>, KernelStatus> {
+        self.prepare_d90_revocation(active, replay)?;
+        objects.prepare_source_mm_death(active, table, |id| {
+            self.validate_source_producer_admission(objects, id)
+        })
+    }
+
+    pub(crate) fn validate_exited_source<
+        const B: usize,
+        const BYTES: usize,
+        const D: usize,
+        const DA: usize,
+    >(
+        &self,
+        objects: &crate::objects::ObjectAuthority<B, BYTES, D, DA>,
+        active: ActiveMemoryControlFact,
+        id: crate::objects::SourceId,
+    ) -> Result<crate::objects::SourceCreation, KernelStatus> {
+        self.prepare_d90_revocation(active, true)?;
+        self.validate_source_producer_admission(objects, id)?;
+        let creation = objects.source_creation(id)?;
+        let key = creation.producer;
+        if key.boot_generation != active.generation().raw()
+            || key.control != active.object()
+            || key.control_epoch != active.control_epoch()
+            || key.process != active.start().process
+            || key.lifecycle_epoch != active.start().lifecycle_epoch.raw()
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok(creation)
+    }
+
+    /// Only the original Revoking MM and its real D90 termination can consume this frozen
+    /// table reservation. All physical/table checks precede the unique token take.
+    pub(crate) fn cancel_exited_source_producer_reservation<
+        const B: usize,
+        const BYTES: usize,
+        const D: usize,
+        const DA: usize,
+        const P: usize,
+        const T: usize,
+        const L: usize,
+        const H: usize,
+        const A: usize,
+        const U: usize,
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<H>,
+        const VM: usize,
+    >(
+        &mut self,
+        lifecycle: &mut StartCommitAuthority<P, T, L, H, A, U, PUB, VM>,
+        objects: &mut crate::objects::ObjectAuthority<B, BYTES, D, DA>,
+        active: ActiveMemoryControlFact,
+        id: crate::objects::SourceId,
+    ) -> Result<(), KernelStatus> {
+        let creation = self.validate_exited_source(objects, active, id)?;
+        let termination = lifecycle.termination_fact(creation.producer.process)?;
+        if termination.lifecycle_epoch != active.start().lifecycle_epoch
+            || termination.address_space != Some(active.start().address_space)
+            || !matches!(termination.context.map(|context| context.subject),
+                Some(ExecutionSubject::BootRoot { generation, .. }) if generation == active.generation())
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let table = lifecycle.reclaim_table(creation.producer.process)?;
+        objects.preflight_cancelled_source_reservation(id, table)?;
+        if let Some(token) = objects.cancelled_source_reservation(id)? {
+            table.cancel_source_handle_reservation(token);
+        }
+        let binding = self.anonymous_import.as_mut().unwrap();
+        if binding.pending_source == Some(SourcePending::Preparing(id)) {
+            binding.pending_source = None;
+        }
+        Ok(())
+    }
+
+    /// Mechanical cancellation uses the retained original MM incarnation, including after
+    /// control withdrawal. It does not require the old creating Reply or deadline to stay live.
+    pub(crate) fn cancel_source_producer_reservation<
+        const B: usize,
+        const BYTES: usize,
+        const D: usize,
+        const DA: usize,
+        const P: usize,
+        const T: usize,
+        const L: usize,
+        const H: usize,
+        const A: usize,
+        const U: usize,
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<H>,
+        const VM: usize,
+    >(
+        &mut self,
+        lifecycle: &mut StartCommitAuthority<P, T, L, H, A, U, PUB, VM>,
+        objects: &mut crate::objects::ObjectAuthority<B, BYTES, D, DA>,
+        id: crate::objects::SourceId,
+    ) -> Result<(), KernelStatus> {
+        self.validate_source_producer_admission(objects, id)?;
+        let original = objects.source_creation(id)?.producer;
+        let table = lifecycle.live_handles(original.process)?;
+        objects.preflight_cancelled_source_reservation(id, table)?;
+        let binding = self.anonymous_import.as_mut().unwrap();
+        if let Some(token) = objects.cancelled_source_reservation(id)? {
+            table.cancel_source_handle_reservation(token);
+        }
+        // PhysicalClosed was proved before taking the token. Complete both original owners
+        // here so a death coordinator can retire Source without leaving a stale Prepare gate.
+        if binding.pending_source == Some(SourcePending::Preparing(id)) {
+            binding.pending_source = None;
+        }
+        Ok(())
     }
 
     /// The caller already has a terminal result. ACK retires replay storage only; it never
@@ -976,11 +1586,12 @@ impl MemoryControlAuthority {
                 return Err(KernelStatus::StalePermit);
             }
             // No later new Prepare may overtake a possibly absent earlier request at HS.
-            if self
-                .anonymous_operations
-                .iter()
-                .flatten()
-                .any(|op| matches!(op.phase, AnonymousPhase::PreparePending { .. }))
+            if binding.pending_source.and_then(SourcePending::source_id).is_some()
+                || self
+                    .anonymous_operations
+                    .iter()
+                    .flatten()
+                    .any(|op| matches!(op.phase, AnonymousPhase::PreparePending { .. }))
             {
                 return Err(KernelStatus::WouldBlock);
             }
@@ -1360,7 +1971,10 @@ impl MemoryControlAuthority {
             (
                 AnonymousPhase::PreparePending { uncertain, .. },
                 Err(WorkspaceMemoryExchangeFailure::Rejected(status)),
-            ) if !uncertain || status == WorkspaceMemoryStatus::ResourceExhausted => {
+            ) if crate::boot_resident_gateway::prepare_rejection_proves_absence(
+                uncertain, status,
+            ) =>
+            {
                 // HS Prepare checks exact journal identity BEFORE capacity. ResourceExhausted
                 // therefore proves absence even after Unknown. Generic Stale does not: the
                 // gateway also uses it for a changed workspace binding. Persist the tombstone

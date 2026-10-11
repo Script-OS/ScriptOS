@@ -390,6 +390,18 @@ fn serve_system_memory(
                     invoke_anonymous_memory_control(request, envelope.deadline)
                 })
                 .unwrap_or_else(|_| runtime_native::entry_contract_failure()),
+            #[cfg(feature = "c4-memory-import")]
+            Ok(MmSystemMemoryRequest::SourceFactory(request)) => registry
+                .handle_source_factory(envelope.current_sender, request, reply, |request| {
+                    invoke_source_memory_control(request, envelope.deadline)
+                })
+                .unwrap_or_else(|error| match error {
+                    KernelCallError::Kernel(status) => MmSystemMemoryReply::Failed(
+                        recoverable_memory_control_status(status)
+                            .unwrap_or_else(|| runtime_native::entry_contract_failure()),
+                    ),
+                    _ => runtime_native::entry_contract_failure(),
+                }),
             Err(_) => MmSystemMemoryReply::Failed(MmSystemMemoryProviderStatus::InvalidRequest),
         };
         commit_system_memory_reply(reply, response);
@@ -428,6 +440,12 @@ fn receive_system_memory_request(
                         }
                     };
                     invoke_anonymous_memory_control(request, deadline)
+                })
+                .unwrap_or_else(|_| runtime_native::entry_contract_failure());
+            _registry
+                .progress_pending_source(|request| {
+                    let deadline = service_deadline(MM_SYSTEM_MEMORY_RECEIVE_WINDOW_TICKS)?;
+                    invoke_source_memory_control(request, deadline)
                 })
                 .unwrap_or_else(|_| runtime_native::entry_contract_failure());
         }
@@ -1118,6 +1136,24 @@ fn invoke_anonymous_memory_control(
     result
 }
 
+#[cfg(all(target_os = "scriptos", feature = "c4-memory-import"))]
+fn invoke_source_memory_control(
+    request: shared::memory_control_source::MemoryControlSourceRequest,
+    deadline: AbsoluteDeadline,
+) -> Result<KernelCallSuccess, KernelCallError> {
+    request.validate().map_err(KernelCallError::Kernel)?;
+    let snapshot = snapshot_control_words(&request.words(), deadline)?;
+    let result = TrapCall::memory_control_source_factory(
+        mm_memory_control_handle(),
+        snapshot.handle(),
+        deadline,
+    )
+    .map_err(KernelCallError::Kernel)
+    .and_then(|call| unsafe { invoke(call) });
+    close_control_buffer(snapshot).unwrap_or_else(|_| runtime_native::entry_contract_failure());
+    result
+}
+
 #[cfg(target_os = "scriptos")]
 fn invoke_pinned_dma_window(
     request: MemoryControlPublishPinnedDmaWindowRequest,
@@ -1204,8 +1240,15 @@ fn snapshot_control_words(
 fn snapshot_exact_delegate_descriptor(
     source: RawHandle,
 ) -> Result<ControlBufferSnapshot, KernelCallError> {
-    let descriptor = encode_exact_delegate_descriptor(source)
-        .ok_or(KernelCallError::Kernel(KernelStatus::InvalidDescriptor))?;
+    let descriptor = if source
+        .decode()
+        .is_some_and(|parts| parts.kind == shared::kernel_abi::HandleType::Source)
+    {
+        shared::kernel_abi::encode_source_move_descriptor(source)
+    } else {
+        encode_exact_delegate_descriptor(source)
+    }
+    .ok_or(KernelCallError::Kernel(KernelStatus::InvalidDescriptor))?;
     // SAFETY: receive/decode returned an owned envelope and the sole MM request thread cannot
     // enter the next Receive until ReplyCommit completes. The receive scratch is therefore free
     // for this exact descriptor prefix during the synchronous snapshot.

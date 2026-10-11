@@ -871,6 +871,7 @@ fn handle_type(value: HandleType) -> Result<&'static str, C3ProfileSourceError> 
         HandleType::MemoryControl => "shared::kernel_abi::HandleType::MemoryControl",
         HandleType::BootMemoryHandoff => "shared::kernel_abi::HandleType::BootMemoryHandoff",
         HandleType::AuditStream => "shared::kernel_abi::HandleType::AuditStream",
+        HandleType::Source => "shared::kernel_abi::HandleType::Source",
     })
 }
 

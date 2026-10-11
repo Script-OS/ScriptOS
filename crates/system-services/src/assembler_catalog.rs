@@ -31,6 +31,78 @@ pub enum Error {
     Provenance(shared::build_provenance::BuildProvenanceError),
 }
 
+/// Acquire the complete object selected by the original checked target. Only length and the
+/// permission ceiling are observable in this Reply; MM must compare the retained full binding
+/// against the actual Source before creating the ordinary layout.
+///
+/// # Safety
+/// Same live handles and exclusive owner-window contract as [`describe_catalog`]. On error the
+/// caller must enter its original fatal cleanup; an unknown TakeResult/Close can still own Source.
+#[cfg(target_os = "scriptos")]
+pub unsafe fn acquire_source(
+    expected: shared::sealed_object::ContentBinding,
+    process_self: RawHandle,
+    clock: RawHandle,
+    package_endpoint: RawHandle,
+    owner_page: *mut u8,
+    request_ticks: u64,
+    end: AbsoluteDeadline,
+) -> Result<RawHandle, Error> {
+    unsafe {
+        acquire_source_with(
+            expected,
+            process_self,
+            clock,
+            package_endpoint,
+            owner_page,
+            request_ticks,
+            end,
+            &mut |call| runtime_native::trap::invoke(call),
+        )
+    }
+}
+
+pub(crate) unsafe fn acquire_source_with(
+    expected: shared::sealed_object::ContentBinding,
+    process_self: RawHandle,
+    clock: RawHandle,
+    package_endpoint: RawHandle,
+    owner_page: *mut u8,
+    request_ticks: u64,
+    end: AbsoluteDeadline,
+    execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
+) -> Result<RawHandle, Error> {
+    if owner_page.is_null() || owner_page as usize % PAGE_BYTES != 0 || request_ticks == 0 {
+        return Err(Error::Body);
+    }
+    expected.validate().map_err(|_| Error::Body)?;
+    let request = receipt::Request::AcquireSource {
+        revision: expected.publication.revision,
+        object_index: expected.object_index,
+    };
+    let reply = unsafe {
+        invoke_with_deadline(
+            request,
+            process_self,
+            clock,
+            package_endpoint,
+            owner_page,
+            request_ticks,
+            end,
+            execute,
+        )
+    }?;
+    if reply.status() != receipt::Status::Success {
+        return Err(Error::Provider(reply.status()));
+    }
+    if reply.inline_words() != [expected.byte_length, expected.maximum_permissions] {
+        return Err(Error::Body);
+    }
+    reply
+        .source_handle()
+        .ok_or(Error::Protocol(receipt::Error::Shape))
+}
+
 /// Copy one DescribeCatalog observation through the sealed owner window and rebind it to
 /// `expected`. `Status::Unavailable` is a legitimate provider answer, not Success and not absence
 /// of a catalog object.
@@ -403,6 +475,16 @@ pub struct CollectedAssembly {
     correspondence:
         Option<package_native_core::native_deployment_bindings::NativeCorrespondenceProjection>,
     actions: alloc::vec::Vec<CollectedAction>,
+    launch: Option<CollectedLaunch>,
+}
+
+/// Same-checker output for the selected target. These bytes do not mint Source or LA grants.
+#[cfg(any(feature = "package-verification", test))]
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct CollectedLaunch {
+    pub instance: u16,
+    pub projection: alloc::vec::Vec<u8>,
+    pub sources: alloc::vec::Vec<shared::sealed_object::ContentBinding>,
 }
 
 #[cfg(any(feature = "package-verification", test))]
@@ -433,6 +515,10 @@ impl CollectedAssembly {
         &self.actions
     }
 
+    pub(crate) fn launch(&self) -> Option<&CollectedLaunch> {
+        self.launch.as_ref()
+    }
+
     #[cfg(test)]
     pub(crate) fn synthetic(record: alloc::vec::Vec<u8>, source: alloc::vec::Vec<u8>) -> Self {
         Self {
@@ -440,6 +526,7 @@ impl CollectedAssembly {
             source,
             correspondence: None,
             actions: alloc::vec::Vec::new(),
+            launch: None,
         }
     }
 }
@@ -592,7 +679,7 @@ impl<B: FnMut(Option<AbsoluteDeadline>) -> Result<(), KernelCallError>> InputSin
                 &self.source,
                 &self.publications,
             )?;
-            let (correspondence, actions) = check_selected_source(
+            let (correspondence, actions, launch) = check_selected_source(
                 selection,
                 inputs.binding().store_id(),
                 &self.source,
@@ -607,6 +694,7 @@ impl<B: FnMut(Option<AbsoluteDeadline>) -> Result<(), KernelCallError>> InputSin
                 source: core::mem::take(&mut self.source),
                 correspondence: Some(correspondence),
                 actions,
+                launch: Some(launch),
             });
         }
         Ok(())
@@ -690,6 +778,7 @@ fn check_selected_source(
     (
         package_native_core::native_deployment_bindings::NativeCorrespondenceProjection,
         alloc::vec::Vec<CollectedAction>,
+        CollectedLaunch,
     ),
     Error,
 > {
@@ -796,6 +885,42 @@ fn check_selected_source(
             {
                 return Err(Error::Body);
             }
+            // Use the exact code closure already consumed by this load-plan checker. Graph
+            // ordinals only locate same-checker PackageInputs; they never become runtime names.
+            let code = initial.services().code();
+            let mut sources = alloc::vec::Vec::new();
+            sources
+                .try_reserve_exact(code.members().len())
+                .map_err(|_| Error::Capacity)?;
+            for member in code.members() {
+                let package = ordered.get(usize::from(member.node)).ok_or(Error::Body)?;
+                let manifest = shared::package_manifest::PackageManifest::parse(package.manifest)
+                    .map_err(|_| Error::Body)?;
+                let object = manifest
+                    .object(usize::from(member.object))
+                    .ok_or(Error::Body)?;
+                let publication = (0..record.publication_count())
+                    .filter_map(|i| record.publication(i))
+                    .find(|row| row.revision == member.package_revision)
+                    .ok_or(Error::Body)?;
+                let content = shared::sealed_object::ContentBinding {
+                    store_id: expected_store,
+                    publication,
+                    trust_epoch: epoch,
+                    object_index: u64::from(member.object),
+                    kind: object.kind,
+                    object_hash: member.object_hash,
+                    byte_length: object.byte_length,
+                    maximum_permissions: shared::sealed_object::PERMISSION_READ_EXECUTE,
+                };
+                content.validate().map_err(|_| Error::Body)?;
+                sources.push(content);
+            }
+            let launch = CollectedLaunch {
+                instance: action.instance,
+                projection: plan.projection(),
+                sources,
+            };
             let actions = deployment
                 .actions()
                 .iter()
@@ -815,7 +940,7 @@ fn check_selected_source(
                     instance: action.instance,
                 })
                 .collect();
-            Ok((deployment.correspondence_projection(), actions))
+            Ok((deployment.correspondence_projection(), actions, launch))
         })
         .map_err(|_| Error::Body)?
 }
@@ -1177,7 +1302,7 @@ unsafe fn invoke_with_deadline(
         0,
         [0; 2],
         snapshot.handle(),
-        1,
+        u8::from(request.buffer() != RawHandle::INVALID),
         end,
     )
     .map_err(KernelCallError::Kernel)

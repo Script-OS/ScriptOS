@@ -1,0 +1,40 @@
+# ScriptOS Native kernel ABI v16.0
+
+`KernelABIRevision=16`。ELF requirement、装配、StartPrepare/Commit 和 trap dispatch
+必须 exact 16；不解码旧 major，不协商或回退。其余 wire 条款继承
+[v15.0](native-abi-v15.0.md)。继承格式不允许运行 ABI15 executable。
+
+## Source 引用
+
+核心对象 tag `21=Source`。`22..31` 继续为 unknown。Source 绑定原完整
+ContentBinding、seal generation 与原 cache/backing owner，使用原 generational
+ObjectAuthority；RawHandle 和观察 bytes 都不能重建引用。
+
+rights `1=Read` 表示持有不可变源对象的读取上限，不授权 writable mapping。
+范围和最大权限由原 ContentBinding 与实际 consumer 联合核验。当前对象本身
+没有公开业务 operation；生产者使用 [Package catalog v3](../service-protocols/package-catalog-v3.0.md) 的 AcquireSource；consumer 使用原 MM 协议。
+
+Restrict/Duplicate 和 IPC Move/Delegate/Borrow 复用原 HandleTable 事务及当前对象
+状态。Closing 拒绝新使用、retain 与 transfer；已有引用仍按原 slot/generation
+释放。IPC result 仍只允许唯一 owned reference，Borrow result 禁止，Query 不重铸。
+generic Close 仅消费一个引用，不取消 AS、不签 physical closure、不返还 HS 费用。
+
+Source 的 exact Move attachment 将 rights/deadline/budget/depth 全部固定为零，
+作为继承当前真实 grant 的 wire 标记；非零 bounds 拒绝。原唯一 owned reference
+从 Occupied 进入同 Invocation 的 Escrowed/Reserved，准备后按 exact capability、
+slot/generation 和原 reservation 重验证，abort 恢复原 generation，commit 后在
+TakeResult 才可见。其他对象的 Move 继续按原 requested bounds 收窄。
+
+初始发布先预检原 SourceReserved slot，HS Seal 成功后在同一 gate 不可失败地
+采用同一 slot/generation，不增加第二份 initial reference。原 Source 内另持
+实际 Package cache keeper 引用，keeper 死亡只消费该引用一次。所有借用和 table
+引用排空后，原 physical owner 才能 Close/ACK、scrub 与退休 Source。
+
+MM fatal freeze 的未发布 coverage 与普通 capability staging 分离。generation
+收尾在实际 IPC/D130 之后仅关闭冻结表的 Source 引用；Process/control/import
+继续留到 Source 实际 physical terminal。源对象的未知 Prepare/Seal/Close 保持
+原 reservation、custody 和费用，不从超时或观察结果推断完成。
+
+本修订随 OpenSpec `c5-native-application-launch` 2.1y.3a 的生产者、consumer 和
+回收联合实现推进。该 change 的 Host/Native/真实 Guest 联合验收仍开放，本文不
+代表当前候选已经完成 factory 或 ordinary Begin/Query/Cancel。

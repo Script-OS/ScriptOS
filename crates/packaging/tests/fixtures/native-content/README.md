@@ -1,6 +1,6 @@
 # Native self-content corpus
 
-Current fixture production: ABI15, 2026-10-11. Original producer executions returned RC0; no guest was run. The paired equality covers the content corpus's 14 self artifacts and two source records. See [rebuild record](../native-provenance/rebuild-20261011.md).
+Current fixture production: ABI16, 2026-10-12. Original producer executions returned RC0; no guest was run. The paired equality covers the content corpus's 14 self artifacts and two source records. See [rebuild record](../native-provenance/rebuild-20261012.md).
 
 This corpus combines real LLVM-linked ELF notes, dynamic symbols/relocations,
 complete content ABI declarations and canonical package manifests. It validates
@@ -63,7 +63,7 @@ while the 14 self files in the current identity table reproduce with the stated 
 
 The stripped variants remove all section headers. Each has its own manifest
 because raw ELF bytes/hash/PackageRevision change; ABI notes and requirements do
-not change. All 14 committed self files were independently rebuilt twice and compared byte for byte; `source-content.record` and `source-revision.record` also match exactly. The current ABI15 commands, exits, tool versions, public key and no-guest scope are in [the current rebuild record](../native-provenance/rebuild-20261011.md); `../native-provenance/rebuild-20261007.md` records the historical ABI13 rebuild.
+not change. All 14 committed self files were independently rebuilt twice and compared byte for byte; `source-content.record` and `source-revision.record` also match exactly. The current ABI16 commands, exits, tool versions, public key and no-guest scope are in [the current rebuild record](../native-provenance/rebuild-20261012.md); `../native-provenance/rebuild-20261007.md` records the historical ABI13 rebuild.
 The 2026-10-07 rebuild declared `SOS.RV64.ABI.v2`, kernel ABI 13 and Startup ABI 2
 with the shared Requirement v4 digest, notes and entry descriptors. Old StartupData v1
 is rejected. Complete ELF files are rebuilt, hashed and signed without byte patching.
@@ -101,16 +101,16 @@ ABI 13 fixture rebuild.
 | file | bytes | SHA256 |
 | --- | ---: | --- |
 | answer.contract | 535 | `566f4200607385c97ac90e0c364d3db0cccfb0924af0d378eb7727cb5ce2966a` |
-| consumer-no-sections.elf | 10531 | `dcfdb16732a145709b9509b3040161341e8abe7ea1aa19e93d532d41855ff66f` |
-| consumer-no-sections.manifest | 1656 | `6d01e519a50df52d30f4f0ca102582aa4414852682b3d7c587a4270702e186d8` |
-| consumer.elf | 20840 | `a9b0bdcc4462b14b8f694dc60feee168a26708ed0e5e4551a477f884e58739dd` |
-| consumer.entry-contract | 192 | `41fa6d387b17356d90d0e51a09f038c2f64a6ff80f8e71f40e59bc7d11329263` |
-| consumer.manifest | 1656 | `5412a1539e6542f1a1280bd01c67c1650382e4a9729ff61e09827dd957bcd0cf` |
-| provider1-no-sections.elf | 1356 | `1e8e0acec1be8ea9a30ee3ef5d32ea493c2193e286b47350e25f284d12875689` |
-| provider1-no-sections.manifest | 1128 | `6fd2901b3553f524bd200a49b84346941421ceb826a3b3fe77e5cf1af0e4071a` |
-| provider1.elf | 2872 | `dd5574641e03a2dac9f9a49ed2004c818d2dbf8a0b44ce361a328d196cc50b32` |
-| provider1.manifest | 1128 | `ce59f582e0e79bf70a0921bfb8b2f203395933639145e15d8abc22504d42de28` |
-| provider2-no-sections.elf | 1356 | `a7d3083a261bb27c3877ae89a7118599fe7fccd8a17582acad644f023f3d6589` |
-| provider2-no-sections.manifest | 1128 | `1d04f9c9cd38ec65ce14e29afd1dc40c0015c814493d5623c3123cc4afbade2c` |
-| provider2.elf | 2872 | `be4ee32150dc273a44cd18faed344e55ed2f1ba2974b1c894f79893d5f108df3` |
-| provider2.manifest | 1128 | `bdf1be8264fa3270029b9a77c7c45741dea67f7a5ecc7d34e9c5fb41ec96980b` |
+| consumer-no-sections.elf | 10531 | `91dd7a3fd4584463922a39993d05c90aa52ff9ca33d5b549d944ff77790bed06` |
+| consumer-no-sections.manifest | 1656 | `decf481fea5950a405b57da2f7698ebc489a4c4be1bce96079e9f77180fe235a` |
+| consumer.elf | 20728 | `32b5db974328e5ba6db06fcabf8dcdd40b9d4c1abd982db9d17167141049aac2` |
+| consumer.entry-contract | 192 | `35edd3046121e4e753147cfcfdcd5f28467eeb62bde3d79253140c00b1493953` |
+| consumer.manifest | 1656 | `75cb367f70c3d969da76adaff38ba1039d23ddeef510840b85cb9aacd362f049` |
+| provider1-no-sections.elf | 1356 | `0c1d6e2d27133e1b81e3781790191f3febe3e9dbe7e59392a77fcc7de5334a62` |
+| provider1-no-sections.manifest | 1128 | `23aee11ac9db647757552c5cfb5ce81abd973c4888163411cb495479aa33e290` |
+| provider1.elf | 2872 | `54316295998ab1ed31365cd4c01cc58fc0b20e96525f66712181f4e74a52b042` |
+| provider1.manifest | 1128 | `defd6f8c36417eba23ffab6ce38d63054c2c276a7a211f23584ee8c11ddd57a6` |
+| provider2-no-sections.elf | 1356 | `1581ac1d82ab0d99ba1b31db783bcfb87f93ed7b824d86be49d22c5db1ebb530` |
+| provider2-no-sections.manifest | 1128 | `2360580271c215356fdb3af76c008b1e53670a4f7df91e4433f9c5361e2f3edc` |
+| provider2.elf | 2872 | `76feb0d660298e99a56fad1981eac00a0d2c27d4b8938e92f4892c88a37fbf5d` |
+| provider2.manifest | 1128 | `eb9079a17beab6b9bac2efab5dc1f4ca6cc736e20692d3c9322f330b38d72754` |

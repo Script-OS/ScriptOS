@@ -1,7 +1,10 @@
 extern crate std;
 use super::*;
 use shared::kernel_abi::*;
-use shared::memory_service::{MmAnonymousPageRange, MmAnonymousReservationSpec};
+use shared::memory_service::{
+    MmAnonymousPageRange, MmAnonymousReservationSpec, MmSourceFactoryRequest, MmSourceFactoryState,
+    MM_SOURCE_DESCRIPTOR_MAX_BYTES,
+};
 use std::{collections::VecDeque, vec::Vec};
 
 pub(crate) fn handle(kind: HandleType) -> RawHandle {
@@ -50,6 +53,9 @@ pub(crate) struct FakeMm {
     pub malformed_yield: bool,
     pub snapshot_count: usize,
     pub invocation_closes: usize,
+    pub source_closes: usize,
+    pub source_close_failures: usize,
+    pub source_reply_inline: Option<[u64; 2]>,
     pub descriptor_closes: usize,
     pub cancellations: usize,
     pub calls: usize,
@@ -71,7 +77,7 @@ pub(crate) struct FakeMm {
     pub malformed_close: bool,
     pub responses: VecDeque<Result<Status, KernelStatus>>,
     pub waits: Vec<(u64, AbsoluteDeadline)>,
-    descriptor: Option<[u8; 48]>,
+    descriptor: Option<[u8; MM_SOURCE_DESCRIPTOR_MAX_BYTES]>,
     live: Option<Request>,
     taken: bool,
     cancelled: bool,
@@ -92,6 +98,9 @@ impl FakeMm {
             malformed_yield: false,
             snapshot_count: 0,
             invocation_closes: 0,
+            source_closes: 0,
+            source_close_failures: 0,
+            source_reply_inline: None,
             descriptor_closes: 0,
             cancellations: 0,
             calls: 0,
@@ -171,11 +180,11 @@ impl FakeMm {
                         assert!(self.descriptor.is_none());
                         self.snapshot_deadlines.push(call.deadline);
                         let length = call.inline_words[1] as usize;
-                        assert!(matches!(length, 32 | 48));
+                        assert!(matches!(length, 32 | 48 | 72 | 88));
                         let bytes = unsafe {
                             core::slice::from_raw_parts(call.inline_words[0] as *const u8, length)
                         };
-                        let mut storage = [0; 48];
+                        let mut storage = [0; MM_SOURCE_DESCRIPTOR_MAX_BYTES];
                         storage[..length].copy_from_slice(bytes);
                         let header = InvocationDescriptorHeader::from_le_bytes(
                             storage[..32].try_into().unwrap(),
@@ -197,6 +206,11 @@ impl FakeMm {
                         let reservation =
                             VirtualLayoutReservationId::from_raw(call.inline_words[1]);
                         let request = match operation.0 {
+                            4 => Request::AcquireBulkBufferWindow {
+                                request: id,
+                                profile_key: BulkBufferProfileKey::new(call.inline_words[1])
+                                    .unwrap(),
+                            },
                             5 => Request::ReserveAnonymous {
                                 request: id,
                                 spec: MmAnonymousReservationSpec::from_word(call.inline_words[1])
@@ -228,15 +242,84 @@ impl FakeMm {
                                 request: id,
                                 reservation: reservation.unwrap(),
                             },
+                            9..=13 => {
+                                let bytes = self.descriptor.unwrap();
+                                let header = InvocationDescriptorHeader::from_le_bytes(
+                                    bytes[..32].try_into().unwrap(),
+                                );
+                                assert_eq!(header.own_guard(), self.query_guard);
+                                let buffer = if operation.0 == 9 || operation.0 == 10 {
+                                    let start = header.attachments_offset as usize;
+                                    let attachment = HandleAttachment::from_le_bytes(
+                                        bytes[start..start + 40].try_into().unwrap(),
+                                    );
+                                    assert_eq!(attachment.rights, BUFFER_RIGHT_READ);
+                                    assert_eq!(
+                                        attachment.transfer_mode,
+                                        TransferMode::Borrow as u8
+                                    );
+                                    assert_eq!(attachment.deadline_ticks, call.deadline.ticks);
+                                    assert_eq!(
+                                        attachment.deadline_epoch,
+                                        call.deadline.clock_epoch
+                                    );
+                                    assert_eq!(attachment.operation_budget_ceiling, u64::from(operation.0 == 10));
+                                    assert_eq!(
+                                        (attachment.delegation_depth, attachment.reserved),
+                                        (0, 0)
+                                    );
+                                    attachment.handle
+                                } else {
+                                    RawHandle::INVALID
+                                };
+                                Request::SourceFactory(match operation.0 {
+                                    9 => MmSourceFactoryRequest::Begin {
+                                        request: id,
+                                        byte_length: call.inline_words[1],
+                                        binding: buffer,
+                                    },
+                                    10 => MmSourceFactoryRequest::Write {
+                                        request: id,
+                                        operation: call.inline_words[1],
+                                        page_index: u64::from_le_bytes(
+                                            bytes[32..40].try_into().unwrap(),
+                                        ),
+                                        buffer_offset: u64::from_le_bytes(
+                                            bytes[40..48].try_into().unwrap(),
+                                        ),
+                                        buffer,
+                                    },
+                                    11 => MmSourceFactoryRequest::Seal {
+                                        request: id,
+                                        operation: call.inline_words[1],
+                                    },
+                                    12 => MmSourceFactoryRequest::Query {
+                                        request: id,
+                                        operation: call.inline_words[1],
+                                    },
+                                    13 => MmSourceFactoryRequest::Cancel {
+                                        request: id,
+                                        operation: call.inline_words[1],
+                                    },
+                                    _ => unreachable!(),
+                                })
+                            }
                             _ => panic!("unexpected MM operation"),
                         };
-                        if let Some(guard) = self.query_guard {
+                        assert_eq!(call.control.attachment_count(), request.attachment_count());
+                        if let Request::SourceFactory(source) = request {
+                            let (bytes, length) = source
+                                .encode_descriptor(call.deadline, self.query_guard)
+                                .unwrap();
+                            assert_eq!(self.descriptor, Some(bytes));
+                            assert_eq!(self.snapshot_lengths.last(), Some(&length));
+                        } else if let Some(guard) = self.query_guard {
                             let (bytes, _) =
                                 request.encode_guarded_buffer_descriptor(guard).unwrap();
                             assert_eq!(call.descriptor, handle(HandleType::Buffer));
-                            assert_eq!(self.descriptor, Some(bytes));
+                            assert_eq!(self.descriptor.unwrap()[..bytes.len()], bytes);
                         } else if let Some(bytes) = request.encode_buffer_descriptor() {
-                            assert_eq!(self.descriptor, Some(bytes));
+                            assert_eq!(self.descriptor.unwrap()[..bytes.len()], bytes);
                         } else {
                             assert_eq!(call.descriptor, RawHandle::INVALID)
                         }
@@ -258,6 +341,19 @@ impl FakeMm {
                             u64::from(self.malformed_start),
                             0,
                         ])
+                    }
+                    HandleType::Source => {
+                        assert_eq!(operation, META_OPERATION_CLOSE);
+                        assert_eq!(call.target, handle(HandleType::Source));
+                        assert_eq!(call.deadline, AbsoluteDeadline::new(0, 0));
+                        assert!(self.taken);
+                        assert_eq!(self.source_closes, 0);
+                        if self.source_close_failures != 0 {
+                            self.source_close_failures -= 1;
+                            return Err(KernelCallError::Kernel(KernelStatus::WouldBlock));
+                        }
+                        self.source_closes += 1;
+                        ok([0; 3])
                     }
                     HandleType::Buffer => {
                         assert_eq!(operation, META_OPERATION_CLOSE);
@@ -318,14 +414,48 @@ impl FakeMm {
                                 } else {
                                     reservation().raw()
                                 };
-                                envelope.inline_words = [
-                                    got,
-                                    if matches!(request, Request::ReserveAnonymous { .. }) {
-                                        self.gva
-                                    } else {
-                                        0
-                                    },
-                                ];
+                                if matches!(request, Request::AcquireBulkBufferWindow { .. }) {
+                                    envelope.inline_words = [self.gva, 65536];
+                                    envelope.result_attachment_count = 1;
+                                    envelope.delivered_attachment_count = 1;
+                                    envelope.attachments[0] =
+                                        RawHandle::new(27, 1, HandleType::Buffer).unwrap();
+                                } else if let Request::SourceFactory(source) = request {
+                                    let operation =
+                                        if matches!(source, MmSourceFactoryRequest::Begin { .. }) {
+                                            17
+                                        } else {
+                                            source.inline_words()[1]
+                                        };
+                                    let operation = operation + u64::from(self.wrong_reservation);
+                                    let state =
+                                        if matches!(source, MmSourceFactoryRequest::Seal { .. }) {
+                                            MmSourceFactoryState::Sealed
+                                        } else if matches!(
+                                            source,
+                                            MmSourceFactoryRequest::Cancel { .. }
+                                        ) {
+                                            MmSourceFactoryState::Closed
+                                        } else {
+                                            MmSourceFactoryState::Building
+                                        };
+                                    envelope.inline_words = self.source_reply_inline
+                                        .unwrap_or([operation, state as u64]);
+                                    if matches!(source, MmSourceFactoryRequest::Seal { .. }) {
+                                        envelope.result_attachment_count = 1;
+                                        envelope.delivered_attachment_count = 1;
+                                        envelope.attachments[0] = handle(HandleType::Source);
+                                    }
+                                } else {
+                                    envelope.inline_words = [
+                                        got,
+                                        if matches!(request, Request::ReserveAnonymous { .. }) {
+                                            self.gva
+                                        } else {
+                                            0
+                                        },
+                                    ];
+                                }
                             }
                             Ok(status) => envelope.provider_status = status as u32,
                             Err(status) => envelope.transport_status = status,
@@ -1205,4 +1335,166 @@ fn refused_start_requires_exact_request_and_successful_snapshot_close_to_retire(
     assert_eq!(c.pending_request(), None);
     assert_eq!(c.next_request_id().unwrap().raw(), 3);
     c.set_query_binding(None).unwrap();
+}
+
+#[test]
+fn source_factory_client_retains_guard_borrow_and_seal_result() {
+    let guard = handle(HandleType::Reply);
+    let id = MmSystemMemoryRequestId::new(2).unwrap();
+    let buffer = RawHandle::new(51, 1, HandleType::Buffer).unwrap();
+    for source in [
+        MmSourceFactoryRequest::Begin {
+            request: id,
+            byte_length: 4097,
+            binding: buffer,
+        },
+        MmSourceFactoryRequest::Write {
+            request: id,
+            operation: 17,
+            page_index: 1,
+            buffer_offset: 4096,
+            buffer,
+        },
+        MmSourceFactoryRequest::Seal {
+            request: id,
+            operation: 17,
+        },
+        MmSourceFactoryRequest::Query {
+            request: id,
+            operation: 17,
+        },
+        MmSourceFactoryRequest::Cancel {
+            request: id,
+            operation: 17,
+        },
+    ] {
+        let mut c = client();
+        let request = Request::SourceFactory(source);
+        assert_eq!(c.begin(request), Err(Error::InvalidRequest));
+        assert_eq!(c.next_request_id().unwrap(), id);
+        c.set_query_binding(Some((AbsoluteDeadline::new(2000, 1), guard)))
+            .unwrap();
+        c.begin(request).unwrap();
+        let mut mm = FakeMm::new(0x10000);
+        mm.query_guard = Some(guard);
+        let Progress::Completed {
+            request: got,
+            reply,
+        } = drive(&mut c, &mut mm)
+        else {
+            panic!("completion")
+        };
+        assert_eq!(got, request);
+        let Reply::SourceFactory {
+            operation,
+            state,
+            source: result,
+        } = reply
+        else {
+            panic!("source reply")
+        };
+        assert_eq!(operation, 17);
+        if matches!(source, MmSourceFactoryRequest::Seal { .. }) {
+            assert_eq!(state, MmSourceFactoryState::Sealed);
+            assert_eq!(result, Some(handle(HandleType::Source)));
+        } else {
+            assert_eq!(result, None);
+        }
+        assert_eq!((mm.descriptor_closes, mm.invocation_closes), (1, 1));
+        assert_eq!(mm.starts, [request]);
+        assert_eq!(
+            mm.snapshot_lengths,
+            [
+                32 + source.descriptor_word_count() * 8
+                    + usize::from(source.buffer().is_some()) * 40
+            ]
+        );
+        assert_eq!(c.pending_request(), None);
+        c.set_query_binding(None).unwrap();
+    }
+}
+
+#[test]
+fn source_factory_client_rejects_wrong_operation_and_keeps_terminal_failure() {
+    let request = Request::SourceFactory(MmSourceFactoryRequest::Seal {
+        request: MmSystemMemoryRequestId::new(2).unwrap(),
+        operation: 17,
+    });
+    let guard = handle(HandleType::Reply);
+    let mut c = client();
+    c.set_query_binding(Some((AbsoluteDeadline::new(2000, 1), guard)))
+        .unwrap();
+    c.begin(request).unwrap();
+    let mut mm = FakeMm::new(0x10000);
+    mm.query_guard = Some(guard);
+    mm.wrong_reservation = true;
+    let mut rejected = false;
+    for _ in 0..30 {
+        match c.poll_with(&mut |call| mm.execute(call)) {
+            Err(Error::Protocol(ProtocolError::NonCanonicalReply)) => rejected = true,
+            Err(Error::Poisoned) => break,
+            Ok(Progress::Completed { .. }) => panic!("wrong operation must not complete"),
+            _ => {}
+        }
+    }
+    assert!(rejected);
+    assert_eq!(mm.source_closes, 1);
+    assert_eq!(mm.invocation_closes, 1);
+    assert_eq!(
+        c.poll_with(&mut |call| mm.execute(call)),
+        Err(Error::Poisoned)
+    );
+    let mut c = client();
+    c.set_query_binding(Some((AbsoluteDeadline::new(2000, 1), guard)))
+        .unwrap();
+    c.begin(request).unwrap();
+    let mut mm = FakeMm::new(0x10000);
+    mm.query_guard = Some(guard);
+    mm.responses.push_back(Ok(Status::InvalidRequest));
+    assert_eq!(
+        drive(&mut c, &mut mm),
+        Progress::Completed {
+            request,
+            reply: Reply::Failed(Status::InvalidRequest)
+        }
+    );
+}
+
+#[test]
+fn source_factory_semantic_reply_errors_retain_delivered_source_until_close_succeeds() {
+    for inline in [[0, MmSourceFactoryState::Sealed as u64], [17, 99],
+        [17, MmSourceFactoryState::Building as u64]] {
+        let request = Request::SourceFactory(MmSourceFactoryRequest::Seal {
+            request: MmSystemMemoryRequestId::new(2).unwrap(), operation: 17,
+        });
+        let guard = handle(HandleType::Reply);
+        let mut c = client();
+        c.set_query_binding(Some((AbsoluteDeadline::new(2000, 1), guard))).unwrap();
+        c.begin(request).unwrap();
+        let mut mm = FakeMm::new(0x10000);
+        mm.query_guard = Some(guard);
+        mm.source_reply_inline = Some(inline);
+        mm.source_close_failures = 2;
+        let mut protocol_errors = 0;
+        let mut close_errors = 0;
+        for _ in 0..30 {
+            match c.poll_with(&mut |call| mm.execute(call)) {
+                Err(Error::Protocol(ProtocolError::NonCanonicalReply)) => protocol_errors += 1,
+                Err(Error::Kernel(KernelCallError::Kernel(KernelStatus::WouldBlock))) => {
+                    close_errors += 1;
+                    assert_eq!((mm.source_closes, mm.invocation_closes), (0, 0));
+                    assert_eq!(c.pending_request(), Some(request));
+                    assert_eq!(c.begin(request), Err(Error::Busy));
+                }
+                Err(Error::Poisoned) => break,
+                Ok(Progress::Pending) => {}
+                result => panic!("invalid Source reply must not complete: {result:?}"),
+            }
+        }
+        assert_eq!((protocol_errors, close_errors), (1, 2));
+        assert_eq!((mm.source_closes, mm.invocation_closes), (1, 1));
+        assert_eq!(mm.starts, [request]);
+        assert_eq!(c.poll_with(&mut |call| mm.execute(call)), Err(Error::Poisoned));
+        assert_eq!((mm.source_closes, mm.invocation_closes), (1, 1));
+    }
 }

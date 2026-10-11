@@ -246,8 +246,15 @@ impl InvocationPolicyRuleProfile {
             let attachment = self.attachments[index];
             if attachment.kind as u16 == HandleType::Buffer as u16 {
                 buffer_policies += 1;
+                if attachment.transfer_modes.bits() != InvocationTransferModeSet::BORROW.bits()
+                {
+                    return false;
+                }
                 if disposition == BulkTerminalDisposition::NoBulk as u8
-                    || attachment.transfer_modes.bits() != InvocationTransferModeSet::BORROW.bits()
+                    && (self.attachment_count != 1
+                        || attachment.maximum_rights != crate::kernel_abi::BUFFER_RIGHT_READ
+                        || attachment.maximum_operation_budget != 0
+                        || attachment.maximum_delegation_depth != 0)
                 {
                     return false;
                 }
@@ -255,7 +262,7 @@ impl InvocationPolicyRuleProfile {
             index += 1;
         }
         match disposition {
-            value if value == BulkTerminalDisposition::NoBulk as u8 => buffer_policies == 0,
+            value if value == BulkTerminalDisposition::NoBulk as u8 => buffer_policies <= 1,
             value if value == BulkTerminalDisposition::ReturnOnAnyTerminal as u8 => {
                 buffer_policies == 1
             }

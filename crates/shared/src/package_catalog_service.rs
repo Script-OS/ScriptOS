@@ -11,13 +11,14 @@ use crate::kernel_abi::{
 };
 
 pub const INTERFACE_ID: [u64; 2] = [0x534f_5350_4b47_4354, 1];
-pub const INTERFACE_REVISION: u32 = 2;
-pub const OPERATION_SET_ID: u64 = 0x534f_5350_4b47_0002;
+pub const INTERFACE_REVISION: u32 = 3;
+pub const OPERATION_SET_ID: u64 = 0x534f_5350_4b47_0003;
 pub const DESCRIBE_CATALOG: OperationId = OperationId(1);
 pub const READ_CATALOG_RANGE: OperationId = OperationId(2);
 pub const READ_RECORD_RANGE: OperationId = OperationId(3);
 pub const READ_CONTENT_RANGE: OperationId = OperationId(4);
 pub const READ_PROVENANCE_RANGE: OperationId = OperationId(5);
+pub const ACQUIRE_SOURCE: OperationId = OperationId(6);
 pub const OBSERVATION_HEADER_BYTES: usize = 128;
 pub const NODE_BYTES: usize = 72;
 pub const MAX_OBSERVATION_BYTES: usize = OBSERVATION_HEADER_BYTES + MAX_NODES * NODE_BYTES;
@@ -25,6 +26,163 @@ pub const WINDOW_BYTES: usize = 8192;
 pub const MAX_DESCRIPTOR_BYTES: usize =
     InvocationDescriptorHeader::BYTE_LEN + 8 * 8 + HandleAttachment::BYTE_LEN;
 const MAGIC: &[u8; 8] = b"SOSPCV01";
+
+#[cfg(test)]
+mod source_tests {
+    use super::*;
+    use crate::kernel_abi::{
+        ReceivedCallerIdentity, ReceivedIssuerKind, ReceivedSubjectKind, MAX_HANDLE_ATTACHMENTS,
+    };
+    use crate::sealed_object::{PERMISSION_READ, PERMISSION_READ_EXECUTE};
+
+    fn request_envelope(request: Request) -> ReceivedInvocationEnvelope {
+        let mut descriptor_words = [0; crate::kernel_abi::MAX_DESCRIPTOR_WORDS as usize];
+        descriptor_words[..8].copy_from_slice(&request.descriptor_words());
+        let caller = ReceivedCallerIdentity {
+            process_slot: 1,
+            process_generation: 1,
+            subject_kind: ReceivedSubjectKind::BootRoot,
+            issuer_kind: ReceivedIssuerKind::BootServiceSet,
+            workspace_generation: 1,
+            subject_primary: 1,
+            subject_role: 2,
+            workspace_id: 1,
+            package_instance_id: 1,
+            issuer_revision: 1,
+        };
+        ReceivedInvocationEnvelope {
+            expects_reply: true,
+            delegated: false,
+            interface_revision: INTERFACE_REVISION,
+            operation: request.operation(),
+            inline_count: 0,
+            descriptor_word_count: 5,
+            attachment_count: 0,
+            delegation_depth: 0,
+            deadline: AbsoluteDeadline::new(100, 1),
+            call_slot: 1,
+            call_generation: 1,
+            audit_trace_epoch: 1,
+            audit_trace_sequence: 1,
+            endpoint_slot: 1,
+            endpoint_generation: 1,
+            endpoint_epoch: 1,
+            origin: caller,
+            current_sender: caller,
+            inline_words: [0; 2],
+            descriptor_words,
+            attachments: [RawHandle::INVALID; MAX_HANDLE_ATTACHMENTS as usize],
+        }
+    }
+
+    #[test]
+    fn acquisition_accepts_only_exact_bufferless_revision_and_object() {
+        let request = Request::AcquireSource {
+            revision: [0x5a; 32],
+            object_index: 255,
+        };
+        let envelope = request_envelope(request);
+        assert_eq!(Request::decode(envelope), Ok(request));
+        let mut bytes = [0xa5; MAX_DESCRIPTOR_BYTES];
+        let length = request
+            .encode_descriptor(envelope.deadline, &mut bytes)
+            .unwrap();
+        assert_eq!(length, InvocationDescriptorHeader::BYTE_LEN + 40);
+        let header = InvocationDescriptorHeader::from_le_bytes(bytes[..32].try_into().unwrap());
+        assert_eq!(
+            (
+                header.word_count,
+                header.attachment_count,
+                header.attachments_offset
+            ),
+            (5, 0, 0)
+        );
+        assert!(bytes[length..].iter().all(|byte| *byte == 0xa5));
+        assert_eq!(
+            (request.buffer(), request.window_bytes()),
+            (RawHandle::INVALID, 0)
+        );
+        for count in [4, 6] {
+            let mut bad = envelope;
+            bad.descriptor_word_count = count;
+            assert_eq!(Request::decode(bad), Err(Error::Shape));
+        }
+        let mut bad = envelope;
+        bad.attachment_count = 1;
+        bad.attachments[0] = RawHandle::new(2, 1, HandleType::Buffer).unwrap();
+        assert_eq!(Request::decode(bad), Err(Error::Shape));
+        let mut bad = envelope;
+        bad.interface_revision = 2;
+        assert_eq!(Request::decode(bad), Err(Error::Shape));
+        for (revision, object_index) in [([0; 32], 0), ([0x5a; 32], 256)] {
+            assert!(!Request::AcquireSource {
+                revision,
+                object_index
+            }
+            .is_canonical());
+        }
+    }
+
+    #[test]
+    fn acquisition_reply_requires_unique_source_and_readonly_ceiling() {
+        let request = Request::AcquireSource {
+            revision: [1; 32],
+            object_index: 0,
+        };
+        let source = RawHandle::new(7, 1, HandleType::Source).unwrap();
+        let mut envelope = InvocationResultEnvelope {
+            transport_status: KernelStatus::Success,
+            provider_status: Status::Success as u32,
+            delivery_status: KernelStatus::Success,
+            result_attachment_count: 1,
+            delivered_attachment_count: 1,
+            inline_words: [1, PERMISSION_READ],
+            attachments: [RawHandle::INVALID; MAX_HANDLE_ATTACHMENTS as usize],
+        };
+        envelope.attachments[0] = source;
+        for words in [[1, PERMISSION_READ], [1 << 20, PERMISSION_READ_EXECUTE]] {
+            envelope.inline_words = words;
+            let reply = Reply::decode(request, envelope).unwrap();
+            assert_eq!(reply.source_handle(), Some(source));
+            assert_eq!(request.success_copy_bytes(reply), 0);
+            assert_eq!(
+                Reply::new(request, Status::Success, words),
+                Err(Error::Shape)
+            );
+        }
+        for words in [[0, 1], [(1 << 20) + 1, 1], [1, 0], [1, 3], [1, 4], [1, 7]] {
+            envelope.inline_words = words;
+            assert_eq!(Reply::decode(request, envelope), Err(Error::Shape));
+        }
+        envelope.inline_words = [1, PERMISSION_READ];
+        for (result, delivered) in [(0, 0), (1, 0), (2, 2)] {
+            let mut bad = envelope;
+            bad.result_attachment_count = result;
+            bad.delivered_attachment_count = delivered;
+            if delivered == 0 {
+                bad.attachments[0] = RawHandle::INVALID;
+            }
+            if delivered == 2 {
+                bad.attachments[1] = RawHandle::new(8, 1, HandleType::Source).unwrap();
+            }
+            assert_eq!(Reply::decode(request, bad), Err(Error::Shape));
+        }
+        envelope.attachments[0] = RawHandle::new(7, 1, HandleType::Buffer).unwrap();
+        assert_eq!(Reply::decode(request, envelope), Err(Error::Shape));
+        envelope.attachments[0] = source;
+        envelope.provider_status = Status::Unavailable as u32;
+        envelope.inline_words = [0, 0];
+        assert_eq!(Reply::decode(request, envelope), Err(Error::Shape));
+        let ordinary = Request::DescribeCatalog {
+            buffer_offset: 0,
+            buffer: RawHandle::new(9, 1, HandleType::Buffer).unwrap(),
+        };
+        assert_eq!(
+            Reply::source(ordinary, source, [1, PERMISSION_READ]),
+            Err(Error::Shape)
+        );
+    }
+}
 const _: () = {
     assert!(MAX_OBSERVATION_BYTES == 4736);
     assert!(WINDOW_BYTES == 8192);
@@ -70,6 +228,12 @@ pub enum Request {
         buffer_offset: u64,
         buffer: RawHandle,
     },
+    /// Select the complete checked object. No caller Buffer, byte range, hash or permission
+    /// ceiling is accepted; success transfers the provider's sole owned Source reference.
+    AcquireSource {
+        revision: [u8; 32],
+        object_index: u64,
+    },
 }
 
 impl Request {
@@ -80,6 +244,7 @@ impl Request {
             Self::ReadRecordRange { .. } => READ_RECORD_RANGE,
             Self::ReadContentRange { .. } => READ_CONTENT_RANGE,
             Self::ReadProvenanceRange { .. } => READ_PROVENANCE_RANGE,
+            Self::AcquireSource { .. } => ACQUIRE_SOURCE,
         }
     }
     pub const fn buffer(self) -> RawHandle {
@@ -89,6 +254,7 @@ impl Request {
             | Self::ReadRecordRange { buffer, .. }
             | Self::ReadContentRange { buffer, .. }
             | Self::ReadProvenanceRange { buffer, .. } => buffer,
+            Self::AcquireSource { .. } => RawHandle::INVALID,
         }
     }
     pub const fn buffer_offset(self) -> u64 {
@@ -98,11 +264,13 @@ impl Request {
             | Self::ReadRecordRange { buffer_offset, .. }
             | Self::ReadContentRange { buffer_offset, .. }
             | Self::ReadProvenanceRange { buffer_offset, .. } => buffer_offset,
+            Self::AcquireSource { .. } => 0,
         }
     }
     /// Describe reserves two Ordinary pages. Each range is bounded by the same 8-KiB window.
     pub const fn window_bytes(self) -> u64 {
         match self {
+            Self::AcquireSource { .. } => 0,
             Self::DescribeCatalog { .. } => WINDOW_BYTES as u64,
             Self::ReadCatalogRange {
                 requested_bytes, ..
@@ -119,6 +287,14 @@ impl Request {
         }
     }
     pub fn is_canonical(self) -> bool {
+        if let Self::AcquireSource {
+            revision,
+            object_index,
+        } = self
+        {
+            return revision != [0; 32]
+                && object_index < crate::package_manifest::MAX_COUNTS[0] as u64;
+        }
         if !self
             .buffer()
             .decode()
@@ -169,6 +345,7 @@ impl Request {
                 requested_bytes,
                 ..
             } => revision != [0; 32] && valid_range(provenance_offset, requested_bytes),
+            Self::AcquireSource { .. } => unreachable!(),
         }
     }
     pub const fn descriptor_word_count(self) -> u8 {
@@ -177,10 +354,24 @@ impl Request {
             Self::ReadCatalogRange { .. } => 3,
             Self::ReadRecordRange { .. } | Self::ReadProvenanceRange { .. } => 7,
             Self::ReadContentRange { .. } => 8,
+            Self::AcquireSource { .. } => 5,
         }
     }
     pub const fn descriptor_words(self) -> [u64; 8] {
         match self {
+            Self::AcquireSource {
+                revision,
+                object_index,
+            } => [
+                revision_word(revision, 0),
+                revision_word(revision, 1),
+                revision_word(revision, 2),
+                revision_word(revision, 3),
+                object_index,
+                0,
+                0,
+                0,
+            ],
             Self::DescribeCatalog { buffer_offset, .. } => [buffer_offset, 0, 0, 0, 0, 0, 0, 0],
             Self::ReadCatalogRange {
                 catalog_offset,
@@ -255,11 +446,19 @@ impl Request {
             || e.origin != e.current_sender
             || e.interface_revision != INTERFACE_REVISION
             || e.inline_count != 0
-            || e.attachment_count != 1
         {
             return Err(Error::Shape);
         }
         let request = match e.operation {
+            ACQUIRE_SOURCE => {
+                if e.descriptor_word_count != 5 {
+                    return Err(Error::Shape);
+                }
+                Self::AcquireSource {
+                    revision: decode_revision(&e.descriptor_words[..4]),
+                    object_index: e.descriptor_words[4],
+                }
+            }
             DESCRIBE_CATALOG => {
                 if e.descriptor_word_count != 1 {
                     return Err(Error::Shape);
@@ -321,7 +520,9 @@ impl Request {
             }
             _ => return Err(Error::Operation),
         };
-        if !request.is_canonical() {
+        if !request.is_canonical()
+            || e.attachment_count != u8::from(!matches!(request, Self::AcquireSource { .. }))
+        {
             return Err(Error::Shape);
         }
         Ok(request)
@@ -338,16 +539,22 @@ impl Request {
         }
         let word_bytes = 8 * self.descriptor_word_count() as usize;
         let after_words = InvocationDescriptorHeader::BYTE_LEN + word_bytes;
-        let total = after_words + HandleAttachment::BYTE_LEN;
+        let has_buffer = !matches!(self, Self::AcquireSource { .. });
+        let total = after_words
+            + if has_buffer {
+                HandleAttachment::BYTE_LEN
+            } else {
+                0
+            };
         let out = output.get_mut(..total).ok_or(Error::Output)?;
         let header = InvocationDescriptorHeader {
             abi_revision: KERNEL_ABI_REVISION,
             header_bytes: InvocationDescriptorHeader::BYTE_LEN as u16,
             flags: 0,
             word_count: self.descriptor_word_count() as u16,
-            attachment_count: 1,
+            attachment_count: u16::from(has_buffer),
             words_offset: InvocationDescriptorHeader::BYTE_LEN as u32,
-            attachments_offset: after_words as u32,
+            attachments_offset: if has_buffer { after_words as u32 } else { 0 },
             total_bytes: total as u32,
             context_handle_low: 0,
             context_handle_high: 0,
@@ -358,24 +565,27 @@ impl Request {
             let at = InvocationDescriptorHeader::BYTE_LEN + index * 8;
             out[at..at + 8].copy_from_slice(&words[index].to_le_bytes());
         }
-        out[after_words..].copy_from_slice(
-            &HandleAttachment {
-                handle: self.buffer(),
-                rights: BUFFER_RIGHT_READ | BUFFER_RIGHT_WRITE,
-                deadline_ticks: deadline.ticks,
-                operation_budget_ceiling: 1,
-                deadline_epoch: deadline.clock_epoch,
-                transfer_mode: TransferMode::Borrow as u8,
-                delegation_depth: 0,
-                reserved: 0,
-            }
-            .to_le_bytes(),
-        );
+        if has_buffer {
+            out[after_words..].copy_from_slice(
+                &HandleAttachment {
+                    handle: self.buffer(),
+                    rights: BUFFER_RIGHT_READ | BUFFER_RIGHT_WRITE,
+                    deadline_ticks: deadline.ticks,
+                    operation_budget_ceiling: 1,
+                    deadline_epoch: deadline.clock_epoch,
+                    transfer_mode: TransferMode::Borrow as u8,
+                    delegation_depth: 0,
+                    reserved: 0,
+                }
+                .to_le_bytes(),
+            );
+        }
         Ok(total)
     }
 
     pub const fn success_copy_bytes(self, reply: Reply) -> u64 {
         match self {
+            Self::AcquireSource { .. } => 0,
             Self::DescribeCatalog { .. } => reply.inline_words()[0],
             Self::ReadCatalogRange { .. }
             | Self::ReadRecordRange { .. }
@@ -386,6 +596,15 @@ impl Request {
 
     fn success_words_are_canonical(self, words: [u64; 2]) -> bool {
         match self {
+            Self::AcquireSource { .. } => {
+                words[0] > 0
+                    && words[0] <= 1 << 20
+                    && matches!(
+                        words[1],
+                        crate::sealed_object::PERMISSION_READ
+                            | crate::sealed_object::PERMISSION_READ_EXECUTE
+                    )
+            }
             Self::DescribeCatalog { .. } => {
                 let bytes = words[0];
                 words[1] == 0
@@ -509,6 +728,7 @@ pub enum Error {
 pub struct Reply {
     status: Status,
     words: [u64; 2],
+    source: Option<RawHandle>,
 }
 
 impl Reply {
@@ -517,13 +737,39 @@ impl Reply {
             return Err(Error::Shape);
         }
         let valid = match status {
-            Status::Success => request.success_words_are_canonical(words),
+            Status::Success => {
+                !matches!(request, Request::AcquireSource { .. })
+                    && request.success_words_are_canonical(words)
+            }
             _ => words == [0, 0],
         };
         if !valid {
             return Err(Error::Shape);
         }
-        Ok(Self { status, words })
+        Ok(Self {
+            status,
+            words,
+            source: None,
+        })
+    }
+    pub fn source(request: Request, source: RawHandle, words: [u64; 2]) -> Result<Self, Error> {
+        if !matches!(request, Request::AcquireSource { .. })
+            || !request.is_canonical()
+            || !request.success_words_are_canonical(words)
+            || source
+                .decode()
+                .is_none_or(|parts| parts.kind != HandleType::Source)
+        {
+            return Err(Error::Shape);
+        }
+        Ok(Self {
+            status: Status::Success,
+            words,
+            source: Some(source),
+        })
+    }
+    pub const fn source_handle(self) -> Option<RawHandle> {
+        self.source
     }
     pub const fn status(self) -> Status {
         self.status
@@ -541,10 +787,16 @@ impl Reply {
         if e.delivery_status != KernelStatus::Success {
             return Err(Error::Delivery(e.delivery_status));
         }
+        let status = Status::from_raw(e.provider_status).ok_or(Error::Shape)?;
+        if matches!(request, Request::AcquireSource { .. }) && status == Status::Success {
+            if e.result_attachment_count != 1 || e.delivered_attachment_count != 1 {
+                return Err(Error::Shape);
+            }
+            return Self::source(request, e.attachments[0], e.inline_words);
+        }
         if e.result_attachment_count != 0 || e.delivered_attachment_count != 0 {
             return Err(Error::Shape);
         }
-        let status = Status::from_raw(e.provider_status).ok_or(Error::Shape)?;
         Self::new(request, status, [e.inline_words[0], e.inline_words[1]])
     }
 }

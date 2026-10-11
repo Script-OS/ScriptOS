@@ -1,7 +1,7 @@
 /* ScriptOS Native RV64 Package Store root image.
  *
- * The package image owns one zero-file-byte 64KiB RW+NX window for raw journal
- * and catalog-object transfer. Ordinary wired .data/.bss hold RecoveredJournal
+ * The package image owns separate zero-file-byte 64KiB RW+NX windows for Raw
+ * reads and MM Source construction. Ordinary wired .data/.bss hold RecoveredJournal
  * and allocator control metadata. Catalog payload is reserved/committed through
  * SYSTEM MM for its actual machine-bound byte length before Package Ready.
  */
@@ -16,6 +16,7 @@ PHDRS
     rodata PT_LOAD FLAGS(4);
     data PT_LOAD FLAGS(6);
     raw_read PT_LOAD FLAGS(6);
+    source PT_LOAD FLAGS(6);
     dynamic PT_DYNAMIC FLAGS(4);
     stack PT_GNU_STACK FLAGS(6);
 }
@@ -65,6 +66,16 @@ SECTIONS
 
     ASSERT(SIZEOF(.scriptos.package.read) == 64K,
            "ScriptOS package requires one exact 64KiB raw-read buffer")
+
+    . = ALIGN(4K);
+    .scriptos.package.source (NOLOAD) : ALIGN(4K) {
+        __scriptos_package_source_buffer_start = ABSOLUTE(.);
+        . += 64K;
+        __scriptos_package_source_buffer_end = ABSOLUTE(.);
+    } :source
+
+    ASSERT(SIZEOF(.scriptos.package.source) == 64K,
+           "ScriptOS package requires one exact 64KiB MM source buffer")
 
     . = ALIGN(4K);
     __scriptos_native_image_end = .;

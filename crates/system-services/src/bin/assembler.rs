@@ -311,7 +311,7 @@ mod native {
             let reference = owner
                 .selected_target(selection)
                 .unwrap_or_else(|_| fail(Stage::LaunchAuthority, KernelStatus::WrongState, true));
-            let authority = unsafe {
+            let (authority, launch_end) = unsafe {
                 scriptos_system_services::assembly_runtime::narrow_system_target(
                     reference,
                     handles[ASSEMBLER_PROCESS_SELF_SLOT as usize],
@@ -349,6 +349,48 @@ mod native {
                     authority,
                 )
                 .unwrap_or_else(|_| fail(Stage::LaunchAuthority, KernelStatus::WrongState, true));
+            let operation = owner
+                .begin_launch(
+                    shared::native_action::NativeTargetReference {
+                        assembly_object_id,
+                        action,
+                    },
+                    launch_end,
+                )
+                .unwrap_or_else(|_| fail(Stage::LaunchAuthority, KernelStatus::WrongState, true));
+            let mut index = 0;
+            while let Some(expected) = owner
+                .launch_source(operation, index)
+                .unwrap_or_else(|_| fail(Stage::Assembly, KernelStatus::WrongState, true))
+            {
+                let source = unsafe {
+                    assembler_catalog::acquire_source(
+                        expected,
+                        handles[ASSEMBLER_PROCESS_SELF_SLOT as usize],
+                        handles[ASSEMBLER_CLOCK_SLOT as usize],
+                        handles[ASSEMBLER_PACKAGE_CLIENT_SLOT as usize],
+                        catalog_page,
+                        ASSEMBLER_CALL_DEADLINE_TICKS,
+                        owner.launch_deadline(operation).unwrap_or_else(|_| {
+                            fail(Stage::Assembly, KernelStatus::WrongState, true)
+                        }),
+                    )
+                }
+                .unwrap_or_else(|error| {
+                    let status = match error {
+                        assembler_catalog::Error::Kernel(error) => {
+                            kernel_call_failure_status(error)
+                        }
+                        assembler_catalog::Error::Capacity => KernelStatus::ResourceExhausted,
+                        _ => KernelStatus::WrongState,
+                    };
+                    fail(Stage::PackageContent, status, true)
+                });
+                owner
+                    .retain_source(operation, index, source)
+                    .unwrap_or_else(|_| fail(Stage::Assembly, KernelStatus::WrongState, true));
+                index += 1;
+            }
         }
 
         loop {

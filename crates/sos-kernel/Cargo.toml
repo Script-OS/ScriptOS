@@ -31,6 +31,7 @@ layout-core = { path = "../layout-core" }
 # C2-C：fault 闭环消费 system-services 的 anonymous/stack 服务模型。
 scriptos-system-services = { path = "../system-services" }
 packaging = { path = "../packaging" }
+ed25519-dalek = "3.0.0"
 
 [[bin]]
 name = "sos-kernel-formal-c3"

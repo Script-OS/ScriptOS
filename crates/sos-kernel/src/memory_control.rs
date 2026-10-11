@@ -1235,6 +1235,39 @@ impl MemoryControlAuthority {
             && route.publication.operation_set_id == ENTROPY_SOURCE_OPERATION_SET_ID
     }
 
+    /// Only the sealed Package Source window may use MM itself as the bulk provider.
+    /// Both publication and the MM result proof apply this to the actual owner and route.
+    pub(crate) fn validate_bulk_provider(
+        &self,
+        owner: ObjectRef,
+        current_mm: ObjectRef,
+        owner_blueprint: BootRootBlueprint,
+        profile: MachineBulkBufferWindowProfile,
+        route: crate::endpoint::EndpointRoute,
+    ) -> Result<(), KernelStatus> {
+        use shared::{memory_service as mm, system_boot as boot};
+        if route.provider == owner {
+            return Err(KernelStatus::OperationDenied);
+        }
+        if route.provider == current_mm
+            && !(owner_blueprint.entry_contract == boot::PACKAGE_ENTRY_CONTRACT_ID
+                && profile.profile_key == boot::PACKAGE_SOURCE_PROFILE_KEY
+                && profile.endpoint_client_slot == boot::PACKAGE_MEMORY_CLIENT_SLOT
+                && profile.page_count == boot::PACKAGE_SOURCE_PAGE_COUNT
+                && profile.mode == MachineBulkBufferMode::ReadBorrowed
+                && profile.buffer_operation_budget == boot::PACKAGE_BULK_OPERATION_BUDGET
+                && profile.buffer_deadline_window_ticks
+                    == boot::PACKAGE_RAW_READ_DEADLINE_WINDOW_TICKS
+                && route.publication.interface_id == mm::MM_SYSTEM_MEMORY_INTERFACE_ID
+                && route.publication.interface_revision
+                    == mm::C4_MM_SYSTEM_MEMORY_INTERFACE_REVISION
+                && route.publication.operation_set_id == mm::C4_MM_SYSTEM_MEMORY_OPERATION_SET_ID)
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        Ok(())
+    }
+
     pub(crate) fn derive_bulk_provider_mapping_for_binding<
         const PROCESSES: usize,
         const THREADS: usize,
@@ -1925,9 +1958,13 @@ impl MemoryControlAuthority {
             )
             .map_err(map_grant_use_error)?;
         let route = endpoints.route(endpoint_capability.object)?;
-        if route.provider == owner || route.provider == current_start.process {
-            return Err(KernelStatus::OperationDenied);
-        }
+        self.validate_bulk_provider(
+            owner,
+            current_start.process,
+            owner_blueprint,
+            profile,
+            route,
+        )?;
         let provider_start = lifecycle.start_fact(route.provider)?;
         let (provider_blueprint, provider_receipt) =
             ledger.active_ready_root_runtime_facts(provider_start)?;
@@ -2137,6 +2174,33 @@ impl MemoryControlAuthority {
         assert_eq!(profile.published_request_id(), None);
         profile.published_request_id = Some(decoded.request_id());
         Ok([handle.raw(), owner_mapping.base, owner_mapping.size])
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn preflight_source_factory_request<O: ObjectAccess, const H: usize>(
+        &self,
+        current_start: StartFact,
+        table: &HandleTable<H>,
+        objects: &O,
+        request: CapInvokeRequest,
+        now: Deadline,
+        units: u64,
+        validate_active: impl FnOnce(ActiveMemoryControlFact) -> Result<(), KernelStatus>,
+    ) -> Result<(ActiveMemoryControlFact, shared::memory_control_source::MemoryControlSourceRequest), KernelStatus> {
+        validate_request_shape(request, now)?;
+        if request.control.operation() != shared::kernel_abi::MEMORY_CONTROL_OPERATION_SOURCE_FACTORY {
+            return Err(KernelStatus::UnsupportedOperation);
+        }
+        let (right, count) = operation_contract(request.control.operation())?;
+        let capability = *table.resolve(request.target, HandleType::MemoryControl, right)?;
+        let revocation = self.current_revocation_for(capability.object)?;
+        let deadline = Deadline::new(request.deadline.ticks, request.deadline.clock_epoch);
+        capability.grant.permits(right, deadline, units, revocation).map_err(map_grant_use_error)?;
+        let active = self.active_fact(capability.object, current_start)?;
+        validate_active(active)?;
+        let words = read_descriptor_words(table, objects, request.descriptor, count, now)?;
+        let decoded = shared::memory_control_source::MemoryControlSourceRequest::from_words(&words[..count])?;
+        Ok((active, decoded))
     }
 
     #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -2554,7 +2618,8 @@ impl MemoryControlAuthority {
         termination: &TerminationFact,
     ) -> Result<(), KernelStatus> {
         #[cfg(feature = "c4-memory-import")]
-        if !self.anonymous_exit_complete() {
+        if !self.anonymous_exit_complete()
+            || self.source_prepare_pending() {
             return Err(KernelStatus::WouldBlock);
         }
         if self.prepare_d90_revocation(expected, true)?.is_some() {
@@ -2773,6 +2838,11 @@ fn operation_contract(operation: OperationId) -> Result<(Rights, usize), KernelS
         shared::kernel_abi::MEMORY_CONTROL_OPERATION_TRANSACT_ANONYMOUS => (
             shared::kernel_abi::MEMORY_CONTROL_RIGHT_TRANSACT_ANONYMOUS,
             shared::memory_control_anonymous::MEMORY_CONTROL_ANONYMOUS_DESCRIPTOR_WORDS,
+        ),
+        #[cfg(feature = "c4-memory-import")]
+        shared::kernel_abi::MEMORY_CONTROL_OPERATION_SOURCE_FACTORY => (
+            shared::kernel_abi::MEMORY_CONTROL_RIGHT_SOURCE_FACTORY,
+            shared::memory_control_source::MEMORY_CONTROL_SOURCE_DESCRIPTOR_WORDS,
         ),
         _ => return Err(KernelStatus::UnsupportedOperation),
     };
@@ -4695,6 +4765,56 @@ mod tests {
                 "profile {index} borrowed mode"
             );
         }
+    }
+
+    #[test]
+    fn mm_bulk_provider_requires_the_actual_package_source_profile() {
+        let owner = ObjectRef::new(HandleType::Process, 6, 1).unwrap();
+        let mm = ObjectRef::new(HandleType::Process, 1, 1).unwrap();
+        let mut package = blueprint(7, 8, 1 << 1, [2; 32]);
+        package.entry_contract = shared::system_boot::PACKAGE_ENTRY_CONTRACT_ID;
+        let profile = packaging::qemu_virt_m1_c3::package_source_bulk_profile(3).unwrap();
+        let route = crate::endpoint::EndpointRoute {
+            provider: mm,
+            endpoint_epoch: 5,
+            publication: crate::endpoint::EndpointPublication {
+                package_instance_id: [1, 0],
+                workspace_id: [1, 0],
+                interface_id: shared::memory_service::MM_SYSTEM_MEMORY_INTERFACE_ID,
+                interface_revision: shared::memory_service::C4_MM_SYSTEM_MEMORY_INTERFACE_REVISION,
+                operation_set_id: shared::memory_service::C4_MM_SYSTEM_MEMORY_OPERATION_SET_ID,
+                invocation_policy_id: 9,
+            },
+            policy_set_digest: crate::invocation::PolicySetDigest::from_authority([8; 32]),
+        };
+        let authority = MemoryControlAuthority::new();
+        assert_eq!(
+            authority.validate_bulk_provider(owner, mm, package, profile, route),
+            Ok(())
+        );
+        let raw = packaging::qemu_virt_m1_c3::package_raw_bulk_profile(2).unwrap();
+        assert_eq!(
+            authority.validate_bulk_provider(owner, mm, package, raw, route),
+            Err(KernelStatus::OperationDenied)
+        );
+        let mut wrong = profile;
+        wrong.mode = MachineBulkBufferMode::WriteTransferred;
+        assert_eq!(
+            authority.validate_bulk_provider(owner, mm, package, wrong, route),
+            Err(KernelStatus::OperationDenied)
+        );
+        let mut not_package = package;
+        not_package.entry_contract = shared::system_boot::IDENTITY_ENTRY_CONTRACT_ID;
+        assert_eq!(
+            authority.validate_bulk_provider(owner, mm, not_package, profile, route),
+            Err(KernelStatus::OperationDenied)
+        );
+        let mut self_route = route;
+        self_route.provider = owner;
+        assert_eq!(
+            authority.validate_bulk_provider(owner, mm, package, profile, self_route),
+            Err(KernelStatus::OperationDenied)
+        );
     }
 
     #[test]

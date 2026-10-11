@@ -167,6 +167,47 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         Ok(())
     }
 
+    /// Roll back only the source owner's reservation whose HS cache operation was never sent
+    /// or whose Prepare was proven absent by the original phase-aware rejection rule. The
+    /// owner retains that proof before entry. No backed/closed page can use this local path;
+    /// a possibly created operation requires its actual terminal and ACK.
+    pub(crate) fn cancel_absent_cache_reservation(
+        &mut self,
+        request: MemoryOperationRequest,
+    ) -> Result<(), KernelStatus> {
+        let mut count = 0u64;
+        for slot in &self.pages {
+            if slot
+                .cache_identity()
+                .is_some_and(|(held, _)| held == request)
+            {
+                if !matches!(slot, ResidentPageSlot::CacheReserved { .. }) {
+                    return Err(KernelStatus::OperationDenied);
+                }
+                count += 1;
+            }
+        }
+        if count != request.range.page_count {
+            return Err(KernelStatus::StaleHandle);
+        }
+        for slot in &mut self.pages {
+            if let ResidentPageSlot::CacheReserved {
+                request: held,
+                generation,
+                ..
+            } = *slot
+            {
+                if held == request {
+                    *slot = match generation.checked_add(1) {
+                        Some(next_generation) => ResidentPageSlot::Vacant { next_generation },
+                        None => ResidentPageSlot::Retired,
+                    };
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn cache_page(
         &self,
         request: MemoryOperationRequest,
@@ -360,6 +401,35 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             return Err(KernelStatus::StaleHandle);
         }
         *content = written;
+        Ok(())
+    }
+
+    /// The real source factory checks exact written lengths before it can seal or publish.
+    /// The caller owns the complete streaming ObjectHash; these page facts prove that every
+    /// byte in that stream has a known original copy receipt and the last page has a zero tail.
+    pub(crate) fn validate_cache_contents(
+        &self,
+        request: MemoryOperationRequest,
+        byte_length: u64,
+    ) -> Result<(), KernelStatus> {
+        if byte_length == 0
+            || byte_length.checked_add(4095).map(|end| end / 4096) != Some(request.range.page_count)
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        for page_index in 0..request.range.page_count {
+            let page = self.cache_page(request, page_index)?;
+            let expected = core::cmp::min(byte_length - page_index * 4096, 4096);
+            if !matches!(self.pages[page.slot_for_authority() as usize],
+                ResidentPageSlot::CacheBacked {
+                    state: MemoryOperationState::Committed | MemoryOperationState::Sealed,
+                    content: CachePageContent::Written { bytes, .. },
+                    ..
+                } if bytes == expected)
+            {
+                return Err(KernelStatus::WouldBlock);
+            }
+        }
         Ok(())
     }
 

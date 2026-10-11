@@ -5760,6 +5760,10 @@ unsafe fn progress_generation_resources(
     if unsafe { FormalRuntime::progress_generation_address_space_reclaim(runtime) }? {
         return Ok(true);
     }
+    #[cfg(feature = "c4-memory-import")]
+    if unsafe { FormalRuntime::progress_generation_source_reference_release(runtime) }? {
+        return Ok(true);
+    }
     unsafe { FormalRuntime::progress_generation_root_final_release(runtime) }
 }
 
@@ -7633,6 +7637,17 @@ unsafe fn formal_handle_mm_capability_basic(
                 }
             }
         }
+        #[cfg(feature = "c4-memory-import")]
+        Ok(shared::kernel_abi::DecodedKernelRequest::CapInvoke(request))
+            if mm_current && !mm_armed
+                && request.target == shared::system_boot::mm_memory_control_handle()
+                && request.control.operation() == shared::kernel_abi::MEMORY_CONTROL_OPERATION_SOURCE_FACTORY =>
+        {
+            match unsafe { FormalRuntime::formal_boot_now(runtime) } {
+                Ok(now) => unsafe { ProductionRuntimeAuthority::dispatch_source_memory_control(runtime, execution, request, now) },
+                Err(status) => formal_trap_failure(status),
+            }
+        }
         Ok(shared::kernel_abi::DecodedKernelRequest::CapInvoke(request))
             if mm_current
                 && !mm_armed
@@ -7774,6 +7789,17 @@ unsafe fn formal_handle_mm_capability_basic(
                 FormalRuntime::dispatch_formal_buffer_close(runtime, execution, table, request)
             }
             .unwrap_or_else(formal_trap_failure)
+        }
+        #[cfg(feature = "c4-memory-import")]
+        Ok(shared::kernel_abi::DecodedKernelRequest::CapInvoke(request))
+            if mm_current && !mm_armed
+                && request.target.decode().is_some_and(|parts| parts.kind == HandleType::Source) =>
+        {
+            let table = unsafe { &mut *publication }
+                .exact_current_handles_mut(execution)
+                .unwrap_or_else(|_| formal_runtime_stop());
+            unsafe { FormalRuntime::dispatch_formal_source_meta(runtime, table, request) }
+                .unwrap_or_else(formal_trap_failure)
         }
         _ => formal_trap_failure(KernelStatus::UnsupportedOperation),
     };
@@ -8602,6 +8628,12 @@ unsafe fn formal_handle_ordinary_capability(
                 request,
             )
         },
+        #[cfg(feature = "c4-memory-import")]
+        (_, Some(HandleType::Source)) => unsafe {
+            formal_handle_ordinary_source_meta(
+                runtime, publication, execution, trapped_frame, continuation, request,
+            )
+        },
         (shared::kernel_abi::CLOCK_OPERATION_NOW, Some(HandleType::Clock)) => unsafe {
             formal_handle_ordinary_clock_now(
                 runtime,
@@ -9237,6 +9269,39 @@ unsafe fn formal_handle_ordinary_buffer_close(
             Err(status) => formal_trap_failure(status),
         };
     return_formal_reply(runtime, execution, trapped_frame, continuation, result)
+}
+
+#[cfg(target_arch = "riscv64")]
+#[inline(never)]
+#[cfg(feature = "c4-memory-import")]
+unsafe fn formal_handle_ordinary_source_meta(
+    runtime: *mut FormalRuntime,
+    publication: *mut FormalPublicationState,
+    execution: &FormalFirstVuExecution,
+    trapped_frame: &NativeTrapFrame,
+    continuation: PreparedFormalTrapContinuation,
+    request: shared::kernel_abi::CapInvokeRequest,
+) -> ! {
+    let closing = request.control.operation() == shared::kernel_abi::META_OPERATION_CLOSE;
+    let current = if closing {
+        unsafe { FormalRuntime::validate_formal_current_terminal_root_trap_against(runtime, execution) }
+    } else {
+        unsafe { FormalRuntime::rebind_formal_current_ordinary_root(runtime, execution) }.map(|_| ())
+    };
+    let result = match current {
+        Ok(()) => {
+            let table = unsafe { &mut *publication }.exact_current_handles_mut(execution)
+                .unwrap_or_else(|_| formal_runtime_stop());
+            unsafe { FormalRuntime::dispatch_formal_source_meta(runtime, table, request) }
+                .unwrap_or_else(formal_trap_failure)
+        }
+        Err(status) => formal_trap_failure(status),
+    };
+    if closing {
+        return_formal_ordinary_terminal_reply(runtime, execution, trapped_frame, continuation, result)
+    } else {
+        return_formal_reply(runtime, execution, trapped_frame, continuation, result)
+    }
 }
 
 #[cfg(target_arch = "riscv64")]
@@ -11584,6 +11649,13 @@ pub extern "C" fn formal_runtime_dispatch_rust() -> ! {
             Ok(shared::kernel_abi::DecodedKernelRequest::CapInvoke(request))
                 if crate::production_runtime::validate_formal_invocation_close_request(request)
                     .is_ok()
+                    || {
+                        #[cfg(feature = "c4-memory-import")]
+                        { request.control.operation() == shared::kernel_abi::META_OPERATION_CLOSE
+                            && crate::capability::validate_source_meta_request(request).is_ok() }
+                        #[cfg(not(feature = "c4-memory-import"))]
+                        { false }
+                    }
         )
     {
         return_formal_ordinary_terminal_reply(

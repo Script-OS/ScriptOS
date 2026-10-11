@@ -26,6 +26,9 @@ use crate::memory_service::{
     MM_SYSTEM_MEMORY_OPERATION_COMMIT_ANONYMOUS, MM_SYSTEM_MEMORY_OPERATION_DECOMMIT_ANONYMOUS,
     MM_SYSTEM_MEMORY_OPERATION_RELEASE_ANONYMOUS, MM_SYSTEM_MEMORY_OPERATION_RELEASE_DEVICE_LAYOUT,
     MM_SYSTEM_MEMORY_OPERATION_RESERVE_ANONYMOUS, MM_SYSTEM_MEMORY_OPERATION_RESERVE_DEVICE_LAYOUT,
+    MM_SYSTEM_MEMORY_OPERATION_BEGIN_SOURCE, MM_SYSTEM_MEMORY_OPERATION_WRITE_SOURCE,
+    MM_SYSTEM_MEMORY_OPERATION_SEAL_SOURCE, MM_SYSTEM_MEMORY_OPERATION_QUERY_SOURCE,
+    MM_SYSTEM_MEMORY_OPERATION_CANCEL_SOURCE,
 };
 #[cfg(feature = "boot-handoff")]
 use crate::random_service::{
@@ -349,6 +352,16 @@ pub const C4_MM_CLIENT_OPERATIONS: [MmSystemMemoryOperations; C4_SYSTEM_ROOT_COU
     ])
     .unwrap();
     operations[ASSEMBLER_ROOT_INDEX] = operations[PACKAGE_ROOT_INDEX];
+    operations[PACKAGE_ROOT_INDEX] = MmSystemMemoryOperations::new(&[
+        MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW,
+        MM_SYSTEM_MEMORY_OPERATION_RESERVE_ANONYMOUS,
+        MM_SYSTEM_MEMORY_OPERATION_COMMIT_ANONYMOUS,
+        MM_SYSTEM_MEMORY_OPERATION_DECOMMIT_ANONYMOUS,
+        MM_SYSTEM_MEMORY_OPERATION_RELEASE_ANONYMOUS,
+        MM_SYSTEM_MEMORY_OPERATION_BEGIN_SOURCE, MM_SYSTEM_MEMORY_OPERATION_WRITE_SOURCE,
+        MM_SYSTEM_MEMORY_OPERATION_SEAL_SOURCE, MM_SYSTEM_MEMORY_OPERATION_QUERY_SOURCE,
+        MM_SYSTEM_MEMORY_OPERATION_CANCEL_SOURCE,
+    ]).unwrap();
     operations
 };
 
@@ -383,6 +396,20 @@ const M1_MM_CONTENT_OPERATIONS: MmSystemMemoryOperations = MmSystemMemoryOperati
     MM_SYSTEM_MEMORY_OPERATION_RELEASE_ANONYMOUS,
 ])
 .unwrap();
+
+#[cfg(feature = "boot-handoff")]
+const M1_MM_PACKAGE_OPERATIONS: MmSystemMemoryOperations = MmSystemMemoryOperations::new(&[
+    MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW,
+    MM_SYSTEM_MEMORY_OPERATION_RESERVE_ANONYMOUS,
+    MM_SYSTEM_MEMORY_OPERATION_COMMIT_ANONYMOUS,
+    MM_SYSTEM_MEMORY_OPERATION_DECOMMIT_ANONYMOUS,
+    MM_SYSTEM_MEMORY_OPERATION_RELEASE_ANONYMOUS,
+    MM_SYSTEM_MEMORY_OPERATION_BEGIN_SOURCE,
+    MM_SYSTEM_MEMORY_OPERATION_WRITE_SOURCE,
+    MM_SYSTEM_MEMORY_OPERATION_SEAL_SOURCE,
+    MM_SYSTEM_MEMORY_OPERATION_QUERY_SOURCE,
+    MM_SYSTEM_MEMORY_OPERATION_CANCEL_SOURCE,
+]).unwrap();
 
 #[cfg(feature = "boot-handoff")]
 pub const QEMU_M1_SYSTEM_MM_CLIENTS: [M1MmClientContract; M1_SYSTEM_ROOT_COUNT as usize] = [
@@ -423,7 +450,7 @@ pub const QEMU_M1_SYSTEM_MM_CLIENTS: [M1MmClientContract; M1_SYSTEM_ROOT_COUNT a
     },
     M1MmClientContract {
         root_role_id: QEMU_VIRT_M1_ROOT_ROLE_IDS[7],
-        operations: M1_MM_CONTENT_OPERATIONS,
+        operations: M1_MM_PACKAGE_OPERATIONS,
         endpoint: Some(package_initial_handles()[PACKAGE_MEMORY_CLIENT_SLOT as usize]),
     },
     M1MmClientContract {
@@ -1392,6 +1419,13 @@ pub const PACKAGE_RAW_READ_PROFILE_KEY: BulkBufferProfileKey = match BulkBufferP
     Some(value) => value,
     None => panic!("the Package raw-read profile key must be non-zero"),
 };
+/// Distinct owner storage for Package's immutable whole-object construction requests to MM.
+pub const PACKAGE_SOURCE_PAGE_COUNT: u32 = 16;
+pub const PACKAGE_SOURCE_WINDOW_BYTES: usize = PACKAGE_SOURCE_PAGE_COUNT as usize * 4096;
+pub const PACKAGE_SOURCE_PROFILE_KEY: BulkBufferProfileKey = match BulkBufferProfileKey::new(2) {
+    Some(value) => value,
+    None => panic!("the Package MM source profile key must be non-zero"),
+};
 pub const PACKAGE_BULK_OPERATION_BUDGET: u64 = 1;
 pub const PACKAGE_RAW_READ_DEADLINE_WINDOW_TICKS: u64 = u64::MAX / 2;
 pub const PACKAGE_RAW_READ_OPERATIONS: [crate::kernel_abi::OperationId; 3] = [
@@ -1406,8 +1440,9 @@ pub const PACKAGE_CONTENT_QUERY_MAX_PROVENANCE_BYTES: u64 = 64 * 1024;
 /// Maximum cumulative Raw plus nested Block Starts for one content query.
 /// This is a local storage-work ceiling, not a global audit-window reservation.
 pub const PACKAGE_CONTENT_QUERY_MAX_STORAGE_INVOCATIONS: u32 = 2048;
-pub const PACKAGE_READY_CONTRACT_DOMAIN: &[u8] = b"ScriptOS Package Recovery ReadyContract v8\0";
-pub const M1_PACKAGE_READY_CONTRACT_DOMAIN: &[u8] = b"ScriptOS Package Recovery ReadyContract v9\0";
+pub const PACKAGE_READY_CONTRACT_DOMAIN: &[u8] = b"ScriptOS Package Recovery ReadyContract v10\0";
+pub const M1_PACKAGE_READY_CONTRACT_DOMAIN: &[u8] =
+    b"ScriptOS Package Recovery ReadyContract v11\0";
 
 pub const fn package_initial_handles() -> [RawHandle; PACKAGE_INITIAL_HANDLE_COUNT] {
     let kinds = [
@@ -1432,7 +1467,7 @@ pub const fn package_initial_handles() -> [RawHandle; PACKAGE_INITIAL_HANDLE_COU
 
 /// The single machine projection must consume this complete rule set; it still owns policy and
 /// trampoline IDs, exact Endpoint references and cross-root grants.
-pub const PACKAGE_INVOCATION_RULES: [crate::invocation_policy::InvocationPolicyRuleProfile; 5] = [
+pub const PACKAGE_INVOCATION_RULES: [crate::invocation_policy::InvocationPolicyRuleProfile; 6] = [
     package_invocation_rule(
         crate::package_catalog_service::DESCRIBE_CATALOG,
         1,
@@ -1458,6 +1493,26 @@ pub const PACKAGE_INVOCATION_RULES: [crate::invocation_policy::InvocationPolicyR
         7,
         crate::package_catalog_service::WINDOW_BYTES as u64,
     ),
+    crate::invocation_policy::InvocationPolicyRuleProfile {
+        operation: crate::package_catalog_service::ACQUIRE_SOURCE,
+        mode: crate::kernel_abi::InvokeMode::Start,
+        call_kind: crate::invocation_policy::InvocationCallKind::Own,
+        minimum_inline_words: 0,
+        maximum_inline_words: 0,
+        minimum_descriptor_words: 5,
+        maximum_descriptor_words: 5,
+        attachment_count: 0,
+        attachments: crate::invocation_policy::InvocationPolicyRuleProfile::empty_attachments(),
+        decision: crate::invocation_policy::InvocationPolicyDecisionProfile {
+            operation_units: 1,
+            maximum_call_ticks: PACKAGE_CALL_DEADLINE_TICKS,
+            reservation: crate::invocation_policy::InvocationBudgetProfile::new(PACKAGE_CPU_TICKS, 0, 0, 1),
+            per_origin_outstanding_limit: 1,
+            per_origin_budget_limit: crate::invocation_policy::InvocationBudgetProfile::new(PACKAGE_CPU_TICKS, 0, 0, 1),
+            maximum_delegation_depth: 0,
+            bulk_terminal_disposition: crate::invocation_policy::BulkTerminalDisposition::NoBulk,
+        },
+    },
 ];
 const fn package_invocation_rule(
     operation: crate::kernel_abi::OperationId,
@@ -1601,6 +1656,11 @@ fn package_ready_contract_digest_with(
         MM_SYSTEM_MEMORY_OPERATION_COMMIT_ANONYMOUS,
         MM_SYSTEM_MEMORY_OPERATION_DECOMMIT_ANONYMOUS,
         MM_SYSTEM_MEMORY_OPERATION_RELEASE_ANONYMOUS,
+        MM_SYSTEM_MEMORY_OPERATION_BEGIN_SOURCE,
+        MM_SYSTEM_MEMORY_OPERATION_WRITE_SOURCE,
+        MM_SYSTEM_MEMORY_OPERATION_SEAL_SOURCE,
+        MM_SYSTEM_MEMORY_OPERATION_QUERY_SOURCE,
+        MM_SYSTEM_MEMORY_OPERATION_CANCEL_SOURCE,
     ] {
         h.update(&op.0.to_le_bytes());
     }
@@ -1642,6 +1702,17 @@ fn package_ready_contract_digest_with(
     h.update(&PACKAGE_BULK_OPERATION_BUDGET.to_le_bytes());
     h.update(&PACKAGE_RAW_READ_DEADLINE_WINDOW_TICKS.to_le_bytes());
     h.update(&(BUFFER_RIGHT_READ | BUFFER_RIGHT_WRITE).to_le_bytes());
+    h.update(&[BulkTerminalDisposition::ReturnOnAnyTerminal as u8]);
+    h.update(&PACKAGE_SOURCE_PROFILE_KEY.raw().to_le_bytes());
+    h.update(&PACKAGE_MEMORY_CLIENT_SLOT.to_le_bytes());
+    h.update(&PACKAGE_SOURCE_PAGE_COUNT.to_le_bytes());
+    h.update(&[
+        MachineBulkBufferMode::ReadBorrowed as u8,
+        crate::MemorySecurityClass::Ordinary as u8,
+    ]);
+    h.update(&PACKAGE_BULK_OPERATION_BUDGET.to_le_bytes());
+    h.update(&PACKAGE_RAW_READ_DEADLINE_WINDOW_TICKS.to_le_bytes());
+    h.update(&BUFFER_RIGHT_READ.to_le_bytes());
     h.update(&[BulkTerminalDisposition::ReturnOnAnyTerminal as u8]);
     *h.finalize().as_bytes()
 }
@@ -1694,12 +1765,13 @@ pub const ASSEMBLER_RAW_PROFILE_KEY: BulkBufferProfileKey = match BulkBufferProf
     Some(value) => value,
     None => panic!("the Assembler raw-read profile key must be non-zero"),
 };
-pub const ASSEMBLER_PACKAGE_OPERATIONS: [crate::kernel_abi::OperationId; 5] = [
+pub const ASSEMBLER_PACKAGE_OPERATIONS: [crate::kernel_abi::OperationId; 6] = [
     crate::package_catalog_service::DESCRIBE_CATALOG,
     crate::package_catalog_service::READ_CATALOG_RANGE,
     crate::package_catalog_service::READ_RECORD_RANGE,
     crate::package_catalog_service::READ_CONTENT_RANGE,
     crate::package_catalog_service::READ_PROVENANCE_RANGE,
+    crate::package_catalog_service::ACQUIRE_SOURCE,
 ];
 /// Decided domain-4 subset. ReleaseObject is excluded.
 pub const ASSEMBLER_RAW_OPERATIONS: [crate::kernel_abi::OperationId; 9] = [
@@ -2995,7 +3067,7 @@ fn mm_ready_contract_hasher_with_profile(
 ) -> blake3::Hasher {
     assert_eq!(operations_by_root.len(), role_ids.len());
     assert!(operations_by_root.iter().all(|operations| {
-        operations.fits_vocabulary(if include_c4_vocabulary { 8 } else { 4 })
+        operations.fits_vocabulary(if include_c4_vocabulary { 13 } else { 4 })
     }));
     let mut hasher = blake3::Hasher::new();
     hasher.update(domain);
@@ -3038,6 +3110,7 @@ fn mm_ready_contract_hasher_with_profile(
             C4_MEMORY_CONTROL_DESCRIPTOR_MAX_WORDS, C4_MEMORY_CONTROL_INTERFACE_ID,
             C4_MEMORY_CONTROL_INTERFACE_REVISION, C4_MEMORY_CONTROL_KNOWN_RIGHTS,
             C4_MEMORY_CONTROL_OPERATION_SET_ID, MEMORY_CONTROL_OPERATION_TRANSACT_ANONYMOUS,
+            MEMORY_CONTROL_OPERATION_SOURCE_FACTORY,
         };
         for word in C4_MEMORY_CONTROL_INTERFACE_ID {
             hasher.update(&word.to_le_bytes());
@@ -3047,11 +3120,17 @@ fn mm_ready_contract_hasher_with_profile(
         hasher.update(&C4_MEMORY_CONTROL_KNOWN_RIGHTS.to_le_bytes());
         hasher.update(&(C4_MEMORY_CONTROL_DESCRIPTOR_MAX_WORDS as u32).to_le_bytes());
         hasher.update(&MEMORY_CONTROL_OPERATION_TRANSACT_ANONYMOUS.0.to_le_bytes());
+        hasher.update(&MEMORY_CONTROL_OPERATION_SOURCE_FACTORY.0.to_le_bytes());
         for operation in [
             MM_SYSTEM_MEMORY_OPERATION_RESERVE_ANONYMOUS,
             MM_SYSTEM_MEMORY_OPERATION_COMMIT_ANONYMOUS,
             MM_SYSTEM_MEMORY_OPERATION_DECOMMIT_ANONYMOUS,
             MM_SYSTEM_MEMORY_OPERATION_RELEASE_ANONYMOUS,
+            MM_SYSTEM_MEMORY_OPERATION_BEGIN_SOURCE,
+            MM_SYSTEM_MEMORY_OPERATION_WRITE_SOURCE,
+            MM_SYSTEM_MEMORY_OPERATION_SEAL_SOURCE,
+            MM_SYSTEM_MEMORY_OPERATION_QUERY_SOURCE,
+            MM_SYSTEM_MEMORY_OPERATION_CANCEL_SOURCE,
         ] {
             hasher.update(&operation.0.to_le_bytes());
         }
@@ -3481,20 +3560,20 @@ mod tests {
             hasher.update(&digest);
         }
         let digest = *hasher.finalize().as_bytes();
-        // C4 MM roster and Package v8 / Assembler v8 bind both actual heap consumers.
+        // C4 MM roster and Package v10 / Assembler v8 bind both actual heap consumers.
         // Same canonical fixture under default C3 and c4-memory-import feature unification.
         // The C4 Package/Identity Borrow attachments carry one operation ceiling unit, so this
         // pin moves with those Endpoint policies (see `package_invocation_rule`).
         // Pin moved with the §410–§423 user-authorized emulation window widening: the ready
         // contract digests hash the finite window constants, so any scaling of that family
         // moves this aggregate.
-        // The Package v8 work unit and Raw v7/v8 whole-request storage ceiling change this preimage.
+        // Package v10 binds the distinct Source window and exact bufferless acquisition.
         assert_eq!(
             digest,
             [
-                0x9d, 0x9a, 0x37, 0x89, 0xd3, 0x6c, 0x05, 0x3c, 0xcd, 0xe9, 0xbd, 0xb6, 0x99, 0x68,
-                0x7b, 0x65, 0x0e, 0x42, 0x3e, 0xad, 0xd1, 0xe4, 0xbb, 0x84, 0xfc, 0x5b, 0xac, 0x71,
-                0xec, 0xf8, 0x1e, 0x71,
+                0xdc, 0x87, 0x3d, 0x13, 0x7f, 0xab, 0x19, 0x19, 0x92, 0x3c, 0x28, 0xe2, 0xda, 0xee,
+                0x53, 0xa0, 0xdc, 0x39, 0x58, 0xdc, 0xe0, 0xb4, 0x56, 0xdb, 0x0a, 0x1b, 0xba, 0xab,
+                0xda, 0x53, 0x1b, 0x37,
             ]
         );
         std::println!("NAMED_READY_FACTS={digest:02x?}");
@@ -3600,7 +3679,8 @@ mod tests {
                     1..=3 => &[],
                     4 | 5 => &[1, 3],
                     6 | 7 => &[4],
-                    8 | 11 => &[4, 5, 6, 7, 8],
+                    8 => &[4, 5, 6, 7, 8, 9, 10, 11, 12, 13],
+                    11 => &[4, 5, 6, 7, 8],
                     _ => unreachable!(),
                 };
                 assert_eq!(
@@ -4073,16 +4153,19 @@ mod tests {
                 crate::kernel_abi::OperationId(5),
                 crate::kernel_abi::OperationId(6),
                 crate::kernel_abi::OperationId(7),
-                crate::kernel_abi::OperationId(8)
+                crate::kernel_abi::OperationId(8),
+                crate::kernel_abi::OperationId(9), crate::kernel_abi::OperationId(10),
+                crate::kernel_abi::OperationId(11), crate::kernel_abi::OperationId(12), crate::kernel_abi::OperationId(13)
             ]
         );
         assert_eq!(
             C4_MM_CLIENT_OPERATIONS[ASSEMBLER_ROOT_INDEX],
-            C4_MM_CLIENT_OPERATIONS[PACKAGE_ROOT_INDEX]
+            MmSystemMemoryOperations::new(&[crate::kernel_abi::OperationId(4), crate::kernel_abi::OperationId(5),
+                crate::kernel_abi::OperationId(6), crate::kernel_abi::OperationId(7), crate::kernel_abi::OperationId(8)]).unwrap()
         );
         for operations in C4_MM_CLIENT_OPERATIONS {
             // C4 construction is feature-independent; the selected C3 runtime still rejects it.
-            assert!(operations.fits_vocabulary(8));
+            assert!(operations.fits_vocabulary(13));
         }
         // Live MM Ready remains the seven-root v5 table until the joint 5.6 generation.
         assert_eq!(

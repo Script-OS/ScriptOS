@@ -27,6 +27,20 @@ use security::Deadline;
 use security::{RevocationStamp, Rights};
 use shared::kernel_abi::{HandleType, KernelStatus, RawHandle, VirtualLayoutReservationId};
 
+#[cfg(feature = "c4-memory-import")]
+#[path = "objects_sealed.rs"]
+mod sealed;
+#[cfg(feature = "c4-memory-import")]
+pub(crate) use sealed::{
+    Creation as SourceCreation, GatewayAction as SourceGatewayAction, OwnedSourceReference,
+    PackageKeeper, SourceD90Coverage, SourceId,
+};
+
+#[cfg(all(test, feature = "c4-memory-import"))]
+pub(crate) use sealed::tests::death_fixture_gateway as source_death_fixture_gateway;
+#[cfg(all(test, feature = "c4-memory-import"))]
+pub(crate) use sealed::tests::sealed_reply_fixture as sealed_source_reply_fixture;
+
 /// Typed object-router facet for the generation-local BootMonotonic Clock view. The caller
 /// supplies the one kernel-owned snapshot already used by the dispatch gate; implementations
 /// must never re-read a timer after authorization and return a different ClockEpoch/tick fact.
@@ -66,6 +80,8 @@ pub struct ObjectAuthority<
     buffers: BufferArena<BUFFERS, BYTES>,
     devices: DeviceAuthority<DEVICES, DEVICE_ATTACHMENTS>,
     dma_pins: DmaPinAuthority<PRODUCTION_DMA_PINS>,
+    #[cfg(feature = "c4-memory-import")]
+    sealed_objects: sealed::SealedObjects<BUFFERS>,
 }
 
 impl<
@@ -80,6 +96,8 @@ impl<
             buffers: BufferArena::new(),
             devices: DeviceAuthority::new(),
             dma_pins: DmaPinAuthority::new(),
+            #[cfg(feature = "c4-memory-import")]
+            sealed_objects: sealed::SealedObjects::new(),
         }
     }
 
@@ -103,7 +121,281 @@ impl<
                 &mut *core::ptr::addr_of_mut!((*this).dma_pins)
                     .cast::<MaybeUninit<DmaPinAuthority<PRODUCTION_DMA_PINS>>>(),
             );
+            #[cfg(feature = "c4-memory-import")]
+            sealed::SealedObjects::init_in_place(
+                &mut *core::ptr::addr_of_mut!((*this).sealed_objects)
+                    .cast::<MaybeUninit<sealed::SealedObjects<BUFFERS>>>(),
+            );
         }
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn begin_source(
+        &mut self,
+        creation: SourceCreation,
+        reservation: crate::capability::ReservedSourceHandle,
+    ) -> Result<SourceId, (KernelStatus, crate::capability::ReservedSourceHandle)> {
+        self.sealed_objects.begin(creation, reservation)
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn find_source_creation(
+        &self,
+        creation: SourceCreation,
+    ) -> Result<Option<SourceId>, KernelStatus> {
+        self.sealed_objects.find_creation(creation)
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn validate_source_factory_admission_order(
+        &self,
+        producer: crate::capability::SourceProducerKey,
+    ) -> Result<(), KernelStatus> {
+        self.sealed_objects
+            .validate_factory_admission_order(producer)
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn prepare_source_factory_birth<const H: usize>(
+        &self,
+        creation: SourceCreation,
+        table: &crate::capability::HandleTable<H>,
+    ) -> Result<sealed::PreparedFactoryBirth, KernelStatus> {
+        self.sealed_objects.prepare_factory_birth(creation, table)
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn revalidate_source_factory_birth<const H: usize>(
+        &self,
+        table: &crate::capability::HandleTable<H>,
+        prepared: &sealed::PreparedFactoryBirth,
+    ) -> Result<(), KernelStatus> {
+        self.sealed_objects
+            .revalidate_factory_birth(table, prepared)
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn commit_source_factory_birth<const H: usize>(
+        &mut self,
+        table: &mut crate::capability::HandleTable<H>,
+        prepared: sealed::PreparedFactoryBirth,
+    ) -> SourceId {
+        self.sealed_objects.commit_factory_birth(table, prepared)
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn source_prepare_may_be_absent(&self, id: SourceId) -> Result<bool, KernelStatus> {
+        self.sealed_objects.prepare_may_be_absent(id)
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn cancelled_source_reservation(
+        &mut self,
+        id: SourceId,
+    ) -> Result<Option<crate::capability::ReservedSourceHandle>, KernelStatus> {
+        self.sealed_objects.cancelled_reservation(id)
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn preflight_cancelled_source_reservation<const H: usize>(
+        &self,
+        id: SourceId,
+        table: &crate::capability::HandleTable<H>,
+    ) -> Result<(), KernelStatus> {
+        self.sealed_objects
+            .preflight_cancelled_reservation(id, table)
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn source_creation(&self, id: SourceId) -> Result<SourceCreation, KernelStatus> {
+        self.sealed_objects.creation(id)
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn find_source_factory_producer(
+        &self,
+        producer: crate::capability::SourceProducerKey,
+    ) -> Result<Option<SourceId>, KernelStatus> {
+        self.sealed_objects.find_factory_producer(producer)
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn source_factory_state(
+        &self,
+        id: SourceId,
+    ) -> Result<shared::memory_service::MmSourceFactoryState, KernelStatus> {
+        self.sealed_objects.factory_state(id)
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn register_source_business_custody(
+        &mut self,
+        id: SourceId,
+    ) -> Result<(), KernelStatus> {
+        self.sealed_objects.register_business_custody(id)
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn source_business_pending(&self, id: SourceId) -> Result<bool, KernelStatus> {
+        self.sealed_objects.business_pending(id)
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn acknowledge_source_business(&mut self, id: SourceId) -> Result<(), KernelStatus> {
+        self.sealed_objects.acknowledge_business(id)
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn source_business_owner_terminated(
+        &mut self,
+        fact: &crate::lifecycle::TerminationFact,
+    ) {
+        self.sealed_objects.business_owner_terminated(fact)
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn prepare_source_mm_death<const H: usize>(
+        &self,
+        active: crate::memory_control::ActiveMemoryControlFact,
+        table: &crate::capability::HandleTable<H>,
+        validate: impl FnMut(SourceId) -> Result<(), KernelStatus>,
+    ) -> Result<Option<SourceD90Coverage>, KernelStatus> {
+        self.sealed_objects
+            .prepare_mm_death(active, table, validate)
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn commit_source_mm_death(&mut self, coverage: &SourceD90Coverage) {
+        self.sealed_objects.commit_mm_death(coverage);
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn source_generation_complete(&self, generation: u64) -> bool {
+        self.sealed_objects.generation_complete(generation)
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn cancel_source_build(&mut self, id: SourceId) -> Result<(), KernelStatus> {
+        self.sealed_objects.cancel_build(id)
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn cancel_source_factory<const H: usize>(
+        &mut self,
+        id: SourceId,
+        table: &mut crate::capability::HandleTable<H>,
+    ) -> Result<(), KernelStatus> {
+        if self.sealed_objects.preflight_factory_cancel(id)? {
+            let (raw, _) = table
+                .unique_occupied_handle_for_object(id.object())?
+                .ok_or(KernelStatus::WouldBlock)?;
+            self.sealed_objects.preflight_release(id, 1)?;
+            table
+                .close(raw, self)
+                .expect("factory cancellation retains the sole local lease");
+        }
+        self.sealed_objects.commit_factory_cancel(id);
+        Ok(())
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn source_observation(
+        &self,
+        id: SourceId,
+    ) -> Result<shared::sealed_object::Observation, KernelStatus> {
+        self.sealed_objects.observation(id)
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn close_source_keeper(&mut self, keeper: PackageKeeper) -> bool {
+        self.sealed_objects.close_keeper(keeper)
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn next_source_closure(&self) -> Option<SourceId> {
+        self.sealed_objects.next_closure()
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn retire_source(&mut self, id: SourceId) -> Result<(), KernelStatus> {
+        self.sealed_objects.retire(id)
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn drive_source_cache<
+        T: crate::boot_resident_gateway::BootResidentExchangeTransport,
+        const S: usize,
+        const P: usize,
+        const A: usize,
+    >(
+        &mut self,
+        id: SourceId,
+        action: SourceGatewayAction<'_>,
+        resident: &mut crate::fault::ResidentPageAuthority<P, A>,
+        gateway: &mut crate::boot_resident_gateway::BootResidentGatewayAdapter<T, S>,
+    ) -> Result<
+        Option<OwnedSourceReference>,
+        crate::boot_resident_gateway::WorkspaceMemoryExchangeFailure,
+    > {
+        self.sealed_objects.drive(id, action, resident, gateway)
+    }
+
+    /// The authenticated producer holds the canonical MM table through this complete gate.
+    /// Unknown Seal keeps its original token inside Source; a successful receipt publishes
+    /// that initial reference into the pre-reserved slot and retains the actual cache keeper.
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn preflight_source_publication<const H: usize>(
+        &self,
+        id: SourceId,
+        table: &crate::capability::HandleTable<H>,
+        grant: security::GrantCeiling,
+    ) -> Result<RawHandle, KernelStatus> {
+        table.preflight_source_publication(
+            self.sealed_objects.publication_reservation(id)?,
+            id.object(),
+            grant,
+        )
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn commit_source_publication<const H: usize>(
+        &mut self,
+        table: &mut crate::capability::HandleTable<H>,
+        reference: OwnedSourceReference,
+        grant: security::GrantCeiling,
+        raw: RawHandle,
+    ) {
+        let id = reference.id;
+        table.commit_source_publication(reference.reservation, id.object(), grant, raw);
+        self.sealed_objects.commit_keeper_reference(id);
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn seal_source_into<
+        T: crate::boot_resident_gateway::BootResidentExchangeTransport,
+        const H: usize,
+        const S: usize,
+        const P: usize,
+        const A: usize,
+    >(
+        &mut self,
+        id: SourceId,
+        table: &mut crate::capability::HandleTable<H>,
+        grant: security::GrantCeiling,
+        resident: &mut crate::fault::ResidentPageAuthority<P, A>,
+        gateway: &mut crate::boot_resident_gateway::BootResidentGatewayAdapter<T, S>,
+    ) -> Result<RawHandle, crate::boot_resident_gateway::WorkspaceMemoryExchangeFailure> {
+        use crate::boot_resident_gateway::WorkspaceMemoryExchangeFailure::NotSent;
+        let raw = self
+            .preflight_source_publication(id, table, grant)
+            .map_err(NotSent)?;
+        let reference = self
+            .sealed_objects
+            .drive(id, SourceGatewayAction::Seal, resident, gateway)?
+            .expect("Seal delivers its unique initial reference once");
+        assert_eq!(reference.id, id);
+        self.commit_source_publication(table, reference, grant, raw);
+        Ok(raw)
     }
 
     /// 铸造控制 Buffer 的初始 owned reference。发布进 HandleTable 是转移，不再 retain。
@@ -240,6 +532,20 @@ impl<
         invocation: ObjectRef,
     ) -> Result<Option<ObjectRef>, KernelStatus> {
         self.buffers.bulk_buffer_for_invocation(invocation)
+    }
+
+    pub(crate) fn bulk_binding_for_invocation(
+        &self,
+        invocation: ObjectRef,
+    ) -> Result<Option<(ObjectRef, BulkBufferBinding)>, KernelStatus> {
+        self.buffers.bulk_binding_for_invocation(invocation)
+    }
+
+    pub(crate) fn published_bulk_read_binding(
+        &self,
+        invocation: ObjectRef,
+    ) -> Result<(ObjectRef, BulkBufferBinding, u64), KernelStatus> {
+        self.buffers.published_bulk_read_binding(invocation)
     }
 
     pub(crate) fn bulk_buffer_for_request(
@@ -427,6 +733,10 @@ impl<
         match object.kind {
             HandleType::Buffer => self.buffers.current_revocation(object),
             HandleType::Device => self.devices.current_revocation(object),
+            #[cfg(feature = "c4-memory-import")]
+            HandleType::Source => self
+                .sealed_objects
+                .current_revocation(SourceId::from_object(object)?),
             _ => Err(KernelStatus::WrongHandleType),
         }
     }
@@ -443,6 +753,10 @@ impl<
             HandleType::Device => self
                 .devices
                 .preflight_final_reference_release(object, count),
+            #[cfg(feature = "c4-memory-import")]
+            HandleType::Source => self
+                .sealed_objects
+                .preflight_release(SourceId::from_object(object)?, count),
             _ => Err(KernelStatus::WrongHandleType),
         }
     }
@@ -462,6 +776,13 @@ impl<
     }
 
     fn preflight_generic_ipc_transfer(&self, object: ObjectRef) -> Result<(), KernelStatus> {
+        #[cfg(feature = "c4-memory-import")]
+        if object.kind == HandleType::Source {
+            return self
+                .sealed_objects
+                .current_revocation(SourceId::from_object(object)?)
+                .map(|_| ());
+        }
         if object.kind == HandleType::Buffer {
             self.buffers.preflight_generic_ipc_transfer(object)
         } else {
@@ -480,6 +801,8 @@ impl<
         match object.kind {
             HandleType::Buffer => self.buffers.retain(object),
             HandleType::Device => self.devices.retain(object),
+            #[cfg(feature = "c4-memory-import")]
+            HandleType::Source => self.sealed_objects.retain(SourceId::from_object(object)?),
             _ => Err(KernelStatus::WrongHandleType),
         }
     }
@@ -488,6 +811,10 @@ impl<
         match object.kind {
             HandleType::Buffer => self.buffers.release(object),
             HandleType::Device => self.devices.release(object),
+            #[cfg(feature = "c4-memory-import")]
+            HandleType::Source => self
+                .sealed_objects
+                .release(SourceId::from_object(object).expect("typed Source reference")),
             _ => {}
         }
     }

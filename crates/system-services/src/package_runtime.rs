@@ -240,6 +240,8 @@ pub(crate) unsafe fn read_catalog_with(
 /// Same sealed handles and exclusive 64 KiB owner mapping as [`recover`]. `destination` is
 /// caller-owned BSS/scratch and must outlive the returned catalog.
 #[cfg(target_os = "scriptos")]
+// Catalog construction scratch must return before the lifetime query verifier runs.
+#[inline(never)]
 pub unsafe fn bind_published_catalog<'a>(
     expected: CatalogBinding,
     observed_store: [u8; 32],
@@ -293,6 +295,7 @@ pub fn write_provenance_trust_preimage(
 /// # Safety
 /// Same owner window and caller-owned scratch contract as `verify_winner_records`.
 #[cfg(target_os = "scriptos")]
+#[inline(never)]
 pub unsafe fn verify_history_records(
     history: &mut RecoveredJournal,
     buffer: RawHandle,
@@ -333,6 +336,7 @@ pub unsafe fn verify_history_records(
 /// [`shared::package_record::MAX_BYTES`], `mapping_scratch` at least
 /// [`shared::package_object_storage::MAX_READ_BYTES`], and both must outlive the call only.
 #[cfg(target_os = "scriptos")]
+#[inline(never)]
 pub unsafe fn verify_winner_records(
     selector: PackageBootProvisioning<'_>,
     verified: &VerifiedCatalog<'_>,
@@ -414,7 +418,8 @@ pub fn boot_selector(
 /// The Raw owner mapping is Package's live exclusive 64 KiB window, and both scratch spans
 /// are caller-owned private heap allocations retained throughout this call. They must not alias
 /// catalog or transferred caller storage; no owner-page Rust borrow spans an invocation.
-#[cfg(target_os = "scriptos")]
+#[cfg(all(target_os = "scriptos", feature = "c4-memory-import"))]
+#[inline(never)]
 pub unsafe fn receive_and_serve(
     policy: CallerPolicy,
     catalog: Option<(CatalogBinding, &VerifiedCatalog<'_>)>,
@@ -424,6 +429,10 @@ pub unsafe fn receive_and_serve(
     record_scratch: &mut [u8],
     mapping_scratch: &mut [u8],
     query_memory: &mut impl FnMut(Option<(AbsoluteDeadline, RawHandle)>) -> Result<(), KernelCallError>,
+    source_producer: &mut impl FnMut(
+        &package_raw::VerifiedPackageObject,
+        AbsoluteDeadline,
+    ) -> Result<RawHandle, KernelCallError>,
 ) -> Result<(), KernelCallError> {
     let mut preimage = [0; package_record::POLICY_MAX_BYTES];
     let length = write_provenance_trust_preimage(selector, &mut preimage)
@@ -459,9 +468,32 @@ pub unsafe fn receive_and_serve(
             )
         };
         let checked = result?;
-        let range = (checked.total, checked.copied);
+        let result = if matches!(request, service::Request::AcquireSource { .. }) {
+            let object = checked
+                .object
+                .as_ref()
+                .ok_or(WinnerRecordError::InvalidRange)?;
+            let binding = source_content_binding(expected.store_id(), object).map_err(|error| {
+                WinnerRecordError::Read(Error::Source(ReadError::Kernel(error)))
+            })?;
+            let source = source_producer(object, end).map_err(|error| {
+                WinnerRecordError::Read(Error::Source(ReadError::Kernel(error)))
+            })?;
+            service::Reply::source(
+                request,
+                source,
+                [binding.byte_length, binding.maximum_permissions],
+            )
+        } else {
+            service::Reply::new(
+                request,
+                Status::Success,
+                [checked.total, checked.copied as u64],
+            )
+        }
+        .map_err(|_| WinnerRecordError::InvalidRange)?;
         verified_source = checked.object;
-        Ok(range)
+        Ok(result)
     };
     let result = receive_with(policy, catalog, &mut read, &mut |call| {
         // SAFETY: the scoped helper owns its stack descriptors and receive storage;
@@ -501,7 +533,7 @@ where
         RawHandle,
         &mut [u8],
         &mut Execute,
-    ) -> Result<(u64, usize), WinnerRecordError>,
+    ) -> Result<service::Reply, WinnerRecordError>,
 {
     let handles = package_initial_handles();
     let end = boot_invocation::deadline(
@@ -546,7 +578,8 @@ where
     let revision = match request {
         service::Request::ReadRecordRange { revision, .. }
         | service::Request::ReadContentRange { revision, .. }
-        | service::Request::ReadProvenanceRange { revision, .. } => Some(revision),
+        | service::Request::ReadProvenanceRange { revision, .. }
+        | service::Request::AcquireSource { revision, .. } => Some(revision),
         _ => None,
     };
     let result = if let Some(revision) = revision {
@@ -569,7 +602,18 @@ where
             &mut output,
             execute,
         ) {
-            Ok((total, copied)) => (Status::Success, [total, copied as u64]),
+            Ok(result) => {
+                if let Some(source) = result.source_handle() {
+                    return commit_source(
+                        reply,
+                        source,
+                        result.inline_words(),
+                        envelope.deadline,
+                        execute,
+                    );
+                }
+                (result.status(), result.inline_words())
+            }
             Err(
                 WinnerRecordError::InvalidRange
                 | WinnerRecordError::Read(Error::Source(ReadError::OuterDeadline(_))),
@@ -658,5 +702,190 @@ fn commit(
             | KernelStatus::AlreadyCompleted,
         )) => Ok(()),
         Err(error) => Err(error),
+    }
+}
+
+fn commit_source(
+    reply: RawHandle,
+    source: RawHandle,
+    words: [u64; 2],
+    end: AbsoluteDeadline,
+    execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
+) -> Result<(), KernelCallError> {
+    use runtime_native::trap::ControlBufferSnapshot;
+    let bytes = shared::kernel_abi::encode_source_move_descriptor(source)
+        .ok_or(KernelCallError::NonCanonicalSuccess)?;
+    let snapshot = TrapCall::snapshot_control_buffer(
+        package_initial_handles()[PACKAGE_PROCESS_SELF_SLOT as usize],
+        bytes.as_ptr() as u64,
+        bytes.len() as u64,
+        end,
+    )
+    .map_err(KernelCallError::Kernel)?;
+    let descriptor = execute(snapshot)
+        .and_then(|raw| ControlBufferSnapshot::from_call_success(raw, bytes.len() as u64))?
+        .handle();
+    let result = execute(
+        TrapCall::reply_commit(reply, Status::Success as u32, words, descriptor, 1)
+            .map_err(KernelCallError::Kernel)?,
+    )
+    .and_then(KernelCallSuccess::expect_empty);
+    execute(TrapCall::close_control_buffer(descriptor).map_err(KernelCallError::Kernel)?)
+        .and_then(KernelCallSuccess::expect_empty)?;
+    match result {
+        Ok(()) => Ok(()),
+        Err(error @ KernelCallError::Kernel(
+            KernelStatus::DeadlineExceeded
+            | KernelStatus::Cancelled
+            | KernelStatus::StaleHandle
+            | KernelStatus::AlreadyCompleted,
+        )) => {
+            // A refused Reply restores the original Source Move escrow. Close only that
+            // local reference; factory/cache retirement remains with its original MM owner.
+            execute(TrapCall::close_source(source).map_err(KernelCallError::Kernel)?)
+                .and_then(KernelCallSuccess::expect_empty)?;
+            // The outer guard has ended. Entry's original D90 path drops the keeper and
+            // drives physical retirement; clearing a local handle cannot refund those fees.
+            Err(error)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+#[cfg(feature = "c4-memory-import")]
+fn source_content_binding(
+    store: [u8; 32],
+    object: &package_raw::VerifiedPackageObject,
+) -> Result<shared::sealed_object::ContentBinding, KernelCallError> {
+    use shared::sealed_object::*;
+    let content = ContentBinding {
+        store_id: store,
+        publication: object.publication(),
+        trust_epoch: object.trust_epoch(),
+        object_index: object.object_index(),
+        kind: object.kind(),
+        object_hash: object.hash(),
+        byte_length: object.bytes().len() as u64,
+        // This move-only input was created after the original complete current winner and
+        // Native profile check. The caller supplies neither kind nor execution permission.
+        maximum_permissions: if object.kind() == shared::package_manifest::ObjectKind::NativeElf {
+            PERMISSION_READ_EXECUTE
+        } else {
+            PERMISSION_READ
+        },
+    };
+    content.validate().map_err(KernelCallError::Kernel)?;
+    Ok(content)
+}
+
+/// Construct the actual checked allocation through Package's sole MM stream and owned window.
+/// Unknown calls retain that stream's pending Invocation and the original factory/keeper fees.
+///
+/// # Safety
+/// The sole Package thread owns the exact acquired key-2 64 KiB window at `page`. No Rust
+/// borrow of it spans a call. `heap` has the original live query Reply/deadline bound, retains
+/// the selected allocation, and `execute` performs actual Native calls and memory effects.
+#[cfg(feature = "c4-memory-import")]
+#[inline(never)]
+pub unsafe fn produce_source_with(
+    heap: &mut runtime_native::heap::NativeHeap<'_>,
+    store: [u8; 32],
+    object: &package_raw::VerifiedPackageObject,
+    buffer: RawHandle,
+    page: *mut u8,
+    end: AbsoluteDeadline,
+    execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
+) -> Result<RawHandle, KernelCallError> {
+    use runtime_native::trap::ControlBufferSnapshot;
+    use shared::memory_service::{MmSourceFactoryRequest as Source, MmSourceFactoryState as State};
+    let content = source_content_binding(store, object)?;
+    if page.is_null()
+        || page as usize % 4096 != 0
+        || content.byte_length > shared::memory_service::MM_SOURCE_MAX_BYTES
+    {
+        return Err(KernelCallError::Kernel(KernelStatus::InvalidDescriptor));
+    }
+    let mut bytes = [0; shared::sealed_object::CONTENT_BINDING_BYTES];
+    content
+        .encode(&mut bytes)
+        .map_err(KernelCallError::Kernel)?;
+    let snapshot = execute(
+        TrapCall::snapshot_control_buffer(
+            package_initial_handles()[PACKAGE_PROCESS_SELF_SLOT as usize],
+            bytes.as_ptr() as u64,
+            bytes.len() as u64,
+            end,
+        )
+        .map_err(KernelCallError::Kernel)?,
+    )
+    .and_then(|raw| ControlBufferSnapshot::from_call_success(raw, bytes.len() as u64))?
+    .handle();
+    let begin = heap
+        .begin_source_factory(|request| Source::Begin {
+            request,
+            byte_length: content.byte_length,
+            binding: snapshot,
+        })
+        .map_err(|error| crate::bootstrap_heap::DrivenHeapError::Heap(error).error());
+    let result = begin.and_then(|()| unsafe {
+        crate::bootstrap_heap::finish_pending_reporting(heap, execute)
+            .map_err(|error| error.error())
+    });
+    // Close the binding only after a known terminal. Unknown custody retains the real handle
+    // for the Entry's existing fatal/D90 path; it cannot create a second request stream.
+    if heap.pending_request().is_none() {
+        execute(TrapCall::close_control_buffer(snapshot).map_err(KernelCallError::Kernel)?)
+            .and_then(KernelCallSuccess::expect_empty)?;
+    }
+    let MmSystemMemoryReply::SourceFactory {
+        operation,
+        state: State::Building,
+        source: None,
+    } = result?
+    else {
+        return Err(KernelCallError::NonCanonicalSuccess);
+    };
+    for index in 0..content.page_count() {
+        let count = content.page_bytes(index).map_err(KernelCallError::Kernel)?;
+        let start = index as usize * 4096;
+        unsafe {
+            page.write_bytes(0, 4096);
+            core::ptr::copy_nonoverlapping(
+                object.bytes()[start..start + count].as_ptr(),
+                page,
+                count,
+            );
+        }
+        heap.begin_source_factory(|request| Source::Write {
+            request,
+            operation,
+            page_index: index,
+            buffer_offset: 0,
+            buffer,
+        })
+        .map_err(|error| crate::bootstrap_heap::DrivenHeapError::Heap(error).error())?;
+        let result = unsafe { crate::bootstrap_heap::finish_pending_reporting(heap, execute) }
+            .map_err(|error| error.error())?;
+        if result
+            != (MmSystemMemoryReply::SourceFactory {
+                operation,
+                state: State::Building,
+                source: None,
+            })
+        {
+            return Err(KernelCallError::NonCanonicalSuccess);
+        }
+    }
+    heap.begin_source_factory(|request| Source::Seal { request, operation })
+        .map_err(|error| crate::bootstrap_heap::DrivenHeapError::Heap(error).error())?;
+    match unsafe { crate::bootstrap_heap::finish_pending_reporting(heap, execute) }
+        .map_err(|error| error.error())?
+    {
+        MmSystemMemoryReply::SourceFactory {
+            operation: actual,
+            state: State::Sealed,
+            source: Some(source),
+        } if actual == operation => Ok(source),
+        _ => Err(KernelCallError::NonCanonicalSuccess),
     }
 }

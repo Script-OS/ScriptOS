@@ -38,7 +38,7 @@ pub use crate::boot_invocation::RawCallError as ReadError;
 /// Actual private object bytes admitted by one complete current winner check. This is a
 /// move-only Package producer input, not a sealed cache handle or a reusable trust approval.
 /// It owns the selected allocation; no Raw window or caller mapping is borrowed here.
-pub(crate) struct VerifiedPackageObject {
+pub struct VerifiedPackageObject {
     publication: shared::package_catalog_service::NodePublication,
     trust_epoch: u64,
     content: CheckedContent,
@@ -746,6 +746,7 @@ pub(crate) unsafe fn read_package_range_with(
             requested_bytes,
             ..
         } => (revision, requested_bytes),
+        PackageRequest::AcquireSource { revision, .. } => (revision, 0),
         _ => return Err(WinnerRecordError::InvalidRange),
     };
     if !request.is_canonical()
@@ -1187,6 +1188,18 @@ unsafe fn verify_record_budgeted_with(
                     .ok_or(WinnerRecordError::InvalidRange)?;
                 (object.byte_length, content_offset, requested_bytes)
             }
+            P::AcquireSource { object_index, .. } => {
+                let index =
+                    usize::try_from(object_index).map_err(|_| WinnerRecordError::InvalidRange)?;
+                let object = record
+                    .manifest()
+                    .object(index)
+                    .ok_or(WinnerRecordError::InvalidRange)?;
+                if object.byte_length == 0 || object.byte_length > 1 << 20 {
+                    return Err(WinnerRecordError::InvalidRange);
+                }
+                (object.byte_length, 0, 0)
+            }
             P::ReadProvenanceRange {
                 provenance_offset,
                 requested_bytes,
@@ -1198,7 +1211,7 @@ unsafe fn verify_record_budgeted_with(
             ),
             _ => return Err(WinnerRecordError::InvalidRange),
         };
-        if offset >= total || requested == 0 {
+        if offset >= total || (requested == 0 && !matches!(request, P::AcquireSource { .. })) {
             return Err(WinnerRecordError::InvalidRange);
         }
         let copied = usize::try_from(core::cmp::min(requested, total - offset))
@@ -1359,6 +1372,7 @@ unsafe fn verify_record_budgeted_with(
         // All mappings, current provenance and the complete Native profile have passed. These
         // are the same immutable private bytes supplied to that profile, not a new Raw read.
         let source = match request {
+            P::AcquireSource { .. } => None,
             P::ReadRecordRange { .. } => Some(&destination[..length]),
             P::ReadContentRange { object_index, .. } => Some(
                 objects
@@ -1386,7 +1400,9 @@ unsafe fn verify_record_budgeted_with(
                 .ok_or(WinnerRecordError::InvalidRange)?;
             output[..copied].copy_from_slice(bytes);
         }
-        if let P::ReadContentRange { object_index, .. } = request {
+        if let P::ReadContentRange { object_index, .. } | P::AcquireSource { object_index, .. } =
+            request
+        {
             let index =
                 usize::try_from(object_index).map_err(|_| WinnerRecordError::InvalidRange)?;
             let object = manifest

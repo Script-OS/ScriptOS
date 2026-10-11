@@ -1,4 +1,4 @@
-//! Serial Native anonymous-memory client. Storage is fixed and never uses the heap.
+//! Serial Native MM client. Storage is fixed and never uses the heap.
 //!
 //! The caller must serialize its entire MM request stream, including bootstrap requests.
 //! After a possible Start, timeout is an unknown MM outcome: reap/close the same Invocation,
@@ -47,6 +47,7 @@ enum Phase {
     Wait,
     Cancel,
     Take,
+    RejectSource(RawHandle),
     Close,
     ClosePending,
     Yield,
@@ -235,7 +236,7 @@ impl AnonymousMemory {
 
     /// The phase that the most recent step-3 landing (end-of-phase `Pending`) entered: `1` =
     /// Clock, `2` = Snapshot, `3` = Start, `4` = Wait, `5` = Cancel, `6` = Take, `7` = Close
-    /// (including provider Pending), `8` = Yield.
+    /// (including provider Pending), `8` = Yield, `9` = Close rejected Source result.
     /// `Poisoned` never reaches that landing. `0` after any other return and before the first
     /// poll. Step 3 alone cannot tell these phases apart. Diagnostics only; not part of the MM
     /// contract.
@@ -245,13 +246,20 @@ impl AnonymousMemory {
 
     pub fn begin(&mut self, request: Request) -> Result<(), Error> {
         let next = self.next_request_id()?;
+        if let Request::SourceFactory(source) = request {
+            if !source.is_canonical() || self.outer_guard.is_none() {
+                return Err(Error::InvalidRequest);
+            }
+        }
         if request.request_id() != next
             || !matches!(
                 request,
                 Request::ReserveAnonymous { .. }
+                    | Request::AcquireBulkBufferWindow { .. }
                     | Request::CommitAnonymous { .. }
                     | Request::DecommitAnonymous { .. }
                     | Request::ReleaseAnonymous { .. }
+                    | Request::SourceFactory(_)
             )
         {
             return Err(Error::InvalidRequest);
@@ -414,21 +422,35 @@ impl AnonymousMemory {
                 })?;
                 p.phase = if p.invocation != RawHandle::INVALID {
                     Phase::Wait
-                } else if p.request.descriptor_word_count() != 0 || self.outer_guard.is_some() {
+                } else if p.request.descriptor_word_count() != 0
+                    || p.request.attachment_count() != 0
+                    || self.outer_guard.is_some()
+                {
                     Phase::Snapshot
                 } else {
                     Phase::Start
                 };
             }
             Phase::Snapshot => {
-                let (bytes, length) = if let Some(reply) = self.outer_guard {
-                    p.request.encode_guarded_buffer_descriptor(reply)
+                let mut bytes = [0; shared::memory_service::MM_SOURCE_DESCRIPTOR_MAX_BYTES];
+                let length = if let Request::SourceFactory(source) = p.request {
+                    let (encoded, length) = source
+                        .encode_descriptor(p.deadline, self.outer_guard)
+                        .ok_or(Error::InvalidRequest)?;
+                    bytes = encoded;
+                    length
                 } else {
-                    p.request
-                        .encode_buffer_descriptor()
-                        .map(|bytes| (bytes, bytes.len()))
-                }
-                .ok_or(Error::InvalidRequest)?;
+                    let (encoded, length) = if let Some(reply) = self.outer_guard {
+                        p.request.encode_guarded_buffer_descriptor(reply)
+                    } else {
+                        p.request
+                            .encode_buffer_descriptor()
+                            .map(|bytes| (bytes, bytes.len()))
+                    }
+                    .ok_or(Error::InvalidRequest)?;
+                    bytes[..length].copy_from_slice(&encoded[..length]);
+                    length
+                };
                 let result = execute(call(TrapCall::snapshot_control_buffer(
                     self.process_self,
                     bytes.as_ptr() as u64,
@@ -542,11 +564,23 @@ impl AnonymousMemory {
                     Ok(reply) => reply,
                     Err(error) => {
                         p.poison_after_close = !matches!(error, ProtocolError::Transport(_));
+                        // The kernel envelope already proves this local reference was delivered.
+                        // Provider inline/state validation cannot discard its ownership.
+                        if envelope.delivered_attachment_count == 1
+                            && envelope.attachments[0].decode()
+                                .is_some_and(|parts| parts.kind == shared::kernel_abi::HandleType::Source)
+                        {
+                            p.phase = Phase::RejectSource(envelope.attachments[0]);
+                            p.poison_after_close = true;
+                        }
                         return Err(Error::Protocol(error));
                     }
                 };
                 if !matches_reply(p.request, reply) {
                     p.poison_after_close = true;
+                    if let Reply::SourceFactory { source: Some(source), .. } = reply {
+                        p.phase = Phase::RejectSource(source);
+                    }
                     return Err(Error::Protocol(ProtocolError::NonCanonicalReply));
                 }
                 match reply {
@@ -567,6 +601,12 @@ impl AnonymousMemory {
                     }
                     _ => p.reply = Some(reply),
                 }
+            }
+            Phase::RejectSource(source) => {
+                execute(call(TrapCall::close_source(source))?)
+                    .and_then(KernelCallSuccess::expect_empty)
+                    .map_err(Error::Kernel)?;
+                p.phase = Phase::Close;
             }
             Phase::Close | Phase::ClosePending => {
                 execute(call(TrapCall::close_invocation(p.invocation))?)
@@ -612,6 +652,7 @@ impl AnonymousMemory {
             Phase::Take => 6,
             Phase::Close | Phase::ClosePending => 7,
             Phase::Yield => 8,
+            Phase::RejectSource(_) => 9,
             // Poisoned never falls here (handled above and in its own arm); not numbered.
             Phase::Poisoned => 0,
         };
@@ -662,6 +703,14 @@ fn terminal_error_step(result: &Result<Progress, Error>) -> u32 {
 fn matches_reply(request: Request, reply: Reply) -> bool {
     match (request, reply) {
         (_, Reply::Failed(_)) => true,
+        (Request::AcquireBulkBufferWindow { .. }, Reply::BulkBufferWindow { .. }) => true,
+        (Request::SourceFactory(request), Reply::SourceFactory { operation, .. }) => {
+            operation != 0
+                && (matches!(
+                    request,
+                    shared::memory_service::MmSourceFactoryRequest::Begin { .. }
+                ) || request.inline_words()[1] == operation)
+        }
         (Request::ReserveAnonymous { spec, .. }, Reply::Reserved { gva, .. }) => {
             gva % (1u64 << spec.alignment_log2()) == 0 && gva.checked_add(spec.length()).is_some()
         }

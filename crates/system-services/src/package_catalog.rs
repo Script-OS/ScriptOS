@@ -224,7 +224,8 @@ pub fn reply_to_received_request(
         // The pure catalog receipt owner cannot manufacture that source.
         receipt::Request::ReadRecordRange { .. }
         | receipt::Request::ReadContentRange { .. }
-        | receipt::Request::ReadProvenanceRange { .. } => {
+        | receipt::Request::ReadProvenanceRange { .. }
+        | receipt::Request::AcquireSource { .. } => {
             receipt::Reply::new(request, receipt::Status::Unavailable, [0, 0])
                 .map_err(Error::Protocol)
         }

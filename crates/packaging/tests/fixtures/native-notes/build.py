@@ -28,13 +28,13 @@ def main():
     struct.pack_into("<HHBBH", abi, 8, 1, 256, 3, 1, 0)
     abi[16:48] = b"\x55" * 32
     abi[56:72] = b"\x66" * 16
-    struct.pack_into("<IHH", abi, 72, 15, 1, 2)
+    struct.pack_into("<IHH", abi, 72, 16, 1, 2)
     abi[80:96] = b"\x77" * 16
     abi[96:128] = b"\x88" * 32
     abi[128:160] = b"\x99" * 32
     abi[160:192] = b"\xaa" * 32
     abi[192:224] = bytes.fromhex("e55812ebbbc1019d40bbbe0b2f13b331dca47b45c2a04c684bd5749fb0887684")
-    abi[224:256] = bytes.fromhex("ebbd52a281be4671003699a3b61e04637ea14c49e15d45aee21cca63868e61cd")
+    abi[224:256] = bytes.fromhex("57acdd7571bf17f212850e5e163cc2552d4507c1958665b816ec30091757cd8b")
     (output / "abi.bin").write_bytes(abi)
     (output / "imports.bin").write_bytes(imports)
     (output / "carrier.S").write_text('''

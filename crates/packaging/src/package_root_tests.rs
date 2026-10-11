@@ -15,6 +15,37 @@ use shared::system_boot::{
 
 const M1_FIXTURE_METADATA_OFFSET: usize = 0x2e00;
 
+fn assert_source_window(
+    artifact: &PackageRootArtifact,
+    profiles: &[MachineBulkBufferWindowProfile],
+) {
+    let profile = profiles[1];
+    assert_eq!(
+        profile,
+        machine::package_source_bulk_profile(artifact.source_mapping_index()).unwrap()
+    );
+    assert_ne!(profile.owner_mapping_index, profiles[0].owner_mapping_index);
+    assert_eq!(
+        profile.profile_key,
+        shared::system_boot::PACKAGE_SOURCE_PROFILE_KEY
+    );
+    assert_eq!(
+        profile.endpoint_client_slot,
+        shared::system_boot::PACKAGE_MEMORY_CLIENT_SLOT
+    );
+    assert_eq!(
+        profile.mode,
+        shared::boot_policy::MachineBulkBufferMode::ReadBorrowed
+    );
+    let plan = RootImagePlanView::parse(artifact.plan()).unwrap();
+    let mapping = plan.mapping(profile.owner_mapping_index as usize).unwrap();
+    assert_eq!(mapping.kind, RootImageMappingKind::ZeroedPrivate);
+    assert_eq!(mapping.memory_bytes, 65536);
+    assert_eq!(mapping.source_bytes, 0);
+    assert_eq!(mapping.permissions.bits(), 0b11);
+    assert_eq!(mapping.security_class, MemorySecurityClass::Ordinary);
+}
+
 fn provenance<'a>(key: &'a SigningKey) -> SystemRootBuildProvenance<'a> {
     SystemRootBuildProvenance {
         source_revision_digest: [0x81; 32],
@@ -105,18 +136,22 @@ fn m1_package_fixture_elf(profile: M1RawStoreRootBuildProfile) -> Vec<u8> {
     const METADATA_VADDR: u64 = 0x1e00;
 
     let mut elf = package_fixture_elf();
-    let original_symbol: [u8; 24] = elf[OLD_SYMTAB_OFFSET + 24..OLD_SYMTAB_OFFSET + 48]
+    let original_symbols: [u8; 48] = elf[OLD_SYMTAB_OFFSET + 24..OLD_SYMTAB_OFFSET + 72]
         .try_into()
         .unwrap();
     elf.resize(SHOFF + 5 * SHDR_BYTES, 0);
     let string_table =
-        b"\0__scriptos_package_read_buffer_start\0__scriptos_m1_raw_store_build_profile\0";
-    let metadata_name_offset = 1 + b"__scriptos_package_read_buffer_start".len() + 1;
+        b"\0__scriptos_package_read_buffer_start\0__scriptos_package_source_buffer_start\0__scriptos_m1_raw_store_build_profile\0";
+    let metadata_name_offset = 1
+        + b"__scriptos_package_read_buffer_start".len()
+        + 1
+        + b"__scriptos_package_source_buffer_start".len()
+        + 1;
     let section_names = b"\0.symtab\0.strtab\0.shstrtab\0.rodata\0";
     elf[SYMTAB..SYMTAB + 24].fill(0);
-    elf[SYMTAB + 24..SYMTAB + 48].copy_from_slice(&original_symbol);
+    elf[SYMTAB + 24..SYMTAB + 72].copy_from_slice(&original_symbols);
     elf[SYMTAB + 24..SYMTAB + 28].copy_from_slice(&1u32.to_le_bytes());
-    let metadata_symbol = SYMTAB + 48;
+    let metadata_symbol = SYMTAB + 72;
     elf[metadata_symbol..metadata_symbol + 4]
         .copy_from_slice(&(metadata_name_offset as u32).to_le_bytes());
     elf[metadata_symbol + 4] = 0x11; // global object symbol
@@ -135,7 +170,7 @@ fn m1_package_fixture_elf(profile: M1RawStoreRootBuildProfile) -> Vec<u8> {
     elf[58..60].copy_from_slice(&(SHDR_BYTES as u16).to_le_bytes());
     elf[60..62].copy_from_slice(&5u16.to_le_bytes());
     elf[62..64].copy_from_slice(&3u16.to_le_bytes());
-    write_fixture_section(&mut elf, SHOFF, 1, 2, SYMTAB as u64, 72, 2, 1, 8, 24);
+    write_fixture_section(&mut elf, SHOFF, 1, 2, SYMTAB as u64, 96, 2, 1, 8, 24);
     write_fixture_section(
         &mut elf,
         SHOFF,
@@ -211,7 +246,8 @@ fn package_artifact_rechecks_four_object_digests_and_exact_machine_shape() {
     let artifact = build(policy(), &key);
     let profile = artifact.machine_boot_root_profile().unwrap();
     assert_eq!(profile.initial_handles.len(), PACKAGE_INITIAL_HANDLE_COUNT);
-    assert_eq!(profile.bulk_buffer_windows.len(), 1);
+    assert_eq!(profile.bulk_buffer_windows.len(), 2);
+    assert_source_window(&artifact, profile.bulk_buffer_windows);
     assert_eq!(profile.root_role_id, 8);
     assert_eq!(
         profile.direct_dependency_mask,
@@ -399,7 +435,7 @@ fn malformed_policy_and_inconsistent_artifact_facts_are_rejected() {
     }
     let mut security = artifact.clone();
     let offset = shared::boot_root::ROOT_IMAGE_PLAN_HEADER_BYTES
-        + security.raw_mapping_index as usize * shared::boot_root::ROOT_IMAGE_MAPPING_BYTES
+        + security.mapping_indices[0] as usize * shared::boot_root::ROOT_IMAGE_MAPPING_BYTES
         + 3;
     security.plan[offset] = MemorySecurityClass::SystemSecret.raw();
     assert!(security.machine_boot_root_profile().is_err());
@@ -407,7 +443,7 @@ fn malformed_policy_and_inconsistent_artifact_facts_are_rejected() {
     grants.initial_handle_plan[24] ^= 2;
     assert!(grants.machine_boot_root_profile().is_err());
     let mut bulk = artifact.clone();
-    bulk.raw_bulk_profile.page_count ^= 1;
+    bulk.bulk_profiles[0].page_count ^= 1;
     assert!(bulk.machine_boot_root_profile().is_err());
     let mut machine = artifact.clone();
     machine.machine_handles[0].handle_index ^= 1;
@@ -435,6 +471,7 @@ fn formal_package_elf_is_checked_when_explicitly_supplied() {
     // real compiler environment or claim acceptance by the generation's trusted key roster.
     let profile = artifact.machine_boot_root_profile().unwrap();
     let plan = RootImagePlanView::parse(artifact.plan()).unwrap();
+    assert_source_window(&artifact, profile.bulk_buffer_windows);
     let raw = plan.mapping(artifact.raw_mapping_index() as usize).unwrap();
     assert_eq!(raw.kind, RootImageMappingKind::ZeroedPrivate);
     assert_eq!(
@@ -491,7 +528,8 @@ fn m1_package_artifact_binds_checked_profile_and_complete_local_shape() {
         machine_profile.initial_handles.len(),
         PACKAGE_INITIAL_HANDLE_COUNT
     );
-    assert_eq!(machine_profile.bulk_buffer_windows.len(), 1);
+    assert_eq!(machine_profile.bulk_buffer_windows.len(), 2);
+    assert_source_window(&artifact, machine_profile.bulk_buffer_windows);
     assert_eq!(machine_profile.entry_contract, PACKAGE_ENTRY_CONTRACT_ID);
     assert_eq!(
         artifact.ready_contract_digest(),
@@ -677,9 +715,20 @@ fn m1_package_rejects_profile_drift_and_artifact_tampering() {
     dependencies.start_after_mask ^= 1 << 2;
     assert!(dependencies.m1_machine_boot_root_profile(profile).is_err());
     let mut mapping = artifact.clone();
-    mapping.raw_mapping_index = 1;
-    mapping.raw_bulk_profile = machine::package_raw_bulk_profile(1).unwrap();
+    mapping.mapping_indices[0] = 1;
+    mapping.bulk_profiles[0] = machine::package_raw_bulk_profile(1).unwrap();
     assert!(mapping.m1_machine_boot_root_profile(profile).is_err());
+    let mut alias = artifact.clone();
+    alias.mapping_indices[1] = alias.mapping_indices[0];
+    alias.bulk_profiles[1] =
+        machine::package_source_bulk_profile(alias.mapping_indices[1]).unwrap();
+    assert!(alias.m1_machine_boot_root_profile(profile).is_err());
+    let mut wrong_provider = artifact.clone();
+    wrong_provider.bulk_profiles[1].endpoint_client_slot =
+        shared::system_boot::PACKAGE_RAW_CLIENT_SLOT;
+    assert!(wrong_provider
+        .m1_machine_boot_root_profile(profile)
+        .is_err());
     let mut mm_revision = artifact.clone();
     let mut intents = machine::PACKAGE_INITIAL_HANDLE_INTENTS;
     intents[shared::system_boot::PACKAGE_MEMORY_CLIENT_SLOT as usize].interface_revision ^= 1;

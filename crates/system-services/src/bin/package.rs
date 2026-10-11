@@ -40,6 +40,7 @@ mod native {
     };
     use shared::{
         kernel_abi::{AbsoluteDeadline, KernelStatus, RawHandle},
+        memory_service::MmSystemMemoryReply,
         package_object_storage::MAX_READ_BYTES,
         package_record::MAX_BYTES as RECORD_MAX_BYTES,
         system_boot::*,
@@ -82,10 +83,12 @@ mod native {
     #[cfg(not(feature = "m1-boot"))]
     const RUNTIME_ASSEMBLER_ROLE: u64 = QEMU_VIRT_M1_ROOT_ROLE_IDS[ASSEMBLER_ROOT_INDEX];
     #[cfg(feature = "m1-boot")]
+    #[inline(never)]
     fn runtime_ready_contract_digest() -> [u8; 32] {
         m1_package_ready_contract_digest(machine_raw_store::PROFILE)
     }
     #[cfg(not(feature = "m1-boot"))]
+    #[inline(never)]
     fn runtime_ready_contract_digest() -> [u8; 32] {
         package_ready_contract_digest()
     }
@@ -193,6 +196,7 @@ mod native {
 
     extern "C" {
         static __scriptos_package_read_buffer_start: u8;
+        static __scriptos_package_source_buffer_start: u8;
     }
 
     #[derive(Clone, Copy)]
@@ -367,6 +371,7 @@ mod native {
             };
             fail(Stage::Catalog, status, false);
         }
+        let source_buffer = acquire_source_window();
         // Retain the original private record/mapping allocations for bounded content queries.
         // Each query reuses them; no caller Buffer or returned Raw page becomes a cache.
         let ready = TrapCall::boot_root_ready(runtime_ready_contract_digest())
@@ -414,9 +419,56 @@ mod native {
                             .unwrap_or_else(|_| fail(Stage::Heap, KernelStatus::WrongState, true));
                         Ok(())
                     },
+                    &mut |object, end| {
+                        let source = ALLOCATOR.with_heap(|heap| {
+                            package_runtime::produce_source_with(
+                                heap,
+                                expected.store_id(),
+                                object,
+                                source_buffer,
+                                source_page_ptr(),
+                                end,
+                                &mut |call| invoke(call),
+                            )
+                        });
+                        // An unknown MM result still owns this checked allocation and the
+                        // original query guard. Enter D90 before returning to its Drop path.
+                        Ok(source.unwrap_or_else(|error| {
+                            fail(Stage::Receive, kernel_call_failure_status(error), true)
+                        }))
+                    },
                 )
             }
             .unwrap_or_else(|error| fail(Stage::Receive, kernel_call_failure_status(error), true));
+        }
+    }
+
+    // Startup MM polling must return before entering the complete content verifier. Keep its
+    // temporary frames separate from the long-lived Package/catalog query frame.
+    #[inline(never)]
+    fn acquire_source_window() -> RawHandle {
+        let source_owner = source_page_ptr();
+        let source_buffer = ALLOCATOR
+            .with_heap(|heap| {
+                heap.acquire_bulk_window(PACKAGE_SOURCE_PROFILE_KEY)
+                    .map_err(DrivenHeapError::Heap)?;
+                // SAFETY: the same sole MM stream retains its result handle through TakeResult
+                // and InvocationClose. This does not allocate or change live heap payload.
+                unsafe { bootstrap_heap::finish_pending_reporting(heap, &mut |call| invoke(call)) }
+            })
+            .unwrap_or_else(|driven| fail_heap(driven, false));
+        match source_buffer {
+            MmSystemMemoryReply::BulkBufferWindow {
+                buffer,
+                gva,
+                length,
+            } if gva == source_owner as u64
+                && gva != 0
+                && length == PACKAGE_SOURCE_WINDOW_BYTES as u64 =>
+            {
+                buffer
+            }
+            _ => fail(Stage::Memory, KernelStatus::InvalidDescriptor, false),
         }
     }
 
@@ -431,6 +483,19 @@ mod native {
             );
         }
         address as *const u8
+    }
+
+    fn source_page_ptr() -> *mut u8 {
+        let address: u64;
+        unsafe {
+            core::arch::asm!(
+                "lla {address}, {symbol}",
+                address = out(reg) address,
+                symbol = sym __scriptos_package_source_buffer_start,
+                options(nostack, nomem)
+            );
+        }
+        address as *mut u8
     }
 
     fn now() -> Result<BootMonotonicInstant, KernelCallError> {

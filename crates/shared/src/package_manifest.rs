@@ -28,6 +28,23 @@ pub enum ObjectKind {
     StateSchema = 8,
     Symlink = 9,
 }
+
+impl ObjectKind {
+    pub const fn from_raw(raw: u16) -> Option<Self> {
+        match raw {
+            1 => Some(Self::Content),
+            2 => Some(Self::Metadata),
+            3 => Some(Self::NativeElf),
+            4 => Some(Self::WasmComponent),
+            5 => Some(Self::WasmCore),
+            6 => Some(Self::InterfaceContract),
+            7 => Some(Self::AbiContract),
+            8 => Some(Self::StateSchema),
+            9 => Some(Self::Symlink),
+            _ => None,
+        }
+    }
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum Format {
@@ -411,18 +428,7 @@ impl<'a> Source<'a> for PackageManifest<'a> {
     fn object(&self, i: usize) -> Result<Object<'a>, Error> {
         let b = self.row(0, i)?;
         zero(&b[4..8])?;
-        let kind = match r16(b, 2) {
-            1 => ObjectKind::Content,
-            2 => ObjectKind::Metadata,
-            3 => ObjectKind::NativeElf,
-            4 => ObjectKind::WasmComponent,
-            5 => ObjectKind::WasmCore,
-            6 => ObjectKind::InterfaceContract,
-            7 => ObjectKind::AbiContract,
-            8 => ObjectKind::StateSchema,
-            9 => ObjectKind::Symlink,
-            _ => return Err(Error::Kind),
-        };
+        let kind = ObjectKind::from_raw(r16(b, 2)).ok_or(Error::Kind)?;
         Ok(Object {
             path: text(b, 48, 256, r16(b, 0) as usize)?,
             kind,
@@ -1089,10 +1095,10 @@ mod tests {
     fn independent_complete_fixture_matches_every_record_and_encoder() {
         assert_eq!(
             u32::from_le_bytes(GOLDEN[1712..1716].try_into().unwrap()),
-            15
+            16
         );
         let mut old_revision = std::vec::Vec::from(GOLDEN);
-        old_revision[1712..1716].copy_from_slice(&14u32.to_le_bytes());
+        old_revision[1712..1716].copy_from_slice(&15u32.to_le_bytes());
         assert!(matches!(
             PackageManifest::parse(&old_revision),
             Err(Error::Contract)

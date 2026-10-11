@@ -19,10 +19,10 @@
   客户端已按独立expected_store重绑DescribeRecovery，不调用ResolveCreation。assembler
   五槽Entry与离线producer已固定Identity client槽；调用本接口仍待machine expected交付。用户写入/认证接口仍待后续协议。
 
-- [`Package catalog 与不可变输入接口 v2`](package-catalog-v2.0.md)：原两页窗口的五项只读操作，
+- [`Package catalog 与不可变输入接口 v3`](package-catalog-v3.0.md)：原两页窗口的五项范围读取及完整对象 Source acquisition，
   独立 CatalogBinding/publication、完整 record/content/provenance 与 current-trust 原 owner 验证；
   query 字节/调用/deadline 门固定。Native memory lifecycle、完整 composition 和 M1 仍开放。
-  [v1](package-catalog-v1.0.md) 保留历史 C4 协议。
+  [v1](package-catalog-v1.0.md) 与 [v2](package-catalog-v2.0.md) 保留历史协议；ordinary AS/Start 与真实死亡/Guest 联合门仍开放。
 
 - [`RandomInterface v1.1`](random-interface-v1.1.md)：SYSTEM Entropy Service的状态查询、
   non-idempotent RandomFill、HMAC_DRBG/health/reseed定量profile、Buffer custody、quota和VERIFY隔离。

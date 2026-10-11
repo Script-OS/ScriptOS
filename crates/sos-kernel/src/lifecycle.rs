@@ -3146,6 +3146,8 @@ struct PreparedD90ExitFreezeState<const HANDLES: usize, const THREADS: usize> {
 #[must_use = "a prepared D90 exit freeze must commit inside the same runtime mutation gate"]
 pub(crate) struct PreparedD90ExitFreeze<const HANDLES: usize, const THREADS: usize> {
     state: PreparedD90ExitFreezeState<HANDLES, THREADS>,
+    #[cfg(feature = "c4-memory-import")]
+    source_coverage: Option<crate::objects::SourceD90Coverage>,
 }
 
 impl<const HANDLES: usize, const THREADS: usize> PreparedD90ExitFreeze<HANDLES, THREADS> {
@@ -3169,6 +3171,8 @@ impl<const HANDLES: usize, const THREADS: usize> PreparedD90ExitFreeze<HANDLES, 
                 },
                 kind: PreparedD90ExitFreezeKind::AlreadyPublished,
             },
+            #[cfg(feature = "c4-memory-import")]
+            source_coverage: None,
         }
     }
 
@@ -3180,6 +3184,8 @@ impl<const HANDLES: usize, const THREADS: usize> PreparedD90ExitFreeze<HANDLES, 
                 },
                 kind: PreparedD90ExitFreezeKind::Fresh,
             },
+            #[cfg(feature = "c4-memory-import")]
+            source_coverage: None,
         }
     }
 
@@ -3236,6 +3242,11 @@ impl<const HANDLES: usize, const THREADS: usize> PreparedD90ExitFreeze<HANDLES, 
         assert!((0..lifecycle.publication.dense_count())
             .all(|index| lifecycle.publication.entry(index).is_some()));
         waits.assert_unconsumed();
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn source_coverage(&self) -> Option<&crate::objects::SourceD90Coverage> {
+        self.source_coverage.as_ref()
     }
 
     pub(crate) fn process(&self) -> ObjectRef {
@@ -15834,11 +15845,12 @@ impl<
         status: u64,
         fault: &FaultDispatchAuthority<THREADS, ADDRESS_SPACES, VIEWS>,
         waits: &WaitCore<WT, WS, WR>,
+        #[cfg(feature = "c4-memory-import")] coverage: Option<crate::objects::SourceD90Coverage>,
     ) -> Result<PreparedD90ExitFreeze<0, THREADS>, KernelStatus> {
         let (live_start, replay) = self.preflight_boot_root_d90_identity(root)?;
         let mut prepared = MaybeUninit::<PreparedD90ExitFreeze<0, THREADS>>::uninit();
         unsafe {
-            self.prepare_d90_exit_freeze_without_child_abort_into(
+            self.prepare_d90_exit_freeze_with_sources_into(
                 fault,
                 root.process(),
                 exit,
@@ -15846,6 +15858,7 @@ impl<
                 actor,
                 status,
                 waits,
+                #[cfg(feature = "c4-memory-import")] coverage,
                 prepared.as_mut_ptr(),
             )?;
             Self::validate_boot_root_d90_prepared(root, live_start, replay, prepared.assume_init())
@@ -17078,28 +17091,10 @@ impl<
         )
     }
 
-    fn prepare_bounded_current_user_range(
+    /// Common execution proof; mapping admission remains specific to each copy entry.
+    fn current_user_address_space(
         &self,
-        local_va: u64,
-        bytes: usize,
-        access: CurrentUserAccess,
-        required_security_class: Option<MemorySecurityClass>,
-    ) -> Result<CurrentUserRangePermit<'_>, KernelStatus> {
-        if local_va == 0 || bytes == 0 {
-            return Err(KernelStatus::InvalidDescriptor);
-        }
-        let bytes_u64 = u64::try_from(bytes).map_err(|_| KernelStatus::InvalidDescriptor)?;
-        let end = local_va
-            .checked_add(bytes_u64)
-            .ok_or(KernelStatus::InvalidDescriptor)?;
-        let last = end - 1;
-        if !vm::is_canonical_va(local_va)
-            || !vm::is_canonical_va(last)
-            || !vm::same_canonical_half(local_va, last)
-        {
-            return Err(KernelStatus::InvalidDescriptor);
-        }
-
+    ) -> Result<(CurrentExecutionProjection, StartFact, vm::TableRef, &SealedLayout, usize), KernelStatus> {
         let current = self
             .publication
             .current_execution()
@@ -17127,15 +17122,15 @@ impl<
         let address_space_slot = self
             .locate_address_space(fact.address_space)
             .map_err(|_| KernelStatus::OperationDenied)?;
-        let (asid, root, layout) = match self.address_spaces[address_space_slot] {
+        let (asid, root, layout) = match &self.address_spaces[address_space_slot] {
             AddressSpaceSlot::Live {
                 generation,
                 asid,
                 root,
                 layout,
                 process,
-            } if generation == fact.address_space.generation && process == current.process => {
-                (asid, root, layout)
+            } if *generation == fact.address_space.generation && *process == current.process => {
+                (*asid, *root, layout)
             }
             _ => return Err(KernelStatus::OperationDenied),
         };
@@ -17147,6 +17142,116 @@ impl<
         if current.address_space_satp != expected_satp {
             return Err(KernelStatus::OperationDenied);
         }
+
+        Ok((current, fact, root, layout, expected_satp))
+    }
+
+    /// Read only the original Published ReadBorrowed Source window. Borrow both owners until
+    /// the immediate copy consumes the existing permit; ordinary control copies stay initial-only.
+    pub(crate) fn prepare_current_source_bulk_read<
+        'authority,
+        const BUFFERS: usize,
+        const BUFFER_BYTES: usize,
+    >(
+        &'authority self,
+        objects: &'authority crate::objects::ObjectAuthority<BUFFERS, BUFFER_BYTES>,
+        invocation: ObjectRef,
+        local_va: u64,
+        bytes: usize,
+    ) -> Result<CurrentUserRangePermit<'authority>, KernelStatus> {
+        if local_va == 0 || bytes == 0 || bytes > PROCESS_CONTROL_BUFFER_MAX_BYTES as usize {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let end = local_va.checked_add(bytes as u64).ok_or(KernelStatus::InvalidDescriptor)?;
+        let last = end - 1;
+        if !vm::is_canonical_va(local_va) || !vm::is_canonical_va(last)
+            || !vm::same_canonical_half(local_va, last) {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let (current, fact, root, _, expected_satp) = self.current_user_address_space()?;
+        let (buffer, binding, sequence) = objects.published_bulk_read_binding(invocation)?;
+        if binding.provider() != current.process || binding.provider_space() != fact.address_space {
+            return Err(KernelStatus::StalePermit);
+        }
+        let reservation = BulkVirtualLayoutReservation {
+            id: binding.provider_reservation(),
+            buffer,
+            owner_space: binding.owner_space(),
+            owner_mapping: binding.owner_mapping(),
+            owner_window_offset: binding.window_offset(),
+            provider_space: binding.provider_space(),
+            provider_mapping: binding.provider_mapping(),
+        };
+        let mapping = match self.runtime_mappings.get(reservation.id.slot() as usize) {
+            Some(RuntimeAddressMappingSlot::BulkPublished(mapping))
+                if mapping.reservation == reservation
+                    && mapping.identity == (BulkAddressSpaceMutationIdentity {
+                        buffer, invocation, operation_sequence: sequence,
+                    })
+                    && mapping.mode == PageShareMode::ReadBorrowed => mapping,
+            _ => return Err(KernelStatus::StalePermit),
+        };
+        let provider = reservation.provider_mapping;
+        let page_count = usize::try_from(binding.length() / vm::PAGE_SIZE)
+            .map_err(|_| KernelStatus::InvalidUserBuffer)?;
+        if page_count == 0 || page_count > MAX_BULK_BUFFER_MAPPING_PAGES
+            || mapping.page_count as usize != page_count
+            || provider.size != binding.length()
+            || local_va < provider.base
+            || provider.base.checked_add(binding.length()).is_none_or(|limit| end > limit) {
+            return Err(KernelStatus::InvalidUserBuffer);
+        }
+        let first_page = local_va & !(vm::PAGE_SIZE - 1);
+        let last_page = last & !(vm::PAGE_SIZE - 1);
+        let copy_pages = ((last_page - first_page) / vm::PAGE_SIZE + 1) as usize;
+        if copy_pages > 2 { return Err(KernelStatus::InvalidDescriptor); }
+        let expected_permissions = vm::PagePerms { read: true, write: false, execute: false };
+        let mut pages = [None; 2];
+        for (index, page_va) in (first_page..=last_page).step_by(vm::PAGE_SIZE as usize).enumerate() {
+            let resident_index = ((page_va - provider.base) / vm::PAGE_SIZE) as usize;
+            let expected_resident = mapping.resident_pages.get(resident_index)
+                .copied().flatten().ok_or(KernelStatus::StalePermit)?;
+            let (permissions, resident) = self.vm.query_user_resident(root, page_va)
+                .map_err(|_| KernelStatus::InvalidUserBuffer)?
+                .ok_or(KernelStatus::InvalidUserBuffer)?;
+            if permissions != expected_permissions || resident != expected_resident {
+                return Err(KernelStatus::InvalidUserBuffer);
+            }
+            pages[index] = Some(CurrentUserPageFact {
+                mapping: provider.id, mapping_generation: provider.generation, resident, permissions,
+            });
+        }
+        Ok(CurrentUserRangePermit {
+            process: current.process, thread: current.thread, lifecycle_epoch: fact.lifecycle_epoch,
+            address_space: fact.address_space, address_space_satp: expected_satp,
+            local_va, bytes, access: CurrentUserAccess::Read, pages, page_count: copy_pages,
+            _authority: PhantomData,
+        })
+    }
+
+    fn prepare_bounded_current_user_range(
+        &self,
+        local_va: u64,
+        bytes: usize,
+        access: CurrentUserAccess,
+        required_security_class: Option<MemorySecurityClass>,
+    ) -> Result<CurrentUserRangePermit<'_>, KernelStatus> {
+        if local_va == 0 || bytes == 0 {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let bytes_u64 = u64::try_from(bytes).map_err(|_| KernelStatus::InvalidDescriptor)?;
+        let end = local_va
+            .checked_add(bytes_u64)
+            .ok_or(KernelStatus::InvalidDescriptor)?;
+        let last = end - 1;
+        if !vm::is_canonical_va(local_va)
+            || !vm::is_canonical_va(last)
+            || !vm::same_canonical_half(local_va, last)
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+
+        let (current, fact, root, layout, expected_satp) = self.current_user_address_space()?;
 
         let first_page = local_va & !(vm::PAGE_SIZE - 1);
         let last_page = last & !(vm::PAGE_SIZE - 1);
@@ -17958,11 +18063,32 @@ impl<
         &self,
         coordinator: ObjectRef,
     ) -> Result<(), KernelStatus> {
+        self.preflight_coordinator_abort_closure_empty_with_sources(coordinator,
+            #[cfg(feature = "c4-memory-import")] None)
+    }
+
+    fn preflight_coordinator_abort_closure_empty_with_sources(
+        &self,
+        coordinator: ObjectRef,
+        #[cfg(feature = "c4-memory-import")] coverage: Option<&crate::objects::SourceD90Coverage>,
+    ) -> Result<(), KernelStatus> {
         let coordinator_slot = self.locate_process(coordinator)?;
         let source = self.publication.handles(coordinator_slot);
         let mut permits = [];
         match source.snapshot_owned_start_permits(&mut permits) {
-            Ok(0) => source.preflight_unpublished_staging_covered_by(&permits),
+            Ok(0) => {
+                #[cfg(feature = "c4-memory-import")]
+                if let Some(coverage) = coverage {
+                    let epoch = match &self.processes[coordinator_slot] {
+                        ProcessSlot::Live { fact, .. } => fact.lifecycle_epoch,
+                        ProcessSlot::ExitPending { exit, .. } | ProcessSlot::Reclaiming { exit, .. }
+                            => exit.termination.lifecycle_epoch,
+                        _ => return Err(KernelStatus::StalePermit),
+                    };
+                    return source.preflight_source_death_retention(coverage, coordinator, epoch);
+                }
+                source.preflight_unpublished_staging_covered_by(&permits)
+            },
             Ok(_) => unreachable!("a zero-capacity snapshot cannot contain an entry"),
             Err(KernelStatus::ResourceExhausted) => Err(KernelStatus::UnsupportedOperation),
             Err(error) => Err(error),
@@ -18536,6 +18662,7 @@ impl<
         cause: TerminationCause,
         actor: TerminationActor,
         status: u64,
+        #[cfg(feature = "c4-memory-import")] coverage: Option<&crate::objects::SourceD90Coverage>,
         output: *mut PreparedD90LifecycleExit<THREADS>,
     ) -> Result<(), KernelStatus> {
         let process_slot = self.locate_process(start.process)?;
@@ -18549,14 +18676,18 @@ impl<
             } if fact == start => (generation, ipc_reclaim_required, device_reclaim_required),
             _ => return Err(KernelStatus::StalePermit),
         };
-        if cause == TerminationCause::StartFailed
-            || self
-                .publication
-                .handles(process_slot)
-                .has_unpublished_staging()
-        {
+        if cause == TerminationCause::StartFailed {
             return Err(KernelStatus::InvalidDescriptor);
         }
+        let handles = self.publication.handles(process_slot);
+        #[cfg(feature = "c4-memory-import")]
+        if let Some(coverage) = coverage {
+            handles.preflight_source_death_retention(coverage, start.process, start.lifecycle_epoch)?;
+        } else if handles.has_unpublished_staging() {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        #[cfg(not(feature = "c4-memory-import"))]
+        if handles.has_unpublished_staging() { return Err(KernelStatus::InvalidDescriptor) }
         let address_space =
             self.prepare_d90_address_space(start.process, start.address_space, false)?;
         let handle_snapshot = self.publication.handles(process_slot).snapshot_id();
@@ -18644,6 +18775,7 @@ impl<
                 cause,
                 actor,
                 status,
+                #[cfg(feature = "c4-memory-import")] None,
                 output.as_mut_ptr(),
             )?;
             Ok(output.assume_init())
@@ -18653,6 +18785,7 @@ impl<
     fn revalidate_prepared_d90_lifecycle_exit(
         &self,
         prepared: &PreparedD90LifecycleExit<THREADS>,
+        #[cfg(feature = "c4-memory-import")] coverage: Option<&crate::objects::SourceD90Coverage>,
     ) -> Result<(), KernelStatus> {
         if !matches!(
             self.processes[prepared.process_slot],
@@ -18669,9 +18802,14 @@ impl<
             return Err(KernelStatus::StalePermit);
         }
         let handles = self.publication.handles(prepared.process_slot);
-        if handles.has_unpublished_staging() || handles.snapshot_id() != prepared.handle_snapshot {
-            return Err(KernelStatus::StalePermit);
-        }
+        if handles.snapshot_id() != prepared.handle_snapshot { return Err(KernelStatus::StalePermit) }
+        #[cfg(feature = "c4-memory-import")]
+        if let Some(coverage) = coverage {
+            handles.preflight_source_death_retention(coverage, prepared.start.process,
+                prepared.start.lifecycle_epoch)?;
+        } else if handles.has_unpublished_staging() { return Err(KernelStatus::StalePermit) }
+        #[cfg(not(feature = "c4-memory-import"))]
+        if handles.has_unpublished_staging() { return Err(KernelStatus::StalePermit) }
         let mut attachments = [None; MAX_HANDLES_PER_PROCESS];
         let attachment_count = handles.snapshot_attachments(&mut attachments);
         if attachment_count.min(MAX_HANDLES_PER_PROCESS) as u8
@@ -18980,6 +19118,27 @@ impl<
         waits: &WaitCore<WT, WS, WR>,
         output: *mut PreparedD90ExitFreeze<0, THREADS>,
     ) -> Result<(), KernelStatus> {
+        self.prepare_d90_exit_freeze_with_sources_into(fault, process, exit, cause, actor, status,
+            waits, #[cfg(feature = "c4-memory-import")] None, output)
+    }
+
+    unsafe fn prepare_d90_exit_freeze_with_sources_into<
+        const VIEWS: usize,
+        const WT: usize,
+        const WS: usize,
+        const WR: usize,
+    >(
+        &self,
+        fault: &FaultDispatchAuthority<THREADS, ADDRESS_SPACES, VIEWS>,
+        process: ObjectRef,
+        exit: ExitOperationId,
+        cause: TerminationCause,
+        actor: TerminationActor,
+        status: u64,
+        waits: &WaitCore<WT, WS, WR>,
+        #[cfg(feature = "c4-memory-import")] coverage: Option<crate::objects::SourceD90Coverage>,
+        output: *mut PreparedD90ExitFreeze<0, THREADS>,
+    ) -> Result<(), KernelStatus> {
         if let Some(fact) = self.preflight_declare_exit_transition_ref(process, exit, cause)? {
             if fact.process != process
                 || fact.exit != exit
@@ -19003,7 +19162,8 @@ impl<
             {
                 return Err(KernelStatus::WrongState);
             }
-            self.preflight_coordinator_abort_closure_empty(process)?;
+            self.preflight_coordinator_abort_closure_empty_with_sources(process,
+                #[cfg(feature = "c4-memory-import")] coverage.as_ref())?;
             let replay = PreparedD90ExitFreeze::<0, THREADS>::replay_payload_ptr(output);
             core::ptr::addr_of_mut!((*replay).threads).write(
                 [ThreadKey {
@@ -19074,6 +19234,8 @@ impl<
             core::ptr::addr_of_mut!((*replay).fault_pending_count).write(fault_pending_count);
             core::ptr::addr_of_mut!((*replay).fault_thread_set_digest)
                 .write(fault_thread_set_digest);
+            #[cfg(feature = "c4-memory-import")]
+            core::ptr::addr_of_mut!((*output).source_coverage).write(coverage);
             core::ptr::addr_of_mut!((*output).state.kind)
                 .write(PreparedD90ExitFreezeKind::AlreadyPublished);
             return Ok(());
@@ -19085,7 +19247,8 @@ impl<
         }
         let fresh = PreparedD90ExitFreeze::<0, THREADS>::fresh_payload_ptr(output);
         let lifecycle = core::ptr::addr_of_mut!((*fresh).lifecycle);
-        self.prepare_d90_lifecycle_exit_into(start, exit, cause, actor, status, lifecycle)?;
+        self.prepare_d90_lifecycle_exit_into(start, exit, cause, actor, status,
+            #[cfg(feature = "c4-memory-import")] coverage.as_ref(), lifecycle)?;
         let lifecycle_ref = &mut *lifecycle;
         let thread_count = lifecycle_ref.thread_count;
         let threads = &lifecycle_ref.thread_keys;
@@ -19096,7 +19259,8 @@ impl<
         let wait_ref = &*core::ptr::addr_of!((*fresh).waits);
         lifecycle_ref.publication.bind_wait_identities(wait_ref);
         Self::crosscheck_publication_wait_freeze(&lifecycle_ref.publication, wait_ref)?;
-        self.preflight_coordinator_abort_closure_empty(process)?;
+        self.preflight_coordinator_abort_closure_empty_with_sources(process,
+                #[cfg(feature = "c4-memory-import")] coverage.as_ref())?;
         let abort_plans: [Option<AbortPlan>; 0] = [];
         let origin = FaultOrigin {
             subject: start.context.subject,
@@ -19117,6 +19281,8 @@ impl<
         core::ptr::addr_of_mut!((*fresh).fault_phase).write(fault_phase);
         core::ptr::addr_of_mut!((*fresh).fault_pending_count).write(fault_pending_count);
         core::ptr::addr_of_mut!((*fresh).fault_thread_set_digest).write(fault_thread_set_digest);
+        #[cfg(feature = "c4-memory-import")]
+        core::ptr::addr_of_mut!((*output).source_coverage).write(coverage);
         core::ptr::addr_of_mut!((*output).state.kind).write(PreparedD90ExitFreezeKind::Fresh);
         Ok(())
     }
@@ -19205,7 +19371,8 @@ impl<
             let fault_phase = fresh.fault_phase;
             let fault_pending_count = fresh.fault_pending_count;
             let fault_thread_set_digest = fresh.fault_thread_set_digest;
-            self.revalidate_prepared_d90_lifecycle_exit(lifecycle)?;
+            self.revalidate_prepared_d90_lifecycle_exit(lifecycle,
+                #[cfg(feature = "c4-memory-import")] prepared.source_coverage())?;
             waits.revalidate_prepared_freeze_batch(wait_freeze)?;
             Self::crosscheck_publication_wait_freeze(&lifecycle.publication, wait_freeze)?;
             let (actual_abort_plans, actual_abort_count) =
@@ -19269,7 +19436,8 @@ impl<
         waits: &WaitCore<WT, WS, WR>,
     ) -> Result<(), KernelStatus> {
         self.revalidate_d90_exit_freeze_with_abort(fault, prepared, waits, |coordinator| {
-            self.preflight_coordinator_abort_closure_empty(coordinator)?;
+            self.preflight_coordinator_abort_closure_empty_with_sources(coordinator,
+                #[cfg(feature = "c4-memory-import")] prepared.source_coverage())?;
             Ok(([], 0))
         })
     }
@@ -20226,6 +20394,42 @@ impl<
         })
     }
 
+    /// Source references may drain after the original IPC/device and physical AS closure,
+    /// while Process/control/import still wait for Source's own HS terminal. This check
+    /// neither retires the AS nor creates a second lifecycle completion record.
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn prepare_source_reference_final_release<
+        R: ResidentPageLifecycle, const WT: usize, const WS: usize, const WR: usize,
+    >(
+        &self,
+        process: ObjectRef,
+        exit: ExitOperationId,
+        resident: &R,
+        waits: &WaitCore<WT, WS, WR>,
+        coverage: Option<&crate::objects::SourceD90Coverage>,
+        handles: &mut [Option<PreparedHandleClose>],
+    ) -> Result<(crate::capability::HandleTableSnapshotId, usize), KernelStatus> {
+        let slot = self.locate_process(process)?;
+        let record = match self.processes[slot] {
+            ProcessSlot::ExitPending { exit: record, .. } | ProcessSlot::Reclaiming { exit: record, .. }
+                if record.operation == exit => record,
+            _ => return Err(KernelStatus::StalePermit),
+        };
+        if record.termination.process != process || record.termination.exit != exit
+            || record.termination.cause == TerminationCause::StartFailed
+            || !record.requires_address_space
+            || (record.requires_ipc && record.ipc_closure.is_none())
+            || (record.requires_device && record.device_closure.is_none()) {
+            return Err(KernelStatus::StalePermit);
+        }
+        let space = record.termination.address_space.ok_or(KernelStatus::StalePermit)?;
+        self.preflight_reclaim_address_space(space, resident)?;
+        self.preflight_detached_address_space_closure(space)?;
+        self.preflight_unbind_waiters(process, waits)?;
+        self.publication.handles(slot).prepare_source_reference_close_plan(
+            process, record.termination.lifecycle_epoch, coverage, handles)
+    }
+
     fn preflight_published_final_handle_plan<
         O: ObjectAccess,
         const ENDPOINTS: usize,
@@ -20262,7 +20466,7 @@ impl<
                 | HandleType::Invocation
                 | HandleType::Reply
                 | HandleType::AuditStream => {}
-                HandleType::Buffer | HandleType::Device => {
+                HandleType::Buffer | HandleType::Device | HandleType::Source => {
                     // One object may have several observations in this exact table. Validate
                     // their total before any release, without allocating a second reference map.
                     if handles[..index]
@@ -28985,7 +29189,9 @@ mod tests {
         Ok(auth.commit_start(source, plan))
     }
 
-    fn live(auth: &mut Auth) -> (ObjectRef, ObjectRef, ObjectRef, HandleTable<4>) {
+    fn live<PUB: ProcessPublicationAccess + ProcessHandleTableAccess<4>>(
+        auth: &mut StartCommitAuthority<2, 2, 2, 4, 2, 2, PUB, 34>,
+    ) -> (ObjectRef, ObjectRef, ObjectRef, HandleTable<4>) {
         let mut source: HandleTable<4> = HandleTable::new();
         let (_, process, permit) = prepared(auth, &mut source);
         let fact = commit(auth, &mut source, permit, &mut FakeObjects::new()).unwrap();
@@ -35495,8 +35701,8 @@ mod tests {
         );
     }
 
-    struct PublishedBulkRevokeFixture {
-        auth: Auth,
+    struct PublishedBulkRevokeFixture<PUB: ProcessPublicationAccess + ProcessHandleTableAccess<4> = NoopPublication> {
+        auth: StartCommitAuthority<2, 2, 2, 4, 2, 2, PUB, 34>,
         objects: crate::objects::ObjectAuthority<2, 64>,
         resident_pages: ResidentPageAuthority<2, 6>,
         buffer: ObjectRef,
@@ -35521,7 +35727,16 @@ mod tests {
         backing_operation_base: u64,
         disposition: crate::invocation::BulkTerminalDisposition,
     ) -> PublishedBulkRevokeFixture {
-        let mut auth = Auth::new(NoopPublication::new());
+        published_bulk_fixture(backing_operation_base, disposition, PageShareMode::WriteTransferred, NoopPublication::new())
+    }
+
+    fn published_bulk_fixture<PUB: ProcessPublicationAccess + ProcessHandleTableAccess<4>>(
+        backing_operation_base: u64,
+        disposition: crate::invocation::BulkTerminalDisposition,
+        mode: PageShareMode,
+        publication: PUB,
+    ) -> PublishedBulkRevokeFixture<PUB> {
+        let mut auth = StartCommitAuthority::<2, 2, 2, 4, 2, 2, PUB, 34>::new(publication);
         let mut owner_layout = testutil::fixture_layout(launch(), assembly());
         let original_tls = owner_layout.mappings[2].expect("fixture TLS mapping");
         let bulk_base = (owner_layout.seal.layout_window_start
@@ -35678,7 +35893,7 @@ mod tests {
         provider_mapping.id = MappingId::new(0x901).unwrap();
         provider_mapping.generation = 7;
         provider_mapping.base = provider_base;
-        provider_mapping.write = true;
+        provider_mapping.write = mode == PageShareMode::WriteTransferred;
         provider_mapping.alignment = vm::PAGE_SIZE;
         provider_mapping.guard_low_size = 0;
         provider_mapping.guard_high_size = 0;
@@ -35710,7 +35925,7 @@ mod tests {
             provider_space,
             reservation,
             provider_mapping,
-            PageShareMode::WriteTransferred,
+            mode,
         )
         .unwrap();
         let mut objects = crate::objects::ObjectAuthority::<2, 64>::new();
@@ -35729,7 +35944,7 @@ mod tests {
                 publication,
                 provider,
                 disposition,
-                &[(buffer, TransferMode::Borrow, BUFFER_READ_WRITE)],
+                &[(buffer, TransferMode::Borrow, if mode == PageShareMode::ReadBorrowed { BUFFER_READ } else { BUFFER_READ_WRITE })],
                 Deadline::new(90, 3),
                 Deadline::new(50, 3),
             );
@@ -39558,6 +39773,74 @@ mod tests {
             CurrentHartExecutionProjection::from_scheduler_publication(current, 0),
             None
         );
+    }
+
+    #[test]
+    fn source_bulk_read_joins_published_custody_runtime_mapping_and_current_ptes() {
+        let PublishedBulkRevokeFixture {
+            mut auth, mut objects, buffer, invocation, provider_space, provider_mapping,
+            reservation, ..
+        } = published_bulk_fixture(81, crate::invocation::BulkTerminalDisposition::ReturnOnAnyTerminal,
+            PageShareMode::ReadBorrowed, FakePublication::default());
+        let provider = objects.bulk_binding_for_invocation(invocation).unwrap().unwrap().1.provider();
+        let fact = auth.start_fact(provider).unwrap();
+        let (root, layout, asid) = match auth.address_spaces[provider_space.slot as usize] {
+            AddressSpaceSlot::Live { root, layout, asid, .. } => (root, layout, asid),
+            _ => unreachable!(),
+        };
+        let satp = vm::satp_encode(asid, auth.vm.root_gpa(root).unwrap() >> 12);
+        auth.publication.current_execution = CurrentExecutionProjection::from_scheduler_publication(provider, fact.thread, satp);
+        let address = provider_mapping.base + vm::PAGE_SIZE - 16;
+        assert!(layout.mappings.iter().flatten().all(|record|
+            !range_overlaps((provider_mapping.base, provider_mapping.base + provider_mapping.size),
+                (record.base, record.base + record.size))));
+        assert_eq!(auth.prepare_current_user_range(address, 480, CurrentUserAccess::Read).err(),
+            Some(KernelStatus::InvalidUserBuffer));
+        let published = match auth.runtime_mappings[reservation.slot() as usize] {
+            RuntimeAddressMappingSlot::BulkPublished(mapping) => mapping, _ => unreachable!(),
+        };
+        {
+            let permit = auth.prepare_current_source_bulk_read(&objects, invocation, address, 480).unwrap();
+            assert_eq!(permit.process(), provider);
+            assert_eq!(permit.thread(), fact.thread);
+            assert_eq!(permit.address_space_satp(), satp);
+            assert_eq!(permit.page_count(), 2);
+            for index in 0..2 {
+                let page = permit.page(index).unwrap();
+                assert_eq!(page.mapping(), provider_mapping.id);
+                assert_eq!(page.mapping_generation(), provider_mapping.generation);
+                assert_eq!(Some(page.resident()), published.resident_pages[index]);
+                assert_eq!(page.permissions(), vm::PagePerms { read: true, write: false, execute: false });
+            }
+        }
+        assert_eq!(auth.prepare_current_source_bulk_read(&objects, invocation, address, 481).err(), Some(KernelStatus::InvalidDescriptor));
+        assert_eq!(auth.prepare_current_source_bulk_read(&objects,
+            object(HandleType::Invocation, invocation.slot, invocation.generation + 1), address, 480).err(), Some(KernelStatus::StalePermit));
+        for corrupt in 0..5 {
+            let mut mapping = published;
+            match corrupt {
+                0 => mapping.reservation.id = VirtualLayoutReservationId::new(reservation.slot(), reservation.generation() + 1).unwrap(),
+                1 => mapping.identity.buffer.generation += 1,
+                2 => mapping.identity.operation_sequence += 1,
+                3 => mapping.reservation.provider_space.generation += 1,
+                _ => mapping.resident_pages.swap(0, 1),
+            }
+            auth.runtime_mappings[reservation.slot() as usize] = RuntimeAddressMappingSlot::BulkPublished(mapping);
+            assert!(auth.prepare_current_source_bulk_read(&objects, invocation, address, 480).is_err());
+        }
+        auth.runtime_mappings[reservation.slot() as usize] = RuntimeAddressMappingSlot::BulkPublished(published);
+        auth.publication.current_execution = CurrentExecutionProjection::from_scheduler_publication(provider, fact.thread, satp ^ 1);
+        assert_eq!(auth.prepare_current_source_bulk_read(&objects, invocation, address, 480).err(), Some(KernelStatus::OperationDenied));
+        auth.publication.current_execution = CurrentExecutionProjection::from_scheduler_publication(provider, fact.thread, satp);
+        let terminal = objects.prepare_bulk_buffer_terminal(buffer, invocation,
+            crate::invocation::InvocationTerminalCause::Cancel).unwrap();
+        assert_eq!(auth.prepare_current_source_bulk_read(&objects, invocation, address, 480).err(), Some(KernelStatus::StalePermit));
+        objects.abort_bulk_buffer_terminal(terminal);
+        assert!(auth.prepare_current_source_bulk_read(&objects, invocation, address, 480).is_ok());
+        let saved_space = auth.address_spaces[provider_space.slot as usize];
+        auth.address_spaces[provider_space.slot as usize] = AddressSpaceSlot::Vacant { next_generation: provider_space.generation + 1 };
+        assert_eq!(auth.prepare_current_source_bulk_read(&objects, invocation, address, 480).err(), Some(KernelStatus::OperationDenied));
+        auth.address_spaces[provider_space.slot as usize] = saved_space;
     }
 
     #[test]

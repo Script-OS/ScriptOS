@@ -997,6 +997,10 @@ impl<'a, O, D, A> BootObjectRouter<'a, O, D, A> {
             HandleType::Buffer => self
                 .objects
                 .preflight_final_reference_release(object, reference_count),
+            #[cfg(feature = "c4-memory-import")]
+            HandleType::Source => self
+                .objects
+                .preflight_final_reference_release(object, reference_count),
             HandleType::Device => match self.devices.as_ref() {
                 Some(devices) => devices.preflight_final_reference_release(object, reference_count),
                 None => self

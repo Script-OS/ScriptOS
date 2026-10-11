@@ -378,10 +378,10 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
         if request.request_id().raw() <= layout.request_high_water {
             return Err(MmRuntimeLayoutError::StaleRequest);
         }
+        self.require_no_pending_anonymous(requester)?;
         // The authenticated higher request is the explicit abandonment marker for older
         // terminal replay records. Prepared remains replayable; the live Virtual fact stays retained.
         self.mark_anonymous_terminal_retirements(requester, request.request_id().raw());
-        self.require_no_pending_anonymous(requester)?;
         if self.runtime_layouts.iter().any(|slot| {
             matches!(slot,
             MmRuntimeLayoutSlot::Projecting(record) | MmRuntimeLayoutSlot::ReleasePending(record)
@@ -492,6 +492,7 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
         layout.retryable_abort = None;
         self.next_layout_operation = self.next_layout_operation.checked_add(1).unwrap_or(0);
         self.anonymous_operations[journal_slot] = Some(fact);
+        self.retire_source_factory_terminals(requester, request.request_id(), None);
         Ok(fact)
     }
 
@@ -676,6 +677,7 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
             .unwrap()
             .request_high_water = request_id.raw();
         self.anonymous_operations[operation_index] = Some(pending);
+        self.retire_source_factory_terminals(requester, request_id, None);
         self.progress_anonymous_operation(pending, &mut exchange)
     }
 
@@ -787,14 +789,7 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
         if self.next_mapping_id == 0 || self.next_mapping_id >= (1u64 << 32) {
             return Err(MmRuntimeLayoutError::CapacityExceeded);
         }
-        let slot = self
-            .runtime_layouts
-            .iter()
-            .position(|slot| matches!(slot, MmRuntimeLayoutSlot::Vacant { .. }))
-            .ok_or(MmRuntimeLayoutError::CapacityExceeded)?;
-        let MmRuntimeLayoutSlot::Vacant { next_generation } = self.runtime_layouts[slot] else {
-            unreachable!()
-        };
+        let (slot, next_generation) = self.source_factory_available_slot(requester, request)?;
         let mut security_class = MemorySecurityClass::Ordinary;
         for imported in self
             .objects
@@ -860,6 +855,7 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
         layout.memory_usage = usage;
         self.next_memory_object_slot = next_slot;
         self.next_mapping_id += 1;
+        self.retire_source_factory_terminals(requester, request, None);
         self.runtime_layouts[slot] = MmRuntimeLayoutSlot::Projecting(record);
         Ok(record)
     }
@@ -1023,7 +1019,9 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
         if self.anonymous_operations.iter().flatten().any(|operation| {
             operation.requester == requester
                 && operation.state == MmAnonymousOperationState::Prepared
-        }) {
+        }) || self.runtime_layouts.iter().any(|slot| matches!(slot,
+            MmRuntimeLayoutSlot::Source(record) if (record.source_identity().is_none()
+                && !record.settled()) || record.awaits_terminal_ack())) {
             Err(MmRuntimeLayoutError::WrongPhase)
         } else {
             Ok(())

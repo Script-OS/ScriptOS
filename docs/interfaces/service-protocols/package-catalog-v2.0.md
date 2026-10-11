@@ -1,6 +1,8 @@
 # Package catalog 与不可变输入接口 v2
 
-现行 wire：`shared::package_catalog_service`。原 Package owner 向本代受权 SYSTEM bootstrap assembler 提供 catalog receipt，以及该独立 catalog 内 exact PackageRevision 的不可变输入。原两页 Ordinary 窗口和原 Package domain 1 / assembler domain 4 保持各自 owner。机器 `CatalogBinding`、已核对 publication、当前 provenance trust 和真实 revision Ref 决定来源；请求不接受 Raw ObjectId，不授予 Assembly、Action grant、LaunchAuthority 或启动权限。
+> 历史协议：本页记录 revision2/五操作的中间版本；现行接口为 [v3](package-catalog-v3.0.md)，当前 decoder 不接受 revision2。下文保留当时的实现边界。
+
+当时 wire：`shared::package_catalog_service`。原 Package owner 向本代受权 SYSTEM bootstrap assembler 提供 catalog receipt，以及该独立 catalog 内 exact PackageRevision 的不可变输入。原两页 Ordinary 窗口和原 Package domain 1 / assembler domain 4 保持各自 owner。机器 `CatalogBinding`、已核对 publication、当前 provenance trust 和真实 revision Ref 决定来源；请求不接受 Raw ObjectId，不授予 Assembly、Action grant、LaunchAuthority 或启动权限。
 
 实现范围见 [F1 2.1.2](../../../openspec/changes/c5-native-application-launch/package-content-input-design.md)。完整 composition、普通 MM Prepared/Start、NORMAL 跨 workspace transport 和完整 M1 仍开放。[v1](package-catalog-v1.0.md) 保留原 C4 固定验收的历史协议；现行 decoder 拒绝其 interface revision，不提供兼容解释。
 

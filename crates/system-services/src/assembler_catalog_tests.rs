@@ -128,7 +128,7 @@ impl Fake {
                             0,
                             [0; 2],
                             SNAPSHOT,
-                            1,
+                            u8::from(self.expected.buffer() != RawHandle::INVALID),
                             self.snapshot_end.unwrap(),
                         )
                         .unwrap()
@@ -201,6 +201,135 @@ impl Fake {
 
 #[repr(align(4096))]
 struct Page([u8; WINDOW_BYTES]);
+
+#[test]
+fn source_acquisition_uses_no_buffer_and_requires_exact_checked_reply_without_retry() {
+    // Synthetic wire data: no actual Package, Source reference, MM, keeper or Guest claim.
+    let expected = shared::sealed_object::ContentBinding {
+        store_id: [1; 32],
+        publication: receipt::NodePublication {
+            revision: [2; 32],
+            winner_record_id: [3; 32],
+            ref_sequence: 19,
+        },
+        trust_epoch: 7,
+        object_index: 4,
+        kind: shared::package_manifest::ObjectKind::NativeElf,
+        object_hash: [5; 32],
+        byte_length: 4097,
+        maximum_permissions: shared::sealed_object::PERMISSION_READ_EXECUTE,
+    };
+    let request = receipt::Request::AcquireSource {
+        revision: expected.publication.revision,
+        object_index: expected.object_index,
+    };
+    let source = RawHandle::new(81, 1, HandleType::Source).unwrap();
+    let success = InvocationResultEnvelope {
+        transport_status: KernelStatus::Success,
+        provider_status: receipt::Status::Success as u32,
+        delivery_status: KernelStatus::Success,
+        result_attachment_count: 1,
+        delivered_attachment_count: 1,
+        inline_words: [4097, 5],
+        attachments: {
+            let mut handles = [RawHandle::INVALID; MAX_HANDLE_ATTACHMENTS as usize];
+            handles[0] = source;
+            handles
+        },
+    };
+    for variant in 0..6 {
+        let mut page = Page([0xa5; WINDOW_BYTES]);
+        let owner = page.0.as_mut_ptr();
+        let mut reply = success;
+        match variant {
+            1 => reply.inline_words[0] += 1,
+            2 => reply.inline_words[1] = 1,
+            3 => reply.attachments[0] = BUFFER,
+            4 => {
+                reply.result_attachment_count = 0;
+                reply.delivered_attachment_count = 0;
+                reply.attachments[0] = RawHandle::INVALID;
+            }
+            _ => {}
+        }
+        let mut fake = Fake::with_request(
+            owner,
+            request,
+            vec![Response {
+                request,
+                envelope: reply,
+                body: vec![],
+            }],
+        );
+        if variant == 5 {
+            fake.fail(Close, KernelStatus::AuditUnavailable);
+        }
+        let result = unsafe {
+            acquire_source_with(
+                expected,
+                PROCESS,
+                CLOCK,
+                ENDPOINT,
+                owner,
+                1000,
+                AbsoluteDeadline::new(1000, 1),
+                &mut |call| fake.run(call),
+            )
+        };
+        match variant {
+            0 => assert_eq!(result, Ok(source)),
+            1 | 2 => assert_eq!(result, Err(Error::Body)),
+            3 | 4 => assert_eq!(result, Err(Error::Protocol(receipt::Error::Shape))),
+            5 => assert_eq!(
+                result,
+                Err(Error::Kernel(KernelCallError::NonCanonicalSuccess))
+            ),
+            _ => unreachable!(),
+        }
+        assert_eq!(
+            fake.events.iter().filter(|&&event| event == Start).count(),
+            1
+        );
+        assert_eq!(
+            fake.events.iter().filter(|&&event| event == Close).count(),
+            1
+        );
+        assert!(page.0.iter().all(|byte| *byte == 0));
+    }
+}
+
+#[test]
+fn selected_load_plan_retains_full_code_bindings_from_the_same_checked_inputs() {
+    // Original artifact reader/checker handles the signed inputs opaquely. Publication rows
+    // remain finite synthetic facts; this proves metadata retention, not native Source delivery.
+    let candidate = native_graph_candidate_with_sequence(None, false, 19)
+        .unwrap()
+        .unwrap();
+    let record = shared::native_assembly::NativeAssemblyRecord::parse(candidate.record()).unwrap();
+    let launch = candidate.launch().unwrap();
+    assert!(launch.projection.starts_with(b"SOSNLDP2"));
+    assert!(launch.sources.len() >= 2);
+    for content in &launch.sources {
+        assert_eq!(content.validate(), Ok(()));
+        assert_eq!(content.store_id, record.store_id());
+        assert_eq!(content.trust_epoch, 1);
+        assert_eq!(
+            content.kind,
+            shared::package_manifest::ObjectKind::NativeElf
+        );
+        assert_eq!(
+            content.maximum_permissions,
+            shared::sealed_object::PERMISSION_READ_EXECUTE
+        );
+        assert_eq!(
+            Some(content.publication),
+            (0..record.publication_count())
+                .filter_map(|i| record.publication(i))
+                .find(|p| p.revision == content.publication.revision)
+        );
+    }
+    assert_eq!(launch.sources[0].publication.ref_sequence, 19);
+}
 
 fn receipt_bytes() -> (CatalogBinding, Vec<u8>) {
     let bytes = package_catalog::tests::catalog_bytes();

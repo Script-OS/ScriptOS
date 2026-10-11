@@ -454,6 +454,112 @@ impl ProductionBootGenerationState {
         unsafe { self.resident_gateway.assume_init_mut() }.write_cache_page(write, bytes)
     }
 
+    /// Trusted generation recovery retains the original Revoking MM and the same initialized
+    /// physical gateway. It may only close original Source custody after all roots reached D90.
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn close_exited_source<
+        const B: usize,
+        const BYTES: usize,
+        const D: usize,
+        const DA: usize,
+        const P: usize,
+        const A: usize,
+    >(
+        &mut self,
+        ledger: &BootGenerationLedger,
+        active: crate::memory_control::ActiveMemoryControlFact,
+        control: &crate::memory_control::MemoryControlAuthority,
+        objects: &mut crate::objects::ObjectAuthority<B, BYTES, D, DA>,
+        resident: &mut crate::fault::ResidentPageAuthority<P, A>,
+        id: crate::objects::SourceId,
+    ) -> Result<(), crate::boot_resident_gateway::WorkspaceMemoryExchangeFailure> {
+        use crate::boot_resident_gateway::WorkspaceMemoryExchangeFailure::NotSent;
+        let _ = ledger.terminated_generation_roots().map_err(NotSent)?;
+        if ledger
+            .retained_mm_memory_control_fact()
+            .map_err(|_| NotSent(KernelStatus::StalePermit))?
+            != active
+            || ledger.generation() != Some(active.generation())
+            || !self.initialized
+        {
+            return Err(NotSent(KernelStatus::StalePermit));
+        }
+        control
+            .validate_exited_source(objects, active, id)
+            .map_err(NotSent)?;
+        // SAFETY: the idle runtime gate retains this generation's sole initialized gateway.
+        // Closing cannot publish, mint a reference or replace an unknown original operation.
+        objects
+            .drive_source_cache(
+                id,
+                crate::objects::SourceGatewayAction::Close,
+                resident,
+                unsafe { self.resident_gateway.assume_init_mut() },
+            )
+            .map(|result| {
+                assert!(result.is_none());
+            })
+    }
+
+    /// The source producer's original physical owner uses the same initialized mailbox and
+    /// resident arena. Public authentication/table publication remains in the production
+    /// composite; this mechanical entry never trusts a received HS state or mints from Query.
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn source_cache_action<
+        const B: usize,
+        const BYTES: usize,
+        const D: usize,
+        const DA: usize,
+        const P: usize,
+        const A: usize,
+    >(
+        &mut self,
+        ledger: &BootGenerationLedger,
+        active: crate::memory_control::ActiveMemoryControlFact,
+        control: &mut crate::memory_control::MemoryControlAuthority,
+        objects: &mut crate::objects::ObjectAuthority<B, BYTES, D, DA>,
+        resident: &mut crate::fault::ResidentPageAuthority<P, A>,
+        id: crate::objects::SourceId,
+        action: crate::objects::SourceGatewayAction<'_>,
+    ) -> Result<
+        Option<crate::objects::OwnedSourceReference>,
+        crate::boot_resident_gateway::WorkspaceMemoryExchangeFailure,
+    > {
+        use crate::boot_resident_gateway::WorkspaceMemoryExchangeFailure::NotSent;
+        let generation = ledger.active_runtime_generation().map_err(NotSent)?;
+        ledger
+            .validate_active_memory_control(active)
+            .map_err(NotSent)?;
+        let creation = objects.source_creation(id).map_err(NotSent)?;
+        control
+            .validate_source_producer_admission(objects, id)
+            .map_err(NotSent)?;
+        if !self.initialized {
+            return Err(NotSent(KernelStatus::WrongState));
+        }
+        if creation.residency.boot_generation != generation.raw()
+            || control
+                .active_fact(active.object(), active.start())
+                .map_err(NotSent)?
+                != active
+            || creation.producer.control != active.object()
+            || creation.producer.control_epoch != active.control_epoch()
+            || creation.producer.process != active.start().process
+            || creation.producer.lifecycle_epoch != active.start().lifecycle_epoch.raw()
+        {
+            return Err(NotSent(KernelStatus::StalePermit));
+        }
+        // SAFETY: the caller holds the unique aggregate gate across the current control/source
+        // check, original replay-intent mutation, stopped-workspace exchange and RP consumption.
+        let result = objects.drive_source_cache(id, action, resident, unsafe {
+            self.resident_gateway.assume_init_mut()
+        });
+        control
+            .settle_source_prepare_barrier(objects, id)
+            .map_err(|_| crate::boot_resident_gateway::WorkspaceMemoryExchangeFailure::Uncertain)?;
+        result
+    }
+
     pub const fn new() -> Self {
         Self {
             materializer: MaybeUninit::uninit(),

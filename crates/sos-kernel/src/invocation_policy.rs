@@ -296,8 +296,15 @@ impl InvocationPolicyRule {
             }
             if policy.kind == HandleType::Buffer {
                 buffer_policies += 1;
+                if policy.transfer_modes != TransferModeSet::BORROW
+                {
+                    return false;
+                }
                 if self.decision.bulk_terminal_disposition == BulkTerminalDisposition::NoBulk
-                    || policy.transfer_modes != TransferModeSet::BORROW
+                    && (self.attachment_count != 1
+                        || policy.maximum_rights.bits() != shared::kernel_abi::BUFFER_RIGHT_READ
+                        || policy.maximum_operation_budget != 0
+                        || policy.maximum_delegation_depth != 0)
                 {
                     return false;
                 }
@@ -311,7 +318,7 @@ impl InvocationPolicyRule {
             index += 1;
         }
         match self.decision.bulk_terminal_disposition {
-            BulkTerminalDisposition::NoBulk => buffer_policies == 0,
+            BulkTerminalDisposition::NoBulk => buffer_policies <= 1,
             BulkTerminalDisposition::ReturnOnAnyTerminal
             | BulkTerminalDisposition::RestoreOnProviderReplyElseRevoke => buffer_policies == 1,
         }
@@ -1063,6 +1070,31 @@ mod tests {
         );
         assert_eq!(registry.installed_sets(), 0);
         assert_eq!(registry.installed_rules(), 0);
+    }
+
+    #[test]
+    fn no_bulk_control_buffer_policy_has_one_read_borrow_and_no_delegation() {
+        let issuer = PermitIssuer::Assembler { assembly: AssemblyRevision::new(5).unwrap() };
+        let mut control = bulk_rule(1, BulkTerminalDisposition::NoBulk);
+        control.attachments[0].maximum_rights = crate::capability::BUFFER_READ;
+        control.attachments[0].maximum_operation_budget = 0;
+        control.attachments[0].maximum_delegation_depth = 0;
+        assert!(control.profile().is_well_formed());
+        let mut registry = InvocationPolicyRegistry::<1, 1>::new(generation());
+        registry.install_profile_set(issuer, key(), &[control.profile()]).unwrap();
+        for invalid in 0..4 {
+            let mut rule = control;
+            match invalid {
+                0 => rule.attachments[0].maximum_rights = crate::capability::BUFFER_READ_WRITE,
+                1 => rule.attachments[0].maximum_operation_budget = 1,
+                2 => rule.attachments[0].maximum_delegation_depth = 1,
+                _ => rule.attachments[0].transfer_modes = TransferModeSet::MOVE,
+            }
+            assert!(!rule.profile().is_well_formed());
+            let mut registry = InvocationPolicyRegistry::<1, 1>::new(generation());
+            assert_eq!(registry.install_set(issuer, key(), &[rule]), Err(InvocationPolicyRegistryError::InvalidSet));
+            assert_eq!(registry.installed_sets(), 0);
+        }
     }
 
     #[test]

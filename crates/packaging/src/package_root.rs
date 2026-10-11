@@ -62,8 +62,8 @@ pub struct PackageRootArtifact {
     initial_handle_plan: Vec<u8>,
     build_provenance_attestation: [u8; BUILD_PROVENANCE_BYTES],
     machine_handles: [MachineInitialHandlePolicy; PACKAGE_INITIAL_HANDLE_COUNT],
-    raw_bulk_profile: MachineBulkBufferWindowProfile,
-    raw_mapping_index: u32,
+    bulk_profiles: [MachineBulkBufferWindowProfile; 2],
+    mapping_indices: [u32; 2],
     catalog_binding: CatalogBinding,
     provenance_trust_epoch: u64,
     provenance_trust_roster: Vec<u8>,
@@ -195,11 +195,15 @@ fn build_package_root_objects(
         },
         &startup_data,
     )?;
-    let raw_mapping_index = root
-        .package_raw_mapping_index
+    let mapping_indices = root
+        .package_mapping_indices
         .ok_or(PackageRootBuildError::InvalidMapping)?;
-    let raw_bulk_profile = machine::package_raw_bulk_profile(raw_mapping_index)
-        .ok_or(PackageRootBuildError::InvalidMachineProfile)?;
+    let bulk_profiles = [
+        machine::package_raw_bulk_profile(mapping_indices[0])
+            .ok_or(PackageRootBuildError::InvalidMachineProfile)?,
+        machine::package_source_bulk_profile(mapping_indices[1])
+            .ok_or(PackageRootBuildError::InvalidMachineProfile)?,
+    ];
     let initial_handle_plan = encode_initial_handle_plan(
         PACKAGE_GRANT_POLICY_REVISION,
         &machine::PACKAGE_INITIAL_HANDLE_INTENTS,
@@ -227,8 +231,8 @@ fn build_package_root_objects(
         execution_context,
         initial_handle_plan,
         machine_handles,
-        raw_bulk_profile,
-        raw_mapping_index,
+        bulk_profiles,
+        mapping_indices,
         catalog_binding: catalog,
         provenance_trust_epoch: provenance.trust_policy_epoch,
         provenance_trust_roster,
@@ -277,10 +281,16 @@ impl PackageRootArtifact {
         self.start_after_mask
     }
     pub fn raw_mapping_index(&self) -> u32 {
-        self.raw_mapping_index
+        self.mapping_indices[0]
     }
     pub fn raw_bulk_profile(&self) -> MachineBulkBufferWindowProfile {
-        self.raw_bulk_profile
+        self.bulk_profiles[0]
+    }
+    pub fn source_mapping_index(&self) -> u32 {
+        self.mapping_indices[1]
+    }
+    pub fn source_bulk_profile(&self) -> MachineBulkBufferWindowProfile {
+        self.bulk_profiles[1]
     }
     pub fn catalog_binding(&self) -> CatalogBinding {
         self.catalog_binding
@@ -365,17 +375,25 @@ impl PackageRootArtifact {
         {
             return Err(PackageRootBuildError::InvalidPlan);
         }
-        let raw = plan
-            .mapping(self.raw_mapping_index as usize)
-            .map_err(|_| PackageRootBuildError::InvalidMapping)?;
-        if raw.kind != RootImageMappingKind::ZeroedPrivate
-            || raw.source_offset != 0
-            || raw.source_bytes != 0
-            || raw.memory_bytes != shared::system_boot::PACKAGE_RAW_READ_WINDOW_BYTES as u64
-            || raw.permissions.bits() != 0b11
-            || raw.alignment < ROOT_PAGE_BYTES
-        {
+        if self.mapping_indices[0] == self.mapping_indices[1] {
             return Err(PackageRootBuildError::InvalidMapping);
+        }
+        for (index, size) in self.mapping_indices.into_iter().zip([
+            shared::system_boot::PACKAGE_RAW_READ_WINDOW_BYTES as u64,
+            shared::system_boot::PACKAGE_SOURCE_WINDOW_BYTES as u64,
+        ]) {
+            let mapping = plan
+                .mapping(index as usize)
+                .map_err(|_| PackageRootBuildError::InvalidMapping)?;
+            if mapping.kind != RootImageMappingKind::ZeroedPrivate
+                || mapping.source_offset != 0
+                || mapping.source_bytes != 0
+                || mapping.memory_bytes != size
+                || mapping.permissions.bits() != 0b11
+                || mapping.alignment < ROOT_PAGE_BYTES
+            {
+                return Err(PackageRootBuildError::InvalidMapping);
+            }
         }
         for index in 0..plan.header().mapping_count {
             if plan
@@ -406,8 +424,10 @@ impl PackageRootArtifact {
             || plan.header().loader_policy_revision != ROOT_LOADER_POLICY_REVISION
             || Some(self.machine_handles)
                 != machine::package_initial_handle_policies(initial_handle_plan_digest)
-            || Some(self.raw_bulk_profile)
-                != machine::package_raw_bulk_profile(self.raw_mapping_index)
+            || Some(self.bulk_profiles[0])
+                != machine::package_raw_bulk_profile(self.mapping_indices[0])
+            || Some(self.bulk_profiles[1])
+                != machine::package_source_bulk_profile(self.mapping_indices[1])
         {
             return Err(PackageRootBuildError::InvalidMachineProfile);
         }
@@ -459,7 +479,7 @@ impl PackageRootArtifact {
             max_stack_random_padding: machine::C3_MAX_STACK_RANDOM_PADDING,
             initial_handles: &self.machine_handles,
             driver_dma_windows: &[],
-            bulk_buffer_windows: core::slice::from_ref(&self.raw_bulk_profile),
+            bulk_buffer_windows: &self.bulk_profiles,
             entry_contract: self.entry_contract(),
         })
     }

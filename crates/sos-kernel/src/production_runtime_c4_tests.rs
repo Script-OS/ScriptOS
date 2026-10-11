@@ -147,6 +147,9 @@ fn service_wire(provider: u32, operation: OperationId) -> WireShape {
                     buffer_offset: 0,
                     buffer: buffer(),
                 },
+                package::ACQUIRE_SOURCE => package::Request::AcquireSource {
+                    revision: [0x34; 32], object_index: 0,
+                },
                 _ => panic!("not an admitted Package operation"),
             };
             (
@@ -183,8 +186,12 @@ fn service_wire(provider: u32, operation: OperationId) -> WireShape {
         inline,
         descriptor_word_count,
         descriptor_words: words,
-        attachment_count: 1,
-        attachment: buffer(),
+        attachment_count: u8::from(operation != package::ACQUIRE_SOURCE
+            || provider as usize != system::PACKAGE_ROOT_INDEX),
+        attachment: if operation == package::ACQUIRE_SOURCE
+            && provider as usize == system::PACKAGE_ROOT_INDEX {
+            RawHandle::INVALID
+        } else { buffer() },
     }
 }
 
@@ -408,6 +415,7 @@ fn exercise_source_route(
             reply_invoke,
             ObjectRef::new(HandleType::Process, provider, 1).unwrap(),
             Deadline::new(1, 3),
+            false,
         )
         .unwrap();
         assert_eq!(
@@ -424,7 +432,7 @@ fn exercise_source_route(
 }
 
 #[test]
-fn c4_routes_have_exact_25_operations_and_canonical_start_receive_reply() {
+fn c4_routes_have_exact_26_operations_and_canonical_start_receive_reply() {
     let mut count = 0;
     count += exercise_route(
         system::PACKAGE_ROOT_INDEX as u32,
@@ -456,7 +464,7 @@ fn c4_routes_have_exact_25_operations_and_canonical_start_receive_reply() {
         system::IDENTITY_ROOT_INDEX as u32,
         &CREDENTIAL_IDENTITY_OPERATIONS,
     );
-    assert_eq!(count, 25);
+    assert_eq!(count, 26);
 }
 
 #[test]
@@ -733,9 +741,10 @@ fn c4_shapes_follow_machine_raw_and_shared_catalog_identity_policy_records() {
         );
         assert_eq!(
             rule.decision.bulk_terminal_disposition,
-            BulkTerminalDisposition::ReturnOnAnyTerminal
+            if rule.operation == package::ACQUIRE_SOURCE { BulkTerminalDisposition::NoBulk }
+            else { BulkTerminalDisposition::ReturnOnAnyTerminal }
         );
-        assert_eq!(rule.attachments[0].maximum_rights, BUFFER_READ_WRITE.bits());
+        assert_eq!(rule.attachments[0].maximum_rights, rights.map_or(0, |rights| rights.bits()));
     }
     for rule in system::IDENTITY_INVOCATION_RULES {
         let (inline, descriptors, rights) =
@@ -1003,7 +1012,7 @@ fn m1_system_assembler_package_service_routes_use_actual_role() {
     assert_eq!(ledger.runtime_root_role(7).unwrap().raw(), 8);
     assert_eq!(
         exercise_source_route(&ledger, 8, 7, &ASSEMBLER_PACKAGE_OPERATIONS),
-        5
+        6
     );
     assert_eq!(super::formal_provider_endpoint_contract(&ledger, 8), None);
     assert!(!super::formal_root_receives_service_calls(&ledger, 8));
@@ -1011,6 +1020,65 @@ fn m1_system_assembler_package_service_routes_use_actual_role() {
         super::formal_service_bulk_rights(&ledger, 8, identity::DESCRIBE_RECOVERY),
         None
     );
+}
+
+#[test]
+fn m1_source_factory_admission_keeps_control_and_bulk_shapes_distinct() {
+    use shared::memory_service::{self as mm, MmSourceFactoryRequest as Request, MmSystemMemoryRequestId};
+    let ledger = crate::boot_generation_ledger::runtime_role_fixture_for_test(Some(true));
+    let buffer = RawHandle::new(21, 2, HandleType::Buffer).unwrap();
+    let request = MmSystemMemoryRequestId::new(17).unwrap();
+    let calls = [
+        Request::Begin { request, byte_length: mm::MM_SOURCE_MAX_BYTES, binding: buffer },
+        Request::Write { request, operation: 3, page_index: 255, buffer_offset: 15 * 4096, buffer },
+        Request::Seal { request, operation: 3 },
+        Request::Query { request, operation: 3 },
+        Request::Cancel { request, operation: 3 },
+    ];
+    for call in calls {
+        let mut words = [0; MAX_DESCRIPTOR_WORDS as usize];
+        words[..call.descriptor_word_count()].copy_from_slice(&call.descriptor_words()[..call.descriptor_word_count()]);
+        let wire = WireShape {
+            operation: call.operation(), inline_count: 2, inline: call.inline_words(),
+            descriptor_word_count: call.descriptor_word_count() as u8,
+            descriptor_words: words, attachment_count: u8::from(call.buffer().is_some()),
+            attachment: call.buffer().unwrap_or(RawHandle::INVALID),
+        };
+        let target = system::package_initial_handles()[system::PACKAGE_MEMORY_CLIENT_SLOT as usize];
+        let start = start_request(target, &wire);
+        assert_eq!(super::validate_formal_ordinary_invoke_start_request(&ledger, 7, start), Ok((target, 1)));
+        let invocation = invocation_request(&ledger, 1, &wire);
+        let bulk = if matches!(call, Request::Write { .. }) {
+            BulkTerminalDisposition::ReturnOnAnyTerminal
+        } else { BulkTerminalDisposition::NoBulk };
+        assert_eq!(super::validate_formal_ordinary_invocation_request(&ledger, 7, 1, invocation, true, bulk), Ok(()));
+        assert_eq!(super::formal_service_bulk_rights(&ledger, 1, call.operation()),
+            matches!(call, Request::Write { .. }).then_some(BUFFER_READ));
+        let wrong_bulk = if bulk == BulkTerminalDisposition::NoBulk {
+            BulkTerminalDisposition::ReturnOnAnyTerminal
+        } else { BulkTerminalDisposition::NoBulk };
+        assert!(super::validate_formal_ordinary_invocation_request(&ledger, 7, 1, invocation, true, wrong_bulk).is_err());
+        for count in [0, 1, 2] {
+            if count != wire.attachment_count {
+                let mut invalid = invocation; invalid.attachment_count = count;
+                assert!(super::validate_formal_ordinary_invocation_request(&ledger, 7, 1, invalid, true, bulk).is_err());
+            }
+        }
+        for caller in [2, 5, 8] {
+            let client = super::formal_ordinary_root_memory_endpoint_handle(&ledger, caller).unwrap();
+            let mut invalid = start; invalid.target = client;
+            assert_eq!(super::validate_formal_ordinary_invoke_start_request(&ledger, caller, invalid), Err(KernelStatus::UnsupportedOperation));
+        }
+    }
+    let mut words = [0; MAX_DESCRIPTOR_WORDS as usize];
+    words[..2].copy_from_slice(&[255, 15 * 4096]);
+    assert!(super::formal_mm_descriptor_words_are_canonical(mm::MM_SYSTEM_MEMORY_OPERATION_WRITE_SOURCE, 2, &words));
+    for (page, offset) in [(256, 0), (0, 16 * 4096), (0, 1), (0, u64::MAX)] {
+        words[..2].copy_from_slice(&[page, offset]);
+        assert!(!super::formal_mm_descriptor_words_are_canonical(mm::MM_SYSTEM_MEMORY_OPERATION_WRITE_SOURCE, 2, &words));
+    }
+    words[..2].copy_from_slice(&[255, 15 * 4096]); words[2] = 1;
+    assert!(!super::formal_mm_descriptor_words_are_canonical(mm::MM_SYSTEM_MEMORY_OPERATION_WRITE_SOURCE, 2, &words));
 }
 
 #[test]

@@ -37,6 +37,7 @@ const AUDIT_RAW_START_SYMBOL: &[u8] = b"__scriptos_m1_audit_raw_start";
 const AUDIT_SPOOL_START_SYMBOL: &[u8] = b"__scriptos_audit_spool_start";
 const IDENTITY_RAW_READ_BUFFER_START_SYMBOL: &[u8] = b"__scriptos_identity_read_buffer_start";
 const PACKAGE_RAW_READ_BUFFER_START_SYMBOL: &[u8] = b"__scriptos_package_read_buffer_start";
+const PACKAGE_SOURCE_BUFFER_START_SYMBOL: &[u8] = b"__scriptos_package_source_buffer_start";
 const CREDENTIAL_STATE_START_SYMBOL: &[u8] = b"__scriptos_credential_state_start";
 const CREDENTIAL_RAW_READ_START_SYMBOL: &[u8] = b"__scriptos_credential_raw_read_start";
 const CREDENTIAL_IDENTITY_READ_START_SYMBOL: &[u8] = b"__scriptos_credential_identity_read_start";
@@ -73,8 +74,8 @@ pub struct RootElfArtifact {
     pub audit_raw_mapping_index: Option<u32>,
     /// Identity mode only: exact zero-file-byte RW+NX raw-read mapping.
     pub identity_raw_mapping_index: Option<u32>,
-    /// Package mode only: exact zero-file-byte RW+NX raw-read mapping.
-    pub package_raw_mapping_index: Option<u32>,
+    /// Package mode only: distinct exact zero-file-byte RW+NX Raw and MM Source windows.
+    pub package_mapping_indices: Option<[u32; 2]>,
     /// Credential mode only: state, raw-read and Identity-response mapping indices.
     pub credential_mapping_indices: Option<[u32; 3]>,
     /// Assembler mode only: catalog and raw mapping indices.
@@ -119,7 +120,7 @@ pub enum RootElfBuildError {
     InvalidEntropyWindow,
     InvalidAuditSpool,
     InvalidIdentityRawWindow,
-    InvalidPackageRawWindow,
+    InvalidPackageWindows,
     InvalidCredentialWindows,
     InvalidAssemblerWindows,
     SizeOverflow,
@@ -575,7 +576,10 @@ fn build_root_elf_artifact_from_startup(
     } else if matches!(mode, RootElfMode::Identity) {
         &[IDENTITY_RAW_READ_BUFFER_START_SYMBOL]
     } else if matches!(mode, RootElfMode::Package) {
-        &[PACKAGE_RAW_READ_BUFFER_START_SYMBOL]
+        &[
+            PACKAGE_RAW_READ_BUFFER_START_SYMBOL,
+            PACKAGE_SOURCE_BUFFER_START_SYMBOL,
+        ]
     } else if matches!(mode, RootElfMode::Credential) {
         &[
             CREDENTIAL_STATE_START_SYMBOL,
@@ -731,19 +735,23 @@ fn build_root_elf_artifact_from_startup(
     } else {
         None
     };
-    let package_raw_mapping_index = if matches!(mode, RootElfMode::Package) {
-        let declared_start = template.required_absolute_symbols[0]
-            .ok_or(RootElfBuildError::InvalidPackageRawWindow)?;
-        let index = zeroed_rw_mapping_at(
-            &template.mappings,
-            declared_start,
+    let package_mapping_indices = if matches!(mode, RootElfMode::Package) {
+        let sizes = [
             shared::system_boot::PACKAGE_RAW_READ_WINDOW_BYTES as u64,
-        )
-        .ok_or(RootElfBuildError::InvalidPackageRawWindow)?;
-        if index == template.entry_mapping_index {
-            return Err(RootElfBuildError::InvalidPackageRawWindow);
+            shared::system_boot::PACKAGE_SOURCE_WINDOW_BYTES as u64,
+        ];
+        let mut found = [0u32; 2];
+        for (symbol, size) in sizes.into_iter().enumerate() {
+            let declared_start = template.required_absolute_symbols[symbol]
+                .ok_or(RootElfBuildError::InvalidPackageWindows)?;
+            let index = zeroed_rw_mapping_at(&template.mappings, declared_start, size)
+                .ok_or(RootElfBuildError::InvalidPackageWindows)?;
+            if index == template.entry_mapping_index || (symbol != 0 && found[0] == index as u32) {
+                return Err(RootElfBuildError::InvalidPackageWindows);
+            }
+            found[symbol] = u32::try_from(index).map_err(|_| RootElfBuildError::SizeOverflow)?;
         }
-        Some(u32::try_from(index).map_err(|_| RootElfBuildError::SizeOverflow)?)
+        Some(found)
     } else {
         None
     };
@@ -1087,7 +1095,7 @@ fn build_root_elf_artifact_from_startup(
         audit_spool_mapping_index,
         audit_raw_mapping_index,
         identity_raw_mapping_index,
-        package_raw_mapping_index,
+        package_mapping_indices,
         credential_mapping_indices,
         assembler_mapping_indices,
     })
@@ -2097,16 +2105,53 @@ pub(crate) mod tests {
 
     pub(crate) fn package_fixture_elf() -> Vec<u8> {
         let mut elf = identity_fixture_elf();
-        put_u64(
+        elf.resize(0x3400, 0);
+        put_u16(&mut elf, 56, 5);
+        program_header(
             &mut elf,
-            ELF_HEADER_BYTES + 2 * PROGRAM_HEADER_BYTES + 40,
+            2,
+            PT_LOAD,
+            PF_R | PF_W,
+            0,
+            0x3000,
+            0,
             shared::system_boot::PACKAGE_RAW_READ_WINDOW_BYTES as u64,
         );
-        let old_name = b"\0__scriptos_identity_read_buffer_start\0";
-        let new_name = b"\0__scriptos_package_read_buffer_start\0";
-        elf[0x3130..0x3130 + old_name.len()].fill(0);
-        elf[0x3130..0x3130 + new_name.len()].copy_from_slice(new_name);
-        put_u64(&mut elf, 0x30a0, new_name.len() as u64);
+        program_header(
+            &mut elf,
+            3,
+            PT_LOAD,
+            PF_R | PF_W,
+            0,
+            0x14000,
+            0,
+            shared::system_boot::PACKAGE_SOURCE_WINDOW_BYTES as u64,
+        );
+        program_header(&mut elf, 4, PT_GNU_STACK, PF_R | PF_W, 0, 0, 0, 0);
+        let names =
+            b"\0__scriptos_package_read_buffer_start\0__scriptos_package_source_buffer_start\0";
+        let source_name = 1 + b"__scriptos_package_read_buffer_start".len() + 1;
+        section_header(&mut elf, 1, 2, 0x3100, 72, 2, 1, 8, 24);
+        section_header(&mut elf, 2, 3, 0x3200, names.len() as u64, 0, 0, 1, 0);
+        let section_names = b"\0.symtab\0.strtab\0.shstrtab\0";
+        section_header(
+            &mut elf,
+            3,
+            3,
+            0x3300,
+            section_names.len() as u64,
+            0,
+            0,
+            1,
+            0,
+        );
+        elf[0x3130..0x3148].fill(0);
+        put_u32(&mut elf, 0x3130, source_name as u32);
+        elf[0x3134] = 0x11;
+        put_u16(&mut elf, 0x3136, 0xfff1);
+        put_u64(&mut elf, 0x3138, 0x14000);
+        elf[0x3200..0x3200 + names.len()].copy_from_slice(names);
+        elf[0x3300..0x3300 + section_names.len()].copy_from_slice(section_names);
         elf
     }
 
@@ -2128,7 +2173,7 @@ pub(crate) mod tests {
             RootElfBuildError::InvalidPolicy
         );
         let artifact = build_package(&package_fixture_elf(), package_policy()).unwrap();
-        assert_eq!(artifact.package_raw_mapping_index, Some(2));
+        assert_eq!(artifact.package_mapping_indices, Some([2, 3]));
         let plan = RootImagePlanView::parse(&artifact.plan).unwrap();
         let mapping = plan.mapping(2).unwrap();
         assert_eq!(mapping.kind, RootImageMappingKind::ZeroedPrivate);
@@ -2161,7 +2206,7 @@ pub(crate) mod tests {
         );
         assert_eq!(
             build_package(&source, package_policy()).unwrap_err(),
-            RootElfBuildError::InvalidPackageRawWindow
+            RootElfBuildError::InvalidPackageWindows
         );
 
         for bytes in [
@@ -2177,7 +2222,7 @@ pub(crate) mod tests {
             );
             assert_eq!(
                 build_package(&length, package_policy()).unwrap_err(),
-                RootElfBuildError::InvalidPackageRawWindow
+                RootElfBuildError::InvalidPackageWindows
             );
         }
 
@@ -2185,7 +2230,24 @@ pub(crate) mod tests {
         put_u16(&mut symbol, 0x3118 + 6, 1);
         assert_eq!(
             build_package(&symbol, package_policy()).unwrap_err(),
-            RootElfBuildError::InvalidPackageRawWindow
+            RootElfBuildError::InvalidPackageWindows
+        );
+        // Two named symbols cannot publish the same owner window under different profiles.
+        let mut alias = package_fixture_elf();
+        put_u64(&mut alias, 0x3138, 0x3000);
+        assert_eq!(
+            build_package(&alias, package_policy()).unwrap_err(),
+            RootElfBuildError::InvalidPackageWindows
+        );
+        let mut source_length = package_fixture_elf();
+        put_u64(
+            &mut source_length,
+            ELF_HEADER_BYTES + 3 * PROGRAM_HEADER_BYTES + 40,
+            ROOT_PAGE_BYTES,
+        );
+        assert_eq!(
+            build_package(&source_length, package_policy()).unwrap_err(),
+            RootElfBuildError::InvalidPackageWindows
         );
     }
 

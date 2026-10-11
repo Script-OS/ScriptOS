@@ -4,7 +4,8 @@
 //! It only gives the sealed Endpoint policy, Native clients and SYSTEM MM one canonical
 //! interpretation of the bounded request/reply words.
 //!
-//! C4 revision 3 bounds anonymous terminal replay retention. Sending a well-formed request
+//! C4 revision 4 adds the Source factory while preserving anonymous terminal replay retention.
+//! Sending a well-formed request
 //! with a higher request id on the same authenticated caller stream relinquishes the replay
 //! guarantee for lower terminal anonymous requests, even if admission of the new request
 //! fails. A caller must resolve an uncertain result before advancing its request id if it
@@ -22,9 +23,14 @@ use crate::{
 
 pub const MM_SYSTEM_MEMORY_INTERFACE_ID: [u64; 2] = [0x534f_534d_4d50_524f, 0x0000_0000_0000_0001];
 pub const C3_MM_SYSTEM_MEMORY_INTERFACE_REVISION: u32 = 1;
-pub const C4_MM_SYSTEM_MEMORY_INTERFACE_REVISION: u32 = 3;
+pub const C4_MM_SYSTEM_MEMORY_INTERFACE_REVISION: u32 = 4;
 pub const C3_MM_SYSTEM_MEMORY_OPERATION_SET_ID: u64 = 0x534f_534d_5052_0001;
-pub const C4_MM_SYSTEM_MEMORY_OPERATION_SET_ID: u64 = 0x534f_534d_5052_0003;
+pub const C4_MM_SYSTEM_MEMORY_OPERATION_SET_ID: u64 = 0x534f_534d_5052_0004;
+#[cfg(feature = "c4-memory-import")]
+#[path = "memory_service_source.rs"]
+mod source;
+#[cfg(feature = "c4-memory-import")]
+pub use source::*;
 #[cfg(feature = "c4-memory-import")]
 pub const MM_SYSTEM_MEMORY_INTERFACE_REVISION: u32 = C4_MM_SYSTEM_MEMORY_INTERFACE_REVISION;
 #[cfg(not(feature = "c4-memory-import"))]
@@ -41,6 +47,11 @@ pub const MM_SYSTEM_MEMORY_OPERATION_RESERVE_ANONYMOUS: OperationId = OperationI
 pub const MM_SYSTEM_MEMORY_OPERATION_COMMIT_ANONYMOUS: OperationId = OperationId(6);
 pub const MM_SYSTEM_MEMORY_OPERATION_DECOMMIT_ANONYMOUS: OperationId = OperationId(7);
 pub const MM_SYSTEM_MEMORY_OPERATION_RELEASE_ANONYMOUS: OperationId = OperationId(8);
+pub const MM_SYSTEM_MEMORY_OPERATION_BEGIN_SOURCE: OperationId = OperationId(9);
+pub const MM_SYSTEM_MEMORY_OPERATION_WRITE_SOURCE: OperationId = OperationId(10);
+pub const MM_SYSTEM_MEMORY_OPERATION_SEAL_SOURCE: OperationId = OperationId(11);
+pub const MM_SYSTEM_MEMORY_OPERATION_QUERY_SOURCE: OperationId = OperationId(12);
+pub const MM_SYSTEM_MEMORY_OPERATION_CANCEL_SOURCE: OperationId = OperationId(13);
 pub const MM_SYSTEM_MEMORY_BUFFER_DESCRIPTOR_BYTES: usize =
     InvocationDescriptorHeader::BYTE_LEN + 16;
 
@@ -50,7 +61,7 @@ pub const fn mm_system_memory_operations_are_canonical(operations: &[OperationId
     mm_system_memory_operations_are_canonical_for_limit(
         operations,
         if cfg!(feature = "c4-memory-import") {
-            8
+            13
         } else {
             4
         },
@@ -63,7 +74,7 @@ pub(crate) const fn mm_system_memory_operations_are_canonical_for_limit(
     operations: &[OperationId],
     max_operation: u64,
 ) -> bool {
-    if max_operation != 4 && max_operation != 8 {
+    if max_operation != 4 && max_operation != 13 {
         return false;
     }
     if operations.len() > max_operation as usize {
@@ -87,13 +98,13 @@ pub(crate) const fn mm_system_memory_operations_are_canonical_for_limit(
 /// wire format: Native roots cannot retain static slice pointers requiring runtime relocation.
 /// Construction keeps the original canonical sorted vocabulary; iteration preserves its digest.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct MmSystemMemoryOperations(u8);
+pub struct MmSystemMemoryOperations(u16);
 
 impl MmSystemMemoryOperations {
     pub const EMPTY: Self = Self(0);
 
     pub const fn new(operations: &[OperationId]) -> Option<Self> {
-        if !mm_system_memory_operations_are_canonical_for_limit(operations, 8) {
+        if !mm_system_memory_operations_are_canonical_for_limit(operations, 13) {
             return None;
         }
         let mut bits = 0;
@@ -106,7 +117,7 @@ impl MmSystemMemoryOperations {
     }
 
     pub const fn contains(self, operation: &OperationId) -> bool {
-        operation.0 >= 1 && operation.0 <= 8 && self.0 & (1 << (operation.0 - 1)) != 0
+        operation.0 >= 1 && operation.0 <= 13 && self.0 & (1 << (operation.0 - 1)) != 0
     }
 
     pub const fn len(self) -> usize {
@@ -119,7 +130,7 @@ impl MmSystemMemoryOperations {
 
     pub const fn is_supported(self) -> bool {
         self.fits_vocabulary(if cfg!(feature = "c4-memory-import") {
-            8
+            13
         } else {
             4
         })
@@ -127,14 +138,14 @@ impl MmSystemMemoryOperations {
 
     pub(crate) const fn fits_vocabulary(self, max_operation: u64) -> bool {
         match max_operation {
-            4 => self.0 & 0xf0 == 0,
-            8 => true,
+            4 => self.0 & !0x000f == 0,
+            13 => self.0 & !0x1fff == 0,
             _ => false,
         }
     }
 
     pub fn iter(self) -> impl Iterator<Item = OperationId> {
-        (1..=8)
+        (1..=13)
             .map(OperationId)
             .filter(move |operation| self.contains(operation))
     }
@@ -362,12 +373,18 @@ pub enum MmSystemMemoryRequest {
         request: MmSystemMemoryRequestId,
         reservation: VirtualLayoutReservationId,
     },
+    #[cfg(feature = "c4-memory-import")]
+    SourceFactory(MmSourceFactoryRequest),
 }
 
 impl MmSystemMemoryRequest {
     pub fn decode(
         envelope: ReceivedInvocationEnvelope,
     ) -> Result<Self, MmSystemMemoryProtocolError> {
+        #[cfg(feature = "c4-memory-import")]
+        if (9..=13).contains(&envelope.operation.0) {
+            return MmSourceFactoryRequest::decode(envelope).map(Self::SourceFactory);
+        }
         if !envelope.is_well_formed()
             || !envelope.expects_reply
             || envelope.delegated
@@ -483,6 +500,8 @@ impl MmSystemMemoryRequest {
             | Self::CommitAnonymous { request, .. }
             | Self::DecommitAnonymous { request, .. }
             | Self::ReleaseAnonymous { request, .. } => request,
+            #[cfg(feature = "c4-memory-import")]
+            Self::SourceFactory(source) => source.request_id(),
         }
     }
 
@@ -493,6 +512,8 @@ impl MmSystemMemoryRequest {
                 request,
                 reservation,
             } => [request.raw(), reservation.raw()],
+            #[cfg(feature = "c4-memory-import")]
+            Self::SourceFactory(source) => source.inline_words(),
             Self::AcquirePinnedDmaWindow {
                 request,
                 profile_key,
@@ -525,6 +546,16 @@ impl MmSystemMemoryRequest {
         match self {
             #[cfg(feature = "c4-memory-import")]
             Self::CommitAnonymous { .. } | Self::DecommitAnonymous { .. } => 2,
+            #[cfg(feature = "c4-memory-import")]
+            Self::SourceFactory(source) => source.descriptor_word_count(),
+            _ => 0,
+        }
+    }
+
+    pub const fn attachment_count(self) -> u8 {
+        match self {
+            #[cfg(feature = "c4-memory-import")]
+            Self::SourceFactory(source) => source.buffer().is_some() as u8,
             _ => 0,
         }
     }
@@ -535,6 +566,8 @@ impl MmSystemMemoryRequest {
             Self::CommitAnonymous { range, .. } | Self::DecommitAnonymous { range, .. } => {
                 range.to_words()
             }
+            #[cfg(feature = "c4-memory-import")]
+            Self::SourceFactory(source) => source.descriptor_words(),
             _ => [0, 0],
         }
     }
@@ -555,6 +588,8 @@ impl MmSystemMemoryRequest {
         self,
         reply: RawHandle,
     ) -> Option<([u8; MM_SYSTEM_MEMORY_BUFFER_DESCRIPTOR_BYTES], usize)> {
+        #[cfg(feature = "c4-memory-import")]
+        if matches!(self, Self::SourceFactory(_)) { return None; }
         if !matches!(
             self,
             Self::ReserveAnonymous { .. }
@@ -574,6 +609,8 @@ impl MmSystemMemoryRequest {
         self,
         guard: Option<RawHandle>,
     ) -> Option<([u8; MM_SYSTEM_MEMORY_BUFFER_DESCRIPTOR_BYTES], usize)> {
+        #[cfg(feature = "c4-memory-import")]
+        if matches!(self, Self::SourceFactory(_)) { return None; }
         let words = self.descriptor_word_count();
         if words != 2 && guard.is_none() {
             return None;
@@ -627,6 +664,8 @@ impl MmSystemMemoryRequest {
             Self::DecommitAnonymous { .. } => MM_SYSTEM_MEMORY_OPERATION_DECOMMIT_ANONYMOUS,
             #[cfg(feature = "c4-memory-import")]
             Self::ReleaseAnonymous { .. } => MM_SYSTEM_MEMORY_OPERATION_RELEASE_ANONYMOUS,
+            #[cfg(feature = "c4-memory-import")]
+            Self::SourceFactory(source) => source.operation(),
         }
     }
 }
@@ -697,6 +736,8 @@ pub enum MmSystemMemoryReply {
     Decommitted {
         reservation: VirtualLayoutReservationId,
     },
+    #[cfg(feature = "c4-memory-import")]
+    SourceFactory { operation: u64, state: MmSourceFactoryState, source: Option<RawHandle> },
     Failed(MmSystemMemoryProviderStatus),
 }
 
@@ -709,7 +750,7 @@ impl MmSystemMemoryReply {
             && operation != MM_SYSTEM_MEMORY_OPERATION_RELEASE_DEVICE_LAYOUT
             && operation != MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_PINNED_DMA_WINDOW
             && operation != MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW
-            && !(cfg!(feature = "c4-memory-import") && operation.0 >= 5 && operation.0 <= 8)
+            && !(cfg!(feature = "c4-memory-import") && operation.0 >= 5 && operation.0 <= 13)
         {
             return Err(MmSystemMemoryProtocolError::UnsupportedOperation);
         }
@@ -743,6 +784,22 @@ impl MmSystemMemoryReply {
             };
         }
         match operation {
+            #[cfg(feature = "c4-memory-import")]
+            MM_SYSTEM_MEMORY_OPERATION_BEGIN_SOURCE | MM_SYSTEM_MEMORY_OPERATION_WRITE_SOURCE
+                | MM_SYSTEM_MEMORY_OPERATION_SEAL_SOURCE | MM_SYSTEM_MEMORY_OPERATION_QUERY_SOURCE
+                | MM_SYSTEM_MEMORY_OPERATION_CANCEL_SOURCE => {
+                let state = MmSourceFactoryState::from_raw(envelope.inline_words[1])
+                    .ok_or(MmSystemMemoryProtocolError::NonCanonicalReply)?;
+                if envelope.inline_words[0] == 0 { return Err(MmSystemMemoryProtocolError::NonCanonicalReply); }
+                let source = if envelope.result_attachment_count == 1 && envelope.delivered_attachment_count == 1
+                    && operation == MM_SYSTEM_MEMORY_OPERATION_SEAL_SOURCE && state == MmSourceFactoryState::Sealed
+                    && envelope.attachments[0].decode().is_some_and(|parts| parts.kind == HandleType::Source) {
+                    Some(envelope.attachments[0])
+                } else if envelope.result_attachment_count == 0 && envelope.delivered_attachment_count == 0 {
+                    None
+                } else { return Err(MmSystemMemoryProtocolError::NonCanonicalReply); };
+                Ok(Self::SourceFactory { operation: envelope.inline_words[0], state, source })
+            }
             MM_SYSTEM_MEMORY_OPERATION_RESERVE_DEVICE_LAYOUT
                 if envelope.result_attachment_count == 0
                     && envelope.delivered_attachment_count == 0
@@ -869,6 +926,8 @@ impl MmSystemMemoryReply {
             Self::Committed { .. } | Self::Decommitted { .. } => {
                 MmSystemMemoryProviderStatus::Success
             }
+            #[cfg(feature = "c4-memory-import")]
+            Self::SourceFactory { .. } => MmSystemMemoryProviderStatus::Success,
             Self::Failed(status) => status,
         }
     }
@@ -883,6 +942,8 @@ impl MmSystemMemoryReply {
             Self::Committed { reservation } | Self::Decommitted { reservation } => {
                 [reservation.raw(), 0]
             }
+            #[cfg(feature = "c4-memory-import")]
+            Self::SourceFactory { operation, state, .. } => [operation, state as u64],
             Self::Failed(_) => [0, 0],
         }
     }
@@ -895,6 +956,8 @@ impl MmSystemMemoryReply {
             Self::Reserved { .. } | Self::Released { .. } | Self::Failed(_) => None,
             #[cfg(feature = "c4-memory-import")]
             Self::Committed { .. } | Self::Decommitted { .. } => None,
+            #[cfg(feature = "c4-memory-import")]
+            Self::SourceFactory { source, .. } => source,
         }
     }
 }
@@ -909,13 +972,12 @@ mod tests {
 
     #[test]
     fn owned_operation_roster_preserves_all_subsets_and_rejects_noncanonical_inputs() {
-        // Independent enumeration of all 256 subsets checks membership, digest order and
-        // profile separation. The value is a byte, never a promoted static slice pointer.
-        assert_eq!(core::mem::size_of::<MmSystemMemoryOperations>(), 1);
-        for mask in 0u16..=255 {
-            let mut words = [OperationId(0); 8];
+        // Independent enumeration checks every C4 subset and C3 separation without pointers.
+        assert_eq!(core::mem::size_of::<MmSystemMemoryOperations>(), 2);
+        for mask in 0u16..=0x1fff {
+            let mut words = [OperationId(0); 13];
             let mut count = 0;
-            for bit in 0..8 {
+            for bit in 0..13 {
                 if mask & (1 << bit) != 0 {
                     words[count] = OperationId(bit + 1);
                     count += 1;
@@ -926,13 +988,13 @@ mod tests {
             assert_eq!(set.is_empty(), count == 0);
             assert!(set.iter().eq(words[..count].iter().copied()));
             assert_eq!(set.fits_vocabulary(4), mask < 16);
-            assert!(set.fits_vocabulary(8));
+            assert!(set.fits_vocabulary(13));
             assert!(!set.fits_vocabulary(9));
             assert_eq!(
                 set.is_supported(),
                 cfg!(feature = "c4-memory-import") || mask < 16
             );
-            for raw in 0..=9 {
+            for raw in 0..=14 {
                 assert_eq!(
                     set.contains(&OperationId(raw)),
                     words[..count].contains(&OperationId(raw))
@@ -942,7 +1004,7 @@ mod tests {
         }
         for words in [
             &[OperationId(0)][..],
-            &[OperationId(9)],
+            &[OperationId(14)],
             &[OperationId(1), OperationId(1)],
             &[OperationId(3), OperationId(1)],
         ] {

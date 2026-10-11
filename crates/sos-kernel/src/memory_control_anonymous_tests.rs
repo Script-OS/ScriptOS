@@ -4565,3 +4565,785 @@ pub(crate) fn assert_unknown_memory_survives_binding_query(
         .unwrap();
     assert_eq!(result.state, MemoryOperationState::Prepared);
 }
+
+// Joint Source/anonymous admission uses the existing namespace and real HandleTable. These
+// mechanism fixtures do not authenticate a Package IPC request or exercise a public factory.
+fn source_creation_for_namespace(
+    control: &MemoryControlAuthority,
+    start: StartFact,
+    request: MemoryControlAnonymousRequest,
+) -> (ActiveMemoryControlFact, crate::objects::SourceCreation) {
+    use shared::{
+        package_catalog_service::NodePublication,
+        package_manifest::ObjectKind,
+        sealed_object::{ContentBinding, PERMISSION_READ},
+    };
+    let object = ObjectRef::new(HandleType::MemoryControl, 0, 1).unwrap();
+    let active = control.active_fact(object, start).unwrap();
+    let binding = control.anonymous_import.unwrap();
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(shared::package_manifest::OBJECT_HASH_DOMAIN);
+    hasher.update(&1u64.to_le_bytes());
+    hasher.update(&[0x7a]);
+    let virtual_reservation = MemoryOperationRequest {
+        operation_id: request.operation_id + 1,
+        machine_policy_epoch: binding.machine_policy_epoch,
+        boot_generation: active.generation().raw(),
+        logical_workspace_id: binding.workspace_id,
+        logical_workspace_generation: binding.workspace_generation,
+        workspace: workspace().unwrap(),
+        object: MemoryObjectIdentity {
+            slot: request.object.slot,
+            generation: binding.object_generation,
+        },
+        mapping: MappingIdentity {
+            id: u64::from(request.mapping_id),
+            epoch: 1,
+        },
+        range: PageRange {
+            base_page: 0,
+            page_count: 1,
+        },
+        method: MemoryMethod::VirtualReserve {
+            guard_low_pages: 0,
+            guard_high_pages: 0,
+        },
+    };
+    let residency = MemoryOperationRequest {
+        operation_id: virtual_reservation.operation_id + 1,
+        method: MemoryMethod::CacheResident { execute: false },
+        ..virtual_reservation
+    };
+    (
+        active,
+        crate::objects::SourceCreation {
+            producer: crate::capability::SourceProducerKey {
+                boot_generation: active.generation().raw(),
+                control: active.object(),
+                control_epoch: active.control_epoch(),
+                process: start.process,
+                lifecycle_epoch: start.lifecycle_epoch.raw(),
+                operation_id: residency.operation_id,
+            },
+            // Identity fixture only; public Begin must separately authenticate the actual Package
+            // provider Invocation and keeper. This function never claims to be that composite.
+            keeper: crate::objects::PackageKeeper {
+                process: ObjectRef::new(HandleType::Process, 7, 9).unwrap(),
+                lifecycle_epoch: LifecycleEpoch::new(13).unwrap(),
+            },
+            content: ContentBinding {
+                store_id: [1; 32],
+                publication: NodePublication {
+                    revision: [2; 32],
+                    winner_record_id: [3; 32],
+                    ref_sequence: 4,
+                },
+                trust_epoch: 5,
+                object_index: 0,
+                kind: ObjectKind::Content,
+                object_hash: *hasher.finalize().as_bytes(),
+                byte_length: 1,
+                maximum_permissions: PERMISSION_READ,
+            },
+            virtual_reservation,
+            residency,
+        },
+    )
+}
+
+struct SourceUncertainTransport;
+impl crate::boot_resident_gateway::BootResidentExchangeTransport for SourceUncertainTransport {
+    fn publish_scratch(&mut self, _: &[u8; 4096]) -> Result<(), KernelStatus> {
+        panic!("these admission fixtures never write Source bytes");
+    }
+    fn exchange_in_place(
+        &mut self,
+        _: &mut [u8; 4096],
+    ) -> Result<(), crate::boot_resident_gateway::BootResidentTransportFailure> {
+        panic!("Source uses WorkspaceMemory");
+    }
+    fn exchange_workspace_memory_in_place(
+        &mut self,
+        _: &mut [u8; 4096],
+    ) -> Result<(), crate::boot_resident_gateway::BootResidentTransportFailure> {
+        Err(crate::boot_resident_gateway::BootResidentTransportFailure::Uncertain)
+    }
+}
+fn source_uncertain_gateway(
+) -> crate::boot_resident_gateway::BootResidentGatewayAdapter<SourceUncertainTransport, 1> {
+    let mut gateway = crate::boot_resident_gateway::BootResidentGatewayAdapter::for_test(
+        SourceUncertainTransport,
+        generation(),
+        9,
+    );
+    gateway.hivebase_workspace = Some(workspace().unwrap());
+    gateway
+}
+
+#[test]
+fn source_reservation_advances_original_bounds_and_holds_prepare_order_until_physical_cancel() {
+    let (mut control, mut life, start, request) = setup();
+    let mut fault = testutil::fault_for_live_layouts(&life);
+    let mut resident = resident();
+    let mut objects = ObjectAuthority::<2, 480>::new();
+    let (active, creation) = source_creation_for_namespace(&control, start, request);
+    let id = control
+        .reserve_source_producer(
+            active,
+            &mut life,
+            &mut objects,
+            creation,
+            workspace().unwrap(),
+            |_| Ok(()),
+        )
+        .unwrap();
+    let held = control.anonymous_import.unwrap();
+    assert_eq!(held.last_operation_id, creation.residency.operation_id);
+    assert_eq!(
+        held.next_object_slot,
+        u64::from(creation.residency.object.slot) + 1
+    );
+    assert_eq!(held.next_mapping_id, creation.residency.mapping.id + 1);
+    assert_eq!(held.pending_source.and_then(SourcePending::source_id), Some(id));
+    assert_eq!(
+        (
+            life.process_handle_table(start.process).unwrap().pending(),
+            life.process_handle_table(start.process).unwrap().occupied()
+        ),
+        (1, 0)
+    );
+    let table_held = life.initial_handle_table_snapshot(start.process).unwrap();
+    assert_eq!(
+        control.reserve_source_producer(
+            active,
+            &mut life,
+            &mut objects,
+            creation,
+            workspace().unwrap(),
+            |_| Ok(())
+        ),
+        Ok(id)
+    );
+    assert_eq!(control.anonymous_import.unwrap(), held);
+    assert_eq!(
+        life.initial_handle_table_snapshot(start.process).unwrap(),
+        table_held
+    );
+    let later = MemoryControlAnonymousRequest {
+        operation_id: creation.residency.operation_id + 1,
+        object: BootMemoryImportIdentity {
+            slot: creation.residency.object.slot + 1,
+            generation: creation.residency.object.generation,
+        },
+        mapping_id: creation.residency.mapping.id as u32 + 1,
+        ..request
+    };
+    assert_eq!(
+        control.transact_anonymous(
+            &mut life,
+            &mut fault,
+            &mut resident,
+            generation(),
+            later,
+            workspace(),
+            |_, _| panic!("Source barrier precedes HS")
+        ),
+        Err(KernelStatus::WouldBlock)
+    );
+    control.settle_source_prepare_barrier(&objects, id).unwrap();
+    assert_eq!(
+        control.anonymous_import.unwrap().pending_source.and_then(SourcePending::source_id),
+        Some(id)
+    );
+    objects.cancel_source_build(id).unwrap();
+    let mut gateway = source_uncertain_gateway();
+    assert!(objects
+        .drive_source_cache(
+            id,
+            crate::objects::SourceGatewayAction::Close,
+            &mut resident,
+            &mut gateway
+        )
+        .unwrap()
+        .is_none());
+    control
+        .cancel_source_producer_reservation(&mut life, &mut objects, id)
+        .unwrap();
+    assert_eq!(
+        control.anonymous_import.unwrap().pending_source.and_then(SourcePending::source_id),
+        None
+    );
+    assert!(life
+        .process_handle_table(start.process)
+        .unwrap()
+        .is_quiescent());
+    objects.retire_source(id).unwrap();
+    // Cancellation never lowers the original highwaters; the later anonymous operation can
+    // now pass admission, and its first HS request keeps its own exact identity.
+    let result = control
+        .transact_anonymous(
+            &mut life,
+            &mut fault,
+            &mut resident,
+            generation(),
+            later,
+            workspace(),
+            |action, wire| {
+                assert_eq!(action, WorkspaceMemoryAction::Prepare);
+                assert_eq!(wire.operation_id, later.operation_id);
+                Ok(MemoryOperationState::Prepared)
+            },
+        )
+        .unwrap();
+    assert_eq!(result.operation_id, later.operation_id);
+    assert_eq!(result.state, MemoryOperationState::Prepared);
+}
+
+#[test]
+fn unknown_source_prepare_stays_a_barrier_after_cancel_and_never_frees_the_mm_slot() {
+    let (mut control, mut life, start, request) = setup();
+    let mut fault = testutil::fault_for_live_layouts(&life);
+    let mut resident = resident();
+    let mut objects = ObjectAuthority::<2, 480>::new();
+    let (active, creation) = source_creation_for_namespace(&control, start, request);
+    let id = control
+        .reserve_source_producer(
+            active,
+            &mut life,
+            &mut objects,
+            creation,
+            workspace().unwrap(),
+            |_| Ok(()),
+        )
+        .unwrap();
+    let mut gateway = source_uncertain_gateway();
+    assert!(matches!(
+        objects.drive_source_cache(
+            id,
+            crate::objects::SourceGatewayAction::Provision,
+            &mut resident,
+            &mut gateway
+        ),
+        Err(WorkspaceMemoryExchangeFailure::Uncertain)
+    ));
+    control.settle_source_prepare_barrier(&objects, id).unwrap();
+    objects.cancel_source_build(id).unwrap();
+    assert!(matches!(
+        objects.drive_source_cache(
+            id,
+            crate::objects::SourceGatewayAction::Close,
+            &mut resident,
+            &mut gateway
+        ),
+        Err(WorkspaceMemoryExchangeFailure::Uncertain)
+    ));
+    control.settle_source_prepare_barrier(&objects, id).unwrap();
+    assert_eq!(
+        control.anonymous_import.unwrap().pending_source.and_then(SourcePending::source_id),
+        Some(id)
+    );
+    assert!(matches!(
+        objects.cancelled_source_reservation(id),
+        Err(KernelStatus::WrongState)
+    ));
+    let held = control.anonymous_import.unwrap();
+    let table_held = life.initial_handle_table_snapshot(start.process).unwrap();
+    assert_eq!(
+        control.cancel_source_producer_reservation(&mut life, &mut objects, id),
+        Err(KernelStatus::WrongState)
+    );
+    assert_eq!(control.anonymous_import.unwrap(), held);
+    assert_eq!(
+        life.initial_handle_table_snapshot(start.process).unwrap(),
+        table_held
+    );
+    assert!(life
+        .process_handle_table(start.process)
+        .unwrap()
+        .has_unpublished_staging());
+    let later = MemoryControlAnonymousRequest {
+        operation_id: creation.residency.operation_id + 1,
+        ..request
+    };
+    assert_eq!(
+        control.transact_anonymous(
+            &mut life,
+            &mut fault,
+            &mut resident,
+            generation(),
+            later,
+            workspace(),
+            |_, _| panic!("unknown source cannot be overtaken")
+        ),
+        Err(KernelStatus::WouldBlock)
+    );
+}
+
+#[test]
+fn old_source_terminal_cannot_clear_a_later_prepare_and_cancel_survives_control_withdrawal() {
+    let (mut control, mut life, start, request) = setup();
+    let mut resident = resident();
+    let mut objects = ObjectAuthority::<2, 480>::new();
+    let (active, first) = source_creation_for_namespace(&control, start, request);
+    let first_id = control
+        .reserve_source_producer(
+            active,
+            &mut life,
+            &mut objects,
+            first,
+            workspace().unwrap(),
+            |_| Ok(()),
+        )
+        .unwrap();
+    objects.cancel_source_build(first_id).unwrap();
+    let mut gateway = source_uncertain_gateway();
+    objects
+        .drive_source_cache(
+            first_id,
+            crate::objects::SourceGatewayAction::Close,
+            &mut resident,
+            &mut gateway,
+        )
+        .unwrap();
+    control
+        .cancel_source_producer_reservation(&mut life, &mut objects, first_id)
+        .unwrap();
+
+    let (_, second) = source_creation_for_namespace(
+        &control,
+        start,
+        MemoryControlAnonymousRequest {
+            operation_id: first.residency.operation_id,
+            object: BootMemoryImportIdentity {
+                slot: first.residency.object.slot + 1,
+                ..request.object
+            },
+            mapping_id: first.residency.mapping.id as u32 + 1,
+            ..request
+        },
+    );
+    let second_id = control
+        .reserve_source_producer(
+            active,
+            &mut life,
+            &mut objects,
+            second,
+            workspace().unwrap(),
+            |_| Ok(()),
+        )
+        .unwrap();
+    let later = control.anonymous_import.unwrap();
+    let table_held = life.initial_handle_table_snapshot(start.process).unwrap();
+    assert_eq!(later.pending_source.and_then(SourcePending::source_id), Some(second_id));
+
+    // Exact old terminal replay owns no table token and cannot settle another Source's gate.
+    control
+        .cancel_source_producer_reservation(&mut life, &mut objects, first_id)
+        .unwrap();
+    assert_eq!(control.anonymous_import.unwrap(), later);
+    assert_eq!(
+        life.initial_handle_table_snapshot(start.process).unwrap(),
+        table_held
+    );
+    objects.retire_source(first_id).unwrap();
+
+    let revoke = control.preflight_revoke(active.object(), start).unwrap();
+    control.commit_begin_revocation(revoke);
+    assert_eq!(control.phase(), MemoryControlPhase::Revoking);
+    assert_eq!(
+        control.reserve_source_producer(
+            active,
+            &mut life,
+            &mut objects,
+            second,
+            workspace().unwrap(),
+            |_| panic!("withdrawn control cannot admit Source creation"),
+        ),
+        Err(KernelStatus::ProviderDead)
+    );
+    assert_eq!(control.anonymous_import.unwrap(), later);
+    objects.cancel_source_build(second_id).unwrap();
+    objects
+        .drive_source_cache(
+            second_id,
+            crate::objects::SourceGatewayAction::Close,
+            &mut resident,
+            &mut gateway,
+        )
+        .unwrap();
+    control
+        .cancel_source_producer_reservation(&mut life, &mut objects, second_id)
+        .unwrap();
+    assert_eq!(control.phase(), MemoryControlPhase::Revoking);
+    assert_eq!(
+        control.anonymous_import.unwrap().pending_source.and_then(SourcePending::source_id),
+        None
+    );
+    assert!(life
+        .process_handle_table(start.process)
+        .unwrap()
+        .is_quiescent());
+    objects.retire_source(second_id).unwrap();
+    let bounds = control.anonymous_import.unwrap();
+    let snapshot = life.initial_handle_table_snapshot(start.process).unwrap();
+    assert_eq!(
+        control.cancel_source_producer_reservation(&mut life, &mut objects, first_id),
+        Err(KernelStatus::StaleHandle)
+    );
+    assert_eq!(control.anonymous_import.unwrap(), bounds);
+    assert_eq!(
+        life.initial_handle_table_snapshot(start.process).unwrap(),
+        snapshot
+    );
+}
+
+#[test]
+fn source_cannot_overtake_anonymous_unknown_prepare_or_spend_rejected_capacity() {
+    let (mut control, mut life, start, request) = setup();
+    let mut fault = testutil::fault_for_live_layouts(&life);
+    let mut resident = resident();
+    let mut objects = ObjectAuthority::<2, 480>::new();
+    let (active, mut creation) = source_creation_for_namespace(&control, start, request);
+    assert_eq!(
+        control.transact_anonymous(
+            &mut life,
+            &mut fault,
+            &mut resident,
+            generation(),
+            request,
+            workspace(),
+            |_, _| Err(WorkspaceMemoryExchangeFailure::Uncertain)
+        ),
+        Err(KernelStatus::WouldBlock)
+    );
+    creation.virtual_reservation.object.slot += 1;
+    creation.residency.object.slot += 1;
+    creation.virtual_reservation.mapping.id += 1;
+    creation.residency.mapping.id += 1;
+    let bounds = control.anonymous_import.unwrap();
+    let snapshot = life.initial_handle_table_snapshot(start.process).unwrap();
+    assert_eq!(
+        control.reserve_source_producer(
+            active,
+            &mut life,
+            &mut objects,
+            creation,
+            workspace().unwrap(),
+            |_| Ok(())
+        ),
+        Err(KernelStatus::WouldBlock)
+    );
+    assert_eq!(control.anonymous_import.unwrap(), bounds);
+    assert_eq!(
+        life.initial_handle_table_snapshot(start.process).unwrap(),
+        snapshot
+    );
+    assert_eq!(objects.find_source_creation(creation), Ok(None));
+    let (mut control, mut life, start, request) = setup();
+    let (active, creation) = source_creation_for_namespace(&control, start, request);
+    let buffer = objects.mint_buffer(&[0x7a]).unwrap();
+    let available = life
+        .process_handle_table(start.process)
+        .unwrap()
+        .available();
+    for index in 0..available {
+        if index != 0 {
+            objects.retain(buffer).unwrap();
+        }
+        life.live_handles(start.process)
+            .unwrap()
+            .issue(
+                buffer,
+                GrantCeiling::new(
+                    GrantBounds::new(Rights::from_bits(1), Deadline::new(100, 3), 1, 0),
+                    objects.current_revocation(buffer).unwrap(),
+                ),
+            )
+            .unwrap();
+    }
+    let bounds = control.anonymous_import.unwrap();
+    assert_eq!(
+        control.reserve_source_producer(
+            active,
+            &mut life,
+            &mut objects,
+            creation,
+            workspace().unwrap(),
+            |_| Ok(())
+        ),
+        Err(KernelStatus::HandleTableFull)
+    );
+    assert_eq!(control.anonymous_import.unwrap(), bounds);
+    let (mut control, mut life, start, request) = setup();
+    let (active, creation) = source_creation_for_namespace(&control, start, request);
+    let bounds = control.anonymous_import.unwrap();
+    let snapshot = life.initial_handle_table_snapshot(start.process).unwrap();
+    let mut empty_owner = ObjectAuthority::<0, 480>::new();
+    assert_eq!(
+        control.reserve_source_producer(
+            active,
+            &mut life,
+            &mut empty_owner,
+            creation,
+            workspace().unwrap(),
+            |_| Ok(())
+        ),
+        Err(KernelStatus::ResourceExhausted)
+    );
+    assert_eq!(control.anonymous_import.unwrap(), bounds);
+    assert_eq!(
+        life.initial_handle_table_snapshot(start.process).unwrap(),
+        snapshot
+    );
+}
+
+#[test]
+fn source_admission_binds_current_mm_namespace_and_rejects_drift_before_any_reservation() {
+    let (mut control, mut life, start, request) = setup();
+    let (active, creation) = source_creation_for_namespace(&control, start, request);
+    let mut objects = ObjectAuthority::<2, 480>::new();
+    let bounds = control.anonymous_import.unwrap();
+    let snapshot = life.initial_handle_table_snapshot(start.process).unwrap();
+    for changed in [
+        crate::objects::SourceCreation {
+            producer: crate::capability::SourceProducerKey {
+                control_epoch: active.control_epoch() + 1,
+                ..creation.producer
+            },
+            ..creation
+        },
+        crate::objects::SourceCreation {
+            producer: crate::capability::SourceProducerKey {
+                lifecycle_epoch: start.lifecycle_epoch.raw() + 1,
+                ..creation.producer
+            },
+            ..creation
+        },
+        crate::objects::SourceCreation {
+            virtual_reservation: MemoryOperationRequest {
+                logical_workspace_id: creation.virtual_reservation.logical_workspace_id + 1,
+                ..creation.virtual_reservation
+            },
+            residency: MemoryOperationRequest {
+                logical_workspace_id: creation.residency.logical_workspace_id + 1,
+                ..creation.residency
+            },
+            ..creation
+        },
+        crate::objects::SourceCreation {
+            virtual_reservation: MemoryOperationRequest {
+                object: MemoryObjectIdentity {
+                    generation: creation.virtual_reservation.object.generation + 1,
+                    ..creation.virtual_reservation.object
+                },
+                ..creation.virtual_reservation
+            },
+            residency: MemoryOperationRequest {
+                object: MemoryObjectIdentity {
+                    generation: creation.residency.object.generation + 1,
+                    ..creation.residency.object
+                },
+                ..creation.residency
+            },
+            ..creation
+        },
+    ] {
+        assert_eq!(
+            control.reserve_source_producer(
+                active,
+                &mut life,
+                &mut objects,
+                changed,
+                workspace().unwrap(),
+                |_| Ok(())
+            ),
+            Err(KernelStatus::StalePermit)
+        );
+        assert_eq!(control.anonymous_import.unwrap(), bounds);
+        assert_eq!(
+            life.initial_handle_table_snapshot(start.process).unwrap(),
+            snapshot
+        );
+        assert_eq!(objects.find_source_creation(changed), Ok(None));
+    }
+    assert_eq!(
+        control.reserve_source_producer(
+            active,
+            &mut life,
+            &mut objects,
+            creation,
+            workspace().unwrap(),
+            |_| Err(KernelStatus::StalePermit)
+        ),
+        Err(KernelStatus::StalePermit)
+    );
+    assert_eq!(control.anonymous_import.unwrap(), bounds);
+    assert_eq!(
+        life.initial_handle_table_snapshot(start.process).unwrap(),
+        snapshot
+    );
+}
+
+#[test]
+fn factory_birth_consumes_original_import_bounds_and_keeps_closed_ack_replay_until_next_birth() {
+    let (mut control, mut life, start, request) = setup();
+    let mut objects = ObjectAuthority::<2, 480>::new();
+    let (active, creation) = source_creation_for_namespace(&control, start, request);
+    let validate = |fact| if fact == active { Ok(()) } else { Err(KernelStatus::StalePermit) };
+    let id = control.reserve_source_factory_producer(active, &mut life, &mut objects,
+        creation, workspace().unwrap(), validate).unwrap();
+    assert!(objects.source_business_pending(id).unwrap());
+    let consumed = control.anonymous_import.unwrap();
+    let query = shared::memory_control_source::MemoryControlSourceRequest {
+        action: shared::memory_control_source::MemoryControlSourceAction::Query,
+        reply: RawHandle::INVALID,
+        virtual_operation: creation.virtual_reservation.operation_id,
+        residency_operation: creation.residency.operation_id,
+        object: creation.residency.object,
+        mapping_id: creation.residency.mapping.id,
+        source_identity: 0,
+        buffer: RawHandle::INVALID,
+    };
+    assert_eq!(control.lookup_source_factory(active, &objects, query), Ok(Some(id)));
+    assert_eq!(control.source_no_owner_receipt(active, &objects, query), Ok(false));
+    assert_eq!(objects.source_factory_state(id), Ok(shared::memory_service::MmSourceFactoryState::Building));
+    assert_eq!(control.lookup_source_factory(active, &objects,
+        shared::memory_control_source::MemoryControlSourceRequest { source_identity: id.identity(), ..query }), Ok(Some(id)));
+    for wrong in [
+        shared::memory_control_source::MemoryControlSourceRequest { object: MemoryObjectIdentity { slot: query.object.slot+1, ..query.object }, ..query },
+        shared::memory_control_source::MemoryControlSourceRequest { mapping_id: query.mapping_id+1, ..query },
+    ] {
+        assert_eq!(control.lookup_source_factory(active, &objects, wrong), Err(KernelStatus::StalePermit));
+    }
+    assert_eq!(control.lookup_source_factory(active, &objects,
+        shared::memory_control_source::MemoryControlSourceRequest {
+            virtual_operation: query.virtual_operation+4, residency_operation: query.residency_operation+4, ..query
+        }), Ok(None));
+    assert_eq!(consumed.last_operation_id, creation.residency.operation_id);
+    assert_eq!(control.reserve_source_factory_producer(active, &mut life, &mut objects,
+        creation, workspace().unwrap(), validate), Ok(id));
+    assert_eq!(control.anonymous_import.unwrap(), consumed);
+    objects.cancel_source_build(id).unwrap();
+    let mut gateway = source_uncertain_gateway();
+    objects.drive_source_cache(id, crate::objects::SourceGatewayAction::Close,
+        &mut resident(), &mut gateway).unwrap();
+    control.settle_source_prepare_barrier(&objects, id).unwrap();
+    assert_eq!(control.lookup_source_factory(active, &objects, query), Ok(Some(id)));
+    assert_eq!(objects.source_factory_state(id), Ok(shared::memory_service::MmSourceFactoryState::Closed));
+    let held = control.anonymous_import.unwrap();
+    let table = life.initial_handle_table_snapshot(start.process).unwrap();
+    let virtual_reservation = MemoryOperationRequest {
+        operation_id: creation.residency.operation_id+1,
+        object: MemoryObjectIdentity { slot: creation.residency.object.slot+1, ..creation.residency.object },
+        mapping: MappingIdentity { id: creation.residency.mapping.id+1, ..creation.residency.mapping },
+        ..creation.virtual_reservation
+    };
+    let next = crate::objects::SourceCreation {
+        producer: crate::capability::SourceProducerKey {
+            operation_id: virtual_reservation.operation_id+1, ..creation.producer
+        },
+        virtual_reservation,
+        residency: MemoryOperationRequest {
+            operation_id: virtual_reservation.operation_id+1,
+            method: creation.residency.method,
+            ..virtual_reservation
+        },
+        ..creation
+    };
+    assert_eq!(control.reserve_source_factory_producer(active, &mut life, &mut objects,
+        next, workspace().unwrap(), validate), Err(KernelStatus::WouldBlock));
+    assert_eq!(control.consume_source_absence(active, &objects,
+        shared::memory_control_source::MemoryControlSourceRequest {
+            action: shared::memory_control_source::MemoryControlSourceAction::Cancel,
+            virtual_operation: next.virtual_reservation.operation_id,
+            residency_operation: next.residency.operation_id, object: next.residency.object,
+            mapping_id: next.residency.mapping.id, ..query
+        }, validate), Err(KernelStatus::WouldBlock));
+    assert_eq!(control.anonymous_import.unwrap(), held);
+    assert_eq!(life.initial_handle_table_snapshot(start.process).unwrap(), table);
+    objects.acknowledge_source_business(id).unwrap();
+    objects.acknowledge_source_business(id).unwrap();
+    assert_eq!(objects.source_creation(id), Ok(creation));
+    let next_id = control.reserve_source_factory_producer(active, &mut life, &mut objects,
+        next, workspace().unwrap(), validate).unwrap();
+    assert_eq!(next_id.slot, id.slot);
+    assert_eq!(next_id.generation, id.generation+1);
+    assert_eq!(objects.source_creation(id), Err(KernelStatus::StaleHandle));
+    assert_eq!(control.lookup_source_factory(active, &objects,
+        shared::memory_control_source::MemoryControlSourceRequest { source_identity: id.identity(), ..query }),
+        Err(KernelStatus::StaleHandle));
+    assert!(objects.source_business_pending(next_id).unwrap());
+    assert_eq!(control.anonymous_import.unwrap().pending_source.and_then(SourcePending::source_id), Some(next_id));
+    assert_eq!(control.anonymous_import.unwrap().last_operation_id, next.residency.operation_id);
+}
+
+#[test]
+fn consumed_source_absence_is_exact_and_cannot_be_reborn_or_inferred_from_a_prefix() {
+    use shared::memory_control_source::{MemoryControlSourceAction, MemoryControlSourceRequest};
+    let (mut control, mut life, start, request) = setup();
+    let mut objects = ObjectAuthority::<2, 480>::new();
+    let (active, creation) = source_creation_for_namespace(&control, start, request);
+    let cancel = MemoryControlSourceRequest {
+        action: MemoryControlSourceAction::Cancel, reply: RawHandle::INVALID,
+        virtual_operation: creation.virtual_reservation.operation_id + 4,
+        residency_operation: creation.residency.operation_id + 4,
+        object: MemoryObjectIdentity { slot: creation.residency.object.slot + 2, ..creation.residency.object },
+        mapping_id: creation.residency.mapping.id + 2,
+        source_identity: 0, buffer: RawHandle::INVALID,
+    };
+    let initial = control.anonymous_import.unwrap();
+    let table = life.initial_handle_table_snapshot(start.process).unwrap();
+    assert_eq!(control.source_no_owner_receipt(active, &objects, cancel), Ok(false));
+    assert_eq!(control.consume_source_absence(active, &objects,
+        MemoryControlSourceRequest { action: MemoryControlSourceAction::Query, ..cancel }, |_| Ok(())),
+        Err(KernelStatus::InvalidDescriptor));
+    assert_eq!(control.consume_source_absence(active, &objects, cancel, |_| Err(KernelStatus::StalePermit)),
+        Err(KernelStatus::StalePermit));
+    assert_eq!(control.anonymous_import.unwrap(), initial);
+    control.consume_source_absence(active, &objects, cancel, |_| Ok(())).unwrap();
+    let consumed = control.anonymous_import.unwrap();
+    assert_eq!(control.source_no_owner_receipt(active, &objects,
+        MemoryControlSourceRequest { action: MemoryControlSourceAction::Query, ..cancel }), Ok(true));
+    control.consume_source_absence(active, &objects, cancel, |_| Ok(())).unwrap();
+    assert_eq!(control.anonymous_import.unwrap(), consumed);
+    assert_eq!(life.initial_handle_table_snapshot(start.process).unwrap(), table);
+    assert_eq!(objects.find_source_factory_producer(SourceNoOwner::key(active, cancel).producer), Ok(None));
+    // IDs below the consumed bounds include holes, not negative receipts.
+    for wrong in [
+        MemoryControlSourceRequest { virtual_operation: cancel.virtual_operation - 2, residency_operation: cancel.residency_operation - 2, ..cancel },
+        MemoryControlSourceRequest { object: MemoryObjectIdentity { slot: cancel.object.slot - 1, ..cancel.object }, ..cancel },
+        MemoryControlSourceRequest { mapping_id: cancel.mapping_id - 1, ..cancel },
+        MemoryControlSourceRequest { object: MemoryObjectIdentity { generation: cancel.object.generation + 1, ..cancel.object }, ..cancel },
+    ] {
+        assert_eq!(control.source_no_owner_receipt(active, &objects, wrong), Ok(false));
+        assert_eq!(control.consume_source_absence(active, &objects, wrong, |_| Ok(())), Err(KernelStatus::StalePermit));
+        assert_eq!(control.anonymous_import.unwrap(), consumed);
+    }
+    // Even the exact cancelled identity cannot acquire a Source later.
+    let negative_virtual = MemoryOperationRequest {
+        operation_id: cancel.virtual_operation, object: cancel.object,
+        mapping: MappingIdentity { id: cancel.mapping_id, ..creation.virtual_reservation.mapping },
+        ..creation.virtual_reservation
+    };
+    let negative_creation = crate::objects::SourceCreation {
+        producer: SourceNoOwner::key(active, cancel).producer,
+        virtual_reservation: negative_virtual,
+        residency: MemoryOperationRequest { operation_id: cancel.residency_operation,
+            method: creation.residency.method, ..negative_virtual },
+        ..creation
+    };
+    assert_eq!(control.reserve_source_factory_producer(active, &mut life, &mut objects,
+        negative_creation, workspace().unwrap(), |_| Ok(())), Err(KernelStatus::StalePermit));
+    let next = MemoryControlSourceRequest {
+        virtual_operation: cancel.residency_operation + 1, residency_operation: cancel.residency_operation + 2,
+        object: MemoryObjectIdentity { slot: cancel.object.slot + 1, ..cancel.object }, mapping_id: cancel.mapping_id + 1,
+        ..cancel
+    };
+    assert_eq!(control.consume_source_absence(active, &objects, next, |_| Err(KernelStatus::DeadlineExceeded)),
+        Err(KernelStatus::DeadlineExceeded));
+    assert_eq!(control.anonymous_import.unwrap(), consumed);
+    control.consume_source_absence(active, &objects, next, |_| Ok(())).unwrap();
+    assert_eq!(control.source_no_owner_receipt(active, &objects, next), Ok(true));
+    assert_eq!(control.source_no_owner_receipt(active, &objects, cancel), Ok(false));
+    assert_eq!(life.initial_handle_table_snapshot(start.process).unwrap(), table);
+}

@@ -2058,6 +2058,27 @@ impl BootGenerationLedger {
         Ok(facts)
     }
 
+    /// Runtime identity only: live IPC handles legitimately change the caller table after
+    /// boot publication. Relevant grants and the original Reply/Invocation remain separate
+    /// checks in the Source composite; the initial whole-table hash is a boot boundary.
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn validate_source_factory_caller(
+        &self,
+        start: StartFact,
+        generation: BootGenerationId,
+    ) -> Result<(), KernelStatus> {
+        let (blueprint, receipt) = self.active_started_root_runtime_facts(start)?;
+        if blueprint.root_index as usize != shared::system_boot::PACKAGE_ROOT_INDEX
+            || blueprint.entry_contract != shared::system_boot::PACKAGE_ENTRY_CONTRACT_ID
+            || receipt.generation() != generation
+            || self.health().ok_or(KernelStatus::WrongState)?.ready_mask
+                & (1u16 << blueprint.root_index) == 0
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok(())
+    }
+
     /// A bulk sink must already have committed Ready in this Active generation. Publication
     /// and the live lifecycle/Endpoint remain separate checks in the enclosing composite.
     pub(crate) fn active_ready_root_runtime_facts(
@@ -10054,6 +10075,7 @@ pub(crate) mod runtime_gate_tests {
     #[cfg(feature = "c4-memory-import")]
     fn with_peer_provider(
         index: usize,
+        entry_contract: Option<EntryContractId>,
         test: impl FnOnce(
             &mut BootGenerationLedger,
             &mut PeerProviderLife,
@@ -10074,6 +10096,15 @@ pub(crate) mod runtime_gate_tests {
         } else {
             shared::system_boot::C3_RAW_STORE_ROOT_INDEX as usize
         };
+        if let Some(entry_contract) = entry_contract {
+            let previous = ledger.blueprint.unwrap();
+            let mut roots = core::array::from_fn(|index| previous.root(index));
+            roots[root_index].as_mut().unwrap().entry_contract = entry_contract;
+            ledger.blueprint = Some(boot_generation_blueprint_for_test(
+                previous.bundle_digest, previous.root_count, previous.pm_root_index,
+                previous.mm_root_index, previous.requirements, roots,
+            ));
+        }
         let root = ledger.blueprint.unwrap().root(root_index).unwrap();
         let generation = ledger.generation.unwrap();
         let mut life = PeerProviderLife::new(NoopPublication::new());
@@ -10289,6 +10320,70 @@ pub(crate) mod runtime_gate_tests {
         );
     }
 
+    // Finite runtime identity checks: lifecycle/initial table/Buffer are real owners;
+    // source/Ready are explicit fixture inputs, not Guest or full Source IPC admission.
+    #[cfg(feature = "c4-memory-import")]
+    #[test]
+    fn source_caller_identity_survives_runtime_owned_control_handle_custody() {
+        use security::GrantCeiling;
+        with_peer_provider(0, Some(shared::system_boot::PACKAGE_ENTRY_CONTRACT_ID),
+            |ledger, life, endpoints, _, endpoint, _| {
+                let process = endpoints.route(endpoint).unwrap().provider;
+                let start = life.start_fact(process).unwrap();
+                let generation = ledger.generation.unwrap();
+                let (_, receipt) = ledger.active_started_root_runtime_facts(start).unwrap();
+                let original = life.handles(process).unwrap().snapshot_id();
+                assert_eq!(life.handles(process).unwrap().validate_boot_publication(
+                    receipt.start_permit(), receipt.initial_handle_table()), Ok(()));
+                assert_eq!(ledger.validate_source_factory_caller(start, generation), Ok(()));
+                let mut objects = crate::objects::ObjectAuthority::<1, 192>::new();
+                let object = objects.mint_buffer(&[0x52; 192]).unwrap();
+                let control = life.live_handles(process).unwrap().issue(object, GrantCeiling::new(
+                    GrantBounds::new(crate::capability::BUFFER_READ, Deadline::new(150, 3), 0, 0),
+                    objects.current_revocation(object).unwrap())).unwrap();
+                assert_ne!(life.handles(process).unwrap().snapshot_id(), original);
+                assert_eq!(life.handles(process).unwrap().validate_boot_publication(
+                    receipt.start_permit(), receipt.initial_handle_table()), Err(KernelStatus::StalePermit));
+                assert_eq!(life.start_fact(process).unwrap(), start);
+                assert_eq!(ledger.validate_source_factory_caller(start, generation), Ok(()));
+                life.live_handles(process).unwrap().close(control, &mut objects).unwrap();
+                // Close advances the slot generation; it cannot restore the boot table hash.
+                assert_ne!(life.handles(process).unwrap().snapshot_id(), original);
+                assert_eq!(ledger.validate_source_factory_caller(start, generation), Ok(()));
+                assert_eq!(ledger.active_started_root_runtime_facts(start).unwrap().1, receipt);
+            });
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    #[test]
+    fn source_caller_identity_rejects_wrong_root_entry_generation_epoch_and_ready() {
+        for (index, entry) in [(0, shared::system_boot::PACKAGE_ENTRY_CONTRACT_ID),
+            (1, shared::system_boot::PACKAGE_ENTRY_CONTRACT_ID),
+            (0, EntryContractId::new([0x99; 16]).unwrap())] {
+            with_peer_provider(index, Some(entry), |ledger, life, endpoints, _, endpoint, _| {
+                let process = endpoints.route(endpoint).unwrap().provider;
+                let start = life.start_fact(process).unwrap();
+                let generation = ledger.generation.unwrap();
+                let before = life.handles(process).unwrap().snapshot_id();
+                let sequence = ledger.transition_sequence;
+                if index != 0 || entry != shared::system_boot::PACKAGE_ENTRY_CONTRACT_ID {
+                    assert_eq!(ledger.validate_source_factory_caller(start, generation), Err(KernelStatus::StalePermit));
+                } else {
+                    assert_eq!(ledger.validate_source_factory_caller(start,
+                        BootGenerationId::new(generation.raw()+1).unwrap()), Err(KernelStatus::StalePermit));
+                    let mut wrong = start;
+                    wrong.lifecycle_epoch = LifecycleEpoch::new(start.lifecycle_epoch.raw()+1).unwrap();
+                    assert_eq!(ledger.validate_source_factory_caller(wrong, generation), Err(KernelStatus::StalePermit));
+                    ledger.ready_mask = 0;
+                    assert_eq!(ledger.validate_source_factory_caller(start, generation), Err(KernelStatus::StalePermit));
+                }
+                assert_eq!(life.handles(process).unwrap().snapshot_id(), before);
+                assert_eq!(ledger.transition_sequence, sequence);
+                assert_eq!(life.start_fact(process).unwrap(), start);
+            });
+        }
+    }
+
     // ReceivedCallerIdentity here is foreign wire data, never a local SealedCaller.
     #[cfg(feature = "c4-memory-import")]
     fn peer_target_wire(
@@ -10358,6 +10453,7 @@ pub(crate) mod runtime_gate_tests {
         for index in 0..2 {
             with_peer_provider(
                 index,
+                None,
                 |ledger, life, endpoints, instance, endpoint, request| {
                     let (observed_endpoint, current) =
                         current_local_workspace_provider(ledger, life, endpoints, instance, index)
@@ -10455,6 +10551,7 @@ pub(crate) mod runtime_gate_tests {
             for variant in 0..7 {
                 with_peer_provider(
                     index,
+                    None,
                     |ledger, life, endpoints, instance, endpoint, request| {
                         let (_, cached) = current_local_workspace_provider(
                             ledger, life, endpoints, instance, index,

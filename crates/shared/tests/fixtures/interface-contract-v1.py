@@ -50,7 +50,7 @@ def build():
         + u64(0x0102030405060708)
         + u64(9)
         + u32(3)
-        + u32(15)  # Native kernel ABI revision, independent literal
+        + u32(16)  # Native kernel ABI revision, independent literal
         + u16(1)
         + u16(408)
         + u32(len(protocol))

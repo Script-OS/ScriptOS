@@ -4044,7 +4044,7 @@ mod tests {
         );
         assert_eq!(
             (c4_control.interface_revision, c4_control.rights),
-            (4, 0x7f)
+            (5, 0xff)
         );
     }
 

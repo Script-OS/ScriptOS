@@ -192,6 +192,17 @@ pub(crate) fn set_query_binding(
     unsafe { (&mut *state).heap.set_query_binding(binding) }
 }
 
+/// Borrow the same test allocator's MM stream without allocating or freeing Native storage.
+pub(crate) fn with_heap<R>(run: impl FnOnce(&mut NativeHeap<'_>, &mut CatalogHeapMm) -> R) -> R {
+    assert!(!BUSY.with(|busy| busy.replace(true)));
+    let _busy = Busy;
+    let _pause = Pause::new();
+    let state = CONTEXT.with(Cell::get).0;
+    assert!(!state.is_null());
+    let state = unsafe { &mut *state };
+    run(state.heap, state.mm)
+}
+
 /// Run the finite Entry-order probe with this thread's original NativeHeap frontend.
 ///
 /// # Safety

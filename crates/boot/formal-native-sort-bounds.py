@@ -107,7 +107,17 @@ def checked_bounds(graph, sysroot, repo):
         repo / "crates/package-native-core/src/package_record.rs": "fd604fb2eea488e76fd1198425531f872774d87651b83cfe6a70773fab170fad",
         # The original workspace-policy model/codec now crosses into Shared. Pin its
         # complete module/type/key-bound closure; it introduces no sort or recursion.
-        repo / "crates/shared/src/lib.rs": "6327e531e778a359e28574c3de2d8241a2cde1f04d7045d1c7b233d7ea6f50c1",
+        repo / "crates/shared/src/lib.rs": "691cae742b7709b77be2ab5bcb6cdde0077368c186f800f2ecaaafb3948d7d4b",
+        # Whole-object content observations add only fixed codecs and no sort/recursion.
+        repo / "crates/shared/src/sealed_object.rs": "aa31161b4155d0e52d9f676d0b731e50afb38f28dafc6a48b6c9a28dc002de9e",
+        # Source factory framing uses fixed eight-word control and at most two descriptor
+        # words. Full ABI16 closure re-audit retains every original sort count and descent.
+        repo / "crates/shared/src/memory_control_source.rs": "6a434ed09637e4249c7514ccec9e344b73ae1976d954c75bc79ff7dc1a0083ea",
+        repo / "crates/shared/src/memory_service_source.rs": "7b79d3f2502c1ee0adac2ffaf189d62c724d39d3112daea200db96f211bab193",
+        repo / "crates/shared/src/memory_service.rs": "6026934c0b94ac7829035a058d84b44403c98f51a2bfbcf0436c208a5194a1dd",
+        # Exact Package v3 acquisition is five fixed words with no input attachment.
+        # The full codec/module closure adds no sort or recursion; original bounds hold.
+        repo / "crates/shared/src/package_catalog_service.rs": "bc29e1bfdfb633fd047a4660638a6f7be1d96379c6b15c9f96298d36b8f42688",
         # Native/headless Assembly byte codecs add no sort or recursion. Pin their full
         # bodies after the original module-closure re-audit; existing bounds stay unchanged.
         # Exact target wrappers reuse original Action/Raw ID/LoadPlan checks, adding no sort
@@ -137,7 +147,7 @@ def checked_bounds(graph, sysroot, repo):
         repo / "crates/package-native-core/src/native_service_bindings.rs": "b9eea3e427745ae28aebedaf5f4cc3328f201197d00d62dff6874919c0efa1c0",
         repo / "crates/package-native-core/src/state_bindings.rs": "27d07959bd5d088ac5cde49cc9a4594606816cbbaaaa38370e72d70bcce158d4",
         repo / "crates/shared/src/dependency_forest.rs": "57c3ee470529ee017377fe2091a6394991f23e7ee0a08a07c673f4b919f27160",
-        repo / "crates/shared/src/package_manifest.rs": "aef646c65e95a6bc3a12c8780bba09bfe0d3ead3d5340e0dcba96b6dcd338629",
+        repo / "crates/shared/src/package_manifest.rs": "1b7d9f0b929238d0e6400bf4fc4626fd725a0ae613884dda19ef7505ef1378eb",
         repo / "crates/shared/src/package_requirements.rs": "a50f92df66e4febed7c0e8778f0ddaa04934677d2816acdb999d0969c5ef1bbb",
         repo / "crates/shared/src/package_service_requirements.rs": "71f148254db46c93fd07c1a7d549e74f32bca582668ed9213575fbd425836177",
         repo / "crates/shared/src/entry_contract.rs": "b3febeb2bcf9089d7c513ed2d8c834af7e56e5f383d0f927bb3c23be4de81238",
@@ -153,8 +163,8 @@ def checked_bounds(graph, sysroot, repo):
         # and Cargo crate identities. Function-only or declaration-only hashes are insufficient.
         audit_fingerprints = {
             repo / 'crates/system-services/src/audit_persistence.rs': '8703ecc2a9529a79a2afd9323a49863352492ae20f6d5327e908b6172152865c',
-            repo / 'crates/shared/src/system_boot.rs': '11e06f064d0d4017c988ac250d73d1f647dd2156d2c12bf2cdddb1ce73ea05dc',
-            repo / 'crates/shared/src/lib.rs': '6327e531e778a359e28574c3de2d8241a2cde1f04d7045d1c7b233d7ea6f50c1',
+            repo / 'crates/shared/src/system_boot.rs': 'fdca62d27bf4e28a51ac38c14f5de505d79fd12da7b9e016c0c5b5936796311d',
+            repo / 'crates/shared/src/lib.rs': '691cae742b7709b77be2ab5bcb6cdde0077368c186f800f2ecaaafb3948d7d4b',
             repo / 'crates/system-services/src/lib.rs': 'dba8091979b80e2630317a41a651cec69fc8f39cc42be2dcee8ac9c1fe911428',
             repo / 'crates/shared/Cargo.toml': '7fbbb73d8f9b555f9b33c559fce096dbb69bd7d52f9e7c61b7e9c96e575bab9d',
             repo / 'crates/system-services/Cargo.toml': '5b706767624884402ba89a7365458f64957ab9605fec5b3cc9a7dc2f80c3d0cc',

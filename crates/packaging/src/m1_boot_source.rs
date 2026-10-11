@@ -692,6 +692,51 @@ fn approved_bulk_windows_match_inputs(
         })
     };
     match role {
+        M1BootEntryRole::Package => {
+            if root.entry_contract != PACKAGE_ENTRY_CONTRACT_ID
+                || !root.driver_dma_windows.is_empty()
+                || profiles.len() != 2
+                || profiles[0].owner_mapping_index == profiles[1].owner_mapping_index
+            {
+                return false;
+            }
+            profiles[0]
+                == match crate::qemu_virt_m1_c3::package_raw_bulk_profile(
+                    profiles[0].owner_mapping_index,
+                ) {
+                    Some(profile) => profile,
+                    None => return false,
+                }
+                && profiles[1]
+                    == match crate::qemu_virt_m1_c3::package_source_bulk_profile(
+                        profiles[1].owner_mapping_index,
+                    ) {
+                        Some(profile) => profile,
+                        None => return false,
+                    }
+                && profiles.iter().all(|profile| {
+                    plan.boot_resident_window_mapping_matches(
+                        profile.owner_mapping_index,
+                        profile.page_count,
+                    ) && plan
+                        .mapping(profile.owner_mapping_index as usize)
+                        .is_ok_and(|mapping| {
+                            mapping.security_class == MemorySecurityClass::Ordinary
+                        })
+                })
+                && local_client(
+                    PACKAGE_RAW_CLIENT_SLOT,
+                    M1BootEntryRole::RawStore,
+                    shared::raw_store_service::RAW_STORE_SERVICE_INTERFACE_ID,
+                    shared::raw_store_service::RAW_STORE_SERVICE_INTERFACE_REVISION,
+                    RAW_STORE_SERVICE_ENDPOINT_QUEUE_UNITS,
+                )
+                // The original Package graph already reaches the MM foundation through
+                // Audit/Raw. Match the sealed MM client without adding another StartAfter edge.
+                && handles.intent_at_slot(PACKAGE_MEMORY_CLIENT_SLOT).is_ok_and(|intent| {
+                    intent == crate::qemu_virt_m1_c3::PACKAGE_INITIAL_HANDLE_INTENTS[PACKAGE_MEMORY_CLIENT_SLOT as usize]
+                })
+        }
         M1BootEntryRole::RawStore => {
             if !approved.is_system()
                 || root.entry_contract != RAW_STORE_ENTRY_CONTRACT_ID

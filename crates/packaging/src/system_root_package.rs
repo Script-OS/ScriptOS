@@ -263,7 +263,7 @@ fn build_system_root_package_artifact_inner(
         audit_spool_mapping_index,
         audit_raw_mapping_index,
         identity_raw_mapping_index: _,
-        package_raw_mapping_index: _,
+        package_mapping_indices: _,
         credential_mapping_indices: _,
         assembler_mapping_indices: _,
     } = artifact;
@@ -643,8 +643,8 @@ mod tests {
             artifact.package_revision_digest,
             [
                 // The current ABI is part of canonical identity, including for this synthetic ELF.
-                221, 33, 157, 96, 97, 189, 175, 81, 230, 112, 162, 246, 191, 74, 61, 176, 192, 96,
-                42, 85, 167, 37, 72, 79, 94, 130, 161, 146, 202, 163, 244, 31,
+                135, 174, 41, 64, 228, 150, 240, 255, 205, 94, 105, 92, 109, 162, 80, 93, 28,
+                117, 170, 205, 235, 143, 183, 80, 116, 188, 211, 175, 201, 166, 29, 133,
             ]
         );
         let view = shared::build_provenance::BuildProvenanceView::parse(

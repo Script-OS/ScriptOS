@@ -9,6 +9,7 @@ use core::mem::MaybeUninit;
 
 use crate::capability::{
     abort_request_attachments, abort_request_attachments_same, abort_result_attachments,
+    borrowed_request_attachment,
     commit_publish_request_attachments, commit_publish_request_attachments_same,
     commit_publish_result_attachments, commit_release_request_attachments,
     commit_release_result_attachments, commit_request_attachment_delivery,
@@ -617,6 +618,7 @@ pub(crate) struct PreparedBoundedReceive<
     reply_revocation: RevocationStamp,
     endpoint: PreparedEndpointReceive<PREFIX>,
     terminals: [Option<PreparedInvocationTerminal>; PREFIX],
+    request_releases: [Option<PreparedRequestAttachmentRelease>; PREFIX],
     terminal_count: usize,
     cleanup: [Option<ObjectRef>; PREFIX],
     cleanup_count: usize,
@@ -1309,7 +1311,7 @@ impl<
         I: CallerIdentityAccess,
         const CALLER_HANDLES: usize,
         const PROVIDER_HANDLES: usize,
-        const STAGE_ATTACHMENTS: bool,
+        const BULK: bool,
     >(
         &mut self,
         caller_table: &mut HandleTable<CALLER_HANDLES>,
@@ -1324,7 +1326,7 @@ impl<
         output: *mut PreparedInvokeStart<THREADS>,
     ) -> Result<(), KernelStatus> {
         *audit_failure = None;
-        if !STAGE_ATTACHMENTS && request.request.attachment_count != 0 {
+        if !BULK && request.request.attachment_count > 1 {
             return Err(KernelStatus::UnsupportedOperation);
         }
         validate_process(request.caller)?;
@@ -1358,7 +1360,7 @@ impl<
             _,
             CALLER_HANDLES,
             PROVIDER_HANDLES,
-            STAGE_ATTACHMENTS,
+            true,
         >(
             caller_table,
             provider_table,
@@ -1370,6 +1372,7 @@ impl<
             ENDPOINT_INVOKE,
             InvokeMode::Start,
             true,
+            Some(BULK),
             created,
             audit_failure,
             core::ptr::addr_of_mut!((*output).caller),
@@ -1378,18 +1381,12 @@ impl<
         // remaining outer fields are still unpublished, and any later error uses `created` to
         // abort the invisible Invocation without observing or dropping this partial token.
         let caller = unsafe { &*core::ptr::addr_of!((*output).caller) };
-        if !STAGE_ATTACHMENTS
-            && caller.bulk_terminal_disposition() != BulkTerminalDisposition::NoBulk
-        {
+        let shape = if BULK { validate_bulk_start_prepared(caller) }
+            else { validate_control_start_prepared(caller) };
+        shape.map_err(|error| {
             *created = Some(CreatedCallerAbort::from_prepared(caller));
-            return Err(KernelStatus::UnsupportedOperation);
-        }
-        if STAGE_ATTACHMENTS {
-            validate_bulk_start_prepared(caller).map_err(|error| {
-                *created = Some(CreatedCallerAbort::from_prepared(caller));
-                error
-            })?;
-        }
+            error
+        })?;
         if let Err(error) = unsafe {
             EndpointAuthority::new(self.endpoints, self.waits)
                 .preflight_enqueue_bound_invocation_with_readiness_into(
@@ -1629,6 +1626,7 @@ impl<
         provider_table: &InvocationPeerTable<'_, PROVIDER_HANDLES>,
         prepared: &PreparedInvokeStart<THREADS>,
     ) -> Result<(), KernelStatus> {
+        validate_control_start_prepared(&prepared.caller)?;
         self.revalidate_prepared_invoke_start_mode::<CALLER_HANDLES, PROVIDER_HANDLES, false>(
             caller_table,
             provider_table,
@@ -1671,6 +1669,7 @@ impl<
     ) -> Result<(), KernelStatus> {
         assert!(prepared.caller.has_own_guard());
         if prepared.caller.bulk_terminal_disposition() == BulkTerminalDisposition::NoBulk {
+            validate_control_start_prepared(&prepared.caller)?;
             self.revalidate_prepared_invoke_start_mode::<CALLER_HANDLES, PROVIDER_HANDLES, false>(
                 caller_table,
                 provider_table,
@@ -1766,7 +1765,7 @@ impl<
         {
             return Err(KernelStatus::StalePermit);
         }
-        if ALLOW_BULK {
+        if prepared.caller.attachment_count != 0 {
             let attachment_count = match provider_table {
                 InvocationPeerTable::SameProcess => {
                     preflight_publish_request_attachments_same(caller_table, invocation)
@@ -2510,6 +2509,7 @@ impl<
                 required_right,
                 mode,
                 expects_reply,
+                None,
                 &mut created,
                 &mut None,
                 output.as_mut_ptr(),
@@ -2560,6 +2560,7 @@ impl<
         required_right: Rights,
         mode: InvokeMode,
         expects_reply: bool,
+        required_bulk: Option<bool>,
         created: &mut Option<CreatedCallerAbort>,
         audit_failure: &mut Option<AuditCapacityFailure>,
         output: *mut PreparedCallerInvocation,
@@ -2676,6 +2677,27 @@ impl<
             return Err(KernelStatus::StalePermit);
         }
         let policy_decision = policy_authorization.decision;
+        if let Some(bulk) = required_bulk {
+            let is_bulk = policy_decision.bulk_terminal_disposition != BulkTerminalDisposition::NoBulk;
+            if bulk != is_bulk || (!bulk && attachments.len() > 1) {
+                return Err(KernelStatus::UnsupportedOperation);
+            }
+            if !bulk && !attachments.is_empty() {
+                let transfer = &attachments[0];
+                if transfer.mode != shared::kernel_abi::TransferMode::Borrow
+                    || transfer.requested.rights != crate::capability::BUFFER_READ
+                    || transfer.requested.operation_budget_ceiling != 0
+                    || transfer.requested.delegation_depth != 0
+                {
+                    return Err(KernelStatus::UnsupportedOperation);
+                }
+                let control = caller_table.resolve(transfer.source, HandleType::Buffer, crate::capability::BUFFER_READ)?;
+                // Only a real immutable control Buffer belongs to NoBulk. MM-backed windows
+                // reject buffer_len and retain their existing lifecycle custody path.
+                external_objects.buffer_len(control.object)
+                    .map_err(|_| KernelStatus::UnsupportedOperation)?;
+            }
+        }
         endpoint_capability
             .grant
             .permits(
@@ -3283,6 +3305,10 @@ impl<
                 .cast::<Option<PreparedInvocationTerminal>>()
                 .add(index)
                 .write(None);
+            core::ptr::addr_of_mut!((*output).request_releases)
+                .cast::<Option<PreparedRequestAttachmentRelease>>()
+                .add(index)
+                .write(None);
         }
         core::ptr::addr_of_mut!((*output).terminal_count).write(0);
         for index in 0..PREFIX {
@@ -3316,6 +3342,7 @@ impl<
 
         let endpoint = &mut *core::ptr::addr_of_mut!((*output).endpoint);
         let terminals = &mut *core::ptr::addr_of_mut!((*output).terminals);
+        let request_releases = &mut *core::ptr::addr_of_mut!((*output).request_releases);
         let terminal_count = &mut *core::ptr::addr_of_mut!((*output).terminal_count);
         let cleanup = &mut *core::ptr::addr_of_mut!((*output).cleanup);
         let cleanup_count = &mut *core::ptr::addr_of_mut!((*output).cleanup_count);
@@ -3372,7 +3399,7 @@ impl<
                             || bulk_disposition == BulkTerminalDisposition::NoBulk
                     }
                     None => {
-                        request.attachment_count != 0
+                        request.attachment_count > 1
                             || bulk_disposition != BulkTerminalDisposition::NoBulk
                     }
                 }
@@ -3381,6 +3408,11 @@ impl<
             }
             if let Some(buffer) = bulk {
                 preflight_borrowed_request_attachment(provider_table, invocation, buffer)?;
+            } else if request.attachment_count == 1 {
+                let (object, _, rights) = borrowed_request_attachment(provider_table, invocation)?;
+                if object.kind != HandleType::Buffer || rights != crate::capability::BUFFER_READ {
+                    return Err(KernelStatus::UnsupportedOperation);
+                }
             }
             match InvocationAuthority::new(self.invocations, self.waits)
                 .prepare_expire_if_due(invocation, now)
@@ -3397,6 +3429,8 @@ impl<
                         };
                         break;
                     }
+                    request_releases[*terminal_count] = Some(
+                        preflight_release_request_attachments(provider_table, invocation)?);
                     terminals[*terminal_count] = Some(terminal);
                     *terminal_count += 1;
                     cleanup[*cleanup_count] = Some(invocation);
@@ -3432,6 +3466,27 @@ impl<
                                     index
                                 };
                                 break;
+                            }
+                        }
+                    } else if request.attachment_count == 1 {
+                        let (object, handle, _) = borrowed_request_attachment(provider_table, invocation)?;
+                        let preview = external_objects.buffer_len(object).and_then(|_| {
+                            preview_request_attachment_delivery(provider_table, invocation, attachments, external_objects, now)
+                        });
+                        match preview {
+                            Ok(1) if attachments[0] == handle => {}
+                            Ok(_) => return Err(KernelStatus::StalePermit),
+                            Err(status) => {
+                                let terminal = InvocationAuthority::new(self.invocations, self.waits)
+                                    .prepare_transport_failure(invocation, status, now)?;
+                                request_releases[*terminal_count] = Some(
+                                    preflight_release_request_attachments(provider_table, invocation)?);
+                                terminals[*terminal_count] = Some(terminal);
+                                *terminal_count += 1;
+                                cleanup[*cleanup_count] = Some(invocation);
+                                *cleanup_count += 1;
+                                attachments.fill(RawHandle::INVALID);
+                                continue;
                             }
                         }
                     }
@@ -3666,15 +3721,30 @@ impl<
                 return Err(KernelStatus::StalePermit);
             }
         }
-        for terminal in prepared.terminals[..prepared.terminal_count]
-            .iter()
-            .flatten()
-        {
-            InvocationAuthority::new(self.invocations, self.waits)
-                .revalidate_receive_deadline_terminal_snapshot_before_joint(
-                    terminal,
-                    prepared.now,
-                )?;
+        for (index, terminal) in prepared.terminals[..prepared.terminal_count].iter().enumerate() {
+            let terminal = terminal.as_ref().ok_or(KernelStatus::StalePermit)?;
+            let authority = InvocationAuthority::new(self.invocations, self.waits);
+            match terminal.cause() {
+                crate::invocation::InvocationTerminalCause::Deadline => {
+                    authority.revalidate_receive_deadline_terminal_snapshot_before_joint(terminal, prepared.now)?;
+                }
+                crate::invocation::InvocationTerminalCause::TransportFailure => {
+                    authority.revalidate_transport_failure_terminal_snapshot_before_joint(terminal, terminal.result().transport, prepared.now)?;
+                    let (object, _, _) = borrowed_request_attachment(provider_table, terminal.object())?;
+                    let mut handles = [RawHandle::INVALID; MAX_HANDLE_ATTACHMENTS as usize];
+                    let preview = external_objects.buffer_len(object).and_then(|_| {
+                        preview_request_attachment_delivery(provider_table, terminal.object(), &mut handles, external_objects, prepared.now)
+                    });
+                    if preview != Err(terminal.result().transport) {
+                        return Err(KernelStatus::StalePermit);
+                    }
+                }
+                _ => return Err(KernelStatus::StalePermit),
+            }
+            if prepared.request_releases[index].as_ref() != Some(
+                &preflight_release_request_attachments(provider_table, terminal.object())?) {
+                return Err(KernelStatus::StalePermit);
+            }
         }
         if let Some(delivery) = prepared.delivery.as_ref() {
             if provider_table.available() == 0 || !self.replies.has_capacity() {
@@ -3706,7 +3776,7 @@ impl<
                                 == BulkTerminalDisposition::NoBulk
                     }
                     None => {
-                        delivery.request().attachment_count != 0
+                        delivery.request().attachment_count > 1
                             || delivery.bulk_terminal_disposition()
                                 != BulkTerminalDisposition::NoBulk
                     }
@@ -3733,6 +3803,17 @@ impl<
                 {
                     return Err(KernelStatus::StalePermit);
                 }
+            } else if delivery.request().attachment_count == 1 {
+                let (object, handle, rights) = borrowed_request_attachment(provider_table, delivery.object())?;
+                if object.kind != HandleType::Buffer || rights != crate::capability::BUFFER_READ {
+                    return Err(KernelStatus::StalePermit);
+                }
+                external_objects.buffer_len(object)?;
+                let mut handles = [RawHandle::INVALID; MAX_HANDLE_ATTACHMENTS as usize];
+                if preview_request_attachment_delivery(provider_table, delivery.object(), &mut handles, external_objects, prepared.now)? != 1
+                    || handles != prepared.attachments || handles[0] != handle {
+                    return Err(KernelStatus::StalePermit);
+                }
             }
         }
         Ok(())
@@ -3748,7 +3829,7 @@ impl<
     >(
         &mut self,
         provider_table: &mut HandleTable<HANDLES>,
-        external_objects: &O,
+        external_objects: &mut O,
         mut prepared: PreparedBoundedReceive<PREFIX, EVENTS, THREADS>,
     ) -> ReceiveResult<THREADS> {
         let mut output = MaybeUninit::uninit();
@@ -3798,7 +3879,7 @@ impl<
     >(
         &mut self,
         provider_table: &mut HandleTable<HANDLES>,
-        external_objects: &O,
+        external_objects: &mut O,
         prepared: *mut PreparedBoundedReceive<PREFIX, EVENTS, THREADS>,
         output: *mut BoundedReceiveCommitOutcome<THREADS>,
     ) {
@@ -3815,10 +3896,14 @@ impl<
             .commit_publish_readiness_batch_in_place(&mut prepared.readiness);
         let wakes = expected_wakes;
         assert_eq!(wakes, expected_wakes);
-        for terminal in prepared.terminals[..prepared.terminal_count]
+        for (terminal, release) in prepared.terminals[..prepared.terminal_count]
             .iter_mut()
-            .filter_map(Option::as_mut)
+            .zip(prepared.request_releases[..prepared.terminal_count].iter_mut())
         {
+            let terminal = terminal.as_mut().expect("prepared terminal prefix is occupied");
+            let release = release.take()
+                .expect("prepared terminal retains its exact request release");
+            commit_release_request_attachments(provider_table, release, external_objects);
             let destroy_slot = InvocationAuthority::new(self.invocations, self.waits)
                 .commit_terminal_state_after_joint_readiness_in_place(terminal);
             if let Some(slot) = destroy_slot {
@@ -3852,7 +3937,7 @@ impl<
             let reply_handle = provider_table
                 .issue(reply, reply_grant)
                 .expect("prepared Receive fixed one provider handle slot");
-            if prepared.bulk_buffer.is_some() {
+            if delivery.request().attachment_count != 0 {
                 let mut handles = [RawHandle::INVALID; MAX_HANDLE_ATTACHMENTS as usize];
                 let count =
                     commit_request_attachment_delivery(provider_table, invocation, &mut handles)
@@ -6419,6 +6504,24 @@ fn validate_bulk_start_prepared(prepared: &PreparedCallerInvocation) -> Result<(
     Ok(())
 }
 
+fn validate_control_start_prepared(prepared: &PreparedCallerInvocation) -> Result<(), KernelStatus> {
+    if prepared.bulk_terminal_disposition() != BulkTerminalDisposition::NoBulk
+        || prepared.attachment_count > 1
+    {
+        return Err(KernelStatus::UnsupportedOperation);
+    }
+    if prepared.attachment_count == 1
+        && prepared.attachments().next().is_none_or(|(object, mode, rights)| {
+            object.kind != HandleType::Buffer
+                || mode != shared::kernel_abi::TransferMode::Borrow
+                || rights != crate::capability::BUFFER_READ
+        })
+    {
+        return Err(KernelStatus::UnsupportedOperation);
+    }
+    Ok(())
+}
+
 pub(crate) fn invocation_request_from_cap(
     request: CapInvokeRequest,
     expected_interface_revision: u32,
@@ -7422,7 +7525,7 @@ mod tests {
         assert!(!coordinator.contains("destroy_source("));
         let live = &source[live_start..abort_start];
         assert!(live.contains("prepare_caller_invocation_live_into::<"));
-        assert!(live.contains("request.request.attachment_count != 0"));
+        assert!(live.contains("Some(BULK)"));
         assert!(live.contains("core::ptr::addr_of_mut!((*output).caller)"));
         assert!(!live.contains("Ok(PreparedCallerInvocation {"));
         assert!(!live.contains("abort_created_caller_invocation("));
@@ -7507,7 +7610,7 @@ mod tests {
                         )
                     }
                 };
-                if operation == 42 {
+                if operation == 42 && !bulk {
                     assert_eq!(result, Err(KernelStatus::AuditUnavailable));
                     let fact = failure.unwrap();
                     assert_eq!(fact.capacity(), 1);
@@ -7518,6 +7621,8 @@ mod tests {
                         Ok(())
                     );
                 } else {
+                    // The bulk entry cannot turn this NoBulk/no-attachment policy into an
+                    // actual Invocation create, even when cumulative audit capacity is full.
                     assert_eq!(result, Err(KernelStatus::UnsupportedOperation));
                     assert_eq!(failure, None);
                 }
@@ -7680,6 +7785,212 @@ mod tests {
             ipc.wait_core().source_snapshot(source).unwrap().0,
             source_before.0 + 1
         );
+    }
+
+    #[test]
+    fn direct_control_borrow_keeps_original_custody_through_abort_reply_and_receive_failure() {
+        for terminal in 0..4 {
+            let mut endpoints = Endpoints::new();
+            let mut waits = Core::new();
+            let mut invocations = Invocations::with_audit_capacity_for_test(64, &mut waits);
+            let mut replies = Replies::new();
+            let mut caller_table = Table::new();
+            let mut provider_table = Table::new();
+            let mut life = Life::new(crate::lifecycle::NoopPublication::new());
+            let caller = start_live(&mut life, 30);
+            let provider = start_live(&mut life, 31);
+            let (_, caller_endpoint, provider_endpoint) = setup_endpoint(
+                &mut endpoints, &mut waits, &mut caller_table, &mut provider_table, provider, &life);
+            let mut objects = crate::buffer::BufferArena::<4, 256>::new();
+            let control_object = objects.create(&[0x52; 192]).unwrap();
+            let control = caller_table.issue(control_object, grant(
+                crate::capability::BUFFER_READ, Deadline::new(200, 1),
+                objects.current_revocation(control_object).unwrap())).unwrap();
+            let mut record = attachment(control, TransferMode::Borrow);
+            record.operation_budget_ceiling = 0;
+            record.delegation_depth = 0;
+            let wire = AttachmentObjects::new(object(HandleType::Buffer, 70), &[0xBEEF], &[record]);
+            let descriptor_object = objects.create(&wire.bytes[..wire.len]).unwrap();
+            let descriptor = caller_table.issue(descriptor_object, grant(
+                crate::capability::BUFFER_READ, Deadline::new(200, 1),
+                objects.current_revocation(descriptor_object).unwrap())).unwrap();
+            let request = attached_invoke_request(caller, caller_endpoint, 1, descriptor, 1);
+            let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+            let prepared = ipc.prepare_invoke_start(
+                &mut caller_table, &mut InvocationPeerTable::Distinct(&mut provider_table),
+                &mut objects, &AttachmentPolicy, &life, request, Deadline::new(1, 1)).unwrap();
+            let invocation = prepared.caller_ref().invocation();
+            assert_eq!(objects.reference_count(control_object), Ok(2));
+            ipc.revalidate_prepared_invoke_start(&caller_table,
+                &InvocationPeerTable::Distinct(&mut provider_table), &prepared).unwrap();
+            if terminal == 0 {
+                ipc.abort_invoke_start(&mut caller_table,
+                    &mut InvocationPeerTable::Distinct(&mut provider_table), &mut objects, prepared);
+                assert_eq!(objects.reference_count(control_object), Ok(1));
+                assert!(borrowed_request_attachment(&provider_table, invocation).is_err());
+                continue;
+            }
+            ipc.commit_prepared_invoke_start(&mut caller_table,
+                &mut InvocationPeerTable::Distinct(&mut provider_table), prepared);
+            if terminal == 3 { objects.revoke(control_object).unwrap(); }
+            let now = Deadline::new(if terminal == 2 { 100 } else { 2 }, 1);
+            let received = ipc.prepare_bounded_receive::<_, 8, 4, 6>(
+                &provider_table, &objects, provider_endpoint, provider, now,
+                RevocationStamp::new(91, 1)).unwrap();
+            ipc.revalidate_bounded_receive(&provider_table, &objects, &received).unwrap();
+            let result = ipc.commit_bounded_receive(&mut provider_table, &mut objects, received);
+            if terminal == 1 {
+                let ReceiveResult::Delivered { reply, attachment_count, .. } = result else {
+                    panic!("control Borrow must be delivered by the original bounded Receive");
+                };
+                assert_eq!(attachment_count, 1);
+                let (_, delivered, rights) = borrowed_request_attachment(&provider_table, invocation).unwrap();
+                assert_eq!(rights, crate::capability::BUFFER_READ);
+                assert_eq!(provider_table.resolve(delivered, HandleType::Buffer, rights).unwrap().object, control_object);
+                let mut copied = [0; 192]; objects.read_buffer_exact(control_object, &mut copied).unwrap();
+                assert_eq!(copied, [0x52; 192]);
+                ipc.reply(&mut provider_table, &mut caller_table, &mut objects, reply,
+                    ReplyRequest { provider, now: Deadline::new(3, 1),
+                        provider_status: 0, inline: [0, 0], descriptor: RawHandle::INVALID,
+                        attachment_count: 0 }).unwrap();
+                assert!(provider_table.resolve(delivered, HandleType::Buffer, rights).is_err());
+            } else {
+                assert!(matches!(result, ReceiveResult::WouldBlock { .. }));
+                let expected = if terminal == 2 { KernelStatus::DeadlineExceeded } else { KernelStatus::OperationDenied };
+                assert_eq!(InvocationAuthority::new(&mut *ipc.invocations, &mut *ipc.waits)
+                    .result(invocation).unwrap().transport, expected);
+            }
+            assert_eq!(objects.reference_count(control_object), Ok(1));
+            assert!(borrowed_request_attachment(&provider_table, invocation).is_err());
+        }
+    }
+
+    #[test]
+    fn real_snapshot_zero_budget_borrow_aborts_and_returns_custody_after_reply() {
+        struct SnapshotSource(ObjectRef);
+        impl crate::buffer::ControlBufferSnapshotSource for SnapshotSource {
+            fn copy_control_snapshot(
+                &mut self,
+                fact: crate::lifecycle::StartFact,
+                local_va: u64,
+                output: &mut [u8],
+            ) -> Result<(), KernelStatus> {
+                assert_eq!(fact.process, self.0);
+                assert_eq!(local_va, 0x4000);
+                assert_eq!(output.len(), 192);
+                output.fill(0x52);
+                Ok(())
+            }
+        }
+
+        for abort in [true, false] {
+            let mut endpoints = Endpoints::new();
+            let mut waits = Core::new();
+            let mut invocations = Invocations::with_audit_capacity_for_test(64, &mut waits);
+            let mut replies = Replies::new();
+            let mut caller_table = Table::new();
+            let mut provider_table = Table::new();
+            let mut life = Life::new(crate::lifecycle::NoopPublication::new());
+            let caller = start_live(&mut life, 30);
+            let provider = start_live(&mut life, 31);
+            let (_, caller_endpoint, provider_endpoint) = setup_endpoint(
+                &mut endpoints, &mut waits, &mut caller_table, &mut provider_table, provider, &life);
+            let self_handle = caller_table.issue(caller, GrantCeiling::new(
+                GrantBounds::new(
+                    Rights::from_bits(shared::kernel_abi::PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER),
+                    Deadline::new(300, 1), 1, 0),
+                life.live_process_revocation(caller).unwrap())).unwrap();
+            let mut objects = ObjectAuthority::<4, 256>::new();
+            let words = crate::buffer::snapshot_control_buffer(
+                &life, caller, &mut caller_table, &mut objects, &mut SnapshotSource(caller),
+                CapInvokeRequest {
+                    target: self_handle,
+                    control: CapInvokeControl::new(
+                        shared::kernel_abi::PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER,
+                        InvokeMode::Blocking, 2, 0).unwrap(),
+                    deadline: AbsoluteDeadline::new(200, 1),
+                    inline_words: [0x4000, 192],
+                    descriptor: RawHandle::INVALID,
+                }, Deadline::new(1, 1)).unwrap();
+            let control = RawHandle::from_raw_unchecked(words[0]);
+            let capability = *caller_table.resolve(control, HandleType::Buffer,
+                crate::capability::BUFFER_READ).unwrap();
+            let control_object = capability.object;
+            assert_eq!(capability.grant.bounds, GrantBounds::new(
+                crate::capability::BUFFER_READ, Deadline::new(200, 1), 0, 0));
+            let mut record = attachment(control, TransferMode::Borrow);
+            record.operation_budget_ceiling = 0;
+            record.delegation_depth = 0;
+            let mut invalid = record;
+            invalid.operation_budget_ceiling = 1;
+            let wire = AttachmentObjects::new(object(HandleType::Buffer, 70), &[0xBEEF], &[invalid]);
+            let descriptor_object = objects.mint_buffer(&wire.bytes[..wire.len]).unwrap();
+            let bad_descriptor = caller_table.issue(descriptor_object, grant(
+                crate::capability::BUFFER_READ, Deadline::new(200, 1),
+                objects.current_revocation(descriptor_object).unwrap())).unwrap();
+            let wire = AttachmentObjects::new(object(HandleType::Buffer, 70), &[0xBEEF], &[record]);
+            let descriptor_object = objects.mint_buffer(&wire.bytes[..wire.len]).unwrap();
+            let descriptor = caller_table.issue(descriptor_object, grant(
+                crate::capability::BUFFER_READ, Deadline::new(200, 1),
+                objects.current_revocation(descriptor_object).unwrap())).unwrap();
+            let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+            let caller_before = caller_table.snapshot_id();
+            let provider_before = provider_table.snapshot_id();
+            assert!(matches!(ipc.prepare_invoke_start(
+                &mut caller_table, &mut InvocationPeerTable::Distinct(&mut provider_table),
+                &mut objects, &AttachmentPolicy, &life,
+                attached_invoke_request(caller, caller_endpoint, 1, bad_descriptor, 1),
+                Deadline::new(1, 1)), Err(KernelStatus::UnsupportedOperation)));
+            let request = attached_invoke_request(caller, caller_endpoint, 1, descriptor, 1);
+            let mut rejected = MaybeUninit::uninit();
+            let rejected_result = unsafe { ipc.prepare_invoke_start_bulk_into(
+                &mut caller_table, &mut InvocationPeerTable::Distinct(&mut provider_table),
+                &mut objects, &AttachmentPolicy, &life, request, Deadline::new(1, 1),
+                &mut None, rejected.as_mut_ptr()) };
+            assert!(matches!(rejected_result, Err(KernelStatus::UnsupportedOperation)));
+            assert_eq!(caller_table.snapshot_id(), caller_before);
+            assert_eq!(provider_table.snapshot_id(), provider_before);
+            assert_eq!(objects.buffer_references(control_object), Ok(1));
+            let prepared = ipc.prepare_invoke_start(
+                &mut caller_table, &mut InvocationPeerTable::Distinct(&mut provider_table),
+                &mut objects, &AttachmentPolicy, &life, request, Deadline::new(1, 1)).unwrap();
+            let invocation = prepared.caller_ref().invocation();
+            assert_eq!(objects.buffer_references(control_object), Ok(2));
+            ipc.revalidate_prepared_invoke_start(&caller_table,
+                &InvocationPeerTable::Distinct(&mut provider_table), &prepared).unwrap();
+            if abort {
+                ipc.abort_invoke_start(&mut caller_table,
+                    &mut InvocationPeerTable::Distinct(&mut provider_table), &mut objects, prepared);
+            } else {
+                let caller_start = life.start_fact(caller).unwrap();
+                let committed = ipc.commit_prepared_invoke_start(&mut caller_table,
+                    &mut InvocationPeerTable::Distinct(&mut provider_table), prepared);
+                assert_eq!(caller_table.resolve(committed.invocation, HandleType::Invocation,
+                    Rights::NONE).unwrap().object, invocation);
+                assert_ne!(caller_table.snapshot_id(), caller_before);
+                assert_eq!(life.start_fact(caller).unwrap(), caller_start);
+                let received = ipc.prepare_bounded_receive::<_, 8, 4, 6>(
+                    &provider_table, &objects, provider_endpoint, provider, Deadline::new(2, 1),
+                    RevocationStamp::new(91, 1)).unwrap();
+                ipc.revalidate_bounded_receive(&provider_table, &objects, &received).unwrap();
+                let ReceiveResult::Delivered { reply, attachment_count, .. } =
+                    ipc.commit_bounded_receive(&mut provider_table, &mut objects, received)
+                else { panic!("actual Snapshot control Borrow must be delivered"); };
+                assert_eq!(attachment_count, 1);
+                let (_, delivered, rights) = borrowed_request_attachment(&provider_table, invocation).unwrap();
+                let delivered_cap = provider_table.resolve(delivered, HandleType::Buffer, rights).unwrap();
+                assert_eq!(delivered_cap.object, control_object);
+                assert_eq!(delivered_cap.grant.bounds.operation_budget_ceiling, 0);
+                let mut copied = [0; 192]; objects.read_buffer_exact(control_object, &mut copied).unwrap();
+                assert_eq!(copied, [0x52; 192]);
+                ipc.reply(&mut provider_table, &mut caller_table, &mut objects, reply,
+                    ReplyRequest { provider, now: Deadline::new(3, 1), provider_status: 0,
+                        inline: [0, 0], descriptor: RawHandle::INVALID, attachment_count: 0 }).unwrap();
+                assert!(provider_table.resolve(delivered, HandleType::Buffer, rights).is_err());
+            }
+            assert_eq!(objects.buffer_references(control_object), Ok(1));
+            assert!(borrowed_request_attachment(&provider_table, invocation).is_err());
+        }
     }
 
     #[test]
@@ -9145,7 +9456,7 @@ mod tests {
             )
             .unwrap();
         assert!(matches!(
-            ipc.commit_bounded_receive(&mut provider_table, &NoExternalObjects, cleanup),
+            ipc.commit_bounded_receive(&mut provider_table, &mut NoExternalObjects, cleanup),
             ReceiveResult::WouldBlock { .. }
         ));
 
@@ -9826,6 +10137,7 @@ mod tests {
         );
         let descriptor_object = object(HandleType::Buffer, 70);
         let mut objects = AttachmentObjects::new_guarded(descriptor_object, guard);
+        assert_eq!(objects.len, InvocationDescriptorHeader::BYTE_LEN);
         let descriptor = provider_table
             .issue(
                 descriptor_object,
@@ -9846,7 +10158,7 @@ mod tests {
             .unwrap();
         let audit_before =
             InvocationAuthority::new(&mut *ipc.invocations, &mut *ipc.waits).audit_occupancy();
-        if (5..=13).contains(&boundary) {
+        if (5..=13).contains(&boundary) || boundary == 16 {
             let provider_identity = life.sealed_caller(provider).unwrap();
             let mut changed_identity = provider_identity;
             changed_identity.package_instance =
@@ -9887,6 +10199,12 @@ mod tests {
                 9 => {
                     call.deadline = Deadline::new(101, 1);
                     KernelStatus::DeadlineExceeded
+                }
+                16 => {
+                    // A canonical but unused empty header is not an Own guard.
+                    objects.bytes[6..8].fill(0);
+                    objects.bytes[24..32].fill(0);
+                    KernelStatus::InvalidDescriptor
                 }
                 10 => {
                     objects.bytes[6..8].copy_from_slice(
@@ -10248,6 +10566,11 @@ mod tests {
     fn own_guard_preserves_own_charge_and_already_committed_work_after_cancel() {
         own_guard_case(4);
         own_guard_case(14);
+    }
+
+    #[test]
+    fn own_guard_descriptor_without_context_publishes_no_work() {
+        own_guard_case(16);
     }
 
     #[test]
@@ -13512,7 +13835,7 @@ mod tests {
             attachment_count,
             attachments,
             ..
-        } = ipc.commit_bounded_receive(&mut provider_table, &objects, prepared)
+        } = ipc.commit_bounded_receive(&mut provider_table, &mut objects, prepared)
         else {
             panic!("bounded bulk Receive must deliver the reserved Buffer")
         };
@@ -13614,7 +13937,7 @@ mod tests {
             } if found == invocation
         ));
         let direct_commit = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _ = ipc.commit_bounded_receive(&mut provider_table, &objects, transport);
+            let _ = ipc.commit_bounded_receive(&mut provider_table, &mut objects, transport);
         }));
         assert!(direct_commit.is_err());
         assert_eq!(
@@ -13755,7 +14078,7 @@ mod tests {
             .unwrap();
         assert_eq!(prefix.outcome(), PreparedBoundedReceiveOutcome::WouldBlock);
         assert!(matches!(
-            ipc.commit_bounded_receive(&mut provider_table, &objects, prefix),
+            ipc.commit_bounded_receive(&mut provider_table, &mut objects, prefix),
             ReceiveResult::WouldBlock { .. }
         ));
         assert_eq!(
@@ -13803,7 +14126,7 @@ mod tests {
             )
             .unwrap();
         let ReceiveResult::Delivered { call, .. } =
-            ipc.commit_bounded_receive(&mut provider_table, &objects, prepared)
+            ipc.commit_bounded_receive(&mut provider_table, &mut objects, prepared)
         else {
             panic!("completed bulk head must be removed before the next live FIFO entry")
         };
@@ -13822,7 +14145,7 @@ mod tests {
         let mut replies = BoundedReplies::new();
         let mut caller_table = Table::new();
         let mut provider_table = Table::new();
-        let objects = NoExternalObjects;
+        let mut objects = NoExternalObjects;
         let mut life = Life::new(crate::lifecycle::NoopPublication::new());
         let caller = start_live(&mut life, 30);
         let provider = start_live(&mut life, 31);
@@ -13953,7 +14276,7 @@ mod tests {
             )
             .unwrap();
         let ReceiveResult::Delivered { reply, call, .. } =
-            ipc.commit_bounded_receive(&mut provider_table, &objects, prepared)
+            ipc.commit_bounded_receive(&mut provider_table, &mut objects, prepared)
         else {
             panic!("bounded Receive must deliver its first live Pending head")
         };
@@ -14016,7 +14339,7 @@ mod tests {
         waits.bind_thread(audit_thread).unwrap();
         let mut caller_table = Table::new();
         let mut provider_table = Table::new();
-        let objects = NoExternalObjects;
+        let mut objects = NoExternalObjects;
         let mut life = Life::new(crate::lifecycle::NoopPublication::new());
         let caller = start_live(&mut life, 30);
         let provider = start_live(&mut life, 31);
@@ -14219,7 +14542,7 @@ mod tests {
         assert_eq!(preview.result().spec_index, 2);
         assert_eq!(preview.result().user_key, 0xA1);
         let ReceiveResult::WouldBlock { wakes } =
-            ipc.commit_bounded_receive(&mut provider_table, &objects, prepared)
+            ipc.commit_bounded_receive(&mut provider_table, &mut objects, prepared)
         else {
             panic!("an all-terminal FIFO must clean up then return WouldBlock")
         };
@@ -14267,7 +14590,7 @@ mod tests {
         let mut replies = BoundedReplies::new();
         let mut caller_table = Table::new();
         let mut provider_table = Table::new();
-        let objects = NoExternalObjects;
+        let mut objects = NoExternalObjects;
         let mut life = Life::new(crate::lifecycle::NoopPublication::new());
         let caller = start_live(&mut life, 30);
         let provider = start_live(&mut life, 31);
@@ -14319,7 +14642,7 @@ mod tests {
             .publish_readiness(invocation_source, 0)
             .unwrap();
         let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _ = ipc.commit_bounded_receive(&mut provider_table, &objects, prepared);
+            let _ = ipc.commit_bounded_receive(&mut provider_table, &mut objects, prepared);
         }));
         assert!(failed.is_err());
         assert_eq!(
@@ -14433,7 +14756,7 @@ mod tests {
         let mut replies = BoundedReplies::new();
         let mut caller_table = Table::new();
         let mut provider_table = Table::new();
-        let objects = NoExternalObjects;
+        let mut objects = NoExternalObjects;
         let mut life = Life::new(crate::lifecycle::NoopPublication::new());
         let caller = start_live(&mut life, 30);
         let provider = start_live(&mut life, 31);
@@ -14496,7 +14819,7 @@ mod tests {
         assert_ne!(provider_table.snapshot_id(), table_before);
 
         let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _ = ipc.commit_bounded_receive(&mut provider_table, &objects, prepared);
+            let _ = ipc.commit_bounded_receive(&mut provider_table, &mut objects, prepared);
         }));
         assert!(failed.is_err());
         assert_eq!(
@@ -15610,6 +15933,99 @@ mod tests {
             Ok(0)
         );
         let _ = caller;
+    }
+
+    #[test]
+    #[cfg(feature = "c4-memory-import")]
+    fn source_move_reply_revalidates_real_escrow_aborts_then_commits_unique_reference() {
+        use crate::capability::preflight_exact_result_move;
+        let mut endpoints = Endpoints::new();
+        let mut waits = Core::new();
+        let mut invocations = Invocations::with_audit_capacity_for_test(64, &mut waits);
+        let mut replies = Replies::new();
+        let mut caller_table = Table::new();
+        let mut provider_table = Table::new();
+        let mut life = Life::new(crate::lifecycle::NoopPublication::new());
+        let caller = start_live(&mut life, 30);
+        let provider = start_live(&mut life, 31);
+        let (_, caller_endpoint, provider_endpoint) = setup_endpoint(
+            &mut endpoints, &mut waits, &mut caller_table, &mut provider_table, provider, &life);
+        let mut objects = crate::objects::ObjectAuthority::<2, 480>::new();
+        let (id, moved) = crate::objects::sealed_source_reply_fixture(&mut objects, &mut provider_table);
+        let expected = *provider_table.resolve(moved, HandleType::Source, Rights::NONE).unwrap();
+        let observation = objects.source_observation(id).unwrap();
+        let descriptor_bytes = shared::kernel_abi::encode_source_move_descriptor(moved).unwrap();
+        let descriptor_object = objects.mint_buffer(&descriptor_bytes).unwrap();
+        let descriptor = provider_table.issue(descriptor_object,
+            grant(crate::capability::BUFFER_READ, Deadline::new(200, 1),
+                objects.current_revocation(descriptor_object).unwrap())).unwrap();
+        let mut bad_bytes = descriptor_bytes;
+        let offset = shared::kernel_abi::InvocationDescriptorHeader::BYTE_LEN;
+        let mut attachment = shared::kernel_abi::HandleAttachment::from_le_bytes(
+            bad_bytes[offset..].try_into().unwrap());
+        attachment.rights = 1;
+        bad_bytes[offset..].copy_from_slice(&attachment.to_le_bytes());
+        let bad_object = objects.mint_buffer(&bad_bytes).unwrap();
+        let bad_descriptor = provider_table.issue(bad_object,
+            grant(crate::capability::BUFFER_READ, Deadline::new(200, 1),
+                objects.current_revocation(bad_object).unwrap())).unwrap();
+        let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+        let started = ipc.invoke_start(&mut caller_table, &mut provider_table, &mut objects,
+            &Policy, &life, invoke_request(caller, caller_endpoint, 70), Deadline::new(1, 1)).unwrap();
+        let ReceiveResult::Delivered { reply, .. } = ipc.receive(&mut provider_table, &mut objects,
+            provider_endpoint, provider, Deadline::new(2, 1), RevocationStamp::new(40, 70)).unwrap()
+            else { panic!("real invocation must be delivered"); };
+        let caller_before = caller_table.snapshot_id();
+        let provider_before = provider_table.snapshot_id();
+        assert_eq!(ipc.prepare_reply_attempt(&mut provider_table, &mut caller_table, &mut objects,
+            reply, ReplyRequest { provider, now: Deadline::new(3, 1), provider_status: 0,
+                inline: [101, shared::memory_service::MmSourceFactoryState::Sealed as u64],
+                descriptor: bad_descriptor, attachment_count: 1 }).err(), Some(KernelStatus::InvalidDescriptor));
+        assert_eq!(provider_table.snapshot_id(), provider_before);
+        assert_eq!(caller_table.snapshot_id(), caller_before);
+        assert_eq!(objects.source_observation(id).unwrap(), observation);
+        for abort in [true, false] {
+            let mut prepared = ipc.prepare_reply_attempt(&mut provider_table, &mut caller_table,
+                &mut objects, reply, ReplyRequest { provider, now: Deadline::new(3, 1),
+                    provider_status: 0, inline: [101, shared::memory_service::MmSourceFactoryState::Sealed as u64],
+                    descriptor, attachment_count: 1 }).unwrap();
+            assert_eq!(prepared.result_publish_count, 1);
+            assert!(provider_table.unique_occupied_handle_for_object(id.object()).unwrap().is_none());
+            assert!(caller_table.unique_occupied_handle_for_object(id.object()).unwrap().is_none());
+            assert_eq!(objects.source_observation(id).unwrap(), observation);
+            preflight_exact_result_move(&provider_table, &caller_table, prepared.invocation, moved, expected).unwrap();
+            ipc.revalidate_reply_attempt(&provider_table, &caller_table, &prepared).unwrap();
+            let parts = moved.decode().unwrap();
+            let stale = RawHandle::new(parts.slot, parts.generation + 1, parts.kind).unwrap();
+            assert_eq!(preflight_exact_result_move(&provider_table, &caller_table, prepared.invocation,
+                stale, expected), Err(KernelStatus::StalePermit));
+            let mut wrong_grant = expected;
+            wrong_grant.grant.bounds.operation_budget_ceiling += 1;
+            assert_eq!(preflight_exact_result_move(&provider_table, &caller_table, prepared.invocation,
+                moved, wrong_grant), Err(KernelStatus::StalePermit));
+            assert_eq!(preflight_exact_result_move(&provider_table, &caller_table,
+                ObjectRef { generation: prepared.invocation.generation + 1, ..prepared.invocation },
+                moved, expected), Err(KernelStatus::StalePermit));
+            if abort {
+                ipc.abort_reply_attempt(&mut provider_table, &mut caller_table, &mut objects, prepared);
+                assert_eq!(provider_table.snapshot_id(), provider_before);
+                assert_eq!(caller_table.snapshot_id(), caller_before);
+                assert_eq!(*provider_table.resolve(moved, HandleType::Source, Rights::NONE).unwrap(), expected);
+            } else {
+                ipc.commit_reply_preterminal(&mut provider_table, &mut caller_table, &mut objects, &mut prepared);
+                let committed = ipc.commit_reply_terminal(&mut provider_table, &mut caller_table, &mut objects, prepared);
+                assert_eq!(committed.invocation_status, KernelStatus::Success);
+                assert_eq!(provider_table.resolve(moved, HandleType::Source, Rights::NONE), Err(KernelStatus::StaleHandle));
+                assert!(caller_table.unique_occupied_handle_for_object(id.object()).unwrap().is_none());
+                let taken = ipc.take_result(&mut caller_table, &mut objects, started.invocation, Deadline::new(5, 1)).unwrap();
+                assert_eq!(taken.delivery_status, KernelStatus::Success);
+                assert_eq!(taken.attachment_count, 1);
+                let (_, actual) = caller_table.unique_occupied_handle_for_object(id.object()).unwrap().unwrap();
+                assert_eq!(actual, expected);
+                assert_eq!(objects.source_observation(id).unwrap(), observation);
+                ipc.close_invocation_handle(&mut caller_table, &mut objects, started.invocation).unwrap();
+            }
+        }
     }
 
     #[test]

@@ -1925,7 +1925,10 @@ fn verify_boot_root_plans_into<'a, P: BootRootPolicy>(
             || startup.header().entry_contract == RAW_STORE_ENTRY_CONTRACT_ID;
         let credential_bulk_identity = root_index as u32 == CREDENTIAL_ROOT_INDEX as u32
             || startup.header().entry_contract == CREDENTIAL_ENTRY_CONTRACT_ID;
-        if !root_bulk_windows.is_empty() || raw_bulk_identity || credential_bulk_identity {
+        let package_bulk_identity = root_index == shared::system_boot::PACKAGE_ROOT_INDEX
+            || startup.header().entry_contract == shared::system_boot::PACKAGE_ENTRY_CONTRACT_ID;
+        if !root_bulk_windows.is_empty() || raw_bulk_identity || credential_bulk_identity
+            || package_bulk_identity {
             let mut dependency_mask = 0u16;
             for local in 0..root.dependency_count as usize {
                 let dependency = view.dependency(root.first_dependency as usize + local)?;
@@ -2408,6 +2411,71 @@ fn credential_secret_bulk_windows_match_root(
     .is_some()
 }
 
+fn package_bulk_windows_match_root(
+    root_index: u32,
+    root_role_id: u64,
+    entry_contract: EntryContractId,
+    dependency_mask: u16,
+    image_plan: RootImagePlanView<'_>,
+    handles: InitialHandlePlanView<'_>,
+    dma_profiles: &[MachineDriverDmaWindowProfile],
+    profiles: &[MachineBulkBufferWindowProfile],
+) -> bool {
+    use shared::system_boot as boot;
+    if root_index != boot::PACKAGE_ROOT_INDEX as u32
+        || root_role_id != QEMU_VIRT_M1_ROOT_ROLE_IDS[boot::PACKAGE_ROOT_INDEX]
+        || entry_contract != boot::PACKAGE_ENTRY_CONTRACT_ID
+        // C4 and M1 retain their independently approved graph; M1 also depends on Audit.
+        || ![boot::PACKAGE_START_AFTER_MASK,
+            boot::PACKAGE_START_AFTER_MASK | (1 << boot::C3_AUDIT_ROOT_INDEX)]
+            .contains(&dependency_mask)
+        || !dma_profiles.is_empty()
+        || profiles.len() != 2
+    {
+        return false;
+    }
+    let [raw, source] = [profiles[0], profiles[1]];
+    if raw.profile_key != boot::PACKAGE_RAW_READ_PROFILE_KEY
+        || raw.endpoint_client_slot != boot::PACKAGE_RAW_CLIENT_SLOT
+        || raw.page_count != boot::PACKAGE_RAW_READ_PAGE_COUNT
+        || raw.mode != shared::boot_policy::MachineBulkBufferMode::WriteTransferred
+        || source.profile_key != boot::PACKAGE_SOURCE_PROFILE_KEY
+        || source.endpoint_client_slot != boot::PACKAGE_MEMORY_CLIENT_SLOT
+        || source.page_count != boot::PACKAGE_SOURCE_PAGE_COUNT
+        || source.mode != shared::boot_policy::MachineBulkBufferMode::ReadBorrowed
+        || raw.owner_mapping_index == source.owner_mapping_index
+        || profiles.iter().any(|profile| {
+            profile.buffer_operation_budget != boot::PACKAGE_BULK_OPERATION_BUDGET
+                || profile.buffer_deadline_window_ticks != boot::PACKAGE_RAW_READ_DEADLINE_WINDOW_TICKS
+                || !ordinary_bulk_buffer_window_matches_image(image_plan, dma_profiles, *profile)
+        })
+    {
+        return false;
+    }
+    let Ok(raw_intent) = handles.intent_at_slot(raw.endpoint_client_slot) else {
+        return false;
+    };
+    let Ok(mm_intent) = handles.intent_at_slot(source.endpoint_client_slot) else {
+        return false;
+    };
+    // The complete initial plan is pinned by machine policy. The cross-root verifier also
+    // matches each resource key/queue to its actual provider; this exception fixes the routes.
+    raw_intent.source_kind == BootHandleSourceKind::EndpointClient
+        && raw_intent.source_root_index == C3_RAW_STORE_ROOT_INDEX
+        && raw_intent.interface_id == RAW_STORE_SERVICE_INTERFACE_ID
+        && raw_intent.interface_revision == RAW_STORE_SERVICE_INTERFACE_REVISION
+        && raw_intent.rights == boot::PACKAGE_CLIENT_RIGHTS
+        && raw_intent.operation_budget == boot::PACKAGE_BULK_OPERATION_BUDGET
+        && raw_intent.delegation_depth == 0
+        && mm_intent.source_kind == BootHandleSourceKind::EndpointClient
+        && mm_intent.source_root_index == boot::C3_MM_ROOT_INDEX
+        && mm_intent.interface_id == MM_SYSTEM_MEMORY_INTERFACE_ID
+        && mm_intent.interface_revision == shared::memory_service::C4_MM_SYSTEM_MEMORY_INTERFACE_REVISION
+        && mm_intent.rights == boot::PACKAGE_CLIENT_RIGHTS
+        && mm_intent.operation_budget == boot::PACKAGE_BULK_OPERATION_BUDGET
+        && mm_intent.delegation_depth == 0
+}
+
 fn bulk_buffer_windows_match_root(
     root_index: u32,
     root_role_id: u64,
@@ -2420,6 +2488,14 @@ fn bulk_buffer_windows_match_root(
 ) -> bool {
     if profiles.len() > MAX_ROOT_IMAGE_MAPPINGS {
         return false;
+    }
+    if root_index == shared::system_boot::PACKAGE_ROOT_INDEX as u32
+        || entry_contract == shared::system_boot::PACKAGE_ENTRY_CONTRACT_ID
+    {
+        return package_bulk_windows_match_root(
+            root_index, root_role_id, entry_contract, dependency_mask, image_plan, handles,
+            dma_profiles, profiles,
+        );
     }
     let mut previous_key = 0u64;
     if root_index == C3_RAW_STORE_ROOT_INDEX || entry_contract == RAW_STORE_ENTRY_CONTRACT_ID {
@@ -2913,7 +2989,15 @@ pub fn object_digest(kind: BootObjectKind, bytes: &[u8]) -> [u8; 32] {
 mod formal_test_machine;
 
 #[cfg(test)]
+#[cfg(feature = "c4-memory-import")]
+#[path = "boot_generation_package_tests.rs"]
+mod package_bulk_tests;
+
+#[cfg(test)]
 pub(crate) mod tests {
+    #[cfg(feature = "c4-memory-import")]
+    mod source_death_tests { include!("boot_generation_source_tests.rs"); }
+
     extern crate std;
 
     use super::*;
@@ -9800,6 +9884,7 @@ pub(crate) mod tests {
             &ledger,
             &lifecycle,
             &memory_control,
+            &no_child_objects,
             &handoff,
             &endpoint_authority,
             &fault,
@@ -9846,6 +9931,7 @@ pub(crate) mod tests {
                 &mut ledger,
                 &mut lifecycle,
                 &mut memory_control,
+                &mut no_child_objects,
                 &handoff,
                 &mut endpoint_authority,
                 &mut fault,
@@ -9888,6 +9974,7 @@ pub(crate) mod tests {
             &ledger,
             &lifecycle,
             &memory_control,
+            &no_child_objects,
             &handoff,
             &endpoint_authority,
             &fault,
@@ -9906,6 +9993,7 @@ pub(crate) mod tests {
             &ledger,
             &lifecycle,
             &memory_control,
+            &no_child_objects,
             &handoff,
             &endpoint_authority,
             &fault,
@@ -9917,6 +10005,7 @@ pub(crate) mod tests {
                 &mut ledger,
                 &mut lifecycle,
                 &mut memory_control,
+                &mut no_child_objects,
                 &mut endpoint_authority,
                 &mut fault,
                 mm_plan.as_mut_ptr(),
@@ -9944,6 +10033,7 @@ pub(crate) mod tests {
             &mut ledger,
             &mut lifecycle,
             &mut memory_control,
+            &mut no_child_objects,
             &handoff,
             &mut endpoint_authority,
             &mut fault,
@@ -9980,6 +10070,7 @@ pub(crate) mod tests {
             &mut ledger,
             &mut lifecycle,
             &mut memory_control,
+            &mut no_child_objects,
             &handoff,
             &mut endpoint_authority,
             &mut fault,
@@ -10990,6 +11081,7 @@ pub(crate) mod tests {
 
     #[test]
     fn pre_ready_mm_loss_then_pm_loss_retains_exact_prepared_control_graph() {
+        let mut source_objects = ObjectAuthority::<0, 0>::new();
         let mut audit_invocations = InvocationArena::<4>::new();
         let bytes = semantic_three_root_bundle();
         let authenticated = verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap();
@@ -11155,6 +11247,7 @@ pub(crate) mod tests {
             &mut ledger,
             &mut lifecycle,
             &mut memory_control,
+            &mut source_objects,
             &handoff,
             &mut endpoint_authority,
             &mut fault,
@@ -11347,6 +11440,7 @@ pub(crate) mod tests {
     }
 
     fn pm_loss_provider_wait_fixture(combined_wait: bool, already_closed: bool) {
+        let mut source_objects = ObjectAuthority::<0, 0>::new();
         use crate::endpoint::{ENDPOINT_RECEIVE, ENDPOINT_WAIT_RECEIVE};
         use shared::kernel_abi::ENDPOINT_REQUEST_AVAILABLE;
         let mut audit_invocations = InvocationArena::<4>::new();
@@ -11942,6 +12036,7 @@ pub(crate) mod tests {
             &ledger,
             &lifecycle,
             &memory_control,
+            &source_objects,
             &handoff,
             &endpoint_authority,
             &fault,
@@ -11957,6 +12052,7 @@ pub(crate) mod tests {
             &mut ledger,
             &mut lifecycle,
             &mut memory_control,
+            &mut source_objects,
             &BootMemoryHandoffAuthority::new(),
             &mut endpoint_authority,
             &mut fault,
@@ -11991,6 +12087,7 @@ pub(crate) mod tests {
             &ledger,
             &lifecycle,
             &memory_control,
+            &source_objects,
             &handoff,
             &endpoint_authority,
             &fault,
@@ -12002,6 +12099,7 @@ pub(crate) mod tests {
                 &mut ledger,
                 &mut lifecycle,
                 &mut memory_control,
+                &mut source_objects,
                 &mut endpoint_authority,
                 &mut fault,
                 prepared.as_mut_ptr(),
@@ -12042,6 +12140,7 @@ pub(crate) mod tests {
             &mut ledger,
             &mut lifecycle,
             &mut memory_control,
+            &mut source_objects,
             &handoff,
             &mut endpoint_authority,
             &mut fault,
@@ -18956,6 +19055,7 @@ pub(crate) mod tests {
             &mut f.ledger,
             f.lifecycle.as_mut(),
             &mut f.memory_control,
+            &mut f.objects,
             f.boot.handoff_authority(),
             &mut endpoints,
             &mut f.fault,

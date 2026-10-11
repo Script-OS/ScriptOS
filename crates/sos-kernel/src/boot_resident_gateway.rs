@@ -87,6 +87,18 @@ pub(crate) enum WorkspaceMemoryExchangeFailure {
     Rejected(shared::workspace_memory_gateway::WorkspaceMemoryStatus),
 }
 
+/// The original HS Prepare checks the exact journal record before capacity. A first
+/// authenticated rejection proves absence; ResourceExhausted also proves it after an unknown
+/// attempt. Stale can describe a changed binding, and NotSent describes only this attempt.
+#[cfg(feature = "c4-memory-import")]
+pub(crate) fn prepare_rejection_proves_absence(
+    uncertain: bool,
+    status: shared::workspace_memory_gateway::WorkspaceMemoryStatus,
+) -> bool {
+    !uncertain
+        || status == shared::workspace_memory_gateway::WorkspaceMemoryStatus::ResourceExhausted
+}
+
 /// The original adapter alone constructs this after validating the full request and exact-page
 /// correlation. The resident owner still checks its original reservation and physical uniqueness.
 #[cfg(feature = "c4-memory-import")]

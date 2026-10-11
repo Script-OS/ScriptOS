@@ -63,12 +63,15 @@ pub mod m1_boot_source;
 pub mod machine_generation;
 #[cfg(feature = "c4-memory-import")]
 pub mod memory_control_anonymous;
+#[cfg(feature = "c4-memory-import")]
+pub mod memory_control_source;
 pub mod memory_security;
 pub mod memory_service;
 pub mod native_action;
 pub mod native_assembly;
 pub mod native_assembly_operation;
 pub mod resource_policy;
+pub mod sealed_object;
 pub mod service_blueprint;
 pub mod workspace_memory_gateway;
 pub mod workspace_policy;

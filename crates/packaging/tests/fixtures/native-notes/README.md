@@ -1,6 +1,6 @@
 # Native note carrier
 
-Current fixture production: ABI15, 2026-10-11. Original producer executions returned RC0; no guest was run. The paired equality covers the content corpus's 14 self artifacts and two source records. See [rebuild record](../native-provenance/rebuild-20261011.md).
+Current fixture production: ABI16, 2026-10-12. Original producer executions returned RC0; no guest was run. The paired equality covers the content corpus's 14 self artifacts and two source records. See [rebuild record](../native-provenance/rebuild-20261012.md).
 
 These are real LLVM 23.1.1 RV64 ET_DYN link outputs for the header/PT_NOTE stage.
 The KernelABIRevision is 15 and StartupDataRevision is 2. This carrier was rebuilt on 2026-10-11 with the independent literal in `build.py`.
@@ -27,5 +27,5 @@ first file retains section headers. Raw ObjectHash necessarily differs.
 
 | file | bytes | SHA256 |
 | --- | ---: | --- |
-| carrier-no-sections.elf | 1249 | `bff7305740addd79979da1c4263ba9e4826eb5265b7f32aa41f5991d7bb3e3db` |
-| carrier.elf | 2680 | `99e95d9c6917e1ea1b49b8dd99d316745790ec6e21bc5b5338dfda79d32e5429` |
+| carrier-no-sections.elf | 1249 | `99a6ebb5598f08388ade9e2e3d5c27b3beb31c1e6f906d6ad49e33ffcfb2ea56` |
+| carrier.elf | 2680 | `81b44953c4e31744aae133bb9fc54560aa4edcc3b0fc2ed386c8e50414a95741` |

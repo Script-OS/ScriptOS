@@ -44,6 +44,152 @@ fn drive(heap: &mut NativeHeap<'_>, mm: &mut FakeMm) -> Progress {
 }
 
 #[test]
+fn bulk_window_keeps_one_stream_for_late_success_and_closed_transport_replay() {
+    for cancelled in [false, true] {
+        with_heap(2, |heap, mm| {
+            let profile = BulkBufferProfileKey::new(2).unwrap();
+            assert_eq!(heap.acquire_bulk_window(profile), Err(Error::WrongPhase));
+            drive(heap, mm); // original Reserve id 2
+            assert_eq!(heap.alloc(16), Err(Error::Pending));
+            assert_eq!(heap.acquire_bulk_window(profile), Err(Error::WrongPhase));
+            drive(heap, mm); // original Commit id 3
+            let pointer = heap.alloc(16).unwrap();
+            unsafe { pointer.as_ptr().write_bytes(0x73, 16) };
+            let stats = heap.stats();
+            let committed = heap.committed_bytes();
+            heap.acquire_bulk_window(profile).unwrap();
+            let request = heap.pending_request().unwrap();
+            assert_eq!(request.request_id().raw(), 4);
+            assert_eq!(
+                heap.acquire_bulk_window(profile),
+                Err(Error::Memory(MemoryError::Busy))
+            );
+            mm.timeouts = 1;
+            if cancelled {
+                mm.responses.push_back(Err(KernelStatus::Cancelled));
+            }
+            let progress = drive(heap, mm);
+            assert!(matches!(progress, Progress::Completed {
+            request: Request::AcquireBulkBufferWindow { profile_key, .. },
+            reply: Reply::BulkBufferWindow { length: 65536, .. },
+        } if profile_key == profile));
+            let bulk_starts: Vec<_> = mm
+                .starts
+                .iter()
+                .filter(|r| r.operation() == request.operation())
+                .collect();
+            assert_eq!(bulk_starts.len(), if cancelled { 2 } else { 1 });
+            assert!(bulk_starts.iter().all(|r| **r == request));
+            assert!(mm.cancellations != 0);
+            assert_eq!(heap.stats(), stats);
+            assert_eq!(heap.committed_bytes(), committed);
+            assert_eq!(unsafe { pointer.as_ptr().read() }, 0x73);
+            unsafe { heap.dealloc(pointer) }.unwrap();
+            heap.decommit(0, 1).unwrap();
+            assert_eq!(heap.pending_request().unwrap().request_id().raw(), 5);
+            drive(heap, mm);
+        });
+    }
+}
+
+#[test]
+fn source_factory_uses_the_guarded_heap_stream_and_preserves_live_allocations() {
+    use crate::memory::tests::handle;
+    use shared::kernel_abi::HandleType;
+    use shared::memory_service::{MmSourceFactoryRequest as Source, MmSourceFactoryState as State};
+
+    with_heap(2, |heap, mm| {
+        let begin = |request| Source::Begin {
+            request,
+            byte_length: 4097,
+            binding: handle(HandleType::Buffer),
+        };
+        assert_eq!(heap.begin_source_factory(begin), Err(Error::WrongPhase));
+        drive(heap, mm); // Reserve 2
+        assert_eq!(heap.alloc(32), Err(Error::Pending));
+        assert_eq!(heap.begin_source_factory(begin), Err(Error::WrongPhase));
+        drive(heap, mm); // Commit 3
+        let pointer = heap.alloc(32).unwrap();
+        unsafe { pointer.as_ptr().write_bytes(0x64, 32) };
+        let stats = heap.stats();
+        let committed = heap.committed_bytes();
+        // Rejected unguarded admission consumes neither the stream ID nor heap state.
+        assert_eq!(
+            heap.begin_source_factory(begin),
+            Err(Error::Memory(MemoryError::InvalidRequest))
+        );
+        let guard = handle(HandleType::Reply);
+        heap.set_query_binding(Some((AbsoluteDeadline::new(2000, 1), guard)))
+            .unwrap();
+        mm.query_guard = Some(guard);
+        heap.begin_source_factory(begin).unwrap();
+        assert_eq!(heap.pending_request().unwrap().request_id().raw(), 4);
+        assert_eq!(
+            heap.begin_source_factory(begin),
+            Err(Error::Memory(MemoryError::Busy))
+        );
+        mm.timeouts = 1;
+        let Progress::Completed {
+            reply:
+                Reply::SourceFactory {
+                    operation,
+                    state: State::Building,
+                    source: None,
+                },
+            ..
+        } = drive(heap, mm)
+        else {
+            panic!("Source Begin completion")
+        };
+        assert_eq!(operation, 17);
+        assert_ne!(mm.cancellations, 0);
+        heap.begin_source_factory(|request| Source::Write {
+            request,
+            operation,
+            page_index: 1,
+            buffer_offset: 4096,
+            buffer: handle(HandleType::Buffer),
+        })
+        .unwrap();
+        assert_eq!(heap.pending_request().unwrap().request_id().raw(), 5);
+        assert!(matches!(
+            drive(heap, mm),
+            Progress::Completed {
+                reply: Reply::SourceFactory {
+                    operation: 17,
+                    state: State::Building,
+                    source: None
+                },
+                ..
+            }
+        ));
+        heap.begin_source_factory(|request| Source::Seal { request, operation })
+            .unwrap();
+        assert_eq!(heap.pending_request().unwrap().request_id().raw(), 6);
+        assert!(matches!(drive(heap, mm), Progress::Completed {
+            reply: Reply::SourceFactory { operation: 17, state: State::Sealed, source: Some(source) }, ..
+        } if source == handle(HandleType::Source)));
+        assert_eq!(heap.stats(), stats);
+        assert_eq!(heap.committed_bytes(), committed);
+        assert_eq!(unsafe { pointer.as_ptr().read() }, 0x64);
+        assert_eq!(
+            mm.starts
+                .iter()
+                .map(|r| r.request_id().raw())
+                .collect::<Vec<_>>(),
+            [2, 3, 4, 5, 6]
+        );
+        assert_eq!(mm.source_closes, 0);
+        heap.set_query_binding(None).unwrap();
+        mm.query_guard = None;
+        unsafe { heap.dealloc(pointer) }.unwrap();
+        heap.decommit(0, 1).unwrap();
+        assert_eq!(heap.pending_request().unwrap().request_id().raw(), 7);
+        drive(heap, mm);
+    });
+}
+
+#[test]
 fn real_frontend_reserves_commits_on_demand_decommits_and_releases() {
     with_heap(3, |heap, mm| {
         assert_eq!(heap.alloc(16), Err(Error::WrongPhase));

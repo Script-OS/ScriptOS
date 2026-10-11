@@ -1,8 +1,8 @@
-//! ScriptOS Native kernel ABI revision 15 的线级契约。
+//! ScriptOS Native kernel ABI revision 16 的线级契约。
 //!
 //! 本模块只描述“位如何解释”，不放进程、调度、授权或 provider 策略。所有
 //! 来自非可信调用方的整数都必须先经过本模块定义的解码和保留位校验，不能
-//! 直接转成 Rust `enum`。完整寄存器语义见 `docs/interfaces/kernel-abi/native-abi-v15.0.md`。
+//! 直接转成 Rust `enum`。完整寄存器语义见 `docs/interfaces/kernel-abi/native-abi-v16.0.md`。
 
 use core::mem::{align_of, size_of};
 
@@ -11,7 +11,7 @@ use crate::byte_stream::{BYTE_SINK_OPERATION_WRITE, BYTE_SOURCE_OPERATION_READ};
 /// ScriptOS Native kernel ABI 的精确修订号。
 ///
 /// `StartCommit` 必须要求调用方和系统支持完全相同的值；不存在向后兼容范围。
-pub const KERNEL_ABI_REVISION: u32 = 15;
+pub const KERNEL_ABI_REVISION: u32 = 16;
 
 /// StartCommit success payload tag. Epoch and commit sequence are both nonzero.
 pub const START_COMMIT_OUTCOME_STARTED: u64 = 1;
@@ -173,11 +173,14 @@ pub enum HandleType {
     /// v2只授权device virtual-layout projection与machine-approved pinned DMA publication；
     /// 普通map/protect/page-in不因持有该handle自动获得授权。
     MemoryControl = 20,
+    /// Immutable whole-object cache reference. Generic Close consumes one reference;
+    /// physical cache/backing retirement belongs to the original Source owner.
+    Source = 21,
     /// MM Ready 联合提交前，把 boot materializer 的唯一 registry/accounting
     /// 所有权线性移交给 exact SYSTEM MM。只允许 kernel-private boot producer
     /// 铸造，不存在普通创建、复制、委托或 Borrow 路径。
     ///
-    /// 21..=31 为后续通用核心对象保留；34..=63 为后续启动期/系统线性
+    /// 22..=31 为后续通用核心对象保留；34..=63 为后续启动期/系统线性
     /// authority 保留。保留 tag 必须继续 decode 为 unknown，不能产生占位对象。
     BootMemoryHandoff = 32,
     /// Generation-scoped kernel audit terminal stream. Only the canonical Audit root receives
@@ -208,6 +211,7 @@ impl HandleType {
             18 => Some(Self::EnvView),
             19 => Some(Self::Device),
             20 => Some(Self::MemoryControl),
+            21 => Some(Self::Source),
             32 => Some(Self::BootMemoryHandoff),
             33 => Some(Self::AuditStream),
             _ => None,
@@ -412,9 +416,9 @@ pub const C3_MEMORY_CONTROL_OPERATION_SET_ID: u64 = 0x534f_534d_4354_0003;
 pub const C3_MEMORY_CONTROL_KNOWN_RIGHTS: u64 = 0x3f;
 pub const C3_MEMORY_CONTROL_DESCRIPTOR_MAX_WORDS: usize = 6;
 pub const C4_MEMORY_CONTROL_INTERFACE_ID: [u64; 2] = [0x534f_534d_454d_4354, 4];
-pub const C4_MEMORY_CONTROL_INTERFACE_REVISION: u32 = 4;
-pub const C4_MEMORY_CONTROL_OPERATION_SET_ID: u64 = 0x534f_534d_4354_0004;
-pub const C4_MEMORY_CONTROL_KNOWN_RIGHTS: u64 = 0x7f;
+pub const C4_MEMORY_CONTROL_INTERFACE_REVISION: u32 = 5;
+pub const C4_MEMORY_CONTROL_OPERATION_SET_ID: u64 = 0x534f_534d_4354_0005;
+pub const C4_MEMORY_CONTROL_KNOWN_RIGHTS: u64 = 0xff;
 pub const C4_MEMORY_CONTROL_DESCRIPTOR_MAX_WORDS: usize = 15;
 #[cfg(feature = "c4-memory-import")]
 pub const MEMORY_CONTROL_INTERFACE_ID: [u64; 2] = C4_MEMORY_CONTROL_INTERFACE_ID;
@@ -435,6 +439,8 @@ pub const MEMORY_CONTROL_OPERATION_ACKNOWLEDGE_DEVICE_LAYOUT_RELEASE: OperationI
 pub const MEMORY_CONTROL_OPERATION_PUBLISH_PINNED_DMA_WINDOW: OperationId = OperationId(5);
 pub const MEMORY_CONTROL_OPERATION_PUBLISH_BULK_BUFFER_WINDOW: OperationId = OperationId(6);
 pub const MEMORY_CONTROL_OPERATION_TRANSACT_ANONYMOUS: OperationId = OperationId(7);
+pub const MEMORY_CONTROL_OPERATION_SOURCE_FACTORY: OperationId = OperationId(8);
+pub const MEMORY_CONTROL_RIGHT_SOURCE_FACTORY: u64 = 1 << 7;
 pub const MEMORY_CONTROL_RIGHT_TRANSACT_ANONYMOUS: u64 = 1 << 6;
 pub const MEMORY_CONTROL_RIGHT_PROJECT_DEVICE_LAYOUT: u64 = 1 << 0;
 pub const MEMORY_CONTROL_RIGHT_CANCEL_DEVICE_LAYOUT: u64 = 1 << 1;
@@ -449,7 +455,7 @@ pub const MEMORY_CONTROL_KNOWN_RIGHTS: u64 = MEMORY_CONTROL_RIGHT_PROJECT_DEVICE
     | MEMORY_CONTROL_RIGHT_PUBLISH_PINNED_DMA_WINDOW
     | MEMORY_CONTROL_RIGHT_PUBLISH_BULK_BUFFER_WINDOW
     | if cfg!(feature = "c4-memory-import") {
-        MEMORY_CONTROL_RIGHT_TRANSACT_ANONYMOUS
+        MEMORY_CONTROL_RIGHT_TRANSACT_ANONYMOUS | MEMORY_CONTROL_RIGHT_SOURCE_FACTORY
     } else {
         0
     };
@@ -468,7 +474,8 @@ pub const fn is_memory_control_operation(operation: OperationId) -> bool {
     operation.0 >= MEMORY_CONTROL_OPERATION_PROJECT_DEVICE_LAYOUT.0
         && (operation.0 <= MEMORY_CONTROL_OPERATION_PUBLISH_BULK_BUFFER_WINDOW.0
             || (cfg!(feature = "c4-memory-import")
-                && operation.0 == MEMORY_CONTROL_OPERATION_TRANSACT_ANONYMOUS.0))
+                && (operation.0 == MEMORY_CONTROL_OPERATION_TRANSACT_ANONYMOUS.0
+                    || operation.0 == MEMORY_CONTROL_OPERATION_SOURCE_FACTORY.0)))
 }
 
 /// BootMonotonic Clock v1 is a normal typed Clock interface, not a new authority handle.
@@ -2161,6 +2168,16 @@ pub const EXACT_DELEGATE_DESCRIPTOR_BYTES: usize =
 pub fn encode_exact_delegate_descriptor(
     source: RawHandle,
 ) -> Option<[u8; EXACT_DELEGATE_DESCRIPTOR_BYTES]> {
+    encode_single_result_descriptor(source, TransferMode::DelegateExact)
+}
+
+/// Move the Source factory's sole published lease with its original grant unchanged.
+pub fn encode_source_move_descriptor(source: RawHandle) -> Option<[u8; EXACT_DELEGATE_DESCRIPTOR_BYTES]> {
+    if source.decode()?.kind != HandleType::Source { return None; }
+    encode_single_result_descriptor(source, TransferMode::Move)
+}
+
+fn encode_single_result_descriptor(source: RawHandle, mode: TransferMode) -> Option<[u8; EXACT_DELEGATE_DESCRIPTOR_BYTES]> {
     source.decode()?;
     let header = InvocationDescriptorHeader {
         abi_revision: KERNEL_ABI_REVISION,
@@ -2180,7 +2197,7 @@ pub fn encode_exact_delegate_descriptor(
         deadline_ticks: 0,
         operation_budget_ceiling: 0,
         deadline_epoch: 0,
-        transfer_mode: TransferMode::DelegateExact as u8,
+        transfer_mode: mode as u8,
         delegation_depth: 0,
         reserved: 0,
     };
@@ -3559,7 +3576,8 @@ mod tests {
             Some(HandleType::BootMemoryHandoff)
         );
         assert_eq!(HandleType::from_tag(33), Some(HandleType::AuditStream));
-        assert_eq!(HandleType::from_tag(21), None);
+        assert_eq!(HandleType::from_tag(21), Some(HandleType::Source));
+        assert_eq!(HandleType::from_tag(22), None);
         assert_eq!(HandleType::from_tag(31), None);
         assert_eq!(HandleType::from_tag(34), None);
         assert_eq!(HandleType::from_tag(63), None);
@@ -3802,7 +3820,7 @@ mod tests {
         assert_eq!(
             MEMORY_CONTROL_INTERFACE_REVISION,
             if cfg!(feature = "c4-memory-import") {
-                4
+                5
             } else {
                 3
             }
@@ -3810,7 +3828,7 @@ mod tests {
         assert_eq!(
             MEMORY_CONTROL_KNOWN_RIGHTS,
             if cfg!(feature = "c4-memory-import") {
-                0x7f
+                0xff
             } else {
                 0x3f
             }
@@ -5597,21 +5615,23 @@ mod tests {
     }
 
     #[test]
-    fn memory_control_c3_c4_facts_are_fixed_and_operation_seven_is_feature_bound() {
+    fn memory_control_c3_c4_facts_are_fixed_and_factory_operations_are_feature_bound() {
         assert_eq!(C3_MEMORY_CONTROL_INTERFACE_REVISION, 3);
         assert_eq!(C3_MEMORY_CONTROL_INTERFACE_ID, [0x534f_534d_454d_4354, 3]);
         assert_eq!(C3_MEMORY_CONTROL_OPERATION_SET_ID, 0x534f_534d_4354_0003);
         assert_eq!(C3_MEMORY_CONTROL_KNOWN_RIGHTS, 0x3f);
         assert_eq!(C3_MEMORY_CONTROL_DESCRIPTOR_MAX_WORDS, 6);
-        assert_eq!(C4_MEMORY_CONTROL_INTERFACE_REVISION, 4);
+        assert_eq!(C4_MEMORY_CONTROL_INTERFACE_REVISION, 5);
         assert_eq!(C4_MEMORY_CONTROL_INTERFACE_ID, [0x534f_534d_454d_4354, 4]);
-        assert_eq!(C4_MEMORY_CONTROL_OPERATION_SET_ID, 0x534f_534d_4354_0004);
-        assert_eq!(C4_MEMORY_CONTROL_KNOWN_RIGHTS, 0x7f);
+        assert_eq!(C4_MEMORY_CONTROL_OPERATION_SET_ID, 0x534f_534d_4354_0005);
+        assert_eq!(C4_MEMORY_CONTROL_KNOWN_RIGHTS, 0xff);
         assert_eq!(C4_MEMORY_CONTROL_DESCRIPTOR_MAX_WORDS, 15);
         assert_eq!(
             is_memory_control_operation(OperationId(7)),
             cfg!(feature = "c4-memory-import")
         );
+        assert_eq!(is_memory_control_operation(OperationId(8)), cfg!(feature = "c4-memory-import"));
+        assert!(!is_memory_control_operation(OperationId(9)));
     }
     #[test]
     fn boot_fault_reply_key_current_execution_has_exact_shape() {

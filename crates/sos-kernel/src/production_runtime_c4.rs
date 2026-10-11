@@ -110,6 +110,7 @@ pub(super) fn shape(
             Some((0, 7, Some(BUFFER_READ_WRITE)))
         }
         (C4_PACKAGE_ROLE, package::READ_CONTENT_RANGE) => Some((0, 8, Some(BUFFER_READ_WRITE))),
+        (C4_PACKAGE_ROLE, package::ACQUIRE_SOURCE) => Some((0, 5, None)),
         (C4_IDENTITY_ROLE, identity::DESCRIBE_RECOVERY) => Some((0, 1, Some(BUFFER_READ_WRITE))),
         (C4_IDENTITY_ROLE, identity::RESOLVE_CREATION) => Some((0, 5, Some(BUFFER_READ_WRITE))),
         _ => None,
@@ -194,6 +195,7 @@ pub(super) fn reply_request(
     request: CapInvokeRequest,
     provider: ObjectRef,
     now: Deadline,
+    source_result: bool,
 ) -> Result<ReplyRequest, KernelStatus> {
     if request.control.operation() != REPLY_OPERATION_COMMIT
         || request.control.mode() != InvokeMode::Blocking
@@ -205,8 +207,15 @@ pub(super) fn reply_request(
         .decode()
         .is_none_or(|h| h.kind != HandleType::Reply)
         || request.control.inline_count() != 2
-        || request.control.attachment_count() != 0
-        || request.descriptor != RawHandle::INVALID
+        || if source_result && request.deadline.ticks == package::Status::Success as u64 {
+            request.control.attachment_count() != 1
+                || request
+                    .descriptor
+                    .decode()
+                    .is_none_or(|parts| parts.kind != HandleType::Buffer)
+        } else {
+            request.control.attachment_count() != 0 || request.descriptor != RawHandle::INVALID
+        }
         || request.deadline.clock_epoch != 0
         || !request.deadline.is_well_formed()
     {
@@ -218,8 +227,8 @@ pub(super) fn reply_request(
         provider_status: u32::try_from(request.deadline.ticks)
             .map_err(|_| KernelStatus::InvalidDescriptor)?,
         inline: request.inline_words,
-        descriptor: RawHandle::INVALID,
-        attachment_count: 0,
+        descriptor: request.descriptor,
+        attachment_count: request.control.attachment_count(),
     })
 }
 
@@ -228,6 +237,20 @@ pub(super) fn validate_reply(
     request: ReceivedInvocationEnvelope,
     reply: ReplyRequest,
 ) -> Result<(), KernelStatus> {
+    if provider.raw() == C4_PACKAGE_ROLE
+        && package::Request::decode(request)
+            .is_ok_and(|request| matches!(request, package::Request::AcquireSource { .. }))
+        && reply.provider_status == package::Status::Success as u32
+        && reply.attachment_count == 1
+        && reply
+            .descriptor
+            .decode()
+            .is_some_and(|parts| parts.kind == HandleType::Buffer)
+    {
+        // The composite runtime resolves this exact descriptor's real Source capability and
+        // checks its original keeper/content/grant before reserving the unique Move result.
+        return Ok(());
+    }
     let envelope = InvocationResultEnvelope {
         transport_status: KernelStatus::Success,
         delivery_status: KernelStatus::Success,

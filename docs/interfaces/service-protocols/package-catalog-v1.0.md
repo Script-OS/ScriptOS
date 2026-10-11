@@ -1,6 +1,6 @@
 # Package catalog receipt interface v1
 
-> 历史协议：保留原 C4 固定验收的 revision1/两操作边界。现行接口已硬切至 [v2](package-catalog-v2.0.md)；当前 decoder 不接受本版 interface revision。
+> 历史协议：保留原 C4 固定验收的 revision1/两操作边界。现行接口已硬切至 [v3](package-catalog-v3.0.md)，[v2](package-catalog-v2.0.md) 为中间历史版本；当前 decoder 不接受本版 interface revision。
 
 本接口供同代 bootstrap assembler 读取 Package 已核对的 catalog 验证结果。提供
 `DescribeCatalog` 与有界 `ReadCatalogRange`。后者只复制本 provider 已绑定 catalog 的

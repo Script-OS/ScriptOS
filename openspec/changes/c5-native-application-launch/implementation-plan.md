@@ -41,7 +41,7 @@
 | 必须验收 | T1权限矩阵、prepare/commit/abort与handle escrow、同operation重放；唯一shared codec按实际注册版本，无重复Rust布局。 |
 | 交接给 | F2、BP1/BP2、E1/C接口 |
 
-已完成的 bounded common slice 见[tasks 2.2](tasks.md)与[F1 SYSTEM identity evidence](evidence/20261005-f1-system-identity.md)：内核现支持 sealed `ExecutionSubject::System { assembly, package_instance }`，在与 User 共用的 Assembler StartPrepare/Stage/Commit + `ServicePager` 路径中作 exact scope/context/issuer/layout/charge 校验，并由 SealedCaller、Receive、Fault、Audit 和 ordinary exit 共用 canonical identity；BootServiceSet 专用 gate 明确拒绝 System。该 identity 切片交付时 Native ABI revision 为 11（规范 v11.1）；4.1 的普通 ProcessSelf 切片交付时硬切至 12。当前 Native major 为 15（[规范 v15.0](../../../docs/interfaces/kernel-abi/native-abi-v15.0.md)），继承 v14.0 与普通 ProcessSelf staging 条款并要求 executable/descriptor exact 15，拒绝旧 major；Receive revision 3、Fault revision 2 和 AuditRecord revision 2（规范 v2.1）保持独立版本；UserRecord/Membership schema 1 仍拒绝 System。此前[B1/F1 独立复审](../poc-to-target-cutover/reviews/20261005-m1-identity-contract-review.md)记录的是当时的基线，不能再读作当前内核/wire 仍为 User-only。
+已完成的 bounded common slice 见[tasks 2.2](tasks.md)与[F1 SYSTEM identity evidence](evidence/20261005-f1-system-identity.md)：内核现支持 sealed `ExecutionSubject::System { assembly, package_instance }`，在与 User 共用的 Assembler StartPrepare/Stage/Commit + `ServicePager` 路径中作 exact scope/context/issuer/layout/charge 校验，并由 SealedCaller、Receive、Fault、Audit 和 ordinary exit 共用 canonical identity；BootServiceSet 专用 gate 明确拒绝 System。该 identity 切片交付时 Native ABI revision 为 11（规范 v11.1）；4.1 的普通 ProcessSelf 切片交付时硬切至 12。当前 Source 候选的 Native major 为 16（[规范 v16.0](../../../docs/interfaces/kernel-abi/native-abi-v16.0.md)），继承 v15.0 的 SYSTEM issuer 与 v14.0/普通 ProcessSelf staging 条款，要求 executable/descriptor exact 16，拒绝旧 major；Receive revision 3、Fault revision 2 和 AuditRecord revision 2（规范 v2.1）保持独立版本；UserRecord/Membership schema 1 仍拒绝 System。此前[B1/F1 独立复审](../poc-to-target-cutover/reviews/20261005-m1-identity-contract-review.md)记录的是当时的基线，不能再读作当前内核/wire 仍为 User-only。
 
 F1 尚未闭合。普通 SYSTEM 的 machine scoped grant 来源与 mint producer、从已批准不可变 Assembly 和 checked deployment 导出的持久 exact ordinary target、BP1/BP2 选择记录与真实 launch consumer 的同目标核对、普通 MM layout/Prepared consumer、raw domain selector 和跨 VM origin 仍须由原切片共同完成。只存在 sealed identity 和 codec 不构成普通服务的生产启动权；B1/BP1 目标 producer 仍按[tasks 2.1](tasks.md)开放，raw domain selector 由 B1/A2 协同、跨 VM 可信 origin 由 B3 消费。F1 的整体验收与 F2 启动交付不能由 2.2 代签。
 
@@ -96,7 +96,11 @@ Window/Related/Workspace/Action/LoadPlan 的 producer、importer 和摘要 domai
 
 原2.1y.2a已接[内部物理取消](evidence/20261011-f1-ordinary-creator-physical-cancel.md)：held lease/AS同gate拒绝成功Move后的旧key，Building token/完整coverage先核，共用原D130正反PTE/attachment/actual remaining owner预约与scrub cursor，实际detach后释放预约并消费原views/推进fault floor；原empty root/ASID关闭后move-only lease保留physical fact，新一代旧mutation拒绝。Host default1133/0/4、formal1298/0/4及同654源Native77 producer/66完整compiler blocks通过；它未创建实际Native/IPC入口或ordinary MM operation/source/backing/resource账，physical fact不是refund。2.1y.2的真实borrow lifetime/单次settlement、2.1y.3接线与完整M1保持开放。
 
-下一原2.1y.3a按[实际source与运行时接线](design.md#f1f2-ordinary-source-与运行时接线)联合实施。现有Package窗口读取只产生私有bytes，原CollectedAssembly不持object-page/backing lease；MM boot requester也不提供ordinary target layout。原Package source producer、assembler instance/LaunchOperation、MM registry operation及kernel control/AS/view custody各保留自身真值，创建从实际current MM和原Reply/Invocation取认证；真实Begin/Query/Cancel先核source lifetime和单次结算，再推进materialization/Start/current/pager/Ready/exit。原1.6有限合同已获独立v246 source复审：12项合同门、18处实际anchor及654源map稳定通过，报告 `target/evidence/root-f1-boot-issuer-joint-review-v246/ordinary-source-runtime-contract-review.json`，257376 bytes / `4018353c78147768950a7446f67cb4c0e3d6815ad603dead5e44236443d8d120`；本AS borrow/scrub先于root-ASID，唯一AS handle须由原producer实际交付。具体wire与machine hard cut归首个适用实施片，当前产品与ABI15保持；实际2.1y.2/.3/.3a及完整F1/F2/E2/M1未完成。
+下一原2.1y.3a按[实际source与运行时接线](design.md#f1f2-ordinary-source-与运行时接线)联合实施。现有Package窗口读取只产生私有bytes，原CollectedAssembly不持object-page/backing lease；MM boot requester也不提供ordinary target layout。原Package source producer、assembler instance/LaunchOperation、MM registry operation及kernel control/AS/view custody各保留自身真值，创建从实际current MM和原Reply/Invocation取认证；真实Begin/Query/Cancel先核source lifetime和单次结算，再推进materialization/Start/current/pager/Ready/exit。原1.6有限合同已获独立v246 source复审：12项合同门、18处实际anchor及654源map稳定通过，报告 `target/evidence/root-f1-boot-issuer-joint-review-v246/ordinary-source-runtime-contract-review.json`，257376 bytes / `4018353c78147768950a7446f67cb4c0e3d6815ad603dead5e44236443d8d120`；本AS borrow/scrub先于root-ASID，唯一AS handle须由原producer实际交付。1.6合同验收时产品仍为ABI15；当前Source候选已同源切换ABI16，有限接线见下述2026-10-12记录。实际2.1y.2/.3/.3a及完整F1/F2/E2/M1未完成。
+
+原 `.3a` 的 MM 死亡接线先按[未发布 source 保留合同](design.md#mm-死亡中的未发布-source)实现：只有实际 Ready MM fatal D90 联合 gate 可消费原 Source owner 的完整 coverage witness，保留原 table snapshot/token 与 unknown custody/charges 后冻结。原 Revoking generation 的实际 Close/ACK 后才经原 frozen reclaim_table 取消、清匹配 pending 并 retire；Source 未终结须阻止 MM control/import 与 generation 复用。ordinary staging 和最终 close 保持严格，unknown Prepare/Seal、coverage 错误、任一联合预检失败、晚 ACK、重放及旧 A/新 B 均需对抗性验证；当前接线未完成。
+
+真实 Source seal→adopt 接入同一 `.3a` 时，先联合原 ObjectAccess/IPC/keeper/D130 与 frozen typed close 排空实际引用，再完成物理 Close/ACK 与 MM control/import/generation 退休；全量 Source-retired 检查不得阻断持最后引用的整个 final-release wave。正常已发布 Source 与 unknown 未发布预约共存的完整收尾须单独在实际交付路径验收，现有私有未发布机制不签该门。
 
 原 `.3a.1` 的 HS v6 CacheResident/Seal/Sealed backend 先沿原 journal/FrameLedger 实现并作有限 Host/同源 Native 原预算验证，见[有限 backend 证据](evidence/20261011-f1-source-cache-backend.md)。它不计 Preserve，只有实际物化后计 resident；全范围预检后撤写，重放保持 sealed permissions/lease，真实释放后才结算。该私有底座仍不产生 Package source/typed transfer 或 MM creator wire，不关闭 `.3a` 的真实 source/Guest 门。
 
@@ -149,3 +153,15 @@ F5 的 placement 成本门见[tasks 3.1](tasks.md)：修复前 host `NativeLoadP
 ## Ordinary ProcessSelf bounded common slice
 
 原 [initial-capability-source-design](../poc-to-target-cutover/initial-capability-source-design.md) 的普通 self producer 缺口先沿 lifecycle/capability owner 关闭。StartPrepare 的 ProcessHandle 只观察，原 Caller Move/Delegate 不能扩权；因此分配明确的 StartPermit target-self operation，而非伪造 source slot 或 BootRoot draft。Native 预留位置义务要求 hard cut 到 ABI 12，实际 fixtures、provenance 和 checked formal profile 需同源重建。实现只新增不可见 self staging 状态，生命周期和 authority 仍归原 owner；同一普通 Commit/Abort/D90 消费其计账。EntryContract slot/policy 来源、原 assembler runtime、immutable Assembly/source admission 及 MM Prepared 仍按 F1/BP1 原项交付，本片只核 common kernel/wire。
+
+
+### 2026-10-12 原 2.1y.3a 当前接线
+
+Source factory 与 Package v3 producer、同 checker assembler code bindings/projection、
+原 LaunchOperation Source custody 和共享 LA deadline 已有同源 Host/Native 有限验证，
+见[原 source 接续记录](evidence/20261011-f1-source-package-cache-write.md#2026-10-12source-factorypackage-producer-与-assembler-consumer-候选)。
+actual assembler 在取得 Sources 后仍 idle。下一步继续实际 ordinary MM 的完整输入与
+Source transfer、current Reply/CallContext/current LA admission、原 creator lease 保留、
+Building AS 取消和单次结算；原480B control、8附件、16页bulk机制不放宽，不能以一个
+Source或裸plan hash替代完整closure。真实 Guest acquisition、Package death/MM survivor/
+physical business ACK与完整 M1各自验收，2.1y.3a/F1/F2/M1保持开放。
