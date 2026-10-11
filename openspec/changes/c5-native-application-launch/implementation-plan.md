@@ -96,6 +96,8 @@ Window/Related/Workspace/Action/LoadPlan 的 producer、importer 和摘要 domai
 
 原2.1y.2a已接[内部物理取消](evidence/20261011-f1-ordinary-creator-physical-cancel.md)：held lease/AS同gate拒绝成功Move后的旧key，Building token/完整coverage先核，共用原D130正反PTE/attachment/actual remaining owner预约与scrub cursor，实际detach后释放预约并消费原views/推进fault floor；原empty root/ASID关闭后move-only lease保留physical fact，新一代旧mutation拒绝。Host default1133/0/4、formal1298/0/4及同654源Native77 producer/66完整compiler blocks通过；它未创建实际Native/IPC入口或ordinary MM operation/source/backing/resource账，physical fact不是refund。2.1y.2的真实borrow lifetime/单次settlement、2.1y.3接线与完整M1保持开放。
 
+下一原2.1y.3a按[实际source与运行时接线](design.md#f1f2-ordinary-source-与运行时接线)联合实施。现有Package窗口读取只产生私有bytes，原CollectedAssembly不持object-page/backing lease；MM boot requester也不提供ordinary target layout。原Package source producer、assembler instance/LaunchOperation、MM registry operation及kernel control/AS/view custody各保留自身真值，创建从实际current MM和原Reply/Invocation取认证；真实Begin/Query/Cancel先核source lifetime和单次结算，再推进materialization/Start/current/pager/Ready/exit。原1.6有限合同已获独立v246 source复审：12项合同门、18处实际anchor及654源map稳定通过，报告 `target/evidence/root-f1-boot-issuer-joint-review-v246/ordinary-source-runtime-contract-review.json`，257376 bytes / `4018353c78147768950a7446f67cb4c0e3d6815ad603dead5e44236443d8d120`；本AS borrow/scrub先于root-ASID，唯一AS handle须由原producer实际交付。具体wire与machine hard cut归首个适用实施片，当前产品与ABI15保持；实际2.1y.2/.3/.3a及完整F1/F2/E2/M1未完成。
+
 | 项目 | 合同 |
 |---|---|
 | 前置 | F1、B2的SYSTEM assembler/Package/raw；normal消费另需B3/B4 |

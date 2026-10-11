@@ -104,6 +104,156 @@ ASID 与 charges 的最终单次结算。实际普通 provider/source/wire、MM 
 ordinary VU/typed Ready/exit 和 `/app`、`/deps` consumer 继续在原 F1/F2/E2 验收。
 本节只补失败合同；2.1x 的 boot Guest 证据不构成这个窗口的已观察泄漏或完成证明。
 
+## F1/F2 ordinary source 与运行时接线
+
+本节展开原 2.1y.2/.3 的实施边界。2.1y.2a 已有物理取消机制；真实 source、普通
+MM operation、Native request 和资源结算仍未实现。以下接口和字段是下一联合片的
+合同，不是当前可调用的 wire，也不构成普通 Guest 运行证据。
+
+### 当前实际接点
+
+| 原接点 | 当前事实 | 下一实施落点 |
+| --- | --- | --- |
+| `assembler_catalog::CollectedInputs` / `CollectedAssembly` | 完整 Package bytes 参与原 checker；返回后只留 record/source/correspondence/actions，临时 `OwnedPackage` 被释放 | 完整 target 和 checked load-plan 仍由同一 assembler 产生；启动所需内容取得真实 source custody，再交给 MM |
+| `assembly_runtime::RuntimeAssemblyOwner` | 原 instance 关联保留 exact child LA；没有 LaunchOperation | 在该关联内保留同一 launch operation、exact record/Action、source transfer 和 MM result；本代名字由原 owner 单次分配 |
+| `package_catalog::CallerPolicy` / `package_runtime` | 当前只授权 direct BootRoot assembler；ReadContentRange 用 WriteTransferred 窗口复制 | 原 Package provider 取得并导出 exact sealed source 对象；首片由已授权 assembler 请求，再显式转交 MM |
+| `MmBootRegistry` / MM live receive | 当前 requester/layout 都来自 boot import；支持 device/window/anonymous | 原 MM registry 加入尚无 Process 的 ordinary target operation；target 布局与 requester 的 Boot AS 分别保存 |
+| `MemoryControlAuthority` / `ProductionRuntimeAuthority` | Active MM、AS/resident/fault、Reply/Invocation 已有各自真值；creator lease 目前只在 internal seam 使用 | 同一 production gate 认证实际 MM control 和原 sealed request，并保留唯一 creator/view custody 跨调用推进 |
+
+这些接点分别见 `crates/system-services/src/assembler_catalog.rs`、`assembly_runtime.rs`、
+`package_catalog.rs`、`package_runtime.rs`、`mm_registry.rs`、`bin/memory-manager.rs`，以及
+`crates/sos-kernel/src/invocation.rs`、`reply.rs`、`production_runtime.rs`、
+`lifecycle_ordinary_creator.rs`。下一片修改这些原 owner；AssemblyHead 的 publication
+journal 继续只记录 Assembly 发布事务。
+
+### source 的实际持有与释放
+
+沿原 Package Store 的 SealedObject 合同实现源对象。对象绑定完整 publication/winner、
+PackageRevision、object hash、exact range、最大权限、seal generation 和实际 cache/backing
+owner；每个 object-page 的 backing identity 与 lease epoch 留在原 resident/source owner。
+新公开对象类型只在实际 producer、ObjectAccess、Close/transfer/reclaim 和 consumer 联合
+交付时分配 tag 并 hard cut Native major。当前保留 tag 继续为 unknown。
+
+原 Package provider 是唯一 source producer。它在真实 immutable content 校验和撤销写权
+之后发布对象，在原对象事实中保持 cache owner 引用；source request 只选择已批准的
+publication 和 range。首片沿现有 assembler CallerPolicy 请求，在同一 LaunchOperation
+中将实际 source observation/lease 转交 MM。MM 不从请求数字、RawStore Ref、摘要或
+已经结束的 ReadContentRange 重建 source lease。扩大 Package caller 范围时须由原
+machine policy、初始 capability 和 provider gate 联合批准。
+
+MM 的 source lease 在 load-plan 读取、copy、InstallPrepared 和 mapping 借用期间保持
+live。私有 relocation/GOT/TLS/BSS/writeable data 走目标自己的 private backing；可共享
+RX/RO source 沿真实 ReadBorrowed 引用。一次 source transfer 成功后，原 assembler
+只保留该操作的结果与查询身份；unknown 保留原 escrow 和 operation，先解析原 transfer
+终态，再决定 custody 在哪一方。
+
+取消在首个 detach 前核 exact source object/page/seal/lease 和当前 backing owner。撤掉
+本 AS 的 attachment、InstallPrepared 与 TLB 可达性后，才消费本地 borrow。Package
+cache owner 仍持有 backing 时，结果为实际 ReleasedBorrow，不能按“最后一个 Process
+attachment”擦除或 recycle；其真实 owner 死亡/eviction 时，仍须先关闭全部借用再释放
+backing。private last-reference 则完成原 exact scrub。两种尾段分别留在原 source/resident
+事实，不能用第二个 Process attachment 代签 Package owner lifetime。
+
+### 原 operation 与三处真值
+
+| owner | 保留的实际字段与 custody |
+| --- | --- |
+| assembler 原 instance/operation | 本代 LaunchOperationId；完整 record/Action、AssemblyRevision/PackageInstance、workspace generation、exact child LA；source transfer/请求状态与 MM result/permit/目标观察 |
+| MM 原 registry operation | sealed assembler incarnation 与原 launch identity；actual ordinary AS generation/layout；source handles/leases、backing operations、未完成 mapping/install tokens、目标 charge owner 和各类子账；结果不明与终态结算进度 |
+| kernel 原 control/AS/resident/fault owner | 当前 MM/control incarnation；原 creator lease 和实际 Staged/Unpublished view custody；源页借用、mapping/PTE/attachment、detach/scrub/root/ASID 与原 held physical fact |
+
+MM 的请求者可以是实际 BootRoot assembler，目标是独立 ordinary SYSTEM incarnation。
+ordinary AS 尚无 Process 时，账目绑定 exact launch/AS/target；调用现有 boot requester
+resolver 只用于认证请求者。target 不占一个虚构 Boot root，也不从 boot import 构造。
+kernel 的线性 lease/view 留在原 control/resource operation 的唯一存储中；AS 槽中的
+identity 是原机械 custody 事实。MM 只持 public source/operation observations 和其自身
+业务账，不持或重建 kernel-private token。
+
+### 实际请求认证与 Native 入口
+
+普通 layout 创建、查询和取消共用原 MM Endpoint 的一次 operation 协议；创建绑定
+原 launch identity、caller-local child LA、完整 target/load-plan 输入和实际 source transfer。
+请求、回复、descriptor 与 source attachments 共用唯一 Shared codec。具体 revision、
+OperationId/rights/tag、字段宽度、最大数量和 canonical framing 在首个适用实施片联合
+登记，machine plan/profile/RootImage/Manifest/StartupData、provider/client 和签名 fixtures
+同源 hard cut；本设计不开放尚未实现的操作。
+
+MM 的 kernel 创建入口使用本表真实 MemoryControl 与原 request 的 Reply observation。
+同一 mutation gate 按以下顺序核对，全部通过才分配 AS：
+
+1. 从实际 current execution/原 MM table 解析 control grant，核 Active control、原 MM
+   StartFact/LifecycleEpoch、boot ledger 与当前 generation。创建只接受 Active MM。
+2. 从同一 table 解析真实 Reply grant；`ReplyArena::binding_for_use` 证明当前 provider。
+   对其原 Invocation 核 Pending/expects-reply、exact reply binding、原 Endpoint epoch、
+   audit interface/operation/policy、实际收到的 request 及 current provider。
+3. 从原 Invocation 的 `CallContext` 取 origin/current_sender；首片接受 direct、未 delegated
+   的已批准 assembler，核完整 incarnation/context 与当前 StartFact。用户可写 envelope
+   或 descriptor 中的 Process/LifecycleEpoch 不作为认证来源。
+4. 从原 immutable request 取 launch/LA selectors；在真实 assembler 当前原 table 解析
+   live LA capability grant，核实际 grant/revocation epoch 与原 issuer 当前撤销状态，
+   再复用 exact child scope、期限、assembly/instance 和创建去重预检。`CallContext`
+   中的 caller-table snapshot 仅为 provenance，不替代当前授权。独立 target/source
+   比较由原 assembler/MM consumer 沿 checked NativeLoadPlan/ContentBinding 完成，
+   核完整 exact object、range、permissions 和 closure；PackageRevision、同名 provider
+   或 scope 数字均不能替代该绑定。
+
+创建成功前 MM operation 已留有此次 source custody 与 charges；kernel retained operation
+存储已预留。allocation 成功后的未知回复只能查询同一 operation，不重新 begin。首次
+明确拒绝没有 target effect，原 source transfer 的已知/未知结果仍分别收尾。
+
+查询/取消从原 retained operation/held lease 进入机械 gate。原创建的 Reply 到期、已
+终结或被关闭，不删除已经存在的 resource custody。当前 MM capability 只认证新的
+provider 调用；已死亡 creator 的清理由原 runtime death/teardown coordinator 消费实际
+retained custody，不能靠已失效的 LA、deadline 或新 MM incarnation取得旧资源。无法
+由活 MM 完成的业务账保持关闭/隔离，直到原 generation/workspace teardown 的实际
+终态；不把进程死亡直接解释为某笔 source/backing 已释放。
+
+### Move 与结算
+
+当前 internal begin 只分配 AS 并返回 held creator lease，不安装或交付 AS handle。
+后续 materialization/MM Prepared 在 kernel 原 owner 内固定 exact AS generation 和原
+creator operation；seal 后沿原 typed handle table/IPC transfer 将唯一 AS handle 实际
+交付给该 assembler。table 容量和 transfer 在首个 effect 前预检，unknown/lost reply
+保留同一 operation 与 escrow，先查询原 transfer 终态；禁止从 query 的观察结果或裸
+AS id 补铸第二个 handle。该交付是普通 Ready/Start 闭环的前置，首片空 Building 的
+Begin/Query/Cancel 不宣称已经完成。
+
+StartPrepare 继续从原 assembler table 消费唯一 AS handle，使用原 common core。
+同 gate 成功 Move 移除 creator cancel 权，把 actual source/mapping/view custody 接到
+原 permit/目标生命周期；MM operation 记录该转交的实际结果。以后只由 permit Abort/
+StartFailed 或 published D90 推进目标资源。迟到的 creator cancel/query 不撤目标资源。
+
+未 Move 的 terminal 先关闭本 AS 的未完成 install tokens，按 2.1y.2a 撤掉 PTE、
+attachment 与 TLB 可达性，再关闭本 AS 的本地 execution borrows，取得实际
+ReleasedBorrow 和所需原 private scrub 事实；这些全部闭合后，才释放 empty root/
+ASID 并形成物理终态。仅用于 source 取得、尚未绑定 target 的 prepare handle/transfer
+和业务账尾段分别留在原 operation，可以等待 source owner 的实际确认；它们不代签
+尚未释放的 execution borrow。空 Building 的首片不能证明 mapped borrow 生命周期。
+MM 最后核 source/backing 各项 exact terminal receipts 和实际计数，完成 HiveBase/
+workspace 父账与目标子账的单次结算。
+local PhysicalClosed、generic Close、provider 回复成功或 elapsed deadline 均不能单独
+触发退款。失去回复时原 MM operation 保留 terminal/settlement 结果，重复返回该结果；
+旧 generation 的退款或清理不能作用到复用后的对象。
+
+### 下一片交付与拒绝门
+
+原 2.1y.3a 先联合交付真实 source custody 与 current-MM/sealed-request 的 Begin/Query/
+Cancel：从生产 assembler 的同一 operation 取得 source，经原 Package/MM/provider/
+kernel 入口建立真实 Building AS，再实际取消、释放源引用与结算。Host 机制测试、
+同源 Native/原预算门和实际 Guest 请求分别验收。最早空 Building 的取消测试只证明
+该阶段；mapped/sealed-unbound、Prepare 各类拒绝和成功 Move 保持后续联合门。
+
+本片必须观察真实 source/page/backing owner 和账目变化，覆盖 wrong caller/control/
+reply/endpoint/interface/policy/LA/target/source/seal/generation、重复 begin、source transfer
+unknown、lost reply、MM/assembler/provider 死亡与 slot 复用。拒绝在首个 effect 前保持
+零 target 修改；source/backing 未证终态时 charges 保持。首片中的实际 native 调用不能
+由 Host fixture、boot materializer receipt 或旧 SYSTEM9 Ready 代签。
+
+materialization 接着沿同一 operation 交付原 checked NativeLoadPlan、整组 placement、
+真实 private/immutable backing、initial views 和 seal；再接普通 StartPrepare/Abort/
+Commit、current/pager/typed Ready/Exit 与 Completion。完整 2.1y.2/.3、F1/F2、login/
+shell、`/app`/`/deps` 和 M1 仍以各自实际门为完成条件。
+
 ## F1 machine SYSTEM authority 接点草案
 
 状态：内部有限记账机制已实现并验收（task 2.1u）；machine source/ABI15实际交付仍待
