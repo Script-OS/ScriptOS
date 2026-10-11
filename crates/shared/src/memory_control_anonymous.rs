@@ -41,9 +41,11 @@ pub struct MemoryControlAnonymousRequest {
 
 impl MemoryControlAnonymousRequest {
     pub fn validate(self) -> Result<(), KernelStatus> {
-        if self.action == WorkspaceMemoryAction::Materialize
-            || (self.action == WorkspaceMemoryAction::Release
-                && self.method != MemoryControlAnonymousMethod::Reserve)
+        if matches!(
+            self.action,
+            WorkspaceMemoryAction::Materialize | WorkspaceMemoryAction::Seal
+        ) || (self.action == WorkspaceMemoryAction::Release
+            && self.method != MemoryControlAnonymousMethod::Reserve)
         {
             return Err(KernelStatus::InvalidDescriptor);
         }
@@ -221,6 +223,7 @@ impl MemoryControlAnonymousObservation {
             MemoryOperationState::Aborted => 3,
             MemoryOperationState::Released => 4,
             MemoryOperationState::Acknowledged => 5,
+            MemoryOperationState::Sealed => return Err(KernelStatus::InvalidDescriptor),
         };
         Ok([
             self.operation_id,
@@ -390,6 +393,16 @@ mod tests {
         );
         assert_eq!(
             expected_with_action(WorkspaceMemoryAction::Materialize).to_words(),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        assert_eq!(
+            expected_with_action(WorkspaceMemoryAction::Seal).to_words(),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        let mut seal = RESERVE;
+        seal[6] = (seal[6] & !(0xff << 32)) | (8u64 << 32);
+        assert_eq!(
+            MemoryControlAnonymousRequest::decode(&seal),
             Err(KernelStatus::InvalidDescriptor)
         );
         for method in [
@@ -598,5 +611,16 @@ mod tests {
             assert_eq!(decoded.state, MemoryOperationState::Acknowledged);
             assert_eq!(decoded.to_result_words(), Ok(raw));
         }
+        assert_eq!(
+            (MemoryControlAnonymousObservation {
+                operation_id: 4,
+                lifecycle_epoch: 2,
+                state: MemoryOperationState::Sealed,
+                refunded_resident_pages: 0,
+                rejection: KernelStatus::Success,
+            })
+            .to_result_words(),
+            Err(KernelStatus::InvalidDescriptor)
+        );
     }
 }

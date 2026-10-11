@@ -110,6 +110,15 @@ ordinary VU/typed Ready/exit 和 `/app`、`/deps` consumer 继续在原 F1/F2/E2
 MM operation、Native request 和资源结算仍未实现。以下接口和字段是下一联合片的
 合同，不是当前可调用的 wire，也不构成普通 Guest 运行证据。
 
+原 `.3a.1` 先实现 HS 私有 cache backend，唯一 wire source 切换到
+[WorkspaceMemoryGateway v6.0](../../../docs/interfaces/kernel-abi/workspace-memory-gateway-v6.0.md)。
+CacheResident 复用原 journal/FrameLedger，扣实际 resident，不计 Preserve；整对象
+独占、全页物化和全部 current leaf 预检后，Seal 才撤销 G-stage 写权、fence 并发布
+Sealed。重放不降态，Release 在原引用关闭后 scrub/归还 exact lease，再结算实际
+resident。这一机械底座不产生 SealedObject/Package source 引用，也不替代下面的
+producer、MM、实际请求和 Guest 门；当前普通运行时接线继续开放。
+
+
 ### 当前实际接点
 
 | 原接点 | 当前事实 | 下一实施落点 |

@@ -2157,6 +2157,7 @@ fn bridge_rejects_wrong_operation_epoch_and_noncanonical_results_without_refund(
         [1, 0, 2],
         [1, 11, 3],
         [1, 11, 4],
+        [1, 11, 6],
         [1, 11, (1 << 63) | 2],
     ] {
         assert_eq!(

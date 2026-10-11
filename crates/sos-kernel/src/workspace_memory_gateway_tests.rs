@@ -48,10 +48,14 @@ impl BootResidentExchangeTransport for Fixture {
         let sent = WorkspaceMemoryPage::parse_digest_verified(page).unwrap();
         match self.mode {
             Mode::Materialized(backing) => {
-                *page = WorkspaceMemoryPage::materialized_response(sent, backing)
-                    .unwrap()
-                    .encode()
-                    .unwrap();
+                *page = WorkspaceMemoryPage::materialized_response(
+                    sent,
+                    backing,
+                    MemoryOperationState::Committed,
+                )
+                .unwrap()
+                .encode()
+                .unwrap();
                 Ok(())
             }
             Mode::DriftPageIndex => {
@@ -352,6 +356,7 @@ fn success_response(sent: WorkspaceMemoryPage) -> [u8; BOOT_RESIDENT_GATEWAY_PAG
                     shared::workspace_memory_gateway::WORKSPACE_MEMORY_RESIDENT_BASE,
                 lease_epoch: 41,
             },
+            MemoryOperationState::Committed,
         )
         .unwrap()
         .encode()

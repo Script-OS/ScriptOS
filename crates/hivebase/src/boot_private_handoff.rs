@@ -2567,7 +2567,9 @@ impl BootPrivateApertureMap {
             let lease = memory
                 .mapped_extent(ledger, self.workspace(), index - START)
                 .map_err(|_| BootPrivateApertureError::InvalidBacking)?;
-            let expected = lease.map_or(0, |lease| leaf_pte(lease.extent().start, PTE_PRIVATE_RW));
+            let expected = lease.map_or(0, |(lease, access)| {
+                leaf_pte(lease.extent().start, workspace_extent_flags(access))
+            });
             // SAFETY: the move-only aperture owns this entire live table. No unchecked tail is
             // introduced: holes and all slots outside the bounded runtime window require zero.
             if unsafe { self.tables.private_mid.as_ptr().add(index).read() } != expected {
@@ -2578,13 +2580,22 @@ impl BootPrivateApertureMap {
     }
 }
 
+fn workspace_extent_flags(access: crate::workspace_memory::WorkspaceExtentAccess) -> usize {
+    match access {
+        crate::workspace_memory::WorkspaceExtentAccess::Mutable => PTE_PRIVATE_RW,
+        crate::workspace_memory::WorkspaceExtentAccess::Sealed { execute } => {
+            PTE_SOURCE | if execute { PTE_X } else { 0 }
+        }
+    }
+}
+
 #[cfg(any(test, feature = "c4-memory-import"))]
-impl crate::workspace_memory::WorkspaceMemoryDataPlane for BootPrivateApertureMap {
-    fn preflight(
+impl BootPrivateApertureMap {
+    fn preflight_runtime_leaf(
         &self,
         slot: usize,
         lease: &crate::frame_ledger::WorkspaceFrameLease,
-        mapped: bool,
+        flags: usize,
     ) -> Result<(), crate::workspace_memory::WorkspaceMemoryError> {
         use crate::workspace_memory::WorkspaceMemoryError::LedgerInvariant;
         let extent = lease.extent();
@@ -2599,15 +2610,64 @@ impl crate::workspace_memory::WorkspaceMemoryDataPlane for BootPrivateApertureMa
             return Err(LedgerInvariant);
         }
         let index = RESIDENT_MID_INDEX + RESIDENT_LEAF_COUNT + slot;
-        let expected = if mapped {
-            leaf_pte(extent.start, PTE_PRIVATE_RW)
-        } else {
+        let expected = if flags == 0 {
             0
+        } else {
+            leaf_pte(extent.start, flags)
         };
         if unsafe { self.tables.private_mid.as_ptr().add(index).read() } != expected {
             return Err(LedgerInvariant);
         }
         Ok(())
+    }
+}
+
+#[cfg(any(test, feature = "c4-memory-import"))]
+impl crate::workspace_memory::WorkspaceMemoryDataPlane for BootPrivateApertureMap {
+    fn preflight(
+        &self,
+        slot: usize,
+        lease: &crate::frame_ledger::WorkspaceFrameLease,
+        mapped: bool,
+    ) -> Result<(), crate::workspace_memory::WorkspaceMemoryError> {
+        self.preflight_runtime_leaf(slot, lease, if mapped { PTE_PRIVATE_RW } else { 0 })
+    }
+
+    fn preflight_sealed(
+        &self,
+        slot: usize,
+        lease: &crate::frame_ledger::WorkspaceFrameLease,
+        execute: bool,
+    ) -> Result<(), crate::workspace_memory::WorkspaceMemoryError> {
+        self.preflight_runtime_leaf(slot, lease, PTE_SOURCE | if execute { PTE_X } else { 0 })
+    }
+
+    fn commit_seal(
+        &mut self,
+        slot: usize,
+        lease: &crate::frame_ledger::WorkspaceFrameLease,
+        execute: bool,
+    ) {
+        assert_eq!(self.preflight(slot, lease, true), Ok(()));
+        // SAFETY: this original stopped-workspace owner holds the exact exclusive lease and
+        // leaf. All extents were preflighted before the first store. Revoke W before fencing;
+        // executable visibility follows the source producer's complete content validation.
+        unsafe {
+            self.tables
+                .private_mid
+                .as_ptr()
+                .add(RESIDENT_MID_INDEX + RESIDENT_LEAF_COUNT + slot)
+                .write(leaf_pte(
+                    lease.extent().start,
+                    PTE_SOURCE | if execute { PTE_X } else { 0 },
+                ));
+            mapping_release_fence();
+            hfence_gvma();
+            #[cfg(target_arch = "riscv64")]
+            if execute {
+                core::arch::asm!("fence.i", options(nostack, preserves_flags));
+            }
+        }
     }
 
     fn commit_materialize(
@@ -3731,6 +3791,117 @@ mod tests {
                 resident_pages: 1
             }
         );
+        // The same actual aperture now serves a distinct clean-cache object. Retire only
+        // terminal private receipts; cache residency must not inherit Preserve accounting.
+        for old in [
+            reserve,
+            request,
+            neighbor,
+            sibling,
+            replacement,
+            dormant,
+            fresh,
+        ] {
+            memory.acknowledge(&ledger, old).unwrap();
+        }
+        for (iteration, execute) in [false, true].into_iter().enumerate() {
+            let parent = MemoryOperationRequest {
+                operation_id: 8 + iteration as u64 * 2,
+                object: MemoryObjectIdentity {
+                    slot: 2 + iteration as u32,
+                    generation: 1,
+                },
+                mapping: MappingIdentity {
+                    id: 2 + iteration as u64,
+                    epoch: 1,
+                },
+                range: PageRange {
+                    base_page: 0,
+                    page_count: 2,
+                },
+                ..reserve
+            };
+            memory.prepare(&mut ledger, parent).unwrap();
+            memory.commit(&ledger, parent).unwrap();
+            let cache = MemoryOperationRequest {
+                operation_id: parent.operation_id + 1,
+                method: MemoryMethod::CacheResident { execute },
+                ..parent
+            };
+            memory.prepare(&mut ledger, cache).unwrap();
+            memory.commit(&ledger, cache).unwrap();
+            let first = memory.materialize(&ledger, cache, 0, &mut map).unwrap();
+            assert_eq!(
+                memory.seal(&ledger, cache, &mut map),
+                Err(WorkspaceMemoryError::WrongState)
+            );
+            assert_eq!(mid.0[index], leaf_pte(ram.0 as usize, PTE_PRIVATE_RW));
+            memory.materialize(&ledger, cache, 1, &mut map).unwrap();
+            unsafe {
+                ram.0.write(0x91);
+                ram.0.add(4096).write(0x92);
+            }
+            let seal = WorkspaceMemoryPage::request(WorkspaceMemoryAction::Seal, cache).unwrap();
+            let mut wire = seal.encode().unwrap();
+            memory
+                .exchange_page(&mut ledger, &mut wire, &mut map)
+                .unwrap();
+            let sealed = WorkspaceMemoryPage::parse_digest_verified(&wire).unwrap();
+            assert_eq!(sealed.state(), Some(MemoryOperationState::Sealed));
+            let readonly = leaf_pte(ram.0 as usize, PTE_SOURCE | if execute { PTE_X } else { 0 });
+            assert_eq!(mid.0[index], readonly);
+            assert_eq!(mid.0[index] & PTE_W, 0);
+            assert!(map.matches_runtime_backings(
+                workspace(),
+                map.hgatp_root(),
+                control(),
+                memory,
+                &ledger
+            ));
+            assert_eq!(memory.usage().preserve_pages, 0);
+            assert_eq!(memory.usage().resident_pages, 3);
+            // Lost Seal/Commit/Materialize replies cannot regress permissions or zero bytes.
+            wire = seal.encode().unwrap();
+            memory
+                .exchange_page(&mut ledger, &mut wire, &mut map)
+                .unwrap();
+            assert_eq!(
+                WorkspaceMemoryPage::parse_digest_verified(&wire).unwrap(),
+                sealed
+            );
+            assert_eq!(
+                memory.commit(&ledger, cache).unwrap().state,
+                MemoryOperationState::Sealed
+            );
+            assert_eq!(
+                memory.materialize(&ledger, cache, 0, &mut map).unwrap(),
+                first
+            );
+            assert_eq!(unsafe { ram.0.read() }, 0x91);
+            assert_eq!(unsafe { ram.0.add(4096).read() }, 0x92);
+            let before = memory.usage();
+            mid.0[index] |= PTE_W;
+            assert_eq!(
+                memory.release(&mut ledger, cache, &mut map),
+                Err(WorkspaceMemoryError::LedgerInvariant)
+            );
+            assert_eq!(memory.usage(), before);
+            assert_eq!(unsafe { ram.0.read() }, 0x91);
+            mid.0[index] = readonly;
+            memory.release(&mut ledger, cache, &mut map).unwrap();
+            assert_eq!(mid.0[index], 0);
+            assert_eq!(ledger.stats().live_workspace_frames, 0);
+            assert_eq!(memory.usage().resident_pages, 1);
+            assert_eq!(memory.usage().preserve_pages, 0);
+            assert!(
+                unsafe { core::slice::from_raw_parts(ram.0, MEGAPAGE_BYTES) }
+                    .iter()
+                    .all(|byte| *byte == 0)
+            );
+            memory.release(&mut ledger, parent, &mut map).unwrap();
+            memory.acknowledge(&ledger, cache).unwrap();
+            memory.acknowledge(&ledger, parent).unwrap();
+        }
     }
 
     #[test]

@@ -1,4 +1,4 @@
-//! HS parent quota and reliable Preserve backing, owned by the formal workspace owner.
+//! HS parent quota and runtime backing, owned by the formal workspace owner.
 //!
 //! Prepared pages already hold exact leases in the one FrameLedger. This journal publishes no
 //! address, mapping, resident charge or writable permission at Prepare/Commit. Materialize uses
@@ -143,7 +143,9 @@ fn virtual_charge(request: MemoryOperationRequest) -> Option<u64> {
             .page_count
             .checked_add(guard_low_pages)?
             .checked_add(guard_high_pages),
-        MemoryMethod::PreserveCommit | MemoryMethod::Decommit => Some(0),
+        MemoryMethod::PreserveCommit
+        | MemoryMethod::Decommit
+        | MemoryMethod::CacheResident { .. } => Some(0),
     }
 }
 
@@ -236,6 +238,17 @@ pub(crate) trait WorkspaceMemoryDataPlane {
         mapped: bool,
     );
 
+    fn preflight_sealed(
+        &self,
+        slot: usize,
+        lease: &WorkspaceFrameLease,
+        execute: bool,
+    ) -> Result<(), WorkspaceMemoryError>;
+
+    /// Every touched exclusive extent passed the writable-leaf preflight. Revoke write and
+    /// fence before the journal publishes Sealed. This proves permissions, not package policy.
+    fn commit_seal(&mut self, slot: usize, lease: &WorkspaceFrameLease, execute: bool);
+
     /// All affected extents have passed `preflight` before the first call. The same serialized
     /// owner retains their exact leases. Remove/fence the leaf when no resident page remains,
     /// scrub the selected range (the whole extent before release), then return without failure.
@@ -250,6 +263,12 @@ pub(crate) trait WorkspaceMemoryDataPlane {
         retain_mapping: bool,
         release_extent: bool,
     );
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WorkspaceExtentAccess {
+    Mutable,
+    Sealed { execute: bool },
 }
 
 pub(crate) struct WorkspaceMemoryJournal<const OPS: usize, const EXTENTS: usize> {
@@ -409,6 +428,7 @@ impl<const OPS: usize, const EXTENTS: usize> WorkspaceMemoryJournal<OPS, EXTENTS
             WorkspaceMemoryAction::Abort => self.abort(ledger, parts),
             WorkspaceMemoryAction::Observe => self.observe(parts),
             WorkspaceMemoryAction::Release => self.release(ledger, parts, data),
+            WorkspaceMemoryAction::Seal => self.seal(ledger, parts, data),
             WorkspaceMemoryAction::Acknowledge => {
                 self.acknowledge(ledger, parts)
                     .map(|state| MemoryOperationReceipt {
@@ -423,7 +443,7 @@ impl<const OPS: usize, const EXTENTS: usize> WorkspaceMemoryJournal<OPS, EXTENTS
                         resident = Some(backing);
                         MemoryOperationReceipt {
                             request: parts,
-                            state: MemoryOperationState::Committed,
+                            state: self.ops[self.find_op(parts).unwrap()].unwrap().state,
                         }
                     })
             }
@@ -454,7 +474,7 @@ impl<const OPS: usize, const EXTENTS: usize> WorkspaceMemoryJournal<OPS, EXTENTS
         // The request remains in the journal if the reply is lost. Re-encoding a canonical
         // response changes no quota, lease or operation identity.
         *page = if let Some(backing) = resident {
-            WorkspaceMemoryPage::materialized_response(request, backing)?
+            WorkspaceMemoryPage::materialized_response(request, backing, state.unwrap())?
         } else {
             WorkspaceMemoryPage::response(request, status, state)?
         }
@@ -534,8 +554,31 @@ impl<const OPS: usize, const EXTENTS: usize> WorkspaceMemoryJournal<OPS, EXTENTS
                     .checked_add(virtual_charge(request).unwrap())
                     .ok_or(WorkspaceMemoryError::Capacity)?;
             }
-            MemoryMethod::PreserveCommit => {
+            MemoryMethod::PreserveCommit | MemoryMethod::CacheResident { .. } => {
                 if !self.has_committed_virtual(request) {
+                    return Err(WorkspaceMemoryError::Conflict);
+                }
+                let cache = matches!(request.method, MemoryMethod::CacheResident { .. });
+                if self.ops.iter().flatten().any(|op| {
+                    op.request.object == request.object
+                        && op.request.method.owns_backing()
+                        && matches!(
+                            op.state,
+                            MemoryOperationState::Prepared
+                                | MemoryOperationState::Committed
+                                | MemoryOperationState::Sealed
+                        )
+                        && (cache
+                            || matches!(op.request.method, MemoryMethod::CacheResident { .. }))
+                }) || cache
+                    && !self.ops.iter().flatten().any(|op| {
+                        op.state == MemoryOperationState::Committed
+                            && matches!(op.request.method, MemoryMethod::VirtualReserve { .. })
+                            && op.request.object == request.object
+                            && op.request.mapping == request.mapping
+                            && op.request.range == request.range
+                    })
+                {
                     return Err(WorkspaceMemoryError::Conflict);
                 }
                 // Actual Resident already includes materialized runtime slots. Add only each
@@ -561,10 +604,12 @@ impl<const OPS: usize, const EXTENTS: usize> WorkspaceMemoryJournal<OPS, EXTENTS
                 if resident_demand > self.binding.unwrap().limits.resident_pages {
                     return Err(WorkspaceMemoryError::Capacity);
                 }
-                next.preserve_pages = next
-                    .preserve_pages
-                    .checked_add(request.range.page_count)
-                    .ok_or(WorkspaceMemoryError::Capacity)?;
+                if request.method == MemoryMethod::PreserveCommit {
+                    next.preserve_pages = next
+                        .preserve_pages
+                        .checked_add(request.range.page_count)
+                        .ok_or(WorkspaceMemoryError::Capacity)?;
+                }
             }
             MemoryMethod::Decommit => {
                 self.preflight_decommit(ledger, request)?;
@@ -573,7 +618,7 @@ impl<const OPS: usize, const EXTENTS: usize> WorkspaceMemoryJournal<OPS, EXTENTS
         if !next.fits(self.binding.unwrap().limits) {
             return Err(WorkspaceMemoryError::Capacity);
         }
-        if request.method == MemoryMethod::PreserveCommit {
+        if request.method.owns_backing() {
             // Bound the work before scanning any pages; huge requests cannot run an unbounded
             // loop or allocate first and discover metadata exhaustion afterwards.
             let range = extent_range(request);
@@ -666,8 +711,11 @@ impl<const OPS: usize, const EXTENTS: usize> WorkspaceMemoryJournal<OPS, EXTENTS
             || (receipt.state == MemoryOperationState::Committed
                 && matches!(
                     request.method,
-                    MemoryMethod::VirtualReserve { .. } | MemoryMethod::PreserveCommit
+                    MemoryMethod::VirtualReserve { .. }
+                        | MemoryMethod::PreserveCommit
+                        | MemoryMethod::CacheResident { .. }
                 ))
+            || receipt.state == MemoryOperationState::Sealed
         {
             return Err(WorkspaceMemoryError::WrongState);
         }
@@ -698,6 +746,9 @@ impl<const OPS: usize, const EXTENTS: usize> WorkspaceMemoryJournal<OPS, EXTENTS
             return Err(WorkspaceMemoryError::WrongState);
         }
         self.preflight_backing(ledger, request)?;
+        if self.ops[i].unwrap().state == MemoryOperationState::Sealed {
+            return Ok(self.ops[i].unwrap());
+        }
         self.ops[i].as_mut().unwrap().state = MemoryOperationState::Committed;
         Ok(self.ops[i].unwrap())
     }
@@ -710,9 +761,9 @@ impl<const OPS: usize, const EXTENTS: usize> WorkspaceMemoryJournal<OPS, EXTENTS
         self.validate_request(request)?;
         let i = self.find_op(request)?;
         match self.ops[i].unwrap().state {
-            MemoryOperationState::Committed | MemoryOperationState::Released => {
-                return Err(WorkspaceMemoryError::WrongState)
-            }
+            MemoryOperationState::Committed
+            | MemoryOperationState::Sealed
+            | MemoryOperationState::Released => return Err(WorkspaceMemoryError::WrongState),
             MemoryOperationState::Aborted => return Ok(self.ops[i].unwrap()),
             MemoryOperationState::Prepared => {}
             MemoryOperationState::Acknowledged => return Err(WorkspaceMemoryError::WrongState),
@@ -722,7 +773,7 @@ impl<const OPS: usize, const EXTENTS: usize> WorkspaceMemoryJournal<OPS, EXTENTS
             MemoryMethod::VirtualReserve { .. } => {
                 self.usage.virtual_pages -= virtual_charge(request).unwrap();
             }
-            MemoryMethod::PreserveCommit => {
+            MemoryMethod::PreserveCommit | MemoryMethod::CacheResident { .. } => {
                 for base in extent_range(request) {
                     let i = self.extent_slot(request.object, base).unwrap();
                     let e = self.extents[i].as_mut().unwrap();
@@ -735,7 +786,9 @@ impl<const OPS: usize, const EXTENTS: usize> WorkspaceMemoryJournal<OPS, EXTENTS
                             .is_ok());
                     }
                 }
-                self.usage.preserve_pages -= request.range.page_count;
+                if request.method == MemoryMethod::PreserveCommit {
+                    self.usage.preserve_pages -= request.range.page_count;
+                }
             }
             MemoryMethod::Decommit => {}
         }
@@ -760,7 +813,7 @@ impl<const OPS: usize, const EXTENTS: usize> WorkspaceMemoryJournal<OPS, EXTENTS
         let op = self.find_op(request)?;
         match self.ops[op].unwrap().state {
             MemoryOperationState::Released => return Ok(self.ops[op].unwrap()),
-            MemoryOperationState::Committed => {}
+            MemoryOperationState::Committed | MemoryOperationState::Sealed => {}
             _ => return Err(WorkspaceMemoryError::WrongState),
         }
         self.preflight_backing(ledger, request)?;
@@ -769,8 +822,10 @@ impl<const OPS: usize, const EXTENTS: usize> WorkspaceMemoryJournal<OPS, EXTENTS
                 if self.ops.iter().flatten().any(|other| {
                     (matches!(
                         other.state,
-                        MemoryOperationState::Prepared | MemoryOperationState::Committed
-                    ) && other.request.method == MemoryMethod::PreserveCommit
+                        MemoryOperationState::Prepared
+                            | MemoryOperationState::Committed
+                            | MemoryOperationState::Sealed
+                    ) && other.request.method.owns_backing()
                         || other.state == MemoryOperationState::Prepared
                             && other.request.method == MemoryMethod::Decommit)
                         && (other.request.object == request.object
@@ -789,7 +844,7 @@ impl<const OPS: usize, const EXTENTS: usize> WorkspaceMemoryJournal<OPS, EXTENTS
                     .checked_sub(virtual_charge(request).unwrap())
                     .ok_or(WorkspaceMemoryError::LedgerInvariant)?;
             }
-            MemoryMethod::PreserveCommit => {
+            MemoryMethod::PreserveCommit | MemoryMethod::CacheResident { .. } => {
                 if self.pending_decommit_overlaps(request, None, Some((op + 1) as u8)) {
                     return Err(WorkspaceMemoryError::WrongState);
                 }
@@ -885,7 +940,7 @@ impl<const OPS: usize, const EXTENTS: usize> WorkspaceMemoryJournal<OPS, EXTENTS
                 affected = true;
             }
             if affected {
-                data.preflight(slot, &e.lease, e.resident != [0; 8])?;
+                self.preflight_data(data, slot, e)?;
             }
         }
         if released == 0 || owner.is_none() && released != request.range.page_count {
@@ -896,7 +951,13 @@ impl<const OPS: usize, const EXTENTS: usize> WorkspaceMemoryJournal<OPS, EXTENTS
             preserve_pages: self
                 .usage
                 .preserve_pages
-                .checked_sub(released)
+                .checked_sub(
+                    if matches!(request.method, MemoryMethod::CacheResident { .. }) {
+                        0
+                    } else {
+                        released
+                    },
+                )
                 .ok_or(WorkspaceMemoryError::LedgerInvariant)?,
             resident_pages: self
                 .usage
@@ -960,6 +1021,88 @@ impl<const OPS: usize, const EXTENTS: usize> WorkspaceMemoryJournal<OPS, EXTENTS
         Ok(())
     }
 
+    /// Seal only one whole-object cache operation. Its extents cannot contain sibling owners;
+    /// all admitted pages must be actually materialized. No content hash or Native execution
+    /// policy is inferred here: the trusted source producer validates those before requesting it.
+    pub(crate) fn seal<D: WorkspaceMemoryDataPlane>(
+        &mut self,
+        ledger: &FrameLedger,
+        request: MemoryOperationRequest,
+        data: &mut D,
+    ) -> Result<MemoryOperationReceipt, WorkspaceMemoryError> {
+        self.validate_request(request)?;
+        let MemoryMethod::CacheResident { execute } = request.method else {
+            return Err(WorkspaceMemoryError::InvalidRequest);
+        };
+        let op = self.find_op(request)?;
+        let state = self.ops[op].unwrap().state;
+        if !matches!(
+            state,
+            MemoryOperationState::Committed | MemoryOperationState::Sealed
+        ) {
+            return Err(WorkspaceMemoryError::WrongState);
+        }
+        self.preflight_backing(ledger, request)?;
+        for base in extent_range(request) {
+            let slot = self.extent_slot(request.object, base).unwrap();
+            let extent = self.extents[slot].as_ref().unwrap();
+            if extent
+                .owners
+                .iter()
+                .any(|tag| *tag != 0 && *tag != (op + 1) as u8)
+                || Self::bit_range(extent, request).any(|page| {
+                    extent.owners[page] != (op + 1) as u8
+                        || extent.resident[page / 64] & (1u64 << (page % 64)) == 0
+                })
+            {
+                return Err(WorkspaceMemoryError::WrongState);
+            }
+            if state == MemoryOperationState::Sealed {
+                data.preflight_sealed(slot, &extent.lease, execute)?;
+            } else {
+                data.preflight(slot, &extent.lease, true)?;
+            }
+        }
+        if state == MemoryOperationState::Sealed {
+            return Ok(self.ops[op].unwrap());
+        }
+        // All extents, resident pages and current writable leaves were fixed before the first
+        // permission change. The infallible data plane fences before this sole state commit.
+        for base in extent_range(request) {
+            let slot = self.extent_slot(request.object, base).unwrap();
+            data.commit_seal(slot, &self.extents[slot].as_ref().unwrap().lease, execute);
+        }
+        self.ops[op].as_mut().unwrap().state = MemoryOperationState::Sealed;
+        Ok(self.ops[op].unwrap())
+    }
+
+    fn extent_access(&self, extent: &ExtentRecord) -> WorkspaceExtentAccess {
+        let tag = *extent.owners.iter().find(|tag| **tag != 0).unwrap();
+        let source = self.ops[tag as usize - 1].unwrap();
+        match (source.state, source.request.method) {
+            (MemoryOperationState::Sealed, MemoryMethod::CacheResident { execute }) => {
+                WorkspaceExtentAccess::Sealed { execute }
+            }
+            _ => WorkspaceExtentAccess::Mutable,
+        }
+    }
+
+    fn preflight_data<D: WorkspaceMemoryDataPlane>(
+        &self,
+        data: &D,
+        slot: usize,
+        extent: &ExtentRecord,
+    ) -> Result<(), WorkspaceMemoryError> {
+        match self.extent_access(extent) {
+            WorkspaceExtentAccess::Mutable => {
+                data.preflight(slot, &extent.lease, extent.resident != [0; 8])
+            }
+            WorkspaceExtentAccess::Sealed { execute } => {
+                data.preflight_sealed(slot, &extent.lease, execute)
+            }
+        }
+    }
+
     pub(crate) fn materialize<D: WorkspaceMemoryDataPlane>(
         &mut self,
         ledger: &FrameLedger,
@@ -972,8 +1115,11 @@ impl<const OPS: usize, const EXTENTS: usize> WorkspaceMemoryJournal<OPS, EXTENTS
         };
         self.validate_request(request)?;
         let op = self.find_op(request)?;
-        if request.method != MemoryMethod::PreserveCommit
-            || self.ops[op].unwrap().state != MemoryOperationState::Committed
+        if !request.method.owns_backing()
+            || !matches!(
+                self.ops[op].unwrap().state,
+                MemoryOperationState::Committed | MemoryOperationState::Sealed
+            )
         {
             return Err(WorkspaceMemoryError::WrongState);
         }
@@ -1006,7 +1152,7 @@ impl<const OPS: usize, const EXTENTS: usize> WorkspaceMemoryJournal<OPS, EXTENTS
         let bit = 1u64 << (page % 64);
         let mapped = extent.resident != [0; 8];
         // Even replay must verify the actual owner/leaf, rather than return a stale observation.
-        data.preflight(slot, &extent.lease, mapped)?;
+        self.preflight_data(data, slot, extent)?;
         let result = WorkspaceResidentPage {
             guest_physical_address: WORKSPACE_MEMORY_RESIDENT_BASE
                 + slot as u64 * FRAME_BYTES as u64
@@ -1015,6 +1161,9 @@ impl<const OPS: usize, const EXTENTS: usize> WorkspaceMemoryJournal<OPS, EXTENTS
         };
         if extent.resident[page / 64] & bit != 0 {
             return Ok(result);
+        }
+        if self.ops[op].unwrap().state == MemoryOperationState::Sealed {
+            return Err(WorkspaceMemoryError::LedgerInvariant);
         }
         let next = self
             .usage
@@ -1037,7 +1186,7 @@ impl<const OPS: usize, const EXTENTS: usize> WorkspaceMemoryJournal<OPS, EXTENTS
         ledger: &FrameLedger,
         workspace: WorkspaceResourceIdentity,
         slot: usize,
-    ) -> Result<Option<&WorkspaceFrameLease>, WorkspaceMemoryError> {
+    ) -> Result<Option<(&WorkspaceFrameLease, WorkspaceExtentAccess)>, WorkspaceMemoryError> {
         if self
             .binding
             .is_some_and(|b| b.physical_workspace != workspace)
@@ -1054,7 +1203,7 @@ impl<const OPS: usize, const EXTENTS: usize> WorkspaceMemoryJournal<OPS, EXTENTS
         {
             return Err(WorkspaceMemoryError::LedgerInvariant);
         }
-        Ok((extent.resident != [0; 8]).then_some(&extent.lease))
+        Ok((extent.resident != [0; 8]).then_some((&extent.lease, self.extent_access(extent))))
     }
 
     fn validate_request(&self, r: MemoryOperationRequest) -> Result<(), WorkspaceMemoryError> {
@@ -1078,6 +1227,7 @@ impl<const OPS: usize, const EXTENTS: usize> WorkspaceMemoryJournal<OPS, EXTENTS
                 .checked_add(r.range.page_count)
                 .is_some_and(|end| end <= MAX_PAGES)
             || !virtual_charge(r).is_some_and(|n| n <= MAX_PAGES)
+            || matches!(r.method, MemoryMethod::CacheResident { .. }) && r.range.base_page != 0
         {
             return Err(WorkspaceMemoryError::InvalidRequest);
         }
@@ -1185,12 +1335,22 @@ impl<const OPS: usize, const EXTENTS: usize> WorkspaceMemoryJournal<OPS, EXTENTS
                 .and_then(|source| *source)
                 .ok_or(WorkspaceMemoryError::LedgerInvariant)?;
             let index = e.extent_base * PAGES_PER_EXTENT + page as u64;
-            if source.request.method != MemoryMethod::PreserveCommit
+            if !source.request.method.owns_backing()
                 || !matches!(
                     source.state,
-                    MemoryOperationState::Prepared | MemoryOperationState::Committed
+                    MemoryOperationState::Prepared
+                        | MemoryOperationState::Committed
+                        | MemoryOperationState::Sealed
                 )
-                || resident && source.state != MemoryOperationState::Committed
+                || resident
+                    && !matches!(
+                        source.state,
+                        MemoryOperationState::Committed | MemoryOperationState::Sealed
+                    )
+                || source.state == MemoryOperationState::Sealed
+                    && (!matches!(source.request.method, MemoryMethod::CacheResident { .. })
+                        || !resident
+                        || e.owners.iter().any(|other| *other != 0 && *other != tag))
                 || source.request.object != e.object
                 || source.request.workspace != e.lease.workspace()
                 || index < source.request.range.base_page
@@ -1227,6 +1387,7 @@ impl<const OPS: usize, const EXTENTS: usize> WorkspaceMemoryJournal<OPS, EXTENTS
                     .and_then(|index| self.ops[index as usize])
                     .ok_or(WorkspaceMemoryError::WrongState)?;
                 if source.state != MemoryOperationState::Committed
+                    || source.request.method != MemoryMethod::PreserveCommit
                     || source.request.mapping != r.mapping
                 {
                     return Err(WorkspaceMemoryError::WrongState);
@@ -1249,7 +1410,7 @@ impl<const OPS: usize, const EXTENTS: usize> WorkspaceMemoryJournal<OPS, EXTENTS
         if r.method == MemoryMethod::Decommit {
             return self.preflight_decommit(ledger, r);
         }
-        if r.method == MemoryMethod::PreserveCommit {
+        if r.method.owns_backing() {
             let op = self.find_op(r)?;
             let mut owned = 0u64;
             for e in self.extents.iter().flatten() {
@@ -1265,6 +1426,8 @@ impl<const OPS: usize, const EXTENTS: usize> WorkspaceMemoryJournal<OPS, EXTENTS
             if owned == 0
                 || owned > r.range.page_count
                 || self.ops[op].unwrap().state == MemoryOperationState::Prepared
+                    && owned != r.range.page_count
+                || matches!(r.method, MemoryMethod::CacheResident { .. })
                     && owned != r.range.page_count
             {
                 return Err(WorkspaceMemoryError::LedgerInvariant);

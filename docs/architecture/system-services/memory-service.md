@@ -1712,7 +1712,15 @@ prepared install/fault、生命周期外借和不可迁移依赖。任何验证�
 损失自己 exact private anonymous range 的内容。MM 决定 retain/decommit；kernel 完成
 PTE/TLB；`ResidentPageAuthority` 闭合 exact attachment；HiveBase 完成 backing
 scrub/revoke 和物理回收。
-HS 私有 [WorkspaceMemoryGateway](../../interfaces/kernel-abi/workspace-memory-gateway-v5.0.md)
+HS v6 的 CacheResident 沿同一 journal/FrameLedger 保留真实 backing，不计 Preserve；
+它要求与原 VirtualReserve 全对象 range 全等，且该对象无其它 live backing owner。
+实际 Materialize 后才记 resident；Seal 在全部页已物化、所有 extent/leaf 预检通过后
+撤销 G-stage 写权并 fence，再发布 Sealed。内容校验与执行授权仍属于 Package/Native
+producer。Sealed 重放保持原权限、数据、lease 和费用，不能 Abort/ACK/Decommit；
+Release 必须先闭合 SoS 的实际 PTE/TLB/install/借用，再由 HS 全范围撤销、scrub 与
+归还 lease，最后结算 resident。该 backend 不自动产生普通 SealedObject/IPC 引用，
+普通 Package source、MM 接线与 Guest 验收仍按原 C5 `.3a` 推进。
+HS 私有 [WorkspaceMemoryGateway](../../interfaces/kernel-abi/workspace-memory-gateway-v6.0.md)
 的 Decommit 使用新 OperationId 和 exact 页范围，允许跨原 Preserve source；Prepare 在原
 journal 固定范围锁，Commit 须等 SoS 完成关闭后才清零并返还。源 owner 全部释放后成为
 Released，部分剩余则保留原 request；新 Commit 可占用洞。Release 绑定原 Committed

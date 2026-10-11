@@ -1548,7 +1548,9 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
                         .map_err(|_| KernelCallError::NonCanonicalSuccess)?
                         .terminal_reply();
                 }
-                MemoryOperationState::Released => return Err(KernelCallError::NonCanonicalSuccess),
+                MemoryOperationState::Released | MemoryOperationState::Sealed => {
+                    return Err(KernelCallError::NonCanonicalSuccess)
+                }
                 MemoryOperationState::Acknowledged => {
                     return Err(KernelCallError::NonCanonicalSuccess)
                 }

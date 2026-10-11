@@ -7,7 +7,7 @@
 
 | 子目录 | 内容 |
 |---|---|
-| `kernel-abi/` | VU→VS 陷入 ABI：[Native v15.0](kernel-abi/native-abi-v15.0.md)；HiveBase→SoS 首次执行状态：`kernel-bootstrap-abi-v1.1.md`；formal resident私有wire：`boot-resident-gateway-v1.1.md`；运行期工作空间事务：[WorkspaceMemoryGateway v5.0](kernel-abi/workspace-memory-gateway-v5.0.md)。各revision domain分离 |
+| `kernel-abi/` | VU→VS 陷入 ABI：[Native v15.0](kernel-abi/native-abi-v15.0.md)；HiveBase→SoS 首次执行状态：`kernel-bootstrap-abi-v1.1.md`；formal resident私有wire：`boot-resident-gateway-v1.1.md`；运行期工作空间事务：[WorkspaceMemoryGateway v6.0](kernel-abi/workspace-memory-gateway-v6.0.md)。各revision domain分离 |
 | `service-protocols/` | 服务间 IPC 协议；RandomInterface v1.1已定稿，VFS/Identity/Credential等继续按各自状态推进；目标以versioned interface schema表达，见 `architecture/kernel/ipc.md` §2.16.5 |
 | `executable-formats/` | ScriptOS Native ELF / WASM 执行格式的定量编码（待建；语义见 `architecture/execution/`） |
 | `storage-formats/` | [ordinary内容依赖表v1.0](storage-formats/package-content-requirements-v1.0.md)、[服务依赖表v1.0](storage-formats/package-service-requirements-v1.0.md)、[接口契约v1.0](storage-formats/interface-contract-v1.0.md)、[完整manifest v2.0](storage-formats/package-manifest-v2.0.md)；持久化格式；BootService bundle v1.1 内层已固定，raw store/slot 外层继续按各自规格状态执行 |

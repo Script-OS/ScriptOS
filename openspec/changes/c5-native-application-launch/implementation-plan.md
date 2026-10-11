@@ -98,6 +98,8 @@ Window/Related/Workspace/Action/LoadPlan 的 producer、importer 和摘要 domai
 
 下一原2.1y.3a按[实际source与运行时接线](design.md#f1f2-ordinary-source-与运行时接线)联合实施。现有Package窗口读取只产生私有bytes，原CollectedAssembly不持object-page/backing lease；MM boot requester也不提供ordinary target layout。原Package source producer、assembler instance/LaunchOperation、MM registry operation及kernel control/AS/view custody各保留自身真值，创建从实际current MM和原Reply/Invocation取认证；真实Begin/Query/Cancel先核source lifetime和单次结算，再推进materialization/Start/current/pager/Ready/exit。原1.6有限合同已获独立v246 source复审：12项合同门、18处实际anchor及654源map稳定通过，报告 `target/evidence/root-f1-boot-issuer-joint-review-v246/ordinary-source-runtime-contract-review.json`，257376 bytes / `4018353c78147768950a7446f67cb4c0e3d6815ad603dead5e44236443d8d120`；本AS borrow/scrub先于root-ASID，唯一AS handle须由原producer实际交付。具体wire与machine hard cut归首个适用实施片，当前产品与ABI15保持；实际2.1y.2/.3/.3a及完整F1/F2/E2/M1未完成。
 
+原 `.3a.1` 的 HS v6 CacheResident/Seal/Sealed backend 先沿原 journal/FrameLedger 实现并作有限 Host/同源 Native 原预算验证，见[有限 backend 证据](evidence/20261011-f1-source-cache-backend.md)。它不计 Preserve，只有实际物化后计 resident；全范围预检后撤写，重放保持 sealed permissions/lease，真实释放后才结算。该私有底座仍不产生 Package source/typed transfer 或 MM creator wire，不关闭 `.3a` 的真实 source/Guest 门。
+
 | 项目 | 合同 |
 |---|---|
 | 前置 | F1、B2的SYSTEM assembler/Package/raw；normal消费另需B3/B4 |

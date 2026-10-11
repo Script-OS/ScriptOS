@@ -22,6 +22,17 @@ impl WorkspaceMemoryDataPlane for NoMaterialization {
     ) -> Result<(), WorkspaceMemoryError> {
         panic!("invalid/non-materialize request reached physical data plane")
     }
+    fn preflight_sealed(
+        &self,
+        _: usize,
+        _: &WorkspaceFrameLease,
+        _: bool,
+    ) -> Result<(), WorkspaceMemoryError> {
+        panic!("private-only data plane used for sealed cache")
+    }
+    fn commit_seal(&mut self, _: usize, _: &WorkspaceFrameLease, _: bool) {
+        panic!("private-only data plane sealed cache")
+    }
     fn commit_materialize(&mut self, _: usize, _: &WorkspaceFrameLease, _: usize, _: bool) {
         panic!("invalid/non-materialize request published backing")
     }
@@ -1299,6 +1310,17 @@ fn materialized_pages_are_not_charged_again_as_future_resident_demand() {
         ) -> Result<(), WorkspaceMemoryError> {
             Ok(())
         }
+        fn preflight_sealed(
+            &self,
+            _: usize,
+            _: &WorkspaceFrameLease,
+            _: bool,
+        ) -> Result<(), WorkspaceMemoryError> {
+            panic!("private-only data plane used for sealed cache")
+        }
+        fn commit_seal(&mut self, _: usize, _: &WorkspaceFrameLease, _: bool) {
+            panic!("private-only data plane sealed cache")
+        }
         fn commit_materialize(&mut self, _: usize, _: &WorkspaceFrameLease, _: usize, _: bool) {
             self.0 += 1;
         }
@@ -1397,6 +1419,17 @@ impl WorkspaceMemoryDataPlane for ReleaseData {
         } else {
             Ok(())
         }
+    }
+    fn preflight_sealed(
+        &self,
+        _: usize,
+        _: &WorkspaceFrameLease,
+        _: bool,
+    ) -> Result<(), WorkspaceMemoryError> {
+        panic!("private-only data plane used for sealed cache")
+    }
+    fn commit_seal(&mut self, _: usize, _: &WorkspaceFrameLease, _: bool) {
+        panic!("private-only data plane sealed cache")
     }
     fn commit_materialize(&mut self, _: usize, _: &WorkspaceFrameLease, _: usize, _: bool) {}
     fn commit_release(
@@ -2362,4 +2395,334 @@ fn disjoint_decommits_of_one_source_can_commit_in_either_order() {
         assert_eq!(j.usage().preserve_pages, 0);
         assert_eq!(ledger.stats().live_workspace_frames, 0);
     }
+}
+
+#[derive(Default)]
+struct CacheData {
+    leaves: [Option<(u64, WorkspaceExtentAccess)>; 8],
+    fail_slot: Option<usize>,
+    writes: usize,
+    seals: usize,
+    releases: usize,
+}
+
+impl WorkspaceMemoryDataPlane for CacheData {
+    fn preflight(
+        &self,
+        slot: usize,
+        lease: &WorkspaceFrameLease,
+        mapped: bool,
+    ) -> Result<(), WorkspaceMemoryError> {
+        let expected = mapped.then_some((lease.epoch(), WorkspaceExtentAccess::Mutable));
+        if self.fail_slot == Some(slot) || self.leaves[slot] != expected {
+            return Err(WorkspaceMemoryError::LedgerInvariant);
+        }
+        Ok(())
+    }
+    fn preflight_sealed(
+        &self,
+        slot: usize,
+        lease: &WorkspaceFrameLease,
+        execute: bool,
+    ) -> Result<(), WorkspaceMemoryError> {
+        if self.fail_slot == Some(slot)
+            || self.leaves[slot] != Some((lease.epoch(), WorkspaceExtentAccess::Sealed { execute }))
+        {
+            return Err(WorkspaceMemoryError::LedgerInvariant);
+        }
+        Ok(())
+    }
+    fn commit_materialize(
+        &mut self,
+        slot: usize,
+        lease: &WorkspaceFrameLease,
+        _: usize,
+        mapped: bool,
+    ) {
+        self.preflight(slot, lease, mapped).unwrap();
+        self.leaves[slot] = Some((lease.epoch(), WorkspaceExtentAccess::Mutable));
+        self.writes += 1;
+    }
+    fn commit_seal(&mut self, slot: usize, lease: &WorkspaceFrameLease, execute: bool) {
+        self.preflight(slot, lease, true).unwrap();
+        self.leaves[slot] = Some((lease.epoch(), WorkspaceExtentAccess::Sealed { execute }));
+        self.seals += 1;
+    }
+    fn commit_release(
+        &mut self,
+        slot: usize,
+        lease: &WorkspaceFrameLease,
+        _: core::ops::Range<usize>,
+        mapped: bool,
+        retain: bool,
+        _: bool,
+    ) {
+        assert_eq!(self.leaves[slot].is_some(), mapped);
+        if mapped {
+            assert_eq!(self.leaves[slot].unwrap().0, lease.epoch());
+        }
+        if !retain {
+            self.leaves[slot] = None;
+        }
+        self.releases += 1;
+    }
+}
+
+fn cache_fixture(
+    pages: u64,
+) -> (
+    Journal,
+    FrameLedger,
+    MemoryOperationRequest,
+    MemoryOperationRequest,
+) {
+    let (mut journal, mut ledger) = journal();
+    journal.binding.as_mut().unwrap().limits.preserve_pages = 0;
+    let parent = request(
+        1,
+        workspace(3, 1),
+        MemoryObjectIdentity {
+            slot: 1,
+            generation: 1,
+        },
+        MappingIdentity { id: 1, epoch: 1 },
+        0,
+        pages,
+        MemoryMethod::VirtualReserve {
+            guard_low_pages: 0,
+            guard_high_pages: 0,
+        },
+    );
+    journal.prepare(&mut ledger, parent).unwrap();
+    journal.commit(&ledger, parent).unwrap();
+    let cache = MemoryOperationRequest {
+        operation_id: 2,
+        method: MemoryMethod::CacheResident { execute: true },
+        ..parent
+    };
+    journal.prepare(&mut ledger, cache).unwrap();
+    journal.commit(&ledger, cache).unwrap();
+    (journal, ledger, parent, cache)
+}
+
+#[test]
+fn cache_resident_seal_and_release_preserve_exact_lease_without_preserve_charge() {
+    let (mut journal, mut ledger, parent, cache) = cache_fixture(2);
+    let mut data = CacheData::default();
+    assert_eq!(journal.usage().preserve_pages, 0);
+    assert_eq!(journal.usage().resident_pages, 0);
+    assert_eq!(ledger.stats().live_workspace_frames, 1);
+    let page = journal.materialize(&ledger, cache, 0, &mut data).unwrap();
+    assert_eq!(
+        journal.seal(&ledger, cache, &mut data),
+        Err(WorkspaceMemoryError::WrongState)
+    );
+    journal.materialize(&ledger, cache, 1, &mut data).unwrap();
+    assert_eq!(
+        journal.seal(&ledger, cache, &mut data).unwrap().state,
+        MemoryOperationState::Sealed
+    );
+    assert_eq!(data.writes, 2);
+    assert_eq!(data.seals, 1);
+    assert_eq!(
+        journal.prepare(&mut ledger, cache).unwrap().state,
+        MemoryOperationState::Sealed
+    );
+    assert_eq!(
+        journal.commit(&ledger, cache).unwrap().state,
+        MemoryOperationState::Sealed
+    );
+    assert_eq!(
+        journal.seal(&ledger, cache, &mut data).unwrap().state,
+        MemoryOperationState::Sealed
+    );
+    assert_eq!(
+        journal.materialize(&ledger, cache, 0, &mut data).unwrap(),
+        page
+    );
+    assert_eq!((data.writes, data.seals), (2, 1));
+    assert_eq!(
+        journal.acknowledge(&ledger, cache),
+        Err(WorkspaceMemoryError::WrongState)
+    );
+    assert_eq!(
+        journal.abort(&mut ledger, cache),
+        Err(WorkspaceMemoryError::WrongState)
+    );
+    assert_eq!(
+        journal.release(&mut ledger, parent, &mut data),
+        Err(WorkspaceMemoryError::WrongState)
+    );
+    let changed = MemoryOperationRequest {
+        method: MemoryMethod::CacheResident { execute: false },
+        ..cache
+    };
+    assert_eq!(
+        journal.seal(&ledger, changed, &mut data),
+        Err(WorkspaceMemoryError::Conflict)
+    );
+    assert_eq!(
+        journal
+            .release(&mut ledger, cache, &mut data)
+            .unwrap()
+            .state,
+        MemoryOperationState::Released
+    );
+    assert_eq!(journal.usage().resident_pages, 0);
+    assert_eq!(journal.usage().preserve_pages, 0);
+    assert_eq!(journal.usage().virtual_pages, 2);
+    assert_eq!(ledger.stats().live_workspace_frames, 0);
+    journal.release(&mut ledger, cache, &mut data).unwrap();
+    assert_eq!(data.releases, 1);
+    assert!(journal.materialize(&ledger, cache, 0, &mut data).is_err());
+    assert!(journal.seal(&ledger, cache, &mut data).is_err());
+    journal.release(&mut ledger, parent, &mut data).unwrap();
+    assert_eq!(journal.usage(), WorkspaceMemoryUsage::default());
+}
+
+#[test]
+fn cache_seal_preflights_all_extents_and_release_does_not_accept_writable_drift() {
+    let (mut journal, mut ledger, _, cache) = cache_fixture(513);
+    let mut data = CacheData::default();
+    for page in 0..513 {
+        journal
+            .materialize(&ledger, cache, page, &mut data)
+            .unwrap();
+    }
+    data.fail_slot = Some(1);
+    let before = journal.usage();
+    assert_eq!(
+        journal.seal(&ledger, cache, &mut data),
+        Err(WorkspaceMemoryError::LedgerInvariant)
+    );
+    assert_eq!(data.seals, 0);
+    assert_eq!(
+        journal.observe(cache).unwrap().state,
+        MemoryOperationState::Committed
+    );
+    assert_eq!(journal.usage(), before);
+    data.fail_slot = None;
+    journal.seal(&ledger, cache, &mut data).unwrap();
+    let sealed_second = data.leaves[1];
+    data.leaves[1] = Some((sealed_second.unwrap().0, WorkspaceExtentAccess::Mutable));
+    assert_eq!(
+        journal.release(&mut ledger, cache, &mut data),
+        Err(WorkspaceMemoryError::LedgerInvariant)
+    );
+    assert_eq!(data.releases, 0);
+    assert_eq!(journal.usage(), before);
+    assert_eq!(ledger.stats().live_workspace_frames, 2);
+    data.leaves[1] = sealed_second;
+    journal.release(&mut ledger, cache, &mut data).unwrap();
+    assert_eq!(data.releases, 2);
+    assert_eq!(journal.usage().resident_pages, 0);
+    assert_eq!(ledger.stats().live_workspace_frames, 0);
+}
+
+#[test]
+fn cache_whole_object_cannot_mix_with_private_preserve_or_decommit() {
+    let (mut journal, mut ledger, _, cache) = cache_fixture(2);
+    let usage = journal.usage();
+    let private = MemoryOperationRequest {
+        operation_id: 3,
+        method: MemoryMethod::PreserveCommit,
+        ..cache
+    };
+    assert_eq!(
+        journal.prepare(&mut ledger, private),
+        Err(WorkspaceMemoryError::Conflict)
+    );
+    let mut data = CacheData::default();
+    journal.materialize(&ledger, cache, 0, &mut data).unwrap();
+    let decommit = MemoryOperationRequest {
+        operation_id: 3,
+        range: PageRange {
+            base_page: 0,
+            page_count: 1,
+        },
+        method: MemoryMethod::Decommit,
+        ..cache
+    };
+    assert_eq!(
+        journal.prepare(&mut ledger, decommit),
+        Err(WorkspaceMemoryError::WrongState)
+    );
+    let duplicate = MemoryOperationRequest {
+        operation_id: 3,
+        ..cache
+    };
+    assert_eq!(
+        journal.prepare(&mut ledger, duplicate),
+        Err(WorkspaceMemoryError::Conflict)
+    );
+    assert_eq!(journal.usage().virtual_pages, usage.virtual_pages);
+    assert_eq!(journal.usage().preserve_pages, 0);
+    assert_eq!(journal.usage().resident_pages, 1);
+    assert_eq!(data.writes, 1);
+    assert_eq!(ledger.stats().live_workspace_frames, 1);
+}
+
+#[test]
+fn cache_parent_range_and_resident_admission_reject_before_claiming_frames() {
+    let (mut journal, mut ledger) = journal();
+    let parent = request(
+        1,
+        workspace(3, 1),
+        MemoryObjectIdentity {
+            slot: 1,
+            generation: 1,
+        },
+        MappingIdentity { id: 1, epoch: 1 },
+        0,
+        2,
+        MemoryMethod::VirtualReserve {
+            guard_low_pages: 0,
+            guard_high_pages: 0,
+        },
+    );
+    journal.prepare(&mut ledger, parent).unwrap();
+    journal.commit(&ledger, parent).unwrap();
+    let cache = MemoryOperationRequest {
+        operation_id: 2,
+        method: MemoryMethod::CacheResident { execute: false },
+        ..parent
+    };
+    for bad in [
+        MemoryOperationRequest {
+            range: PageRange {
+                base_page: 1,
+                page_count: 1,
+            },
+            ..cache
+        },
+        MemoryOperationRequest {
+            range: PageRange {
+                base_page: 0,
+                page_count: 1,
+            },
+            ..cache
+        },
+        MemoryOperationRequest {
+            mapping: MappingIdentity { id: 2, epoch: 1 },
+            ..cache
+        },
+    ] {
+        assert!(journal.prepare(&mut ledger, bad).is_err());
+        assert_eq!(ledger.stats().live_workspace_frames, 0);
+    }
+    journal.binding.as_mut().unwrap().limits.resident_pages = 1;
+    assert_eq!(
+        journal.prepare(&mut ledger, cache),
+        Err(WorkspaceMemoryError::Capacity)
+    );
+    assert_eq!(ledger.stats().live_workspace_frames, 0);
+    assert_eq!(journal.last_operation_id, 1);
+    assert_eq!(
+        journal.usage(),
+        WorkspaceMemoryUsage {
+            virtual_pages: 2,
+            preserve_pages: 0,
+            resident_pages: 0
+        }
+    );
 }

@@ -2695,10 +2695,14 @@ impl crate::boot_resident_gateway::BootResidentExchangeTransport for PreservePag
                 + sent.page_index() * crate::vm::PAGE_SIZE,
             lease_epoch: 5,
         };
-        *page = WorkspaceMemoryPage::materialized_response(sent, backing)
-            .unwrap()
-            .encode()
-            .unwrap();
+        *page = WorkspaceMemoryPage::materialized_response(
+            sent,
+            backing,
+            MemoryOperationState::Committed,
+        )
+        .unwrap()
+        .encode()
+        .unwrap();
         Ok(())
     }
 }

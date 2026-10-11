@@ -1194,9 +1194,9 @@ impl MemoryControlAuthority {
             AnonymousPhase::Prepared => match request.action {
                 // ACK and Release were handled before ordinary transaction recovery.
                 WorkspaceMemoryAction::Acknowledge => return Err(KernelStatus::WrongState),
-                WorkspaceMemoryAction::Materialize | WorkspaceMemoryAction::Release => {
-                    return Err(KernelStatus::InvalidDescriptor)
-                }
+                WorkspaceMemoryAction::Materialize
+                | WorkspaceMemoryAction::Release
+                | WorkspaceMemoryAction::Seal => return Err(KernelStatus::InvalidDescriptor),
                 WorkspaceMemoryAction::Observe | WorkspaceMemoryAction::Prepare => {
                     return op.observation()
                 }
