@@ -498,11 +498,37 @@ impl MachineFacetPolicyProfile {
 /// here. The semantic verifier still parses and validates it from authenticated bytes, then uses
 /// this profile only for the machine-owned behavior that cannot come from disk.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MachineSystemLaunchIssuerProfile {
+    pub workspace_id: u64,
+    pub workspace_generation: u32,
+    pub owner_role_id: u64,
+    pub kernel_abi_revision: u32,
+    pub execution_class: ExecutionClass,
+    pub child_ceiling: u32,
+    pub draft_ceiling: u32,
+    pub staged_ceiling: u32,
+}
+
+impl MachineSystemLaunchIssuerProfile {
+    pub const fn is_well_formed(self) -> bool {
+        self.workspace_id != 0
+            && self.workspace_generation != 0
+            && self.owner_role_id != 0
+            && self.kernel_abi_revision == crate::kernel_abi::KERNEL_ABI_REVISION
+            && matches!(self.execution_class, ExecutionClass::NativeRv64Integer)
+            && self.child_ceiling != 0
+            && self.draft_ceiling != 0
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MachineHandlePublicationProfile {
     None,
     Endpoint(&'static MachineEndpointPolicyProfile),
     MachineFacet(MachineFacetPolicyProfile),
     Device(MachineDevicePolicyProfile),
+    /// Independent machine approval; a signed source intent cannot supply this scope.
+    SystemLaunchIssuer(MachineSystemLaunchIssuerProfile),
     /// Exact-plan/index machine approval for an M1 SYSTEM peer import. This operation subset
     /// is hashed with the original profile; it is neither a provider publication nor an export.
     PeerEndpoint {
@@ -517,6 +543,7 @@ impl MachineHandlePublicationProfile {
             Self::Endpoint(profile) => profile.is_well_formed(),
             Self::MachineFacet(profile) => profile.is_well_formed(),
             Self::Device(profile) => profile.is_well_formed(),
+            Self::SystemLaunchIssuer(profile) => profile.is_well_formed(),
             Self::PeerEndpoint { operation_mask } => {
                 operation_mask != 0 && operation_mask & !511 == 0
             }
@@ -669,6 +696,7 @@ impl MachineBootRootProfile<'_> {
             return false;
         }
         let mut device_publications = 0usize;
+        let mut system_issuers = 0usize;
         let mut dma_capable_device_publications = 0usize;
         for (index, handle) in self.initial_handles.iter().copied().enumerate() {
             if !handle.is_well_formed()
@@ -679,6 +707,19 @@ impl MachineBootRootProfile<'_> {
                 )
             {
                 return false;
+            }
+            if let MachineHandlePublicationProfile::SystemLaunchIssuer(issuer) = handle.publication
+            {
+                system_issuers += 1;
+                if system_issuers > 1
+                    || issuer.owner_role_id != self.root_role_id
+                    || issuer.workspace_id != self.system_workspace_id
+                    || issuer.workspace_generation != self.workspace_generation
+                    || issuer.kernel_abi_revision != self.kernel_abi_revision
+                    || issuer.execution_class != self.execution_class
+                {
+                    return false;
+                }
             }
             if matches!(
                 handle.publication,
@@ -965,6 +1006,17 @@ impl<'profile> BootServiceSetPolicyProfile<'profile> {
                         hasher.update(&[4]);
                         hasher.update(&operation_mask.to_le_bytes());
                     }
+                    MachineHandlePublicationProfile::SystemLaunchIssuer(issuer) => {
+                        hasher.update(&[5]);
+                        hasher.update(&issuer.workspace_id.to_le_bytes());
+                        hasher.update(&issuer.workspace_generation.to_le_bytes());
+                        hasher.update(&issuer.owner_role_id.to_le_bytes());
+                        hasher.update(&issuer.kernel_abi_revision.to_le_bytes());
+                        hasher.update(&(issuer.execution_class as u16).to_le_bytes());
+                        hasher.update(&issuer.child_ceiling.to_le_bytes());
+                        hasher.update(&issuer.draft_ceiling.to_le_bytes());
+                        hasher.update(&issuer.staged_ceiling.to_le_bytes());
+                    }
                     MachineHandlePublicationProfile::Device(profile) => {
                         hasher.update(&[3]);
                         hasher.update(&profile.platform_resource_digest);
@@ -1163,6 +1215,20 @@ impl<'profile> M1WorkspaceBootPolicyProfile<'profile> {
             if root.pm_genesis != (index == 0)
                 || root.memory_handoff_recipient != (index == 1)
                 || (index >= 3 && root.direct_dependency_mask & (1 << 2) == 0)
+            {
+                return None;
+            }
+            let issuer_count = root
+                .initial_handles
+                .iter()
+                .filter(|handle| {
+                    matches!(
+                        handle.publication,
+                        MachineHandlePublicationProfile::SystemLaunchIssuer(_)
+                    )
+                })
+                .count();
+            if issuer_count != usize::from(system && expected[index] == M1BootEntryRole::Assembler)
             {
                 return None;
             }
@@ -2161,6 +2227,31 @@ mod tests {
         ];
         system_roots[3].initial_handles = &BLOCK_DEVICE_HANDLES;
         system_roots[4].initial_handles = &ENTROPY_DEVICE_HANDLES;
+        const ASSEMBLER_HANDLES: [MachineInitialHandlePolicy;
+            crate::system_boot::M1_SYSTEM_ASSEMBLER_INITIAL_HANDLE_COUNT] = {
+            let mut handles =
+                [HANDLES[0]; crate::system_boot::M1_SYSTEM_ASSEMBLER_INITIAL_HANDLE_COUNT];
+            let mut index = 0;
+            while index < handles.len() {
+                handles[index].handle_index = index as u32;
+                index += 1;
+            }
+            handles[5].publication = MachineHandlePublicationProfile::SystemLaunchIssuer(
+                MachineSystemLaunchIssuerProfile {
+                    workspace_id: 1,
+                    workspace_generation: 1,
+                    owner_role_id: 11,
+                    kernel_abi_revision: crate::kernel_abi::KERNEL_ABI_REVISION,
+                    execution_class: ExecutionClass::NativeRv64Integer,
+                    child_ceiling: 1,
+                    draft_ceiling: 2,
+                    staged_ceiling: 16,
+                },
+            );
+            handles
+        };
+        system_roots[8].initial_handles = &ASSEMBLER_HANDLES;
+        system_roots[8].initial_handle_count = ASSEMBLER_HANDLES.len() as u32;
         let mut normal_roots = [
             root(1, 0, true, false),
             root(2, 1, false, true),
@@ -2226,6 +2317,17 @@ mod tests {
         for (root, role) in reordered_roots.iter_mut().zip(reordered_ids) {
             root.root_role_id = role;
         }
+        const REORDERED_ASSEMBLER_HANDLES: [MachineInitialHandlePolicy;
+            crate::system_boot::M1_SYSTEM_ASSEMBLER_INITIAL_HANDLE_COUNT] = {
+            let mut handles = ASSEMBLER_HANDLES;
+            if let MachineHandlePublicationProfile::SystemLaunchIssuer(ref mut issuer) =
+                handles[5].publication
+            {
+                issuer.owner_role_id = 12;
+            }
+            handles
+        };
+        reordered_roots[8].initial_handles = &REORDERED_ASSEMBLER_HANDLES;
         let reordered_memory_roots: [MachineBootRootMemoryPolicy; 9] =
             core::array::from_fn(|index| MachineBootRootMemoryPolicy {
                 root_role_id: reordered_roots[index].root_role_id,
@@ -2510,9 +2612,9 @@ mod tests {
         assert_eq!(
             topology.policy_digest(),
             [
-                // The canonical synthetic topology binds each root's exact Native ABI 14.
-                208, 69, 194, 194, 253, 53, 37, 127, 174, 205, 212, 120, 74, 120, 45, 71, 113, 37,
-                228, 168, 222, 226, 86, 209, 232, 207, 152, 237, 17, 34, 122, 73,
+                // The canonical synthetic topology binds each root's exact current Native ABI.
+                138, 48, 210, 66, 36, 0, 60, 3, 111, 227, 93, 43, 237, 224, 47, 112, 226, 158, 242,
+                204, 223, 242, 104, 202, 228, 124, 181, 66, 68, 124, 111, 154,
             ]
         );
         assert_eq!(

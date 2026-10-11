@@ -779,6 +779,9 @@ impl ProductionBootGenerationState {
         Ok(unsafe { out.assume_init() })
     }
 
+    // Admission scratch is dead before the live transaction can enter rollback. Keep its
+    // frame separate from that later path under the fixed bootstrap stack budget.
+    #[inline(never)]
     pub(crate) fn begin_production_generation_into<'source, 'ledger, P>(
         &mut self,
         ledger: &'ledger mut BootGenerationLedger,
@@ -861,6 +864,8 @@ impl ProductionBootGenerationState {
     /// after the transaction, resident owner and handoff slot have passed exact admission.  The
     /// transaction is borrowed mutably, so a provider error or malformed response returns while
     /// preserving the same generation/source for exact retry.
+    // This stage's temporary handoff views must not extend the later rollback frame.
+    #[inline(never)]
     pub(crate) fn bind_production_generation(
         &mut self,
         transaction: &mut BootGenerationMaterialization<'_, '_>,
@@ -919,6 +924,7 @@ impl ProductionBootGenerationState {
     ///
     /// Frozen inventory is a later HiveBase terminal on the same ledger and is not performed here.
     #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
     pub(crate) fn commit_production_residents<
         const PROCESSES: usize,
         const THREADS: usize,
@@ -1133,6 +1139,7 @@ impl ProductionBootGenerationState {
     /// `start_production_mm`. The caller supplies a trusted BootMonotonic snapshot; this method
     /// does not read a timer.
     #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
     pub(crate) fn start_production_pm<
         const PROCESSES: usize,
         const THREADS: usize,
@@ -2669,6 +2676,8 @@ impl Drop for ProductionBootGenerationState {
 }
 
 /// Production-shaped Bound → Frozen client for the exact SourceReleasePending receipt.
+// Terminal SBH1 exchange pages must be released before any later bootstrap rollback call.
+#[inline(never)]
 pub(crate) fn freeze_production_inventory(
     ledger: &mut BootGenerationLedger,
     exchange: &mut impl BootPrivateBindExchange,
@@ -2712,6 +2721,8 @@ pub(crate) fn production_pm_start_deadline(
 
 /// Close one exact retired pre-Frozen generation. Provider loss or malformed correlation leaves
 /// the ledger at InventoryBound and returns the same materializer receipt for exact retry.
+// Keep the terminal exchange's page scratch out of the enclosing materialization frame.
+#[inline(never)]
 pub(crate) fn close_production_inventory_rollback(
     ledger: &mut BootGenerationLedger,
     rollback: BootMaterializerRollbackReceipt,

@@ -1,8 +1,8 @@
-//! ScriptOS Native kernel ABI revision 14 的线级契约。
+//! ScriptOS Native kernel ABI revision 15 的线级契约。
 //!
 //! 本模块只描述“位如何解释”，不放进程、调度、授权或 provider 策略。所有
 //! 来自非可信调用方的整数都必须先经过本模块定义的解码和保留位校验，不能
-//! 直接转成 Rust `enum`。完整寄存器语义见 `docs/interfaces/kernel-abi/native-abi-v14.0.md`。
+//! 直接转成 Rust `enum`。完整寄存器语义见 `docs/interfaces/kernel-abi/native-abi-v15.0.md`。
 
 use core::mem::{align_of, size_of};
 
@@ -11,7 +11,7 @@ use crate::byte_stream::{BYTE_SINK_OPERATION_WRITE, BYTE_SOURCE_OPERATION_READ};
 /// ScriptOS Native kernel ABI 的精确修订号。
 ///
 /// `StartCommit` 必须要求调用方和系统支持完全相同的值；不存在向后兼容范围。
-pub const KERNEL_ABI_REVISION: u32 = 14;
+pub const KERNEL_ABI_REVISION: u32 = 15;
 
 /// StartCommit success payload tag. Epoch and commit sequence are both nonzero.
 pub const START_COMMIT_OUTCOME_STARTED: u64 = 1;
@@ -311,9 +311,88 @@ pub const META_OPERATION_RESTRICT: OperationId = OperationId(0xffff_ff01);
 pub const META_OPERATION_DUPLICATE: OperationId = OperationId(0xffff_ff02);
 
 /// LaunchAuthority / StartPermit are kernel-intrinsic interfaces. Their operation numbers are
-/// part of Native ABI revision 13 and therefore live in the shared wire schema rather than in a
+/// part of Native ABI revision 15 and therefore live in the shared wire schema rather than in a
 /// kernel implementation module.
 pub const LAUNCH_AUTHORITY_OPERATION_START_PREPARE: OperationId = OperationId(1);
+/// Narrow a machine-approved SYSTEM issuer into one exact ordinary SYSTEM authority.
+pub const LAUNCH_AUTHORITY_OPERATION_NARROW_SYSTEM: OperationId = OperationId(2);
+pub const LAUNCH_AUTHORITY_RIGHT_NARROW_SYSTEM: u64 = 1;
+
+/// The issuer supplies workspace, exact ABI and execution class. These six words only narrow
+/// its target names, absolute deadline and per-child ceilings; they never approve a target.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SystemLaunchNarrowDescriptor {
+    pub assembly_revision: u64,
+    pub package_instance: u64,
+    pub deadline: AbsoluteDeadline,
+    pub draft_ceiling: u32,
+    pub staged_ceiling: u32,
+}
+
+impl SystemLaunchNarrowDescriptor {
+    pub fn from_words(words: &[u64]) -> Result<Self, KernelStatus> {
+        if words.len() != 6
+            || words[0] == 0
+            || words[1] == 0
+            || words[2] == 0
+            || words[3] == 0
+            || words[3] > u32::MAX as u64
+            || words[4] == 0
+            || words[4] > u32::MAX as u64
+            || words[5] > u32::MAX as u64
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let deadline = AbsoluteDeadline::new(words[2], words[3] as u32);
+        if !deadline.is_well_formed() {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        Ok(Self {
+            assembly_revision: words[0],
+            package_instance: words[1],
+            deadline,
+            draft_ceiling: words[4] as u32,
+            staged_ceiling: words[5] as u32,
+        })
+    }
+
+    pub const fn words(self) -> [u64; 6] {
+        [
+            self.assembly_revision,
+            self.package_instance,
+            self.deadline.ticks,
+            self.deadline.clock_epoch as u64,
+            self.draft_ceiling as u64,
+            self.staged_ceiling as u64,
+        ]
+    }
+
+    /// Canonical immutable Buffer body: one current header, six words, no context or attachments.
+    pub fn encode_buffer_descriptor(self) -> Result<[u8; 80], KernelStatus> {
+        Self::from_words(&self.words())?;
+        let header = InvocationDescriptorHeader {
+            abi_revision: KERNEL_ABI_REVISION,
+            header_bytes: InvocationDescriptorHeader::BYTE_LEN as u16,
+            flags: 0,
+            word_count: 6,
+            attachment_count: 0,
+            words_offset: InvocationDescriptorHeader::BYTE_LEN as u32,
+            attachments_offset: 0,
+            total_bytes: 80,
+            context_handle_low: 0,
+            context_handle_high: 0,
+        };
+        let mut bytes = [0; 80];
+        bytes[..InvocationDescriptorHeader::BYTE_LEN].copy_from_slice(&header.to_le_bytes());
+        for (chunk, word) in bytes[InvocationDescriptorHeader::BYTE_LEN..]
+            .chunks_exact_mut(8)
+            .zip(self.words())
+        {
+            chunk.copy_from_slice(&word.to_le_bytes());
+        }
+        Ok(bytes)
+    }
+}
 pub const START_PERMIT_OPERATION_STAGE_HANDLES: OperationId = OperationId(1);
 pub const START_PERMIT_OPERATION_COMMIT: OperationId = OperationId(2);
 /// Stage the exact Prepared target Process's ProcessSelf observation grant through an immutable Buffer descriptor.
@@ -3183,6 +3262,15 @@ fn decode_cap_invoke(words: [u64; 7]) -> Result<DecodedKernelRequest, KernelStat
         {
             return Err(KernelStatus::InvalidDescriptor);
         }
+        (HandleType::LaunchAuthority, LAUNCH_AUTHORITY_OPERATION_NARROW_SYSTEM)
+            if control.mode() != InvokeMode::Blocking
+                || control.inline_count() != 0
+                || control.attachment_count() != 0
+                || deadline != AbsoluteDeadline::new(0, 0)
+                || descriptor == RawHandle::INVALID =>
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
         (HandleType::StartPermit, START_PERMIT_OPERATION_STAGE_HANDLES)
             if control.mode() != InvokeMode::Blocking
                 || control.inline_count() != 0
@@ -4222,6 +4310,107 @@ mod tests {
                 descriptor: RawHandle::INVALID,
             }))
         );
+    }
+
+    #[test]
+    fn system_narrow_descriptor_and_wire_are_exact() {
+        let valid = [7, 9, 100, 3, 2, 0];
+        assert_eq!(
+            SystemLaunchNarrowDescriptor::from_words(&valid)
+                .unwrap()
+                .words(),
+            valid
+        );
+        let bytes = SystemLaunchNarrowDescriptor::from_words(&valid)
+            .unwrap()
+            .encode_buffer_descriptor()
+            .unwrap();
+        let header = InvocationDescriptorHeader::from_le_bytes(bytes[..32].try_into().unwrap());
+        assert!(header.has_valid_fixed_fields());
+        assert_eq!(
+            (
+                header.flags,
+                header.word_count,
+                header.attachment_count,
+                header.words_offset,
+                header.attachments_offset,
+                header.total_bytes
+            ),
+            (0, 6, 0, 32, 0, 80)
+        );
+        assert_eq!(header.delegation_parent(), None);
+        assert_eq!(header.own_guard(), None);
+        for (chunk, word) in bytes[32..].chunks_exact(8).zip(valid) {
+            assert_eq!(u64::from_le_bytes(chunk.try_into().unwrap()), word);
+        }
+        for index in [0, 1, 2, 3, 4] {
+            let mut words = valid;
+            words[index] = 0;
+            assert_eq!(
+                SystemLaunchNarrowDescriptor::from_words(&words),
+                Err(KernelStatus::InvalidDescriptor)
+            );
+        }
+        for index in [3, 4, 5] {
+            let mut words = valid;
+            words[index] = u32::MAX as u64 + 1;
+            assert_eq!(
+                SystemLaunchNarrowDescriptor::from_words(&words),
+                Err(KernelStatus::InvalidDescriptor)
+            );
+            words[index] = u32::MAX as u64;
+            assert!(SystemLaunchNarrowDescriptor::from_words(&words).is_ok());
+        }
+        assert!(SystemLaunchNarrowDescriptor::from_words(&valid[..5]).is_err());
+        assert!(SystemLaunchNarrowDescriptor::from_words(&[7, 9, 100, 3, 2, 0, 0]).is_err());
+        let issuer = RawHandle::new(5, 1, HandleType::LaunchAuthority).unwrap();
+        let descriptor = RawHandle::new(6, 1, HandleType::Buffer).unwrap();
+        let control = CapInvokeControl::new(
+            LAUNCH_AUTHORITY_OPERATION_NARROW_SYSTEM,
+            InvokeMode::Blocking,
+            0,
+            0,
+        )
+        .unwrap();
+        let canonical = [issuer.raw(), control.raw(), 0, 0, 0, 0, descriptor.raw()];
+        assert!(decode_request(
+            KernelCall::CapInvoke as u64,
+            TrapRequestWords { words: canonical }
+        )
+        .is_ok());
+        for index in 2..6 {
+            let mut words = canonical;
+            words[index] = 1;
+            assert_eq!(
+                decode_request(KernelCall::CapInvoke as u64, TrapRequestWords { words }),
+                Err(KernelStatus::InvalidDescriptor)
+            );
+        }
+        let mut missing = canonical;
+        missing[6] = 0;
+        assert!(decode_request(
+            KernelCall::CapInvoke as u64,
+            TrapRequestWords { words: missing }
+        )
+        .is_err());
+        for (mode, inline, attachments) in [
+            (InvokeMode::Start, 0, 0),
+            (InvokeMode::Blocking, 1, 0),
+            (InvokeMode::Blocking, 0, 1),
+        ] {
+            let mut words = canonical;
+            words[1] = CapInvokeControl::new(
+                LAUNCH_AUTHORITY_OPERATION_NARROW_SYSTEM,
+                mode,
+                inline,
+                attachments,
+            )
+            .unwrap()
+            .raw();
+            assert!(
+                decode_request(KernelCall::CapInvoke as u64, TrapRequestWords { words }).is_err()
+            );
+        }
     }
 
     #[test]

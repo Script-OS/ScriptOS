@@ -1659,7 +1659,16 @@ pub const ASSEMBLER_CLOCK_SLOT: u32 = 1;
 pub const ASSEMBLER_PACKAGE_CLIENT_SLOT: u32 = 2;
 pub const ASSEMBLER_RAW_CLIENT_SLOT: u32 = 3;
 pub const ASSEMBLER_MEMORY_CLIENT_SLOT: u32 = 4;
+/// The five common seed handles. NORMAL has no ordinary SYSTEM factory.
 pub const ASSEMBLER_INITIAL_HANDLE_COUNT: usize = 5;
+pub const ASSEMBLER_SYSTEM_ISSUER_SLOT: u32 = 5;
+pub const M1_SYSTEM_ASSEMBLER_INITIAL_HANDLE_COUNT: usize = 6;
+pub const fn m1_system_assembler_launch_issuer_handle() -> RawHandle {
+    match RawHandle::new(ASSEMBLER_SYSTEM_ISSUER_SLOT, BOOT_INITIAL_HANDLE_GENERATION, HandleType::LaunchAuthority) {
+        Some(handle) => handle,
+        None => panic!("the SYSTEM Assembler factory must be representable"),
+    }
+}
 pub const ASSEMBLER_GRANT_POLICY_REVISION: u32 = 8;
 pub const ASSEMBLER_PROCESS_SELF_RIGHTS: u64 =
     PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER | PROCESS_RIGHT_DESCRIBE_BOOT_CONTEXT;
@@ -1707,7 +1716,7 @@ pub const ASSEMBLER_RAW_OPERATIONS: [crate::kernel_abi::OperationId; 9] = [
 pub const ASSEMBLER_READY_CONTRACT_DOMAIN: &[u8] =
     b"ScriptOS Assembler Bootstrap ReadyContract v8\0";
 pub const M1_SYSTEM_ASSEMBLER_READY_CONTRACT_DOMAIN: &[u8] =
-    b"ScriptOS M1 SYSTEM Assembler Bootstrap ReadyContract v9\0";
+    b"ScriptOS M1 SYSTEM Assembler Bootstrap ReadyContract v11\0";
 
 pub const fn assembler_initial_handles() -> [RawHandle; ASSEMBLER_INITIAL_HANDLE_COUNT] {
     let kinds = [
@@ -1762,6 +1771,10 @@ pub fn m1_system_assembler_ready_contract_digest(profile: M1RawStoreRootBuildPro
     h.update(&common);
     h.update(&assembler.domain.raw().to_le_bytes());
     h.update(&assembler.operation_mask.to_le_bytes());
+    h.update(&crate::kernel_abi::KERNEL_ABI_REVISION.to_le_bytes());
+    h.update(&(M1_SYSTEM_ASSEMBLER_INITIAL_HANDLE_COUNT as u32).to_le_bytes());
+    h.update(&m1_system_assembler_launch_issuer_handle().raw().to_le_bytes());
+    h.update(&crate::kernel_abi::LAUNCH_AUTHORITY_RIGHT_NARROW_SYSTEM.to_le_bytes());
     *h.finalize().as_bytes()
 }
 

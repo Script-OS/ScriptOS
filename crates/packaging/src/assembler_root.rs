@@ -60,7 +60,8 @@ pub struct AssemblerRootArtifact {
     execution_context: Vec<u8>,
     initial_handle_plan: Vec<u8>,
     build_provenance_attestation: [u8; BUILD_PROVENANCE_BYTES],
-    machine_handles: [MachineInitialHandlePolicy; ASSEMBLER_INITIAL_HANDLE_COUNT],
+    machine_handles:
+        [MachineInitialHandlePolicy; shared::system_boot::M1_SYSTEM_ASSEMBLER_INITIAL_HANDLE_COUNT],
     bulk_profiles: [MachineBulkBufferWindowProfile; 2],
     mapping_indices: [u32; 2],
     catalog_binding: CatalogBinding,
@@ -223,13 +224,21 @@ fn build_assembler_root_objects(
         .ok_or(AssemblerRootBuildError::InvalidMachineProfile)?;
     let initial_handle_plan = encode_initial_handle_plan(
         ASSEMBLER_GRANT_POLICY_REVISION,
-        &machine::m1_assembler_initial_handle_intents(
-            m1_profile.is_none_or(|profile| profile.system()),
+        m1_profile.map_or(
+            machine::ASSEMBLER_INITIAL_HANDLE_INTENTS.as_slice(),
+            |profile| machine::m1_assembler_initial_handle_intents(profile.system()),
         ),
     )?;
     let machine_handles = machine::assembler_initial_handle_policies(
         boot_object_digest(BootObjectKind::InitialHandlePlan, &initial_handle_plan),
         m1_profile.is_none_or(|profile| profile.system()),
+        m1_profile.filter(|profile| profile.system()).map(|_| {
+            machine::assembler_system_issuer_profile(
+                policy.system_workspace_id,
+                policy.workspace_generation,
+                root_role_id,
+            )
+        }),
     )
     .ok_or(AssemblerRootBuildError::InvalidMachineProfile)?;
     let execution_context = encode_execution_context(BootExecutionContextPlan {
@@ -437,17 +446,42 @@ impl AssemblerRootArtifact {
             || plan.header().startup_abi_revision != ROOT_STARTUP_ABI_REVISION
             || plan.header().loader_policy_revision != ROOT_LOADER_POLICY_REVISION
             || Some(self.machine_handles)
-                != machine::assembler_initial_handle_policies(initial_handle_plan_digest, system)
+                != machine::assembler_initial_handle_policies(
+                    initial_handle_plan_digest,
+                    system,
+                    self.m1_build_profile
+                        .filter(|profile| profile.system())
+                        .map(|_| {
+                            machine::assembler_system_issuer_profile(
+                                context.system_workspace_id,
+                                context.workspace_generation,
+                                root_role_id,
+                            )
+                        }),
+                )
             || Some(self.bulk_profiles) != machine::assembler_bulk_profiles(catalog, raw)
         {
             return Err(AssemblerRootBuildError::InvalidMachineProfile);
         }
         if handles.header().grant_policy_revision != ASSEMBLER_GRANT_POLICY_REVISION
-            || handles.header().entry_count as usize != ASSEMBLER_INITIAL_HANDLE_COUNT
+            || handles.header().entry_count as usize
+                != if self
+                    .m1_build_profile
+                    .is_some_and(|profile| profile.system())
+                {
+                    shared::system_boot::M1_SYSTEM_ASSEMBLER_INITIAL_HANDLE_COUNT
+                } else {
+                    ASSEMBLER_INITIAL_HANDLE_COUNT
+                }
         {
             return Err(AssemblerRootBuildError::InvalidHandlePlan);
         }
-        for (index, expected) in machine::m1_assembler_initial_handle_intents(system)
+        for (index, expected) in self
+            .m1_build_profile
+            .map_or(
+                machine::ASSEMBLER_INITIAL_HANDLE_INTENTS.as_slice(),
+                |profile| machine::m1_assembler_initial_handle_intents(profile.system()),
+            )
             .iter()
             .enumerate()
         {
@@ -486,12 +520,12 @@ impl AssemblerRootArtifact {
             identity_policy_revision: context.identity_policy_revision,
             charge_policy_revision: context.charge_policy_revision,
             grant_policy_revision: ASSEMBLER_GRANT_POLICY_REVISION,
-            initial_handle_count: ASSEMBLER_INITIAL_HANDLE_COUNT as u32,
+            initial_handle_count: handles.header().entry_count,
             launch_timeout_ticks: machine::SYSTEM_ROOT_LAUNCH_TIMEOUT_TICKS,
             layout_window_start: machine::C3_LAYOUT_WINDOW_START,
             layout_window_end: machine::C3_LAYOUT_WINDOW_END,
             max_stack_random_padding: machine::C3_MAX_STACK_RANDOM_PADDING,
-            initial_handles: &self.machine_handles,
+            initial_handles: &self.machine_handles[..handles.header().entry_count as usize],
             driver_dma_windows: &[],
             bulk_buffer_windows: &self.bulk_profiles,
             entry_contract: self.entry_contract(),

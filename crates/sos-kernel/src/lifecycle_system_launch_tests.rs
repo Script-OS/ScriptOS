@@ -1,4 +1,4 @@
-// Internal mechanism tests; no machine-policy approval or Native issuer delivery is claimed.
+// Internal lifecycle/table mechanism tests; no machine-policy approval or Guest delivery is claimed.
 extern crate std;
 use super::tests::build_launch_unpublished_space;
 use super::*;
@@ -286,7 +286,7 @@ impl World {
         fact
     }
 
-    fn finalize(&mut self, fact: StartFact) -> CompletionRecord {
+    fn freeze(&mut self, fact: StartFact) -> ExitOperationId {
         let exit = ExitOperationId::new(fact.launch.raw()).unwrap();
         let mut waits: WaitCore<32, 4, 4> = WaitCore::new();
         waits
@@ -309,6 +309,19 @@ impl World {
             .unwrap();
         self.authority
             .commit_d90_exit_freeze(&mut self.fault, freeze, &mut Objects, &mut waits);
+        exit
+    }
+
+    fn finalize(&mut self, fact: StartFact) -> CompletionRecord {
+        let exit = self.freeze(fact);
+        self.finalize_frozen(fact, exit)
+    }
+
+    fn finalize_frozen(&mut self, fact: StartFact, exit: ExitOperationId) -> CompletionRecord {
+        let mut waits: WaitCore<32, 4, 4> = WaitCore::new();
+        waits
+            .bind_thread(ThreadKey::new(fact.thread.slot, fact.thread.generation).unwrap())
+            .unwrap();
         self.authority.begin_reclaim(fact.process, exit).unwrap();
         let reclaim = self
             .authority
@@ -392,6 +405,188 @@ fn close_permit(world: &mut World, table: &mut HandleTable<8>, prepared: Prepare
 }
 
 #[test]
+fn child_generic_alias_and_actual_move_use_gate_reject_before_table_mutation() {
+    use crate::capability::{
+        prepare_initial_handles, prepare_request_attachments, TransferRequest,
+    };
+    let mut world = World::new(9, 2, 1, 2);
+    let mut source = HandleTable::<8>::new();
+    let (raw, _) = world.derive(&mut source, 1);
+    let mut target = HandleTable::<4>::new();
+    let bounds = GrantBounds::new(Rights::NONE, Deadline::new(0, 0), 0, 0);
+    let snapshot = source.snapshot_id();
+    let target_snapshot = target.snapshot_id();
+    let before = world.authority.authorities;
+    assert_eq!(
+        source.close(raw, &mut Objects),
+        Err(KernelStatus::OperationDenied)
+    );
+    assert_eq!(
+        source.restrict(raw, bounds),
+        Err(KernelStatus::OperationDenied)
+    );
+    assert_eq!(
+        source.duplicate(raw, bounds, &mut Objects),
+        Err(KernelStatus::OperationDenied)
+    );
+    for (mode, expected) in [
+        (TransferMode::Delegate, KernelStatus::OperationDenied),
+        (TransferMode::DelegateExact, KernelStatus::InvalidDescriptor),
+        (TransferMode::Borrow, KernelStatus::InvalidDescriptor),
+    ] {
+        assert_eq!(
+            prepare_initial_handles(
+                &mut source,
+                &mut target,
+                &[TransferRequest {
+                    source: raw,
+                    mode,
+                    requested: bounds
+                }],
+                ObjectRef::new(HandleType::StartPermit, 15, 1).unwrap(),
+                &mut Objects
+            ),
+            Err(expected)
+        );
+        assert_eq!(source.snapshot_id(), snapshot);
+        assert_eq!(target.snapshot_id(), target_snapshot);
+    }
+    // The production ObjectAuthority rejects LA before the original grant/Clock gate.
+    // Mechanical Move reservations are not evidence of a Native cross-process transfer.
+    assert_eq!(
+        prepare_request_attachments(
+            &mut source,
+            &mut target,
+            &[TransferRequest {
+                source: raw,
+                mode: TransferMode::Move,
+                requested: bounds
+            }],
+            ObjectRef::new(HandleType::Invocation, 0, 1).unwrap(),
+            &mut crate::objects::ObjectAuthority::<0, 0>::new(),
+            Deadline::new(50, 3)
+        ),
+        Err(KernelStatus::WrongHandleType)
+    );
+    assert_eq!(source.snapshot_id(), snapshot);
+    assert_eq!(target.snapshot_id(), target_snapshot);
+    assert_eq!(world.authority.authorities, before);
+}
+
+#[test]
+fn owner_freeze_retires_mixed_child_and_stale_close_preserves_late_permit_debits() {
+    for staged in [false, true] {
+        let mut world = World::new(9, 2, 2, 1);
+        let owner = *world.roots.last().unwrap();
+        let descriptor = shared::kernel_abi::SystemLaunchNarrowDescriptor {
+            assembly_revision: 201,
+            package_instance: 301,
+            deadline: AbsoluteDeadline::new(90, 3),
+            draft_ceiling: 2,
+            staged_ceiling: 2,
+        };
+        let raw = world
+            .authority
+            .derive_system_launch_authority_for_process(
+                owner.process,
+                world.issuer,
+                descriptor,
+                Deadline::new(50, 3),
+            )
+            .unwrap();
+        let child = world
+            .authority
+            .handles(owner.process)
+            .unwrap()
+            .resolve(raw, HandleType::LaunchAuthority, Rights::NONE)
+            .unwrap()
+            .object;
+        let mut a_table = HandleTable::new();
+        let (a_prepared, a_permit, a_lease) = world.prepare(&mut a_table, child, 1);
+        let a = world.commit(&mut a_table, a_permit, a_lease);
+        let mut b_table = HandleTable::new();
+        let (space, _lease, words) = world.space(2, world.scope(1));
+        let b_prepared =
+            testutil::prepare_launch(&mut world.authority, &mut b_table, child, space, &words)
+                .unwrap();
+        let b_permit =
+            testutil::resolve_ref(&b_table, b_prepared.permit, HandleType::StartPermit).unwrap();
+        let b = testutil::resolve_ref(&b_table, b_prepared.process, HandleType::Process).unwrap();
+        if staged {
+            world.stage_self(&mut b_table, b_permit, 0).unwrap();
+        }
+        let snapshot = world
+            .authority
+            .handles(owner.process)
+            .unwrap()
+            .snapshot_id();
+        assert_eq!(
+            world
+                .authority
+                .close_local_system_launch_authority(owner.process, raw),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(
+            world
+                .authority
+                .handles(owner.process)
+                .unwrap()
+                .snapshot_id(),
+            snapshot
+        );
+        let exit = world.freeze(owner);
+        assert_eq!(world.usage(), (0, 0, u32::from(staged), true));
+        let authorities = world.authority.authorities;
+        let b_table_snapshot = b_table.snapshot_id();
+        let parent = match world.authority.permits[b_permit.slot as usize] {
+            PermitSlot::Prepared { system_parent, .. } => system_parent,
+            _ => panic!("B must remain Prepared"),
+        };
+        world
+            .authority
+            .close_local_system_launch_authority(owner.process, raw)
+            .unwrap();
+        assert_eq!(world.authority.authorities, authorities);
+        assert_eq!(b_table.snapshot_id(), b_table_snapshot);
+        assert!(matches!(world.authority.permits[b_permit.slot as usize],
+            PermitSlot::Prepared { authority, process, system_parent, .. }
+                if authority == child && process == b && system_parent == parent));
+        world.finalize_frozen(owner, exit);
+        // Reuse the old child slot. Late B/A settlement must only touch the original
+        // parent; the replacement authority stays unchanged.
+        let replacement = world
+            .authority
+            .mint_launch_authority(testutil::fixture_scope(1))
+            .unwrap();
+        assert_eq!(replacement.slot, child.slot);
+        assert_ne!(replacement.generation, child.generation);
+        let replacement_state = world.authority.authorities[replacement.slot as usize];
+        close_permit(&mut world, &mut b_table, b_prepared);
+        assert_eq!(world.usage(), (0, 0, 0, true));
+        world.authority.recycle_permits_of(b);
+        assert_eq!(world.usage(), (0, 1, 0, true));
+        close_permit(&mut world, &mut a_table, a_prepared);
+        world.finalize(a);
+        assert!(matches!(
+            world.authority.authorities[world.issuer.slot as usize],
+            LaunchAuthoritySlot::Vacant { .. }
+        ));
+        assert_eq!(
+            world.authority.authorities[replacement.slot as usize],
+            replacement_state
+        );
+        let before = world.authority.authorities;
+        world.authority.recycle_permits_of(b);
+        world
+            .authority
+            .preflight_owned_system_launch_close(world.roots[0].process, child)
+            .unwrap();
+        world.authority.commit_owned_system_launch_close(child);
+        assert_eq!(world.authority.authorities, before);
+    }
+}
+
+#[test]
 fn system9_child_slot_reuse_preserves_two_live_debits_until_real_d90() {
     let mut world = World::new(9, 2, 1, 1);
     let mut a_table = HandleTable::new();
@@ -415,7 +610,12 @@ fn system9_child_slot_reuse_preserves_two_live_debits_until_real_d90() {
         world.authority.retire_system_launch_child(a),
         Err(KernelStatus::StaleHandle)
     );
-    a_table.close(a_raw, &mut Objects).unwrap(); // Original ABI14 generic Close remains unchanged.
+    world
+        .authority
+        .preflight_owned_system_launch_close(world.owner(), a)
+        .unwrap();
+    assert_eq!(a_table.take_launch_authority_observation(a_raw).unwrap(), a);
+    world.authority.commit_owned_system_launch_close(a);
     close_permit(&mut world, &mut a_table, a_prepared);
     assert_eq!(world.usage(), (1, 0, 0, false));
     let a_completion = world.finalize(a_fact);
@@ -476,8 +676,6 @@ fn closing_max_epoch_owner_finalizes_before_late_target_without_losing_debit() {
     assert_eq!(world.usage(), (1, 0, 0, true));
     let owner = *world.roots.last().unwrap();
     world.finalize(owner);
-    assert_eq!(world.usage(), (1, 0, 0, true));
-    world.authority.retire_system_launch_child(child).unwrap();
     assert_eq!(world.usage(), (0, 0, 0, true));
     close_permit(&mut world, &mut table, prepared);
     world.finalize(target);

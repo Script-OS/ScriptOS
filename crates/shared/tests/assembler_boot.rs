@@ -11,7 +11,7 @@ use shared::memory_service::{
 use shared::system_boot::*;
 
 #[test]
-fn assembler_boot_contract_has_exact_five_consumer_handles() {
+fn assembler_boot_contract_keeps_five_common_handles_and_adds_the_system_issuer() {
     assert_eq!(ASSEMBLER_ENTRY_CONTRACT_ID.bytes(), *b"SOS.ASM.BOOT.v1!");
     assert_eq!(ASSEMBLER_ROOT_INDEX, 10);
     assert_eq!(QEMU_VIRT_M1_ROOT_ROLE_IDS[ASSEMBLER_ROOT_INDEX], 11);
@@ -22,7 +22,7 @@ fn assembler_boot_contract_has_exact_five_consumer_handles() {
     );
     assert_eq!(
         M1_SYSTEM_ASSEMBLER_READY_CONTRACT_DOMAIN,
-        b"ScriptOS M1 SYSTEM Assembler Bootstrap ReadyContract v9\0"
+        b"ScriptOS M1 SYSTEM Assembler Bootstrap ReadyContract v11\0"
     );
     assert_eq!(
         [
@@ -56,6 +56,17 @@ fn assembler_boot_contract_has_exact_five_consumer_handles() {
     );
     assert_eq!(ASSEMBLER_CLOCK_RIGHTS, CLOCK_RIGHT_READ_NOW);
     assert_eq!(ASSEMBLER_CLIENT_RIGHTS, ENDPOINT_RIGHT_INVOKE);
+    assert_eq!(M1_SYSTEM_ASSEMBLER_INITIAL_HANDLE_COUNT, handles.len() + 1);
+    let issuer = m1_system_assembler_launch_issuer_handle().decode().unwrap();
+    assert_eq!(
+        (issuer.slot, issuer.generation, issuer.kind),
+        (
+            5,
+            BOOT_INITIAL_HANDLE_GENERATION,
+            HandleType::LaunchAuthority
+        ),
+    );
+    assert_eq!(LAUNCH_AUTHORITY_RIGHT_NARROW_SYSTEM, 1);
     assert_eq!(
         ASSEMBLER_PACKAGE_OPERATIONS,
         [

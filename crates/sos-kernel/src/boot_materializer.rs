@@ -1601,6 +1601,23 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
             .checked_add(1)
             .ok_or(BootMaterializerError::NamespaceExhausted)?;
 
+        if root_index == 0 {
+            let required = self.blueprint.requirements.launch_authority_slots()
+                .ok_or(BootMaterializerError::AuthorityRejected(KernelStatus::ResourceExhausted))?;
+            lifecycle.preflight_boot_launch_authority_capacity(required)
+                .map_err(BootMaterializerError::AuthorityRejected)?;
+        }
+        let mut issuer_profile = None;
+        for handle_index in 0..root.blueprint.initial_handle_count as usize {
+            let approval = transaction.initial_handle_approval(root_index, handle_index)
+                .map_err(|_| BootMaterializerError::WrongTransaction)?;
+            if let Some(profile) = approval.system_issuer_profile() {
+                if issuer_profile.replace(profile).is_some() {
+                    return Err(BootMaterializerError::WrongRoot);
+                }
+            }
+        }
+
         // 从这一行起，materializer 已接管 exact Building AS；即使后续 authority
         // reserve 失败，也不把 AS 所有权退回给调用方，而是只允许整代 abort。
         self.root_address_spaces[root_index] = Some(address_space);
@@ -1634,6 +1651,16 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         self.root_contexts[root_index] = Some(context);
         self.root_launch_capacity[root_index].write(prepared);
         self.reserved_launch_count += 1;
+        if let Some(profile) = issuer_profile {
+            // The journal owns the root token before this additional reservation can fail.
+            let prepared = unsafe { self.root_launch_capacity[root_index].assume_init_mut() };
+            if let Err(status) = lifecycle.reserve_boot_system_launch_issuer_capacity(
+                prepared, profile.child_ceiling,
+            ) {
+                self.phase = BootMaterializerPhase::CapacityFailed;
+                return Err(BootMaterializerError::AuthorityRejected(status));
+            }
+        }
         if self.reserved_launch_count == self.blueprint.root_count as usize {
             debug_assert_eq!(self.owned_address_space_count, self.reserved_launch_count);
             self.phase = BootMaterializerPhase::CapacityOpen;
@@ -4010,6 +4037,13 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                             bounds,
                             invocations,
                         )?,
+                        BootHandleSourceKind::SystemLaunchIssuer => {
+                            let approval = transaction.initial_handle_approval(root_index, handle_index)
+                                .map_err(|_| BootMaterializerError::WrongTransaction)?;
+                            lifecycle.prepare_boot_system_issuer_handle(
+                                self.root_launch_draft(root_index)?, &approval, bounds,
+                            ).map_err(BootMaterializerError::AuthorityRejected)?
+                        }
                     };
                     self.initial_handle_objects[journal_index] = Some(prepared.object());
                     self.initial_handles[journal_index] = Some(prepared);
@@ -4764,7 +4798,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                             BootMaterializerError::AuthorityRejected(status) => status,
                             _ => KernelStatus::StalePermit,
                         }),
-                    HandleType::Process | HandleType::StartPermit => Ok(()),
+                    HandleType::Process | HandleType::StartPermit | HandleType::LaunchAuthority => Ok(()),
                     _ => Err(KernelStatus::WrongHandleType),
                 };
                 result.map_err(BootMaterializerError::AuthorityRejected)?;
@@ -7826,7 +7860,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                 {
                     if matches!(
                         prepared.object().kind,
-                        HandleType::Process | HandleType::StartPermit
+                        HandleType::Process | HandleType::StartPermit | HandleType::LaunchAuthority
                     ) {
                         lifecycle
                             .preflight_return_unstaged_boot_lifecycle_handle(draft, prepared)
@@ -7852,7 +7886,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                     continue;
                 };
                 match prepared.object().kind {
-                    HandleType::Process | HandleType::StartPermit => {
+                    HandleType::Process | HandleType::StartPermit | HandleType::LaunchAuthority => {
                         let draft =
                             unsafe { self.root_launch_drafts[root_index].assume_init_ref() };
                         lifecycle.commit_return_unstaged_boot_lifecycle_handle(draft, prepared);
@@ -7979,7 +8013,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                     )?;
                     continue;
                 }
-                HandleType::Process | HandleType::StartPermit => continue,
+                HandleType::Process | HandleType::StartPermit | HandleType::LaunchAuthority => continue,
                 _ => endpoints.current_revocation(object).map(|_| ()),
             };
             result.map_err(BootMaterializerError::AuthorityRejected)?;
@@ -11228,6 +11262,8 @@ fn hash_requirements(
     hasher.update(&requirements.root_address_spaces.to_le_bytes());
     hasher.update(&requirements.root_start_permits.to_le_bytes());
     hasher.update(&requirements.root_launch_authorities.to_le_bytes());
+    hasher.update(&requirements.system_issuer_authorities.to_le_bytes());
+    hasher.update(&requirements.ordinary_child_authorities.to_le_bytes());
     hasher.update(&requirements.mapping_records.to_le_bytes());
     hasher.update(&requirements.memory_objects.to_le_bytes());
     hasher.update(&requirements.initial_handle_slots.to_le_bytes());

@@ -1,5 +1,5 @@
 //! Internal F1 SYSTEM issuer accounting in the original LA table and launch permits.
-//! These trusted methods have no Native route or machine initial-capability producer yet.
+//! Machine-approved BootRoot factory delivery and exact one-level child accounting.
 
 use super::*;
 
@@ -23,6 +23,12 @@ pub(crate) struct SystemLaunchParent {
     revocation_epoch: u32,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct BootSystemIssuerReservation {
+    boot_generation: BootGenerationId,
+    role: RootRoleId,
+}
+
 impl<
         const P: usize,
         const T: usize,
@@ -34,6 +40,22 @@ impl<
         const V: usize,
     > StartCommitAuthority<P, T, Q, H, AS, A, PUB, V>
 {
+    pub(crate) fn preflight_boot_launch_authority_capacity(
+        &self,
+        required: u32,
+    ) -> Result<(), KernelStatus> {
+        let available = self
+            .authorities
+            .iter()
+            .filter(|slot| matches!(slot, LaunchAuthoritySlot::Vacant { .. }))
+            .count();
+        if usize::try_from(required).is_ok_and(|required| required <= available) {
+            Ok(())
+        } else {
+            Err(KernelStatus::ResourceExhausted)
+        }
+    }
+
     /// Attach capacity to the original move-only BootRoot reservation before any layout or
     /// publication. This is not machine policy approval and cannot mint a Prepared issuer.
     #[allow(dead_code)]
@@ -115,6 +137,169 @@ impl<
         }
     }
 
+    pub(super) fn preflight_boot_system_issuer_custody(
+        &self,
+        issuer: Option<ObjectRef>,
+        owner: ObjectRef,
+        boot_generation: BootGenerationId,
+        role: RootRoleId,
+    ) -> Result<(), KernelStatus> {
+        if self
+            .preflight_boot_system_issuer_reservation(issuer, owner, boot_generation, role)
+            .is_ok()
+        {
+            return Ok(());
+        }
+        let issuer = issuer.ok_or(KernelStatus::StalePermit)?;
+        let slot = self
+            .locate_system_launch_issuer(issuer)
+            .map_err(|_| KernelStatus::StalePermit)?;
+        if matches!(self.authorities[slot], LaunchAuthoritySlot::SystemIssuer {
+            boot_reservation: Some(found), scope, ..
+        } if found == (BootSystemIssuerReservation { boot_generation, role }) && scope.owner == owner)
+        {
+            Ok(())
+        } else {
+            Err(KernelStatus::StalePermit)
+        }
+    }
+
+    /// Only the protected source's exact machine approval may produce a Prepared factory.
+    pub(crate) fn prepare_boot_system_issuer_handle(
+        &mut self,
+        draft: &BootRootLaunchDraft,
+        approval: &crate::boot_generation::BootInitialHandleGrantApproval<'_>,
+        bounds: GrantBounds,
+    ) -> Result<PreparedBootInitialHandle, KernelStatus> {
+        self.validate_boot_launch_draft(draft)?;
+        let profile = approval
+            .system_issuer_profile()
+            .ok_or(KernelStatus::OperationDenied)?;
+        let intent = approval.intent();
+        if !profile.is_well_formed()
+            || intent.source_kind != shared::boot_root::BootHandleSourceKind::SystemLaunchIssuer
+            || approval.root_role() != draft.role
+            || profile.owner_role_id != draft.role.raw()
+            || profile.workspace_id != draft.context.workspace.workspace.raw()
+            || profile.workspace_generation != draft.context.workspace.generation
+            || bounds.rights.bits() != shared::kernel_abi::LAUNCH_AUTHORITY_RIGHT_NARROW_SYSTEM
+            || bounds.operation_budget_ceiling != 1
+            || bounds.delegation_depth != 0
+            || bounds.deadline.ticks == 0
+            || bounds.deadline.clock_epoch == 0
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let issuer = draft.system_issuer.ok_or(KernelStatus::OperationDenied)?;
+        self.preflight_boot_system_issuer_reservation(
+            Some(issuer),
+            draft.process,
+            draft.boot_generation,
+            draft.role,
+        )?;
+        if !matches!(self.authorities[issuer.slot as usize], LaunchAuthoritySlot::BootIssuerReserved {
+            child_budget, ..
+        } if child_budget == profile.child_ceiling)
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let prepared = PreparedBootInitialHandle::from_typed_producer(
+            intent.target_slot,
+            issuer,
+            GrantCeiling::new(
+                bounds,
+                RevocationStamp::new(object_revocation_authority(issuer)?, 0),
+            ),
+        )?;
+        self.authorities[issuer.slot as usize] = LaunchAuthoritySlot::SystemIssuer {
+            generation: issuer.generation,
+            boot_reservation: Some(BootSystemIssuerReservation {
+                boot_generation: draft.boot_generation,
+                role: draft.role,
+            }),
+            revocation_epoch: 0,
+            closing: false,
+            children: 0,
+            drafts_remaining: profile.draft_ceiling,
+            staged: 0,
+            scope: SystemLaunchIssuerScope {
+                owner: draft.process,
+                workspace: draft.context.workspace,
+                abi_revision: profile.kernel_abi_revision,
+                execution_class: profile.execution_class,
+                deadline: AbsoluteDeadline::new(bounds.deadline.ticks, bounds.deadline.clock_epoch),
+                child_budget: profile.child_ceiling,
+                draft_budget: profile.draft_ceiling,
+                resource_budget: profile.staged_ceiling,
+            },
+        };
+        Ok(prepared)
+    }
+
+    pub(super) fn preflight_return_boot_system_issuer(
+        &self,
+        draft: &BootRootLaunchDraft,
+        issuer: ObjectRef,
+    ) -> Result<(), KernelStatus> {
+        if draft.system_issuer != Some(issuer) {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let slot = self.locate_system_launch_issuer(issuer)?;
+        if matches!(self.authorities[slot], LaunchAuthoritySlot::SystemIssuer {
+            boot_reservation: Some(reservation), scope, revocation_epoch: 0,
+            closing: false, children: 0, staged: 0, drafts_remaining, ..
+        } if reservation.boot_generation == draft.boot_generation && reservation.role == draft.role
+            && scope.owner == draft.process && scope.workspace == draft.context.workspace
+            && drafts_remaining == scope.draft_budget)
+        {
+            Ok(())
+        } else {
+            Err(KernelStatus::OperationDenied)
+        }
+    }
+
+    pub(super) fn commit_return_boot_system_issuer(&mut self, issuer: ObjectRef) {
+        let LaunchAuthoritySlot::SystemIssuer {
+            boot_reservation: Some(reservation),
+            scope,
+            ..
+        } = self.authorities[issuer.slot as usize]
+        else {
+            unreachable!("typed producer return fixed the exact factory");
+        };
+        self.authorities[issuer.slot as usize] = LaunchAuthoritySlot::BootIssuerReserved {
+            generation: issuer.generation,
+            boot_generation: reservation.boot_generation,
+            role: reservation.role,
+            owner: scope.owner,
+            child_budget: scope.child_budget,
+        };
+    }
+
+    pub(crate) fn system_launch_issuer_revocation(
+        &self,
+        owner: ObjectRef,
+        issuer: ObjectRef,
+    ) -> Result<RevocationStamp, KernelStatus> {
+        let slot = self.locate_system_launch_issuer(issuer)?;
+        let LaunchAuthoritySlot::SystemIssuer {
+            scope,
+            revocation_epoch,
+            closing,
+            ..
+        } = self.authorities[slot]
+        else {
+            unreachable!();
+        };
+        if scope.owner != owner || closing {
+            return Err(KernelStatus::OperationDenied);
+        }
+        Ok(RevocationStamp::new(
+            object_revocation_authority(issuer)?,
+            u64::from(revocation_epoch),
+        ))
+    }
+
     /// The original whole-root StartFailed preflight has already fixed this reservation.
     pub(super) fn commit_boot_system_issuer_reservation_cancel(
         &mut self,
@@ -183,6 +368,7 @@ impl<
         };
         self.authorities[slot] = LaunchAuthoritySlot::SystemIssuer {
             generation: next_generation,
+            boot_reservation: None,
             revocation_epoch: 0,
             closing: false,
             children: 0,
@@ -204,6 +390,83 @@ impl<
         requested: LaunchAuthorityScope,
         now: Deadline,
     ) -> Result<RawHandle, KernelStatus> {
+        let (parent_slot, slot, next_generation, revocation_epoch) = self
+            .preflight_system_launch_derivation(
+                caller,
+                issuer,
+                requested,
+                now,
+                table.available(),
+            )?;
+        let child = self.commit_system_launch_derivation(
+            parent_slot,
+            slot,
+            next_generation,
+            revocation_epoch,
+            issuer,
+            requested,
+        );
+        Ok(install_kernel_handle(table, child)
+            .expect("same-gate result capacity preflight reserved this child handle"))
+    }
+
+    pub(crate) fn derive_system_launch_authority_for_process(
+        &mut self,
+        caller: ObjectRef,
+        issuer: ObjectRef,
+        descriptor: shared::kernel_abi::SystemLaunchNarrowDescriptor,
+        now: Deadline,
+    ) -> Result<RawHandle, KernelStatus> {
+        let process_slot = self.locate_process(caller)?;
+        let parent_slot = self.locate_system_launch_issuer(issuer)?;
+        let LaunchAuthoritySlot::SystemIssuer { scope, .. } = self.authorities[parent_slot] else {
+            unreachable!();
+        };
+        let requested = LaunchAuthorityScope {
+            issuer: IssuerClass::Assembler,
+            subject: ExecutionSubject::System {
+                assembly: AssemblyRevision::new(descriptor.assembly_revision)
+                    .ok_or(KernelStatus::InvalidDescriptor)?,
+                package_instance: PackageInstanceId::new(descriptor.package_instance)
+                    .ok_or(KernelStatus::InvalidDescriptor)?,
+            },
+            workspace: scope.workspace,
+            abi_revision: scope.abi_revision,
+            execution_class: scope.execution_class,
+            deadline: descriptor.deadline,
+            draft_budget: descriptor.draft_ceiling,
+            resource_budget: descriptor.staged_ceiling,
+        };
+        let (parent_slot, slot, next_generation, revocation_epoch) = self
+            .preflight_system_launch_derivation(
+                caller,
+                issuer,
+                requested,
+                now,
+                self.publication.handles(process_slot).available(),
+            )?;
+        let child = self.commit_system_launch_derivation(
+            parent_slot,
+            slot,
+            next_generation,
+            revocation_epoch,
+            issuer,
+            requested,
+        );
+        Ok(
+            install_kernel_handle(self.publication.handles_mut(process_slot), child)
+                .expect("same-gate child result preflight fixed the original table"),
+        )
+    }
+
+    fn preflight_system_launch_derivation(
+        &self,
+        caller: ObjectRef,
+        issuer: ObjectRef,
+        requested: LaunchAuthorityScope,
+        now: Deadline,
+        available_handles: usize,
+    ) -> Result<(usize, usize, u32, u32), KernelStatus> {
         let parent_slot = self.locate_system_launch_issuer(issuer)?;
         let LaunchAuthoritySlot::SystemIssuer {
             scope,
@@ -247,7 +510,7 @@ impl<
         if children >= scope.child_budget {
             return Err(KernelStatus::ResourceExhausted);
         }
-        if table.available() == 0 {
+        if available_handles == 0 {
             return Err(KernelStatus::HandleTableFull);
         }
         let slot = self
@@ -258,6 +521,18 @@ impl<
         let LaunchAuthoritySlot::Vacant { next_generation } = self.authorities[slot] else {
             unreachable!();
         };
+        Ok((parent_slot, slot, next_generation, revocation_epoch))
+    }
+
+    fn commit_system_launch_derivation(
+        &mut self,
+        parent_slot: usize,
+        slot: usize,
+        next_generation: u32,
+        revocation_epoch: u32,
+        issuer: ObjectRef,
+        requested: LaunchAuthorityScope,
+    ) -> ObjectRef {
         let child = ObjectRef::new(HandleType::LaunchAuthority, slot as u32, next_generation)
             .expect("original authority generation is nonzero");
         self.authorities[slot] = LaunchAuthoritySlot::Occupied {
@@ -277,8 +552,7 @@ impl<
             unreachable!();
         };
         *children += 1;
-        Ok(install_kernel_handle(table, child)
-            .expect("same-gate result capacity preflight reserved this child handle"))
+        child
     }
 
     fn locate_system_launch_issuer(&self, issuer: ObjectRef) -> Result<usize, KernelStatus> {
@@ -441,7 +715,7 @@ impl<
         self.finish_system_launch_issuer(slot);
     }
 
-    /// Internal typed retirement only; no existing Native MetaClose route is changed.
+    /// Active Close requires all Prepared/staging obligations to have completed.
     #[allow(dead_code)]
     pub(crate) fn retire_system_launch_child(
         &mut self,
@@ -495,6 +769,146 @@ impl<
                 }
             }
         }
+        for slot in 0..A {
+            let LaunchAuthoritySlot::Occupied {
+                generation,
+                system_parent: Some(parent),
+                ..
+            } = self.authorities[slot]
+            else {
+                continue;
+            };
+            let Ok(parent_slot) = self.locate_system_launch_issuer(parent.issuer) else {
+                continue;
+            };
+            if !matches!(self.authorities[parent_slot], LaunchAuthoritySlot::SystemIssuer { scope, .. } if scope.owner == owner)
+            {
+                continue;
+            }
+            let child =
+                ObjectRef::new(HandleType::LaunchAuthority, slot as u32, generation).unwrap();
+            // Owner termination ends authorization. Each Prepared/Consumed/Aborted permit
+            // retains its original parent debit independently of this child generation.
+            self.revoke_launch_authority(child)
+                .expect("owner freeze fixed the original child");
+        }
+        // A published root's association is custody, not an outstanding target debit. The
+        // issuer may already have been closed and its slot reused; clear only the root link.
+        for permit in &self.permits {
+            if let PermitSlot::Consumed {
+                fact, authority, ..
+            } = *permit
+            {
+                if fact.process == owner
+                    && matches!(fact.issuer, PermitIssuer::BootServiceSet { .. })
+                {
+                    if let LaunchAuthoritySlot::Occupied {
+                        generation,
+                        boot_system_issuer,
+                        ..
+                    } = &mut self.authorities[authority.slot as usize]
+                    {
+                        if *generation == authority.generation {
+                            *boot_system_issuer = None;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    pub(super) fn preflight_owned_system_launch_close(
+        &self,
+        _owner: ObjectRef,
+        object: ObjectRef,
+    ) -> Result<(), KernelStatus> {
+        self.preflight_system_launch_final_release(object)?;
+        if let LaunchAuthoritySlot::Occupied {
+            generation,
+            system_parent: Some(_),
+            staged,
+            ..
+        } = self.authorities[object.slot as usize]
+        {
+            if generation == object.generation && (staged != 0
+                || self.permits.iter().any(|permit|
+                    matches!(permit, PermitSlot::Prepared { authority, .. } if *authority == object)))
+            {
+                return Err(KernelStatus::OperationDenied);
+            }
+        }
+        Ok(())
+    }
+
+    /// D90 retires the sole local authority observation without waiting for another
+    /// coordinator. Its permits retain all target debit until their own terminal settlement.
+    pub(super) fn preflight_system_launch_final_release(
+        &self,
+        object: ObjectRef,
+    ) -> Result<(), KernelStatus> {
+        locate_kind(object, HandleType::LaunchAuthority, A)?;
+        match self.authorities[object.slot as usize] {
+            LaunchAuthoritySlot::SystemIssuer { generation, .. }
+                if generation == object.generation =>
+            {
+                Ok(())
+            }
+            LaunchAuthoritySlot::Occupied {
+                generation,
+                system_parent: Some(_),
+                ..
+            } if generation == object.generation => Ok(()),
+            LaunchAuthoritySlot::Occupied { generation, .. }
+            | LaunchAuthoritySlot::SystemIssuer { generation, .. }
+            | LaunchAuthoritySlot::BootReserved { generation, .. }
+            | LaunchAuthoritySlot::BootIssuerReserved { generation, .. }
+                if generation == object.generation =>
+            {
+                Err(KernelStatus::OperationDenied)
+            }
+            _ => Ok(()), // A stale local observation cannot act on a reused authority slot.
+        }
+    }
+
+    pub(super) fn commit_owned_system_launch_close(&mut self, object: ObjectRef) {
+        match self.authorities[object.slot as usize] {
+            LaunchAuthoritySlot::SystemIssuer { generation, .. }
+                if generation == object.generation =>
+            {
+                self.close_system_launch_issuer(object)
+                    .expect("typed close fixed the exact issuer");
+            }
+            LaunchAuthoritySlot::Occupied {
+                generation,
+                system_parent: Some(_),
+                ..
+            } if generation == object.generation => {
+                self.revoke_launch_authority(object)
+                    .expect("typed final release fixed the exact child generation");
+            }
+            _ => {}
+        }
+    }
+
+    pub(crate) fn close_local_system_launch_authority(
+        &mut self,
+        owner: ObjectRef,
+        handle: RawHandle,
+    ) -> Result<(), KernelStatus> {
+        let slot = self.locate_process(owner)?;
+        let object = self
+            .publication
+            .handles(slot)
+            .resolve(handle, HandleType::LaunchAuthority, Rights::NONE)?
+            .object;
+        self.preflight_owned_system_launch_close(owner, object)?;
+        let released = self
+            .publication
+            .handles_mut(slot)
+            .take_launch_authority_observation(handle)?;
+        assert_eq!(released, object);
+        self.commit_owned_system_launch_close(object);
+        Ok(())
     }
 
     pub(super) fn set_system_launch_issuer_epoch(

@@ -401,7 +401,7 @@ fn current_machine_provisioned_catalog_uses_the_real_native_heap() {
     assert_eq!(historical.committed, explicit.committed);
     assert_eq!(checked.live, 3);
     assert_eq!(checked.allocations, 53);
-    assert_eq!(checked.peak_requested, 244_915);
+    assert_eq!(checked.peak_requested, 245_059);
     assert_eq!(checked.peak_allocated, 257_024);
     assert_eq!(checked.committed, explicit.committed);
     assert_eq!(checked.peak_committed, 18 * 32768);

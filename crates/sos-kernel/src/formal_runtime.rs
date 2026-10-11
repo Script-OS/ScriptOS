@@ -8498,6 +8498,11 @@ unsafe fn formal_handle_ordinary_capability(
         request.control.operation(),
         request.target.decode().map(|parts| parts.kind),
     ) {
+        (_, Some(HandleType::LaunchAuthority)) if matches!(current_route, FormalCurrentRoute::Ordinary) => {
+            let result = unsafe { FormalRuntime::dispatch_formal_system_launch_authority(runtime, execution, request) }
+                .unwrap_or_else(formal_trap_failure);
+            return_formal_reply(runtime, execution, trapped_frame, continuation, result)
+        }
         (
             shared::kernel_abi::PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER,
             Some(HandleType::Process),

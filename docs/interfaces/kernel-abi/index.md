@@ -1,8 +1,8 @@
 # kernel ABI
 
-> 状态：当前 VU 规格为 [`native-abi-v13.0.md`](native-abi-v13.0.md)，Native major 13 固定 StartCommit Started/TargetFailed 观察；普通目标 ProcessSelf staging 继续沿用；
+> 状态：当前 VU 规格为 [`native-abi-v15.0.md`](native-abi-v15.0.md)，Native major 15 加入机器批准的 SYSTEM issuer 与 exact child 收窄；StartCommit Started/TargetFailed 观察和普通目标 ProcessSelf staging 继续沿用；
 > ReceivedInvocationEnvelope v3 与 AuditRecord v2.1 独立版本化。v10 的匿名 ACK 与空 Virtual Release 继续沿用。
-> 十一根闭包接线正在验证，不以 wire 固定代替启动成功证据，不保留旧 major decoder。
+> SYSTEM 九根与 NORMAL 四根分工作区接线；启动验收记录在 OpenSpec 中，不以 wire 固定代替运行证据，不保留旧 major decoder。
 > HiveBase 第一次进入 SoS kernel 的独立机器契约 =
 > [`kernel-bootstrap-abi-v1.1.md`](kernel-bootstrap-abi-v1.1.md)。二者不是同一 revision domain，
 > 不保留旧 VU ABI 或 QEMU loader 兼容路径。

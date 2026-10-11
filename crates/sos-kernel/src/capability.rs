@@ -212,6 +212,7 @@ const fn requires_typed_terminal(kind: HandleType) -> bool {
             | HandleType::BootMemoryHandoff
             | HandleType::MemoryControl
             | HandleType::AuditStream
+            | HandleType::LaunchAuthority
     )
 }
 
@@ -946,6 +947,17 @@ impl<const N: usize> HandleTable<N> {
         Ok(())
     }
 
+    /// The original lifecycle authority already preflighted the exact LA terminal action.
+    pub(crate) fn take_launch_authority_observation(
+        &mut self, handle: RawHandle,
+    ) -> Result<ObjectRef, KernelStatus> {
+        let (slot, capability) = self.locate(handle)?;
+        if capability.object.kind != HandleType::LaunchAuthority {
+            return Err(KernelStatus::WrongHandleType);
+        }
+        Ok(self.take_slot(slot).expect("typed LA close fixed the local slot").object)
+    }
+
     /// 原地收窄。raw handle 不变，因为同一 slot 中的权限只会减少。
     /// 线性系统 authority 唯一所有权：Restrict 在 HandleTable 最终授权入口拒绝，
     /// 不依赖外层 dispatcher wrapper。
@@ -1566,6 +1578,9 @@ fn prepare_handle_reservations<O: ObjectAccess, const S: usize, const T: usize>(
             return Err(KernelStatus::InvalidDescriptor);
         }
         let (source_slot, capability) = source.locate(request.source)?;
+        if capability.object.kind == HandleType::LaunchAuthority && request.mode != TransferMode::Move {
+            return Err(KernelStatus::OperationDenied);
+        }
         if capability.is_borrowed() {
             return Err(KernelStatus::OperationDenied);
         }
@@ -2488,6 +2503,9 @@ pub(crate) fn prepare_request_attachments_same<O: ObjectAccess, const N: usize>(
             return Err(KernelStatus::InvalidDescriptor);
         }
         let (source_slot, capability) = table.locate(request.source)?;
+        if capability.object.kind == HandleType::LaunchAuthority && request.mode != TransferMode::Move {
+            return Err(KernelStatus::OperationDenied);
+        }
         if capability.is_borrowed()
             || matches!(
                 capability.object.kind,

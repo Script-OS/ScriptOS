@@ -134,7 +134,7 @@ def checked_bounds(graph, sysroot, repo):
         repo / "crates/package-native-core/src/native_service_bindings.rs": "b9eea3e427745ae28aebedaf5f4cc3328f201197d00d62dff6874919c0efa1c0",
         repo / "crates/package-native-core/src/state_bindings.rs": "27d07959bd5d088ac5cde49cc9a4594606816cbbaaaa38370e72d70bcce158d4",
         repo / "crates/shared/src/dependency_forest.rs": "57c3ee470529ee017377fe2091a6394991f23e7ee0a08a07c673f4b919f27160",
-        repo / "crates/shared/src/package_manifest.rs": "813d2afd4298bf93d6e8211c50cc14155293a7e43d648d092625075a3dbcd1df",
+        repo / "crates/shared/src/package_manifest.rs": "aef646c65e95a6bc3a12c8780bba09bfe0d3ead3d5340e0dcba96b6dcd338629",
         repo / "crates/shared/src/package_requirements.rs": "a50f92df66e4febed7c0e8778f0ddaa04934677d2816acdb999d0969c5ef1bbb",
         repo / "crates/shared/src/package_service_requirements.rs": "71f148254db46c93fd07c1a7d549e74f32bca582668ed9213575fbd425836177",
         repo / "crates/shared/src/entry_contract.rs": "b3febeb2bcf9089d7c513ed2d8c834af7e56e5f383d0f927bb3c23be4de81238",
@@ -150,7 +150,7 @@ def checked_bounds(graph, sysroot, repo):
         # and Cargo crate identities. Function-only or declaration-only hashes are insufficient.
         audit_fingerprints = {
             repo / 'crates/system-services/src/audit_persistence.rs': '8703ecc2a9529a79a2afd9323a49863352492ae20f6d5327e908b6172152865c',
-            repo / 'crates/shared/src/system_boot.rs': '5c4b187f6d9fc8664e6b6d79b40c91bf6baba6a94ffd170eae1919867487fdf3',
+            repo / 'crates/shared/src/system_boot.rs': '11e06f064d0d4017c988ac250d73d1f647dd2156d2c12bf2cdddb1ce73ea05dc',
             repo / 'crates/shared/src/lib.rs': '6327e531e778a359e28574c3de2d8241a2cde1f04d7045d1c7b233d7ea6f50c1',
             repo / 'crates/system-services/src/lib.rs': 'dba8091979b80e2630317a41a651cec69fc8f39cc42be2dcee8ac9c1fe911428',
             repo / 'crates/shared/Cargo.toml': '7fbbb73d8f9b555f9b33c559fce096dbb69bd7d52f9e7c61b7e9c96e575bab9d',

@@ -641,6 +641,8 @@ impl BootExecutionContextPlan {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BootHandleSourceKind {
     ProcessSelf = 1,
+    /// Ordinary SYSTEM factory bound by independent machine policy to this exact BootRoot.
+    SystemLaunchIssuer = 12,
     RootStartPermit = 2,
     EndpointProvider = 3,
     EndpointClient = 4,
@@ -678,6 +680,7 @@ impl BootHandleSourceKind {
             9 => Some(Self::MemoryControl),
             10 => Some(Self::AuditStream),
             11 => Some(Self::M1SystemEndpointClient),
+            12 => Some(Self::SystemLaunchIssuer),
             _ => None,
         }
     }
@@ -1072,6 +1075,16 @@ fn validate_handle_shape(intent: InitialHandleIntent) -> Result<(), BootRootPlan
         return Err(BootRootPlanError::InvalidHandleEntry);
     }
     match intent.source_kind {
+        BootHandleSourceKind::SystemLaunchIssuer => {
+            if intent.resource_key != 0 || intent.source_root_index != NO_ROOT_INDEX
+                || intent.interface_revision != 0 || !interface_zero
+                || intent.rights != crate::kernel_abi::LAUNCH_AUTHORITY_RIGHT_NARROW_SYSTEM
+                || intent.operation_budget != 1 || intent.delegation_depth != 0
+                || intent.resource_units != 0
+            {
+                return Err(BootRootPlanError::InvalidHandleEntry);
+            }
+        }
         BootHandleSourceKind::ProcessSelf => {
             if intent.resource_key != 0
                 || intent.source_root_index != NO_ROOT_INDEX

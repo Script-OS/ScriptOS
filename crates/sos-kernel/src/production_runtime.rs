@@ -8438,6 +8438,49 @@ where
         Ok((start, receipt.root_index(), expected_process))
     }
 
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn dispatch_formal_system_launch_authority(
+        target: *mut Self, execution: &FormalFirstVuExecution, request: CapInvokeRequest,
+    ) -> Result<TrapResultWords, KernelStatus> {
+        let (start, _, _) = unsafe { Self::rebind_formal_current_ordinary_root(target, execution) }?;
+        let lifecycle = unsafe { &mut *core::ptr::addr_of_mut!((*target).lifecycle) };
+        if request.control.mode() != shared::kernel_abi::InvokeMode::Blocking
+            || request.control.inline_count() != 0 || request.control.attachment_count() != 0
+            || request.deadline != shared::kernel_abi::AbsoluteDeadline::new(0, 0)
+            || request.inline_words != [0, 0]
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        match request.control.operation() {
+            shared::kernel_abi::META_OPERATION_CLOSE => {
+                if request.descriptor != RawHandle::INVALID { return Err(KernelStatus::InvalidDescriptor); }
+                lifecycle.close_local_system_launch_authority(start.process, request.target)?;
+                Ok(TrapResultWords { words: [KernelStatus::Success as u64, 0, 0, 0] })
+            }
+            shared::kernel_abi::META_OPERATION_DUPLICATE | shared::kernel_abi::META_OPERATION_RESTRICT => {
+                lifecycle.process_handle_table(start.process)?.resolve(request.target, HandleType::LaunchAuthority, Rights::NONE)?;
+                Err(KernelStatus::OperationDenied)
+            }
+            shared::kernel_abi::LAUNCH_AUTHORITY_OPERATION_NARROW_SYSTEM => {
+                let now = unsafe { Self::formal_boot_now(target) }?;
+                let table = lifecycle.process_handle_table(start.process)?;
+                let required = Rights::from_bits(shared::kernel_abi::LAUNCH_AUTHORITY_RIGHT_NARROW_SYSTEM);
+                let capability = *table.resolve(request.target, HandleType::LaunchAuthority, required)?;
+                let revocation = lifecycle.system_launch_issuer_revocation(start.process, capability.object)?;
+                capability.grant.permits(required, now, 1, revocation).map_err(map_grant_use_error)?;
+                let objects = unsafe { &*core::ptr::addr_of!((*target).objects) };
+                let parsed = read_invocation_descriptor(table, objects, request.descriptor, 0, now)?;
+                if parsed.delegation_parent().is_some() || parsed.own_guard().is_some() || !parsed.attachments().is_empty() {
+                    return Err(KernelStatus::InvalidDescriptor);
+                }
+                let descriptor = shared::kernel_abi::SystemLaunchNarrowDescriptor::from_words(parsed.words())?;
+                let child = lifecycle.derive_system_launch_authority_for_process(start.process, capability.object, descriptor, now)?;
+                Ok(TrapResultWords { words: [KernelStatus::Success as u64, child.raw(), 0, 0] })
+            }
+            _ => Err(KernelStatus::UnsupportedOperation),
+        }
+    }
+
     /// One synchronous bootstrap deposit by the exact current Ready Entropy root. Field
     /// projections remain disjoint under the formal runtime's single mutation gate; the
     /// lifecycle read borrow covers both PTE validation and the complete bounded copy.

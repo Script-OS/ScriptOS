@@ -102,6 +102,26 @@ fn policy(system: bool, change: Change) -> BootServiceSetPolicyProfile<'static> 
             &BLOCK_HANDLE[..]
         } else if system && index == 4 {
             &RNG_HANDLE[..]
+        } else if system && index == 8 {
+            let mut handles =
+                [PLAIN_HANDLE[0]; shared::system_boot::M1_SYSTEM_ASSEMBLER_INITIAL_HANDLE_COUNT];
+            for (slot, handle) in handles.iter_mut().enumerate() {
+                handle.handle_index = slot as u32;
+            }
+            handles[shared::system_boot::ASSEMBLER_SYSTEM_ISSUER_SLOT as usize].publication =
+                MachineHandlePublicationProfile::SystemLaunchIssuer(
+                    shared::boot_policy::MachineSystemLaunchIssuerProfile {
+                        workspace_id: workspace + u64::from(matches!(change, Change::Workspace)),
+                        workspace_generation: 7,
+                        owner_role_id: 11,
+                        kernel_abi_revision: shared::kernel_abi::KERNEL_ABI_REVISION,
+                        execution_class: ExecutionClass::NativeRv64Integer,
+                        child_ceiling: 1,
+                        draft_ceiling: 2,
+                        staged_ceiling: 16,
+                    },
+                );
+            &Box::leak(Box::new(handles))[..]
         } else {
             &PLAIN_HANDLE[..]
         };

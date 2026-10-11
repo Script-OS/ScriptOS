@@ -901,6 +901,39 @@ impl TrapCall {
         })
     }
 
+    pub fn narrow_system_launch_authority(
+        issuer: RawHandle,
+        descriptor: RawHandle,
+    ) -> Result<Self, KernelStatus> {
+        require_handle_type(issuer, shared::kernel_abi::HandleType::LaunchAuthority)?;
+        require_handle_type(descriptor, shared::kernel_abi::HandleType::Buffer)?;
+        Self::cap_invoke(CapInvokeRequest {
+            target: issuer,
+            control: CapInvokeControl::new(
+                shared::kernel_abi::LAUNCH_AUTHORITY_OPERATION_NARROW_SYSTEM,
+                InvokeMode::Blocking,
+                0,
+                0,
+            )
+            .expect("SYSTEM narrow fixed control is canonical"),
+            deadline: AbsoluteDeadline::new(0, 0),
+            inline_words: [0, 0],
+            descriptor,
+        })
+    }
+
+    pub fn close_system_launch_authority(target: RawHandle) -> Result<Self, KernelStatus> {
+        require_handle_type(target, shared::kernel_abi::HandleType::LaunchAuthority)?;
+        Self::cap_invoke(CapInvokeRequest {
+            target,
+            control: CapInvokeControl::new(META_OPERATION_CLOSE, InvokeMode::Blocking, 0, 0)
+                .expect("Close(LA) fixed control is canonical"),
+            deadline: AbsoluteDeadline::new(0, 0),
+            inline_words: [0, 0],
+            descriptor: RawHandle::INVALID,
+        })
+    }
+
     /// Describe the single sealed `RO+NX` import window already installed in the current exact MM
     /// AddressSpace. No caller address, Buffer or cursor participates in this operation.
     pub fn boot_memory_import_window_describe(target: RawHandle) -> Result<Self, KernelStatus> {
@@ -1577,6 +1610,28 @@ impl ControlBufferSnapshot {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InvocationStartResult {
     invocation: RawHandle,
+}
+
+/// Exact caller-local SYSTEM child observation returned by LA op2.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SystemLaunchNarrowResult {
+    authority: RawHandle,
+}
+
+impl SystemLaunchNarrowResult {
+    pub fn from_call_success(result: KernelCallSuccess) -> Result<Self, KernelCallError> {
+        if result.words[1..] != [0, 0] {
+            return Err(KernelCallError::NonCanonicalSuccess);
+        }
+        let authority = RawHandle::from_raw_unchecked(result.words[0]);
+        require_handle_type(authority, shared::kernel_abi::HandleType::LaunchAuthority)
+            .map_err(|_| KernelCallError::NonCanonicalSuccess)?;
+        Ok(Self { authority })
+    }
+
+    pub const fn authority(self) -> RawHandle {
+        self.authority
+    }
 }
 
 impl InvocationStartResult {
@@ -2276,6 +2331,71 @@ mod tests {
     extern crate std;
 
     use super::*;
+
+    #[test]
+    fn system_narrow_client_requires_typed_handles_and_canonical_reply() {
+        use shared::kernel_abi::{HandleType, LAUNCH_AUTHORITY_OPERATION_NARROW_SYSTEM};
+        let issuer = RawHandle::new(5, 1, HandleType::LaunchAuthority).unwrap();
+        let descriptor = RawHandle::new(6, 1, HandleType::Buffer).unwrap();
+        let call = TrapCall::narrow_system_launch_authority(issuer, descriptor).unwrap();
+        assert_eq!(
+            call.words().words,
+            [
+                issuer.raw(),
+                CapInvokeControl::new(
+                    LAUNCH_AUTHORITY_OPERATION_NARROW_SYSTEM,
+                    InvokeMode::Blocking,
+                    0,
+                    0
+                )
+                .unwrap()
+                .raw(),
+                0,
+                0,
+                0,
+                0,
+                descriptor.raw()
+            ]
+        );
+        assert!(TrapCall::narrow_system_launch_authority(descriptor, descriptor).is_err());
+        assert!(TrapCall::narrow_system_launch_authority(issuer, issuer).is_err());
+        assert_eq!(
+            SystemLaunchNarrowResult::from_call_success(KernelCallSuccess {
+                words: [issuer.raw(), 0, 0]
+            })
+            .unwrap()
+            .authority(),
+            issuer
+        );
+        for words in [
+            [0, 0, 0],
+            [descriptor.raw(), 0, 0],
+            [issuer.raw(), 1, 0],
+            [issuer.raw(), 0, 1],
+        ] {
+            assert_eq!(
+                SystemLaunchNarrowResult::from_call_success(KernelCallSuccess { words }),
+                Err(KernelCallError::NonCanonicalSuccess)
+            );
+        }
+        assert_eq!(
+            TrapCall::close_system_launch_authority(issuer)
+                .unwrap()
+                .words()
+                .words,
+            [
+                issuer.raw(),
+                CapInvokeControl::new(META_OPERATION_CLOSE, InvokeMode::Blocking, 0, 0)
+                    .unwrap()
+                    .raw(),
+                0,
+                0,
+                0,
+                0,
+                0
+            ]
+        );
+    }
 
     #[test]
     fn audit_stream_calls_and_success_are_exact() {

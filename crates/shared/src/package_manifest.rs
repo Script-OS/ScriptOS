@@ -1089,10 +1089,10 @@ mod tests {
     fn independent_complete_fixture_matches_every_record_and_encoder() {
         assert_eq!(
             u32::from_le_bytes(GOLDEN[1712..1716].try_into().unwrap()),
-            14
+            15
         );
         let mut old_revision = std::vec::Vec::from(GOLDEN);
-        old_revision[1712..1716].copy_from_slice(&13u32.to_le_bytes());
+        old_revision[1712..1716].copy_from_slice(&14u32.to_le_bytes());
         assert!(matches!(
             PackageManifest::parse(&old_revision),
             Err(Error::Contract)

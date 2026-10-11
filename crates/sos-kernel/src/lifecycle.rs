@@ -443,6 +443,7 @@ impl LaunchAuthorityScope {
 #[path = "lifecycle_system_launch.rs"]
 mod system_launch;
 pub(crate) use system_launch::{SystemLaunchIssuerScope, SystemLaunchParent};
+use system_launch::BootSystemIssuerReservation;
 #[cfg(test)]
 #[path = "lifecycle_system_launch_tests.rs"]
 mod system_launch_tests;
@@ -4685,6 +4686,7 @@ enum LaunchAuthoritySlot {
     },
     SystemIssuer {
         generation: u32,
+        boot_reservation: Option<BootSystemIssuerReservation>,
         revocation_epoch: u32,
         closing: bool,
         children: u32,
@@ -5857,6 +5859,7 @@ impl<
         self.validate_boot_initial_handle_owner(owner.process, object)?;
         match object.kind {
             HandleType::Process | HandleType::StartPermit => Ok(()),
+            HandleType::LaunchAuthority => self.preflight_return_boot_system_issuer(owner, object),
             _ => Err(KernelStatus::WrongHandleType),
         }
     }
@@ -5871,6 +5874,7 @@ impl<
             HandleType::StartPermit => {
                 self.return_boot_permit_observation(owner.process, prepared.object())
             }
+            HandleType::LaunchAuthority => self.commit_return_boot_system_issuer(prepared.object()),
             _ => unreachable!("return preflight fixed lifecycle handle kind"),
         }
     }
@@ -5897,6 +5901,7 @@ impl<
                 self.process_revocation(object, lifecycle_epoch)
             }
             HandleType::StartPermit => self.boot_permit_revocation(object),
+            HandleType::LaunchAuthority => self.system_launch_issuer_revocation(owner, object),
             _ => Err(KernelStatus::WrongHandleType),
         }
     }
@@ -6112,7 +6117,7 @@ impl<
         ) {
             return Err(KernelStatus::StalePermit);
         }
-        self.preflight_boot_system_issuer_reservation(
+        self.preflight_boot_system_issuer_custody(
             draft.system_issuer, draft.process, draft.boot_generation, draft.role,
         )?;
         Ok(())
@@ -6474,7 +6479,7 @@ impl<
         &mut self,
         draft: &BootRootLaunchDraft,
     ) -> Result<PreparedBootRootHandleAbort, KernelStatus> {
-        self.preflight_boot_system_issuer_reservation(
+        self.preflight_boot_system_issuer_custody(
             draft.system_issuer, draft.process, draft.boot_generation, draft.role,
         )?;
         let authority_slot = self.locate_launch_authority(draft.authority)?;
@@ -6520,6 +6525,9 @@ impl<
             draft.permit,
             |view| {
                 self.validate_boot_initial_handle_owner(draft.process, view.capability.object)?;
+                if view.capability.object.kind == HandleType::LaunchAuthority {
+                    self.preflight_return_boot_system_issuer(draft, view.capability.object)?;
+                }
                 let target = initial_objects
                     .get_mut(initial_object_count)
                     .ok_or(KernelStatus::ResourceExhausted)?;
@@ -6582,6 +6590,7 @@ impl<
                 HandleType::StartPermit => {
                     self.return_boot_permit_observation(plan.process, object);
                 }
+                HandleType::LaunchAuthority => self.commit_return_boot_system_issuer(object),
                 _ => objects.release(object),
             }
         }
@@ -6610,6 +6619,7 @@ impl<
                 }
             }
             HandleType::Process => Err(KernelStatus::OperationDenied),
+            HandleType::LaunchAuthority => self.system_launch_issuer_revocation(owner, object).map(|_| ()),
             HandleType::StartPermit => {
                 let slot = self
                     .locate_permit(object)
@@ -14537,10 +14547,8 @@ impl<
         now: Deadline,
     ) -> Result<PreparedBootStartCommit, KernelStatus> {
         self.validate_boot_launch_draft(draft)?;
-        // This finite internal slice cannot expose an unapproved/unproduced issuer. The later
-        // machine source/ABI15 joint gate must replace this guard with typed grant validation.
-        if draft.system_issuer.is_some() {
-            return Err(KernelStatus::OperationDenied);
+        if let Some(issuer) = draft.system_issuer {
+            self.preflight_return_boot_system_issuer(draft, issuer)?;
         }
         if expected_initial_table.bytes() == [0; 32]
             || self.publication.handles(draft.process_slot).snapshot_id() != expected_initial_table
@@ -14698,7 +14706,7 @@ impl<
                 initial_objects[initial_object_count] = Some(object);
                 initial_object_count += 1;
                 let revocation = match object.kind {
-                    HandleType::Process | HandleType::StartPermit => {
+                    HandleType::Process | HandleType::StartPermit | HandleType::LaunchAuthority => {
                         self.boot_lifecycle_current_revocation(draft.process, object)?
                     }
                     _ => objects.current_revocation(object)?,
@@ -19680,8 +19688,10 @@ impl<
             debug_assert_eq!(object, plan.object());
             // Process lifetime belongs to the lifecycle slot, not a table observation.  Every
             // other kind was preflighted through its exact typed authority before this tail.
-            if object.kind != HandleType::Process {
-                objects.release(object);
+            match object.kind {
+                HandleType::Process => {}
+                HandleType::LaunchAuthority => self.commit_owned_system_launch_close(object),
+                _ => objects.release(object),
             }
             if object.kind == HandleType::StartPermit {
                 self.commit_terminal_permit_observation_release(object);
@@ -20027,6 +20037,7 @@ impl<
                 HandleType::StartPermit => {
                     self.preflight_terminal_start_permit_observation(plan.object())?
                 }
+                HandleType::LaunchAuthority => self.preflight_system_launch_final_release(plan.object())?,
                 HandleType::Endpoint
                 | HandleType::Invocation
                 | HandleType::Reply

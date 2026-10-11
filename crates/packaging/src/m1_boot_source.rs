@@ -600,6 +600,18 @@ fn validate_approved_local_bundle(
                 BootHandleSourceKind::Device => {
                     matches!(publication, MachineHandlePublicationProfile::Device(_))
                 }
+                BootHandleSourceKind::SystemLaunchIssuer => {
+                    approved.is_system()
+                        && approved.roles()[index] == M1BootEntryRole::Assembler
+                        && intent.target_slot == shared::system_boot::ASSEMBLER_SYSTEM_ISSUER_SLOT
+                        && matches!(publication, MachineHandlePublicationProfile::SystemLaunchIssuer(profile)
+                            if profile.is_well_formed()
+                                && profile.owner_role_id == approved_root.root_role_id
+                                && profile.workspace_id == approved_root.system_workspace_id
+                                && profile.workspace_generation == approved_root.workspace_generation
+                                && profile.kernel_abi_revision == approved_root.kernel_abi_revision
+                                && profile.execution_class == approved_root.execution_class)
+                }
                 BootHandleSourceKind::M1SystemEndpointClient => match publication {
                     MachineHandlePublicationProfile::PeerEndpoint { operation_mask } => {
                         shared::boot_policy::m1_system_endpoint_import_operations(
@@ -1253,6 +1265,13 @@ pub(crate) mod tests {
                 interface_id: BOOT_MONOTONIC_CLOCK_INTERFACE_ID,
             });
             intents
+        } else if root_count == 9 && index == 8 {
+            // This graph fixture approves only the issuer at its real local slot. The
+            // complete machine producer separately approves all six SYSTEM handles.
+            vec![
+                crate::qemu_virt_m1_c3::m1_assembler_initial_handle_intents(true)
+                    [shared::system_boot::ASSEMBLER_SYSTEM_ISSUER_SLOT as usize],
+            ]
         } else if device {
             vec![InitialHandleIntent {
                 target_slot: 0,
@@ -2115,6 +2134,14 @@ pub(crate) mod tests {
                         ),
                     }]))
                 }
+                8 => Box::leak(Box::new([MachineInitialHandlePolicy {
+                    initial_handle_plan_digest,
+                    handle_index: 0,
+                    deadline_window_ticks: 10,
+                    publication: MachineHandlePublicationProfile::SystemLaunchIssuer(
+                        crate::qemu_virt_m1_c3::assembler_system_issuer_profile(8, 1, 9),
+                    ),
+                }])),
                 _ => &[],
             };
             let dependency_mask = match index {

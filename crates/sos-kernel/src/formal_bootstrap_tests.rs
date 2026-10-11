@@ -220,7 +220,9 @@ fn root_objects(index: usize, root_count: usize, workspace: u64, device: bool, a
         package_revision_digest: revision,
     })
     .unwrap();
-    let intents = if index == 0 {
+    let intents = if root_count == 9 && index == 8 {
+        packaging::qemu_virt_m1_c3::m1_assembler_initial_handle_intents(true).to_vec()
+    } else if index == 0 {
         let mut intents = vec![InitialHandleIntent {
             target_slot: 0,
             source_kind: BootHandleSourceKind::ProcessSelf,
@@ -457,6 +459,11 @@ fn fixture_with_producers(
                     .collect::<Vec<_>>()
                     .into_boxed_slice(),
             )
+        } else if system && index == 8 {
+            Box::leak(Box::new(packaging::qemu_virt_m1_c3::assembler_initial_handle_policies(
+                handle_digest, true,
+                Some(packaging::qemu_virt_m1_c3::assembler_system_issuer_profile(1, WORKSPACE_GENERATION, 11)),
+            ).unwrap()))
         } else if is_device {
             let class = if index == 3 {
                 DeviceClass::Block

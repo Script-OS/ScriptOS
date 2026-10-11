@@ -33,7 +33,7 @@ use shared::boot_kernel::{
 use shared::boot_policy::{
     BootServiceSetPolicyProfile, M1WorkspaceBootPolicyProfile, MachineBulkBufferWindowProfile,
     MachineDriverDmaWindowProfile, MachineEndpointPolicyProfile, MachineHandlePublicationProfile,
-    M1_FOUNDATION_ROOT_COUNT,
+    MachineSystemLaunchIssuerProfile, M1_FOUNDATION_ROOT_COUNT,
 };
 
 use shared::block_service::{BLOCK_SERVICE_INTERFACE_ID, BLOCK_SERVICE_INTERFACE_REVISION};
@@ -240,6 +240,8 @@ pub struct SemanticallyVerifiedBootBundle<'a> {
     /// through the resource-service activation path instead of inflating this source proof into
     /// a dense `roots × handles × device-profile` matrix.
     device_profiles: [Option<(u32, BootDevicePolicyProfile)>; MAX_BOOT_ROOTS],
+    /// One independently approved factory per root, frozen in the original source proof.
+    system_issuer_profiles: [Option<(u32, MachineSystemLaunchIssuerProfile)>; MAX_BOOT_ROOTS],
     driver_dma_window_counts: [u32; MAX_BOOT_ROOTS],
     driver_dma_window_policy_digests: [[u8; 32]; MAX_BOOT_ROOTS],
     driver_dma_window_profiles:
@@ -403,6 +405,9 @@ impl<'a> BootGenerationMaterializationSource<'a> {
                     (approved_index as usize == handle_index).then_some(profile)
                 },
             ),
+            system_issuer_profile: self.semantic.system_issuer_profiles[root_index].and_then(
+                |(approved_index, profile)| (approved_index as usize == handle_index).then_some(profile),
+            ),
             _source: PhantomData,
         })
     }
@@ -531,6 +536,7 @@ pub(crate) struct BootInitialHandleGrantApproval<'source> {
     peer_endpoint_operation_mask: u16,
     machine_facet_profile: Option<BootMachineFacetPolicyProfile>,
     device_profile: Option<BootDevicePolicyProfile>,
+    system_issuer_profile: Option<MachineSystemLaunchIssuerProfile>,
     _source: PhantomData<&'source ()>,
 }
 
@@ -601,6 +607,10 @@ impl BootInitialHandleGrantApproval<'_> {
 
     pub(crate) const fn device_profile(&self) -> Option<BootDevicePolicyProfile> {
         self.device_profile
+    }
+
+    pub(crate) const fn system_issuer_profile(&self) -> Option<MachineSystemLaunchIssuerProfile> {
+        self.system_issuer_profile
     }
 }
 
@@ -788,6 +798,8 @@ pub struct BootGenerationRequirements {
     pub root_address_spaces: u32,
     pub root_start_permits: u32,
     pub root_launch_authorities: u32,
+    pub system_issuer_authorities: u32,
+    pub ordinary_child_authorities: u32,
     pub mapping_records: u32,
     pub memory_objects: u32,
     pub initial_handle_slots: u32,
@@ -799,6 +811,12 @@ pub struct BootGenerationRequirements {
 }
 
 impl BootGenerationRequirements {
+    pub const fn launch_authority_slots(self) -> Option<u32> {
+        match self.root_launch_authorities.checked_add(self.system_issuer_authorities) {
+            Some(roots) => roots.checked_add(self.ordinary_child_authorities),
+            None => None,
+        }
+    }
     pub const fn resident_pages(self) -> u64 {
         self.immutable_image_pages + self.private_image_pages + self.zeroed_private_pages
     }
@@ -878,6 +896,10 @@ pub trait BootRootPolicy {
     /// Resolve the finite machine-owned subset for an exact signed M1 SYSTEM peer import.
     /// No default policy may admit it. The result is frozen in the original borrowed proof.
     fn peer_endpoint_operation_mask(&self, _request: BootInitialHandleGrantRequest) -> Option<u16> {
+        None
+    }
+
+    fn system_issuer_profile(&self, _request: BootInitialHandleGrantRequest) -> Option<MachineSystemLaunchIssuerProfile> {
         None
     }
 
@@ -1184,6 +1206,7 @@ impl BootRootPolicy for ManifestBootRootPolicy<'_> {
                 | BootHandleSourceKind::BootMonotonicClock => 2,
                 BootHandleSourceKind::Device => 3,
                 BootHandleSourceKind::M1SystemEndpointClient => 4,
+                BootHandleSourceKind::SystemLaunchIssuer => 5,
                 _ => 0,
             };
             let actual_publication = match handle.publication {
@@ -1191,6 +1214,10 @@ impl BootRootPolicy for ManifestBootRootPolicy<'_> {
                 MachineHandlePublicationProfile::Endpoint(_) => 1,
                 MachineHandlePublicationProfile::MachineFacet(_) => 2,
                 MachineHandlePublicationProfile::Device(_) => 3,
+                MachineHandlePublicationProfile::SystemLaunchIssuer(_) => {
+                    if self.m1_system != Some(true) { return false; }
+                    5
+                }
                 MachineHandlePublicationProfile::PeerEndpoint { operation_mask } => {
                     if self
                         .m1_system
@@ -1246,6 +1273,16 @@ impl BootRootPolicy for ManifestBootRootPolicy<'_> {
             request.intent,
             operation_mask,
         )
+    }
+
+    fn system_issuer_profile(&self, request: BootInitialHandleGrantRequest) -> Option<MachineSystemLaunchIssuerProfile> {
+        if self.m1_system != Some(true) || request.intent.source_kind != BootHandleSourceKind::SystemLaunchIssuer {
+            return None;
+        }
+        match self.handle_policy(request)?.publication {
+            MachineHandlePublicationProfile::SystemLaunchIssuer(profile) => Some(profile),
+            _ => None,
+        }
     }
 
     fn machine_facet_profile(
@@ -1476,6 +1513,7 @@ fn verify_boot_root_plans_into<'a, P: BootRootPolicy>(
                 .write([None; MAX_INITIAL_HANDLE_ENTRIES]);
         }
         core::ptr::addr_of_mut!((*ptr).device_profiles).write([None; MAX_BOOT_ROOTS]);
+        core::ptr::addr_of_mut!((*ptr).system_issuer_profiles).write([None; MAX_BOOT_ROOTS]);
         core::ptr::addr_of_mut!((*ptr).driver_dma_window_counts).write([0u32; MAX_BOOT_ROOTS]);
         for row in 0..MAX_BOOT_ROOTS {
             core::ptr::addr_of_mut!((*ptr).driver_dma_window_policy_digests)
@@ -1679,6 +1717,22 @@ fn verify_boot_root_plans_into<'a, P: BootRootPolicy>(
                 intent,
             };
             match intent.source_kind {
+                BootHandleSourceKind::SystemLaunchIssuer => {
+                    let denied = BootGenerationVerificationError::InitialHandleGrantPolicyDenied {
+                        root_index: root_index as u32, handle_index: handle_index as u32,
+                    };
+                    let profile = policy.system_issuer_profile(grant_request).filter(|profile|
+                        profile.is_well_formed() && profile.owner_role_id == root.root_role_id
+                            && profile.workspace_id == context.system_workspace_id
+                            && profile.workspace_generation == context.workspace_generation
+                            && profile.kernel_abi_revision == KERNEL_ABI_REVISION
+                            && authenticated.receipt().m1_local_source().is_some_and(|source|
+                                source.is_system() && source.workspace_id() == profile.workspace_id)
+                    ).ok_or(denied)?;
+                    if result.system_issuer_profiles[root_index].replace((handle_index as u32, profile)).is_some() {
+                        return Err(denied);
+                    }
+                }
                 BootHandleSourceKind::RootStartPermit => {
                     let target = intent.source_root_index as usize;
                     if !root.is_pm_genesis()
@@ -2633,6 +2687,13 @@ fn derive_boot_generation_blueprint(
                     .checked_add(1)
                     .ok_or(BootGenerationVerificationError::BlueprintCapacityExceeded)?;
             }
+            if intent.source_kind == BootHandleSourceKind::SystemLaunchIssuer {
+                let (_, profile) = semantic.system_issuer_profiles[root_index]
+                    .filter(|(index, _)| *index as usize == handle_index)
+                    .ok_or(BootGenerationVerificationError::BlueprintCapacityExceeded)?;
+                checked_add_u32(&mut requirements.system_issuer_authorities, 1)?;
+                checked_add_u32(&mut requirements.ordinary_child_authorities, profile.child_ceiling)?;
+            }
         }
 
         checked_add_u32(
@@ -2693,6 +2754,8 @@ fn derive_boot_generation_blueprint(
     // D115 M1 deliberately forbids boot-time object deduplication: every mapping owns exactly
     // one locally minted object identity, even when two immutable mappings have equal bytes.
     requirements.memory_objects = requirements.mapping_records;
+    requirements.launch_authority_slots()
+        .ok_or(BootGenerationVerificationError::BlueprintCapacityExceeded)?;
 
     let pm_root_index =
         pm_root_index.ok_or(BootGenerationVerificationError::BlueprintCapacityExceeded)?;
@@ -3405,6 +3468,12 @@ pub(crate) mod tests {
                 put_u64(&mut bytes, record + 48, PROCESS_SELF_INTERFACE_ID[0]);
                 put_u64(&mut bytes, record + 56, PROCESS_SELF_INTERFACE_ID[1]);
             }
+            if intent.kind == BootHandleSourceKind::SystemLaunchIssuer {
+                put_u32(&mut bytes, record + 20, 0);
+                put_u64(&mut bytes, record + 24, shared::kernel_abi::LAUNCH_AUTHORITY_RIGHT_NARROW_SYSTEM);
+                put_u64(&mut bytes, record + 32, 1);
+                put_u64(&mut bytes, record + 48, 0);
+            }
             if intent.kind == BootHandleSourceKind::Device {
                 put_u32(
                     &mut bytes,
@@ -3504,6 +3573,15 @@ pub(crate) mod tests {
         pm_memory_control: bool,
         child_memory_control: bool,
     ) -> Vec<u8> {
+        semantic_bundle_with_issuer(dependency, include_permit, child_context_role, child_context_digest,
+            pm_handoff, child_handoff, pm_memory_control, child_memory_control, false)
+    }
+
+    fn semantic_bundle_with_issuer(
+        dependency: bool, include_permit: bool, child_context_role: u64, child_context_digest: [u8; 32],
+        pm_handoff: bool, child_handoff: bool, pm_memory_control: bool, child_memory_control: bool,
+        system_issuer: bool,
+    ) -> Vec<u8> {
         let package_digest = [0xA5; 32];
         let mut pm_intents = vec![TestIntent {
             slot: 0,
@@ -3593,6 +3671,10 @@ pub(crate) mod tests {
                 source_root: NO_ROOT_INDEX,
                 units: 0,
             });
+        }
+        if system_issuer {
+            child_intents.push(TestIntent { slot: 4, kind: BootHandleSourceKind::SystemLaunchIssuer,
+                key: 0, source_root: NO_ROOT_INDEX, units: 0 });
         }
         let objects = [
             root_image_plan(3, package_digest),
@@ -3980,12 +4062,19 @@ pub(crate) mod tests {
         handle: bool,
         endpoint_profile: Option<BootEndpointPolicyProfile>,
         machine_facet_profile: Option<BootMachineFacetPolicyProfile>,
+        system_issuer: Option<([u8; 32], MachineSystemLaunchIssuerProfile)>,
         memory_handoff: bool,
         launch_timeout_ticks: Option<u64>,
         initial_handle_deadline_window_ticks: Option<u64>,
     }
 
     impl BootRootPolicy for TestBootRootPolicy {
+        fn system_issuer_profile(&self, request: BootInitialHandleGrantRequest) -> Option<MachineSystemLaunchIssuerProfile> {
+            let (digest, profile) = self.system_issuer?;
+            (request.root_index == 1 && request.handle_index == 4
+                && request.initial_handle_plan_digest == digest
+                && request.intent.source_kind == BootHandleSourceKind::SystemLaunchIssuer).then_some(profile)
+        }
         fn foundation_root_mask(&self, root_count: u32) -> Option<u16> {
             (root_count == 2).then_some(self.foundation_roots).flatten()
         }
@@ -4401,6 +4490,7 @@ pub(crate) mod tests {
         handle: true,
         endpoint_profile: Some(TEST_ENDPOINT_PROFILE),
         machine_facet_profile: Some(TEST_MACHINE_FACET_PROFILE),
+        system_issuer: None,
         memory_handoff: true,
         launch_timeout_ticks: Some(100),
         initial_handle_deadline_window_ticks: Some(250),
@@ -6874,7 +6964,7 @@ pub(crate) mod tests {
     type MaterializerAuth = StartCommitAuthority<2, 2, 2, 8, 2, 2, NoopPublication<2, 8>, 34>;
     type ThreeRootMaterializerAuth =
         StartCommitAuthority<3, 3, 3, 8, 3, 3, NoopPublication<3, 8>, 51>;
-    type SmallMaterializerAuth = StartCommitAuthority<1, 1, 1, 8, 2, 1, NoopPublication<1, 8>, 34>;
+    type SmallMaterializerAuth = StartCommitAuthority<1, 1, 1, 8, 2, 2, NoopPublication<1, 8>, 34>;
     type MaterializerPages = ResidentPageAuthority<16, 1>;
     type ThreeRootMaterializerPages = ResidentPageAuthority<24, 1>;
     /// BootMaterializer 的 fault 参数固定为 production 布局 ceiling，因此这些 fixture
@@ -7647,10 +7737,11 @@ pub(crate) mod tests {
         const OBJECTS: usize,
         const PAGES: usize,
         const IMPORT_PAGES: usize,
+        const AUTHORITIES: usize,
     >(
         materializer: &mut BootRootMaterializer<OBJECTS, PAGES, IMPORT_PAGES>,
         transaction: &BootGenerationMaterialization<'_, '_>,
-        lifecycle: &mut MaterializerAuth,
+        lifecycle: &mut StartCommitAuthority<2, 2, 2, 8, 2, AUTHORITIES, NoopPublication<2, 8>, 34>,
         resident: &mut MaterializerPages,
     ) -> (BootRootLayoutPlan, BootRootLayoutPlan) {
         let root0_space = lifecycle.address_space_begin().unwrap();
@@ -7694,11 +7785,11 @@ pub(crate) mod tests {
         (root0_layout, root1_layout)
     }
 
-    fn advance_fixture_to_install_prepared(
+    fn advance_fixture_to_install_prepared<const AUTHORITIES: usize>(
         materializer: &mut BootRootMaterializer<6, 14, 2>,
         transaction: &BootGenerationMaterialization<'_, '_>,
         fault: &mut TestFaultAuthority<2, 2>,
-        lifecycle: &mut MaterializerAuth,
+        lifecycle: &mut StartCommitAuthority<2, 2, 2, 8, 2, AUTHORITIES, NoopPublication<2, 8>, 34>,
         resident: &mut MaterializerPages,
         gateway: &mut FixtureBootResidentGateway,
     ) -> (BootRootLayoutPlan, BootRootLayoutPlan) {
@@ -7723,11 +7814,11 @@ pub(crate) mod tests {
         layouts
     }
 
-    fn advance_fixture_to_launch_drafts(
+    fn advance_fixture_to_launch_drafts<const AUTHORITIES: usize>(
         materializer: &mut BootRootMaterializer<6, 14, 2>,
         transaction: &mut BootGenerationMaterialization<'_, '_>,
         fault: &mut TestFaultAuthority<2, 2>,
-        lifecycle: &mut MaterializerAuth,
+        lifecycle: &mut StartCommitAuthority<2, 2, 2, 8, 2, AUTHORITIES, NoopPublication<2, 8>, 34>,
         resident: &mut MaterializerPages,
         gateway: &mut FixtureBootResidentGateway,
     ) {
@@ -23327,5 +23418,10 @@ pub(crate) mod tests {
     #[cfg(feature = "c4-memory-import")]
     fn four_root_pending_peer_import_is_swept_by_pm_termination() {
         four_root_peer_after_mm_ready(FourRootConsumerAction::PmTerminationWithConsumerPending);
+    }
+
+    mod system_issuer_tests {
+        use super::*;
+        include!("boot_generation_system_issuer_tests.rs");
     }
 }

@@ -16,7 +16,7 @@ use shared::boot_kernel::{
 use shared::boot_policy::{
     MachineBulkBufferMode, MachineBulkBufferWindowProfile, MachineDevicePolicyProfile,
     MachineDriverDmaWindowProfile, MachineEndpointPolicyProfile, MachineFacetPolicyProfile,
-    MachineHandlePublicationProfile, MachineInitialHandlePolicy,
+    MachineHandlePublicationProfile, MachineInitialHandlePolicy, MachineSystemLaunchIssuerProfile,
 };
 use shared::boot_root::{
     BootHandleSourceKind, InitialHandleIntent, MAX_ROOT_IMAGE_MAPPINGS, NO_ROOT_INDEX,
@@ -622,25 +622,52 @@ pub const ASSEMBLER_INITIAL_HANDLE_INTENTS: [InitialHandleIntent;
 ];
 
 /// Same local slots and original provider contracts; NORMAL selects approved SYSTEM imports.
-pub const fn m1_assembler_initial_handle_intents(
-    system: bool,
-) -> [InitialHandleIntent; boot::ASSEMBLER_INITIAL_HANDLE_COUNT] {
+const NORMAL_ASSEMBLER_INITIAL_HANDLE_INTENTS: [InitialHandleIntent;
+    boot::ASSEMBLER_INITIAL_HANDLE_COUNT] = {
     let mut intents = ASSEMBLER_INITIAL_HANDLE_INTENTS;
-    if !system {
-        let mut slot = boot::ASSEMBLER_PACKAGE_CLIENT_SLOT as usize;
-        while slot <= boot::ASSEMBLER_RAW_CLIENT_SLOT as usize {
-            intents[slot].source_kind = BootHandleSourceKind::M1SystemEndpointClient;
-            intents[slot].source_root_index = NO_ROOT_INDEX;
-            slot += 1;
-        }
+    let mut slot = boot::ASSEMBLER_PACKAGE_CLIENT_SLOT as usize;
+    while slot <= boot::ASSEMBLER_RAW_CLIENT_SLOT as usize {
+        intents[slot].source_kind = BootHandleSourceKind::M1SystemEndpointClient;
+        intents[slot].source_root_index = NO_ROOT_INDEX;
+        slot += 1;
     }
     intents
+};
+
+const SYSTEM_ASSEMBLER_INITIAL_HANDLE_INTENTS: [InitialHandleIntent;
+    boot::M1_SYSTEM_ASSEMBLER_INITIAL_HANDLE_COUNT] = [
+    ASSEMBLER_INITIAL_HANDLE_INTENTS[0],
+    ASSEMBLER_INITIAL_HANDLE_INTENTS[1],
+    ASSEMBLER_INITIAL_HANDLE_INTENTS[2],
+    ASSEMBLER_INITIAL_HANDLE_INTENTS[3],
+    ASSEMBLER_INITIAL_HANDLE_INTENTS[4],
+    InitialHandleIntent {
+        target_slot: boot::ASSEMBLER_SYSTEM_ISSUER_SLOT,
+        source_kind: BootHandleSourceKind::SystemLaunchIssuer,
+        resource_key: 0,
+        source_root_index: NO_ROOT_INDEX,
+        interface_revision: 0,
+        interface_id: [0, 0],
+        rights: shared::kernel_abi::LAUNCH_AUTHORITY_RIGHT_NARROW_SYSTEM,
+        operation_budget: 1,
+        delegation_depth: 0,
+        resource_units: 0,
+    },
+];
+
+pub const fn m1_assembler_initial_handle_intents(system: bool) -> &'static [InitialHandleIntent] {
+    if system {
+        &SYSTEM_ASSEMBLER_INITIAL_HANDLE_INTENTS
+    } else {
+        &NORMAL_ASSEMBLER_INITIAL_HANDLE_INTENTS
+    }
 }
 
 pub fn assembler_initial_handle_policies(
     digest: [u8; 32],
     system: bool,
-) -> Option<[MachineInitialHandlePolicy; boot::ASSEMBLER_INITIAL_HANDLE_COUNT]> {
+    ordinary_system_issuer: Option<MachineSystemLaunchIssuerProfile>,
+) -> Option<[MachineInitialHandlePolicy; boot::M1_SYSTEM_ASSEMBLER_INITIAL_HANDLE_COUNT]> {
     if digest == [0; 32] {
         return None;
     }
@@ -649,7 +676,7 @@ pub fn assembler_initial_handle_policies(
         handle_index: 0,
         deadline_window_ticks: SYSTEM_ROOT_HANDLE_DEADLINE_WINDOW_TICKS,
         publication: MachineHandlePublicationProfile::None,
-    }; boot::ASSEMBLER_INITIAL_HANDLE_COUNT];
+    }; boot::M1_SYSTEM_ASSEMBLER_INITIAL_HANDLE_COUNT];
     for (index, handle) in handles.iter_mut().enumerate() {
         handle.handle_index = index as u32;
     }
@@ -658,6 +685,13 @@ pub fn assembler_initial_handle_policies(
             operation_set_id: BOOT_MONOTONIC_CLOCK_OPERATION_SET_ID,
             facet_policy_id: BOOT_CLOCK_FACET_POLICY_ID,
         });
+    if let Some(issuer) = ordinary_system_issuer {
+        if !system || !issuer.is_well_formed() {
+            return None;
+        }
+        handles[boot::ASSEMBLER_SYSTEM_ISSUER_SLOT as usize].publication =
+            MachineHandlePublicationProfile::SystemLaunchIssuer(issuer);
+    }
     if !system {
         handles[boot::ASSEMBLER_PACKAGE_CLIENT_SLOT as usize].publication =
             MachineHandlePublicationProfile::PeerEndpoint { operation_mask: 31 };
@@ -667,6 +701,25 @@ pub fn assembler_initial_handle_policies(
             };
     }
     Some(handles)
+}
+
+/// Independent trusted build inputs, later sealed in the machine manifest. Signed root
+/// context and source selectors must match this row; they never construct its approval.
+pub const fn assembler_system_issuer_profile(
+    workspace_id: u64,
+    workspace_generation: u32,
+    owner_role_id: u64,
+) -> MachineSystemLaunchIssuerProfile {
+    MachineSystemLaunchIssuerProfile {
+        workspace_id,
+        workspace_generation,
+        owner_role_id,
+        kernel_abi_revision: shared::kernel_abi::KERNEL_ABI_REVISION,
+        execution_class: shared::kernel_abi::ExecutionClass::NativeRv64Integer,
+        child_ceiling: 1,
+        draft_ceiling: 2,
+        staged_ceiling: 16,
+    }
 }
 
 pub const fn assembler_bulk_profiles(
@@ -2328,9 +2381,9 @@ pub static TRUSTED_PROVENANCE_KEYS: [TrustedProvenanceKey; 2] = [
     ])
     .expect("the test-generation provenance public key is nonzero"),
     TrustedProvenanceKey::from_public_key([
-        0xb0, 0x79, 0x78, 0x12, 0xc6, 0xbf, 0x15, 0x67, 0x25, 0x17, 0xe6, 0xdf, 0xb9, 0x2e, 0xa0,
-        0xc5, 0xba, 0x1f, 0x90, 0x70, 0xc3, 0x18, 0x29, 0xf1, 0xc4, 0xa7, 0x5d, 0xf8, 0x95, 0x63,
-        0x00, 0xc1,
+        0x31, 0xd6, 0x9e, 0x0e, 0xcc, 0x4d, 0xbe, 0xe1, 0x94, 0xe0, 0x12, 0x7f, 0x57, 0x77, 0xcc,
+        0xa3, 0x68, 0xc1, 0x7b, 0x5b, 0x99, 0x0f, 0x0c, 0x90, 0x6d, 0x53, 0x70, 0x88, 0x3f, 0x68,
+        0xdf, 0xb1,
     ])
     .expect("the ordinary native-content builder public key is nonzero"),
 ];
@@ -2445,15 +2498,15 @@ pub const fn bootstrap_catalog_binding() -> shared::bootstrap_catalog::CatalogBi
     match shared::bootstrap_catalog::CatalogBinding::new(
         [0x69; 32],
         [
-            0x63, 0x8f, 0xca, 0x5a, 0x58, 0x41, 0x58, 0x51, 0x82, 0x41, 0x8a, 0xf2, 0xec, 0xb5,
-            0x3e, 0x58, 0x52, 0x9b, 0xc8, 0x7d, 0x5e, 0xaf, 0xc8, 0xf1, 0x42, 0x58, 0x9a, 0x8f,
-            0xf3, 0x37, 0x4e, 0xdf,
+            0x05, 0x82, 0x1d, 0x58, 0x81, 0x19, 0x25, 0x06, 0x65, 0x34, 0x51, 0x66, 0x08, 0x9a,
+            0x5a, 0x54, 0x93, 0x46, 0xe5, 0x22, 0x46, 0xe5, 0xe3, 0x2c, 0x8e, 0xd7, 0xd8, 0x4b,
+            0x7d, 0xf6, 0xd8, 0x48,
         ],
         268,
         [
-            0x9a, 0x78, 0xe5, 0x37, 0x50, 0x4a, 0x83, 0xf9, 0x3b, 0x99, 0x52, 0x83, 0xf7, 0x92,
-            0x57, 0xa7, 0xcb, 0x6f, 0xfb, 0xe1, 0xc4, 0xd3, 0xbe, 0xe2, 0x92, 0x29, 0x9a, 0xb7,
-            0xec, 0x54, 0x9a, 0xcd,
+            0x25, 0xbc, 0x41, 0xbe, 0xc2, 0xcd, 0x27, 0x30, 0xd2, 0xfe, 0x61, 0xb7, 0x4a, 0x91,
+            0xe2, 0xea, 0xe0, 0xb1, 0xf7, 0x3d, 0x80, 0xba, 0x97, 0x64, 0x3d, 0xeb, 0xfb, 0x74,
+            0x42, 0x41, 0x4c, 0xe4,
         ],
     ) {
         Ok(binding) => binding,
@@ -2534,9 +2587,9 @@ pub fn m1_system_native_source_selection() -> shared::boot_native_source::BootNa
         1004,
         shared::native_action::NativeActionReference {
             source_object_id: [
-                0x49, 0xb7, 0xd7, 0x69, 0x29, 0x9f, 0xb9, 0x94, 0x10, 0x7f, 0xfe, 0xee, 0xa5, 0xba,
-                0x54, 0x3c, 0x22, 0x8c, 0x43, 0xf9, 0xa2, 0xc4, 0xcf, 0x36, 0x38, 0x22, 0x9c, 0xaf,
-                0xe2, 0x00, 0x27, 0x1d,
+                0xee, 0x1b, 0x4a, 0x4c, 0x16, 0x8b, 0xa2, 0x9d, 0x76, 0x31, 0x9a, 0x20, 0x3b, 0xdc,
+                0x1a, 0xc5, 0xd2, 0x6d, 0x78, 0xda, 0x13, 0xa0, 0x7c, 0xb4, 0xb4, 0xa8, 0x9a, 0x4b,
+                0xc8, 0x93, 0x8c, 0x70,
             ],
             realm: shared::native_action::DeploymentRealm::System,
             name: "run",
@@ -2556,9 +2609,9 @@ pub fn m1_system_native_source_selection() -> shared::boot_native_source::BootNa
             inbound_invocations: 0,
         },
         [
-            0x71, 0x84, 0x65, 0x8a, 0x07, 0x38, 0x4c, 0x9f, 0xd1, 0xac, 0x94, 0x42, 0x56, 0x97,
-            0xbd, 0xe0, 0x0d, 0x8d, 0xbc, 0x36, 0xd2, 0x42, 0x43, 0x81, 0x30, 0xd9, 0xc9, 0x73,
-            0xde, 0x74, 0xe0, 0x32,
+            0x4e, 0xc8, 0xca, 0x61, 0x0a, 0x3d, 0xec, 0x21, 0x31, 0xe1, 0x24, 0x4e, 0xaa, 0x75,
+            0x8f, 0xf8, 0x0c, 0xed, 0x89, 0x4e, 0x6a, 0x5e, 0x52, 0xff, 0xe8, 0xed, 0x0c, 0xfe,
+            0xc2, 0xd8, 0x02, 0x46,
         ],
     )
     .expect("canonical independent machine source selection")

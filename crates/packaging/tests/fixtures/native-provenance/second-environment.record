@@ -1,5 +1,5 @@
 ScriptOS corpus declared environment v1
 os=macos
 arch=aarch64
-output-directory="/Users/lordcasser/workspace/scriptos-evidence/audit-durable-20261008-v1/package-query-own-guard-abi14-fixture-production-v1/content-b"
+output-directory="/Users/lordcasser/workspace/projects/ScriptOS/target/evidence/native-abi15-fixture-producers-v1/content-b"
 input-set=output directory and tool observations; not a hermetic-host assertion

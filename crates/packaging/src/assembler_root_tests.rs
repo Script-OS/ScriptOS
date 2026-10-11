@@ -127,8 +127,8 @@ fn assembler_objects_bind_the_five_slot_consumer_and_two_ordinary_windows() {
     );
     assert_eq!(
         profile.initial_handles,
-        &machine::assembler_initial_handle_policies(profile.initial_handle_plan_digest, true)
-            .unwrap()
+        &machine::assembler_initial_handle_policies(profile.initial_handle_plan_digest, true, None)
+            .unwrap()[..ASSEMBLER_INITIAL_HANDLE_COUNT]
     );
     assert_eq!(artifact.mapping_indices(), [2, 3]);
     assert_eq!(
@@ -435,7 +435,8 @@ fn obsolete_identity_grants_are_rejected_after_rebinding_handle_digest() {
         InitialHandlePlanView::parse(&bad.initial_handle_plan).unwrap();
         let digest =
             boot_object_digest(BootObjectKind::InitialHandlePlan, &bad.initial_handle_plan);
-        bad.machine_handles = machine::assembler_initial_handle_policies(digest, true).unwrap();
+        bad.machine_handles =
+            machine::assembler_initial_handle_policies(digest, true, None).unwrap();
         assert_eq!(
             bad.machine_boot_root_profile().unwrap_err(),
             AssemblerRootBuildError::InvalidHandlePlan,
@@ -708,7 +709,10 @@ fn m1_system_assembler_artifact_binds_checked_profile_and_local_shape() {
         machine.ready_contract_digest,
         shared::system_boot::m1_system_assembler_ready_contract_digest(profile)
     );
-    assert_eq!(machine.initial_handles.len(), 5);
+    assert_eq!(
+        machine.initial_handles.len(),
+        shared::system_boot::M1_SYSTEM_ASSEMBLER_INITIAL_HANDLE_COUNT
+    );
     assert_eq!(machine.bulk_buffer_windows.len(), 2);
     assert_eq!(artifact.mapping_indices(), [2, 3]);
     let handles = InitialHandlePlanView::parse(artifact.initial_handle_plan()).unwrap();
@@ -718,6 +722,7 @@ fn m1_system_assembler_artifact_binds_checked_profile_and_local_shape() {
         (BootHandleSourceKind::EndpointClient, 7),
         (BootHandleSourceKind::EndpointClient, 5),
         (BootHandleSourceKind::EndpointClient, 1),
+        (BootHandleSourceKind::SystemLaunchIssuer, NO_ROOT_INDEX),
     ]
     .into_iter()
     .enumerate()
@@ -920,8 +925,16 @@ fn m1_system_assembler_rejects_input_and_artifact_drift() {
         BootObjectKind::InitialHandlePlan,
         &bad_mm_revision.initial_handle_plan,
     );
-    bad_mm_revision.machine_handles =
-        machine::assembler_initial_handle_policies(handle_plan_digest, true).unwrap();
+    bad_mm_revision.machine_handles = machine::assembler_initial_handle_policies(
+        handle_plan_digest,
+        true,
+        Some(machine::assembler_system_issuer_profile(
+            m1_assembler_policy().system_workspace_id,
+            m1_assembler_policy().workspace_generation,
+            artifact.m1_build_profile.unwrap().root_role_id(),
+        )),
+    )
+    .unwrap();
     assert!(bad_mm_revision
         .m1_system_machine_boot_root_profile(profile)
         .is_err());
@@ -1992,7 +2005,7 @@ fn m1_normal_assembler_rejects_cross_side_import_and_metadata_drift() {
     )
     .is_err());
     for slot in [2, 3] {
-        let mut intents = machine::m1_assembler_initial_handle_intents(false);
+        let mut intents = machine::m1_assembler_initial_handle_intents(false).to_vec();
         intents[slot].source_kind = BootHandleSourceKind::EndpointClient;
         intents[slot].source_root_index = if slot == 2 { 3 } else { 2 };
         let mut bad = artifact.clone();
@@ -2001,7 +2014,8 @@ fn m1_normal_assembler_rejects_cross_side_import_and_metadata_drift() {
                 .unwrap();
         let digest =
             boot_object_digest(BootObjectKind::InitialHandlePlan, &bad.initial_handle_plan);
-        bad.machine_handles = machine::assembler_initial_handle_policies(digest, false).unwrap();
+        bad.machine_handles =
+            machine::assembler_initial_handle_policies(digest, false, None).unwrap();
         assert!(bad.m1_machine_boot_root_profile(profile).is_err());
         assert_ne!(intents[slot].source_root_index, NO_ROOT_INDEX);
     }

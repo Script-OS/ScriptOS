@@ -583,6 +583,12 @@ fn endpoint_publication(
         MachineHandlePublicationProfile::PeerEndpoint { operation_mask } => format!(
             "shared::boot_policy::MachineHandlePublicationProfile::PeerEndpoint {{ operation_mask: {operation_mask} }}"
         ),
+        MachineHandlePublicationProfile::SystemLaunchIssuer(issuer) => format!(
+            "shared::boot_policy::MachineHandlePublicationProfile::SystemLaunchIssuer(shared::boot_policy::MachineSystemLaunchIssuerProfile {{ workspace_id: {}, workspace_generation: {}, owner_role_id: {}, kernel_abi_revision: {}, execution_class: {}, child_ceiling: {}, draft_ceiling: {}, staged_ceiling: {} }})",
+            issuer.workspace_id, issuer.workspace_generation, issuer.owner_role_id,
+            issuer.kernel_abi_revision, execution_class(issuer.execution_class)?,
+            issuer.child_ceiling, issuer.draft_ceiling, issuer.staged_ceiling
+        ),
         MachineHandlePublicationProfile::Device(device) => {
             let class = device_class(device.device_class)?;
             let isolation = dma_isolation(device.isolation)?;
@@ -1079,6 +1085,16 @@ mod tests {
         provider_role: u64,
         audit_role: u64,
     ) -> M1BootTopologyPolicyProfile<'static> {
+        let assembler_handles = Box::leak(Box::new(
+            crate::qemu_virt_m1_c3::assembler_initial_handle_policies(
+                [3; 32],
+                true,
+                Some(crate::qemu_virt_m1_c3::assembler_system_issuer_profile(
+                    1, 1, 41,
+                )),
+            )
+            .unwrap(),
+        ));
         let system_roots = [
             m1_test_root(1, 0, true, false, 1, &[]),
             m1_test_root(2, 1, false, true, 1, &[]),
@@ -1088,7 +1104,14 @@ mod tests {
             m1_test_root(provider_role, 1 << 2 | 1 << 3, false, false, 1, &[]),
             m1_test_root(7, 1 << 2 | 1 << 4, false, false, 1, &[]),
             m1_test_root(19, 1 << 2 | 1 << 5, false, false, 1, &[]),
-            m1_test_root(41, 1 << 2 | 1 << 5 | 1 << 7, false, false, 1, &[]),
+            m1_test_root(
+                41,
+                1 << 2 | 1 << 5 | 1 << 7,
+                false,
+                false,
+                1,
+                assembler_handles,
+            ),
         ];
         let normal_roots = [
             m1_test_root(101, 0, true, false, 2, &[]),

@@ -48,7 +48,7 @@ GNU property不能当普通诊断跳过。未来optional扩展需明确规则，
 | 16 | 32 | target_profile，非零 |
 | 48 | 8 | required_features，由target validator解释，不由codec认可未知feature |
 | 56 | 16 | NativeAbiId，非零opaque身份，具体可支持集合由Native validator固定 |
-| 72 | 4 | KernelABIRevision requirement，当前 exact14；见[kernel ABI v14.0](../kernel-abi/native-abi-v14.0.md) |
+| 72 | 4 | KernelABIRevision requirement，当前 exact15；见[kernel ABI v15.0](../kernel-abi/native-abi-v15.0.md) |
 | 76 | 2 | TrapAbiClass，当前ScriptOsNative=1 |
 | 78 | 2 | StartupAbiRevision，当前2 |
 | 80 | 16 | EntryContractId；且仅当有Entry role时非零 |

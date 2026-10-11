@@ -31,6 +31,50 @@ fn fixture(system: bool, rows: &[(usize, Vec<InitialHandleIntent>)]) -> NormalFi
     fixture_with_publications(system, rows, &[])
 }
 
+#[test]
+fn approved_system_issuer_uses_the_local_slot_not_the_plan_record_index() {
+    let positive = fixture(true, &[]);
+    let handles = InitialHandlePlanView::parse(
+        BootBundleView::parse(&positive.bytes)
+            .unwrap()
+            .object_bytes(8 * 4 + 2)
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(handles.header().entry_count, 1);
+    let intent = handles.intent(0).unwrap();
+    assert_eq!(
+        intent.target_slot,
+        shared::system_boot::ASSEMBLER_SYSTEM_ISSUER_SLOT
+    );
+    assert!(validate_approved_local_bundle(
+        &positive.bytes,
+        positive.approved,
+        &positive.kernel,
+        7,
+    )
+    .is_ok());
+    let wrong = fixture_with_publications(
+        true,
+        &[(
+            8,
+            vec![InitialHandleIntent {
+                target_slot: 4,
+                ..intent
+            }],
+        )],
+        &[(
+            8,
+            0,
+            positive.approved.roots().roots()[8].initial_handles[0].publication,
+        )],
+    );
+    assert_eq!(
+        validate_approved_local_bundle(&wrong.bytes, wrong.approved, &wrong.kernel, 7),
+        Err(M1BootSourceEncodeError::ApprovalMismatch),
+    );
+}
+
 fn fixture_with_publications(
     system: bool,
     rows: &[(usize, Vec<InitialHandleIntent>)],
@@ -61,7 +105,19 @@ fn fixture_with_publications(
         })
         .collect();
     for (index, intents) in rows {
-        let bytes = encode_initial_handle_plan(1, intents).unwrap();
+        let mut intents = intents.clone();
+        if system
+            && *index == 8
+            && !intents
+                .iter()
+                .any(|intent| intent.source_kind == BootHandleSourceKind::SystemLaunchIssuer)
+        {
+            intents.push(
+                crate::qemu_virt_m1_c3::m1_assembler_initial_handle_intents(true)
+                    [shared::system_boot::ASSEMBLER_SYSTEM_ISSUER_SLOT as usize],
+            );
+        }
+        let bytes = encode_initial_handle_plan(1, &intents).unwrap();
         let digest = boot_object_digest(BootObjectKind::InitialHandlePlan, &bytes);
         objects[index * 4 + 2].bytes = bytes;
         let root = &mut roots[*index];
@@ -80,6 +136,9 @@ fn fixture_with_publications(
                             root_index == index && *handle == handle_index as u32
                         }) {
                         *publication
+                    } else if intent.source_kind == BootHandleSourceKind::SystemLaunchIssuer {
+                        // Preserve the independent base approval while reapproving this plan.
+                        base.roots().roots()[*index].initial_handles[0].publication
                     } else if intent.source_kind == BootHandleSourceKind::EndpointProvider {
                         MachineHandlePublicationProfile::Endpoint(
                             &crate::qemu_virt_m1_c3::PACKAGE_ENDPOINT_POLICY,
