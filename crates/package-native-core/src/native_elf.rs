@@ -123,6 +123,7 @@ pub fn check_package_contents(
 pub enum ProvenanceError {
     Contents(Error),
     Attestation(shared::build_provenance::BuildProvenanceError),
+    AttestationOrder,
 }
 
 /// Verify detached provenance against the ordinary revision recomputed here.
@@ -144,6 +145,39 @@ pub fn verify_package_provenance(
         trusted_keys,
     )
     .map_err(ProvenanceError::Attestation)
+}
+
+/// Verify the complete canonical provenance set for these same package bytes.
+/// Every full attestation must be strictly ordered and valid under the caller's
+/// current policy. Multiple histories from the same key are allowed. Success
+/// is set consistency, not a single-attestation fact or runtime authority.
+pub fn verify_package_provenance_set(
+    manifest: &PackageManifest<'_>,
+    objects: &[&[u8]],
+    attestations: &[u8],
+    expected_epoch: u64,
+    trusted_keys: &[shared::build_provenance::TrustedProvenanceKey],
+) -> Result<(), ProvenanceError> {
+    use shared::build_provenance::{
+        verify_build_provenance_attestation, BuildProvenanceError, BUILD_PROVENANCE_BYTES,
+    };
+    check_package_contents(manifest, objects).map_err(ProvenanceError::Contents)?;
+    if attestations.is_empty() || attestations.len() % BUILD_PROVENANCE_BYTES != 0 {
+        return Err(ProvenanceError::Attestation(
+            BuildProvenanceError::InvalidLength,
+        ));
+    }
+    let revision = manifest.revision_digest();
+    let mut previous: Option<&[u8]> = None;
+    for attestation in attestations.chunks_exact(BUILD_PROVENANCE_BYTES) {
+        if previous.is_some_and(|prior| prior >= attestation) {
+            return Err(ProvenanceError::AttestationOrder);
+        }
+        verify_build_provenance_attestation(attestation, revision, expected_epoch, trusted_keys)
+            .map_err(ProvenanceError::Attestation)?;
+        previous = Some(attestation);
+    }
+    Ok(())
 }
 
 pub struct NativeElfDeclarations<'a> {

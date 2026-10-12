@@ -125,10 +125,16 @@ host 部分已按[局部修复证据](evidence/20261005-f5-native-placement.md)�
 - [x] 5.5 同步 task 2.2 与 implementation-plan F1 的当前 Native ABI 描述至 exact major 14 / v14.0：保留 identity v11.1、ProcessSelf v12.0 与截至 2026-10-07 的 ABI13 文档修正回执作为历史事实；当前条款继承 v13.0 与普通 ProcessSelf staging 规范并要求 executable/descriptor exact 14，拒绝旧 major。只改这两处当前说明及 5.2/5.4 的历史范围限定，不改 5.3 corpus、其它已同步至 ABI14 的文档、wire/schema/运行期或验收状态。
   验收：源码常量与规范均为14，两处current说明及其本地v14.0链接一致；5.3任务正文与635份产品源码不变。OpenSpec strict与限定diff通过，见[ABI14文档同步证据](evidence/20261010-f1-current-native-abi14-docs.md)。未构建或重跑Native/guest门，完整F1/M1保持开放。
 
-## 6. 独立 HS Host 夹具债务
+## 6. 独立审计修复
 
 - [x] 6.1（review v315 D1）修复原 `boot_store/m1/tests.rs` synthetic workspace 的 SYSTEM assembler issuer 与 root ABI 失配：正向夹具使用当前 exact Native ABI/原 root identity，仅 SYSTEM assembler 配置唯一 SystemLaunchIssuer，NORMAL 仍无 issuer。保留缺失、重复、错成员 issuer 和旧 ABI 的拒绝控制，不修改生产 policy/parser/validator。先冻结旧夹具，再无过滤执行完整原 HS default/c4 模块；实际父提交已复现 default1/c4 10 个对应失败，见[READ 候选中的父 baseline](evidence/20261012-f1-source-sealed-content-read.md#完整-hs-aperture-host-与独立夹具债务)。该债务另片提交，不混入 READ 产品实现。
   验收：fresh原HS v2 default138/0/0、c4 151/2/0，无过滤、输入稳定；D1的11次旧失败消除，missing/duplicate、隔离wrong-member、old issuer/root ABI及合法NORMAL issuer六负控通过，generic root与生产validators不变。独立v318有限接纳，D2两个失败及完整HS/M1保持开放，见[独立D1证据](evidence/20261012-hs-m1-synthetic-issuer-fixture.md)。
 
 - [x] 6.2（review v315 D2）修复原 `local_workspace_binding_tests.rs` Package advertisement 正向夹具：复用原 exact advertised operation mask（当前31），保留旧mask3的明确拒绝，以及NORMAL不能advertise SYSTEM服务或选择其他owner的原失败路径。禁止放宽生产exact mask/current owner校验。先冻结旧夹具，再无过滤执行完整原 HS default/c4 模块；实际父提交已复现c4两个对应失败，见[同一父 baseline](evidence/20261012-f1-source-sealed-content-read.md#完整-hs-aperture-host-与独立夹具债务)。该债务另片提交，不混入 READ 产品实现。
   验收：fresh完整原HS default138/0/0、c4 153/0/0、RC0、无过滤/输入稳定；oldmask3明确Shape拒绝、SYSTEM同身份更新成功、错身份和NORMAL实际owner拒绝及无exports有效控制通过。独立v319接纳D2和原HS aperture Host门，生产validator不变；ordinary MM/AS/Source lifetime与M1开放，见[独立D2证据](evidence/20261012-hs-package-advertisement-fixture.md)。
+
+- [x] 6.3（review v329）修复原 `DependencyBindings::check/check_forest` 将完整 provenance 集合交给单份512-byte verifier 的错误：复用原 Native self-content 检查与当前独立epoch/full roster，按完整512-byte原bytes严格递增逐份验签，拒绝空/非整份、重复、重排及任何一份错误；同一key允许多个不同build history。保留单份 verifier 返回的单份事实语义，不把第一份事实代表整个集合，不复制输入或新增owner/authority。先保存并撤下未交付的joint7，再在原core和真实两包Native图上独立实现、验收、commit/push，之后恢复joint7。原Native17/MC5/SystemMemory4/MM Entry v4与预算不变，ordinary MM/3a/F1/F2/M1开放；见[登记与证据](evidence/20261012-graph-provenance-set.md)。
+  Native105 v2被原sort source指纹门拒绝后，登记第8自有路径`formal-native-sort-bounds.py`，完整重审53项/50独立路径及原call/type closure；只更新core2的wholefile hash，所有原排序输入界、递归公式和Stack预算不变。该脚本是单独pinned verifier，不在672语义source map中；同源fresh Native重新验收后才关闭。
+  验收：freshHost v2完整五组1186/1/26、无过滤、输入稳定，唯一原notes夹具失败在HEAD25c独立4/1复现并归6.4；新真实两包集合正反与graph/forest门通过。Native105 v4原20calls/13roots的15次Stack/SP、两套原kernel53/65344bootstrap/restore负控、HS原门和完整7150 layouts零变化均通过。独立v330有限接纳core2/test1/separate verifier，不声称全Host或Guest/MM/M1通过；最终文档门后本项独立提交，见[有限验收](evidence/20261012-graph-provenance-set.md#最终有限验收)。
+
+- [ ] 6.4 修复原 Native notes 声明夹具的 `service_requirements_digest` 漂移：`fixtures/native-notes/build.py`误填平台Requirement v4摘要，而原测试manifest声明空的canonical服务需求表。原HEAD25c完整 `native_notes` 已独立复现4/1/0，核心validator拒绝正确。沿原producer重建两个公开声明carrier并更新夹具身份，保留字段/hash/index及服务需求不匹配负控，禁止放宽生产validator或伪称carrier获profile准入。本项另片实现提交，不混入6.3核心修复；登记回执见[6.3发现的独立夹具债务](evidence/20261012-graph-provenance-set.md#独立-native-notes-夹具债务)。

@@ -763,6 +763,28 @@ issuer初始capability。不增加临时feature、双ABI或兼容分支。上述
 实施，必须与ABI15、机器批准/容量reservation/materializer delivery及实际dispatcher
 共同切换。原runtime名字owner及跨record关联仍须由生产assembler单独接线。
 
+## 独立审计 6.3：完整 provenance 集合
+
+原 `DependencyBindings::check_forest` 经 `check` 将每包完整 provenance blob传入
+`native_elf::verify_package_provenance`，后者返回单份事实并要求strict512-byte输入。
+因此格式已允许的两份同key不同history证明在graph层被InvalidLength拒绝。
+本项在原core补集合检查：完整self-content只检查一次，按原512-byte边界遍历，
+验证完整bytes严格递增、每份同重算revision与独立当前epoch/full roster的签名。
+集合返回unit一致性结果；原单份fact仍只描述那份attestation。输入原slice借用，
+不新建证明archive/owner，不以trusted key数量限制证明数量，不跳过后续证明。
+
+真实两包Native图及其canonical forest重建覆盖合法同key多history与第二份错误、
+重复/反序、旧epoch、撤销key、wrong revision、空与非整份拒绝。原预算和当前
+wire不变；完整输入RootDescriptor映射绑定、MM实际转交/heap/creator仍归原联合实施。
+这项审计修复独立于joint7，验收后才恢复联合改动，证据见
+[原task6.3](evidence/20261012-graph-provenance-set.md)。
+
+原Native sort proof的wholefile指纹覆盖这两个core模块；任何变化先拒绝并要求
+完整sort/call/type closure重审。新增set遍历不引入排序或递归，512-byte比较不
+改变原排序元素界；它仍复用既有self-content检查的分配路径。重审登记后只更新
+两处指纹，不修改Rust排序递归下降、输入数量或Stack/SP门。verifier作为独立
+verification input绑定fresh Native回执，不把历史失败或source-only审计当Native通过。
+
 ## Validation
 从SDK clean build真实包；登录后single-member运行、资源与CompletionRecord；Promote/Head每持久点恢复；多版本deps调用、旧Action pin；ASLR/guard/W^X、heap合法fault/unknown/D90；wrongUser/namespace/EnvView/handle和过期deadline拒绝。host与ELF通过不代签VU first-entry。
 

@@ -273,7 +273,7 @@ impl<'a> DependencyBindings<'a> {
         for input in inputs {
             let m = PackageManifest::parse(input.manifest).map_err(|_| Error::Manifest)?;
             super::native_profile::check_package(&m, input.objects).map_err(Error::Profile)?;
-            super::native_elf::verify_package_provenance(
+            super::native_elf::verify_package_provenance_set(
                 &m,
                 input.objects,
                 input.provenance,

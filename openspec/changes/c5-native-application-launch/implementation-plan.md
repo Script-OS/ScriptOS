@@ -31,6 +31,10 @@
 
 ## Ordered slices
 
+原联合MM实施期间独立发现的完整provenance集合拒绝，先按[tasks6.3](tasks.md)
+修复原core并独立验收提交，再恢复已保存的joint7；范围与回执见
+[集合审计](evidence/20261012-graph-provenance-set.md)。完整F1/F2和M1继续开放。
+
 ### F1 — 普通launch共同规格与SYSTEM授权
 
 | 项目 | 合同 |

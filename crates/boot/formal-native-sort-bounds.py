@@ -102,7 +102,7 @@ def checked_bounds(graph, sysroot, repo):
         # inherit the version-range bound through reuse of its monomorphized symbol.
         repo / "crates/package-native-core/src/lib.rs": "c341c41f8bffe159494598e91ce078f645fe0e0023fc5a6083dc7b1b9720dcc4",
         repo / "crates/package-native-core/src/native_attributes.rs": "7a85fa9264ef3b937651ffe0a5e8c00ef020cc609a577bbe29ba27cac555aa0c",
-        repo / "crates/package-native-core/src/native_elf.rs": "ef7cc6788fbdda9b848d2a152775722938abd5d43fd7a440b4e3d1e80a429c8b",
+        repo / "crates/package-native-core/src/native_elf.rs": "520b2d0c2fd04d6a20cad5fdac8e9fb486fc4e02dc627b9a2519bd271de54586",
         repo / "crates/package-native-core/src/native_profile.rs": "6a06a646703e8b730e12275557b3cdc066ad0fa445387f41d7865b34c59b48b6",
         repo / "crates/package-native-core/src/package_record.rs": "fd604fb2eea488e76fd1198425531f872774d87651b83cfe6a70773fab170fad",
         # The original workspace-policy model/codec now crosses into Shared. Pin its
@@ -133,7 +133,7 @@ def checked_bounds(graph, sysroot, repo):
         # recovery framing walker adds no sort/recursion; all Reader count limits stay fixed.
         # Shared composition modules are outside Package's current profile entry, but their
         # call/type closure must not change unnoticed or reuse an audited tuple sort bound.
-        repo / "crates/package-native-core/src/dependency_bindings.rs": "eab92f1beaa0ac46ed27ff69b89e29845be547311b51a2c81d2582dbf4054e95",
+        repo / "crates/package-native-core/src/dependency_bindings.rs": "75948f007d0128c97c3e562e2e44731742ef1f05a88e3a0823bc8f9a1baaee78",
         repo / "crates/package-native-core/src/external_views.rs": "022764df5c2bc07b169cda0ee7f755446c27759f2124718705a9393b52f7a9ed",
         repo / "crates/package-native-core/src/initial_capability_bindings.rs": "9c58eef55af5aa29e3f2b81d43262d6bf15a94aa5ffd5badb08b4e338386d2dd",
         repo / "crates/package-native-core/src/namespace_bindings.rs": "d32e9bcc6fd5333ad3efa82e14e3e344293a44327cad55cf96b474a7542e4fff",

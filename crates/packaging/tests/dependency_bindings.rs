@@ -1081,6 +1081,226 @@ fn imported_forest_rechecks_self_trust_exact_revisions_and_binding_semantics() {
     }
 }
 
+fn graph_proof(
+    input: &PackageInput<'_>,
+    signing: &ed25519_dalek::SigningKey,
+    sequence: u64,
+) -> [u8; shared::build_provenance::BUILD_PROVENANCE_BYTES] {
+    use ed25519_dalek::Signer;
+    use shared::build_provenance::{
+        encode_build_provenance_attestation, encode_build_provenance_signed_prefix,
+        BuildProvenanceView,
+    };
+    let mut payload = BuildProvenanceView::parse(input.provenance)
+        .unwrap()
+        .payload();
+    payload.build_environment_digest[..8].copy_from_slice(&sequence.to_le_bytes());
+    let prefix = encode_build_provenance_signed_prefix(
+        payload,
+        provenance_signing_key_id(signing.verifying_key().to_bytes()),
+    )
+    .unwrap();
+    encode_build_provenance_attestation(prefix, signing.sign(&prefix).to_bytes()).unwrap()
+}
+
+#[test]
+fn complete_provenance_sets_reconstruct_actual_two_package_native_forests() {
+    use ed25519_dalek::SigningKey;
+    use shared::dependency_forest::DependencyForest as ParsedForest;
+    let signing = SigningKey::from_bytes(&[41; 32]);
+    let public = signing.verifying_key().to_bytes();
+    let keys = [TrustedProvenanceKey::new(provenance_signing_key_id(public), public).unwrap()];
+    for source in [&FULL, &STRIPPED] {
+        let original = check(&source[..2], &[edge(0, 1)], &[]).unwrap();
+        let encoded = original.dependency_forest(&[0]).unwrap();
+        let parsed = ParsedForest::parse(encoded.as_bytes()).unwrap();
+        let mut proofs = [
+            graph_proof(&source[0], &signing, 1),
+            graph_proof(&source[0], &signing, 2),
+        ];
+        proofs.sort_unstable();
+        assert_ne!(proofs[0], proofs[1]);
+        let consumer = proofs.concat();
+        let provider = graph_proof(&source[1], &signing, 1);
+        let inputs = [
+            PackageInput {
+                provenance: &consumer,
+                ..copy_input(&source[0])
+            },
+            PackageInput {
+                provenance: &provider,
+                ..copy_input(&source[1])
+            },
+        ];
+        assert!(inputs
+            .iter()
+            .all(|input| input.objects.iter().all(|object| !object.is_empty())));
+        // Two histories from one trusted key must not be capped by roster length.
+        assert_eq!(keys.len(), 1);
+        let graph = DependencyBindings::check(&inputs, &[edge(0, 1)], &[], 1, &keys).unwrap();
+        let restored = DependencyBindings::check_forest(&parsed, &inputs, 1, &keys).unwrap();
+        assert_eq!(
+            restored.dependency_forest(&[0]).unwrap().as_bytes(),
+            encoded.as_bytes()
+        );
+        for checked in [&graph, &restored] {
+            let closure = checked.native_code_closure(0, 0, 0).unwrap();
+            assert_eq!(closure.members().len(), 2);
+            assert_eq!(closure.edges().len(), 1);
+            assert_eq!(
+                closure.code_projection(),
+                original
+                    .native_code_closure(0, 0, 0)
+                    .unwrap()
+                    .code_projection()
+            );
+        }
+    }
+}
+
+#[test]
+fn complete_provenance_sets_reject_any_invalid_slot_and_noncanonical_set() {
+    use ed25519_dalek::{Signer, SigningKey};
+    use shared::build_provenance::{
+        encode_build_provenance_attestation, encode_build_provenance_signed_prefix,
+        BuildProvenanceView, BUILD_PROVENANCE_SIGNATURE_OFFSET,
+    };
+    use shared::dependency_forest::DependencyForest as ParsedForest;
+    let signing = SigningKey::from_bytes(&[41; 32]);
+    let public = signing.verifying_key().to_bytes();
+    let keys = [TrustedProvenanceKey::new(provenance_signing_key_id(public), public).unwrap()];
+    let original = check(&FULL[..2], &[edge(0, 1)], &[]).unwrap();
+    let encoded = original.dependency_forest(&[0]).unwrap();
+    let parsed = ParsedForest::parse(encoded.as_bytes()).unwrap();
+    let mut proofs = [
+        graph_proof(&FULL[0], &signing, 1),
+        graph_proof(&FULL[0], &signing, 2),
+    ];
+    proofs.sort_unstable();
+    let valid = proofs.concat();
+    let provider = graph_proof(&FULL[1], &signing, 1);
+    let reject = |blob: &[u8], epoch, roster: &[TrustedProvenanceKey], expected| {
+        let inputs = [
+            PackageInput {
+                provenance: blob,
+                ..copy_input(&FULL[0])
+            },
+            PackageInput {
+                provenance: &provider,
+                ..copy_input(&FULL[1])
+            },
+        ];
+        let expected = Some(Error::Provenance(expected));
+        for error in [
+            DependencyBindings::check(&inputs, &[edge(0, 1)], &[], epoch, roster).err(),
+            DependencyBindings::check_forest(&parsed, &inputs, epoch, roster).err(),
+        ] {
+            assert_eq!(error, expected);
+        }
+    };
+    let attestation = ProvenanceError::Attestation;
+    let mut damaged = proofs;
+    damaged[1][BUILD_PROVENANCE_SIGNATURE_OFFSET] ^= 1;
+    reject(
+        &damaged.concat(),
+        1,
+        &keys,
+        attestation(BuildProvenanceError::SignatureMismatch),
+    );
+    damaged = proofs;
+    damaged[1][511] = 1;
+    reject(
+        &damaged.concat(),
+        1,
+        &keys,
+        attestation(BuildProvenanceError::NonZeroReserved),
+    );
+    reject(
+        &[proofs[0], proofs[0]].concat(),
+        1,
+        &keys,
+        ProvenanceError::AttestationOrder,
+    );
+    reject(
+        &[proofs[1], proofs[0]].concat(),
+        1,
+        &keys,
+        ProvenanceError::AttestationOrder,
+    );
+    reject(
+        &[],
+        1,
+        &keys,
+        attestation(BuildProvenanceError::InvalidLength),
+    );
+    reject(
+        &valid[..valid.len() - 1],
+        1,
+        &keys,
+        attestation(BuildProvenanceError::InvalidLength),
+    );
+    let mut trailing = valid.clone();
+    trailing.push(0);
+    reject(
+        &trailing,
+        1,
+        &keys,
+        attestation(BuildProvenanceError::InvalidLength),
+    );
+    reject(
+        &valid,
+        2,
+        &keys,
+        attestation(BuildProvenanceError::TrustPolicyEpochMismatch),
+    );
+    reject(
+        &valid,
+        1,
+        &[],
+        attestation(BuildProvenanceError::InvalidTrustRoster),
+    );
+    reject(
+        &valid,
+        1,
+        &[trusted()],
+        attestation(BuildProvenanceError::UnknownSigningKey),
+    );
+
+    // These later slots have valid signatures; their policy/revision/key alone is wrong.
+    let payload = BuildProvenanceView::parse(&proofs[1]).unwrap().payload();
+    let other = SigningKey::from_bytes(&[42; 32]);
+    let mut wrong_epoch = payload;
+    wrong_epoch.trust_policy_epoch = 2;
+    let mut wrong_revision = payload;
+    wrong_revision.package_revision_digest = PackageManifest::parse(FULL[1].manifest)
+        .unwrap()
+        .revision_digest();
+    for (payload, signer, expected) in [
+        (
+            wrong_epoch,
+            &signing,
+            BuildProvenanceError::TrustPolicyEpochMismatch,
+        ),
+        (
+            wrong_revision,
+            &signing,
+            BuildProvenanceError::PackageRevisionMismatch,
+        ),
+        (payload, &other, BuildProvenanceError::UnknownSigningKey),
+    ] {
+        let prefix = encode_build_provenance_signed_prefix(
+            payload,
+            provenance_signing_key_id(signer.verifying_key().to_bytes()),
+        )
+        .unwrap();
+        let invalid =
+            encode_build_provenance_attestation(prefix, signer.sign(&prefix).to_bytes()).unwrap();
+        let mut set = [proofs[0], invalid];
+        set.sort_unstable();
+        reject(&set.concat(), 1, &keys, attestation(expected));
+    }
+}
+
 #[test]
 fn imported_forest_preserves_shared_and_separate_equal_revision_nodes() {
     use shared::dependency_forest::DependencyForest as ParsedForest;
