@@ -111,7 +111,7 @@ fn package_advertisement(
         operation_set_id: shared::package_catalog_service::OPERATION_SET_ID,
         invocation_policy_id: 1,
         policy_set_digest: [0x71; 32],
-        operation_mask: 3,
+        operation_mask: 31,
         provider: ReceivedCallerIdentity {
             process_slot: 3,
             process_generation: 1,
@@ -140,13 +140,20 @@ fn advertisements_replace_only_exact_system_member_observations() {
         validate_local_channel_advertisement_request(expected, source, expected),
         Ok(expected.local_exports)
     );
-    for field in 0..4 {
+    for field in 0..5 {
         let mut bad = request;
         match field {
             0 => bad.inventory_binding[0] ^= 1,
             1 => bad.machine_epoch += 1,
             2 => bad.local.kernel_revision[0] ^= 1,
-            _ => bad.local_exports[0].as_mut().unwrap().provider.workspace_id += 1,
+            3 => bad.local_exports[0].as_mut().unwrap().provider.workspace_id += 1,
+            _ => {
+                bad.local_exports[0].as_mut().unwrap().operation_mask = 3;
+                assert_eq!(
+                    bad.validate(),
+                    Err(shared::local_workspace_channel::Error::Shape)
+                );
+            }
         };
         assert_eq!(
             validate_local_channel_advertisement_request(expected, source, bad),
