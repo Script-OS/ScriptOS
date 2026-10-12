@@ -125,6 +125,7 @@ host 部分已按[局部修复证据](evidence/20261005-f5-native-placement.md)�
 
 ## 6. 独立 HS Host 夹具债务
 
-- [ ] 6.1（review v315 D1）修复原 `boot_store/m1/tests.rs` synthetic workspace 的 SYSTEM assembler issuer 与 root ABI 失配：正向夹具使用当前 exact Native ABI/原 root identity，仅 SYSTEM assembler 配置唯一 SystemLaunchIssuer，NORMAL 仍无 issuer。保留缺失、重复、错成员 issuer 和旧 ABI 的拒绝控制，不修改生产 policy/parser/validator。先冻结旧夹具，再无过滤执行完整原 HS default/c4 模块；实际父提交已复现 default1/c4 10 个对应失败，见[READ 候选中的父 baseline](evidence/20261012-f1-source-sealed-content-read.md#完整-hs-aperture-host-与独立夹具债务)。该债务另片提交，不混入 READ 产品实现。
+- [x] 6.1（review v315 D1）修复原 `boot_store/m1/tests.rs` synthetic workspace 的 SYSTEM assembler issuer 与 root ABI 失配：正向夹具使用当前 exact Native ABI/原 root identity，仅 SYSTEM assembler 配置唯一 SystemLaunchIssuer，NORMAL 仍无 issuer。保留缺失、重复、错成员 issuer 和旧 ABI 的拒绝控制，不修改生产 policy/parser/validator。先冻结旧夹具，再无过滤执行完整原 HS default/c4 模块；实际父提交已复现 default1/c4 10 个对应失败，见[READ 候选中的父 baseline](evidence/20261012-f1-source-sealed-content-read.md#完整-hs-aperture-host-与独立夹具债务)。该债务另片提交，不混入 READ 产品实现。
+  验收：fresh原HS v2 default138/0/0、c4 151/2/0，无过滤、输入稳定；D1的11次旧失败消除，missing/duplicate、隔离wrong-member、old issuer/root ABI及合法NORMAL issuer六负控通过，generic root与生产validators不变。独立v318有限接纳，D2两个失败及完整HS/M1保持开放，见[独立D1证据](evidence/20261012-hs-m1-synthetic-issuer-fixture.md)。
 
 - [ ] 6.2（review v315 D2）修复原 `local_workspace_binding_tests.rs` Package advertisement 正向夹具：复用原 exact advertised operation mask（当前31），保留旧mask3的明确拒绝，以及NORMAL不能advertise SYSTEM服务或选择其他owner的原失败路径。禁止放宽生产exact mask/current owner校验。先冻结旧夹具，再无过滤执行完整原 HS default/c4 模块；实际父提交已复现c4两个对应失败，见[同一父 baseline](evidence/20261012-f1-source-sealed-content-read.md#完整-hs-aperture-host-与独立夹具债务)。该债务另片提交，不混入 READ 产品实现。

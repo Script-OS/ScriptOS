@@ -19,7 +19,7 @@ use shared::{
         M1BootTopologyPolicyProfile, M1RawStoreCallerBinding, M1RawStorePolicyProfile,
         M1WorkspaceBootPolicyProfile, MachineBootRootMemoryPolicy, MachineBootRootProfile,
         MachineDevicePolicyProfile, MachineHandlePublicationProfile, MachineInitialHandlePolicy,
-        MachineMemoryReserves, M1_RAW_STORE_CALLERS,
+        MachineMemoryReserves, MachineSystemLaunchIssuerProfile, M1_RAW_STORE_CALLERS,
     },
     boot_slot::TrustedBootKey,
     bootstrap_catalog::CatalogBinding,
@@ -58,6 +58,7 @@ fn synthetic_workspace(
             };
             let mut r = root(i as u64 + 1, dep, i == 0, i == 1, i as u8 + 1);
             r.system_workspace_id = workspace_id;
+            r.kernel_abi_revision = shared::kernel_abi::KERNEL_ABI_REVISION;
             // M1 policy requires device publication only for SYSTEM Block and RNG.
             if system && (i == 3 || i == 4) {
                 let block = i == 3;
@@ -83,6 +84,25 @@ fn synthetic_workspace(
                     ),
                 }]));
                 r.initial_handles = handle;
+                r.initial_handle_count = 1;
+            } else if system && i == n - 1 {
+                r.initial_handles = Box::leak(Box::new([MachineInitialHandlePolicy {
+                    initial_handle_plan_digest: r.initial_handle_plan_digest,
+                    handle_index: 0,
+                    deadline_window_ticks: 10,
+                    publication: MachineHandlePublicationProfile::SystemLaunchIssuer(
+                        MachineSystemLaunchIssuerProfile {
+                            workspace_id: r.system_workspace_id,
+                            workspace_generation: r.workspace_generation,
+                            owner_role_id: r.root_role_id,
+                            kernel_abi_revision: r.kernel_abi_revision,
+                            execution_class: r.execution_class,
+                            child_ceiling: 1,
+                            draft_ceiling: 1,
+                            staged_ceiling: 1,
+                        },
+                    ),
+                }]));
                 r.initial_handle_count = 1;
             }
             r
@@ -115,6 +135,88 @@ fn synthetic_workspace(
     }));
     let set = BootServiceSetPolicyProfile::new_with_runtime_memory(roots, memory).unwrap();
     M1WorkspaceBootPolicyProfile::new(system, set, approval[0], approval[1], approval[2]).unwrap()
+}
+
+#[test]
+fn synthetic_workspace_requires_the_current_unique_system_assembler_issuer() {
+    let approval = [[0x31; 32], [0x32; 32], [0x33; 32]];
+    let system = synthetic_workspace(true, 11, approval).roots();
+    let normal = synthetic_workspace(false, 12, approval).roots();
+    for profile in [system, normal] {
+        assert!(profile.roots().iter().all(|root| {
+            root.kernel_abi_revision == shared::kernel_abi::KERNEL_ABI_REVISION
+        }));
+    }
+    assert!(normal.roots().iter().all(|root| root.initial_handles.is_empty()));
+    let assembler = system.roots().len() - 1;
+    for field in 0..5 {
+        let mut roots = system.roots().to_vec();
+        let mut handles = roots[assembler].initial_handles.to_vec();
+        match field {
+            0 => handles[0].publication = MachineHandlePublicationProfile::None,
+            1 => handles.push(MachineInitialHandlePolicy {
+                handle_index: 1,
+                ..handles[0]
+            }),
+            2 => {
+                let mut wrong_member = handles[0];
+                wrong_member.initial_handle_plan_digest = roots[2].initial_handle_plan_digest;
+                if let MachineHandlePublicationProfile::SystemLaunchIssuer(ref mut issuer) =
+                    wrong_member.publication
+                {
+                    issuer.owner_role_id = roots[2].root_role_id;
+                }
+                roots[2].initial_handles = Box::leak(Box::new([wrong_member]));
+                roots[2].initial_handle_count = 1;
+            }
+            3 => {
+                if let MachineHandlePublicationProfile::SystemLaunchIssuer(ref mut issuer) =
+                    handles[0].publication
+                {
+                    issuer.kernel_abi_revision = shared::kernel_abi::KERNEL_ABI_REVISION - 1;
+                }
+            }
+            _ => roots[assembler].kernel_abi_revision = shared::kernel_abi::KERNEL_ABI_REVISION - 1,
+        }
+        roots[assembler].initial_handle_count = handles.len() as u32;
+        roots[assembler].initial_handles = Box::leak(handles.into_boxed_slice());
+        let set = BootServiceSetPolicyProfile::new_with_runtime_memory(
+            &roots,
+            system.runtime_memory().unwrap(),
+        );
+        if field == 0 || field == 2 {
+            assert!(set.is_some(), "field {field}: valid roots must reach the roster gate");
+        }
+        assert!(
+            set.and_then(|set| {
+                M1WorkspaceBootPolicyProfile::new(true, set, approval[0], approval[1], approval[2])
+            })
+            .is_none(),
+            "field {field}"
+        );
+    }
+    let mut roots = normal.roots().to_vec();
+    let normal_assembler = roots.len() - 1;
+    let owner = roots[normal_assembler];
+    let mut handle = system.roots()[assembler].initial_handles[0];
+    handle.initial_handle_plan_digest = owner.initial_handle_plan_digest;
+    if let MachineHandlePublicationProfile::SystemLaunchIssuer(ref mut issuer) = handle.publication {
+        issuer.workspace_id = owner.system_workspace_id;
+        issuer.workspace_generation = owner.workspace_generation;
+        issuer.owner_role_id = owner.root_role_id;
+        issuer.kernel_abi_revision = owner.kernel_abi_revision;
+        issuer.execution_class = owner.execution_class;
+    }
+    roots[normal_assembler].initial_handles = Box::leak(Box::new([handle]));
+    roots[normal_assembler].initial_handle_count = 1;
+    let set = BootServiceSetPolicyProfile::new_with_runtime_memory(
+        &roots,
+        normal.runtime_memory().unwrap(),
+    )
+    .unwrap();
+    assert!(
+        M1WorkspaceBootPolicyProfile::new(false, set, approval[0], approval[1], approval[2]).is_none()
+    );
 }
 
 // Put in the test body so the local ed25519 SigningKey and roster agree. The test can pass
