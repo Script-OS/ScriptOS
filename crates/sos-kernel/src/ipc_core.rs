@@ -15959,16 +15959,6 @@ mod tests {
         let descriptor = provider_table.issue(descriptor_object,
             grant(crate::capability::BUFFER_READ, Deadline::new(200, 1),
                 objects.current_revocation(descriptor_object).unwrap())).unwrap();
-        let mut bad_bytes = descriptor_bytes;
-        let offset = shared::kernel_abi::InvocationDescriptorHeader::BYTE_LEN;
-        let mut attachment = shared::kernel_abi::HandleAttachment::from_le_bytes(
-            bad_bytes[offset..].try_into().unwrap());
-        attachment.rights = 1;
-        bad_bytes[offset..].copy_from_slice(&attachment.to_le_bytes());
-        let bad_object = objects.mint_buffer(&bad_bytes).unwrap();
-        let bad_descriptor = provider_table.issue(bad_object,
-            grant(crate::capability::BUFFER_READ, Deadline::new(200, 1),
-                objects.current_revocation(bad_object).unwrap())).unwrap();
         let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
         let started = ipc.invoke_start(&mut caller_table, &mut provider_table, &mut objects,
             &Policy, &life, invoke_request(caller, caller_endpoint, 70), Deadline::new(1, 1)).unwrap();
@@ -15976,14 +15966,45 @@ mod tests {
             provider_endpoint, provider, Deadline::new(2, 1), RevocationStamp::new(40, 70)).unwrap()
             else { panic!("real invocation must be delivered"); };
         let caller_before = caller_table.snapshot_id();
+        // Each field independently violates Source's exact zero-bounds Move contract.
+        for field in 0..5 {
+            let mut bad_bytes = descriptor_bytes;
+            let offset = shared::kernel_abi::InvocationDescriptorHeader::BYTE_LEN;
+            let mut attachment = shared::kernel_abi::HandleAttachment::from_le_bytes(
+                bad_bytes[offset..].try_into().unwrap());
+            match field {
+                0 => attachment.rights = 1,
+                1 => attachment.deadline_ticks = 1,
+                2 => attachment.deadline_epoch = 1,
+                3 => attachment.operation_budget_ceiling = 1,
+                4 => attachment.delegation_depth = 1,
+                _ => unreachable!(),
+            }
+            bad_bytes[offset..].copy_from_slice(&attachment.to_le_bytes());
+            let bad_object = objects.mint_buffer(&bad_bytes).unwrap();
+            let bad_descriptor = provider_table.issue(bad_object,
+                grant(crate::capability::BUFFER_READ, Deadline::new(200, 1),
+                    objects.current_revocation(bad_object).unwrap())).unwrap();
+            let provider_before = provider_table.snapshot_id();
+            assert_eq!(ipc.prepare_reply_attempt(&mut provider_table, &mut caller_table, &mut objects,
+                reply, ReplyRequest { provider, now: Deadline::new(3, 1), provider_status: 0,
+                    inline: [101, shared::memory_service::MmSourceFactoryState::Sealed as u64],
+                    descriptor: bad_descriptor, attachment_count: 1 }).err(), Some(KernelStatus::InvalidDescriptor));
+            assert_eq!(provider_table.snapshot_id(), provider_before);
+            assert_eq!(caller_table.snapshot_id(), caller_before);
+            assert_eq!(objects.source_observation(id).unwrap(), observation);
+            assert_eq!(ipc.invocation_result(&caller_table, started.invocation), Err(KernelStatus::WouldBlock));
+            provider_table.close(bad_descriptor, &mut objects).unwrap();
+        }
+        let other = ipc.invoke_start(&mut caller_table, &mut provider_table, &mut objects,
+            &Policy, &life, invoke_request(caller, caller_endpoint, 71), Deadline::new(2, 1)).unwrap();
+        let ReceiveResult::Delivered { reply: other_reply, .. } = ipc.receive(&mut provider_table,
+            &mut objects, provider_endpoint, provider, Deadline::new(2, 1),
+            RevocationStamp::new(40, 71)).unwrap() else { panic!("second real Reply"); };
+        let other_invocation = caller_table.resolve(other.invocation, HandleType::Invocation,
+            Rights::NONE).unwrap().object;
+        let caller_before = caller_table.snapshot_id();
         let provider_before = provider_table.snapshot_id();
-        assert_eq!(ipc.prepare_reply_attempt(&mut provider_table, &mut caller_table, &mut objects,
-            reply, ReplyRequest { provider, now: Deadline::new(3, 1), provider_status: 0,
-                inline: [101, shared::memory_service::MmSourceFactoryState::Sealed as u64],
-                descriptor: bad_descriptor, attachment_count: 1 }).err(), Some(KernelStatus::InvalidDescriptor));
-        assert_eq!(provider_table.snapshot_id(), provider_before);
-        assert_eq!(caller_table.snapshot_id(), caller_before);
-        assert_eq!(objects.source_observation(id).unwrap(), observation);
         for abort in [true, false] {
             let mut prepared = ipc.prepare_reply_attempt(&mut provider_table, &mut caller_table,
                 &mut objects, reply, ReplyRequest { provider, now: Deadline::new(3, 1),
@@ -15995,6 +16016,13 @@ mod tests {
             assert_eq!(objects.source_observation(id).unwrap(), observation);
             preflight_exact_result_move(&provider_table, &caller_table, prepared.invocation, moved, expected).unwrap();
             ipc.revalidate_reply_attempt(&provider_table, &caller_table, &prepared).unwrap();
+            let provider_prepared = provider_table.snapshot_id();
+            let caller_prepared = caller_table.snapshot_id();
+            assert_ne!(other_invocation, prepared.invocation);
+            assert_eq!(preflight_exact_result_move(&provider_table, &caller_table,
+                other_invocation, moved, expected), Err(KernelStatus::StalePermit));
+            assert_eq!(provider_table.snapshot_id(), provider_prepared);
+            assert_eq!(caller_table.snapshot_id(), caller_prepared);
             let parts = moved.decode().unwrap();
             let stale = RawHandle::new(parts.slot, parts.generation + 1, parts.kind).unwrap();
             assert_eq!(preflight_exact_result_move(&provider_table, &caller_table, prepared.invocation,
@@ -16025,6 +16053,117 @@ mod tests {
                 assert_eq!(objects.source_observation(id).unwrap(), observation);
                 ipc.close_invocation_handle(&mut caller_table, &mut objects, started.invocation).unwrap();
             }
+        }
+        ipc.reply(&mut provider_table, &mut caller_table, &mut objects, other_reply,
+            ReplyRequest { provider, now: Deadline::new(6, 1), provider_status: 0,
+                inline: [0, 0], descriptor: RawHandle::INVALID, attachment_count: 0 }).unwrap();
+        ipc.take_result(&mut caller_table, &mut objects, other.invocation, Deadline::new(7, 1)).unwrap();
+        ipc.close_invocation_handle(&mut caller_table, &mut objects, other.invocation).unwrap();
+    }
+
+    // Real Source owner and original IPC owners; content and HS wire remain fixtures.
+    #[test]
+    #[cfg(feature = "c4-memory-import")]
+    fn source_move_lost_result_and_reply_cancel_races_preserve_single_custody() {
+        for case in 0..4 {
+            let mut endpoints = Endpoints::new();
+            let mut waits = Core::new();
+            let mut invocations = Invocations::with_audit_capacity_for_test(64, &mut waits);
+            let mut replies = Replies::new();
+            let mut caller_table = Table::new();
+            let mut provider_table = Table::new();
+            let mut life = Life::new(crate::lifecycle::NoopPublication::new());
+            let caller = start_live(&mut life, 30);
+            let provider = start_live(&mut life, 31);
+            let (_, caller_endpoint, provider_endpoint) = setup_endpoint(
+                &mut endpoints, &mut waits, &mut caller_table, &mut provider_table, provider, &life);
+            let mut objects = crate::objects::ObjectAuthority::<2, 480>::new();
+            let (id, moved) = crate::objects::sealed_source_reply_fixture(&mut objects, &mut provider_table);
+            let expected = *provider_table.resolve(moved, HandleType::Source, Rights::NONE).unwrap();
+            let observation = objects.source_observation(id).unwrap();
+            let bytes = shared::kernel_abi::encode_source_move_descriptor(moved).unwrap();
+            let buffer = objects.mint_buffer(&bytes).unwrap();
+            let descriptor = provider_table.issue(buffer,
+                grant(crate::capability::BUFFER_READ, Deadline::new(200, 1),
+                    objects.current_revocation(buffer).unwrap())).unwrap();
+            let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+            let started = ipc.invoke_start(&mut caller_table, &mut provider_table, &mut objects,
+                &Policy, &life, invoke_request(caller, caller_endpoint, 70), Deadline::new(1, 1)).unwrap();
+            let ReceiveResult::Delivered { reply, .. } = ipc.receive(&mut provider_table, &mut objects,
+                provider_endpoint, provider, Deadline::new(2, 1), RevocationStamp::new(40, 70)).unwrap()
+                else { panic!("real Source result request"); };
+            let response = ReplyRequest { provider, now: Deadline::new(4, 1), provider_status: 0,
+                inline: [101, shared::memory_service::MmSourceFactoryState::Sealed as u64],
+                descriptor, attachment_count: 1 };
+            if case == 2 {
+                ipc.cancel(&caller_table, &mut provider_table, &mut objects,
+                    started.invocation, Deadline::new(3, 1)).unwrap();
+            }
+            let mut prepared = ipc.prepare_reply_attempt(&mut provider_table, &mut caller_table,
+                &mut objects, reply, response).unwrap();
+            if case == 3 {
+                assert_eq!(prepared.result_publish_count, 1);
+                ipc.cancel(&caller_table, &mut provider_table, &mut objects,
+                    started.invocation, Deadline::new(5, 1)).unwrap();
+                let snapshots = (provider_table.snapshot_id(), caller_table.snapshot_id());
+                assert_eq!(ipc.revalidate_reply_attempt(&provider_table, &caller_table, &prepared),
+                    Err(KernelStatus::AlreadyCompleted));
+                assert_eq!((provider_table.snapshot_id(), caller_table.snapshot_id()), snapshots);
+                assert_eq!(objects.source_observation(id).unwrap(), observation);
+                ipc.abort_reply_attempt(&mut provider_table, &mut caller_table, &mut objects, prepared);
+                assert_eq!(*provider_table.resolve(moved, HandleType::Source, Rights::NONE).unwrap(), expected);
+                assert_eq!(caller_table.pending(), 0);
+                prepared = ipc.prepare_reply_attempt(&mut provider_table, &mut caller_table,
+                    &mut objects, reply, ReplyRequest { now: Deadline::new(6, 1), ..response }).unwrap();
+            }
+            assert_eq!(prepared.result_publish_count, usize::from(case < 2));
+            ipc.revalidate_reply_attempt(&provider_table, &caller_table, &prepared).unwrap();
+            ipc.commit_reply_preterminal(&mut provider_table, &mut caller_table, &mut objects, &mut prepared);
+            let result = ipc.commit_reply_terminal(&mut provider_table, &mut caller_table, &mut objects, prepared);
+            if case < 2 {
+                assert_eq!(result.invocation_status, KernelStatus::Success);
+                assert_eq!(provider_table.resolve(moved, HandleType::Source, Rights::NONE), Err(KernelStatus::StaleHandle));
+                assert!(caller_table.unique_occupied_handle_for_object(id.object()).unwrap().is_none());
+                // Lost reply is resolved from this original terminal; querying doesn't mint a handle.
+                assert_eq!(ipc.invocation_result(&caller_table, started.invocation).unwrap().attachment_count, 1);
+                if case == 0 {
+                    let taken = ipc.take_result(&mut caller_table, &mut objects,
+                        started.invocation, Deadline::new(7, 1)).unwrap();
+                    assert_eq!(taken.attachment_count, 1);
+                    assert_eq!(*caller_table.resolve(taken.attachments[0], HandleType::Source, Rights::NONE).unwrap(), expected);
+                    let snapshots = (provider_table.snapshot_id(), caller_table.snapshot_id());
+                    assert_eq!(ipc.take_result(&mut caller_table, &mut objects,
+                        started.invocation, Deadline::new(8, 1)), Err(KernelStatus::AlreadyCompleted));
+                    assert_eq!((provider_table.snapshot_id(), caller_table.snapshot_id()), snapshots);
+                    assert_eq!(objects.source_observation(id).unwrap(), observation);
+                    caller_table.close(taken.attachments[0], &mut objects).unwrap();
+                }
+                // Case 1 abandons the undelivered successful Move through original Invocation.Close.
+                ipc.close_invocation_handle(&mut caller_table, &mut objects, started.invocation).unwrap();
+            } else {
+                assert_eq!(result.invocation_status, KernelStatus::AlreadyCompleted);
+                assert_eq!(*provider_table.resolve(moved, HandleType::Source, Rights::NONE).unwrap(), expected);
+                assert_eq!(objects.source_observation(id).unwrap(), observation);
+                assert_eq!(caller_table.pending(), 0);
+                let taken = ipc.take_result(&mut caller_table, &mut objects,
+                    started.invocation, Deadline::new(7, 1)).unwrap();
+                assert_eq!(taken.result.transport, KernelStatus::Cancelled);
+                assert_eq!(taken.attachment_count, 0);
+                ipc.close_invocation_handle(&mut caller_table, &mut objects, started.invocation).unwrap();
+                provider_table.close(moved, &mut objects).unwrap();
+            }
+            assert_eq!(caller_table.pending(), 0);
+            assert_eq!(provider_table.pending(), 0);
+            // The original cache keeper still owns its reference after the local Move lease drains.
+            assert_eq!(objects.source_observation(id).unwrap(), observation);
+            assert_eq!(objects.next_source_closure(), None);
+            let keeper = objects.source_creation(id).unwrap().keeper;
+            // Release only the fixture keeper to expose any leaked Move reference; no death/ACK claim.
+            assert!(objects.close_source_keeper(keeper));
+            assert_eq!(objects.source_observation(id), Err(KernelStatus::WrongState));
+            assert_eq!(objects.next_source_closure(), Some(id));
+            assert!(caller_table.unique_occupied_handle_for_object(id.object()).unwrap().is_none());
+            assert!(provider_table.unique_occupied_handle_for_object(id.object()).unwrap().is_none());
         }
     }
 

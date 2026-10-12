@@ -4111,6 +4111,75 @@ mod tests {
         }
     }
 
+    // Actual Source and original table Move reservations. The Invocation selector is a
+    // fixture here; ipc_core tests separately exercise genuinely received/prepared Replies.
+    #[cfg(feature = "c4-memory-import")]
+    #[test]
+    fn source_result_move_rejects_escrow_and_reservation_link_drift_without_effect() {
+        for case in 0..8 {
+            let mut source = HandleTable::<2>::new();
+            let mut target = HandleTable::<2>::new();
+            let mut objects = crate::objects::ObjectAuthority::<2, 480>::new();
+            let (id, raw) = crate::objects::sealed_source_reply_fixture(&mut objects, &mut source);
+            let expected = *source.resolve(raw, HandleType::Source, Rights::NONE).unwrap();
+            let observation = objects.source_observation(id).unwrap();
+            let invocation = object(HandleType::Invocation, 30, 1);
+            let other = object(HandleType::Invocation, 31, 1);
+            let before = (source.snapshot_id(), target.snapshot_id());
+            let request = TransferRequest { source: raw, mode: TransferMode::Move,
+                requested: GrantBounds::new(Rights::NONE, Deadline::new(0, 0), 0, 0) };
+            assert_eq!(prepare_result_attachments(&mut source, &mut target, &[request],
+                invocation, &mut objects, Deadline::new(1, 1)), Ok(1));
+            preflight_exact_result_move(&source, &target, invocation, raw, expected).unwrap();
+            let source_slot = raw.decode().unwrap().slot as usize;
+            let target_slot = target.slots.iter().position(|state|
+                matches!(state, Slot::Reserved { operation, .. } if *operation == invocation)).unwrap();
+            let original_source = source.slots[source_slot];
+            let original_target = target.slots[target_slot];
+            if case == 0 || case == 6 {
+                let Slot::Escrowed { operation, capability, .. } = &mut source.slots[source_slot]
+                    else { panic!("actual Source escrow"); };
+                if case == 0 { *operation = other; }
+                else { capability.grant.revocation.epoch += 1; }
+            } else {
+                let Slot::Reserved { operation, source_slot, source_generation, published,
+                    mode, capability, .. } = &mut target.slots[target_slot]
+                    else { panic!("actual caller reservation"); };
+                match case {
+                    1 => *operation = other,
+                    2 => *source_slot += 1,
+                    3 => *source_generation += 1,
+                    4 => *published = true,
+                    5 => *mode = TransferMode::Delegate,
+                    7 => capability.grant.revocation.epoch += 1,
+                    _ => unreachable!(),
+                }
+            }
+            let drift = (source.snapshot_id(), target.snapshot_id());
+            let rejection = if case == 4 { KernelStatus::AlreadyCompleted }
+                else { KernelStatus::StalePermit };
+            assert_eq!(preflight_exact_result_move(&source, &target, invocation, raw, expected),
+                Err(rejection), "Source reservation boundary {case}");
+            assert_eq!((source.snapshot_id(), target.snapshot_id()), drift);
+            assert_eq!(objects.source_observation(id).unwrap(), observation);
+            source.slots[source_slot] = original_source;
+            target.slots[target_slot] = original_target;
+            assert_eq!(abort_result_attachments(&mut source, &mut target, invocation, &mut objects), Ok(1));
+            assert_eq!((source.snapshot_id(), target.snapshot_id()), before);
+            assert_eq!(*source.resolve(raw, HandleType::Source, Rights::NONE).unwrap(), expected);
+            assert_eq!(target.pending(), 0);
+            source.close(raw, &mut objects).unwrap();
+            // The original cache keeper still owns its reference after the local Move lease drains.
+            assert_eq!(objects.source_observation(id).unwrap(), observation);
+            assert_eq!(objects.next_source_closure(), None);
+            let keeper = objects.source_creation(id).unwrap().keeper;
+            // Release only the fixture keeper to expose any leaked Move reference; no death/ACK claim.
+            assert!(objects.close_source_keeper(keeper));
+            assert_eq!(objects.source_observation(id), Err(KernelStatus::WrongState));
+            assert_eq!(objects.next_source_closure(), Some(id));
+        }
+    }
+
     #[cfg(feature = "c4-memory-import")]
     #[test]
     fn source_producer_reserves_capacity_without_a_capability_and_aborts_exactly() {

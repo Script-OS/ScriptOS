@@ -495,3 +495,68 @@ guard-only descriptor、Write runtime bulk read admission 和首Source consumer�
 keeper死亡/physical业务ACK、ordinary MM真实request/Source读取/完整独立plan检查、
 parent3a和完整M1均继续开放。提交仅纳入166个root拥有路径，reviewer的22个文档路径
 保持原未暂存状态。磁盘当前约11GiB可用；未删除本轮Native97、Guest或任何执行证据。
+
+### 2026-10-12：v298终态复核与下一项Source Move缺例
+
+独立v298报告50336 bytes /
+`cf5dc89659f87ef48e82736526a92263e9599856b24da52cf8a5b976c450c7b3`全文pin复核，
+确认四个有限子项关闭，caller/Move的已声明负向、producer/ordinary MM与M1开放。
+Source/ABI16提交`9bdff0022ad29c377bb0b7bc34265a2c5a3be8f5`已推送origin/main，
+166个root路径与22个外部文档的排除/全文不变证据保存在commit-push-receipt。
+
+Native96旧编译中间物清理v1在写request或删除前因producer label缺少runtime词失败，
+保留run/failure；fresh v2核原producer请求/成功receipt、final ELF/.d/完整compiler
+metadata与保护日志后清理。v2 receipt392 bytes /
+`a7f6d1d02e143cbbcec1411c7c586d8ef289c99ac0817c4ddb35df1a44c03d1e`。
+Native97、实际Guest与全部历史执行证据不动。
+
+下一项复用既有真实Source owner/IPC Move fixture，在原表/Invocation事务验证v298
+列出的非零bounds、wrong escrow/reservation/op、lost result与terminal race。先注册再
+改测试；本片禁止修改生产Move实现或用SourceProducerKey预约回归替代Reply result
+Move。测试夹具中的内容与HS transport仍明确为合成，不能代签实际MM/Guest负向。
+
+### 2026-10-12：Source exact Move有限失败路径回归
+
+本片仅修改capability与ipc_core的原cfg(test)模块。相对已推送的`9bdff002`，
+两个生产前缀分别为152035 bytes /
+`bb63f652d569760408aa9f1e9a2b359d7e1429a60adbc2eee6d4c773fe88d05d`与267615 bytes /
+`bc0d8bbb53b9d8c39721f003fef13abe0577a291a0f2b0d8a7f42f99ee1d155c`，逐字不变。
+`target/evidence/source-move-negative-host-v4/production-prefix-proof.json`记录该有限范围；
+不新增Native或Guest执行声明，原Native97产品与实际成功链保持同源。
+
+实际Source/原IPC Start→Receive→Reply回归分别拒绝非零rights、deadline ticks、
+clock_epoch、budget、depth；用另一实际Invocation核错operation，原tables与Source
+observation不变。原prepared Move的abort恢复同一完整grant/slot generation；commit
+后provider不可见、caller在Take前不可见，原Take只交付一次。lost result按原terminal
+查询，重复Take拒绝；最后Invocation.Close可放弃未取结果。cancel-before-prepare与
+cancel-after-prepare均沿原Reply/Invocation收尾，无第二Source引用或未清reservation。
+
+私有表关联测试仍明确Invocation selector为夹具。它在实际Source与原Move reservation
+上逐字段漂移escrow operation、reservation operation/source slot/generation/published/
+mode及双方revocation stamp，核原preflight精确拒绝且零修改，恢复注入漂移后原abort
+恢复预备前快照。本地Move引用排空后原cache keeper仍持引用；只释放夹具keeper后才
+核原零引用关闭候选，以发现额外Move引用。该断言不证明physical Close、死亡或业务ACK。
+
+执行失败均保留原request/receipt/logs与二进制，不覆盖或重跑原版本：Host v1的formal
+夹具ObjectAuthority容量与既有fixture类型不符；v2两个新增断言误把本地Close当作
+keeper引用关闭；v3只剩published reservation预期StalePermit，原门正确返回
+AlreadyCompleted。对应receipt分别140942 bytes /
+`f860ff505e51e442f0061c593fc8043a04253fa335f762e160c669e97e710c38`、170285 bytes /
+`a03806ecc184dd52f623f92a1b4eb185f0a30e146785ce3e0cc21792d0cb60e2`、170286 bytes /
+`6d1809f5222076f66f187588e995996bb4699f624e1c84fe0405e21d4158190a`。
+仅修正上述测试边界；其余七类漂移仍精确断言StalePermit，未放宽生产门。
+
+fresh Host v4 receipt为170283 bytes /
+`02d608615eac61f36af231497db50dbd7ce25ec53f74d2a78072262d0ff7aeb8`，request117173 bytes /
+`0b6e4d7a7952c9b185346ff020345610d706651c25e818af808bb4b21bbbd44e`。
+原pinned cargo、offline/locked、原32MiB测试栈与单线程无过滤完整kernel suites：
+default1140/0/4、formal1346/0/5，合计2486 passed/0 failed/9 ignored，75.282027秒、
+RC0、666输入稳定。原记录位于`target/evidence/source-move-negative-host-v4/`。
+Source caller composite、producer未知/keeper终态、ordinary MM和parent3a/M1仍开放。
+
+原Native97实际正链与上述有限失败路径共同满足Source Move子项的已记录验收条件，
+root据此关闭该有限子项，已将精确最终凭证交独立reviewer复核。首个真实Source引用
+与keeper引用继续由原owner持有；父3a及其它子项的开放状态不变。旧Host v1–v3的
+编译中间物清理receipt393 bytes /
+`7888cb5ec57034e63624882a2939b61eb4a85456b6c3edd7cfdffbb8e4a9117b`，
+回收1514949778 logical bytes，保留10个实际测试二进制/.d与全部原执行日志和凭证。
