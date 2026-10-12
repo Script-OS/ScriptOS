@@ -61,6 +61,8 @@
 
 ## 2. 任务状态和证据等级
 
+**ordinary MM 输入与请求合同（2026-10-12）**：[原C5合同登记](../c5-native-application-launch/evidence/20261012-f1-ordinary-mm-input-contract.md)明确同次完整catalog/Package输入、独立checker与实际Source publication覆盖，复用D122 MM BootWired heap及原MemoryControl retained operation，补全owned Move拒绝收尾、完整Header重放和terminal ACK退休。独立v320–v324有限接纳；未来Native18/MemoryControl6/SystemMemory5/MM Entry v5只在原联合实施时hard cut，当前ABI未启用。collector同源Native/Guest与ordinary MM/AS/lifetime、F1/F2、C5/M1继续开放，不以合同登记替代执行。
+
 **A2 SYSTEM首批持久交付与恢复（2026-10-09）**：[原change的有限运行证据](../c5-durable-audit-delivery/evidence/20261009-a2-system-durable-restart.md)关闭2.2的exact SYSTEM Audit v2/domain5合同：完整host-v17为2589通过/0失败/30 ignored，producer-v8实际20调用/17工件与633项源一致；首批99条完整Raw回读及exact ack、Head前和Head后未ack两个原盘重启均通过，新session3分别previous为空/引用原Head24，旧session2批次从恢复盘另行完整回读。NORMAL B3、同stream连续压力、A3–A5、strict SYSTEM9及完整M1仍开放。实际原kernel栈门另有D130整代回收529280>507904字节的资源债务，单独归A3；没有提高预算或以A2有限成功代签该门。
 
 **Bootstrap 首次进入合同校正（2026-10-08）**：[独立文档项](../kernel-bootstrap-entry-contract-reconciliation/design.md)核原 G-stage owner 的 VMID-scoped fence 在汇编 hgatp publication 之前完成，以及首次 HS `SIE=0, SPIE=1` 与 guest VS 初态的边界；仅修正 ABI v1.1 原段落，不改 fence/entry 产品代码、revision 或运行验收结论。验证与范围见[证据](../kernel-bootstrap-entry-contract-reconciliation/evidence/20261008-entry-contract.md)。完整 F1/F2、B3/B4 和 M1 保持开放。

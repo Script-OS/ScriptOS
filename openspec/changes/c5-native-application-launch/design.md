@@ -251,6 +251,201 @@ retained custody，不能靠已失效的 LA、deadline 或新 MM incarnation取�
 由活 MM 完成的业务账保持关闭/隔离，直到原 generation/workspace teardown 的实际
 终态；不把进程死亡直接解释为某笔 source/backing 已释放。
 
+### ordinary MM 完整输入、内存与请求登记
+
+本节落实原 `2.1y.3a` 的下一联合实施片。它引用 D115/D122/D127 和前述 creator
+合同；不是当前可调用接口。当前 Native major17、MemoryControl revision5、SystemMemory
+revision4 和 MM Boot EntryContract v4 保持原义。新 wire、SDK、machine 输入和实际
+工件在联合实现时一起 hard cut，不能先在当前 revision 下解释下述数值。
+
+#### 完整输入与 Package 的当前事实
+
+MM SHALL 独立消费原 `package-native-core` 完整 checker。assembler 的 plan projection、
+`ContentBinding` 列表和转发的 Package observation 都是待比较输入。它们不替代
+完整 machine catalog、SOSWSEL2、Native Assembly record、Package manifest/全部 objects/provenance、
+current trust、Namespace/State/External 和 actual ELF bytes。
+
+MM 的 CatalogBinding、WorkspacePolicy、current trust epoch/完整 key roster 和选中
+source/Action/Entry/resources，由原 machine profile、RootImage、最终 Manifest 与
+StartupData 独立批准。不得从本次请求或转发 observation 派生这些期待值。record 的
+exact RawObjectId 与原 source/Action 一起绑定收到的 exact target；运行期 AssemblyRevision
+和 PackageInstance 名字仍由当前 child LA scope/原 assembler owner 关联，不截断摘要。
+
+完整输入取得沿原两个 owner；原 Source交付时的current winner事实与更晚的Raw Ref
+重新观察必须区分，不增加MM的Package caller/grant：
+
+1. assembler 沿同一个 LaunchOperation、child LA 和 outer end，交付完整 catalog/record/source、
+   canonical Package inputs、exact target和逐项actual Source。原同次checker保留完整catalog、
+   winner record、所有object bytes及provenance；不从结束的query、后来的Head或caller
+   observation重建。原Assembly publication journal不参与装载。
+2. 实际Package AcquireSource已在原Raw/current-trust/full-winner路径核同store、exact
+   winner ID/sequence、完整record/provenance，并复核同Ref/end后，把同一选中allocation
+   和publication/epoch/hash/range绑定成唯一Source。MM从自己的当前table观察该实际
+   Source；这证明交付时的winner事实及retained custody，不声称更晚重新观察Raw Ref。
+   原code Sources覆盖的publication直接复用；完整record中未覆盖的publication，沿原
+   assembler现有AcquireSource取得该checked manifest中按object ordinal递增的首个
+   eligible existing object，只用于publication覆盖，不建立mapping或新的Sourcekind。
+   eligibility沿当前Source factory的完整对象1..1MiB边界与已校验manifest，不由caller
+   任选object或自报proof role。无eligible object、错publication或实际容量不足在创建AS前
+   拒绝，不由copied observation补足。原machine canonicalPackageInput种类须逐项实际
+   验收，不删去必需输入来通过首片，不扩大caller policy。
+3. MM 以独立CatalogBinding的check_catalog核完整catalog，再以其中canonical forest顺序
+   重建原DependencyBindings::check_forest，核每个catalog Action/Entry/code closure；
+   原source forest按完整revision匹配回该catalog，不把两个forest的ordinal混用。MM再走
+   原selected-source checker的Namespace/State/External/with_checked_local和
+   NativeLoadPlan::check_target_reference，独立核exact target/完整publications/Entry/resources
+   及code-member顺序，不比较未传输的assembler projection。每个Source先与对应checked
+   manifest的exact object ordinal/kind/length/hash/permissions比较完整Observation和全部
+   object bytes；code subset再核NativeLoadPlan/ELF/member closure，publication-only subset
+   核对应普通object bytes并保持零mapping。code已有coverage复用，余下proof roster按原
+   record publication顺序和上述canonical eligible ordinal独立导出；caller的role/ordinal
+   只是待核输入。读取不建立target mapping，copied observation不补足其他Package inputs。
+
+Package 当前full-winner query可能从原NativeHeap请求MM backing。首片沿上述已有
+Source事实完成覆盖，MM不反向查询Package，原serialized Receive可继续服务assembler/
+Package的内存请求。若后续支持种类确实需要未覆盖的current-owner观察，先在同一
+原operation/Receive循环登记分步Start/TakeResult/Close及真实grant/route，而不是
+同步阻塞MM→Package→MM。Own guard不提供Package authority，不增加delegation
+ancestry或借用caller budget；不新增第二worker、队列或publication/费用journal。
+
+#### MM bootstrap heap
+
+首片采用权威 D122 已允许的 MM bootstrap heap：原 MM ELF/RootImage 的独占 RW+NX
+`BootWired` arena 在 Ready 前由原 materializer 完整物化。采用当前 `mem::MAX_PAGES *
+mem::PAGE` 的有限容量；当前值为 64 * 32KiB = 2MiB。这是 allocator profile，不是
+新的 wire quota。MM heap 的 Page descriptors、Heap/allocator 状态、原 registry 和
+recovery controls都位于该 arena 外；只复用 `mem::Heap`，不把 typed registry 放进
+block allocator，也不从 MM Endpoint 发 self-RPC。
+
+arena、alignment padding、metadata 和扩大后的真实 ELF/BSS，全部计入原 RootImage
+mapping、boot/import 页账、MM root limits、workspace/可靠容量及原 resident/VM 槽预算。
+原 producer 按实际 mapped bytes独立批准；不能给 runtime 自报成功、借 recovery reserve
+或缩小其他 consumer 的 quota。初始化只接受本代实际 MM 已物化范围，runtime-local
+serial owner/epoch 不冒充 kernel ThreadId。首片不扩张或另建 bootstrap registry；失败
+保持原 operation/Source custody，走确定的 capacity 取消或原 fatal/D90。
+
+MM 的 allocating checker 使用同一个 heap。原 registry 的操作存储和 allocator 的
+控制借用必须分离；调用 checker 时不得持有另一份可重新进入的 `&mut registry`。
+请求输入、完整Package bytes、checker temporaries和pending custody的共存需求由
+实际consumer验收，不以Source字节上限代替heap admission。原checker仍有infallible
+Vec::push/collect；输入try_reserve不证明全部OOM可恢复。可失败路径才返回确定的
+capacity拒绝，infallible allocation耗尽沿实际fatal/D90保留并关闭原custody，不宣称
+服务可复用或已退款。
+
+#### 联合 wire 落点
+
+适用实施片登记为 Native major18；C4 SystemMemory revision5/operation-set5，原
+operation14/15/16分别为 OrdinaryBegin/OrdinaryQuery/OrdinaryCancel；原 u16 operation
+roster继续覆盖1..16，不额外建立产品 Endpoint。MemoryControl revision6/operation-set6
+在原 type20 下增加 operation9、right `1 << 8` 的 ordinary creator mechanical method。
+MM Boot EntryContract推进 v5。旧 exact major/interface/Entry/签名 fixtures由原 gate拒绝。
+最终定量规格写入 `docs/interfaces`，Shared 为 codec 单一实现源。
+
+OrdinaryBegin 使用原 caller MM request-id stream；inline2 为 request-id/LaunchOperation。
+固定 descriptor words 为 phase/offset/length；字段均 u64 LE，所有未用 words/bytes
+必须为零。phase固定七种：Header、CatalogChunk、RecordChunk、SourceChunk、PackageChunk、SourceMove、Finalize。
+每帧带原 readonly control Snapshot Borrow（READ、budget0/depth0）；Header 正文保存
+caller-local child LA、AssemblyRevision、PackageInstance、原 outer end、完整144B target
+和catalog/record/source/Package输入总长度。四种Chunk另带原ReadBorrowed bulk Buffer，只复制本次窗口内
+范围；SourceMove 另带一个 canonical zero-bounds exact Source Move。最多两个 attachments，
+不混合 bulk 与 Source Move。Finalize只有 control Borrow，offset/length为零。
+Query/Cancel仍为inline2，无payload/attachments，可使用原 Own guard-only descriptor。
+
+Package输入按完整catalog forest顺序，逐node编码u64 LE的完整winner record长度、全部
+object bytes总长度、provenance长度，再放原record、按其manifest顺序的完整objects和
+provenance。record复用原PackageRecord codec；object边界只取该manifest的独立校验
+长度，拒绝残留、重排、短读和长度溢出。序列化直接填原窗口，不另复制一份archive。
+MM保留唯一私有输入并重建原PackageInput借用，早先Package查询已释放不作为引用。
+catalog/record/source总长沿原codecs的完整长度和现行上限，chunk沿实际批准窗口，Source数量
+沿原完整 code closure/forest上限；不得用八个 attachment上限裁剪闭包。Header后按原
+操作保存实际 cursor；允许原 exact request 重放，拒绝跳段、重复 Source、错长度、
+溢出、重排或同 id不同正文。unknown Invoke/Move/TakeResult/Close由原 Invocation
+收束，caller不得换一个 Start来重发未知的 Source。MM operation记录真实receiver-local
+Source handle/identity，不从 cached observation补铸引用。
+
+Header重放在原真实assembler incarnation/current MM/control/LaunchOperation记录中，
+逐字段比较完整canonical正文：LA、AssemblyRevision、PackageInstance、outer end的
+epoch/ticks、完整144B target、全部四种输入总长、版本与reserved0。相同正文只返回
+原progress/key，不重预约、分配、重置cursor/end或清Source；同request id或同launch
+任何正文漂移在新effect前拒绝，并保留原已发生custody。Snapshot handle不同不是正文
+漂移，但仍须当前fresh授权；权限到期只能沿held Query/Cancel收尾，不刷新end再Begin。
+
+SourceMove的kernel Receive成功即已把owned Source交付MM。provider必须先沿原
+ReceivedInvocation/request/operation接住实际receiver-local handle，再做可失败的
+Validate、phase/launch/ordinal/LA/parent与内容检查；这些检查不能反向撤销Move。即使
+不存在匹配业务记录，也由原Receive拒绝/cleanup路径持有并关闭该实际引用，或保持
+unknown并交原fatal/D90消费事实；不另建引用ledger。Reply/Invocation Close只收束
+调用和Borrow，不能代签delivered Source Close。这里的拒绝保证零target-AS effect，
+不声称零Source transfer effect；Close失败或unknown保持原custody，等实际终态单次结算。
+
+MemoryControl operation9的固定8-word descriptor为
+`[action, reply, creator_key, launch, caller_local_la, assembly_revision, package_instance, 0]`。
+action依次为Validate1/Begin2/Query3/Cancel4/Acknowledge5。Validate要求真实本次 Reply、key0和完整原身份
+字段；同一 current-MM/Reply/Invocation/direct assembler/current LA gate核对后，只在
+原 control operation存储预留身份/容量并返回同一个creator key，不建立AS。MM在取得
+这个确定key前不转交Source或推进Begin。SourceMove仍以同一原身份Validate，命中同一
+原存储并重验当前权威，不预留第二槽。Begin要求真实Finalize Reply、该非零key与完整
+原身份字段，再次重验；早先观察不作为后来的创建权限。
+Query/Cancel带非零retained key时其余六字段为零。丢失Validate结果时Query允许key0/
+真实本次Query Reply与完整原launch/LA/revision/instance selector：由实际Reply取当前
+assembler incarnation，只查与本MM/control和该caller精确匹配的原记录，返回其原key。
+该lookup不要求旧LA仍live，不创建记录、AS或引用；没有精确记录返回pending/stale，
+不把“未找到”解释成终态或退款。caller selector与namespace仍不能代签授权。
+只有 MM 已保留完整 checked inputs、所有 actual Source custody及子账，且 kernel原
+operation storage已预留后，Begin才调用现有 creator core。结果只返回 retained key、
+原 AS identity和phase观察；首片不安装或交付 AS handle。
+
+kernel creator key由原 retained resource operation分配，绑定完整 MM/control与assembler
+incarnations、LA generation/parent、LaunchOperation和 target。move-only creator lease/
+physical fact留在原 MemoryControl/runtime operation owner；原 AS arena仍保存机械
+identity，MM只持观察与业务账。不得将 lease变成Copy、塞进generic observation，或由
+裸AS/selector重新构造。Query/Cancel不依赖已结束的创建Reply；它们只重验当前调用
+MM control与原 key custody。MM死亡由原teardown消费该存储，新MM不得取得旧key。
+
+#### 接受、取消与验收
+
+MM 原 journal状态先保存输入与Source custody，再完整检查；检查完成只表示可请求
+Finalize。assembler以同一LA/LaunchOperation和未重置的end发Finalize，kernel在该真实
+pending Reply下完成创建预检。首次Building AS与requester Boot AS是不同对象；无目标
+Process、ExitOperation、AS mapping或Prepared声明。失去创建回复时只查原 retained key/
+原operation，不能再分配一次。完全相同的Begin命中同一原结果，身份漂移零target effect。
+
+取消尚未Begin的已验证记录，沿该原key提交明确的consumed NoCreator终态；不能随后
+用同一key/launch建立AS。它不持有physical lease，也不证明Source或业务费用已终结。
+已建立AS的Cancel沿现有 creator physical closure：真实Building records/token/fault/PTE/attachment
+和剩余预约全部闭合后，才关闭MM持有的逐项 Source引用。mapped execution borrow
+未交付，不能把首片取消推论到sealed-unbound。Source本地Close只终结该引用；原
+Package/MM factory journal继续等实际最后引用、physical Closed和原ACK，才单次退还
+其费用。ordinary目标子账同样只按各自exact terminal计数结算，双方保留unknown和重放
+终态；新请求的拒绝不清旧记录或提前复用generation。
+
+Acknowledge复用同一MemoryControl operation9/right/原存储。它要求当前原MM/control
+和非零exact key，其余selector/Reply为零。kernel只按原held lease的actual PhysicalClosed
+或已consumed NoCreator退休，Building/Unbound/AwaitingScrub/unknown拒绝；不接受MM自报
+Closed或裸AS/digest替代该事实。MM先保留确切terminal observation、本operation实际
+Source引用和各target子账的已知终态，才发ACK。本target可为ReleasedBorrow而其他cache
+owner仍live，不强等整个Package死亡，不擦其他owner的backing；kernel ACK不证明全局
+Source PhysicalClosed、SourceFactory ACK或其他Package费用已退款。
+
+unknown ACK沿同exact key Query/幂等ACK；MM用自己原known terminal应答，不重铸lease/
+Source或再Begin。原consumed namespace/generation防止旧key/launch alias新槽和再次创建；
+absent或低于high-water只能返回forgotten-ID barrier，不推断旧Closed/NoCreator/退款。
+k2已ACK不能让consumed prefix越过仍live/unknown的k1。MM自己的caller replay只在fully
+settled、确定kernel ACK及真正同sealed caller后继请求relinquish该terminal后退休；
+被Query/Cancel选中记录保留，高号heap/其他操作不删除live/pending/unknown记录。
+序号/代数耗尽确定拒绝，不wrap。死亡仍由原teardown消费同owner，不借ACK给新MM旧权威。
+
+联合门覆盖全部code/必要publication Sources、Header/Chunk/Move/Finalize真实调用、独立完整checker与
+actual Building取消；wrong caller/provider/Reply/Invocation/LA/parent/target/trust/winner/
+Source/phase/range、错代与重复Begin必须在对应首次effect前拒绝；已Receive的Move依上文
+收尾，不把随后业务拒绝标为零Source effect。还须覆盖Receive后撤LA/parent、错phase/
+ordinal/launch、校验拒绝与Close unknown，以及保留完整输入
+期间Package需要MM backing的实际请求、lost reply、outer expiry、assembler/MM/keeper death、混合已
+发布引用与unknown预约、延迟/unknown ACK、乱序ACK、连续取消超过operation槽数量、
+共享Source其他owner仍live、caller terminal回复丢失及slot复用。完整Host、同源Native原预算/全部compiler
+layouts和实际Guest各自保全新回执。未实现的wire在当前ABI拒绝；历史Native103与首
+Source READ不能替代这一门。当前 `2.1y.3a`、ordinary MM/AS/lifetime、F1/F2与M1保持开放。
+
 ### MM 死亡中的未发布 source
 
 实际 Ready MM 的 fatal D90 在原联合 prepare/revalidate 中核未发布 Source 的完整
