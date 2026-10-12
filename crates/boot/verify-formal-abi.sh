@@ -991,7 +991,7 @@ done
 
 # PM termination carries its prepared transaction in a0 across the assembly stack switch, and
 # kernel D90 progress resets the idle stack between transactions. These roots participate only in
-# the complete 240KiB call-depth proof below. Keep their ELF/frame witnesses explicit without
+# the complete current C4 496KiB call-depth proof below. Keep their ELF/frame witnesses explicit without
 # applying the ordinary singleton-scratch frame policy.
 for formal_d90_function_symbol in \
     finish_formal_pm_terminal_preflight \
@@ -1024,7 +1024,7 @@ do
 done
 
 # Conservative call depth for the S1 leaves that were split to stay inside the
-# 240KiB runtime call-depth/live-token ceiling / 16KiB reserve. Depth is stack(f) + max(depth(g)) over direct
+# current C4 496KiB live-token ceiling (512KiB Thread/idle stack, 16KiB reserve). Depth is stack(f) + max(depth(g)) over direct
 # and exact-mapped indirect callees, stopping at stack-domain boundaries. Reachable
 # recursion and unresolved indirect transfers fail closed.
 verify_formal_call_depth_fixture() {

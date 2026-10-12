@@ -61,6 +61,8 @@
 
 ## 2. 任务状态和证据等级
 
+**C4 栈预算注释同步（2026-10-12）**：[原项目P3 follow-up](../kernel-stack-fact-reconciliation/evidence.md#2026-10-12-p3-源码注释-follow-up)只修正 `verify-formal-abi.sh:994/:1027` 两条当前注释，准确写明512KiB Thread/idle、496KiB live-token及16KiB reserve。行数和全部非注释字节相同，原门值/历史C3不变；sh-n、strict、diff及独立v327有限接纳，无新build/test/VM声明。普通MM/C5/M1继续开放。
+
 **F1 assembler 完整输入私有保留（2026-10-12）**：[原C5有限接续](../c5-native-application-launch/evidence/20261012-f1-assembler-complete-input-retention.md)在原 owner 中保留同次完整 catalog/winner PackageRecord/objects/provenance，manifest 借用唯一 record 副本。672同源下 unfiltered Host4809/0/31、当前九根 caller Host2911/0/9、Native104原20call/17交付程序/13预算门/完整7150layout及首Source实际48READ/21560B后retain接续通过；独立v324–v326接受源/Host/Native历史和当前交付工件/实际Guest有限链。已清理的Cargo依赖原路径不称仍在场。当前Native17及全部原预算不变；完整MM转交/独立checker、AS/lifetime、F1/F2/C5/M1开放，有限保留不能代签普通启动。
 
 **ordinary MM 输入与请求合同（2026-10-12）**：[原C5合同登记](../c5-native-application-launch/evidence/20261012-f1-ordinary-mm-input-contract.md)明确同次完整catalog/Package输入、独立checker与实际Source publication覆盖，复用D122 MM BootWired heap及原MemoryControl retained operation，补全owned Move拒绝收尾、完整Header重放和terminal ACK退休。独立v320–v324有限接纳；未来Native18/MemoryControl6/SystemMemory5/MM Entry v5只在原联合实施时hard cut，当前ABI未启用。collector同源Native/Guest与ordinary MM/AS/lifetime、F1/F2、C5/M1继续开放，不以合同登记替代执行。

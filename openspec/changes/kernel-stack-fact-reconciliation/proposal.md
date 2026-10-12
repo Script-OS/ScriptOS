@@ -19,3 +19,7 @@ Native load recipe 和 plan §2 的当前范围段仍写 Thread/idle 256KiB、ru
 已修改 `docs/interfaces/storage-formats/native-load-recipe-v1.0.md` 的 GNU_STACK 说明、`docs/architecture/kernel/process-thread-and-scheduling.md` §2.21.2 的当前 formal/dispatcher budget，以及 `openspec/changes/poc-to-target-cutover/plan.md` §2 的单句当前预算描述。plan 的其他并行未提交内容未纳入本项。完整基线证据见 [Native host 审计](../poc-to-target-cutover/reviews/20261003-native-load-path.md#5-当前-revision-与证据同步反例)和 [调度审计](../poc-to-target-cutover/reviews/20261003-scheduler-time.md)。本次文档核验见 [证据记录](evidence.md)。
 
 2026-10-03 [调度审计](../poc-to-target-cutover/reviews/20261003-scheduler-time.md)核实 §2.21.2 的当前 formal 段和 dispatcher 描述无条件使用256/240KiB。本次按已批准 C3/C4 分档同步；带日期旧 checkpoint 保留，不全局替换。
+
+## 2026-10-12 P3 源码注释 follow-up
+
+上文是原已完成的文档同步阶段，其源码与工件未改。独立 review v325 又确认 `verify-formal-abi.sh` 两处当前 C4 call-depth 注释仍写240KiB，而同一脚本实际门是512KiB Thread/idle、496KiB live-token、16KiB reserve。本次追加独立的 comment-only 修正，只更新这两条注释；不改任何 executable line、阈值、allocator、ELF、历史 C3 分档或运行声明。
