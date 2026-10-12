@@ -560,3 +560,62 @@ root据此关闭该有限子项，已将精确最终凭证交独立reviewer复�
 编译中间物清理receipt393 bytes /
 `7888cb5ec57034e63624882a2939b61eb4a85456b6c3edd7cfdffbb8e4a9117b`，
 回收1514949778 logical bytes，保留10个实际测试二进制/.d与全部原执行日志和凭证。
+
+### 2026-10-12：Source caller result/phase有限Host回归候选
+
+Move独立提交`7e1e5647b5d3cd7261ef108e64a9b47c2b7f3d2b`已push并核origin/main相等，
+仅两个测试文件与两份C5文档，foreign22全文不变、index为空。caller parent继续开放。
+本片在原Source module增加Host test编译可见性，dispatcher/inner仍RV64；新测试从
+同一production-sized aggregate的实际Active MM、原namespace/Source reservation、
+真实Sealed Source开始，要求同一result/phase方法先成功，再逐字段拒绝provider、
+caller/keeper、operation、期限、fault-injected grant与保存的exact Move proof。
+
+三root bundle、Source birth seam、content和HS transport仍是夹具。第三root只是实际
+StartFact的keeper绑定输入，不能冒充Package7。该夹具的root2存在layout EndpointClient
+intent；其存在不证明生产Package Source CallerPolicy，更不能代签完整M1 caller auth。
+本片没有创建或接收真实MM Reply/Invocation，也没有业务费用journal或死亡/ACK结论。
+prepared phase的operation selector明确为synthetic，实际表/Source owner仍走原事务。
+
+v1在执行前准备误拷贝不存在的可选harness目录失败，未发布request、未执行cargo；
+保留prepare-failure.json。fresh v2 default1140/0/4，formal仅有两个新测试import的
+E0603，未执行；receipt141320 bytes /
+`beea7df8064fdd893d299b79fc56dd69a5a21f5886a36ba3a5fe4c1a7288ba6e`。
+仅把WorkspaceResourceIdentity/TransferMode改从原shared公开定义导入，没有扩大生产
+visibility。fresh v3 default1140/0/4、formal1346/3/5，三个新增同方法成功基线均先返回
+WrongHandleType；receipt170856 bytes /
+`29be171de7ca01eb3864c078fc34957b072df764121804c8cb8266551502db34`。
+
+原三root MM初始plan的slot2是BootMemoryHandoff、slot3是MemoryControl；生产Source
+方法要求固定MemoryControl slot2。v4仅在原cfg(test) encoder/Ready helper增加Source
+result专用初始输入选项，Control放2、handoff放3，由同一次原policy/materialization/
+Start/Ready建立事实。通用fixture仍走原false布局，不重写live table、制造新grant、
+改policy或放宽生产selector。该有限夹具也不代表完整M1 MM初始表或Package角色。
+v4正在复验，未通过前不接纳本片。每一轮原request/日志/receipt保留，不覆盖失败版本。
+
+
+v299独立报告46668 bytes /
+`cc6a28994b9216ea3e77523a7d1d32b8a5bc279c2856844fdecc6e32a6dbefde`已全文pin，
+接受Move有限关闭与Source result专用test初始plan输入变体，要求caller parent保持开放。
+原v4所有同方法成功基线均已通过，default1140/0/4、formal1348/1/5；唯一断言把
+GrantCeiling的inclusive期限2000误判过期。v4 receipt170856 bytes /
+`99e7b76bec21b136cf850ecb7c1a3143a9f5a0d3e0b120626aa622daac690d84`保持原件。
+按原security Deadline的`<=`语义，v5测试2000有效、2001过期，未改产品比较；另以
+有效prepared exact proof核当前期限/clock拒绝，确保该晚门没有被早proof拒绝掩盖。
+
+fresh v5 receipt170853 bytes /
+`d57cd4d839e902819f25dd52310bbb8be8df06ed3e0c6c49d04e18efea332f8b`，request117723 bytes /
+`123be4dc1f30bae594ba12f42a2625743ffe6a4cc36c8f44082cf212aa03fc7c`。
+完整无过滤default1140/0/4、formal1349/0/5，合计2489 passed/0 failed/9 ignored，
+70.938550秒、RC0、667输入稳定。六类control/keeper/operation/期限/epoch拒绝，三类
+显式fault-injected grant，以及四类saved exact proof和两类prepared当前期限/clock
+拒绝均通过；原table、Source创建/Sealed observation/业务pending、下一namespace创建
+边界、Active MM和ledger health不变，HS calls不增，原abort恢复预备前完整state。
+对三root夹具没有制造费用结算证据。故只关闭有限result/phase leaf，caller parent、
+真实Reply/Invocation/Package7外层和ordinary MM/M1继续开放。
+
+`native-product-view-proof.json`1078 bytes /
+`c32b1f18fab8d53ef5e69d57c1da3384486d593baf082615167c9828e3633c64`记录三个原产品view：
+boot_generation生产前缀不变；production_runtime/source仅Host可见性、RV64已true的
+dispatcher属性及cfg(test)模块，扣除这些test编译差异后逐字等于7e1e5647。
+不新增Native/Guest执行声明，保留原Native97实际正链。全部原执行记录保存在
+`target/evidence/source-result-negative-host-v2/`至`v5/`，失败轮未覆盖或重跑。

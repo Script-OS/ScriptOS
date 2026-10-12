@@ -13,7 +13,7 @@
 
 use core::mem::MaybeUninit;
 
-#[cfg(all(target_arch = "riscv64", feature = "c4-memory-import"))]
+#[cfg(all(feature = "c4-memory-import", any(test, target_arch = "riscv64")))]
 #[path = "production_runtime_source.rs"]
 mod source_factory;
 

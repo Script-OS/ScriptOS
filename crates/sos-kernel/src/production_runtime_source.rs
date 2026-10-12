@@ -1,6 +1,10 @@
 //! Current-MM Source factory composite. All projections remain under the original runtime
 //! mutation gate; the original Source and imported namespace retain physical/replay truth.
 
+#[cfg(test)]
+#[path = "production_runtime_source_tests.rs"]
+mod tests;
+
 use super::*;
 use crate::objects::BulkBufferLocalWindowAccess;
 use shared::{
@@ -415,6 +419,7 @@ where
     /// # Safety
     /// The caller holds the artifact's sole runtime mutation gate and passes its actual current
     /// execution. Read-only table authentication ends before the real MM table is mutated.
+    #[cfg(target_arch = "riscv64")]
     pub(crate) unsafe fn dispatch_source_memory_control(
         target: *mut Self,
         execution: &FormalFirstVuExecution,
@@ -432,6 +437,7 @@ where
         }
     }
 
+    #[cfg(target_arch = "riscv64")]
     unsafe fn dispatch_source_memory_control_inner(
         target: *mut Self,
         execution: &FormalFirstVuExecution,

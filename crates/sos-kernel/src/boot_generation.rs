@@ -3893,6 +3893,18 @@ pub(crate) mod tests {
         include_bulk_client: bool,
         service_dependency: bool,
     ) -> Vec<u8> {
+        semantic_three_root_bundle_with_source_selector(include_device, include_layout,
+            include_dma_mapping, include_bulk_client, service_dependency, false)
+    }
+
+    fn semantic_three_root_bundle_with_source_selector(
+        include_device: bool,
+        include_layout: bool,
+        include_dma_mapping: bool,
+        include_bulk_client: bool,
+        service_dependency: bool,
+        source_control_selector: bool,
+    ) -> Vec<u8> {
         let package_digest = [0xA5; 32];
         let pm_intents = [
             TestIntent {
@@ -3968,6 +3980,14 @@ pub(crate) mod tests {
                 units: 0,
             },
         ];
+        // Only the finite Source result fixture uses the production control selector. The
+        // original bundle/materialization creates both grants at these slots; no live table
+        // is rewritten. This does not claim a complete M1 MM table or Package caller policy.
+        if source_control_selector {
+            mm_intents[2].kind = BootHandleSourceKind::MemoryControl;
+            mm_intents[3].kind = BootHandleSourceKind::BootMemoryHandoff;
+            assert_eq!(mm_intents[2].slot, shared::system_boot::MM_MEMORY_CONTROL_SLOT);
+        }
         if include_layout {
             mm_intents.push(TestIntent {
                 slot: 4,
@@ -18373,6 +18393,23 @@ pub(crate) mod tests {
                 { crate::capability::MAX_HANDLES_PER_PROCESS },
             >,
     {
+        unsafe { prepare_formal_ready_mm_runtime_with_source_selector(runtime, foundation_roots, false) }
+    }
+
+    /// Source result methods require the fixed production MM control selector. All ordinary
+    /// three-root fixtures keep their original layout. The sole difference is an initial plan
+    /// input, admitted by the same existing test policy and original materializer/Ready owners.
+    pub(crate) unsafe fn prepare_formal_ready_mm_runtime_with_source_selector<PUB>(
+        runtime: *mut crate::production_runtime::ProductionRuntimeAuthority<PUB>,
+        foundation_roots: u16,
+        source_control_selector: bool,
+    ) -> [StartFact; 3]
+    where
+        PUB: crate::lifecycle::ProcessPublicationAccess
+            + crate::lifecycle::ProcessHandleTableAccess<
+                { crate::capability::MAX_HANDLES_PER_PROCESS },
+            >,
+    {
         use crate::production_runtime::{
             ProductionRuntimeAuthority as Runtime, PRODUCTION_PUBLICATION_PERMITS,
         };
@@ -18385,7 +18422,8 @@ pub(crate) mod tests {
             },
             ..THREE_ROOT_POLICY
         };
-        let bytes = semantic_three_root_bundle_with_options(false, true, false, false);
+        let bytes = semantic_three_root_bundle_with_source_selector(
+            false, true, false, false, true, source_control_selector);
         let presented = presented_page_for(&bytes);
         // Disjoint fields of the caller's initialized, stable boxed runtime.
         let ledger = unsafe { &mut *Runtime::boot_generation_ptr(runtime) };
