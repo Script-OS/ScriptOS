@@ -1025,7 +1025,23 @@ impl BootHandoffPageReservation {
         Ok(())
     }
 
-    /// Remove all dynamic payload bytes before any ResidentExchange response is published.
+    /// Publish only the owner's authenticated Read snapshot through the original second page.
+    pub(crate) fn write_scratch_from(
+        &mut self, source: &[u8; BOOT_HANDOFF_PAGE_BYTES],
+    ) -> Result<(), BootReservationError> {
+        let backing = self.mapping_backing()?;
+        if backing.backing_bytes() < 2 * BOOT_HANDOFF_PAGE_BYTES {
+            return Err(BootReservationError::BackingAuthorityMismatch);
+        }
+        for (offset, byte) in source.iter().enumerate() {
+            // SAFETY: the live control lease covers this exact disjoint scratch page.
+            unsafe { self.cpu_base.as_ptr().add(BOOT_HANDOFF_PAGE_BYTES + offset).write_volatile(*byte) };
+        }
+        handoff_full_fence();
+        Ok(())
+    }
+
+    /// Remove all dynamic payload bytes before returning ownership to the other side.
     pub(crate) fn scrub_scratch(&mut self) -> Result<(), BootReservationError> {
         let backing = self.mapping_backing()?;
         if backing.backing_bytes() < 2 * BOOT_HANDOFF_PAGE_BYTES {

@@ -320,7 +320,7 @@ Package Store/assembler 的完整 NativeLoadPlan。
 `KernelABIRevision=15 + TrapAbiClass=ScriptOsNative + StartupAbiRevision=2 +
 RootLoaderPolicyRevision=1`。它与 kernel producer 共用同一 RV64 `ET_DYN`、zero-based、page-complete、
 无 import、W^X/page-alias 等结构校验器，但必须选择普通 root 的 `NoRelocations` admission policy；
-KernelABIRevision依据[kernel ABI v15.0](../kernel-abi/native-abi-v15.0.md)精确检查，与§2.5的formal kernel image ABI及bootstrap ABI revision分别独立；
+KernelABIRevision依据[kernel ABI v17.1](../kernel-abi/native-abi-v17.1.md)精确检查，与§2.5的formal kernel image ABI及bootstrap ABI revision分别独立；
 只有 formal kernel producer 可以选择上一节封闭定义的 kernel-only canonical self-relative policy。
 root 另外要求唯一 non-executable `PT_GNU_STACK`，并把
 stack 与双 guard 作为独立 placement group 加入 plan。loader policy v1 只接受 `PT_LOAD`、规范

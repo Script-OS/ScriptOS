@@ -53,6 +53,12 @@ pub(crate) trait BootResidentExchangeTransport {
         page: &[u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES],
     ) -> Result<(), KernelStatus>;
 
+    #[cfg(feature = "c4-memory-import")]
+    fn take_scratch(&mut self, _page: &mut [u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES])
+        -> Result<(), KernelStatus> {
+        Err(KernelStatus::ProviderDead)
+    }
+
     fn exchange_in_place(
         &mut self,
         page: &mut [u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES],
@@ -85,6 +91,14 @@ pub(crate) enum WorkspaceMemoryExchangeFailure {
     NotSent(KernelStatus),
     Uncertain,
     Rejected(shared::workspace_memory_gateway::WorkspaceMemoryStatus),
+}
+
+#[cfg(feature = "c4-memory-import")]
+fn read_failure(failure: WorkspaceMemoryExchangeFailure) -> KernelStatus {
+    match failure {
+        WorkspaceMemoryExchangeFailure::NotSent(status) => status,
+        WorkspaceMemoryExchangeFailure::Uncertain | WorkspaceMemoryExchangeFailure::Rejected(_) => KernelStatus::WouldBlock,
+    }
 }
 
 /// The original HS Prepare checks the exact journal record before capacity. A first
@@ -194,6 +208,22 @@ pub(crate) struct ProductionBootResidentExchangeTransport;
 
 #[cfg(target_arch = "riscv64")]
 impl BootResidentExchangeTransport for ProductionBootResidentExchangeTransport {
+    #[cfg(feature = "c4-memory-import")]
+    fn take_scratch(&mut self, page: &mut [u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES])
+        -> Result<(), KernelStatus> {
+        let scratch = BOOT_PRIVATE_SCRATCH_VIRTUAL_BASE as *mut u64;
+        // SAFETY: the synchronous private exchange returned ownership of the original U=0
+        // page to this decision hart. Copy then erase; no shared view escapes the transport.
+        unsafe { core::arch::asm!("fence rw, rw", options(nostack)) };
+        for (index, bytes) in page.chunks_exact_mut(8).enumerate() {
+            let word = unsafe { scratch.add(index).read_volatile() };
+            bytes.copy_from_slice(&word.to_le_bytes());
+            unsafe { scratch.add(index).write_volatile(0) };
+        }
+        unsafe { core::arch::asm!("fence rw, rw", options(nostack)) };
+        Ok(())
+    }
+
     fn publish_scratch(
         &mut self,
         page: &[u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES],
@@ -664,7 +694,7 @@ impl<T: BootResidentExchangeTransport, const SLOTS: usize> BootResidentGatewayAd
         if !matches!(request.method, MemoryMethod::CacheResident { .. })
             || matches!(
                 action,
-                WorkspaceMemoryAction::Materialize | WorkspaceMemoryAction::Write
+                WorkspaceMemoryAction::Materialize | WorkspaceMemoryAction::Write | WorkspaceMemoryAction::Read
             )
         {
             return Err(WorkspaceMemoryExchangeFailure::NotSent(
@@ -706,6 +736,34 @@ impl<T: BootResidentExchangeTransport, const SLOTS: usize> BootResidentGatewayAd
             .map_err(NotSent)?;
         self.exchange_workspace_memory_page(sent)?;
         Ok(CachePageWriteReceipt { write })
+    }
+
+    /// Use the existing work page only under the synchronous gate. The consumer receives no
+    /// backing/mapping authority and cannot retain scratch beyond this call.
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn read_cache_page(
+        &mut self, request: shared::workspace_memory_gateway::MemoryOperationRequest,
+        page_index: u64, backing: shared::workspace_memory_gateway::WorkspaceResidentPage,
+        range: core::ops::Range<usize>, consume: impl FnOnce(&[u8]) -> Result<(), KernelStatus>,
+    ) -> Result<(), KernelStatus> {
+        use shared::workspace_memory_gateway::{cache_page_read_digest, WorkspaceMemoryPage};
+        let result = (|| {
+            self.validate_workspace_memory_exchange(request).map_err(read_failure)?;
+            let sent = WorkspaceMemoryPage::cache_read_request(request, page_index, backing)
+                .map_err(|_| KernelStatus::InvalidDescriptor)?;
+            let response = self.exchange_workspace_memory_page(sent).map_err(read_failure)?;
+            self.transport.take_scratch(&mut self.work_page)?;
+            if response.payload_bytes() != BOOT_RESIDENT_GATEWAY_PAGE_BYTES as u64
+                || response.payload_digest() != cache_page_read_digest(&self.work_page) {
+                return Err(KernelStatus::WouldBlock);
+            }
+            let bytes = self.work_page.get(range).ok_or(KernelStatus::InvalidDescriptor)?;
+            consume(bytes)
+        })();
+        self.work_page.fill(0);
+        // Cleanup is an invariant of this private gate. It cannot return a failed scrub to VU.
+        self.transport.publish_scratch(&self.work_page).expect("private Read scratch must be erased");
+        result
     }
 
     #[cfg(feature = "c4-memory-import")]
@@ -753,10 +811,12 @@ impl<T: BootResidentExchangeTransport, const SLOTS: usize> BootResidentGatewayAd
             || response.request_parts() != sent.request_parts()
             || response.page_index() != sent.page_index()
             || response.correlation_digest() != sent.message_digest()
+            || sent.action() == shared::workspace_memory_gateway::WorkspaceMemoryAction::Read
+                && response.resident() != sent.resident()
             || sent.action() == shared::workspace_memory_gateway::WorkspaceMemoryAction::Write
                 && (response.resident() != sent.resident()
-                    || response.write_bytes() != sent.write_bytes()
-                    || response.write_digest() != sent.write_digest())
+                    || response.payload_bytes() != sent.payload_bytes()
+                    || response.payload_digest() != sent.payload_digest())
         {
             return Err(Uncertain);
         }

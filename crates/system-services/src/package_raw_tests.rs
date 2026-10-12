@@ -3183,9 +3183,9 @@ fn current_native_winner_records_use_the_real_native_heap() {
     assert_eq!(historical.committed, explicit.committed);
     assert_eq!(historical.allocations, explicit.allocations);
     assert_eq!(checked.allocations, 33);
-    // Producer observation text can shrink between ABI rebuilds. Preserve the previously
-    // supported ceiling; physical commitment and allocator occupancy remain exact below.
-    assert!(checked.peak_requested <= 244_937);
+    // Keep the original 2527-byte auxiliary allowance after accounting for this producer's
+    // complete ELF payload; physical commitment and allocator occupancy stay exact below.
+    assert!(checked.peak_requested <= explicit.requested + CONSUMER_ELF.len() + 2527);
     assert_eq!(checked.peak_allocated, 256_832);
     assert_eq!(checked.committed, explicit.committed);
     assert_eq!(checked.peak_committed, 18 * 32768);

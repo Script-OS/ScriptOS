@@ -631,3 +631,65 @@ fn cache_materialization_rejects_uncorrelated_or_noncanonical_success() {
         ))
     ));
 }
+
+
+#[test]
+fn sealed_cache_read_checks_reply_and_scratch_before_consumer_and_always_erases() {
+    struct ReadTransport { case: u8, scratch: [u8; 4096], clears: usize }
+    impl BootResidentExchangeTransport for ReadTransport {
+        fn publish_scratch(&mut self, page: &[u8; 4096]) -> Result<(), KernelStatus> {
+            assert!(page.iter().all(|b| *b == 0));
+            self.scratch.copy_from_slice(page); self.clears += 1; Ok(())
+        }
+        fn take_scratch(&mut self, page: &mut [u8; 4096]) -> Result<(), KernelStatus> {
+            page.copy_from_slice(&self.scratch); self.scratch.fill(0); Ok(())
+        }
+        fn exchange_in_place(&mut self, _: &mut [u8; 4096]) -> Result<(), BootResidentTransportFailure> { panic!("private memory wire only") }
+        fn exchange_workspace_memory_in_place(&mut self, page: &mut [u8; 4096]) -> Result<(), BootResidentTransportFailure> {
+            let sent = WorkspaceMemoryPage::parse_digest_verified(page).unwrap();
+            assert_eq!(sent.action(), WorkspaceMemoryAction::Read);
+            if self.case == 7 { return Err(BootResidentTransportFailure::Uncertain); }
+            self.scratch.fill(0x91);
+            *page = if self.case == 6 {
+                WorkspaceMemoryPage::response(sent, WorkspaceMemoryStatus::WrongState, None).unwrap()
+            } else {
+                WorkspaceMemoryPage::cache_read_response(sent, &self.scratch).unwrap()
+            }.encode().unwrap();
+            match self.case {
+                1 => page[32] ^= 1,
+                2 => page[256] ^= 1,
+                3 => page[240] = 1,
+                4 => page[152] ^= 1,
+                5 => self.scratch[19] ^= 1,
+                _ => {},
+            }
+            if (1..=4).contains(&self.case) { digest_reply(page); }
+            Ok(())
+        }
+    }
+    let request = cache_request(false);
+    let backing = shared::workspace_memory_gateway::WorkspaceResidentPage {
+        guest_physical_address: shared::workspace_memory_gateway::WORKSPACE_MEMORY_RESIDENT_BASE,
+        lease_epoch: 47,
+    };
+    for case in 0..=8 {
+        let mut adapter = BootResidentGatewayAdapter::<_, 1>::for_test(
+            ReadTransport { case, scratch: [0xff; 4096], clears: 0 },
+            crate::lifecycle::BootGenerationId::new(3).unwrap(), 9);
+        adapter.hivebase_workspace = Some(request.workspace);
+        let mut copies = 0;
+        let result = adapter.read_cache_page(request, 0, backing, 137..617, |bytes| {
+            copies += 1;
+            assert_eq!(bytes, &[0x91; 480]);
+            if case == 8 { Err(KernelStatus::InvalidUserBuffer) } else { Ok(()) }
+        });
+        assert_eq!(result, if case == 0 { Ok(()) } else if case == 8 {
+            Err(KernelStatus::InvalidUserBuffer)
+        } else { Err(KernelStatus::WouldBlock) });
+        assert_eq!(copies, usize::from(case == 0 || case == 8));
+        assert!(adapter.work_page.iter().all(|b| *b == 0));
+        assert!(adapter.transport.scratch.iter().all(|b| *b == 0));
+        assert_eq!(adapter.transport.clears, 1);
+        assert_eq!(adapter.request_slot, RequestSlot::Empty);
+    }
+}

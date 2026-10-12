@@ -1,5 +1,5 @@
 Local, non-hermetic corpus build.
 os=macos
 arch=aarch64
-output="/Users/lordcasser/workspace/projects/ScriptOS/target/evidence/native-abi16-fixture-producers-v1/closure"
-generator="/Users/lordcasser/workspace/projects/ScriptOS/target/evidence/native-abi16-fixture-producers-v1/cargo-cache/debug/examples/build-native-closure-corpus"
+output="/Users/lordcasser/workspace/projects/ScriptOS/target/evidence/native-abi17-fixture-producers-v3/closure"
+generator="/Users/lordcasser/workspace/projects/ScriptOS/target/evidence/native-abi17-fixture-producers-v1/cargo-cache/debug/examples/build-native-closure-corpus"

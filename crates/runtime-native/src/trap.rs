@@ -918,6 +918,23 @@ impl TrapCall {
         })
     }
 
+    /// The exclusive output range must stay live until invoke returns. Discard all bytes on
+    /// error, including any prefix copied before a user fault or deadline failure.
+    pub fn read_source_content(
+        target: RawHandle, local_va: u64, offset: u64, bytes: usize, deadline: AbsoluteDeadline,
+    ) -> Result<Self, KernelStatus> {
+        require_handle_type(target, shared::kernel_abi::HandleType::Source)?;
+        if offset > u32::MAX as u64 || bytes > u32::MAX as usize {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        Self::cap_invoke(CapInvokeRequest {
+            target, control: CapInvokeControl::new(shared::sealed_object::SOURCE_OPERATION_READ_CONTENT,
+                InvokeMode::Blocking, 2, 0).expect("Source content fixed control"),
+            deadline, inline_words: [local_va, offset << 32 | bytes as u64],
+            descriptor: RawHandle::INVALID,
+        })
+    }
+
     pub fn close_source(target: RawHandle) -> Result<Self, KernelStatus> {
         require_handle_type(target, shared::kernel_abi::HandleType::Source)?;
         Self::cap_invoke(CapInvokeRequest {
@@ -2265,6 +2282,15 @@ impl KernelCallSuccess {
         }
     }
 
+    pub fn expect_source_content(self, bytes: usize) -> Result<(), KernelCallError> {
+        if bytes > 0 && bytes <= shared::sealed_object::SOURCE_CONTENT_READ_MAX_BYTES
+            && self.words == [bytes as u64, 0, 0] {
+            Ok(())
+        } else {
+            Err(KernelCallError::NonCanonicalSuccess)
+        }
+    }
+
     /// Verify that Device::MapMmio echoed the exact idempotency key and MM-selected virtual span.
     /// No physical address, aperture identity or lease fact is accepted from the result.
     pub fn expect_device_mmio_map(
@@ -2378,6 +2404,40 @@ pub unsafe fn invoke(call: TrapCall) -> Result<KernelCallSuccess, KernelCallErro
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn source_content_call_packs_two_words_and_accepts_only_exact_bounded_success() {
+        use super::*;
+        use shared::kernel_abi::*;
+        let source = RawHandle::new(11, 2, HandleType::Source).unwrap();
+        let end = AbsoluteDeadline::new(300, 5);
+        let call = TrapCall::read_source_content(source, 0x8000, 4096, 480, end).unwrap();
+        assert_eq!(call.call(), KernelCall::CapInvoke);
+        assert_eq!(call.words().words, [source.raw(), CapInvokeControl::new(
+            shared::sealed_object::SOURCE_OPERATION_READ_CONTENT, InvokeMode::Blocking, 2, 0
+        ).unwrap().raw(), 300, 5, 0x8000, 4096u64 << 32 | 480, 0]);
+        for (ptr, offset, bytes, deadline) in [(0, 0, 480, end), (u64::MAX - 479, 0, 480, end),
+            (0x8000, 0, 0, end), (0x8000, 0, 481, end), (0x8000, 4095, 2, end),
+            (0x8000, u32::MAX as u64 + 1, 1, end),
+            (0x8000, 0, u32::MAX as usize + 1, end),
+            (0x8000, 0, 480, AbsoluteDeadline::new(300, 0))] {
+            assert_eq!(TrapCall::read_source_content(source, ptr, offset, bytes, deadline),
+                Err(KernelStatus::InvalidDescriptor));
+        }
+        assert_eq!(TrapCall::read_source_content(RawHandle::new(11, 2, HandleType::File).unwrap(),
+            0x8000, 0, 480, end), Err(KernelStatus::WrongHandleType));
+        for bytes in [1, 480] {
+            assert_eq!(KernelCallSuccess { words: [bytes as u64, 0, 0] }.expect_source_content(bytes), Ok(()));
+        }
+        for words in [[0, 0, 0], [479, 0, 0], [481, 0, 0], [480, 1, 0], [480, 0, 1]] {
+            assert_eq!(KernelCallSuccess { words }.expect_source_content(480),
+                Err(KernelCallError::NonCanonicalSuccess));
+        }
+        for bytes in [0, 481] {
+            assert_eq!(KernelCallSuccess { words: [bytes as u64, 0, 0] }.expect_source_content(bytes),
+                Err(KernelCallError::NonCanonicalSuccess));
+        }
+    }
+
     #[test]
     fn source_observation_call_and_success_have_one_shape() {
         use super::*;

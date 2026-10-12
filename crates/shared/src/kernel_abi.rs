@@ -1,8 +1,8 @@
-//! ScriptOS Native kernel ABI revision 16 的线级契约。
+//! ScriptOS Native kernel ABI revision 17 的线级契约。
 //!
 //! 本模块只描述“位如何解释”，不放进程、调度、授权或 provider 策略。所有
 //! 来自非可信调用方的整数都必须先经过本模块定义的解码和保留位校验，不能
-//! 直接转成 Rust `enum`。完整寄存器语义见 `docs/interfaces/kernel-abi/native-abi-v16.0.md`。
+//! 直接转成 Rust `enum`。完整寄存器语义见 `docs/interfaces/kernel-abi/native-abi-v17.1.md`。
 
 use core::mem::{align_of, size_of};
 
@@ -11,7 +11,7 @@ use crate::byte_stream::{BYTE_SINK_OPERATION_WRITE, BYTE_SOURCE_OPERATION_READ};
 /// ScriptOS Native kernel ABI 的精确修订号。
 ///
 /// `StartCommit` 必须要求调用方和系统支持完全相同的值；不存在向后兼容范围。
-pub const KERNEL_ABI_REVISION: u32 = 16;
+pub const KERNEL_ABI_REVISION: u32 = 17;
 
 /// StartCommit success payload tag. Epoch and commit sequence are both nonzero.
 pub const START_COMMIT_OUTCOME_STARTED: u64 = 1;
@@ -3245,13 +3245,18 @@ fn decode_cap_invoke(words: [u64; 7]) -> Result<DecodedKernelRequest, KernelStat
             return Err(KernelStatus::UnsupportedOperation);
         }
         (HandleType::Source, operation) if operation.0 < META_OPERATION_CLOSE.0 => {
-            crate::sealed_object::validate_observation_request(CapInvokeRequest {
+            let request = CapInvokeRequest {
                 target,
                 control,
                 deadline,
                 inline_words: [words[4], words[5]],
                 descriptor,
-            })?;
+            };
+            if operation == crate::sealed_object::SOURCE_OPERATION_READ_CONTENT {
+                crate::sealed_object::validate_content_request(request)?;
+            } else {
+                crate::sealed_object::validate_observation_request(request)?;
+            }
         }
         (HandleType::ByteSource, BYTE_SOURCE_OPERATION_READ)
         | (HandleType::ByteSink, BYTE_SINK_OPERATION_WRITE)

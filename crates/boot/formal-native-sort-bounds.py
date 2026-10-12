@@ -109,7 +109,7 @@ def checked_bounds(graph, sysroot, repo):
         # complete module/type/key-bound closure; it introduces no sort or recursion.
         repo / "crates/shared/src/lib.rs": "691cae742b7709b77be2ab5bcb6cdde0077368c186f800f2ecaaafb3948d7d4b",
         # Whole-object content observations add only fixed codecs and no sort/recursion.
-        repo / "crates/shared/src/sealed_object.rs": "fbb3c69d785fa3d9458c2d5da7b13b635be26d21e5e03f14c667d4852e6afea5",
+        repo / "crates/shared/src/sealed_object.rs": "6ef61faaac14654cb2b371d0378480aa35bcfb6c1dec48153b715d4d9661da3f",
         # Source factory framing uses fixed eight-word control and at most two descriptor
         # words. Full ABI16 closure re-audit retains every original sort count and descent.
         repo / "crates/shared/src/memory_control_source.rs": "6a434ed09637e4249c7514ccec9e344b73ae1976d954c75bc79ff7dc1a0083ea",
@@ -147,7 +147,7 @@ def checked_bounds(graph, sysroot, repo):
         repo / "crates/package-native-core/src/native_service_bindings.rs": "b9eea3e427745ae28aebedaf5f4cc3328f201197d00d62dff6874919c0efa1c0",
         repo / "crates/package-native-core/src/state_bindings.rs": "27d07959bd5d088ac5cde49cc9a4594606816cbbaaaa38370e72d70bcce158d4",
         repo / "crates/shared/src/dependency_forest.rs": "57c3ee470529ee017377fe2091a6394991f23e7ee0a08a07c673f4b919f27160",
-        repo / "crates/shared/src/package_manifest.rs": "1b7d9f0b929238d0e6400bf4fc4626fd725a0ae613884dda19ef7505ef1378eb",
+        repo / "crates/shared/src/package_manifest.rs": "01c665f629f5686e4a2e8bd33c36930d47ed513e3028450bdd139c88b7367353",
         repo / "crates/shared/src/package_requirements.rs": "a50f92df66e4febed7c0e8778f0ddaa04934677d2816acdb999d0969c5ef1bbb",
         repo / "crates/shared/src/package_service_requirements.rs": "71f148254db46c93fd07c1a7d549e74f32bca582668ed9213575fbd425836177",
         repo / "crates/shared/src/entry_contract.rs": "b3febeb2bcf9089d7c513ed2d8c834af7e56e5f383d0f927bb3c23be4de81238",

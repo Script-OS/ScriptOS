@@ -329,6 +329,50 @@ Package 身份，不建立新引用/owner/AS，也不提供 sealed payload 字�
 仍独立核实际 Reply/direct assembler caller/route、child LA、完整 winner/load plan/trust
 输入和原 source custody，不能用 Observation 代替这些门。
 
+#### Source sealed content READ
+
+MM 的完整对象检查需要实际 bytes。Source owner 已持有完整 immutable binding，HS
+原 CacheResident journal 持有 exact page/extent/lease；读取直接沿这两个 owner 进行。
+不另建页缓存或 Source journal，也不将 CacheBacked 槽解释为普通 AS 的 Live 页。
+
+Native major17 的 `ReadContent=2` 固定 Blocking、inline2
+`(local_va, (byte_offset:u32 << 32) | byte_length:u32)`、finite deadline、无
+descriptor/attachment。原 Source 创建界已限制完整对象小于 u32 范围；每次读取
+1..480 bytes、不得跨4KiB页或越过完整 ContentBinding，地址加法溢出拒绝。沿原
+Observation 相同的当前 READ grant、exact generation、clock/deadline/revocation、
+Sealed/live refs 门；当前 Running Thread/AS/SATP 的 writable permit 在访问前完成。
+成功结果为 `(byte_length,0,0)`，失败时整个用户输出必须丢弃，包括已写前缀。
+读取不创建或消费引用，不消耗 budget，也不修改 keeper、custody、hash 或费用。
+
+私有 gateway v8 的 `Read=10` 使用原 CacheResident 完整 operation request、page
+index、exact GPA/lease；请求 payload length/digest 为零。HS 在原 stopped workspace、
+hgatp、InventoryFrozen/bound generation 门内重验原 Sealed operation、owner tag、
+resident bit、FrameLedger lease 与当前 R/R|X leaf，随后从原 lease 复制整页4096 bytes
+到原 disjoint scratch snapshot。成功回复保持 Sealed，echo 全部身份并以独立
+`ScriptOS Cache Page Read v1\0` 域绑定整页；错误回复不带 payload length/digest。
+控制页仍为4096 bytes、canonical304 bytes；v8 magic/version/message domain联合切换，
+不接受v7。Native17同源更新requirement、签名producer/Manifest/EntryContract和dispatcher，
+不留旧major解析/route/alias。
+
+公开匿名 MemoryControl op7 不获得 private Read10。typed request 的 validate/to_words
+与 raw decode 都须拒绝 Read；其余字段合法的 Reserve 请求也不得绕过此边界。Host
+分别验证 typed 校验、编码和 golden raw10 拒绝，保留合法公开动作往返及私有 sealed
+Read 成功往返。该联合接口切换差异归本有限读取任务（review v310 C1）。
+
+HS 仅在 authenticated success 时 release-publish 同一scratch及控制回复；VS 在原
+唯一同步 gate 返回后 acquire-read 原scratch，核全部 request/页/lease/correlation、
+Sealed、4096 length与实际digest，才取对象内的所选范围。共享scratch与kernel work
+page在成功和任何拒绝/unknown/digest错误/user copy失败的返回前清零；清零失败不能
+回到VU。下一次请求不得使用上次scratch作为结果。没有新4KiB栈数组、GPA裸slice、
+映射授权或关闭终态。unknown read可按同一现有引用重试，不推断任何退款或physical ACK。
+
+Host 验证原Source/table/HS journal与实际data plane的正常读取、RX/RO、尾页、越界、
+错误operation/page/owner/lease/leaf、Building/Closing、错代/撤销/期限、reply drift与
+stale scratch；状态、引用、resident/virtual/Preserve和业务费用须保持。随后核同源
+Native原预算/全部compiler layouts及实际consumer Guest copyout。MM 的真实 Reply/
+assembler/LA/full-input checker与ordinary Begin/Query/Cancel继续在父3a接线；这个
+读取入口单独不能认证完整recipe、建立AS映射或关闭M1。
+
 本片必须观察真实 source/page/backing owner 和账目变化，覆盖 wrong caller/control/
 reply/endpoint/interface/policy/LA/target/source/seal/generation、重复 begin、source transfer
 unknown、lost reply、MM/assembler/provider 死亡与 slot 复用。拒绝在首个 effect 前保持

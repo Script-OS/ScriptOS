@@ -12,13 +12,15 @@ pub const OBSERVATION_BYTES: usize = CONTENT_BINDING_BYTES + 8;
 /// Source rights describe the immutable object; they never authorize writable mappings.
 pub const SOURCE_RIGHT_READ: u64 = 1;
 pub const SOURCE_OPERATION_READ_OBSERVATION: OperationId = OperationId(1);
+pub const SOURCE_OPERATION_READ_CONTENT: OperationId = OperationId(2);
+pub const SOURCE_CONTENT_READ_MAX_BYTES: usize = 480;
 pub const PERMISSION_READ: u64 = 1;
 pub const PERMISSION_EXECUTE: u64 = 4;
 pub const PERMISSION_READ_EXECUTE: u64 = PERMISSION_READ | PERMISSION_EXECUTE;
 const MAGIC: [u8; 8] = *b"SOSSEAL1";
 
 /// The same fixed intrinsic shape is checked before dispatch and by the original Source owner.
-/// CapInvoke carries no separate interface revision; this operation belongs to Native ABI 16.
+/// CapInvoke carries no separate interface revision; this operation belongs to Native ABI 17.
 pub fn validate_observation_request(request: CapInvokeRequest) -> Result<(), KernelStatus> {
     if !request.target.decode().is_some_and(|parts| parts.kind == HandleType::Source) {
         return Err(KernelStatus::WrongHandleType);
@@ -39,6 +41,30 @@ pub fn validate_observation_request(request: CapInvokeRequest) -> Result<(), Ker
         return Err(KernelStatus::InvalidDescriptor);
     }
     Ok(())
+}
+
+pub fn validate_content_request(request: CapInvokeRequest) -> Result<(), KernelStatus> {
+    if !request.target.decode().is_some_and(|parts| parts.kind == HandleType::Source) {
+        return Err(KernelStatus::WrongHandleType);
+    }
+    if request.control.operation() != SOURCE_OPERATION_READ_CONTENT {
+        return Err(KernelStatus::UnsupportedOperation);
+    }
+    let (offset, bytes) = content_read_range(request.inline_words[1]);
+    if request.control.mode() != InvokeMode::Blocking || request.control.inline_count() != 2
+        || request.control.attachment_count() != 0 || !request.deadline.is_well_formed()
+        || request.deadline.clock_epoch == 0 || request.descriptor != RawHandle::INVALID
+        || request.inline_words[0] == 0 || bytes == 0 || bytes > SOURCE_CONTENT_READ_MAX_BYTES
+        || offset % 4096 + bytes as u64 > 4096
+        || request.inline_words[0].checked_add(bytes as u64).is_none()
+    {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+    Ok(())
+}
+
+pub const fn content_read_range(word: u64) -> (u64, usize) {
+    (word >> 32, word as u32 as usize)
 }
 
 /// Complete original publication and selected object. Permissions must come from the checked
@@ -184,6 +210,44 @@ mod tests {
     use super::*;
 
     #[test]
+    fn content_intrinsic_decodes_bounded_page_local_ranges_and_rejects_other_shapes() {
+        use crate::kernel_abi::*;
+        let source = RawHandle::new(4, 9, HandleType::Source).unwrap();
+        let control = CapInvokeControl::new(SOURCE_OPERATION_READ_CONTENT,
+            InvokeMode::Blocking, 2, 0).unwrap();
+        let base = [source.raw(), control.raw(), 120, 7, 0x4000, 480, 0];
+        for (offset, bytes) in [(0, 1), (0, 480), (3616, 480), (4095, 1),
+            (4096, 480), (u32::MAX as u64, 1)] {
+            let mut words = base;
+            words[5] = offset << 32 | bytes;
+            let decoded = decode_request(KernelCall::CapInvoke as u64, TrapRequestWords { words }).unwrap();
+            let DecodedKernelRequest::CapInvoke(request) = decoded else { panic!("Source intrinsic") };
+            assert_eq!(content_read_range(request.inline_words[1]), (offset, bytes as usize));
+        }
+        for (index, value) in [(3, 0), (4, 0), (4, u64::MAX - 479), (5, 0),
+            (5, 481), (5, 4095u64 << 32 | 2),
+            (6, RawHandle::new(8, 1, HandleType::Buffer).unwrap().raw())] {
+            let mut words = base;
+            words[index] = value;
+            assert_eq!(decode_request(KernelCall::CapInvoke as u64, TrapRequestWords { words }),
+                Err(KernelStatus::InvalidDescriptor));
+        }
+        for (mode, count, attachments) in [(InvokeMode::Start, 2, 0),
+            (InvokeMode::Receive, 2, 0), (InvokeMode::Blocking, 1, 0),
+            (InvokeMode::Blocking, 0, 0), (InvokeMode::Blocking, 2, 1)] {
+            let mut words = base;
+            words[1] = CapInvokeControl::new(SOURCE_OPERATION_READ_CONTENT,
+                mode, count, attachments).unwrap().raw();
+            assert_eq!(decode_request(KernelCall::CapInvoke as u64, TrapRequestWords { words }),
+                Err(KernelStatus::InvalidDescriptor));
+        }
+        let request = CapInvokeRequest { target: RawHandle::new(4, 9, HandleType::File).unwrap(),
+            control, deadline: AbsoluteDeadline::new(120, 7), inline_words: [0x4000, 480],
+            descriptor: RawHandle::INVALID };
+        assert_eq!(validate_content_request(request), Err(KernelStatus::WrongHandleType));
+    }
+
+    #[test]
     fn observation_intrinsic_decoder_and_complete_codec_are_exact() {
         use crate::kernel_abi::*;
         let source = RawHandle::new(4, 9, HandleType::Source).unwrap();
@@ -209,7 +273,7 @@ mod tests {
                 Err(KernelStatus::InvalidDescriptor));
         }
         let mut unknown = words;
-        unknown[1] = CapInvokeControl::new(OperationId(2), InvokeMode::Blocking, 2, 0).unwrap().raw();
+        unknown[1] = CapInvokeControl::new(OperationId(3), InvokeMode::Blocking, 2, 0).unwrap().raw();
         assert_eq!(decode_request(KernelCall::CapInvoke as u64, TrapRequestWords { words: unknown }),
             Err(KernelStatus::UnsupportedOperation));
         let observation = Observation { content: binding(), seal_generation: 17 };

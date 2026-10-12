@@ -501,9 +501,26 @@ impl ProductionBootGenerationState {
             })
     }
 
-    /// The source producer's original physical owner uses the same initialized mailbox and
-    /// resident arena. Public authentication/table publication remains in the production
-    /// composite; this mechanical entry never trusts a received HS state or mints from Query.
+    /// Read the current holder's sealed Source through the original initialized mailbox.
+    /// The production composite authenticates the holder, backing and current AS first.
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn read_source_cache(
+        &mut self, ledger: &BootGenerationLedger,
+        request: shared::workspace_memory_gateway::MemoryOperationRequest, page_index: u64,
+        backing: shared::workspace_memory_gateway::WorkspaceResidentPage,
+        range: core::ops::Range<usize>, consume: impl FnOnce(&[u8]) -> Result<(), KernelStatus>,
+    ) -> Result<(), KernelStatus> {
+        let generation = ledger.active_runtime_generation()?;
+        if !self.initialized || request.boot_generation != generation.raw() {
+            return Err(KernelStatus::StalePermit);
+        }
+        // SAFETY: this live generation initialized the original mailbox. The current holder
+        // and exact Source/cache projection remain fixed by the enclosing runtime gate.
+        unsafe { self.resident_gateway.assume_init_mut() }
+            .read_cache_page(request, page_index, backing, range, consume)
+    }
+
+    /// Drive the already authenticated producer's original Source cache transaction.
     #[cfg(feature = "c4-memory-import")]
     pub(crate) fn source_cache_action<
         const B: usize,

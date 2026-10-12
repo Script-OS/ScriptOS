@@ -9276,10 +9276,15 @@ unsafe fn dispatch_formal_source(
     execution: &FormalFirstVuExecution,
     request: shared::kernel_abi::CapInvokeRequest,
 ) -> Result<shared::kernel_abi::TrapResultWords, KernelStatus> {
-    if request.control.operation() == shared::sealed_object::SOURCE_OPERATION_READ_OBSERVATION {
+    if matches!(request.control.operation(), shared::sealed_object::SOURCE_OPERATION_READ_OBSERVATION
+        | shared::sealed_object::SOURCE_OPERATION_READ_CONTENT) {
         let table = unsafe { &*publication }.exact_current_handles(execution)
             .unwrap_or_else(|_| formal_runtime_stop());
-        unsafe { FormalRuntime::dispatch_formal_source_observation(runtime, execution, table, request) }
+        if request.control.operation() == shared::sealed_object::SOURCE_OPERATION_READ_CONTENT {
+            unsafe { FormalRuntime::dispatch_formal_source_content(runtime, execution, table, request) }
+        } else {
+            unsafe { FormalRuntime::dispatch_formal_source_observation(runtime, execution, table, request) }
+        }
     } else {
         let table = unsafe { &mut *publication }.exact_current_handles_mut(execution)
             .unwrap_or_else(|_| formal_runtime_stop());

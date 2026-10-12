@@ -53,7 +53,7 @@ Begin/Write/Seal 或 InvocationClose 未知时，actual Package 回调在返回 
 
 当前 Native GlobalAlloc 仅在 Package 已 Ready、query binding 存在且原 MM stream/local backing 均 quiescent 时，允许已核准的 typed allocation refusal 返回 null，沿 fallible reserve 传递 Capacity。Commit 容量拒绝须已 Close 原 Invocation 并 exact abort；取消/超期须证明整个 request 从未 Start、owned snapshot Close 成功并 exact abort。其余 heap 错误仍进入 fail_heap，pending/unknown/Close 失败保留 custody。
 
-同一 query 的 MM backing 绑定 outer absolute end/epoch 与 ABI16 OWN_GUARD；业务调用不越过该 end，有限 grace 只收束原 request。query Drop 复用原 free-only dealloc，保留 committed backing 供下一 query 使用；Ready 前未绑定 query 的 bootstrap policy 保持。已确认无新 Invocation outstanding 的 Raw outer clock 超期/epoch 错配可结束当前请求；未知 Kernel/Protocol/terminal custody 保持 fail-stop。实现及 host 边界见 [package-query-memory-lifecycle](../../../openspec/changes/package-query-memory-lifecycle/tasks.md)，真实 Native 容量拒绝、caller Buffer 与随后同 provider 可服务仍由其 2.2/2.3 验收。
+同一 query 的 MM backing 绑定 outer absolute end/epoch 与 ABI17 OWN_GUARD；业务调用不越过该 end，有限 grace 只收束原 request。query Drop 复用原 free-only dealloc，保留 committed backing 供下一 query 使用；Ready 前未绑定 query 的 bootstrap policy 保持。已确认无新 Invocation outstanding 的 Raw outer clock 超期/epoch 错配可结束当前请求；未知 Kernel/Protocol/terminal custody 保持 fail-stop。实现及 host 边界见 [package-query-memory-lifecycle](../../../openspec/changes/package-query-memory-lifecycle/tasks.md)，真实 Native 容量拒绝、caller Buffer 与随后同 provider 可服务仍由其 2.2/2.3 验收。
 
 ## Buffer 与回复
 
@@ -79,4 +79,4 @@ Describe body 保持原 `SOSPCV01` / body revision1，独立于新的 interface 
 
 ## 验收边界
 
-本协议定义实际 Package Source producer 与回复接线，不证明 assembler 已将 Source 转交普通 target，也不证明普通 Building AS Begin/Query/Cancel、Prepare/Move、Start 或实际死亡已完成。Host 回归、RV64 编译、链接后的 Native 原预算以及真实 Guest 请求分别验收；完整 [2.1y.3a/F1/F2/M1](../../../openspec/changes/c5-native-application-launch/tasks.md) 保持开放。核心 Source 引用与 Close 边界见 [Native ABI16](../kernel-abi/native-abi-v16.0.md)。
+本协议定义实际 Package Source producer 与回复接线，不证明 assembler 已将 Source 转交普通 target，也不证明普通 Building AS Begin/Query/Cancel、Prepare/Move、Start 或实际死亡已完成。Host 回归、RV64 编译、链接后的 Native 原预算以及真实 Guest 请求分别验收；完整 [2.1y.3a/F1/F2/M1](../../../openspec/changes/c5-native-application-launch/tasks.md) 保持开放。核心 Source 引用与 Close 边界见 [Native ABI17](../kernel-abi/native-abi-v17.1.md)。

@@ -182,10 +182,10 @@ impl BootResidentExchangeTransport for Transport {
             _ => panic!("unexpected action"),
         };
         if sent.action() == WorkspaceMemoryAction::Write {
-            let n = sent.write_bytes() as usize;
+            let n = sent.payload_bytes() as usize;
             assert_eq!(
                 shared::workspace_memory_gateway::cache_page_write_digest(&state.scratch[..n]),
-                sent.write_digest()
+                sent.payload_digest()
             );
             assert!(state.scratch[n..].iter().all(|b| *b == 0));
         }
@@ -1412,15 +1412,28 @@ fn source_observation_uses_current_owned_grant_and_never_changes_original_custod
     let mut table = HandleTable::<2>::new();
     let (id, raw) = sealed_reply_fixture(&mut objects, &mut table);
     let expected = objects.source_observation(id).unwrap();
+    let content = |target, offset: u64, bytes: usize| CapInvokeRequest {
+        control: CapInvokeControl::new(shared::sealed_object::SOURCE_OPERATION_READ_CONTENT,
+            InvokeMode::Blocking, 2, 0).unwrap(),
+        inline_words: [0x4000, offset << 32 | bytes as u64], ..read(target)
+    };
+    let cache = objects.source_creation(id).unwrap().residency;
+
     let before = snapshot(&objects.sealed_objects);
     let table_before = table.snapshot_id();
     for now in [Deadline::new(50, 1), Deadline::new(100, 1)] {
         assert_eq!(objects.prepare_source_observation(&table, read(raw), now), Ok(expected));
+        assert_eq!(objects.prepare_source_content(&table, content(raw, 0, 1), now), Ok(cache));
     }
     for (now, status) in [(Deadline::new(101, 1), KernelStatus::DeadlineExceeded),
         (Deadline::new(50, 2), KernelStatus::ClockEpochMismatch),
         (Deadline::new(200, 1), KernelStatus::DeadlineExceeded)] {
         assert_eq!(objects.prepare_source_observation(&table, read(raw), now), Err(status));
+        assert_eq!(objects.prepare_source_content(&table, content(raw, 0, 1), now), Err(status));
+    }
+    for (offset, bytes) in [(1, 1), (0, 2), (0, 0), (0, 481), (4095, 2)] {
+        assert_eq!(objects.prepare_source_content(&table, content(raw, offset, bytes), Deadline::new(50, 1)),
+            Err(KernelStatus::InvalidDescriptor));
     }
     let mut invalid = read(raw);
     invalid.deadline = AbsoluteDeadline::new(50, 1);
@@ -1429,6 +1442,8 @@ fn source_observation_uses_current_owned_grant_and_never_changes_original_custod
     let parts = raw.decode().unwrap();
     let stale = RawHandle::new(parts.slot, parts.generation + 1, HandleType::Source).unwrap();
     assert_eq!(objects.prepare_source_observation(&table, read(stale), Deadline::new(50, 1)),
+        Err(KernelStatus::StaleHandle));
+    assert_eq!(objects.prepare_source_content(&table, content(stale, 0, 1), Deadline::new(50, 1)),
         Err(KernelStatus::StaleHandle));
     assert_eq!(snapshot(&objects.sealed_objects), before);
     assert_eq!(table.snapshot_id(), table_before);
@@ -1450,6 +1465,8 @@ fn source_observation_uses_current_owned_grant_and_never_changes_original_custod
         let local_before = faulty.snapshot_id();
         assert_eq!(objects.prepare_source_observation(&faulty, read(handle), Deadline::new(50, 1)),
             Err(if case == 3 { KernelStatus::ClockEpochMismatch } else { KernelStatus::OperationDenied }));
+        assert_eq!(objects.prepare_source_content(&faulty, content(handle, 0, 1), Deadline::new(50, 1)),
+            Err(if case == 3 { KernelStatus::ClockEpochMismatch } else { KernelStatus::OperationDenied }));
         assert_eq!(snapshot(&objects.sealed_objects), owner_before);
         assert_eq!(faulty.snapshot_id(), local_before);
         faulty.close(handle, &mut objects).unwrap();
@@ -1460,6 +1477,8 @@ fn source_observation_uses_current_owned_grant_and_never_changes_original_custod
         let before = snapshot(&objects.sealed_objects);
         assert_eq!(objects.prepare_source_observation(&table, read(raw), Deadline::new(50, 1)),
             Err(KernelStatus::WrongState));
+        assert_eq!(objects.prepare_source_content(&table, content(raw, 0, 1), Deadline::new(50, 1)),
+            Err(KernelStatus::WrongState));
         assert_eq!(snapshot(&objects.sealed_objects), before);
     }
     objects.sealed_objects.source_mut(id).unwrap().phase = Phase::Sealed;
@@ -1467,6 +1486,8 @@ fn source_observation_uses_current_owned_grant_and_never_changes_original_custod
     assert!(objects.close_source_keeper(objects.source_creation(id).unwrap().keeper));
     let before = snapshot(&objects.sealed_objects);
     assert_eq!(objects.prepare_source_observation(&table, read(raw), Deadline::new(50, 1)),
+        Err(KernelStatus::WrongState));
+    assert_eq!(objects.prepare_source_content(&table, content(raw, 0, 1), Deadline::new(50, 1)),
         Err(KernelStatus::WrongState));
     assert_eq!(snapshot(&objects.sealed_objects), before);
     table.close(raw, &mut objects).unwrap();

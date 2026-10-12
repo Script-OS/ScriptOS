@@ -1,4 +1,4 @@
 Cargo is not used to compile these Native payloads; they are assembly linked by the recorded LLVM commands.
-Host generator executable="/Users/lordcasser/workspace/projects/ScriptOS/target/evidence/native-abi16-fixture-producers-v1/cargo-cache/debug/examples/build-native-closure-corpus"
-Host generator blake3=2ea5cf86a7617a93bec5a42d22ae596ea84872e179f3a7b7e16c03bca25276c2
-argv=["/Users/lordcasser/workspace/projects/ScriptOS/target/evidence/native-abi16-fixture-producers-v1/cargo-cache/debug/examples/build-native-closure-corpus", "/Users/lordcasser/workspace/projects/ScriptOS/target/evidence/native-abi16-fixture-producers-v1/closure", "/Users/lordcasser/.local/share/scriptos/test-keys/native-abi16-fixture-20261012.der"]
+Host generator executable="/Users/lordcasser/workspace/projects/ScriptOS/target/evidence/native-abi17-fixture-producers-v1/cargo-cache/debug/examples/build-native-closure-corpus"
+Host generator blake3=81fba7e2260db335be253583f34704400ccb2823e8d3b9c95efa666f65af91e0
+argv=["/Users/lordcasser/workspace/projects/ScriptOS/target/evidence/native-abi17-fixture-producers-v1/cargo-cache/debug/examples/build-native-closure-corpus", "/Users/lordcasser/workspace/projects/ScriptOS/target/evidence/native-abi17-fixture-producers-v3/closure", "/Users/lordcasser/.local/share/scriptos/test-keys/native-abi16-fixture-20261012.der"]

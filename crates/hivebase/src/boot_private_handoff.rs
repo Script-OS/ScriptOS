@@ -1240,20 +1240,31 @@ impl BootPrivateLocalHandoff {
         let mut page = [0u8; BOOT_PRIVATE_HANDOFF_PAGE_BYTES];
         self.page.read_page_into(&mut page);
         let mut scratch = [0u8; BOOT_PRIVATE_HANDOFF_PAGE_BYTES];
-        self.page
+        let result = (|| {
+            self.page
             .read_scratch_into(&mut scratch)
             .map_err(|_| BootPrivateHandoffOwnerError::InvalidBacking)?;
+        // Consume the input snapshot before parsing. Even malformed requests cannot leave
+        // a previous Read payload in shared scratch. Only an authenticated Read republishes it.
+        self.page.scrub_scratch().expect("private mailbox scratch must be erased");
         crate::frames::with_workspace_ledger(|ledger| {
             self.resident_ledger
                 .memory_mut()
-                .exchange_page_with_scratch(ledger, &mut page, &scratch, &mut self.aperture)
+                .exchange_page_with_scratch(ledger, &mut page, &mut scratch, &mut self.aperture)
         })
         .map_err(|_| BootPrivateHandoffOwnerError::InvalidRequest)?;
-        self.page
-            .scrub_scratch()
-            .map_err(|_| BootPrivateHandoffOwnerError::InvalidBacking)?;
+        let response = shared::workspace_memory_gateway::WorkspaceMemoryPage::parse_digest_verified(&page)
+            .map_err(|_| BootPrivateHandoffOwnerError::InvalidRequest)?;
+        if response.action() == shared::workspace_memory_gateway::WorkspaceMemoryAction::Read
+            && response.status() == shared::workspace_memory_gateway::WorkspaceMemoryStatus::Success {
+            self.page.write_scratch_from(&scratch)
+                .map_err(|_| BootPrivateHandoffOwnerError::InvalidBacking)?;
+        }
         self.page.write_page_from(&page);
-        Ok(())
+            Ok(())
+        })();
+        scratch.fill(0);
+        result
     }
 
     fn publish(
@@ -2631,6 +2642,17 @@ impl BootPrivateApertureMap {
 
 #[cfg(any(test, feature = "c4-memory-import"))]
 impl crate::workspace_memory::WorkspaceMemoryDataPlane for BootPrivateApertureMap {
+    fn copy_cache_page(
+        &self, _: usize, lease: &crate::frame_ledger::WorkspaceFrameLease, page: usize,
+        destination: &mut [u8; 4096],
+    ) {
+        assert!(page < MEGAPAGE_BYTES / 4096);
+        let host = lease.extent().start + page * 4096;
+        // SAFETY: the original serialized journal just validated this exact owned resident
+        // lease and sealed G-stage leaf. The stopped workspace cannot race the disjoint copy.
+        unsafe { destination.copy_from_slice(&*(host as *const [u8; 4096])) };
+    }
+
     fn commit_cache_write(
         &mut self,
         slot: usize,
@@ -3865,13 +3887,13 @@ mod tests {
             assert_eq!(mid.0[index], leaf_pte(ram.0 as usize, PTE_PRIVATE_RW));
             let second = memory.materialize(&ledger, cache, 1, &mut map).unwrap();
             let usage = memory.usage();
-            for (page_index, backing, payload) in [(0, first, [0x91]), (1, second, [0x92])] {
+            for (page_index, backing, mut payload) in [(0, first, [0x91]), (1, second, [0x92])] {
                 let write =
                     WorkspaceMemoryPage::cache_write_request(cache, page_index, backing, &payload)
                         .unwrap();
                 let mut wire = write.encode().unwrap();
                 memory
-                    .exchange_page_with_scratch(&mut ledger, &mut wire, &payload, &mut map)
+                    .exchange_page_with_scratch(&mut ledger, &mut wire, &mut payload, &mut map)
                     .unwrap();
                 let response = WorkspaceMemoryPage::parse_digest_verified(&wire).unwrap();
                 assert_eq!(
@@ -3882,7 +3904,7 @@ mod tests {
                 // Replaying the exact copy is effect-idempotent and never recharges residency.
                 wire = write.encode().unwrap();
                 memory
-                    .exchange_page_with_scratch(&mut ledger, &mut wire, &payload, &mut map)
+                    .exchange_page_with_scratch(&mut ledger, &mut wire, &mut payload, &mut map)
                     .unwrap();
                 assert_eq!(memory.usage(), usage);
                 let actual = unsafe {
@@ -3893,7 +3915,7 @@ mod tests {
                 // A valid request page cannot authenticate different private scratch bytes.
                 wire = write.encode().unwrap();
                 memory
-                    .exchange_page_with_scratch(&mut ledger, &mut wire, &[0xff], &mut map)
+                    .exchange_page_with_scratch(&mut ledger, &mut wire, &mut [0xff], &mut map)
                     .unwrap();
                 assert_ne!(
                     WorkspaceMemoryPage::parse_digest_verified(&wire)
@@ -3913,10 +3935,27 @@ mod tests {
             let readonly = leaf_pte(ram.0 as usize, PTE_SOURCE | if execute { PTE_X } else { 0 });
             assert_eq!(mid.0[index], readonly);
             assert_eq!(mid.0[index] & PTE_W, 0);
+            for (page_index, backing, expected) in [(0, first, 0x91), (1, second, 0x92)] {
+                let read = WorkspaceMemoryPage::cache_read_request(cache, page_index, backing).unwrap();
+                for _ in 0..2 {
+                    let mut wire = read.encode().unwrap();
+                    let mut scratch = [0xff; 4096];
+                    memory.exchange_page_with_scratch(&mut ledger, &mut wire, &mut scratch, &mut map).unwrap();
+                    let response = WorkspaceMemoryPage::parse_digest_verified(&wire).unwrap();
+                    assert_eq!(response.state(), Some(MemoryOperationState::Sealed));
+                    assert_eq!(response.correlation_digest(), read.message_digest());
+                    assert_eq!(response.resident(), Some(backing));
+                    assert_eq!(scratch[0], expected);
+                    assert!(scratch[1..].iter().all(|b| *b == 0));
+                    assert_eq!(response.payload_digest(), shared::workspace_memory_gateway::cache_page_read_digest(&scratch));
+                    assert_eq!(memory.usage(), usage);
+                    assert_eq!(mid.0[index], readonly);
+                }
+            }
             let write = WorkspaceMemoryPage::cache_write_request(cache, 0, first, &[0xff]).unwrap();
             let mut rejected = write.encode().unwrap();
             memory
-                .exchange_page_with_scratch(&mut ledger, &mut rejected, &[0xff], &mut map)
+                .exchange_page_with_scratch(&mut ledger, &mut rejected, &mut [0xff], &mut map)
                 .unwrap();
             assert_ne!(
                 WorkspaceMemoryPage::parse_digest_verified(&rejected)
@@ -3954,7 +3993,57 @@ mod tests {
             assert_eq!(unsafe { ram.0.read() }, 0x91);
             assert_eq!(unsafe { ram.0.add(4096).read() }, 0x92);
             let before = memory.usage();
+            let operation_before = memory.observe(cache).unwrap();
+            let ledger_snapshot = |stats: crate::frame_ledger::LedgerStats| {
+                (
+                    stats.source_ram_ranges,
+                    stats.raw_ram_bytes,
+                    stats.alignment_tail_bytes,
+                    stats.frames,
+                    stats.reserved,
+                    stats.allocated,
+                    stats.free,
+                    stats.legacy_runtime_frames,
+                    stats.live_boot_frames,
+                    stats.live_workspace_frames,
+                    stats.quarantined_frames,
+                )
+            };
+            let ledger_before = ledger_snapshot(ledger.stats());
+            let lease_before = {
+                let (lease, access) = memory.mapped_extent(&ledger, workspace(), 0).unwrap().unwrap();
+                (lease.extent(), lease.epoch(), lease.workspace(), access)
+            };
+            let ram_before =
+                blake3::hash(unsafe { core::slice::from_raw_parts(ram.0, MEGAPAGE_BYTES) });
             mid.0[index] |= PTE_W;
+            let read = WorkspaceMemoryPage::cache_read_request(cache, 0, first).unwrap();
+            let mut wire = read.encode().unwrap();
+            let mut scratch = [0xff; 4096];
+            memory
+                .exchange_page_with_scratch(&mut ledger, &mut wire, &mut scratch, &mut map)
+                .unwrap();
+            let response = WorkspaceMemoryPage::parse_digest_verified(&wire).unwrap();
+            assert_eq!(
+                response.status(),
+                shared::workspace_memory_gateway::WorkspaceMemoryStatus::Failed
+            );
+            assert_eq!(response.payload_bytes(), 0);
+            assert_eq!(response.payload_digest(), [0; 32]);
+            assert!(scratch.iter().all(|byte| *byte == 0));
+            assert_eq!(memory.observe(cache).unwrap(), operation_before);
+            assert_eq!(memory.usage(), before);
+            assert_eq!(ledger_snapshot(ledger.stats()), ledger_before);
+            let (lease, access) = memory.mapped_extent(&ledger, workspace(), 0).unwrap().unwrap();
+            assert_eq!(
+                (lease.extent(), lease.epoch(), lease.workspace(), access),
+                lease_before
+            );
+            assert_eq!(mid.0[index], readonly | PTE_W);
+            assert_eq!(
+                blake3::hash(unsafe { core::slice::from_raw_parts(ram.0, MEGAPAGE_BYTES) }),
+                ram_before
+            );
             assert_eq!(
                 memory.release(&mut ledger, cache, &mut map),
                 Err(WorkspaceMemoryError::LedgerInvariant)
@@ -3962,6 +4051,30 @@ mod tests {
             assert_eq!(memory.usage(), before);
             assert_eq!(unsafe { ram.0.read() }, 0x91);
             mid.0[index] = readonly;
+            wire = read.encode().unwrap();
+            scratch.fill(0xff);
+            memory
+                .exchange_page_with_scratch(&mut ledger, &mut wire, &mut scratch, &mut map)
+                .unwrap();
+            let response = WorkspaceMemoryPage::parse_digest_verified(&wire).unwrap();
+            assert_eq!(
+                response.status(),
+                shared::workspace_memory_gateway::WorkspaceMemoryStatus::Success
+            );
+            assert_eq!(
+                response.payload_digest(),
+                shared::workspace_memory_gateway::cache_page_read_digest(&scratch)
+            );
+            assert_eq!(scratch[0], 0x91);
+            assert!(scratch[1..].iter().all(|byte| *byte == 0));
+            assert_eq!(memory.observe(cache).unwrap(), operation_before);
+            assert_eq!(memory.usage(), before);
+            assert_eq!(ledger_snapshot(ledger.stats()), ledger_before);
+            assert_eq!(mid.0[index], readonly);
+            assert_eq!(
+                memory.materialize(&ledger, cache, 0, &mut map).unwrap(),
+                first
+            );
             memory.release(&mut ledger, cache, &mut map).unwrap();
             assert_eq!(mid.0[index], 0);
             assert_eq!(ledger.stats().live_workspace_frames, 0);

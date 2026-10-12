@@ -1,4 +1,4 @@
-//! Canonical SoS↔HiveBase v7 workspace-memory transaction page.
+//! Canonical SoS↔HiveBase v8 workspace-memory transaction page.
 //!
 //! This is an authority-free codec.  Parsing a digest-verified page does not grant a
 //! capability; the kernel and the workspace owner must still authenticate its provenance.
@@ -10,14 +10,14 @@ use crate::boot_resident_gateway::ResidentGatewayOwner;
 pub use crate::boot_resident_gateway::ResidentGatewayStatus as WorkspaceMemoryStatus;
 use crate::device_gateway::WorkspaceResourceIdentity;
 
-pub const WORKSPACE_MEMORY_GATEWAY_MAGIC: [u8; 8] = *b"SOSWMG07";
-pub const WORKSPACE_MEMORY_GATEWAY_VERSION: u16 = 7;
+pub const WORKSPACE_MEMORY_GATEWAY_MAGIC: [u8; 8] = *b"SOSWMG08";
+pub const WORKSPACE_MEMORY_GATEWAY_VERSION: u16 = 8;
 pub const WORKSPACE_MEMORY_GATEWAY_HEADER_BYTES: usize = 128;
 pub const WORKSPACE_MEMORY_GATEWAY_BODY_BYTES: usize = 176;
 pub const WORKSPACE_MEMORY_GATEWAY_CANONICAL_BYTES: usize = 304;
 pub const WORKSPACE_MEMORY_GATEWAY_PAGE_BYTES: usize = 4096;
 pub const WORKSPACE_MEMORY_GATEWAY_DIGEST_DOMAIN: &[u8] =
-    b"ScriptOS WorkspaceMemoryGatewayPage v7\0";
+    b"ScriptOS WorkspaceMemoryGatewayPage v8\0";
 pub const CACHE_PAGE_WRITE_DIGEST_DOMAIN: &[u8] = b"ScriptOS Cache Page Write v1\0";
 pub const WORKSPACE_MEMORY_RESIDENT_BASE: u64 =
     crate::boot_private_handoff::BOOT_PRIVATE_RESIDENT_ARENA_BASE
@@ -32,8 +32,8 @@ const BODY: usize = 128;
 const PAGE_INDEX: usize = 240;
 const GUEST_PHYSICAL_ADDRESS_OFFSET: usize = 248;
 const LEASE_EPOCH: usize = 256;
-const WRITE_BYTES: usize = 264;
-const WRITE_DIGEST: usize = 272;
+const PAYLOAD_BYTES: usize = 264;
+const PAYLOAD_DIGEST: usize = 272;
 const MAX_PAGE: u64 = u64::MAX / 4096;
 const _: () =
     assert!(WORKSPACE_MEMORY_GATEWAY_HEADER_BYTES + WORKSPACE_MEMORY_GATEWAY_BODY_BYTES == 304);
@@ -57,6 +57,8 @@ pub enum WorkspaceMemoryAction {
     Seal,
     /// Copy a digest-bound scratch prefix into an exact materialized cache page and zero tail.
     Write,
+    /// Snapshot one exact sealed cache page through the original private scratch page.
+    Read,
 }
 impl WorkspaceMemoryAction {
     pub const fn raw(self) -> u16 {
@@ -70,6 +72,7 @@ impl WorkspaceMemoryAction {
             Self::Acknowledge => 7,
             Self::Seal => 8,
             Self::Write => 9,
+            Self::Read => 10,
         }
     }
     fn from_raw(v: u16) -> Option<Self> {
@@ -83,6 +86,7 @@ impl WorkspaceMemoryAction {
             7 => Some(Self::Acknowledge),
             8 => Some(Self::Seal),
             9 => Some(Self::Write),
+            10 => Some(Self::Read),
             _ => None,
         }
     }
@@ -188,8 +192,8 @@ pub struct WorkspaceMemoryPage {
     message: [u8; 32],
     resident: Option<WorkspaceResidentPage>,
     page_index: u64,
-    write_bytes: u64,
-    write_digest: [u8; 32],
+    payload_bytes: u64,
+    payload_digest: [u8; 32],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -244,8 +248,8 @@ impl WorkspaceMemoryPage {
             message: [0; 32],
             resident: Some(resident),
             page_index,
-            write_bytes: bytes.len() as u64,
-            write_digest: cache_page_write_digest(bytes),
+            payload_bytes: bytes.len() as u64,
+            payload_digest: cache_page_write_digest(bytes),
         };
         page.validate_fields()?;
         let mut encoded = [0; WORKSPACE_MEMORY_GATEWAY_PAGE_BYTES];
@@ -253,6 +257,51 @@ impl WorkspaceMemoryPage {
         page.message = digest(&encoded);
         Ok(page)
     }
+    #[cfg(feature = "boot-handoff")]
+    pub fn cache_read_request(
+        request: MemoryOperationRequest, page_index: u64, resident: WorkspaceResidentPage,
+    ) -> Result<Self, WorkspaceMemoryGatewayError> {
+        let mut page = Self {
+            owner: ResidentGatewayOwner::SoS, action: WorkspaceMemoryAction::Read,
+            status: WorkspaceMemoryStatus::Request, state: None, request,
+            correlation: [0; 32], message: [0; 32], resident: Some(resident), page_index,
+            payload_bytes: 0, payload_digest: [0; 32],
+        };
+        page.validate_fields()?;
+        let mut encoded = [0; WORKSPACE_MEMORY_GATEWAY_CANONICAL_BYTES];
+        page.encode_fields(&mut encoded);
+        // Hash the canonical prefix and reserved zero tail without another 4KiB page.
+        // MESSAGE is still zero here, exactly as in the original full-page digest.
+        let mut hash = blake3::Hasher::new();
+        hash.update(WORKSPACE_MEMORY_GATEWAY_DIGEST_DOMAIN);
+        hash.update(&encoded);
+        let padding = WORKSPACE_MEMORY_GATEWAY_PAGE_BYTES - encoded.len();
+        for _ in 0..padding / 64 { hash.update(&[0; 64]); }
+        hash.update(&[0; 64][..padding % 64]);
+        page.message = *hash.finalize().as_bytes();
+        Ok(page)
+    }
+
+    #[cfg(feature = "boot-handoff")]
+    pub fn cache_read_response(
+        request: Self, contents: &[u8; WORKSPACE_MEMORY_GATEWAY_PAGE_BYTES],
+    ) -> Result<Self, WorkspaceMemoryGatewayError> {
+        request.validate_fields()?;
+        if request.action != WorkspaceMemoryAction::Read
+            || request.owner != ResidentGatewayOwner::SoS || request.message == [0; 32]
+        {
+            return Err(WorkspaceMemoryGatewayError::InvalidCombination);
+        }
+        let page = Self {
+            owner: ResidentGatewayOwner::HiveBase, status: WorkspaceMemoryStatus::Success,
+            state: Some(MemoryOperationState::Sealed), correlation: request.message,
+            message: [0; 32], payload_bytes: 4096,
+            payload_digest: cache_page_read_digest(contents), ..request
+        };
+        page.validate_fields()?;
+        Ok(page)
+    }
+
     #[cfg(feature = "boot-handoff")]
     fn request_inner(
         action: WorkspaceMemoryAction,
@@ -269,8 +318,8 @@ impl WorkspaceMemoryPage {
             message: [0; 32],
             resident: None,
             page_index,
-            write_bytes: 0,
-            write_digest: [0; 32],
+            payload_bytes: 0,
+            payload_digest: [0; 32],
         };
         page.validate_fields()?;
         let mut bytes = [0u8; WORKSPACE_MEMORY_GATEWAY_PAGE_BYTES];
@@ -300,14 +349,14 @@ impl WorkspaceMemoryPage {
             request: original_request_page.request,
             correlation: original_request_page.message,
             message: [0; 32],
-            resident: if original_request_page.action == WorkspaceMemoryAction::Write {
+            resident: if matches!(original_request_page.action, WorkspaceMemoryAction::Write | WorkspaceMemoryAction::Read) {
                 original_request_page.resident
             } else {
                 None
             },
             page_index: original_request_page.page_index,
-            write_bytes: original_request_page.write_bytes,
-            write_digest: original_request_page.write_digest,
+            payload_bytes: original_request_page.payload_bytes,
+            payload_digest: original_request_page.payload_digest,
         };
         page.validate_fields()?;
         Ok(page)
@@ -340,12 +389,12 @@ impl WorkspaceMemoryPage {
         self.page_index
     }
 
-    pub const fn write_bytes(self) -> u64 {
-        self.write_bytes
+    pub const fn payload_bytes(self) -> u64 {
+        self.payload_bytes
     }
 
-    pub const fn write_digest(self) -> [u8; 32] {
-        self.write_digest
+    pub const fn payload_digest(self) -> [u8; 32] {
+        self.payload_digest
     }
 
     #[cfg(feature = "boot-handoff")]
@@ -377,8 +426,8 @@ impl WorkspaceMemoryPage {
             message: [0; 32],
             resident: Some(resident),
             page_index: original_request_page.page_index,
-            write_bytes: 0,
-            write_digest: [0; 32],
+            payload_bytes: 0,
+            payload_digest: [0; 32],
         };
         page.validate_fields()?;
         Ok(page)
@@ -411,7 +460,7 @@ impl WorkspaceMemoryPage {
             || get16(bytes, 14) != 0
             || bytes[24..32].iter().any(|&b| b != 0)
             || bytes[96..128].iter().any(|&b| b != 0)
-            || get16(bytes, 18) != 9 && bytes[264..304].iter().any(|&b| b != 0)
+            || !matches!(get16(bytes, 18), 9 | 10) && bytes[264..304].iter().any(|&b| b != 0)
             || bytes[304..].iter().any(|&b| b != 0)
         {
             return Err(WorkspaceMemoryGatewayError::NonZeroReserved);
@@ -452,12 +501,12 @@ impl WorkspaceMemoryPage {
                 }),
             },
             page_index: get64(bytes, PAGE_INDEX),
-            write_bytes: get64(bytes, WRITE_BYTES),
-            write_digest: bytes[WRITE_DIGEST..WRITE_DIGEST + 32].try_into().unwrap(),
+            payload_bytes: get64(bytes, PAYLOAD_BYTES),
+            payload_digest: bytes[PAYLOAD_DIGEST..PAYLOAD_DIGEST + 32].try_into().unwrap(),
         };
         if !matches!(
             page.action,
-            WorkspaceMemoryAction::Materialize | WorkspaceMemoryAction::Write
+            WorkspaceMemoryAction::Materialize | WorkspaceMemoryAction::Write | WorkspaceMemoryAction::Read
         ) && get64(bytes, PAGE_INDEX) != 0
         {
             return Err(WorkspaceMemoryGatewayError::InvalidField);
@@ -481,7 +530,7 @@ impl WorkspaceMemoryPage {
             b,
             PAGE_INDEX,
             match self.action {
-                WorkspaceMemoryAction::Materialize | WorkspaceMemoryAction::Write => {
+                WorkspaceMemoryAction::Materialize | WorkspaceMemoryAction::Write | WorkspaceMemoryAction::Read => {
                     self.page_index
                 }
                 _ => 0,
@@ -495,8 +544,8 @@ impl WorkspaceMemoryPage {
             );
             put64(b, LEASE_EPOCH, resident.lease_epoch);
         }
-        put64(b, WRITE_BYTES, self.write_bytes);
-        b[WRITE_DIGEST..WRITE_DIGEST + 32].copy_from_slice(&self.write_digest);
+        put64(b, PAYLOAD_BYTES, self.payload_bytes);
+        b[PAYLOAD_DIGEST..PAYLOAD_DIGEST + 32].copy_from_slice(&self.payload_digest);
     }
     fn validate_fields(&self) -> Result<(), WorkspaceMemoryGatewayError> {
         let r = self.request;
@@ -555,9 +604,20 @@ impl WorkspaceMemoryPage {
                 if !matches!(r.method, MemoryMethod::CacheResident { .. })
                     || self.page_index >= r.range.page_count
                     || self.resident.is_none()
-                    || self.write_bytes == 0
-                    || self.write_bytes > 4096
-                    || self.write_digest == [0; 32]
+                    || self.payload_bytes == 0
+                    || self.payload_bytes > 4096
+                    || self.payload_digest == [0; 32]
+                {
+                    return Err(WorkspaceMemoryGatewayError::InvalidCombination);
+                }
+            }
+            WorkspaceMemoryAction::Read => {
+                let success = self.owner == ResidentGatewayOwner::HiveBase
+                    && self.status == WorkspaceMemoryStatus::Success;
+                if !matches!(r.method, MemoryMethod::CacheResident { .. })
+                    || self.page_index >= r.range.page_count || self.resident.is_none()
+                    || if success { self.payload_bytes != 4096 || self.payload_digest == [0; 32] }
+                       else { self.payload_bytes != 0 || self.payload_digest != [0; 32] }
                 {
                     return Err(WorkspaceMemoryGatewayError::InvalidCombination);
                 }
@@ -580,8 +640,8 @@ impl WorkspaceMemoryPage {
             }
             _ => {}
         }
-        if self.action != WorkspaceMemoryAction::Write
-            && (self.write_bytes != 0 || self.write_digest != [0; 32])
+        if !matches!(self.action, WorkspaceMemoryAction::Write | WorkspaceMemoryAction::Read)
+            && (self.payload_bytes != 0 || self.payload_digest != [0; 32])
         {
             return Err(WorkspaceMemoryGatewayError::InvalidCombination);
         }
@@ -604,7 +664,7 @@ impl WorkspaceMemoryPage {
             self.correlation == [0; 32],
         ) {
             (ResidentGatewayOwner::SoS, WorkspaceMemoryStatus::Request, None, true)
-                if self.resident.is_none() || self.action == WorkspaceMemoryAction::Write => {}
+                if self.resident.is_none() || matches!(self.action, WorkspaceMemoryAction::Write | WorkspaceMemoryAction::Read) => {}
             (ResidentGatewayOwner::SoS, _, _, _) => {
                 return Err(WorkspaceMemoryGatewayError::InvalidCombination)
             }
@@ -615,6 +675,11 @@ impl WorkspaceMemoryPage {
                 return Err(WorkspaceMemoryGatewayError::InvalidCombination)
             }
             (ResidentGatewayOwner::HiveBase, WorkspaceMemoryStatus::Success, s, false) => {
+                if self.action == WorkspaceMemoryAction::Read
+                    && s != Some(MemoryOperationState::Sealed)
+                {
+                    return Err(WorkspaceMemoryGatewayError::InvalidCombination);
+                }
                 if s == Some(MemoryOperationState::Sealed)
                     && !matches!(r.method, MemoryMethod::CacheResident { .. })
                 {
@@ -673,7 +738,8 @@ impl WorkspaceMemoryPage {
                         (
                             WorkspaceMemoryAction::Prepare
                             | WorkspaceMemoryAction::Commit
-                            | WorkspaceMemoryAction::Seal,
+                            | WorkspaceMemoryAction::Seal
+                            | WorkspaceMemoryAction::Read,
                             Some(MemoryOperationState::Sealed),
                         ) if matches!(r.method, MemoryMethod::CacheResident { .. }) => {}
                         (
@@ -686,7 +752,7 @@ impl WorkspaceMemoryPage {
                 }
             }
             (ResidentGatewayOwner::HiveBase, _, None, false)
-                if self.resident.is_none() || self.action == WorkspaceMemoryAction::Write => {}
+                if self.resident.is_none() || matches!(self.action, WorkspaceMemoryAction::Write | WorkspaceMemoryAction::Read) => {}
             (_, _, _, _) => return Err(WorkspaceMemoryGatewayError::InvalidCombination),
         }
         // CacheResident uses the low guard word solely for its executable ceiling.
@@ -791,6 +857,14 @@ fn decode_request(b: &[u8]) -> Result<MemoryOperationRequest, WorkspaceMemoryGat
         method,
     })
 }
+#[cfg(feature = "boot-handoff")]
+pub fn cache_page_read_digest(bytes: &[u8; WORKSPACE_MEMORY_GATEWAY_PAGE_BYTES]) -> [u8; 32] {
+    let mut hash = blake3::Hasher::new();
+    hash.update(b"ScriptOS Cache Page Read v1\0");
+    hash.update(bytes);
+    *hash.finalize().as_bytes()
+}
+
 #[cfg(feature = "boot-handoff")]
 pub fn cache_page_write_digest(bytes: &[u8]) -> [u8; 32] {
     let mut h = blake3::Hasher::new();
@@ -914,7 +988,7 @@ mod tests {
     }
 
     #[test]
-    fn decommit_has_fixed_v7_wire_shape_and_full_request_identity() {
+    fn decommit_has_fixed_v8_wire_shape_and_full_request_identity() {
         let page = WorkspaceMemoryPage::request(
             WorkspaceMemoryAction::Prepare,
             request(MemoryMethod::Decommit),
@@ -923,7 +997,7 @@ mod tests {
         let wire = page.encode().unwrap();
         assert_eq!(
             &wire[..24],
-            b"SOSWMG07\x07\0\x80\0\xb0\0\0\0\x02\0\x01\0\0\0\0\0"
+            b"SOSWMG08\x08\0\x80\0\xb0\0\0\0\x02\0\x01\0\0\0\0\0"
         );
         assert_eq!(get64(&wire, BODY), 7);
         assert_eq!(get64(&wire, BODY + 8), 11);
@@ -998,7 +1072,8 @@ mod tests {
                     WorkspaceMemoryAction::Materialize
                     | WorkspaceMemoryAction::Release
                     | WorkspaceMemoryAction::Seal
-                    | WorkspaceMemoryAction::Write => false,
+                    | WorkspaceMemoryAction::Write
+                    | WorkspaceMemoryAction::Read => false,
                     WorkspaceMemoryAction::Acknowledge => {
                         state == Some(MemoryOperationState::Acknowledged)
                     }
@@ -1171,8 +1246,8 @@ mod tests {
             message: [0; 32],
             resident: Some(resident),
             page_index: parsed.page_index(),
-            write_bytes: 0,
-            write_digest: [0; 32],
+            payload_bytes: 0,
+            payload_digest: [0; 32],
         };
         let mut bad_wire = [0u8; WORKSPACE_MEMORY_GATEWAY_PAGE_BYTES];
         bad_error.encode_fields(&mut bad_wire);
@@ -1384,8 +1459,8 @@ mod tests {
                             message: [0; 32],
                             resident: None,
                             page_index: 0,
-                            write_bytes: 0,
-                            write_digest: [0; 32],
+                            payload_bytes: 0,
+                            payload_digest: [0; 32],
                         };
                         let mut wire = [0u8; WORKSPACE_MEMORY_GATEWAY_PAGE_BYTES];
                         page.encode_fields(&mut wire);
@@ -1418,7 +1493,8 @@ mod tests {
                                 }
                                 WorkspaceMemoryAction::Materialize
                                 | WorkspaceMemoryAction::Seal
-                                | WorkspaceMemoryAction::Write => false,
+                                | WorkspaceMemoryAction::Write
+                    | WorkspaceMemoryAction::Read => false,
                                 WorkspaceMemoryAction::Release => {
                                     state == Some(MemoryOperationState::Released)
                                 }
@@ -1443,7 +1519,72 @@ mod tests {
         assert_eq!(accepted, 53);
     }
     #[test]
-    fn cache_write_v7_binds_exact_page_lease_length_digest_and_reply() {
+    fn cache_read_v8_binds_sealed_full_page_and_has_no_request_or_error_payload() {
+        let cache = MemoryOperationRequest { range: PageRange { base_page: 0, page_count: 2 },
+            ..request(MemoryMethod::CacheResident { execute: false }) };
+        let backing = WorkspaceResidentPage { guest_physical_address: WORKSPACE_MEMORY_RESIDENT_BASE,
+            lease_epoch: 7 };
+        let read = WorkspaceMemoryPage::cache_read_request(cache, 1, backing).unwrap();
+        let wire = read.encode().unwrap();
+        assert_eq!(&wire[..8], b"SOSWMG08");
+        assert_eq!(get16(&wire, 8), 8);
+        assert_eq!(get16(&wire, 18), 10);
+        assert_eq!(WorkspaceMemoryPage::parse_digest_verified(&wire), Ok(read));
+        assert_eq!((read.payload_bytes(), read.payload_digest()), (0, [0; 32]));
+        let bytes = [0x91; 4096];
+        let reply = WorkspaceMemoryPage::cache_read_response(read, &bytes).unwrap();
+        let reply = WorkspaceMemoryPage::parse_digest_verified(&reply.encode().unwrap()).unwrap();
+        assert_eq!(reply.request_parts(), cache);
+        assert_eq!(reply.resident(), Some(backing));
+        assert_eq!(reply.page_index(), 1);
+        assert_eq!(reply.correlation_digest(), read.message_digest());
+        assert_eq!(reply.state(), Some(MemoryOperationState::Sealed));
+        assert_eq!(reply.payload_bytes(), 4096);
+        let mut digest = blake3::Hasher::new();
+        digest.update(b"ScriptOS Cache Page Read v1\0");
+        digest.update(&bytes);
+        assert_eq!(reply.payload_digest(), *digest.finalize().as_bytes());
+        assert_ne!(reply.payload_digest(), cache_page_write_digest(&bytes));
+        for status in [WorkspaceMemoryStatus::InvalidRequest, WorkspaceMemoryStatus::Stale,
+            WorkspaceMemoryStatus::WrongState, WorkspaceMemoryStatus::Conflict,
+            WorkspaceMemoryStatus::ResourceExhausted, WorkspaceMemoryStatus::Failed] {
+            let failure = WorkspaceMemoryPage::response(read, status, None).unwrap();
+            let failure = WorkspaceMemoryPage::parse_digest_verified(&failure.encode().unwrap()).unwrap();
+            assert_eq!(failure.resident(), Some(backing));
+            assert_eq!(failure.request_parts(), cache);
+            assert_eq!((failure.payload_bytes(), failure.payload_digest()), (0, [0; 32]));
+        }
+        assert!(WorkspaceMemoryPage::cache_read_request(cache, 2, backing).is_err());
+        assert!(WorkspaceMemoryPage::cache_read_request(request(MemoryMethod::PreserveCommit), 0, backing).is_err());
+        for case in 0..12 {
+            let mut bad = if case < 5 { read } else { reply };
+            match case {
+                0 => bad.payload_bytes = 1,
+                1 => bad.payload_digest = [1; 32],
+                2 => bad.resident = None,
+                3 => bad.resident.as_mut().unwrap().lease_epoch = 0,
+                4 => bad.resident.as_mut().unwrap().guest_physical_address += 1,
+                5 => bad.payload_bytes = 4095,
+                6 => bad.payload_bytes = 4097,
+                7 => bad.payload_digest = [0; 32],
+                8 => bad.state = Some(MemoryOperationState::Committed),
+                9 => bad.status = WorkspaceMemoryStatus::WrongState,
+                10 => bad.correlation = [0; 32],
+                11 => bad.owner = ResidentGatewayOwner::SoS,
+                _ => unreachable!(),
+            }
+            let mut wire = [0; WORKSPACE_MEMORY_GATEWAY_PAGE_BYTES];
+            bad.encode_fields(&mut wire);
+            assert!(WorkspaceMemoryPage::parse_digest_verified(&resigned(wire)).is_err(), "case {case}");
+        }
+        let mut old = wire;
+        old[..8].copy_from_slice(b"SOSWMG07");
+        put16(&mut old, 8, 7);
+        assert!(WorkspaceMemoryPage::parse_digest_verified(&resigned(old)).is_err());
+    }
+
+    #[test]
+    fn cache_write_v8_binds_exact_page_lease_length_digest_and_reply() {
         let cache = MemoryOperationRequest {
             range: PageRange {
                 base_page: 0,
@@ -1461,8 +1602,8 @@ mod tests {
             WorkspaceMemoryPage::parse_digest_verified(&write.encode().unwrap()),
             Ok(write)
         );
-        assert_eq!(write.write_bytes(), 137);
-        assert_eq!(write.write_digest(), cache_page_write_digest(&bytes));
+        assert_eq!(write.payload_bytes(), 137);
+        assert_eq!(write.payload_digest(), cache_page_write_digest(&bytes));
         let reply = WorkspaceMemoryPage::response(
             write,
             WorkspaceMemoryStatus::Success,
@@ -1472,7 +1613,7 @@ mod tests {
         let reply = WorkspaceMemoryPage::parse_digest_verified(&reply.encode().unwrap()).unwrap();
         assert_eq!(reply.correlation_digest(), write.message_digest());
         assert_eq!(reply.resident(), Some(backing));
-        assert_eq!(reply.write_digest(), write.write_digest());
+        assert_eq!(reply.payload_digest(), write.payload_digest());
         assert!(WorkspaceMemoryPage::response(
             write,
             WorkspaceMemoryStatus::Success,
@@ -1498,7 +1639,7 @@ mod tests {
     }
 
     #[test]
-    fn cache_residency_v7_binds_execute_and_sealed_replay() {
+    fn cache_residency_v8_binds_execute_and_sealed_replay() {
         for execute in [false, true] {
             let cache = MemoryOperationRequest {
                 range: PageRange {
@@ -1509,8 +1650,8 @@ mod tests {
             };
             let seal = WorkspaceMemoryPage::request(WorkspaceMemoryAction::Seal, cache).unwrap();
             let wire = seal.encode().unwrap();
-            assert_eq!(&wire[..8], b"SOSWMG07");
-            assert_eq!(get16(&wire, 8), 7);
+            assert_eq!(&wire[..8], b"SOSWMG08");
+            assert_eq!(get16(&wire, 8), 8);
             assert_eq!(get16(&wire, 18), 8);
             assert_eq!(get64(&wire, BODY + 13 * 8), 4);
             assert_eq!(get64(&wire, BODY + 11 * 8), u64::from(execute));

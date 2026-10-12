@@ -1908,3 +1908,46 @@ fn held_source_observation_compares_every_binding_field_and_discards_failed_outp
         assert_eq!(calls, 1);
     }
 }
+
+
+#[test]
+fn held_source_content_hashes_all_page_local_fragments_and_discards_failures() {
+    let bytes: Vec<u8> = (0..4233).map(|n| (n % 251) as u8).collect();
+    let expected = shared::sealed_object::ContentBinding {
+        store_id: [1; 32], publication: receipt::NodePublication {
+            revision: [2; 32], winner_record_id: [3; 32], ref_sequence: 4 },
+        trust_epoch: 5, object_index: 0, kind: shared::package_manifest::ObjectKind::NativeElf,
+        object_hash: shared::package_manifest::object_hash(&bytes), byte_length: bytes.len() as u64,
+        maximum_permissions: shared::sealed_object::PERMISSION_READ,
+    };
+    let source = RawHandle::new(11, 2, HandleType::Source).unwrap();
+    let end = AbsoluteDeadline::new(300, 5);
+    for case in 0..5 {
+        let mut offsets = Vec::new();
+        let result = unsafe { check_source_content_with(expected, source, end, &mut |call| {
+            let DecodedKernelRequest::CapInvoke(request) = decode_request(call.call() as u64, call.words()).unwrap()
+                else { panic!("typed Source read only"); };
+            assert_eq!(request.target, source); assert_eq!(request.deadline, end);
+            assert_eq!(request.control.operation(), shared::sealed_object::SOURCE_OPERATION_READ_CONTENT);
+            let (offset, length) = shared::sealed_object::content_read_range(request.inline_words[1]);
+            assert!(length <= 480 && offset % 4096 + length as u64 <= 4096);
+            offsets.push(offset);
+            let out = core::slice::from_raw_parts_mut(request.inline_words[0] as *mut u8, length);
+            out.copy_from_slice(&bytes[offset as usize..offset as usize + length]);
+            match case {
+                1 => { out[0] ^= 1; Ok(KernelCallSuccess { words: [length as u64, 0, 0] }) },
+                2 => Err(KernelCallError::Kernel(KernelStatus::InvalidUserBuffer)),
+                3 => Ok(KernelCallSuccess { words: [length as u64 - 1, 0, 0] }),
+                4 => Ok(KernelCallSuccess { words: [length as u64, 0, 1] }),
+                _ => Ok(KernelCallSuccess { words: [length as u64, 0, 0] }),
+            }
+        }) };
+        assert_eq!(result, match case {
+            0 => Ok(()), 1 => Err(Error::Body),
+            2 => Err(Error::Kernel(KernelCallError::Kernel(KernelStatus::InvalidUserBuffer))),
+            _ => Err(Error::Kernel(KernelCallError::NonCanonicalSuccess)),
+        });
+        if case <= 1 { assert_eq!(offsets, [0,480,960,1440,1920,2400,2880,3360,3840,4096]); }
+        else { assert_eq!(offsets, [0]); }
+    }
+}

@@ -14,6 +14,10 @@ type Journal = WorkspaceMemoryJournal<8, 8>;
 
 struct NoMaterialization;
 impl WorkspaceMemoryDataPlane for NoMaterialization {
+    fn copy_cache_page(&self, _: usize, _: &WorkspaceFrameLease, _: usize, _: &mut [u8; 4096]) {
+        panic!("this fixture has no sealed cache contents");
+    }
+
     fn commit_cache_write(&mut self, _: usize, _: &WorkspaceFrameLease, _: usize, _: &[u8]) {
         panic!("private-only data plane wrote cache contents")
     }
@@ -1306,6 +1310,10 @@ fn materialization_rejects_noncommitted_or_nonexact_pages_before_data_plane() {
 fn materialized_pages_are_not_charged_again_as_future_resident_demand() {
     struct Data(usize);
     impl WorkspaceMemoryDataPlane for Data {
+    fn copy_cache_page(&self, _: usize, _: &WorkspaceFrameLease, _: usize, _: &mut [u8; 4096]) {
+        panic!("this fixture has no sealed cache contents");
+    }
+
         fn commit_cache_write(&mut self, _: usize, _: &WorkspaceFrameLease, _: usize, _: &[u8]) {
             panic!("private-only data plane wrote cache contents")
         }
@@ -1416,6 +1424,10 @@ struct ReleaseData {
     releases: std::vec::Vec<(usize, core::ops::Range<usize>, bool, bool, bool)>,
 }
 impl WorkspaceMemoryDataPlane for ReleaseData {
+    fn copy_cache_page(&self, _: usize, _: &WorkspaceFrameLease, _: usize, _: &mut [u8; 4096]) {
+        panic!("this fixture has no sealed cache contents");
+    }
+
     fn commit_cache_write(&mut self, _: usize, _: &WorkspaceFrameLease, _: usize, _: &[u8]) {
         panic!("private-only data plane wrote cache contents")
     }
@@ -2420,6 +2432,10 @@ struct CacheData {
 }
 
 impl WorkspaceMemoryDataPlane for CacheData {
+    fn copy_cache_page(&self, slot: usize, _: &WorkspaceFrameLease, page: usize, out: &mut [u8; 4096]) {
+        out.copy_from_slice(self.contents.get(&(slot, page)).unwrap_or(&[0; 4096]));
+    }
+
     fn commit_cache_write(
         &mut self,
         slot: usize,
@@ -2523,7 +2539,7 @@ fn cache_writer_binds_actual_residency_payload_and_lease_before_copy_and_zero_ta
             WorkspaceMemoryPage::cache_write_request(request, index, backing, expected).unwrap();
         let mut wire = sent.encode().unwrap();
         journal
-            .exchange_page_with_scratch(&mut ledger, &mut wire, actual, &mut data)
+            .exchange_page_with_scratch(&mut ledger, &mut wire, &mut actual.to_vec(), &mut data)
             .unwrap();
         assert_ne!(
             WorkspaceMemoryPage::parse_digest_verified(&wire)
@@ -2535,13 +2551,13 @@ fn cache_writer_binds_actual_residency_payload_and_lease_before_copy_and_zero_ta
         assert_eq!(journal.usage(), usage);
     }
     let second = journal.materialize(&ledger, request, 1, &mut data).unwrap();
-    let body = [0x91; 137];
+    let mut body = [0x91; 137];
     let sent = WorkspaceMemoryPage::cache_write_request(request, 1, second, &body).unwrap();
     let usage = journal.usage();
     for _ in 0..2 {
         let mut wire = sent.encode().unwrap();
         journal
-            .exchange_page_with_scratch(&mut ledger, &mut wire, &body, &mut data)
+            .exchange_page_with_scratch(&mut ledger, &mut wire, &mut body, &mut data)
             .unwrap();
         let response = WorkspaceMemoryPage::parse_digest_verified(&wire).unwrap();
         assert_eq!(response.status(), WorkspaceMemoryStatus::Success);
@@ -2555,7 +2571,7 @@ fn cache_writer_binds_actual_residency_payload_and_lease_before_copy_and_zero_ta
     let writes = data.writes;
     let mut wire = sent.encode().unwrap();
     journal
-        .exchange_page_with_scratch(&mut ledger, &mut wire, &body, &mut data)
+        .exchange_page_with_scratch(&mut ledger, &mut wire, &mut body, &mut data)
         .unwrap();
     assert_ne!(
         WorkspaceMemoryPage::parse_digest_verified(&wire)
@@ -2568,7 +2584,7 @@ fn cache_writer_binds_actual_residency_payload_and_lease_before_copy_and_zero_ta
     journal.acknowledge(&ledger, request).unwrap();
     wire = sent.encode().unwrap();
     journal
-        .exchange_page_with_scratch(&mut ledger, &mut wire, &body, &mut data)
+        .exchange_page_with_scratch(&mut ledger, &mut wire, &mut body, &mut data)
         .unwrap();
     assert_ne!(
         WorkspaceMemoryPage::parse_digest_verified(&wire)
@@ -2587,6 +2603,13 @@ fn cache_fixture(
     MemoryOperationRequest,
     MemoryOperationRequest,
 ) {
+    cache_fixture_access(pages, true)
+}
+
+fn cache_fixture_access(
+    pages: u64,
+    execute: bool,
+) -> (Journal, FrameLedger, MemoryOperationRequest, MemoryOperationRequest) {
     let (mut journal, mut ledger) = journal();
     journal.binding.as_mut().unwrap().limits.preserve_pages = 0;
     let parent = request(
@@ -2608,7 +2631,7 @@ fn cache_fixture(
     journal.commit(&ledger, parent).unwrap();
     let cache = MemoryOperationRequest {
         operation_id: 2,
-        method: MemoryMethod::CacheResident { execute: true },
+        method: MemoryMethod::CacheResident { execute },
         ..parent
     };
     journal.prepare(&mut ledger, cache).unwrap();
@@ -2836,4 +2859,72 @@ fn cache_parent_range_and_resident_admission_reject_before_claiming_frames() {
             resident_pages: 0
         }
     );
+}
+
+
+#[test]
+fn cache_reader_keeps_exact_sealed_owner_and_rejects_drift_before_copy() {
+    use shared::workspace_memory_gateway::{WorkspaceMemoryPage, WorkspaceMemoryStatus};
+    for execute in [false, true] {
+        let (mut journal, mut ledger, _, request) = cache_fixture_access(2, execute);
+        let mut data = CacheData::default();
+        let first = journal.materialize(&ledger, request, 0, &mut data).unwrap();
+        journal.materialize(&ledger, request, 1, &mut data).unwrap();
+        let mut body = [0x91; 137];
+        let mut wire = WorkspaceMemoryPage::cache_write_request(request, 0, first, &body).unwrap().encode().unwrap();
+        journal.exchange_page_with_scratch(&mut ledger, &mut wire, &mut body, &mut data).unwrap();
+        let read = WorkspaceMemoryPage::cache_read_request(request, 0, first).unwrap();
+        let mut scratch = [0xff; 4096];
+        wire = read.encode().unwrap();
+        journal.exchange_page_with_scratch(&mut ledger, &mut wire, &mut scratch, &mut data).unwrap();
+        assert_ne!(WorkspaceMemoryPage::parse_digest_verified(&wire).unwrap().status(), WorkspaceMemoryStatus::Success);
+        assert!(scratch.iter().all(|b| *b == 0));
+        journal.seal(&ledger, request, &mut data).unwrap();
+        let usage = journal.usage();
+        let ledger_before = ledger_snapshot(&ledger);
+        let receipt = journal.observe(request).unwrap();
+        let calls = (data.writes, data.seals, data.releases);
+        for case in 0..7 {
+            let mut key = request;
+            let mut backing = first;
+            let mut page = 0;
+            match case {
+                1 => key.mapping.epoch += 1,
+                2 => backing.lease_epoch += 1,
+                3 => backing.guest_physical_address += 4096,
+                4 => page = 1,
+                5 => data.fail_slot = Some(0),
+                6 => key.boot_generation += 1,
+                _ => {},
+            }
+            wire = WorkspaceMemoryPage::cache_read_request(key, page, backing).unwrap().encode().unwrap();
+            scratch.fill(0xff);
+            journal.exchange_page_with_scratch(&mut ledger, &mut wire, &mut scratch, &mut data).unwrap();
+            let response = WorkspaceMemoryPage::parse_digest_verified(&wire).unwrap();
+            if case == 0 {
+                assert_eq!(response.status(), WorkspaceMemoryStatus::Success);
+                assert_eq!(&scratch[..137], &body);
+                assert!(scratch[137..].iter().all(|b| *b == 0));
+                assert_eq!(response.payload_digest(), shared::workspace_memory_gateway::cache_page_read_digest(&scratch));
+            } else {
+                assert_ne!(response.status(), WorkspaceMemoryStatus::Success);
+                assert!(scratch.iter().all(|b| *b == 0));
+                assert_eq!(response.payload_bytes(), 0);
+                assert_eq!(response.payload_digest(), [0; 32]);
+            }
+            data.fail_slot = None;
+            assert_eq!(journal.observe(request).unwrap(), receipt);
+            assert_eq!(journal.usage(), usage);
+            assert_eq!(ledger_snapshot(&ledger), ledger_before);
+            assert_eq!((data.writes, data.seals, data.releases), calls);
+        }
+        journal.release(&mut ledger, request, &mut data).unwrap();
+        for retired in [false, true] {
+            if retired { journal.acknowledge(&ledger, request).unwrap(); }
+            wire = read.encode().unwrap(); scratch.fill(0xff);
+            journal.exchange_page_with_scratch(&mut ledger, &mut wire, &mut scratch, &mut data).unwrap();
+            assert_ne!(WorkspaceMemoryPage::parse_digest_verified(&wire).unwrap().status(), WorkspaceMemoryStatus::Success);
+            assert!(scratch.iter().all(|b| *b == 0));
+        }
+    }
 }

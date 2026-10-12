@@ -62,6 +62,44 @@ pub unsafe fn acquire_source(
     }
 }
 
+/// This reads all bytes of the same held Source; it checks the producer's immutable content
+/// identity without introducing another allocation, reference or launch authority.
+///
+/// # Safety
+/// The original Source and deadline must remain live through the synchronous calls. Any error
+/// belongs to the caller's original fatal cleanup, before retaining or publishing the result.
+#[cfg(target_os = "scriptos")]
+pub unsafe fn check_source_content(
+    expected: shared::sealed_object::ContentBinding, source: RawHandle, deadline: AbsoluteDeadline,
+) -> Result<(), Error> {
+    unsafe { check_source_content_with(expected, source, deadline,
+        &mut |call| runtime_native::trap::invoke(call)) }
+}
+
+pub(crate) unsafe fn check_source_content_with(
+    expected: shared::sealed_object::ContentBinding, source: RawHandle, deadline: AbsoluteDeadline,
+    execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
+) -> Result<(), Error> {
+    expected.validate().map_err(|_| Error::Body)?;
+    let mut hash = blake3::Hasher::new();
+    hash.update(shared::package_manifest::OBJECT_HASH_DOMAIN);
+    hash.update(&expected.byte_length.to_le_bytes());
+    let mut output = zeroize::Zeroizing::new([0; shared::sealed_object::SOURCE_CONTENT_READ_MAX_BYTES]);
+    let mut offset = 0;
+    while offset < expected.byte_length {
+        let bytes = core::cmp::min(output.len() as u64,
+            core::cmp::min(4096 - offset % 4096, expected.byte_length - offset)) as usize;
+        let call = TrapCall::read_source_content(source, output.as_mut_ptr() as u64, offset, bytes, deadline)
+            .map_err(|status| Error::Kernel(KernelCallError::Kernel(status)))?;
+        execute(call).and_then(|result| result.expect_source_content(bytes)).map_err(Error::Kernel)?;
+        hash.update(&output[..bytes]);
+        output.fill(0);
+        offset += bytes as u64;
+    }
+    if hash.finalize().as_bytes() != &expected.object_hash { return Err(Error::Body); }
+    Ok(())
+}
+
 /// Compare the actual held Source's intrinsic observation with this launch's checked binding.
 /// This does not retain or release the Source. Any failure belongs to the caller's fatal cleanup.
 ///

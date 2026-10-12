@@ -643,8 +643,8 @@ mod tests {
             artifact.package_revision_digest,
             [
                 // The current ABI is part of canonical identity, including for this synthetic ELF.
-                135, 174, 41, 64, 228, 150, 240, 255, 205, 94, 105, 92, 109, 162, 80, 93, 28,
-                117, 170, 205, 235, 143, 183, 80, 116, 188, 211, 175, 201, 166, 29, 133,
+                232, 206, 6, 124, 4, 47, 37, 67, 196, 33, 66, 20, 179, 52, 54, 201,
+                247, 100, 94, 64, 36, 182, 40, 234, 112, 19, 221, 184, 151, 182, 71, 95,
             ]
         );
         let view = shared::build_provenance::BuildProvenanceView::parse(

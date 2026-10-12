@@ -316,6 +316,29 @@ impl<
         now: Deadline,
     ) -> Result<shared::sealed_object::Observation, KernelStatus> {
         shared::sealed_object::validate_observation_request(request)?;
+        self.authorize_source_read(table, request, now)
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn prepare_source_content<const H: usize>(
+        &self, table: &crate::capability::HandleTable<H>,
+        request: shared::kernel_abi::CapInvokeRequest, now: Deadline,
+    ) -> Result<shared::workspace_memory_gateway::MemoryOperationRequest, KernelStatus> {
+        shared::sealed_object::validate_content_request(request)?;
+        let observation = self.authorize_source_read(table, request, now)?;
+        let (offset, bytes) = shared::sealed_object::content_read_range(request.inline_words[1]);
+        if offset.checked_add(bytes as u64).is_none_or(|end| end > observation.content.byte_length) {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let capability = table.resolve(request.target, HandleType::Source, Rights::NONE)?;
+        Ok(self.source_creation(SourceId::from_object(capability.object)?)?.residency)
+    }
+
+    #[cfg(feature = "c4-memory-import")]
+    fn authorize_source_read<const H: usize>(
+        &self, table: &crate::capability::HandleTable<H>,
+        request: shared::kernel_abi::CapInvokeRequest, now: Deadline,
+    ) -> Result<shared::sealed_object::Observation, KernelStatus> {
         if request.deadline.clock_epoch != now.clock_epoch {
             return Err(KernelStatus::ClockEpochMismatch);
         }

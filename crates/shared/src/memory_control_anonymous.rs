@@ -46,6 +46,7 @@ impl MemoryControlAnonymousRequest {
             WorkspaceMemoryAction::Materialize
                 | WorkspaceMemoryAction::Seal
                 | WorkspaceMemoryAction::Write
+                | WorkspaceMemoryAction::Read
         ) || (self.action == WorkspaceMemoryAction::Release
             && self.method != MemoryControlAnonymousMethod::Reserve)
         {
@@ -422,6 +423,23 @@ mod tests {
                 method == MemoryControlAnonymousMethod::Reserve
             );
         }
+    }
+
+    #[test]
+    fn private_cache_read_is_rejected_at_each_anonymous_codec_entry() {
+        let request = expected_with_action(WorkspaceMemoryAction::Read);
+        assert_eq!(
+            expected_with_action(WorkspaceMemoryAction::Prepare).to_words(),
+            Ok(RESERVE)
+        );
+        assert_eq!(request.validate(), Err(KernelStatus::InvalidDescriptor));
+        assert_eq!(request.to_words(), Err(KernelStatus::InvalidDescriptor));
+        let mut read = RESERVE;
+        read[6] = (read[6] & !(0xff << 32)) | (10u64 << 32);
+        assert_eq!(
+            MemoryControlAnonymousRequest::decode(&read),
+            Err(KernelStatus::InvalidDescriptor)
+        );
     }
 
     fn expected_with_action(action: WorkspaceMemoryAction) -> MemoryControlAnonymousRequest {
