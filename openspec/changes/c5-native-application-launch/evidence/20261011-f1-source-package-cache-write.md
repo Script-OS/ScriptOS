@@ -723,3 +723,88 @@ keeper/physical ACK、caller完整失败链与ordinary MM/AS/3a/M1不由此关�
 原Host失败边界、最终同源Native预算与上述actual Guest正链满足已登记的有限READ门，
 root据此关闭该子项，最终Guest凭证已交独立reviewer继续复核。仅首个Source的有限
 验收成立，父项和完整M1保持开放。
+
+
+### 2026-10-12：Source caller canonical九root Host 注册
+
+Source READ有限提交`9a7f633f28512bff4ae3787f4fd6e183fe461c9c`已push，origin/main精确
+相等；15path、foreign22不变、index为空。下一项仍原caller父项：现存三root fixture
+没有Package7/原Source route授权；九root旧ignored测试只重建artifact后做语义verify，
+没有Runtime Start/Ready/Received Reply。本片先登记，再改有限Host机制测试。
+
+复用原Native101的M1 manifest与opaque source，经原M1BootSourceView parse取得SYSTEM
+local bundle；原topology roots带runtime-memory policy，传ManifestBootRootPolicy::new_m1。
+原source lease必须绑定local identity/offset/length/digest，不能用outer container的长度/
+hash套legacy PresentedBootPage。HS presentation/incarnation与resident exchange为明确
+Host夹具，不声称真实Guest HS lease；运行期Package7 identity、M1 source/policy、
+materialization、正式Start/Ready和收到的Reply/Invocation均沿原owner产生。
+测试须同方法先成功，再核逐字段拒绝与post-Ready合法table变化，原state不变。
+禁止fixture signer、手造运行期policy/grant/Reply、设置Ready mask或读私有handoff字段。
+本片尚无产品改动/Host执行声明；真实caller dispatcher、全部Sources、ordinary MM/AS、
+3a/M1保持开放。sealed payload读取缺口另留原ordinary MM，不混入本Host身份回归。
+
+### 2026-10-12：Source caller canonical九root Host 验收
+
+新增`source-caller-host`显式Host feature，消费原Native101生成manifest与opaque Source，
+默认构建不要求外部manifest。原parser验证container与SYSTEM local bundle，原M1 policy、
+topology和全容量aggregate materializer产生九个root；原PM permit、MM joint Ready及各root
+Start/Ready达到`0x1ff`。实际Package7 client InvokeStart与当前MM Receive产生原Invocation/
+Reply，之后同一`authenticate_source_invocation`返回exact keeper/live request。
+post-Ready真实IPC增长了handle table；原`validate_boot_publication`返回StalePermit，
+运行期Source auth仍成功，两个边界各保留原语义。
+
+HS presentation/incarnation、resident exchange和Device resolution/lease/window是明确Host
+夹具，Device响应按原manifest已批准profile关联。Source birth/content/cache transport复用
+原有限sealed夹具，publication grant沿原formula且deadline取实际当前MMControl。
+这些输入不证明真实HS lease、实际factory Begin/Write/Seal或物理ACK；不生成新的运行期
+policy/Reply/Ready授权。故障grant仅在原object retain/close/issue后注入，恢复原grant再验证。
+
+六项回归包括：合法post-Ready auth；十类identity/Reply/deadline/clock/operation漂移；
+四类retained caller entry/root/generation/epoch漂移；六类当前Reply grant故障；原result
+的wrong keeper、真实root8 Received Reply和原IPC取消后的terminal Invocation；五类当前
+Source READ grant故障。每类先让同一原方法成功，再验证预期拒绝。Reply grant由auth门
+检查，keeper和Source READ grant由原result门检查，不能把后者写成auth内部检查。
+deadline/clock或terminal相同错误码只证明复合调用拒绝，不单独定位某个后续分支。
+wrong-root Host IPC也不代签正式wire允许该操作。
+
+注入后取before，拒绝后比较九张实际table、当前ledger health、原MMControl/namespace
+pending与Source creation/observation/factory phase/business pending，以及原Reply binding、
+Invocation pending/request/context/audit/refcount/result和fixture HS calls；拒绝均零效果。
+该观察闭包限定于本复合方法，不替代全部业务/物理状态、death或fees ACK验证。
+
+fresh v1 runner设置失败、v2/v3/v7编译失败、v4 local identity关联失败和v5 Device
+reconciliation失败均保留原request/receipt/log。v6仅正向一项通过。v8为4通过/2失败：
+一处错误地把lifecycle identity projection当作整表publication谓词，另一处fault后snapshot
+抢先调用whole-generation health accessor；均为测试设置问题。v9全量default通过、formal
+1351通过/5失败，负例先从已退休materializer查询MMControl得到None，尚未到auth。
+v10改为原MM StartFact精确匹配当前life，再从实际MM table解析canonical MMControl，
+由原active_fact取得当前事实；healthy retained fact可读时仍精确Eq。故意腐蚀caller后
+不以whole-generation health accessor抢先失败，本片不代签外层dispatcher/control-use门。
+上述失败原件与实际测试二进制均保留，没有覆盖receipt、放宽生产校验或重跑旧harness。
+
+最终fresh v10 RC0，241.941061秒；默认1140/0/4，formal1356/0/5，总2496/0/9，
+均无过滤，新增六项全部通过。使用原pinned toolchain、offline/locked、32MiB stack及
+单线程执行。receipt `source-caller-nine-root-host-v10/receipt.json`为171360 bytes /
+`a40fddc91b0d2af96b1694d641dd188ab7eff140f51981d8c9b6fe839f31a5de`。
+实际执行的独占保留二进制default为48793256 bytes /
+`5efd3143100ac2f3fa6499083a494fae02bcbbe5301684d5384611310aaa66ff`，
+formal为68391256 bytes /
+`0c2b1b819c5ebf8b0296a84afbd7c128366dc146675fc1326fd0fc391e74e1c3`；
+两个test log分别112706 bytes / `1b89618a32b8e0925956e3706a28f991b60f95ea94e4fa17185fb6e1178e0369`
+和137717 bytes / `16d37df87440d1c94758ad2a5bec9cd12adc0cfe0d03e92eff87fe50f6c16174`。
+
+669文件before/after精确相等，原公开M1 inputs、十个ELF和tools不变；相对Native101的
+667文件，四个既有test/feature相关文件变更、新增两个test文件，其余663精确不变。
+production_runtime/source、lifecycle、capability、MemoryControl等生产门没有为本测试修改。
+因此本片是新的Host冻结view，不声称其669文件等于旧Native101的667文件，也没有新的
+Native/Guest验收。独立v305报告
+`root-f1-boot-issuer-joint-review-v305/canonical-nine-root-source-caller-negative-regression-acceptance-review.json`
+为41318 bytes / `f4c327c99fc4dffeb5201c2993af2c0c8215ffd2c9af2caf7c495ae3539ddbae`，
+确认六项正负链与三处test-only设置修复，只接纳本有限Host leaf。
+
+按用户要求清理已结束编译中间物：本轮`/private/tmp` Native101 Cargo清理178883614
+logical bytes，Host cache清理569063605 bytes；保留原helper/native程序、所有`.d`、
+原日志/证据和v10实际测试二进制，保护清单校验通过。cleanup receipt为597 bytes /
+`7ba55d20f1eef76f37be9a8e386f6165c9b76b306adad8e61f983f249bb920a9`。
+只关闭已登记的canonical九root有限Host子项；父caller、actual factory/custody/业务ACK、
+ordinary MM full input/Source payload/独立checker/AS与整机M1继续开放。

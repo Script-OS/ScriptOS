@@ -8,6 +8,9 @@ description = "SoS 极简微内核（VS 模式 guest，Task C1）：IPC/调度/�
 default = []
 formal-c3 = ["shared/machine-generation"]
 formal-m1 = ["c4-memory-import"]
+# Host-only regression consuming an existing producer's manifest and opaque Source.
+# Requires SCRIPTOS_M1_MACHINE_MANIFEST_RS and SCRIPTOS_M1_SOURCE_ARTIFACT_DIR.
+source-caller-host = ["formal-m1"]
 c4-memory-import = ["shared/c4-memory-import", "scriptos-system-services/c4-memory-import"]
 
 # C1 零外部依赖：SBI 调用（console/TIME/SRST）经 ecall 内联汇编发出，

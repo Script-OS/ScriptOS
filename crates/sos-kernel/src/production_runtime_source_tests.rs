@@ -3,6 +3,8 @@
 //! input, not Package7; there is no received MM Reply or public factory admission here.
 
 extern crate std;
+#[cfg(feature = "source-caller-host")]
+mod caller { include!("production_runtime_source_caller_tests.rs"); }
 use std::boxed::Box;
 
 use super::*;
@@ -44,6 +46,12 @@ fn ready() -> (Box<Runtime>, [StartFact; 3]) {
 unsafe fn sealed(target: *mut Runtime, starts: [StartFact; 3]) ->
     (SourceId, RawHandle, SourceCreation, impl Fn() -> usize)
 {
+    unsafe { sealed_with_deadline(target, starts, Deadline::new(2000, 9)) }
+}
+
+unsafe fn sealed_with_deadline(target: *mut Runtime, starts: [StartFact; 3], deadline: Deadline) ->
+    (SourceId, RawHandle, SourceCreation, impl Fn() -> usize)
+{
     // The single test gate projects only disjoint original owners, exactly as production does.
     let ledger = &*Runtime::boot_generation_ptr(target);
     let life = &mut *Runtime::lifecycle_ptr(target);
@@ -66,7 +74,7 @@ unsafe fn sealed(target: *mut Runtime, starts: [StartFact; 3]) ->
         resident, &mut gateway).unwrap();
     let grant = GrantCeiling::new(GrantBounds::new(
         security::Rights::from_bits(shared::sealed_object::SOURCE_RIGHT_READ),
-        Deadline::new(2000, 9), 1, 0), id.revocation());
+        deadline, content().page_count(), 0), id.revocation());
     let handle = objects.seal_source_into(id, life.live_handles(starts[1].process).unwrap(),
         grant, resident, &mut gateway).unwrap();
     (id, handle, creation, move || physical.borrow().calls.len())

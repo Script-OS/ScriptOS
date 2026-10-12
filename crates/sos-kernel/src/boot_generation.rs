@@ -615,6 +615,10 @@ impl BootInitialHandleGrantApproval<'_> {
 }
 
 impl BootGenerationBlueprint {
+    #[cfg(all(test, feature = "source-caller-host"))]
+    pub(crate) fn root_mut_for_caller_fault(&mut self, index: usize) -> &mut BootRootBlueprint {
+        self.roots[index].as_mut().unwrap()
+    }
     pub(crate) const fn root_is_foundation(&self, index: u32) -> bool {
         index < self.root_count
             && index < MAX_BOOT_ROOTS as u32
@@ -2995,6 +2999,8 @@ mod package_bulk_tests;
 
 #[cfg(test)]
 pub(crate) mod tests {
+    #[cfg(feature = "source-caller-host")]
+    pub(crate) mod m1_caller { include!("boot_generation_m1_caller_tests.rs"); }
     #[cfg(feature = "c4-memory-import")]
     mod source_death_tests { include!("boot_generation_source_tests.rs"); }
 
@@ -17186,7 +17192,7 @@ pub(crate) mod tests {
                 request_page
                     .inventory_transition_sequence()
                     .checked_add(1)?,
-            )?;
+            )?.with_m1_local_source(request_page.m1_local_source())?;
             let mut response = request_page.parts();
             response.owner = HandoffOwner::HiveBase;
             response.status = HandoffStatus::Success;

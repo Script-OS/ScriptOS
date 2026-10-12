@@ -9638,6 +9638,23 @@ pub(crate) fn runtime_role_fixture_for_test(local: Option<bool>) -> BootGenerati
 
 #[cfg(test)]
 pub(crate) mod runtime_gate_tests {
+    // Corrupt an already-real retained fact only after the same composite succeeds. No
+    // authority is created, and this seam is absent from every production build.
+    #[cfg(feature = "source-caller-host")]
+    pub(crate) fn inject_source_caller_fault(ledger: &mut super::BootGenerationLedger, case: u8) {
+        let index = shared::system_boot::PACKAGE_ROOT_INDEX;
+        match case {
+            0 => ledger.blueprint.as_mut().unwrap().root_mut_for_caller_fault(index)
+                .entry_contract = shared::system_boot::ASSEMBLER_ENTRY_CONTRACT_ID,
+            1 => ledger.blueprint.as_mut().unwrap().root_mut_for_caller_fault(index)
+                .root_index = index as u32 + 1,
+            2 => ledger.roots[index].as_mut().unwrap().generation =
+                crate::lifecycle::BootGenerationId::new(ledger.generation.unwrap().raw() + 1).unwrap(),
+            3 => ledger.start_lifecycle_epochs[index] = Some(crate::lifecycle::LifecycleEpoch::new(
+                ledger.start_lifecycle_epochs[index].unwrap().raw() + 1).unwrap()),
+            _ => unreachable!(),
+        }
+    }
     extern crate std;
     use super::*;
     use crate::vm;
