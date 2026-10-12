@@ -1022,6 +1022,7 @@ pub(crate) fn native_graph_candidate_with_sequence(
         &shared::bootstrap_catalog::Catalog::parse(&catalog).unwrap(),
     )
     .unwrap();
+    let expected_catalog = catalog.clone();
     let fixtures = [
         input_fixture(),
         input_fixture_with_bytes(
@@ -1111,6 +1112,33 @@ pub(crate) fn native_graph_candidate_with_sequence(
     assert!(bindings[0].is_some());
     assert_eq!(bindings[1], None);
     assert!(fake.waits.iter().all(|end| Some(*end) == bindings[0]));
+    if let Ok(Some(candidate)) = &result {
+        // The IPC owner window and original sink have been dropped/cleared. Full inputs
+        // survive as original private bytes, including mappings outside the manifest.
+        assert_eq!(candidate.catalog(), expected_catalog);
+        let catalog = expected
+            .check_catalog(INPUT_STORE, candidate.catalog())
+            .unwrap();
+        assert_eq!(candidate.packages().len(), catalog.forest().node_count());
+        for (index, (package, fixture)) in candidate.packages().iter().zip(&fixtures).enumerate() {
+            assert_eq!(package.record(), fixture.record);
+            assert_eq!(package.objects(), fixture.content);
+            assert_eq!(package.provenance(), fixture.provenance);
+            let record = shared::package_record::PackageRecord::parse(package.record()).unwrap();
+            assert_eq!(
+                record.manifest().revision_digest(),
+                catalog.forest().node(index).unwrap().revision()
+            );
+            assert_eq!(
+                shared::raw_store::raw_store_object_id(package.record()),
+                fixture.record_id
+            );
+            assert_ne!(package.record().as_ptr(), fixture.record.as_ptr());
+            for (actual, original) in package.objects().iter().zip(&fixture.content) {
+                assert_ne!(actual.as_ptr(), original.as_ptr());
+            }
+        }
+    }
     result
 }
 

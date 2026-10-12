@@ -519,8 +519,9 @@ pub(crate) unsafe fn check_package_graph_with(
             execute,
         )
     };
-    // The graph and all retained slices are gone. Clearing cannot retire an unknown MM
-    // request: the original client rejects this update while a request is pending.
+    // All checker/window borrows are gone; the candidate owns its private immutable inputs.
+    // Clearing cannot retire an unknown MM request: the original client rejects this update
+    // while a request is pending.
     let bound = sink.bound;
     // This is only private immutable bytes. The final Package clock check must succeed
     // before they escape, and clearing the original MM binding must succeed as well.
@@ -543,6 +544,8 @@ pub(crate) unsafe fn check_package_graph_with(
 pub struct CollectedAssembly {
     record: alloc::vec::Vec<u8>,
     source: alloc::vec::Vec<u8>,
+    catalog: alloc::vec::Vec<u8>,
+    packages: alloc::vec::Vec<OwnedPackage>,
     correspondence:
         Option<package_native_core::native_deployment_bindings::NativeCorrespondenceProjection>,
     actions: alloc::vec::Vec<CollectedAction>,
@@ -575,6 +578,15 @@ impl CollectedAssembly {
         &self.source
     }
 
+    pub(crate) fn catalog(&self) -> &[u8] {
+        &self.catalog
+    }
+
+    /// Complete original inputs in catalog forest order, not selected-source ordinal order.
+    pub(crate) fn packages(&self) -> &[OwnedPackage] {
+        &self.packages
+    }
+
     pub(crate) fn correspondence(
         &self,
     ) -> Option<&package_native_core::native_deployment_bindings::NativeCorrespondenceProjection>
@@ -595,6 +607,8 @@ impl CollectedAssembly {
         Self {
             record,
             source,
+            catalog: alloc::vec::Vec::new(),
+            packages: alloc::vec::Vec::new(),
             correspondence: None,
             actions: alloc::vec::Vec::new(),
             launch: None,
@@ -603,10 +617,26 @@ impl CollectedAssembly {
 }
 
 #[cfg(any(feature = "package-verification", test))]
-struct OwnedPackage {
-    manifest: alloc::vec::Vec<u8>,
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct OwnedPackage {
+    record: alloc::vec::Vec<u8>,
     objects: alloc::vec::Vec<alloc::vec::Vec<u8>>,
     provenance: alloc::vec::Vec<u8>,
+}
+
+#[cfg(any(feature = "package-verification", test))]
+impl OwnedPackage {
+    pub(crate) fn record(&self) -> &[u8] {
+        &self.record
+    }
+
+    pub(crate) fn objects(&self) -> &[alloc::vec::Vec<u8>] {
+        &self.objects
+    }
+
+    pub(crate) fn provenance(&self) -> &[u8] {
+        &self.provenance
+    }
 }
 
 #[cfg(any(feature = "package-verification", test))]
@@ -668,7 +698,9 @@ impl<B: FnMut(Option<AbsoluteDeadline>) -> Result<(), KernelCallError>> InputSin
             .map_err(|_| Error::Capacity)
     }
     fn package(&mut self, record: &shared::package_record::PackageRecord<'_>) -> Result<(), Error> {
-        let manifest = copy_private(record.manifest_bytes())?;
+        // Keep the exact verified winner, including storage/policy/provenance mappings.
+        // The manifest remains a borrowed view of this sole record copy.
+        let owned_record = copy_private(record.as_bytes())?;
         let mut objects = alloc::vec::Vec::new();
         objects
             .try_reserve_exact(record.manifest().counts()[0])
@@ -687,7 +719,7 @@ impl<B: FnMut(Option<AbsoluteDeadline>) -> Result<(), KernelCallError>> InputSin
             objects.push(bytes);
         }
         self.packages.push(OwnedPackage {
-            manifest,
+            record: owned_record,
             objects,
             provenance: alloc::vec::Vec::new(),
         });
@@ -715,12 +747,16 @@ impl<B: FnMut(Option<AbsoluteDeadline>) -> Result<(), KernelCallError>> InputSin
             .packages
             .iter()
             .zip(&objects)
-            .map(|(p, objects)| PackageInput {
-                manifest: &p.manifest,
-                objects,
-                provenance: &p.provenance,
+            .map(|(p, objects)| {
+                let record = shared::package_record::PackageRecord::parse(&p.record)
+                    .map_err(|_| Error::Body)?;
+                Ok(PackageInput {
+                    manifest: record.manifest_bytes(),
+                    objects,
+                    provenance: &p.provenance,
+                })
             })
-            .collect();
+            .collect::<Result<_, Error>>()?;
         let catalog = inputs
             .binding()
             .check_catalog(inputs.binding().store_id(), &self.catalog)
@@ -763,6 +799,8 @@ impl<B: FnMut(Option<AbsoluteDeadline>) -> Result<(), KernelCallError>> InputSin
             self.assembly = Some(CollectedAssembly {
                 record,
                 source: core::mem::take(&mut self.source),
+                catalog: core::mem::take(&mut self.catalog),
+                packages: core::mem::take(&mut self.packages),
                 correspondence: Some(correspondence),
                 actions,
                 launch: Some(launch),
