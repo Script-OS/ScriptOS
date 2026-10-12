@@ -2,7 +2,8 @@
 //! Parsing these bytes establishes no provenance, seal, reference or mapping authority.
 
 use crate::{
-    kernel_abi::KernelStatus, package_catalog_service::NodePublication,
+    kernel_abi::{CapInvokeRequest, HandleType, InvokeMode, KernelStatus, OperationId, RawHandle},
+    package_catalog_service::NodePublication,
     package_manifest::ObjectKind,
 };
 
@@ -10,10 +11,35 @@ pub const CONTENT_BINDING_BYTES: usize = 192;
 pub const OBSERVATION_BYTES: usize = CONTENT_BINDING_BYTES + 8;
 /// Source rights describe the immutable object; they never authorize writable mappings.
 pub const SOURCE_RIGHT_READ: u64 = 1;
+pub const SOURCE_OPERATION_READ_OBSERVATION: OperationId = OperationId(1);
 pub const PERMISSION_READ: u64 = 1;
 pub const PERMISSION_EXECUTE: u64 = 4;
 pub const PERMISSION_READ_EXECUTE: u64 = PERMISSION_READ | PERMISSION_EXECUTE;
 const MAGIC: [u8; 8] = *b"SOSSEAL1";
+
+/// The same fixed intrinsic shape is checked before dispatch and by the original Source owner.
+/// CapInvoke carries no separate interface revision; this operation belongs to Native ABI 16.
+pub fn validate_observation_request(request: CapInvokeRequest) -> Result<(), KernelStatus> {
+    if !request.target.decode().is_some_and(|parts| parts.kind == HandleType::Source) {
+        return Err(KernelStatus::WrongHandleType);
+    }
+    if request.control.operation() != SOURCE_OPERATION_READ_OBSERVATION {
+        return Err(KernelStatus::UnsupportedOperation);
+    }
+    if request.control.mode() != InvokeMode::Blocking
+        || request.control.inline_count() != 2
+        || request.control.attachment_count() != 0
+        || !request.deadline.is_well_formed()
+        || request.deadline.clock_epoch == 0
+        || request.inline_words[0] == 0
+        || request.inline_words[1] != OBSERVATION_BYTES as u64
+        || request.inline_words[0].checked_add(request.inline_words[1]).is_none()
+        || request.descriptor != RawHandle::INVALID
+    {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+    Ok(())
+}
 
 /// Complete original publication and selected object. Permissions must come from the checked
 /// content/load policy; object kind alone never authorizes execution. The first source producer
@@ -156,6 +182,43 @@ fn word(bytes: &[u8], offset: usize) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn observation_intrinsic_decoder_and_complete_codec_are_exact() {
+        use crate::kernel_abi::*;
+        let source = RawHandle::new(4, 9, HandleType::Source).unwrap();
+        let control = CapInvokeControl::new(SOURCE_OPERATION_READ_OBSERVATION,
+            InvokeMode::Blocking, 2, 0).unwrap();
+        let words = [source.raw(), control.raw(), 120, 7, 0x4000, OBSERVATION_BYTES as u64, 0];
+        assert!(matches!(decode_request(KernelCall::CapInvoke as u64, TrapRequestWords { words }),
+            Ok(DecodedKernelRequest::CapInvoke(_))));
+        for (index, value) in [(3, 0), (4, 0), (4, u64::MAX - 199),
+            (5, 0), (5, 199), (5, 201), (6, RawHandle::new(8, 1, HandleType::Buffer).unwrap().raw())] {
+            let mut invalid = words;
+            invalid[index] = value;
+            assert_eq!(decode_request(KernelCall::CapInvoke as u64, TrapRequestWords { words: invalid }),
+                Err(KernelStatus::InvalidDescriptor));
+        }
+        for (mode, count, attachments) in [(InvokeMode::Start, 2, 0),
+            (InvokeMode::Receive, 2, 0), (InvokeMode::Blocking, 1, 0),
+            (InvokeMode::Blocking, 0, 0), (InvokeMode::Blocking, 2, 1)] {
+            let mut invalid = words;
+            invalid[1] = CapInvokeControl::new(SOURCE_OPERATION_READ_OBSERVATION,
+                mode, count, attachments).unwrap().raw();
+            assert_eq!(decode_request(KernelCall::CapInvoke as u64, TrapRequestWords { words: invalid }),
+                Err(KernelStatus::InvalidDescriptor));
+        }
+        let mut unknown = words;
+        unknown[1] = CapInvokeControl::new(OperationId(2), InvokeMode::Blocking, 2, 0).unwrap().raw();
+        assert_eq!(decode_request(KernelCall::CapInvoke as u64, TrapRequestWords { words: unknown }),
+            Err(KernelStatus::UnsupportedOperation));
+        let observation = Observation { content: binding(), seal_generation: 17 };
+        let mut output = [0; OBSERVATION_BYTES];
+        observation.encode(&mut output).unwrap();
+        assert_eq!(Observation::decode(&output), Ok(observation));
+        output[CONTENT_BINDING_BYTES..].fill(0);
+        assert_eq!(Observation::decode(&output), Err(KernelStatus::InvalidDescriptor));
+    }
 
     fn binding() -> ContentBinding {
         ContentBinding {

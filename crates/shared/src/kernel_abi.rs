@@ -3244,6 +3244,15 @@ fn decode_cap_invoke(words: [u64; 7]) -> Result<DecodedKernelRequest, KernelStat
         {
             return Err(KernelStatus::UnsupportedOperation);
         }
+        (HandleType::Source, operation) if operation.0 < META_OPERATION_CLOSE.0 => {
+            crate::sealed_object::validate_observation_request(CapInvokeRequest {
+                target,
+                control,
+                deadline,
+                inline_words: [words[4], words[5]],
+                descriptor,
+            })?;
+        }
         (HandleType::ByteSource, BYTE_SOURCE_OPERATION_READ)
         | (HandleType::ByteSink, BYTE_SINK_OPERATION_WRITE)
             if control.mode() != InvokeMode::Blocking

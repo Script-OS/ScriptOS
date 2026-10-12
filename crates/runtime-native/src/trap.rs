@@ -901,6 +901,23 @@ impl TrapCall {
         })
     }
 
+    /// Copy the original 200-byte sealed observation into the current caller's writable range.
+    /// The storage must remain exclusive and live until invoke returns. On any failure discard
+    /// the entire output, including a prefix written before a user-access fault.
+    pub fn read_source_observation(
+        target: RawHandle, local_va: u64, deadline: AbsoluteDeadline,
+    ) -> Result<Self, KernelStatus> {
+        require_handle_type(target, shared::kernel_abi::HandleType::Source)?;
+        Self::cap_invoke(CapInvokeRequest {
+            target,
+            control: CapInvokeControl::new(shared::sealed_object::SOURCE_OPERATION_READ_OBSERVATION,
+                InvokeMode::Blocking, 2, 0).expect("Source observation fixed control"),
+            deadline,
+            inline_words: [local_va, shared::sealed_object::OBSERVATION_BYTES as u64],
+            descriptor: RawHandle::INVALID,
+        })
+    }
+
     pub fn close_source(target: RawHandle) -> Result<Self, KernelStatus> {
         require_handle_type(target, shared::kernel_abi::HandleType::Source)?;
         Self::cap_invoke(CapInvokeRequest {
@@ -2239,6 +2256,15 @@ impl KernelCallSuccess {
         }
     }
 
+    /// A successful copy is complete only with the fixed byte count and zero reserved words.
+    pub fn expect_source_observation(self) -> Result<(), KernelCallError> {
+        if self.words == [shared::sealed_object::OBSERVATION_BYTES as u64, 0, 0] {
+            Ok(())
+        } else {
+            Err(KernelCallError::NonCanonicalSuccess)
+        }
+    }
+
     /// Verify that Device::MapMmio echoed the exact idempotency key and MM-selected virtual span.
     /// No physical address, aperture identity or lease fact is accepted from the result.
     pub fn expect_device_mmio_map(
@@ -2352,6 +2378,31 @@ pub unsafe fn invoke(call: TrapCall) -> Result<KernelCallSuccess, KernelCallErro
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn source_observation_call_and_success_have_one_shape() {
+        use super::*;
+        use shared::kernel_abi::*;
+        let source = RawHandle::new(11, 2, HandleType::Source).unwrap();
+        let end = AbsoluteDeadline::new(300, 5);
+        let call = TrapCall::read_source_observation(source, 0x8000, end).unwrap();
+        assert_eq!(call.call(), KernelCall::CapInvoke);
+        assert_eq!(call.words().words, [source.raw(), CapInvokeControl::new(
+            shared::sealed_object::SOURCE_OPERATION_READ_OBSERVATION, InvokeMode::Blocking, 2, 0
+        ).unwrap().raw(), 300, 5, 0x8000, 200, 0]);
+        for (ptr, deadline) in [(0, end), (u64::MAX - 199, end),
+            (0x8000, AbsoluteDeadline::new(300, 0))] {
+            assert_eq!(TrapCall::read_source_observation(source, ptr, deadline),
+                Err(KernelStatus::InvalidDescriptor));
+        }
+        assert_eq!(TrapCall::read_source_observation(RawHandle::new(11, 2, HandleType::File).unwrap(),
+            0x8000, end), Err(KernelStatus::WrongHandleType));
+        assert_eq!(KernelCallSuccess { words: [200, 0, 0] }.expect_source_observation(), Ok(()));
+        for words in [[0, 0, 0], [199, 0, 0], [201, 0, 0], [200, 1, 0], [200, 0, 1]] {
+            assert_eq!(KernelCallSuccess { words }.expect_source_observation(),
+                Err(KernelCallError::NonCanonicalSuccess));
+        }
+    }
+
     extern crate std;
 
     use super::*;

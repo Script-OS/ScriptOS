@@ -109,7 +109,7 @@ def checked_bounds(graph, sysroot, repo):
         # complete module/type/key-bound closure; it introduces no sort or recursion.
         repo / "crates/shared/src/lib.rs": "691cae742b7709b77be2ab5bcb6cdde0077368c186f800f2ecaaafb3948d7d4b",
         # Whole-object content observations add only fixed codecs and no sort/recursion.
-        repo / "crates/shared/src/sealed_object.rs": "aa31161b4155d0e52d9f676d0b731e50afb38f28dafc6a48b6c9a28dc002de9e",
+        repo / "crates/shared/src/sealed_object.rs": "fbb3c69d785fa3d9458c2d5da7b13b635be26d21e5e03f14c667d4852e6afea5",
         # Source factory framing uses fixed eight-word control and at most two descriptor
         # words. Full ABI16 closure re-audit retains every original sort count and descent.
         repo / "crates/shared/src/memory_control_source.rs": "6a434ed09637e4249c7514ccec9e344b73ae1976d954c75bc79ff7dc1a0083ea",

@@ -1366,3 +1366,82 @@ fn actual_write_intent_hashes_prefix_once_and_last_reference_waits_for_both_acks
     retire(&mut owner, &mut table, id).unwrap();
     assert_eq!(owner.creation(id), Err(KernelStatus::StaleHandle));
 }
+
+#[test]
+fn source_observation_uses_current_owned_grant_and_never_changes_original_custody() {
+    use crate::capability::{HandleTable, ObjectAccess};
+    use crate::objects::ObjectAuthority;
+    use security::{Deadline, Rights};
+    use shared::kernel_abi::{AbsoluteDeadline, CapInvokeControl, CapInvokeRequest, InvokeMode, RawHandle};
+    let read = |target| CapInvokeRequest {
+        target,
+        control: CapInvokeControl::new(shared::sealed_object::SOURCE_OPERATION_READ_OBSERVATION,
+            InvokeMode::Blocking, 2, 0).unwrap(),
+        deadline: AbsoluteDeadline::new(200, 1),
+        inline_words: [0x4000, shared::sealed_object::OBSERVATION_BYTES as u64],
+        descriptor: RawHandle::INVALID,
+    };
+    let mut objects = ObjectAuthority::<2, 480>::new();
+    let mut table = HandleTable::<2>::new();
+    let (id, raw) = sealed_reply_fixture(&mut objects, &mut table);
+    let expected = objects.source_observation(id).unwrap();
+    let before = snapshot(&objects.sealed_objects);
+    let table_before = table.snapshot_id();
+    for now in [Deadline::new(50, 1), Deadline::new(100, 1)] {
+        assert_eq!(objects.prepare_source_observation(&table, read(raw), now), Ok(expected));
+    }
+    for (now, status) in [(Deadline::new(101, 1), KernelStatus::DeadlineExceeded),
+        (Deadline::new(50, 2), KernelStatus::ClockEpochMismatch),
+        (Deadline::new(200, 1), KernelStatus::DeadlineExceeded)] {
+        assert_eq!(objects.prepare_source_observation(&table, read(raw), now), Err(status));
+    }
+    let mut invalid = read(raw);
+    invalid.deadline = AbsoluteDeadline::new(50, 1);
+    assert_eq!(objects.prepare_source_observation(&table, invalid, Deadline::new(50, 1)),
+        Err(KernelStatus::DeadlineExceeded));
+    let parts = raw.decode().unwrap();
+    let stale = RawHandle::new(parts.slot, parts.generation + 1, HandleType::Source).unwrap();
+    assert_eq!(objects.prepare_source_observation(&table, read(stale), Deadline::new(50, 1)),
+        Err(KernelStatus::StaleHandle));
+    assert_eq!(snapshot(&objects.sealed_objects), before);
+    assert_eq!(table.snapshot_id(), table_before);
+    // Explicit one-field faulty-grant fixtures still use the original live Source and retain.
+    for case in 0..4 {
+        let original = table.resolve(raw, HandleType::Source, Rights::NONE).unwrap().grant;
+        let mut grant = original;
+        match case {
+            0 => grant.bounds.rights = Rights::NONE,
+            1 => grant.bounds.operation_budget_ceiling = 0,
+            2 => grant.revocation.epoch += 1,
+            3 => grant.bounds.deadline.clock_epoch += 1,
+            _ => unreachable!(),
+        }
+        let mut faulty = HandleTable::<1>::new();
+        objects.retain(id.object()).unwrap();
+        let handle = faulty.issue(id.object(), grant).unwrap();
+        let owner_before = snapshot(&objects.sealed_objects);
+        let local_before = faulty.snapshot_id();
+        assert_eq!(objects.prepare_source_observation(&faulty, read(handle), Deadline::new(50, 1)),
+            Err(if case == 3 { KernelStatus::ClockEpochMismatch } else { KernelStatus::OperationDenied }));
+        assert_eq!(snapshot(&objects.sealed_objects), owner_before);
+        assert_eq!(faulty.snapshot_id(), local_before);
+        faulty.close(handle, &mut objects).unwrap();
+    }
+    // Fault-injected original owner phase is rejected before use; no authority is reconstructed.
+    for phase in [Phase::Building, Phase::Sealing, Phase::Closing, Phase::PhysicallyClosed] {
+        objects.sealed_objects.source_mut(id).unwrap().phase = phase;
+        let before = snapshot(&objects.sealed_objects);
+        assert_eq!(objects.prepare_source_observation(&table, read(raw), Deadline::new(50, 1)),
+            Err(KernelStatus::WrongState));
+        assert_eq!(snapshot(&objects.sealed_objects), before);
+    }
+    objects.sealed_objects.source_mut(id).unwrap().phase = Phase::Sealed;
+    assert_eq!(snapshot(&objects.sealed_objects), before);
+    assert!(objects.close_source_keeper(objects.source_creation(id).unwrap().keeper));
+    let before = snapshot(&objects.sealed_objects);
+    assert_eq!(objects.prepare_source_observation(&table, read(raw), Deadline::new(50, 1)),
+        Err(KernelStatus::WrongState));
+    assert_eq!(snapshot(&objects.sealed_objects), before);
+    table.close(raw, &mut objects).unwrap();
+    assert_eq!(objects.next_source_closure(), Some(id));
+}

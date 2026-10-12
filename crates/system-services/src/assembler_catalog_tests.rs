@@ -1847,3 +1847,64 @@ fn package_input_epoch_change_or_deadline_expiry_stops_before_a_new_start() {
         assert_eq!(fake.events.last(), Some(&Clock));
     }
 }
+
+#[test]
+fn held_source_observation_compares_every_binding_field_and_discards_failed_output() {
+    use shared::sealed_object::{ContentBinding, Observation, OBSERVATION_BYTES, SOURCE_OPERATION_READ_OBSERVATION};
+    let expected = ContentBinding {
+        store_id: [1; 32],
+        publication: receipt::NodePublication { revision: [2; 32], winner_record_id: [3; 32], ref_sequence: 4 },
+        trust_epoch: 5, object_index: 0, kind: shared::package_manifest::ObjectKind::NativeElf,
+        object_hash: [6; 32], byte_length: 4097, maximum_permissions: shared::sealed_object::PERMISSION_READ,
+    };
+    let source = RawHandle::new(11, 2, HandleType::Source).unwrap();
+    let deadline = AbsoluteDeadline::new(300, 5);
+    for case in 0..16 {
+        let mut content = expected;
+        match case {
+            1 => content.store_id[0] ^= 1,
+            2 => content.publication.revision[0] ^= 1,
+            3 => content.publication.winner_record_id[0] ^= 1,
+            4 => content.publication.ref_sequence += 1,
+            5 => content.trust_epoch += 1,
+            6 => content.object_index += 1,
+            7 => content.kind = shared::package_manifest::ObjectKind::Content,
+            8 => content.object_hash[0] ^= 1,
+            9 => content.byte_length += 1,
+            10 => content.maximum_permissions = shared::sealed_object::PERMISSION_READ_EXECUTE,
+            _ => {},
+        }
+        let mut encoded = [0; OBSERVATION_BYTES];
+        Observation { content, seal_generation: 17 }.encode(&mut encoded).unwrap();
+        if case == 11 { encoded[192..].fill(0); }
+        let mut calls = 0;
+        let result = unsafe { check_source_observation_with(expected, source, deadline, &mut |call| {
+            calls += 1;
+            let DecodedKernelRequest::CapInvoke(request) = decode_request(call.call() as u64, call.words()).unwrap()
+                else { panic!("one intrinsic call"); };
+            assert_eq!(request.target, source);
+            assert_eq!(request.control.operation(), SOURCE_OPERATION_READ_OBSERVATION);
+            assert_eq!(request.deadline, deadline);
+            assert_eq!(request.inline_words[1], OBSERVATION_BYTES as u64);
+            // Only the test executor writes this live exclusive output; it is opaque on failure.
+            core::slice::from_raw_parts_mut(request.inline_words[0] as *mut u8, OBSERVATION_BYTES)
+                .copy_from_slice(&encoded);
+            match case {
+                12 => Err(KernelCallError::Kernel(KernelStatus::InvalidUserBuffer)),
+                13 => Err(KernelCallError::UnknownKernelStatus(u64::MAX)),
+                14 => Ok(KernelCallSuccess { words: [199, 0, 0] }),
+                15 => Ok(KernelCallSuccess { words: [200, 0, 1] }),
+                _ => Ok(KernelCallSuccess { words: [200, 0, 0] }),
+            }
+        }) };
+        let want = match case {
+            0 => Ok(()),
+            1..=11 => Err(Error::Body),
+            12 => Err(Error::Kernel(KernelCallError::Kernel(KernelStatus::InvalidUserBuffer))),
+            13 => Err(Error::Kernel(KernelCallError::UnknownKernelStatus(u64::MAX))),
+            _ => Err(Error::Kernel(KernelCallError::NonCanonicalSuccess)),
+        };
+        assert_eq!(result, want, "binding or output boundary {case}");
+        assert_eq!(calls, 1);
+    }
+}

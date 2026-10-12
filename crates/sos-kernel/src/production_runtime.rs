@@ -8328,6 +8328,37 @@ where
         crate::capability::dispatch_source_meta(table, objects, request, now)
     }
 
+    /// The exact current table remains shared while lifecycle reads the scheduler publication
+    /// and retains the current-AS permit. No mutable table borrow crosses those reads.
+    #[cfg(all(feature = "c4-memory-import", target_arch = "riscv64"))]
+    pub(crate) unsafe fn dispatch_formal_source_observation(
+        target: *mut Self,
+        execution: &FormalFirstVuExecution,
+        table: &HandleTable<MAX_HANDLES_PER_PROCESS>,
+        request: CapInvokeRequest,
+    ) -> Result<TrapResultWords, KernelStatus> {
+        let now = unsafe { Self::formal_boot_now(target) }?;
+        let objects = unsafe { &*core::ptr::addr_of!((*target).objects) };
+        let observation = objects.prepare_source_observation(table, request, now)?;
+        let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
+        lifecycle.validate_current_formal_execution(execution)?;
+        let permit = lifecycle.prepare_current_user_range(
+            request.inline_words[0], shared::sealed_object::OBSERVATION_BYTES,
+            crate::lifecycle::CurrentUserAccess::Write,
+        )?;
+        if permit.process() != execution.process()
+            || permit.thread() != execution.thread()
+            || permit.address_space_satp() != execution.address_space_satp()
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let mut encoded = [0; shared::sealed_object::OBSERVATION_BYTES];
+        observation.encode(&mut encoded)?;
+        crate::uaccess::copy_to_current_user(permit, &encoded)?;
+        Ok(TrapResultWords { words: [KernelStatus::Success as u64,
+            shared::sealed_object::OBSERVATION_BYTES as u64, 0, 0] })
+    }
+
     #[cfg(target_arch = "riscv64")]
     pub(crate) unsafe fn dispatch_formal_driver_device_request(
         target: *mut Self,

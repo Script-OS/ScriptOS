@@ -317,6 +317,18 @@ kernel 入口建立真实 Building AS，再实际取消、释放源引用与结�
 同源 Native/原预算门和实际 Guest 请求分别验收。最早空 Building 的取消测试只证明
 该阶段；mapped/sealed-unbound、Prepare 各类拒绝和成功 Move 保持后续联合门。
 
+Source 消费前先补原 typed Source 的 READ Observation：当前持有者通过 Blocking
+inline2 `(local_va, 200)`、finite deadline、无 descriptor/attachment 请求原 200B
+Observation。内核核 exact 本地 Source generation、READ grant/当前 ceiling、revocation、
+Sealed/live references，再以当前 Thread/AddressSpace/SATP 的 bounded writable permit
+同步复制；返回长度 200，剩余结果 words 为零。调用 deadline 在当前时间达到时失效，
+grant ceiling 仍沿原 inclusive 边界。复制失败时调用方丢弃整个缓冲，Source/keeper/
+residency 与账目不变。原 assembler 在 acquire 成功后、原 retain 前将整个 ContentBinding
+与同次 checked 期望比较；seal_generation 仅作原 seal 观察。该 intrinsic 不要求 MM/
+Package 身份，不建立新引用/owner/AS，也不提供 sealed payload 字节。后续 MM admission
+仍独立核实际 Reply/direct assembler caller/route、child LA、完整 winner/load plan/trust
+输入和原 source custody，不能用 Observation 代替这些门。
+
 本片必须观察真实 source/page/backing owner 和账目变化，覆盖 wrong caller/control/
 reply/endpoint/interface/policy/LA/target/source/seal/generation、重复 begin、source transfer
 unknown、lost reply、MM/assembler/provider 死亡与 slot 复用。拒绝在首个 effect 前保持

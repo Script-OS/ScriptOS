@@ -619,3 +619,107 @@ boot_generation生产前缀不变；production_runtime/source仅Host可见性、
 dispatcher属性及cfg(test)模块，扣除这些test编译差异后逐字等于7e1e5647。
 不新增Native/Guest执行声明，保留原Native97实际正链。全部原执行记录保存在
 `target/evidence/source-result-negative-host-v2/`至`v5/`，失败轮未覆盖或重跑。
+
+
+### 2026-10-12：Source READ Observation 有限候选
+
+在改产品前已登记原3a前置的有限子项。复用原Source入口与192B ContentBinding /
+200B Observation codec：Blocking、inline2 `(local_va, 200)`、finite deadline、
+无descriptor/attachment；exact当前Source代、READ grant的期限/clock/revocation与
+page_count ceiling、Sealed且live refs均由原对象门核定。调用期限达到时失效，原grant
+ceiling包含等号。复制失败丢弃整个输出，不消费引用或改变keeper/residency/journal/
+charges。内核复用当前Running Thread/AS/SATP与原480B/两页bounded uaccess；成功
+结果固定 `(200, 0, 0)`。assembler在同次Acquire成功后、原retain前读取完整Observation，
+逐字段比较同次checked ContentBinding；失败沿原fatal收尾，不重试或解析partial bytes。
+
+首版READ沿mutable table调用lifecycle的whole Process共享投影，二者重叠；unsafe
+pointer不消除借用约束。最终候选在原Source小route按效果选择shared exact table READ，
+Meta保持原mutable入口。只读table不再跨lifecycle投影持有排他借用，原Close没有增加
+use-time grant门。Host v1与Native100属已替换候选，不能覆盖修正版的验收。独立v301
+报告50664 bytes / `7206819578e5006a569c7e2e3c80e29e320703f41142b4de4d2f2f70d859def3`
+确认该修复、最终Host v2与下面单pin重审；未据进行中的Guest关闭子项。
+
+fresh Host v2的667输入稳定，159.885342秒、RC0。八个无过滤lib suites分别为
+shared472/0/0、shared C4 479/0/0、runtime65/0/0、packaging195/0/22、services315/0/0、
+services C4 413/0/0、kernel1140/0/4、kernel formal1350/0/5，共4429 passed / 0 failed /
+31 ignored，四个RV64 checks均成功。计数为各feature配置的实际执行总数，不代表distinct
+methods。包含真实原Source/原grant成功基线、call/grant等号边界、各owner phase、
+fault-injected grant与stale代拒绝；原owner/table快照和HS calls不变。客户端合成输出
+覆盖整个ContentBinding十字段漂移、zero seal、partial/unknown与结果residue拒绝；
+这些mock不代签真实uaccess。receipt358615 bytes /
+`f12ca708e429b74bd1a7fbfc005fc803ca6940e6f69f7d2ddee52e96f44304c1`，原请求与日志在
+`target/evidence/source-observation-host-v2/`。
+
+Native98因新wrapper不可执行而未执行rustc；Native99完成原20calls/17artifacts（16个target ELF与1个host tool）后，第21个
+approved stack gate拒绝已变化的sealed_object source pin，未发生预算越界。完整重审
+只新增flat validator/op/测试，逆去这些增量恢复原8493B Source全文；原两sort formulas、
+53 pin entries对应50 unique paths及其余pins不变。只改该Source hash，不放宽预算或
+recursion bound。重审receipt10606 bytes /
+`502cf3c20b7758b8d6a4955d3de9b39f1e5934588aab864bcb7147364f692a06`，原实际Audit与
+两侧assembler graphs仍得到原2/16/16 bound entries。Native100原预算虽过，仍因READ
+借用问题被替换；各失败原件和产品候选均保留，未覆盖或重跑。
+
+修正版Native101同源667输入稳定，193.124333秒、RC0，原20producer calls/17artifacts（16个target ELF与1个host tool）与
+13 approved Native Stack/SP gates通过。receipt2262 bytes /
+`b999cebf93929a643e234b6a6e3aff0764af833ba0f9e34cc0519efd9b9b0bdb`。
+原两侧kernel53/bootstrap65344/65536、restore0、frame16 negative与HS13 gates通过，
+static receipt12795 bytes /
+`912e428157fd562b1c430482251180ca471d73e14bee6c2012f304b7f3155448`。
+实际编译器7146完整layout blocks相对Native97仅闭包源码坐标变化；v1归一regex遗漏
+end-column空格，保留其原差异报告。fresh v2仅修归一regex，全部fields/variants/padding/
+alignment multiset一致，零新增/缺失；receipt349 bytes /
+`6d93f21028c6fa805efbdc06112df665a19300c15b23661b4567ad307e474969`。不增加Source owner
+容量，不从字段偏移或私有值制造authority。
+
+实际Guest v1随任务中断停止，原session已不存在，无terminal receipt，17个public
+trap events只到Package Ready；保留现场，不认定通过或产品失败。中断记录2236 bytes /
+`2f0bdad58a44862aa40fe622e1f6a64c628a59dd5762424d4833f837bf7cba2b`。
+新harness v3保持原strict nine-Ready/Source acquisition reducers及原21负例逐字不变，
+额外21个Observation synthetic负例通过，并用不同的provider/caller本地Source
+slot/generation作为合法fixture。public trap reducer只核READ typed shape/同Assembler
+frame/200B canonical reply与continuation，不单独证明接收侧exact selector关联；
+该关联须联合冻结实际assembler中同一Acquire返回变量的完整调用/retain路径。
+MM factory与assembler的RawHandle属于不同表，不能要求二者数值相等。观察器不读取
+TakeResult body、200B Observation输出、sealed payload或私有内存。fresh Guest v2沿
+原Native101、fresh raw副本和原1800秒预算运行，尚未验收，有限子项保持unchecked。
+
+Native101已结束的编译中间物清理receipt394 bytes /
+`8ec6e58bbc8668d8752de7106299e36bd5d269cecdea08bb651b035c8687fc2e`，回收1463619636
+logical bytes，保留22个final exe/.d、所有host debug helper、原16target ELF/host tool/SP/layout/日志、
+请求回执和Guest现场。父Source caller/producer、all Sources、ordinary MM/AS、3a/M1
+仍开放；Observation不代签full checker、LA、真实Reply/route/custody或死亡/费用ACK。
+
+独立v302报告35798 bytes /
+`5f90bc666a6c919c09f03a34d889a1c2cf6ac1845c8ebd4cda454ab6ca330860`已pin核读，
+复算原Native/kernel/HS预算、完整layout multiset和v3 reducer/42 synthetic负例；
+接纳上述有限Native候选，Guest真实终态仍待复核。产物计数按原17 Cargo artifact
+receipts表述：15个SoS产品ELF、1个HS boot ELF与1个host tool，target ELF合计16。
+
+
+fresh Guest v2已沿同一driver69182/QEMU69212/GDB69213正常结束，713.903290秒、GDB0、
+QEMU0、未timeout，输入前后整个metadata map逐字数据相等、667产品源保持原Host/Native
+冻结值。原1800秒预算未改。实际receipt26190 bytes /
+`6cc407210796c969e318d80b9e7d66f26d1f31bc699f84fdfcd8bb48099a93a3`，位于
+`/tmp/scriptos-native101-source-observation-guest-v2-20261012/receipt.json`。
+60个严格public events包含nine Ready、15个factory pairs（14 Building、一Sealed3），
+原identity4294967296与provider-local Source5910974527701010、同Invocation
+844424946909194的Take56/Close成功。READ用实际assembler frame1100554024及其
+caller-local Source5910976759070726：op1/Blocking/inline2、descriptor0、local VA
+2966665632、200B、deadline106210198130/epoch1；成功返回 `(0, 200, 0, 0)`，
+原sepc2500258418只前进4。随后同frame实际进入`next_source_start`并finish；联合冻结
+assembler源码的同次source变量、完整Observation decode/ContentBinding Eq与原retain
+路径，证明首个Source已完成消费前比较并继续保留流程。两个本地Source RawHandle
+不同是原Move的合法接收表slot/generation，不混同比较。
+
+root独立acceptance helper v1错假设inputs-after少两个metadata keys，拒绝自身而未
+改Guest；实际before/after整个map相等。fresh v2直接要求完全相等，并重验strict两个
+原success reducers逐字相同、42 synthetic负例、同源667和foreign22以及原成功终态。
+receipt1741 bytes /
+`81b739eced54b91390ee543f25c2fd161428216317de74596d767beb6a6fbb9b`。只读metadata/
+public trap/current source，不读ResultEnvelope/Observation输出或Source/private payload。
+该正链仅首个实际Source，引用/keeper仍由原owner持有；all Sources、producer unknown/
+keeper/physical ACK、caller完整失败链与ordinary MM/AS/3a/M1不由此关闭。
+
+原Host失败边界、最终同源Native预算与上述actual Guest正链满足已登记的有限READ门，
+root据此关闭该子项，最终Guest凭证已交独立reviewer继续复核。仅首个Source的有限
+验收成立，父项和完整M1保持开放。

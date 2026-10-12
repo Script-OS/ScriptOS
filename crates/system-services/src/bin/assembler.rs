@@ -386,6 +386,19 @@ mod native {
                     };
                     fail(Stage::PackageContent, status, true)
                 });
+                unsafe {
+                    assembler_catalog::check_source_observation(
+                        expected, source, owner.launch_deadline(operation).unwrap_or_else(|_| {
+                            fail(Stage::Assembly, KernelStatus::WrongState, true)
+                        }),
+                    )
+                }.unwrap_or_else(|error| {
+                    let status = match error {
+                        assembler_catalog::Error::Kernel(error) => kernel_call_failure_status(error),
+                        _ => KernelStatus::WrongState,
+                    };
+                    fail(Stage::PackageContent, status, true)
+                });
                 owner
                     .retain_source(operation, index, source)
                     .unwrap_or_else(|_| fail(Stage::Assembly, KernelStatus::WrongState, true));

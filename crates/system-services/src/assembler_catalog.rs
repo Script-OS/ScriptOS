@@ -62,6 +62,39 @@ pub unsafe fn acquire_source(
     }
 }
 
+/// Compare the actual held Source's intrinsic observation with this launch's checked binding.
+/// This does not retain or release the Source. Any failure belongs to the caller's fatal cleanup.
+///
+/// # Safety
+/// Source and deadline are from the original live launch. No concurrent access may alias the
+/// synchronous output. Unknown or partial copy results must not be parsed or retried.
+#[cfg(target_os = "scriptos")]
+pub unsafe fn check_source_observation(
+    expected: shared::sealed_object::ContentBinding,
+    source: RawHandle,
+    deadline: AbsoluteDeadline,
+) -> Result<(), Error> {
+    unsafe { check_source_observation_with(expected, source, deadline,
+        &mut |call| runtime_native::trap::invoke(call)) }
+}
+
+pub(crate) unsafe fn check_source_observation_with(
+    expected: shared::sealed_object::ContentBinding,
+    source: RawHandle,
+    deadline: AbsoluteDeadline,
+    execute: &mut impl FnMut(TrapCall) -> Result<KernelCallSuccess, KernelCallError>,
+) -> Result<(), Error> {
+    let mut output = [0u8; shared::sealed_object::OBSERVATION_BYTES];
+    let call = TrapCall::read_source_observation(source, output.as_mut_ptr() as u64, deadline)
+        .map_err(|status| Error::Kernel(KernelCallError::Kernel(status)))?;
+    execute(call).and_then(KernelCallSuccess::expect_source_observation).map_err(Error::Kernel)?;
+    let actual = shared::sealed_object::Observation::decode(&output).map_err(|_| Error::Body)?;
+    if actual.content != expected {
+        return Err(Error::Body);
+    }
+    Ok(())
+}
+
 pub(crate) unsafe fn acquire_source_with(
     expected: shared::sealed_object::ContentBinding,
     process_self: RawHandle,

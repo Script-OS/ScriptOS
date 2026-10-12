@@ -11,8 +11,18 @@ ContentBinding、seal generation 与原 cache/backing owner，使用原 generati
 ObjectAuthority；RawHandle 和观察 bytes 都不能重建引用。
 
 rights `1=Read` 表示持有不可变源对象的读取上限，不授权 writable mapping。
-范围和最大权限由原 ContentBinding 与实际 consumer 联合核验。当前对象本身
-没有公开业务 operation；生产者使用 [Package catalog v3](../service-protocols/package-catalog-v3.0.md) 的 AcquireSource；consumer 使用原 MM 协议。
+范围和最大权限由原 ContentBinding 与实际 consumer 联合核验。对象 intrinsic `ReadObservation=1` 读取原200B metadata；
+生产者使用 [Package catalog v3](../service-protocols/package-catalog-v3.0.md) 的 AcquireSource；consumer 使用原 MM 协议。
+
+ReadObservation 固定 Blocking、inline2 `(local_va, 200)`、finite deadline、无
+descriptor/attachment。实际持有者须有当前 READ grant，其 budget ceiling 覆盖完整
+ContentBinding 的 page_count；该检查不消耗 budget。exact generation、当前 grant
+deadline/clock/revocation、Sealed 且 live references 全部通过后，由当前 Running
+Thread/AS/SATP 的 bounded writable permit 同步 copyout 原 Observation。成功
+a1/a2/a3 为 `(200,0,0)`；调用 deadline 在当前时间达到时失效，grant ceiling
+继续沿原 inclusive 边界。失败可能已写入用户缓冲前缀，调用方须丢弃整个输出。
+任何结果均不增加或消费 Source 引用、keeper、residency 或费用。Observation bytes
+只作完整 binding 比较，不成为 Source authority；此操作不读取 sealed payload。
 
 Restrict/Duplicate 和 IPC Move/Delegate/Borrow 复用原 HandleTable 事务及当前对象
 状态。Closing 拒绝新使用、retain 与 transfer；已有引用仍按原 slot/generation

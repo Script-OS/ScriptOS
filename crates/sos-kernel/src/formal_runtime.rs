@@ -7795,10 +7795,7 @@ unsafe fn formal_handle_mm_capability_basic(
             if mm_current && !mm_armed
                 && request.target.decode().is_some_and(|parts| parts.kind == HandleType::Source) =>
         {
-            let table = unsafe { &mut *publication }
-                .exact_current_handles_mut(execution)
-                .unwrap_or_else(|_| formal_runtime_stop());
-            unsafe { FormalRuntime::dispatch_formal_source_meta(runtime, table, request) }
+            unsafe { dispatch_formal_source(runtime, publication, execution, request) }
                 .unwrap_or_else(formal_trap_failure)
         }
         _ => formal_trap_failure(KernelStatus::UnsupportedOperation),
@@ -8630,7 +8627,7 @@ unsafe fn formal_handle_ordinary_capability(
         },
         #[cfg(feature = "c4-memory-import")]
         (_, Some(HandleType::Source)) => unsafe {
-            formal_handle_ordinary_source_meta(
+            formal_handle_ordinary_source(
                 runtime, publication, execution, trapped_frame, continuation, request,
             )
         },
@@ -9271,10 +9268,29 @@ unsafe fn formal_handle_ordinary_buffer_close(
     return_formal_reply(runtime, execution, trapped_frame, continuation, result)
 }
 
+/// One Source route with the table borrow selected by the operation's actual effects.
+#[cfg(all(target_arch = "riscv64", feature = "c4-memory-import"))]
+unsafe fn dispatch_formal_source(
+    runtime: *mut FormalRuntime,
+    publication: *mut FormalPublicationState,
+    execution: &FormalFirstVuExecution,
+    request: shared::kernel_abi::CapInvokeRequest,
+) -> Result<shared::kernel_abi::TrapResultWords, KernelStatus> {
+    if request.control.operation() == shared::sealed_object::SOURCE_OPERATION_READ_OBSERVATION {
+        let table = unsafe { &*publication }.exact_current_handles(execution)
+            .unwrap_or_else(|_| formal_runtime_stop());
+        unsafe { FormalRuntime::dispatch_formal_source_observation(runtime, execution, table, request) }
+    } else {
+        let table = unsafe { &mut *publication }.exact_current_handles_mut(execution)
+            .unwrap_or_else(|_| formal_runtime_stop());
+        unsafe { FormalRuntime::dispatch_formal_source_meta(runtime, table, request) }
+    }
+}
+
 #[cfg(target_arch = "riscv64")]
 #[inline(never)]
 #[cfg(feature = "c4-memory-import")]
-unsafe fn formal_handle_ordinary_source_meta(
+unsafe fn formal_handle_ordinary_source(
     runtime: *mut FormalRuntime,
     publication: *mut FormalPublicationState,
     execution: &FormalFirstVuExecution,
@@ -9290,9 +9306,7 @@ unsafe fn formal_handle_ordinary_source_meta(
     };
     let result = match current {
         Ok(()) => {
-            let table = unsafe { &mut *publication }.exact_current_handles_mut(execution)
-                .unwrap_or_else(|_| formal_runtime_stop());
-            unsafe { FormalRuntime::dispatch_formal_source_meta(runtime, table, request) }
+            unsafe { dispatch_formal_source(runtime, publication, execution, request) }
                 .unwrap_or_else(formal_trap_failure)
         }
         Err(status) => formal_trap_failure(status),

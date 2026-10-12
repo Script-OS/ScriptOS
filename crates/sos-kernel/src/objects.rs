@@ -306,6 +306,32 @@ impl<
         self.sealed_objects.observation(id)
     }
 
+    /// Read the original sealed binding through an actual current holder. This is immutable:
+    /// no reference, reservation, residency or accounting state is created or consumed.
+    #[cfg(feature = "c4-memory-import")]
+    pub(crate) fn prepare_source_observation<const H: usize>(
+        &self,
+        table: &crate::capability::HandleTable<H>,
+        request: shared::kernel_abi::CapInvokeRequest,
+        now: Deadline,
+    ) -> Result<shared::sealed_object::Observation, KernelStatus> {
+        shared::sealed_object::validate_observation_request(request)?;
+        if request.deadline.clock_epoch != now.clock_epoch {
+            return Err(KernelStatus::ClockEpochMismatch);
+        }
+        if now.ticks >= request.deadline.ticks {
+            return Err(KernelStatus::DeadlineExceeded);
+        }
+        let required = Rights::from_bits(shared::sealed_object::SOURCE_RIGHT_READ);
+        let capability = table.resolve(request.target, HandleType::Source, required)?;
+        let id = SourceId::from_object(capability.object)?;
+        let observation = self.source_observation(id)?;
+        capability.grant.permits(
+            required, now, observation.content.page_count(), self.current_revocation(capability.object)?,
+        ).map_err(crate::capability::map_grant_use_error)?;
+        Ok(observation)
+    }
+
     #[cfg(feature = "c4-memory-import")]
     pub(crate) fn close_source_keeper(&mut self, keeper: PackageKeeper) -> bool {
         self.sealed_objects.close_keeper(keeper)
