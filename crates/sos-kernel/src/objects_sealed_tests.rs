@@ -703,6 +703,14 @@ fn source_seal_adopts_original_slot_once_and_table_close_preserves_cache_keeper(
         assert!(objects.sealed_objects.source(id).unwrap().keeper_reference);
         let published = table.snapshot_id();
         let calls = state.borrow().calls.len();
+        let sealed = snapshot(&objects.sealed_objects);
+        assert!(matches!(
+            objects.drive_source_cache(id, GatewayAction::Close, &mut resident, &mut gateway),
+            Err(WorkspaceMemoryExchangeFailure::NotSent(KernelStatus::WrongState))
+        ));
+        assert_eq!(snapshot(&objects.sealed_objects), sealed);
+        assert_eq!(table.snapshot_id(), published);
+        assert_eq!(state.borrow().calls.len(), calls);
         assert!(matches!(
             objects.seal_source_into(id, &mut table, grant, &mut resident, &mut gateway),
             Err(WorkspaceMemoryExchangeFailure::NotSent(
@@ -769,6 +777,25 @@ fn source_seal_adopts_original_slot_once_and_table_close_preserves_cache_keeper(
         assert!(objects.close_source_keeper(original.keeper));
         assert!(!objects.close_source_keeper(original.keeper));
         assert_eq!(objects.sealed_objects.source(id).unwrap().references, 1);
+        let waiting = snapshot(&objects.sealed_objects);
+        let held_table = table.snapshot_id();
+        let held_page = resident.cache_page(original.residency, 0).unwrap();
+        let held_backing = resident.cache_backing(original.residency, 0).unwrap();
+        for _ in 0..3 {
+            // Keeper closure revoked use, but the real consumer's typed Close still owns
+            // the remaining reference. Query's physical Close is a local wait, not fatal.
+            assert!(matches!(
+                objects.drive_source_cache(id, GatewayAction::Close, &mut resident, &mut gateway),
+                Err(WorkspaceMemoryExchangeFailure::NotSent(KernelStatus::WouldBlock))
+            ));
+            assert_eq!(snapshot(&objects.sealed_objects), waiting);
+            assert!(!objects.sealed_objects.source(id).unwrap().keeper_reference);
+            assert_eq!(table.snapshot_id(), held_table);
+            assert_eq!(resident.cache_page(original.residency, 0), Ok(held_page));
+            assert_eq!(resident.cache_backing(original.residency, 0), Ok(held_backing));
+            assert_eq!(state.borrow().calls.len(), calls);
+            assert!(objects.next_source_closure().is_none());
+        }
         assert!(objects.current_revocation(id.object()).is_err());
         let before = table.snapshot_id();
         for operation in [META_OPERATION_RESTRICT, META_OPERATION_DUPLICATE] {

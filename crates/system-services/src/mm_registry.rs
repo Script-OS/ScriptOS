@@ -2377,6 +2377,7 @@ mod tests {
     #[cfg(feature = "c4-memory-import")]
     #[test]
     fn source_background_queries_known_begin_write_and_sealed_until_ack() {
+        use shared::kernel_abi::KernelStatus;
         use shared::memory_service::{MmSourceFactoryRequest as Source, MmSourceFactoryState as State};
         use shared::memory_control_source::{MemoryControlSourceAction as Action, MemoryControlSourceObservation as Observation};
         use runtime_native::trap::{KernelCallError, KernelCallSuccess};
@@ -2404,16 +2405,44 @@ mod tests {
             }
             let charged = registry.layout(7).unwrap().memory_usage;
             assert_eq!(charged.resident_pages, initial.resident_pages + 1);
-            registry.progress_pending_source(|control| {
-                assert_eq!(control.action, Action::Query);
-                assert_eq!((control.reply, control.residency_operation, control.source_identity), (RawHandle::INVALID, operation, identity));
-                Err(KernelCallError::Kernel(shared::kernel_abi::KernelStatus::AuditUnavailable))
-            }).unwrap();
-            assert_eq!(registry.layout(7).unwrap().memory_usage, charged);
+            let allocation_ids = (registry.next_layout_operation, registry.next_memory_object_slot, registry.next_mapping_id);
+            let pending_sources = |registry: &MmBootRegistry<9, 9, 9>| registry.runtime_layouts.map(|slot| match slot {
+                MmRuntimeLayoutSlot::Source(operation) => Some(operation),
+                _ => None,
+            });
+            let journal = pending_sources(&registry);
+            for status in [KernelStatus::AuditUnavailable, KernelStatus::WouldBlock, KernelStatus::WouldBlock] {
+                registry.progress_pending_source(|control| {
+                    assert_eq!(control.action, Action::Query);
+                    assert_eq!((control.reply, control.residency_operation, control.source_identity), (RawHandle::INVALID, operation, identity));
+                    Err(KernelCallError::Kernel(status))
+                }).unwrap();
+                assert_eq!(pending_sources(&registry), journal);
+                assert_eq!(registry.layout(7).unwrap().memory_usage, charged);
+                assert_eq!((registry.next_layout_operation, registry.next_memory_object_slot, registry.next_mapping_id), allocation_ids);
+            }
             registry.progress_pending_source(|control| {
                 assert_eq!(control.action, Action::Query); Ok(observation(State::Closing, None))
             }).unwrap();
             assert_eq!(registry.layout(7).unwrap().memory_usage, charged);
+            let closing = pending_sources(&registry);
+            for _ in 0..3 {
+                registry.progress_pending_source(|control| {
+                    assert_eq!(control.action, Action::Query);
+                    assert_eq!((control.reply, control.residency_operation, control.source_identity), (RawHandle::INVALID, operation, identity));
+                    Err(KernelCallError::Kernel(KernelStatus::WouldBlock))
+                }).unwrap();
+                assert_eq!(pending_sources(&registry), closing);
+                assert_eq!(registry.layout(7).unwrap().memory_usage, charged);
+                assert_eq!((registry.next_layout_operation, registry.next_memory_object_slot, registry.next_mapping_id), allocation_ids);
+            }
+            assert_eq!(registry.progress_pending_source(|control| {
+                assert_eq!(control.action, Action::Query);
+                Err(KernelCallError::Kernel(KernelStatus::WrongState))
+            }), Err(KernelCallError::Kernel(KernelStatus::WrongState)));
+            assert_eq!(pending_sources(&registry), closing);
+            assert_eq!(registry.layout(7).unwrap().memory_usage, charged);
+            assert_eq!((registry.next_layout_operation, registry.next_memory_object_slot, registry.next_mapping_id), allocation_ids);
             registry.progress_pending_source(|control| {
                 if control.action == Action::Acknowledge { return Err(KernelCallError::Kernel(shared::kernel_abi::KernelStatus::WouldBlock)); }
                 assert_eq!(control.action, Action::Query); Ok(observation(State::Closed, None))

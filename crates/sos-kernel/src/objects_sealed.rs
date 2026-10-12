@@ -1044,8 +1044,12 @@ impl<const SOURCES: usize> SealedObjects<SOURCES> {
                 if source.phase == Phase::PhysicallyClosed {
                     return Ok(None);
                 }
-                if source.phase != Phase::Closing || source.references != 0 {
+                if source.phase != Phase::Closing {
                     return Err(NotSent(KernelStatus::WrongState));
+                }
+                // Keeper closure revokes new use; existing consumer references still drain.
+                if source.references != 0 {
+                    return Err(NotSent(KernelStatus::WouldBlock));
                 }
                 if let Err(error) = resolve_prepare_or_commit(
                     &mut source.cache_custody,

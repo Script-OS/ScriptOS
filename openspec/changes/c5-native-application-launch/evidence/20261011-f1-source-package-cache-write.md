@@ -808,3 +808,97 @@ logical bytes，Host cache清理569063605 bytes；保留原helper/native程序�
 `7ba55d20f1eef76f37be9a8e386f6165c9b76b306adad8e61f983f249bb920a9`。
 只关闭已登记的canonical九root有限Host子项；父caller、actual factory/custody/业务ACK、
 ordinary MM full input/Source payload/独立checker/AS与整机M1继续开放。
+
+
+### 2026-10-12：Source keeper Closing 引用等待修复注册
+
+沿原 `.3a` 继续审查，先确认并拆分物理关闭等待问题，未增加payload reader或ordinary
+MM operation。`production_runtime_source::dispatch`在Query/Closing调用原cache Close；
+`objects_sealed::drive`把非Closing与仍有引用合为NotSent(WrongState)。原factory mapper
+直接返回该状态，MM `progress_pending_source`不把WrongState视为瞬时结果，Receive会
+进入fatal。keeper退出后consumer/IPC escrow仍持有Source是正常custody，不能据此释放
+物理页或将MM失败。
+
+本片先登记，再让原真实Source publication/typed table引用测试覆盖中间等待。修复只
+拆开原Close门：非法phase仍WrongState；合法Closing且真实refs>0返回NotSent(WouldBlock)。
+现有MM等待白名单不扩大，原Source/RP/HS/业务owner不增加。反复poll前后必须核原
+Source/body/refs/keeper/custody、table与cache backing、HS calls不变，最后typed Close
+才可进入原Release/Abort/ACK，unknown仍保持实际owner。MM journal另核不退款、不重建
+identity、公平恢复以及WrongState仍向上返回。该Host/Native有限门不代签实际current-MM
+Query/Guest keeper death或完整物理/业务ACK，父caller/.3a/M1保持开放。
+
+权威约束来自 `native-abi-v16.0.md` 27–30、38–46：Closing 拒绝新使用、retain
+和 transfer，已有引用按原 slot/generation 排空；keeper 死亡只消费 keeper 引用，
+原 physical owner 必须等所有引用排空后才 Close/ACK。该文档为3584 bytes /
+`5c018ed23db316fd695d739667e30b95028237d49596b3c94d362983bb365119`。
+`package-catalog-v3.0.md` 38–46 要求存活 MM 有限轮转查询未结算 Building/Sealed，
+只有 Closed 观察返还一次业务费用、原 ACK 成功才退休；为12011 bytes /
+`0da3d6e9a6d4cc11b2fe7ac495a3a54d0d1e5d21b844f6ed642864c99e67257d`。
+本片落实现有约束，不修改接口或引入第二引用、费用、death owner。
+
+独立审查 v306 的 `source-query-closing-live-consumer-reference-fatal-review.json`
+为31030 bytes / `3673d726279cdbc42a56e51962e6e3972eef8bd883fb9bd5802caa0ddffe68a1`，
+确认 P1 的真实生产链并要求先登记该有限门。登记 receipt 为613 bytes /
+`9a6717720040ab6efbef3e6ccade441b14c56310a1f29554c58e72b425fd53f9`，
+产品源码当时未改。未修复 Host v1 在原实际 Source keeper 关闭且 refs1 的
+Close 断言失败：返回原 WrongState 而非 WouldBlock，1 failed/1360 filtered；
+receipt 为140995 bytes / `3c1dfe67a8b6180e47bc33a7622a6d3371bbef8c807ba2e33494803f674e0c4a`，
+669 文件、原工具及 Native101 编译输入前后稳定。该红例不代表实际 Guest 复现。
+
+
+### 2026-10-12：Source keeper Closing 引用等待有限验收候选
+
+原 Source Close 只将合法 Closing/live refs 拆为 NotSent(WouldBlock)；非 Closing
+仍是 WrongState，PhysicallyClosed 重放及 refs0 后的原 cache/virtual Close/ACK 不变。
+生产 MM/dispatcher、接口、profile、预算和 sort proof 无修改。原实际 Source 测试在
+Sealed 非法 Close 上核 WrongState 零效果，在实际 keeper Close/refs1 后三次 poll
+核 Source/body/keeper/business custody、typed table、RP/cache backing 与 HS calls 不变。
+最后实际 typed consumer Close 才使 refs0，原 unknown Release 和两个 HS ACK 继续运行。
+原 MM business fixture 对 known Building/Sealed、Closing 的 WouldBlock 核原完整 Source
+journal、allocation IDs 和 charges 不变，WrongState 仍上抛；已有两 Source 公平轮转、
+Closed 单次退款、unknown ACK 禁更高 Begin 与 known ACK 不重放同时通过。注入的业务
+response 不代签实际 keeper death、current-MM authority 或 HS/业务 ACK 联合。
+
+修复后 Host v2 两组 kernel 全过，但新 MM test 漏局部 KernelStatus import，编译失败；
+只补该 test-local import，未改原 harness 或失败 receipt。最终 fresh Host v3 为同669
+文件，default1140/0/4、formal1356/0/5、services c4 413/0/0，总2909/0/9、零过滤；
+包括六 canonical caller 回归。原工具、Native101 opaque Source stat、十 ELF 与三个
+公开编译输入前后稳定。receipt 为201006 bytes /
+`8a921be0ca7cebf7e86a70c7e29e033cefccab4c48f7747f9bdad7c5dd6cf104`，
+耗时245.451827917秒。
+
+fresh Native102 原 producer-v2 指向最终 Host v3，同669源，20calls/17实际programs、
+13 Native Stack-SP 全过；原 ABI16/toolchain/profile/signatures/budgets/stack/sort gates
+保持。receipt 为2317 bytes / `1881df004b02dc0c900e8d6089e78361ae9a968ad80d5d256072afc0ccb5cf44`，
+192.923524167秒。两侧原 kernel53 与各自原 LIMIT、bootstrap65344/65344≤65536、
+restore-prefix零帧和frame16负例、HS _start123552与13 adversarial tests全过。
+static receipt 为12958 bytes / `5dd97b47a296c002a348444b9c71b0d5074611af184399da0333cb3c198f6a25`。
+原 actual delivered kernel 完整 compiler layout 7146→7146、missing0/added0，仅归一
+source坐标；receipt 为349 bytes / `6d93f21028c6fa805efbdc06112df665a19300c15b23661b4567ad307e474969`。
+未执行的 Native102 producer-v1 是准备稿；没有失败后重跑旧执行记录。
+
+本轮结束的 Host 中间缓存清理629179098 logical bytes，所有.d、final compiled tests
+及v1/v2/v3实际exclusive执行程序、日志/receipt保留且保护清单稳定，receipt为413
+bytes / `adcabe2e5d81d9abd93b29ee0650786f69ee7c7a79f62c7d2b9e38ab8e95650e`。
+Native102 Cargo目录在root清理preflight前已不存在；该runner在写request/删除前失败，
+不计为root成功清理，也不归因于其它任务。复查17 delivered实际programs、17原final
+.d与原stack-plan实际程序/139输出均与compiler/proof原bytes/hash相等。原Cargo的68个
+proof compiler inputs现缺失，记录已执行终态证明与当前缓存保留的边界，未重跑/改写
+成功证明。保全观察receipt为540 bytes /
+`0911a11dd8dc24b1f22ae31853d03ecce531d6e447bfa01e8fc651d04513c4ea`。
+Source/raw只做stat，签名key与其它项目未触碰。候选等待独立最终审查，父实际Guest
+keeper death/current-MM Query/consumer drain/physical/refund/business ACK、caller/all
+Sources、ordinary MM full input/3a/M1继续开放。
+
+
+独立最终 v307 `source-keeper-closing-live-reference-wait-fix-acceptance-review.json`
+为55901 bytes / `be5a5b86a9a0e3634cee6fbfe667b737f76766139a05e1d74871f70352afb3ef`，
+经exclusive create/fsync和完整same-FD双读回，结果为
+`ACCEPTED_FINITE_SOURCE_CLOSING_LIVE_REFERENCE_WAIT_FIX`。它独立核验原产品唯一
+四行split、actual Source中间态红例/三次等待/最后typed Close、MM fixture持账/严格
+WrongState/fairness、最终三组完整Host与同669源Native102原预算/layout。历史mutable
+Cargo executable不能代替旧红例实际retained执行程序；68个已缺Cargo中间input仅为
+已记录的当前保留边界，不声称重建、root成功清理或当前全部原compiler输入仍在。
+仅关闭 tasks66 的有限错误分类门；caller63、.3a58、unknown producer77、keeper
+terminal78及普通MM/M1继续开放。后续Source payload reader先按原spec审查和登记，
+不混入这五路径修复。最终严格文档gate与精确scope commit/push由独立receipt记录。
