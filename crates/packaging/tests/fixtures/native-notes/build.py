@@ -34,7 +34,7 @@ def main():
     abi[128:160] = b"\x99" * 32
     abi[160:192] = b"\xaa" * 32
     abi[192:224] = bytes.fromhex("e55812ebbbc1019d40bbbe0b2f13b331dca47b45c2a04c684bd5749fb0887684")
-    abi[224:256] = bytes.fromhex("dec414239f59a1ee12459d5512cf4c91f12b1e1248f0eeb438dc7f3a90aa51cd")
+    abi[224:256] = bytes.fromhex("ebbd52a281be4671003699a3b61e04637ea14c49e15d45aee21cca63868e61cd")
     (output / "abi.bin").write_bytes(abi)
     (output / "imports.bin").write_bytes(imports)
     (output / "carrier.S").write_text('''

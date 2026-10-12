@@ -35,6 +35,11 @@
 修复原core并独立验收提交，再恢复已保存的joint7；范围与回执见
 [集合审计](evidence/20261012-graph-provenance-set.md)。完整F1/F2和M1继续开放。
 
+完整packaging门另发现的声明carrier服务摘要失配，按原tasks6.4独立修复原
+producer/公开夹具并恢复完整Host；不修改生产validator或混入joint7，见
+[夹具修复](evidence/20261012-native-notes-service-digest-fixture.md)。原LLVM重建及完整packaging429/0/26通过，
+v331有限接纳，6.4按夹具范围完成；普通MM/M1继续开放。
+
 ### F1 — 普通launch共同规格与SYSTEM授权
 
 | 项目 | 合同 |

@@ -1,9 +1,11 @@
 # Native note carrier
 
-Current fixture production: ABI17, 2026-10-12. Original producer executions returned RC0; no guest was run. The paired equality covers the content corpus's 14 self artifacts and two source records. See [rebuild record](../native-provenance/rebuild-20261012-abi17.md).
+Current fixture production: ABI17, 2026-10-12, including the independent service-digest correction below. The earlier ABI17 corpus production and its paired equality for 14 self artifacts and two source records are retained in the [rebuild record](../native-provenance/rebuild-20261012-abi17.md).
 
 These are real LLVM 23.1.1 RV64 ET_DYN link outputs for the header/PT_NOTE stage.
 The KernelABIRevision is 17 and StartupDataRevision is 2. This carrier was rebuilt on 2026-10-12 with the independent literal in `build.py`.
+The service-requirements note now uses the canonical empty 24-byte `SOSSREQ1` table digest `ebbd52a281be4671003699a3b61e04637ea14c49e15d45aee21cca63868e61cd`, independently derived by the existing Shared encoder/parser and Native service digest function. The earlier producer accidentally used the unrelated 505-byte platform Requirement v4 digest. This correction rebuilds both carriers with the original LLVM producer; only that 32-byte note field changes. No guest was run.
+
 They contain a single `ret`, deliberately opaque profile markers, and empty
 imports/service requirements. They are not SDK applications, valid startup
 implementations, promoted packages, or provider-closure evidence.
@@ -27,5 +29,5 @@ first file retains section headers. Raw ObjectHash necessarily differs.
 
 | file | bytes | SHA256 |
 | --- | ---: | --- |
-| carrier-no-sections.elf | 1249 | `4d22da17f1ac2a5262ade4b927e3d21139f4285fe8c3364af1a591642fb982f9` |
-| carrier.elf | 2680 | `2b0a84f8d6e952cb1c8797edfb80cc09ccfd823779d8938ba4948700613a528d` |
+| carrier-no-sections.elf | 1249 | `cf38b63a9d112a881ee7a5d416db37b769c52f7ca0b2d1c53c2f3ea079115c9a` |
+| carrier.elf | 2680 | `90d2b6f7aa39d46969c758ca4c903c9e8abb7ef5b8dd05ba18d23e5305573973` |
