@@ -38,7 +38,10 @@ use crate::invocation::{
     ReplyAuthority, INVOCATION_CANCEL, INVOCATION_TAKE_RESULT, INVOCATION_TERMINAL,
     INVOCATION_WAIT,
 };
-use crate::lifecycle::{CallerIdentityAccess, SealedCaller};
+use crate::lifecycle::{
+    CallerIdentityAccess, OrdinaryStartPermitRequestTerminal, PreparedOrdinaryStartPermitMove,
+    SealedCaller,
+};
 use crate::reply::{ReplyArena, REPLY_DELEGATE, REPLY_USE};
 use crate::wait::{
     CancelCause, PreparedReadinessBatch, ThreadKey, WaitCommit, WaitCore, WaitId, WaitObjectAccess,
@@ -734,6 +737,63 @@ fn preview_bounded_request_attachments<O: ObjectAccess, const H: usize>(
     Ok(count)
 }
 
+/// The typed PM entrypoint selects this operation-local mode; generic Receive never admits
+/// a zero-observation StartPermit through its ordinary grant-use preview.
+fn bounded_request_attachments_for_receive<const H: usize>(
+    table: &HandleTable<H>, invocation: ObjectRef, request: InvocationRequest,
+    publication: EndpointPublication, bulk: Option<ObjectRef>,
+    disposition: BulkTerminalDisposition, ordinary_start_permit: bool,
+) -> Result<BoundedRequestAttachments, KernelStatus> {
+    if !ordinary_start_permit {
+        return bounded_request_attachments(table, invocation, request, publication, bulk, disposition);
+    }
+    if !ordinary_start_permit_request_schema(publication, request)
+        || bulk.is_some() || disposition != BulkTerminalDisposition::NoBulk
+    { return Err(KernelStatus::UnsupportedOperation); }
+    let release = preflight_release_request_attachments(table, invocation)?;
+    let custody = crate::capability::prepare_release_ordinary_start_permit_request_attachments(
+        table, &release)?.ok_or(KernelStatus::StalePermit)?;
+    let handle = crate::capability::preview_ordinary_start_permit_request_attachment(table, &custody)?;
+    Ok(BoundedRequestAttachments { count: 1, control: None, second: Some((handle, 0)), ordinary: false })
+}
+
+fn preview_bounded_request_attachments_for_receive<O: ObjectAccess, const H: usize>(
+    table: &HandleTable<H>, objects: &O, invocation: ObjectRef,
+    shape: &BoundedRequestAttachments, handles: &mut [RawHandle], now: Deadline,
+    ordinary_start_permit: bool,
+) -> Result<usize, KernelStatus> {
+    if !ordinary_start_permit {
+        return preview_bounded_request_attachments(table, objects, invocation, shape, handles, now);
+    }
+    let release = preflight_release_request_attachments(table, invocation)?;
+    let custody = crate::capability::prepare_release_ordinary_start_permit_request_attachments(
+        table, &release)?.ok_or(KernelStatus::StalePermit)?;
+    let handle = crate::capability::preview_ordinary_start_permit_request_attachment(table, &custody)?;
+    if shape.count != 1 || shape.control.is_some() || shape.second != Some((handle, 0))
+        || handles.is_empty()
+    { return Err(KernelStatus::StalePermit); }
+    handles[0] = handle;
+    Ok(1)
+}
+
+fn validate_ordinary_start_permit_receive_context(
+    publication: EndpointPublication, request: InvocationRequest, context: CallContext,
+    audit: InvocationAuditBinding, caller: ObjectRef, provider: ObjectRef,
+    expects_reply: bool, disposition: BulkTerminalDisposition,
+) -> Result<(), KernelStatus> {
+    if !ordinary_start_permit_request_schema(publication, request)
+        || audit.mode != InvokeMode::Start || !expects_reply
+        || audit.interface_id != publication.interface_id
+        || audit.interface_revision != publication.interface_revision
+        || audit.operation_set_id != publication.operation_set_id
+        || audit.provider_identity.process != provider || caller == provider
+        || context.origin != context.current_sender || context.current_sender.process != caller
+        || context.delegation.depth != 0 || context.delegation.parent_call.is_some()
+        || disposition != BulkTerminalDisposition::NoBulk
+    { return Err(KernelStatus::UnsupportedOperation); }
+    Ok(())
+}
+
 struct NoopReceiveEnvelopeSink;
 
 impl ReceiveEnvelopeSink for NoopReceiveEnvelopeSink {
@@ -865,6 +925,26 @@ pub(crate) struct PreparedBoundedReceive<
 impl<const PREFIX: usize, const EVENTS: usize, const THREADS: usize>
     PreparedBoundedReceive<PREFIX, EVENTS, THREADS>
 {
+
+    pub(crate) fn request_releases(
+        &self,
+    ) -> impl Iterator<Item = (usize, &PreparedRequestAttachmentRelease)> + '_ {
+        self.request_releases[..self.terminal_count].iter().enumerate()
+            .filter_map(|(index, release)| release.as_ref().map(|release| (index, release)))
+    }
+
+    pub(crate) fn request_terminal_status(&self, index: usize) -> KernelStatus {
+        assert!(index < self.terminal_count);
+        self.terminals[index].as_ref()
+            .expect("prepared terminal prefix is occupied").result().transport
+    }
+
+    /// The caller must finish all joint revalidation before taking any prefix plan.
+    pub(crate) fn take_request_release(&mut self, index: usize) -> Option<PreparedRequestAttachmentRelease> {
+        assert!(index < self.terminal_count);
+        assert!(self.terminals[index].is_some());
+        self.request_releases[index].take()
+    }
     pub(crate) fn outcome(&self) -> PreparedBoundedReceiveOutcome {
         if let Some((invocation, cause, status)) = self.bulk_terminal {
             return PreparedBoundedReceiveOutcome::NeedsBulkTerminal {
@@ -1028,6 +1108,18 @@ pub(crate) struct PreparedReplyAttempt<const THREADS: usize> {
 }
 
 impl<const THREADS: usize> PreparedReplyAttempt<THREADS> {
+
+    /// Borrow the original request-scope plan before the joint terminal revalidation.
+    pub(crate) fn request_release(&self) -> Option<&PreparedRequestAttachmentRelease> {
+        self.request_release.as_ref()
+    }
+
+    /// Only the outer typed lifecycle composite may consume this plan after every
+    /// joint recheck and before the original IPC preterminal tail.
+    pub(crate) fn take_request_release(&mut self) -> Option<PreparedRequestAttachmentRelease> {
+        assert!(!self.preterminal_committed);
+        self.request_release.take()
+    }
     pub(crate) const fn invocation(&self) -> ObjectRef {
         self.invocation
     }
@@ -1073,6 +1165,18 @@ pub(crate) struct PreparedCancelAttempt<const THREADS: usize> {
 }
 
 impl<const THREADS: usize> PreparedCancelAttempt<THREADS> {
+
+    /// Borrow the original request-scope plan before the joint terminal revalidation.
+    pub(crate) fn request_release(&self) -> Option<&PreparedRequestAttachmentRelease> {
+        self.request_release.as_ref()
+    }
+
+    /// Only the outer typed lifecycle composite may consume this plan after every
+    /// joint recheck and before the original IPC preterminal tail.
+    pub(crate) fn take_request_release(&mut self) -> Option<PreparedRequestAttachmentRelease> {
+        assert!(!self.preterminal_committed);
+        self.request_release.take()
+    }
     pub(crate) const fn invocation(&self) -> ObjectRef {
         self.invocation
     }
@@ -1101,6 +1205,18 @@ pub(crate) struct PreparedTransportTerminalAttempt<const THREADS: usize> {
 }
 
 impl<const THREADS: usize> PreparedTransportTerminalAttempt<THREADS> {
+
+    /// Borrow the original request-scope plan before the joint terminal revalidation.
+    pub(crate) fn request_release(&self) -> Option<&PreparedRequestAttachmentRelease> {
+        self.request_release.as_ref()
+    }
+
+    /// Only the outer typed lifecycle composite may consume this plan after every
+    /// joint recheck and before the original IPC preterminal tail.
+    pub(crate) fn take_request_release(&mut self) -> Option<PreparedRequestAttachmentRelease> {
+        assert!(!self.preterminal_committed);
+        self.request_release.take()
+    }
     pub(crate) const fn invocation(&self) -> ObjectRef {
         self.invocation
     }
@@ -1131,6 +1247,18 @@ pub(crate) struct PreparedProviderDeadAttempt<const THREADS: usize> {
 }
 
 impl<const THREADS: usize> PreparedProviderDeadAttempt<THREADS> {
+
+    /// Borrow the original request-scope plan before the joint terminal revalidation.
+    pub(crate) fn request_release(&self) -> Option<&PreparedRequestAttachmentRelease> {
+        self.request_release.as_ref()
+    }
+
+    /// Only the outer typed lifecycle composite may consume this plan after every
+    /// joint recheck and before the original IPC preterminal tail.
+    pub(crate) fn take_request_release(&mut self) -> Option<PreparedRequestAttachmentRelease> {
+        assert!(!self.preterminal_committed);
+        self.request_release.take()
+    }
     pub(crate) const fn invocation(&self) -> ObjectRef {
         self.invocation
     }
@@ -1448,6 +1576,59 @@ impl<
                 identities,
                 request,
                 now,
+                None,
+                &mut created,
+                audit_failure,
+                output,
+            ) {
+            Ok(()) => Ok(()),
+            Err(status) => {
+                if let Some(token) = created {
+                    self.abort_created_caller_invocation(
+                        caller_table,
+                        provider_table,
+                        external_objects,
+                        token,
+                    );
+                }
+                Err(status)
+            }
+        }
+    }
+
+    /// Lifecycle-proof gated ordinary PM Start; the Invocation is still allocated by the original core.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) unsafe fn prepare_ordinary_start_permit_invoke_start_into<
+        P: InterfacePolicyAccess,
+        O: ObjectAccess,
+        I: CallerIdentityAccess,
+        const CALLER_HANDLES: usize,
+        const PROVIDER_HANDLES: usize,
+    >(
+        &mut self,
+        caller_table: &mut HandleTable<CALLER_HANDLES>,
+        provider_table: &mut InvocationPeerTable<'_, PROVIDER_HANDLES>,
+        external_objects: &mut O,
+        policy: &P,
+        identities: &I,
+        request: InvokeStartRequest,
+        now: Deadline,
+        proof: &PreparedOrdinaryStartPermitMove,
+        audit_failure: &mut Option<AuditCapacityFailure>,
+        output: *mut PreparedInvokeStart<THREADS>,
+    ) -> Result<(), KernelStatus> {
+        *audit_failure = None;
+        let mut created = None;
+        match self
+            .prepare_invoke_start_live_into::<P, O, I, CALLER_HANDLES, PROVIDER_HANDLES, false>(
+                caller_table,
+                provider_table,
+                external_objects,
+                policy,
+                identities,
+                request,
+                now,
+                Some(proof),
                 &mut created,
                 audit_failure,
                 output,
@@ -1507,6 +1688,7 @@ impl<
                 identities,
                 request,
                 now,
+                None,
                 &mut created,
                 audit_failure,
                 output,
@@ -1546,6 +1728,7 @@ impl<
         identities: &I,
         request: InvokeStartRequest,
         now: Deadline,
+        ordinary_start_permit: Option<&PreparedOrdinaryStartPermitMove>,
         created: &mut Option<CreatedCallerAbort>,
         audit_failure: &mut Option<AuditCapacityFailure>,
         output: *mut PreparedInvokeStart<THREADS>,
@@ -1598,6 +1781,7 @@ impl<
             InvokeMode::Start,
             true,
             Some(BULK),
+            ordinary_start_permit,
             created,
             audit_failure,
             core::ptr::addr_of_mut!((*output).caller),
@@ -1606,7 +1790,9 @@ impl<
         // remaining outer fields are still unpublished, and any later error uses `created` to
         // abort the invisible Invocation without observing or dropping this partial token.
         let caller = unsafe { &*core::ptr::addr_of!((*output).caller) };
-        let shape = if BULK { validate_bulk_start_prepared(caller) }
+        let shape = if let Some(proof) = ordinary_start_permit {
+            validate_ordinary_start_permit_prepared(caller, proof)
+        } else if BULK { validate_bulk_start_prepared(caller) }
             else { validate_control_start_prepared(caller) };
         shape.map_err(|error| {
             *created = Some(CreatedCallerAbort::from_prepared(caller));
@@ -1858,6 +2044,47 @@ impl<
             prepared,
             prepared.caller.now,
         )
+    }
+
+    pub(crate) fn revalidate_prepared_ordinary_start_permit_invoke_start<
+        const CALLER_HANDLES: usize,
+        const PROVIDER_HANDLES: usize,
+    >(
+        &mut self,
+        caller_table: &HandleTable<CALLER_HANDLES>,
+        provider_table: &InvocationPeerTable<'_, PROVIDER_HANDLES>,
+        prepared: &PreparedInvokeStart<THREADS>,
+        proof: &PreparedOrdinaryStartPermitMove,
+    ) -> Result<(), KernelStatus> {
+        validate_ordinary_start_permit_prepared(&prepared.caller, proof)?;
+        if !ordinary_start_permit_request_schema(prepared.route.publication, prepared.request) {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let InvocationPeerTable::Distinct(provider) = provider_table else {
+            return Err(KernelStatus::OperationDenied);
+        };
+        crate::capability::revalidate_ordinary_start_permit_request_attachments(
+            caller_table, *provider, prepared.invocation(), prepared.caller.endpoint(), proof)?;
+        self.revalidate_prepared_invoke_start_mode::<CALLER_HANDLES, PROVIDER_HANDLES, false>(
+            caller_table, provider_table, prepared, prepared.caller.now)
+    }
+
+    /// The same visibility tail as generic Start, after both typed and original core fences.
+    pub(crate) unsafe fn commit_prepared_ordinary_start_permit_invoke_start_in_place<
+        const CALLER_HANDLES: usize,
+        const PROVIDER_HANDLES: usize,
+    >(
+        &mut self,
+        caller_table: &mut HandleTable<CALLER_HANDLES>,
+        provider_table: &mut InvocationPeerTable<'_, PROVIDER_HANDLES>,
+        proof: &PreparedOrdinaryStartPermitMove,
+        prepared: *mut PreparedInvokeStart<THREADS>,
+        output: *mut InvokeStartResult<THREADS>,
+    ) {
+        self.revalidate_prepared_ordinary_start_permit_invoke_start(
+            caller_table, provider_table, &*prepared, proof)
+            .expect("typed ordinary Start remains exact before the original visibility tail");
+        self.commit_prepared_invoke_start_visibility_tail(caller_table, provider_table, prepared, output);
     }
 
     /// Bulk Start revalidation retains the generic endpoint/request/context checks and additionally
@@ -2735,6 +2962,7 @@ impl<
                 mode,
                 expects_reply,
                 None,
+                None,
                 &mut created,
                 &mut None,
                 output.as_mut_ptr(),
@@ -2786,6 +3014,7 @@ impl<
         mode: InvokeMode,
         expects_reply: bool,
         required_bulk: Option<bool>,
+        ordinary_start_permit: Option<&PreparedOrdinaryStartPermitMove>,
         created: &mut Option<CreatedCallerAbort>,
         audit_failure: &mut Option<AuditCapacityFailure>,
         output: *mut PreparedCallerInvocation,
@@ -2902,6 +3131,28 @@ impl<
             return Err(KernelStatus::StalePermit);
         }
         let policy_decision = policy_authorization.decision;
+        if let Some(proof) = ordinary_start_permit {
+            if required_bulk != Some(false) || !STAGE_ATTACHMENTS || !expects_reply
+                || mode != InvokeMode::Start || call_kind != InvocationCallKind::Own
+                || context_handle.is_some() || request.caller != proof.assembler()
+                || endpoint_capability.object != proof.destination()
+                || route.provider == request.caller
+                || !matches!(&*provider_table, InvocationPeerTable::Distinct(_))
+                || policy_decision.bulk_terminal_disposition != BulkTerminalDisposition::NoBulk
+                || !ordinary_start_permit_request_schema(route.publication, immutable_request)
+                || caller_table.snapshot_id() != proof.source_table_snapshot()
+                || attachments.len() != 1
+                || attachments[0].mode != shared::kernel_abi::TransferMode::Move
+                || attachments[0].source != proof.source_handle()
+                || attachments[0].requested != GrantBounds::new(Rights::NONE, Deadline::new(0, 0), 0, 0)
+            { return Err(KernelStatus::InvalidDescriptor); }
+            let permit = caller_table.resolve(proof.source_handle(), HandleType::StartPermit, Rights::NONE)?;
+            if permit.object != proof.permit() || permit.is_borrowed()
+                || permit.grant != GrantCeiling::new(
+                    GrantBounds::new(Rights::NONE, Deadline::new(0, 0), 0, 0),
+                    RevocationStamp::new(0, 0))
+            { return Err(KernelStatus::StalePermit); }
+        }
         if let Some(bulk) = required_bulk {
             let is_bulk = policy_decision.bulk_terminal_disposition != BulkTerminalDisposition::NoBulk;
             let ordinary_move = immutable_request.operation == shared::memory_service::MM_SYSTEM_MEMORY_OPERATION_ORDINARY_BEGIN
@@ -2914,7 +3165,7 @@ impl<
                 || attachments[1].source.decode().is_none_or(|p|p.kind!=HandleType::Source)) {
                 return Err(KernelStatus::InvalidDescriptor);
             }
-            if !bulk && !attachments.is_empty() {
+            if !bulk && !attachments.is_empty() && ordinary_start_permit.is_none() {
                 let transfer = &attachments[0];
                 if transfer.mode != shared::kernel_abi::TransferMode::Borrow
                     || transfer.requested.rights != crate::capability::BUFFER_READ
@@ -3089,14 +3340,19 @@ impl<
         });
 
         if STAGE_ATTACHMENTS && !attachments.is_empty() {
-            self.prepare_caller_stage_request_attachments(
-                caller_table,
-                provider_table,
-                external_objects,
-                attachments,
-                invocation,
-                now,
-            )?;
+            if let Some(proof) = ordinary_start_permit {
+                let InvocationPeerTable::Distinct(provider) = provider_table else {
+                    return Err(KernelStatus::OperationDenied);
+                };
+                let count = crate::capability::prepare_ordinary_start_permit_request_attachments(
+                    caller_table, *provider, attachments, invocation, endpoint_capability.object,
+                    proof, external_objects, now)?;
+                assert_eq!(count, 1, "typed ordinary request staging fixes exactly one reservation");
+            } else {
+                self.prepare_caller_stage_request_attachments(
+                    caller_table, provider_table, external_objects, attachments, invocation, now,
+                )?;
+            }
             if let Some(token) = created.as_mut() {
                 token.attachment_count = attachments.len();
             }
@@ -3500,6 +3756,49 @@ impl<
         reply_revocation: RevocationStamp,
         output: *mut PreparedBoundedReceive<PREFIX, EVENTS, THREADS>,
     ) -> Result<(), KernelStatus> {
+        self.prepare_bounded_receive_mode_into(
+            provider_table, external_objects, endpoint_handle, provider, now,
+            reply_revocation, output, false,
+        )
+    }
+
+    pub(crate) unsafe fn prepare_ordinary_start_permit_bounded_receive_into<
+        O: ObjectAccess,
+        const HANDLES: usize,
+        const PREFIX: usize,
+        const EVENTS: usize,
+    >(
+        &mut self,
+        provider_table: &HandleTable<HANDLES>,
+        external_objects: &O,
+        endpoint_handle: RawHandle,
+        provider: ObjectRef,
+        now: Deadline,
+        reply_revocation: RevocationStamp,
+        output: *mut PreparedBoundedReceive<PREFIX, EVENTS, THREADS>,
+    ) -> Result<(), KernelStatus> {
+        self.prepare_bounded_receive_mode_into(
+            provider_table, external_objects, endpoint_handle, provider, now,
+            reply_revocation, output, true,
+        )
+    }
+
+    unsafe fn prepare_bounded_receive_mode_into<
+        O: ObjectAccess,
+        const HANDLES: usize,
+        const PREFIX: usize,
+        const EVENTS: usize,
+    >(
+        &mut self,
+        provider_table: &HandleTable<HANDLES>,
+        external_objects: &O,
+        endpoint_handle: RawHandle,
+        provider: ObjectRef,
+        now: Deadline,
+        reply_revocation: RevocationStamp,
+        output: *mut PreparedBoundedReceive<PREFIX, EVENTS, THREADS>,
+        ordinary_start_permit: bool,
+    ) -> Result<(), KernelStatus> {
         validate_process(provider)?;
         let endpoint_capability =
             *provider_table.resolve(endpoint_handle, HandleType::Endpoint, ENDPOINT_RECEIVE)?;
@@ -3515,6 +3814,11 @@ impl<
         if route.provider != provider {
             return Err(KernelStatus::OperationDenied);
         }
+
+        if ordinary_start_permit && (route.publication.interface_id != shared::process_service::INTERFACE_ID
+            || route.publication.interface_revision != shared::process_service::INTERFACE_REVISION
+            || route.publication.operation_set_id != shared::process_service::OPERATION_SET_ID)
+        { return Err(KernelStatus::UnsupportedOperation); }
 
         let endpoint = EndpointAuthority::new(self.endpoints, self.waits)
             .preflight_receive_prefix::<PREFIX>(
@@ -3625,7 +3929,12 @@ impl<
             if !expects_reply || context.delegation.depth != 0 {
                 return Err(KernelStatus::UnsupportedOperation);
             }
-            let shape=bounded_request_attachments(provider_table,invocation,request,route.publication,bulk,bulk_disposition)?;
+            if ordinary_start_permit {
+                validate_ordinary_start_permit_receive_context(route.publication, request, context,
+                    InvocationAuthority::new(self.invocations, self.waits).audit_binding(invocation)?,
+                    binding.caller, provider, expects_reply, bulk_disposition)?;
+            }
+            let shape=bounded_request_attachments_for_receive(provider_table,invocation,request,route.publication,bulk,bulk_disposition,ordinary_start_permit)?;
             match InvocationAuthority::new(self.invocations, self.waits)
                 .prepare_expire_if_due(invocation, now)
             {
@@ -3650,7 +3959,7 @@ impl<
                 }
                 Err(KernelStatus::WouldBlock) => {
                     if shape.count!=0 {
-                        match preview_bounded_request_attachments(provider_table,external_objects,invocation,&shape,attachments,now) {
+                        match preview_bounded_request_attachments_for_receive(provider_table,external_objects,invocation,&shape,attachments,now,ordinary_start_permit) {
                             Ok(_)=>{*bulk_buffer=bulk;}
                             Err(status)=>{
                                 if let Some(buffer)=bulk {
@@ -3783,7 +4092,58 @@ impl<
         external_objects: &O,
         prepared: &PreparedBoundedReceive<PREFIX, EVENTS, THREADS>,
     ) -> Result<(), KernelStatus> {
-        if provider_table.snapshot_id() != prepared.provider_table_snapshot {
+        self.revalidate_bounded_receive_mode(provider_table, external_objects, prepared, None)
+    }
+
+    pub(crate) fn revalidate_ordinary_start_permit_bounded_receive<
+        O: ObjectAccess,
+        const HANDLES: usize,
+        const PREFIX: usize,
+        const EVENTS: usize,
+    >(
+        &mut self,
+        provider_table: &HandleTable<HANDLES>,
+        external_objects: &O,
+        prepared: &PreparedBoundedReceive<PREFIX, EVENTS, THREADS>,
+        receipts: &[Option<OrdinaryStartPermitRequestTerminal>],
+    ) -> Result<(), KernelStatus> {
+        self.revalidate_bounded_receive_mode(provider_table, external_objects, prepared, Some(receipts))
+    }
+
+    fn revalidate_bounded_receive_mode<
+        O: ObjectAccess,
+        const HANDLES: usize,
+        const PREFIX: usize,
+        const EVENTS: usize,
+    >(
+        &mut self,
+        provider_table: &HandleTable<HANDLES>,
+        external_objects: &O,
+        prepared: &PreparedBoundedReceive<PREFIX, EVENTS, THREADS>,
+        receipts: Option<&[Option<OrdinaryStartPermitRequestTerminal>]>,
+    ) -> Result<(), KernelStatus> {
+        let ordinary_start_permit = receipts.is_some();
+        let mut expected_snapshot = prepared.provider_table_snapshot;
+        if let Some(receipts) = receipts {
+            if receipts.len() != PREFIX || receipts[prepared.terminal_count..].iter().any(Option::is_some) {
+                return Err(KernelStatus::StalePermit);
+            }
+            for (index, receipt) in receipts[..prepared.terminal_count].iter().enumerate() {
+                let terminal = prepared.terminals[index].as_ref().ok_or(KernelStatus::StalePermit)?;
+                match (prepared.request_releases[index].as_ref(), receipt.as_ref()) {
+                    (Some(_), None) => {},
+                    (None, Some(receipt)) if receipt.invocation() == terminal.object()
+                        && receipt.status() == terminal.result().transport => {
+                        if receipts[..index].iter().flatten().any(|prior| prior.invocation() == receipt.invocation()) {
+                            return Err(KernelStatus::StalePermit);
+                        }
+                        expected_snapshot = receipt.provider_snapshot_after();
+                    },
+                    _ => return Err(KernelStatus::StalePermit),
+                }
+            }
+        }
+        if provider_table.snapshot_id() != expected_snapshot {
             return Err(KernelStatus::StalePermit);
         }
         let endpoint_capability = *provider_table
@@ -3813,8 +4173,15 @@ impl<
         {
             return Err(KernelStatus::StalePermit);
         }
+        if ordinary_start_permit && (route.publication.interface_id != shared::process_service::INTERFACE_ID
+            || route.publication.interface_revision != shared::process_service::INTERFACE_REVISION
+            || route.publication.operation_set_id != shared::process_service::OPERATION_SET_ID)
+        { return Err(KernelStatus::StalePermit); }
         EndpointAuthority::new(self.endpoints, self.waits)
             .revalidate_receive_prefix_snapshot(&prepared.endpoint)?;
+        if ordinary_start_permit && (prepared.bulk_terminal.is_some() || prepared.bulk_buffer.is_some()) {
+            return Err(KernelStatus::StalePermit);
+        }
         if let Some((invocation, cause, status)) = prepared.bulk_terminal {
             if prepared.endpoint.entries() != [Some(invocation)]
                 || prepared.delivery.is_some()
@@ -3897,22 +4264,40 @@ impl<
         for (index, terminal) in prepared.terminals[..prepared.terminal_count].iter().enumerate() {
             let terminal = terminal.as_ref().ok_or(KernelStatus::StalePermit)?;
             let authority = InvocationAuthority::new(self.invocations, self.waits);
+            let receipt = receipts.and_then(|receipts| receipts[index].as_ref());
+            if ordinary_start_permit {
+                let binding = authority.reply_binding(terminal.object())?;
+                if binding.authority.provider != prepared.endpoint.provider()
+                    || binding.authority.endpoint != prepared.endpoint.endpoint()
+                    || binding.authority.endpoint_epoch != prepared.endpoint.endpoint_epoch()
+                { return Err(KernelStatus::StalePermit); }
+                validate_ordinary_start_permit_receive_context(route.publication,
+                    authority.request(terminal.object())?, authority.call_context(terminal.object())?,
+                    authority.audit_binding(terminal.object())?, binding.caller,
+                    prepared.endpoint.provider(), authority.expects_reply(terminal.object())?,
+                    authority.bulk_terminal_disposition(terminal.object())?)?;
+            }
             match terminal.cause() {
                 crate::invocation::InvocationTerminalCause::Deadline => {
                     authority.revalidate_receive_deadline_terminal_snapshot_before_joint(terminal, prepared.now)?;
                 }
                 crate::invocation::InvocationTerminalCause::TransportFailure => {
                     authority.revalidate_transport_failure_terminal_snapshot_before_joint(terminal, terminal.result().transport, prepared.now)?;
-                    let shape=bounded_request_attachments(provider_table,terminal.object(),authority.request(terminal.object())?,route.publication,None,authority.bulk_terminal_disposition(terminal.object())?)?;
-                    let mut handles = [RawHandle::INVALID; MAX_HANDLE_ATTACHMENTS as usize];
-                    let preview=preview_bounded_request_attachments(provider_table,external_objects,terminal.object(),&shape,&mut handles,prepared.now);
-                    if preview != Err(terminal.result().transport) {
-                        return Err(KernelStatus::StalePermit);
+                    // A consumed typed reservation cannot be previewed again. Its opaque
+                    // lifecycle terminal receipt binds that exact failure; all IPC snapshots
+                    // are still revalidated above and below this reservation-only exception.
+                    if receipt.is_none() {
+                        let shape=bounded_request_attachments_for_receive(provider_table,terminal.object(),authority.request(terminal.object())?,route.publication,None,authority.bulk_terminal_disposition(terminal.object())?,ordinary_start_permit)?;
+                        let mut handles = [RawHandle::INVALID; MAX_HANDLE_ATTACHMENTS as usize];
+                        let preview=preview_bounded_request_attachments_for_receive(provider_table,external_objects,terminal.object(),&shape,&mut handles,prepared.now,ordinary_start_permit);
+                        if preview != Err(terminal.result().transport) {
+                            return Err(KernelStatus::StalePermit);
+                        }
                     }
                 }
                 _ => return Err(KernelStatus::StalePermit),
             }
-            if prepared.request_releases[index].as_ref() != Some(
+            if receipt.is_none() && prepared.request_releases[index].as_ref() != Some(
                 &preflight_release_request_attachments(provider_table, terminal.object())?) {
                 return Err(KernelStatus::StalePermit);
             }
@@ -3942,10 +4327,15 @@ impl<
             {
                 return Err(KernelStatus::StalePermit);
             }
-            let shape=bounded_request_attachments(provider_table,delivery.object(),delivery.request(),route.publication,prepared.bulk_buffer,delivery.bulk_terminal_disposition())?;
+            if ordinary_start_permit {
+                validate_ordinary_start_permit_receive_context(route.publication, delivery.request(),
+                    delivery.context(), InvocationAuthority::new(self.invocations,self.waits).audit_binding(delivery.object())?,
+                    binding.caller, prepared.endpoint.provider(), delivery.expects_reply(), delivery.bulk_terminal_disposition())?;
+            }
+            let shape=bounded_request_attachments_for_receive(provider_table,delivery.object(),delivery.request(),route.publication,prepared.bulk_buffer,delivery.bulk_terminal_disposition(),ordinary_start_permit)?;
             if shape.count!=0 {
                 let mut handles=[RawHandle::INVALID;MAX_HANDLE_ATTACHMENTS as usize];
-                preview_bounded_request_attachments(provider_table,external_objects,delivery.object(),&shape,&mut handles,prepared.now)?;
+                preview_bounded_request_attachments_for_receive(provider_table,external_objects,delivery.object(),&shape,&mut handles,prepared.now,ordinary_start_permit)?;
                 if handles!=prepared.attachments{return Err(KernelStatus::StalePermit);}
             }
         }
@@ -4016,12 +4406,44 @@ impl<
         prepared: *mut PreparedBoundedReceive<PREFIX, EVENTS, THREADS>,
         output: *mut BoundedReceiveCommitOutcome<THREADS>,
     ) {
+        self.commit_bounded_receive_mode_in_place(provider_table, external_objects, prepared, output, None);
+    }
+
+    pub(crate) unsafe fn commit_ordinary_start_permit_bounded_receive_in_place<
+        O: ObjectAccess,
+        const HANDLES: usize,
+        const PREFIX: usize,
+        const EVENTS: usize,
+    >(
+        &mut self,
+        provider_table: &mut HandleTable<HANDLES>,
+        external_objects: &mut O,
+        receipts: &[Option<OrdinaryStartPermitRequestTerminal>],
+        prepared: *mut PreparedBoundedReceive<PREFIX, EVENTS, THREADS>,
+        output: *mut BoundedReceiveCommitOutcome<THREADS>,
+    ) {
+        self.commit_bounded_receive_mode_in_place(provider_table, external_objects, prepared, output, Some(receipts));
+    }
+
+    unsafe fn commit_bounded_receive_mode_in_place<
+        O: ObjectAccess,
+        const HANDLES: usize,
+        const PREFIX: usize,
+        const EVENTS: usize,
+    >(
+        &mut self,
+        provider_table: &mut HandleTable<HANDLES>,
+        external_objects: &mut O,
+        prepared: *mut PreparedBoundedReceive<PREFIX, EVENTS, THREADS>,
+        output: *mut BoundedReceiveCommitOutcome<THREADS>,
+        receipts: Option<&[Option<OrdinaryStartPermitRequestTerminal>]>,
+    ) {
         let prepared = &mut *prepared;
         assert!(
             prepared.bulk_terminal.is_none(),
             "bulk terminal requires lifecycle mapping cleanup before IPC publication"
         );
-        self.revalidate_bounded_receive(provider_table, external_objects, prepared)
+        self.revalidate_bounded_receive_mode(provider_table, external_objects, prepared, receipts)
             .expect("prepared Receive must remain exact before publication");
 
         let expected_wakes = *prepared.readiness.wakes();
@@ -4034,9 +4456,12 @@ impl<
             .zip(prepared.request_releases[..prepared.terminal_count].iter_mut())
         {
             let terminal = terminal.as_mut().expect("prepared terminal prefix is occupied");
-            let release = release.take()
-                .expect("prepared terminal retains its exact request release");
-            commit_release_request_attachments(provider_table, release, external_objects);
+            if let Some(release) = release.take() {
+                commit_release_request_attachments(provider_table, release, external_objects);
+            } else {
+                // The pre-joint typed fence proved an exact same-index opaque receipt.
+                assert!(receipts.is_some());
+            }
             let destroy_slot = InvocationAuthority::new(self.invocations, self.waits)
                 .commit_terminal_state_after_joint_readiness_in_place(terminal);
             if let Some(slot) = destroy_slot {
@@ -5168,6 +5593,28 @@ impl<
             .revalidate_terminal_snapshot_before_joint(&prepared.terminal)
     }
 
+    /// Join the exact lifecycle cleanup receipt to the original Cancel terminal.
+    /// A missing request release alone never proves the reservation was closed.
+    pub(crate) fn commit_ordinary_start_permit_cancel_preterminal<const PROVIDER_HANDLES: usize>(
+        &mut self,
+        provider_table: &HandleTable<PROVIDER_HANDLES>,
+        prepared: &mut PreparedCancelAttempt<THREADS>,
+        receipt: &OrdinaryStartPermitRequestTerminal,
+    ) {
+        assert!(!prepared.preterminal_committed);
+        assert!(prepared.request_release.is_none());
+        assert_eq!(receipt.invocation(), prepared.invocation);
+        assert_eq!(receipt.status(), prepared.terminal.result().transport);
+        assert_eq!(provider_table.snapshot_id(), receipt.provider_snapshot_after());
+        assert!(matches!(prepared.terminal.cause(),
+            crate::invocation::InvocationTerminalCause::Cancel
+            | crate::invocation::InvocationTerminalCause::Deadline));
+        InvocationAuthority::new(self.invocations, self.waits)
+            .revalidate_terminal_snapshot_before_joint(&prepared.terminal)
+            .expect("original Cancel remains exact after its typed lifecycle cleanup");
+        prepared.preterminal_committed = true;
+    }
+
     pub(crate) fn commit_cancel_preterminal<O: ObjectAccess, const PROVIDER_HANDLES: usize>(
         &mut self,
         provider_table: &mut HandleTable<PROVIDER_HANDLES>,
@@ -5946,6 +6393,32 @@ impl<
         }
     }
 
+    /// Only the original typed lifecycle terminal receipt can replace the already-consumed
+    /// request release. The generic preterminal entrypoint retains its original snapshot fence.
+    pub(crate) fn commit_ordinary_start_permit_transport_preterminal<const PROVIDER_HANDLES: usize>(
+        &mut self,
+        provider_table: &HandleTable<PROVIDER_HANDLES>,
+        prepared: &mut PreparedTransportTerminalAttempt<THREADS>,
+        receipt: &OrdinaryStartPermitRequestTerminal,
+    ) {
+        assert!(!prepared.preterminal_committed);
+        assert!(prepared.request_release.is_none());
+        assert_eq!(receipt.invocation(), prepared.invocation);
+        assert_eq!(receipt.status(), prepared.terminal.result().transport);
+        assert_eq!(provider_table.snapshot_id(), receipt.provider_snapshot_after());
+        let authority = InvocationAuthority::new(self.invocations, self.waits);
+        match prepared.terminal.cause() {
+            crate::invocation::InvocationTerminalCause::Deadline => authority
+                .revalidate_receive_deadline_terminal_snapshot_before_joint(
+                    &prepared.terminal, prepared.now),
+            crate::invocation::InvocationTerminalCause::TransportFailure => authority
+                .revalidate_transport_failure_terminal_snapshot_before_joint(
+                    &prepared.terminal, prepared.terminal.result().transport, prepared.now),
+            _ => Err(KernelStatus::StalePermit),
+        }.expect("typed transport terminal remains exact after its lifecycle request cleanup");
+        prepared.preterminal_committed = true;
+    }
+
     pub(crate) fn commit_transport_terminal_preterminal<
         O: ObjectAccess,
         const PROVIDER_HANDLES: usize,
@@ -6104,6 +6577,24 @@ impl<
             request_release,
             preterminal_committed: false,
         })
+    }
+
+    pub(crate) fn commit_ordinary_start_permit_provider_dead_preterminal<const PROVIDER_HANDLES: usize>(
+        &mut self,
+        provider_table: &HandleTable<PROVIDER_HANDLES>,
+        prepared: &mut PreparedProviderDeadAttempt<THREADS>,
+        receipt: &OrdinaryStartPermitRequestTerminal,
+    ) {
+        assert!(!prepared.preterminal_committed);
+        assert!(prepared.request_release.is_none());
+        assert_eq!(receipt.invocation(), prepared.invocation);
+        assert_eq!(receipt.status(), KernelStatus::ProviderDead);
+        assert_eq!(prepared.terminal.result().transport, KernelStatus::ProviderDead);
+        assert_eq!(provider_table.snapshot_id(), receipt.provider_snapshot_after());
+        InvocationAuthority::new(self.invocations, self.waits)
+            .revalidate_terminal_snapshot_before_joint(&prepared.terminal)
+            .expect("original ProviderDead remains exact after typed lifecycle cleanup");
+        prepared.preterminal_committed = true;
     }
 
     pub(crate) fn commit_provider_dead_preterminal<
@@ -6618,6 +7109,29 @@ fn validate_bulk_start_prepared(prepared:&PreparedCallerInvocation)->Result<(),K
     if prepared.attachments().any(|(o,m,r)|o.kind!=HandleType::Buffer||m!=shared::kernel_abi::TransferMode::Borrow||!r.contains(crate::capability::BUFFER_READ)){return Err(KernelStatus::UnsupportedOperation);}
     Ok(())
 }
+fn ordinary_start_permit_request_schema(publication: EndpointPublication, request: InvocationRequest) -> bool {
+    publication.interface_id == shared::process_service::INTERFACE_ID
+        && publication.interface_revision == shared::process_service::INTERFACE_REVISION
+        && publication.operation_set_id == shared::process_service::OPERATION_SET_ID
+        && request.expected_interface_revision == shared::process_service::INTERFACE_REVISION
+        && request.operation == shared::process_service::START_ORDINARY
+        && request.inline_count == 0 && request.descriptor_word_count == 0
+        && request.attachment_count == 1
+}
+
+fn validate_ordinary_start_permit_prepared(
+    prepared: &PreparedCallerInvocation,
+    proof: &PreparedOrdinaryStartPermitMove,
+) -> Result<(), KernelStatus> {
+    if prepared.bulk_terminal_disposition() != BulkTerminalDisposition::NoBulk
+        || prepared.mode() != InvokeMode::Start || prepared.has_own_guard()
+        || prepared.caller() != proof.assembler() || prepared.endpoint() != proof.destination()
+        || prepared.provider() == prepared.caller() || prepared.attachment_count != 1
+        || prepared.attachments().next() != Some((proof.permit(), shared::kernel_abi::TransferMode::Move, Rights::NONE))
+    { return Err(KernelStatus::UnsupportedOperation); }
+    Ok(())
+}
+
 fn validate_control_start_prepared(prepared:&PreparedCallerInvocation)->Result<(),KernelStatus>{
     if prepared.bulk_terminal_disposition()!=BulkTerminalDisposition::NoBulk||prepared.attachment_count>2{return Err(KernelStatus::UnsupportedOperation);}
     let mut a=prepared.attachments();

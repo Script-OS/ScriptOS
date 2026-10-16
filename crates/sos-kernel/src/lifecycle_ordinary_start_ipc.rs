@@ -19,6 +19,7 @@ pub(crate) struct PreparedOrdinaryStartPermitMove {
     permit_slot: usize,
     process: ObjectRef,
     process_slot: usize,
+    address_space: AddressSpaceId,
     lifecycle_epoch: LifecycleEpoch,
     launch: LaunchOperationId,
     authority: ObjectRef,
@@ -26,34 +27,60 @@ pub(crate) struct PreparedOrdinaryStartPermitMove {
     revocation_epoch: u32,
     source_table: HandleTableSnapshotId,
     source_handle: RawHandle,
-    invocation: ObjectRef,
+    assembler: ObjectRef,
     destination: ObjectRef,
 }
 
 impl PreparedOrdinaryStartPermitMove {
-    pub(crate) const fn permit(&self) -> ObjectRef { self.permit }
-    pub(crate) const fn permit_slot(&self) -> usize { self.permit_slot }
-    pub(crate) const fn process(&self) -> ObjectRef { self.process }
-    pub(crate) const fn process_slot(&self) -> usize { self.process_slot }
-    pub(crate) const fn lifecycle_epoch(&self) -> LifecycleEpoch { self.lifecycle_epoch }
-    pub(crate) const fn authority(&self) -> ObjectRef { self.authority }
-    pub(crate) const fn launch(&self) -> LaunchOperationId { self.launch }
+    pub(crate) const fn permit(&self) -> ObjectRef {
+        self.permit
+    }
+    pub(crate) const fn permit_slot(&self) -> usize {
+        self.permit_slot
+    }
+    pub(crate) const fn process(&self) -> ObjectRef {
+        self.process
+    }
+    pub(crate) const fn process_slot(&self) -> usize {
+        self.process_slot
+    }
+    pub(crate) const fn address_space(&self) -> AddressSpaceId {
+        self.address_space
+    }
+    pub(crate) const fn lifecycle_epoch(&self) -> LifecycleEpoch {
+        self.lifecycle_epoch
+    }
+    pub(crate) const fn authority(&self) -> ObjectRef {
+        self.authority
+    }
+    pub(crate) const fn launch(&self) -> LaunchOperationId {
+        self.launch
+    }
     pub(crate) const fn authority_generation(&self) -> AuthorityGeneration {
         self.authority_generation
     }
-    pub(crate) const fn revocation_epoch(&self) -> u32 { self.revocation_epoch }
+    pub(crate) const fn revocation_epoch(&self) -> u32 {
+        self.revocation_epoch
+    }
     pub(crate) const fn source_table_snapshot(&self) -> HandleTableSnapshotId {
         self.source_table
     }
-    pub(crate) const fn source_handle(&self) -> RawHandle { self.source_handle }
-    pub(crate) const fn invocation(&self) -> ObjectRef { self.invocation }
-    pub(crate) const fn destination(&self) -> ObjectRef { self.destination }
+    pub(crate) const fn source_handle(&self) -> RawHandle {
+        self.source_handle
+    }
+    pub(crate) const fn assembler(&self) -> ObjectRef {
+        self.assembler
+    }
+    pub(crate) const fn destination(&self) -> ObjectRef {
+        self.destination
+    }
 }
 
 /// Typed permission to close the exact ordinary permit observation after lifecycle
 /// already reached StartCommit or the ordinary D90 StartFailed terminal path.
 /// This token does not advance lifecycle or release a handle by itself.
 #[must_use = "terminal StartPermit observation close must use the exact prepared proof"]
+#[derive(PartialEq, Eq)]
 pub(crate) struct PreparedOrdinaryStartPermitTerminalRelease {
     permit: ObjectRef,
     process: ObjectRef,
@@ -61,9 +88,15 @@ pub(crate) struct PreparedOrdinaryStartPermitTerminalRelease {
 }
 
 impl PreparedOrdinaryStartPermitTerminalRelease {
-    pub(crate) const fn permit(&self) -> ObjectRef { self.permit }
-    pub(crate) const fn process(&self) -> ObjectRef { self.process }
-    pub(crate) const fn lifecycle_epoch(&self) -> LifecycleEpoch { self.lifecycle_epoch }
+    pub(crate) const fn permit(&self) -> ObjectRef {
+        self.permit
+    }
+    pub(crate) const fn process(&self) -> ObjectRef {
+        self.process
+    }
+    pub(crate) const fn lifecycle_epoch(&self) -> LifecycleEpoch {
+        self.lifecycle_epoch
+    }
 }
 
 /// Prepared, no-staging failure cut for the actual PM-owned ordinary permit. The
@@ -75,6 +108,107 @@ pub(crate) struct PreparedOrdinaryStartPermitIpcFailure {
     source_handle: RawHandle,
     exit: ExitOperationId,
     status: KernelStatus,
+}
+
+/// Prepared terminal cleanup for a request Move that was published to an Invocation but was
+/// never Receive-delivered. The original IPC reservation is the only custody record.
+#[must_use = "reserved ordinary StartPermit cleanup must commit with its Invocation terminal"]
+pub(crate) struct PreparedOrdinaryStartPermitReservedFailure {
+    target: PreparedReservedFailureTarget,
+    provider: ObjectRef,
+    request_custody: crate::capability::OrdinaryStartPermitRequestCustody,
+    request_release: crate::capability::PreparedRequestAttachmentRelease,
+    exit: ExitOperationId,
+    status: KernelStatus,
+}
+
+#[derive(PartialEq, Eq)]
+enum PreparedReservedFailureTarget {
+    Fresh(AbortPlan),
+    Existing {
+        permit: ObjectRef,
+        process: ObjectRef,
+        launch: LaunchOperationId,
+        authority: ObjectRef,
+        lifecycle_epoch: LifecycleEpoch,
+        termination: Option<TerminationFact>,
+        target_finalized: bool,
+    },
+}
+
+/// Exact publication-owned ordinary observation close. The outer production composite
+/// authenticates the retained ordinary lease and request/PM-death cause before preparing
+/// this token. It does not admit generic ObjectAccess release or BootServiceSet permits.
+#[must_use = "owned ordinary permit Close must commit in the same lifecycle authority gate"]
+pub(crate) struct PreparedOrdinaryStartPermitOwnedClose {
+    owner: ObjectRef,
+    raw: RawHandle,
+    permit: ObjectRef,
+    table_snapshot: HandleTableSnapshotId,
+    target: PreparedOrdinaryStartPermitOwnedCloseTarget,
+    status: KernelStatus,
+}
+
+#[derive(PartialEq, Eq)]
+enum PreparedOrdinaryStartPermitOwnedCloseTarget {
+    Terminal(PreparedOrdinaryStartPermitTerminalRelease),
+    Failure {
+        target: PreparedReservedFailureTarget,
+        exit: ExitOperationId,
+    },
+}
+
+impl PreparedOrdinaryStartPermitOwnedClose {
+    pub(crate) const fn permit(&self) -> ObjectRef {
+        self.permit
+    }
+
+    pub(crate) const fn owner(&self) -> ObjectRef {
+        self.owner
+    }
+}
+
+/// Exact ordinary StartCommit effect classification. `FailurePending` means only that this
+/// very attempt terminally aborted the original Prepared permit; it is not the PM wire
+/// TargetFailed result until the outer ordinary D130 composite closes the retained owner.
+pub(crate) enum OrdinaryStartCommitAttempt {
+    Commit(CommitPlan),
+    FailurePending(OrdinaryStartCommitFailurePending),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct OrdinaryStartCommitFailurePending {
+    permit: ObjectRef,
+    process: ObjectRef,
+    launch: LaunchOperationId,
+    authority: ObjectRef,
+    lifecycle_epoch: LifecycleEpoch,
+    exit: ExitOperationId,
+    status: KernelStatus,
+}
+
+impl OrdinaryStartCommitFailurePending {
+    pub(crate) const fn permit(self) -> ObjectRef {
+        self.permit
+    }
+    pub(crate) const fn process(self) -> ObjectRef {
+        self.process
+    }
+    pub(crate) const fn launch(self) -> LaunchOperationId {
+        self.launch
+    }
+    pub(crate) const fn authority(self) -> ObjectRef {
+        self.authority
+    }
+    pub(crate) const fn lifecycle_epoch(self) -> LifecycleEpoch {
+        self.lifecycle_epoch
+    }
+    pub(crate) const fn exit(self) -> ExitOperationId {
+        self.exit
+    }
+    pub(crate) const fn status(self) -> KernelStatus {
+        self.status
+    }
 }
 
 /// Exact lifecycle result after the original Prepared permit and target have been
@@ -91,26 +225,66 @@ pub(crate) struct OrdinaryStartFailedIpcFact {
     termination: TerminationFact,
 }
 
+/// Receipt for the exact no-Receive ordinary StartPermit failure cleanup. `failure` is present
+/// only when this composite created or recovered a real StartFailed TerminationFact; an already
+/// finalized Aborted target can have no retained term to return.
+#[must_use = "reserved ordinary permit cleanup receipt must be consumed by the same IPC terminal"]
+pub(crate) struct OrdinaryStartPermitRequestTerminal {
+    failure: Option<OrdinaryStartFailedIpcFact>,
+    invocation: ObjectRef,
+    status: KernelStatus,
+    provider_snapshot_after: HandleTableSnapshotId,
+}
+
+impl OrdinaryStartPermitRequestTerminal {
+    pub(crate) const fn failure(&self) -> Option<OrdinaryStartFailedIpcFact> {
+        self.failure
+    }
+    pub(crate) const fn invocation(&self) -> ObjectRef {
+        self.invocation
+    }
+    pub(crate) const fn status(&self) -> KernelStatus {
+        self.status
+    }
+    pub(crate) const fn provider_snapshot_after(&self) -> HandleTableSnapshotId {
+        self.provider_snapshot_after
+    }
+}
+
 impl OrdinaryStartFailedIpcFact {
-    pub(crate) const fn permit(self) -> ObjectRef { self.permit }
-    pub(crate) const fn process(self) -> ObjectRef { self.process }
-    pub(crate) const fn launch(self) -> LaunchOperationId { self.launch }
-    pub(crate) const fn authority(self) -> ObjectRef { self.authority }
-    pub(crate) const fn lifecycle_epoch(self) -> LifecycleEpoch { self.lifecycle_epoch }
-    pub(crate) const fn exit(self) -> ExitOperationId { self.exit }
-    pub(crate) const fn termination(self) -> TerminationFact { self.termination }
+    pub(crate) const fn permit(self) -> ObjectRef {
+        self.permit
+    }
+    pub(crate) const fn process(self) -> ObjectRef {
+        self.process
+    }
+    pub(crate) const fn launch(self) -> LaunchOperationId {
+        self.launch
+    }
+    pub(crate) const fn authority(self) -> ObjectRef {
+        self.authority
+    }
+    pub(crate) const fn lifecycle_epoch(self) -> LifecycleEpoch {
+        self.lifecycle_epoch
+    }
+    pub(crate) const fn exit(self) -> ExitOperationId {
+        self.exit
+    }
+    pub(crate) const fn termination(self) -> TerminationFact {
+        self.termination
+    }
 }
 
 impl<
-        const P: usize,
-        const T: usize,
-        const Q: usize,
-        const H: usize,
-        const AS: usize,
-        const A: usize,
-        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<H>,
-        const V: usize,
-    > StartCommitAuthority<P, T, Q, H, AS, A, PUB, V>
+    const P: usize,
+    const T: usize,
+    const Q: usize,
+    const H: usize,
+    const AS: usize,
+    const A: usize,
+    PUB: ProcessPublicationAccess + ProcessHandleTableAccess<H>,
+    const V: usize,
+> StartCommitAuthority<P, T, Q, H, AS, A, PUB, V>
 {
     /// Lifecycle half of the ordinary PM IPC Move gate. The outer composite must
     /// independently prove that `current_assembler` is the current approved M1
@@ -121,12 +295,10 @@ impl<
         source: &HandleTable<SOURCE>,
         source_handle: RawHandle,
         current_assembler: StartFact,
-        invocation: ObjectRef,
         destination: ObjectRef,
         permit: ObjectRef,
     ) -> Result<PreparedOrdinaryStartPermitMove, KernelStatus> {
-        if invocation.kind != HandleType::Invocation
-            || destination.kind != HandleType::Endpoint
+        if destination.kind != HandleType::Endpoint
             || current_assembler.process.kind != HandleType::Process
         {
             return Err(KernelStatus::InvalidDescriptor);
@@ -145,22 +317,50 @@ impl<
             return Err(KernelStatus::OperationDenied);
         }
 
-        let permit_slot = self.locate_permit(permit).map_err(map_permit_locate_error)?;
-        let (issuer, launch, process, lifecycle_epoch, authority, authority_generation,
-            revocation_epoch, boot_observation, coordinator, address_space) =
-            match self.permits[permit_slot] {
-                PermitSlot::Prepared {
-                    issuer, launch, process, lifecycle_epoch, authority,
-                    authority_generation, revocation_epoch, boot_observation,
-                    coordinator, address_space, ..
-                } => (issuer, launch, process, lifecycle_epoch, authority,
-                    authority_generation, revocation_epoch, boot_observation,
-                    coordinator, address_space),
-                PermitSlot::Consumed { .. } => return Err(KernelStatus::AlreadyCompleted),
-                PermitSlot::Aborted { .. } => return Err(KernelStatus::StalePermit),
-                PermitSlot::BootReserved { .. } => return Err(KernelStatus::OperationDenied),
-                PermitSlot::Vacant { .. } | PermitSlot::Retired => unreachable!(),
-            };
+        let permit_slot = self
+            .locate_permit(permit)
+            .map_err(map_permit_locate_error)?;
+        let (
+            issuer,
+            launch,
+            process,
+            lifecycle_epoch,
+            authority,
+            authority_generation,
+            revocation_epoch,
+            boot_observation,
+            coordinator,
+            address_space,
+        ) = match self.permits[permit_slot] {
+            PermitSlot::Prepared {
+                issuer,
+                launch,
+                process,
+                lifecycle_epoch,
+                authority,
+                authority_generation,
+                revocation_epoch,
+                boot_observation,
+                coordinator,
+                address_space,
+                ..
+            } => (
+                issuer,
+                launch,
+                process,
+                lifecycle_epoch,
+                authority,
+                authority_generation,
+                revocation_epoch,
+                boot_observation,
+                coordinator,
+                address_space,
+            ),
+            PermitSlot::Consumed { .. } => return Err(KernelStatus::AlreadyCompleted),
+            PermitSlot::Aborted { .. } => return Err(KernelStatus::StalePermit),
+            PermitSlot::BootReserved { .. } => return Err(KernelStatus::OperationDenied),
+            PermitSlot::Vacant { .. } | PermitSlot::Retired => unreachable!(),
+        };
         if !matches!(issuer, PermitIssuer::Assembler { .. })
             || boot_observation != BootPermitObservation::Ordinary
             || coordinator.is_some()
@@ -171,18 +371,30 @@ impl<
         let process_slot = self.locate_process(process)?;
         let image = match self.processes[process_slot] {
             ProcessSlot::Prepared {
-                generation, lifecycle_epoch: found_epoch, image,
+                generation,
+                lifecycle_epoch: found_epoch,
+                image,
                 permit: Some(found_permit),
-            } if generation == process.generation && found_epoch == lifecycle_epoch
-                && found_permit == permit => image,
+            } if generation == process.generation
+                && found_epoch == lifecycle_epoch
+                && found_permit == permit =>
+            {
+                image
+            }
             ProcessSlot::Live { .. } => return Err(KernelStatus::AlreadyCompleted),
             ProcessSlot::Prepared { .. } => return Err(KernelStatus::StalePermit),
-            ProcessSlot::ExitPending { .. } | ProcessSlot::Reclaiming { .. } =>
-                return Err(KernelStatus::ProcessExiting),
+            ProcessSlot::ExitPending { .. } | ProcessSlot::Reclaiming { .. } => {
+                return Err(KernelStatus::ProcessExiting);
+            }
             _ => return Err(KernelStatus::StalePermit),
         };
         if image.address_space != address_space
-            || matches!(image.context.subject, ExecutionSubject::BootRoot { .. }) {
+            || !image
+                .context
+                .subject
+                .matches_issuer(issuer, image.context.package_instance)
+            || matches!(image.context.subject, ExecutionSubject::BootRoot { .. })
+        {
             return Err(KernelStatus::OperationDenied);
         }
         let target_table = self.publication.handles(process_slot);
@@ -193,39 +405,339 @@ impl<
         let authority_slot = self.locate_launch_authority(authority)?;
         match self.authorities[authority_slot] {
             LaunchAuthoritySlot::Occupied {
-                generation, revocation_epoch: current_revocation, scope,
-                system_parent, ..
+                generation,
+                revocation_epoch: current_revocation,
+                scope,
+                system_parent,
+                ..
             } if generation == authority.generation
                 && generation as u64 == authority_generation.raw()
                 && current_revocation == revocation_epoch
-                && scope.issuer == IssuerClass::Assembler => {
-                    // System-issued children must still be owned by this exact live
-                    // assembler. Direct assembler authorities are authenticated by
-                    // the enclosing current-role/authority-source gate.
-                    if let Some(parent) = system_parent {
-                        let stamp = self.system_launch_issuer_revocation(
-                            current_assembler.process, parent.issuer(),
-                        )?;
-                        if stamp.epoch != u64::from(parent.revocation_epoch()) {
-                            return Err(KernelStatus::StalePermit);
-                        }
+                && scope.issuer == IssuerClass::Assembler =>
+            {
+                // System-issued children must still be owned by this exact live
+                // assembler. Direct assembler authorities are authenticated by
+                // the enclosing current-role/authority-source gate.
+                if let Some(parent) = system_parent {
+                    let stamp = self.system_launch_issuer_revocation(
+                        current_assembler.process,
+                        parent.issuer(),
+                    )?;
+                    if stamp.epoch != u64::from(parent.revocation_epoch()) {
+                        return Err(KernelStatus::StalePermit);
                     }
                 }
+            }
             _ => return Err(KernelStatus::StalePermit),
         }
         let space_slot = self.locate_address_space(address_space)?;
         if !matches!(self.address_spaces[space_slot],
             AddressSpaceSlot::DraftBound { process: owner, .. } if owner == process)
-            || !matches!(self.address_space_mutations[space_slot], AddressSpaceMutationSlot::Idle)
+            || !matches!(
+                self.address_space_mutations[space_slot],
+                AddressSpaceMutationSlot::Idle
+            )
         {
             return Err(KernelStatus::StalePermit);
         }
 
         Ok(PreparedOrdinaryStartPermitMove {
-            permit, permit_slot, process, process_slot, lifecycle_epoch, launch,
-            authority, authority_generation, revocation_epoch,
-            source_table: source.snapshot_id(), source_handle, invocation, destination,
+            permit,
+            permit_slot,
+            process,
+            process_slot,
+            address_space,
+            lifecycle_epoch,
+            launch,
+            authority,
+            authority_generation,
+            revocation_epoch,
+            source_table: source.snapshot_id(),
+            source_handle,
+            assembler: current_assembler.process,
+            destination,
         })
+    }
+
+    /// Revalidate the lifecycle half immediately before publishing the exact Invocation
+    /// request reservation. The source Move is already Escrowed at this point, so its raw
+    /// source snapshot/object identity is checked by capability's typed reservation proof.
+    pub(crate) fn revalidate_ordinary_start_permit_ipc_move(
+        &self,
+        proof: &PreparedOrdinaryStartPermitMove,
+        current_assembler: StartFact,
+    ) -> Result<(), KernelStatus> {
+        if proof.assembler != current_assembler.process
+            || current_assembler.process.kind != HandleType::Process
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        if self.start_fact(current_assembler.process)? != current_assembler {
+            return Err(KernelStatus::StalePermit);
+        }
+        let permit_slot = self
+            .locate_permit(proof.permit)
+            .map_err(map_permit_locate_error)?;
+        if permit_slot != proof.permit_slot {
+            return Err(KernelStatus::StalePermit);
+        }
+        let (
+            issuer,
+            process,
+            launch,
+            lifecycle_epoch,
+            authority,
+            authority_generation,
+            revocation_epoch,
+            boot_observation,
+            coordinator,
+            address_space,
+        ) = match self.permits[permit_slot] {
+            PermitSlot::Prepared {
+                issuer,
+                process,
+                launch,
+                lifecycle_epoch,
+                authority,
+                authority_generation,
+                revocation_epoch,
+                boot_observation,
+                coordinator,
+                address_space,
+                ..
+            } => (
+                issuer,
+                process,
+                launch,
+                lifecycle_epoch,
+                authority,
+                authority_generation,
+                revocation_epoch,
+                boot_observation,
+                coordinator,
+                address_space,
+            ),
+            PermitSlot::Consumed { .. } => return Err(KernelStatus::AlreadyCompleted),
+            PermitSlot::Aborted { .. } => return Err(KernelStatus::StalePermit),
+            PermitSlot::BootReserved { .. } => return Err(KernelStatus::OperationDenied),
+            PermitSlot::Vacant { .. } | PermitSlot::Retired => unreachable!(),
+        };
+        if !matches!(issuer, PermitIssuer::Assembler { .. })
+            || process != proof.process
+            || launch != proof.launch
+            || lifecycle_epoch != proof.lifecycle_epoch
+            || authority != proof.authority
+            || authority_generation != proof.authority_generation
+            || revocation_epoch != proof.revocation_epoch
+            || boot_observation != BootPermitObservation::Ordinary
+            || coordinator.is_some()
+            || address_space != proof.address_space
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+
+        let process_slot = self.locate_process(process)?;
+        if process_slot != proof.process_slot {
+            return Err(KernelStatus::StalePermit);
+        }
+        let image = match self.processes[process_slot] {
+            ProcessSlot::Prepared {
+                generation,
+                lifecycle_epoch: found_epoch,
+                image,
+                permit: Some(found_permit),
+            } if generation == process.generation
+                && found_epoch == lifecycle_epoch
+                && found_permit == proof.permit =>
+            {
+                image
+            }
+            ProcessSlot::Live { .. } => return Err(KernelStatus::AlreadyCompleted),
+            ProcessSlot::Prepared { .. } => return Err(KernelStatus::StalePermit),
+            ProcessSlot::ExitPending { .. } | ProcessSlot::Reclaiming { .. } => {
+                return Err(KernelStatus::ProcessExiting);
+            }
+            _ => return Err(KernelStatus::StalePermit),
+        };
+        if image.address_space != proof.address_space
+            || !image
+                .context
+                .subject
+                .matches_issuer(issuer, image.context.package_instance)
+            || matches!(image.context.subject, ExecutionSubject::BootRoot { .. })
+            || self.publication.handles(process_slot).pending() != 0
+            || !self.publication.handles(process_slot).is_quiescent()
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+
+        let authority_slot = self.locate_launch_authority(authority)?;
+        let system_parent = match self.authorities[authority_slot] {
+            LaunchAuthoritySlot::Occupied {
+                generation,
+                revocation_epoch: current_revocation,
+                scope,
+                system_parent,
+                ..
+            } if generation == authority.generation
+                && generation as u64 == authority_generation.raw()
+                && current_revocation == revocation_epoch
+                && scope.issuer == IssuerClass::Assembler =>
+            {
+                system_parent
+            }
+            _ => return Err(KernelStatus::StalePermit),
+        };
+        if let Some(parent) = system_parent {
+            let stamp =
+                self.system_launch_issuer_revocation(current_assembler.process, parent.issuer())?;
+            if stamp.epoch != u64::from(parent.revocation_epoch()) {
+                return Err(KernelStatus::StalePermit);
+            }
+        }
+        let space_slot = self.locate_address_space(address_space)?;
+        if !matches!(self.address_spaces[space_slot],
+            AddressSpaceSlot::DraftBound { process: owner, .. } if owner == process)
+            || !matches!(
+                self.address_space_mutations[space_slot],
+                AddressSpaceMutationSlot::Idle
+            )
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok(())
+    }
+
+    /// Run an already outer-validated ordinary StartCommit attempt and classify only a
+    /// Prepared→Aborted transition caused by this call. Pre-effect errors remain errors;
+    /// an older Aborted permit can never be mistaken for this attempt's TargetFailed.
+    /// `FailurePending` still requires the enclosing D130 owner/reclaim composite before the
+    /// PM may receive its terminal TargetFailed reply.
+    pub(crate) fn preflight_ordinary_start_commit_attempt<O: ObjectAccess, const SOURCE: usize>(
+        &mut self,
+        source: &mut HandleTable<SOURCE>,
+        permit: ObjectRef,
+        objects: &mut O,
+        now: Deadline,
+    ) -> Result<OrdinaryStartCommitAttempt, KernelStatus> {
+        #[derive(Clone, Copy)]
+        struct Before {
+            permit: ObjectRef,
+            process: ObjectRef,
+            launch: LaunchOperationId,
+            epoch: LifecycleEpoch,
+            issuer: PermitIssuer,
+            authority: ObjectRef,
+            revocation_epoch: u32,
+            address_space: AddressSpaceId,
+            context: ExecutionContext,
+        }
+        let before = self
+            .locate_permit(permit)
+            .ok()
+            .and_then(|slot| match self.permits[slot] {
+                PermitSlot::Prepared {
+                    issuer: issuer @ PermitIssuer::Assembler { .. },
+                    boot_observation: BootPermitObservation::Ordinary,
+                    coordinator: None,
+                    process,
+                    launch,
+                    lifecycle_epoch,
+                    authority,
+                    revocation_epoch,
+                    address_space,
+                    ..
+                } => {
+                    let process_slot = self.locate_process(process).ok()?;
+                    let context = match self.processes[process_slot] {
+                        ProcessSlot::Prepared {
+                            lifecycle_epoch: found_epoch,
+                            image,
+                            permit: Some(found_permit),
+                            ..
+                        } if found_epoch == lifecycle_epoch
+                            && found_permit == permit
+                            && image.address_space == address_space =>
+                        {
+                            image.context
+                        }
+                        _ => return None,
+                    };
+                    Some(Before {
+                        permit,
+                        process,
+                        launch,
+                        epoch: lifecycle_epoch,
+                        issuer,
+                        authority,
+                        revocation_epoch,
+                        address_space,
+                        context,
+                    })
+                }
+                _ => None,
+            });
+
+        let plan = match self.start_commit_preflight(source, permit, objects, now) {
+            Ok(plan) => plan,
+            Err(status) => {
+                let Some(before) = before else {
+                    return Err(status);
+                };
+                let permit_slot = self
+                    .locate_permit(before.permit)
+                    .map_err(map_permit_locate_error)?;
+                let exact_abort = matches!(self.permits[permit_slot],
+                    PermitSlot::Aborted {
+                        generation,
+                        process,
+                        issuer,
+                        launch,
+                        lifecycle_epoch,
+                        authority,
+                        revocation_epoch,
+                        observation_open: true,
+                        ..
+                    } if generation == before.permit.generation
+                        && process == before.process
+                        && issuer == before.issuer
+                        && launch == before.launch
+                        && lifecycle_epoch == before.epoch
+                        && authority == before.authority
+                        && revocation_epoch == before.revocation_epoch);
+                let process_slot = self.locate_process(before.process)?;
+                let exact_failed = matches!(self.processes[process_slot],
+                    ProcessSlot::StartFailed {
+                        generation,
+                        lifecycle_epoch,
+                        launch: Some(launch),
+                        address_space: Some(address_space),
+                        context: Some(context),
+                        ..
+                    } if generation == before.process.generation
+                        && lifecycle_epoch == before.epoch
+                        && launch == before.launch
+                        && address_space == before.address_space
+                        && context == before.context);
+                if !exact_abort || !exact_failed {
+                    return Err(status);
+                }
+                let exit =
+                    ExitOperationId::new(before.epoch.raw()).ok_or(KernelStatus::StalePermit)?;
+                return Ok(OrdinaryStartCommitAttempt::FailurePending(
+                    OrdinaryStartCommitFailurePending {
+                        permit: before.permit,
+                        process: before.process,
+                        launch: before.launch,
+                        authority: before.authority,
+                        lifecycle_epoch: before.epoch,
+                        exit,
+                        status,
+                    },
+                ));
+            }
+        };
+        Ok(OrdinaryStartCommitAttempt::Commit(plan))
     }
 
     /// Prepare the typed last-observation close only after the same ordinary permit
@@ -236,15 +748,17 @@ impl<
         &self,
         permit: ObjectRef,
     ) -> Result<PreparedOrdinaryStartPermitTerminalRelease, KernelStatus> {
-        let permit_slot = self.locate_permit(permit).map_err(map_permit_locate_error)?;
+        let permit_slot = self
+            .locate_permit(permit)
+            .map_err(map_permit_locate_error)?;
         match self.permits[permit_slot] {
             PermitSlot::Consumed {
-                generation, fact, observation_open: true, target_finalized,
+                generation,
+                fact,
+                observation_open: true,
+                target_finalized,
                 ..
-            }
-                if generation == permit.generation
-                    && fact.issuer.is_assembler() =>
-            {
+            } if generation == permit.generation && fact.issuer.is_assembler() => {
                 let process = fact.process;
                 if !target_finalized {
                     let process_slot = self.locate_process(process)?;
@@ -266,7 +780,9 @@ impl<
                     }
                 }
                 Ok(PreparedOrdinaryStartPermitTerminalRelease {
-                    permit, process, lifecycle_epoch: fact.lifecycle_epoch,
+                    permit,
+                    process,
+                    lifecycle_epoch: fact.lifecycle_epoch,
                 })
             }
             PermitSlot::Aborted {
@@ -289,10 +805,9 @@ impl<
                     };
                     let exact_context = termination.context.is_some_and(|context| {
                         context.process == process
-                            && context.subject.matches_issuer(
-                                issuer,
-                                context.package_instance,
-                            )
+                            && context
+                                .subject
+                                .matches_issuer(issuer, context.package_instance)
                             && !matches!(context.subject, ExecutionSubject::BootRoot { .. })
                     });
                     if termination.process != process
@@ -347,10 +862,16 @@ impl<
         if source.start_permit_is_coordinator_pinned(permit)? {
             return Err(KernelStatus::OperationDenied);
         }
-        let permit_slot = self.locate_permit(permit).map_err(map_permit_locate_error)?;
+        let permit_slot = self
+            .locate_permit(permit)
+            .map_err(map_permit_locate_error)?;
         let (process, issuer, boot_observation, coordinator) = match self.permits[permit_slot] {
             PermitSlot::Prepared {
-                process, issuer, boot_observation, coordinator, ..
+                process,
+                issuer,
+                boot_observation,
+                coordinator,
+                ..
             } => (process, issuer, boot_observation, coordinator),
             PermitSlot::Consumed { .. } => return Err(KernelStatus::AlreadyCompleted),
             PermitSlot::Aborted { .. } => return Err(KernelStatus::StalePermit),
@@ -367,8 +888,8 @@ impl<
         if abort.permit != permit || abort.staged_count != 0 {
             return Err(KernelStatus::OperationDenied);
         }
-        let exit = ExitOperationId::new(abort.lifecycle_epoch.raw())
-            .ok_or(KernelStatus::StalePermit)?;
+        let exit =
+            ExitOperationId::new(abort.lifecycle_epoch.raw()).ok_or(KernelStatus::StalePermit)?;
         Ok(PreparedOrdinaryStartPermitIpcFailure {
             abort,
             source_handle,
@@ -389,7 +910,11 @@ impl<
         let abort = prepared.abort;
         let permit = abort.permit;
         let capability = source
-            .resolve(prepared.source_handle, HandleType::StartPermit, Rights::NONE)
+            .resolve(
+                prepared.source_handle,
+                HandleType::StartPermit,
+                Rights::NONE,
+            )
             .expect("ordinary PM failure preflight fixed the owned permit observation");
         assert_eq!(capability.object, permit);
         assert_eq!(abort.staged_count, 0);
@@ -414,6 +939,430 @@ impl<
             lifecycle_epoch: abort.lifecycle_epoch,
             exit: prepared.exit,
             termination,
+        }
+    }
+
+    /// Prepare Close for the sole actual Receive-delivered ordinary permit observation.
+    /// The owner may already be ExitPending during PM D90; its original publication table,
+    /// rather than a current service actor or current LA revocation, establishes custody.
+    /// Root must additionally bind this permit to its retained ordinary lease.
+    pub(crate) fn preflight_ordinary_start_permit_owned_close(
+        &self,
+        owner: ObjectRef,
+        raw: RawHandle,
+        status: KernelStatus,
+    ) -> Result<PreparedOrdinaryStartPermitOwnedClose, KernelStatus> {
+        if status == KernelStatus::Success || owner.kind != HandleType::Process {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let owner_slot = self.locate_process(owner)?;
+        let table = self.publication.handles(owner_slot);
+        let permit = table
+            .resolve(raw, HandleType::StartPermit, Rights::NONE)?
+            .object;
+        table.preflight_pin_start_permit(permit)?;
+        if table.start_permit_is_coordinator_pinned(permit)? {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let permit_slot = self
+            .locate_permit(permit)
+            .map_err(map_permit_locate_error)?;
+        let target = match self.permits[permit_slot] {
+            PermitSlot::Consumed { fact, .. }
+                if fact.issuer.is_assembler()
+                    && !matches!(fact.context.subject, ExecutionSubject::BootRoot { .. }) =>
+            {
+                PreparedOrdinaryStartPermitOwnedCloseTarget::Terminal(
+                    self.preflight_ordinary_start_permit_terminal_release(permit)?,
+                )
+            }
+            PermitSlot::Consumed { .. } => return Err(KernelStatus::OperationDenied),
+            _ => {
+                let (target, exit) = self.preflight_ordinary_start_permit_failure_target(permit)?;
+                PreparedOrdinaryStartPermitOwnedCloseTarget::Failure { target, exit }
+            }
+        };
+        let target_process = match &target {
+            PreparedOrdinaryStartPermitOwnedCloseTarget::Terminal(terminal) => terminal.process,
+            PreparedOrdinaryStartPermitOwnedCloseTarget::Failure {
+                target: PreparedReservedFailureTarget::Fresh(abort),
+                ..
+            } => abort.process,
+            PreparedOrdinaryStartPermitOwnedCloseTarget::Failure {
+                target: PreparedReservedFailureTarget::Existing { process, .. },
+                ..
+            } => *process,
+        };
+        if owner == target_process {
+            return Err(KernelStatus::OperationDenied);
+        }
+        Ok(PreparedOrdinaryStartPermitOwnedClose {
+            owner,
+            raw,
+            permit,
+            table_snapshot: table.snapshot_id(),
+            target,
+            status,
+        })
+    }
+
+    pub(crate) fn revalidate_ordinary_start_permit_owned_close(
+        &self,
+        prepared: &PreparedOrdinaryStartPermitOwnedClose,
+    ) -> Result<(), KernelStatus> {
+        let current = self.preflight_ordinary_start_permit_owned_close(
+            prepared.owner,
+            prepared.raw,
+            prepared.status,
+        )?;
+        if current.permit != prepared.permit
+            || current.table_snapshot != prepared.table_snapshot
+            || current.target != prepared.target
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok(())
+    }
+
+    /// Terminalize the original Prepared target before removing the unique Occupied
+    /// observation. Target finalization and the original D130 backing owner remain separate;
+    /// this returns their real failure identity without finalizing or refunding them.
+    pub(crate) fn commit_ordinary_start_permit_owned_close(
+        &mut self,
+        prepared: PreparedOrdinaryStartPermitOwnedClose,
+    ) -> Option<OrdinaryStartFailedIpcFact> {
+        self.revalidate_ordinary_start_permit_owned_close(&prepared)
+            .expect("owned ordinary observation close commits its exact prepared table and target");
+        let failure = match prepared.target {
+            PreparedOrdinaryStartPermitOwnedCloseTarget::Terminal(_) => None,
+            PreparedOrdinaryStartPermitOwnedCloseTarget::Failure { target, exit } => {
+                self.commit_ordinary_start_permit_failure_target(target, exit, prepared.status)
+            }
+        };
+        self.preflight_ordinary_start_permit_terminal_release(prepared.permit)
+            .expect("owned Close first establishes the real ordinary terminal state");
+        let owner_slot = self
+            .locate_process(prepared.owner)
+            .expect("owned Close retains the exact publication owner");
+        self.publication
+            .handles_mut(owner_slot)
+            .close_terminal_start_permit_observation(prepared.raw, &mut TerminalBootPermitRelease)
+            .expect("owned Close mechanically removes its sole exact raw observation");
+        self.commit_terminal_permit_observation_release(prepared.permit);
+        failure
+    }
+
+    /// Preflight exact undelivered ordinary permit cleanup against the provider's original
+    /// request table. `provider` is the actual Invocation host; its table is read from the one
+    /// publication owner, so a dead/unavailable PM need not be a current lifecycle actor.
+    pub(crate) fn preflight_ordinary_start_permit_reserved_failure_for_process(
+        &self,
+        provider: ObjectRef,
+        request_custody: crate::capability::OrdinaryStartPermitRequestCustody,
+        request_release: crate::capability::PreparedRequestAttachmentRelease,
+        status: KernelStatus,
+    ) -> Result<Option<PreparedOrdinaryStartPermitReservedFailure>, KernelStatus> {
+        if status == KernelStatus::Success || provider.kind != HandleType::Process {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let provider_slot = self.locate_process(provider)?;
+        crate::capability::revalidate_ordinary_start_permit_request_custody(
+            self.publication.handles(provider_slot),
+            &request_custody,
+            &request_release,
+        )?;
+        let invocation = request_custody.invocation();
+        let permit = request_custody.permit();
+        if invocation != request_release.invocation()
+            || invocation.kind != HandleType::Invocation
+            || permit.kind != HandleType::StartPermit
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let (target, exit) = self.preflight_ordinary_start_permit_failure_target(permit)?;
+        Ok(Some(PreparedOrdinaryStartPermitReservedFailure {
+            target,
+            provider,
+            request_custody,
+            request_release,
+            exit,
+            status,
+        }))
+    }
+
+    /// Select the original ordinary target without reauthorizing its now historical LA.
+    /// This is cleanup custody, not new Move or StartCommit admission.
+    fn preflight_ordinary_start_permit_failure_target(
+        &self,
+        permit: ObjectRef,
+    ) -> Result<(PreparedReservedFailureTarget, ExitOperationId), KernelStatus> {
+        let permit_slot = self
+            .locate_permit(permit)
+            .map_err(map_permit_locate_error)?;
+        let exit;
+        let target = match self.permits[permit_slot] {
+            PermitSlot::Prepared {
+                issuer: issuer @ PermitIssuer::Assembler { .. },
+                process,
+                launch,
+                lifecycle_epoch,
+                authority,
+                system_parent,
+                revocation_epoch,
+                boot_observation: BootPermitObservation::Ordinary,
+                coordinator: None,
+                ..
+            } => {
+                let process_slot = self.locate_process(process)?;
+                let image = match self.processes[process_slot] {
+                    ProcessSlot::Prepared {
+                        generation,
+                        lifecycle_epoch: found_epoch,
+                        image,
+                        permit: Some(found_permit),
+                    } if generation == process.generation
+                        && found_epoch == lifecycle_epoch
+                        && found_permit == permit =>
+                    {
+                        image
+                    }
+                    _ => return Err(KernelStatus::StalePermit),
+                };
+                let table = self.publication.handles(process_slot);
+                if table.pending() != 0 || !table.is_quiescent() {
+                    return Err(KernelStatus::OperationDenied);
+                }
+                let space_slot = self.locate_address_space(image.address_space)?;
+                if !matches!(
+                    self.address_space_mutations[space_slot],
+                    AddressSpaceMutationSlot::Idle
+                ) || !matches!(self.address_spaces[space_slot],
+                        AddressSpaceSlot::DraftBound { process: owner, .. } if owner == process)
+                    || matches!(image.context.subject, ExecutionSubject::BootRoot { .. })
+                    || !image
+                        .context
+                        .subject
+                        .matches_issuer(issuer, image.context.package_instance)
+                {
+                    return Err(KernelStatus::StalePermit);
+                }
+                let abort = AbortPlan {
+                    process_slot,
+                    process,
+                    process_generation: process.generation,
+                    lifecycle_epoch,
+                    permit,
+                    permit_slot,
+                    launch,
+                    authority,
+                    system_parent,
+                    revocation_epoch,
+                    image,
+                    staged_count: 0,
+                };
+                exit =
+                    ExitOperationId::new(lifecycle_epoch.raw()).ok_or(KernelStatus::StalePermit)?;
+                PreparedReservedFailureTarget::Fresh(abort)
+            }
+            PermitSlot::Aborted {
+                generation,
+                process,
+                issuer,
+                launch,
+                lifecycle_epoch,
+                authority,
+                observation_open: true,
+                target_finalized,
+                ..
+            } if generation == permit.generation && issuer.is_assembler() => {
+                exit =
+                    ExitOperationId::new(lifecycle_epoch.raw()).ok_or(KernelStatus::StalePermit)?;
+                let process_slot = if target_finalized {
+                    let slot = process.slot as usize;
+                    if slot >= P {
+                        return Err(KernelStatus::StalePermit);
+                    }
+                    slot
+                } else {
+                    self.locate_process(process)?
+                };
+                let termination = if target_finalized {
+                    self.completion_of(process).and_then(|completion| {
+                        let term = completion.termination;
+                        (term.process == process
+                            && term.exit == exit
+                            && term.lifecycle_epoch == lifecycle_epoch
+                            && term.cause == TerminationCause::StartFailed
+                            && term.actor == TerminationActor::Kernel
+                            && term.context.is_some_and(|context| {
+                                context.process == process
+                                    && context
+                                        .subject
+                                        .matches_issuer(issuer, context.package_instance)
+                            }))
+                        .then_some(term)
+                    })
+                } else {
+                    match self.processes[process_slot] {
+                        ProcessSlot::ExitPending { exit: record, .. }
+                        | ProcessSlot::Reclaiming { exit: record, .. } => {
+                            let term = record.termination;
+                            if record.operation != exit
+                                || term.process != process
+                                || term.exit != exit
+                                || term.lifecycle_epoch != lifecycle_epoch
+                                || term.cause != TerminationCause::StartFailed
+                                || term.actor != TerminationActor::Kernel
+                                || !term.context.is_some_and(|context| {
+                                    context.process == process
+                                        && context
+                                            .subject
+                                            .matches_issuer(issuer, context.package_instance)
+                                })
+                            {
+                                return Err(KernelStatus::StalePermit);
+                            }
+                            Some(term)
+                        }
+                        ProcessSlot::StartFailed {
+                            generation: process_generation,
+                            lifecycle_epoch: process_epoch,
+                            launch: Some(process_launch),
+                            address_space: Some(_),
+                            context: Some(context),
+                            ..
+                        } if process_generation == process.generation
+                            && process_epoch == lifecycle_epoch
+                            && process_launch == launch
+                            && context
+                                .subject
+                                .matches_issuer(issuer, context.package_instance)
+                            && !matches!(context.subject, ExecutionSubject::BootRoot { .. }) =>
+                        {
+                            None
+                        }
+                        _ => return Err(KernelStatus::StalePermit),
+                    }
+                };
+                PreparedReservedFailureTarget::Existing {
+                    permit,
+                    process,
+                    launch,
+                    authority,
+                    lifecycle_epoch,
+                    termination,
+                    target_finalized,
+                }
+            }
+            PermitSlot::Prepared { .. } => return Err(KernelStatus::OperationDenied),
+            PermitSlot::Consumed { .. } => return Err(KernelStatus::AlreadyCompleted),
+            PermitSlot::Aborted { .. } => return Err(KernelStatus::OperationDenied),
+            PermitSlot::BootReserved { .. } => return Err(KernelStatus::OperationDenied),
+            PermitSlot::Vacant { .. } | PermitSlot::Retired => unreachable!(),
+        };
+        Ok((target, exit))
+    }
+
+    fn commit_ordinary_start_permit_failure_target(
+        &mut self,
+        target: PreparedReservedFailureTarget,
+        exit: ExitOperationId,
+        status: KernelStatus,
+    ) -> Option<OrdinaryStartFailedIpcFact> {
+        let (permit, process, launch, authority, lifecycle_epoch, termination) = match target {
+            PreparedReservedFailureTarget::Fresh(abort) => {
+                assert_eq!(abort.staged_count, 0);
+                self.commit_prepared_abort_state(abort);
+                let term = self
+                    .declare_exit_core(
+                        abort.process,
+                        exit,
+                        TerminationCause::StartFailed,
+                        TerminationActor::Kernel,
+                        status as u64,
+                    )
+                    .expect("reserved ordinary failure preflight fixes the StartFailed transition");
+                (
+                    abort.permit,
+                    abort.process,
+                    abort.launch,
+                    abort.authority,
+                    abort.lifecycle_epoch,
+                    Some(term),
+                )
+            }
+            PreparedReservedFailureTarget::Existing {
+                permit,
+                process,
+                launch,
+                authority,
+                lifecycle_epoch,
+                termination: existing_termination,
+                target_finalized,
+                ..
+            } => {
+                let term = if let Some(term) = existing_termination {
+                    Some(term)
+                } else if target_finalized {
+                    None
+                } else {
+                    Some(
+                        self.declare_exit_core(
+                            process,
+                            exit,
+                            TerminationCause::StartFailed,
+                            TerminationActor::Kernel,
+                            status as u64,
+                        )
+                        .expect("existing StartFailed process can only replay its exact exit"),
+                    )
+                };
+                (permit, process, launch, authority, lifecycle_epoch, term)
+            }
+        };
+        termination.map(|termination| OrdinaryStartFailedIpcFact {
+            permit,
+            process,
+            launch,
+            authority,
+            lifecycle_epoch,
+            exit,
+            termination,
+        })
+    }
+
+    /// Commit the lifecycle terminal first, then mechanically release the sole original
+    /// reservation in the publication-owned provider table, and finally close the permit
+    /// observation. The returned receipt contains no fabricated target outcome.
+    pub(crate) fn commit_ordinary_start_permit_reserved_failure_owned(
+        &mut self,
+        prepared: PreparedOrdinaryStartPermitReservedFailure,
+    ) -> OrdinaryStartPermitRequestTerminal {
+        let permit = prepared.request_custody.permit();
+        let failure = self.commit_ordinary_start_permit_failure_target(
+            prepared.target,
+            prepared.exit,
+            prepared.status,
+        );
+        let invocation = prepared.request_custody.invocation();
+        assert_eq!(prepared.request_custody.permit(), permit);
+        assert_eq!(invocation, prepared.request_release.invocation());
+        let provider_slot = self
+            .locate_process(prepared.provider)
+            .expect("reserved failure retains the exact provider process");
+        let provider = self.publication.handles_mut(provider_slot);
+        crate::capability::commit_release_ordinary_start_permit_request_attachments(
+            provider,
+            prepared.request_custody,
+            prepared.request_release,
+        );
+        self.commit_terminal_permit_observation_release(permit);
+        let provider_snapshot_after = self.publication.handles(provider_slot).snapshot_id();
+        OrdinaryStartPermitRequestTerminal {
+            failure,
+            invocation,
+            status: prepared.status,
+            provider_snapshot_after,
         }
     }
 }

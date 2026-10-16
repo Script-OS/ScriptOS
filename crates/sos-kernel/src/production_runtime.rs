@@ -25,6 +25,10 @@ mod ordinary_create;
 #[path = "production_runtime_ordinary_reclaim.rs"]
 mod ordinary_reclaim;
 
+#[cfg(all(feature = "c4-memory-import", any(test, target_arch = "riscv64")))]
+#[path = "production_runtime_ordinary_start.rs"]
+mod ordinary_start;
+
 use security::Deadline;
 use shared::{
     boot_bundle::MAX_BOOT_ROOTS,
@@ -1261,6 +1265,8 @@ pub(crate) struct PreparedFormalOrdinaryInvokeStart {
     caller_start: StartFact,
     provider_start: StartFact,
     identities: FormalOrdinaryInvokeIdentities,
+    #[cfg(feature = "c4-memory-import")]
+    ordinary_start_permit: Option<crate::lifecycle::PreparedOrdinaryStartPermitMove>,
 }
 
 #[cfg(any(test, target_arch = "riscv64"))]
@@ -5842,7 +5848,7 @@ where
     pub(crate) unsafe fn progress_generation_ipc_reclaim(
         target: *mut Self,
         now: Deadline,
-        admit_wakes: impl FnMut(
+        mut admit_wakes: impl FnMut(
             &crate::wait::PreparedReadinessBatch<PRODUCTION_THREAD_SLOTS, 2>,
         ) -> Result<(), KernelStatus>,
     ) -> Result<BootGenerationWaitCommit<bool, PRODUCTION_THREAD_SLOTS>, KernelStatus> {
@@ -5871,6 +5877,15 @@ where
         let Some(termination) = selected else {
             return Ok(BootGenerationWaitCommit::new(false, WakeBatch::new()));
         };
+        #[cfg(all(feature = "c4-memory-import", any(test, target_arch = "riscv64")))]
+        if let Some(wakes) = Self::progress_ordinary_pm_reserved_provider_death(
+            target, termination, now, &mut admit_wakes,
+        )? {
+            if ledger.phase() == crate::boot_generation_ledger::BootGenerationPhase::Unhealthy {
+                assert!(wakes.as_slice().is_empty());
+            }
+            return Ok(BootGenerationWaitCommit::new(true, wakes));
+        }
         let lifecycle = unsafe { &mut *core::ptr::addr_of_mut!((*target).lifecycle) };
         let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
         let invocations = unsafe { &mut *core::ptr::addr_of_mut!((*target).invocations) };
@@ -9315,6 +9330,8 @@ where
             core::ptr::addr_of_mut!((*output).caller_start).write(caller_start);
             core::ptr::addr_of_mut!((*output).provider_start).write(provider_start);
             core::ptr::addr_of_mut!((*output).identities).write(identities);
+            #[cfg(feature = "c4-memory-import")]
+            core::ptr::addr_of_mut!((*output).ordinary_start_permit).write(None);
         }
         Ok(())
     }
@@ -9837,6 +9854,21 @@ where
         target: *mut Self,
         prepared: *mut PreparedFormalOrdinaryInvocationCancel,
     ) -> Result<(), KernelStatus> {
+        #[cfg(feature = "c4-memory-import")]
+        {
+            let original = (&*prepared).prepared.cancel_attempt();
+            if let Some(release) = original.request_release() {
+                if Self::preflight_ordinary_pm_request_terminal(target,
+                    (*prepared).observation.provider_identity.process, release,
+                    ordinary_start::ordinary_cancel_status(original.terminal_cause())?)?
+                {
+                    if (*prepared).observation.bulk_terminal_disposition != BulkTerminalDisposition::NoBulk {
+                        return Err(KernelStatus::StalePermit);
+                    }
+                    return Ok(());
+                }
+            }
+        }
         let lifecycle = &mut *core::ptr::addr_of_mut!((*target).lifecycle);
         let objects = &mut *core::ptr::addr_of_mut!((*target).objects);
         let views = &*core::ptr::addr_of!((*target).fault);
@@ -9975,7 +10007,15 @@ where
             &*provider_table,
             objects,
             &prepared.prepared,
-        )
+        )?;
+        drop(ipc);
+        #[cfg(feature = "c4-memory-import")]
+        if let Some(release) = prepared.prepared.cancel_attempt().request_release() {
+            Self::preflight_ordinary_pm_request_terminal(target,
+                observation.provider_identity.process, release,
+                ordinary_start::ordinary_cancel_status(prepared.prepared.cancel_attempt().terminal_cause())?)?;
+        }
+        Ok(())
     }
 
     #[cfg(target_arch = "riscv64")]
@@ -9985,6 +10025,24 @@ where
         output: *mut WakeBatch<PRODUCTION_THREAD_SLOTS>,
     ) {
         let observation = &*core::ptr::addr_of!((*prepared).observation);
+        #[cfg(feature = "c4-memory-import")]
+        let mut ordinary_pm_receipt = None;
+        #[cfg(feature = "c4-memory-import")]
+        {
+            let original = &mut *crate::lifecycle::PreparedCancelWithBulkTerminal::cancel_slot(
+                core::ptr::addr_of_mut!((*prepared).prepared));
+            let status = ordinary_start::ordinary_cancel_status(original.terminal_cause())
+                .expect("original Cancel terminal fixes its transport reason");
+            let typed = original.request_release().is_some_and(|release|
+                Self::preflight_ordinary_pm_request_terminal(target,
+                    observation.provider_identity.process, release, status)
+                    .expect("joint revalidation retained the exact request owner"));
+            if typed {
+                ordinary_pm_receipt = Some(Self::commit_ordinary_pm_request_terminal(
+                    target, observation.provider_identity.process,
+                    original.take_request_release().expect("same original typed release"), status));
+            }
+        }
         let lifecycle = &mut *core::ptr::addr_of_mut!((*target).lifecycle);
         let (_, provider_table) = lifecycle
             .live_tables_mut(
@@ -10002,6 +10060,15 @@ where
             .authority_mut()
             .expect("prepared Cancel retains resident authority");
         let mut ipc = IpcAuthority::new(endpoints, invocations, replies, waits);
+        #[cfg(feature = "c4-memory-import")]
+        if let Some(receipt) = ordinary_pm_receipt {
+            let cancel = crate::lifecycle::PreparedCancelWithBulkTerminal::cancel_slot(
+                core::ptr::addr_of_mut!((*prepared).prepared));
+            ipc.commit_ordinary_start_permit_cancel_preterminal(&*provider_table,
+                &mut *cancel, &receipt);
+            ipc.commit_cancel_terminal_in_place(cancel, output);
+            return;
+        }
         lifecycle.commit_cancel_with_bulk_terminal_in_place(
             &mut ipc,
             &mut *provider_table,
@@ -10363,15 +10430,19 @@ where
         let objects = unsafe { &*core::ptr::addr_of!((*target).objects) };
         let mut ipc = IpcAuthority::new(endpoints, invocations, replies, waits);
         let prepared = PreparedFormalActiveProviderReceive::prepared_slot(output);
-        ipc.prepare_bounded_receive_into::<_, MAX_HANDLES_PER_PROCESS, 4, 6>(
-            table,
-            objects,
-            request.target,
-            current.process(),
-            now,
-            reply_revocation,
-            prepared,
-        )?;
+        #[cfg(feature = "c4-memory-import")]
+        let ordinary_pm = ordinary_start::is_ordinary_pm_provider(ledger, provider_root_index)?;
+        #[cfg(not(feature = "c4-memory-import"))]
+        let ordinary_pm = false;
+        if ordinary_pm {
+            ipc.prepare_ordinary_start_permit_bounded_receive_into::<_, MAX_HANDLES_PER_PROCESS, 4, 6>(
+                table, objects, request.target, current.process(), now, reply_revocation, prepared,
+            )?;
+        } else {
+            ipc.prepare_bounded_receive_into::<_, MAX_HANDLES_PER_PROCESS, 4, 6>(
+                table, objects, request.target, current.process(), now, reply_revocation, prepared,
+            )?;
+        }
         drop(ipc);
         let prepared_ref = unsafe { &*prepared };
         Self::validate_formal_bulk_provider_receive(
@@ -10443,6 +10514,13 @@ where
         prepared: &PreparedBoundedReceive<4, 6, PRODUCTION_THREAD_SLOTS>,
     ) -> Result<(), KernelStatus> {
         let ledger = &*core::ptr::addr_of!((*target).boot_generation);
+        #[cfg(feature = "c4-memory-import")]
+        if ordinary_start::is_ordinary_pm_provider(ledger, root)? {
+            Self::preflight_ordinary_pm_receive_terminals(target, route.provider, prepared)?;
+            if let PreparedBoundedReceiveOutcome::Delivered { invocation, .. } = prepared.outcome() {
+                Self::validate_retained_ordinary_pm_request(target, route.provider, invocation)?;
+            }
+        }
         if !formal_root_receives_service_calls(ledger, root) {
             return Ok(());
         }
@@ -10746,11 +10824,19 @@ where
         let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
         let objects = unsafe { &*core::ptr::addr_of!((*target).objects) };
         let mut ipc = IpcAuthority::new(endpoints, invocations, replies, waits);
-        ipc.revalidate_bounded_receive::<_, MAX_HANDLES_PER_PROCESS, 4, 6>(
-            table,
-            objects,
-            &prepared.prepared,
-        )?;
+        #[cfg(feature = "c4-memory-import")]
+        let ordinary_pm = ordinary_start::is_ordinary_pm_provider(ledger, prepared.provider_root_index)?;
+        #[cfg(not(feature = "c4-memory-import"))]
+        let ordinary_pm = false;
+        if ordinary_pm {
+            ipc.revalidate_ordinary_start_permit_bounded_receive(
+                table, objects, &prepared.prepared, &[None, None, None, None],
+            )?;
+        } else {
+            ipc.revalidate_bounded_receive::<_, MAX_HANDLES_PER_PROCESS, 4, 6>(
+                table, objects, &prepared.prepared,
+            )?;
+        }
         drop(ipc);
         Self::validate_formal_bulk_provider_receive(
             target,
@@ -10812,6 +10898,20 @@ where
         {
             production_boot_fatal();
         }
+        #[cfg(feature = "c4-memory-import")]
+        let mut ordinary_pm_receipts = [None, None, None, None];
+        #[cfg(feature = "c4-memory-import")]
+        let ordinary_pm = ordinary_start::is_ordinary_pm_provider(
+            &*core::ptr::addr_of!((*target).boot_generation), prepared.provider_root_index,
+        ).expect("prepared provider retains the original role");
+        #[cfg(not(feature = "c4-memory-import"))]
+        let ordinary_pm = false;
+        #[cfg(feature = "c4-memory-import")]
+        if ordinary_pm {
+            assert!(!prepared.has_bulk_terminal);
+            Self::commit_ordinary_pm_receive_terminals(target, prepared.current_process,
+                &mut prepared.prepared, &mut ordinary_pm_receipts);
+        }
         let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
         let invocations = unsafe { &mut *core::ptr::addr_of_mut!((*target).invocations) };
         let replies = unsafe { &mut *core::ptr::addr_of_mut!((*target).replies) };
@@ -10840,16 +10940,17 @@ where
         }
         let objects = unsafe { &mut *core::ptr::addr_of_mut!((*target).objects) };
         let mut ipc = IpcAuthority::new(endpoints, invocations, replies, waits);
-        unsafe {
+        if ordinary_pm {
+            #[cfg(feature = "c4-memory-import")]
+            ipc.commit_ordinary_start_permit_bounded_receive_in_place(
+                table, objects, &ordinary_pm_receipts,
+                PreparedFormalActiveProviderReceive::prepared_slot(prepared), output,
+            );
+        } else {
             ipc.commit_bounded_receive_in_place(
-                table,
-                objects,
-                PreparedFormalActiveProviderReceive::prepared_slot(
-                    prepared as *mut PreparedFormalActiveProviderReceive,
-                ),
-                output,
-            )
-        };
+                table, objects, PreparedFormalActiveProviderReceive::prepared_slot(prepared), output,
+            );
+        }
         let committed = unsafe { &*output };
         if committed.delivered() {
             if committed.envelope_bytes() != prepared.encoded_len {

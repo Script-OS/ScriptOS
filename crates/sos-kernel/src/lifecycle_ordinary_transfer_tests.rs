@@ -153,11 +153,414 @@ fn genuine_lease_prepared_delivery_start_failed_rolls_back_original_retained_bac
     genuine_lease_pair_publication(TransferTargetPath::StartFailed);
 }
 
+#[test]
+fn genuine_ordinary_permit_typed_request_cancel_joins_original_start_failed_d130() {
+    genuine_lease_pair_publication(TransferTargetPath::TypedPermitCancel);
+}
+
+#[test]
+fn genuine_ordinary_permit_typed_receive_joins_original_start_commit_and_live_d130() {
+    genuine_lease_pair_publication(TransferTargetPath::TypedPermitReceive);
+}
+
+#[test]
+fn genuine_ordinary_permit_published_epoch_revocation_still_cancels_and_reclaims() {
+    genuine_lease_pair_publication(TransferTargetPath::TypedPermitCancelAfterEpoch);
+}
+
+#[test]
+fn genuine_ordinary_permit_published_authority_revoke_still_cancels_and_reclaims() {
+    genuine_lease_pair_publication(TransferTargetPath::TypedPermitCancelAfterRevoke);
+}
+
+#[test]
+fn genuine_ordinary_permit_fresh_move_rejects_revoked_launch_authority() {
+    genuine_lease_pair_publication(TransferTargetPath::TypedPermitAdmissionRevoked);
+}
+
+#[test]
+fn genuine_ordinary_permit_receive_deadline_terminal_joins_original_failure_d130() {
+    genuine_lease_pair_publication(TransferTargetPath::TypedPermitDeadlineReceive);
+}
+
+#[test]
+fn genuine_ordinary_permit_received_prepared_close_after_revoke_joins_failure_d130() {
+    genuine_lease_pair_publication(TransferTargetPath::TypedPermitPreparedOwnedClose);
+}
+
+#[test]
+fn genuine_ordinary_permit_received_consumed_close_preserves_live_target_and_reclaims_once() {
+    genuine_lease_pair_publication(TransferTargetPath::TypedPermitConsumedOwnedClose);
+}
+
+#[test]
+fn genuine_ordinary_permit_provider_dead_reserved_terminal_joins_original_failure_d130() {
+    genuine_lease_pair_publication(TransferTargetPath::TypedPermitProviderDead);
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum TransferTargetPath {
     Unbound,
     Started,
     StartFailed,
+    TypedPermitCancel,
+    TypedPermitReceive,
+    TypedPermitCancelAfterEpoch,
+    TypedPermitCancelAfterRevoke,
+    TypedPermitAdmissionRevoked,
+    TypedPermitDeadlineReceive,
+    TypedPermitPreparedOwnedClose,
+    TypedPermitConsumedOwnedClose,
+    TypedPermitProviderDead,
+}
+
+impl TransferTargetPath {
+    fn typed_cancel(self) -> bool {
+        matches!(self, Self::TypedPermitCancel | Self::TypedPermitCancelAfterEpoch
+            | Self::TypedPermitCancelAfterRevoke)
+    }
+    fn typed_permit(self) -> bool {
+        self.typed_cancel() || matches!(self, Self::TypedPermitReceive | Self::TypedPermitAdmissionRevoked
+            | Self::TypedPermitDeadlineReceive | Self::TypedPermitPreparedOwnedClose
+            | Self::TypedPermitConsumedOwnedClose | Self::TypedPermitProviderDead)
+    }
+    fn typed_failure(self) -> bool {
+        self.typed_cancel() || matches!(self, Self::TypedPermitDeadlineReceive
+            | Self::TypedPermitPreparedOwnedClose | Self::TypedPermitProviderDead)
+    }
+}
+
+struct OrdinaryPermitPolicy;
+impl InterfacePolicyAccess for OrdinaryPermitPolicy {
+    fn authorize(&self, publication: EndpointPublication, request: InvocationRequest,
+        attachments: &[TransferRequest], mode: InvokeMode, kind: InvocationCallKind)
+        -> Result<InvocationPolicyAuthorization, KernelStatus>
+    {
+        if publication.interface_id != shared::process_service::INTERFACE_ID
+            || publication.interface_revision != shared::process_service::INTERFACE_REVISION
+            || publication.operation_set_id != shared::process_service::OPERATION_SET_ID
+            || request.expected_interface_revision != shared::process_service::INTERFACE_REVISION
+            || request.operation != shared::process_service::START_ORDINARY
+            || request.inline_count != 0 || request.inline != [0; 2]
+            || request.descriptor_word_count != 0
+            || request.descriptor_words.iter().any(|word| *word != 0)
+            || request.attachment_count != 1 || attachments.len() != 1
+            || attachments[0].mode != TransferMode::Move
+            || attachments[0].source.decode().is_none_or(|parts| parts.kind != HandleType::StartPermit)
+            || attachments[0].requested != GrantBounds::new(Rights::NONE, Deadline::new(0, 0), 0, 0)
+            || mode != InvokeMode::Start || kind != InvocationCallKind::Own
+        { return Err(KernelStatus::UnsupportedOperation); }
+        Ok(InvocationPolicyAuthorization {
+            decision: InvocationPolicyDecision {
+                operation_units: 2, maximum_call_ticks: 1_000,
+                reservation: InvocationBudgetSet::new(10, 1, 64, 1),
+                per_origin_outstanding_limit: 8,
+                per_origin_budget_limit: InvocationBudgetSet::new(80, 8, 512, 8),
+                maximum_delegation_depth: 0,
+                bulk_terminal_disposition: BulkTerminalDisposition::NoBulk,
+            },
+            policy_set_digest: PolicySetDigest::from_authority([0xa5; 32]),
+        })
+    }
+}
+
+// The provider is an existing live World actor. This validates the authority/IPC
+// mechanism and original tables, not the production machine's approved PM role.
+fn genuine_ordinary_permit_ipc(world: &mut World,
+    objects: &mut crate::objects::ObjectAuthority<4, 480>, assembler: ObjectRef,
+    provider: ObjectRef, source_permit: RawHandle, permit: ObjectRef, path: TransferTargetPath)
+    -> Option<RawHandle>
+{
+    use crate::ipc_core::{InvocationPeerTable, PreparedInvokeStart, InvokeStartResult,
+        PreparedBoundedReceive, BoundedReceiveCommitOutcome};
+    let mut endpoints = EndpointArena::<2, 2>::new();
+    let mut waits = WaitCore::<2, 10, 8>::new();
+    let mut invocations = InvocationArena::<6>::with_audit_capacity_for_test(64, &mut waits);
+    let mut replies = ReplyArena::<4>::new();
+    let identities = RealActorSnapshots([world.authority.sealed_caller(assembler).unwrap(),
+        world.authority.sealed_caller(provider).unwrap()]);
+    let current_assembler = world.authority.start_fact(assembler).unwrap();
+    let (endpoint, caller_endpoint, provider_endpoint) = {
+        let mut owner = EndpointAuthority::new(&mut endpoints, &mut waits);
+        let endpoint = owner.create_unpublished(provider, 2).unwrap();
+        let revocation = owner.current_revocation(endpoint).unwrap();
+        let context = world.authority.start_fact(provider).unwrap().context;
+        owner.publish_fixture(endpoint, provider, EndpointPublication {
+            package_instance_id: [context.package_instance.raw(), 0],
+            workspace_id: [context.workspace.workspace.raw(), 0],
+            interface_id: shared::process_service::INTERFACE_ID,
+            interface_revision: shared::process_service::INTERFACE_REVISION,
+            operation_set_id: shared::process_service::OPERATION_SET_ID,
+            invocation_policy_id: 8,
+        }).unwrap();
+        let (caller, service) = world.authority.publication.handle_pair_mut(
+            assembler.slot as usize, provider.slot as usize);
+        let provider_endpoint = service.issue(endpoint, transfer_grant(ENDPOINT_RECEIVE, revocation)).unwrap();
+        owner.retain(endpoint).unwrap();
+        let caller_endpoint = caller.issue(endpoint, transfer_grant(ENDPOINT_INVOKE, revocation)).unwrap();
+        (endpoint, caller_endpoint, provider_endpoint)
+    };
+    let descriptor_object = objects.mint_buffer(
+        &shared::process_service::encode_start_ordinary_move_descriptor(source_permit).unwrap()).unwrap();
+    let descriptor_grant = transfer_grant(BUFFER_READ,
+        objects.current_revocation(descriptor_object).unwrap());
+    let descriptor = world.authority.publication.handles_mut(assembler.slot as usize)
+        .issue(descriptor_object, descriptor_grant).unwrap();
+    let expected = *world.authority.handles(assembler).unwrap()
+        .resolve(source_permit, HandleType::StartPermit, Rights::NONE).unwrap();
+    assert_eq!(expected.grant.bounds,
+        GrantBounds::new(Rights::NONE, Deadline::new(0, 0), 0, 0));
+    assert_eq!(expected.grant.revocation, RevocationStamp::new(0, 0));
+    let authority = match world.authority.permits[permit.slot as usize] {
+        PermitSlot::Prepared { authority, .. } => authority,
+        _ => panic!("the genuine StartPrepare must retain its actual permit"),
+    };
+    if path == TransferTargetPath::TypedPermitAdmissionRevoked {
+        let snapshot = world.authority.handles(assembler).unwrap().snapshot_id();
+        world.authority.revoke_launch_authority(authority).unwrap();
+        assert!(world.authority.preflight_ordinary_start_permit_ipc_move(
+            world.authority.handles(assembler).unwrap(), source_permit, current_assembler,
+            endpoint, permit).is_err(), "fresh admission must still reject a revoked LA");
+        assert_eq!(world.authority.handles(assembler).unwrap().snapshot_id(), snapshot);
+        assert_eq!(*world.authority.handles(assembler).unwrap().resolve(source_permit,
+            HandleType::StartPermit, Rights::NONE).unwrap(), expected);
+        assert!(matches!(world.authority.permits[permit.slot as usize], PermitSlot::Prepared { .. }),
+            "the rejected effect-free Move cannot terminalize the actual Prepared target");
+        return None;
+    }
+    let proof = world.authority.preflight_ordinary_start_permit_ipc_move(
+        world.authority.handles(assembler).unwrap(), source_permit, current_assembler,
+        endpoint, permit).unwrap();
+    let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+    let mut prepared = core::mem::MaybeUninit::<PreparedInvokeStart<2>>::uninit();
+    let mut result = core::mem::MaybeUninit::<InvokeStartResult<2>>::uninit();
+    let mut audit_failure = None;
+    {
+        let (caller, service) = world.authority.publication.handle_pair_mut(
+            assembler.slot as usize, provider.slot as usize);
+        let mut peer = InvocationPeerTable::Distinct(service);
+        unsafe {
+            ipc.prepare_ordinary_start_permit_invoke_start_into(caller, &mut peer, objects,
+                &OrdinaryPermitPolicy, &identities, InvokeStartRequest {
+                    caller: assembler, endpoint: caller_endpoint,
+                    request: InvocationRequest {
+                        expected_interface_revision: shared::process_service::INTERFACE_REVISION,
+                        operation: shared::process_service::START_ORDINARY,
+                        inline_count: 0, inline: [0; 2], descriptor_word_count: 0,
+                        descriptor_words: [0; shared::kernel_abi::MAX_DESCRIPTOR_WORDS as usize],
+                        attachment_count: 1,
+                    }, descriptor, deadline: Deadline::new(80, 3),
+                    invocation_revocation: RevocationStamp::new(31, 71),
+                }, Deadline::new(50, 3), &proof, &mut audit_failure,
+                prepared.as_mut_ptr()).unwrap();
+            assert_eq!(caller.resolve(source_permit, HandleType::StartPermit, Rights::NONE),
+                Err(KernelStatus::OperationDenied),
+                "the original prepare escrows the real source before publication");
+            ipc.revalidate_prepared_ordinary_start_permit_invoke_start(caller, &peer,
+                prepared.assume_init_ref(), &proof).unwrap();
+        }
+    }
+    world.authority.revalidate_ordinary_start_permit_ipc_move(&proof, current_assembler).unwrap();
+    let started = {
+        let (caller, service) = world.authority.publication.handle_pair_mut(
+            assembler.slot as usize, provider.slot as usize);
+        let mut peer = InvocationPeerTable::Distinct(service);
+        unsafe {
+            ipc.commit_prepared_ordinary_start_permit_invoke_start_in_place(caller,
+                &mut peer, &proof, prepared.as_mut_ptr(), result.as_mut_ptr());
+            result.assume_init()
+        }
+    };
+    assert!(audit_failure.is_none());
+    assert_eq!(world.authority.handles(assembler).unwrap().resolve(source_permit,
+        HandleType::StartPermit, Rights::NONE), Err(KernelStatus::StaleHandle));
+    let invocation = world.authority.handles(assembler).unwrap().resolve(started.invocation,
+        HandleType::Invocation, Rights::NONE).unwrap().object;
+    let original_release = crate::capability::preflight_release_request_attachments(
+        world.authority.handles(provider).unwrap(), invocation).unwrap();
+    let custody = crate::capability::prepare_release_ordinary_start_permit_request_attachments(
+        world.authority.handles(provider).unwrap(), &original_release).unwrap().unwrap();
+    assert_eq!(custody.permit(), permit);
+    let reserved = crate::capability::preview_ordinary_start_permit_request_attachment(
+        world.authority.handles(provider).unwrap(), &custody).unwrap();
+    assert_eq!(world.authority.handles(provider).unwrap().resolve(reserved,
+        HandleType::StartPermit, Rights::NONE), Err(KernelStatus::InvalidHandle),
+        "published request custody remains Reserved until actual Receive");
+    if path == TransferTargetPath::TypedPermitProviderDead {
+        let (invalidated, _) = ipc.begin_provider_death(provider).unwrap();
+        assert_eq!(invalidated, 1, "the actual Endpoint enters Closing before terminal cleanup");
+        assert_eq!(ipc.next_pending_provider_invocation(provider), Ok(Some(invocation)));
+        let mut attempt = ipc.prepare_provider_dead_attempt(world.authority.handles(provider).unwrap(),
+            provider, invocation, Deadline::new(50, 3)).unwrap();
+        let custody = crate::capability::prepare_release_ordinary_start_permit_request_attachments(
+            world.authority.handles(provider).unwrap(), attempt.request_release().unwrap()).unwrap().unwrap();
+        let request_release = attempt.take_request_release().unwrap();
+        assert_eq!(request_release.invocation(), invocation);
+        let failure = world.authority.preflight_ordinary_start_permit_reserved_failure_for_process(
+            provider, custody, request_release, KernelStatus::ProviderDead).unwrap().unwrap();
+        let terminal = world.authority.commit_ordinary_start_permit_reserved_failure_owned(failure);
+        assert_eq!(terminal.invocation(), invocation);
+        assert_eq!(terminal.status(), KernelStatus::ProviderDead);
+        let failure = terminal.failure().unwrap();
+        assert_eq!(failure.permit(), permit);
+        let termination = failure.termination();
+        assert_eq!(termination.cause, TerminationCause::StartFailed);
+        assert_eq!(termination.actor, TerminationActor::Kernel);
+        let provider_snapshot = world.authority.handles(provider).unwrap().snapshot_id();
+        let parent_usage = world.usage();
+        assert_eq!(world.authority.handles(provider).unwrap().resolve(reserved,
+            HandleType::StartPermit, Rights::NONE), Err(KernelStatus::StaleHandle));
+        ipc.commit_ordinary_start_permit_provider_dead_preterminal(world.authority.handles(provider).unwrap(),
+            &mut attempt, &terminal);
+        let _ = ipc.commit_provider_dead_terminal(attempt);
+        assert_eq!(ipc.next_pending_provider_invocation(provider), Ok(None));
+        let release = crate::capability::preflight_release_request_attachments(
+            world.authority.handles(provider).unwrap(), invocation).unwrap();
+        assert!(release.is_empty(), "typed ProviderDead consumed the original reservation once");
+        let finished = ipc.finish_provider_death(provider,
+            world.authority.publication.handles_mut(provider.slot as usize), objects).unwrap();
+        assert_eq!(finished.drained_invocations, 1);
+        let finished_again = ipc.finish_provider_death(provider,
+            world.authority.publication.handles_mut(provider.slot as usize), objects).unwrap();
+        assert_eq!(finished_again.drained_invocations, 0);
+        assert_eq!(world.authority.handles(provider).unwrap().snapshot_id(), provider_snapshot);
+        assert_eq!(world.authority.termination_fact(failure.process()), Ok(termination));
+        assert_eq!(world.usage(), parent_usage);
+        let result = ipc.take_result(world.authority.publication.handles_mut(assembler.slot as usize),
+            objects, started.invocation, Deadline::new(50, 3)).unwrap();
+        assert_eq!(result.result.transport, KernelStatus::ProviderDead);
+        assert_eq!(result.delivery_status, KernelStatus::Success);
+        assert_eq!(result.attachment_count, 0);
+        ipc.close_invocation_handle(world.authority.publication.handles_mut(assembler.slot as usize),
+            objects, started.invocation).unwrap();
+        assert_eq!(ipc.close_invocation_handle(
+            world.authority.publication.handles_mut(assembler.slot as usize), objects,
+            started.invocation), Err(KernelStatus::StaleHandle));
+        assert_eq!(world.authority.handles(provider).unwrap().snapshot_id(), provider_snapshot);
+        assert_eq!(world.authority.termination_fact(failure.process()), Ok(termination));
+        assert_eq!(world.usage(), parent_usage);
+        return None;
+    }
+    if path == TransferTargetPath::TypedPermitCancelAfterEpoch {
+        let epoch = match world.authority.authorities[authority.slot as usize] {
+            LaunchAuthoritySlot::Occupied { revocation_epoch, .. } => revocation_epoch,
+            _ => panic!("the genuine child LA remains live before the monotonic epoch advance"),
+        };
+        world.authority.set_authority_revocation_epoch(authority, epoch.checked_add(1).unwrap()).unwrap();
+    } else if path == TransferTargetPath::TypedPermitCancelAfterRevoke {
+        world.authority.revoke_launch_authority(authority).unwrap();
+    }
+    if path.typed_cancel() {
+        let mut attempt = ipc.prepare_cancel_attempt(world.authority.handles(assembler).unwrap(),
+            world.authority.handles(provider).unwrap(), started.invocation, Deadline::new(50, 3)).unwrap();
+        let custody = crate::capability::prepare_release_ordinary_start_permit_request_attachments(
+            world.authority.handles(provider).unwrap(), attempt.request_release().unwrap()).unwrap().unwrap();
+        let request_release = attempt.take_request_release().unwrap();
+        assert_eq!(request_release.invocation(), invocation);
+        let failure = world.authority.preflight_ordinary_start_permit_reserved_failure_for_process(
+            provider, custody, request_release, KernelStatus::Cancelled).unwrap().unwrap();
+        ipc.revalidate_cancel_attempt(world.authority.handles(assembler).unwrap(),
+            world.authority.handles(provider).unwrap(), &attempt).unwrap();
+        let terminal = world.authority.commit_ordinary_start_permit_reserved_failure_owned(failure);
+        assert_eq!(terminal.invocation(), invocation);
+        assert_eq!(terminal.status(), KernelStatus::Cancelled);
+        assert_eq!(terminal.failure().unwrap().permit(), permit);
+        assert_eq!(world.authority.handles(provider).unwrap().resolve(reserved,
+            HandleType::StartPermit, Rights::NONE), Err(KernelStatus::StaleHandle));
+        ipc.commit_ordinary_start_permit_cancel_preterminal(world.authority.handles(provider).unwrap(),
+            &mut attempt, &terminal);
+        let _ = ipc.commit_cancel_terminal(attempt);
+        let result = ipc.take_result(world.authority.publication.handles_mut(assembler.slot as usize),
+            objects, started.invocation, Deadline::new(50, 3)).unwrap();
+        assert_eq!(result.result.transport, KernelStatus::Cancelled);
+        assert_eq!(result.attachment_count, 0);
+        return None;
+    }
+    let mut receive = core::mem::MaybeUninit::<PreparedBoundedReceive<2, 8, 2>>::uninit();
+    let mut outcome = core::mem::MaybeUninit::<BoundedReceiveCommitOutcome<2>>::uninit();
+    let receive_now = if path == TransferTargetPath::TypedPermitDeadlineReceive {
+        Deadline::new(81, 3)
+    } else { Deadline::new(50, 3) };
+    unsafe {
+        ipc.prepare_ordinary_start_permit_bounded_receive_into(world.authority.handles(provider).unwrap(),
+            objects, provider_endpoint, provider, receive_now, RevocationStamp::new(41, 71),
+            receive.as_mut_ptr()).unwrap();
+        let mut receipts = [None, None];
+        ipc.revalidate_ordinary_start_permit_bounded_receive(world.authority.handles(provider).unwrap(),
+            objects, receive.assume_init_ref(), &receipts).unwrap();
+        if path == TransferTargetPath::TypedPermitDeadlineReceive {
+            let prepared = receive.assume_init_mut();
+            assert!(prepared.encoded_envelope().is_none());
+            let indices: Vec<_> = prepared.request_releases().map(|(index, _)| index).collect();
+            assert_eq!(indices, vec![0]);
+            for index in indices {
+                assert_eq!(prepared.request_terminal_status(index), KernelStatus::DeadlineExceeded);
+                let release = prepared.take_request_release(index).unwrap();
+                let custody = crate::capability::prepare_release_ordinary_start_permit_request_attachments(
+                    world.authority.handles(provider).unwrap(), &release).unwrap().unwrap();
+                let failure = world.authority.preflight_ordinary_start_permit_reserved_failure_for_process(
+                    provider, custody, release, KernelStatus::DeadlineExceeded).unwrap().unwrap();
+                let receipt = world.authority.commit_ordinary_start_permit_reserved_failure_owned(failure);
+                assert_eq!(receipt.invocation(), invocation);
+                assert_eq!(receipt.status(), KernelStatus::DeadlineExceeded);
+                assert_eq!(receipt.failure().unwrap().permit(), permit);
+                receipts[index] = Some(receipt);
+            }
+            ipc.revalidate_ordinary_start_permit_bounded_receive(world.authority.handles(provider).unwrap(),
+                objects, prepared, &receipts).unwrap();
+            ipc.commit_ordinary_start_permit_bounded_receive_in_place(
+                world.authority.publication.handles_mut(provider.slot as usize), objects,
+                &receipts, receive.as_mut_ptr(), outcome.as_mut_ptr());
+            assert!(!outcome.assume_init_ref().delivered());
+            assert_eq!(world.authority.handles(provider).unwrap().resolve(reserved,
+                HandleType::StartPermit, Rights::NONE), Err(KernelStatus::StaleHandle));
+            let result = ipc.take_result(world.authority.publication.handles_mut(assembler.slot as usize),
+                objects, started.invocation, receive_now).unwrap();
+            assert_eq!(result.result.transport, KernelStatus::DeadlineExceeded);
+            assert_eq!(result.attachment_count, 0);
+            return None;
+        }
+        let prepared = receive.assume_init_ref();
+        let envelope = shared::kernel_abi::ReceivedInvocationEnvelope::decode(
+            prepared.encoded_envelope().unwrap()).unwrap();
+        assert_eq!(envelope.attachment_count, 1);
+        assert_eq!(envelope.attachments[0], reserved);
+        assert!(prepared.request_releases().next().is_none());
+        ipc.revalidate_ordinary_start_permit_bounded_receive(world.authority.handles(provider).unwrap(),
+            objects, prepared, &receipts).unwrap();
+        ipc.commit_ordinary_start_permit_bounded_receive_in_place(
+            world.authority.publication.handles_mut(provider.slot as usize), objects,
+            &receipts, receive.as_mut_ptr(), outcome.as_mut_ptr());
+        assert!(outcome.assume_init_ref().delivered());
+    }
+    let actual = *world.authority.handles(provider).unwrap().resolve(reserved,
+        HandleType::StartPermit, Rights::NONE).unwrap();
+    assert_eq!(actual.object, expected.object);
+    assert_eq!(actual.grant, expected.grant,
+        "the original canonical zero observation grant survives Move and Receive");
+    let release = crate::capability::preflight_release_request_attachments(
+        world.authority.handles(provider).unwrap(), invocation).unwrap();
+    assert!(crate::capability::prepare_release_ordinary_start_permit_request_attachments(
+        world.authority.handles(provider).unwrap(), &release).unwrap().is_none(),
+        "a received Owned handle is no longer an undelivered request reservation");
+    if path == TransferTargetPath::TypedPermitPreparedOwnedClose {
+        world.authority.revoke_launch_authority(authority).unwrap();
+        let parent_usage = world.usage();
+        let close = world.authority.preflight_ordinary_start_permit_owned_close(
+            provider, reserved, KernelStatus::Cancelled).unwrap();
+        world.authority.revalidate_ordinary_start_permit_owned_close(&close).unwrap();
+        let failure = world.authority.commit_ordinary_start_permit_owned_close(close).unwrap();
+        assert_eq!(failure.permit(), permit);
+        assert_eq!(failure.termination().cause, TerminationCause::StartFailed);
+        assert_eq!(failure.termination().actor, TerminationActor::Kernel);
+        assert_eq!(world.usage(), parent_usage,
+            "closing the observation cannot refund the target's physical backing budget");
+        assert!(matches!(world.authority.preflight_ordinary_start_permit_owned_close(
+            provider, reserved, KernelStatus::Cancelled), Err(KernelStatus::StaleHandle)));
+        assert_eq!(world.usage(), parent_usage);
+        return None;
+    }
+    Some(reserved)
 }
 
 fn genuine_lease_pair_publication(target_path: TransferTargetPath) {
@@ -423,22 +826,43 @@ fn genuine_lease_pair_publication(target_path: TransferTargetPath) {
             .resolve(child, HandleType::LaunchAuthority, Rights::NONE).unwrap().object;
         let process = world.authority.handles(assembler).unwrap()
             .resolve(prepared.process, HandleType::Process, Rights::NONE).unwrap().object;
+        // This exercises the typed IPC mechanism using MM's actual actor/table as
+        // provider. It does not authenticate the machine's production PM profile.
+        let received_permit = if target_path.typed_permit()
+        {
+            genuine_ordinary_permit_ipc(&mut world, &mut objects, assembler, provider,
+                prepared.permit, permit, target_path)
+        } else { None };
+        if target_path == TransferTargetPath::TypedPermitAdmissionRevoked { return; }
+        let commit_owner = if received_permit.is_some() { provider } else { assembler };
         // Move the actual source table out only to split Rust borrows for this
         // host composite; no copied table or reconstructed permit is accepted.
-        let mut source = core::mem::replace(world.authority.publication.handles_mut(assembler.slot as usize),
+        let mut source = core::mem::replace(world.authority.publication.handles_mut(commit_owner.slot as usize),
             HandleTable::new());
-        if target_path == TransferTargetPath::StartFailed {
+        if target_path == TransferTargetPath::StartFailed || target_path.typed_failure() {
+            let failure_status = if target_path == TransferTargetPath::TypedPermitProviderDead {
+                KernelStatus::ProviderDead
+            } else if target_path.typed_cancel()
+                || target_path == TransferTargetPath::TypedPermitPreparedOwnedClose {
+                KernelStatus::Cancelled
+            } else { KernelStatus::DeadlineExceeded };
             // LA authorization expires at tick 100. The exact original permit is
             // found at tick 101, so the lifecycle's real preflight must terminally
             // abort and retain the StartFailed process/permit facts.
-            assert!(matches!(world.authority.start_commit_preflight(&mut source, permit,
-                &mut objects, Deadline::new(101, 3)), Err(KernelStatus::DeadlineExceeded)));
-            *world.authority.publication.handles_mut(assembler.slot as usize) = source;
+            if target_path == TransferTargetPath::StartFailed {
+                assert!(matches!(world.authority.start_commit_preflight(&mut source, permit,
+                    &mut objects, Deadline::new(101, 3)), Err(KernelStatus::DeadlineExceeded)));
+            }
+            *world.authority.publication.handles_mut(commit_owner.slot as usize) = source;
 
             let (epoch, address_space) = match world.authority.processes[process.slot as usize] {
                 ProcessSlot::StartFailed { generation, lifecycle_epoch, address_space, .. } => {
                     assert_eq!(generation, process.generation);
                     (lifecycle_epoch, address_space.expect("Prepared Start retained its exact AS"))
+                }
+                ProcessSlot::ExitPending { exit, .. } if target_path.typed_failure() => {
+                    (exit.termination.lifecycle_epoch,
+                        exit.termination.address_space.expect("typed Cancel retains the exact target AS"))
                 }
                 _ => panic!("real terminal abort must leave the exact Process in StartFailed"),
             };
@@ -446,7 +870,7 @@ fn genuine_lease_pair_publication(target_path: TransferTargetPath) {
             let exit = ExitOperationId::new(epoch.raw()).expect("the actual lifecycle epoch is nonzero");
             let termination = world.authority.declare_exit_core(process, exit,
                 TerminationCause::StartFailed, TerminationActor::Kernel,
-                KernelStatus::DeadlineExceeded as u64).unwrap();
+                failure_status as u64).unwrap();
             assert_eq!(termination.process, process);
             assert_eq!(termination.exit, exit);
             assert_eq!(termination.cause, TerminationCause::StartFailed);
@@ -670,7 +1094,25 @@ fn genuine_lease_pair_publication(target_path: TransferTargetPath) {
         assert!(world.authority.preflight_ordinary_start_views(&retry, lease, key, &world.fault)
             .unwrap().is_none());
         assert_eq!(world.authority.commit_start(&mut source, retry), fact);
-        *world.authority.publication.handles_mut(assembler.slot as usize) = source;
+        *world.authority.publication.handles_mut(commit_owner.slot as usize) = source;
+        if target_path == TransferTargetPath::TypedPermitConsumedOwnedClose {
+            let received = received_permit.unwrap();
+            let usage = world.authority.authority_usage(authority).unwrap();
+            let parent_usage = world.usage();
+            let close = world.authority.preflight_ordinary_start_permit_owned_close(
+                provider, received, KernelStatus::Cancelled).unwrap();
+            world.authority.revalidate_ordinary_start_permit_owned_close(&close).unwrap();
+            assert!(world.authority.commit_ordinary_start_permit_owned_close(close).is_none());
+            assert_eq!(world.authority.start_fact(fact.process), Ok(fact));
+            assert_eq!(world.authority.process_lifecycle(fact.process), Ok(ProcessLifecycle::Live));
+            assert_eq!(world.authority.authority_usage(authority), Ok(usage));
+            assert_eq!(world.usage(), parent_usage);
+            assert!(matches!(world.authority.preflight_ordinary_start_permit_owned_close(
+                provider, received, KernelStatus::Cancelled), Err(KernelStatus::StaleHandle)));
+            assert_eq!(world.authority.start_fact(fact.process), Ok(fact));
+            assert_eq!(world.authority.authority_usage(authority), Ok(usage));
+            assert_eq!(world.usage(), parent_usage);
+        }
 
         // Follow the actual StartCommit with its original lifecycle exit and D130
         // reservation. The MM owner does not fabricate a second closure: it binds

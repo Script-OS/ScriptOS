@@ -1108,3 +1108,53 @@ PM owned handle、Consumed/Aborted observation 分域处理。generic ObjectAcce
 pre-effect request deadline 的 raw Err 与 post-effect LA terminal abort 的 typed TargetFailed
 必须按发生阶段/真实终局事实分流，不能按相同 KernelStatus 猜测。Native20/MC8、
 新13根producer、最新 emitted 资源及 Guest 尚未完成，M1保持开放。
+
+### Oct16：Root typed Permit IPC 架构接线与 review 逐项处理（进行中）
+
+已验证的 e4af 检查点提交为 `b9196fef8cbe0161d8808a9a1981108e48736073`。
+Root 再次逐项检查该 commit 的706个 compiler input blob，字节数和 SHA256 全部等于
+冻结副本；后续 IPC WIP 未混入。独立 review 文档追加由其维护者提交 `caaaffa`。
+本节由 Root 维护，不替代独立 tasks/progress/capacity/impact 四文件。
+
+Root 继续持有架构决定和生产入口开关：原 PermitSlot 是生命周期事实，原 Invocation
+reservation 是未 Receive 的唯一 custody，Receive 后是 provider 原 publication table
+的唯一 Occupied observation；原 MC creator lease 是物理 backing owner。Close observation、
+IPC terminal、target finalization 是不同事实，不能靠 selector 或同名 status 相互推导。
+生产 Move 入口尚未开放，generic StartPermit Request/Result transfer 门保持拒绝。
+
+| review / 问题 | Root 裁决与当前处理 |
+| --- | --- |
+| ORDINARY-PERMIT-REVOKED-CLEANUP-01 / P2 | 接纳：首次 Move 和 StartCommit 保留当前 LA/parent 严格授权；请求发布后的 Cancel/deadline/provider death 依据原 Permit/Process/AS/epoch/Invocation custody 清理，不再要求旧 LA 当前 live/rev。真实 epoch 更新后 Cancel、revoke 后 Cancel 已执行到原五 backing D130/finalizer/MC ACK。独立复验及完整生产路径结论仍开放。 |
+| Proof 必须先于两表 escrow；绑定实际 Invocation | Life 先只读铸造 exact source/raw/target/assembler/endpoint proof，原 IPC allocator 后绑定实际 Invocation；同 gate 分别重验 Life 与真实 Escrowed/Reserved 槽，不造占位 Invocation、不用影子表。 |
+| canonical StartPermit grant 是零 marker | typed Move/Receive 仅接受原精确零 bounds、零 revocation observation grant；不借普通 use/deadline grant 校验使其变成另一个可衰减权限。旧 generic grant 路径未放宽。 |
+| 未 Receive terminal 不可 generic release 静默 abort | 实际原 request_release token 先经 Life 零 staging failure cut 产生真实 TermFact，再移除该 Reserved observation，再提交原 IPC terminal。Cancel/transport/ProviderDead 的窄 typed preterminal 要求 exact Invocation/status/post-table-snapshot receipt；仅 None 不足以证明清理完成。 |
+| bounded Receive 前缀必须整批先验 | Root 接入整批原 request_release preflight；同 gate 逐项消费原 token，原下标 receipt 对应原 terminal 的 Invocation/status，最后 snapshot 必须精等。原 FIFO/readiness/delivery/core 重验仍执行；未增 registry/journal 或 blanket skip。生产 PM provider 路由仍待整体接线。 |
+| 已 Receive Occupied observation 的 Close / PM D90 | 新窄 publication-owned composite 核 actual owner/raw/唯一 handle/snapshot。Prepared 原 AbortPlan→真实 StartFailed TermFact→机械 observation Close；Consumed 只 Close；Aborted 复用 captured issuer/epoch，target finalized 后不依赖被覆盖 tombstone。Root 外层仍须绑定 retained ordinary lease，不允许按 PM 或 permit selector 广泛调用。 |
+| StartCommit 失败阶段分流 | Life wrapper 只把本次真实 Prepared→Aborted+StartFailed 归类 FailurePending；它不提交 Started、不发布 Fault views，也不是可直接返回的 wire TargetFailed。原 CommitPlan 仍须与真实 Fault publish 合并；pre-effect request deadline 保持 raw Err。生产规范 hardcut 和实际 PM 分流仍开放。 |
+| 首轮新测试 HandleTableFull | 原 Host World 仅4槽，真实 LA/Process/Permit 加 Endpoint/descriptor/Invocation 不够；只将 Host 原 publication table 改8槽。原独立 HandleTable<0>/<1> 容量失败测试照常通过；产品槽数和 guard 未改。后续 fixture policy digest 必须等于 actual Endpoint publication 的0xA5，原错误日志保留。 |
+
+已执行新8项真实 typed core 回归，及 system_launch_tests 全80项均通过；覆盖首次撤销
+LA拒绝、原 Move/Receive/StartCommit Live 尾、Cancel、撤销/epoch 后 Cancel、Receive
+期限 prefix、Prepared owned Close、Consumed owned Close。所有成功物理尾沿原2 Output/
+3 Private Release/ACK、D130/finalizer/MC退役/ACK及Process槽 generation+1；不冒充机器
+批准 PM 或生产 provider 授权。第9项实际 ProviderDead 及本片 formal/default/no-test C4/
+RV64 同源验证正在运行，结果另记，不由之前 e4af 的资源门代签本片。
+
+本片生产钩子新增原 PM D90 未 Receive request 的窄 ProviderDead 分支，先原 wake
+admission，再 Life custody清理，再 original ProviderDead terminal；已 Receive 的 owned
+handle、完整 Reply/transport、PM current trap、普通 child current/VU/trap/exit 尚待闭合。
+Native20/MC8/SystemMemory6、最新13根 producer、emitted资源与Guest尚未完成，M1仍开放。
+
+本片 `ordinary-permit-ipc/joint-v2` 已冻结707项，SHA256
+`bff6f1dd76c02d7bf02f0386293ea7a7d6885be1b66f35e9d77a0eaab4d09f4d`；源码前后稳定，
+Kernel formal1519/default1164 全通过（原5/4 ignored保留），no-test C4 lib与RV64 lib
+check均RC0。含新增第9条真实 ProviderDead→original D130尾，原Endpoint Closing/queue
+reference drain及重复finish/Close均验证。前轮joint-v1两个Host全量通过、no-test C4
+因Root新增调用漏同域cfg失败，原日志保留；只将该调用限在原helper的test/RV64域，
+上述joint-v2四项重新联合验收通过，未扩大helper域或跳过no-test检查。
+
+Root逐条复核审计子任务的Cancel“双释放”结论，确认误报：当时代码已从同一个
+CancelAttempt `take_request_release` 移出原token，不能拿prepare时Some推断commit仍有。
+审计方已纠正；Root额外让typed preterminal显式消费receipt，核exact Invocation/status/
+post-table-snapshot与原terminal重验后直接原IPC terminal，避免把None当终局证据。
+新资源成本不继承e4af，现对上述同源另跑原SYSTEM/NORMAL两role正式ELF及各原53门。

@@ -454,6 +454,12 @@ mod boot_issuer_capacity_tests;
 mod ordinary_creator;
 #[path = "lifecycle_ordinary_start_ipc.rs"]
 mod ordinary_start_ipc;
+pub(crate) use ordinary_start_ipc::PreparedOrdinaryStartPermitMove;
+pub(crate) use ordinary_start_ipc::{
+    OrdinaryStartCommitAttempt, OrdinaryStartCommitFailurePending,
+    OrdinaryStartPermitRequestTerminal, PreparedOrdinaryStartPermitReservedFailure,
+    PreparedOrdinaryStartPermitOwnedClose,
+};
 #[path = "lifecycle_ordinary_reclaim.rs"]
 mod ordinary_reclaim;
 pub(crate) use ordinary_creator::{
@@ -30816,17 +30822,18 @@ mod tests {
                 &source,
                 raw,
                 caller,
-                object(HandleType::Invocation, 70, 1),
                 object(HandleType::Endpoint, 71, 1),
                 permit,
             )
             .unwrap();
         assert_eq!(proof.permit(), permit);
         assert_eq!(proof.process(), process);
+        assert_eq!(proof.assembler(), caller.process);
         assert_eq!(proof.source_handle(), raw);
         assert_eq!(proof.authority_generation().raw(), 1);
         assert_eq!(proof.source_table_snapshot(), source.snapshot_id());
         assert_eq!(proof.launch(), LaunchOperationId::new(502).unwrap());
+        assert_eq!(proof.destination(), object(HandleType::Endpoint, 71, 1));
         drop(proof);
 
         commit(&mut auth, &mut source, permit, &mut FakeObjects::new()).unwrap();
@@ -31038,7 +31045,6 @@ mod tests {
                 source,
                 raw,
                 caller,
-                object(HandleType::Invocation, 72, 1),
                 object(HandleType::Endpoint, 73, 1),
                 permit,
             )

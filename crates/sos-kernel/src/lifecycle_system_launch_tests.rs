@@ -10,7 +10,7 @@ use crate::invocation::InvocationArena;
 use crate::reply::ReplyArena;
 use crate::MemoryControlAuthority;
 
-type Authority = StartCommitAuthority<14, 32, 16, 4, 14, 11, NoopPublication<14, 4>, 238>;
+type Authority = StartCommitAuthority<14, 32, 16, 8, 14, 11, NoopPublication<14, 8>, 238>;
 type Fault = FaultDispatchAuthority<32, 14, MAX_LAYOUT_MAPPINGS>;
 type Resident = ResidentPageAuthority<256, 256>;
 

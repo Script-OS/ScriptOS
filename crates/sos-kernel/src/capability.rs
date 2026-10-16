@@ -163,6 +163,37 @@ pub(crate) struct PreparedRequestAttachmentRelease {
     expected_released: usize,
 }
 
+/// Opaque identity for the one unpublished ordinary StartPermit Move reservation owned by an
+/// Invocation. The enclosing lifecycle/IPC composite must close the StartPermit through its
+/// typed abort/terminal path; this token only removes the local reservation after that proof.
+#[must_use = "ordinary StartPermit reservation release must commit in its lifecycle terminal gate"]
+pub(crate) struct OrdinaryStartPermitRequestCustody {
+    invocation: ObjectRef,
+    permit: ObjectRef,
+    provider_snapshot: HandleTableSnapshotId,
+    slot: usize,
+    generation: u32,
+    source_slot: u32,
+    source_generation: u32,
+}
+
+impl OrdinaryStartPermitRequestCustody {
+    pub(crate) const fn invocation(&self) -> ObjectRef { self.invocation }
+    pub(crate) const fn permit(&self) -> ObjectRef { self.permit }
+    pub(crate) const fn provider_snapshot(&self) -> HandleTableSnapshotId {
+        self.provider_snapshot
+    }
+}
+
+fn is_canonical_start_permit_observation_grant(grant: GrantCeiling) -> bool {
+    grant.bounds.rights.bits() == 0
+        && grant.bounds.deadline.ticks == 0
+        && grant.bounds.deadline.clock_epoch == 0
+        && grant.bounds.operation_budget_ceiling == 0
+        && grant.bounds.delegation_depth == 0
+        && grant.revocation == RevocationStamp::new(0, 0)
+}
+
 /// Effect-free snapshot of the published result reservations abandoned with the last
 /// Invocation observation. Result attachments cannot be Borrowed, so this token covers only the
 /// exact reserved slots owned by the Invocation operation.
@@ -1780,7 +1811,7 @@ pub fn prepare_initial_handles<O: ObjectAccess, const S: usize, const T: usize>(
 ) -> Result<usize, KernelStatus> {
     validate_initial_operation(operation)?;
     prepare_handle_reservations(
-        source, target, requests, operation, None, None, false, objects,
+        source, target, requests, operation, None, None, false, None, objects,
     )
 }
 
@@ -1825,6 +1856,7 @@ pub fn prepare_initial_handles_at<O: ObjectAccess, const S: usize, const T: usiz
         None,
         Some(target_slots),
         true,
+        None,
         objects,
     )
 }
@@ -1844,6 +1876,7 @@ fn prepare_handle_reservations<O: ObjectAccess, const S: usize, const T: usize>(
     borrow_scope: Option<BorrowScopeId>,
     explicit_targets: Option<&[u32]>,
     allow_accumulate: bool,
+    ordinary_start_permit: Option<&crate::lifecycle::PreparedOrdinaryStartPermitMove>,
     objects: &mut O,
 ) -> Result<usize, KernelStatus> {
     if requests.len() > MAX_HANDLE_ATTACHMENTS as usize {
@@ -1915,8 +1948,16 @@ fn prepare_handle_reservations<O: ObjectAccess, const S: usize, const T: usize>(
         // composite release gate。在该 gate 接通前，StartPermit 只能经
         // lifecycle-owned InitialHandle transaction 线性 Move，不得发布到
         // Invocation request/result reservation 后由通用 object release 静默丢弃。
+        let typed_ordinary_start_permit = ordinary_start_permit.is_some_and(|proof| {
+            operation.kind == HandleType::Invocation
+                && requests.len() == 1
+                && request.mode == TransferMode::Move
+                && request.source == proof.source_handle()
+                && capability.object == proof.permit()
+        });
         if capability.object.kind == HandleType::StartPermit
             && operation.kind != HandleType::StartPermit
+            && !typed_ordinary_start_permit
         {
             return Err(KernelStatus::OperationDenied);
         }
@@ -1934,7 +1975,18 @@ fn prepare_handle_reservations<O: ObjectAccess, const S: usize, const T: usize>(
         if capability.object.kind == HandleType::StartPermit && capability.is_coordinator_pinned() {
             return Err(KernelStatus::OperationDenied);
         }
-        let grant = transfer_grant(*capability, *request)?;
+        let grant = if typed_ordinary_start_permit {
+            if request.requested
+                != GrantBounds::new(Rights::NONE, Deadline::new(0, 0), 0, 0)
+            {
+                return Err(KernelStatus::InvalidDescriptor);
+            }
+            // The exact opaque proof permits preservation of this one grant. It does not alter
+            // the generic StartPermit or transfer-grant policy.
+            capability.grant
+        } else {
+            transfer_grant(*capability, *request)?
+        };
         let retention = match request.mode {
             TransferMode::Borrow => {
                 Retention::Borrowed(borrow_scope.ok_or(KernelStatus::InvalidDescriptor)?)
@@ -2757,6 +2809,57 @@ pub fn prepare_request_attachments<O: ObjectAccess, const S: usize, const T: usi
         Some(borrow_scope_for(invocation)?),
         None,
         false,
+        None,
+        objects,
+    )
+}
+
+/// Lifecycle-authorized one-shot ordinary StartPermit request Move. A StartPermit is a
+/// canonical zero-grant kernel observation, so this typed path preserves that exact grant and
+/// does not interpret it as an ordinary deadline/revocation grant. The enclosing proof binds
+/// the lifecycle permit and endpoint; generic Invocation transfer remains closed.
+pub(crate) fn prepare_ordinary_start_permit_request_attachments<
+    O: ObjectAccess,
+    const S: usize,
+    const T: usize,
+>(
+    source: &mut HandleTable<S>,
+    target: &mut HandleTable<T>,
+    requests: &[TransferRequest],
+    invocation: ObjectRef,
+    destination: ObjectRef,
+    proof: &crate::lifecycle::PreparedOrdinaryStartPermitMove,
+    objects: &mut O,
+    _now: Deadline,
+) -> Result<usize, KernelStatus> {
+    validate_invocation_operation(invocation)?;
+    if requests.len() != 1
+        || requests[0].mode != TransferMode::Move
+        || requests[0].requested
+            != GrantBounds::new(Rights::NONE, Deadline::new(0, 0), 0, 0)
+        || destination != proof.destination()
+        || source.snapshot_id() != proof.source_table_snapshot()
+        || requests[0].source != proof.source_handle()
+    {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+    let (_, capability) = source.locate(requests[0].source)?;
+    if capability.object != proof.permit()
+        || capability.object.kind != HandleType::StartPermit
+        || capability.is_coordinator_pinned()
+        || !is_canonical_start_permit_observation_grant(capability.grant)
+    {
+        return Err(KernelStatus::StalePermit);
+    }
+    prepare_handle_reservations(
+        source,
+        target,
+        requests,
+        invocation,
+        Some(borrow_scope_for(invocation)?),
+        None,
+        false,
+        Some(proof),
         objects,
     )
 }
@@ -2924,6 +3027,86 @@ pub(crate) fn preflight_publish_request_attachments<const S: usize, const T: usi
     invocation: ObjectRef,
 ) -> Result<usize, KernelStatus> {
     preflight_publish_invocation_attachments(source, target, invocation, true)
+}
+
+/// Revalidates the exact lifecycle-authorized StartPermit request immediately before Invoke
+/// publication. The proof's source snapshot predates staging, so this verifies its exact
+/// escrow/reservation lineage instead of comparing against the current full-table snapshot.
+pub(crate) fn revalidate_ordinary_start_permit_request_attachments<
+    const S: usize,
+    const T: usize,
+>(
+    source: &HandleTable<S>,
+    target: &HandleTable<T>,
+    invocation: ObjectRef,
+    destination: ObjectRef,
+    proof: &crate::lifecycle::PreparedOrdinaryStartPermitMove,
+) -> Result<(), KernelStatus> {
+    if destination != proof.destination() {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+    if preflight_publish_request_attachments(source, target, invocation)? != 1 {
+        return Err(KernelStatus::StalePermit);
+    }
+    let source_parts = proof.source_handle().decode().ok_or(KernelStatus::InvalidHandle)?;
+    if source_parts.kind != HandleType::StartPermit
+        || proof.permit().kind != HandleType::StartPermit
+    {
+        return Err(KernelStatus::StalePermit);
+    }
+    let source_slot = source_parts.slot as usize;
+    if source_slot >= S {
+        return Err(KernelStatus::InvalidHandle);
+    }
+    let source_capability = match source.slots[source_slot] {
+        Slot::Escrowed {
+            generation,
+            capability,
+            operation,
+        } if generation == source_parts.generation
+            && operation == invocation
+            && capability.object == proof.permit()
+            && is_canonical_start_permit_observation_grant(capability.grant)
+            && !capability.is_coordinator_pinned() => capability,
+        _ => return Err(KernelStatus::StalePermit),
+    };
+    let mut matching_reservation = false;
+    for state in &target.slots {
+        let Slot::Reserved {
+            capability,
+            operation,
+            mode,
+            source_slot: reserved_source_slot,
+            source_generation,
+            published,
+            ..
+        } = state
+        else {
+            continue;
+        };
+        if *operation != invocation {
+            continue;
+        }
+        if *published
+            || *mode != TransferMode::Move
+            || *reserved_source_slot != source_parts.slot
+            || *source_generation != source_parts.generation
+            || capability.object != proof.permit()
+            || capability.object != source_capability.object
+            || capability.grant != source_capability.grant
+            || !matches!(capability.retention, Retention::Owned)
+            || capability.is_coordinator_pinned()
+            || !is_canonical_start_permit_observation_grant(capability.grant)
+            || matching_reservation
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        matching_reservation = true;
+    }
+    if !matching_reservation {
+        return Err(KernelStatus::StalePermit);
+    }
+    Ok(())
 }
 
 pub(crate) fn preflight_publish_request_attachments_same<const N: usize>(
@@ -3678,6 +3861,161 @@ pub(crate) fn commit_release_request_attachments<O: ObjectAccess, const T: usize
     released
 }
 
+/// Read-only ordinary StartPermit close half. This only recognizes a sole, published
+/// Move reservation that has not been received by the provider. The lifecycle composite
+/// remains responsible for StartFailed/StartCommit and terminal observation closure.
+pub(crate) fn prepare_release_ordinary_start_permit_request_attachments<const T: usize>(
+    provider: &HandleTable<T>,
+    original: &PreparedRequestAttachmentRelease,
+) -> Result<Option<OrdinaryStartPermitRequestCustody>, KernelStatus> {
+    let invocation = original.invocation;
+    let mut permit = None;
+    let mut published_reservations = 0usize;
+    for (slot, state) in provider.slots.iter().enumerate() {
+        match state {
+            Slot::Reserved {
+                generation,
+                capability,
+                operation,
+                mode,
+                source_slot,
+                source_generation,
+                published,
+            } if *operation == invocation => {
+                if !published {
+                    if capability.object.kind == HandleType::StartPermit {
+                        return Err(KernelStatus::StalePermit);
+                    }
+                    continue;
+                }
+                published_reservations = published_reservations
+                    .checked_add(1)
+                    .ok_or(KernelStatus::ResourceExhausted)?;
+                if capability.object.kind != HandleType::StartPermit {
+                    continue;
+                }
+                if permit.is_some()
+                    || *mode != TransferMode::Move
+                    || !matches!(capability.retention, Retention::Owned)
+                    || capability.is_coordinator_pinned()
+                    || !is_canonical_start_permit_observation_grant(capability.grant)
+                {
+                    return Err(KernelStatus::OperationDenied);
+                }
+                permit = Some((
+                    slot,
+                    *generation,
+                    capability.object,
+                    *source_slot,
+                    *source_generation,
+                ));
+            }
+            _ => {}
+        }
+    }
+    let Some((slot, generation, permit, source_slot, source_generation)) = permit else {
+        return Ok(None);
+    };
+    // The Invocation terminal plan must account for exactly this one undelivered Move.
+    // Mixed attachment batches and already-delivered capabilities are outside this gate.
+    if original.expected_released != 1 || published_reservations != 1 {
+        return Err(KernelStatus::OperationDenied);
+    }
+    Ok(Some(OrdinaryStartPermitRequestCustody {
+        invocation,
+        permit,
+        provider_snapshot: provider.snapshot_id(),
+        slot,
+        generation,
+        source_slot,
+        source_generation,
+    }))
+}
+
+/// Typed, effect-free Receive preview for the same sole unpublished ordinary StartPermit
+/// Move. Ordinary request previews still apply grant/deadline policy; this one returns only
+/// the exact raw observation already bound to the lifecycle and reservation custody token.
+pub(crate) fn preview_ordinary_start_permit_request_attachment<const T: usize>(
+    provider: &HandleTable<T>,
+    custody: &OrdinaryStartPermitRequestCustody,
+) -> Result<RawHandle, KernelStatus> {
+    if provider.snapshot_id() != custody.provider_snapshot {
+        return Err(KernelStatus::StalePermit);
+    }
+    match provider.slots[custody.slot] {
+        Slot::Reserved {
+            generation,
+            capability,
+            operation,
+            mode: TransferMode::Move,
+            source_slot,
+            source_generation,
+            published: true,
+        } if operation == custody.invocation
+            && generation == custody.generation
+            && capability.object == custody.permit
+            && source_slot == custody.source_slot
+            && source_generation == custody.source_generation
+            && capability.object.kind == HandleType::StartPermit
+            && matches!(capability.retention, Retention::Owned)
+            && !capability.is_coordinator_pinned()
+            && is_canonical_start_permit_observation_grant(capability.grant) => RawHandle::new(
+                    custody.slot as u32,
+                    generation,
+                    HandleType::StartPermit,
+                )
+                .ok_or(KernelStatus::InvalidHandle),
+        _ => Err(KernelStatus::StalePermit),
+    }
+}
+
+/// Lifecycle-side revalidation for the original terminal request-release plan. It preserves the
+/// same opaque custody through preflight and commit, checking the exact release count and full
+/// provider table snapshot before the surrounding abort/terminal gate commits.
+pub(crate) fn revalidate_ordinary_start_permit_request_custody<const T: usize>(
+    provider: &HandleTable<T>,
+    custody: &OrdinaryStartPermitRequestCustody,
+    original: &PreparedRequestAttachmentRelease,
+) -> Result<(), KernelStatus> {
+    if original.invocation != custody.invocation || original.expected_released != 1 {
+        return Err(KernelStatus::StalePermit);
+    }
+    preview_ordinary_start_permit_request_attachment(provider, custody).map(|_| ())
+}
+
+/// Infallible mechanical removal after lifecycle's typed terminal gate has authenticated and
+/// closed the exact permit observation. This deliberately does not call `ObjectAccess::release`.
+pub(crate) fn commit_release_ordinary_start_permit_request_attachments<const T: usize>(
+    provider: &mut HandleTable<T>,
+    custody: OrdinaryStartPermitRequestCustody,
+    original: PreparedRequestAttachmentRelease,
+) {
+    assert_eq!(original.invocation, custody.invocation);
+    assert_eq!(original.expected_released, 1);
+    assert_eq!(provider.snapshot_id(), custody.provider_snapshot);
+    let generation = match provider.slots[custody.slot] {
+        Slot::Reserved {
+            generation,
+            capability,
+            operation,
+            mode: TransferMode::Move,
+            source_slot,
+            source_generation,
+            published: true,
+        } if operation == custody.invocation
+            && generation == custody.generation
+            && capability.object == custody.permit
+            && source_slot == custody.source_slot
+            && source_generation == custody.source_generation
+            && capability.object.kind == HandleType::StartPermit
+            && matches!(capability.retention, Retention::Owned)
+            && !capability.is_coordinator_pinned()
+            && is_canonical_start_permit_observation_grant(capability.grant) => generation,
+        _ => panic!("ordinary StartPermit request reservation changed inside terminal gate"),
+    };
+    provider.slots[custody.slot] = vacated_after(generation);
+}
+
 fn release_undelivered_invocation_attachments<O: ObjectAccess, const T: usize>(
     target: &mut HandleTable<T>,
     invocation: ObjectRef,
@@ -3713,7 +4051,7 @@ pub fn prepare_result_attachments<O: ObjectAccess, const S: usize, const T: usiz
             .map_err(map_grant_use_error)?;
     }
     prepare_handle_reservations(
-        source, target, requests, invocation, None, None, false, objects,
+        source, target, requests, invocation, None, None, false, None, objects,
     )
 }
 
@@ -5780,6 +6118,203 @@ mod tests {
         assert_eq!(result_target.pending(), 0);
         assert_eq!(objects.retains, 0);
         assert_eq!(objects.releases, 0);
+    }
+
+    #[test]
+    fn ordinary_start_permit_request_custody_is_single_exact_published_move() {
+        let invocation = object(HandleType::Invocation, 30, 4);
+        let permit = object(HandleType::StartPermit, 7, 3);
+        let zero_observation_grant = GrantCeiling::new(
+            GrantBounds::new(Rights::NONE, Deadline::new(0, 0), 0, 0),
+            RevocationStamp::new(0, 0),
+        );
+        let capability = Capability {
+            object: permit,
+            grant: zero_observation_grant,
+            retention: Retention::Owned,
+            mobility: Mobility::Movable,
+        };
+        let mut provider: HandleTable<4> = HandleTable::new();
+        provider.slots[0] = Slot::Retired;
+        provider.slots[1] = Slot::Retired;
+        provider.slots[2] = Slot::Reserved {
+            generation: 9,
+            capability,
+            operation: invocation,
+            mode: TransferMode::Move,
+            source_slot: 5,
+            source_generation: 8,
+            published: true,
+        };
+
+        let original = preflight_release_request_attachments(&provider, invocation).unwrap();
+        let custody = prepare_release_ordinary_start_permit_request_attachments(
+            &provider,
+            &original,
+        )
+        .unwrap()
+        .expect("sole published StartPermit Move must yield typed cleanup custody");
+        assert_eq!(custody.invocation(), invocation);
+        assert_eq!(custody.permit(), permit);
+        assert_eq!(custody.provider_snapshot(), provider.snapshot_id());
+
+        commit_release_ordinary_start_permit_request_attachments(
+            &mut provider,
+            custody,
+            original,
+        );
+        assert_eq!(provider.pending(), 0);
+        assert_eq!(provider.occupied(), 0);
+        let replacement = provider
+            .issue(object(HandleType::Endpoint, 20, 1), grant(READ, 0))
+            .unwrap();
+        assert_eq!(replacement.decode().unwrap().slot, 2);
+        assert_eq!(replacement.decode().unwrap().generation, 10);
+
+        // No exact request reservation remains, so repeat preflight cannot mint a second token.
+        let empty_release = preflight_release_request_attachments(&provider, invocation).unwrap();
+        assert!(prepare_release_ordinary_start_permit_request_attachments(
+            &provider,
+            &empty_release,
+        )
+        .unwrap()
+        .is_none());
+    }
+
+    #[test]
+    fn ordinary_start_permit_request_custody_rejects_mixed_and_non_move_reservations() {
+        let invocation = object(HandleType::Invocation, 31, 2);
+        let permit = object(HandleType::StartPermit, 8, 2);
+        let capability = Capability {
+            object: permit,
+            grant: GrantCeiling::new(
+                GrantBounds::new(Rights::NONE, Deadline::new(0, 0), 0, 0),
+                RevocationStamp::new(0, 0),
+            ),
+            retention: Retention::Owned,
+            mobility: Mobility::Movable,
+        };
+
+        let mut non_move: HandleTable<4> = HandleTable::new();
+        non_move.slots[1] = Slot::Reserved {
+            generation: 4,
+            capability,
+            operation: invocation,
+            mode: TransferMode::Delegate,
+            source_slot: 3,
+            source_generation: 6,
+            published: true,
+        };
+        let release = preflight_release_request_attachments(&non_move, invocation).unwrap();
+        assert!(matches!(
+            prepare_release_ordinary_start_permit_request_attachments(&non_move, &release),
+            Err(KernelStatus::OperationDenied)
+        ));
+
+        let mut mixed: HandleTable<4> = HandleTable::new();
+        mixed.slots[1] = Slot::Reserved {
+            generation: 4,
+            capability,
+            operation: invocation,
+            mode: TransferMode::Move,
+            source_slot: 3,
+            source_generation: 6,
+            published: true,
+        };
+        mixed.slots[2] = Slot::Reserved {
+            generation: 5,
+            capability: Capability {
+                object: object(HandleType::Endpoint, 9, 1),
+                grant: grant(READ, 0),
+                retention: Retention::Owned,
+                mobility: Mobility::Movable,
+            },
+            operation: invocation,
+            mode: TransferMode::Move,
+            source_slot: 4,
+            source_generation: 7,
+            published: true,
+        };
+        let release = preflight_release_request_attachments(&mixed, invocation).unwrap();
+        assert!(matches!(
+            prepare_release_ordinary_start_permit_request_attachments(&mixed, &release),
+            Err(KernelStatus::OperationDenied)
+        ));
+    }
+
+    #[test]
+    fn ordinary_start_permit_request_preview_rejects_slot_or_generation_drift() {
+        let invocation = object(HandleType::Invocation, 32, 1);
+        let permit = object(HandleType::StartPermit, 10, 5);
+        let capability = Capability {
+            object: permit,
+            grant: GrantCeiling::new(
+                GrantBounds::new(Rights::NONE, Deadline::new(0, 0), 0, 0),
+                RevocationStamp::new(0, 0),
+            ),
+            retention: Retention::Owned,
+            mobility: Mobility::Movable,
+        };
+        let reservation = Slot::Reserved {
+            generation: 6,
+            capability,
+            operation: invocation,
+            mode: TransferMode::Move,
+            source_slot: 4,
+            source_generation: 7,
+            published: true,
+        };
+        let Slot::Reserved {
+            capability: reserved_capability,
+            operation: reserved_operation,
+            mode: reserved_mode,
+            source_slot: reserved_source_slot,
+            source_generation: reserved_source_generation,
+            published: reserved_published,
+            ..
+        } = reservation
+        else {
+            unreachable!();
+        };
+
+        let mut wrong_generation: HandleTable<4> = HandleTable::new();
+        wrong_generation.slots[2] = reservation;
+        let release = preflight_release_request_attachments(&wrong_generation, invocation).unwrap();
+        let custody = prepare_release_ordinary_start_permit_request_attachments(
+            &wrong_generation,
+            &release,
+        )
+        .unwrap()
+        .unwrap();
+        wrong_generation.slots[2] = Slot::Reserved {
+            generation: 7,
+            capability: reserved_capability,
+            operation: reserved_operation,
+            mode: reserved_mode,
+            source_slot: reserved_source_slot,
+            source_generation: reserved_source_generation,
+            published: reserved_published,
+        };
+        assert!(matches!(
+            preview_ordinary_start_permit_request_attachment(&wrong_generation, &custody),
+            Err(KernelStatus::StalePermit)
+        ));
+
+        let mut wrong_slot: HandleTable<4> = HandleTable::new();
+        wrong_slot.slots[2] = reservation;
+        let release = preflight_release_request_attachments(&wrong_slot, invocation).unwrap();
+        let custody = prepare_release_ordinary_start_permit_request_attachments(
+            &wrong_slot,
+            &release,
+        )
+        .unwrap()
+        .unwrap();
+        wrong_slot.slots[2] = Slot::Vacant { next_generation: 6 };
+        wrong_slot.slots[3] = reservation;
+        assert!(matches!(
+            preview_ordinary_start_permit_request_attachment(&wrong_slot, &custody),
+            Err(KernelStatus::StalePermit)
+        ));
     }
 
     #[test]
